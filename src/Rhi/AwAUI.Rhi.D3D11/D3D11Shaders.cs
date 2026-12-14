@@ -16,6 +16,8 @@ internal static partial class D3D11Shaders
 {
     public const string VertexFunction = "quad_vertex";
     public const string FragmentFunction = "quad_fragment";
+    public const string FastFragmentFunction = "quad_fast_fragment";
+    public const string FilterFragmentFunction = "quad_filter_fragment";
     public const string PerspectiveVertexFunction = "perspective_quad_vertex";
     public const string PerspectiveFragmentFunction = "perspective_quad_fragment";
     public const string VertexProfile = "vs_5_0";
@@ -77,10 +79,10 @@ Texture2D<float4> coverageTex : register(t2);
 Texture2D<float4> lutTex : register(t3);
 Texture2D<float4> clipTex : register(t4);
 Texture2D<float4> dstTex : register(t5);
+SamplerState linearSampler : register(s0);
 
-// 以上声明固定为 float4：D3D11 的纹理静态类型必须与 SRV 的组件数一致。
-// RHI 的 R8 掩码 / 字形图集因此以 RGBA8 存储（r = 覆盖率，g/b = 0，a = 1），
-// 与 Metal 的 texture2d<float> 读取 R8 时得到的 (r, 0, 0, 1) 相同（见 D3D11Mappings.ToPhysicalDxgiFormat）。
+// 以上声明统一为 Texture2D<float4>：D3D11 规范保证原生 DXGI_FORMAT_R8_UNORM SRV 绑定到此槽位时
+// 硬件自动以 (r, 0, 0, 1) 返回，与 Metal 的 texture2d<float> 读取 R8 语义一致（见 D3D11Mappings.ToPhysicalDxgiFormat）。
 
 static const uint kInstanceWords = 11u;
 static const uint kClipWords = 4u;
@@ -115,16 +117,103 @@ ClipShape loadClip(uint index) {
 struct VOut {
     float4 position : SV_Position;
     nointerpolation uint instance : TEXCOORD0;
+    nointerpolation uint fastKind : TEXCOORD1;
+    nointerpolation float4 color : TEXCOORD2;
+    nointerpolation float4 data0 : TEXCOORD3;
+    nointerpolation float4 data1 : TEXCOORD4;
+    nointerpolation float4 data2 : TEXCOORD5;
 };
 
 VOut quad_vertex(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
-    QuadInstance q = loadInstance(iid);
-    float4 b = q.bounds;
-    float x = ((vid & 1u) != 0u) ? b.z : b.x;
-    float y = ((vid & 2u) != 0u) ? b.w : b.y;
+    uint baseIdx = instanceBase + iid * kInstanceWords;
+    float4 b = instanceWords[baseIdx + 0u];
+    float4 shape = instanceWords[baseIdx + 1u];
+    float4 color = instanceWords[baseIdx + 4u];
+    float4 clip = instanceWords[baseIdx + 8u];
+    uint4 kinds = asuint(instanceWords[baseIdx + 10u]);
+
+    float2 pos;
+    uint fastKind = 0u;
+    float4 data0 = float4(0.0, 0.0, 0.0, 0.0);
+    float4 data1 = float4(0.0, 0.0, 0.0, 0.0);
+    float4 data2 = float4(0.0, 0.0, 0.0, 0.0);
+
+    bool fastBase = (kinds.w == 0u) && (clip.z == 0.0) && (clip.w == 0.0) && ((kinds.y & 15u) == 0u);
+
+    if (kinds.x == 8u) {
+        float4 extra = instanceWords[baseIdx + 9u];
+        float2 a = shape.xy;
+        float2 b2 = shape.zw;
+        float r = extra.x + 1.0;
+        float2 dir = b2 - a;
+        float len = length(dir);
+        float2 ux = len > 1e-5 ? dir / len : float2(1.0, 0.0);
+        float2 nx = float2(-ux.y, ux.x);
+        float2 endPt = ((vid & 1u) != 0u) ? (b2 + ux * r) : (a - ux * r);
+        float side = ((vid & 2u) != 0u) ? 1.0 : -1.0;
+        pos = endPt + nx * (side * r);
+        if (fastBase && extra.y == 0.0 && ((kinds.y & 256u) == 0u)) {
+            fastKind = 5u;
+            data0 = shape;
+            data1 = extra;
+        }
+    } else {
+        float x = ((vid & 1u) != 0u) ? b.z : b.x;
+        float y = ((vid & 2u) != 0u) ? b.w : b.y;
+        pos = float2(x, y);
+
+        if (fastBase) {
+            if (kinds.x == 0u) {
+                if (shape.x <= b.x && shape.y <= b.y && shape.z >= b.z && shape.w >= b.w) {
+                    fastKind = 1u;
+                } else {
+                    fastKind = 2u;
+                    data0 = shape;
+                }
+            } else if (kinds.x == 3u) {
+                float4 tex = instanceWords[baseIdx + 7u];
+                if (tex.z == 0.0) {
+                    fastKind = 3u;
+                    data0 = tex;
+                }
+            } else if (kinds.x == 1u && ((kinds.y & 256u) == 0u)) {
+                float4 rx = instanceWords[baseIdx + 2u];
+                float4 ry = instanceWords[baseIdx + 3u];
+                fastKind = 4u;
+                data0 = shape;
+                data1 = float4(
+                    shape.x + max(rx.x, rx.w) + 0.5,
+                    shape.y + max(ry.x, ry.y) + 0.5,
+                    shape.z - max(rx.y, rx.z) - 0.5,
+                    shape.w - max(ry.z, ry.w) - 0.5);
+            } else if (kinds.x == 2u && ((kinds.y & 256u) == 0u)) {
+                float4 tex = instanceWords[baseIdx + 7u];
+                if (tex.z > tex.x && tex.w > tex.y) {
+                    float4 rx = instanceWords[baseIdx + 2u];
+                    float4 ry = instanceWords[baseIdx + 3u];
+                    float lw = tex.x - shape.x, lh = tex.y - shape.y;
+                    float4 irx = max(rx - lw, 0.0), iry = max(ry - lh, 0.0);
+                    fastKind = 6u;
+                    data0 = shape;
+                    data1 = tex;
+                    data2 = float4(
+                        max(shape.x + max(rx.x, rx.w), tex.x + max(irx.x, irx.w)),
+                        max(shape.y + max(ry.x, ry.y), tex.y + max(iry.x, iry.y)),
+                        min(shape.z - max(rx.y, rx.z), tex.z - max(irx.y, irx.z)),
+                        min(shape.w - max(ry.z, ry.w), tex.w - max(iry.z, iry.w)));
+                }
+            }
+        }
+    }
+
     VOut o;
-    o.position = float4((x - uTarget.x) * uTarget.z - 1.0, 1.0 - (y - uTarget.y) * uTarget.w, 0.0, 1.0);
+    o.position = float4((pos.x - uTarget.x) * uTarget.z - 1.0, 1.0 - (pos.y - uTarget.y) * uTarget.w, 0.0, 1.0);
     o.instance = iid;
+    o.fastKind = fastKind;
+    o.color = color;
+    o.data0 = data0;
+    o.data1 = data1;
+    o.data2 = data2;
     return o;
 }
 
@@ -136,6 +225,15 @@ float rectCoverage(float4 r, float2 p) {
     float2 hi = min(p + 0.5, r.zw);
     float2 o = max(hi - lo, 0.0);
     return o.x * o.y;
+}
+
+float capsuleCoverage(float4 seg, float r, float2 p) {
+    float2 a = seg.xy;
+    float2 ab = seg.zw - a;
+    float ab2 = dot(ab, ab);
+    float t = ab2 > 1e-6 ? clamp(dot(p - a, ab) / ab2, 0.0, 1.0) : 0.0;
+    float2 d = p - (a + ab * t);
+    return clamp(0.5 - (length(d) - r), 0.0, 1.0);
 }
 
 // 单位像素被半平面 { x : n·(x − c) <= s } 覆盖的精确面积；n 为单位向量，s 为像素中心到边界的有符号距离（内部为正）
@@ -475,35 +573,107 @@ float4 filterRead(Texture2D<float4> t, int2 c, float4 valid) {
     return t.Load(int3(c, 0));
 }
 
+float4 sampleLinearPx(Texture2D<float4> t, float2 px, float2 invSize) {
+    return t.SampleLevel(linearSampler, px * invSize, 0.0);
+}
+
+float4 applyColorMatrix(QuadInstance q, float4 c) {
+    float a = c.w;
+    float4 u = a > 0.0 ? float4(c.xyz / a, a) : float4(0.0, 0.0, 0.0, a);
+    float nr = clamp(dot(q.paint0, u) + q.extra.x, 0.0, 1.0);
+    float ng = clamp(dot(q.paint1, u) + q.extra.y, 0.0, 1.0);
+    float nb = clamp(dot(q.shape, u) + q.extra.z, 0.0, 1.0);
+    float na = clamp(dot(q.radiiX, u) + q.extra.w, 0.0, 1.0);
+    return float4(nr * na, ng * na, nb * na, na);
+}
+
 float4 filterPass(QuadInstance q, float2 p, int2 ip, Texture2D<float4> src, Texture2D<float4> src2) {
     uint op = q.kinds.z;
     int2 off = (int2)q.tex.xy;
     uint srcW, srcH;
     src.GetDimensions(srcW, srcH);
+    float2 invSrc = 1.0 / float2((float)srcW, (float)srcH);
     int2 vmin = max((int2)q.radiiY.xy, int2(0, 0));
     int2 vmax = min((int2)q.radiiY.zw, int2((int)srcW, (int)srcH));
     if (op == 0u) {
-        float4 c = filterRead(src, ip + off, q.radiiY);
-        float a = c.w;
-        float4 u = a > 0.0 ? float4(c.xyz / a, a) : float4(0.0, 0.0, 0.0, a);
-        float nr = clamp(dot(q.paint0, u) + q.extra.x, 0.0, 1.0);
-        float ng = clamp(dot(q.paint1, u) + q.extra.y, 0.0, 1.0);
-        float nb = clamp(dot(q.shape, u) + q.extra.z, 0.0, 1.0);
-        float na = clamp(dot(q.radiiX, u) + q.extra.w, 0.0, 1.0);
-        return float4(nr * na, ng * na, nb * na, na);
+        return applyColorMatrix(q, filterRead(src, ip + off, q.radiiY));
     }
     if (op == 1u) {
         int k = (int)q.extra.x;
         int2 base = ip * k + off;
-        int a0 = max(0, vmin.x - base.x);
-        int a1 = min(k, vmax.x - base.x);
-        int b0 = max(0, vmin.y - base.y);
-        int b1 = min(k, vmax.y - base.y);
         float4 acc = float4(0.0, 0.0, 0.0, 0.0);
-        for (int b = b0; b < b1; b++)
-            for (int a = a0; a < a1; a++)
-                acc += src.Load(int3(base + int2(a, b), 0));
+        if (base.x >= vmin.x && base.y >= vmin.y && base.x + k <= vmax.x && base.y + k <= vmax.y) {
+            int b = 0;
+            for (; b + 1 < k; b += 2) {
+                float py = (float)(base.y + b + 1);
+                int a = 0;
+                for (; a + 1 < k; a += 2)
+                    acc += 4.0 * sampleLinearPx(src, float2((float)(base.x + a + 1), py), invSrc);
+                if (a < k)
+                    acc += 2.0 * sampleLinearPx(src, float2((float)(base.x + a) + 0.5, py), invSrc);
+            }
+            if (b < k) {
+                float py = (float)(base.y + b) + 0.5;
+                int a = 0;
+                for (; a + 1 < k; a += 2)
+                    acc += 2.0 * sampleLinearPx(src, float2((float)(base.x + a + 1), py), invSrc);
+                if (a < k)
+                    acc += src.Load(int3(base.x + a, base.y + b, 0));
+            }
+        } else {
+            int a0 = max(0, vmin.x - base.x);
+            int a1 = min(k, vmax.x - base.x);
+            int b0 = max(0, vmin.y - base.y);
+            int b1 = min(k, vmax.y - base.y);
+            for (int b = b0; b < b1; b++)
+                for (int a = a0; a < a1; a++)
+                    acc += src.Load(int3(base + int2(a, b), 0));
+        }
         return acc / (float)(k * k);
+    }
+    if (op == 6u) {
+        int k = (int)q.extra.x;
+        int bx = ip.x * k + off.x;
+        int by = ip.y + off.y;
+        float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+        if (by >= vmin.y && by < vmax.y) {
+            if (bx >= vmin.x && bx + k <= vmax.x) {
+                float py = (float)by + 0.5;
+                int a = 0;
+                for (; a + 1 < k; a += 2)
+                    acc += 2.0 * sampleLinearPx(src, float2((float)(bx + a + 1), py), invSrc);
+                if (a < k)
+                    acc += src.Load(int3(bx + a, by, 0));
+            } else {
+                int a0 = max(0, vmin.x - bx);
+                int a1 = min(k, vmax.x - bx);
+                for (int a = a0; a < a1; a++)
+                    acc += src.Load(int3(bx + a, by, 0));
+            }
+        }
+        return acc / (float)k;
+    }
+    if (op == 7u) {
+        int k = (int)q.extra.x;
+        int bx = ip.x + off.x;
+        int by = ip.y * k + off.y;
+        float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+        if (bx >= vmin.x && bx < vmax.x) {
+            if (by >= vmin.y && by + k <= vmax.y) {
+                float px = (float)bx + 0.5;
+                int b = 0;
+                for (; b + 1 < k; b += 2)
+                    acc += 2.0 * sampleLinearPx(src, float2(px, (float)(by + b + 1)), invSrc);
+                if (b < k)
+                    acc += src.Load(int3(bx, by + b, 0));
+            } else {
+                int b0 = max(0, vmin.y - by);
+                int b1 = min(k, vmax.y - by);
+                for (int b = b0; b < b1; b++)
+                    acc += src.Load(int3(bx, by + b, 0));
+            }
+        }
+        return acc / (float)k;
     }
     if (op == 2u || op == 3u) {
         float inv = q.extra.x;
@@ -517,11 +687,19 @@ float4 filterPass(QuadInstance q, float2 p, int2 ip, Texture2D<float4> src, Text
         int2 lo = cp - axis * r;
         int2 hi = cp + axis * r;
         if (lo.x >= vmin.x && lo.y >= vmin.y && hi.x < vmax.x && hi.y < vmax.y) {
+            float2 fc = float2(cp) + 0.5;
+            float2 fa = float2(axis);
             float4 acc = src.Load(int3(cp, 0));
-            for (int t = 1; t <= r; t++) {
+            int t = 1;
+            for (; t + 1 <= r; t += 2) {
+                float w1 = g; d *= c; g *= d;
+                float w2 = g; d *= c; g *= d;
+                float w12 = w1 + w2;
+                float dist = (float)t + w2 / max(w12, 1e-20);
+                acc += w12 * (sampleLinearPx(src, fc - fa * dist, invSrc) + sampleLinearPx(src, fc + fa * dist, invSrc));
+            }
+            if (t <= r) {
                 acc += g * (src.Load(int3(cp - axis * t, 0)) + src.Load(int3(cp + axis * t, 0)));
-                d *= c;
-                g *= d;
             }
             return acc * q.extra.z;
         }
@@ -547,6 +725,8 @@ float4 filterPass(QuadInstance q, float2 p, int2 ip, Texture2D<float4> src, Text
         float2 f = floor(uv);
         float2 t = uv - f;
         int2 i0 = (int2)f + off;
+        if (i0.x >= vmin.x && i0.y >= vmin.y && i0.x + 1 < vmax.x && i0.y + 1 < vmax.y)
+            return sampleLinearPx(src, float2(i0) + t + 0.5, invSrc);
         float4 c00 = filterRead(src, i0, q.radiiY);
         float4 c10 = filterRead(src, i0 + int2(1, 0), q.radiiY);
         float4 c01 = filterRead(src, i0 + int2(0, 1), q.radiiY);
@@ -560,22 +740,83 @@ float4 filterPass(QuadInstance q, float2 p, int2 ip, Texture2D<float4> src, Text
     return c + q.color * (s * (1.0 - c.w));
 }
 
+float4 sampleLayer(QuadInstance q, float2 p, int2 ip, Texture2D<float4> src) {
+    uint mode = q.kinds.z;
+    float4 c;
+    if ((mode & 1u) != 0u) {
+        float k = q.tex.z;
+        float2 uv = p / k - 0.5;
+        float2 f = floor(uv);
+        float2 t = uv - f;
+        int2 i0 = (int2)f + (int2)q.tex.xy;
+        int4 v = (int4)q.radiiY;
+        if (i0.x >= v.x && i0.y >= v.y && i0.x + 1 < v.z && i0.y + 1 < v.w) {
+            uint srcW, srcH;
+            src.GetDimensions(srcW, srcH);
+            float2 invSrc = 1.0 / float2((float)srcW, (float)srcH);
+            c = sampleLinearPx(src, float2(i0) + t + 0.5, invSrc);
+        } else {
+            float4 c00 = filterRead(src, i0, q.radiiY);
+            float4 c10 = filterRead(src, i0 + int2(1, 0), q.radiiY);
+            float4 c01 = filterRead(src, i0 + int2(0, 1), q.radiiY);
+            float4 c11 = filterRead(src, i0 + int2(1, 1), q.radiiY);
+            float4 top = c00 + (c10 - c00) * t.x;
+            float4 bottom = c01 + (c11 - c01) * t.x;
+            c = top + (bottom - top) * t.y;
+        }
+    } else {
+        c = src.Load(int3(ip + (int2)q.tex.xy, 0));
+    }
+    if ((mode & 2u) != 0u) c = applyColorMatrix(q, c);
+    return c;
+}
+
 // ---------------------------------------------------------------- 片元
 
-float4 quad_fragment(VOut input) : SV_Target {
-    QuadInstance q = loadInstance(input.instance);
+float4 quad_fast_fragment(VOut input) : SV_Target {
+    if (input.fastKind == 1u) return input.color;
     float2 p = input.position.xy + uTarget.xy;
+    if (input.fastKind == 3u) {
+        int2 ip = (int2)floor(p);
+        float cov = coverageTex.Load(int3(ip + (int2)input.data0.xy, 0)).r;
+        return input.color * cov;
+    }
+    if (input.fastKind == 4u) {
+        bool inX = p.x >= input.data1.x && p.x <= input.data1.z;
+        bool inY = p.y >= input.data1.y && p.y <= input.data1.w;
+        if (inX && inY) return input.color;
+        if (inX || inY) return input.color * rectCoverage(input.data0, p);
+        uint baseIdx = instanceBase + input.instance * kInstanceWords;
+        float4 rx = instanceWords[baseIdx + 2u];
+        float4 ry = instanceWords[baseIdx + 3u];
+        return input.color * roundRectCoverage(input.data0, rx, ry, p);
+    }
+    if (input.fastKind == 2u) return input.color * rectCoverage(input.data0, p);
+    if (input.fastKind == 5u) return input.color * capsuleCoverage(input.data0, input.data1.x, p);
+    if (input.fastKind == 6u) {
+        bool inX = p.x >= input.data2.x && p.x <= input.data2.z;
+        bool inY = p.y >= input.data2.y && p.y <= input.data2.w;
+        if (inX || inY)
+            return input.color * clamp(rectCoverage(input.data0, p) - rectCoverage(input.data1, p), 0.0, 1.0);
+        uint baseIdx = instanceBase + input.instance * kInstanceWords;
+        float4 rx = instanceWords[baseIdx + 2u];
+        float4 ry = instanceWords[baseIdx + 3u];
+        float lw = input.data1.x - input.data0.x, lh = input.data1.y - input.data0.y;
+        float4 irx = max(rx - lw, 0.0), iry = max(ry - lh, 0.0);
+        float outer = roundRectCoverage(input.data0, rx, ry, p);
+        float inner = roundRectCoverage(input.data1, irx, iry, p);
+        return input.color * clamp(outer - inner, 0.0, 1.0);
+    }
+
+    QuadInstance q = loadInstance(input.instance);
     int2 ip = (int2)floor(p);
     uint shape = q.kinds.x;
     uint paintBits = q.kinds.y;
     float cov = 1.0;
     float4 src;
 
-    if (shape == 7u) {
-        return filterPass(q, p, ip, coverageTex, lutTex);
-    }
     if (shape == 4u) {
-        src = coverageTex.Load(int3(ip + (int2)q.tex.xy, 0));
+        src = sampleLayer(q, p, ip, coverageTex);
         cov = q.color.x;
     } else {
         if (shape == 0u) cov = rectCoverage(q.shape, p);
@@ -587,11 +828,111 @@ float4 quad_fragment(VOut input) : SV_Target {
             float inner = (q.tex.z > q.tex.x && q.tex.w > q.tex.y) ? roundRectCoverage(q.tex, irx, iry, p) : 0.0;
             cov = applyAliasing(clamp(outer - inner, 0.0, 1.0), paintBits);
         }
-        else if (shape == 3u) cov = coverageTex.Load(int3(ip + (int2)q.tex.xy, 0)).r;
+        else if (shape == 3u) {
+            int2 tc = ip + (int2)q.tex.xy;
+            if (q.tex.z > 0.0) tc = clamp(tc, (int2)q.shape.xy, (int2)q.shape.zw);
+            cov = coverageTex.Load(int3(tc, 0)).r;
+        }
+        else if (shape == 8u) {
+            if (p.x < q.bounds.x || p.x > q.bounds.z || p.y < q.bounds.y || p.y > q.bounds.w) cov = 0.0;
+            else cov = applyAliasing(capsuleCoverage(q.shape, q.extra.x, p), paintBits);
+        }
+        else {
+            float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);
+            cov = box <= 0.0 ? 0.0 : (1.0 - roundRectCoverage(q.shape, q.radiiX, q.radiiY, p)) * box;
+        }
+        uint paint = paintBits & 15u;
+        if (paint == 0u) src = q.color;
+        else if (paint == 5u) src = imageColor(q, p, paintBits, lutTex);
+        else src = gradientColor(q, p, paint, (paintBits >> 4) & 15u, lutTex);
+    }
+    if (q.clip.z != 0.0) cov *= clipTex.Load(int3(ip + (int2)q.clip.xy, 0)).r;
+    if (q.clip.w != 0.0) {
+        ClipShape c = loadClip((uint)q.clip.w - 1u);
+        float cc = roundRectCoverage(c.rect, c.radiiX, c.radiiY, p);
+        cov *= c.flags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
+    }
+    return src * cov;
+}
+
+float4 quad_filter_fragment(VOut input) : SV_Target {
+    QuadInstance q = loadInstance(input.instance);
+    float2 p = input.position.xy + uTarget.xy;
+    int2 ip = (int2)floor(p);
+    return filterPass(q, p, ip, coverageTex, lutTex);
+}
+
+float4 quad_fragment(VOut input) : SV_Target {
+    if (input.fastKind == 1u) return input.color;
+    float2 p = input.position.xy + uTarget.xy;
+    if (input.fastKind == 3u) {
+        int2 ip = (int2)floor(p);
+        float cov = coverageTex.Load(int3(ip + (int2)input.data0.xy, 0)).r;
+        return input.color * cov;
+    }
+    if (input.fastKind == 4u) {
+        bool inX = p.x >= input.data1.x && p.x <= input.data1.z;
+        bool inY = p.y >= input.data1.y && p.y <= input.data1.w;
+        if (inX && inY) return input.color;
+        if (inX || inY) return input.color * rectCoverage(input.data0, p);
+        uint baseIdx = instanceBase + input.instance * kInstanceWords;
+        float4 rx = instanceWords[baseIdx + 2u];
+        float4 ry = instanceWords[baseIdx + 3u];
+        return input.color * roundRectCoverage(input.data0, rx, ry, p);
+    }
+    if (input.fastKind == 2u) return input.color * rectCoverage(input.data0, p);
+    if (input.fastKind == 5u) return input.color * capsuleCoverage(input.data0, input.data1.x, p);
+    if (input.fastKind == 6u) {
+        bool inX = p.x >= input.data2.x && p.x <= input.data2.z;
+        bool inY = p.y >= input.data2.y && p.y <= input.data2.w;
+        if (inX || inY)
+            return input.color * clamp(rectCoverage(input.data0, p) - rectCoverage(input.data1, p), 0.0, 1.0);
+        uint baseIdx = instanceBase + input.instance * kInstanceWords;
+        float4 rx = instanceWords[baseIdx + 2u];
+        float4 ry = instanceWords[baseIdx + 3u];
+        float lw = input.data1.x - input.data0.x, lh = input.data1.y - input.data0.y;
+        float4 irx = max(rx - lw, 0.0), iry = max(ry - lh, 0.0);
+        float outer = roundRectCoverage(input.data0, rx, ry, p);
+        float inner = roundRectCoverage(input.data1, irx, iry, p);
+        return input.color * clamp(outer - inner, 0.0, 1.0);
+    }
+
+    QuadInstance q = loadInstance(input.instance);
+    int2 ip = (int2)floor(p);
+    uint shape = q.kinds.x;
+    uint paintBits = q.kinds.y;
+    float cov = 1.0;
+    float4 src;
+
+    if (shape == 7u) {
+        return filterPass(q, p, ip, coverageTex, lutTex);
+    }
+    if (shape == 4u) {
+        src = sampleLayer(q, p, ip, coverageTex);
+        cov = q.color.x;
+    } else {
+        if (shape == 0u) cov = rectCoverage(q.shape, p);
+        else if (shape == 1u) cov = applyAliasing(roundRectCoverage(q.shape, q.radiiX, q.radiiY, p), paintBits);
+        else if (shape == 2u) {
+            float lw = q.tex.x - q.shape.x, lh = q.tex.y - q.shape.y;
+            float4 irx = max(q.radiiX - lw, 0.0), iry = max(q.radiiY - lh, 0.0);
+            float outer = roundRectCoverage(q.shape, q.radiiX, q.radiiY, p);
+            float inner = (q.tex.z > q.tex.x && q.tex.w > q.tex.y) ? roundRectCoverage(q.tex, irx, iry, p) : 0.0;
+            cov = applyAliasing(clamp(outer - inner, 0.0, 1.0), paintBits);
+        }
+        else if (shape == 3u) {
+            int2 tc = ip + (int2)q.tex.xy;
+            if (q.tex.z > 0.0) tc = clamp(tc, (int2)q.shape.xy, (int2)q.shape.zw);
+            cov = coverageTex.Load(int3(tc, 0)).r;
+        }
         else if (shape == 5u) {
             // 外阴影：被盒子完全盖住的像素不必求模糊
             float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);
             cov = box >= 1.0 ? 0.0 : shadowShape(q, p) * (1.0 - box);
+        }
+        else if (shape == 8u) {
+            if (p.x < q.bounds.x || p.x > q.bounds.z || p.y < q.bounds.y || p.y > q.bounds.w) cov = 0.0;
+            else cov = applyAliasing(capsuleCoverage(q.shape, q.extra.x, p), paintBits);
         }
         else {
             float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);

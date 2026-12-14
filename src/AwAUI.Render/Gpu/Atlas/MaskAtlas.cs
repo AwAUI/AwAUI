@@ -32,11 +32,18 @@ internal sealed class MaskAtlas : IDisposable
     const long MaxCachedLargeTotalBytes = 24L << 20;
     const int CachedLargeEvictFrames = 8;
 
+    /// <summary>动态大路径临时专用页的 GPU 纹理复用池上限：避免每帧反复 vkAllocateMemory / CreateTexture2D 造成编码尖峰。</summary>
+    const int MaxPooledTransientPages = 64;
+    const long MaxPooledTransientBytes = 64L << 20;
+    const int TransientPoolEvictFrames = 120;
+
     readonly GpuDevice? _device;
     readonly List<AtlasPage> _pages = new();
     readonly List<AtlasPage> _cachedLarge = new();
     readonly List<AtlasPage> _transient = new();
+    readonly List<AtlasPage> _transientPool = new();
     long _cachedLargeBytes;
+    long _transientPoolBytes;
     long _frame;
 
     /// <param name="device">为 null 时不创建纹理（单元测试只检验装箱与淘汰逻辑）。</param>
@@ -80,6 +87,17 @@ internal sealed class MaskAtlas : IDisposable
                 page.Dispose();
                 _cachedLarge.RemoveAt(i);
                 Evictions++;
+            }
+        }
+        // 回收长期未复用的临时专用页纹理
+        for (int i = _transientPool.Count - 1; i >= 0; i--)
+        {
+            var page = _transientPool[i];
+            if (frame - page.LastUsed > TransientPoolEvictFrames)
+            {
+                _transientPoolBytes -= (long)page.Width * page.Height;
+                page.Dispose();
+                _transientPool.RemoveAt(i);
             }
         }
         // 上一帧临时多开的页：超出上限的部分回收最久未用的
@@ -179,7 +197,7 @@ internal sealed class MaskAtlas : IDisposable
 
     bool TryAllocateTransient(int width, int height, out AtlasSlot slot)
     {
-        int w = Align(width), h = Align(height);
+        int w = AlignTransient(width), h = AlignTransient(height);
         long bytes = (long)w * h;
         if (FrameOverflowBytes + bytes > FrameOverflowBudget || _device is not null && Math.Max(w, h) > _device.Capabilities.MaxTextureSize)
         {
@@ -187,7 +205,21 @@ internal sealed class MaskAtlas : IDisposable
             return false;
         }
         FrameOverflowBytes += bytes;
-        var page = new AtlasPage(_device, w, h, -1, transient: true);
+
+        AtlasPage? page = null;
+        // FIFO 轮转复用同桶尺寸的临时专用页，兼顾多帧在途流水线并行并消除每帧 CreateTexture / vkAllocateMemory。
+        for (int i = 0; i < _transientPool.Count; i++)
+        {
+            var candidate = _transientPool[i];
+            if (candidate.Width == w && candidate.Height == h)
+            {
+                _transientPool.RemoveAt(i);
+                _transientPoolBytes -= bytes;
+                page = candidate;
+                break;
+            }
+        }
+        page ??= new AtlasPage(_device, w, h, -1, transient: true);
         page.Touch(_frame, bytes);
         _transient.Add(page);
         page.Packer.TryPack(width, height, out _, out _);
@@ -247,6 +279,13 @@ internal sealed class MaskAtlas : IDisposable
 
     static int Align(int v) => (v + 63) & ~63;
 
+    static int AlignTransient(int v)
+    {
+        if (v <= 512) return (v + 63) & ~63;
+        if (v <= 1024) return (v + 127) & ~127;
+        return (v + 255) & ~255;
+    }
+
     /// <summary>上传本帧的脏区（在任何渲染通道之前调用）。</summary>
     public void Upload(GpuCommandList commands, ref long uploadedBytes)
     {
@@ -255,13 +294,24 @@ internal sealed class MaskAtlas : IDisposable
         foreach (var p in _transient) p.Upload(commands, ref uploadedBytes);
     }
 
-    /// <summary>帧结束：释放专用页（已提交的命令仍持有纹理，直到执行完毕）。</summary>
+    /// <summary>帧结束：失效专用页并归还纹理池以便后续帧复用（超预算或无设备时立即释放）。</summary>
     public void EndFrame()
     {
         foreach (var p in _transient)
         {
             p.Invalidate();
-            p.Dispose();
+            long bytes = (long)p.Width * p.Height;
+            if (_device is not null
+                && _transientPool.Count < MaxPooledTransientPages
+                && _transientPoolBytes + bytes <= MaxPooledTransientBytes)
+            {
+                _transientPool.Add(p);
+                _transientPoolBytes += bytes;
+            }
+            else
+            {
+                p.Dispose();
+            }
         }
         _transient.Clear();
     }
@@ -274,7 +324,11 @@ internal sealed class MaskAtlas : IDisposable
         foreach (var p in _cachedLarge) { p.Invalidate(); p.Dispose(); }
         _cachedLarge.Clear();
         _cachedLargeBytes = 0;
-        EndFrame();
+        foreach (var p in _transient) { p.Invalidate(); p.Dispose(); }
+        _transient.Clear();
+        foreach (var p in _transientPool) { p.Invalidate(); p.Dispose(); }
+        _transientPool.Clear();
+        _transientPoolBytes = 0;
     }
 
     public void Dispose() => Clear();

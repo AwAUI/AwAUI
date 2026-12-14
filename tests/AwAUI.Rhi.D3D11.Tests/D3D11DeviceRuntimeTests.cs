@@ -340,4 +340,38 @@ public class D3D11DeviceRuntimeTests
         for (int i = 0; i < fields.Length; i++)
             Assert.Equal(i * 16, (int)System.Runtime.InteropServices.Marshal.OffsetOf<GpuQuadInstance>(fields[i]));
     }
+
+    /// <summary>
+    /// 回归：D3D11 的 <c>ID3D11DeviceContext::GetData(..., 0)</c> 在 GPU 未完成时返回 <c>S_FALSE</c> 而非阻塞，
+    /// <see cref="GpuSubmission.Wait"/> 必须轮询直到 <c>S_OK</c> 后才能完成并读出有效时间戳。
+    /// </summary>
+    [D3D11Fact]
+    public void Wait_polls_until_gpu_completion_and_reports_timestamp()
+    {
+        lock (D3D11TestSupport.Lock)
+        {
+            using var t = Device.CreateTexture(new GpuTextureDesc(256, 256, GpuTextureFormat.Rgba8Unorm, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled));
+            using var dummy = Device.CreateTexture(new GpuTextureDesc(1, 1, GpuTextureFormat.Rgba8Unorm, GpuTextureUsage.Sampled));
+            var quad = new GpuQuadInstance { Bounds = new(0, 0, 256, 256), Shape = new(0, 0, 256, 256), Color = new(0.2f, 0.5f, 0.8f, 1f) };
+            var uniforms = new GpuQuadUniforms { Target = new(0, 0, 2f / 256, 2f / 256) };
+            GpuSubmission? last = null;
+            for (int i = 0; i < 4; i++)
+            {
+                using var cl = Device.BeginCommands();
+                var range = cl.Upload(System.Runtime.InteropServices.MemoryMarshal.AsBytes(new[] { quad }.AsSpan()));
+                var pass = cl.BeginRenderPass(new GpuRenderPassDesc(t, GpuLoadAction.Clear, new Color(0, 0, 0, 1)));
+                pass.SetPipeline(GpuPipelineKind.Quad, GpuBlendState.Replace);
+                pass.SetBuffer(GpuQuadUniforms.InstanceSlot, range);
+                pass.SetUniforms(GpuQuadUniforms.Slot, System.Runtime.InteropServices.MemoryMarshal.AsBytes(new[] { uniforms }.AsSpan()));
+                for (int s = 0; s < 4; s++) pass.SetTexture(s, dummy);
+                pass.DrawInstanced(GpuQuadUniforms.VertexCount, 1, 0);
+                pass.End();
+                last = cl.Submit();
+                last.Wait();
+                Assert.True(last.IsCompleted);
+            }
+            Assert.NotNull(last!.GpuTime);
+            Assert.True(last.GpuTime!.Value > TimeSpan.Zero);
+        }
+    }
 }

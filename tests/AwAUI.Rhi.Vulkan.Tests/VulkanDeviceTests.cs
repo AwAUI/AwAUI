@@ -457,4 +457,50 @@ public class VulkanDeviceTests
                 commands.CopyTexture(tex, new PixelRect(0, 0, 4, 4), tex, 2, 0));
         }
     }
+
+    /// <summary>
+    /// 回归：录制期间释放仍被当前未提交命令缓冲引用的纹理（例如 MaskAtlas.EndFrame 在 commands.Submit 前销毁超宽路径专用页）
+    /// 必须把 VkImage/VkDeviceMemory 销毁延后到该录制槽提交并执行完毕之后，不能提前销毁触发 VK_ERROR_DEVICE_LOST。
+    /// </summary>
+    [VulkanFact]
+    public void Disposing_texture_during_active_recording_defers_until_submit_completes()
+    {
+        lock (VulkanTestSupport.Lock)
+        {
+            using var dst = Device.CreateTexture(new GpuTextureDesc(64, 64, GpuTextureFormat.Rgba8Unorm,
+                GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled));
+            var srcData = new byte[64 * 64 * 4];
+            for (int i = 0; i < srcData.Length; i += 4)
+            {
+                srcData[i] = 17;
+                srcData[i + 1] = 200;
+                srcData[i + 2] = 99;
+                srcData[i + 3] = 255;
+            }
+
+            for (int frame = 0; frame < 8; frame++)
+            {
+                using var cl = Device.BeginCommands();
+                var transient = Device.CreateTexture(new GpuTextureDesc(64, 64, GpuTextureFormat.Rgba8Unorm, GpuTextureUsage.Sampled));
+                cl.UploadTexture(transient, new PixelRect(0, 0, 64, 64), srcData, 64 * 4);
+                cl.CopyTexture(transient, new PixelRect(0, 0, 64, 64), dst, 0, 0);
+                // 关键：在 Submit() 之前释放（且上一帧已完成），复现 MaskAtlas.EndFrame() 的调用时序
+                transient.Dispose();
+                var sub = cl.Submit();
+                sub.Wait();
+            }
+
+            var actual = new byte[4];
+            using (var cl = Device.BeginCommands())
+            {
+                using var rb = cl.ReadTexture(dst, new PixelRect(0, 0, 1, 1));
+                cl.Submit().Wait();
+                rb.CopyTo(actual, 4);
+            }
+            Assert.Equal((byte)17, actual[0]);
+            Assert.Equal((byte)200, actual[1]);
+            Assert.Equal((byte)99, actual[2]);
+            Assert.Equal((byte)255, actual[3]);
+        }
+    }
 }

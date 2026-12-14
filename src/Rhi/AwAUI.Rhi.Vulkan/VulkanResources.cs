@@ -94,6 +94,7 @@ internal sealed unsafe class VulkanUploadBuffer : GpuBuffer
     public ulong Buffer { get; }
     public ulong Memory { get; }
     public byte* MappedPtr => (byte*)_mapped;
+    public long LastUsedEpoch { get; set; }
 
     public void Reset() => _used = 0;
 

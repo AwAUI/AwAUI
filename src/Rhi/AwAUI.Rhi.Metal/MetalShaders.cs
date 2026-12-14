@@ -53,6 +53,11 @@ struct QuadUniforms {
 struct VOut {
     float4 position [[position]];
     uint instance [[flat]];
+    uint fastKind [[flat]];
+    float4 color [[flat]];
+    float4 data0 [[flat]];
+    float4 data1 [[flat]];
+    float4 data2 [[flat]];
 };
 
 vertex VOut quad_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
@@ -60,11 +65,93 @@ vertex VOut quad_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                         constant QuadUniforms& u [[buffer(1)]])
 {
     float4 b = instances[iid].bounds;
-    float x = (vid & 1) ? b.z : b.x;
-    float y = (vid & 2) ? b.w : b.y;
+    float4 shape = instances[iid].shape;
+    float4 color = instances[iid].color;
+    float4 clip = instances[iid].clip;
+    uint4 kinds = instances[iid].kinds;
+
+    float2 pos;
+    uint fastKind = 0u;
+    float4 data0 = float4(0.0);
+    float4 data1 = float4(0.0);
+    float4 data2 = float4(0.0);
+
+    bool fastBase = (kinds.w == 0u) && (clip.z == 0.0) && (clip.w == 0.0) && ((kinds.y & 15u) == 0u);
+
+    if (kinds.x == 8u) {
+        float4 extra = instances[iid].extra;
+        float2 a = shape.xy;
+        float2 b2 = shape.zw;
+        float r = extra.x + 1.0;
+        float2 dir = b2 - a;
+        float len = length(dir);
+        float2 ux = len > 1e-5 ? dir / len : float2(1.0, 0.0);
+        float2 nx = float2(-ux.y, ux.x);
+        float2 endPt = (vid & 1u) ? (b2 + ux * r) : (a - ux * r);
+        float side = (vid & 2u) ? 1.0 : -1.0;
+        pos = endPt + nx * (side * r);
+        if (fastBase && extra.y == 0.0 && ((kinds.y & 256u) == 0u)) {
+            fastKind = 5u;
+            data0 = shape;
+            data1 = extra;
+        }
+    } else {
+        float x = (vid & 1u) ? b.z : b.x;
+        float y = (vid & 2u) ? b.w : b.y;
+        pos = float2(x, y);
+
+        if (fastBase) {
+            if (kinds.x == 0u) {
+                if (shape.x <= b.x && shape.y <= b.y && shape.z >= b.z && shape.w >= b.w) {
+                    fastKind = 1u;
+                } else {
+                    fastKind = 2u;
+                    data0 = shape;
+                }
+            } else if (kinds.x == 3u) {
+                float4 tex = instances[iid].tex;
+                if (tex.z == 0.0) {
+                    fastKind = 3u;
+                    data0 = tex;
+                }
+            } else if (kinds.x == 1u && ((kinds.y & 256u) == 0u)) {
+                float4 rx = instances[iid].radiiX;
+                float4 ry = instances[iid].radiiY;
+                fastKind = 4u;
+                data0 = shape;
+                data1 = float4(
+                    shape.x + max(rx.x, rx.w) + 0.5,
+                    shape.y + max(ry.x, ry.y) + 0.5,
+                    shape.z - max(rx.y, rx.z) - 0.5,
+                    shape.w - max(ry.z, ry.w) - 0.5);
+            } else if (kinds.x == 2u && ((kinds.y & 256u) == 0u)) {
+                float4 tex = instances[iid].tex;
+                if (tex.z > tex.x && tex.w > tex.y) {
+                    float4 rx = instances[iid].radiiX;
+                    float4 ry = instances[iid].radiiY;
+                    float lw = tex.x - shape.x, lh = tex.y - shape.y;
+                    float4 irx = max(rx - lw, 0.0), iry = max(ry - lh, 0.0);
+                    fastKind = 6u;
+                    data0 = shape;
+                    data1 = tex;
+                    data2 = float4(
+                        max(shape.x + max(rx.x, rx.w), tex.x + max(irx.x, irx.w)),
+                        max(shape.y + max(ry.x, ry.y), tex.y + max(iry.x, iry.y)),
+                        min(shape.z - max(rx.y, rx.z), tex.z - max(irx.y, irx.z)),
+                        min(shape.w - max(ry.z, ry.w), tex.w - max(iry.z, iry.w)));
+                }
+            }
+        }
+    }
+
     VOut o;
-    o.position = float4((x - u.target.x) * u.target.z - 1.0, 1.0 - (y - u.target.y) * u.target.w, 0.0, 1.0);
+    o.position = float4((pos.x - u.target.x) * u.target.z - 1.0, 1.0 - (pos.y - u.target.y) * u.target.w, 0.0, 1.0);
     o.instance = iid;
+    o.fastKind = fastKind;
+    o.color = color;
+    o.data0 = data0;
+    o.data1 = data1;
+    o.data2 = data2;
     return o;
 }
 
@@ -77,6 +164,16 @@ static float rectCoverage(float4 r, float2 p)
     float2 hi = min(p + 0.5, r.zw);
     float2 o = max(hi - lo, 0.0);
     return o.x * o.y;
+}
+
+static float capsuleCoverage(float4 seg, float r, float2 p)
+{
+    float2 a = seg.xy;
+    float2 ab = seg.zw - a;
+    float ab2 = dot(ab, ab);
+    float t = ab2 > 1e-6 ? clamp(dot(p - a, ab) / ab2, 0.0, 1.0) : 0.0;
+    float2 d = p - (a + ab * t);
+    return clamp(0.5 - (length(d) - r), 0.0, 1.0);
 }
 
 // 单位像素被半平面 { x : n·(x − c) ≤ s } 覆盖的精确面积；n 为单位向量，s 为像素中心到边界的有符号距离（内部为正）
@@ -669,8 +766,39 @@ fragment float4 quad_fragment_fast(VOut in [[stage_in]],
                                    texture2d<float> lutTex [[texture(1)]],
                                    texture2d<float> clipTex [[texture(2)]])
 {
-    QuadInstance q = instances[in.instance];
+    if (in.fastKind == 1u) return in.color;
     float2 p = in.position.xy + u.target.xy;
+    if (in.fastKind == 3u) {
+        int2 ip = int2(floor(p));
+        float cov = coverageTex.read(uint2(ip + int2(in.data0.xy))).r;
+        return in.color * cov;
+    }
+    if (in.fastKind == 4u) {
+        bool inX = p.x >= in.data1.x && p.x <= in.data1.z;
+        bool inY = p.y >= in.data1.y && p.y <= in.data1.w;
+        if (inX && inY) return in.color;
+        if (inX || inY) return in.color * rectCoverage(in.data0, p);
+        float4 rx = instances[in.instance].radiiX;
+        float4 ry = instances[in.instance].radiiY;
+        return in.color * roundRectCoverage(in.data0, rx, ry, p);
+    }
+    if (in.fastKind == 2u) return in.color * rectCoverage(in.data0, p);
+    if (in.fastKind == 5u) return in.color * capsuleCoverage(in.data0, in.data1.x, p);
+    if (in.fastKind == 6u) {
+        bool inX = p.x >= in.data2.x && p.x <= in.data2.z;
+        bool inY = p.y >= in.data2.y && p.y <= in.data2.w;
+        if (inX || inY)
+            return in.color * clamp(rectCoverage(in.data0, p) - rectCoverage(in.data1, p), 0.0, 1.0);
+        float4 rx = instances[in.instance].radiiX;
+        float4 ry = instances[in.instance].radiiY;
+        float lw = in.data1.x - in.data0.x, lh = in.data1.y - in.data0.y;
+        float4 irx = max(rx - lw, 0.0), iry = max(ry - lh, 0.0);
+        float outer = roundRectCoverage(in.data0, rx, ry, p);
+        float inner = roundRectCoverage(in.data1, irx, iry, p);
+        return in.color * clamp(outer - inner, 0.0, 1.0);
+    }
+
+    QuadInstance q = instances[in.instance];
     int2 ip = int2(floor(p));
     uint shape = q.kinds.x;
     uint paintBits = q.kinds.y;
@@ -692,6 +820,9 @@ fragment float4 quad_fragment_fast(VOut in [[stage_in]],
             int2 tc = ip + int2(q.tex.xy);
             if (q.tex.z > 0.0) tc = clamp(tc, int2(q.shape.xy), int2(q.shape.zw));
             cov = coverageTex.read(uint2(tc)).r;
+        } else if (shape == 8u) {
+            if (p.x < q.bounds.x || p.x > q.bounds.z || p.y < q.bounds.y || p.y > q.bounds.w) cov = 0.0;
+            else cov = applyAliasing(capsuleCoverage(q.shape, q.extra.x, p), paintBits);
         } else {
             // 清晰内阴影（sigma < 0.3，例如 Apple Glass 1px 高光边）：无需 blurredRoundRect 解析积分
             float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);
@@ -715,8 +846,39 @@ fragment float4 quad_fragment(VOut in [[stage_in]],
                               texture2d<float> clipTex [[texture(2)]],
                               texture2d<float> dstTex [[texture(3)]])
 {
-    QuadInstance q = instances[in.instance];
+    if (in.fastKind == 1u) return in.color;
     float2 p = in.position.xy + u.target.xy;
+    if (in.fastKind == 3u) {
+        int2 ip = int2(floor(p));
+        float cov = coverageTex.read(uint2(ip + int2(in.data0.xy))).r;
+        return in.color * cov;
+    }
+    if (in.fastKind == 4u) {
+        bool inX = p.x >= in.data1.x && p.x <= in.data1.z;
+        bool inY = p.y >= in.data1.y && p.y <= in.data1.w;
+        if (inX && inY) return in.color;
+        if (inX || inY) return in.color * rectCoverage(in.data0, p);
+        float4 rx = instances[in.instance].radiiX;
+        float4 ry = instances[in.instance].radiiY;
+        return in.color * roundRectCoverage(in.data0, rx, ry, p);
+    }
+    if (in.fastKind == 2u) return in.color * rectCoverage(in.data0, p);
+    if (in.fastKind == 5u) return in.color * capsuleCoverage(in.data0, in.data1.x, p);
+    if (in.fastKind == 6u) {
+        bool inX = p.x >= in.data2.x && p.x <= in.data2.z;
+        bool inY = p.y >= in.data2.y && p.y <= in.data2.w;
+        if (inX || inY)
+            return in.color * clamp(rectCoverage(in.data0, p) - rectCoverage(in.data1, p), 0.0, 1.0);
+        float4 rx = instances[in.instance].radiiX;
+        float4 ry = instances[in.instance].radiiY;
+        float lw = in.data1.x - in.data0.x, lh = in.data1.y - in.data0.y;
+        float4 irx = max(rx - lw, 0.0), iry = max(ry - lh, 0.0);
+        float outer = roundRectCoverage(in.data0, rx, ry, p);
+        float inner = roundRectCoverage(in.data1, irx, iry, p);
+        return in.color * clamp(outer - inner, 0.0, 1.0);
+    }
+
+    QuadInstance q = instances[in.instance];
     int2 ip = int2(floor(p));
     uint shape = q.kinds.x;
     uint paintBits = q.kinds.y;
@@ -751,6 +913,11 @@ fragment float4 quad_fragment(VOut in [[stage_in]],
                 // 外阴影：被盒子完全盖住的像素不必求模糊
                 float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);
                 cov = box >= 1.0 ? 0.0 : shadowShape(q, p) * (1.0 - box);
+                break;
+            }
+            case 8u: {
+                if (p.x < q.bounds.x || p.x > q.bounds.z || p.y < q.bounds.y || p.y > q.bounds.w) cov = 0.0;
+                else cov = applyAliasing(capsuleCoverage(q.shape, q.extra.x, p), paintBits);
                 break;
             }
             default: {
@@ -926,6 +1093,11 @@ fragment float4 quad_fragment_fbfetch(VOut in [[stage_in]],
             case 5u: {
                 float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);
                 cov = box >= 1.0 ? 0.0 : shadowShape(q, p) * (1.0 - box);
+                break;
+            }
+            case 8u: {
+                if (p.x < q.bounds.x || p.x > q.bounds.z || p.y < q.bounds.y || p.y > q.bounds.w) cov = 0.0;
+                else cov = applyAliasing(capsuleCoverage(q.shape, q.extra.x, p), paintBits);
                 break;
             }
             default: {

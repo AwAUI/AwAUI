@@ -51,12 +51,12 @@ internal static class D3D11Mappings
     public static bool IsSwapchainFormat(GpuTextureFormat format) => format == GpuTextureFormat.Bgra8Unorm;
 
     /// <summary>
-    /// 实际创建的 DXGI 格式。RHI 的 <see cref="GpuTextureFormat.R8Unorm"/>（掩码 / 字形图集）在 D3D11 上
-    /// 存成 RGBA8：HLSL 的纹理静态类型必须与 SRV 的组件数一致（Metal 的 <c>texture2d&lt;float&gt;</c> 没有这个限制），
-    /// 固定管线在所有槽位都声明 <c>Texture2D&lt;float4&gt;</c>，因此掩码的覆盖率放在 R 通道、G/B = 0、A = 255。
+    /// 实际创建的 DXGI 格式。RHI 的 <see cref="GpuTextureFormat.R8Unorm"/>（掩码 / 字形图集）直接以原生
+    /// <c>DXGI_FORMAT_R8_UNORM</c> 创建，避免 CPU 4× 展开为 RGBA8 及 4× 显存/PCIe 带宽开销；
+    /// D3D11 规范保证 <c>R8_UNORM</c> SRV 绑定到 <c>Texture2D&lt;float4&gt;</c> 时硬件按 <c>(r, 0, 0, 1)</c> 读取，
+    /// 与 Metal 的 <c>texture2d&lt;float&gt;</c> 语义完全一致。
     /// </summary>
-    public static int ToPhysicalDxgiFormat(GpuTextureFormat format) =>
-        format == GpuTextureFormat.R8Unorm ? D3D11Constants.DxgiFormatR8G8B8A8Unorm : ToDxgiFormat(format);
+    public static int ToPhysicalDxgiFormat(GpuTextureFormat format) => ToDxgiFormat(format);
 
     /// <summary>把一行 R8 覆盖率展开为 RGBA8（与 R8_UNORM 被当作 float4 读取时的硬件默认值一致：r, 0, 0, 1）。</summary>
     public static void ExpandMaskRow(ReadOnlySpan<byte> source, Span<byte> destination, int width)
@@ -79,7 +79,7 @@ internal static class D3D11Mappings
             destination[x] = 4 * x < source.Length ? source[4 * x] : (byte)0;
     }
 
-    /// <summary>固定功能混合状态。Replace 关闭混合；PremultipliedOver 为 ONE / INV_SRC_ALPHA。</summary>
+    /// <summary>固定功能混合状态。Replace 关闭混合；PremultipliedOver 为 ONE / INV_SRC_ALPHA；Max 为 ONE / ONE + BLEND_OP_MAX。</summary>
     public static D3D11BlendDesc CreateBlendDesc(GpuBlendState state)
     {
         var desc = default(D3D11BlendDesc);
@@ -95,6 +95,16 @@ internal static class D3D11Mappings
             desc.RenderTarget0.SrcBlendAlpha = D3D11Constants.BlendOne;
             desc.RenderTarget0.DestBlendAlpha = D3D11Constants.BlendInvSrcAlpha;
             desc.RenderTarget0.BlendOpAlpha = D3D11Constants.BlendOpAdd;
+        }
+        else if (state == GpuBlendState.Max)
+        {
+            desc.RenderTarget0.BlendEnable = 1;
+            desc.RenderTarget0.SrcBlend = D3D11Constants.BlendOne;
+            desc.RenderTarget0.DestBlend = D3D11Constants.BlendOne;
+            desc.RenderTarget0.BlendOp = D3D11Constants.BlendOpMax;
+            desc.RenderTarget0.SrcBlendAlpha = D3D11Constants.BlendOne;
+            desc.RenderTarget0.DestBlendAlpha = D3D11Constants.BlendOne;
+            desc.RenderTarget0.BlendOpAlpha = D3D11Constants.BlendOpMax;
         }
         return desc;
     }

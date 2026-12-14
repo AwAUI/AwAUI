@@ -3,8 +3,60 @@
 
 // Lightweight specialized fragment shader for regular quads (no analytic blurred shadow, no filter, no advanced blend).
 void main() {
-    QuadInstance q = instances[inInstance];
+    if (inFastKind == 1u) {
+        outColor = inColor;
+        return;
+    }
     vec2 p = gl_FragCoord.xy + u.target.xy;
+    if (inFastKind == 3u) {
+        ivec2 ip = ivec2(floor(p));
+        float cov = texelFetch(uCoverageTex, ip + ivec2(inData0.xy), 0).r;
+        outColor = inColor * cov;
+        return;
+    }
+    if (inFastKind == 4u) {
+        bool inX = p.x >= inData1.x && p.x <= inData1.z;
+        bool inY = p.y >= inData1.y && p.y <= inData1.w;
+        if (inX && inY) {
+            outColor = inColor;
+            return;
+        }
+        if (inX || inY) {
+            outColor = inColor * rectCoverage(inData0, p);
+            return;
+        }
+        vec4 rx = instances[inInstance].radiiX;
+        vec4 ry = instances[inInstance].radiiY;
+        outColor = inColor * roundRectCoverage(inData0, rx, ry, p);
+        return;
+    }
+    if (inFastKind == 2u) {
+        outColor = inColor * rectCoverage(inData0, p);
+        return;
+    }
+    if (inFastKind == 5u) {
+        outColor = inColor * capsuleCoverage(inData0, inData1.x, p);
+        return;
+    }
+    if (inFastKind == 6u) {
+        bool inX = p.x >= inData2.x && p.x <= inData2.z;
+        bool inY = p.y >= inData2.y && p.y <= inData2.w;
+        if (inX || inY) {
+            outColor = inColor * clamp(rectCoverage(inData0, p) - rectCoverage(inData1, p), 0.0, 1.0);
+            return;
+        }
+        vec4 rx = instances[inInstance].radiiX;
+        vec4 ry = instances[inInstance].radiiY;
+        float lw = inData1.x - inData0.x, lh = inData1.y - inData0.y;
+        vec4 irx = max(rx - lw, vec4(0.0));
+        vec4 iry = max(ry - lh, vec4(0.0));
+        float outer = roundRectCoverage(inData0, rx, ry, p);
+        float inner = roundRectCoverage(inData1, irx, iry, p);
+        outColor = inColor * clamp(outer - inner, 0.0, 1.0);
+        return;
+    }
+
+    QuadInstance q = instances[inInstance];
     ivec2 ip = ivec2(floor(p));
     uint shape = q.kinds.x;
     uint paintBits = q.kinds.y;
@@ -28,6 +80,9 @@ void main() {
             ivec2 tc = ip + ivec2(q.tex.xy);
             if (q.tex.z > 0.0) tc = clamp(tc, ivec2(q.shape.xy), ivec2(q.shape.zw));
             cov = texelFetch(uCoverageTex, tc, 0).r;
+        } else if (shape == 8u) {
+            if (p.x < q.bounds.x || p.x > q.bounds.z || p.y < q.bounds.y || p.y > q.bounds.w) cov = 0.0;
+            else cov = applyAliasing(capsuleCoverage(q.shape, q.extra.x, p), paintBits);
         } else {
             // Crisp inset shadow (sigma < 0.3, e.g. 1px glass highlight): no analytic Gaussian integral.
             float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);

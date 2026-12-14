@@ -111,6 +111,12 @@ public static class QuadShape
     /// RadiiY = 输入图像在纹理中的有效范围 (x0, y0, x1, y1)，范围外读作透明黑。
     /// </summary>
     public const uint Filter = 7;
+
+    /// <summary>
+    /// 解析胶囊线段（圆端描边快路径）：Shape = (ax, ay, bx, by)，Extra.x = 半径（线宽 / 2，设备像素），
+    /// Extra.y = 0 表示未触及裁剪边界（免片元裁剪），1 表示需按 Bounds 裁剪。顶点着色器沿线段方向生成紧致旋转带状四边形。
+    /// </summary>
+    public const uint Capsule = 8;
 }
 
 /// <summary>

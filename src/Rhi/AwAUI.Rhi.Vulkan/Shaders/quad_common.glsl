@@ -46,6 +46,11 @@ layout(push_constant) uniform QuadUniforms {
 
 #ifndef PERSPECTIVE_QUAD
 layout(location = 0) flat in uint inInstance;
+layout(location = 1) flat in uint inFastKind;
+layout(location = 2) flat in vec4 inColor;
+layout(location = 3) flat in vec4 inData0;
+layout(location = 4) flat in vec4 inData1;
+layout(location = 5) flat in vec4 inData2;
 #endif
 layout(location = 0) out vec4 outColor;
 
@@ -56,6 +61,15 @@ float rectCoverage(vec4 r, vec2 p) {
     vec2 hi = min(p + 0.5, r.zw);
     vec2 o = max(hi - lo, vec2(0.0));
     return o.x * o.y;
+}
+
+float capsuleCoverage(vec4 seg, float r, vec2 p) {
+    vec2 a = seg.xy;
+    vec2 ab = seg.zw - a;
+    float ab2 = dot(ab, ab);
+    float t = ab2 > 1e-6 ? clamp(dot(p - a, ab) / ab2, 0.0, 1.0) : 0.0;
+    vec2 d = p - (a + ab * t);
+    return clamp(0.5 - (length(d) - r), 0.0, 1.0);
 }
 
 float halfPlaneCoverage(vec2 n, float s) {

@@ -234,10 +234,10 @@ public class D3D11InteropTests
     }
 
     [Fact]
-    public void Mask_formats_are_expanded_to_rgba8_for_d3d11_sampling()
+    public void Mask_formats_use_native_r8_unorm_for_d3d11_sampling()
     {
-        // HLSL 纹理类型必须与 SRV 的组件数一致，固定管线全部声明 Texture2D<float4>。
-        Assert.Equal(D3D11Constants.DxgiFormatR8G8B8A8Unorm, D3D11Mappings.ToPhysicalDxgiFormat(GpuTextureFormat.R8Unorm));
+        // D3D11 规范保证 DXGI_FORMAT_R8_UNORM SRV 绑定到 Texture2D<float4> 时硬件自动返回 (r, 0, 0, 1)。
+        Assert.Equal(D3D11Constants.DxgiFormatR8Unorm, D3D11Mappings.ToPhysicalDxgiFormat(GpuTextureFormat.R8Unorm));
         Assert.Equal(D3D11Constants.DxgiFormatR8G8B8A8Unorm, D3D11Mappings.ToPhysicalDxgiFormat(GpuTextureFormat.Rgba8Unorm));
         Assert.Equal(D3D11Constants.DxgiFormatB8G8R8A8Unorm, D3D11Mappings.ToPhysicalDxgiFormat(GpuTextureFormat.Bgra8Unorm));
     }

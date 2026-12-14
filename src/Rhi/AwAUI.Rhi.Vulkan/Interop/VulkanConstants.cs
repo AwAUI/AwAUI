@@ -225,6 +225,7 @@ internal static class VkConstants
     public const uint VK_BLEND_FACTOR_ONE = 1;
     public const uint VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA = 7;
     public const uint VK_BLEND_OP_ADD = 0;
+    public const uint VK_BLEND_OP_MAX = 4;
     public const uint VK_COLOR_COMPONENT_RGBA = 0x0000000F;
 
     // VkDynamicState

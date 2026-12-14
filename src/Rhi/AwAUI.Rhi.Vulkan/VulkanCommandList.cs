@@ -521,6 +521,7 @@ internal sealed class VulkanCommandList : GpuCommandList
                 }
                 _initialLayouts.Clear();
             }
+            _device.NoteSlotAborted(_slotIndex);
         }
         _disposed = true;
     }

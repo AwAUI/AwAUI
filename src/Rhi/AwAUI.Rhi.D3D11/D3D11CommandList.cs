@@ -1,6 +1,7 @@
 using System;
-using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
@@ -122,37 +123,9 @@ internal sealed class D3D11CommandList : GpuCommandList
             Bottom = (uint)region.Bottom,
             Back = 1,
         };
-        // 逻辑 R8（掩码 / 字形）在 D3D11 上存为 RGBA8，上传时按行展开（见 D3D11Mappings.ToPhysicalDxgiFormat）。
-        if (target.Format == GpuTextureFormat.R8Unorm)
-        {
-            UploadMaskTexture(target, region, data, rowBytes, in box);
-            return;
-        }
         fixed (byte* source = data)
         {
             unsafe { Com.UpdateSubresource(_context, target.Handle, 0, &box, source, (uint)rowBytes, 0); }
-        }
-    }
-
-    void UploadMaskTexture(D3D11Texture target, PixelRect region, ReadOnlySpan<byte> data, int rowBytes, in D3D11Box box)
-    {
-        int width = region.Width;
-        int height = region.Height;
-        int stride = width * 4;
-        byte[] temp = ArrayPool<byte>.Shared.Rent(stride * height);
-        try
-        {
-            for (int y = 0; y < height; y++)
-                D3D11Mappings.ExpandMaskRow(data.Slice(y * rowBytes, width), new Span<byte>(temp, y * stride, stride), width);
-            D3D11Box localBox = box;
-            fixed (byte* source = temp)
-            {
-                unsafe { Com.UpdateSubresource(_context, target.Handle, 0, &localBox, source, (uint)stride, 0); }
-            }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(temp);
         }
     }
 
@@ -190,8 +163,9 @@ internal sealed class D3D11CommandList : GpuCommandList
         var readback = new D3D11Readback(_device, rect.Size, target.Format);
         if (!rect.IsEmpty)
         {
-            IntPtr staging = _device.CreateStagingTexture(rect.Width, rect.Height, D3D11Mappings.ToPhysicalDxgiFormat(target.Format));
-            readback.AttachStaging(staging);
+            int physicalFormat = D3D11Mappings.ToPhysicalDxgiFormat(target.Format);
+            IntPtr staging = _device.RentStagingTexture(rect.Width, rect.Height, physicalFormat);
+            readback.AttachStaging(staging, rect.Width, rect.Height, physicalFormat);
             var box = new D3D11Box
             {
                 Left = (uint)rect.X,
@@ -232,6 +206,7 @@ internal sealed class D3D11CommandList : GpuCommandList
         IntPtr rtv = target.Rtv;
         IntPtr uniforms = _device.UniformBuffer;
         IntPtr bases = _device.BufferBasesBuffer;
+        IntPtr linearSampler = _device.Sampler(GpuSamplerFilter.Linear);
         unsafe
         {
             fixed (IntPtr* none = noneSpan)
@@ -243,11 +218,12 @@ internal sealed class D3D11CommandList : GpuCommandList
             Com.RSSetViewports(_context, 1, &viewport);
             Com.RSSetScissorRects(_context, 1, &full);
             Com.RSSetState(_context, _device.RasterizerState);
-            // 常量缓冲在通道开始时绑定；SetUniforms / SetBuffer 之后只更新内容。
+            // 常量缓冲在通道开始时绑定；SetUniforms / SetBuffer 之后只更新内容；s0 固定绑定线性采样器供滤镜/融合图层采样。
             Com.VSSetConstantBuffers(_context, 0, 1, &uniforms);
             Com.PSSetConstantBuffers(_context, 0, 1, &uniforms);
             Com.VSSetConstantBuffers(_context, 1, 1, &bases);
             Com.PSSetConstantBuffers(_context, 1, 1, &bases);
+            Com.PSSetSamplers(_context, 0, 1, &linearSampler);
         }
 
         if (desc.Load == GpuLoadAction.Clear)
@@ -448,6 +424,18 @@ internal sealed class D3D11RenderPass : GpuRenderPass
             {
                 Com.VSSetShader(context, _device.VertexShader);
                 Com.PSSetShader(context, _device.PixelShader);
+                _instanceWords = D3D11Shaders.InstanceWords;
+            }
+            else if (kind == GpuPipelineKind.QuadFast)
+            {
+                Com.VSSetShader(context, _device.VertexShader);
+                Com.PSSetShader(context, _device.PixelFastShader);
+                _instanceWords = D3D11Shaders.InstanceWords;
+            }
+            else if (kind == GpuPipelineKind.QuadFilter)
+            {
+                Com.VSSetShader(context, _device.VertexShader);
+                Com.PSSetShader(context, _device.PixelFilterShader);
                 _instanceWords = D3D11Shaders.InstanceWords;
             }
             else if (kind == GpuPipelineKind.PerspectiveQuad)
@@ -689,8 +677,30 @@ internal sealed class D3D11Submission : GpuSubmission
         if (_event != IntPtr.Zero)
         {
             int value = 0;
-            // flags = 0：允许运行时刷新命令缓冲并阻塞到查询数据可用。
-            int hr = unsafe(Com.GetData(_context, _event, &value, 4, 0));
+            // D3D11 GetData 即使 flags = 0 也不阻塞：GPU 未完成时会刷新命令缓冲并立即返回 S_FALSE(1)，必须轮询直到 S_OK 或错误。
+            // 前 2 ms 使用 SpinWait / Thread.Yield，避免 Windows 时钟粒度下 Thread.Sleep(1) 引入 2–4 ms 唤醒抖动；
+            // 超过 2 ms 的重帧再退避到 Sleep(1) 以免空转占满 CPU。
+            uint flags = 0;
+            int polls = 0;
+            long yieldDeadline = Stopwatch.GetTimestamp() + (Stopwatch.Frequency / 500);
+            int hr;
+            while (true)
+            {
+                hr = unsafe(Com.GetData(_context, _event, &value, 4, flags));
+                if (hr != D3D11Constants.S_FALSE) break;
+                flags = D3D11Constants.AsyncGetDataDoNotFlush;
+                polls++;
+                if ((polls & 15) == 0 && (_device.IsLost || _device.GetDeviceRemovedReason() != 0))
+                {
+                    _failed = true;
+                    _deviceLost = true;
+                    _error = "the Direct3D 11 device was removed while waiting for GPU completion";
+                    break;
+                }
+                if (polls <= 16) Thread.SpinWait(64);
+                else if (Stopwatch.GetTimestamp() < yieldDeadline) Thread.Yield();
+                else Thread.Sleep(1);
+            }
             if (hr < 0)
             {
                 _failed = true;
@@ -706,16 +716,26 @@ internal sealed class D3D11Submission : GpuSubmission
         if (_finished) return;
         _finished = true;
 
-        if (_timestampStart != IntPtr.Zero && _disjoint != IntPtr.Zero)
+        if (!_failed && _timestampStart != IntPtr.Zero && _disjoint != IntPtr.Zero)
         {
             var disjoint = default(D3D11QueryTimestampDisjoint);
             ulong start = 0, end = 0;
-            int h0, h1, h2;
-            unsafe
+            int h0 = D3D11Constants.S_FALSE, h1 = D3D11Constants.S_FALSE, h2 = D3D11Constants.S_FALSE;
+            for (int attempt = 0; attempt < 64; attempt++)
             {
-                h0 = Com.GetData(_context, _disjoint, &disjoint, (uint)sizeof(D3D11QueryTimestampDisjoint), D3D11Constants.AsyncGetDataDoNotFlush);
-                h1 = Com.GetData(_context, _timestampStart, &start, 8, D3D11Constants.AsyncGetDataDoNotFlush);
-                h2 = Com.GetData(_context, _timestampEnd, &end, 8, D3D11Constants.AsyncGetDataDoNotFlush);
+                unsafe
+                {
+                    if (h0 == D3D11Constants.S_FALSE)
+                        h0 = Com.GetData(_context, _disjoint, &disjoint, (uint)sizeof(D3D11QueryTimestampDisjoint), D3D11Constants.AsyncGetDataDoNotFlush);
+                    if (h1 == D3D11Constants.S_FALSE)
+                        h1 = Com.GetData(_context, _timestampStart, &start, 8, D3D11Constants.AsyncGetDataDoNotFlush);
+                    if (h2 == D3D11Constants.S_FALSE)
+                        h2 = Com.GetData(_context, _timestampEnd, &end, 8, D3D11Constants.AsyncGetDataDoNotFlush);
+                }
+                if (h0 != D3D11Constants.S_FALSE && h1 != D3D11Constants.S_FALSE && h2 != D3D11Constants.S_FALSE)
+                    break;
+                if (attempt < 16) Thread.SpinWait(64);
+                else Thread.Yield();
             }
             if (h0 == D3D11Constants.S_OK && h1 == D3D11Constants.S_OK && h2 == D3D11Constants.S_OK
                 && disjoint.Disjoint == 0 && disjoint.Frequency != 0 && end > start)
@@ -753,13 +773,22 @@ internal sealed class D3D11Readback : GpuReadback
     readonly D3D11Device _device;
     D3D11CommandList? _owner;
     IntPtr _staging;
+    int _stagingWidth;
+    int _stagingHeight;
+    int _stagingFormat;
 
     public D3D11Readback(D3D11Device device, PixelSize size, GpuTextureFormat format) : base(size, format)
     {
         _device = device;
     }
 
-    internal void AttachStaging(IntPtr staging) => _staging = staging;
+    internal void AttachStaging(IntPtr staging, int width, int height, int dxgiFormat)
+    {
+        _staging = staging;
+        _stagingWidth = width;
+        _stagingHeight = height;
+        _stagingFormat = dxgiFormat;
+    }
 
     internal void Attach(D3D11CommandList owner) => _owner = owner;
 
@@ -779,16 +808,6 @@ internal sealed class D3D11Readback : GpuReadback
         try
         {
             byte* source = (byte*)mapped.Data;
-            if (Format == GpuTextureFormat.R8Unorm)
-            {
-                // 暂存纹理是 RGBA8（见 D3D11Mappings.ToPhysicalDxgiFormat），读回时取 R 通道。
-                for (int y = 0; y < Size.Height; y++)
-                {
-                    var row = unsafe(new ReadOnlySpan<byte>(source + (long)y * mapped.RowPitch, 4 * RowBytes));
-                    D3D11Mappings.CollapseMaskRow(row, destination.Slice(y * destinationRowBytes, RowBytes), RowBytes);
-                }
-                return;
-            }
             for (int y = 0; y < Size.Height; y++)
             {
                 var row = unsafe(new ReadOnlySpan<byte>(source + (long)y * mapped.RowPitch, RowBytes));
@@ -803,7 +822,15 @@ internal sealed class D3D11Readback : GpuReadback
 
     public override void Dispose()
     {
-        Com.Release(_staging);
-        _staging = IntPtr.Zero;
+        if (_staging != IntPtr.Zero)
+        {
+            IntPtr s = _staging;
+            _staging = IntPtr.Zero;
+            // 若提交尚未完成或设备已丢失，直接释放避免覆盖在途复制；已完成则归还池化复用
+            if (_owner?.Submission is { IsCompleted: true })
+                _device.ReturnStagingTexture(s, _stagingWidth, _stagingHeight, _stagingFormat);
+            else
+                Com.Release(s);
+        }
     }
 }

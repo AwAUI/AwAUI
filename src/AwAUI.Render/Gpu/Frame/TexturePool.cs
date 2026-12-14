@@ -28,22 +28,26 @@ internal sealed class TexturePool : IDisposable
     public GpuTexture Rent(int width, int height, GpuTextureFormat format, long frame)
     {
         Entry? best = null;
+        int max = _device.Capabilities.MaxTextureSize;
+        int alignedW = Math.Min(max, Math.Max(width, Align(width)));
+        int alignedH = Math.Min(max, Math.Max(height, Align(height)));
         long need = (long)width * height;
+        // 至少允许复用与本次新分配同规格（alignedW × alignedH）的空闲纹理，避免细长区域（如 1280×60 对齐到 1280×256）
+        // 因 area > need * 4 而拒绝复用自己刚分配的纹理导致逐帧重建。
+        long maxReuseArea = Math.Max(need * 4, (long)alignedW * alignedH);
         foreach (var e in _entries)
         {
             var t = e.Texture;
             if (e.InUse || t.Format != format || t.Width < width || t.Height < height) continue;
             long area = (long)t.Width * t.Height;
-            if (area > need * 4 && area > 256 * 256) continue;
+            if (area > maxReuseArea && area > 256 * 256) continue;
             if (best is null || area < (long)best.Texture.Width * best.Texture.Height) best = e;
         }
         if (best is null)
         {
-            int max = _device.Capabilities.MaxTextureSize;
-            int w = Math.Min(max, Math.Max(width, Align(width))), h = Math.Min(max, Math.Max(height, Align(height)));
             best = new Entry
             {
-                Texture = _device.CreateTexture(new GpuTextureDesc(w, h, format, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled, "AwAUI offscreen")),
+                Texture = _device.CreateTexture(new GpuTextureDesc(alignedW, alignedH, format, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled, "AwAUI offscreen")),
             };
             _entries.Add(best);
         }

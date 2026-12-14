@@ -79,6 +79,8 @@ public enum GpuBlendState : byte
     Replace,
     /// <summary>预乘 alpha 的 SrcOver：dst = src + dst·(1 − src.a)。</summary>
     PremultipliedOver,
+    /// <summary>按通道取最大值：dst = max(src, dst)（用于 R8 覆盖率图层的无重叠联合合成）。</summary>
+    Max,
 }
 
 /// <summary>渲染通道开始时如何处理附件已有内容。</summary>

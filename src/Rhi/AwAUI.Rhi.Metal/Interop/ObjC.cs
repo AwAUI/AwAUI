@@ -281,6 +281,7 @@ internal static class Mtl
     public const ulong StoreActionStore = 1;
 
     public const ulong BlendFactorZero = 0, BlendFactorOne = 1, BlendFactorOneMinusSourceAlpha = 5;
+    public const ulong BlendOperationMax = 4;
 
     public const ulong PrimitiveTypeTriangleStrip = 4;
 

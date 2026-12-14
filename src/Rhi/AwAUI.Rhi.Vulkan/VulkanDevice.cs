@@ -23,8 +23,10 @@ public sealed unsafe class VulkanDevice : GpuDevice
 {
     internal const int MaxFramesInFlight = 3;
     internal const int DescriptorSetsPerPool = 256;
-    internal const int DefaultUploadChunkSize = 256 * 1024;
-    internal const int MaxRetainedUploadChunksPerSlot = 2;
+    internal const int DefaultUploadChunkSize = 512 * 1024;
+    internal const int MaxUploadChunkGrowSize = 4 * 1024 * 1024;
+    internal const long MaxRetainedUploadBytesPerSlot = 16L * 1024 * 1024;
+    internal const long UploadChunkIdleTtlEpochs = 120;
     internal const int MaxPooledReadbackBuffers = 4;
     internal const uint PushConstantSize = 32; // GpuQuadUniforms: 2 × vec4
 
@@ -81,6 +83,7 @@ public sealed unsafe class VulkanDevice : GpuDevice
     // Frame slots (3 frames in flight)
     internal readonly FrameSlot[] Slots;
     int _nextSlot;
+    int _recordingSlot = -1;
     int _lastSubmittedSlot = -1;
 
     // Texture layout tracking (flushed in one batched zero-alloc barrier before each RenderPass)
@@ -417,7 +420,9 @@ public sealed unsafe class VulkanDevice : GpuDevice
                 supportsFramebufferFetch: false,
                 supportsFusedFilterLayer: true,
                 supportsSpecializedPipelines: true,
-                supportsPerspectiveQuad: true);
+                supportsPerspectiveQuad: true,
+                supportsCapsuleQuad: true,
+                supportsMaxBlend: true);
 
             timestampPeriod = props.limits.timestampPeriod;
             minSsboAlign = NextPowerOfTwo((int)Math.Min(props.limits.minStorageBufferOffsetAlignment, 4096UL));
@@ -1141,7 +1146,16 @@ public sealed unsafe class VulkanDevice : GpuDevice
         _nextSlot = (_nextSlot + 1) % MaxFramesInFlight;
         var slot = Slots[slotIndex];
         slot.WaitAndReset();
-        return new VulkanCommandList(this, slot, slotIndex);
+        _recordingSlot = slotIndex;
+        try
+        {
+            return new VulkanCommandList(this, slot, slotIndex);
+        }
+        catch
+        {
+            _recordingSlot = -1;
+            throw;
+        }
     }
 
     public override void WaitIdle()
@@ -1151,7 +1165,7 @@ public sealed unsafe class VulkanDevice : GpuDevice
         if (!_lost)
             VulkanFormats.Check(res, "vkDeviceWaitIdle", this);
         for (int i = 0; i < Slots.Length; i++)
-            Slots[i].FlushDeferredDeletes();
+            if (i != _recordingSlot) Slots[i].FlushDeferredDeletes();
     }
 
     // ---------------------------------------------------------------- Surface creation helper
@@ -1775,11 +1789,40 @@ public sealed unsafe class VulkanDevice : GpuDevice
         },
     };
 
-    internal void NoteSlotSubmitted(int slotIndex) => _lastSubmittedSlot = slotIndex;
+    internal void NoteSlotSubmitted(int slotIndex)
+    {
+        if (_recordingSlot == slotIndex) _recordingSlot = -1;
+        _lastSubmittedSlot = slotIndex;
+    }
+
+    internal void NoteSlotAborted(int slotIndex)
+    {
+        if (_recordingSlot == slotIndex) _recordingSlot = -1;
+        if (_disposed) return;
+        var slot = Slots[slotIndex];
+        if (slot.DeferredDeletes.Count == 0) return;
+        // 命令列表未提交即丢弃：若前序已提交帧仍在执行，转移到该帧完成后再销毁；否则立即释放。
+        if (_lastSubmittedSlot >= 0 && _lastSubmittedSlot != slotIndex && Slots[_lastSubmittedSlot].IsInFlight)
+        {
+            Slots[_lastSubmittedSlot].DeferredDeletes.AddRange(slot.DeferredDeletes);
+            slot.DeferredDeletes.Clear();
+        }
+        else
+        {
+            slot.FlushDeferredDeletes();
+        }
+    }
 
     internal void ScheduleDestroyTexture(ulong framebuffer, ulong imageView, ulong image, ulong memory)
     {
         if (_disposed) return;
+        // 正在录制的命令缓冲（例如 MaskAtlas.EndFrame 在 commands.Submit 之前释放临时大路径页）
+        // 必须把销毁延后到该录制槽提交并执行完毕之后，防止 GPU 读到已释放的 VkImage/VkDeviceMemory 触发 DEVICE_LOST。
+        if (_recordingSlot >= 0)
+        {
+            Slots[_recordingSlot].DeferredDeletes.Add(new DeferredResource(framebuffer, imageView, image, 0, memory));
+            return;
+        }
         if (_lastSubmittedSlot >= 0 && Slots[_lastSubmittedSlot].IsInFlight)
         {
             Slots[_lastSubmittedSlot].DeferredDeletes.Add(new DeferredResource(framebuffer, imageView, image, 0, memory));
@@ -1791,6 +1834,11 @@ public sealed unsafe class VulkanDevice : GpuDevice
     internal void ScheduleDestroyBuffer(ulong buffer, ulong memory)
     {
         if (_disposed) return;
+        if (_recordingSlot >= 0)
+        {
+            Slots[_recordingSlot].DeferredDeletes.Add(new DeferredResource(0, 0, 0, buffer, memory));
+            return;
+        }
         if (_lastSubmittedSlot >= 0 && Slots[_lastSubmittedSlot].IsInFlight)
         {
             Slots[_lastSubmittedSlot].DeferredDeletes.Add(new DeferredResource(0, 0, 0, buffer, memory));
@@ -1949,6 +1997,7 @@ public sealed unsafe class VulkanDevice : GpuDevice
         readonly Dictionary<DescriptorSetKey, ulong> _descriptorCache = new();
         int _activeDescriptorPool;
         int _activeUploadBuffer;
+        long _slotEpoch;
         bool _inFlight;
         bool _disposed;
 
@@ -2043,14 +2092,24 @@ public sealed unsafe class VulkanDevice : GpuDevice
             _activeDescriptorPool = 0;
             _descriptorCache.Clear();
 
-            // 若上一帧峰值分配了过多上传块，回收超出常驻上限的额外块以防止显存长期滞留
-            while (_uploadBuffers.Count > MaxRetainedUploadChunksPerSlot)
+            _slotEpoch++;
+            // 按高水位字节上限（16 MB/槽）与空闲 TTL（120 轮次）保留上传块：
+            // 持续大上传（如高 DPI 路径/纹理）零逐帧 vkAllocateMemory；峰值回落后自动收缩，防显存长期滞留。
+            long retainedBytes = 0;
+            for (int i = 0; i < _uploadBuffers.Count; i++)
+                retainedBytes += _uploadBuffers[i].Length;
+            for (int i = _uploadBuffers.Count - 1; i >= 1; i--)
             {
-                int last = _uploadBuffers.Count - 1;
-                var extra = _uploadBuffers[last];
-                _uploadBuffers.RemoveAt(last);
-                if (extra.Memory != 0) _device.DeviceApi.UnmapMemory(_device.Handle, extra.Memory);
-                _device.DestroyResourceNow(0, 0, 0, extra.Buffer, extra.Memory);
+                var buf = _uploadBuffers[i];
+                bool expired = (_slotEpoch - buf.LastUsedEpoch) > UploadChunkIdleTtlEpochs;
+                bool overBudget = retainedBytes > MaxRetainedUploadBytesPerSlot;
+                if (expired || overBudget)
+                {
+                    retainedBytes -= buf.Length;
+                    _uploadBuffers.RemoveAt(i);
+                    if (buf.Memory != 0) _device.DeviceApi.UnmapMemory(_device.Handle, buf.Memory);
+                    _device.DestroyResourceNow(0, 0, 0, buf.Buffer, buf.Memory);
+                }
             }
             for (int i = 0; i < _uploadBuffers.Count; i++)
                 _uploadBuffers[i].Reset();
@@ -2106,12 +2165,16 @@ public sealed unsafe class VulkanDevice : GpuDevice
                 {
                     _activeUploadBuffer = i;
                     buffer = _uploadBuffers[i];
+                    buffer.LastUsedEpoch = _slotEpoch;
                     return new GpuBufferRange(buffer, offset, length);
                 }
             }
 
-            int chunkSize = Math.Max(DefaultUploadChunkSize, NextPowerOfTwo(allocLen + alignment));
+            int prevSize = _uploadBuffers.Count > 0 ? _uploadBuffers[_uploadBuffers.Count - 1].Length : DefaultUploadChunkSize / 2;
+            int grown = Math.Min(MaxUploadChunkGrowSize, Math.Max(DefaultUploadChunkSize, prevSize * 2));
+            int chunkSize = Math.Max(grown, NextPowerOfTwo(allocLen + alignment));
             var buf = _device.CreateUploadBuffer(chunkSize);
+            buf.LastUsedEpoch = _slotEpoch;
             _uploadBuffers.Add(buf);
             _activeUploadBuffer = _uploadBuffers.Count - 1;
             if (!buf.TryAllocate(allocLen, alignment, out offset))

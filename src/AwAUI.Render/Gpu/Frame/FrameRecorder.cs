@@ -1,7 +1,10 @@
 using System;
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Threading;
+using System.Threading.Tasks;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Commands;
 using AwAUI.Render.Gpu.Atlas;
@@ -64,7 +67,37 @@ internal sealed partial class FrameRecorder
     readonly Rasterizer _rasterizer = new();
     readonly PolyList _poly = new();
     readonly PolyList _scratch = new();
+    readonly PolylinePool _polylinePool = new();
     readonly ByteMaskSink _byteSink = new();
+    readonly List<PendingPathJob> _pendingPaths = new();
+    static readonly ConcurrentBag<PathRasterWorker> s_pathWorkers = new();
+
+    readonly struct PendingPathJob
+    {
+        public PendingPathJob(VectorPath path, Stroke? stroke, in Matrix3x2 ctm, PixelRect area, bool aa, AtlasSlot slot)
+        {
+            Path = path;
+            Stroke = stroke;
+            Ctm = ctm;
+            Area = area;
+            AntiAlias = aa;
+            Slot = slot;
+        }
+        public readonly VectorPath Path;
+        public readonly Stroke? Stroke;
+        public readonly Matrix3x2 Ctm;
+        public readonly PixelRect Area;
+        public readonly bool AntiAlias;
+        public readonly AtlasSlot Slot;
+    }
+
+    sealed class PathRasterWorker
+    {
+        public readonly Rasterizer Rasterizer = new();
+        public readonly PolyList Poly = new();
+        public readonly PolylinePool Polylines = new();
+        public readonly ByteMaskSink Sink = new();
+    }
     readonly GlyphRasterizer _glyphRasterizer;
     readonly ShadowRasterizer _shadows;
     // 单项 MRU 缓存：帧内连续字形串通常共享同一字体与字号，跳过每串 ConditionalWeakTable 与字典哈希查询
@@ -167,6 +200,8 @@ internal sealed partial class FrameRecorder
     readonly bool _supportsFusedFilterLayer;
     readonly bool _supportsSpecializedPipelines;
     readonly bool _supportsPerspectiveQuad;
+    readonly bool _supportsCapsuleQuad;
+    readonly bool _supportsMaxBlend;
     readonly int _maxTextureSize;
 
     public FrameRecorder(MaskAtlas atlas, GradientLuts luts, GlyphCache glyphCache, PathMaskCache pathCache, Action<string>? degraded, GpuCapabilities? capabilities = null)
@@ -185,6 +220,8 @@ internal sealed partial class FrameRecorder
         _supportsFusedFilterLayer = capabilities?.SupportsFusedFilterLayer ?? false;
         _supportsSpecializedPipelines = capabilities?.SupportsSpecializedPipelines ?? false;
         _supportsPerspectiveQuad = capabilities?.SupportsPerspectiveQuad ?? false;
+        _supportsCapsuleQuad = capabilities?.SupportsCapsuleQuad ?? false;
+        _supportsMaxBlend = capabilities?.SupportsMaxBlend ?? false;
         _maxTextureSize = capabilities?.MaxTextureSize > 0 ? capabilities.MaxTextureSize : 8192;
     }
 
@@ -472,9 +509,18 @@ internal sealed partial class FrameRecorder
             int index = graph.Add(q);
             _target.Ops.Add(graph.RentDrawOp(index, 1, default, default, null, GpuBlendState.Replace, bounds: area));
         }
-        if (!area.IsEmpty) Replay(list);
-        while (_visualSlotStack.Count > 0) PopVisualSlot();
-        while (_layers.Count > 0) PopLayer();
+        _pendingPaths.Clear();
+        try
+        {
+            if (!area.IsEmpty) Replay(list);
+            while (_visualSlotStack.Count > 0) PopVisualSlot();
+            while (_layers.Count > 0) PopLayer();
+            FlushPendingPaths();
+        }
+        finally
+        {
+            _pendingPaths.Clear();
+        }
         _visualSlots = null;
         _graph.FinalizeOrder();
         for (int i = 0; i < _clipPoolUsed; i++) _clipPool[i].ClearReferences();
@@ -593,8 +639,13 @@ internal sealed partial class FrameRecorder
                 case DrawOp.DrawLine:
                 {
                     var c = reader.Read<DrawLineCmd>();
-                    var path = new PathBuilder().MoveTo(c.P0).LineTo(c.P1).ToPath();
-                    StrokePath(path, c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa);
+                    var stroke = reader.GetResource<Stroke>(c.StrokeRef);
+                    var brush = reader.GetBrush(c.Paint);
+                    if (!TryEmitCapsuleLine(c.P0, c.P1, c.Paint, brush, stroke, aa))
+                    {
+                        var path = new PathBuilder().MoveTo(c.P0).LineTo(c.P1).ToPath();
+                        StrokePath(path, c.Paint, brush, stroke, aa);
+                    }
                     break;
                 }
                 case DrawOp.FillPath:
@@ -1777,12 +1828,271 @@ internal sealed partial class FrameRecorder
         }
     }
 
+    bool TryEmitCapsuleLine(Point p0, Point p1, in PaintData paint, object? brush, Stroke stroke, bool aa)
+    {
+        if (!_supportsCapsuleQuad || stroke.Dashes is not null || stroke.Cap != StrokeCap.Round || !(stroke.Width > 0f))
+            return false;
+        var ctm = _state.Ctm;
+        if (!IsPositiveScaleTranslate(ctm) || MathF.Abs(ctm.M11 - ctm.M22) > 1e-4f) return false;
+        var clip = _state.Clip;
+        if (clip.IsEmpty) return true;
+        var q = new GpuQuadInstance();
+        if (!SetPaint(ref q, paint, brush, out var lut, out var mode)) return true;
+
+        float scale = ctm.M11;
+        float radius = stroke.Width * 0.5f * scale;
+        float margin = radius + 1.5f;
+        float ax = p0.X * scale + ctm.M31, ay = p0.Y * scale + ctm.M32;
+        float bx = p1.X * scale + ctm.M31, by = p1.Y * scale + ctm.M32;
+        var segRect = PixelRect.RoundOut(new Rect(
+            MathF.Min(ax, bx) - margin, MathF.Min(ay, by) - margin,
+            MathF.Abs(bx - ax) + margin * 2f, MathF.Abs(by - ay) + margin * 2f));
+        var clipped = segRect.Intersect(clip.Bounds);
+        if (clipped.IsEmpty) return true;
+
+        q.Bounds = Box(clipped);
+        q.Shape = new Vector4(ax, ay, bx, by);
+        q.Extra = new Vector4(radius, clipped == segRect ? 0f : 1f, 0f, 0f);
+        q.Kinds.Shape = QuadShape.Capsule;
+        if (!aa) q.Kinds.Paint |= QuadPaint.Aliased;
+        Emit(ref q, default, lut, mode, clip);
+        return true;
+    }
+
+    bool TryEmitCapsuleStroke(VectorPath path, in PaintData paint, object? brush, Stroke stroke, bool aa)
+    {
+        if (!_supportsCapsuleQuad || stroke.Dashes is not null
+            || stroke.Cap != StrokeCap.Round || stroke.Join != StrokeJoin.Round || !(stroke.Width > 0f))
+            return false;
+
+        var ctm = _state.Ctm;
+        if (!IsPositiveScaleTranslate(ctm) || MathF.Abs(ctm.M11 - ctm.M22) > 1e-4f) return false;
+        var clip = _state.Clip;
+        if (clip.IsEmpty) return true;
+
+        var q = new GpuQuadInstance();
+        if (!SetPaint(ref q, paint, brush, out var lut, out var mode)) return true;
+
+        bool isOpaqueSolid = (brush is null || brush is SolidColorBrush)
+            && mode == BlendMode.SrcOver
+            && q.Color.W >= 1f;
+
+        float scale = ctm.M11;
+        float tx = ctm.M31, ty = ctm.M32;
+        float radius = stroke.Width * 0.5f * scale;
+        float margin = radius + 1.5f;
+        var area = PixelRect.RoundOut(path.Bounds.Inflate(stroke.Outset).TransformBounds(ctm)).Intersect(clip.Bounds);
+        if (area.IsEmpty) return true;
+
+        if (!isOpaqueSolid && (!_supportsMaxBlend || _layerDepth >= MaxLayerDepth || !FitsTexture(area)))
+            return false;
+
+        float tol = Flattener.DefaultTolerance / scale;
+        var cull = RasterContext.LocalCull(area, ctm, stroke);
+        Flattener.FlattenToPolylines(path, tol, cull, _polylinePool);
+
+        if (isOpaqueSolid)
+        {
+            q.Kinds.Shape = QuadShape.Capsule;
+            if (!aa) q.Kinds.Paint |= QuadPaint.Aliased;
+
+            bool allowFastBatch = !clip.HasMask && _cachedBackdropTarget is null && mode == BlendMode.SrcOver;
+            int clipShapeW = clip.ShapeIndex >= 0 ? clip.ShapeIndex + 1 : 0;
+            if (allowFastBatch && clipShapeW != 0) q.Clip.W = clipShapeW;
+            DrawFrameOp? batchOp = null;
+            var ops = _target.Ops;
+
+            for (int pi = 0; pi < _polylinePool.Count; pi++)
+            {
+                var pts = _polylinePool[pi].Points;
+                int n = pts.Count;
+                if (n == 0) continue;
+                if (n == 1)
+                {
+                    float ax = pts[0].X * scale + tx, ay = pts[0].Y * scale + ty;
+                    EmitCapsuleSegment(ref q, ax, ay, ax, ay, radius, margin, clip, lut, mode, allowFastBatch, ops, ref batchOp);
+                    continue;
+                }
+                int segCount = _polylinePool[pi].Closed ? n : n - 1;
+                for (int i = 0; i < segCount; i++)
+                {
+                    var p0 = pts[i];
+                    var p1 = pts[(i + 1) % n];
+                    float ax = p0.X * scale + tx, ay = p0.Y * scale + ty;
+                    float bx = p1.X * scale + tx, by = p1.Y * scale + ty;
+                    EmitCapsuleSegment(ref q, ax, ay, bx, by, radius, margin, clip, lut, mode, allowFastBatch, ops, ref batchOp);
+                }
+            }
+            return true;
+        }
+
+        // 半透明 / 渐变 / 非 SrcOver 混合的多段圆端描边：先用硬件 Max 混合把各胶囊段的无重叠联合覆盖率
+        // 渲染到离屏 R8Unorm 图层，再以 QuadShape.Mask 一次合成到当前目标（杜绝接头双重混合发亮，零 CPU 光栅化）。
+        int totalSegs = 0;
+        float singleAx = 0f, singleAy = 0f, singleBx = 0f, singleBy = 0f;
+        PixelRect tightRect = default;
+        for (int pi = 0; pi < _polylinePool.Count; pi++)
+        {
+            var pts = _polylinePool[pi].Points;
+            int n = pts.Count;
+            if (n == 0) continue;
+            if (n == 1)
+            {
+                float ax = pts[0].X * scale + tx, ay = pts[0].Y * scale + ty;
+                var clipped = CapsuleSegRect(ax, ay, ax, ay, margin).Intersect(clip.Bounds);
+                if (clipped.IsEmpty) continue;
+                tightRect = tightRect.IsEmpty ? clipped : tightRect.Union(clipped);
+                if (totalSegs == 0) { singleAx = ax; singleAy = ay; singleBx = ax; singleBy = ay; }
+                totalSegs++;
+                continue;
+            }
+            int segCount = _polylinePool[pi].Closed ? n : n - 1;
+            for (int i = 0; i < segCount; i++)
+            {
+                var p0 = pts[i];
+                var p1 = pts[(i + 1) % n];
+                float ax = p0.X * scale + tx, ay = p0.Y * scale + ty;
+                float bx = p1.X * scale + tx, by = p1.Y * scale + ty;
+                var clipped = CapsuleSegRect(ax, ay, bx, by, margin).Intersect(clip.Bounds);
+                if (clipped.IsEmpty) continue;
+                tightRect = tightRect.IsEmpty ? clipped : tightRect.Union(clipped);
+                if (totalSegs == 0) { singleAx = ax; singleAy = ay; singleBx = bx; singleBy = by; }
+                totalSegs++;
+            }
+        }
+        if (totalSegs == 0 || tightRect.IsEmpty) return true;
+
+        // 单段不存在接头重叠：直接绘制到当前目标，零离屏开销
+        if (totalSegs == 1)
+        {
+            var segRect = CapsuleSegRect(singleAx, singleAy, singleBx, singleBy, margin);
+            q.Bounds = Box(tightRect);
+            q.Shape = new Vector4(singleAx, singleAy, singleBx, singleBy);
+            q.Extra = new Vector4(radius, tightRect == segRect ? 0f : 1f, 0f, 0f);
+            q.Kinds.Shape = QuadShape.Capsule;
+            if (!aa) q.Kinds.Paint |= QuadPaint.Aliased;
+            Emit(ref q, default, lut, mode, clip);
+            return true;
+        }
+
+        if (!FitsTexture(tightRect)) return false;
+
+        var layer = _graph.RentTarget(tightRect);
+        layer.Format = GpuTextureFormat.R8Unorm;
+        _graph.Layers.Add(layer);
+
+        var cq = new GpuQuadInstance
+        {
+            Color = Vector4.One,
+            Extra = new Vector4(radius, 0f, 0f, 0f),
+            Kinds = new QuadKinds
+            {
+                Shape = QuadShape.Capsule,
+                Paint = aa ? QuadPaint.Solid : (QuadPaint.Solid | QuadPaint.Aliased),
+            },
+        };
+        var covPipeline = _supportsSpecializedPipelines ? GpuPipelineKind.QuadFast : GpuPipelineKind.Quad;
+        DrawFrameOp? covBatch = null;
+        for (int pi = 0; pi < _polylinePool.Count; pi++)
+        {
+            var pts = _polylinePool[pi].Points;
+            int n = pts.Count;
+            if (n == 0) continue;
+            if (n == 1)
+            {
+                float ax = pts[0].X * scale + tx, ay = pts[0].Y * scale + ty;
+                AppendCoverageCapsule(layer, ref cq, ax, ay, ax, ay, margin, tightRect, covPipeline, ref covBatch);
+                continue;
+            }
+            int segCount = _polylinePool[pi].Closed ? n : n - 1;
+            for (int i = 0; i < segCount; i++)
+            {
+                var p0 = pts[i];
+                var p1 = pts[(i + 1) % n];
+                float ax = p0.X * scale + tx, ay = p0.Y * scale + ty;
+                float bx = p1.X * scale + tx, by = p1.Y * scale + ty;
+                AppendCoverageCapsule(layer, ref cq, ax, ay, bx, by, margin, tightRect, covPipeline, ref covBatch);
+            }
+        }
+
+        _target.Ops.Add(_graph.RentRenderLayerOp(layer));
+        _dstOp = null;
+
+        q.Bounds = Box(tightRect);
+        q.Texture = new Vector4(-tightRect.X, -tightRect.Y, 0f, 0f);
+        q.Kinds.Shape = QuadShape.Mask;
+        Emit(ref q, layer, lut, mode, clip);
+        return true;
+    }
+
+    static PixelRect CapsuleSegRect(float ax, float ay, float bx, float by, float margin) =>
+        PixelRect.RoundOut(new Rect(
+            MathF.Min(ax, bx) - margin, MathF.Min(ay, by) - margin,
+            MathF.Abs(bx - ax) + margin * 2f, MathF.Abs(by - ay) + margin * 2f));
+
+    void AppendCoverageCapsule(
+        FrameTarget layer, ref GpuQuadInstance cq, float ax, float ay, float bx, float by,
+        float margin, PixelRect tightRect, GpuPipelineKind pipeline, ref DrawFrameOp? batchOp)
+    {
+        var clipped = CapsuleSegRect(ax, ay, bx, by, margin).Intersect(tightRect);
+        if (clipped.IsEmpty) return;
+        cq.Bounds = Box(clipped);
+        cq.Shape = new Vector4(ax, ay, bx, by);
+        int idx = _graph.Add(in cq);
+        if (batchOp is null)
+        {
+            batchOp = _graph.RentDrawOp(idx, 1, default, default, null, GpuBlendState.Max, null, pipeline, clipped);
+            layer.Ops.Add(batchOp);
+        }
+        else
+        {
+            _graph.AppendContiguousToDrawOp(batchOp, idx, clipped);
+        }
+        _instancePixels += (long)clipped.Width * clipped.Height;
+    }
+
+    void EmitCapsuleSegment(
+        ref GpuQuadInstance q, float ax, float ay, float bx, float by,
+        float radius, float margin, ClipInfo clip, LutSource lut, BlendMode mode,
+        bool allowFastBatch, List<FrameOp> ops, ref DrawFrameOp? batchOp)
+    {
+        var segRect = CapsuleSegRect(ax, ay, bx, by, margin);
+        var clipped = segRect.Intersect(clip.Bounds);
+        if (clipped.IsEmpty) return;
+
+        q.Bounds = Box(clipped);
+        q.Shape = new Vector4(ax, ay, bx, by);
+        q.Extra = new Vector4(radius, clipped == segRect ? 0f : 1f, 0f, 0f);
+
+        if (allowFastBatch && batchOp is not null)
+        {
+            int idx = _graph.Add(in q);
+            _graph.AppendContiguousToDrawOp(batchOp, idx, clipped);
+            _instancePixels += (long)clipped.Width * clipped.Height;
+        }
+        else
+        {
+            Emit(ref q, default, lut, mode, clip);
+            if (allowFastBatch && ops.Count > 0 && ops[ops.Count - 1] is DrawFrameOp tail
+                && tail.Last == _graph.InstanceCount - 1
+                && tail.Coverage.IsEmpty && tail.Lut.IsEmpty && tail.Clip is null)
+            {
+                batchOp = tail;
+            }
+            else
+            {
+                batchOp = null;
+            }
+        }
+    }
+
     void StrokePath(VectorPath path, in PaintData paint, object? brush, Stroke stroke, bool aa)
     {
         var clip = _state.Clip;
         if (clip.IsEmpty || path.IsEmpty) return;
         var ctm = _state.Ctm;
         if (ctm.MaxScale() <= 0) return;
+        if (TryEmitCapsuleStroke(path, paint, brush, stroke, aa)) return;
         var area = PixelRect.RoundOut(path.Bounds.Inflate(stroke.Outset).TransformBounds(ctm)).Intersect(clip.Bounds);
         if (area.IsEmpty) return;
         var q = new GpuQuadInstance();
@@ -1813,29 +2123,77 @@ internal sealed partial class FrameRecorder
         if (cacheable && _pathCache.TryGet(key, _frame, out slot)) return true;
         if (!Allocate(normArea.Width, normArea.Height, out slot)) return false;
 
-        _poly.Clear();
-        if (stroke is null)
-        {
-            Flattener.FlattenToPolygons(path, normCtm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(normArea, 1));
-        }
-        else
-        {
-            // 与软件后端相同：在局部空间展平与描边（非均匀缩放下线宽随之变形），再变换到设备空间；范围外的曲线以弦代替（虚线除外）、
-            // 虚线只在范围内生成
-            float tol = Flattener.DefaultTolerance / normCtm.MaxScale();
-            var cull = RasterContext.LocalCull(normArea, normCtm, stroke);
-            var lines = Flattener.FlattenToPolylines(path, tol, stroke.Dashes is null ? cull : null);
-            if (!Stroker.Stroke(lines, stroke, tol, _poly, stroke.Dashes is null ? null : cull))
-                Degrade($"Dash pattern produces more than {Stroker.MaxDashPieces} visible dashes; stroked as a solid line.");
-            _poly.Transform(normCtm);
-        }
-        slot.Clear();
-        _rasterizer.Fill(_poly, stroke is null ? path.FillRule : FillRule.NonZero, aa, normArea,
-            _byteSink.Reset(slot.Page.Shadow, slot.Offset, slot.Page.Width, normArea));
         slot.Commit();
         PathMasksRasterized++;
         if (cacheable && !slot.Page.IsTransient) _pathCache.Add(key, slot, _frame);
+
+        var job = new PendingPathJob(path, stroke, normCtm, normArea, aa, slot);
+        if (RasterContext.WorkBudgetOverride is not null)
+        {
+            // 预算/模糊测试模式：同步立即光栅化以便 OverBudget 在同一帧录制期间立刻截断。
+            if (RasterizePathJob(in job, _rasterizer, _poly, _polylinePool, _byteSink))
+                Degrade($"Dash pattern produces more than {Stroker.MaxDashPieces} visible dashes; stroked as a solid line.");
+            return true;
+        }
+        _pendingPaths.Add(job);
         return true;
+    }
+
+    void FlushPendingPaths()
+    {
+        int count = _pendingPaths.Count;
+        if (count == 0) return;
+        if (count == 1)
+        {
+            var job = _pendingPaths[0];
+            if (RasterizePathJob(in job, _rasterizer, _poly, _polylinePool, _byteSink))
+                Degrade($"Dash pattern produces more than {Stroker.MaxDashPieces} visible dashes; stroked as a solid line.");
+            return;
+        }
+
+        // 多条动态路径（每个 job 拥有互不重叠的 AtlasSlot 区域）：并行写入 Shadow 缓冲，逐像素与软件后端位一致。
+        var jobs = _pendingPaths;
+        long extraWork = 0;
+        int dashDegraded = 0;
+        Parallel.For(
+            0, count,
+            () => s_pathWorkers.TryTake(out var w) ? w : new PathRasterWorker(),
+            (i, _, worker) =>
+            {
+                worker.Rasterizer.Work = 0;
+                var job = jobs[i];
+                if (RasterizePathJob(in job, worker.Rasterizer, worker.Poly, worker.Polylines, worker.Sink))
+                    Volatile.Write(ref dashDegraded, 1);
+                Interlocked.Add(ref extraWork, worker.Rasterizer.Work);
+                return worker;
+            },
+            worker => s_pathWorkers.Add(worker));
+        _rasterizer.Work += extraWork;
+        if (dashDegraded != 0)
+            Degrade($"Dash pattern produces more than {Stroker.MaxDashPieces} visible dashes; stroked as a solid line.");
+    }
+
+    static bool RasterizePathJob(in PendingPathJob job, Rasterizer rasterizer, PolyList poly, PolylinePool polylines, ByteMaskSink sink)
+    {
+        bool dashDegraded = false;
+        poly.Clear();
+        if (job.Stroke is null)
+        {
+            Flattener.FlattenToPolygons(job.Path, job.Ctm, Flattener.DefaultTolerance, poly, CullRect.FromPixels(job.Area, 1));
+        }
+        else
+        {
+            float tol = Flattener.DefaultTolerance / job.Ctm.MaxScale();
+            var cull = RasterContext.LocalCull(job.Area, job.Ctm, job.Stroke);
+            Flattener.FlattenToPolylines(job.Path, tol, job.Stroke.Dashes is null ? cull : null, polylines);
+            if (!Stroker.Stroke(polylines, job.Stroke, tol, poly, job.Stroke.Dashes is null ? null : cull))
+                dashDegraded = true;
+            poly.Transform(job.Ctm);
+        }
+        job.Slot.Clear();
+        rasterizer.Fill(poly, job.Stroke is null ? job.Path.FillRule : FillRule.NonZero, job.AntiAlias, job.Area,
+            sink.Reset(job.Slot.Page.Shadow, job.Slot.Offset, job.Slot.Page.Width, job.Area));
+        return dashDegraded;
     }
 
     // ---------------------------------------------------------------- 盒阴影

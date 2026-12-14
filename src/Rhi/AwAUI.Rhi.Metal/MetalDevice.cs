@@ -119,7 +119,9 @@ public sealed class MetalDevice : GpuDevice
             supportsFramebufferFetch: _fragmentFbFetchFunction != IntPtr.Zero,
             supportsFusedFilterLayer: hasSpecialized,
             supportsSpecializedPipelines: hasSpecialized,
-            supportsPerspectiveQuad: hasPerspective);
+            supportsPerspectiveQuad: hasPerspective,
+            supportsCapsuleQuad: true,
+            supportsMaxBlend: true);
         // PerspectiveQuad 管线按需延迟构建（Pipeline() 首次访问时创建并写入归档），避免常规 2D 窗口冷启动编译 4 个 3D PSO。
     }
 
@@ -602,6 +604,16 @@ public sealed class MetalDevice : GpuDevice
                 SendVoid(a0, Sel("setSourceAlphaBlendFactor:"), Mtl.BlendFactorOne);
                 SendVoid(a0, Sel("setDestinationRGBBlendFactor:"), Mtl.BlendFactorOneMinusSourceAlpha);
                 SendVoid(a0, Sel("setDestinationAlphaBlendFactor:"), Mtl.BlendFactorOneMinusSourceAlpha);
+            }
+            else if (blend == GpuBlendState.Max)
+            {
+                SendBool(a0, Sel("setBlendingEnabled:"), 1);
+                SendVoid(a0, Sel("setRgbBlendOperation:"), Mtl.BlendOperationMax);
+                SendVoid(a0, Sel("setAlphaBlendOperation:"), Mtl.BlendOperationMax);
+                SendVoid(a0, Sel("setSourceRGBBlendFactor:"), Mtl.BlendFactorOne);
+                SendVoid(a0, Sel("setSourceAlphaBlendFactor:"), Mtl.BlendFactorOne);
+                SendVoid(a0, Sel("setDestinationRGBBlendFactor:"), Mtl.BlendFactorOne);
+                SendVoid(a0, Sel("setDestinationAlphaBlendFactor:"), Mtl.BlendFactorOne);
             }
             IntPtr error = IntPtr.Zero;
             using (AutoreleasePool.Push())

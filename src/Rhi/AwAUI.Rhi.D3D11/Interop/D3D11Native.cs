@@ -70,6 +70,7 @@ internal static class D3D11Constants
 
     // D3D11_BLEND_OP
     public const int BlendOpAdd = 1;
+    public const int BlendOpMax = 5;
 
     // D3D11_COLOR_WRITE_ENABLE_ALL
     public const byte ColorWriteEnableAll = 0x0F;

@@ -250,13 +250,14 @@ internal sealed class FrameEncoder : IDisposable
                     layer.Rendered = true;
                     continue;
                 }
-                long estBytes = (long)Math.Max(1, layer.Rect.Width) * Math.Max(1, layer.Rect.Height) * 4L;
+                long bpp = GpuTexture.BytesPerPixel(layer.Format);
+                long estBytes = (long)Math.Max(1, layer.Rect.Width) * Math.Max(1, layer.Rect.Height) * bpp;
                 if (hoistedCount > 0 && (hoistedCount >= MaxHoistLayers || hoistedBytes + estBytes > MaxHoistBytes))
                     break;
                 layer.Rendered = true;
-                layer.Texture = _pool.Rent(layer.Rect.Width, layer.Rect.Height, GpuTextureFormat.Rgba8Unorm, _frame);
+                layer.Texture = _pool.Rent(layer.Rect.Width, layer.Rect.Height, layer.Format, _frame);
                 EncodeTarget(layer, layer.FullCoverReplace ? GpuLoadAction.DontCare : GpuLoadAction.Clear, default);
-                hoistedBytes += (long)layer.Texture.Width * layer.Texture.Height * 4L;
+                hoistedBytes += (long)layer.Texture.Width * layer.Texture.Height * bpp;
                 hoistedCount++;
             }
         }

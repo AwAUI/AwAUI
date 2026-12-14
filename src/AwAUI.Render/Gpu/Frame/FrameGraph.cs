@@ -300,6 +300,9 @@ internal sealed class FrameTarget
 
     public GpuTexture? Texture { get; set; }
 
+    /// <summary>离屏图层的纹理像素格式（默认 RGBA8；半透明胶囊描边覆盖率图层使用 R8Unorm）。</summary>
+    public GpuTextureFormat Format { get; set; } = GpuTextureFormat.Rgba8Unorm;
+
     public List<FrameOp> Ops { get; } = new();
 
     /// <summary>编码时：还有多少个绘制操作要读取本目标的纹理（为 0 时归还给纹理池）。</summary>
@@ -318,6 +321,7 @@ internal sealed class FrameTarget
     {
         Rect = rect;
         Texture = texture;
+        Format = GpuTextureFormat.Rgba8Unorm;
         Ops.Clear();
         Uses = 0;
         Rendered = false;

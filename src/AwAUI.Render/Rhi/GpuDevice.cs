@@ -91,7 +91,9 @@ public sealed class GpuCapabilities
         bool supportsFramebufferFetch = false,
         bool supportsFusedFilterLayer = false,
         bool supportsSpecializedPipelines = false,
-        bool supportsPerspectiveQuad = false)
+        bool supportsPerspectiveQuad = false,
+        bool supportsCapsuleQuad = false,
+        bool supportsMaxBlend = false)
     {
         MaxTextureSize = maxTextureSize;
         SupportsGpuTimestamps = supportsGpuTimestamps;
@@ -99,6 +101,8 @@ public sealed class GpuCapabilities
         SupportsFusedFilterLayer = supportsFusedFilterLayer;
         SupportsSpecializedPipelines = supportsSpecializedPipelines;
         SupportsPerspectiveQuad = supportsPerspectiveQuad;
+        SupportsCapsuleQuad = supportsCapsuleQuad;
+        SupportsMaxBlend = supportsMaxBlend;
     }
 
     /// <summary>二维纹理的最大边长（像素）。</summary>
@@ -118,4 +122,10 @@ public sealed class GpuCapabilities
 
     /// <summary>是否支持 <see cref="GpuPipelineKind.PerspectiveQuad"/> 透视投影四边形管线（design/33 D63）。</summary>
     public bool SupportsPerspectiveQuad { get; }
+
+    /// <summary>是否支持 <see cref="QuadShape.Capsule"/> GPU 解析旋转胶囊线段快路径。</summary>
+    public bool SupportsCapsuleQuad { get; }
+
+    /// <summary>是否支持 <see cref="GpuBlendState.Max"/> 混合状态（用于 R8 覆盖率图层联合渲染半透明描边）。</summary>
+    public bool SupportsMaxBlend { get; }
 }

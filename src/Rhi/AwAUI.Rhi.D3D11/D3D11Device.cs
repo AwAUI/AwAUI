@@ -38,19 +38,43 @@ public sealed unsafe class D3D11Device : GpuDevice
     readonly IntPtr _factory;
     readonly IntPtr _vertexShader;
     readonly IntPtr _pixelShader;
+    readonly IntPtr _pixelFastShader;
+    IntPtr _pixelFilterShader;
     IntPtr _perspectiveVertexShader;
     IntPtr _perspectivePixelShader;
     readonly IntPtr _rasterizerState;
-    readonly IntPtr[] _blendStates = new IntPtr[2];
+    readonly IntPtr[] _blendStates = new IntPtr[3];
     readonly IntPtr[] _samplers = new IntPtr[2];
     readonly IntPtr _uniformBuffer;
     readonly IntPtr _bufferBasesBuffer;
     readonly Queue<D3D11Submission> _inFlight = new Queue<D3D11Submission>();
     readonly List<UploadChunk> _freeChunks = new List<UploadChunk>();
+    readonly List<StagingEntry> _freeStagingTextures = new List<StagingEntry>();
     readonly Stack<IntPtr> _freeEventQueries = new Stack<IntPtr>(MaxFramesInFlight + 1);
     readonly Stack<(IntPtr Disjoint, IntPtr Start, IntPtr End)> _freeTimestampQueries = new Stack<(IntPtr, IntPtr, IntPtr)>(MaxFramesInFlight + 1);
     D3D11RenderPass? _reusablePass;
     long _freeChunkBytes;
+    long _freeStagingBytes;
+
+    const int MaxFreeStagingTextures = 8;
+    const long MaxFreeStagingBytes = 16L << 20;
+
+    readonly struct StagingEntry
+    {
+        public StagingEntry(IntPtr texture, int width, int height, int dxgiFormat, long bytes)
+        {
+            Texture = texture;
+            Width = width;
+            Height = height;
+            DxgiFormat = dxgiFormat;
+            Bytes = bytes;
+        }
+        public readonly IntPtr Texture;
+        public readonly int Width;
+        public readonly int Height;
+        public readonly int DxgiFormat;
+        public readonly long Bytes;
+    }
     readonly string _name;
     readonly byte[] _adapterLuid;
     readonly GpuCapabilities _capabilities;
@@ -68,12 +92,15 @@ public sealed unsafe class D3D11Device : GpuDevice
         {
             _vertexShader = CreateShaderFromBytecode(device, D3D11Shaders.QuadVertexBytecode, D3D11Shaders.VertexProfile, vertex: true);
             _pixelShader = CreateShaderFromBytecode(device, D3D11Shaders.QuadFragmentBytecode, D3D11Shaders.FragmentProfile, vertex: false);
-            // 3D 透视着色器按需惰性创建（绝大多数 2D 应用永不触发），减少冷启动期驱动 DXBC→ISA 编译开销。
+            _pixelFastShader = CreateShaderFromBytecode(device, D3D11Shaders.QuadFastFragmentBytecode, D3D11Shaders.FragmentProfile, vertex: false);
+            // 滤镜与 3D 透视着色器按需惰性创建，减少冷启动期驱动 DXBC→ISA 编译开销。
 
             var blendReplace = D3D11Mappings.CreateBlendDesc(GpuBlendState.Replace);
             var blendOver = D3D11Mappings.CreateBlendDesc(GpuBlendState.PremultipliedOver);
+            var blendMax = D3D11Mappings.CreateBlendDesc(GpuBlendState.Max);
             _blendStates[(int)GpuBlendState.Replace] = CreateBlendState(&blendReplace);
             _blendStates[(int)GpuBlendState.PremultipliedOver] = CreateBlendState(&blendOver);
+            _blendStates[(int)GpuBlendState.Max] = CreateBlendState(&blendMax);
 
             var rasterizer = D3D11Mappings.CreateRasterizerDesc();
             Check(Com.CreateRasterizerState(device, &rasterizer, out _rasterizerState), "create the rasterizer state");
@@ -89,7 +116,11 @@ public sealed unsafe class D3D11Device : GpuDevice
             _capabilities = new GpuCapabilities(
                 maxTextureSize: 16384,
                 supportsGpuTimestamps: true,
-                supportsPerspectiveQuad: true);
+                supportsFusedFilterLayer: true,
+                supportsSpecializedPipelines: true,
+                supportsPerspectiveQuad: true,
+                supportsCapsuleQuad: true,
+                supportsMaxBlend: true);
         }
         catch
         {
@@ -298,6 +329,16 @@ public sealed unsafe class D3D11Device : GpuDevice
     internal IntPtr Factory => _factory;
     internal IntPtr VertexShader => _vertexShader;
     internal IntPtr PixelShader => _pixelShader;
+    internal IntPtr PixelFastShader => _pixelFastShader;
+    internal IntPtr PixelFilterShader
+    {
+        get
+        {
+            if (_pixelFilterShader == IntPtr.Zero)
+                _pixelFilterShader = CreateShaderFromBytecode(_device, D3D11Shaders.QuadFilterFragmentBytecode, D3D11Shaders.FragmentProfile, vertex: false);
+            return _pixelFilterShader;
+        }
+    }
     internal IntPtr PerspectiveVertexShader
     {
         get
@@ -724,6 +765,53 @@ public sealed unsafe class D3D11Device : GpuDevice
         return texture;
     }
 
+    internal IntPtr RentStagingTexture(int width, int height, int dxgiFormat)
+    {
+        for (int i = _freeStagingTextures.Count - 1; i >= 0; i--)
+        {
+            var e = _freeStagingTextures[i];
+            if (e.Width == width && e.Height == height && e.DxgiFormat == dxgiFormat)
+            {
+                _freeStagingTextures.RemoveAt(i);
+                _freeStagingBytes -= e.Bytes;
+                return e.Texture;
+            }
+        }
+        return CreateStagingTexture(width, height, dxgiFormat);
+    }
+
+    internal void ReturnStagingTexture(IntPtr texture, int width, int height, int dxgiFormat)
+    {
+        if (texture == IntPtr.Zero) return;
+        if (_disposed)
+        {
+            Com.Release(texture);
+            return;
+        }
+        long bpp = dxgiFormat switch
+        {
+            D3D11Constants.DxgiFormatR8Unorm => 1,
+            D3D11Constants.DxgiFormatR16G16B16A16Float => 8,
+            _ => 4,
+        };
+        long bytes = (long)width * height * bpp;
+        if (bytes > MaxFreeStagingBytes)
+        {
+            Com.Release(texture);
+            return;
+        }
+        while (_freeStagingTextures.Count >= MaxFreeStagingTextures || _freeStagingBytes + bytes > MaxFreeStagingBytes)
+        {
+            if (_freeStagingTextures.Count == 0) break;
+            var oldest = _freeStagingTextures[0];
+            _freeStagingTextures.RemoveAt(0);
+            _freeStagingBytes -= oldest.Bytes;
+            Com.Release(oldest.Texture);
+        }
+        _freeStagingTextures.Add(new StagingEntry(texture, width, height, dxgiFormat, bytes));
+        _freeStagingBytes += bytes;
+    }
+
     /// <summary>把一次写入映射到动态常量缓冲（MAP_WRITE_DISCARD），返回的指针在 Unmap 前有效。</summary>
     internal int MapDynamic(IntPtr buffer, out IntPtr data)
     {
@@ -788,6 +876,8 @@ public sealed unsafe class D3D11Device : GpuDevice
         Com.Release(_bufferBasesBuffer);
         Com.Release(_perspectivePixelShader);
         Com.Release(_perspectiveVertexShader);
+        Com.Release(_pixelFilterShader);
+        Com.Release(_pixelFastShader);
         Com.Release(_pixelShader);
         Com.Release(_vertexShader);
     }
@@ -800,6 +890,10 @@ public sealed unsafe class D3D11Device : GpuDevice
         foreach (var chunk in _freeChunks) ReleaseChunk(chunk);
         _freeChunks.Clear();
         _freeChunkBytes = 0;
+        for (int i = 0; i < _freeStagingTextures.Count; i++)
+            Com.Release(_freeStagingTextures[i].Texture);
+        _freeStagingTextures.Clear();
+        _freeStagingBytes = 0;
         while (_freeEventQueries.Count > 0) Com.Release(_freeEventQueries.Pop());
         while (_freeTimestampQueries.Count > 0)
         {
@@ -871,7 +965,7 @@ internal sealed class D3D11Texture : GpuTexture
     public IntPtr Rtv { get; }
     public IntPtr KeyedMutex { get; }
 
-    /// <summary>实际 DXGI 格式（逻辑 R8 掩码存为 RGBA8，见 <see cref="D3D11Mappings.ToPhysicalDxgiFormat"/>）。</summary>
+    /// <summary>实际 DXGI 格式（与 <see cref="D3D11Mappings.ToPhysicalDxgiFormat"/> 一致）。</summary>
     public int PhysicalFormat { get; }
 
     protected override void Release()

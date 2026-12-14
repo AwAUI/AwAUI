@@ -80,6 +80,17 @@ internal static class VulkanFormats
             alphaBlendOp = VkConstants.VK_BLEND_OP_ADD,
             colorWriteMask = VkConstants.VK_COLOR_COMPONENT_RGBA,
         },
+        GpuBlendState.Max => new VkPipelineColorBlendAttachmentState
+        {
+            blendEnable = VkConstants.VK_TRUE,
+            srcColorBlendFactor = VkConstants.VK_BLEND_FACTOR_ONE,
+            dstColorBlendFactor = VkConstants.VK_BLEND_FACTOR_ONE,
+            colorBlendOp = VkConstants.VK_BLEND_OP_MAX,
+            srcAlphaBlendFactor = VkConstants.VK_BLEND_FACTOR_ONE,
+            dstAlphaBlendFactor = VkConstants.VK_BLEND_FACTOR_ONE,
+            alphaBlendOp = VkConstants.VK_BLEND_OP_MAX,
+            colorWriteMask = VkConstants.VK_COLOR_COMPONENT_RGBA,
+        },
         _ => throw new ArgumentOutOfRangeException(nameof(blend), blend, "Unsupported blend state."),
     };
 
