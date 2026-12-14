@@ -222,13 +222,23 @@ internal static unsafe class WebView2Com
         }
     }
 
-    /// <summary>复制 CreateStreamOnHGlobal 创建的 IStream 当前 HGLOBAL 内容。</summary>
+    /// <summary>复制 CreateStreamOnHGlobal 创建的 IStream 实际已写入字节内容。</summary>
     public static byte[]? ReadHGlobalStreamBytes(IntPtr stream)
     {
         if (stream == IntPtr.Zero) return null;
         if (GetHGlobalFromStream(stream, out IntPtr hglobal) < 0 || hglobal == IntPtr.Zero) return null;
-        ulong length = GlobalSize(hglobal).ToUInt64();
+        ulong capacity = GlobalSize(hglobal).ToUInt64();
+        if (capacity == 0 || capacity > int.MaxValue) return null;
+
+        // IStream::Seek (vtable slot 5) with STREAM_SEEK_END (2) returns exact written byte length,
+        // avoiding trailing heap-aligned padding bytes from GlobalSize().
+        ulong length = capacity;
+        var seek = (delegate* unmanaged[Stdcall]<IntPtr, long, uint, ulong*, int>)GetVtableSlot(stream, 5);
+        ulong endPos = 0;
+        if (seek(stream, 0L, 2u, &endPos) >= 0 && endPos <= capacity)
+            length = endPos;
         if (length == 0 || length > int.MaxValue) return null;
+
         IntPtr data = GlobalLock(hglobal);
         if (data == IntPtr.Zero) return null;
         try

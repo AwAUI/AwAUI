@@ -273,13 +273,14 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
             return instance.CaptureSnapshotAsync(ct);
 
         var tcs = new TaskCompletionSource<Bitmap?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (ct.CanBeCanceled)
-            ct.Register(static s => ((TaskCompletionSource<Bitmap?>)s!).TrySetCanceled(), tcs);
-        dispatcher.Post(() => _ = CaptureSnapshotViaDispatcherAsync(instance, ct, tcs));
+        CancellationTokenRegistration ctr = ct.CanBeCanceled
+            ? ct.Register(static s => ((TaskCompletionSource<Bitmap?>)s!).TrySetCanceled(), tcs)
+            : default;
+        dispatcher.Post(() => _ = CaptureSnapshotViaDispatcherAsync(instance, ct, tcs, ctr));
         return tcs.Task;
     }
 
-    async Task CaptureSnapshotViaDispatcherAsync(WebViewInstance instance, CancellationToken ct, TaskCompletionSource<Bitmap?> tcs)
+    async Task CaptureSnapshotViaDispatcherAsync(WebViewInstance instance, CancellationToken ct, TaskCompletionSource<Bitmap?> tcs, CancellationTokenRegistration ctr)
     {
         Bitmap? bitmap = null;
         try
@@ -299,6 +300,10 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
         {
             bitmap?.Dispose();
             tcs.TrySetResult(null);
+        }
+        finally
+        {
+            ctr.Dispose();
         }
     }
 

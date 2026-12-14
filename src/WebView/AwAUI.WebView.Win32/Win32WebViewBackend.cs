@@ -686,8 +686,16 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             return Task.FromResult<Bitmap?>(null);
 
         var tcs = new TaskCompletionSource<Bitmap?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (ct.CanBeCanceled)
-            ct.Register(static s => ((TaskCompletionSource<Bitmap?>)s!).TrySetCanceled(), tcs);
+        CancellationTokenRegistration ctr = ct.CanBeCanceled
+            ? ct.Register(static s => ((TaskCompletionSource<Bitmap?>)s!).TrySetCanceled(), tcs)
+            : default;
+
+        IntPtr ownedStream = stream;
+        void ReleaseOwnedStream()
+        {
+            IntPtr s = Interlocked.Exchange(ref ownedStream, IntPtr.Zero);
+            if (s != IntPtr.Zero) WebView2Com.Release(s);
+        }
 
         var cb = WebView2ComCallback.CreateCompletedHandler(WebView2Guids.CapturePreviewCompletedHandler, hr =>
         {
@@ -695,15 +703,20 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             try
             {
                 if (hr >= 0 && !tcs.Task.IsCompleted)
-                    png = WebView2Com.ReadHGlobalStreamBytes(stream);
+                {
+                    IntPtr s = Volatile.Read(ref ownedStream);
+                    if (s != IntPtr.Zero)
+                        png = WebView2Com.ReadHGlobalStreamBytes(s);
+                }
             }
             finally
             {
-                WebView2Com.Release(stream);
+                ReleaseOwnedStream();
             }
 
             if (png is null || png.Length == 0)
             {
+                ctr.Dispose();
                 tcs.TrySetResult(null);
                 return;
             }
@@ -713,6 +726,7 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
                 Bitmap? bitmap = null;
                 try { bitmap = PngCodec.Decode(png); }
                 catch { }
+                finally { ctr.Dispose(); }
                 if (!tcs.TrySetResult(bitmap) && bitmap is not null)
                     bitmap.Dispose();
             });
@@ -724,7 +738,8 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
         cb.ReleaseManagedRef();
         if (callHr < 0)
         {
-            WebView2Com.Release(stream);
+            ReleaseOwnedStream();
+            ctr.Dispose();
             tcs.TrySetResult(null);
         }
         return tcs.Task;
