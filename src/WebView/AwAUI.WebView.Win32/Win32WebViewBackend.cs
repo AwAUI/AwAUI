@@ -6,7 +6,9 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Graphics;
+using AwAUI.Imaging;
 using AwAUI.Platform;
+using AwAUI.WebView;
 using AwAUI.WebView.Win32.Interop;
 
 namespace AwAUI.WebView.Win32;
@@ -30,6 +32,7 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
         WebViewCapabilities.CustomSchemes
         | WebViewCapabilities.PreloadScripts
         | WebViewCapabilities.DevTools
+        | WebViewCapabilities.SnapshotCapture
         | WebViewCapabilities.IncognitoProfile
         | WebViewCapabilities.TransparentBackground
         | WebViewCapabilities.ProcessCrashRecovery;
@@ -669,6 +672,58 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
         if (_disposed || _webView == IntPtr.Zero) return;
         // 通过内置 __awaui_dispatch 投递，确保与全平台 window.awaui.addEventListener 语义一致
         _ = EvaluateScriptAsync(WebViewBridgeProtocol.BuildDispatchCall(message), CancellationToken.None);
+    }
+
+    public override Task<Bitmap?> CaptureSnapshotAsync(CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return Task.FromCanceled<Bitmap?>(ct);
+        if (_disposed || _webView == IntPtr.Zero) return Task.FromResult<Bitmap?>(null);
+        if (WebView2Com.CreateStreamOnHGlobal(IntPtr.Zero, 1, out IntPtr stream) < 0 || stream == IntPtr.Zero)
+            return Task.FromResult<Bitmap?>(null);
+
+        var tcs = new TaskCompletionSource<Bitmap?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (ct.CanBeCanceled)
+            ct.Register(static s => ((TaskCompletionSource<Bitmap?>)s!).TrySetCanceled(), tcs);
+
+        var cb = WebView2ComCallback.CreateCompletedHandler(WebView2Guids.CapturePreviewCompletedHandler, hr =>
+        {
+            byte[]? png = null;
+            try
+            {
+                if (hr >= 0 && !tcs.Task.IsCompleted)
+                    png = WebView2Com.ReadHGlobalStreamBytes(stream);
+            }
+            finally
+            {
+                WebView2Com.Release(stream);
+            }
+
+            if (png is null || png.Length == 0)
+            {
+                tcs.TrySetResult(null);
+                return;
+            }
+
+            _ = Task.Run(() =>
+            {
+                Bitmap? bitmap = null;
+                try { bitmap = PngCodec.Decode(png); }
+                catch { }
+                if (!tcs.TrySetResult(bitmap) && bitmap is not null)
+                    bitmap.Dispose();
+            });
+        });
+
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, int, IntPtr, IntPtr, int>)
+            WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_CapturePreview);
+        int callHr = fn(_webView, 0, stream, cb.ComPointer);
+        cb.ReleaseManagedRef();
+        if (callHr < 0)
+        {
+            WebView2Com.Release(stream);
+            tcs.TrySetResult(null);
+        }
+        return tcs.Task;
     }
 
     public override void OpenDevTools()

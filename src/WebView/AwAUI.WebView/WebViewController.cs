@@ -26,6 +26,7 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
     WebViewState _state = WebViewState.Unattached;
     WebViewFailureReason _failureReason = WebViewFailureReason.None;
     string? _failureMessage;
+    WebViewCapabilities _capabilities = WebViewCapabilities.None;
     NativeViewHostElement? _hostElement;
     UIHost? _uiHost;
     WindowImpl? _instanceWindow;
@@ -58,6 +59,8 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
     public WebViewFailureReason FailureReason => _failureReason;
     /// <summary>Detailed message for the most recent initialization failure, or null when no failure has occurred.</summary>
     public string? FailureMessage => _failureMessage;
+    /// <summary>Capabilities advertised by the backend resolved for this controller (None before attachment).</summary>
+    public WebViewCapabilities Capabilities => _capabilities;
     public Uri? Source { get; private set; }
     public string Title { get; private set; } = string.Empty;
     public bool CanGoBack { get; private set; }
@@ -255,6 +258,50 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
         _pendingMessages.Add(message);
     }
 
+    /// <summary>
+    /// 截取当前页面为位图（调用方拥有返回的 Bitmap 并负责 Dispose）；未就绪、已释放或后端不支持快照时返回 null。
+    /// 可从后台线程调用：绑定宿主后会自动切回 UI 线程执行平台快照。
+    /// </summary>
+    public Task<Bitmap?> CaptureSnapshotAsync(CancellationToken ct = default)
+    {
+        if (ct.IsCancellationRequested) return Task.FromCanceled<Bitmap?>(ct);
+        var instance = _instance;
+        if (_state != WebViewState.Ready || instance is null) return Task.FromResult<Bitmap?>(null);
+
+        var dispatcher = _dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+            return instance.CaptureSnapshotAsync(ct);
+
+        var tcs = new TaskCompletionSource<Bitmap?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (ct.CanBeCanceled)
+            ct.Register(static s => ((TaskCompletionSource<Bitmap?>)s!).TrySetCanceled(), tcs);
+        dispatcher.Post(() => _ = CaptureSnapshotViaDispatcherAsync(instance, ct, tcs));
+        return tcs.Task;
+    }
+
+    async Task CaptureSnapshotViaDispatcherAsync(WebViewInstance instance, CancellationToken ct, TaskCompletionSource<Bitmap?> tcs)
+    {
+        Bitmap? bitmap = null;
+        try
+        {
+            if (!ct.IsCancellationRequested && _state == WebViewState.Ready && ReferenceEquals(_instance, instance))
+                bitmap = await instance.CaptureSnapshotAsync(ct).ConfigureAwait(false);
+
+            if (!tcs.TrySetResult(bitmap) && bitmap is not null)
+                bitmap.Dispose();
+        }
+        catch (OperationCanceledException)
+        {
+            bitmap?.Dispose();
+            tcs.TrySetCanceled(ct);
+        }
+        catch
+        {
+            bitmap?.Dispose();
+            tcs.TrySetResult(null);
+        }
+    }
+
     /// <summary>Airspace 弹窗兜底：截取当前网页位图并隐藏原生视图，弹窗关闭后调用 <see cref="ResumeFromSnapshot"/> 恢复。</summary>
     public async Task<bool> SuspendToSnapshotAsync(CancellationToken ct = default)
     {
@@ -262,7 +309,7 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
         var instance = _instance;
         if (_state != WebViewState.Ready || instance is null) return false;
         int manualGen = ++_manualFreezeGeneration;
-        var bitmap = await instance.CaptureSnapshotAsync(ct).ConfigureAwait(false);
+        var bitmap = await CaptureSnapshotAsync(ct).ConfigureAwait(false);
         if (bitmap is null) return false;
         var applied = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         RunOnUiThread(() =>
@@ -438,6 +485,7 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
         }
 
         var backend = WebViewRegistry.Resolve(uiHost.Window, explicitBackend);
+        _capabilities = backend?.Capabilities ?? WebViewCapabilities.None;
         if (backend is null)
         {
             FailInitialization(WebViewFailureReason.BackendNotRegistered, "No WebViewBackend has been registered.");

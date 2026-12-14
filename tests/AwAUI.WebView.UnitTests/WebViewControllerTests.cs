@@ -384,6 +384,80 @@ public sealed class WebViewControllerTests
     }
 
     [Fact]
+    public async Task Public_capture_snapshot_returns_independent_bitmap_and_respects_state_and_cancellation()
+    {
+        var backend = new HeadlessWebViewBackend();
+        var controller = new WebViewController();
+        Assert.Null(await controller.CaptureSnapshotAsync());
+
+        var view = new WebView
+        {
+            Controller = controller,
+            Backend = backend,
+            Style = "width: 300px; height: 200px;",
+        };
+        var (platform, _, host) = CreateTestHost(view);
+        try
+        {
+            platform.RunFrame();
+            Assert.Equal(WebViewState.Ready, controller.State);
+            Assert.True(controller.Capabilities.HasFlag(WebViewCapabilities.SnapshotCapture));
+            Assert.False(controller.IsFrozenToSnapshot);
+
+            using (var bitmap = await controller.CaptureSnapshotAsync())
+            {
+                Assert.NotNull(bitmap);
+                Assert.Equal(new PixelSize(4, 4), bitmap!.Size);
+            }
+            using (var bitmap = await view.CaptureSnapshotAsync())
+            {
+                Assert.NotNull(bitmap);
+            }
+            Assert.False(controller.IsFrozenToSnapshot);
+
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => controller.CaptureSnapshotAsync(cts.Token));
+        }
+        finally
+        {
+            host.Dispose();
+            controller.Dispose();
+        }
+        Assert.Null(await controller.CaptureSnapshotAsync());
+    }
+
+    [Fact]
+    public async Task Public_capture_snapshot_from_background_thread_marshals_to_ui_dispatcher()
+    {
+        var backend = new HeadlessWebViewBackend();
+        var controller = new WebViewController();
+        var (platform, _, host) = CreateTestHost(new WebView
+        {
+            Controller = controller,
+            Backend = backend,
+            Style = "width: 300px; height: 200px;",
+        });
+        try
+        {
+            platform.RunFrame();
+            var capture = Task.Run(async () => await controller.CaptureSnapshotAsync());
+            await WaitUntilAsync(() =>
+            {
+                platform.RunFrame();
+                return capture.IsCompleted;
+            });
+            using var bitmap = await capture;
+            Assert.NotNull(bitmap);
+        }
+        finally
+        {
+            host.Dispose();
+            controller.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task Static_folder_resource_handler_serves_files_and_blocks_path_traversal()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "awaui_wv_test_" + Guid.NewGuid().ToString("N"));

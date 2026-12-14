@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using AwAUI.Graphics;
 using AwAUI.Linux.Gtk;
 using AwAUI.Linux.Gtk.Interop;
 using AwAUI.Platform;
@@ -40,6 +41,7 @@ public sealed class LinuxWebViewBackend : WebViewBackend
         WebViewCapabilities.CustomSchemes
         | WebViewCapabilities.PreloadScripts
         | WebViewCapabilities.DevTools
+        | WebViewCapabilities.SnapshotCapture
         | WebViewCapabilities.TransparentBackground
         | WebViewCapabilities.ProcessCrashRecovery;
 
@@ -88,6 +90,7 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     static readonly IntPtr s_onTitleChangedPtr = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&OnTitleChanged;
     static readonly IntPtr s_onScriptMessagePtr = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&OnScriptMessage;
     static readonly IntPtr s_onEvalReadyPtr = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&OnEvalReady;
+    static readonly IntPtr s_onSnapshotReadyPtr = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&OnSnapshotReady;
 #else
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate void LoadChangedCallback(IntPtr webView, int loadEvent, IntPtr userData);
@@ -101,6 +104,8 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     delegate void ScriptMessageCallback(IntPtr ucm, IntPtr jsResultOrValue, IntPtr userData);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate void EvalReadyCallback(IntPtr sourceObject, IntPtr asyncResult, IntPtr userData);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate void SnapshotReadyCallback(IntPtr sourceObject, IntPtr asyncResult, IntPtr userData);
 
     static readonly LoadChangedCallback s_onLoadChanged = OnLoadChanged;
     static readonly LoadFailedCallback s_onLoadFailed = OnLoadFailed;
@@ -108,6 +113,7 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     static readonly NotifyTitleCallback s_onTitleChanged = OnTitleChanged;
     static readonly ScriptMessageCallback s_onScriptMessage = OnScriptMessage;
     static readonly EvalReadyCallback s_onEvalReady = OnEvalReady;
+    static readonly SnapshotReadyCallback s_onSnapshotReady = OnSnapshotReady;
 
     static readonly IntPtr s_onLoadChangedPtr = Marshal.GetFunctionPointerForDelegate(s_onLoadChanged);
     static readonly IntPtr s_onLoadFailedPtr = Marshal.GetFunctionPointerForDelegate(s_onLoadFailed);
@@ -115,12 +121,15 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     static readonly IntPtr s_onTitleChangedPtr = Marshal.GetFunctionPointerForDelegate(s_onTitleChanged);
     static readonly IntPtr s_onScriptMessagePtr = Marshal.GetFunctionPointerForDelegate(s_onScriptMessage);
     static readonly IntPtr s_onEvalReadyPtr = Marshal.GetFunctionPointerForDelegate(s_onEvalReady);
+    static readonly IntPtr s_onSnapshotReadyPtr = Marshal.GetFunctionPointerForDelegate(s_onSnapshotReady);
 #endif
 
     static readonly ConcurrentDictionary<IntPtr, LinuxWebViewInstance> s_byWidget = new();
     static readonly ConcurrentDictionary<IntPtr, LinuxWebViewInstance> s_byUcm = new();
     static readonly ConcurrentDictionary<long, (TaskCompletionSource<WebScriptResult> Tcs, bool IsEvaluateApi)> s_evalCalls = new();
+    static readonly ConcurrentDictionary<long, TaskCompletionSource<Bitmap?>> s_snapshotCalls = new();
     static long s_evalTokenSeq;
+    static long s_snapshotTokenSeq;
 
     readonly IWebViewEvents _events;
     readonly List<(IntPtr Target, ulong HandlerId)> _signalHandlers = new();
@@ -353,6 +362,31 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
         if (inspector != IntPtr.Zero) WebKitGtkNative.webkit_web_inspector_show(inspector);
     }
 
+    public override Task<Bitmap?> CaptureSnapshotAsync(CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return Task.FromCanceled<Bitmap?>(ct);
+        if (_disposed || _webView == IntPtr.Zero || !WebKitGtkNative.SupportsSnapshot)
+            return Task.FromResult<Bitmap?>(null);
+
+        var tcs = new TaskCompletionSource<Bitmap?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        long token = Interlocked.Increment(ref s_snapshotTokenSeq);
+        s_snapshotCalls[token] = tcs;
+        if (ct.CanBeCanceled)
+        {
+            ct.Register(static state =>
+            {
+                long id = (long)state!;
+                if (s_snapshotCalls.TryRemove(id, out var pending))
+                    pending.TrySetCanceled();
+            }, token);
+        }
+
+        // WEBKIT_SNAPSHOT_REGION_VISIBLE = 0, WEBKIT_SNAPSHOT_OPTIONS_NONE = 0
+        WebKitGtkNative.webkit_web_view_get_snapshot(
+            _webView, 0, 0, IntPtr.Zero, s_onSnapshotReadyPtr, new IntPtr(token));
+        return tcs.Task;
+    }
+
     public override void Dispose()
     {
         if (_disposed) return;
@@ -545,6 +579,61 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
             }
         }
         catch { }
+    }
+
+#if NET8_0_OR_GREATER
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+#endif
+    static void OnSnapshotReady(IntPtr sourceObject, IntPtr asyncResult, IntPtr userData)
+    {
+        long token = userData.ToInt64();
+        s_snapshotCalls.TryRemove(token, out var tcs);
+        IntPtr gError = IntPtr.Zero;
+        IntPtr surface = IntPtr.Zero;
+        try
+        {
+            if (WebKitGtkNative.webkit_web_view_get_snapshot_finish != null)
+                surface = WebKitGtkNative.webkit_web_view_get_snapshot_finish(sourceObject, asyncResult, &gError);
+
+            if (tcs is null || gError != IntPtr.Zero || surface == IntPtr.Zero)
+            {
+                tcs?.TrySetResult(null);
+                return;
+            }
+            if (WebKitGtkNative.cairo_surface_status != null && WebKitGtkNative.cairo_surface_status(surface) != 0)
+            {
+                tcs.TrySetResult(null);
+                return;
+            }
+
+            int width = WebKitGtkNative.cairo_image_surface_get_width(surface);
+            int height = WebKitGtkNative.cairo_image_surface_get_height(surface);
+            int stride = WebKitGtkNative.cairo_image_surface_get_stride(surface);
+            int format = WebKitGtkNative.cairo_image_surface_get_format(surface);
+            IntPtr data = WebKitGtkNative.cairo_image_surface_get_data(surface);
+            if (width <= 0 || height <= 0 || stride < width * 4 || (long)stride * height > int.MaxValue || data == IntPtr.Zero)
+            {
+                tcs.TrySetResult(null);
+                return;
+            }
+
+            var pixels = new ReadOnlySpan<byte>((void*)data, (int)((long)stride * height));
+            tcs.TrySetResult(CairoSnapshotConverter.Convert(width, height, stride, format, pixels, BitConverter.IsLittleEndian));
+        }
+        catch
+        {
+            tcs?.TrySetResult(null);
+        }
+        finally
+        {
+            if (surface != IntPtr.Zero && WebKitGtkNative.cairo_surface_destroy != null)
+                WebKitGtkNative.cairo_surface_destroy(surface);
+            if (gError != IntPtr.Zero)
+            {
+                if (WebKitGtkNative.g_error_free != null)
+                    WebKitGtkNative.g_error_free(gError);
+            }
+        }
     }
 
     static string ReadJscString(IntPtr jscVal, bool asJson)

@@ -48,6 +48,7 @@ public static class WebView2VtableSlots
     public const int WebView_add_ProcessFailed = 25;
     public const int WebView_AddScriptToExecuteOnDocumentCreated = 27;
     public const int WebView_ExecuteScript = 29;
+    public const int WebView_CapturePreview = 30;
     public const int WebView_Reload = 31;
     public const int WebView_PostWebMessageAsString = 33;
     public const int WebView_add_WebMessageReceived = 34;
@@ -95,6 +96,7 @@ internal static class WebView2Guids
     public static readonly Guid ICoreWebView2Environment10 = new("EE0EB9DF-6F12-46CE-B53F-3F47B9C928E0");
     public static readonly Guid ICoreWebView2NavigationCompletedEventArgs2 = new("FDF8B738-EE1E-4DB2-A329-8D7D7B74D792");
     public static readonly Guid CreateEnvironmentCompletedHandler = new("4E8A3389-C9D8-4BD2-B6B5-124FEE6CC14D");
+    public static readonly Guid CapturePreviewCompletedHandler = new("697E05E9-3D8F-45FA-96F4-8FFE1EDEDAF5");
     public static readonly Guid CreateControllerCompletedHandler = new("6C4819F3-C9B7-4260-8127-C9F5BDE7F68C");
     public static readonly Guid ExecuteScriptCompletedHandler = new("49511172-CC67-4BCA-9923-137112F4C4CC");
     public static readonly Guid NavigationStartingHandler = new("9ADBE429-F36D-432B-9DDC-F8881FBD76E3");
@@ -130,6 +132,21 @@ internal static unsafe class WebView2Com
 
     [DllImport("ole32.dll", ExactSpelling = true)]
     public static extern void CoTaskMemFree(IntPtr pv);
+
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    public static extern int CreateStreamOnHGlobal(IntPtr hGlobal, int fDeleteOnRelease, out IntPtr ppStm);
+
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    public static extern int GetHGlobalFromStream(IntPtr pStm, out IntPtr hGlobal);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    public static extern UIntPtr GlobalSize(IntPtr hMem);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    public static extern IntPtr GlobalLock(IntPtr hMem);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    public static extern int GlobalUnlock(IntPtr hMem);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     public static extern IntPtr CreateWindowExW(uint exStyle, char* cls, char* name, uint style,
@@ -204,6 +221,27 @@ internal static unsafe class WebView2Com
             CoTaskMemFree(pwstr);
         }
     }
+
+    /// <summary>复制 CreateStreamOnHGlobal 创建的 IStream 当前 HGLOBAL 内容。</summary>
+    public static byte[]? ReadHGlobalStreamBytes(IntPtr stream)
+    {
+        if (stream == IntPtr.Zero) return null;
+        if (GetHGlobalFromStream(stream, out IntPtr hglobal) < 0 || hglobal == IntPtr.Zero) return null;
+        ulong length = GlobalSize(hglobal).ToUInt64();
+        if (length == 0 || length > int.MaxValue) return null;
+        IntPtr data = GlobalLock(hglobal);
+        if (data == IntPtr.Zero) return null;
+        try
+        {
+            var bytes = new byte[(int)length];
+            Marshal.Copy(data, bytes, 0, bytes.Length);
+            return bytes;
+        }
+        finally
+        {
+            GlobalUnlock(hglobal);
+        }
+    }
 }
 
 /// <summary>
@@ -224,6 +262,12 @@ internal sealed unsafe class WebView2ComCallback : IDisposable
         (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint>)&OnAddRef,
         (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint>)&OnRelease,
         (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, int, IntPtr, int>)&OnInvokeHrPtr);
+
+    static readonly IntPtr s_vtblHr = AllocVtable(
+        (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, Guid*, IntPtr*, int>)&OnQueryInterface,
+        (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint>)&OnAddRef,
+        (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint>)&OnRelease,
+        (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, int, int>)&OnInvokeHr);
 #else
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate int QueryInterfaceDelegate(IntPtr self, Guid* iid, IntPtr* ppv);
@@ -235,12 +279,15 @@ internal sealed unsafe class WebView2ComCallback : IDisposable
     delegate int InvokePtrPtrDelegate(IntPtr self, IntPtr arg1, IntPtr arg2);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate int InvokeHrPtrDelegate(IntPtr self, int hr, IntPtr arg2);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int InvokeHrDelegate(IntPtr self, int hr);
 
     static readonly QueryInterfaceDelegate s_qi = OnQueryInterface;
     static readonly AddRefDelegate s_addRef = OnAddRef;
     static readonly ReleaseDelegate s_release = OnRelease;
     static readonly InvokePtrPtrDelegate s_invokePtrPtr = OnInvokePtrPtr;
     static readonly InvokeHrPtrDelegate s_invokeHrPtr = OnInvokeHrPtr;
+    static readonly InvokeHrDelegate s_invokeHr = OnInvokeHr;
 
     static readonly IntPtr s_vtblPtrPtr = AllocVtable(
         Marshal.GetFunctionPointerForDelegate(s_qi),
@@ -253,33 +300,45 @@ internal sealed unsafe class WebView2ComCallback : IDisposable
         Marshal.GetFunctionPointerForDelegate(s_addRef),
         Marshal.GetFunctionPointerForDelegate(s_release),
         Marshal.GetFunctionPointerForDelegate(s_invokeHrPtr));
+
+    static readonly IntPtr s_vtblHr = AllocVtable(
+        Marshal.GetFunctionPointerForDelegate(s_qi),
+        Marshal.GetFunctionPointerForDelegate(s_addRef),
+        Marshal.GetFunctionPointerForDelegate(s_release),
+        Marshal.GetFunctionPointerForDelegate(s_invokeHr));
 #endif
 
     readonly Guid _iid;
     readonly Action<IntPtr, IntPtr>? _ptrPtrAction;
     readonly Action<int, IntPtr>? _hrPtrAction;
+    readonly Action<int>? _hrAction;
     GCHandle _selfHandle;
     IntPtr _comBlock;
     int _refCount;
     int _managedRefReleased;
 
-    WebView2ComCallback(Guid iid, Action<IntPtr, IntPtr>? ptrPtrAction, Action<int, IntPtr>? hrPtrAction)
+    WebView2ComCallback(Guid iid, Action<IntPtr, IntPtr>? ptrPtrAction, Action<int, IntPtr>? hrPtrAction, Action<int>? hrAction)
     {
         _iid = iid;
         _ptrPtrAction = ptrPtrAction;
         _hrPtrAction = hrPtrAction;
+        _hrAction = hrAction;
         _refCount = 1;
         _selfHandle = GCHandle.Alloc(this, GCHandleType.Normal);
         _comBlock = Marshal.AllocHGlobal(IntPtr.Size * 2);
-        Marshal.WriteIntPtr(_comBlock, 0, hrPtrAction is not null ? s_vtblHrPtr : s_vtblPtrPtr);
+        IntPtr vtbl = hrAction is not null ? s_vtblHr : (hrPtrAction is not null ? s_vtblHrPtr : s_vtblPtrPtr);
+        Marshal.WriteIntPtr(_comBlock, 0, vtbl);
         Marshal.WriteIntPtr(_comBlock, IntPtr.Size, GCHandle.ToIntPtr(_selfHandle));
     }
 
     public static WebView2ComCallback CreateCompletedHandler(Guid iid, Action<int, IntPtr> onInvoke) =>
-        new(iid, null, onInvoke);
+        new(iid, null, onInvoke, null);
+
+    public static WebView2ComCallback CreateCompletedHandler(Guid iid, Action<int> onInvoke) =>
+        new(iid, null, null, onInvoke);
 
     public static WebView2ComCallback CreateEventHandler(Guid iid, Action<IntPtr, IntPtr> onInvoke) =>
-        new(iid, onInvoke, null);
+        new(iid, onInvoke, null, null);
 
     public IntPtr ComPointer => _comBlock;
 
@@ -380,6 +439,19 @@ internal sealed unsafe class WebView2ComCallback : IDisposable
         try
         {
             FromSelf(self)._hrPtrAction?.Invoke(hr, arg2);
+            return WebView2Com.S_OK;
+        }
+        catch { return WebView2Com.E_FAIL; }
+    }
+
+#if NET8_0_OR_GREATER
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+#endif
+    static int OnInvokeHr(IntPtr self, int hr)
+    {
+        try
+        {
+            FromSelf(self)._hrAction?.Invoke(hr);
             return WebView2Com.S_OK;
         }
         catch { return WebView2Com.E_FAIL; }
