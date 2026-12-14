@@ -32,6 +32,9 @@ public sealed unsafe class Win32TextInput : TextInputMethod
     IntPtr _himc;
     /// <summary>当前窗口是否关联着输入上下文（自建的，或后备路径由系统创建的）。</summary>
     bool _associated;
+    bool _clientSyncPosted;
+    bool _cancelPending;
+    bool _updateWindowsPosted;
 
     internal Win32TextInput(Win32Window window) => _window = window;
 
@@ -42,8 +45,44 @@ public sealed unsafe class Win32TextInput : TextInputMethod
     {
         var hwnd = _window.Handle;
         if (hwnd == IntPtr.Zero) return;
-        if (oldClient is not null) Cancel(hwnd);
-        if (newClient is not null)
+        // 绘制回调内同步调用 IMM32 / TSF（ImmAssociateContext 等）在 Windows 10/11 上可能进入 COM STA 模态循环并重入 WndProc。
+        // TextInputMethod.Client 已同步更新，把原生 HIMC 切换推迟到当前帧结束后的下一次消息循环合并执行。
+        if (_window.IsInPaint)
+        {
+            if (oldClient is not null) _cancelPending = true;
+            if (!_clientSyncPosted)
+            {
+                _clientSyncPosted = true;
+                _window.Platform.Dispatcher.Post(FlushDeferredClientChange);
+            }
+            return;
+        }
+        ApplyClientChange(hwnd, cancelPrevious: oldClient is not null || _cancelPending);
+    }
+
+    void FlushDeferredClientChange()
+    {
+        _clientSyncPosted = false;
+        var hwnd = _window.Handle;
+        if (hwnd == IntPtr.Zero)
+        {
+            _cancelPending = false;
+            return;
+        }
+        if (_window.IsInPaint)
+        {
+            _clientSyncPosted = true;
+            _window.Platform.Dispatcher.Post(FlushDeferredClientChange);
+            return;
+        }
+        ApplyClientChange(hwnd, cancelPrevious: _cancelPending);
+    }
+
+    void ApplyClientChange(IntPtr hwnd, bool cancelPrevious)
+    {
+        _cancelPending = false;
+        if (cancelPrevious) Cancel(hwnd);
+        if (Client is not null)
         {
             Associate(hwnd);
             UpdateWindows();
@@ -105,7 +144,33 @@ public sealed unsafe class Win32TextInput : TextInputMethod
         return true;
     }
 
-    public override void NotifyStateChanged() => UpdateWindows();
+    public override void NotifyStateChanged()
+    {
+        if (_window.Handle == IntPtr.Zero || Client is null || !UsesInputMethod) return;
+        if (_window.IsInPaint)
+        {
+            if (!_updateWindowsPosted)
+            {
+                _updateWindowsPosted = true;
+                _window.Platform.Dispatcher.Post(FlushDeferredUpdateWindows);
+            }
+            return;
+        }
+        UpdateWindows();
+    }
+
+    void FlushDeferredUpdateWindows()
+    {
+        _updateWindowsPosted = false;
+        if (_window.Handle == IntPtr.Zero || Client is null || !UsesInputMethod) return;
+        if (_window.IsInPaint)
+        {
+            _updateWindowsPosted = true;
+            _window.Platform.Dispatcher.Post(FlushDeferredUpdateWindows);
+            return;
+        }
+        UpdateWindows();
+    }
 
     public override void ResetComposition()
     {

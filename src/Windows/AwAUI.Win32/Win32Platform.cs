@@ -282,28 +282,19 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
             // GetMessageW 返回 0 表示 WM_QUIT，-1 表示错误
             while (User32.GetMessageW(&msg, IntPtr.Zero, 0, 0) > 0)
             {
-                User32.TranslateMessage(&msg); // 由 WM_KEYDOWN 生成 WM_CHAR
-                User32.DispatchMessageW(&msg);
-                // 鼠标移动合并：拖动时每次移动都会派发指针事件并请求一帧，队列里积压的旧位置已经没有用；
-                // 只派发最后一个位置，让消息队列尽快空出来给 WM_PAINT（合成消息在队列空时才产生），
-                // 避免高频输入把绘制饿死。只合并队首连续的移动：按下 / 抬起 / 离开等消息不跳序。
+                // 鼠标移动合并（派发前先吞掉队首同窗口连续的 WM_MOUSEMOVE，只派发最后一个位置）：
+                // 避免既派发首条又派发末条导致 2x 命中测试与 :hover 重算，并让队列尽快空出来给 WM_PAINT。
+                // 只合并队首连续的移动：按下 / 抬起 / 离开等消息严格保持顺序。
                 if (msg.message == WM_MOUSEMOVE)
                 {
-                    MSG latest = default;
-                    bool any = false;
-                    while (true)
+                    MSG next;
+                    while (User32.PeekMessageW(&next, msg.hwnd, 0, 0, PM_NOREMOVE) != 0 && next.message == WM_MOUSEMOVE)
                     {
-                        MSG next;
-                        if (User32.PeekMessageW(&next, msg.hwnd, 0, 0, PM_NOREMOVE) == 0 || next.message != WM_MOUSEMOVE) break;
-                        User32.PeekMessageW(&latest, msg.hwnd, 0, 0, PM_REMOVE);
-                        any = true;
-                    }
-                    if (any)
-                    {
-                        User32.TranslateMessage(&latest);
-                        User32.DispatchMessageW(&latest);
+                        if (User32.PeekMessageW(&msg, msg.hwnd, 0, 0, PM_REMOVE) == 0) break;
                     }
                 }
+                User32.TranslateMessage(&msg); // 由 WM_KEYDOWN 生成 WM_CHAR
+                User32.DispatchMessageW(&msg);
             }
         }
         finally

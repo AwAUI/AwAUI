@@ -46,7 +46,15 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     double _lastScale;
     bool _inPaint;
     bool _framePending;
-    bool _lastPaintPresentedGpu;
+    bool _frameTimerArmed;
+    int _reentrantPaintLogCount;
+    string? _pendingTitle;
+    bool _titleUpdatePosted;
+    long _lastPaintTimestamp;
+    static readonly UIntPtr FrameTimerId = new(0x4157);
+
+    /// <summary>当前是否正在执行 WM_PAINT 帧回调（用于推迟可能触发 COM/TSF/UIA 重入的原生存取）。</summary>
+    internal bool IsInPaint => _inPaint;
     bool _closed;
     bool _shown;
     bool _fullScreen;
@@ -64,8 +72,9 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     Point _lastPosition;
     /// <summary>WM_POINTER 触点仍在接触的 pointerId（多点触摸 / 笔；隐式捕获由系统完成）。</summary>
     readonly HashSet<uint> _activePointerContacts = new();
-    /// <summary>见过 WM_POINTER 的触摸 / 笔后，过滤系统为它们合成的鼠标兼容消息，避免同一输入重复派发。</summary>
-    bool _sawNonMousePointer;
+    /// <summary>最近一次收到 WM_POINTER 触摸 / 笔消息的时间戳（Stopwatch ticks）；仅在短窗口内抑制系统合成鼠标消息，避免远程桌面/虚拟屏永久屏蔽鼠标。</summary>
+    long _lastNonMousePointerTicks;
+    static readonly long SyntheticMouseSuppressWindowTicks = System.Diagnostics.Stopwatch.Frequency / 2;
     Utf16Assembler _chars;
     /// <summary>刚由输入法提交结果串：随后投递的 WM_CHAR 是同一结果，丢弃（下一次 WM_KEYUP 清除）。</summary>
     bool _ignoreWmChar;
@@ -284,6 +293,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (_closed || _hwnd == IntPtr.Zero) return;
         var copy = rect; // in 参数不能被 lambda 捕获
         if (!_platform.Dispatcher.CheckAccess()) { _platform.Dispatcher.Post(() => Invalidate(copy)); return; }
+        if (_inPaint) { _framePending = true; return; }
         if (copy.IsEmpty || !copy.IsFinite)
         {
             User32.InvalidateRect(_hwnd, null, 0);
@@ -635,6 +645,13 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     {
         if (_directManipulationAttempted || _closed || _hwnd == IntPtr.Zero) return;
         _directManipulationAttempted = true;
+        try
+        {
+            var flag = Environment.GetEnvironmentVariable("AWAUI_WIN32_DIRECTMANIPULATION");
+            if (flag is not null && (flag.Trim() == "0" || string.Equals(flag.Trim(), "false", StringComparison.OrdinalIgnoreCase)))
+                return;
+        }
+        catch (System.Security.SecurityException) { }
         if (!_platform.OleAvailable) return;
         _directManipulation = Win32DirectManipulation.TryCreate(this, _hwnd, _clientPx.Width, _clientPx.Height);
     }
@@ -896,8 +913,49 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     public override void SetTitle(string title)
     {
-        if (_closed) return;
-        fixed (char* p = title ?? "")
+        if (_closed || _hwnd == IntPtr.Zero) return;
+        string value = title ?? "";
+        if (!_platform.Dispatcher.CheckAccess()) { _platform.Dispatcher.Post(() => SetTitle(value)); return; }
+        // 绘制期间同步调用 SetWindowTextW 会发送 WM_SETTEXT，并可能唤醒 UIA/外壳钩子导致重入；推迟到本帧之后合并应用。
+        if (_inPaint)
+        {
+            _pendingTitle = value;
+            if (!_titleUpdatePosted)
+            {
+                _titleUpdatePosted = true;
+                _platform.Dispatcher.Post(FlushPendingTitle);
+            }
+            return;
+        }
+        _pendingTitle = null;
+        ApplyWindowTitle(value);
+    }
+
+    void FlushPendingTitle()
+    {
+        _titleUpdatePosted = false;
+        if (_closed || _hwnd == IntPtr.Zero)
+        {
+            _pendingTitle = null;
+            return;
+        }
+        if (_inPaint)
+        {
+            if (_pendingTitle is not null)
+            {
+                _titleUpdatePosted = true;
+                _platform.Dispatcher.Post(FlushPendingTitle);
+            }
+            return;
+        }
+        var pending = _pendingTitle;
+        _pendingTitle = null;
+        if (pending is not null) ApplyWindowTitle(pending);
+    }
+
+    void ApplyWindowTitle(string title)
+    {
+        fixed (char* p = title)
             User32.SetWindowTextW(_hwnd, p);
     }
 
@@ -929,9 +987,9 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     public override void RequestFrame()
     {
-        if (_closed) return;
+        if (_closed || _hwnd == IntPtr.Zero) return;
         if (!_platform.Dispatcher.CheckAccess()) { _platform.Dispatcher.Post(RequestFrame); return; }
-        // 绘制中直接 InvalidateRect 会被随后的 EndPaint 验证掉，推迟到本次绘制结束后
+        // 绘制中直接 InvalidateRect 会触发重入或在 EndPaint 时被验证掉，推迟到本次绘制结束后
         if (_inPaint) { _framePending = true; return; }
         User32.InvalidateRect(_hwnd, null, 0);
     }
@@ -1059,10 +1117,22 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         Events?.OnResized(size, scale);
     }
 
-    /// <summary>WM_GETMINMAXINFO：把逻辑像素的最小/最大尺寸换算为窗口的物理轨迹尺寸。</summary>
+    /// <summary>WM_GETMINMAXINFO：把逻辑像素的最小/最大尺寸换算为窗口的物理轨迹尺寸，无边框窗口最大化限制在工作区内（不盖住任务栏）。</summary>
     void ApplyMinMaxInfo(MINMAXINFO* info)
     {
         if (info == null) return;
+        if (_borderless && !_fullScreen && _hwnd != IntPtr.Zero)
+        {
+            var monitor = User32.MonitorFromWindow(_hwnd, MONITOR_DEFAULTTONEAREST);
+            var mi = new MONITORINFO { cbSize = (uint)sizeof(MONITORINFO) };
+            if (monitor != IntPtr.Zero && User32.GetMonitorInfoW(monitor, &mi) != 0)
+            {
+                info->ptMaxPosition.X = mi.rcWork.Left - mi.rcMonitor.Left;
+                info->ptMaxPosition.Y = mi.rcWork.Top - mi.rcMonitor.Top;
+                info->ptMaxSize.X = mi.rcWork.Width;
+                info->ptMaxSize.Y = mi.rcWork.Height;
+            }
+        }
         double scale = RenderScale;
         if (_minWidth.HasValue) info->ptMinTrackSize.X = Math.Max(0, ToPhysical(_minWidth.Value, scale));
         if (_minHeight.HasValue) info->ptMinTrackSize.Y = Math.Max(0, ToPhysical(_minHeight.Value, scale));
@@ -1121,13 +1191,21 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 Paint();
                 return IntPtr.Zero;
 
+            case WM_TIMER:
+                if (wParam == (IntPtr)FrameTimerId.ToUInt64())
+                {
+                    DisarmFrameTimer();
+                    if (_inPaint) _framePending = true;
+                    else if (!_closed && _hwnd != IntPtr.Zero) User32.InvalidateRect(_hwnd, null, 0);
+                    return IntPtr.Zero;
+                }
+                break;
+
             case Win32Platform.WM_AWAUI_FRAME:
-                // 连续动画的下一帧：WM_PAINT 已经返回（更新区域已验证），先处理队列里的输入。
-                // 仅当上一帧真正通过 GPU 交换链 Present(1, 0) 完成了 VSync 节拍时才跳过 DwmFlush；
-                // 软件渲染或未呈现的空帧仍通过 DwmFlush 节拍，防止空帧请求陷入无节拍忙等。
-                if (_closed) return IntPtr.Zero;
-                if (!_lastPaintPresentedGpu) Win32Platform.WaitForVBlank();
-                User32.InvalidateRect(_hwnd, null, 0);
+                // 连续动画兜底消息（仅在 SetTimer 失败时投递）：不阻塞在 DwmFlush，直接安排重绘。
+                if (_closed || _hwnd == IntPtr.Zero) return IntPtr.Zero;
+                if (_inPaint) _framePending = true;
+                else User32.InvalidateRect(_hwnd, null, 0);
                 return IntPtr.Zero;
 
             case WM_NCCALCSIZE:
@@ -1389,25 +1467,67 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     void Paint()
     {
-        CheckResize();
-        _directManipulation?.Update();
+        if (_inPaint)
+        {
+            // 重入 WM_PAINT（例如帧内 COM/TSF/UIA/OLE 调用进入 STA 模态循环）：
+            // 验证当前更新区域防止嵌套消息循环空转，标记 _framePending 由外层帧末尾补绘，绝不破坏外层 _inPaint 状态。
+            _framePending = true;
+            if (_hwnd != IntPtr.Zero)
+            {
+                PAINTSTRUCT nestedPs;
+                var nestedHdc = User32.BeginPaint(_hwnd, &nestedPs);
+                if (nestedHdc != IntPtr.Zero)
+                {
+                    if (!_surface.IsGpuPresented) _surface.Blit(nestedHdc, &nestedPs.rcPaint);
+                    User32.EndPaint(_hwnd, &nestedPs);
+                }
+            }
+            ReportReentrantPaintDiagnostic();
+            return;
+        }
+
+        DisarmFrameTimer();
+        _lastPaintTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        // 在进入 OnFrame 之前先经 BeginPaint/EndPaint 消费并验证本次更新区域（且不跨越 DXGI Present 持有 GDI HDC）：
+        // 即使 OnFrame 内部触发了 STA COM/TSF/UIA 消息泵，窗口也不再残留脏区域，不会重复派发重入 WM_PAINT。
+        RECT paintRect = default;
+        bool hasPaintRect = false;
+        if (_hwnd != IntPtr.Zero)
+        {
+            PAINTSTRUCT ps;
+            var hdc = User32.BeginPaint(_hwnd, &ps);
+            if (hdc != IntPtr.Zero)
+            {
+                paintRect = ps.rcPaint;
+                hasPaintRect = true;
+                User32.EndPaint(_hwnd, &ps);
+            }
+        }
+
         _surface.ResetFramePresented();
         _inPaint = true;
+        bool presented = false;
         try
         {
+            CheckResize();
+            _directManipulation?.Update();
             Events?.OnFrame(_platform.Clock.Elapsed);
         }
         finally
         {
             _inPaint = false;
-            _lastPaintPresentedGpu = _surface.ConsumeFramePresented();
-            // 无论回调是否抛出异常都必须 BeginPaint/EndPaint 验证更新区域，否则 WM_PAINT 会无限重发
-            PAINTSTRUCT ps;
-            var hdc = User32.BeginPaint(_hwnd, &ps);
-            if (hdc != IntPtr.Zero)
+            presented = _surface.ConsumeFramePresented();
+            if (!_closed && _hwnd != IntPtr.Zero && !_surface.IsGpuPresented)
             {
-                _surface.Blit(hdc, &ps.rcPaint);
-                User32.EndPaint(_hwnd, &ps);
+                var hdc = User32.GetDC(_hwnd);
+                if (hdc != IntPtr.Zero)
+                {
+                    // 软件渲染：若本帧更新了帧缓冲，整帧 BitBlt 确保不遗漏任何动画/局部光栅区域；
+                    // 仅窗口暴露补画时按 BeginPaint 捕获的 rcPaint 拷贝。
+                    _surface.Blit(hdc, hasPaintRect && !presented ? &paintRect : null);
+                    User32.ReleaseDC(_hwnd, hdc);
+                }
             }
         }
 
@@ -1425,18 +1545,46 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             _framePending = true;
         }
 
-        if (_framePending && !_closed)
+        if (_framePending && !_closed && _hwnd != IntPtr.Zero)
         {
             _framePending = false;
-            // 连续动画：等到 DWM 下一次合成再请求下一帧，帧率跟随显示器刷新率。
-            // 投递给消息循环而不是在这里阻塞：排队中的输入（拖动）先于帧等待被处理。
-            if (User32.PostMessageW(_hwnd, Win32Platform.WM_AWAUI_FRAME, IntPtr.Zero, IntPtr.Zero) == 0)
+            // 连续动画使用低优先级 WM_TIMER 定速（不阻塞输入消息，也不在虚拟显卡/混合刷新率显示器上卡死 DwmFlush）。
+            // DWM 负责对翻转模型交换链按显示器刷新率无撕裂合成；8ms 节拍兼顾 60Hz/120Hz/144Hz 流畅度与低 CPU 占用。
+            long elapsedTicks = System.Diagnostics.Stopwatch.GetTimestamp() - _lastPaintTimestamp;
+            double elapsedMs = elapsedTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            uint delayMs = elapsedMs >= 7.5 ? 1u : (uint)Math.Max(1, (int)Math.Ceiling(8.0 - elapsedMs));
+            if (User32.SetTimer(_hwnd, FrameTimerId, delayMs, IntPtr.Zero) != UIntPtr.Zero)
             {
-                // 消息队列满（极罕见）：退回同步等待，动画不能停
-                if (!_lastPaintPresentedGpu) Win32Platform.WaitForVBlank();
+                _frameTimerArmed = true;
+            }
+            else if (User32.PostMessageW(_hwnd, Win32Platform.WM_AWAUI_FRAME, IntPtr.Zero, IntPtr.Zero) == 0)
+            {
                 User32.InvalidateRect(_hwnd, null, 0);
             }
         }
+    }
+
+    void ReportReentrantPaintDiagnostic()
+    {
+        if (_reentrantPaintLogCount >= 5) return;
+        _reentrantPaintLogCount++;
+        try
+        {
+            var logPath = Environment.GetEnvironmentVariable("AWAUI_WIN32_LOG");
+            if (!string.IsNullOrWhiteSpace(logPath))
+            {
+                System.IO.File.AppendAllText(logPath,
+                    $"[{DateTime.UtcNow:O}] [AwAUI.Win32] Guarded re-entrant WM_PAINT (#{_reentrantPaintLogCount}):{Environment.NewLine}{Environment.StackTrace}{Environment.NewLine}");
+            }
+        }
+        catch { }
+    }
+
+    void DisarmFrameTimer()
+    {
+        if (!_frameTimerArmed || _hwnd == IntPtr.Zero) return;
+        _frameTimerArmed = false;
+        User32.KillTimer(_hwnd, FrameTimerId);
     }
 
     /// <summary>绘制回调之外渲染完成（例如框架主动渲染）时立即呈现，不再触发 OnFrame。</summary>
@@ -1452,6 +1600,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     void OnDestroyed()
     {
         if (_closed) return;
+        DisarmFrameTimer();
         _closed = true;
         _framePending = false;
         _buttons = PointerButtons.None;
@@ -1543,9 +1692,15 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             MessageTime(), pressure, dx, dy, preciseWheel: false));
     }
 
-    /// <summary>触摸 / 笔经 WM_POINTER 处理之后，系统为旧应用合成的鼠标消息要忽略（真实鼠标没有该签名）。</summary>
-    bool ShouldIgnoreSyntheticMouseMessage() =>
-        _sawNonMousePointer && Win32Pointer.IsSyntheticTouchOrPenMouseMessage(User32.GetMessageExtraInfo().ToInt64());
+    /// <summary>触摸 / 笔经 WM_POINTER 处理之后，仅在 500ms 窗口内忽略系统为旧应用合成的鼠标消息（防止远程桌面 / 虚拟屏驱动永久屏蔽鼠标输入）。</summary>
+    bool ShouldIgnoreSyntheticMouseMessage()
+    {
+        long last = _lastNonMousePointerTicks;
+        if (last == 0) return false;
+        if (_activePointerContacts.Count == 0 && (System.Diagnostics.Stopwatch.GetTimestamp() - last) > SyntheticMouseSuppressWindowTicks)
+            return false;
+        return Win32Pointer.IsSyntheticTouchOrPenMouseMessage(User32.GetMessageExtraInfo().ToInt64());
+    }
 
     static bool TryGetPointerInfo(uint pointerId, out POINTER_INFO info)
     {
@@ -1635,7 +1790,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         var changed = Win32Pointer.ChangedButton(info.ButtonChangeType, type);
         float pressure = ReadPointerPressure(pointerId, info.pointerType, inContact);
         var device = Win32Pointer.MapDevice(info.pointerType);
-        _sawNonMousePointer = true;
+        _lastNonMousePointerTicks = System.Diagnostics.Stopwatch.GetTimestamp();
 
         if (type == RawPointerEventType.Down) _activePointerContacts.Add(pointerId);
         else if (type is RawPointerEventType.Up or RawPointerEventType.Cancel) _activePointerContacts.Remove(pointerId);
@@ -1705,11 +1860,18 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (down) _buttons |= button;
         else _buttons &= ~button;
 
-        // 按下时捕获鼠标，拖出窗口也能收到移动与抬起；全部抬起后释放
+        // 按下时捕获鼠标，拖出窗口也能收到移动与抬起；全部抬起后在 finally 中保证释放，避免事件异常泄漏鼠标捕获。
         if (down && User32.GetCapture() != _hwnd) User32.SetCapture(_hwnd);
-        RaisePointer(down ? RawPointerEventType.Down : RawPointerEventType.Up, button, _buttons, pos);
+        try
+        {
+            RaisePointer(down ? RawPointerEventType.Down : RawPointerEventType.Up, button, _buttons, pos);
+        }
+        finally
+        {
+            if (!_closed && !down && _buttons == PointerButtons.None && User32.GetCapture() == _hwnd)
+                User32.ReleaseCapture();
+        }
         if (_closed || down || _buttons != PointerButtons.None) return;
-        if (User32.GetCapture() == _hwnd) User32.ReleaseCapture();
         // 在窗口外抬起：捕获期间不一定收到 WM_MOUSELEAVE，这里补发离开
         if (_tracking && !IsInsideClient(lParam))
         {
@@ -1900,6 +2062,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         {
             if (_owner._closed) throw new ObjectDisposedException(nameof(Win32Window));
             _gpuPresented = false;
+            _framePresented = true;
             var size = _owner._clientPx;
             if (size.IsEmpty) size = new PixelSize(1, 1);
             if (_bitmap == IntPtr.Zero || _size != size) Recreate(size);

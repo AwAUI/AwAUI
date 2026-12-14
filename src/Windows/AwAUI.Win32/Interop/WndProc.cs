@@ -13,6 +13,16 @@ internal static unsafe class WndProc
     static void Report(Exception e)
     {
         try { Console.Error.WriteLine("[AwAUI.Win32] Unhandled exception in window procedure: " + e); } catch { }
+        try
+        {
+            var logPath = Environment.GetEnvironmentVariable("AWAUI_WIN32_LOG");
+            if (!string.IsNullOrWhiteSpace(logPath))
+            {
+                System.IO.File.AppendAllText(logPath,
+                    $"[{DateTime.UtcNow:O}] [AwAUI.Win32] Unhandled exception in WndProc:{Environment.NewLine}{e}{Environment.NewLine}");
+            }
+        }
+        catch { }
     }
 
     static IntPtr Impl(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)

@@ -51,6 +51,9 @@ internal static unsafe class User32
     [DllImport(Lib, ExactSpelling = true)] public static extern int SetForegroundWindow(IntPtr hwnd);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr GetActiveWindow();
     [DllImport(Lib, ExactSpelling = true)] public static extern int EnableWindow(IntPtr hwnd, int enable);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int IsWindow(IntPtr hwnd);
+    [DllImport(Lib, ExactSpelling = true)] public static extern UIntPtr SetTimer(IntPtr hwnd, UIntPtr nIDEvent, uint uElapse, IntPtr lpTimerFunc);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int KillTimer(IntPtr hwnd, UIntPtr uIDEvent);
     [DllImport(Lib, ExactSpelling = true)] public static extern int FlashWindowEx(FLASHWINFO* info);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr SetParent(IntPtr child, IntPtr newParent);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr SetFocus(IntPtr hwnd);
@@ -363,6 +366,7 @@ internal static class Const
     public const uint WM_SYSKEYDOWN = 0x0104;
     public const uint WM_SYSKEYUP = 0x0105;
     public const uint WM_SYSCHAR = 0x0106;
+    public const uint WM_TIMER = 0x0113;
     public const uint WM_MOUSEMOVE = 0x0200;
     public const uint WM_LBUTTONDOWN = 0x0201;
     public const uint WM_LBUTTONUP = 0x0202;

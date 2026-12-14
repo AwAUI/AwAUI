@@ -39,6 +39,8 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     long _listeningCheckedTicks;
     bool _listening;
     long _lastSnapshotVersion = -1;
+    AccessibilitySnapshot? _pendingSnapshot;
+    bool _updatePosted;
 
     internal Win32AccessibilityBridge(Win32Platform platform, Win32Window window)
     {
@@ -150,7 +152,44 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     /// <summary>语义树快照更新（UI 线程）：按 Version 增量重建，并只对变化发事件。</summary>
     public override void Update(AccessibilitySnapshot snapshot)
     {
+        if (_disposed || (_platform is not null && !IsEnabled) || !_providerExposed) return;
+        // 帧绘制（WM_PAINT / LayoutCompleted）期间同步调用 UiaRaise* / UiaDisconnectProvider 会在 STA 线程进入 COM 模态循环，
+        // 既可能阻塞渲染又可能重入 WndProc；推迟到当前帧结束后合并推送最新快照。
+        if (_window is { IsInPaint: true } && _platform is not null)
+        {
+            _pendingSnapshot = snapshot;
+            if (!_updatePosted)
+            {
+                _updatePosted = true;
+                _platform.Dispatcher.Post(FlushPendingUpdate);
+            }
+            return;
+        }
+        _pendingSnapshot = null;
         UpdateCore(snapshot, raiseEvents: true);
+    }
+
+    void FlushPendingUpdate()
+    {
+        _updatePosted = false;
+        if (_disposed || (_platform is not null && !IsEnabled) || !_providerExposed)
+        {
+            _pendingSnapshot = null;
+            return;
+        }
+        if (_window is { IsInPaint: true } && _platform is not null)
+        {
+            if (_pendingSnapshot is not null)
+            {
+                _updatePosted = true;
+                _platform.Dispatcher.Post(FlushPendingUpdate);
+            }
+            return;
+        }
+        var snapshot = _pendingSnapshot;
+        _pendingSnapshot = null;
+        if (snapshot is not null)
+            UpdateCore(snapshot, raiseEvents: true);
     }
 
     void UpdateCore(AccessibilitySnapshot snapshot, bool raiseEvents)
@@ -632,6 +671,7 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     internal void Dispose()
     {
         if (_disposed) return;
+        _pendingSnapshot = null;
         bool wasExposed = _providerExposed;
         IntPtr hwnd = _hwnd;
         List<IntPtr>? exposedPointers = null;
