@@ -372,8 +372,21 @@ public sealed partial class RenderPipeline : FramePipeline
         media.Width = w;
         media.Height = h;
         media.Resolution = scale;
-        if (_engine.EnvironmentChanged()) _fullRestyle = true;
-        else if (sizeChanged) _viewportRestyle = true;
+        int previousGeneration = _engine.InputGeneration;
+        if (_engine.EnvironmentChanged())
+            _fullRestyle = true;
+        else if (sizeChanged)
+        {
+            _viewportRestyle = true;
+            // 无 @media 结果变化且无容器查询时，仅重算依赖视口单位（vw/vh/env）的元素；
+            // 显式记录 _targetedGeneration 避免 EnvironmentChanged() 递增 _inputGeneration 后误触全树重算。
+            if (!_fullRestyle
+                && !_engine.HasContainerQueries
+                && (previousGeneration == _resolvedInputGeneration || previousGeneration == _targetedGeneration))
+            {
+                _targetedGeneration = _engine.InputGeneration;
+            }
+        }
         _root?.RootElement.MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
     }
 

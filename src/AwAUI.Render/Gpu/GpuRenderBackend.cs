@@ -142,6 +142,30 @@ public sealed class GpuRenderBackend : RenderBackend
         _encoder.Dispose();
     }
 
+    /// <summary>
+    /// 回收空闲或可重建的 GPU / CPU 缓存资源以降低内存占用。
+    /// <paramref name="aggressive"/> 为 <c>true</c> 时先等待 GPU 队列空闲，再释放全部保留层、离屏纹理池、临时目标拷贝纹理、
+    /// 大裁剪/临时图集池、图片纹理、路径与阴影缓存；后续帧按需重建，渲染输出保持一致。
+    /// </summary>
+    public override void TrimMemory(bool aggressive = false)
+    {
+        if (_disposed) return;
+        if (aggressive)
+            _device.WaitIdle();
+        _device.TrimMemory(aggressive);
+        _layerCache.Trim(_frame, aggressive);
+        _pool.TrimAllIdle(includeRecent: aggressive);
+        _encoder.TrimTransientTextures(includeRecent: aggressive);
+        _atlas.Trim(aggressive);
+        _images.Trim(aggressive);
+        if (aggressive)
+        {
+            _paths.Clear();
+            _recorder.ClearShadowSlots();
+        }
+        SyncAtlasEvictions();
+    }
+
     /// <summary>诊断：图集页数、缓存条目数等。</summary>
     public GpuBackendStatistics Statistics => new(_atlas.Pages.Count, _atlas.Evictions, _glyphs.Count, _paths.Count, _luts.PageCount, _pool.Count)
     {
@@ -223,8 +247,9 @@ public sealed class GpuRenderBackend : RenderBackend
         _atlas.EndFrame();
         SyncAtlasEvictions();
         _recorder.PruneShadowSlots(_frame, 120);
+        _layerCache.EndFrame(_frame);
         _pool.ReturnAll();
-        _pool.Trim(_frame, 120);
+        _pool.Trim(_frame, 30);
         var total = ElapsedSince(startTicks);
         return new GpuFrameStats
         {
@@ -291,7 +316,7 @@ public sealed class GpuRenderBackend : RenderBackend
             _recorder.PruneShadowSlots(_frame, 120);
             _layerCache.EndFrame(_frame);
             _pool.ReturnAll();
-            _pool.Trim(_frame, 120);
+            _pool.Trim(_frame, 30);
 
             var total = ElapsedSince(startTicks);
             int layerCount = resolved.Count;

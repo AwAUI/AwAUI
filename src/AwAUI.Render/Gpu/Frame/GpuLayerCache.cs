@@ -13,11 +13,11 @@ namespace AwAUI.Render.Gpu.Frame;
 /// </summary>
 internal sealed class GpuLayerCache : IDisposable
 {
-    /// <summary>保留层缓存的默认显存预算（128 MB）。</summary>
-    public const long DefaultBudgetBytes = 128L << 20;
+    /// <summary>保留层缓存的默认显存预算（32 MB）。</summary>
+    public const long DefaultBudgetBytes = 32L << 20;
 
     /// <summary>未访问帧数超过此值时自动淘汰。</summary>
-    public const long MaxAgeFrames = 120;
+    public const long MaxAgeFrames = 30;
 
     /// <summary>纹理替换/淘汰后延迟释放的帧数（覆盖 MaxFramesInFlight）。</summary>
     const long RetiredDelayFrames = 4;
@@ -46,6 +46,7 @@ internal sealed class GpuLayerCache : IDisposable
     public long BudgetBytes { get; }
     public int Count => _entries.Count;
     public long Bytes => _totalBytes;
+    internal int RetiredCount => _retired.Count;
 
     public bool TryGet(LayerId id, DisplayList content, Rect contentRect, double scale, long frame, out Entry entry)
     {
@@ -90,6 +91,8 @@ internal sealed class GpuLayerCache : IDisposable
 
     public void EndFrame(long frame)
     {
+        if (_retired.Count == 0 && _entries.Count == 0) return;
+
         for (int i = _retired.Count - 1; i >= 0; i--)
         {
             if (frame - _retired[i].RetiredFrame >= RetiredDelayFrames)
@@ -138,6 +141,38 @@ internal sealed class GpuLayerCache : IDisposable
             entry.Texture.Dispose();
         else
             _retired.Add((entry.Texture, frame));
+    }
+
+    /// <summary>
+    /// 回收保留层显存。<paramref name="aggressive"/> 为 <c>false</c> 时释放已过安全延迟的淘汰纹理并驱逐未在 <paramref name="currentFrame"/> 使用的层；
+    /// 为 <c>true</c> 时（调用方已等待 GPU 空闲）立即释放全部活跃与待回收纹理，下一帧按需重建可见层。
+    /// </summary>
+    public void Trim(long currentFrame, bool aggressive)
+    {
+        if (aggressive)
+        {
+            Clear();
+            return;
+        }
+
+        for (int i = _retired.Count - 1; i >= 0; i--)
+        {
+            if (currentFrame - _retired[i].RetiredFrame >= RetiredDelayFrames)
+            {
+                _retired[i].Texture.Dispose();
+                _retired.RemoveAt(i);
+            }
+        }
+
+        _expired.Clear();
+        foreach (var pair in _entries)
+        {
+            if (pair.Value.LastUsedFrame < currentFrame)
+                _expired.Add(pair.Key);
+        }
+        for (int i = 0; i < _expired.Count; i++)
+            Evict(_expired[i], currentFrame);
+        _expired.Clear();
     }
 
     public void Clear()

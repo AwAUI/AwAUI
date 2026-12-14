@@ -172,12 +172,13 @@ internal sealed class FrameEncoder : IDisposable
         }
         Scan(graph.Main, mainFormat);
         foreach (var l in graph.Layers) Scan(l, GpuTextureFormat.Rgba8Unorm);
+        const long DstTextureMaxIdleFrames = 24;
         if (rw > 0 && rh > 0)
         {
             _dstRgba = Ensure(_dstRgba, rw, rh, GpuTextureFormat.Rgba8Unorm);
             _dstRgbaLastUsed = _frame;
         }
-        else if (_dstRgba is not null && _frame - _dstRgbaLastUsed > 120)
+        else if (_dstRgba is not null && _frame - _dstRgbaLastUsed > DstTextureMaxIdleFrames)
         {
             _dstRgba.Dispose();
             _dstRgba = null;
@@ -187,7 +188,7 @@ internal sealed class FrameEncoder : IDisposable
             _dstBgra = Ensure(_dstBgra, bw, bh, GpuTextureFormat.Bgra8Unorm);
             _dstBgraLastUsed = _frame;
         }
-        else if (_dstBgra is not null && _frame - _dstBgraLastUsed > 120)
+        else if (_dstBgra is not null && _frame - _dstBgraLastUsed > DstTextureMaxIdleFrames)
         {
             _dstBgra.Dispose();
             _dstBgra = null;
@@ -401,6 +402,22 @@ internal sealed class FrameEncoder : IDisposable
         if (ReferenceEquals(current, texture)) return;
         pass.SetTexture(slot, texture);
         current = texture;
+    }
+
+    /// <summary>在非编码阶段立即释放目标拷贝临时纹理（<c>_dstRgba</c> / <c>_dstBgra</c>）。</summary>
+    internal void TrimTransientTextures(bool includeRecent = true)
+    {
+        if (_commands is not null) return;
+        if (_dstRgba is not null && (includeRecent || _frame - _dstRgbaLastUsed >= 4))
+        {
+            _dstRgba.Dispose();
+            _dstRgba = null;
+        }
+        if (_dstBgra is not null && (includeRecent || _frame - _dstBgraLastUsed >= 4))
+        {
+            _dstBgra.Dispose();
+            _dstBgra = null;
+        }
     }
 
     public void Dispose()

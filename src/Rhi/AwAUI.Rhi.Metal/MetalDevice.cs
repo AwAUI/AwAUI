@@ -525,9 +525,35 @@ public sealed class MetalDevice : GpuDevice
         return new MetalCommandList(this);
     }
 
-    public override void WaitIdle()
+    public override void WaitIdle() => DrainCompletedFrames(waitForAll: true);
+
+    /// <summary>
+    /// 回收已完成提交的命令缓冲与上传块；<paramref name="waitForAll"/> 为 true 时阻塞等待全部在途命令缓冲完成并回收。
+    /// </summary>
+    internal void DrainCompletedFrames(bool waitForAll = false)
     {
-        while (_inFlight.Count > 0) Recycle(block: true);
+        if (_disposed) return;
+        if (waitForAll)
+        {
+            while (_inFlight.Count > 0) Recycle(block: true);
+        }
+        else
+        {
+            Recycle(block: false);
+        }
+    }
+
+    public override void TrimMemory(bool aggressive = false)
+    {
+        if (_disposed) return;
+        DrainCompletedFrames(waitForAll: aggressive);
+        if (aggressive && _freeChunks.Count > 0)
+        {
+            for (int i = 0; i < _freeChunks.Count; i++)
+                ReleaseChunk(_freeChunks[i]);
+            _freeChunks.Clear();
+            _freeChunkBytes = 0;
+        }
     }
 
     /// <summary>回收已完成提交的上传块；<paramref name="block"/> 时至少等待最早的一个完成。</summary>

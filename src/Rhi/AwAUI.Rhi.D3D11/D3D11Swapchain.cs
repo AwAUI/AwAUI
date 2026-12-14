@@ -13,10 +13,15 @@ namespace AwAUI.Rhi.D3D11;
 /// </summary>
 public sealed class D3D11Swapchain : GpuSwapchain
 {
+    public const string BufferCountEnvironmentVariable = "AWAUI_D3D11_BUFFER_COUNT";
+    public const string VSyncEnvironmentVariable = "AWAUI_D3D11_VSYNC";
+
     readonly D3D11Device _device;
     readonly IWin32WindowSurface? _surface;
     readonly IntPtr _hwnd;
+    readonly bool _syncToVBlank;
     IntPtr _swapChain;
+    int _swapEffect;
     PixelSize _size;
     D3D11Texture? _texture;
     bool _firstPresent = true;
@@ -28,8 +33,32 @@ public sealed class D3D11Swapchain : GpuSwapchain
         _surface = surface;
         _hwnd = surface.Hwnd;
         _size = size;
+        _syncToVBlank = ReadVSyncEnabled();
         CreateSwapchain(size);
         _surface.SetGpuPresented(true);
+    }
+
+    static uint ReadFlipBufferCount()
+    {
+        try
+        {
+            var v = Environment.GetEnvironmentVariable(BufferCountEnvironmentVariable);
+            if (v is not null && uint.TryParse(v.Trim(), out uint n) && (n == 2u || n == 3u))
+                return n;
+        }
+        catch (System.Security.SecurityException) { }
+        // 与 D3D11Device.MaxFramesInFlight = 3 对齐，确保非阻塞 Present(0, 0) 与 DWM / 虚拟显示器合成不发生缓冲争用
+        return 3u;
+    }
+
+    static bool ReadVSyncEnabled()
+    {
+        try
+        {
+            var v = Environment.GetEnvironmentVariable(VSyncEnvironmentVariable);
+            return v is not null && (v.Trim() == "1" || string.Equals(v.Trim(), "true", StringComparison.OrdinalIgnoreCase));
+        }
+        catch (System.Security.SecurityException) { return false; }
     }
 
     /// <summary>IDXGISwapChain1* 指针（诊断与需要直接访问 DXGI 的代码）。</summary>
@@ -49,6 +78,7 @@ public sealed class D3D11Swapchain : GpuSwapchain
             D3D11Constants.DxgiSwapEffectDiscard,
         };
         int last = D3D11Constants.DxgiErrorInvalidCall;
+        uint flipBuffers = ReadFlipBufferCount();
         for (int i = 0; i < effects.Length; i++)
         {
             var desc = new DxgiSwapChainDesc1
@@ -59,15 +89,19 @@ public sealed class D3D11Swapchain : GpuSwapchain
                 Stereo = 0,
                 SampleDesc = new DxgiSampleDesc { Count = 1, Quality = 0 },
                 BufferUsage = D3D11Constants.DxgiUsageRenderTargetOutput,
-                // 翻转模型使用 3 缓冲，允许 GPU 与 CPU 重叠而不易因小幅帧波动退回半刷新率
-                BufferCount = effects[i] == D3D11Constants.DxgiSwapEffectDiscard ? 1u : 3u,
+                // 翻转模型默认双缓冲（降低输入延迟与显存占用；可通过 AWAUI_D3D11_BUFFER_COUNT=3 覆盖）
+                BufferCount = effects[i] == D3D11Constants.DxgiSwapEffectDiscard ? 1u : flipBuffers,
                 Scaling = D3D11Constants.DxgiScalingStretch,
                 SwapEffect = effects[i],
                 AlphaMode = D3D11Constants.DxgiAlphaModeIgnore,
                 Flags = 0,
             };
             int hr = Com.CreateSwapChainForHwnd(_device.Factory, _device.Handle, _hwnd, &desc, IntPtr.Zero, IntPtr.Zero, out _swapChain);
-            if (hr >= 0 && _swapChain != IntPtr.Zero) return;
+            if (hr >= 0 && _swapChain != IntPtr.Zero)
+            {
+                _swapEffect = effects[i];
+                return;
+            }
             last = hr;
             _swapChain = IntPtr.Zero;
         }
@@ -118,7 +152,11 @@ public sealed class D3D11Swapchain : GpuSwapchain
         return _texture;
     }
 
-    /// <summary>命令列表提交时呈现最近一次取得的图像（首帧立即呈现缩短启动延迟，后续同步到垂直回扫）。</summary>
+    /// <summary>
+    /// 命令列表提交时呈现最近一次取得的图像。窗口化翻转模型（FLIP_DISCARD / FLIP_SEQUENTIAL）由 DWM
+    /// 按显示器 VSync 无撕裂合成，默认使用 <c>Present(0, 0)</c> 避免在 WM_PAINT 阻塞 UI 线程及跨虚拟显卡（IDD）卡顿；
+    /// 连续动画节拍由平台层低优先级帧定时器控制。可通过 <c>AWAUI_D3D11_VSYNC=1</c> 显式恢复同步等待。
+    /// </summary>
     internal void PresentFrame()
     {
         if (_swapChain == IntPtr.Zero)
@@ -126,7 +164,9 @@ public sealed class D3D11Swapchain : GpuSwapchain
             ReleaseTexture();
             return;
         }
-        uint syncInterval = _firstPresent ? 0u : 1u;
+        bool isFlipModel = _swapEffect == D3D11Constants.DxgiSwapEffectFlipDiscard
+            || _swapEffect == D3D11Constants.DxgiSwapEffectFlipSequential;
+        uint syncInterval = (_firstPresent || (isFlipModel && !_syncToVBlank)) ? 0u : 1u;
         _firstPresent = false;
         int hr = Com.Present(_swapChain, syncInterval, 0);
         if (hr >= 0) _surface?.NotifyGpuFramePresented();

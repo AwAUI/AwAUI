@@ -276,6 +276,18 @@ internal sealed class ImageLruCache<T> where T : class
         }
     }
 
+    /// <summary>回收已释放、版本失效或超过 <paramref name="minIdleFrames"/> 帧未使用的空闲条目。</summary>
+    public void TrimIdle(long minIdleFrames = 4)
+    {
+        for (var e = _tail; e is not null;)
+        {
+            var prev = e.Prev;
+            if (e.Key.Bitmap.IsDisposed || e.Key.Bitmap.Version != e.Key.Version || _frame - e.Frame >= minIdleFrames)
+                Remove(e);
+            e = prev;
+        }
+    }
+
     public void Clear()
     {
         for (var e = _head; e is not null; e = e.Next) _dispose?.Invoke(e.Value);

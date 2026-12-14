@@ -306,11 +306,26 @@ public sealed class D3D11RenderBackend : RenderBackend
 
         if (!EnsureGpu()) return Software.CreateRenderTarget(surface);
 
-        var swapchain = (D3D11Swapchain)_device!.CreateSwapchain(surface);
+        D3D11Swapchain swapchain;
+        try
+        {
+            swapchain = (D3D11Swapchain)_device!.CreateSwapchain(surface);
+        }
+        catch (GpuException e)
+        {
+            FallBack(e.Message);
+            return Software.CreateRenderTarget(surface);
+        }
         GpuRenderTarget gpu;
         try
         {
             gpu = _gpu!.CreateRenderTarget(swapchain, surface.Scale);
+        }
+        catch (GpuException e)
+        {
+            swapchain.Dispose();
+            FallBack(e.Message);
+            return Software.CreateRenderTarget(surface);
         }
         catch
         {
@@ -334,6 +349,13 @@ public sealed class D3D11RenderBackend : RenderBackend
     internal void Remove(FallbackRenderTarget target) => _targets.Remove(target);
 
     public override void InvalidateDeviceResources() => _gpu?.InvalidateDeviceResources();
+
+    public override void TrimMemory(bool aggressive = false)
+    {
+        if (_disposed) return;
+        if (_fallbackReason is null) _gpu?.TrimMemory(aggressive);
+        _software?.TrimMemory(aggressive);
+    }
 
     public override T? GetFeature<T>() where T : class
     {

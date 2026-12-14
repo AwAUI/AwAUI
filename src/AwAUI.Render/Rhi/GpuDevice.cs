@@ -41,6 +41,12 @@ public abstract class GpuDevice : IDisposable
     /// <summary>等待已提交的全部命令执行完毕。</summary>
     public abstract void WaitIdle();
 
+    /// <summary>
+    /// 回收已完成提交的命令缓冲与空闲上传缓冲以降低显存占用。
+    /// <paramref name="aggressive"/> 为 <c>true</c> 时等待全部在途帧完成并释放全部空闲临时缓冲。
+    /// </summary>
+    public virtual void TrimMemory(bool aggressive = false) { }
+
     /// <summary>设备丢失（驱动重置、外接显卡拔出等）。之后应丢弃全部设备资源并重建设备。</summary>
     public event Action? DeviceLost;
 

@@ -17,10 +17,18 @@ public class PartialRasterFallbackTests
     {
         readonly SoftwareRenderBackend _inner = new();
         public bool ReportGpu { get; set; } = true;
+        public int TrimMemoryCalls { get; private set; }
+        public bool LastTrimAggressive { get; private set; }
         public override string Name => ReportGpu ? "fake-gpu" : _inner.Name;
         public override BackendCapabilities Capabilities => ReportGpu ? _inner.Capabilities | BackendCapabilities.Gpu : _inner.Capabilities;
         public override RenderTarget CreateRenderTarget(NativeSurface surface) => _inner.CreateRenderTarget(surface);
         public override RenderTarget CreateOffscreenTarget(PixelSize size, double scale) => _inner.CreateOffscreenTarget(size, scale);
+        public override void TrimMemory(bool aggressive = false)
+        {
+            TrimMemoryCalls++;
+            LastTrimAggressive = aggressive;
+            _inner.TrimMemory(aggressive);
+        }
         public override void Dispose() => _inner.Dispose();
     }
 
@@ -42,5 +50,34 @@ public class PartialRasterFallbackTests
         Assert.False(host.PartialRaster);
         backend.ReportGpu = false;
         Assert.False(host.PartialRaster);
+    }
+
+    [Fact]
+    public void UIHost_TrimMemory_forwards_to_backend_and_clears_text_cache()
+    {
+        var platform = new HeadlessPlatform();
+        using var backend = new SwitchableBackend();
+        var textEngine = new TestTextEngine();
+        var host = AwApp.CreateHost(platform, new WindowOptions { Size = new Size(200, 100) }, backend, textEngine,
+            new Div { Children = { new TextNode("hello trim memory cache") } });
+        host.RunFrame();
+        Assert.True(textEngine.ShapeCacheStatistics.Count > 0);
+
+        host.TrimMemory(aggressive: false);
+        Assert.Equal(1, backend.TrimMemoryCalls);
+        Assert.False(backend.LastTrimAggressive);
+        Assert.Equal(0, textEngine.ShapeCacheStatistics.Count);
+
+        textEngine.CreateLayout("repopulate shape cache", new AwAUI.Text.ParagraphStyle(), 200);
+        Assert.True(textEngine.ShapeCacheStatistics.Count > 0);
+
+        host.TrimMemory(aggressive: true);
+        Assert.Equal(2, backend.TrimMemoryCalls);
+        Assert.True(backend.LastTrimAggressive);
+        Assert.Equal(0, textEngine.ShapeCacheStatistics.Count);
+
+        host.Dispose();
+        host.TrimMemory(aggressive: true);
+        Assert.Equal(2, backend.TrimMemoryCalls);
     }
 }

@@ -278,4 +278,67 @@ public partial class IncrementalHostTests
             }
         }
     }
+
+    sealed partial class ReentrantBuildProbe : Component
+    {
+        public readonly State<int> Counter = new(0);
+        public Action? OnBuildTriggered;
+
+        protected override Node Build()
+        {
+            int v = Counter.Value;
+            OnBuildTriggered?.Invoke();
+            return new Div { Id = "probe", Children = [new Text("v=" + v)] };
+        }
+    }
+
+    [Fact]
+    public void Reentrant_OnFrame_during_Build_and_LayoutCompleted_does_not_throw_or_wedge_future_frames()
+    {
+        var platform = new HeadlessPlatform { DefaultScale = 1 };
+        var probe = new ReentrantBuildProbe();
+        var host = AwApp.CreateHost(platform, new WindowOptions { Size = new Size(320, 200) }, new SoftwareRenderBackend(), new TestTextEngine(), probe);
+
+        platform.RunFrame();
+        long frameAfterMount = host.Root.FrameNumber;
+
+        // 模拟 Windows STA COM/TSF/UIA 在 Build 阶段（_inFrame == true）与 LayoutCompleted 阶段（_inPipeline == true）重入 OnFrame
+        int buildReentries = 0;
+        probe.OnBuildTriggered = () =>
+        {
+            if (buildReentries == 0 && probe.Counter.Value == 1)
+            {
+                buildReentries++;
+                ((IWindowEvents)host).OnFrame(TimeSpan.FromMilliseconds(16));
+            }
+        };
+
+        int layoutReentries = 0;
+        host.Root.LayoutCompleted += _ =>
+        {
+            if (layoutReentries == 0 && probe.Counter.Value == 1)
+            {
+                layoutReentries++;
+                ((IWindowEvents)host).OnFrame(TimeSpan.FromMilliseconds(16));
+            }
+        };
+
+        probe.Counter.Value = 1;
+
+        // 不应抛出 InvalidOperationException("不能在帧执行过程中再次调用 RunFrame。")
+        platform.RunFrame();
+        Assert.Equal(1, buildReentries);
+        Assert.Equal(1, layoutReentries);
+        Assert.Equal(frameAfterMount + 1, host.Root.FrameNumber);
+
+        // 重入帧在外层帧末尾重新触发了 RequestFrame，因此下一次 platform.RunFrame() 必然执行补帧，不会永久卡死
+        platform.RunFrame();
+        Assert.Equal(frameAfterMount + 2, host.Root.FrameNumber);
+
+        // 后续 State 更新必须继续正常请求并渲染新帧（验证 UIRoot._frameRequested 未卡死）
+        probe.Counter.Value = 2;
+        platform.RunFrame();
+        Assert.Equal(frameAfterMount + 3, host.Root.FrameNumber);
+        Assert.Equal("v=2", host.Root.RootElement.ById("probe").TextContent);
+    }
 }

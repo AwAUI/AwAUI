@@ -18,8 +18,8 @@ namespace AwAUI.Render.Gpu.Atlas;
 /// </summary>
 internal sealed class ImageTextures : IDisposable
 {
-    /// <summary>缓存的字节预算。</summary>
-    public const long BudgetBytes = 256L << 20;
+    /// <summary>缓存的字节预算（48 MB）。</summary>
+    public const long BudgetBytes = 48L << 20;
 
     /// <summary>单张纹理的字节上限（约 5800² 的 RGBA）；更大的位图改用缩小的级别。</summary>
     public const long MaxTextureBytes = 128L << 20;
@@ -136,6 +136,17 @@ internal sealed class ImageTextures : IDisposable
             e.PendingBitmap = null;
         }
         _pending.Clear();
+    }
+
+    /// <summary>回收图片纹理缓存；<paramref name="aggressive"/> 为 <c>true</c> 时清空全部缓存（下一帧按需重新上传）。</summary>
+    public void Trim(bool aggressive)
+    {
+        if (aggressive)
+        {
+            Clear();
+            return;
+        }
+        _cache.TrimIdle();
     }
 
     /// <summary>编码失败或设备丢失：丢弃全部纹理（下一帧按需重建）。</summary>

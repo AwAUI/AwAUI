@@ -641,14 +641,14 @@ internal sealed class D3D11Submission : GpuSubmission
             if (_finished) return true;
             if (_event == IntPtr.Zero)
             {
-                Finish();
+                Finish(spinForTimestamps: false);
                 return true;
             }
             int value = 0;
             int hr = unsafe(Com.GetData(_context, _event, &value, 4, D3D11Constants.AsyncGetDataDoNotFlush));
             if (hr == D3D11Constants.S_OK)
             {
-                Finish();
+                Finish(spinForTimestamps: false);
                 return true;
             }
             if (hr < 0)
@@ -656,7 +656,7 @@ internal sealed class D3D11Submission : GpuSubmission
                 _failed = true;
                 _deviceLost = IsDeviceLost(hr);
                 _error = $"the completion query failed (HRESULT 0x{hr:X8})";
-                Finish();
+                Finish(spinForTimestamps: false);
                 return true;
             }
             return false;
@@ -667,11 +667,11 @@ internal sealed class D3D11Submission : GpuSubmission
 
     public override void Wait()
     {
-        WaitNoThrow();
+        WaitNoThrow(spinForTimestamps: true);
         if (_failed) throw new GpuException("GPU command list failed: " + (_error ?? "unknown error"));
     }
 
-    internal void WaitNoThrow()
+    internal void WaitNoThrow(bool spinForTimestamps = false)
     {
         if (_finished) return;
         if (_event != IntPtr.Zero)
@@ -708,10 +708,10 @@ internal sealed class D3D11Submission : GpuSubmission
                 _error = $"the completion query failed (HRESULT 0x{hr:X8})";
             }
         }
-        Finish();
+        Finish(spinForTimestamps);
     }
 
-    void Finish()
+    void Finish(bool spinForTimestamps)
     {
         if (_finished) return;
         _finished = true;
@@ -721,7 +721,8 @@ internal sealed class D3D11Submission : GpuSubmission
             var disjoint = default(D3D11QueryTimestampDisjoint);
             ulong start = 0, end = 0;
             int h0 = D3D11Constants.S_FALSE, h1 = D3D11Constants.S_FALSE, h2 = D3D11Constants.S_FALSE;
-            for (int attempt = 0; attempt < 64; attempt++)
+            int maxAttempts = spinForTimestamps ? 64 : 1;
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
             {
                 unsafe
                 {
@@ -734,6 +735,7 @@ internal sealed class D3D11Submission : GpuSubmission
                 }
                 if (h0 != D3D11Constants.S_FALSE && h1 != D3D11Constants.S_FALSE && h2 != D3D11Constants.S_FALSE)
                     break;
+                if (!spinForTimestamps) break;
                 if (attempt < 16) Thread.SpinWait(64);
                 else Thread.Yield();
             }

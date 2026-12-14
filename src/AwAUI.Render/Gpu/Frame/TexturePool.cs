@@ -20,6 +20,7 @@ internal sealed class TexturePool : IDisposable
 
     readonly GpuDevice _device;
     readonly List<Entry> _entries = new();
+    long _lastFrame;
 
     public TexturePool(GpuDevice device) => _device = device;
 
@@ -27,6 +28,7 @@ internal sealed class TexturePool : IDisposable
 
     public GpuTexture Rent(int width, int height, GpuTextureFormat format, long frame)
     {
+        if (frame > _lastFrame) _lastFrame = frame;
         Entry? best = null;
         int max = _device.Capabilities.MaxTextureSize;
         int alignedW = Math.Min(max, Math.Max(width, Align(width)));
@@ -71,11 +73,12 @@ internal sealed class TexturePool : IDisposable
     }
 
     /// <summary>空闲离屏纹理总显存上限（字节）；超出时按最久未用优先回收，避免关闭全屏弹窗/浮层后长期滞留数十 MB 显存。</summary>
-    internal const long MaxIdleBytes = 16L << 20;
+    internal const long MaxIdleBytes = 6L << 20;
 
     /// <summary>释放 <paramref name="maxAge"/> 帧内没有用过的纹理，并将剩余空闲显存收敛到 <see cref="MaxIdleBytes"/> 以内。</summary>
     public void Trim(long frame, long maxAge)
     {
+        if (frame > _lastFrame) _lastFrame = frame;
         long idleBytes = 0;
         for (int i = _entries.Count - 1; i >= 0; i--)
         {
@@ -104,6 +107,22 @@ internal sealed class TexturePool : IDisposable
             idleBytes -= TextureBytes(_entries[oldest].Texture);
             _entries[oldest].Texture.Dispose();
             _entries.RemoveAt(oldest);
+        }
+    }
+
+    /// <summary>
+    /// 释放池中全部未租用纹理。<paramref name="includeRecent"/> 为 <c>false</c> 时保留最近在途窗口（3 帧）内使用过的纹理；
+    /// 为 <c>true</c> 时（调用方已等待 GPU 空闲）立即释放全部空闲纹理。
+    /// </summary>
+    public void TrimAllIdle(bool includeRecent = false)
+    {
+        for (int i = _entries.Count - 1; i >= 0; i--)
+        {
+            var e = _entries[i];
+            if (e.InUse) continue;
+            if (!includeRecent && _lastFrame - e.LastUsed < 4) continue;
+            e.Texture.Dispose();
+            _entries.RemoveAt(i);
         }
     }
 

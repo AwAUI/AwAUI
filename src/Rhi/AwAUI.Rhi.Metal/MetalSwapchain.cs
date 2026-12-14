@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using AwAUI.Graphics;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.Metal.Interop;
@@ -18,6 +19,12 @@ namespace AwAUI.Rhi.Metal;
 /// </summary>
 public sealed class MetalSwapchain : GpuSwapchain
 {
+    /// <summary>
+    /// 覆盖 CAMetalLayer 可绘制缓冲数量的环境变量名（支持 <c>2</c> 或 <c>3</c>）。
+    /// 默认采用双缓冲（<c>2</c>）以减少 Retina 窗口的 IOSurface 物理显存占用；120Hz 基准测试可设为 <c>3</c> 启用三缓冲。
+    /// </summary>
+    public const string MaxDrawablesEnvironmentVariable = "AWAUI_METAL_MAX_DRAWABLES";
+
     readonly MetalDevice _device;
     readonly IntPtr _layer;
     PixelSize _size;
@@ -31,9 +38,30 @@ public sealed class MetalSwapchain : GpuSwapchain
         SendVoid(_layer, Sel("setDevice:"), device.Handle);
         SendVoid(_layer, Sel("setPixelFormat:"), Mtl.PixelFormatBgra8Unorm);
         SendBool(_layer, Sel("setFramebufferOnly:"), 0);
-        // 三缓冲（CAMetalLayer 默认值）让 GPU 与 DisplayLink 重叠，避免 120Hz ProMotion 下偶发帧尖刺触发 nextDrawable 同步阻塞主线程
-        SendVoid(_layer, Sel("setMaximumDrawableCount:"), 3UL);
+        // 默认双缓冲（2UL）以节省每块 Retina 窗口约 18 MB 的 IOSurface 显存；可通过 AWAUI_METAL_MAX_DRAWABLES=3 切换三缓冲
+        MaximumDrawableCount = ReadMaximumDrawableCount();
+        SendVoid(_layer, Sel("setMaximumDrawableCount:"), MaximumDrawableCount);
         Resize(size);
+    }
+
+    /// <summary>配置给 CAMetalLayer 的 <c>maximumDrawableCount</c>（2 或 3）。</summary>
+    internal ulong MaximumDrawableCount { get; }
+
+    internal static ulong ResolveMaximumDrawableCount(string? value)
+    {
+        if (value is not null
+            && ulong.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong count)
+            && (count == 2UL || count == 3UL))
+        {
+            return count;
+        }
+        return 2UL;
+    }
+
+    static ulong ReadMaximumDrawableCount()
+    {
+        try { return ResolveMaximumDrawableCount(Environment.GetEnvironmentVariable(MaxDrawablesEnvironmentVariable)); }
+        catch (System.Security.SecurityException) { return 2UL; }
     }
 
     /// <summary>CAMetalLayer* 指针。</summary>

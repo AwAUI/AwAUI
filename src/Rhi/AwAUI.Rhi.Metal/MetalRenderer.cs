@@ -238,6 +238,13 @@ public sealed class MetalRenderBackend : RenderBackend
 
     public override void InvalidateDeviceResources() => _gpu.InvalidateDeviceResources();
 
+    public override void TrimMemory(bool aggressive = false)
+    {
+        if (_disposed) return;
+        if (_fallbackReason is null) _gpu.TrimMemory(aggressive);
+        _software?.TrimMemory(aggressive);
+    }
+
     public override T? GetFeature<T>() where T : class =>
         this as T ?? (!_disposed && _fallbackReason is null ? _gpu.GetFeature<T>() : null);
 

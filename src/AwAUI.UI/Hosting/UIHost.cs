@@ -73,6 +73,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     CursorShape _cursor = CursorShape.Arrow;
     bool _disposed;
     bool _suppressFrameRequest;
+    bool _frameRequestSuppressed;
+    bool _inRunFrame;
+    bool _reentrantFrameRequested;
     readonly IDispatcher? _dispatcher;
     readonly long _startTimestamp = Stopwatch.GetTimestamp();
     UIDevTools? _devTools;
@@ -410,10 +413,30 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     /// <summary>挂载那一帧的统计（不含光栅化）。</summary>
     public HostFrameStatistics MountStatistics { get; private set; }
 
+    /// <summary>
+    /// 回收渲染后端与文本引擎中的空闲缓存以降低内存 / 显存占用（例如窗口失焦、进入空闲或显式降内存时调用）。
+    /// <paramref name="aggressive"/> 为 <c>true</c> 时执行激进回收：等待 GPU 队列空闲并清空全部保留层、离屏纹理池、
+    /// 图片纹理缓存及空闲解码图片保留池；后续帧按需重建。只能在 UI 线程上调用。
+    /// </summary>
+    public void TrimMemory(bool aggressive = false)
+    {
+        if (_disposed) return;
+        _backend.TrimMemory(aggressive);
+        Pipeline.TextEngine?.ClearCaches();
+        if (aggressive)
+            Root.Images.ClearRetained();
+    }
+
     /// <summary>请求在下一个垂直同步时执行一帧。</summary>
     public void RequestFrame()
     {
-        if (!_disposed && !_suppressFrameRequest) _window.RequestFrame();
+        if (_disposed) return;
+        if (_suppressFrameRequest)
+        {
+            _frameRequestSuppressed = true;
+            return;
+        }
+        _window.RequestFrame();
     }
 
     /// <summary>
@@ -439,119 +462,143 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     void RunFrameCore(TimeSpan timestamp)
     {
         if (_disposed) return;
-        long sw = Stopwatch.GetTimestamp();
-        _suppressFrameRequest = true;
+        if (_inRunFrame)
+        {
+            // 防御平台回调重入（例如 Windows COM/TSF/UIA 模态循环在帧内再次触发 OnFrame）：
+            // 不重入 Root.RunFrame()，记下待补帧并在外层帧完成后重新请求一帧。
+            _reentrantFrameRequested = true;
+            return;
+        }
+        _inRunFrame = true;
+        bool ranRootFrame = false;
         try
         {
-            TickGpuViewports(timestamp);
-        }
-        finally
-        {
-            _suppressFrameRequest = false;
-        }
-        // GPU 后端整帧重绘不消费像素搬移与脏矩形，跳过 RenderPipeline 里的滚动搬移安全遍历与损伤收集/分解
-        bool fullRaster = !PartialRaster;
-        Pipeline.SuppressScrollShift = fullRaster;
-        Pipeline.SuppressDamageTracking = fullRaster;
-        Root.RunFrame();
-        bool surfacePresentDirty = Root.ConsumeGpuSurfacePresentDirty(Pipeline, out var surfaceDamage);
-        SyncNativeViews();
-        double frameMs = FrameClock.ElapsedMs(sw);
-        var timings = Pipeline.LastTimings;
-        double buildMs = Math.Max(0, frameMs - timings.StyleMs - timings.LayoutMs - timings.PaintMs);
-        double rasterMs = 0;
-        bool rendered = false;
-        var dt = _devTools;
-        bool overlay = dt is not null && dt.HasOverlay;
-        int overlayVersion = dt?.OverlayVersion ?? -1;
-        bool pipelineChanged = Pipeline.FrameVersion != _renderedVersion;
-        if (pipelineChanged || surfacePresentDirty || _needsPresent || overlay != _overlayShown || (overlay && overlayVersion != _renderedOverlayVersion))
-        {
-            long r = Stopwatch.GetTimestamp();
-            // DevTools 的叠加层画在应用帧之上（独立于应用的 DisplayList，不参与命中测试），跟随最新布局
-            var frame = overlay ? dt!.Compose(Pipeline.Frame) : Pipeline.Frame;
-            bool surfaceOnlyPresent = !pipelineChanged && surfacePresentDirty;
-            var damage = surfaceOnlyPresent
-                ? ComputeSurfaceOnlyDamage(overlay, surfaceDamage)
-                : ComputeDamage(overlay);
-            LastDamage = damage;
-            bool submitted = damage is not { IsEmpty: true };
-            // 纯滚动帧：把上一帧的像素按位移搬移，只重画新露出的条带（软件后端；GPU 交换链不保留像素，damage 为 null 时忽略）
-            var shift = (damage is null || surfaceOnlyPresent) ? null : Pipeline.LastScrollShift;
-            // 受损区域的精确分解：纯滚动帧用 LastScrollDamage（设备像素），其余局部光栅化用逻辑损伤矩形。
-            // 不支持多矩形的后端忽略它，退回按 Damage 包围盒重画（结果相同）。
-            IReadOnlyList<PixelRect>? damageRects = shift is null ? null : ExpandDamageRects(Pipeline.LastScrollDamage, _target.PixelSize);
-            if (!surfaceOnlyPresent && damageRects is null && damage is { IsEmpty: false } && Pipeline.LastDamageRects is { Count: > 1 } logical)
-                damageRects = ExpandDamageRects(logical, Pipeline.Scale, _target.PixelSize);
-            if (submitted)
+            long sw = Stopwatch.GetTimestamp();
+            _suppressFrameRequest = true;
+            _frameRequestSuppressed = false;
+            try
             {
-                var options = new RenderOptions(ClearColor, damage, shift, damageRects, Pipeline.VisualSlots);
-                _target.Render(frame, options);
+                TickGpuViewports(timestamp);
             }
-            PresentedFrame = frame;
-            rasterMs = FrameClock.ElapsedMs(r);
-            _renderedVersion = Pipeline.FrameVersion;
-            _renderedOverlayVersion = overlayVersion;
-            _overlayShown = overlay;
-            _needsPresent = false;
-            rendered = true;
-            if (submitted && !_target.LastFramePresented)
+            finally
             {
-                // 丢帧（RenderTarget.LastFramePresented：交换链没有给出可绘制纹理，窗口隐藏 / 最小化 / 超时）：表面仍显示更早的一帧。
-                // 下一个帧时钟节拍整帧重画（_needsPresent 使损伤为整个目标）；不在这里立即重试，取可绘制纹理可能阻塞约 1 秒
-                _needsPresent = true;
-                rendered = false;
-                DroppedFrames++;
-                RequestFrame();
+                _suppressFrameRequest = false;
             }
-        }
-        try
-        {
-            if (_pointerInside && !_pointerPressed)
+            // GPU 后端整帧重绘不消费像素搬移与脏矩形，跳过 RenderPipeline 里的滚动搬移安全遍历与损伤收集/分解
+            bool fullRaster = !PartialRaster;
+            Pipeline.SuppressScrollShift = fullRaster;
+            Pipeline.SuppressDamageTracking = fullRaster;
+            _frameRequestSuppressed = false;
+            ranRootFrame = true;
+            Root.RunFrame();
+            bool surfacePresentDirty = Root.ConsumeGpuSurfacePresentDirty(Pipeline, out var surfaceDamage);
+            SyncNativeViews();
+            double frameMs = FrameClock.ElapsedMs(sw);
+            var timings = Pipeline.LastTimings;
+            double buildMs = Math.Max(0, frameMs - timings.StyleMs - timings.LayoutMs - timings.PaintMs);
+            double rasterMs = 0;
+            bool rendered = false;
+            var dt = _devTools;
+            bool overlay = dt is not null && dt.HasOverlay;
+            int overlayVersion = dt?.OverlayVersion ?? -1;
+            bool pipelineChanged = Pipeline.FrameVersion != _renderedVersion;
+            if (pipelineChanged || surfacePresentDirty || _needsPresent || overlay != _overlayShown || (overlay && overlayVersion != _renderedOverlayVersion))
             {
-                if (timings.LayoutRan)
+                long r = Stopwatch.GetTimestamp();
+                // DevTools 的叠加层画在应用帧之上（独立于应用的 DisplayList，不参与命中测试），跟随最新布局
+                var frame = overlay ? dt!.Compose(Pipeline.Frame) : Pipeline.Frame;
+                bool surfaceOnlyPresent = !pipelineChanged && surfacePresentDirty;
+                var damage = surfaceOnlyPresent
+                    ? ComputeSurfaceOnlyDamage(overlay, surfaceDamage)
+                    : ComputeDamage(overlay);
+                LastDamage = damage;
+                bool submitted = damage is not { IsEmpty: true };
+                // 纯滚动帧：把上一帧的像素按位移搬移，只重画新露出的条带（软件后端；GPU 交换链不保留像素，damage 为 null 时忽略）
+                var shift = (damage is null || surfaceOnlyPresent) ? null : Pipeline.LastScrollShift;
+                // 受损区域的精确分解：纯滚动帧用 LastScrollDamage（设备像素），其余局部光栅化用逻辑损伤矩形。
+                // 不支持多矩形的后端忽略它，退回按 Damage 包围盒重画（结果相同）。
+                IReadOnlyList<PixelRect>? damageRects = shift is null ? null : ExpandDamageRects(Pipeline.LastScrollDamage, _target.PixelSize);
+                if (!surfaceOnlyPresent && damageRects is null && damage is { IsEmpty: false } && Pipeline.LastDamageRects is { Count: > 1 } logical)
+                    damageRects = ExpandDamageRects(logical, Pipeline.Scale, _target.PixelSize);
+                if (submitted)
                 {
-                    _pendingScrollRehover = false;
-                    _lastScrollRehoverTicks = 0;
-                    RehoverAfterLayout();
+                    var options = new RenderOptions(ClearColor, damage, shift, damageRects, Pipeline.VisualSlots);
+                    _target.Render(frame, options);
                 }
-                else if (Pipeline.LastFrameScrolled)
+                PresentedFrame = frame;
+                rasterMs = FrameClock.ElapsedMs(r);
+                _renderedVersion = Pipeline.FrameVersion;
+                _renderedOverlayVersion = overlayVersion;
+                _overlayShown = overlay;
+                _needsPresent = false;
+                rendered = true;
+                if (submitted && !_target.LastFramePresented)
                 {
-                    // 高频滚轮/触控板滚动期间节流悬停重算（避免每 8ms 触发卡片 :hover 与 transition-colors），停滚后补一次精确命中
-                    long nowTicks = Stopwatch.GetTimestamp();
-                    if (_lastScrollRehoverTicks == 0 || nowTicks - _lastScrollRehoverTicks >= ScrollRehoverIntervalTicks)
+                    // 丢帧（RenderTarget.LastFramePresented：交换链没有给出可绘制纹理，窗口隐藏 / 最小化 / 超时）：表面仍显示更早的一帧。
+                    // 下一个帧时钟节拍整帧重画（_needsPresent 使损伤为整个目标）；不在这里立即重试，取可绘制纹理可能阻塞约 1 秒
+                    _needsPresent = true;
+                    rendered = false;
+                    DroppedFrames++;
+                    RequestFrame();
+                }
+            }
+            try
+            {
+                if (_pointerInside && !_pointerPressed)
+                {
+                    if (timings.LayoutRan)
                     {
-                        _lastScrollRehoverTicks = nowTicks;
                         _pendingScrollRehover = false;
+                        _lastScrollRehoverTicks = 0;
                         RehoverAfterLayout();
                     }
-                    else
+                    else if (Pipeline.LastFrameScrolled)
                     {
-                        _pendingScrollRehover = true;
-                        ScheduleScrollRehover();
+                        // 高频滚轮/触控板滚动期间节流悬停重算（避免每 8ms 触发卡片 :hover 与 transition-colors），停滚后补一次精确命中
+                        long nowTicks = Stopwatch.GetTimestamp();
+                        if (_lastScrollRehoverTicks == 0 || nowTicks - _lastScrollRehoverTicks >= ScrollRehoverIntervalTicks)
+                        {
+                            _lastScrollRehoverTicks = nowTicks;
+                            _pendingScrollRehover = false;
+                            RehoverAfterLayout();
+                        }
+                        else
+                        {
+                            _pendingScrollRehover = true;
+                            ScheduleScrollRehover();
+                        }
+                    }
+                    else if (_pendingScrollRehover)
+                    {
+                        _pendingScrollRehover = false;
+                        _lastScrollRehoverTicks = 0;
+                        RehoverAfterLayout();
                     }
                 }
-                else if (_pendingScrollRehover)
-                {
-                    _pendingScrollRehover = false;
-                    _lastScrollRehoverTicks = 0;
-                    RehoverAfterLayout();
-                }
             }
+            finally
+            {
+                UpdateCursor();
+                LastFrame = new HostFrameStatistics(Root.FrameNumber, buildMs, timings, rasterMs, FrameClock.ElapsedMs(sw), rendered);
+                // DevTools 的 Perf 采样需要本帧统计；FlushFrame 仍在 FrameCompleted 之前执行
+                dt?.AfterFrame();
+            }
+            // 滚动动画、惯性、覆盖式滚动条淡出与连续渲染 GPU 视口需要后续的帧
+            if (Pipeline.NeedsAnimationFrame || Root.HasPendingGpuViewportFrames) RequestFrame();
+            // 布局之后：输入框的插入点矩形可能变了，通知输入法（候选窗跟随）
+            Root.Input.AfterFrame();
+            ApplySizeToContent();
+            FrameCompleted?.Invoke(this);
         }
         finally
         {
-            UpdateCursor();
-            LastFrame = new HostFrameStatistics(Root.FrameNumber, buildMs, timings, rasterMs, FrameClock.ElapsedMs(sw), rendered);
-            // DevTools 的 Perf 采样需要本帧统计；FlushFrame 仍在 FrameCompleted 之前执行
-            dt?.AfterFrame();
+            _inRunFrame = false;
+            bool needFollowUp = _reentrantFrameRequested || (!ranRootFrame && _frameRequestSuppressed);
+            _reentrantFrameRequested = false;
+            _frameRequestSuppressed = false;
+            if (needFollowUp && !_disposed)
+                RequestFrame();
         }
-        // 滚动动画、惯性、覆盖式滚动条淡出与连续渲染 GPU 视口需要后续的帧
-        if (Pipeline.NeedsAnimationFrame || Root.HasPendingGpuViewportFrames) RequestFrame();
-        // 布局之后：输入框的插入点矩形可能变了，通知输入法（候选窗跟随）
-        Root.Input.AfterFrame();
-        ApplySizeToContent();
-        FrameCompleted?.Invoke(this);
     }
 
     List<GpuViewportElement>? _gpuViewportOrder;

@@ -247,8 +247,8 @@ readonly struct ShapeKey : IEquatable<ShapeKey>
 /// </summary>
 sealed class ShapeCache
 {
-    public const int DefaultMaxEntries = 16384;
-    public const long DefaultMaxChars = 1 << 20;
+    public const int DefaultMaxEntries = 4096;
+    public const long DefaultMaxChars = 256 << 10;
     /// <summary>超过此长度的词不缓存（长的不可断开片段很少重复出现，且会让键比较变慢）。</summary>
     public const int MaxWordLength = 96;
 
@@ -382,7 +382,7 @@ sealed class ShapeCache
     {
         lock (_lock)
         {
-            Array.Clear(_buckets, 0, _buckets.Length);
+            _buckets = Array.Empty<Node?>();
             _count = 0;
             _head = _tail = null;
             _chars = 0;

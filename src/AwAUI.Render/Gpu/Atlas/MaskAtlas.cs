@@ -34,8 +34,8 @@ internal sealed class MaskAtlas : IDisposable
 
     /// <summary>动态大路径临时专用页的 GPU 纹理复用池上限：避免每帧反复 vkAllocateMemory / CreateTexture2D 造成编码尖峰。</summary>
     const int MaxPooledTransientPages = 64;
-    const long MaxPooledTransientBytes = 64L << 20;
-    const int TransientPoolEvictFrames = 120;
+    const long MaxPooledTransientBytes = 16L << 20;
+    const int TransientPoolEvictFrames = 24;
 
     readonly GpuDevice? _device;
     readonly List<AtlasPage> _pages = new();
@@ -314,6 +314,56 @@ internal sealed class MaskAtlas : IDisposable
             }
         }
         _transient.Clear();
+    }
+
+    /// <summary>回收临时专用页池与大裁剪缓存页；<paramref name="aggressive"/> 为 <c>true</c> 时全部释放（常规字形页保留）。</summary>
+    public void Trim(bool aggressive)
+    {
+        if (aggressive)
+        {
+            for (int i = 0; i < _cachedLarge.Count; i++)
+            {
+                var p = _cachedLarge[i];
+                p.Invalidate();
+                p.Dispose();
+                Evictions++;
+            }
+            _cachedLarge.Clear();
+            _cachedLargeBytes = 0;
+
+            for (int i = 0; i < _transientPool.Count; i++)
+            {
+                var p = _transientPool[i];
+                p.Invalidate();
+                p.Dispose();
+            }
+            _transientPool.Clear();
+            _transientPoolBytes = 0;
+            return;
+        }
+
+        for (int i = _cachedLarge.Count - 1; i >= 0; i--)
+        {
+            var page = _cachedLarge[i];
+            if (_frame - page.LastUsed > CachedLargeEvictFrames)
+            {
+                _cachedLargeBytes -= (long)page.Width * page.Height;
+                page.Invalidate();
+                page.Dispose();
+                _cachedLarge.RemoveAt(i);
+                Evictions++;
+            }
+        }
+        for (int i = _transientPool.Count - 1; i >= 0; i--)
+        {
+            var page = _transientPool[i];
+            if (_frame - page.LastUsed >= 4)
+            {
+                _transientPoolBytes -= (long)page.Width * page.Height;
+                page.Dispose();
+                _transientPool.RemoveAt(i);
+            }
+        }
     }
 
     /// <summary>设备丢失：丢弃全部页，条目随代数失效后按需重建。</summary>

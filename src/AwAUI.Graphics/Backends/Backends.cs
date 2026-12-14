@@ -266,6 +266,13 @@ public abstract class RenderBackend : IDisposable
     /// <summary>设备丢失后调用：丢弃全部设备资源，之后可从逻辑资源重建。</summary>
     public virtual void InvalidateDeviceResources() { }
 
+    /// <summary>
+    /// 回收空闲或可重建的缓存资源以降低内存 / 显存占用（例如窗口失焦、进入空闲或内存紧张时调用）。
+    /// <paramref name="aggressive"/> 为 <c>true</c> 时等待在途 GPU 命令完成并清空保留层、离屏纹理池、临时拷贝纹理与图片纹理等全部可重建缓存；
+    /// 后续帧按需重建，不影响渲染语义。
+    /// </summary>
+    public virtual void TrimMemory(bool aggressive = false) { }
+
     /// <summary>后端发生能力降级（不支持的效果被忽略或近似）时触发，供诊断使用。</summary>
     public event Action<string>? Degraded;
 

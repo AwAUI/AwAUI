@@ -1,8 +1,10 @@
+using System.Numerics;
 using AwAUI.Graphics;
 using AwAUI.Render;
 using AwAUI.Render.Gpu;
 using AwAUI.RenderTests;
 using AwAUI.Rhi.Metal.Interop;
+using AwAUI.Scene;
 
 namespace AwAUI.Rhi.Metal.Tests;
 
@@ -253,6 +255,117 @@ public class MetalRendererTests
         target.Render(list, new RenderOptions(Color.White));
         using var expected = Software(list);
         AssertIdentical(expected, surface.Framebuffer);
+    }
+
+    [Fact]
+    public void MetalSwapchain_resolves_maximum_drawable_count_with_double_buffer_default()
+    {
+        Assert.Equal(2UL, MetalSwapchain.ResolveMaximumDrawableCount(null));
+        Assert.Equal(2UL, MetalSwapchain.ResolveMaximumDrawableCount(""));
+        Assert.Equal(2UL, MetalSwapchain.ResolveMaximumDrawableCount("2"));
+        Assert.Equal(3UL, MetalSwapchain.ResolveMaximumDrawableCount("3"));
+        Assert.Equal(3UL, MetalSwapchain.ResolveMaximumDrawableCount(" 3 "));
+        Assert.Equal(2UL, MetalSwapchain.ResolveMaximumDrawableCount("1"));
+        Assert.Equal(2UL, MetalSwapchain.ResolveMaximumDrawableCount("4"));
+        Assert.Equal(2UL, MetalSwapchain.ResolveMaximumDrawableCount("invalid"));
+    }
+
+    [MetalFact]
+    public void MetalSwapchain_defaults_to_double_buffering_and_honors_env_override()
+    {
+        string? previous = Environment.GetEnvironmentVariable(MetalSwapchain.MaxDrawablesEnvironmentVariable);
+        IntPtr layer;
+        using (AutoreleasePool.Push())
+            layer = ObjC.Retain(ObjC.Send(ObjC.Class("CAMetalLayer"), ObjC.Sel("layer")));
+        try
+        {
+            using var device = MetalDevice.Create();
+            Environment.SetEnvironmentVariable(MetalSwapchain.MaxDrawablesEnvironmentVariable, null);
+            using (var sc = device.CreateSwapchain(layer, new PixelSize(128, 128)))
+            {
+                Assert.Equal(2UL, sc.MaximumDrawableCount);
+                Assert.Equal(2UL, ObjC.SendULong(layer, ObjC.Sel("maximumDrawableCount")));
+            }
+
+            Environment.SetEnvironmentVariable(MetalSwapchain.MaxDrawablesEnvironmentVariable, "3");
+            using (var sc3 = device.CreateSwapchain(layer, new PixelSize(128, 128)))
+            {
+                Assert.Equal(3UL, sc3.MaximumDrawableCount);
+                Assert.Equal(3UL, ObjC.SendULong(layer, ObjC.Sel("maximumDrawableCount")));
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(MetalSwapchain.MaxDrawablesEnvironmentVariable, previous);
+            ObjC.Release(layer);
+        }
+    }
+
+    [MetalFact]
+    public void TrimMemory_aggressive_reclaims_gpu_caches_and_preserves_subsequent_rendering()
+    {
+        using var backend = MetalRenderer.TryCreate()!;
+        using var target = backend.CreateOffscreenTarget(new PixelSize(160, 120), 2.0);
+        var sceneTarget = target.GetFeature<SceneRenderTarget>();
+        Assert.NotNull(sceneTarget);
+
+        static DisplayList Fill(Rect rect, Color color)
+        {
+            using var dc = new DrawingContext();
+            dc.FillRect(rect, color);
+            return dc.Finish();
+        }
+
+        var bg = Fill(new Rect(0, 0, 80, 60), Color.White);
+        var card = Fill(new Rect(0, 0, 32, 24), Color.FromRgb(30, 120, 220));
+        var sceneFrame = new SceneFrame(1, new PixelSize(160, 120), 2.0,
+            new ContentLayer(new LayerId(1), new Rect(0, 0, 80, 60), bg,
+                children: new[]
+                {
+                    new ContentLayer(new LayerId(2), new Rect(0, 0, 32, 24), card,
+                        CompositorProps.Identity.WithTransform(Matrix3x2.CreateTranslation(16, 12))),
+                }));
+
+        sceneTarget!.RenderScene(sceneFrame, new RenderOptions(Color.White));
+        using var sceneBefore = Read(target);
+        Assert.Equal(2, backend.Gpu.Statistics.RetainedLayers);
+        Assert.True(backend.Gpu.Statistics.RetainedLayerBytes > 0);
+
+        using var img = new Bitmap(new PixelSize(24, 24));
+        img.Clear(Color.FromRgb(220, 70, 50));
+        var path = new PathBuilder().MoveTo(8, 8).LineTo(64, 14).LineTo(36, 52).Close().ToPath();
+        using var listDc = new DrawingContext();
+        listDc.PushLayer(new LayerOptions(0.6f, bounds: new Rect(4, 4, 72, 52)));
+        listDc.FillRect(new Rect(4, 4, 48, 36), Color.FromRgb(40, 90, 180));
+        listDc.FillRect(new Rect(20, 16, 48, 36), Color.FromRgb(180, 80, 120));
+        listDc.PopLayer();
+        listDc.DrawImage(img, new Rect(10, 10, 24, 24));
+        listDc.FillPath(path, Color.FromRgb(20, 170, 90));
+        var displayList = listDc.Finish();
+
+        target.Render(displayList, new RenderOptions(Color.White));
+        using var listBefore = Read(target);
+        Assert.True(backend.Gpu.Statistics.PooledTextures > 0);
+        Assert.True(backend.Gpu.Statistics.ImageTextureBytes > 0);
+        Assert.True(backend.Gpu.Statistics.CachedPathMasks > 0);
+
+        backend.TrimMemory(aggressive: true);
+
+        Assert.Equal(0, backend.Gpu.Statistics.RetainedLayers);
+        Assert.Equal(0, backend.Gpu.Statistics.RetainedLayerBytes);
+        Assert.Equal(0, backend.Gpu.Statistics.PooledTextures);
+        Assert.Equal(0, backend.Gpu.Statistics.ImageTextures);
+        Assert.Equal(0, backend.Gpu.Statistics.ImageTextureBytes);
+        Assert.Equal(0, backend.Gpu.Statistics.CachedPathMasks);
+        Assert.Equal(0, backend.Device.UploadChunkCount);
+
+        sceneTarget.RenderScene(sceneFrame, new RenderOptions(Color.White));
+        using var sceneAfter = Read(target);
+        AssertIdentical(sceneBefore, sceneAfter);
+
+        target.Render(displayList, new RenderOptions(Color.White));
+        using var listAfter = Read(target);
+        AssertIdentical(listBefore, listAfter);
     }
 
     /// <summary>同时提供 CAMetalLayer 与内存帧缓冲的表面（与 AwAUI.MacOS 的窗口表面相同的能力组合）。</summary>
