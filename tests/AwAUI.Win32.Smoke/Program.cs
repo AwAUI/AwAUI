@@ -691,10 +691,16 @@ internal static unsafe class Program
             Check(log.Any(l => l.Contains("name='Name'", StringComparison.Ordinal) &&
                                l.Contains("ControlType.Edit", StringComparison.Ordinal)),
                 "4.9 UIA reads Name + ControlType for the textbox");
-            Check(TryParseCount(log, out int childCount) && childCount == 5,
-                "4.10 UIA walks all five children", TryParseCount(log, out int c) ? c.ToString(CultureInfo.InvariantCulture) : "?");
+            Check(TryParseCount(log, out int childCount) && childCount == 6,
+                "4.10 UIA walks all six children", TryParseCount(log, out int c) ? c.ToString(CultureInfo.InvariantCulture) : "?");
             Check(log.Any(l => l.Contains("enabled=True", StringComparison.Ordinal)),
                 "4.11 UIA reads IsEnabled=true");
+            Check(log.Any(l => l.StartsWith("UIAPARENT ", StringComparison.Ordinal) && l.Contains("Smoke Root", StringComparison.Ordinal)),
+                "4.11b TreeWalker.GetParent resolves back to root");
+            Check(log.Any(l => l.StartsWith("UIASELECTION ", StringComparison.Ordinal) && l.Contains("count=1", StringComparison.Ordinal)),
+                "4.11c SelectionPattern.GetSelection returns VT_UNKNOWN SAFEARRAY without crashing");
+            Check(log.Any(l => l.StartsWith("UIAHIT ", StringComparison.Ordinal)),
+                "4.11d AutomationElement.FromPoint exercises ElementProviderFromPoint");
         }
         finally
         {
@@ -760,11 +766,12 @@ internal static unsafe class Program
             Nodes = new[]
             {
                 Node("root", "root", "Smoke Root", null, new Rect(0, 0, 400, 300), null,
-                    new[] { "button", "textbox", "slider", "details", "radio" }, Array.Empty<AccessibilityActionKind>()),
+                    new[] { "button", "textbox", "slider", "details", "radio", "list" }, Array.Empty<AccessibilityActionKind>()),
                 Node("button", "button", "Invoke Me", null, new Rect(10, 10, 100, 30), "root",
                     Array.Empty<string>(), new[] { AccessibilityActionKind.Invoke }),
                 Node("textbox", "textbox", "Name", null, new Rect(10, 50, 200, 30), "root",
                     Array.Empty<string>(), new[] { AccessibilityActionKind.Focus, AccessibilityActionKind.SetValue },
+                    states: new[] { "focused" },
                     text: new AccessibilityTextSnapshot { Value = "hello" }),
                 Node("slider", "slider", "Volume", "50", new Rect(10, 90, 200, 30), "root",
                     Array.Empty<string>(), new[] { AccessibilityActionKind.Focus, AccessibilityActionKind.SetValue }),
@@ -773,6 +780,11 @@ internal static unsafe class Program
                 Node("radio", "radio", "Option A", null, new Rect(10, 170, 200, 30), "root",
                     Array.Empty<string>(), new[] { AccessibilityActionKind.Toggle, AccessibilityActionKind.Focus },
                     states: new[] { "checked" }),
+                Node("list", "list", "Items", null, new Rect(10, 210, 200, 60), "root",
+                    new[] { "item1" }, Array.Empty<AccessibilityActionKind>()),
+                Node("item1", "listitem", "Row 1", null, new Rect(10, 210, 200, 30), "list",
+                    Array.Empty<string>(), new[] { AccessibilityActionKind.Invoke },
+                    states: new[] { "selected" }),
             },
         };
     }
@@ -833,6 +845,22 @@ if ($null -eq $details) { Write-Output 'UIAERROR missing details'; exit 8 }
 $expand = $details.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
 Write-Output ("UIAEXPAND state=" + $expand.Current.ExpandCollapseState)
 $expand.Expand()
+
+$parent = $walker.GetParent($button)
+if ($null -ne $parent) { Write-Output ("UIAPARENT name='" + $parent.Current.Name + "'") }
+
+$list = $elements['Items']
+if ($null -eq $list) { Write-Output 'UIAERROR missing list'; exit 9 }
+$selection = $list.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+$selected = $selection.Current.GetSelection()
+Write-Output ("UIASELECTION count=" + $selected.Length)
+
+$btnRect = $button.Current.BoundingRectangle
+if (-not $btnRect.IsEmpty) {
+    $pt = New-Object System.Windows.Point(($btnRect.Left + 5), ($btnRect.Top + 5))
+    $hit = [System.Windows.Automation.AutomationElement]::FromPoint($pt)
+    if ($null -ne $hit) { Write-Output ("UIAHIT name='" + $hit.Current.Name + "'") }
+}
 
 Write-Output 'UIADONE'
 exit 0

@@ -19,14 +19,15 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     static readonly Lazy<bool> s_enabled = new(ReadEnabled);
     static volatile bool s_uiaInitialized;
 
-    readonly Win32Platform _platform;
-    readonly Win32Window _window;
+    readonly Win32Platform? _platform;
+    readonly Win32Window? _window;
     readonly Win32AccessibilityProviderCore _core = new();
     readonly object _providersGate = new();
     readonly Dictionary<int, Win32UiaNode> _providers = new();
 
     volatile bool _disposed;
     volatile bool _providerExposed;
+    bool _inGetObject;
     IntPtr _hwnd;
 
     // 客户端探测：NeedsUpdates 每个渲染帧都会被查询，UiaClientsAreListening 不宜每帧调用。
@@ -45,6 +46,21 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
         _window = window ?? throw new ArgumentNullException(nameof(window));
         EnsureUiaInitialized();
         _core.ActionHandler = ExecuteAction;
+    }
+
+    Win32AccessibilityBridge()
+    {
+        _core.ActionHandler = ExecuteAction;
+    }
+
+    /// <summary>纯单元测试用：不依赖 Win32 窗口/平台与 uiautomationcore.dll，直接构建 COM provider 树验证 vtable。</summary>
+    internal static Win32AccessibilityBridge CreateForTesting() => new();
+
+    /// <summary>单元测试用：不经 UIA 事件加载快照到核心索引并刷新 provider。</summary>
+    internal void LoadSnapshotForTesting(AccessibilitySnapshot snapshot)
+    {
+        _providerExposed = true;
+        UpdateCore(snapshot, raiseEvents: false);
     }
 
     [FeatureSwitchDefinition("AwAUI.Win32.Accessibility.Enabled")]
@@ -134,23 +150,33 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     /// <summary>语义树快照更新（UI 线程）：按 Version 增量重建，并只对变化发事件。</summary>
     public override void Update(AccessibilitySnapshot snapshot)
     {
-        if (_disposed || !IsEnabled || !_providerExposed) return;
+        UpdateCore(snapshot, raiseEvents: true);
+    }
+
+    void UpdateCore(AccessibilitySnapshot snapshot, bool raiseEvents)
+    {
+        if (_disposed || (_platform is not null && !IsEnabled) || !_providerExposed) return;
         if (!_core.TryUpdate(snapshot, out var previous)) return;
         _lastSnapshotVersion = snapshot.Version;
         var current = _core.Index;
         if (current is null) return;
 
-        RefreshProviders(current);
+        var disconnected = RefreshProviders(current);
+        if (raiseEvents && disconnected is not null)
+            DisconnectPointers(disconnected);
+        else if (disconnected is not null)
+            ReleasePointers(disconnected);
 
-        if (previous is not null)
+        if (raiseEvents && previous is not null)
         {
             var diff = Win32AccessibilityDiff.Compute(previous, current);
             RaiseEvents(diff, previous, current);
         }
     }
 
-    void RefreshProviders(Win32AccessibilityIndex current)
+    List<IntPtr>? RefreshProviders(Win32AccessibilityIndex current)
     {
+        List<IntPtr>? disconnected = null;
         lock (_providersGate)
         {
             foreach (var entry in current.Entries.Values)
@@ -169,14 +195,20 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
                 if (current.TryGet(pair.Key, out _)) continue;
                 (stale ??= new List<int>()).Add(pair.Key);
             }
-            if (stale is null) return;
+            if (stale is null) return null;
             for (int i = 0; i < stale.Count; i++)
             {
                 if (!_providers.TryGetValue(stale[i], out var provider)) continue;
                 _providers.Remove(stale[i]);
+                if (provider.HasNativeBlocks)
+                {
+                    var ptr = provider.GetInterfacePointer(Win32ComInterfaceKind.Simple, addRef: true);
+                    if (ptr != IntPtr.Zero) (disconnected ??= new List<IntPtr>()).Add(ptr);
+                }
                 provider.Detach();
             }
         }
+        return disconnected;
     }
 
     internal Win32UiaNode? GetProvider(int nodeId)
@@ -194,18 +226,19 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
         }
     }
 
-    internal IntPtr GetProviderPointer(int nodeId, bool addRef)
+    internal IntPtr GetProviderPointer(int nodeId, Win32ComInterfaceKind kind, bool addRef)
     {
         // 同一把锁内完成查找/创建与 AddRef，避免 UI 线程移除节点时与 UIA 线程竞争。
         // 注意：事件推送内部也会走这里，因此不在这里标记客户端活动（否则自身事件会不断续期）。
         lock (_providersGate)
         {
             var provider = GetProvider(nodeId);
-            return provider?.GetInterfacePointer(Win32ComInterfaceKind.Simple, addRef) ?? IntPtr.Zero;
+            return provider?.GetInterfacePointer(kind, addRef) ?? IntPtr.Zero;
         }
     }
 
-    internal IntPtr GetRootPointer(bool addRef) => GetProviderPointer(_core.RootId, addRef);
+    internal IntPtr GetRootPointer(Win32ComInterfaceKind kind, bool addRef) =>
+        GetProviderPointer(_core.RootId, kind, addRef);
 
     /// <summary>动作请求：UIA 线程 → 调度器 → UI 线程执行。</summary>
     internal bool RequestAction(int nodeId, AccessibilityActionKind action, string? value)
@@ -215,7 +248,7 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
         if (entry is null) return false;
         var request = new AccessibilityActionRequest(entry.StringId, action, value);
 
-        if (_platform.Dispatcher.CheckAccess())
+        if (_platform is null || _platform.Dispatcher.CheckAccess())
             return RaiseActionRequested(request);
 
         try
@@ -257,7 +290,7 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
             origin.Y = 0;
         }
 
-        var size = _window.ClientSize;
+        var size = _window?.ClientSize ?? default;
         _core.Geometry = new Win32AccessibilityClientGeometry((float)scale, origin.X, origin.Y);
         _core.ClientBounds = new Rect(0, 0, size.Width, size.Height);
     }
@@ -267,6 +300,8 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     {
         // 窗口过程是 native → managed 边界：任何逃逸异常都可能直接终结进程。UIA 出错时宁可关闭桥，
         // 也不能让异常穿过 WM_GETOBJECT。
+        if (_inGetObject) return IntPtr.Zero;
+        _inGetObject = true;
         try
         {
             return HandleGetObjectCore(hwnd, wParam, lParam);
@@ -276,6 +311,10 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
             Disable(e);
             return IntPtr.Zero;
         }
+        finally
+        {
+            _inGetObject = false;
+        }
     }
 
     IntPtr HandleGetObjectCore(IntPtr hwnd, IntPtr wParam, IntPtr lParam)
@@ -284,10 +323,12 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
         if (hwnd != IntPtr.Zero) _hwnd = hwnd;
         _providerExposed = true;
         MarkClientActive();
-        // 客户端首次接入：补齐没有客户端期间跳过的更新（WM_GETOBJECT 在 UI 线程上，可安全重建语义树）。
+        // 客户端首次接入：补齐没有客户端期间跳过的更新（WM_GETOBJECT 在 UI 线程上，可安全重建语义树，
+        // 但不要在 WM_GETOBJECT 内同步触发 UiaRaise* 以免重入）。
         RefreshSnapshot();
-        // 借用桥持有的引用：UIA 内部会按需 AddRef，窗口销毁时由 UiaDisconnectProvider 结束。
-        var pointer = GetRootPointer(addRef: false);
+        // 持有临时引用直到 UiaReturnRawElementProvider 返回，防止期间并发销毁造成悬空指针；
+        // UiaReturnRawElementProvider 内部会自行 AddRef。
+        var pointer = GetRootPointer(Win32ComInterfaceKind.Simple, addRef: true);
         if (pointer == IntPtr.Zero) return IntPtr.Zero;
         try
         {
@@ -298,6 +339,10 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
         catch (Exception e)
         {
             Disable(e);
+        }
+        finally
+        {
+            Win32ComProvider.ReleasePointer(pointer);
         }
         return IntPtr.Zero;
     }
@@ -317,7 +362,7 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
             Disable(e);
             return;
         }
-        if (snapshot.Version != _lastSnapshotVersion) Update(snapshot);
+        if (snapshot.Version != _lastSnapshotVersion) UpdateCore(snapshot, raiseEvents: false);
     }
 
     /// <summary>窗口获得焦点时通知 UIA 当前焦点元素（失去焦点由系统转到其他窗口处理）。</summary>
@@ -353,30 +398,67 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
 
     void RaiseStructureChanged(Win32AccessibilityStructureChange change)
     {
-        var pointer = GetProviderPointer(change.ParentId, addRef: false);
-        if (pointer == IntPtr.Zero) return;
         var childIds = change.ChildIds ?? Array.Empty<int>();
-        var runtimeIds = new int[childIds.Length * 2];
-        for (int i = 0; i < childIds.Length; i++)
+        int targetNodeId = change.ParentId;
+        int changeType = change.ChangeType;
+        int[]? runtimeId = null;
+
+        // UIA 规范：
+        // - ChildAdded 必须在被添加的子节点上触发，并携带该单个子节点的 RuntimeId；多个新增改用 ChildrenBulkAdded（父节点，runtimeId=null）。
+        // - ChildRemoved 在父节点上触发，携带单个被移除子节点的 RuntimeId；多个移除改用 ChildrenBulkRemoved（父节点，runtimeId=null）。
+        // - ChildrenInvalidated / ChildrenBulkAdded / ChildrenBulkRemoved / ChildrenReordered 在父节点上触发，runtimeId 必须为 null。
+        if (changeType == Win32UiaConstants.StructureChangeChildAdded)
         {
-            runtimeIds[i * 2] = Win32UiaConstants.AppendRuntimeId;
-            runtimeIds[i * 2 + 1] = childIds[i];
+            if (childIds.Length == 1)
+            {
+                targetNodeId = childIds[0];
+                runtimeId = new[] { Win32UiaConstants.AppendRuntimeId, childIds[0] };
+            }
+            else if (childIds.Length > 1)
+            {
+                changeType = Win32UiaConstants.StructureChangeChildrenBulkAdded;
+            }
         }
+        else if (changeType == Win32UiaConstants.StructureChangeChildRemoved)
+        {
+            if (childIds.Length == 1)
+            {
+                runtimeId = new[] { Win32UiaConstants.AppendRuntimeId, childIds[0] };
+            }
+            else if (childIds.Length > 1)
+            {
+                changeType = Win32UiaConstants.StructureChangeChildrenBulkRemoved;
+            }
+        }
+
+        var pointer = GetProviderPointer(targetNodeId, Win32ComInterfaceKind.Simple, addRef: true);
+        if (pointer == IntPtr.Zero) return;
         try
         {
-            fixed (int* ids = runtimeIds)
-                UiaRaiseStructureChangedEvent(pointer, change.ChangeType, ids, runtimeIds.Length);
+            if (runtimeId is not null)
+            {
+                fixed (int* ids = runtimeId)
+                    UiaRaiseStructureChangedEvent(pointer, changeType, ids, runtimeId.Length);
+            }
+            else
+            {
+                UiaRaiseStructureChangedEvent(pointer, changeType, null, 0);
+            }
         }
         catch (Exception e)
         {
             LogOnce("UiaRaiseStructureChangedEvent failed: " + e.Message);
+        }
+        finally
+        {
+            Win32ComProvider.ReleasePointer(pointer);
         }
     }
 
     void RaisePropertyChanged(Win32AccessibilityPropertyChange change,
         Win32AccessibilityIndex previous, Win32AccessibilityIndex current)
     {
-        var pointer = GetProviderPointer(change.NodeId, addRef: false);
+        var pointer = GetProviderPointer(change.NodeId, Win32ComInterfaceKind.Simple, addRef: true);
         if (pointer == IntPtr.Zero) return;
         var oldValue = ToVariant(ReadProperty(previous, change.NodeId, change.PropertyId), out var oldBstr);
         var newValue = ToVariant(ReadProperty(current, change.NodeId, change.PropertyId), out var newBstr);
@@ -392,12 +474,13 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
         {
             if (oldBstr != IntPtr.Zero) SysFreeString(oldBstr);
             if (newBstr != IntPtr.Zero) SysFreeString(newBstr);
+            Win32ComProvider.ReleasePointer(pointer);
         }
     }
 
     void RaiseNotification(Win32AccessibilityNotification notification)
     {
-        var pointer = GetProviderPointer(notification.NodeId, addRef: false);
+        var pointer = GetProviderPointer(notification.NodeId, Win32ComInterfaceKind.Simple, addRef: true);
         if (pointer == IntPtr.Zero) return;
         var text = AllocBstr(notification.Text);
         try
@@ -420,6 +503,7 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
         finally
         {
             if (text != IntPtr.Zero) SysFreeString(text);
+            Win32ComProvider.ReleasePointer(pointer);
         }
     }
 
@@ -439,7 +523,7 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
     void RaiseAutomationEvent(int nodeId, int eventId)
     {
         if (nodeId < 0) return;
-        var pointer = GetProviderPointer(nodeId, addRef: false);
+        var pointer = GetProviderPointer(nodeId, Win32ComInterfaceKind.Simple, addRef: true);
         if (pointer == IntPtr.Zero) return;
         try
         {
@@ -448,6 +532,10 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
         catch (Exception e)
         {
             LogOnce("UiaRaiseAutomationEvent failed: " + e.Message);
+        }
+        finally
+        {
+            Win32ComProvider.ReleasePointer(pointer);
         }
     }
 
@@ -499,27 +587,86 @@ internal sealed unsafe class Win32AccessibilityBridge : AccessibilityBridge
         }
     }
 
-    /// <summary>窗口销毁时断开与 UIA 的连接并释放桥持有的 provider 引用。</summary>
-    internal void Dispose()
+    static void DisconnectPointers(List<IntPtr> pointers)
     {
-        if (_disposed) return;
-        var rootPointer = _providerExposed ? GetRootPointer(addRef: false) : IntPtr.Zero;
-        _disposed = true;
-        if (rootPointer != IntPtr.Zero)
+        bool disconnectAllFallback = false;
+        try
         {
-            try { UiaDisconnectProvider(rootPointer); }
-            catch (EntryPointNotFoundException)
+            for (int i = 0; i < pointers.Count; i++)
+            {
+                var pointer = pointers[i];
+                if (pointer == IntPtr.Zero) continue;
+                try
+                {
+                    UiaDisconnectProvider(pointer);
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    disconnectAllFallback = true;
+                    break;
+                }
+                catch (Exception e)
+                {
+                    LogOnce("UiaDisconnectProvider failed: " + e.Message);
+                }
+            }
+            if (disconnectAllFallback)
             {
                 try { UiaDisconnectAllProviders(); }
                 catch { /* Win7 没有断开 API；进程退出时由系统清理 */ }
             }
-            catch (Exception e) { LogOnce("UiaDisconnectProvider failed: " + e.Message); }
         }
+        finally
+        {
+            ReleasePointers(pointers);
+        }
+    }
+
+    static void ReleasePointers(List<IntPtr> pointers)
+    {
+        for (int i = 0; i < pointers.Count; i++)
+            Win32ComProvider.ReleasePointer(pointers[i]);
+    }
+
+    /// <summary>窗口销毁时断开与 UIA 的连接并释放桥持有的 provider 引用。</summary>
+    internal void Dispose()
+    {
+        if (_disposed) return;
+        bool wasExposed = _providerExposed;
+        IntPtr hwnd = _hwnd;
+        List<IntPtr>? exposedPointers = null;
 
         lock (_providersGate)
         {
+            if (_disposed) return;
+            _disposed = true;
+            if (wasExposed && _providers.Count > 0)
+            {
+                exposedPointers = new List<IntPtr>(_providers.Count);
+                foreach (var provider in _providers.Values)
+                {
+                    if (!provider.HasNativeBlocks) continue;
+                    var ptr = provider.GetInterfacePointer(Win32ComInterfaceKind.Simple, addRef: true);
+                    if (ptr != IntPtr.Zero) exposedPointers.Add(ptr);
+                }
+            }
             foreach (var provider in _providers.Values) provider.Detach();
             _providers.Clear();
+        }
+
+        if (exposedPointers is not null)
+        {
+            if (_platform is not null)
+                DisconnectPointers(exposedPointers);
+            else
+                ReleasePointers(exposedPointers);
+        }
+
+        if (wasExposed && hwnd != IntPtr.Zero && _platform is not null)
+        {
+            // 按 Microsoft UIA 文档建议，在窗口销毁时清空该 HWND 的内部事件映射。
+            try { UiaReturnRawElementProvider(hwnd, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); }
+            catch (Exception e) { LogOnce("UiaReturnRawElementProvider(null) cleanup failed: " + e.Message); }
         }
     }
 }

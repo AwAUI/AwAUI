@@ -158,7 +158,7 @@ internal sealed unsafe class Win32UiaNode : Win32ComProvider
     int FillNode(int nodeId, Win32UiaVariant* value)
     {
         if (nodeId < 0) { *value = default; return Win32UiaNative.S_OK; }
-        var nodePointer = _bridge.GetProviderPointer(nodeId, addRef: true);
+        var nodePointer = _bridge.GetProviderPointer(nodeId, Win32ComInterfaceKind.Simple, addRef: true);
         *value = nodePointer == IntPtr.Zero
             ? default
             : Win32UiaVariant.FromUnknown(nodePointer);
@@ -173,7 +173,7 @@ internal sealed unsafe class Win32UiaNode : Win32ComProvider
         try
         {
             for (int i = 0; i < nodeIds.Length; i++)
-                pointers[i] = _bridge.GetProviderPointer(nodeIds[i], addRef: true);
+                pointers[i] = _bridge.GetProviderPointer(nodeIds[i], Win32ComInterfaceKind.Simple, addRef: true);
             var array = Win32UiaNative.CreateUnknownArray(pointers);
             if (array == IntPtr.Zero) return Win32UiaNative.E_FAIL;
             *value = Win32UiaVariant.FromUnknownArray(array);
@@ -183,19 +183,16 @@ internal sealed unsafe class Win32UiaNode : Win32ComProvider
         {
             // SafeArrayPutElement 已为数组内的接口指针 AddRef；释放我们持有的临时引用。
             for (int i = 0; i < pointers.Length; i++)
-            {
-                if (pointers[i] == IntPtr.Zero) continue;
-                var provider = Win32ComProvider.FromPointer(pointers[i]);
-                provider.ReleaseCore();
-            }
+                Win32ComProvider.ReleasePointer(pointers[i]);
         }
     }
 
     internal int Navigate(int direction, out IntPtr provider)
     {
         provider = IntPtr.Zero;
+        // IRawElementProviderFragment::Navigate 返回 IRawElementProviderFragment*，绝不能返回 Simple vtable。
         if (_bridge.Core.TryNavigate(_nodeId, direction, out int target) && target >= 0)
-            provider = _bridge.GetProviderPointer(target, addRef: true);
+            provider = _bridge.GetProviderPointer(target, Win32ComInterfaceKind.Fragment, addRef: true);
         return Win32UiaNative.S_OK;
     }
 
@@ -227,23 +224,26 @@ internal sealed unsafe class Win32UiaNode : Win32ComProvider
 
     internal int GetFragmentRoot(out IntPtr provider)
     {
-        provider = _bridge.GetRootPointer(addRef: true);
+        // IRawElementProviderFragment::get_FragmentRoot 返回 IRawElementProviderFragmentRoot*。
+        provider = _bridge.GetRootPointer(Win32ComInterfaceKind.FragmentRoot, addRef: true);
         return Win32UiaNative.S_OK;
     }
 
     internal int ElementProviderFromPoint(double x, double y, out IntPtr provider)
     {
         provider = IntPtr.Zero;
+        // IRawElementProviderFragmentRoot::ElementProviderFromPoint 返回 IRawElementProviderFragment*。
         int hit = _bridge.Core.HitTest(x, y, _bridge.RootId);
-        if (hit >= 0) provider = _bridge.GetProviderPointer(hit, addRef: true);
+        if (hit >= 0) provider = _bridge.GetProviderPointer(hit, Win32ComInterfaceKind.Fragment, addRef: true);
         return Win32UiaNative.S_OK;
     }
 
     internal int GetFocus(out IntPtr provider)
     {
         provider = IntPtr.Zero;
+        // IRawElementProviderFragmentRoot::GetFocus 返回 IRawElementProviderFragment*。
         int focused = _bridge.Core.FindFocusedId(_bridge.RootId);
-        if (focused >= 0) provider = _bridge.GetProviderPointer(focused, addRef: true);
+        if (focused >= 0) provider = _bridge.GetProviderPointer(focused, Win32ComInterfaceKind.Fragment, addRef: true);
         return Win32UiaNative.S_OK;
     }
 
@@ -342,7 +342,7 @@ internal sealed unsafe class Win32UiaNode : Win32ComProvider
         provider = IntPtr.Zero;
         var entry = _entry;
         if (entry is not null && entry.ParentId >= 0)
-            provider = _bridge.GetProviderPointer(entry.ParentId, addRef: true);
+            provider = _bridge.GetProviderPointer(entry.ParentId, Win32ComInterfaceKind.Simple, addRef: true);
         return Win32UiaNative.S_OK;
     }
 
@@ -353,17 +353,14 @@ internal sealed unsafe class Win32UiaNode : Win32ComProvider
         try
         {
             for (int i = 0; i < ids.Length; i++)
-                pointers[i] = _bridge.GetProviderPointer(ids[i], addRef: true);
+                pointers[i] = _bridge.GetProviderPointer(ids[i], Win32ComInterfaceKind.Simple, addRef: true);
             array = Win32UiaNative.CreateUnknownArray(pointers);
             return array == IntPtr.Zero ? Win32UiaNative.E_FAIL : Win32UiaNative.S_OK;
         }
         finally
         {
             for (int i = 0; i < pointers.Length; i++)
-            {
-                if (pointers[i] == IntPtr.Zero) continue;
-                Win32ComProvider.FromPointer(pointers[i]).ReleaseCore();
-            }
+                Win32ComProvider.ReleasePointer(pointers[i]);
         }
     }
 
@@ -386,7 +383,7 @@ internal sealed unsafe class Win32UiaNode : Win32ComProvider
         var entry = _entry;
         if (entry is null || row != 0) return Win32UiaNative.S_OK;
         if (column < 0 || column >= entry.Children.Length) return Win32UiaNative.S_OK;
-        provider = _bridge.GetProviderPointer(entry.Children[column], addRef: true);
+        provider = _bridge.GetProviderPointer(entry.Children[column], Win32ComInterfaceKind.Simple, addRef: true);
         return Win32UiaNative.S_OK;
     }
 
@@ -420,7 +417,7 @@ internal sealed unsafe class Win32UiaNode : Win32ComProvider
         provider = IntPtr.Zero;
         var entry = _entry;
         if (entry is not null && entry.ParentId >= 0)
-            provider = _bridge.GetProviderPointer(entry.ParentId, addRef: true);
+            provider = _bridge.GetProviderPointer(entry.ParentId, Win32ComInterfaceKind.Simple, addRef: true);
         return Win32UiaNative.S_OK;
     }
 

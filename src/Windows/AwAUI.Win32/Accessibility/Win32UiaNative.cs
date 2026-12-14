@@ -60,7 +60,7 @@ internal unsafe struct Win32UiaVariant
     {
         var variant = default(Win32UiaVariant);
         variant.Vt = VT_I4;
-        variant.Data = new IntPtr(value);
+        *(int*)&variant.Data = value;
         return variant;
     }
 
@@ -68,7 +68,7 @@ internal unsafe struct Win32UiaVariant
     {
         var variant = default(Win32UiaVariant);
         variant.Vt = VT_BOOL;
-        variant.Data = new IntPtr(value ? -1 : 0); // VARIANT_TRUE = -1
+        *(short*)&variant.Data = value ? (short)-1 : (short)0; // VARIANT_TRUE = -1
         return variant;
     }
 
@@ -239,18 +239,25 @@ internal static unsafe class Win32UiaNative
     /// <summary>
     /// 创建接口指针的 SAFEARRAY（VT_UNKNOWN）。<see cref="SafeArrayPutElement"/> 会为接口指针 AddRef，
     /// 调用方应释放自己持有的临时引用。
+    /// 注意：OLE Automation 约定对 VT_UNKNOWN / VT_DISPATCH / VT_BSTR 直接传入接口指针本身（pv = IUnknown*），
+    /// 而不是指向指针的地址（&amp;pointer）；多一层间接会导致 SafeArrayPutElement 把栈变量当成 COM 对象崩溃。
     /// </summary>
     public static IntPtr CreateUnknownArray(IntPtr[] pointers)
     {
         if (pointers is null) return IntPtr.Zero;
+        int validCount = 0;
+        for (int i = 0; i < pointers.Length; i++)
+            if (pointers[i] != IntPtr.Zero) validCount++;
         // UIA 要求“没有选中项”时返回空 SAFEARRAY，而不是 NULL。
-        var array = SafeArrayCreateVector(Win32UiaVariant.VT_UNKNOWN, 0, (uint)pointers.Length);
+        var array = SafeArrayCreateVector(Win32UiaVariant.VT_UNKNOWN, 0, (uint)validCount);
         if (array == IntPtr.Zero) return IntPtr.Zero;
+        int index = 0;
         for (int i = 0; i < pointers.Length; i++)
         {
-            int index = i;
             IntPtr pointer = pointers[i];
-            if (SafeArrayPutElement(array, &index, &pointer) < 0)
+            if (pointer == IntPtr.Zero) continue;
+            int current = index++;
+            if (SafeArrayPutElement(array, &current, (void*)pointer) < 0)
             {
                 SafeArrayDestroy(array);
                 return IntPtr.Zero;

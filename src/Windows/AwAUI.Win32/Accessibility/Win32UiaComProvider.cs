@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace AwAUI.Win32;
 
@@ -28,14 +29,23 @@ internal enum Win32ComInterfaceKind
 /// <summary>手写 COM 对象的基类：引用计数、接口块缓存与 QueryInterface 分派。</summary>
 internal abstract unsafe class Win32ComProvider
 {
-    readonly GCHandle _handle;
+    GCHandle _handle;
     readonly object _gate = new();
     readonly System.Collections.Generic.Dictionary<Win32ComInterfaceKind, IntPtr> _blocks = new();
     int _refCount = 1; // 桥持有的一枚引用
+    bool _freed;
 
     protected Win32ComProvider()
     {
         _handle = GCHandle.Alloc(this, GCHandleType.Normal);
+    }
+
+    internal bool HasNativeBlocks
+    {
+        get
+        {
+            lock (_gate) return !_freed && _blocks.Count > 0;
+        }
     }
 
     /// <summary>是否支持某个接口（由派生类按节点模式决定）。</summary>
@@ -46,7 +56,9 @@ internal abstract unsafe class Win32ComProvider
     {
         lock (_gate)
         {
+            if (_freed || Volatile.Read(ref _refCount) <= 0) return IntPtr.Zero;
             if (!SupportsInterface(kind)) return IntPtr.Zero;
+            if (addRef && !TryAddRefCore(out _)) return IntPtr.Zero;
             if (!_blocks.TryGetValue(kind, out var block))
             {
                 var vtable = Win32UiaVtables.Get(kind);
@@ -55,7 +67,6 @@ internal abstract unsafe class Win32ComProvider
                 Marshal.WriteIntPtr(block, IntPtr.Size, GCHandle.ToIntPtr(_handle));
                 _blocks.Add(kind, block);
             }
-            if (addRef) AddRefCore();
             return block;
         }
     }
@@ -66,27 +77,56 @@ internal abstract unsafe class Win32ComProvider
         ReleaseCore();
     }
 
-    internal uint AddRefCore()
+    bool TryAddRefCore(out uint newCount)
     {
-        int count = System.Threading.Interlocked.Increment(ref _refCount);
-        return (uint)count;
+        while (true)
+        {
+            int current = Volatile.Read(ref _refCount);
+            if (current <= 0)
+            {
+                newCount = 0;
+                return false;
+            }
+            int next = current + 1;
+            if (Interlocked.CompareExchange(ref _refCount, next, current) == current)
+            {
+                newCount = (uint)next;
+                return true;
+            }
+        }
     }
+
+    internal uint AddRefCore() => TryAddRefCore(out uint count) ? count : 0u;
 
     internal uint ReleaseCore()
     {
-        int count = System.Threading.Interlocked.Decrement(ref _refCount);
-        if (count == 0) FreeNative();
-        return count <= 0 ? 0u : (uint)count;
+        while (true)
+        {
+            int current = Volatile.Read(ref _refCount);
+            if (current <= 0) return 0u;
+            int next = current - 1;
+            if (Interlocked.CompareExchange(ref _refCount, next, current) != current) continue;
+            if (next == 0) FreeNative();
+            return (uint)next;
+        }
     }
 
     void FreeNative()
     {
         lock (_gate)
         {
+            if (_freed) return;
+            _freed = true;
             foreach (var block in _blocks.Values) Marshal.FreeHGlobal(block);
             _blocks.Clear();
             if (_handle.IsAllocated) _handle.Free();
         }
+    }
+
+    internal static void ReleasePointer(IntPtr pointer)
+    {
+        if (pointer == IntPtr.Zero) return;
+        FromPointer(pointer).ReleaseCore();
     }
 
     internal static Win32ComProvider FromPointer(IntPtr self)
