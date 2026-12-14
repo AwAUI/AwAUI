@@ -66,7 +66,7 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
         {
             case "awaui/preview/open":
             {
-                string uri = @params.ValueKind == JsonValueKind.Object && @params.TryGetProperty("uri", out var u) ? (u.GetString() ?? string.Empty) : string.Empty;
+                string uri = @params.ValueKind == JsonValueKind.Object && @params.TryGetProperty("uri", out var u) && u.ValueKind == JsonValueKind.String ? (u.GetString() ?? string.Empty) : string.Empty;
                 string? variantId = @params.ValueKind == JsonValueKind.Object && @params.TryGetProperty("variantId", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
                 string? text = @params.ValueKind == JsonValueKind.Object && @params.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
                 bool disableProjectCode = @params.ValueKind == JsonValueKind.Object && @params.TryGetProperty("disableProjectCode", out var dpc) && dpc.ValueKind == JsonValueKind.True;
@@ -85,7 +85,7 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
 
             case "awaui/preview/update":
             {
-                string uri = @params.ValueKind == JsonValueKind.Object && @params.TryGetProperty("uri", out var u) ? (u.GetString() ?? string.Empty) : string.Empty;
+                string uri = @params.ValueKind == JsonValueKind.Object && @params.TryGetProperty("uri", out var u) && u.ValueKind == JsonValueKind.String ? (u.GetString() ?? string.Empty) : string.Empty;
                 string? text = @params.ValueKind == JsonValueKind.Object && @params.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
                 string responseJson = await ApplyLiveEditAsync(uri, text, cancellationToken, sessionId).ConfigureAwait(false);
                 if (hasId) await WriteRawJsonResultAsync(transport, idElement, responseJson, cancellationToken).ConfigureAwait(false);

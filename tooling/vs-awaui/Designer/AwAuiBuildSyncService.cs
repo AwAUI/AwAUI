@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using AwAUI.VisualStudio.Lsp;
 using EnvDTE;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Text;
@@ -184,6 +185,9 @@ namespace AwAUI.VisualStudio.Designer
                     if (wr.TryGetTarget(out var s)) live.Add(s);
                 }
             }
+
+            if (live.Count > 0)
+                AwAuiOutputLog.Info("BuildSync", $"Build succeeded; reloading {live.Count} active AwAUI preview surface(s).");
 
             foreach (AwAuiDesignSurface surface in live)
             {

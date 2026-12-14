@@ -111,7 +111,7 @@ public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
 
             case "awaui/hotReload/applyFile":
             {
-                string? uri = @params.ValueKind == JsonValueKind.Object && @params.TryGetProperty("uri", out var u) ? u.GetString() : null;
+                string? uri = @params.ValueKind == JsonValueKind.Object && @params.TryGetProperty("uri", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
                 string? text = @params.ValueKind == JsonValueKind.Object && @params.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
 
                 HotReloadDispatchResult res = await ApplyFileAsync(uri ?? string.Empty, text, cancellationToken).ConfigureAwait(false);

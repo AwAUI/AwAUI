@@ -299,4 +299,43 @@ public class PreviewEndToEndTests
         Assert.Equal(2, ctx.RuntimeReferencePaths.Count);
         Assert.All(ctx.RuntimeReferencePaths, p => Assert.EndsWith("AwAUI.Shadcn.dll", p, StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public async System.Threading.Tasks.Task PreviewOrchestrator_And_HotReload_HandleNonStringUriGracefully()
+    {
+        // Regression for Issue #15: VS 17.12+/VS 2026 SystemTextJsonFormatter serialized Newtonsoft JValue as []
+        // before AwAuiRpcService converted params to plain CLR objects; server must return a structured error
+        // instead of throwing InvalidOperationException ("requires an element of type 'String', but has type 'Array'").
+        var service = new AwAUI.LanguageServer.AwAuiLanguageService();
+        using var orchestrator = new AwAUI.LanguageServer.Preview.PreviewOrchestrator(service);
+        using var hotReload = new HotReloadCoordinator(service);
+
+        using var badParamsDoc = JsonDocument.Parse("{\"sessionId\":[],\"uri\":[],\"disableProjectCode\":[]}");
+        using var idDoc = JsonDocument.Parse("1");
+
+        using var outPreviewOpen = new MemoryStream();
+        using (var transport = new AwAUI.LanguageServer.JsonRpcTransport(Stream.Null, outPreviewOpen))
+        {
+            await orchestrator.HandleAsync("awaui/preview/open", hasId: true, idDoc.RootElement, badParamsDoc.RootElement, transport, default);
+        }
+        string openReply = System.Text.Encoding.UTF8.GetString(outPreviewOpen.ToArray());
+        Assert.Contains("\"type\":\"error\"", openReply);
+        Assert.DoesNotContain("Internal error", openReply);
+
+        using var outPreviewUpdate = new MemoryStream();
+        using (var transport = new AwAUI.LanguageServer.JsonRpcTransport(Stream.Null, outPreviewUpdate))
+        {
+            await orchestrator.HandleAsync("awaui/preview/update", hasId: true, idDoc.RootElement, badParamsDoc.RootElement, transport, default);
+        }
+        string updateReply = System.Text.Encoding.UTF8.GetString(outPreviewUpdate.ToArray());
+        Assert.Contains("\"result\"", updateReply);
+
+        using var outHotReload = new MemoryStream();
+        using (var transport = new AwAUI.LanguageServer.JsonRpcTransport(Stream.Null, outHotReload))
+        {
+            await hotReload.HandleAsync("awaui/hotReload/applyFile", hasId: true, idDoc.RootElement, badParamsDoc.RootElement, transport, default);
+        }
+        string hrReply = System.Text.Encoding.UTF8.GetString(outHotReload.ToArray());
+        Assert.Contains("\"ok\":false", hrReply);
+    }
 }

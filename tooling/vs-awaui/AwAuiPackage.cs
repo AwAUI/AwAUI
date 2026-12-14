@@ -73,12 +73,14 @@ namespace AwAUI.VisualStudio
         {
             await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
             Current = this;
+            await AwAuiOutputLog.InitializeAsync(this);
 
             var dte = await GetServiceAsync(typeof(DTE)) as DTE;
             string? solutionDir = !string.IsNullOrWhiteSpace(dte?.Solution?.FullName)
                 ? Path.GetDirectoryName(dte!.Solution.FullName)
                 : null;
             AwAuiRpcService.Instance.Configure(solutionDir, Options.CustomLspPath);
+            AwAuiOutputLog.Info("Package", $"AwAUI Visual Studio extension initialized (solution={solutionDir ?? "<none>"}).");
 
             _buildSync = new AwAuiBuildSyncService(this, dte);
             _hotReloadMonitor = new AwAuiHotReloadMonitor(this, dte);

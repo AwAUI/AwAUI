@@ -88,10 +88,12 @@ namespace AwAUI.VisualStudio.HotReload
         {
             try
             {
-                await AwAuiRpcService.Instance.StartHotReloadAsync().ConfigureAwait(false);
+                JObject? res = await AwAuiRpcService.Instance.StartHotReloadAsync().ConfigureAwait(false);
+                AwAuiOutputLog.Info("HotReload", $"Coordinator ready (endpoint={res?["endpoint"]?.ToString() ?? "<none>"}).");
             }
-            catch
+            catch (Exception ex)
             {
+                AwAuiOutputLog.Warn("HotReload", $"StartHotReloadAsync failed: {ex.Message}");
                 // Never disrupt F5 debug session if LSP is restarting
             }
         }
@@ -180,15 +182,20 @@ namespace AwAUI.VisualStudio.HotReload
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
                 if (ok)
                 {
+                    AwAuiOutputLog.Info("HotReload", $"Applied {Path.GetFileName(filePath)} ({channel}, {ms}ms, {clients} client(s)).");
                     if (clients > 0)
                         SetStatusBar($"AwAUI Hot Reload: {Path.GetFileName(filePath)} ({channel}, {ms}ms, {clients} app)");
                 }
                 else
                 {
+                    AwAuiOutputLog.Error("HotReload", $"Failed ({Path.GetFileName(filePath)}): {err}");
                     SetStatusBar($"AwAUI Hot Reload failed ({Path.GetFileName(filePath)}): {err}");
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                AwAuiOutputLog.Error("HotReload", $"ApplyFileAsync threw for {Path.GetFileName(filePath)}", ex);
+            }
         }
 
         void SetStatusBar(string message)

@@ -56,6 +56,7 @@ namespace AwAUI.VisualStudio.Lsp
             TerminateProcess();
             AwAuiRpcService.Instance.NotifyLspStarting();
             (string fileName, string args) = AwAuiRpcService.Instance.ResolveLspCommand();
+            AwAuiOutputLog.Info("LSP", $"Activating AwAUI Language Server: {fileName} {args} (cwd={AwAuiRpcService.Instance.WorkspaceRoot ?? "<default>"})");
             var psi = new ProcessStartInfo(fileName, args)
             {
                 UseShellExecute = false,
@@ -75,8 +76,9 @@ namespace AwAUI.VisualStudio.Lsp
             {
                 proc = Process.Start(psi);
             }
-            catch
+            catch (Exception ex)
             {
+                AwAuiOutputLog.Error("LSP", $"Failed to start AwAUI Language Server ({fileName} {args})", ex);
                 AwAuiRpcService.Instance.NotifyLspStartFailed();
                 return Task.FromResult<Connection?>(null);
             }
@@ -90,6 +92,7 @@ namespace AwAUI.VisualStudio.Lsp
             proc.ErrorDataReceived += (_, e) =>
             {
                 if (string.IsNullOrEmpty(e.Data)) return;
+                AwAuiOutputLog.Warn("LSP-stderr", e.Data);
                 lock (_recentStderr)
                 {
                     _recentStderr.Enqueue(e.Data);
@@ -109,7 +112,11 @@ namespace AwAUI.VisualStudio.Lsp
                 await StartAsync.InvokeAsync(this, EventArgs.Empty).ConfigureAwait(false);
         }
 
-        public Task OnServerInitializedAsync() => Task.CompletedTask;
+        public Task OnServerInitializedAsync()
+        {
+            AwAuiOutputLog.Info("LSP", "AwAUI Language Server initialized.");
+            return Task.CompletedTask;
+        }
 
         public Task<InitializationFailureContext?> OnServerInitializeFailedAsync(ILanguageClientInitializationInfo initializationState)
         {
@@ -120,9 +127,11 @@ namespace AwAUI.VisualStudio.Lsp
             {
                 stderrSummary = _recentStderr.Count > 0 ? " | " + string.Join(" ; ", _recentStderr) : string.Empty;
             }
+            string failure = $"AwAUI Language Server failed to initialize: {initializationState.StatusMessage}{stderrSummary}. Ensure .NET 10 or .NET 11 runtime is installed.";
+            AwAuiOutputLog.Error("LSP", failure);
             var ctx = new InitializationFailureContext
             {
-                FailureMessage = $"AwAUI Language Server failed to initialize: {initializationState.StatusMessage}{stderrSummary}. Ensure .NET 11 runtime is installed.",
+                FailureMessage = failure,
             };
             return Task.FromResult<InitializationFailureContext?>(ctx);
         }

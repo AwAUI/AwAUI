@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -70,10 +71,12 @@ namespace AwAUI.VisualStudio.Lsp
         {
             _attachedLspRpc = rpc;
             _lspAttachWaiter?.TrySetResult(true);
+            AwAuiOutputLog.Info("LSP", "Attached to Visual Studio native LSP JsonRpc channel.");
 
             // Prevent split-brain process leak: terminate any fallback daemon that started before LSP attached.
             if (StopFallbackDaemon())
             {
+                AwAuiOutputLog.Info("LSP", "Stopped fallback awaui-lsp daemon; reattaching active sessions to native LSP channel.");
                 Action? handler = RpcChannelReattached;
                 if (handler is not null)
                 {
@@ -88,7 +91,10 @@ namespace AwAUI.VisualStudio.Lsp
         public void DetachLspRpc(JsonRpc rpc)
         {
             if (ReferenceEquals(_attachedLspRpc, rpc))
+            {
                 _attachedLspRpc = null;
+                AwAuiOutputLog.Warn("LSP", "Detached from Visual Studio native LSP JsonRpc channel.");
+            }
         }
 
         bool HasActiveChannel()
@@ -275,6 +281,7 @@ namespace AwAUI.VisualStudio.Lsp
                 string detail = string.IsNullOrWhiteSpace(_lastFallbackStderr)
                     ? "Ensure .NET 10 or .NET 11 runtime is installed."
                     : _lastFallbackStderr!.Trim();
+                AwAuiOutputLog.Error("RPC", $"{method} failed: could not start awaui-lsp server. {detail}");
                 return new JObject { ["type"] = "error", ["error"] = $"Failed to start awaui-lsp server. {detail}" };
             }
 
@@ -284,10 +291,19 @@ namespace AwAUI.VisualStudio.Lsp
 
         async Task<(bool Handled, JObject? Result)> InvokeOnAttachedAsync(JsonRpc attached, string method, JObject @params, CancellationToken ct)
         {
+            var sw = Stopwatch.StartNew();
             try
             {
-                JToken? token = await attached.InvokeWithParameterObjectAsync<JToken?>(method, @params, ct).ConfigureAwait(false);
-                return (true, token as JObject);
+                // Convert JObject/JToken tree to plain CLR Dictionary/List/primitives so both
+                // SystemTextJsonFormatter (VS 17.12+ / VS 2026) and JsonMessageFormatter (Newtonsoft.Json)
+                // serialize identical JSON objects instead of turning JValue (IEnumerable<JToken>) into [].
+                object? clrParams = ToPlainClrValue(@params);
+                object? raw = await attached.InvokeWithParameterObjectAsync<object?>(method, clrParams, ct).ConfigureAwait(false);
+                JObject? parsed = ConvertRpcResultToJObject(raw);
+                sw.Stop();
+                if (!string.Equals(method, "awaui/preview/command", StringComparison.Ordinal))
+                    AwAuiOutputLog.Info("RPC", $"{method} (attached, {sw.ElapsedMilliseconds}ms) -> {parsed?["type"]?.ToString() ?? (parsed is null ? "null" : "ok")}");
+                return (true, parsed);
             }
             catch (OperationCanceledException)
             {
@@ -295,6 +311,8 @@ namespace AwAUI.VisualStudio.Lsp
             }
             catch (RemoteInvocationException ex)
             {
+                sw.Stop();
+                AwAuiOutputLog.Error("RPC", $"{method} remote error ({sw.ElapsedMilliseconds}ms): {ex.Message}");
                 // Server-side RPC errors must NOT be treated as a transport disconnect or spawn a duplicate fallback daemon.
                 return (true, new JObject
                 {
@@ -302,21 +320,88 @@ namespace AwAUI.VisualStudio.Lsp
                     ["error"] = ex.Message,
                 });
             }
-            catch (ConnectionLostException)
+            catch (ConnectionLostException ex)
             {
+                AwAuiOutputLog.Warn("RPC", $"{method} lost attached LSP connection: {ex.Message}");
                 DetachLspRpc(attached);
                 return (false, null);
             }
-            catch (ObjectDisposedException)
+            catch (ObjectDisposedException ex)
             {
+                AwAuiOutputLog.Warn("RPC", $"{method} attached LSP channel disposed: {ex.Message}");
                 DetachLspRpc(attached);
                 return (false, null);
             }
-            catch (IOException)
+            catch (IOException ex)
             {
+                AwAuiOutputLog.Warn("RPC", $"{method} attached LSP IO error: {ex.Message}");
                 DetachLspRpc(attached);
                 return (false, null);
             }
+        }
+
+        internal static object? ToPlainClrValue(JToken? token)
+        {
+            if (token is null) return null;
+            switch (token.Type)
+            {
+                case JTokenType.Null:
+                case JTokenType.Undefined:
+                    return null;
+                case JTokenType.Object:
+                {
+                    var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
+                    foreach (JProperty prop in ((JObject)token).Properties())
+                        dict[prop.Name] = ToPlainClrValue(prop.Value);
+                    return dict;
+                }
+                case JTokenType.Array:
+                {
+                    var arr = (JArray)token;
+                    var list = new List<object?>(arr.Count);
+                    foreach (JToken item in arr)
+                        list.Add(ToPlainClrValue(item));
+                    return list;
+                }
+                case JTokenType.Boolean:
+                    return token.Value<bool>();
+                case JTokenType.Integer:
+                    return token.Value<long>();
+                case JTokenType.Float:
+                    return token.Value<double>();
+                case JTokenType.String:
+                case JTokenType.Uri:
+                case JTokenType.Guid:
+                case JTokenType.Date:
+                case JTokenType.TimeSpan:
+                    return token.ToString();
+                default:
+                    return (token as JValue)?.Value;
+            }
+        }
+
+        internal static JObject? ConvertRpcResultToJObject(object? raw)
+        {
+            if (raw is null) return null;
+            if (raw is JObject jo) return jo;
+            if (raw is JToken jt) return jt as JObject;
+            if (raw is string str)
+            {
+                string trimmed = str.Trim();
+                return trimmed.StartsWith("{", StringComparison.Ordinal) ? JToken.Parse(trimmed) as JObject : null;
+            }
+
+            Type rawType = raw.GetType();
+            if (string.Equals(rawType.FullName, "System.Text.Json.JsonElement", StringComparison.Ordinal))
+            {
+                MethodInfo? getRawText = rawType.GetMethod("GetRawText", Type.EmptyTypes);
+                string? rawJson = getRawText is not null ? getRawText.Invoke(raw, null) as string : raw.ToString();
+                if (string.IsNullOrWhiteSpace(rawJson) || string.Equals(rawJson, "null", StringComparison.Ordinal))
+                    return null;
+                return JToken.Parse(rawJson!) as JObject;
+            }
+
+            return JToken.FromObject(raw) as JObject;
         }
 
         async Task<bool> EnsureFallbackStartedAsync(CancellationToken ct)
@@ -338,6 +423,7 @@ namespace AwAUI.VisualStudio.Lsp
                     return true;
 
                 (string fileName, string args) = ResolveLspCommand();
+                AwAuiOutputLog.Info("LSP", $"Starting fallback awaui-lsp daemon: {fileName} {args}");
                 var psi = new ProcessStartInfo(fileName, args)
                 {
                     UseShellExecute = false,
@@ -358,6 +444,7 @@ namespace AwAUI.VisualStudio.Lsp
                 proc.ErrorDataReceived += (_, e) =>
                 {
                     if (string.IsNullOrWhiteSpace(e.Data)) return;
+                    AwAuiOutputLog.Warn("LSP-stderr", e.Data.Trim());
                     lock (stderrBuf)
                     {
                         if (stderrBuf.Length < 1024)

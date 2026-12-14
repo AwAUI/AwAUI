@@ -121,6 +121,7 @@ namespace AwAUI.VisualStudio.Designer
                 safeMode = DisableProjectCodeToggle.IsChecked == true;
             });
 
+            AwAuiOutputLog.Info("Preview", $"Opening preview: {filePath} (session={_sessionId}, variant={variantId ?? _activeVariantId ?? "<default>"}, safeMode={safeMode})");
             JObject? reply;
             try
             {
@@ -130,6 +131,7 @@ namespace AwAUI.VisualStudio.Designer
             }
             catch (Exception ex)
             {
+                AwAuiOutputLog.Error("Preview", $"OpenPreviewAsync threw for {filePath}", ex);
                 await Dispatcher.InvokeAsync(() => ShowError(ex.Message, needsBuild: false));
                 return;
             }
@@ -305,6 +307,7 @@ namespace AwAUI.VisualStudio.Designer
                 int h = reply["height"]?.Value<int>() ?? (int)_artboardHeight;
                 long msTime = reply["frameMs"]?.Value<long>() ?? 0;
                 SetStatus($"{w}×{h} · {msTime}ms · {(_isDesignMode ? "Design" : "Interactive")}");
+                AwAuiOutputLog.Info("Preview", $"Rendered frame: {Path.GetFileName(_currentFilePath ?? string.Empty)} {w}x{h} @{_renderScale:0.##}x ({msTime}ms)");
 
                 if (reply["variants"] is JArray variants && variants.Count > 0)
                 {
@@ -1114,6 +1117,7 @@ namespace AwAUI.VisualStudio.Designer
         void ShowError(string msg, bool needsBuild)
         {
             _reattachReloadInFlight = false;
+            AwAuiOutputLog.Error("Preview", $"{Path.GetFileName(_currentFilePath ?? string.Empty)}: {msg}" + (needsBuild ? " [needsBuild]" : string.Empty));
             ErrorText.Text = msg;
             BuildProjectButton.Visibility = needsBuild ? Visibility.Visible : Visibility.Collapsed;
             ErrorBanner.Visibility = Visibility.Visible;
