@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Graphics;
 using AwAUI.Platform;
+using AwAUI.WebView;
 using AwAUI.WebView.Win32.Interop;
 
 namespace AwAUI.WebView.Win32;
@@ -466,7 +467,11 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             if (tryGetMsg(argsPtr, &msgPtr) < 0) return;
             var getSrc = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.WebMessageArgs_get_Source);
             getSrc(argsPtr, &srcPtr);
-            _events.OnWebMessageReceived(WebView2Com.TakeCoTaskMemString(msgPtr), WebView2Com.TakeCoTaskMemString(srcPtr));
+            // IWebViewEvents.OnWebMessageReceived 的第二个参数约定是 origin，
+            // 而 WebView2 的 Source 是完整文档 URL；统一规范化后再交给宿主。
+            string message = WebView2Com.TakeCoTaskMemString(msgPtr);
+            string sourceOrigin = WebViewBridgeProtocol.NormalizeOrigin(WebView2Com.TakeCoTaskMemString(srcPtr));
+            _events.OnWebMessageReceived(message, sourceOrigin);
         });
 
         // DocumentTitleChanged
