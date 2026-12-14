@@ -2,7 +2,7 @@
 <div class="page">
     <div class="card">
         <div class="header">
-            <text class="badge">AwAUI 0.2.12 · GPU-First</text>
+            <text class="badge">AwAUI 0.2.13 · GPU-First</text>
             <text class="title">Welcome to AwAUIApp</text>
             <text class="hint">编辑 MainPage.awaui 保存即可实时预览；支持 Windows、macOS、Linux、Web、iOS、Android 与 HarmonyOS。</text>
         </div>

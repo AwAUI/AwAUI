@@ -10,7 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="AwAUI" Version="0.2.12" />
-    <PackageReference Include="AwAUI.Markup" Version="0.2.12" />
+    <PackageReference Include="AwAUI" Version="0.2.13" />
+    <PackageReference Include="AwAUI.Markup" Version="0.2.13" />
   </ItemGroup>
 </Project>

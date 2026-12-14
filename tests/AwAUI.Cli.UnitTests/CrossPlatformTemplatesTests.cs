@@ -92,7 +92,7 @@ public sealed class CrossPlatformTemplatesTests
         string coreCsproj = File.ReadAllText(Path.Combine(root, "src", "AcmePortal", "AcmePortal.csproj"));
         Assert.Contains("<TargetFramework>net10.0</TargetFramework>", coreCsproj);
         Assert.Contains("AwAUI.Shadcn", coreCsproj);
-        Assert.Contains("0.2.12", coreCsproj);
+        Assert.Contains("0.2.13", coreCsproj);
 
         AssertNoTemplateArtifacts(root, "AwAUICrossApp");
     }

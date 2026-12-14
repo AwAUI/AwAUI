@@ -15,7 +15,7 @@ Add the `AwAUI.Router` package (which bundles both the runtime library and the c
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="AwAUI.Router" Version="0.2.12" />
+  <PackageReference Include="AwAUI.Router" Version="0.2.13" />
 </ItemGroup>
 ```
 

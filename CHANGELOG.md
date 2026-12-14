@@ -2,6 +2,24 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.13] - 2026-12-14
+
+### 修复
+
+- **Win32 UI Automation（Win11 / .NET 10）崩溃修复（#9）**：
+  - 修复 `IRawElementProviderFragment::Navigate`、`get_FragmentRoot`、`IRawElementProviderFragmentRoot::ElementProviderFromPoint` 与 `GetFocus` 误返回 `IRawElementProviderSimple` vtable（仅 7 槽位）导致 Win11 UIA 跨槽位误调或越界访问触发 `STATUS_ACCESS_VIOLATION` 的问题，改为严格返回匹配的 `IRawElementProviderFragment` / `IRawElementProviderFragmentRoot` 接口块。
+  - 修复 `Win32UiaNative.CreateUnknownArray` 向 `SafeArrayPutElement` 传入 `IUnknown**` 而非 `IUnknown*` 导致的 `VT_UNKNOWN` SAFEARRAY 崩溃，并过滤空指针项。
+  - 加固手写 COM 对象 `Win32ComProvider` 生命周期：修复 `readonly GCHandle` 调用 `Free()` 无法清零原字段的问题、消除 0→1 引用计数复活竞态、在所有原生 UIA 调用期间持有临时引用、避免在 `WM_GETOBJECT` 内重入触发 `UiaRaise*`，并在窗口销毁时断开全部已暴露 provider 与清空 HWND UIA 事件映射。
+  - 规范 `UiaRaiseStructureChangedEvent` 的单/多节点增删与重排参数，并修正 `Win32UiaVariant.FromBool` / `FromInt` 的精确位宽写入。
+  - 新增跨平台原始 COM vtable 二进制派发回归测试并扩展 `AwAUI.Win32.Smoke` 冒烟覆盖（`GetParent`、`SelectionPattern.GetSelection`、`AutomationElement.FromPoint`）。
+
+### 新增
+
+- **双模式导航路由框架 `AwAUI.Router`（#27）**：
+  - 新增可选、零运行时反射且兼容 NativeAOT 的路由包 `AwAUI.Router` 及内嵌编译期源生成器 `AwAUI.Router.Generator`（诊断规则 `AWR001`–`AWR004`），同时支持 `go_router` 风格配置式路由与符合 C# 文件命名规范的文件式路由（`Index`、`_Id`、`__Slug`、`_Tabs_`、`_Layout`、`_NotFound`、`_Loading`、`_Error`），并支持通过 `AppRoutes.CreateBuilder()` 混合定制。
+  - 支持动态参数与类型约束（`:id(int)` / `{id:int}`）、通配符、嵌套 `ShellRoute`、有状态多分支标签页（`StatefulShellRoute`）、全局/局部路由守卫与重定向、异步懒加载、`RouterView` / `RouterOutlet` / `RouterLink` 组件与强类型路径辅助类。
+  - 在 `AwAUI.Platform` 新增 `LocationHistoryService` 并在 `AwAUI.Browser` 接入浏览器 History API（`pushState` / `replaceState` / `popstate` / `hashchange`），附带文档 `docs/router.md` 与 `samples/RouterDemo` 示例。
+
 ## [0.2.12] - 2026-12-14
 
 ### 修复
