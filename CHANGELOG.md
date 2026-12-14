@@ -2,6 +2,35 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.14] - 2026-12-14
+
+### 新增
+
+- **响应式全局/作用域共享状态方案 `ReactiveStore`（#28）**：
+  - 新增 `ReactiveStore` 基类，支持按业务模块拆分多个独立 Store，直接复用 `[State]` / `[Computed]` 与 `State<T>` / `Computed<T>` 细粒度依赖图，同时兼容直接写属性与 `RunAction` / `RunActionAsync`（内置 `Reactive.Batch` 合并刷新与耗时/异常追踪）两种修改风格，并与现有 `AwAUI.Mvvm` 及组件局部响应式完全共存。
+  - 新增 `Stores` / `StoreRegistry` 实现 Pinia / Zustand 风格免顶层 Provider 全局访问（支持零反射工厂注册），并新增 `StoreProvider<TStore>`、`Component.ProvideStore(...)`、`UseStore<T>()` 与 `TryUseStore<T>(out _)` 实现跨层级 Provide / Inject 作用域隔离与卸载自动销毁（含 `AddEffect`、`TrackDisposable`、`OnCleanup` 生命周期清理）。
+  - 新增 `Subscribe(selector, listener)` 细粒度切片订阅、`Reactive.Untrack(Action)`、源生成器编译期自动生成的零反射快照 `GetSnapshot()` / `CollectSnapshot` 以及轻量级 `StoreDevTools` 观测钩子；同步更新 `docs/mvvm-and-state.md` 与 `ReactiveStoreTests` 回归测试。
+- **Visual Studio 专用 `AwAUI` 输出窗口日志面板（#15）**：
+  - 在 `tooling/vs-awaui` 新增线程安全的 `AwAuiOutputLog`，向 VS「输出 → 显示输出源 → `AwAUI`」持续输出带时间戳的 LSP 启动/stderr、预览 RPC/帧耗时/错误、构建同步与 F5 热重载日志，便于定位与反馈问题。
+
+### 修复
+
+- **Visual Studio 17.12+ / VS 2026 `.awaui` 实时预览报错修复（#15）**：
+  - 修复 VS 原生 `ILanguageClient` `StreamJsonRpc` 通道改用 `SystemTextJsonFormatter` 后，直接传入 `Newtonsoft.Json.Linq.JObject` 导致 `JValue` 被序列化为空数组 `[]` 并引发 `awaui/preview/open` 报错（`requires an element of type 'String', but the target element has type 'Array'`）的问题：`AwAuiRpcService` 现将请求参数统一转换为纯 CLR 对象并兼容解析 `System.Text.Json.JsonElement` 响应。
+  - 加固 `awaui-lsp` 中 `PreviewOrchestrator`（`open` / `update`）与 `HotReloadCoordinator`（`applyFile`）的 `uri` 字符串类型校验，补充回归单测。
+- **合成加粗文字边缘发虚修复**：
+  - 修复 `GlyphRasterizer` 将 4 份合成加粗偏移轮廓直接合并到同一 `NonZero` 多边形导致边缘半透明抗锯齿覆盖率被绕数叠加放大 2–4 倍的问题，改为各偏移轮廓独立光栅化后逐像素取 `max` 合并（对软件与全部 GPU/WebGL 后端生效），显著提升小字号粗体清晰度。
+- **滚动条层叠顺序与 Sticky 卸载泄漏修复**：
+  - `RenderPipeline` 沿包含块裁剪链同时为 `ctx.Zero` 与 `ctx.Positive` 层叠项延迟滚动容器的滚动条绘制，修复被滚动容器裁剪的正 `z-index` 卡片压在滚动条上方的问题，同时保持 `position: fixed` 等逃逸弹层绘制在滚动条之上。
+  - 子树卸载时同步清理 `_stickyElements` 登记，避免虚拟滚动列表反复卸载旧行后滞留已脱离元素树的节点引用。
+
+### 性能与渲染底层
+
+- **GPU 渲染管线与 RHI 优化**：
+  - 修复 D3D11 `WaitForGpu` / `GpuTime` `S_FALSE` 轮询与 Vulkan 活跃录制期间的资源延迟销毁同步问题。
+  - D3D11 掩码/字形纹理切换为原生 `DXGI_FORMAT_R8_UNORM`，新增 `QuadFast` / `QuadFilter` / 融合滤镜层、线性采样器与暂存纹理池；在 D3D11、Vulkan、Metal 着色器中补充顶点直传零加载片元快路径（`Rect`、`Mask`、`RoundRect`、`Capsule`、`Ring`）。
+  - 新增 GPU `QuadShape.Capsule` 胶囊描边与硬件 `GpuBlendState.Max` `R8Unorm` 覆盖层、新增 `MaskAtlas` 临时页池与并行延迟 CPU 路径光栅化、补充 Vulkan 上传块 TTL 复用并修复 `TexturePool` 窄矩形复用。
+
 ## [0.2.13] - 2026-12-14
 
 ### 修复
