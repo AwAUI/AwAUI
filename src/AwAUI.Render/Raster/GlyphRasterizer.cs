@@ -54,15 +54,49 @@ internal sealed class GlyphRasterizer
     public const int MaxGlyphMaskPixels = 256 * 256;
 
     /// <summary>
-    /// 合成加粗的四个平移副本（以非零规则求并）：(0, 0)、(w, 0)、(w/2, ±w/2)，即横、竖方向各加宽 w。
-    /// 是轮廓外扩的近似：45° 方向的笔画只加宽约 0.7w；比 w/2 更细的笔画在副本之间可能出现缝隙。
+    /// 合成加粗的四个平移副本（各自独立光栅化后逐像素取 max 求并）：(0, 0)、(w, 0)、(w/2, ±w/2)，即横、竖方向各加宽 w。
+    /// 独立光栅化后取最大值可避免将四份重叠轮廓直接合并到同一 NonZero 路径时，边缘半透明抗锯齿覆盖率被叠加放大 2–4 倍而导致加粗文字发虚。
     /// </summary>
     static readonly Vector2[] BoldOffsets = { new(1, 0), new(0.5f, -0.5f), new(0.5f, 0.5f) };
 
     readonly Rasterizer _rasterizer;
     readonly PolyList _poly = new();
     readonly PolyList _scratch = new();
+    readonly MaxMaskSink _maxMaskSink = new();
     float[] _coverage = new float[256];
+
+    sealed class MaxMaskSink : CoverageSink
+    {
+        float[] _mask = Array.Empty<float>();
+        PixelRect _rect;
+
+        public MaxMaskSink Reset(float[] mask, PixelRect rect)
+        {
+            _mask = mask;
+            _rect = rect;
+            return this;
+        }
+
+        public override void Row(int y, int x, Span<float> coverage)
+        {
+            int offset = (y - _rect.Y) * _rect.Width + (x - _rect.X);
+            var dst = new Span<float>(_mask, offset, coverage.Length);
+            for (int i = 0; i < coverage.Length; i++)
+            {
+                if (coverage[i] > dst[i]) dst[i] = coverage[i];
+            }
+        }
+
+        public override void Run(int y, int x, int length, float coverage)
+        {
+            int offset = (y - _rect.Y) * _rect.Width + (x - _rect.X);
+            var dst = new Span<float>(_mask, offset, length);
+            for (int i = 0; i < length; i++)
+            {
+                if (coverage > dst[i]) dst[i] = coverage;
+            }
+        }
+    }
 
     public GlyphRasterizer(Rasterizer rasterizer) => _rasterizer = rasterizer;
 
@@ -188,15 +222,15 @@ internal sealed class GlyphRasterizer
 
         _poly.Clear();
         Flattener.FlattenToPolygons(path, Matrix3x2.Identity, Flattener.DefaultTolerance, _poly);
-        if (key.BoldBucket > 0)
-        {
-            float w = key.BoldExtent;
-            _scratch.Clear();
-            _scratch.AppendFrom(_poly);
-            foreach (var o in BoldOffsets) _poly.AppendFrom(_scratch, o * w);
-        }
         if (!_poly.TryGetBounds(out float l, out float t, out float r, out float b))
             return new GlyphMask(key, null, 0, 0, 0, 0);
+        float boldWidth = key.BoldBucket > 0 ? key.BoldExtent : 0f;
+        if (boldWidth > 0f)
+        {
+            r += boldWidth;
+            t -= 0.5f * boldWidth;
+            b += 0.5f * boldWidth;
+        }
         // 损坏的字体可能给出巨大或非有限的坐标：先在浮点上判断尺寸，避免取整溢出与大量分配
         float fw = r - l + 2, fh = b - t + 2;
         if (!(fw * fh <= MaxGlyphMaskPixels) || !(Math.Abs(l) < 1e5f) || !(Math.Abs(t) < 1e5f))
@@ -207,7 +241,23 @@ internal sealed class GlyphRasterizer
         int n = rect.Width * rect.Height;
         if (_coverage.Length < n) _coverage = new float[Math.Max(n, _coverage.Length * 2)];
         Array.Clear(_coverage, 0, n);
-        _rasterizer.Fill(_poly, FillRule.NonZero, (key.Style & GlyphStyle.Aliased) == 0, rect, new MaskSink(_coverage, rect, null));
+        bool aa = (key.Style & GlyphStyle.Aliased) == 0;
+        if (boldWidth > 0f)
+        {
+            _scratch.Clear();
+            _scratch.AppendFrom(_poly);
+            _rasterizer.Fill(_scratch, FillRule.NonZero, aa, rect, new MaskSink(_coverage, rect, null));
+            foreach (var o in BoldOffsets)
+            {
+                _poly.Clear();
+                _poly.AppendFrom(_scratch, o * boldWidth);
+                _rasterizer.Fill(_poly, FillRule.NonZero, aa, rect, _maxMaskSink.Reset(_coverage, rect));
+            }
+        }
+        else
+        {
+            _rasterizer.Fill(_poly, FillRule.NonZero, aa, rect, new MaskSink(_coverage, rect, null));
+        }
 
         var bytes = new byte[n];
         bool any = false;

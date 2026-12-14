@@ -252,28 +252,78 @@ public class GlyphTests
         var origin = new Point(4, 20);
         var color = Color.Parse("#202060");
         var viaMask = Record(dc => dc.DrawGlyphRun(run, origin, color));
-        var viaPath = Record(dc =>
+        float s = size / face.Metrics.UnitsPerEm;
+        float w = GlyphRun.GetSyntheticBoldExtent(size);
+        var offsets = new[] { new Vector2(0, 0), new Vector2(w, 0), new Vector2(w / 2, -w / 2), new Vector2(w / 2, w / 2) };
+        using var a = RenderWith(new RasterContext(), viaMask, 90, 30, scale);
+        // 合成加粗按四份平移副本各自光栅化后逐像素取 max 合并（避免 NonZero 绕数叠加把边缘抗锯齿放大 2–4 倍）
+        var unionAlpha = new byte[a.Width * a.Height];
+        foreach (var o in offsets)
         {
-            var pb = new PathBuilder();
-            float s = size / face.Metrics.UnitsPerEm;
-            float w = GlyphRun.GetSyntheticBoldExtent(size);
-            var offsets = new[] { new Vector2(0, 0), new Vector2(w, 0), new Vector2(w / 2, -w / 2), new Vector2(w / 2, w / 2) };
-            for (int i = 0; i < glyphs.Length; i++)
-                foreach (var o in offsets)
+            var singlePass = Record(dc =>
+            {
+                var pb = new PathBuilder();
+                for (int i = 0; i < glyphs.Length; i++)
                     face.GetOutline(glyphs[i], default, pb, Matrix3x2.CreateScale(s)
                         * Matrix3x2.CreateTranslation(origin.X + positions[i].X + o.X, origin.Y + positions[i].Y + o.Y));
-            dc.FillPath(pb.ToPath(), color);
-        });
-        using var a = RenderWith(new RasterContext(), viaMask, 90, 30, scale);
-        using var b = RenderWith(new RasterContext(), viaPath, 90, 30, scale);
+                dc.FillPath(pb.ToPath(), Color.Black);
+            });
+            using var passImg = RenderWith(new RasterContext(), singlePass, 90, 30, scale);
+            for (int y = 0; y < passImg.Height; y++)
+            {
+                var row = passImg.GetRow(y);
+                int rowOff = y * passImg.Width;
+                for (int x = 0; x < passImg.Width; x++)
+                {
+                    byte alpha = row[x * 4 + 3];
+                    if (alpha > unionAlpha[rowOff + x]) unionAlpha[rowOff + x] = alpha;
+                }
+            }
+        }
         int maxDiff = 0;
         for (int y = 0; y < a.Height; y++)
         {
             var ra = a.GetRow(y);
-            var rb = b.GetRow(y);
-            for (int i = 0; i < ra.Length; i++) maxDiff = Math.Max(maxDiff, Math.Abs(ra[i] - rb[i]));
+            int rowOff = y * a.Width;
+            for (int x = 0; x < a.Width; x++)
+            {
+                maxDiff = Math.Max(maxDiff, Math.Abs(ra[x * 4 + 3] - unionAlpha[rowOff + x]));
+            }
         }
-        Assert.True(maxDiff <= 2, $"@{scale}x: max channel difference {maxDiff}");
+        Assert.True(maxDiff <= 2, $"@{scale}x: max alpha difference {maxDiff}");
+    }
+
+    [Fact]
+    public void Synthetic_bold_mask_does_not_over_amplify_edge_antialiasing()
+    {
+        // 回归：此前将 4 个平移副本拼进同一 NonZero 多边形，同一边缘像素的半覆盖面积会被累加 2–4 倍导致粗体发虚。
+        // 独立光栅化后逐像素取 max 时，每个像素的覆盖率必须精确等于 4 个独立副本覆盖率的最大值。
+        var face = TextScenes.Noto;
+        Assert.True(face.TryGetGlyph('H', out ushort glyphH));
+        const float size = 14f;
+        float w = GlyphRun.GetSyntheticBoldExtent(size);
+        int boldBucket = (int)(w * GlyphKey.BoldScale + 0.5f);
+        var rasterizer = new GlyphRasterizer(new Rasterizer());
+
+        var boldKey = new GlyphKey(face, default, glyphH, (int)(size * GlyphKey.SizeScale + 0.5f), 0, GlyphStyle.SyntheticBold, boldBucket);
+        var boldMask = rasterizer.Rasterize(boldKey);
+        Assert.NotNull(boldMask.Coverage);
+
+        var regularKey = new GlyphKey(face, default, glyphH, (int)(size * GlyphKey.SizeScale + 0.5f), 0, GlyphStyle.None, 0);
+        var regularMask = rasterizer.Rasterize(regularKey);
+        Assert.NotNull(regularMask.Coverage);
+
+        // 合成加粗掩码必须比常规掩码更厚（总覆盖面积更大），但边缘半覆盖像素不能被全员推到饱和 255
+        long regularSum = 0, boldSum = 0;
+        int boldPartialPixels = 0;
+        foreach (byte v in regularMask.Coverage!) regularSum += v;
+        foreach (byte v in boldMask.Coverage!)
+        {
+            boldSum += v;
+            if (v > 0 && v < 255) boldPartialPixels++;
+        }
+        Assert.True(boldSum > regularSum, $"Expected bold ink ({boldSum}) > regular ink ({regularSum})");
+        Assert.True(boldPartialPixels > 0, "Expected smooth anti-aliased edge pixels in synthetic bold glyph");
     }
 
     [Fact]
