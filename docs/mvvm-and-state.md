@@ -1,9 +1,10 @@
 # MVVM & Reactive State
 
-AwAUI supports two complementary state management models that interoperate cleanly:
+AwAUI supports three complementary state management models that interoperate cleanly:
 
-1. **Fine-grained Reactive Signals (`State<T>` & `Computed<T>`)** in `AwAUI.UI` — ideal for local component state, derived values, and direct declarative `.awaui` bindings.
-2. **Classic MVVM (`AwAUI.Mvvm`)** — ideal for ViewModels implementing `INotifyPropertyChanged`, `ICommand`, validation, collection filtering/sorting, ViewModel-first navigation (`ViewLocator` / `ViewHost`), and `IServiceProvider` dependency injection.
+1. **Fine-grained Reactive Signals (`State<T>`, `[State]`, `Computed<T>`, `[Computed]`)** in `AwAUI.UI` — ideal for local component state, derived values, and direct declarative `.awaui` bindings.
+2. **Reactive Shared Stores (`ReactiveStore`, `Stores`, `StoreRegistry`, `ProvideStore` / `UseStore`)** in `AwAUI.UI` — Pinia/Zustand + Provide/Inject ergonomics on top of AwAUI's native fine-grained reactivity, zero reflection, NativeAOT-safe, with scoped lifecycle cleanup, selector subscriptions, snapshots, and `StoreDevTools` hooks.
+3. **Classic MVVM (`AwAUI.Mvvm`)** — ideal for ViewModels implementing `INotifyPropertyChanged`, `ICommand`, validation, collection filtering/sorting, ViewModel-first navigation (`ViewLocator` / `ViewHost`), and `IServiceProvider` dependency injection.
 
 ---
 
@@ -61,7 +62,80 @@ using var sub = Reactive.Effect(() =>
 ```
 
 - `Reactive.Batch(() => { ... })`: coalesces multiple `State<T>` writes so effects flush once at the end of the outermost batch.
-- `Reactive.Untrack(() => state.Value)`: reads a reactive cell without registering a dependency.
+- `Reactive.Untrack(() => state.Value)` / `Reactive.Untrack(() => { ... })`: reads reactive cells without registering a dependency.
+
+---
+
+## Reactive Shared Stores: `ReactiveStore`, `Stores` & `ProvideStore` / `UseStore`
+
+For cross-component and global shared state without MVVM boilerplate, subclass `ReactiveStore` (zero reflection, NativeAOT-safe) and declare modular stores (`UserStore`, `ThemeStore`, `EditorStore`, etc.) using `[State]` / `[Computed]` (or `State<T>` / `Computed<T>`):
+
+```csharp
+public sealed partial class UserStore : ReactiveStore
+{
+    [State("Guest")] public partial string Name { get; set; }
+    [State(0)] public partial int UnreadCount { get; set; }
+
+    [Computed] public bool ComputeHasUnread() => UnreadCount > 0;
+
+    protected override void OnInit()
+    {
+        // Auto-disposed when the store is disposed or its scope unmounts
+        AddEffect(() => Console.WriteLine($"Active user: {Name}"));
+    }
+
+    // Both direct property writes and batched RunAction / RunActionAsync are supported
+    public void SignIn(string name) => RunAction(nameof(SignIn), () =>
+    {
+        Name = name;
+        UnreadCount = 0;
+    });
+
+    public async Task RefreshUnreadAsync(Func<Task<int>> fetch) =>
+        await RunActionAsync(nameof(RefreshUnreadAsync), async () =>
+        {
+            UnreadCount = await fetch();
+        });
+}
+```
+
+### 1. Zero-Provider Global Access (`Stores` & `UseStore<T>()`)
+
+Read and mutate global stores directly with zero top-level Provider boilerplate (Pinia / Zustand style). Components only rebuild when the specific reactive properties they read actually change:
+
+```csharp
+// Inside any Component:
+var user = UseStore<UserStore>(); // resolves nearest scoped provider, then StoreRegistry, then Stores.Default
+
+// Outside components (services, startup, callbacks):
+var user = Stores.Get<UserStore>();
+user.SignIn("Ada");
+
+// Optional factory registration for constructor dependencies (zero reflection):
+Stores.Register(() => new ApiUserStore(httpClient));
+```
+
+### 2. Scoped Provide / Inject (`ProvideStore` / `StoreProvider<TStore>`)
+
+Isolate page-level or feature-level store instances and automatically dispose them when the scope unmounts:
+
+```csharp
+// Factory-managed scope: created once on mount, preserved across parent rebuilds, auto-disposed on unmount
+protected override Node Build() =>
+    ProvideStore(() => new EditorStore(), new EditorPage());
+
+// Or wrap a subtree/window/test with its own StoreRegistry:
+ProvideStore(new StoreRegistry(), new MainShell(), disposeOnUnmount: true);
+```
+
+Descendant components at any depth call `UseStore<EditorStore>()` (or `TryUseStore<EditorStore>(out var store)`) and automatically bind to the nearest enclosing scope without prop drilling.
+
+### 3. External Subscriptions, Snapshots & DevTools Hooks
+
+- **Fine-grained selector subscription**: `using var sub = user.Subscribe(() => user.UnreadCount, (next, prev) => ...);` — fires only when the selected slice changes and auto-unsubscribes when disposed or when the store disposes.
+- **Raw state & action listeners**: `user.Subscribe(change => ...)` and `user.SubscribeActions(ev => ...)` observe `[State]` writes and `RunAction` / `RunActionAsync` phases (`Before`, `After`, `Error`).
+- **Zero-reflection snapshots**: `StoreSnapshot snap = user.GetSnapshot();` — for `partial` `ReactiveStore` subclasses, `AwAUI.Generators` automatically emits `CollectSnapshot` at compile time (runs inside `Reactive.Untrack`).
+- **DevTools hooks**: `StoreDevTools.StoreCreated`, `StoreDisposed`, `StateChanged`, `ActionExecuted`, `GetActiveStores()`, and `CaptureAllSnapshots()`.
 
 ---
 
@@ -283,7 +357,8 @@ Render any ViewModel in `.awaui` or C# with `ViewHost`:
 
 | Scenario | Recommended Approach |
 |---|---|
-| Local UI state (toggles, drafts, dialog open/close, tabs) | `State<T>` + `Computed<T>` |
+| Local UI state (toggles, drafts, dialog open/close, tabs) | `State<T>` / `[State]` + `Computed<T>` / `[Computed]` |
+| Cross-component & global reactive shared state (modular stores, scoped Provide/Inject, subscriptions, snapshots) | `ReactiveStore` + `Stores` / `ProvideStore` / `UseStore<T>()` |
 | Reactive side effects (subscriptions, timers, DOM/service sync with cleanup) | `Reactive.Effect` / `Component.UseEffect` |
 | Reactive single-source async derivation (auto-cancel & stale protection) | `AsyncResource<T>` / `AsyncResource.From` (or `Resource<T>` for manual triggers) |
 | Shared server state (caching, dedup, SWR, prefix invalidation, polling, pagination, optimistic mutations) | `QueryClient` (`UseQuery`, `UseInfiniteQuery`, `UseMutation`) |

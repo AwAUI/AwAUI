@@ -103,6 +103,7 @@ public sealed class ReactiveMembersGenerator : IIncrementalGenerator
             return default;
 
         bool isComponent = DerivesFromComponent(symbol);
+        bool isReactiveStore = !isComponent && DerivesFromReactiveStore(symbol);
         var states = new List<ReactiveStateMember>();
         var motions = new List<ReactiveMotionMember>();
         var computeds = new List<ReactiveComputedMember>();
@@ -217,8 +218,8 @@ public sealed class ReactiveMembersGenerator : IIncrementalGenerator
             containers.Insert(0, new GlueContainingType(KeywordOf(outerDecl), outer.Name + TypeParameterList(outer)));
         }
 
-        // State 访问也可能出现在计算属性和事件处理器中。
-        if (isComponent && (stateFieldToProp.Count > 0 || motionNames.Count > 0))
+        // State 访问也可能出现在计算属性、Store Action 和事件处理器中。
+        if ((isComponent || isReactiveStore) && (stateFieldToProp.Count > 0 || motionNames.Count > 0))
         {
             foreach (var r in refs)
             {
@@ -238,8 +239,10 @@ public sealed class ReactiveMembersGenerator : IIncrementalGenerator
             if (baseHasMotion) break;
         }
 
+        bool emitStoreSnapshot = isReactiveStore && (states.Count > 0 || computeds.Count > 0) && !HasManualCollectSnapshot(symbol);
+
         string? ns = symbol.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() : null;
-        var outModel = new ReactiveMembersModel(ns, containers, symbol.Name, TypeParameterList(symbol), isComponent, states, motions, computeds, baseHasMotion);
+        var outModel = new ReactiveMembersModel(ns, containers, symbol.Name, TypeParameterList(symbol), isComponent, states, motions, computeds, baseHasMotion, isReactiveStore, emitStoreSnapshot);
         return new ReactiveOutcome(outModel, HintName(symbol), diagnostics.ToImmutableArray());
     }
 
@@ -400,6 +403,26 @@ public sealed class ReactiveMembersGenerator : IIncrementalGenerator
     {
         for (var b = symbol.BaseType; b is not null; b = b.BaseType)
             if (IsComponent(b)) return true;
+        return false;
+    }
+
+    static bool IsReactiveStoreType(INamedTypeSymbol t) =>
+        t.Name == "ReactiveStore" && t.ContainingNamespace is { } ns && ns.ToDisplayString() == "AwAUI.UI" && t.TypeArguments.Length == 0;
+
+    static bool DerivesFromReactiveStore(INamedTypeSymbol symbol)
+    {
+        for (var b = symbol.BaseType; b is not null; b = b.BaseType)
+            if (IsReactiveStoreType(b)) return true;
+        return false;
+    }
+
+    static bool HasManualCollectSnapshot(INamedTypeSymbol symbol)
+    {
+        foreach (var member in symbol.GetMembers("CollectSnapshot"))
+        {
+            if (member is IMethodSymbol m && !m.IsImplicitlyDeclared && m.Parameters.Length == 1)
+                return true;
+        }
         return false;
     }
 

@@ -291,6 +291,57 @@ public abstract class Component : Node
     /// <summary>向 <paramref name="child"/> 子树提供上下文值（用 <see cref="Use{T}"/> 读取）。</summary>
     protected static Node Provide<T>(T value, Node child) => Context.Provide(value, child);
 
+    /// <summary>
+    /// 向 <paramref name="child"/> 子树提供作用域隔离的响应式 Store（首次挂载时通过 <paramref name="factory"/> 创建，
+    /// 作用域卸载时自动释放；后代通过 <see cref="UseStore{TStore}()"/> 或 <see cref="Use{T}"/> 获取）。
+    /// </summary>
+    protected static Node ProvideStore<TStore>(Func<TStore> factory, Node child) where TStore : class =>
+        Context.ProvideStore(factory, child);
+
+    /// <summary>
+    /// 向 <paramref name="child"/> 子树提供作用域隔离的响应式 Store（首次挂载时无参构造创建，卸载时自动释放）。
+    /// </summary>
+    protected static Node ProvideStore<TStore>(Node child) where TStore : class, new() =>
+        Context.ProvideStore<TStore>(child);
+
+    /// <summary>
+    /// 向 <paramref name="child"/> 子树提供外部创建的响应式 Store 实例（默认不接管释放；需要随卸载释放时设 <paramref name="disposeOnUnmount"/> 为 true）。
+    /// </summary>
+    protected static Node ProvideStore<TStore>(TStore instance, Node child, bool disposeOnUnmount = false) where TStore : class =>
+        Context.ProvideStore(instance, child, disposeOnUnmount);
+
+    /// <summary>
+    /// 获取响应式 Store（Pinia / Zustand + Provide/Inject 融合解析）：
+    /// 优先命中最近的祖先 <see cref="StoreProvider{TStore}"/> / <see cref="Provide{T}"/>，
+    /// 其次命中祖先提供的 <see cref="StoreRegistry"/>，最后回落到全局 <see cref="Stores.Default"/>（无需顶层 Provider 也可一行读取）。
+    /// </summary>
+    protected TStore UseStore<TStore>() where TStore : class, new()
+    {
+        if (TryUse<TStore>(out var scoped)) return scoped;
+        if (TryUse<StoreRegistry>(out var registry)) return registry.Get<TStore>();
+        return Stores.Default.Get<TStore>();
+    }
+
+    /// <summary>
+    /// 获取响应式 Store（带自定义回落工厂，适合有构造函数参数的 Store 且零反射）：
+    /// 优先命中最近祖先作用域，其次祖先 <see cref="StoreRegistry"/>，最后全局 <see cref="Stores.Default"/>。
+    /// </summary>
+    protected TStore UseStore<TStore>(Func<TStore> fallbackFactory) where TStore : class
+    {
+        if (fallbackFactory is null) throw new ArgumentNullException(nameof(fallbackFactory));
+        if (TryUse<TStore>(out var scoped)) return scoped;
+        if (TryUse<StoreRegistry>(out var registry)) return registry.Get(fallbackFactory);
+        return Stores.Default.Get(fallbackFactory);
+    }
+
+    /// <summary>尝试获取已提供或已注册的响应式 Store；不存在时不自动创建并返回 false。</summary>
+    protected bool TryUseStore<TStore>(out TStore store) where TStore : class
+    {
+        if (TryUse(out store)) return true;
+        if (TryUse<StoreRegistry>(out var registry) && registry.TryGet(out store)) return true;
+        return Stores.Default.TryGet(out store);
+    }
+
     /// <summary>条件类名：<c>Cx("tab", ("active", isActive))</c>。</summary>
     protected static ClassValue Cx(string? baseClasses, params (string Name, bool On)[] conditional) => ClassValue.Cx(baseClasses, conditional);
 
@@ -731,11 +782,23 @@ internal sealed class ComponentObserver : ReactiveCell
     internal override void Schedule() => Root?.ScheduleRebuild(Component);
 }
 
-/// <summary>上下文提供与读取。</summary>
+/// <summary>上下文与响应式 Store 作用域提供。</summary>
 public static class Context
 {
     /// <summary>向 <paramref name="child"/> 子树提供类型为 <typeparamref name="T"/> 的值；值变化（按 <see cref="EqualityComparer{T}.Default"/>）时只重建读取它的组件。</summary>
     public static Node Provide<T>(T value, Node child) => new ContextProvider<T>(value, child);
+
+    /// <summary>向 <paramref name="child"/> 子树提供由 <paramref name="factory"/> 托管的响应式 Store（卸载时自动释放）。</summary>
+    public static Node ProvideStore<TStore>(Func<TStore> factory, Node child) where TStore : class =>
+        new StoreProvider<TStore> { Factory = factory ?? throw new ArgumentNullException(nameof(factory)), Child = child ?? throw new ArgumentNullException(nameof(child)) };
+
+    /// <summary>向 <paramref name="child"/> 子树提供自动无参创建的响应式 Store（卸载时自动释放）。</summary>
+    public static Node ProvideStore<TStore>(Node child) where TStore : class, new() =>
+        new StoreProvider<TStore> { Factory = static () => new TStore(), Child = child ?? throw new ArgumentNullException(nameof(child)) };
+
+    /// <summary>向 <paramref name="child"/> 子树提供外部 Store 实例（可选随卸载释放）。</summary>
+    public static Node ProvideStore<TStore>(TStore instance, Node child, bool disposeOnUnmount = false) where TStore : class =>
+        new StoreProvider<TStore> { Instance = instance ?? throw new ArgumentNullException(nameof(instance)), DisposeOnUnmount = disposeOnUnmount, Child = child ?? throw new ArgumentNullException(nameof(child)) };
 }
 
 /// <summary>上下文提供者（<see cref="Context.Provide{T}"/> 产生）。值放在一个 State 中，读取者因此自动订阅。</summary>

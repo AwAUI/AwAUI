@@ -413,4 +413,14 @@ public static class Reactive
         try { return read(); }
         finally { rt.PopFrame(); }
     }
+
+    /// <summary>在不登记依赖的情况下执行操作。</summary>
+    public static void Untrack(Action action)
+    {
+        if (action is null) throw new ArgumentNullException(nameof(action));
+        var rt = ReactiveRuntime.Current;
+        rt.PushFrame(null);
+        try { action(); }
+        finally { rt.PopFrame(); }
+    }
 }

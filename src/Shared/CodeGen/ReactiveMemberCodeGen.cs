@@ -148,7 +148,9 @@ namespace AwAUI.CodeGen
             IReadOnlyList<ReactiveStateMember> states,
             IReadOnlyList<ReactiveMotionMember> motions,
             IReadOnlyList<ReactiveComputedMember> computeds,
-            bool baseHasMotion = false)
+            bool baseHasMotion = false,
+            bool isReactiveStore = false,
+            bool emitStoreSnapshot = false)
         {
             Namespace = string.IsNullOrEmpty(@namespace) ? null : @namespace;
             ContainingTypes = containingTypes;
@@ -159,6 +161,8 @@ namespace AwAUI.CodeGen
             Motions = motions;
             Computeds = computeds;
             BaseHasMotion = baseHasMotion;
+            IsReactiveStore = isReactiveStore;
+            EmitStoreSnapshot = emitStoreSnapshot;
         }
 
         public string? Namespace { get; }
@@ -170,6 +174,8 @@ namespace AwAUI.CodeGen
         public IReadOnlyList<ReactiveMotionMember> Motions { get; }
         public IReadOnlyList<ReactiveComputedMember> Computeds { get; }
         public bool BaseHasMotion { get; }
+        public bool IsReactiveStore { get; }
+        public bool EmitStoreSnapshot { get; }
 
         public string SelfType => ClassName + (TypeParameters ?? "");
 
@@ -178,7 +184,8 @@ namespace AwAUI.CodeGen
             if (other is null) return false;
             if (ReferenceEquals(this, other)) return true;
             if (Namespace != other.Namespace || ClassName != other.ClassName || TypeParameters != other.TypeParameters
-                || IsComponent != other.IsComponent || BaseHasMotion != other.BaseHasMotion) return false;
+                || IsComponent != other.IsComponent || BaseHasMotion != other.BaseHasMotion
+                || IsReactiveStore != other.IsReactiveStore || EmitStoreSnapshot != other.EmitStoreSnapshot) return false;
             if (!ListEquals(ContainingTypes, other.ContainingTypes)) return false;
             if (!ListEquals(States, other.States)) return false;
             if (!ListEquals(Motions, other.Motions)) return false;
@@ -336,11 +343,22 @@ namespace AwAUI.CodeGen
                 if (st.FactoryMethodName is not null)
                     sb.Append(indent).Append("        ").Append(st.BackingFieldName).AppendLine("_init = true;");
                 sb.Append(indent).Append("        if (").Append(cmp).Append(".Equals(").Append(st.BackingFieldName).AppendLine(", value)) return;");
-                sb.Append(indent).Append("        ").Append(st.BackingFieldName).AppendLine(" = value;");
-                if (model.IsComponent)
-                    sb.Append(indent).Append("        __NotifyStateSlot(").Append(slotStr).AppendLine(");");
-                else
+                if (model.IsReactiveStore)
+                {
+                    sb.Append(indent).AppendLine("        bool __hasListeners = HasStateListeners;");
+                    sb.Append(indent).Append("        object __old = __hasListeners ? (object)").Append(st.BackingFieldName).AppendLine(" : null;");
+                    sb.Append(indent).Append("        ").Append(st.BackingFieldName).AppendLine(" = value;");
                     sb.Append(indent).Append("        global::AwAUI.UI.ReactiveSlotHelper.Notify(__aw_stateSlots, ").Append(slotStr).AppendLine(");");
+                    sb.Append(indent).Append("        if (__hasListeners) NotifyStateChanged(\"").Append(st.PropertyName).AppendLine("\", __old, value);");
+                }
+                else
+                {
+                    sb.Append(indent).Append("        ").Append(st.BackingFieldName).AppendLine(" = value;");
+                    if (model.IsComponent)
+                        sb.Append(indent).Append("        __NotifyStateSlot(").Append(slotStr).AppendLine(");");
+                    else
+                        sb.Append(indent).Append("        global::AwAUI.UI.ReactiveSlotHelper.Notify(__aw_stateSlots, ").Append(slotStr).AppendLine(");");
+                }
                 sb.Append(indent).AppendLine("    }");
                 sb.Append(indent).AppendLine("}");
             }
@@ -420,6 +438,24 @@ namespace AwAUI.CodeGen
                     else
                         sb.Append("global::AwAUI.UI.ReactiveSlotHelper.GetComputed(ref __aw_computedSlots, ").Append(slotStr).Append(", ").Append(cCountStr).Append(", ").Append(cp.MethodName).AppendLine(");");
                 }
+            }
+
+            if (model.EmitStoreSnapshot && (stateCount > 0 || computedCount > 0))
+            {
+                sb.Append(indent).AppendLine("protected override void CollectSnapshot(global::System.Collections.Generic.IDictionary<string, object> entries)");
+                sb.Append(indent).AppendLine("{");
+                sb.Append(indent).AppendLine("    base.CollectSnapshot(entries);");
+                for (int i = 0; i < stateCount; i++)
+                {
+                    var st = model.States[i];
+                    sb.Append(indent).Append("    entries[\"").Append(st.PropertyName).Append("\"] = ").Append(st.PropertyName).AppendLine(";");
+                }
+                for (int i = 0; i < computedCount; i++)
+                {
+                    var cp = model.Computeds[i];
+                    sb.Append(indent).Append("    entries[\"").Append(cp.PropertyName).Append("\"] = ").Append(cp.PropertyName).AppendLine(";");
+                }
+                sb.Append(indent).AppendLine("}");
             }
         }
     }
