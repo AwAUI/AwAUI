@@ -17,6 +17,29 @@ internal static class Win32Dialogs
     /// <summary>一次多选最多接受的条目数。</summary>
     public const int MaxPickedFiles = 4096;
 
+    /// <summary>构造现代 COM <c>IFileDialog::SetFileTypes</c> 所需的 (名称, 扩展名模式) 数组。</summary>
+    public static (string Name, string Spec)[] BuildFilterSpecs(IList<FilePickerFileType> types)
+    {
+        var list = new List<(string Name, string Spec)>(types.Count > 0 ? types.Count : 1);
+        for (int i = 0; i < types.Count; i++)
+        {
+            var type = types[i];
+            string name = Sanitize(type.Name);
+            if (name.Length == 0) name = "Files";
+            var spec = new StringBuilder();
+            for (int p = 0; p < type.Patterns.Count; p++)
+            {
+                string pattern = Sanitize(type.Patterns[p]);
+                if (pattern.Length == 0) continue;
+                if (spec.Length > 0) spec.Append(';');
+                spec.Append(pattern);
+            }
+            list.Add((name, spec.Length > 0 ? spec.ToString() : "*.*"));
+        }
+        if (list.Count == 0) list.Add(("All files", "*.*"));
+        return list.ToArray();
+    }
+
     /// <summary>构造过滤串：每个类型「名称\0模式;模式\0」，整体以额外 NUL 结束。</summary>
     public static string BuildFilter(IList<FilePickerFileType> types)
     {
