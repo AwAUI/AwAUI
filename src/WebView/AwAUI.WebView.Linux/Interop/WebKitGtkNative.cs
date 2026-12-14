@@ -49,6 +49,7 @@ internal static unsafe class WebKitGtkNative
     static IntPtr s_gobjLib;
     static IntPtr s_gtk3Lib;
     static IntPtr s_gdk3Lib;
+    static IntPtr s_cairoLib;
 
     public static string? LoadedLibraryName { get; private set; }
     public static bool IsWebKit6 => string.Equals(LoadedLibraryName, WebKitGtkLibraryResolver.WebKitGtk6, StringComparison.Ordinal);
@@ -61,6 +62,7 @@ internal static unsafe class WebKitGtkNative
     public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> g_object_ref_sink;
     public static delegate* unmanaged[Cdecl]<IntPtr, void> g_object_unref;
     public static delegate* unmanaged[Cdecl]<IntPtr, void> g_free;
+    public static delegate* unmanaged[Cdecl]<IntPtr, void> g_error_free;
 
     // GTK3 X11 嵌入辅助（仅 X11 路径）
     public static delegate* unmanaged[Cdecl]<byte*, void> gdk_set_allowed_backends;
@@ -96,6 +98,8 @@ internal static unsafe class WebKitGtkNative
     public static delegate* unmanaged[Cdecl]<IntPtr, int> webkit_web_view_can_go_forward;
     public static delegate* unmanaged[Cdecl]<IntPtr, void> webkit_web_view_reload;
     public static delegate* unmanaged[Cdecl]<IntPtr, void> webkit_web_view_stop_loading;
+    public static delegate* unmanaged[Cdecl]<IntPtr, int, int, IntPtr, IntPtr, IntPtr, void> webkit_web_view_get_snapshot;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr*, IntPtr> webkit_web_view_get_snapshot_finish;
     public static delegate* unmanaged[Cdecl]<IntPtr, double, void> webkit_web_view_set_zoom_level;
     public static delegate* unmanaged[Cdecl]<IntPtr, GdkRGBA*, void> webkit_web_view_set_background_color;
     public static delegate* unmanaged[Cdecl]<IntPtr, byte*> webkit_web_view_get_uri;
@@ -112,6 +116,27 @@ internal static unsafe class WebKitGtkNative
     public static delegate* unmanaged[Cdecl]<IntPtr, int, void> webkit_settings_set_enable_developer_extras;
     public static delegate* unmanaged[Cdecl]<IntPtr, byte*, void> webkit_settings_set_user_agent;
 
+    // Cairo（WebKitGTK 快照返回 cairo_surface_t）
+    public static delegate* unmanaged[Cdecl]<IntPtr, int> cairo_surface_status;
+    public static delegate* unmanaged[Cdecl]<IntPtr, void> cairo_surface_destroy;
+    public static delegate* unmanaged[Cdecl]<IntPtr, int> cairo_image_surface_get_width;
+    public static delegate* unmanaged[Cdecl]<IntPtr, int> cairo_image_surface_get_height;
+    public static delegate* unmanaged[Cdecl]<IntPtr, int> cairo_image_surface_get_stride;
+    public static delegate* unmanaged[Cdecl]<IntPtr, int> cairo_image_surface_get_format;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> cairo_image_surface_get_data;
+
+    public static bool SupportsSnapshot =>
+        s_wkLib != IntPtr.Zero
+        && webkit_web_view_get_snapshot != null
+        && webkit_web_view_get_snapshot_finish != null
+        && cairo_surface_status != null
+        && cairo_surface_destroy != null
+        && cairo_image_surface_get_width != null
+        && cairo_image_surface_get_height != null
+        && cairo_image_surface_get_stride != null
+        && cairo_image_surface_get_format != null
+        && cairo_image_surface_get_data != null;
+
     public static bool EnsureLoaded(GtkApiVersion hostGtkVersion)
     {
         lock (s_gate)
@@ -127,6 +152,7 @@ internal static unsafe class WebKitGtkNative
 
             s_glibLib = TryDlOpen("libglib-2.0.so.0");
             s_gobjLib = TryDlOpen("libgobject-2.0.so.0");
+            s_cairoLib = TryDlOpen("libcairo.so.2");
             if (s_glibLib == IntPtr.Zero || s_gobjLib == IntPtr.Zero) return false;
 
             var candidates = WebKitGtkLibraryResolver.GetCandidateLibraries(hostGtkVersion);
@@ -172,6 +198,7 @@ internal static unsafe class WebKitGtkNative
         g_main_context_default = (delegate* unmanaged[Cdecl]<IntPtr>)Sym(s_glibLib, "g_main_context_default");
         g_main_context_iteration = (delegate* unmanaged[Cdecl]<IntPtr, int, int>)Sym(s_glibLib, "g_main_context_iteration");
         g_free = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_glibLib, "g_free");
+        g_error_free = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_glibLib, "g_error_free");
         g_signal_connect_data = (delegate* unmanaged[Cdecl]<IntPtr, byte*, IntPtr, IntPtr, IntPtr, int, ulong>)Sym(s_gobjLib, "g_signal_connect_data");
         g_signal_handler_disconnect = (delegate* unmanaged[Cdecl]<IntPtr, ulong, void>)Sym(s_gobjLib, "g_signal_handler_disconnect");
         g_object_ref_sink = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_gobjLib, "g_object_ref_sink");
@@ -216,6 +243,8 @@ internal static unsafe class WebKitGtkNative
         webkit_web_view_can_go_forward = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_wkLib, "webkit_web_view_can_go_forward");
         webkit_web_view_reload = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_wkLib, "webkit_web_view_reload");
         webkit_web_view_stop_loading = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_wkLib, "webkit_web_view_stop_loading");
+        webkit_web_view_get_snapshot = (delegate* unmanaged[Cdecl]<IntPtr, int, int, IntPtr, IntPtr, IntPtr, void>)Sym(s_wkLib, "webkit_web_view_get_snapshot");
+        webkit_web_view_get_snapshot_finish = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr*, IntPtr>)Sym(s_wkLib, "webkit_web_view_get_snapshot_finish");
         webkit_web_view_set_zoom_level = (delegate* unmanaged[Cdecl]<IntPtr, double, void>)Sym(s_wkLib, "webkit_web_view_set_zoom_level");
         webkit_web_view_set_background_color = (delegate* unmanaged[Cdecl]<IntPtr, GdkRGBA*, void>)Sym(s_wkLib, "webkit_web_view_set_background_color");
         webkit_web_view_get_uri = (delegate* unmanaged[Cdecl]<IntPtr, byte*>)Sym(s_wkLib, "webkit_web_view_get_uri");
@@ -230,6 +259,17 @@ internal static unsafe class WebKitGtkNative
         webkit_settings_set_enable_javascript = (delegate* unmanaged[Cdecl]<IntPtr, int, void>)Sym(s_wkLib, "webkit_settings_set_enable_javascript");
         webkit_settings_set_enable_developer_extras = (delegate* unmanaged[Cdecl]<IntPtr, int, void>)Sym(s_wkLib, "webkit_settings_set_enable_developer_extras");
         webkit_settings_set_user_agent = (delegate* unmanaged[Cdecl]<IntPtr, byte*, void>)Sym(s_wkLib, "webkit_settings_set_user_agent");
+
+        if (s_cairoLib != IntPtr.Zero)
+        {
+            cairo_surface_status = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_cairoLib, "cairo_surface_status");
+            cairo_surface_destroy = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_cairoLib, "cairo_surface_destroy");
+            cairo_image_surface_get_width = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_cairoLib, "cairo_image_surface_get_width");
+            cairo_image_surface_get_height = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_cairoLib, "cairo_image_surface_get_height");
+            cairo_image_surface_get_stride = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_cairoLib, "cairo_image_surface_get_stride");
+            cairo_image_surface_get_format = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_cairoLib, "cairo_image_surface_get_format");
+            cairo_image_surface_get_data = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_cairoLib, "cairo_image_surface_get_data");
+        }
     }
 
     public static string ReadUtf8(byte* ptr)

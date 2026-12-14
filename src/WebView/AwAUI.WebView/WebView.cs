@@ -1,4 +1,7 @@
 using System;
+using System.Threading;
+using System.Threading.Tasks;
+using AwAUI.Graphics;
 using AwAUI.UI;
 
 namespace AwAUI.WebView;
@@ -73,6 +76,10 @@ public sealed class WebView : Component
 
     /// <summary>当前生效的控制器（外部传入或内部托管）。</summary>
     public WebViewController EffectiveController => EnsureBoundController();
+
+    /// <summary>截取当前页面为位图（调用方负责 Dispose）；未就绪或后端不支持时返回 null。</summary>
+    public Task<Bitmap?> CaptureSnapshotAsync(CancellationToken ct = default) =>
+        EffectiveController.CaptureSnapshotAsync(ct);
 
     protected override Node Build()
     {

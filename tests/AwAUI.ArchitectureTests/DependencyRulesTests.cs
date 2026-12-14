@@ -49,7 +49,8 @@ public class DependencyRulesTests
         // 可选 WebView 组件库核心（design/31，D54）：只建立在 Foundation / Graphics / Platform / UI 之上，不引用具体平台实现或渲染器
         ["AwAUI.WebView"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.UI" },
         // 桌面 WebView 平台实现与聚合组合根（design/31 §1，D56）：零第三方依赖，仅引用自身对应平台与 WebView 核心
-        ["AwAUI.WebView.Win32"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Win32", "AwAUI.WebView" },
+        // WebView2 快照返回编码后的 PNG，Windows 后端用 AwAUI.Imaging 解码为 Bitmap。
+        ["AwAUI.WebView.Win32"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Imaging", "AwAUI.Platform", "AwAUI.Win32", "AwAUI.WebView" },
         ["AwAUI.WebView.MacOS"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.MacOS", "AwAUI.WebView" },
         ["AwAUI.WebView.Linux"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.X11", "AwAUI.Linux.Gtk", "AwAUI.WebView" },
         ["AwAUI.WebView.Desktop"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.UI", "AwAUI.Desktop", "AwAUI.Linux.Gtk", "AwAUI.WebView", "AwAUI.WebView.Win32", "AwAUI.WebView.MacOS", "AwAUI.WebView.Linux" },

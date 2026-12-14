@@ -11,6 +11,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="AwAUI.WebView.UnitTests" />
     <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
     <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />

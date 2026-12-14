@@ -10,6 +10,7 @@
     <InternalsVisibleTo Include="AwAUI.WebView.UnitTests" />
     <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
     <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../../AwAUI.Imaging/AwAUI.Imaging.csproj" />
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
     <ProjectReference Include="../../Windows/AwAUI.Win32/AwAUI.Win32.csproj" />
     <ProjectReference Include="../AwAUI.WebView/AwAUI.WebView.csproj" />
