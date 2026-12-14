@@ -224,9 +224,33 @@ public class ScrollInputTests
     }
 
     [Fact]
+    public void Trackpad_zero_delta_ended_wakes_the_frame_loop()
+    {
+        var (host, window, clock) = Create(new ListApp());
+        host.Pipeline.InterpolatePreciseWheel = true;
+        var c = host.Root.RootElement.ById("scroller").ScrollController;
+        int ends = 0;
+        c.ScrollEnd += () => ends++;
+
+        window.TrackpadScroll(Inside, 100, 0, ScrollPhase.Began);
+        // 让插值追完，帧循环随之休眠（此时再没有待处理动画）。
+        Settle(host, clock);
+        Assert.Equal(100, c.Offset.Y, 1);
+        ends = 0;
+
+        // 手指停顿后抬手：Ended 的增量是 0，仍必须唤醒帧循环并按截止时间收尾 ScrollEnd。
+        window.TrackpadScroll(Inside, 0, 0, ScrollPhase.Ended);
+        Assert.True(host.Pipeline.NeedsAnimationFrame, "zero-delta Ended must request a frame");
+        Step(host, clock, 120);
+        Assert.Equal(1, ends);
+    }
+
+    [Fact]
     public void Trackpad_phased_low_frequency_events_interpolate_between_frames()
     {
         var (host, window, clock) = Create(new ListApp());
+        // 模拟 DirectManipulation 平台：低频率输入需要帧间插值。
+        host.Pipeline.InterpolatePreciseWheel = true;
         var c = host.Root.RootElement.ById("scroller").ScrollController;
 
         // DirectManipulation 在 Windows 上可能每 30–50ms 才给一次较大的增量；按帧插值而不是一帧跳满。
@@ -249,6 +273,8 @@ public class ScrollInputTests
     public void Trackpad_phased_reverse_input_discards_pending_forward_target_immediately()
     {
         var (host, window, clock) = Create(new ListApp());
+        // 模拟 DirectManipulation 平台：低频率输入需要帧间插值。
+        host.Pipeline.InterpolatePreciseWheel = true;
         var c = host.Root.RootElement.ById("scroller").ScrollController;
 
         window.TrackpadScroll(Inside, 100, 0, ScrollPhase.Began);

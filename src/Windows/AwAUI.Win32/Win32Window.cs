@@ -639,6 +639,12 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     {
         if (_directManipulationAttempted || _closed || _hwnd == IntPtr.Zero) return;
         _directManipulationAttempted = true;
+        // 必须先保证线程已 CoInitializeEx：DM_POINTERHITTEST 可能先于异步的 TryRegisterDropTarget 触发，
+        // 此时若 COM 尚未初始化，TryCreate 里的 CoCreateInstance 会以 CO_E_NOTINITIALIZED 失败，
+        // 而 _directManipulationAttempted 已置位，DirectManipulation 就永久不可用了。
+        // 只看“是否尝试过初始化”，忽略返回值：线程已处于 MTA 时 OleInitialize 返回 RPC_E_CHANGED_MODE，
+        // 但这不妨碍 DirectManipulation，可用性交给 TryCreate 自己判断并安静回退。
+        _ = _platform.EnsureOleInitialized();
         // 线程可能已由其他组件 CoInitializeEx 到另一套 apartment，此时 OleInitialize 返回 RPC_E_CHANGED_MODE，
         // 但这不妨碍 DirectManipulation；是否可用交给 TryCreate 自己判断并安静回退。
         _directManipulation = Win32DirectManipulation.TryCreate(this, _hwnd, _clientPx.Width, _clientPx.Height);

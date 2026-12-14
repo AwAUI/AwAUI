@@ -156,13 +156,23 @@ internal sealed class ScrollManager
         {
             double t = now - c._simStartX;
             x = sx.Position(t);
-            if (sx.IsDone(t) || t > MaxSimulationSeconds) c._simX = null;
+            if (sx.IsDone(t) || t > MaxSimulationSeconds)
+            {
+                c._simX = null;
+                // 插值结束后清掉标记：否则后续 scroll-snap 或程序滚动会被 ScrollByPrecise
+                // 当成上一次精确滚轮而把增量叠加到旧 target 上。
+                c._preciseWheelX = false;
+            }
         }
         if (c._simY is { } sy)
         {
             double t = now - c._simStartY;
             y = sy.Position(t);
-            if (sy.IsDone(t) || t > MaxSimulationSeconds) c._simY = null;
+            if (sy.IsDone(t) || t > MaxSimulationSeconds)
+            {
+                c._simY = null;
+                c._preciseWheelY = false;
+            }
         }
         // 平滑滚动（滚轮、键盘、程序滚动）不越界：内容在动画中变小时立即钳制到新的范围（惯性 / 回弹的越界由物理决定）
         if (hadSimulation && !c._animationIsFling && !c._preciseWheelOverscroll && c._hasMetrics && !c._dragging)
@@ -445,6 +455,16 @@ internal sealed class ScrollManager
         if (dx == 0 && dy == 0)
         {
             if (hooks) PostScroll(c, default, available, ScrollSource.Wheel);
+            // 空增量（典型是手指停顿到插值结束后抬手的 Ended / Cancelled）同样要唤醒帧循环：
+            // 调用方紧接着设置 _gestureEndDeadline，若帧循环已休眠，ScrollEnd 与覆盖滚动条淡出会被
+            // 延后到兜底超时。Cancelled 且未越界时顺带停掉残余模拟。
+            if (c._simX is null && c._simY is null)
+            {
+                c._preciseWheelX = c._preciseWheelY = false;
+            }
+            c._lastActivity = now;
+            Activate(c);
+            RequestFrame();
             return;
         }
 
@@ -478,12 +498,15 @@ internal sealed class ScrollManager
                 : c.Clamp(inputBaseY + dy, 1)
             : keepY && c._simY is SmoothScrollSimulation py ? py.Target : fromY;
         // 浏览器边缘反馈只有几个像素；限制越界幅度，避免变成甩动/大弹簧。
-        if (bounceX && dx != 0)
+        // 容器显式指定了滚动物理（例如应用自己要的 BouncingPhysics）时尊重它的回弹幅度，
+        // 不用合成边缘反馈的 4–10px 限制去压缩。
+        bool subtleOverscroll = c.Physics is null;
+        if (bounceX && dx != 0 && subtleOverscroll)
         {
             double limitX = SubtleOverscrollLimit(c, 0);
             targetX = Math.Clamp(targetX, -limitX, c.MaxOffsetX + limitX);
         }
-        if (bounceY && dy != 0)
+        if (bounceY && dy != 0 && subtleOverscroll)
         {
             double limitY = SubtleOverscrollLimit(c, 1);
             targetY = Math.Clamp(targetY, -limitY, c.MaxOffsetY + limitY);
@@ -591,6 +614,8 @@ internal sealed class ScrollManager
             c._simStartY = now;
         }
         c._animationIsFling = false;
+        // 吸附动画不是精确滚轮：清掉标记，避免中途到达的精确滚轮把增量叠加到吸附 target 上。
+        c._preciseWheelX = c._preciseWheelY = false;
         c._lastActivity = now;
         Activate(c);
     }
@@ -957,7 +982,10 @@ internal sealed class ScrollManager
             bool bounceY = trackpadBounce && AllowsTrackpadBounce(c, 1);
             if (!bounceX && !CanScroll(el, c, 0, dx)) dx = 0;
             if (!bounceY && !CanScroll(el, c, 1, dy)) dy = 0;
-            if (precise && _p.SmoothScrolling && (!_p.TrackpadBounceEnabled || _p.InterpolatePreciseWheel))
+            // 只在平台显式要求插值时进入插值分支：Win32 DirectManipulation 输出频率低，需要帧间追赶；
+            // 而 Linux / Headless 等平台没开 InterpolatePreciseWheel，必须保持原来的直接跟随行为。
+            // 没有相位的精确滚轮（老式高分辨率滚轮）仍走插值，避免一次事件跳一整格。
+            if (precise && _p.SmoothScrolling && (_p.InterpolatePreciseWheel || !hasPhase))
             {
                 c._gesture = true;
                 bool ended = (phase is ScrollPhase.Ended or ScrollPhase.Cancelled && momentum == ScrollPhase.None)
