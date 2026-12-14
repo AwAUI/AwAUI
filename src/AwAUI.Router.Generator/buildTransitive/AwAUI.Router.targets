@@ -1,0 +1,10 @@
+<Project>
+  <!--
+    确保启用文件式路由时，路由目录下的 *.awaui 即使未显式引用 AwAUI.Markup 也能作为 AdditionalFiles 供生成器读取；
+    若同时引用了 AwAUI.Markup，Exclude="@(AdditionalFiles)" 可避免重复项。
+  -->
+  <ItemGroup Condition="'$(AwAUIRoutesDir)' != ''">
+    <AdditionalFiles Include="$(AwAUIRoutesDir)/**/*.awaui"
+                     Exclude="$(DefaultItemExcludes);$(DefaultExcludesInProjectFolder);@(AdditionalFiles)" />
+  </ItemGroup>
+</Project>

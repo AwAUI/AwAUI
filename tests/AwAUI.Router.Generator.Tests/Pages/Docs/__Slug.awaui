@@ -1,0 +1,3 @@
+@using AwAUI.Router
+
+<div id="page-docs-slug">Docs @(this.UseRouteParams().GetString("slug"))</div>

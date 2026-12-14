@@ -1,0 +1,7 @@
+@using AwAUI.Router
+@attribute [RouteMeta(Title = "Documentation")]
+
+<div class="card">
+    <text class="card-title">Catch-All Route (/docs/*slug)</text>
+    <text class="muted">Matched slug: @this.UseRouteParams().GetString("slug")</text>
+</div>

@@ -1,0 +1,31 @@
+@using AwAUI.Router
+
+<div class="tabs-group">
+    <div class="sub-tabs">
+        <RouterLink To="/feed" Class="sub-tab" Label="Feed" />
+        <RouterLink To="/protected" Class="sub-tab" Label="Protected" />
+    </div>
+    <RouterOutlet />
+</div>
+
+<style>
+.tabs-group {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.sub-tabs {
+    display: flex;
+    gap: 8px;
+}
+.sub-tab {
+    padding: 6px 12px;
+    border-radius: 6px;
+    background: #e2e8f0;
+    cursor: pointer;
+}
+.sub-tab.active {
+    background: #2563eb;
+    color: #ffffff;
+}
+</style>

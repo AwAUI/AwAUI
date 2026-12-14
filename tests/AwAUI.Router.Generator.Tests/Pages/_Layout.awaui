@@ -1,0 +1,6 @@
+@using AwAUI.Router
+
+<div id="root-layout">
+    <div id="root-layout-header">App Shell</div>
+    <RouterOutlet />
+</div>

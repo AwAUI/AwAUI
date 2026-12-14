@@ -1,0 +1,5 @@
+@using AwAUI.Router
+@attribute [RouteName("home")]
+@attribute [RouteMeta(Title = "Home", Icon = "house")]
+
+<div id="page-index">Home Page</div>

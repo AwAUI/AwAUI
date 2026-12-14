@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    AwAUI 导航与路由框架（design/57）：
+    同时支持配置式路由（go_router 风格）与文件式路由（Expo Router 风格，符合 C# 文件命名规范）。
+    打包时将 AwAUI.Router.Generator（Roslyn 增量源生成器）与 MSBuild props/targets 一并打入 NuGet 包。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Router</RootNamespace>
+    <Description>Full-featured navigation and routing framework for AwAUI supporting both declarative code-based and C#-idiomatic file-based routing.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AwAUI.Router.UnitTests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../AwAUI.UI/AwAUI.UI.csproj" />
+    <!-- 组件 Props 胶水仅在编译期生成，无运行时依赖 -->
+    <ProjectReference Include="../tools/AwAUI.Generators/AwAUI.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- NuGet 打包时携带文件式路由源生成器及 MSBuild 集成 -->
+    <ProjectReference Include="../AwAUI.Router.Generator/AwAUI.Router.Generator.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <None Include="../AwAUI.Router.Generator/bin/$(Configuration)/netstandard2.0/AwAUI.Router.Generator.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <None Include="../AwAUI.Router.Generator/buildTransitive/AwAUI.Router.props" Pack="true" PackagePath="build/AwAUI.Router.props;buildTransitive/AwAUI.Router.props" />
+    <None Include="../AwAUI.Router.Generator/buildTransitive/AwAUI.Router.targets" Pack="true" PackagePath="build/AwAUI.Router.targets;buildTransitive/AwAUI.Router.targets" />
+  </ItemGroup>
+</Project>

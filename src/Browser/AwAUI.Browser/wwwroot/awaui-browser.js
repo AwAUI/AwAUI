@@ -1667,3 +1667,48 @@ export function notificationClearAll() {
     activeNotifications.clear();
 }
 
+// ---------------------------------------------------------------- Browser History / Location API
+
+let historyInitialized = false;
+
+function currentBrowserLocation() {
+    if (typeof window === 'undefined' || !window.location) return '/';
+    return (window.location.pathname || '/') + (window.location.search || '') + (window.location.hash || '');
+}
+
+export function historyInit() {
+    if (historyInitialized || typeof window === 'undefined') return;
+    historyInitialized = true;
+    const notify = () => {
+        try { callbacks?.OnHistoryLocationChanged(currentBrowserLocation()); } catch { }
+    };
+    window.addEventListener('popstate', notify);
+    window.addEventListener('hashchange', notify);
+}
+
+export function historyGetLocation() {
+    return currentBrowserLocation();
+}
+
+export function historyPush(location) {
+    if (typeof window === 'undefined' || !window.history) return;
+    try {
+        window.history.pushState(null, '', location || '/');
+    } catch { }
+}
+
+export function historyReplace(location) {
+    if (typeof window === 'undefined' || !window.history) return;
+    try {
+        window.history.replaceState(null, '', location || '/');
+    } catch { }
+}
+
+export function historyGo(delta) {
+    if (typeof window === 'undefined' || !window.history) return;
+    try {
+        window.history.go(delta | 0);
+    } catch { }
+}
+
+

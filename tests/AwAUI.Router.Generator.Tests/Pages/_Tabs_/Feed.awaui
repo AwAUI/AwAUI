@@ -1,0 +1,4 @@
+@using AwAUI.Router
+@attribute [RouteMeta(Title = "Feed", RequiresAuth = true)]
+
+<div id="page-feed">Feed Page</div>

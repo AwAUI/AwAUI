@@ -1,0 +1,17 @@
+@using AwAUI.Router
+@attribute [RouteMeta(Title = "Sign In")]
+
+<div class="card">
+    <text class="card-title">Authentication Required</text>
+    <text class="muted">Target return path: @(this.UseQueryParams().GetString("returnTo") ?? "/")</text>
+    <Button IsAccent="true" @onclick="SignIn">Sign In &amp; Continue</Button>
+</div>
+
+@code {
+    void SignIn()
+    {
+        DemoSession.IsSignedIn.Value = true;
+        string target = this.UseQueryParams().GetString("returnTo") ?? "/";
+        _ = this.UseRouter().ReplaceAsync(target);
+    }
+}

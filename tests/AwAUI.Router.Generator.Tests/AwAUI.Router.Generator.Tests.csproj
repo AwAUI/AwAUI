@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    端到端文件式路由测试：同时加载 AwAUI.Markup.Generator 与 AwAUI.Router.Generator，
+    真实编译 Pages/ 目录下的 .awaui 与 .cs 页面，验证生成的 AppRoutes 与混合自定义路由能力。
+  -->
+  <Import Project="$(RepoRoot)build/Tests.props" />
+  <Import Project="$(RepoRoot)src/Markup/AwAUI.Markup.Generator/buildTransitive/AwAUI.Markup.props" />
+  <Import Project="$(RepoRoot)src/AwAUI.Router.Generator/buildTransitive/AwAUI.Router.props" />
+  <PropertyGroup>
+    <AwAUIRoutesDir>Pages</AwAUIRoutesDir>
+    <AwAUIRoutesClassName>AppRoutes</AwAUIRoutesClassName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Router/AwAUI.Router.csproj" />
+    <ProjectReference Include="../../src/Markup/AwAUI.Markup.Generator/AwAUI.Markup.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../src/AwAUI.Router.Generator/AwAUI.Router.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
+    <ProjectReference Include="../../src/tools/AwAUI.Generators/AwAUI.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <Import Project="$(RepoRoot)src/Markup/AwAUI.Markup.Generator/buildTransitive/AwAUI.Markup.targets" />
+  <Import Project="$(RepoRoot)src/AwAUI.Router.Generator/buildTransitive/AwAUI.Router.targets" />
+</Project>

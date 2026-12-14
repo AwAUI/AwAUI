@@ -1,0 +1,7 @@
+@using AwAUI.Router
+@attribute [RouteMeta(Title = "Protected Area", RequiresAuth = true)]
+
+<div class="card">
+    <text class="card-title">Protected Route Unlocked</text>
+    <text class="muted">You passed the global auth guard because DemoSession.IsSignedIn is true.</text>
+</div>

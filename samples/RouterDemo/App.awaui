@@ -1,0 +1,45 @@
+@using AwAUI.Router
+
+<div class="app-root">
+    <div class="topbar">
+        <div class="mode-switch">
+            <Button class="@(_useConfigMode.Value ? "mode-btn" : "mode-btn active")" @onclick="() => _useConfigMode.Value = false">File-Based + Hybrid</Button>
+            <Button class="@(_useConfigMode.Value ? "mode-btn active" : "mode-btn")" @onclick="() => _useConfigMode.Value = true">Config StatefulTabs</Button>
+        </div>
+        <div class="status-bar">
+            <Button @onclick="GoBack" IsEnabled="@ActiveRouter.CanGoBack">Back</Button>
+            <text class="url-pill">@ActiveRouter.FullPath</text>
+            <Button @onclick="TriggerDeepLink">DeepLink</Button>
+            <Button @onclick="ToggleAuth">@(DemoSession.IsSignedIn.Value ? "Signed In" : "Signed Out")</Button>
+        </div>
+    </div>
+
+    <div class="viewport">
+        @if (_useConfigMode.Value)
+        {
+            <RouterView @key="1" Router="_configRouter" />
+        }
+        else
+        {
+            <RouterView @key="0" Router="_fileRouter" />
+        }
+    </div>
+</div>
+
+@code {
+    readonly Router _fileRouter = ConfigRouterFactory.CreateFileHybridRouter();
+    readonly Router _configRouter = ConfigRouterFactory.CreateConfigRouter();
+    readonly State<bool> _useConfigMode = new(false);
+
+    Router ActiveRouter => _useConfigMode.Value ? _configRouter : _fileRouter;
+
+    void GoBack() => _ = ActiveRouter.GoBackAsync();
+
+    void TriggerDeepLink()
+    {
+        _useConfigMode.Value = false;
+        _ = _fileRouter.HandleDeepLinkAsync(new Uri("myapp://open/users/42?tab=activity"));
+    }
+
+    void ToggleAuth() => DemoSession.IsSignedIn.Value = !DemoSession.IsSignedIn.Value;
+}

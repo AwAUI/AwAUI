@@ -1,0 +1,18 @@
+<Project>
+  <!--
+    AwAUI.Router 文件式路由源生成器读取的 MSBuild 属性（design/57）。
+    设置 <AwAUIRoutesDir>Pages</AwAUIRoutesDir> 启用编译期文件式路由扫描；未设置时生成器零开销跳过。
+  -->
+  <ItemGroup>
+    <CompilerVisibleProperty Include="RootNamespace" />
+    <CompilerVisibleProperty Include="ProjectDir" />
+    <!-- 路由扫描根目录（相对项目目录，例如 Pages 或 App；为空则禁用文件式路由生成） -->
+    <CompilerVisibleProperty Include="AwAUIRoutesDir" />
+    <!-- 生成的路由入口静态类名（默认 AppRoutes） -->
+    <CompilerVisibleProperty Include="AwAUIRoutesClassName" />
+    <!-- 生成的路由入口命名空间（默认取 RootNamespace） -->
+    <CompilerVisibleProperty Include="AwAUIRoutesNamespace" />
+    <!-- 静态文件名/目录名转 URL 段的风格：kebab（默认，UserProfile -> user-profile）、lower、preserve -->
+    <CompilerVisibleProperty Include="AwAUIRoutesCaseStyle" />
+  </ItemGroup>
+</Project>

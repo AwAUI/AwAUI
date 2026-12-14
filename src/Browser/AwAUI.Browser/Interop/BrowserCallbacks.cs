@@ -125,5 +125,9 @@ internal static partial class BrowserCallbacks
     internal static void OnNotificationClosed(string id) => BrowserPlatform.Current?.NotificationsService.HandleClosed(id);
 
     [JSExport]
+    internal static void OnHistoryLocationChanged(string location) =>
+        BrowserPlatform.Current?.LocationHistoryServiceInstance.HandleExternalLocationChanged(location);
+
+    [JSExport]
     internal static void Drain() => BrowserPlatform.Current?.DrainDispatcher();
 }

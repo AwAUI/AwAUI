@@ -1,0 +1,61 @@
+@using AwAUI.Router
+
+<div class="shell">
+    <div class="sidebar">
+        <text class="brand">AwAUI.Router</text>
+        <RouterLink To="/" Exact="true" Class="nav-item" Label="Home" />
+        <RouterLink To="/feed" Class="nav-item" Label="Feed (_Tabs_)" />
+        <RouterLink To="/protected" Class="nav-item" Label="Protected (Auth)" />
+        <RouterLink To="/users/42?tab=profile" Class="nav-item" Label="User #42" />
+        <RouterLink To="/docs/guide/getting-started" Class="nav-item" Label="Docs (*slug)" />
+        <RouterLink To="/about" Class="nav-item" Label="About" />
+        <RouterLink To="/missing/page" Class="nav-item" Label="404 Demo" />
+    </div>
+    <div class="content">
+        <text class="page-heading">@(this.UseRoute().Meta.Title ?? "Page")</text>
+        <RouterOutlet />
+    </div>
+</div>
+
+<style>
+.shell {
+    display: flex;
+    width: 100%;
+    height: 100%;
+}
+.sidebar {
+    width: 210px;
+    padding: 16px;
+    background: #ffffff;
+    border-right: 1px solid #e2e8f0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.brand {
+    font-size: 15px;
+    font-weight: 700;
+    margin-bottom: 8px;
+}
+.nav-item {
+    padding: 8px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+}
+.nav-item.active {
+    background: #dbeafe;
+    color: #1d4ed8;
+    font-weight: 600;
+}
+.content {
+    flex: 1;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.page-heading {
+    font-size: 20px;
+    font-weight: 700;
+}
+</style>

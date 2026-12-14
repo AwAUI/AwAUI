@@ -1,0 +1,7 @@
+@using AwAUI.Router
+@attribute [RouteMeta(Title = "About")]
+
+<div class="card">
+    <text class="card-title">About AwAUI.Router</text>
+    <text class="muted">Zero-reflection, NativeAOT-safe navigation and routing package supporting both code-based and C#-idiomatic file-based routes.</text>
+</div>

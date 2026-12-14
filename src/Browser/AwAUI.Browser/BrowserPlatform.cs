@@ -31,6 +31,7 @@ public sealed class BrowserPlatform : PlatformBackend
     BrowserNotificationService? _notifications;
     BrowserPreferences? _preferences;
     BrowserPlatformSettings? _settings;
+    BrowserLocationHistoryService? _locationHistory;
     int _nextHandle = 1;
 
     BrowserPlatform() { }
@@ -129,8 +130,25 @@ public sealed class BrowserPlatform : PlatformBackend
 
     internal BrowserNotificationService NotificationsService => _notifications ??= new BrowserNotificationService();
 
+    /// <summary>浏览器地址栏与 History API 服务（首次访问时注册 popstate / hashchange 监听）。</summary>
+    public override LocationHistoryService LocationHistory => LocationHistoryServiceInstance;
+
+    internal BrowserLocationHistoryService LocationHistoryServiceInstance
+    {
+        get
+        {
+            if (_locationHistory is null)
+            {
+                var service = new BrowserLocationHistoryService();
+                service.EnsureInitialized();
+                _locationHistory = service;
+            }
+            return _locationHistory;
+        }
+    }
+
     /// <summary>
-    /// 可选服务：剪贴板、显示器、文件选择器、Launcher 与系统通知。已知服务按需创建；其它类型返回 null。
+    /// 可选服务：剪贴板、显示器、文件选择器、Launcher、系统通知与浏览器历史记录。已知服务按需创建；其它类型返回 null。
     /// </summary>
     public override T? GetService<T>() where T : class
     {
@@ -138,6 +156,8 @@ public sealed class BrowserPlatform : PlatformBackend
         if (this is T self) return self;
         var service = Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T ?? Notifications as T;
         if (service is not null) return service;
+        if (typeof(T) == typeof(LocationHistoryService) || typeof(T) == typeof(BrowserLocationHistoryService))
+            return LocationHistoryServiceInstance as T;
         if (typeof(T) == typeof(IAppearancePreference) || typeof(T) == typeof(IReducedMotionPreference))
             return Preferences as T;
         if (typeof(T) == typeof(PlatformSettings)) return BrowserSettings as T;

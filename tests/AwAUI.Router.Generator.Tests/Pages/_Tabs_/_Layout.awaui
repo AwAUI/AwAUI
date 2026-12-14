@@ -1,0 +1,6 @@
+@using AwAUI.Router
+
+<div id="tabs-layout">
+    <div id="tabs-bar">Tabs</div>
+    <RouterOutlet />
+</div>

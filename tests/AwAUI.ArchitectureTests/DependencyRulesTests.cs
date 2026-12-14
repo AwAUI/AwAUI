@@ -42,6 +42,8 @@ public class DependencyRulesTests
         ["AwAUI.Controls.DataGrid"] = new[] { "AwAUI.Foundation", "AwAUI.Platform", "AwAUI.Layout", "AwAUI.UI", "AwAUI.Controls" },
         // 可选 MVVM 适配层（design/23、24）：只桥接 UI 的 Node / State，不引用控件、渲染或平台实现
         ["AwAUI.Mvvm"] = new[] { "AwAUI.UI" },
+        // 可选导航与路由框架（design/57）：建立在 Foundation / Platform / UI 公开层之上，不引用具体平台实现或渲染器
+        ["AwAUI.Router"] = new[] { "AwAUI.Foundation", "AwAUI.Platform", "AwAUI.UI" },
         // 可选 Web Canvas 2D / ZRender 适配层（design/34，D67–D69）：只建立在接缝①与 UI 公开层之上，不引用渲染器或任何 JS 引擎
         ["AwAUI.Canvas2D"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Text", "AwAUI.Css", "AwAUI.UI" },
         // 可选 WebView 组件库核心（design/31，D54）：只建立在 Foundation / Graphics / Platform / UI 之上，不引用具体平台实现或渲染器

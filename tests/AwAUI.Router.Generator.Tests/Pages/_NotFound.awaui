@@ -1,0 +1,4 @@
+@using AwAUI.Router
+@attribute [RouteMeta(Title = "Not Found")]
+
+<div id="page-not-found">404</div>

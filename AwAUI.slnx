@@ -29,6 +29,8 @@
     <Project Path="src/AwAUI.Mvvm/AwAUI.Mvvm.csproj" />
     <Project Path="src/AwAUI.Platform/AwAUI.Platform.csproj" />
     <Project Path="src/AwAUI.Render/AwAUI.Render.csproj" />
+    <Project Path="src/AwAUI.Router/AwAUI.Router.csproj" />
+    <Project Path="src/AwAUI.Router.Generator/AwAUI.Router.Generator.csproj" />
     <Project Path="src/AwAUI.Scene/AwAUI.Scene.csproj" />
     <Project Path="src/AwAUI.Shadcn/AwAUI.Shadcn.csproj" />
     <Project Path="src/AwAUI.Svg/AwAUI.Svg.csproj" />
@@ -101,6 +103,7 @@
     <Project Path="samples/HelloWorld/HelloWorld.csproj" />
     <Project Path="samples/TodoApp/TodoApp.csproj" />
     <Project Path="samples/PureCSharpTodo/PureCSharpTodo.csproj" />
+    <Project Path="samples/RouterDemo/RouterDemo.csproj" />
     <Project Path="samples/MarkupCookbook/MarkupCookbook.csproj" />
     <Project Path="samples/DrawingCanvas/DrawingCanvas.csproj" />
     <Project Path="samples/WebViewDemo/WebViewDemo.csproj" />
@@ -140,6 +143,8 @@
     <Project Path="tests/AwAUI.Media.UnitTests/AwAUI.Media.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Platform.UnitTests/AwAUI.Platform.UnitTests.csproj" />
     <Project Path="tests/AwAUI.RenderTests/AwAUI.RenderTests.csproj" />
+    <Project Path="tests/AwAUI.Router.Generator.Tests/AwAUI.Router.Generator.Tests.csproj" />
+    <Project Path="tests/AwAUI.Router.UnitTests/AwAUI.Router.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Scene.UnitTests/AwAUI.Scene.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Rhi.D3D11.Tests/AwAUI.Rhi.D3D11.Tests.csproj" />
     <Project Path="tests/AwAUI.Rhi.Gles.Tests/AwAUI.Rhi.Gles.Tests.csproj" />

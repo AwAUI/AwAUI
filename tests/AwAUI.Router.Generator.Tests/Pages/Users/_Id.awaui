@@ -1,0 +1,3 @@
+@using AwAUI.Router
+
+<div id="page-user-id">User @(this.UseRouteParams().GetString("id"))</div>

@@ -1,0 +1,12 @@
+@using AwAUI.Router
+@attribute [RouteMeta(Title = "404 Not Found")]
+
+<div class="card">
+    <text class="card-title">Page Not Found</text>
+    <text class="muted">No route matched: @this.UseRoute().FullPath</text>
+    <Button @onclick="GoHome">Back Home</Button>
+</div>
+
+@code {
+    void GoHome() => _ = this.UseRouter().GoAsync("/");
+}

@@ -50,6 +50,9 @@ public abstract class PlatformBackend
     /// <summary>系统通知服务；平台不支持时为 null。默认取 <see cref="GetService{T}"/>。</summary>
     public virtual NotificationService? Notifications => GetService<NotificationService>();
 
+    /// <summary>地址栏 / 历史记录服务（浏览器 History API）；平台不支持时为 null。默认取 <see cref="GetService{T}"/>。</summary>
+    public virtual LocationHistoryService? LocationHistory => GetService<LocationHistoryService>();
+
     /// <summary>可选服务（剪贴板、文件对话框、系统通知、触觉反馈……）。不支持时返回 null。</summary>
     public virtual T? GetService<T>() where T : class => null;
 }

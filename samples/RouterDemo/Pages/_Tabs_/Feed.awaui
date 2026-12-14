@@ -1,0 +1,7 @@
+@using AwAUI.Router
+@attribute [RouteMeta(Title = "Feed")]
+
+<div class="card">
+    <text class="card-title">Grouped Route: /feed</text>
+    <text class="muted">Lives under Pages/_Tabs_/Feed.awaui: inherits _Tabs_/_Layout.awaui without adding "_tabs_" to the URL.</text>
+</div>

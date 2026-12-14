@@ -1,0 +1,17 @@
+@using AwAUI.Router
+@attribute [RouteMeta(Title = "User Detail")]
+
+<div class="card">
+    <text class="card-title">User #@this.UseRouteParams().GetString("id")</text>
+    <text class="muted">Query tab = @(this.UseQueryParams().GetString("tab") ?? "(none)")</text>
+    <div class="row">
+        <Button @onclick="GoUser42">User 42</Button>
+        <Button @onclick="GoUser100">User 100</Button>
+    </div>
+</div>
+
+@code {
+    void GoUser42() => _ = this.UseRouter().GoAsync("/users/42?tab=profile");
+
+    void GoUser100() => _ = this.UseRouter().GoAsync("/users/100?tab=activity");
+}

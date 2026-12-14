@@ -1,0 +1,3 @@
+@using AwAUI.Router
+
+<div id="page-order-detail">Order @(this.UseRouteParams().Get<int>("orderId"))</div>

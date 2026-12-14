@@ -1,0 +1,28 @@
+@using AwAUI.Router
+@attribute [RouteName("home")]
+@attribute [RouteMeta(Title = "Overview")]
+
+<div class="card">
+    <text class="card-title">File-Based + Hybrid Routing</text>
+    <text class="muted">Pages/ is scanned at compile time into AppRoutes.CreateBuilder(), then extended with an auth guard and a /picker route.</text>
+    <div class="row">
+        <Button @onclick="OpenPicker">Push /picker &amp; Await Result</Button>
+        <text>Last picked: @DemoSession.LastPickedValue.Value</text>
+    </div>
+    <div class="row">
+        <Button @onclick="GoUser7">Go to User #7</Button>
+        <Button @onclick="GoDocs">Go to Docs</Button>
+    </div>
+</div>
+
+@code {
+    async void OpenPicker()
+    {
+        var picked = await this.UseRouter().PushAsync<string>("/picker");
+        if (picked is not null) DemoSession.LastPickedValue.Value = picked;
+    }
+
+    void GoUser7() => _ = this.UseRouter().GoAsync(AppRoutes.Paths.UsersId(7));
+
+    void GoDocs() => _ = this.UseRouter().GoAsync(AppRoutes.Paths.DocsSlug("router/guards"));
+}

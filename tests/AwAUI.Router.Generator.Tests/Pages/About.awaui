@@ -1,0 +1,4 @@
+@using AwAUI.Router
+@attribute [RouteMeta(Title = "About")]
+
+<div id="page-about">About Page</div>
