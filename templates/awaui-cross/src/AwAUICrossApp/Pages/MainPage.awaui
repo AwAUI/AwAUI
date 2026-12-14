@@ -17,14 +17,14 @@
         </CardHeader>
         <CardContent Class="flex flex-col gap-4">
             <div class="flex items-center gap-2">
-                <Input Value="@_draft" ValueChanged="OnDraftChanged" Placeholder="Add an item..." Class="flex-1" />
+                <Input Value="@Draft" ValueChanged="OnDraftChanged" Placeholder="Add an item..." Class="flex-1" />
                 <Button Variant="ButtonVariant.Default" @onclick="AddItem">
                     <Icon Document="@LucideIcons.Plus" Size="16px" /> Add
                 </Button>
-                <Button Variant="ButtonVariant.Outline" @onclick="Increment">+1 (@_count)</Button>
+                <Button Variant="ButtonVariant.Outline" @onclick="Increment">+1 (@Count)</Button>
             </div>
             <div class="flex flex-col gap-2">
-                @foreach (var item in _items)
+                @foreach (var item in Items)
                 {
                     <div @key="item.Id" class="flex items-center justify-between rounded-md border border-border px-3 py-2">
                         <text class="text-sm">@item.Title</text>
@@ -49,13 +49,13 @@
         <text class="summary">@Summary</text>
 
         <div class="input-row">
-            <TextBox Text="@_draft" TextChanged="OnDraftChanged" Watermark="输入一条待办..." Class="draft-input" />
+            <TextBox Text="@Draft" TextChanged="OnDraftChanged" Watermark="输入一条待办..." Class="draft-input" />
             <Button Class="primary" @onclick="AddItem">添加</Button>
-            <Button Class="secondary" @onclick="Increment">+1 (@_count)</Button>
+            <Button Class="secondary" @onclick="Increment">+1 (@Count)</Button>
         </div>
 
         <div class="list">
-            @foreach (var item in _items)
+            @foreach (var item in Items)
             {
                 <div @key="item.Id" class="row">
                     <text class="row-title">@item.Title</text>
@@ -96,27 +96,27 @@
     }
 //#endif
 
-    [Computed] string Summary => $"Items: {_items.Count} · Counter: {_count}";
+    [Computed] string Summary => $"Items: {Items.Count} · Counter: {Count}";
 
-    void OnDraftChanged(string? value) => _draft = value ?? string.Empty;
+    void OnDraftChanged(string? value) => Draft = value ?? string.Empty;
 
     void Increment()
     {
-        _count++;
+        Count++;
 //#if (IncludeMvvm)
-        _vm.Counter = Reactive.Untrack(() => _count);
+        _vm.Counter = Reactive.Untrack(() => Count);
 //#endif
     }
 
     void AddItem()
     {
-        var title = Reactive.Untrack(() => _draft).Trim();
+        var title = Reactive.Untrack(() => Draft).Trim();
         if (title.Length == 0) return;
         int id = _nextId++;
         Reactive.Batch(() =>
         {
-            _items = [new WorkItem(id, title), .._items];
-            _draft = string.Empty;
+            Items = [new WorkItem(id, title), ..Items];
+            Draft = string.Empty;
         });
     }
 }

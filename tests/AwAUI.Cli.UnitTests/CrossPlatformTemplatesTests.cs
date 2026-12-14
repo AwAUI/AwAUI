@@ -11,6 +11,23 @@ public sealed class CrossPlatformTemplatesTests
 {
     static string TemplatesRoot => TestRepository.TemplatesRoot;
 
+    [Theory]
+    [InlineData("awaui-browser-app/MainPage.awaui", "Count")]
+    [InlineData("awaui-shadcn/MainPage.awaui", "Dark Draft Items")]
+    [InlineData("awaui-cross/src/AwAUICrossApp/Pages/MainPage.awaui", "Count Draft Items")]
+    public void ReactiveSamplesUseGeneratedProperties(string path, string properties)
+    {
+        string page = File.ReadAllText(Path.Combine(TemplatesRoot, path));
+        foreach (string property in properties.Split(' '))
+        {
+            string field = "_" + char.ToLowerInvariant(property[0]) + property[1..];
+            // Only the declaration may reference the backing field.
+            Assert.Matches($@"\[State\][^\n]*\b{field}\b", page);
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(page, $@"\b{field}\b"));
+            Assert.Matches($@"(@\(?| in ){property}\b", page);
+        }
+    }
+
     static void AssertNoTemplateArtifacts(string projectRoot, string sourceToken)
     {
         foreach (string file in Directory.EnumerateFiles(projectRoot, "*", SearchOption.AllDirectories))

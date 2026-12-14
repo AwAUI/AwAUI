@@ -17,6 +17,9 @@
 
   <ItemGroup>
     <ProjectReference Include="../AwAUICrossApp/AwAUICrossApp.csproj" />
+    <!--#if (UseShadcn)-->
+    <PackageReference Include="AwAUI.Shadcn" Version="0.2.11" />
+    <!--#endif-->
     <!--#if (IncludeDevTools)-->
     <PackageReference Include="AwAUI.DevTools" Version="0.2.11" />
     <!--#endif-->

@@ -1,15 +1,15 @@
 @* Shadcn New York v4 + Tailwind v4 + 虚拟化列表最佳实践示例 *@
-<div class="@(_dark ? "dark" : "") flex h-full flex-col gap-6 bg-background p-8 text-foreground">
+<div class="@(Dark ? "dark" : "") flex h-full flex-col gap-6 bg-background p-8 text-foreground">
     <div class="flex items-center justify-between">
         <div class="flex flex-col gap-1">
             <text class="text-2xl font-semibold">AwAUIShadcnApp</text>
             <text class="text-sm text-muted-foreground">AwAUI.Shadcn · Tailwind v4 · Lucide Icons · Zero-Rebuild Ready</text>
         </div>
         <div class="flex items-center gap-2">
-            <Badge Variant="BadgeVariant.Secondary">@_items.Count items</Badge>
+            <Badge Variant="BadgeVariant.Secondary">@Items.Count items</Badge>
             <Button Variant="ButtonVariant.Outline" @onclick="ToggleTheme">
-                <Icon Document="@(_dark ? LucideIcons.Sun : LucideIcons.Moon)" Size="16px" />
-                @(_dark ? "Light" : "Dark")
+                <Icon Document="@(Dark ? LucideIcons.Sun : LucideIcons.Moon)" Size="16px" />
+                @(Dark ? "Light" : "Dark")
             </Button>
         </div>
     </div>
@@ -21,13 +21,13 @@
         </CardHeader>
         <CardContent Class="flex flex-1 flex-col gap-4 min-h-0">
             <div class="flex items-center gap-2">
-                <Input Value="@_draft" ValueChanged="OnDraftChanged" Placeholder="New task title..." Class="flex-1" />
+                <Input Value="@Draft" ValueChanged="OnDraftChanged" Placeholder="New task title..." Class="flex-1" />
                 <Button Variant="ButtonVariant.Default" @onclick="AddTask">
                     <Icon Document="@LucideIcons.Plus" Size="16px" /> Add
                 </Button>
             </div>
             <div class="flex flex-1 flex-col gap-2 overflow-y-auto min-h-0">
-                @foreach (var item in _items)
+                @foreach (var item in Items)
                 {
                     <div @key="item.Id" class="flex items-center justify-between rounded-md border border-border px-3 py-2">
                         <text class="text-sm">@item.Title</text>
@@ -52,19 +52,19 @@
     ];
     int _nextId = 4;
 
-    void ToggleTheme() => _dark = !_dark;
+    void ToggleTheme() => Dark = !Dark;
 
-    void OnDraftChanged(string? value) => _draft = value ?? string.Empty;
+    void OnDraftChanged(string? value) => Draft = value ?? string.Empty;
 
     void AddTask()
     {
-        var title = Reactive.Untrack(() => _draft).Trim();
+        var title = Reactive.Untrack(() => Draft).Trim();
         if (title.Length == 0) return;
         int id = _nextId++;
         Reactive.Batch(() =>
         {
-            _items = [new TaskItem(id, title), .._items];
-            _draft = string.Empty;
+            Items = [new TaskItem(id, title), ..Items];
+            Draft = string.Empty;
         });
     }
 }
