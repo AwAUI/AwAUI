@@ -404,4 +404,86 @@ public class ScrollFrameCostTests(Xunit.Abstractions.ITestOutputHelper output)
         output.WriteLine(FormattableString.Invariant(
             $"2000 rows @2x, 3 px per frame: pipeline median {Median(pipeline):F3} ms, raster median {Median(raster):F3} ms, total median {Median(total):F3} ms; recorded {recorded / 200.0:F1} / reused {reused / 200.0:F1} units per frame"));
     }
+
+    [Fact]
+    public void Positive_z_index_descendant_paints_below_scroll_container_scrollbar()
+    {
+        const string css = """
+            .scroller { width: 200px; height: 120px; overflow-x: auto; overflow-y: hidden; }
+            .stage { position: relative; width: 400px; height: 120px; }
+            .card { position: absolute; left: 10px; top: 0; width: 160px; height: 120px; z-index: 30; background: #ff0000; }
+            """;
+        var platform = new HeadlessPlatform { DefaultScale = 1 };
+        var host = ScrollSupport.CreateHost(platform,
+            new Div
+            {
+                Id = "scroller",
+                Class = "scroller",
+                Children =
+                {
+                    new Div
+                    {
+                        Class = "stage",
+                        Children = { new Div { Id = "card", Class = "card" } }
+                    }
+                }
+            }, 240, 160, css);
+        host.Pipeline.ScrollbarStyle = ScrollbarStyle.Classic;
+        host.RunFrame();
+
+        var scroller = host.Root.RootElement.ById("scroller");
+        var g = host.Pipeline.ScrollbarGeometryFor(scroller);
+        Assert.True(g.TrackX.Width > 0 && g.ThumbX.Height > 0);
+
+        // 水平滚动条与 z-index: 30 卡片重叠区域：滚动条必须命中在卡片上方，且像素不被卡片纯红色盖住
+        var probe = new Point(g.ThumbX.X + g.ThumbX.Width * 0.5f, g.ThumbX.Y + g.ThumbX.Height * 0.5f);
+        var hit = host.Pipeline.HitTestScrollbar(probe);
+        Assert.Same(scroller.ScrollController, hit.Controller);
+        Assert.Equal(0, hit.Axis);
+
+        var pixels = ScrollSupport.Pixels((HeadlessWindow)host.Window);
+        int off = ((int)probe.Y * 240 + (int)probe.X) * 4;
+        byte r = pixels[off], gr = pixels[off + 1], b = pixels[off + 2];
+        Assert.False(r == 255 && gr == 0 && b == 0, $"Scrollbar thumb was occluded by z-index:30 card (rgb=({r},{gr},{b}))");
+    }
+
+    [Fact]
+    public void Fixed_z_index_descendant_still_paints_above_scroll_container_scrollbar()
+    {
+        const string css = """
+            .scroller { width: 200px; height: 120px; overflow-x: auto; overflow-y: hidden; }
+            .wide { width: 400px; height: 120px; }
+            .modal { position: fixed; left: 0; top: 0; width: 200px; height: 120px; z-index: 50; background: #00aa00; }
+            """;
+        var platform = new HeadlessPlatform { DefaultScale = 1 };
+        var host = ScrollSupport.CreateHost(platform,
+            new Div
+            {
+                Id = "scroller",
+                Class = "scroller",
+                Children =
+                {
+                    new Div
+                    {
+                        Class = "wide",
+                        Children = { new Div { Id = "modal", Class = "modal" } }
+                    }
+                }
+            }, 240, 160, css);
+        host.Pipeline.ScrollbarStyle = ScrollbarStyle.Classic;
+        host.RunFrame();
+
+        var scroller = host.Root.RootElement.ById("scroller");
+        var g = host.Pipeline.ScrollbarGeometryFor(scroller);
+        var probe = new Point(g.ThumbX.X + g.ThumbX.Width * 0.5f, g.ThumbX.Y + g.ThumbX.Height * 0.5f);
+
+        // position: fixed 逃逸滚动容器裁剪链，应继续盖在滚动条上方
+        var hit = host.Pipeline.HitTestScrollbar(probe);
+        Assert.Null(hit.Controller);
+        var pixels = ScrollSupport.Pixels((HeadlessWindow)host.Window);
+        int off = ((int)probe.Y * 240 + (int)probe.X) * 4;
+        Assert.Equal(0, pixels[off]);
+        Assert.Equal(0xAA, pixels[off + 1]);
+        Assert.Equal(0, pixels[off + 2]);
+    }
 }

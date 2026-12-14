@@ -614,6 +614,9 @@ public sealed partial class RenderPipeline
         return true;
     }
 
+    /// <summary>当前登记在 <see cref="_stickyElements"/> 中的候选 sticky 元素数量（诊断与测试用）。</summary>
+    internal int TrackedStickyElementCount => _stickyElements.Count;
+
     /// <summary>
     /// 树上是否存在任何 <c>position: sticky</c> 的元素。使用 <see cref="_stickyElements"/> 跟踪集合，无 sticky 时 O(1) 返回，
     /// 避免每次纯滚动帧遍历整棵元素树；存在候选时顺带惰性清理已卸载或不再是 sticky 的项。
@@ -936,34 +939,75 @@ public sealed partial class RenderPipeline
     /// <summary>步数上限：标记推迟的滚动条时沿祖先链走的总步数（极深的树退化为不推迟）。</summary>
     const int MaxScrollbarDeferSteps = 1_000_000;
 
+    /// <summary>沿包含块裁剪链上溯至 <paramref name="scope"/>，返回实际裁剪 <paramref name="cur"/> 的下一个祖先（与 <c>ApplyClipChain</c> 一致）。</summary>
+    static Element? NextClipAncestor(Element cur, Element scope)
+    {
+        var cs = cur.Render?.Style;
+        if (cs is null || cs.Position == CssPosition.Fixed) return null;
+        var next = cur.Parent;
+        if (cs.Position == CssPosition.Absolute)
+        {
+            while (next is not null && (next.Render?.Style is not { } ns || ns.Position == CssPosition.Static))
+            {
+                if (ReferenceEquals(next, scope)) return null;
+                next = next.Parent;
+            }
+        }
+        if (next is null || ReferenceEquals(next, scope)) return null;
+        return next;
+    }
+
     /// <summary>
-    /// 层叠上下文 <paramref name="ctx"/> 的 0 / auto 层叠项（定位元素、子上下文）中，凡是位于某个滚动容器之内（且该容器不是层叠上下文、
-    /// 属于 <paramref name="ctx"/>）的，该容器的滚动条要等这些项画完再画——否则定位的内容会盖住滚动条。
-    /// z 为正的后代仍画在滚动条之上（与浏览器的细节不同，见 design/21）。
+    /// 层叠上下文 <paramref name="ctx"/> 的 0 / auto 与正 z-index 层叠项中，凡是被某个滚动容器裁剪（且该容器不是层叠上下文、
+    /// 属于 <paramref name="ctx"/>）的，该容器的滚动条推迟到其最后一个被裁剪的后代层叠项之后再画——否则卡片/定位内容会盖住滚动条；
+    /// 逃逸出该滚动容器裁剪链的 <c>position: fixed</c> 或外部包含块绝对定位元素不触发推迟，仍画在滚动条之上。
     /// </summary>
-    void MarkDeferredScrollbars(RenderBox ctx, List<RenderBox> zero)
+    void MarkDeferredScrollbars(RenderBox ctx, List<RenderBox>? zero, List<(RenderBox Box, int Z, int Order)>? positive)
     {
         long steps = 0;
-        foreach (var item in zero)
+        if (zero is not null)
         {
-            for (var p = item.Element.Parent; p is not null && !ReferenceEquals(p, ctx.Element); p = p.Parent)
+            for (int i = 0; i < zero.Count; i++)
             {
-                if (++steps > MaxScrollbarDeferSteps) return;
-                if (p._scroll is { } c && (ScrollAxes(p) & (UserScrollX | UserScrollY)) != 0) c._scrollbarDeferSerial = _layeringSerial;
+                for (var p = NextClipAncestor(zero[i].Element, ctx.Element); p is not null; p = NextClipAncestor(p, ctx.Element))
+                {
+                    if (++steps > MaxScrollbarDeferSteps) return;
+                    if (p._scroll is { } c && (ScrollAxes(p) & (UserScrollX | UserScrollY)) != 0)
+                    {
+                        c._scrollbarDeferSerial = _layeringSerial;
+                        c._scrollbarDeferPhase = 0;
+                        c._scrollbarDeferIndex = i;
+                    }
+                }
+            }
+        }
+        if (positive is not null)
+        {
+            for (int i = 0; i < positive.Count; i++)
+            {
+                for (var p = NextClipAncestor(positive[i].Box.Element, ctx.Element); p is not null; p = NextClipAncestor(p, ctx.Element))
+                {
+                    if (++steps > MaxScrollbarDeferSteps) return;
+                    if (p._scroll is { } c && (ScrollAxes(p) & (UserScrollX | UserScrollY)) != 0)
+                    {
+                        c._scrollbarDeferSerial = _layeringSerial;
+                        c._scrollbarDeferPhase = 1;
+                        c._scrollbarDeferIndex = i;
+                    }
+                }
             }
         }
     }
 
-    /// <summary>画完 0 / auto 层叠项 <paramref name="index"/> 之后：它所在的、已推迟的滚动容器若再没有后续的层叠项，就在这里画滚动条。</summary>
-    void PaintDeferredScrollbars(RenderBox ctx, List<RenderBox> zero, int index)
+    /// <summary>画完层叠项 (<paramref name="phase"/>, <paramref name="index"/>) 之后：若它是某个已推迟滚动容器的最后一个被裁剪后代，就在这里画滚动条。</summary>
+    void PaintDeferredScrollbars(RenderBox ctx, RenderBox item, byte phase, int index)
     {
-        var next = index + 1 < zero.Count ? zero[index + 1].Element : null;
         int guard = 0;
-        for (var p = zero[index].Element.Parent; p is not null && !ReferenceEquals(p, ctx.Element); p = p.Parent)
+        for (var p = NextClipAncestor(item.Element, ctx.Element); p is not null; p = NextClipAncestor(p, ctx.Element))
         {
             if (++guard > 100_000) return;
-            if (p._scroll is not { } c || c._scrollbarDeferSerial != _layeringSerial) continue;
-            if (next is not null && p.IsInclusiveAncestorOf(next)) continue;
+            if (p._scroll is not { } c || c._scrollbarDeferSerial != _layeringSerial
+                || c._scrollbarDeferPhase != phase || c._scrollbarDeferIndex != index) continue;
             if (p.Render is not { HasBox: true, Style: not null } pb || Culled(pb)) continue;
             var savedClip = _hitClip;
             var savedShape = _hitClipShape;

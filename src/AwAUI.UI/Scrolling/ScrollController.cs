@@ -67,8 +67,10 @@ public sealed class ScrollController
     internal int _scrollbarHover; // 0 无，1 纵向，2 横向
     internal int _scrollbarPressed;
 
-    // 滚动条推迟到定位后代之后绘制的层叠结构版本（RenderPipeline.MarkDeferredScrollbars）
+    // 滚动条推迟到定位/正 z-index 后代之后绘制的层叠结构版本与最终触发点（RenderPipeline.MarkDeferredScrollbars）
     internal long _scrollbarDeferSerial = -1;
+    internal byte _scrollbarDeferPhase; // 0 = ctx.Zero，1 = ctx.Positive
+    internal int _scrollbarDeferIndex;
 
     // 响应式滚动偏移槽位（design/39 P3）：惰性分配，仅在 BindVisual / Computed / Component 读取 ReactiveOffset* 时启用
     ReactiveSlotCell? _offsetCell;

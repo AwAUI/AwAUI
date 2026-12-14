@@ -2340,7 +2340,7 @@ public sealed partial class RenderPipeline
                     if (IsStackingContext(item))
                     {
                         PaintStackingContext(item, false);
-                        PaintDeferredScrollbars(ctx, zero, i);
+                        PaintDeferredScrollbars(ctx, item, phase: 0, i);
                         continue;
                     }
 
@@ -2373,12 +2373,19 @@ public sealed partial class RenderPipeline
                         PaintPositionedBatch(zero, i, end);
                     }
                     // 滚动容器的定位后代画完之后再画它的滚动条（同父兄弟之间绝不会触发推迟滚动条，仅在批次末尾检查）
-                    PaintDeferredScrollbars(ctx, zero, end);
+                    PaintDeferredScrollbars(ctx, zero[end], phase: 0, end);
                     i = end;
                 }
             }
             if (positive is not null)
-                foreach (var item in positive) PaintStackingContext(item.Box, false);
+            {
+                for (int i = 0; i < positive.Count; i++)
+                {
+                    var item = positive[i].Box;
+                    PaintStackingContext(item, false);
+                    PaintDeferredScrollbars(ctx, item, phase: 1, i);
+                }
+            }
             if (escape) PaintOwnPiece(ctx, 2, isRoot);
             else
             {
@@ -2429,7 +2436,7 @@ public sealed partial class RenderPipeline
         ctx.Negative = negative is { Count: > 0 } ? negative : null;
         ctx.Zero = zero is { Count: > 0 } ? zero : null;
         ctx.Positive = positive is { Count: > 0 } ? positive : null;
-        if (ctx.Zero is { } z) MarkDeferredScrollbars(ctx, z);
+        if (ctx.Zero is not null || ctx.Positive is not null) MarkDeferredScrollbars(ctx, ctx.Zero, ctx.Positive);
     }
 
     static void SortByZ(List<(RenderBox Box, int Z, int Order)> list) =>

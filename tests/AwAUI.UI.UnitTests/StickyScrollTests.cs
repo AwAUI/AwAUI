@@ -316,4 +316,54 @@ public class StickyScrollTests
         Scroll(host, 0, 40);
         Assert.Equal(inner.BoundingRect.Y + 5, Top(host, "sticky"), 0.5f);
     }
+
+    [Fact]
+    public void Unmounting_sticky_subtrees_prunes_sticky_registrations_without_retaining_detached_rows()
+    {
+        var startIndex = new State<int>(0);
+        Node BuildTree()
+        {
+            int s = startIndex.Value;
+            var rows = new NodeList(10);
+            for (int i = 0; i < 10; i++)
+            {
+                int rowNum = s + i;
+                rows.Add(new Div
+                {
+                    Key = $"row-{rowNum}",
+                    Class = "row",
+                    Children =
+                    [
+                        new Div { Class = "sticky" },
+                    ],
+                });
+            }
+            return Scroller(new Div { Id = "body", Class = "body", Children = rows });
+        }
+
+        var (host, _, _) = ScrollSupport.Create(new Lambda { Render = BuildTree }, w: 320, h: 240, css: Css, smooth: false);
+        Assert.Equal(10, host.Pipeline.TrackedStickyElementCount);
+
+        WeakReference CaptureFirstRowWeakRef()
+        {
+            var body = host.Root.RootElement.ById("body");
+            return new WeakReference(body.Children[0]);
+        }
+
+        var firstRowRef = CaptureFirstRowWeakRef();
+
+        // 模拟虚拟列表反复翻页卸载旧的 sticky 行子树
+        for (int page = 1; page <= 20; page++)
+        {
+            startIndex.Value = page * 10;
+            host.RunFrame();
+        }
+
+        Assert.Equal(10, host.Pipeline.TrackedStickyElementCount);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.False(firstRowRef.IsAlive);
+    }
 }

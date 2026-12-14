@@ -49,14 +49,15 @@ public sealed partial class RenderPipeline
     readonly HashSet<Element> _gutterBoxes = new();
     readonly Stack<Element> _pruneStack = new();
 
-    /// <summary>子树离开元素树时，移除该子树内登记在 <see cref="_gutterBoxes"/>、<see cref="_queryContainers"/>、<see cref="_counterNodes"/> 与 <see cref="_visualSlots"/> 的引用，防止内存泄漏。</summary>
+    /// <summary>子树离开元素树时，移除该子树内登记在 <see cref="_gutterBoxes"/>、<see cref="_queryContainers"/>、<see cref="_counterNodes"/>、<see cref="_stickyElements"/> 与 <see cref="_visualSlots"/> 的引用，防止内存泄漏。</summary>
     void PruneRemovedSubtreeRegistrations(Element removedRoot)
     {
         bool hasGutter = _gutterBoxes.Count > 0;
         bool hasQuery = _queryContainers.Count > 0;
         bool hasCounter = _counterNodes.Count > 0;
+        bool hasSticky = _stickyElements.Count > 0;
         bool hasVisualSlots = _activeVisualSlotCount > 0;
-        if (!hasGutter && !hasQuery && !hasCounter && !hasVisualSlots) return;
+        if (!hasGutter && !hasQuery && !hasCounter && !hasSticky && !hasVisualSlots) return;
         var stack = _pruneStack;
         stack.Clear();
         stack.Push(removedRoot);
@@ -66,12 +67,13 @@ public sealed partial class RenderPipeline
             if (hasGutter && _gutterBoxes.Remove(e) && _gutterBoxes.Count == 0) hasGutter = false;
             if (hasQuery && _queryContainers.Remove(e) && _queryContainers.Count == 0) hasQuery = false;
             if (hasCounter && _counterNodes.Remove(e) && _counterNodes.Count == 0) hasCounter = false;
+            if (hasSticky && _stickyElements.Remove(e) && _stickyElements.Count == 0) hasSticky = false;
             if (hasVisualSlots)
             {
                 ReleaseVisualSlot(e);
                 if (_activeVisualSlotCount == 0) hasVisualSlots = false;
             }
-            if (!hasGutter && !hasQuery && !hasCounter && !hasVisualSlots)
+            if (!hasGutter && !hasQuery && !hasCounter && !hasSticky && !hasVisualSlots)
             {
                 stack.Clear();
                 return;
