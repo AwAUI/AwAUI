@@ -38,6 +38,9 @@ public static class LinuxDesktopBackend
         return AwAUI.Wayland.WaylandPlatform.IsAvailable();
     }
 
+    internal static bool ShouldFallbackToX11ForDecorations(bool supportsServerSideDecorations, string? displayEnv) =>
+        !supportsServerSideDecorations && !string.IsNullOrEmpty(displayEnv);
+
     static PlatformBackend CreateLinuxPlatform()
     {
         string? explicitBackend = Environment.GetEnvironmentVariable("AWAUI_LINUX_BACKEND");
@@ -51,7 +54,26 @@ public static class LinuxDesktopBackend
         {
             try
             {
-                return new AwAUI.Wayland.WaylandPlatform();
+                var wayland = new AwAUI.Wayland.WaylandPlatform();
+                // GNOME / Mutter（Ubuntu 默认桌面）不提供 zxdg_decoration_manager_v1 服务端装饰，
+                // 若存在 XWayland（DISPLAY），平滑回退到 X11 以提供完整的系统原生标题栏与窗口控制按钮；
+                // 支持 SSD 的合成器（KDE / Sway / Hyprland 等）或无 XWayland 环境保持使用原生 Wayland。
+                if (ShouldFallbackToX11ForDecorations(
+                        wayland.SupportsServerSideDecorations,
+                        Environment.GetEnvironmentVariable("DISPLAY")))
+                {
+                    try
+                    {
+                        var x11 = new AwAUI.X11.X11Platform();
+                        wayland.Dispose();
+                        return x11;
+                    }
+                    catch (PlatformNotSupportedException)
+                    {
+                        // XWayland 连接失败时保留已建立的 Wayland 会话
+                    }
+                }
+                return wayland;
             }
             catch (PlatformNotSupportedException)
             {

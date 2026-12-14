@@ -187,6 +187,9 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     internal IntPtr Seat => _seat;
     internal IntPtr DataDeviceManager => _dataDeviceManager;
     internal IntPtr DataDevice => _dataDevice;
+    /// <summary>当前 Wayland 合成器是否通告了 <c>zxdg_decoration_manager_v1</c>（服务端标题栏装饰）。</summary>
+    public bool SupportsServerSideDecorations => _decorationManager != IntPtr.Zero;
+
     internal IntPtr DecorationManager => _decorationManager;
     internal IntPtr FractionalScaleManager => _fractionalScaleManager;
     internal IntPtr Viewporter => _viewporter;
