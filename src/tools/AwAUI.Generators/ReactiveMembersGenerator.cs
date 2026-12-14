@@ -18,7 +18,7 @@ namespace AwAUI.Generators;
 /// （支持 <c>Component</c> 子类与普通 Store 类；同时支持 C# 13/14 <c>partial</c> 属性与传统字段写法）生成零载体分配的响应式访问器。
 /// <para>
 /// 诊断：
-/// AW1010 在 Build() 中直接读取带 [State] 特性的后备字段；
+/// AW1010 直接读写 [State] 后备字段；
 /// AW1011 在 Build() 结构逻辑中直接读取 [Motion] 成员（应在 BindVisual 内读取）；
 /// AW1013 声明了 [State]/[Motion]/[Computed] 的类未标记 partial；
 /// AW1014 [Motion] 标记在非 float 成员或非 Component 类上。
@@ -31,8 +31,8 @@ public sealed class ReactiveMembersGenerator : IIncrementalGenerator
 
     internal static readonly DiagnosticDescriptor DirectStateFieldReadInBuild = new(
         "AW1010",
-        "Build() 中不应直接读取 [State] 后备字段",
-        "组件 '{0}' 在 Build() 中直接读取了 [State] 后备字段 '{1}'，会导致漏订阅。请改用生成的属性 '{2}'",
+        "不应直接读写 [State] 后备字段",
+        "组件 '{0}' 直接读写 [State] 后备字段 '{1}' 会绕过依赖跟踪或变更通知，请改用生成的属性 '{2}'",
         Category, DiagnosticSeverity.Warning, isEnabledByDefault: true);
 
     internal static readonly DiagnosticDescriptor MotionReadInBuildOutsideVisual = new(
@@ -217,13 +217,14 @@ public sealed class ReactiveMembersGenerator : IIncrementalGenerator
             containers.Insert(0, new GlueContainingType(KeywordOf(outerDecl), outer.Name + TypeParameterList(outer)));
         }
 
-        // 编译期防呆诊断（AW1010 / AW1011）：扫描组件 Build() 方法体
+        // State 访问也可能出现在计算属性和事件处理器中。
         if (isComponent && (stateFieldToProp.Count > 0 || motionNames.Count > 0))
         {
             foreach (var r in refs)
             {
                 if (r.GetSyntax(ct) is ClassDeclarationSyntax part)
-                    AnalyzeBuildMethod(part, symbol.Name, stateFieldToProp, motionNames, diagnostics);
+                    AnalyzeMembers(part, model.Compilation.GetSemanticModel(part.SyntaxTree), ct,
+                        symbol.Name, stateFieldToProp, motionNames, diagnostics);
             }
         }
 
@@ -242,8 +243,10 @@ public sealed class ReactiveMembersGenerator : IIncrementalGenerator
         return new ReactiveOutcome(outModel, HintName(symbol), diagnostics.ToImmutableArray());
     }
 
-    static void AnalyzeBuildMethod(
+    static void AnalyzeMembers(
         ClassDeclarationSyntax part,
+        SemanticModel model,
+        CancellationToken ct,
         string typeName,
         Dictionary<string, string> stateFieldToProp,
         HashSet<string> motionNames,
@@ -251,6 +254,16 @@ public sealed class ReactiveMembersGenerator : IIncrementalGenerator
     {
         foreach (var member in part.Members)
         {
+            if (stateFieldToProp.Count != 0 && member is not BaseTypeDeclarationSyntax)
+            {
+                foreach (var id in member.DescendantNodes().OfType<IdentifierNameSyntax>())
+                {
+                    string field = id.Identifier.ValueText;
+                    if (stateFieldToProp.TryGetValue(field, out var property) && StateFieldAccess.IsDirectAccess(id, model, ct))
+                        diagnostics.Add(DiagnosticInfo.Create(DirectStateFieldReadInBuild, id.GetLocation(), typeName, field, property));
+                }
+            }
+
             if (member is not MethodDeclarationSyntax method || method.Identifier.ValueText != "Build" || method.ParameterList.Parameters.Count != 0)
                 continue;
             SyntaxNode? body = (SyntaxNode?)method.Body ?? method.ExpressionBody;
@@ -267,13 +280,7 @@ public sealed class ReactiveMembersGenerator : IIncrementalGenerator
                     continue;
 
                 string name = id.Identifier.ValueText;
-                if (stateFieldToProp.TryGetValue(name, out var propName))
-                {
-                    // 在事件处理器 lambda 或 BindVisual 回调内读取后备字段（Peek）是合法的，仅在直接 Build 路径报 AW1010
-                    if (!IsInsideLambdaOrLocalFunction(id, body))
-                        diagnostics.Add(DiagnosticInfo.Create(DirectStateFieldReadInBuild, id.GetLocation(), typeName, name, propName));
-                }
-                else if (motionNames.Contains(name))
+                if (motionNames.Contains(name))
                 {
                     // 在 BindVisual / 事件处理器 lambda 内读取 [Motion] 是合法且推荐的；直接在 Build() 结构路径中读取报 AW1011
                     if (!IsInsideLambdaOrLocalFunction(id, body))

@@ -5,6 +5,7 @@
 
 Rule ID | Category | Severity | Notes
 --------|----------|----------|-------
+AW1010 | AwAUI.Reactive | Warning | StateFieldAnalyzer
 AW4001 | AwAUI.Markup | Error | MarkupSourceGenerator
 AW4002 | AwAUI.Markup | Error | MarkupSourceGenerator
 AW4003 | AwAUI.Markup | Error | MarkupSourceGenerator
