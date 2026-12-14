@@ -100,6 +100,8 @@ public class ScrollInputTests
     {
         var app = new ListApp { Nested = true };
         var (host, window, clock) = Create(app);
+        // 直接跟随是 SmoothScrolling = false 的显式路径；默认路径由下面的帧间插值用例覆盖。
+        host.Pipeline.SmoothScrolling = false;
         var root = host.Root.RootElement;
         var outer = root.ById("scroller").ScrollController;
         var inner = root.ById("inner").ScrollController;
@@ -138,6 +140,219 @@ public class ScrollInputTests
         window.TrackpadScroll(new Point(100, 170), 40, 0, ScrollPhase.Began);
         host.RunFrame();
         Assert.Equal(40, outer.Offset.Y);
+    }
+
+    [Fact]
+    public void Phase_less_precise_wheel_interpolates_between_frames_and_accumulates()
+    {
+        var (host, window, clock) = Create(new ListApp());
+        var c = host.Root.RootElement.ById("scroller").ScrollController;
+        int ends = 0;
+        c.ScrollEnd += () => ends++;
+
+        window.TrackpadScroll(Inside, 30, 0, ScrollPhase.None);
+        Assert.True(c.IsScrolling);
+        // 输入不再同步把 offset 跳满：本帧先记录目标，下一帧开始推进。
+        Assert.Equal(0, c.Offset.Y);
+        Step(host, clock, 4);
+        double first = c.Offset.Y;
+        Assert.InRange(first, 0.1, 29.9);
+        Step(host, clock, 4);
+        double second = c.Offset.Y;
+        Assert.True(second > first);
+        Assert.InRange(second, first + 0.1, 29.9);
+        Step(host, clock, 8);
+        Assert.Equal(30, c.Offset.Y, 3);
+
+        // 第二段增量叠加到第一个 target 上，从事件时间点的逻辑位置继续追赶，不会跳帧或丢距离。
+        window.TrackpadScroll(Inside, 30, 0, ScrollPhase.None);
+        Step(host, clock, 4);
+        Assert.InRange(c.Offset.Y, 30.1, 59.9);
+        Settle(host, clock);
+        Assert.Equal(60, c.Offset.Y, 3);
+        Assert.False(c.IsScrolling);
+        Assert.Equal(1, ends);
+    }
+
+    [Fact]
+    public void Phase_less_precise_wheel_keeps_the_other_axis_moving_on_diagonal_input()
+    {
+        const string css = ScrollSupport.Css + " .row { width: 600px; }";
+        var (host, window, clock) = Create(new ListApp(), css: css);
+        var c = host.Root.RootElement.ById("scroller").ScrollController;
+
+        window.TrackpadScroll(Inside, 0, 30, ScrollPhase.None);
+        Step(host, clock, 4);
+        double x = c.OffsetX;
+        Assert.InRange(x, 0.1, 29.9);
+
+        window.TrackpadScroll(Inside, 30, 0, ScrollPhase.None);
+        Step(host, clock, 4);
+        Assert.True(c.OffsetX > x);
+        Assert.InRange(c.OffsetY, 0.1, 29.9);
+
+        Settle(host, clock);
+        Assert.Equal(30, c.OffsetX, 3);
+        Assert.Equal(30, c.OffsetY, 3);
+    }
+
+    [Fact]
+    public void Phase_less_precise_wheel_stream_has_no_stalled_frame_after_start()
+    {
+        var (host, window, clock) = Create(new ListApp());
+        var c = host.Root.RootElement.ById("scroller").ScrollController;
+        var samples = new List<double>();
+
+        // 8 个事件、每 32ms 一个；渲染每 16ms 一帧。稳定后每帧应推进半个事件的增量。
+        for (int i = 0; i < 8; i++)
+        {
+            window.TrackpadScroll(Inside, 30, 0, ScrollPhase.None);
+            Step(host, clock, 16);
+            samples.Add(c.Offset.Y);
+            Step(host, clock, 16);
+            samples.Add(c.Offset.Y);
+        }
+        Settle(host, clock);
+        Assert.Equal(240, c.Offset.Y, 3);
+
+        // 第一个事件没有历史间隔，允许起步阶段停一帧；之后每帧都必须继续推进。
+        for (int i = 2; i < samples.Count; i++)
+        {
+            Assert.True(samples[i] > samples[i - 1]);
+            Assert.InRange(samples[i] - samples[i - 1], 0.1, 20);
+        }
+    }
+
+    [Fact]
+    public void Trackpad_zero_delta_ended_wakes_the_frame_loop()
+    {
+        var (host, window, clock) = Create(new ListApp());
+        host.Pipeline.InterpolatePreciseWheel = true;
+        var c = host.Root.RootElement.ById("scroller").ScrollController;
+        int ends = 0;
+        c.ScrollEnd += () => ends++;
+
+        window.TrackpadScroll(Inside, 100, 0, ScrollPhase.Began);
+        // 让插值追完，帧循环随之休眠（此时再没有待处理动画）。
+        Settle(host, clock);
+        Assert.Equal(100, c.Offset.Y, 1);
+        ends = 0;
+
+        // 手指停顿后抬手：Ended 的增量是 0，仍必须唤醒帧循环并按截止时间收尾 ScrollEnd。
+        window.TrackpadScroll(Inside, 0, 0, ScrollPhase.Ended);
+        Assert.True(host.Pipeline.NeedsAnimationFrame, "zero-delta Ended must request a frame");
+        Step(host, clock, 120);
+        Assert.Equal(1, ends);
+    }
+
+    [Fact]
+    public void Trackpad_phased_low_frequency_events_interpolate_between_frames()
+    {
+        var (host, window, clock) = Create(new ListApp());
+        // 模拟 DirectManipulation 平台：低频率输入需要帧间插值。
+        host.Pipeline.InterpolatePreciseWheel = true;
+        var c = host.Root.RootElement.ById("scroller").ScrollController;
+
+        // DirectManipulation 在 Windows 上可能每 30–50ms 才给一次较大的增量；按帧插值而不是一帧跳满。
+        window.TrackpadScroll(Inside, 100, 0, ScrollPhase.Began);
+        Assert.True(c.IsScrolling);
+        Assert.Equal(0, c.Offset.Y);
+        Step(host, clock, 8);
+        Assert.InRange(c.Offset.Y, 0.1, 99.9);
+
+        window.TrackpadScroll(Inside, 100, 0, ScrollPhase.Changed);
+        Step(host, clock, 4);
+        Assert.InRange(c.Offset.Y, 50.1, 199.9);
+
+        window.TrackpadScroll(Inside, 0, 0, ScrollPhase.Ended);
+        Settle(host, clock);
+        Assert.Equal(200, c.Offset.Y, 3);
+    }
+
+    [Fact]
+    public void Trackpad_phased_reverse_input_discards_pending_forward_target_immediately()
+    {
+        var (host, window, clock) = Create(new ListApp());
+        // 模拟 DirectManipulation 平台：低频率输入需要帧间插值。
+        host.Pipeline.InterpolatePreciseWheel = true;
+        var c = host.Root.RootElement.ById("scroller").ScrollController;
+
+        window.TrackpadScroll(Inside, 100, 0, ScrollPhase.Began);
+        Step(host, clock, 4);
+        double beforeReverse = c.Offset.Y;
+        Assert.InRange(beforeReverse, 1, 99);
+
+        window.TrackpadScroll(Inside, -30, 0, ScrollPhase.Changed);
+        Step(host, clock, 4);
+        Assert.True(c.Offset.Y < beforeReverse);
+        Assert.InRange(c.Offset.Y, 0, beforeReverse - 0.1);
+
+        window.TrackpadScroll(Inside, 0, 0, ScrollPhase.Ended);
+        Settle(host, clock);
+        Assert.Equal(0, c.Offset.Y, 3);
+    }
+
+    [Fact]
+    public void Trackpad_phased_bounce_interpolates_overscroll_and_springs_back()
+    {
+        var (host, window, clock) = Create(new ListApp());
+        host.Pipeline.TrackpadBounceEnabled = true;
+        host.Pipeline.InterpolatePreciseWheel = true;
+        var c = host.Root.RootElement.ById("scroller").ScrollController;
+        double max = c.MaxOffset.Y;
+        c.JumpTo(0, max - 10);
+        host.RunFrame();
+
+        window.TrackpadScroll(Inside, 20, 0, ScrollPhase.Began, device: PointerType.Touch);
+        Step(host, clock, 8);
+        window.TrackpadScroll(Inside, 40, 0, ScrollPhase.Changed, device: PointerType.Touch);
+        Step(host, clock, 8);
+        Assert.True(c.Offset.Y > max, $"expected subtle overscroll past {max}, got {c.Offset.Y}");
+        Assert.True(c.Offset.Y <= max + 10.1, $"overscroll must stay subtle, got {c.Offset.Y - max}");
+        double overscroll = c.Offset.Y;
+
+        window.TrackpadScroll(Inside, 0, 0, ScrollPhase.Ended, device: PointerType.Touch);
+        // 平台随后发来的 momentum 不能把已经开始的回弹打断或推迟。
+        window.TrackpadScroll(Inside, 80, 0, ScrollPhase.None, ScrollPhase.Began, device: PointerType.Touch);
+        window.TrackpadScroll(Inside, 80, 0, ScrollPhase.None, ScrollPhase.Changed, device: PointerType.Touch);
+        // 越界抬手必须立即开始回位，不能等 100ms 的 momentum 交接窗口。
+        Step(host, clock, 16);
+        Step(host, clock, 16);
+        Assert.True(c.Offset.Y < overscroll);
+        Settle(host, clock);
+        Assert.Equal(max, c.Offset.Y, 1);
+    }
+
+    [Fact]
+    public void Trackpad_missing_end_event_bounces_after_inactivity_and_changed_input_takes_over()
+    {
+        var (host, window, clock) = Create(new ListApp());
+        host.Pipeline.TrackpadBounceEnabled = true;
+        host.Pipeline.InterpolatePreciseWheel = true;
+        var c = host.Root.RootElement.ById("scroller").ScrollController;
+        double max = c.MaxOffset.Y;
+        c.JumpTo(0, max - 10);
+        host.RunFrame();
+
+        window.TrackpadScroll(Inside, 20, 0, ScrollPhase.Began, device: PointerType.Touch);
+        Step(host, clock, 8);
+        window.TrackpadScroll(Inside, 40, 0, ScrollPhase.Changed, device: PointerType.Touch);
+        Step(host, clock, 8);
+        double overscroll = c.Offset.Y;
+        Assert.True(overscroll > max);
+        Assert.True(overscroll <= max + 10.1, $"overscroll must stay subtle, got {overscroll - max}");
+
+        // 没有 Ended：50ms 无输入后必须自动回弹。
+        Step(host, clock, 60);
+        Step(host, clock, 40);
+        Assert.True(c.Offset.Y < overscroll);
+        Settle(host, clock);
+        Assert.Equal(max, c.Offset.Y, 1);
+
+        // 回弹完成后，即使平台没发 Began，Changed 的新手指输入也不能被旧状态吞掉。
+        window.TrackpadScroll(Inside, -20, 0, ScrollPhase.Changed, device: PointerType.Touch);
+        Step(host, clock, 16);
+        Assert.True(c.Offset.Y < max - 1);
     }
 
     [Fact]
@@ -461,6 +676,7 @@ public class ScrollInputTests
     {
         var app = new ListApp { Nested = true };
         var (host, window, clock) = Create(app);
+        host.Pipeline.SmoothScrolling = false;
         var root = host.Root.RootElement;
         var outer = root.ById("scroller").ScrollController;
         var inner = root.ById("inner").ScrollController;

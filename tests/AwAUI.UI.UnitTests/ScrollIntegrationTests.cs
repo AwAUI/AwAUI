@@ -38,6 +38,7 @@ public class ScrollIntegrationTests
         // 窗口在手势中途失去焦点、平台丢了 Ended / Cancelled：最后一个事件之后 GestureTimeoutSeconds 仍没有新事件就结束手势
         var app = new ListApp();
         var (host, window, clock) = Create(app);
+        host.Pipeline.SmoothScrolling = false;
         var c = host.Root.RootElement.ById("scroller").ScrollController;
         int ends = 0, requests = 0;
         c.ScrollEnd += () => ends++;

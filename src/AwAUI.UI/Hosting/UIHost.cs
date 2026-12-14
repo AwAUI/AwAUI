@@ -125,6 +125,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         // 滚动条样式与触控板越界回弹随平台（design/21「滚动条」「滚动物理」）
         Pipeline.ScrollbarStyle = window.PreferredScrollbarStyle;
         Pipeline.TrackpadBounceEnabled = window.SupportsTrackpadBounce;
+        Pipeline.InterpolatePreciseWheel = window.InterpolatePreciseWheel;
         window.Events = this;
         // 输入法桥与剪贴板：焦点所在的输入框作为文本输入客户端交给窗口（design/04「IME」）
         Root.Input.TextInputMethod = window.TextInput;

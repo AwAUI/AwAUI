@@ -18,6 +18,10 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     /// <summary>Windows 桌面使用常驻的经典滚动条。</summary>
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Classic;
 
+    /// <summary>DirectManipulation 的低频变换增量需要帧间插值；边缘使用与触控板一致的橡皮筋回弹。</summary>
+    public override bool SupportsTrackpadBounce => true;
+    public override bool InterpolatePreciseWheel => true;
+
     readonly Win32Platform _platform;
     readonly Win32Surface _surface;
     readonly uint _style;
@@ -652,7 +656,10 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 return;
         }
         catch (System.Security.SecurityException) { }
-        if (!_platform.OleAvailable) return;
+        // 必须先保证线程已初始化 COM：DM_POINTERHITTEST 可能先于异步的 TryRegisterDropTarget 触发；
+        // 忽略返回值（线程已处于 MTA 时 OleInitialize 返回 RPC_E_CHANGED_MODE，但不妨碍 DirectManipulation，
+        // 可用性交给 TryCreate 自己判断并安静回退）。
+        _ = _platform.EnsureOleInitialized();
         _directManipulation = Win32DirectManipulation.TryCreate(this, _hwnd, _clientPx.Width, _clientPx.Height);
     }
 

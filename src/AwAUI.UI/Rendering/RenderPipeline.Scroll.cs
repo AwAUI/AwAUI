@@ -81,6 +81,12 @@ public sealed partial class RenderPipeline
     public bool TrackpadBounceEnabled { get; set; }
 
     /// <summary>
+    /// 精确设备（触控板、DirectManipulation）是否在离散输入样本之间做帧间插值。
+    /// <see cref="UIHost"/> 按 <see cref="WindowImpl.InterpolatePreciseWheel"/> 设置；Win32 的 DM 输出频率较低，因此开启。
+    /// </summary>
+    public bool InterpolatePreciseWheel { get; set; }
+
+    /// <summary>
     /// 滚动条样式（平台偏好，<see cref="UIHost"/> 按 <see cref="WindowImpl.PreferredScrollbarStyle"/> 设置）。最近一次指针输入是触摸时总是用覆盖式。
     /// 经典样式在 v1 中不占布局空间（画在内边距盒内侧，覆盖内容的边缘）。
     /// </summary>

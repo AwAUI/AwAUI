@@ -365,6 +365,8 @@ public class ScrollFrameCostTests(Xunit.Abstractions.ITestOutputHelper output)
         var platform = new HeadlessPlatform { DefaultScale = 2 };
         var host = ScrollSupport.CreateHost(platform, new Div { Id = "scroller", Class = "scroller", Children = rows }, 800, 600, Css);
         host.Root.Clock = new ManualUIClock();
+        // 该用例测量每帧滚动工作量，不测输入插值；关闭平滑直接推进 offset。
+        host.Pipeline.SmoothScrolling = false;
         host.RunFrame();
         var window = (HeadlessWindow)host.Window;
         var c = host.Root.RootElement.ById("scroller").ScrollController;

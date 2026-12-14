@@ -40,7 +40,7 @@ public sealed class WheelEvent : Event
     /// <summary>设备报告增量的单位（增量本身已是逻辑像素）。</summary>
     public WheelDeltaMode DeltaMode { get; internal set; }
 
-    /// <summary>精确设备（触控板）：滚动直接跟随，不做平滑动画。</summary>
+    /// <summary>精确设备（触控板 / 高分辨率滚轮）。启用触控板回弹的平台直接跟随；其余情况由滚动系统按输入节奏做帧间插值。</summary>
     public bool IsPrecise { get; internal set; }
 
     /// <summary>触控板手势相位。</summary>

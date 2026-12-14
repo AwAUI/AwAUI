@@ -21,13 +21,18 @@ internal sealed unsafe class Win32DirectManipulation : IDisposable
     static readonly Guid IidContent = new("B89962CB-3D89-442B-BB58-5098FA0F9F16");
     static readonly Guid IidViewportEventHandler = new("952121DA-D69F-45F9-B0F9-F23944321A6D");
 
-    // DIRECTMANIPULATION_CONFIGURATION
+    // DIRECTMANIPULATION_CONFIGURATION（与 Windows SDK directmanipulation.h 保持一致）
     const uint ConfigInteraction = 0x0001;
     const uint ConfigTranslationX = 0x0002;
     const uint ConfigTranslationY = 0x0004;
-    const uint ConfigTranslationInertia = 0x0010;
-    const uint ConfigScaling = 0x0100;
-    const uint ConfigTouchpad = ConfigInteraction | ConfigTranslationX | ConfigTranslationY | ConfigTranslationInertia | ConfigScaling;
+    const uint ConfigScaling = 0x0010;
+    const uint ConfigTranslationInertia = 0x0020;
+    const uint ConfigScalingInertia = 0x0080;
+    // 不含 ConfigScalingInertia：Win32DirectManipulationTracker 的状态机按「捏合不启用惯性」实现——
+    // 进入 Inertia 时结束 Pinch 并把 _mode 重置为 None，此时若缩放惯性带着平移分量继续上报，
+    // OnContentUpdated 会在 _mode == None 且 _status == Inertia 下误判成 Scroll，派发幽灵滚轮惯性事件。
+    const uint ConfigTouchpad = ConfigInteraction | ConfigTranslationX | ConfigTranslationY
+        | ConfigScaling | ConfigTranslationInertia;
 
     // DIRECTMANIPULATION_VIEWPORT_OPTIONS
     const uint OptionManualUpdate = 0x0002;

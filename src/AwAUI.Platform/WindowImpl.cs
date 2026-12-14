@@ -111,6 +111,12 @@ public abstract class WindowImpl : IDisposable
     /// </summary>
     public virtual bool SupportsTrackpadBounce => false;
 
+    /// <summary>
+    /// 精确触控板事件是否需要在离散样本之间做帧间插值。DirectManipulation 等低频输入源由平台实现开启；
+    /// macOS 原生高频相位事件保持直接跟随即可。
+    /// </summary>
+    public virtual bool InterpolatePreciseWheel => false;
+
     /// <summary>当前窗口实例实际支持的平台能力位（design/35，D73）。默认返回 <see cref="WindowCapabilities.None"/>。</summary>
     public virtual WindowCapabilities Capabilities => WindowCapabilities.None;
 
