@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.awaui"
-version = (findProperty("pluginVersion") as String?)?.takeIf { it.isNotBlank() } ?: "0.2.14"
+version = (findProperty("pluginVersion") as String?)?.takeIf { it.isNotBlank() } ?: "0.2.15"
 
 repositories {
     mavenCentral()

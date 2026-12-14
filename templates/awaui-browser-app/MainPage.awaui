@@ -1,7 +1,7 @@
 @* 浏览器主页：演示 [State] 与 [Computed]。修改后重新构建/发布即可在浏览器中预览。 *@
 <div class="page">
     <div class="card">
-        <text class="badge">AwAUI 0.2.14 · WebAssembly</text>
+        <text class="badge">AwAUI 0.2.15 · WebAssembly</text>
         <text class="title">Hello from AwAUIBrowserApp</text>
         <text class="hint">纯 C# 自绘 UI 渲染到 HTML5 Canvas（支持 WebGL GPU 与软件回退）。</text>
         <div class="actions">

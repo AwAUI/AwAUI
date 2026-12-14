@@ -1,6 +1,6 @@
 # AwAUI 项目模板
 
-`dotnet new` 与 `awaui new` 共用同一份 `templates/` 模板目录，全部升级到 AwAUI `0.2.14` 与最新最佳实践（GPU 优先渲染、`Application` 跨端生命周期、`[State]` / `[Computed]`、零重建快路径与可选多端头项目）。
+`dotnet new` 与 `awaui new` 共用同一份 `templates/` 模板目录，全部升级到 AwAUI `0.2.15` 与最新最佳实践（GPU 优先渲染、`Application` 跨端生命周期、`[State]` / `[Computed]`、零重建快路径与可选多端头项目）。
 
 ## 模板一览
 
@@ -30,7 +30,7 @@ awaui new --list
 
 # 或安装 dotnet new 模板包后使用完全一致的参数
 dotnet pack templates/AwAUI.Templates.csproj -o artifacts/packages
-dotnet new install artifacts/packages/AwAUI.Templates.0.2.14.nupkg
+dotnet new install artifacts/packages/AwAUI.Templates.0.2.15.nupkg
 dotnet new awaui-cross -n MyProduct --Desktop true --Browser true --Ios false --Android false --Harmony false --UiStack shadcn
 dotnet new awaui-cross -n MyMobileSuite --Desktop true --Browser false --Ios true --Android true --IncludeMvvm true --BundleId com.acme.suite
 ```

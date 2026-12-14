@@ -2,6 +2,21 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.15] - 2026-12-14
+
+### 优化与体积裁剪
+
+- **移除核心库中两处非必要的重型 BCL 依赖（NativeAOT 单文件零功能损失直接瘦身约 226 KiB）**：
+  - `AwAUI.UI`（`ImageSource`）新增轻量级百分号解码与 `file://` 本地路径解析（兼容 RFC 8089 `file://localhost/` 与 UTF-8 编码），不再因单处路径/data URI 解码将整个 `System.Private.Uri` 拖入发布包。
+  - `AwAUI.Css`（`CssSerializer`）改用栈分配 `10^9` 进制整数格式化输出大整数，彻底消除 `System.Numerics.BigInteger` 对 `System.Runtime.Numerics` 的依赖。
+- **Metal 预编译着色器与裁剪开关优化**：
+  - `AwAUI.Rhi.Metal`（`MetalDevice`）改用已加载的 `.metallib` 字节计算管线二进制归档指纹，避免启动期遍历并固定引用 92 KiB 的 `MetalShaders.Source` 字符串。
+  - 新增 `AwAUI.Rhi.Metal.RuntimeShaderCompilation.Enabled` 与 `AwAUI.Rhi.Metal.GenericMetallib.Enabled` 裁剪开关；在 `samples/Directory.Build.props` 的 `SizeOptimized=true` 预设下默认关闭 `AwAUI.UI.DesignMode.Enabled` 与 `AwAUI.Rhi.Metal.RuntimeShaderCompilation.Enabled`。
+- **完善子系统 NativeAOT 按需裁剪能力（全功能默认开启，零压缩单文件可按需进一步压缩至 6.3–6.9 MiB）**：
+  - 修复 `AwAUI.UI.Svg.Enabled=false` 时 `RenderPipeline.MarkerImages`、`ReplacedElement`、`BackgroundImageSet` 与 `SvgDocumentCache` 仍持有 `AwAUI.Svg` 根引用的裁剪泄漏。
+  - 新增 `AwAUI.Css.Animation.Enabled`（`CssAnimationFeatures`）裁剪开关，允许无 CSS 动画/过渡的应用完整裁剪 `CssAnimator` 与 `AnimationDispatch`。
+  - 新增 `AwAUI.UI.Accessibility.Enabled`（`AccessibilityFeatures`）与 `AwAUI.MacOS.Accessibility.Enabled` 裁剪开关，与现有 Win32 无障碍裁剪开关保持一致。
+
 ## [0.2.14] - 2026-12-14
 
 ### 新增
