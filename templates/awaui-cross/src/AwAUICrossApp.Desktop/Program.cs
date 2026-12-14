@@ -33,6 +33,6 @@ public static class Program
                 if (openDevTools) panel.Open();
 //#endif
             })
-            .RunApplication(() => new App("Desktop"), args);
+            .RunApplication(new App("Desktop"), args);
     }
 }

@@ -98,6 +98,23 @@
       "value": "(UiStack == 'fluent')"
     }
   },
+  "specialCustomOperations": {
+    "**/*.awaui": {
+      "operations": [
+        {
+          "type": "conditional",
+          "configuration": {
+            "if": [ "//#if" ],
+            "else": [ "//#else" ],
+            "endif": [ "//#endif" ],
+            "evaluator": "C++",
+            "wholeLine": true,
+            "trim": true
+          }
+        }
+      ]
+    }
+  },
   "sources": [
     {
       "modifiers": [
