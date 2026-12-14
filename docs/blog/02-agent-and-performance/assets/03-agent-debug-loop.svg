@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 820" width="1080" height="820" role="img" aria-label="AwAUI AI Agent CLI 实时调试与自动验收闭环图">
+  <defs>
+    <filter id="cardShadow" x="-4%" y="-6%" width="108%" height="118%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+    <filter id="darkShadow" x="-6%" y="-8%" width="112%" height="122%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#020617" flood-opacity="0.38"/>
+    </filter>
+
+    <linearGradient id="bgAgent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f5f3ff"/>
+    </linearGradient>
+    <linearGradient id="topTerm" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1e1b4b"/>
+      <stop offset="100%" stop-color="#312e81"/>
+    </linearGradient>
+
+  </defs>
+  <style>
+    .f { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+    .m { font-family: Menlo, Monaco, Consolas, "SF Mono", monospace; }
+  </style>
+
+    <rect width="1080" height="820" rx="22" fill="url(#bgAgent)"/>
+    <rect x="1" y="1" width="1078" height="818" rx="21" fill="none" stroke="#ddd6fe" stroke-width="2"/>
+
+    <text x="540" y="54" text-anchor="middle" class="f" font-size="30" font-weight="800" fill="#0f172a">AwAUI Agent CLI 实时调试闭环：告别“盲写 UI”</text>
+    <text x="540" y="86" text-anchor="middle" class="f" font-size="18" fill="#64748b">为 Claude Code / Codex 装上“眼睛”和“卡尺”，在同一运行窗口内完成修改与自动验收</text>
+
+    <!-- Top Init Strip -->
+    <g filter="url(#cardShadow)">
+      <rect x="40" y="112" width="1000" height="100" rx="16" fill="url(#topTerm)"/>
+    </g>
+    <rect x="64" y="132" width="134" height="28" rx="14" fill="#6366f1"/>
+    <text x="131" y="151" text-anchor="middle" class="f" font-size="14" font-weight="700" fill="#ffffff">前置一键接入</text>
+    <text x="216" y="152" class="m" font-size="17" font-weight="700" fill="#34d399">$ awaui agent init</text>
+    <text x="434" y="152" class="f" font-size="15.5" fill="#cbd5e1">安装 awaui-debug 技能 + 写入 AGENTS.md / CLAUDE.md 性能护栏</text>
+
+    <text x="216" y="188" class="m" font-size="17" font-weight="700" fill="#38bdf8">$ awaui dev --agent &lt;project&gt;</text>
+    <text x="564" y="188" class="f" font-size="15.5" fill="#cbd5e1">启动热更新活窗口（仅当前用户本地命名管道）</text>
+
+    <!-- 4 Step Closed Loop -->
+    <g filter="url(#cardShadow)">
+      <!-- Step 1 -->
+      <rect x="40" y="244" width="224" height="230" rx="16" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.8"/>
+      <circle cx="76" cy="280" r="18" fill="#4f46e5"/>
+      <text x="76" y="286" text-anchor="middle" class="f" font-size="16" font-weight="800" fill="#ffffff">1</text>
+      <text x="106" y="286" class="f" font-size="19" font-weight="800" fill="#0f172a">抓取活树快照</text>
+      <rect x="56" y="312" width="192" height="32" rx="8" fill="#eef2ff"/>
+      <text x="152" y="333" text-anchor="middle" class="m" font-size="13.5" font-weight="700" fill="#4338ca">debug snapshot</text>
+      <text x="58" y="374" class="f" font-size="14.5" fill="#475569">读取结构化语义元素树</text>
+      <text x="58" y="400" class="f" font-size="14.5" fill="#475569">获取窗口 revision 基线</text>
+      <text x="58" y="426" class="f" font-size="14.5" fill="#475569">分配稳定节点引用 eN</text>
+      <text x="58" y="454" class="f" font-size="13" fill="#64748b">（无需猜测界面状态）</text>
+
+      <!-- Step 2 -->
+      <rect x="298" y="244" width="224" height="230" rx="16" fill="#ffffff" stroke="#bae6fd" stroke-width="1.8"/>
+      <circle cx="334" cy="280" r="18" fill="#0284c7"/>
+      <text x="334" y="286" text-anchor="middle" class="f" font-size="16" font-weight="800" fill="#ffffff">2</text>
+      <text x="364" y="286" class="f" font-size="19" font-weight="800" fill="#0f172a">精准读取样式</text>
+      <rect x="314" y="312" width="192" height="32" rx="8" fill="#e0f2fe"/>
+      <text x="410" y="333" text-anchor="middle" class="m" font-size="13.5" font-weight="700" fill="#0369a1">debug inspect</text>
+      <text x="316" y="374" class="f" font-size="14.5" fill="#475569">按选择器或 eN 定位</text>
+      <text x="316" y="400" class="f" font-size="14.5" fill="#475569">读取逻辑像素宽 / 高</text>
+      <text x="316" y="426" class="f" font-size="14.5" fill="#475569">读取最终计算 CSS 属性</text>
+      <text x="316" y="454" class="f" font-size="13" fill="#64748b">（像给 AI 一把数字卡尺）</text>
+
+      <!-- Step 3 -->
+      <rect x="556" y="244" width="224" height="230" rx="16" fill="#ffffff" stroke="#ddd6fe" stroke-width="1.8"/>
+      <circle cx="592" cy="280" r="18" fill="#7c3aed"/>
+      <text x="592" y="286" text-anchor="middle" class="f" font-size="16" font-weight="800" fill="#ffffff">3</text>
+      <text x="622" y="286" class="f" font-size="19" font-weight="800" fill="#0f172a">改码毫秒热更</text>
+      <rect x="572" y="312" width="192" height="32" rx="8" fill="#f3e8ff"/>
+      <text x="668" y="333" text-anchor="middle" class="m" font-size="13.5" font-weight="700" fill="#6d28d9">编辑 .awaui / .css</text>
+      <text x="574" y="374" class="f" font-size="14.5" fill="#475569">AI 直接修改源码保存</text>
+      <text x="574" y="400" class="f" font-size="14.5" fill="#475569">自动触发同一窗口热重载</text>
+      <text x="574" y="426" class="f" font-size="14.5" fill="#475569">无需重编、无需重启进程</text>
+      <text x="574" y="454" class="f" font-size="13" fill="#64748b">（不破坏用户当前状态）</text>
+
+      <!-- Step 4 -->
+      <rect x="814" y="244" width="226" height="230" rx="16" fill="#ffffff" stroke="#34d399" stroke-width="2"/>
+      <circle cx="850" cy="280" r="18" fill="#059669"/>
+      <text x="850" y="286" text-anchor="middle" class="f" font-size="16" font-weight="800" fill="#ffffff">4</text>
+      <text x="880" y="286" class="f" font-size="19" font-weight="800" fill="#0f172a">数值+视觉验收</text>
+      <rect x="830" y="312" width="194" height="32" rx="8" fill="#ecfdf5"/>
+      <text x="927" y="333" text-anchor="middle" class="m" font-size="13.5" font-weight="700" fill="#047857">debug verify</text>
+      <text x="832" y="374" class="f" font-size="14.5" fill="#475569">等待热更后真实新帧落地</text>
+      <text x="832" y="400" class="f" font-size="14.5" fill="#475569">--expect 断言文本/样式</text>
+      <text x="832" y="426" class="f" font-size="14.5" fill="#475569">--screenshot 截 PNG 复核</text>
+      <text x="832" y="454" class="f" font-size="13" fill="#047857">（通过返 0 · 失败返非 0）</text>
+    </g>
+
+    <!-- Arrows between steps -->
+    <g stroke="#6366f1" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M268 358 H292 M284 350 L294 358 L284 366"/>
+      <path d="M526 358 H550 M542 350 L552 358 L542 366"/>
+      <path d="M784 358 H808 M800 350 L810 358 L800 366"/>
+    </g>
+
+    <!-- Return Loop Arrow (Verify Failed -> Edit Again) -->
+    <path d="M927 478 V508 H668 V482 M660 490 L668 480 L676 490" stroke="#dc2626" stroke-width="2.5" stroke-dasharray="6 5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="720" y="494" width="166" height="26" rx="13" fill="#fef2f2" stroke="#fecaca"/>
+    <text x="803" y="512" text-anchor="middle" class="f" font-size="13" font-weight="700" fill="#dc2626">断言不通过 → 自动修码重试</text>
+
+    <!-- Bottom Real Case Verification Box -->
+    <g filter="url(#cardShadow)">
+      <rect x="40" y="544" width="1000" height="238" rx="18" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+    </g>
+    <rect x="64" y="566" width="164" height="28" rx="14" fill="#fef3c7" stroke="#fde68a"/>
+    <text x="146" y="585" text-anchor="middle" class="f" font-size="14" font-weight="700" fill="#b45309">真实热更新验收实测</text>
+    <text x="242" y="586" class="f" font-size="18.5" font-weight="700" fill="#0f172a">任务：把 TodoApp 标题改为 30px —— 故意写错 2px，看 verify 如何拦住 AI</text>
+
+    <!-- Case Left: Fail -->
+    <rect x="64" y="614" width="440" height="142" rx="14" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.5"/>
+    <text x="86" y="646" class="f" font-size="17" font-weight="800" fill="#b91c1c">✕ 第一次尝试：故意写成 28px</text>
+    <text x="86" y="678" class="m" font-size="14" fill="#7f1d1d">.title { font-size: 28px; }</text>
+    <text x="86" y="708" class="f" font-size="14.5" fill="#991b1b">窗口热更新成功，但 verify 实测计算样式为 28px ≠ 30px</text>
+    <text x="86" y="736" class="m" font-size="14" font-weight="700" fill="#dc2626">→ Exit Code 1（拦截！不允许“自以为改好了”）</text>
+
+    <!-- Arrow -->
+    <path d="M518 685 H564 M552 675 L566 685 L552 695" stroke="#059669" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Case Right: Pass -->
+    <rect x="576" y="614" width="440" height="142" rx="14" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.5"/>
+    <text x="598" y="646" class="f" font-size="17" font-weight="800" fill="#047857">✓ 第二次修复：补上 2px 改为 30px</text>
+    <text x="598" y="678" class="m" font-size="14" fill="#065f46">.title { font-size: 30px; }</text>
+    <text x="598" y="708" class="f" font-size="14.5" fill="#065f46">同一窗口新帧落地，--expect 'font-size=30px' 精准匹配</text>
+    <text x="598" y="736" class="m" font-size="14" font-weight="700" fill="#059669">→ Exit Code 0 + 输出最新 PNG 截图供复核</text>
+
+</svg>

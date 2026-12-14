@@ -1,0 +1,50 @@
+{
+  "00-cover.png": {
+    "fileid": "100005260",
+    "cdn_url": "https://mmbiz.qpic.cn/sz_mmbiz_png/zSenD5SGJuzYNFwa4Ah8dQ3I3b7ZRdUmwt50AicNnTelyxDe4lUK9pPnf2Ye8fmjzibX5nK6u7Me719nxZHrm5EzyDE8GHRibPjdPnuXcPooQk/0?wx_fmt=png&from=appmsg",
+    "ret": 0,
+    "err": "ok"
+  },
+  "00-square.png": {
+    "fileid": "100005261",
+    "cdn_url": "https://mmbiz.qpic.cn/sz_mmbiz_png/zSenD5SGJuy1oia3TJzavLKP0Et3UA0YHMibpbvab1BicZDs3AcDRA4dCfic5BE37ibGxr7ufXqCbBAexOGybLV8ZccaNbePK9QqojXkRbqJ3O1k/0?wx_fmt=png&from=appmsg",
+    "ret": 0,
+    "err": "ok"
+  },
+  "01-performance-evolution.png": {
+    "fileid": "100005262",
+    "cdn_url": "https://mmbiz.qpic.cn/mmbiz_png/zSenD5SGJuydQknVbbmY9FibmibOfD96Jj6b50jWaPjgjyrkslNjZl3qTtziaWtJrffiav5qrcKCUeWQaGiamRjGkNepjYWR0OXL0FqnNdZrVqPg/0?wx_fmt=png&from=appmsg",
+    "ret": 0,
+    "err": "ok"
+  },
+  "02-ide-tooling-architecture.png": {
+    "fileid": "100005263",
+    "cdn_url": "https://mmbiz.qpic.cn/mmbiz_png/zSenD5SGJuxlOenxSmRVZiawp6vw27mfnbqQcyyb5KNQXmUtoJEtF4I9Os9kXruXwaqc4QI7LR98YianEmuGh049MW1P3l9DfoZJib0JJbqpfA/0?wx_fmt=png&from=appmsg",
+    "ret": 0,
+    "err": "ok"
+  },
+  "03-agent-debug-loop.png": {
+    "fileid": "100005264",
+    "cdn_url": "https://mmbiz.qpic.cn/sz_mmbiz_png/zSenD5SGJuzJMdskhSrYkPf6TR5CUbpBGAwPEOHVKVHNrUnHbykoEnr9bSvp2SeQD49jfibSX3BFOWEq82r0ghPMuYiaTqlA04xEZVFPFbTiaM/0?wx_fmt=png&from=appmsg",
+    "ret": 0,
+    "err": "ok"
+  },
+  "04-ecosystem-panorama.png": {
+    "fileid": "100005265",
+    "cdn_url": "https://mmbiz.qpic.cn/sz_mmbiz_png/zSenD5SGJuxBKE1ASrUibz0vGSPicFTJCb5pfdXEqs623TEiaLvuqb1DLPZdGh6KicnficxUH3gjp5F7ZqhtqUD1CVGCjqPZicicnaoOEBGlYactl8/0?wx_fmt=png&from=appmsg",
+    "ret": 0,
+    "err": "ok"
+  },
+  "05-real-apps-showcase.png": {
+    "fileid": "100005266",
+    "cdn_url": "https://mmbiz.qpic.cn/sz_mmbiz_png/zSenD5SGJuzxsLAhp53NmnHB3E1rAfic1B8oUyEKfIG0hciaNJnfGgo21Da90nto32pkxov1M9J6bn3E5tMicAUqcqXRjCbcxwmlQ75hYC2B2g/0?wx_fmt=png&from=appmsg",
+    "ret": 0,
+    "err": "ok"
+  },
+  "qq-group-qr.jpg": {
+    "fileid": "100005267",
+    "cdn_url": "https://mmbiz.qpic.cn/mmbiz_jpg/zSenD5SGJuxtiavlUXpNaTHxEI1DYQhvz9pKbqQUaBpHPA4rlS7yC32H4uzIYpmibl7kVVibib2nzTP0DtxhmibicFG6iaSo7RCPSKAxBo6iaHLMLib0/0?wx_fmt=jpeg&from=appmsg",
+    "ret": 0,
+    "err": "ok"
+  }
+}

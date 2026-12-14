@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 790" width="1080" height="790" role="img" aria-label="AwAUI 三大 IDE 官方插件与统一后台三引擎架构图">
+  <defs>
+    <filter id="cardShadow" x="-4%" y="-6%" width="108%" height="118%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+    <filter id="darkShadow" x="-6%" y="-8%" width="112%" height="122%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#020617" flood-opacity="0.38"/>
+    </filter>
+
+    <linearGradient id="bgIde" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#eff6ff"/>
+    </linearGradient>
+    <linearGradient id="busGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="50%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+
+  </defs>
+  <style>
+    .f { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+    .m { font-family: Menlo, Monaco, Consolas, "SF Mono", monospace; }
+  </style>
+
+    <rect width="1080" height="790" rx="22" fill="url(#bgIde)"/>
+    <rect x="1" y="1" width="1078" height="788" rx="21" fill="none" stroke="#dbeafe" stroke-width="2"/>
+
+    <text x="540" y="54" text-anchor="middle" class="f" font-size="30" font-weight="800" fill="#0f172a">三大主流 IDE 官方插件 · 统一后台三引擎架构</text>
+    <text x="540" y="86" text-anchor="middle" class="f" font-size="18" fill="#64748b">一套纯 C# 后台工具链同时驱动三端 IDE，智能感知、实时交互预览与 F5 热重载 100% 对齐</text>
+
+    <!-- Top 3 IDE Cards -->
+    <g filter="url(#cardShadow)">
+      <!-- VS Code -->
+      <rect x="40" y="114" width="314" height="176" rx="16" fill="#ffffff" stroke="#bae6fd" stroke-width="1.8"/>
+      <rect x="40" y="114" width="314" height="44" rx="16" fill="#0284c7"/>
+      <rect x="40" y="142" width="314" height="16" fill="#0284c7"/>
+      <text x="197" y="143" text-anchor="middle" class="f" font-size="19" font-weight="800" fill="#ffffff">VS Code / Cursor / Windsurf</text>
+      <text x="62" y="190" class="f" font-size="15.5" font-weight="700" fill="#0f172a">VS Marketplace &amp; Open VSX</text>
+      <text x="62" y="218" class="f" font-size="14.5" fill="#475569">• 侧边栏分屏实时交互预览</text>
+      <text x="62" y="242" class="f" font-size="14.5" fill="#475569">• F5 调试一键状态保留热重载</text>
+      <text x="62" y="266" class="f" font-size="14.5" fill="#475569">• 内置全栈语法与语义高亮</text>
+
+      <!-- Visual Studio -->
+      <rect x="383" y="114" width="314" height="176" rx="16" fill="#ffffff" stroke="#ddd6fe" stroke-width="1.8"/>
+      <rect x="383" y="114" width="314" height="44" rx="16" fill="#7c3aed"/>
+      <rect x="383" y="142" width="314" height="16" fill="#7c3aed"/>
+      <text x="540" y="143" text-anchor="middle" class="f" font-size="19" font-weight="800" fill="#ffffff">Visual Studio 2022 / 2026</text>
+      <text x="405" y="190" class="f" font-size="15.5" font-weight="700" fill="#0f172a">VS Marketplace 官方 VSIX</text>
+      <text x="405" y="218" class="f" font-size="14.5" fill="#475569">• 原生编辑器集成（不劫持 XML）</text>
+      <text x="405" y="242" class="f" font-size="14.5" fill="#475569">• 独立停靠预览窗，可拖至副屏</text>
+      <text x="405" y="266" class="f" font-size="14.5" fill="#475569">• 完整 Roslyn 补全与热补丁</text>
+
+      <!-- Rider -->
+      <rect x="726" y="114" width="314" height="176" rx="16" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.8"/>
+      <rect x="726" y="114" width="314" height="44" rx="16" fill="#4f46e5"/>
+      <rect x="726" y="142" width="314" height="16" fill="#4f46e5"/>
+      <text x="883" y="143" text-anchor="middle" class="f" font-size="19" font-weight="800" fill="#ffffff">JetBrains Rider (2025.1+)</text>
+      <text x="748" y="190" class="f" font-size="15.5" font-weight="700" fill="#0f172a">JetBrains Marketplace 官方插件</text>
+      <text x="748" y="218" class="f" font-size="14.5" fill="#475569">• 原生 HTML/CSS/C# 词法高亮</text>
+      <text x="748" y="242" class="f" font-size="14.5" fill="#475569">• Split Editor 实时预览与折叠</text>
+      <text x="748" y="266" class="f" font-size="14.5" fill="#475569">• 多目标项目精准转到定义</text>
+    </g>
+
+    <!-- Connectors Down -->
+    <g stroke="#4f46e5" stroke-width="2.5" fill="none" stroke-linecap="round">
+      <path d="M197 294 V332 M190 324 L197 333 L204 324"/>
+      <path d="M540 294 V332 M533 324 L540 333 L547 324"/>
+      <path d="M883 294 V332 M876 324 L883 333 L890 324"/>
+    </g>
+
+    <!-- Protocol Bus -->
+    <rect x="40" y="338" width="1000" height="46" rx="12" fill="url(#busGrad)"/>
+    <text x="540" y="367" text-anchor="middle" class="f" font-size="17" font-weight="700" fill="#e2e8f0">统一通信协议层：LSP 3.17 (JSON-RPC)  ·  无头帧通道  ·  Loopback WebSocket 热补丁通道</text>
+
+    <!-- Connectors Down -->
+    <g stroke="#0284c7" stroke-width="2.5" fill="none" stroke-linecap="round">
+      <path d="M197 386 V424 M190 416 L197 425 L204 416"/>
+      <path d="M540 386 V424 M533 416 L540 425 L547 416"/>
+      <path d="M883 386 V424 M876 416 L883 425 L890 416"/>
+    </g>
+
+    <!-- Bottom 3 Shared Pure C# Engine Cards -->
+    <g filter="url(#cardShadow)">
+      <!-- Engine 1: LSP -->
+      <rect x="40" y="430" width="314" height="252" rx="16" fill="#ffffff" stroke="#818cf8" stroke-width="2"/>
+      <rect x="60" y="450" width="122" height="26" rx="13" fill="#eef2ff"/>
+      <text x="121" y="468" text-anchor="middle" class="f" font-size="13.5" font-weight="700" fill="#4338ca">引擎 01 · 语言服务</text>
+      <text x="60" y="506" class="m" font-size="17" font-weight="700" fill="#0f172a">AwAUI.LanguageServer</text>
+      <text x="60" y="538" class="f" font-size="14.5" fill="#334155">• Roslyn 增量 C# 语义分析</text>
+      <text x="60" y="566" class="f" font-size="14.5" fill="#334155">• 333 项 CSS4 与文档色盘</text>
+      <text x="60" y="594" class="f" font-size="14.5" fill="#334155">• Tailwind v4 类名补全与悬停</text>
+      <text x="60" y="622" class="f" font-size="14.5" fill="#334155">• enum/bool 与本地 .class 补全</text>
+      <text x="60" y="650" class="f" font-size="14.5" fill="#334155">• 跨文件跳转、重命名与诊断</text>
+
+      <!-- Engine 2: PreviewWorker -->
+      <rect x="383" y="430" width="314" height="252" rx="16" fill="#ffffff" stroke="#38bdf8" stroke-width="2"/>
+      <rect x="403" y="450" width="122" height="26" rx="13" fill="#e0f2fe"/>
+      <text x="464" y="468" text-anchor="middle" class="f" font-size="13.5" font-weight="700" fill="#0369a1">引擎 02 · 实时预览</text>
+      <text x="403" y="506" class="m" font-size="17" font-weight="700" fill="#0f172a">AwAUI.PreviewWorker</text>
+      <text x="403" y="538" class="f" font-size="14.5" fill="#334155">• 纯 C# SIMD 无头平台直绘</text>
+      <text x="403" y="566" class="f" font-size="14.5" fill="#334155">• 未保存缓冲即时热渲染</text>
+      <text x="403" y="594" class="f" font-size="14.5" fill="#334155">• 真实鼠键/滚轮交互转发</text>
+      <text x="403" y="622" class="f" font-size="14.5" fill="#334155">• Dark / RTL / DPR 一键切换</text>
+      <text x="403" y="650" class="f" font-size="14.5" fill="#334155">• 点击溯源跳转 &amp; Live Props</text>
+
+      <!-- Engine 3: HotReload -->
+      <rect x="726" y="430" width="314" height="252" rx="16" fill="#ffffff" stroke="#34d399" stroke-width="2"/>
+      <rect x="746" y="450" width="122" height="26" rx="13" fill="#ecfdf5"/>
+      <text x="807" y="468" text-anchor="middle" class="f" font-size="13.5" font-weight="700" fill="#047857">引擎 03 · 调试热更</text>
+      <text x="746" y="506" class="m" font-size="17" font-weight="700" fill="#0f172a">AwAUI.HotReload.Agent</text>
+      <text x="746" y="538" class="f" font-size="14.5" fill="#334155">• DOTNET_STARTUP_HOOKS 注入</text>
+      <text x="746" y="566" class="f" font-size="14.5" font-weight="700" fill="#047857">• 纯 CSS ~10 ms 毫秒直推</text>
+      <text x="746" y="594" class="f" font-size="14.5" font-weight="700" fill="#047857">• .awaui ~70 ms 状态零丢失</text>
+      <text x="746" y="622" class="f" font-size="14.5" fill="#334155">• 可回收 ALC + 断点精准映射</text>
+      <text x="746" y="650" class="f" font-size="14.5" fill="#334155">• 支持 net10.0 / net11.0 双目标</text>
+    </g>
+
+    <!-- Bottom Strip -->
+    <rect x="40" y="708" width="1000" height="48" rx="12" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1.5"/>
+    <text x="540" y="738" text-anchor="middle" class="f" font-size="16" font-weight="700" fill="#065f46">Release / NativeAOT 编译期全自动裁剪（0 字节残留） · 一站下载：awaui.com/ecosystem</text>
+
+</svg>
