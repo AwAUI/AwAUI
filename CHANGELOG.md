@@ -2,6 +2,33 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.16] - 2026-12-15
+
+### 新增
+
+- **Win32 现代文件/文件夹选择器（#31）**：
+  - `AwAUI.Win32` 将 `OpenFiles` / `SaveFile` 升级为现代 COM `IFileOpenDialog` / `IFileSaveDialog`（配合 STA 线程安全回退与文件夹选择器 `PickFolder`），取代传统 Win32 对话框，支持多选、过滤器、默认文件名/扩展名与现代资源管理器样式。
+- **WebView 原生截图能力（#32）**：
+  - `AwAUI.WebView` 在 Win32（WebView2 `CapturePreview` + 精确 `IStream` 长度读取）与 Linux（WebKitGTK `webkit_web_view_get_snapshot`）上新增原生页面快照捕获能力，并确保取消令牌注册及时释放。
+
+### 修复
+
+- **Linux Wayland 缺失服务端装饰（SSD）自动回退（#30）**：
+  - 当 Wayland 合成器（如 GNOME/Mutter）未宣告 `zxdg_decoration_manager_v1` 服务端标题栏装饰协议时，自动回退至 X11/XWayland 后端（保留 `AWAUI_LINUX_BACKEND=wayland` 强制指定入口），修复桌面窗口缺失标题栏与最小化/最大化/关闭按钮的问题。
+- **触控板边界橡皮筋微弱原生手感（#24 / #25）**：
+  - 优化桌面滚动容器在触控板到达边缘时的柔和阻尼与回弹反馈，同时保留 `AWAUI_WIN32_DIRECTMANIPULATION` 环境变量开关。
+- **Win32 WebView 消息来源归一化（#33）**：
+  - 规范化 WebView2 `WebMessageReceived` 的 `Source` origin，统一与跨平台消息事件契约一致。
+- **Win32 窗口、IME 与 UIA 健壮性**：
+  - 改进 Win32 窗口生命周期、输入法组合与 UI Automation 处理逻辑。
+- **NetWasm 浏览器历史桥接补齐**：
+  - 在 `ShadcnGallery.NetWasm` 补齐 `AwAUI.Browser` 所需的 5 个 `History*` JSImport 声明，修复 NetWasm 构建。
+
+### 性能
+
+- **内存回收与 GPU 缓存预算收紧**：
+  - 在渲染管线与 `UIHost` 新增 `TrimMemory` 主动内存回收机制，并收紧 GPU 纹理/掩码缓存预算，降低长时间运行与应用退至后台后的常驻内存占用。
+
 ## [0.2.15] - 2026-12-14
 
 ### 优化与体积裁剪
