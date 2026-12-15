@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using AwAUI.Controls.Primitives;
 using AwAUI.Layout;
@@ -19,23 +20,31 @@ public sealed partial class Accordion : Component
     public string? Value { get; set; }
     public string DefaultValue { get; set; } = "";
     public Action<string>? ValueChanged { get; set; }
+    public Action<string>? OnValueChange { get; set; }
     public bool Multiple { get; set; }
     public IReadOnlyList<string>? Values { get; set; }
     public IReadOnlyList<string> DefaultValues { get; set; } = Array.Empty<string>();
     public Action<IReadOnlyList<string>>? ValuesChanged { get; set; }
+    public Action<IReadOnlyList<string>>? OnValuesChange { get; set; }
     public bool Collapsible { get; set; }
     public bool Disabled { get; set; }
+    public Orientation Orientation { get; set; } = Orientation.Vertical;
+    public Direction? Dir { get; set; }
+    public int HeadingLevel { get; set; } = 3;
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
     protected override Node Build()
     {
-        var selected = _single.Sync(Value, DefaultValue, ValueChanged);
-        var expanded = _multiple.Sync(Values, DefaultValues, ValuesChanged);
+        var selected = _single.Sync(Value, DefaultValue, ValueChanged + OnValueChange);
+        var expanded = _multiple.Sync(Values, DefaultValues, ValuesChanged + OnValuesChange);
+        string axis = TabsParts.Axis(Orientation);
+        int headingLevel = Math.Clamp(HeadingLevel, 1, 6);
         var root = TabsParts.Style(new Div { Children = Children ?? [] }, "accordion", null, Class, Rest);
-        root.Attributes["data-orientation"] = "vertical";
-        return Provide(new Scope(Multiple, Collapsible, Disabled, selected, expanded, _focus, Toggle), root);
+        root.Attributes["data-orientation"] = axis;
+        TabsParts.DirectionAttribute(root, Dir);
+        return Provide(new Scope(Multiple, Collapsible, Disabled, Orientation, Dir, headingLevel, selected, expanded, _focus, Toggle), root);
     }
 
     void Toggle(string value)
@@ -52,8 +61,8 @@ public sealed partial class Accordion : Component
         else if (Collapsible) _single.Set("");
     }
 
-    internal sealed record Scope(bool Multiple, bool Collapsible, bool Disabled, string Value,
-        IReadOnlyList<string> Values, TabsFocus Focus, Action<string> Toggle)
+    internal sealed record Scope(bool Multiple, bool Collapsible, bool Disabled, Orientation Orientation, Direction? Dir,
+        int HeadingLevel, string Value, IReadOnlyList<string> Values, TabsFocus Focus, Action<string> Toggle)
     {
         internal bool IsOpen(string value) => Multiple ? Values.Contains(value, StringComparer.Ordinal) : Value == value;
     }
@@ -62,7 +71,7 @@ public sealed partial class Accordion : Component
 public sealed partial class AccordionItem : Component
 {
     readonly string _id = TabsParts.NextId("accordion-item");
-    readonly Ref<Element> _trigger = new();
+    readonly TriggerRefHolder _trigger = new();
     public string Value { get; set; } = "";
     public bool Disabled { get; set; }
     public string? Class { get; set; }
@@ -75,13 +84,20 @@ public sealed partial class AccordionItem : Component
         var group = Use<Accordion.Scope>();
         bool open = group.IsOpen(Value);
         var root = TabsParts.Style(new Div { Children = Children ?? [] }, "accordion-item", "border-b last:border-b-0", Class, Rest);
-        root.Attributes["data-orientation"] = "vertical";
+        root.Attributes["data-orientation"] = TabsParts.Axis(group.Orientation);
         root.Attributes["data-state"] = TabsParts.OpenState(open);
         TabsParts.Disabled(root, Disabled || group.Disabled);
         return Provide(new Scope(group, Value, _id, open, Disabled || group.Disabled, _trigger), root);
     }
 
-    internal sealed record Scope(Accordion.Scope Group, string Value, string Id, bool Open, bool Disabled, Ref<Element> Trigger);
+    internal sealed class TriggerRefHolder
+    {
+        internal readonly Ref<Element> Default = new();
+        internal Ref<Element> Active;
+        internal TriggerRefHolder() => Active = Default;
+    }
+
+    internal sealed record Scope(Accordion.Scope Group, string Value, string Id, bool Open, bool Disabled, TriggerRefHolder Trigger);
 }
 
 public sealed partial class AccordionTrigger : Component
@@ -105,8 +121,12 @@ public sealed partial class AccordionTrigger : Component
         }
         """;
 
+    public bool AsChild { get; set; }
     public bool Disabled { get; set; }
+    public int? HeadingLevel { get; set; }
     public string? Class { get; set; }
+    public Ref<Element>? Ref { get; set; }
+    public Action<PointerEvent>? OnClick { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
@@ -114,24 +134,48 @@ public sealed partial class AccordionTrigger : Component
     {
         var item = Use<AccordionItem.Scope>();
         bool disabled = Disabled || item.Disabled;
-        var button = TabsParts.Style(new UIButton { Id = item.Id + "-trigger", Disabled = disabled,
-            Children = new NodeList(Children) }, "accordion-trigger",
+        bool lockedOpen = !item.Group.Multiple && !item.Group.Collapsible && item.Open;
+        string axis = TabsParts.Axis(item.Group.Orientation);
+        int headingLevel = Math.Clamp(HeadingLevel ?? item.Group.HeadingLevel, 1, 6);
+        var triggerRef = Ref ?? item.Trigger.Default;
+        item.Trigger.Active = triggerRef;
+
+        var button = TabsParts.Style(new UIButton
+        {
+            Id = item.Id + "-trigger",
+            Disabled = disabled,
+            OnClick = OnClick,
+            Children = new NodeList(Children),
+        }, "accordion-trigger",
             "flex flex-1 items-start justify-between gap-4 rounded-md border-0 bg-transparent px-0 py-4 text-left text-sm font-medium transition-all outline-none hover:underline focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 [&[data-state=open]>svg]:rotate-180",
             Class, Rest);
-        button.Ref = item.Trigger;
+        button.Ref = triggerRef;
         button.Attributes["aria-expanded"] = TabsParts.Bool(item.Open);
         button.Attributes["aria-controls"] = item.Id + "-panel";
-        button.Attributes["aria-disabled"] = disabled ? "true" : null;
-        button.Attributes["data-orientation"] = "vertical";
+        button.Attributes["aria-disabled"] = disabled || lockedOpen ? "true" : null;
+        button.Attributes["data-orientation"] = axis;
         button.Attributes["data-state"] = TabsParts.OpenState(item.Open);
         TabsParts.Disabled(button, disabled);
-        button.Children.Add(SelectParts.Glyph(SelectParts.ChevronDown, "accordion-indicator",
-            "pointer-events-none size-4 shrink-0 translate-y-0.5 text-muted-foreground transition-transform duration-200"));
         TabsParts.Activate(button, () => item.Group.Toggle(item.Value));
-        item.Group.Focus.Wire(button, _item, Orientation.Vertical, null, loop: true, roving: false);
-        UseEffect(() => item.Group.Focus.Register(_item, item.Trigger.Current, item.Open), item.Group.Focus, item.Trigger, item.Open, button.Disabled);
-        var heading = new Div { Role = Role.Heading, Class = "flex", Children = [button] };
-        heading.Attributes["data-orientation"] = "vertical";
+        item.Group.Focus.Wire(button, _item, item.Group.Orientation, item.Group.Dir, loop: true, roving: false);
+        UseEffect(() => item.Group.Focus.Register(_item, triggerRef.Current, item.Open), item.Group.Focus, triggerRef, item.Open, button.Disabled);
+
+        Node triggerNode;
+        if (AsChild)
+        {
+            triggerNode = Slot.Merge(button, Slot.SingleChild(Children));
+            if (triggerNode is ElementNode element) element.Class = TailwindMerge.Cn(element.Class.Text);
+        }
+        else
+        {
+            button.Children.Add(SelectParts.Glyph(SelectParts.ChevronDown, "accordion-indicator",
+                "pointer-events-none size-4 shrink-0 translate-y-0.5 text-muted-foreground transition-transform duration-200"));
+            triggerNode = button;
+        }
+
+        var heading = new Div { Role = Role.Heading, Class = "flex", Children = [triggerNode] };
+        heading.Attributes["aria-level"] = headingLevel.ToString(CultureInfo.InvariantCulture);
+        heading.Attributes["data-orientation"] = axis;
         heading.Attributes["data-state"] = TabsParts.OpenState(item.Open);
         TabsParts.Disabled(heading, disabled);
         return heading;
@@ -161,18 +205,20 @@ public sealed partial class AccordionContent : Component
             "accordion-content", "overflow-hidden text-sm", null, Rest);
         panel.Ref = _panel;
         panel.Attributes["aria-labelledby"] = item.Id + "-trigger";
+        panel.Attributes["data-orientation"] = TabsParts.Axis(item.Group.Orientation);
         panel.Attributes["data-state"] = TabsParts.OpenState(item.Open);
+        TabsParts.Disabled(panel, item.Disabled);
         if (!item.Open)
         {
             panel.Attributes["aria-hidden"] = "true";
             var onFocusIn = panel.OnFocusIn;
             panel.OnFocusIn = e =>
             {
-                DisclosureMotion.RestoreFocus(e.CurrentTarget, item.Trigger.Current);
+                DisclosureMotion.RestoreFocus(e.CurrentTarget, item.Trigger.Active.Current);
                 onFocusIn?.Invoke(e);
             };
         }
-        UseEffect(() => _motion.Update(Root, _panel.Current, _body.Current, item.Trigger.Current, item.Open, ForceMount),
+        UseEffect(() => _motion.Update(Root, _panel.Current, _body.Current, item.Trigger.Active.Current, item.Open, ForceMount),
             item.Open, ForceMount);
         return new PresenceGate { Present = item.Open, ForceMount = ForceMount, Children = [panel] };
     }

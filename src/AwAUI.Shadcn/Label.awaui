@@ -47,10 +47,17 @@
     static void FocusControl(PointerEvent e)
     {
         if (AssociatedControl(e) is not { Root: { } root } control) return;
+        // A label for a composite (radio group, toggle group) only focuses its tab stop, like a browser label for a div.
+        string? id = e.CurrentTarget?.GetAttribute("for");
+        bool composite = id is not null && !string.Equals(control.Id, id, StringComparison.Ordinal);
         if (root.FocusManager.Focus(control, e.IsSynthetic ? FocusOrigin.Programmatic : FocusOrigin.Pointer)
-            && control is ButtonElement)
+            && !composite && ShouldActivate(control))
             root.Input.Activate(control);
     }
+
+    static bool ShouldActivate(Element control) =>
+        control is ButtonElement { Role: Role.CheckBox or Role.Switch or Role.Radio or Role.ComboBox }
+        || (control is ButtonElement && string.Equals(control.GetAttribute("data-slot"), "date-picker-trigger", StringComparison.Ordinal));
 
     static Element? AssociatedControl(PointerEvent e)
     {
@@ -72,14 +79,38 @@
         while (pending.Count > 0)
         {
             var element = pending.Pop();
-            if (id is null ? IsLabelable(element) : element.Id == id) return IsLabelable(element) ? element : null;
+            if (id is null ? IsLabelable(element) : element.Id == id)
+                return IsLabelable(element) ? element : IsComposite(element) ? TabStop(element) : null;
             var children = element.Children;
             for (int index = children.Count - 1; index >= 0; index--) pending.Push(children[index]);
         }
         return null;
     }
 
-    static bool IsLabelable(Element element) => element is InputElement or ButtonElement { Role: Role.CheckBox or Role.Switch or Role.Radio };
+    static bool IsComposite(Element element) =>
+        element.Role is Role.Group or Role.Toolbar
+        || string.Equals(element.GetAttribute("role"), "radiogroup", StringComparison.Ordinal);
+
+    /// <summary>The composite's current tab stop (the checked radio or the roving item), skipping disabled items.</summary>
+    static Element? TabStop(Element container)
+    {
+        var pending = new Stack<Element>();
+        var children = container.Children;
+        for (int index = children.Count - 1; index >= 0; index--) pending.Push(children[index]);
+        while (pending.Count > 0)
+        {
+            var element = pending.Pop();
+            if (element.IsFocusable && element.IsVisible && !element.IsDisabled && (element.TabIndex ?? 0) >= 0) return element;
+            var nested = element.Children;
+            for (int index = nested.Count - 1; index >= 0; index--) pending.Push(nested[index]);
+        }
+        return null;
+    }
+
+    static bool IsLabelable(Element element) =>
+        element is InputElement
+        || element is ButtonElement { Role: Role.CheckBox or Role.Switch or Role.Radio or Role.ComboBox or Role.Slider }
+        || (element is ButtonElement && string.Equals(element.GetAttribute("data-slot"), "date-picker-trigger", StringComparison.Ordinal));
 
     sealed class LabelNode : ElementNode
     {

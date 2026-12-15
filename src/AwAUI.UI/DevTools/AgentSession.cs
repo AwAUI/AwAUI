@@ -11,9 +11,10 @@ using AwAUI.Diagnostics.Inspection;
 namespace AwAUI.UI;
 
 /// <summary>Read-only, per-window diagnostics. Never expose a debug listener on the network.</summary>
-internal sealed class AgentSession : IDisposable
+internal sealed partial class AgentSession : IDisposable
 {
     readonly UIHost _host;
+    readonly AgentCaptures _captures;
     readonly AgentWindow _window;
     readonly CancellationTokenSource _stop = new();
     readonly InspectableTree _tree;
@@ -35,8 +36,11 @@ internal sealed class AgentSession : IDisposable
     AgentSession(UIHost host, AgentWindow window)
     {
         _window = window;
+        _allowInput = Environment.GetEnvironmentVariable("AWAUI_AGENT_INPUT") == window.Run;
         _host = host;
-        _tree = host.EnableDevTools().Target.Tree!;
+        var tools = host.EnableDevTools();
+        _tree = tools.Target.Tree!;
+        _captures = new AgentCaptures(tools);
         host.Root.HotReloadApplied += Invalidate;
         host.FrameCompleted += Presented;
         _ = Task.Run(() => ListenAsync(_stop.Token));
@@ -84,6 +88,13 @@ internal sealed class AgentSession : IDisposable
                     var bytes = new byte[count];
                     await pipe.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
                     if (JsonSerializer.Deserialize(bytes, AgentJson.Default.AgentRequest) is not { } request) continue;
+                    if (request.Command is "trace.start" or "trace.stop" or "trace.show" or "memory.take" or "memory.list" or "memory.diff")
+                    {
+                        var capture = await _captures.QueryAsync(request, token).ConfigureAwait(false);
+                        await JsonSerializer.SerializeAsync(pipe, capture, AgentJson.Default.AgentReply, token).ConfigureAwait(false);
+                        await pipe.FlushAsync(token).ConfigureAwait(false);
+                        continue;
+                    }
                     var done = new TaskCompletionSource<AgentReply>(TaskCreationOptions.RunContinuationsAsynchronously);
                     _host.Dispatcher!.Post(() =>
                     {
@@ -103,6 +114,7 @@ internal sealed class AgentSession : IDisposable
         catch (Exception ex) { Console.Error.WriteLine("[awaui] Debug session unavailable: " + ex.Message); }
         finally
         {
+            _captures.Dispose();
             try { File.Delete(_window.Marker); }
             catch (IOException) { }
         }
@@ -111,10 +123,31 @@ internal sealed class AgentSession : IDisposable
     AgentReply Inspect(AgentRequest request)
     {
         if (_presented == 0 || _invalidated) _host.PresentDebugFrame();
+        else if (request.Command == "status") AdvanceStalledInput();
         var reply = new AgentReply { Revision = _revision, Frame = _presented,
             Pending = _presented == 0 || _invalidated || request.Since >= _revision };
+        reply.InputEnabled = _allowInput;
+        reply.HostFrame = _host.LastFrame.Frame;
         if (reply.Pending || request.Command == "status") return reply;
+        bool input = request.Command is "click" or "hover" or "scroll" or "type";
+        if (input && (!_allowInput || string.IsNullOrWhiteSpace(request.Target)))
+            return new() { ErrorCode = "input_disabled", Error = "Start a test project with dev --agent --allow-input and specify a target." };
         var target = _host.DevTools!.Target;
+        if (request.Command == "metrics")
+        {
+            // Do not call CaptureFrame: that would inject an extra FPS sample and consume drop state.
+            var frame = _host.LastFrame;
+            var timings = frame.Pipeline;
+            var memory = target.Resources?.GetMemory();
+            reply.Metrics = new AgentMetrics(
+                new AgentFrame(frame.Frame, frame.Rendered, frame.TotalMs, frame.BuildMs,
+                    timings.StyleMs, timings.LayoutMs, timings.PaintMs, frame.RasterMs),
+                _host.DroppedFrames,
+                memory is null ? null : new AgentMemory(memory.ManagedBytes, memory.WorkingSetBytes,
+                    memory.AllocatedBytes, memory.ElementCount, memory.ComponentCount,
+                    memory.DisplayListBytes, memory.TextureBytes));
+            return reply;
+        }
         long id = _tree.RootId;
         if (request.Target is { } selector)
         {
@@ -131,6 +164,7 @@ internal sealed class AgentSession : IDisposable
                 id = matches[0];
             }
         }
+        if (input) return ApplyInput(request, id, reply);
         if (request.Command is "snapshot" or "verify" or "inspect")
         {
             reply.Nodes = new();

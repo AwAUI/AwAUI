@@ -14,6 +14,7 @@
     <Compile Include="../Shared/LinuxDBusCore.cs" Link="Shared/LinuxDBusCore.cs" />
     <Compile Include="../Shared/LinuxSniTrayIcon.cs" Link="Shared/LinuxSniTrayIcon.cs" />
     <Compile Include="../Shared/LinuxDBusNotificationService.cs" Link="Shared/LinuxDBusNotificationService.cs" />
+    <Compile Include="../Shared/LinuxUnsupportedGlobalHotKeyService.cs" Link="Shared/LinuxUnsupportedGlobalHotKeyService.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />

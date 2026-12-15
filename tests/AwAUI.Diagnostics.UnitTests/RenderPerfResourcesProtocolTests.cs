@@ -384,6 +384,27 @@ public class RenderPerfResourcesProtocolTests
     }
 
     [Fact]
+    public async Task Perf_replay_retains_the_bounded_sequence_and_clears_it_explicitly()
+    {
+        var f = new Fixture();
+        await f.Client.OkAsync("Perf.enable");
+        await f.Client.OkAsync("Perf.startRecording");
+        const int capacity = AwAUI.Diagnostics.Protocol.PerfDevToolsDomain.RingCapacity;
+        for (int i = 0; i < capacity + 3; i++) f.Agent.Perf.NotifyFrame(f.Target, f.Perf.CaptureFrame());
+
+        var stopped = Rpc.Result(await f.Client.CallAsync("Perf.stopRecording", new JsonObject { ["inlineFrames"] = true }));
+        Assert.True(stopped["truncated"]!.GetBoolean());
+        Assert.Equal(capacity + 3, stopped["observed"]!.GetInt64());
+        Assert.Equal(capacity, stopped["frames"]!.AsArray().Count);
+        f.Agent.Perf.NotifyFrame(f.Target, f.Perf.CaptureFrame());
+        var replay = Rpc.Result(await f.Client.CallAsync("Perf.getRecording"));
+        Assert.Equal(stopped["frames"]!.ToJsonString(), replay["frames"]!.ToJsonString());
+
+        await f.Client.OkAsync("Perf.clearHistory");
+        await f.Client.FailAsync("Perf.getRecording", null, DevToolsErrorCodes.InvalidParams);
+    }
+
+    [Fact]
     public async Task Perf_stopRecording_without_samples_returns_an_empty_json_array()
     {
         var f = new Fixture();

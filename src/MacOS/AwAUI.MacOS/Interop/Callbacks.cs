@@ -11,6 +11,7 @@ namespace AwAUI.MacOS.Interop;
 internal static unsafe class Callbacks
 {
     public static Action<IntPtr, IntPtr, IntPtr>? OnEvent;      // -(void)xxx:(id)arg
+    public static Action<IntPtr, IntPtr, IntPtr, IntPtr>? OnEvent2; // -(void)xxx:(id)a yyy:(id)b（NSApplicationDelegate application:openURLs: 等）
     public static Action<IntPtr, NSRect>? OnDrawRect;            // -(void)drawRect:(NSRect)r
     public static Func<IntPtr, IntPtr, bool>? OnQueryBool;       // -(BOOL)xxx
     public static Func<IntPtr, IntPtr, IntPtr, bool>? OnQueryBoolArg; // -(BOOL)xxx:(id)arg
@@ -53,6 +54,11 @@ internal static unsafe class Callbacks
     static void EventImpl(IntPtr self, IntPtr sel, IntPtr arg)
     {
         try { OnEvent?.Invoke(self, sel, arg); } catch (Exception e) { Report(e); }
+    }
+
+    static void Event2Impl(IntPtr self, IntPtr sel, IntPtr a, IntPtr b)
+    {
+        try { OnEvent2?.Invoke(self, sel, a, b); } catch (Exception e) { Report(e); }
     }
 
     static void DrawRectImpl(IntPtr self, IntPtr sel, NSRect rect)
@@ -195,6 +201,7 @@ internal static unsafe class Callbacks
     [UnmanagedCallersOnly] static IntPtr AttributedSubstringEntry(IntPtr self, IntPtr sel, NSRange r, IntPtr a) => AttributedSubstringImpl(self, sel, r, a);
     [UnmanagedCallersOnly] static NSRect FirstRectEntry(IntPtr self, IntPtr sel, NSRange r, IntPtr a) => FirstRectImpl(self, sel, r, a);
     [UnmanagedCallersOnly] static ulong CharacterIndexEntry(IntPtr self, IntPtr sel, NSPoint p) => CharacterIndexImpl(self, sel, p);
+    [UnmanagedCallersOnly] static void Event2Entry(IntPtr self, IntPtr sel, IntPtr a, IntPtr b) => Event2Impl(self, sel, a, b);
     [UnmanagedCallersOnly] static void PanelEndEntry(IntPtr self, IntPtr sel, IntPtr panel, long code, IntPtr ctx) => PanelEndImpl(self, sel, panel, code, ctx);
     [UnmanagedCallersOnly] static ulong DragOperationEntry(IntPtr self, IntPtr sel, IntPtr sender) => DragOperationImpl(self, sel, sender);
     [UnmanagedCallersOnly] static ulong DragSourceOperationMaskEntry(IntPtr self, IntPtr sel, IntPtr session, long context) => DragSourceOperationMaskImpl(self, sel, session, context);
@@ -230,6 +237,7 @@ internal static unsafe class Callbacks
     public static IntPtr A11yRect => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, NSRect>)&A11yRectEntry;
 
     public static IntPtr Event => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, void>)&EventEntry;
+    public static IntPtr Event2 => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, IntPtr, void>)&Event2Entry;
     public static IntPtr DrawRect => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, NSRect, void>)&DrawRectEntry;
     public static IntPtr Bool => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, byte>)&BoolEntry;
     public static IntPtr BoolArg => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, byte>)&BoolArgEntry;
@@ -242,6 +250,8 @@ internal static unsafe class Callbacks
     delegate int DisplayLinkOutputFn(IntPtr link, IntPtr now, IntPtr outputTime, ulong flagsIn, IntPtr flagsOut, IntPtr userInfo);
 
     static readonly EventFn s_event = EventImpl;
+    delegate void Event2Fn(IntPtr self, IntPtr sel, IntPtr a, IntPtr b);
+    static readonly Event2Fn s_event2 = Event2Impl;
     static readonly DrawRectFn s_drawRect = DrawRectImpl;
     static readonly BoolFn s_bool = BoolImpl;
     static readonly BoolArgFn s_boolArg = BoolArgImpl;
@@ -311,6 +321,7 @@ internal static unsafe class Callbacks
     public static IntPtr A11yRect => Marshal.GetFunctionPointerForDelegate(s_a11yRect);
 
     public static IntPtr Event => Marshal.GetFunctionPointerForDelegate(s_event);
+    public static IntPtr Event2 => Marshal.GetFunctionPointerForDelegate(s_event2);
     public static IntPtr DrawRect => Marshal.GetFunctionPointerForDelegate(s_drawRect);
     public static IntPtr Bool => Marshal.GetFunctionPointerForDelegate(s_bool);
     public static IntPtr BoolArg => Marshal.GetFunctionPointerForDelegate(s_boolArg);

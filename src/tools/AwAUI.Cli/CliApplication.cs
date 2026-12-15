@@ -87,6 +87,8 @@ public static class CliApplication
                 return new HarmonyCommand().Execute(commandArgs, output, error);
             case "mobile":
                 return new MobileCommand().Execute(commandArgs, output, error);
+            case "package":
+                return new PackageCommand().Execute(commandArgs, output, error);
             default:
                 error.WriteLine("awaui: 未知命令 '" + args[0] + "'。");
                 error.Write(HelpText);
@@ -808,7 +810,7 @@ public static class CliApplication
         string? framework = null;
         bool noRestore = false;
         bool noHotReload = false;
-        bool agent = false;
+        bool agent = false, agentInput = false;
         bool noCheck = false;
         bool nonInteractive = false;
         bool verbose = false;
@@ -863,6 +865,9 @@ public static class CliApplication
                     case "--no-check":
                         noCheck = true;
                         break;
+                    case "--allow-input":
+                        agentInput = true;
+                        break;
                     case "--agent":
                         agent = true;
                         break;
@@ -899,7 +904,7 @@ public static class CliApplication
                 noCheck,
                 nonInteractive,
                 verbose,
-                applicationArguments) { Agent = agent },
+                applicationArguments) { Agent = agent, AllowInput = agentInput },
             output, error);
     }
 
@@ -918,6 +923,7 @@ public static class CliApplication
         "  diff      对比本地组件与目录/注册表版本的差异\n" +
         "  build     执行 .awaui + CSS 检查并运行 dotnet build\n" +
         "  dev       启动热重载开发循环（别名 watch）\n" +
+        "  package   发布并打包桌面应用（macOS .app / Linux AppDir / Windows 安装脚本）\n" +
         "  debug     检查本地应用并验证热更新（dev --agent）\n" +
         "  agent     为 Codex 或 Claude Code 安装项目调试 Skill\n" +
         "  compile   把 .awaui 编译为 C#（默认写到标准输出）\n" +
@@ -1050,6 +1056,7 @@ public static class CliApplication
         "      --no-check              跳过启动前 .awaui 与 CSS 预检查\n" +
         "      --non-interactive       以非交互模式运行 dotnet watch\n" +
         "      --agent                 允许本机当前用户通过 awaui debug 只读调试\n" +
+        "      --allow-input           与 --agent 一起显式允许本地测试操作回放\n" +
         "      --verbose               打开 dotnet watch 详细输出\n" +
         "  -h, --help                  显示帮助\n" +
         "\n" +

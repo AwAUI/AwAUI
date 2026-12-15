@@ -50,7 +50,16 @@ public enum WindowCapabilities
     /// <summary>支持不抢占前台激活/焦点的交互窗口（<see cref="WindowOptions.CanActivate"/> = false / <see cref="WindowOptions.ShowActivated"/> = false，如屏幕键盘与悬浮工具窗）。</summary>
     NoActivate = 1 << 12,
 
-    /// <summary>常规桌面窗口的常见能力集合（不含透明背景、不抢焦点等按平台/合成器决定的项）。</summary>
+    /// <summary>支持操作系统级窗口背景材质（<see cref="WindowOptions.Backdrop"/> / <see cref="WindowImpl.SetBackdrop"/>，如 Win11 Mica / Acrylic、macOS Vibrancy）。</summary>
+    SystemBackdrop = 1 << 13,
+
+    /// <summary>支持原生非客户区与标题栏按钮命中测试（<see cref="WindowImpl.NonClientHitTest"/>，如 Win32 <c>WM_NCHITTEST</c> 与 Win11 Snap Layouts）。</summary>
+    NativeCaptionHitTest = 1 << 14,
+
+    /// <summary>支持将客户区扩展到标题栏区域同时保留系统窗口帧与原生行为（<see cref="WindowDecorations.ExtendClientArea"/>）。</summary>
+    ExtendedClientArea = 1 << 15,
+
+    /// <summary>常规桌面窗口的常见能力集合（不含透明背景、不抢焦点、系统材质等按平台/合成器决定的项）。</summary>
     StandardDesktop = MultipleWindows | ClientPositioning | ClientResizing | WindowStates
         | Topmost | CustomChrome | InteractiveResize | WindowOwnership | SystemModal | HideWithoutDestroy | UserAttention,
 }

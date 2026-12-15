@@ -37,7 +37,7 @@ public enum NativeSelectSize
 /// </remarks>
 public sealed partial class NativeSelect : Component
 {
-    const string WrapperClass = "group/native-select relative w-fit has-[button:disabled]:opacity-50";
+    const string DefaultWrapperClass = "group/native-select relative w-fit has-[button:disabled]:opacity-50";
 
     /// <summary>Controlled selection. Null leaves selection uncontrolled.</summary>
     public string? Value { get; set; }
@@ -72,6 +72,9 @@ public sealed partial class NativeSelect : Component
     /// <summary>Extra classes for the trigger button.</summary>
     public string? Class { get; set; }
 
+    /// <summary>Extra classes for the outer wrapper around the trigger and chevron icon.</summary>
+    public string? WrapperClass { get; set; }
+
     /// <summary>Option descriptions; non-description children are ignored.</summary>
     public NodeList? Children { get; set; }
 
@@ -104,11 +107,25 @@ public sealed partial class NativeSelect : Component
             ],
         };
 
-        var wrapper = StaticParts.Style(new Div(), "native-select-wrapper", WrapperClass, null, null);
+        string? wrapperExtras = AwAUI.Tailwind.TailwindMerge.Cn(ExtractWrapperLayoutClasses(Class), WrapperClass);
+        var wrapper = StaticParts.Style(new Div(), "native-select-wrapper", DefaultWrapperClass,
+            string.IsNullOrEmpty(wrapperExtras) ? null : wrapperExtras, null);
         wrapper.Children.Add(select);
         wrapper.Children.Add(SelectParts.Glyph(SelectParts.ChevronDown, "native-select-icon",
             "pointer-events-none absolute top-1/2 right-3.5 size-4 -translate-y-1/2 text-muted-foreground opacity-50 select-none"));
         return wrapper;
+    }
+
+    static string? ExtractWrapperLayoutClasses(string? classList)
+    {
+        if (string.IsNullOrWhiteSpace(classList)) return null;
+        string? result = null;
+        foreach (var token in classList.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (token is "w-full" or "flex-1" or "grow")
+                result = result is null ? token : result + " " + token;
+        }
+        return result;
     }
 
     static NodeList Flatten(NodeList? children)
@@ -314,7 +331,7 @@ internal sealed partial class NativeSelectTrigger : Component
         button.Attributes["aria-expanded"] = SelectParts.Bool(popover.Open);
         button.Attributes["aria-controls"] = popover.Shared.ContentId;
         button.Attributes["aria-required"] = SelectParts.Bool(ctx.Required);
-        button.Attributes["aria-invalid"] = Invalid ? "true" : null;
+        if (Invalid) button.Attributes["aria-invalid"] = "true";
         button.Attributes["aria-disabled"] = SelectParts.Bool(button.Disabled);
         button.Attributes["data-state"] = popover.Open ? "open" : "closed";
         button.Attributes["data-disabled"] = button.Disabled ? "" : null;

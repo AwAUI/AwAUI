@@ -4,8 +4,6 @@ using AwAUI.Controls.Primitives;
 using AwAUI.Tailwind;
 using AwAUI.UI;
 using UIButton = AwAUI.UI.Button;
-using UIInput = AwAUI.UI.Input;
-using UITextArea = AwAUI.UI.TextArea;
 
 namespace AwAUI.Shadcn;
 
@@ -131,25 +129,8 @@ public sealed partial class InputGroupAddon : Component
 /// <summary>A compact button inside an input group.</summary>
 public sealed partial class InputGroupButton : Component
 {
-    const string ButtonBase =
-        "inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap transition-all outline-none select-none " +
-        "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px " +
-        "disabled:pointer-events-none disabled:opacity-50 " +
-        "aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 " +
-        "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 " +
-        "flex items-center gap-2 text-sm shadow-none";
-
-    static readonly Cva<ButtonVariant, InputGroupButtonSize> Variants = new(
-        ButtonBase,
-        new Dictionary<ButtonVariant, string>
-        {
-            [ButtonVariant.Default] = "bg-primary text-primary-foreground hover:bg-primary/90",
-            [ButtonVariant.Destructive] = "bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:bg-destructive/60 dark:focus-visible:ring-destructive/40",
-            [ButtonVariant.Outline] = "border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
-            [ButtonVariant.Secondary] = "bg-secondary text-secondary-foreground hover:bg-secondary/80",
-            [ButtonVariant.Ghost] = "hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50",
-            [ButtonVariant.Link] = "text-primary underline-offset-4 hover:underline",
-        },
+    static readonly Cva<InputGroupButtonSize> SizeVariants = new(
+        "flex items-center gap-2 text-sm shadow-none",
         new Dictionary<InputGroupButtonSize, string>
         {
             [InputGroupButtonSize.Xs] = "h-6 gap-1 rounded-[calc(var(--radius)-5px)] px-2 has-[>svg]:px-2 [&>svg:not([class*='size-'])]:size-3.5",
@@ -170,19 +151,28 @@ public sealed partial class InputGroupButton : Component
     protected override Node Build()
     {
         bool disabled = Disabled || (TryUse<InputGroupContext>(out var group) && group.Disabled);
+        string variantClasses = Button.VariantsClass(Variant, MapButtonSize(Size), SizeVariants.Of(Size));
         var button = StaticParts.Style(new UIButton
         {
             Disabled = disabled,
             Ref = Ref,
             OnClick = OnClick,
             Children = Children ?? new NodeList(),
-        }, "input-group-button", Variants.Of(Variant, Size), Class, Rest);
+        }, "input-group-button", variantClasses, Class, Rest);
         button.Attributes["type"] ??= "button";
         button.Attributes["data-variant"] ??= VariantName(Variant);
         button.Attributes["data-size"] ??= SizeName(Size);
         if (disabled) button.Attributes["aria-disabled"] = "true";
         return button;
     }
+
+    static ButtonSize MapButtonSize(InputGroupButtonSize size) => size switch
+    {
+        InputGroupButtonSize.Sm => ButtonSize.Sm,
+        InputGroupButtonSize.IconXs => ButtonSize.IconXs,
+        InputGroupButtonSize.IconSm => ButtonSize.IconSm,
+        _ => ButtonSize.Xs,
+    };
 
     static string VariantName(ButtonVariant variant) => variant.ToString().ToLowerInvariant();
 
@@ -207,14 +197,30 @@ public sealed partial class InputGroupText : Component
         Class, Rest);
 }
 
-/// <summary>Single-line editor that fills an input group.</summary>
+/// <summary>
+/// Single-line editor that fills an input group. It is the shadcn <see cref="Input"/> (all of its base styling and
+/// props such as <see cref="DefaultValue"/>, <see cref="MaxLength"/> and <see cref="Invalid"/>) with the group's
+/// borderless overrides, after the upstream <c>InputGroupInput</c>.
+/// </summary>
 public sealed partial class InputGroupInput : Component
 {
+    internal const string ControlClass =
+        "flex-1 rounded-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent";
+
     public string? Value { get; set; }
+    public string? DefaultValue { get; set; }
     public Action<string>? ValueChanged { get; set; }
     public string? Id { get; set; }
+    public string? Name { get; set; }
     public string? InputType { get; set; }
+    public string? InputMode { get; set; }
+    public string? EnterKeyHint { get; set; }
     public string? Placeholder { get; set; }
+    public int? MaxLength { get; set; }
+    public bool Invalid { get; set; }
+    public bool Required { get; set; }
+    public bool AutoFocus { get; set; }
+    public bool IsSensitive { get; set; }
     public bool Disabled { get; set; }
     public bool ReadOnly { get; set; }
     public string? Class { get; set; }
@@ -227,43 +233,55 @@ public sealed partial class InputGroupInput : Component
     protected override Node Build()
     {
         bool groupDisabled = TryUse<InputGroupContext>(out var group) && group.Disabled;
-        var input = new UIInput
+        var attributes = new AttributeDictionary(Rest) { ["data-slot"] = "input-group-control" };
+        return new Input
         {
             Id = Id,
-            InputType = InputType,
+            Name = Name,
             Value = Value,
+            DefaultValue = DefaultValue,
+            ValueChanged = ValueChanged,
+            InputType = InputType,
+            InputMode = InputMode,
+            EnterKeyHint = EnterKeyHint,
             Placeholder = Placeholder,
+            MaxLength = MaxLength,
+            Invalid = Invalid,
+            Required = Required,
+            AutoFocus = AutoFocus,
+            IsSensitive = IsSensitive,
             Disabled = Disabled || groupDisabled,
             ReadOnly = ReadOnly,
+            Class = TailwindMerge.Cn(ControlClass, Class),
             Ref = Ref,
             OnInput = OnInput,
             OnChange = OnChange,
             OnSubmit = OnSubmit,
+            Rest = attributes,
         };
-        input.Attributes["data-slot"] = "input-group-control";
-        input.MergeAttributes(Rest);
-        input.Class = TailwindMerge.Cn("flex-1 rounded-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent",
-            input.Class.Text, Class);
-        if (ValueChanged is { } changed)
-        {
-            var handler = input.OnInput;
-            input.OnInput = e =>
-            {
-                changed(e.Value);
-                handler?.Invoke(e);
-            };
-        }
-        return input;
     }
 }
 
-/// <summary>Multiline editor that fills an input group.</summary>
+/// <summary>
+/// Multiline editor that fills an input group: the shadcn <see cref="Textarea"/> with the group's borderless,
+/// non-resizable overrides, after the upstream <c>InputGroupTextarea</c>.
+/// </summary>
 public sealed partial class InputGroupTextarea : Component
 {
+    internal const string ControlClass =
+        "flex-1 resize-none rounded-none border-0 bg-transparent py-3 shadow-none focus-visible:ring-0 dark:bg-transparent";
+
     public string? Value { get; set; }
+    public string? DefaultValue { get; set; }
     public Action<string>? ValueChanged { get; set; }
     public string? Id { get; set; }
+    public string? Name { get; set; }
     public string? Placeholder { get; set; }
+    public int? MaxLength { get; set; }
+    public int? Rows { get; set; }
+    public bool Invalid { get; set; }
+    public bool Required { get; set; }
+    public bool AutoFocus { get; set; }
     public bool Disabled { get; set; }
     public bool ReadOnly { get; set; }
     public string? Class { get; set; }
@@ -276,32 +294,28 @@ public sealed partial class InputGroupTextarea : Component
     protected override Node Build()
     {
         bool groupDisabled = TryUse<InputGroupContext>(out var group) && group.Disabled;
-        var input = new UITextArea
+        var attributes = new AttributeDictionary(Rest) { ["data-slot"] = "input-group-control" };
+        return new Textarea
         {
             Id = Id,
+            Name = Name,
             Value = Value,
+            DefaultValue = DefaultValue,
+            ValueChanged = ValueChanged,
             Placeholder = Placeholder,
+            MaxLength = MaxLength,
+            Rows = Rows,
+            Invalid = Invalid,
+            Required = Required,
+            AutoFocus = AutoFocus,
             Disabled = Disabled || groupDisabled,
             ReadOnly = ReadOnly,
+            Class = TailwindMerge.Cn(ControlClass, Class),
             Ref = Ref,
             OnInput = OnInput,
             OnChange = OnChange,
             OnSubmit = OnSubmit,
+            Rest = attributes,
         };
-        input.Attributes["data-slot"] = "input-group-control";
-        input.MergeAttributes(Rest);
-        input.Class = TailwindMerge.Cn(
-            "flex-1 resize-none rounded-none border-0 bg-transparent py-3 shadow-none focus-visible:ring-0 dark:bg-transparent",
-            input.Class.Text, Class);
-        if (ValueChanged is { } changed)
-        {
-            var handler = input.OnInput;
-            input.OnInput = e =>
-            {
-                changed(e.Value);
-                handler?.Invoke(e);
-            };
-        }
-        return input;
     }
 }

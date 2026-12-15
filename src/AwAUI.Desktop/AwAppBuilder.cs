@@ -6,6 +6,7 @@ using AwAUI.Graphics;
 using AwAUI.Platform;
 using AwAUI.Render;
 using AwAUI.Text;
+using AwAUI.Threading;
 using AwAUI.UI;
 
 namespace AwAUI.Desktop;
@@ -53,6 +54,7 @@ public sealed class AwAppBuilder : IDisposable
     bool _ownsRenderer;
     bool _tableLayout;
     bool _disposed;
+    SingleInstanceOptions? _singleInstance;
 
     AwAppBuilder()
     {
@@ -269,6 +271,33 @@ public sealed class AwAppBuilder : IDisposable
         return this;
     }
 
+    /// <summary>
+    /// 设置应用标识（推荐反向 DNS，例如 <c>com.example.app</c>，design/59）：决定首选项目录、钥匙串服务名、
+    /// 凭据管理器前缀与单实例通道；同时作为主窗口的 <see cref="WindowOptions.AppId"/>（未显式设置时）。
+    /// </summary>
+    public AwAppBuilder UseAppId(string appId)
+    {
+        ThrowIfDisposed();
+        DesktopServices.AppId = appId;
+        _options.AppId ??= appId;
+        return this;
+    }
+
+    /// <summary>
+    /// 启用单实例（design/59，D94）：已有主实例运行时，本进程把启动参数转发给主实例后直接返回退出码 0，不创建窗口。
+    /// 主实例在 UI 线程上把转发的参数解析为 Deep Link / 文件激活（<see cref="IAppActivationService.Activated"/>），
+    /// 调用 <paramref name="onSecondaryInstance"/>，并按 <paramref name="activateMainWindow"/> 把主窗口带到前台。
+    /// </summary>
+    /// <param name="appId">单实例通道标识；为 null 时使用 <see cref="DesktopServices.AppId"/>（见 <see cref="UseAppId"/>）。</param>
+    /// <param name="onSecondaryInstance">主实例收到副实例转发时在 UI 线程上的回调。</param>
+    /// <param name="activateMainWindow">收到转发时是否还原并激活主窗口。</param>
+    public AwAppBuilder UseSingleInstance(string? appId = null, Action<SingleInstanceActivation>? onSecondaryInstance = null, bool activateMainWindow = true)
+    {
+        ThrowIfDisposed();
+        _singleInstance = new SingleInstanceOptions(appId, onSecondaryInstance, activateMainWindow);
+        return this;
+    }
+
     /// <summary>设置桌面生命周期的退出策略（默认最后一个窗口关闭时退出）。</summary>
     public AwAppBuilder UseShutdownMode(ShutdownMode mode)
     {
@@ -309,8 +338,26 @@ public sealed class AwAppBuilder : IDisposable
         ThrowIfDisposed();
         if (application is null) throw new ArgumentNullException(nameof(application));
 
+        var arguments = ResolveArguments(args);
+        SingleInstanceGuard? guard = null;
+        SingleInstanceForwarder? forwarder = null;
+        if (_singleInstance is { } singleInstance)
+        {
+            // 先于窗口与渲染器创建判定：副实例只转发参数，不初始化任何 UI
+            forwarder = new SingleInstanceForwarder(singleInstance);
+            guard = SingleInstanceGuard.TryAcquire(singleInstance.AppId ?? DesktopServices.AppId, arguments, forwarder.Receive);
+            if (!guard.IsPrimaryInstance)
+            {
+                guard.Dispose();
+                Dispose();
+                return 0;
+            }
+        }
+
         var platform = EnsurePlatform();
         var renderer = EnsureRenderer();
+        var activation = platform.GetService<DesktopAppActivationService>();
+        activation?.SetInitialArguments(arguments);
         var lifetime = new DesktopApplicationLifetime(platform, renderer, EnsureTextEngine())
         {
             Args = args ?? Array.Empty<string>(),
@@ -330,14 +377,82 @@ public sealed class AwAppBuilder : IDisposable
 
             application.Initialize();
             application.OnFrameworkInitializationCompleted();
+            forwarder?.Attach(platform.Dispatcher, activation, () => lifetime.MainWindow);
             var exitCode = lifetime.Start();
             application.OnExit(exitCode);
             return exitCode;
         }
         finally
         {
+            guard?.Dispose();
             Application.ClearCurrent(application);
             Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 冷启动参数：显式传入的 <c>args</c> 优先；未传入且使用自动检测的桌面平台时取进程命令行
+    /// （<c>Run&lt;App&gt;()</c> 常被无参调用）。显式 <see cref="UsePlatform"/> 的测试 / 自定义宿主不读取进程命令行。
+    /// </summary>
+    string[] ResolveArguments(string[]? args)
+    {
+        if (args is { Length: > 0 }) return args;
+        if (_explicitPlatform) return Array.Empty<string>();
+        var all = Environment.GetCommandLineArgs();
+        return all.Length > 1 ? all[1..] : Array.Empty<string>();
+    }
+
+    sealed record SingleInstanceOptions(string? AppId, Action<SingleInstanceActivation>? Callback, bool ActivateMainWindow);
+
+    /// <summary>
+    /// 把 IPC 线程上收到的副实例转发切回 UI 线程；UI 就绪前收到的转发先排队，避免在启动窗口期丢失。
+    /// </summary>
+    sealed class SingleInstanceForwarder
+    {
+        readonly SingleInstanceOptions _options;
+        readonly object _gate = new();
+        readonly List<SingleInstanceActivation> _pending = new();
+        IDispatcher? _dispatcher;
+        DesktopAppActivationService? _activation;
+        Func<Window?>? _mainWindow;
+
+        public SingleInstanceForwarder(SingleInstanceOptions options) => _options = options;
+
+        public void Receive(SingleInstanceActivation activation)
+        {
+            IDispatcher? dispatcher;
+            lock (_gate)
+            {
+                dispatcher = _dispatcher;
+                if (dispatcher is null)
+                {
+                    _pending.Add(activation);
+                    return;
+                }
+            }
+            dispatcher.Post(() => Deliver(activation));
+        }
+
+        public void Attach(IDispatcher dispatcher, DesktopAppActivationService? activation, Func<Window?> mainWindow)
+        {
+            SingleInstanceActivation[] pending;
+            lock (_gate)
+            {
+                _activation = activation;
+                _mainWindow = mainWindow;
+                _dispatcher = dispatcher;
+                pending = _pending.ToArray();
+                _pending.Clear();
+            }
+            foreach (var item in pending)
+                dispatcher.Post(() => Deliver(item));
+        }
+
+        void Deliver(SingleInstanceActivation activation)
+        {
+            _activation?.NotifyCommandLine(activation.Arguments);
+            _options.Callback?.Invoke(activation);
+            if (_options.ActivateMainWindow) _mainWindow?.Invoke()?.BringToFront();
         }
     }
 
@@ -436,6 +551,9 @@ public sealed class AwAppBuilder : IDisposable
                 Size = _options.Size,
                 Resizable = _options.Resizable,
                 Decorations = _options.Decorations,
+                TransparentBackground = _options.TransparentBackground,
+                Backdrop = _options.Backdrop,
+                AppId = _options.AppId,
             };
             lifetime.MainWindow = new Window(options) { Content = _root };
         }

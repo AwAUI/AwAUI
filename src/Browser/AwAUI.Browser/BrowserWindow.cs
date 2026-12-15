@@ -304,7 +304,18 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
         // 系统的浅色 / 深色与减少动态效果偏好由页面级 matchMedia 决定，平台共享一个实例。
         if (typeof(T) == typeof(IAppearancePreference) || typeof(T) == typeof(IReducedMotionPreference))
             return _platform.Preferences as T;
+        // 原生子视图（WebView iframe / 媒体 video）的 DOM 覆盖层，首次查询时创建
+        if (typeof(T) == typeof(NativeViewHostManager) && !_closed)
+            return (_nativeViews ??= new BrowserNativeViewHostManager(this)) as T;
         return null;
+    }
+
+    BrowserNativeViewHostManager? _nativeViews;
+
+    /// <summary>JS 报告原生子视图槽位内的焦点进出。</summary>
+    internal void HandleNativeViewFocus(int slotId, bool focused)
+    {
+        if (!_closed) _nativeViews?.HandleFocus(slotId, focused);
     }
 
     /// <summary>文本输入客户端（获得焦点的可编辑元素）；没有时为 null。</summary>

@@ -22,8 +22,12 @@ public sealed partial class SelectTrigger : Component
         "*:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 " +
         "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground";
 
+    public string? Id { get; set; }
     public SelectSize Size { get; set; }
+    public bool Disabled { get; set; }
+    public bool Invalid { get; set; }
     public string? Class { get; set; }
+    public Ref<Element>? Ref { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
@@ -31,15 +35,22 @@ public sealed partial class SelectTrigger : Component
     {
         var ctx = Use<SelectContext>();
         var popover = Use<PopoverPrimitive.Context>();
-        var button = SelectParts.Style(new UIButton { Role = Role.ComboBox, Disabled = ctx.Disabled },
+        var button = SelectParts.Style(new UIButton { Id = Id, Ref = Ref, Role = Role.ComboBox, Disabled = ctx.Disabled || Disabled },
             "select-trigger", TriggerClass, Class, Rest);
-        button.Id ??= ctx.Scope.TriggerId;
+        button.Id ??= ctx.FormControlId ?? ctx.Scope.TriggerId;
         button.Attributes["type"] = "button";
         button.Attributes["aria-haspopup"] = "listbox";
         button.Attributes["aria-expanded"] = SelectParts.Bool(popover.Open);
         button.Attributes["aria-controls"] = popover.Shared.ContentId;
         button.Attributes["aria-required"] = SelectParts.Bool(ctx.Required);
         button.Attributes["aria-disabled"] = SelectParts.Bool(button.Disabled);
+        if (ctx.FormDescribedBy is not null)
+        {
+            button.Attributes["aria-describedby"] ??= ctx.FormDescribedBy;
+            button.Attributes["data-form-control"] = "true";
+        }
+        if (Invalid || ctx.FormInvalid == true) button.Attributes["aria-invalid"] = "true";
+        else if (ctx.FormInvalid == false) button.Attributes["aria-invalid"] ??= "false";
         button.Attributes["data-state"] = popover.Open ? "open" : "closed";
         button.Attributes["data-disabled"] = button.Disabled ? "" : null;
         button.Attributes["data-placeholder"] = ctx.Value.Length == 0 ? "" : null;
@@ -50,6 +61,8 @@ public sealed partial class SelectTrigger : Component
         {
             if (!button.Disabled) HandleKey(e, ctx.Scope, popover.Shared);
         });
+        if (ctx.FormOnBlur is { } onBlur)
+            button.OnBlur = EventComposition.Compose(button.OnBlur, _ => onBlur());
         button.Children = Children is null ? [new SelectValue()] : new NodeList(Children);
         button.Children.Add(SelectParts.Glyph(SelectParts.ChevronDown, "select-icon", "pointer-events-none size-4 shrink-0 opacity-50"));
         return new PopoverPrimitive.Trigger { AsChild = true, Children = [button] };

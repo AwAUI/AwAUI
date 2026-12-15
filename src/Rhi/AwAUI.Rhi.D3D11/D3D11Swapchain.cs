@@ -21,7 +21,12 @@ public sealed class D3D11Swapchain : GpuSwapchain
     readonly IntPtr _hwnd;
     readonly bool _syncToVBlank;
     IntPtr _swapChain;
+    IntPtr _dcompDevice;
+    IntPtr _dcompTarget;
+    IntPtr _dcompVisual;
     int _swapEffect;
+    bool _usingComposition;
+    bool _compositionUnavailable;
     PixelSize _size;
     D3D11Texture? _texture;
     bool _firstPresent = true;
@@ -64,21 +69,36 @@ public sealed class D3D11Swapchain : GpuSwapchain
     /// <summary>IDXGISwapChain1* 指针（诊断与需要直接访问 DXGI 的代码）。</summary>
     public IntPtr Handle => _swapChain;
 
+    /// <summary>当前是否采用 DirectComposition 透明预乘 Alpha 合成交换链（Mica / Acrylic / 透明窗口路径）。</summary>
+    public bool IsCompositionSwapChain => _usingComposition;
+
     public override PixelSize Size => _size;
     public override GpuTextureFormat Format => GpuTextureFormat.Bgra8Unorm;
+
+    /// <summary>计算交换链期望的 DXGI AlphaMode（DirectComposition 合成走 PREMULTIPLIED，HWND 翻转走 IGNORE）。</summary>
+    internal static int ResolveAlphaMode(bool useComposition) =>
+        useComposition ? D3D11Constants.DxgiAlphaModePremultiplied : D3D11Constants.DxgiAlphaModeIgnore;
 
     unsafe void CreateSwapchain(PixelSize size)
     {
         uint width = (uint)(size.IsEmpty ? 1 : size.Width);
         uint height = (uint)(size.IsEmpty ? 1 : size.Height);
-        int[] effects =
+        uint flipBuffers = ReadFlipBufferCount();
+
+        if (_surface?.RequiresCompositionSwapChain == true && !_compositionUnavailable)
         {
+            if (TryCreateCompositionSwapchain(width, height, flipBuffers))
+                return;
+            _compositionUnavailable = true;
+        }
+
+        ReadOnlySpan<int> effects =
+        [
             D3D11Constants.DxgiSwapEffectFlipDiscard,
             D3D11Constants.DxgiSwapEffectFlipSequential,
             D3D11Constants.DxgiSwapEffectDiscard,
-        };
+        ];
         int last = D3D11Constants.DxgiErrorInvalidCall;
-        uint flipBuffers = ReadFlipBufferCount();
         for (int i = 0; i < effects.Length; i++)
         {
             var desc = new DxgiSwapChainDesc1
@@ -89,23 +109,126 @@ public sealed class D3D11Swapchain : GpuSwapchain
                 Stereo = 0,
                 SampleDesc = new DxgiSampleDesc { Count = 1, Quality = 0 },
                 BufferUsage = D3D11Constants.DxgiUsageRenderTargetOutput,
-                // 翻转模型默认双缓冲（降低输入延迟与显存占用；可通过 AWAUI_D3D11_BUFFER_COUNT=3 覆盖）
+                // 翻转模型默认三缓冲（与 MaxFramesInFlight 对齐；可通过 AWAUI_D3D11_BUFFER_COUNT 覆盖）
                 BufferCount = effects[i] == D3D11Constants.DxgiSwapEffectDiscard ? 1u : flipBuffers,
                 Scaling = D3D11Constants.DxgiScalingStretch,
                 SwapEffect = effects[i],
-                AlphaMode = D3D11Constants.DxgiAlphaModeIgnore,
+                AlphaMode = ResolveAlphaMode(useComposition: false),
                 Flags = 0,
             };
             int hr = Com.CreateSwapChainForHwnd(_device.Factory, _device.Handle, _hwnd, &desc, IntPtr.Zero, IntPtr.Zero, out _swapChain);
             if (hr >= 0 && _swapChain != IntPtr.Zero)
             {
                 _swapEffect = effects[i];
+                _usingComposition = false;
                 return;
             }
             last = hr;
             _swapChain = IntPtr.Zero;
         }
         ThrowPresentError(last, "create the D3D11 swapchain");
+    }
+
+    unsafe bool TryCreateCompositionSwapchain(uint width, uint height, uint flipBuffers)
+    {
+        IntPtr dxgiDevice = IntPtr.Zero;
+        IntPtr dcompDevice = IntPtr.Zero;
+        IntPtr dcompTarget = IntPtr.Zero;
+        IntPtr dcompVisual = IntPtr.Zero;
+        IntPtr swapChain = IntPtr.Zero;
+        try
+        {
+            Guid dxgiIid = D3D11Iids.IdxgiDevice;
+            if (Com.QueryInterface(_device.Handle, ref dxgiIid, out dxgiDevice) < 0 || dxgiDevice == IntPtr.Zero)
+                return false;
+
+            Guid dcompIid = D3D11Iids.IdCompositionDevice;
+            if (DCompNative.DCompositionCreateDevice(dxgiDevice, ref dcompIid, out dcompDevice) < 0 || dcompDevice == IntPtr.Zero)
+                return false;
+
+            ReadOnlySpan<int> effects =
+            [
+                D3D11Constants.DxgiSwapEffectFlipDiscard,
+                D3D11Constants.DxgiSwapEffectFlipSequential,
+            ];
+            int chosenEffect = 0;
+            for (int i = 0; i < effects.Length; i++)
+            {
+                var desc = new DxgiSwapChainDesc1
+                {
+                    Width = width,
+                    Height = height,
+                    Format = D3D11Constants.DxgiFormatB8G8R8A8Unorm,
+                    Stereo = 0,
+                    SampleDesc = new DxgiSampleDesc { Count = 1, Quality = 0 },
+                    BufferUsage = D3D11Constants.DxgiUsageRenderTargetOutput,
+                    BufferCount = flipBuffers,
+                    Scaling = D3D11Constants.DxgiScalingStretch,
+                    SwapEffect = effects[i],
+                    AlphaMode = ResolveAlphaMode(useComposition: true),
+                    Flags = 0,
+                };
+                if (Com.CreateSwapChainForComposition(_device.Factory, _device.Handle, &desc, IntPtr.Zero, out swapChain) >= 0 && swapChain != IntPtr.Zero)
+                {
+                    chosenEffect = effects[i];
+                    break;
+                }
+                swapChain = IntPtr.Zero;
+            }
+            if (swapChain == IntPtr.Zero) return false;
+
+            if (Com.DCompCreateTargetForHwnd(dcompDevice, _hwnd, topmost: 1, out dcompTarget) < 0 || dcompTarget == IntPtr.Zero)
+                return false;
+            if (Com.DCompCreateVisual(dcompDevice, out dcompVisual) < 0 || dcompVisual == IntPtr.Zero)
+                return false;
+            if (Com.DCompVisualSetContent(dcompVisual, swapChain) < 0)
+                return false;
+            if (Com.DCompTargetSetRoot(dcompTarget, dcompVisual) < 0)
+                return false;
+            if (Com.DCompCommit(dcompDevice) < 0)
+                return false;
+
+            _dcompDevice = dcompDevice;
+            _dcompTarget = dcompTarget;
+            _dcompVisual = dcompVisual;
+            _swapChain = swapChain;
+            _swapEffect = chosenEffect;
+            _usingComposition = true;
+            dcompDevice = dcompTarget = dcompVisual = swapChain = IntPtr.Zero;
+            return true;
+        }
+        catch (DllNotFoundException) { return false; }
+        catch (EntryPointNotFoundException) { return false; }
+        finally
+        {
+            if (dcompVisual != IntPtr.Zero) Com.Release(dcompVisual);
+            if (dcompTarget != IntPtr.Zero) Com.Release(dcompTarget);
+            if (dcompDevice != IntPtr.Zero) Com.Release(dcompDevice);
+            if (swapChain != IntPtr.Zero) Com.Release(swapChain);
+            if (dxgiDevice != IntPtr.Zero) Com.Release(dxgiDevice);
+        }
+    }
+
+    void ReleaseSwapchainResources()
+    {
+        ReleaseTexture();
+        if (_dcompVisual != IntPtr.Zero)
+        {
+            _ = Com.DCompVisualSetContent(_dcompVisual, IntPtr.Zero);
+        }
+        if (_dcompTarget != IntPtr.Zero)
+        {
+            _ = Com.DCompTargetSetRoot(_dcompTarget, IntPtr.Zero);
+        }
+        if (_dcompDevice != IntPtr.Zero)
+        {
+            _ = Com.DCompCommit(_dcompDevice);
+        }
+        if (_dcompVisual != IntPtr.Zero) { Com.Release(_dcompVisual); _dcompVisual = IntPtr.Zero; }
+        if (_dcompTarget != IntPtr.Zero) { Com.Release(_dcompTarget); _dcompTarget = IntPtr.Zero; }
+        if (_dcompDevice != IntPtr.Zero) { Com.Release(_dcompDevice); _dcompDevice = IntPtr.Zero; }
+        if (_swapChain != IntPtr.Zero) { Com.Release(_swapChain); _swapChain = IntPtr.Zero; }
+        _usingComposition = false;
     }
 
     public override void Resize(PixelSize size)
@@ -127,7 +250,15 @@ public sealed class D3D11Swapchain : GpuSwapchain
     public override GpuTexture? AcquireNextTexture()
     {
         if (_disposed) throw new ObjectDisposedException(nameof(D3D11Swapchain));
-        if (_size.IsEmpty || _swapChain == IntPtr.Zero) return null;
+        if (_size.IsEmpty) return null;
+        bool wantsComposition = _surface?.RequiresCompositionSwapChain == true && !_compositionUnavailable;
+        if (_swapChain != IntPtr.Zero && wantsComposition != _usingComposition)
+        {
+            ReleaseSwapchainResources();
+            CreateSwapchain(_size);
+            _firstPresent = true;
+        }
+        if (_swapChain == IntPtr.Zero) return null;
         if (_texture is not null) return _texture;
 
         Guid iid = D3D11Iids.Id3D11Texture2D;
@@ -195,9 +326,7 @@ public sealed class D3D11Swapchain : GpuSwapchain
         if (_disposed) return;
         _disposed = true;
         _surface?.SetGpuPresented(false);
-        ReleaseTexture();
-        Com.Release(_swapChain);
-        _swapChain = IntPtr.Zero;
+        ReleaseSwapchainResources();
         GC.KeepAlive(_device);
     }
 }

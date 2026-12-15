@@ -139,7 +139,7 @@ export function attachCanvas(handle, canvasId, transparent, flags) {
         // 代理文本框的软键盘提示：enabled 由 Show / Hide 控制，mode / lang / enterKeyHint 来自客户端的 TextInputOptions
         textInput: { enabled: false, mode: 'text', lang: null, enterKeyHint: null },
         resizeObserver: null, intersectionObserver: null, dprQuery: null,
-        a11y: null,
+        a11y: null, nativeOverlay: null,
     };
     windows.set(handle, w);
     // 供 AwAUI.Rhi.WebGL 的 JS 模块按句柄找到同一个 canvas（WebGL opt-in 时使用；2D 路径不读取它）
@@ -182,6 +182,7 @@ export function detach(handle, removeCanvas) {
     windows.delete(handle);
     canvasRegistry.delete(handle);
     disposeA11y(w);
+    disposeNativeOverlay(w);
     if (w.raf) cancelAnimationFrame(w.raf);
     w.abort.abort();
     w.resizeObserver?.disconnect();
@@ -1712,3 +1713,189 @@ export function historyGo(delta) {
 }
 
 
+
+// ------------------------------------------------------------------ 原生子视图覆盖层（WebView iframe / 媒体 video）
+// 对应 C# BrowserNativeViewHost.cs。其它包（AwAUI.WebView.Browser、AwAUI.Media.Browser）的 JS 模块创建 DOM 元素并登记到
+// globalThis.__awauiNativeViews（编号 → HTMLElement），C# 的 NativeViewHandle.Handle 就是这个编号。
+// 这里只负责摆放：每个窗口一个覆盖 canvas 的绝对定位根（与影子 ARIA 容器相同的定位方式），每个元素一个
+// overflow:hidden 的裁剪容器。槽位释放时只隐藏容器、不把元素移出文档（移出会让 iframe 重新加载、video 中断）。
+// 元素自己决定 pointer-events（iframe 接收输入，video 让输入落到 canvas 上）；容器与根都是 pointer-events:none。
+
+const nativeViewRegistry = globalThis.__awauiNativeViews ?? (globalThis.__awauiNativeViews = new Map());
+const nativeSlots = new Map(); // 槽位编号 → { w, viewId, container, element, abort, focused }
+let nativeSlotCounter = 0;
+const NATIVE_CONTAINER_ATTR = 'data-awaui-native-view';
+
+function ensureNativeOverlay(w) {
+    if (w.nativeOverlay) return w.nativeOverlay;
+    const root = document.createElement('div');
+    root.setAttribute('data-awaui-native-overlay', String(w.handle));
+    const s = root.style;
+    s.position = 'absolute';
+    s.left = '0px';
+    s.top = '0px';
+    s.width = '0px';
+    s.height = '0px';
+    s.overflow = 'visible';
+    s.pointerEvents = 'none';
+    s.margin = '0';
+    s.padding = '0';
+    s.border = '0';
+    // 低于影子 ARIA 容器（2147483647），高于 canvas
+    s.zIndex = '2147483646';
+    document.body.appendChild(root);
+
+    const abort = new AbortController();
+    const o = { root, abort, resizeObserver: null };
+    o.reposition = () => {
+        try {
+            const r = w.canvas.getBoundingClientRect();
+            const sx = Number(globalThis.scrollX ?? globalThis.pageXOffset ?? 0) || 0;
+            const sy = Number(globalThis.scrollY ?? globalThis.pageYOffset ?? 0) || 0;
+            const left = `${r.left + sx}px`, top = `${r.top + sy}px`;
+            if (s.left !== left) s.left = left;
+            if (s.top !== top) s.top = top;
+        } catch { /* 页面布局不可读时保持上一次的位置 */ }
+    };
+    o.reposition();
+    if (typeof globalThis.addEventListener === 'function') {
+        globalThis.addEventListener('scroll', o.reposition, { capture: true, passive: true, signal: abort.signal });
+        globalThis.addEventListener('resize', o.reposition, { passive: true, signal: abort.signal });
+    }
+    if (typeof ResizeObserver === 'function') {
+        try {
+            o.resizeObserver = new ResizeObserver(o.reposition);
+            o.resizeObserver.observe(w.canvas);
+        } catch { o.resizeObserver = null; }
+    }
+    w.nativeOverlay = o;
+    return o;
+}
+
+function disposeNativeOverlay(w) {
+    const o = w.nativeOverlay;
+    if (!o) return;
+    w.nativeOverlay = null;
+    for (const [id, slot] of nativeSlots) {
+        if (slot.w === w) { slot.abort.abort(); nativeSlots.delete(id); }
+    }
+    o.abort.abort();
+    o.resizeObserver?.disconnect();
+    o.root.remove();
+}
+
+function nativeSlotFocus(slot, slotId, focused) {
+    if (slot.focused === focused || nativeSlots.get(slotId) !== slot) return;
+    slot.focused = focused;
+    try { cb?.OnNativeViewFocus(slot.w.handle, slotId, focused); } catch { }
+}
+
+export function nativeViewAttach(handle, viewId) {
+    const w = windows.get(handle);
+    const element = nativeViewRegistry.get(viewId);
+    if (!w || !element || typeof document === 'undefined' || !document.body) return 0;
+    const o = ensureNativeOverlay(w);
+    let container = element.parentElement;
+    if (!container || container.getAttribute(NATIVE_CONTAINER_ATTR) !== String(viewId) || container.parentElement !== o.root) {
+        // 首次挂接或换了窗口：新建裁剪容器（换窗口时旧容器随元素移出而被丢弃）
+        const old = container && container.getAttribute(NATIVE_CONTAINER_ATTR) === String(viewId) ? container : null;
+        container = document.createElement('div');
+        container.setAttribute(NATIVE_CONTAINER_ATTR, String(viewId));
+        const cs = container.style;
+        cs.position = 'absolute';
+        cs.overflow = 'hidden';
+        cs.pointerEvents = 'none';
+        cs.margin = '0';
+        cs.padding = '0';
+        cs.border = '0';
+        cs.boxSizing = 'border-box';
+        cs.display = 'none';
+        const es = element.style;
+        es.position = 'absolute';
+        es.margin = '0';
+        es.boxSizing = 'border-box';
+        container.appendChild(element);
+        o.root.appendChild(container);
+        old?.remove();
+    }
+    // 同一元素只保留最新的槽位（KeepAlive 复挂时旧槽位已失效）
+    for (const [id, slot] of nativeSlots) {
+        if (slot.container === container) { slot.abort.abort(); nativeSlots.delete(id); }
+    }
+    const slotId = ++nativeSlotCounter;
+    const abort = new AbortController();
+    const slot = { w, viewId, container, element, abort, focused: false };
+    nativeSlots.set(slotId, slot);
+    // 焦点进入元素（点进 iframe 时父文档的 activeElement 变成 iframe）→ 通知框架；离开到容器外 → 失焦
+    container.addEventListener('focusin', () => nativeSlotFocus(slot, slotId, true), { signal: abort.signal });
+    container.addEventListener('focusout', (e) => {
+        if (!e.relatedTarget || !a11yInside(container, e.relatedTarget)) nativeSlotFocus(slot, slotId, false);
+    }, { signal: abort.signal });
+    if (typeof globalThis.addEventListener === 'function') {
+        // 部分浏览器点进跨源 iframe 时只在父窗口上触发 blur；稍后检查 activeElement
+        globalThis.addEventListener('blur', () => {
+            setTimeout(() => {
+                if (a11yInside(container, document.activeElement)) nativeSlotFocus(slot, slotId, true);
+            }, 0);
+        }, { signal: abort.signal });
+    }
+    return slotId;
+}
+
+export function nativeViewLayout(slotId, visible, clipX, clipY, clipWidth, clipHeight,
+    childX, childY, childWidth, childHeight, radiusTopLeft, radiusTopRight, radiusBottomRight, radiusBottomLeft, zOrder) {
+    const slot = nativeSlots.get(slotId);
+    if (!slot) return;
+    const cs = slot.container.style;
+    if (!visible) {
+        cs.display = 'none';
+        return;
+    }
+    cs.left = `${clipX}px`;
+    cs.top = `${clipY}px`;
+    cs.width = `${clipWidth}px`;
+    cs.height = `${clipHeight}px`;
+    cs.zIndex = String(zOrder | 0);
+    cs.borderRadius = radiusTopLeft || radiusTopRight || radiusBottomRight || radiusBottomLeft
+        ? `${radiusTopLeft}px ${radiusTopRight}px ${radiusBottomRight}px ${radiusBottomLeft}px`
+        : '';
+    const es = slot.element.style;
+    es.left = `${childX}px`;
+    es.top = `${childY}px`;
+    es.width = `${childWidth}px`;
+    es.height = `${childHeight}px`;
+    cs.display = 'block';
+}
+
+export function nativeViewFocus(slotId) {
+    const slot = nativeSlots.get(slotId);
+    if (!slot) return;
+    const el = slot.element;
+    // WebView 的元素是包着 iframe 的容器：聚焦其中第一个可聚焦的 iframe / video
+    const target = el.matches?.('iframe,video,audio') ? el : (el.querySelector?.('iframe,video,audio') ?? el);
+    try { target.focus({ preventScroll: true }); } catch { }
+    try { target.contentWindow?.focus(); } catch { /* 跨源窗口的 focus() 是允许的；失败时忽略 */ }
+}
+
+export function nativeViewBlur(slotId) {
+    const slot = nativeSlots.get(slotId);
+    if (!slot || typeof document === 'undefined') return false;
+    const active = document.activeElement;
+    if (!active || !a11yInside(slot.container, active)) return false;
+    slot.focused = false;
+    try { active.blur(); } catch { }
+    return true;
+}
+
+export function nativeViewDetach(slotId) {
+    const slot = nativeSlots.get(slotId);
+    if (!slot) return;
+    nativeSlots.delete(slotId);
+    slot.abort.abort();
+    slot.container.style.display = 'none';
+}
+
+export function nativeViewSync(handle) {
+    const w = windows.get(handle);
+    w?.nativeOverlay?.reposition();
+}

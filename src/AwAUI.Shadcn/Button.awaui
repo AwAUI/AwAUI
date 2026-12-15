@@ -33,9 +33,12 @@
 
     ElementNode? _slot;
 
+    public string? Id { get; set; }
     public ButtonVariant Variant { get; set; }
     public ButtonSize Size { get; set; }
     public bool Disabled { get; set; }
+    public bool Loading { get; set; }
+    public string Type { get; set; } = "button";
     public bool AsChild { get; set; }
     public string? Class { get; set; }
     public Ref<Element>? Ref { get; set; }
@@ -45,12 +48,30 @@
 
     Node BuildButton()
     {
+        bool effectiveDisabled = Disabled || Loading;
+        NodeList children;
+        if (!AsChild && Loading)
+        {
+            children = new NodeList { new Spinner { Class = "size-4" } };
+            if (Children is not null) children.AddRange(Children);
+        }
+        else
+        {
+            children = Children ?? new NodeList();
+        }
         var button = new global::AwAUI.UI.Button
         {
-            Disabled = Disabled, Ref = Ref, OnClick = OnClick,
-            Children = Children ?? new NodeList(),
+            Id = Id, Disabled = effectiveDisabled, Ref = Ref, OnClick = OnClick,
+            Children = children,
         };
-        var attributes = VisualPart.Attributes("button", Variants.Of(Variant, Size), Class, Rest);
+        var attributes = VisualPart.Attributes(Rest?["data-slot"] as string ?? "button", Variants.Of(Variant, Size), Class, Rest);
+        if (!AsChild && !string.IsNullOrEmpty(Type))
+            attributes["type"] ??= Type;
+        if (Loading)
+        {
+            attributes["aria-busy"] = "true";
+            attributes["data-loading"] = "";
+        }
         attributes["data-variant"] = Variant switch
         {
             ButtonVariant.Destructive => "destructive",
@@ -82,13 +103,14 @@
     public override Node MergeSlotProps(ElementNode slotProps) => new Button
     {
         _slot = _slot is null ? slotProps : (ElementNode)Slot.Merge(slotProps, _slot), Key = Key ?? slotProps.Key,
-        Variant = Variant, Size = Size, Disabled = Disabled, AsChild = AsChild, Class = Class, Ref = Ref,
-        OnClick = OnClick, Children = Children, Rest = Rest,
+        Id = Id, Variant = Variant, Size = Size, Disabled = Disabled, Loading = Loading, Type = Type, AsChild = AsChild,
+        Class = Class, Ref = Ref, OnClick = OnClick, Children = Children, Rest = Rest,
     };
 
     // Include the slot in reconciliation so changes to aria-expanded or the trigger handler reach the existing element.
     protected override bool PropsEqual(Component other) => other is Button b
-        && ReferenceEquals(_slot, b._slot) && Variant == b.Variant && Size == b.Size && Disabled == b.Disabled
+        && ReferenceEquals(_slot, b._slot) && Id == b.Id && Variant == b.Variant && Size == b.Size && Disabled == b.Disabled
+        && Loading == b.Loading && string.Equals(Type, b.Type, StringComparison.Ordinal)
         && AsChild == b.AsChild && Class == b.Class && ReferenceEquals(Ref, b.Ref) && OnClick == b.OnClick
         && ReferenceEquals(Children, b.Children) && ReferenceEquals(Rest, b.Rest);
 
@@ -96,9 +118,12 @@
     {
         var b = (Button)other;
         _slot = b._slot;
+        Id = b.Id;
         Variant = b.Variant;
         Size = b.Size;
         Disabled = b.Disabled;
+        Loading = b.Loading;
+        Type = b.Type;
         AsChild = b.AsChild;
         Class = b.Class;
         Ref = b.Ref;

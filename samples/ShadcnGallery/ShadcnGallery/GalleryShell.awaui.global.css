@@ -1,6 +1,7 @@
 :root {
     background-color: var(--background);
     color: var(--foreground);
+    overflow: hidden;
 }
 
 .sg-mobile-btn {
@@ -64,15 +65,6 @@
     color: var(--foreground);
 }
 
-.sg-new-btn {
-    height: 31px;
-    padding: 0 11px;
-    border-radius: 8px;
-    font-size: 13px;
-    font-weight: 500;
-    gap: 5px;
-}
-
 /* Official shadcn sidebar items: tight w-fit pill hugging label text, foreground ink */
 .sg-nav-btn {
     justify-content: flex-start;
@@ -112,6 +104,21 @@
     font-size: 13px;
     font-weight: 500;
     gap: 6px;
+}
+
+.sg-toc-btn {
+    justify-content: flex-start;
+    width: fit-content;
+    height: 26px;
+    padding: 0 8px;
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--muted-foreground);
+}
+
+.sg-toc-btn-active {
+    color: var(--foreground);
+    font-weight: 500;
 }
 
 .sg-toc-card-btn {

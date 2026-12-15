@@ -197,7 +197,9 @@ public class ShadcnWave3Tests
         Assert.Single(Slots(h, "scroll-area-thumb"));
         Assert.Contains("overflow-auto", A(Slot(h, "scroll-area-viewport"), "class") ?? "");
 
-        Assert.Contains("md:block", A(Slot(h, "sidebar"), "class") ?? "");
+        var desktopSidebar = Slot(h, "sidebar");
+        Assert.True(desktopSidebar.IsVisible);
+        Assert.Null(A(desktopSidebar, "data-mobile"));
         Assert.Contains("Loading", Slot(h, "sidebar-menu-skeleton").TextContent);
         Assert.Equal("sm", A(Slot(h, "sidebar-menu-sub-button"), "data-size"));
     }

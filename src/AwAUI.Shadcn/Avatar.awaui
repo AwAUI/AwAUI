@@ -38,14 +38,22 @@
 
     internal sealed class ImagePresentation
     {
-        readonly List<Ref<Element>> _images = new();
+        readonly List<(Ref<Element> Reference, Action<ImageLoadState>? OnStatusChange)> _images = new();
+        readonly Dictionary<Ref<Element>, ImageLoadState> _lastStates = new();
         readonly List<Ref<Element>> _fallbacks = new();
 
-        internal Action TrackImage(Ref<Element> image)
+        internal Action TrackImage(Ref<Element> image, Action<ImageLoadState>? onStatusChange = null)
         {
-            _images.Add(image);
-            return () => _images.Remove(image);
+            var entry = (image, onStatusChange);
+            _images.Add(entry);
+            return () =>
+            {
+                _images.Remove(entry);
+                _lastStates.Remove(image);
+            };
         }
+
+        internal void ResetImageState(Ref<Element> image) => _lastStates.Remove(image);
 
         internal Action TrackFallback(Ref<Element> fallback)
         {
@@ -58,10 +66,19 @@
             // LoadState is available after layout. Switch both boxes before paint so loading
             // and failed sources never show the native image placeholder over the fallback.
             bool hasImage = false;
-            foreach (var reference in _images)
+            foreach (var (reference, onStatusChange) in _images)
             {
                 if (reference.Current is not ImageElement image) continue;
-                bool ready = image.LoadState == ImageLoadState.Ready;
+                var state = image.LoadState;
+                if (state is { } currentState)
+                {
+                    if (!_lastStates.TryGetValue(reference, out var previous) || previous != currentState)
+                    {
+                        _lastStates[reference] = currentState;
+                        onStatusChange?.Invoke(currentState);
+                    }
+                }
+                bool ready = state == ImageLoadState.Ready;
                 image.SetStyleOverride("display", ready ? null : "none");
                 hasImage |= ready;
             }

@@ -68,6 +68,11 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     bool _topmost;
     bool _active;
     bool _transparentBackground;
+    readonly WindowDecorations _decorations;
+    WindowBackdrop _backdrop;
+    IntPtr _visualEffectView;
+    Thickness _lastTitleBarInsets;
+    bool _suppressNextLeftMouseUp;
 
     // 呈现方式（只在主线程上访问）
     MacPresentationMode _mode;
@@ -117,16 +122,20 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         // Titled | Closable | Miniaturizable | Resizable；无边框时去掉标题栏与关闭按钮，保留最小化与缩放。
         // 无边框窗口默认不能成为 key window，所以用 AwAUIWindow（canBecomeKeyWindow / canBecomeMainWindow 为 YES）。
         // CanActivate = false 时使用 AwAUINonActivatingPanel + NSWindowStyleMaskNonactivatingPanel（1 << 7）。
+        _decorations = options.Decorations;
         bool borderless = options.Decorations == WindowDecorations.None;
-        ulong style = borderless
-            ? 4UL | (options.Resizable ? 8UL : 0UL)
-            : 1UL | 2UL | 4UL | (options.Resizable ? 8UL : 0UL);
-        if (!_canActivate) style |= NonactivatingPanelStyleMask;
+        bool extendedClientArea = options.Decorations == WindowDecorations.ExtendClientArea;
+        ulong style = MacWindowChromeLogic.ComputeStyleMask(options.Decorations, options.Resizable, _canActivate);
         var rect = new NSRect(0, 0, options.Size.Width, options.Size.Height);
         var windowClass = Class(!_canActivate ? "AwAUINonActivatingPanel" : borderless ? "AwAUIWindow" : "NSWindow");
         _window = Send(Send(windowClass, Sel("alloc")), Sel("initWithContentRect:styleMask:backing:defer:"), rect, style, 2UL, (byte)0);
         SendBool(_window, Sel("setReleasedWhenClosed:"), 0);
         if (!_canActivate) SendBool(_window, Sel("setHidesOnDeactivate:"), 0);
+        if (extendedClientArea)
+        {
+            SendBool(_window, Sel("setTitlebarAppearsTransparent:"), 1);
+            SendVoidLong(_window, Sel("setTitleVisibility:"), MacWindowChromeLogic.TitleHidden);
+        }
         SetTitle(options.Title);
 
         _view = Send(Send(Class("AwAUIView"), Sel("alloc")), Sel("initWithFrame:"), rect);
@@ -240,6 +249,87 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
     /// <summary>桌面窗口没有刘海 / 软键盘安全区。</summary>
     public override Thickness SafeAreaInsets => Thickness.Zero;
+
+    public override WindowBackdrop Backdrop => _backdrop;
+
+    public override bool SetBackdrop(WindowBackdrop backdrop)
+    {
+        if (_closed) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetBackdrop(backdrop));
+            return true;
+        }
+        return ApplyBackdrop(backdrop);
+    }
+
+    public override Thickness TitleBarInsets
+    {
+        get
+        {
+            if (_closed || _decorations != WindowDecorations.ExtendClientArea) return Thickness.Zero;
+            if (!_platform.Dispatcher.CheckAccess()) return _lastTitleBarInsets;
+            _lastTitleBarInsets = ReadTitleBarInsets();
+            return _lastTitleBarInsets;
+        }
+    }
+
+    Thickness ReadTitleBarInsets()
+    {
+        bool fullScreen = (SendULong(_window, Sel("styleMask")) & FullScreenStyleMask) != 0;
+        if (fullScreen) return Thickness.Zero;
+        var frame = SendRect(_window, Sel("frame"));
+        var contentLayout = SendRect(_window, Sel("contentLayoutRect"));
+        double zoomMaxX = 0;
+        var zoomButton = Send(_window, Sel("standardWindowButton:"), MacWindowChromeLogic.StandardButtonZoom);
+        if (zoomButton != IntPtr.Zero)
+        {
+            var btnFrame = SendRect(zoomButton, Sel("frame"));
+            zoomMaxX = btnFrame.Origin.X + btnFrame.Size.Width;
+        }
+        return MacWindowChromeLogic.ComputeTitleBarInsets(
+            _decorations,
+            fullScreen,
+            frame.Size.Height,
+            contentLayout.Size.Height,
+            zoomMaxX);
+    }
+
+    void NotifyTitleBarInsetsIfNeeded()
+    {
+        if (_closed || _decorations != WindowDecorations.ExtendClientArea) return;
+        var updated = ReadTitleBarInsets();
+        if (updated == _lastTitleBarInsets) return;
+        _lastTitleBarInsets = updated;
+        (Events as IWindowLifecycleEvents)?.OnTitleBarInsetsChanged(updated);
+    }
+
+    void ExecuteCaptionDoubleClick()
+    {
+        var defaults = Send(Class("NSUserDefaults"), Sel("standardUserDefaults"));
+        string? pref = null;
+        if (defaults != IntPtr.Zero)
+        {
+            var key = NewString("AppleActionOnDoubleClick");
+            try
+            {
+                pref = GetString(Send(defaults, Sel("stringForKey:"), key));
+            }
+            finally
+            {
+                Release(key);
+            }
+        }
+        switch (MacWindowChromeLogic.ResolveDoubleClickAction(pref))
+        {
+            case MacTitleBarDoubleClickAction.Minimize:
+                Minimize();
+                break;
+            case MacTitleBarDoubleClickAction.Maximize:
+                ToggleMaximize();
+                break;
+        }
+    }
 
     /// <summary>窗口左上角（屏幕逻辑像素，主显示器左上为原点）。AppKit 只能在主线程读取，其他线程返回缓存。</summary>
     public override Point Position
@@ -359,6 +449,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
         _transparentBackground = options.TransparentBackground;
         if (_transparentBackground) ApplyTransparentBackground();
+        if (options.Backdrop != WindowBackdrop.None) ApplyBackdrop(options.Backdrop);
 
         if (options.Topmost)
         {
@@ -374,6 +465,8 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
         _lastState = ReadState();
         _pendingState = options.State;
+        if (_decorations == WindowDecorations.ExtendClientArea)
+            _lastTitleBarInsets = ReadTitleBarInsets();
     }
 
     /// <summary>把窗口居中到所有者 frame 的中心（两者都在 Cocoa 屏幕坐标里）。</summary>
@@ -394,6 +487,92 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         SendBool(_view, Sel("setWantsLayer:"), 1);
         var layer = Send(_view, Sel("layer"));
         if (layer != IntPtr.Zero) SendBool(layer, Sel("setOpaque:"), 0);
+        if (_metalLayer != IntPtr.Zero) SendBool(_metalLayer, Sel("setOpaque:"), 0);
+    }
+
+    bool RequiresNonOpaqueSurface => _transparentBackground || _backdrop != WindowBackdrop.None;
+
+    /// <summary>
+    /// 启用或切换 macOS 原生背景毛玻璃材质（<c>NSVisualEffectView</c>，BehindWindow 模式）：
+    /// 开启时将 <c>NSVisualEffectView</c> 设为窗口 contentView 并将透明 <c>AwAUIView</c> 叠置于其上；
+    /// 切回 <see cref="WindowBackdrop.None"/> 时恢复 <c>AwAUIView</c> 为直接 contentView。
+    /// </summary>
+    bool ApplyBackdrop(WindowBackdrop backdrop)
+    {
+        if (_closed) return false;
+        long material = MacWindowChromeLogic.ResolveVisualEffectMaterial(backdrop);
+        if (material < 0)
+        {
+            _backdrop = WindowBackdrop.None;
+            if (_visualEffectView != IntPtr.Zero)
+            {
+                var pool = objc_autoreleasePoolPush();
+                try
+                {
+                    var bounds = SendRect(_visualEffectView, Sel("bounds"));
+                    Retain(_view);
+                    Send(_view, Sel("removeFromSuperview"));
+                    Send(_view, Sel("setFrame:"), bounds);
+                    Send(_window, Sel("setContentView:"), _view);
+                    Release(_view);
+                    Send(_window, Sel("makeFirstResponder:"), _view);
+                    Release(_visualEffectView);
+                    _visualEffectView = IntPtr.Zero;
+                }
+                finally
+                {
+                    objc_autoreleasePoolPop(pool);
+                }
+            }
+            if (!_transparentBackground)
+            {
+                SendBool(_window, Sel("setOpaque:"), 1);
+                var layer = Send(_view, Sel("layer"));
+                if (layer != IntPtr.Zero) SendBool(layer, Sel("setOpaque:"), 1);
+                if (_metalLayer != IntPtr.Zero) SendBool(_metalLayer, Sel("setOpaque:"), 1);
+            }
+            return true;
+        }
+
+        var effectClass = TryClass("NSVisualEffectView");
+        if (effectClass == IntPtr.Zero) return false;
+
+        var p = objc_autoreleasePoolPush();
+        try
+        {
+            if (_visualEffectView == IntPtr.Zero)
+            {
+                var bounds = SendRect(_view, Sel("bounds"));
+                var effectView = Send(Send(effectClass, Sel("alloc")), Sel("initWithFrame:"), bounds);
+                if (effectView == IntPtr.Zero) return false;
+                SendVoidULong(effectView, Sel("setAutoresizingMask:"), MacWindowChromeLogic.AutoresizingWidthAndHeight);
+                SendVoidLong(effectView, Sel("setBlendingMode:"), MacWindowChromeLogic.BlendingModeBehindWindow);
+                SendVoidLong(effectView, Sel("setState:"), MacWindowChromeLogic.StateFollowsWindowActiveState);
+                SendVoidLong(effectView, Sel("setMaterial:"), material);
+
+                _backdrop = backdrop;
+                ApplyTransparentBackground();
+                Retain(_view);
+                Send(_window, Sel("setContentView:"), effectView);
+                Send(_view, Sel("setFrame:"), bounds);
+                SendVoidULong(_view, Sel("setAutoresizingMask:"), MacWindowChromeLogic.AutoresizingWidthAndHeight);
+                Send(effectView, Sel("addSubview:"), _view);
+                Release(_view);
+                Send(_window, Sel("makeFirstResponder:"), _view);
+                _visualEffectView = effectView;
+            }
+            else
+            {
+                _backdrop = backdrop;
+                ApplyTransparentBackground();
+                SendVoidLong(_visualEffectView, Sel("setMaterial:"), material);
+            }
+        }
+        finally
+        {
+            objc_autoreleasePoolPop(p);
+        }
+        return true;
     }
 
     void ApplyIcon(Bitmap icon)
@@ -601,7 +780,10 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     public override WindowCapabilities Capabilities =>
         (WindowCapabilities.StandardDesktop & ~WindowCapabilities.InteractiveResize)
         | WindowCapabilities.TransparentBackground
-        | WindowCapabilities.NoActivate;
+        | WindowCapabilities.NoActivate
+        | WindowCapabilities.SystemBackdrop
+        | WindowCapabilities.NativeCaptionHitTest
+        | WindowCapabilities.ExtendedClientArea;
 
     public override void SetModalBlocked(bool blocked)
     {
@@ -897,6 +1079,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             sel == Sel("windowDidEnterFullScreen:") || sel == Sel("windowDidExitFullScreen:"))
         {
             NotifyState();
+            NotifyTitleBarInsetsIfNeeded();
             return;
         }
         if (sel == Sel(MacFrameClock.TickSelector)) { OnClockTick(e); return; }
@@ -915,6 +1098,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         {
             if (_mode == MacPresentationMode.MetalLayer) OnGeometryChanged();
             NotifyState(); // 缩放（最大化）会随尺寸变化生效
+            NotifyTitleBarInsetsIfNeeded();
             _accessibility?.OnGeometryChanged();
             return;
         }
@@ -1024,8 +1208,35 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
         RawPointerEventType type;
         var changed = PointerButtons.None;
-        if (sel == Sel("mouseDown:")) { type = RawPointerEventType.Down; changed = PointerButtons.Left; }
-        else if (sel == Sel("mouseUp:")) { type = RawPointerEventType.Up; changed = PointerButtons.Left; }
+        if (sel == Sel("mouseDown:"))
+        {
+            if (NonClientHitTest is { } hitTest && hitTest(pos) == WindowHitTestKind.Caption)
+            {
+                if (SendULong(e, Sel("clickCount")) >= 2)
+                {
+                    _suppressNextLeftMouseUp = true;
+                    ExecuteCaptionDoubleClick();
+                }
+                else
+                {
+                    BeginDragMove();
+                }
+                return;
+            }
+            _suppressNextLeftMouseUp = false;
+            type = RawPointerEventType.Down;
+            changed = PointerButtons.Left;
+        }
+        else if (sel == Sel("mouseUp:"))
+        {
+            if (_suppressNextLeftMouseUp)
+            {
+                _suppressNextLeftMouseUp = false;
+                return;
+            }
+            type = RawPointerEventType.Up;
+            changed = PointerButtons.Left;
+        }
         else if (sel == Sel("rightMouseDown:")) { type = RawPointerEventType.Down; changed = PointerButtons.Right; }
         else if (sel == Sel("rightMouseUp:")) { type = RawPointerEventType.Up; changed = PointerButtons.Right; }
         else if (sel == Sel("otherMouseDown:")) { type = RawPointerEventType.Down; changed = OtherButton(e); }
@@ -1365,8 +1576,8 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             if (_liveResize) SendBool(layer, Sel("setPresentsWithTransaction:"), 1);
             // 与软件模式的 CGImage 一样标记为 sRGB：未标记的层按显示器色彩空间解释（P3 屏上颜色偏艳，两种模式不一致）
             Send(layer, Sel("setColorspace:"), SrgbColorSpace);
-            // CAMetalLayer 默认 opaque = YES；逐像素透明窗口必须显式关闭，否则透明区域在 Metal 下显示为黑底
-            if (_transparentBackground) SendBool(layer, Sel("setOpaque:"), 0);
+            // CAMetalLayer 默认 opaque = YES；逐像素透明窗口或系统材质必须显式关闭，否则透明区域在 Metal 下显示为黑底
+            if (RequiresNonOpaqueSurface) SendBool(layer, Sel("setOpaque:"), 0);
             _savedRedrawPolicy = (long)SendULong(_view, Sel("layerContentsRedrawPolicy"));
             Send(_view, Sel("setLayerContentsRedrawPolicy:"), 0L); // NSViewLayerContentsRedrawNever
             Send(host, Sel("setContents:"), IntPtr.Zero); // 软件模式画过的内容不能从透明像素后面透出来
@@ -1468,6 +1679,11 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         _surface.Dispose();
         Release(_metalLayer); // 交换链（若还在）持有自己的引用
         _metalLayer = IntPtr.Zero;
+        if (_visualEffectView != IntPtr.Zero)
+        {
+            Release(_visualEffectView);
+            _visualEffectView = IntPtr.Zero;
+        }
         _platform.OnWindowClosed(this);
     }
 

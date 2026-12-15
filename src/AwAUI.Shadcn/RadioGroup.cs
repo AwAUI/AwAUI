@@ -12,33 +12,48 @@ public sealed partial class RadioGroup : Component
     readonly TabsFocus _focus = new();
     readonly ControllableState<string> _value = new(StringComparer.Ordinal);
 
+    public string? Id { get; set; }
+    public string? Name { get; set; }
     public string? Value { get; set; }
     public string DefaultValue { get; set; } = "";
     public Action<string>? ValueChanged { get; set; }
     public Action<string>? OnValueChange { get; set; }
     public bool Disabled { get; set; }
     public bool Required { get; set; }
+    public bool Invalid { get; set; }
     public bool Loop { get; set; } = true;
     public Orientation? Orientation { get; set; }
     public Direction? Dir { get; set; }
     public string? Class { get; set; }
+    public Ref<Element>? Ref { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
     protected override Node Build()
     {
         string value = _value.Sync(Value, DefaultValue, ValueChanged + OnValueChange);
-        var root = TabsParts.Style(new Div { Children = Children ?? [] }, "radio-group", "grid gap-3", Class, Rest);
+        bool horizontal = Orientation == AwAUI.Controls.Primitives.Orientation.Horizontal;
+        string defaultLayout = horizontal ? "flex flex-wrap items-center gap-3" : "grid gap-3";
+        var root = TabsParts.Style(new Div { Id = Id, Ref = Ref, Children = Children ?? [] }, "radio-group", defaultLayout, Class, Rest);
         root.Attributes["role"] = "radiogroup";
+        if (!string.IsNullOrEmpty(Name))
+        {
+            root.Attributes["name"] = Name;
+            root.Attributes["data-name"] = Name;
+        }
         root.Attributes["aria-required"] = TabsParts.Bool(Required);
         root.Attributes["aria-disabled"] = Disabled ? "true" : null;
+        root.Attributes["data-disabled"] = Disabled ? "" : null;
+        root.Attributes["data-orientation"] = horizontal ? "horizontal" : "vertical";
         root.Attributes["aria-orientation"] = Orientation is { } axis ? TabsParts.Axis(axis) : null;
+        if (Invalid) root.Attributes["aria-invalid"] = "true";
+        bool effectiveInvalid = Invalid || string.Equals(root.Attributes["aria-invalid"]?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
         TabsParts.DirectionAttribute(root, Dir);
-        return Provide(new Scope(value, Disabled, Orientation, Dir, Loop, _focus, _value.Set), root);
+        return Provide(new Scope(value, Name, Disabled, effectiveInvalid, Orientation, Dir, Loop, _focus, _value.Set), root);
     }
 
-    internal sealed record Scope(string Value, bool Disabled, Orientation? Orientation, Direction? Direction,
-        bool Loop, TabsFocus Focus, Action<string> Select);
+    internal sealed record Scope(string Value, string? Name, bool Disabled, bool Invalid, Orientation? Orientation,
+        Direction? Direction, bool Loop, TabsFocus Focus, Action<string> Select);
 }
 
 public sealed partial class RadioGroupItem : Component
@@ -51,17 +66,22 @@ public sealed partial class RadioGroupItem : Component
     public string? Id { get; set; }
     public bool Disabled { get; set; }
     public string? Class { get; set; }
+    public Ref<Element>? Ref { get; set; }
+    public Action<PointerEvent>? OnClick { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
     protected override Node Build()
     {
         var group = Use<RadioGroup.Scope>();
+        var elementRef = Ref ?? _element;
         string value = Value;
         bool selected = value.Length > 0 && value == group.Value;
-        var button = TabsParts.Style(new UIButton { Id = Id, Disabled = group.Disabled || Disabled, Role = Role.Radio, Ref = _element },
+        var button = TabsParts.Style(new UIButton { Id = Id, Disabled = group.Disabled || Disabled, Role = Role.Radio, Ref = elementRef, OnClick = OnClick },
             "radio-group-item", ItemClass, Class, Rest);
-        button.Ref = _element;
+        button.Ref = elementRef;
         button.TabIndex = group.Focus.GetTabIndex(_item, selected);
+        if (!string.IsNullOrEmpty(group.Name)) button.Attributes["name"] ??= group.Name;
+        if (group.Invalid) button.Attributes["aria-invalid"] = "true";
         button.Attributes["aria-checked"] = TabsParts.Bool(selected);
         button.Attributes["data-state"] = selected ? "checked" : "unchecked";
         button.Attributes["data-disabled"] = button.Disabled ? "" : null;
@@ -82,7 +102,7 @@ public sealed partial class RadioGroupItem : Component
         }
         TabsParts.Activate(button, Select);
         group.Focus.Wire(button, _item, group.Orientation, group.Direction, group.Loop, onKeyboardMove: Select);
-        UseEffect(() => group.Focus.Register(_item, _element.Current, selected), group.Focus, selected, button.Disabled);
+        UseEffect(() => group.Focus.Register(_item, elementRef.Current, selected), group.Focus, selected, button.Disabled);
         return button;
     }
 }

@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$(RepoRoot)build/Tests.props" />
+  <ItemGroup>
+    <ProjectReference Include="../../src/AwAUI.Extensions.Hosting/AwAUI.Extensions.Hosting.csproj" />
+    <ProjectReference Include="../../src/AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Desktop/AwAUI.Desktop.csproj" />
+    <!-- 桌面集成测试用无窗口平台驱动真实的 AwAppBuilder / DesktopApplicationLifetime -->
+    <ProjectReference Include="../../src/Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
+  </ItemGroup>
+</Project>

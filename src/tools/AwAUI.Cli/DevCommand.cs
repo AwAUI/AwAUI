@@ -40,6 +40,7 @@ public sealed class DevOptions
     public bool NonInteractive { get; }
     public bool Verbose { get; }
     public bool Agent { get; init; }
+    public bool AllowInput { get; init; }
     public IReadOnlyList<string> ApplicationArguments { get; }
 }
 
@@ -83,6 +84,11 @@ public sealed class DevCommand
             }
         }
 
+        if (options.AllowInput && !options.Agent)
+        {
+            error.WriteLine("awaui: --allow-input requires --agent.");
+            return CliApplication.ExitFailure;
+        }
         if (options.Agent && options.NoHotReload)
         {
             error.WriteLine("awaui: --agent requires hot reload; remove --no-hot-reload.");
@@ -102,6 +108,11 @@ public sealed class DevCommand
         {
             launch.Environment["AWAUI_AGENT_RUN"] = session.Id;
             launch.Environment["AWAUI_AGENT_PROJECT"] = projectPath;
+            if (options.AllowInput)
+            {
+                launch.Environment["AWAUI_AGENT_INPUT"] = session.Id;
+                output.WriteLine("[awaui] Input replay enabled for this test run.");
+            }
             output.WriteLine("[awaui] Agent diagnostics enabled. In another terminal: awaui debug snapshot");
         }
         IDevProcessFactory factory = _processFactory ?? DotnetProcessFactory.Instance;
@@ -275,6 +286,7 @@ public sealed class DevCommand
         launch.Environment["DOTNET_WATCH_SUPPRESS_LAUNCH_BROWSER"] = "1";
         launch.Environment["AWAUI_DEV"] = "1";
         launch.Environment["AWAUI_AGENT_RUN"] = null;
+        launch.Environment["AWAUI_AGENT_INPUT"] = null;
         launch.Environment["AWAUI_AGENT_PROJECT"] = null;
         foreach (string name in DotnetBuildEnvironment.InheritedVariables)
             launch.Environment[name] = null;

@@ -27,13 +27,31 @@
                                             <BubbleContent>Compare AwAUI.Shadcn 1:1 against official shadcn/ui v4 and upgrade animations &amp; themes.</BubbleContent>
                                         </Bubble>
                                         <AttachmentGroup Class="mt-2">
-                                            <Attachment Size="AttachmentSize.Sm">
+                                            <Attachment Size="AttachmentSize.Sm" State="AttachmentState.Done">
                                                 <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
                                                     <Svg Document="@LucideIcons.Folder" Class="ai-icon" />
                                                 </AttachmentMedia>
                                                 <AttachmentContent>
                                                     <AttachmentTitle>GalleryShell.awaui</AttachmentTitle>
                                                     <AttachmentDescription>4.8 KB · markup</AttachmentDescription>
+                                                </AttachmentContent>
+                                            </Attachment>
+                                            <Attachment Size="AttachmentSize.Sm" State="AttachmentState.Uploading">
+                                                <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+                                                    <Spinner Class="size-3.5" />
+                                                </AttachmentMedia>
+                                                <AttachmentContent>
+                                                    <AttachmentTitle>shadcn.css</AttachmentTitle>
+                                                    <AttachmentDescription>Uploading · 64%</AttachmentDescription>
+                                                </AttachmentContent>
+                                            </Attachment>
+                                            <Attachment Size="AttachmentSize.Sm" State="AttachmentState.Error">
+                                                <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+                                                    <Svg Document="@LucideIcons.TriangleAlert" Class="ai-icon" />
+                                                </AttachmentMedia>
+                                                <AttachmentContent>
+                                                    <AttachmentTitle>trace.log</AttachmentTitle>
+                                                    <AttachmentDescription>Upload failed</AttachmentDescription>
                                                 </AttachmentContent>
                                             </Attachment>
                                         </AttachmentGroup>
@@ -48,17 +66,25 @@
                                         <Reasoning DefaultOpen="false">
                                             <ReasoningTrigger DurationSeconds="4" />
                                             <ReasoningContent>
-                                                Audited all 67 core components and 21 AI Elements against ui.shadcn.com v4. Added multi-theme OKLCH palettes, DisclosureMotion, and official Blocks.
+                                                Audited all 67 core components and 24 AI Elements against ui.shadcn.com v4. Added multi-theme OKLCH palettes, DisclosureMotion, and official Blocks.
                                             </ReasoningContent>
                                         </Reasoning>
 
-                                        <Bubble Variant="BubbleVariant.Secondary" Align="BubbleAlign.Start">
+                                        <Bubble Variant="BubbleVariant.Secondary" Align="BubbleAlign.Start" Class="mb-3">
                                             <BubbleContent>
                                                 <InlineCitation>
-                                                    <text>Done — all 67 core components, 21 AI Elements, and multi-theme tokens now compile cleanly in AwAUI.Shadcn.</text>
-                                                    <InlineCitationBadge Label="1" />
+                                                    <text>Done — all 67 core components, 24 AI Elements, and multi-theme tokens now compile cleanly in AwAUI.Shadcn.</text>
+                                                    <InlineCitation Title="AwAUI.Shadcn Theme Tokens"
+                                                                    Url="src/AwAUI.Shadcn/Styles/shadcn.css"
+                                                                    Snippet="New York v4 OKLCH base palettes, accent overrides, radius presets, and reduced-motion rules.">
+                                                        <InlineCitationBadge Label="1" />
+                                                    </InlineCitation>
                                                 </InlineCitation>
                                             </BubbleContent>
+                                            <BubbleReactions Side="BubbleSide.Bottom" Align="BubbleAlign.End">
+                                                <Svg Document="@LucideIcons.ThumbsUp" Class="size-3 text-muted-foreground" />
+                                                <text class="text-xs font-medium">2</text>
+                                            </BubbleReactions>
                                         </Bubble>
 
                                         <Sources DefaultOpen="false">
@@ -68,6 +94,21 @@
                                                 <Source Title="src/AwAUI.Shadcn/AiElements.cs" Href="AI Elements" />
                                             </SourcesContent>
                                         </Sources>
+
+                                        <MessageActions>
+                                            <MessageAction Label="Copy" OnClick="_ => CopyResponse()">
+                                                <Svg Document="@LucideIcons.Copy" />
+                                            </MessageAction>
+                                            <MessageAction Label="Regenerate">
+                                                <Svg Document="@LucideIcons.RefreshCw" />
+                                            </MessageAction>
+                                            <MessageAction Label="Good response">
+                                                <Svg Document="@LucideIcons.ThumbsUp" />
+                                            </MessageAction>
+                                            <MessageAction Label="Bad response">
+                                                <Svg Document="@LucideIcons.ThumbsDown" />
+                                            </MessageAction>
+                                        </MessageActions>
                                     </MessageContent>
                                 </Message>
 
@@ -91,6 +132,7 @@
                             </MessageGroup>
                         </MessageScrollerContent>
                     </MessageScrollerViewport>
+                    <MessageScrollerButton />
                     </MessageScroller>
                 </MessageScrollerProvider>
             </div>
@@ -103,17 +145,17 @@
                 <Suggestion Text="Run headless verification" OnSelect="s => _prompt.Value = s" />
             </Suggestions>
 
-            <PromptInput>
+            <PromptInput OnSubmit="SendPrompt">
                 <PromptInputBody>
-                    <Textarea Value="@_prompt.Value"
-                              ValueChanged="v => _prompt.Value = v ?? string.Empty"
-                              Placeholder="Ask AwAUI Assistant anything (appends live messages)..." />
+                    <PromptInputTextarea Value="@_prompt.Value"
+                                         ValueChanged="v => _prompt.Value = v ?? string.Empty"
+                                         Placeholder="Ask AwAUI Assistant anything (Enter to send, Shift+Enter for newline)..." />
                 </PromptInputBody>
                 <PromptInputFooter>
                     <PromptInputTools>
                         <Badge Variant="BadgeVariant.Outline">@_model.Value</Badge>
                     </PromptInputTools>
-                    <PromptInputSubmit OnClick="_ => SendPrompt()" />
+                    <PromptInputSubmit />
                 </PromptInputFooter>
             </PromptInput>
         </ChatFooter>
@@ -138,7 +180,7 @@
                         <TraceDuration Duration="2.9 s" />
                     </TraceCollapsibleTrigger>
                     <TraceCollapsibleContent>
-                        <text class="ex-muted text-xs">67 core components + 21 AI Elements compiled with 0 warnings.</text>
+                        <text class="ex-muted text-xs">67 core components + 24 AI Elements compiled with 0 warnings.</text>
                     </TraceCollapsibleContent>
                 </TraceCollapsible>
                 <TraceLine Status="TraceStatusKind.Running">
@@ -147,6 +189,34 @@
                     <TraceDuration Duration="..." />
                 </TraceLine>
             </Trace>
+        </CardContent>
+    </Card>
+
+    <Card>
+        <CardHeader>
+            <CardTitle>Artifact &amp; Shimmer</CardTitle>
+            <CardDescription>A generated file panel with header actions, plus streaming placeholder text.</CardDescription>
+        </CardHeader>
+        <CardContent>
+            <Artifact Class="h-52">
+                <ArtifactHeader>
+                    <div class="flex min-w-0 flex-col gap-0.5">
+                        <ArtifactTitle>theme-tokens.css</ArtifactTitle>
+                        <ArtifactDescription>
+                            <Shimmer Text="Generating Zinc + Blue preset..." Active="@_generating.Value" />
+                        </ArtifactDescription>
+                    </div>
+                    <ArtifactActions>
+                        <MessageAction Label="Toggle generating" OnClick="_ => _generating.Value = !_generating.Value">
+                            <Svg Document="@(_generating.Value ? LucideIcons.LoaderCircle : LucideIcons.RefreshCw)" />
+                        </MessageAction>
+                        <MessageAction Label="Copy" OnClick="_ => CopyResponse()">
+                            <Svg Document="@LucideIcons.Copy" />
+                        </MessageAction>
+                    </ArtifactActions>
+                </ArtifactHeader>
+                <ArtifactContent Class="font-mono text-xs leading-relaxed whitespace-pre">@ThemePreview</ArtifactContent>
+            </Artifact>
         </CardContent>
     </Card>
 </div>
@@ -164,6 +234,11 @@
     public ToastStore? Toasts { get; set; }
 
     readonly State<string> _model = new("gemini-pro");
+    readonly State<bool> _generating = new(true);
+
+    static readonly string ThemePreview = ShadcnTheme.GenerateCss(ShadcnBaseColor.Zinc, ShadcnAccentColor.Blue);
+
+    void CopyResponse() => Toasts?.Info("Copied", "Response copied to clipboard.");
     readonly State<string> _prompt = new("");
     readonly State<IReadOnlyList<LiveMsg>> _liveMessages = new(Array.Empty<LiveMsg>());
     int _nextMsgId = 1;

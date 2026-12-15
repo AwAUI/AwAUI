@@ -176,6 +176,7 @@ The `awaui` CLI (`src/tools/AwAUI.Cli`) provides project scaffolding, Shadcn com
 | `awaui add [options] [components...]` | Install Shadcn/AwAUI components into your project's component directory. |
 | `awaui diff [options] [components...]` | Compare local component files against the registry (exits `1` if differences exist, `0` if clean). |
 | `awaui build [options] [project-or-dir]` | Run `.awaui` + CSS checks, then invoke `dotnet build`. |
+| `awaui package [options] [project-or-dir]` | `dotnet publish`, then lay out a macOS `.app`, Linux AppDir or Windows app folder + `.manifest` + Inno Setup `.iss`. |
 | `awaui compile [options] <paths...>` | Compile `.awaui` files into generated C# (stdout by default, or `-o <dir>`). |
 | `awaui format [--check] <paths...>` | Format `.awaui` files (`--check` exits with code `2` if any file needs formatting). |
 | `awaui check <paths...>` | Compile `.awaui` files and report all diagnostics (exits `1` on errors). |
@@ -220,6 +221,22 @@ Options for `awaui init`:
 awaui build --check-only
 awaui build -c Release --no-restore
 ```
+
+**Package a desktop app for distribution:**
+
+```sh
+awaui package --target macos --icon App.icns --url-scheme myapp --file-ext mydoc --sign "Developer ID Application: …" --dmg
+awaui package --target linux -r linux-x64 --icon icon.png --appimage
+awaui package --target windows -r win-x64 --icon App.ico --installer
+```
+
+`awaui package` publishes into `obj/awaui-package/…` and writes the package to `bin/<config>/package/<rid>` (override with `-o`).
+App metadata defaults to the project's `AssemblyName`, `Version`, `ApplicationTitle`/`Product` and `ApplicationId`
+(falling back to `com.example.<assemblyname>`); override with `--app-id`, `--name`, `--version`.
+`--url-scheme` and `--file-ext <ext>[=<mime>]` register URL protocols and file associations on every platform
+(Info.plist `CFBundleURLTypes`/`CFBundleDocumentTypes`, `.desktop` `MimeType=` + shared-mime-info, HKCU registry entries in the `.iss`).
+`codesign`, `hdiutil`, `appimagetool` and `iscc` are only run when their flag is given and the tool is on `PATH`; otherwise the command to run is printed.
+Run `awaui package --help` for all options.
 
 ---
 

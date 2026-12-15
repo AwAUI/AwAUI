@@ -231,7 +231,7 @@ internal sealed class ScrollManager
     void UpdateScrollbarOpacity(ScrollController c, double now)
     {
         float target;
-        if (_p.EffectiveScrollbarStyle != ScrollbarStyle.Overlay) target = 0;
+        if (_p.EffectiveScrollbarStyle != ScrollbarStyle.Overlay || ScrollCss.Width(c) == ScrollbarWidth.None) target = 0;
         else if (c.IsScrolling || c._scrollbarHover != 0 || c._scrollbarPressed != 0) target = 1;
         else
         {

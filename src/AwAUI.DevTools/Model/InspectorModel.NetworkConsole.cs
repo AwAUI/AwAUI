@@ -158,7 +158,7 @@ internal sealed partial class InspectorModel
                 return;
             }
             // 若在异步启用期间用户已经切离了 Network Tab，立即停用，绝不残留后台拦截
-            if (ActivePanel != PanelTab.Network)
+            if (ActivePanel != PanelTab.Network && !(ActivePanel == PanelTab.Performance && LinkEvents))
             {
                 _networkEnabled = false;
                 NetworkRecording = false;

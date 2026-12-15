@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    应用托管与 DI 桥接（design/59 §3，D99）：
+    - 以 BCL System.IServiceProvider 为唯一边界，零第三方依赖；外部容器（如 Microsoft.Extensions.DependencyInjection）
+      构建出的 IServiceProvider 可直接传入；
+    - 内置零反射、NativeAOT 安全的轻量容器 AwAuiServiceCollection（Singleton / Scoped / Transient、IEnumerable<T>、作用域与逆序释放）；
+    - AwAuiHost / AwAuiHostBuilder / AwAuiHostedService 托管后台服务，随桌面应用生命周期启动与停止；
+    - 组件经 ServiceProviderContext 与 UseService<T>() / TryUseService<T>() 解析服务。
+    引用 AwAUI.Desktop 只为 AwAppBuilder 扩展方法；AwAUI.Desktop 本身平台中立。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Extensions.Hosting</RootNamespace>
+    <Description>Zero-dependency, reflection-free dependency injection and application hosting bridge for AwAUI: a NativeAOT-safe lightweight container, hosted services, and IServiceProvider integration for components and AwAppBuilder.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AwAUI.Extensions.Hosting.UnitTests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="../AwAUI.Desktop/AwAUI.Desktop.csproj" />
+  </ItemGroup>
+</Project>

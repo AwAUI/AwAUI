@@ -183,6 +183,13 @@ public interface IWin32WindowSurface
 
     /// <summary>通知窗口表面本次绘制周期已由 GPU 交换链执行 <c>Present</c>（含 VSync 节拍），避免未呈现帧跳过节拍导致空转。</summary>
     void NotifyGpuFramePresented() { }
+
+    /// <summary>
+    /// 窗口是否需要逐像素透明合成交换链（启用 <c>TransparentBackground</c> 或系统 Mica / Acrylic 材质时为 true）。
+    /// 为 true 时，D3D11 后端优先走 DirectComposition（<c>CreateSwapChainForComposition</c> + <c>DXGI_ALPHA_MODE_PREMULTIPLIED</c>），
+    /// 使透明像素透出底层桌面或 DWM 材质；不可用时自动回退标准 HWND 交换链。
+    /// </summary>
+    bool RequiresCompositionSwapChain => false;
 }
 
 /// <summary>

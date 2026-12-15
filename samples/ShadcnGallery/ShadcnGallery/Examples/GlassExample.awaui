@@ -102,7 +102,7 @@
         0 => $"backdrop-filter: blur({_blurPx.Value}px) saturate(180%) brightness(1.06) + specular rim",
         1 => "Pure rgba() translucent fill — zero offscreen pass",
         2 => "opacity: 0.78 — offscreen PushLayer / PopLayer isolation",
-        _ => "mix-blend-mode: overlay — DstCopy + shader blend",
+        _ => "mix-blend-mode: screen — DstCopy + shader blend",
     };
 
     static string TileTitle(int i) => (i % 6) switch
@@ -273,7 +273,7 @@
     }
 
     .gl-tile-blend {
-        mix-blend-mode: overlay;
+        mix-blend-mode: screen;
         background-color: rgba(255, 255, 255, 0.55);
         border: 1px solid rgba(255, 255, 255, 0.45);
     }

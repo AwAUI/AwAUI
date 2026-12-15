@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="$(RepoRoot)build/Tests.props" />
+  <ItemGroup>
+    <!-- AwAppBuilder 的单实例 / 激活装配用无头平台验证（design/59） -->
+    <ProjectReference Include="../../src/Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
+  </ItemGroup>
 
   <!-- ProjectReference 不会自动导入 NuGet buildTransitive；按宿主系统显式导入同一文件，验证注入后的启动注册行为。 -->
   <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">

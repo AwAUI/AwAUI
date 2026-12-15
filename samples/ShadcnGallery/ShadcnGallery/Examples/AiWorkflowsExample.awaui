@@ -24,6 +24,7 @@
         </CardContent>
     </Card>
 
+    <text class="ex-section-title">Plan, Confirmation &amp; Queue</text>
     <div class="ex-grid-2">
         <Plan DefaultOpen="true">
             <PlanHeader>
@@ -31,7 +32,10 @@
                     <PlanTitle>Execution Plan</PlanTitle>
                     <PlanDescription>Align layout with ui.shadcn.com and fill component gaps.</PlanDescription>
                 </div>
-                <Badge Variant="BadgeVariant.Secondary">3 / 3</Badge>
+                <div class="ex-row">
+                    <Badge Variant="BadgeVariant.Secondary">3 / 3</Badge>
+                    <PlanTrigger />
+                </div>
             </PlanHeader>
             <PlanContent>
                 <AiTask DefaultOpen="true">
@@ -53,7 +57,17 @@
         <div class="ex-stack">
             <Confirmation State="@_confirmState.Value">
                 <ConfirmationTitle>Allow running package publish script?</ConfirmationTitle>
-                <text class="ex-muted">Status: @_confirmState.Value</text>
+                <ConfirmationRequest>
+                    <text>Review target artifacts before approving execution.</text>
+                </ConfirmationRequest>
+                <ConfirmationAccepted>
+                    <Svg Document="@LucideIcons.CircleCheck" Class="size-3.5" />
+                    <text>Approved — publish step queued.</text>
+                </ConfirmationAccepted>
+                <ConfirmationRejected>
+                    <Svg Document="@LucideIcons.OctagonX" Class="size-3.5" />
+                    <text>Rejected — script execution cancelled.</text>
+                </ConfirmationRejected>
                 <ConfirmationActions>
                     <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" @onclick="() => SetConfirm(ConfirmationState.Rejected)">Reject</Button>
                     <Button Size="ButtonSize.Sm" @onclick="() => SetConfirm(ConfirmationState.Approved)">Approve</Button>
@@ -73,6 +87,7 @@
         </div>
     </div>
 
+    <text class="ex-section-title">File Tree &amp; Terminal</text>
     <div class="ex-grid-2">
         <FileTree>
             <FileTreeFolder Name="src/AwAUI.Shadcn" DefaultOpen="true">
@@ -85,6 +100,7 @@
         <Terminal Title="dotnet test · zsh" Output="$ dotnet test tests/AwAUI.Samples.Tests&#10;Passed! Failed: 0, Passed: 16, Total: 16" />
     </div>
 
+    <text class="ex-section-title">Test Results, Subagent &amp; Stack Trace</text>
     <div class="ex-grid-2">
         <TestResults Passed="15" Failed="0" Skipped="1" Duration="1.8s">
             <TestCase Name="ShadcnGallery_every_page_renders" Status="TestCaseStatus.Passed" Duration="420ms" />
@@ -138,10 +154,32 @@
             Kind = QuestionnaireQuestionKind.SingleChoice,
             Options =
             [
-                new() { Value = "gpu", Label = "GPU RHI (Metal / D3D11 / Vulkan)" },
-                new() { Value = "software", Label = "CPU SIMD Software Rasterizer" },
-                new() { Value = "wasm", Label = "Browser WebAssembly (WebGL2)" },
+                new() { Value = "gpu", Label = "GPU RHI (Metal / D3D11 / Vulkan)", Description = "Hardware-accelerated compositing with full shader effects." },
+                new() { Value = "software", Label = "CPU SIMD Software Rasterizer", Description = "Zero GPU dependency for headless CI and remote desktops." },
+                new() { Value = "wasm", Label = "Browser WebAssembly (WebGL2)", Description = "Publish directly to browsers with .NET WASM AOT." },
             ],
+        },
+        new()
+        {
+            Id = "features",
+            Prompt = "Which UI modules should be enabled?",
+            Description = "Select one or more component packages to include.",
+            Kind = QuestionnaireQuestionKind.MultipleChoice,
+            Options =
+            [
+                new() { Value = "shadcn", Label = "Core Shadcn Components", Description = "Dialogs, forms, navigation, tables, and charts." },
+                new() { Value = "ai", Label = "AI Elements", Description = "Chat, reasoning traces, tool calls, plans, and terminals." },
+                new() { Value = "rtl", Label = "RTL & Multi-Theme Tokens", Description = "OKLCH palettes, radius presets, and logical CSS." },
+            ],
+        },
+        new()
+        {
+            Id = "notes",
+            Prompt = "Any custom theme tokens or layout notes?",
+            Description = "Optional freeform instructions for the setup generator.",
+            Kind = QuestionnaireQuestionKind.Freeform,
+            Skippable = true,
+            Placeholder = "e.g. Slate dark base with Violet accent and 0.5rem radius...",
         },
     ];
 

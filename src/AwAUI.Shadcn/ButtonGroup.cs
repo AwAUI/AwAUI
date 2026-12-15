@@ -46,6 +46,7 @@ public sealed partial class ButtonGroupSeparator : Component
         "data-[orientation=vertical]:h-full data-[orientation=vertical]:w-px";
 
     public SeparatorOrientation Orientation { get; set; } = SeparatorOrientation.Vertical;
+    public bool Decorative { get; set; } = true;
     public string? Class { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
@@ -55,8 +56,9 @@ public sealed partial class ButtonGroupSeparator : Component
         var separator = StaticParts.Style(new Div(), "button-group-separator",
             TailwindMerge.Cn(SeparatorBase, "relative m-0! self-stretch bg-input data-[orientation=vertical]:h-auto"),
             Class, Rest);
-        if (separator.Role == Role.None) separator.Role = Role.Presentation;
-        separator.Attributes["aria-hidden"] ??= "true";
+        if (separator.Role == Role.None) separator.Role = Decorative ? Role.Presentation : Role.Separator;
+        if (Decorative) separator.Attributes["aria-hidden"] ??= "true";
+        else separator.Attributes["aria-orientation"] ??= vertical ? "vertical" : "horizontal";
         separator.Attributes["data-orientation"] ??= vertical ? "vertical" : "horizontal";
         return separator;
     }

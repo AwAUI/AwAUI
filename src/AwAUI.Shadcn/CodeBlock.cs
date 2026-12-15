@@ -38,6 +38,10 @@ public sealed partial class CodeBlock : Component
     public string? Language { get; set; }
     public string? FileName { get; set; }
     public bool ShowLineNumbers { get; set; } = true;
+    /// <summary>First line number shown in the gutter (and used for <see cref="HighlightLines"/>). Defaults to 1.</summary>
+    public int StartingLineNumber { get; set; } = 1;
+    /// <summary>Optional CSS max-height for the code viewport (e.g. <c>"300px"</c> or <c>"24rem"</c>); enables vertical scrolling when exceeded.</summary>
+    public string? MaxHeight { get; set; }
     public bool ShowCopy { get; set; } = true;
     public bool Wrap { get; set; }
     /// <summary>Enables built-in lightweight syntax highlighting when <see cref="Language"/> is recognized. Defaults to true.</summary>
@@ -115,7 +119,7 @@ public sealed partial class CodeBlock : Component
     static readonly string s_copyButtonClass = TailwindMerge.Cn(CopyClass);
     static readonly string s_linesWrapClass = TailwindMerge.Cn("overflow-x-auto p-4 text-sm", "whitespace-pre-wrap break-words");
     static readonly string s_linesNoWrapClass = TailwindMerge.Cn("overflow-x-auto p-4 text-sm", "whitespace-pre");
-    static readonly string s_codeWrapClass = TailwindMerge.Cn(CodeClass, "whitespace-pre-wrap break-words");
+    static readonly string s_codeWrapClass = TailwindMerge.Cn(CodeClass, "min-w-0 flex-1 whitespace-pre-wrap break-words");
     static readonly string s_codeNoWrapClass = TailwindMerge.Cn(CodeClass, "whitespace-pre");
 
     Div BuildLines()
@@ -124,6 +128,7 @@ public sealed partial class CodeBlock : Component
         var lines = new Div
         {
             Class = wrap ? s_linesWrapClass : s_linesNoWrapClass,
+            Style = string.IsNullOrWhiteSpace(MaxHeight) ? null : "max-height: " + MaxHeight!.Trim() + "; overflow-y: auto",
         };
         lines.Attributes["data-slot"] = "code-block-lines";
 
@@ -132,9 +137,11 @@ public sealed partial class CodeBlock : Component
         string rawCode = Code ?? "";
         string lang = highlight ? (Language ?? "").Trim().ToLowerInvariant() : "";
         var tokenLines = GetOrTokenizeLines(rawCode, lang, highlight);
+        int startLine = StartingLineNumber;
         for (int index = 0; index < tokenLines.Length; index++)
         {
-            bool highlightedLine = HighlightLines is not null && HighlightLines.Contains(index + 1);
+            int lineNumber = startLine + index;
+            bool highlightedLine = HighlightLines is not null && HighlightLines.Contains(lineNumber);
             var line = new Div
             {
                 Key = Node.BoxKey(index),
@@ -146,7 +153,7 @@ public sealed partial class CodeBlock : Component
             if (highlightedLine) line.Attributes["data-highlighted"] = "true";
             if (ShowLineNumbers)
             {
-                var number = new Span((index + 1).ToString(CultureInfo.InvariantCulture)) { Class = LineNumberClass };
+                var number = new Span(lineNumber.ToString(CultureInfo.InvariantCulture)) { Class = LineNumberClass };
                 number.Attributes["data-slot"] = "code-block-line-number";
                 number.Attributes["aria-hidden"] = "true";
                 line.Children.Add(number);
@@ -177,9 +184,13 @@ public sealed partial class CodeBlock : Component
             return _cachedTokenLines;
         }
 
-        string[] source = rawCode.Split(new[] { '\n' }, StringSplitOptions.None);
+        string normalized = rawCode.IndexOf('\r') >= 0
+            ? rawCode.Replace("\r\n", "\n").Replace('\r', '\n')
+            : rawCode;
+        string[] source = normalized.Split(new[] { '\n' }, StringSplitOptions.None);
         var result = new (string? Class, string Text)[source.Length][];
         var scratch = highlight ? new List<(string? Class, string Text)>(16) : null;
+        bool inBlockComment = false;
         for (int i = 0; i < source.Length; i++)
         {
             if (!highlight || source[i].Length == 0)
@@ -188,7 +199,7 @@ public sealed partial class CodeBlock : Component
                 continue;
             }
             scratch!.Clear();
-            TokenizeLine(scratch, source[i], lang);
+            TokenizeLine(scratch, source[i], lang, ref inBlockComment);
             result[i] = scratch.ToArray();
         }
         _cachedCode = rawCode;
@@ -205,23 +216,79 @@ public sealed partial class CodeBlock : Component
         "new", "return", "if", "else", "for", "foreach", "while", "switch", "case", "break", "continue", "true", "false",
         "null", "async", "await", "override", "virtual", "const", "get", "set", "in", "out", "ref", "this", "base",
         "import", "export", "from", "function", "let", "type", "default", "extends", "implements", "typeof", "try", "catch",
+        "finally", "throw", "yield", "where", "select", "abstract", "params", "object", "decimal", "long", "short", "byte",
+    };
+
+    static readonly HashSet<string> s_pythonKeywords = new(StringComparer.Ordinal)
+    {
+        "def", "class", "return", "if", "elif", "else", "for", "while", "break", "continue", "pass", "in", "not", "and",
+        "or", "is", "None", "True", "False", "import", "from", "as", "with", "try", "except", "finally", "raise", "lambda",
+        "yield", "async", "await", "global", "nonlocal", "assert", "del", "match", "case",
+    };
+
+    static readonly HashSet<string> s_sqlKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "CREATE", "TABLE", "DROP",
+        "ALTER", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "ON", "AS", "AND", "OR", "NOT", "NULL",
+        "IS", "ORDER", "BY", "GROUP", "HAVING", "LIMIT", "OFFSET", "DISTINCT", "UNION", "ALL", "PRIMARY", "KEY",
+        "FOREIGN", "REFERENCES", "INDEX", "BEGIN", "COMMIT", "ROLLBACK", "ASC", "DESC", "CASE", "WHEN", "THEN", "ELSE",
+        "END", "IN", "LIKE", "BETWEEN", "EXISTS", "COUNT", "SUM", "AVG", "MIN", "MAX", "TRUE", "FALSE",
+    };
+
+    static readonly HashSet<string> s_jsonKeywords = new(StringComparer.Ordinal)
+    {
+        "true", "false", "null",
+    };
+
+    static readonly HashSet<string> s_bashKeywords = new(StringComparer.Ordinal)
+    {
+        "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function",
+        "local", "export", "echo", "exit", "return", "cd", "set", "unset", "readonly", "source", "shift", "trap",
+        "true", "false",
     };
 
 #if NET9_0_OR_GREATER
     static readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> s_keywordSpanLookup =
         s_codeKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
+    static readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> s_pythonSpanLookup =
+        s_pythonKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
+    static readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> s_sqlSpanLookup =
+        s_sqlKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
+    static readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> s_jsonSpanLookup =
+        s_jsonKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
+    static readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> s_bashSpanLookup =
+        s_bashKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
 #endif
 
-    static bool IsKeyword(string line, int start, int length)
+    static bool IsKeyword(string line, int start, int length, string lang)
     {
 #if NET9_0_OR_GREATER
-        return s_keywordSpanLookup.Contains(line.AsSpan(start, length));
+        var span = line.AsSpan(start, length);
+        return lang switch
+        {
+            "python" or "py" => s_pythonSpanLookup.Contains(span),
+            "sql" => s_sqlSpanLookup.Contains(span),
+            "json" or "jsonc" => s_jsonSpanLookup.Contains(span),
+            "bash" or "sh" or "shell" or "zsh" => s_bashSpanLookup.Contains(span),
+            _ => s_keywordSpanLookup.Contains(span),
+        };
 #else
-        return s_codeKeywords.Contains(line.Substring(start, length));
+        var word = line.Substring(start, length);
+        return lang switch
+        {
+            "python" or "py" => s_pythonKeywords.Contains(word),
+            "sql" => s_sqlKeywords.Contains(word),
+            "json" or "jsonc" => s_jsonKeywords.Contains(word),
+            "bash" or "sh" or "shell" or "zsh" => s_bashKeywords.Contains(word),
+            _ => s_codeKeywords.Contains(word),
+        };
 #endif
     }
 
-    static void TokenizeLine(List<(string? Class, string Text)> target, string line, string lang)
+    static bool SupportsBlockComments(string lang) =>
+        lang is not ("json" or "yaml" or "yml" or "bash" or "sh" or "shell" or "zsh" or "python" or "py" or "toml");
+
+    static void TokenizeLine(List<(string? Class, string Text)> target, string line, string lang, ref bool inBlockComment)
     {
         int i = 0;
         int len = line.Length;
@@ -237,13 +304,49 @@ public sealed partial class CodeBlock : Component
             target.Add((cls, text));
         }
 
+        if (inBlockComment)
+        {
+            int closeIdx = line.IndexOf("*/", StringComparison.Ordinal);
+            if (closeIdx < 0)
+            {
+                Emit(line, "text-muted-foreground italic");
+                return;
+            }
+            Emit(line.Substring(0, closeIdx + 2), "text-muted-foreground italic");
+            inBlockComment = false;
+            i = closeIdx + 2;
+            plainStart = i;
+        }
+
+        bool blockComments = SupportsBlockComments(lang);
+        bool hashComments = lang is "bash" or "sh" or "shell" or "zsh" or "yaml" or "yml" or "python" or "py" or "toml";
+        bool sqlComments = lang is "sql";
+
         while (i < len)
         {
             char c = line[i];
 
-            // Line comments (// or # in bash/css/yaml)
-            if ((c == '/' && i + 1 < len && line[i + 1] == '/')
-                || (c == '#' && lang is "bash" or "sh" or "shell" or "yaml" or "yml"))
+            // Multi-line block comments (/* ... */)
+            if (blockComments && c == '/' && i + 1 < len && line[i + 1] == '*')
+            {
+                FlushPlain(i);
+                int closeIdx = line.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                if (closeIdx < 0)
+                {
+                    Emit(line.Substring(i), "text-muted-foreground italic");
+                    inBlockComment = true;
+                    return;
+                }
+                Emit(line.Substring(i, closeIdx + 2 - i), "text-muted-foreground italic");
+                i = closeIdx + 2;
+                plainStart = i;
+                continue;
+            }
+
+            // Line comments (//, # in bash/python/yaml/toml, -- in sql)
+            if ((c == '/' && i + 1 < len && line[i + 1] == '/' && lang != "json")
+                || (c == '#' && hashComments)
+                || (c == '-' && i + 1 < len && line[i + 1] == '-' && sqlComments))
             {
                 FlushPlain(i);
                 Emit(line.Substring(i), "text-muted-foreground italic");
@@ -300,7 +403,7 @@ public sealed partial class CodeBlock : Component
                 int start = i++;
                 while (i < len && (char.IsLetterOrDigit(line[i]) || line[i] == '_')) i++;
                 int wordLen = i - start;
-                if (IsKeyword(line, start, wordLen))
+                if (IsKeyword(line, start, wordLen, lang))
                 {
                     FlushPlain(start);
                     Emit(line.Substring(start, wordLen), "text-sky-600 dark:text-sky-400");

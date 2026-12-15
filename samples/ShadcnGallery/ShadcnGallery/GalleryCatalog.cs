@@ -45,7 +45,7 @@ public static class GalleryCatalog
             (_, navigate) => new IntroductionDoc { Navigate = navigate }),
 
         new("components", "Get Started", "Docs", "Components",
-            "Complete directory of all 67 core shadcn/ui components and 21 AI Elements in AwAUI.Shadcn.",
+            "Complete directory of all 67 core shadcn/ui components and 24 AI Elements in AwAUI.Shadcn.",
             "ComponentsIndexDoc.awaui",
             ["Core Components (67)", "AI Elements (21)"],
             (_, navigate) => new ComponentsIndexDoc { Navigate = navigate }),
@@ -124,20 +124,20 @@ public static class GalleryCatalog
         new("typography", "Components", "Typography", "Typography",
             "Styles for headings, paragraphs, blockquotes, lists, inline code, and supporting text scales.",
             "TypographyExample.awaui",
-            ["Headings & Lead", "Body, Blockquote & Code", "Lists & Text Scale"],
+            ["Headings & Lead", "Body, Blockquote & Inline Code", "Lists & Text Scale"],
             (_, _) => new TypographyExample()),
 
         // AI Elements
         new("ai", "AI Elements", "AI Conversation", "AI Conversation & Elements",
-            "Chat, Bubble, Message, MessageScroller, Attachment, Marker, PromptInput, Suggestions, ModelSelector, Reasoning, Sources, InlineCitation, and Trace.",
+            "Chat, Bubble, Message, MessageActions, MessageScroller, Attachment, Marker, PromptInput, Suggestions, ModelSelector, Reasoning, Sources, InlineCitation, Trace, Artifact, and Shimmer.",
             "AiExample.awaui",
-            ["Execution Trace"],
+            ["Execution Trace", "Artifact & Shimmer"],
             (toasts, _) => new AiExample { Toasts = toasts }),
 
         new("ai-workflows", "AI Elements", "AI Agents", "AI Workflows & Tools",
             "ChainOfThought, Tool, Plan, Confirmation, Checkpoint, AiContext, AiTask, Queue, FileTree, Terminal, StackTrace, TestResults, Subagent, and Questionnaire.",
             "AiWorkflowsExample.awaui",
-            ["Chain of Thought & Tool Invocation", "Interactive Questionnaire"],
+            ["Chain of Thought & Tool Invocation", "Plan, Confirmation & Queue", "File Tree & Terminal", "Test Results, Subagent & Stack Trace", "Interactive Questionnaire"],
             (toasts, _) => new AiWorkflowsExample { Toasts = toasts }),
 
         // Extras
@@ -156,7 +156,7 @@ public static class GalleryCatalog
 
     public static readonly IReadOnlyList<GalleryPageGroup> GroupedPages = BuildGroups(Pages);
 
-    /// <summary>Official shadcn/ui documentation sidebar hierarchy (Sections, Blocks, 67 Components, 21 AI Elements).</summary>
+    /// <summary>Official shadcn/ui documentation sidebar hierarchy (Sections, Blocks, 67 Components, 24 AI Elements).</summary>
     public static readonly IReadOnlyList<SidebarGroup> SidebarGroups =
     [
         new("Sections",
@@ -211,7 +211,7 @@ public static class GalleryCatalog
             new("comp:hover-card", "Hover Card", "overlays", "Popover, Hover Card, Tooltip, Rich Menus & Sonner"),
             new("comp:input", "Input", "forms", "Profile Settings"),
             new("comp:input-group", "Input Group", "forms", "Input Group & Native Select"),
-            new("comp:input-otp", "Input OTP", "forms", "Combobox & Date Picker"),
+            new("comp:input-otp", "Input OTP", "forms", "Profile Settings"),
             new("comp:item", "Item", "cards", "Item List"),
             new("comp:kbd", "Kbd", "buttons", "Badges, Toggle, Toggle Group & Kbd"),
             new("comp:label", "Label", "forms", "Profile Settings"),
@@ -249,27 +249,30 @@ public static class GalleryCatalog
         new("AI Elements",
         [
             new("ai:intro", "Introduction", "ai"),
-            new("ai:chain-of-thought", "Chain of Thought", "ai-workflows"),
+            new("ai:artifact", "Artifact", "ai", "Artifact & Shimmer"),
+            new("ai:chain-of-thought", "Chain of Thought", "ai-workflows", "Chain of Thought & Tool Invocation"),
             new("ai:chat", "Chat", "ai"),
-            new("ai:checkpoint", "Checkpoint", "ai-workflows"),
-            new("ai:confirmation", "Confirmation", "ai-workflows"),
-            new("ai:context", "Context", "ai-workflows"),
-            new("ai:file-tree", "File Tree", "ai-workflows"),
+            new("ai:checkpoint", "Checkpoint", "ai-workflows", "Plan, Confirmation & Queue"),
+            new("ai:confirmation", "Confirmation", "ai-workflows", "Plan, Confirmation & Queue"),
+            new("ai:context", "Context", "ai-workflows", "Plan, Confirmation & Queue"),
+            new("ai:file-tree", "File Tree", "ai-workflows", "File Tree & Terminal"),
             new("ai:inline-citation", "Inline Citation", "ai"),
             new("ai:message", "Message", "ai"),
+            new("ai:message-actions", "Message Actions", "ai"),
             new("ai:model-selector", "Model Selector", "ai"),
-            new("ai:plan", "Plan", "ai-workflows"),
+            new("ai:plan", "Plan", "ai-workflows", "Plan, Confirmation & Queue"),
             new("ai:prompt-input", "Prompt Input", "ai"),
-            new("ai:queue", "Queue", "ai-workflows"),
+            new("ai:queue", "Queue", "ai-workflows", "Plan, Confirmation & Queue"),
             new("ai:reasoning", "Reasoning", "ai"),
+            new("ai:shimmer", "Shimmer", "ai", "Artifact & Shimmer"),
             new("ai:sources", "Sources", "ai"),
-            new("ai:stack-trace", "Stack Trace", "ai-workflows"),
-            new("ai:subagent", "Subagent", "ai-workflows"),
+            new("ai:stack-trace", "Stack Trace", "ai-workflows", "Test Results, Subagent & Stack Trace"),
+            new("ai:subagent", "Subagent", "ai-workflows", "Test Results, Subagent & Stack Trace"),
             new("ai:suggestion", "Suggestion", "ai"),
-            new("ai:task", "Task", "ai-workflows"),
-            new("ai:terminal", "Terminal", "ai-workflows"),
-            new("ai:test-results", "Test Results", "ai-workflows"),
-            new("ai:tool", "Tool", "ai-workflows"),
+            new("ai:task", "Task", "ai-workflows", "Plan, Confirmation & Queue"),
+            new("ai:terminal", "Terminal", "ai-workflows", "File Tree & Terminal"),
+            new("ai:test-results", "Test Results", "ai-workflows", "Test Results, Subagent & Stack Trace"),
+            new("ai:tool", "Tool", "ai-workflows", "Chain of Thought & Tool Invocation"),
         ]),
     ];
 

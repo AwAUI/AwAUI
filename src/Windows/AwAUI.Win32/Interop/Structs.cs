@@ -310,3 +310,31 @@ internal unsafe struct NOTIFYICONDATAW
     public Guid guidItem;
     public IntPtr hBalloonIcon;
 }
+
+/// <summary>MARGINS（uxtheme.h / dwmapi.h）：DwmExtendFrameIntoClientArea 的四边像素边距（全 -1 表示整窗玻璃化）。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct MARGINS
+{
+    public int cxLeftWidth;
+    public int cxRightWidth;
+    public int cyTopHeight;
+    public int cyBottomHeight;
+
+    public MARGINS(int left, int right, int top, int bottom)
+    {
+        cxLeftWidth = left;
+        cxRightWidth = right;
+        cyTopHeight = top;
+        cyBottomHeight = bottom;
+    }
+}
+
+/// <summary>NCCALCSIZE_PARAMS（winuser.h）：WM_NCCALCSIZE（wParam != 0）传入的非客户区计算参数。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NCCALCSIZE_PARAMS
+{
+    public RECT rgrc0;
+    public RECT rgrc1;
+    public RECT rgrc2;
+    public IntPtr lppos;
+}

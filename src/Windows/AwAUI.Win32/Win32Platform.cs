@@ -56,6 +56,9 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
     readonly Dictionary<int, Win32TrayIcon> _trayIcons = new();
     readonly uint _taskbarCreatedMessage;
     int _nextTrayId;
+    Win32GlobalHotKeyService? _hotKeys;
+
+    const uint WM_HOTKEY = 0x0312;
 
     /// <summary>OLE（STA）是否可用；惰性初始化（拖放首次使用时再加载 ole32/combase），不可用时退化为 null / 拒绝。</summary>
     internal bool OleAvailable => EnsureOleInitialized();
@@ -171,6 +174,11 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
             return (T)(object)(_trayProvider ??= new Win32TrayIconProvider(this));
         if (typeof(T) == typeof(NotificationService))
             return Notifications as T;
+        if (typeof(T) == typeof(GlobalHotKeyService))
+            return (T)(object)(_hotKeys ??= new Win32GlobalHotKeyService(this));
+        // 激活 / 首选项 / 安全存储是进程级单例（design/59，D94–D97）
+        if (DesktopServices.GetService<T>(this, static appId => new Win32SecureStorage(appId)) is { } desktop)
+            return desktop;
         return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T ?? Notifications as T;
     }
 
@@ -341,6 +349,8 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
                 foreach (var win in _windows.ToArray())
                     win.Close();
             }
+            _hotKeys?.Dispose();
+            _hotKeys = null;
             if (_trayWindow != IntPtr.Zero)
             {
                 User32.DestroyWindow(_trayWindow);
@@ -387,6 +397,7 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
                 if (msg == WM_AWAUI_DRAIN) { p._dispatcher.Drain(); return IntPtr.Zero; }
                 if (msg == WM_AWAUI_EXIT) { p._exitRequested = true; if (p._running) User32.PostQuitMessage(0); return IntPtr.Zero; }
                 if (msg == WM_AWAUI_TRAY) { p.HandleTrayMessage(wParam, lParam); return IntPtr.Zero; }
+                if (msg == WM_HOTKEY) { p._hotKeys?.HandleHotKey((int)wParam); return IntPtr.Zero; }
             }
             else if (p._trayWindow != IntPtr.Zero && hwnd == p._trayWindow)
             {

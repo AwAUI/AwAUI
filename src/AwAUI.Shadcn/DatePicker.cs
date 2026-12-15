@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using AwAUI.Controls.Primitives;
 using AwAUI.Icons.Lucide;
 using AwAUI.Layout;
@@ -8,6 +10,9 @@ using UIButton = AwAUI.UI.Button;
 using UIText = AwAUI.UI.Text;
 
 namespace AwAUI.Shadcn;
+
+/// <summary>A quick-select preset shown alongside the <see cref="DatePicker"/> calendar.</summary>
+public sealed record DatePickerPreset(string Label, DateTime? Date = null, CalendarRange? Range = null);
 
 /// <summary>
 /// A button that shows the selected date (or range) and opens a <see cref="Calendar"/> in a popover.
@@ -30,12 +35,20 @@ public sealed partial class DatePicker : Component
         "inline-flex h-8 items-center justify-center rounded-md px-2 text-sm font-medium text-muted-foreground " +
         "hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 " +
         "disabled:pointer-events-none disabled:opacity-50";
+    const string InlineClearClass =
+        "absolute top-1/2 right-2 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-xs text-muted-foreground " +
+        "hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 outline-none";
+    const string PresetsClass = "flex flex-col gap-1 border-b p-2 sm:border-r sm:border-b-0";
+    const string PresetButtonClass =
+        "inline-flex h-8 w-full items-center justify-start rounded-md px-2.5 text-sm font-normal whitespace-nowrap " +
+        "hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 outline-none";
 
     readonly ControllableState<DateTime?> _selected = new();
     readonly ControllableState<CalendarRange?> _range = new();
+    readonly ControllableState<IReadOnlyList<DateTime>?> _multiple = new();
     readonly ControllableState<bool> _open = new();
 
-    /// <summary>Selection model. <see cref="CalendarSelectionMode.Single"/> (default) or <see cref="CalendarSelectionMode.Range"/>.</summary>
+    /// <summary>Selection model. <see cref="CalendarSelectionMode.Single"/> (default), <see cref="CalendarSelectionMode.Range"/>, or <see cref="CalendarSelectionMode.Multiple"/>.</summary>
     public CalendarSelectionMode Mode { get; set; } = CalendarSelectionMode.Single;
 
     // ---------------------------------------------------------------- single mode
@@ -53,7 +66,27 @@ public sealed partial class DatePicker : Component
     public Action<DateTime?>? SelectedDateChanged { get; set; }
 
     /// <summary>Alias for <see cref="SelectedDateChanged"/>.</summary>
+    public Action<DateTime?>? OnSelectedDateChange { get; set; }
+
+    /// <summary>Alias for <see cref="SelectedDateChanged"/>.</summary>
     public Action<DateTime?>? OnSelect { get; set; }
+
+    // ---------------------------------------------------------------- multiple mode
+
+    /// <summary>Controlled set of selected dates in <see cref="CalendarSelectionMode.Multiple"/>.</summary>
+    public IReadOnlyList<DateTime>? SelectedDates { get; set; }
+
+    /// <summary>Initially selected dates in <see cref="CalendarSelectionMode.Multiple"/> (uncontrolled).</summary>
+    public IReadOnlyList<DateTime>? DefaultSelectedDates { get; set; }
+
+    /// <summary>Treats <see cref="SelectedDates"/> as controlled even when it is <c>null</c>.</summary>
+    public bool IsSelectedDatesControlled { get; set; }
+
+    /// <summary>Receives the sorted selected dates in <see cref="CalendarSelectionMode.Multiple"/>.</summary>
+    public Action<IReadOnlyList<DateTime>>? SelectedDatesChanged { get; set; }
+
+    /// <summary>Alias for <see cref="SelectedDatesChanged"/>.</summary>
+    public Action<IReadOnlyList<DateTime>>? OnSelectedDatesChange { get; set; }
 
     // ---------------------------------------------------------------- range mode
 
@@ -147,6 +180,17 @@ public sealed partial class DatePicker : Component
 
     public bool ShowYearNavigation { get; set; }
 
+    /// <summary>Optional start year forwarded to the calendar's dropdown year selector.</summary>
+    public int? FromYear { get; set; }
+
+    /// <summary>Optional end year forwarded to the calendar's dropdown year selector.</summary>
+    public int? ToYear { get; set; }
+
+    /// <summary>Optional quick-select presets rendered beside the calendar.</summary>
+    public IReadOnlyList<DatePickerPreset>? Presets { get; set; }
+
+    public string? Id { get; set; }
+
     public bool Invalid { get; set; }
 
     /// <summary>Adds a Clear action to the popover footer.</summary>
@@ -184,46 +228,71 @@ public sealed partial class DatePicker : Component
     {
         var culture = Culture ?? CultureInfo.CurrentCulture;
         bool rangeMode = Mode == CalendarSelectionMode.Range;
+        bool multipleMode = Mode == CalendarSelectionMode.Multiple;
 
+        var singleChanged = SelectedDateChanged + OnSelect + OnSelectedDateChange;
+        bool isSingleControlled = IsSelectedDateControlled
+            || SelectedDate is not null
+            || (_selected.IsControlled && singleChanged is not null);
         DateTime? selected = _selected.Sync(
-            IsSelectedDateControlled || SelectedDate is not null,
+            isSingleControlled,
             SelectedDate,
             DefaultSelectedDate,
-            SelectedDateChanged + OnSelect);
+            singleChanged);
         selected = selected?.Date;
 
         CalendarRange? controlledRange = ControlledRange();
         CalendarRange? defaultRange = DefaultRange();
+        var rangeHandler = RangeChanged + OnRangeChange;
+        bool isRangeControlled = IsRangeControlled
+            || controlledRange is not null
+            || (_range.IsControlled && rangeHandler is not null);
         CalendarRange? range = _range.Sync(
-            IsRangeControlled || controlledRange is not null,
+            isRangeControlled,
             controlledRange,
             defaultRange,
             changed =>
             {
-                var handler = RangeChanged + OnRangeChange;
-                if (handler is null) return;
-                if (changed is { } value) handler(value.Start, value.End);
-                else handler(null, null);
+                if (rangeHandler is null) return;
+                if (changed is { } value) rangeHandler(value.Start, value.End);
+                else rangeHandler(null, null);
             });
 
-        bool open = _open.Sync(Open, DefaultOpen, OpenChanged + OnOpenChange);
-        bool empty = rangeMode ? range is null : selected is null;
+        IReadOnlyList<DateTime>? controlledDates = NormalizeDates(SelectedDates);
+        IReadOnlyList<DateTime>? defaultDates = NormalizeDates(DefaultSelectedDates);
+        var multipleHandler = SelectedDatesChanged + OnSelectedDatesChange;
+        bool isMultipleControlled = IsSelectedDatesControlled
+            || controlledDates is not null
+            || (_multiple.IsControlled && multipleHandler is not null);
+        IReadOnlyList<DateTime>? multiple = _multiple.Sync(
+            isMultipleControlled,
+            controlledDates,
+            defaultDates,
+            dates => multipleHandler?.Invoke(dates ?? Array.Empty<DateTime>()));
 
-        var trigger = TabsParts.Style(new UIButton { Disabled = Disabled, Ref = Ref },
+        bool open = _open.Sync(Open, DefaultOpen, OpenChanged + OnOpenChange);
+        bool empty = rangeMode
+            ? range is null
+            : multipleMode
+                ? (multiple is null || multiple.Count == 0)
+                : selected is null;
+        bool showInlineClear = ShowClear && !empty && !Disabled;
+
+        var trigger = TabsParts.Style(new UIButton { Id = Id, Disabled = Disabled, Ref = Ref },
             "date-picker-trigger",
             Button.VariantsClass(ButtonVariant.Outline, ButtonSize.Default,
-                TriggerClass + (empty ? " " + PlaceholderClass : "")),
+                TriggerClass + (empty ? " " + PlaceholderClass : "") + (showInlineClear ? " pr-8" : "")),
             Class, Rest);
         trigger.Attributes["type"] = "button";
         trigger.Attributes["data-state"] = open ? "open" : "closed";
         trigger.Attributes["data-placeholder"] = empty ? "" : null;
         trigger.Attributes["data-empty"] = empty ? "true" : null;
         trigger.Attributes["data-disabled"] = Disabled ? "" : null;
-        trigger.Attributes["data-selection-mode"] = rangeMode ? "range" : "single";
+        trigger.Attributes["data-selection-mode"] = rangeMode ? "range" : multipleMode ? "multiple" : "single";
         trigger.Attributes["aria-disabled"] = TabsParts.Bool(Disabled);
         if (Invalid) trigger.Attributes["aria-invalid"] = "true";
         trigger.Children.Add(SelectParts.Glyph(LucideIcons.Calendar, "date-picker-icon", "size-4 shrink-0 text-muted-foreground"));
-        trigger.Children.Add(new UIText(Label(selected, range, culture)));
+        trigger.Children.Add(new UIText(Label(selected, range, multiple, culture)));
         trigger.OnKeyDown = EventComposition.Compose(trigger.OnKeyDown, e =>
         {
             if (e.DefaultPrevented || Disabled || open) return;
@@ -234,19 +303,23 @@ public sealed partial class DatePicker : Component
             }
         });
 
+        DateTime? firstMultiple = multiple is { Count: > 0 } ? multiple[0] : (DateTime?)null;
         var calendar = new Calendar
         {
-            SelectionMode = rangeMode ? CalendarSelectionMode.Range : CalendarSelectionMode.Single,
-            SelectedDate = rangeMode ? null : selected,
-            IsSelectedDateControlled = !rangeMode,
-            SelectedDateChanged = rangeMode ? null : OnDateSelected,
+            SelectionMode = Mode,
+            SelectedDate = !rangeMode && !multipleMode ? selected : null,
+            IsSelectedDateControlled = !rangeMode && !multipleMode,
+            SelectedDateChanged = !rangeMode && !multipleMode ? OnDateSelected : null,
             RangeStart = rangeMode ? range?.Start : null,
             RangeEnd = rangeMode ? range?.End : null,
             IsRangeControlled = rangeMode,
             RangeChanged = rangeMode ? OnCalendarRange : null,
+            SelectedDates = multipleMode ? multiple : null,
+            IsSelectedDatesControlled = multipleMode,
+            SelectedDatesChanged = multipleMode ? OnCalendarMultiple : null,
             DisplayDate = Month,
             DisplayDateChanged = MonthChanged,
-            DefaultDisplayDate = DefaultDisplayDate ?? selected ?? range?.Start,
+            DefaultDisplayDate = DefaultDisplayDate ?? selected ?? range?.Start ?? firstMultiple,
             NumberOfMonths = NumberOfMonths,
             MinDate = MinDate ?? FromDate,
             MaxDate = MaxDate ?? ToDate,
@@ -258,13 +331,41 @@ public sealed partial class DatePicker : Component
             ShowWeekNumbers = ShowWeekNumbers,
             CaptionLayout = CaptionLayout,
             ShowYearNavigation = ShowYearNavigation,
+            FromYear = FromYear,
+            ToYear = ToYear,
             Dir = Dir,
             Disabled = Disabled,
             Culture = culture,
             Class = "bg-transparent",
         };
 
-        var contentChildren = new NodeList { calendar };
+        var contentChildren = new NodeList();
+        if (Presets is { Count: > 0 } presets)
+        {
+            var presetList = new Div { Class = PresetsClass };
+            presetList.Attributes["data-slot"] = "date-picker-presets";
+            foreach (var preset in presets)
+            {
+                var currentPreset = preset;
+                var presetButton = TabsParts.Style(new UIButton { Disabled = Disabled },
+                    "date-picker-preset", PresetButtonClass, null, null);
+                presetButton.Attributes["type"] = "button";
+                presetButton.Children.Add(new UIText(currentPreset.Label));
+                presetButton.OnClick = EventComposition.Compose(presetButton.OnClick, e =>
+                {
+                    if (e.DefaultPrevented || Disabled) return;
+                    ApplyPreset(currentPreset);
+                });
+                presetList.Children.Add(presetButton);
+            }
+            var body = new Div { Class = "flex flex-col sm:flex-row", Children = new NodeList { presetList, calendar } };
+            contentChildren.Add(body);
+        }
+        else
+        {
+            contentChildren.Add(calendar);
+        }
+
         if (ShowClear)
         {
             var footer = new Div { Children = new NodeList { BuildClearButton() } };
@@ -284,16 +385,48 @@ public sealed partial class DatePicker : Component
             Rest = new AttributeDictionary { ["aria-label"] = ContentLabel },
         };
 
+        Node triggerNode = new PopoverTrigger { AsChild = true, Children = new NodeList { trigger } };
+        if (showInlineClear)
+        {
+            var inlineClear = new UIButton
+            {
+                Class = InlineClearClass,
+                Disabled = Disabled,
+                AriaLabel = ClearLabel,
+                TabIndex = -1,
+                Children = new NodeList { SelectParts.Glyph(LucideIcons.X, "date-picker-clear-icon", "size-3.5") },
+                OnPointerDown = e => { e.PreventDefault(); e.StopPropagation(); },
+                OnClick = e =>
+                {
+                    if (e.DefaultPrevented || Disabled) return;
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    ClearSelection();
+                },
+            };
+            inlineClear.Attributes["type"] = "button";
+            inlineClear.Attributes["data-slot"] = "date-picker-trigger-clear";
+            var wrapper = new Div { Class = "relative w-full", Children = new NodeList { triggerNode, inlineClear } };
+            wrapper.Attributes["data-slot"] = "date-picker-trigger-wrapper";
+            triggerNode = wrapper;
+        }
+
         return new Popover
         {
             Open = open,
             OnOpenChange = SetOpen,
             Children = new NodeList
             {
-                new PopoverTrigger { AsChild = true, Children = new NodeList { trigger } },
+                triggerNode,
                 content,
             },
         };
+    }
+
+    static IReadOnlyList<DateTime>? NormalizeDates(IReadOnlyList<DateTime>? dates)
+    {
+        if (dates is null) return null;
+        return dates.Select(static d => d.Date).Distinct().OrderBy(static d => d).ToList();
     }
 
     CalendarRange? ControlledRange()
@@ -310,7 +443,7 @@ public sealed partial class DatePicker : Component
         return null;
     }
 
-    string Label(DateTime? selected, CalendarRange? range, CultureInfo culture)
+    string Label(DateTime? selected, CalendarRange? range, IReadOnlyList<DateTime>? multiple, CultureInfo culture)
     {
         if (Mode == CalendarSelectionMode.Range)
         {
@@ -319,6 +452,16 @@ public sealed partial class DatePicker : Component
             var start = value.Start.ToString(format, culture);
             if (value.End is not { } end) return start;
             return start + RangeSeparator + end.ToString(format, culture);
+        }
+
+        if (Mode == CalendarSelectionMode.Multiple)
+        {
+            if (multiple is null || multiple.Count == 0) return Placeholder ?? "";
+            var multiFormat = string.IsNullOrEmpty(Format) ? "d" : Format;
+            if (multiple.Count == 1) return multiple[0].ToString(multiFormat, culture);
+            if (multiple.Count <= 3)
+                return string.Join(", ", multiple.Select(d => d.ToString(multiFormat, culture)));
+            return string.Format(culture, "{0} dates selected", multiple.Count);
         }
 
         if (selected is not { } date) return Placeholder ?? "";
@@ -336,11 +479,43 @@ public sealed partial class DatePicker : Component
         button.OnClick = EventComposition.Compose(button.OnClick, e =>
         {
             if (e.DefaultPrevented || Disabled) return;
-            _selected.Set(null);
-            _range.Set(null);
-            _open.Set(false);
+            ClearSelection();
         });
         return button;
+    }
+
+    void ClearSelection()
+    {
+        _selected.Set(null);
+        _range.Set(null);
+        _multiple.Set(Array.Empty<DateTime>());
+        _open.Set(false);
+    }
+
+    void ApplyPreset(DatePickerPreset preset)
+    {
+        if (Mode == CalendarSelectionMode.Range && preset.Range is { } range)
+        {
+            var ordered = range.Order();
+            OnCalendarRange(ordered.Start, ordered.End);
+            return;
+        }
+        if (preset.Date is { } date)
+        {
+            if (Mode == CalendarSelectionMode.Multiple)
+            {
+                OnCalendarMultiple(new[] { date.Date });
+                if (CloseOnSelect) _open.Set(false);
+            }
+            else if (Mode == CalendarSelectionMode.Range)
+            {
+                OnCalendarRange(date.Date, date.Date);
+            }
+            else
+            {
+                OnDateSelected(date.Date);
+            }
+        }
     }
 
     void OnDateSelected(DateTime? value)
@@ -354,6 +529,11 @@ public sealed partial class DatePicker : Component
         CalendarRange? range = start is null ? null : new CalendarRange(start.Value.Date, end?.Date);
         _range.Set(range);
         if (range is { IsComplete: true } && CloseOnSelect) _open.Set(false);
+    }
+
+    void OnCalendarMultiple(IReadOnlyList<DateTime> dates)
+    {
+        _multiple.Set(NormalizeDates(dates) ?? Array.Empty<DateTime>());
     }
 
     void SetOpen(bool open)

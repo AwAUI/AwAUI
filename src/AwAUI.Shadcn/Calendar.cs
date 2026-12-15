@@ -105,7 +105,13 @@ public sealed partial class Calendar : Component
     public Action<DateTime?>? SelectedDateChanged { get; set; }
 
     /// <summary>Alias for <see cref="SelectedDateChanged"/>.</summary>
+    public Action<DateTime?>? OnSelectedDateChange { get; set; }
+
+    /// <summary>Alias for <see cref="SelectedDateChanged"/>.</summary>
     public Action<DateTime?>? OnSelect { get; set; }
+
+    /// <summary>When false (default), clicking the already-selected date in single mode deselects it. When true, re-clicking keeps it selected.</summary>
+    public bool Required { get; set; }
 
     // ---------------------------------------------------------------- range
 
@@ -244,34 +250,45 @@ public sealed partial class Calendar : Component
         var culture = Culture ?? CultureInfo.CurrentCulture;
         var firstDay = ResolveFirstDayOfWeek(culture);
 
+        var singleChanged = SelectedDateChanged + OnSelect + OnSelectedDateChange;
+        bool isSingleControlled = IsSelectedDateControlled
+            || SelectedDate is not null
+            || (_scope.Selection.IsControlled && singleChanged is not null);
         DateTime? selected = _scope.Selection.Sync(
-            IsSelectedDateControlled || SelectedDate is not null,
+            isSingleControlled,
             SelectedDate,
             DefaultSelectedDate,
-            SelectedDateChanged + OnSelect);
+            singleChanged);
         selected = selected?.Date;
 
         CalendarRange? controlledRange = ControlledRange();
         CalendarRange? defaultRange = DefaultRange();
+        var rangeHandler = RangeChanged + OnRangeChange;
+        bool isRangeControlled = IsRangeControlled
+            || controlledRange is not null
+            || (_scope.Range.IsControlled && rangeHandler is not null);
         CalendarRange? range = _scope.Range.Sync(
-            IsRangeControlled || controlledRange is not null,
+            isRangeControlled,
             controlledRange,
             defaultRange,
             changed =>
             {
-                var handler = RangeChanged + OnRangeChange;
-                if (handler is null) return;
-                if (changed is { } value) handler(value.Start, value.End);
-                else handler(null, null);
+                if (rangeHandler is null) return;
+                if (changed is { } value) rangeHandler(value.Start, value.End);
+                else rangeHandler(null, null);
             });
 
         IReadOnlyList<DateTime>? controlledDates = NormalizeDates(SelectedDates);
         IReadOnlyList<DateTime>? defaultDates = NormalizeDates(DefaultSelectedDates);
+        var multipleHandler = SelectedDatesChanged + OnSelectedDatesChange;
+        bool isMultipleControlled = IsSelectedDatesControlled
+            || controlledDates is not null
+            || (_scope.Multiple.IsControlled && multipleHandler is not null);
         IReadOnlyList<DateTime>? multiple = _scope.Multiple.Sync(
-            IsSelectedDatesControlled || controlledDates is not null,
+            isMultipleControlled,
             controlledDates,
             defaultDates,
-            dates => (SelectedDatesChanged + OnSelectedDatesChange)?.Invoke(dates ?? Array.Empty<DateTime>()));
+            dates => multipleHandler?.Invoke(dates ?? Array.Empty<DateTime>()));
 
         DateTime visible = _scope.Visible.Sync(
             DisplayDate ?? Month,
@@ -291,7 +308,7 @@ public sealed partial class Calendar : Component
 
         var context = new CalendarContext(_scope, visible, selected, range, multiple, hover, focused, culture, firstDay,
             min, max, disabledDates, ShowOutsideDays, showWeekNumbers, Disabled, Dir, SelectionMode, months, CaptionLayout,
-            ShowYearNavigation, FromYear, ToYear);
+            ShowYearNavigation, FromYear, ToYear, Required);
         _scope.Context = context;
 
         // Refs are rebuilt every frame; clear once for all month grids before they render.
@@ -314,8 +331,10 @@ public sealed partial class Calendar : Component
             }
             if (selected is not { } value) return null;
             if (_scope.Focused.Peek().Date == value) return null;
-            if (DisplayDate is null && Month is null && (value.Year != visible.Year || value.Month != visible.Month))
-                _scope.Visible.Set(new DateTime(value.Year, value.Month, 1));
+            var valueMonth = FirstOfMonth(value);
+            var lastVisible = visible.AddMonths(months - 1);
+            if (DisplayDate is null && Month is null && (valueMonth < visible || valueMonth > lastVisible))
+                _scope.Visible.Set(valueMonth);
             _scope.Focused.Value = value;
             return null;
         }, selected);
@@ -460,9 +479,7 @@ public sealed partial class CalendarNavigation : Component
 
     static void Navigate(CalendarScope scope, int months = 0, int years = 0)
     {
-        var focused = scope.Focused.Peek();
-        if (years != 0) scope.MoveYears(focused, years);
-        else scope.MoveMonths(focused, months);
+        scope.ShiftVisibleMonth(months, years);
         // Navigation buttons keep focus on themselves; only the roving date (and tab stop) moves.
         scope.UserMovedFocus = false;
     }
@@ -507,6 +524,7 @@ internal sealed partial class CalendarCaptionDropdown : Component
             var monthSelect = new NativeSelect
             {
                 Value = month.Month.ToString(CultureInfo.InvariantCulture),
+                Disabled = ctx.Disabled,
                 Class = SelectClass,
                 Rest = new AttributeDictionary { ["aria-label"] = "Month" },
                 Children = months,
@@ -514,7 +532,7 @@ internal sealed partial class CalendarCaptionDropdown : Component
             monthSelect.ValueChanged = value =>
             {
                 if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int selected) && selected is >= 1 and <= 12)
-                    ctx.Scope.SetVisibleMonth(new DateTime(month.Year, selected, 1));
+                    ctx.Scope.SetVisibleMonth(new DateTime(month.Year, selected, 1).AddMonths(-MonthOffset));
             };
             wrapper.Children.Add(TabsParts.Style(new Div { Children = new NodeList { monthSelect } }, "calendar-month-select", "w-fit", null, null));
         }
@@ -537,6 +555,7 @@ internal sealed partial class CalendarCaptionDropdown : Component
             var yearSelect = new NativeSelect
             {
                 Value = month.Year.ToString(CultureInfo.InvariantCulture),
+                Disabled = ctx.Disabled,
                 Class = SelectClass,
                 Rest = new AttributeDictionary { ["aria-label"] = "Year" },
                 Children = years,
@@ -544,7 +563,7 @@ internal sealed partial class CalendarCaptionDropdown : Component
             yearSelect.ValueChanged = value =>
             {
                 if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int selected))
-                    ctx.Scope.SetVisibleMonth(new DateTime(selected, month.Month, 1));
+                    ctx.Scope.SetVisibleMonth(new DateTime(selected, month.Month, 1).AddMonths(-MonthOffset));
             };
             wrapper.Children.Add(TabsParts.Style(new Div { Children = new NodeList { yearSelect } }, "calendar-year-select", "w-fit", null, null));
         }
@@ -741,7 +760,8 @@ public sealed partial class CalendarGrid : Component
         button.Attributes["aria-current"] = today ? "date" : null;
 
         var reference = new Ref<Element>();
-        ctx.Scope.DayRefs[day] = reference;
+        if (inMonth || !ctx.Scope.DayRefs.ContainsKey(day))
+            ctx.Scope.DayRefs[day] = reference;
         button.Ref = reference;
 
         if (ctx.Mode == CalendarSelectionMode.Range)
@@ -842,7 +862,10 @@ internal sealed class CalendarScope
                 ToggleMultiple(date);
                 break;
             default:
-                Selection.Set(date);
+                if (!ctx.Required && ctx.Selected is { } existing && existing.Date == date)
+                    Selection.Set(null);
+                else
+                    Selection.Set(date);
                 break;
         }
 
@@ -891,6 +914,45 @@ internal sealed class CalendarScope
         UserMovedFocus = false;
     }
 
+    internal void ShiftVisibleMonth(int months, int years)
+    {
+        if (Context is not { } ctx) return;
+        var baseMonth = new DateTime(ctx.VisibleMonth.Year, ctx.VisibleMonth.Month, 1);
+        DateTime targetMonth;
+        try
+        {
+            targetMonth = baseMonth.AddYears(years).AddMonths(months);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return;
+        }
+        int span = Math.Max(1, ctx.NumberOfMonths) - 1;
+        if (ctx.MinDate is { } min)
+        {
+            var minMonth = new DateTime(min.Year, min.Month, 1);
+            if (targetMonth < minMonth) targetMonth = minMonth;
+        }
+        if (ctx.MaxDate is { } max)
+        {
+            var maxStartMonth = new DateTime(max.Year, max.Month, 1).AddMonths(-span);
+            if (targetMonth > maxStartMonth) targetMonth = maxStartMonth;
+            if (ctx.MinDate is { } min2)
+            {
+                var minMonth = new DateTime(min2.Year, min2.Month, 1);
+                if (targetMonth < minMonth) targetMonth = minMonth;
+            }
+        }
+        Visible.Set(targetMonth);
+        var focused = Focused.Peek();
+        int day = Math.Min(focused.Day, DateTime.DaysInMonth(targetMonth.Year, targetMonth.Month));
+        var candidate = ClampToBounds(new DateTime(targetMonth.Year, targetMonth.Month, day), ctx);
+        int direction = (years != 0 ? Math.Sign(years) : Math.Sign(months));
+        var resolved = FindEnabledInMonthOrDirection(candidate, direction == 0 ? 1 : direction, ctx);
+        Focused.Value = resolved ?? candidate;
+        UserMovedFocus = false;
+    }
+
     internal void MoveDays(DateTime from, int days)
     {
         if (days == 0) return;
@@ -899,14 +961,18 @@ internal sealed class CalendarScope
 
     internal void MoveMonths(DateTime from, int months)
     {
-        if (months == 0) return;
-        if (FindEnabled(from.AddMonths(months), Math.Sign(months)) is { } target) SetFocus(target, requestFocus: true);
+        if (months == 0 || Context is not { } ctx) return;
+        var candidate = ClampToBounds(from.AddMonths(months), ctx);
+        if (FindEnabledInMonthOrDirection(candidate, Math.Sign(months), ctx) is { } target)
+            SetFocus(target, requestFocus: true);
     }
 
     internal void MoveYears(DateTime from, int years)
     {
-        if (years == 0) return;
-        if (FindEnabled(from.AddYears(years), Math.Sign(years)) is { } target) SetFocus(target, requestFocus: true);
+        if (years == 0 || Context is not { } ctx) return;
+        var candidate = ClampToBounds(from.AddYears(years), ctx);
+        if (FindEnabledInMonthOrDirection(candidate, Math.Sign(years), ctx) is { } target)
+            SetFocus(target, requestFocus: true);
     }
 
     internal void MoveWeekEdge(DateTime from, bool end)
@@ -923,13 +989,40 @@ internal sealed class CalendarScope
         if (Context is not { } ctx) return;
         date = date.Date;
         bool changed = Focused.Peek().Date != date;
-        if (date.Year != ctx.VisibleMonth.Year || date.Month != ctx.VisibleMonth.Month)
+        var targetMonth = new DateTime(date.Year, date.Month, 1);
+        var firstVisible = new DateTime(ctx.VisibleMonth.Year, ctx.VisibleMonth.Month, 1);
+        int span = Math.Max(1, ctx.NumberOfMonths) - 1;
+        var lastVisible = firstVisible.AddMonths(span);
+        if (targetMonth < firstVisible)
         {
-            Visible.Set(new DateTime(date.Year, date.Month, 1));
+            Visible.Set(targetMonth);
+            changed = true;
+        }
+        else if (targetMonth > lastVisible)
+        {
+            Visible.Set(targetMonth.AddMonths(-span));
             changed = true;
         }
         Focused.Value = date;
         UserMovedFocus = requestFocus && changed;
+    }
+
+    static DateTime ClampToBounds(DateTime candidate, CalendarContext ctx)
+    {
+        candidate = candidate.Date;
+        if (ctx.MinDate is { } min && candidate < min) candidate = min;
+        if (ctx.MaxDate is { } max && candidate > max) candidate = max;
+        return candidate;
+    }
+
+    DateTime? FindEnabledInMonthOrDirection(DateTime candidate, int direction, CalendarContext ctx)
+    {
+        if (direction == 0) direction = 1;
+        if (FindEnabled(candidate, direction) is { } forward) return forward;
+        if (FindEnabled(candidate, -direction) is { } backward) return backward;
+        return direction > 0
+            ? CalendarParts.LastEnabled(ctx, candidate) ?? CalendarParts.FirstEnabled(ctx, candidate)
+            : CalendarParts.FirstEnabled(ctx, candidate) ?? CalendarParts.LastEnabled(ctx, candidate);
     }
 
     DateTime? FindEnabled(DateTime start, int direction)
@@ -957,7 +1050,7 @@ internal sealed class CalendarContext
         DayOfWeek firstDayOfWeek, DateTime? minDate, DateTime? maxDate, Func<DateTime, bool>? disabledDates,
         bool showOutsideDays, bool showWeekNumbers, bool disabled, Direction? dir,
         CalendarSelectionMode mode, int numberOfMonths, CalendarCaptionLayout captionLayout,
-        bool showYearNavigation = false, int? fromYear = null, int? toYear = null)
+        bool showYearNavigation = false, int? fromYear = null, int? toYear = null, bool required = false)
     {
         Scope = scope;
         VisibleMonth = visibleMonth;
@@ -981,6 +1074,7 @@ internal sealed class CalendarContext
         ShowYearNavigation = showYearNavigation;
         FromYear = fromYear;
         ToYear = toYear;
+        Required = required;
     }
 
     internal CalendarScope Scope { get; }
@@ -1005,6 +1099,7 @@ internal sealed class CalendarContext
     internal bool ShowYearNavigation { get; }
     internal int? FromYear { get; }
     internal int? ToYear { get; }
+    internal bool Required { get; }
 
     internal bool IsDisabled(DateTime date)
     {
@@ -1093,6 +1188,18 @@ internal static class CalendarParts
         var first = new DateTime(month.Year, month.Month, 1);
         int days = DateTime.DaysInMonth(first.Year, first.Month);
         for (int day = 0; day < days; day++)
+        {
+            var date = first.AddDays(day);
+            if (!ctx.IsDisabled(date)) return date;
+        }
+        return null;
+    }
+
+    internal static DateTime? LastEnabled(CalendarContext ctx, DateTime month)
+    {
+        var first = new DateTime(month.Year, month.Month, 1);
+        int days = DateTime.DaysInMonth(first.Year, first.Month);
+        for (int day = days - 1; day >= 0; day--)
         {
             var date = first.AddDays(day);
             if (!ctx.IsDisabled(date)) return date;

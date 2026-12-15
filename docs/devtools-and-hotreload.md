@@ -29,9 +29,89 @@ awaui debug logs
 
 Replace `<revision>` with the full window ID and counter from the snapshot, including the colon. Use `--project` or `--session` to disambiguate windows. Use a unique CSS selector or a window-local `eN` reference. A snapshot is limited to 256 nodes and 48 levels; pass a selector to scope it. Source locations are optional. Use `--json` for structured results. Errors and timeouts return a nonzero exit code.
 
-`verify` waits for a hot reload notification followed by a rendered frame in that same window. A restarted process needs a fresh baseline. The notification does not identify the originating edit: check the result, particularly if multiple people are editing. `--expect` checks one exact text, box width/height (logical pixels, no units), or reported computed style. Use `--screenshot` to request a PNG, or `--timeout 30000` to change the 15-second deadline. The watcher can restart for unsupported edits; do not automate restart prompts for a user's session.
+`verify` waits for a hot reload notification followed by a rendered frame in that same window. A restarted process needs a fresh baseline. The notification does not identify the originating edit: check the result, particularly if multiple people are editing. Each `--expect` checks one exact text, box width/height (logical pixels, no units), or reported computed style. Use `--screenshot` to request a PNG, or `--timeout 30000` to change the 15-second deadline. The watcher can restart for unsupported edits; do not automate restart prompts for a user's session.
 
-Use a trusted local desktop Debug project with diagnostics enabled. Only `dev --agent` opts into the current-user named pipe and watch log. It exposes no input or mutation commands. Snapshots omit editor values; visible text, screenshots and console logs can still contain sensitive data. PNGs and session files live under the user's local application data directory in `AwAUI/debug-v1`, outside the project. Remove sensitive captures after use.
+Use a trusted local desktop Debug project with diagnostics enabled. Only `dev --agent` opts into the current-user named pipe and watch log. Input is disabled unless the same launch explicitly includes `--allow-input`. Snapshots omit editor values; visible text, screenshots and console logs can still contain sensitive data. PNGs and session files live under the user's local application data directory in `AwAUI/debug-v1`, outside the project. Remove sensitive captures after use.
+
+### Choosing windows and collecting evidence
+
+See the [DevTools and Agent product review (中文)](devtools-debugging-design.zh-CN.md) for diagnostic examples and proposed next steps.
+
+`awaui debug sessions --project <project> --json` lists candidate windows without reading their UI. Add `--probe` to read a bounded snapshot of each and return a first component hint and revision, not the node contents. A failed probe leaves the revision null. The list can be empty. A process can host both the application and its inspector. Select the intended session explicitly; the first component is only a hint.
+
+```sh
+awaui debug sessions --project samples/TodoApp --probe --json
+# Set sid from the chosen session and rev from the pre-edit snapshot.
+awaui debug snapshot --session "$sid" --json
+awaui debug metrics --session "$sid" --json
+# Example after editing the title, assuming its text should still be Tasks:
+awaui debug verify '.title' --session "$sid" --since "$rev" --expect 'text=Tasks' --expect 'font-size=30px' --json
+```
+
+All expectations must match the same target on the same verified frame. The first mismatch fails. JSON failures retain `error` and add a `code` such as `multiple_windows`, `session_closed`, `timeout`, `unsupported_metrics` or `expectation_failed`. Use `sessions` to resolve ambiguity, take a new baseline after a restart, and check `status` / `logs` after timeouts.
+
+`metrics` is a point read, not a recording. Top-level `frame` is the last presented frame; `metrics.lastFrame` reports the latest host tick (frameId, rendered, totalMs, buildMs, styleMs, layoutMs, paintMs and rasterMs). An idle tick can have rendered=false. `metrics.droppedFrames` is the cumulative host counter. `metrics.memory` reports process managed, working set and cumulative allocated bytes, target element/component counts, display list and texture bytes when available. Missing readings are null. Sample at equivalent states; one tick is insufficient to infer FPS, P95 or a leak. Reading memory walks the live tree; avoid polling it per frame. This command requires runtime support and does not advance the hot reload revision by itself.
+
+### Recording a frame sequence and comparing memory
+
+Use a runtime and CLI built from the same checkout. These commands require the complete **session** from `awaui debug sessions --probe --json`, not the F12 target name (e.g. `w1`). Set `sid` to that ID. From outside the project also pass `--project <path>`.
+
+```sh
+awaui debug trace start --session "$sid" --json
+# Reproduce the problem, then stop within 120 seconds.
+awaui debug trace stop --session "$sid" --json
+awaui debug trace show --session "$sid" --json
+
+awaui debug memory take --session "$sid" --label "Warm baseline" --json
+# Repeat the action and return to the same screen.
+awaui debug memory take --session "$sid" --label "After ten cycles" --json
+awaui debug memory list --session "$sid" --json
+# Substitute the two result.snapshot.id values from this same session.
+awaui debug memory diff --session "$sid" --baseline 1 --current 2 --json
+```
+
+- Successful captures return `{session, project, operation, result}`. Failures exit nonzero and return `{code, error}`. Older runtimes may return `unsupported_capture`. Select the application window, not the inspector. Snapshot IDs are local to a target and should never be carried over to a restarted session.
+- `trace stop` and `trace show` return `result.frames`, `summary`, `frameCount`, `observed` and `truncated`. Only the newest 2,048 frames are retained. Summary statistics describe these retained frames. A trace can be empty if the app was idle. Only the recorder that started a trace can stop it. An abandoned CLI recording is discarded after 120 seconds. `trace show` reads the last **completed** recording from either F12 or CLI; it does not stop a running one.
+- `memory take` accepts an optional name (1–80 characters). The last 32 snapshots are shared with F12. `memory list` returns `result.snapshots`, and `memory diff` returns `result.diff` including object counts and component type changes. The command never forces a collection. If a snapshot is missing, check the current list. Clearing the list in F12 also removes CLI snapshots.
+- `trace_busy` means a recorder is already active. `trace_inactive` means the CLI has no recording to stop. `trace_unavailable` and `snapshot_unavailable` mean there is no matching completed recording or pair of snapshots. Do not switch windows or retry against unrelated data.
+
+### Replaying actions and checking a performance budget
+
+Start a **test** window with input explicitly enabled. The default `--agent` session remains read-only. Actions are sent to the selected window's UI dispatcher. A click or text entry can change application state. Use fixtures with non-sensitive data and reset to the same screen before comparing runs.
+
+```sh
+# Terminal 1, from the repository root:
+awaui dev --agent --allow-input samples/TodoApp
+
+# Terminal 2: choose the app, not the PanelView inspector.
+awaui debug sessions --project samples/TodoApp --probe --json
+# Set sid to that session ID. Confirm inputEnabled is true.
+awaui debug status --session "$sid" --json
+awaui debug replay docs/todo-replay.json --session "$sid" --json > before.json
+# Apply the change and restore the original state. Re-select sid if necessary.
+awaui debug replay docs/todo-replay.json --session "$sid" --compare before.json --json
+awaui debug trace show --session "$sid" --json
+```
+
+The [example plan](todo-replay.json) exercises filters and returns to All. Use unique CSS selectors or window-local eN references. Reusable scripts should prefer selectors. The CLI validates all 1–100 steps before acting. A plan must include at least one input step. The supported steps are:
+
+| Op | Fields | Semantics |
+| --- | --- | --- |
+| `click`, `hover` | `target` | Hit test the center of the target; reject obscured or missing targets. |
+| `scroll` | `target`, `deltaY` | Wheel event, nonzero integer between -4000 and 4000. |
+| `type` | `target`, `text` | Insert up to 512 characters into the focused editable input. Click it first. |
+| `wait` | `target`, optional `expect` | Poll for a unique match and an optional exact check such as `text=Tasks`, `width=300` or `display=flex`. |
+| `pause` | `ms` | Delay 1–5000 ms, e.g. for a fixed animation interval. Prefer observable waits. |
+
+The CLI waits for a host tick after each input. A tick confirms dispatch, not the intended application result: add `wait` to check a postcondition. The scenario uses the existing `--timeout` deadline (default 15 seconds). A failed step aborts the remaining actions and stops the trace. Previous input is not rolled back.
+
+`budget` accepts `p95Ms`, `maxMs`, `droppedFrames`, `minFrames` (default 1), and `tolerancePercent` (default 10). Upper bounds are inclusive. A comparison requires a passing report with the same normalized steps and checks P95 against baseline P95 × (1 + tolerancePercent / 100) in addition to the absolute limits. `performance_regression` and `insufficient_samples` return nonzero with `result.violations`. Truncated traces cannot pass. Use a stable device, build, viewport and warm-up procedure. The short example is a smoke check; increase minFrames and scenario length for performance gates.
+
+### Understanding a layout or a slow frame
+
+In **Elements → Styles → Why this size?**, compare the selected border and content boxes with parent space, padding, bounds and the applied declarations. The most recent invalidation identifies the last recorded trigger, not necessarily the root cause. No parent or constraint data is inferred when a target cannot report it.
+
+In **Performance**, turn on **Link events** before reproducing an issue. Pin a bar or review a recording. The timeline joins retained Network requests overlapping the frame and Console entries from 100 ms before frame start to 100 ms after frame end. Offsets are relative to frame end. Click a row to inspect the request or filter the console. Network capture is opt-in and stops when leaving these views. Only events in the panel's bounded history are available; old traces do not restore evicted events. Proximity does not imply causation.
 
 ## Built-in F12 DevTools (`AwAUI.DevTools`)
 
@@ -105,6 +185,12 @@ await using var session = await RemoteDevToolsSession.ConnectAsync(
 | `Components.getSourceLocation` | Returns the `.awaui` or `.cs` source file and line location for a component. |
 
 ### 5. Performance & Memory Diagnostics (`Perf` / `Resources`)
+
+In **Performance**, stop a recording to review its peak. Use **Previous** and **Next** for pages of 60 frames, **Recording peak** to find the slowest retained frame, and **Back to live** to leave the recording. **Last recording** loads the last completed recording, including one captured by the CLI. In the live view, click a bar or **Pin slowest** to hold a frame's details while new samples arrive. **Follow latest** releases it. The chart covers up to 60 recent samples; P95 covers up to 120. The 16.7 ms line is a 60 Hz reference. Over-budget and dropped are separate signals. Idle apps can have low observed FPS.
+
+In **Memory**, choose **Capture baseline**, exercise the app, return to the same screen, and choose **Capture & compare**. Name a snapshot in the toolbar. Each new capture compares the latest pair unless **Lock baseline** is on. Choose **Refresh** to see new snapshots taken by the CLI. Select **Base** and **Diff** for another pair. Sustained growth is a lead, not proof of a leak.
+
+**Copy for Agent** uses the platform clipboard on Elements, Performance and Memory. It copies the selected element reference, frame timings or selected memory differences and the target hint. It omits user-entered text, snapshot labels, logs, screenshots and network contents.
 
 The built-in **Performance** and **Memory** tabs consume the `Perf` and `Resources` protocol domains:
 

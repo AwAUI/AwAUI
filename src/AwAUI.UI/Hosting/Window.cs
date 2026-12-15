@@ -42,6 +42,7 @@ public sealed class Window
     object? _pendingDialogResult;
     TaskCompletionSource<object?>? _dialogTcs;
     CancellationTokenRegistration _dialogCtRegistration;
+    Func<Point, WindowHitTestKind>? _nonClientHitTest;
 
     public Window() : this(new WindowOptions())
     {
@@ -133,6 +134,50 @@ public sealed class Window
         {
             if (_shown) throw new InvalidOperationException("Decorations cannot be changed after the window is shown.");
             Options.Decorations = value;
+        }
+    }
+
+    /// <summary>
+    /// 操作系统级窗口背景材质（design/58，D89）：如 Windows 11 Mica / Acrylic、macOS Vibrancy。
+    /// 显示前写入 <see cref="WindowOptions.Backdrop"/>，显示后动态转发给平台窗口并在未显式覆盖清屏色时同步透明清屏。
+    /// </summary>
+    public WindowBackdrop Backdrop
+    {
+        get => _host?.Window.Backdrop ?? Options.Backdrop;
+        set
+        {
+            Options.Backdrop = value;
+            if (_host is { } host)
+            {
+                if (host.Window.SetBackdrop(value))
+                {
+                    host.SyncBackdropClearColor(host.Window.Backdrop);
+                    host.RequestFrame();
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 扩展客户区模式（<see cref="WindowDecorations.ExtendClientArea"/>）下原生标题栏与系统按钮占用的安全内边距（逻辑像素）。
+    /// 未显示或非扩展模式时返回 <see cref="Thickness.Zero"/>。
+    /// </summary>
+    public Thickness TitleBarInsets => _host?.Window.TitleBarInsets ?? Thickness.Zero;
+
+    /// <summary>扩展客户区模式下原生标题栏/系统按钮避让区变化时触发（例如 macOS 进入或退出全屏）。</summary>
+    public event Action<Window>? TitleBarInsetsChanged;
+
+    /// <summary>
+    /// 非客户区命中测试回调（design/58，D90–D91）：输入客户区逻辑坐标，返回标题栏拖动区、缩放边缘或最小化/最大化/关闭按钮热区。
+    /// 返回 <see cref="WindowHitTestKind.Default"/> 时自动回落至元素树的 <c>data-window-region</c> 声明式命中测试。
+    /// </summary>
+    public Func<Point, WindowHitTestKind>? NonClientHitTest
+    {
+        get => _nonClientHitTest;
+        set
+        {
+            _nonClientHitTest = value;
+            if (_host is not null) _host.NonClientHitTest = value;
         }
     }
 
@@ -614,6 +659,7 @@ public sealed class Window
 
         var host = provider.CreateHost(this);
         _host = host;
+        if (_nonClientHitTest is not null) host.NonClientHitTest = _nonClientHitTest;
         host.CloseRequested = RequestCloseFromPlatform;
         host.ModalInteractionAttempted = () => ModalStackCoordinator.ActivateTopmostModal(this);
         host.Closed += _ => OnHostClosed();
@@ -636,6 +682,7 @@ public sealed class Window
             else Deactivated?.Invoke(this);
             IsActiveChanged?.Invoke(this, activated);
         };
+        host.TitleBarInsetsChanged += _ => TitleBarInsetsChanged?.Invoke(this);
 
         foreach (var sheet in application.Styles)
             if (sheet is not null) host.AddStyleSheet(sheet);
@@ -696,6 +743,9 @@ public sealed class Window
 
     /// <summary>开始沿指定边缘交互式缩放无边框窗口（应在指针按下处理中调用）。平台不支持时返回 false。</summary>
     public bool BeginDragResize(WindowResizeEdge edge) => _host?.Window.BeginDragResize(edge) ?? false;
+
+    /// <summary>在指定客户区逻辑坐标处弹出系统原生窗口菜单（Win32 系统菜单、Wayland 窗口菜单等）。平台不支持时返回 false。</summary>
+    public bool ShowSystemMenu(Point? clientPosition = null) => _host?.Window.ShowSystemMenu(clientPosition) ?? false;
 
     /// <summary>最小化。平台不支持时返回 false。</summary>
     public bool Minimize()

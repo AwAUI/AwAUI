@@ -5,8 +5,11 @@ using System.Text;
 using AwAUI.Controls.Primitives;
 using AwAUI.Icons.Lucide;
 using AwAUI.Platform;
+using AwAUI.Tailwind;
 using AwAUI.UI;
 using PopoverPrimitive = AwAUI.Controls.Primitives.Popover;
+using UIButton = AwAUI.UI.Button;
+using UIText = AwAUI.UI.Text;
 
 namespace AwAUI.Shadcn;
 
@@ -31,6 +34,13 @@ public sealed partial class Combobox : Component
         "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 " +
         "aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40";
 
+    const string ChipClass =
+        "inline-flex items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-xs font-medium text-secondary-foreground";
+    const string ChipRemoveClass =
+        "inline-flex size-3.5 items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground outline-none";
+    const string ClearButtonClass =
+        "absolute top-1/2 right-7 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-xs text-muted-foreground hover:text-foreground outline-none";
+
     readonly ComboboxScope _scope = new();
     readonly ControllableState<bool> _open = new();
 
@@ -39,6 +49,13 @@ public sealed partial class Combobox : Component
     public Action<string?>? ValueChanged { get; set; }
     public Action<string?>? OnValueChange { get; set; }
 
+    /// <summary>Enables multi-select mode with removable chips for each selected value.</summary>
+    public bool Multiple { get; set; }
+    public IReadOnlyList<string>? Values { get; set; }
+    public IReadOnlyList<string>? DefaultValues { get; set; }
+    public Action<IReadOnlyList<string>>? ValuesChanged { get; set; }
+    public Action<IReadOnlyList<string>>? OnValuesChange { get; set; }
+
     public bool? Open { get; set; }
     public bool DefaultOpen { get; set; }
     public Action<bool>? OpenChanged { get; set; }
@@ -46,9 +63,20 @@ public sealed partial class Combobox : Component
 
     public string? Placeholder { get; set; } = "Select...";
     public bool Disabled { get; set; }
+    public bool Invalid { get; set; }
+
+    /// <summary>Shows an inline clear button when a selection is present.</summary>
+    public bool Clearable { get; set; }
+
+    /// <summary>Alias for <see cref="Clearable"/>.</summary>
+    public bool ShowClear { get; set; }
 
     /// <summary>Whether <c>ArrowDown</c> / <c>ArrowUp</c> wrap around at the ends. Defaults to true.</summary>
     public bool Loop { get; set; } = true;
+
+    public Side Side { get; set; } = Side.Bottom;
+    public PopperAlign Align { get; set; } = PopperAlign.Start;
+    public float SideOffset { get; set; } = 4;
 
     /// <summary>
     /// Custom match function: <c>(query, searchText) =&gt; bool</c>. <c>searchText</c> is the item label joined
@@ -59,6 +87,7 @@ public sealed partial class Combobox : Component
 
     public string? Id { get; set; }
     public string? Class { get; set; }
+    public Ref<Element>? Ref { get; set; }
 
     /// <summary>Classes for the popup list, not the input.</summary>
     public string? PopupClass { get; set; }
@@ -69,22 +98,48 @@ public sealed partial class Combobox : Component
     {
         _scope.Filter = Filter;
         _scope.Loop = Loop;
+        _scope.Multiple = Multiple;
         _scope.SetChildren(Children);
 
-        bool open = _open.Sync(Open, DefaultOpen, OpenChanged + OnOpenChange);
-        string value = _scope.Value.Sync(Value, DefaultValue ?? "",
+        bool requestedOpen = _open.Sync(Open, DefaultOpen && !Disabled, OpenChanged + OnOpenChange);
+        bool open = !Disabled && requestedOpen;
+
+        bool valueControlled = Value is not null || (_scope.Value.IsControlled && (ValueChanged is not null || OnValueChange is not null));
+        string? value = _scope.Value.Sync(valueControlled, Value, DefaultValue,
             ValueChanged is null && OnValueChange is null
                 ? null
                 : v => { ValueChanged?.Invoke(v); OnValueChange?.Invoke(v); });
+
+        bool valuesControlled = Values is not null || (_scope.Values.IsControlled && (ValuesChanged is not null || OnValuesChange is not null));
+        IReadOnlyList<string> values = _scope.Values.Sync(
+            valuesControlled,
+            Values ?? Array.Empty<string>(),
+            DefaultValues ?? Array.Empty<string>(),
+            ValuesChanged + OnValuesChange);
+
         var (selectedValue, selectedLabel) = _scope.Selection.Value;
-        string? label = value is null
+        string? label = string.IsNullOrEmpty(value)
             ? null
             : string.Equals(selectedValue, value, StringComparison.Ordinal) && selectedLabel is not null
                 ? selectedLabel
-                : _scope.FindLabel(value);
-        string display = open ? _scope.Query.Value : label ?? value ?? "";
-        string closedText = open ? "" : display;
+                : _scope.FindLabel(value!);
+
+        bool isSearching = _scope.IsSearching.Value;
+        string closedText = Multiple ? "" : (label ?? value ?? "");
+        string display = Multiple
+            ? _scope.Query.Value
+            : (open && isSearching ? _scope.Query.Value : closedText);
+
         _scope.RequestClose = () => _open.Set(false);
+        var inputRef = Ref ?? _scope.InputRef;
+        _scope.ActiveInputRef = inputRef;
+
+        // Close uncontrolled popup when disabled becomes true.
+        UseEffect(() =>
+        {
+            if (Disabled && !_open.IsControlled) _open.Set(false);
+            return null;
+        }, Disabled, Open.HasValue);
 
         // A controlled open (or DefaultOpen) must highlight the first enabled option even before any key press.
         UseEffect(() =>
@@ -93,14 +148,28 @@ public sealed partial class Combobox : Component
             return null;
         }, open);
 
+        // Keep the active option scrolled into view during keyboard navigation.
+        string? activeId = open ? _scope.ActiveId : null;
+        UseEffect(() =>
+        {
+            if (open && activeId is not null && _scope.TryGetItemElement(activeId, out var activeEl))
+                _ = _scope.ScrollController.ScrollIntoView(activeEl, ScrollAlignment.Nearest);
+            return null;
+        }, open, activeId);
+
+        bool hasSelection = Multiple ? values.Count > 0 : !string.IsNullOrEmpty(value);
+        bool showClear = (Clearable || ShowClear) && !Disabled && hasSelection;
+
         var input = TabsParts.Style(new UI.Input
         {
             Id = Id ?? _scope.InputId,
             Value = display,
-            Placeholder = Placeholder,
+            Placeholder = Multiple && values.Count > 0 ? "" : Placeholder,
             Disabled = Disabled,
-            Ref = _scope.InputRef,
-        }, "combobox-input", InputClass, Class, Rest);
+            Ref = inputRef,
+        }, "combobox-input", showClear ? TailwindMerge.Cn(InputClass, "pr-14") : InputClass, Class, Rest);
+
+        if (Invalid) input.Attributes["aria-invalid"] = "true";
 
         // Popover.Trigger supplies aria-expanded, aria-controls and the anchor; the overrides below are
         // combobox semantics rather than the dialog semantics of a generic popover trigger.
@@ -108,7 +177,7 @@ public sealed partial class Combobox : Component
         input.Attributes["aria-expanded"] = TabsParts.Bool(open);
         input.Attributes["aria-haspopup"] = "listbox";
         input.Attributes["aria-autocomplete"] = "list";
-        input.Attributes["aria-activedescendant"] = _scope.ActiveId;
+        input.Attributes["aria-activedescendant"] = activeId;
         input.Attributes["autocomplete"] = "off";
         input.Attributes["spellcheck"] = "false";
 
@@ -131,9 +200,14 @@ public sealed partial class Combobox : Component
         {
             if (e.DefaultPrevented || Disabled) return;
             string typed = e.Value;
-            if (!open && closedText.Length > 0 && typed.StartsWith(closedText, StringComparison.Ordinal))
-                typed = typed.Substring(closedText.Length);
-            _scope.SetQuery(typed);
+            if (!Multiple && (!open || !_scope.IsSearching.Peek()) && closedText.Length > 0)
+            {
+                if (typed.StartsWith(closedText, StringComparison.Ordinal))
+                    typed = typed.Substring(closedText.Length);
+                else if (typed.EndsWith(closedText, StringComparison.Ordinal))
+                    typed = typed.Substring(0, typed.Length - closedText.Length);
+            }
+            _scope.StartSearch(typed);
             if (!open) _open.Set(true);
         });
         input.OnKeyDown = EventComposition.Chain(input.OnKeyDown, e => HandleKey(e, open));
@@ -142,27 +216,94 @@ public sealed partial class Combobox : Component
         var triggerWrapper = new Div { Class = "relative w-full" };
         triggerWrapper.Attributes["data-slot"] = "combobox-input-wrapper";
         triggerWrapper.Children.Add(trigger);
+        if (showClear)
+        {
+            var clearButton = new UIButton
+            {
+                Class = ClearButtonClass,
+                AriaLabel = "Clear",
+                TabIndex = -1,
+                Children = [SelectParts.Glyph(LucideIcons.X, "combobox-clear-icon", "size-3.5")],
+                OnPointerDown = e => { e.PreventDefault(); e.StopPropagation(); },
+                OnClick = e =>
+                {
+                    if (e.DefaultPrevented || Disabled) return;
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    _scope.Clear();
+                },
+            };
+            clearButton.Attributes["type"] = "button";
+            clearButton.Attributes["data-slot"] = "combobox-clear";
+            triggerWrapper.Children.Add(clearButton);
+        }
         triggerWrapper.Children.Add(SelectParts.Glyph(LucideIcons.ChevronsUpDown, "combobox-trigger-icon",
             "pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-muted-foreground opacity-50"));
+
+        Node triggerNode = triggerWrapper;
+        if (Multiple && values.Count > 0)
+        {
+            var chips = new Div { Class = "mb-1.5 flex flex-wrap items-center gap-1" };
+            chips.Attributes["data-slot"] = "combobox-chips";
+            foreach (var selectedItem in values)
+            {
+                string itemVal = selectedItem;
+                string chipLabel = _scope.FindLabel(itemVal) ?? itemVal;
+                var removeButton = new UIButton
+                {
+                    Class = ChipRemoveClass,
+                    Disabled = Disabled,
+                    AriaLabel = "Remove " + chipLabel,
+                    TabIndex = -1,
+                    Children = [SelectParts.Glyph(LucideIcons.X, "combobox-chip-remove-icon", "size-3")],
+                    OnPointerDown = e => { e.PreventDefault(); e.StopPropagation(); },
+                    OnClick = e =>
+                    {
+                        if (e.DefaultPrevented || Disabled) return;
+                        e.PreventDefault();
+                        e.StopPropagation();
+                        _scope.RemoveValue(itemVal);
+                    },
+                };
+                removeButton.Attributes["type"] = "button";
+                removeButton.Attributes["data-slot"] = "combobox-chip-remove";
+
+                var chip = new Div
+                {
+                    Class = ChipClass,
+                    Children = [new UIText(chipLabel), removeButton],
+                };
+                chip.Attributes["data-slot"] = "combobox-chip";
+                chip.Attributes["data-value"] = itemVal;
+                chips.Children.Add(chip);
+            }
+            var host = new Div { Class = "flex w-full flex-col", Children = [chips, triggerWrapper] };
+            host.Attributes["data-slot"] = "combobox-multi-wrapper";
+            triggerNode = host;
+        }
+
         var popup = new ComboboxPopup
         {
             Scope = _scope,
             Children = Children,
             Class = PopupClass,
             LabelId = Id ?? _scope.InputId,
+            Side = Side,
+            Align = Align,
+            SideOffset = SideOffset,
         };
 
         return new PopoverPrimitive.Root
         {
             Open = open,
-            OnOpenChange = next => _open.Set(next),
-            Children = [Context.Provide(_scope, new Fragment { Children = [triggerWrapper, popup] })],
+            OnOpenChange = next => { if (!next || !Disabled) _open.Set(next); },
+            Children = [Context.Provide(_scope, new Fragment { Children = [triggerNode, popup] })],
         };
     }
 
     void OpenList()
     {
-        _scope.SetQuery("");
+        _scope.ResetSearch();
         _scope.SelectFirst();
         _open.Set(true);
     }
@@ -186,13 +327,17 @@ public sealed partial class Combobox : Component
                     _scope.Move(-1);
                 }
                 break;
-            case "Home" when open:
+            case "Home" when open && _scope.Query.Peek().Length == 0:
                 e.PreventDefault();
                 _scope.MoveToEdge(last: false);
                 break;
-            case "End" when open:
+            case "End" when open && _scope.Query.Peek().Length == 0:
                 e.PreventDefault();
                 _scope.MoveToEdge(last: true);
+                break;
+            case "Backspace" when Multiple && _scope.Query.Peek().Length == 0 && _scope.Values.Value.Count > 0:
+                e.PreventDefault();
+                _scope.RemoveLastValue();
                 break;
             case "Enter":
                 if (!open) _open.Set(true);
@@ -217,27 +362,61 @@ internal sealed class ComboboxScope
         "flex max-h-[300px] w-full flex-col scroll-py-1 overflow-x-hidden overflow-y-auto rounded-md bg-popover text-popover-foreground";
 
     internal readonly State<string> Query = new(string.Empty);
+    internal readonly State<bool> IsSearching = new(false);
     internal readonly State<string?> Active = new((string?)null);
-    internal readonly ControllableState<string> Value = new(StringComparer.Ordinal);
+    internal readonly ControllableState<string?> Value = new(StringComparer.Ordinal);
+    internal readonly ControllableState<IReadOnlyList<string>> Values = new(ValuesComparer.Instance);
     internal readonly State<(string? Value, string? Label)> Selection = new((null, null));
     internal readonly Ref<Element> InputRef = new();
+    internal readonly ScrollController ScrollController = new();
     internal readonly string InputId = TabsParts.NextId("combobox-input");
 
+    internal Ref<Element>? ActiveInputRef;
     internal Func<string, string, bool>? Filter;
     internal bool Loop = true;
+    internal bool Multiple;
     internal Action? RequestClose;
 
-    readonly object _rootGroup = new();
     List<ComboboxRecord> _records = new();
     Dictionary<string, ComboboxRecord> _byId = new(StringComparer.Ordinal);
+    readonly Dictionary<string, Ref<Element>> _itemRefs = new(StringComparer.Ordinal);
 
     internal string? ActiveId => Active.Value;
+
+    internal void RegisterItemRef(string id, Ref<Element> itemRef) => _itemRefs[id] = itemRef;
+
+    internal bool TryGetItemElement(string id, out Element element)
+    {
+        if (_itemRefs.TryGetValue(id, out var itemRef) && itemRef.Current is { } el)
+        {
+            element = el;
+            return true;
+        }
+        element = null!;
+        return false;
+    }
+
+    internal bool IsSelected(string selectionValue)
+    {
+        if (string.IsNullOrEmpty(selectionValue)) return false;
+        if (Multiple)
+        {
+            var selected = Values.Value;
+            for (int i = 0; i < selected.Count; i++)
+                if (string.Equals(selected[i], selectionValue, StringComparison.Ordinal))
+                    return true;
+            return false;
+        }
+        string? currentValue = Value.Value;
+        return !string.IsNullOrEmpty(currentValue)
+            && string.Equals(currentValue, selectionValue, StringComparison.Ordinal);
+    }
 
     /// <summary>Re-collects the composition into ordered item and separator records. Does not touch selection.</summary>
     internal void SetChildren(NodeList? children)
     {
         var records = new List<ComboboxRecord>();
-        Collect(children, _rootGroup, records);
+        Collect(children, records);
         _records = records;
         var byId = new Dictionary<string, ComboboxRecord>(StringComparer.Ordinal);
         foreach (var record in records)
@@ -300,6 +479,20 @@ internal sealed class ComboboxScope
     {
         var navigable = Navigable;
         return navigable.Count == 0 ? null : navigable[0].Id;
+    }
+
+    /// <summary>Resets query without entering active search mode (preserves displayed selection label on focus).</summary>
+    internal void ResetSearch()
+    {
+        if (!string.Equals(Query.Peek(), string.Empty, StringComparison.Ordinal)) Query.Value = string.Empty;
+        if (IsSearching.Peek()) IsSearching.Value = false;
+    }
+
+    /// <summary>Enters active search mode with the typed query and highlights the first remaining enabled item.</summary>
+    internal void StartSearch(string? value)
+    {
+        if (!IsSearching.Peek()) IsSearching.Value = true;
+        SetQuery(value);
     }
 
     /// <summary>Replaces the query and highlights the first remaining enabled item.</summary>
@@ -370,18 +563,78 @@ internal sealed class ComboboxScope
 
     internal void Commit(string? value, string? label)
     {
+        if (Multiple)
+        {
+            if (!string.IsNullOrEmpty(value)) ToggleValue(value!);
+            Query.Value = string.Empty;
+            ActiveInputRef?.Current?.Focus();
+            return;
+        }
         Selection.Value = (value, label);
         Value.Set(value ?? "");
+        ResetSearch();
         RequestClose?.Invoke();
         // Focus returns to the input so typing can continue immediately.
-        InputRef.Current?.Focus();
+        ActiveInputRef?.Current?.Focus();
+    }
+
+    internal void ToggleValue(string value)
+    {
+        var current = Values.Value;
+        var next = new List<string>(current.Count + 1);
+        bool removed = false;
+        for (int i = 0; i < current.Count; i++)
+        {
+            if (string.Equals(current[i], value, StringComparison.Ordinal)) removed = true;
+            else next.Add(current[i]);
+        }
+        if (!removed) next.Add(value);
+        Values.Set(next);
+    }
+
+    internal void RemoveValue(string value)
+    {
+        var current = Values.Value;
+        var next = new List<string>(current.Count);
+        bool removed = false;
+        for (int i = 0; i < current.Count; i++)
+        {
+            if (string.Equals(current[i], value, StringComparison.Ordinal)) removed = true;
+            else next.Add(current[i]);
+        }
+        if (removed) Values.Set(next);
+        ActiveInputRef?.Current?.Focus();
+    }
+
+    internal void RemoveLastValue()
+    {
+        var current = Values.Value;
+        if (current.Count == 0) return;
+        var next = new List<string>(current.Count - 1);
+        for (int i = 0; i < current.Count - 1; i++) next.Add(current[i]);
+        Values.Set(next);
+    }
+
+    internal void Clear()
+    {
+        ResetSearch();
+        if (Multiple)
+        {
+            Values.Set(Array.Empty<string>());
+        }
+        else
+        {
+            Selection.Value = (null, null);
+            Value.Set(null);
+        }
+        ActiveInputRef?.Current?.Focus();
     }
 
     internal void Close()
     {
-        if (!string.Equals(Query.Value, string.Empty, StringComparison.Ordinal)) Query.Value = string.Empty;
+        ResetSearch();
         RequestClose?.Invoke();
-        InputRef.Current?.Focus();
+        ActiveInputRef?.Current?.Focus();
     }
 
     internal string? FindLabel(string value)
@@ -435,7 +688,7 @@ internal sealed class ComboboxScope
     internal (bool HasItems, bool AnyVisible) Inspect(NodeList? children, string query)
     {
         var records = new List<ComboboxRecord>();
-        Collect(children, new object(), records);
+        Collect(children, records);
         bool hasItems = false;
         foreach (var record in records)
         {
@@ -456,52 +709,52 @@ internal sealed class ComboboxScope
         return -1;
     }
 
-    void Collect(NodeList? children, object group, List<ComboboxRecord> list)
+    void Collect(NodeList? children, List<ComboboxRecord> list)
     {
         if (children is null) return;
-        foreach (var node in children) CollectNode(node, group, list);
+        foreach (var node in children) CollectNode(node, list);
     }
 
-    void CollectNode(Node? node, object group, List<ComboboxRecord> list)
+    void CollectNode(Node? node, List<ComboboxRecord> list)
     {
         switch (node)
         {
             case null:
                 return;
             case ComboboxGroup comboboxGroup:
-                Collect(comboboxGroup.Children, new object(), list);
+                Collect(comboboxGroup.Children, list);
                 return;
             case CommandGroup commandGroup:
-                Collect(commandGroup.Children, new object(), list);
+                Collect(commandGroup.Children, list);
                 return;
             case ComboboxItem item:
                 AddItem(list, item.ElementId, ComboboxTree.Text(item.Children), item.Value, item.Keywords,
-                    item.Disabled, group, item.OnSelect);
+                    item.Disabled, item.OnSelect);
                 return;
             case CommandItem commandItem:
                 AddItem(list, commandItem.ElementId, CommandTree.Text(commandItem), commandItem.Value,
-                    commandItem.Keywords, commandItem.Disabled, group, commandItem.OnSelect);
+                    commandItem.Keywords, commandItem.Disabled, commandItem.OnSelect);
                 return;
             case ComboboxSeparator separator:
-                list.Add(new ComboboxRecord { IsSeparator = true, Source = separator, Group = group, Order = list.Count });
+                list.Add(new ComboboxRecord { IsSeparator = true, Source = separator, Order = list.Count });
                 return;
             case CommandSeparator commandSeparator:
-                list.Add(new ComboboxRecord { IsSeparator = true, Source = commandSeparator, Group = group, Order = list.Count });
+                list.Add(new ComboboxRecord { IsSeparator = true, Source = commandSeparator, Order = list.Count });
                 return;
             case CommandList commandList:
-                Collect(commandList.Children, group, list);
+                Collect(commandList.Children, list);
                 return;
             case Fragment fragment:
-                Collect(fragment.Children, group, list);
+                Collect(fragment.Children, list);
                 return;
             case ElementNode element:
-                Collect(element.Children, group, list);
+                Collect(element.Children, list);
                 return;
         }
     }
 
     static void AddItem(List<ComboboxRecord> list, string id, string label, string? value, string? keywords,
-        bool disabled, object group, Action<PointerEvent>? onSelect)
+        bool disabled, Action<PointerEvent>? onSelect)
     {
         string search = string.IsNullOrWhiteSpace(keywords) ? label : label + " " + keywords;
         list.Add(new ComboboxRecord
@@ -511,10 +764,34 @@ internal sealed class ComboboxScope
             Search = search,
             SelectionValue = string.IsNullOrEmpty(value) ? label : value!,
             Disabled = disabled,
-            Group = group,
             OnSelect = onSelect,
             Order = list.Count,
         });
+    }
+
+    sealed class ValuesComparer : IEqualityComparer<IReadOnlyList<string>>
+    {
+        internal static readonly ValuesComparer Instance = new();
+
+        public bool Equals(IReadOnlyList<string>? x, IReadOnlyList<string>? y)
+        {
+            if (ReferenceEquals(x, y)) return true;
+            if (x is null || y is null || x.Count != y.Count) return false;
+            for (int i = 0; i < x.Count; i++)
+                if (!string.Equals(x[i], y[i], StringComparison.Ordinal)) return false;
+            return true;
+        }
+
+        public int GetHashCode(IReadOnlyList<string> values)
+        {
+            unchecked
+            {
+                int hash = 17;
+                for (int i = 0; i < values.Count; i++)
+                    hash = hash * 31 + StringComparer.Ordinal.GetHashCode(values[i]);
+                return hash;
+            }
+        }
     }
 }
 
@@ -527,7 +804,6 @@ internal sealed class ComboboxRecord
     internal string Search = "";
     internal string SelectionValue = "";
     internal bool Disabled;
-    internal object Group = null!;
     internal object Source = null!;
     internal Action<PointerEvent>? OnSelect;
     internal int Order;
@@ -544,6 +820,9 @@ internal sealed partial class ComboboxPopup : Component
     public NodeList? Children { get; set; }
     public string? Class { get; set; }
     public string? LabelId { get; set; }
+    public Side Side { get; set; } = Side.Bottom;
+    public PopperAlign Align { get; set; } = PopperAlign.Start;
+    public float SideOffset { get; set; } = 4;
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
     protected override Node Build()
@@ -559,16 +838,19 @@ internal sealed partial class ComboboxPopup : Component
             attributes["aria-labelledby"] = LabelId;
         if (!popup.Open) attributes["aria-hidden"] = "true";
 
-        var shell = TabsParts.Style(new Div { Children = ComboboxTree.NormalizeList(Children) },
-            "combobox", ComboboxScope.RootClass, null, null);
+        var shell = TabsParts.Style(new Div
+        {
+            ScrollController = scope.ScrollController,
+            Children = ComboboxTree.NormalizeList(Children),
+        }, "combobox", ComboboxScope.RootClass, null, null);
         var content = new PopperContent
         {
             Id = shared.ContentId,
             Role = Role.ListBox,
             TabIndex = -1,
-            Side = Side.Bottom,
-            SideOffset = 4,
-            Align = PopperAlign.Start,
+            Side = Side,
+            SideOffset = SideOffset,
+            Align = Align,
             AvoidCollisions = true,
             CollisionPadding = 8,
             Attributes = attributes,
@@ -647,6 +929,7 @@ public sealed partial class ComboboxItem : Component
         "[&_svg:not([class*='text-'])]:text-muted-foreground";
 
     readonly string _generatedId = TabsParts.NextId("combobox-item");
+    readonly Ref<Element> _elementRef = new();
 
     /// <summary>Value committed to the combobox. Defaults to the item's visible text.</summary>
     public string? Value { get; set; }
@@ -671,10 +954,10 @@ public sealed partial class ComboboxItem : Component
         string query = scope.Query.Value;
         if (!scope.Matches(record, query)) return new Fragment();
 
+        scope.RegisterItemRef(ElementId, _elementRef);
+
         bool active = string.Equals(scope.ActiveId, ElementId, StringComparison.Ordinal);
-        string currentValue = scope.Value.Value;
-        bool isCommitted = !string.IsNullOrEmpty(currentValue)
-            && string.Equals(currentValue, record.SelectionValue, StringComparison.Ordinal);
+        bool isCommitted = scope.IsSelected(record.SelectionValue);
 
         var children = new NodeList(Children);
         children.Add(SelectParts.Glyph(LucideIcons.Check, "combobox-item-indicator",
@@ -683,6 +966,7 @@ public sealed partial class ComboboxItem : Component
         var item = TabsParts.Style(new Div
         {
             Id = ElementId,
+            Ref = _elementRef,
             Role = Role.Option,
             Children = children,
         }, "combobox-item", ItemClass, Class, Rest);
@@ -691,7 +975,7 @@ public sealed partial class ComboboxItem : Component
         item.Attributes["data-checked"] = isCommitted ? "true" : null;
         item.Attributes["data-disabled"] = Disabled ? "true" : null;
         item.Attributes["data-value"] = record.SelectionValue;
-        item.Attributes["aria-selected"] = TabsParts.Bool(active);
+        item.Attributes["aria-selected"] = TabsParts.Bool(scope.Multiple ? isCommitted : active);
         item.Attributes["aria-disabled"] = Disabled ? "true" : null;
 
         item.OnPointerDown = EventComposition.Chain(item.OnPointerDown, e =>

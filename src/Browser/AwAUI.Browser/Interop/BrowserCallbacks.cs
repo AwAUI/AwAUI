@@ -128,6 +128,10 @@ internal static partial class BrowserCallbacks
     internal static void OnHistoryLocationChanged(string location) =>
         BrowserPlatform.Current?.LocationHistoryServiceInstance.HandleExternalLocationChanged(location);
 
+    /// <summary>原生子视图槽位（iframe / video 的裁剪容器）内的焦点进出，见 <see cref="BrowserNativeViewHostManager"/>。</summary>
+    [JSExport]
+    internal static void OnNativeViewFocus(int handle, int slotId, bool focused) => Find(handle)?.HandleNativeViewFocus(slotId, focused);
+
     [JSExport]
     internal static void Drain() => BrowserPlatform.Current?.DrainDispatcher();
 }

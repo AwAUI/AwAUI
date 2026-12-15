@@ -70,8 +70,9 @@ public sealed partial class BreadcrumbLink : Component
 
     protected override Node Build()
     {
-        var link = StaticParts.Link("breadcrumb-link", "transition-colors hover:text-foreground", Href, Disabled,
-            Class, Rest, Children, OnClick, Ref);
+        var link = StaticParts.Link("breadcrumb-link",
+            "rounded-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
+            Href, Disabled, Class, Rest, Children, OnClick, Ref);
         Node node = AsChild ? Slot.Merge(link, Slot.SingleChild(Children)) : link;
         if (node is ElementNode element) element.Class = AwAUI.Tailwind.TailwindMerge.Cn(element.Class.Text);
         return node;
@@ -133,7 +134,7 @@ public sealed partial class BreadcrumbEllipsis : Component
                 StaticParts.Glyph(LucideIcons.MoreHorizontal, "size-4"),
                 new Span("More") { Class = "sr-only" },
             ],
-        }, "breadcrumb-ellipsis", "flex size-9 items-center justify-center", Class, Rest);
+        }, "breadcrumb-ellipsis", "relative flex size-9 items-center justify-center", Class, Rest);
         if (ellipsis.Role == Role.None) ellipsis.Role = Role.Presentation;
         ellipsis.Attributes["aria-hidden"] ??= "true";
         return ellipsis;

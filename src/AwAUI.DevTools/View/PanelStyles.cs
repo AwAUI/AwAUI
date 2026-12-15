@@ -133,6 +133,7 @@ internal static class PanelStyles
         }
         .dt-spacer { flex: 1; }
         .dt-conn {
+          min-width: 124px; justify-content: center;
           display: flex; align-items: center;
           height: 24px; padding: 0 9px; border-radius: 12px;
           background-color: var(--dt-surface-2);
@@ -609,14 +610,17 @@ internal static class PanelStyles
           position: absolute; left: 0; right: 0; height: 1px; background-color: var(--dt-accent); opacity: 0.45;
         }
         .dt-chart-bars { display: flex; align-items: flex-end; gap: 2px; width: 100%; height: 96px; }
-        .dt-bar { flex: 1; min-width: 3px; max-width: 14px; border-radius: 2px 2px 0 0; }
-        .dt-bar.ok { background-color: var(--dt-ok); }
+        .dt-sample { display: flex; flex-direction: column; justify-content: flex-end; flex: 1; height: 96px; min-width: 1px; cursor: pointer; }
+        .dt-sample:hover { background-color: var(--dt-accent-soft); }
+        .dt-sample.selected { background-color: var(--dt-accent-soft); border-top: 3px solid var(--dt-accent); }
+        .dt-bar { width: 100%; border-radius: 2px 2px 0 0; }
+        .dt-bar.ok { background-color: var(--dt-accent); }
         .dt-bar.warn { background-color: var(--dt-warn); }
         .dt-bar.bad { background-color: var(--dt-danger); }
         .dt-legend { display: flex; align-items: center; gap: 12px; padding: 6px 12px; font-size: 11px; color: var(--dt-text-secondary); }
         .dt-legend-item { display: flex; align-items: center; gap: 5px; }
         .dt-legend-dot { width: 8px; height: 8px; border-radius: 2px; }
-        .dt-legend-dot.ok { background-color: var(--dt-ok); }
+        .dt-legend-dot.ok { background-color: var(--dt-accent); }
         .dt-legend-dot.warn { background-color: var(--dt-warn); }
         .dt-legend-dot.bad { background-color: var(--dt-danger); }
         .dt-legend-scale { font-family: monospace; color: var(--dt-text-muted); }
@@ -654,6 +658,7 @@ internal static class PanelStyles
         }
         .dt-snap-row:hover { background-color: var(--dt-row-hover); }
         .dt-snap-row.on { background-color: var(--dt-row-selected); }
+        .dt-mem-label { width: 138px; min-width: 92px; max-width: 160px; height: 24px; }
         .dt-snap-label { font-weight: 600; color: var(--dt-text); min-width: 96px; }
         .dt-snap-stat { font-family: monospace; color: var(--dt-text-secondary); font-size: 11px; }
         .dt-snap-btn {
@@ -668,6 +673,8 @@ internal static class PanelStyles
           border-top: 1px solid var(--dt-border); background-color: var(--dt-surface);
           color: var(--dt-text-secondary); font-size: 11px; white-space: nowrap; overflow: hidden;
         }
-        .dt-crumb { color: var(--dt-text); font-family: monospace; }
+        .dt-reason { padding: 4px 9px; color: var(--dt-text-secondary); font-size: 11px; }
+        .dt-related { justify-content: flex-start; text-align: left; border-radius: 0; }
+        .dt-crumb { flex: 1; min-width: 0; overflow: hidden; color: var(--dt-text); font-family: monospace; }
         """;
 }

@@ -186,6 +186,14 @@ internal sealed partial class InspectorModel : IDisposable
     public long PerfTotalFrames { get; private set; }
     public PerfFrameEntry? PerfLastFrame { get; private set; }
     public IReadOnlyList<PerfFrameEntry> PerfHistory => _perfHistory;
+    // Keep one sample when the live window rolls over. Never reinterpret a bar index as a frame id.
+    public PerfFrameEntry? PinnedFrame { get; private set; }
+
+    public void PinFrame(PerfFrameEntry? frame)
+    {
+        PinnedFrame = frame;
+        BumpPerf();
+    }
     public PerfRecordingSummary? LastRecording { get; private set; }
 
     // ---- 内存面板状态 ----
@@ -792,6 +800,7 @@ internal sealed partial class InspectorModel : IDisposable
         PerfRecording = false;
         _perfReadyActions.Clear();
         _resourcesReadyActions.Clear();
+        LinkEvents = false;
         ResetNetworkAndConsoleOnDisconnect();
         // 协议层在断开时已经撤销强制伪状态，面板只需复位开关
         ResetForcedPseudoStates(0, notify: false);
@@ -1386,6 +1395,8 @@ internal sealed partial class InspectorModel : IDisposable
         var previous = ActivePanel;
         CancelEdit();
         CancelAttributeEdit();
+        AgentCopyLabel = "Copy for Agent";
+        if (ActivePanel == PanelTab.Performance && !ReviewingRecording && !LinkEvents) PinnedFrame = null;
         ActivePanel = panel;
         SideScrollTop = 0;
         ChromeRevision.Value++;
@@ -1393,6 +1404,11 @@ internal sealed partial class InspectorModel : IDisposable
         if (previous == PanelTab.Performance && _perfEnabled && PerfRealtime && !PerfRecording)
             SetPerfRealtimeRemote(false);
         // 严格懒拦截：离开 Network Tab 立即停用 Network 域，不拦截任何后台请求
+        if (previous == PanelTab.Performance && LinkEvents)
+        {
+            LinkEvents = false;
+            if (panel != PanelTab.Network) DeactivateNetworkPanel();
+        }
         if (previous == PanelTab.Network)
             DeactivateNetworkPanel();
 
@@ -1564,6 +1580,8 @@ internal sealed partial class InspectorModel : IDisposable
                     BumpPerf();
                     return;
                 }
+                ReviewingRecording = false;
+                PinnedFrame = null;
                 PerfRecording = true;
                 PerfError = null;
                 BumpPerf();
@@ -1574,7 +1592,7 @@ internal sealed partial class InspectorModel : IDisposable
     public void StopPerfRecording()
     {
         if (!Connected || !_perfEnabled) return;
-        Call("Perf.stopRecording", null, r =>
+        Call("Perf.stopRecording", new JsonObject { ["inlineFrames"] = true }, r =>
         {
             PerfRecording = false;
             if (r.IsError)
@@ -1584,17 +1602,7 @@ internal sealed partial class InspectorModel : IDisposable
                 return;
             }
             PerfError = null;
-            var o = r.ResultObject;
-            var summary = o["summary"] as JsonObject;
-            LastRecording = new PerfRecordingSummary
-            {
-                FrameCount = (int)Math.Max(0, PerfFrameEntry.ReadInt64(o["frameCount"])),
-                Fps = PerfFrameEntry.ReadNullableDouble(summary?["fps"]),
-                AvgFrameMs = PerfFrameEntry.ReadNullableDouble(summary?["avgFrameMs"]) ?? 0,
-                P95FrameMs = PerfFrameEntry.ReadNullableDouble(summary?["p95FrameMs"]) ?? 0,
-                MaxFrameMs = PerfFrameEntry.ReadNullableDouble(summary?["maxFrameMs"]) ?? 0,
-                DroppedFrames = (int)Math.Max(0, PerfFrameEntry.ReadInt64(summary?["droppedFrames"])),
-            };
+            AcceptRecording(r.ResultObject);
             BumpPerf();
             if (ActivePanel == PanelTab.Performance) RefreshPerfCore();
         });
@@ -1603,6 +1611,7 @@ internal sealed partial class InspectorModel : IDisposable
     /// <summary>清空性能面板的本地与服务端最近帧历史。</summary>
     public void ClearPerfHistory()
     {
+        PinnedFrame = null;
         _perfHistory.Clear();
         PerfFps = null;
         PerfAvgFrameMs = null;
@@ -1613,6 +1622,9 @@ internal sealed partial class InspectorModel : IDisposable
         PerfTotalFrames = 0;
         PerfLastFrame = null;
         LastRecording = null;
+        ReviewingRecording = false;
+        RecordedFrames = Array.Empty<PerfFrameEntry>();
+        RecordingTruncated = false;
         BumpPerf();
         if (Connected && _perfEnabled)
             Call("Perf.clearHistory", null, null);
@@ -1629,7 +1641,7 @@ internal sealed partial class InspectorModel : IDisposable
         if (entry.Dropped) PerfDroppedFrames++;
         if (entry.CpuUsagePercent is { } cpu) PerfCpuUsagePercent = cpu;
         RecomputePerfWindow();
-        BumpPerf();
+        if (!ReviewingRecording) BumpPerf();
     }
 
     void RecomputePerfWindow()
@@ -1808,6 +1820,13 @@ internal sealed partial class InspectorModel : IDisposable
     public void TakeMemorySnapshot(string? label = null)
     {
         if (!Connected) return;
+        if (BaselineLocked && MemorySnapshots.Count >= ResourcesDevToolsDomain.MaxSnapshotsPerTarget &&
+            MemorySnapshots[0].Id == BaselineSnapshotId)
+        {
+            MemoryError = "Snapshot limit reached. Unlock the baseline before replacing it.";
+            BumpMemory();
+            return;
+        }
         EnsureResourcesEnabled(() =>
         {
             var p = string.IsNullOrWhiteSpace(label) ? null : new JsonObject { ["label"] = label };
@@ -1830,7 +1849,12 @@ internal sealed partial class InspectorModel : IDisposable
                 ApplyTrendJson(r.ResultObject["trend"] as JsonObject);
                 if (MemorySnapshots.Count >= 2)
                 {
-                    long prevId = MemorySnapshots[MemorySnapshots.Count - 2].Id;
+                    if (BaselineLocked && !MemorySnapshots.Exists(s => s.Id == BaselineSnapshotId))
+                    {
+                        BaselineLocked = false;
+                        MemoryError = "The locked baseline expired. Choose a new baseline.";
+                    }
+                    long prevId = BaselineLocked ? BaselineSnapshotId : MemorySnapshots[MemorySnapshots.Count - 2].Id;
                     long currId = MemorySnapshots[MemorySnapshots.Count - 1].Id;
                     BaselineSnapshotId = prevId;
                     CompareSnapshotId = currId;
@@ -1858,7 +1882,8 @@ internal sealed partial class InspectorModel : IDisposable
 
     public void SelectBaselineSnapshot(long id)
     {
-        if (id <= 0 || BaselineSnapshotId == id) return;
+        if (id <= 0 || BaselineSnapshotId == id || BaselineLocked) return;
+        MemoryDiff = null;
         BaselineSnapshotId = id;
         if (CompareSnapshotId > 0 && CompareSnapshotId != BaselineSnapshotId)
             CompareSnapshots(BaselineSnapshotId, CompareSnapshotId);
@@ -1867,7 +1892,8 @@ internal sealed partial class InspectorModel : IDisposable
 
     public void SelectCompareSnapshot(long id)
     {
-        if (id <= 0 || CompareSnapshotId == id) return;
+        if (id <= 0 || CompareSnapshotId == id || id == BaselineSnapshotId) return;
+        MemoryDiff = null;
         CompareSnapshotId = id;
         if (BaselineSnapshotId > 0 && CompareSnapshotId != BaselineSnapshotId)
             CompareSnapshots(BaselineSnapshotId, CompareSnapshotId);
@@ -1878,12 +1904,15 @@ internal sealed partial class InspectorModel : IDisposable
     public void CompareSnapshots(long baselineId, long currentId)
     {
         if (!Connected || baselineId <= 0 || currentId <= 0) return;
+        if (BaselineLocked && baselineId != BaselineSnapshotId) return;
+        MemoryDiff = null;
         BaselineSnapshotId = baselineId;
         CompareSnapshotId = currentId;
         EnsureResourcesEnabled(() =>
         {
             Call("Resources.diffMemorySnapshots", new JsonObject { ["baselineId"] = baselineId, ["currentId"] = currentId }, r =>
             {
+                if (BaselineSnapshotId != baselineId || CompareSnapshotId != currentId) return;
                 if (r.IsError)
                 {
                     MemoryError = DescribeProtocolError("Diffing memory snapshots", r);
@@ -1934,6 +1963,7 @@ internal sealed partial class InspectorModel : IDisposable
     /// <summary>清空全部内存快照与 Diff 状态。</summary>
     public void ClearMemorySnapshots()
     {
+        BaselineLocked = false;
         MemorySnapshots.Clear();
         BaselineSnapshotId = 0;
         CompareSnapshotId = 0;
@@ -1961,6 +1991,7 @@ internal sealed partial class InspectorModel : IDisposable
     {
         if (MemorySnapshots.Count == 0)
         {
+            BaselineLocked = false;
             BaselineSnapshotId = 0;
             CompareSnapshotId = 0;
             MemoryDiff = null;
@@ -1968,6 +1999,15 @@ internal sealed partial class InspectorModel : IDisposable
         }
         bool hasBase = MemorySnapshots.Exists(s => s.Id == BaselineSnapshotId);
         bool hasComp = MemorySnapshots.Exists(s => s.Id == CompareSnapshotId);
+        if (!hasComp || !hasBase) MemoryDiff = null;
+        if (!hasBase && BaselineLocked)
+        {
+            BaselineLocked = false;
+            MemoryError = "The locked baseline expired. Select another baseline.";
+            BaselineSnapshotId = 0;
+            CompareSnapshotId = 0;
+            return;
+        }
         if (!hasBase) BaselineSnapshotId = MemorySnapshots.Count >= 2 ? MemorySnapshots[MemorySnapshots.Count - 2].Id : MemorySnapshots[0].Id;
         if (!hasComp) CompareSnapshotId = MemorySnapshots.Count >= 2 ? MemorySnapshots[MemorySnapshots.Count - 1].Id : 0;
         if (BaselineSnapshotId > 0 && CompareSnapshotId > 0 && BaselineSnapshotId != CompareSnapshotId && MemoryDiff is null)
@@ -2087,6 +2127,7 @@ internal sealed partial class InspectorModel : IDisposable
         }
         int token = ++_stylesToken;
         long id = StyledId(node);
+        RefreshLayoutExplanation(node, token);
         var p = new JsonObject { ["nodeId"] = id };
         Call("Css.getMatchedRules", p, r =>
         {

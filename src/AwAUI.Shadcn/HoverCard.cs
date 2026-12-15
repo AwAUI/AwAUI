@@ -39,13 +39,27 @@ public sealed partial class HoverCard : Component
     internal sealed class Scope
     {
         internal readonly TooltipInteraction Interaction = new();
+        internal readonly Ref<Element> Content = new();
+        internal Component? Trigger;
         internal int OpenDelay = 700;
         internal int CloseDelay = 300;
+
+        internal Element? TriggerElement
+        {
+            get
+            {
+                if (Trigger is not { IsMounted: true } component) return null;
+                foreach (var element in component.GetRootElements())
+                    if (!element.IsTextNode) return element;
+                return null;
+            }
+        }
     }
 }
 
 public sealed partial class HoverCardTrigger : Component
 {
+    HoverCard.Scope? _scope;
     TooltipInteraction? _interaction;
 
     public bool AsChild { get; set; }
@@ -55,8 +69,9 @@ public sealed partial class HoverCardTrigger : Component
 
     protected override Node Build()
     {
-        var scope = Use<HoverCard.Scope>();
+        var scope = _scope = Use<HoverCard.Scope>();
         var context = Use<PopoverPrimitive.Context>();
+        scope.Trigger = this;
         var interaction = _interaction = scope.Interaction;
         var shared = context.Shared;
         var button = new UIButton { Children = Children ?? new NodeList() };
@@ -82,14 +97,21 @@ public sealed partial class HoverCardTrigger : Component
         });
         button.OnFocusOut = EventComposition.Chain(button.OnFocusOut, e =>
         {
-            if (e.CurrentTarget?.IsInclusiveAncestorOf(e.RelatedTarget) != true) interaction.SetFocus(shared, false);
+            if (e.CurrentTarget?.IsInclusiveAncestorOf(e.RelatedTarget) == true) return;
+            if (scope.Content.Current?.IsInclusiveAncestorOf(e.RelatedTarget) == true) return;
+            interaction.SetFocus(shared, false);
         });
 
         Node anchor = AsChild ? Slot.Merge(button, Slot.SingleChild(Children)) : button;
         return new PopoverPrimitive.Anchor { AsChild = true, Children = [anchor] };
     }
 
-    protected override void OnUnmount() => _interaction?.Reset();
+    protected override void OnUnmount()
+    {
+        if (_scope is { } scope && ReferenceEquals(scope.Trigger, this)) scope.Trigger = null;
+        _scope = null;
+        _interaction?.Reset();
+    }
 }
 
 public sealed partial class HoverCardContent : Component
@@ -123,8 +145,9 @@ public sealed partial class HoverCardContent : Component
         var shared = context.Shared;
         bool open = context.Open;
         TryUse<DirectionScope>(out var dirScope);
+        var triggerElement = scope.TriggerElement ?? shared.TriggerElement;
         var attrs = DialogAttributes.ForPart("hover-card-content", Rest, Class, ContentClass);
-        DirectionProvider.ApplyInheritedDirection(dirScope, attrs);
+        DirectionProvider.ApplyInheritedDirection(dirScope, attrs, triggerElement);
         attrs["data-state"] = TabsParts.OpenState(open);
         if (!open) attrs["aria-hidden"] = "true";
         attrs["onpointerenter"] = ComposePointer(attrs["onpointerenter"], e =>
@@ -140,12 +163,15 @@ public sealed partial class HoverCardContent : Component
         attrs["onfocusin"] = ComposeFocus(attrs["onfocusin"], _ => interaction.SetFocus(shared, true));
         attrs["onfocusout"] = ComposeFocus(attrs["onfocusout"], e =>
         {
-            if (e.CurrentTarget?.IsInclusiveAncestorOf(e.RelatedTarget) != true) interaction.SetFocus(shared, false);
+            if (e.CurrentTarget?.IsInclusiveAncestorOf(e.RelatedTarget) == true) return;
+            if ((scope.TriggerElement ?? shared.TriggerElement)?.IsInclusiveAncestorOf(e.RelatedTarget) == true) return;
+            interaction.SetFocus(shared, false);
         });
 
         var content = new PopperContent
         {
             Id = shared.ContentId,
+            Ref = scope.Content,
             Side = Side,
             SideOffset = SideOffset,
             Align = Align,
@@ -167,7 +193,7 @@ public sealed partial class HoverCardContent : Component
             OnInteractOutside = e =>
             {
                 OnInteractOutside?.Invoke(e);
-                if (shared.TriggerElement?.IsInclusiveAncestorOf(e.Target) == true) e.PreventDefault();
+                if ((scope.TriggerElement ?? shared.TriggerElement)?.IsInclusiveAncestorOf(e.Target) == true) e.PreventDefault();
             },
             OnDismiss = _ =>
             {

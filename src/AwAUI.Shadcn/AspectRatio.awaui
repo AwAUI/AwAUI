@@ -2,7 +2,7 @@
 
 <div class="relative w-full" style="@RatioStyle()" data-radix-aspect-ratio-wrapper="">
     <div style="@ContentStyle()" @ref="Ref"
-         @attributes="@(VisualPart.Attributes("aspect-ratio", null, Class, Rest))">
+         @attributes="@(ContentAttributes())">
         @Children
     </div>
 </div>
@@ -16,10 +16,27 @@
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
+    AttributeDictionary ContentAttributes()
+    {
+        var attributes = VisualPart.Attributes("aspect-ratio", null, Class, Rest);
+        attributes["style"] = null;
+        return attributes;
+    }
+
     string ContentStyle()
     {
         const string fill = "position: absolute; inset: 0";
-        return string.IsNullOrWhiteSpace(Style) ? fill : Style!.Trim().TrimEnd(';') + "; " + fill;
+        string? restStyle = Rest?["style"] switch
+        {
+            StyleValue s => s.Text,
+            { } v => Convert.ToString(v, CultureInfo.InvariantCulture),
+            _ => null,
+        };
+        string merged = "";
+        if (!string.IsNullOrWhiteSpace(restStyle)) merged = restStyle!.Trim().TrimEnd(';');
+        if (!string.IsNullOrWhiteSpace(Style))
+            merged = merged.Length == 0 ? Style!.Trim().TrimEnd(';') : merged + "; " + Style!.Trim().TrimEnd(';');
+        return merged.Length == 0 ? fill : merged + "; " + fill;
     }
 
     string RatioStyle()

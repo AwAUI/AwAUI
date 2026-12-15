@@ -136,7 +136,7 @@ public class BubbleTests
         Assert.Equal("top", A(reactions, "data-side"));
         Assert.Equal("start", A(reactions, "data-align"));
         Assert.Contains("top-0", A(reactions, "class")!);
-        Assert.Contains("left-3", A(reactions, "class")!);
+        Assert.Contains("start-3", A(reactions, "class")!);
         Assert.Contains("rounded-full", A(reactions, "class")!);
     }
 }

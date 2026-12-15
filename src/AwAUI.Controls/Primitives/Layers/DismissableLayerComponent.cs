@@ -113,12 +113,49 @@ public sealed partial class DismissableLayer : Component
         return false;
     }
 
+    /// <summary>Registers a branch (Radix <c>DismissableLayerBranch</c>): pointer/focus inside does not count as outside any layer. Dispose the returned token to unregister.</summary>
+    public static IDisposable AddBranch(UIRoot root, Func<Element, bool> contains)
+    {
+        if (root is null) throw new ArgumentNullException(nameof(root));
+        if (contains is null) throw new ArgumentNullException(nameof(contains));
+        return PrimitiveRoot.For(root).Layers.AddBranch(contains);
+    }
+
     /// <summary>组件产出的第一个非文本元素。</summary>
     internal static Element? FirstElement(Component c)
     {
         foreach (var e in c.GetRootElements())
             if (!e.IsTextNode) return e;
         return null;
+    }
+}
+
+/// <summary>Declarative <c>DismissableLayerBranch</c> wrapper: elements inside do not count as outside any open <see cref="DismissableLayer"/>.</summary>
+public sealed partial class DismissableLayerBranch : Component
+{
+    IDisposable? _branch;
+
+    public NodeList? Children { get; set; }
+
+    protected override Node Build() => new Fragment(Children ?? new NodeList());
+
+    protected override void OnMount()
+    {
+        if (Root is not null)
+            _branch = DismissableLayer.AddBranch(Root, Contains);
+    }
+
+    protected override void OnUnmount()
+    {
+        _branch?.Dispose();
+        _branch = null;
+    }
+
+    bool Contains(Element target)
+    {
+        foreach (var e in GetRootElements())
+            if (e.IsInclusiveAncestorOf(target)) return true;
+        return false;
     }
 }
 

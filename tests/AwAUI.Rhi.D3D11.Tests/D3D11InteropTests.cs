@@ -96,6 +96,24 @@ public class D3D11InteropTests
         // ID3DBlob
         Assert.Equal(3, D3D11Vtables.Blob.GetBufferPointer);
         Assert.Equal(4, D3D11Vtables.Blob.GetBufferSize);
+
+        // DirectComposition（dcomp.h，design/58 D92）
+        Assert.Equal(24, D3D11Vtables.Factory2.CreateSwapChainForComposition);
+        Assert.Equal(3, D3D11Vtables.DCompDevice.Commit);
+        Assert.Equal(6, D3D11Vtables.DCompDevice.CreateTargetForHwnd);
+        Assert.Equal(7, D3D11Vtables.DCompDevice.CreateVisual);
+        Assert.Equal(3, D3D11Vtables.DCompTarget.SetRoot);
+        Assert.Equal(15, D3D11Vtables.DCompVisual.SetContent);
+    }
+
+    [Fact]
+    public void DirectComposition_alpha_mode_and_iids_match_windows_sdk()
+    {
+        Assert.Equal(D3D11Constants.DxgiAlphaModePremultiplied, D3D11Swapchain.ResolveAlphaMode(useComposition: true));
+        Assert.Equal(D3D11Constants.DxgiAlphaModeIgnore, D3D11Swapchain.ResolveAlphaMode(useComposition: false));
+        Assert.Equal(new Guid("c37ea93a-e7aa-450d-b16f-9746cb0407f3"), D3D11Iids.IdCompositionDevice);
+        Assert.Equal(new Guid("eacdd04c-117e-4e17-88f4-d1b12b0e3d89"), D3D11Iids.IdCompositionTarget);
+        Assert.Equal(new Guid("4d93059d-097b-4651-9a60-f0f25116e2f3"), D3D11Iids.IdCompositionVisual);
     }
 
     [Fact]

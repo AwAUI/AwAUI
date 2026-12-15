@@ -9,6 +9,7 @@
     <BuildType Name="B9Markup" />
   </Configurations>
   <Folder Name="/src/">
+    <Project Path="src/AwAUI.Extensions.Hosting/AwAUI.Extensions.Hosting.csproj" />
     <Project Path="src/AwAUI/AwAUI.csproj" />
     <Project Path="src/AwAUI.Canvas2D/AwAUI.Canvas2D.csproj" />
     <Project Path="src/AwAUI.Charts/AwAUI.Charts.csproj" />
@@ -51,6 +52,12 @@
     <Project Path="src/Linux/AwAUI.Wayland/AwAUI.Wayland.csproj" />
     <Project Path="src/Linux/AwAUI.X11/AwAUI.X11.csproj" />
   </Folder>
+  <Folder Name="/src/Localization/">
+    <Project Path="src/Localization/AwAUI.Localization/AwAUI.Localization.csproj" />
+    <Project Path="src/Localization/AwAUI.Localization.Xml/AwAUI.Localization.Xml.csproj" />
+    <Project Path="src/Localization/AwAUI.Localization.Po/AwAUI.Localization.Po.csproj" />
+    <Project Path="src/Localization/AwAUI.Localization.Json/AwAUI.Localization.Json.csproj" />
+  </Folder>
   <Folder Name="/src/MacOS/">
     <Project Path="src/MacOS/AwAUI.MacOS/AwAUI.MacOS.csproj" />
   </Folder>
@@ -72,6 +79,7 @@
     <Project Path="src/Windows/AwAUI.Win32/AwAUI.Win32.csproj" />
   </Folder>
   <Folder Name="/src/Media/">
+    <Project Path="src/Media/AwAUI.Media.Browser/AwAUI.Media.Browser.csproj" />
     <Project Path="src/Media/AwAUI.Media/AwAUI.Media.csproj" />
     <Project Path="src/Media/AwAUI.Media.Desktop/AwAUI.Media.Desktop.csproj" />
     <Project Path="src/Media/AwAUI.Media.HarmonyOS/AwAUI.Media.HarmonyOS.csproj" />
@@ -80,6 +88,7 @@
     <Project Path="src/Media/AwAUI.Media.Win32/AwAUI.Media.Win32.csproj" />
   </Folder>
   <Folder Name="/src/WebView/">
+    <Project Path="src/WebView/AwAUI.WebView.Browser/AwAUI.WebView.Browser.csproj" />
     <Project Path="src/WebView/AwAUI.WebView/AwAUI.WebView.csproj" />
     <Project Path="src/WebView/AwAUI.WebView.Desktop/AwAUI.WebView.Desktop.csproj" />
     <Project Path="src/WebView/AwAUI.WebView.HarmonyOS/AwAUI.WebView.HarmonyOS.csproj" />
@@ -120,6 +129,8 @@
     <Project Path="samples/_tools/SamplePreview/SamplePreview.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/AwAUI.Localization.UnitTests/AwAUI.Localization.UnitTests.csproj" />
+    <Project Path="tests/AwAUI.Extensions.Hosting.UnitTests/AwAUI.Extensions.Hosting.UnitTests.csproj" />
     <Project Path="tests/AwAUI.AotSmokeTests/AwAUI.AotSmokeTests.csproj" />
     <Project Path="tests/AwAUI.ArchitectureTests/AwAUI.ArchitectureTests.csproj" />
     <Project Path="tests/AwAUI.Cli.UnitTests/AwAUI.Cli.UnitTests.csproj" />

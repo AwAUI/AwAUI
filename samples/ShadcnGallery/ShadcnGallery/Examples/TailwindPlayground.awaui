@@ -12,7 +12,7 @@
         <CardContent Class="ex-stack">
             <div class="ex-row">
                 <Input id="tw-class-input"
-                       Class="tw-input"
+                       Class="flex-1 min-w-60"
                        Value="@_classes.Value"
                        ValueChanged="OnClassesChanged"
                        Placeholder="e.g. rounded-2xl bg-emerald-600 text-white p-6 shadow-lg"
@@ -129,11 +129,6 @@
 }
 
 <style>
-    .tw-input {
-        flex: 1;
-        min-width: 240px;
-    }
-
     .tw-preview-frame {
         padding: 24px;
         border-radius: 10px;

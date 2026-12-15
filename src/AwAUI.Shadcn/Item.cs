@@ -9,7 +9,7 @@ namespace AwAUI.Shadcn;
 public enum ItemVariant { Default, Outline, Muted }
 
 /// <summary>Density of an <see cref="Item"/>.</summary>
-public enum ItemSize { Default, Sm }
+public enum ItemSize { Default, Sm, Xs }
 
 /// <summary>Presentation of an <see cref="ItemMedia"/> slot.</summary>
 public enum ItemMediaVariant { Default, Icon, Image }
@@ -30,6 +30,7 @@ public sealed partial class Item : Component
         {
             [ItemSize.Default] = "gap-4 p-4",
             [ItemSize.Sm] = "gap-2.5 px-4 py-3",
+            [ItemSize.Xs] = "gap-2 px-2.5 py-2",
         });
 
     public ItemVariant Variant { get; set; }
@@ -43,6 +44,7 @@ public sealed partial class Item : Component
     {
         var item = StaticParts.Style(new Div { Children = Children ?? new NodeList() }, "item",
             Variants.Of(Variant, Size), Class, Rest);
+        if (item.Role == Role.None) item.Role = Role.ListItem;
         item.Attributes["data-variant"] ??= VariantName(Variant);
         item.Attributes["data-size"] ??= SizeName(Size);
         if (!AsChild) return item;
@@ -59,7 +61,12 @@ public sealed partial class Item : Component
         _ => "default",
     };
 
-    static string SizeName(ItemSize size) => size == ItemSize.Sm ? "sm" : "default";
+    static string SizeName(ItemSize size) => size switch
+    {
+        ItemSize.Sm => "sm",
+        ItemSize.Xs => "xs",
+        _ => "default",
+    };
 }
 
 /// <summary>Lists related items.</summary>

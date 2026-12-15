@@ -25,6 +25,8 @@ public sealed partial class SelectContent : Component
     bool _hasCustomLabeling;
     bool _interactedOutside;
     Element? _outsidePress;
+    Element? _lastLabelViewport;
+    bool _labelDirty = true;
 
     public Side Side { get; set; } = Side.Bottom;
     public float SideOffset { get; set; } = 4;
@@ -50,6 +52,7 @@ public sealed partial class SelectContent : Component
         var popover = Use<PopoverPrimitive.Context>();
         var popup = popover.Shared;
         _popup = popup;
+        _labelDirty = true;
         var viewport = new Div { Role = Role.Presentation, Ref = _viewport, Children = Children ?? [] };
         viewport.Attributes["data-slot"] = "select-viewport";
 
@@ -172,27 +175,43 @@ public sealed partial class SelectContent : Component
 
     void UpdateFromLayout(UIRoot root)
     {
-        var selected = _context.Value;
-        if (_content.Current is { } content)
-            content.SetAttributeOverride("aria-labelledby", _hasCustomLabeling ? null : _popup?.TriggerElement?.Id ?? _context.Scope.TriggerId);
-        string? text = null;
-        if (selected.Length > 0 && _viewport.Current is { } viewport)
-        {
-            foreach (var (item, element) in Options(viewport, _context.Scope))
-            {
-                if (item.Value != selected) continue;
-                text = item.LabelOf(element);
-                break;
-            }
-        }
-        _context.Scope.SelectedLabel.Value = (selected, text);
-
         bool open = _popup?.IsOpen == true;
+        var selected = _context.Value;
+        if (open && _content.Current is { } content)
+            content.SetAttributeOverride("aria-labelledby", _hasCustomLabeling ? null : _popup?.TriggerElement?.Id ?? _context.Scope.TriggerId);
+
+        var currentViewport = _viewport.Current;
+        var cached = _context.Scope.SelectedLabel.Peek();
+        bool labelStale = _labelDirty
+            || !string.Equals(cached.Value, selected, StringComparison.Ordinal)
+            || !ReferenceEquals(_lastLabelViewport, currentViewport);
+        if (open || labelStale)
+        {
+            _lastLabelViewport = currentViewport;
+            _labelDirty = false;
+            string? text = null;
+            if (selected.Length > 0 && currentViewport is { } viewport)
+            {
+                foreach (var (item, element) in Options(viewport, _context.Scope))
+                {
+                    if (item.Value != selected) continue;
+                    text = item.LabelOf(element);
+                    break;
+                }
+            }
+            _context.Scope.SelectedLabel.Value = (selected, text);
+        }
+
         _outsidePress = null;
-        if (open && root.FocusManager.FocusedElement is { IsDisabled: true } focused && _viewport.Current is { } list
+        if (!open)
+        {
+            _scroll.Refresh(false);
+            return;
+        }
+        if (root.FocusManager.FocusedElement is { IsDisabled: true } focused && currentViewport is { } list
             && list.IsInclusiveAncestorOf(focused))
             FocusInitial();
-        _scroll.Refresh(open && ShowScrollButtons);
+        _scroll.Refresh(ShowScrollButtons);
     }
 
     void OpenAutoFocus(FocusScopeAutoFocusEvent e)
@@ -284,6 +303,20 @@ public sealed partial class SelectContent : Component
         {
             // Options are native buttons. Let the platform synthesize the click.
             if (e.IsRepeat || (e.Modifiers & SelectParts.CommandModifiers) != 0) e.PreventDefault();
+            return;
+        }
+        if ((e.Key is "PageUp" or "PageDown") && (e.Modifiers & (SelectParts.CommandModifiers | KeyModifiers.Shift)) == 0)
+        {
+            e.PreventDefault();
+            var options = OpenOptions();
+            if (options.Count > 0)
+            {
+                int current = options.FindIndex(o => ReferenceEquals(o.Element, Root?.FocusManager.FocusedElement));
+                if (current < 0) current = e.Key == "PageDown" ? 0 : options.Count - 1;
+                int delta = e.Key == "PageDown" ? 10 : -10;
+                int next = Math.Clamp(current + delta, 0, options.Count - 1);
+                FocusOption(options[next].Element);
+            }
             return;
         }
         var intent = RovingFocus.GetFocusIntent(e.Key, Orientation.Vertical, Direction.Ltr);
@@ -390,7 +423,7 @@ internal sealed class SelectScrollContext
     internal void Refresh(bool enabled)
     {
         var offset = Controller.Offset.Y;
-        Directions.Value = (enabled && offset > 0, enabled && offset < Controller.MaxOffset.Y);
+        Directions.Value = (enabled && offset > 0.5f, enabled && offset < Controller.MaxOffset.Y - 0.5f);
     }
 
     internal void Move(bool up)

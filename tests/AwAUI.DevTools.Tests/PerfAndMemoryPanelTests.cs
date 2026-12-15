@@ -74,6 +74,20 @@ public partial class PerfAndMemoryPanelTests
         Assert.Contains("Paint", h.PanelById("dt-perf-phases")!.TextContent);
         Assert.Contains("Raster", h.PanelById("dt-perf-phases")!.TextContent);
 
+        var sample = model.PerfHistory[^2];
+        h.ClickPanel(h.PanelById("dt-sample-" + sample.FrameId)!);
+        Assert.Equal(sample.FrameId, model.PinnedFrame?.FrameId);
+        h.ClickPanel(h.PanelById("dt-perf-slowest")!);
+        var pinned = Assert.IsType<PerfFrameEntry>(model.PinnedFrame);
+        h.App.RequestFrame();
+        h.Frames(3);
+        Assert.Same(pinned, model.PinnedFrame);
+        Assert.Contains("Pinned frame #" + pinned.FrameId, h.PanelById("dt-perf-phases")!.TextContent);
+        h.ClickPanel(h.PanelById("dt-perf-follow")!);
+        Assert.Null(model.PinnedFrame);
+        Assert.Contains("Latest frame #", h.PanelById("dt-perf-phases")!.TextContent);
+        Assert.Null(h.PanelById("dt-crumbs"));
+
         // Perf.frame 不应刷屏事件日志
         Assert.DoesNotContain(model.Log, entry => entry.Method == "Perf.frame");
 
@@ -95,6 +109,18 @@ public partial class PerfAndMemoryPanelTests
         var recBanner = h.PanelById("dt-perf-recording-summary");
         Assert.NotNull(recBanner);
         Assert.Contains("frames", recBanner!.TextContent);
+        Assert.True(model.ReviewingRecording);
+        Assert.Equal(model.LastRecording.FrameCount, model.RecordedFrames.Count);
+        Assert.Equal(model.RecordedFrames.Max(x => x.TotalMs), model.DisplayFrame!.TotalMs);
+        var peak = model.DisplayFrame.FrameId;
+        Assert.Contains("Frame #" + peak, model.AgentReport());
+        h.App.RequestFrame();
+        h.Settle();
+        Assert.Equal(peak, model.DisplayFrame!.FrameId);
+        h.ClickPanel(h.PanelById("dt-perf-follow")!);
+        Assert.False(model.ReviewingRecording);
+        h.ClickPanel(h.PanelById("dt-perf-review")!);
+        Assert.Equal(peak, model.DisplayFrame!.FrameId);
 
         // 离开 Performance 面板后关闭实时帧流
         h.ClickPanel(h.PanelById("dt-panel-elements")!);
@@ -125,6 +151,11 @@ public partial class PerfAndMemoryPanelTests
         // 快照 1（基线）
         h.ClickPanel(h.PanelById("dt-mem-snapshot")!);
         Assert.Single(model.MemorySnapshots);
+        long first = model.MemorySnapshots[0].Id;
+        h.ClickPanel(h.PanelById("dt-mem-lock")!);
+        Assert.True(model.BaselineLocked);
+        Assert.NotNull(h.PanelById("dt-mem-next"));
+        Assert.Contains("Capture & compare", h.PanelById("dt-mem-snapshot")!.TextContent);
 
         // 模拟应用增长节点与组件
         app.ItemCount.Value = 15;
@@ -146,8 +177,11 @@ public partial class PerfAndMemoryPanelTests
         h.Settle();
         h.ClickPanel(h.PanelById("dt-mem-snapshot")!);
         Assert.Equal(3, model.MemorySnapshots.Count);
+        Assert.Equal(first, model.MemoryDiff!.BaselineId);
+        Assert.Equal(model.MemorySnapshots[^1].Id, model.MemoryDiff.CurrentId);
+        Assert.Contains("componentsDelta=", model.AgentReport());
         Assert.True(model.MemoryTrendSuspected);
-        Assert.Contains("Potential Memory Leak Trend Detected", h.PanelById("dt-mem-leak-alert")!.TextContent);
+        Assert.Contains("Repeated growth across snapshots", h.PanelById("dt-mem-leak-alert")!.TextContent);
 
         // 触发 Force GC 并显示回收摘要
         h.ClickPanel(h.PanelById("dt-mem-gc")!);
@@ -157,6 +191,7 @@ public partial class PerfAndMemoryPanelTests
         // 清空快照
         h.ClickPanel(h.PanelById("dt-mem-clear")!);
         Assert.Empty(model.MemorySnapshots);
+        Assert.False(model.BaselineLocked);
         Assert.Null(model.MemoryDiff);
         Assert.False(model.MemoryTrendSuspected);
     }

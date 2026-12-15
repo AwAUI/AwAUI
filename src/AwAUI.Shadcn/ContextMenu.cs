@@ -188,6 +188,12 @@ public sealed partial class ContextMenuContent : Component
     public float CollisionPadding { get; set; } = 8;
     public bool AvoidCollisions { get; set; } = true;
     public int ZOrder { get; set; }
+    public bool Loop { get; set; } = true;
+    public Action<FocusScopeAutoFocusEvent>? OnOpenAutoFocus { get; set; }
+    public Action<FocusScopeAutoFocusEvent>? OnCloseAutoFocus { get; set; }
+    public Action<DismissableLayerEvent<Element>>? OnEscapeKeyDown { get; set; }
+    public Action<DismissableLayerEvent<Element>>? OnPointerDownOutside { get; set; }
+    public Action<DismissableLayerEvent<Element>>? OnInteractOutside { get; set; }
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
@@ -210,8 +216,14 @@ public sealed partial class ContextMenuContent : Component
             SideOffset = SideOffset,
             CollisionPadding = CollisionPadding,
             AvoidCollisions = AvoidCollisions,
+            Loop = Loop,
             LabelId = state.TriggerId,
             FocusTarget = () => RestoreTarget(state),
+            OnOpenAutoFocus = OnOpenAutoFocus,
+            OnCloseAutoFocus = OnCloseAutoFocus,
+            OnEscapeKeyDown = OnEscapeKeyDown,
+            OnPointerDownOutside = OnPointerDownOutside,
+            OnInteractOutside = OnInteractOutside,
             Class = Class,
             Rest = Rest,
             Children = Children,
@@ -240,13 +252,14 @@ public sealed partial class ContextMenuItem : Component
     public bool Disabled { get; set; }
     public bool Inset { get; set; }
     public bool Destructive { get; set; }
+    public MenuItemVariant Variant { get; set; }
     public Action<PointerEvent>? OnSelect { get; set; }
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
     protected override Node Build() => S2MenuParts.Item(Use<DropdownMenuParts.Scope>(), "context-menu-item",
-        Disabled, Inset, Destructive, Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, OnSelect);
+        Disabled, Inset, Destructive || Variant == MenuItemVariant.Destructive, Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, OnSelect);
 }
 
 public sealed partial class ContextMenuCheckboxItem : Component
@@ -259,6 +272,7 @@ public sealed partial class ContextMenuCheckboxItem : Component
 
     public bool? Checked { get; set; }
     public bool DefaultChecked { get; set; }
+    public bool Indeterminate { get; set; }
     public Action<bool>? CheckedChanged { get; set; }
     public Action<PointerEvent>? OnSelect { get; set; }
     public bool Disabled { get; set; }
@@ -270,8 +284,8 @@ public sealed partial class ContextMenuCheckboxItem : Component
     {
         bool selected = _checked.Sync(Checked, DefaultChecked, CheckedChanged);
         return S2MenuParts.Item(Use<DropdownMenuParts.Scope>(), "context-menu-checkbox-item", Disabled, false, false,
-            Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, EventComposition.Compose(OnSelect, _ => _checked.Set(!_checked.Value)),
-            "menuitemcheckbox", selected);
+            Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, e => { _checked.Set(!_checked.Value); OnSelect?.Invoke(e); },
+            "menuitemcheckbox", selected, indeterminate: Indeterminate);
     }
 }
 
@@ -312,7 +326,7 @@ public sealed partial class ContextMenuRadioItem : Component
     {
         var radio = Use<ContextMenuRadioGroup.Selection>();
         return S2MenuParts.Item(Use<DropdownMenuParts.Scope>(), "context-menu-radio-item", Disabled, false, false,
-            Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, EventComposition.Compose(OnSelect, _ => radio.Set(Value)),
+            Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, e => { radio.Set(Value); OnSelect?.Invoke(e); },
             "menuitemradio", Value == radio.Value, radio: true);
     }
 }
@@ -358,13 +372,15 @@ public sealed partial class ContextMenuShortcut : Component
 
 public sealed partial class ContextMenuSub : Component
 {
+    readonly DropdownMenuSubmenu _submenu = new();
+
     public bool? Open { get; set; }
     public bool DefaultOpen { get; set; }
     public Action<bool>? OpenChanged { get; set; }
     public Action<bool>? OnOpenChange { get; set; }
     public NodeList? Children { get; set; }
 
-    protected override Node Build() => Provide(new DropdownMenuSubmenu(), new PopoverPrimitive.Root
+    protected override Node Build() => Provide(_submenu, new PopoverPrimitive.Root
     {
         Open = Open,
         DefaultOpen = DefaultOpen,

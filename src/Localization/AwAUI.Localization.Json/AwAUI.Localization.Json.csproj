@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    JSON 格式独立包：基于 System.Text.Json 的 JsonDocument，嵌套对象自动点号扁平化，支持复数对象；无序列化器反射，裁剪 / NativeAOT 安全。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Localization.Json</RootNamespace>
+    <Description>JSON localization format for AwAUI: loads nested JSON objects (flattened to dotted keys) and plural objects via System.Text.Json readers without serializer reflection.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AwAUI.Localization/AwAUI.Localization.csproj" />
+  </ItemGroup>
+</Project>

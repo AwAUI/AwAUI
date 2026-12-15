@@ -80,21 +80,27 @@ public sealed partial class SheetOverlay : Component
     };
 }
 
+/// <summary>Size preset for <see cref="SheetContent"/>.</summary>
+public enum SheetSize { Default, Sm, Lg, Xl, Full }
+
 public sealed partial class SheetContent : Component
 {
     const string ContentClass = "fixed z-50 flex flex-col gap-4 bg-background shadow-lg data-[state=closed]:animate-aw-sheet-out data-[state=open]:animate-aw-sheet-in motion-reduce:animate-none!";
-    const string RightClass = "inset-y-0 right-0 h-full w-3/4 border-l sm:max-w-sm";
-    const string LeftClass = "inset-y-0 left-0 h-full w-3/4 border-r sm:max-w-sm";
+    const string RightClass = "inset-y-0 right-0 h-full border-l";
+    const string LeftClass = "inset-y-0 left-0 h-full border-r";
     // 逻辑边：start / end 与 direction 一致（LTR 下 start 在左，RTL 在右）
-    const string InlineStartClass = "inset-y-0 start-0 h-full w-3/4 border-e sm:max-w-sm";
-    const string InlineEndClass = "inset-y-0 end-0 h-full w-3/4 border-s sm:max-w-sm";
-    const string TopClass = "inset-x-0 top-0 h-auto border-b";
-    const string BottomClass = "inset-x-0 bottom-0 h-auto border-t";
+    const string InlineStartClass = "inset-y-0 start-0 h-full border-e";
+    const string InlineEndClass = "inset-y-0 end-0 h-full border-s";
+    const string TopClass = "inset-x-0 top-0 border-b";
+    const string BottomClass = "inset-x-0 bottom-0 border-t";
     const string CloseClass = "absolute top-4 right-4 rtl:right-auto rtl:left-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-secondary";
 
     public Side Side { get; set; } = Side.Right;
+    public SheetSize Size { get; set; }
     public bool ShowCloseButton { get; set; } = true;
     public string CloseLabel { get; set; } = "Close";
+    public bool CloseOnEscape { get; set; } = true;
+    public bool CloseOnOutsideClick { get; set; } = true;
     public Action<FocusScopeAutoFocusEvent>? OnOpenAutoFocus { get; set; }
     public Action<FocusScopeAutoFocusEvent>? OnCloseAutoFocus { get; set; }
     public Action<DismissableLayerEvent<Element>>? OnEscapeKeyDown { get; set; }
@@ -107,6 +113,7 @@ public sealed partial class SheetContent : Component
 
     protected override Node Build()
     {
+        bool vertical = Side is Side.Top or Side.Bottom;
         var sideClass = Side switch
         {
             Side.Top => TopClass,
@@ -116,6 +123,23 @@ public sealed partial class SheetContent : Component
             Side.InlineStart => InlineStartClass,
             _ => InlineEndClass,
         };
+        var sizeClass = vertical
+            ? Size switch
+            {
+                SheetSize.Sm => "h-auto max-h-[30vh]",
+                SheetSize.Lg => "h-auto max-h-[60vh]",
+                SheetSize.Xl => "h-auto max-h-[80vh]",
+                SheetSize.Full => "h-full",
+                _ => "h-auto",
+            }
+            : Size switch
+            {
+                SheetSize.Sm => "w-3/4 sm:max-w-xs",
+                SheetSize.Lg => "w-3/4 sm:max-w-lg",
+                SheetSize.Xl => "w-3/4 sm:max-w-xl",
+                SheetSize.Full => "w-full sm:max-w-full",
+                _ => "w-3/4 sm:max-w-sm",
+            };
         var children = Children;
         if (ShowCloseButton)
         {
@@ -133,12 +157,20 @@ public sealed partial class SheetContent : Component
 
         var context = Use<DialogPrimitive.Context>();
         TryUse<DirectionScope>(out var dirScope);
-        var attributes = DialogAttributes.ForPart("sheet-content", Rest, Class, ContentClass + " " + sideClass);
+        var attributes = DialogAttributes.ForPart("sheet-content", Rest, Class, ContentClass + " " + sideClass + " " + sizeClass);
         DirectionProvider.ApplyInheritedDirection(dirScope, attributes, context.Shared.TriggerElement);
         attributes["data-side"] = Side switch
         {
             Side.Top => "top", Side.Left => "left", Side.Bottom => "bottom", Side.Right => "right",
             Side.InlineStart => "inline-start", _ => "inline-end",
+        };
+        attributes["data-size"] = Size switch
+        {
+            SheetSize.Sm => "sm",
+            SheetSize.Lg => "lg",
+            SheetSize.Xl => "xl",
+            SheetSize.Full => "full",
+            _ => "default",
         };
         var panel = new DialogPrimitive.Content
         {
@@ -146,10 +178,16 @@ public sealed partial class SheetContent : Component
             Children = children,
             OnOpenAutoFocus = OnOpenAutoFocus,
             OnCloseAutoFocus = OnCloseAutoFocus,
-            OnEscapeKeyDown = OnEscapeKeyDown,
-            OnPointerDownOutside = OnPointerDownOutside,
+            OnEscapeKeyDown = CloseOnEscape
+                ? OnEscapeKeyDown
+                : e => { OnEscapeKeyDown?.Invoke(e); e.PreventDefault(); },
+            OnPointerDownOutside = CloseOnOutsideClick
+                ? OnPointerDownOutside
+                : e => { OnPointerDownOutside?.Invoke(e); e.PreventDefault(); },
             OnFocusOutside = OnFocusOutside,
-            OnInteractOutside = OnInteractOutside,
+            OnInteractOutside = CloseOnOutsideClick
+                ? OnInteractOutside
+                : e => { OnInteractOutside?.Invoke(e); if (e.Reason == DismissReason.PointerDownOutside) e.PreventDefault(); },
         };
         if (TryUse<DialogPortal.Placement>(out var placement) && ReferenceEquals(placement.Owner, context.Shared))
             return panel;

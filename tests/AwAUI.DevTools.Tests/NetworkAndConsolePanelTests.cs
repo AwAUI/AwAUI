@@ -120,6 +120,41 @@ public sealed class NetworkAndConsolePanelTests
     }
 
     [Fact]
+    public void Linked_capture_opens_the_request_overlapping_the_frame()
+    {
+        using var server = new LoopbackHttpServer();
+        using var h = new Harness();
+        h.Open();
+        var m = h.Model;
+        h.ClickPanel(h.PanelById("dt-panel-performance")!);
+        h.ClickPanel(h.PanelById("dt-link-events")!);
+        WaitUntil(h, () => m.NetworkEnabled);
+        RunHttpOnBackground(async () =>
+        {
+            using var client = DevToolsHttpHandler.CreateClient();
+            Assert.Contains("loopback", await client.GetStringAsync(server.BaseUrl + "/layout?private=hidden"));
+        });
+        WaitUntil(h, () => m.NetworkRequests.Any(r => r.Completed));
+        var request = m.NetworkRequests.First(r => r.Completed);
+        var frame = new PerfFrameEntry { FrameId = 8, Timestamp = (long)request.TimestampMs + 2, TotalMs = 5 };
+        m.PinFrame(frame);
+        h.App.DevTools!.Agent.Console.Log(LogLevel.Info, "Layout calculated");
+        h.Settle();
+        var timeline = h.PanelById("dt-related-timeline")!;
+        Assert.Contains("/layout", timeline.TextContent);
+        Assert.DoesNotContain("private=hidden", timeline.TextContent);
+        var items = m.RelatedEvents(frame);
+        int index = items.FindIndex(row => row.RequestId == request.Id);
+        Assert.True(index >= 0);
+        h.ClickPanel(h.PanelById("dt-related-" + index)!);
+        Assert.Equal(PanelTab.Network, m.ActivePanel);
+        Assert.Equal(request.Id, m.SelectedNetworkId);
+        h.ClickPanel(h.PanelById("dt-panel-elements")!);
+        WaitUntil(h, () => !m.NetworkEnabled);
+        Assert.False(m.NetworkEnabled);
+    }
+
+    [Fact]
     public void Network_is_strictly_lazy_and_captures_both_plain_and_handler_requests()
     {
         using var server = new LoopbackHttpServer();

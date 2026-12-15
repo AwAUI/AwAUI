@@ -178,6 +178,14 @@ internal sealed class Toolbar : Component
                 new Div { Class = "dt-spacer" },
                 new Button
                 {
+                    Id = "dt-copy-agent",
+                    Class = "dt-btn",
+                    Disabled = _m.AgentClipboard is null || _m.ActivePanel is PanelTab.Console or PanelTab.Network,
+                    OnClick = _ => _m.CopyForAgent(),
+                    Children = [_m.AgentCopyLabel],
+                },
+                new Button
+                {
                     Id = "dt-theme-toggle",
                     Class = "dt-icon-btn",
                     OnClick = _ => _m.ToggleTheme(),
@@ -504,6 +512,7 @@ internal sealed class SidePane : Component
 
     protected override Node Build()
     {
+        _ = _m.StylesRevision.Value;
         _ = _m.ChromeRevision.Value;
         var tab = _m.Tab;
         Node Tab(string label, SideTab t) => new Div
@@ -521,7 +530,13 @@ internal sealed class SidePane : Component
                 Class = "dt-side-actions",
                 Children =
                 [
-                    new UIText { Class = "dt-side-actions-label", Children = ["Matched & inherited CSS rules"] },
+                    new UIText { Class = "dt-side-actions-label", Children = ["Matched rules"] },
+                    new Button
+                    {
+                        Class = "dt-mini", Id = "dt-why-layout", Disabled = _m.Selected is null,
+                        OnClick = _ => _m.ToggleLayoutExplanation(),
+                        Children = [_m.ExplainLayout ? "Hide reasons" : "Why this size?"]
+                    },
                     new Button { Class = "dt-mini", Id = "dt-reset", OnClick = _ => _m.ClearOverrides(), Children = ["Reset edits"] },
                 ],
             },
@@ -607,7 +622,16 @@ internal sealed class StylesView : Component
         var content = new NodeList();
         if (_m.StylesError is { } err) content.Add(new UIText { Class = "dt-error", Id = "dt-styles-error", Children = [err] });
         if (_m.PseudoError is { } pseudoError) content.Add(new UIText { Class = "dt-error", Id = "dt-pseudo-error", Children = [pseudoError] });
-        if (_m.Selected is not null) content.Add(PseudoBar());
+        if (_m.Selected is not null)
+        {
+            content.Add(PseudoBar());
+            if (_m.ExplainLayout)
+            {
+                var rows = new NodeList();
+                foreach (string reason in _m.LayoutReasons()) rows.Add(new UIText { Class = "dt-reason", Children = [reason] });
+                content.Add(new Div { Class = "dt-section", Id = "dt-layout-reasons", Children = rows });
+            }
+        }
         if (_m.Selected is null)
         {
             content.Add(new UIText { Class = "dt-note", Children = ["Select an element in the tree, or click Select and pick one in the app."] });
@@ -1428,6 +1452,17 @@ internal sealed class StatusBar : Component
     {
         _ = _m.TreeRevision.Value;
         _ = _m.ChromeRevision.Value;
+        if (_m.ActivePanel != PanelTab.Elements)
+        {
+            string hint = _m.ActivePanel switch
+            {
+                PanelTab.Performance => "Select a bar to pin its phases. Pinning does not change live sampling.",
+                PanelTab.Memory => "Compare the same app state before and after an action. Growth alone does not prove a leak.",
+                PanelTab.Network => "Network capture is scoped to this panel. Select a request to inspect it.",
+                _ => "Filter messages to narrow down the issue.",
+            };
+            return new Div { Class = "dt-status", Children = [new UIText { Id = "dt-panel-hint", Children = [hint] }] };
+        }
         var crumbs = new List<string>();
         for (var n = _m.Selected; n is not null && crumbs.Count < 6; n = n.Parent) crumbs.Add(_m.Describe(n.Id));
         crumbs.Reverse();
@@ -1438,9 +1473,8 @@ internal sealed class StatusBar : Component
             Class = "dt-status",
             Children =
             [
-                new UIText { Class = "dt-crumb", Id = "dt-crumbs", Children = [TreeView.Clip(path, 200)] },
-                new Div { Class = "dt-spacer" },
-                new UIText { Id = "dt-count", Children = [count] },
+                new UIText { Class = "dt-crumb", Id = "dt-crumbs", Children = [path.Length > 72 ? "…" + path[^71..] : path] },
+                new UIText { Id = "dt-count", Children = ["Tree: " + count] },
             ],
         };
     }
@@ -1470,12 +1504,15 @@ internal sealed class PerformanceView : Component
         if (_m.PerfError is { } err)
             content.Add(new UIText { Class = "dt-error", Id = "dt-perf-error", Children = [err] });
 
-        content.Add(KpiGrid());
+        if (!_m.ReviewingRecording) content.Add(KpiGrid());
 
         if (_m.LastRecording is { } rec)
         {
-            string summary = "Last recording: " + rec.FrameCount.ToString(CultureInfo.InvariantCulture) + " frames  ·  FPS "
-                + DevToolsFormat.Fps(rec.Fps) + "  ·  Avg " + DevToolsFormat.Ms(rec.AvgFrameMs)
+            string cadence = _m.RecordedFrames.Count >= 2 &&
+                _m.RecordedFrames[^1].Timestamp - _m.RecordedFrames[0].Timestamp < 250
+                ? "Short sample" : "FPS " + DevToolsFormat.Fps(rec.Fps);
+            string summary = (_m.RecordingTruncated ? "Recording (truncated): " : "Last recording: ") + rec.FrameCount.ToString(CultureInfo.InvariantCulture) + " frames  ·  "
+                + cadence + "  ·  Avg " + DevToolsFormat.Ms(rec.AvgFrameMs)
                 + "  ·  P95 " + DevToolsFormat.Ms(rec.P95FrameMs)
                 + "  ·  Max " + DevToolsFormat.Ms(rec.MaxFrameMs)
                 + "  ·  Dropped " + rec.DroppedFrames.ToString(CultureInfo.InvariantCulture);
@@ -1487,7 +1524,10 @@ internal sealed class PerformanceView : Component
             });
         }
 
+        if (_m.ReviewingRecording) content.Add(RecordingNavigation());
         content.Add(FrameChartSection());
+        if (_m.DisplayFrame is { } selected && (_m.PinnedFrame != null || _m.LinkEvents))
+            content.Add(new RelatedTimeline(_m, selected));
         content.Add(PhaseBreakdownSection());
 
         return new Div
@@ -1533,10 +1573,23 @@ internal sealed class PerformanceView : Component
             },
             new Button
             {
+                Id = "dt-perf-review",
+                Class = _m.ReviewingRecording ? "dt-btn on" : "dt-btn",
+                Disabled = _m.PerfRecording,
+                OnClick = _ => _m.LoadRecording(),
+                Children = ["Last recording"],
+            },
+            new Button
+            {
                 Id = "dt-perf-live",
                 Class = _m.PerfLiveWanted ? "dt-btn on" : "dt-btn",
                 OnClick = _ => _m.TogglePerfRealtime(),
                 Children = [_m.PerfLiveWanted ? "Live: On" : "Live: Off"],
+            },
+            new Button
+            {
+                Id = "dt-link-events", Class = _m.LinkEvents ? "dt-btn on" : "dt-btn",
+                OnClick = _ => _m.ToggleEventLinks(), Children = [_m.LinkEvents ? "Events: On" : "Link events"],
             },
             new Button
             {
@@ -1567,32 +1620,52 @@ internal sealed class PerformanceView : Component
 
     Node KpiGrid()
     {
-        string fpsTone = _m.PerfFps is not { } fps ? "" : fps >= 50 ? " ok" : fps >= 30 ? " warn" : " bad";
+        // An on-demand UI can render infrequently without missing a single presentation.
         string cpuTone = _m.PerfCpuUsagePercent is not { } cpu ? "" : cpu >= 80 ? " bad" : cpu >= 50 ? " warn" : "";
-        string frameTone = _m.PerfAvgFrameMs is not { } avg ? "" : avg <= FrameBudgetMs ? " ok" : avg <= 33.33 ? " warn" : " bad";
-        string dropTone = _m.PerfDroppedFrames > 0 ? " bad" : " ok";
-
-        string frameSub = "P95 " + DevToolsFormat.Ms(_m.PerfP95FrameMs) + "  ·  Max " + DevToolsFormat.Ms(_m.PerfMaxFrameMs);
-        string dropSub = "Window: " + _m.PerfWindowDroppedFrames.ToString(CultureInfo.InvariantCulture)
-            + "  ·  Frames: " + _m.PerfTotalFrames.ToString(CultureInfo.InvariantCulture);
-
+        string frameTone = _m.PerfP95FrameMs is not { } p95 ? "" : p95 <= FrameBudgetMs ? "" : p95 <= 33.33 ? " warn" : " bad";
+        int count = _m.PerfHistory.Count;
+        string dropTone = _m.PerfWindowDroppedFrames > 0 ? " bad" : "";
+        string frameSub = "Avg " + DevToolsFormat.Ms(_m.PerfAvgFrameMs) + "  ·  Max " + DevToolsFormat.Ms(_m.PerfMaxFrameMs);
+        string dropSub = "Last " + count.ToString(CultureInfo.InvariantCulture) + " frames  ·  Total " + _m.PerfDroppedFrames.ToString(CultureInfo.InvariantCulture);
         return new Div
         {
             Class = "dt-kpi-grid",
             Children =
             [
-                KpiCard("dt-perf-fps", "FPS", DevToolsFormat.Fps(_m.PerfFps), "Target 60 FPS (16.7 ms)", fpsTone),
+                KpiCard("dt-perf-fps", "Observed FPS", DevToolsFormat.Fps(_m.PerfFps), "May fall when idle", ""),
                 KpiCard("dt-perf-cpu", "CPU Usage", DevToolsFormat.Percent(_m.PerfCpuUsagePercent),
                     _m.PerfProcessorCount.ToString(CultureInfo.InvariantCulture) + " logical cores", cpuTone),
-                KpiCard("dt-perf-frametime", "Avg Frame Time", DevToolsFormat.Ms(_m.PerfAvgFrameMs), frameSub, frameTone),
-                KpiCard("dt-perf-dropped", "Dropped Frames", _m.PerfDroppedFrames.ToString(CultureInfo.InvariantCulture), dropSub, dropTone),
+                KpiCard("dt-perf-frametime", "P95 · Last " + count.ToString(CultureInfo.InvariantCulture) + " frames", DevToolsFormat.Ms(_m.PerfP95FrameMs), frameSub, frameTone),
+                KpiCard("dt-perf-dropped", "Dropped Frames", count == 0 ? "—" : _m.PerfWindowDroppedFrames.ToString(CultureInfo.InvariantCulture), dropSub, dropTone),
+            ],
+        };
+    }
+
+    Node RecordingNavigation()
+    {
+        int start = _m.ReviewStart;
+        int count = _m.RecordedFrames.Count;
+        int end = Math.Min(start + InspectorModel.ReviewPageSize, count);
+        return new Div
+        {
+            Class = "dt-subbar", Id = "dt-review-nav",
+            Children =
+            [
+                new UIText { Children = ["Recording: " + (start + 1) + " - " + end + " of " + count] },
+                new Button { Class = "dt-btn", Id = "dt-review-prev", Disabled = start == 0,
+                    OnClick = _ => _m.ReviewFrame(start - InspectorModel.ReviewPageSize), Children = ["Previous"] },
+                new Button { Class = "dt-btn", Id = "dt-review-next", Disabled = end == count,
+                    OnClick = _ => _m.ReviewFrame(end), Children = ["Next"] },
+                new Button { Class = "dt-btn", Id = "dt-review-peak", OnClick = _ => _m.ReviewSlowest(), Children = ["Recording peak"] },
+                new Div { Class = "dt-spacer" },
+                new UIText { Class = "dt-subbar-meta", Children = ["Reviewing saved frames"] },
             ],
         };
     }
 
     Node FrameChartSection()
     {
-        var history = _m.PerfHistory;
+        var history = _m.ChartFrames;
         int start = Math.Max(0, history.Count - MaxChartBars);
         int shown = history.Count - start;
 
@@ -1601,7 +1674,7 @@ internal sealed class PerformanceView : Component
             new UIText
             {
                 Class = "dt-section-title",
-                Children = ["Recent Frame Times (" + shown.ToString(CultureInfo.InvariantCulture) + " frames · 16.7 ms = 60 FPS budget)"],
+                Children = [(_m.ReviewingRecording ? "Recorded frame times  ·  " : "Frame times  ·  Last ") + shown.ToString(CultureInfo.InvariantCulture) + " samples  ·  16.7 ms budget"],
             },
         };
 
@@ -1611,9 +1684,14 @@ internal sealed class PerformanceView : Component
             return new Div { Class = "dt-section", Id = "dt-perf-chart", Children = body };
         }
 
-        double maxMs = 0;
+        var slowest = history[start];
+        int overBudget = 0;
         for (int i = start; i < history.Count; i++)
-            if (history[i].TotalMs > maxMs) maxMs = history[i].TotalMs;
+        {
+            if (history[i].TotalMs >= slowest.TotalMs) slowest = history[i];
+            if (history[i].TotalMs > FrameBudgetMs) overBudget++;
+        }
+        double maxMs = slowest.TotalMs;
         double ceiling = Math.Max(33.34, maxMs * 1.1);
         const float chartHeight = 96f;
         float budgetBottom = (float)Math.Clamp(FrameBudgetMs / ceiling * chartHeight, 2, chartHeight - 2);
@@ -1627,11 +1705,32 @@ internal sealed class PerformanceView : Component
             bars.Add(new Div
             {
                 Key = f.FrameId.ToString(CultureInfo.InvariantCulture) + ":" + i.ToString(CultureInfo.InvariantCulture),
-                Class = cls,
-                Style = "height:" + TreeView.Px(h),
+                Id = "dt-sample-" + f.FrameId.ToString(CultureInfo.InvariantCulture),
+                Class = _m.PinnedFrame?.FrameId == f.FrameId ? "dt-sample selected" : "dt-sample",
+                OnClick = _ => _m.PinFrame(f),
+                Children = [new Div { Class = cls, Style = "height:" + TreeView.Px(h) }],
             });
         }
 
+        body.Add(new Div
+        {
+            Class = "dt-subbar",
+            Children =
+            [
+                new Button
+                {
+                    Id = "dt-perf-slowest", Class = "dt-btn", OnClick = _ => _m.PinFrame(slowest),
+                    Children = [(_m.ReviewingRecording ? "Page peak · " : "Pin slowest · ") + DevToolsFormat.Ms(maxMs)],
+                },
+                new Button
+                {
+                    Id = "dt-perf-follow", Class = "dt-btn", Disabled = _m.PinnedFrame is null,
+                    OnClick = _ => _m.FollowLatest(), Children = [_m.ReviewingRecording ? "Back to live" : "Follow latest"],
+                },
+                new Div { Class = "dt-spacer" },
+                new UIText { Id = "dt-perf-over", Children = [overBudget.ToString(CultureInfo.InvariantCulture) + " over budget"] },
+            ],
+        });
         body.Add(new Div
         {
             Class = "dt-chart-wrap",
@@ -1650,11 +1749,11 @@ internal sealed class PerformanceView : Component
             Class = "dt-legend",
             Children =
             [
-                LegendItem("ok", "≤ 16.7 ms (60 FPS)"),
-                LegendItem("warn", "16.7 – 33.3 ms"),
+                LegendItem("ok", "Within budget"),
+                LegendItem("warn", "Over budget"),
                 LegendItem("bad", "> 33.3 ms / Dropped"),
                 new Div { Class = "dt-spacer" },
-                new UIText { Class = "dt-legend-scale", Children = ["Scale: 0 – " + ceiling.ToString("0.0", CultureInfo.InvariantCulture) + " ms"] },
+                new UIText { Class = "dt-legend-scale", Children = ["0 – " + ceiling.ToString("0.0", CultureInfo.InvariantCulture) + " ms"] },
             ],
         });
         return new Div { Class = "dt-section", Id = "dt-perf-chart", Children = body };
@@ -1662,7 +1761,7 @@ internal sealed class PerformanceView : Component
 
     Node PhaseBreakdownSection()
     {
-        var last = _m.PerfLastFrame;
+        var last = _m.DisplayFrame;
         var body = new NodeList
         {
             new UIText
@@ -1672,8 +1771,10 @@ internal sealed class PerformanceView : Component
                 [
                     last is null
                         ? "Latest Frame Phase Breakdown"
-                        : "Latest Frame Phase Breakdown  ·  Frame #" + last.FrameId.ToString(CultureInfo.InvariantCulture)
-                            + "  ·  Total " + DevToolsFormat.Ms(last.TotalMs),
+                        : (_m.PinnedFrame is null ? "Latest frame #" : "Pinned frame #") + last.FrameId.ToString(CultureInfo.InvariantCulture)
+                            + "  ·  Total " + DevToolsFormat.Ms(last.TotalMs)
+                        + (last.TotalMs > FrameBudgetMs ? "  ·  Over budget" : "  ·  Within budget")
+                        + (last.Dropped ? "  ·  Dropped" : ""),
                 ],
             },
         };
@@ -1691,7 +1792,7 @@ internal sealed class PerformanceView : Component
             PhaseRow("Style", last.StyleMs, denom, "#8250df"),
             PhaseRow("Layout", last.LayoutMs, denom, "#bf8700"),
             PhaseRow("Paint", last.PaintMs, denom, "#2da44e"),
-            PhaseRow("Raster", last.RasterMs, denom, "#cf222e"),
+            PhaseRow("Raster", last.RasterMs, denom, "#5284c4"),
         };
         if (last.InputMs is not null) rows.Add(PhaseRow("Input", last.InputMs, denom, "#57606a"));
         if (last.AnimateMs is not null) rows.Add(PhaseRow("Animate", last.AnimateMs, denom, "#0e8a16"));
@@ -1791,7 +1892,7 @@ internal sealed class MemoryView : Component
         if (_m.LastGcSummary is { } gc)
         {
             string msg = "Force GC: Managed " + DevToolsFormat.Bytes(gc.BeforeManagedBytes)
-                + " → " + DevToolsFormat.Bytes(gc.AfterManagedBytes)
+                + " to " + DevToolsFormat.Bytes(gc.AfterManagedBytes)
                 + "  (reclaimed " + DevToolsFormat.Bytes(gc.ReclaimedManagedBytes) + ")"
                 + (gc.ReclaimedWorkingSetBytes is { } ws ? "  ·  WorkingSet reclaimed " + DevToolsFormat.Bytes(ws) : "");
             content.Add(new Div
@@ -1803,9 +1904,9 @@ internal sealed class MemoryView : Component
         }
 
         content.Add(KpiGrid());
-        content.Add(ResourcesSection());
-        content.Add(SnapshotsSection());
         if (_m.MemoryDiff is { } diff) content.Add(DiffSection(diff));
+        content.Add(SnapshotsSection());
+        content.Add(ResourcesSection());
 
         return new Div
         {
@@ -1842,12 +1943,27 @@ internal sealed class MemoryView : Component
         Class = "dt-subbar",
         Children =
         [
+            new Input
+            {
+                Id = "dt-mem-label", Class = "dt-search-input dt-mem-label",
+                Value = _m.SnapshotLabel, Placeholder = "Snapshot name",
+                OnInput = e => _m.SnapshotLabel = e.Value,
+                OnSubmit = e => { _m.SnapshotLabel = e.Value; _m.CaptureNamedSnapshot(); },
+            },
             new Button
             {
                 Id = "dt-mem-snapshot",
                 Class = "dt-btn primary",
-                OnClick = _ => _m.TakeMemorySnapshot(),
-                Children = ["Take Snapshot"],
+                OnClick = _ => _m.CaptureNamedSnapshot(),
+                Children = [_m.MemorySnapshots.Count == 0 ? "Capture baseline" : "Capture & compare"],
+            },
+            new Button
+            {
+                Id = "dt-mem-lock",
+                Class = _m.BaselineLocked ? "dt-btn on" : "dt-btn",
+                Disabled = _m.BaselineSnapshotId == 0,
+                OnClick = _ => _m.SetBaselineLock(!_m.BaselineLocked),
+                Children = [_m.BaselineLocked ? "Unlock #" + _m.BaselineSnapshotId : "Lock baseline"],
             },
             new Button
             {
@@ -1876,7 +1992,7 @@ internal sealed class MemoryView : Component
             new UIText
             {
                 Class = "dt-subbar-meta",
-                Children = [_m.MemoryLoading ? "Sampling…" : _m.MemorySnapshots.Count.ToString(CultureInfo.InvariantCulture) + " snapshots"],
+                Children = [_m.MemoryLoading ? "Sampling…" : _m.MemorySnapshots.Count == 1 ? "1 snapshot" : _m.MemorySnapshots.Count.ToString(CultureInfo.InvariantCulture) + " snapshots"],
             },
         ],
     };
@@ -1895,7 +2011,7 @@ internal sealed class MemoryView : Component
             new UIText
             {
                 Class = "dt-leak-title",
-                Children = [_m.MemoryTrendSuspected ? "Potential Memory Leak Trend Detected" : "Growth Highlighted Between Snapshots"],
+                Children = [_m.MemoryTrendSuspected ? "Repeated growth across snapshots" : "Growth since baseline"],
             },
         };
         foreach (var s in suspects)
@@ -1919,7 +2035,7 @@ internal sealed class MemoryView : Component
         string managed = mem is null ? "—" : DevToolsFormat.Bytes(mem.ManagedBytes);
         string managedSub = mem?.GcHeapSizeBytes is { } heap ? "GC Heap: " + DevToolsFormat.Bytes(heap) : "GC.GetTotalMemory";
         string ws = mem is null ? "—" : DevToolsFormat.Bytes(mem.WorkingSetBytes);
-        string wsSub = mem?.PrivateMemoryBytes is { } priv ? "Private: " + DevToolsFormat.Bytes(priv) : "Process WorkingSet";
+        string wsSub = mem?.PrivateMemoryBytes is { } priv && priv > 0 ? "Private: " + DevToolsFormat.Bytes(priv) : "Process WorkingSet";
         string gcCounts = mem is null
             ? "—"
             : (mem.Gen0?.ToString(CultureInfo.InvariantCulture) ?? "—") + " / "
@@ -2009,16 +2125,18 @@ internal sealed class MemoryView : Component
             new UIText
             {
                 Class = "dt-section-title",
-                Children = ["Memory Snapshots (" + snaps.Count.ToString(CultureInfo.InvariantCulture) + ")  ·  Capture before & after an action or Force GC"],
+                Children = ["Memory Snapshots (" + snaps.Count.ToString(CultureInfo.InvariantCulture) + ")"],
             },
         };
 
         if (snaps.Count == 0)
         {
-            body.Add(new UIText { Class = "dt-note", Id = "dt-mem-snapshots-empty", Children = ["No snapshots yet. Click Take Snapshot to establish a baseline."] });
+            body.Add(new UIText { Class = "dt-note", Id = "dt-mem-snapshots-empty", Children = ["Capture a baseline. Perform the action, return to the same screen, then compare."] });
             return new Div { Class = "dt-section", Id = "dt-mem-snapshots", Children = body };
         }
 
+        if (snaps.Count == 1)
+            body.Add(new UIText { Class = "dt-note", Id = "dt-mem-next", Children = ["Baseline saved. Repeat the action, return here and choose Capture & compare."] });
         var list = new NodeList();
         foreach (var s in snaps)
         {
@@ -2043,6 +2161,7 @@ internal sealed class MemoryView : Component
                     {
                         Id = "dt-mem-base-" + idStr,
                         Class = isBase ? "dt-snap-btn on" : "dt-snap-btn",
+                        Disabled = _m.BaselineLocked,
                         OnClick = _ => _m.SelectBaselineSnapshot(s.Id),
                         Children = ["Base"],
                     },
@@ -2050,6 +2169,7 @@ internal sealed class MemoryView : Component
                     {
                         Id = "dt-mem-curr-" + idStr,
                         Class = isCurr ? "dt-snap-btn on" : "dt-snap-btn",
+                        Disabled = isBase,
                         OnClick = _ => _m.SelectCompareSnapshot(s.Id),
                         Children = ["Diff"],
                     },
@@ -2082,7 +2202,7 @@ internal sealed class MemoryView : Component
             new UIText
             {
                 Class = "dt-section-title",
-                Children = ["Snapshot Diff: " + diff.BaselineLabel + "  →  " + diff.CurrentLabel],
+                Children = ["Snapshot Diff: " + diff.BaselineLabel + "  to  " + diff.CurrentLabel],
             },
             new Div { Class = "dt-kv-grid", Children = rows },
         };
@@ -2103,7 +2223,7 @@ internal sealed class MemoryView : Component
         {
             var d = deltas[i];
             string text = DevToolsFormat.SignedCount(d.Delta) + "  (" + d.Baseline.ToString(CultureInfo.InvariantCulture)
-                + " → " + d.Current.ToString(CultureInfo.InvariantCulture) + ")";
+                + " to " + d.Current.ToString(CultureInfo.InvariantCulture) + ")";
             rows.Add(DeltaRow(d.Name, text, d.Delta));
         }
         return new Div { Class = "dt-delta-sub", Id = id, Children = rows };
@@ -2133,5 +2253,37 @@ internal sealed class MemoryView : Component
                 new UIText { Class = cls, Children = [formattedDelta] },
             ],
         };
+    }
+}
+
+
+internal sealed class RelatedTimeline(InspectorModel model, PerfFrameEntry frame) : Component
+{
+    protected override Node Build()
+    {
+        _ = model.ConsoleRevision.Value;
+        _ = model.NetworkRevision.Value;
+        var related = model.RelatedEvents(frame);
+        var rows = new NodeList
+        {
+            new UIText { Class = "dt-section-title", Children = ["Frame #" + frame.FrameId + " · Nearby requests and logs (±100 ms) · " + related.Count + " events"] },
+        };
+        if (related.Count == 0)
+            rows.Add(new UIText { Class = "dt-reason", Children = [model.LinkEvents ? "No matching events in the captured history." : "Enable Link events before reproducing to capture requests and logs."] });
+        if (model.LinkEvents && (model.NetworkError ?? model.ConsoleError) is { } error)
+            rows.Add(new UIText { Class = "dt-error", Children = [error] });
+        for (int i = 0; i < Math.Min(related.Count, 12); i++)
+        {
+            var item = related[i];
+            string offset = item.Offset.ToString("+0.0;-0.0;0", CultureInfo.InvariantCulture);
+            rows.Add(new Button
+            {
+                Class = "dt-btn dt-related", Id = "dt-related-" + i,
+                OnClick = _ => model.OpenRelatedEvent(item),
+                Children = [offset + " ms · " + (item.RequestId == null ? "Console" : "Network") + " · " + TreeView.Clip(item.Text, 82)],
+            });
+        }
+        if (related.Count > 12) rows.Add(new UIText { Class = "dt-reason", Children = ["Showing the first 12 matches."] });
+        return new Div { Class = "dt-section", Id = "dt-related-timeline", Children = rows };
     }
 }

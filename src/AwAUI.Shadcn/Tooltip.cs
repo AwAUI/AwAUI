@@ -29,15 +29,46 @@ public sealed partial class TooltipProvider : Component
     internal sealed class SkipDelayState
     {
         TimeSpan? _closedAt;
+        TooltipInteraction? _activeInteraction;
+        OpenableShared? _activeShared;
 
-        internal void NoteClosed(UIClock? clock)
+        internal void NoteOpened(TooltipInteraction interaction, OpenableShared shared)
+        {
+            if (_activeInteraction is not null && !ReferenceEquals(_activeInteraction, interaction))
+            {
+                var prevInteraction = _activeInteraction;
+                var prevShared = _activeShared;
+                _activeInteraction = interaction;
+                _activeShared = shared;
+                if (prevShared is not null) prevInteraction.Dismiss(prevShared);
+                return;
+            }
+            _activeInteraction = interaction;
+            _activeShared = shared;
+        }
+
+        internal void NoteClosed(UIClock? clock, TooltipInteraction? interaction = null)
         {
             if (clock is not null) _closedAt = clock.Now;
+            if (interaction is not null && ReferenceEquals(_activeInteraction, interaction))
+            {
+                _activeInteraction = null;
+                _activeShared = null;
+            }
+        }
+
+        internal void Release(TooltipInteraction interaction)
+        {
+            if (ReferenceEquals(_activeInteraction, interaction))
+            {
+                _activeInteraction = null;
+                _activeShared = null;
+            }
         }
 
         internal bool ShouldSkipDelay(UIClock? clock, int skipDelayMs) =>
-            clock is not null && skipDelayMs > 0 && _closedAt is { } at
-            && (clock.Now - at).TotalMilliseconds <= skipDelayMs;
+            clock is not null && skipDelayMs > 0 && (_activeShared is { IsOpen: true }
+                || _closedAt is { } at && (clock.Now - at).TotalMilliseconds <= skipDelayMs);
     }
 
     internal readonly struct Delays(int open, int close, int skipDelay, bool disableHoverableContent, SkipDelayState skipState)
@@ -58,6 +89,23 @@ public sealed partial class TooltipProvider : Component
 public sealed partial class Tooltip : Component
 {
     readonly TooltipInteraction _interaction = new();
+    readonly TriggerSlot _trigger = new();
+
+    internal sealed class TriggerSlot
+    {
+        internal Component? Component;
+
+        internal Element? Element
+        {
+            get
+            {
+                if (Component is not { IsMounted: true } c) return null;
+                foreach (var e in c.GetRootElements())
+                    if (!e.IsTextNode) return e;
+                return null;
+            }
+        }
+    }
 
     public bool? Open { get; set; }
     public bool DefaultOpen { get; set; }
@@ -69,7 +117,7 @@ public sealed partial class Tooltip : Component
     public NodeList? Children { get; set; }
 
     internal readonly struct Scope(TooltipInteraction interaction, int openDelay, int closeDelay, int skipDelay,
-        bool disableHoverableContent, TooltipProvider.SkipDelayState? skipState)
+        bool disableHoverableContent, TooltipProvider.SkipDelayState? skipState, TriggerSlot trigger)
     {
         internal TooltipInteraction Interaction { get; } = interaction;
         internal int OpenDelay { get; } = openDelay;
@@ -77,6 +125,7 @@ public sealed partial class Tooltip : Component
         internal int SkipDelay { get; } = skipDelay;
         internal bool DisableHoverableContent { get; } = disableHoverableContent;
         internal TooltipProvider.SkipDelayState? SkipState { get; } = skipState;
+        internal TriggerSlot Trigger { get; } = trigger;
     }
 
     protected override Node Build()
@@ -87,7 +136,7 @@ public sealed partial class Tooltip : Component
         int skipDelay = hasProvider ? delays.SkipDelay : 0;
         bool disableHoverable = DisableHoverableContent ?? (hasProvider && delays.DisableHoverableContent);
         var skipState = hasProvider ? delays.SkipState : null;
-        return Provide(new Scope(_interaction, openDelay, closeDelay, skipDelay, disableHoverable, skipState),
+        return Provide(new Scope(_interaction, openDelay, closeDelay, skipDelay, disableHoverable, skipState, _trigger),
             new PopoverPrimitive.Root
             {
                 Open = Open,
@@ -103,6 +152,7 @@ public sealed partial class Tooltip : Component
 public sealed partial class TooltipTrigger : Component
 {
     TooltipInteraction? _interaction;
+    Tooltip.TriggerSlot? _triggerSlot;
 
     public bool AsChild { get; set; }
     public string? Class { get; set; }
@@ -114,6 +164,8 @@ public sealed partial class TooltipTrigger : Component
         var scope = Use<Tooltip.Scope>();
         var context = Use<PopoverPrimitive.Context>();
         var interaction = _interaction = scope.Interaction;
+        _triggerSlot = scope.Trigger;
+        scope.Trigger.Component = this;
         var shared = context.Shared;
         var button = new UIButton { Children = Children ?? new NodeList() };
         button.MergeAttributes(DialogAttributes.ForPart("tooltip-trigger", Rest, Class));
@@ -142,12 +194,12 @@ public sealed partial class TooltipTrigger : Component
         button.OnFocusIn = EventComposition.Chain(button.OnFocusIn, e =>
         {
             if (!e.DefaultPrevented && e.Origin != FocusOrigin.Pointer)
-                interaction.SetFocus(shared, true);
+                interaction.SetFocus(shared, true, Root?.Clock, scope.SkipState);
         });
         button.OnFocusOut = EventComposition.Chain(button.OnFocusOut, e =>
         {
             if (e.CurrentTarget?.IsInclusiveAncestorOf(e.RelatedTarget) != true)
-                interaction.SetFocus(shared, false);
+                interaction.SetFocus(shared, false, Root?.Clock, scope.SkipState);
         });
         button.OnPointerDown = EventComposition.Chain(button.OnPointerDown, e =>
         {
@@ -156,14 +208,19 @@ public sealed partial class TooltipTrigger : Component
         });
         button.OnClick = EventComposition.Chain(button.OnClick, e =>
         {
-            if (!e.DefaultPrevented && e.PointerId == -1) interaction.Dismiss(shared);
+            if (!e.DefaultPrevented && e.PointerId == -1) interaction.Dismiss(shared, Root?.Clock, scope.SkipState);
         });
 
         Node anchor = AsChild ? Slot.Merge(button, Slot.SingleChild(Children)) : button;
         return new PopoverPrimitive.Anchor { AsChild = true, Children = [anchor] };
     }
 
-    protected override void OnUnmount() => _interaction?.Reset();
+    protected override void OnUnmount()
+    {
+        if (_triggerSlot is { } slot && ReferenceEquals(slot.Component, this)) slot.Component = null;
+        _triggerSlot = null;
+        _interaction?.Reset();
+    }
 }
 
 public sealed partial class TooltipContent : Component
@@ -198,7 +255,7 @@ public sealed partial class TooltipContent : Component
         var shared = context.Shared;
         TryUse<DirectionScope>(out var dirScope);
         var attributes = DialogAttributes.ForPart("tooltip-content", Rest, Class, ContentClass);
-        DirectionProvider.ApplyInheritedDirection(dirScope, attributes);
+        DirectionProvider.ApplyInheritedDirection(dirScope, attributes, scope.Trigger.Element ?? shared.TriggerElement);
         attributes["data-state"] = interaction.StateName(context.Open);
         if (!context.Open) attributes["aria-hidden"] = "true";
         attributes["onpointerenter"] = ComposePointer(attributes["onpointerenter"], e =>
@@ -252,7 +309,7 @@ public sealed partial class TooltipContent : Component
                         e.PreventDefault();
                     },
                     OnInteractOutside = OnInteractOutside,
-                    OnDismiss = context.Open ? _ => interaction.Dismiss(shared) : null,
+                    OnDismiss = context.Open ? _ => interaction.Dismiss(shared, Root?.Clock, scope.SkipState) : null,
                     Children =
                     [
                         new PopperContent
@@ -295,6 +352,7 @@ internal sealed class TooltipInteraction
     bool _delayedOpen;
     IDisposable? _timer;
     int _timerVersion;
+    TooltipProvider.SkipDelayState? _lastSkipState;
 
     bool IsHovered => _triggerHovered || _contentHovered;
 
@@ -303,6 +361,7 @@ internal sealed class TooltipInteraction
     internal void SetHover(OpenableShared shared, UIClock? clock, bool hovered, bool content, int openDelay, int closeDelay,
         TooltipProvider.SkipDelayState? skipState = null)
     {
+        if (skipState is not null) _lastSkipState = skipState;
         bool wasHovered = IsHovered;
         if (content) _contentHovered = hovered;
         else _triggerHovered = hovered;
@@ -310,19 +369,23 @@ internal sealed class TooltipInteraction
         Schedule(shared, clock, IsHovered, IsHovered ? openDelay : closeDelay, skipState);
     }
 
-    internal void SetFocus(OpenableShared shared, bool focused)
+    internal void SetFocus(OpenableShared shared, bool focused, UIClock? clock = null,
+        TooltipProvider.SkipDelayState? skipState = null)
     {
+        if (skipState is not null) _lastSkipState = skipState;
         if (_focused == focused) return;
         _focused = focused;
-        if (focused || !IsHovered) Schedule(shared, null, focused, 0, null);
+        if (focused || !IsHovered) Schedule(shared, clock, focused, 0, skipState);
     }
 
     /// <summary>Cancels a pending open/close timer without changing the open state.</summary>
     internal void CancelPending() => CancelTimer();
 
-    internal void Dismiss(OpenableShared shared)
+    internal void Dismiss(OpenableShared shared, UIClock? clock = null, TooltipProvider.SkipDelayState? skipState = null)
     {
+        var state = skipState ?? _lastSkipState;
         Reset();
+        if (shared.IsOpen) state?.NoteClosed(clock, this);
         shared.SetOpen(false);
     }
 
@@ -332,6 +395,7 @@ internal sealed class TooltipInteraction
         _triggerHovered = false;
         _contentHovered = false;
         _focused = false;
+        _lastSkipState?.Release(this);
     }
 
     void Schedule(OpenableShared shared, UIClock? clock, bool open, int delay, TooltipProvider.SkipDelayState? skipState)
@@ -355,8 +419,15 @@ internal sealed class TooltipInteraction
 
     void SetOpen(OpenableShared shared, bool open, bool delayed, UIClock? clock, TooltipProvider.SkipDelayState? skipState)
     {
-        if (open) _delayedOpen = delayed;
-        else skipState?.NoteClosed(clock);
+        if (open)
+        {
+            _delayedOpen = delayed;
+            skipState?.NoteOpened(this, shared);
+        }
+        else
+        {
+            skipState?.NoteClosed(clock, this);
+        }
         shared.SetOpen(open);
     }
 

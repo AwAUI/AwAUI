@@ -120,7 +120,7 @@
                     </SidebarFooter>
                     <SidebarRail />
                 </Sidebar>
-                <SidebarInset Class="lp-inset min-h-0">
+                <SidebarInset Class="min-h-0 gap-2 p-4">
                     <div class="ex-row">
                         <SidebarTrigger />
                         <TypographySmall>Selected view: @_activeNav.Value</TypographySmall>
@@ -239,13 +239,6 @@
         border: 1px solid var(--border);
         border-radius: 10px;
         overflow: hidden;
-    }
-
-    .lp-inset {
-        padding: 16px;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
     }
 
     .lp-icon {

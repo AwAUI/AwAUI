@@ -269,6 +269,41 @@ internal static class Com
         return hr;
     }
 
+    public static unsafe int CreateSwapChainForComposition(IntPtr factory, IntPtr device, DxgiSwapChainDesc1* desc, IntPtr restrictToOutput, out IntPtr swapChain)
+    {
+        IntPtr value;
+        int hr = ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, DxgiSwapChainDesc1*, IntPtr, IntPtr*, int>)Slot(factory, D3D11Vtables.Factory2.CreateSwapChainForComposition))(factory, device, desc, restrictToOutput, &value);
+        swapChain = value;
+        return hr;
+    }
+
+    // ---------------------------------------------------------------- DirectComposition
+
+    public static int DCompCommit(IntPtr dcompDevice) =>
+        unsafe(((delegate* unmanaged[Stdcall]<IntPtr, int>)Slot(dcompDevice, D3D11Vtables.DCompDevice.Commit))(dcompDevice));
+
+    public static int DCompCreateTargetForHwnd(IntPtr dcompDevice, IntPtr hwnd, int topmost, out IntPtr target)
+    {
+        IntPtr value;
+        int hr = unsafe(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int, IntPtr*, int>)Slot(dcompDevice, D3D11Vtables.DCompDevice.CreateTargetForHwnd))(dcompDevice, hwnd, topmost, &value));
+        target = value;
+        return hr;
+    }
+
+    public static int DCompCreateVisual(IntPtr dcompDevice, out IntPtr visual)
+    {
+        IntPtr value;
+        int hr = unsafe(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)Slot(dcompDevice, D3D11Vtables.DCompDevice.CreateVisual))(dcompDevice, &value));
+        visual = value;
+        return hr;
+    }
+
+    public static int DCompTargetSetRoot(IntPtr target, IntPtr visual) =>
+        unsafe(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)Slot(target, D3D11Vtables.DCompTarget.SetRoot))(target, visual));
+
+    public static int DCompVisualSetContent(IntPtr visual, IntPtr content) =>
+        unsafe(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)Slot(visual, D3D11Vtables.DCompVisual.SetContent))(visual, content));
+
     public static int KeyedMutexAcquireSync(IntPtr keyedMutex, ulong key, uint milliseconds) =>
         unsafe(((delegate* unmanaged[Stdcall]<IntPtr, ulong, uint, int>)Slot(keyedMutex, D3D11Vtables.DxgiKeyedMutex.AcquireSync))(keyedMutex, key, milliseconds));
 

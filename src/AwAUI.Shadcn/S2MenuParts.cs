@@ -38,26 +38,31 @@ internal static class S2MenuParts
         button.Attributes["data-variant"] = destructive ? "destructive" : "default";
         if (inset) button.Attributes["data-inset"] = "true";
         TabsParts.Disabled(button, disabled);
+        if (button.Disabled) button.Attributes["aria-disabled"] = "true";
+        button.OnFocus = EventComposition.Chain(button.OnFocus, e => e.CurrentTarget?.SetAttributeOverride("data-highlighted", ""));
+        button.OnBlur = EventComposition.Chain(button.OnBlur, e => e.CurrentTarget?.SetAttributeOverride("data-highlighted", null));
         return button;
     }
 
     internal static Node Item(DropdownMenuParts.Scope scope, string slot, bool disabled, bool inset, bool destructive,
         string? classes, AttributeDictionary? rest, NodeList? children, Action<PointerEvent>? select,
-        string? role = null, bool? selected = null, bool radio = false)
+        string? role = null, bool? selected = null, bool radio = false, bool indeterminate = false)
     {
         var button = ItemButton(slot, disabled, inset, destructive, classes, rest, children);
         if (role is not null) button.Attributes["role"] = role;
         if (selected is { } isSelected)
         {
-            button.Attributes["aria-checked"] = TabsParts.Bool(isSelected);
-            button.Attributes["data-state"] = isSelected ? "checked" : "unchecked";
-            var glyph = radio
-                ? SelectParts.Glyph(LucideIcons.Circle, slot + "-indicator", "size-2 fill-current")
-                : SelectParts.Glyph(LucideIcons.Check, slot + "-indicator", "size-4");
+            button.Attributes["aria-checked"] = indeterminate ? "mixed" : TabsParts.Bool(isSelected);
+            button.Attributes["data-state"] = indeterminate ? "indeterminate" : isSelected ? "checked" : "unchecked";
+            var glyph = indeterminate
+                ? SelectParts.Glyph(LucideIcons.Minus, slot + "-indicator", "size-3.5")
+                : radio
+                    ? SelectParts.Glyph(LucideIcons.Circle, slot + "-indicator", "size-2 fill-current")
+                    : SelectParts.Glyph(LucideIcons.Check, slot + "-indicator", "size-4");
             button.Children.Add(new Span
             {
                 Class = "pointer-events-none absolute left-2 flex size-3.5 items-center justify-center",
-                Children = isSelected ? [glyph] : [],
+                Children = indeterminate || isSelected ? [glyph] : [],
             });
         }
 
@@ -163,11 +168,17 @@ internal sealed partial class S2MenuSurface : Component
     public float AlignOffset { get; set; }
     public float CollisionPadding { get; set; }
     public bool AvoidCollisions { get; set; } = true;
+    public bool Loop { get; set; } = true;
     public bool OpenAtEnd { get; set; }
     public string? LabelId { get; set; }
     public Ref<Element>? ContentRef { get; set; }
     public Func<Element?>? FocusTarget { get; set; }
     public Action<KeyEvent>? OnMenuKeyDown { get; set; }
+    public Action<FocusScopeAutoFocusEvent>? OnOpenAutoFocus { get; set; }
+    public Action<FocusScopeAutoFocusEvent>? OnCloseAutoFocus { get; set; }
+    public Action<DismissableLayerEvent<Element>>? OnEscapeKeyDown { get; set; }
+    public Action<DismissableLayerEvent<Element>>? OnPointerDownOutside { get; set; }
+    public Action<DismissableLayerEvent<Element>>? OnInteractOutside { get; set; }
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     public AttributeDictionary? Rest { get; set; }
@@ -178,9 +189,11 @@ internal sealed partial class S2MenuSurface : Component
         var submenu = Submenu;
         var reference = submenu?.Content ?? ContentRef ?? _content;
         var scope = _scope ??= new DropdownMenuParts.Scope(Popup, ParentMenu, reference, ZOrder);
+        scope.Loop = ParentMenu?.Loop ?? Loop;
+        scope.OnMenuKeyDown = OnMenuKeyDown ?? ParentMenu?.OnMenuKeyDown;
         TryUse<DirectionScope>(out var dirScope);
         var attrs = DialogAttributes.ForPart(Slot, Rest, Class, ContentClass);
-        DirectionProvider.ApplyInheritedDirection(dirScope, attrs);
+        DirectionProvider.ApplyInheritedDirection(dirScope, attrs, submenu?.Trigger.Current ?? FocusTarget?.Invoke() ?? Popup.TriggerElement);
         attrs["data-state"] = TabsParts.OpenState(Open);
         if (!Open) attrs["aria-hidden"] = "true";
         if (Open && !_wasOpen)
@@ -208,8 +221,8 @@ internal sealed partial class S2MenuSurface : Component
         events.MergeAttributes(attrs);
         attrs["onkeydown"] = EventComposition.Compose(events.OnKeyDown, e =>
         {
-            OnMenuKeyDown?.Invoke(e);
-            if (!e.DefaultPrevented) scope.KeyDown(e, submenu is null ? null : CloseToTrigger);
+            scope.KeyDown(e, submenu is null ? null : CloseToTrigger);
+            if (!e.DefaultPrevented) OnMenuKeyDown?.Invoke(e);
         });
         if (submenu is not null)
         {
@@ -238,8 +251,11 @@ internal sealed partial class S2MenuSurface : Component
         {
             Active = Open,
             DisableOutsidePointerEvents = submenu is null && Modal,
+            OnEscapeKeyDown = Open ? OnEscapeKeyDown : null,
+            OnPointerDownOutside = Open ? OnPointerDownOutside : null,
             OnInteractOutside = e =>
             {
+                OnInteractOutside?.Invoke(e);
                 var trigger = submenu?.Trigger.Current ?? FocusTarget?.Invoke() ?? Popup.TriggerElement;
                 if (!scope.IsOpen || trigger?.IsInclusiveAncestorOf(e.Target) == true) e.PreventDefault();
             },
@@ -276,6 +292,8 @@ internal sealed partial class S2MenuSurface : Component
                             Active = Open,
                             OnMountAutoFocus = e =>
                             {
+                                OnOpenAutoFocus?.Invoke(e);
+                                if (e.DefaultPrevented) return;
                                 e.PreventDefault();
                                 if (!scope.IsOpen) return;
                                 bool last = _openAtEnd;
@@ -285,6 +303,8 @@ internal sealed partial class S2MenuSurface : Component
                             },
                             OnUnmountAutoFocus = e =>
                             {
+                                OnCloseAutoFocus?.Invoke(e);
+                                if (e.DefaultPrevented) return;
                                 e.PreventDefault();
                                 var focused = root.FocusManager.FocusedElement;
                                 if (!scope.SkipRestore && (focused is null || OwnsFocus(focused)))
@@ -474,12 +494,15 @@ internal sealed partial class S2SubmenuContent : Component
             Open = open,
             ParentMenu = parent,
             Submenu = Use<DropdownMenuSubmenu>(),
+            ZOrder = DropdownMenuParts.PortalOrder(parent, 0),
             Side = Side.InlineEnd,
             Align = Align,
             AlignOffset = AlignOffset,
             SideOffset = SideOffset,
             CollisionPadding = CollisionPadding,
             AvoidCollisions = AvoidCollisions,
+            Loop = parent.Loop,
+            OnMenuKeyDown = parent.OnMenuKeyDown,
             Class = Class,
             Rest = Rest,
             Children = Children,

@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Generic;
+using AwAUI.Controls.Primitives;
 using AwAUI.Icons.Lucide;
 using AwAUI.Tailwind;
 using AwAUI.UI;
@@ -60,38 +60,9 @@ public sealed partial class PaginationItem : Component
 /// <summary>A focusable page link. The active page is exposed with <c>aria-current="page"</c>.</summary>
 public sealed partial class PaginationLink : Component
 {
-    const string ButtonBase =
-        "inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap transition-all outline-none select-none " +
-        "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px " +
-        "disabled:pointer-events-none disabled:opacity-50 " +
-        "aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 " +
-        "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
-
-    static readonly Cva<ButtonVariant, ButtonSize> Variants = new(
-        ButtonBase,
-        new Dictionary<ButtonVariant, string>
-        {
-            [ButtonVariant.Default] = "bg-primary text-primary-foreground hover:bg-primary/90",
-            [ButtonVariant.Destructive] = "bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:bg-destructive/60 dark:focus-visible:ring-destructive/40",
-            [ButtonVariant.Outline] = "border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
-            [ButtonVariant.Secondary] = "bg-secondary text-secondary-foreground hover:bg-secondary/80",
-            [ButtonVariant.Ghost] = "hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50",
-            [ButtonVariant.Link] = "text-primary underline-offset-4 hover:underline",
-        },
-        new Dictionary<ButtonSize, string>
-        {
-            [ButtonSize.Default] = "h-9 px-4 py-2 has-[>svg]:px-3",
-            [ButtonSize.Xs] = "h-6 gap-1 rounded-md px-2 text-xs has-[>svg]:px-1.5 [&_svg:not([class*='size-'])]:size-3",
-            [ButtonSize.Sm] = "h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5",
-            [ButtonSize.Lg] = "h-10 rounded-md px-6 has-[>svg]:px-4",
-            [ButtonSize.Icon] = "size-9",
-            [ButtonSize.IconXs] = "size-6 rounded-md [&_svg:not([class*='size-'])]:size-3",
-            [ButtonSize.IconSm] = "size-8",
-            [ButtonSize.IconLg] = "size-10",
-        });
-
     public bool IsActive { get; set; }
     public ButtonSize Size { get; set; } = ButtonSize.Icon;
+    public bool AsChild { get; set; }
     public string? Href { get; set; }
     public bool Disabled { get; set; }
     public string? Class { get; set; }
@@ -103,12 +74,15 @@ public sealed partial class PaginationLink : Component
     protected override Node Build()
     {
         var variant = IsActive ? ButtonVariant.Outline : ButtonVariant.Ghost;
-        var link = StaticParts.Link("pagination-link", Variants.Of(variant, Size), Href, Disabled,
+        var link = StaticParts.Link("pagination-link", Button.VariantsClass(variant, Size), Href, Disabled,
             Class, Rest, Children, OnClick, Ref);
         link.Attributes["data-active"] ??= IsActive ? "true" : "false";
         link.Attributes["data-size"] ??= SizeName(Size);
         if (IsActive) link.Attributes["aria-current"] ??= "page";
-        return link;
+        if (!AsChild) return link;
+        Node node = Slot.Merge(link, Slot.SingleChild(Children));
+        if (node is ElementNode element) element.Class = TailwindMerge.Cn(element.Class.Text);
+        return node;
     }
 
     static string SizeName(ButtonSize size) => size switch
@@ -132,6 +106,7 @@ public sealed partial class PaginationLink : Component
 public sealed partial class PaginationPrevious : Component
 {
     public bool IsActive { get; set; }
+    public ButtonSize Size { get; set; } = ButtonSize.Default;
     public string? Href { get; set; }
     public bool Disabled { get; set; }
     public string? Class { get; set; }
@@ -143,10 +118,10 @@ public sealed partial class PaginationPrevious : Component
     protected override Node Build() => new PaginationLink
     {
         IsActive = IsActive,
-        Size = ButtonSize.Default,
+        Size = Size,
         Href = Href,
         Disabled = Disabled,
-        Class = TailwindMerge.Cn("gap-1 px-2.5 sm:pl-2.5", Class),
+        Class = TailwindMerge.Cn("gap-1 px-2.5 sm:ps-2.5", Class),
         Ref = Ref,
         OnClick = OnClick,
         Rest = PaginationLink.Label(Rest, "Go to previous page"),
@@ -154,7 +129,7 @@ public sealed partial class PaginationPrevious : Component
             ? Children
             : new NodeList
             {
-                StaticParts.Glyph(LucideIcons.ChevronLeft),
+                StaticParts.Glyph(LucideIcons.ChevronLeft, "rtl:rotate-180"),
                 new Span("Previous") { Class = "hidden sm:block" },
             },
     };
@@ -164,6 +139,7 @@ public sealed partial class PaginationPrevious : Component
 public sealed partial class PaginationNext : Component
 {
     public bool IsActive { get; set; }
+    public ButtonSize Size { get; set; } = ButtonSize.Default;
     public string? Href { get; set; }
     public bool Disabled { get; set; }
     public string? Class { get; set; }
@@ -175,10 +151,10 @@ public sealed partial class PaginationNext : Component
     protected override Node Build() => new PaginationLink
     {
         IsActive = IsActive,
-        Size = ButtonSize.Default,
+        Size = Size,
         Href = Href,
         Disabled = Disabled,
-        Class = TailwindMerge.Cn("gap-1 px-2.5 sm:pr-2.5", Class),
+        Class = TailwindMerge.Cn("gap-1 px-2.5 sm:pe-2.5", Class),
         Ref = Ref,
         OnClick = OnClick,
         Rest = PaginationLink.Label(Rest, "Go to next page"),
@@ -187,7 +163,7 @@ public sealed partial class PaginationNext : Component
             : new NodeList
             {
                 new Span("Next") { Class = "hidden sm:block" },
-                StaticParts.Glyph(LucideIcons.ChevronRight),
+                StaticParts.Glyph(LucideIcons.ChevronRight, "rtl:rotate-180"),
             },
     };
 }
@@ -209,7 +185,7 @@ public sealed partial class PaginationEllipsis : Component
                 StaticParts.Glyph(LucideIcons.MoreHorizontal, "size-4"),
                 new Span("More pages") { Class = "sr-only" },
             ],
-        }, "pagination-ellipsis", "flex size-9 items-center justify-center", Class, Rest);
+        }, "pagination-ellipsis", "relative flex size-9 items-center justify-center", Class, Rest);
         if (ellipsis.Role == Role.None) ellipsis.Role = Role.Presentation;
         ellipsis.Attributes["aria-hidden"] ??= "true";
         return ellipsis;

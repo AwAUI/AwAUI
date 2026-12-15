@@ -22,9 +22,9 @@ internal static class ToggleHost
         button.Attributes["data-state"] = state;
         button.Attributes["data-disabled"] = button.Disabled ? "" : null;
         button.Attributes["aria-checked"] = state == Indeterminate ? "mixed" : state == Checked ? "true" : "false";
-        button.OnClick = EventComposition.Compose(button.OnClick, _ =>
+        button.OnClick = EventComposition.Compose(button.OnClick, e =>
         {
-            if (!button.Disabled) activate();
+            if (!e.DefaultPrevented && !button.Disabled) activate();
         });
         return button;
     }

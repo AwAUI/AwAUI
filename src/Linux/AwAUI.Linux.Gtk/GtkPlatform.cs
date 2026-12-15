@@ -87,6 +87,7 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
     readonly int _threadId = Environment.CurrentManagedThreadId;
     LinuxSniTrayIconProvider? _trayProvider;
     LinuxDBusNotificationService? _notifications;
+    GlobalHotKeyService? _hotKeys;
     volatile bool _exit;
     bool _disposed;
 
@@ -124,7 +125,11 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
         }
         if (typeof(T) == typeof(NotificationService))
             return Notifications as T;
-        return null;
+        // GTK 宿主主要用于 Wayland（也可能跑在 X11 上，但不直接持有 Xlib 连接）：全局快捷键安全降级为不支持（design/59 D95）
+        if (typeof(T) == typeof(GlobalHotKeyService))
+            return (T)(object)(_hotKeys ??= new LinuxUnsupportedGlobalHotKeyService());
+        // 激活 / 首选项 / 安全存储是进程级单例；Linux 安全存储默认为 0600 用户隔离文件（design/59，D94–D97）
+        return DesktopServices.GetService<T>(this);
     }
 
     public override WindowImpl CreateWindow(WindowOptions options)

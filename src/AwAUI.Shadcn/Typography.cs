@@ -92,6 +92,17 @@ public sealed partial class TypographyList : Component
         "typography-list", "my-4 ml-6 flex flex-col gap-2 list-disc", Class, Rest);
 }
 
+/// <summary>Ordered prose list.</summary>
+public sealed partial class TypographyOl : Component
+{
+    public string? Class { get; set; }
+    public NodeList? Children { get; set; }
+    [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
+
+    protected override Node Build() => StaticParts.Style(new StaticParts.TagElement("ol") { Children = Children ?? new NodeList() },
+        "typography-ol", "my-6 ml-6 list-decimal [&>li]:mt-2", Class, Rest);
+}
+
 /// <summary>Item inside a <see cref="TypographyList"/>.</summary>
 public sealed partial class TypographyListItem : Component
 {

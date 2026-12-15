@@ -29,16 +29,21 @@ public enum ChartTooltipIndicator { Dot, Line, Dashed }
 /// <summary>One named data series. <see cref="Values"/> align with the chart's labels.</summary>
 public sealed record ChartSeries(string Name, IReadOnlyList<double> Values, string? Color = null);
 
+/// <summary>One series or slice entry in a <see cref="ChartTooltipPayload"/>.</summary>
+public sealed record ChartTooltipItem(string Name, string Label, double Value, string FormattedValue, string Color);
+
+/// <summary>Structured hover payload passed to <see cref="Chart.TooltipRenderer"/>.</summary>
+public sealed record ChartTooltipPayload(int Index, string Label, IReadOnlyList<ChartTooltipItem> Items);
+
 /// <summary>
 /// A native chart composed from AwAUI primitives. The plot is real SVG (polyline, rect, polygon and arc paths),
 /// while the axis labels, legend and tooltip are regular AwAUI text nodes. Colors default to the
 /// <c>--chart-1…5</c> tokens and therefore follow the light/dark theme.
 /// <para>
 /// All kinds share one hovered-index state: bar, line and area put one transparent <c>data-slot="chart-hit"</c>
-/// overlay per category, while pie/donut keeps a single overlay and converts the pointer position to an angle
-/// and radius (a hit outside the pie radius clears the state). The hovered index is surfaced through the same
-/// tooltip as the other kinds, so no extra callback (OnSliceHover / OnSliceClick) is needed. There is no donut
-/// kind yet; a pie drawn with an inner radius would reuse the same geometry.
+/// overlay per category, while pie/donut and radar map pointer coordinates into the SVG viewBox (inverting
+/// <see cref="PreserveAspectRatio"/> when set). Supports <see cref="OnPointClick"/>, <see cref="OnSliceClick"/>,
+/// <see cref="OnHoverChange"/>, interactive legend series toggling, and custom <see cref="TooltipRenderer"/>.
 /// </para>
 /// </summary>
 public sealed partial class Chart : Component
@@ -47,9 +52,11 @@ public sealed partial class Chart : Component
     const string PlotClass = "relative w-full overflow-hidden";
     const string SvgWrapClass = "absolute inset-0";
     const string AxisClass = "flex items-center justify-between gap-1 px-2 text-[10px] leading-none text-muted-foreground";
+    const string AxisPointClass = "flex items-center justify-between px-3 text-[10px] leading-none text-muted-foreground";
     const string AxisLabelClass = "flex-1 truncate pb-0.5 text-center";
+    const string AxisPointLabelClass = "truncate pb-0.5";
     const string LegendClass = "flex flex-wrap items-center justify-center gap-3 text-xs text-muted-foreground";
-    const string LegendItemClass = "flex items-center gap-1.5";
+    const string LegendItemClass = "flex cursor-pointer items-center gap-1.5 select-none transition-opacity";
     const string TooltipClass =
         "pointer-events-none absolute top-1 z-10 min-w-[6rem] rounded-md border bg-popover px-2 py-1 text-xs " +
         "text-popover-foreground shadow-md";
@@ -57,6 +64,9 @@ public sealed partial class Chart : Component
     const string HitClass = "absolute top-0 bottom-0";
 
     readonly State<int?> _hovered = new((int?)null);
+    readonly State<int> _hiddenVersion = new(0);
+    readonly HashSet<string> _hiddenKeys = new(StringComparer.Ordinal);
+    readonly Ref<Element> _plotRef = new();
 
     // 实例级图层缓存：悬停切换 tooltip 重建时，若数据与外观参数未变则直接复用已解析的 (SvgDocument, Color)，
     // 不再重复用 StringBuilder 拼装 SVG XML。
@@ -110,6 +120,18 @@ public sealed partial class Chart : Component
     /// <summary>Optional custom numeric formatter for tooltips and Y-axis ticks.</summary>
     public Func<double, string>? ValueFormatter { get; set; }
 
+    /// <summary>Invoked when a data point/category is clicked on Line, Bar, Area, or Radar charts.</summary>
+    public Action<int>? OnPointClick { get; set; }
+
+    /// <summary>Invoked when a slice is clicked on Pie or Donut charts.</summary>
+    public Action<int>? OnSliceClick { get; set; }
+
+    /// <summary>Invoked when the hovered category/slice index changes (null when pointer leaves).</summary>
+    public Action<int?>? OnHoverChange { get; set; }
+
+    /// <summary>Optional custom tooltip renderer receiving the structured <see cref="ChartTooltipPayload"/>.</summary>
+    public Func<ChartTooltipPayload, Node>? TooltipRenderer { get; set; }
+
     /// <summary>Height of the plot area in logical pixels.</summary>
     public float Height { get; set; } = 240;
 
@@ -127,41 +149,44 @@ public sealed partial class Chart : Component
         var config = Config;
         if (config is null && TryUse<ChartConfigContext>(out var provided)) config = provided.Config;
 
-        var series = Series ?? Array.Empty<ChartSeries>();
+        var allSeries = Series ?? Array.Empty<ChartSeries>();
         float height = ChartParts.SafeHeight(Height);
-        var labels = ChartParts.NormalizeLabels(Labels, series, Kind);
-        var entries = ChartParts.LegendEntries(Kind, series, labels, config);
-        // Read once so a rebuild is scheduled for every kind (pie included) when the hovered slice changes.
+        var labels = ChartParts.NormalizeLabels(Labels, allSeries, Kind);
+        var entries = ChartParts.LegendEntries(Kind, allSeries, labels, config);
+        // Read once so a rebuild is scheduled for every kind (pie included) when hover or legend visibility changes.
         int? hovered = _hovered.Value;
+        _ = _hiddenVersion.Value;
+
+        bool isRadial = Kind is ChartKind.Pie or ChartKind.Donut;
+        IReadOnlyList<ChartSeries> activeSeries = FilterVisibleSeries(allSeries, labels, config, isRadial);
 
         var svgWrap = new Div { Class = SvgWrapClass };
         svgWrap.Attributes["data-slot"] = "chart-svg";
         svgWrap.Style = "position:absolute;top:0;right:0;bottom:0;left:0";
-        foreach (var layer in GetOrBuildLayers(Kind, series, labels, config, ShowGrid, Stacked, Curved, InnerRadiusRatio, height, PreserveAspectRatio))
+        foreach (var layer in GetOrBuildLayers(Kind, activeSeries, labels, config, ShowGrid, Stacked, Curved, InnerRadiusRatio, height, PreserveAspectRatio))
             svgWrap.Children.Add(layer);
 
-        var plot = new Div { Class = PlotClass, Children = { svgWrap } };
+        var plot = new Div { Ref = _plotRef, Class = PlotClass, Children = { svgWrap } };
         plot.Attributes["data-slot"] = "chart-plot";
         plot.Style = "position:relative;width:100%;height:" + ChartParts.N(height) + "px";
         plot.Role = Role.Image;
         plot.AriaLabel = ChartParts.Summary(Kind, entries);
 
-        bool isRadial = Kind is ChartKind.Pie or ChartKind.Donut;
         if (isRadial)
         {
-            var values = ChartParts.PieValues(series);
+            var values = ChartParts.PieValues(activeSeries);
             if (values.Count > 0)
             {
                 AddPieHitTarget(plot, values, height, Kind == ChartKind.Donut ? InnerRadiusRatio : 0, PreserveAspectRatio);
-                if (hovered is { } index && index >= 0 && index < values.Count)
-                    plot.Children.Add(BuildPieTooltip(index, labels, values, config));
+                if (hovered is { } index && index >= 0 && index < values.Count && values[index] > 0)
+                    plot.Children.Add(BuildPieTooltip(index, labels, values, config, height));
             }
         }
         else if (Kind == ChartKind.Radar && labels.Count > 0)
         {
             AddRadarHitTarget(plot, labels.Count, height, PreserveAspectRatio);
             if (hovered is { } index && index >= 0 && index < labels.Count)
-                plot.Children.Add(BuildTooltip(index, labels, series, config));
+                plot.Children.Add(BuildTooltip(index, labels, activeSeries, config));
         }
         else if (labels.Count > 0)
         {
@@ -182,18 +207,18 @@ public sealed partial class Chart : Component
                     cursor.Attributes["data-slot"] = "chart-cursor";
                     cursor.Style = "position:absolute;left:" + ChartParts.N(xPct) + "%";
                     plot.Children.Add(cursor);
-                    AddActiveDots(plot, series, activeIndex, labels.Count, height, xPct, config);
+                    AddActiveDots(plot, activeSeries, activeIndex, labels.Count, height, xPct, config);
                 }
             }
             AddHitTargets(plot, labels.Count);
             if (hovered is { } index && index >= 0 && index < labels.Count)
-                plot.Children.Add(BuildTooltip(index, labels, series, config));
+                plot.Children.Add(BuildTooltip(index, labels, activeSeries, config));
         }
 
         Node plotNode = plot;
         if (ShowYAxis && !isRadial && Kind != ChartKind.Radar)
         {
-            ChartParts.Domain(series, Kind, Stacked, out double min, out double max);
+            ChartParts.Domain(activeSeries, Kind, Stacked, out double min, out double max);
             var yAxis = new Div { Class = "flex shrink-0 flex-col justify-between py-2 pr-1 text-right text-[10px] leading-none text-muted-foreground tabular-nums" };
             yAxis.Attributes["data-slot"] = "chart-y-axis";
             yAxis.Style = "height:" + ChartParts.N(height) + "px";
@@ -207,11 +232,51 @@ public sealed partial class Chart : Component
         }
 
         var rootChildren = new NodeList { plotNode };
-        if (ShowAxis && !isRadial && labels.Count > 0) rootChildren.Add(BuildAxis(labels));
-        if (ShowLegend && entries.Count > 0) rootChildren.Add(BuildLegend(entries));
+        if (ShowAxis && !isRadial && labels.Count > 0) rootChildren.Add(BuildAxis(labels, Kind));
+        if (ShowLegend && entries.Count > 0) rootChildren.Add(BuildInteractiveLegend(entries));
         if (Children is not null) rootChildren.AddRange(Children);
 
         return StaticParts.Style(new Div { Children = rootChildren }, "chart", RootClass, Class, Rest);
+    }
+
+    void SetHovered(int? index)
+    {
+        if (_hovered.Peek() == index) return;
+        _hovered.Value = index;
+        OnHoverChange?.Invoke(index);
+    }
+
+    void ToggleSeriesVisibility(string key)
+    {
+        if (!_hiddenKeys.Add(key)) _hiddenKeys.Remove(key);
+        _hiddenVersion.Value = _hiddenVersion.Peek() + 1;
+    }
+
+    IReadOnlyList<ChartSeries> FilterVisibleSeries(IReadOnlyList<ChartSeries> allSeries, IReadOnlyList<string> labels,
+        IReadOnlyDictionary<string, ChartConfig>? config, bool isRadial)
+    {
+        if (_hiddenKeys.Count == 0) return allSeries;
+        if (isRadial)
+        {
+            if (allSeries.Count == 0 || allSeries[0].Values is not { } vals) return allSeries;
+            var filtered = new double[vals.Count];
+            for (int i = 0; i < vals.Count; i++)
+            {
+                string key = i < labels.Count ? labels[i] : (i + 1).ToString(CultureInfo.InvariantCulture);
+                filtered[i] = _hiddenKeys.Contains(key) ? 0d : vals[i];
+            }
+            return [new ChartSeries(allSeries[0].Name, filtered, allSeries[0].Color)];
+        }
+
+        var visible = new List<ChartSeries>(allSeries.Count);
+        for (int i = 0; i < allSeries.Count; i++)
+        {
+            var s = allSeries[i];
+            if (_hiddenKeys.Contains(s.Name)) continue;
+            // Pin resolved color so hiding an earlier series does not shift later series' palette colors.
+            visible.Add(new ChartSeries(s.Name, s.Values, ChartParts.SeriesColor(s, i, config)));
+        }
+        return visible;
     }
 
     List<UISvg> GetOrBuildLayers(ChartKind kind, IReadOnlyList<ChartSeries> series, IReadOnlyList<string> labels,
@@ -320,11 +385,13 @@ public sealed partial class Chart : Component
             hit.Attributes["aria-hidden"] = "true";
             hit.Style = "position:absolute;top:0;bottom:0;left:" + ChartParts.N(i * width) + "%;width:" +
                         ChartParts.N(width) + "%";
-            hit.OnPointerEnter = e => _hovered.Value = index;
-            hit.OnPointerMove = e => _hovered.Value = index;
+            hit.OnPointerEnter = e => SetHovered(index);
+            hit.OnPointerMove = e => SetHovered(index);
+            if (OnPointClick is not null)
+                hit.OnClick = e => { if (!e.DefaultPrevented) OnPointClick?.Invoke(index); };
             plot.Children.Add(hit);
         }
-        plot.OnPointerLeave = e => _hovered.Value = null;
+        plot.OnPointerLeave = e => SetHovered(null);
     }
 
     void AddActiveDots(Div plot, IReadOnlyList<ChartSeries> series, int activeIndex, int labelCount, float height,
@@ -362,15 +429,26 @@ public sealed partial class Chart : Component
         {
             if (e.CurrentTarget is not Element target) return;
             var box = target.GetBoundingClientRect();
-            _hovered.Value = ChartParts.RadarHit(e.Position.X - box.X, e.Position.Y - box.Y,
-                box.Width, box.Height, count, height, preserveAspectRatio);
+            SetHovered(ChartParts.RadarHit(e.Position.X - box.X, e.Position.Y - box.Y,
+                box.Width, box.Height, count, height, preserveAspectRatio));
         }
 
         hit.OnPointerEnter = Hover;
         hit.OnPointerMove = Hover;
-        hit.OnPointerLeave = _ => _hovered.Value = null;
+        hit.OnPointerLeave = _ => SetHovered(null);
+        if (OnPointClick is not null)
+        {
+            hit.OnClick = e =>
+            {
+                if (e.DefaultPrevented || e.CurrentTarget is not Element target) return;
+                var box = target.GetBoundingClientRect();
+                if (ChartParts.RadarHit(e.Position.X - box.X, e.Position.Y - box.Y,
+                        box.Width, box.Height, count, height, preserveAspectRatio) is { } idx)
+                    OnPointClick?.Invoke(idx);
+            };
+        }
         plot.Children.Add(hit);
-        plot.OnPointerLeave = _ => _hovered.Value = null;
+        plot.OnPointerLeave = _ => SetHovered(null);
     }
 
     /// <summary>
@@ -389,30 +467,81 @@ public sealed partial class Chart : Component
         {
             if (e.CurrentTarget is not Element target) return;
             var box = target.GetBoundingClientRect();
-            _hovered.Value = ChartParts.PieHit(e.Position.X - box.X, e.Position.Y - box.Y, box.Width,
-                box.Height, values, height, innerRatio, preserveAspectRatio);
+            SetHovered(ChartParts.PieHit(e.Position.X - box.X, e.Position.Y - box.Y, box.Width,
+                box.Height, values, height, innerRatio, preserveAspectRatio));
         }
 
         hit.OnPointerEnter = Hover;
         hit.OnPointerMove = Hover;
-        hit.OnPointerLeave = e => _hovered.Value = null;
+        hit.OnPointerLeave = e => SetHovered(null);
+        if (OnSliceClick is not null)
+        {
+            hit.OnClick = e =>
+            {
+                if (e.DefaultPrevented || e.CurrentTarget is not Element target) return;
+                var box = target.GetBoundingClientRect();
+                if (ChartParts.PieHit(e.Position.X - box.X, e.Position.Y - box.Y, box.Width,
+                        box.Height, values, height, innerRatio, preserveAspectRatio) is { } idx)
+                    OnSliceClick?.Invoke(idx);
+            };
+        }
         plot.Children.Add(hit);
-        plot.OnPointerLeave = e => _hovered.Value = null;
+        plot.OnPointerLeave = e => SetHovered(null);
     }
 
     /// <summary>Pie/Donut tooltip, anchored at the hovered slice's mid-angle rather than at a column.</summary>
     Div BuildPieTooltip(int index, IReadOnlyList<string> labels, IReadOnlyList<double> values,
-        IReadOnlyDictionary<string, ChartConfig>? config)
+        IReadOnlyDictionary<string, ChartConfig>? config, float height)
     {
         string name = index < labels.Count ? labels[index] : (index + 1).ToString(CultureInfo.InvariantCulture);
         string label = name;
         if (config is not null && config.TryGetValue(name, out var entry) && !string.IsNullOrEmpty(entry.Label))
             label = entry.Label!;
+
+        var (vx, vy) = ChartParts.PieAnchor(values, index, ChartParts.PieGeometryOf(height));
+        string posStyle;
+        if (_plotRef.Current is { IsRendered: true } plotEl)
+        {
+            var box = plotEl.GetBoundingClientRect();
+            if (box.Width > 0 && box.Height > 0)
+            {
+                var (localX, localY) = ChartParts.MapViewBoxToLocal(vx, vy, box.Width, box.Height, height, PreserveAspectRatio);
+                double pctX = Math.Max(14.0, Math.Min(86.0, localX / box.Width * 100.0));
+                double clampedY = Math.Max(16.0, Math.Min(box.Height - 16.0, localY));
+                posStyle = "position:absolute;left:" + ChartParts.N(pctX) +
+                           "%;top:" + ChartParts.N(clampedY) + "px;transform:translate(-50%, -50%)";
+            }
+            else
+            {
+                double pctX = Math.Max(14.0, Math.Min(86.0, vx / ChartParts.RefWidth * 100.0));
+                posStyle = "position:absolute;left:" + ChartParts.N(pctX) +
+                           "%;top:" + ChartParts.N(vy) + "px;transform:translate(-50%, -50%)";
+            }
+        }
+        else
+        {
+            double pctX = Math.Max(14.0, Math.Min(86.0, vx / ChartParts.RefWidth * 100.0));
+            posStyle = "position:absolute;left:" + ChartParts.N(pctX) +
+                       "%;top:" + ChartParts.N(vy) + "px;transform:translate(-50%, -50%)";
+        }
+
+        if (TooltipRenderer is { } customRenderer)
+        {
+            var items = new List<ChartTooltipItem>(1);
+            if (index < values.Count)
+            {
+                string color = ChartParts.CategoryColor(name, index, config);
+                string formatted = ValueFormatter?.Invoke(values[index]) ?? ChartParts.N(values[index]);
+                items.Add(new ChartTooltipItem(name, label, values[index], formatted, color));
+            }
+            var wrap = StaticParts.Style(new Div { Children = { customRenderer(new ChartTooltipPayload(index, label, items)) } },
+                "chart-tooltip", "pointer-events-none absolute z-10", null, null);
+            wrap.Style = posStyle;
+            return wrap;
+        }
+
         var tooltip = StaticParts.Style(new Div(), "chart-tooltip", TooltipClass, null, null);
-        var (x, y) = ChartParts.PieAnchor(values, index, ChartParts.PieGeometryOf(ChartParts.SafeHeight(Height)));
-        double pctX = Math.Max(14.0, Math.Min(86.0, x / ChartParts.RefWidth * 100.0));
-        tooltip.Style = "position:absolute;left:" + ChartParts.N(pctX) +
-                        "%;top:" + ChartParts.N(y) + "px;transform:translate(-50%, -50%)";
+        tooltip.Style = posStyle;
         tooltip.Children.Add(new Div { Class = "font-medium", Children = { new UIText(label) } });
         if (index < values.Count)
         {
@@ -428,12 +557,35 @@ public sealed partial class Chart : Component
         IReadOnlyDictionary<string, ChartConfig>? config)
     {
         int count = Math.Max(1, labels.Count);
-        double pct = (index + 0.5) * 100.0 / count;
+        double pct = Kind is ChartKind.Line or ChartKind.Area
+            ? ChartParts.PointXPct(index, count)
+            : (index + 0.5) * 100.0 / count;
         string posStyle = pct < 18.0
             ? "position:absolute;left:8px"
             : pct > 82.0
                 ? "position:absolute;right:8px"
                 : "position:absolute;left:" + ChartParts.N(pct) + "%;transform:translateX(-50%)";
+
+        if (TooltipRenderer is { } customRenderer)
+        {
+            var items = new List<ChartTooltipItem>(series.Count);
+            for (int i = 0; i < series.Count; i++)
+            {
+                var values = series[i].Values;
+                if (values is null || index >= values.Count) continue;
+                string seriesLabel = series[i].Name;
+                if (config is not null && config.TryGetValue(series[i].Name, out var entry) && !string.IsNullOrEmpty(entry.Label))
+                    seriesLabel = entry.Label;
+                string color = ChartParts.SeriesColor(series[i], i, config);
+                string formatted = ValueFormatter?.Invoke(values[index]) ?? ChartParts.N(values[index]);
+                items.Add(new ChartTooltipItem(series[i].Name, seriesLabel, values[index], formatted, color));
+            }
+            var wrap = StaticParts.Style(new Div { Children = { customRenderer(new ChartTooltipPayload(index, labels[index], items)) } },
+                "chart-tooltip", "pointer-events-none absolute top-1 z-10", null, null);
+            wrap.Style = posStyle;
+            return wrap;
+        }
+
         var tooltip = StaticParts.Style(new Div(), "chart-tooltip", TooltipClass, null, null);
         tooltip.Style = posStyle;
         tooltip.Children.Add(new Div { Class = "font-medium", Children = { new UIText(labels[index]) } });
@@ -443,23 +595,63 @@ public sealed partial class Chart : Component
             if (values is null || index >= values.Count) continue;
             var row = new Div { Class = TooltipRowClass };
             row.Children.Add(ChartParts.Indicator(ChartParts.SeriesColor(series[i], i, config), TooltipIndicator));
+            string seriesLabel = series[i].Name;
+            if (config is not null && config.TryGetValue(series[i].Name, out var entry) && !string.IsNullOrEmpty(entry.Label))
+                seriesLabel = entry.Label;
             string formatted = ValueFormatter?.Invoke(values[index]) ?? ChartParts.N(values[index]);
-            row.Children.Add(new UIText(series[i].Name + ": " + formatted));
+            row.Children.Add(new UIText(seriesLabel + ": " + formatted));
             tooltip.Children.Add(row);
         }
         return tooltip;
     }
 
-    static Div BuildAxis(IReadOnlyList<string> labels)
+    static Div BuildAxis(IReadOnlyList<string> labels, ChartKind kind)
     {
-        var axis = StaticParts.Style(new Div(), "chart-axis", AxisClass, null, null);
+        bool pointAligned = kind is ChartKind.Line or ChartKind.Area && labels.Count > 1;
+        var axis = StaticParts.Style(new Div(), "chart-axis", pointAligned ? AxisPointClass : AxisClass, null, null);
+        string cellClass = pointAligned ? AxisPointLabelClass : AxisLabelClass;
         foreach (var label in labels)
         {
-            var cell = new Div { Class = AxisLabelClass };
+            var cell = new Div { Class = cellClass };
             cell.Children.Add(new UIText(label));
             axis.Children.Add(cell);
         }
         return axis;
+    }
+
+    Div BuildInteractiveLegend(IReadOnlyList<ChartParts.LegendEntry> entries)
+    {
+        var legend = StaticParts.Style(new Div(), "chart-legend", LegendClass, null, null);
+        foreach (var entry in entries)
+        {
+            string key = entry.Key;
+            bool hidden = _hiddenKeys.Contains(key);
+            var item = new Div
+            {
+                Role = Role.Button,
+                TabIndex = 0,
+                Class = hidden ? LegendItemClass + " opacity-45 line-through" : LegendItemClass,
+            };
+            item.Attributes["data-slot"] = "chart-legend-item";
+            item.Attributes["aria-pressed"] = hidden ? "false" : "true";
+            if (hidden) item.Attributes["data-hidden"] = "true";
+            item.OnClick = e =>
+            {
+                if (!e.DefaultPrevented) ToggleSeriesVisibility(key);
+            };
+            item.OnKeyDown = e =>
+            {
+                if (!e.DefaultPrevented && e.Key is "Enter" or " ")
+                {
+                    e.PreventDefault();
+                    ToggleSeriesVisibility(key);
+                }
+            };
+            item.Children.Add(ChartParts.Swatch(entry.Color));
+            item.Children.Add(new UIText(entry.Label));
+            legend.Children.Add(item);
+        }
+        return legend;
     }
 
     internal static Div BuildLegend(IReadOnlyList<ChartParts.LegendEntry> entries)
@@ -593,12 +785,14 @@ internal static class ChartParts
 
     internal sealed class LegendEntry
     {
-        public LegendEntry(string label, string color)
+        public LegendEntry(string label, string color, string? key = null)
         {
+            Key = key ?? label;
             Label = label;
             Color = color;
         }
 
+        public string Key { get; }
         public string Label { get; }
         public string Color { get; }
     }
@@ -664,7 +858,7 @@ internal static class ChartParts
                 string label = name;
                 if (config is not null && config.TryGetValue(name, out var entry) && !string.IsNullOrEmpty(entry.Label))
                     label = entry.Label;
-                entries.Add(new LegendEntry(label, CategoryColor(name, i, config)));
+                entries.Add(new LegendEntry(label, CategoryColor(name, i, config), name));
             }
             return entries;
         }
@@ -675,7 +869,7 @@ internal static class ChartParts
             string label = item.Name;
             if (config is not null && config.TryGetValue(item.Name, out var entry) && !string.IsNullOrEmpty(entry.Label))
                 label = entry.Label;
-            entries.Add(new LegendEntry(label, SeriesColor(item, i, config)));
+            entries.Add(new LegendEntry(label, SeriesColor(item, i, config), item.Name));
         }
         return entries;
     }
@@ -1127,6 +1321,28 @@ internal static class ChartParts
         if (preserveAspectRatio.Contains("YMin", StringComparison.OrdinalIgnoreCase)) offsetY = 0;
         else if (preserveAspectRatio.Contains("YMax", StringComparison.OrdinalIgnoreCase)) offsetY = boxHeight - height * scale;
         return ((localX - offsetX) / scale, (localY - offsetY) / scale);
+    }
+
+    internal static (double X, double Y) MapViewBoxToLocal(double vx, double vy, double boxWidth, double boxHeight,
+        float height, string? preserveAspectRatio)
+    {
+        if (string.IsNullOrWhiteSpace(preserveAspectRatio)
+            || string.Equals(preserveAspectRatio.Trim(), "none", StringComparison.OrdinalIgnoreCase))
+        {
+            return (vx * boxWidth / RefWidth, vy * boxHeight / height);
+        }
+        bool slice = preserveAspectRatio.Contains("slice", StringComparison.OrdinalIgnoreCase);
+        double sx = boxWidth / RefWidth;
+        double sy = boxHeight / height;
+        double scale = slice ? Math.Max(sx, sy) : Math.Min(sx, sy);
+        if (!(scale > 0)) return (vx * boxWidth / RefWidth, vy * boxHeight / height);
+        double offsetX = (boxWidth - RefWidth * scale) * 0.5;
+        double offsetY = (boxHeight - height * scale) * 0.5;
+        if (preserveAspectRatio.Contains("xMin", StringComparison.OrdinalIgnoreCase)) offsetX = 0;
+        else if (preserveAspectRatio.Contains("xMax", StringComparison.OrdinalIgnoreCase)) offsetX = boxWidth - RefWidth * scale;
+        if (preserveAspectRatio.Contains("YMin", StringComparison.OrdinalIgnoreCase)) offsetY = 0;
+        else if (preserveAspectRatio.Contains("YMax", StringComparison.OrdinalIgnoreCase)) offsetY = boxHeight - height * scale;
+        return (offsetX + vx * scale, offsetY + vy * scale);
     }
 
     internal static int? RadarHit(double localX, double localY, double boxWidth, double boxHeight,

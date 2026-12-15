@@ -1,12 +1,24 @@
+@using AwAUI.Controls.Primitives
+
 @(BuildEditor())
 
 @code {
     const string EditorClass = "flex field-sizing-content min-h-16 w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 dark:aria-invalid:ring-destructive/40";
 
+    readonly ControllableState<string> _value = new(StringComparer.Ordinal);
+
     public string? Id { get; set; }
+    public string? Name { get; set; }
     public string? Value { get; set; }
+    public string? DefaultValue { get; set; }
     public Action<string>? ValueChanged { get; set; }
     public string? Placeholder { get; set; }
+    public int? MaxLength { get; set; }
+    public int? Rows { get; set; }
+    public string? Resize { get; set; }
+    public bool Invalid { get; set; }
+    public bool Required { get; set; }
+    public bool AutoFocus { get; set; }
     public bool Disabled { get; set; }
     public bool ReadOnly { get; set; }
     public string? Class { get; set; }
@@ -18,20 +30,69 @@
 
     Node BuildEditor()
     {
+        int maxLength = MaxLength is { } m && m > 0 ? m : 0;
+        bool manageInternal = Value is null && (DefaultValue is not null || maxLength > 0);
+        string? effectiveValue = manageInternal
+            ? _value.Sync(false, "", DefaultValue ?? "", null)
+            : Value;
+
         var editor = new AwAUI.UI.TextArea
         {
-            Id = Id, Value = Value, Placeholder = Placeholder, Disabled = Disabled,
+            Id = Id, Value = effectiveValue, Placeholder = Placeholder, Disabled = Disabled,
             ReadOnly = ReadOnly, Ref = Ref, Role = Role.TextBox, OnInput = OnInput,
             OnChange = OnChange, OnSubmit = OnSubmit,
         };
-        editor.Attributes["data-slot"] = "textarea";
-        editor.MergeAttributes(Rest);
-        editor.Class = AwAUI.Tailwind.TailwindMerge.Cn(EditorClass, editor.Class.Text, Class);
-        if (ValueChanged is { } changed)
+        editor.Attributes["data-slot"] = Rest?["data-slot"] as string ?? "textarea";
+        if (!string.IsNullOrEmpty(Name)) editor.Attributes["name"] = Name;
+        if (maxLength > 0) editor.Attributes["maxlength"] = maxLength.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (Rows is { } rows && rows > 0) editor.Attributes["rows"] = rows.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (Required)
         {
-            var onInput = editor.OnInput;
-            editor.OnInput = e => { changed(e.Value); onInput?.Invoke(e); };
+            editor.Attributes["required"] = "";
+            editor.Attributes["aria-required"] = "true";
         }
+        editor.MergeAttributes(Rest);
+        if (Invalid) editor.Attributes["aria-invalid"] = "true";
+
+        string? resizeClass = Resize?.ToLowerInvariant() switch
+        {
+            "none" => "resize-none",
+            "vertical" => "resize-y",
+            "horizontal" => "resize-x",
+            "both" => "resize",
+            _ => null,
+        };
+        editor.Class = AwAUI.Tailwind.TailwindMerge.Cn(EditorClass, resizeClass, editor.Class.Text, Class);
+
+        if (ValueChanged is not null || manageInternal || maxLength > 0)
+        {
+            var changed = ValueChanged;
+            var onInput = editor.OnInput;
+            editor.OnInput = e =>
+            {
+                string next = maxLength > 0 ? ClampMaxLength(e.Value, maxLength) : e.Value;
+                if (manageInternal) _value.Set(next);
+                changed?.Invoke(next);
+                if (maxLength > 0 && next.Length != e.Value.Length) Invalidate();
+                onInput?.Invoke(e);
+            };
+        }
+
+        UseEffect(() =>
+        {
+            if (AutoFocus && !Disabled && GetRootElements() is { Count: > 0 } roots)
+                roots[0].Focus(new FocusOptions { Origin = FocusOrigin.Programmatic });
+            return null;
+        }, AutoFocus);
+
         return editor;
+    }
+
+    static string ClampMaxLength(string value, int maxLength)
+    {
+        if (value.Length <= maxLength) return value;
+        if (maxLength > 0 && char.IsHighSurrogate(value[maxLength - 1]))
+            return value.Substring(0, maxLength - 1);
+        return value.Substring(0, maxLength);
     }
 }

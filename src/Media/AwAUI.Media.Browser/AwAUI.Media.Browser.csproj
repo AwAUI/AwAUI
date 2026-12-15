@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <TargetFramework>net10.0-browser</TargetFramework>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <Description>AwAUI Media backend for browser WebAssembly applications.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AwAUI.Media/AwAUI.Media.csproj" />
+    <ProjectReference Include="../../Browser/AwAUI.Browser/AwAUI.Browser.csproj" />
+  </ItemGroup>
+</Project>

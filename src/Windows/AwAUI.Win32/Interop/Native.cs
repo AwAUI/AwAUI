@@ -24,8 +24,12 @@ internal static unsafe class User32
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr DefWindowProcW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport(Lib, ExactSpelling = true)] public static extern int IsZoomed(IntPtr hwnd);
+    // 全局快捷键（design/59，D95）：WM_HOTKEY 投递到注册时传入的窗口（这里是平台的隐藏消息窗口）
+    [DllImport(Lib, ExactSpelling = true, SetLastError = true)] public static extern int RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint vk);
+    [DllImport(Lib, ExactSpelling = true, SetLastError = true)] public static extern int UnregisterHotKey(IntPtr hwnd, int id);
     [DllImport(Lib, ExactSpelling = true)] public static extern int GetClientRect(IntPtr hwnd, RECT* rect);
     [DllImport(Lib, ExactSpelling = true)] public static extern int ScreenToClient(IntPtr hwnd, POINT* point);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int ClientToScreen(IntPtr hwnd, POINT* point);
     [DllImport(Lib, ExactSpelling = true)]
     public static extern int SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
     [DllImport(Lib, ExactSpelling = true)] public static extern int AdjustWindowRectEx(RECT* rect, uint style, int menu, uint exStyle);
@@ -71,6 +75,8 @@ internal static unsafe class User32
     [DllImport(Lib, ExactSpelling = true)] public static extern int AppendMenuW(IntPtr menu, uint flags, IntPtr item, char* text);
     [DllImport(Lib, ExactSpelling = true)] public static extern int SetMenu(IntPtr hwnd, IntPtr menu);
     [DllImport(Lib, ExactSpelling = true)] public static extern int DrawMenuBar(IntPtr hwnd);
+    [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr GetSystemMenu(IntPtr hwnd, int revert);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int EnableMenuItem(IntPtr menu, uint uIDEnableItem, uint uEnable);
     [DllImport(Lib, ExactSpelling = true)]
     public static extern int TrackPopupMenu(IntPtr menu, uint flags, int x, int y, int reserved, IntPtr hwnd, RECT* rect);
     // Get/SetWindowLongPtrW 只在 64 位 user32 上导出；32 位用 Get/SetWindowLongW（调用方按 IntPtr.Size 选择）。
@@ -260,9 +266,12 @@ internal static unsafe class Dwmapi
     /// <summary>当前强调色（0xAARRGGBB）与不透明混合量。</summary>
     [DllImport("dwmapi.dll", ExactSpelling = true)]
     public static extern int DwmGetColorizationColor(out uint colorizationColor, out int colorizationOpaqueBlend);
-    /// <summary>设置 DWM 窗口属性（如 Windows 11 的圆角偏好 DWMWA_WINDOW_CORNER_PREFERENCE）。</summary>
+    /// <summary>设置 DWM 窗口属性（如 Windows 11 的圆角偏好、系统材质 DWMWA_SYSTEMBACKDROP_TYPE 与暗色标题栏）。</summary>
     [DllImport("dwmapi.dll", ExactSpelling = true)]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, uint dwAttribute, void* pvAttribute, uint cbAttribute);
+    /// <summary>将 DWM 窗口玻璃/材质框架扩展到客户区（全 -1 扩展至整个客户区；顶边 1px 可在扩展客户区下保留原生阴影）。</summary>
+    [DllImport("dwmapi.dll", ExactSpelling = true)]
+    public static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, MARGINS* pMarInset);
 }
 
 /// <summary>Windows SDK 常量（winuser.h / wingdi.h / shellscalingapi.h）。</summary>
@@ -310,12 +319,19 @@ internal static class Const
     public const uint SWP_SHOWWINDOW = 0x0040;
     public const uint SWP_HIDEWINDOW = 0x0080;
 
-    // DWM 窗口圆角偏好（Windows 11 Build 22000+；低版本返回 E_INVALIDARG，调用方忽略）
+    // DWM 窗口圆角偏好、沉浸式暗色与系统背景材质（Windows 10 20H1+ / Windows 11 Build 22000+ / 22621+）
+    public const uint DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const uint DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+    public const uint DWMWA_SYSTEMBACKDROP_TYPE = 38;
     public const int DWMWCP_DEFAULT = 0;
     public const int DWMWCP_DONOTROUND = 1;
     public const int DWMWCP_ROUND = 2;
     public const int DWMWCP_ROUNDSMALL = 3;
+    public const int DWMSBT_AUTO = 0;
+    public const int DWMSBT_NONE = 1;
+    public const int DWMSBT_MAINWINDOW = 2;
+    public const int DWMSBT_TRANSIENTWINDOW = 3;
+    public const int DWMSBT_TABBEDWINDOW = 4;
 
     public static readonly IntPtr HWND_TOP = IntPtr.Zero;
     public static readonly IntPtr HWND_TOPMOST = new(-1);
@@ -331,8 +347,11 @@ internal static class Const
     public const int SM_CYSCREEN = 1;
     public const int SM_CXICON = 11;
     public const int SM_CYICON = 12;
+    public const int SM_CXSIZEFRAME = 32;
+    public const int SM_CYSIZEFRAME = 33;
     public const int SM_CXSMICON = 49;
     public const int SM_CYSMICON = 50;
+    public const int SM_CXPADDEDBORDER = 92;
 
     /// <summary>显示器 DPI 类型：有效 DPI（Per-Monitor V2 下含用户缩放）。</summary>
     public const int MDT_EFFECTIVE_DPI = 0;
@@ -401,8 +420,15 @@ internal static class Const
     /// <summary>DirectManipulation 触控板命中测试消息（Windows 8+；winuser.h）。</summary>
     public const uint DM_POINTERHITTEST = 0x0250;
     public const uint CLSCTX_INPROC_SERVER = 0x1;
+    public const uint WM_NCMOUSEMOVE = 0x00A0;
     public const uint WM_NCLBUTTONDOWN = 0x00A1;
+    public const uint WM_NCLBUTTONUP = 0x00A2;
+    public const uint WM_NCLBUTTONDBLCLK = 0x00A3;
+    public const uint WM_NCRBUTTONUP = 0x00A5;
     public const uint WM_NCCALCSIZE = 0x0083;
+    public const uint WM_NCHITTEST = 0x0084;
+    public const uint WM_NCMOUSELEAVE = 0x02A2;
+    public const uint WM_SYSCOMMAND = 0x0112;
     public const uint FLASHW_STOP = 0;
     public const uint FLASHW_CAPTION = 0x00000001;
     public const uint FLASHW_TRAY = 0x00000002;
@@ -422,8 +448,12 @@ internal static class Const
     public const int SIZE_MINIMIZED = 1;
     public const int SIZE_MAXIMIZED = 2;
     public const int WA_INACTIVE = 0;
+    public const int HTNOWHERE = 0;
     public const int HTCLIENT = 1;
     public const int HTCAPTION = 2;
+    public const int HTSYSMENU = 3;
+    public const int HTMINBUTTON = 8;
+    public const int HTMAXBUTTON = 9;
     public const int HTLEFT = 10;
     public const int HTRIGHT = 11;
     public const int HTTOP = 12;
@@ -432,6 +462,7 @@ internal static class Const
     public const int HTBOTTOM = 15;
     public const int HTBOTTOMLEFT = 16;
     public const int HTBOTTOMRIGHT = 17;
+    public const int HTCLOSE = 20;
     public const int WHEEL_DELTA = 120;
     public const uint WM_SETTINGCHANGE = 0x001A;
     public const uint SPI_GETWHEELSCROLLLINES = 0x0068, SPI_SETWHEELSCROLLLINES = 0x0069;
@@ -451,6 +482,7 @@ internal static class Const
     public const int MK_XBUTTON2 = 0x0040;
 
     public const uint TME_LEAVE = 0x00000002;
+    public const uint TME_NONCLIENT = 0x00000010;
     public const uint TME_CANCEL = 0x80000000;
 
     // 虚拟键
@@ -513,6 +545,7 @@ internal static class Const
     public const int SM_CYDOUBLECLK = 37;
 
     // 菜单（winuser.h）
+    public const uint MF_BYCOMMAND = 0x00000000;
     public const uint MF_STRING = 0x00000000;
     public const uint MF_POPUP = 0x00000010;
     public const uint MF_SEPARATOR = 0x00000800;
@@ -528,6 +561,14 @@ internal static class Const
     public const uint TPM_RIGHTBUTTON = 0x0002;
     public const uint TPM_RETURNCMD = 0x0100;
     public const uint TPM_NONOTIFY = 0x0080;
+
+    // 系统菜单命令（WM_SYSCOMMAND）
+    public const uint SC_SIZE = 0xF000;
+    public const uint SC_MOVE = 0xF010;
+    public const uint SC_MINIMIZE = 0xF020;
+    public const uint SC_MAXIMIZE = 0xF030;
+    public const uint SC_CLOSE = 0xF060;
+    public const uint SC_RESTORE = 0xF120;
 
     // 托盘（shellapi.h）
     public const uint NIF_MESSAGE = 0x00000001;

@@ -216,4 +216,24 @@ internal static class D3D11Vtables
     {
         public const int GetDataSize = 7;
     }
+
+    /// <summary>IDCompositionDevice（dcomp.h，继承 IUnknown）。</summary>
+    internal static class DCompDevice
+    {
+        public const int Commit = 3;
+        public const int CreateTargetForHwnd = 6;
+        public const int CreateVisual = 7;
+    }
+
+    /// <summary>IDCompositionTarget（dcomp.h，继承 IUnknown）。</summary>
+    internal static class DCompTarget
+    {
+        public const int SetRoot = 3;
+    }
+
+    /// <summary>IDCompositionVisual（dcomp.h，继承 IUnknown）。</summary>
+    internal static class DCompVisual
+    {
+        public const int SetContent = 15;
+    }
 }

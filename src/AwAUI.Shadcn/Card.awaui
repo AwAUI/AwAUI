@@ -1,8 +1,11 @@
 @(BuildCard())
 
 @code {
-    const string CardClass = "flex flex-col gap-6 rounded-xl border bg-card py-6 text-card-foreground shadow-sm";
+    const string CardClass =
+        "group/card flex flex-col gap-6 rounded-xl border bg-card py-6 text-card-foreground shadow-sm " +
+        "data-[size=sm]:gap-4 data-[size=sm]:py-4";
 
+    public CardSize Size { get; set; }
     public string? Class { get; set; }
     public string? Style { get; set; }
     public Ref<Element>? Ref { get; set; }
@@ -12,7 +15,9 @@
     Node BuildCard()
     {
         var card = new Div { Style = Style, Ref = Ref, Children = Children ?? new NodeList() };
-        card.MergeAttributes(VisualPart.Attributes("card", CardClass, Class, Rest));
+        var attributes = VisualPart.Attributes("card", CardClass, Class, Rest);
+        attributes["data-size"] ??= Size == CardSize.Sm ? "sm" : "default";
+        card.MergeAttributes(attributes);
         return card;
     }
 }

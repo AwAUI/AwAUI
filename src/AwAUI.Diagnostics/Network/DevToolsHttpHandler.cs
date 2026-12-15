@@ -167,37 +167,12 @@ public sealed class DevToolsHttpHandler : DelegatingHandler
                 return (null, knownLength, true);
 
             await content.LoadIntoBufferAsync((long)maxBody * 4).ConfigureAwait(false);
-            using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            long total = stream.CanSeek ? stream.Length : knownLength;
-            int toRead = total > 0 ? (int)Math.Min(total, maxBody) : maxBody;
-            var buffer = new byte[toRead];
-            int offset = 0;
-            while (offset < toRead)
-            {
-                int n = await stream.ReadAsync(buffer.AsMemory(offset, toRead - offset), ct).ConfigureAwait(false);
-                if (n == 0) break;
-                offset += n;
-            }
-            if (stream.CanSeek) stream.Position = 0;
-
-            bool truncated = total > maxBody;
-            if (offset == toRead && !truncated)
-            {
-                // 检查是否还有未读字节
-                byte[] probe = new byte[1];
-                if (await stream.ReadAsync(probe.AsMemory(0, 1), ct).ConfigureAwait(false) > 0)
-                {
-                    truncated = true;
-                    if (stream.CanSeek) stream.Position = 0;
-                }
-            }
-            if (offset < buffer.Length)
-            {
-                var trimmed = new byte[offset];
-                Buffer.BlockCopy(buffer, 0, trimmed, 0, offset);
-                buffer = trimmed;
-            }
-            return (buffer, total > 0 ? total : offset, truncated);
+            // HttpContent owns its cached stream. Inspect the bounded buffer without
+            // consuming or disposing the stream later used by GetStringAsync.
+            byte[] body = await content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            return body.Length <= maxBody
+                ? (body, body.LongLength, false)
+                : (body.AsSpan(0, maxBody).ToArray(), body.LongLength, true);
         }
         catch (Exception)
         {

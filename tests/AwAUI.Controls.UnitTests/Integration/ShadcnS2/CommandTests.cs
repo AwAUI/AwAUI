@@ -145,7 +145,7 @@ public class CommandTests
 
         var input = h.FindAll(e => A(e, "data-slot") == "command-input").Single();
         h.Tab();
-        h.Key(PhysicalKey.ArrowDown, "ArrowDown");
+        // The first enabled item is already active when the list mounts.
         var options = Options(h);
         Assert.Equal("true", A(options[0], "aria-selected"));
 

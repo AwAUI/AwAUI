@@ -147,7 +147,7 @@ public sealed class DevToolsDockHost : Component, IDisposable
     {
         if (_disposed) throw new ObjectDisposedException(nameof(DevToolsDockHost));
         if (_model is not null) return;
-        _model = new InspectorModel(Client, _dispatcher, _targetId, _options.PairingToken);
+        _model = new InspectorModel(Client, _dispatcher, _targetId, _options.PairingToken) { AgentClipboard = _app?.Window.Clipboard };
         _model.Start();
         _revision.Value++;
         Opened?.Invoke(this);

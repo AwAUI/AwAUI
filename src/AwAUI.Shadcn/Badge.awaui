@@ -18,12 +18,14 @@
     public BadgeVariant Variant { get; set; }
     public bool AsChild { get; set; }
     public string? Class { get; set; }
+    public string? Style { get; set; }
+    public Ref<Element>? Ref { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
     Node BuildBadge()
     {
-        var badge = new global::AwAUI.UI.Span { Children = Children ?? new NodeList() };
+        var badge = new global::AwAUI.UI.Span { Style = Style, Ref = Ref, Children = Children ?? new NodeList() };
         var attributes = VisualPart.Attributes("badge", Variants.Of(Variant), Class, Rest);
         attributes["data-variant"] = Variant.ToString().ToLowerInvariant();
         badge.MergeAttributes(attributes);

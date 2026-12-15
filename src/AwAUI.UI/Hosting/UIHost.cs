@@ -102,6 +102,11 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         _backend = backend;
         _settings = settings;
         _sizeToContent = windowOptions?.SizeToContent ?? SizeToContent.Manual;
+        _transparentSupported = windowOptions?.TransparentBackground == true
+            && window.Capabilities.HasFlag(WindowCapabilities.TransparentBackground);
+        if (_transparentSupported || window.Backdrop != WindowBackdrop.None)
+            _clearColor = Color.Transparent;
+        _defaultHitTestBridgeEnabled = windowOptions is not null && windowOptions.Decorations != WindowDecorations.System;
         Root = new UIRoot(dispatcher);
         Root.Host = this;
         // 窗口宿主默认启用 32 MiB 有界 LRU 图片空闲保留池，避免虚拟列表滚动与 Tab 切换反复解码。
@@ -127,6 +132,11 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         Pipeline.TrackpadBounceEnabled = window.SupportsTrackpadBounce;
         Pipeline.InterpolatePreciseWheel = window.InterpolatePreciseWheel;
         window.Events = this;
+        if (window.NonClientHitTest is null && _defaultHitTestBridgeEnabled)
+        {
+            _nonClientHitTestBridge = ResolveNonClientHitTest;
+            window.NonClientHitTest = _nonClientHitTestBridge;
+        }
         // 输入法桥与剪贴板：焦点所在的输入框作为文本输入客户端交给窗口（design/04「IME」）
         Root.Input.TextInputMethod = window.TextInput;
         Root.Input.Clipboard = window.Clipboard;
@@ -199,6 +209,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     /// <summary>安全区变化（逻辑像素）。</summary>
     public event Action<Thickness>? SafeAreaChanged;
 
+    /// <summary>扩展客户区模式下原生标题栏/系统按钮避让区变化（逻辑像素，design/58）。</summary>
+    public event Action<Thickness>? TitleBarInsetsChanged;
+
     /// <summary>平台关闭请求（标题栏关闭按钮、Alt+F4）：返回 false 取消。由 <see cref="Window"/> 设置。</summary>
     internal Func<bool>? CloseRequested { get; set; }
 
@@ -227,11 +240,185 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     }
 
     readonly RenderBackend _backend;
+    readonly bool _transparentSupported;
+    readonly bool _defaultHitTestBridgeEnabled;
     bool? _partialRaster;
     bool _hasExplicitRootFontScale;
+    Color _clearColor = Color.White;
+    bool _hasExplicitClearColor;
+    Func<Point, WindowHitTestKind>? _userNonClientHitTest;
+    Func<Point, WindowHitTestKind>? _nonClientHitTestBridge;
 
-    /// <summary>每帧光栅化前清屏的颜色（根元素背景会覆盖它）。</summary>
-    public Color ClearColor { get; set; } = Color.White;
+    /// <summary>
+    /// 每帧光栅化前清屏的颜色（根元素背景会覆盖它）。
+    /// 窗口启用 <see cref="WindowOptions.TransparentBackground"/> 或非 <see cref="WindowBackdrop.None"/> 系统材质且平台支持、
+    /// 同时未显式设置本属性时，默认自动采用 <see cref="Color.Transparent"/> 以透出底层桌面或系统材质（design/58，D91）。
+    /// </summary>
+    public Color ClearColor
+    {
+        get => _clearColor;
+        set
+        {
+            _clearColor = value;
+            _hasExplicitClearColor = true;
+        }
+    }
+
+    /// <summary>
+    /// 可选的非客户区命中测试回调（design/58，D90–D91）：优先生效；返回 <see cref="WindowHitTestKind.Default"/> 时
+    /// 自动回落至元素树的 <c>data-window-region</c> 声明式命中测试。
+    /// </summary>
+    public Func<Point, WindowHitTestKind>? NonClientHitTest
+    {
+        get => _userNonClientHitTest;
+        set
+        {
+            _userNonClientHitTest = value;
+            if (_disposed) return;
+            if (value is not null)
+            {
+                if (_nonClientHitTestBridge is null)
+                {
+                    _nonClientHitTestBridge = ResolveNonClientHitTest;
+                    _window.NonClientHitTest = _nonClientHitTestBridge;
+                }
+            }
+            else if (!_defaultHitTestBridgeEnabled && _nonClientHitTestBridge is not null)
+            {
+                if (ReferenceEquals(_window.NonClientHitTest, _nonClientHitTestBridge))
+                    _window.NonClientHitTest = null;
+                _nonClientHitTestBridge = null;
+            }
+        }
+    }
+
+    internal void SyncBackdropClearColor(WindowBackdrop effectiveBackdrop)
+    {
+        if (_hasExplicitClearColor) return;
+        _clearColor = (_transparentSupported || effectiveBackdrop != WindowBackdrop.None) ? Color.Transparent : Color.White;
+    }
+
+    /// <summary>
+    /// 按用户回调与元素树 <c>data-window-region</c> 属性解析指定客户区逻辑坐标的非客户区命中语义（design/58，D91）。
+    /// </summary>
+    public WindowHitTestKind HitTestWindowRegion(Point clientPoint) => ResolveNonClientHitTest(clientPoint);
+
+    WindowHitTestKind ResolveNonClientHitTest(Point clientPoint)
+    {
+        if (_disposed) return WindowHitTestKind.Default;
+        if (_userNonClientHitTest is { } custom)
+        {
+            var customResult = custom(clientPoint);
+            if (customResult != WindowHitTestKind.Default) return customResult;
+        }
+        var hit = Pipeline.HitTest(clientPoint);
+        return ResolveElementWindowRegion(hit);
+    }
+
+    internal static WindowHitTestKind ResolveElementWindowRegion(Element? element)
+    {
+        bool encounteredInteractive = false;
+        for (var cur = element; cur is not null; cur = cur.Parent)
+        {
+            var raw = cur.GetAttribute("data-window-region");
+            if (raw is not null)
+            {
+                var parsed = ParseWindowHitTestRegion(raw);
+                if (parsed != WindowHitTestKind.Default)
+                {
+                    if (encounteredInteractive && parsed == WindowHitTestKind.Caption)
+                        return WindowHitTestKind.Client;
+                    return parsed;
+                }
+            }
+            if (!encounteredInteractive && IsInteractiveControl(cur))
+                encounteredInteractive = true;
+        }
+        return WindowHitTestKind.Default;
+    }
+
+    static bool IsInteractiveControl(Element element)
+    {
+        if (element.IsDisabled) return false;
+        if (element.IsFocusable) return true;
+        if (IsInteractiveRole(element.Role)) return true;
+        if (element.GetAttribute("role") is { } roleAttr && IsInteractiveRoleAttribute(roleAttr)) return true;
+        if (element.GetHandler(EventKind.Click) is not null
+            || element.GetHandler(EventKind.PointerDown) is not null
+            || element.GetHandler(EventKind.Tap) is not null
+            || element.GetHandler(EventKind.LongPress) is not null)
+            return true;
+
+        var tag = element.Tag;
+        if (string.Equals(tag, "button", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(tag, "input", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(tag, "textarea", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(tag, "select", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (string.Equals(tag, "a", StringComparison.OrdinalIgnoreCase) && element.GetAttribute("href") is not null)
+            return true;
+        var contentEditable = element.GetAttribute("contenteditable");
+        if (contentEditable is not null && !string.Equals(contentEditable, "false", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    static bool IsInteractiveRole(Role role) => role is
+        Role.Button or Role.Link or Role.TextBox or Role.CheckBox or Role.Radio or Role.Switch
+        or Role.Slider or Role.ComboBox or Role.Option or Role.TreeItem or Role.Tab or Role.MenuItem;
+
+    static bool IsInteractiveRoleAttribute(string value)
+    {
+        ReadOnlySpan<char> span = value.AsSpan().Trim();
+        return span.Equals("button", StringComparison.OrdinalIgnoreCase)
+            || span.Equals("link", StringComparison.OrdinalIgnoreCase)
+            || span.Equals("textbox", StringComparison.OrdinalIgnoreCase)
+            || span.Equals("checkbox", StringComparison.OrdinalIgnoreCase)
+            || span.Equals("radio", StringComparison.OrdinalIgnoreCase)
+            || span.Equals("switch", StringComparison.OrdinalIgnoreCase)
+            || span.Equals("slider", StringComparison.OrdinalIgnoreCase)
+            || span.Equals("combobox", StringComparison.OrdinalIgnoreCase)
+            || span.Equals("option", StringComparison.OrdinalIgnoreCase)
+            || span.Equals("treeitem", StringComparison.OrdinalIgnoreCase)
+            || span.Equals("tab", StringComparison.OrdinalIgnoreCase)
+            || span.Equals("menuitem", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static WindowHitTestKind ParseWindowHitTestRegion(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return WindowHitTestKind.Default;
+        ReadOnlySpan<char> span = value.AsSpan().Trim();
+        if (span.IsEmpty) return WindowHitTestKind.Default;
+        if (span.Equals("caption", StringComparison.OrdinalIgnoreCase) || span.Equals("drag", StringComparison.OrdinalIgnoreCase))
+            return WindowHitTestKind.Caption;
+        if (span.Equals("client", StringComparison.OrdinalIgnoreCase) || span.Equals("no-drag", StringComparison.OrdinalIgnoreCase) || span.Equals("none", StringComparison.OrdinalIgnoreCase))
+            return WindowHitTestKind.Client;
+        if (span.Equals("minimize", StringComparison.OrdinalIgnoreCase) || span.Equals("min", StringComparison.OrdinalIgnoreCase))
+            return WindowHitTestKind.MinimizeButton;
+        if (span.Equals("maximize", StringComparison.OrdinalIgnoreCase) || span.Equals("max", StringComparison.OrdinalIgnoreCase) || span.Equals("restore", StringComparison.OrdinalIgnoreCase))
+            return WindowHitTestKind.MaximizeButton;
+        if (span.Equals("close", StringComparison.OrdinalIgnoreCase))
+            return WindowHitTestKind.CloseButton;
+        if (span.Equals("sysmenu", StringComparison.OrdinalIgnoreCase) || span.Equals("system-menu", StringComparison.OrdinalIgnoreCase))
+            return WindowHitTestKind.SystemMenu;
+        if (span.Equals("resize-w", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-west", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-left", StringComparison.OrdinalIgnoreCase))
+            return WindowHitTestKind.ResizeWest;
+        if (span.Equals("resize-e", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-east", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-right", StringComparison.OrdinalIgnoreCase))
+            return WindowHitTestKind.ResizeEast;
+        if (span.Equals("resize-n", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-north", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-top", StringComparison.OrdinalIgnoreCase))
+            return WindowHitTestKind.ResizeNorth;
+        if (span.Equals("resize-s", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-south", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-bottom", StringComparison.OrdinalIgnoreCase))
+            return WindowHitTestKind.ResizeSouth;
+        if (span.Equals("resize-nw", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-northwest", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-top-left", StringComparison.OrdinalIgnoreCase))
+            return WindowHitTestKind.ResizeNorthWest;
+        if (span.Equals("resize-ne", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-northeast", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-top-right", StringComparison.OrdinalIgnoreCase))
+            return WindowHitTestKind.ResizeNorthEast;
+        if (span.Equals("resize-sw", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-southwest", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-bottom-left", StringComparison.OrdinalIgnoreCase))
+            return WindowHitTestKind.ResizeSouthWest;
+        if (span.Equals("resize-se", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-southeast", StringComparison.OrdinalIgnoreCase) || span.Equals("resize-bottom-right", StringComparison.OrdinalIgnoreCase))
+            return WindowHitTestKind.ResizeSouthEast;
+        return WindowHitTestKind.Default;
+    }
 
     /// <summary>最近一帧的统计。</summary>
     public HostFrameStatistics LastFrame { get; private set; }
@@ -1098,6 +1285,12 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         RequestFrame();
     }
 
+    void IWindowLifecycleEvents.OnTitleBarInsetsChanged(Thickness insets)
+    {
+        TitleBarInsetsChanged?.Invoke(insets);
+        RequestFrame();
+    }
+
     void IWindowMemoryPressureEvents.OnMemoryPressure()
     {
         // 系统内存压力（移动端）：丢弃可重建的设备缓存（图集、字形位图、离屏图层），
@@ -1214,6 +1407,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         if (_appearance is { } appearance) appearance.PrefersDarkChanged -= OnAppearanceChanged;
         if (_settings is { } settings) settings.Changed -= OnPlatformSettingsChanged;
         if (ReferenceEquals(_window.Events, this)) _window.Events = null;
+        if (_nonClientHitTestBridge is not null && ReferenceEquals(_window.NonClientHitTest, _nonClientHitTestBridge))
+            _window.NonClientHitTest = null;
+        _nonClientHitTestBridge = null;
         _accessibilityConnection?.Dispose();
         _accessibilityConnection = null;
         Root.Input.TextInputMethod = null;

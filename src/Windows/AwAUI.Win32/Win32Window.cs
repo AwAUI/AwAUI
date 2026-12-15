@@ -26,10 +26,18 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     readonly Win32Surface _surface;
     readonly uint _style;
     readonly uint _exStyle;
+    readonly WindowDecorations _decorations;
     readonly bool _borderless;
+    readonly bool _extendedClientArea;
+    readonly bool _transparentBackground;
+    WindowBackdrop _backdrop;
     bool _resizable;
     bool _inBorderlessResize;
     int _lastCornerPreference = -1;
+    int _lastDarkMode = -1;
+    bool _dwmFrameExtended;
+    bool _hasAppliedBackdrop;
+    bool _ncTracking;
     readonly WindowState _initialState;
     readonly bool _topmost;
     readonly bool _canActivate;
@@ -108,15 +116,17 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         _minHeight = options.MinHeight;
         _maxWidth = options.MaxWidth;
         _maxHeight = options.MaxHeight;
-        // 无边框：WS_POPUP 没有非客户区，客户区铺满整个窗口；WS_EX_APPWINDOW 让它在任务栏出现。
+        // 无边框（None）：WS_POPUP 没有非客户区，客户区铺满整个窗口；WS_EX_APPWINDOW 让它在任务栏出现。
+        // 扩展客户区（ExtendClientArea）：保留 WS_OVERLAPPEDWINDOW 原生帧能力，配合 WM_NCCALCSIZE / WM_NCHITTEST 实现自绘标题栏与 Win11 Snap Layouts。
         // 开启 WS_CLIPCHILDREN 防止自绘 GDI / D3D11 刷新覆盖原生子窗口（design/31 §4.1）。
+        _decorations = options.Decorations;
         bool borderless = options.Decorations == WindowDecorations.None;
         _borderless = borderless;
+        _extendedClientArea = options.Decorations == WindowDecorations.ExtendClientArea;
+        _transparentBackground = options.TransparentBackground;
+        _backdrop = WindowBackdrop.None;
         _resizable = options.Resizable;
-        _style = (borderless
-            ? WS_POPUP
-            : options.Resizable ? WS_OVERLAPPEDWINDOW : WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX))
-            | WS_CLIPCHILDREN;
+        _style = Win32WindowChromeLogic.ComputeWindowStyle(options.Decorations, options.Resizable);
         uint exStyle = borderless ? WS_EX_APPWINDOW : 0;
         if (!options.ShowInTaskbar)
         {
@@ -137,8 +147,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             _ownerWindow = owner;
         }
         _isModal = options.IsModal && _ownerHandle != IntPtr.Zero;
-        // TransparentBackground 暂不支持：软件呈现通过 GDI BitBlt 呈现不透明 DIB，改成逐像素 alpha 需要
-        // UpdateLayeredWindow 全套路径；WS_EX_NOREDIRECTIONBITMAP 又会让 GDI 内容不可见。这里保持不透明。
+        // 透明背景与 Mica/Acrylic 材质经 DWM（DwmExtendFrameIntoClientArea + DWMWA_SYSTEMBACKDROP_TYPE）
+        // 与 D3D11 DirectComposition 合成交换链（RequiresCompositionSwapChain）协同呈现；软件回退保持不透明。
 
         IntPtr hwnd;
         platform.BeginCreate(this);
@@ -156,6 +166,16 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             throw new InvalidOperationException($"CreateWindowExW failed, error {Marshal.GetLastWin32Error()}.");
         _hwnd = hwnd;
         ApplyBorderlessCornerPreference(_initialState);
+        ApplyDwmDarkMode();
+        if (options.Backdrop != WindowBackdrop.None)
+            _ = ApplyBackdropCore(options.Backdrop);
+        else
+            ApplyDwmFrameMargins();
+        if (_extendedClientArea)
+        {
+            User32.SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
         // 拖放目标注册推迟到首帧绘制之后，避免启动路径加载 ole32/combase 与 RegisterDragDrop COM 初始化。
 
         // 窗口创建后才能知道它所在显示器的 DPI：据此把逻辑客户区尺寸换算为窗口尺寸，并按要求放置
@@ -191,7 +211,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (_closed || _hwnd == IntPtr.Zero) return;
         double scale = RenderScale;
         var r = new RECT(0, 0, ToPhysical(size.Width, scale), ToPhysical(size.Height, scale));
-        Win32Platform.AdjustWindowRect(&r, _style, _exStyle, (uint)Math.Max(96, Math.Round(scale * USER_DEFAULT_SCREEN_DPI)));
+        if (_decorations == WindowDecorations.System)
+            Win32Platform.AdjustWindowRect(&r, _style, _exStyle, (uint)Math.Max(96, Math.Round(scale * USER_DEFAULT_SCREEN_DPI)));
         User32.SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, r.Width, r.Height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         UpdateClientSize();
         CheckResize();
@@ -288,6 +309,71 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     }
 
     public override Thickness SafeAreaInsets => Thickness.Zero;
+
+    public override WindowBackdrop Backdrop => _backdrop;
+
+    public override bool SetBackdrop(WindowBackdrop backdrop)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            if (backdrop != WindowBackdrop.None && !SupportsSystemBackdrop) return false;
+            _platform.Dispatcher.Post(() => SetBackdrop(backdrop));
+            return true;
+        }
+        if (_backdrop == backdrop) return true;
+        if (!ApplyBackdropCore(backdrop)) return false;
+        RequestFrame();
+        return true;
+    }
+
+    static bool IsWindows11 => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
+    static bool SupportsSystemBackdrop => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621);
+    static bool SupportsDirectComposition => OperatingSystem.IsWindowsVersionAtLeast(10, 0);
+
+    public override bool ShowSystemMenu(Point? clientPosition = null)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => ShowSystemMenu(clientPosition));
+            return true;
+        }
+        POINT pt;
+        if (clientPosition is { } logical)
+        {
+            double scale = RenderScale;
+            pt = new POINT { X = ToPhysical(logical.X, scale), Y = ToPhysical(logical.Y, scale) };
+            User32.ClientToScreen(_hwnd, &pt);
+        }
+        else if (User32.GetCursorPos(&pt) == 0)
+        {
+            RECT wr;
+            if (User32.GetWindowRect(_hwnd, &wr) == 0) return false;
+            pt = new POINT { X = wr.Left, Y = wr.Top };
+        }
+        return ShowSystemMenuAtScreenPoint(pt.X, pt.Y);
+    }
+
+    bool ShowSystemMenuAtScreenPoint(int screenX, int screenY)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        IntPtr menu = User32.GetSystemMenu(_hwnd, 0);
+        if (menu == IntPtr.Zero) return false;
+
+        bool maximized = User32.IsZoomed(_hwnd) != 0;
+        _ = User32.EnableMenuItem(menu, SC_RESTORE, MF_BYCOMMAND | (maximized ? MF_ENABLED : MF_GRAYED));
+        _ = User32.EnableMenuItem(menu, SC_MOVE, MF_BYCOMMAND | (!maximized ? MF_ENABLED : MF_GRAYED));
+        _ = User32.EnableMenuItem(menu, SC_SIZE, MF_BYCOMMAND | (!maximized && _resizable ? MF_ENABLED : MF_GRAYED));
+        _ = User32.EnableMenuItem(menu, SC_MINIMIZE, MF_BYCOMMAND | MF_ENABLED);
+        _ = User32.EnableMenuItem(menu, SC_MAXIMIZE, MF_BYCOMMAND | (!maximized && _resizable ? MF_ENABLED : MF_GRAYED));
+        _ = User32.EnableMenuItem(menu, SC_CLOSE, MF_BYCOMMAND | MF_ENABLED);
+
+        int cmd = User32.TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON, screenX, screenY, 0, _hwnd, null);
+        if (cmd != 0 && !_closed && _hwnd != IntPtr.Zero)
+            _ = User32.PostMessageW(_hwnd, WM_SYSCOMMAND, new IntPtr(cmd), IntPtr.Zero);
+        return true;
+    }
 
     public override Screens Screens => _platform.Screens;
     public override StorageProvider StorageProvider => _platform.StorageProvider;
@@ -723,6 +809,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     internal PixelSize ClientPixelSize => _clientPx;
 
     bool _visible;
+    bool _syncedFirstVisiblePaint;
 
     public override bool IsVisible => _visible && !_closed;
 
@@ -818,7 +905,13 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         User32.SetForegroundWindow(_ownerHandle);
     }
 
-    public override WindowCapabilities Capabilities => WindowCapabilities.StandardDesktop | WindowCapabilities.NoActivate;
+    public override WindowCapabilities Capabilities =>
+        WindowCapabilities.StandardDesktop
+        | WindowCapabilities.NoActivate
+        | WindowCapabilities.NativeCaptionHitTest
+        | WindowCapabilities.ExtendedClientArea
+        | (SupportsDirectComposition ? WindowCapabilities.TransparentBackground : WindowCapabilities.None)
+        | (SupportsSystemBackdrop ? WindowCapabilities.SystemBackdrop : WindowCapabilities.None);
 
     public override void SetModalBlocked(bool blocked)
     {
@@ -1079,7 +1172,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         }
 
         var r = new RECT(0, 0, ToPhysical(options.Size.Width, scale), ToPhysical(options.Size.Height, scale));
-        Win32Platform.AdjustWindowRect(&r, _style, _exStyle, (uint)Math.Max(96, Math.Round(scale * USER_DEFAULT_SCREEN_DPI)));
+        if (_decorations == WindowDecorations.System)
+            Win32Platform.AdjustWindowRect(&r, _style, _exStyle, (uint)Math.Max(96, Math.Round(scale * USER_DEFAULT_SCREEN_DPI)));
         int width = r.Width, height = r.Height;
 
         uint flags = SWP_NOZORDER | SWP_NOACTIVATE;
@@ -1198,6 +1292,151 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         catch (EntryPointNotFoundException) { }
     }
 
+    /// <summary>同步沉浸式暗色模式属性（DWMWA_USE_IMMERSIVE_DARK_MODE），使系统标题栏与 Mica/Acrylic 材质跟随暗色主题。</summary>
+    void ApplyDwmDarkMode()
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return;
+        int dark = _platform.AppearancePreference.PrefersDark ? 1 : 0;
+        if (dark == _lastDarkMode) return;
+        _lastDarkMode = dark;
+        try
+        {
+            _ = Dwmapi.DwmSetWindowAttribute(_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, (uint)sizeof(int));
+        }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
+    }
+
+    /// <summary>同步 DWM 扩展框架边距；从玻璃/材质切回普通不透明窗口时恢复零边距。</summary>
+    void ApplyDwmFrameMargins()
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return;
+        var (left, right, top, bottom) = Win32WindowChromeLogic.ResolveFrameMargins(_extendedClientArea, _transparentBackground, _backdrop);
+        bool wantsExtension = left != 0 || right != 0 || top != 0 || bottom != 0;
+        if (!wantsExtension && !_dwmFrameExtended) return;
+        var margins = new MARGINS(left, right, top, bottom);
+        try
+        {
+            _ = Dwmapi.DwmExtendFrameIntoClientArea(_hwnd, &margins);
+            _dwmFrameExtended = wantsExtension;
+        }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
+    }
+
+    /// <summary>配置 Windows 11 系统背景材质（DWMWA_SYSTEMBACKDROP_TYPE）并同步 DWM 扩展框架边距与暗色模式。</summary>
+    bool ApplyBackdropCore(WindowBackdrop backdrop)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        if (backdrop != WindowBackdrop.None && !SupportsSystemBackdrop) return false;
+        if (backdrop == WindowBackdrop.None && !_hasAppliedBackdrop)
+        {
+            _backdrop = WindowBackdrop.None;
+            ApplyDwmFrameMargins();
+            return true;
+        }
+
+        ApplyDwmDarkMode();
+        int backdropType = Win32WindowChromeLogic.ResolveSystemBackdropType(backdrop);
+        try
+        {
+            int hr = Dwmapi.DwmSetWindowAttribute(_hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdropType, (uint)sizeof(int));
+            if (hr < 0 && backdrop != WindowBackdrop.None) return false;
+            _hasAppliedBackdrop = true;
+            _backdrop = backdrop;
+            ApplyDwmFrameMargins();
+            return true;
+        }
+        catch (DllNotFoundException) { return false; }
+        catch (EntryPointNotFoundException) { return false; }
+    }
+
+    int GetResizeFrameX()
+    {
+        int raw = Win32Platform.GetSystemMetricsForDpi(SM_CXSIZEFRAME, _dpi)
+                + Win32Platform.GetSystemMetricsForDpi(SM_CXPADDEDBORDER, _dpi);
+        return Math.Max(raw, ToPhysical(6, RenderScale));
+    }
+
+    int GetResizeFrameY()
+    {
+        int raw = Win32Platform.GetSystemMetricsForDpi(SM_CYSIZEFRAME, _dpi)
+                + Win32Platform.GetSystemMetricsForDpi(SM_CXPADDEDBORDER, _dpi);
+        return Math.Max(raw, ToPhysical(6, RenderScale));
+    }
+
+    int GetMaximizedFrameInsetX() =>
+        Math.Max(0, Win32Platform.GetSystemMetricsForDpi(SM_CXSIZEFRAME, _dpi) + Win32Platform.GetSystemMetricsForDpi(SM_CXPADDEDBORDER, _dpi));
+
+    int GetMaximizedFrameInsetY() =>
+        Math.Max(0, Win32Platform.GetSystemMetricsForDpi(SM_CYSIZEFRAME, _dpi) + Win32Platform.GetSystemMetricsForDpi(SM_CXPADDEDBORDER, _dpi));
+
+    IntPtr HandleNcHitTest(IntPtr hwnd, IntPtr lParam)
+    {
+        int screenX = (short)LoWord(lParam);
+        int screenY = (short)HiWord(lParam);
+        RECT windowRect;
+        if (User32.GetWindowRect(hwnd, &windowRect) == 0) return IntPtr.Zero;
+
+        var clientPt = new POINT { X = screenX, Y = screenY };
+        User32.ScreenToClient(hwnd, &clientPt);
+        var logical = ClientPoint(clientPt.X, clientPt.Y);
+
+        int borderX = GetResizeFrameX();
+        int borderY = GetResizeFrameY();
+        int topBorderY = Math.Min(borderY, ToPhysical(5, RenderScale));
+        bool maximized = User32.IsZoomed(hwnd) != 0;
+
+        int ht = Win32WindowChromeLogic.ResolveNonClientHitTest(
+            screenX,
+            screenY,
+            windowRect.Left,
+            windowRect.Top,
+            windowRect.Right,
+            windowRect.Bottom,
+            logical,
+            _decorations,
+            _resizable,
+            maximized,
+            borderX,
+            borderY,
+            topBorderY,
+            NonClientHitTest);
+
+        return ht != HTNOWHERE ? new IntPtr(ht) : IntPtr.Zero;
+    }
+
+    void OnNonClientCaptionMouseMove(IntPtr lParam)
+    {
+        var pt = new POINT { X = (short)LoWord(lParam), Y = (short)HiWord(lParam) };
+        User32.ScreenToClient(_hwnd, &pt);
+        var pos = ClientPoint(pt.X, pt.Y);
+        if (!_ncTracking)
+        {
+            var tme = new TRACKMOUSEEVENT
+            {
+                cbSize = (uint)sizeof(TRACKMOUSEEVENT),
+                dwFlags = TME_LEAVE | TME_NONCLIENT,
+                hwndTrack = _hwnd,
+            };
+            if (User32.TrackMouseEvent(&tme) != 0) _ncTracking = true;
+            if (!_tracking) RaisePointer(RawPointerEventType.Enter, PointerButtons.None, _buttons, pos);
+        }
+        _lastPosition = pos;
+        RaisePointer(RawPointerEventType.Move, PointerButtons.None, _buttons, pos);
+    }
+
+    void OnNonClientCaptionButtonDown(IntPtr lParam)
+    {
+        var pt = new POINT { X = (short)LoWord(lParam), Y = (short)HiWord(lParam) };
+        User32.ScreenToClient(_hwnd, &pt);
+        var pos = ClientPoint(pt.X, pt.Y);
+        _lastPosition = pos;
+        _buttons |= PointerButtons.Left;
+        if (User32.GetCapture() != _hwnd) User32.SetCapture(_hwnd);
+        RaisePointer(RawPointerEventType.Down, PointerButtons.Left, _buttons, pos);
+    }
+
     /// <summary>用户经标题栏/系统菜单改变状态（WM_SIZE）、或平台进入/退出全屏时报告。</summary>
     void RaiseStateChangedIfNeeded()
     {
@@ -1267,6 +1506,90 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
             case WM_NCCALCSIZE:
                 if (_inBorderlessResize) return IntPtr.Zero;
+                if (_extendedClientArea && !_fullScreen && wParam != IntPtr.Zero)
+                {
+                    var calc = (NCCALCSIZE_PARAMS*)lParam.ToPointer();
+                    if (User32.IsZoomed(hwnd) != 0)
+                    {
+                        var r0 = calc->rgrc0;
+                        var (l, t, r, b) = Win32WindowChromeLogic.ComputeMaximizedClientRect(
+                            r0.Left, r0.Top, r0.Right, r0.Bottom,
+                            GetMaximizedFrameInsetX(),
+                            GetMaximizedFrameInsetY());
+                        calc->rgrc0 = new RECT(l, t, r, b);
+                    }
+                    else
+                    {
+                        int topBorder = Win32WindowChromeLogic.ComputeNormalTopBorderInset(
+                            IsWindows11, isMaximized: false, isFullScreen: false, _backdrop);
+                        if (topBorder > 0) calc->rgrc0.Top += topBorder;
+                    }
+                    return IntPtr.Zero;
+                }
+                break;
+
+            case WM_NCHITTEST:
+                if (!_fullScreen && (_extendedClientArea || NonClientHitTest is not null))
+                {
+                    var htResult = HandleNcHitTest(hwnd, lParam);
+                    if (htResult != IntPtr.Zero) return htResult;
+                }
+                break;
+
+            case WM_NCMOUSEMOVE:
+                if ((_extendedClientArea || NonClientHitTest is not null)
+                    && Win32WindowChromeLogic.IsCaptionButtonHit((int)(long)wParam))
+                {
+                    if (!ShouldIgnoreSyntheticMouseMessage()) OnNonClientCaptionMouseMove(lParam);
+                    // 放行 DefWindowProcW 以确保 Windows 11 悬停 HTMAXBUTTON 弹出原生 Snap Layouts 浮层。
+                }
+                break;
+
+            case WM_NCMOUSELEAVE:
+                if (_ncTracking)
+                {
+                    _ncTracking = false;
+                    if (!_tracking && !ShouldIgnoreSyntheticMouseMessage())
+                        RaisePointer(RawPointerEventType.Leave, PointerButtons.None, _buttons, _lastPosition);
+                }
+                break;
+
+            case WM_NCLBUTTONDOWN:
+            case WM_NCLBUTTONDBLCLK:
+            {
+                int ht = (int)(long)wParam;
+                if ((_extendedClientArea || NonClientHitTest is not null)
+                    && Win32WindowChromeLogic.IsCaptionButtonHit(ht))
+                {
+                    // 拦截 DefWindowProcW，防止系统在自绘标题栏上重绘旧版经典按钮或双击重复切换最大化，同时把点击转发给 UI 层。
+                    if (!ShouldIgnoreSyntheticMouseMessage()) OnNonClientCaptionButtonDown(lParam);
+                    return IntPtr.Zero;
+                }
+                if (_extendedClientArea && ht == HTSYSMENU)
+                {
+                    if (msg == WM_NCLBUTTONDBLCLK)
+                        _ = User32.PostMessageW(_hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                    else
+                        _ = ShowSystemMenuAtScreenPoint((short)LoWord(lParam), (short)HiWord(lParam));
+                    return IntPtr.Zero;
+                }
+                break;
+            }
+
+            case WM_NCRBUTTONUP:
+                if (_extendedClientArea && (int)(long)wParam is HTCAPTION or HTSYSMENU)
+                {
+                    _ = ShowSystemMenuAtScreenPoint((short)LoWord(lParam), (short)HiWord(lParam));
+                    return IntPtr.Zero;
+                }
+                break;
+
+            case WM_NCLBUTTONUP:
+                if ((_extendedClientArea || NonClientHitTest is not null)
+                    && Win32WindowChromeLogic.IsCaptionButtonHit((int)(long)wParam))
+                {
+                    return IntPtr.Zero;
+                }
                 break;
 
             case WM_ERASEBKGND:
@@ -1388,7 +1711,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             case WM_MOUSELEAVE:
                 if (!_tracking) return IntPtr.Zero; // 已在释放捕获时处理过
                 _tracking = false;
-                if (!ShouldIgnoreSyntheticMouseMessage()) RaisePointer(RawPointerEventType.Leave, PointerButtons.None, _buttons, _lastPosition);
+                if (!_ncTracking && !ShouldIgnoreSyntheticMouseMessage()) RaisePointer(RawPointerEventType.Leave, PointerButtons.None, _buttons, _lastPosition);
                 return IntPtr.Zero;
 
             case WM_LBUTTONDOWN: if (!ShouldIgnoreSyntheticMouseMessage()) OnButton(true, PointerButtons.Left, wParam, lParam); return IntPtr.Zero;
@@ -1414,6 +1737,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             case WM_SETTINGCHANGE:
                 // 外观（ImmersiveColorSet）、辅助功能与滚轮行数等系统设置变化
                 _platform.RefreshPreferences();
+                ApplyDwmDarkMode();
                 _platform.SettingsOrNull?.Refresh();
                 if ((uint)(long)wParam is SPI_SETWHEELSCROLLLINES or SPI_SETWHEELSCROLLCHARS) _wheelSettingsRead = false;
                 if ((uint)(long)wParam == SPI_SETWORKAREA) _platform.RefreshScreens();
@@ -1434,6 +1758,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
             case WM_THEMECHANGED:
                 _platform.RefreshPreferences();
+                ApplyDwmDarkMode();
                 break;
 
             case WM_CAPTURECHANGED:
@@ -1567,6 +1892,14 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         bool presented = false;
         try
         {
+            // ShowWindow can synchronously paint, so refresh the HWND geometry here, before
+            // OnResized sizes the render target and before the first frame reaches DXGI.
+            if (!_syncedFirstVisiblePaint && _shown && _visible && User32.IsIconic(_hwnd) == 0)
+            {
+                _dpi = Win32Platform.GetWindowDpi(_hwnd);
+                UpdateClientSize();
+                _syncedFirstVisiblePaint = !_clientPx.IsEmpty;
+            }
             CheckResize();
             _directManipulation?.Update();
             Events?.OnFrame(_platform.Clock.Elapsed);
@@ -1664,6 +1997,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         _framePending = false;
         _buttons = PointerButtons.None;
         _tracking = false;
+        _ncTracking = false;
         // 窗口销毁前解除输入法关联并销毁自建的输入上下文
         _textInput?.Release(_hwnd);
         // DirectManipulation 必须在窗口销毁与 OLE 反初始化之前释放
@@ -1905,7 +2239,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             // 请求在指针离开客户区时收到一次 WM_MOUSELEAVE（每次离开后需重新请求）
             var tme = new TRACKMOUSEEVENT { cbSize = (uint)sizeof(TRACKMOUSEEVENT), dwFlags = TME_LEAVE, hwndTrack = _hwnd };
             if (User32.TrackMouseEvent(&tme) != 0) _tracking = true;
-            RaisePointer(RawPointerEventType.Enter, PointerButtons.None, _buttons, pos);
+            if (!_ncTracking) RaisePointer(RawPointerEventType.Enter, PointerButtons.None, _buttons, pos);
         }
         _lastPosition = pos;
         RaisePointer(RawPointerEventType.Move, PointerButtons.None, _buttons, pos);
@@ -2104,6 +2438,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         public void SetGpuPresented(bool active) => _gpuPresented = active;
 
         public void NotifyGpuFramePresented() => _framePresented = true;
+
+        public bool RequiresCompositionSwapChain => _owner._transparentBackground || _owner._backdrop != WindowBackdrop.None;
 
         internal void ResetFramePresented() => _framePresented = false;
 

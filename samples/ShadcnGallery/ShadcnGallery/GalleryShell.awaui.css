@@ -1,6 +1,8 @@
 .sg-shell {
+    position: relative;
     width: 100%;
     height: 100%;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
     background-color: var(--background);
@@ -87,6 +89,8 @@
 }
 
 .sg-sidebar-scroll {
+    position: relative;
+    overscroll-behavior-y: contain;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
@@ -123,6 +127,7 @@
 
 /* Center scrollable article column: matches ui.shadcn.com max-w-160 (640px) proportions */
 .sg-body {
+    position: relative;
     flex: 1;
     min-width: 0;
     min-height: 0;
@@ -200,6 +205,8 @@
 
 /* Right "On This Page" TOC + borderless soft surface card */
 .sg-toc {
+    position: relative;
+    overscroll-behavior-y: contain;
     width: 264px;
     flex-shrink: 0;
     display: flex;
@@ -227,27 +234,6 @@
     flex-direction: column;
     align-items: flex-start;
     gap: 2px;
-}
-
-.sg-toc-item {
-    font-size: 13px;
-    line-height: 1.45;
-    color: var(--muted-foreground);
-}
-
-.sg-toc-btn {
-    justify-content: flex-start;
-    width: fit-content;
-    height: 26px;
-    padding: 0 8px;
-    font-size: 13px;
-    font-weight: 400;
-    color: var(--muted-foreground);
-}
-
-.sg-toc-btn-active {
-    color: var(--foreground);
-    font-weight: 500;
 }
 
 .sg-toc-card {
@@ -287,7 +273,6 @@
 @media (max-width: 860px) {
     .sg-sidebar { display: none; }
     .sg-top-nav { display: none; }
-    .sg-hide-sm { display: none; }
     .sg-body { padding: 16px 18px 36px; }
     .sg-page-title-row { flex-direction: column; align-items: flex-start; }
 }

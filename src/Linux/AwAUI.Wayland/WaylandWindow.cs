@@ -473,7 +473,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
                 default, WlArgument.FromPointer(_xdgToplevel));
             if (_decoration != IntPtr.Zero)
             {
-                uint mode = options.Decorations == WindowDecorations.None
+                uint mode = options.Decorations != WindowDecorations.System
                     ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
                     : ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
                 MarshalVoid(_decoration, ZXDG_TOPLEVEL_DECORATION_V1_SET_MODE, WlArgument.FromUint(mode));
@@ -724,7 +724,24 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
         | WindowCapabilities.InteractiveResize
         | WindowCapabilities.WindowOwnership
         | WindowCapabilities.TransparentBackground
+        | WindowCapabilities.NativeCaptionHitTest
+        | WindowCapabilities.ExtendedClientArea
         | (_platform.XdgActivation != IntPtr.Zero ? WindowCapabilities.UserAttention : WindowCapabilities.None);
+
+    public override bool ShowSystemMenu(Point? clientPosition = null)
+    {
+        if (_closed || _xdgToplevel == IntPtr.Zero || _platform.Seat == IntPtr.Zero) return false;
+        uint serial = _platform.LastPointerPressSerial != 0 ? _platform.LastPointerPressSerial : _platform.LastInputSerial;
+        if (serial == 0) return false;
+        var pos = clientPosition ?? _lastPointerPos;
+        MarshalVoid(_xdgToplevel, XDG_TOPLEVEL_SHOW_WINDOW_MENU,
+            WlArgument.FromPointer(_platform.Seat),
+            WlArgument.FromUint(serial),
+            WlArgument.FromInt((int)Math.Round(pos.X)),
+            WlArgument.FromInt((int)Math.Round(pos.Y)));
+        wl_display_flush(_platform.Display);
+        return true;
+    }
 
     public override void RequestAttention(WindowAttentionKind kind)
     {
@@ -826,7 +843,82 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
 
     // ---------------------------------------------------------------- Internal event dispatchers
 
-    internal void DispatchPointer(in RawPointerEvent e) => Events?.OnPointer(e);
+    Point _lastPointerPos;
+    TimeSpan _lastCaptionClickTime = TimeSpan.MinValue;
+    Point _lastCaptionClickPos;
+    bool _suppressNextNonClientUp;
+
+    internal void DispatchPointer(in RawPointerEvent e)
+    {
+        _lastPointerPos = e.Position;
+        if (e.Type == RawPointerEventType.Down && TryHandleNonClientPointerDown(e))
+            return;
+        if (e.Type == RawPointerEventType.Up && _suppressNextNonClientUp)
+        {
+            _suppressNextNonClientUp = false;
+            return;
+        }
+        Events?.OnPointer(e);
+    }
+
+    bool TryHandleNonClientPointerDown(in RawPointerEvent e)
+    {
+        if (NonClientHitTest is not { } hitTest) return false;
+        var region = hitTest(e.Position);
+        if (e.ChangedButton == PointerButtons.Left)
+        {
+            if (region == WindowHitTestKind.Caption)
+            {
+                bool isDoubleClick = _lastCaptionClickTime != TimeSpan.MinValue
+                    && (e.Timestamp - _lastCaptionClickTime).TotalMilliseconds is >= 0 and <= 400
+                    && Math.Abs(e.Position.X - _lastCaptionClickPos.X) <= 4
+                    && Math.Abs(e.Position.Y - _lastCaptionClickPos.Y) <= 4;
+                if (isDoubleClick)
+                {
+                    _lastCaptionClickTime = TimeSpan.MinValue;
+                    _suppressNextNonClientUp = true;
+                    ToggleMaximize();
+                }
+                else
+                {
+                    _lastCaptionClickTime = e.Timestamp;
+                    _lastCaptionClickPos = e.Position;
+                    BeginDragMove();
+                }
+                return true;
+            }
+            if (TryMapResizeEdge(region, out var edge))
+            {
+                return BeginDragResize(edge);
+            }
+        }
+        else if (e.ChangedButton == PointerButtons.Right && region is WindowHitTestKind.Caption or WindowHitTestKind.SystemMenu)
+        {
+            if (ShowSystemMenu(e.Position))
+            {
+                _suppressNextNonClientUp = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static bool TryMapResizeEdge(WindowHitTestKind kind, out WindowResizeEdge edge)
+    {
+        edge = kind switch
+        {
+            WindowHitTestKind.ResizeWest => WindowResizeEdge.West,
+            WindowHitTestKind.ResizeEast => WindowResizeEdge.East,
+            WindowHitTestKind.ResizeNorth => WindowResizeEdge.North,
+            WindowHitTestKind.ResizeNorthWest => WindowResizeEdge.NorthWest,
+            WindowHitTestKind.ResizeNorthEast => WindowResizeEdge.NorthEast,
+            WindowHitTestKind.ResizeSouth => WindowResizeEdge.South,
+            WindowHitTestKind.ResizeSouthWest => WindowResizeEdge.SouthWest,
+            WindowHitTestKind.ResizeSouthEast => WindowResizeEdge.SouthEast,
+            _ => 0,
+        };
+        return edge != 0;
+    }
 
     internal void DispatchGesture(in RawGestureEvent e) => (Events as IWindowGestureEvents)?.OnGesture(e);
     internal void DispatchKey(in RawKeyEvent e) => Events?.OnKey(e);

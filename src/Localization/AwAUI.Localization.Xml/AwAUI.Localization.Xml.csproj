@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    XML 格式独立包：Android 风格 <resources>（string / plurals / string-array / 嵌套 group）与 .resx <data><value> 兼容，基于 XmlReader，裁剪 / NativeAOT 安全。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Localization.Xml</RootNamespace>
+    <Description>XML localization format for AwAUI: Android-style resources (string/plurals/string-array with nested groups), plus .resx compatibility, parsed with XmlReader (trim/AOT safe).</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AwAUI.Localization/AwAUI.Localization.csproj" />
+  </ItemGroup>
+</Project>

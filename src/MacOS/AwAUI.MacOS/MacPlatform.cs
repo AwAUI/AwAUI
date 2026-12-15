@@ -27,6 +27,8 @@ public sealed class MacPlatform : PlatformBackend
     MacAppMenuBar? _appMenuBar;
     MacPlatformSettings? _settings;
     MacTrayIconProvider? _trayIconProvider;
+    MacGlobalHotKeyService? _hotKeys;
+    readonly IntPtr _appDelegate;
 
     /// <summary>帧时间戳的原点（主机时间，秒）：OnFrame 收到的是相对平台创建时刻的时间。</summary>
     internal readonly double Epoch;
@@ -53,6 +55,7 @@ public sealed class MacPlatform : PlatformBackend
         _appearance?.Observe(_helper);
         ObserveNotifications();
         _appMenuBar = new MacAppMenuBar(this); // 默认菜单（About / Hide / Quit）
+        _appDelegate = InstallAppDelegate(_app);
         objc_autoreleasePoolPop(pool);
     }
 
@@ -100,7 +103,62 @@ public sealed class MacPlatform : PlatformBackend
         if (typeof(T) == typeof(TrayIconProvider)) return (_trayIconProvider ??= new MacTrayIconProvider(this)) as T;
         if (typeof(T) == typeof(PlatformSettings)) return (_settings ??= new MacPlatformSettings(this)) as T;
         if (typeof(T) == typeof(NotificationService)) return Notifications as T;
+        if (typeof(T) == typeof(GlobalHotKeyService)) return (_hotKeys ??= new MacGlobalHotKeyService(this)) as T;
+        // 激活 / 首选项 / 安全存储是进程级单例（design/59，D94–D97）
+        if (DesktopServices.GetService<T>(this, static appId => new MacSecureStorage(appId)) is { } desktop) return desktop;
         return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T ?? Notifications as T ?? _dispatcher as T;
+    }
+
+    /// <summary>
+    /// 安装 NSApplicationDelegate 以接收 Deep Link（<c>application:openURLs:</c>）与文件关联
+    /// （<c>application:openFiles:</c>，双击关联文件 / 拖到 Dock 图标）（design/59，D94）。
+    /// </summary>
+    static IntPtr InstallAppDelegate(IntPtr app)
+    {
+        // AppKit 默认把命令行里的非开关参数当作要打开的文件再投递一次 openFiles:；
+        // 命令行参数已经由 AwAppBuilder 解析为冷启动激活，这里关闭该行为避免重复打开。
+        var defaults = Send(Class("NSUserDefaults"), Sel("standardUserDefaults"));
+        var no = NewAutoreleasedString("NO");
+        var key = NewAutoreleasedString("NSTreatUnknownArgumentsAsOpen");
+        var dict = Send(Class("NSDictionary"), Sel("dictionaryWithObject:forKey:"), no, key);
+        Send(defaults, Sel("registerDefaults:"), dict);
+
+        var appDelegate = Send(Send(Class("AwAUIAppDelegate"), Sel("alloc")), Sel("init"));
+        Send(app, Sel("setDelegate:"), appDelegate); // NSApp 弱引用委托：实例由平台持有，进程内不释放
+        return appDelegate;
+    }
+
+    void HandleAppDelegate(IntPtr self, IntPtr sel, IntPtr items)
+    {
+        if (self != _appDelegate || items == IntPtr.Zero) return;
+        var activation = DesktopServices.Activation;
+        activation.AttachDispatcher(_dispatcher);
+
+        bool isUrls = sel == Sel("application:openURLs:");
+        ulong count = Math.Min(SendULong(items, Sel("count")), 256UL);
+        var files = new List<string>();
+        for (ulong i = 0; i < count; i++)
+        {
+            var item = Send(items, Sel("objectAtIndex:"), (long)i);
+            if (item == IntPtr.Zero) continue;
+            if (!isUrls)
+            {
+                // openFiles: 传入 NSString 路径数组
+                if (GetString(item, MacStoragePaths.MaxPathLength) is { Length: > 0 } path) files.Add(path);
+                continue;
+            }
+            if (SendByte(item, Sel("isFileURL")) != 0)
+            {
+                if (GetString(Send(item, Sel("path")), MacStoragePaths.MaxPathLength) is { Length: > 0 } path) files.Add(path);
+            }
+            else if (GetString(Send(item, Sel("absoluteString")), MacStoragePaths.MaxPathLength) is { Length: > 0 } text
+                     && Uri.TryCreate(text, UriKind.Absolute, out var uri))
+            {
+                activation.NotifyUri(uri);
+            }
+        }
+        if (files.Count > 0) activation.NotifyFiles(files);
+        if (!isUrls) Send(_app, Sel("replyToOpenOrPrint:"), 0L); // NSApplicationDelegateReplySuccess
     }
 
     public override WindowImpl CreateWindow(WindowOptions options)
@@ -175,6 +233,7 @@ public sealed class MacPlatform : PlatformBackend
     static void RegisterClasses()
     {
         Callbacks.OnEvent = (self, sel, arg) => s_instance?.HandleEvent(self, sel, arg);
+        Callbacks.OnEvent2 = (self, sel, a, b) => s_instance?.HandleAppDelegate(self, sel, b);
         Callbacks.OnDrawRect = (self, rect) => s_instance?.Find(self)?.DrawRect();
         // acceptsFirstResponder / acceptsFirstMouse 为 YES；NSTextInputClient 的 hasMarkedText 按窗口状态；
         // canBecomeKeyWindow / canBecomeMainWindow 遵循 WindowOptions.CanActivate。
@@ -312,6 +371,13 @@ public sealed class MacPlatform : PlatformBackend
         DefineClass("AwAUIStorageDelegate", "NSObject", new (string, IntPtr, string)[]
         {
             ("awPanelDidEnd:returnCode:contextInfo:", Callbacks.PanelEnd, "v@:@q^v"),
+        });
+
+        // 应用委托：外部激活（design/59，D94）。-(void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls
+        DefineClass("AwAUIAppDelegate", "NSObject", new (string, IntPtr, string)[]
+        {
+            ("application:openURLs:", Callbacks.Event2, "v@:@@"),
+            ("application:openFiles:", Callbacks.Event2, "v@:@@"),
         });
 
         DefineClass("AwAUIHelper", "NSObject", new (string, IntPtr, string)[]

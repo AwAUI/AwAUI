@@ -88,6 +88,9 @@ public sealed class PerfDevToolsDomain : DevToolsDomain
         public readonly RingBuffer RecordingBuffer = new(RingCapacity);
         public readonly RingBuffer RecentBuffer = new(RecentCapacity);
         public bool Recording;
+        public long RecordedCount;
+        public PerfFrameSample[]? Completed;
+        public long CompletedCount;
         public bool Realtime;
         public DevToolsSession? RecordingOwner;
         public DevToolsSession? RealtimeOwner;
@@ -106,6 +109,7 @@ public sealed class PerfDevToolsDomain : DevToolsDomain
     {
         InspectionProtocol.Add(methods, "startRecording", StartRecording, requiresEnable: true);
         InspectionProtocol.Add(methods, "stopRecording", StopRecording, requiresEnable: true);
+        InspectionProtocol.Add(methods, "getRecording", GetRecording, requiresEnable: true);
         InspectionProtocol.Add(methods, "getRealtime", GetRealtime, requiresEnable: true);
         InspectionProtocol.Add(methods, "getMetrics", GetMetrics, requiresEnable: true);
         InspectionProtocol.Add(methods, "clearHistory", ClearHistory, requiresEnable: true);
@@ -123,7 +127,10 @@ public sealed class PerfDevToolsDomain : DevToolsDomain
         var state = domain.GetState(target);
         lock (domain._gate)
         {
+            if (state.Recording && state.RecordingOwner != ctx.Session)
+                throw DevToolsProtocolException.InvalidParams("Another session owns this recording.");
             state.RecordingBuffer.Clear();
+            state.RecordedCount = 0;
             state.Recording = true;
             state.RecordingOwner = ctx.Session;
         }
@@ -137,24 +144,66 @@ public sealed class PerfDevToolsDomain : DevToolsDomain
         var target = InspectionProtocol.RequireTarget(ctx);
         _ = InspectionProtocol.RequirePerf(ctx);
         PerfFrameSample[] samples;
+        long observed = 0;
         lock (domain._gate)
         {
             if (domain._states.TryGetValue(target, out var state))
             {
+                if (state.Recording && state.RecordingOwner != ctx.Session)
+                    throw DevToolsProtocolException.InvalidParams("Another session owns this recording.");
+                samples = state.Recording ? state.RecordingBuffer.ToArray() : Array.Empty<PerfFrameSample>();
+                if (state.Recording)
+                {
+                    state.Completed = samples;
+                    observed = state.CompletedCount = state.RecordedCount;
+                }
                 state.Recording = false;
                 state.RecordingOwner = null;
-                samples = state.RecordingBuffer.ToArray();
                 state.RecordingBuffer.Clear();
             }
             else samples = Array.Empty<PerfFrameSample>();
         }
         // 没有采样时也返回合法的 JSON 数组（"[]"），而不是零长度 blob。
+        var result = RecordingJson(samples, observed);
+        if (ctx.Params["inlineFrames"] is JsonBoolean inline && inline.GetBoolean()) return result;
+        return new JsonObject
+        {
+            ["blobId"] = ctx.AttachBlob(result["frames"]!.ToUtf8Bytes(), "application/json"),
+            ["frameCount"] = samples.Length,
+            ["summary"] = result["summary"],
+            ["observed"] = observed,
+            ["truncated"] = observed > samples.Length,
+        };
+    }
+
+    static JsonValue? GetRecording(DevToolsCallContext ctx)
+    {
+        var domain = ctx.Session.Agent.Perf;
+        InspectionProtocol.RequireStillEnabled(ctx, domain);
+        var target = InspectionProtocol.RequireTarget(ctx);
+        _ = InspectionProtocol.RequirePerf(ctx);
+        PerfFrameSample[] samples;
+        long observed;
+        lock (domain._gate)
+        {
+            if (!domain._states.TryGetValue(target, out var state) || state.Completed is null)
+                throw DevToolsProtocolException.InvalidParams("No completed recording for this window.");
+            samples = state.Completed;
+            observed = state.CompletedCount;
+        }
+        return RecordingJson(samples, observed);
+    }
+
+    static JsonObject RecordingJson(PerfFrameSample[] samples, long observed)
+    {
         var array = new JsonArray();
         foreach (var s in samples) array.Add(PerfJson(s, s.Fps));
         var summary = PerfMetricsCalculator.Compute(samples);
         return new JsonObject
         {
-            ["blobId"] = ctx.AttachBlob(array.ToUtf8Bytes(), "application/json"),
+            ["frames"] = array,
+            ["observed"] = observed,
+            ["truncated"] = observed > samples.Length,
             ["frameCount"] = samples.Length,
             ["summary"] = new JsonObject
             {
@@ -213,7 +262,7 @@ public sealed class PerfDevToolsDomain : DevToolsDomain
             {
                 allRecent = state.RecentBuffer.ToArray();
                 returnedFrames = maxFrames == allRecent.Length ? allRecent : state.RecentBuffer.TakeLast(maxFrames);
-                recording = state.Recording;
+                recording = state.Recording && state.RecordingOwner == ctx.Session;
                 realtime = state.Realtime;
                 totalFrames = state.TotalFrames;
                 recordedDropped = state.TotalDroppedFrames;
@@ -263,7 +312,12 @@ public sealed class PerfDevToolsDomain : DevToolsDomain
         _ = InspectionProtocol.RequirePerf(ctx);
         lock (domain._gate)
         {
-            if (domain._states.TryGetValue(target, out var state)) state.ClearHistory();
+            if (domain._states.TryGetValue(target, out var state))
+            {
+                state.ClearHistory();
+                state.Completed = null;
+                state.CompletedCount = 0;
+            }
         }
         return null;
     }
@@ -296,7 +350,11 @@ public sealed class PerfDevToolsDomain : DevToolsDomain
             state.RecentBuffer.Add(sample);
             state.TotalFrames++;
             if (sample.Dropped) state.TotalDroppedFrames++;
-            if (state.Recording) state.RecordingBuffer.Add(sample);
+            if (state.Recording)
+            {
+                state.RecordingBuffer.Add(sample);
+                state.RecordedCount++;
+            }
             realtime = state.Realtime;
             fps = realtime ? PerfMetricsCalculator.ComputeSlidingFps(state.RecentBuffer.ToArray()) : null;
         }

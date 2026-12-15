@@ -1,3 +1,4 @@
+using System;
 using AwAUI.Controls.Primitives;
 using AwAUI.Platform;
 using AwAUI.UI;
@@ -26,6 +27,12 @@ internal sealed partial class DropdownMenuSurface : Component
     public float AlignOffset { get; set; }
     public float CollisionPadding { get; set; }
     public bool AvoidCollisions { get; set; } = true;
+    public bool Loop { get; set; } = true;
+    public Action<FocusScopeAutoFocusEvent>? OnOpenAutoFocus { get; set; }
+    public Action<FocusScopeAutoFocusEvent>? OnCloseAutoFocus { get; set; }
+    public Action<DismissableLayerEvent<Element>>? OnEscapeKeyDown { get; set; }
+    public Action<DismissableLayerEvent<Element>>? OnPointerDownOutside { get; set; }
+    public Action<DismissableLayerEvent<Element>>? OnInteractOutside { get; set; }
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     public AttributeDictionary? Rest { get; set; }
@@ -35,10 +42,11 @@ internal sealed partial class DropdownMenuSurface : Component
         var submenu = Submenu;
         var reference = submenu?.Content ?? _content;
         var scope = _scope ??= new DropdownMenuParts.Scope(Popup, ParentMenu, reference, ZOrder);
+        scope.Loop = ParentMenu?.Loop ?? Loop;
         bool openAtEnd = TryUse<DropdownMenuParts.OpenIntent>(out var openIntent) && openIntent.Last;
         TryUse<DirectionScope>(out var dirScope);
         var attrs = DialogAttributes.ForPart(submenu is null ? "dropdown-menu-content" : "dropdown-menu-sub-content", Rest, Class, submenu is null ? ContentClass : SubContentClass);
-        DirectionProvider.ApplyInheritedDirection(dirScope, attrs);
+        DirectionProvider.ApplyInheritedDirection(dirScope, attrs, submenu?.Trigger.Current ?? Popup.TriggerElement);
         attrs["data-state"] = TabsParts.OpenState(Open);
         if (!Open) attrs["aria-hidden"] = "true";
         if (Open && !_wasOpen)
@@ -79,8 +87,11 @@ internal sealed partial class DropdownMenuSurface : Component
         {
             Active = Open,
             DisableOutsidePointerEvents = submenu is null && Modal,
+            OnEscapeKeyDown = Open ? OnEscapeKeyDown : null,
+            OnPointerDownOutside = Open ? OnPointerDownOutside : null,
             OnInteractOutside = e =>
             {
+                OnInteractOutside?.Invoke(e);
                 // The trigger handles its own press, and focus can return to it while this layer is still mounted.
                 if (!scope.IsOpen || (submenu?.Trigger.Current ?? Popup.TriggerElement)?.IsInclusiveAncestorOf(e.Target) == true)
                     e.PreventDefault();
@@ -108,6 +119,8 @@ internal sealed partial class DropdownMenuSurface : Component
             Active = Open,
             OnMountAutoFocus = e =>
             {
+                OnOpenAutoFocus?.Invoke(e);
+                if (e.DefaultPrevented) return;
                 e.PreventDefault();
                 if (!scope.IsOpen) return;
                 bool last = openAtEnd;
@@ -116,6 +129,8 @@ internal sealed partial class DropdownMenuSurface : Component
             },
             OnUnmountAutoFocus = e =>
             {
+                OnCloseAutoFocus?.Invoke(e);
+                if (e.DefaultPrevented) return;
                 e.PreventDefault();
                 var focused = root.FocusManager.FocusedElement;
                 if (!scope.SkipRestore && (focused is null || OwnsFocus(focused))) scope.Popup.TriggerElement?.Focus();

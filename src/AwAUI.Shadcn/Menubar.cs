@@ -29,11 +29,22 @@ public sealed partial class Menubar : Component
         foreach (var node in children)
             if (node is MenubarMenu menu) menu.Index = index++;
 
+        var barRef = Ref ?? _bar;
+        _scope.Loop = Loop;
+        _scope.Bar = barRef;
+
+        UseEffect(() =>
+        {
+            if (Root is not { } root) return null;
+            var branch = DismissableLayer.AddBranch(root, target => barRef.Current?.IsInclusiveAncestorOf(target) == true);
+            return () => branch.Dispose();
+        }, Root, barRef);
+
         var bar = new Div
         {
             Role = Role.MenuBar,
             TabIndex = -1,
-            Ref = Ref ?? _bar,
+            Ref = barRef,
             Children = new NodeList(children),
         };
         TabsParts.Style(bar, "menubar", "flex h-9 items-center gap-1 rounded-md border bg-background p-1 shadow-xs", Class, Rest);
@@ -52,7 +63,7 @@ public sealed partial class Menubar : Component
 
         if (e.Modifiers == KeyModifiers.None)
         {
-            var direction = TabsParts.ResolveDirection(_bar.Current, null);
+            var direction = TabsParts.ResolveDirection((Ref ?? _bar).Current, null);
             var intent = RovingFocus.GetFocusIntent(e.Key, Orientation.Horizontal, direction);
             if (intent != FocusIntent.None)
             {
@@ -93,6 +104,8 @@ public sealed partial class Menubar : Component
         internal readonly State<int> ActiveIndex = new(-1);
         internal readonly TypeAhead Search = new();
         internal MenubarMenu? OpenMenu;
+        internal bool Loop = true;
+        internal Ref<Element>? Bar;
 
         internal void Register(MenubarTrigger trigger)
         {
@@ -134,7 +147,9 @@ public sealed partial class Menubar : Component
             var ordered = Ordered();
             int current = ordered.FindIndex(t => t.Index == menuIndex);
             if (current < 0 || ordered.Count == 0) return;
-            int next = (current + (forward ? 1 : -1) + ordered.Count) % ordered.Count;
+            var intent = forward ? FocusIntent.Next : FocusIntent.Previous;
+            int next = RovingFocus.Navigate(intent, current, ordered.Count, i => ordered[i].CanFocus, loop: Loop);
+            if (next < 0 || next == current) return;
             var target = ordered[next];
             ActiveIndex.Value = target.Index;
             target.OpenAtStart();
@@ -150,7 +165,7 @@ public sealed partial class MenubarMenu : Component
 
     public bool? Open { get; set; }
     public bool DefaultOpen { get; set; }
-    public bool Modal { get; set; } = true;
+    public bool Modal { get; set; }
     public Action<bool>? OpenChanged { get; set; }
     public Action<bool>? OnOpenChange { get; set; }
     public NodeList? Children { get; set; }
@@ -322,6 +337,12 @@ public sealed partial class MenubarContent : Component
     public float CollisionPadding { get; set; } = 8;
     public bool AvoidCollisions { get; set; } = true;
     public int ZOrder { get; set; }
+    public bool Loop { get; set; } = true;
+    public Action<FocusScopeAutoFocusEvent>? OnOpenAutoFocus { get; set; }
+    public Action<FocusScopeAutoFocusEvent>? OnCloseAutoFocus { get; set; }
+    public Action<DismissableLayerEvent<Element>>? OnEscapeKeyDown { get; set; }
+    public Action<DismissableLayerEvent<Element>>? OnPointerDownOutside { get; set; }
+    public Action<DismissableLayerEvent<Element>>? OnInteractOutside { get; set; }
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
@@ -345,11 +366,21 @@ public sealed partial class MenubarContent : Component
             SideOffset = SideOffset,
             CollisionPadding = CollisionPadding,
             AvoidCollisions = AvoidCollisions,
+            Loop = Loop,
             OpenAtEnd = menu.State.OpenAtEnd,
             LabelId = menu.State.TriggerId,
             ContentRef = menu.State.Content,
             FocusTarget = () => menu.State.Trigger.Current,
             OnMenuKeyDown = e => OnContentKey(e, menubar, menu),
+            OnOpenAutoFocus = OnOpenAutoFocus,
+            OnCloseAutoFocus = OnCloseAutoFocus,
+            OnEscapeKeyDown = OnEscapeKeyDown,
+            OnPointerDownOutside = OnPointerDownOutside,
+            OnInteractOutside = e =>
+            {
+                OnInteractOutside?.Invoke(e);
+                if (menubar.Bar?.Current?.IsInclusiveAncestorOf(e.Target) == true) e.PreventDefault();
+            },
             Class = Class,
             Rest = Rest,
             Children = Children,
@@ -378,13 +409,14 @@ public sealed partial class MenubarItem : Component
     public bool Disabled { get; set; }
     public bool Inset { get; set; }
     public bool Destructive { get; set; }
+    public MenuItemVariant Variant { get; set; }
     public Action<PointerEvent>? OnSelect { get; set; }
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
     protected override Node Build() => S2MenuParts.Item(Use<DropdownMenuParts.Scope>(), "menubar-item",
-        Disabled, Inset, Destructive, Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, OnSelect);
+        Disabled, Inset, Destructive || Variant == MenuItemVariant.Destructive, Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, OnSelect);
 }
 
 public sealed partial class MenubarCheckboxItem : Component
@@ -397,6 +429,7 @@ public sealed partial class MenubarCheckboxItem : Component
 
     public bool? Checked { get; set; }
     public bool DefaultChecked { get; set; }
+    public bool Indeterminate { get; set; }
     public Action<bool>? CheckedChanged { get; set; }
     public Action<PointerEvent>? OnSelect { get; set; }
     public bool Disabled { get; set; }
@@ -408,8 +441,8 @@ public sealed partial class MenubarCheckboxItem : Component
     {
         bool selected = _checked.Sync(Checked, DefaultChecked, CheckedChanged);
         return S2MenuParts.Item(Use<DropdownMenuParts.Scope>(), "menubar-checkbox-item", Disabled, false, false,
-            Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, EventComposition.Compose(OnSelect, _ => _checked.Set(!_checked.Value)),
-            "menuitemcheckbox", selected);
+            Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, e => { _checked.Set(!_checked.Value); OnSelect?.Invoke(e); },
+            "menuitemcheckbox", selected, indeterminate: Indeterminate);
     }
 }
 
@@ -450,7 +483,7 @@ public sealed partial class MenubarRadioItem : Component
     {
         var radio = Use<MenubarRadioGroup.Selection>();
         return S2MenuParts.Item(Use<DropdownMenuParts.Scope>(), "menubar-radio-item", Disabled, false, false,
-            Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, EventComposition.Compose(OnSelect, _ => radio.Set(Value)),
+            Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, e => { radio.Set(Value); OnSelect?.Invoke(e); },
             "menuitemradio", Value == radio.Value, radio: true);
     }
 }
@@ -495,13 +528,15 @@ public sealed partial class MenubarShortcut : Component
 
 public sealed partial class MenubarSub : Component
 {
+    readonly DropdownMenuSubmenu _submenu = new();
+
     public bool? Open { get; set; }
     public bool DefaultOpen { get; set; }
     public Action<bool>? OpenChanged { get; set; }
     public Action<bool>? OnOpenChange { get; set; }
     public NodeList? Children { get; set; }
 
-    protected override Node Build() => Provide(new DropdownMenuSubmenu(), new PopoverPrimitive.Root
+    protected override Node Build() => Provide(_submenu, new PopoverPrimitive.Root
     {
         Open = Open,
         DefaultOpen = DefaultOpen,

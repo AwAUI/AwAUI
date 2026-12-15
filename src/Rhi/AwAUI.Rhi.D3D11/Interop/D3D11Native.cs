@@ -91,6 +91,7 @@ internal static class D3D11Constants
     public const int DxgiSwapEffectDiscard = 0;
     public const int DxgiSwapEffectFlipSequential = 3;
     public const int DxgiSwapEffectFlipDiscard = 4;
+    public const int DxgiAlphaModePremultiplied = 1;
     public const int DxgiAlphaModeIgnore = 3;
 
     public const int S_OK = 0;
@@ -116,6 +117,16 @@ internal static class D3D11Iids
     public static readonly Guid IdxgiKeyedMutex = new Guid("9d8e1289-d7b3-465f-8126-250e349af85d");
     public static readonly Guid Id3D11Device1 = new Guid("a04bfb29-08ef-43d6-a49c-a9bdbdcbe686");
     public static readonly Guid Id3D11Texture2D = new Guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
+    public static readonly Guid IdCompositionDevice = new Guid("c37ea93a-e7aa-450d-b16f-9746cb0407f3");
+    public static readonly Guid IdCompositionTarget = new Guid("eacdd04c-117e-4e17-88f4-d1b12b0e3d89");
+    public static readonly Guid IdCompositionVisual = new Guid("4d93059d-097b-4651-9a60-f0f25116e2f3");
+}
+
+/// <summary>dcomp.dll（DirectComposition，Windows 8+）：承载透明预乘 Alpha 交换链，供 Win11 Mica / Acrylic 与逐像素透明窗口合成。</summary>
+internal static class DCompNative
+{
+    [DllImport("dcomp.dll", ExactSpelling = true)]
+    public static extern int DCompositionCreateDevice(IntPtr dxgiDevice, ref Guid iid, out IntPtr dcompositionDevice);
 }
 
 [StructLayout(LayoutKind.Sequential)]

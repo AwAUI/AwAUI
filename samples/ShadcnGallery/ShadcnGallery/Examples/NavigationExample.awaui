@@ -208,15 +208,15 @@
                         </Button>
                     </CollapsibleTrigger>
                 </div>
-                <CollapsibleContent Class="ex-col mt-2">
+                <CollapsibleContent Class="ex-col pt-2">
                     <div class="nav-chip">AwAUI.Shadcn</div>
                     <div class="nav-chip">AwAUI.Tailwind</div>
                     <div class="nav-chip">AwAUI.Icons.Lucide</div>
                 </CollapsibleContent>
             </Collapsible>
 
-            <ScrollArea Type="ScrollAreaType.Always" Class="nav-scroll">
-                <div class="ex-col pr-3">
+            <ScrollArea Type="ScrollAreaType.Always" Class="h-32 rounded-md border" aria-label="Version tags">
+                <div class="ex-col p-3">
                     @foreach (var tag in VersionTags)
                     {
                         <div @key="tag" class="nav-scroll-row">
@@ -320,13 +320,6 @@
         border-radius: 6px;
         font-size: 12px;
         font-family: monospace;
-    }
-
-    .nav-scroll {
-        height: 124px;
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 8px;
     }
 
     .nav-scroll-row {

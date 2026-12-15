@@ -52,6 +52,9 @@ public sealed partial class SidebarProvider : Component
     /// <summary>Viewport width (logical pixels) below which the sidebar is mobile when <see cref="AutoDetectMobile"/> is on.</summary>
     public double MobileBreakpoint { get; set; } = 768;
 
+    /// <summary>When true (default), Ctrl/Cmd+B toggles the sidebar outside editable inputs.</summary>
+    public bool EnableKeyboardShortcut { get; set; } = true;
+
     public string Width { get; set; } = "16rem";
     public string IconWidth { get; set; } = "3rem";
     public string MobileWidth { get; set; } = "18rem";
@@ -82,6 +85,7 @@ public sealed partial class SidebarProvider : Component
         }
 
         public bool Open { get; }
+        public string State => Open ? "expanded" : "collapsed";
         public bool OpenMobile { get; }
         public bool IsMobile { get; }
         public string Width { get; }
@@ -129,7 +133,11 @@ public sealed partial class SidebarProvider : Component
         var wrapper = new Div { Children = Children ?? new NodeList(), Style = style };
         wrapper.MergeAttributes(VisualPart.Attributes("sidebar-wrapper",
             "group/sidebar-wrapper flex min-h-svh w-full has-data-[variant=inset]:bg-sidebar", Class, Rest));
-        return Provide(context, wrapper);
+        return Provide(context, new TooltipProvider
+        {
+            DelayDuration = 0,
+            Children = [wrapper],
+        });
     }
 
     UIRoot? _root;
@@ -177,10 +185,11 @@ public sealed partial class SidebarProvider : Component
 
     void OnPreviewKeyDown(KeyEvent e)
     {
-        if (e.DefaultPrevented) return;
+        if (!EnableKeyboardShortcut || e.DefaultPrevented) return;
         if ((e.Modifiers & (KeyModifiers.Control | KeyModifiers.Meta)) == 0) return;
-        if ((e.Modifiers & KeyModifiers.Alt) != 0) return;
+        if ((e.Modifiers & (KeyModifiers.Alt | KeyModifiers.Shift)) != 0) return;
         if (!string.Equals(e.Key, "b", StringComparison.OrdinalIgnoreCase)) return;
+        if (SidebarParts.IsEditableTarget(e.Target)) return;
         e.PreventDefault();
         ToggleSidebar();
     }
@@ -222,6 +231,10 @@ public sealed partial class Sidebar : Component
             var plain = new Div { Id = Id, Ref = Ref, Children = Children ?? new NodeList() };
             var plainAttributes = VisualPart.Attributes("sidebar",
                 "group relative flex h-full w-[var(--sidebar-width)] flex-col bg-sidebar text-sidebar-foreground", Class, Rest);
+            plainAttributes["data-sidebar"] = "sidebar";
+            plainAttributes["data-variant"] = VariantName(Variant);
+            // Like shadcn's collapsible="none": a static column has no expanded/collapsed state, so it must not make
+            // `group-data-[state=expanded]` styles match when it is nested in a collapsed outer sidebar.
             plainAttributes["data-side"] = left ? "left" : "right";
             plain.MergeAttributes(plainAttributes);
             return plain;
@@ -284,8 +297,8 @@ public sealed partial class Sidebar : Component
         string sideClass = left
             ? "left-0 group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)]"
             : "right-0 group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)]";
-        string containerClass = "fixed inset-y-0 z-10 hidden h-svh w-[var(--sidebar-width)] " +
-            "transition-[left,right,width] duration-200 ease-linear md:flex " + sideClass + " " +
+        string containerClass = "fixed inset-y-0 z-10 flex h-svh w-[var(--sidebar-width)] " +
+            "transition-[left,right,width] duration-200 ease-linear " + sideClass + " " +
             (Variant is SidebarVariant.Floating or SidebarVariant.Inset
                 ? "p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+1rem+2px)]"
                 : "group-data-[collapsible=icon]:w-[var(--sidebar-width-icon)] " +
@@ -307,14 +320,9 @@ public sealed partial class Sidebar : Component
         var attributes = new AttributeDictionary
         {
             ["data-slot"] = "sidebar",
-            ["class"] = "group peer hidden text-sidebar-foreground md:block",
+            ["class"] = "group peer block text-sidebar-foreground",
             ["data-state"] = state,
-            ["data-variant"] = Variant switch
-            {
-                SidebarVariant.Floating => "floating",
-                SidebarVariant.Inset => "inset",
-                _ => "sidebar",
-            },
+            ["data-variant"] = VariantName(Variant),
             ["data-side"] = left ? "left" : "right",
             ["data-sidebar"] = "sidebar",
         };
@@ -322,16 +330,20 @@ public sealed partial class Sidebar : Component
         root.MergeAttributes(attributes);
         return root;
     }
+
+    static string VariantName(SidebarVariant variant) => variant switch
+    {
+        SidebarVariant.Floating => "floating",
+        SidebarVariant.Inset => "inset",
+        _ => "sidebar",
+    };
 }
 
 public sealed partial class SidebarTrigger : Component
 {
-    const string TriggerClass =
-        "inline-flex size-7 shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap " +
-        "transition-all outline-none hover:bg-accent hover:text-accent-foreground focus-visible:border-ring " +
-        "focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 " +
-        "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
-
+    public ButtonVariant Variant { get; set; } = ButtonVariant.Ghost;
+    public ButtonSize Size { get; set; } = ButtonSize.Icon;
+    public bool Disabled { get; set; }
     public string? Class { get; set; }
     public string Label { get; set; } = "Toggle Sidebar";
     public Action<PointerEvent>? OnClick { get; set; }
@@ -346,22 +358,31 @@ public sealed partial class SidebarTrigger : Component
         {
             Ref = Ref,
             Role = Role.Button,
+            Disabled = Disabled,
             Children = Children ?? new NodeList
             {
                 SelectParts.Glyph(LucideIcons.PanelLeft, "sidebar-trigger-icon", "size-4"),
                 new Span(Label) { Class = "sr-only" },
             },
         };
-        var attributes = VisualPart.Attributes("sidebar-trigger", TriggerClass, Class, Rest);
+        string triggerClass = Size == ButtonSize.Icon
+            ? AwAUI.Tailwind.TailwindMerge.Cn(Button.VariantsClass(Variant, Size), "relative size-7")
+            : AwAUI.Tailwind.TailwindMerge.Cn(Button.VariantsClass(Variant, Size), "relative");
+        var attributes = VisualPart.Attributes("sidebar-trigger", triggerClass, Class, Rest);
         attributes["data-sidebar"] = "trigger";
         attributes["type"] = "button";
         attributes["aria-label"] = attributes["aria-label"] ?? Label;
         attributes["aria-expanded"] = TabsParts.Bool(context.IsMobile ? context.OpenMobile : context.Open);
+        if (Disabled)
+        {
+            attributes["data-disabled"] = "";
+            attributes["aria-disabled"] = "true";
+        }
         button.MergeAttributes(attributes);
         button.OnClick = EventComposition.Compose(button.OnClick, OnClick);
         button.OnClick = EventComposition.Compose(button.OnClick, e =>
         {
-            if (!e.DefaultPrevented) context.Toggle();
+            if (!e.DefaultPrevented && !Disabled) context.Toggle();
         });
         return button;
     }
@@ -433,7 +454,7 @@ public sealed partial class SidebarGroupLabel : Component
         var carrier = new Div { Ref = Ref, Children = Children ?? new NodeList() };
         carrier.MergeAttributes(VisualPart.Attributes("sidebar-group-label", Defaults, Class, Rest));
         carrier.Attributes["data-sidebar"] = "group-label";
-        return AsChild ? Slot.Merge(carrier, Slot.SingleChild(Children)) : carrier;
+        return AsChild ? SidebarParts.MergeSlot(carrier, Children) : carrier;
     }
 }
 
@@ -545,14 +566,12 @@ public sealed partial class SidebarMenuButton : Component
         button.MergeAttributes(attributes);
         button.OnClick = EventComposition.Compose(button.OnClick, OnClick);
 
-        Node node = AsChild ? Slot.Merge(button, Slot.SingleChild(Children)) : button;
+        Node node = AsChild ? SidebarParts.MergeSlot(button, Children) : button;
         Node? tooltipNode = Tooltip ?? (!string.IsNullOrEmpty(TooltipText) ? new UIText(TooltipText!) : null);
-        if (tooltipNode is not null)
+        if (tooltipNode is not null && !context.IsMobile && !context.Open)
         {
-            bool allowTooltip = !context.IsMobile && !context.Open;
             return new Tooltip
             {
-                Open = allowTooltip ? null : false,
                 Children =
                 [
                     new TooltipTrigger { AsChild = true, Children = [node] },
@@ -571,7 +590,8 @@ public sealed partial class SidebarMenuAction : Component
         "absolute top-1.5 right-1 flex aspect-square w-5 items-center justify-center rounded-md p-0 " +
         "text-sidebar-foreground ring-sidebar-ring outline-hidden transition-transform " +
         "peer-hover/menu-button:text-sidebar-accent-foreground hover:bg-sidebar-accent " +
-        "hover:text-sidebar-accent-foreground focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0 " +
+        "hover:text-sidebar-accent-foreground focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-50 " +
+        "aria-disabled:pointer-events-none aria-disabled:opacity-50 [&>svg]:size-4 [&>svg]:shrink-0 " +
         "after:absolute after:-inset-2 md:after:hidden group-data-[collapsible=icon]:hidden " +
         "peer-data-[size=sm]/menu-button:top-1 peer-data-[size=default]/menu-button:top-1.5 " +
         "peer-data-[size=lg]/menu-button:top-2.5";
@@ -601,9 +621,14 @@ public sealed partial class SidebarMenuAction : Component
         var attributes = VisualPart.Attributes("sidebar-menu-action", Defaults + hover, Class, Rest);
         attributes["data-sidebar"] = "menu-action";
         attributes["type"] = "button";
+        if (Disabled)
+        {
+            attributes["data-disabled"] = "";
+            attributes["aria-disabled"] = "true";
+        }
         button.MergeAttributes(attributes);
         button.OnClick = EventComposition.Compose(button.OnClick, OnClick);
-        return AsChild ? Slot.Merge(button, Slot.SingleChild(Children)) : button;
+        return AsChild ? SidebarParts.MergeSlot(button, Children) : button;
     }
 }
 
@@ -636,9 +661,9 @@ public sealed partial class SidebarRail : Component
         var context = Use<SidebarProvider.Context>();
         var button = new UIButton { TabIndex = -1, Role = Role.Button };
         var attributes = VisualPart.Attributes("sidebar-rail",
-            "absolute inset-y-0 z-20 hidden w-4 -translate-x-1/2 transition-all ease-linear " +
+            "absolute inset-y-0 z-20 flex w-4 -translate-x-1/2 transition-all ease-linear " +
             "group-data-[side=left]:-right-4 group-data-[side=right]:left-0 " +
-            "after:absolute after:inset-y-0 after:left-1/2 after:w-[2px] hover:after:bg-sidebar-border sm:flex " +
+            "after:absolute after:inset-y-0 after:left-1/2 after:w-[2px] hover:after:bg-sidebar-border " +
             "in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize " +
             "[[data-side=left][data-state=collapsed]_&]:cursor-e-resize [[data-side=right][data-state=collapsed]_&]:cursor-w-resize " +
             "group-data-[collapsible=offcanvas]:translate-x-0 group-data-[collapsible=offcanvas]:after:left-full " +
@@ -698,8 +723,8 @@ public sealed partial class SidebarInput : Component
         input.Attributes["data-slot"] = "sidebar-input";
         input.Attributes["data-sidebar"] = "input";
         input.MergeAttributes(Rest);
-        input.Class = AwAUI.Tailwind.TailwindMerge.Cn(InputClass, input.Class.Text, Class,
-            "h-8 w-full bg-background shadow-none");
+        input.Class = AwAUI.Tailwind.TailwindMerge.Cn(InputClass, "h-8 w-full bg-background shadow-none",
+            input.Class.Text, Class);
         if (ValueChanged is { } changed)
         {
             var handler = input.OnInput;
@@ -740,10 +765,12 @@ public sealed partial class SidebarGroupAction : Component
         "absolute top-3.5 right-3 flex aspect-square w-5 items-center justify-center rounded-md p-0 " +
         "text-sidebar-foreground ring-sidebar-ring outline-hidden transition-transform " +
         "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 " +
+        "disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 " +
         "[&>svg]:size-4 [&>svg]:shrink-0 after:absolute after:-inset-2 md:after:hidden " +
         "group-data-[collapsible=icon]:hidden";
 
     public bool AsChild { get; set; }
+    public bool Disabled { get; set; }
     public string? Class { get; set; }
     public Ref<Element>? Ref { get; set; }
     public Action<PointerEvent>? OnClick { get; set; }
@@ -752,12 +779,18 @@ public sealed partial class SidebarGroupAction : Component
 
     protected override Node Build()
     {
-        var button = new UIButton { Ref = Ref, Role = Role.Button, Children = Children ?? new NodeList() };
-        button.MergeAttributes(VisualPart.Attributes("sidebar-group-action", Defaults, Class, Rest));
-        button.Attributes["data-sidebar"] = "group-action";
-        button.Attributes["type"] = "button";
+        var button = new UIButton { Ref = Ref, Role = Role.Button, Disabled = Disabled, Children = Children ?? new NodeList() };
+        var attributes = VisualPart.Attributes("sidebar-group-action", Defaults, Class, Rest);
+        attributes["data-sidebar"] = "group-action";
+        attributes["type"] = "button";
+        if (Disabled)
+        {
+            attributes["data-disabled"] = "";
+            attributes["aria-disabled"] = "true";
+        }
+        button.MergeAttributes(attributes);
         button.OnClick = EventComposition.Compose(button.OnClick, OnClick);
-        return AsChild ? Slot.Merge(button, Slot.SingleChild(Children)) : button;
+        return AsChild ? SidebarParts.MergeSlot(button, Children) : button;
     }
 }
 
@@ -787,6 +820,8 @@ public sealed partial class SidebarMenuSkeleton : Component
     readonly string _width = (WidthRandom.Next(40) + 50).ToString(System.Globalization.CultureInfo.InvariantCulture) + "%";
 
     public bool ShowIcon { get; set; }
+    /// <summary>Optional deterministic CSS width for the text skeleton bar (e.g. <c>"70%"</c>); defaults to a random 50–89% width.</summary>
+    public string? Width { get; set; }
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
@@ -803,7 +838,7 @@ public sealed partial class SidebarMenuSkeleton : Component
         children.Add(new Skeleton
         {
             Class = "h-4 max-w-[var(--skeleton-width)] flex-1",
-            Style = "--skeleton-width: " + _width,
+            Style = "--skeleton-width: " + (string.IsNullOrWhiteSpace(Width) ? _width : Width),
             Rest = new AttributeDictionary { ["data-sidebar"] = "menu-skeleton-text" },
         });
         if (Children is { Count: > 0 }) children.AddRange(Children);
@@ -873,7 +908,7 @@ public sealed partial class SidebarMenuSubButton : Component
         link.Attributes["data-sidebar"] = "menu-sub-button";
         link.Attributes["data-size"] = small ? "sm" : "md";
         link.Attributes["data-active"] = TabsParts.Bool(IsActive);
-        return AsChild ? Slot.Merge(link, Slot.SingleChild(Children)) : link;
+        return AsChild ? SidebarParts.MergeSlot(link, Children) : link;
     }
 }
 
@@ -886,5 +921,28 @@ internal static class SidebarParts
         attributes["data-sidebar"] = sidebarName;
         node.MergeAttributes(attributes);
         return node;
+    }
+
+    internal static Node MergeSlot(ElementNode slotProps, NodeList? children)
+    {
+        var merged = Slot.Merge(slotProps, Slot.SingleChild(children));
+        if (merged is ElementNode element) element.Class = AwAUI.Tailwind.TailwindMerge.Cn(element.Class.Text);
+        return merged;
+    }
+
+    internal static bool IsEditableTarget(Element? target)
+    {
+        for (var e = target; e is not null; e = e.Parent)
+        {
+            if (e is InputElement || e.Role == Role.TextBox) return true;
+            if (string.Equals(e.Tag, "input", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(e.Tag, "textarea", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(e.Tag, "select", StringComparison.OrdinalIgnoreCase))
+                return true;
+            var ce = e.GetAttribute("contenteditable");
+            if (ce is not null && !string.Equals(ce, "false", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using AwAUI.Controls.Primitives;
 using AwAUI.Icons.Lucide;
+using AwAUI.Platform;
 using AwAUI.Tailwind;
 using AwAUI.UI;
 using UIButton = AwAUI.UI.Button;
@@ -19,6 +20,8 @@ public sealed class QuestionnaireOption
 {
     public string Value { get; set; } = "";
     public string? Label { get; set; }
+    /// <summary>Optional supporting text rendered as <c>questionnaire-choice-description</c>.</summary>
+    public string? Description { get; set; }
     public bool Disabled { get; set; }
 }
 
@@ -88,6 +91,7 @@ public sealed partial class Questionnaire : Component
     readonly Dictionary<string, List<string>> _multiple = new(StringComparer.Ordinal);
     readonly Dictionary<string, string> _freeform = new(StringComparer.Ordinal);
     readonly HashSet<string> _attempted = new(StringComparer.Ordinal);
+    readonly Dictionary<string, Ref<Element>> _choiceRefs = new(StringComparer.Ordinal);
 
     public IReadOnlyList<QuestionnaireQuestion> Questions { get; set; } = Array.Empty<QuestionnaireQuestion>();
     public int? Step { get; set; }
@@ -98,6 +102,17 @@ public sealed partial class Questionnaire : Component
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
+
+    /// <summary>Clears all recorded answers and validation state, returning to <see cref="DefaultStep"/>.</summary>
+    public void Reset()
+    {
+        _single.Clear();
+        _multiple.Clear();
+        _freeform.Clear();
+        _attempted.Clear();
+        _step.Set(DefaultStep);
+        _version.Value = _version.Peek() + 1;
+    }
 
     protected override Node Build()
     {
@@ -118,7 +133,7 @@ public sealed partial class Questionnaire : Component
         var question = Questions[step];
 
         root.Children.Add(BuildProgress(step, count));
-        root.Children.Add(BuildQuestion(question, !question.Skippable));
+        root.Children.Add(BuildQuestion(question, !question.Skippable, step, count));
         root.Children.Add(BuildFooter(question, step, count));
         if (Children is not null) root.Children.AddRange(Children);
 
@@ -143,7 +158,7 @@ public sealed partial class Questionnaire : Component
         return progress;
     }
 
-    Node BuildQuestion(QuestionnaireQuestion question, bool required)
+    Node BuildQuestion(QuestionnaireQuestion question, bool required, int step, int count)
     {
         string promptId = TabsParts.ValueId("questionnaire-title", question.Id);
         bool invalid = required && _attempted.Contains(question.Id) && !HasAnswer(question);
@@ -164,8 +179,7 @@ public sealed partial class Questionnaire : Component
         container.Attributes["aria-invalid"] = invalid ? "true" : null;
 
         var prompt = new StaticParts.TagElement("legend") { Id = promptId, Children = [new UIText(question.Prompt)] };
-        prompt.Class = "text-base leading-snug font-medium text-pretty" +
-            (string.IsNullOrEmpty(question.Description) ? " mb-4" : "");
+        prompt.Class = "text-base leading-snug font-medium text-pretty";
         prompt.Attributes["data-slot"] = "questionnaire-title";
         container.Children.Add(prompt);
 
@@ -178,14 +192,17 @@ public sealed partial class Questionnaire : Component
         }
 
         ElementNode field = question.Kind == QuestionnaireQuestionKind.Freeform
-            ? BuildInput(question, promptId, describedBy, invalid)
+            ? BuildInput(question, promptId, describedBy, invalid, step, count)
             : BuildOptions(question, promptId, describedBy, invalid);
         field.Attributes["aria-describedby"] = describedBy;
         container.Children.Add(field);
 
         if (invalid)
         {
-            var error = new Span { Id = errorId, Children = [new UIText("Choose an answer to continue.")] };
+            string errorText = question.Kind == QuestionnaireQuestionKind.Freeform
+                ? "Enter an answer to continue."
+                : "Choose an answer to continue.";
+            var error = new Span { Id = errorId, Children = [new UIText(errorText)] };
             error.Class = "mt-2 text-sm text-destructive";
             error.Attributes["data-slot"] = "questionnaire-error";
             error.Attributes["role"] = "alert";
@@ -204,13 +221,32 @@ public sealed partial class Questionnaire : Component
         group.Attributes["aria-describedby"] = describedBy;
         group.Attributes["aria-invalid"] = invalid ? "true" : null;
 
-        foreach (var option in question.Options)
+        int firstEnabledIndex = -1;
+        int selectedEnabledIndex = -1;
+        for (int i = 0; i < question.Options.Count; i++)
         {
+            var opt = question.Options[i];
+            if (opt.Disabled) continue;
+            if (firstEnabledIndex < 0) firstEnabledIndex = i;
+            if (!multiple && IsSelected(question, opt.Value)) selectedEnabledIndex = i;
+        }
+        int singleTabStop = selectedEnabledIndex >= 0 ? selectedEnabledIndex : firstEnabledIndex;
+
+        for (int i = 0; i < question.Options.Count; i++)
+        {
+            int index = i;
+            var option = question.Options[i];
             bool selected = IsSelected(question, option.Value);
+            var choiceRef = GetChoiceRef(question.Id, option.Value);
+
             var input = new UIInput
             {
                 InputType = multiple ? "checkbox" : "radio",
                 Disabled = option.Disabled,
+                ReadOnly = true,
+                Role = multiple ? Role.CheckBox : Role.Radio,
+                TabIndex = option.Disabled ? -1 : (multiple || index == singleTabStop ? 0 : -1),
+                Ref = choiceRef,
             };
             input.Class = "absolute inset-0 z-10 size-full cursor-pointer opacity-0";
             input.Attributes["data-slot"] = "questionnaire-choice-input";
@@ -220,6 +256,10 @@ public sealed partial class Questionnaire : Component
             input.Attributes["aria-checked"] = TabsParts.Bool(selected);
             input.Attributes["aria-invalid"] = invalid ? "true" : null;
             input.Attributes["aria-describedby"] = describedBy;
+            if (!option.Disabled)
+            {
+                input.OnKeyDown = e => HandleChoiceKeyDown(e, question, option, index, multiple);
+            }
 
             var indicator = new Span { Class = IndicatorClass };
             indicator.Attributes["data-slot"] = "questionnaire-choice-indicator";
@@ -240,10 +280,21 @@ public sealed partial class Questionnaire : Component
             check.Attributes["data-slot"] = "questionnaire-choice-indicator-check";
             indicator.Children.Add(check);
 
+            var labelChildren = new NodeList { new UIText(option.Label ?? option.Value) };
+            if (!string.IsNullOrEmpty(option.Description))
+            {
+                var optionDesc = new Span
+                {
+                    Class = "text-xs font-normal text-muted-foreground",
+                    Children = [new UIText(option.Description!)],
+                };
+                optionDesc.Attributes["data-slot"] = "questionnaire-choice-description";
+                labelChildren.Add(optionDesc);
+            }
             var label = new Span
             {
                 Class = "flex min-w-0 flex-1 flex-col gap-0.5 leading-snug",
-                Children = [new UIText(option.Label ?? option.Value)],
+                Children = labelChildren,
             };
             label.Attributes["data-slot"] = "questionnaire-choice-label";
 
@@ -253,6 +304,7 @@ public sealed partial class Questionnaire : Component
             choice.Attributes["data-type"] = multiple ? "checkbox" : "radio";
             choice.Attributes["data-checked"] = selected ? "" : null;
             choice.Attributes["data-disabled"] = option.Disabled ? "" : null;
+            choice.Attributes["data-invalid"] = invalid ? "" : null;
             choice.Attributes["aria-checked"] = TabsParts.Bool(selected);
             choice.Attributes["aria-invalid"] = invalid ? "true" : null;
             choice.Children.Add(input);
@@ -264,7 +316,7 @@ public sealed partial class Questionnaire : Component
         return group;
     }
 
-    ElementNode BuildInput(QuestionnaireQuestion question, string promptId, string? describedBy, bool invalid)
+    ElementNode BuildInput(QuestionnaireQuestion question, string promptId, string? describedBy, bool invalid, int step, int count)
     {
         string value = GetFreeform(question.Id);
         var input = new UIInput
@@ -285,10 +337,90 @@ public sealed partial class Questionnaire : Component
             _version.Value = _version.Peek() + 1;
             Answered?.Invoke(new QuestionnaireAnswer(question.Id, e.Value, null));
         };
+        input.OnSubmit = _ => AdvanceOrSubmit(question, step, count);
 
         var wrapper = new Div { Children = [input], Class = "group/questionnaire-input relative w-full min-w-0" };
         wrapper.Attributes["data-slot"] = "questionnaire-input-wrapper";
         return wrapper;
+    }
+
+    void AdvanceOrSubmit(QuestionnaireQuestion question, int step, int count)
+    {
+        if (HasAnswer(question) || question.Skippable)
+        {
+            if (step < count - 1) _step.Set(step + 1);
+            else Submit();
+        }
+        else
+        {
+            _attempted.Add(question.Id);
+            _version.Value = _version.Peek() + 1;
+        }
+    }
+
+    Ref<Element> GetChoiceRef(string questionId, string optionValue)
+    {
+        string key = questionId + "\0" + optionValue;
+        if (!_choiceRefs.TryGetValue(key, out var r))
+        {
+            r = new Ref<Element>();
+            _choiceRefs[key] = r;
+        }
+        return r;
+    }
+
+    void HandleChoiceKeyDown(KeyEvent e, QuestionnaireQuestion question, QuestionnaireOption option, int index, bool multiple)
+    {
+        if (e.DefaultPrevented || option.Disabled) return;
+        if ((e.Modifiers & (KeyModifiers.Control | KeyModifiers.Meta | KeyModifiers.Alt)) != 0) return;
+
+        if (e.Key is " " or "Enter" || e.PhysicalKey == PhysicalKey.Space)
+        {
+            e.PreventDefault();
+            Choose(question, option);
+            return;
+        }
+
+        if (multiple) return;
+
+        int delta = e.Key switch
+        {
+            "ArrowDown" or "ArrowRight" => 1,
+            "ArrowUp" or "ArrowLeft" => -1,
+            _ => 0,
+        };
+
+        int targetIndex = -1;
+        int total = question.Options.Count;
+        if (delta != 0 && total > 0)
+        {
+            for (int step = 1; step <= total; step++)
+            {
+                int candidate = ((index + delta * step) % total + total) % total;
+                if (!question.Options[candidate].Disabled)
+                {
+                    targetIndex = candidate;
+                    break;
+                }
+            }
+        }
+        else if (e.Key == "Home")
+        {
+            for (int i = 0; i < total; i++)
+                if (!question.Options[i].Disabled) { targetIndex = i; break; }
+        }
+        else if (e.Key == "End")
+        {
+            for (int i = total - 1; i >= 0; i--)
+                if (!question.Options[i].Disabled) { targetIndex = i; break; }
+        }
+
+        if (targetIndex < 0) return;
+        e.PreventDefault();
+        var nextOption = question.Options[targetIndex];
+        Choose(question, nextOption);
+        var nextRef = GetChoiceRef(question.Id, nextOption.Value);
+        nextRef.Current?.Focus(new FocusOptions { Origin = FocusOrigin.Keyboard });
     }
 
     Div BuildFooter(QuestionnaireQuestion question, int step, int count)
@@ -410,7 +542,7 @@ public sealed partial class Questionnaire : Component
                     break;
                 case QuestionnaireQuestionKind.Freeform:
                     string text = GetFreeform(question.Id);
-                    if (text.Length > 0) answers[question.Id] = text;
+                    if (!string.IsNullOrWhiteSpace(text)) answers[question.Id] = text;
                     break;
                 default:
                     if (_single.TryGetValue(question.Id, out var value)) answers[question.Id] = value;

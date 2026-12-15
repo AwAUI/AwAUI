@@ -65,7 +65,7 @@ public sealed partial class NavigationMenu : Component
         _ = _state.Version.Value;
 
         var navRef = Ref ?? _nav;
-        var scope = new Scope(_state, _value, navRef, value, DelayDuration, CloseDelayDuration, SkipDelayDuration);
+        var scope = new Scope(_state, _value, navRef, value, DelayDuration, CloseDelayDuration, SkipDelayDuration, Viewport);
         var nav = new NavigationTag("nav") { Role = Role.Navigation, Ref = navRef, Children = new NodeList(Children) };
         TabsParts.Style(nav, "navigation-menu",
             "group/navigation-menu relative flex max-w-max flex-1 items-center justify-center", Class, Rest);
@@ -88,7 +88,7 @@ public sealed partial class NavigationMenu : Component
     internal sealed class Scope
     {
         internal Scope(NavigationMenuState state, ControllableState<string?> value, Ref<Element> nav, string? openValue,
-            int openDelay, int closeDelay, int skipDelay)
+            int openDelay, int closeDelay, int skipDelay, bool viewport)
         {
             State = state;
             Value = value;
@@ -97,6 +97,7 @@ public sealed partial class NavigationMenu : Component
             OpenDelay = openDelay;
             CloseDelay = closeDelay;
             SkipDelay = skipDelay;
+            Viewport = viewport;
         }
 
         internal readonly NavigationMenuState State;
@@ -106,6 +107,7 @@ public sealed partial class NavigationMenu : Component
         internal readonly int OpenDelay;
         internal readonly int CloseDelay;
         internal readonly int SkipDelay;
+        internal readonly bool Viewport;
 
         internal NavigationMenuItem? OpenItem => State.FindItem(OpenValue);
         internal NavigationMenuItem? FindItem(string? value) => State.FindItem(value);
@@ -190,10 +192,12 @@ internal sealed partial class NavigationMenuItemState
     internal readonly string TriggerId = TabsParts.NextId("navigation-menu-trigger");
     internal readonly string ContentId = TabsParts.NextId("navigation-menu-content");
     internal readonly Ref<Element> Trigger = new();
+    internal Ref<Element>? ExternalTrigger;
     internal readonly Ref<Element> Content = new();
     internal readonly TooltipInteraction Hover = new();
     internal OpenableShared? Popup;
     internal NavigationMenuItem? Owner;
+    internal bool HasTrigger;
     internal bool FocusOnOpen;
     /// <summary>Set while focus returns to the trigger after a dismissal so the focus does not reopen the panel.</summary>
     internal bool SuppressFocusOpen;
@@ -272,7 +276,7 @@ public sealed partial class NavigationMenuItem : Component
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
-    internal Element? TriggerElement => State.Trigger.Current;
+    internal Element? TriggerElement => State.ExternalTrigger?.Current ?? State.Trigger.Current;
     internal bool CanFocus => TriggerElement is { IsFocusable: true, IsVisible: true };
     internal string? TextValue => TriggerElement?.TextContent.Trim();
 
@@ -284,11 +288,29 @@ public sealed partial class NavigationMenuItem : Component
         var root = Use<NavigationMenu.Scope>();
         State.Owner = this;
 
-        // 内容由根中唯一的视口渲染（见 NavigationMenuViewport）；这里只保留触发器及其它子节点。
+        bool open = string.Equals(root.OpenValue, ItemKey, StringComparison.Ordinal);
+        bool hasTrigger = false;
+        if (Children is not null)
+        {
+            foreach (var child in Children)
+                if (child is NavigationMenuTrigger) { hasTrigger = true; break; }
+        }
+        State.HasTrigger = hasTrigger;
+
+        // 启用共享视口时内容由根中的 NavigationMenuViewport 渲染；Viewport = false 时打开项内联渲染其内容。
         var item = new NavigationTag("li") { Role = Role.ListItem };
         TabsParts.Style(item, "navigation-menu-item", "relative", Class, Rest);
         foreach (var child in Children ?? new NodeList())
-            if (child is not NavigationMenuContent) item.Children.Add(child);
+        {
+            if (child is NavigationMenuContent)
+            {
+                if (!root.Viewport && open) item.Children.Add(child);
+            }
+            else
+            {
+                item.Children.Add(child);
+            }
+        }
 
         UseEffect(() =>
         {
@@ -296,7 +318,6 @@ public sealed partial class NavigationMenuItem : Component
             return () => root.State.Unregister(this);
         }, root.State);
 
-        bool open = string.Equals(root.OpenValue, ItemKey, StringComparison.Ordinal);
         return Provide(new ItemScope(State, root), new PopoverPrimitive.Root
         {
             Open = open,
@@ -345,6 +366,7 @@ public sealed partial class NavigationMenuTrigger : Component
         var index = item.State.Owner?.Index ?? 0;
 
         // 每次 Build 都会追加箭头，必须拷贝子节点列表；直接复用 Children 会在每次重渲染时多出一个箭头。
+        item.State.ExternalTrigger = Ref;
         var button = new UIButton { Ref = Ref ?? item.State.Trigger, Disabled = Disabled, Children = new NodeList(Children) };
         button.Children.Add(SelectParts.Glyph(LucideIcons.ChevronDown, "navigation-menu-trigger-icon",
             "relative top-[1px] ml-1 size-3 motion-safe:transition-transform duration-300 group-data-[state=open]:rotate-180"));
@@ -352,8 +374,8 @@ public sealed partial class NavigationMenuTrigger : Component
         button.Id = item.State.TriggerId;
         button.Attributes["type"] = "button";
         button.Attributes["aria-expanded"] = TabsParts.Bool(popup.Open);
-        // 共享视口始终存在，是该项内容的 ARIA 容器。
-        button.Attributes["aria-controls"] = root.State.ViewportId;
+        // 共享视口存在时指向视口，否则指向项自己的内容容器。
+        button.Attributes["aria-controls"] = root.Viewport ? root.State.ViewportId : item.State.ContentId;
         button.Attributes["data-state"] = TabsParts.OpenState(popup.Open);
         button.TabIndex = root.State.ActiveIndex.Value == index || (root.State.ActiveIndex.Value < 0 && index == 0) ? 0 : -1;
         button.OnClick = e =>
@@ -371,7 +393,7 @@ public sealed partial class NavigationMenuTrigger : Component
         button.OnKeyDown = e =>
         {
             if (button.Disabled || e.Modifiers != KeyModifiers.None
-                || !ReferenceEquals(e.Target, item.State.Trigger.Current)) return;
+                || !ReferenceEquals(e.Target, item.State.Owner?.TriggerElement)) return;
             if (e.Key == "Escape" && popup.Open)
             {
                 e.PreventDefault();
@@ -593,8 +615,12 @@ public sealed partial class NavigationMenuViewport : Component
             _ => triggerRect.X - navRect.X + (triggerRect.Width - width) * 0.5f + alignOffset,
         };
         float top = triggerRect.Bottom - navRect.Y + sideOffset;
-        if (_positioned)
+        bool reducedMotion = root.Pipeline is RenderPipeline pipeline
+            && pipeline.StyleEngine.Environment.Media.PrefersReducedMotion;
+        if (_positioned && !reducedMotion)
             viewport.SetStyleOverride("transition", "left 200ms ease-out, top 200ms ease-out, width 200ms ease-out, height 200ms ease-out");
+        else if (reducedMotion)
+            viewport.SetStyleOverride("transition", null);
         viewport.SetStyleOverride("left", Px(left));
         viewport.SetStyleOverride("top", Px(top));
         viewport.SetStyleOverride("width", Px(width));
@@ -619,6 +645,11 @@ public sealed partial class NavigationMenuContent : Component
     const string ContentClass =
         "relative w-64 min-w-48 overflow-hidden rounded-md p-2 text-popover-foreground " +
         "outline-hidden motion-reduce:animate-none!";
+    const string InlineContentClass =
+        "absolute top-full start-0 mt-1.5 z-50 w-64 min-w-48 overflow-hidden rounded-md border bg-popover p-2 " +
+        "text-popover-foreground shadow-md outline-hidden motion-reduce:animate-none!";
+
+    internal sealed class InContent;
 
     public Side Side { get; set; } = Side.Bottom;
     public PopperAlign Align { get; set; } = PopperAlign.Center;
@@ -641,7 +672,8 @@ public sealed partial class NavigationMenuContent : Component
         var state = _state = item.State;
         var popup = state.Popup;
 
-        var attrs = DialogAttributes.ForPart("navigation-menu-content", Rest, Class, ContentClass);
+        var attrs = DialogAttributes.ForPart("navigation-menu-content", Rest, Class,
+            root.Viewport ? ContentClass : InlineContentClass);
         // 内容只在打开时挂载；关闭由视口卸载完成。退出动画期间视口仍挂着内容并把它标为 closed，从而播放 popup-out。
         attrs["data-state"] = item.Exiting ? "closed" : "open";
         attrs["role"] = "region";
@@ -666,7 +698,7 @@ public sealed partial class NavigationMenuContent : Component
         {
             if (item.Exiting || popup is null) return;
             if (e.CurrentTarget?.IsInclusiveAncestorOf(e.RelatedTarget) == true) return;
-            if (state.Trigger.Current?.IsInclusiveAncestorOf(e.RelatedTarget) == true) return;
+            if (state.Owner?.TriggerElement?.IsInclusiveAncestorOf(e.RelatedTarget) == true) return;
             state.Hover.SetFocus(popup, false);
         });
         attrs["onkeydown"] = ComposeKey(attrs["onkeydown"], OnContentKey);
@@ -676,7 +708,7 @@ public sealed partial class NavigationMenuContent : Component
             Id = state.ContentId,
             Ref = state.Content,
             Role = Role.Region,
-            Children = Children ?? new NodeList(),
+            Children = [Provide(new InContent(), new Fragment(Children ?? new NodeList()))],
         };
         content.MergeAttributes(attrs);
 
@@ -686,7 +718,7 @@ public sealed partial class NavigationMenuContent : Component
             OnEscapeKeyDown = OnEscapeKeyDown,
             OnInteractOutside = e =>
             {
-                if (state.Trigger.Current?.IsInclusiveAncestorOf(e.Target) == true) e.PreventDefault();
+                if (state.Owner?.TriggerElement?.IsInclusiveAncestorOf(e.Target) == true) e.PreventDefault();
             },
             OnDismiss = reason =>
             {
@@ -727,7 +759,7 @@ public sealed partial class NavigationMenuContent : Component
                     : state.RestoreFocusOnClose;
                 state.RestoreFocusOnClose = false;
                 if (!restoreToTrigger) return;
-                if (state.Trigger.Current is { } trigger && !ReferenceEquals(focused, trigger))
+                if (state.Owner?.TriggerElement is { } trigger && !ReferenceEquals(focused, trigger))
                 {
                     state.SuppressFocusOpen = true;
                     if (!trigger.Focus(new FocusOptions { Origin = FocusOrigin.Keyboard, PreventScroll = true }))
@@ -821,6 +853,20 @@ public sealed partial class NavigationMenuLink : Component
     protected override Node Build()
     {
         TryUse<NavigationMenuItem.ItemScope>(out var itemScope);
+        bool inContent = TryUse<NavigationMenuContent.InContent>(out _);
+        bool isTriggerLink = itemScope is not null && !inContent && !itemScope.State.HasTrigger;
+        int index = itemScope?.State.Owner?.Index ?? 0;
+
+        Ref<Element>? linkRef = Ref;
+        int tabIndex = 0;
+        if (isTriggerLink)
+        {
+            itemScope!.State.ExternalTrigger = Ref;
+            linkRef = Ref ?? itemScope.State.Trigger;
+            int activeIndex = itemScope.Root.State.ActiveIndex.Value;
+            tabIndex = activeIndex == index || (activeIndex < 0 && index == 0) ? 0 : -1;
+        }
+
         Action<PointerEvent> onClick = e =>
         {
             OnClick?.Invoke(e);
@@ -830,9 +876,16 @@ public sealed partial class NavigationMenuLink : Component
                 itemScope.Root.SetOpen(owner, false);
             }
         };
-        var link = new NavigationTag("a") { Role = Role.Link, TabIndex = 0, Ref = Ref, OnClick = onClick,
+        var link = new NavigationTag("a") { Role = Role.Link, TabIndex = tabIndex, Ref = linkRef, OnClick = onClick,
             Children = Children ?? new NodeList() };
         TabsParts.Style(link, "navigation-menu-link", LinkClass, Class, Rest);
+        if (isTriggerLink)
+        {
+            link.OnFocusIn = EventComposition.Chain(link.OnFocusIn, e =>
+            {
+                if (!e.DefaultPrevented) itemScope!.Root.State.ActiveIndex.Value = index;
+            });
+        }
         if (Href is not null && link.Attributes["href"] is null) link.Attributes["href"] = Href;
         if (Active)
         {
@@ -859,6 +912,7 @@ public sealed partial class NavigationMenuIndicator : Component
     NavigationMenu.Scope? _scope;
     UIRoot? _attachedRoot;
     Action<UIRoot>? _handler;
+    bool _positioned;
 
     public string? Class { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
@@ -867,6 +921,11 @@ public sealed partial class NavigationMenuIndicator : Component
     {
         var root = _scope = Use<NavigationMenu.Scope>();
         bool visible = root.OpenValue is not null;
+        UseEffect(() =>
+        {
+            if (!visible && _indicator.Current is { } el) Clear(el);
+            return null;
+        }, visible);
         var indicator = new Div
         {
             Ref = _indicator,
@@ -901,14 +960,28 @@ public sealed partial class NavigationMenuIndicator : Component
     {
         var scope = _scope;
         var indicator = _indicator.Current;
+        if (indicator is null) return;
         var nav = scope?.Nav.Current;
         var trigger = scope?.OpenItem?.TriggerElement;
-        if (indicator is null || nav is null || !nav.IsRendered || trigger is null || !trigger.IsRendered) return;
+        if (nav is null || !nav.IsRendered || trigger is null || !trigger.IsRendered)
+        {
+            Clear(indicator);
+            return;
+        }
         var navRect = nav.GetBoundingClientRect();
         var triggerRect = trigger.GetBoundingClientRect();
         float left = triggerRect.X - navRect.X;
         indicator.SetStyleOverride("left", left.ToString("0.###", CultureInfo.InvariantCulture) + "px");
         indicator.SetStyleOverride("width", triggerRect.Width.ToString("0.###", CultureInfo.InvariantCulture) + "px");
+        _positioned = true;
+    }
+
+    void Clear(Element indicator)
+    {
+        if (!_positioned) return;
+        _positioned = false;
+        indicator.SetStyleOverride("left", null);
+        indicator.SetStyleOverride("width", null);
     }
 }
 

@@ -112,84 +112,84 @@
             </div>
             @if (_carouselMode.Value == "multi")
             {
-                <Carousel DefaultIndex="0" SlidesPerView="3" Loop="true">
-                    <CarouselContent>
-                        @foreach (var n in CarouselNumbers)
-                        {
-                            <CarouselItem @key="n" Class="basis-1/3">
-                                <div class="data-slide-sm">
-                                    <TypographyLarge>@n</TypographyLarge>
-                                    <text class="ex-muted text-xs">Card @n</text>
-                                </div>
-                            </CarouselItem>
-                        }
-                    </CarouselContent>
-                    <div class="ex-row mt-3">
+                <div class="px-12">
+                    <Carousel DefaultIndex="0" SlidesPerView="3" Loop="true">
+                        <CarouselContent>
+                            @foreach (var n in CarouselNumbers)
+                            {
+                                <CarouselItem @key="n" Class="basis-1/3">
+                                    <div class="data-slide-sm">
+                                        <TypographyLarge>@n</TypographyLarge>
+                                        <text class="ex-muted text-xs">Card @n</text>
+                                    </div>
+                                </CarouselItem>
+                            }
+                        </CarouselContent>
                         <CarouselPrevious />
-                        <CarouselDots />
                         <CarouselNext />
-                    </div>
-                </Carousel>
+                        <CarouselDots Class="static mt-3" />
+                    </Carousel>
+                </div>
             }
             else if (_carouselMode.Value == "vertical")
             {
-                <Carousel DefaultIndex="0" Orientation="Orientation.Vertical" Loop="true">
-                    <CarouselContent OuterClass="h-36">
-                        <CarouselItem>
-                            <div class="data-slide">
-                                <TypographyLarge>Vertical 1 · Native RHI</TypographyLarge>
-                                <text class="ex-muted">Metal, D3D11, Vulkan, WebGL2</text>
-                            </div>
-                        </CarouselItem>
-                        <CarouselItem>
-                            <div class="data-slide">
-                                <TypographyLarge>Vertical 2 · Full AOT</TypographyLarge>
-                                <text class="ex-muted">Zero reflection &amp; SIMD WebAssembly</text>
-                            </div>
-                        </CarouselItem>
-                        <CarouselItem>
-                            <div class="data-slide">
-                                <TypographyLarge>Vertical 3 · OKLCH Tokens</TypographyLarge>
-                                <text class="ex-muted">Multi-theme light &amp; dark design system</text>
-                            </div>
-                        </CarouselItem>
-                    </CarouselContent>
-                    <div class="ex-row mt-3">
+                <div class="py-12">
+                    <Carousel DefaultIndex="0" Orientation="Orientation.Vertical" Loop="true">
+                        <CarouselContent OuterClass="h-36">
+                            <CarouselItem>
+                                <div class="data-slide">
+                                    <TypographyLarge>Vertical 1 · Native RHI</TypographyLarge>
+                                    <text class="ex-muted">Metal, D3D11, Vulkan, WebGL2</text>
+                                </div>
+                            </CarouselItem>
+                            <CarouselItem>
+                                <div class="data-slide">
+                                    <TypographyLarge>Vertical 2 · Full AOT</TypographyLarge>
+                                    <text class="ex-muted">Zero reflection &amp; SIMD WebAssembly</text>
+                                </div>
+                            </CarouselItem>
+                            <CarouselItem>
+                                <div class="data-slide">
+                                    <TypographyLarge>Vertical 3 · OKLCH Tokens</TypographyLarge>
+                                    <text class="ex-muted">Multi-theme light &amp; dark design system</text>
+                                </div>
+                            </CarouselItem>
+                        </CarouselContent>
                         <CarouselPrevious />
-                        <CarouselDots />
                         <CarouselNext />
-                    </div>
-                </Carousel>
+                        <CarouselDots />
+                    </Carousel>
+                </div>
             }
             else
             {
-                <Carousel DefaultIndex="0" Loop="true">
-                    <CarouselContent>
-                        <CarouselItem>
-                            <div class="data-slide">
-                                <TypographyLarge>Slide 1 · New York v4</TypographyLarge>
-                                <text class="ex-muted">OKLCH design tokens with dark mode</text>
-                            </div>
-                        </CarouselItem>
-                        <CarouselItem>
-                            <div class="data-slide">
-                                <TypographyLarge>Slide 2 · Tailwind v4</TypographyLarge>
-                                <text class="ex-muted">Build-time + runtime CSS compilation</text>
-                            </div>
-                        </CarouselItem>
-                        <CarouselItem>
-                            <div class="data-slide">
-                                <TypographyLarge>Slide 3 · NativeAOT</TypographyLarge>
-                                <text class="ex-muted">Zero reflection across Desktop &amp; WASM</text>
-                            </div>
-                        </CarouselItem>
-                    </CarouselContent>
-                    <div class="ex-row mt-3">
+                <div class="px-12">
+                    <Carousel DefaultIndex="0" Loop="true">
+                        <CarouselContent>
+                            <CarouselItem>
+                                <div class="data-slide">
+                                    <TypographyLarge>Slide 1 · New York v4</TypographyLarge>
+                                    <text class="ex-muted">OKLCH design tokens with dark mode</text>
+                                </div>
+                            </CarouselItem>
+                            <CarouselItem>
+                                <div class="data-slide">
+                                    <TypographyLarge>Slide 2 · Tailwind v4</TypographyLarge>
+                                    <text class="ex-muted">Build-time + runtime CSS compilation</text>
+                                </div>
+                            </CarouselItem>
+                            <CarouselItem>
+                                <div class="data-slide">
+                                    <TypographyLarge>Slide 3 · NativeAOT</TypographyLarge>
+                                    <text class="ex-muted">Zero reflection across Desktop &amp; WASM</text>
+                                </div>
+                            </CarouselItem>
+                        </CarouselContent>
                         <CarouselPrevious />
-                        <CarouselDots />
                         <CarouselNext />
-                    </div>
-                </Carousel>
+                        <CarouselDots Class="static mt-3" />
+                    </Carousel>
+                </div>
             }
         </DemoCard>
     </div>

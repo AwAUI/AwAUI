@@ -11,6 +11,8 @@
     <Compile Include="../Shared/LinuxDBusCore.cs" Link="Shared/LinuxDBusCore.cs" />
     <Compile Include="../Shared/LinuxSniTrayIcon.cs" Link="Shared/LinuxSniTrayIcon.cs" />
     <Compile Include="../Shared/LinuxDBusNotificationService.cs" Link="Shared/LinuxDBusNotificationService.cs" />
+    <Compile Include="../Shared/LinuxDBusMenuModel.cs" Link="Shared/LinuxDBusMenuModel.cs" />
+    <Compile Include="../Shared/LinuxNativeMenuBar.cs" Link="Shared/LinuxNativeMenuBar.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />

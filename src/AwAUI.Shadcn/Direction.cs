@@ -22,44 +22,48 @@ public sealed partial class DirectionProvider : Component
 
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
-    internal static void ApplyInheritedDirection(DirectionScope? scope, AttributeDictionary attributes, Element? trigger = null)
+    internal static Direction? ResolveDirection(DirectionScope? scope, Element? trigger = null, Element? rootElement = null)
+    {
+        if (scope?.Dir is Direction scoped) return scoped;
+        if (FindDirection(trigger) is Direction fromTrigger) return fromTrigger;
+        if (FindDirection(rootElement) is Direction fromRoot) return fromRoot;
+        return null;
+    }
+
+    internal static Direction? ResolveDirection(DirectionScope? scope, Element? trigger, UIRoot? root) =>
+        ResolveDirection(scope, trigger, root?.RootElement);
+
+    internal static void ApplyInheritedDirection(DirectionScope? scope, AttributeDictionary attributes, Element? trigger = null) =>
+        ApplyInheritedDirection(scope, attributes, trigger, (Element?)null);
+
+    internal static void ApplyInheritedDirection(DirectionScope? scope, AttributeDictionary attributes, Element? trigger, Element? rootElement)
     {
         if (attributes["dir"] is not null) return;
-        Direction? dir = scope?.Dir;
-        if (dir is null && trigger is not null)
-        {
-            for (var el = trigger; el is not null; el = el.Parent)
-            {
-                string? raw = el.GetAttribute("dir");
-                if (string.Equals(raw, "rtl", System.StringComparison.OrdinalIgnoreCase))
-                {
-                    dir = Direction.Rtl;
-                    break;
-                }
-                if (string.Equals(raw, "ltr", System.StringComparison.OrdinalIgnoreCase))
-                {
-                    dir = Direction.Ltr;
-                    break;
-                }
-            }
-        }
-        if (dir is Direction resolved)
+        if (ResolveDirection(scope, trigger, rootElement) is Direction resolved)
             attributes["dir"] = resolved == Direction.Rtl ? "rtl" : "ltr";
     }
 
-    internal static bool IsRtl(DirectionScope? scope, Element? trigger = null)
+    internal static void ApplyInheritedDirection(DirectionScope? scope, AttributeDictionary attributes, Element? trigger, UIRoot? root) =>
+        ApplyInheritedDirection(scope, attributes, trigger, root?.RootElement);
+
+    internal static bool IsRtl(DirectionScope? scope, Element? trigger = null) =>
+        ResolveDirection(scope, trigger, (Element?)null) == Direction.Rtl;
+
+    internal static bool IsRtl(DirectionScope? scope, Element? trigger, Element? rootElement) =>
+        ResolveDirection(scope, trigger, rootElement) == Direction.Rtl;
+
+    internal static bool IsRtl(DirectionScope? scope, Element? trigger, UIRoot? root) =>
+        ResolveDirection(scope, trigger, root?.RootElement) == Direction.Rtl;
+
+    static Direction? FindDirection(Element? start)
     {
-        if (scope?.Dir is Direction dir) return dir == Direction.Rtl;
-        if (trigger is not null)
+        for (var el = start; el is not null; el = el.Parent)
         {
-            for (var el = trigger; el is not null; el = el.Parent)
-            {
-                string? raw = el.GetAttribute("dir");
-                if (string.Equals(raw, "rtl", System.StringComparison.OrdinalIgnoreCase)) return true;
-                if (string.Equals(raw, "ltr", System.StringComparison.OrdinalIgnoreCase)) return false;
-            }
+            string? raw = el.GetAttribute("dir");
+            if (string.Equals(raw, "rtl", System.StringComparison.OrdinalIgnoreCase)) return Direction.Rtl;
+            if (string.Equals(raw, "ltr", System.StringComparison.OrdinalIgnoreCase)) return Direction.Ltr;
         }
-        return false;
+        return null;
     }
 
     protected override Node Build()

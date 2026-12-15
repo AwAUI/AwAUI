@@ -1,3 +1,5 @@
+@using AwAUI.Controls.Primitives
+
 @(BuildInput())
 
 @code {
@@ -6,15 +8,31 @@
         "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 " +
         "aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40";
 
+    readonly ControllableState<string> _value = new(StringComparer.Ordinal);
+
     /// <summary>Controlled value. A null value leaves editing state in the element.</summary>
     public string? Value { get; set; }
+
+    /// <summary>Initial uncontrolled value when <see cref="Value"/> is null.</summary>
+    public string? DefaultValue { get; set; }
 
     /// <summary>Receives each edit and supports <c>@bind-Value</c>.</summary>
     public Action<string>? ValueChanged { get; set; }
 
     public string? Id { get; set; }
+    public string? Name { get; set; }
     public string? InputType { get; set; }
+    public string? InputMode { get; set; }
+    public string? EnterKeyHint { get; set; }
+    public string? AutoCorrect { get; set; }
+    public string? AutoCapitalize { get; set; }
+    public bool ShowSuggestions { get; set; } = true;
+    public bool IsSensitive { get; set; }
     public string? Placeholder { get; set; }
+    public int? MaxLength { get; set; }
+    public bool Invalid { get; set; }
+    public bool Required { get; set; }
+    public bool AutoFocus { get; set; }
     public bool Disabled { get; set; }
     public bool ReadOnly { get; set; }
     public string? Class { get; set; }
@@ -26,11 +44,23 @@
 
     Node BuildInput()
     {
+        int maxLength = MaxLength is { } m && m > 0 ? m : 0;
+        bool manageInternal = Value is null && (DefaultValue is not null || maxLength > 0);
+        string? effectiveValue = manageInternal
+            ? _value.Sync(false, "", DefaultValue ?? "", null)
+            : Value;
+
         var input = new global::AwAUI.UI.Input
         {
             Id = Id,
             InputType = InputType,
-            Value = Value,
+            InputMode = InputMode,
+            EnterKeyHint = EnterKeyHint,
+            AutoCorrect = AutoCorrect,
+            AutoCapitalize = AutoCapitalize,
+            ShowSuggestions = ShowSuggestions,
+            IsSensitive = IsSensitive,
+            Value = effectiveValue,
             Placeholder = Placeholder,
             Disabled = Disabled,
             ReadOnly = ReadOnly,
@@ -39,18 +69,47 @@
             OnChange = OnChange,
             OnSubmit = OnSubmit,
         };
-        input.Attributes["data-slot"] = "input";
-        input.MergeAttributes(Rest);
-        input.Class = AwAUI.Tailwind.TailwindMerge.Cn(InputClass, input.Class.Text, Class);
-        if (ValueChanged is { } changed)
+        input.Attributes["data-slot"] = Rest?["data-slot"] as string ?? "input";
+        if (!string.IsNullOrEmpty(Name)) input.Attributes["name"] = Name;
+        if (maxLength > 0) input.Attributes["maxlength"] = maxLength.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (Required)
         {
+            input.Attributes["required"] = "";
+            input.Attributes["aria-required"] = "true";
+        }
+        input.MergeAttributes(Rest);
+        if (Invalid) input.Attributes["aria-invalid"] = "true";
+        input.Class = AwAUI.Tailwind.TailwindMerge.Cn(InputClass, input.Class.Text, Class);
+
+        if (ValueChanged is not null || manageInternal || maxLength > 0)
+        {
+            var changed = ValueChanged;
             var handler = input.OnInput;
             input.OnInput = e =>
             {
-                changed(e.Value);
+                string next = maxLength > 0 ? ClampMaxLength(e.Value, maxLength) : e.Value;
+                if (manageInternal) _value.Set(next);
+                changed?.Invoke(next);
+                if (maxLength > 0 && next.Length != e.Value.Length) Invalidate();
                 handler?.Invoke(e);
             };
         }
+
+        UseEffect(() =>
+        {
+            if (AutoFocus && !Disabled && GetRootElements() is { Count: > 0 } roots)
+                roots[0].Focus(new FocusOptions { Origin = FocusOrigin.Programmatic });
+            return null;
+        }, AutoFocus);
+
         return input;
+    }
+
+    static string ClampMaxLength(string value, int maxLength)
+    {
+        if (value.Length <= maxLength) return value;
+        if (maxLength > 0 && char.IsHighSurrogate(value[maxLength - 1]))
+            return value.Substring(0, maxLength - 1);
+        return value.Substring(0, maxLength);
     }
 }

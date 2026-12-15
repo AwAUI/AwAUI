@@ -405,8 +405,9 @@ public class SidebarTests
         {
             Children =
             [
-                new SidebarTrigger(),
                 Menu(new SidebarMenuButton { Children = [new UIText("Inbox")] }),
+                // Keep the trigger clear of the fixed desktop panel.
+                new SidebarTrigger(),
             ],
         };
         configure?.Invoke(provider);

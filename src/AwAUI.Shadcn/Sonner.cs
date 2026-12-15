@@ -44,14 +44,20 @@ public sealed class ToastOptions
     /// <summary>Optional custom content node rendered inside the toast body.</summary>
     public Node? Content { get; set; }
 
-    /// <summary>Shows the close button in the corner. Off by default, like Sonner's <c>closeButton</c> prop.</summary>
-    public bool CloseButton { get; set; }
+    /// <summary>Optional custom icon node rendered in place of the variant's default glyph.</summary>
+    public Node? Icon { get; set; }
+
+    /// <summary>Whether the user can dismiss this toast via swipe or close button. Defaults to true.</summary>
+    public bool Dismissible { get; set; } = true;
+
+    /// <summary>Overrides <see cref="Toaster.CloseButton"/> for this toast. Null inherits the toaster default.</summary>
+    public bool? CloseButton { get; set; }
 
     /// <summary>
-    /// Auto-dismiss delay in milliseconds. Zero or negative keeps the toast until it is dismissed. The default is 4000,
-    /// matching Sonner. A <see cref="ToastVariant.Loading"/> toast never auto-dismisses.
+    /// Auto-dismiss delay in milliseconds. Null inherits <see cref="Toaster.Duration"/> (default 4000ms).
+    /// Zero or negative keeps the toast until it is dismissed. A <see cref="ToastVariant.Loading"/> toast never auto-dismisses.
     /// </summary>
-    public int Duration { get; set; } = 4000;
+    public int? Duration { get; set; }
 
     public ToastVariant Variant { get; set; }
 
@@ -184,6 +190,11 @@ public sealed class ToastStore
             Description = loading.Description,
             ActionLabel = loading.ActionLabel,
             OnAction = loading.OnAction,
+            CancelLabel = loading.CancelLabel,
+            OnCancel = loading.OnCancel,
+            Content = loading.Content,
+            Icon = loading.Icon,
+            Dismissible = loading.Dismissible,
             CloseButton = loading.CloseButton,
             Duration = 0,
             Variant = loading.Variant == ToastVariant.Default ? ToastVariant.Loading : loading.Variant,
@@ -224,6 +235,71 @@ public sealed class ToastStore
         if (success is null) throw new ArgumentNullException(nameof(success));
         if (error is null) throw new ArgumentNullException(nameof(error));
         return Promise(work, loading, _ => success, _ => error);
+    }
+
+    /// <summary>Non-generic overload for a void <see cref="Task"/>.</summary>
+    public async Task Promise(
+        Task work,
+        ToastOptions loading,
+        Func<ToastOptions> success,
+        Func<Exception, ToastOptions> error)
+    {
+        if (work is null) throw new ArgumentNullException(nameof(work));
+        if (loading is null) throw new ArgumentNullException(nameof(loading));
+        if (success is null) throw new ArgumentNullException(nameof(success));
+        if (error is null) throw new ArgumentNullException(nameof(error));
+
+        bool dismissed = false;
+        var loadingOptions = new ToastOptions
+        {
+            Id = loading.Id,
+            Title = loading.Title,
+            Description = loading.Description,
+            ActionLabel = loading.ActionLabel,
+            OnAction = loading.OnAction,
+            CancelLabel = loading.CancelLabel,
+            OnCancel = loading.OnCancel,
+            Content = loading.Content,
+            Icon = loading.Icon,
+            Dismissible = loading.Dismissible,
+            CloseButton = loading.CloseButton,
+            Duration = 0,
+            Variant = loading.Variant == ToastVariant.Default ? ToastVariant.Loading : loading.Variant,
+            OnDismiss = () =>
+            {
+                dismissed = true;
+                loading.OnDismiss?.Invoke();
+            },
+        };
+        string id = Show(loadingOptions);
+
+        try
+        {
+            await work;
+        }
+        catch (Exception ex)
+        {
+            if (!dismissed)
+            {
+                var failure = error(ex);
+                if (failure is not null) Update(id, failure);
+            }
+            throw;
+        }
+
+        if (!dismissed)
+        {
+            var completed = success();
+            if (completed is not null) Update(id, completed);
+        }
+    }
+
+    /// <summary>Non-generic overload with fixed success and error options.</summary>
+    public Task Promise(Task work, ToastOptions loading, ToastOptions success, ToastOptions error)
+    {
+        if (success is null) throw new ArgumentNullException(nameof(success));
+        if (error is null) throw new ArgumentNullException(nameof(error));
+        return Promise(work, loading, () => success, _ => error);
     }
 
     /// <summary>Removes a toast and reports whether it was present. Runs the toast's <see cref="ToastOptions.OnDismiss"/>.</summary>
@@ -353,6 +429,7 @@ public sealed partial class Toaster : Component
                         _exitVersion.Value = _exitVersion.Peek() + 1;
                 });
                 _exiting[removedId] = (entry, timer);
+                _exitVersion.Value = _exitVersion.Peek() + 1;
             }
 
             store.EntryDismissed += HandleDismissed;
@@ -419,6 +496,13 @@ public sealed partial class Toaster : Component
         attributes["data-expanded"] = expanded ? "true" : "false";
 
         var regionRef = Ref ?? _ownRef;
+        UseEffect(() =>
+        {
+            if (Root is not { } root) return null;
+            var branch = DismissableLayer.AddBranch(root, target => regionRef.Current?.IsInclusiveAncestorOf(target) == true);
+            return () => branch.Dispose();
+        }, Root, regionRef);
+
         var viewport = new Div
         {
             Id = Id,
@@ -536,6 +620,7 @@ internal sealed partial class ToastRow : Component
     int _version;
     bool _paused;
     bool _rowHover;
+    int _effectiveDuration;
     int _remainingMs;
     TimeSpan _startedAt;
 
@@ -565,8 +650,9 @@ internal sealed partial class ToastRow : Component
         _store = Store;
         _entry = Entry;
         var options = Entry.Options;
-        bool showClose = options.CloseButton || DefaultCloseButton;
-        int effectiveDuration = options.Duration == 4000 && DefaultDuration is { } d ? d : options.Duration;
+        bool showClose = options.Dismissible && (options.CloseButton ?? DefaultCloseButton);
+        int effectiveDuration = options.Duration ?? DefaultDuration ?? 4000;
+        _effectiveDuration = effectiveDuration;
         bool swiping = _swiping.Value;
 
         string classes = TailwindMerge.Cn(
@@ -583,15 +669,30 @@ internal sealed partial class ToastRow : Component
         root.Attributes["data-front"] = Index == 0 ? "true" : "false";
         root.Attributes["data-expanded"] = Expanded ? "true" : "false";
         if (swiping) root.Attributes["data-swiping"] = "true";
-        root.Role = Role.ListItem;
+        if (options.Variant == ToastVariant.Error)
+        {
+            root.Role = Role.Alert;
+            root.Attributes["aria-live"] = "assertive";
+        }
+        else
+        {
+            root.Role = Role.ListItem;
+        }
 
-        var icon = IconFor(options.Variant);
-        if (icon is not null)
+        if (options.Icon is not null)
+        {
+            var iconWrap = new Span { Class = "mt-0.5 inline-flex size-4 shrink-0 items-center justify-center", Children = [options.Icon] };
+            iconWrap.Attributes["data-slot"] = "sonner-icon";
+            root.Children.Add(iconWrap);
+        }
+        else if (IconFor(options.Variant) is { } icon)
+        {
             root.Children.Add(SelectParts.Glyph(icon,
                 "sonner-icon",
                 "mt-0.5 size-4 shrink-0" + (options.Variant == ToastVariant.Loading
                     ? " animate-spin motion-reduce:animate-none!"
                     : options.Variant == ToastVariant.Error ? " text-destructive" : " text-muted-foreground")));
+        }
 
         var content = new Div { Class = "flex min-w-0 flex-1 flex-col gap-1" };
         if (!string.IsNullOrEmpty(options.Title))
@@ -706,6 +807,14 @@ internal sealed partial class ToastRow : Component
         return root;
     }
 
+    protected override void OnUnmount()
+    {
+        CancelTimer();
+        _swipeHost?.SetStyleOverride("transform", null);
+        _swipeHost = null;
+        _drag.End();
+    }
+
     void SyncPauseState()
     {
         bool shouldPause = Exiting || Paused || _rowHover || _swiping.Peek();
@@ -715,7 +824,7 @@ internal sealed partial class ToastRow : Component
 
     void HandleSwipeDown(PointerEvent e)
     {
-        if (Exiting || e.DefaultPrevented || e.Button != PointerButtons.Left) return;
+        if (Exiting || !_entry.Options.Dismissible || e.DefaultPrevented || e.Button != PointerButtons.Left) return;
         if (e.CurrentTarget is not Element host) return;
         for (var target = e.Target; target is not null && !ReferenceEquals(target, host); target = target.Parent)
             if (target.IsFocusable) return;
@@ -861,7 +970,7 @@ internal sealed partial class ToastRow : Component
         if (_entry.Options.Variant == ToastVariant.Loading) return;
         if (_remainingMs <= 0)
         {
-            if (!_paused && _entry.Options.Duration > 0) Dismiss();
+            if (!_paused && _effectiveDuration > 0) Dismiss();
             return;
         }
         if (_paused) return;

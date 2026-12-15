@@ -90,6 +90,9 @@ public interface IWindowLifecycleEvents
 
     /// <summary>安全区/软键盘占位变化。</summary>
     void OnSafeAreaChanged(Thickness insets);
+
+    /// <summary>扩展客户区模式下原生标题栏 / 系统按钮避让区变化（例如 macOS 进入或退出全屏，design/58）。</summary>
+    void OnTitleBarInsetsChanged(Thickness insets) { }
 }
 
 /// <summary>平台 → 框架的可选窗口状态回调；同样与 <see cref="IWindowEvents"/> 分开以保持兼容。</summary>

@@ -4,30 +4,36 @@
 
 @code {
     const string TrackClass = "relative h-2 w-full overflow-hidden rounded-full bg-primary/20";
-    const string IndicatorClass = "h-full w-full flex-1 bg-primary transition-all";
+    const string DefaultIndicatorClass = "h-full w-full flex-1 bg-primary transition-all";
     const double DefaultMax = 100;
 
-    /// <summary>Progress from zero to Max; null or an out of range value is indeterminate.</summary>
+    /// <summary>Progress from Min to Max; null or an out of range value is indeterminate.</summary>
     public double? Value { get; set; }
+    public double Min { get; set; }
     public double Max { get; set; } = DefaultMax;
     public Func<double, double, string>? GetValueLabel { get; set; }
     public string? Class { get; set; }
+    public string? IndicatorClass { get; set; }
     public string? Style { get; set; }
     public Ref<Element>? Ref { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
     Node BuildProgress()
     {
-        double max = Max > 0 && !double.IsInfinity(Max) ? Max : DefaultMax;
-        double? value = Value is double current && current >= 0 && current <= max ? current : (double?)null;
-        double percent = value.GetValueOrDefault() / max * 100;
+        double min = !double.IsNaN(Min) && !double.IsInfinity(Min) ? Min : 0;
+        double max = !double.IsNaN(Max) && !double.IsInfinity(Max) && Max > min
+            ? Max
+            : (min < DefaultMax ? DefaultMax : min + DefaultMax);
+        double? value = Value is double current && !double.IsNaN(current) && current >= min && current <= max ? current : (double?)null;
+        double percent = value is double v ? (v - min) / (max - min) * 100 : 0;
         string state = value is null ? "indeterminate" : value == max ? "complete" : "loading";
+        string minText = Number(min);
         string maxText = Number(max);
         string? valueText = value is double actual ? Number(actual) : null;
 
         var track = new Div { Role = Role.ProgressBar, Style = Style, Ref = Ref };
         track.MergeAttributes(VisualPart.Attributes("progress", TrackClass, Class, Rest));
-        track.Attributes["aria-valuemin"] = "0";
+        track.Attributes["aria-valuemin"] = minText;
         track.Attributes["aria-valuemax"] = maxText;
         track.Attributes["aria-valuenow"] = valueText;
         track.Attributes["aria-valuetext"] = value is double n
@@ -37,7 +43,7 @@
 
         var indicator = new Div
         {
-            Class = IndicatorClass,
+            Class = AwAUI.Tailwind.TailwindMerge.Cn(DefaultIndicatorClass, IndicatorClass),
             Style = value is null ? null : "transform: translateX(" + Number(percent - 100) + "%)",
         };
         indicator.Attributes["data-slot"] = "progress-indicator";

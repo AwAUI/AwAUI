@@ -138,6 +138,12 @@ public sealed partial class FieldLabel : Component
             "has-data-[state=checked]:border-primary has-data-[state=checked]:bg-primary/5 dark:has-data-[state=checked]:bg-primary/10",
             Class, Rest);
         if (For is not null) label.Attributes["for"] = For;
+        label.OnPointerDown = EventComposition.Compose(label.OnPointerDown, e =>
+        {
+            if (!e.DefaultPrevented && e.Button == AwAUI.Platform.PointerButtons.Left
+                && AssociatedControl(e) is { IsFocused: true })
+                e.PreventDefault();
+        });
         label.OnClick = EventComposition.Compose(label.OnClick, e =>
         {
             if (!e.DefaultPrevented) FocusControl(e);
@@ -147,14 +153,19 @@ public sealed partial class FieldLabel : Component
 
     static void FocusControl(PointerEvent e)
     {
-        if (e.CurrentTarget is not { } label) return;
+        if (AssociatedControl(e) is not { Root: { } root } control) return;
+        ActivateControl(root, control);
+    }
+
+    static Element? AssociatedControl(PointerEvent e)
+    {
+        if (e.CurrentTarget is not { Root: { } root } label) return null;
         // A nested interactive element handles its own click.
         for (var target = e.Target; target is not null; target = target.Parent)
         {
             if (ReferenceEquals(target, label)) break;
-            if (target.IsFocusable || target.CanBeDisabled || target.Role == Role.Link) return;
+            if (target.IsFocusable || target.CanBeDisabled || target.Role == Role.Link) return null;
         }
-        if (label.Root is not { } root) return;
         if (label.GetAttribute("for") is { Length: > 0 } id)
         {
             var pending = new Stack<Element>();
@@ -163,14 +174,11 @@ public sealed partial class FieldLabel : Component
             {
                 var element = pending.Pop();
                 if (string.Equals(element.Id, id, StringComparison.Ordinal))
-                {
-                    ActivateControl(root, element);
-                    return;
-                }
+                    return element.IsFocusable && !element.IsDisabled ? element : null;
                 var children = element.Children;
                 for (int index = children.Count - 1; index >= 0; index--) pending.Push(children[index]);
             }
-            return;
+            return null;
         }
         // When `for` is omitted, focus/activate the first nested interactive control inside the label (matching Label.awaui).
         var nested = new Stack<Element>();
@@ -178,20 +186,18 @@ public sealed partial class FieldLabel : Component
         while (nested.Count > 0)
         {
             var element = nested.Pop();
-            if (element.IsFocusable && !element.IsDisabled)
-            {
-                ActivateControl(root, element);
-                return;
-            }
+            if (element.IsFocusable && !element.IsDisabled) return element;
             var children = element.Children;
             for (int index = children.Count - 1; index >= 0; index--) nested.Push(children[index]);
         }
+        return null;
     }
 
     static void ActivateControl(UIRoot root, Element element)
     {
         if (!element.IsFocusable || element.IsDisabled) return;
-        if (element.Focus(new FocusOptions { Origin = FocusOrigin.Pointer }) && element is ButtonElement)
+        if (element.Focus(new FocusOptions { Origin = FocusOrigin.Pointer })
+            && element is ButtonElement { Role: not Role.Slider })
             root.Input.Activate(element);
     }
 }
@@ -265,21 +271,20 @@ public sealed partial class FieldError : Component
     Node? BuildErrors()
     {
         if (Errors is not { Count: > 0 } errors) return null;
-        // shadcn keeps the first occurrence order of distinct messages (a Map keyed by message).
-        var unique = new List<string?>(errors.Count);
+        // Filter out null/whitespace before deduplicating so ["Required", null] renders as a single message.
+        var unique = new List<string>(errors.Count);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var message in errors)
         {
-            if (message is null) unique.Add(null);
-            else if (seen.Add(message)) unique.Add(message);
+            if (string.IsNullOrWhiteSpace(message)) continue;
+            if (seen.Add(message!)) unique.Add(message!);
         }
         if (unique.Count == 0) return null;
-        if (unique.Count == 1) return string.IsNullOrEmpty(unique[0]) ? null : new TextNode(unique[0]!);
+        if (unique.Count == 1) return new TextNode(unique[0]);
 
         var list = new StaticParts.TagElement("ul") { Class = "ml-4 flex list-disc flex-col gap-1" };
         foreach (var message in unique)
-            if (!string.IsNullOrEmpty(message))
-                list.Children.Add(new StaticParts.TagElement("li") { Children = [new TextNode(message!)] });
-        return list.Children.Count == 0 ? null : list;
+            list.Children.Add(new StaticParts.TagElement("li") { Children = [new TextNode(message)] });
+        return list;
     }
 }

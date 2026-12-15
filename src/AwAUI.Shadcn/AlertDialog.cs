@@ -222,6 +222,7 @@ public sealed partial class AlertDialogMedia : Component
 
 public sealed partial class AlertDialogAction : Component
 {
+    public bool AsChild { get; set; }
     public ButtonVariant Variant { get; set; }
     public ButtonSize Size { get; set; }
     public bool Disabled { get; set; }
@@ -230,12 +231,13 @@ public sealed partial class AlertDialogAction : Component
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
-    protected override Node Build() => AlertDialogButton.Build("alert-dialog-action", "Continue", false,
+    protected override Node Build() => AlertDialogButton.Build("alert-dialog-action", "Continue", false, AsChild,
         Variant, Size, Disabled, OnClick, Class, Rest, Children);
 }
 
 public sealed partial class AlertDialogCancel : Component
 {
+    public bool AsChild { get; set; }
     public ButtonVariant Variant { get; set; } = ButtonVariant.Outline;
     public ButtonSize Size { get; set; }
     public bool Disabled { get; set; }
@@ -244,19 +246,25 @@ public sealed partial class AlertDialogCancel : Component
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
-    protected override Node Build() => AlertDialogButton.Build("alert-dialog-cancel", "Cancel", true,
+    protected override Node Build() => AlertDialogButton.Build("alert-dialog-cancel", "Cancel", true, AsChild,
         Variant, Size, Disabled, OnClick, Class, Rest, Children);
 }
 
 internal static class AlertDialogButton
 {
-    internal static Node Build(string slot, string label, bool cancel, ButtonVariant variant, ButtonSize size,
+    internal static Node Build(string slot, string label, bool cancel, bool asChild, ButtonVariant variant, ButtonSize size,
         bool disabled, Action<PointerEvent>? onClick, string? classes, AttributeDictionary? rest, NodeList? children)
     {
         var attributes = DialogAttributes.ForPart(slot, rest, classes);
         if (cancel) attributes[AlertDialogContent.CancelMarker] = "";
         var button = new UIButton { Disabled = disabled, OnClick = onClick, Children = children ?? new NodeList { label } };
         button.MergeAttributes(attributes);
+
+        if (asChild)
+        {
+            var merged = Slot.Merge(button, Slot.SingleChild(children));
+            return new DialogPrimitive.Close { AsChild = true, Children = [merged] };
+        }
 
         // The inner button keeps the alert slot. Its click handler runs before the primitive closes.
         return new DialogPrimitive.Close

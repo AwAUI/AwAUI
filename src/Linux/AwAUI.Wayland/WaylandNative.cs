@@ -392,6 +392,7 @@ internal static unsafe class WaylandNative
     public const uint XDG_TOPLEVEL_SET_PARENT = 1;
     public const uint XDG_TOPLEVEL_SET_TITLE = 2;
     public const uint XDG_TOPLEVEL_SET_APP_ID = 3;
+    public const uint XDG_TOPLEVEL_SHOW_WINDOW_MENU = 4;
     public const uint XDG_TOPLEVEL_MOVE = 5;
     public const uint XDG_TOPLEVEL_RESIZE = 6;
     public const uint XDG_TOPLEVEL_SET_MAX_SIZE = 7;

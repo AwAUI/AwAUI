@@ -98,9 +98,10 @@ public sealed partial class PopoverContent : Component
 
     protected override Node Build()
     {
+        var context = Use<PopoverPrimitive.Context>();
         TryUse<DirectionScope>(out var dirScope);
         var attrs = DialogAttributes.ForPart("popover-content", Rest, Class, ContentClass);
-        DirectionProvider.ApplyInheritedDirection(dirScope, attrs);
+        DirectionProvider.ApplyInheritedDirection(dirScope, attrs, context.Shared.TriggerElement);
         return new PopoverPrimitive.Portal
         {
             ZOrder = ZOrder,

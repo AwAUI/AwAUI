@@ -158,7 +158,7 @@ public sealed class DevToolsPanel : IDisposable
         var window = _platform.CreateWindow(new WindowOptions { Title = _options.Title, Size = _options.Size });
         var host = new UIHost(window, _backend, _textEngine, _platform.Dispatcher);
         host.AddStyleSheet(s_sheet ??= StyleSheet.Parse(PanelStyles.Css, "AwAUI.DevTools panel"));
-        var model = new InspectorModel(Client, _platform.Dispatcher, _targetId, _options.PairingToken);
+        var model = new InspectorModel(Client, _platform.Dispatcher, _targetId, _options.PairingToken) { AgentClipboard = _platform.Clipboard };
         var session = new PanelSession(this, host, model);
         _session = session;
         host.Closed += _ => OnPanelWindowClosed(session);

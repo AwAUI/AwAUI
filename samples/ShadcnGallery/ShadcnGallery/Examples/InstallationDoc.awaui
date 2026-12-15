@@ -6,15 +6,24 @@
     <text class="ex-doc-body">Choose the setup that matches your starting point.</text>
 
     <div class="ex-grid-3">
-        <div class="ex-surface-card" @onclick="() => Go(PageComponents)">
+        <div class="ex-surface-card cursor-pointer hover:bg-muted/80 transition-colors"
+             role="button"
+             tabindex="0"
+             @onclick="() => Go(PageComponents)">
             <text class="ex-surface-card-title">Browse Components</text>
             <text class="ex-surface-card-desc">Explore all 67 core shadcn/ui components and interactive examples.</text>
         </div>
-        <div class="ex-surface-card" @onclick="() => Go(PageAi)">
+        <div class="ex-surface-card cursor-pointer hover:bg-muted/80 transition-colors"
+             role="button"
+             tabindex="0"
+             @onclick="() => Go(PageAi)">
             <text class="ex-surface-card-title">AI Elements</text>
             <text class="ex-surface-card-desc">Chat, reasoning, tool calls, plans, traces, and terminals out of the box.</text>
         </div>
-        <div class="ex-surface-card" @onclick="() => Go(PageTailwind)">
+        <div class="ex-surface-card cursor-pointer hover:bg-muted/80 transition-colors"
+             role="button"
+             tabindex="0"
+             @onclick="() => Go(PageTailwind)">
             <text class="ex-surface-card-title">Tailwind Playground</text>
             <text class="ex-surface-card-desc">Compile Tailwind v4 utilities live with incremental runtime CSS.</text>
         </div>

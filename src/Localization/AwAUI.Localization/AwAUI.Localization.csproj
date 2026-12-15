@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    AwAUI 官方模块化国际化套件核心包（design/59 §2，D98）：
+    LocalizationSource / LocalizationCatalog / LocalizationFormatter / LocalizationManager 抽象与默认实现、
+    CLDR 复数规则、ICU 风格消息格式化，以及响应式 UI 集成（LocalizationProvider / LocalizedText / T(...)）。
+    具体文件格式（JSON / XML / PO）各自是独立包，用户也可直接派生 LocalizationSource 或 StreamLocalizationSource 实现自有格式。
+    只依赖 UI 公开层（Desktop 保持中立，移动端 / 浏览器应用同样可用）。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Localization</RootNamespace>
+    <Description>Official modular localization core for AwAUI: pluggable sources, culture fallback chains, layered catalogs, ICU-style plural/select formatting, and reactive UI integration.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI.UI/AwAUI.UI.csproj" />
+    <!-- 组件 Props 胶水仅在编译期生成，无运行时依赖 -->
+    <ProjectReference Include="../../tools/AwAUI.Generators/AwAUI.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

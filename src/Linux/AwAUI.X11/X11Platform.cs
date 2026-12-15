@@ -38,6 +38,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     X11Launcher? _launcher;
     X11TrayIconProvider? _trayProvider;
     X11Input2Devices? _input2Devices;
+    X11GlobalHotKeyService? _hotKeys;
     readonly List<X11DragSource> _dragSources = new();
     readonly List<X11TrayIcon> _trayIcons = new();
     readonly List<LoopPumpEntry> _loopPumps = new();
@@ -221,6 +222,11 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         }
     }
 
+    /// <summary>
+    /// 全局菜单注册器（<c>com.canonical.AppMenu.Registrar</c>）是否可用：null 为尚未探测；首次探测失败后其余窗口不再重复连接会话总线。
+    /// </summary>
+    internal bool? GlobalMenuAvailable { get; set; }
+
     /// <summary>显示器集合（平台线程上创建；布局变化时触发 <see cref="Screens.Changed"/>）。</summary>
     public override Screens Screens => _screens!;
 
@@ -235,7 +241,10 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     /// <summary>系统通知服务（org.freedesktop.Notifications D-Bus）。</summary>
     public override NotificationService Notifications => _notifications ??= new LinuxDBusNotificationService(_dispatcher);
 
-    /// <summary>可选服务查询：剪贴板、显示器、文件选择器、启动器、系统通知、系统偏好与托盘图标。</summary>
+    /// <summary>
+    /// 可选服务查询：剪贴板、显示器、文件选择器、启动器、系统通知、系统偏好、托盘图标、全局快捷键，
+    /// 以及进程级的外部激活 / 首选项 / 安全存储（design/59，D94–D97）。
+    /// </summary>
     public override T? GetService<T>() where T : class
     {
         // 与 macOS / Headless 一致：具体类型（X11Screens、X11Clipboard……）也能取到。
@@ -249,6 +258,14 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         }
         if (typeof(T) == typeof(NotificationService))
             return Notifications as T;
+        if (typeof(T) == typeof(GlobalHotKeyService))
+        {
+            if (_disposed) return null;
+            return (T)(object)(_hotKeys ??= new X11GlobalHotKeyService(this));
+        }
+        // 激活 / 首选项 / 安全存储是进程级单例；Linux 安全存储默认为 0600 用户隔离文件（预留 D-Bus Secret Service 扩展点）
+        if (DesktopServices.GetService<T>(this) is { } desktop)
+            return desktop;
         return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T ?? Notifications as T;
     }
 
@@ -427,6 +444,9 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         {
             XNextEvent(_display, &ev);
             if (HandleInput2Event(&ev)) continue;
+            // 全局快捷键：被动抓取激活后 KeyPress / KeyRelease 送到根窗口（先于输入法过滤，避免被组合状态吞掉）
+            if ((ev.type == KeyPress || ev.type == KeyRelease) && ev.xkey.window == Root
+                && _hotKeys is not null && _hotKeys.HandleKeyEvent(&ev)) continue;
             // 输入法可能吞掉事件（组合键、候选选择）；所有事件都要先交给它
             if (XFilterEvent(&ev, 0) != 0) continue;
             Dispatch(&ev);
@@ -438,6 +458,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         if (ev->type == MappingNotify)
         {
             XRefreshKeyboardMapping(ev); // 键盘布局变化：更新 XLookupString 使用的映射
+            _hotKeys?.OnKeyboardMappingChanged(); // 全局快捷键按新映射重新抓取
             return;
         }
         // 显示器布局事件（XRandR）与根窗口的工作区/尺寸变化先于 XSETTINGS：后者会消费所有根窗口 PropertyNotify
@@ -788,6 +809,8 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     {
         if (_disposed) return;
         foreach (var w in _windows.ToArray()) w.Close();
+        _hotKeys?.Dispose();
+        _hotKeys = null;
         _trayProvider?.Dispose();
         _trayProvider = null;
         _notifications?.Dispose();

@@ -30,7 +30,7 @@ public sealed partial class Bubble : Component
 {
     static readonly Cva<BubbleVariant> Variants = new(
         "group/bubble relative flex w-fit max-w-[80%] min-w-0 flex-col gap-1 " +
-        "group-data-[align=end]/message:self-end data-[align=end]:self-end data-[variant=ghost]:max-w-full",
+        "group-data-[align=end]/message:self-end data-[align=start]:self-start data-[align=end]:self-end data-[variant=ghost]:max-w-full",
         new Dictionary<BubbleVariant, string>
         {
             [BubbleVariant.Default] =
@@ -67,7 +67,7 @@ public sealed partial class Bubble : Component
         });
 
     public BubbleVariant Variant { get; set; }
-    public BubbleAlign Align { get; set; }
+    public BubbleAlign? Align { get; set; }
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
@@ -77,7 +77,8 @@ public sealed partial class Bubble : Component
         var bubble = StaticParts.Style(new Div { Children = Children ?? new NodeList() }, "bubble",
             Variants.Of(Variant), Class, Rest);
         bubble.Attributes["data-variant"] ??= Variant.ToString().ToLowerInvariant();
-        bubble.Attributes["data-align"] ??= Align == BubbleAlign.End ? "end" : "start";
+        if (Align is { } align)
+            bubble.Attributes["data-align"] ??= align == BubbleAlign.End ? "end" : "start";
         return bubble;
     }
 }
@@ -94,7 +95,8 @@ public sealed partial class BubbleContent : Component
     {
         var content = StaticParts.Style(new Div { Children = Children ?? new NodeList() }, "bubble-content",
             "w-fit max-w-full min-w-0 overflow-hidden rounded-xl border border-transparent px-3 py-2 text-sm leading-relaxed wrap-break-word " +
-            "group-data-[align=end]/bubble:self-end [button]:text-left [button,a]:transition-colors " +
+            "group-data-[align=end]/message:self-end group-data-[align=start]/bubble:self-start group-data-[align=end]/bubble:self-end " +
+            "[button]:text-start [button,a]:transition-colors " +
             "[button,a]:outline-none [button,a]:focus-visible:border-ring [button,a]:focus-visible:ring-3 " +
             "[button,a]:focus-visible:ring-ring/50", Class, Rest);
         if (!AsChild) return content;
@@ -118,8 +120,8 @@ public sealed partial class BubbleReactions : Component
         },
         new Dictionary<BubbleAlign, string>
         {
-            [BubbleAlign.Start] = "left-3",
-            [BubbleAlign.End] = "right-3",
+            [BubbleAlign.Start] = "start-3",
+            [BubbleAlign.End] = "end-3",
         });
 
     public BubbleSide Side { get; set; } = BubbleSide.Bottom;

@@ -27,9 +27,19 @@ public sealed partial class InputOTP : Component
     const string DefaultContainerClass =
         "flex items-center gap-2 has-disabled:opacity-50";
 
+    /// <summary>Matches ASCII digits (<c>[0-9]</c>).</summary>
+    public const string PatternDigitsOnly = "[0-9]";
+
+    /// <summary>Matches ASCII letters (<c>[A-Za-z]</c>).</summary>
+    public const string PatternCharsOnly = "[A-Za-z]";
+
+    /// <summary>Matches ASCII letters and digits (<c>[A-Za-z0-9]</c>).</summary>
+    public const string PatternAlphaNumeric = "[A-Za-z0-9]";
+
     readonly ControllableState<string> _value = new(StringComparer.Ordinal);
     readonly State<int?> _focused = new((int?)null);
     readonly OtpSlots _slots = new();
+    bool _autoFocused;
 
     string? _patternText;
     Regex? _patternRegex;
@@ -51,6 +61,21 @@ public sealed partial class InputOTP : Component
 
     /// <summary>Disables every slot and sets <c>aria-disabled</c> on the group.</summary>
     public bool Disabled { get; set; }
+
+    /// <summary>Prevents editing while keeping slots focusable and navigable.</summary>
+    public bool ReadOnly { get; set; }
+
+    /// <summary>Masks each character like a password input and marks slots as sensitive.</summary>
+    public bool Mask { get; set; }
+
+    /// <summary>Focuses the first slot on mount when not disabled.</summary>
+    public bool AutoFocus { get; set; }
+
+    /// <summary>Optional form field name exposed on the group container.</summary>
+    public string? Name { get; set; }
+
+    /// <summary>Marks the OTP input as required for accessibility.</summary>
+    public bool Required { get; set; }
 
     /// <summary>Marks every slot invalid (<c>aria-invalid</c>) and the destructive border.</summary>
     public bool Invalid { get; set; }
@@ -82,15 +107,26 @@ public sealed partial class InputOTP : Component
     protected override Node Build()
     {
         string value = _value.Sync(Value is not null, Value ?? "", DefaultValue ?? "", ValueChanged + OnValueChange);
-        var scope = new Scope(_value, value, Disabled, Invalid, MaxLength, CreateFilter(), AriaLabel, _slots, _focused,
-            Invalidate, OnComplete);
+        var scope = new Scope(_value, value, Disabled, ReadOnly, Mask, Required, AutoFocus, () =>
+        {
+            if (_autoFocused) return false;
+            _autoFocused = true;
+            return true;
+        }, Invalid, MaxLength, CreateFilter(), AriaLabel, _slots, _focused, Invalidate, OnComplete);
         var container = new Div { Id = Id, Ref = Ref, Children = Children ?? new NodeList() };
+        if (!string.IsNullOrEmpty(Name))
+        {
+            container.Attributes["name"] = Name;
+            container.Attributes["data-name"] = Name;
+        }
         container.MergeAttributes(Rest);
         container.Role = Role.Group;
         if (AriaLabel is not null) container.AriaLabel = AriaLabel;
         container.Attributes["data-slot"] = "input-otp";
         container.Attributes["data-disabled"] = Disabled ? "" : null;
         container.Attributes["aria-disabled"] = Disabled ? "true" : null;
+        container.Attributes["aria-readonly"] = ReadOnly ? "true" : null;
+        if (Required) container.Attributes["aria-required"] = "true";
         container.Class = TailwindMerge.Cn(DefaultContainerClass, container.Class.Text, ContainerClass, Class);
         return Provide(scope, container);
     }
@@ -113,14 +149,21 @@ public sealed partial class InputOTP : Component
         readonly State<int?> _focused;
         readonly Action _requestRender;
         readonly Action<string>? _onComplete;
+        readonly Func<bool> _claimAutoFocus;
 
-        internal Scope(ControllableState<string> state, string value, bool disabled, bool invalid, int? maxLength,
+        internal Scope(ControllableState<string> state, string value, bool disabled, bool readOnly, bool mask,
+            bool required, bool autoFocus, Func<bool> claimAutoFocus, bool invalid, int? maxLength,
             Func<char, bool> isAllowed, string? ariaLabel, OtpSlots slots, State<int?> focused, Action requestRender,
             Action<string>? onComplete)
         {
             _state = state;
             Value = value;
             Disabled = disabled;
+            ReadOnly = readOnly;
+            Mask = mask;
+            Required = required;
+            AutoFocus = autoFocus;
+            _claimAutoFocus = claimAutoFocus;
             Invalid = invalid;
             MaxLength = maxLength;
             IsAllowed = isAllowed;
@@ -133,11 +176,17 @@ public sealed partial class InputOTP : Component
 
         internal string Value { get; }
         internal bool Disabled { get; }
+        internal bool ReadOnly { get; }
+        internal bool Mask { get; }
+        internal bool Required { get; }
+        internal bool AutoFocus { get; }
         internal bool Invalid { get; }
         internal int? MaxLength { get; }
         internal Func<char, bool> IsAllowed { get; }
         internal string? AriaLabel { get; }
         internal OtpSlots Slots { get; }
+
+        internal bool TryClaimAutoFocus() => AutoFocus && !Disabled && _claimAutoFocus();
 
         internal int Capacity
         {
@@ -246,7 +295,10 @@ public sealed partial class InputOTPSlot : Component
         {
             Id = Id,
             Value = character,
+            InputType = scope.Mask ? "password" : null,
+            IsSensitive = scope.Mask,
             Disabled = scope.Disabled,
+            ReadOnly = scope.ReadOnly,
             Role = Role.TextBox,
             AriaLabel = AriaLabel ?? scope.SlotLabel(Index),
             Ref = Ref,
@@ -255,9 +307,15 @@ public sealed partial class InputOTPSlot : Component
         input.Attributes["data-active"] = InputOtpParts.Bool(active);
         input.Attributes["data-fake-caret"] = active && character.Length == 0 ? "true" : null;
         input.Attributes["data-index"] = Index.ToString(CultureInfo.InvariantCulture);
+        input.Attributes["data-masked"] = scope.Mask ? "true" : null;
         input.Attributes["inputmode"] = InputOtpParts.InputMode(scope);
         input.Attributes["maxlength"] = "1";
         input.Attributes["aria-invalid"] = scope.Invalid ? "true" : null;
+        if (scope.Required)
+        {
+            input.Attributes["required"] = "";
+            input.Attributes["aria-required"] = "true";
+        }
         if (Index == 0) input.Attributes["autocomplete"] = "one-time-code";
 
         input.OnInput = e => InputOtpParts.HandleInput(e, scope, Index);
@@ -272,7 +330,10 @@ public sealed partial class InputOTPSlot : Component
 
         UseEffect(() =>
         {
-            var entry = scope.Slots.Register(Index, FirstElement());
+            var element = FirstElement();
+            var entry = scope.Slots.Register(Index, element);
+            if (Index == 0 && element is not null && scope.TryClaimAutoFocus())
+                element.Focus(new FocusOptions { Origin = FocusOrigin.Programmatic });
             return () => scope.Slots.Unregister(entry);
         }, Index);
         return input;
@@ -356,7 +417,7 @@ internal static class InputOtpParts
 
     internal static void HandleInput(InputEvent e, InputOTP.Scope scope, int index)
     {
-        if (scope.Disabled || e.DefaultPrevented) return;
+        if (scope.Disabled || scope.ReadOnly || e.DefaultPrevented) return;
         string oldText = scope.CharAt(index);
         string newText = e.Value ?? "";
         if (string.Equals(oldText, newText, StringComparison.Ordinal))
@@ -373,13 +434,9 @@ internal static class InputOtpParts
             return;
         }
 
-        string inserted;
-        if (oldText.Length > 0 && newText.Length > oldText.Length && newText.StartsWith(oldText, StringComparison.Ordinal))
-            inserted = newText.Substring(oldText.Length);
-        else if (oldText.Length > 0 && newText.Length > oldText.Length && newText.EndsWith(oldText, StringComparison.Ordinal))
-            inserted = newText.Substring(0, newText.Length - oldText.Length);
-        else
-            inserted = newText;
+        int capacity = scope.Capacity;
+        int caret = (e.CurrentTarget as InputElement)?.SelectionEnd ?? newText.Length;
+        string inserted = ExtractInserted(oldText, newText, caret);
 
         string filtered = Filter(inserted, scope.IsAllowed);
         if (filtered.Length == 0)
@@ -388,13 +445,41 @@ internal static class InputOtpParts
             return;
         }
 
-        int capacity = scope.Capacity;
-        string value = Place(scope.Value, index, filtered, capacity);
+        string oldValue = scope.Value;
+        string value = Place(oldValue, index, filtered, capacity);
         scope.SetValue(value);
 
-        int next = index + filtered.Length;
+        int next = Math.Min(index, oldValue.Length) + filtered.Length;
         if (capacity > 0 && next > capacity - 1) next = capacity - 1;
         scope.FocusSlot(next);
+    }
+
+    /// <summary>
+    /// Returns the text the user typed or pasted into a slot. A slot holds one character that is always replaced (the
+    /// input-otp model selects the slot's character), so the old character is stripped from whichever side of the
+    /// insertion it remained on: text inserted before it (caret right after the insertion) or after it (caret at the end).
+    /// </summary>
+    static string ExtractInserted(string oldText, string newText, int caret)
+    {
+        if (oldText.Length == 0 || newText.Length <= oldText.Length)
+            return newText;
+
+        int delta = newText.Length - oldText.Length;
+        bool startsWithOld = newText.StartsWith(oldText, StringComparison.Ordinal);
+        bool endsWithOld = newText.EndsWith(oldText, StringComparison.Ordinal);
+
+        // Inserted before the existing character: "1" + paste "234" at caret 0 -> "2341" with the caret at 3.
+        if (endsWithOld && caret == delta && !(startsWithOld && caret == newText.Length))
+            return newText.Substring(0, delta);
+
+        // Inserted after the existing character (the caret sits at the end): "1" + "23" -> "123".
+        if (startsWithOld)
+            return newText.Substring(oldText.Length);
+
+        if (endsWithOld)
+            return newText.Substring(0, delta);
+
+        return newText;
     }
 
     internal static void HandleKey(KeyEvent e, InputOTP.Scope scope, int index)
@@ -406,6 +491,7 @@ internal static class InputOtpParts
         {
             case "Backspace":
                 e.PreventDefault();
+                if (scope.ReadOnly) return;
                 if (index < scope.Value.Length)
                 {
                     scope.SetValue(RemoveAt(scope.Value, index));
@@ -420,6 +506,7 @@ internal static class InputOtpParts
 
             case "Delete":
                 e.PreventDefault();
+                if (scope.ReadOnly) return;
                 if (index < scope.Value.Length) scope.SetValue(RemoveAt(scope.Value, index));
                 scope.FocusSlot(index);
                 return;

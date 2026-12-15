@@ -31,6 +31,11 @@ public sealed partial class Select : Component
     public bool Required { get; set; }
     public NodeList? Children { get; set; }
 
+    public string? FormControlId { get; set; }
+    public string? FormDescribedBy { get; set; }
+    public bool? FormInvalid { get; set; }
+    public Action? FormOnBlur { get; set; }
+
     protected override Node Build()
     {
         string value = _scope.Selection.Sync(Value is not null, Value ?? "", DefaultValue, ValueChanged + OnValueChange);
@@ -46,7 +51,7 @@ public sealed partial class Select : Component
             return null;
         }, Disabled, Open.HasValue);
 
-        return Provide(new SelectContext(_scope, value, Disabled, Required), new PopoverPrimitive.Root
+        return Provide(new SelectContext(_scope, value, Disabled, Required, FormControlId, FormDescribedBy, FormInvalid, FormOnBlur), new PopoverPrimitive.Root
         {
             Open = open,
             OnOpenChange = SetOpen,
@@ -70,7 +75,8 @@ internal sealed class SelectScope
     public SelectContent? Content;
 }
 
-internal readonly record struct SelectContext(SelectScope Scope, string Value, bool Disabled, bool Required);
+internal readonly record struct SelectContext(SelectScope Scope, string Value, bool Disabled, bool Required,
+    string? FormControlId = null, string? FormDescribedBy = null, bool? FormInvalid = null, Action? FormOnBlur = null);
 
 internal static class SelectParts
 {

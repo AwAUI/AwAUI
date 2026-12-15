@@ -1014,7 +1014,7 @@ public class MenuFamilyTests
     // ------------------------------------------------------------ Accordion / Tabs
 
     [Fact]
-    public void Accordion_only_reports_aria_disabled_for_a_disabled_item()
+    public void Accordion_non_collapsible_open_trigger_is_aria_disabled_but_stays_focusable()
     {
         var h = Harness(() => new Accordion
         {
@@ -1040,7 +1040,7 @@ public class MenuFamilyTests
         });
 
         var triggers = Slots(h, "accordion-trigger");
-        Assert.Null(A(triggers[0], "aria-disabled"));
+        Assert.Equal("true", A(triggers[0], "aria-disabled"));
         Assert.Equal("true", A(triggers[1], "aria-disabled"));
 
         // Radix exposes the orientation and open state on the item, header and trigger, and
@@ -1058,9 +1058,10 @@ public class MenuFamilyTests
         Assert.Equal("", A(triggers[1], "data-disabled"));
         Assert.Equal("closed", A(triggers[1].Parent!, "data-state"));
 
+        Assert.True(triggers[0].IsFocusable);
         h.Click(triggers[0]);
         Assert.Equal("true", A(triggers[0], "aria-expanded"));
-        Assert.Null(A(triggers[0], "aria-disabled"));
+        Assert.Equal("true", A(triggers[0], "aria-disabled"));
     }
 
     [Fact]

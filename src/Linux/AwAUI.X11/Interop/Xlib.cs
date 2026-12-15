@@ -70,6 +70,13 @@ internal static unsafe class Xlib
     public static extern int XGrabPointer(IntPtr display, ulong grabWindow, int ownerEvents, uint eventMask,
         int pointerMode, int keyboardMode, ulong confineTo, ulong cursor, ulong time);
     [DllImport(Lib, ExactSpelling = true)] public static extern int XUngrabPointer(IntPtr display, ulong time);
+    /// <summary>被动键盘抓取（全局快捷键，design/59 D95）。他人已抓取同一组合时异步产生 BadAccess。</summary>
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern int XGrabKey(IntPtr display, int keycode, uint modifiers, ulong grabWindow, int ownerEvents,
+        int pointerMode, int keyboardMode);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int XUngrabKey(IntPtr display, int keycode, uint modifiers, ulong grabWindow);
+    /// <summary>KeyCode XKeysymToKeycode(Display*, KeySym)：当前键盘映射下产生该 keysym 的 keycode；没有时为 0。</summary>
+    [DllImport(Lib, ExactSpelling = true)] public static extern byte XKeysymToKeycode(IntPtr display, ulong keysym);
     /// <summary>Bool XQueryPointer(...)：指针不在该窗口上时返回 0（child 仍为窗口树中的子窗口）。</summary>
     [DllImport(Lib, ExactSpelling = true)]
     public static extern int XQueryPointer(IntPtr display, ulong window, ulong* rootReturn, ulong* childReturn,

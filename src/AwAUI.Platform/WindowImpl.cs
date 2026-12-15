@@ -97,6 +97,36 @@ public abstract class WindowImpl : IDisposable
     /// <summary>安全区（刘海、圆角、软键盘占位），逻辑像素；桌面通常为 <see cref="Thickness.Zero"/>。</summary>
     public virtual Thickness SafeAreaInsets => Thickness.Zero;
 
+    /// <summary>
+    /// 当前窗口启用的系统级背景材质（design/58，D89）；不支持的平台始终返回 <see cref="WindowBackdrop.None"/>。
+    /// </summary>
+    public virtual WindowBackdrop Backdrop => WindowBackdrop.None;
+
+    /// <summary>
+    /// 运行时切换操作系统级背景材质（Mica / Acrylic / Vibrancy）。平台不支持时返回 false。
+    /// </summary>
+    public virtual bool SetBackdrop(WindowBackdrop backdrop) => false;
+
+    /// <summary>
+    /// 扩展客户区模式（<see cref="WindowDecorations.ExtendClientArea"/>）下原生标题栏与系统按钮占用的安全内边距（逻辑像素）。
+    /// 例如 macOS 上 <see cref="Thickness.Left"/> 对应交通灯（红绿灯）区域宽度、<see cref="Thickness.Top"/> 对应标题栏高度；
+    /// 非扩展模式或由应用自绘按钮的平台通常为 <see cref="Thickness.Zero"/>。
+    /// </summary>
+    public virtual Thickness TitleBarInsets => Thickness.Zero;
+
+    /// <summary>
+    /// 在指定客户区逻辑坐标处弹出操作系统原生窗口菜单（Win32 系统菜单、Wayland <c>xdg_toplevel.show_window_menu</c> 等，design/58）。
+    /// <paramref name="clientPosition"/> 为 null 时使用当前指针或窗口默认位置；平台不支持时返回 false。
+    /// </summary>
+    public virtual bool ShowSystemMenu(Point? clientPosition = null) => false;
+
+    /// <summary>
+    /// 非客户区命中测试回调（design/58，D90）：输入客户区逻辑坐标，返回该点应由系统解释的窗口区域
+    /// （如 <see cref="WindowHitTestKind.Caption"/>、<see cref="WindowHitTestKind.MaximizeButton"/>）。
+    /// 为 null 或返回 <see cref="WindowHitTestKind.Default"/> 时按平台默认规则处理。
+    /// </summary>
+    public Func<Point, WindowHitTestKind>? NonClientHitTest { get; set; }
+
     /// <summary>请求平台重绘指定区域（屏幕逻辑坐标；空矩形表示整窗）。默认忽略，由平台按自身帧机制处理。</summary>
     public virtual void Invalidate(in Rect rect) { }
 

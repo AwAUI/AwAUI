@@ -211,6 +211,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         if (ReferenceEquals(_activeDragSource, source)) _activeDragSource = null;
     }
 
+    GlobalHotKeyService? _hotKeys;
+
     public override T? GetService<T>() where T : class
     {
         if (this is T self) return self;
@@ -223,6 +225,12 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         }
         if (typeof(T) == typeof(NotificationService))
             return Notifications as T;
+        // Wayland 不开放传统全局键盘抓取：安全降级占位（后续接 xdg-desktop-portal GlobalShortcuts，design/59 D95）
+        if (typeof(T) == typeof(GlobalHotKeyService))
+            return (T)(object)(_hotKeys ??= new LinuxUnsupportedGlobalHotKeyService());
+        // 激活 / 首选项 / 安全存储是进程级单例；Linux 安全存储默认为 0600 用户隔离文件（design/59，D94–D97）
+        if (DesktopServices.GetService<T>(this) is { } desktop)
+            return desktop;
         return Clipboard as T ?? Screens as T ?? Notifications as T;
     }
 

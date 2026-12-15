@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    GNU gettext .po 格式独立包：msgctxt、msgid_plural / msgstr[n]（按 Plural-Forms 表达式选择）、多行拼接与转义，默认跳过 fuzzy 条目。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Localization.Po</RootNamespace>
+    <Description>GNU gettext .po localization format for AwAUI: msgctxt, plural forms with Plural-Forms expressions, multi-line strings and escapes.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AwAUI.Localization/AwAUI.Localization.csproj" />
+  </ItemGroup>
+</Project>

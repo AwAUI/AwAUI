@@ -71,6 +71,29 @@ public class AgentDebugTests
     }
 
     [Fact]
+    public void Invalid_early_expectation_is_not_silently_replaced_by_a_later_one()
+    {
+        var result = CliHarness.Run("debug", "verify", "#target", "--since", Guid.NewGuid().ToString("N") + ":1",
+            "--expect", "bad", "--expect", "height=20", "--json");
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("invalid_arguments", result.Output);
+    }
+
+    [Theory]
+    [InlineData("trace", "start", "--label", "no")]
+    [InlineData("trace", "stop", "--baseline", "1")]
+    [InlineData("memory", "diff", "--baseline", "2")]
+    [InlineData("memory", "diff", "--baseline", "1", "--current", "1")]
+    [InlineData("memory", "take", "--label", " ")]
+    [InlineData("memory", "forceGc")]
+    public void Invalid_capture_never_contacts_a_window(params string[] args)
+    {
+        var result = CliHarness.Run(["debug", .. args, "--session", Guid.NewGuid().ToString("N"), "--json"]);
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("invalid_arguments", result.Output);
+    }
+
+    [Fact]
     public void Discovery_filters_projects_and_requires_a_window_choice()
     {
         using var temp = new TempDirectory();
@@ -82,6 +105,17 @@ public class AgentDebugTests
             File.WriteAllText(one.Marker, JsonSerializer.Serialize(one, AgentJson.Default.AgentWindow));
             File.WriteAllText(two.Marker, JsonSerializer.Serialize(two, AgentJson.Default.AgentWindow));
             run.Append("test line");
+            var list = CliHarness.Run("debug", "sessions", "--project", temp.Path, "--json");
+            Assert.Equal(0, list.ExitCode);
+            using var result = JsonDocument.Parse(list.Output);
+            var sessions = result.RootElement.GetProperty("sessions");
+            Assert.Equal(2, sessions.GetArrayLength());
+            Assert.Contains(one.Id, list.Output);
+            Assert.Contains(two.Id, list.Output);
+            Assert.DoesNotContain("test line", list.Output);
+            var noChoice = CliHarness.Run("debug", "metrics", "--project", temp.Path, "--json");
+            Assert.NotEqual(0, noChoice.ExitCode);
+            Assert.Contains("multiple_windows", noChoice.Output);
             var ambiguous = CliHarness.Run("debug", "logs", "--project", temp.Path);
             Assert.NotEqual(0, ambiguous.ExitCode);
             Assert.Contains(two.Id, ambiguous.Error);

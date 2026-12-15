@@ -3,7 +3,12 @@
 @code {
     const string FallbackClass = "flex size-full items-center justify-center rounded-full bg-muted text-sm text-muted-foreground group-data-[size=sm]/avatar:text-xs";
     readonly Ref<Element> _fallback = new();
+    readonly State<bool> _delayElapsed = new(false);
+    IDisposable? _delayTimer;
+    int _delayVersion;
 
+    /// <summary>Optional delay in milliseconds before showing the fallback while an image is loading.</summary>
+    public int DelayMs { get; set; }
     public string? Class { get; set; }
     public string? Style { get; set; }
     public Ref<Element>? Ref { get; set; }
@@ -14,10 +19,48 @@
     {
         var presentation = Use<Avatar.ImagePresentation>();
         var reference = Ref ?? _fallback;
-        UseEffect(() => presentation.TrackFallback(reference), presentation, reference);
+        int delayMs = DelayMs;
+        bool canShow = delayMs <= 0 || _delayElapsed.Value;
+
+        UseEffect(() =>
+        {
+            CancelDelay();
+            if (delayMs <= 0)
+            {
+                if (!_delayElapsed.Peek()) _delayElapsed.Value = true;
+                return null;
+            }
+            if (Root?.Clock is not { } clock)
+            {
+                if (!_delayElapsed.Peek()) _delayElapsed.Value = true;
+                return null;
+            }
+            if (_delayElapsed.Peek()) _delayElapsed.Value = false;
+            int version = ++_delayVersion;
+            _delayTimer = clock.Schedule(TimeSpan.FromMilliseconds(delayMs), () =>
+            {
+                if (version != _delayVersion) return;
+                _delayTimer = null;
+                _delayElapsed.Value = true;
+            });
+            return () => CancelDelay();
+        }, delayMs);
+
+        UseEffect(() => canShow ? presentation.TrackFallback(reference) : null, presentation, reference, canShow);
+
+        if (!canShow) return new Fragment();
 
         var fallback = new Div { Style = Style, Ref = reference, Children = Children ?? new NodeList() };
         fallback.MergeAttributes(VisualPart.Attributes("avatar-fallback", FallbackClass, Class, Rest));
         return fallback;
     }
+
+    void CancelDelay()
+    {
+        _delayVersion++;
+        _delayTimer?.Dispose();
+        _delayTimer = null;
+    }
+
+    protected override void OnUnmount() => CancelDelay();
 }

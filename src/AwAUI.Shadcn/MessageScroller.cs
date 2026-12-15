@@ -24,12 +24,12 @@ internal sealed class MessageScrollerScope
 
     internal bool AutoFollow = true;
 
-    internal void Sync()
+    internal void Sync(bool updateFollow = true)
     {
         double max = Controller.MaxOffset.Y;
         double offset = Controller.Offset.Y;
         bool atEnd = max - offset <= 1;
-        Follow = atEnd;
+        if (updateFollow) Follow = atEnd;
         AtEnd.Value = atEnd;
         AtStart.Value = offset <= 1;
     }
@@ -82,6 +82,7 @@ public sealed partial class MessageScrollerViewport : Component
         "overscroll-contain contain-content data-autoscrolling:scrollbar-none data-pending-scroll:invisible";
 
     MessageScrollerScope _scope = null!;
+    double _lastMax;
 
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
@@ -102,11 +103,36 @@ public sealed partial class MessageScrollerViewport : Component
         return viewport;
     }
 
-    protected override void OnMount() => _scope.Controller.Scrolled += OnScrolled;
+    protected override void OnMount()
+    {
+        _scope.Controller.Scrolled += OnScrolled;
+        if (Root is not null) Root.LayoutCompleted += OnLayoutCompleted;
+    }
 
-    protected override void OnUnmount() => _scope.Controller.Scrolled -= OnScrolled;
+    protected override void OnUnmount()
+    {
+        _scope.Controller.Scrolled -= OnScrolled;
+        if (Root is not null) Root.LayoutCompleted -= OnLayoutCompleted;
+    }
 
     void OnScrolled(ScrollEvent e) => _scope.Sync();
+
+    void OnLayoutCompleted(UIRoot root)
+    {
+        // Content can also grow without this viewport rebuilding (a streaming message with its own state). Follow that
+        // growth too, unless the user is actively scrolling or has scrolled away from the end.
+        var controller = _scope.Controller;
+        double max = controller.MaxOffset.Y;
+        bool grew = max > _lastMax + 0.5;
+        _lastMax = max;
+        if (grew && _scope.AutoFollow && _scope.Follow && !controller.IsScrolling && max - controller.Offset.Y > 0.5)
+        {
+            controller.JumpTo(controller.Offset.X, max);
+            _scope.Sync();
+            return;
+        }
+        _scope.Sync(updateFollow: false);
+    }
 
     void FollowToEnd()
     {
@@ -116,6 +142,7 @@ public sealed partial class MessageScrollerViewport : Component
             double max = controller.MaxOffset.Y;
             if (max - controller.Offset.Y > 0.5) controller.JumpTo(controller.Offset.X, max);
         }
+        _lastMax = controller.MaxOffset.Y;
         _scope.Sync();
     }
 }
@@ -170,6 +197,8 @@ public sealed partial class MessageScrollerButton : Component
     public MessageScrollerDirection Direction { get; set; } = MessageScrollerDirection.End;
     public ButtonVariant? Variant { get; set; }
     public ButtonSize? Size { get; set; }
+    /// <summary>When true (default), animates scrolling smoothly unless reduced motion is active.</summary>
+    public bool Smooth { get; set; } = true;
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
@@ -187,94 +216,56 @@ public sealed partial class MessageScrollerButton : Component
             TabIndex = active ? 0 : -1,
             Children = Children ?? DefaultChildren(),
         };
-        var classes = DefaultClass + " " + MessageScrollerButtonParts.VariantClasses(variant, size);
+        var classes = TailwindMerge.Cn(Button.VariantsClass(variant, size), DefaultClass);
         var node = TabsParts.Style(button, "message-scroller-button", classes, Class, Rest);
         node.Attributes["type"] = "button";
         node.Attributes["data-direction"] = Direction == MessageScrollerDirection.Start ? "start" : "end";
-        node.Attributes["data-variant"] = MessageScrollerButtonParts.VariantName(variant);
-        node.Attributes["data-size"] = MessageScrollerButtonParts.SizeName(size);
+        node.Attributes["data-variant"] = variant switch
+        {
+            ButtonVariant.Destructive => "destructive",
+            ButtonVariant.Outline => "outline",
+            ButtonVariant.Secondary => "secondary",
+            ButtonVariant.Ghost => "ghost",
+            ButtonVariant.Link => "link",
+            _ => "default",
+        };
+        node.Attributes["data-size"] = size switch
+        {
+            ButtonSize.Xs => "xs",
+            ButtonSize.Sm => "sm",
+            ButtonSize.Lg => "lg",
+            ButtonSize.Icon => "icon",
+            ButtonSize.IconXs => "icon-xs",
+            ButtonSize.IconSm => "icon-sm",
+            ButtonSize.IconLg => "icon-lg",
+            _ => "default",
+        };
         node.Attributes["data-active"] = TabsParts.Bool(active);
 
         TabsParts.Activate(button, () =>
         {
             var controller = _scope.Controller;
-            if (Direction == MessageScrollerDirection.End)
-            {
-                _scope.Follow = true;
-                controller.JumpTo(controller.Offset.X, controller.MaxOffset.Y);
-            }
+            bool toEnd = Direction == MessageScrollerDirection.End;
+            _scope.Follow = toEnd;
+            double targetY = toEnd ? controller.MaxOffset.Y : 0;
+            bool reducedMotion = Root?.RootElement.GetAttribute("data-aw-reduced-motion") == "true"
+                || (Root?.Pipeline is RenderPipeline pipeline && pipeline.StyleEngine.Environment.Media.PrefersReducedMotion);
+            if (Smooth && Root?.Clock is not null && !reducedMotion)
+                _ = controller.ScrollTo(controller.Offset.X, targetY);
             else
-            {
-                _scope.Follow = false;
-                controller.JumpTo(controller.Offset.X, 0);
-            }
+                controller.JumpTo(controller.Offset.X, targetY);
         });
         return node;
     }
 
     NodeList DefaultChildren()
     {
-        var glyph = StaticParts.Glyph(LucideIcons.ChevronDown, "size-4");
+        var glyph = StaticParts.Glyph(LucideIcons.ArrowDown, "size-4");
         glyph.Attributes["data-slot"] = "message-scroller-button-icon";
         var text = new Span(Direction == MessageScrollerDirection.Start ? "Scroll to start" : "Scroll to end")
         {
             Class = "sr-only",
         };
         return new NodeList { glyph, text };
-    }
-}
-
-internal static class MessageScrollerButtonParts
-{
-    internal static string VariantName(ButtonVariant variant) => variant switch
-    {
-        ButtonVariant.Destructive => "destructive",
-        ButtonVariant.Outline => "outline",
-        ButtonVariant.Secondary => "secondary",
-        ButtonVariant.Ghost => "ghost",
-        ButtonVariant.Link => "link",
-        _ => "default",
-    };
-
-    internal static string SizeName(ButtonSize size) => size switch
-    {
-        ButtonSize.Xs => "xs",
-        ButtonSize.Sm => "sm",
-        ButtonSize.Lg => "lg",
-        ButtonSize.Icon => "icon",
-        ButtonSize.IconXs => "icon-xs",
-        ButtonSize.IconSm => "icon-sm",
-        ButtonSize.IconLg => "icon-lg",
-        _ => "default",
-    };
-
-    internal static string VariantClasses(ButtonVariant variant, ButtonSize size)
-    {
-        const string Base =
-            "inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap " +
-            "transition-all outline-none select-none focus-visible:border-ring focus-visible:ring-[3px] " +
-            "focus-visible:ring-ring/50 active:translate-y-px disabled:pointer-events-none disabled:opacity-50 " +
-            "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
-        string variantClasses = variant switch
-        {
-            ButtonVariant.Destructive => "bg-destructive text-white hover:bg-destructive/90",
-            ButtonVariant.Outline => "border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
-            ButtonVariant.Secondary => "bg-secondary text-secondary-foreground hover:bg-secondary/80",
-            ButtonVariant.Ghost => "hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50",
-            ButtonVariant.Link => "text-primary underline-offset-4 hover:underline",
-            _ => "bg-primary text-primary-foreground hover:bg-primary/90",
-        };
-        string sizeClasses = size switch
-        {
-            ButtonSize.Xs => "h-6 gap-1 rounded-md px-2 text-xs has-[>svg]:px-1.5 [&_svg:not([class*='size-'])]:size-3",
-            ButtonSize.Sm => "h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5",
-            ButtonSize.Lg => "h-10 rounded-md px-6 has-[>svg]:px-4",
-            ButtonSize.Icon => "size-9",
-            ButtonSize.IconXs => "size-6 rounded-md [&_svg:not([class*='size-'])]:size-3",
-            ButtonSize.IconSm => "size-8",
-            ButtonSize.IconLg => "size-10",
-            _ => "h-9 px-4 py-2 has-[>svg]:px-3",
-        };
-        return TailwindMerge.Cn(Base, variantClasses, sizeClasses);
     }
 }

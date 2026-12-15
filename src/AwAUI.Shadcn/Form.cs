@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using AwAUI.Controls.Primitives;
 using AwAUI.Tailwind;
 using AwAUI.UI;
@@ -23,6 +25,22 @@ namespace AwAUI.Shadcn;
 /// </summary>
 public delegate string? FormValidator(string? value);
 
+/// <summary>When <see cref="FormController"/> automatically runs field validators.</summary>
+public enum FormValidationMode
+{
+    /// <summary>Validate on submit, then revalidate changed fields after the first submit (default).</summary>
+    OnSubmit,
+
+    /// <summary>Validate each field when it loses focus (blur), and on submit.</summary>
+    OnBlur,
+
+    /// <summary>Validate each field on every value change, and on submit.</summary>
+    OnChange,
+
+    /// <summary>Validate a field on blur and on every change once it has been touched, and on submit.</summary>
+    OnTouched,
+}
+
 /// <summary>Ready-made <see cref="FormValidator"/> factories. Combine them in <see cref="FormField.Validators"/>.</summary>
 public static class FormValidators
 {
@@ -30,7 +48,7 @@ public static class FormValidators
     public static FormValidator Required(string message = "This field is required.") =>
         value => string.IsNullOrWhiteSpace(value) ? message : null;
 
-    /// <summary>Fails when the trimmed value is shorter than <paramref name="length"/>.</summary>
+    /// <summary>Fails when the value is shorter than <paramref name="length"/>.</summary>
     public static FormValidator MinLength(int length, string? message = null)
     {
         if (length < 0) throw new ArgumentOutOfRangeException(nameof(length));
@@ -59,9 +77,12 @@ public static class FormValidators
         };
     }
 
-    /// <summary>A pragmatic e-mail check (non-empty local part, one <c>@</c>, dotted domain).</summary>
+    /// <summary>
+    /// A pragmatic e-mail check (non-empty local part, one <c>@</c>, dotted domain).
+    /// Empty or whitespace values pass so optional fields work; compose with <see cref="Required"/> when mandatory.
+    /// </summary>
     public static FormValidator Email(string message = "Enter a valid e-mail address.") =>
-        value => string.IsNullOrWhiteSpace(value) || !s_email.IsMatch(value!) ? message : null;
+        value => string.IsNullOrWhiteSpace(value) || s_email.IsMatch(value!) ? null : message;
 
     /// <summary>Wraps an arbitrary predicate and message.</summary>
     public static FormValidator Custom(Func<string?, bool> isValid, string message)
@@ -103,10 +124,13 @@ public sealed class FormFieldState
     /// <summary>Whether the user has changed the value.</summary>
     public bool IsDirty { get; internal set; }
 
+    /// <summary>Whether the field has been blurred (touched) by the user.</summary>
+    public bool IsTouched { get; internal set; }
+
     /// <summary>Whether the containing form has been submitted at least once.</summary>
     public bool IsSubmitted { get; internal set; }
 
-    internal string InitialValue { get; }
+    internal string InitialValue { get; set; }
 
     internal IReadOnlyList<FormValidator>? Validators { get; set; }
 
@@ -129,6 +153,9 @@ public sealed class FormController
     readonly Dictionary<string, FormFieldState> _fields = new(StringComparer.Ordinal);
     readonly State<long> _revision = new(0L);
 
+    /// <summary>When field validators run automatically. Defaults to <see cref="FormValidationMode.OnSubmit"/>.</summary>
+    public FormValidationMode ValidationMode { get; set; } = FormValidationMode.OnSubmit;
+
     /// <summary>Invoked after every <see cref="Submit"/>, on success and on failure.</summary>
     public Action<FormController>? Submitted { get; set; }
 
@@ -138,8 +165,31 @@ public sealed class FormController
     /// <summary>Invoked after a <see cref="Submit"/> that found at least one error.</summary>
     public Action<FormController>? SubmitFailed { get; set; }
 
+    /// <summary>Optional async handler awaited by <see cref="SubmitAsync"/> when validation succeeds.</summary>
+    public Func<FormController, Task>? OnSubmitAsync { get; set; }
+
     /// <summary>Whether the form has been submitted at least once.</summary>
     public bool IsSubmitted { get; private set; }
+
+    /// <summary>Whether an async submission via <see cref="SubmitAsync"/> is currently running.</summary>
+    public bool IsSubmitting { get; private set; }
+
+    /// <summary>Total number of times <see cref="Submit"/> or <see cref="SubmitAsync"/> has been called since mount or the last reset.</summary>
+    public int SubmitCount { get; private set; }
+
+    /// <summary>Whether any registered field has been modified by the user.</summary>
+    public bool IsDirty
+    {
+        get
+        {
+            foreach (var entry in _fields.Values)
+                if (entry.IsDirty) return true;
+            return false;
+        }
+    }
+
+    /// <summary>Whether no registered field currently has an error.</summary>
+    public bool IsValid => !HasErrors;
 
     /// <summary>Whether any field currently has an error.</summary>
     public bool HasErrors
@@ -210,8 +260,8 @@ public sealed class FormController
     public string? GetError(string name) => _fields.TryGetValue(name, out var state) ? state.Error : null;
 
     /// <summary>
-    /// Updates a field value. After the first submit the field is revalidated immediately; before that the error stays
-    /// unchanged. Calls the field's <c>ValueChanged</c> callback and schedules a rebuild when the value actually changed.
+    /// Updates a field value. Revalidates according to <see cref="ValidationMode"/> (and always after the first submit).
+    /// Calls the field's <c>ValueChanged</c> callback and schedules a rebuild when the value actually changed.
     /// </summary>
     public void SetValue(string name, string? value)
     {
@@ -220,8 +270,44 @@ public sealed class FormController
         if (string.Equals(state.Value, value, StringComparison.Ordinal)) return;
         state.Value = value;
         state.IsDirty = true;
-        if (IsSubmitted || state.IsSubmitted) ValidateField(state);
+        if (ShouldValidateOnChange(state)) ValidateField(state);
         state.ValueChanged?.Invoke(value);
+        Bump();
+    }
+
+    /// <summary>Synchronizes a controlled external value into the model without spuriously marking the initial value dirty.</summary>
+    internal void SyncExternalValue(string name, string? value)
+    {
+        if (name is null || !_fields.TryGetValue(name, out var state)) return;
+        value ??= "";
+        if (string.Equals(state.Value, value, StringComparison.Ordinal)) return;
+        state.Value = value;
+        state.IsDirty = !string.Equals(value, state.InitialValue, StringComparison.Ordinal);
+        if (ShouldValidateOnChange(state)) ValidateField(state);
+        Bump();
+    }
+
+    /// <summary>Marks a field as touched (typically on blur) and validates it when <see cref="ValidationMode"/> is <see cref="FormValidationMode.OnBlur"/> or <see cref="FormValidationMode.OnTouched"/>.</summary>
+    public void Touch(string name)
+    {
+        if (name is null || !_fields.TryGetValue(name, out var state)) return;
+        bool changed = !state.IsTouched;
+        state.IsTouched = true;
+        if (ValidationMode is FormValidationMode.OnBlur or FormValidationMode.OnTouched || IsSubmitted || state.IsSubmitted)
+        {
+            string? before = state.Error;
+            ValidateField(state);
+            if (!string.Equals(before, state.Error, StringComparison.Ordinal)) changed = true;
+        }
+        if (changed) Bump();
+    }
+
+    /// <summary>Manually sets or clears the error message for a field (for example server-side errors).</summary>
+    public void SetError(string name, string? message)
+    {
+        if (name is null || !_fields.TryGetValue(name, out var state)) return;
+        if (string.Equals(state.Error, message, StringComparison.Ordinal)) return;
+        state.Error = message;
         Bump();
     }
 
@@ -249,6 +335,7 @@ public sealed class FormController
     public bool Submit()
     {
         IsSubmitted = true;
+        SubmitCount++;
         foreach (var state in _fields.Values)
         {
             state.IsSubmitted = true;
@@ -262,6 +349,45 @@ public sealed class FormController
         return valid;
     }
 
+    /// <summary>
+    /// Validates and runs an asynchronous submit handler while setting <see cref="IsSubmitting"/> to <c>true</c>.
+    /// Returns <c>false</c> when validation fails or a submission is already in flight.
+    /// </summary>
+    public async Task<bool> SubmitAsync(Func<FormController, Task>? onValid = null)
+    {
+        if (IsSubmitting) return false;
+        IsSubmitted = true;
+        SubmitCount++;
+        foreach (var state in _fields.Values)
+        {
+            state.IsSubmitted = true;
+            ValidateField(state);
+        }
+        bool valid = ErrorCount == 0;
+        if (!valid)
+        {
+            Bump();
+            Submitted?.Invoke(this);
+            SubmitFailed?.Invoke(this);
+            return false;
+        }
+        IsSubmitting = true;
+        Bump();
+        try
+        {
+            Submitted?.Invoke(this);
+            SubmitSucceeded?.Invoke(this);
+            var handler = onValid ?? OnSubmitAsync;
+            if (handler is not null) await handler(this);
+        }
+        finally
+        {
+            IsSubmitting = false;
+            Bump();
+        }
+        return true;
+    }
+
     /// <summary>Clears every error. The submitted flag and values stay.</summary>
     public void ClearErrors()
     {
@@ -270,18 +396,34 @@ public sealed class FormController
     }
 
     /// <summary>Restores the initial values and clears errors and the submitted flag.</summary>
-    public void Reset()
+    public void Reset() => Reset(null);
+
+    /// <summary>
+    /// Restores the initial values (optionally replacing them with <paramref name="values"/>) and clears errors,
+    /// dirty/touched flags, and the submission state.
+    /// </summary>
+    public void Reset(IReadOnlyDictionary<string, string>? values)
     {
         foreach (var state in _fields.Values)
         {
+            if (values is not null && values.TryGetValue(state.Name, out var next))
+                state.InitialValue = next ?? "";
             state.Value = state.InitialValue;
             state.Error = null;
             state.IsDirty = false;
+            state.IsTouched = false;
             state.IsSubmitted = false;
         }
         IsSubmitted = false;
+        SubmitCount = 0;
         Bump();
     }
+
+    bool ShouldValidateOnChange(FormFieldState state) =>
+        ValidationMode == FormValidationMode.OnChange
+        || (ValidationMode == FormValidationMode.OnTouched && state.IsTouched)
+        || IsSubmitted
+        || state.IsSubmitted;
 
     void Bump() => _revision.Value = _revision.Peek() + 1;
 
@@ -317,8 +459,14 @@ public sealed partial class Form : Component
     /// <summary>The form model. When omitted, the component creates and owns one.</summary>
     public FormController? Controller { get; set; }
 
+    /// <summary>Assigned to <see cref="FormController.ValidationMode"/> when set.</summary>
+    public FormValidationMode? ValidationMode { get; set; }
+
     /// <summary>Assigned to <see cref="FormController.Submitted"/> when set.</summary>
     public Action<FormController>? OnSubmit { get; set; }
+
+    /// <summary>Assigned to <see cref="FormController.OnSubmitAsync"/> when set.</summary>
+    public Func<FormController, Task>? OnSubmitAsync { get; set; }
 
     /// <summary>Assigned to <see cref="FormController.SubmitSucceeded"/> when set.</summary>
     public Action<FormController>? OnValid { get; set; }
@@ -331,7 +479,9 @@ public sealed partial class Form : Component
     protected override Node Build()
     {
         var controller = Controller ?? _controller;
+        if (ValidationMode is { } mode) controller.ValidationMode = mode;
         if (OnSubmit is not null) controller.Submitted = OnSubmit;
+        if (OnSubmitAsync is not null) controller.OnSubmitAsync = OnSubmitAsync;
         if (OnValid is not null) controller.SubmitSucceeded = OnValid;
         if (OnInvalid is not null) controller.SubmitFailed = OnInvalid;
         return Provide(new Scope(controller), new Fragment(Children ?? new NodeList()));
@@ -368,6 +518,9 @@ public sealed partial class FormField : Component
     /// <summary>Validation rules, run in order; the first non-null message wins.</summary>
     public IReadOnlyList<FormValidator>? Validators { get; set; }
 
+    /// <summary>When true, unregisters the field from the <see cref="FormController"/> when this component unmounts.</summary>
+    public bool ShouldUnregister { get; set; }
+
     public NodeList? Children { get; set; }
 
     protected override Node Build()
@@ -375,13 +528,22 @@ public sealed partial class FormField : Component
         var form = Use<Form.Scope>();
         var controller = form.Controller;
         _ = controller.Revision;
-        var state = controller.Register(Name, DefaultValue, Validators);
+        var state = controller.Register(Name, Value ?? DefaultValue, Validators);
         state.ValueChanged = ValueChanged;
         UseEffect(() =>
         {
-            if (Value is not null) controller.SetValue(Name, Value);
+            if (Value is not null) controller.SyncExternalValue(Name, Value);
             return null;
         }, Value, Name);
+        UseEffect(() =>
+        {
+            string fieldName = Name;
+            bool unregister = ShouldUnregister;
+            return () =>
+            {
+                if (unregister) controller.Unregister(fieldName);
+            };
+        }, controller, Name, ShouldUnregister);
         return Provide(new FormFieldScope(controller, state), new Fragment(Children ?? new NodeList()));
     }
 }
@@ -432,13 +594,26 @@ internal sealed class FormItemScope(string id, Ref<Element> element)
     internal string MessageId => Id + "-form-item-message";
     internal Ref<Element> Element { get; } = element;
 
-    /// <summary>Focuses the first focusable control inside the item; used by the label's click fallback.</summary>
+    /// <summary>Focuses the control identified by <see cref="FormItemId"/> (or the first focusable control) and activates toggle controls.</summary>
     internal bool FocusControl(FocusOrigin origin)
     {
         if (Element.Current is not { } root) return false;
-        var control = FormParts.FirstFocusable(root);
-        if (control is null) return false;
-        return control.Focus(new FocusOptions { Origin = origin });
+        var control = FormParts.FindById(root, FormItemId) ?? FormParts.FirstFocusable(root);
+        // A composite control (radio group, toggle group, one-time code) carries the ID on a non-focusable container:
+        // focus its roving tab stop (the checked radio, the active item) without activating it, like a browser label.
+        bool composite = false;
+        if (control is { IsFocusable: false } container && FormParts.FirstTabStop(container) is { } tabStop)
+        {
+            control = tabStop;
+            composite = true;
+        }
+        if (control is null || !control.IsFocusable || !control.IsVisible || control.IsDisabled) return false;
+        if (composite) return control.Focus(new FocusOptions { Origin = origin });
+        if (!control.Focus(new FocusOptions { Origin = origin })) return false;
+        if (control is ButtonElement { Role: Role.CheckBox or Role.Switch or Role.Radio or Role.ComboBox }
+            || (control is ButtonElement && string.Equals(control.GetAttribute("data-slot"), "date-picker-trigger", StringComparison.Ordinal)))
+            root.Root?.Input.Activate(control);
+        return true;
     }
 }
 
@@ -498,10 +673,15 @@ public sealed partial class FormControl : Component
         UseEffect(() =>
         {
             if (GetRootElements() is not { Count: > 0 } roots) return null;
+            bool stampedId = false;
             foreach (var root in roots)
                 foreach (var input in FormParts.Inputs(root))
                 {
-                    input.SetAttributeOverride("id", id);
+                    if (!stampedId)
+                    {
+                        input.SetAttributeOverride("id", id);
+                        stampedId = true;
+                    }
                     input.SetAttributeOverride("aria-invalid", field.Error is null ? "false" : "true");
                     input.SetAttributeOverride("aria-describedby", describedBy);
                     input.SetAttributeOverride("data-form-control", "true");
@@ -524,13 +704,21 @@ public sealed partial class FormControl : Component
             case Switch toggleSwitch:
                 return BindSwitch(toggleSwitch, field, id, describedBy);
             case Select select:
-                return BindSelect(select, field);
+                return BindSelect(select, field, id, describedBy);
             case NativeSelect nativeSelect:
-                return BindNativeSelect(nativeSelect, field, describedBy);
+                return BindNativeSelect(nativeSelect, field, id, describedBy);
             case RadioGroup radioGroup:
-                return BindRadioGroup(radioGroup, field, describedBy);
+                return BindRadioGroup(radioGroup, field, id, describedBy);
             case Slider slider:
                 return BindSlider(slider, field, id, describedBy);
+            case Combobox combobox:
+                return BindCombobox(combobox, field, id, describedBy);
+            case DatePicker datePicker:
+                return BindDatePicker(datePicker, field, id, describedBy);
+            case InputOTP inputOtp:
+                return BindInputOtp(inputOtp, field, describedBy);
+            case ToggleGroup toggleGroup:
+                return BindToggleGroup(toggleGroup, field, id, describedBy);
             default:
                 // Custom control: keep it as-is; the effect above adds the IDs and ARIA to the first nested input.
                 return new Fragment(Children ?? new NodeList());
@@ -546,6 +734,10 @@ public sealed partial class FormControl : Component
         {
             Key = source.Key,
             Id = id,
+            Name = source.Name ?? field.Name,
+            Value = source.Value,
+            Required = source.Required,
+            Invalid = source.Invalid || field.Error is not null,
             Checked = isChecked,
             CheckedChanged = value =>
             {
@@ -571,6 +763,10 @@ public sealed partial class FormControl : Component
         {
             Key = source.Key,
             Id = id,
+            Name = source.Name ?? field.Name,
+            Value = source.Value,
+            Required = source.Required,
+            Invalid = source.Invalid || field.Error is not null,
             Checked = isChecked,
             CheckedChanged = value =>
             {
@@ -586,7 +782,7 @@ public sealed partial class FormControl : Component
         };
     }
 
-    static Select BindSelect(Select source, FormFieldScope field)
+    static Select BindSelect(Select source, FormFieldScope field, string id, string describedBy)
     {
         var external = source.ValueChanged + source.OnValueChange;
         return new Select
@@ -604,13 +800,18 @@ public sealed partial class FormControl : Component
             OnOpenChange = source.OnOpenChange,
             Disabled = source.Disabled,
             Required = source.Required,
+            FormControlId = id,
+            FormDescribedBy = describedBy,
+            FormInvalid = field.Error is not null,
+            FormOnBlur = () => field.Controller.Touch(field.Name),
             Children = source.Children,
         };
     }
 
-    static NativeSelect BindNativeSelect(NativeSelect source, FormFieldScope field, string describedBy)
+    static NativeSelect BindNativeSelect(NativeSelect source, FormFieldScope field, string id, string describedBy)
     {
         var attributes = FormParts.ControlAttributes(source.Rest, field, describedBy);
+        attributes["id"] ??= id;
         var external = source.ValueChanged + source.OnValueChange;
         return new NativeSelect
         {
@@ -627,18 +828,21 @@ public sealed partial class FormControl : Component
             Invalid = source.Invalid || field.Error is not null,
             Size = source.Size,
             Class = source.Class,
+            WrapperClass = source.WrapperClass,
             Children = source.Children,
             Rest = attributes,
         };
     }
 
-    static RadioGroup BindRadioGroup(RadioGroup source, FormFieldScope field, string describedBy)
+    static RadioGroup BindRadioGroup(RadioGroup source, FormFieldScope field, string id, string describedBy)
     {
         var attributes = FormParts.ControlAttributes(source.Rest, field, describedBy);
         var external = source.ValueChanged + source.OnValueChange;
         return new RadioGroup
         {
             Key = source.Key,
+            Id = source.Id ?? id,
+            Name = source.Name ?? field.Name,
             Value = field.Value,
             ValueChanged = value =>
             {
@@ -647,10 +851,12 @@ public sealed partial class FormControl : Component
             },
             Disabled = source.Disabled,
             Required = source.Required,
+            Invalid = source.Invalid || field.Error is not null,
             Loop = source.Loop,
             Orientation = source.Orientation,
             Dir = source.Dir,
             Class = source.Class,
+            Ref = source.Ref,
             Children = source.Children,
             Rest = attributes,
         };
@@ -658,16 +864,52 @@ public sealed partial class FormControl : Component
 
     static Slider BindSlider(Slider source, FormFieldScope field, string id, string describedBy)
     {
-        double parsed = double.TryParse(field.Value, System.Globalization.NumberStyles.Float,
-            System.Globalization.CultureInfo.InvariantCulture, out double v)
+        var attributes = FormParts.ControlAttributes(source.Rest, field, describedBy);
+        if (source.Values is not null || source.DefaultValues is not null)
+        {
+            var parsedValues = ParseDoubleList(field.Value) ?? source.Values ?? source.DefaultValues;
+            var externalRange = source.ValuesChanged + source.OnValuesChanged + source.OnValuesChange;
+            return new Slider
+            {
+                Key = source.Key,
+                Id = id,
+                Name = source.Name ?? field.Name,
+                Min = source.Min,
+                Max = source.Max,
+                Step = source.Step,
+                Orientation = source.Orientation,
+                Inverted = source.Inverted,
+                Dir = source.Dir,
+                Values = parsedValues,
+                DefaultValues = source.DefaultValues,
+                ValuesChanged = next =>
+                {
+                    field.Controller.SetValue(field.Name, string.Join(",", next.Select(v => v.ToString("G", CultureInfo.InvariantCulture))));
+                    externalRange?.Invoke(next);
+                },
+                OnValuesCommit = source.OnValuesCommit,
+                MinStepsBetweenThumbs = source.MinStepsBetweenThumbs,
+                ValueText = source.ValueText,
+                FormatValueText = source.FormatValueText,
+                Disabled = source.Disabled,
+                ReadOnly = source.ReadOnly,
+                ShowTooltip = source.ShowTooltip,
+                Class = source.Class,
+                Ref = source.Ref,
+                Rest = attributes,
+            };
+        }
+
+        double parsed = double.TryParse(field.Value, NumberStyles.Float,
+            CultureInfo.InvariantCulture, out double v)
             ? v
             : source.DefaultValue ?? source.Min;
-        var attributes = FormParts.ControlAttributes(source.Rest, field, describedBy);
         var external = source.ValueChanged + source.OnValueChange;
         return new Slider
         {
             Key = source.Key,
             Id = id,
+            Name = source.Name ?? field.Name,
             Min = source.Min,
             Max = source.Max,
             Step = source.Step,
@@ -677,27 +919,274 @@ public sealed partial class FormControl : Component
             Value = parsed,
             ValueChanged = value =>
             {
-                field.Controller.SetValue(field.Name, value.ToString("G", System.Globalization.CultureInfo.InvariantCulture));
+                field.Controller.SetValue(field.Name, value.ToString("G", CultureInfo.InvariantCulture));
                 external?.Invoke(value);
             },
             OnValueCommit = source.OnValueCommit,
             ValueText = source.ValueText,
             FormatValueText = source.FormatValueText,
             Disabled = source.Disabled,
+            ReadOnly = source.ReadOnly,
+            ShowTooltip = source.ShowTooltip,
             Class = source.Class,
             Ref = source.Ref,
             Rest = attributes,
         };
     }
 
+    static Combobox BindCombobox(Combobox source, FormFieldScope field, string id, string describedBy)
+    {
+        var attributes = FormParts.ControlAttributes(source.Rest, field, describedBy);
+        if (source.Multiple)
+        {
+            var externalValues = source.ValuesChanged + source.OnValuesChange;
+            return new Combobox
+            {
+                Key = source.Key,
+                Id = source.Id ?? id,
+                Multiple = true,
+                Values = SplitList(field.Value),
+                ValuesChanged = next =>
+                {
+                    field.Controller.SetValue(field.Name, string.Join(",", next));
+                    externalValues?.Invoke(next);
+                },
+                Open = source.Open,
+                DefaultOpen = source.DefaultOpen,
+                OpenChanged = source.OpenChanged,
+                OnOpenChange = source.OnOpenChange,
+                Placeholder = source.Placeholder,
+                Disabled = source.Disabled,
+                Invalid = source.Invalid || field.Error is not null,
+                Clearable = source.Clearable,
+                ShowClear = source.ShowClear,
+                Loop = source.Loop,
+                Side = source.Side,
+                Align = source.Align,
+                SideOffset = source.SideOffset,
+                Filter = source.Filter,
+                Class = source.Class,
+                Ref = source.Ref,
+                PopupClass = source.PopupClass,
+                Children = source.Children,
+                Rest = attributes,
+            };
+        }
+
+        var external = source.ValueChanged + source.OnValueChange;
+        return new Combobox
+        {
+            Key = source.Key,
+            Id = source.Id ?? id,
+            Value = field.Value,
+            ValueChanged = value =>
+            {
+                field.Controller.SetValue(field.Name, value ?? "");
+                external?.Invoke(value);
+            },
+            Open = source.Open,
+            DefaultOpen = source.DefaultOpen,
+            OpenChanged = source.OpenChanged,
+            OnOpenChange = source.OnOpenChange,
+            Placeholder = source.Placeholder,
+            Disabled = source.Disabled,
+            Invalid = source.Invalid || field.Error is not null,
+            Clearable = source.Clearable,
+            ShowClear = source.ShowClear,
+            Loop = source.Loop,
+            Side = source.Side,
+            Align = source.Align,
+            SideOffset = source.SideOffset,
+            Filter = source.Filter,
+            Class = source.Class,
+            Ref = source.Ref,
+            PopupClass = source.PopupClass,
+            Children = source.Children,
+            Rest = attributes,
+        };
+    }
+
+    static DatePicker BindDatePicker(DatePicker source, FormFieldScope field, string id, string describedBy)
+    {
+        var attributes = FormParts.ControlAttributes(source.Rest, field, describedBy);
+        var copy = new DatePicker
+        {
+            Key = source.Key,
+            Id = source.Id ?? id,
+            Mode = source.Mode,
+            RangePlaceholder = source.RangePlaceholder,
+            RangeFormat = source.RangeFormat,
+            RangeSeparator = source.RangeSeparator,
+            Open = source.Open,
+            DefaultOpen = source.DefaultOpen,
+            OpenChanged = source.OpenChanged,
+            OnOpenChange = source.OnOpenChange,
+            Placeholder = source.Placeholder,
+            Format = source.Format,
+            Culture = source.Culture,
+            MinDate = source.MinDate,
+            MaxDate = source.MaxDate,
+            FromDate = source.FromDate,
+            ToDate = source.ToDate,
+            DisabledDates = source.DisabledDates,
+            IsDateDisabled = source.IsDateDisabled,
+            FirstDayOfWeek = source.FirstDayOfWeek,
+            WeekStartsOn = source.WeekStartsOn,
+            NumberOfMonths = source.NumberOfMonths,
+            Month = source.Month,
+            MonthChanged = source.MonthChanged,
+            DefaultDisplayDate = source.DefaultDisplayDate,
+            ShowOutsideDays = source.ShowOutsideDays,
+            ShowWeekNumbers = source.ShowWeekNumbers,
+            CaptionLayout = source.CaptionLayout,
+            ShowYearNavigation = source.ShowYearNavigation,
+            FromYear = source.FromYear,
+            ToYear = source.ToYear,
+            Presets = source.Presets,
+            Invalid = source.Invalid || field.Error is not null,
+            ShowClear = source.ShowClear,
+            ClearLabel = source.ClearLabel,
+            ContentLabel = source.ContentLabel,
+            CloseOnSelect = source.CloseOnSelect,
+            Side = source.Side,
+            Align = source.Align,
+            SideOffset = source.SideOffset,
+            CollisionPadding = source.CollisionPadding,
+            Dir = source.Dir,
+            Disabled = source.Disabled,
+            Class = source.Class,
+            Ref = source.Ref,
+            Rest = attributes,
+        };
+
+        if (source.Mode == CalendarSelectionMode.Range)
+        {
+            var (start, end) = ParseDateRange(field.Value);
+            var externalRange = source.RangeChanged + source.OnRangeChange;
+            copy.RangeStart = start;
+            copy.RangeEnd = end;
+            copy.IsRangeControlled = true;
+            copy.RangeChanged = (s, e) =>
+            {
+                string encoded = s is null ? "" : e is null
+                    ? s.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                    : s.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".." + e.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                field.Controller.SetValue(field.Name, encoded);
+                externalRange?.Invoke(s, e);
+            };
+        }
+        else if (source.Mode == CalendarSelectionMode.Multiple)
+        {
+            var externalMultiple = source.SelectedDatesChanged + source.OnSelectedDatesChange;
+            copy.SelectedDates = ParseDateList(field.Value);
+            copy.IsSelectedDatesControlled = true;
+            copy.SelectedDatesChanged = dates =>
+            {
+                field.Controller.SetValue(field.Name, string.Join(",", dates.Select(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))));
+                externalMultiple?.Invoke(dates);
+            };
+        }
+        else
+        {
+            var externalSingle = source.SelectedDateChanged + source.OnSelect + source.OnSelectedDateChange;
+            copy.SelectedDate = ParseDate(field.Value);
+            copy.IsSelectedDateControlled = true;
+            copy.SelectedDateChanged = value =>
+            {
+                field.Controller.SetValue(field.Name, value is { } dt ? dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "");
+                externalSingle?.Invoke(value);
+            };
+        }
+        return copy;
+    }
+
+    static InputOTP BindInputOtp(InputOTP source, FormFieldScope field, string describedBy)
+    {
+        var attributes = FormParts.ControlAttributes(source.Rest, field, describedBy);
+        var external = source.ValueChanged + source.OnValueChange;
+        return new InputOTP
+        {
+            Key = source.Key,
+            Id = source.Id,
+            Name = source.Name ?? field.Name,
+            Value = field.Value,
+            ValueChanged = value =>
+            {
+                field.Controller.SetValue(field.Name, value);
+                external?.Invoke(value);
+            },
+            OnComplete = source.OnComplete,
+            Disabled = source.Disabled,
+            ReadOnly = source.ReadOnly,
+            Mask = source.Mask,
+            AutoFocus = source.AutoFocus,
+            Required = source.Required,
+            Invalid = source.Invalid || field.Error is not null,
+            MaxLength = source.MaxLength,
+            Pattern = source.Pattern,
+            AriaLabel = source.AriaLabel,
+            Class = source.Class,
+            ContainerClass = source.ContainerClass,
+            Ref = source.Ref,
+            Children = source.Children,
+            Rest = attributes,
+        };
+    }
+
+    static ToggleGroup BindToggleGroup(ToggleGroup source, FormFieldScope field, string id, string describedBy)
+    {
+        var attributes = FormParts.ControlAttributes(source.Rest, field, describedBy);
+        var copy = new ToggleGroup
+        {
+            Key = source.Key,
+            Id = source.Id ?? id,
+            Multiple = source.Multiple,
+            AllowEmpty = source.AllowEmpty,
+            Disabled = source.Disabled,
+            Loop = source.Loop,
+            Orientation = source.Orientation,
+            Dir = source.Dir,
+            Size = source.Size,
+            Variant = source.Variant,
+            Spacing = source.Spacing,
+            Class = source.Class,
+            Ref = source.Ref,
+            Children = source.Children,
+            Rest = attributes,
+        };
+        if (source.Multiple)
+        {
+            var externalValues = source.ValuesChanged + source.OnValuesChange;
+            copy.Values = SplitList(field.Value);
+            copy.ValuesChanged = next =>
+            {
+                field.Controller.SetValue(field.Name, string.Join(",", next));
+                externalValues?.Invoke(next);
+            };
+        }
+        else
+        {
+            var external = source.ValueChanged + source.OnValueChange;
+            copy.Value = field.Value;
+            copy.ValueChanged = value =>
+            {
+                field.Controller.SetValue(field.Name, value);
+                external?.Invoke(value);
+            };
+        }
+        return copy;
+    }
+
     static ShadcnInput BindInput(ShadcnInput source, FormFieldScope field, string id, string describedBy)
     {
         var attributes = FormParts.ControlAttributes(source.Rest, field, describedBy);
         var externalChanged = source.ValueChanged;
+        var externalSubmit = source.OnSubmit;
         var copy = new ShadcnInput
         {
             Key = source.Key,
             Id = id,
+            Name = source.Name ?? field.Name,
             Value = field.Value,
             ValueChanged = value =>
             {
@@ -705,14 +1194,28 @@ public sealed partial class FormControl : Component
                 externalChanged?.Invoke(value);
             },
             InputType = source.InputType,
+            InputMode = source.InputMode,
+            EnterKeyHint = source.EnterKeyHint,
+            AutoCorrect = source.AutoCorrect,
+            AutoCapitalize = source.AutoCapitalize,
+            ShowSuggestions = source.ShowSuggestions,
+            IsSensitive = source.IsSensitive,
             Placeholder = source.Placeholder,
+            MaxLength = source.MaxLength,
+            Invalid = source.Invalid || field.Error is not null,
+            Required = source.Required,
+            AutoFocus = source.AutoFocus,
             Disabled = source.Disabled,
             ReadOnly = source.ReadOnly,
             Class = source.Class,
             Ref = source.Ref,
             OnInput = source.OnInput,
             OnChange = source.OnChange,
-            OnSubmit = source.OnSubmit,
+            OnSubmit = e =>
+            {
+                externalSubmit?.Invoke(e);
+                if (!e.DefaultPrevented) SubmitFromInput(field.Controller);
+            },
             Rest = attributes,
         };
         return copy;
@@ -726,6 +1229,7 @@ public sealed partial class FormControl : Component
         {
             Key = source.Key,
             Id = id,
+            Name = source.Name ?? field.Name,
             Value = field.Value,
             ValueChanged = value =>
             {
@@ -733,6 +1237,12 @@ public sealed partial class FormControl : Component
                 externalChanged?.Invoke(value);
             },
             Placeholder = source.Placeholder,
+            MaxLength = source.MaxLength,
+            Rows = source.Rows,
+            Resize = source.Resize,
+            Invalid = source.Invalid || field.Error is not null,
+            Required = source.Required,
+            AutoFocus = source.AutoFocus,
             Disabled = source.Disabled,
             ReadOnly = source.ReadOnly,
             Class = source.Class,
@@ -747,6 +1257,7 @@ public sealed partial class FormControl : Component
 
     static BuiltInInput BindBuiltInInput(BuiltInInput source, FormFieldScope field, string id, string describedBy)
     {
+        var externalSubmit = source.OnSubmit;
         var copy = new BuiltInInput
         {
             Key = source.Key,
@@ -754,6 +1265,12 @@ public sealed partial class FormControl : Component
             Value = field.Value,
             Placeholder = source.Placeholder,
             InputType = source.InputType,
+            InputMode = source.InputMode,
+            EnterKeyHint = source.EnterKeyHint,
+            AutoCorrect = source.AutoCorrect,
+            AutoCapitalize = source.AutoCapitalize,
+            ShowSuggestions = source.ShowSuggestions,
+            IsSensitive = source.IsSensitive,
             Disabled = source.Disabled,
             ReadOnly = source.ReadOnly,
             Class = source.Class,
@@ -770,11 +1287,62 @@ public sealed partial class FormControl : Component
                 source.OnInput?.Invoke(e);
             },
             OnChange = source.OnChange,
-            OnSubmit = source.OnSubmit,
+            OnSubmit = e =>
+            {
+                externalSubmit?.Invoke(e);
+                if (!e.DefaultPrevented) SubmitFromInput(field.Controller);
+            },
         };
         copy.MergeAttributes(source.Attributes);
         FormParts.ApplyControlAttributes(copy, field, describedBy);
         return copy;
+    }
+
+    static void SubmitFromInput(FormController controller)
+    {
+        if (controller.OnSubmitAsync is not null) _ = controller.SubmitAsync();
+        else controller.Submit();
+    }
+
+    static IReadOnlyList<string> SplitList(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return Array.Empty<string>();
+        return value.Split(',', StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    static IReadOnlyList<double>? ParseDoubleList(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var parts = value.Split(',', StringSplitOptions.RemoveEmptyEntries);
+        var list = new List<double>(parts.Length);
+        foreach (var part in parts)
+            if (double.TryParse(part.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double d))
+                list.Add(d);
+        return list.Count > 0 ? list : null;
+    }
+
+    static DateTime? ParseDate(string? value) =>
+        !string.IsNullOrWhiteSpace(value)
+        && DateTime.TryParse(value.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt)
+            ? dt.Date
+            : null;
+
+    static (DateTime? Start, DateTime? End) ParseDateRange(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return (null, null);
+        int sep = value.IndexOf("..", StringComparison.Ordinal);
+        if (sep < 0) return (ParseDate(value), null);
+        return (ParseDate(value.Substring(0, sep)), ParseDate(value.Substring(sep + 2)));
+    }
+
+    static IReadOnlyList<DateTime> ParseDateList(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return Array.Empty<DateTime>();
+        var parts = value.Split(',', StringSplitOptions.RemoveEmptyEntries);
+        var list = new List<DateTime>(parts.Length);
+        foreach (var part in parts)
+            if (ParseDate(part) is { } dt) list.Add(dt);
+        return list;
     }
 
     static BuiltInTextarea BindBuiltInTextarea(BuiltInTextarea source, FormFieldScope field, string id, string describedBy)
@@ -871,6 +1439,13 @@ internal static class FormParts
         attributes["data-form-control"] = "true";
         attributes["aria-invalid"] = field.Error is null ? "false" : "true";
         attributes["aria-describedby"] = describedBy;
+        Action<FocusEvent>? existingFocusOut = attributes["onfocusout"] as Action<FocusEvent>;
+        attributes["onfocusout"] = (Action<FocusEvent>)(e =>
+        {
+            existingFocusOut?.Invoke(e);
+            if (e.CurrentTarget is not { } current || e.RelatedTarget is null || !current.IsInclusiveAncestorOf(e.RelatedTarget))
+                field.Controller.Touch(field.Name);
+        });
         return attributes;
     }
 
@@ -879,6 +1454,26 @@ internal static class FormParts
         node.Attributes["data-form-control"] = "true";
         node.Attributes["aria-invalid"] = field.Error is null ? "false" : "true";
         node.Attributes["aria-describedby"] = describedBy;
+        node.OnFocusOut = EventComposition.Compose(node.OnFocusOut, e =>
+        {
+            if (e.CurrentTarget is not { } current || e.RelatedTarget is null || !current.IsInclusiveAncestorOf(e.RelatedTarget))
+                field.Controller.Touch(field.Name);
+        });
+    }
+
+    internal static Element? FindById(Element root, string id)
+    {
+        if (string.IsNullOrEmpty(id)) return null;
+        var pending = new Stack<Element>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var element = pending.Pop();
+            if (string.Equals(element.Id, id, StringComparison.Ordinal)) return element;
+            var children = element.ElementChildren;
+            for (int i = children.Count - 1; i >= 0; i--) pending.Push(children[i]);
+        }
+        return null;
     }
 
     internal static IEnumerable<InputElement> Inputs(Element element)
@@ -898,6 +1493,22 @@ internal static class FormParts
         {
             var element = pending.Pop();
             if (element.IsFocusable && element.IsVisible) return element;
+            var nested = element.ElementChildren;
+            for (int i = nested.Count - 1; i >= 0; i--) pending.Push(nested[i]);
+        }
+        return null;
+    }
+
+    /// <summary>The first visible, enabled descendant in the tab order (a roving group's current tab stop).</summary>
+    internal static Element? FirstTabStop(Element root)
+    {
+        var pending = new Stack<Element>();
+        var children = root.ElementChildren;
+        for (int i = children.Count - 1; i >= 0; i--) pending.Push(children[i]);
+        while (pending.Count > 0)
+        {
+            var element = pending.Pop();
+            if (element.IsFocusable && element.IsVisible && !element.IsDisabled && (element.TabIndex ?? 0) >= 0) return element;
             var nested = element.ElementChildren;
             for (int i = nested.Count - 1; i >= 0; i--) pending.Push(nested[i]);
         }

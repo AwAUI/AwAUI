@@ -164,7 +164,7 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
                 title: effectiveOptions.Title ?? string.Empty,
                 sizeDip: window.ClientSize,
                 positionDip: effectiveOptions.Position,
-                decorEnabled: effectiveOptions.Decorations != WindowDecorations.None,
+                decorEnabled: effectiveOptions.Decorations == WindowDecorations.System,
                 transparentBackground: effectiveOptions.TransparentBackground,
                 isModal: effectiveOptions.IsModal,
                 topmost: effectiveOptions.Topmost,

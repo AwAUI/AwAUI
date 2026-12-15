@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$(RepoRoot)build/Tests.props" />
+  <ItemGroup>
+    <ProjectReference Include="../../src/Localization/AwAUI.Localization.Json/AwAUI.Localization.Json.csproj" />
+    <ProjectReference Include="../../src/Localization/AwAUI.Localization.Po/AwAUI.Localization.Po.csproj" />
+    <ProjectReference Include="../../src/Localization/AwAUI.Localization.Xml/AwAUI.Localization.Xml.csproj" />
+    <ProjectReference Include="../../src/Localization/AwAUI.Localization/AwAUI.Localization.csproj" />
+  </ItemGroup>
+</Project>

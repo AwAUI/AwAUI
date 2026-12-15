@@ -1,4 +1,4 @@
-<div style="@Style" @ref="Ref" @attributes="@(VisualPart.Attributes("alert-action", "col-start-2 row-start-1 row-span-2 justify-self-end self-center flex items-center gap-2", Class, Rest))">
+<div style="@Style" @ref="Ref" @attributes="@(VisualPart.Attributes("alert-action", "col-start-3 row-start-1 row-span-2 self-start justify-self-end flex items-center gap-2", Class, Rest))">
     @Children
 </div>
 

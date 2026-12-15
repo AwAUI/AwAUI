@@ -32,6 +32,8 @@ public sealed partial class DataTable<T> : Component
     DataTableModel<T>? _internalModel;
     DataTableModel<T>? _activeModel;
     int _appliedPageSize;
+    string? _lastClickKey;
+    TimeSpan _lastClickTime;
 
     /// <summary>Source rows for the self-contained model. Ignored when <see cref="Model"/> is set.</summary>
     public IReadOnlyList<T>? Rows { get; set; }
@@ -141,9 +143,19 @@ public sealed partial class DataTable<T> : Component
     }
 
     public bool ShowColumnVisibility { get; set; }
+    /// <summary>When true, renders per-column filter inputs below the header row.</summary>
+    public bool ShowColumnFilters { get; set; }
     public string ColumnsLabel { get; set; } = "Columns";
     public NodeList? ToolbarContent { get; set; }
     public Node? EmptyContent { get; set; }
+    /// <summary>When true, renders skeleton rows (or <see cref="LoadingContent"/>) in place of body rows.</summary>
+    public bool Loading { get; set; }
+    /// <summary>Optional custom loading placeholder rendered while <see cref="Loading"/> is true.</summary>
+    public Node? LoadingContent { get; set; }
+    /// <summary>Invoked when a body row is clicked (excluding clicks on nested interactive controls).</summary>
+    public Action<T>? OnRowClick { get; set; }
+    /// <summary>Invoked when a body row is double-clicked (excluding clicks on nested interactive controls).</summary>
+    public Action<T>? OnRowDoubleClick { get; set; }
 
     Node BuildShell(DataTableModel<T> model)
     {
@@ -151,7 +163,7 @@ public sealed partial class DataTable<T> : Component
         if (Filterable || ShowColumnVisibility || ToolbarContent is { Count: > 0 })
             content.Add(BuildToolbar(model));
         content.Add(BuildTable(model));
-        if (Paginated) content.Add(BuildFooter(model));
+        if (Paginated || Selectable) content.Add(BuildFooter(model));
 
         return TabsParts.Style(new Div { Ref = Ref, Children = content }, "data-table",
             "w-full space-y-4", Class, Rest);
@@ -190,7 +202,8 @@ public sealed partial class DataTable<T> : Component
                     Key = key,
                     Checked = visible,
                     CheckedChanged = next => model.SetColumnVisibility(key, next),
-                    Children = [new UIText(column.Header)],
+                    OnSelect = e => e.PreventDefault(),
+                    Children = [new UIText(column.Header ?? column.Key)],
                 });
             }
             if (menuItems.Count > 0)
@@ -241,18 +254,78 @@ public sealed partial class DataTable<T> : Component
         string? caption = Caption;
         if (!string.IsNullOrEmpty(caption))
             children.Add(new TableCaption { Children = [new UIText(caption!)] });
-        children.Add(new TableHeader { Children = [BuildHeaderRow(model)] });
+        var headerRows = new NodeList { BuildHeaderRow(model) };
+        if (ShowColumnFilters) headerRows.Add(BuildColumnFilterRow(model));
+        children.Add(new TableHeader { Children = headerRows });
         children.Add(new TableBody { Children = BuildBodyRows(model) });
 
         string? label = Label;
+        var tableRest = new AttributeDictionary
+        {
+            ["aria-label"] = string.IsNullOrWhiteSpace(label) ? "Data table" : label!,
+        };
+        if (Loading) tableRest["aria-busy"] = "true";
         return new Table
         {
             Columns = BuildGridTemplate(columns),
-            Rest = new AttributeDictionary
-            {
-                ["aria-label"] = string.IsNullOrWhiteSpace(label) ? "Data table" : label!,
-            },
+            Rest = tableRest,
             Children = children,
+        };
+    }
+
+    Node BuildColumnFilterRow(DataTableModel<T> model)
+    {
+        var cells = new NodeList();
+        if (Selectable)
+        {
+            cells.Add(new TableHead
+            {
+                Rest = new AttributeDictionary { ["style"] = "width: 2.5rem" },
+            });
+        }
+
+        var columns = model.VisibleColumns;
+        for (int i = 0; i < columns.Count; i++)
+        {
+            var column = columns[i];
+            string colKey = column.Key;
+            string colTitle = column.Header ?? colKey;
+            var rest = new AttributeDictionary { ["data-column-key"] = colKey };
+            if (!string.IsNullOrWhiteSpace(column.Width)) rest["style"] = "width: " + column.Width!.Trim();
+            if (column.Filter is not null || column.FilterValue is not null || column.Value is not null)
+            {
+                cells.Add(new TableHead
+                {
+                    Class = "h-auto py-1.5",
+                    Rest = rest,
+                    Children =
+                    [
+                        new InputPart
+                        {
+                            Id = TabsParts.ValueId(_id + "-col-filter", colKey),
+                            Value = model.GetColumnFilter(colKey),
+                            Placeholder = "Filter " + colTitle + "...",
+                            ValueChanged = v => model.SetColumnFilter(colKey, v),
+                            Class = "h-8 text-xs",
+                            Rest = new AttributeDictionary
+                            {
+                                ["aria-label"] = "Filter " + colTitle,
+                                ["data-column-filter"] = colKey,
+                            },
+                        },
+                    ],
+                });
+            }
+            else
+            {
+                cells.Add(new TableHead { Class = "h-auto py-1.5", Rest = rest });
+            }
+        }
+        return new TableRow
+        {
+            Class = "motion-reduce:transition-none",
+            Rest = new AttributeDictionary { ["data-slot"] = "data-table-column-filters" },
+            Children = cells,
         };
     }
 
@@ -330,6 +403,19 @@ public sealed partial class DataTable<T> : Component
         var buttonChildren = new NodeList();
         foreach (var node in content) buttonChildren.Add(node);
         buttonChildren.Add(BuildSortIcon(sorted, direction));
+        if (sorted && model.SortDescriptors.Count > 1)
+        {
+            int precedence = model.GetSortPrecedence(column.Key);
+            if (precedence >= 0)
+            {
+                var badge = new Span((precedence + 1).ToString(CultureInfo.InvariantCulture))
+                {
+                    Class = "ml-0.5 inline-flex size-4 items-center justify-center rounded-full bg-muted text-[10px] font-semibold text-muted-foreground tabular-nums",
+                };
+                badge.Attributes["data-slot"] = "data-table-sort-precedence";
+                buttonChildren.Add(badge);
+            }
+        }
 
         var button = new Button
         {
@@ -357,6 +443,60 @@ public sealed partial class DataTable<T> : Component
     NodeList BuildBodyRows(DataTableModel<T> model)
     {
         var rows = new NodeList();
+        if (Loading)
+        {
+            int columnCount = (Selectable ? 1 : 0) + model.VisibleColumns.Count;
+            if (LoadingContent is not null)
+            {
+                var cell = new TableCell
+                {
+                    Class = "py-8 text-center text-muted-foreground",
+                    Rest = new AttributeDictionary
+                    {
+                        ["style"] = "grid-column: 1 / -1",
+                        ["colspan"] = columnCount < 1 ? 1 : columnCount,
+                        ["data-slot"] = "data-table-loading",
+                    },
+                    Children = [LoadingContent],
+                };
+                rows.Add(new TableRow { Key = "loading", Class = "motion-reduce:transition-none", Children = [cell] });
+                return rows;
+            }
+
+            int skeletonCount = Math.Clamp(Paginated ? model.PageSize : 5, 1, 5);
+            var columns = model.VisibleColumns;
+            for (int r = 0; r < skeletonCount; r++)
+            {
+                var cells = new NodeList();
+                if (Selectable)
+                {
+                    cells.Add(new TableCell
+                    {
+                        Rest = new AttributeDictionary { ["style"] = "width: 2.5rem" },
+                        Children = [new Skeleton { Class = "size-4 rounded-[4px]" }],
+                    });
+                }
+                for (int c = 0; c < columns.Count; c++)
+                {
+                    var cellRest = new AttributeDictionary { ["data-column-key"] = columns[c].Key };
+                    if (!string.IsNullOrWhiteSpace(columns[c].Width)) cellRest["style"] = "width: " + columns[c].Width!.Trim();
+                    cells.Add(new TableCell
+                    {
+                        Rest = cellRest,
+                        Children = [new Skeleton { Class = "h-4 w-full" }],
+                    });
+                }
+                rows.Add(new TableRow
+                {
+                    Key = "loading-" + r.ToString(CultureInfo.InvariantCulture),
+                    Class = "motion-reduce:transition-none",
+                    Rest = new AttributeDictionary { ["data-slot"] = "data-table-loading-row", ["aria-busy"] = "true" },
+                    Children = cells,
+                });
+            }
+            return rows;
+        }
+
         var visible = Paginated ? model.PageRows : model.SortedRows;
         if (visible.Count == 0)
         {
@@ -411,7 +551,49 @@ public sealed partial class DataTable<T> : Component
 
         var rowRest = new AttributeDictionary { ["data-row-key"] = key };
         if (selected) rowRest["data-state"] = "selected";
-        return new TableRow { Class = "motion-reduce:transition-none", Rest = rowRest, Children = cells };
+        bool clickable = OnRowClick is not null || OnRowDoubleClick is not null;
+        if (clickable)
+        {
+            rowRest["onclick"] = (Action<PointerEvent>)(e =>
+            {
+                if (e.DefaultPrevented || IsInteractiveDescendant(e.Target, e.CurrentTarget)) return;
+                OnRowClick?.Invoke(item);
+                if (OnRowDoubleClick is not null)
+                {
+                    var now = e.Timestamp;
+                    bool isDouble = string.Equals(_lastClickKey, key, StringComparison.Ordinal)
+                        && (now - _lastClickTime).TotalMilliseconds <= 400d;
+                    if (isDouble)
+                    {
+                        _lastClickKey = null;
+                        OnRowDoubleClick.Invoke(item);
+                    }
+                    else
+                    {
+                        _lastClickKey = key;
+                        _lastClickTime = now;
+                    }
+                }
+            });
+        }
+        return new TableRow
+        {
+            Key = key,
+            Class = clickable ? "cursor-pointer motion-reduce:transition-none" : "motion-reduce:transition-none",
+            Rest = rowRest,
+            Children = cells,
+        };
+    }
+
+    static bool IsInteractiveDescendant(Element? target, Element? row)
+    {
+        for (var el = target; el is not null && !ReferenceEquals(el, row); el = el.Parent)
+        {
+            if (el.IsFocusable) return true;
+            if (el.Role is Role.Button or Role.CheckBox or Role.Link or Role.TextBox or Role.ComboBox or Role.Switch)
+                return true;
+        }
+        return false;
     }
 
     Node BuildCell(T item, DataTableColumn<T> column)
@@ -441,10 +623,12 @@ public sealed partial class DataTable<T> : Component
         status.Attributes["data-slot"] = "data-table-status";
         status.Children.Add(new UIText(BuildStatus(model)));
 
+        var footerChildren = new NodeList { status };
+        if (Paginated) footerChildren.Add(BuildPager(model));
         var footer = new Div
         {
             Class = "flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between",
-            Children = [status, BuildPager(model)],
+            Children = footerChildren,
         };
         footer.Attributes["data-slot"] = "data-table-footer";
         return footer;

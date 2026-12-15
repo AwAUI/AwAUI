@@ -13,12 +13,47 @@ public sealed partial class Command : Component
 {
     readonly CommandScope _scope = new();
 
+    /// <summary>When false, built-in filtering and ranking are disabled and all items stay visible in source order. Defaults to true.</summary>
+    public bool ShouldFilter { get; set; } = true;
+
+    /// <summary>Optional custom filter/scorer: <c>(value, search) =&gt; score</c>. Return <c>&gt; 0</c> to match (higher ranks first) or <c>&lt;= 0</c> to exclude.</summary>
+    public Func<string, string, double>? Filter { get; set; }
+
+    /// <summary>Whether keyboard navigation wraps around at the start and end of the list. Defaults to true.</summary>
+    public bool Loop { get; set; } = true;
+
+    /// <summary>
+    /// Enables cmdk's Emacs/Vim style navigation keys in the search field: <c>Ctrl+N</c> / <c>Ctrl+J</c> move to the next
+    /// item and <c>Ctrl+P</c> / <c>Ctrl+K</c> to the previous one. Defaults to true, matching cmdk's <c>vimBindings</c>.
+    /// </summary>
+    public bool VimBindings { get; set; } = true;
+
+    internal bool InsideDialog { get; set; }
+
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
-    protected override Node Build() =>
-        CommandParts.Shell(_scope, Children, CommandScope.RootClass, Class, Rest, suppressListRole: false);
+    protected override Node Build()
+    {
+        _scope.ShouldFilter = ShouldFilter;
+        _scope.Filter = Filter;
+        _scope.Loop = Loop;
+        _scope.VimBindings = VimBindings;
+        _scope.InsideDialog = InsideDialog;
+        var node = CommandParts.Shell(_scope, Children, CommandScope.RootClass, Class, Rest, suppressListRole: false);
+        var firstId = _scope.FirstNavigableId();
+        var currentActive = _scope.Active.Peek();
+        bool activeValid = currentActive is not null && _scope.HasNavigable(currentActive);
+        UseEffect(() =>
+        {
+            var current = _scope.Active.Peek();
+            if (current is null || !_scope.HasNavigable(current))
+                _scope.SetActive(_scope.FirstNavigableId(), fromKeyboard: false);
+            return null;
+        }, firstId, activeValid);
+        return node;
+    }
 }
 
 /// <summary>A command palette shown inside a dialog. The dialog supplies the title and description for assistive technology.</summary>
@@ -40,6 +75,11 @@ public sealed partial class CommandDialog : Component
     public string Title { get; set; } = "Command Palette";
     public string Description { get; set; } = "Search for a command to run...";
     public bool ShowCloseButton { get; set; } = true;
+    public bool ShouldFilter { get; set; } = true;
+    public Func<string, string, double>? Filter { get; set; }
+    public bool Loop { get; set; } = true;
+    /// <summary>See <see cref="Command.VimBindings"/>.</summary>
+    public bool VimBindings { get; set; } = true;
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
@@ -63,7 +103,16 @@ public sealed partial class CommandDialog : Component
             Children =
             [
                 header,
-                new Command { Class = CommandClass, Children = Children },
+                new Command
+                {
+                    Class = CommandClass,
+                    ShouldFilter = ShouldFilter,
+                    Filter = Filter,
+                    Loop = Loop,
+                    VimBindings = VimBindings,
+                    InsideDialog = true,
+                    Children = Children,
+                },
             ],
         };
         return new Dialog
@@ -89,11 +138,21 @@ internal sealed class CommandScope
     internal readonly State<string?> Active = new((string?)null);
     internal readonly string ListId = TabsParts.NextId("command-list");
 
+    internal bool ShouldFilter = true;
+    internal Func<string, string, double>? Filter;
+    internal bool Loop = true;
+    internal bool VimBindings = true;
+    internal bool InsideDialog;
+    internal bool LastActiveFromKeyboard;
+
     List<CommandItem> _items = new();
     List<(object Node, object Group)> _entries = new();
+    readonly Dictionary<CommandItem, object> _groupOf = new(ReferenceEqualityComparer.Instance);
     int _itemsVersion;
     string? _visibleQuery;
     int _visibleVersion = -1;
+    bool _visibleShouldFilter = true;
+    Func<string, string, double>? _visibleFilter;
     List<CommandItem>? _visible;
 
     /// <summary>Items in source order, refreshed by the command root before its children build.</summary>
@@ -109,6 +168,9 @@ internal sealed class CommandScope
         CommandTree.CollectEntries(children, this, items, entries);
         _items = items;
         _entries = entries;
+        _groupOf.Clear();
+        foreach (var (node, group) in entries)
+            if (node is CommandItem entryItem) _groupOf[entryItem] = group;
         var usedKeys = new HashSet<object>();
         for (int i = 0; i < _items.Count; i++)
         {
@@ -137,22 +199,32 @@ internal sealed class CommandScope
         get
         {
             string query = Query.Value;
-            if (_visible is null || _visibleVersion != _itemsVersion || !string.Equals(_visibleQuery, query, StringComparison.Ordinal))
+            if (_visible is null
+                || _visibleVersion != _itemsVersion
+                || _visibleShouldFilter != ShouldFilter
+                || !ReferenceEquals(_visibleFilter, Filter)
+                || !string.Equals(_visibleQuery, query, StringComparison.Ordinal))
             {
-                _visible = CommandTree.RankByGroup(_entries, query);
+                _visible = CommandTree.RankByGroup(_entries, query, ShouldFilter, Filter);
                 _visibleQuery = query;
                 _visibleVersion = _itemsVersion;
+                _visibleShouldFilter = ShouldFilter;
+                _visibleFilter = Filter;
             }
             return _visible;
         }
     }
 
+    internal bool Matches(CommandItem item, string? query) =>
+        item.ForceMount || !ShouldFilter || CommandTree.ScoreItem(item, (query ?? string.Empty).Trim(), Filter) >= 0;
+
     /// <summary>Orders contiguous <see cref="CommandItem"/> runs by match score so rendered order matches keyboard navigation.</summary>
-    internal NodeList OrderChildren(NodeList? children) => CommandTree.OrderChildren(children, Query.Value);
+    internal NodeList OrderChildren(NodeList? children) => CommandTree.OrderChildren(children, Query.Value, ShouldFilter, Filter);
 
     /// <summary>Hides separators during filtering unless matching items exist on both sides.</summary>
     internal bool SeparatorVisible(CommandSeparator separator)
     {
+        if (separator.AlwaysRender || !ShouldFilter) return true;
         string search = Query.Value.Trim();
         if (search.Length == 0) return true;
         int index = -1;
@@ -169,7 +241,7 @@ internal sealed class CommandScope
         bool hasBefore = false;
         for (int i = index - 1; i >= 0; i--)
         {
-            if (_entries[i].Node is CommandItem item && CommandTree.Matches(item, search))
+            if (_entries[i].Node is CommandItem item && Matches(item, search))
             {
                 hasBefore = true;
                 break;
@@ -179,7 +251,7 @@ internal sealed class CommandScope
 
         for (int i = index + 1; i < _entries.Count; i++)
         {
-            if (_entries[i].Node is CommandItem item && CommandTree.Matches(item, search))
+            if (_entries[i].Node is CommandItem item && Matches(item, search))
                 return true;
         }
         return false;
@@ -212,17 +284,25 @@ internal sealed class CommandScope
         }
     }
 
+    internal bool HasNavigable(string id)
+    {
+        foreach (var item in Navigable)
+            if (string.Equals(item.ElementId, id, StringComparison.Ordinal)) return true;
+        return false;
+    }
+
     internal string? FirstNavigableId()
     {
         var navigable = Navigable;
         if (navigable.Count == 0) return null;
+        if (!ShouldFilter) return navigable[0].ElementId;
         string search = Query.Value.Trim();
         if (search.Length == 0) return navigable[0].ElementId;
         CommandItem best = navigable[0];
-        double bestScore = CommandTree.Score(CommandTree.FilterText(best), search);
+        double bestScore = CommandTree.ScoreItem(best, search, Filter);
         for (int i = 1; i < navigable.Count; i++)
         {
-            double score = CommandTree.Score(CommandTree.FilterText(navigable[i]), search);
+            double score = CommandTree.ScoreItem(navigable[i], search, Filter);
             if (score > bestScore)
             {
                 best = navigable[i];
@@ -236,24 +316,40 @@ internal sealed class CommandScope
     internal void SetQuery(string? value)
     {
         string next = value ?? string.Empty;
-        if (!string.Equals(Query.Value, next, StringComparison.Ordinal)) Query.Value = next;
+        if (!string.Equals(Query.Peek(), next, StringComparison.Ordinal)) Query.Value = next;
+        LastActiveFromKeyboard = false;
         Active.Value = FirstNavigableId();
     }
 
-    internal void SelectFirst() => Active.Value = FirstNavigableId();
+    internal void SelectFirst()
+    {
+        LastActiveFromKeyboard = false;
+        Active.Value = FirstNavigableId();
+    }
 
     internal void Move(int delta)
     {
         var navigable = Navigable;
         if (navigable.Count == 0)
         {
+            LastActiveFromKeyboard = false;
             Active.Value = null;
             return;
         }
         int current = IndexOf(navigable);
-        int next = current < 0
-            ? (delta >= 0 ? 0 : navigable.Count - 1)
-            : ((current + delta) % navigable.Count + navigable.Count) % navigable.Count;
+        int next;
+        if (current < 0)
+        {
+            next = delta >= 0 ? 0 : navigable.Count - 1;
+        }
+        else
+        {
+            int raw = current + delta;
+            next = Loop
+                ? ((raw % navigable.Count) + navigable.Count) % navigable.Count
+                : raw < 0 ? 0 : raw > navigable.Count - 1 ? navigable.Count - 1 : raw;
+        }
+        LastActiveFromKeyboard = true;
         Active.Value = navigable[next].ElementId;
     }
 
@@ -262,13 +358,46 @@ internal sealed class CommandScope
         var navigable = Navigable;
         if (navigable.Count == 0)
         {
+            LastActiveFromKeyboard = false;
             Active.Value = null;
             return;
         }
+        LastActiveFromKeyboard = true;
         Active.Value = navigable[last ? navigable.Count - 1 : 0].ElementId;
     }
 
-    internal void SetActive(string? id) => Active.Value = id;
+    /// <summary>
+    /// cmdk's <c>Alt+ArrowDown/Up</c>: moves to the first item of the next / previous <see cref="CommandGroup"/> that has a
+    /// navigable item. Items outside a group, or no further group, fall back to a one-item move.
+    /// </summary>
+    internal void MoveGroup(int delta)
+    {
+        var navigable = Navigable;
+        int current = IndexOf(navigable);
+        if (current < 0 || _groupOf.GetValueOrDefault(navigable[current]) is not CommandGroup group)
+        {
+            Move(delta);
+            return;
+        }
+        int step = delta >= 0 ? 1 : -1;
+        int i = current + step;
+        while (i >= 0 && i < navigable.Count && ReferenceEquals(_groupOf.GetValueOrDefault(navigable[i]), group)) i += step;
+        if (i < 0 || i >= navigable.Count || _groupOf.GetValueOrDefault(navigable[i]) is not CommandGroup target)
+        {
+            Move(delta);
+            return;
+        }
+        // Walking backwards lands on the target group's last item; its first item is what cmdk selects.
+        while (step < 0 && i > 0 && ReferenceEquals(_groupOf.GetValueOrDefault(navigable[i - 1]), target)) i--;
+        LastActiveFromKeyboard = true;
+        Active.Value = navigable[i].ElementId;
+    }
+
+    internal void SetActive(string? id, bool fromKeyboard = false)
+    {
+        LastActiveFromKeyboard = fromKeyboard;
+        Active.Value = id;
+    }
 
     /// <summary>Invokes the active item. Returns false when nothing is active.</summary>
     internal bool ActivateActive() => ActiveItem?.Activate() == true;
@@ -331,9 +460,22 @@ internal static class CommandTree
         }
     }
 
-    internal static List<CommandItem> RankByGroup(IReadOnlyList<(object Node, object Group)> entries, string? query)
+    internal static double ScoreItem(CommandItem item, string search, Func<string, string, double>? customFilter)
     {
-        string search = (query ?? string.Empty).Trim();
+        if (search.Length == 0) return 0;
+        if (customFilter is not null)
+        {
+            double customScore = customFilter(FilterText(item), search);
+            return customScore > 0 ? customScore : (item.ForceMount ? 0 : -1);
+        }
+        double score = Score(FilterText(item), search);
+        return score >= 0 ? score : (item.ForceMount ? 0 : -1);
+    }
+
+    internal static List<CommandItem> RankByGroup(IReadOnlyList<(object Node, object Group)> entries, string? query,
+        bool shouldFilter = true, Func<string, string, double>? customFilter = null)
+    {
+        string search = shouldFilter ? (query ?? string.Empty).Trim() : string.Empty;
         var result = new List<CommandItem>(entries.Count);
         int i = 0;
         while (i < entries.Count)
@@ -347,7 +489,7 @@ internal static class CommandTree
             var run = new List<(CommandItem Item, double Score, int Order)>();
             while (i < entries.Count && entries[i].Node is CommandItem item && ReferenceEquals(entries[i].Group, group))
             {
-                double score = search.Length == 0 ? 0 : Score(FilterText(item), search);
+                double score = search.Length == 0 ? 0 : ScoreItem(item, search, customFilter);
                 if (score >= 0) run.Add((item, score, item.Order));
                 i++;
             }
@@ -364,11 +506,12 @@ internal static class CommandTree
         return result;
     }
 
-    internal static NodeList OrderChildren(NodeList? children, string? query)
+    internal static NodeList OrderChildren(NodeList? children, string? query,
+        bool shouldFilter = true, Func<string, string, double>? customFilter = null)
     {
         var output = new NodeList();
         if (children is null || children.Count == 0) return output;
-        string search = (query ?? string.Empty).Trim();
+        string search = shouldFilter ? (query ?? string.Empty).Trim() : string.Empty;
         if (search.Length == 0)
         {
             output.AddRange(children);
@@ -387,7 +530,7 @@ internal static class CommandTree
             var run = new List<(CommandItem Item, double Score, int Order)>();
             while (i < children.Count && children[i] is CommandItem item)
             {
-                double score = Score(FilterText(item), search);
+                double score = ScoreItem(item, search, customFilter);
                 run.Add((item, score, item.Order));
                 i++;
             }

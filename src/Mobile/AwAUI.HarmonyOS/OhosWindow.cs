@@ -39,6 +39,7 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
     Thickness _safeAreaInsets;
     Rect _titleButtonRect;
     WindowState _windowState = WindowState.Normal;
+    AwAUI.Platform.WindowBackdrop _backdrop = AwAUI.Platform.WindowBackdrop.None;
     OhosWindowBackdrop _windowBackdrop = OhosWindowBackdrop.None;
     bool _topmost;
     bool _isActive = true;
@@ -51,6 +52,8 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         OwnerWindow = ownerWindow;
         _decorations = options.Decorations;
         _transparentBackground = options.TransparentBackground;
+        _backdrop = options.Backdrop;
+        _windowBackdrop = MapToOhosBackdrop(options.Backdrop);
         _renderScale = OhosInputMapping.NormalizeScale(platform.ScreensInternal.Primary.Scaling);
         _clientSize = options.Size.Width > 0 && options.Size.Height > 0
             ? options.Size
@@ -77,10 +80,12 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
     {
         if (!string.IsNullOrEmpty(options.Title))
             SetTitle(options.Title);
-        if (_decorations == WindowDecorations.None)
+        if (_decorations != WindowDecorations.System)
             _platform.HostBridge.SetWindowDecorVisible(WindowId, false);
         if (_transparentBackground)
             _platform.HostBridge.SetTransparentBackground(WindowId, true);
+        if (_windowBackdrop != OhosWindowBackdrop.None)
+            _platform.HostBridge.SetWindowBackdrop(WindowId, _windowBackdrop);
         if (options.Position.HasValue)
             SetPosition(options.Position.Value);
         if (options.Topmost)
@@ -248,6 +253,31 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         if (_disposed) return;
         _platform.HostBridge.ActivateWindow(WindowId);
     }
+
+    public override WindowCapabilities Capabilities =>
+        WindowCapabilities.CustomChrome
+        | WindowCapabilities.TransparentBackground
+        | WindowCapabilities.SystemBackdrop;
+
+    public override AwAUI.Platform.WindowBackdrop Backdrop => _backdrop;
+
+    public override bool SetBackdrop(AwAUI.Platform.WindowBackdrop backdrop)
+    {
+        if (_disposed) return false;
+        _backdrop = backdrop;
+        SetWindowBackdrop(MapToOhosBackdrop(backdrop));
+        return true;
+    }
+
+    static OhosWindowBackdrop MapToOhosBackdrop(AwAUI.Platform.WindowBackdrop backdrop) => backdrop switch
+    {
+        AwAUI.Platform.WindowBackdrop.Auto => OhosWindowBackdrop.RegularGlass,
+        AwAUI.Platform.WindowBackdrop.Mica => OhosWindowBackdrop.RegularGlass,
+        AwAUI.Platform.WindowBackdrop.MicaAlt => OhosWindowBackdrop.ThickGlass,
+        AwAUI.Platform.WindowBackdrop.Acrylic => OhosWindowBackdrop.ThinGlass,
+        AwAUI.Platform.WindowBackdrop.Vibrancy => OhosWindowBackdrop.WindowEffect,
+        _ => OhosWindowBackdrop.None,
+    };
 
     /// <summary>设置窗口背景毛玻璃 / 系统材质效果。</summary>
     public void SetWindowBackdrop(OhosWindowBackdrop backdrop)

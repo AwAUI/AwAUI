@@ -6,6 +6,8 @@
     /// <summary>The source to load through AwAUI’s image cache.</summary>
     public ImageSource? Source { get; set; }
     public string? Alt { get; set; }
+    /// <summary>Called when the image's <see cref="ImageLoadState"/> changes.</summary>
+    public Action<ImageLoadState>? OnLoadingStatusChange { get; set; }
     public string? Class { get; set; }
     public string? Style { get; set; }
     public Ref<Element>? Ref { get; set; }
@@ -15,7 +17,6 @@
     {
         var presentation = Use<Avatar.ImagePresentation>();
         var reference = Ref ?? _image;
-        UseEffect(() => presentation.TrackImage(reference), presentation, reference);
 
         var attributes = VisualPart.Attributes("avatar-image", "aspect-square size-full rounded-full object-cover", Class, Rest);
         var source = Source ?? (attributes["src"] switch
@@ -24,6 +25,16 @@
             string uri when uri.Length > 0 => ImageSource.FromUri(uri),
             _ => null,
         });
+        UseEffect(() => presentation.TrackImage(reference, OnLoadingStatusChange), presentation, reference, OnLoadingStatusChange);
+        UseEffect(() =>
+        {
+            presentation.ResetImageState(reference);
+            // Clear any prior display:none override so ImageElement re-enters layout and acquires the new source.
+            if (source is not null)
+                reference.Current?.SetStyleOverride("display", null);
+            return null;
+        }, presentation, reference, source);
+
         var image = new global::AwAUI.UI.Image
         {
             Source = source, Alt = Alt ?? attributes["alt"] as string, Style = Style, Ref = reference,

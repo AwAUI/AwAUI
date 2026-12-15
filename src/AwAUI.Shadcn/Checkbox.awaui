@@ -14,6 +14,10 @@
     readonly ControllableState<bool> _checked = new();
 
     public string? Id { get; set; }
+    public string? Name { get; set; }
+    public string? Value { get; set; }
+    public bool Required { get; set; }
+    public bool Invalid { get; set; }
     public bool? Checked { get; set; }
     public bool DefaultChecked { get; set; }
     public Action<bool>? CheckedChanged { get; set; }
@@ -36,6 +40,14 @@
         bool isChecked = _checked.Sync(Checked, DefaultChecked, CheckedChanged + OnCheckedChange);
         string state = Indeterminate ? ToggleHost.Indeterminate : isChecked ? ToggleHost.Checked : ToggleHost.Unchecked;
         var button = ToggleHost.Create(Role.CheckBox, "checkbox", state, Id, Disabled, Ref, CheckboxClass, Class, Rest, OnClick, Toggle);
+        if (!string.IsNullOrEmpty(Name)) button.Attributes["name"] = Name;
+        if (Value is not null) button.Attributes["value"] = Value;
+        if (Required)
+        {
+            button.Attributes["required"] = "";
+            button.Attributes["aria-required"] = "true";
+        }
+        if (Invalid) button.Attributes["aria-invalid"] = "true";
         if (Indeterminate || isChecked)
         {
             var mark = new global::AwAUI.UI.Svg(Indeterminate ? LucideIcons.Minus : LucideIcons.Check) { Class = "pointer-events-none size-3.5 shrink-0" };

@@ -12,6 +12,9 @@ namespace AwAUI.Controls.Primitives;
 /// <remarks>Create one instance per component. Call <see cref="Attach"/> or <see cref="AttachRange"/> during Build after applying caller attributes to the host.</remarks>
 public sealed class SliderBehavior
 {
+    /// <summary>Steps moved by PageUp/PageDown and Shift+Arrow (Radix uses ten steps).</summary>
+    const int PageSteps = 10;
+
     readonly ControllableState<double> _value = new();
     readonly ControllableState<double[]> _values = new(RangeValuesComparer.Instance);
     readonly State<Drag?> _drag = new((Drag?)null);
@@ -123,7 +126,7 @@ public sealed class SliderBehavior
         Action<IReadOnlyList<double>>? onValuesChange, int? minStepsBetweenThumbs,
         string? valueText = null, Func<double, string?>? formatValueText = null, bool disabled = false,
         Orientation orientation = Orientation.Horizontal, bool inverted = false, Direction? dir = null,
-        Action<IReadOnlyList<double>>? onValuesCommit = null)
+        Action<IReadOnlyList<double>>? onValuesCommit = null, bool readOnly = false)
     {
         var scale = new SliderScale(min, max, step);
         _scale = scale;
@@ -134,6 +137,7 @@ public sealed class SliderBehavior
         _onValuesCommit = onValuesCommit;
         bool vertical = orientation == Orientation.Vertical;
         string axis = vertical ? "vertical" : "horizontal";
+        bool interactionDisabled = disabled || readOnly;
 
         Action<double[]>? onChange = onValuesChange is null ? null : next => onValuesChange(next);
         var raw = _values.Sync(values is not null, ToArray(values), ToArray(defaultValues, min), onChange);
@@ -142,6 +146,7 @@ public sealed class SliderBehavior
         string state = disabled ? "disabled" : _rangeDrag.Value is null ? "idle" : "dragging";
         SetPart(root, "slider", state, disabled);
         root.Attributes["data-orientation"] = axis;
+        root.Attributes["aria-readonly"] = readOnly ? "true" : null;
         if (dir is { } d) root.Attributes["dir"] = d == Direction.Rtl ? "rtl" : "ltr";
 
         var thumbRefs = new List<Ref<Element>>(current.Length);
@@ -167,6 +172,7 @@ public sealed class SliderBehavior
             thumb.Attributes["aria-orientation"] = axis;
             thumb.Attributes["data-orientation"] = axis;
             thumb.Attributes["aria-disabled"] = disabled ? "true" : null;
+            thumb.Attributes["aria-readonly"] = readOnly ? "true" : null;
             string? ariaValueText = formatValueText?.Invoke(current[i]) ?? valueText;
             if (ariaValueText is not null) thumb.Attributes["aria-valuetext"] = ariaValueText;
 
@@ -214,18 +220,18 @@ public sealed class SliderBehavior
         foreach (var thumb in thumbs) rail.Children.Add(thumb);
         root.Children.Add(rail);
 
-        root.OnKeyDown = EventComposition.Compose(root.OnKeyDown, e => RangeKeyDown(e, disabled));
+        root.OnKeyDown = EventComposition.Compose(root.OnKeyDown, e => RangeKeyDown(e, interactionDisabled));
         root.OnPointerDown = EventComposition.Compose(root.OnPointerDown, e =>
         {
-            if (!disabled) StartRangeDrag(e);
+            if (!interactionDisabled) StartRangeDrag(e);
         });
         root.OnPointerMove = EventComposition.Compose(root.OnPointerMove, e =>
         {
-            if (!disabled && _rangeDrag.Peek() is { } drag && drag.PointerId == e.PointerId) MoveRangeDrag(e, drag);
+            if (!interactionDisabled && _rangeDrag.Peek() is { } drag && drag.PointerId == e.PointerId) MoveRangeDrag(e, drag);
         });
         var up = root.OnPointerUp;
         var cancel = root.OnPointerCancel;
-        root.OnPointerUp = e => EndRangeDrag(e, up, update: !disabled);
+        root.OnPointerUp = e => EndRangeDrag(e, up, update: !interactionDisabled);
         root.OnPointerCancel = e => EndRangeDrag(e, cancel, update: false);
 
         return (track, range, thumbs);
@@ -233,6 +239,15 @@ public sealed class SliderBehavior
 
     /// <summary>The current single value exposed by the most recent <see cref="Attach"/> call.</summary>
     public double CurrentValue => _value.Value;
+
+    /// <summary>The current normalized range values exposed by the most recent <see cref="AttachRange"/> call.</summary>
+    public IReadOnlyList<double> CurrentRangeValues => CurrentValues();
+
+    /// <summary>Whether a pointer drag is currently in progress.</summary>
+    public bool IsDragging => _drag.Value is not null || _rangeDrag.Value is not null;
+
+    /// <summary>Index of the active thumb in range mode (or the currently dragged thumb).</summary>
+    public int ActiveThumbIndex => _rangeDrag.Value is { } drag ? drag.Index : _activeIndex;
 
     /// <summary>Requests a single-value change, clamped to the current scale. Controlled sliders forward the request to their change callback.</summary>
     public void SetCurrentValue(double value) => SetValue(_scale, _scale.Clamp(value));
@@ -327,10 +342,11 @@ public sealed class SliderBehavior
         return raw is null ? [_scale.Min] : Normalize(_scale, raw, _gap);
     }
 
-    void SetValues(double[] next)
+    double[] SetValues(double[] next)
     {
         var normalized = Normalize(_scale, next, _gap);
         _values.Set(normalized);
+        return normalized;
     }
 
     int ThumbIndex(Element? target)
@@ -378,18 +394,17 @@ public sealed class SliderBehavior
 
         double value = values[index];
         bool shift = (e.Modifiers & KeyModifiers.Shift) != 0;
-        double page = (_scale.Max - _scale.Min) / 10;
         int sign = (_inverted ? -1 : 1) * (_orientation == Orientation.Horizontal && _rtl ? -1 : 1);
         double? next = e.Key switch
         {
             "Home" => _scale.Min,
             "End" => _scale.Max,
-            "ArrowLeft" => _scale.StepFrom(value, (shift ? -10 : -1) * sign),
-            "ArrowRight" => _scale.StepFrom(value, (shift ? 10 : 1) * sign),
-            "ArrowDown" => _scale.StepFrom(value, (shift ? -10 : -1) * (_inverted ? -1 : 1)),
-            "ArrowUp" => _scale.StepFrom(value, (shift ? 10 : 1) * (_inverted ? -1 : 1)),
-            "PageUp" => value + page * (_inverted ? -1 : 1),
-            "PageDown" => value - page * (_inverted ? -1 : 1),
+            "ArrowLeft" => _scale.StepFrom(value, (shift ? -PageSteps : -1) * sign),
+            "ArrowRight" => _scale.StepFrom(value, (shift ? PageSteps : 1) * sign),
+            "ArrowDown" => _scale.StepFrom(value, (shift ? -PageSteps : -1) * (_inverted ? -1 : 1)),
+            "ArrowUp" => _scale.StepFrom(value, (shift ? PageSteps : 1) * (_inverted ? -1 : 1)),
+            "PageUp" => _scale.StepFrom(value, PageSteps * (_inverted ? -1 : 1)),
+            "PageDown" => _scale.StepFrom(value, -PageSteps * (_inverted ? -1 : 1)),
             _ => null,
         };
         if (next is null) return;
@@ -397,8 +412,8 @@ public sealed class SliderBehavior
         e.PreventDefault();
         _activeIndex = index;
         values[index] = ClampAt(_scale, next.Value, index, values, _gap);
-        SetValues(values);
-        _onValuesCommit?.Invoke(CurrentValues());
+        var committed = SetValues(values);
+        _onValuesCommit?.Invoke(committed);
     }
 
     void StartRangeDrag(PointerEvent e)
@@ -426,7 +441,11 @@ public sealed class SliderBehavior
         e.PreventDefault();
         _thumbs[index].Current?.Focus();
 
-        if (thumbPressed) drag.LastFraction = fraction;
+        if (thumbPressed)
+        {
+            drag.LastFraction = fraction;
+            drag.LastValues = values;
+        }
         else ApplyRangeFraction(drag, fraction);
     }
 
@@ -450,7 +469,7 @@ public sealed class SliderBehavior
         int index = Clamp(drag.Index, 0, values.Length - 1);
         double next = _scale.AtFraction(fraction - drag.GrabOffset);
         values[index] = ClampAt(_scale, next, index, values, _gap);
-        SetValues(values);
+        drag.LastValues = SetValues(values);
     }
 
     void EndRangeDrag(PointerEvent e, Action<PointerEvent>? caller, bool update)
@@ -467,7 +486,7 @@ public sealed class SliderBehavior
             if (ownsPointer && ReferenceEquals(_rangeDrag.Peek(), drag))
             {
                 StopRangeDrag();
-                if (update && !e.DefaultPrevented) _onValuesCommit?.Invoke(CurrentValues());
+                if (update && !e.DefaultPrevented) _onValuesCommit?.Invoke(drag!.LastValues ?? CurrentValues());
             }
         }
     }
@@ -489,21 +508,27 @@ public sealed class SliderBehavior
         }
         if (disabled || (e.Modifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta | KeyModifiers.AltGraph)) != 0) return;
 
+        double value = scale.Clamp(_value.Value);
+        bool shift = (e.Modifiers & KeyModifiers.Shift) != 0;
         int sign = (_inverted ? -1 : 1) * (_orientation == Orientation.Horizontal && _rtl ? -1 : 1);
-        double next;
-        switch (e.Key)
+        double? next = e.Key switch
         {
-            case "Home": next = scale.Min; break;
-            case "End": next = scale.Max; break;
-            case "ArrowLeft": next = scale.StepFrom(_value.Value, -1 * sign); break;
-            case "ArrowRight": next = scale.StepFrom(_value.Value, 1 * sign); break;
-            case "ArrowDown": next = scale.StepFrom(_value.Value, _inverted ? 1 : -1); break;
-            case "ArrowUp": next = scale.StepFrom(_value.Value, _inverted ? -1 : 1); break;
-            default: return;
-        }
+            "Home" => scale.Min,
+            "End" => scale.Max,
+            "ArrowLeft" => scale.StepFrom(value, (shift ? -PageSteps : -1) * sign),
+            "ArrowRight" => scale.StepFrom(value, (shift ? PageSteps : 1) * sign),
+            "ArrowDown" => scale.StepFrom(value, (shift ? -PageSteps : -1) * (_inverted ? -1 : 1)),
+            "ArrowUp" => scale.StepFrom(value, (shift ? PageSteps : 1) * (_inverted ? -1 : 1)),
+            "PageUp" => scale.StepFrom(value, PageSteps * (_inverted ? -1 : 1)),
+            "PageDown" => scale.StepFrom(value, -PageSteps * (_inverted ? -1 : 1)),
+            _ => null,
+        };
+        if (next is null) return;
+
         e.PreventDefault();
-        SetValue(scale, next);
-        _onValueCommit?.Invoke(scale.Clamp(_value.Value));
+        double committed = scale.Clamp(next.Value);
+        SetValue(scale, committed);
+        _onValueCommit?.Invoke(committed);
     }
 
     void StartDrag(PointerEvent e, SliderScale scale)
@@ -517,7 +542,11 @@ public sealed class SliderBehavior
         var drag = new Drag(host, e.PointerId, thumbPressed ? fraction - scale.Fraction(_value.Value) : 0);
         host.SetPointerCapture(e.PointerId);
         _drag.Value = drag;
-        if (thumbPressed) drag.LastFraction = fraction;
+        if (thumbPressed)
+        {
+            drag.LastFraction = fraction;
+            drag.LastValue = scale.Clamp(_value.Value);
+        }
         else ApplyPointerFraction(scale, drag, fraction);
     }
 
@@ -545,7 +574,7 @@ public sealed class SliderBehavior
             if (ownsPointer && ReferenceEquals(_drag.Peek(), drag))
             {
                 StopDrag();
-                if (update && !e.DefaultPrevented) _onValueCommit?.Invoke(scale.Clamp(_value.Value));
+                if (update && !e.DefaultPrevented) _onValueCommit?.Invoke(drag!.LastValue ?? scale.Clamp(_value.Value));
             }
         }
     }
@@ -610,6 +639,7 @@ public sealed class SliderBehavior
         public int Index { get; } = index;
         public double GrabOffset { get; } = grabOffset;
         public double? LastFraction { get; set; }
+        public double[]? LastValues { get; set; }
     }
 
     sealed class RangeValuesComparer : IEqualityComparer<double[]>

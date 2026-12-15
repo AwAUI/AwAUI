@@ -26,6 +26,10 @@ public sealed class HeadlessPlatform : PlatformBackend
     readonly HeadlessMenuBar _appMenuBar = new();
     readonly HeadlessTrayIconProvider _trayIcons = new();
     readonly HeadlessNotificationService _notifications = new();
+    readonly HeadlessGlobalHotKeyService _hotKeys = new();
+    readonly MemoryPreferencesStore _preferences = new();
+    readonly MemorySecureStorage _secureStorage = new();
+    readonly DesktopAppActivationService _activation;
     bool _exit;
     TimeSpan _time;
 
@@ -95,6 +99,20 @@ public sealed class HeadlessPlatform : PlatformBackend
     /// <inheritdoc cref="Notifications"/>
     public HeadlessNotificationService HeadlessNotifications => _notifications;
 
+    /// <summary>可脚本化的全局快捷键服务（<see cref="HeadlessGlobalHotKeyService.Trigger"/> 模拟按下）。</summary>
+    public HeadlessGlobalHotKeyService GlobalHotKeys => _hotKeys;
+
+    /// <summary>内存首选项存储（不落盘，design/59 D97）。</summary>
+    public MemoryPreferencesStore Preferences => _preferences;
+
+    /// <summary>内存安全存储（design/59 D96）。</summary>
+    public MemorySecureStorage SecureStorage => _secureStorage;
+
+    /// <summary>外部激活服务：测试用 <see cref="DesktopAppActivationService.NotifyUri"/> / <c>NotifyFiles</c> 模拟 Deep Link 与文件关联。</summary>
+    public DesktopAppActivationService Activation => _activation;
+
+    public HeadlessPlatform() => _activation = new DesktopAppActivationService(_dispatcher);
+
     public override T? GetService<T>() where T : class
     {
         if (_clipboard is T clipboard) return clipboard;
@@ -107,6 +125,11 @@ public sealed class HeadlessPlatform : PlatformBackend
         if (_reducedMotion is T reducedMotion) return reducedMotion;
         if (_appMenuBar is T menuBar) return menuBar;
         if (_trayIcons is T trayIconProvider) return trayIconProvider;
+        // 无头平台不使用进程级 DesktopServices：每个实例独立、不触碰磁盘与系统钥匙串
+        if (_hotKeys is T hotKeys) return hotKeys;
+        if (_preferences is T preferences) return preferences;
+        if (_secureStorage is T secureStorage) return secureStorage;
+        if (_activation is T activation) return activation;
         return null;
     }
 
@@ -213,6 +236,8 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     double _scale;
     Point _position;
     WindowState _state;
+    WindowBackdrop _backdrop;
+    Thickness _titleBarInsets;
     bool _topmost;
     bool _active = true;
     Thickness _safeArea;
@@ -226,6 +251,7 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         Owner = options.Owner;
         IsModal = options.IsModal;
         TransparentBackground = options.TransparentBackground;
+        _backdrop = options.Backdrop;
         _scale = scale;
         _size = ApplySizeConstraints(Options.Size, Options);
         _position = ResolvePosition(Options, platform, _size);
@@ -261,9 +287,51 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
 
     /// <summary>可在测试中覆写的模拟平台能力位（用于测试 Wayland / 移动端受限能力分支）。</summary>
     public WindowCapabilities SimulatedCapabilities { get; set; } =
-        WindowCapabilities.StandardDesktop | WindowCapabilities.TransparentBackground | WindowCapabilities.NoActivate;
+        WindowCapabilities.StandardDesktop
+        | WindowCapabilities.TransparentBackground
+        | WindowCapabilities.NoActivate
+        | WindowCapabilities.SystemBackdrop
+        | WindowCapabilities.NativeCaptionHitTest
+        | WindowCapabilities.ExtendedClientArea;
 
     public override WindowCapabilities Capabilities => SimulatedCapabilities;
+
+    public override WindowBackdrop Backdrop => _backdrop;
+
+    public override bool SetBackdrop(WindowBackdrop backdrop)
+    {
+        if (!SimulatedCapabilities.HasFlag(WindowCapabilities.SystemBackdrop)) return false;
+        _backdrop = backdrop;
+        return true;
+    }
+
+    /// <summary>测试中可模拟的扩展标题栏安全内边距；变更时自动触发 <see cref="IWindowLifecycleEvents.OnTitleBarInsetsChanged"/>。</summary>
+    public Thickness SimulatedTitleBarInsets
+    {
+        get => _titleBarInsets;
+        set
+        {
+            if (_titleBarInsets == value) return;
+            _titleBarInsets = value;
+            (Events as IWindowLifecycleEvents)?.OnTitleBarInsetsChanged(value);
+        }
+    }
+
+    public override Thickness TitleBarInsets => _titleBarInsets;
+
+    /// <summary><see cref="ShowSystemMenu"/> 被调用的次数。</summary>
+    public int SystemMenuRequestCount { get; private set; }
+
+    /// <summary>最近一次 <see cref="ShowSystemMenu"/> 请求的客户区逻辑坐标。</summary>
+    public Point? LastSystemMenuPosition { get; private set; }
+
+    public override bool ShowSystemMenu(Point? clientPosition = null)
+    {
+        if (IsClosed) return false;
+        SystemMenuRequestCount++;
+        LastSystemMenuPosition = clientPosition;
+        return true;
+    }
 
     /// <summary>模拟平台是否支持触控板越界橡皮筋回弹（默认 false；设为 true 可测试 macOS 触控板回弹行为）。</summary>
     public bool SimulatedTrackpadBounce { get; set; }
@@ -677,6 +745,8 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         Owner = options.Owner,
         IsModal = options.IsModal,
         TransparentBackground = options.TransparentBackground,
+        Backdrop = options.Backdrop,
+        AppId = options.AppId,
     };
 
     static Size ApplySizeConstraints(Size size, WindowOptions options)

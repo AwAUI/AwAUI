@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using AwAUI.Graphics;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 using AwAUI.X11.Interop;
 using static AwAUI.X11.Interop.Xlib;
@@ -34,6 +35,8 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     readonly X11DragDropTarget _dragDropTarget;
     X11DragSource? _dragSource;
     X11NativeViewHostManager? _nativeViewHost;
+    LinuxNativeMenuBar? _menuBar;   // 全局菜单（com.canonical.AppMenu.Registrar + dbusmenu，design/59 §4.2）
+    bool _menuBarProbed;
     IntPtr _ic;
     IntPtr _icCallbacks;
     bool _onTheSpot;
@@ -192,7 +195,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         }
         if (_preMapStates.Count > 0) WritePreMapStates();
         if (options.Icon is Bitmap icon) SetIcon(icon);
-        if (options.Decorations == WindowDecorations.None)
+        if (options.Decorations != WindowDecorations.System)
         {
             // Motif 提示：窗口管理器不画标题栏与边框（必须在 map 之前设置）。未识别的 WM 仍可能加边框。
             long* hints = stackalloc long[5];
@@ -240,7 +243,23 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     {
         if (typeof(T) == typeof(DragSource)) return (T)(object)(_dragSource ??= new X11DragSource(this));
         if (typeof(T) == typeof(NativeViewHostManager)) return (T)(object)(_nativeViewHost ??= new X11NativeViewHostManager(this));
+        if (typeof(T) == typeof(NativeMenuBar) || typeof(T) == typeof(LinuxNativeMenuBar)) return GetGlobalMenuBar() as T;
         return base.GetFeature<T>() ?? _platform.AppearancePreference as T ?? _platform.ReducedMotionPreference as T;
+    }
+
+    /// <summary>
+    /// 全局菜单栏：会话总线上有 <c>com.canonical.AppMenu.Registrar</c>（KDE 全局菜单、vala-panel-appmenu 等）时，
+    /// 以 dbusmenu 导出并按 XID 登记；没有注册器时为 null（应用自行在窗口内绘制菜单）。每个窗口只探测一次，
+    /// 进程内首次探测失败后其余窗口不再重复连接总线。
+    /// </summary>
+    LinuxNativeMenuBar? GetGlobalMenuBar()
+    {
+        if (_menuBarProbed || _closed || _window == 0) return _menuBar;
+        _menuBarProbed = true;
+        if (_platform.GlobalMenuAvailable == false) return null;
+        _menuBar = LinuxNativeMenuBar.TryCreate(_platform.Dispatcher, unchecked((uint)_window));
+        _platform.GlobalMenuAvailable = _menuBar is not null;
+        return _menuBar;
     }
 
     /// <summary>顶层 X11 Window ID（原生子视图嵌入宿主使用）。</summary>
@@ -686,6 +705,8 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     public override WindowCapabilities Capabilities =>
         WindowCapabilities.StandardDesktop
         | WindowCapabilities.NoActivate
+        | WindowCapabilities.NativeCaptionHitTest
+        | WindowCapabilities.ExtendedClientArea
         | ((_transparentRequested ? _ownsVisual : _platform.HasCompositor)
             ? WindowCapabilities.TransparentBackground
             : WindowCapabilities.None);
@@ -1261,11 +1282,61 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
             _ => PointerButtons.None,
         };
         if (changed == PointerButtons.None) return;
+        if (down && TryHandleNonClientPointerDown(changed, pos, time)) return;
+        if (!down && _suppressNextNonClientUp)
+        {
+            _suppressNextNonClientUp = false;
+            _buttons &= ~changed;
+            return;
+        }
         if (down) _buttons |= changed;
         else _buttons &= ~changed;
         float pressure = Input2Pressure(e, device, _buttons != PointerButtons.None || down);
         Events?.OnPointer(new RawPointerEvent(down ? RawPointerEventType.Down : RawPointerEventType.Up,
             device.HasPressure ? PointerType.Pen : PointerType.Mouse, 0, pos, changed, _buttons, mods, time, pressure));
+    }
+
+    TimeSpan _lastCaptionClickTime = TimeSpan.MinValue;
+    Point _lastCaptionClickPos;
+    bool _suppressNextNonClientUp;
+
+    bool TryHandleNonClientPointerDown(PointerButtons changed, Point pos, TimeSpan time)
+    {
+        if (changed != PointerButtons.Left || NonClientHitTest is not { } hitTest) return false;
+        var region = hitTest(pos);
+        if (region == WindowHitTestKind.Caption)
+        {
+            bool isDoubleClick = _lastCaptionClickTime != TimeSpan.MinValue
+                && (time - _lastCaptionClickTime).TotalMilliseconds is >= 0 and <= 400
+                && Math.Abs(pos.X - _lastCaptionClickPos.X) <= 4
+                && Math.Abs(pos.Y - _lastCaptionClickPos.Y) <= 4;
+            if (isDoubleClick)
+            {
+                _lastCaptionClickTime = TimeSpan.MinValue;
+                _suppressNextNonClientUp = true;
+                ToggleMaximize();
+            }
+            else
+            {
+                _lastCaptionClickTime = time;
+                _lastCaptionClickPos = pos;
+                BeginDragMove();
+            }
+            return true;
+        }
+        WindowResizeEdge edge = region switch
+        {
+            WindowHitTestKind.ResizeWest => WindowResizeEdge.West,
+            WindowHitTestKind.ResizeEast => WindowResizeEdge.East,
+            WindowHitTestKind.ResizeNorth => WindowResizeEdge.North,
+            WindowHitTestKind.ResizeNorthWest => WindowResizeEdge.NorthWest,
+            WindowHitTestKind.ResizeNorthEast => WindowResizeEdge.NorthEast,
+            WindowHitTestKind.ResizeSouth => WindowResizeEdge.South,
+            WindowHitTestKind.ResizeSouthWest => WindowResizeEdge.SouthWest,
+            WindowHitTestKind.ResizeSouthEast => WindowResizeEdge.SouthEast,
+            _ => 0,
+        };
+        return edge != 0 && BeginDragResize(edge);
     }
 
     void OnButton(bool down, XButtonEvent* e)
@@ -1299,6 +1370,13 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
             _ => PointerButtons.None,
         };
         if (changed == PointerButtons.None) return;
+        if (down && TryHandleNonClientPointerDown(changed, pos, time)) return;
+        if (!down && _suppressNextNonClientUp)
+        {
+            _suppressNextNonClientUp = false;
+            _buttons &= ~changed;
+            return;
+        }
         if (down) _buttons |= changed;
         else _buttons &= ~changed;
         events?.OnPointer(new RawPointerEvent(down ? RawPointerEventType.Down : RawPointerEventType.Up, PointerType.Mouse, 0, pos,
@@ -1375,6 +1453,8 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         _dragSource = null;
         _accessibility?.Dispose();
         _accessibility = null;
+        _menuBar?.Dispose();
+        _menuBar = null;
         if (_ic != IntPtr.Zero)
         {
             XDestroyIC(_ic);

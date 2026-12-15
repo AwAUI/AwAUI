@@ -127,6 +127,12 @@ public sealed class WindowOptions
     public bool TransparentBackground { get; set; }
 
     /// <summary>
+    /// 操作系统级窗口背景材质（design/58，D89）：如 Windows 11 Mica / Acrylic、macOS Vibrancy、HarmonyOS Glass。
+    /// 默认 <see cref="WindowBackdrop.None"/>；后端或系统版本不支持时优雅降级为不透明窗口。
+    /// </summary>
+    public WindowBackdrop Backdrop { get; set; } = WindowBackdrop.None;
+
+    /// <summary>
     /// 应用标识（反向 DNS，例如 <c>com.example.app</c>）。Wayland 上对应
     /// <c>xdg_toplevel.set_app_id</c>（任务栏 / 应用菜单分组），Android / iOS 上作为包标识的提示；
     /// 其他平台忽略。null 时由后端使用默认值。
@@ -152,4 +158,11 @@ public enum WindowDecorations
     /// 平台仍保留阴影、圆角与输入焦点等系统行为；拖动 / 最小化 / 最大化用 <see cref="IWindowChrome"/>。
     /// </summary>
     None,
+
+    /// <summary>
+    /// 扩展客户区到标题栏（design/58，D90）：客户区延伸铺满窗口顶部，同时保留系统窗口帧、原生阴影/圆角、
+    /// 边缘缩放与贴靠能力（Windows 为 <c>WS_OVERLAPPEDWINDOW + WM_NCCALCSIZE + WM_NCHITTEST</c> / Win11 Snap Layouts；
+    /// macOS 为 <c>FullSizeContentView</c> + 透明标题栏 + 原生交通灯按钮）。
+    /// </summary>
+    ExtendClientArea,
 }

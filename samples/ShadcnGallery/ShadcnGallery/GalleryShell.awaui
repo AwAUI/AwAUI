@@ -280,21 +280,24 @@
         </div>
 
         <div class="sg-toc" role="navigation" aria-label="On this page">
-            <div class="sg-toc-section">
-                <text class="sg-toc-title">On This Page</text>
-                <div class="sg-toc-links">
-                    @foreach (var heading in CurrentPage.Sections)
-                    {
-                        <Button @key="heading"
-                                Variant="ButtonVariant.Ghost"
-                                Size="ButtonSize.Xs"
-                                Class="@TocItemClass(heading)"
-                                @onclick="() => ScrollToSection(heading)">
-                            @heading
-                        </Button>
-                    }
+            @if (CurrentPage.Sections.Count > 0)
+            {
+                <div class="sg-toc-section">
+                    <text class="sg-toc-title">On This Page</text>
+                    <div class="sg-toc-links">
+                        @foreach (var heading in CurrentPage.Sections)
+                        {
+                            <Button @key="heading"
+                                    Variant="ButtonVariant.Ghost"
+                                    Size="ButtonSize.Xs"
+                                    Class="@TocItemClass(heading)"
+                                    @onclick="() => ScrollToSection(heading)">
+                                @heading
+                            </Button>
+                        }
+                    </div>
                 </div>
-            </div>
+            }
 
             <div class="sg-toc-card">
                 <text class="sg-toc-card-title">Build native apps with AwAUI Shadcn</text>
