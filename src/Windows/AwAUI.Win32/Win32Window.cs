@@ -723,6 +723,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     internal PixelSize ClientPixelSize => _clientPx;
 
     bool _visible;
+    bool _syncedFirstVisiblePaint;
 
     public override bool IsVisible => _visible && !_closed;
 
@@ -1567,6 +1568,14 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         bool presented = false;
         try
         {
+            // ShowWindow can synchronously paint, so refresh the HWND geometry here, before
+            // OnResized sizes the render target and before the first frame reaches DXGI.
+            if (!_syncedFirstVisiblePaint && _shown && _visible && User32.IsIconic(_hwnd) == 0)
+            {
+                _dpi = Win32Platform.GetWindowDpi(_hwnd);
+                UpdateClientSize();
+                _syncedFirstVisiblePaint = !_clientPx.IsEmpty;
+            }
             CheckResize();
             _directManipulation?.Update();
             Events?.OnFrame(_platform.Clock.Elapsed);
