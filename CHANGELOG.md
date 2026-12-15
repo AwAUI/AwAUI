@@ -2,6 +2,27 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.19] - 2026-12-16
+
+### 新增
+
+- **液态玻璃滤镜**：`filter` 与 `backdrop-filter` 新增 `refract()` / `specular()`，支持圆角折射、色散与可调边缘高光，覆盖软件渲染及 D3D11、Metal、Vulkan、GLES、WebGL 五个 GPU 后端，并支持变换、插值与 ShadcnGallery 实机示例。
+- **Windows LCD 子像素文字**：Windows 软件渲染窗口可通过 `WindowOptions.TextAntialiasing = TextAntialiasingMode.Auto` 显式启用 LCD 子像素抗锯齿，按系统字体平滑设置和显示器 RGB/BGR 排列工作；透明窗口、系统背景材质、离屏图层和不适用场景自动回退到灰度。
+- **打包体积预设**：`awaui package` 新增 `--size-optimized`，NativeAOT 体积预设统一进入 `AwAUI.Desktop/buildTransitive` 和桌面模板；新增 `TitleBarDemo` 自定义标题栏示例。
+- **诊断与基准**：新增 Windows 软件光栅 / BitBlt 分段 CSV 计时、显示器无损对齐测试和 Metal GPU pass 时间戳，用于定位局部重绘、液态玻璃和字形缓存热路径。
+
+### 性能与内存
+
+- **WebView**：自定义协议大文件改为有界流式传输，并把资源读取、`NSData` 创建与快照栅格化移出 UI 线程；C#→JS 字符串编码改为自适应 SIMD 分类与单次分配包装，大 JSON、纯文本和短消息均降低分配与停顿。32 MiB 资源读取场景的托管分配由约 288 MiB 降至接近零。
+- **液态玻璃**：软件后端对平坦区域按行批量复制，背景合成不再分配整块覆盖率蒙版；只捕获面板可见区域，透镜掩码按形状与变换缓存，GPU 实例把正/逆变换和光照方向提前到 CPU，D3D11 专用着色器仅在首次绘制玻璃时编译。
+- **字形与 Win32**：冷字形路径复用轮廓、覆盖率和 TrueType 解码缓冲，LCD 半透明回退改为单遍行扫描；拉丁与中日韩冷掩码分配分别下降约 76% 和 85%。
+
+### 修复与改进
+
+- 修复 `awaui package --aot` 把 `PublishAot` 作为全局属性传给 `netstandard2.0` 源生成器而触发 `NETSDK1207` 的问题，改为项目级 `NativeAot` 开关。
+- 分发包默认不再复制 `.pdb`、`.dbg` 和 `.dSYM`，macOS 优化 AOT `.app` 从约 11.12 MiB 降至 8.95 MiB。
+- 桌面平台元包和项目模板补齐共享 NativeAOT 裁剪属性，避免外部项目仅引用平台包时遗漏诊断裁剪、资源键精简和符号剥离配置。
+
 ## [0.2.18] - 2026-12-15
 
 ### 新增
