@@ -1,5 +1,7 @@
 using System.Numerics;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Commands;
+using AwAUI.Render;
 using AwAUI.Render.Gpu.Atlas;
 using AwAUI.Render.Gpu.Frame;
 using AwAUI.Render.Raster;
@@ -331,5 +333,109 @@ public class BatchingTests
         Assert.Equal(GpuBlendState.Replace, Assert.IsType<DrawFrameOp>(graph.Main.Ops[0]).Blend);
         Assert.Equal(new Vector4(10, 20, 40, 60), graph.Instances[0].Bounds);
         Assert.Equal(new Vector4(10, 20, 40, 60), graph.Instances[1].Bounds);   // 绘制也只在受损区域内
+    }
+
+    [Fact]
+    public void Modal_nested_rect_clips_under_fractional_scale_merge_analytically_without_cpu_mask()
+    {
+        var dc = new DrawingContext();
+        dc.Save();
+        // 模拟设置弹窗入场动画：translateY(8px) scale(0.975) + border-radius:8px + 多层 overflow:hidden
+        dc.Translate(160f, 70f);
+        dc.Transform(Matrix3x2.CreateScale(0.975f, 0.975f));
+        dc.ClipRoundRect(new RoundRect(new Rect(0, 0, 1040, 700), 8));
+        // titleBar（贴顶边）
+        dc.Save();
+        dc.ClipRect(new Rect(0, 0, 1040, 36));
+        dc.FillRect(new Rect(0, 0, 1040, 36), Color.FromRgba(31, 31, 31, 255));
+        dc.Restore();
+        // twoColumnBody（贴底边与左右边）-> toc（贴左下）+ scroll（贴右下）
+        dc.Save();
+        dc.ClipRect(new Rect(0, 36, 1040, 664));
+        dc.Save();
+        dc.ClipRect(new Rect(0, 36, 220, 664));
+        dc.FillRect(new Rect(0, 36, 220, 664), Color.FromRgba(24, 24, 24, 255));
+        dc.Restore();
+        dc.Save();
+        dc.ClipRect(new Rect(220, 36, 820, 664));
+        dc.FillRect(new Rect(220, 36, 820, 664), Color.FromRgba(31, 31, 31, 255));
+        dc.Restore();
+        dc.Restore();
+        dc.Restore();
+
+        var atlas = new MaskAtlas(null, 1024, 4);
+        var luts = new GradientLuts(null);
+        var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null);
+        recorder.ClearShadowSlots();
+        var graph = new FrameGraph();
+        var full = new PixelRect(0, 0, 2720, 1680);
+        atlas.BeginFrame(1);
+        luts.BeginFrame(1);
+        recorder.Record(dc.Finish(), graph, full, full, scale: 2.0, frame: 1, clear: null);
+
+        Assert.Equal(3, graph.InstanceCount);
+        for (int i = 0; i < graph.InstanceCount; i++)
+        {
+            // 全程走解析裁剪形状（Clip.W >= 1 为 ShapeIndex + 1，Clip.Z == 0），零 CPU 蒙版回退
+            Assert.Equal(0f, graph.Instances[i].Clip.Z);
+            Assert.True(graph.Instances[i].Clip.W >= 1f);
+        }
+        // 验证合并后的圆角：titleBar 保留顶角、toc 仅保留左下角、scroll 仅保留右下角
+        var titleClip = graph.ClipShapes[(int)graph.Instances[0].Clip.W - 1];
+        Assert.True(titleClip.RadiiX.X > 0 && titleClip.RadiiX.Y > 0 && titleClip.RadiiX.Z == 0 && titleClip.RadiiX.W == 0);
+        var tocClip = graph.ClipShapes[(int)graph.Instances[1].Clip.W - 1];
+        Assert.True(tocClip.RadiiX.X == 0 && tocClip.RadiiX.Y == 0 && tocClip.RadiiX.Z == 0 && tocClip.RadiiX.W > 0);
+        var scrollClip = graph.ClipShapes[(int)graph.Instances[2].Clip.W - 1];
+        Assert.True(scrollClip.RadiiX.X == 0 && scrollClip.RadiiX.Y == 0 && scrollClip.RadiiX.Z > 0 && scrollClip.RadiiX.W == 0);
+        var op = Assert.IsType<DrawFrameOp>(Assert.Single(graph.Main.Ops));
+        Assert.Null(op.Clip);
+        Assert.Equal(0, atlas.TransientPageCount);
+        Assert.Equal(0, atlas.CachedLargePageCount);
+        Assert.Equal(0, FrameRecorder.ClipMaskPoolBytes);
+        Assert.Equal(0, recorder.FrameWork);
+    }
+
+    [Fact]
+    public void Large_blur_nine_slice_shadow_exceeding_atlas_budget_skips_cpu_rasterization()
+    {
+        var rasterizer = new Rasterizer();
+        var shadows = new ShadowRasterizer(rasterizer, new ShadowRasterizer.MaskCache(1 << 20));
+        var cmd = new BoxShadowCmd
+        {
+            Shape = new RoundRect(new Rect(160, 70, 1040, 700), 8),
+            OffsetX = 0,
+            OffsetY = 18,
+            Blur = 50,
+            Spread = 0,
+            Color = Color.FromRgba(0, 0, 0, 173),
+            Inset = 0,
+        };
+        var window = new PixelRect(0, 0, 2720, 1680);
+        bool ok = shadows.TryComputeAtlasPatch(cmd, Matrix3x2.CreateScale(2f), window, window, maxMaskDim: 960, maxMaskPixels: 360_000, out _, out bool invisible);
+        Assert.False(ok);
+        Assert.False(invisible);
+        // 超出图集预算时在 CPU 光栅化之前直接早退，零浮点缓存分配、零光栅化工作量
+        Assert.Equal(0, shadows.CachedFloats);
+        Assert.Equal(0, rasterizer.Work);
+    }
+
+    [Fact]
+    public void Bounded_buffer_pool_enforces_total_cap_and_releases_on_clear()
+    {
+        var pool = new BoundedBufferPool<float>(maxArrayLength: 1 << 16, maxTotalBytes: 256 << 10, maxArraysPerBucket: 4);
+        var a = pool.Rent(1 << 15); // 128 KiB
+        var b = pool.Rent(1 << 15); // 128 KiB
+        var c = pool.Rent(1 << 15); // 128 KiB (exceeds 256 KiB total cap on return)
+        var huge = pool.Rent(1 << 18); // unpooled (> maxArrayLength)
+
+        Assert.Equal(1 << 18, huge.Length);
+        pool.Return(a);
+        pool.Return(b);
+        pool.Return(c);
+        pool.Return(huge);
+
+        Assert.Equal(256 << 10, pool.PooledBytes);
+        pool.Clear();
+        Assert.Equal(0, pool.PooledBytes);
     }
 }

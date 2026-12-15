@@ -219,6 +219,52 @@ internal sealed class FrameGraph
         return index;
     }
 
+    /// <summary>在实例数组末尾就地预留槽位返回引用（不重复清零），调用方负责写入着色器读取的全部字段。</summary>
+    public ref GpuQuadInstance ReserveUninit(out int index)
+    {
+        if (InstanceCount == _instances.Length)
+        {
+            int newLength = _instances.Length * 2;
+            Array.Resize(ref _instances, newLength);
+            Array.Resize(ref _nextInstance, newLength);
+        }
+        index = InstanceCount++;
+        _nextInstance[index] = -1;
+        return ref _instances[index];
+    }
+
+    /// <summary>将紧邻的一整段连续实例一次性挂入当前尾批，更新链指针与包围盒一次。</summary>
+    public void AppendContiguousRunToDrawOp(DrawFrameOp op, int firstAdded, int countAdded, PixelRect runBounds)
+    {
+        int prev = op.Last;
+        var next = _nextInstance;
+        int end = firstAdded + countAdded;
+        for (int idx = firstAdded; idx < end; idx++)
+        {
+            next[prev] = idx;
+            prev = idx;
+        }
+        op.Last = end - 1;
+        op.Count += countAdded;
+        op.Bounds = op.Bounds.Union(runBounds);
+    }
+
+    /// <summary>在实例数组末尾就地预留并清零一个槽位返回引用，避免调用方在栈上构造 176B 结构体再整块拷贝。</summary>
+    public ref GpuQuadInstance ReserveZeroed(out int index)
+    {
+        if (InstanceCount == _instances.Length)
+        {
+            int newLength = _instances.Length * 2;
+            Array.Resize(ref _instances, newLength);
+            Array.Resize(ref _nextInstance, newLength);
+        }
+        index = InstanceCount++;
+        _nextInstance[index] = -1;
+        ref var slot = ref _instances[index];
+        slot = default;
+        return ref slot;
+    }
+
     public void AppendToDrawOp(DrawFrameOp op, int index, PixelRect bounds, CoverageSource coverage, LutSource lut, Atlas.AtlasPage? clip)
     {
         if (op.Last + 1 != index) _needsReorder = true;

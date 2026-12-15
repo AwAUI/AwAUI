@@ -292,7 +292,7 @@ internal sealed class ShadowRasterizer
     public bool ComputePatch(in BoxShadowCmd c, in Matrix3x2 ctm, PixelRect clipBounds, PixelRect window, out ShadowPatch patch,
         Action<string>? degraded = null)
     {
-        if (TryNineSlice(c, ctm, clipBounds, window, out patch, degraded, out bool handled)) return true;
+        if (TryNineSlice(c, ctm, clipBounds, window, out patch, degraded, out bool handled, out _)) return true;
         if (handled) return false;
         if (!Compute(c, ctm, clipBounds, window, out var mask, out var maskRect, out var outRect, degraded))
         {
@@ -320,7 +320,7 @@ internal sealed class ShadowRasterizer
         Action<string>? degraded = null)
     {
         invisible = false;
-        if (TryNineSlice(c, ctm, clipBounds, window, out patch, degraded, out bool handled))
+        if (TryNineSlice(c, ctm, clipBounds, window, out patch, degraded, out bool handled, out bool exceededLimit, maxMaskDim, maxMaskPixels))
         {
             var mr = patch.MaskRect;
             if (mr.Width > 0 && mr.Height > 0 && mr.Width <= maxMaskDim && mr.Height <= maxMaskDim
@@ -328,6 +328,11 @@ internal sealed class ShadowRasterizer
             {
                 return true;
             }
+            patch = default;
+            return false;
+        }
+        if (exceededLimit)
+        {
             patch = default;
             return false;
         }
@@ -402,10 +407,12 @@ internal sealed class ShadowRasterizer
     /// 折叠量只取决于阴影几何与 σ，与 <paramref name="clipBounds"/> 无关，因此保持裁剪无关性。
     /// </summary>
     bool TryNineSlice(in BoxShadowCmd c, in Matrix3x2 ctm, PixelRect clipBounds, PixelRect window, out ShadowPatch patch,
-        Action<string>? degraded, out bool handled)
+        Action<string>? degraded, out bool handled, out bool exceededLimit,
+        int maxMaskDim = int.MaxValue, long maxMaskPixels = long.MaxValue)
     {
         patch = default;
         handled = false;
+        exceededLimit = false;
         if (clipBounds.IsEmpty || c.Inset != 0 || WorkPixelsOverride is not null || !HasFiniteParameters(c)) return false;
         if (ctm.M12 != 0 || ctm.M21 != 0 || !(ctm.M11 > 0) || !(ctm.M22 > 0)) return false;
         var shape = c.Shape.Rect;
@@ -470,6 +477,21 @@ internal sealed class ShadowRasterizer
         int smallApproxW = Math.Max(1, approx.Width - shrinkX);
         int smallApproxH = Math.Max(1, approx.Height - shrinkY);
         if ((long)smallApproxW * smallApproxH > MaxShadowWorkPixels) return false;
+        if (maxMaskDim < int.MaxValue || maxMaskPixels < long.MaxValue)
+        {
+            int minOutW = Math.Max(1, smallApproxW - 2);
+            int minOutH = Math.Max(1, smallApproxH - 2);
+            int estWorkW = minOutW + 2 * workMargin;
+            int estWorkH = minOutH + 2 * workMargin;
+            bool willLowRes = LowResShadow(new PixelRect(0, 0, estWorkW, estWorkH), sigma, out _);
+            int minMaskW = willLowRes ? minOutW : estWorkW;
+            int minMaskH = willLowRes ? minOutH : estWorkH;
+            if (minMaskW > maxMaskDim || minMaskH > maxMaskDim || (long)minMaskW * minMaskH > maxMaskPixels)
+            {
+                exceededLimit = true;
+                return false;
+            }
+        }
         var bound = new PixelRect(-2, -2, smallApproxW + 4, smallApproxH + 4);
         if (!ComputeCore(cc, cm, default, default, out var m, out var mr, out var or, null, canonical: true, bound)) return false;
 

@@ -90,4 +90,39 @@ public ref struct DisplayListReader
     public Interop.GpuSurface GetGpuSurface(in DrawGpuSurfaceCmd command) => (Interop.GpuSurface)_resources[command.SurfaceRef];
 
     public object? GetBrush(in PaintData paint) => paint.BrushRef >= 0 ? _resources[paint.BrushRef] : null;
+
+    /// <summary>
+    /// 零分支窥探下一条命令：仅当下一条是无画刷引用的纯色 <see cref="DrawOp.FillRect"/> 时推进游标并返回 true，
+    /// 供 GPU 录制器批量吞吐连续矩形（如代码编辑器 Minimap 数千语法色块）。
+    /// </summary>
+    public bool TryMoveNextSolidFillRect(out FillRectCmd command, out bool aa)
+    {
+        if (_pos + 4 <= _data.Length)
+        {
+            var h = MemoryMarshal.Read<CommandHeader>(_data.Slice(_pos));
+            if (h.Op == DrawOp.FillRect)
+            {
+                int size = h.Size4 * 4;
+                if (size >= 4 + System.Runtime.CompilerServices.Unsafe.SizeOf<FillRectCmd>() && _pos + size <= _data.Length)
+                {
+                    var cmd = MemoryMarshal.Read<FillRectCmd>(_data.Slice(_pos + 4, size - 4));
+                    if (cmd.Paint.BrushRef < 0 && cmd.Paint.BlendMode == BlendMode.SrcOver)
+                    {
+                        Op = DrawOp.FillRect;
+                        Flags = h.Flags;
+                        _payloadStart = _pos + 4;
+                        _payloadLength = size - 4;
+                        _pos += size;
+                        Index++;
+                        command = cmd;
+                        aa = (h.Flags & DrawFlags.AntiAlias) != 0;
+                        return true;
+                    }
+                }
+            }
+        }
+        command = default;
+        aa = false;
+        return false;
+    }
 }

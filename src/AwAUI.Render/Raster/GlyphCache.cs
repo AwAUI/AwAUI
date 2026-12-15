@@ -78,6 +78,10 @@ internal enum GlyphStyle : byte
     SyntheticOblique = 2,
     /// <summary>不抗锯齿（<see cref="Graphics.Paint.AntiAlias"/> 为 false）。</summary>
     Aliased = 4,
+    /// <summary>中亮前景色（如深色主题语法高亮色）：补偿 sRGB 线性混合导致的轻微笔画偏淡。</summary>
+    MidForeground = 8,
+    /// <summary>高亮度前景色（深底浅字）：按 Skia/DirectWrite 感知伽马补偿 sRGB 混合亮度损失并增强小字号清晰度。</summary>
+    LightForeground = 16,
 }
 
 /// <summary>

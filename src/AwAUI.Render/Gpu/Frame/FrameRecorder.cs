@@ -118,9 +118,15 @@ internal sealed partial class FrameRecorder
     readonly List<FilterImage> _filterImages = new();
     readonly List<FilterPass> _filterPasses = new();
     readonly List<FrameTarget?> _filterTargets = new();
-    /// <summary>裁剪蒙版浮点临时缓冲池（≤ 16 MiB，每桶最多 4 块），避免嵌套裁剪每帧向 LOH 反复分配数 MB float[]。</summary>
-    const int MaxPooledClipMaskFloats = 1 << 22;
-    static readonly ArrayPool<float> s_clipMaskPool = ArrayPool<float>.Create(maxArrayLength: MaxPooledClipMaskFloats, maxArraysPerBucket: 4);
+    /// <summary>裁剪蒙版浮点临时缓冲池（单块 ≤ 4 MiB、总驻留 ≤ 4 MiB），既避免嵌套裁剪每帧向 LOH 反复分配，又防止大弹窗动画把数十上百 MB 永久锁死在静态池中。</summary>
+    const int MaxPooledClipMaskFloats = 1 << 20;
+    const long MaxPooledClipMaskBytes = 4L << 20;
+    const long ClipMaskPoolIdleEvictFrames = 60;
+    static readonly BoundedBufferPool<float> s_clipMaskPool = new(
+        maxArrayLength: MaxPooledClipMaskFloats,
+        maxTotalBytes: MaxPooledClipMaskBytes,
+        maxArraysPerBucket: 2);
+    long _lastClipMaskRentFrame = -1;
 
     const int MaxCachedNestedClips = 16;
     const int NestedClipEvictFrames = 8;
@@ -333,8 +339,9 @@ internal sealed partial class FrameRecorder
         return c;
     }
 
-    static float[] RentClipMaskBuffer(int needed, out bool pooled)
+    float[] RentClipMaskBuffer(int needed, out bool pooled)
     {
+        _lastClipMaskRentFrame = _frame;
         if (needed <= MaxPooledClipMaskFloats)
         {
             var buf = s_clipMaskPool.Rent(needed);
@@ -526,6 +533,11 @@ internal sealed partial class FrameRecorder
         for (int i = 0; i < _clipPoolUsed; i++) _clipPool[i].ClearReferences();
         _clipPoolUsed = 0;
         ReleaseOuterScratch();
+        if (_lastClipMaskRentFrame >= 0 && _frame - _lastClipMaskRentFrame > ClipMaskPoolIdleEvictFrames && s_clipMaskPool.PooledBytes > 0)
+        {
+            s_clipMaskPool.Clear();
+            _lastClipMaskRentFrame = -1;
+        }
         _lastColorFace = null;
         _lastColorTables = null;
         _lastGlyphFace = null;
@@ -564,6 +576,7 @@ internal sealed partial class FrameRecorder
         var reader = list.GetReader();
         LayerIsolation.Summary? isolation = null;
         int layerIndex = 0;
+        long maxInstancePixels = RasterContext.WorkBudgetOverride is { } ov ? ov << 4 : MaxInstancePixelsPerFrame;
         while (reader.MoveNext())
         {
             if (--_commandBudget < 0)
@@ -572,7 +585,10 @@ internal sealed partial class FrameRecorder
                 _budgetReported = true;
                 return;
             }
-            if (OverBudget(out var reason))
+            if ((_rasterizer.Work > _workBudget
+                    || _instancePixels > maxInstancePixels
+                    || _graph.InstanceCount + _graph.PerspectiveInstanceCount >= MaxInstancesPerFrame)
+                && OverBudget(out var reason))
             {
                 if (!_budgetReported) Degrade(reason + "; the rest of the frame was skipped.");
                 _budgetReported = true;
@@ -615,6 +631,13 @@ internal sealed partial class FrameRecorder
                 case DrawOp.FillRect:
                 {
                     var c = reader.Read<FillRectCmd>();
+                    if (c.Paint.BrushRef < 0 && c.Paint.BlendMode == BlendMode.SrcOver
+                        && _state.Ctm.M12 == 0f && _state.Ctm.M21 == 0f && _state.Ctm.M11 > 0f && _state.Ctm.M22 > 0f
+                        && !_state.Clip.IsEmpty && !_state.Clip.HasMask && _cachedBackdropTarget is null)
+                    {
+                        FillSolidRectRun(ref reader, c, aa);
+                        break;
+                    }
                     FillRect(c.Rect, c.Paint, reader.GetBrush(c.Paint), aa);
                     break;
                 }
@@ -928,12 +951,15 @@ internal sealed partial class FrameRecorder
                 return;
             }
         }
-        if (!TryClipShape(new RoundRect(rect, 0), aa)) ClipPath(VectorPath.FromRect(rect), aa);
+        var rr = new RoundRect(rect, 0);
+        if (!TryClipShape(rr, aa) && !TryClipNestedRoundRect(rr, aa))
+            ClipPath(VectorPath.FromRect(rect), aa);
     }
 
     /// <summary>
-    /// 解析裁剪（圆角）矩形：正缩放 + 平移、外层无蒙版时可用；外层已有解析形状时，若内外形状存在严格包含（外层在内层覆盖区恒为 1，
-    /// 或内层在外层覆盖区恒为 1）则直接保留更紧的解析形状，避免把外层大容器光栅化为整屏浮点蒙版。
+    /// 解析裁剪（圆角）矩形：正缩放 + 平移、外层无蒙版时可用；外层已有解析形状时，优先判断是否严格包含，
+    /// 否则尝试把两个轴对齐圆角矩形的交集解析合并为单个 <see cref="GpuClipShape"/>（例如圆角弹窗内的滚动容器与分栏在
+    /// 缩放动画或小数 DPI 下与外圆角相切），避免回退到 CPU 整屏浮点蒙版光栅化。
     /// </summary>
     bool TryClipShape(in RoundRect shape, bool aa)
     {
@@ -964,7 +990,33 @@ internal sealed partial class FrameRecorder
                     _state = _state.With(ClipWithBounds(clip, bounds));
                     return true;
                 }
-                return false;
+                if (!TryIntersectClipShapes(outerShape, innerShape, out var merged, out bool empty))
+                    return false;
+                if (empty)
+                {
+                    _state = _state.With(ClipInfo.Empty);
+                    return true;
+                }
+                var mergedRect = Rect.FromLTRB(merged.Rect.X, merged.Rect.Y, merged.Rect.Z, merged.Rect.W);
+                var mergedBounds = PixelRect.RoundOut(mergedRect).Intersect(clip.Bounds);
+                if (mergedBounds.IsEmpty)
+                {
+                    _state = _state.With(ClipInfo.Empty);
+                    return true;
+                }
+                int mergedIndex = _graph.AddClipShape(merged);
+                var mergedClip = RentClip(mergedBounds);
+                mergedClip.ShapeIndex = mergedIndex;
+                mergedClip.ShapeRoundRect = new RoundRect(
+                    mergedRect,
+                    new Size(merged.RadiiX.X, merged.RadiiY.X),
+                    new Size(merged.RadiiX.Y, merged.RadiiY.Y),
+                    new Size(merged.RadiiX.Z, merged.RadiiY.Z),
+                    new Size(merged.RadiiX.W, merged.RadiiY.W));
+                mergedClip.ShapeCtm = Matrix3x2.Identity;
+                mergedClip.ShapeAntiAlias = aa;
+                _state = _state.With(mergedClip);
+                return true;
             }
         }
         int index = _graph.AddClipShape(innerShape);
@@ -975,6 +1027,110 @@ internal sealed partial class FrameRecorder
         next.ShapeAntiAlias = aa;
         _state = _state.With(next);
         return true;
+    }
+
+    /// <summary>
+    /// 尝试把两个轴对齐解析裁剪形状（<paramref name="outer"/> 与 <paramref name="inner"/>）的交集精确合并为单个
+    /// <see cref="GpuClipShape"/>。仅在每个角都能唯一确定为直角或其中一方的原圆角（无边缘斜切圆弧）时返回 <c>true</c>。
+    /// </summary>
+    internal static bool TryIntersectClipShapes(in GpuClipShape outer, in GpuClipShape inner, out GpuClipShape merged, out bool empty)
+    {
+        merged = default;
+        empty = false;
+        if (outer.Flags.X != inner.Flags.X) return false;
+
+        float l = MathF.Max(outer.Rect.X, inner.Rect.X);
+        float t = MathF.Max(outer.Rect.Y, inner.Rect.Y);
+        float r = MathF.Min(outer.Rect.Z, inner.Rect.Z);
+        float b = MathF.Min(outer.Rect.W, inner.Rect.W);
+        if (!(l < r && t < b))
+        {
+            empty = true;
+            return true;
+        }
+
+        if (!TryMergeCorner(l - outer.Rect.X, t - outer.Rect.Y, outer.RadiiX.X, outer.RadiiY.X,
+                l - inner.Rect.X, t - inner.Rect.Y, inner.RadiiX.X, inner.RadiiY.X, out float rxTL, out float ryTL))
+            return false;
+        if (!TryMergeCorner(outer.Rect.Z - r, t - outer.Rect.Y, outer.RadiiX.Y, outer.RadiiY.Y,
+                inner.Rect.Z - r, t - inner.Rect.Y, inner.RadiiX.Y, inner.RadiiY.Y, out float rxTR, out float ryTR))
+            return false;
+        if (!TryMergeCorner(outer.Rect.Z - r, outer.Rect.W - b, outer.RadiiX.Z, outer.RadiiY.Z,
+                inner.Rect.Z - r, inner.Rect.W - b, inner.RadiiX.Z, inner.RadiiY.Z, out float rxBR, out float ryBR))
+            return false;
+        if (!TryMergeCorner(l - outer.Rect.X, outer.Rect.W - b, outer.RadiiX.W, outer.RadiiY.W,
+                l - inner.Rect.X, inner.Rect.W - b, inner.RadiiX.W, inner.RadiiY.W, out float rxBL, out float ryBL))
+            return false;
+
+        float w = r - l, h = b - t;
+        if (rxTL + rxTR > w + 1e-3f || rxBL + rxBR > w + 1e-3f ||
+            ryTL + ryBL > h + 1e-3f || ryTR + ryBR > h + 1e-3f)
+            return false;
+
+        merged = new GpuClipShape
+        {
+            Rect = new Vector4(l, t, r, b),
+            RadiiX = new Vector4(rxTL, rxTR, rxBR, rxBL),
+            RadiiY = new Vector4(ryTL, ryTR, ryBR, ryBL),
+            Flags = outer.Flags,
+        };
+        return true;
+
+        static bool TryMergeCorner(
+            float oDx, float oDy, float oRx, float oRy,
+            float iDx, float iDy, float iRx, float iRy,
+            out float rx, out float ry)
+        {
+            const float eps = 1e-4f;
+            bool oActive = oRx > 0f && oRy > 0f && oDx < oRx + 1f && oDy < oRy + 1f;
+            bool iActive = iRx > 0f && iRy > 0f && iDx < iRx + 1f && iDy < iRy + 1f;
+
+            if (!oActive && !iActive)
+            {
+                rx = 0f;
+                ry = 0f;
+                return true;
+            }
+            if (oActive && !iActive)
+            {
+                if (oDx <= eps && oDy <= eps)
+                {
+                    rx = oRx;
+                    ry = oRy;
+                    return true;
+                }
+                rx = ry = 0f;
+                return false;
+            }
+            if (!oActive && iActive)
+            {
+                if (iDx <= eps && iDy <= eps)
+                {
+                    rx = iRx;
+                    ry = iRy;
+                    return true;
+                }
+                rx = ry = 0f;
+                return false;
+            }
+            if (oDx <= eps && oDy <= eps && iDx <= eps && iDy <= eps)
+            {
+                if (oRx >= iRx && oRy >= iRy)
+                {
+                    rx = oRx;
+                    ry = oRy;
+                    return true;
+                }
+                if (iRx >= oRx && iRy >= oRy)
+                {
+                    rx = iRx;
+                    ry = iRy;
+                    return true;
+                }
+            }
+            rx = ry = 0f;
+            return false;
+        }
     }
 
     /// <summary>
@@ -1086,7 +1242,7 @@ internal sealed partial class FrameRecorder
         var outer = new ClipState(rect, outerBuf, rect);
 
         _poly.Clear();
-        var innerPath = VectorPath.FromRoundRect(shape);
+        var innerPath = shape.IsRect ? VectorPath.FromRect(shape.Rect) : VectorPath.FromRoundRect(shape);
         Flattener.FlattenToPolygons(innerPath, ctm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(rect, 1));
         if (!_poly.TryGetBounds(out _, out _, out _, out _))
         {
@@ -1180,7 +1336,7 @@ internal sealed partial class FrameRecorder
         }
 
         _poly.Clear();
-        var innerPath = VectorPath.FromRoundRect(shape);
+        var innerPath = shape.IsRect ? VectorPath.FromRect(shape.Rect) : VectorPath.FromRoundRect(shape);
         Flattener.FlattenToPolygons(innerPath, ctm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(rect, 1));
         if (!_poly.TryGetBounds(out _, out _, out _, out _))
         {
@@ -1585,6 +1741,144 @@ internal sealed partial class FrameRecorder
 
     // ---------------------------------------------------------------- 填充与描边
 
+    /// <summary>
+    /// 连续纯色 SrcOver 正缩放平移矩形批量录制热路径（编辑器 Minimap / 网格色块）：
+    /// 将 CTM、裁剪盒、不透明度与尾批指针提到寄存器中，零重复清零未读字段、同色免重复预乘、循环退出后一次合并包围盒。
+    /// </summary>
+    void FillSolidRectRun(ref DisplayListReader reader, FillRectCmd cmd, bool aa)
+    {
+        var ctm = _state.Ctm;
+        float sx = ctm.M11, sy = ctm.M22, tx = ctm.M31, ty = ctm.M32;
+        var clip = _state.Clip;
+        var cb = clip.Bounds;
+        int cbX = cb.X, cbY = cb.Y, cbRight = cb.Right, cbBottom = cb.Bottom;
+        Vector4 clipVec = clip.ShapeIndex >= 0 ? new Vector4(0f, 0f, 0f, clip.ShapeIndex + 1) : default;
+        var kinds = new QuadKinds { Shape = QuadShape.Rect, Paint = QuadPaint.Solid };
+        float opacity = _state.Opacity;
+        var pipeline = _supportsSpecializedPipelines ? GpuPipelineKind.QuadFast : GpuPipelineKind.Quad;
+        var ops = _target.Ops;
+
+        DrawFrameOp? tail = null;
+        if (ops.Count > 0 && ops[ops.Count - 1] is DrawFrameOp existingTail
+            && existingTail.Last == _graph.InstanceCount - 1
+            && existingTail.CopyOp is null
+            && existingTail.Pipeline == pipeline
+            && existingTail.Blend == GpuBlendState.PremultipliedOver
+            && existingTail.Coverage.IsEmpty
+            && existingTail.Lut.IsEmpty
+            && existingTail.Clip is null)
+        {
+            tail = existingTail;
+        }
+
+        Color lastColor = default;
+        Vector4 lastPremul = default;
+        bool hasLastColor = false;
+
+        int runFirstIdx = -1;
+        int runCount = 0;
+        int runMinX = int.MaxValue, runMinY = int.MaxValue, runMaxX = int.MinValue, runMaxY = int.MinValue;
+        long addedPixels = 0;
+        long maxInstancePixels = RasterContext.WorkBudgetOverride is { } ov ? ov << 4 : MaxInstancePixelsPerFrame;
+        int maxQuadInstances = MaxInstancesPerFrame - _graph.PerspectiveInstanceCount;
+
+        while (true)
+        {
+            var r = cmd.Rect;
+            float dl = r.Left * sx + tx;
+            float dt = r.Top * sy + ty;
+            float dr = r.Right * sx + tx;
+            float db = r.Bottom * sy + ty;
+            if (!aa)
+            {
+                dl = MathF.Round(dl);
+                dt = MathF.Round(dt);
+                dr = MathF.Round(dr);
+                db = MathF.Round(db);
+            }
+            int ax0 = (int)MathF.Floor(dl); if (ax0 < cbX) ax0 = cbX;
+            int ay0 = (int)MathF.Floor(dt); if (ay0 < cbY) ay0 = cbY;
+            int ax1 = (int)MathF.Ceiling(dr); if (ax1 > cbRight) ax1 = cbRight;
+            int ay1 = (int)MathF.Ceiling(db); if (ay1 > cbBottom) ay1 = cbBottom;
+
+            if (ax1 > ax0 && ay1 > ay0)
+            {
+                var col = cmd.Paint.Color;
+                Vector4 solid;
+                if (hasLastColor && col.Equals(lastColor))
+                {
+                    solid = lastPremul;
+                }
+                else
+                {
+                    solid = GradientLuts.Premultiply(col);
+                    if (opacity < 1f) solid *= opacity;
+                    lastColor = col;
+                    lastPremul = solid;
+                    hasLastColor = true;
+                }
+
+                if (solid.W > 0f)
+                {
+                    ref var dst = ref _graph.ReserveUninit(out int idx);
+                    dst.Bounds = new Vector4(ax0, ay0, ax1, ay1);
+                    dst.Shape = new Vector4(dl, dt, dr, db);
+                    dst.Color = solid;
+                    dst.Clip = clipVec;
+                    dst.Kinds = kinds;
+
+                    addedPixels += (long)(ax1 - ax0) * (ay1 - ay0);
+                    if (tail is not null)
+                    {
+                        if (runCount == 0) runFirstIdx = idx;
+                        runCount++;
+                        if (ax0 < runMinX) runMinX = ax0;
+                        if (ay0 < runMinY) runMinY = ay0;
+                        if (ax1 > runMaxX) runMaxX = ax1;
+                        if (ay1 > runMaxY) runMaxY = ay1;
+                    }
+                    else
+                    {
+                        var areaFast = new PixelRect(ax0, ay0, ax1 - ax0, ay1 - ay0);
+                        if (!TryMergeLookback(ops, idx, areaFast, default, default, null, GpuBlendState.PremultipliedOver, pipeline))
+                        {
+                            tail = _graph.RentDrawOp(idx, 1, default, default, null, GpuBlendState.PremultipliedOver, null, pipeline, areaFast);
+                            ops.Add(tail);
+                        }
+                        else if (ops[ops.Count - 1] is DrawFrameOp mergedTail
+                            && mergedTail.Last == idx
+                            && mergedTail.CopyOp is null
+                            && mergedTail.Pipeline == pipeline
+                            && mergedTail.Blend == GpuBlendState.PremultipliedOver
+                            && mergedTail.Coverage.IsEmpty
+                            && mergedTail.Lut.IsEmpty
+                            && mergedTail.Clip is null)
+                        {
+                            tail = mergedTail;
+                        }
+                    }
+                }
+            }
+
+            if (_commandBudget <= 1
+                || _instancePixels + addedPixels > maxInstancePixels
+                || _graph.InstanceCount >= maxQuadInstances
+                || !reader.TryMoveNextSolidFillRect(out cmd, out aa))
+                break;
+            _commandBudget--;
+        }
+
+        _instancePixels += addedPixels;
+        if (tail is not null && runCount > 0)
+        {
+            _graph.AppendContiguousRunToDrawOp(
+                tail,
+                runFirstIdx,
+                runCount,
+                new PixelRect(runMinX, runMinY, runMaxX - runMinX, runMaxY - runMinY));
+        }
+    }
+
     void FillRect(Rect rect, in PaintData paint, object? brush, bool aa)
     {
         var ctm = _state.Ctm;
@@ -1595,6 +1889,66 @@ internal sealed partial class FrameRecorder
         }
         var clip = _state.Clip;
         if (clip.IsEmpty) return;
+
+        // 快路径：纯色 SrcOver 正缩放平移矩形（编辑器 Minimap 数千个语法色块与大多数 UI 背景块），
+        // 跳过 4 角矩阵变换、176B 栈拷贝、通用 SetPaint 与回看合批扫描，直接就地写入并紧邻追加到尾批。
+        if (brush is null && paint.BlendMode == BlendMode.SrcOver
+            && ctm.M11 > 0f && ctm.M22 > 0f
+            && !clip.HasMask && _cachedBackdropTarget is null)
+        {
+            float sx = ctm.M11, sy = ctm.M22, tx = ctm.M31, ty = ctm.M32;
+            float dl = rect.Left * sx + tx;
+            float dt = rect.Top * sy + ty;
+            float dr = rect.Right * sx + tx;
+            float db = rect.Bottom * sy + ty;
+            if (!aa)
+            {
+                dl = MathF.Round(dl);
+                dt = MathF.Round(dt);
+                dr = MathF.Round(dr);
+                db = MathF.Round(db);
+            }
+            var cb = clip.Bounds;
+            int ax0 = Math.Max((int)MathF.Floor(dl), cb.X);
+            int ay0 = Math.Max((int)MathF.Floor(dt), cb.Y);
+            int ax1 = Math.Min((int)MathF.Ceiling(dr), cb.Right);
+            int ay1 = Math.Min((int)MathF.Ceiling(db), cb.Bottom);
+            if (ax1 <= ax0 || ay1 <= ay0) return;
+
+            var solid = GradientLuts.Premultiply(paint.Color);
+            if (_state.Opacity < 1f) solid *= _state.Opacity;
+            if (solid.W <= 0f) return;
+
+            ref var dst = ref _graph.ReserveZeroed(out int idx);
+            dst.Bounds = new Vector4(ax0, ay0, ax1, ay1);
+            dst.Shape = new Vector4(dl, dt, dr, db);
+            dst.Color = solid;
+            dst.Kinds.Shape = QuadShape.Rect;
+            dst.Kinds.Paint = QuadPaint.Solid;
+            if (clip.ShapeIndex >= 0) dst.Clip.W = clip.ShapeIndex + 1;
+
+            var areaFast = new PixelRect(ax0, ay0, ax1 - ax0, ay1 - ay0);
+            _instancePixels += (long)areaFast.Width * areaFast.Height;
+            var pipeline = _supportsSpecializedPipelines ? GpuPipelineKind.QuadFast : GpuPipelineKind.Quad;
+            var ops = _target.Ops;
+            if (ops.Count > 0 && ops[ops.Count - 1] is DrawFrameOp tail
+                && tail.Last == idx - 1
+                && tail.CopyOp is null
+                && tail.Pipeline == pipeline
+                && tail.Blend == GpuBlendState.PremultipliedOver
+                && tail.Coverage.IsEmpty
+                && tail.Lut.IsEmpty
+                && tail.Clip is null)
+            {
+                _graph.AppendContiguousToDrawOp(tail, idx, areaFast);
+                return;
+            }
+            if (TryMergeLookback(ops, idx, areaFast, default, default, null, GpuBlendState.PremultipliedOver, pipeline))
+                return;
+            ops.Add(_graph.RentDrawOp(idx, 1, default, default, null, GpuBlendState.PremultipliedOver, null, pipeline, areaFast));
+            return;
+        }
+
         var dev = rect.TransformBounds(ctm);
         if (!aa) dev = Rect.FromLTRB(MathF.Round(dev.Left), MathF.Round(dev.Top), MathF.Round(dev.Right), MathF.Round(dev.Bottom));
         var area = PixelRect.RoundOut(dev).Intersect(clip.Bounds);
@@ -2423,7 +2777,12 @@ internal sealed partial class FrameRecorder
         _nestedRoundClips.Clear();
         _nestedMaskRoundClips.Clear();
         _shadows.ClearCache();
+        s_clipMaskPool.Clear();
+        _lastClipMaskRentFrame = -1;
+        Blur.ClearPool();
     }
+
+    internal static long ClipMaskPoolBytes => s_clipMaskPool.PooledBytes;
 
     /// <summary>旋转、错切或翻转下的盒阴影：用软件后端的同一实现（<see cref="ShadowRasterizer"/>）在 CPU 上生成覆盖率，再作为 A8 掩码绘制。</summary>
     void BoxShadowOnCpu(in BoxShadowCmd c)

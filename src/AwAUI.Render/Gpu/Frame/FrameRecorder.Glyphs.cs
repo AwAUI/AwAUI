@@ -32,7 +32,7 @@ internal sealed partial class FrameRecorder
             _lastColorFace = face;
             _lastColorTables = colorTables;
         }
-        if (colorTables.HasOpenTypeColorTables || !GlyphRasterizer.TryPlan(face, size, runFlags, _state.Ctm, aa, out var plan, out bool visible))
+        if (colorTables.HasOpenTypeColorTables || !GlyphRasterizer.TryPlan(face, size, runFlags, _state.Ctm, aa, in paint, out var plan, out bool visible))
         {
             DrawGlyphRun(MaterializeInlineGlyphRun(face, size, runFlags, glyphs, xs), origin, in paint, brush, aa);
             return;
@@ -130,9 +130,14 @@ internal sealed partial class FrameRecorder
             if (!GlyphSlot(mask, out var slot)) continue;
             if (allowFastBatch && batchOp is not null && ReferenceEquals(slot.Page, batchPage))
             {
-                q.Bounds = Box(rect);
-                q.Texture = new System.Numerics.Vector4(slot.X - left, slot.Y - top, 0, 0);
-                int idx = _graph.Add(in q);
+                ref var dst = ref _graph.ReserveUninit(out int idx);
+                dst.Bounds = new System.Numerics.Vector4(rect.X, rect.Y, rect.Right, rect.Bottom);
+                dst.Color = q.Color;
+                dst.Paint0 = q.Paint0;
+                dst.Paint1 = q.Paint1;
+                dst.Texture = new System.Numerics.Vector4(slot.X - left, slot.Y - top, 0, 0);
+                dst.Clip = q.Clip;
+                dst.Kinds = q.Kinds;
                 _graph.AppendContiguousToDrawOp(batchOp, idx, rect);
                 _instancePixels += (long)rect.Width * rect.Height;
             }
@@ -181,7 +186,7 @@ internal sealed partial class FrameRecorder
             _lastColorFace = run.Face;
             _lastColorTables = colorTables;
         }
-        if (!GlyphRasterizer.TryPlan(run, _state.Ctm, aa, out var plan, out bool visible))
+        if (!GlyphRasterizer.TryPlan(run, _state.Ctm, aa, in paint, out var plan, out bool visible))
         {
             if (!colorTables.HasOpenTypeColorTables)
                 DrawGlyphsAsPath(run, origin, 0, run.Count, paint, brush, aa);
@@ -290,9 +295,14 @@ internal sealed partial class FrameRecorder
                 if (!GlyphSlot(mask, out var slot)) continue;
                 if (allowFastBatch && batchOp is not null && ReferenceEquals(slot.Page, batchPage))
                 {
-                    q.Bounds = Box(rect);
-                    q.Texture = new System.Numerics.Vector4(slot.X - left, slot.Y - top, 0, 0);
-                    int idx = _graph.Add(in q);
+                    ref var dst = ref _graph.ReserveUninit(out int idx);
+                    dst.Bounds = new System.Numerics.Vector4(rect.X, rect.Y, rect.Right, rect.Bottom);
+                    dst.Color = q.Color;
+                    dst.Paint0 = q.Paint0;
+                    dst.Paint1 = q.Paint1;
+                    dst.Texture = new System.Numerics.Vector4(slot.X - left, slot.Y - top, 0, 0);
+                    dst.Clip = q.Clip;
+                    dst.Kinds = q.Kinds;
                     _graph.AppendContiguousToDrawOp(batchOp, idx, rect);
                     _instancePixels += (long)rect.Width * rect.Height;
                 }

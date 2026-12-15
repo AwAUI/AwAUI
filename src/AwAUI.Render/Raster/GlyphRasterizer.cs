@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Commands;
 using AwAUI.Graphics.Text;
 
 namespace AwAUI.Render.Raster;
@@ -59,6 +60,49 @@ internal sealed class GlyphRasterizer
     /// </summary>
     static readonly Vector2[] BoldOffsets = { new(1, 0), new(0.5f, -0.5f), new(0.5f, 0.5f) };
 
+    /// <summary>
+    /// 感知伽马补偿查表（与 Skia SkMaskGamma / DirectWrite 思路一致）：
+    /// 在非 sRGB 帧缓冲中直接以线性面积覆盖率做 SrcOver 混合时，深底浅字（如暗黑主题编辑器）的半透明边缘会损失约 40% 物理亮度，
+    /// 导致小字号（11–18px）笔画发虚偏淡；按前景色亮度分档应用感知伽马补偿，兼顾深色/浅色主题且 GPU 与软件后端逐字节一致。
+    /// </summary>
+    static readonly byte[] LightUiGammaLut = BuildGammaLut(gamma: 1.55f, contrast: 0.08f);
+    static readonly byte[] LightLargeGammaLut = BuildGammaLut(gamma: 1.40f, contrast: 0f);
+    static readonly byte[] MidGammaLut = BuildGammaLut(gamma: 1.25f, contrast: 0.04f);
+
+    static byte[] BuildGammaLut(float gamma, float contrast)
+    {
+        var lut = new byte[256];
+        lut[0] = 0;
+        lut[255] = 255;
+        float invGamma = 1f / gamma;
+        for (int i = 1; i < 255; i++)
+        {
+            float c = i / 255f;
+            float g = MathF.Pow(c, invGamma);
+            if (contrast > 0f)
+            {
+                // 温和的 S 型对比度微调，收敛半透明晕边同时保留平滑抗锯齿
+                float s = g * g * (3f - 2f * g);
+                g += (s - g) * contrast;
+            }
+            int v = (int)(Math.Clamp(g, 0f, 1f) * 255f + 0.5f);
+            lut[i] = (byte)Math.Clamp(v, 0, 255);
+        }
+        return lut;
+    }
+
+    /// <summary>按画刷前景色亮度返回对应的字形伽马补偿样式位（深色文字保持 None，确保浅底黑字不被过度加粗）。</summary>
+    internal static GlyphStyle ClassifyForegroundStyle(in PaintData paint)
+    {
+        if (!paint.IsSolid) return GlyphStyle.None;
+        var c = paint.Color;
+        if (c.A <= 0f) return GlyphStyle.None;
+        float lum = 0.2126f * c.R + 0.7152f * c.G + 0.0722f * c.B;
+        if (lum >= 0.58f) return GlyphStyle.LightForeground;
+        if (lum >= 0.30f) return GlyphStyle.MidForeground;
+        return GlyphStyle.None;
+    }
+
     readonly Rasterizer _rasterizer;
     readonly PolyList _poly = new();
     readonly PolyList _scratch = new();
@@ -105,13 +149,21 @@ internal sealed class GlyphRasterizer
     /// （调用方整串走 <see cref="AppendOutlines"/> 的路径填充）。设备字号小于 1/128 px 时 <paramref name="visible"/> 为 false。
     /// </summary>
     public static bool TryPlan(GlyphRun run, in Matrix3x2 ctm, bool antiAlias, out GlyphRunPlan plan, out bool visible) =>
-        TryPlanCore(run, run.Face, run.Size, run.Flags, in ctm, antiAlias, out plan, out visible);
+        TryPlanCore(run, run.Face, run.Size, run.Flags, in ctm, antiAlias, GlyphStyle.None, out plan, out visible);
+
+    /// <summary>带前景画刷亮度感知伽马分档的规划重载（用于正常字形绘制，提升深色主题文字清晰度）。</summary>
+    public static bool TryPlan(GlyphRun run, in Matrix3x2 ctm, bool antiAlias, in PaintData paint, out GlyphRunPlan plan, out bool visible) =>
+        TryPlanCore(run, run.Face, run.Size, run.Flags, in ctm, antiAlias, ClassifyForegroundStyle(in paint), out plan, out visible);
 
     /// <summary>内联水平字形串的零分配规划重载（不依赖堆分配的 <see cref="GlyphRun"/> 对象）。</summary>
     public static bool TryPlan(FontFace face, float size, GlyphRunFlags flags, in Matrix3x2 ctm, bool antiAlias, out GlyphRunPlan plan, out bool visible) =>
-        TryPlanCore(null!, face, size, flags, in ctm, antiAlias, out plan, out visible);
+        TryPlanCore(null!, face, size, flags, in ctm, antiAlias, GlyphStyle.None, out plan, out visible);
 
-    static bool TryPlanCore(GlyphRun run, FontFace face, float size, GlyphRunFlags flags, in Matrix3x2 ctm, bool antiAlias, out GlyphRunPlan plan, out bool visible)
+    /// <summary>带前景画刷亮度感知伽马分档的内联水平字形串规划重载。</summary>
+    public static bool TryPlan(FontFace face, float size, GlyphRunFlags flags, in Matrix3x2 ctm, bool antiAlias, in PaintData paint, out GlyphRunPlan plan, out bool visible) =>
+        TryPlanCore(null!, face, size, flags, in ctm, antiAlias, ClassifyForegroundStyle(in paint), out plan, out visible);
+
+    static bool TryPlanCore(GlyphRun run, FontFace face, float size, GlyphRunFlags flags, in Matrix3x2 ctm, bool antiAlias, GlyphStyle foregroundStyle, out GlyphRunPlan plan, out bool visible)
     {
         plan = default;
         visible = true;
@@ -124,7 +176,7 @@ internal sealed class GlyphRasterizer
             visible = false;   // 小于 1/128 px，不可见
             return true;
         }
-        var style = GlyphStyle.None;
+        var style = antiAlias ? foregroundStyle : GlyphStyle.Aliased;
         int boldBucket = 0;
         if ((flags & GlyphRunFlags.SyntheticBold) != 0)
         {
@@ -134,7 +186,6 @@ internal sealed class GlyphRasterizer
         }
         bool syntheticOblique = (flags & GlyphRunFlags.SyntheticOblique) != 0;
         if (syntheticOblique) style |= GlyphStyle.SyntheticOblique;
-        if (!antiAlias) style |= GlyphStyle.Aliased;
         // 未缓存的字形若明显落在裁剪区之外就不光栅化：按 'head' 边界框外扩 1 em 估计墨迹范围；
         // 掩码可能延伸到整像素原点之外 1 px（子像素偏移与外扩取整），再留 1 px 余量
         GetCullExtents(face, syntheticOblique, deviceSize, 2, out float l, out float t, out float r, out float b);
@@ -259,13 +310,34 @@ internal sealed class GlyphRasterizer
             _rasterizer.Fill(_poly, FillRule.NonZero, aa, rect, new MaskSink(_coverage, rect, null));
         }
 
+        byte[]? gammaLut = null;
+        if (aa)
+        {
+            if ((key.Style & GlyphStyle.LightForeground) != 0)
+                gammaLut = deviceSize <= 32f ? LightUiGammaLut : LightLargeGammaLut;
+            else if ((key.Style & GlyphStyle.MidForeground) != 0)
+                gammaLut = MidGammaLut;
+        }
+
         var bytes = new byte[n];
         bool any = false;
-        for (int i = 0; i < n; i++)
+        if (gammaLut is not null)
         {
-            byte v = ScalarKernels.ToByte(_coverage[i]);
-            bytes[i] = v;
-            any |= v != 0;
+            for (int i = 0; i < n; i++)
+            {
+                byte v = gammaLut[ScalarKernels.ToByte(_coverage[i])];
+                bytes[i] = v;
+                any |= v != 0;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < n; i++)
+            {
+                byte v = ScalarKernels.ToByte(_coverage[i]);
+                bytes[i] = v;
+                any |= v != 0;
+            }
         }
         return any ? new GlyphMask(key, bytes, rect.X, rect.Y, rect.Width, rect.Height) : new GlyphMask(key, null, 0, 0, 0, 0);
     }

@@ -70,7 +70,7 @@ internal sealed partial class RasterContext
         if (clip.IsEmpty || count == 0 || face.Metrics.UnitsPerEm <= 0) return;
 
         var colorTables = GetColorTables(face);
-        if (colorTables.HasOpenTypeColorTables || !GlyphRasterizer.TryPlan(face, size, runFlags, _state.Ctm, aa, out var plan, out bool visible))
+        if (colorTables.HasOpenTypeColorTables || !GlyphRasterizer.TryPlan(face, size, runFlags, _state.Ctm, aa, in paint, out var plan, out bool visible))
         {
             DrawGlyphRun(MaterializeInlineGlyphRun(face, size, runFlags, glyphs, xs), origin, in paint, brush, aa);
             return;
@@ -141,7 +141,7 @@ internal sealed partial class RasterContext
         if (run.Face.Metrics.UnitsPerEm <= 0) return;
 
         var colorTables = GetColorTables(run.Face);
-        if (!GlyphRasterizer.TryPlan(run, _state.Ctm, aa, out var plan, out bool visible))
+        if (!GlyphRasterizer.TryPlan(run, _state.Ctm, aa, in paint, out var plan, out bool visible))
         {
             if (!colorTables.HasOpenTypeColorTables)
                 DrawGlyphsAsPath(run, origin, 0, run.Count, paint, brush, aa);

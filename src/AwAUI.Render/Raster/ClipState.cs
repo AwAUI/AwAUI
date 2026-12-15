@@ -519,9 +519,16 @@ internal static class Blur
     const float FixedScale = 1 << 20;
 
     /// <summary>
-    /// 盒式模糊专用的有界缓冲池：避免 <see cref="ArrayPool{T}.Shared"/> 在多线程下长期扣留数十 MB 的 2 MB LOH <c>int[]</c> 桶。
+    /// 盒式模糊专用的有界可清理缓冲池（单块 ≤ 2 MiB、总驻留 ≤ 4 MiB）：
+    /// 既免除高频小阴影反复向 LOH 分配，又避免静态 <c>ConfigurableArrayPool</c> 永久扣留数十 MB 内存。
     /// </summary>
-    static readonly ArrayPool<int> s_blurPool = ArrayPool<int>.Create(maxArrayLength: 1 << 20, maxArraysPerBucket: 4);
+    static readonly BoundedBufferPool<int> s_blurPool = new(
+        maxArrayLength: 1 << 19,
+        maxTotalBytes: 4L << 20,
+        maxArraysPerBucket: 4);
+
+    internal static void ClearPool() => s_blurPool.Clear();
+    internal static long PoolBytes => s_blurPool.PooledBytes;
 
     static void BoxBlur(float[] data, int width, int height, float sigma)
     {

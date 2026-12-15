@@ -1000,12 +1000,29 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     public bool IsMaximized => !_closed && User32.IsZoomed(_hwnd) != 0;
 
+    const double MinCoalescedFrameIntervalMs = 12.0;
+
     public override void RequestFrame()
     {
         if (_closed || _hwnd == IntPtr.Zero) return;
         if (!_platform.Dispatcher.CheckAccess()) { _platform.Dispatcher.Post(RequestFrame); return; }
         // 绘制中直接 InvalidateRect 会触发重入或在 EndPaint 时被验证掉，推迟到本次绘制结束后
         if (_inPaint) { _framePending = true; return; }
+        if (_frameTimerArmed) return;
+        if (_lastPaintTimestamp != 0)
+        {
+            long elapsedTicks = System.Diagnostics.Stopwatch.GetTimestamp() - _lastPaintTimestamp;
+            double elapsedMs = elapsedTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            if (elapsedMs < MinCoalescedFrameIntervalMs)
+            {
+                uint delayMs = (uint)Math.Max(1, (int)Math.Ceiling(MinCoalescedFrameIntervalMs - elapsedMs));
+                if (User32.SetTimer(_hwnd, FrameTimerId, delayMs, IntPtr.Zero) != UIntPtr.Zero)
+                {
+                    _frameTimerArmed = true;
+                    return;
+                }
+            }
+        }
         User32.InvalidateRect(_hwnd, null, 0);
     }
 
@@ -1589,10 +1606,12 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         {
             _framePending = false;
             // 连续动画使用低优先级 WM_TIMER 定速（不阻塞输入消息，也不在虚拟显卡/混合刷新率显示器上卡死 DwmFlush）。
-            // DWM 负责对翻转模型交换链按显示器刷新率无撕裂合成；8ms 节拍兼顾 60Hz/120Hz/144Hz 流畅度与低 CPU 占用。
+            // DWM 负责对翻转模型交换链按显示器刷新率无撕裂合成；12ms (~83Hz) 兼顾高刷流畅度与极低滚动 CPU 占用。
             long elapsedTicks = System.Diagnostics.Stopwatch.GetTimestamp() - _lastPaintTimestamp;
             double elapsedMs = elapsedTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            uint delayMs = elapsedMs >= 7.5 ? 1u : (uint)Math.Max(1, (int)Math.Ceiling(8.0 - elapsedMs));
+            uint delayMs = elapsedMs >= (MinCoalescedFrameIntervalMs - 0.5)
+                ? 1u
+                : (uint)Math.Max(1, (int)Math.Ceiling(MinCoalescedFrameIntervalMs - elapsedMs));
             if (User32.SetTimer(_hwnd, FrameTimerId, delayMs, IntPtr.Zero) != UIntPtr.Zero)
             {
                 _frameTimerArmed = true;

@@ -63,6 +63,11 @@ public static class SystemFonts
         {
             dirs.Add("/System/Library/Fonts");
             dirs.Add("/System/Library/Fonts/Supplemental");
+            // macOS 14/15/26 ships PingFang.ttc and other CJK system fonts under MobileAsset Font7/Font8.
+            if (Directory.Exists("/System/Library/AssetsV2/com_apple_MobileAsset_Font8"))
+                dirs.Add("/System/Library/AssetsV2/com_apple_MobileAsset_Font8");
+            if (Directory.Exists("/System/Library/AssetsV2/com_apple_MobileAsset_Font7"))
+                dirs.Add("/System/Library/AssetsV2/com_apple_MobileAsset_Font7");
             dirs.Add("/Library/Fonts");
             AddUserDir(dirs, "Library", "Fonts");
         }

@@ -339,6 +339,7 @@ internal sealed class MaskAtlas : IDisposable
             }
             _transientPool.Clear();
             _transientPoolBytes = 0;
+            AtlasPage.ClearShadowPool();
             return;
         }
 
@@ -387,11 +388,18 @@ internal sealed class MaskAtlas : IDisposable
 /// <summary>图集中的一页。</summary>
 internal sealed class AtlasPage : IDisposable
 {
-    /// <summary>常规与大裁剪图集页（≤ 4 MiB）影子副本的有界缓冲池：临时溢出页与专用页销毁时立即归还复用，避免频繁分配与淘汰 LOH 数组造成堆碎片。</summary>
-    const int MaxPooledShadowBytes = 4 << 20;
+    /// <summary>常规与大裁剪图集页（单块 ≤ 2 MiB、总驻留 ≤ 4 MiB）影子副本的有界缓冲池：销毁时归还复用，并在 <c>TrimMemory(aggressive: true)</c> 时一键清空。</summary>
+    const int MaxPooledShadowBytes = 2 << 20;
+    const long MaxPooledShadowTotalBytes = 4L << 20;
     const int MaxDirtyRects = 64;
     const long CoalesceWasteThresholdBytes = 2048;
-    static readonly ArrayPool<byte> s_shadowPool = ArrayPool<byte>.Create(maxArrayLength: MaxPooledShadowBytes, maxArraysPerBucket: 4);
+    static readonly BoundedBufferPool<byte> s_shadowPool = new(
+        maxArrayLength: MaxPooledShadowBytes,
+        maxTotalBytes: MaxPooledShadowTotalBytes,
+        maxArraysPerBucket: 4);
+
+    internal static void ClearShadowPool() => s_shadowPool.Clear();
+    internal static long ShadowPoolBytes => s_shadowPool.PooledBytes;
 
     readonly GpuDevice? _device;
     readonly List<PixelRect> _dirtyRects = new(16);
