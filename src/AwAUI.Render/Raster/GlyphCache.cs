@@ -82,10 +82,12 @@ internal enum GlyphStyle : byte
     MidForeground = 8,
     /// <summary>高亮度前景色（深底浅字）：按 Skia/DirectWrite 感知伽马补偿 sRGB 混合亮度损失并增强小字号清晰度。</summary>
     LightForeground = 16,
+    /// <summary>按物理位置从左到右排列的三通道 LCD 掩码（不含面板 RGB/BGR 顺序）。</summary>
+    Lcd = 32,
 }
 
 /// <summary>
-/// 一个字形的 A8 覆盖率掩码。<see cref="Left"/>、<see cref="Top"/> 是掩码左上角相对字形原点所在整像素的偏移；
+/// 一个字形的 A8 或 LCD 覆盖率掩码。<see cref="Left"/>、<see cref="Top"/> 是掩码左上角相对字形原点所在整像素的偏移；
 /// 原点的小数部分（子像素 x）已经烘焙进掩码。
 /// </summary>
 internal sealed class GlyphMask
@@ -106,7 +108,7 @@ internal sealed class GlyphMask
 
     public GlyphKey Key { get; }
 
-    /// <summary>行优先、<see cref="Width"/> × <see cref="Height"/>；空字形或 <see cref="TooLarge"/> 时为 null。</summary>
+    /// <summary>行优先，每像素 A8 为 1 字节、LCD 为 3 字节；空字形或 <see cref="TooLarge"/> 时为 null。</summary>
     public byte[]? Coverage { get; }
 
     public int Left { get; }

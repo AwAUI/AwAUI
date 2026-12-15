@@ -81,7 +81,7 @@ internal sealed partial class RasterContext
             c.GradientRowCacheEnabled = _owner.GradientRowCacheEnabled;
             c.GradientFastPathEnabled = _owner.GradientFastPathEnabled;
             Messages.Clear();
-            c.BeginFrame(_owner._bandTarget, _owner._bandScale, workBudget);
+            c.BeginFrame(_owner._bandTarget, _owner._bandScale, workBudget, _owner._lcdGeometry);
             var job = new BandJob(this);
             job.Task = Task.Factory.StartNew(s_run, job, CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
             return job;

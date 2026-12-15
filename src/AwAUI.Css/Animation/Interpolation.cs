@@ -706,12 +706,17 @@ public static class CssInterpolation
 
     // ================= 滤镜 =================
 
-    /// <summary>滤镜函数的「零值」（Filter Effects 1 §interpolation）。</summary>
-    static CssFilterFunction FilterIdentity(CssFilterKind kind) => kind switch
+    /// <summary>
+    /// 滤镜函数的「零值」（Filter Effects 1 §interpolation）。液态玻璃的零值保留另一端的形状参数：
+    /// refract 为位移 0、色散 0（弧面宽度同 <paramref name="partner"/>），specular 为强度 0（光源角与带宽同 <paramref name="partner"/>）。
+    /// </summary>
+    static CssFilterFunction FilterIdentity(in CssFilterFunction partner) => partner.Kind switch
     {
-        CssFilterKind.Brightness or CssFilterKind.Contrast or CssFilterKind.Opacity or CssFilterKind.Saturate => new CssFilterFunction(kind, 1),
-        CssFilterKind.DropShadow => new CssFilterFunction(kind, 0, 0, 0, CssColor.Transparent),
-        _ => new CssFilterFunction(kind, 0),
+        CssFilterKind.Brightness or CssFilterKind.Contrast or CssFilterKind.Opacity or CssFilterKind.Saturate => new CssFilterFunction(partner.Kind, 1),
+        CssFilterKind.DropShadow => new CssFilterFunction(partner.Kind, 0, 0, 0, CssColor.Transparent),
+        CssFilterKind.Refract => new CssFilterFunction(partner.Kind, 0, partner.OffsetX, 0),
+        CssFilterKind.Specular => new CssFilterFunction(partner.Kind, 0, partner.OffsetX, partner.OffsetY),
+        _ => new CssFilterFunction(partner.Kind, 0),
     };
 
     static float ClampFilterAmount(CssFilterKind kind, double v) => kind switch
@@ -735,8 +740,8 @@ public static class CssInterpolation
         var items = new CssFilterFunction[n];
         for (int i = 0; i < n; i++)
         {
-            var x = i < fa.Count ? fa[i] : FilterIdentity(fb[i].Kind);
-            var y = i < fb.Count ? fb[i] : FilterIdentity(x.Kind);
+            var x = i < fa.Count ? fa[i] : FilterIdentity(fb[i]);
+            var y = i < fb.Count ? fb[i] : FilterIdentity(x);
             if (x.Kind != y.Kind || x.Kind == CssFilterKind.Url) return false;
             if (x.Kind == CssFilterKind.DropShadow)
             {
@@ -744,6 +749,17 @@ public static class CssInterpolation
                 Color(x.Color, y.Color, p, false, out var c);
                 items[i] = new CssFilterFunction(x.Kind, CalcMath.Finite(Math.Max(0, Lerp(x.Amount, y.Amount, p))),
                     CalcMath.Finite(Lerp(x.OffsetX, y.OffsetX, p)), CalcMath.Finite(Lerp(x.OffsetY, y.OffsetY, p)), c);
+            }
+            else if (x.Kind == CssFilterKind.Refract)
+            {
+                // 位移可为负；弧面宽度非负；色散 ∈ [0, 1]
+                items[i] = new CssFilterFunction(x.Kind, CalcMath.Finite(Lerp(x.Amount, y.Amount, p)),
+                    CalcMath.Finite(Math.Max(0, Lerp(x.OffsetX, y.OffsetX, p))), (float)CalcMath.Clamp(Lerp(x.OffsetY, y.OffsetY, p), 0, 1));
+            }
+            else if (x.Kind == CssFilterKind.Specular)
+            {
+                items[i] = new CssFilterFunction(x.Kind, (float)CalcMath.Clamp(Lerp(x.Amount, y.Amount, p), 0, 1),
+                    CalcMath.Finite(Lerp(x.OffsetX, y.OffsetX, p)), CalcMath.Finite(Math.Max(0, Lerp(x.OffsetY, y.OffsetY, p))));
             }
             else
             {

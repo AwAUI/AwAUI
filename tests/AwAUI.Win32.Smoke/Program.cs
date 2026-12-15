@@ -97,6 +97,7 @@ internal static unsafe class Program
         Section("5. native menu bar", CheckNativeMenu);
         Section("6. tray icon", CheckTrayIcon);
         Section("7. owner / modal windows", CheckOwnerModal);
+        Section("8. LCD text opt-in", CheckLcdTextOptIn);
 
         // 关掉所有剩余窗口
         while (s_platform.Windows.Count > 0)
@@ -111,6 +112,31 @@ internal static unsafe class Program
             try { Ole32.OleUninitialize(); }
             catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
         }
+    }
+
+    static void CheckLcdTextOptIn()
+    {
+        using var gray = NewWindow(new WindowOptions { Size = new Size(200, 120) });
+        Check(gray.Surface.GetFeature<ISoftwareLcdTextSurface>() is null, "8.1 grayscale windows never opt in to LCD");
+
+        using var automatic = NewWindow(new WindowOptions
+        {
+            Size = new Size(200, 120),
+            StartupLocation = WindowStartupLocation.CenterScreen,
+            TextAntialiasing = TextAntialiasingMode.Auto,
+        });
+        var lcd = automatic.Surface.GetFeature<ISoftwareLcdTextSurface>();
+        // 实际几何取决于系统配置、显示器与 CI 会话，Unknown 也是合法值。
+        Check(lcd is not null, "8.2 Auto exposes the software LCD surface feature", lcd?.LcdPixelGeometry.ToString());
+
+        using var transparent = NewWindow(new WindowOptions
+        {
+            Size = new Size(200, 120),
+            TransparentBackground = true,
+            TextAntialiasing = TextAntialiasingMode.Auto,
+        });
+        Check(transparent.Surface.GetFeature<ISoftwareLcdTextSurface>()?.LcdPixelGeometry == LcdPixelGeometry.Unknown,
+            "8.3 transparent windows always fall back to grayscale");
     }
 
     // ------------------------------------------------------------------ 1

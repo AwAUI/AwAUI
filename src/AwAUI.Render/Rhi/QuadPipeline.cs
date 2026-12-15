@@ -59,6 +59,7 @@ public struct GpuQuadInstance
     /// <summary>
     /// 裁剪：xy = 蒙版映射（纹素 = floor(p) + xy），z ≠ 0 表示启用蒙版；
     /// w ≠ 0 表示解析裁剪形状，取 <see cref="GpuQuadUniforms.ClipShapeSlot"/> 处数组的第 w − 1 项。
+    /// 液态玻璃滤镜中复用于传递正向变换的线性部分（见 <see cref="QuadFilterOp.Glass"/>），裁剪在合成时施加。
     /// </summary>
     public Vector4 Clip;
 
@@ -147,6 +148,16 @@ public static class QuadFilterOp
 
     /// <summary>垂直可分离降采样（Extra.x = k）：输出纹素 (x, j) 读输入 (x, j·k + 0..k−1) + Texture.xy。</summary>
     public const uint DownsampleY = 7;
+
+    /// <summary>
+    /// 液态玻璃（折射 + 边缘高光，与软件后端的 FilterExecutor.Glass 逐句相同，见 AwAUI.Render.Raster.GlassMath）。
+    /// 支持特化管线时绑定 <see cref="GpuPipelineKind.QuadGlass"/>，否则使用通用 <see cref="GpuPipelineKind.Quad"/>。
+    /// Shape = 局部中心与半宽高 (cx, cy, hx, hy)；RadiiX / Color = 四角水平 / 垂直半径（左上、右上、右下、左下，已钳制到半宽高）；
+    /// Paint0 = 设备 → 局部逆变换的 (M11, M12, M21, M22)；Paint1 = (M31, M32, 弧面宽度, 位移)；
+    /// Clip = 局部 → 设备线性变换 (M11, M12, M21, M22)，Texture.zw = 局部光源方向；两者均在建计划时计算。
+    /// Extra.xyz = (色散, 高光强度, 高光带宽)。输入纹素 = p + Texture.xy − 0.5（双线性，钳制在 RadiiY 内）。
+    /// </summary>
+    public const uint Glass = 8;
 }
 
 /// <summary><see cref="GpuQuadInstance.Kinds"/>.y 的低 4 位：画刷种类。</summary>

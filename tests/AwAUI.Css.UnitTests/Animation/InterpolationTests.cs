@@ -160,6 +160,12 @@ public class InterpolationTests
     [InlineData("hue-rotate(0deg)", "hue-rotate(180deg)", 0.5, "hue-rotate(90deg)")]
     [InlineData("opacity(1)", "opacity(0)", 2, "opacity(0)")] // 钳制到 [0, 1]
     [InlineData("drop-shadow(0 0 0 transparent)", "drop-shadow(4px 4px 2px red)", 0.5, "drop-shadow(rgba(255, 0, 0, 0.5) 2px 2px 1px)")]
+    [InlineData("refract(10px 0px 0)", "refract(30px 20px 0.5)", 0.5, "refract(20px 10px 0.25)")]
+    [InlineData("none", "refract(20px 24px 0.4)", 0.5, "refract(20px 12px 0.2)")]
+    [InlineData("refract(20px 10px)", "refract(20px -10px)", 0.75, "refract(20px -5px 0)")]
+    [InlineData("none", "specular(0.8 30deg 2px)", 0.5, "specular(0.4 30deg 2px)")]
+    [InlineData("specular(0 -45deg 2px)", "specular(1 45deg 4px)", 0.5, "specular(0.5 0deg 3px)")]
+    [InlineData("blur(0px)", "blur(4px) refract(16px 16px)", 0.5, "blur(2px) refract(16px 8px 0)")]
     public void Filters_interpolate_function_by_function(string from, string to, double p, string expected)
         => Assert.Equal(expected, Lerp("filter", from, to, p));
 

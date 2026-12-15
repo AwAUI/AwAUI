@@ -119,6 +119,19 @@ return AwAppBuilder.Create()
 - `UseGpuRenderer(true)` uses the native GPU backend (D3D11 / Metal / GLES) and automatically falls back to `SoftwareRenderBackend` if GPU initialization fails or is unavailable.
 - For a custom or test platform, skip the meta-package and pass an explicit backend with `.UsePlatform(...)`.
 
+#### Opt in to LCD text on Windows
+
+Windows software-rendered windows can opt in to experimental LCD subpixel text antialiasing. Set `TextAntialiasing = TextAntialiasingMode.Auto` in the `WindowOptions` passed to your `Window`, and use `.UseSoftwareRenderer()` on the app builder. The default is `TextAntialiasingMode.Grayscale`.
+
+```csharp
+lifetime.MainWindow = new Window(new WindowOptions
+{
+    TextAntialiasing = TextAntialiasingMode.Auto,
+}) { Content = new App() };
+```
+
+`Auto` honors the Windows font smoothing setting. It falls back to grayscale when the output or pixel geometry is unsuitable, for example on transparent or system-backdrop windows, rotated displays, or windows spanning monitors. Offscreen rendering and D3D11 are unchanged. This option does not change font metrics or layout, and it does not promise pixel-for-pixel equivalence with ClearType.
+
 ### Browser (WebAssembly)
 
 Add a `.Browser` head project targeting `net10.0-browser` with `Microsoft.NET.Sdk.WebAssembly` and reference `AwAUI.Browser`. Mount the exact same `Application` class via `SingleViewApplicationLifetime`:

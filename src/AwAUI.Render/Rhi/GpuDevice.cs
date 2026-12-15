@@ -123,7 +123,7 @@ public sealed class GpuCapabilities
     /// <summary>是否支持将滤镜尾部的 <c>Upsample</c> / <c>ColorMatrix</c> 融合进 <see cref="QuadShape.Layer"/> 合成，以及可分离降采样。</summary>
     public bool SupportsFusedFilterLayer { get; }
 
-    /// <summary>是否支持特化管线（<see cref="GpuPipelineKind.QuadFast"/> / <see cref="GpuPipelineKind.QuadFilter"/>）。</summary>
+    /// <summary>是否支持特化管线（<see cref="GpuPipelineKind.QuadFast"/> / <see cref="GpuPipelineKind.QuadFilter"/> / <see cref="GpuPipelineKind.QuadGlass"/>）。</summary>
     public bool SupportsSpecializedPipelines { get; }
 
     /// <summary>是否支持 <see cref="GpuPipelineKind.PerspectiveQuad"/> 透视投影四边形管线（design/33 D63）。</summary>

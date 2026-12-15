@@ -40,6 +40,7 @@ public sealed unsafe class D3D11Device : GpuDevice
     readonly IntPtr _pixelShader;
     readonly IntPtr _pixelFastShader;
     IntPtr _pixelFilterShader;
+    IntPtr _pixelGlassShader;
     IntPtr _perspectiveVertexShader;
     IntPtr _perspectivePixelShader;
     readonly IntPtr _rasterizerState;
@@ -337,6 +338,16 @@ public sealed unsafe class D3D11Device : GpuDevice
             if (_pixelFilterShader == IntPtr.Zero)
                 _pixelFilterShader = CreateShaderFromBytecode(_device, D3D11Shaders.QuadFilterFragmentBytecode, D3D11Shaders.FragmentProfile, vertex: false);
             return _pixelFilterShader;
+        }
+    }
+    internal IntPtr PixelGlassShader
+    {
+        get
+        {
+            // Only applications that draw glass pay for loading D3DCompiler and compiling the shader.
+            if (_pixelGlassShader == IntPtr.Zero)
+                _pixelGlassShader = CompileGlassShader(_device);
+            return _pixelGlassShader;
         }
     }
     internal IntPtr PerspectiveVertexShader
@@ -844,6 +855,54 @@ public sealed unsafe class D3D11Device : GpuDevice
         return state;
     }
 
+    static IntPtr CompileGlassShader(IntPtr device)
+    {
+        byte[] source = System.Text.Encoding.UTF8.GetBytes(string.Concat(D3D11Shaders.Source, "\n", D3D11Shaders.GlassSource));
+        IntPtr entry = Marshal.StringToHGlobalAnsi(D3D11Shaders.GlassFragmentFunction);
+        IntPtr target = Marshal.StringToHGlobalAnsi(D3D11Shaders.FragmentProfile);
+        IntPtr code = IntPtr.Zero, errors = IntPtr.Zero;
+        try
+        {
+            int hr;
+            fixed (byte* data = source)
+            {
+                hr = D3D11Native.D3DCompile(
+                    (IntPtr)data, (UIntPtr)source.Length, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
+                    entry, target,
+                    D3D11Constants.CompileEnableStrictness | D3D11Constants.CompileOptimizationLevel3,
+                    0, out code, out errors);
+            }
+            if (hr < 0 || code == IntPtr.Zero)
+                throw new GpuException("Liquid glass HLSL shader compilation failed: " + ReadBlob(errors));
+            IntPtr shader;
+            IntPtr bytes = Com.BlobGetBufferPointer(code);
+            UIntPtr size = Com.BlobGetBufferSize(code);
+            hr = Com.CreatePixelShader(device, bytes, size, out shader);
+            if (hr < 0) throw new GpuException($"Could not create the liquid glass shader (HRESULT 0x{hr:X8}).");
+            return shader;
+        }
+        finally
+        {
+            Com.Release(errors);
+            Com.Release(code);
+            Marshal.FreeHGlobal(target);
+            Marshal.FreeHGlobal(entry);
+        }
+    }
+
+    static string ReadBlob(IntPtr blob)
+    {
+        if (blob == IntPtr.Zero) return "unknown error";
+        try
+        {
+            return Marshal.PtrToStringAnsi(Com.BlobGetBufferPointer(blob)) ?? "unknown error";
+        }
+        catch (Exception)
+        {
+            return "unknown error";
+        }
+    }
+
     static IntPtr CreateShaderFromBytecode(IntPtr device, ReadOnlySpan<byte> bytecode, string profile, bool vertex)
     {
         fixed (byte* ptr = bytecode)
@@ -877,6 +936,7 @@ public sealed unsafe class D3D11Device : GpuDevice
         Com.Release(_perspectivePixelShader);
         Com.Release(_perspectiveVertexShader);
         Com.Release(_pixelFilterShader);
+        Com.Release(_pixelGlassShader);
         Com.Release(_pixelFastShader);
         Com.Release(_pixelShader);
         Com.Release(_vertexShader);

@@ -334,7 +334,8 @@ public sealed partial class RenderPipeline
                 }
             }
         }
-        if (!s.Filter.IsNone && !s.Filter.HasUrl) b.Filter = ToFilter(s, s.Filter);
+        // 液态玻璃的形状（边框外轮廓）在这里绑定：随 (样式, 边框盒, 缩放) 缓存，绘制时不再逐帧分配
+        if (!s.Filter.IsNone && !s.Filter.HasUrl) b.Filter = ToFilter(s, s.Filter) is { } f ? BindFilterShape(f, s, b.Border) : null;
         if (!s.BackdropFilter.IsNone && !s.BackdropFilter.HasUrl) b.BackdropFilter = ToFilter(s, s.BackdropFilter);
         if (s.ClipPath.Kind is CssClipPathKind.Shape or CssClipPathKind.Box)
         {
@@ -571,10 +572,20 @@ public sealed partial class RenderPipeline
                 case CssFilterKind.DropShadow:
                     ops.Add(FilterOperation.DropShadow(f.OffsetX, f.OffsetY, f.Amount / 2, s.ResolveColor(f.Color)));
                     break;
+                // 液态玻璃：背景滤镜的形状取 DrawBackdrop 的形状；filter 的形状在 EnsureEffects 中经 BindFilterShape 绑定
+                case CssFilterKind.Refract: ops.Add(FilterOperation.Refract(f.OffsetX, f.Amount, f.OffsetY)); break;
+                case CssFilterKind.Specular: ops.Add(FilterOperation.Specular(f.Amount, f.OffsetX, f.OffsetY)); break;
             }
         }
         return ops.Count == 0 ? null : new Filter(ops);
     }
+
+    /// <summary>
+    /// CSS <c>filter</c> 中的液态玻璃操作（refract / specular）以元素的边框外轮廓（含圆角）为玻璃形状；
+    /// 不含这类操作时原样返回。
+    /// </summary>
+    static Filter BindFilterShape(Filter filter, ComputedStyle s, Rect border) =>
+        filter.IsShapeDependent ? filter.WithShape(BoxPainter.OuterShape(s, border)) : filter;
 
     /// <summary>
     /// 滤镜让内容扩展的保守距离（逻辑像素）：与渲染器的实际半径（3σ，加上降采样的对齐与双线性放大）相比留有余量，
@@ -608,6 +619,13 @@ public sealed partial class RenderPipeline
                     ri += Math.Max(0, ex + shadow.OffsetX) + 1;
                     t += Math.Max(0, ey - shadow.OffsetY) + 1;
                     bo += Math.Max(0, ey + shadow.OffsetY) + 1;
+                    break;
+                }
+                case RefractFilterOperation refract when refract.IsEffective:
+                {
+                    // 读取范围：最大位移（含色散）+ 双线性的一个像素 + 设备像素取整余量
+                    float e = Math.Abs(refract.Displacement) * (1 + refract.Dispersion) + slack;
+                    l += e; ri += e; t += e; bo += e;
                     break;
                 }
             }

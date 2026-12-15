@@ -120,6 +120,16 @@ public interface IFramebufferSurface
     ILockedFramebuffer Lock();
 }
 
+/// <summary>最终显示设备沿水平方向的逻辑子像素排列，与帧缓冲格式无关。</summary>
+public enum LcdPixelGeometry : byte { Unknown, Rgb, Bgr }
+
+/// <summary>软件呈现的可选 LCD 文字能力。只应由能将不透明窗口内容按物理像素 1:1 呈现的表面提供。</summary>
+public interface ISoftwareLcdTextSurface
+{
+    /// <summary>系统未启用 LCD 抗锯齿、用户未选择或呈现条件不满足时返回 Unknown。</summary>
+    LcdPixelGeometry LcdPixelGeometry { get; }
+}
+
 /// <summary>
 /// 提供 CAMetalLayer 的原生表面（macOS / iOS 的平台层实现；Metal 设备据此创建交换链）。
 /// 与 <see cref="IFramebufferSurface"/> 一样是表面能力接口（design/02），平台层因此不必引用 Metal 实现。

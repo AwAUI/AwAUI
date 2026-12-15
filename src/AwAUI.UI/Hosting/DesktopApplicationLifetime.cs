@@ -409,6 +409,7 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
         IsModal = false,
         TransparentBackground = src.TransparentBackground,
         Backdrop = src.Backdrop,
+        TextAntialiasing = src.TextAntialiasing,
         AppId = src.AppId,
         Decorations = src.Decorations,
     };

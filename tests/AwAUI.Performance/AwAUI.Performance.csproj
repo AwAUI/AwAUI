@@ -19,6 +19,11 @@
     <Features>$(Features);runtime-async=on</Features>
   </PropertyGroup>
 
+  <!-- Keep the pre-existing benchmarks buildable against a baseline without liquid glass. -->
+  <ItemGroup Condition="!Exists('$(EngineSrc)/AwAUI.Render/Raster/GlassMath.cs')">
+    <Compile Remove="LiquidGlassBenchmarks.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="BenchmarkDotNet" />
   </ItemGroup>

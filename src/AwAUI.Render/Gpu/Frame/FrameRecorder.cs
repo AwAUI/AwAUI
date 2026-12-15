@@ -180,6 +180,8 @@ internal sealed partial class FrameRecorder
     }
 
     Filter? _cachedBackdropFilter;
+    RoundRect _cachedBackdropShape;
+    Matrix3x2 _cachedBackdropCtm;
     float _cachedBackdropSx, _cachedBackdropSy;
     PixelRect _cachedBackdropInput;
     FrameTarget? _cachedBackdropTarget;
@@ -405,6 +407,9 @@ internal sealed partial class FrameRecorder
         public Matrix3x2 Ctm;
         public PixelRect FilterLimit;
 
+        /// <summary>液态玻璃操作的默认形状：图层范围（局部坐标）；未指定范围时为空。</summary>
+        public RoundRect? FilterShape;
+
         /// <summary>透视图层（<see cref="DrawOp.PushPerspectiveLayer"/>）参数。</summary>
         public bool IsPerspective;
         public Matrix4x4 PerspectiveTransform;
@@ -428,6 +433,7 @@ internal sealed partial class FrameRecorder
             Filter = null;
             Ctm = default;
             FilterLimit = default;
+            FilterShape = null;
             IsPerspective = false;
             PerspectiveTransform = default;
             PerspectiveOuterCtm = default;
@@ -3133,6 +3139,7 @@ internal sealed partial class FrameRecorder
         frame.Filter = filter;
         frame.Ctm = ctm;
         frame.FilterLimit = limit;
+        frame.FilterShape = c.HasBounds != 0 ? new RoundRect(c.Bounds, 0f) : null;
         var layer = _graph.RentTarget(rect);
         _graph.Layers.Add(layer);
         frame.Layer = layer;
@@ -3174,7 +3181,7 @@ internal sealed partial class FrameRecorder
         _target = frame.Parent;
         _dstOp = null;
         var clip = _state.Clip;
-        var result = RecordFilter(frame.Filter!, frame.Ctm, frame.Layer!, frame.FilterLimit, clip.Bounds, out var tail);
+        var result = RecordFilter(frame.Filter!, frame.Ctm, frame.Layer!, frame.FilterLimit, clip.Bounds, out var tail, frame.FilterShape);
         if (result is null) return;
         var mode = ResolveBlend(frame.BlendMode);
         // 滤镜的结果受外层的完整裁剪（含解析形状与蒙版）
@@ -3196,10 +3203,13 @@ internal sealed partial class FrameRecorder
     /// 支持尾部融合时剥离末尾的 <c>Upsample</c> / <c>ColorMatrix</c>，由最终 <see cref="QuadShape.Layer"/> 在合成通道内一次完成。
     /// 返回要读取的源目标；结果为空（或超出预算）时返回 null。
     /// </summary>
-    FrameTarget? RecordFilter(Filter filter, in Matrix3x2 ctm, FrameTarget source, PixelRect limit, PixelRect? outputDemand, out FusedLayerTail tail)
+    FrameTarget? RecordFilter(Filter filter, in Matrix3x2 ctm, FrameTarget source, PixelRect limit, PixelRect? outputDemand, out FusedLayerTail tail,
+        RoundRect? contextShape = null, bool pruneInput = false)
     {
-        int last = FilterPlan.Build(filter, ctm, source.Rect, limit, _filterImages, _filterPasses, _degraded, outputDemand);
+        int last = FilterPlan.Build(filter, ctm, source.Rect, limit, _filterImages, _filterPasses, _degraded, outputDemand, contextShape, pruneInput);
         var images = _filterImages;
+        // 背景捕获尚未入图，缩小纹理仍保留采样需要的裁剪外像素。
+        if (pruneInput && !source.Rect.Equals(images[0].Rect)) source.Reset(images[0].Rect, null);
         var finalRect = images[last].Rect;
         tail = new FusedLayerTail { OutputRect = finalRect };
         if (finalRect.IsEmpty) return null;
@@ -3301,6 +3311,7 @@ internal sealed partial class FrameRecorder
                 Kinds = new QuadKinds { Shape = QuadShape.Filter },
             };
             long taps = 1;
+            var pipeline = filterPipeline;
             switch (p)
             {
                 case ColorMatrixPass cm:
@@ -3350,10 +3361,29 @@ internal sealed partial class FrameRecorder
                     taps = 2;
                     break;
                 }
+                case GlassPass g:
+                {
+                    if (_supportsSpecializedPipelines) pipeline = GpuPipelineKind.QuadGlass;
+                    // 布局见 QuadFilterOp.Glass
+                    var a = g.Params;
+                    q.Kinds.Reserved = QuadFilterOp.Glass;
+                    var shape = new GlassMath.Shape(a);
+                    q.Shape = new Vector4(shape.Cx, shape.Cy, shape.Hx, shape.Hy);
+                    q.RadiiX = shape.RadiiX;
+                    q.Color = shape.RadiiY;
+                    q.Paint0 = new Vector4(a[GlassMath.InvM11], a[GlassMath.InvM12], a[GlassMath.InvM21], a[GlassMath.InvM22]);
+                    q.Paint1 = new Vector4(a[GlassMath.InvM31], a[GlassMath.InvM32], a[GlassMath.Bezel], a[GlassMath.Displacement]);
+                    q.Clip = new Vector4(a[GlassMath.ForwardM11], a[GlassMath.ForwardM12], a[GlassMath.ForwardM21], a[GlassMath.ForwardM22]);
+                    q.Texture.Z = a[GlassMath.LightX];
+                    q.Texture.W = a[GlassMath.LightY];
+                    q.Extra = new Vector4(a[GlassMath.Dispersion], a[GlassMath.SpecularIntensity], a[GlassMath.SpecularWidth], 0);
+                    taps = a[GlassMath.Dispersion] > 0 ? 16 : 8;
+                    break;
+                }
             }
             int index = _graph.Add(q);
             _instancePixels += (long)outRect.Width * outRect.Height * taps;
-            t.Ops.Add(_graph.RentDrawOp(index, 1, input, second is not null ? (LutSource)second : default, null, GpuBlendState.Replace, null, filterPipeline, outRect));
+            t.Ops.Add(_graph.RentDrawOp(index, 1, input, second is not null ? (LutSource)second : default, null, GpuBlendState.Replace, null, pipeline, outRect));
             targets[p.Output] = t;
         }
         var result = targets[finalImage];
@@ -3395,7 +3425,9 @@ internal sealed partial class FrameRecorder
             && ContainsRect(_cachedBackdropInput, copyRect)
             && ContainsRect(_cachedBackdropTail.OutputRect, area)
             && (_dirtySinceBackdrop.IsEmpty || _dirtySinceBackdrop.Intersect(copyRect).IsEmpty)
-            && _cachedBackdropFilter.Equals(filter);
+            && _cachedBackdropFilter.Equals(filter)
+            // 液态玻璃的结果取决于形状与完整变换：只有同一形状、同一变换才能复用
+            && (!filter.IsShapeDependent || (_cachedBackdropShape.Equals(c.Shape) && _cachedBackdropCtm.Equals(ctm)));
         if (reusedBackdrop)
         {
             result = _cachedBackdropTarget;
@@ -3406,17 +3438,19 @@ internal sealed partial class FrameRecorder
         {
             var source = _graph.RentTarget(copyRect);
             _graph.Layers.Add(source);
-            _target.Ops.Add(_graph.RentCopyToLayerOp(source, copyRect));
-            _dstOp = null;
-            result = RecordFilter(filter, ctm, source, _window, area, out tail);
+            result = RecordFilter(filter, ctm, source, _window, area, out tail, c.Shape, pruneInput: filter.IsShapeDependent);
             if (result is null) return;
+            _target.Ops.Add(_graph.RentCopyToLayerOp(source, source.Rect));
+            _dstOp = null;
             _target.Ops.Add(_graph.RentRenderLayerOp(result));
             if (ReferenceEquals(_target, _graph.Main))
             {
                 _cachedBackdropFilter = filter;
+                _cachedBackdropShape = c.Shape;
+                _cachedBackdropCtm = ctm;
                 _cachedBackdropSx = ctm.M11;
                 _cachedBackdropSy = ctm.M22;
-                _cachedBackdropInput = copyRect;
+                _cachedBackdropInput = source.Rect;
                 _cachedBackdropTarget = result;
                 _cachedBackdropTail = tail;
                 _dirtySinceBackdrop = default;

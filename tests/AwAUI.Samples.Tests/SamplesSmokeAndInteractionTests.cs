@@ -1,4 +1,5 @@
 using System.Linq;
+using AwAUI.Css.Values;
 using AwAUI.Platform;
 using AwAUI.Themes.Fluent;
 using ControlCatalog;
@@ -214,6 +215,22 @@ public class SamplesSmokeAndInteractionTests
         string source = GalleryCatalog.ReadSource(page.SourceFile);
         Assert.False(string.IsNullOrWhiteSpace(source));
         Assert.DoesNotContain("Source resource not found", source);
+    }
+
+    [Fact]
+    public void ShadcnGallery_glass_switches_from_blur_to_refraction()
+    {
+        using var app = new SampleHarness(new ShadcnGalleryApp("glass"), scale: 2);
+        var bar = app.Find(e => e.Classes.Contains("gl-hero-bar"));
+        Assert.DoesNotContain(bar.ComputedStyle!.BackdropFilter.Functions, f => f.Kind == CssFilterKind.Refract);
+
+        app.Click(app.All(e => e.TextContent == "Liquid Refract").Last());
+        app.Settle(8);
+        var filters = bar.ComputedStyle!.BackdropFilter.Functions;
+        Assert.Equal(2f, Assert.Single(filters, f => f.Kind == CssFilterKind.Blur).Amount);
+        Assert.Equal(18f, Assert.Single(filters, f => f.Kind == CssFilterKind.Refract).Amount);
+        Assert.Contains(filters, f => f.Kind == CssFilterKind.Specular);
+        app.AssertHealthyFrame("ShadcnGallery/liquid glass");
     }
 
     [Fact]

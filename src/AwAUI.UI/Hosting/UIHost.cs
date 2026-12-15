@@ -123,6 +123,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         // 帧时钟：State 写入或脏标记出现时请求一帧（宿主调度，不在处理器里同步执行帧）
         Root.FrameRequested += _ => RequestFrame();
         _target = backend.CreateRenderTarget(window.Surface);
+        _softwareLcdTextSurface = window.Surface.GetFeature<ISoftwareLcdTextSurface>();
         // 必须在 CreateRenderTarget 之后查询 GpuInteropFeature，以确保 Vulkan / GLES 等延迟初始化 GPU 设备的后端已完成设备创建。
         Root.GpuInterop = backend.GetFeature<GpuInteropFeature>();
         Pipeline.SetViewport(window.ClientSize, (float)window.RenderScale);
@@ -240,6 +241,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     }
 
     readonly RenderBackend _backend;
+    readonly ISoftwareLcdTextSurface? _softwareLcdTextSurface;
+    LcdPixelGeometry _softwareLcdGeometry;
     readonly bool _transparentSupported;
     readonly bool _defaultHitTestBridgeEnabled;
     bool? _partialRaster;
@@ -686,6 +689,15 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             double buildMs = Math.Max(0, frameMs - timings.StyleMs - timings.LayoutMs - timings.PaintMs);
             double rasterMs = 0;
             bool rendered = false;
+            if (_softwareLcdTextSurface is { } lcdSurface && (_backend.Capabilities & BackendCapabilities.Gpu) == 0)
+            {
+                var geometry = lcdSurface.LcdPixelGeometry;
+                if (geometry != _softwareLcdGeometry)
+                {
+                    _softwareLcdGeometry = geometry;
+                    _needsPresent = true; // 两种像素排列之间切换时不复用上一帧的像素。
+                }
+            }
             var dt = _devTools;
             bool overlay = dt is not null && dt.HasOverlay;
             int overlayVersion = dt?.OverlayVersion ?? -1;

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using AwAUI.Graphics;
 using AwAUI.Render.Compositing;
 using AwAUI.Render.Raster;
@@ -178,6 +179,9 @@ internal sealed class FramebufferRenderTarget : RenderTarget
     readonly RasterContext _context;
     readonly NativeSurface _surface;
     readonly IFramebufferSurface _framebuffer;
+    readonly ISoftwareLcdTextSurface? _lcdSurface;
+    readonly ISoftwareRasterTimingSink? _timing;
+    LcdPixelGeometry _lastLcdGeometry;
     SoftwareCompositor? _compositor;
     SoftwareSceneTarget? _sceneTarget;
 
@@ -187,6 +191,8 @@ internal sealed class FramebufferRenderTarget : RenderTarget
         _context = backend.CreateContext();
         _surface = surface;
         _framebuffer = framebuffer;
+        _lcdSurface = surface.GetFeature<ISoftwareLcdTextSurface>();
+        _timing = surface.GetFeature<ISoftwareRasterTimingSink>();
     }
 
     public override PixelSize PixelSize => _surface.Size;
@@ -199,18 +205,45 @@ internal sealed class FramebufferRenderTarget : RenderTarget
 
     public override void Render(DisplayList content, in RenderOptions options)
     {
+        long lockStart = _timing is null ? 0 : Stopwatch.GetTimestamp();
         using var locked = _framebuffer.Lock();
+        long lockTicks = _timing is null ? 0 : Stopwatch.GetTimestamp() - lockStart;
         var bitmap = Bitmap.Wrap(locked.Address, locked.Size, locked.RowBytes, locked.Format);
         _context.MaxThreads = _backend.EffectiveRasterThreads;
-        _context.Render(content, bitmap, _surface.Scale, options);
+        // 背景滤镜会重新采样已经绘制的像素；这种帧始终保持灰度。
+        var geometry = !content.HasBackdrop && options.ClearColor.IsOpaque
+            ? _lcdSurface?.LcdPixelGeometry ?? LcdPixelGeometry.Unknown : LcdPixelGeometry.Unknown;
+        var effectiveOptions = GeometryChangedOptions(options, geometry);
+        long start = _timing is null ? 0 : Stopwatch.GetTimestamp();
+        _context.Render(content, bitmap, _surface.Scale, effectiveOptions, geometry, measureRasterArea: _timing is not null);
+        if (_timing is { } timing)
+            timing.RecordSoftwareRasterTiming(new SoftwareRasterTiming(lockTicks, Stopwatch.GetTimestamp() - start,
+                _context.LastFrameRasterAreaPixels, _context.LastFrameBlitPixels));
+        _lastLcdGeometry = geometry;
     }
 
     void RenderScene(SceneFrame frame, in RenderOptions options)
     {
+        long lockStart = _timing is null ? 0 : Stopwatch.GetTimestamp();
         using var locked = _framebuffer.Lock();
+        long lockTicks = _timing is null ? 0 : Stopwatch.GetTimestamp() - lockStart;
         var bitmap = Bitmap.Wrap(locked.Address, locked.Size, locked.RowBytes, locked.Format);
-        (_compositor ??= new SoftwareCompositor()).Composite(frame, bitmap, options);
+        var compositor = _compositor ??= new SoftwareCompositor();
+        var effectiveOptions = GeometryChangedOptions(options, LcdPixelGeometry.Unknown);
+        long start = _timing is null ? 0 : Stopwatch.GetTimestamp();
+        compositor.Composite(frame, bitmap, effectiveOptions);
+        if (_timing is { } timing)
+        {
+            long rasterTicks = Stopwatch.GetTimestamp() - start;
+            var full = new PixelRect(0, 0, bitmap.Width, bitmap.Height);
+            var area = effectiveOptions.Damage is { } damage ? full.Intersect(damage) : full;
+            timing.RecordSoftwareRasterTiming(new SoftwareRasterTiming(lockTicks, rasterTicks, (long)area.Width * area.Height, 0));
+        }
+        _lastLcdGeometry = LcdPixelGeometry.Unknown;
     }
+
+    RenderOptions GeometryChangedOptions(in RenderOptions options, LcdPixelGeometry geometry) =>
+        geometry == _lastLcdGeometry ? options : new RenderOptions(options.ClearColor, visualSlots: options.VisualSlots);
 
     public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format)
     {

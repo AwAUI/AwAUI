@@ -22,7 +22,7 @@ Defined in `src/AwAUI.Css/Properties.json`:
 | **Flex & Grid** | No | `flex-direction`, `flex-wrap`, `justify-content`, `align-items`, `align-content`, `align-self`, `gap`, `grid-template-columns`, `grid-template-rows`, `justify-items`, `justify-self` |
 | **Border** | No | `border-width`, `border-style`, `border-color`, `border-radius` |
 | **Background** | No | `background-color`, `background-image` (gradients), `background-clip`, `background-origin` |
-| **Effects** | No | `opacity`, `box-shadow`, `mix-blend-mode`, `isolation`, `mask-*` |
+| **Effects** | No | `opacity`, `box-shadow`, `mix-blend-mode`, `isolation`, `mask-*`, `filter`, `backdrop-filter` |
 | **Transform** | No | `transform`, `transform-origin`, `transform-box`, `backface-visibility`, `transform-style` |
 | **Animation** | No | `transition-*`, `animation-*` |
 | **Behavior** | No | `pointer-events`, `scroll-behavior`, `overscroll-behavior`, `scroll-snap-*`, `scrollbar-width` |
@@ -31,6 +31,28 @@ Defined in `src/AwAUI.Css/Properties.json`:
 | **Interaction** | Yes | `cursor`, `user-select` |
 
 CSS custom properties (`--var-name` / `var(--var-name)`), `@media`, `@keyframes`, and `@layer` are supported.
+
+### Filters & Liquid Glass
+
+`filter` and `backdrop-filter` accept the standard functions `blur()`, `brightness()`, `contrast()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`, `saturate()`, `sepia()` and `drop-shadow()`, plus two AwAUI extensions for liquid glass:
+
+| Function | Syntax | Defaults | Effect |
+|---|---|---|---|
+| `refract()` | `refract([<bezel> [<displacement>]]? <dispersion>?)` | `16px`, displacement = bezel, `0` | Bends the content along the element's rounded edge like a glass lens. `<bezel>` is the width of the curved rim; inside it, pixels are displaced by up to `<displacement>` (positive values sample outward; negative values sample inward). `<dispersion>` (0–1) splits R/G/B for a chromatic fringe. The flat centre is left untouched. |
+| `specular()` | `specular(<intensity>? <angle>? <width>?)` in any order | `0.5`, `-45deg`, `3px` | Adds a rim highlight lit from `<angle>` (0deg = top, clockwise). The lit side is brighter than the opposite side. |
+
+```css
+.glass {
+    border-radius: 24px;
+    backdrop-filter: blur(3px) saturate(160%) refract(24px 18px 0.15) specular(0.6 -45deg 2px);
+}
+```
+
+- The glass shape is the element's border box including `border-radius`. With 2D transforms (scale, rotation, skew), the lens is evaluated in the element's local coordinates. For `backdrop-filter` under a 3D perspective transform, the shape is approximated by its projected bounds.
+- In `backdrop-filter` the glass refracts what is behind the element. In `filter` it refracts the element's own rendering.
+- Both functions animate with `transition` / `@keyframes`. Interpolating from `none` starts at zero displacement and zero intensity.
+- The glass pass does the lens calculation only in the curved rim and copies the flat centre unchanged. Refraction takes one bilinear sample per rim pixel (three with dispersion). Background capture and any blur still have a cost; start with a small blur.
+- Try **Glass Effects → Liquid Refract** in ShadcnGallery, or use `FilterOperation.Refract(...)` and `FilterOperation.Specular(...)` with `DrawingContext.DrawBackdrop(...)` in C#.
 
 ---
 

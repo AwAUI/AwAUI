@@ -76,4 +76,6 @@ AwAppBuilder.Create()
 - Assert zero per-frame VDOM rebuilds in headless tests by checking `BuildCount` before and after `host.AdvanceClock(...)`, and verify `IsAnimating == false` once settled.
 - For GPU-heavy `DrawingSurface` animations, assert 2× DPI `GpuRenderBackend` frame stats (`LastFrameStats.Layers == 0`, minimal `PathMasksRasterized`, and `Statistics.AtlasEvictions == 0`) so accidental CPU-rasterization regressions fail CI immediately.
 
+On Windows, [measure software rasterization and BitBlt separately](win32-software-timing.md) to check whether partial redraws still spend most of their time on whole-window copies.
+
 See also: [WebView Interop & Custom Painting](webview-and-custom-painting.md), [MVVM & Reactive State](mvvm-and-state.md), and [DevTools, IDE & Hot Reload](devtools-and-hotreload.md).

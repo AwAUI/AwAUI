@@ -30,6 +30,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     readonly bool _borderless;
     readonly bool _extendedClientArea;
     readonly bool _transparentBackground;
+    readonly Win32LcdText? _lcdText;
+    LcdPixelGeometry _lcdPixelGeometry;
     WindowBackdrop _backdrop;
     bool _resizable;
     bool _inBorderlessResize;
@@ -124,6 +126,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         _borderless = borderless;
         _extendedClientArea = options.Decorations == WindowDecorations.ExtendClientArea;
         _transparentBackground = options.TransparentBackground;
+        if (options.TextAntialiasing == TextAntialiasingMode.Auto) _lcdText = new Win32LcdText();
         _backdrop = WindowBackdrop.None;
         _resizable = options.Resizable;
         _style = Win32WindowChromeLogic.ComputeWindowStyle(options.Decorations, options.Resizable);
@@ -189,6 +192,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
         if (_topmost) SetTopmost(true);
         if (options.Icon is { } icon) ApplyIcon(icon);
+        RefreshLcdText();
     }
 
     public override NativeSurface Surface => _surface;
@@ -323,8 +327,19 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         }
         if (_backdrop == backdrop) return true;
         if (!ApplyBackdropCore(backdrop)) return false;
+        RefreshLcdText(refreshSettings: true);
         RequestFrame();
         return true;
+    }
+
+    void RefreshLcdText(bool refreshSettings = false)
+    {
+        if (_lcdText is null) return;
+        var geometry = _transparentBackground || _backdrop != WindowBackdrop.None
+            ? LcdPixelGeometry.Unknown : _lcdText.Query(_hwnd, refreshSettings);
+        if (_lcdPixelGeometry == geometry) return;
+        _lcdPixelGeometry = geometry;
+        if (Events is not null && !_surface.IsGpuPresented) RequestFrame();
     }
 
     static bool IsWindows11 => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
@@ -1596,6 +1611,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 return new IntPtr(1); // 整个客户区都由帧缓冲覆盖，跳过擦除以免闪烁
 
             case WM_MOVE:
+                RefreshLcdText();
                 RaisePositionChangedIfNeeded();
                 RefreshAccessibilityGeometry();
                 return IntPtr.Zero;
@@ -1610,6 +1626,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                         (Events as IWindowUserResizeEvents)?.OnUserResize();
                     }
                     _clientPx = new PixelSize(LoWord(lParam), HiWord(lParam));
+                    RefreshLcdText();
                     CheckResize();
                     RaisePositionChangedIfNeeded();
                     RefreshAccessibilityGeometry();
@@ -1646,6 +1663,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             case WM_ACTIVATEAPP:
             {
                 bool appActive = (long)wParam != 0;
+                if (appActive) RefreshLcdText(refreshSettings: true);
                 RaiseActivated(appActive);
                 (Events as IWindowLifecycleEvents)?.OnLifecycle(appActive ? AppLifecycle.Foreground : AppLifecycle.Background);
                 break;
@@ -1657,6 +1675,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
             case WM_DISPLAYCHANGE:
                 _platform.RefreshScreens();
+                RefreshLcdText(refreshSettings: true);
                 return IntPtr.Zero;
 
             case WM_DPICHANGED:
@@ -1666,6 +1685,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 User32.SetWindowPos(_hwnd, IntPtr.Zero, suggested->Left, suggested->Top, suggested->Width, suggested->Height,
                     SWP_NOZORDER | SWP_NOACTIVATE);
                 UpdateClientSize();
+                RefreshLcdText(refreshSettings: true);
                 CheckResize();
                 RaisePositionChangedIfNeeded();
                 RefreshAccessibilityGeometry();
@@ -1741,6 +1761,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 _platform.SettingsOrNull?.Refresh();
                 if ((uint)(long)wParam is SPI_SETWHEELSCROLLLINES or SPI_SETWHEELSCROLLCHARS) _wheelSettingsRead = false;
                 if ((uint)(long)wParam == SPI_SETWORKAREA) _platform.RefreshScreens();
+                RefreshLcdText(refreshSettings: true);
                 return User32.DefWindowProcW(hwnd, msg, wParam, lParam);
 
             case WM_SYSCOLORCHANGE:
@@ -1860,7 +1881,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 var nestedHdc = User32.BeginPaint(_hwnd, &nestedPs);
                 if (nestedHdc != IntPtr.Zero)
                 {
-                    if (!_surface.IsGpuPresented) _surface.Blit(nestedHdc, &nestedPs.rcPaint);
+                    if (!_surface.IsGpuPresented) _surface.Blit(nestedHdc, &nestedPs.rcPaint, SoftwareBlitOrigin.ReentrantPaint);
                     User32.EndPaint(_hwnd, &nestedPs);
                 }
             }
@@ -1898,6 +1919,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             {
                 _dpi = Win32Platform.GetWindowDpi(_hwnd);
                 UpdateClientSize();
+                RefreshLcdText();
                 _syncedFirstVisiblePaint = !_clientPx.IsEmpty;
             }
             CheckResize();
@@ -1984,8 +2006,12 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     {
         if (_inPaint || _closed || _hwnd == IntPtr.Zero) return;
         var hdc = User32.GetDC(_hwnd);
-        if (hdc == IntPtr.Zero) return;
-        _surface.Blit(hdc, null);
+        if (hdc == IntPtr.Zero)
+        {
+            _surface.ResetSoftwareTiming();
+            return;
+        }
+        _surface.Blit(hdc, null, SoftwareBlitOrigin.OutsidePaint);
         User32.ReleaseDC(_hwnd, hdc);
     }
 
@@ -2417,9 +2443,10 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     /// 软件呈现用的帧缓冲：DIB section（32 位 BI_RGB，biHeight 为负表示自上而下），内存顺序 B,G,R,X，
     /// 渲染器直接按 <see cref="PixelFormat.Bgra8888"/> 写入，无需转换。DIB 常驻在一个内存 DC 中供 BitBlt。
     /// </summary>
-    sealed class Win32Surface : NativeSurface, IFramebufferSurface, IWin32WindowSurface, IDisposable
+    sealed class Win32Surface : NativeSurface, IFramebufferSurface, IWin32WindowSurface, ISoftwareLcdTextSurface, ISoftwareRasterTimingSink, IDisposable
     {
         readonly Win32Window _owner;
+        readonly Win32SoftwareTiming? _softwareTiming = Win32SoftwareTiming.Create();
         IntPtr _memDC;
         IntPtr _bitmap;
         IntPtr _oldBitmap;
@@ -2433,6 +2460,19 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         /// <summary>HWND（D3D11 交换链据此创建 DXGI 交换链）；窗口销毁后为 <see cref="IntPtr.Zero"/>。</summary>
         public IntPtr Hwnd => _owner._hwnd;
 
+        public LcdPixelGeometry LcdPixelGeometry => _owner._lcdPixelGeometry;
+
+        public override T? GetFeature<T>() where T : class
+        {
+            if (typeof(T) == typeof(ISoftwareLcdTextSurface) && _owner._lcdText is null) return null;
+            if (typeof(T) == typeof(ISoftwareRasterTimingSink) && _softwareTiming is null) return null;
+            return base.GetFeature<T>();
+        }
+
+        public void RecordSoftwareRasterTiming(in SoftwareRasterTiming timing) => _softwareTiming?.RecordRaster(timing);
+
+        internal void ResetSoftwareTiming() => _softwareTiming?.ResetRaster();
+
         internal bool IsGpuPresented => _gpuPresented;
 
         public void SetGpuPresented(bool active) => _gpuPresented = active;
@@ -2441,7 +2481,11 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
         public bool RequiresCompositionSwapChain => _owner._transparentBackground || _owner._backdrop != WindowBackdrop.None;
 
-        internal void ResetFramePresented() => _framePresented = false;
+        internal void ResetFramePresented()
+        {
+            _framePresented = false;
+            ResetSoftwareTiming();
+        }
 
         internal bool ConsumeFramePresented()
         {
@@ -2511,7 +2555,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         /// 把帧缓冲 1:1 拷贝到窗口；尚无帧缓冲时用黑色填充，避免露出未初始化内容。
         /// <paramref name="paintRect"/> 非 null 时只拷贝更新区域（<c>rcPaint</c>）：其他区域的帧缓冲内容与窗口一致，不必整面拷贝。
         /// </summary>
-        public void Blit(IntPtr hdc, RECT* paintRect)
+        public void Blit(IntPtr hdc, RECT* paintRect, SoftwareBlitOrigin origin = SoftwareBlitOrigin.Paint)
         {
             if (_bitmap == IntPtr.Zero)
             {
@@ -2528,14 +2572,43 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             }
             if (paintRect is null)
             {
-                Gdi32.BitBlt(hdc, 0, 0, _size.Width, _size.Height, _memDC, 0, 0, SRCCOPY);
+                BlitDib(hdc, 0, 0, _size.Width, _size.Height, origin);
                 return;
             }
             int x0 = Math.Max(0, Math.Min(paintRect->Left, _size.Width));
             int y0 = Math.Max(0, Math.Min(paintRect->Top, _size.Height));
             int x1 = Math.Max(0, Math.Min(paintRect->Right, _size.Width));
             int y1 = Math.Max(0, Math.Min(paintRect->Bottom, _size.Height));
-            if (x1 > x0 && y1 > y0) Gdi32.BitBlt(hdc, x0, y0, x1 - x0, y1 - y0, _memDC, x0, y0, SRCCOPY);
+            if (x1 > x0 && y1 > y0) BlitDib(hdc, x0, y0, x1 - x0, y1 - y0, origin);
+        }
+
+        void BlitDib(IntPtr hdc, int x, int y, int width, int height, SoftwareBlitOrigin origin)
+        {
+            if (_softwareTiming is not { } timing)
+            {
+                Gdi32.BitBlt(hdc, x, y, width, height, _memDC, x, y, SRCCOPY);
+                return;
+            }
+
+            long? beforeFlushTicks = null, afterFlushTicks = null;
+            bool flushSucceeded = true;
+            if (timing.SynchronizeGdi)
+            {
+                // 只在显式同步测量时清空本线程其他 GDI 工作，避免把它计入本次复制。
+                long beforeFlush = System.Diagnostics.Stopwatch.GetTimestamp();
+                flushSucceeded = Gdi32.GdiFlush() != 0;
+                beforeFlushTicks = System.Diagnostics.Stopwatch.GetTimestamp() - beforeFlush;
+            }
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            bool copied = Gdi32.BitBlt(hdc, x, y, width, height, _memDC, x, y, SRCCOPY) != 0;
+            long end = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (timing.SynchronizeGdi)
+            {
+                flushSucceeded &= Gdi32.GdiFlush() != 0;
+                afterFlushTicks = System.Diagnostics.Stopwatch.GetTimestamp() - end;
+            }
+            timing.RecordCopy(Hwnd, origin, (long)_size.Width * _size.Height, (long)width * height, end - start,
+                beforeFlushTicks, afterFlushTicks, copied && flushSucceeded);
         }
 
         public void Dispose()

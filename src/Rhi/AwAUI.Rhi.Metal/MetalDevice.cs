@@ -62,6 +62,7 @@ public sealed class MetalDevice : GpuDevice
     readonly IntPtr _fragmentFunction;
     readonly IntPtr _fragmentFastFunction;
     readonly IntPtr _fragmentFilterFunction;
+    readonly IntPtr _fragmentGlassFunction;
     readonly IntPtr _fragmentFbFetchFunction;
     readonly IntPtr _perspectiveVertexFunction;
     readonly IntPtr _perspectiveFragmentFunction;
@@ -132,6 +133,7 @@ public sealed class MetalDevice : GpuDevice
             }
             _fragmentFastFunction = TryNewFunction(MetalShaders.FragmentFastFunction);
             _fragmentFilterFunction = TryNewFunction(MetalShaders.FragmentFilterFunction);
+            _fragmentGlassFunction = TryNewFunction(MetalShaders.FragmentGlassFunction);
             _fragmentFbFetchFunction = hwFbFetch ? TryNewFunction(MetalShaders.FragmentFbFetchFunction) : IntPtr.Zero;
             TryOpenBinaryArchive(device, _name, shaderFingerprint, out _binaryArchive, out _binaryArchiveArray, out _binaryArchivePath, out _binaryArchiveLoadedFromDisk);
         }
@@ -664,6 +666,7 @@ public sealed class MetalDevice : GpuDevice
 
     internal IntPtr Pipeline(GpuPipelineKind kind, GpuBlendState blend, GpuTextureFormat format)
     {
+        if (kind == GpuPipelineKind.QuadGlass && _fragmentGlassFunction == IntPtr.Zero) kind = GpuPipelineKind.QuadFilter;
         if (_pipelines.TryGetValue((kind, blend, format), out var p)) return p;
         var desc = New("MTLRenderPipelineDescriptor");
         try
@@ -675,6 +678,7 @@ public sealed class MetalDevice : GpuDevice
                 GpuPipelineKind.PerspectiveQuad => _perspectiveFragmentFunction,
                 GpuPipelineKind.QuadFast when _fragmentFastFunction != IntPtr.Zero => _fragmentFastFunction,
                 GpuPipelineKind.QuadFilter when _fragmentFilterFunction != IntPtr.Zero => _fragmentFilterFunction,
+                GpuPipelineKind.QuadGlass => _fragmentGlassFunction,
                 GpuPipelineKind.QuadFramebufferFetch when _fragmentFbFetchFunction != IntPtr.Zero => _fragmentFbFetchFunction,
                 _ => _fragmentFunction,
             };
@@ -869,6 +873,7 @@ public sealed class MetalDevice : GpuDevice
         if (_perspectiveFragmentFunction != IntPtr.Zero) Release(_perspectiveFragmentFunction);
         if (_fragmentFastFunction != IntPtr.Zero) Release(_fragmentFastFunction);
         if (_fragmentFilterFunction != IntPtr.Zero) Release(_fragmentFilterFunction);
+        if (_fragmentGlassFunction != IntPtr.Zero) Release(_fragmentGlassFunction);
         if (_fragmentFbFetchFunction != IntPtr.Zero) Release(_fragmentFbFetchFunction);
         if (_binaryArchive != IntPtr.Zero && _binaryArchivePath is not null)
             FlushBinaryArchiveCore(_binaryArchive, _binaryArchivePath);

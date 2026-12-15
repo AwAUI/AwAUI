@@ -3,9 +3,9 @@
         <div class="gl-toolbar-group">
             <text class="gl-toolbar-label">Blur</text>
             <Button Size="ButtonSize.Sm" Variant="@(_blurPx.Value == 0 ? ButtonVariant.Default : ButtonVariant.Outline)" @onclick="() => _blurPx.Value = 0">0px</Button>
-            <Button Size="ButtonSize.Sm" Variant="@(_blurPx.Value == 12 ? ButtonVariant.Default : ButtonVariant.Outline)" @onclick="() => _blurPx.Value = 12">12px</Button>
-            <Button Size="ButtonSize.Sm" Variant="@(_blurPx.Value == 24 ? ButtonVariant.Default : ButtonVariant.Outline)" @onclick="() => _blurPx.Value = 24">24px (Liquid)</Button>
-            <Button Size="ButtonSize.Sm" Variant="@(_blurPx.Value == 40 ? ButtonVariant.Default : ButtonVariant.Outline)" @onclick="() => _blurPx.Value = 40">40px</Button>
+            <Button Size="ButtonSize.Sm" Variant="@(_blurPx.Value == 12 ? ButtonVariant.Default : ButtonVariant.Outline)" @onclick="() => _blurPx.Value = 12">@BlurLabel(12)</Button>
+            <Button Size="ButtonSize.Sm" Variant="@(_blurPx.Value == 24 ? ButtonVariant.Default : ButtonVariant.Outline)" @onclick="() => _blurPx.Value = 24">@BlurLabel(24)</Button>
+            <Button Size="ButtonSize.Sm" Variant="@(_blurPx.Value == 40 ? ButtonVariant.Default : ButtonVariant.Outline)" @onclick="() => _blurPx.Value = 40">@BlurLabel(40)</Button>
         </div>
         <div class="gl-toolbar-group">
             <text class="gl-toolbar-label">Tiles</text>
@@ -15,10 +15,11 @@
         </div>
         <div class="gl-toolbar-group">
             <text class="gl-toolbar-label">Material</text>
-            <Button Size="ButtonSize.Sm" Variant="@(_mode.Value == 0 ? ButtonVariant.Default : ButtonVariant.Outline)" @onclick="() => _mode.Value = 0">Apple Glass</Button>
+            <Button Size="ButtonSize.Sm" Variant="@(_mode.Value == 0 ? ButtonVariant.Default : ButtonVariant.Outline)" @onclick="() => _mode.Value = 0">Frosted Glass</Button>
             <Button Size="ButtonSize.Sm" Variant="@(_mode.Value == 1 ? ButtonVariant.Default : ButtonVariant.Outline)" @onclick="() => _mode.Value = 1">RGBA Alpha</Button>
             <Button Size="ButtonSize.Sm" Variant="@(_mode.Value == 2 ? ButtonVariant.Default : ButtonVariant.Outline)" @onclick="() => _mode.Value = 2">Opacity Layer</Button>
             <Button Size="ButtonSize.Sm" Variant="@(_mode.Value == 3 ? ButtonVariant.Default : ButtonVariant.Outline)" @onclick="() => _mode.Value = 3">Mix Blend</Button>
+            <Button Size="ButtonSize.Sm" Variant="@(_mode.Value == 4 ? ButtonVariant.Default : ButtonVariant.Outline)" @onclick="() => _mode.Value = 4">Liquid Refract</Button>
         </div>
     </div>
 
@@ -29,7 +30,7 @@
 
         <div class="gl-hero-bar" style="@GlassStyle()">
             <div class="gl-hero-left">
-                <text class="gl-hero-title">Apple Liquid Glass &amp; Vibrancy</text>
+                <text class="gl-hero-title">Glass and Refraction</text>
                 <text class="gl-hero-sub">@ModeDescription()</text>
             </div>
             <div class="gl-pill-row">
@@ -69,39 +70,66 @@
 @code {
     readonly State<int> _blurPx = new(24);
     readonly State<int> _tileCount = new(12);
-    // 0 = Apple Liquid Glass (backdrop-filter), 1 = Pure RGBA Alpha, 2 = Opacity Group Layer, 3 = Mix-Blend-Mode
+    // 0 = Frosted Glass (backdrop-filter), 1 = Pure RGBA Alpha, 2 = Opacity Group Layer, 3 = Mix-Blend-Mode,
+    // 4 = Liquid Refract (refract() + specular(): lens refraction along the rounded edge)
     readonly State<int> _mode = new(0);
 
     string BackdropDecl(int blur) =>
         blur > 0 ? $"backdrop-filter: blur({blur}px) saturate(180%) brightness(1.06);" : "";
+
+    // 液态玻璃：轻度模糊让背景仍可辨认，折射在圆角边缘弯曲背景，色散给边缘一点彩边，高光勾出受光的边
+    static string RefractDecl(int blur, int bezel, int displacement, float dispersion) =>
+        $"backdrop-filter: blur({blur}px) saturate(160%) refract({bezel}px {displacement}px {dispersion.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)}) specular(0.6 -45deg 2px);";
+
+    static int RefractBlur(int preset) => preset / 10;
+    int LiquidBlur => RefractBlur(_blurPx.Value);
+
+    string BlurLabel(int preset) => $"{(_mode.Value == 4 ? RefractBlur(preset) : preset)}px";
 
     string GlassStyle() => _mode.Value switch
     {
         0 => BackdropDecl(_blurPx.Value),
         1 => "background-color: rgba(255, 255, 255, 0.24);",
         2 => "opacity: 0.78;",
+        4 => RefractDecl(LiquidBlur, 24, 18, 0.15f),
         _ => "mix-blend-mode: screen; background-color: rgba(255, 255, 255, 0.22);",
     };
 
-    string PillStyle() => _mode.Value == 0 ? BackdropDecl(Math.Min(16, _blurPx.Value)) : "";
+    string PillStyle() => _mode.Value switch
+    {
+        0 => BackdropDecl(Math.Min(16, _blurPx.Value)),
+        4 => RefractDecl(LiquidBlur, 12, 8, 0.1f),
+        _ => "",
+    };
 
-    string DockStyle() => _mode.Value == 0 ? BackdropDecl(_blurPx.Value) : "";
+    string DockStyle() => _mode.Value switch
+    {
+        0 => BackdropDecl(_blurPx.Value),
+        4 => RefractDecl(LiquidBlur, 22, 16, 0.2f),
+        _ => "",
+    };
 
     string TileClass() => _mode.Value switch
     {
-        0 => "gl-tile gl-tile-glass",
+        0 or 4 => "gl-tile gl-tile-glass",
         1 => "gl-tile gl-tile-rgba",
         2 => "gl-tile gl-tile-opacity",
         _ => "gl-tile gl-tile-blend",
     };
 
-    string TileStyle() => _mode.Value == 0 ? BackdropDecl(_blurPx.Value) : "";
+    string TileStyle() => _mode.Value switch
+    {
+        0 => BackdropDecl(_blurPx.Value),
+        4 => RefractDecl(LiquidBlur, 20, 14, 0.15f),
+        _ => "",
+    };
 
     string ModeDescription() => _mode.Value switch
     {
         0 => $"backdrop-filter: blur({_blurPx.Value}px) saturate(180%) brightness(1.06) + specular rim",
         1 => "Pure rgba() translucent fill — zero offscreen pass",
         2 => "opacity: 0.78 — offscreen PushLayer / PopLayer isolation",
+        4 => $"backdrop-filter: blur({LiquidBlur}px) saturate(160%) refract(24px 18px 0.15) specular(0.6 -45deg 2px)",
         _ => "mix-blend-mode: screen — DstCopy + shader blend",
     };
 
@@ -157,7 +185,10 @@
         display: flex;
         flex-direction: column;
         gap: 18px;
-        background-image: linear-gradient(135deg, #1d4ed8 0%, #7c3aed 38%, #db2777 72%, #f97316 100%);
+        /* The grid gives the lens straight lines to bend, even on a smooth gradient. */
+        background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.22) 0px, rgba(255, 255, 255, 0.22) 2px, transparent 2px, transparent 32px),
+                          repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.16) 0px, rgba(255, 255, 255, 0.16) 2px, transparent 2px, transparent 32px),
+                          linear-gradient(135deg, #1d4ed8 0%, #7c3aed 38%, #db2777 72%, #f97316 100%);
         border: 1px solid rgba(255, 255, 255, 0.25);
     }
 

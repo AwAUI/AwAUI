@@ -132,6 +132,9 @@ public sealed class WindowOptions
     /// </summary>
     public WindowBackdrop Backdrop { get; set; } = WindowBackdrop.None;
 
+    /// <summary>窗口的文字抗锯齿方式。默认灰度；目前只有 Windows 软件窗口支持选择 LCD 子像素抗锯齿。</summary>
+    public TextAntialiasingMode TextAntialiasing { get; set; } = TextAntialiasingMode.Grayscale;
+
     /// <summary>
     /// 应用标识（反向 DNS，例如 <c>com.example.app</c>）。Wayland 上对应
     /// <c>xdg_toplevel.set_app_id</c>（任务栏 / 应用菜单分组），Android / iOS 上作为包标识的提示；
@@ -145,6 +148,15 @@ public sealed class WindowOptions
     /// 移动端与 Web 后端忽略此选项。
     /// </summary>
     public WindowDecorations Decorations { get; set; } = WindowDecorations.System;
+}
+
+/// <summary>窗口的文字抗锯齿偏好，不影响文字布局。</summary>
+public enum TextAntialiasingMode
+{
+    /// <summary>保持原有灰度抗锯齿。</summary>
+    Grayscale,
+    /// <summary>按系统偏好与当前呈现条件选择 LCD 子像素抗锯齿；不满足条件时仍使用灰度。</summary>
+    Auto,
 }
 
 /// <summary>窗口装饰方式。</summary>

@@ -106,7 +106,9 @@ internal sealed class GlyphRasterizer
     readonly Rasterizer _rasterizer;
     readonly PolyList _poly = new();
     readonly PolyList _scratch = new();
+    readonly MaskSink _maskSink = new();
     readonly MaxMaskSink _maxMaskSink = new();
+    PathBuilder? _outlinePath;
     float[] _coverage = new float[256];
 
     sealed class MaxMaskSink : CoverageSink
@@ -259,16 +261,18 @@ internal sealed class GlyphRasterizer
         return m;
     }
 
-    /// <summary>按键光栅化一个字形的 A8 掩码（空字形、过大的掩码分别给出空掩码与 <see cref="GlyphMask.TooLarge"/>）。</summary>
+    /// <summary>按键光栅化一个字形的 A8 或 LCD 掩码（空字形、过大的掩码分别给出空掩码与 <see cref="GlyphMask.TooLarge"/>）。</summary>
     public GlyphMask Rasterize(in GlyphKey key)
     {
         var face = key.Face;
         float deviceSize = key.DeviceSize;
         var m = GlyphMatrix(deviceSize / face.Metrics.UnitsPerEm, (key.Style & GlyphStyle.SyntheticOblique) != 0)
                 * Matrix3x2.CreateTranslation(key.SubpixelX / (float)GlyphKey.SubpixelSteps, 0);
-        var pb = new PathBuilder();
+        // 路径只在本次光栅化期间使用，不进入缓存；避免每次 miss 分配和复制两份路径数组。
+        var pb = (_outlinePath ??= new PathBuilder()).Clear();
+        pb.FillRule = FillRule.NonZero;
         if (!face.GetOutline(key.Glyph, key.Variation, pb, m)) return new GlyphMask(key, null, 0, 0, 0, 0);
-        var path = pb.ToPath();
+        var path = pb.ToPathShared();
         if (path.IsEmpty) return new GlyphMask(key, null, 0, 0, 0, 0);
 
         _poly.Clear();
@@ -289,6 +293,7 @@ internal sealed class GlyphRasterizer
 
         var rect = PixelRect.RoundOut(Rect.FromLTRB(l, t, r, b));
         if (rect.IsEmpty) return new GlyphMask(key, null, 0, 0, 0, 0);
+        if ((key.Style & GlyphStyle.Lcd) != 0) return RasterizeLcd(key, path, rect);
         int n = rect.Width * rect.Height;
         if (_coverage.Length < n) _coverage = new float[Math.Max(n, _coverage.Length * 2)];
         Array.Clear(_coverage, 0, n);
@@ -297,7 +302,7 @@ internal sealed class GlyphRasterizer
         {
             _scratch.Clear();
             _scratch.AppendFrom(_poly);
-            _rasterizer.Fill(_scratch, FillRule.NonZero, aa, rect, new MaskSink(_coverage, rect, null));
+            _rasterizer.Fill(_scratch, FillRule.NonZero, aa, rect, _maskSink.Reset(_coverage, rect));
             foreach (var o in BoldOffsets)
             {
                 _poly.Clear();
@@ -307,17 +312,10 @@ internal sealed class GlyphRasterizer
         }
         else
         {
-            _rasterizer.Fill(_poly, FillRule.NonZero, aa, rect, new MaskSink(_coverage, rect, null));
+            _rasterizer.Fill(_poly, FillRule.NonZero, aa, rect, _maskSink.Reset(_coverage, rect));
         }
 
-        byte[]? gammaLut = null;
-        if (aa)
-        {
-            if ((key.Style & GlyphStyle.LightForeground) != 0)
-                gammaLut = deviceSize <= 32f ? LightUiGammaLut : LightLargeGammaLut;
-            else if ((key.Style & GlyphStyle.MidForeground) != 0)
-                gammaLut = MidGammaLut;
-        }
+        byte[]? gammaLut = aa ? GetGammaLut(key) : null;
 
         var bytes = new byte[n];
         bool any = false;
@@ -340,6 +338,40 @@ internal sealed class GlyphRasterizer
             }
         }
         return any ? new GlyphMask(key, bytes, rect.X, rect.Y, rect.Width, rect.Height) : new GlyphMask(key, null, 0, 0, 0, 0);
+    }
+
+    static byte[]? GetGammaLut(in GlyphKey key) => (key.Style & GlyphStyle.LightForeground) != 0
+        ? key.DeviceSize <= 32f ? LightUiGammaLut : LightLargeGammaLut
+        : (key.Style & GlyphStyle.MidForeground) != 0 ? MidGammaLut : null;
+
+    // 横向每设备像素取三份覆盖率；对相邻子像素用对称五抽头滤波压低彩边。
+    // 写入范围和 A8 相同，避免字形在局部重绘时越过现有的损伤边界。
+    GlyphMask RasterizeLcd(in GlyphKey key, VectorPath path, PixelRect rect)
+    {
+        const int radius = 2;
+        int width = rect.Width * 3, stride = width + radius * 2;
+        var samples = new PixelRect(rect.X * 3 - radius, rect.Y, stride, rect.Height);
+        int n = stride * rect.Height;
+        if (_coverage.Length < n) _coverage = new float[Math.Max(n, _coverage.Length * 2)];
+        Array.Clear(_coverage, 0, n);
+        _poly.Clear();
+        Flattener.FlattenToPolygons(path, Matrix3x2.CreateScale(3f, 1f), Flattener.DefaultTolerance, _poly);
+        _rasterizer.Fill(_poly, FillRule.NonZero, true, samples, _maskSink.Reset(_coverage, samples));
+
+        var gamma = GetGammaLut(key);
+        var coverage = new byte[width * rect.Height];
+        for (int y = 0; y < rect.Height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                int i = y * stride + x;
+                float filtered = (8f * (_coverage[i] + _coverage[i + 4])
+                    + 77f * (_coverage[i + 1] + _coverage[i + 3]) + 86f * _coverage[i + 2]) * (1f / 256f);
+                byte b = ScalarKernels.ToByte(filtered);
+                coverage[y * width + x] = gamma is null ? b : gamma[b];
+            }
+        }
+        return new GlyphMask(key, coverage, rect.X, rect.Y, rect.Width, rect.Height);
     }
 
     /// <summary>

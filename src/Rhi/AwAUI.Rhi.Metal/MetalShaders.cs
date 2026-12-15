@@ -13,6 +13,7 @@ internal static partial class MetalShaders
     public const string FragmentFunction = "quad_fragment";
     public const string FragmentFastFunction = "quad_fragment_fast";
     public const string FragmentFilterFunction = "quad_fragment_filter";
+    public const string FragmentGlassFunction = "quad_fragment_glass";
     public const string FragmentFbFetchFunction = "quad_fragment_fbfetch";
     public const string PerspectiveVertexFunction = "perspective_quad_vertex";
     public const string PerspectiveFragmentFunction = "perspective_quad_fragment";
@@ -545,11 +546,146 @@ static float4 applyColorMatrix(QuadInstance q, float4 c)
     return float4(nr * na, ng * na, nb * na, na);
 }
 
+// ---------------------------------------------------------------- 液态玻璃（QuadFilterOp.Glass = 8，与 GlassMath / FilterExecutor.Glass 逐句相同）
+
+static float glassPick(float4 v, int i) {
+    return i == 0 ? v.x : (i == 1 ? v.y : (i == 2 ? v.z : v.w));
+}
+
+static void glassSdf(QuadInstance q, float2 u, thread float& s, thread float2& n) {
+    float cx = q.shape.x;
+    float cy = q.shape.y;
+    float hx = q.shape.z;
+    float hy = q.shape.w;
+    float wx = u.x - cx;
+    float wy = u.y - cy;
+    float ax = abs(wx);
+    float ay = abs(wy);
+    int corner = wy < 0.0 ? (wx < 0.0 ? 0 : 1) : (wx < 0.0 ? 3 : 2);
+    float rx = glassPick(q.radiiX, corner);
+    float ry = glassPick(q.color, corner);
+    float ex = ax - (hx - rx);
+    float ey = ay - (hy - ry);
+    float d;
+    float nax;
+    float nay;
+    if (ex > 0.0 && ey > 0.0 && rx > 0.0 && ry > 0.0) {
+        float kx = ex / rx;
+        float ky = ey / ry;
+        float k = sqrt(kx * kx + ky * ky);
+        float gx = ex / (rx * rx);
+        float gy = ey / (ry * ry);
+        float gl = sqrt(gx * gx + gy * gy);
+        d = (k - 1.0) * k / gl;
+        nax = gx / gl;
+        nay = gy / gl;
+    } else {
+        float qx = ax - hx;
+        float qy = ay - hy;
+        if (qx > qy) { d = qx; nax = 1.0; nay = 0.0; }
+        else { d = qy; nax = 0.0; nay = 1.0; }
+    }
+    n = float2(wx < 0.0 ? -nax : nax, wy < 0.0 ? -nay : nay);
+    s = -d;
+}
+
+static float glassLens(float x) {
+    float a = 1.0 - x;
+    float a2 = a * a;
+    float a4 = a2 * a2;
+    float a6 = a4 * a2;
+    float b = 1.0 - a4;
+    float b15 = b * sqrt(b);
+    float den = b15 + a6;
+    if (!(den > 0.0)) return 0.0;
+    float sinA = sqrt(a6 / den);
+    float cosA = sqrt(b15 / den);
+    float sinB = sinA * (1.0 / 1.5);
+    float cosB = sqrt(1.0 - sinB * sinB);
+    float sinD = sinA * cosB - cosA * sinB;
+    float cosD = cosA * cosB + sinA * sinB;
+    return sinD / cosD * 0.894427191;
+}
+
+static float4 glassFetch(texture2d<float> t, int2 c, int2 vmin, int2 vmax) {
+    if (c.x < vmin.x || c.y < vmin.y || c.x >= vmax.x || c.y >= vmax.y) return float4(0.0);
+    return t.read(uint2(c));
+}
+
+static float4 glassBilinear(texture2d<float> t, float2 uv, int2 vmin, int2 vmax) {
+    if (vmax.x <= vmin.x || vmax.y <= vmin.y) return float4(0.0);
+    uv = clamp(uv, float2(vmin), float2(vmax - int2(1)));
+    float2 f = floor(uv);
+    int2 i0 = int2(f);
+    float2 tt = uv - f;
+    int2 i1 = min(i0 + int2(1), vmax - int2(1));
+    float4 c00 = t.read(uint2(i0));
+    float4 c10 = t.read(uint2(i1.x, i0.y));
+    float4 c01 = t.read(uint2(i0.x, i1.y));
+    float4 c11 = t.read(uint2(i1));
+    float4 top = c00 + (c10 - c00) * tt.x;
+    float4 bottom = c01 + (c11 - c01) * tt.x;
+    return top + (bottom - top) * tt.y;
+}
+
+static float4 glassPass(QuadInstance q, int2 ip, texture2d<float> src) {
+    int2 off = int2(q.tex.xy);
+    int2 vmin = max(int2(q.radiiY.xy), int2(0));
+    int2 vmax = min(int2(q.radiiY.zw), int2(int(src.get_width()), int(src.get_height())));
+    float i11 = q.paint0.x;
+    float i12 = q.paint0.y;
+    float i21 = q.paint0.z;
+    float i22 = q.paint0.w;
+    float2 pc = float2(ip) + 0.5;
+    float ux = pc.x * i11 + pc.y * i21 + q.paint1.x;
+    float uy = pc.x * i12 + pc.y * i22 + q.paint1.y;
+    float s;
+    float2 n;
+    glassSdf(q, float2(ux, uy), s, n);
+    if (s < 0.0) return glassFetch(src, ip + off, vmin, vmax);
+    float4 c;
+    float bezel = q.paint1.z;
+    float disp = q.paint1.w;
+    float k = q.extra.x;
+    // 弧面带 / 高光带之外（平坦区）透镜剖面与高光衰减都为 0，结果恰为原纹素：跳过透镜与位移采样
+    bool inBezel = bezel > 0.0 && disp != 0.0 && s < bezel;
+    bool inBand = q.extra.y > 0.0 && q.extra.z > 0.0 && s < q.extra.z;
+    if (!inBezel && !inBand) return glassFetch(src, ip + off, vmin, vmax);
+    if (inBezel) {
+        float m = disp * glassLens(min(s / bezel, 1.0));
+        float dlx = n.x * m;
+        float dly = n.y * m;
+        float2 dd = float2(dlx * q.clip.x + dly * q.clip.z, dlx * q.clip.y + dly * q.clip.w);
+        float2 b = float2(ip + off);
+        float4 cg = glassBilinear(src, b + dd, vmin, vmax);
+        if (k > 0.0) {
+            float4 cr = glassBilinear(src, b + dd * (1.0 - k), vmin, vmax);
+            float4 cb = glassBilinear(src, b + dd * (1.0 + k), vmin, vmax);
+            c = float4(cr.x, cg.y, cb.z, max(max(cr.w, cg.w), cb.w));
+        } else {
+            c = cg;
+        }
+    } else {
+        c = glassFetch(src, ip + off, vmin, vmax);
+    }
+    if (inBand) {
+        float t = 1.0 - min(s / q.extra.z, 1.0);
+        float band = t * t;
+        float dt = n.x * q.tex.z + n.y * q.tex.w;
+        float lit = dt > 0.0 ? 0.2 + 0.8 * dt * dt : 0.2 + 0.4 * dt * dt;
+        float h = min(q.extra.y * band * lit, 1.0);
+        c = float4(c.xyz + (float3(c.w) - c.xyz) * h, c.w);
+    }
+    return c;
+}
+
+
 static float4 filterPass(QuadInstance q, float2 p, int2 ip, texture2d<float> src, texture2d<float> src2)
 {
     constexpr sampler linPix(coord::pixel, filter::linear, address::clamp_to_edge);
     uint op = q.kinds.z;
     int2 off = int2(q.tex.xy);
+    if (op == 8u) return glassPass(q, ip, src);
     int2 srcSize = int2(int(src.get_width()), int(src.get_height()));
     int2 vmin = max(int2(q.radiiY.xy), int2(0));
     int2 vmax = min(int2(q.radiiY.zw), srcSize);
@@ -755,6 +891,16 @@ fragment float4 quad_fragment_filter(VOut in [[stage_in]],
     float2 p = in.position.xy + u.target.xy;
     int2 ip = int2(floor(p));
     return filterPass(q, p, ip, coverageTex, lutTex);
+}
+
+// 玻璃不走通用滤镜分发；着色器只需要源纹理与已预计算的实例参数。
+fragment float4 quad_fragment_glass(VOut in [[stage_in]],
+                                    const device QuadInstance* instances [[buffer(0)]],
+                                    constant QuadUniforms& u [[buffer(1)]],
+                                    texture2d<float> coverageTex [[texture(0)]]) {
+    QuadInstance q = instances[in.instance];
+    int2 ip = int2(floor(in.position.xy + u.target.xy));
+    return glassPass(q, ip, coverageTex);
 }
 
 // 轻量常规绘制入口（无解析阴影、无滤镜、无高级混合，提升 Apple Silicon SIMD 占用率）

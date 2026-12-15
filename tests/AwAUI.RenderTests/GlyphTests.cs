@@ -95,6 +95,40 @@ public class GlyphTests
         Assert.NotEqual(k, new GlyphKey(other, default, 5, k.SizeBucket, 0, GlyphStyle.None));
     }
 
+    [Fact]
+    public void Recycled_outline_and_coverage_buffers_match_fresh_buffers_byte_for_byte()
+    {
+        ushort complex = TextScenes.Run("Å", 16).Glyphs[0]; // 复合字形：先后解码大小不同的组件。
+        ushort small = TextScenes.Run("l", 16).Glyphs[0];
+        ushort space = TextScenes.Run(" ", 16).Glyphs[0];
+        GlyphKey MakeKey(ushort id, int size, byte phase, GlyphStyle style, int bold = 0) =>
+            new(TextScenes.Noto, default, id, size * GlyphKey.SizeScale, phase, style, bold);
+        GlyphKey[] keys =
+        [
+            MakeKey(complex, 13, 0, GlyphStyle.Lcd | GlyphStyle.LightForeground),
+            MakeKey(complex, 73, 2, GlyphStyle.Lcd),
+            MakeKey(space, 14, 1, GlyphStyle.Lcd),
+            MakeKey(small, 9, 3, GlyphStyle.Lcd | GlyphStyle.MidForeground),
+            MakeKey(complex, 27, 1, GlyphStyle.SyntheticBold, GlyphKey.BoldScale),
+            MakeKey(small, 12, 0, GlyphStyle.Aliased),
+        ];
+        var expected = keys.Select(k => new GlyphRasterizer(new Rasterizer()).Rasterize(k)).ToArray();
+        var rasterizer = new GlyphRasterizer(new Rasterizer());
+        Assert.True(expected[2].IsEmpty);
+        Assert.NotEmpty(expected[1].Coverage!);
+        for (int pass = 0; pass < 3; pass++)
+        {
+            for (int i = 0; i < keys.Length; i++)
+            {
+                var actual = rasterizer.Rasterize(keys[i]);
+                var baseline = expected[i];
+                Assert.Equal((baseline.Left, baseline.Top, baseline.Width, baseline.Height, baseline.TooLarge),
+                    (actual.Left, actual.Top, actual.Width, actual.Height, actual.TooLarge));
+                Assert.Equal(baseline.Coverage, actual.Coverage);
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- 渲染中的缓存
 
     [Fact]

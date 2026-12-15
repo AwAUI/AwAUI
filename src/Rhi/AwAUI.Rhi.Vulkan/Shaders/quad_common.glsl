@@ -416,9 +416,144 @@ vec4 applyColorMatrix(QuadInstance q, vec4 c) {
     return vec4(nr * na, ng * na, nb * na, na);
 }
 
+// ---------------------------------------------------------------- 液态玻璃（QuadFilterOp.Glass = 8，与 GlassMath / FilterExecutor.Glass 逐句相同）
+
+float glassPick(vec4 v, int i) {
+    return i == 0 ? v.x : (i == 1 ? v.y : (i == 2 ? v.z : v.w));
+}
+
+void glassSdf(QuadInstance q, vec2 u, out float s, out vec2 n) {
+    float cx = q.shape.x;
+    float cy = q.shape.y;
+    float hx = q.shape.z;
+    float hy = q.shape.w;
+    float wx = u.x - cx;
+    float wy = u.y - cy;
+    float ax = abs(wx);
+    float ay = abs(wy);
+    int corner = wy < 0.0 ? (wx < 0.0 ? 0 : 1) : (wx < 0.0 ? 3 : 2);
+    float rx = glassPick(q.radiiX, corner);
+    float ry = glassPick(q.color, corner);
+    float ex = ax - (hx - rx);
+    float ey = ay - (hy - ry);
+    float d;
+    float nax;
+    float nay;
+    if (ex > 0.0 && ey > 0.0 && rx > 0.0 && ry > 0.0) {
+        float kx = ex / rx;
+        float ky = ey / ry;
+        float k = sqrt(kx * kx + ky * ky);
+        float gx = ex / (rx * rx);
+        float gy = ey / (ry * ry);
+        float gl = sqrt(gx * gx + gy * gy);
+        d = (k - 1.0) * k / gl;
+        nax = gx / gl;
+        nay = gy / gl;
+    } else {
+        float qx = ax - hx;
+        float qy = ay - hy;
+        if (qx > qy) { d = qx; nax = 1.0; nay = 0.0; }
+        else { d = qy; nax = 0.0; nay = 1.0; }
+    }
+    n = vec2(wx < 0.0 ? -nax : nax, wy < 0.0 ? -nay : nay);
+    s = -d;
+}
+
+float glassLens(float x) {
+    float a = 1.0 - x;
+    float a2 = a * a;
+    float a4 = a2 * a2;
+    float a6 = a4 * a2;
+    float b = 1.0 - a4;
+    float b15 = b * sqrt(b);
+    float den = b15 + a6;
+    if (!(den > 0.0)) return 0.0;
+    float sinA = sqrt(a6 / den);
+    float cosA = sqrt(b15 / den);
+    float sinB = sinA * (1.0 / 1.5);
+    float cosB = sqrt(1.0 - sinB * sinB);
+    float sinD = sinA * cosB - cosA * sinB;
+    float cosD = cosA * cosB + sinA * sinB;
+    return sinD / cosD * 0.894427191;
+}
+
+vec4 glassFetch(sampler2D t, ivec2 c, ivec2 vmin, ivec2 vmax) {
+    if (c.x < vmin.x || c.y < vmin.y || c.x >= vmax.x || c.y >= vmax.y) return vec4(0.0);
+    return texelFetch(t, c, 0);
+}
+
+vec4 glassBilinear(sampler2D t, vec2 uv, ivec2 vmin, ivec2 vmax) {
+    if (vmax.x <= vmin.x || vmax.y <= vmin.y) return vec4(0.0);
+    uv = clamp(uv, vec2(vmin), vec2(vmax - ivec2(1)));
+    vec2 f = floor(uv);
+    ivec2 i0 = ivec2(f);
+    vec2 tt = uv - f;
+    ivec2 i1 = min(i0 + ivec2(1), vmax - ivec2(1));
+    vec4 c00 = texelFetch(t, i0, 0);
+    vec4 c10 = texelFetch(t, ivec2(i1.x, i0.y), 0);
+    vec4 c01 = texelFetch(t, ivec2(i0.x, i1.y), 0);
+    vec4 c11 = texelFetch(t, i1, 0);
+    vec4 top = c00 + (c10 - c00) * tt.x;
+    vec4 bottom = c01 + (c11 - c01) * tt.x;
+    return top + (bottom - top) * tt.y;
+}
+
+vec4 glassPass(QuadInstance q, ivec2 ip, sampler2D src) {
+    ivec2 off = ivec2(q.tex.xy);
+    ivec2 vmin = max(ivec2(q.radiiY.xy), ivec2(0));
+    ivec2 vmax = min(ivec2(q.radiiY.zw), textureSize(src, 0));
+    float i11 = q.paint0.x;
+    float i12 = q.paint0.y;
+    float i21 = q.paint0.z;
+    float i22 = q.paint0.w;
+    vec2 pc = vec2(ip) + 0.5;
+    float ux = pc.x * i11 + pc.y * i21 + q.paint1.x;
+    float uy = pc.x * i12 + pc.y * i22 + q.paint1.y;
+    float s;
+    vec2 n;
+    glassSdf(q, vec2(ux, uy), s, n);
+    if (s < 0.0) return glassFetch(src, ip + off, vmin, vmax);
+    vec4 c;
+    float bezel = q.paint1.z;
+    float disp = q.paint1.w;
+    float k = q.extra.x;
+    // 弧面带 / 高光带之外（平坦区）透镜剖面与高光衰减都为 0，结果恰为原纹素：跳过透镜与位移采样
+    bool inBezel = bezel > 0.0 && disp != 0.0 && s < bezel;
+    bool inBand = q.extra.y > 0.0 && q.extra.z > 0.0 && s < q.extra.z;
+    if (!inBezel && !inBand) return glassFetch(src, ip + off, vmin, vmax);
+    if (inBezel) {
+        float m = disp * glassLens(min(s / bezel, 1.0));
+        float dlx = n.x * m;
+        float dly = n.y * m;
+        vec2 dd = vec2(dlx * q.clip.x + dly * q.clip.z, dlx * q.clip.y + dly * q.clip.w);
+        vec2 b = vec2(ip + off);
+        vec4 cg = glassBilinear(src, b + dd, vmin, vmax);
+        if (k > 0.0) {
+            vec4 cr = glassBilinear(src, b + dd * (1.0 - k), vmin, vmax);
+            vec4 cb = glassBilinear(src, b + dd * (1.0 + k), vmin, vmax);
+            c = vec4(cr.x, cg.y, cb.z, max(max(cr.w, cg.w), cb.w));
+        } else {
+            c = cg;
+        }
+    } else {
+        c = glassFetch(src, ip + off, vmin, vmax);
+    }
+    if (inBand) {
+        float t = 1.0 - min(s / q.extra.z, 1.0);
+        float band = t * t;
+        float dt = n.x * q.tex.z + n.y * q.tex.w;
+        float lit = dt > 0.0 ? 0.2 + 0.8 * dt * dt : 0.2 + 0.4 * dt * dt;
+        float h = min(q.extra.y * band * lit, 1.0);
+        c = vec4(c.xyz + (vec3(c.w) - c.xyz) * h, c.w);
+    }
+    return c;
+}
+
+
 vec4 filterPass(QuadInstance q, vec2 p, ivec2 ip) {
     uint op = q.kinds.z;
     ivec2 off = ivec2(q.tex.xy);
+    if (op == 8u) return glassPass(q, ip, uCoverageTex);
     ivec2 srcSize = textureSize(uCoverageTex, 0);
     vec2 invSrc = 1.0 / vec2(srcSize);
     ivec2 vmin = max(ivec2(q.radiiY.xy), ivec2(0));

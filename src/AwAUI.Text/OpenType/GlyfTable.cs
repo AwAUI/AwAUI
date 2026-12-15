@@ -16,6 +16,31 @@ internal sealed class GlyphOutline
     public int PointCount => Points.Count;
     public int ContourCount => ContourEnds.Count;
 
+    // 简单组件在同一轮廓中依次解码，标志与 x 坐标不跨组件存活。复杂或异常的大字形不永久占用这份缓冲。
+    const int MaxRetainedDecodePoints = 1024;
+    byte[] _flags = Array.Empty<byte>();
+    int[] _xs = Array.Empty<int>();
+
+    public void GetDecodeScratch(int count, out Span<byte> flags, out Span<int> xs)
+    {
+        if (count > MaxRetainedDecodePoints)
+        {
+            flags = new byte[count];
+            xs = new int[count];
+            return;
+        }
+        if (count > _flags.Length)
+        {
+            int capacity = Math.Max(count, Math.Max(64, _flags.Length * 2));
+            capacity = Math.Min(capacity, MaxRetainedDecodePoints);
+            var newXs = new int[capacity];
+            _flags = new byte[capacity];
+            _xs = newXs;
+        }
+        flags = _flags.AsSpan(0, count);
+        xs = _xs.AsSpan(0, count);
+    }
+
     public void Clear()
     {
         Points.Clear();
@@ -208,8 +233,8 @@ internal sealed class GlyfTable
         int instructionLength = Be.U16(g, pos);
         pos += 2 + instructionLength;
 
-        // 标志（含重复）
-        var flags = new byte[numPoints];
+        // 标志（含重复）；两个临时跨度都会在首次读取前完全覆写。
+        outline.GetDecodeScratch(numPoints, out var flags, out var xs);
         for (int i = 0; i < numPoints;)
         {
             byte f = Be.U8(g, pos++);
@@ -222,7 +247,6 @@ internal sealed class GlyfTable
             }
         }
 
-        var xs = new int[numPoints];
         int v = 0;
         for (int i = 0; i < numPoints; i++)
         {

@@ -553,6 +553,7 @@ public sealed class AwAppBuilder : IDisposable
                 Decorations = _options.Decorations,
                 TransparentBackground = _options.TransparentBackground,
                 Backdrop = _options.Backdrop,
+                TextAntialiasing = _options.TextAntialiasing,
                 AppId = _options.AppId,
             };
             lifetime.MainWindow = new Window(options) { Content = _root };

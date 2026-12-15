@@ -62,6 +62,29 @@ public class D3D11RendererRuntimeTests
         if (!D3D11Renderer.IsSupported) Assert.Null(D3D11Renderer.TryCreate());
     }
 
+    [Fact]
+    public void Ordinary_shaders_match_the_precompiled_source_stamp() =>
+        Assert.Equal(D3D11Shaders.BytecodeSourceHash, D3D11Shaders.SourceHash(D3D11Shaders.Source));
+
+    [D3D11Fact]
+    public void Liquid_glass_compiles_and_matches_software()
+    {
+        var dc = new DrawingContext();
+        dc.FillRect(new Rect(0, 0, W, H), Color.White);
+        dc.FillRect(new Rect(0, 0, 64, H), Color.Parse("#f43f5e"));
+        dc.DrawBackdrop(new RoundRect(new Rect(70, 40, 180, 130), 28), new Filter(
+            FilterOperation.Blur(1.5f), FilterOperation.Refract(28, 20, 0.3f), FilterOperation.Specular(0.6f)));
+        var list = dc.Finish();
+        using var expected = Software(list);
+        using var backend = D3D11Renderer.TryCreate()!;
+        using var target = backend.CreateOffscreenTarget(Device, Scale);
+        target.Render(list, new RenderOptions(Color.White));
+        backend.WaitForGpu();
+        Assert.False(backend.IsSoftwareFallback);
+        using var actual = Read(target);
+        AssertParity(expected, actual, "liquid-glass-d3d11");
+    }
+
     [D3D11Fact]
     public void Gpu_is_chosen_when_available()
     {

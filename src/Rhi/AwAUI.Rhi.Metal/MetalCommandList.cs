@@ -25,6 +25,9 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
     MetalSwapchain? _present;
     bool _done;
 
+    // Opt-in diagnostics: configure pass descriptors before Metal creates the encoders.
+    internal Action<IntPtr, bool>? ConfigurePassSampling { get; set; }
+
     public MetalCommandList(MetalDevice device)
     {
         _device = device;
@@ -155,6 +158,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
                     Red = Clamp01(c.R) * a, Green = Clamp01(c.G) * a, Blue = Clamp01(c.B) * a, Alpha = a,
                 });
             }
+            ConfigurePassSampling?.Invoke(_renderPassDesc, true);
             encoder = Retain(Send(_commandBuffer, Sel("renderCommandEncoderWithDescriptor:"), _renderPassDesc));
         }
         if (encoder == IntPtr.Zero) throw new GpuException("Could not create a Metal render command encoder.");
@@ -270,7 +274,16 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
     {
         if (_blit != IntPtr.Zero) return _blit;
         using (AutoreleasePool.Push())
-            _blit = Retain(Send(_commandBuffer, Sel("blitCommandEncoder")));
+        {
+            if (ConfigurePassSampling is { } sample)
+            {
+                var desc = Send(Class("MTLBlitPassDescriptor"), Sel("blitPassDescriptor"));
+                sample(desc, false);
+                _blit = Retain(Send(_commandBuffer, Sel("blitCommandEncoderWithDescriptor:"), desc));
+            }
+            else
+                _blit = Retain(Send(_commandBuffer, Sel("blitCommandEncoder")));
+        }
         if (_blit == IntPtr.Zero) throw new GpuException("Could not create a Metal blit encoder.");
         return _blit;
     }

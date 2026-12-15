@@ -6,6 +6,7 @@
 |---|---|---|
 | `AnimationBenchmarks` | `CssAnimator.Resolve` / `Tick` | 200 个元素的关键帧动画、整体重算、class 切换触发过渡 |
 | `RenderBenchmarks` | `SoftwareRenderBackend` → `BitmapRenderTarget.Render`（单线程） | 1280×800 整帧：纯色形状、描边、渐变、混合仪表盘 |
+| `LiquidGlassBenchmarks` | `SoftwareRenderBackend` → `BitmapRenderTarget.Render` | 1200×800 背景捕获、窄 / 宽折射带及不透明 / 半透明合成 |
 | `LayoutBenchmarks` | `LayoutEngine.Compute` | 约 1 万节点完整重排；新建引擎布局小树 |
 
 ## 只测当前源码
@@ -14,6 +15,20 @@
 cd tests/AwAUI.Performance
 dotnet run -c Release -- --filter '*'
 ```
+
+单独运行液态玻璃基准：`dotnet run -c Release -f net11.0 -- --filter '*LiquidGlassBenchmarks*'`。
+A/B 对比需要选一个已包含液态玻璃的基线。
+
+## Metal 液态玻璃 GPU 计时
+
+在 macOS 上，从仓库根目录运行：
+
+```bash
+AWAUI_BENCH_GPU_GLASS=1 dotnet test tests/AwAUI.Rhi.Metal.Tests -c Release -f net11.0 \
+  --filter 'FullyQualifiedName~LiquidGlassGpuBenchmarks' --logger 'console;verbosity=detailed'
+```
+
+输出独立玻璃通道和含背景捕获、合成的整帧 GPU 时间戳（预热后 p50 / p90）。不包含 CPU 等待或像素回读；不是 CI 耗时断言。A/B 测量应在同一设备上多轮交替跑，避免把系统负载波动当作收益。
 
 ## 与某个历史提交对比（A/B）
 

@@ -29,6 +29,7 @@ internal sealed partial class RasterContext
     FontFace? _lastColorFace;
     ColorGlyphTables? _lastColorTables;
     GlyphCache.FaceFastBucket? _lastGlyphBucket;
+    LcdPixelGeometry _lcdGeometry;
 
     ColorGlyphTables GetColorTables(FontFace face)
     {
@@ -84,7 +85,10 @@ internal sealed partial class RasterContext
         if (!(Math.Abs(dy) < 1e7f)) return;
         int iy = (int)MathF.Floor(dy + 0.5f);
 
-        var bucket = GetFastBucket(face, default, plan.SizeBucket, plan.Style, plan.BoldBucket);
+        bool lcd = CanDrawLcd(plan.Style, in paint, aa);
+        var lcdPaint = lcd ? PrepareLcdPaint(paint.Color) : default;
+        var style = lcd ? plan.Style | GlyphStyle.Lcd : plan.Style;
+        var bucket = GetFastBucket(face, default, plan.SizeBucket, style, plan.BoldBucket);
         var fastMasks = bucket.Masks;
         FillSink? sink = null;
 
@@ -105,7 +109,7 @@ internal sealed partial class RasterContext
             }
             else
             {
-                var key = new GlyphKey(face, default, gid, plan.SizeBucket, (byte)sub, plan.Style, plan.BoldBucket);
+                var key = new GlyphKey(face, default, gid, plan.SizeBucket, (byte)sub, style, plan.BoldBucket);
                 if (!_glyphCache.TryGet(key, out mask))
                 {
                     if (GlyphRasterizer.IsCulled(plan, ix, iy, bounds)) continue;
@@ -120,6 +124,11 @@ internal sealed partial class RasterContext
                 continue;
             }
             if (mask.IsEmpty) continue;
+            if (lcd)
+            {
+                CompositeLcdGlyphMask(mask, ix, iy, bounds, in paint, lcdPaint, ref sink);
+                continue;
+            }
             sink ??= PrepareSink(paint, brush);
             if (sink == null) return;
             CompositeGlyphMask(mask, ix + mask.Left, iy + mask.Top, bounds, sink);
@@ -165,7 +174,10 @@ internal sealed partial class RasterContext
             float scale = plan.Scale;
             float tx = origin.X * scale + plan.TranslateX;
             float ty = origin.Y * scale + plan.TranslateY;
-            var bucket = GetFastBucket(face, variation, plan.SizeBucket, plan.Style, plan.BoldBucket);
+            bool lcd = CanDrawLcd(plan.Style, in paint, aa);
+            var lcdPaint = lcd ? PrepareLcdPaint(paint.Color) : default;
+            var style = lcd ? plan.Style | GlyphStyle.Lcd : plan.Style;
+            var bucket = GetFastBucket(face, variation, plan.SizeBucket, style, plan.BoldBucket);
             var fastMasks = bucket.Masks;
             for (int i = 0; i < run.Count; i++)
             {
@@ -187,7 +199,7 @@ internal sealed partial class RasterContext
                 }
                 else
                 {
-                    var key = new GlyphKey(face, variation, gid, plan.SizeBucket, (byte)sub, plan.Style, plan.BoldBucket);
+                    var key = new GlyphKey(face, variation, gid, plan.SizeBucket, (byte)sub, style, plan.BoldBucket);
                     if (!_glyphCache.TryGet(key, out mask))
                     {
                         if (GlyphRasterizer.IsCulled(plan, ix, iy, bounds)) continue;
@@ -202,6 +214,11 @@ internal sealed partial class RasterContext
                     continue;
                 }
                 if (mask.IsEmpty) continue;
+                if (lcd)
+                {
+                    CompositeLcdGlyphMask(mask, ix, iy, bounds, in paint, lcdPaint, ref sink);
+                    continue;
+                }
                 sink ??= PrepareSink(paint, brush);
                 if (sink == null) return;
                 CompositeGlyphMask(mask, ix + mask.Left, iy + mask.Top, bounds, sink);

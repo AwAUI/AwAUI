@@ -70,6 +70,8 @@ public enum GpuPipelineKind : byte
     QuadFramebufferFetch,
     /// <summary>4 顶点齐次透视投影纹理四边形管线（CSS 3D 透视图层，design/33 D63；实例格式见 <see cref="GpuPerspectiveQuadInstance"/>）。</summary>
     PerspectiveQuad,
+    /// <summary>液态玻璃专用滤镜管线（仅在支持特化管线时使用）。</summary>
+    QuadGlass,
 }
 
 /// <summary>固定功能混合状态。片元着色器输出预乘颜色。</summary>

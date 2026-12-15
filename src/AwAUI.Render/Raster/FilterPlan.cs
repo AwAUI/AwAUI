@@ -25,6 +25,12 @@ internal readonly record struct UpsamplePass(int Input, int Output, int Scale);
 /// <summary>投影合成步：out = I + 颜色 × S.a(p − d) × (1 − I.a)，I 为 <see cref="Input"/>，S 为 <see cref="Input2"/>。</summary>
 internal readonly record struct DropShadowPass(int Input, int Input2, int Output, Vector4 Color, int Dx, int Dy);
 
+/// <summary>
+/// 液态玻璃步（折射 + 边缘高光，见 <see cref="GlassMath"/>）：输出像素取自输入按形状距离场位移后的位置（双线性，钳制在输入范围内），
+/// 再叠加高光。<see cref="Params"/> 按 <see cref="GlassMath"/> 的布局存放。
+/// </summary>
+internal readonly record struct GlassPass(int Input, int Output, float[] Params);
+
 /// <summary>计划中的一张中间图像：设备像素（或 1/<see cref="Scale"/> 分辨率）坐标中的矩形。第 0 张是滤镜的输入。</summary>
 internal readonly record struct FilterImage(PixelRect Rect, int Scale);
 
@@ -52,6 +58,7 @@ internal readonly struct FilterPass : IUnion
     const byte TagBlurY = 4;
     const byte TagUpsample = 5;
     const byte TagDropShadow = 6;
+    const byte TagGlass = 7;
 
     readonly float[]? _matrix;
     readonly Payload _payload;
@@ -113,6 +120,15 @@ internal readonly struct FilterPass : IUnion
         _payload = new Payload { Color = pass.Color, Input2 = pass.Input2, Dx = pass.Dx, Dy = pass.Dy };
     }
 
+    public FilterPass(GlassPass pass)
+    {
+        _tag = TagGlass;
+        _input = pass.Input;
+        _output = pass.Output;
+        _matrix = pass.Params;
+        _payload = default;
+    }
+
     public int Input => _input;
     public int Output => _output;
     public bool HasValue => _tag != 0;
@@ -125,6 +141,7 @@ internal readonly struct FilterPass : IUnion
         TagBlurY => new BlurYPass(_input, _output, _payload.Sigma, _payload.Radius),
         TagUpsample => new UpsamplePass(_input, _output, _payload.Scale),
         TagDropShadow => new DropShadowPass(_input, _payload.Input2, _output, _payload.Color, _payload.Dx, _payload.Dy),
+        TagGlass => new GlassPass(_input, _output, _matrix!),
         _ => null,
     };
 
@@ -159,6 +176,13 @@ internal readonly struct FilterPass : IUnion
     public bool TryGetValue(out UpsamplePass value)
     {
         if (_tag == TagUpsample) { value = new UpsamplePass(_input, _output, _payload.Scale); return true; }
+        value = default;
+        return false;
+    }
+
+    public bool TryGetValue(out GlassPass value)
+    {
+        if (_tag == TagGlass) { value = new GlassPass(_input, _output, _matrix!); return true; }
         value = default;
         return false;
     }
@@ -228,6 +252,14 @@ internal static class FilterPlan
                     top = Add(top, Math.Max(0, ry - dy)); bottom = Add(bottom, Math.Max(0, ry + dy));
                     break;
                 }
+                case RefractFilterOperation refract:
+                {
+                    int reach = GlassMath.DeviceReach(refract, ctm);
+                    left = Add(left, reach); right = Add(right, reach); top = Add(top, reach); bottom = Add(bottom, reach);
+                    break;
+                }
+                case SpecularFilterOperation:
+                    break;
             }
         }
     }
@@ -284,6 +316,9 @@ internal static class FilterPlan
             {
                 case BlurFilterOperation:
                 case DropShadowFilterOperation:
+                // 液态玻璃：位移采样钳制在输入范围内（不透明输入的双线性仍为 a = 1），高光只改 rgb
+                case RefractFilterOperation:
+                case SpecularFilterOperation:
                     break;
                 case ColorMatrixFilterOperation cm:
                 {
@@ -310,6 +345,18 @@ internal static class FilterPlan
         if (idx < pool.Length)
             return pool[idx] ??= new float[20];
         return new float[20];
+    }
+
+    [ThreadStatic]
+    static float[][]? s_glassPool;
+
+    static float[] RentGlass(ref int poolIdx)
+    {
+        var pool = s_glassPool ??= new float[MaxOperations][];
+        int idx = poolIdx++;
+        if (idx < pool.Length)
+            return pool[idx] ??= new float[GlassMath.Count];
+        return new float[GlassMath.Count];
     }
 
     static bool IsIdentityMatrix(IReadOnlyList<float> m)
@@ -348,11 +395,19 @@ internal static class FilterPlan
     /// <summary>
     /// 生成计划。<paramref name="source"/> 是输入图像的设备矩形，<paramref name="limit"/> 限制所有图像的范围。
     /// 指定 <paramref name="outputDemand"/> 时反向裁剪各中间图像的矩形，只保留对最终输出区域有贡献的像素（结果逐像素相同）。
-    /// 返回最终图像的下标（没有任何步骤时为 0）。
+    /// 返回最终图像的下标（没有任何步骤时为 0）。若 <paramref name="pruneInput"/> 为真，也收紧第 0 张图的读取范围；
+    /// 仅用于尚未捕获的背景，已绘制的滤镜图层必须保留原始纹理范围。
+    /// <para>
+    /// 液态玻璃操作（<see cref="RefractFilterOperation"/>、<see cref="SpecularFilterOperation"/>）的形状依次取操作自带的形状、
+    /// <paramref name="contextShape"/>（局部坐标；背景滤镜为 DrawBackdrop 的形状），都没有时取输入图像的范围（逆变换回局部坐标的包围盒）。
+    /// 紧邻且形状相同的折射与高光合并为一个 <see cref="GlassPass"/>。
+    /// </para>
     /// </summary>
     public static int Build(Filter filter, in Matrix3x2 ctm, PixelRect source, PixelRect limit,
-        List<FilterImage> images, List<FilterPass> passes, Action<string>? degraded, PixelRect? outputDemand = null)
+        List<FilterImage> images, List<FilterPass> passes, Action<string>? degraded, PixelRect? outputDemand = null,
+        RoundRect? contextShape = null, bool pruneInput = false)
     {
+        int glassPoolIdx = 0;
         images.Clear();
         passes.Clear();
         images.Add(new FilterImage(source, 1));
@@ -405,17 +460,44 @@ internal static class FilterPlan
                     current = output;
                     break;
                 }
+                case RefractFilterOperation:
+                case SpecularFilterOperation:
+                {
+                    var refract = op as RefractFilterOperation;
+                    var specular = op as SpecularFilterOperation;
+                    var shape = GlassShape(op, contextShape, ctm, images[current].Rect);
+                    // 折射之后紧跟同形状的高光：合并为一步
+                    if (refract is not null && i + 1 < n && ops[i + 1] is SpecularFilterOperation next
+                        && GlassShape(next, contextShape, ctm, images[current].Rect).Equals(shape))
+                    {
+                        specular = next;
+                        i++;
+                    }
+                    if (refract is not { IsEffective: true } && specular is not { IsEffective: true }) break;
+                    var prm = RentGlass(ref glassPoolIdx);
+                    if (!GlassMath.Fill(prm, ctm, shape, refract, specular))
+                    {
+                        degraded?.Invoke("Liquid glass filter with a non-invertible transform or an empty shape was skipped.");
+                        break;
+                    }
+                    int output = AddImage(images, images[current].Rect, 1);
+                    passes.Add(new GlassPass(current, output, prm));
+                    current = output;
+                    break;
+                }
             }
         }
         if (outputDemand is { } demandRect && passes.Count > 0)
-            PruneToDemand(images, passes, current, demandRect);
+            PruneToDemand(images, passes, current, demandRect, pruneInput);
         return current;
     }
 
-    static void PruneToDemand(List<FilterImage> images, List<FilterPass> passes, int finalIndex, PixelRect demandRect)
+    static void PruneToDemand(List<FilterImage> images, List<FilterPass> passes, int finalIndex, PixelRect demandRect, bool pruneInput)
     {
         int count = images.Count;
         Span<PixelRect> demand = count <= 256 ? stackalloc PixelRect[count] : new PixelRect[count];
+        // 模块启用了 SkipLocalsInit：stackalloc 不清零，未清零时需求会并上栈上的残留值，中间图像得不到裁剪
+        demand.Clear();
         demand[finalIndex] = images[finalIndex].Rect.Intersect(demandRect);
         for (int i = passes.Count - 1; i >= 0; i--)
         {
@@ -449,9 +531,16 @@ internal static class FilterPlan
                     AccumulateDemand(demand, p.Input, outNeed);
                     AccumulateDemand(demand, ds.Input2, new PixelRect(outNeed.X - ds.Dx, outNeed.Y - ds.Dy, outNeed.Width, outNeed.Height));
                     break;
+                case GlassPass g:
+                {
+                    int reach = (int)g.Params[GlassMath.Reach];
+                    AccumulateDemand(demand, p.Input, PixelRect.FromLTRB(
+                        outNeed.X - reach, outNeed.Y - reach, outNeed.Right + reach, outNeed.Bottom + reach));
+                    break;
+                }
             }
         }
-        for (int i = 1; i < count; i++)
+        for (int i = pruneInput ? 0 : 1; i < count; i++)
         {
             var shrunk = images[i].Rect.Intersect(demand[i]);
             // 最终输出为空时保留空矩形；中间图像仅在裁剪后非空时收紧，避免 DropShadow 偏移出视口时误触发空输入早退
@@ -467,6 +556,22 @@ internal static class FilterPlan
     }
 
     static float Clamp01(float v) => float.IsNaN(v) ? 0 : v < 0 ? 0 : v > 1 ? 1 : v;
+
+    /// <summary>液态玻璃操作的形状：操作自带 → 上下文 → 输入图像范围逆变换回局部坐标的包围盒。</summary>
+    static RoundRect GlassShape(FilterOperation op, RoundRect? contextShape, in Matrix3x2 ctm, PixelRect input)
+    {
+        var own = op switch
+        {
+            RefractFilterOperation r => r.Shape,
+            SpecularFilterOperation s => s.Shape,
+            _ => null,
+        };
+        if (own is { } o) return o;
+        if (contextShape is { } c) return c;
+        if (!Matrix3x2.Invert(ctm, out var inv)) return default;
+        var dev = Rect.FromLTRB(input.X, input.Y, input.Right, input.Bottom);
+        return new RoundRect(dev.TransformBounds(inv), 0f);
+    }
 
     static int AddImage(List<FilterImage> images, PixelRect rect, int scale)
     {

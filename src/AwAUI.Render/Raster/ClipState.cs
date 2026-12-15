@@ -313,13 +313,18 @@ internal sealed class ClipState
 /// <summary>把覆盖率写入浮点蒙版（可选乘上已有裁剪）。</summary>
 internal sealed class MaskSink : CoverageSink
 {
-    readonly float[] _mask;
-    readonly PixelRect _rect;
-    readonly ClipState? _multiplyBy;
+    float[] _mask = Array.Empty<float>();
+    PixelRect _rect;
+    ClipState? _multiplyBy;
 
-    public MaskSink(float[] mask, PixelRect rect, ClipState? multiplyBy)
+    public MaskSink() { }
+
+    public MaskSink(float[] mask, PixelRect rect, ClipState? multiplyBy) => Reset(mask, rect, multiplyBy);
+
+    public MaskSink Reset(float[] mask, PixelRect rect, ClipState? multiplyBy = null)
     {
         _mask = mask; _rect = rect; _multiplyBy = multiplyBy;
+        return this;
     }
 
     public override void Row(int y, int x, Span<float> coverage)

@@ -5,8 +5,9 @@ namespace AwAUI.Graphics;
 
 /// <summary>
 /// 一个滤镜操作（不可变，C# 15 封闭继承层次）。直接子类固定为 <see cref="BlurFilterOperation"/>、
-/// <see cref="DropShadowFilterOperation"/> 与 <see cref="ColorMatrixFilterOperation"/>。
-/// 长度（标准差、偏移）是录制时的局部坐标，后端按当前变换换算到设备像素。
+/// <see cref="DropShadowFilterOperation"/>、<see cref="ColorMatrixFilterOperation"/>，以及依赖形状的液态玻璃操作
+/// <see cref="RefractFilterOperation"/> 与 <see cref="SpecularFilterOperation"/>。
+/// 长度（标准差、偏移、弧面宽度、位移）是录制时的局部坐标，后端按当前变换换算到设备像素。
 /// </summary>
 public closed record class FilterOperation
 {
@@ -14,6 +15,32 @@ public closed record class FilterOperation
     internal static float SanitizeSigma(float v) => float.IsNaN(v) || v < 0 ? 0 : float.IsPositiveInfinity(v) ? float.MaxValue : v;
 
     internal static float SanitizeOffset(float v) => float.IsNaN(v) || float.IsInfinity(v) ? 0 : v;
+
+    /// <summary>液态玻璃长度的上限（局部坐标）：防止恶意输入让读取范围失控。</summary>
+    internal const float MaxGlassLength = 4096f;
+
+    internal static float SanitizeGlassLength(float v) => float.IsNaN(v) || v < 0 ? 0 : Math.Min(v, MaxGlassLength);
+
+    internal static float SanitizeGlassOffset(float v) => float.IsNaN(v) || float.IsInfinity(v) ? 0 : Math.Max(-MaxGlassLength, Math.Min(MaxGlassLength, v));
+
+    /// <summary>
+    /// 液态玻璃折射（AwAUI 扩展）：把形状当作「边缘凸起、中间平坦」的玻璃透镜，按形状的有向距离场对输入做位移采样。
+    /// <paramref name="bezelWidth"/> 是边缘弧面的宽度，<paramref name="displacement"/> 是弧面最外缘的最大位移（正值从形状之外取样，
+    /// 即边缘「吸入」外面的内容；负值相反），<paramref name="dispersion"/> ∈ [0, 1] 是色散强度（R、B 通道的位移分别乘以 1 ∓ 色散）。
+    /// <paramref name="shape"/> 为空时用上下文的形状：背景滤镜为 <see cref="DrawingContext.DrawBackdrop"/> 的形状，滤镜图层为图层范围。
+    /// </summary>
+    public static RefractFilterOperation Refract(float bezelWidth, float displacement, float dispersion = 0, RoundRect? shape = null) =>
+        new(bezelWidth, displacement, dispersion, shape);
+
+    /// <summary>
+    /// 液态玻璃边缘高光（AwAUI 扩展）：沿形状边缘宽 <paramref name="width"/> 的窄带按法线与光照方向叠加白色高光。
+    /// <paramref name="intensity"/> ∈ [0, 1]；<paramref name="angleDegrees"/> 是光源方向（CSS 角度约定：0 = 上方，顺时针，−45 = 左上）。
+    /// </summary>
+    public static SpecularFilterOperation Specular(float intensity, float angleDegrees = -45, float width = 2, RoundRect? shape = null) =>
+        new(intensity, angleDegrees, width, shape);
+
+    /// <summary>是否依赖形状（液态玻璃操作）：结果取决于形状，而不只是输入像素。</summary>
+    public bool IsShapeDependent => this is RefractFilterOperation or SpecularFilterOperation;
 
     // ------------------------------------------------------------ 工厂
 
@@ -153,6 +180,8 @@ public closed record class FilterOperation
                 Math.Max(0, Reach(d.StdDeviationX) + d.OffsetX),
                 Math.Max(0, Reach(d.StdDeviationY) + d.OffsetY)),
             ColorMatrixFilterOperation => (0f, 0f, 0f, 0f),
+            RefractFilterOperation r => (r.Reach, r.Reach, r.Reach, r.Reach),
+            SpecularFilterOperation => (0f, 0f, 0f, 0f),
         };
     }
 
@@ -163,7 +192,78 @@ public closed record class FilterOperation
         BlurFilterOperation b => $"blur({b.StdDeviationX}, {b.StdDeviationY})",
         DropShadowFilterOperation d => $"drop-shadow({d.OffsetX}, {d.OffsetY}, {d.StdDeviationX}, {d.Color})",
         ColorMatrixFilterOperation c => "color-matrix(" + string.Join(" ", c.Matrix) + ")",
+        RefractFilterOperation r => $"refract({r.BezelWidth}, {r.Displacement}, {r.Dispersion}{ShapeText(r.Shape)})",
+        SpecularFilterOperation s => $"specular({s.Intensity}, {s.AngleDegrees}, {s.Width}{ShapeText(s.Shape)})",
     };
+
+    static string ShapeText(RoundRect? shape) => shape is { } s ? ", " + s.Rect : string.Empty;
+}
+
+/// <summary>
+/// 液态玻璃折射滤镜操作（见 <see cref="FilterOperation.Refract"/>）。输出像素 p 取自输入的 p + n·位移·f(x)：
+/// n 是形状的外法线，x = 到边缘的距离 / 弧面宽度，f 由超椭圆弧面与斯涅尔定律（折射率 1.5）得到，f(0) = 1、f(1) = 0。
+/// 形状之外的像素不变；采样双线性、钳制在输入范围之内。
+/// </summary>
+public sealed record class RefractFilterOperation : FilterOperation
+{
+    public RefractFilterOperation(float bezelWidth, float displacement, float dispersion = 0, RoundRect? shape = null)
+    {
+        BezelWidth = SanitizeGlassLength(bezelWidth);
+        Displacement = SanitizeGlassOffset(displacement);
+        Dispersion = float.IsNaN(dispersion) ? 0 : Math.Max(0, Math.Min(1, dispersion));
+        Shape = shape;
+    }
+
+    /// <summary>边缘弧面的宽度（局部坐标）。</summary>
+    public float BezelWidth { get; }
+
+    /// <summary>弧面最外缘的最大位移（局部坐标；正值向形状之外取样）。</summary>
+    public float Displacement { get; }
+
+    /// <summary>色散强度 ∈ [0, 1]。</summary>
+    public float Dispersion { get; }
+
+    /// <summary>玻璃的形状（局部坐标）；为空时由上下文提供。</summary>
+    public RoundRect? Shape { get; }
+
+    /// <summary>是否有可见效果（弧面宽度与位移都非零）。</summary>
+    public bool IsEffective => BezelWidth > 0 && Displacement != 0;
+
+    /// <summary>读取范围（局部坐标）：最大位移（含色散）加双线性采样的一个像素。</summary>
+    internal float Reach => IsEffective ? Math.Abs(Displacement) * (1 + Dispersion) + 1 : 0;
+
+    /// <summary>换成 <paramref name="shape"/> 的副本。</summary>
+    public RefractFilterOperation WithShape(RoundRect? shape) => new(BezelWidth, Displacement, Dispersion, shape);
+}
+
+/// <summary>液态玻璃边缘高光滤镜操作（见 <see cref="FilterOperation.Specular"/>）。形状之外的像素不变，alpha 不变。</summary>
+public sealed record class SpecularFilterOperation : FilterOperation
+{
+    public SpecularFilterOperation(float intensity, float angleDegrees = -45, float width = 2, RoundRect? shape = null)
+    {
+        Intensity = float.IsNaN(intensity) ? 0 : Math.Max(0, Math.Min(1, intensity));
+        AngleDegrees = float.IsNaN(angleDegrees) || float.IsInfinity(angleDegrees) ? 0 : angleDegrees % 360f;
+        Width = SanitizeGlassLength(width);
+        Shape = shape;
+    }
+
+    /// <summary>高光强度 ∈ [0, 1]。</summary>
+    public float Intensity { get; }
+
+    /// <summary>光源方向（度；0 = 上方，顺时针）。</summary>
+    public float AngleDegrees { get; }
+
+    /// <summary>高光带的宽度（局部坐标）。</summary>
+    public float Width { get; }
+
+    /// <summary>玻璃的形状（局部坐标）；为空时由上下文提供。</summary>
+    public RoundRect? Shape { get; }
+
+    /// <summary>是否有可见效果。</summary>
+    public bool IsEffective => Intensity > 0 && Width > 0;
+
+    /// <summary>换成 <paramref name="shape"/> 的副本。</summary>
+    public SpecularFilterOperation WithShape(RoundRect? shape) => new(Intensity, AngleDegrees, Width, shape);
 }
 
 /// <summary>高斯模糊滤镜操作。</summary>
@@ -285,6 +385,38 @@ public sealed class Filter : IEquatable<Filter>
     public IReadOnlyList<FilterOperation> Operations => _operations;
 
     public bool IsEmpty => _operations.Length == 0;
+
+    /// <summary>是否含依赖形状的操作（<see cref="RefractFilterOperation"/>、<see cref="SpecularFilterOperation"/>）。</summary>
+    public bool IsShapeDependent
+    {
+        get
+        {
+            foreach (var op in _operations) if (op.IsShapeDependent) return true;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 把未指定形状的液态玻璃操作绑定到 <paramref name="shape"/>（局部坐标）；已指定形状的操作不变。
+    /// 没有需要绑定的操作时返回自身。
+    /// </summary>
+    public Filter WithShape(RoundRect shape)
+    {
+        FilterOperation[]? copy = null;
+        for (int i = 0; i < _operations.Length; i++)
+        {
+            FilterOperation? bound = _operations[i] switch
+            {
+                RefractFilterOperation { Shape: null } r => r.WithShape(shape),
+                SpecularFilterOperation { Shape: null } s => s.WithShape(shape),
+                _ => null,
+            };
+            if (bound is null) continue;
+            copy ??= (FilterOperation[])_operations.Clone();
+            copy[i] = bound;
+        }
+        return copy is null ? this : new Filter(copy, clone: false);
+    }
 
     /// <summary>
     /// 整条链让内容向四周扩展的距离（局部坐标，逐步累加）：左、上、右、下。

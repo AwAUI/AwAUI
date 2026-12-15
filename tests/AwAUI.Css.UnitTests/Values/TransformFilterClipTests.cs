@@ -123,6 +123,55 @@ public class TransformFilterClipTests
     [InlineData("blur(1px),")]
     public void Invalid_filters(string value) => Assert.False(IsValid("filter", value), value);
 
+    [Theory]
+    [InlineData("refract()", "refract(16px 16px 0)")]
+    [InlineData("refract(20px)", "refract(20px 20px 0)")]
+    [InlineData("refract(20px 28px)", "refract(20px 28px 0)")]
+    [InlineData("refract(20px -12px 0.25)", "refract(20px -12px 0.25)")]
+    [InlineData("refract(1em 0.5em)", "refract(16px 8px 0)")]
+    [InlineData("refract(0.4)", "refract(16px 16px 0.4)")]
+    [InlineData("refract(0 0 0)", "refract(0px 0px 0)")]
+    [InlineData("refract(10px 10px 3)", "refract(10px 10px 1)")]
+    [InlineData("specular()", "specular(0.5 -45deg 3px)")]
+    [InlineData("specular(0.8)", "specular(0.8 -45deg 3px)")]
+    [InlineData("specular(60% 30deg 2px)", "specular(0.6 30deg 2px)")]
+    [InlineData("specular(4px 0.25turn 1)", "specular(1 90deg 4px)")]
+    [InlineData("blur(2px) saturate(1.6) refract(20px 28px 0.2) specular(0.6)", "blur(2px) saturate(1.6) refract(20px 28px 0.2) specular(0.6 -45deg 3px)")]
+    public void Liquid_glass_filter_functions(string value, string expected)
+    {
+        Assert.Equal(expected, Text("backdrop-filter", value));
+        Assert.Equal(expected, Text("filter", value));
+    }
+
+    [Theory]
+    [InlineData("refract(-1px)")]
+    [InlineData("refract(10px 10px 10px)")]
+    [InlineData("refract(0.2 10px)")]
+    [InlineData("refract(10%)")]
+    [InlineData("refract(red)")]
+    [InlineData("refract(10px 10px -0.5)")]
+    [InlineData("specular(-1)")]
+    [InlineData("specular(1 2)")]
+    [InlineData("specular(10deg 20deg)")]
+    [InlineData("specular(-2px)")]
+    [InlineData("specular(red)")]
+    public void Invalid_liquid_glass_filters(string value) => Assert.False(IsValid("backdrop-filter", value), value);
+
+    [Fact]
+    public void Refract_computed_components()
+    {
+        var f = Compute("backdrop-filter", "refract(20px -12px 0.25)").BackdropFilter.Functions[0];
+        Assert.Equal(CssFilterKind.Refract, f.Kind);
+        Assert.Equal(20f, f.OffsetX);
+        Assert.Equal(-12f, f.Amount);
+        Assert.Equal(0.25f, f.OffsetY);
+        var sp = Compute("backdrop-filter", "specular(0.7 30deg 2px)").BackdropFilter.Functions[0];
+        Assert.Equal(CssFilterKind.Specular, sp.Kind);
+        Assert.Equal(0.7f, sp.Amount, 5);
+        Assert.Equal(30f, sp.OffsetX);
+        Assert.Equal(2f, sp.OffsetY);
+    }
+
     [Fact]
     public void Backdrop_filter_and_webkit_alias()
     {

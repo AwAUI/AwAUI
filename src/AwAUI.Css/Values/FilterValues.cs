@@ -20,6 +20,20 @@ public enum CssFilterKind : byte
     Sepia,
     /// <summary><c>url()</c> 引用的 SVG 滤镜（只解析，不渲染）。</summary>
     Url,
+
+    /// <summary>
+    /// 液态玻璃折射（AwAUI 扩展）：<c>refract(&lt;弧面宽度&gt; &lt;位移&gt;? &lt;色散&gt;?)</c>。
+    /// <see cref="CssFilterFunction.OffsetX"/> = 弧面宽度（px），<see cref="CssFilterFunction.Amount"/> = 位移（px，可为负），
+    /// <see cref="CssFilterFunction.OffsetY"/> = 色散 ∈ [0, 1]。
+    /// </summary>
+    Refract,
+
+    /// <summary>
+    /// 液态玻璃边缘高光（AwAUI 扩展）：<c>specular(&lt;强度&gt;? &lt;光源角&gt;? &lt;带宽&gt;?)</c>。
+    /// <see cref="CssFilterFunction.Amount"/> = 强度 ∈ [0, 1]，<see cref="CssFilterFunction.OffsetX"/> = 光源角（度，0 = 上方，顺时针），
+    /// <see cref="CssFilterFunction.OffsetY"/> = 带宽（px）。
+    /// </summary>
+    Specular,
 }
 
 /// <summary>
@@ -68,6 +82,8 @@ public readonly struct CssFilterFunction : IEquatable<CssFilterFunction>
             CssFilterKind.Saturate => "saturate(" + n + ")",
             CssFilterKind.Sepia => "sepia(" + n + ")",
             CssFilterKind.DropShadow => "drop-shadow(" + Color + " " + ValueText.Px(OffsetX) + " " + ValueText.Px(OffsetY) + " " + ValueText.Px(Amount) + ")",
+            CssFilterKind.Refract => "refract(" + ValueText.Px(OffsetX) + " " + ValueText.Px(Amount) + " " + ValueText.Number(OffsetY) + ")",
+            CssFilterKind.Specular => "specular(" + n + " " + ValueText.Number(OffsetX) + "deg " + ValueText.Px(OffsetY) + ")",
             _ => "url(" + CssSerializer.SerializeString(Url ?? string.Empty) + ")",
         };
     }
@@ -131,10 +147,11 @@ internal static class FilterParsers
 {
     internal readonly struct SpecifiedFilter
     {
-        public SpecifiedFilter(CssFilterKind kind, double amount, CalcNode? length, CalcNode? x, CalcNode? y, CssColor color, string? url)
+        public SpecifiedFilter(CssFilterKind kind, double amount, CalcNode? length, CalcNode? x, CalcNode? y, CssColor color, string? url, double amount2 = 0)
         {
             Kind = kind;
             Amount = amount;
+            Amount2 = amount2;
             Length = length;
             X = x;
             Y = y;
@@ -144,6 +161,9 @@ internal static class FilterParsers
 
         public CssFilterKind Kind { get; }
         public double Amount { get; }
+
+        /// <summary>第二个数值分量：refract 的色散、specular 的光源角（度）。</summary>
+        public double Amount2 { get; }
 
         /// <summary>blur 半径或 drop-shadow 的模糊（可含 em）。</summary>
         public CalcNode? Length { get; }
@@ -205,11 +225,25 @@ internal static class FilterParsers
                 CssFilterKind.Blur => new CssFilterFunction(CssFilterKind.Blur, Math.Max(0, Px(f.Length, ctx))),
                 CssFilterKind.DropShadow => new CssFilterFunction(CssFilterKind.DropShadow, Math.Max(0, Px(f.Length, ctx)), Px(f.X, ctx), Px(f.Y, ctx), ctx.ResolveColor(f.Color)),
                 CssFilterKind.Url => new CssFilterFunction(CssFilterKind.Url, 0, url: f.Url),
+                // X = 弧面宽度，Y = 位移（未指定时等于弧面宽度），Amount2 = 色散
+                CssFilterKind.Refract => RefractValue(Math.Max(0, Px(f.X, ctx)), f.Y is null ? Math.Max(0, Px(f.X, ctx)) : Px(f.Y, ctx), (float)f.Amount2),
+                // Amount = 强度，Amount2 = 光源角，Length = 带宽
+                CssFilterKind.Specular => new CssFilterFunction(CssFilterKind.Specular, (float)Math.Min(1, Math.Max(0, f.Amount)),
+                    CalcMath.Finite(f.Amount2), Math.Max(0, Px(f.Length, ctx))),
                 _ => new CssFilterFunction(f.Kind, (float)f.Amount),
             };
         }
         return new CssFilterList(result);
     }
+
+    static CssFilterFunction RefractValue(float bezel, float displacement, float dispersion) =>
+        new(CssFilterKind.Refract, CalcMath.Finite(displacement), CalcMath.Finite(bezel), Math.Min(1, Math.Max(0, CalcMath.Finite(dispersion))));
+
+    /// <summary><c>refract()</c> 省略弧面宽度时的默认值（px）。</summary>
+    internal const double DefaultRefractBezel = 16;
+
+    /// <summary><c>specular()</c> 的默认值：强度、光源角（度）、带宽（px）。</summary>
+    internal const double DefaultSpecularIntensity = 0.5, DefaultSpecularAngle = -45, DefaultSpecularWidth = 3;
 
     static SpecifiedFilter? Function(CssFunction fn)
     {
@@ -288,6 +322,60 @@ internal static class FilterParsers
                 if (lengths.Count == 3 && lengths[2] is CalcLeaf { Value: < 0 }) return null;
                 return new SpecifiedFilter(CssFilterKind.DropShadow, 0, lengths.Count == 3 ? lengths[2] : null, lengths[0], lengths[1],
                     color ?? CssColor.CurrentColor, null);
+            }
+            case "refract":
+            {
+                // [<弧面宽度> <位移>?]? <色散>?：长度依次为弧面宽度、位移；无单位的数为色散（必须在最后）。
+                // 无单位的 0 后面还有分量且长度不足两个时按长度 0 处理。
+                var lengths = new List<CalcNode>(2);
+                double? dispersion = null;
+                while (!r.AtEnd)
+                {
+                    var v = r.Next()!;
+                    if (dispersion is not null) return null;
+                    if (v is CssToken { Type: CssTokenType.Number } num && !(num.Number == 0 && lengths.Count < 2 && !r.AtEnd))
+                    {
+                        if (num.Number < 0) return null;
+                        dispersion = num.Number;
+                        continue;
+                    }
+                    if (lengths.Count >= 2) return null;
+                    var node = ValueParsers.LengthPercentageNode(v, nonNegative: lengths.Count == 0, allowPercent: false);
+                    if (node is null) return null;
+                    lengths.Add(node);
+                }
+                CalcNode bezel = lengths.Count > 0 ? lengths[0] : CalcLeaf.Length(CssLength.Px(DefaultRefractBezel));
+                return new SpecifiedFilter(CssFilterKind.Refract, 0, null, bezel, lengths.Count > 1 ? lengths[1] : null, default, null,
+                    Math.Min(1, dispersion ?? 0));
+            }
+            case "specular":
+            {
+                // <强度>? && <光源角>? && <带宽>?（顺序任意）：数或百分比为强度，角度为光源方向，长度为带宽
+                double? intensity = null, angle = null;
+                CalcNode? width = null;
+                while (!r.AtEnd)
+                {
+                    var v = r.Next()!;
+                    if (intensity is null && v is CssToken { Type: CssTokenType.Number or CssTokenType.Percentage } && TransformParsers.NumPct(v, out double amount))
+                    {
+                        if (amount < 0) return null;
+                        intensity = amount;
+                        continue;
+                    }
+                    if (angle is null && v is not CssToken { Type: CssTokenType.Number } && ValueParsers.TryAngle(v, out double deg))
+                    {
+                        angle = deg;
+                        continue;
+                    }
+                    if (width is null && ValueParsers.LengthPercentageNode(v, nonNegative: true, allowPercent: false) is { } node)
+                    {
+                        width = node;
+                        continue;
+                    }
+                    return null;
+                }
+                return new SpecifiedFilter(CssFilterKind.Specular, Math.Min(1, intensity ?? DefaultSpecularIntensity),
+                    width ?? CalcLeaf.Length(CssLength.Px(DefaultSpecularWidth)), null, null, default, null, angle ?? DefaultSpecularAngle);
             }
         }
         return null;

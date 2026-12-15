@@ -26,13 +26,14 @@ internal sealed class FilterExecutor
     /// <summary>
     /// 执行 <paramref name="filter"/>：输入图像是设备矩形 <paramref name="input"/>（与 <paramref name="limit"/> 求交），像素取自
     /// <paramref name="source"/>（预乘，表面格式，左上角在设备坐标 <paramref name="sourceRect"/> 处；之外为透明黑）。
+    /// <paramref name="contextShape"/> 是液态玻璃操作的默认形状（局部坐标，见 <see cref="FilterPlan.Build"/>）。
     /// 返回结果位图（表面格式、预乘）及其设备矩形；工作量（像素 × 采样数）加到 <paramref name="work"/>，加上之后超出 <paramref name="budget"/> 时
     /// 不执行并返回 null。结果为空时也返回 null（<paramref name="resultRect"/> 为空）。
     /// </summary>
     public Bitmap? Run(Filter filter, in Matrix3x2 ctm, Bitmap source, PixelRect sourceRect, PixelRect input, PixelRect limit,
-        Action<string>? degraded, ref long work, long budget, out PixelRect resultRect, PixelRect? outputDemand = null)
+        Action<string>? degraded, ref long work, long budget, out PixelRect resultRect, PixelRect? outputDemand = null, RoundRect? contextShape = null)
     {
-        var buf = RunToRgbaBuffer(filter, ctm, source, sourceRect, input, limit, degraded, ref work, budget, out resultRect, outputDemand);
+        var buf = RunToRgbaBuffer(filter, ctm, source, sourceRect, input, limit, degraded, ref work, budget, out resultRect, outputDemand, contextShape);
         if (buf is null) return null;
         try
         {
@@ -49,10 +50,11 @@ internal sealed class FilterExecutor
     /// 返回非 null 时调用方负责调用 <see cref="ReturnBuffer"/> 归还。
     /// </summary>
     public byte[]? RunToRgbaBuffer(Filter filter, in Matrix3x2 ctm, Bitmap source, PixelRect sourceRect, PixelRect input, PixelRect limit,
-        Action<string>? degraded, ref long work, long budget, out PixelRect resultRect, PixelRect? outputDemand = null)
+        Action<string>? degraded, ref long work, long budget, out PixelRect resultRect, PixelRect? outputDemand = null,
+        RoundRect? contextShape = null, bool pruneInput = false)
     {
         resultRect = default;
-        int last = FilterPlan.Build(filter, ctm, input.Intersect(limit), limit, _images, _passes, degraded, outputDemand);
+        int last = FilterPlan.Build(filter, ctm, input.Intersect(limit), limit, _images, _passes, degraded, outputDemand, contextShape, pruneInput);
         long cost = PlanCost();
         if (work + cost > budget)
         {
@@ -131,6 +133,8 @@ internal sealed class FilterExecutor
                 UpsamplePass => 4,
                 DropShadowPass => 2,
                 ColorMatrixPass => 1,
+                // 距离场与透镜剖面（约 4 次读取的代价）+ 双线性 4 次读取（色散时 12 次）
+                GlassPass g => g.Params[GlassMath.Dispersion] > 0 ? 16 : 8,
             };
             cost += area * taps * 4;
         }
@@ -269,6 +273,7 @@ internal sealed class FilterExecutor
             case DropShadowPass ds:
                 DropShadow(src, inRect, _buffers[ds.Input2]!, _images[ds.Input2].Rect, dst, outRect, ds.Color, ds.Dx, ds.Dy);
                 break;
+            case GlassPass g: Glass(src, inRect, dst, outRect, g.Params); break;
         }
     }
 
@@ -613,5 +618,163 @@ internal sealed class FilterExecutor
                 Write(dst, o, c + color * (s[x].W * (1 - c.W)));
             }
         }
+    }
+
+    // ---------------------------------------------------------------- 液态玻璃
+
+    /// <summary>
+    /// 液态玻璃步（与着色器 glassPass 逐句相同，见 <see cref="GlassMath"/>）：形状之外原样复制；形状之内按距离场位移双线性采样
+    /// （坐标钳制在输入范围内，屏幕边缘不会出现黑边），色散时 R、G、B 分别采样，再叠加高光。
+    /// <para>
+    /// 只有边缘带（s &lt; 弧面宽度的折射区、s &lt; 带宽的高光区）需要计算：带外透镜剖面 f(1) = 0、高光衰减为 0，
+    /// 结果恰好是原纹素，因此形状之外与平坦区都直接拷贝字节（与逐像素计算逐位相同；字节 → 浮点 → 字节的往返无损）。
+    /// 大面积玻璃的绝大多数像素落在平坦区。
+    /// </para>
+    /// </summary>
+    static void Glass(byte[] src, PixelRect inRect, byte[] dst, PixelRect outRect, float[] prm)
+    {
+        int outW = outRect.Width, outH = outRect.Height;
+        int outX = outRect.X, outY = outRect.Y;
+        int inX = inRect.X, inY = inRect.Y, inW = inRect.Width, inH = inRect.Height;
+        float i11 = prm[GlassMath.InvM11], i12 = prm[GlassMath.InvM12], i21 = prm[GlassMath.InvM21], i22 = prm[GlassMath.InvM22];
+        float i31 = prm[GlassMath.InvM31], i32 = prm[GlassMath.InvM32];
+        float f11 = prm[GlassMath.ForwardM11], f12 = prm[GlassMath.ForwardM12], f21 = prm[GlassMath.ForwardM21], f22 = prm[GlassMath.ForwardM22];
+        float bezel = prm[GlassMath.Bezel], disp = prm[GlassMath.Displacement], k = prm[GlassMath.Dispersion];
+        float specI = prm[GlassMath.SpecularIntensity], specW = prm[GlassMath.SpecularWidth];
+        float kr = 1f - k, kb = 1f + k;
+        // 带宽为 0 表示该效果不存在：s < 0 的像素已在前面分流，s < 0 恒不成立
+        float refractBand = bezel > 0f && disp != 0f ? bezel : 0f;
+        float specularBand = specI > 0f && specW > 0f ? specW : 0f;
+        var shape = new GlassMath.Shape(prm);
+        float lx = prm[GlassMath.LightX], ly = prm[GlassMath.LightY];
+
+        long pixelCount = (long)outW * outH;
+        var flat = pixelCount >= 65536 && i12 == 0f && i21 == 0f
+            ? shape.FlatInterior(outRect.Intersect(inRect), MathF.Max(refractBand, specularBand), i11, i22, i31, i32)
+            : default;
+        int flatStart = flat.X - outX, flatEnd = flat.Right - outX;
+        int flatBytes = flat.Width * 4;
+
+        void ProcessRows(int rStart, int rEnd)
+        {
+            for (int r = rStart; r < rEnd; r++)
+            {
+                int y = outY + r;
+                if ((uint)(y - flat.Y) < (uint)flat.Height)
+                {
+                    ProcessRange(r, 0, flatStart);
+                    // 只拷输入输出重叠的原纹素，不做坐标变换或距离场计算。
+                    src.AsSpan(((y - inY) * inW + (flat.X - inX)) * 4, flatBytes)
+                        .CopyTo(dst.AsSpan((r * outW + flatStart) * 4, flatBytes));
+                    ProcessRange(r, flatEnd, outW);
+                }
+                else
+                {
+                    ProcessRange(r, 0, outW);
+                }
+            }
+        }
+
+        void ProcessRange(int r, int start, int end)
+        {
+            int y = outY + r, ly0 = y - inY;
+            bool rowIn = (uint)ly0 < (uint)inH;
+            float py = y + 0.5f;
+            // 只把乘积提到行外：加法仍按 (px·i11 + py·i21) + i31 的顺序，与着色器舍入一致。
+            float pyI21 = py * i21, pyI22 = py * i22;
+            int o = (r * outW + start) * 4;
+            for (int x = start; x < end; x++, o += 4)
+            {
+                int gx = outX + x;
+                float px = gx + 0.5f;
+                float ux = px * i11 + pyI21 + i31;
+                float uy = px * i12 + pyI22 + i32;
+                GlassMath.Sdf(shape, ux, uy, out float s, out float nx, out float ny);
+                bool inBezel = s < refractBand;
+                bool inBand = s < specularBand;
+                if (s < 0f || (!inBezel && !inBand))
+                {
+                    // 形状之外 / 平坦区：原纹素（范围外为透明黑）
+                    int lx0 = gx - inX;
+                    if (rowIn && (uint)lx0 < (uint)inW)
+                        Unsafe.WriteUnaligned(ref dst[o], Unsafe.ReadUnaligned<uint>(ref src[(ly0 * inW + lx0) * 4]));
+                    else
+                        Unsafe.WriteUnaligned(ref dst[o], 0u);
+                    continue;
+                }
+                Vector4 c;
+                if (inBezel)
+                {
+                    float m = disp * GlassMath.LensProfile(s / bezel);
+                    float dlx = nx * m, dly = ny * m;
+                    float ddx = dlx * f11 + dly * f21;
+                    float ddy = dlx * f12 + dly * f22;
+                    float bx = px - inX - 0.5f, by = py - inY - 0.5f;
+                    var cg = Bilinear(src, bx + ddx, by + ddy, inW, inH);
+                    if (k > 0f)
+                    {
+                        var cr = Bilinear(src, bx + ddx * kr, by + ddy * kr, inW, inH);
+                        var cb = Bilinear(src, bx + ddx * kb, by + ddy * kb, inW, inH);
+                        c = new Vector4(cr.X, cg.Y, cb.Z, MathF.Max(MathF.Max(cr.W, cg.W), cb.W));
+                    }
+                    else
+                    {
+                        c = cg;
+                    }
+                }
+                else
+                {
+                    c = Fetch(src, gx - inX, ly0, inW, inH);
+                }
+                if (inBand)
+                {
+                    float h = GlassMath.Specular(specI, specW, s, nx, ny, lx, ly);
+                    c = new Vector4(c.X + (c.W - c.X) * h, c.Y + (c.W - c.Y) * h, c.Z + (c.W - c.Z) * h, c.W);
+                }
+                Write(dst, o, c);
+            }
+        }
+
+        if (pixelCount - (long)flat.Width * flat.Height >= 16384 && outH >= 8)
+        {
+            int stripes = Math.Min(Environment.ProcessorCount, outH / 4);
+            Parallel.For(0, stripes, s => ProcessRows(s * outH / stripes, (s + 1) * outH / stripes));
+        }
+        else
+        {
+            ProcessRows(0, outH);
+        }
+    }
+
+    /// <summary>整数纹素（范围外为透明黑），通道 = 字节 × 1/255。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector4 Fetch(byte[] buf, int lx, int ly, int w, int h)
+    {
+        if ((uint)lx >= (uint)w || (uint)ly >= (uint)h) return Vector4.Zero;
+        int p = (ly * w + lx) * 4;
+        return new Vector4(buf[p] * K, buf[p + 1] * K, buf[p + 2] * K, buf[p + 3] * K);
+    }
+
+    /// <summary>
+    /// 双线性采样：(u, v) 是纹素坐标（纹素中心在整数），先钳制到 [0, w − 1] × [0, h − 1]，再按 ⌊u⌋、⌊v⌋ 与右 / 下邻（同样钳制）插值。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector4 Bilinear(byte[] buf, float u, float v, int w, int h)
+    {
+        if (w <= 0 || h <= 0) return Vector4.Zero;
+        u = MathF.Min(MathF.Max(u, 0f), w - 1);
+        v = MathF.Min(MathF.Max(v, 0f), h - 1);
+        float fu = MathF.Floor(u), fv = MathF.Floor(v);
+        int i0 = (int)fu, j0 = (int)fv;
+        float tx = u - fu, ty = v - fv;
+        // 直边的折射通常只沿一个轴位移；整数坐标的邻点权重为 0，不读取它的纹素。
+        int i1 = Math.Min(i0 + 1, w - 1);
+        var top = Fetch(buf, i0, j0, w, h);
+        if (tx != 0f) top += (Fetch(buf, i1, j0, w, h) - top) * tx;
+        if (ty == 0f) return top;
+        int j1 = Math.Min(j0 + 1, h - 1);
+        var bottom = Fetch(buf, i0, j1, w, h);
+        if (tx != 0f) bottom += (Fetch(buf, i1, j1, w, h) - bottom) * tx;
+        return top + (bottom - top) * ty;
     }
 }

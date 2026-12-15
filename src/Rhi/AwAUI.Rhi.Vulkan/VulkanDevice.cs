@@ -1463,6 +1463,7 @@ public sealed unsafe class VulkanDevice : GpuDevice
 
     internal ulong GetOrCreatePipeline(GpuPipelineKind kind, GpuBlendState blend, GpuTextureFormat format)
     {
+        if (kind == GpuPipelineKind.QuadGlass) kind = GpuPipelineKind.QuadFilter;
         var key = (kind, blend, format);
         if (_pipelines.TryGetValue(key, out ulong existing)) return existing;
 

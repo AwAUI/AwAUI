@@ -746,6 +746,7 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         IsModal = options.IsModal,
         TransparentBackground = options.TransparentBackground,
         Backdrop = options.Backdrop,
+        TextAntialiasing = options.TextAntialiasing,
         AppId = options.AppId,
     };
 

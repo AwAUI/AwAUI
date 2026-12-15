@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Commands;
 
@@ -64,6 +65,8 @@ internal sealed partial class RasterContext
 
     /// <summary>最近一帧实际着色的像素数（已按裁剪区域截断，不含被裁剪掉的覆盖）。诊断与测量用。</summary>
     public long LastFrameRasterizedPixels => _frameRasterPixels + _bandRasterPixels;
+
+    internal long LastFrameRasterAreaPixels { get; private set; }
 
     /// <summary>最近一帧执行的帧间位块搬移次数（纯滚动快路径）。</summary>
     public int LastFrameBlitCalls { get; private set; }
@@ -258,6 +261,9 @@ internal sealed partial class RasterContext
         public Matrix3x2 Ctm;
         public PixelRect FilterLimit;
 
+        /// <summary>液态玻璃操作的默认形状：图层范围（局部坐标）；未指定范围时为空。</summary>
+        public RoundRect? FilterShape;
+
         /// <summary>透视图层（<see cref="DrawOp.PushPerspectiveLayer"/>）参数。</summary>
         public bool IsPerspective;
         public Matrix4x4 PerspectiveTransform;
@@ -280,6 +286,7 @@ internal sealed partial class RasterContext
             Filter = null;
             Ctm = default;
             FilterLimit = default;
+            FilterShape = null;
             IsPerspective = false;
             PerspectiveTransform = default;
             PerspectiveOuterCtm = default;
@@ -292,11 +299,13 @@ internal sealed partial class RasterContext
     }
 
     /// <summary>把 DisplayList 画到位图上。DisplayList 坐标乘以 scale 得到设备像素。</summary>
-    public void Render(DisplayList list, Bitmap target, double scale, in RenderOptions options)
+    public void Render(DisplayList list, Bitmap target, double scale, in RenderOptions options,
+        LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown, bool measureRasterArea = false)
     {
         var full = new PixelRect(0, 0, target.Width, target.Height);
         _frameCommands = 0;
         _frameRasterPixels = 0;
+        LastFrameRasterAreaPixels = 0;
         LastFrameBlitCalls = 0;
         LastFrameBlitPixels = 0;
         // 受损区域可以分解成多个互不相连的矩形（纯滚动帧：新露出的条带 + 滚动条条带；以及多个不相连的损伤区）。
@@ -314,7 +323,7 @@ internal sealed partial class RasterContext
         // 上一帧的所有分带都已退出。工作线程的 BeginFrame 不能重置共享租约。
         _glyphCache.NextEpoch();
         _roundClips.BeginFillFrame();
-        BeginFrame(target, scale, WorkBudgetOverride ?? MaxWorkPerFrame);
+        BeginFrame(target, scale, WorkBudgetOverride ?? MaxWorkPerFrame, lcdGeometry);
         _visualSlots = options.VisualSlots;
         PrepareFillRun(list, (float)scale);
         _bandCommands = 0;
@@ -335,10 +344,15 @@ internal sealed partial class RasterContext
         if (useMulti)
         {
             for (int i = 0; i < areaCount; i++)
-                RenderAreaBanded(list, target, scale, _damageAreas[i], options.ClearColor);
+            {
+                var area = _damageAreas[i];
+                if (measureRasterArea) LastFrameRasterAreaPixels += (long)area.Width * area.Height;
+                RenderAreaBanded(list, target, scale, area, options.ClearColor);
+            }
         }
         else if (!single.IsEmpty)
         {
+            if (measureRasterArea) LastFrameRasterAreaPixels = (long)single.Width * single.Height;
             RenderAreaBanded(list, target, scale, single, options.ClearColor);
         }
         _frameRasterPixels = _fillSink.RasterPixels;
@@ -349,8 +363,9 @@ internal sealed partial class RasterContext
     }
 
     /// <summary>帧开始：绑定目标、重置预算与统计。主上下文与并行条带的工作上下文都从这里开始一帧。</summary>
-    void BeginFrame(Bitmap target, double scale, long workBudget)
+    void BeginFrame(Bitmap target, double scale, long workBudget, LcdPixelGeometry lcdGeometry)
     {
+        _lcdGeometry = lcdGeometry;
         _frameCommands = 0;
         _frameRasterPixels = 0;
         _clipPoolUsed = 0;
@@ -1644,7 +1659,7 @@ internal sealed partial class RasterContext
     /// <summary>
     /// 轴对齐矩形的解析式覆盖率（水平覆盖 × 垂直覆盖），逐行交给 <paramref name="sink"/>。每个像素只取决于它自己的坐标，与裁剪区无关。
     /// </summary>
-    void RectCoverage(Rect dev, PixelRect area, FillSink sink)
+    void RectCoverage(Rect dev, PixelRect area, CoverageSink sink)
     {
         // 解析式覆盖率：水平满覆盖区间 [innerL, innerR) 直接走 sink.Run（直达 FillPixels / SrcOverSolidConst SIMD 通道），
         // 仅在左右边缘 1px 抗锯齿列按标量/单像素输出，彻底省去每行整宽度的 Kernels.Scale 浮点乘与写回。
@@ -1973,6 +1988,7 @@ internal sealed partial class RasterContext
         frame.Filter = filter;
         frame.Ctm = ctm;
         frame.FilterLimit = limit;
+        frame.FilterShape = c.HasBounds != 0 ? new RoundRect(c.Bounds, 0f) : null;
         var filterBmp = RentLayerBitmap(rect.Size, _surface.Bitmap.Format, exactSize: true);
         frame.OwnedSurface.Reset(filterBmp, rect.X, rect.Y, rect.Width, rect.Height);
         frame.Layer = frame.OwnedSurface;
@@ -2328,7 +2344,7 @@ internal sealed partial class RasterContext
         PixelRect rr;
         try
         {
-            result = Filters.Run(frame.Filter!, frame.Ctm, layer.Bitmap, layerRect, layerRect, frame.FilterLimit, _degraded, ref _filterWork, budget, out rr, _state.Clip.Bounds);
+            result = Filters.Run(frame.Filter!, frame.Ctm, layer.Bitmap, layerRect, layerRect, frame.FilterLimit, _degraded, ref _filterWork, budget, out rr, _state.Clip.Bounds, frame.FilterShape);
         }
         finally
         {
@@ -2364,8 +2380,8 @@ internal sealed partial class RasterContext
     // ---------------------------------------------------------------- 背景滤镜
 
     /// <summary>
-    /// 背景滤镜（DisplayList 的 DrawBackdrop）：读取当前表面在「形状设备包围盒 + 滤镜范围」之内的像素（不受裁剪限制），执行滤镜，
-    /// 再在形状之内以 Src 写回（覆盖率 × 不透明度插值）。
+    /// 背景滤镜（DisplayList 的 DrawBackdrop）：捕获当前表面执行滤镜，再在形状之内以 Src 写回（覆盖率 × 不透明度插值）。
+    /// 捕获像素可来自裁剪外；玻璃滤镜只读取最终输出所需的范围。
     /// </summary>
     void DrawBackdrop(in DrawBackdropCmd c, Filter filter, bool aa)
     {
@@ -2373,11 +2389,11 @@ internal sealed partial class RasterContext
         if (clip.IsEmpty || filter.IsEmpty) return;
         var ctm = _state.Ctm;
         var shapeDev = c.Shape.Rect.TransformBounds(ctm);
-        var area = PixelRect.RoundOut(shapeDev).Intersect(clip.Bounds);
+        var shapePx = PixelRect.RoundOut(shapeDev);
+        var area = shapePx.Intersect(clip.Bounds);
         if (area.IsEmpty) return;
         FilterPlan.DeviceOutset(filter, ctm, out int l, out int t, out int r, out int b);
         var limit = _window;
-        var shapePx = PixelRect.RoundOut(shapeDev);
         var input = PixelRect.FromLTRB(shapePx.X - l, shapePx.Y - t, shapePx.Right + r, shapePx.Bottom + b).Intersect(limit);
         var surfaceRect = new PixelRect(_surface.OffsetX, _surface.OffsetY, _surface.Bitmap.Width, _surface.Bitmap.Height);
         if ((long)input.Width * input.Height > MaxFilterLayerPixels)
@@ -2386,51 +2402,69 @@ internal sealed partial class RasterContext
             return;
         }
         long budget = _workBudget - (_rasterizer.Work + _fillSink.Pixels);
-        var result = Filters.RunToRgbaBuffer(filter, ctm, _surface.Bitmap, surfaceRect, input, limit, _degraded, ref _filterWork, budget, out var rr, area);
+        var result = Filters.RunToRgbaBuffer(filter, ctm, _surface.Bitmap, surfaceRect, input, limit, _degraded, ref _filterWork, budget, out var rr, area, c.Shape, pruneInput: filter.IsShapeDependent);
         if (result is null) return;
-        int maskCount = area.Width * area.Height;
-        var mask = ArrayPool<float>.Shared.Rent(maskCount);
-        Array.Clear(mask, 0, maskCount);
         try
         {
-            // 形状的覆盖率（不含裁剪，裁剪由 FillSink 施加）× 不透明度
-            var maskSink = new MaskSink(mask, area, null);
+            // 滤镜已捕获背景；光栅器发出的段互不重叠，可直接合成，不需要整块覆盖率蒙版。
+            _backdropShader.Reset(result, rr);
+            _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, _backdropShader, BlendMode.Src);
+            var sink = _backdropSink.Reset(_fillSink, c.Opacity);
             if (c.Shape.IsRect && ctm.IsScaleTranslate())
             {
                 var dev = shapeDev;
                 if (!aa) dev = Rect.FromLTRB(MathF.Round(dev.Left), MathF.Round(dev.Top), MathF.Round(dev.Right), MathF.Round(dev.Bottom));
-                var row = RowScratch(ref _rowA, area.Width);
-                for (int y = area.Y; y < area.Bottom; y++)
-                {
-                    float vy = Overlap(y, y + 1, dev.Top, dev.Bottom);
-                    for (int x = 0; x < area.Width; x++) row[x] = vy * Overlap(area.X + x, area.X + x + 1, dev.Left, dev.Right);
-                    maskSink.Row(y, area.X, row);
-                }
+                RectCoverage(dev, area, sink);
             }
             else
             {
                 var path = c.Shape.IsRect ? RectPath(c.Shape.Rect) : RoundRectPath(c.Shape);
                 _poly.Clear();
                 Flattener.FlattenToPolygons(path, ctm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(_window, 1));
-                _rasterizer.Fill(_poly, FillRule.NonZero, aa, area, _window, maskSink);
+                _rasterizer.Fill(_poly, FillRule.NonZero, aa, area, _window, sink);
             }
-            if (c.Opacity < 1)
-                for (int i = 0; i < maskCount; i++) mask[i] *= c.Opacity;
-            // 结果之外（被 limit 截掉）的像素按透明写回：与 GPU 后端相同
-            _backdropShader.Reset(result, rr);
-            _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, _backdropShader, BlendMode.Src);
-            for (int y = area.Y; y < area.Bottom; y++)
-                _fillSink.Row(y, area.X, mask.AsSpan((y - area.Y) * area.Width, area.Width));
         }
         finally
         {
             _backdropShader.Clear();
-            ArrayPool<float>.Shared.Return(mask);
             _filters?.ReturnBuffer(result);
         }
     }
 
     readonly FilteredBackdropShader _backdropShader = new();
+    readonly BackdropCoverageSink _backdropSink = new();
+
+    sealed class BackdropCoverageSink : CoverageSink
+    {
+        FillSink _fill = null!;
+        float _opacity;
+        float[] _scaled = Array.Empty<float>();
+
+        public BackdropCoverageSink Reset(FillSink fill, float opacity)
+        {
+            _fill = fill;
+            _opacity = opacity;
+            return this;
+        }
+
+        public override void Row(int y, int x, Span<float> coverage)
+        {
+            if (_opacity < 1f)
+            {
+                var scaled = RowScratch(ref _scaled, coverage.Length);
+                Kernels.Scale(coverage, _opacity, scaled);
+                _fill.Row(y, x, scaled);
+            }
+            else _fill.Row(y, x, coverage);
+        }
+
+        public override void Run(int y, int x, int length, float coverage)
+        {
+            float alpha = coverage * _opacity;
+            if (alpha != 1f || !_fill.TryCopyBackdropRun(y, x, length))
+                _fill.Run(y, x, length, alpha);
+        }
+    }
 
     /// <summary>直接读取滤镜产出的 8 位预乘 RGBA 池化缓冲；范围外为透明黑（避免中间位图分配与通道重排）。</summary>
     sealed class FilteredBackdropShader : Shader
@@ -2445,6 +2479,29 @@ internal sealed partial class RasterContext
         }
 
         public void Clear() => _rgba = null;
+
+        public bool TryCopyRow(int x, int y, Span<byte> destination, bool bgra)
+        {
+            var buf = _rgba;
+            int count = destination.Length / 4;
+            if (buf is null || y < _rect.Y || y >= _rect.Bottom || x < _rect.X || x > _rect.Right - count) return false;
+            var src = buf.AsSpan(((y - _rect.Y) * _rect.Width + (x - _rect.X)) * 4, destination.Length);
+            if (!bgra)
+            {
+                src.CopyTo(destination);
+            }
+            else
+            {
+                var from = MemoryMarshal.Cast<byte, uint>(src);
+                var to = MemoryMarshal.Cast<byte, uint>(destination);
+                for (int i = 0; i < count; i++)
+                {
+                    uint v = from[i];
+                    to[i] = (v & 0xFF00FF00u) | ((v & 0x00FF0000u) >> 16) | ((v & 0x000000FFu) << 16);
+                }
+            }
+            return true;
+        }
 
         public override void Shade(int x, int y, Span<Vector4> destination)
         {
@@ -2525,6 +2582,23 @@ internal sealed partial class RasterContext
             var cov = new Span<float>(_cov, 0, n);
             coverage.Slice(start - x, n).CopyTo(cov);
             Blend(y, start, cov);
+        }
+
+        // 全覆盖的 Src 等价于用滤镜结果直接替换；蒙版裁剪和不完整的结果段仍走常规混合。
+        public bool TryCopyBackdropRun(int y, int x, int length)
+        {
+            var b = _clip.Bounds;
+            if (y < b.Y || y >= b.Bottom) return true;
+            int start = Math.Max(x, b.X), end = Math.Min(x + length, b.Right);
+            if (end <= start) return true;
+            if (_mode != BlendMode.Src || _clip.HasMaskAt(y) || _shader is not FilteredBackdropShader backdrop) return false;
+            int n = end - start;
+            var dst = _target.GetRow(y - _oy).Slice((start - _ox) * 4, n * 4);
+            if (!backdrop.TryCopyRow(start, y, dst, _target.Format == PixelFormat.Bgra8888)) return false;
+            Pixels += n;
+            RasterPixels += n;
+            _surface.MarkContent(start - _ox, y - _oy, n, 1);
+            return true;
         }
 
         /// <summary>
