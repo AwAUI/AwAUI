@@ -23,6 +23,11 @@
     <AwAUIDesktopTargetOS Condition="'$(AwAUIDesktopTargetOS)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">Windows</AwAUIDesktopTargetOS>
     <AwAUIDesktopTargetOS Condition="'$(AwAUIDesktopTargetOS)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">macOS</AwAUIDesktopTargetOS>
     <AwAUIDesktopTargetOS Condition="'$(AwAUIDesktopTargetOS)' == '' and $([MSBuild]::IsOSPlatform('Linux'))">Linux</AwAUIDesktopTargetOS>
+    <!--
+      awaui package 的 AOT 选项传入项目级 NativeAot=true，而不是全局 PublishAot=true。
+      PublishAot 作为全局属性会传播给 netstandard2.0 源生成器并触发 NETSDK1207。
+    -->
+    <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true'">true</PublishAot>
     <MetadataUpdaterSupport Condition="'$(PublishAot)' == 'true' and '$(MetadataUpdaterSupport)' == ''">false</MetadataUpdaterSupport>
   </PropertyGroup>
 
@@ -36,5 +41,50 @@
                                     Value="false"
                                     Trim="true"
                                     Condition="'$(AwAUIAllowForcedSimdTier)' != 'true' and !('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Render.AllowForcedSimdTier')))" />
+  </ItemGroup>
+
+  <!--
+    体积与启动裁剪预设：使用 awaui package 的 AOT 与 SizeOptimized 选项，或
+    dotnet publish -p:NativeAot=true -p:SizeOptimized=true。
+    默认保持 OptimizationPreference=Speed，避免牺牲 SIMD 光栅与动画吞吐；
+    极端体积需求可显式传 -p:OptimizationPreference=Size。
+  -->
+  <PropertyGroup Condition="'$(PublishAot)' == 'true' and '$(SizeOptimized)' == 'true'">
+    <StripSymbols Condition="'$(StripSymbols)' == ''">true</StripSymbols>
+    <DebugType Condition="'$(DebugType)' == ''">None</DebugType>
+    <DebugSymbols Condition="'$(DebugSymbols)' == ''">false</DebugSymbols>
+    <InvariantGlobalization Condition="'$(InvariantGlobalization)' == ''">true</InvariantGlobalization>
+    <InvariantTimezone Condition="'$(InvariantTimezone)' == ''">true</InvariantTimezone>
+    <OptimizationPreference Condition="'$(OptimizationPreference)' == ''">Speed</OptimizationPreference>
+    <StackTraceSupport Condition="'$(StackTraceSupport)' == ''">false</StackTraceSupport>
+    <UseSystemResourceKeys Condition="'$(UseSystemResourceKeys)' == ''">true</UseSystemResourceKeys>
+    <IlcFoldIdenticalMethodBodies Condition="'$(IlcFoldIdenticalMethodBodies)' == ''">all</IlcFoldIdenticalMethodBodies>
+    <IlcGenerateCompleteTypeMetadata Condition="'$(IlcGenerateCompleteTypeMetadata)' == ''">false</IlcGenerateCompleteTypeMetadata>
+    <EventSourceSupport Condition="'$(EventSourceSupport)' == ''">false</EventSourceSupport>
+    <MetricsSupport Condition="'$(MetricsSupport)' == ''">false</MetricsSupport>
+    <StartupHookSupport Condition="'$(StartupHookSupport)' == ''">false</StartupHookSupport>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(PublishAot)' == 'true' and '$(SizeOptimized)' == 'true'">
+    <RuntimeHostConfigurationOption Include="AwAUI.Diagnostics.Enabled"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Diagnostics.Enabled')))" />
+    <RuntimeHostConfigurationOption Include="AwAUI.UI.HotReload.Enabled"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.UI.HotReload.Enabled')))" />
+    <RuntimeHostConfigurationOption Include="AwAUI.UI.DesignMode.Enabled"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.UI.DesignMode.Enabled')))" />
+    <RuntimeHostConfigurationOption Include="AwAUI.Render.AllowForcedSimdTier"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Render.AllowForcedSimdTier')))" />
+    <RuntimeHostConfigurationOption Include="AwAUI.Rhi.Metal.RuntimeShaderCompilation.Enabled"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Rhi.Metal.RuntimeShaderCompilation.Enabled')))" />
   </ItemGroup>
 </Project>

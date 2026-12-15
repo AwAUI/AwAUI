@@ -23,6 +23,7 @@ public sealed class PackageOptions
     public string? Framework { get; init; }
     public bool SelfContained { get; init; } = true;
     public bool NativeAot { get; init; }
+    public bool SizeOptimized { get; init; }
     public string? OutputDirectory { get; init; }
 
     /// <summary>已有的发布目录；设置后跳过 dotnet publish。</summary>
@@ -93,7 +94,7 @@ public sealed class PackageCommand
         string? target = null, configuration = null, rid = null, framework = null, outputDirectory = null, publishDirectory = null;
         string? appId = null, name = null, version = null, executable = null, publisher = null, icon = null;
         string? categories = null, minMacOS = null, sign = null, entitlements = null;
-        bool selfContained = true, aot = false, dmg = false, appImage = false, installer = false;
+        bool selfContained = true, aot = false, sizeOptimized = false, dmg = false, appImage = false, installer = false;
         var schemes = new List<string>();
         var extensions = new List<string>();
         bool endOfOptions = false;
@@ -179,6 +180,9 @@ public sealed class PackageCommand
                         break;
                     case "--aot":
                         aot = true;
+                        break;
+                    case "--size-optimized":
+                        sizeOptimized = true;
                         break;
                     case "--app-id":
                         if (!TakeValue("应用标识", out taken)) return Fail(out exitCode);
@@ -267,6 +271,7 @@ public sealed class PackageCommand
             Framework = framework,
             SelfContained = selfContained,
             NativeAot = aot,
+            SizeOptimized = sizeOptimized,
             OutputDirectory = outputDirectory,
             PublishDirectory = publishDirectory,
             AppId = appId,
@@ -337,6 +342,8 @@ public sealed class PackageCommand
         WarnIgnoredOptions(options, target, error);
         if (options.NativeAot && target != HostTarget())
             error.WriteLine("awaui: 警告: NativeAOT 不支持跨操作系统发布；请在 " + TargetName(target) + " 上执行，或去掉 --aot。");
+        if (options.SizeOptimized && !options.NativeAot)
+            error.WriteLine("awaui: 警告: --size-optimized 仅在 NativeAOT 发布时生效；建议同时使用 --aot。");
 
         // 元数据：先静态读取 .csproj，再用 MSBuild 求值结果覆盖（可拿到 Directory.Build.props 中的 Version 等）。
         ProjectMetadata metadata;
@@ -357,6 +364,7 @@ public sealed class PackageCommand
             Framework = string.IsNullOrWhiteSpace(options.Framework) ? null : options.Framework.Trim(),
             SelfContained = options.SelfContained,
             NativeAot = options.NativeAot,
+            SizeOptimized = options.SizeOptimized,
         };
 
         ProjectMetadata? evaluated = _publisher.Evaluate(publishRequestTemplate, error);
@@ -428,9 +436,12 @@ public sealed class PackageCommand
                     Framework = publishRequestTemplate.Framework,
                     SelfContained = options.SelfContained,
                     NativeAot = options.NativeAot,
+                    SizeOptimized = options.SizeOptimized,
                     ApplicationManifest = manifest,
                 };
-                output.WriteLine("[awaui] 发布 " + projectPath + "（" + configuration + " / " + rid + (options.NativeAot ? " / NativeAOT" : "") + "）…");
+                output.WriteLine("[awaui] 发布 " + projectPath + "（" + configuration + " / " + rid +
+                                  (options.NativeAot ? " / NativeAOT" : "") +
+                                  (options.SizeOptimized ? " / SizeOptimized" : "") + "）…");
                 int publishExit = _publisher.Publish(request, output, error);
                 if (publishExit != CliApplication.ExitSuccess)
                 {
@@ -639,7 +650,8 @@ public sealed class PackageCommand
         "  -f, --framework <框架>         目标框架（多目标项目必填其一）\n" +
         "      --self-contained           独立发布，包含 .NET 运行时（默认）\n" +
         "      --no-self-contained        依赖框架发布\n" +
-        "      --aot                      NativeAOT 发布（-p:PublishAot=true，需在目标系统上执行）\n" +
+        "      --aot                      NativeAOT 发布（使用项目级 NativeAot 开关，需在目标系统上执行）\n" +
+        "      --size-optimized           NativeAOT 体积预设（建议与 --aot 一起使用）\n" +
         "  -o, --output <目录>            包输出目录（默认 <项目>/bin/<配置>/package/<RID>）\n" +
         "      --publish-dir <目录>       使用已有的发布目录，跳过 dotnet publish\n" +
         "      --app-id <标识>            应用标识（默认项目 ApplicationId，否则 com.example.<程序集名>）\n" +
@@ -660,6 +672,7 @@ public sealed class PackageCommand
         "      --installer                Windows: 用 iscc 编译 Inno Setup 安装包\n" +
         "  -h, --help                     显示帮助\n" +
         "\n" +
+        "默认不把托管 PDB 与原生调试符号复制进分发目录。\n" +
         "未找到 codesign / hdiutil / appimagetool / iscc 时只生成布局并打印需要执行的命令。\n" +
         "\n" +
         "示例:\n" +

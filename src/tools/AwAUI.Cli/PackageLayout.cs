@@ -72,6 +72,7 @@ internal sealed class PackagePublishRequest
     public string? Framework { get; init; }
     public bool SelfContained { get; init; } = true;
     public bool NativeAot { get; init; }
+    public bool SizeOptimized { get; init; }
 
     /// <summary>要嵌入 apphost 的 Windows 应用清单（仅 Windows 目标，项目未自带清单时设置）。</summary>
     public string? ApplicationManifest { get; init; }
@@ -93,7 +94,11 @@ internal sealed class PackagePublishRequest
             args.Add("-f");
             args.Add(Framework);
         }
-        if (NativeAot) args.Add("-p:PublishAot=true");
+        // NativeAot is a custom project switch consumed by AwAUI.Desktop/buildTransitive.
+        // Do not pass PublishAot as a global property: it propagates into netstandard2.0
+        // source-generator projects and fails with NETSDK1207.
+        if (NativeAot) args.Add("-p:NativeAot=true");
+        if (SizeOptimized) args.Add("-p:SizeOptimized=true");
         if (!string.IsNullOrEmpty(ApplicationManifest)) args.Add("-p:ApplicationManifest=" + ApplicationManifest);
         return args;
     }
@@ -104,6 +109,8 @@ internal sealed class PackagePublishRequest
         foreach (string name in ProjectMetadata.EvaluatedPropertyNames) args.Add("-getProperty:" + name);
         args.Add("-p:Configuration=" + Configuration);
         args.Add("-p:RuntimeIdentifier=" + RuntimeIdentifier);
+        if (NativeAot) args.Add("-p:NativeAot=true");
+        if (SizeOptimized) args.Add("-p:SizeOptimized=true");
         if (!string.IsNullOrWhiteSpace(Framework)) args.Add("-p:TargetFramework=" + Framework);
         return args;
     }
@@ -333,8 +340,8 @@ internal sealed class PackageLayoutContext
 internal static class PackageFiles
 {
     /// <summary>
-    /// 把发布目录复制到目标目录。跳过原生调试符号（<c>*.dSYM</c> 目录、<c>*.dbg</c>）：
-    /// 体积大且 .dSYM 放进 .app 会干扰 codesign；托管 .pdb 保留以便异常堆栈带行号。
+    /// 把发布目录复制到分发布局。默认跳过调试符号（<c>*.dSYM</c>、<c>*.dbg</c>、<c>*.pdb</c>）：
+    /// 这些文件体积大，且 .dSYM 放进 .app 会干扰 codesign；需要符号时应从发布目录单独归档。
     /// </summary>
     public static void CopyPublishOutput(string source, string destination)
     {
@@ -348,7 +355,8 @@ internal static class PackageFiles
         foreach (string file in Directory.GetFiles(source))
         {
             string name = Path.GetFileName(file);
-            if (name.EndsWith(".dbg", StringComparison.OrdinalIgnoreCase)) continue;
+            if (name.EndsWith(".dbg", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase)) continue;
             File.Copy(file, Path.Combine(destination, name), overwrite: true);
         }
     }

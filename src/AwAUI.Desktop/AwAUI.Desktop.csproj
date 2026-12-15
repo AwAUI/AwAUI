@@ -23,6 +23,11 @@
     <DefineConstants>$(DefineConstants);AWAUI_DESKTOP_X11</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="buildTransitive\**" />
+    <None Remove="buildTransitive\**" />
+    <None Include="buildTransitive\**" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- 平台无关的运行时 -->
     <ProjectReference Include="../AwAUI.Foundation/AwAUI.Foundation.csproj" />
     <ProjectReference Include="../AwAUI.Platform/AwAUI.Platform.csproj" />

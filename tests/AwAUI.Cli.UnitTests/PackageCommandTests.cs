@@ -408,13 +408,14 @@ public class PackageCommandTests
         Assert.Contains("--url-scheme", run.Output);
         Assert.Contains("--file-ext", run.Output);
         Assert.Contains("--installer", run.Output);
+        Assert.Contains("--size-optimized", run.Output);
     }
 
     [Fact]
     public void Parse_collects_options()
     {
         PackageOptions? options = Parse(
-            "App.csproj", "-t", "macos", "-c", "Debug", "-r", "osx-x64", "-f", "net10.0", "--aot", "--no-self-contained",
+            "App.csproj", "-t", "macos", "-c", "Debug", "-r", "osx-x64", "-f", "net10.0", "--aot", "--size-optimized", "--no-self-contained",
             "--app-id=com.acme.demo", "--name", "Demo App", "--version", "1.2.3", "--exe", "DemoApp", "--publisher", "Acme",
             "--icon", "a.icns", "--url-scheme", "demo,demo-auth", "--url-scheme", "third", "--file-ext", "dd", "--file-ext=md=text/markdown",
             "--category", "Development;", "--min-macos", "13.0", "--sign", "Dev ID", "--entitlements", "e.plist", "--dmg",
@@ -427,6 +428,7 @@ public class PackageCommandTests
         Assert.Equal("osx-x64", options.RuntimeIdentifier);
         Assert.Equal("net10.0", options.Framework);
         Assert.True(options.NativeAot);
+        Assert.True(options.SizeOptimized);
         Assert.False(options.SelfContained);
         Assert.Equal("com.acme.demo", options.AppId);
         Assert.Equal("Demo App", options.Name);
@@ -452,6 +454,8 @@ public class PackageCommandTests
         Assert.NotNull(options);
         Assert.Equal(Environment.CurrentDirectory, options!.TargetPath);
         Assert.True(options.SelfContained);
+        Assert.False(options.NativeAot);
+        Assert.False(options.SizeOptimized);
         Assert.Null(options.Target);
         Assert.Empty(options.UrlSchemes);
     }
@@ -552,6 +556,7 @@ public class PackageCommandTests
         Assert.True(File.Exists(Path.Combine(contents, "MacOS", "runtimes", "native", "libdemo.dylib")));
         Assert.False(Directory.Exists(Path.Combine(contents, "MacOS", "DemoApp.dSYM")));
         Assert.False(File.Exists(Path.Combine(contents, "MacOS", "DemoApp.dbg")));
+        Assert.False(File.Exists(Path.Combine(contents, "MacOS", "DemoApp.pdb")));
         Assert.True(File.Exists(Path.Combine(contents, "Resources", "DemoApp.icns")));
         Assert.Equal("APPL????", File.ReadAllText(Path.Combine(contents, "PkgInfo")));
         if (!OperatingSystem.IsWindows())
@@ -767,10 +772,13 @@ public class PackageCommandTests
             Framework = "net11.0",
             SelfContained = false,
             NativeAot = true,
+            SizeOptimized = true,
         };
         List<string> args = request.ToPublishArguments();
         Assert.Equal("publish", args[0]);
-        Assert.Contains("-p:PublishAot=true", args);
+        Assert.Contains("-p:NativeAot=true", args);
+        Assert.Contains("-p:SizeOptimized=true", args);
+        Assert.DoesNotContain("-p:PublishAot=true", args);
         Assert.Equal("net11.0", args[args.IndexOf("-f") + 1]);
         // NativeAOT 必然独立发布。
         Assert.Equal("true", args[args.IndexOf("--self-contained") + 1]);
@@ -779,6 +787,8 @@ public class PackageCommandTests
         Assert.Equal("msbuild", evaluate[0]);
         Assert.Contains("-getProperty:ApplicationId", evaluate);
         Assert.Contains("-p:RuntimeIdentifier=linux-x64", evaluate);
+        Assert.Contains("-p:NativeAot=true", evaluate);
+        Assert.Contains("-p:SizeOptimized=true", evaluate);
     }
 
     static string WritePng(TempDirectory temp, string name, int width, int height)
@@ -815,6 +825,7 @@ internal sealed class FakePublisher : IPackagePublisher
         Directory.CreateDirectory(Path.Combine(root, "DemoApp.dSYM", "Contents"));
         File.WriteAllText(Path.Combine(root, _exeFile), "apphost");
         File.WriteAllText(Path.Combine(root, "DemoApp.dll"), "il");
+        File.WriteAllText(Path.Combine(root, "DemoApp.pdb"), "managed-symbols");
         File.WriteAllText(Path.Combine(root, "DemoApp.dbg"), "symbols");
         File.WriteAllText(Path.Combine(root, "runtimes", "native", "libdemo.dylib"), "native");
         File.WriteAllText(Path.Combine(root, "DemoApp.dSYM", "Contents", "Info.plist"), "dsym");

@@ -19,5 +19,8 @@
     <Compile Remove="buildTransitive\**" />
     <None Remove="buildTransitive\**" />
     <None Include="buildTransitive\**" Pack="true" PackagePath="buildTransitive\" />
+    <None Include="../AwAUI.Desktop/buildTransitive/AwAUI.Desktop.props"
+          Pack="true"
+          PackagePath="buildTransitive/AwAUI.Desktop.Linux.props" />
   </ItemGroup>
 </Project>

@@ -58,6 +58,7 @@ public class PackagingTests
         var entries = new HashSet<string>(archive.Entries.Select(e => e.FullName), StringComparer.Ordinal);
 
         Assert.Contains("content/awaui-app/.template.config/template.json", entries);
+        Assert.Contains("content/awaui-app/Directory.Build.props", entries);
         Assert.Contains("content/awaui-app/AwAUIApp.csproj", entries);
         Assert.Contains("content/awaui-app/Program.cs", entries);
         Assert.DoesNotContain("content/awaui-app/PlatformFactory.cs", entries);
@@ -84,6 +85,7 @@ public class PackagingTests
         Assert.Contains("content/awaui-harmony-app/App/entry/src/main/ets/pages/Index.ets", entries);
         Assert.Contains("content/awaui-cross/.template.config/template.json", entries);
         Assert.Contains("content/awaui-cross/AwAUICrossApp.slnx", entries);
+        Assert.Contains("content/awaui-cross/Directory.Build.props", entries);
         Assert.Contains("content/awaui-cross/src/AwAUICrossApp/App.cs", entries);
         Assert.Contains("content/awaui-cross/src/AwAUICrossApp.Desktop/AwAUICrossApp.Desktop.csproj", entries);
         Assert.Contains("content/awaui-cross/src/AwAUICrossApp.Browser/AwAUICrossApp.Browser.csproj", entries);
@@ -148,6 +150,13 @@ public class PackagingTests
     [Fact]
     public void Desktop_platform_packages_contain_startup_bootstrap_assets()
     {
+        string desktopProject = Path.Combine(TestRepository.Root, "src", "AwAUI.Desktop", "AwAUI.Desktop.csproj");
+        string desktopCsproj = File.ReadAllText(desktopProject);
+        Assert.Contains("Pack=\"true\" PackagePath=\"buildTransitive\\\"", desktopCsproj);
+        string desktopProps = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "AwAUI.Desktop", "buildTransitive", "AwAUI.Desktop.props"));
+        Assert.Contains("<PublishAot Condition=", desktopProps, StringComparison.Ordinal);
+        Assert.Contains("SizeOptimized", desktopProps, StringComparison.Ordinal);
+
         foreach ((string projectName, string registerType) in new[]
         {
             ("AwAUI.Desktop.Windows", "WindowsDesktopBackend"),
@@ -180,6 +189,7 @@ public class PackagingTests
         string package = FindPackage(outputDirectory);
         using ZipArchive archive = ZipFile.OpenRead(package);
         var entries = new HashSet<string>(archive.Entries.Select(e => e.FullName), StringComparer.Ordinal);
+        Assert.Contains("buildTransitive/AwAUI.Desktop.macOS.props", entries);
         Assert.Contains("buildTransitive/AwAUI.Desktop.macOS.targets", entries);
         Assert.Contains("buildTransitive/AwAUI.Desktop.macOS.Bootstrap.cs", entries);
     }

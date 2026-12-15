@@ -22,8 +22,10 @@ public class NewProjectCommandTests
         string program = Path.Combine(project, "Program.cs");
         string platformFactory = Path.Combine(project, "PlatformFactory.cs");
         string page = Path.Combine(project, "MainPage.awaui");
+        string buildProps = Path.Combine(project, "Directory.Build.props");
         Assert.True(File.Exists(csproj), "missing " + csproj);
         Assert.True(File.Exists(program), "missing " + program);
+        Assert.True(File.Exists(buildProps), "missing " + buildProps);
         Assert.False(File.Exists(platformFactory), "unexpected legacy " + platformFactory);
         Assert.True(File.Exists(page), "missing " + page);
 
@@ -31,6 +33,9 @@ public class NewProjectCommandTests
         Assert.Contains("<RootNamespace>SampleApp</RootNamespace>", csprojText);
         Assert.Contains("AwAUI.Markup", csprojText);
         Assert.DoesNotContain("AwAUIApp", csprojText);
+        string buildPropsText = File.ReadAllText(buildProps);
+        Assert.Contains("<PublishAot Condition=", buildPropsText, StringComparison.Ordinal);
+        Assert.Contains("SizeOptimized", buildPropsText, StringComparison.Ordinal);
 
         string programText = File.ReadAllText(program);
         Assert.Contains("namespace SampleApp;", programText);
