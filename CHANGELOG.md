@@ -2,6 +2,35 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.17] - 2026-12-15
+
+### 新增
+
+- **DevTools 独立视觉体系重构、Console 面板与 .NET 全量懒拦截 Network 面板**：
+  - `AwAUI.Diagnostics` 新增 `NetworkDevToolsDomain`、`NetworkCaptureGate`、`DotNetNetworkListener`（基于 NativeAOT 安全、零反射的 `ActivityListener` + `EventListener`）与可选 `DevToolsHttpHandler`，支持拦截进程内全部 .NET `HttpClient` 请求并采集 DNS / TCP / TLS / Send / TTFB / Download 瀑布流耗时及完整 Headers / Body。
+  - 严格懒拦截保证：仅当用户切换到 DevTools 的 `Network` 页签时才调用 `Network.enable` 激活拦截，未进入该页签或切出/关闭时零订阅、零缓冲、零性能开销。
+  - `AwAUI.DevTools` 重构独立 Design Tokens 样式体系，内置浅色与现代暗色（Dark Mode）一键切换、可拖拽元素树分栏、可折叠 Box Model、内联 SVG 图标与真实复选框、虚拟化 Network 查询表（支持 Headers / Payload / Preview / Response / Timing 详情抽屉）以及接入 `Console` 协议域的日志流与交互命令面板。
+- **跨平台窗口原生句柄与非激活弹出窗口支持（#35）**：
+  - 新增 `PlatformHandle` 与 `Window` / `WindowImpl.TryGetPlatformHandle()`（覆盖 Win32、X11、macOS、Wayland、GTK 与 Headless），并在 macOS 与 X11 接入 `ShowActivated` / `CanActivate` 非激活窗口能力。
+- **渲染缓存预算配置与 DevTools 内存观测（#37）**：
+  - 新增 `RenderCacheOptions` 与 `AwAppBuilder.UseRenderCacheOptions`（覆盖 GPU 与软件渲染后端），并在 `Resources.getMemory` 与 DevTools Memory 面板暴露缓存占用与预算明细。
+- **Win32 / X11 窗口圆角偏好与透明背景能力**：
+  - `AwAUI.Win32` 与 `AwAUI.X11` 支持窗口圆角偏好与透明背景能力配置。
+- **文档与迁移指南（#36）**：
+  - 新增 Avalonia 高频矢量 / P&ID 画布迁移指南，并更新多窗口、高性能组件与 DevTools 文档。
+
+### 修复
+
+- **C# 模板编译修复（#34）**：
+  - 修复 `awaui-csharp` 模板 `MainView.cs` 中 `GlobalStyleSheet` 覆写与 `Text.BindFormatted` 调用导致的编译错误，并补充端到端编译回归测试。
+- **X11 严格窗口管理器全屏切换修复（#37）**：
+  - 在 X11 全屏切换期间放宽 `WM_NORMAL_HINTS` 固定尺寸锁定，兼容 Kylin UKUI / `ukwm` 等严格窗口管理器。
+
+### 性能
+
+- **DevTools Network / Console 全链路性能优化**：
+  - 诊断热路径采用 `ReadOnlySpan<char>` 零分配分类、`Activity.TagObjects` 单遍扫描、`ConcurrentDictionary` 无锁查询、`Queue` O(1) 环形淘汰、`ThreadPool.UnsafeQueueUserWorkItem` 零分配派发与大响应体预算截断；前端 Network 列表升级为 O(可见行数) 虚拟化渲染并按版本缓存过滤视图、Waterfall 汇总与 JSON 格式化结果。
+
 ## [0.2.16] - 2026-12-15
 
 ### 新增
