@@ -110,6 +110,7 @@
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/HelloWorld/HelloWorld.csproj" />
+    <Project Path="samples/TitleBarDemo/TitleBarDemo.csproj" />
     <Project Path="samples/TodoApp/TodoApp.csproj" />
     <Project Path="samples/PureCSharpTodo/PureCSharpTodo.csproj" />
     <Project Path="samples/RouterDemo/RouterDemo.csproj" />

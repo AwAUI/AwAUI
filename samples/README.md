@@ -7,6 +7,7 @@
 | 示例 | 定位 | 宿主头 | 运行命令 |
 |---|---|---|---|
 | [HelloWorld](HelloWorld) | 最小桌面程序：单文件 `.awaui`、`AwAppBuilder`、Fluent 主题、NativeAOT 发布 | Desktop | `dotnet run --project samples/HelloWorld` |
+| [TitleBarDemo](TitleBarDemo) | `ExtendClientArea` 最小标题栏与 Win11 手工验收清单，含系统标题栏对照 | Desktop | `dotnet run --project samples/TitleBarDemo` |
 | [TodoApp](TodoApp) | 入门进阶：`State<T>` / `Computed<T>`、`@bind`、`@key`、`.awaui.cs`、纯 C# 组件互操作、F12 DevTools | Desktop | `dotnet run --project samples/TodoApp` |
 | [PureCSharpTodo](PureCSharpTodo) | **纯 C# 专题**：完全不使用 `.awaui` / XAML，`Component.Build()` + `State<T>` / `Computed<T>` + Context + `Ref` + 标准 CSS + `AwAUI.Controls` 的完整 Todo 应用 | Desktop | `dotnet run --project samples/PureCSharpTodo` |
 | [MarkupCookbook](MarkupCookbook) | **Markup 专题实战库**：10 个端到端案例覆盖直绑、`@bind:event`、控制流、具名插槽、泛型模板、`@attributes`、`::deep`、内联 SVG、`_Imports.awaui` 与 MVVM 互操作 | Desktop | `dotnet run --project samples/MarkupCookbook` |

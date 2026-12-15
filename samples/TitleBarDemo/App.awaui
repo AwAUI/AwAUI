@@ -1,0 +1,132 @@
+<div class="demo">
+    @if (Extended)
+    {
+        <div id="caption" class="caption" data-window-region="caption">
+            <div class="drag-area">
+                <text id="drag-label">Drag here</text>
+            </div>
+            <div class="input-area" data-window-region="client">
+                <input id="caption-input" type="text" placeholder="Type here" aria-label="Title bar test input" @bind="_probeText" />
+            </div>
+            @if (ShowAppButtons)
+            {
+                <div class="caption-buttons">
+                    <AwAUI.UI.Button id="caption-minimize" class="caption-button" data-window-region="minimize" aria-label="Minimize" @onclick="Minimize">−</AwAUI.UI.Button>
+                    <AwAUI.UI.Button id="caption-maximize" class="caption-button" data-window-region="maximize" aria-label="Maximize or restore" @onclick="ToggleMaximize">□</AwAUI.UI.Button>
+                    <AwAUI.UI.Button id="caption-close" class="caption-button caption-close" data-window-region="close" aria-label="Close" @onclick="Close">×</AwAUI.UI.Button>
+                </div>
+            }
+        </div>
+    }
+
+    <div class="content">
+        <text id="probe-title" class="title">Title bar verification</text>
+        @if (Extended)
+        {
+            <text id="mode" class="mode">ExtendClientArea</text>
+            <text>Drag or double-click the blank space. Try selecting text in the input.</text>
+            <text id="menu-hint">On Windows, right-click the drag area or press Alt+Space.</text>
+            <text>On Windows 11, hover over maximize to test Snap Layouts.</text>
+        }
+        else
+        {
+            <text id="mode" class="mode">System</text>
+            <text>Use the system title bar to compare the same gestures.</text>
+        }
+    </div>
+</div>
+
+@code {
+    public bool Extended { get; init; }
+    public bool ShowAppButtons { get; init; }
+    readonly State<string> _probeText = new("");
+
+    void Minimize() => HostWindow?.Minimize();
+    void ToggleMaximize() => HostWindow?.ToggleMaximize();
+    void Close() => HostWindow?.Close();
+}
+
+<style>
+    .demo {
+        width: 100%;
+        height: 100%;
+        background-color: var(--aw-bg);
+        color: var(--aw-text);
+    }
+
+    .caption {
+        display: flex;
+        align-items: center;
+        height: 46px;
+        gap: 8px;
+        /* Keep interactive controls inside the native resize edges. */
+        padding: 6px 12px 0;
+        border-bottom: 1px solid var(--aw-border);
+        background-color: var(--aw-surface);
+    }
+
+    .drag-area {
+        display: flex;
+        flex: 1;
+        align-items: center;
+        justify-content: center;
+        height: 100%;
+        color: var(--aw-text-muted);
+    }
+
+    .input-area input {
+        width: 160px;
+        height: 30px;
+        padding: 0 8px;
+        border: 1px solid var(--aw-border);
+        border-radius: 4px;
+        background-color: var(--aw-bg);
+        color: var(--aw-text);
+    }
+
+    .input-area input:focus {
+        border-color: var(--aw-accent);
+    }
+
+    .caption-buttons {
+        display: flex;
+    }
+
+    .caption-button {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 44px;
+        height: 32px;
+        border-radius: 4px;
+        background-color: transparent;
+        color: var(--aw-text);
+        font-size: 16px;
+    }
+
+    .caption-button:hover {
+        background-color: var(--aw-bg);
+    }
+
+    .caption-close:hover {
+        background-color: #c42b1c;
+        color: white;
+    }
+
+    .content {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 24px;
+    }
+
+    .title {
+        font-size: 24px;
+        font-weight: 600;
+    }
+
+    .mode {
+        margin-bottom: 8px;
+        color: var(--aw-text-muted);
+    }
+</style>
