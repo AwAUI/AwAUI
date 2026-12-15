@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -284,21 +285,66 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
         if (_disposed || _webView == IntPtr.Zero)
             return Task.FromResult(WebScriptResult.Fail("WKWebView has been disposed."));
 
-        var tcs = new TaskCompletionSource<WebScriptResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (ct.CanBeCanceled)
-            ct.Register(static s => ((TaskCompletionSource<WebScriptResult>)s!).TrySetCanceled(), tcs);
-
+        var call = new PendingNativeCall<WebScriptResult>(ct);
         IntPtr pool = objc_autoreleasePoolPush();
         try
         {
-            // 用间接 eval 兼容表达式与多语句脚本，并始终返回 JSON 字符串（含 "null"）避免 NSNull 变成 "<null>"
-            string literal = WebViewBridgeProtocol.EncodeJsStringLiteral(script);
-            string wrapped = "(() => { const __r = (0, eval)(" + literal + "); return __r === undefined ? 'null' : JSON.stringify(__r); })()";
-            IntPtr block = AllocContextBlock(s_evalBlockInvokePtr, tcs);
-            SendVoid(_webView, Sel("evaluateJavaScript:completionHandler:"), ToNSString(wrapped), block);
+            IntPtr block = AllocContextBlock(s_evalBlockInvokePtr, call);
+            if (script.Length >= EvalCallAsyncThresholdChars && TryGetCallAsyncSupport(out IntPtr pageWorld))
+            {
+                // macOS 11+ 且脚本较大：脚本作为参数 s 原样传入（NSString→JS 字符串直通），不再做 JS 字面量转义，
+                // 也不必让 JS 引擎解析一个与脚本等长的字符串字面量
+                IntPtr args = Send(Class("NSDictionary"), Sel("dictionaryWithObject:forKey:"), ToNSString(script), s_argKeyScript);
+                SendVoid(_webView, Sel("callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:"),
+                    ToNSString(EvalFunctionBody), args, IntPtr.Zero, pageWorld, block);
+            }
+            else
+            {
+                // 用间接 eval 兼容表达式与多语句脚本，并始终返回 JSON 字符串（含 "null"）避免 NSNull 变成 "<null>"
+                string wrapped = WebViewBridgeProtocol.WrapJsStringLiteral(
+                    "(() => { const __r = (0, eval)(", script, "); return __r === undefined ? 'null' : JSON.stringify(__r); })()");
+                SendVoid(_webView, Sel("evaluateJavaScript:completionHandler:"), ToNSString(wrapped), block);
+            }
         }
         finally { objc_autoreleasePoolPop(pool); }
-        return tcs.Task;
+        return call.Task;
+    }
+
+    // callAsyncJavaScript 以参数直通载荷，省去 JS 字面量转义（托管侧约 4 倍载荷的临时分配）与 JS 引擎对等长字面量的解析，
+    // 但每次调用额外构造 async 函数并经过一次 Promise 决议（小载荷约慢 15–25 µs）。macOS 实测交叉点：
+    //   PostWebMessage：4 KB 时两条路径耗时持平，16 KB 起 callAsync 快 25–55%，故 2 KB 起切换（同时消除大消息的托管分配）；
+    //   EvaluateScript：64 KB 内 callAsync 均更慢（被 eval 本身的成本主导），仅在超大脚本时为内存峰值切换。
+    const int PostCallAsyncThresholdChars = 2 * 1024;
+    const int EvalCallAsyncThresholdChars = 256 * 1024;
+
+    const string EvalFunctionBody = "const __r = (0, eval)(s); return __r === undefined ? 'null' : JSON.stringify(__r);";
+    const string DispatchFunctionBody = "window.__awaui_dispatch && window.__awaui_dispatch(m);";
+
+    static int s_callAsyncState; // 0 = 未探测，1 = 支持，-1 = 不支持
+    static IntPtr s_pageWorld;
+    static IntPtr s_argKeyScript;
+    static IntPtr s_argKeyMessage;
+
+    /// <summary>探测并缓存 <c>callAsyncJavaScript:arguments:…</c>（macOS 11+）与页面内容世界（桥接垫片注入在 pageWorld）。</summary>
+    static bool TryGetCallAsyncSupport(out IntPtr pageWorld)
+    {
+        if (s_callAsyncState == 0)
+        {
+            IntPtr wkCls = Class("WKWebView");
+            IntPtr worldCls = Class("WKContentWorld");
+            bool ok = worldCls != IntPtr.Zero
+                && SendByte(wkCls, Sel("instancesRespondToSelector:"), Sel("callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:")) != 0;
+            if (ok)
+            {
+                s_pageWorld = Retain(Send(worldCls, Sel("pageWorld")));
+                s_argKeyScript = Retain(ToNSString("s"));
+                s_argKeyMessage = Retain(ToNSString("m"));
+                ok = s_pageWorld != IntPtr.Zero;
+            }
+            s_callAsyncState = ok ? 1 : -1;
+        }
+        pageWorld = s_pageWorld;
+        return s_callAsyncState > 0;
     }
 
     public override void PostWebMessage(string message)
@@ -307,7 +353,17 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
         IntPtr pool = objc_autoreleasePoolPush();
         try
         {
-            SendVoid(_webView, Sel("evaluateJavaScript:completionHandler:"), ToNSString(WebViewBridgeProtocol.BuildDispatchCall(message)), IntPtr.Zero);
+            if (message.Length >= PostCallAsyncThresholdChars && TryGetCallAsyncSupport(out IntPtr pageWorld))
+            {
+                // 大消息作为参数 m 直通：零 JS 字面量转义、零托管中间字符串，大消息不再触发整串 JS 解析
+                IntPtr args = Send(Class("NSDictionary"), Sel("dictionaryWithObject:forKey:"), ToNSString(message), s_argKeyMessage);
+                SendVoid(_webView, Sel("callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:"),
+                    ToNSString(DispatchFunctionBody), args, IntPtr.Zero, pageWorld, IntPtr.Zero);
+            }
+            else
+            {
+                SendVoid(_webView, Sel("evaluateJavaScript:completionHandler:"), ToNSString(WebViewBridgeProtocol.BuildDispatchCall(message)), IntPtr.Zero);
+            }
         }
         finally { objc_autoreleasePoolPop(pool); }
     }
@@ -324,17 +380,15 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
         if (SendByte(_webView, Sel("respondsToSelector:"), Sel("takeSnapshotWithConfiguration:completionHandler:")) == 0)
             return Task.FromResult<Bitmap?>(null);
 
-        var tcs = new TaskCompletionSource<Bitmap?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (ct.CanBeCanceled)
-            ct.Register(static s => ((TaskCompletionSource<Bitmap?>)s!).TrySetCanceled(), tcs);
+        var call = new PendingNativeCall<Bitmap?>(ct);
         IntPtr pool = objc_autoreleasePoolPush();
         try
         {
-            IntPtr block = AllocContextBlock(s_snapshotBlockInvokePtr, tcs);
+            IntPtr block = AllocContextBlock(s_snapshotBlockInvokePtr, call);
             SendVoid(_webView, Sel("takeSnapshotWithConfiguration:completionHandler:"), IntPtr.Zero, block);
         }
         finally { objc_autoreleasePoolPop(pool); }
-        return tcs.Task;
+        return call.Task;
     }
 
     public override void Dispose()
@@ -552,7 +606,12 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
                     string proto = FromNSString(Send(secOrigin, Sel("protocol")));
                     string host = FromNSString(Send(secOrigin, Sel("host")));
                     if (!string.IsNullOrEmpty(proto) && !string.IsNullOrEmpty(host))
-                        origin = proto + "://" + host;
+                    {
+                        // WKSecurityOrigin.port 为 0 表示协议默认端口；非默认端口必须保留，
+                        // 否则 http://localhost:5173 之类的白名单永远匹配不上（旧实现丢弃端口）
+                        long port = SendLong(secOrigin, Sel("port"));
+                        origin = port > 0 ? proto + "://" + host + ":" + port.ToString(System.Globalization.CultureInfo.InvariantCulture) : proto + "://" + host;
+                    }
                 }
             }
             inst._events.OnWebMessageReceived(payload, origin);
@@ -608,6 +667,27 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
         if (err != IntPtr.Zero) SendVoid(urlSchemeTask, Sel("didFailWithError:"), err);
     }
 
+    /// <summary>单块转发上限：峰值内存与主线程往返次数的折中（32 MB 资源 → 64 次往返，瞬时占用 ≤ 1 块）。</summary>
+    const int SchemeChunkBytes = 512 * 1024;
+
+    /// <summary>长度未知的流（网络/压缩流等）使用的读缓冲。</summary>
+    const int SchemeUnknownLengthChunkBytes = 128 * 1024;
+
+    /// <summary>
+    /// 私有有界缓冲池：每个尺寸档最多保留 4 个数组（最坏常驻约 4 MB）。
+    /// 不用 ArrayPool.Shared——它按“核数 × 32”保留大数组，实测 500 个并发小请求后常驻 166 MB 且不会主动归还。
+    /// </summary>
+    static readonly ArrayPool<byte> s_schemeBufferPool = ArrayPool<byte>.Create(SchemeChunkBytes, 4);
+
+    /// <summary>
+    /// 流式转发自定义协议响应（旧实现：MemoryStream 增长扩容 + ToArray + NSData 三次整包拷贝，32 MB 资源约 100 MB 托管分配且全部进 LOH）。
+    /// <list type="bullet">
+    /// <item>公开缓冲的 MemoryStream（<see cref="WebResourceResponse.FromBytes"/> / <see cref="WebResourceResponse.FromText"/>）直接按块切片，零托管拷贝；</item>
+    /// <item>其他流（文件、内嵌资源、网络）用 <see cref="ArrayPool{T}"/> 单块缓冲循环读取，零托管分配；</item>
+    /// <item>可寻址流补发 Content-Length，WebKit 可提前分配并渐进解析；</item>
+    /// <item>每块在主队列上送达后才读取下一块（背压），且第一块与响应头、最后一块与 didFinish 合并在同一次往返，小资源仍只需一次主线程跳转。</item>
+    /// </list>
+    /// </summary>
     static async Task HandleSchemeTaskAsync(
         MacWebViewInstance inst,
         WebResourceHandler handler,
@@ -615,81 +695,231 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
         IntPtr task,
         IntPtr nsUrl)
     {
-        int status = 404;
-        string contentType = "application/octet-stream";
-        byte[] bytes = Array.Empty<byte>();
-        List<KeyValuePair<string, string>>? extraHeaders = null;
-
+        WebResourceResponse? response = null;
+        byte[]? rented = null;
+        bool headersSent = false;
         try
         {
-            using var response = await handler.HandleAsync(request, CancellationToken.None).ConfigureAwait(false);
+            int status;
+            string contentType;
+            long? contentLength;
+            List<KeyValuePair<string, string>>? extraHeaders = null;
+            bool handlerFailed = false;
+            // 立即让出到线程池：处理器自身的文件探测/打开（StaticFolderResourceHandler 每次请求要做存在性检查与逐级符号链接校验）
+            // 以及后续读流、NSData 拷贝全部离开 UI 线程。处理器本就须线程无关（Android 后端在 Chromium IO 线程上调用）。
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            try
+            {
+                response = await handler.HandleAsync(request, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                response = null;
+                handlerFailed = true;
+            }
+
             if (response is not null)
             {
                 status = response.StatusCode;
                 contentType = response.ContentType;
-                using var ms = new MemoryStream();
-                await response.Content.CopyToAsync(ms).ConfigureAwait(false);
-                bytes = ms.ToArray();
+                contentLength = TryGetRemainingLength(response.Content);
                 if (response.Headers.Count > 0)
                 {
                     extraHeaders = new List<KeyValuePair<string, string>>(response.Headers.Count);
                     foreach (var kv in response.Headers) extraHeaders.Add(kv);
                 }
             }
+            else
+            {
+                status = handlerFailed ? 500 : 404;
+                contentType = handlerFailed ? "text/plain; charset=utf-8" : "application/octet-stream";
+                contentLength = 0;
+            }
+
+            var content = response?.Content;
+            ArraySegment<byte> visible = default;
+            bool zeroCopy = content is MemoryStream ms && ms.TryGetBuffer(out visible);
+            int visibleOffset = 0;
+            if (zeroCopy)
+            {
+                var ms2 = (MemoryStream)content!;
+                visibleOffset = (int)Math.Min(ms2.Position, visible.Count);
+            }
+            // 缓冲按实际长度裁剪：2 KB 资源只租 2 KB，不再为每个小请求占用整块
+            int chunkSize = contentLength is long known
+                ? (int)Math.Clamp(known, 1, SchemeChunkBytes)
+                : SchemeUnknownLengthChunkBytes;
+            long totalRead = 0;
+            if (!zeroCopy && content is not null)
+            {
+                rented = s_schemeBufferPool.Rent(chunkSize);
+            }
+
+            while (true)
+            {
+                ArraySegment<byte> chunk;
+                bool eof;
+                if (content is null)
+                {
+                    chunk = default;
+                    eof = true;
+                }
+                else if (zeroCopy)
+                {
+                    int count = Math.Min(SchemeChunkBytes, visible.Count - visibleOffset);
+                    chunk = new ArraySegment<byte>(visible.Array!, visible.Offset + visibleOffset, count);
+                    visibleOffset += count;
+                    eof = visibleOffset >= visible.Count;
+                }
+                else
+                {
+                    int filled = 0;
+                    while (filled < chunkSize)
+                    {
+                        int n = await content.ReadAsync(rented.AsMemory(filled, chunkSize - filled)).ConfigureAwait(false);
+                        if (n <= 0) break;
+                        filled += n;
+                    }
+                    chunk = new ArraySegment<byte>(rented!, 0, filled);
+                    totalRead += filled;
+                    // 已知长度时读满即结束，省掉一次只为确认 EOF 的空读与主线程往返（小资源保持单次往返）
+                    eof = filled < chunkSize || (contentLength is long expected && totalRead >= expected);
+                }
+
+                bool sendHeaders = !headersSent;
+                // 在线程池上完成本块的 NSData 拷贝（alloc/init 返回 +1 引用，不依赖 autorelease pool），主线程只做转交与释放
+                IntPtr data = chunk.Count > 0 ? CreateRetainedNSData(chunk.AsSpan()) : IntPtr.Zero;
+                bool delivered = await RunOnMainAsync(() =>
+                {
+                    if (inst._disposed || !inst._activeSchemeTasks.ContainsKey(task))
+                    {
+                        Release(data);
+                        return false;
+                    }
+                    if (sendHeaders && !SendSchemeResponseHeaders(task, nsUrl, status, contentType, contentLength, extraHeaders))
+                    {
+                        Release(data);
+                        inst._activeSchemeTasks.TryRemove(task, out _);
+                        FailSchemeTask(task, -1011);
+                        return false;
+                    }
+                    if (data != IntPtr.Zero)
+                    {
+                        SendVoid(task, Sel("didReceiveData:"), data);
+                        Release(data);
+                    }
+                    if (eof)
+                    {
+                        inst._activeSchemeTasks.TryRemove(task, out _);
+                        SendVoid(task, Sel("didFinish"));
+                    }
+                    return true;
+                }).ConfigureAwait(false);
+
+                headersSent = true;
+                // 任务已被 stopURLSchemeTask 取消或实例已释放：立即停止读取剩余内容
+                if (!delivered || eof) break;
+            }
         }
         catch
         {
-            status = 500;
-            contentType = "text/plain; charset=utf-8";
-            bytes = Array.Empty<byte>();
-        }
-
-        // WKURLSchemeTask 的回调必须在主队列调用，且须避开已被 stopURLSchemeTask 取消的任务
-        DispatchMainAsync(() =>
-        {
-            IntPtr pool = objc_autoreleasePoolPush();
-            try
+            // 读流中途失败：响应头可能已发出，统一以失败结束任务，避免 WebKit 一直等待
+            await RunOnMainAsync(() =>
             {
                 if (!inst._disposed && inst._activeSchemeTasks.TryRemove(task, out _))
-                {
-                    IntPtr headers = Send(Class("NSMutableDictionary"), Sel("dictionary"));
-                    SendVoid(headers, Sel("setObject:forKey:"), ToNSString(contentType), ToNSString("Content-Type"));
-                    SendVoid(headers, Sel("setObject:forKey:"), ToNSString(bytes.Length.ToString()), ToNSString("Content-Length"));
-                    if (extraHeaders is not null)
-                    {
-                        for (int i = 0; i < extraHeaders.Count; i++)
-                            SendVoid(headers, Sel("setObject:forKey:"), ToNSString(extraHeaders[i].Value), ToNSString(extraHeaders[i].Key));
-                    }
-
-                    IntPtr httpResp = SendHttpResponse(
-                        Send(Class("NSHTTPURLResponse"), Sel("alloc")),
-                        Sel("initWithURL:statusCode:HTTPVersion:headerFields:"),
-                        nsUrl,
-                        status,
-                        ToNSString("HTTP/1.1"),
-                        headers);
-
-                    if (httpResp != IntPtr.Zero)
-                    {
-                        SendVoid(task, Sel("didReceiveResponse:"), httpResp);
-                        SendVoid(task, Sel("didReceiveData:"), ToNSData(bytes));
-                        SendVoid(task, Sel("didFinish"));
-                        Release(httpResp);
-                    }
-                    else
-                    {
-                        FailSchemeTask(task, -1011);
-                    }
-                }
-            }
-            catch { }
-            finally
+                    FailSchemeTask(task, headersSent ? -1005 : -1011);
+                return true;
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { response?.Dispose(); } catch { }
+            if (rented is not null) s_schemeBufferPool.Return(rented);
+            DispatchMainAsync(() =>
             {
                 Release(nsUrl);
                 Release(task);
-                objc_autoreleasePoolPop(pool);
-            }
+            });
+        }
+    }
+
+    static IntPtr CreateRetainedNSData(ReadOnlySpan<byte> bytes)
+    {
+        fixed (byte* p = bytes)
+            return SendBytes(Send(Class("NSData"), Sel("alloc")), Sel("initWithBytes:length:"), p, (nuint)bytes.Length);
+    }
+
+    static long? TryGetRemainingLength(Stream stream)
+    {
+        try
+        {
+            if (stream.CanSeek) return Math.Max(0, stream.Length - stream.Position);
+        }
+        catch { }
+        return null;
+    }
+
+    static bool SendSchemeResponseHeaders(IntPtr task, IntPtr nsUrl, int status, string contentType, long? contentLength, List<KeyValuePair<string, string>>? extraHeaders)
+    {
+        IntPtr headers = Send(Class("NSMutableDictionary"), Sel("dictionary"));
+        SendVoid(headers, Sel("setObject:forKey:"), ToNSString(contentType), ToNSString("Content-Type"));
+        if (contentLength is long len)
+            SendVoid(headers, Sel("setObject:forKey:"), ToNSString(len.ToString(System.Globalization.CultureInfo.InvariantCulture)), ToNSString("Content-Length"));
+        if (extraHeaders is not null)
+        {
+            for (int i = 0; i < extraHeaders.Count; i++)
+                SendVoid(headers, Sel("setObject:forKey:"), ToNSString(extraHeaders[i].Value), ToNSString(extraHeaders[i].Key));
+        }
+
+        IntPtr httpResp = SendHttpResponse(
+            Send(Class("NSHTTPURLResponse"), Sel("alloc")),
+            Sel("initWithURL:statusCode:HTTPVersion:headerFields:"),
+            nsUrl,
+            status,
+            ToNSString("HTTP/1.1"),
+            headers);
+        if (httpResp == IntPtr.Zero) return false;
+        SendVoid(task, Sel("didReceiveResponse:"), httpResp);
+        Release(httpResp);
+        return true;
+    }
+
+    /// <summary>在 GCD 主队列执行 <paramref name="work"/>（含 autorelease pool），返回其结果；续体运行在线程池上。</summary>
+    static Task<bool> RunOnMainAsync(Func<bool> work)
+    {
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        DispatchMainAsync(() =>
+        {
+            IntPtr pool = objc_autoreleasePoolPush();
+            try { tcs.TrySetResult(work()); }
+            catch { tcs.TrySetResult(false); }
+            finally { objc_autoreleasePoolPop(pool); }
         });
+        return tcs.Task;
+    }
+
+    /// <summary>
+    /// 原生异步调用（evaluateJavaScript / takeSnapshot）的托管上下文：完成时同步注销取消回调。
+    /// 旧实现丢弃 <c>ct.Register</c> 返回值，长生命周期令牌上每次调用都会永久累积一个回调节点及其 TCS（实测约 216 B/次）。
+    /// </summary>
+    sealed class PendingNativeCall<T>
+    {
+        readonly TaskCompletionSource<T> _tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationTokenRegistration _registration;
+
+        public PendingNativeCall(CancellationToken ct)
+        {
+            if (ct.CanBeCanceled)
+                _registration = ct.UnsafeRegister(static (s, token) => ((PendingNativeCall<T>)s!)._tcs.TrySetCanceled(token), this);
+        }
+
+        public Task<T> Task => _tcs.Task;
+
+        public bool Complete(T result)
+        {
+            _registration.Dispose();
+            return _tcs.TrySetResult(result);
+        }
     }
 
 #if NET8_0_OR_GREATER
@@ -712,18 +942,18 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
     {
         try
         {
-            var tcs = TakeContextAndFreeBlock<TaskCompletionSource<WebScriptResult>>(block);
+            var call = TakeContextAndFreeBlock<PendingNativeCall<WebScriptResult>>(block);
             if (error != IntPtr.Zero)
             {
-                tcs.TrySetResult(WebScriptResult.Fail(FromNSString(Send(error, Sel("localizedDescription")))));
+                call.Complete(WebScriptResult.Fail(FromNSString(Send(error, Sel("localizedDescription")))));
                 return;
             }
             if (result == IntPtr.Zero || SendByte(result, Sel("isKindOfClass:"), Class("NSNull")) != 0)
             {
-                tcs.TrySetResult(WebScriptResult.Ok("null"));
+                call.Complete(WebScriptResult.Ok("null"));
                 return;
             }
-            tcs.TrySetResult(WebScriptResult.Ok(FromNSString(Send(result, Sel("description")))));
+            call.Complete(WebScriptResult.Ok(FromNSString(Send(result, Sel("description")))));
         }
         catch { }
     }
@@ -735,20 +965,39 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
     {
         try
         {
-            var tcs = TakeContextAndFreeBlock<TaskCompletionSource<Bitmap?>>(block);
-            if (error != IntPtr.Zero || nsImage == IntPtr.Zero)
+            var call = TakeContextAndFreeBlock<PendingNativeCall<Bitmap?>>(block);
+            if (error != IntPtr.Zero || nsImage == IntPtr.Zero || call.Task.IsCompleted)
             {
-                tcs.TrySetResult(null);
+                call.Complete(null);
                 return;
             }
-            try
+            // 主线程只取出 CGImage（+1 引用）；整页栅格化（Retina 下十余 MB、数毫秒）交给线程池，
+            // 避免恰在浮层弹出动画期间（自动冻结的典型时机）阻塞 UI 线程造成掉帧
+            IntPtr cgImage = CopyCGImage(nsImage);
+            if (cgImage == IntPtr.Zero)
             {
-                tcs.TrySetResult(ConvertNSImageToBitmap(nsImage));
+                call.Complete(null);
+                return;
             }
-            catch
+            ThreadPool.UnsafeQueueUserWorkItem(static state =>
             {
-                tcs.TrySetResult(null);
-            }
+                var (pending, image) = state;
+                Bitmap? bitmap = null;
+                try
+                {
+                    if (!pending.Task.IsCompleted) bitmap = ConvertCGImageToBitmap(image);
+                }
+                catch
+                {
+                    bitmap = null;
+                }
+                finally
+                {
+                    CGImageRelease(image);
+                }
+                // 调用方已取消时结果无人接收：立即释放整页位图，避免数十 MB 非托管内存等待终结器
+                if (!pending.Complete(bitmap)) bitmap?.Dispose();
+            }, (call, cgImage), preferLocal: false);
         }
         catch { }
     }

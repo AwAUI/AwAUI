@@ -185,8 +185,8 @@ internal sealed class IosWebViewInstance : WebViewInstance
             if (_disposed) return WebScriptResult.Fail("iOS WKWebView has been disposed.");
             try
             {
-                string literal = WebViewBridgeProtocol.EncodeJsStringLiteral(script);
-                string wrapped = "(() => { const __r = (0, eval)(" + literal + "); return __r === undefined ? 'null' : JSON.stringify(__r); })()";
+                string wrapped = WebViewBridgeProtocol.WrapJsStringLiteral(
+                    "(() => { const __r = (0, eval)(", script, "); return __r === undefined ? 'null' : JSON.stringify(__r); })()");
                 var res = await _webView.EvaluateJavaScriptAsync(wrapped).ConfigureAwait(false);
                 if (res is null || res is NSNull) return WebScriptResult.Ok("null");
                 return WebScriptResult.Ok(res.ToString() ?? "null");

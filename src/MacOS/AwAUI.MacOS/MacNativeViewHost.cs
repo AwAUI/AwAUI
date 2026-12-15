@@ -151,27 +151,49 @@ internal sealed class MacNativeViewSlot : NativeViewSlot
 
     public override NativeViewHandle Handle { get; }
 
+    // 最近一次提交到 AppKit 的状态：只下发真正变化的属性。滚动/动画时常见只有裁剪框平移而子视图尺寸不变，
+    // 跳过子视图 setFrame 可避免 WKWebView 触发多余的 viewport 重算；圆角、masksToBounds 与 hidden 也不再每帧重复设置。
+    Rect _appliedClipFrame;
+    Rect _appliedChildFrame;
+    float _appliedCornerRadius;
+    bool _hasAppliedFrames;
+    bool _appliedHidden = true;
+
     public override void UpdateLayout(in NativeViewLayout layout)
     {
         if (_disposed || _clipView == IntPtr.Zero) return;
         var frames = MacNativeViewLayoutMath.Compute(in layout, _owner.Window.ClientSize);
         if (!frames.IsVisible)
         {
-            SendBool(_clipView, Sel("setHidden:"), 1);
+            SetHidden(true);
             return;
         }
 
-        Send(_clipView, Sel("setFrame:"), new NSRect(frames.ClipFrame.X, frames.ClipFrame.Y, frames.ClipFrame.Width, frames.ClipFrame.Height));
-        Send(Handle.Handle, Sel("setFrame:"), new NSRect(frames.ChildFrame.X, frames.ChildFrame.Y, frames.ChildFrame.Width, frames.ChildFrame.Height));
-
-        IntPtr layer = Send(_clipView, Sel("layer"));
-        if (layer != IntPtr.Zero)
+        if (!_hasAppliedFrames || !_appliedClipFrame.Equals(frames.ClipFrame))
         {
-            SendBool(layer, Sel("setMasksToBounds:"), 1);
-            SendDoubleArg(layer, Sel("setCornerRadius:"), frames.CornerRadius);
+            Send(_clipView, Sel("setFrame:"), new NSRect(frames.ClipFrame.X, frames.ClipFrame.Y, frames.ClipFrame.Width, frames.ClipFrame.Height));
+            _appliedClipFrame = frames.ClipFrame;
         }
+        if (!_hasAppliedFrames || !_appliedChildFrame.Equals(frames.ChildFrame))
+        {
+            Send(Handle.Handle, Sel("setFrame:"), new NSRect(frames.ChildFrame.X, frames.ChildFrame.Y, frames.ChildFrame.Width, frames.ChildFrame.Height));
+            _appliedChildFrame = frames.ChildFrame;
+        }
+        if (!_hasAppliedFrames || !_appliedCornerRadius.Equals(frames.CornerRadius))
+        {
+            IntPtr layer = Send(_clipView, Sel("layer"));
+            if (layer != IntPtr.Zero) SendDoubleArg(layer, Sel("setCornerRadius:"), frames.CornerRadius);
+            _appliedCornerRadius = frames.CornerRadius;
+        }
+        _hasAppliedFrames = true;
+        SetHidden(false);
+    }
 
-        SendBool(_clipView, Sel("setHidden:"), 0);
+    void SetHidden(bool hidden)
+    {
+        if (_appliedHidden == hidden) return;
+        _appliedHidden = hidden;
+        SendBool(_clipView, Sel("setHidden:"), hidden ? (byte)1 : (byte)0);
     }
 
     public override void Focus()

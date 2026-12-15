@@ -15,6 +15,13 @@ internal struct NSPoint { public double X, Y; }
 internal struct NSSize { public double Width, Height; }
 
 [StructLayout(LayoutKind.Sequential)]
+internal struct NSRange
+{
+    public nuint Location, Length;
+    public NSRange(nuint location, nuint length) { Location = location; Length = length; }
+}
+
+[StructLayout(LayoutKind.Sequential)]
 internal struct NSRect
 {
     public NSPoint Origin;
@@ -37,7 +44,9 @@ internal static unsafe class WebKitObjC
     const string LibCoreGraphics = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
     const int RTLD_LAZY = 0x1;
     const int RTLD_GLOBAL = 0x8;
-    const uint kCGImageAlphaPremultipliedLast = 1;
+    const uint kCGImageAlphaPremultipliedFirst = 2;
+    const uint kCGBitmapByteOrder32Little = 2u << 12;
+    const int kCGBlendModeCopy = 17;
 
     static readonly IntPtr s_rtldDefault = new(-2);
     static readonly ConcurrentDictionary<string, IntPtr> s_classes = new(StringComparer.Ordinal);
@@ -61,9 +70,12 @@ internal static unsafe class WebKitObjC
     [DllImport(LibSystem)] static extern void dispatch_async_f(IntPtr queue, IntPtr context, IntPtr work);
 
     [DllImport(LibCoreGraphics)] static extern IntPtr CGColorSpaceCreateDeviceRGB();
-    [DllImport(LibCoreGraphics)] static extern void CGColorSpaceRelease(IntPtr space);
+    [DllImport(LibCoreGraphics)] static extern IntPtr CGColorSpaceCreateWithName(IntPtr name);
+    [DllImport(LibCoreGraphics)] static extern void CGContextSetBlendMode(IntPtr context, int mode);
     [DllImport(LibCoreGraphics)] public static extern IntPtr CGColorCreateGenericRGB(double r, double g, double b, double a);
     [DllImport(LibCoreGraphics)] public static extern void CGColorRelease(IntPtr color);
+    [DllImport(LibCoreGraphics)] public static extern IntPtr CGImageRetain(IntPtr image);
+    [DllImport(LibCoreGraphics)] public static extern void CGImageRelease(IntPtr image);
     [DllImport(LibCoreGraphics)] static extern UIntPtr CGImageGetWidth(IntPtr image);
     [DllImport(LibCoreGraphics)] static extern UIntPtr CGImageGetHeight(IntPtr image);
     [DllImport(LibCoreGraphics)] static extern IntPtr CGBitmapContextCreate(IntPtr data, UIntPtr width, UIntPtr height, UIntPtr bitsPerComponent, UIntPtr bytesPerRow, IntPtr space, uint bitmapInfo);
@@ -97,6 +109,11 @@ internal static unsafe class WebKitObjC
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern byte SendByte(IntPtr self, IntPtr sel);
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern byte SendByte(IntPtr self, IntPtr sel, IntPtr a);
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern byte* SendUtf8(IntPtr self, IntPtr sel);
+    [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern nuint SendNUInt(IntPtr self, IntPtr sel);
+    [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern long SendLong(IntPtr self, IntPtr sel);
+    [DllImport(LibObjC, EntryPoint = "objc_msgSend")] static extern IntPtr SendChars(IntPtr self, IntPtr sel, char* chars, nuint length);
+    [DllImport(LibObjC, EntryPoint = "objc_msgSend")] static extern void SendGetChars(IntPtr self, IntPtr sel, char* buffer, NSRange range);
+    [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern void SendVoid(IntPtr self, IntPtr sel, IntPtr a, IntPtr b, IntPtr c, IntPtr d, IntPtr e);
 
     public static bool EnsureWebKitLoaded()
     {
@@ -152,53 +169,84 @@ internal static unsafe class WebKitObjC
         catch { }
     }
 
-    /// <summary>将 AppKit <c>NSImage*</c> 栅格化为 <see cref="Bitmap"/>（RGBA8888 预乘，零中间数组拷贝）。</summary>
-    public static Bitmap? ConvertNSImageToBitmap(IntPtr nsImage)
+    /// <summary>
+    /// 取出 NSImage 背后的 CGImage 并 +1 引用（NSImage 仅可在主线程安全访问；CGImage 不可变，可交给任意线程栅格化）。
+    /// 调用方负责 <see cref="CGImageRelease"/>。
+    /// </summary>
+    public static IntPtr CopyCGImage(IntPtr nsImage)
     {
-        if (nsImage == IntPtr.Zero) return null;
+        if (nsImage == IntPtr.Zero) return IntPtr.Zero;
         IntPtr cgImage = Send(nsImage, Sel("CGImageForProposedRect:context:hints:"), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-        if (cgImage == IntPtr.Zero) return null;
+        return cgImage == IntPtr.Zero ? IntPtr.Zero : CGImageRetain(cgImage);
+    }
 
+    /// <summary>
+    /// 将 CGImage 栅格化为 <see cref="Bitmap"/>（BGRA8888 预乘、sRGB；线程安全，可在线程池执行）。
+    /// 选用 Apple 原生字节序（32Little + PremultipliedFirst）与 AwAUI Metal 图层一致的 sRGB 色彩空间：
+    /// WebKit 快照本身即 sRGB/BGRA 时 CoreGraphics 走 memcpy 快路径，既省去逐像素通道重排与色彩匹配，
+    /// 也避免旧实现（DeviceRGB）冻结快照与实时页面之间的色偏。GPU 后端直接以 Bgra8Unorm 上传。
+    /// </summary>
+    public static Bitmap? ConvertCGImageToBitmap(IntPtr cgImage)
+    {
+        if (cgImage == IntPtr.Zero) return null;
         int w = (int)(ulong)CGImageGetWidth(cgImage);
         int h = (int)(ulong)CGImageGetHeight(cgImage);
         if (w <= 0 || h <= 0) return null;
 
-        var bitmap = new Bitmap(new PixelSize(w, h), PixelFormat.Rgba8888);
-        IntPtr space = CGColorSpaceCreateDeviceRGB();
-        if (space == IntPtr.Zero)
+        IntPtr space = SnapshotColorSpace;
+        if (space == IntPtr.Zero) return null;
+
+        var bitmap = new Bitmap(new PixelSize(w, h), PixelFormat.Bgra8888);
+        IntPtr ctx = CGBitmapContextCreate(
+            bitmap.Address,
+            (UIntPtr)(uint)w,
+            (UIntPtr)(uint)h,
+            (UIntPtr)8u,
+            (UIntPtr)(uint)bitmap.RowBytes,
+            space,
+            kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+        if (ctx == IntPtr.Zero)
         {
             bitmap.Dispose();
             return null;
         }
         try
         {
-            IntPtr ctx = CGBitmapContextCreate(
-                bitmap.Address,
-                (UIntPtr)(uint)w,
-                (UIntPtr)(uint)h,
-                (UIntPtr)8u,
-                (UIntPtr)(uint)bitmap.RowBytes,
-                space,
-                kCGImageAlphaPremultipliedLast);
-            if (ctx == IntPtr.Zero)
-            {
-                bitmap.Dispose();
-                return null;
-            }
-            try
-            {
-                CGContextDrawImage(ctx, new NSRect(0, 0, w, h), cgImage);
-            }
-            finally
-            {
-                CGContextRelease(ctx);
-            }
-            bitmap.Invalidate();
-            return bitmap;
+            CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+            CGContextDrawImage(ctx, new NSRect(0, 0, w, h), cgImage);
         }
         finally
         {
-            CGColorSpaceRelease(space);
+            CGContextRelease(ctx);
+        }
+        bitmap.Invalidate();
+        return bitmap;
+    }
+
+    static IntPtr s_snapshotColorSpace;
+
+    /// <summary>进程级缓存的 sRGB 色彩空间（不可用时回退 DeviceRGB），与 AwAUI macOS Metal 图层保持一致。</summary>
+    static IntPtr SnapshotColorSpace
+    {
+        get
+        {
+            if (s_snapshotColorSpace != IntPtr.Zero) return s_snapshotColorSpace;
+            lock (s_initGate)
+            {
+                if (s_snapshotColorSpace != IntPtr.Zero) return s_snapshotColorSpace;
+                IntPtr space = IntPtr.Zero;
+                var sym = Encoding.UTF8.GetBytes("kCGColorSpaceSRGB\0");
+                IntPtr namePtr;
+                fixed (byte* p = sym) namePtr = DlSym(s_rtldDefault, p);
+                if (namePtr != IntPtr.Zero)
+                {
+                    IntPtr name = Marshal.ReadIntPtr(namePtr);
+                    if (name != IntPtr.Zero) space = CGColorSpaceCreateWithName(name);
+                }
+                if (space == IntPtr.Zero) space = CGColorSpaceCreateDeviceRGB();
+                s_snapshotColorSpace = space;
+                return space;
+            }
         }
     }
 
@@ -223,41 +271,39 @@ internal static unsafe class WebKitObjC
         if (obj != IntPtr.Zero) SendVoid(obj, Sel("release"));
     }
 
+    /// <summary>
+    /// 创建 autoreleased NSString：直接以 UTF-16 码元构造（NSString 原生存储），
+    /// 不产生任何托管中间分配（旧实现为 <c>text + "\0"</c> 拼接 + UTF-8 编码两次整串拷贝），
+    /// 也不会被内嵌 NUL 截断。
+    /// </summary>
     public static IntPtr ToNSString(string? text)
     {
-        var utf8 = Encoding.UTF8.GetBytes((text ?? string.Empty) + "\0");
-        fixed (byte* p = utf8)
-            return Send(Class("NSString"), Sel("stringWithUTF8String:"), p);
+        text ??= string.Empty;
+        fixed (char* p = text)
+            return SendChars(Class("NSString"), Sel("stringWithCharacters:length:"), p, (nuint)text.Length);
     }
 
+    /// <summary>
+    /// 读取 NSString：按 UTF-16 长度一次性 <c>getCharacters:range:</c> 拷入新字符串，
+    /// 省去 UTF8String 的原生转码缓冲、逐字节 strlen 扫描与 UTF-8 解码三步。
+    /// </summary>
     public static string FromNSString(IntPtr nsString)
     {
         if (nsString == IntPtr.Zero) return string.Empty;
-        byte* ptr = SendUtf8(nsString, Sel("UTF8String"));
-        if (ptr is null) return string.Empty;
-        int len = 0;
-        while (ptr[len] != 0) len++;
+        nuint len = SendNUInt(nsString, Sel("length"));
         if (len == 0) return string.Empty;
-#if NET8_0_OR_GREATER
-        return Encoding.UTF8.GetString(ptr, len);
-#else
-        var buf = new byte[len];
-        Marshal.Copy((IntPtr)ptr, buf, 0, len);
-        return Encoding.UTF8.GetString(buf);
-#endif
+        if (len > int.MaxValue) throw new OutOfMemoryException("NSString is too large to marshal.");
+        return string.Create((int)len, nsString, static (span, ns) =>
+        {
+            fixed (char* dst = span)
+                SendGetChars(ns, Sel("getCharacters:range:"), dst, new NSRange(0, (nuint)span.Length));
+        });
     }
 
     public static IntPtr ToNSUrl(Uri uri)
     {
         IntPtr str = ToNSString(uri.AbsoluteUri);
         return Send(Class("NSURL"), Sel("URLWithString:"), str);
-    }
-
-    public static IntPtr ToNSData(byte[] bytes)
-    {
-        if (bytes.Length == 0) return Send(Class("NSData"), Sel("data"));
-        fixed (byte* p = bytes)
-            return SendBytes(Class("NSData"), Sel("dataWithBytes:length:"), p, (nuint)bytes.Length);
     }
 
     public static IntPtr CreateNSError(string domain, long code)

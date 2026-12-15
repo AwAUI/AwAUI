@@ -513,6 +513,120 @@ public sealed class WebViewControllerTests
         Assert.Contains("\\u2029", encoded);
     }
 
+    [Fact]
+    public void Bridge_protocol_encoder_matches_reference_escaping_for_random_input()
+    {
+        var rng = new Random(12345);
+        char[] alphabet = { 'a', 'Z', '0', ' ', '\\', '"', '\'', '<', '>', '/', '\r', '\n', '\t', '\b', '\f', '\0', '\u0001', '\u001F', '\u007F', '\u2028', '\u2029', '\u4E2D', '\uD83D', '\uDE00' };
+        for (int iter = 0; iter < 500; iter++)
+        {
+            int len = iter < 10 ? iter : rng.Next(0, 300);
+            var chars = new char[len];
+            for (int i = 0; i < len; i++) chars[i] = alphabet[rng.Next(alphabet.Length)];
+            string input = new string(chars);
+            string expected = ReferenceEncode(input);
+            Assert.Equal(expected, WebViewBridgeProtocol.EncodeJsStringLiteral(input));
+            Assert.Equal("window.__awaui_dispatch && window.__awaui_dispatch(" + expected + ");", WebViewBridgeProtocol.BuildDispatchCall(input));
+            Assert.Equal("f(" + expected + ")()", WebViewBridgeProtocol.WrapJsStringLiteral("f(", input, ")()"));
+        }
+
+        // 超过向量计数的分批边界（4096 块 × 8 码元）且转义稀疏/密集交替，覆盖 SIMD 跳段与逐字符密集区的切换
+        foreach (int density in new[] { 3, 40, 5000 })
+        {
+            var big = new char[100_003];
+            for (int i = 0; i < big.Length; i++)
+                big[i] = rng.Next(density) == 0 ? alphabet[rng.Next(alphabet.Length)] : (char)('a' + i % 26);
+            string input = new string(big);
+            Assert.Equal(ReferenceEncode(input), WebViewBridgeProtocol.EncodeJsStringLiteral(input));
+        }
+        Assert.Equal("\"\"", WebViewBridgeProtocol.EncodeJsStringLiteral(string.Empty));
+        Assert.Equal("window.__awaui_dispatch && window.__awaui_dispatch(\"\");", WebViewBridgeProtocol.BuildDispatchCall(null!));
+    }
+
+    // 优化前的逐字符 StringBuilder 实现，作为转义语义基准
+    static string ReferenceEncode(string value)
+    {
+        var sb = new StringBuilder(value.Length + 8);
+        sb.Append('"');
+        foreach (char c in value)
+        {
+            switch (c)
+            {
+                case '\\': sb.Append("\\\\"); break;
+                case '"': sb.Append("\\\""); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\t': sb.Append("\\t"); break;
+                case '\b': sb.Append("\\b"); break;
+                case '\f': sb.Append("\\f"); break;
+                case '<': sb.Append("\\u003C"); break;
+                case '\u2028': sb.Append("\\u2028"); break;
+                case '\u2029': sb.Append("\\u2029"); break;
+                default:
+                    if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("X4"));
+                    else sb.Append(c);
+                    break;
+            }
+        }
+        sb.Append('"');
+        return sb.ToString();
+    }
+
+    [Fact]
+    public async Task Message_size_guard_counts_utf8_bytes_and_origin_cache_tracks_each_source()
+    {
+        var backend = new HeadlessWebViewBackend();
+        var options = new WebViewCreationOptions { MaxWebMessageBytes = 32 };
+        options.AllowedMessageOrigins.Add("http://localhost:5173");
+
+        var controller = new WebViewController(options);
+        var received = new List<string>();
+        controller.WebMessageReceived += e => received.Add(e.Message);
+
+        var (_, _, host) = CreateTestHost(new WebView
+        {
+            Controller = controller,
+            Backend = backend,
+            Style = "width: 320px; height: 240px;",
+        });
+
+        using (host)
+        using (controller)
+        {
+            await WaitUntilAsync(() => controller.State == WebViewState.Ready);
+            var instance = Assert.Single(backend.Instances);
+            const string ok = "http://localhost:5173";
+
+            instance.SimulateWebMessageFromPage(new string('a', 32), ok);         // 32 B：恰好允许
+            instance.SimulateWebMessageFromPage(new string('a', 33), ok);         // 33 B：长度即超限
+            instance.SimulateWebMessageFromPage(new string('\u4E2D', 10), ok);    // 30 B：需精确计数，允许
+            instance.SimulateWebMessageFromPage(new string('\u4E2D', 11), ok);    // 33 B：需精确计数，丢弃
+            instance.SimulateWebMessageFromPage("x", "http://localhost:5174");    // 端口不同：拦截
+            instance.SimulateWebMessageFromPage("y", "http://localhost:5174");    // 命中缓存仍拦截
+            instance.SimulateWebMessageFromPage("z", "HTTP://LOCALHOST:5173/");   // 归一化后允许
+            instance.SimulateWebMessageFromPage("w", "");                         // 无来源：拦截
+
+            Assert.Equal(new[] { new string('a', 32), new string('\u4E2D', 10), "z" }, received);
+            Assert.Equal(2, controller.DroppedOversizedMessageCount);
+            Assert.Equal(3, controller.BlockedOriginMessageCount);
+        }
+    }
+
+    [Fact]
+    public void Resource_responses_from_bytes_expose_buffer_for_zero_copy_forwarding()
+    {
+        var bytes = new byte[] { 1, 2, 3 };
+        using var response = WebResourceResponse.FromBytes(bytes);
+        var ms = Assert.IsType<MemoryStream>(response.Content);
+        Assert.True(ms.TryGetBuffer(out var seg));
+        Assert.Same(bytes, seg.Array);
+        Assert.False(ms.CanWrite);
+
+        using var text = WebResourceResponse.FromText("hé");
+        Assert.True(((MemoryStream)text.Content).TryGetBuffer(out var tseg));
+        Assert.Equal(Encoding.UTF8.GetBytes("hé"), tseg.ToArray());
+    }
+
     static void DrainUntil(HeadlessPlatform platform, Func<bool> predicate, int timeoutMs = 2000)
     {
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);

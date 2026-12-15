@@ -1,7 +1,11 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -57,10 +61,17 @@ public sealed class WebResourceResponse : IDisposable
     public Stream Content { get; }
 
     public static WebResourceResponse FromText(string text, string contentType = "text/plain; charset=utf-8", int statusCode = 200) =>
-        new(new MemoryStream(Encoding.UTF8.GetBytes(text ?? string.Empty), writable: false), contentType, statusCode);
+        FromBytes(Encoding.UTF8.GetBytes(text ?? string.Empty), contentType, statusCode);
 
-    public static WebResourceResponse FromBytes(byte[] bytes, string contentType = "application/octet-stream", int statusCode = 200) =>
-        new(new MemoryStream(bytes ?? Array.Empty<byte>(), writable: false), contentType, statusCode);
+    /// <summary>
+    /// 以字节数组构造响应。底层 MemoryStream 只读但公开缓冲（<c>publiclyVisible: true</c>），
+    /// 平台后端可经 <see cref="MemoryStream.TryGetBuffer"/> 直接按块转发而无需再拷贝一份。
+    /// </summary>
+    public static WebResourceResponse FromBytes(byte[] bytes, string contentType = "application/octet-stream", int statusCode = 200)
+    {
+        bytes ??= Array.Empty<byte>();
+        return new(new MemoryStream(bytes, 0, bytes.Length, writable: false, publiclyVisible: true), contentType, statusCode);
+    }
 
     public static WebResourceResponse NotFound(string message = "Not Found") =>
         FromText(message, "text/plain; charset=utf-8", 404);
@@ -68,7 +79,10 @@ public sealed class WebResourceResponse : IDisposable
     public void Dispose() => Content.Dispose();
 }
 
-/// <summary>自定义协议/虚拟站点资源处理器抽象基类。</summary>
+/// <summary>
+/// 自定义协议/虚拟站点资源处理器抽象基类。
+/// <see cref="HandleAsync"/> 可能在任意线程上调用（Android 为 Chromium IO 线程，macOS 为线程池），实现须线程安全且不得依赖 UI 线程。
+/// </summary>
 public abstract class WebResourceHandler
 {
     public abstract Task<WebResourceResponse?> HandleAsync(WebResourceRequest request, CancellationToken ct);
@@ -149,15 +163,18 @@ public static class WebResourceMimeTypes
         return true;
     }
 
+    static readonly char[] s_queryOrFragment = { '?', '#' };
+    static readonly char[] s_pathSeparators = { '/', '\\' };
+
     static string ExtractRawPath(Uri uri)
     {
         string orig = uri.OriginalString ?? string.Empty;
-        int end = orig.IndexOfAny(new[] { '?', '#' });
+        int end = orig.IndexOfAny(s_queryOrFragment);
         if (end >= 0) orig = orig.Substring(0, end);
         int schemeSep = orig.IndexOf("://", StringComparison.Ordinal);
         if (schemeSep >= 0)
         {
-            int pathStart = orig.IndexOfAny(new[] { '/', '\\' }, schemeSep + 3);
+            int pathStart = orig.IndexOfAny(s_pathSeparators, schemeSep + 3);
             return pathStart >= 0 ? orig.Substring(pathStart) : "/";
         }
         int colon = orig.IndexOf(':');
@@ -204,7 +221,16 @@ public sealed class StaticFolderResourceHandler : WebResourceHandler
 
         try
         {
-            var stream = new FileStream(candidate, FileMode.Open, FileAccess.Read, FileShare.Read);
+            // 后端按大块（≥64 KB）顺序读取并分块转发：关闭 FileStream 内部 4 KB 缓冲以免多一次拷贝，
+            // SequentialScan 提示内核预读，Asynchronous 让 Windows 走重叠 I/O
+            var stream = new FileStream(candidate, new FileStreamOptions
+            {
+                Mode = FileMode.Open,
+                Access = FileAccess.Read,
+                Share = FileShare.Read,
+                BufferSize = 0,
+                Options = FileOptions.SequentialScan | FileOptions.Asynchronous,
+            });
             return Task.FromResult<WebResourceResponse?>(new WebResourceResponse(stream, WebResourceMimeTypes.FromPath(candidate), 200));
         }
         catch (UnauthorizedAccessException)
@@ -325,45 +351,209 @@ public static class WebViewBridgeProtocol
             + "})();";
     }
 
+    const string DispatchCallPrefix = "window.__awaui_dispatch && window.__awaui_dispatch(";
+    const string DispatchCallSuffix = ");";
+
     /// <summary>构造安全调用 <c>window.__awaui_dispatch(...)</c> 的 JS 片段（防止换行/引号/U+2028/U+2029 注入）。</summary>
     public static string BuildDispatchCall(string message) =>
-        "window.__awaui_dispatch && window.__awaui_dispatch(" + EncodeJsStringLiteral(message ?? string.Empty) + ");";
+        EncodeJsStringLiteralCore(message ?? string.Empty, DispatchCallPrefix, DispatchCallSuffix);
 
     /// <summary>将任意字符串编码为安全双引号 JS 字符串字面量。</summary>
-    public static string EncodeJsStringLiteral(string value)
+    public static string EncodeJsStringLiteral(string value) =>
+        EncodeJsStringLiteralCore(value ?? throw new ArgumentNullException(nameof(value)), string.Empty, string.Empty);
+
+    /// <summary>
+    /// 输出 <c>prefix + 字面量(value) + suffix</c>，只分配一次最终字符串
+    /// （等价于 <c>prefix + EncodeJsStringLiteral(value) + suffix</c>，但省掉中间字面量与拼接两份整串拷贝）。
+    /// </summary>
+    public static string WrapJsStringLiteral(string prefix, string value, string suffix) =>
+        EncodeJsStringLiteralCore(
+            value ?? throw new ArgumentNullException(nameof(value)),
+            prefix ?? string.Empty,
+            suffix ?? string.Empty);
+
+    // 需要转义的字符：引号、反斜杠、'<'（防 </script> 截断）、行分隔符 U+2028/U+2029 与全部 C0 控制字符
+    static readonly SearchValues<char> s_jsEscapeChars = SearchValues.Create(BuildEscapeSet());
+
+    static string BuildEscapeSet()
     {
-        var sb = new StringBuilder(value.Length + 8);
-        sb.Append('"');
-        for (int i = 0; i < value.Length; i++)
+        var chars = new char[32 + 5];
+        for (int i = 0; i < 32; i++) chars[i] = (char)i;
+        chars[32] = '\\';
+        chars[33] = '"';
+        chars[34] = '<';
+        chars[35] = (char)0x2028;
+        chars[36] = (char)0x2029;
+        return new string(chars);
+    }
+
+    // ASCII 转义长度表：0 = 原样输出，2 = 双字符转义（\" \\ \b \t \n \f \r），6 = \uXXXX
+    static ReadOnlySpan<byte> EscapeLengthTable =>
+    [
+        6, 6, 6, 6, 6, 6, 6, 6, 2, 2, 2, 6, 2, 2, 6, 6,
+        6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6,
+        0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static int EscapedLength(char c) =>
+        c < 128
+            ? Unsafe.Add(ref MemoryMarshal.GetReference(EscapeLengthTable), (nint)c)
+            : (uint)(c - 0x2028) <= 1u ? 6 : 0;
+
+    /// <summary>
+    /// 两遍编码、只分配最终字符串一次（旧实现：StringBuilder 缓冲 + ToString + 前后缀拼接三份整串拷贝）。
+    /// <para>
+    /// 计数遍：Vector128 一次分类 8 个码元，分别累加“双字符转义”和“\uXXXX 转义”两类命中数，与转义密度无关，
+    /// 引号密集的 JSON 也不会退化成逐命中调用。写入遍自适应：稀疏区用 <see cref="SearchValues{T}"/> 整段跳过并批量拷贝；
+    /// 一旦命中就切到查表逐字符写，连续 <see cref="DenseExitRun"/> 个干净字符后再切回 SIMD 跳段。
+    /// </para>
+    /// </summary>
+    static string EncodeJsStringLiteralCore(string value, string prefix, string suffix)
+    {
+        long extra = CountEscapeExtra(value);
+        long total = (long)prefix.Length + value.Length + extra + suffix.Length + 2;
+        if (total > int.MaxValue) throw new OutOfMemoryException("Encoded JavaScript string literal is too large.");
+
+        return string.Create((int)total, (value, prefix, suffix, clean: extra == 0), static (dst, s) =>
         {
-            char c = value[i];
-            switch (c)
+            s.prefix.AsSpan().CopyTo(dst);
+            int pos = s.prefix.Length;
+            dst[pos++] = '"';
+            if (s.clean)
             {
-                case '\\': sb.Append("\\\\"); break;
-                case '"': sb.Append("\\\""); break;
-                case '\r': sb.Append("\\r"); break;
-                case '\n': sb.Append("\\n"); break;
-                case '\t': sb.Append("\\t"); break;
-                case '\b': sb.Append("\\b"); break;
-                case '\f': sb.Append("\\f"); break;
-                case '<': sb.Append("\\u003C"); break;
-                case '\u2028': sb.Append("\\u2028"); break;
-                case '\u2029': sb.Append("\\u2029"); break;
-                default:
-                    if (c < 0x20)
-                    {
-                        sb.Append("\\u");
-                        sb.Append(((int)c).ToString("X4"));
-                    }
-                    else
-                    {
-                        sb.Append(c);
-                    }
-                    break;
+                // 无需转义（最常见）：整段 memcpy，跳过写入遍的再次扫描
+                s.value.AsSpan().CopyTo(dst.Slice(pos));
+                pos += s.value.Length;
+            }
+            else
+            {
+                pos += WriteEscaped(s.value, dst.Slice(pos));
+            }
+            dst[pos++] = '"';
+            s.suffix.AsSpan().CopyTo(dst.Slice(pos));
+        });
+    }
+
+    /// <summary>返回编码后相对原串多出的码元数（Σ 转义长度 − 1）。</summary>
+    static long CountEscapeExtra(string value)
+    {
+        ref char start = ref MemoryMarshal.GetReference(value.AsSpan());
+        int length = value.Length;
+        int i = 0;
+        long extra = 0;
+
+        if (Vector128.IsHardwareAccelerated && length >= Vector128<ushort>.Count)
+        {
+            ref ushort src = ref Unsafe.As<char, ushort>(ref start);
+            var v20 = Vector128.Create((ushort)0x20);
+            var v8 = Vector128.Create((ushort)8);
+            var v11 = Vector128.Create((ushort)11);
+            var quote = Vector128.Create((ushort)'"');
+            var backslash = Vector128.Create((ushort)'\\');
+            var lt = Vector128.Create((ushort)'<');
+            var lsMask = Vector128.Create((ushort)0xFFFE);
+            var ls = Vector128.Create((ushort)0x2028);
+            var v6 = Vector128.Create((ushort)6);
+
+            // 每个 lane 每块最多 +1，4096 块内不会溢出 ushort，按批横向求和
+            int lastBlock = length - Vector128<ushort>.Count;
+            while (i <= lastBlock)
+            {
+                Vector128<ushort> shortAcc = Vector128<ushort>.Zero;
+                Vector128<ushort> longAcc = Vector128<ushort>.Zero;
+                int batchEnd = Math.Min(lastBlock, i + 4095 * Vector128<ushort>.Count);
+                for (; i <= batchEnd; i += Vector128<ushort>.Count)
+                {
+                    var v = Vector128.LoadUnsafe(ref src, (nuint)i);
+                    var ctrl = Vector128.LessThan(v, v20);
+                    // \b(8) \t(9) \n(10) \f(12) \r(13)：(v - 8) < 6 且 v != 11
+                    var simpleCtrl = Vector128.LessThan(v - v8, v6) & ~Vector128.Equals(v, v11);
+                    var shortHit = simpleCtrl | Vector128.Equals(v, quote) | Vector128.Equals(v, backslash);
+                    var longHit = (ctrl & ~simpleCtrl) | Vector128.Equals(v, lt) | Vector128.Equals(v & lsMask, ls);
+                    // 命中 lane 为 0xFFFF（即 −1），相减等价于 +1
+                    shortAcc -= shortHit;
+                    longAcc -= longHit;
+                }
+                extra += Vector128.Sum(Vector128.WidenLower(shortAcc) + Vector128.WidenUpper(shortAcc));
+                extra += 5L * Vector128.Sum(Vector128.WidenLower(longAcc) + Vector128.WidenUpper(longAcc));
             }
         }
-        sb.Append('"');
-        return sb.ToString();
+
+        for (; i < length; i++)
+        {
+            int e = EscapedLength(Unsafe.Add(ref start, i));
+            if (e != 0) extra += e - 1;
+        }
+        return extra;
+    }
+
+    /// <summary>写入遍：密集区连续出现这么多个无需转义的字符后，切回 SIMD 跳段。</summary>
+    const int DenseExitRun = 32;
+
+    static int WriteEscaped(string value, Span<char> dst)
+    {
+        var src = value.AsSpan();
+        ref char d = ref MemoryMarshal.GetReference(dst);
+        int pos = 0;
+        int i = 0;
+        while (i < src.Length)
+        {
+            int j = src.Slice(i).IndexOfAny(s_jsEscapeChars);
+            if (j < 0)
+            {
+                src.Slice(i).CopyTo(dst.Slice(pos));
+                return pos + (src.Length - i);
+            }
+            src.Slice(i, j).CopyTo(dst.Slice(pos));
+            pos += j;
+            i += j;
+
+            int clean = 0;
+            while (i < src.Length && clean < DenseExitRun)
+            {
+                char c = src[i++];
+                int e = EscapedLength(c);
+                if (e == 0)
+                {
+                    Unsafe.Add(ref d, pos++) = c;
+                    clean++;
+                    continue;
+                }
+                clean = 0;
+                Unsafe.Add(ref d, pos) = '\\';
+                if (e == 2)
+                {
+                    Unsafe.Add(ref d, pos + 1) = c switch
+                    {
+                        '\\' => '\\',
+                        '"' => '"',
+                        '\r' => 'r',
+                        '\n' => 'n',
+                        '\t' => 't',
+                        '\b' => 'b',
+                        _ => 'f',
+                    };
+                    pos += 2;
+                }
+                else
+                {
+                    const string Hex = "0123456789ABCDEF";
+                    Unsafe.Add(ref d, pos + 1) = 'u';
+                    Unsafe.Add(ref d, pos + 2) = Hex[(c >> 12) & 0xF];
+                    Unsafe.Add(ref d, pos + 3) = Hex[(c >> 8) & 0xF];
+                    Unsafe.Add(ref d, pos + 4) = Hex[(c >> 4) & 0xF];
+                    Unsafe.Add(ref d, pos + 5) = Hex[c & 0xF];
+                    pos += 6;
+                }
+            }
+        }
+        return pos;
     }
 
     /// <summary>规范化 Origin（小写 scheme + host + 非默认端口，去除末尾斜杠）。</summary>

@@ -890,20 +890,79 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
         string payload = message ?? string.Empty;
         var opts = _frozenOptions ?? _options;
 
-        int maxBytes = opts.MaxWebMessageBytes;
-        if (maxBytes > 0 && Encoding.UTF8.GetByteCount(payload) > maxBytes)
+        if (IsOversized(payload, opts.MaxWebMessageBytes))
         {
             DroppedOversizedMessageCount++;
             return;
         }
 
-        if (!WebViewBridgeProtocol.IsOriginAllowed(sourceOrigin, opts.AllowedMessageOrigins as IReadOnlyList<string> ?? CopyOrigins(opts.AllowedMessageOrigins)))
+        if (!IsMessageOriginAllowed(sourceOrigin, opts))
         {
             BlockedOriginMessageCount++;
             return;
         }
 
         WebMessageReceived?.Invoke(new WebMessageReceivedEventArgs(payload, sourceOrigin ?? string.Empty));
+    }
+
+    /// <summary>
+    /// UTF-8 字节数上限校验：每个 UTF-16 码元编码为 1–3 字节，因此 <c>len &gt; max</c> 必然超限、<c>3·len ≤ max</c> 必然不超限，
+    /// 只有落在两者之间时才需要完整扫描计数（常见的小消息与超大消息都不再整串遍历）。
+    /// </summary>
+    static bool IsOversized(string payload, int maxBytes)
+    {
+        if (maxBytes <= 0) return false;
+        long len = payload.Length;
+        if (len > maxBytes) return true;
+        if (len * 3 <= maxBytes) return false;
+        return Encoding.UTF8.GetByteCount(payload) > maxBytes;
+    }
+
+    // Origin 白名单预规范化缓存（按创建期配置冻结；每条消息只做一次哈希查找而非逐项 Uri 解析）
+    WebViewCreationOptions? _originCacheOptions;
+    HashSet<string>? _allowedOriginSet;
+    bool _allowAnyOrigin;
+    string? _lastSourceOrigin;
+    bool _lastSourceAllowed;
+
+    bool IsMessageOriginAllowed(string? sourceOrigin, WebViewCreationOptions opts)
+    {
+        if (!ReferenceEquals(_originCacheOptions, opts))
+        {
+            _originCacheOptions = opts;
+            _lastSourceOrigin = null;
+            var allowed = opts.AllowedMessageOrigins;
+            _allowAnyOrigin = allowed.Count == 0;
+            _allowedOriginSet = null;
+            if (!_allowAnyOrigin)
+            {
+                var set = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 0; i < allowed.Count; i++)
+                {
+                    string entry = allowed[i];
+                    if (string.Equals(entry, "*", StringComparison.Ordinal))
+                    {
+                        _allowAnyOrigin = true;
+                        break;
+                    }
+                    string normalized = WebViewBridgeProtocol.NormalizeOrigin(entry);
+                    if (normalized.Length > 0) set.Add(normalized);
+                }
+                if (!_allowAnyOrigin) _allowedOriginSet = set;
+            }
+        }
+
+        if (_allowAnyOrigin) return true;
+        string source = sourceOrigin ?? string.Empty;
+        // 绝大多数消息来自同一文档：命中上一条来源时直接复用判定结果
+        if (_lastSourceOrigin is not null && string.Equals(_lastSourceOrigin, source, StringComparison.Ordinal))
+            return _lastSourceAllowed;
+
+        string normalizedSource = WebViewBridgeProtocol.NormalizeOrigin(source);
+        bool ok = normalizedSource.Length > 0 && _allowedOriginSet!.Contains(normalizedSource);
+        _lastSourceOrigin = source;
+        _lastSourceAllowed = ok;
+        return ok;
     }
 
     void IWebViewEvents.OnNewWindowRequested(WebNewWindowRequestedEventArgs e)
@@ -936,14 +995,6 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
         var args = new WebProcessTerminatedEventArgs(kind);
         ProcessTerminated?.Invoke(args);
         if (args.ShouldReload && _state == WebViewState.Ready) _instance?.Reload();
-    }
-
-    static IReadOnlyList<string> CopyOrigins(IList<string> list)
-    {
-        if (list.Count == 0) return Array.Empty<string>();
-        var arr = new string[list.Count];
-        for (int i = 0; i < list.Count; i++) arr[i] = list[i];
-        return arr;
     }
 
     // ------------------------------------------------------------ Dispose
