@@ -30,6 +30,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     readonly X11Window? _owner;
     readonly X11Visual _visual;
     readonly bool _ownsVisual;
+    readonly bool _transparentRequested;
     readonly X11DragDropTarget _dragDropTarget;
     X11DragSource? _dragSource;
     X11NativeViewHostManager? _nativeViewHost;
@@ -118,6 +119,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         }
         _visual = visual;
         _ownsVisual = ownsVisual;
+        _transparentRequested = options.TransparentBackground;
 
         // 初始状态 / 置顶 / 任务栏可见性：映射前写入 _NET_WM_STATE 属性（EWMH 要求映射后改用 ClientMessage）
         _windowState = options.State;
@@ -660,7 +662,9 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     public override WindowCapabilities Capabilities =>
         WindowCapabilities.StandardDesktop
-        | (_ownsVisual || _platform.HasCompositor ? WindowCapabilities.TransparentBackground : WindowCapabilities.None);
+        | ((_transparentRequested ? _ownsVisual : _platform.HasCompositor)
+            ? WindowCapabilities.TransparentBackground
+            : WindowCapabilities.None);
 
     public override void SetSizeConstraints(double? minWidth, double? minHeight, double? maxWidth, double? maxHeight)
     {

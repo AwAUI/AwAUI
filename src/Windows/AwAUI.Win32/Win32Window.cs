@@ -29,6 +29,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     readonly bool _borderless;
     bool _resizable;
     bool _inBorderlessResize;
+    int _lastCornerPreference = -1;
     readonly WindowState _initialState;
     readonly bool _topmost;
     readonly bool _canActivate;
@@ -154,6 +155,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (hwnd == IntPtr.Zero)
             throw new InvalidOperationException($"CreateWindowExW failed, error {Marshal.GetLastWin32Error()}.");
         _hwnd = hwnd;
+        ApplyBorderlessCornerPreference(_initialState);
         // 拖放目标注册推迟到首帧绘制之后，避免启动路径加载 ole32/combase 与 RegisterDragDrop COM 初始化。
 
         // 窗口创建后才能知道它所在显示器的 DPI：据此把逻辑客户区尺寸换算为窗口尺寸，并按要求放置
@@ -349,6 +351,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (monitor != IntPtr.Zero && User32.GetMonitorInfoW(monitor, &info) != 0) bounds = info.rcMonitor;
 
         _fullScreen = true;
+        ApplyBorderlessCornerPreference(AwAUI.Platform.WindowState.FullScreen);
         User32.SetWindowPos(_hwnd, HWND_TOP, bounds.Left, bounds.Top, bounds.Width, bounds.Height,
             SWP_FRAMECHANGED | SWP_NOACTIVATE);
         UpdateClientSize();
@@ -361,6 +364,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (!_fullScreen || _closed) return;
         _fullScreen = false;
         SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(_savedStyle));
+        ApplyBorderlessCornerPreference(WindowState);
         User32.SetWindowPos(_hwnd, IntPtr.Zero, _savedRect.Left, _savedRect.Top, _savedRect.Width, _savedRect.Height,
             SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         UpdateClientSize();
@@ -1149,11 +1153,36 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (info->ptMaxTrackSize.Y < info->ptMinTrackSize.Y) info->ptMaxTrackSize.Y = info->ptMinTrackSize.Y;
     }
 
+    /// <summary>无边框顶层窗口在 Windows 11 下的 DWM 圆角偏好：正常态圆角，最大化/全屏还原直角。</summary>
+    internal static int ResolveBorderlessCornerPreference(AwAUI.Platform.WindowState state) =>
+        state is AwAUI.Platform.WindowState.Maximized or AwAUI.Platform.WindowState.FullScreen
+            ? DWMWCP_DONOTROUND
+            : DWMWCP_ROUND;
+
+    /// <summary>
+    /// Windows 11 下对无边框（WS_POPUP）窗口显式请求 DWM 原生圆角与阴影；
+    /// 最大化或全屏时切回直角。Windows 10 不支持该属性时静默忽略。
+    /// </summary>
+    void ApplyBorderlessCornerPreference(AwAUI.Platform.WindowState state)
+    {
+        if (!_borderless || _closed || _hwnd == IntPtr.Zero) return;
+        int preference = ResolveBorderlessCornerPreference(state);
+        if (preference == _lastCornerPreference) return;
+        _lastCornerPreference = preference;
+        try
+        {
+            _ = Dwmapi.DwmSetWindowAttribute(_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &preference, (uint)sizeof(int));
+        }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
+    }
+
     /// <summary>用户经标题栏/系统菜单改变状态（WM_SIZE）、或平台进入/退出全屏时报告。</summary>
     void RaiseStateChangedIfNeeded()
     {
         if (_closed || _hwnd == IntPtr.Zero) return;
         var state = WindowState;
+        ApplyBorderlessCornerPreference(state);
         if (state == _lastReportedState) return;
         _lastReportedState = state;
         (Events as IWindowStateEvents)?.OnWindowStateChanged(state);

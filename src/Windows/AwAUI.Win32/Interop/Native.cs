@@ -254,12 +254,15 @@ internal static unsafe class Ole32
 }
 
 /// <summary>dwmapi.dll：Windows Vista+。</summary>
-internal static class Dwmapi
+internal static unsafe class Dwmapi
 {
     [DllImport("dwmapi.dll", ExactSpelling = true)] public static extern int DwmFlush();
     /// <summary>当前强调色（0xAARRGGBB）与不透明混合量。</summary>
     [DllImport("dwmapi.dll", ExactSpelling = true)]
     public static extern int DwmGetColorizationColor(out uint colorizationColor, out int colorizationOpaqueBlend);
+    /// <summary>设置 DWM 窗口属性（如 Windows 11 的圆角偏好 DWMWA_WINDOW_CORNER_PREFERENCE）。</summary>
+    [DllImport("dwmapi.dll", ExactSpelling = true)]
+    public static extern int DwmSetWindowAttribute(IntPtr hwnd, uint dwAttribute, void* pvAttribute, uint cbAttribute);
 }
 
 /// <summary>Windows SDK 常量（winuser.h / wingdi.h / shellscalingapi.h）。</summary>
@@ -306,6 +309,13 @@ internal static class Const
     public const uint SWP_FRAMECHANGED = 0x0020;
     public const uint SWP_SHOWWINDOW = 0x0040;
     public const uint SWP_HIDEWINDOW = 0x0080;
+
+    // DWM 窗口圆角偏好（Windows 11 Build 22000+；低版本返回 E_INVALIDARG，调用方忽略）
+    public const uint DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+    public const int DWMWCP_DEFAULT = 0;
+    public const int DWMWCP_DONOTROUND = 1;
+    public const int DWMWCP_ROUND = 2;
+    public const int DWMWCP_ROUNDSMALL = 3;
 
     public static readonly IntPtr HWND_TOP = IntPtr.Zero;
     public static readonly IntPtr HWND_TOPMOST = new(-1);
