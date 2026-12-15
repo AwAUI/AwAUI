@@ -28,7 +28,9 @@ AWAUI_BENCH_GPU_GLASS=1 dotnet test tests/AwAUI.Rhi.Metal.Tests -c Release -f ne
   --filter 'FullyQualifiedName~LiquidGlassGpuBenchmarks' --logger 'console;verbosity=detailed'
 ```
 
-输出独立玻璃通道和含背景捕获、合成的整帧 GPU 时间戳（预热后 p50 / p90）。不包含 CPU 等待或像素回读；不是 CI 耗时断言。A/B 测量应在同一设备上多轮交替跑，避免把系统负载波动当作收益。
+输出独立玻璃通道和整帧 GPU 时间戳（预热后 p50 / p90）。支持 Metal stage-boundary 计数器的设备上，`Measure_backdrop_frame_stages` 还会在同一命令缓冲中分别测量蒙版上传、背景绘制、背景捕获、折射和最终合成。只有需要上传蒙版时才有上传编码器；命中缓存时这项为零。色散增量用同一采样范围和几何下开/关色散的玻璃通道配对差值，不受捕获范围变化影响。
+
+绘制阶段报告 fragment 时间，而非从顶点开始到片元结束（这些区间可以重叠）；各阶段的 p50 不应相加作为整帧时间。整帧计时不包括 CPU 等待、窗口呈现或像素回读，也不是 CI 耗时断言。A/B 测量应在同一设备上多轮交替跑，避免把系统负载波动当作收益。
 
 ## 与某个历史提交对比（A/B）
 

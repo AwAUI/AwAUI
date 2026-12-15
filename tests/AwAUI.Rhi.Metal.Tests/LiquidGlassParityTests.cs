@@ -187,6 +187,54 @@ public class LiquidGlassParityTests
         AssertParity(dc.Finish(), Width, Height, 2, "liquid-glass-reflected-skewed@2x");
     }
 
+    [MetalTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Rotated_backdrop_reuses_mask_without_reusing_background(bool opaque)
+    {
+        lock (MetalTestSupport.Lock)
+        {
+            var device = MetalTestSupport.Backend.Device;
+            var size = new PixelSize(1280, 360); // Wider than a regular mask atlas page.
+            var window = new PixelRect(0, 0, size.Width, size.Height);
+            var clear = opaque ? Color.White : Color.Transparent;
+            using var backend = new GpuRenderBackend(device, ownsDevice: false);
+            using var target = (GpuRenderTarget)backend.CreateOffscreenTarget(size, 1);
+            var options = new RenderOptions(clear);
+            var filter = new Filter(FilterOperation.Refract(100, 17, 0.4f), FilterOperation.Specular(0.7f, -39, 3));
+            target.Render(Scene(Color.Black, 0.025f), options);
+            long coldUpload = target.LastFrameStats!.UploadBytes;
+            target.Render(Scene(Color.Black, 0.025f), options); // Repetition promotes the large mask.
+            CompareToFresh(new Color(0, 0, 1, opaque ? 1f : 0.55f), 0.025f);
+            Assert.True(coldUpload - target.LastFrameStats!.UploadBytes > 1024 * 200);
+            CompareToFresh(new Color(1, 0, 0, opaque ? 1f : 0.75f), 0.05f); // Changes to the transform must invalidate the mask key.
+
+            DisplayList Scene(Color color, float angle)
+            {
+                var dc = new DrawingContext();
+                for (int i = 0; i < 80; i++)
+                    dc.FillRect(new Rect(i * 16, 0, 8, size.Height), color);
+                dc.Transform(Matrix3x2.CreateRotation(angle, new Vector2(size.Width / 2f, size.Height / 2f)));
+                dc.DrawBackdrop(new RoundRect(new Rect(60, 45, 1140, 270), 45), filter, opaque ? 1f : 0.75f);
+                return dc.Finish();
+            }
+
+            void CompareToFresh(Color color, float angle)
+            {
+                var list = Scene(color, angle);
+                target.Render(list, options);
+                using var freshBackend = new GpuRenderBackend(device, ownsDevice: false);
+                using var fresh = freshBackend.CreateOffscreenTarget(size, 1);
+                fresh.Render(list, options);
+                var expected = new byte[size.Width * size.Height * 4];
+                var actual = new byte[expected.Length];
+                fresh.ReadPixels(window, expected, PixelFormat.Rgba8888);
+                target.ReadPixels(window, actual, PixelFormat.Rgba8888);
+                Assert.True(expected.AsSpan().SequenceEqual(actual), "Cached backdrop mask changed the rendered pixels.");
+            }
+        }
+    }
+
     const string Css = """
         root { background-color: #0b1020; }
         .page { position: relative; width: 360px; height: 240px; }

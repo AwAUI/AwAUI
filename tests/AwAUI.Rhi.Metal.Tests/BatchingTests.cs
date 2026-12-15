@@ -396,6 +396,42 @@ public class BatchingTests
     }
 
     [Fact]
+    public void Backdrop_clip_promotes_only_after_repetition_and_expires_with_its_atlas_page()
+    {
+        using var atlas = new MaskAtlas(null, pageSize: 64);
+        using var luts = new GradientLuts(null);
+        var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null);
+        var graph = new FrameGraph();
+        var full = new PixelRect(0, 0, 220, 180);
+        var filter = new Filter(FilterOperation.Refract(14, 8, 0.3f));
+
+        var first = Record(1, 0.05f);
+        Assert.True(first.IsTransient);
+        var changed = Record(2, 0.06f);
+        Assert.True(changed.IsTransient);
+        Assert.Equal(0, atlas.CachedLargePageCount);
+        var promoted = Record(3, 0.06f);
+        Assert.False(promoted.IsTransient);
+        Assert.Same(promoted, Record(4, 0.06f));
+        Assert.Equal(0, recorder.FrameWork);
+        Assert.True(Record(13, 0.06f).IsTransient);
+        Assert.Equal(0, atlas.CachedLargePageCount);
+
+        AtlasPage Record(long frame, float angle)
+        {
+            var dc = new DrawingContext();
+            dc.Transform(Matrix3x2.CreateRotation(angle));
+            dc.DrawBackdrop(new RoundRect(new Rect(30, 30, 140, 90), 16), filter);
+            atlas.BeginFrame(frame);
+            luts.BeginFrame(frame);
+            recorder.Record(dc.Finish(), graph, full, full, 1, frame, null);
+            var page = Assert.IsType<DrawFrameOp>(graph.Main.Ops[^1]).Clip;
+            atlas.EndFrame();
+            return Assert.IsType<AtlasPage>(page);
+        }
+    }
+
+    [Fact]
     public void Large_blur_nine_slice_shadow_exceeding_atlas_budget_skips_cpu_rasterization()
     {
         var rasterizer = new Rasterizer();

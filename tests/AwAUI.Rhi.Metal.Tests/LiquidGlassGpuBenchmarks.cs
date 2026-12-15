@@ -92,17 +92,20 @@ public sealed class LiquidGlassGpuBenchmarks(ITestOutputHelper output)
         {
             var device = (MetalDevice)MetalTestSupport.Backend.Device;
             if (!MetalPassTimestamps.IsSupported(device))
-                Assert.Skip("This Metal device does not support stage-boundary counters.");
+            {
+                output.WriteLine("This Metal device does not support stage-boundary counters.");
+                return;
+            }
             using var timestamps = new MetalPassTimestamps(device);
             using var target = device.CreateTexture(new GpuTextureDesc(Width, Height, GpuTextureFormat.Bgra8Unorm, GpuTextureUsage.RenderTarget));
             using var pool = new TexturePool(device);
             using var encoder = new FrameEncoder(device, pool);
-            using var atlas = new MaskAtlas(null);
-            using var luts = new GradientLuts(null);
+            using var atlas = new MaskAtlas(device);
+            using var luts = new GradientLuts(device);
             var graph = new FrameGraph();
             var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null, device.Capabilities);
             long frame = 0;
-            var labels = new[] { "background draw", "capture blit", "glass pass", "composite", "encoder span", "command buffer" };
+            var labels = new[] { "mask upload", "background fragment", "capture blit", "glass fragment", "composite fragment", "encoder span", "command buffer" };
             output.WriteLine($"{device.Name}, {Width}x{Height} BGRA8, {Warmup} warmup + {Samples} paired samples per case");
             foreach (var (name, filter) in Cases().Take(2))
             {
@@ -115,8 +118,7 @@ public sealed class LiquidGlassGpuBenchmarks(ITestOutputHelper output)
                     frame++;
                     atlas.BeginFrame(frame);
                     luts.BeginFrame(frame);
-                    recorder.Record(list, graph, Window, Window, 1, frame, null);
-                    atlas.EndFrame();
+                    recorder.Record(list, graph, Window, Window, 1, frame, null, targetOpaque: true);
                     // Keep the capture rectangle, matrices, render targets, and all other uniforms identical.
                     if (variant == 1)
                     {
@@ -130,21 +132,24 @@ public sealed class LiquidGlassGpuBenchmarks(ITestOutputHelper output)
                     if (i >= 0) timestamps.Begin(commands);
                     encoder.Encode(commands, graph, target, GpuLoadAction.Clear, Color.White, atlas, luts, frame);
                     var fence = commands.Submit();
+                    atlas.EndFrame();
                     pool.ReturnAll();
                     fence.Wait();
                     if (i < 0) continue;
                     var passes = timestamps.Resolve();
-                    Assert.Equal(new[] { true, false, true, true }, passes.Select(p => p.Render));
-                    for (int k = 0; k < passes.Length; k++) times[variant, i, k] = passes[k].Milliseconds;
-                    times[variant, i, 4] = (passes.Max(p => p.End) - passes.Min(p => p.Start)) / 1e6;
-                    times[variant, i, 5] = Assert.IsType<TimeSpan>(fence.GpuTime).TotalMilliseconds;
+                    int upload = passes.Length == 5 ? 1 : 0;
+                    if (upload == 1) Assert.False(passes[0].Render);
+                    Assert.Equal(new[] { true, false, true, true }, passes.Skip(upload).Select(p => p.Render));
+                    for (int k = 0; k < passes.Length; k++) times[variant, i, 1 - upload + k] = passes[k].Milliseconds;
+                    times[variant, i, 5] = (passes.Max(p => p.End) - passes.Min(p => p.FirstStageStart)) / 1e6;
+                    times[variant, i, 6] = Assert.IsType<TimeSpan>(fence.GpuTime).TotalMilliseconds;
                 }
                 for (int variant = 0; variant < 2; variant++)
                 for (int k = 0; k < labels.Length; k++)
                     Print(variant == 0 ? name : $"{name} (dispersion off, same capture)", labels[k],
                         Enumerable.Range(0, Samples).Select(i => times[variant, i, k]).ToArray());
                 Print(name, "dispersion increment (paired glass pass delta)",
-                    Enumerable.Range(0, Samples).Select(i => times[0, i, 2] - times[1, i, 2]).ToArray());
+                    Enumerable.Range(0, Samples).Select(i => times[0, i, 3] - times[1, i, 3]).ToArray());
             }
         }
     }

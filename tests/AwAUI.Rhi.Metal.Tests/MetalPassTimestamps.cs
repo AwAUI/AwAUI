@@ -83,13 +83,14 @@ internal sealed unsafe class MetalPassTimestamps : IDisposable
         {
             var (render, first) = _passes[i];
             result[i] = render
-                ? new PassTime(true, Math.Min(ticks[first], ticks[first + 2]), Math.Max(ticks[first + 1], ticks[first + 3]))
-                : new PassTime(false, ticks[first], ticks[first + 1]);
+                ? new PassTime(true, ticks[first + 2], ticks[first + 3], ticks[first])
+                : new PassTime(false, ticks[first], ticks[first + 1], ticks[first]);
+            Assert.True(result[i].End >= result[i].Start, "GPU stage timestamps ran backwards.");
         }
         return result;
     }
 
-    public readonly record struct PassTime(bool Render, ulong Start, ulong End)
+    public readonly record struct PassTime(bool Render, ulong Start, ulong End, ulong FirstStageStart)
     {
         public double Milliseconds => (End - (double)Start) / 1e6;
     }

@@ -130,10 +130,13 @@ internal sealed partial class FrameRecorder
 
     const int MaxCachedNestedClips = 16;
     const int NestedClipEvictFrames = 8;
+    const int MaxCachedBackdropClips = 16;
+    const int BackdropClipEvictFrames = 8;
 
     readonly List<ShadowSlotEntry> _shadowSlots = new();
     readonly List<NestedRoundClipEntry> _nestedRoundClips = new();
     readonly List<NestedMaskRoundClipEntry> _nestedMaskRoundClips = new();
+    readonly List<BackdropClipEntry> _backdropClips = new();
     float[]? _outerClipScratch;
     bool _outerClipScratchPooled;
 
@@ -171,6 +174,9 @@ internal sealed partial class FrameRecorder
         public AtlasSlot Slot;
         public long LastUsed;
     }
+
+    readonly record struct BackdropClipKey(RoundRect Shape, Matrix3x2 Transform, PixelRect OuterBounds, bool AntiAlias);
+    readonly record struct BackdropClipEntry(BackdropClipKey Key, PixelRect MaskRect, AtlasSlot Slot, long LastUsed);
 
     struct ShadowSlotEntry
     {
@@ -505,6 +511,12 @@ internal sealed partial class FrameRecorder
             var e = _nestedMaskRoundClips[i];
             if (!e.Slot.IsValid || e.Key.OuterPage.Generation != e.Key.OuterGeneration || frame - e.LastUsed > NestedClipEvictFrames)
                 _nestedMaskRoundClips.RemoveAt(i);
+        }
+        for (int i = _backdropClips.Count - 1; i >= 0; i--)
+        {
+            var entry = _backdropClips[i];
+            if (frame - entry.LastUsed > BackdropClipEvictFrames || (entry.Slot.Page is not null && !entry.Slot.IsValid))
+                _backdropClips.RemoveAt(i);
         }
         for (int i = 0; i < _clipPoolUsed; i++) _clipPool[i].ClearReferences();
         _clipPoolUsed = 0;
@@ -945,7 +957,7 @@ internal sealed partial class FrameRecorder
         return !PixelRect.RoundOut(dev.Inflate(1f)).Intersect(_state.Clip.Bounds).IsEmpty;
     }
 
-    void ClipRect(Rect rect, bool aa)
+    void ClipRect(Rect rect, bool aa, bool cacheBackdropMask = false)
     {
         if (_state.Ctm.IsScaleTranslate())
         {
@@ -958,8 +970,9 @@ internal sealed partial class FrameRecorder
             }
         }
         var rr = new RoundRect(rect, 0);
-        if (!TryClipShape(rr, aa) && !TryClipNestedRoundRect(rr, aa))
-            ClipPath(VectorPath.FromRect(rect), aa);
+        if (TryClipShape(rr, aa) || TryClipNestedRoundRect(rr, aa)) return;
+        if (cacheBackdropMask) ClipBackdropPath(rr, aa);
+        else ClipPath(VectorPath.FromRect(rect), aa);
     }
 
     /// <summary>
@@ -1421,6 +1434,62 @@ internal sealed partial class FrameRecorder
         }
     }
 
+    // 背景内容每帧仍重新捕获；只复用最终合成用的 A8 覆盖率。外层若有蒙版或解析形状，沿用原光栅化路径。
+    void ClipBackdropPath(in RoundRect shape, bool aa)
+    {
+        var outer = _state.Clip;
+        bool cacheable = !outer.HasMask && outer.ShapeIndex < 0;
+        var key = new BackdropClipKey(shape, _state.Ctm, outer.Bounds, aa);
+        int found = -1;
+        if (cacheable)
+        {
+            for (int i = 0; i < _backdropClips.Count; i++)
+            {
+                var entry = _backdropClips[i];
+                if (!entry.Key.Equals(key)) continue;
+                found = i;
+                if (entry.Slot.IsValid)
+                {
+                    _backdropClips[i] = entry with { LastUsed = _frame };
+                    var hit = RentClip(entry.MaskRect, maskRect: entry.MaskRect);
+                    hit.Slot = entry.Slot;
+                    hit.SlotFrame = _frame;
+                    _state = _state.With(hit);
+                    return;
+                }
+                break;
+            }
+        }
+
+        ClipPath(shape.IsRect ? VectorPath.FromRect(shape.Rect) : VectorPath.FromRoundRect(shape), aa);
+        if (!cacheable || _state.Clip.IsEmpty) return;
+        var clip = _state.Clip;
+        var rect = clip.MaskRect;
+        bool large = rect.Width > _atlas.PageSize || rect.Height > _atlas.PageSize;
+        // 大蒙版首次走临时纹理池，只有后续帧确实复用时才晋升到有上限的持久页（避免旋转动画逐帧新建纹理）。
+        bool promote = found >= 0 && _backdropClips[found].LastUsed != _frame;
+        AtlasSlot cached = default;
+        if (!large || promote)
+        {
+            if (!ClipSlot(clip, out var slot, preferCachedLarge: large))
+            {
+                _state = _state.With(ClipInfo.Empty);
+                return;
+            }
+            if (!slot.Page.IsTransient) cached = slot;
+        }
+        var updated = new BackdropClipEntry(key, rect, cached, _frame);
+        if (found >= 0) _backdropClips[found] = updated;
+        else if (_backdropClips.Count < MaxCachedBackdropClips) _backdropClips.Add(updated);
+        else
+        {
+            int oldest = 0;
+            for (int i = 1; i < _backdropClips.Count; i++)
+                if (_backdropClips[i].LastUsed < _backdropClips[oldest].LastUsed) oldest = i;
+            _backdropClips[oldest] = updated;
+        }
+    }
+
     void ClipPath(VectorPath path, bool aa)
     {
         var clip = _state.Clip;
@@ -1481,7 +1550,7 @@ internal sealed partial class FrameRecorder
     }
 
     /// <summary>裁剪蒙版在图集中的位置（本帧第一次用到时量化为 8 位并上传，上传后立即归还浮点临时缓冲）。</summary>
-    bool ClipSlot(ClipInfo clip, out AtlasSlot slot)
+    bool ClipSlot(ClipInfo clip, out AtlasSlot slot, bool preferCachedLarge = false)
     {
         if (clip.SlotFrame == _frame && clip.Slot.IsValid)
         {
@@ -1499,7 +1568,8 @@ internal sealed partial class FrameRecorder
             return true;
         }
         var r = src.MaskRect;
-        if (!Allocate(r.Width, r.Height, out slot)) return false;
+        if (!(preferCachedLarge && _atlas.TryAllocateCachedLarge(r.Width, r.Height, out slot))
+            && !Allocate(r.Width, r.Height, out slot)) return false;
         var data = slot.Page.Shadow;
         var mask = src.Mask!;
         int stride = slot.Page.Width;
@@ -2782,6 +2852,7 @@ internal sealed partial class FrameRecorder
         _shadowSlots.Clear();
         _nestedRoundClips.Clear();
         _nestedMaskRoundClips.Clear();
+        _backdropClips.Clear();
         _shadows.ClearCache();
         s_clipMaskPool.Clear();
         _lastClipMaskRentFrame = -1;
@@ -3460,8 +3531,8 @@ internal sealed partial class FrameRecorder
 
         // 形状作为裁剪：解析的圆角矩形或蒙版（与软件后端的覆盖率相同的算法）
         var saved = _state;
-        if (c.Shape.IsRect) ClipRect(c.Shape.Rect, aa);
-        else if (!TryClipShape(c.Shape, aa)) ClipPath(VectorPath.FromRoundRect(c.Shape), aa);
+        if (c.Shape.IsRect) ClipRect(c.Shape.Rect, aa, cacheBackdropMask: true);
+        else if (!TryClipShape(c.Shape, aa)) ClipBackdropPath(c.Shape, aa);
         var shapeClip = _state.Clip;
         _state = saved;
         var bounds = area.Intersect(shapeClip.Bounds).Intersect(tail.OutputRect);
