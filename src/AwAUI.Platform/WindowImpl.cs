@@ -141,6 +141,12 @@ public abstract class WindowImpl : IDisposable
     /// <summary>向用户请求注意（任务栏闪烁 / Dock 弹跳 / _NET_WM_STATE_DEMANDS_ATTENTION）；传 <see cref="WindowAttentionKind.None"/> 取消。</summary>
     public virtual void RequestAttention(WindowAttentionKind kind) { }
 
+    /// <summary>
+    /// 尝试获取底层平台原生窗口句柄（Win32 <c>HWND</c>、X11 <c>XID</c>/<c>Display*</c>、macOS <c>NSWindow</c>、Wayland <c>wl_surface</c> 等）。
+    /// 无原生窗口句柄或窗口已关闭时返回 <c>null</c>。
+    /// </summary>
+    public virtual PlatformHandle? TryGetPlatformHandle() => null;
+
     public virtual T? GetFeature<T>() where T : class => this as T;
 
     public virtual void Dispose() => Close();

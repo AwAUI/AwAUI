@@ -117,11 +117,27 @@ Call `mainWindow.BringToFront()` to unhide, restore from minimized state, and ac
 
 Check `Window.Capabilities` (`WindowCapabilities` flags) for platform-specific behavior (e.g., Wayland prohibits client-specified coordinates and `Topmost`):
 
-- **Runtime geometry & constraints**: `Resize(Size)`, `MinWidth` / `MinHeight` / `MaxWidth` / `MaxHeight`, `Resizable`, `BeginDragResize(WindowResizeEdge)`.
+- **Runtime geometry & constraints**: `Resize(Size)`, `MinWidth` / `MinHeight` / `MaxWidth` / `MaxHeight`, `Resizable`, `BeginDragResize(WindowResizeEdge)`. On Linux X11, entering `WindowState.FullScreen` automatically relaxes `WM_NORMAL_HINTS` fixed-size locks (`Resizable = false`) before requesting `_NET_WM_STATE_FULLSCREEN` (ensuring compatibility with strict reparenting WMs such as Kylin UKUI / `ukwm`) and restores the pre-fullscreen fixed size on exit.
 - **Multi-monitor helpers**: `CurrentScreen`, `CenterOnScreen(Screen?)`, `CenterOnOwner()`, `EnsureOnScreen(Screen?)`.
 - **Restore placement**: `GetPlacement()` returns a `WindowPlacement` capturing normal-state bounds even while maximized/minimized; `ApplyPlacement(placement, ensureOnScreen: true)` restores and clamps it into a visible monitor working area.
 - **User attention**: `RequestAttention(WindowAttentionKind.Informational | Critical | None)` (Win32 `FlashWindowEx`, macOS Dock bounce, X11 `_NET_WM_STATE_DEMANDS_ATTENTION`, Wayland `xdg_activation_v1`).
-- **Non-activating windows (`WindowCapabilities.NoActivate`)**: Set `WindowOptions.ShowActivated = false` to show without stealing focus on open, or `WindowOptions.CanActivate = false` so pointer/touch clicks interact with the window without activating it (Win32 `WS_EX_NOACTIVATE` + `WM_MOUSEACTIVATE` returning `MA_NOACTIVATE` + `SW_SHOWNOACTIVATE`).
+- **Non-activating windows (`WindowCapabilities.NoActivate`)**: Set `WindowOptions.ShowActivated = false` to show without stealing focus on open, or `WindowOptions.CanActivate = false` so pointer/touch clicks interact with the window without activating it:
+  - **Win32**: `WS_EX_NOACTIVATE` + `WM_MOUSEACTIVATE` returning `MA_NOACTIVATE` + `SW_SHOWNOACTIVATE`.
+  - **macOS**: `NSPanel` with `NSWindowStyleMaskNonactivatingPanel`, `canBecomeKeyWindow`/`canBecomeMainWindow = NO`, and `orderFrontRegardless`.
+  - **Linux X11**: ICCCM `WM_HINTS` (`InputHint`, `input = 0`) + EWMH `_NET_WM_USER_TIME = 0` before mapping.
+- **Native platform handle interop (`TryGetPlatformHandle()`)**: Call `window.TryGetPlatformHandle()` (or `WindowImpl.TryGetPlatformHandle()`) after the window is shown to retrieve a `PlatformHandle` (`Handle`, `HandleDescriptor`, and optional `DisplayHandle`) for OS interop (e.g., tablet/touch keyboard queries, COM/Win32 styling, or native hardware surfaces):
+  - **Win32**: `HWND`
+  - **X11**: `XID` + `Display*` (`DisplayHandle`)
+  - **macOS**: `NSWindow`
+  - **Wayland**: `wl_surface` + `wl_display` (`DisplayHandle`)
+  - **GTK**: `GtkWindow`
+
+```csharp
+if (mainWindow.TryGetPlatformHandle() is { IsValid: true } platformHandle)
+{
+    Console.WriteLine($"{platformHandle.HandleDescriptor}: 0x{platformHandle.Handle:X}");
+}
+```
 
 ---
 

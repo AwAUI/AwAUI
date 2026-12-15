@@ -203,7 +203,19 @@ internal sealed class GlyphCache
     }
 
     public int MaxEntries { get; }
-    public long MaxBytes { get; }
+    public long MaxBytes { get; private set; }
+
+    /// <summary>动态调整字形缓存字节上限，并立即淘汰最久未用的条目直至满足新上限。</summary>
+    public void SetMaxBytes(long maxBytes)
+    {
+        if (maxBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        MaxBytes = maxBytes;
+        while (Bytes > MaxBytes && _tail is not null)
+        {
+            Remove(_tail);
+            Evictions++;
+        }
+    }
 
     public int Count => _map.Count;
     public long Bytes { get; private set; }

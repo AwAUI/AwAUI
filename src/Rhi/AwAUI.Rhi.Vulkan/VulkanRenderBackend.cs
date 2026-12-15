@@ -87,6 +87,7 @@ public sealed class VulkanRenderBackend : RenderBackend
             if (_software is null)
             {
                 _software = new SoftwareRenderBackend();
+                if (_cacheOptions is not null) _software.ConfigureCacheOptions(_cacheOptions);
                 _software.Degraded += ReportDegradation;
             }
             return _software;
@@ -110,6 +111,7 @@ public sealed class VulkanRenderBackend : RenderBackend
 
     void AttachGpu(GpuRenderBackend gpu)
     {
+        if (_cacheOptions is not null) gpu.ConfigureCacheOptions(_cacheOptions);
         gpu.Degraded += ReportDegradation;
         gpu.Device.DeviceLost += OnDeviceLost;
         _gpu = gpu;
@@ -172,12 +174,26 @@ public sealed class VulkanRenderBackend : RenderBackend
 
     public override void InvalidateDeviceResources() => _gpu?.InvalidateDeviceResources();
 
+    RenderCacheOptions? _cacheOptions;
+
     public override void TrimMemory(bool aggressive = false)
     {
         if (_disposed) return;
         if (_fallbackReason is null) _gpu?.TrimMemory(aggressive);
         _software?.TrimMemory(aggressive);
     }
+
+    public override void ConfigureCacheOptions(RenderCacheOptions options)
+    {
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        if (_disposed) return;
+        _cacheOptions = options.Clone();
+        _gpu?.ConfigureCacheOptions(_cacheOptions);
+        _software?.ConfigureCacheOptions(_cacheOptions);
+    }
+
+    public override RenderCacheMetrics? GetCacheMetrics() =>
+        _disposed ? null : (_fallbackReason is null ? _gpu?.GetCacheMetrics() : _software?.GetCacheMetrics());
     public override T? GetFeature<T>() where T : class =>
         this as T ?? (!_disposed && _fallbackReason is null ? _gpu?.GetFeature<T>() : null);
 

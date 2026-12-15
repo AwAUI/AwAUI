@@ -28,7 +28,33 @@ public sealed class SoftwareRenderBackend : RenderBackend
 
     public override RenderTarget CreateOffscreenTarget(PixelSize size, double scale) => new BitmapRenderTarget(this, size, scale);
 
-    internal RasterContext CreateContext() => new(ReportDegradation);
+    RenderCacheOptions? _cacheOptions;
+
+    internal RasterContext CreateContext()
+    {
+        var context = new RasterContext(ReportDegradation);
+        if (_cacheOptions is not null) context.ApplyCacheOptions(_cacheOptions);
+        return context;
+    }
+
+    /// <inheritdoc />
+    public override void ConfigureCacheOptions(RenderCacheOptions options)
+    {
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        _cacheOptions = options.Clone();
+    }
+
+    /// <inheritdoc />
+    public override RenderCacheMetrics? GetCacheMetrics() => new RenderCacheMetrics
+    {
+        TotalTextureBytes = null,
+        ImageCacheBytes = 0,
+        ImageCacheBudgetBytes = _cacheOptions?.MaxRasterImageCacheBytes is long img && img > 0 ? img : RasterContext.ImageCacheBudget,
+        RetainedLayerBytes = 0,
+        RetainedLayerBudgetBytes = 0,
+        GlyphCacheBytes = 0,
+        GlyphCacheBudgetBytes = _cacheOptions?.MaxGlyphCacheBytes is long glyph && glyph > 0 ? glyph : GlyphCache.DefaultMaxBytes,
+    };
 
     int _rasterThreads;
 

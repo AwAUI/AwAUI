@@ -321,6 +321,12 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     public bool ShowActivated => Options.ShowActivated;
     public bool CanActivate => Options.CanActivate;
 
+    /// <summary>测试用原生句柄模拟值；默认为 null。</summary>
+    public PlatformHandle? MockPlatformHandle { get; set; }
+
+    /// <inheritdoc />
+    public override PlatformHandle? TryGetPlatformHandle() => IsClosed ? null : MockPlatformHandle;
+
     /// <summary>拖动请求次数（<see cref="BeginDragMove"/>）。</summary>
     public int DragMoveCount { get; private set; }
 

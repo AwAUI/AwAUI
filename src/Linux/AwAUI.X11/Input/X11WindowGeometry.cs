@@ -88,4 +88,53 @@ internal static class X11WindowGeometry
         if (value > int.MaxValue) return int.MaxValue;
         return (int)value;
     }
+
+    /// <summary>
+    /// 计算 <c>WM_NORMAL_HINTS</c> 的最小 / 最大尺寸约束（像素）。
+    /// 全屏状态下主动解除 <c>PMinSize</c> / <c>PMaxSize</c> 锁定（即使 <paramref name="resizable"/> 为 false），
+    /// 避免 <c>ukwm</c>（Kylin UKUI）、Mutter、KWin 等严格重父化窗口管理器拒绝将固定尺寸窗口扩展为全屏。
+    /// </summary>
+    public static X11SizeConstraints ComputeSizeConstraints(
+        bool resizable,
+        WindowState state,
+        PixelSize normalClientPx,
+        double? minWidth,
+        double? minHeight,
+        double? maxWidth,
+        double? maxHeight,
+        double scale)
+    {
+        if (state == WindowState.FullScreen)
+            return default;
+
+        bool fixedSize = !resizable;
+        bool hasMin = fixedSize || minWidth.HasValue || minHeight.HasValue;
+        bool hasMax = fixedSize || maxWidth.HasValue || maxHeight.HasValue;
+        int resolvedMinW = 1, resolvedMinH = 1;
+        if (hasMin)
+        {
+            resolvedMinW = fixedSize ? Math.Max(1, normalClientPx.Width) : ToPixelExtent(minWidth ?? 1, scale);
+            resolvedMinH = fixedSize ? Math.Max(1, normalClientPx.Height) : ToPixelExtent(minHeight ?? 1, scale);
+        }
+
+        int resolvedMaxW = 32767, resolvedMaxH = 32767;
+        if (hasMax)
+        {
+            resolvedMaxW = fixedSize ? Math.Max(1, normalClientPx.Width) : maxWidth is double mw ? ToPixelExtent(mw, scale) : 32767;
+            resolvedMaxH = fixedSize ? Math.Max(1, normalClientPx.Height) : maxHeight is double mh ? ToPixelExtent(mh, scale) : 32767;
+            if (resolvedMaxW < resolvedMinW) resolvedMaxW = resolvedMinW;
+            if (resolvedMaxH < resolvedMinH) resolvedMaxH = resolvedMinH;
+        }
+
+        return new X11SizeConstraints(hasMin, hasMax, resolvedMinW, resolvedMinH, resolvedMaxW, resolvedMaxH);
+    }
 }
+
+/// <summary>计算出的 X11 <c>WM_NORMAL_HINTS</c> 尺寸约束。</summary>
+internal readonly record struct X11SizeConstraints(
+    bool HasMin,
+    bool HasMax,
+    int MinWidth,
+    int MinHeight,
+    int MaxWidth,
+    int MaxHeight);

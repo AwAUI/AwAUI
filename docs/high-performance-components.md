@@ -49,7 +49,27 @@ For list/table sort and reorder transitions:
   - **Avoid nested rounded clips, uncached `ClipPath`, and animation `PushLayer`s**: pass `antiAlias: false` to axis-aligned viewport `ClipRect` calls when animating sub-pixel coordinates so inner `ClipRoundRect`s remain single-layer analytic SDF clips; pre-render low-frequency curves (e.g., 2 Hz scrolling sparklines) into a reusable `Bitmap` (`GetRow` + `Invalidate()`) and crop with `DrawImage(bmp, srcRect, dstRect)` instead of per-frame `ClipPath`/`StrokePath`; multiply color alpha directly instead of `PushLayer(new LayerOptions(opacity))` when group isolation isn't required.
 - **Skip off-screen animation ticks with `GetBoundingClientRect()`** (not `BoundingRect`, which omits scroll container offsets) so scrolled-out surfaces pause cleanly.
 
-## 5. Virtualize Large Data & Verify Performance in CI
+## 5. GPU / Render Resource Cache Budgets & Memory Reclamation
+
+On low-VRAM industrial PCs, integrated GPUs, or long-running desktop apps that swap heavy diagrams or media views, cap render caches up front via `AwAppBuilder.UseRenderCacheOptions(...)` and reclaim idle buffers on demand:
+
+```csharp
+AwAppBuilder.Create()
+    .UsePlatformDetect()
+    .UseGpuRenderer()
+    .UseRenderCacheOptions(cache =>
+    {
+        cache.MaxGpuResourceBytes = 32L << 20; // Splits 60% GPU image cache / 40% retained layer cache
+        cache.MaxGlyphCacheBytes = 4L << 20;   // Caps glyph mask LRU cache
+    })
+    .Run<MyApp>(args);
+```
+
+- Override `MaxGpuImageCacheBytes`, `MaxGpuLayerCacheBytes`, `MaxRasterImageCacheBytes`, and `MaxGlyphCacheBytes` individually when needed; budgets also apply to deferred-init GPU backends (`D3D11`, `GLES`, `Vulkan`) and independent-thread windows.
+- Call `host.TrimMemory(aggressive: false)` on window background/idle or `host.TrimMemory(aggressive: true)` when tearing down a heavy screen to flush retained layers, transient texture pools, and cached image textures.
+- Monitor live cache usage vs. configured budgets in DevTools (**F12 → Memory**, `Resources.getMemory`).
+
+## 6. Virtualize Large Data & Verify Performance in CI
 
 - Virtualize collections over ~100 rows (`Virtualizer` / `ItemsRepeater`) and bound any per-row `Ref<Element>` caches.
 - Honor `IReducedMotionPreference` by jumping directly to target states with zero timers when reduced motion is active.

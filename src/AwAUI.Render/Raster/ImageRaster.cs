@@ -221,9 +221,17 @@ internal sealed class ImageLruCache<T> where T : class
     /// <summary>条目数上限（小图的 mip 只有几个字节，只按字节计不能限制条目数与每帧扫描的代价）。</summary>
     public const int MaxEntries = 4096;
 
-    public long BudgetBytes { get; }
+    public long BudgetBytes { get; private set; }
     public long Bytes { get; private set; }
     public int Count => _map.Count;
+
+    /// <summary>动态调整缓存字节预算，并立即按新预算淘汰非当前帧条目。</summary>
+    public void SetBudgetBytes(long budgetBytes)
+    {
+        if (budgetBytes <= 0) throw new ArgumentOutOfRangeException(nameof(budgetBytes));
+        BudgetBytes = budgetBytes;
+        Shrink(BudgetBytes);
+    }
 
     /// <summary>构造过的条目数（诊断与测试）。</summary>
     public long Builds { get; private set; }

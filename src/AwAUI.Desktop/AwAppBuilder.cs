@@ -41,6 +41,7 @@ public sealed class AwAppBuilder : IDisposable
     bool _explicitPlatform;
     bool _ownsPlatform;
     RenderBackend? _renderer;
+    RenderCacheOptions? _cacheOptions;
     TextEngine? _textEngine;
     // DevTools 用延迟委托保存：未调用 UseDevTools 时，对 EnableDevTools 的引用在裁剪阶段不可达，
     // 整个 Diagnostics / 协议栈不会进入 NativeAOT 产物。
@@ -125,6 +126,25 @@ public sealed class AwAppBuilder : IDisposable
         if (_ownsRenderer) _renderer?.Dispose();
         _renderer = renderer;
         _ownsRenderer = false;
+        return this;
+    }
+
+    /// <summary>配置渲染后端的 GPU / 光栅资源缓存预算（例如工控机或低显存设备上限制离屏图片与保留层显存占用）。</summary>
+    public AwAppBuilder UseRenderCacheOptions(RenderCacheOptions options)
+    {
+        ThrowIfDisposed();
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        _cacheOptions = options.Clone();
+        return this;
+    }
+
+    /// <summary>增量配置渲染后端的 GPU / 光栅资源缓存预算。</summary>
+    public AwAppBuilder UseRenderCacheOptions(Action<RenderCacheOptions> configure)
+    {
+        ThrowIfDisposed();
+        if (configure is null) throw new ArgumentNullException(nameof(configure));
+        _cacheOptions ??= new RenderCacheOptions();
+        configure(_cacheOptions);
         return this;
     }
 
@@ -296,7 +316,7 @@ public sealed class AwAppBuilder : IDisposable
             Args = args ?? Array.Empty<string>(),
             ShutdownMode = _shutdownMode,
             IndependentPlatformFactory = _independentPlatformFactory ?? (!_explicitPlatform && platform.SupportsMultipleUiThreads ? DesktopPlatform.Create : null),
-            IndependentRendererFactory = mode => CreateIndependentRenderer(renderer, mode),
+            IndependentRendererFactory = mode => CreateIndependentRenderer(renderer, mode, _cacheOptions),
         };
         lifetime.HostConfigured = ConfigureHostInstance;
         lifetime.IndependentHostConfigured = ConfigureIndependentHostInstance;
@@ -367,11 +387,13 @@ public sealed class AwAppBuilder : IDisposable
     RenderBackend EnsureRenderer()
     {
         if (_renderer is null) ReplaceOwnedRenderer(new SoftwareRenderBackend());
+        if (_cacheOptions is not null) _renderer!.ConfigureCacheOptions(_cacheOptions);
         return _renderer!;
     }
 
-    static RenderBackend CreateIndependentRenderer(RenderBackend primaryRenderer, IndependentWindowRendererMode mode) =>
-        mode switch
+    static RenderBackend CreateIndependentRenderer(RenderBackend primaryRenderer, IndependentWindowRendererMode mode, RenderCacheOptions? cacheOptions)
+    {
+        var renderer = mode switch
         {
             IndependentWindowRendererMode.Software => new SoftwareRenderBackend(),
             IndependentWindowRendererMode.Gpu => DesktopPlatform.CreateRenderer(preferGpu: true),
@@ -379,6 +401,9 @@ public sealed class AwAppBuilder : IDisposable
                 ? DesktopPlatform.CreateRenderer(preferGpu: true)
                 : new SoftwareRenderBackend(),
         };
+        if (cacheOptions is not null) renderer.ConfigureCacheOptions(cacheOptions);
+        return renderer;
+    }
 
     TextEngine EnsureTextEngine() => _textEngine ??= CreateDefaultTextEngine();
 

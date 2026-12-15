@@ -104,6 +104,14 @@ await using var session = await RemoteDevToolsSession.ConnectAsync(
 | `Components.getProps` | Inspects component properties by `componentId`. |
 | `Components.getSourceLocation` | Returns the `.awaui` or `.cs` source file and line location for a component. |
 
+### 5. Performance & Memory Diagnostics (`Perf` / `Resources`)
+
+The built-in **Performance** and **Memory** tabs consume the `Perf` and `Resources` protocol domains:
+
+- `Perf.getMetrics` / `Perf.startRecording` / `Perf.stopRecording` track 1s sliding-window FPS, average/P95/max frame time, stage timings, and process CPU usage.
+- `Resources.getMemory` reports managed heap, working set, GC Gen0/1/2 counts, allocation rate, live `Element`/`Component`/`Bitmap` counts, `displayListBytes`, `textureBytes`, and per-cache usage/budgets in `breakdown` (`renderImageCache` / `renderImageCacheBudget`, `gpuLayerCache` / `gpuLayerCacheBudget`, `glyphCache` / `glyphCacheBudget` — reflecting `AwAppBuilder.UseRenderCacheOptions(...)`).
+- `Resources.takeMemorySnapshot`, `Resources.diffMemorySnapshots`, and `Resources.forceGc` support before/after leak triage directly from the F12 Memory panel.
+
 > [!NOTE]
 > `AwAppBuilder` stores `UseDevTools()` in a lazy delegate so that release builds (including NativeAOT) trim `AwAUI.Diagnostics` and `AwAUI.DevTools` completely when DevTools is not enabled.
 

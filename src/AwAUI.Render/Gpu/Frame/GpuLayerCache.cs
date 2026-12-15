@@ -43,10 +43,33 @@ internal sealed class GpuLayerCache : IDisposable
         BudgetBytes = budgetBytes > 0 ? budgetBytes : DefaultBudgetBytes;
     }
 
-    public long BudgetBytes { get; }
+    public long BudgetBytes { get; private set; }
     public int Count => _entries.Count;
     public long Bytes => _totalBytes;
     internal int RetiredCount => _retired.Count;
+
+    /// <summary>动态调整保留层缓存的显存预算，并立即淘汰超预算的旧条目。</summary>
+    public void SetBudgetBytes(long budgetBytes, long currentFrame)
+    {
+        BudgetBytes = budgetBytes > 0 ? budgetBytes : DefaultBudgetBytes;
+        while (_totalBytes > BudgetBytes && _entries.Count > 0)
+        {
+            LayerId oldestId = default;
+            long oldestFrame = long.MaxValue;
+            bool found = false;
+            foreach (var pair in _entries)
+            {
+                if (!found || pair.Value.LastUsedFrame < oldestFrame)
+                {
+                    oldestId = pair.Key;
+                    oldestFrame = pair.Value.LastUsedFrame;
+                    found = true;
+                }
+            }
+            if (!found) break;
+            Evict(oldestId, currentFrame);
+        }
+    }
 
     public bool TryGet(LayerId id, DisplayList content, Rect contentRect, double scale, long frame, out Entry entry)
     {

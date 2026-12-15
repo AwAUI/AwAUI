@@ -69,6 +69,9 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     WindowState _windowState;
     bool _topmost;
     bool _resizable;
+    readonly bool _canActivate;
+    readonly bool _showActivated;
+    PixelSize _normalClientPx;            // 进入全屏前的非全屏尺寸：退出全屏且 Resizable = false 时按此尺寸恢复锁定
     double? _minWidth;
     double? _minHeight;
     double? _maxWidth;
@@ -90,6 +93,9 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         var px = PixelSize.FromSize(options.Size, scale);
         if (px.IsEmpty) px = new PixelSize(Math.Max(1, px.Width), Math.Max(1, px.Height));
         _clientPx = px;
+        _normalClientPx = px;
+        _canActivate = options.CanActivate;
+        _showActivated = options.ShowActivated && options.CanActivate;
 
         // 所有者（design/04「所有者与模态」）：必须由同一个后端创建，否则按顶层窗口处理
         var owner = options.Owner as X11Window;
@@ -174,6 +180,16 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         SetClassHint();
         SetTitle(options.Title);
         ApplyNormalHints(options, px, startX, startY);
+        if (!_canActivate)
+        {
+            var wmHints = new XWMHints { flags = InputHint, input = 0 };
+            XSetWMHints(_display, _window, &wmHints);
+        }
+        if (!_showActivated && _platform.NetWmUserTime != 0)
+        {
+            long userTimeZero = 0;
+            XChangeProperty(_display, _window, _platform.NetWmUserTime, XA_CARDINAL, 32, PropModeReplace, (byte*)&userTimeZero, 1);
+        }
         if (_preMapStates.Count > 0) WritePreMapStates();
         if (options.Icon is Bitmap icon) SetIcon(icon);
         if (options.Decorations == WindowDecorations.None)
@@ -232,6 +248,10 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     /// <summary>X11 Display 句柄（原生子视图嵌入宿主使用）。</summary>
     public IntPtr DisplayHandle => _display;
+
+    /// <inheritdoc />
+    public override PlatformHandle? TryGetPlatformHandle() =>
+        !_closed && _window != 0 ? new PlatformHandle(unchecked((IntPtr)(long)_window), "XID", _display) : null;
 
     /// <summary>所属 <see cref="X11Platform"/> 实例（供外部事件泵注册使用）。</summary>
     public X11Platform HostPlatform => _platform;
@@ -292,6 +312,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     public override void SetWindowState(WindowState state)
     {
         if (_closed) return;
+        bool wasFullScreen = _windowState == WindowState.FullScreen;
         switch (state)
         {
             case WindowState.Normal:
@@ -315,11 +336,13 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
                     WritePreMapStates();
                 }
                 UpdateState(WindowState.Normal);
+                if (wasFullScreen) ApplyRuntimeSizeHints(_normalClientPx);
                 break;
             case WindowState.Minimized:
                 if (_mapped) SendRootClientMessage(_platform.WmChangeState, IconicState, 0, 0, 0, 0);
                 else _startMinimized = true;
                 UpdateState(WindowState.Minimized);
+                if (wasFullScreen) ApplyRuntimeSizeHints(_normalClientPx);
                 break;
             case WindowState.Maximized:
                 _startMinimized = false;
@@ -337,9 +360,14 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
                     WritePreMapStates();
                 }
                 UpdateState(WindowState.Maximized);
+                if (wasFullScreen) ApplyRuntimeSizeHints(_normalClientPx);
                 break;
             case WindowState.FullScreen:
                 _startMinimized = false;
+                if (!wasFullScreen) _normalClientPx = _clientPx;
+                UpdateState(WindowState.FullScreen);
+                // 先解除 WM_NORMAL_HINTS 固定尺寸约束，再发送全屏请求（兼容 ukwm / Kylin UKUI 等严格重父化 WM）
+                ApplyRuntimeSizeHints();
                 if (_mapped)
                 {
                     RequestNetWmState(_platform.NetWmStateMaximizedVert, false);
@@ -353,7 +381,6 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
                     _preMapStates.Add(_platform.NetWmStateFullscreen);
                     WritePreMapStates();
                 }
-                UpdateState(WindowState.FullScreen);
                 break;
         }
         XFlush(_display);
@@ -361,7 +388,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     public override void Activate()
     {
-        if (_closed) return;
+        if (_closed || !_canActivate) return;
         // EWMH：l0 = 来源（1 = 应用），l1 = 时间戳（选择协议要求真实时间，没有输入事件时为 0）
         SendRootClientMessage(_platform.NetActiveWindow, NetWmMoveresizeSourceApplication, (long)_platform.LastEventTime, 0, 0, 0);
         XFlush(_display);
@@ -413,7 +440,12 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         else if (fullscreen) state = WindowState.FullScreen;
         else if (maximized) state = WindowState.Maximized;
         else state = WindowState.Normal;
+        bool wasFullScreen = _windowState == WindowState.FullScreen;
+        bool fullScreenChanged = wasFullScreen != (state == WindowState.FullScreen);
+        if (state == WindowState.FullScreen && !wasFullScreen)
+            _normalClientPx = _clientPx;
         UpdateState(state);
+        if (fullScreenChanged) ApplyRuntimeSizeHints(wasFullScreen ? _normalClientPx : null);
     }
 
     static bool ContainsAtom(ulong[] atoms, ulong atom)
@@ -479,60 +511,46 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
             hints.y = startY;
         }
 
-        bool fixedSize = !options.Resizable;
-        bool hasMin = fixedSize || options.MinWidth.HasValue || options.MinHeight.HasValue;
-        bool hasMax = fixedSize || options.MaxWidth.HasValue || options.MaxHeight.HasValue;
-        int minWidth = 1, minHeight = 1;
-        if (hasMin)
+        var constraints = X11WindowGeometry.ComputeSizeConstraints(
+            options.Resizable, options.State, px,
+            options.MinWidth, options.MinHeight, options.MaxWidth, options.MaxHeight, RenderScale);
+        if (constraints.HasMin)
         {
             flags |= PMinSize;
-            minWidth = fixedSize ? px.Width : X11WindowGeometry.ToPixelExtent(options.MinWidth ?? 1, RenderScale);
-            minHeight = fixedSize ? px.Height : X11WindowGeometry.ToPixelExtent(options.MinHeight ?? 1, RenderScale);
-            hints.min_width = minWidth;
-            hints.min_height = minHeight;
+            hints.min_width = constraints.MinWidth;
+            hints.min_height = constraints.MinHeight;
         }
-        if (hasMax)
+        if (constraints.HasMax)
         {
             flags |= PMaxSize;
-            int maxWidth = fixedSize ? px.Width : options.MaxWidth is double mw ? X11WindowGeometry.ToPixelExtent(mw, RenderScale) : 32767;
-            int maxHeight = fixedSize ? px.Height : options.MaxHeight is double mh ? X11WindowGeometry.ToPixelExtent(mh, RenderScale) : 32767;
-            // 最小尺寸大于最大尺寸的提示会让部分窗口管理器拒绝调整：以最小尺寸为准
-            if (maxWidth < minWidth) maxWidth = minWidth;
-            if (maxHeight < minHeight) maxHeight = minHeight;
-            hints.max_width = maxWidth;
-            hints.max_height = maxHeight;
+            hints.max_width = constraints.MaxWidth;
+            hints.max_height = constraints.MaxHeight;
         }
         if (flags == 0) return;
         hints.flags = flags;
         XSetWMNormalHints(_display, _window, &hints);
     }
 
-    void ApplyRuntimeSizeHints()
+    void ApplyRuntimeSizeHints(PixelSize? overrideClientPx = null)
     {
         if (_closed) return;
         var hints = new XSizeHints();
         long flags = 0;
-        bool fixedSize = !_resizable;
-        bool hasMin = fixedSize || _minWidth.HasValue || _minHeight.HasValue;
-        bool hasMax = fixedSize || _maxWidth.HasValue || _maxHeight.HasValue;
-        int minWidth = 1, minHeight = 1;
-        if (hasMin)
+        var basePx = overrideClientPx ?? _clientPx;
+        var constraints = X11WindowGeometry.ComputeSizeConstraints(
+            _resizable, _windowState, basePx,
+            _minWidth, _minHeight, _maxWidth, _maxHeight, RenderScale);
+        if (constraints.HasMin)
         {
             flags |= PMinSize;
-            minWidth = fixedSize ? _clientPx.Width : X11WindowGeometry.ToPixelExtent(_minWidth ?? 1, RenderScale);
-            minHeight = fixedSize ? _clientPx.Height : X11WindowGeometry.ToPixelExtent(_minHeight ?? 1, RenderScale);
-            hints.min_width = minWidth;
-            hints.min_height = minHeight;
+            hints.min_width = constraints.MinWidth;
+            hints.min_height = constraints.MinHeight;
         }
-        if (hasMax)
+        if (constraints.HasMax)
         {
             flags |= PMaxSize;
-            int maxWidth = fixedSize ? _clientPx.Width : _maxWidth is double mw ? X11WindowGeometry.ToPixelExtent(mw, RenderScale) : 32767;
-            int maxHeight = fixedSize ? _clientPx.Height : _maxHeight is double mh ? X11WindowGeometry.ToPixelExtent(mh, RenderScale) : 32767;
-            if (maxWidth < minWidth) maxWidth = minWidth;
-            if (maxHeight < minHeight) maxHeight = minHeight;
-            hints.max_width = maxWidth;
-            hints.max_height = maxHeight;
+            hints.max_width = constraints.MaxWidth;
+            hints.max_height = constraints.MaxHeight;
         }
         hints.flags = flags;
         XSetWMNormalHints(_display, _window, &hints);
@@ -611,6 +629,11 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     public override void Show()
     {
         if (_closed) return;
+        if (!_showActivated && _platform.NetWmUserTime != 0)
+        {
+            long userTimeZero = 0;
+            XChangeProperty(_display, _window, _platform.NetWmUserTime, XA_CARDINAL, 32, PropModeReplace, (byte*)&userTimeZero, 1);
+        }
         XMapWindow(_display, _window);
         if (_startMinimized)
         {
@@ -662,6 +685,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     public override WindowCapabilities Capabilities =>
         WindowCapabilities.StandardDesktop
+        | WindowCapabilities.NoActivate
         | ((_transparentRequested ? _ownsVisual : _platform.HasCompositor)
             ? WindowCapabilities.TransparentBackground
             : WindowCapabilities.None);

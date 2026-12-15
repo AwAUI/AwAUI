@@ -178,6 +178,41 @@ public sealed class GpuRenderBackend : RenderBackend
         RetainedLayerMisses = _retainedLayerMisses,
     };
 
+    /// <inheritdoc />
+    public override void ConfigureCacheOptions(RenderCacheOptions options)
+    {
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        if (_disposed) return;
+
+        long? imageBudget = options.MaxGpuImageCacheBytes;
+        long? layerBudget = options.MaxGpuLayerCacheBytes;
+        if (options.MaxGpuResourceBytes is long total && total > 0)
+        {
+            imageBudget ??= Math.Max(1L << 20, (total * 3) / 5);
+            layerBudget ??= Math.Max(1L << 20, total - imageBudget.Value);
+        }
+
+        if (imageBudget is long img && img > 0) _images.SetBudgetBytes(img);
+        if (layerBudget is long lyr && lyr > 0) _layerCache.SetBudgetBytes(lyr, _frame);
+        if (options.MaxGlyphCacheBytes is long glyph && glyph > 0) _glyphs.SetMaxBytes(glyph);
+    }
+
+    /// <inheritdoc />
+    public override RenderCacheMetrics? GetCacheMetrics()
+    {
+        if (_disposed) return null;
+        return new RenderCacheMetrics
+        {
+            TotalTextureBytes = _images.Bytes + _layerCache.Bytes,
+            ImageCacheBytes = _images.Bytes,
+            ImageCacheBudgetBytes = _images.CurrentBudgetBytes,
+            RetainedLayerBytes = _layerCache.Bytes,
+            RetainedLayerBudgetBytes = _layerCache.BudgetBytes,
+            GlyphCacheBytes = _glyphs.Bytes,
+            GlyphCacheBudgetBytes = _glyphs.MaxBytes,
+        };
+    }
+
     internal void NotifyPendingConsumedFrames()
     {
         if (_pendingConsumedFrames.Count == 0) return;

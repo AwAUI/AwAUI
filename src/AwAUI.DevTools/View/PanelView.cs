@@ -1864,6 +1864,13 @@ internal sealed class MemoryView : Component
             MetricRow("Loaded Fonts", _m.MemoryFonts.Count.ToString(CultureInfo.InvariantCulture)),
         };
 
+        if (mem is not null)
+        {
+            AppendCacheBudgetRow(rows, "Render Image Cache", mem.Breakdown, "renderImageCache", "renderImageCacheBudget");
+            AppendCacheBudgetRow(rows, "GPU Layer Cache", mem.Breakdown, "gpuLayerCache", "gpuLayerCacheBudget");
+            AppendCacheBudgetRow(rows, "Glyph Cache", mem.Breakdown, "glyphCache", "glyphCacheBudget");
+        }
+
         return new Div
         {
             Class = "dt-section",
@@ -1874,6 +1881,27 @@ internal sealed class MemoryView : Component
                 new Div { Class = "dt-kv-grid", Children = rows },
             ],
         };
+    }
+
+    static void AppendCacheBudgetRow(
+        NodeList rows,
+        string label,
+        List<KeyValuePair<string, long>> breakdown,
+        string usedKey,
+        string budgetKey)
+    {
+        long? used = null, budget = null;
+        for (int i = 0; i < breakdown.Count; i++)
+        {
+            var kv = breakdown[i];
+            if (string.Equals(kv.Key, usedKey, StringComparison.Ordinal)) used = kv.Value;
+            else if (string.Equals(kv.Key, budgetKey, StringComparison.Ordinal)) budget = kv.Value;
+        }
+        if (used is null && budget is null) return;
+        string text = budget is long b && b > 0
+            ? DevToolsFormat.Bytes(used ?? 0) + " / " + DevToolsFormat.Bytes(b)
+            : DevToolsFormat.Bytes(used);
+        rows.Add(MetricRow(label, text));
     }
 
     Node SnapshotsSection()

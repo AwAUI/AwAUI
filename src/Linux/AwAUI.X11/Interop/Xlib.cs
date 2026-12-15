@@ -83,6 +83,7 @@ internal static unsafe class Xlib
     public static extern int XChangeProperty(IntPtr display, ulong window, ulong property, ulong type, int format, int mode,
         byte* data, int nelements);
     [DllImport(Lib, ExactSpelling = true)] public static extern void XSetWMNormalHints(IntPtr display, ulong window, XSizeHints* hints);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int XSetWMHints(IntPtr display, ulong window, XWMHints* wmhints);
     /// <summary>Bool XTranslateCoordinates(Display*, Window, Window, int, int, int*, int*, Window*)：坐标换算出错（例如跨屏幕）时返回 0。</summary>
     [DllImport(Lib, ExactSpelling = true)]
     public static extern int XTranslateCoordinates(IntPtr display, ulong srcWindow, ulong destWindow, int srcX, int srcY,
@@ -227,6 +228,9 @@ internal static unsafe class Xlib
     // XSizeHints.flags
     public const long USPosition = 1L << 0, USSize = 1L << 1, PPosition = 1L << 2, PSize = 1L << 3,
         PMinSize = 1L << 4, PMaxSize = 1L << 5;
+
+    // XWMHints.flags
+    public const long InputHint = 1L << 0;
 
     // 预定义原子（Xatom.h）
     public const ulong XA_ATOM = 4, XA_CARDINAL = 6, XA_INTEGER = 19, XA_STRING = 31, XA_WINDOW = 33,

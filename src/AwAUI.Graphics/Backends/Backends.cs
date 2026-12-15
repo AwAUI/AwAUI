@@ -273,6 +273,12 @@ public abstract class RenderBackend : IDisposable
     /// </summary>
     public virtual void TrimMemory(bool aggressive = false) { }
 
+    /// <summary>配置渲染后端的 GPU / 光栅资源缓存字节预算（图片纹理、保留层、字形缓存等）。</summary>
+    public virtual void ConfigureCacheOptions(RenderCacheOptions options) { }
+
+    /// <summary>读取当前后端资源缓存占用与预算统计；不支持统计的后端返回 <c>null</c>。</summary>
+    public virtual RenderCacheMetrics? GetCacheMetrics() => null;
+
     /// <summary>后端发生能力降级（不支持的效果被忽略或近似）时触发，供诊断使用。</summary>
     public event Action<string>? Degraded;
 

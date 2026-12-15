@@ -64,6 +64,12 @@ public sealed class Window
     /// <summary>当前窗口实际具备的平台能力位（design/35，D73）；未显示前返回 <see cref="WindowCapabilities.None"/>。</summary>
     public WindowCapabilities Capabilities => _host?.Window.Capabilities ?? WindowCapabilities.None;
 
+    /// <summary>
+    /// 尝试获取底层平台原生窗口句柄（Win32 <c>HWND</c>、X11 <c>XID</c>/<c>Display*</c>、macOS <c>NSWindow</c>、Wayland <c>wl_surface</c> 等）。
+    /// 窗口尚未显示、已关闭或当前平台后端无原生句柄时返回 <c>null</c>。
+    /// </summary>
+    public PlatformHandle? TryGetPlatformHandle() => _closed ? null : _host?.Window.TryGetPlatformHandle();
+
     /// <summary>窗口内容；<see cref="Show()"/> 之后不能再改（换根请另开窗口）。</summary>
     public Node? Content
     {

@@ -51,6 +51,9 @@ internal sealed class ImageTextures : IDisposable
 
     public int Count => _cache.Count;
     public long Bytes => _cache.Bytes;
+    public long CurrentBudgetBytes => _cache.BudgetBytes;
+
+    public void SetBudgetBytes(long budgetBytes) => _cache.SetBudgetBytes(budgetBytes);
 
     /// <summary>新建过的纹理数（诊断与测试：命中缓存时不增加）。</summary>
     public long Builds => _cache.Builds;

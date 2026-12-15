@@ -158,6 +158,36 @@ public class RetainedLayerTests
     }
 
     [Fact]
+    public void ConfigureCacheOptions_updates_gpu_budgets_and_exposes_metrics()
+    {
+        using var device = new StubGpuDevice();
+        using var backend = new GpuRenderBackend(device, ownsDevice: false);
+
+        backend.ConfigureCacheOptions(new RenderCacheOptions
+        {
+            MaxGpuResourceBytes = 20L << 20,
+            MaxGlyphCacheBytes = 4L << 20,
+        });
+
+        var metrics = backend.GetCacheMetrics();
+        Assert.True(metrics.HasValue);
+        Assert.Equal(12L << 20, metrics.Value.ImageCacheBudgetBytes);
+        Assert.Equal(8L << 20, metrics.Value.RetainedLayerBudgetBytes);
+        Assert.Equal(4L << 20, metrics.Value.GlyphCacheBudgetBytes);
+        Assert.Equal(0L, metrics.Value.TotalTextureBytes);
+
+        backend.ConfigureCacheOptions(new RenderCacheOptions
+        {
+            MaxGpuImageCacheBytes = 10L << 20,
+            MaxGpuLayerCacheBytes = 6L << 20,
+        });
+        metrics = backend.GetCacheMetrics();
+        Assert.True(metrics.HasValue);
+        Assert.Equal(10L << 20, metrics.Value.ImageCacheBudgetBytes);
+        Assert.Equal(6L << 20, metrics.Value.RetainedLayerBudgetBytes);
+    }
+
+    [Fact]
     public void Gpu_cache_budgets_and_trim_semantics_are_enforced()
     {
         Assert.Equal(32L << 20, GpuLayerCache.DefaultBudgetBytes);

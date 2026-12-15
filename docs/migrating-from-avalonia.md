@@ -191,3 +191,154 @@ If your Avalonia app uses `CommunityToolkit.Mvvm` or `ReactiveUI`:
 - `ObservableObject`, `RelayCommand`, `RelayCommand<T>`, and `AsyncRelayCommand` in `AwAUI.Mvvm` provide drop-in equivalents for `INotifyPropertyChanged` and `ICommand`.
 - Replace Avalonia `IDataTemplate` / `ViewLocator` with `AwAUI.Mvvm.ViewLocator` (`DataTemplateViewLocator`) and `<ViewHost>`.
 - Use `ObservableStateAdapter<T>` when you want `INotifyPropertyChanged` properties to drive fine-grained `.awaui` updates.
+
+---
+
+## 6. High-Frequency Vector / P&ID / SCADA Canvas Rendering
+
+Industrial desktop applications (P&ID process diagrams, SCADA mimics, CAD/floorplan editors) typically use Avalonia's `Canvas`, `StreamGeometry`, `DrawingContext`, and `InvalidateVisual()`. In AwAUI, the equivalent pattern uses **`DrawingSurface` / `PaintSurface`**, cached **`DisplayList`** layers, and zero-rebuild direct bindings (`Text.BindFormatted` / `BindVisual`).
+
+### Concept Mapping
+
+| Avalonia Pattern | AwAUI Equivalent | Why It Matters |
+|---|---|---|
+| `Control.Render(DrawingContext)` + `InvalidateVisual()` | `DrawingSurface` (`Draw` + `PaintVersion`, or `DrawingSurfaceElement.InvalidatePaint()`) | Separates static vs. animated layers so 30–60 fps overlays never re-record static geometry. |
+| `StreamGeometry` / `PathGeometry` | `PathBuilder` → immutable `VectorPath` | Pre-build once and reuse across frames with zero per-frame allocations. |
+| Cached static layer (`RenderTargetBitmap` / `VisualBrush`) | Pre-recorded `DisplayList` (via `DrawingContext`) replayed with `dc.DrawDisplayList(staticList)` | Vector-sharp at any zoom level without rasterizing huge offscreen bitmaps; GPU backends also cache retained layers automatically. |
+| `Canvas` + `MatrixTransform` pan/zoom | `dc.Save(); dc.Transform(matrix); ... dc.Restore();` + inverse matrix for pointer hit-testing | Single transform stack for all vector layers; crisp strokes and hit-tests at arbitrary zoom. |
+| Live readout `TextBlock` pills updating at 10–60 Hz | `Text.BindFormatted(() => sensor.Value, "F1")` + CSS `contain: layout size` | Updates `TextElement` in-place with zero string allocations, zero component rebuild, and zero ancestor re-layout. |
+| `SkiaOptions.MaxGpuResourceSizeBytes` | `AwAppBuilder.UseRenderCacheOptions(...)` + `UIHost.TrimMemory(...)` | Caps GPU image/layer/glyph caches on low-spec industrial PCs and reclaims idle VRAM on demand. |
+
+### 1. Split Static Background (`DisplayList`) from Dynamic 30–60 fps Overlays
+
+Instead of redrawing hundreds of static pipes, tanks, and symbols every time a valve opens or a flow animation ticks, record the static schematic once into an immutable `DisplayList` and stack two `DrawingSurface` layers inside a `position: relative` container:
+
+```csharp
+using System.Numerics;
+using AwAUI.Graphics;
+using AwAUI.UI;
+
+public sealed class PidViewport : Component
+{
+    readonly DisplayList _staticSchematic; // Built once from P&ID topology
+    readonly State<int> _overlayTick = new(0);
+    readonly State<float> _zoom = new(1f);
+    readonly State<Point> _pan = new(Point.Zero);
+    readonly State<float> _pressureBar = new(4.2f);
+
+    public PidViewport()
+    {
+        _staticSchematic = BuildStaticSchematic();
+    }
+
+    static DisplayList BuildStaticSchematic()
+    {
+        using var dc = new DrawingContext();
+        var pipe = new PathBuilder()
+            .MoveTo(40, 120).LineTo(260, 120).LineTo(260, 240).LineTo(520, 240)
+            .ToPath();
+        dc.StrokePath(pipe, Color.FromRgb(100, 116, 139), new Stroke(4f));
+        // ... record hundreds of static vessels, manifolds, and symbols once
+        return dc.Finish();
+    }
+
+    Matrix3x2 CurrentViewportMatrix() =>
+        Matrix3x2.CreateScale(_zoom.Value) * Matrix3x2.CreateTranslation(_pan.Value.X, _pan.Value.Y);
+
+    void PaintStaticLayer(DrawingSurfacePaintContext ctx)
+    {
+        var dc = ctx.DrawingContext;
+        dc.Save();
+        dc.Transform(CurrentViewportMatrix());
+        dc.DrawDisplayList(_staticSchematic); // O(1) reference replay; zero path re-tessellation
+        dc.Restore();
+    }
+
+    void PaintDynamicOverlay(DrawingSurfacePaintContext ctx)
+    {
+        var dc = ctx.DrawingContext;
+        dc.Save();
+        dc.Transform(CurrentViewportMatrix());
+        // Only draw animated flow dashes, valve states, and hover/selection highlights
+        float phase = (_overlayTick.Value % 32) * 0.5f;
+        var activeFlow = new PathBuilder().MoveTo(40 + phase, 120).LineTo(240, 120).ToPath();
+        dc.StrokePath(activeFlow, Color.FromRgb(14, 165, 233), new Stroke(3f));
+        dc.Restore();
+    }
+
+    protected override Node Build()
+    {
+        // Zero-allocation live readout pill (does not rebuild PidViewport on updates)
+        var pressureReadout = Text.BindFormatted(() => _pressureBar.Value, "F2");
+        pressureReadout.Style = "position:absolute; left:220px; top:84px; width:72px; height:24px; contain:layout size;";
+
+        return new Div
+        {
+            Style = "position:relative; width:100%; height:100%; overflow:hidden;",
+            OnPointerDown = OnCanvasPointerDown,
+            OnWheel = OnCanvasWheel,
+            Children =
+            [
+                // Layer 1: Only re-records when pan/zoom changes (PaintVersion changes)
+                new DrawingSurface
+                {
+                    Style = "position:absolute; inset:0; width:100%; height:100%;",
+                    PaintVersion = HashCode.Combine(_zoom.Value, _pan.Value),
+                    Draw = PaintStaticLayer,
+                },
+                // Layer 2: Re-records at 30-60 fps for animated valves/flow only
+                // (For zero-rebuild ticks, hold Ref<Element> and call ((DrawingSurfaceElement)ref.Current!).InvalidatePaint())
+                new DrawingSurface
+                {
+                    Style = "position:absolute; inset:0; width:100%; height:100%; pointer-events:none;",
+                    PaintVersion = HashCode.Combine(_zoom.Value, _pan.Value, _overlayTick.Value),
+                    Draw = PaintDynamicOverlay,
+                },
+                pressureReadout,
+            ],
+        };
+    }
+
+    // 2. Inverse-matrix hit-testing & cursor-anchored zoom
+    void OnCanvasPointerDown(PointerEvent e)
+    {
+        if (!Matrix3x2.Invert(CurrentViewportMatrix(), out var inv)) return;
+        var world = Vector2.Transform(new Vector2((float)e.Position.X, (float)e.Position.Y), inv);
+        // Query spatial index (grid/R-tree/AABB list) in world coordinates
+        _ = world;
+    }
+
+    void OnCanvasWheel(WheelEvent e)
+    {
+        float oldZoom = _zoom.Peek();
+        float newZoom = Math.Clamp(oldZoom * (e.DeltaY < 0 ? 1.1f : 0.9f), 0.25f, 8f);
+        var p = _pan.Peek();
+        float sx = (float)e.Position.X, sy = (float)e.Position.Y;
+        float ratio = newZoom / oldZoom;
+        Reactive.Batch(() =>
+        {
+            _zoom.Value = newZoom;
+            _pan.Value = new Point(sx - (sx - p.X) * ratio, sy - (sy - p.Y) * ratio);
+        });
+    }
+}
+```
+
+### 2. Performance, Memory & GPU Cache Tips
+
+- **Reuse immutable `VectorPath` & `DisplayList` instances**: Avoid rebuilding `PathBuilder` for unchanging pipes/symbols on every tick. For moving indicators (e.g., rotating pump impellers or sliding valve pointers), prefer `ElementNode.BindVisual` or a lightweight dynamic `DrawingSurface`.
+- **Isolate live text readouts with `contain: layout size` + `Text.BindFormatted`**: Hundreds of live numeric pills updating per second will stay off the layout/reconcile hot path when given fixed dimensions and formatted direct bindings.
+- **Cap GPU resource caches on low-VRAM industrial hardware**:
+  ```csharp
+  AwAppBuilder.Create()
+      .UsePlatformDetect()
+      .UseGpuRenderer()
+      .UseRenderCacheOptions(cache =>
+      {
+          cache.MaxGpuResourceBytes = 32L << 20; // Cap total GPU image + retained layer caches (32 MiB)
+          cache.MaxGlyphCacheBytes = 4L << 20;   // Cap glyph mask cache (4 MiB)
+      })
+      .Run<MyApp>(args);
+  ```
+- **Reclaim idle memory when switching schematics**: Call `host.TrimMemory(aggressive: true)` when unloading a large plant diagram or hiding a secondary screen, and inspect live GPU/glyph cache usage under DevTools (**F12 → Memory**, `Resources.getMemory`).
+- **See also**: [WebView Interop & Custom Painted Controls](webview-and-custom-painting.md) for `AwAUI.Canvas2D` (HTML5 Canvas 2D API with `IsPointInPath`/`IsPointInStroke`) and `AwAUI.Charts` dual-layer telemetry patterns.

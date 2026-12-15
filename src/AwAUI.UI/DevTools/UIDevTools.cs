@@ -117,7 +117,7 @@ public sealed class UIDevTools : IDisposable
         _overlay = new ElementOverlayHost(_tree, host.Pipeline, host.Root.Input, host.OnOverlayChanged);
         _render = new ElementRenderInspector(_tree, host.Pipeline, host.Backend);
         _perf = new ElementPerfInspector(host);
-        _resources = new ElementResourceInspector(host.Root, host.Pipeline, host.Pipeline.TextEngine);
+        _resources = new ElementResourceInspector(host.Root, host.Pipeline, host.Pipeline.TextEngine, host.Backend);
         // Components 域：组件树与源码位置（ComponentSourceMap），id 与 Tree 域共用。
         Target.Components = new ElementComponentInspector(host.Root, _tree);
         if (options.ClassCandidates is not null || options.ClassCandidatesRemoved is not null)

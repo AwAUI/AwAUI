@@ -490,6 +490,10 @@ public sealed unsafe class GtkWindow : WindowImpl
         return base.GetFeature<T>();
     }
 
+    /// <inheritdoc />
+    public override PlatformHandle? TryGetPlatformHandle() =>
+        !_closed && _gtkWindow != IntPtr.Zero ? new PlatformHandle(_gtkWindow, "GtkWindow") : null;
+
     public override void Show()
     {
         if (_closed) return;

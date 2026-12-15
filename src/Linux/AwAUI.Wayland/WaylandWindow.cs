@@ -543,6 +543,10 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     public override TextInputMethod TextInput => _textInput ??= new WaylandTextInput(this, _platform);
     public override AccessibilityBridge? Accessibility => _accessibility;
 
+    /// <inheritdoc />
+    public override PlatformHandle? TryGetPlatformHandle() =>
+        !_closed && _wlSurface != IntPtr.Zero ? new PlatformHandle(_wlSurface, "wl_surface", _platform.Display) : null;
+
     public override T? GetFeature<T>() where T : class
     {
         if (typeof(T) == typeof(DragSource))

@@ -114,6 +114,7 @@ public sealed class D3D11RenderBackend : RenderBackend
     DeferredD3D11GpuInteropFeature? _deferredInterop;
     readonly List<FallbackRenderTarget> _targets = new List<FallbackRenderTarget>();
     SoftwareRenderBackend? _software;
+    RenderCacheOptions? _cacheOptions;
     string? _fallbackReason;
     bool _disposed;
 
@@ -214,6 +215,7 @@ public sealed class D3D11RenderBackend : RenderBackend
 
         _device = result.Device;
         _gpu = result.Gpu;
+        if (_cacheOptions is not null) _gpu.ConfigureCacheOptions(_cacheOptions);
         _gpu.Degraded += ReportDegradation;
         _device.DeviceLost += OnDeviceLost;
         _deferredInterop?.Attach(_gpu.GetFeature<GpuInteropFeature>());
@@ -254,6 +256,7 @@ public sealed class D3D11RenderBackend : RenderBackend
             if (_software is null)
             {
                 _software = new SoftwareRenderBackend();
+                if (_cacheOptions is not null) _software.ConfigureCacheOptions(_cacheOptions);
                 _software.Degraded += ReportDegradation;
             }
             return _software;
@@ -356,6 +359,18 @@ public sealed class D3D11RenderBackend : RenderBackend
         if (_fallbackReason is null) _gpu?.TrimMemory(aggressive);
         _software?.TrimMemory(aggressive);
     }
+
+    public override void ConfigureCacheOptions(RenderCacheOptions options)
+    {
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        if (_disposed) return;
+        _cacheOptions = options.Clone();
+        _gpu?.ConfigureCacheOptions(_cacheOptions);
+        _software?.ConfigureCacheOptions(_cacheOptions);
+    }
+
+    public override RenderCacheMetrics? GetCacheMetrics() =>
+        _disposed ? null : (_fallbackReason is null ? _gpu?.GetCacheMetrics() : _software?.GetCacheMetrics());
 
     public override T? GetFeature<T>() where T : class
     {

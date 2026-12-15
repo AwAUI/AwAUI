@@ -41,6 +41,14 @@ internal sealed partial class RasterContext
     /// <summary>本上下文的 mip 缓存（测试与诊断用）。</summary>
     internal ImageLruCache<ImageLevel> ImageLevels => _images;
 
+    internal void ApplyCacheOptions(RenderCacheOptions options)
+    {
+        if (options.MaxRasterImageCacheBytes is long img && img > 0)
+            _images.SetBudgetBytes(img);
+        if (options.MaxGlyphCacheBytes is long glyph && glyph > 0)
+            _glyphCache.SetMaxBytes(glyph);
+    }
+
     void DrawImage(in DrawImageCmd c, Bitmap image, bool aa)
     {
         var clip = _state.Clip;

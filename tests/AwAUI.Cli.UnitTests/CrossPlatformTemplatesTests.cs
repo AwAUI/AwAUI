@@ -184,4 +184,45 @@ public sealed class CrossPlatformTemplatesTests
         Assert.True(File.Exists(Path.Combine(root, expectedCsproj)));
         AssertNoTemplateArtifacts(root, sourceToken);
     }
+
+    [Fact]
+    public void Awaui_csharp_template_compiles_cleanly_against_repo()
+    {
+        using var temp = new TempDirectory();
+        CliRun run = CliHarness.Run("new", "PureCodeSmoke", "-t", "awaui-csharp", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, run.ExitCode);
+
+        string root = Path.Combine(temp.Path, "PureCodeSmoke");
+        // macOS 上 Path.GetTempPath() 返回 /var/folders/...（/private/var 的符号链接），会导致 MSBuild 计算相对 ProjectReference 路径差一级。
+        if (OperatingSystem.IsMacOS() && root.StartsWith("/var/", StringComparison.Ordinal))
+            root = "/private" + root;
+        string csprojPath = Path.Combine(root, "PureCodeSmoke.csproj");
+        string mainView = File.ReadAllText(Path.Combine(root, "MainView.cs"));
+        Assert.DoesNotContain("ComponentStyleSheet", mainView);
+        Assert.Contains("protected override string GlobalStyleSheet", mainView);
+        Assert.Contains("Text.BindFormatted(", mainView);
+
+        string desktopProject = Path.Combine(TestRepository.Root, "src", "AwAUI.Desktop", "AwAUI.Desktop.csproj");
+        string fluentProject = Path.Combine(TestRepository.Root, "src", "AwAUI.Themes.Fluent", "AwAUI.Themes.Fluent.csproj");
+        string localCsproj = $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <OutputType>Exe</OutputType>
+                <TargetFramework>net10.0</TargetFramework>
+                <RootNamespace>PureCodeSmoke</RootNamespace>
+                <Nullable>enable</Nullable>
+                <ImplicitUsings>disable</ImplicitUsings>
+                <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+              </PropertyGroup>
+              <ItemGroup>
+                <ProjectReference Include="{desktopProject}" />
+                <ProjectReference Include="{fluentProject}" />
+              </ItemGroup>
+            </Project>
+            """;
+        File.WriteAllText(csprojPath, localCsproj);
+
+        DotnetResult build = DotnetProcess.Run(root, "build", csprojPath, "--nologo", "-v", "minimal");
+        Assert.True(build.ExitCode == 0, $"awaui-csharp template failed to compile:{Environment.NewLine}{build.Output}{Environment.NewLine}{build.Error}");
+    }
 }

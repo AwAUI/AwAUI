@@ -105,21 +105,28 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     bool _ownerDisabled;
     int _modalBlockCount;
     long _attentionRequestId;
+    readonly bool _canActivate;
+    readonly bool _showActivated;
 
     internal MacWindow(MacPlatform platform, WindowOptions options)
     {
         _platform = platform;
+        _canActivate = options.CanActivate;
+        _showActivated = options.ShowActivated && options.CanActivate;
         var pool = objc_autoreleasePoolPush();
         // Titled | Closable | Miniaturizable | Resizable；无边框时去掉标题栏与关闭按钮，保留最小化与缩放。
         // 无边框窗口默认不能成为 key window，所以用 AwAUIWindow（canBecomeKeyWindow / canBecomeMainWindow 为 YES）。
+        // CanActivate = false 时使用 AwAUINonActivatingPanel + NSWindowStyleMaskNonactivatingPanel（1 << 7）。
         bool borderless = options.Decorations == WindowDecorations.None;
         ulong style = borderless
             ? 4UL | (options.Resizable ? 8UL : 0UL)
             : 1UL | 2UL | 4UL | (options.Resizable ? 8UL : 0UL);
+        if (!_canActivate) style |= NonactivatingPanelStyleMask;
         var rect = new NSRect(0, 0, options.Size.Width, options.Size.Height);
-        var windowClass = Class(borderless ? "AwAUIWindow" : "NSWindow");
+        var windowClass = Class(!_canActivate ? "AwAUINonActivatingPanel" : borderless ? "AwAUIWindow" : "NSWindow");
         _window = Send(Send(windowClass, Sel("alloc")), Sel("initWithContentRect:styleMask:backing:defer:"), rect, style, 2UL, (byte)0);
         SendBool(_window, Sel("setReleasedWhenClosed:"), 0);
+        if (!_canActivate) SendBool(_window, Sel("setHidesOnDeactivate:"), 0);
         SetTitle(options.Title);
 
         _view = Send(Send(Class("AwAUIView"), Sel("alloc")), Sel("initWithFrame:"), rect);
@@ -140,6 +147,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         ApplyStartupOptions(options);
         RegisterDragTypes();
 
+        _platform.Register(_window, this);
         _platform.Register(_view, this);
         _platform.Register(_delegate, this);
         _surface = new MacSurface(this);
@@ -183,6 +191,12 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
     /// <summary>NSWindow 指针（同后端的窗口之间建立所有者关系或原生子视图聚焦时使用）。</summary>
     public IntPtr WindowHandle => _window;
+
+    internal bool CanActivateWindow => _canActivate;
+
+    /// <inheritdoc />
+    public override PlatformHandle? TryGetPlatformHandle() =>
+        !_closed && _window != IntPtr.Zero ? new PlatformHandle(_window, "NSWindow") : null;
 
     /// <summary>
     /// 跟随系统设置「显示滚动条」：[NSScroller preferredScrollerStyle] 为 NSScrollerStyleOverlay（1）时用覆盖式，Legacy（0，接有鼠标或设为「始终」）时用经典式。
@@ -278,14 +292,19 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         }
     }
 
-    public override void Activate() => RunOnMain(() =>
+    public override void Activate()
     {
-        SendBool(_platform.Application, Sel("activateIgnoringOtherApps:"), 1);
-        Send(_window, Sel("makeKeyAndOrderFront:"), IntPtr.Zero);
-    });
+        if (!_canActivate) return;
+        RunOnMain(() =>
+        {
+            SendBool(_platform.Application, Sel("activateIgnoringOtherApps:"), 1);
+            Send(_window, Sel("makeKeyAndOrderFront:"), IntPtr.Zero);
+        });
+    }
 
     const long NormalWindowLevel = 0;      // NSNormalWindowLevel
     const long FloatingWindowLevel = 3;    // NSFloatingWindowLevel
+    const ulong NonactivatingPanelStyleMask = 1UL << 7; // NSWindowStyleMaskNonactivatingPanel
     const ulong FullScreenStyleMask = 1UL << 14; // NSWindowStyleMaskFullScreen
 
     /// <summary>应用前后台状态变化（NSApplicationDidBecomeActive / DidResignActive）：通知生命周期监听者。</summary>
@@ -514,7 +533,10 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             _attachedToOwner = true;
             Send(parent.WindowHandle, Sel("addChildWindow:ordered:"), _window, (IntPtr)1); // NSWindowAbove
         }
-        Send(_window, Sel("makeKeyAndOrderFront:"), IntPtr.Zero);
+        if (_showActivated)
+            Send(_window, Sel("makeKeyAndOrderFront:"), IntPtr.Zero);
+        else
+            Send(_window, Sel("orderFrontRegardless"));
         _clock?.ScreenChanged(_window);
         // 全屏 / 最小化需要窗口已经在屏幕上；初始状态在显示之后再应用
         if (_pendingState != WindowState.Normal)
@@ -577,7 +599,9 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     public bool IsMaximized => !_closed && SendByte(_window, Sel("isZoomed")) != 0;
 
     public override WindowCapabilities Capabilities =>
-        (WindowCapabilities.StandardDesktop & ~WindowCapabilities.InteractiveResize) | WindowCapabilities.TransparentBackground;
+        (WindowCapabilities.StandardDesktop & ~WindowCapabilities.InteractiveResize)
+        | WindowCapabilities.TransparentBackground
+        | WindowCapabilities.NoActivate;
 
     public override void SetModalBlocked(bool blocked)
     {
@@ -1436,6 +1460,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         _accessibility?.Dispose(); // 释放代理元素并断开视图注册
         _accessibility = null;
         _clock?.Dispose(); // invalidate 显示链接，解除它对视图的持有
+        _platform.Unregister(_window);
         _platform.Unregister(_view);
         _platform.Unregister(_delegate);
         Send(_window, Sel("setDelegate:"), IntPtr.Zero);

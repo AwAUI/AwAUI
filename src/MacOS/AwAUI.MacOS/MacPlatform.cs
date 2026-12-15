@@ -176,8 +176,15 @@ public sealed class MacPlatform : PlatformBackend
     {
         Callbacks.OnEvent = (self, sel, arg) => s_instance?.HandleEvent(self, sel, arg);
         Callbacks.OnDrawRect = (self, rect) => s_instance?.Find(self)?.DrawRect();
-        // acceptsFirstResponder / acceptsFirstMouse 为 YES；NSTextInputClient 的 hasMarkedText 按窗口状态
-        Callbacks.OnQueryBool = (self, sel) => sel == Sel("hasMarkedText") ? s_instance?.Find(self)?.HasMarkedText ?? false : true;
+        // acceptsFirstResponder / acceptsFirstMouse 为 YES；NSTextInputClient 的 hasMarkedText 按窗口状态；
+        // canBecomeKeyWindow / canBecomeMainWindow 遵循 WindowOptions.CanActivate。
+        Callbacks.OnQueryBool = (self, sel) =>
+        {
+            if (sel == Sel("hasMarkedText")) return s_instance?.Find(self)?.HasMarkedText ?? false;
+            if (sel == Sel("canBecomeKeyWindow") || sel == Sel("canBecomeMainWindow"))
+                return s_instance?.Find(self)?.CanActivateWindow ?? true;
+            return true;
+        };
         Callbacks.OnInsertText = (self, text, range) => s_instance?.Find(self)?.InsertText(text, range);
         Callbacks.OnSetMarkedText = (self, text, selected, replacement) => s_instance?.Find(self)?.SetMarkedText(text, selected, replacement);
         Callbacks.OnVoid = (self, sel) =>
@@ -267,6 +274,14 @@ public sealed class MacPlatform : PlatformBackend
         // 无边框窗口（WindowDecorations.None）：NSWindow 对 Borderless 默认返回 NO，无法成为 key window；
         // 自绘标题栏的窗口需要键盘焦点与拖动，因此用一个允许 key / main 的子类。
         DefineClass("AwAUIWindow", "NSWindow", new (string, IntPtr, string)[]
+        {
+            ("canBecomeKeyWindow", Callbacks.Bool, "c@:"),
+            ("canBecomeMainWindow", Callbacks.Bool, "c@:"),
+        });
+
+        // 不抢焦点窗口（WindowOptions.CanActivate = false）：NSPanel 子类配合 NSWindowStyleMaskNonactivatingPanel，
+        // 拒绝成为 key / main window，同时允许接收鼠标/触摸点击（悬浮工具栏、触控键盘等）。
+        DefineClass("AwAUINonActivatingPanel", "NSPanel", new (string, IntPtr, string)[]
         {
             ("canBecomeKeyWindow", Callbacks.Bool, "c@:"),
             ("canBecomeMainWindow", Callbacks.Bool, "c@:"),

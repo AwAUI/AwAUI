@@ -60,6 +60,36 @@ public class X11WindowGeometryTests
         Assert.Equal(5, X11WindowGeometry.ToPixelExtent(2.5, 2));
         Assert.Equal(1, X11WindowGeometry.ToPixelExtent(-10, 1));
     }
+
+    [Fact]
+    public void Non_resizable_fullscreen_relaxes_size_hints_for_strict_window_managers()
+    {
+        var normalPx = new PixelSize(800, 600);
+
+        // Normal + Resizable = false: lock min == max == normalPx
+        var locked = X11WindowGeometry.ComputeSizeConstraints(
+            resizable: false, WindowState.Normal, normalPx,
+            minWidth: null, minHeight: null, maxWidth: null, maxHeight: null, scale: 1.0);
+        Assert.True(locked.HasMin);
+        Assert.True(locked.HasMax);
+        Assert.Equal(800, locked.MinWidth);
+        Assert.Equal(600, locked.MinHeight);
+        Assert.Equal(800, locked.MaxWidth);
+        Assert.Equal(600, locked.MaxHeight);
+
+        // FullScreen + Resizable = false (e.g. Kylin UKUI / ukwm): relax PMinSize & PMaxSize so WM can expand window
+        var fullscreen = X11WindowGeometry.ComputeSizeConstraints(
+            resizable: false, WindowState.FullScreen, normalPx,
+            minWidth: 640, minHeight: 480, maxWidth: 1024, maxHeight: 768, scale: 1.0);
+        Assert.False(fullscreen.HasMin);
+        Assert.False(fullscreen.HasMax);
+
+        // Returning to Normal restores the original fixed-size lock
+        var restored = X11WindowGeometry.ComputeSizeConstraints(
+            resizable: false, WindowState.Normal, normalPx,
+            minWidth: null, minHeight: null, maxWidth: null, maxHeight: null, scale: 1.0);
+        Assert.Equal(locked, restored);
+    }
 }
 
 public class X11LaunchRulesTests

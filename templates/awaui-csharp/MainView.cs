@@ -1,5 +1,4 @@
 using System;
-using AwAUI.Css;
 using AwAUI.UI;
 
 namespace AwAUICSharpApp;
@@ -10,7 +9,7 @@ namespace AwAUICSharpApp;
 /// </summary>
 public sealed partial class MainView : Component
 {
-    static readonly StyleSheet s_sheet = StyleSheet.Parse("""
+    const string s_css = """
         .page {
             display: flex;
             align-items: center;
@@ -64,53 +63,59 @@ public sealed partial class MainView : Component
             background-color: #4f46e5;
             cursor: pointer;
         }
-        """);
+        """;
 
     readonly State<int> _count = new(0);
     readonly State<float> _offsetX = new(0f);
 
-    protected override StyleSheet? ComponentStyleSheet => s_sheet;
+    protected override string GlobalStyleSheet => s_css;
 
-    protected override Node Build() => new Div
+    protected override Node Build()
     {
-        Class = "page",
-        Children =
-        [
-            new Div
-            {
-                Class = "card",
-                Children =
-                [
-                    new Text("AwAUICSharpApp") { Class = "title" },
-                    new Text("100% Pure C# · Text.BindFormatted + BindVisual zero-rebuild") { Class = "sub" },
-                    // 细粒度直接绑定：_count 变化不会重新执行 MainView.Build()
-                    new Text { Class = "counter-box" }.BindFormatted(() => _count.Value),
-                    new Div
-                    {
-                        Class = "track",
-                        Children =
-                        [
-                            // 合成槽位绑定：只更新 VisualSlotTable，零重建、零样式计算、零布局
-                            new Div
-                            {
-                                Class = "puck",
-                                BindVisual = (ref VisualProps v) => v.TranslateX = _offsetX.Value,
-                            },
-                        ],
-                    },
-                    new Div
-                    {
-                        Class = "actions",
-                        Children =
-                        [
-                            new Button { Class = "btn", OnClick = OnStep, Children = [new Text("Increment & Slide")] },
-                            new Button { Class = "btn", OnClick = OnReset, Children = [new Text("Reset")] },
-                        ],
-                    },
-                ],
-            },
-        ],
-    };
+        // 细粒度直接绑定：_count 变化不会重新执行 MainView.Build()
+        var counterText = Text.BindFormatted(() => _count.Value);
+        counterText.Class = "counter-box";
+
+        return new Div
+        {
+            Class = "page",
+            Children =
+            [
+                new Div
+                {
+                    Class = "card",
+                    Children =
+                    [
+                        new Text("AwAUICSharpApp") { Class = "title" },
+                        new Text("100% Pure C# · Text.BindFormatted + BindVisual zero-rebuild") { Class = "sub" },
+                        counterText,
+                        new Div
+                        {
+                            Class = "track",
+                            Children =
+                            [
+                                // 合成槽位绑定：只更新 VisualSlotTable，零重建、零样式计算、零布局
+                                new Div
+                                {
+                                    Class = "puck",
+                                    BindVisual = (ref VisualProps v) => v.TranslateX = _offsetX.Value,
+                                },
+                            ],
+                        },
+                        new Div
+                        {
+                            Class = "actions",
+                            Children =
+                            [
+                                new Button { Class = "btn", OnClick = OnStep, Children = [new Text("Increment & Slide")] },
+                                new Button { Class = "btn", OnClick = OnReset, Children = [new Text("Reset")] },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        };
+    }
 
     void OnStep(PointerEvent _)
     {

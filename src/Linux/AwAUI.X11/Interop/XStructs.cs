@@ -409,6 +409,20 @@ internal struct XSizeHints
     public int win_gravity;                 // 72
 }
 
+/// <summary>XWMHints（Xutil.h，LP64 下 56 字节）。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct XWMHints
+{
+    public long flags;            // 0
+    public int input;             // 8 (Bool)
+    public int initial_state;     // 12
+    public ulong icon_pixmap;     // 16 (Pixmap)
+    public ulong icon_window;     // 24 (Window)
+    public int icon_x, icon_y;    // 32, 36
+    public ulong icon_mask;       // 40 (Pixmap)
+    public ulong window_group;    // 48 (XID)
+}
+
 /// <summary>XColor（16 字节）。</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct XColor

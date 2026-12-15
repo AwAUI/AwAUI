@@ -96,7 +96,17 @@ public partial class IndependentWindowThreadTests
                 Assert.Equal(0, headless.ActivateCount);
                 Assert.False(headless.IsActive);
 
+                // TryGetPlatformHandle() 透传底层窗口句柄，并在关闭后返回 null
+                Assert.Null(win.TryGetPlatformHandle());
+                headless.MockPlatformHandle = new PlatformHandle(new IntPtr(0x1234), "HWND");
+                var handle = win.TryGetPlatformHandle();
+                Assert.True(handle.HasValue);
+                Assert.Equal(new IntPtr(0x1234), handle.Value.Handle);
+                Assert.Equal("HWND", handle.Value.HandleDescriptor);
+                Assert.True(handle.Value.IsValid);
+
                 win.Close();
+                Assert.Null(win.TryGetPlatformHandle());
             };
 
             Assert.Equal(0, lifetime.Start());

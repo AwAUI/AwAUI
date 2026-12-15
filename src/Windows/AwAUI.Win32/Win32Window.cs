@@ -692,6 +692,10 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     /// <summary>HWND 句柄（窗口销毁后为 <see cref="IntPtr.Zero"/>）。</summary>
     public IntPtr Handle => _hwnd;
 
+    /// <inheritdoc />
+    public override PlatformHandle? TryGetPlatformHandle() =>
+        !_closed && _hwnd != IntPtr.Zero ? new PlatformHandle(_hwnd, "HWND") : null;
+
     /// <summary>输入法桥（IMM32）。</summary>
     public override TextInputMethod TextInput => _textInput ??= new Win32TextInput(this);
 

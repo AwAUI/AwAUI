@@ -36,20 +36,22 @@ internal sealed class ElementResourceInspector : ResourceInspector
     readonly UIRoot? _root;
     readonly RenderPipeline _pipeline;
     readonly TextEngine _textEngine;
+    readonly RenderBackend? _backend;
     readonly ProcessMemorySampler _memorySampler = new();
     // 只持弱引用：查询过的位图不会因此被固定在目标生命周期内。
     readonly ImageIdMap _imageIds = new();
 
     public ElementResourceInspector(RenderPipeline pipeline, TextEngine textEngine)
-        : this(null, pipeline, textEngine)
+        : this(null, pipeline, textEngine, null)
     {
     }
 
-    public ElementResourceInspector(UIRoot? root, RenderPipeline pipeline, TextEngine textEngine)
+    public ElementResourceInspector(UIRoot? root, RenderPipeline pipeline, TextEngine textEngine, RenderBackend? backend = null)
     {
         _root = root;
         _pipeline = pipeline ?? throw new ArgumentNullException(nameof(pipeline));
         _textEngine = textEngine ?? throw new ArgumentNullException(nameof(textEngine));
+        _backend = backend;
     }
 
     public override IReadOnlyList<ResourceImageInfo> GetImages()
@@ -125,10 +127,25 @@ internal sealed class ElementResourceInspector : ResourceInspector
             if (retainedBytes > 0) breakdown["retainedImages"] = retainedBytes.Value;
         }
 
+        long? textureBytes = null;
+        if (_backend?.GetCacheMetrics() is { } cacheMetrics)
+        {
+            textureBytes = cacheMetrics.TotalTextureBytes;
+            breakdown["renderImageCache"] = cacheMetrics.ImageCacheBytes;
+            breakdown["renderImageCacheBudget"] = cacheMetrics.ImageCacheBudgetBytes;
+            if (cacheMetrics.RetainedLayerBudgetBytes > 0)
+            {
+                breakdown["gpuLayerCache"] = cacheMetrics.RetainedLayerBytes;
+                breakdown["gpuLayerCacheBudget"] = cacheMetrics.RetainedLayerBudgetBytes;
+            }
+            breakdown["glyphCache"] = cacheMetrics.GlyphCacheBytes;
+            breakdown["glyphCacheBudget"] = cacheMetrics.GlyphCacheBudgetBytes;
+        }
+
         var info = new ResourceMemoryInfo
         {
             ManagedBytes = GC.GetTotalMemory(false),
-            TextureBytes = null,
+            TextureBytes = textureBytes,
             DisplayListBytes = displayListBytes,
             ElementCount = elementCount,
             ComponentCount = componentCount,
