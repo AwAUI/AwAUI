@@ -74,7 +74,7 @@ internal sealed class EditState
 /// 面板的全部状态与协议交互（只在面板的 UI 线程上使用）。视图组件读取这里的字段与几个 <see cref="State{T}"/> 版本号，
 /// 版本号变化时对应的组件重建；与被检查应用的一切交互都经 <see cref="DevToolsClient"/>（协议），不直接接触应用的元素。
 /// </summary>
-internal sealed class InspectorModel : IDisposable
+internal sealed partial class InspectorModel : IDisposable
 {
     /// <summary>树视图的行高（逻辑像素，与面板样式表一致）。</summary>
     public const float RowHeight = 20;
@@ -373,6 +373,8 @@ internal sealed class InspectorModel : IDisposable
             _hasComponentsDomain = HasDomain(domains, "Components");
             _hasPerfDomain = domains is null || HasDomain(domains, "Perf");
             _hasResourcesDomain = domains is null || HasDomain(domains, "Resources");
+            _hasNetworkDomain = domains is null || HasDomain(domains, "Network");
+            _hasConsoleDomain = domains is null || HasDomain(domains, "Console");
             Call("Tree.enable", null, null);
             Call("Css.enable", null, null);
             Call("Overlay.enable", null, null);
@@ -380,8 +382,11 @@ internal sealed class InspectorModel : IDisposable
                 Call("Components.enable", null, ce => { if (!ce.IsError) _componentsEnabled = true; });
             LoadStyleSheets();
             LoadDocument();
+            // 严格懒激活：Network 绝不在启动时启用，仅当当前面板正好是 Network 时才启用
             if (ActivePanel == PanelTab.Performance) ActivatePerformancePanel();
             else if (ActivePanel == PanelTab.Memory) ActivateMemoryPanel();
+            else if (ActivePanel == PanelTab.Network) ActivateNetworkPanel();
+            else if (ActivePanel == PanelTab.Console) ActivateConsolePanel();
         });
     }
 
@@ -687,6 +692,16 @@ internal sealed class InspectorModel : IDisposable
             OnPerfFrame(e.Params);
             return;
         }
+        if (domain == "Network")
+        {
+            OnNetworkEvent(name, e.Params);
+            return;
+        }
+        if (domain == "Console")
+        {
+            OnConsoleEvent(name, e.Params);
+            return;
+        }
         AddLog(e);
         switch (domain)
         {
@@ -777,6 +792,7 @@ internal sealed class InspectorModel : IDisposable
         PerfRecording = false;
         _perfReadyActions.Clear();
         _resourcesReadyActions.Clear();
+        ResetNetworkAndConsoleOnDisconnect();
         // 协议层在断开时已经撤销强制伪状态，面板只需复位开关
         ResetForcedPseudoStates(0, notify: false);
         SearchError = null;
@@ -814,6 +830,8 @@ internal sealed class InspectorModel : IDisposable
         {
             case PanelTab.Performance: BumpPerf(); break;
             case PanelTab.Memory: BumpMemory(); break;
+            case PanelTab.Network: BumpNetwork(); break;
+            case PanelTab.Console: BumpConsole(); break;
             default: BumpStyles(); break;
         }
     }
@@ -1374,11 +1392,18 @@ internal sealed class InspectorModel : IDisposable
 
         if (previous == PanelTab.Performance && _perfEnabled && PerfRealtime && !PerfRecording)
             SetPerfRealtimeRemote(false);
+        // 严格懒拦截：离开 Network Tab 立即停用 Network 域，不拦截任何后台请求
+        if (previous == PanelTab.Network)
+            DeactivateNetworkPanel();
 
         if (panel == PanelTab.Performance)
             ActivatePerformancePanel();
         else if (panel == PanelTab.Memory)
             ActivateMemoryPanel();
+        else if (panel == PanelTab.Network)
+            ActivateNetworkPanel();
+        else if (panel == PanelTab.Console)
+            ActivateConsolePanel();
         else
             BumpStyles();
     }
@@ -2244,6 +2269,7 @@ internal sealed class InspectorModel : IDisposable
             }
             if (_resourcesEnabled)
                 _client.Call("Resources.disable", null, TargetId, null);
+            DisposeNetworkAndConsole();
         }
         _disposed = true;
         _client.EventReceived -= OnEvent;

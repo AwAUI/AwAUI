@@ -100,6 +100,7 @@ public sealed class DevToolsAgent : IDisposable
         Perf = new PerfDevToolsDomain();
         Resources = new ResourcesDevToolsDomain();
         Components = new ComponentsDevToolsDomain();
+        Network = new NetworkDevToolsDomain();
         RegisterDomain(App);
         RegisterDomain(Console);
         RegisterDomain(Tree);
@@ -110,6 +111,7 @@ public sealed class DevToolsAgent : IDisposable
         RegisterDomain(Perf);
         RegisterDomain(Resources);
         RegisterDomain(Components);
+        RegisterDomain(Network);
     }
 
     public DevToolsAgentOptions Options { get; }
@@ -135,6 +137,8 @@ public sealed class DevToolsAgent : IDisposable
     public ResourcesDevToolsDomain Resources { get; }
     /// <summary>内建的 Components 域（组件树、State、Props 与源码位置，数据源为 <see cref="DevToolsTarget.Components"/>）。</summary>
     public ComponentsDevToolsDomain Components { get; }
+    /// <summary>内建的 Network 域（.NET HTTP 请求懒拦截与查询，仅在启用期间采集）。</summary>
+    public NetworkDevToolsDomain Network { get; }
 
     /// <summary>已登记的 Domain（按登记顺序）。</summary>
     public IReadOnlyList<DevToolsDomain> Domains

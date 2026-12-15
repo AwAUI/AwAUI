@@ -6,7 +6,7 @@ using AwAUI.Diagnostics.Json;
 namespace AwAUI.DevTools;
 
 /// <summary>顶层 DevTools 面板切换页签。</summary>
-internal enum PanelTab : byte { Elements, Performance, Memory }
+internal enum PanelTab : byte { Elements, Network, Console, Performance, Memory }
 
 /// <summary>单帧性能采样（对应 <c>Perf.frame</c> 或 <c>Perf.getMetrics.recentFrames</c>）。</summary>
 internal sealed class PerfFrameEntry

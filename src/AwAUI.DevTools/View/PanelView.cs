@@ -34,10 +34,12 @@ internal sealed class PanelView : Component
         _onKey = onKey;
     }
 
-    protected override Node Build() =>
-        new Div
+    protected override Node Build()
+    {
+        _ = _m.ChromeRevision.Value;
+        return new Div
         {
-            Class = "dt",
+            Class = _m.DarkTheme ? "dt dt-dark" : "dt",
             // 可程序聚焦（不在 Tab 顺序中）：点击面板的任何地方都让焦点落在面板内，按键冒泡到这里
             TabIndex = -1,
             Ref = _refs.Root,
@@ -49,13 +51,15 @@ internal sealed class PanelView : Component
                 new StatusBar(_m),
             ],
         };
+    }
 }
 
-/// <summary>主内容区：根据顶层页签切换 Elements / Performance / Memory。</summary>
+/// <summary>主内容区：根据顶层页签切换 Elements / Network / Console / Performance / Memory。</summary>
 internal sealed class PanelBody : Component
 {
     readonly InspectorModel _m;
     readonly PanelRefs _refs;
+    PointerDragSession<float> _splitDrag;
 
     public PanelBody(InspectorModel model, PanelRefs refs)
     {
@@ -68,38 +72,61 @@ internal sealed class PanelBody : Component
         _ = _m.ChromeRevision.Value;
         return _m.ActivePanel switch
         {
+            PanelTab.Network => new Div { Class = "dt-main", Children = [new NetworkView(_m, _refs)] },
+            PanelTab.Console => new Div { Class = "dt-main", Children = [new ConsoleView(_m, _refs)] },
             PanelTab.Performance => new Div { Class = "dt-main", Children = [new PerformanceView(_m, _refs)] },
             PanelTab.Memory => new Div { Class = "dt-main", Children = [new MemoryView(_m, _refs)] },
-            _ => new Div
-            {
-                Class = "dt-main",
-                Children =
-                [
-                    new Div
+            _ => BuildElementsLayout(),
+        };
+    }
+
+    Node BuildElementsLayout()
+    {
+        float pct = Math.Clamp(_m.ElementsLeftRatio * 100f, 25f, 78f);
+        return new Div
+        {
+            Class = "dt-main",
+            Children =
+            [
+                new Div
+                {
+                    Class = "dt-left",
+                    Style = string.Create(CultureInfo.InvariantCulture, $"width:{pct:0.##}%;flex-shrink:0"),
+                    Children =
+                    [
+                        new SearchBar(_m),
+                        new TreeView(_m, _refs),
+                    ],
+                },
+                new Div
+                {
+                    Class = "dt-vsplit",
+                    Id = "dt-elements-splitter",
+                    OnPointerDown = e =>
                     {
-                        Class = "dt-left",
-                        Children =
-                        [
-                            new SearchBar(_m),
-                            new TreeView(_m, _refs),
-                        ],
+                        if (e.CurrentTarget is { } target) _splitDrag.Begin(target, e, _m.ElementsLeftRatio);
+                        e.PreventDefault();
                     },
-                    new SidePane(_m, _refs),
-                ],
-            },
+                    OnPointerMove = e =>
+                    {
+                        if (!_splitDrag.IsActiveFor(e)) return;
+                        float totalW = _refs.Root.Current?.BoundingRect.Width ?? 980f;
+                        if (totalW <= 100f) totalW = 980f;
+                        float deltaRatio = (e.Position.X - _splitDrag.StartPosition.X) / totalW;
+                        _m.SetElementsLeftRatio(_splitDrag.State + deltaRatio);
+                    },
+                    OnPointerUp = e => _splitDrag.EndIfMatches(e),
+                    OnPointerCancel = _ => _splitDrag.End(),
+                },
+                new SidePane(_m, _refs),
+            ],
         };
     }
 }
 
-/// <summary>工具栏：拾取按钮、标题、连接状态。</summary>
+/// <summary>工具栏：拾取按钮、顶层页签（Elements / Network / Console / Performance / Memory）、主题切换与连接状态。</summary>
 internal sealed class Toolbar : Component
 {
-    static readonly AwAUI.Svg.SvgDocument s_pickIconIdle = AwAUI.Svg.SvgDocument.Parse(
-        """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="14" height="14" fill="none"><path d="M2.5 5V3.5C2.5 2.95 2.95 2.5 3.5 2.5H12.5C13.05 2.5 13.5 2.95 13.5 3.5V7.5M2.5 8V12.5C2.5 13.05 2.95 13.5 3.5 13.5H7.5" stroke="#424a53" stroke-width="1.4" stroke-linecap="round"/><path d="M8.5 8.5L14 10.6L11.7 11.7L10.6 14L8.5 8.5Z" fill="#424a53" stroke="#424a53" stroke-width="0.9" stroke-linejoin="round"/></svg>""");
-
-    static readonly AwAUI.Svg.SvgDocument s_pickIconActive = AwAUI.Svg.SvgDocument.Parse(
-        """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="14" height="14" fill="none"><path d="M2.5 5V3.5C2.5 2.95 2.95 2.5 3.5 2.5H12.5C13.05 2.5 13.5 2.95 13.5 3.5V7.5M2.5 8V12.5C2.5 13.05 2.95 13.5 3.5 13.5H7.5" stroke="#0969da" stroke-width="1.5" stroke-linecap="round"/><path d="M8.5 8.5L14 10.6L11.7 11.7L10.6 14L8.5 8.5Z" fill="#0969da" stroke="#0969da" stroke-width="0.9" stroke-linejoin="round"/></svg>""");
-
     readonly InspectorModel _m;
 
     public Toolbar(InspectorModel m) => _m = m;
@@ -108,14 +135,19 @@ internal sealed class Toolbar : Component
     {
         _ = _m.ChromeRevision.Value;
         var active = _m.ActivePanel;
-        Node PanelButton(string label, PanelTab tab, string id) => new Button
+        Node PanelButton(string label, PanelTab tab, string id, Node? badge = null)
         {
-            Key = id,
-            Id = id,
-            Class = active == tab ? "dt-panel-tab on" : "dt-panel-tab",
-            OnClick = _ => _m.SetPanelTab(tab),
-            Children = [label],
-        };
+            var content = new NodeList { label };
+            if (badge is not null) content.Add(badge);
+            return new Button
+            {
+                Key = id,
+                Id = id,
+                Class = active == tab ? "dt-panel-tab on" : "dt-panel-tab",
+                OnClick = _ => _m.SetPanelTab(tab),
+                Children = content,
+            };
+        }
         return new Div
         {
             Class = "dt-toolbar",
@@ -128,7 +160,7 @@ internal sealed class Toolbar : Component
                     OnClick = _ => _m.TogglePick(),
                     Children =
                     [
-                        new AwAUI.UI.Svg(_m.Picking ? s_pickIconActive : s_pickIconIdle)
+                        new AwAUI.UI.Svg(DevToolsIcons.Pick(_m.Picking, _m.DarkTheme))
                         {
                             Class = "dt-pick-icon",
                             Width = 14,
@@ -139,9 +171,18 @@ internal sealed class Toolbar : Component
                 },
                 new Div { Class = "dt-sep" },
                 PanelButton("Elements", PanelTab.Elements, "dt-panel-elements"),
+                PanelButton("Network", PanelTab.Network, "dt-panel-network", _m.NetworkRecording ? new Div { Class = "dt-tab-dot" } : null),
+                PanelButton("Console", PanelTab.Console, "dt-panel-console"),
                 PanelButton("Performance", PanelTab.Performance, "dt-panel-performance"),
                 PanelButton("Memory", PanelTab.Memory, "dt-panel-memory"),
                 new Div { Class = "dt-spacer" },
+                new Button
+                {
+                    Id = "dt-theme-toggle",
+                    Class = "dt-icon-btn",
+                    OnClick = _ => _m.ToggleTheme(),
+                    Children = [new AwAUI.UI.Svg(_m.DarkTheme ? DevToolsIcons.Sun : DevToolsIcons.Moon) { Width = 13, Height = 13 }],
+                },
                 new Div
                 {
                     Class = "dt-conn",
@@ -151,7 +192,7 @@ internal sealed class Toolbar : Component
                         new UIText
                         {
                             Id = "dt-connection",
-                            Children = [_m.Connected ? (_m.AppName ?? "app") + "  ·  " + (_m.TargetId ?? "") : _m.Status],
+                            Children = [_m.Connected ? (_m.AppName ?? "app") + " · " + (_m.TargetId ?? "") : _m.Status],
                         },
                     ],
                 },
@@ -473,11 +514,35 @@ internal sealed class SidePane : Component
             OnClick = _ => _m.SetTab(t),
             Children = [new UIText { Children = [label] }],
         };
-        Node? action = tab switch
+        Node? actionBar = tab switch
         {
-            SideTab.Styles => new Button { Class = "dt-mini", Id = "dt-reset", OnClick = _ => _m.ClearOverrides(), Children = ["Reset edits"] },
-            SideTab.Computed => new Button { Class = "dt-mini", OnClick = _ => _m.ToggleShowAllComputed(), Children = [_m.ShowAllComputed ? "Hide initial" : "Show all"] },
-            SideTab.Stylesheets => new Button { Class = "dt-mini", Id = "dt-sheets-reload", OnClick = _ => _m.ReloadStyleSheets(), Children = ["Reload"] },
+            SideTab.Styles => new Div
+            {
+                Class = "dt-side-actions",
+                Children =
+                [
+                    new UIText { Class = "dt-side-actions-label", Children = ["Matched & inherited CSS rules"] },
+                    new Button { Class = "dt-mini", Id = "dt-reset", OnClick = _ => _m.ClearOverrides(), Children = ["Reset edits"] },
+                ],
+            },
+            SideTab.Computed => new Div
+            {
+                Class = "dt-side-actions",
+                Children =
+                [
+                    new UIText { Class = "dt-side-actions-label", Children = ["Resolved computed properties"] },
+                    new Button { Class = "dt-mini", OnClick = _ => _m.ToggleShowAllComputed(), Children = [_m.ShowAllComputed ? "Hide initial" : "Show all"] },
+                ],
+            },
+            SideTab.Stylesheets => new Div
+            {
+                Class = "dt-side-actions",
+                Children =
+                [
+                    new UIText { Class = "dt-side-actions-label", Children = ["Live CSS stylesheets"] },
+                    new Button { Class = "dt-mini", Id = "dt-sheets-reload", OnClick = _ => _m.ReloadStyleSheets(), Children = ["Reload"] },
+                ],
+            },
             _ => null,
         };
         return new Div
@@ -492,9 +557,9 @@ internal sealed class SidePane : Component
                     [
                         Tab("Styles", SideTab.Styles), Tab("Computed", SideTab.Computed), Tab("Attributes", SideTab.Attributes),
                         Tab("Events", SideTab.Events), Tab("Stylesheets", SideTab.Stylesheets), Tab("Components", SideTab.Components),
-                        new Div { Class = "dt-tab-spacer" }, action,
                     ],
                 },
+                actionBar,
                 new Div
                 {
                     Class = "dt-scroll",
@@ -609,10 +674,17 @@ internal sealed class StylesView : Component
             Class = "dt-rule-head",
             Children =
             [
-                new UIText
+                new Div
                 {
-                    Class = "dt-selector",
-                    Children = [TreeView.Clip(b.Selector, 200) + (b.Media is { } media ? "  @media " + TreeView.Clip(media, 60) : "") + " {"],
+                    Class = "dt-selector-wrap",
+                    Children =
+                    [
+                        new UIText
+                        {
+                            Class = "dt-selector",
+                            Children = [TreeView.Clip(b.Selector, 200) + (b.Media is { } media ? "  @media " + TreeView.Clip(media, 60) : "") + " {"],
+                        },
+                    ],
                 },
                 b.Source is { } src ? new UIText { Class = "dt-source", Children = [TreeView.Clip(src, 60)] } : null,
             ],
@@ -657,8 +729,9 @@ internal sealed class StylesView : Component
             {
                 Class = d.Disabled ? "dt-check" : "dt-check on",
                 OnClick = _ => _m.ToggleDeclaration(b, i),
+                Children = d.Disabled ? [] : [new AwAUI.UI.Svg(DevToolsIcons.CheckWhite) { Width = 10, Height = 10 }],
             });
-        else parts.Add(new Div { Style = "width:16px;flex-shrink:0" });
+        else parts.Add(new Div { Style = "width:19px;flex-shrink:0" });
 
         var text = new NodeList
         {
@@ -1274,7 +1347,31 @@ internal sealed class BoxModelView : Component
         {
             body = new UIText { Class = "dt-note", Children = [_m.Selected is null ? "Box model" : "No layout box for this node."] };
         }
-        return new Div { Class = "dt-boxpane", Ref = _refs.BoxPane, Children = [body] };
+        string dimText = _m.Box is { } bx
+            ? BoxSnapshot.Format(bx.ContentWidth) + " × " + BoxSnapshot.Format(bx.ContentHeight)
+            : "";
+        var header = new Div
+        {
+            Class = "dt-boxheader",
+            Id = "dt-box-toggle",
+            OnClick = _ => _m.ToggleBoxModel(),
+            Children =
+            [
+                new UIText { Children = [_m.BoxModelExpanded ? "▾  Box Model" : "▸  Box Model"] },
+                dimText.Length > 0 ? new UIText { Class = "dt-boxheader-dim", Children = [dimText] } : null,
+            ],
+        };
+        if (!_m.BoxModelExpanded)
+            return header;
+        return new Div
+        {
+            Style = "flex-shrink:0;display:flex;flex-direction:column",
+            Children =
+            [
+                header,
+                new Div { Class = "dt-boxpane", Ref = _refs.BoxPane, Children = [body] },
+            ],
+        };
     }
 
     static Node InlineFragments(BoxSnapshot b, List<BoxSnapshot.InlineFragment> frags)

@@ -1,0 +1,283 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using AwAUI.Diagnostics;
+using AwAUI.Diagnostics.Network;
+using AwAUI.Diagnostics.Protocol;
+
+namespace AwAUI.DevTools.Tests;
+
+/// <summary>
+/// Network 面板严格懒拦截、Console 面板、主题切换与可折叠盒模型的端到端测试。
+/// </summary>
+public sealed class NetworkAndConsolePanelTests
+{
+    /// <summary>极简本地回环 HTTP 应答服务器，避免测试依赖外网。</summary>
+    sealed class LoopbackHttpServer : IDisposable
+    {
+        readonly TcpListener _listener;
+        readonly CancellationTokenSource _cts = new();
+        readonly Task _loop;
+
+        public LoopbackHttpServer()
+        {
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _loop = Task.Run(ServeAsync);
+        }
+
+        public int Port { get; }
+        public string BaseUrl => $"http://127.0.0.1:{Port}";
+
+        async Task ServeAsync()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                TcpClient client;
+                try { client = await _listener.AcceptTcpClientAsync(_cts.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+                catch (ObjectDisposedException) { break; }
+                catch (SocketException) { break; }
+
+                _ = Task.Run(() => HandleClientAsync(client));
+            }
+        }
+
+        static async Task HandleClientAsync(TcpClient client)
+        {
+            using (client)
+            {
+                try
+                {
+                    using var stream = client.GetStream();
+                    var buffer = new byte[4096];
+                    int read = await stream.ReadAsync(buffer).ConfigureAwait(false);
+                    if (read <= 0) return;
+
+                    string body = "{\"ok\":true,\"source\":\"loopback\"}";
+                    byte[] bodyBytes = Encoding.UTF8.GetBytes(body);
+                    string header =
+                        "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: application/json; charset=utf-8\r\n" +
+                        "X-Test-Header: awaui-devtools\r\n" +
+                        $"Content-Length: {bodyBytes.Length}\r\n" +
+                        "Connection: close\r\n\r\n";
+                    byte[] headerBytes = Encoding.ASCII.GetBytes(header);
+                    await stream.WriteAsync(headerBytes).ConfigureAwait(false);
+                    await stream.WriteAsync(bodyBytes).ConfigureAwait(false);
+                    await stream.FlushAsync().ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // 忽略测试关闭时的连接中断
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            _cts.Cancel();
+            _listener.Stop();
+            try { _loop.Wait(TimeSpan.FromSeconds(1)); }
+            catch (Exception) { }
+            _cts.Dispose();
+        }
+    }
+
+    static void RunHttpOnBackground(Func<Task> action)
+    {
+        Exception? failure = null;
+        using var done = new ManualResetEventSlim();
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            action().ContinueWith(t =>
+            {
+                if (t.IsFaulted) failure = t.Exception?.GetBaseException();
+                done.Set();
+            }, TaskScheduler.Default);
+        });
+        Assert.True(done.Wait(TimeSpan.FromSeconds(5)), "Background HTTP request timed out.");
+        if (failure is not null) throw failure;
+    }
+
+    static void WaitUntil(Harness h, Func<bool> condition, int timeoutMs = 3000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            h.Settle();
+            if (condition()) return;
+            Thread.Sleep(15);
+        }
+        h.Settle();
+    }
+
+    [Fact]
+    public void Network_is_strictly_lazy_and_captures_both_plain_and_handler_requests()
+    {
+        using var server = new LoopbackHttpServer();
+        using var h = new Harness();
+        h.Open();
+        var model = h.Model;
+        var networkDomain = h.App.DevTools!.Agent.Network;
+
+        // 1. 默认停留在 Elements Tab：严格不拦截任何请求
+        Assert.Equal(PanelTab.Elements, model.ActivePanel);
+        Assert.False(model.NetworkEnabled);
+        Assert.False(networkDomain.IsCapturing);
+        Assert.False(NetworkCaptureGate.IsActive);
+
+        RunHttpOnBackground(async () =>
+        {
+            using var preClient = new HttpClient();
+            using var preHandlerClient = DevToolsHttpHandler.CreateClient();
+            var r1 = await preClient.GetStringAsync(server.BaseUrl + "/before-open-plain");
+            var r2 = await preHandlerClient.GetStringAsync(server.BaseUrl + "/before-open-handler");
+            Assert.Contains("loopback", r1);
+            Assert.Contains("loopback", r2);
+        });
+        h.Settle();
+        Assert.Empty(model.NetworkRequests);
+
+        // 2. 用户打开 Network Tab：激活拦截
+        h.ClickPanel(h.PanelById("dt-panel-network")!);
+        WaitUntil(h, () => model.NetworkRecording && networkDomain.IsCapturing);
+        Assert.Equal(PanelTab.Network, model.ActivePanel);
+        Assert.True(model.NetworkRecording);
+        Assert.True(networkDomain.IsCapturing);
+        Assert.True(NetworkCaptureGate.IsActive);
+        Assert.NotNull(h.PanelById("dt-network-view"));
+
+        // 3. 发起普通 HttpClient 请求（零配置全进程自动拦截）+ DevToolsHttpHandler POST 请求（完整 Headers + Body）
+        RunHttpOnBackground(async () =>
+        {
+            using var plainClient = new HttpClient();
+            using var handlerClient = DevToolsHttpHandler.CreateClient();
+            await plainClient.GetStringAsync(server.BaseUrl + "/api/plain-auto?foo=bar");
+            using var content = new StringContent("{\"hello\":\"world\"}", Encoding.UTF8, "application/json");
+            using var req = new HttpRequestMessage(HttpMethod.Post, server.BaseUrl + "/api/with-handler?page=1")
+            {
+                Content = content,
+            };
+            req.Headers.Add("X-Client-Id", "devtools-test");
+            using var resp = await handlerClient.SendAsync(req);
+            resp.EnsureSuccessStatusCode();
+            _ = await resp.Content.ReadAsStringAsync();
+        });
+
+        WaitUntil(h, () => model.NetworkRequests.Count >= 2 && model.NetworkRequests[0].Completed && model.NetworkRequests[1].Completed);
+
+        Assert.True(model.NetworkRequests.Count >= 2, $"Expected >=2 requests, got {model.NetworkRequests.Count}");
+        var plainEntry = Assert.Single(model.NetworkRequests, r => r.Url.Contains("/api/plain-auto", StringComparison.Ordinal));
+        Assert.Equal("GET", plainEntry.Method);
+        Assert.Equal(200, plainEntry.Status);
+
+        var handlerEntry = Assert.Single(model.NetworkRequests, r => r.Url.Contains("/api/with-handler", StringComparison.Ordinal));
+        Assert.Equal("POST", handlerEntry.Method);
+        Assert.Equal(200, handlerEntry.Status);
+        Assert.Single(handlerEntry.QueryParams, kv => kv.Key == "page" && kv.Value == "1");
+        Assert.True(handlerEntry.HasHeaders);
+        Assert.Contains(handlerEntry.RequestHeaders, kv => kv.Key.Equals("X-Client-Id", StringComparison.OrdinalIgnoreCase) && kv.Value == "devtools-test");
+        Assert.Contains(handlerEntry.ResponseHeaders, kv => kv.Key.Equals("X-Test-Header", StringComparison.OrdinalIgnoreCase) && kv.Value == "awaui-devtools");
+        Assert.True(handlerEntry.HasRequestBody);
+        Assert.True(handlerEntry.HasResponseBody);
+
+        // 4. 点击请求并在详情抽屉查看 Response Body
+        model.SelectNetworkRequest(handlerEntry.Id);
+        model.SetNetworkDetailTab(NetworkDetailTab.Response);
+        WaitUntil(h, () => handlerEntry.ResponseBodyLoaded);
+        Assert.Contains("\"ok\":true", handlerEntry.ResponseBodyText);
+
+        model.SetNetworkDetailTab(NetworkDetailTab.Payload);
+        WaitUntil(h, () => handlerEntry.RequestBodyLoaded);
+        Assert.Contains("\"hello\":\"world\"", handlerEntry.RequestBodyText);
+
+        int countBeforeLeave = model.NetworkRequests.Count;
+
+        // 5. 离开 Network Tab：立即停止拦截，后续请求不再被捕获
+        h.ClickPanel(h.PanelById("dt-panel-elements")!);
+        WaitUntil(h, () => !networkDomain.IsCapturing && !NetworkCaptureGate.IsActive);
+        Assert.Equal(PanelTab.Elements, model.ActivePanel);
+        Assert.False(model.NetworkRecording);
+        Assert.False(networkDomain.IsCapturing);
+        Assert.False(NetworkCaptureGate.IsActive);
+
+        RunHttpOnBackground(async () =>
+        {
+            using var postClient = new HttpClient();
+            using var postHandlerClient = DevToolsHttpHandler.CreateClient();
+            await postClient.GetStringAsync(server.BaseUrl + "/after-leave-plain");
+            await postHandlerClient.GetStringAsync(server.BaseUrl + "/after-leave-handler");
+        });
+        Thread.Sleep(60);
+        h.Settle();
+        Assert.Equal(countBeforeLeave, model.NetworkRequests.Count);
+    }
+
+    [Fact]
+    public void Console_panel_streams_logs_and_invokes_registered_commands()
+    {
+        using var h = new Harness();
+        var consoleDomain = h.App.DevTools!.Agent.Console;
+        consoleDomain.RegisterCommand("ping", "Ping target", _ => "pong!");
+        consoleDomain.Log(LogLevel.Info, "App booted");
+        consoleDomain.Log(LogLevel.Error, "Simulated error");
+
+        h.Open();
+        var model = h.Model;
+
+        h.ClickPanel(h.PanelById("dt-panel-console")!);
+        WaitUntil(h, () => model.ConsoleEntries.Count >= 2);
+        Assert.Equal(PanelTab.Console, model.ActivePanel);
+        Assert.NotNull(h.PanelById("dt-console-view"));
+        Assert.Contains(model.ConsoleEntries, e => e.Message == "App booted" && e.Level == "info");
+        Assert.Contains(model.ConsoleEntries, e => e.Message == "Simulated error" && e.Level == "error");
+
+        // 级别筛选
+        model.SetConsoleLevelFilter(ConsoleLevelFilter.Error);
+        var errorsOnly = model.GetFilteredConsoleEntries();
+        Assert.Single(errorsOnly);
+        Assert.Equal("Simulated error", errorsOnly[0].Message);
+
+        // 执行 Console 命令
+        model.SetConsoleLevelFilter(ConsoleLevelFilter.All);
+        model.SubmitConsoleCommand("ping");
+        WaitUntil(h, () => model.ConsoleEntries.Any(e => e.Level == "result" && e.Message == "pong!"));
+        Assert.Contains(model.ConsoleEntries, e => e.Level == "result" && e.Message == "pong!");
+    }
+
+    [Fact]
+    public void Theme_toggle_and_collapsible_box_model_update_ui()
+    {
+        using var h = new Harness();
+        h.Open();
+        var model = h.Model;
+
+        // 浅色 → 深色 → 浅色
+        Assert.False(model.DarkTheme);
+        h.ClickPanel(h.PanelById("dt-theme-toggle")!);
+        h.Settle();
+        Assert.True(model.DarkTheme);
+
+        h.ClickPanel(h.PanelById("dt-theme-toggle")!);
+        h.Settle();
+        Assert.False(model.DarkTheme);
+
+        // 折叠与展开 BoxModel
+        Assert.True(model.BoxModelExpanded);
+        h.ClickPanel(h.PanelById("dt-box-toggle")!);
+        h.Settle();
+        Assert.False(model.BoxModelExpanded);
+
+        h.ClickPanel(h.PanelById("dt-box-toggle")!);
+        h.Settle();
+        Assert.True(model.BoxModelExpanded);
+    }
+}

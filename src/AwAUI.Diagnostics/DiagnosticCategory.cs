@@ -33,6 +33,8 @@ public enum DiagnosticCategory
     Resources = 12,
     /// <summary>日志（Console 域的数据源）。</summary>
     Log = 13,
+    /// <summary>网络请求（Network 域的数据源，仅在 Network 域启用时激活拦截）。</summary>
+    Network = 14,
 
     /// <summary>应用自定义类别的起点：<c>Custom + n</c>，n ∈ [0, 31]。</summary>
     Custom = 32,
