@@ -240,6 +240,71 @@ public class DisplayListTests
     }
 
     [Fact]
+    public void Indexed_resources_keep_identity_and_order_when_context_is_reused()
+    {
+        using var dc = new DrawingContext();
+        var strokes = Enumerable.Range(0, 64).Select(_ => new Stroke(1)).ToArray();
+        var rect = new Rect(1, 2, 10, 20);
+        foreach (int count in new[] { 64, 3, 5, 6, 64 })
+        {
+            dc.ResetForPool();
+            Array.Reverse(strokes);
+            for (int i = 0; i < count; i++) dc.StrokeRect(rect, Color.Black, strokes[i]);
+            for (int i = count - 1; i >= 0; i--) dc.StrokeRect(rect, Color.White, strokes[i]);
+            var list = dc.FinishKeepingBuffer();
+            Assert.Equal(count, list.Resources.Count);
+            var reader = list.GetReader();
+            for (int i = 0; i < 2 * count; i++)
+            {
+                Assert.True(reader.MoveNext());
+                int expected = i < count ? i : 2 * count - 1 - i;
+                Assert.Equal(expected, reader.Read<StrokeRectCmd>().StrokeRef);
+                Assert.Same(strokes[expected], list.Resources[expected]);
+            }
+        }
+    }
+
+    [Fact]
+    public void Ellipses_skip_invisible_source_over_but_preserve_clear_geometry()
+    {
+        using var dc = new DrawingContext();
+        var rect = new Rect(-1.25f, 3.625f, 17.5f, 8.25f);
+        dc.FillEllipse(rect, default(Color));
+        dc.FillCircle(rect.Center, 2, new Paint(default(Color)));
+        dc.FillEllipse(rect, default(Paint));
+        dc.FillEllipse(rect, new Paint(default(Color), BlendMode.Clear, antiAlias: false));
+        var list = dc.Finish();
+        Assert.Equal(1, list.CommandCount);
+        var reader = list.GetReader();
+        Assert.True(reader.MoveNext());
+        Assert.Equal(DrawOp.FillPath, reader.Op);
+        Assert.Equal(DrawFlags.None, reader.Flags);
+        var cmd = reader.Read<FillPathCmd>();
+        Assert.Equal(BlendMode.Clear, cmd.Paint.BlendMode);
+        var path = Assert.IsType<VectorPath>(Assert.Single(list.Resources));
+        var reference = new PathBuilder().AddEllipse(rect).ToPath();
+        Assert.True(reference.Verbs.SequenceEqual(path.Verbs));
+        Assert.True(reference.Points.SequenceEqual(path.Points));
+        Assert.Equal(reference.Bounds, list.Bounds);
+        Assert.Equal(reference.GetGeometryHash(), path.GetGeometryHash());
+    }
+
+    [Fact]
+    public void Axis_aligned_bounds_match_the_four_transformed_corners()
+    {
+        var rect = new Rect(-10.1f, 20.3f, 31.4f, 5.8f);
+        foreach (float scale in new[] { -2f, 0f, 1f, 1.25f })
+        {
+            var m = Matrix3x2.CreateScale(scale, -0.75f) * Matrix3x2.CreateTranslation(119.625f, 251.25f);
+            var points = new[] { rect.TopLeft, rect.BottomLeft, rect.TopRight, rect.BottomRight }
+                .Select(p => p.Transform(m)).ToArray();
+            var expected = Rect.FromLTRB(points.Min(p => p.X), points.Min(p => p.Y),
+                points.Max(p => p.X), points.Max(p => p.Y));
+            Assert.Equal(expected, rect.TransformBounds(m));
+        }
+    }
+
+    [Fact]
     public void Resources_are_deduplicated_by_reference()
     {
         var path = VectorPath.FromEllipse(new Rect(0, 0, 10, 10));

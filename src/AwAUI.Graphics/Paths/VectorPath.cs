@@ -89,7 +89,16 @@ public sealed class VectorPath
 
     public static VectorPath FromRect(Rect r) => new PathBuilder().AddRect(r).ToPath();
     public static VectorPath FromRoundRect(in RoundRect rr) => new PathBuilder().AddRoundRect(rr).ToPath();
-    public static VectorPath FromEllipse(Rect r) => new PathBuilder().AddEllipse(r).ToPath();
+
+    static readonly PathVerb[] EllipseVerbs =
+        [PathVerb.Move, PathVerb.Cubic, PathVerb.Cubic, PathVerb.Cubic, PathVerb.Cubic, PathVerb.Close];
+
+    public static VectorPath FromEllipse(Rect r)
+    {
+        var points = new Point[PathBuilder.EllipsePointCount];
+        PathBuilder.WriteEllipsePoints(r, points);
+        return new VectorPath(EllipseVerbs, points, FillRule.NonZero);
+    }
 
     /// <summary>逐段枚举（每个 Move 开始一个子路径）。</summary>
     public IEnumerable<(PathVerb Verb, Point[] Points)> Segments()

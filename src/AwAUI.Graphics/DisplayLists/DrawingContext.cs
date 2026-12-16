@@ -19,7 +19,7 @@ public sealed class DrawingContext : IDisposable
     int _length;
     int _commandCount;
     readonly List<object> _resources = new();
-    readonly Dictionary<object, int> _resourceIndex = new(ReferenceComparer.Instance);
+    Dictionary<object, int>? _resourceIndex;
 
     // 用于计算保守包围盒的状态（不影响编码）
     readonly Stack<State> _stack = new();
@@ -29,14 +29,14 @@ public sealed class DrawingContext : IDisposable
     int _backdropCount;
     bool _finished;
 
-    readonly struct State
+    struct State
     {
         public State(Matrix3x2 ctm, Rect? clip, bool isLayer, Filter? filter = null, Rect outerBounds = default, Rect? outerClip = null, Matrix4x4? perspective = null, bool isVisualSlot = false)
         {
             Ctm = ctm; Clip = clip; IsLayer = isLayer; Filter = filter; OuterBounds = outerBounds; OuterClip = outerClip; Perspective = perspective; IsVisualSlot = isVisualSlot;
         }
-        public Matrix3x2 Ctm { get; }
-        public Rect? Clip { get; }       // 根坐标系下的裁剪包围盒
+        public Matrix3x2 Ctm { get; set; }
+        public Rect? Clip { get; set; }       // 根坐标系下的裁剪包围盒
         public bool IsLayer { get; }
         public bool IsVisualSlot { get; }
 
@@ -88,7 +88,7 @@ public sealed class DrawingContext : IDisposable
         if (dx == 0 && dy == 0) return;
         if (!IsFinite(dx) || !IsFinite(dy)) return;
         // 与回放端相同的累加方式（MatrixExtensions.PreTranslate），录制时跟踪的变换（剔除、边界）与光栅化一致
-        SetCtm(_state.Ctm.PreTranslate(dx, dy));
+        _state.Ctm = _state.Ctm.PreTranslate(dx, dy);
         Write(DrawOp.Translate, DrawFlags.None, new TranslateCmd { Dx = dx, Dy = dy });
     }
 
@@ -97,7 +97,7 @@ public sealed class DrawingContext : IDisposable
     {
         if (matrix.IsIdentity) return;
         if (!IsFinite(matrix)) return;
-        SetCtm(matrix * _state.Ctm);
+        _state.Ctm = matrix * _state.Ctm;
         Write(DrawOp.Transform, DrawFlags.None, new TransformCmd { Matrix = matrix });
     }
 
@@ -246,14 +246,14 @@ public sealed class DrawingContext : IDisposable
 
     public void FillEllipse(Rect rect, Paint paint)
     {
-        if (rect.IsEmpty) return;
+        if (rect.IsEmpty || IsInvisible(paint)) return;
         FillPath(VectorPath.FromEllipse(rect), paint);
     }
 
     /// <summary>纯色快速路径，见 <see cref="FillRect(Rect, Color)"/>。</summary>
     public void FillEllipse(Rect rect, Color color)
     {
-        if (rect.IsEmpty) return;
+        if (rect.IsEmpty || color.IsTransparent) return;
         FillPath(VectorPath.FromEllipse(rect), color);
     }
 
@@ -725,7 +725,7 @@ public sealed class DrawingContext : IDisposable
         _length = 0;
         _commandCount = 0;
         _resources.Clear();
-        if (_resourceIndex.Count > 0) _resourceIndex.Clear();
+        _resourceIndex?.Clear();
         _finished = false;
         if (_buffer.Length > maxRetainBytes) ReturnBuffer();
     }
@@ -745,7 +745,7 @@ public sealed class DrawingContext : IDisposable
         _length = 0;
         _commandCount = 0;
         _resources.Clear();
-        if (_resourceIndex.Count > 0) _resourceIndex.Clear();
+        _resourceIndex?.Clear();
         _finished = false;
         if (initialCapacity <= 0)
         {
@@ -771,10 +771,8 @@ public sealed class DrawingContext : IDisposable
 
     // ---------------------------------------------------------------- 内部
 
-    void SetCtm(Matrix3x2 ctm) => _state = new State(ctm, _state.Clip, _state.IsLayer, _state.Filter, _state.OuterBounds, _state.OuterClip, _state.Perspective, _state.IsVisualSlot);
-
     void IntersectClip(Rect deviceRect) =>
-        _state = new State(_state.Ctm, _state.Clip is { } c ? IntersectConservative(c, deviceRect) : deviceRect, _state.IsLayer, _state.Filter, _state.OuterBounds, _state.OuterClip, _state.Perspective, _state.IsVisualSlot);
+        _state.Clip = _state.Clip is { } c ? IntersectConservative(c, deviceRect) : deviceRect;
 
     void Include(Rect local)
     {
@@ -836,16 +834,18 @@ public sealed class DrawingContext : IDisposable
             _resources.Add(resource);
             return count;
         }
-        if (_resourceIndex.Count == 0)
+        // 小列表不建索引。首次晋升时预留已有资源和新资源的空间，池化时复用。
+        var index = _resourceIndex ??= [with(capacity: count + 1, comparer: ReferenceEqualityComparer.Instance)];
+        if (index.Count == 0)
         {
             for (int i = 0; i < count; i++)
-                _resourceIndex.Add(_resources[i], i);
+                index.Add(_resources[i], i);
         }
-        if (_resourceIndex.TryGetValue(resource, out int idx)) return idx;
-        idx = count;
+        ref int slot = ref CollectionsMarshal.GetValueRefOrAddDefault(index, resource, out bool exists);
+        if (exists) return slot;
+        slot = count;
         _resources.Add(resource);
-        _resourceIndex.Add(resource, idx);
-        return idx;
+        return count;
     }
 
     PaintData Encode(in Paint paint) =>
@@ -860,7 +860,7 @@ public sealed class DrawingContext : IDisposable
 
     static bool IsDrawable(Stroke stroke) => stroke is not null && stroke.Width > 0 && IsFinite(stroke.Width);
 
-    static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
+    static bool IsFinite(float v) => float.IsFinite(v);
 
     static bool IsFinite(in Matrix3x2 m) =>
         IsFinite(m.M11) && IsFinite(m.M12) && IsFinite(m.M21) && IsFinite(m.M22) && IsFinite(m.M31) && IsFinite(m.M32);
@@ -896,17 +896,14 @@ public sealed class DrawingContext : IDisposable
 
     void EnsureCapacity(int extra)
     {
-        if (_length + extra <= _buffer.Length) return;
+        if (extra > _buffer.Length - _length) GrowBuffer(extra);
+    }
+
+    void GrowBuffer(int extra)
+    {
         var next = ArrayPool<byte>.Shared.Rent(Math.Max(_buffer.Length * 2, _length + extra));
         Buffer.BlockCopy(_buffer, 0, next, 0, _length);
         if (_buffer.Length > 0) ArrayPool<byte>.Shared.Return(_buffer);
         _buffer = next;
-    }
-
-    sealed class ReferenceComparer : IEqualityComparer<object>
-    {
-        public static readonly ReferenceComparer Instance = new();
-        public new bool Equals(object? x, object? y) => ReferenceEquals(x, y);
-        public int GetHashCode(object obj) => RuntimeHelpers.GetHashCode(obj);
     }
 }

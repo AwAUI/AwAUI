@@ -135,14 +135,34 @@ public sealed class PathBuilder
 
     public PathBuilder AddEllipse(Rect r)
     {
+        Span<Point> points = stackalloc Point[EllipsePointCount];
+        WriteEllipsePoints(r, points);
+        MoveTo(points[0]);
+        for (int i = 1; i < points.Length; i += 3)
+            CubicTo(points[i], points[i + 1], points[i + 2]);
+        return Close();
+    }
+
+    internal const int EllipsePointCount = 13;
+
+    // 与 VectorPath.FromEllipse 共用同一组控制点，保持曲线方向和舍入一致。
+    internal static void WriteEllipsePoints(Rect r, Span<Point> points)
+    {
         float cx = r.Center.X, cy = r.Center.Y, rx = r.Width / 2, ry = r.Height / 2;
         float kx = rx * Kappa, ky = ry * Kappa;
-        MoveTo(cx + rx, cy);
-        CubicTo(new Point(cx + rx, cy + ky), new Point(cx + kx, cy + ry), new Point(cx, cy + ry));
-        CubicTo(new Point(cx - kx, cy + ry), new Point(cx - rx, cy + ky), new Point(cx - rx, cy));
-        CubicTo(new Point(cx - rx, cy - ky), new Point(cx - kx, cy - ry), new Point(cx, cy - ry));
-        CubicTo(new Point(cx + kx, cy - ry), new Point(cx + rx, cy - ky), new Point(cx + rx, cy));
-        return Close();
+        points[0] = new(cx + rx, cy);
+        points[1] = new(cx + rx, cy + ky);
+        points[2] = new(cx + kx, cy + ry);
+        points[3] = new(cx, cy + ry);
+        points[4] = new(cx - kx, cy + ry);
+        points[5] = new(cx - rx, cy + ky);
+        points[6] = new(cx - rx, cy);
+        points[7] = new(cx - rx, cy - ky);
+        points[8] = new(cx - kx, cy - ry);
+        points[9] = new(cx, cy - ry);
+        points[10] = new(cx + kx, cy - ry);
+        points[11] = new(cx + rx, cy - ky);
+        points[12] = points[0];
     }
 
     public PathBuilder AddCircle(Point center, float radius) =>

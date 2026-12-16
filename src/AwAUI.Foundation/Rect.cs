@@ -32,8 +32,7 @@ public readonly struct Rect : IEquatable<Rect>
     public static Rect Empty => default;
     public bool IsEmpty => !(Width > 0 && Height > 0);
     public bool IsFinite =>
-        !float.IsNaN(X) && !float.IsInfinity(X) && !float.IsNaN(Y) && !float.IsInfinity(Y) &&
-        !float.IsNaN(Width) && !float.IsInfinity(Width) && !float.IsNaN(Height) && !float.IsInfinity(Height);
+        float.IsFinite(X) && float.IsFinite(Y) && float.IsFinite(Width) && float.IsFinite(Height);
 
     public static Rect FromLTRB(float left, float top, float right, float bottom) =>
         new(left, top, right - left, bottom - top);
@@ -66,8 +65,12 @@ public readonly struct Rect : IEquatable<Rect>
     public Rect TransformBounds(in Matrix3x2 m)
     {
         if (m.IsIdentity) return this;
-        var p0 = TopLeft.Transform(m); var p1 = TopRight.Transform(m);
-        var p2 = BottomLeft.Transform(m); var p3 = BottomRight.Transform(m);
+        var p0 = TopLeft.Transform(m); var p3 = BottomRight.Transform(m);
+        // 无旋转和错切时两条轴独立。仍变换端点而非直接平移 X/Y，保留浮点舍入。
+        if (m.M12 == 0 && m.M21 == 0 && float.IsFinite(Right) && float.IsFinite(Bottom))
+            return FromLTRB(Math.Min(p0.X, p3.X), Math.Min(p0.Y, p3.Y),
+                Math.Max(p0.X, p3.X), Math.Max(p0.Y, p3.Y));
+        var p1 = TopRight.Transform(m); var p2 = BottomLeft.Transform(m);
         float l = Math.Min(Math.Min(p0.X, p1.X), Math.Min(p2.X, p3.X));
         float r = Math.Max(Math.Max(p0.X, p1.X), Math.Max(p2.X, p3.X));
         float t = Math.Min(Math.Min(p0.Y, p1.Y), Math.Min(p2.Y, p3.Y));

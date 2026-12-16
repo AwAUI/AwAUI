@@ -304,9 +304,10 @@ public sealed class DrawingSurfaceElement : ReplacedElement
         _notifiedContentBox = contentBox;
         _notifiedScale = scale;
 
-        if (Root is { } root)
-        {
-            root.EnqueuePostFrame(() => _onContentBoxChanged?.Invoke(contentBox, scale));
-        }
+        EnqueueContentBoxNotification(contentBox, scale);
     }
+
+    // 单独创建闭包，避免未订阅或尺寸未变时也为每次 Paint 分配捕获对象。
+    void EnqueueContentBoxNotification(Rect contentBox, float scale) =>
+        Root?.EnqueuePostFrame(() => _onContentBoxChanged?.Invoke(contentBox, scale));
 }

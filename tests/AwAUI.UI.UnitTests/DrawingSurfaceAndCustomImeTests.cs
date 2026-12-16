@@ -115,6 +115,36 @@ public sealed class DrawingSurfaceAndCustomImeTests
     }
 
     [Fact]
+    public void Repainting_a_surface_only_notifies_when_its_size_changes()
+    {
+        var surface = new Ref<Element>();
+        var widths = new List<float>();
+        var width = new State<int>(70);
+        var h = new PipelineHarness(new Lambda
+        {
+            Render = () => new DrawingSurface
+            {
+                Ref = surface,
+                Style = $"width: {width.Value}px; height: 32px;",
+                OnContentBoxChanged = (box, _) => widths.Add(box.Width),
+            },
+        });
+        using (h.Render()) { }
+        h.Frame();
+        Assert.Equal(new[] { 70f }, widths);
+        ((DrawingSurfaceElement)surface.Current!).InvalidatePaint();
+        h.Frame();
+        using (h.Render()) { }
+        h.Frame();
+        Assert.Single(widths);
+        width.Value = 110;
+        h.Frame();
+        using (h.Render()) { }
+        h.Frame();
+        Assert.Equal(new[] { 70f, 110f }, widths);
+    }
+
+    [Fact]
     public void Custom_element_with_TextInputClient_attaches_to_platform_IME_and_receives_composition_and_commit()
     {
         var client = new FakeCustomTextClient();
