@@ -15,6 +15,7 @@ public class CliBasicsTests
         Assert.Contains("diff", run.Output);
         Assert.Contains("build", run.Output);
         Assert.Contains("dev", run.Output);
+        Assert.Contains("update", run.Output);
         Assert.Contains("watch", run.Output);
         Assert.Contains("compile", run.Output);
         Assert.Contains("format", run.Output);

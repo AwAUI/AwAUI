@@ -89,6 +89,8 @@ public static class CliApplication
                 return new MobileCommand().Execute(commandArgs, output, error);
             case "package":
                 return new PackageCommand().Execute(commandArgs, output, error);
+            case "update":
+                return RunUpdate(commandArgs, output, error);
             default:
                 error.WriteLine("awaui: 未知命令 '" + args[0] + "'。");
                 error.Write(HelpText);
@@ -803,6 +805,176 @@ public static class CliApplication
             output, error);
     }
 
+    static int RunUpdate(List<string> args, TextWriter output, TextWriter error)
+    {
+        bool globalScope = false;
+        bool localScope = false;
+        string? toolPath = null;
+        string? toolManifest = null;
+        string? version = null;
+        string? configFile = null;
+        string? framework = null;
+        string? verbosity = null;
+        bool prerelease = false;
+        bool disableParallel = false;
+        bool ignoreFailedSources = false;
+        bool noHttpCache = false;
+        bool interactive = false;
+        bool allowDowngrade = false;
+        bool endOfOptions = false;
+        var sources = new List<string>();
+        var additionalSources = new List<string>();
+
+        for (int i = 0; i < args.Count; i++)
+        {
+            string arg = args[i];
+            if (!endOfOptions && arg == "--")
+            {
+                endOfOptions = true;
+                continue;
+            }
+            if (!endOfOptions && arg.Length > 1 && arg[0] == '-')
+            {
+                switch (arg)
+                {
+                    case "-h":
+                    case "--help":
+                        output.Write(UpdateHelp);
+                        return ExitSuccess;
+                    case "-g":
+                    case "--global":
+                        globalScope = true;
+                        break;
+                    case "--local":
+                        localScope = true;
+                        break;
+                    case "--tool-path":
+                        if (!TryTakeValue(args, ref i, arg, "目录", error, out toolPath)) return ExitFailure;
+                        break;
+                    case "--tool-manifest":
+                        if (!TryTakeValue(args, ref i, arg, "清单文件", error, out toolManifest)) return ExitFailure;
+                        break;
+                    case "--version":
+                        if (!TryTakeValue(args, ref i, arg, "版本", error, out version)) return ExitFailure;
+                        break;
+                    case "--configfile":
+                        if (!TryTakeValue(args, ref i, arg, "NuGet 配置文件", error, out configFile)) return ExitFailure;
+                        break;
+                    case "--framework":
+                        if (!TryTakeValue(args, ref i, arg, "目标框架", error, out framework)) return ExitFailure;
+                        break;
+                    case "-v":
+                    case "--verbosity":
+                        if (!TryTakeValue(args, ref i, arg, "详细级别", error, out verbosity)) return ExitFailure;
+                        break;
+                    case "--source":
+                        string source;
+                        if (!TryTakeValue(args, ref i, arg, "NuGet 源", error, out source)) return ExitFailure;
+                        sources.Add(source);
+                        break;
+                    case "--add-source":
+                        string additionalSource;
+                        if (!TryTakeValue(args, ref i, arg, "NuGet 源", error, out additionalSource)) return ExitFailure;
+                        additionalSources.Add(additionalSource);
+                        break;
+                    case "--prerelease":
+                        prerelease = true;
+                        break;
+                    case "--disable-parallel":
+                        disableParallel = true;
+                        break;
+                    case "--ignore-failed-sources":
+                        ignoreFailedSources = true;
+                        break;
+                    case "--no-http-cache":
+                        noHttpCache = true;
+                        break;
+                    case "--interactive":
+                        interactive = true;
+                        break;
+                    case "--allow-downgrade":
+                        allowDowngrade = true;
+                        break;
+                    default:
+                        error.WriteLine("awaui: 未知选项 '" + arg + "'。");
+                        error.Write(UpdateHelp);
+                        return ExitFailure;
+                }
+                continue;
+            }
+
+            error.WriteLine("awaui: update 固定更新 AwAUI.Cli，不接受位置参数 '" + arg + "'。");
+            error.Write(UpdateHelp);
+            return ExitFailure;
+        }
+
+        if (prerelease && !string.IsNullOrWhiteSpace(version))
+        {
+            error.WriteLine("awaui: --prerelease 不能与显式 --version 同时使用；请直接在 --version 中写完整预发布版本号。");
+            return ExitFailure;
+        }
+
+        int explicitScopes = (globalScope ? 1 : 0) + (localScope ? 1 : 0) + (toolPath is not null ? 1 : 0);
+        if (explicitScopes > 1)
+        {
+            error.WriteLine("awaui: --global、--local 与 --tool-path 只能选择其一。");
+            return ExitFailure;
+        }
+        if (toolManifest is not null && (globalScope || toolPath is not null))
+        {
+            error.WriteLine("awaui: --tool-manifest 只能与默认本地范围或显式 --local 一起使用。");
+            return ExitFailure;
+        }
+
+        ToolUpdateScope scope = toolPath is not null
+            ? ToolUpdateScope.ToolPath
+            : localScope || toolManifest is not null
+                ? ToolUpdateScope.Local
+                : ToolUpdateScope.Global;
+
+        return new UpdateCommand().Execute(
+            new UpdateOptions(
+                scope,
+                toolPath,
+                toolManifest,
+                version,
+                configFile,
+                framework,
+                verbosity,
+                prerelease,
+                disableParallel,
+                ignoreFailedSources,
+                noHttpCache,
+                interactive,
+                allowDowngrade,
+                sources,
+                additionalSources),
+            output, error);
+    }
+
+    static bool TryTakeValue(
+        List<string> args,
+        ref int index,
+        string option,
+        string description,
+        TextWriter error,
+        out string value)
+    {
+        if (++index >= args.Count)
+        {
+            error.WriteLine("awaui: 选项 " + option + " 缺少" + description + "。");
+            value = string.Empty;
+            return false;
+        }
+        value = args[index];
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            error.WriteLine("awaui: 选项 " + option + " 缺少" + description + "。");
+            return false;
+        }
+        return true;
+    }
+
     static int RunDev(List<string> args, TextWriter output, TextWriter error)
     {
         string? targetPath = null;
@@ -924,6 +1096,7 @@ public static class CliApplication
         "  build     执行 .awaui + CSS 检查并运行 dotnet build\n" +
         "  dev       启动热重载开发循环（别名 watch）\n" +
         "  package   发布并打包桌面应用（macOS .app / Linux AppDir / Windows 安装脚本）\n" +
+        "  update    更新 awaui 命令行工具本身\n" +
         "  debug     检查本地应用并验证热更新（dev --agent）\n" +
         "  agent     为 Codex 或 Claude Code 安装项目调试 Skill\n" +
         "  compile   把 .awaui 编译为 C#（默认写到标准输出）\n" +
@@ -1029,6 +1202,36 @@ public static class CliApplication
         "  -o, --out <目录>        覆盖组件目录\n" +
         "      --registry <路径>   本地注册表 JSON 文件或 URL\n" +
         "  -h, --help              显示帮助\n";
+
+    const string UpdateHelp =
+        "用法: awaui update [选项]\n" +
+        "\n" +
+        "更新 awaui 命令行工具本身（NuGet 包 AwAUI.Cli）。默认更新当前用户的全局工具。\n" +
+        "Windows 上从已安装的全局工具执行全局更新时，会先在后台调度更新，当前进程退出后才开始替换文件。\n" +
+        "\n" +
+        "选项:\n" +
+        "  -g, --global                 更新当前用户的全局工具（默认）\n" +
+        "      --local                  更新本地工具清单中的工具\n" +
+        "      --tool-path <目录>       更新指定工具目录中的工具\n" +
+        "      --tool-manifest <文件>   使用指定本地工具清单（隐含本地范围）\n" +
+        "      --version <版本>         更新到指定版本\n" +
+        "      --prerelease             允许预发布版本\n" +
+        "      --allow-downgrade        允许降级到较低版本\n" +
+        "      --framework <TFM>        指定工具目标框架\n" +
+        "      --source <源>            替换全部 NuGet 源（可重复）\n" +
+        "      --add-source <源>        添加 NuGet 源（可重复）\n" +
+        "      --configfile <文件>      使用指定 NuGet 配置文件\n" +
+        "      --disable-parallel       禁用并行还原\n" +
+        "      --ignore-failed-sources  把失败的 NuGet 源视为警告\n" +
+        "      --no-http-cache          禁用包与 HTTP 请求缓存\n" +
+        "      --interactive            允许认证等交互式输入\n" +
+        "  -v, --verbosity <级别>       dotnet 输出详细级别（q/m/n/d/diag）\n" +
+        "  -h, --help                   显示帮助\n" +
+        "\n" +
+        "示例:\n" +
+        "  awaui update\n" +
+        "  awaui update --version 0.2.19\n" +
+        "  awaui update --prerelease --no-http-cache\n";
 
     const string BuildHelp =
         "用法: awaui build [选项] [项目或目录]\n" +
