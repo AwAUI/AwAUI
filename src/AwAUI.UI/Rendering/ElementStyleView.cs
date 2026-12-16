@@ -43,7 +43,7 @@ internal sealed partial class RenderBox
     }
 
     /// <summary>上一次样式计算的结果（容器查询从祖先读取 <c>container-type / container-name</c> 与字号）。</summary>
-    public override ComputedStyle? CurrentStyle => Style;
+    public override ComputedStyle? CurrentStyle => MaterializeLeaf();
 
     /// <summary>
     /// 作为查询容器的内容盒尺寸：上一次布局的结果（未对齐的内容盒）。还没有布局、或不生成盒（display:none）时返回 false。

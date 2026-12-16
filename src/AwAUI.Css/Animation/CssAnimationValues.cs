@@ -30,6 +30,10 @@ public readonly struct CssAnimationValues
         _progress = progress;
     }
 
+    // 直接绘制要求变换在整个采样区间都建立同一个二维层叠上下文。
+    internal bool HasAffineTransform => !_from.IsNone && !TransformInterpolation.Is3D(_from)
+        && (_to is null || (!_to.IsNone && !TransformInterpolation.Is3D(_to)));
+
     public float Opacity { get; }
     public SizeValue Width { get; }
     public SizeValue Height { get; }

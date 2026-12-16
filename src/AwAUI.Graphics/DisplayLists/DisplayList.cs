@@ -13,7 +13,7 @@ public sealed class DisplayList
     public const int FormatVersion = 2;
 
     readonly byte[] _commands;
-    readonly int _commandLength;
+    int _commandLength;
     readonly int _commandOffset;
     readonly bool _borrowedCommands;
     readonly object[] _resources;
@@ -62,6 +62,21 @@ public sealed class DisplayList
         HasBackdrop = hasBackdrop;
     }
 
+    /// <summary>借用的帧命令被重写时递增。按对象身份缓存解析结果的后端须同时比较此版本。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public uint CommandRevision { get; private set; }
+
+    internal bool RefreshBorrowed(byte[] commands, int length, Rect bounds, int count, bool hasBackdrop)
+    {
+        if (!_borrowedCommands || !ReferenceEquals(commands, _commands) || _resources.Length != 0 || HasBackdrop != hasBackdrop) return false;
+        _commandLength = length;
+        Bounds = bounds;
+        CommandCount = count;
+        _contentHashComputed = false;
+        CommandRevision = unchecked(CommandRevision + 1);
+        return true;
+    }
+
     internal DisplayList SnapshotCommands() => _borrowedCommands
         ? SliceCommands(0, _commandLength, Bounds, CommandCount, HasBackdrop) : this;
 
@@ -74,8 +89,8 @@ public sealed class DisplayList
     }
 
     /// <summary>保守包围盒（局部坐标），含描边、阴影外扩。</summary>
-    public Rect Bounds { get; }
-    public int CommandCount { get; }
+    public Rect Bounds { get; private set; }
+    public int CommandCount { get; private set; }
 
     /// <summary>
     /// 列表（含嵌套的 DisplayList）中是否有背景滤镜（<see cref="DrawingContext.DrawBackdrop"/>）。录制时确定。

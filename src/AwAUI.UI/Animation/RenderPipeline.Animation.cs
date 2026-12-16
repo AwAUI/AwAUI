@@ -124,6 +124,21 @@ public sealed partial class RenderPipeline
 
     readonly List<(Element Element, RenderBox Box, ComputedStyle Old, ComputedStyle Next, AnimationEntry Entry, CssTransformList? Translation)> _ticked = new();
 
+    // 祖先的采样可能触发整棵子树重新级联，因此和普通 tick 一样，第二遍再发布数值。
+    readonly List<(RenderBox Box, CssAnimationValues Values)> _leafTicks = new();
+
+    bool CanTickLeaf(Element e, RenderBox box, ComputedStyle style, CssAnimationState state) =>
+        _incremental && ReuseRootDisplayListBuffer && !_buildLayerTree && ComputedStyleChanged is null
+        && e is not GeneratedContentElement && e.Parent is not null && e.ChildCount == 0 && !e.HasVisualSlotOrOverride
+        && box.HasBox && box.Layout is not null && box.TranslationSlot == 0 && box.Marker is null
+        && !box.HasParentPerspective && !IsParentPreserve3D(box) && style.Perspective < 0
+        && style.TransformStyle != CssTransformStyle.Preserve3d && !style.Transform.IsNone
+        && style.Translate.IsNone && style.Rotate.IsNone && style.Scale.IsNone
+        && style.Filter.IsNone && style.BackdropFilter.IsNone && style.ClipPath.Kind == CssClipPathKind.None
+        && state.Transitions.Count == 0 && state.Animations.Count == 1
+        && state.Animations[0] is { Composite: CssCompositeOperation.Replace, Keyframes: { CanSampleValues: true, IsFastComposited: false } }
+        && CanFoldLeaf(box, style);
+
     /// <summary>
     /// 只有时间前进的元素：从缓存的基础样式重新采样，按与样式阶段相同的规则把差异转成脏标记。本帧本来就要重算样式的元素跳过（由样式阶段处理）；
     /// 继承属性或 <c>display</c> 变化时改为标记重算样式（子元素与文本节点需要继承新值）。
@@ -137,6 +152,7 @@ public sealed partial class RenderPipeline
         var animator = Animator;
         _animationScratch.Clear();
         _ticked.Clear();
+        _leafTicks.Clear();
         foreach (var kv in _cssAnimations) _animationScratch.Add(kv.Key);
         foreach (var e in _animationScratch)
         {
@@ -161,8 +177,21 @@ public sealed partial class RenderPipeline
             bool defer = box.TranslationSlot != 0 && box.TranslationSerial == _visualPaintSerial
                 && _incremental && ReuseRootDisplayListBuffer && !_buildLayerTree && ComputedStyleChanged is null
                 && e is not GeneratedContentElement && e.Parent is not null && IsTranslationLeaf(box);
-            var sample = defer ? animator.TickTranslation(entry.State, _animationTime, _animationEventScratch, out translation)
-                               : animator.Tick(entry.State, _animationTime, _animationEventScratch);
+            ComputedStyle? sample;
+            if (!defer && CanTickLeaf(e, box, basis, entry.State))
+            {
+                var values = animator.TickValues(entry.State, _animationTime, _animationEventScratch);
+                if (values.HasAffineTransform && values.Opacity is > 0f and <= 1f)
+                {
+                    QueueAnimationEvents(e);
+                    _leafTicks.Add((box, values));
+                    continue;
+                }
+                // 已采样并生成事件，退出数值路径时不可再 Tick 一次。
+                sample = entry.State.CurrentStyle;
+            }
+            else sample = defer ? animator.TickTranslation(entry.State, _animationTime, _animationEventScratch, out translation)
+                : animator.Tick(entry.State, _animationTime, _animationEventScratch);
             QueueAnimationEvents(e is GeneratedContentElement generated ? generated.Originating : e);
             if (translation is not null)
             {
@@ -170,7 +199,7 @@ public sealed partial class RenderPipeline
                     _ticked.Add((e, box, basis, basis, entry, translation));
                 continue;
             }
-            var old = box.Style!;
+            var old = box.MaterializeLeaf()!;
             var next = sample!;
             if (ReferenceEquals(next, old))
             {
@@ -190,6 +219,12 @@ public sealed partial class RenderPipeline
             }
             _ticked.Add((e, box, old, next, entry, null));
         }
+        foreach (var (box, values) in _leafTicks)
+        {
+            if (AncestorOrSelfNeedsRestyle(box.Element)) box.Element.MarkDirty(ElementDirtyFlags.Style);
+            else box.ApplyLeafValues(values);
+        }
+        _leafTicks.Clear();
         foreach (var (e, box, old, next, entry, translation) in _ticked)
         {
             if (AncestorOrSelfNeedsRestyle(e))
@@ -300,42 +335,36 @@ public sealed partial class RenderPipeline
 
     void DispatchAnimationEvents(UIRoot root)
     {
-        // 处理器可能再次触发样式变化（下一帧生效）；先取出本帧的事件
-        var list = _pendingAnimationEvents.ToArray();
-        _pendingAnimationEvents.Clear();
-        foreach (var kv in list)
+        // 只派发进入时已有的事件，回调追加的留到下一帧。按各自派发时的冒泡路径判断监听器。
+        int count = _pendingAnimationEvents.Count;
+        try
         {
-            var e = kv.Key;
-            if (!e.IsAttached || !ReferenceEquals(e.Root, root)) continue;
-            var ev = kv.Value;
-            string pseudo = ev.PseudoElement == PseudoElementKind.None ? string.Empty : "::" + ev.PseudoElement.ToString().ToLowerInvariant();
-            switch (ev.Type)
+            for (int i = 0; i < count; i++)
             {
-                case CssAnimationEventType.AnimationStart:
-                    root.Input.Dispatch(e, new AnimationEvent("animationstart", ev.Name, ev.ElapsedTime, pseudo), EventKind.AnimationStart, null);
-                    break;
-                case CssAnimationEventType.AnimationIteration:
-                    root.Input.Dispatch(e, new AnimationEvent("animationiteration", ev.Name, ev.ElapsedTime, pseudo), EventKind.AnimationIteration, null);
-                    break;
-                case CssAnimationEventType.AnimationEnd:
-                    root.Input.Dispatch(e, new AnimationEvent("animationend", ev.Name, ev.ElapsedTime, pseudo), EventKind.AnimationEnd, null);
-                    break;
-                case CssAnimationEventType.AnimationCancel:
-                    root.Input.Dispatch(e, new AnimationEvent("animationcancel", ev.Name, ev.ElapsedTime, pseudo), EventKind.AnimationCancel, null);
-                    break;
-                case CssAnimationEventType.TransitionRun:
-                    root.Input.Dispatch(e, new TransitionEvent("transitionrun", ev.Name, ev.ElapsedTime, pseudo), EventKind.TransitionRun, null);
-                    break;
-                case CssAnimationEventType.TransitionStart:
-                    root.Input.Dispatch(e, new TransitionEvent("transitionstart", ev.Name, ev.ElapsedTime, pseudo), EventKind.TransitionStart, null);
-                    break;
-                case CssAnimationEventType.TransitionEnd:
-                    root.Input.Dispatch(e, new TransitionEvent("transitionend", ev.Name, ev.ElapsedTime, pseudo), EventKind.TransitionEnd, null);
-                    break;
-                case CssAnimationEventType.TransitionCancel:
-                    root.Input.Dispatch(e, new TransitionEvent("transitioncancel", ev.Name, ev.ElapsedTime, pseudo), EventKind.TransitionCancel, null);
-                    break;
+                var kv = _pendingAnimationEvents[i];
+                var e = kv.Key;
+                if (!e.IsAttached || !ReferenceEquals(e.Root, root)) continue;
+                var ev = kv.Value;
+                var (kind, name) = ev.Type switch
+                {
+                    CssAnimationEventType.AnimationStart => (EventKind.AnimationStart, "animationstart"),
+                    CssAnimationEventType.AnimationIteration => (EventKind.AnimationIteration, "animationiteration"),
+                    CssAnimationEventType.AnimationEnd => (EventKind.AnimationEnd, "animationend"),
+                    CssAnimationEventType.AnimationCancel => (EventKind.AnimationCancel, "animationcancel"),
+                    CssAnimationEventType.TransitionRun => (EventKind.TransitionRun, "transitionrun"),
+                    CssAnimationEventType.TransitionStart => (EventKind.TransitionStart, "transitionstart"),
+                    CssAnimationEventType.TransitionEnd => (EventKind.TransitionEnd, "transitionend"),
+                    CssAnimationEventType.TransitionCancel => (EventKind.TransitionCancel, "transitioncancel"),
+                    _ => throw new ArgumentOutOfRangeException(),
+                };
+                if (!InputManager.HasHandlerOnPath(e, kind)) continue;
+                string pseudo = ev.PseudoElement == PseudoElementKind.None ? string.Empty : "::" + ev.PseudoElement.ToString().ToLowerInvariant();
+                if (ev.IsAnimationEvent)
+                    root.Input.Dispatch(e, new AnimationEvent(name, ev.Name, ev.ElapsedTime, pseudo), kind, null);
+                else
+                    root.Input.Dispatch(e, new TransitionEvent(name, ev.Name, ev.ElapsedTime, pseudo), kind, null);
             }
         }
+        finally { _pendingAnimationEvents.RemoveRange(0, count); }
     }
 }

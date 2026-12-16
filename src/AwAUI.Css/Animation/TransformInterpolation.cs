@@ -105,7 +105,9 @@ public static class TransformInterpolation
 
     internal static bool Is3D(CssTransformList list)
     {
-        foreach (var f in list.Functions) if (f.Is3D) return true;
+        var functions = list.Functions;
+        for (int i = 0; i < functions.Count; i++)
+            if (functions[i].Is3D) return true;
         return false;
     }
 

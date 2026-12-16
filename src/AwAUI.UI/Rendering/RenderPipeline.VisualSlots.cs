@@ -122,7 +122,7 @@ public sealed partial class RenderPipeline
 
     // 只允许宿主逐帧使用槽表的平面叶子。快照、场景树及普通离线 DisplayList 仍录制绝对矩阵。
     static bool IsTranslationLeaf(RenderBox b) =>
-        b.Kind == BoxKind.Container && b.HasBox && b.Element.ChildCount == 0 && !b.Element.HasVisualSlotOrOverride
+        b.Kind == BoxKind.Container && b.AnimatedLeaf is null && b.HasBox && b.Element.ChildCount == 0 && !b.Element.HasVisualSlotOrOverride
         && b.Before is null && b.After is null && b.Marker is null && !b.HasParentPerspective && !IsParentPreserve3D(b)
         && b.TranslationBasis is { IsAnimatedSample: true, Opacity: 1f, Visibility: CssVisibility.Visible, Display: not CssDisplay.Contents } s
         && s.Transform.Functions is { Count: 1 } functions

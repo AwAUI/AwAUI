@@ -1,4 +1,5 @@
 using AwAUI.Css;
+using AwAUI.Css.Animation;
 using AwAUI.Layout;
 
 namespace AwAUI.UI;
@@ -140,7 +141,11 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
         set
         {
             _style = value;
-            if (_effects is { } fx) fx.PendingTranslation = null;
+            if (_effects is { } fx)
+            {
+                fx.PendingTranslation = null;
+                fx.Leaf = null;
+            }
         }
     }
 
@@ -190,8 +195,35 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
 
     // A skipped terminal has no local variable definitions. Materialize the new map only
     // when queried or when this terminal becomes a parent. Never mutate a published style.
+    // 只给正在做尺寸动画的叶子分配。静态样式继续用于结构判断，公开读取得到独立、不可变的样式。
+    internal sealed class LeafAnimation
+    {
+        public CssAnimationValues Values;
+        public LayoutNode.AnimatedSize OwnedLayout;
+    }
+
+    internal LeafAnimation? AnimatedLeaf => _effects?.Leaf;
+
+    internal void ApplyLeafValues(in CssAnimationValues values)
+    {
+        var fx = Effects;
+        var leaf = fx.Leaf;
+        bool resized = leaf is null ? _style!.Width != values.Width || _style.Height != values.Height
+            : leaf.Values.Width != values.Width || leaf.Values.Height != values.Height;
+        (fx.Leaf ??= new LeafAnimation()).Values = values;
+        fx.Style = null;
+        Element.MarkDirty(resized ? ElementDirtyFlags.Layout | ElementDirtyFlags.Paint : ElementDirtyFlags.Paint);
+    }
+
+    internal ComputedStyle? MaterializeLeaf()
+    {
+        if (AnimatedLeaf is { } leaf) Style = leaf.Values.ToComputedStyle();
+        return Style;
+    }
+
     internal ComputedStyle? ObservableStyle()
     {
+        MaterializeLeaf();
         if (Element.IsTextNode && Element.Parent?.Render is { } owner)
             return Style = owner.ObservableStyle();
         if (Style is { } style && !ReferenceEquals(VariablePlan, AwAUI.Css.Cascade.StyleEngine.VariablePlan.Recalculate)
@@ -687,6 +719,7 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
 
     sealed class BoxEffects
     {
+        public LeafAnimation? Leaf;
         public ComputedStyle? Style;
         public Rect Border;
         public float Scale;

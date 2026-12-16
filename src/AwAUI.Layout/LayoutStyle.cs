@@ -20,8 +20,12 @@ public sealed record LayoutStyle
     public Overflow OverflowX { get; init; } = Overflow.Visible;
     public Overflow OverflowY { get; init; } = Overflow.Visible;
 
-    public Dimension Width { get; init; }
-    public Dimension Height { get; init; }
+    Dimension _width, _height;
+    public Dimension Width { get => _width; init => _width = value; }
+    public Dimension Height { get => _height; init => _height = value; }
+
+    // 只允许布局节点在自己的动画副本上更新；所有共享样式仍然是不可变的。
+    internal void SetAnimatedSize(Dimension width, Dimension height) => (_width, _height) = (width, height);
     /// <summary><see cref="Dimension.Auto"/> 表示自动最小尺寸（flex 项目为基于内容的最小尺寸，其他情况为 0）。</summary>
     public Dimension MinWidth { get; init; }
     public Dimension MinHeight { get; init; }

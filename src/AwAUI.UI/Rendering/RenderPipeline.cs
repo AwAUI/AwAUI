@@ -111,8 +111,8 @@ public sealed partial class RenderPipeline : FramePipeline
     bool _viewportChanged = true;
     bool _forceRepaint = true;
     DisplayList _frame = DisplayList.Empty;
-    byte[]? _rootFrameBufA;
-    byte[]? _rootFrameBufB;
+    DrawingContext.FrameBuffer _rootFrameBufA;
+    DrawingContext.FrameBuffer _rootFrameBufB;
     bool _rootFrameBufToggle;
 
     /// <summary>
@@ -751,7 +751,7 @@ public sealed partial class RenderPipeline : FramePipeline
                 if (!self) box.ObservableStyle();
                 if (self)
                 {
-                    var old = box.Style;
+                    var old = box.MaterializeLeaf();
                     bool repeatPaint = false;
                     ComputedStyle next;
                     try

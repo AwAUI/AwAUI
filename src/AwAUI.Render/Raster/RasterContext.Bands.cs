@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.ExceptionServices;
 using System.Threading;
-using System.Threading.Tasks;
 using AwAUI.Graphics;
 
 namespace AwAUI.Render.Raster;
@@ -47,7 +46,6 @@ internal sealed partial class RasterContext
     long _bandWork;
     BandWorker[] _workers = Array.Empty<BandWorker>();
     PixelRect[] _bands = Array.Empty<PixelRect>();
-    BandJob?[] _bandJobs = Array.Empty<BandJob?>();
     int _bandCount;
     int _nextBand;
     DisplayList _bandList = null!;
@@ -59,9 +57,12 @@ internal sealed partial class RasterContext
     internal int LastFrameBands { get; private set; }
 
     /// <summary>一个条带工作上下文：自己的光栅器、缓冲与字形缓存，阴影蒙版缓存与主上下文共享。降级信息先缓存，由调用线程转发。</summary>
-    sealed class BandWorker
+    sealed class BandWorker : IThreadPoolWorkItem
     {
-        static readonly Action<object?> s_run = o => ((BandJob)o!).Worker.Run((BandJob)o!);
+        // 同一时刻至多有一次排队。若调用线程提前画完，允许下一帧复用尚未出队的回调。
+        readonly object _gate = new();
+        bool _queued, _ready, _running;
+        Exception? _error;
 
         public readonly List<string> Messages = new();
         public readonly RasterContext Context;
@@ -76,45 +77,55 @@ internal sealed partial class RasterContext
             { UseNativeGlyphRasterization = owner.UseNativeGlyphRasterization };
         }
 
-        public BandJob Start(long workBudget)
+        public void Start(long workBudget)
         {
             var c = Context;
             c.GradientRowCacheEnabled = _owner.GradientRowCacheEnabled;
             c.GradientFastPathEnabled = _owner.GradientFastPathEnabled;
             Messages.Clear();
             c.BeginFrame(_owner._bandTarget, _owner._bandScale, workBudget, _owner._lcdGeometry);
-            var job = new BandJob(this);
-            job.Task = Task.Factory.StartNew(s_run, job, CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
-            return job;
+            lock (_gate)
+            {
+                _error = null;
+                _ready = true;
+                if (!_queued) _queued = ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: false);
+            }
         }
 
-        void Run(BandJob job)
+        void IThreadPoolWorkItem.Execute()
         {
-            // 调用线程已经画完所有条带并取消了这个任务（线程池繁忙、任务迟迟没有开始）：不再碰工作上下文
-            if (Interlocked.CompareExchange(ref job.State, BandJob.Running, BandJob.Queued) != BandJob.Queued) return;
-            _owner.DrainBands(Context);
+            lock (_gate)
+            {
+                _queued = false;
+                if (!_ready) return;
+                _running = true;
+            }
+            try { _owner.DrainBands(Context); }
+            catch (Exception ex) { _error = ex; }
+            finally
+            {
+                lock (_gate)
+                {
+                    _running = false;
+                    Monitor.Pulse(_gate);
+                }
+            }
         }
 
-        /// <summary>条带结束：清掉对目标与帧内裁剪池的引用。</summary>
+        public Exception? Join()
+        {
+            lock (_gate)
+            {
+                // 未开始的工作可以取消；已经开始的必须等到不再写目标位图。
+                _ready = false;
+                while (_running) Monitor.Wait(_gate);
+                return _error;
+            }
+        }
+
         public void End() => Context.EndFrame();
     }
 
-    /// <summary>
-    /// 一次条带任务。调用线程画完自己领取的条带后，把还没开始的任务取消（不等待）、只等待已经在运行的任务：
-    /// 线程池繁忙时任务可能很久才开始，此时调用线程已经独自画完了所有条带，不能为了一个空任务阻塞这一帧。
-    /// 每次启动用一个新对象，所以被取消、稍后才运行的旧任务不会误认为下一帧的任务。
-    /// </summary>
-    sealed class BandJob
-    {
-        public const int Queued = 0, Running = 1, Cancelled = 2;
-        public readonly BandWorker Worker;
-        public int State;
-        public Task Task = null!;
-
-        public BandJob(BandWorker worker) => Worker = worker;
-    }
-
-    /// <summary>重画一个区域：足够大且可以分条带时并行光栅，否则串行。</summary>
     void RenderAreaBanded(DisplayList list, Bitmap target, double scale, PixelRect area, Color clearColor)
     {
         int count = BandCount(list, area);
@@ -132,7 +143,6 @@ internal sealed partial class RasterContext
             int old = _workers.Length;
             Array.Resize(ref _workers, need);
             for (int i = old; i < _workers.Length; i++) _workers[i] = new BandWorker(this);
-            _bandJobs = new BandJob?[_workers.Length];
         }
 
         _bandList = list;
@@ -152,7 +162,7 @@ internal sealed partial class RasterContext
         try
         {
             for (; started < helpers; started++)
-                _bandJobs[started] = _workers[started].Start(share);
+                _workers[started].Start(share);
             // 调用线程用主上下文一起领取条带（主上下文的降级信息直接从调用线程上报）
             DrainBands(this);
         }
@@ -163,20 +173,9 @@ internal sealed partial class RasterContext
         // 无论成败都要等所有已经开始的条带任务结束（它们还在写目标位图）；还没开始的直接取消
         for (int i = 0; i < started; i++)
         {
-            var job = _bandJobs[i]!;
-            _bandJobs[i] = null;
-            if (Interlocked.CompareExchange(ref job.State, BandJob.Cancelled, BandJob.Queued) != BandJob.Queued)
-            {
-                try
-                {
-                    job.Task.Wait();
-                }
-                catch (AggregateException e)
-                {
-                    error ??= e.InnerExceptions.Count > 0 ? e.InnerExceptions[0] : e;
-                }
-            }
             var w = _workers[i];
+            var failure = w.Join();
+            error ??= failure;
             var c = w.Context;
             _bandCommands += c._frameCommands;
             _bandRasterPixels += c._fillSink.RasterPixels;

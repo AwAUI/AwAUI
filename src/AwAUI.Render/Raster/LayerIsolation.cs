@@ -32,6 +32,7 @@ internal static class LayerIsolation
         }
 
         /// <summary>按出现顺序，每个 PushLayer 的组内是否有非 SrcOver 的绘制（直接子级，含子图层自身的合成模式）。</summary>
+        internal uint Revision { get; init; }
         public bool[] NeedsIsolation { get; }
 
         /// <summary>不在任何图层内的命令中是否有非 SrcOver 的绘制（嵌入它的组因此需要隔离）。</summary>
@@ -48,7 +49,11 @@ internal static class LayerIsolation
 
     static Summary Analyze(DisplayList list, int depth)
     {
-        if (s_cache.TryGetValue(list, out var cached)) return cached;
+        if (s_cache.TryGetValue(list, out var cached))
+        {
+            if (cached.Revision == list.CommandRevision) return cached;
+            s_cache.Remove(list);
+        }
         if (depth >= MaxDepth) return s_conservative;
         var summary = Scan(list, depth);
         try
@@ -127,6 +132,6 @@ internal static class LayerIsolation
             }
             if (ReadsDestination(mode)) Mark();
         }
-        return new Summary(needs.ToArray(), topLevel);
+        return new Summary(needs.ToArray(), topLevel) { Revision = list.CommandRevision };
     }
 }

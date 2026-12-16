@@ -353,6 +353,8 @@ public sealed partial class RenderPipeline
         var reference = s.TransformBox is CssTransformBox.ContentBox or CssTransformBox.FillBox
             ? new Rect(b.ContentX, b.ContentY, b.ContentWidth, b.ContentHeight)
             : b.Border;
+        if (b.AnimatedLeaf is { } leaf)
+            return CssTransforms.GetTransform(s, reference, leaf.Values.GetTransformMatrix(reference.Width, reference.Height));
         return CssTransforms.GetTransform(s, reference, b.PendingTranslation ?? s.Transform);
     }
 

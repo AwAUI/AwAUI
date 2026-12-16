@@ -569,6 +569,8 @@ public sealed partial class InputManager
         return Dispatch(target, e, kind, capture);
     }
 
+    internal static bool HasHandlerOnPath(Element target, EventKind kind) => HasHandlerOnPath(target, kind, null);
+
     static bool HasHandlerOnPath(Element target, EventKind kind, EventKind? capture)
     {
         for (var el = target; el is not null; el = el.Parent)

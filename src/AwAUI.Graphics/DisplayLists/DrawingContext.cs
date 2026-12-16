@@ -583,7 +583,7 @@ public sealed class DrawingContext : IDisposable
         if (child.IsEmpty) return;
         Include(child.Bounds);
         _hasBackdrop |= child.HasBackdrop;
-        Write(DrawOp.DrawDisplayList, DrawFlags.None, new DrawDisplayListCmd { DisplayListRef = AddResource(child) });
+        Write(DrawOp.DrawDisplayList, DrawFlags.None, new DrawDisplayListCmd { DisplayListRef = AddResource(child.SnapshotCommands()) });
     }
 
     /// <summary>不产生像素：把其后的命令归属到某个元素，供 DevTools 与命中测试使用。</summary>
@@ -625,7 +625,26 @@ public sealed class DrawingContext : IDisposable
     /// 调用方须保证在下一轮复用同一 <paramref name="reusableBytes"/> 之前不再有渲染线程读取上一次产出的列表。
     /// </summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public DisplayList FinishReusing(ref byte[]? reusableBytes)
+    public DisplayList FinishReusing(ref byte[]? reusableBytes) => FinishReusing(ref reusableBytes, null);
+
+    /// <summary>双缓冲帧管线的独占存储；返回的列表和命令仅在再次使用同一缓冲区之前有效。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public struct FrameBuffer
+    {
+        internal byte[]? Bytes;
+        internal DisplayList? List;
+    }
+
+    /// <summary>资源为空时也复用借用列表的外壳。需要跨帧保留命令的调用方应使用 Finish。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public DisplayList FinishReusing(ref FrameBuffer frame)
+    {
+        var result = FinishReusing(ref frame.Bytes, frame.List);
+        frame.List = result.Resources.Count == 0 && !result.IsEmpty ? result : null;
+        return result;
+    }
+
+    DisplayList FinishReusing(ref byte[]? reusableBytes, DisplayList? previous)
     {
         if (_finished) throw new InvalidOperationException("DrawingContext has already been finished.");
         while (_stack.Count > 0)
@@ -654,7 +673,8 @@ public sealed class DrawingContext : IDisposable
         var resources = resCount == 0 ? Array.Empty<object>()
             : resCount == 1 ? new object[1] { _resources[0] }
             : _resources.ToArray();
-        var list = new DisplayList(bytes, _length, resources, _bounds, _commandCount, _hasBackdrop, borrowedCommands: true);
+        var list = resCount == 0 && previous is not null && previous.RefreshBorrowed(bytes, _length, _bounds, _commandCount, _hasBackdrop)
+            ? previous : new DisplayList(bytes, _length, resources, _bounds, _commandCount, _hasBackdrop, borrowedCommands: true);
         ReturnBuffer();
         return list;
     }

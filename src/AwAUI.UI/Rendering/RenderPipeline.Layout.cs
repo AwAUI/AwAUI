@@ -224,6 +224,8 @@ public sealed partial class RenderPipeline
                 case BoxKind.Container:
                 {
                     MapLayoutStyle(box, node);
+                    if (box.AnimatedLeaf is { } leaf)
+                        node.SetAnimatedSize(ref leaf.OwnedLayout, LayoutMapper.ToDimension(leaf.Values.Width), LayoutMapper.ToDimension(leaf.Values.Height));
                     bool structural = created || force || (e.DirtyFlags & ElementDirtyFlags.Layout) != 0;
                     // 表格：子文本在纯空白 / 非空白之间切换时重建匿名表格对象（RenderPipeline.TableCollapse.cs）
                     if (!structural && _tableLayout && TableWhitespaceChanged(e)) structural = true;

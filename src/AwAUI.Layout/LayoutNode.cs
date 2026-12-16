@@ -214,6 +214,24 @@ public sealed class LayoutNode
         }
     }
 
+    /// <summary>帧管线独占的动画尺寸缓存。首帧分离布局样式，此后仅在映射被替换时重新分离。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public struct AnimatedSize
+    {
+        internal LayoutStyle? Owned;
+    }
+
+    /// <summary>仅用于独占布局树的帧管线。缓存生效期间，Style 是借用的实时值，不可作为快照或共享给其他节点。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public void SetAnimatedSize(ref AnimatedSize cache, Dimension width, Dimension height)
+    {
+        if (_style.Width.Equals(width) && _style.Height.Equals(height)) return;
+        if (!ReferenceEquals(cache.Owned, _style)) cache.Owned = _style = _style with { };
+        _style.SetAnimatedSize(width, height);
+        _basisFlags = ComputeBasisFlags(_style);
+        MarkDirty();
+    }
+
     /// <summary>叶子测量。非 null 时节点按叶子处理，子节点被忽略（布局结果为零）。</summary>
     public LayoutMeasure? Measure
     {

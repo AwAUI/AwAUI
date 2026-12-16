@@ -7,6 +7,31 @@ namespace AwAUI.Graphics.UnitTests;
 public class DisplayListTests
 {
     [Fact]
+    public void Reused_frame_refreshes_bounds_commands_and_hash_without_mutating_a_saved_child()
+    {
+        DrawingContext.FrameBuffer buffer = default;
+        var dc = new DrawingContext();
+        dc.FillRect(new Rect(1, 2, 3, 4), Color.Black);
+        var frame = dc.FinishReusing(ref buffer);
+        ulong original = frame.ContentHash;
+        uint version = frame.CommandRevision;
+        var parent = new DrawingContext();
+        parent.DrawDisplayList(frame);
+        var saved = (DisplayList)parent.Finish().Resources[0];
+        dc.Reset();
+        dc.FillRect(new Rect(3, 4, 5, 6), Color.White);
+        dc.FillRect(new Rect(0, 0, 10, 12), Color.Black);
+        var next = dc.FinishReusing(ref buffer);
+        Assert.Same(frame, next);
+        Assert.NotEqual(version, next.CommandRevision);
+        Assert.NotEqual(original, next.ContentHash);
+        Assert.Equal(2, next.CommandCount);
+        Assert.NotEqual(saved.Bounds, next.Bounds);
+        Assert.Equal(1, saved.CommandCount);
+        Assert.Equal(original, saved.ContentHash);
+    }
+
+    [Fact]
     public void Records_commands_in_order_and_reads_payloads_back()
     {
         var dc = new DrawingContext();

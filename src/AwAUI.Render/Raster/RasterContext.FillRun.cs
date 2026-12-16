@@ -25,12 +25,13 @@ internal sealed partial class RasterContext
         public int End;
         public Matrix3x2 Root;
         public bool Active;
+        uint _revision;
         readonly WeakReference<DisplayList> _list = new(DisplayList.Empty);
 
         public void Prepare(DisplayList list, VisualSlotTable slots, float scale)
         {
             Active = false;
-            if (!_list.TryGetTarget(out var previous) || !ReferenceEquals(previous, list))
+            if (!_list.TryGetTarget(out var previous) || !ReferenceEquals(previous, list) || _revision != list.CommandRevision)
             {
                 Count = 0;
                 var reader = list.GetReader();
@@ -55,6 +56,7 @@ internal sealed partial class RasterContext
                     Count = 0;
                 }
                 _list.SetTarget(list);
+                _revision = list.CommandRevision;
             }
             if (Count == 0) return;
             Root = Matrix3x2.CreateScale(scale);

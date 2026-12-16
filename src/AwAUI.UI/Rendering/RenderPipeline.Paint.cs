@@ -2127,7 +2127,7 @@ public sealed partial class RenderPipeline
             }
             if (EnterEffects(ctx, ref scope, out _, out _, translation))
             {
-                if (!_buildLayerTree && (translation || ctx.Style!.Opacity < 1f) && TryPaintSimpleLeafWithFoldedOpacity(ctx))
+                if (!_buildLayerTree && (translation || ctx.AnimatedLeaf is not null || ctx.Style!.Opacity < 1f) && TryPaintSimpleLeafWithFoldedOpacity(ctx))
                 {
                     // 纯背景直接写入父表面，平移槽内不再嵌套本地坐标和子列表。
                 }
@@ -2181,12 +2181,9 @@ public sealed partial class RenderPipeline
     /// 其组内只有单个不自交的背景形状，将 <c>opacity</c> 直接折算进背景色 alpha 与开启离屏图层合成在光学上等价，
     /// 可消除数百个并发半透明元素逐帧分配离屏表面与切换 GPU 渲染通道的开销。
     /// </summary>
-    bool TryPaintSimpleLeafWithFoldedOpacity(RenderBox ctx)
+    bool CanFoldLeaf(RenderBox ctx, ComputedStyle s)
     {
-        if (ctx.HasPerspectiveTransform) return false;
-        var s = ctx.Style!;
-        float opacity = s.Opacity;
-        if (!(opacity > 0f && opacity <= 1f) || BoxPainter.HasBorderImage(s)) return false;
+        if (ctx.HasPerspectiveTransform || BoxPainter.HasBorderImage(s)) return false;
         if (ToBlendMode(s.MixBlendMode) != BlendMode.SrcOver) return false;
         if ((ReferenceEquals(ctx.EffectsStyle, s) ? ctx.Filter : null) is not null) return false;
         if (s.Isolation == CssIsolation.Isolate || !s.MaskImage.IsNone) return false;
@@ -2202,12 +2199,19 @@ public sealed partial class RenderPipeline
         var widths = BoxPainter.GetBorderWidths(s, _scale);
         if (!widths.IsZero) return false;
         var clipKind = s.BackgroundClip.GetRepeated(0);
-        if (clipKind is not (CssBackgroundClip.BorderBox or CssBackgroundClip.PaddingBox)) return false;
+        return clipKind is CssBackgroundClip.BorderBox or CssBackgroundClip.PaddingBox;
+    }
 
+    bool TryPaintSimpleLeafWithFoldedOpacity(RenderBox ctx)
+    {
+        var s = ctx.Style!;
+        var leaf = ctx.AnimatedLeaf;
+        float opacity = leaf?.Values.Opacity ?? s.Opacity;
+        if (!(opacity > 0f && opacity <= 1f) || !CanFoldLeaf(ctx, s)) return false;
         var outer = BoxPainter.OuterShape(s, ctx.Border);
         if (_suppress == 0 && _dc is { } dc && (ctx.Border.Width > 0 || ctx.Border.Height > 0))
         {
-            var bg = s.ResolveColor(s.BackgroundColor);
+            var bg = s.ResolveColor(leaf?.Values.BackgroundColor ?? s.BackgroundColor);
             if (!bg.IsTransparent)
             {
                 float alpha = bg.A * ClampOpacity(opacity);
