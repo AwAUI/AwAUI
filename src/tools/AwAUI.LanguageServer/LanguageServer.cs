@@ -37,6 +37,7 @@ public sealed class LanguageServer
     readonly JsonRpcTransport _transport;
     readonly AwAuiLanguageService _service;
     readonly List<CustomLspHandler> _customHandlers = new();
+    bool _clientSupportsDynamicFileWatch;
     bool _shutdownRequested;
     bool _exitRequested;
 
@@ -134,6 +135,8 @@ public sealed class LanguageServer
                     break;
 
                 case "initialized":
+                    if (_clientSupportsDynamicFileWatch)
+                        await SendRegisterWatchedFilesAsync(cancellationToken).ConfigureAwait(false);
                     break;
 
                 case "shutdown":
@@ -242,6 +245,14 @@ public sealed class LanguageServer
     {
         if (@params.ValueKind != JsonValueKind.Object) return;
 
+        if (@params.TryGetProperty("capabilities", out var caps) && caps.ValueKind == JsonValueKind.Object
+            && caps.TryGetProperty("workspace", out var ws) && ws.ValueKind == JsonValueKind.Object
+            && ws.TryGetProperty("didChangeWatchedFiles", out var watch) && watch.ValueKind == JsonValueKind.Object
+            && watch.TryGetProperty("dynamicRegistration", out var dyn) && dyn.ValueKind == JsonValueKind.True)
+        {
+            _clientSupportsDynamicFileWatch = true;
+        }
+
         if (@params.TryGetProperty("workspaceFolders", out var folders) && folders.ValueKind == JsonValueKind.Array)
         {
             foreach (JsonElement f in folders.EnumerateArray())
@@ -263,6 +274,35 @@ public sealed class LanguageServer
             _service.SetWorkspaceRoot(rootPath.GetString());
         }
     }
+
+    Task SendRegisterWatchedFilesAsync(CancellationToken cancellationToken) =>
+        _transport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            w.WriteString("id", "awaui-register-watched-files");
+            w.WriteString("method", "client/registerCapability");
+            w.WriteStartObject("params");
+            w.WriteStartArray("registrations");
+            w.WriteStartObject();
+            w.WriteString("id", "awaui-watched-files");
+            w.WriteString("method", "workspace/didChangeWatchedFiles");
+            w.WriteStartObject("registerOptions");
+            w.WriteStartArray("watchers");
+            foreach (string glob in new[] { "**/*.awaui", "**/*.cs", "**/*.css", "**/*.csproj" })
+            {
+                w.WriteStartObject();
+                w.WriteString("globPattern", glob);
+                w.WriteNumber("kind", 7); // Create (1) | Change (2) | Delete (4)
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteEndObject();
+            w.WriteEndObject();
+            w.WriteEndArray();
+            w.WriteEndObject();
+            w.WriteEndObject();
+        }, cancellationToken);
 
     Task SendInitializeResultAsync(LspRequestId id, CancellationToken cancellationToken)
     {
@@ -417,8 +457,8 @@ public sealed class LanguageServer
         {
             if (ch.TryGetProperty("uri", out var u) && u.ValueKind == JsonValueKind.String)
             {
-                _service.OnWatchedFileChanged(u.GetString() ?? string.Empty);
-                anyChanged = true;
+                if (_service.OnWatchedFileChanged(u.GetString() ?? string.Empty))
+                    anyChanged = true;
             }
         }
         if (anyChanged)

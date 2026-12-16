@@ -35,9 +35,7 @@ namespace AwAUI.VisualStudio.Lsp
         public IEnumerable<string> FilesToWatch => new[]
         {
             "**/*.awaui",
-            "**/*.awaui.cs",
-            "**/*.awaui.css",
-            "**/*.awaui.global.css",
+            "**/*.cs",
             "**/*.css",
             "**/*.csproj",
         };

@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Pipelines;
 using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
 using AwAUI.LanguageServer;
 using Xunit;
 
@@ -736,6 +739,397 @@ public class LanguageServerAdvancedTests
             var liveItems = svc.GetCompletions(uri, new LspPosition(3, liveCol));
             Assert.Contains(liveItems, i => i.Label == "polite");
             Assert.Contains(liveItems, i => i.Label == "assertive");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task WatchedFiles_NewOrdinaryCSharpFile_ClearsCs0246_AndIgnoresBuildArtifacts_EndToEnd()
+    {
+        // Regression test for Issue #40: opening MainPage.awaui first, then adding a new ordinary .cs
+        // file (DIManager.cs) defining DataManager referenced via TryUseService(out DataManager? dm),
+        // must clear CS0246/CS0452/CS1061 immediately on workspace/didChangeWatchedFiles while ignoring
+        // obj/bin/.vs generated .cs files and unrelated unloaded projects.
+        string tempRoot = Path.Combine(Path.GetTempPath(), "awaui-issue40-test-" + Guid.NewGuid().ToString("N"));
+        string appDir = Path.Combine(tempRoot, "DemoApp");
+        string otherDir = Path.Combine(tempRoot, "OtherApp");
+        Directory.CreateDirectory(appDir);
+        Directory.CreateDirectory(otherDir);
+
+        try
+        {
+            string uiDll = typeof(AwAUI.UI.Component).Assembly.Location;
+            string csprojPath = Path.Combine(appDir, "DemoApp.csproj");
+            File.WriteAllText(csprojPath, $"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <ImplicitUsings>enable</ImplicitUsings>
+                    <Nullable>enable</Nullable>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="AwAUI.UI">
+                      <HintPath>{uiDll}</HintPath>
+                    </Reference>
+                  </ItemGroup>
+                </Project>
+                """);
+
+            File.WriteAllText(Path.Combine(appDir, "ServiceExtensions.cs"), """
+                using System.Diagnostics.CodeAnalysis;
+                using AwAUI.UI;
+
+                namespace DemoApp;
+
+                public static class ServiceExtensions
+                {
+                    public static bool TryUseService<T>(this Component component, [NotNullWhen(true)] out T? service) where T : class
+                    {
+                        service = null;
+                        return false;
+                    }
+                }
+                """);
+
+            string awauiPath = Path.Combine(appDir, "MainPage.awaui");
+            string awauiText = """
+                <div>
+                    <text>@_message</text>
+                </div>
+
+                @code {
+                    string _message = string.Empty;
+
+                    void Load()
+                    {
+                        if (this.TryUseService(out DataManager? dm))
+                        {
+                            _message = dm.Greeting;
+                        }
+                    }
+                }
+                """;
+            File.WriteAllText(awauiPath, awauiText);
+
+            // Unloaded sibling project
+            File.WriteAllText(Path.Combine(otherDir, "OtherApp.csproj"), """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                </Project>
+                """);
+            string otherCsPath = Path.Combine(otherDir, "Helper.cs");
+            File.WriteAllText(otherCsPath, "namespace OtherApp; public sealed class Helper { }");
+
+            var clientToServer = new Pipe();
+            var serverToClient = new Pipe();
+            using var serverTransport = new JsonRpcTransport(
+                clientToServer.Reader.AsStream(),
+                serverToClient.Writer.AsStream());
+            using var clientTransport = new JsonRpcTransport(
+                serverToClient.Reader.AsStream(),
+                clientToServer.Writer.AsStream());
+
+            var server = new LanguageServer(serverTransport);
+            Task<int> serverTask = server.RunAsync();
+
+            // 1. initialize with workspace.didChangeWatchedFiles.dynamicRegistration = true
+            await clientTransport.WriteMessageAsync(w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("jsonrpc", "2.0");
+                w.WriteNumber("id", 1);
+                w.WriteString("method", "initialize");
+                w.WriteStartObject("params");
+                w.WriteString("rootUri", new Uri(tempRoot).AbsoluteUri);
+                w.WriteStartObject("capabilities");
+                w.WriteStartObject("workspace");
+                w.WriteStartObject("didChangeWatchedFiles");
+                w.WriteBoolean("dynamicRegistration", true);
+                w.WriteEndObject();
+                w.WriteEndObject();
+                w.WriteEndObject();
+                w.WriteEndObject();
+                w.WriteEndObject();
+            });
+
+            using JsonDocument? initResp = await clientTransport.ReadMessageAsync();
+            Assert.NotNull(initResp);
+            Assert.Equal(1, initResp!.RootElement.GetProperty("id").GetInt32());
+
+            // 2. initialized -> server dynamically registers watchers including **/*.cs
+            await clientTransport.WriteMessageAsync(w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("jsonrpc", "2.0");
+                w.WriteString("method", "initialized");
+                w.WriteStartObject("params");
+                w.WriteEndObject();
+                w.WriteEndObject();
+            });
+
+            using JsonDocument? regReq = await clientTransport.ReadMessageAsync();
+            Assert.NotNull(regReq);
+            Assert.Equal("client/registerCapability", regReq!.RootElement.GetProperty("method").GetString());
+            var watchers = regReq.RootElement.GetProperty("params")
+                .GetProperty("registrations")[0]
+                .GetProperty("registerOptions")
+                .GetProperty("watchers")
+                .EnumerateArray()
+                .Select(e => e.GetProperty("globPattern").GetString())
+                .ToList();
+            Assert.Contains("**/*.cs", watchers);
+            Assert.Contains("**/*.awaui", watchers);
+            Assert.Contains("**/*.css", watchers);
+            Assert.Contains("**/*.csproj", watchers);
+
+            // Acknowledge server's registerCapability request (should be ignored cleanly)
+            await clientTransport.WriteMessageAsync(w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("jsonrpc", "2.0");
+                w.WriteString("id", regReq.RootElement.GetProperty("id").GetString());
+                w.WriteNull("result");
+                w.WriteEndObject();
+            });
+
+            // 3. Open MainPage.awaui BEFORE DIManager.cs exists -> CS0246 reported
+            string awauiUri = new Uri(awauiPath).AbsoluteUri;
+            await clientTransport.WriteMessageAsync(w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("jsonrpc", "2.0");
+                w.WriteString("method", "textDocument/didOpen");
+                w.WriteStartObject("params");
+                w.WriteStartObject("textDocument");
+                w.WriteString("uri", awauiUri);
+                w.WriteString("languageId", "awaui");
+                w.WriteNumber("version", 1);
+                w.WriteString("text", awauiText);
+                w.WriteEndObject();
+                w.WriteEndObject();
+                w.WriteEndObject();
+            });
+
+            using JsonDocument? openDiagMsg = await clientTransport.ReadMessageAsync();
+            Assert.NotNull(openDiagMsg);
+            Assert.Equal("textDocument/publishDiagnostics", openDiagMsg!.RootElement.GetProperty("method").GetString());
+            var openCodes = openDiagMsg.RootElement.GetProperty("params").GetProperty("diagnostics")
+                .EnumerateArray()
+                .Select(d => d.GetProperty("code").GetString())
+                .ToList();
+            Assert.Contains("CS0246", openCodes);
+
+            // 4. obj/, bin/, .vs/, and unloaded-project .cs notifications must be ignored (no publishDiagnostics)
+            string objCsPath = Path.Combine(appDir, "obj", "Debug", "net10.0", "DemoApp.AssemblyInfo.cs");
+            string binCsPath = Path.Combine(appDir, "bin", "Debug", "net10.0", "Generated.cs");
+            string vsCsPath = Path.Combine(appDir, ".vs", "Temp.cs");
+            Directory.CreateDirectory(Path.GetDirectoryName(objCsPath)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(binCsPath)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(vsCsPath)!);
+            File.WriteAllText(objCsPath, "namespace DemoApp; public sealed class DataManager { public string Greeting => \"from-obj\"; }");
+            File.WriteAllText(binCsPath, "namespace DemoApp; public sealed class DataManager { public string Greeting => \"from-bin\"; }");
+            File.WriteAllText(vsCsPath, "namespace DemoApp; public sealed class DataManager { public string Greeting => \"from-vs\"; }");
+
+            await clientTransport.WriteMessageAsync(w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("jsonrpc", "2.0");
+                w.WriteString("method", "workspace/didChangeWatchedFiles");
+                w.WriteStartObject("params");
+                w.WriteStartArray("changes");
+                foreach (string ignoredPath in new[] { objCsPath, binCsPath, vsCsPath, otherCsPath })
+                {
+                    w.WriteStartObject();
+                    w.WriteString("uri", new Uri(ignoredPath).AbsoluteUri);
+                    w.WriteNumber("type", 1);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                w.WriteEndObject();
+                w.WriteEndObject();
+            });
+
+            // Send a synchronous request right after; the next server message must be its response (not publishDiagnostics)
+            await clientTransport.WriteMessageAsync(w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("jsonrpc", "2.0");
+                w.WriteNumber("id", 2);
+                w.WriteString("method", "textDocument/documentSymbol");
+                w.WriteStartObject("params");
+                w.WriteStartObject("textDocument");
+                w.WriteString("uri", awauiUri);
+                w.WriteEndObject();
+                w.WriteEndObject();
+                w.WriteEndObject();
+            });
+
+            using JsonDocument? symResp = await clientTransport.ReadMessageAsync();
+            Assert.NotNull(symResp);
+            Assert.True(symResp!.RootElement.TryGetProperty("id", out var symId) && symId.GetInt32() == 2,
+                $"Expected documentSymbol response id=2 without spurious publishDiagnostics, got: {symResp.RootElement.GetRawText()}");
+            Assert.False(server.Service.Workspace.HasLoadedProject(Path.Combine(otherDir, "OtherApp.csproj")));
+
+            // 5. Create new ordinary C# file DIManager.cs defining DataManager -> CS0246 clears immediately
+            string diManagerPath = Path.Combine(appDir, "DIManager.cs");
+            File.WriteAllText(diManagerPath, """
+                namespace DemoApp;
+
+                public sealed class DataManager
+                {
+                    public string Greeting => "Hello DI";
+                }
+                """);
+
+            await clientTransport.WriteMessageAsync(w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("jsonrpc", "2.0");
+                w.WriteString("method", "workspace/didChangeWatchedFiles");
+                w.WriteStartObject("params");
+                w.WriteStartArray("changes");
+                w.WriteStartObject();
+                w.WriteString("uri", new Uri(diManagerPath).AbsoluteUri);
+                w.WriteNumber("type", 1);
+                w.WriteEndObject();
+                w.WriteEndArray();
+                w.WriteEndObject();
+                w.WriteEndObject();
+            });
+
+            using JsonDocument? clearedDiagMsg = await clientTransport.ReadMessageAsync();
+            Assert.NotNull(clearedDiagMsg);
+            Assert.Equal("textDocument/publishDiagnostics", clearedDiagMsg!.RootElement.GetProperty("method").GetString());
+            var clearedErrors = clearedDiagMsg.RootElement.GetProperty("params").GetProperty("diagnostics")
+                .EnumerateArray()
+                .Where(d => d.GetProperty("severity").GetInt32() == 1)
+                .ToList();
+            Assert.Empty(clearedErrors);
+
+            // 6. Delete DIManager.cs -> CS0246 returns on didChangeWatchedFiles
+            File.Delete(diManagerPath);
+            await clientTransport.WriteMessageAsync(w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("jsonrpc", "2.0");
+                w.WriteString("method", "workspace/didChangeWatchedFiles");
+                w.WriteStartObject("params");
+                w.WriteStartArray("changes");
+                w.WriteStartObject();
+                w.WriteString("uri", new Uri(diManagerPath).AbsoluteUri);
+                w.WriteNumber("type", 3);
+                w.WriteEndObject();
+                w.WriteEndArray();
+                w.WriteEndObject();
+                w.WriteEndObject();
+            });
+
+            using JsonDocument? deletedDiagMsg = await clientTransport.ReadMessageAsync();
+            Assert.NotNull(deletedDiagMsg);
+            Assert.Equal("textDocument/publishDiagnostics", deletedDiagMsg!.RootElement.GetProperty("method").GetString());
+            var deletedCodes = deletedDiagMsg.RootElement.GetProperty("params").GetProperty("diagnostics")
+                .EnumerateArray()
+                .Select(d => d.GetProperty("code").GetString())
+                .ToList();
+            Assert.Contains("CS0246", deletedCodes);
+
+            // 7. shutdown + exit
+            await clientTransport.WriteMessageAsync(w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("jsonrpc", "2.0");
+                w.WriteNumber("id", 3);
+                w.WriteString("method", "shutdown");
+                w.WriteEndObject();
+            });
+            using JsonDocument? shutdownResp = await clientTransport.ReadMessageAsync();
+            Assert.NotNull(shutdownResp);
+
+            await clientTransport.WriteMessageAsync(w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("jsonrpc", "2.0");
+                w.WriteString("method", "exit");
+                w.WriteEndObject();
+            });
+
+            Assert.Equal(0, await serverTask);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void OnWatchedFileChanged_DeduplicatesIdenticalContent_AndProjectContextIgnoresObjBinBuffers()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "awaui-watch-filter-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string uiDll = typeof(AwAUI.UI.Component).Assembly.Location;
+            File.WriteAllText(Path.Combine(tempDir, "FilterApp.csproj"), $"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <ImplicitUsings>enable</ImplicitUsings>
+                    <Nullable>enable</Nullable>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="AwAUI.UI">
+                      <HintPath>{uiDll}</HintPath>
+                    </Reference>
+                  </ItemGroup>
+                </Project>
+                """);
+
+            string awauiPath = Path.Combine(tempDir, "Page.awaui");
+            File.WriteAllText(awauiPath, "<div><text>Hello</text></div>");
+
+            var svc = new AwAuiLanguageService();
+            svc.SetWorkspaceRoot(tempDir);
+            string awauiUri = new Uri(awauiPath).AbsoluteUri;
+            svc.OpenDocument(awauiUri, "<div><text>Hello</text></div>");
+
+            Assert.True(svc.TryGetDocument(awauiUri, out var doc));
+            Assert.NotNull(doc?.Project);
+
+            // Direct UpdateBuffer/RemoveBuffer on obj/ and bin/ must be ignored
+            string objFile = Path.Combine(tempDir, "obj", "Debug", "net10.0", "Generated.g.cs");
+            string binFile = Path.Combine(tempDir, "bin", "Debug", "net10.0", "Copied.cs");
+            Directory.CreateDirectory(Path.GetDirectoryName(objFile)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(binFile)!);
+            File.WriteAllText(objFile, "public class FromObj { }");
+            File.WriteAllText(binFile, "public class FromBin { }");
+
+            Assert.False(doc!.Project!.UpdateBuffer(objFile, "public class FromObj { }"));
+            Assert.False(doc.Project.UpdateBuffer(binFile, "public class FromBin { }"));
+            Assert.False(doc.Project.RemoveBuffer(objFile));
+            Assert.False(doc.Project.RemoveBuffer(binFile));
+            Assert.False(svc.OnWatchedFileChanged(new Uri(objFile).AbsoluteUri));
+            Assert.False(svc.OnWatchedFileChanged(new Uri(binFile).AbsoluteUri));
+
+            // New ordinary .cs file: created -> changed (same content = no-op) -> modified -> deleted
+            string svcFile = Path.Combine(tempDir, "Services", "MyService.cs");
+            Directory.CreateDirectory(Path.GetDirectoryName(svcFile)!);
+            File.WriteAllText(svcFile, "namespace FilterApp.Services; public class MyService { }");
+            string svcUri = new Uri(svcFile).AbsoluteUri;
+
+            Assert.True(svc.OnWatchedFileChanged(svcUri));
+            Assert.False(svc.OnWatchedFileChanged(svcUri)); // Identical text -> deduplicated
+
+            File.WriteAllText(svcFile, "namespace FilterApp.Services; public class MyService { public int Id => 1; }");
+            Assert.True(svc.OnWatchedFileChanged(svcUri));
+
+            File.Delete(svcFile);
+            Assert.True(svc.OnWatchedFileChanged(svcUri));
+            Assert.False(svc.OnWatchedFileChanged(svcUri)); // Already removed
         }
         finally
         {

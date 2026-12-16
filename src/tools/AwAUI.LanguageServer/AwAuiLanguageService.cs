@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using AwAUI.Css;
 using AwAUI.Css.Introspection;
 using AwAUI.Css.Values;
@@ -175,29 +176,89 @@ public sealed class AwAuiLanguageService
         return CollectDiagnostics(projected);
     }
 
-    public void OnWatchedFileChanged(string uri)
+    public bool OnWatchedFileChanged(string uri)
     {
         string? path = TryGetLocalPath(uri);
-        if (string.IsNullOrEmpty(path)) return;
+        if (string.IsNullOrEmpty(path)) return false;
 
         if (path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
         {
-            _workspace.ReloadProject(path);
-            return;
+            if (!_workspace.HasLoadedProject(path) && !HasOpenDocumentUnderDirectory(Path.GetDirectoryName(path)))
+                return false;
+            return _workspace.ReloadProject(path) is not null;
         }
 
-        ProjectContext? project = _workspace.GetOrLoadProjectForFile(path);
-        if (project is null) return;
+        if (!path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+            && !path.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase)
+            && !path.EndsWith(".css", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        ProjectContext? project = _workspace.TryGetLoadedProjectForFile(path);
+        if (project is null) return false;
+
+        if (!string.IsNullOrEmpty(project.ProjectDir) && WorkspaceManager.IsIgnoredBuildPath(path, project.ProjectDir))
+            return false;
 
         if (File.Exists(path))
         {
-            try { project.UpdateBuffer(path, File.ReadAllText(path)); }
-            catch { }
+            if (TryReadFileTextShared(path, out string text))
+                return project.UpdateBuffer(path, text);
+            if (!File.Exists(path))
+                return project.RemoveBuffer(path);
+            return false;
         }
-        else
+
+        return project.RemoveBuffer(path);
+    }
+
+    bool HasOpenDocumentUnderDirectory(string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory)) return false;
+        string root;
+        try { root = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+        catch { return false; }
+
+        foreach (ProjectedDocument doc in _documents.Values)
         {
-            project.RemoveBuffer(path);
+            if (string.IsNullOrWhiteSpace(doc.FilePath)) continue;
+            string docFull;
+            try { docFull = Path.GetFullPath(doc.FilePath); }
+            catch { continue; }
+
+            if (docFull.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                || docFull.StartsWith(root + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
         }
+        return false;
+    }
+
+    static bool TryReadFileTextShared(string path, out string text)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream, detectEncodingFromByteOrderMarks: true);
+                text = reader.ReadToEnd();
+                return true;
+            }
+            catch (IOException) when (attempt < 2)
+            {
+                Thread.Sleep(25);
+            }
+            catch
+            {
+                break;
+            }
+        }
+
+        text = string.Empty;
+        return false;
     }
 
     public IReadOnlyList<(string Uri, IReadOnlyList<LspDiagnostic> Diagnostics)> RefreshOpenDocumentsDiagnostics()

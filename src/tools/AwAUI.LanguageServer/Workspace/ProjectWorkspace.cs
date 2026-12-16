@@ -228,9 +228,12 @@ public sealed class ProjectContext
         }
     }
 
-    public void UpdateBuffer(string filePath, string text)
+    public bool UpdateBuffer(string filePath, string text)
     {
         string full = Path.GetFullPath(filePath);
+        if (!string.IsNullOrEmpty(ProjectDir) && WorkspaceManager.IsIgnoredBuildPath(full, ProjectDir))
+            return false;
+
         lock (_sync)
         {
             if (full.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase))
@@ -239,24 +242,26 @@ public sealed class ProjectContext
                 {
                     string dir = Path.GetDirectoryName(full) ?? string.Empty;
                     if (_importsByDir.TryGetValue(dir, out string? prevImports) && string.Equals(prevImports, text, StringComparison.Ordinal))
-                        return;
+                        return false;
                     _importsByDir[dir] = text;
                     _awauiSkeletons.Clear();
                     _baseCompilation = null;
                     _discoverableComponents = null;
+                    return true;
                 }
                 else
                 {
                     if (_awauiTexts.TryGetValue(full, out string? prevText) && string.Equals(prevText, text, StringComparison.Ordinal))
-                        return;
+                        return false;
                     _awauiTexts[full] = text;
                     UpdateAwauiSkeletonIncrementalLocked(full, text);
+                    return true;
                 }
             }
             else if (full.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
             {
                 if (_csTexts.TryGetValue(full, out string? prevCs) && string.Equals(prevCs, text, StringComparison.Ordinal))
-                    return;
+                    return false;
                 _csTexts[full] = text;
                 SyntaxTree newTree = CSharpSyntaxTree.ParseText(text, ParseOptions, full);
                 if (_baseCompilation is not null)
@@ -267,19 +272,28 @@ public sealed class ProjectContext
                 }
                 _csTrees[full] = newTree;
                 _discoverableComponents = null;
+                return true;
             }
             else if (full.EndsWith(".css", StringComparison.OrdinalIgnoreCase))
             {
+                if (_cssBuffers.TryGetValue(full, out string? prevCss) && string.Equals(prevCss, text, StringComparison.Ordinal))
+                    return false;
                 _cssBuffers[full] = text;
                 _tailwindCompiler = null;
                 _tailwindIntrospection = null;
+                return true;
             }
+
+            return false;
         }
     }
 
-    public void RemoveBuffer(string filePath)
+    public bool RemoveBuffer(string filePath)
     {
         string full = Path.GetFullPath(filePath);
+        if (!string.IsNullOrEmpty(ProjectDir) && WorkspaceManager.IsIgnoredBuildPath(full, ProjectDir))
+            return false;
+
         lock (_sync)
         {
             if (full.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase))
@@ -292,36 +306,48 @@ public sealed class ProjectContext
                         _awauiSkeletons.Clear();
                         _baseCompilation = null;
                         _discoverableComponents = null;
+                        return true;
                     }
+                    return false;
                 }
                 else
                 {
-                    _awauiTexts.Remove(full);
+                    bool removed = _awauiTexts.Remove(full);
                     if (_awauiSkeletons.Remove(full, out var oldSkel))
                     {
                         _componentSourceFiles.Remove(oldSkel.FullTypeKey);
                         if (_baseCompilation is not null)
                             _baseCompilation = _baseCompilation.RemoveSyntaxTrees(oldSkel.Tree);
                         _discoverableComponents = null;
+                        removed = true;
                     }
+                    return removed;
                 }
             }
             else if (full.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
             {
-                _csTexts.Remove(full);
+                bool removed = _csTexts.Remove(full);
                 if (_csTrees.Remove(full, out SyntaxTree? oldTree))
                 {
                     if (_baseCompilation is not null)
                         _baseCompilation = _baseCompilation.RemoveSyntaxTrees(oldTree);
                     _discoverableComponents = null;
+                    removed = true;
                 }
+                return removed;
             }
             else if (full.EndsWith(".css", StringComparison.OrdinalIgnoreCase))
             {
-                _cssBuffers.Remove(full);
-                _tailwindCompiler = null;
-                _tailwindIntrospection = null;
+                bool removed = _cssBuffers.Remove(full);
+                if (removed)
+                {
+                    _tailwindCompiler = null;
+                    _tailwindIntrospection = null;
+                }
+                return removed;
             }
+
+            return false;
         }
     }
 
@@ -1456,6 +1482,39 @@ public sealed class WorkspaceManager
         return ctx;
     }
 
+    public bool HasLoadedProject(string? projectPath)
+    {
+        if (string.IsNullOrWhiteSpace(projectPath))
+            return false;
+        try { return _projects.ContainsKey(Path.GetFullPath(projectPath)); }
+        catch { return false; }
+    }
+
+    public ProjectContext? TryGetLoadedProjectForFile(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+            return null;
+
+        string fullPath;
+        try { fullPath = Path.GetFullPath(filePath); }
+        catch { return null; }
+
+        string? dir = Directory.Exists(fullPath) ? fullPath : Path.GetDirectoryName(fullPath);
+        if (string.IsNullOrEmpty(dir))
+            return null;
+
+        if (!_dirToProject.TryGetValue(dir, out string? projectPath) || projectPath is null || !File.Exists(projectPath))
+        {
+            projectPath = FindEnclosingProject(dir);
+            if (projectPath is not null)
+                _dirToProject[dir] = projectPath;
+            else
+                return null;
+        }
+
+        return _projects.TryGetValue(projectPath, out ProjectContext? ctx) ? ctx : null;
+    }
+
     public ProjectContext? ReloadProject(string projectPath)
     {
         if (string.IsNullOrWhiteSpace(projectPath) || !File.Exists(projectPath))
@@ -1884,7 +1943,7 @@ public sealed class WorkspaceManager
         }
     }
 
-    static bool IsIgnoredBuildPath(string path, string projectDir)
+    internal static bool IsIgnoredBuildPath(string path, string projectDir)
     {
         string rel = Path.GetRelativePath(projectDir, path);
         foreach (string seg in rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
@@ -1892,7 +1951,8 @@ public sealed class WorkspaceManager
             if (seg.Equals("bin", StringComparison.OrdinalIgnoreCase)
                 || seg.Equals("obj", StringComparison.OrdinalIgnoreCase)
                 || seg.Equals("node_modules", StringComparison.OrdinalIgnoreCase)
-                || seg.Equals(".git", StringComparison.OrdinalIgnoreCase))
+                || seg.Equals(".git", StringComparison.OrdinalIgnoreCase)
+                || seg.Equals(".vs", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
