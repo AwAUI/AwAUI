@@ -7,6 +7,47 @@ namespace AwAUI.Wayland.UnitTests;
 public class WaylandContractTests
 {
     [Fact]
+    public void Initial_frame_does_not_require_a_frame_callback_and_retries_until_presented()
+    {
+        var frame = new WaylandInitialFrame();
+        frame.MarkPresented(); // startup before ack cannot map the window
+        Assert.False(frame.TryQueue());
+        frame.Configure();
+        Assert.True(frame.TryQueue());
+        frame.Configure();
+        Assert.False(frame.TryQueue());
+        Assert.True(frame.TryBegin());
+        Assert.False(frame.TryQueue());
+        frame.EndAttempt(); // no drawable buffer
+        frame.Retry(100);
+        Assert.False(frame.TryQueue());
+        Assert.Equal(16, frame.PollTimeout(100, -1));
+        Assert.Equal(3, frame.PollTimeout(100, 3));
+        Assert.False(frame.TakeRetry(115));
+        Assert.True(frame.TakeRetry(116));
+        Assert.True(frame.TryQueue());
+        Assert.True(frame.TryBegin());
+        frame.MarkPresented();
+        frame.EndAttempt();
+        frame.Configure();
+        Assert.False(frame.TryQueue());
+        Assert.True(frame.Presented);
+    }
+
+    [Fact]
+    public void Unmap_cancels_queued_frame_and_requires_new_configure()
+    {
+        var frame = new WaylandInitialFrame();
+        frame.Configure();
+        Assert.True(frame.TryQueue());
+        frame.Reset();
+        Assert.False(frame.TryBegin());
+        Assert.False(frame.TryQueue());
+        frame.Configure();
+        Assert.True(frame.TryQueue());
+    }
+
+    [Fact]
     public void WaylandSurface_implements_IWlEglSurface_and_IFramebufferSurface()
     {
         using var surface = new WaylandSurface(

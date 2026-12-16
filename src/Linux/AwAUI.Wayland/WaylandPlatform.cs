@@ -303,6 +303,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                 fds[1] = new PollFd { fd = _dispatcher.WakeFd, events = POLLIN, revents = 0 };
 
                 int timeout = _dispatcher.HasWork ? 0 : RepeatPollTimeoutMilliseconds();
+                int now = Environment.TickCount;
+                foreach (var window in _windows) timeout = window.PollInitialFrame(now, timeout);
                 int ready = poll(fds, 2, timeout);
 
                 if (ready > 0 && (fds[0].revents & POLLIN) != 0)

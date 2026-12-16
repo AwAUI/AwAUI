@@ -479,6 +479,49 @@ public partial class ImageDrawTests
         public override void Dispose() => inner.Dispose();
     }
 
+    sealed class ConfiguringWindow(WindowImpl inner) : WindowImpl, IWindowPresentationGate
+    {
+        public override NativeSurface Surface => inner.Surface;
+        public override Size ClientSize => inner.ClientSize;
+        public override double RenderScale => inner.RenderScale;
+        public override void Show() => inner.Show();
+        public override void Close() => inner.Close();
+        public override void SetTitle(string title) => inner.SetTitle(title);
+        public override void RequestFrame() => inner.RequestFrame();
+        public bool CanPresent { get; set; }
+        public bool NeedsInitialPresent { get; private set; } = true;
+        public void OnInitialPresent() => NeedsInitialPresent = false;
+    }
+
+    [Fact]
+    public void Static_window_waits_for_configure_then_commits_first_successful_buffer()
+    {
+        var platform = new HeadlessPlatform();
+        var window = new ConfiguringWindow(platform.CreateWindow(new WindowOptions { Size = new Size(100, 80) }));
+        var backend = new DroppingBackend();
+        using var host = new UIHost(window, backend, new TestTextEngine());
+        host.Root.Mount(new StaticContent());
+        var target = backend.Target!;
+        host.RunFrame();
+        Assert.Empty(target.Damages);
+        window.CanPresent = true;
+        target.DropNext = 1;
+        host.RunFrame();
+        Assert.True(window.NeedsInitialPresent);
+        Assert.False(host.LastFrame.Rendered);
+        host.RunFrame();
+        Assert.False(window.NeedsInitialPresent);
+        Assert.True(host.LastFrame.Rendered);
+        host.RunFrame();
+        Assert.Equal(2, target.Damages.Count);
+        Assert.All(target.Damages, damage => Assert.Null(damage));
+    }
+
+    sealed partial class StaticContent : Component
+    {
+        protected override Node Build() => new Div();
+    }
+
     [Fact]
     public void Dropped_frame_is_rendered_again_in_full_on_the_next_tick()
     {

@@ -366,7 +366,7 @@ internal sealed unsafe class WaylandSurface : NativeSurface, IFramebufferSurface
 /// Wayland top-level window (<c>wl_surface</c> + <c>xdg_surface</c> + <c>xdg_toplevel</c>).
 /// Implements <see cref="WindowImpl"/> and <see cref="IWindowChrome"/>.
 /// </summary>
-public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
+public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPresentationGate
 {
     readonly WaylandPlatform _platform;
     readonly WaylandSurface _surface;
@@ -399,7 +399,15 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     WindowState _windowState = WindowState.Normal;
     bool _isActive = true;
     bool _frameRequested;
-    bool _configured;
+    readonly WaylandInitialFrame _initial = new();
+    bool IWindowPresentationGate.CanPresent => IsVisible && _initial.Configured;
+    bool IWindowPresentationGate.NeedsInitialPresent => !_initial.Presented;
+    void IWindowPresentationGate.OnInitialPresent()
+    {
+        if (!IsVisible) return;
+        _initial.MarkPresented();
+        if (_frameRequested) ArmFrameCallback();
+    }
     bool _closed;
 
     internal WaylandWindow(WaylandPlatform platform, WindowOptions options)
@@ -561,6 +569,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
         if (_closed) return;
         _visible = true;
         MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
+        ScheduleInitialFrame();
         wl_display_flush(_platform.Display);
     }
 
@@ -568,6 +577,12 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     {
         if (_closed || _wlSurface == IntPtr.Zero) return;
         _visible = false;
+        _initial.Reset();
+        if (_frameCallback != IntPtr.Zero)
+        {
+            wl_proxy_destroy(_frameCallback);
+            _frameCallback = IntPtr.Zero;
+        }
         MarshalVoid(_wlSurface, WL_SURFACE_ATTACH, WlArgument.FromPointer(IntPtr.Zero), WlArgument.FromInt(0), WlArgument.FromInt(0));
         MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
         wl_display_flush(_platform.Display);
@@ -578,6 +593,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
         if (_closed) return;
         _visible = false;
         _closed = true;
+        _initial.Reset();
 
         // 解除父子 xdg_toplevel 引用，避免父窗先销毁时留下悬空 parent 指针
         if (_parentWindow is { } parent)
@@ -677,14 +693,42 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     {
         if (_closed || _wlSurface == IntPtr.Zero) return;
         _frameRequested = true;
-        ArmFrameCallback();
+        if (_initial.Presented) ArmFrameCallback();
+        else ScheduleInitialFrame();
     }
 
     public override void Invalidate(in Rect rect) => RequestFrame();
 
+    // 未映射的 surface 不保证收到 frame.done。首次 ack 后独立调度，不能在 configure 回调中重入 EGL。
+    internal int PollInitialFrame(int now, int timeout)
+    {
+        if (_initial.TakeRetry(now))
+        {
+            ScheduleInitialFrame();
+            return 0;
+        }
+        return _initial.PollTimeout(now, timeout);
+    }
+
+    void ScheduleInitialFrame()
+    {
+        if (IsVisible && _initial.TryQueue()) _platform.Dispatcher.Post(DispatchInitialFrame);
+    }
+
+    void DispatchInitialFrame()
+    {
+        if (!IsVisible || !_initial.TryBegin()) return;
+        _frameRequested = false;
+        Events?.OnFrame(MonotonicTime());
+        _initial.EndAttempt();
+        if (!IsVisible || !_frameRequested) return;
+        if (_initial.Presented) ArmFrameCallback();
+        else _initial.Retry(Environment.TickCount);
+    }
+
     void ArmFrameCallback()
     {
-        if (_closed || !_configured || _frameCallback != IntPtr.Zero || _wlSurface == IntPtr.Zero) return;
+        if (_closed || !_initial.Presented || _frameCallback != IntPtr.Zero || _wlSurface == IntPtr.Zero) return;
         _frameCallback = MarshalConstructor(_wlSurface, WL_SURFACE_FRAME, WlProtocols.WlCallback,
             wl_proxy_get_version(_wlSurface));
         if (_frameCallback != IntPtr.Zero)
@@ -956,8 +1000,8 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome
     {
         if (_closed || _xdgSurface == IntPtr.Zero) return;
         MarshalVoid(_xdgSurface, XDG_SURFACE_ACK_CONFIGURE, WlArgument.FromUint(serial));
-        _configured = true;
-        if (_frameRequested) ArmFrameCallback();
+        _initial.Configure();
+        ScheduleInitialFrame();
     }
 
     void OnXdgToplevelConfigure(int width, int height, WlArray* states)

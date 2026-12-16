@@ -197,4 +197,12 @@ public interface IWindowEvents
     void OnClosed();
 }
 
+/// <summary>需要等待平台许可才能提交首帧的窗口。首次成功提交之前，宿主必须整帧重画。</summary>
+public interface IWindowPresentationGate
+{
+    bool CanPresent { get; }
+    bool NeedsInitialPresent { get; }
+    void OnInitialPresent();
+}
+
 public enum CursorShape { Arrow, IBeam, Hand, Crosshair, ResizeHorizontal, ResizeVertical, Wait, NotAllowed, None, ResizeNwse, ResizeNesw }

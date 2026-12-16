@@ -794,7 +794,10 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             bool overlay = dt is not null && dt.HasOverlay;
             int overlayVersion = dt?.OverlayVersion ?? -1;
             bool pipelineChanged = Pipeline.FrameVersion != _renderedVersion;
-            if (pipelineChanged || surfacePresentDirty || _needsPresent || overlay != _overlayShown || (overlay && overlayVersion != _renderedOverlayVersion))
+            var gate = _window as IWindowPresentationGate;
+            if (gate is { NeedsInitialPresent: true }) _needsPresent = true;
+            if (gate is not { CanPresent: false } &&
+                (pipelineChanged || surfacePresentDirty || _needsPresent || overlay != _overlayShown || (overlay && overlayVersion != _renderedOverlayVersion)))
             {
                 long r = Stopwatch.GetTimestamp();
                 // DevTools 的叠加层画在应用帧之上（独立于应用的 DisplayList，不参与命中测试），跟随最新布局
@@ -832,6 +835,10 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
                     rendered = false;
                     DroppedFrames++;
                     RequestFrame();
+                }
+                else if (submitted && gate is { NeedsInitialPresent: true })
+                {
+                    gate.OnInitialPresent();
                 }
             }
             try
