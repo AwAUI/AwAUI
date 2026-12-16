@@ -14,20 +14,24 @@ public sealed class DisplayList
 
     readonly byte[] _commands;
     readonly int _commandLength;
+    readonly int _commandOffset;
+    readonly bool _borrowedCommands;
     readonly object[] _resources;
     /// <summary>与 <see cref="_resources"/> 对齐的位图版本快照（只含位图位置；没有位图时为 null）。哈希惰性计算也必须使用录制时的版本。</summary>
     readonly long[]? _bitmapVersions;
     ulong _contentHash;
-    int _contentHashComputed;
+    bool _contentHashComputed;
 
     internal DisplayList(byte[] commands, object[] resources, Rect bounds, int commandCount, bool hasBackdrop = false)
         : this(commands, commands.Length, resources, bounds, commandCount, hasBackdrop)
     {
     }
 
-    internal DisplayList(byte[] commands, int commandLength, object[] resources, Rect bounds, int commandCount, bool hasBackdrop = false)
+    internal DisplayList(byte[] commands, int commandLength, object[] resources, Rect bounds, int commandCount,
+        bool hasBackdrop = false, bool borrowedCommands = false)
     {
         _commands = commands;
+        _borrowedCommands = borrowedCommands;
         _commandLength = commandLength;
         _resources = resources;
         Bounds = bounds;
@@ -43,6 +47,30 @@ public sealed class DisplayList
             }
         }
         _bitmapVersions = versions;
+    }
+
+    // 切片的资源索引与原列表一致，连同录制时的位图版本一起共享，避免再次遍历整个资源表。
+    internal DisplayList(DisplayList source, byte[] commands, int offset, int length, Rect bounds, int count, bool hasBackdrop)
+    {
+        _commands = commands;
+        _commandOffset = offset;
+        _commandLength = length;
+        _resources = source._resources;
+        _bitmapVersions = source._bitmapVersions;
+        Bounds = bounds;
+        CommandCount = count;
+        HasBackdrop = hasBackdrop;
+    }
+
+    internal DisplayList SnapshotCommands() => _borrowedCommands
+        ? SliceCommands(0, _commandLength, Bounds, CommandCount, HasBackdrop) : this;
+
+    internal DisplayList SliceCommands(int offset, int length, Rect bounds, int count, bool hasBackdrop)
+    {
+        // 双缓冲由调用方覆写，小切片也不应长期钉住整帧。嵌套切片按底层数组长度判断。
+        if (_borrowedCommands || length < _commands.Length / 2)
+            return new DisplayList(this, CommandBytes.Slice(offset, length).ToArray(), 0, length, bounds, count, hasBackdrop);
+        return new DisplayList(this, _commands, _commandOffset + offset, length, bounds, count, hasBackdrop);
     }
 
     /// <summary>保守包围盒（局部坐标），含描边、阴影外扩。</summary>
@@ -66,19 +94,19 @@ public sealed class DisplayList
     {
         get
         {
-            if (System.Threading.Volatile.Read(ref _contentHashComputed) == 0)
+            if (!System.Threading.Volatile.Read(ref _contentHashComputed))
             {
-                _contentHash = ComputeHash(_commands.AsSpan(0, _commandLength), _resources, _bitmapVersions);
-                System.Threading.Volatile.Write(ref _contentHashComputed, 1);
+                _contentHash = ComputeHash(CommandBytes, _resources, _bitmapVersions);
+                System.Threading.Volatile.Write(ref _contentHashComputed, true);
             }
             return _contentHash;
         }
     }
 
-    public ReadOnlySpan<byte> CommandBytes => _commands.AsSpan(0, _commandLength);
+    public ReadOnlySpan<byte> CommandBytes => _commands.AsSpan(_commandOffset, _commandLength);
     public IReadOnlyList<object> Resources => _resources;
 
-    public DisplayListReader GetReader() => new(_commands.AsSpan(0, _commandLength), _resources);
+    public DisplayListReader GetReader() => new(CommandBytes, _resources);
 
     public static DisplayList Empty { get; } = new(Array.Empty<byte>(), 0, Array.Empty<object>(), Rect.Empty, 0);
 

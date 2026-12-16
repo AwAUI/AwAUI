@@ -313,6 +313,8 @@ internal sealed class VulkanFallbackRenderTarget : RenderTarget
         _active = _surface is not null
             ? _owner.Software.CreateRenderTarget(_surface)
             : _owner.Software.CreateOffscreenTarget(_size, _scale);
+        // 宿主可能请求了不同于表面 DPI 的缩放（UIHost.ContentScale）：软件目标沿用最近一次 Resize 的缩放
+        if (_surface is not null && _scale > 0) _active.Resize(_active.PixelSize, _scale);
     }
 
     public override void Dispose()

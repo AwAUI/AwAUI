@@ -626,13 +626,14 @@ public sealed partial class LayoutEngine
         node._usedTrackPositionsY = posY;
     }
 
-    static float[] CollectTracks(GTrack[] tracks, int count, bool mirror, float inner, float[]? sizeReuse, float[]? posReuse, out float[] positions)
+    static IReadOnlyList<float> CollectTracks(GTrack[] tracks, int count, bool mirror, float inner,
+        IReadOnlyList<float>? sizeReuse, IReadOnlyList<float>? posReuse, out IReadOnlyList<float> positionView)
     {
         int visible = 0;
         for (int i = 0; i < count; i++)
             if (!tracks[i].Collapsed) visible++;
-        var sizes = sizeReuse is { } sr && sr.Length == visible ? sr : visible == 0 ? Array.Empty<float>() : new float[visible];
-        positions = posReuse is { } pr && pr.Length == visible ? pr : visible == 0 ? Array.Empty<float>() : new float[visible];
+        var sizeView = LayoutNode.PrepareTracks(sizeReuse, visible, out var sizes);
+        positionView = LayoutNode.PrepareTracks(posReuse, visible, out var positions);
         for (int i = 0, j = 0; i < count; i++)
         {
             if (tracks[i].Collapsed) continue;
@@ -640,7 +641,7 @@ public sealed partial class LayoutEngine
             positions[j] = mirror ? inner - tracks[i].Pos - tracks[i].Base : tracks[i].Pos;
             j++;
         }
-        return sizes;
+        return sizeView;
     }
 
     /// <summary>

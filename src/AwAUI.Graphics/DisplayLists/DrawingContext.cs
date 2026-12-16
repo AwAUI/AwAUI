@@ -654,7 +654,7 @@ public sealed class DrawingContext : IDisposable
         var resources = resCount == 0 ? Array.Empty<object>()
             : resCount == 1 ? new object[1] { _resources[0] }
             : _resources.ToArray();
-        var list = new DisplayList(bytes, _length, resources, _bounds, _commandCount, _hasBackdrop);
+        var list = new DisplayList(bytes, _length, resources, _bounds, _commandCount, _hasBackdrop, borrowedCommands: true);
         ReturnBuffer();
         return list;
     }

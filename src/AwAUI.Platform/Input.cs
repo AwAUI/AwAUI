@@ -111,6 +111,19 @@ public readonly struct RawPointerEvent
     /// 框架自己的输入路径可以忽略它们。普通事件为 false。
     /// </summary>
     public bool IsPredicted { get; }
+
+    /// <summary>
+    /// 返回位置与滚轮增量都乘以 <paramref name="factor"/> 的副本，其余字段不变。
+    /// 宿主用它在窗口客户区坐标与内容缩放（例如应用级界面缩放）后的内容坐标之间换算；
+    /// <paramref name="factor"/> 非正或非有限时原样返回。
+    /// </summary>
+    public RawPointerEvent Scaled(double factor)
+    {
+        if (!(factor > 0) || double.IsInfinity(factor) || factor == 1) return this;
+        var position = new Point((float)(Position.X * factor), (float)(Position.Y * factor));
+        return new RawPointerEvent(Type, Device, PointerId, position, ChangedButton, Buttons, Modifiers, Timestamp, Pressure,
+            (float)(WheelDeltaX * factor), (float)(WheelDeltaY * factor), PreciseWheel, WheelDeltaMode, ScrollPhase, MomentumPhase, IsPredicted);
+    }
 }
 
 public enum RawKeyEventType : byte { Down, Up }

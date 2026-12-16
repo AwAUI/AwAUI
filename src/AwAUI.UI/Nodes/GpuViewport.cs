@@ -468,7 +468,7 @@ public sealed class GpuViewportElement : ReplacedElement
     {
         var root = Root;
         scale = root?.Host is { } host
-            ? host.Window.RenderScale
+            ? host.EffectiveRenderScale
             : (root?.Pipeline is RenderPipeline rp ? rp.Scale : 1.0);
         if (!(scale > 0) || double.IsNaN(scale) || double.IsInfinity(scale)) scale = 1.0;
 

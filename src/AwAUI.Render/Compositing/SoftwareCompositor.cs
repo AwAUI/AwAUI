@@ -176,15 +176,12 @@ public sealed class SoftwareCompositor : IDisposable
         if (clip is { } c) ClearRect(target, c, clear);
         else target.Clear(clear);
 
-        var root = RenderGroup(frame.Root, frame.Scale * frame.Root.Props.Transform.M11, 0);
-        if (root is not null)
-        {
-            var placed = root.Extent.TopLeft.Transform(frame.Root.Props.Transform);
-            int destX = (int)Math.Round(placed.X * frame.Scale);
-            int destY = (int)Math.Round(placed.Y * frame.Scale);
-            Blit(target, root.Bitmap, destX, destY, ClampOpacity(frame.Root.Props.Opacity), clip);
-            root.Bitmap.Dispose();
-        }
+        var root = frame.Root;
+        var extent = ComputePaintRect(root, 0);
+        var placed = extent.TopLeft.Transform(root.Props.Transform);
+        CompositeLayer(root, extent, frame.Scale * root.Props.Transform.M11, target,
+            (int)Math.Round(placed.X * frame.Scale), (int)Math.Round(placed.Y * frame.Scale),
+            clip, clear.A == 0, 0);
 
         EvictUnusedLayers();
         return CreateStats();
@@ -205,6 +202,7 @@ public sealed class SoftwareCompositor : IDisposable
         foreach (var cache in _cache.Values) DisposeCache(cache);
         _cache.Clear();
         _lastScroll.Clear();
+        _paintRects.Clear();
     }
 
     public void Dispose()
@@ -215,59 +213,93 @@ public sealed class SoftwareCompositor : IDisposable
 
     // ---------------------------------------------------------------- 层组
 
-    sealed class RenderedLayer
-    {
-        public RenderedLayer(Bitmap bitmap, Rect extent)
-        {
-            Bitmap = bitmap;
-            Extent = extent;
-        }
-
-        public Bitmap Bitmap { get; }
-
-        /// <summary>本层在自身局部坐标系中实际绘制的内容范围（已含滚动偏移，已扣裁剪）。</summary>
-        public Rect Extent { get; }
-    }
-
-    RenderedLayer? RenderGroup(LayerNode node, double deviceScale, int depth)
+    // 叶子的内容已经光栅化，直接贴到目标，无需再分配透明组位图。
+    // 背景透明且不需要组透明度的根也能直接写入；其他组必须先隔离再统一混合。
+    void CompositeLayer(LayerNode node, Rect extent, double deviceScale, Bitmap destination,
+        int destX, int destY, PixelRect? clip, bool transparentTarget, int depth)
     {
         if (depth > 512) throw new InvalidOperationException("Layer tree is nested deeper than 512 levels.");
         _layersComposited++;
-
-        var extent = ComputePaintRect(node, 0);
-        if (extent.IsEmpty || !(deviceScale > 0)) return null;
+        if (extent.IsEmpty || !(deviceScale > 0)) return;
 
         int width = PixelLength(extent.Width * deviceScale);
         int height = PixelLength(extent.Height * deviceScale);
-        if (width <= 0 || height <= 0) return null;
+        if (width <= 0 || height <= 0) return;
         if ((long)width * height > _options.MaxGroupPixels)
             throw new InvalidOperationException(
                 $"Layer {node.Id} needs a {width}x{height} group bitmap; lower the viewport, enable tiling, or raise MaxGroupPixels.");
 
-        var group = new Bitmap(new PixelSize(width, height), _targetFormat);
-
         var content = GetOwnContent(node);
-        if (content is not null && !content.IsEmpty)
-            DrawOwnContent(node, content, group, extent, deviceScale);
+        var contentRect = content is { IsEmpty: false } ? GetOwnContentRect(node, content) : Rect.Empty;
+        int pixelWidth = Math.Max(1, PixelLength(contentRect.Width * deviceScale));
+        int pixelHeight = Math.Max(1, PixelLength(contentRect.Height * deviceScale));
+        bool tiled = !contentRect.IsEmpty && ShouldTile(pixelWidth, pixelHeight);
+        float opacity = ClampOpacity(node.Props.Opacity);
+        bool needsMask = node.Clip is { IsRect: false } || node is EffectLayer { Mask: not null };
+        bool direct = !tiled && !needsMask && (node.Children.Count == 0 || (transparentTarget && opacity == 1f));
+        int originX = direct ? destX : 0, originY = direct ? destY : 0;
+        if (!direct && !tiled && !needsMask && clip is { } dirty)
+        {
+            // 只隔离损伤区。原点移到子矩形左上角，保留每一层原本的整数像素舍入。
+            // 瓦片预取和蒙版采样依赖完整的 extent，不在这里裁减。
+            var region = new PixelRect(destX, destY, width, height).Intersect(dirty);
+            if (!region.IsEmpty)
+            {
+                originX = destX - region.X;
+                originY = destY - region.Y;
+                destX = region.X;
+                destY = region.Y;
+                width = region.Width;
+                height = region.Height;
+            }
+        }
+
+        using var isolated = direct ? null : new Bitmap(new PixelSize(width, height), _targetFormat);
+        var group = isolated ?? destination;
+        var localClip = direct ? new PixelRect(destX, destY, width, height) : new PixelRect(0, 0, width, height);
+        if (direct && clip is { } damage) localClip = localClip.Intersect(damage);
 
         var scroll = node.Props.ScrollOffset;
+        if (content is not null && !contentRect.IsEmpty)
+        {
+            var cache = GetOrCreateCache(node.Id, content, contentRect, deviceScale, tiled);
+            if (tiled)
+            {
+                DrawTiled(cache, node, content, group, extent, deviceScale, pixelWidth, pixelHeight, contentRect);
+            }
+            else
+            {
+                if (cache.Full is null)
+                {
+                    RasterizeFull(cache, content, contentRect, deviceScale, pixelWidth, pixelHeight);
+                    _layersRasterized++;
+                }
+                else _cacheHits++;
+
+                float dx = (float)((contentRect.X - scroll.X - extent.X) * deviceScale);
+                float dy = (float)((contentRect.Y - scroll.Y - extent.Y) * deviceScale);
+                Blit(group, cache.Full!.Bitmap, originX + (int)Math.Round(dx), originY + (int)Math.Round(dy),
+                    direct ? opacity : 1f, localClip);
+            }
+            _lastScroll[node.Id] = scroll;
+        }
+
         for (int i = 0; i < node.Children.Count; i++)
         {
             var child = node.Children[i];
-            double childScale = child.Props.Transform.M11;
-            var childLayer = RenderGroup(child, deviceScale * childScale, depth + 1);
-            if (childLayer is null) continue;
-
-            var placed = childLayer.Extent.TopLeft.Transform(child.Props.Transform);
+            var childExtent = ComputePaintRect(child, 0);
+            var placed = childExtent.TopLeft.Transform(child.Props.Transform);
             float dx = (float)((placed.X - scroll.X - extent.X) * deviceScale);
             float dy = (float)((placed.Y - scroll.Y - extent.Y) * deviceScale);
-            Blit(group, childLayer.Bitmap, (int)Math.Round(dx), (int)Math.Round(dy),
-                ClampOpacity(child.Props.Opacity), null);
-            childLayer.Bitmap.Dispose();
+            CompositeLayer(child, childExtent, deviceScale * child.Props.Transform.M11, group,
+                originX + (int)Math.Round(dx), originY + (int)Math.Round(dy), localClip, false, depth + 1);
         }
 
-        ApplyMasks(node, group, extent, deviceScale);
-        return new RenderedLayer(group, extent);
+        if (isolated is not null)
+        {
+            ApplyMasks(node, isolated, extent, deviceScale);
+            Blit(destination, isolated, destX, destY, opacity, clip);
+        }
     }
 
     /// <summary>
@@ -326,10 +358,11 @@ public sealed class SoftwareCompositor : IDisposable
     sealed class LayerCache
     {
         public DisplayList Content = DisplayList.Empty;
+        public BitmapDependencies? Images;
         public Rect Bounds;
         public double Scale;
         public PixelFormat Format;
-        public bool Tiled;
+        public int TileSize; // 0 表示整层；切换瓦片尺寸后不能再沿用旧网格的坐标。
         public BitmapRenderTarget? Full;
         public Dictionary<long, TileRender>? Tiles;
         /// <summary>整层内容的低分辨率近似，只用于填补本帧预算没能光栅化的瓦片。</summary>
@@ -357,53 +390,19 @@ public sealed class SoftwareCompositor : IDisposable
 
     static long TileKey(int x, int y) => ((long)x << 32) | (uint)y;
 
-    void DrawOwnContent(LayerNode node, DisplayList content, Bitmap group, Rect extent, double deviceScale)
-    {
-        var contentRect = GetOwnContentRect(node, content);
-        if (contentRect.IsEmpty) return;
-
-        int pixelWidth = Math.Max(1, PixelLength(contentRect.Width * deviceScale));
-        int pixelHeight = Math.Max(1, PixelLength(contentRect.Height * deviceScale));
-        bool tiled = ShouldTile(pixelWidth, pixelHeight);
-        var cache = GetOrCreateCache(node.Id, content, contentRect, deviceScale, tiled);
-
-        var scroll = node.Props.ScrollOffset;
-        if (tiled)
-        {
-            DrawTiled(cache, node, content, group, extent, deviceScale, pixelWidth, pixelHeight, contentRect);
-        }
-        else
-        {
-            if (cache.Full is null)
-            {
-                RasterizeFull(cache, content, contentRect, deviceScale, pixelWidth, pixelHeight);
-                _layersRasterized++;
-            }
-            else
-            {
-                _cacheHits++;
-            }
-
-            float dx = (float)((contentRect.X - scroll.X - extent.X) * deviceScale);
-            float dy = (float)((contentRect.Y - scroll.Y - extent.Y) * deviceScale);
-            Blit(group, cache.Full!.Bitmap, (int)Math.Round(dx), (int)Math.Round(dy), 1f, null);
-        }
-
-        _lastScroll[node.Id] = scroll;
-    }
-
     LayerCache GetOrCreateCache(LayerId id, DisplayList content, Rect contentRect, double scale, bool tiled)
     {
+        int tileSize = tiled ? Math.Max(16, _options.TileSize) : 0;
         if (_cache.TryGetValue(id, out var cache))
         {
-            bool same = ReferenceEquals(cache.Content, content) && cache.Bounds == contentRect &&
-                        cache.Scale == scale && cache.Format == _targetFormat && cache.Tiled == tiled;
-            if (!same)
+            if (ReferenceEquals(cache.Content, content) && cache.Bounds == contentRect &&
+                cache.Scale == scale && cache.Format == _targetFormat && cache.TileSize == tileSize &&
+                (cache.Images is null || cache.Images.IsCurrent()))
             {
-                DisposeCache(cache);
-                cache = new LayerCache();
-                _cache[id] = cache;
+                cache.LastUsedFrame = _frameSerial;
+                return cache;
             }
+            DisposeCache(cache);
         }
         else
         {
@@ -411,11 +410,12 @@ public sealed class SoftwareCompositor : IDisposable
             _cache[id] = cache;
         }
 
+        cache.Images = BitmapDependencies.Capture(content);
         cache.Content = content;
         cache.Bounds = contentRect;
         cache.Scale = scale;
         cache.Format = _targetFormat;
-        cache.Tiled = tiled;
+        cache.TileSize = tileSize;
         cache.LastUsedFrame = _frameSerial;
         return cache;
     }
@@ -460,7 +460,7 @@ public sealed class SoftwareCompositor : IDisposable
         Rect contentRect)
     {
         cache.Tiles ??= new Dictionary<long, TileRender>();
-        int tileSize = Math.Max(16, _options.TileSize);
+        int tileSize = cache.TileSize;
         var scroll = node.Props.ScrollOffset;
 
         var contentVisible = new Rect(extent.X + scroll.X, extent.Y + scroll.Y, extent.Width, extent.Height)
@@ -983,7 +983,7 @@ public sealed class SoftwareCompositor : IDisposable
 
     /// <summary>
     /// 丢弃本帧没有访问到的层的缓存（整层位图、瓦片与滚动记录），避免层离开场景后内存无限增长。
-    /// 只在正常合成路径结束后调用；每层在 <see cref="DrawOwnContent"/> 中把自己的 <see cref="LayerCache.LastUsedFrame"/>
+    /// 只在正常合成路径结束后调用；每层在 <see cref="CompositeLayer"/> 中把自己的 <see cref="LayerCache.LastUsedFrame"/>
     /// 更新为当前帧序号，因此按 LastUsedFrame 扫描即可精确淘汰。
     /// </summary>
     void EvictUnusedLayers()

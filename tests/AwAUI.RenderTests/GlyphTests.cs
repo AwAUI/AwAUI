@@ -36,6 +36,28 @@ public class GlyphTests
     // ---------------------------------------------------------------- 缓存本身
 
     [Fact]
+    public void High_glyph_collisions_and_eviction_keep_the_right_mask()
+    {
+        var cache = new GlyphCache(maxEntries: 2, maxBytes: 1 << 20);
+        var bucket = cache.GetOrCreateBucket(TextScenes.Noto, default, 16 * GlyphKey.SizeScale, GlyphStyle.None, 0);
+        var first = Mask(600, 8);
+        var second = Mask(4696, 8);
+        cache.Add(first);
+        Assert.Same(first, bucket.LookupHigh(600, 0));
+        Assert.Null(bucket.LookupHigh(600, 1));
+        cache.Add(second);
+        Assert.Null(bucket.LookupHigh(600, 0));
+        Assert.True(cache.TryGet(first.Key, out var recovered));
+        Assert.Same(first, recovered);
+        Assert.True(cache.TryGet(second.Key, out _));
+        cache.Add(Mask(700, 8));
+        Assert.False(cache.TryGet(first.Key, out _));
+        Assert.Same(second, bucket.LookupHigh(4696, 0));
+        cache.Add(Mask(800, 8));
+        Assert.Null(bucket.LookupHigh(4696, 0));
+    }
+
+    [Fact]
     public void Cache_evicts_least_recently_used_entries_beyond_the_entry_limit()
     {
         var cache = new GlyphCache(maxEntries: 2, maxBytes: 1 << 20);
@@ -223,7 +245,8 @@ public class GlyphTests
                     face.GetOutline(glyphs[i], default, pb, Matrix3x2.CreateScale(s) * Matrix3x2.CreateTranslation(origin.X + positions[i].X, origin.Y + positions[i].Y));
                 dc.FillPath(pb.ToPath(), Color.Parse("#202060"));
             });
-            using var a = RenderWith(new RasterContext(), viaMask, 260, 60);
+            // 此处验证未微调的轮廓覆盖率；DirectWrite 会主动移动笔画。
+            using var a = RenderWith(new RasterContext { UseNativeGlyphRasterization = false }, viaMask, 260, 60);
             using var b = RenderWith(new RasterContext(), viaPath, 260, 60);
             int maxDiff = 0, inked = 0;
             for (int y = 0; y < a.Height; y++)

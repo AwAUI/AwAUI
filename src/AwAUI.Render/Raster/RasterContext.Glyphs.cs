@@ -10,7 +10,7 @@ namespace AwAUI.Render.Raster;
 // 快速路径：变换为「均匀正缩放 + 平移」且设备字号不超过 GlyphRasterizer.MaxCachedGlyphSize 时，每个字形按
 // （字型、字形、设备字号桶、1/4 px 子像素 x 偏移、样式）光栅化为 A8 掩码并放入 LRU 缓存；
 // 绘制时把掩码逐行转换为覆盖率交给 FillSink，与其他图元共用裁剪、图层、混合与着色（渐变等）路径。
-// y 方向对齐到整像素。不做 hinting，灰度抗锯齿。规则与掩码生成在 GlyphRasterizer（GPU 后端共用）。
+// y 方向对齐到整像素。Windows 支持的字型由 DirectWrite 做 hinting，其余使用轮廓覆盖率。规则与掩码生成在 GlyphRasterizer（GPU 后端共用）。
 //
 // 回退路径：旋转、错切、非均匀缩放、翻转、超大字号或掩码超出上限时，把字形轮廓变换到局部坐标后
 // 合并成一条路径直接填充（不缓存）。
@@ -26,6 +26,11 @@ internal sealed partial class RasterContext
 
     readonly GlyphCache _glyphCache;
     readonly GlyphRasterizer _glyphRasterizer;
+    internal bool UseNativeGlyphRasterization
+    {
+        get => _glyphRasterizer.UseNativeGlyphRasterization;
+        init => _glyphRasterizer.UseNativeGlyphRasterization = value;
+    }
     FontFace? _lastColorFace;
     ColorGlyphTables? _lastColorTables;
     GlyphCache.FaceFastBucket? _lastGlyphBucket;
@@ -84,6 +89,8 @@ internal sealed partial class RasterContext
         float dy = origin.Y * scale + plan.TranslateY;
         if (!(Math.Abs(dy) < 1e7f)) return;
         int iy = (int)MathF.Floor(dy + 0.5f);
+        // 水平串共用基线；滚动只露出窄条时，在查字型桶之前跳过整行。
+        if (iy + plan.CullBottom < bounds.Y || iy + plan.CullTop > bounds.Bottom) return;
 
         bool lcd = CanDrawLcd(plan.Style, in paint, aa);
         var lcdPaint = lcd ? PrepareLcdPaint(paint.Color) : default;
@@ -101,8 +108,10 @@ internal sealed partial class RasterContext
             int sub = (int)((dx - fx) * GlyphKey.SubpixelSteps + 0.5f);
             if (sub >= GlyphKey.SubpixelSteps) { ix++; sub = 0; }
 
+            // 每条分带都会回放整串；明显在分带外的字形不查缓存，也不刷新 LRU。
+            if (ix + plan.CullRight < bounds.X || ix + plan.CullLeft > bounds.Right) continue;
             ushort gid = glyphs[i];
-            GlyphMask? mask = gid < GlyphCache.FaceFastBucket.FastGlyphLimit ? fastMasks[(gid << 2) | sub] : null;
+            GlyphMask? mask = gid < GlyphCache.FaceFastBucket.FastGlyphLimit ? fastMasks[(gid << 2) | sub] : bucket.LookupHigh(gid, sub);
             if (mask is not null)
             {
                 _glyphCache.RecordFastHit(mask);
@@ -112,7 +121,6 @@ internal sealed partial class RasterContext
                 var key = new GlyphKey(face, default, gid, plan.SizeBucket, (byte)sub, style, plan.BoldBucket);
                 if (!_glyphCache.TryGet(key, out mask))
                 {
-                    if (GlyphRasterizer.IsCulled(plan, ix, iy, bounds)) continue;
                     mask = _glyphRasterizer.Rasterize(key);
                     _glyphCache.Add(mask);
                 }
@@ -191,8 +199,10 @@ internal sealed partial class RasterContext
                 if (sub >= GlyphKey.SubpixelSteps) { ix++; sub = 0; }
                 int iy = (int)MathF.Floor(dy + 0.5f);
 
+                // 每条分带都会回放整串；明显在分带外的字形不查缓存，也不刷新 LRU。
+                if (GlyphRasterizer.IsCulled(plan, ix, iy, bounds)) continue;
                 ushort gid = glyphs[i];
-                GlyphMask? mask = gid < GlyphCache.FaceFastBucket.FastGlyphLimit ? fastMasks[(gid << 2) | sub] : null;
+                GlyphMask? mask = gid < GlyphCache.FaceFastBucket.FastGlyphLimit ? fastMasks[(gid << 2) | sub] : bucket.LookupHigh(gid, sub);
                 if (mask is not null)
                 {
                     _glyphCache.RecordFastHit(mask);
@@ -202,7 +212,6 @@ internal sealed partial class RasterContext
                     var key = new GlyphKey(face, variation, gid, plan.SizeBucket, (byte)sub, style, plan.BoldBucket);
                     if (!_glyphCache.TryGet(key, out mask))
                     {
-                        if (GlyphRasterizer.IsCulled(plan, ix, iy, bounds)) continue;
                         mask = _glyphRasterizer.Rasterize(key);
                         _glyphCache.Add(mask);
                     }

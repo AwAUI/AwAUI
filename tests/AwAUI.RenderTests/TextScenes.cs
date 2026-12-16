@@ -207,7 +207,7 @@ public class GoldenTextSceneTests
         var scene = TextScenes.All.Single(s => s.Name == name);
         var dc = new DrawingContext();
         scene.Draw(dc);
-        using var bmp = Golden.Render(dc.Finish(), scene.Width, scene.Height);
+        using var bmp = Golden.Render(dc.Finish(), scene.Width, scene.Height, portableText: true);
         Golden.AssertMatches(name, bmp);
     }
 
@@ -216,7 +216,7 @@ public class GoldenTextSceneTests
     {
         var dc = new DrawingContext();
         TextScenes.PaintScene(dc);
-        using var bmp = Golden.Render(dc.Finish(), 360, 200, scale: 2);
+        using var bmp = Golden.Render(dc.Finish(), 360, 200, scale: 2, portableText: true);
         Golden.AssertMatches("glyphs-paint@2x", bmp);
     }
 }

@@ -144,6 +144,8 @@ internal sealed class GlyphRasterizer
         }
     }
 
+    internal bool UseNativeGlyphRasterization { get; set; } = true;
+
     public GlyphRasterizer(Rasterizer rasterizer) => _rasterizer = rasterizer;
 
     /// <summary>
@@ -264,6 +266,9 @@ internal sealed class GlyphRasterizer
     /// <summary>按键光栅化一个字形的 A8 或 LCD 掩码（空字形、过大的掩码分别给出空掩码与 <see cref="GlyphMask.TooLarge"/>）。</summary>
     public GlyphMask Rasterize(in GlyphKey key)
     {
+        if (OperatingSystem.IsWindows() && UseNativeGlyphRasterization && DirectWriteGlyphRasterizer.TryRasterize(key, GetGammaLut(key)) is { } native)
+            return native;
+
         var face = key.Face;
         float deviceSize = key.DeviceSize;
         var m = GlyphMatrix(deviceSize / face.Metrics.UnitsPerEm, (key.Style & GlyphStyle.SyntheticOblique) != 0)

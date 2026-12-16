@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using AwAUI.Graphics;
+using AwAUI.Render.Compositing;
 using AwAUI.Render.Rhi;
 using AwAUI.Scene;
 
@@ -8,7 +9,7 @@ namespace AwAUI.Render.Gpu.Frame;
 
 /// <summary>
 /// GPU 保留层离屏纹理缓存（design/18「保留层」）：按 <see cref="LayerId"/> 缓存每层的离屏纹理，
-/// 校验 <see cref="DisplayList"/> 引用、内容哈希（<see cref="DisplayList.ContentHash"/>）、内容边界与设备缩放；
+/// 校验 <see cref="DisplayList"/> 引用、位图的当前版本、内容边界与设备缩放；
 /// 超出显存预算或长时间未使用的层按 LRU 淘汰，并在安全帧间隔（<see cref="RetiredDelayFrames"/>）后释放纹理。
 /// </summary>
 internal sealed class GpuLayerCache : IDisposable
@@ -26,7 +27,7 @@ internal sealed class GpuLayerCache : IDisposable
     {
         public GpuTexture Texture = null!;
         public DisplayList Content = DisplayList.Empty;
-        public ulong ContentHash;
+        public BitmapDependencies? Images;
         public Rect ContentRect;
         public double Scale;
         public long LastUsedFrame;
@@ -75,9 +76,9 @@ internal sealed class GpuLayerCache : IDisposable
     {
         if (_entries.TryGetValue(id, out var cached)
             && ReferenceEquals(cached.Content, content)
-            && cached.ContentHash == content.ContentHash
             && cached.ContentRect == contentRect
-            && cached.Scale == scale)
+            && cached.Scale == scale
+            && (cached.Images is null || cached.Images.IsCurrent()))
         {
             cached.LastUsedFrame = frame;
             entry = cached;
@@ -101,7 +102,7 @@ internal sealed class GpuLayerCache : IDisposable
         {
             Texture = texture,
             Content = content,
-            ContentHash = content.ContentHash,
+            Images = BitmapDependencies.Capture(content),
             ContentRect = contentRect,
             Scale = scale,
             LastUsedFrame = frame,

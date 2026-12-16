@@ -107,15 +107,19 @@ internal struct LayoutInput
     static bool Same(float a, float b) => a == b || (float.IsNaN(a) && float.IsNaN(b));
 
     /// <summary>除运行模式外完全相同（PerformLayout 的结果可以回答同键的 ComputeSize）。</summary>
-    public readonly bool SameKey(in LayoutInput o) =>
-        Same(KnownWidth, o.KnownWidth) && Same(KnownHeight, o.KnownHeight) &&
-        Same(ParentWidth, o.ParentWidth) && Same(ParentHeight, o.ParentHeight) &&
-        (_flags & 0x2F) == (o._flags & 0x2F) &&
-        ((_flags & 3) != (int)AvailableSpaceKind.Definite || Same(_availW, o._availW)) &&
-        (((_flags >> 2) & 3) != (int)AvailableSpaceKind.Definite || Same(_availH, o._availH)) &&
-        (RequestBaseline == o.RequestBaseline || !o.RequestBaseline) &&
-        (RequestLastBaseline == o.RequestLastBaseline || !o.RequestLastBaseline) &&
-        (!WidthOnly || o.WidthOnly); // 完整结果可以回答只求宽度的查询，反之不行
+    public readonly bool SameKey(in LayoutInput o)
+    {
+        // 先排除可用空间类型 / 尺寸模式不匹配。已算出的基线可复用，完整结果也能回答只求宽度的查询。
+        const int exact = 0x0F | SizingMask;
+        const int baselines = ReqBaselineMask | ReqLastBaselineMask;
+        if (((_flags ^ o._flags) & exact) != 0 || (o._flags & ~_flags & baselines) != 0 ||
+            (_flags & ~o._flags & WidthOnlyMask) != 0) return false;
+
+        return Same(KnownWidth, o.KnownWidth) && Same(KnownHeight, o.KnownHeight) &&
+            Same(ParentWidth, o.ParentWidth) && Same(ParentHeight, o.ParentHeight) &&
+            ((_flags & 3) != (int)AvailableSpaceKind.Definite || Same(_availW, o._availW)) &&
+            (((_flags >> 2) & 3) != (int)AvailableSpaceKind.Definite || Same(_availH, o._availH));
+    }
 
     public readonly bool SameAs(in LayoutInput o) => Mode == o.Mode && SameKey(o) && RequestBaseline == o.RequestBaseline
         && RequestLastBaseline == o.RequestLastBaseline;

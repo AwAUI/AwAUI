@@ -15,7 +15,9 @@ namespace AwAUI.Scene;
 /// </summary>
 public closed class LayerNode
 {
-    static readonly ReadOnlyCollection<LayerNode> s_emptyChildren = new(Array.Empty<LayerNode>());
+    // 仅内部构建器移交独占数组；公共构造函数仍复制调用者持有的集合（包括只读视图）。
+    internal sealed class OwnedChildren(LayerNode[] items) : ReadOnlyCollection<LayerNode>(items);
+    static readonly OwnedChildren s_emptyChildren = new(Array.Empty<LayerNode>());
 
     readonly ReadOnlyCollection<LayerNode> _children;
 
@@ -37,11 +39,15 @@ public closed class LayerNode
         {
             _children = s_emptyChildren;
         }
+        else if (children is OwnedChildren owned)
+        {
+            _children = owned;
+        }
         else
         {
             var copy = new LayerNode[children.Count];
             for (int i = 0; i < children.Count; i++) copy[i] = children[i];
-            _children = new ReadOnlyCollection<LayerNode>(copy);
+            _children = new OwnedChildren(copy);
         }
     }
 

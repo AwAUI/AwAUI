@@ -490,6 +490,7 @@ internal sealed class FallbackRenderTarget : RenderTarget
     bool _isGpu = true;
     PixelSize _size;
     double _scale;
+    bool _scaleFromResize;
     bool _disposed;
 
     public FallbackRenderTarget(D3D11RenderBackend owner, NativeSurface? surface, GpuRenderTarget gpu, D3D11Swapchain? swapchain)
@@ -528,7 +529,8 @@ internal sealed class FallbackRenderTarget : RenderTarget
     {
         if (_active is not null || !_isGpu || _surface is null) return;
         var size = _surface.Size.IsEmpty ? _size : _surface.Size;
-        var scale = _surface.Scale > 0 ? _surface.Scale : _scale;
+        // 宿主经 Resize 指定过缩放（例如 UIHost.ContentScale 不为 1）时沿用它，否则取表面当前 DPI
+        var scale = _scaleFromResize && _scale > 0 ? _scale : _surface.Scale > 0 ? _surface.Scale : _scale;
         if (_owner.TryCreateGpuWindowTarget(_surface, size, scale, out var gpu, out var swapchain))
         {
             _active = gpu;
@@ -544,6 +546,7 @@ internal sealed class FallbackRenderTarget : RenderTarget
     {
         _size = size;
         _scale = scale;
+        _scaleFromResize = true;
         if (_active is null) return;
         try
         {
@@ -613,6 +616,8 @@ internal sealed class FallbackRenderTarget : RenderTarget
             return;
         }
         _active = _owner.Software.CreateRenderTarget(_surface);
+        // 宿主可能请求了不同于表面 DPI 的缩放（UIHost.ContentScale）：软件目标沿用最近一次 Resize 的缩放
+        if (_scale > 0) _active.Resize(_active.PixelSize, _scale);
     }
 
     public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format)

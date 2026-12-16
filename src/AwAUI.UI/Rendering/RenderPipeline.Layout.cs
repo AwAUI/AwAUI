@@ -1022,12 +1022,16 @@ public sealed partial class RenderPipeline
             }
             var prevElemBounds = e.BoundingRect;
             e.BoundingRect = abs;
-            var geometry = LocalGeometry(abs, node, content, e is InputElement);
-            if (!geometry.Equals(box.Geometry))
+            // 纯滚动只平移已布局的盒。局部绘制几何不依赖绝对位置，尺寸未变时保留上次布局的结果。
+            if (!scrollOnly || abs.Width != prevElemBounds.Width || abs.Height != prevElemBounds.Height)
             {
-                box.Geometry = geometry;
-                if (scrollOnly) InvalidateCache(box);
-                else OnGeometryChanged(box, self: true);
+                var geometry = LocalGeometry(abs, node, content, e is InputElement);
+                if (!geometry.Equals(box.Geometry))
+                {
+                    box.Geometry = geometry;
+                    if (scrollOnly) InvalidateCache(box);
+                    else OnGeometryChanged(box, self: true);
+                }
             }
             float offX = abs.X - w.PX, offY = abs.Y - w.PY;
             if (offX != box.OffsetX || offY != box.OffsetY)

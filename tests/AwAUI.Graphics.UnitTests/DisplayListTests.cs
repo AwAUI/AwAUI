@@ -307,6 +307,84 @@ public class DisplayListTests
     }
 
     [Fact]
+    public void Adjacent_intervals_skip_empty_ranges_but_still_validate_each_boundary()
+    {
+        using var dc = new DrawingContext();
+        for (int i = 0; i < 4; i++) dc.FillRect(new Rect(i, 0, 1, 1), Color.Black);
+        var full = dc.Finish();
+        int stride = full.CommandBytes.Length / 4;
+        var adjacent = DisplayListSlicing.Slice(full, new CommandInterval[]
+        {
+            new(0, 0), new(stride, 2 * stride), new(0, 0), new(2 * stride, 4 * stride),
+        });
+        Assert.Equal(3, adjacent.CommandCount);
+        Assert.True(full.CommandBytes.Slice(stride).SequenceEqual(adjacent.CommandBytes));
+        Assert.Throws<InvalidOperationException>(() => DisplayListSlicing.Slice(full, new CommandInterval[]
+        {
+            new(0, 4), new(4, stride),
+        }));
+    }
+
+    [Fact]
+    public void Nested_slices_and_prefixes_read_and_hash_only_their_window()
+    {
+        using var dc = new DrawingContext();
+        for (int i = 0; i < 8; i++) dc.FillRect(new Rect(i, 0, 1, 1), Color.Black);
+        var full = dc.Finish();
+        int stride = full.CommandBytes.Length / 8;
+        var first = DisplayListSlicing.Slice(full, stride, 8 * stride);
+        var nested = DisplayListSlicing.Slice(first, stride, 6 * stride);
+        var prefix = DisplayListSlicing.TruncateBalanced(nested, 4);
+        var direct = DisplayListSlicing.Slice(full, 2 * stride, 6 * stride);
+        Assert.True(full.CommandBytes.Slice(2 * stride, 4 * stride).SequenceEqual(prefix.CommandBytes));
+        Assert.Equal(direct.ContentHash, prefix.ContentHash);
+        var reader = prefix.GetReader();
+        int seen = 0;
+        while (reader.MoveNext())
+        {
+            Assert.Equal(DrawOp.FillRect, reader.Op);
+            Assert.Equal((float)(seen + 2), reader.Read<FillRectCmd>().Rect.X);
+            seen++;
+        }
+        Assert.Equal(4, seen);
+    }
+
+    [Fact]
+    public void Slice_of_reusable_commands_survives_overwrite()
+    {
+        using var dc = new DrawingContext();
+        for (int i = 0; i < 256; i++) dc.FillRect(new Rect(i, 0, 1, 1), Color.Black);
+        byte[]? buffer = null;
+        var frame = dc.FinishReusing(ref buffer);
+        int stride = frame.CommandBytes.Length / 256;
+        var slice = DisplayListSlicing.Slice(frame, stride, frame.CommandBytes.Length);
+        var expected = slice.CommandBytes.ToArray();
+        var whole = DisplayListSlicing.Slice(frame, 0, frame.CommandBytes.Length);
+        var prefix = DisplayListSlicing.TruncateBalanced(frame, frame.CommandCount);
+        var expectedWhole = frame.CommandBytes.ToArray();
+        Array.Clear(buffer!);
+        Assert.True(whole.CommandBytes.SequenceEqual(expectedWhole));
+        Assert.True(prefix.CommandBytes.SequenceEqual(expectedWhole));
+        Assert.True(slice.CommandBytes.SequenceEqual(expected));
+    }
+
+    [Fact]
+    public void Slicing_keeps_the_recorded_bitmap_version_after_invalidation()
+    {
+        using var dc = new DrawingContext();
+        using var bitmap = new Bitmap(new PixelSize(2, 2));
+        dc.DrawImage(bitmap, new Rect(0, 0, 2, 2));
+        int end = dc.CommandByteLength;
+        dc.FillRect(new Rect(3, 0, 1, 1), Color.Black);
+        var full = dc.Finish();
+        ulong before = DisplayListSlicing.Slice(full, 0, end).ContentHash;
+        bitmap.Invalidate();
+        var after = DisplayListSlicing.TruncateBalanced(full, 1);
+        Assert.Equal(before, after.ContentHash);
+        Assert.Same(bitmap, Assert.Single(after.Resources));
+    }
+
+    [Fact]
     public void Every_payload_is_four_byte_aligned()
     {
         unsafe

@@ -116,7 +116,7 @@ public sealed class SceneFrame
         ViewportSize = viewportSize;
         Scale = scale;
         Root = root;
-        Damage = damage ?? new DamageRegion();
+        Damage = damage ?? DamageRegion.Empty;
         UiTimings = uiTimings;
 
         _animations = Copy(animations);
@@ -148,7 +148,7 @@ public sealed class SceneFrame
 
     static ReadOnlyCollection<T> Copy<T>(IReadOnlyList<T>? items) where T : class
     {
-        if (items is null || items.Count == 0) return new ReadOnlyCollection<T>(Array.Empty<T>());
+        if (items is null || items.Count == 0) return ReadOnlyCollection<T>.Empty;
         var copy = new T[items.Count];
         for (int i = 0; i < copy.Length; i++) copy[i] = items[i];
         return new ReadOnlyCollection<T>(copy);

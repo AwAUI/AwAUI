@@ -408,6 +408,8 @@ internal sealed class GlesFallbackRenderTarget : RenderTarget
             return;
         }
         _active = _owner.Software.CreateRenderTarget(_surface);
+        // 宿主可能请求了不同于表面 DPI 的缩放（UIHost.ContentScale）：软件目标沿用最近一次 Resize 的缩放
+        if (_scale > 0) _active.Resize(_active.PixelSize, _scale);
     }
 
     public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format) =>

@@ -1,3 +1,4 @@
+using AwAUI.Css.Values;
 using AwAUI.Graphics;
 
 namespace AwAUI.UI.UnitTests;
@@ -11,6 +12,41 @@ public class ContainerQueryTests
     static Color C(string hex) => Color.Parse(hex);
 
     static Color ColorOf(Element e) => e.ComputedStyle!.ResolveColor(e.ComputedStyle.Color);
+
+    [Theory]
+    [InlineData(false, CssFlexDirection.Row)]
+    [InlineData(true, CssFlexDirection.Column)]
+    public void Layered_container_variant_respects_source_order_across_sheets(bool baseLast, CssFlexDirection wideDirection)
+    {
+        const string utilities = "@layer utilities { .flex-col { flex-direction: column } }";
+        const string variants = """
+            @layer utilities {
+                .\@container { container-type: inline-size }
+                .flex { display: flex; height: 10px }
+                .flex-col { flex-direction: column }
+                @container (width >= 880px) {
+                    .\@\[880px\]\:flex-row { flex-direction: row; height: 20px }
+                }
+            }
+            """;
+        var h = new PipelineHarness(new Div
+        {
+            Class = "@container",
+            Children = [new Div { Id = "body", Class = "flex flex-col @[880px]:flex-row" }],
+        }, width: 1440, deferMount: true);
+        h.Pipeline.AddStyleSheet(baseLast ? variants : utilities);
+        h.Pipeline.AddStyleSheet(baseLast ? utilities : variants);
+        h.MountNow();
+
+        // 两种顺序下查询都命中；同层、同特异性的 .flex-col 后加载时只覆盖方向，不影响高度。
+        Assert.Equal(20, h.Box("body").Height);
+        Assert.Equal(wideDirection, h.El("body").ComputedStyle!.FlexDirection);
+
+        h.Pipeline.SetViewport(new Size(879, 300), 1);
+        h.Frame();
+        Assert.Equal(10, h.Box("body").Height);
+        Assert.Equal(CssFlexDirection.Column, h.El("body").ComputedStyle!.FlexDirection);
+    }
 
     [Fact]
     public void Container_query_applies_in_the_same_frame_and_follows_resizes()

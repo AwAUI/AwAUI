@@ -99,7 +99,8 @@ public sealed class GpuRenderBackend : RenderBackend
 
     public override BackendCapabilities Capabilities =>
         BackendCapabilities.Gpu | BackendCapabilities.RetainedLayers | BackendCapabilities.BlurFilter |
-        BackendCapabilities.BackdropFilter | BackendCapabilities.ColorGlyphs | BackendCapabilities.AdvancedBlendModes;
+        BackendCapabilities.BackdropFilter | BackendCapabilities.ColorGlyphs | BackendCapabilities.AdvancedBlendModes |
+        (_device.Api == "Direct3D 11" ? BackendCapabilities.ScrollShift : BackendCapabilities.None);
 
     public GpuDevice Device => _device;
 
@@ -241,11 +242,11 @@ public sealed class GpuRenderBackend : RenderBackend
     }
 
     /// <summary>录制并编码一帧到 <paramref name="texture"/>。<paramref name="area"/> 小于整个目标时只重画该区域（目标原有内容保留）。</summary>
-    internal GpuFrameStats RenderFrame(GpuCommandList commands, DisplayList list, GpuTexture texture, double scale, PixelRect area, Color clear, VisualSlotTable? visualSlots = null)
+    internal GpuFrameStats RenderFrame(GpuCommandList commands, DisplayList list, GpuTexture texture, double scale, PixelRect area, Color clear, VisualSlotTable? visualSlots = null, bool append = false)
     {
         ThrowIfDisposed();
         if (list is null) throw new ArgumentNullException(nameof(list));
-        _pendingConsumedFrames.Clear();
+        if (!append) _pendingConsumedFrames.Clear();
         _frame++;
         long startTicks = Stopwatch.GetTimestamp();
         _atlas.BeginFrame(_frame);

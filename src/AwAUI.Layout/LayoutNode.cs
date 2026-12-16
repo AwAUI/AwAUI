@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 namespace AwAUI.Layout;
 
@@ -54,8 +55,25 @@ public sealed class LayoutNode
     internal CacheEntry[]? _cache;
     internal LayoutInput _finalInput;
     internal LayoutOutput _finalOutput;
-    internal MeasureConstraints _mk0, _mk1, _mk2;
-    internal Size _mv0, _mv1, _mv2;
+    // Definite 经 AvailableSpace.Definite 归一化到非负区间，负值可无损表示两种固有尺寸。
+    // 每槽用 8 B 键替代 16 B 的 MeasureConstraints，保留三次测量结果与原有淘汰顺序。
+    internal readonly struct MeasureKey(in MeasureConstraints constraints)
+    {
+        readonly float _width = Encode(constraints.Width);
+        readonly float _height = Encode(constraints.Height);
+
+        static float Encode(AvailableSpace space) => space.Kind switch
+        {
+            AvailableSpaceKind.Definite => space.Value,
+            AvailableSpaceKind.MinContent => -1,
+            _ => -2,
+        };
+
+        public bool Matches(in MeasureKey other) => _width == other._width && _height == other._height;
+    }
+
+    MeasureKey _mk0, _mk1, _mk2;
+    Size _mv0, _mv1, _mv2;
 
     // ---- 样式是否引用包含块尺寸（百分比/calc/fit-content）；不引用时缓存键忽略对应的包含块尺寸 ----
     internal const byte UsesParentWidth = 1, UsesParentHeight = 2;
@@ -138,13 +156,37 @@ public sealed class LayoutNode
 
     // ---- 最近一次完整布局使用的轨道（逻辑像素；不含间距）----
     // 供 DevTools 的布局网格叠加（Layout.getLayoutInfo / Overlay.setShowOptions）读取。不参与缓存键，也不改变增量布局的判定：
-    // 只在真正执行完整布局时覆盖，下一次完整布局写入新数组。只记录实际有轨道的方向：flex 容器只写主轴
+    // 只在真正执行完整布局时覆盖，下一次完整布局可以复用存储。只记录实际有轨道的方向：flex 容器只写主轴
     // （row -> X，column -> Y），grid 容器写两轴。
-    internal float[]? _usedTracksX { get => _extra?.UsedTracksX; set { if (_extra is not null || value is not null) Extra.UsedTracksX = value; } }
-    internal float[]? _usedTracksY { get => _extra?.UsedTracksY; set { if (_extra is not null || value is not null) Extra.UsedTracksY = value; } }
+    internal IReadOnlyList<float>? _usedTracksX { get => _extra?.UsedTracksX; set { if (_extra is not null || value is not null) Extra.UsedTracksX = value; } }
+    internal IReadOnlyList<float>? _usedTracksY { get => _extra?.UsedTracksY; set { if (_extra is not null || value is not null) Extra.UsedTracksY = value; } }
     // 各轨道起点（相对容器内容盒左上角），与 _usedTracksX / _usedTracksY 的下标一一对应。
-    internal float[]? _usedTrackPositionsX { get => _extra?.UsedTrackPositionsX; set { if (_extra is not null || value is not null) Extra.UsedTrackPositionsX = value; } }
-    internal float[]? _usedTrackPositionsY { get => _extra?.UsedTrackPositionsY; set { if (_extra is not null || value is not null) Extra.UsedTrackPositionsY = value; } }
+    internal IReadOnlyList<float>? _usedTrackPositionsX { get => _extra?.UsedTrackPositionsX; set { if (_extra is not null || value is not null) Extra.UsedTrackPositionsX = value; } }
+    internal IReadOnlyList<float>? _usedTrackPositionsY { get => _extra?.UsedTrackPositionsY; set { if (_extra is not null || value is not null) Extra.UsedTrackPositionsY = value; } }
+
+    // 固定轨道数时直接使用数组；长度改变后才启用带容量的缓冲区。
+    // 写入前设置逻辑长度，避免对外暴露上一次布局的尾部。
+    internal static IReadOnlyList<float> PrepareTracks(IReadOnlyList<float>? previous, int count, out Span<float> values)
+    {
+        if (previous is float[] array && array.Length == count)
+        {
+            values = array;
+            return array;
+        }
+        if (previous is null || count == 0)
+        {
+            var initial = count == 0 ? Array.Empty<float>() : new float[count];
+            values = initial;
+            return initial;
+        }
+
+        // 大网格缩小后释放峰值容量。返回的 Span 只在本次记录期间写入，不跨越扩容。
+        if (previous is not List<float> buffer || (buffer.Capacity > 1024 && buffer.Capacity / 4 > count))
+            buffer = [with(capacity: count)];
+        CollectionsMarshal.SetCount(buffer, count);
+        values = CollectionsMarshal.AsSpan(buffer);
+        return buffer;
+    }
 
     public LayoutNode() { }
 
@@ -313,7 +355,7 @@ public sealed class LayoutNode
 
     /// <summary>
     /// 最近一次完整布局使用的 X 轴轨道尺寸（逻辑像素，不含间距）；不是 flex / grid 容器或尚未完成完整布局时为 null。
-    /// 数组是只读视图，调用方不应修改。
+    /// 只读视图仅在下一次布局前有效，调用方不应修改。
     /// </summary>
     public IReadOnlyList<float>? UsedTracksX => _usedTracksX;
 
@@ -347,8 +389,7 @@ public sealed class LayoutNode
     internal const int CacheSize = 6;
 
     /// <summary>
-    /// 缓存数组的初始槽数（按需 3 → <see cref="CacheSize"/> 增长）：覆盖首次布局的固有尺寸、确定宽度及视口切换的第三个宽度
-    /// （保持双宽度交替重排零分配），相比 4 槽与未压缩条目每节点减少 > 100 B。
+    /// 四槽覆盖固有尺寸及三个不同的视口宽度，避免第三种宽度引发整批节点扩容。
     /// </summary>
     internal const int InitialCacheSize = 4;
 
@@ -392,22 +433,22 @@ public sealed class LayoutNode
         _cache![slot] = new CacheEntry(input, output);
     }
 
-    internal bool TryGetMeasured(in MeasureConstraints c, out Size size)
+    internal bool TryGetMeasured(in MeasureKey key, out Size size)
     {
         int count = _mCount;
-        if (count > 0 && _mk0.Equals(c)) { size = _mv0; return true; }
-        if (count > 1 && _mk1.Equals(c)) { size = _mv1; return true; }
-        if (count > 2 && _mk2.Equals(c)) { size = _mv2; return true; }
+        if (count > 0 && _mk0.Matches(key)) { size = _mv0; return true; }
+        if (count > 1 && _mk1.Matches(key)) { size = _mv1; return true; }
+        if (count > 2 && _mk2.Matches(key)) { size = _mv2; return true; }
         size = default;
         return false;
     }
 
-    internal void StoreMeasured(in MeasureConstraints c, Size size)
+    internal void StoreMeasured(in MeasureKey key, Size size)
     {
         // 最近使用的放在 0 号槽；3 槽内联缓存覆盖 min-content / max-content / definite-width 三探测且零额外堆分配
         _mk2 = _mk1; _mv2 = _mv1;
         _mk1 = _mk0; _mv1 = _mv0;
-        _mk0 = c; _mv0 = size;
+        _mk0 = key; _mv0 = size;
         int count = _mCount;
         if (count < 3) _mCount = count + 1;
     }
@@ -428,6 +469,6 @@ sealed class LayoutNodeExtra
     public bool HasCollapsedBorder;
     public TableCollapsedBorders? CollapsedBorders;
     public bool TableCellClipped;
-    public float[]? UsedTracksX, UsedTracksY;
-    public float[]? UsedTrackPositionsX, UsedTrackPositionsY;
+    public IReadOnlyList<float>? UsedTracksX, UsedTracksY;
+    public IReadOnlyList<float>? UsedTrackPositionsX, UsedTrackPositionsY;
 }

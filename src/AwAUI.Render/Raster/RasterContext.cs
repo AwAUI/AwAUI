@@ -334,7 +334,7 @@ internal sealed partial class RasterContext
         // 只有 Damage 非空（局部光栅化）时才搬移；整帧重画时搬移没有意义。
         if (options.Damage is not null && options.Shift is { } shift)
         {
-            long moved = FramebufferBlit.Shift(target, shift);
+            long moved = FramebufferBlit.Shift(target, shift, useMulti ? _damageAreas.AsSpan(0, areaCount) : default);
             if (moved > 0)
             {
                 LastFrameBlitCalls = 1;

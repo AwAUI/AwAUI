@@ -126,4 +126,62 @@ public class LayerTreeBuilderTests
         // 根 20×10、子 10×10；scale 2 → (40×20 + 20×20) × 4 字节
         Assert.Equal((40 * 20 + 20 * 20) * 4, result.EstimatedTextureBytes);
     }
+
+    [Fact]
+    public void Reordering_and_removing_children_does_not_mutate_old_frames()
+    {
+        var builder = new LayerTreeBuilder();
+        var a = Child(2, DisplayList.Empty);
+        var b = Child(3, DisplayList.Empty);
+        var c = Child(4, DisplayList.Empty);
+        static LayerDescription Parent(params LayerDescription[] children) =>
+            LayerDescription.CreateContent(new LayerId(1), new Rect(0, 0, 20, 20), children: children);
+        var first = builder.Build(Parent(a, b, c));
+        var second = builder.Build(Parent(a, c, b));
+        Assert.Same(first.Root.Children[0], second.Root.Children[0]);
+        Assert.Same(first.Root.Children[1], second.Root.Children[2]);
+        Assert.Same(first.Root.Children[2], second.Root.Children[1]);
+        Assert.Equal(new LayerId(3), first.Root.Children[1].Id);
+        var empty = builder.Build(Parent());
+        Assert.Empty(empty.Root.Children);
+        Assert.Equal(3, second.Root.Children.Count);
+        Assert.NotSame(first.Root.Children[0], builder.Build(Parent(a)).Root.Children[0]);
+    }
+
+    [Fact]
+    public void Failed_build_does_not_publish_partial_index_and_reset_drops_it()
+    {
+        var builder = new LayerTreeBuilder();
+        var leaf = Child(2, DisplayList.Empty);
+        var first = builder.Build(leaf);
+        LayerDescription deep = Child(1000, DisplayList.Empty);
+        for (int i = 0; i < 514; i++)
+            deep = LayerDescription.CreateContent(new LayerId(i + 10), new Rect(0, 0, 1, 1), children: [deep]);
+        var invalid = LayerDescription.CreateContent(new LayerId(1), new Rect(0, 0, 10, 10), children: [leaf, deep]);
+        Assert.Throws<InvalidOperationException>(() => builder.Build(invalid));
+        var scaled = builder.Build(leaf, scale: 2);
+        Assert.Same(first.Root, scaled.Root);
+        Assert.Equal(first.EstimatedTextureBytes * 4, scaled.EstimatedTextureBytes);
+        builder.Reset();
+        Assert.NotSame(first.Root, builder.Build(leaf).Root);
+    }
+
+    [Fact]
+    public void Budget_merge_replaces_the_ancestor_index_and_discards_removed_layers()
+    {
+        var builder = new LayerTreeBuilder();
+        var leaf = Child(3, DisplayList.Empty);
+        var parent = LayerDescription.CreateContent(new LayerId(2), new Rect(0, 0, 5, 5), children: [leaf]);
+        var tree = LayerDescription.CreateContent(new LayerId(1), new Rect(0, 0, 10, 10), children: [parent]);
+        var before = builder.Build(tree);
+        builder.Budget.MaxLayers = 2;
+        var merged = builder.Build(tree);
+        Assert.Equal(2, merged.LayerCount);
+        Assert.Empty(merged.Root.Children[0].Children);
+        builder.Budget.MaxLayers = 3;
+        var restored = builder.Build(tree);
+        Assert.Empty(restored.Diagnostics);
+        Assert.NotSame(before.Root.Children[0].Children[0], restored.Root.Children[0].Children[0]);
+        Assert.Equal(3, restored.LayerCount);
+    }
 }

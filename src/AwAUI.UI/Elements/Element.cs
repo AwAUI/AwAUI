@@ -136,8 +136,25 @@ public class Element
 
     // 低频状态按需分配：绝大多数元素（文本、普通容器行）无 id、内联样式、属性、事件处理器、滚动控制器、手势或无障碍覆盖，
     // 移入附加对象后每个 Element 从 272 B 缩减至 ~136 B。
-    ElementRare? _rare;
-    ElementRare Rare => _rare ??= new ElementRare();
+    // 仅有 id 或内联样式时直接保存字符串；设置其他属性时再展开完整状态。
+    const byte ElemFlagInlineStyle = 32;
+    union ElementData(string, ElementRare);
+    ElementData _data;
+    ElementRare? _rare => _data.Value as ElementRare;
+    ElementRare Rare => _rare ?? ExpandData();
+
+    ElementRare ExpandData()
+    {
+        var rare = new ElementRare();
+        if (_data.Value is string value)
+        {
+            if ((_elemFlags & ElemFlagInlineStyle) != 0) rare.InlineStyle = value;
+            else rare.Id = value;
+        }
+        _data = rare;
+        _elemFlags &= unchecked((byte)~ElemFlagInlineStyle);
+        return rare;
+    }
 
     sealed class ElementRare
     {
@@ -201,7 +218,8 @@ public class Element
     /// <summary>进程内唯一、稳定的数字标识，供 DevTools 引用元素。</summary>
     public long UniqueId { get; }
 
-    public string? Id => _rare?.Id;
+    public string? Id => _data.Value is string s ? ((_elemFlags & ElemFlagInlineStyle) == 0 ? s : null) : _rare?.Id;
+    string? BaseInlineStyle => _data.Value is string s ? ((_elemFlags & ElemFlagInlineStyle) != 0 ? s : null) : _rare?.InlineStyle;
 
     /// <summary>class 列表（无重复，保持书写顺序）。</summary>
     public IReadOnlyList<string> Classes => _classes;
@@ -220,7 +238,7 @@ public class Element
     /// <summary>
     /// 内联样式的声明文本：节点的 <c>Style</c> 文本，其后接上 <see cref="SetStyleOverride"/> 设置的运行时覆盖（因此覆盖在级联中胜出）。
     /// </summary>
-    public string? InlineStyle => _rare is { } r ? (r.StyleOverrides is null ? r.InlineStyle : r.EffectiveStyle) : null;
+    public string? InlineStyle => _rare is { StyleOverrides: not null } r ? r.EffectiveStyle : BaseInlineStyle;
 
     /// <summary>当前是否存在运行时样式覆盖（<see cref="SetStyleOverride"/>）；供管线将动态覆写与全局静态内联样式缓存隔离（design/39 P0）。</summary>
     internal bool HasStyleOverrides => _rare?.StyleOverrides is { Count: > 0 };
@@ -292,9 +310,9 @@ public class Element
     {
         switch (name)
         {
-            case "id": return _rare?.Id;
+            case "id": return Id;
             case "class": return _classes.Length == 0 ? null : _classText;
-            case "style": return _rare?.InlineStyle;
+            case "style": return BaseInlineStyle;
             case "role": return _rare is { Role: not Role.None } rr ? RoleNames.Get(rr.Role) : null;
             case "aria-label": return _rare?.AriaLabel;
             case "tabindex": return _rare?.TabIndex?.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -303,13 +321,13 @@ public class Element
     }
 
     /// <summary>普通元素、文本元素或未禁用按钮且无任何影响 CSS 选择器的非 class 属性（事件处理器、手势、滚动控制器等不影响选择器）。</summary>
-    internal bool IsPlainForStyleSharing => IsShareableElementType && (_rare is null || HasNoCssAttributes(_rare, allowScope: false));
+    internal bool IsPlainForStyleSharing => IsShareableElementType && _data.Value is not string && (_rare is null || HasNoCssAttributes(_rare, allowScope: false));
 
     /// <summary>
     /// 可参与预匹配样式共享：允许携带 <c>.awaui</c> 作用域标记以及少量非特殊属性（如 <c>data-slot</c>、<c>type</c>、<c>role</c>、<c>aria-*</c>、<c>tabindex</c>），
     /// 这些属性会在共享键里精确哈希并逐项比较。
     /// </summary>
-    internal bool CanPreMatchShare => IsShareableElementType && (_rare is null || CanPreMatchShareRare(_rare));
+    internal bool CanPreMatchShare => IsShareableElementType && _data.Value is not string && (_rare is null || CanPreMatchShareRare(_rare));
 
     internal void GetStyleSharingExtras(
         out IReadOnlyList<KeyValuePair<string, string>>? attributes,
@@ -1519,9 +1537,14 @@ public class Element
 
     internal void SetId(string? id)
     {
-        var old = _rare?.Id;
+        var old = Id;
         if (string.Equals(old, id, StringComparison.Ordinal)) return;
-        Rare.Id = id;
+        if (_data.Value is null || (_data.Value is string && (_elemFlags & ElemFlagInlineStyle) == 0))
+        {
+            if (id is null) _data = default;
+            else _data = id;
+        }
+        else Rare.Id = id;
         MarkDirty(ElementDirtyFlags.Style, "id");
         _root?.NotifyIdChanged(this, old);
     }
@@ -1587,10 +1610,26 @@ public class Element
 
     internal void SetInlineStyle(string? text)
     {
-        if (string.Equals(_rare?.InlineStyle, text, StringComparison.Ordinal)) return;
-        var r = Rare;
-        r.InlineStyle = text;
-        if (r.StyleOverrides is not null) r.EffectiveStyle = ComposeStyle();
+        if (string.Equals(BaseInlineStyle, text, StringComparison.Ordinal)) return;
+        if (_data.Value is null || (_elemFlags & ElemFlagInlineStyle) != 0)
+        {
+            if (text is null)
+            {
+                _data = default;
+                _elemFlags &= unchecked((byte)~ElemFlagInlineStyle);
+            }
+            else
+            {
+                _data = text;
+                _elemFlags |= ElemFlagInlineStyle;
+            }
+        }
+        else
+        {
+            var r = Rare;
+            r.InlineStyle = text;
+            if (r.StyleOverrides is not null) r.EffectiveStyle = ComposeStyle();
+        }
         MarkDirty(ElementDirtyFlags.Style, "style");
         _root?.NotifyInlineStyleChanged(this);
     }

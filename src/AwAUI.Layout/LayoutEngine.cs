@@ -478,7 +478,8 @@ public sealed partial class LayoutEngine
 
     static Size MeasureLeaf(LayoutNode node, in MeasureConstraints c)
     {
-        if (node.TryGetMeasured(c, out var size)) return size;
+        var key = new LayoutNode.MeasureKey(c);
+        if (node.TryGetMeasured(key, out var size)) return size;
         size = node.Measure!.Measure(node, c);
         float mw = size.Width, mh = size.Height;
         // 防御：测量函数返回 NaN、负数或无穷时按 0 处理
@@ -487,7 +488,7 @@ public sealed partial class LayoutEngine
         mw = Lim(mw);
         mh = Lim(mh);
         size = new Size(mw, mh);
-        node.StoreMeasured(c, size);
+        node.StoreMeasured(key, size);
         return size;
     }
 

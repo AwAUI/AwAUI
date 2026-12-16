@@ -76,4 +76,31 @@ public class NodeMemoryTests
         Eq(50 + LayoutNode.CacheSize + 1, hit.Width);
         GC.KeepAlive(engine);
     }
+
+    [Fact]
+    public void Intrinsic_measurements_are_distinct_from_zero_on_both_axes_and_evicted_in_order()
+    {
+        var leaf = new LayoutNode();
+        var min = AvailableSpace.MinContent;
+        var max = AvailableSpace.MaxContent;
+        var zero = AvailableSpace.Definite(0);
+        var a = new LayoutNode.MeasureKey(new MeasureConstraints(min, max));
+        var b = new LayoutNode.MeasureKey(new MeasureConstraints(max, min));
+        var c = new LayoutNode.MeasureKey(new MeasureConstraints(zero, max));
+        var d = new LayoutNode.MeasureKey(new MeasureConstraints(max, zero));
+        leaf.StoreMeasured(a, new Size(1, 1));
+        leaf.StoreMeasured(b, new Size(2, 2));
+        leaf.StoreMeasured(c, new Size(3, 3));
+        Assert.True(leaf.TryGetMeasured(a, out var first));
+        Assert.Equal(new Size(1, 1), first);
+        Assert.False(leaf.TryGetMeasured(d, out _));
+        leaf.StoreMeasured(d, new Size(4, 4));
+        Assert.False(leaf.TryGetMeasured(a, out _));
+        Assert.True(leaf.TryGetMeasured(b, out var second));
+        Assert.Equal(new Size(2, 2), second);
+        Assert.True(leaf.TryGetMeasured(c, out var third));
+        Assert.Equal(new Size(3, 3), third);
+        leaf.MarkDirty();
+        Assert.False(leaf.TryGetMeasured(d, out _));
+    }
 }

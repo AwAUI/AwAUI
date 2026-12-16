@@ -126,8 +126,10 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         _softwareLcdTextSurface = window.Surface.GetFeature<ISoftwareLcdTextSurface>();
         // 必须在 CreateRenderTarget 之后查询 GpuInteropFeature，以确保 Vulkan / GLES 等延迟初始化 GPU 设备的后端已完成设备创建。
         Root.GpuInterop = backend.GetFeature<GpuInteropFeature>();
-        Pipeline.SetViewport(window.ClientSize, (float)window.RenderScale);
-        Pipeline.SetSafeArea(window.SafeAreaInsets);
+        _windowClientSize = window.ClientSize;
+        _windowScale = window.RenderScale;
+        _windowSafeArea = window.SafeAreaInsets;
+        ApplyContentViewport();
         // 滚动条样式与触控板越界回弹随平台（design/21「滚动条」「滚动物理」）
         Pipeline.ScrollbarStyle = window.PreferredScrollbarStyle;
         Pipeline.TrackpadBounceEnabled = window.SupportsTrackpadBounce;
@@ -230,13 +232,12 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     /// <summary>
     /// 是否只光栅化相对上一帧变化的区域（<see cref="RenderPipeline.LastDamage"/> → <see cref="RenderOptions.Damage"/>）。
-    /// 默认对软件后端开启（其目标在帧间保留像素），GPU 后端关闭。默认值每帧按后端当前的
+    /// 默认对软件后端和支持滚动复用的 GPU 后端开启。默认值每帧按后端当前的
     /// <see cref="RenderBackend.Capabilities"/> 判断，GPU 后端运行中回退到软件后随之开启；显式赋值后固定为该值。
     /// </summary>
     public bool PartialRaster
     {
-        // GPU 目标（交换链）不保证保留上一帧的内容，只对软件后端做局部光栅化
-        get => _partialRaster ?? (_backend.Capabilities & BackendCapabilities.Gpu) == 0;
+        get => _partialRaster ?? (_backend.Capabilities & (BackendCapabilities.Gpu | BackendCapabilities.ScrollShift)) != BackendCapabilities.Gpu;
         set => _partialRaster = value;
     }
 
@@ -314,7 +315,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             var customResult = custom(clientPoint);
             if (customResult != WindowHitTestKind.Default) return customResult;
         }
-        var hit = Pipeline.HitTest(clientPoint);
+        var hit = Pipeline.HitTest(WindowToContent(clientPoint));
         return ResolveElementWindowRegion(hit);
     }
 
@@ -535,6 +536,97 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     /// <summary>当前根字体缩放倍数（<c>rem</c> 基准倍数，默认 1.0）。</summary>
     public double RootFontScale => Pipeline.RootFontScale;
+
+    // ------------------------------------------------------------ 内容缩放（应用级界面缩放）
+
+    /// <summary><see cref="ContentScale"/> 的下限。</summary>
+    public const double MinContentScale = 0.25;
+
+    /// <summary><see cref="ContentScale"/> 的上限。</summary>
+    public const double MaxContentScale = 5.0;
+
+    double _contentScale = 1.0;
+    Size _windowClientSize;
+    double _windowScale = 1.0;
+    Thickness _windowSafeArea;
+
+    /// <summary>
+    /// 内容缩放倍数（默认 1.0）：在平台 DPI 缩放之上把整个窗口内容统一放大或缩小，对应浏览器 / Electron 的页面缩放
+    /// （例如编辑器的 <c>window.zoomLevel</c>）。
+    /// <list type="bullet">
+    /// <item>布局视口 = 窗口客户区 / <see cref="ContentScale"/>；<c>px</c>、<c>em</c>、<c>rem</c>、视口单位与媒体查询都按缩放后的视口计算。</item>
+    /// <item>光栅化缩放 = <see cref="WindowImpl.RenderScale"/> × <see cref="ContentScale"/>（<see cref="EffectiveRenderScale"/>），
+    /// 文本、矢量与 <see cref="DrawingSurfaceElement"/> 内容按放大后的设备像素重新光栅化，而不是拉伸位图。</item>
+    /// <item>指针、滚轮、手势、拖放与非客户区命中测试的窗口坐标先除以它再派发；原生子视图几何、输入法插入点与无障碍边界再乘回窗口坐标。</item>
+    /// </list>
+    /// 取值限制在 [<see cref="MinContentScale"/>, <see cref="MaxContentScale"/>]，非有限或非正值按 1.0 处理。
+    /// </summary>
+    public double ContentScale
+    {
+        get => _contentScale;
+        set => SetContentScale(value);
+    }
+
+    /// <summary>窗口 DPI 缩放与 <see cref="ContentScale"/> 的乘积：一个内容逻辑像素对应的设备像素数。</summary>
+    public double EffectiveRenderScale => _windowScale * _contentScale;
+
+    /// <summary><see cref="ContentScale"/> 变化后触发（参数为新的倍数）。</summary>
+    public event Action<double>? ContentScaleChanged;
+
+    /// <summary>设置 <see cref="ContentScale"/>；值（限制之后）确有变化时返回 true，并在下一帧重新布局与整帧重画。</summary>
+    public bool SetContentScale(double scale)
+    {
+        scale = NormalizeContentScale(scale);
+        if (scale == _contentScale) return false;
+        _contentScale = scale;
+        Root.Input.ContentScale = scale;
+        if (_disposed) return true;
+        ApplyContentViewport();
+        // 渲染目标的物理像素尺寸不变，只改变逻辑像素到设备像素的映射
+        if (!_target.PixelSize.IsEmpty) _target.Resize(_target.PixelSize, EffectiveRenderScale);
+        _needsPresent = true;
+        // 平台无障碍快照的边界按窗口坐标给出，倍数变化后要重新推送
+        if (_accessibilityConnection is not null) Root.Accessibility.Invalidate();
+        ContentScaleChanged?.Invoke(scale);
+        RequestFrame();
+        return true;
+    }
+
+    internal static double NormalizeContentScale(double scale)
+    {
+        if (double.IsNaN(scale) || double.IsInfinity(scale) || scale <= 0) return 1.0;
+        return Math.Clamp(scale, MinContentScale, MaxContentScale);
+    }
+
+    /// <summary>窗口客户区坐标 → 内容坐标。</summary>
+    public Point WindowToContent(Point windowPoint) => _contentScale == 1
+        ? windowPoint
+        : new Point((float)(windowPoint.X / _contentScale), (float)(windowPoint.Y / _contentScale));
+
+    /// <summary>内容坐标 → 窗口客户区坐标。</summary>
+    public Point ContentToWindow(Point contentPoint) => _contentScale == 1
+        ? contentPoint
+        : new Point((float)(contentPoint.X * _contentScale), (float)(contentPoint.Y * _contentScale));
+
+    /// <summary>内容矩形 → 窗口客户区矩形。</summary>
+    public Rect ContentToWindow(Rect contentRect) => ScaleRect(contentRect, _contentScale);
+
+    // 不按 IsEmpty 短路：插入点矩形宽度为 0，但位置仍需要换算
+    internal static Rect ScaleRect(Rect r, double factor) => factor == 1
+        ? r
+        : new Rect((float)(r.X * factor), (float)(r.Y * factor), (float)(r.Width * factor), (float)(r.Height * factor));
+
+    /// <summary>把最近一次平台报告的客户区尺寸、DPI 与安全区按 <see cref="ContentScale"/> 换算后交给管线。</summary>
+    void ApplyContentViewport()
+    {
+        double z = _contentScale;
+        var size = z == 1
+            ? _windowClientSize
+            : new Size((float)(_windowClientSize.Width / z), (float)(_windowClientSize.Height / z));
+        Pipeline.SetViewport(size, (float)(_windowScale * z));
+        var insets = _windowSafeArea;
+        Pipeline.SetSafeArea(z == 1 ? insets : new Thickness(insets.Left / z, insets.Top / z, insets.Right / z, insets.Bottom / z));
+    }
 
     /// <summary>
     /// 设置根字体缩放倍数（design/24 §1，供 iOS Dynamic Type / Android <c>fontScale</c> 或应用无障碍缩放使用）。
@@ -857,7 +949,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             });
         }
 
-        var viewport = new Rect(0, 0, (float)_window.ClientSize.Width, (float)_window.ClientSize.Height);
+        // 布局在内容坐标中进行；视口取管线（内容）视口，结果再按 ContentScale 换算到窗口客户区坐标
+        var viewport = new Rect(0, 0, Pipeline.Viewport.Width, Pipeline.Viewport.Height);
         double scale = _window.RenderScale;
         float scaleF = (float)Math.Max(0.01, scale);
         bool hasOverlay = Root.Overlay.IsAttached;
@@ -997,6 +1090,15 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             && !bounds.IsEmpty
             && !clip.IsEmpty;
 
+        double z = _contentScale;
+        if (z != 1)
+        {
+            bounds = ScaleRect(bounds, z);
+            clip = ScaleRect(clip, z);
+            radius = new NativeViewCornerRadius(
+                (float)(radius.TopLeft * z), (float)(radius.TopRight * z),
+                (float)(radius.BottomRight * z), (float)(radius.BottomLeft * z));
+        }
         return new NativeViewLayout(bounds, isVisible ? clip : Rect.Empty, radius, zOrder, isVisible, scale);
     }
 
@@ -1010,6 +1112,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         if (_sizeToContent == SizeToContent.Manual || !_sizeToContentFollows || _disposed) return;
         if (_window.WindowState != WindowState.Normal) return;
         if (!Pipeline.TryGetContentSizeTarget(out var target) || target.IsEmpty) return;
+        if (_contentScale != 1)
+            target = new Size((float)(target.Width * _contentScale), (float)(target.Height * _contentScale));
         var current = _window.ClientSize;
         double tolerance = 0.51 / Math.Max(0.01, _window.RenderScale);
         if (Math.Abs(target.Width - current.Width) <= tolerance && Math.Abs(target.Height - current.Height) <= tolerance) return;
@@ -1164,7 +1268,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     void IWindowEvents.OnResized(Size clientSize, double scale)
     {
-        Pipeline.SetViewport(clientSize, (float)scale);
+        _windowClientSize = clientSize;
+        _windowScale = scale > 0 && !double.IsInfinity(scale) ? scale : 1.0;
+        ApplyContentViewport();
         // 平台表面已给出精确物理像素尺寸（例如 Android SurfaceChanged 的 1080×2400 @ 2.75x）时优先直接使用，
         // 避免逻辑尺寸经 float 往返再向上取整产生 1px 偏差（如 2401px）。
         var surfaceSize = _window.Surface.Size;
@@ -1173,12 +1279,16 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             && Math.Abs(surfaceSize.Height - clientSize.Height * scale) <= 1.5
             ? surfaceSize
             : PixelSize.FromSize(clientSize, scale);
-        _target.Resize(targetSize, scale);
+        _target.Resize(targetSize, _windowScale * _contentScale);
         _needsPresent = true;
         RequestFrame();
     }
 
-    void IWindowEvents.OnPointer(in RawPointerEvent e)
+    void IWindowEvents.OnPointer(in RawPointerEvent e) =>
+        OnContentPointer(_contentScale == 1 ? e : e.Scaled(1.0 / _contentScale));
+
+    /// <summary>派发已经换算到内容坐标的指针事件（平台事件经 <see cref="IWindowEvents.OnPointer"/> 换算后进入；DevTools 代理直接注入）。</summary>
+    internal void OnContentPointer(in RawPointerEvent e)
     {
         if (IsModalBlocked)
         {
@@ -1225,15 +1335,15 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     // ------------------------------------------------------------ 拖放目标（design/04「拖放」）
 
     DragDropEffects IWindowDragDropEvents.OnDragEnter(RawDragEvent e) =>
-        Root.DragDrop.Enter(e.Data, e.Position, e.AllowedEffects, e.Modifiers);
+        Root.DragDrop.Enter(e.Data, WindowToContent(e.Position), e.AllowedEffects, e.Modifiers);
 
     DragDropEffects IWindowDragDropEvents.OnDragOver(RawDragEvent e) =>
-        Root.DragDrop.Over(e.Data, e.Position, e.AllowedEffects, e.Modifiers);
+        Root.DragDrop.Over(e.Data, WindowToContent(e.Position), e.AllowedEffects, e.Modifiers);
 
     void IWindowDragDropEvents.OnDragLeave() => Root.DragDrop.Leave();
 
     DragDropEffects IWindowDragDropEvents.OnDrop(RawDragEvent e) =>
-        Root.DragDrop.Drop(e.Data, e.Position, e.AllowedEffects, e.Modifiers);
+        Root.DragDrop.Drop(e.Data, WindowToContent(e.Position), e.AllowedEffects, e.Modifiers);
 
     // ------------------------------------------------------------ 可选平台回调
 
@@ -1255,8 +1365,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     void IWindowGestureEvents.OnGesture(in RawGestureEvent e)
     {
         if (IsModalBlocked) return;
-        _lastPointer = e.Position;
-        Root.Input.DispatchPlatformGesture(e);
+        var content = _contentScale == 1 ? e : e.Scaled(1.0 / _contentScale);
+        _lastPointer = content.Position;
+        Root.Input.DispatchPlatformGesture(content);
     }
 
     void IWindowLifecycleEvents.OnSurfaceLost()
@@ -1290,7 +1401,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     void IWindowLifecycleEvents.OnSafeAreaChanged(Thickness insets)
     {
-        Pipeline.SetSafeArea(insets);
+        _windowSafeArea = insets;
+        ApplyContentViewport();
         if (insets.Bottom > 0 && Root.Input.TextInputTarget is { IsAttached: true } activeInput)
             Root.Input.Scrolling?.RevealFocused(activeInput);
         SafeAreaChanged?.Invoke(insets);

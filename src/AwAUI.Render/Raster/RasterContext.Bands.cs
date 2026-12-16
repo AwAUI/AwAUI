@@ -72,7 +72,8 @@ internal sealed partial class RasterContext
             _owner = owner;
             // 辅助条带工作上下文限制字形缓存为 2 MB（2048 项），并共享阴影与圆角蒙版缓存，避免多线程重复光栅与 4× 内存驻留。
             Context = new RasterContext(owner._degradedSink is null ? null : Messages.Add,
-                new GlyphCache(maxEntries: 2048, maxBytes: 2L << 20), owner._shadows.Cache, owner._roundClips);
+                new GlyphCache(maxEntries: 2048, maxBytes: 2L << 20), owner._shadows.Cache, owner._roundClips)
+            { UseNativeGlyphRasterization = owner.UseNativeGlyphRasterization };
         }
 
         public BandJob Start(long workBudget)

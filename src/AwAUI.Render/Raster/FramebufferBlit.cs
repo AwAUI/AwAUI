@@ -11,7 +11,7 @@ namespace AwAUI.Render.Raster;
 internal static class FramebufferBlit
 {
     /// <summary>执行一次搬移，返回实际复制的像素数（0 表示没有可搬移的内容）。</summary>
-    public static long Shift(Bitmap target, in FramebufferShift shift)
+    public static unsafe long Shift(Bitmap target, in FramebufferShift shift, ReadOnlySpan<PixelRect> repaint = default)
     {
         if (target is null) throw new ArgumentNullException(nameof(target));
         if (shift.IsEmpty) return 0;
@@ -26,7 +26,17 @@ internal static class FramebufferBlit
         if (source.IsEmpty) return 0;
         int width = source.Width * 4;
         // 1 行高、任意水平位移：逐行 memmove，彼此独立；垂直重叠时按方向决定行的顺序
-        if (dy < 0)
+        if (dx == 0 && target.RowBytes == target.Width * 4 && source.X == 0
+            && (source.Width == target.Width || RepaintsRightEdge(repaint, dest, target.Width))
+            && (long)target.RowBytes * source.Height <= int.MaxValue)
+        {
+            // 整行连续且右侧未滚动部分将被完全重画，一次 memmove 处理重叠区域。
+            int bytes = target.RowBytes * source.Height;
+            var origin = (byte*)target.Address;
+            new ReadOnlySpan<byte>(origin + (long)source.Y * target.RowBytes, bytes)
+                .CopyTo(new Span<byte>(origin + (long)dest.Y * target.RowBytes, bytes));
+        }
+        else if (dy < 0)
         {
             for (int y = source.Y; y < source.Bottom; y++)
                 target.GetRow(y).Slice(source.X * 4, width).CopyTo(target.GetRow(y + dy).Slice((source.X + dx) * 4, width));
@@ -38,5 +48,12 @@ internal static class FramebufferBlit
         }
         target.Invalidate();
         return (long)source.Width * source.Height;
+    }
+
+    static bool RepaintsRightEdge(ReadOnlySpan<PixelRect> areas, PixelRect dest, int width)
+    {
+        foreach (var r in areas)
+            if (r.X <= dest.Right && r.Right >= width && r.Y <= dest.Y && r.Bottom >= dest.Bottom) return true;
+        return false;
     }
 }

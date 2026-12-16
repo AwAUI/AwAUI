@@ -24,6 +24,8 @@ public enum BackendCapabilities
     ColorGlyphs = 1 << 5,
     WideGamut = 1 << 6,
     AdvancedBlendModes = 1 << 7,
+    /// <summary>可在窗口纯滚动时使用上一帧及精确受损矩形。</summary>
+    ScrollShift = 1 << 8,
 }
 
 /// <summary>

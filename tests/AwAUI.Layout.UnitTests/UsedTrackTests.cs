@@ -77,4 +77,19 @@ public class UsedTrackTests
         Assert.Null(f._usedTrackPositionsX);
         Assert.Null(f._usedTrackPositionsY);
     }
+
+    [Fact]
+    public void Grid_track_views_follow_growth_and_shrink_without_exposing_stale_values()
+    {
+        var grid = N(Block with { Display = Display.Grid }, N(Block));
+        var engine = new LayoutEngine();
+        foreach (int count in new[] { 2, 5, 1, 8, 3, 5, 2 })
+        {
+            var tracks = Enumerable.Repeat(GridTrackSize.Px(10), count).ToArray();
+            grid.Style = grid.Style with { GridTemplateColumns = GridTrackList.Of(tracks), ColumnGap = 2 };
+            engine.Compute(grid, new Size(300, 200));
+            Assert.Equal(Enumerable.Repeat(10f, count), grid.UsedTracksX);
+            Assert.Equal(Enumerable.Range(0, count).Select(i => i * 12f), grid.UsedTrackPositionsX);
+        }
+    }
 }

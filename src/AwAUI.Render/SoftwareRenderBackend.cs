@@ -31,9 +31,12 @@ public sealed class SoftwareRenderBackend : RenderBackend
 
     RenderCacheOptions? _cacheOptions;
 
+    /// <summary>默认使用可用的原生字形微调；跨平台逐像素比对时可关闭，统一使用轮廓光栅化。</summary>
+    public bool UseNativeGlyphRasterization { get; init; } = true;
+
     internal RasterContext CreateContext()
     {
-        var context = new RasterContext(ReportDegradation);
+        var context = new RasterContext(ReportDegradation) { UseNativeGlyphRasterization = UseNativeGlyphRasterization };
         if (_cacheOptions is not null) context.ApplyCacheOptions(_cacheOptions);
         return context;
     }
@@ -195,13 +198,22 @@ internal sealed class FramebufferRenderTarget : RenderTarget
         _timing = surface.GetFeature<ISoftwareRasterTimingSink>();
     }
 
+    // 宿主经 Resize 请求的缩放相对表面 DPI 的倍数（UIHost.ContentScale；默认 1）。表面 DPI 变化时仍跟随表面。
+    double _scaleMultiplier = 1;
+
     public override PixelSize PixelSize => _surface.Size;
-    public override double Scale => _surface.Scale;
+    public override double Scale => _surface.Scale * _scaleMultiplier;
 
     public override T? GetFeature<T>() where T : class =>
         typeof(T) == typeof(SceneRenderTarget) ? (_sceneTarget ??= new SoftwareSceneTarget(RenderScene)) as T : base.GetFeature<T>();
 
-    public override void Resize(PixelSize size, double scale) { }
+    /// <summary>尺寸始终跟随表面；<paramref name="scale"/> 与表面 DPI 不同时（内容缩放）记下二者之比。</summary>
+    public override void Resize(PixelSize size, double scale)
+    {
+        double surfaceScale = _surface.Scale;
+        double multiplier = scale > 0 && !double.IsInfinity(scale) && surfaceScale > 0 ? scale / surfaceScale : 1;
+        _scaleMultiplier = Math.Abs(multiplier - 1) < 1e-9 ? 1 : multiplier;
+    }
 
     public override void Render(DisplayList content, in RenderOptions options)
     {
@@ -215,7 +227,7 @@ internal sealed class FramebufferRenderTarget : RenderTarget
             ? _lcdSurface?.LcdPixelGeometry ?? LcdPixelGeometry.Unknown : LcdPixelGeometry.Unknown;
         var effectiveOptions = GeometryChangedOptions(options, geometry);
         long start = _timing is null ? 0 : Stopwatch.GetTimestamp();
-        _context.Render(content, bitmap, _surface.Scale, effectiveOptions, geometry, measureRasterArea: _timing is not null);
+        _context.Render(content, bitmap, Scale, effectiveOptions, geometry, measureRasterArea: _timing is not null);
         if (_timing is { } timing)
             timing.RecordSoftwareRasterTiming(new SoftwareRasterTiming(lockTicks, Stopwatch.GetTimestamp() - start,
                 _context.LastFrameRasterAreaPixels, _context.LastFrameBlitPixels));

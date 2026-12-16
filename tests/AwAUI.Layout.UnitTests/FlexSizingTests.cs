@@ -292,4 +292,27 @@ public class FlexSizingTests
         // a 的 height 已指定，不被拉伸
         Box(a, 0, 0, 10, 30);
     }
+
+    [Fact]
+    public void Percent_zero_basis_in_indefinite_column_container_falls_back_to_content()
+    {
+        // CSS Flexbox §7.1.1：flex: 1 的 basis 是 0%，主轴尺寸不确定时按内容回退（与浏览器一致），不得塌陷为 0。
+        var child = N(Block with { Width = 10, Height = 40 });
+        var item = N(Column with { FlexGrow = 1, FlexBasis = Dimension.Percent(0) }, child);
+        var root = N(Column with { Width = 300 }, item);
+        Run(root);
+        Box(item, 0, 0, 300, 40);
+        T.Size(root, 300, 40);
+    }
+
+    [Fact]
+    public void Percent_zero_basis_in_definite_column_container_grows_into_free_space()
+    {
+        // 对照组：主轴尺寸确定时 0% 可解析，grow 正常分配自由空间。
+        var child = N(Block with { Width = 10, Height = 40 });
+        var item = N(Column with { FlexGrow = 1, FlexBasis = Dimension.Percent(0) }, child);
+        var root = N(Column with { Width = 300, Height = 200 }, item);
+        Run(root);
+        Box(item, 0, 0, 300, 200);
+    }
 }

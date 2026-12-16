@@ -4,6 +4,15 @@ using System.Numerics;
 
 namespace AwAUI.Graphics.Text;
 
+/// <summary>供原生字形后端按原始文件及集合索引创建同一字型，避免按族名重新匹配。</summary>
+public interface IFontFileSource
+{
+    /// <summary>完整的、不可变的 sfnt 或 TTC 文件内容。</summary>
+    ReadOnlyMemory<byte> FontFile { get; }
+    /// <summary>集合中从零开始的字型索引；单字型文件为零。</summary>
+    int FaceIndex { get; }
+}
+
 /// <summary>
 /// 一个字型（字体文件中的一个面）。不可变，可跨线程读取。
 /// 所有度量为设计单位；轮廓坐标为设计单位、y 向下、原点在基线上的字形原点。

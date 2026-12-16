@@ -18,7 +18,7 @@ public static class DisplayListSlicing
     public static DisplayList TruncateBalanced(DisplayList list, int maxCommands)
     {
         if (list is null) throw new ArgumentNullException(nameof(list));
-        if (maxCommands >= list.CommandCount) return list;
+        if (maxCommands >= list.CommandCount) return list.SnapshotCommands();
         if (maxCommands <= 0) return DisplayList.Empty;
 
         var bytes = list.CommandBytes;
@@ -58,11 +58,7 @@ public static class DisplayListSlicing
         }
 
         if (end == 0) return DisplayList.Empty;
-        var commands = new byte[end];
-        bytes.Slice(0, end).CopyTo(commands);
-        var resources = new object[list.Resources.Count];
-        for (int i = 0; i < resources.Length; i++) resources[i] = list.Resources[i];
-        return new DisplayList(commands, resources, list.Bounds, kept, list.HasBackdrop);
+        return list.SliceCommands(0, end, list.Bounds, kept, list.HasBackdrop);
     }
 
     /// <summary>
@@ -86,19 +82,25 @@ public static class DisplayListSlicing
 
         var bytes = list.CommandBytes;
         int totalBytes = 0;
+        int first = -1;
+        bool contiguous = true;
         for (int i = 0; i < intervals.Length; i++)
         {
             var iv = intervals[i];
             if (iv.StartByte < 0 || iv.EndByte < iv.StartByte || iv.EndByte > bytes.Length)
                 throw new ArgumentOutOfRangeException(nameof(intervals), $"Invalid command interval [{iv.StartByte}, {iv.EndByte}) for length {bytes.Length}.");
-            totalBytes += iv.Length;
+            if (iv.Length == 0) continue;
+            if (first < 0) first = iv.StartByte;
+            else if (iv.StartByte - first != totalBytes) contiguous = false;
+            totalBytes = checked(totalBytes + iv.Length);
         }
 
         if (totalBytes == 0) return DisplayList.Empty;
         if (intervals.Length == 1 && intervals[0].StartByte == 0 && intervals[0].EndByte == bytes.Length && bounds is null)
-            return list;
+            return list.SnapshotCommands();
 
-        var commands = new byte[totalBytes];
+        // 相邻片段可以共用命令视图；仍逐段验证边界，不能把截断命令拼回去当成有效输入。
+        var commands = contiguous ? null : new byte[totalBytes];
         int dstOffset = 0;
         int commandCount = 0;
         bool hasBackdrop = false;
@@ -110,8 +112,11 @@ public static class DisplayListSlicing
             if (len == 0) continue;
 
             var slice = bytes.Slice(iv.StartByte, len);
-            slice.CopyTo(commands.AsSpan(dstOffset));
-            dstOffset += len;
+            if (commands is not null)
+            {
+                slice.CopyTo(commands.AsSpan(dstOffset));
+                dstOffset += len;
+            }
 
             int pos = 0;
             while (pos + 4 <= slice.Length)
@@ -143,9 +148,9 @@ public static class DisplayListSlicing
                 throw new InvalidOperationException($"Incomplete command in interval [{iv.StartByte}, {iv.EndByte}).");
         }
 
-        var resources = new object[list.Resources.Count];
-        for (int i = 0; i < resources.Length; i++) resources[i] = list.Resources[i];
-        return new DisplayList(commands, resources, bounds ?? list.Bounds, commandCount, hasBackdrop);
+        return commands is null
+            ? list.SliceCommands(first, totalBytes, bounds ?? list.Bounds, commandCount, hasBackdrop)
+            : new DisplayList(list, commands, 0, totalBytes, bounds ?? list.Bounds, commandCount, hasBackdrop);
     }
 }
 

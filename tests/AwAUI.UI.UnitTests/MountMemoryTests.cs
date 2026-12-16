@@ -191,4 +191,54 @@ public partial class MountMemoryTests
         // 优化前约 30 MB（每行约 30 KB）；现在约 16 MB。上限留出余量，避免机器与运行时版本带来的波动
         Assert.True(bytes < 21L * 1024 * 1024, $"{bytes / 1024.0 / 1024.0:F2} MB");
     }
+
+    [Fact]
+    public void Id_and_style_survive_expansion_clearing_and_override_removal()
+    {
+        var element = new Element("div");
+        element.SetId("first");
+        Assert.Equal("first", element.GetAttribute("ID"));
+        Assert.False(element.CanPreMatchShare);
+        element.SetId(null);
+        Assert.True(element.IsPlainForStyleSharing);
+        element.SetInlineStyle("color: red");
+        Assert.Equal("color: red", element.GetAttribute("style"));
+        Assert.False(element.CanPreMatchShare);
+        element.SetInlineStyle(null);
+        Assert.True(element.CanPreMatchShare);
+        element.SetInlineStyle("color: blue");
+        element.SetId("second");
+        element.SetStyleOverride("color", "green");
+        Assert.Contains("green", element.InlineStyle);
+        Assert.Equal("color: blue", element.GetAttribute("style"));
+        element.ClearStyleOverrides();
+        Assert.Equal("color: blue", element.InlineStyle);
+        Assert.Equal("second", element.Id);
+        element.SetId(null);
+        element.SetInlineStyle(null);
+        Assert.True(element.IsPlainForStyleSharing);
+    }
+
+    [Fact]
+    public void Id_only_nodes_reconcile_against_nodes_with_attributes_and_refs()
+    {
+        var element = new Element("div");
+        var a = new Div { Id = "a" };
+        var b = new Div { Id = "a", Ref = new Ref<Element>() };
+        b.Attributes["data-x"] = "value";
+        var c = new Div { Id = "c" };
+        Assert.NotEqual(new NodeList { a }, new NodeList { c });
+        a.Diff(null, element);
+        Assert.Equal("a", element.Id);
+        b.Diff(a, element);
+        Assert.Equal("a", element.Id);
+        Assert.Same(element, b.Ref.Current);
+        Assert.Equal("value", element.GetAttribute("data-x"));
+        c.Diff(b, element);
+        Assert.Null(b.Ref.Current);
+        Assert.Null(element.GetAttribute("data-x"));
+        Assert.Equal("c", element.Id);
+        new Div().Diff(c, element);
+        Assert.Null(element.Id);
+    }
 }

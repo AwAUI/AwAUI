@@ -552,29 +552,23 @@ public sealed partial class LayoutEngine
     {
         if (count == 0)
         {
-            if (isRow) { node._usedTracksX = null; node._usedTrackPositionsX = null; }
-            else { node._usedTracksY = null; node._usedTrackPositionsY = null; }
+            node.ClearUsedTracks();
             return;
         }
-        float[] sizes, positions;
+        Span<float> sizes, positions;
         if (isRow)
         {
-            sizes = node._usedTracksX is { } sx && sx.Length == count ? sx : new float[count];
-            positions = node._usedTrackPositionsX is { } px && px.Length == count ? px : new float[count];
-            // 主轴方向变化时清掉旧的交叉轴数据
+            node._usedTracksX = LayoutNode.PrepareTracks(node._usedTracksX, count, out sizes);
+            node._usedTrackPositionsX = LayoutNode.PrepareTracks(node._usedTrackPositionsX, count, out positions);
             node._usedTracksY = null;
             node._usedTrackPositionsY = null;
-            node._usedTracksX = sizes;
-            node._usedTrackPositionsX = positions;
         }
         else
         {
-            sizes = node._usedTracksY is { } sy && sy.Length == count ? sy : new float[count];
-            positions = node._usedTrackPositionsY is { } py && py.Length == count ? py : new float[count];
+            node._usedTracksY = LayoutNode.PrepareTracks(node._usedTracksY, count, out sizes);
+            node._usedTrackPositionsY = LayoutNode.PrepareTracks(node._usedTrackPositionsY, count, out positions);
             node._usedTracksX = null;
             node._usedTrackPositionsX = null;
-            node._usedTracksY = sizes;
-            node._usedTrackPositionsY = positions;
         }
         for (int i = 0; i < count; i++)
         {

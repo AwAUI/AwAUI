@@ -401,6 +401,29 @@ public class GpuOptimizationTests
     }
 
     [Fact]
+    public void Retained_texture_rechecks_nested_bitmap_versions_without_rehashing_the_recording()
+    {
+        using var cache = new GpuLayerCache();
+        using var image = new Bitmap(new PixelSize(4, 4));
+        var rect = new Rect(0, 0, 4, 4);
+        using var dc = new DrawingContext();
+        dc.DrawImage(image, rect);
+        using var parent = new DrawingContext();
+        parent.DrawDisplayList(dc.Finish());
+        var list = parent.Finish();
+        var id = new LayerId(7);
+        static GpuTexture Texture() => new FakeGpuTexture(4, 4, GpuTextureFormat.Rgba8Unorm, GpuTextureUsage.Sampled);
+        cache.Store(id, Texture(), list, rect, 1, 1);
+        Assert.True(cache.TryGet(id, list, rect, 1, 2, out _));
+        image.Invalidate();
+        Assert.False(cache.TryGet(id, list, rect, 1, 3, out _));
+        cache.Store(id, Texture(), list, rect, 1, 3);
+        Assert.True(cache.TryGet(id, list, rect, 1, 4, out _));
+        image.Dispose();
+        Assert.False(cache.TryGet(id, list, rect, 1, 5, out _));
+    }
+
+    [Fact]
     public void RenderSceneFrame_reuses_resolved_dictionary_and_pooled_ops_across_frames()
     {
         using var device = new FakeGpuDevice();

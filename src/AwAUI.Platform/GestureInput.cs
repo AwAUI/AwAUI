@@ -146,6 +146,18 @@ public readonly struct RawGestureEvent
         TimeSpan timestamp) =>
         new(RawGestureKind.SmartMagnify, RawGesturePhase.None, position, 1f, 0f, 0f, 0f, 0f, 0f, 2, modifiers, timestamp);
 
+    /// <summary>
+    /// 返回位置乘以 <paramref name="factor"/> 的副本（缩放比、角度与轻扫方向不变）。
+    /// 宿主用它在窗口客户区坐标与内容缩放后的内容坐标之间换算；<paramref name="factor"/> 非正或非有限时原样返回。
+    /// </summary>
+    public RawGestureEvent Scaled(double factor)
+    {
+        if (!(factor > 0) || double.IsInfinity(factor) || factor == 1) return this;
+        var position = new Point((float)(Position.X * factor), (float)(Position.Y * factor));
+        return new RawGestureEvent(Kind, Phase, position, Scale, DeltaScale, RotationDegrees, DeltaRotationDegrees, DeltaX, DeltaY,
+            FingerCount, Modifiers, Timestamp);
+    }
+
     public static float SanitizeFinite(float value)
     {
         if (float.IsNaN(value) || float.IsInfinity(value)) return 0f;

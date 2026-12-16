@@ -88,7 +88,7 @@ internal sealed partial class FrameRecorder
             if (sub >= GlyphKey.SubpixelSteps) { ix++; sub = 0; }
 
             ushort gid = glyphs[i];
-            GlyphMask? mask = gid < GlyphCache.FaceFastBucket.FastGlyphLimit ? fastMasks[(gid << 2) | sub] : null;
+            GlyphMask? mask = gid < GlyphCache.FaceFastBucket.FastGlyphLimit ? fastMasks[(gid << 2) | sub] : bucket.LookupHigh(gid, sub);
             if (mask is not null)
             {
                 _glyphCache.RecordFastHit(mask);
@@ -253,7 +253,7 @@ internal sealed partial class FrameRecorder
                 int iy = (int)MathF.Floor(dy + 0.5f);
 
                 ushort gid = glyphs[i];
-                GlyphMask? mask = gid < GlyphCache.FaceFastBucket.FastGlyphLimit ? fastMasks[(gid << 2) | sub] : null;
+                GlyphMask? mask = gid < GlyphCache.FaceFastBucket.FastGlyphLimit ? fastMasks[(gid << 2) | sub] : bucket.LookupHigh(gid, sub);
                 if (mask is not null)
                 {
                     _glyphCache.RecordFastHit(mask);

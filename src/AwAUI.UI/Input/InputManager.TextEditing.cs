@@ -72,6 +72,63 @@ public sealed partial class InputManager
     /// <summary>当前交给输入法桥的元素（含 <see cref="InputElement"/> 与提供 <see cref="Element.CustomTextInputClient"/> 的自定义元素）。</summary>
     public Element? ActiveTextInputElement => (Element?)_activeClient?.Element ?? _activeCustomElement;
 
+    // ------------------------------------------------------------ 内容缩放
+
+    double _contentScale = 1.0;
+    ContentScaledTextInputClient? _scaledClient;
+
+    /// <summary>
+    /// 窗口内容缩放（<see cref="UIHost.ContentScale"/>，宿主设置）。不为 1 时交给输入法桥的客户端被包装为
+    /// 把插入点与文本边界从内容坐标换算回窗口客户区坐标的代理，候选窗因此仍贴着插入点。
+    /// </summary>
+    internal double ContentScale
+    {
+        get => _contentScale;
+        set
+        {
+            if (!(value > 0) || double.IsInfinity(value)) value = 1.0;
+            if (value == _contentScale) return;
+            bool wrappingChanged = (value == 1.0) != (_contentScale == 1.0);
+            _contentScale = value;
+            if (_textInput is not { } tim) return;
+            ITextInputClient? current = (ITextInputClient?)_activeClient ?? _activeCustomClient;
+            if (current is null) return;
+            // 包装与否变化时把新的客户端交给平台；只是倍数变化时代理实时读取倍数，通知插入点矩形变化即可
+            if (wrappingChanged) tim.SetClient(ExposeClient(current));
+            _notifyPending = true;
+            _root.RequestFrame();
+        }
+    }
+
+    ITextInputClient ExposeClient(ITextInputClient client)
+    {
+        if (_contentScale == 1.0) return client;
+        if (_scaledClient is { } scaled && ReferenceEquals(scaled.Inner, client)) return scaled;
+        return _scaledClient = new ContentScaledTextInputClient(this, client);
+    }
+
+    /// <summary>把客户端的内容坐标几何换算到窗口客户区坐标的代理（其余成员原样转发）。</summary>
+    sealed class ContentScaledTextInputClient(InputManager owner, ITextInputClient inner) : ITextInputClient
+    {
+        public ITextInputClient Inner => inner;
+        public TextInputOptions Options => inner.Options;
+        public int Length => inner.Length;
+
+        public TextInputRange Selection
+        {
+            get => inner.Selection;
+            set => inner.Selection = value;
+        }
+
+        public TextInputRange? Composition => inner.Composition;
+        public string GetText(TextInputRange range) => inner.GetText(range);
+        public Rect GetCaretRect() => UIHost.ScaleRect(inner.GetCaretRect(), owner._contentScale);
+        public Rect GetTextBounds(TextInputRange range) => UIHost.ScaleRect(inner.GetTextBounds(range), owner._contentScale);
+        public void SetComposition(string text, TextInputRange selection) => inner.SetComposition(text, selection);
+        public void Commit(string text) => inner.Commit(text);
+        public void ReplaceRange(TextInputRange range, string text) => inner.ReplaceRange(range, text);
+    }
+
     // ------------------------------------------------------------ 焦点与客户端
 
     /// <summary>焦点进入 <paramref name="element"/>（焦点事件派发之前）。</summary>
@@ -109,7 +166,7 @@ public sealed partial class InputManager
         _hasNotifiedOptions = true;
         _notifyPending = true;
         if (_textInput is null) return;
-        _textInput.SetClient(_activeClient);
+        _textInput.SetClient(ExposeClient(_activeClient));
         if (!input.ReadOnly && !input.IsDisabled) _textInput.Show();
     }
 
@@ -123,7 +180,7 @@ public sealed partial class InputManager
         _hasNotifiedOptions = true;
         _notifyPending = true;
         if (_textInput is null) return;
-        _textInput.SetClient(client);
+        _textInput.SetClient(ExposeClient(client));
         if (!options.IsReadOnly && !element.IsDisabled) _textInput.Show();
     }
 
@@ -205,7 +262,7 @@ public sealed partial class InputManager
         if (!IsActive(e) || _textInput is null) return;
         if (e.IsComposing) FinishComposition(e, commit: true, notifyPlatform: true);
         _textInput.SetClient(null);
-        _textInput.SetClient(e.TextInputClient);
+        _textInput.SetClient(ExposeClient(e.TextInputClient));
         _notifiedOptions = e.TextInputClient.Options;
         _hasNotifiedOptions = true;
         _notifyPending = true;
@@ -239,7 +296,7 @@ public sealed partial class InputManager
             else
             {
                 tim.SetClient(null);
-                tim.SetClient(client);
+                tim.SetClient(ExposeClient(client));
                 _notifiedOptions = options;
                 _hasNotifiedOptions = true;
                 _notifyPending = true;

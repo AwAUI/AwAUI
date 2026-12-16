@@ -43,7 +43,7 @@ public sealed class FontNames
 /// 可选表（name、OS/2、post、kern、cmap、GSUB、GPOS、GDEF、CFF）损坏时视为不存在。
 /// 轮廓：TrueType 'glyf'、'CFF '（含 CID 键字体）与 'CFF2'（默认实例）。
 /// </summary>
-public sealed class OpenTypeFace : FontFace
+public sealed class OpenTypeFace : FontFace, IFontFileSource
 {
     readonly SfntDirectory _directory;
     readonly HeadTable _head;
@@ -138,6 +138,7 @@ public sealed class OpenTypeFace : FontFace
 
     // ---------------------------------------------------------------- 属性
 
+    ReadOnlyMemory<byte> IFontFileSource.FontFile => _directory.File;
     public int FaceIndex { get; }
     public FontNames Names { get; }
     public override FontDescriptor Descriptor => _descriptor;

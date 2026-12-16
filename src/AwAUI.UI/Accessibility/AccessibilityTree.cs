@@ -162,7 +162,7 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
         _bridgeSnapshotFactory = CreateBridgeSnapshot;
         bridge.SnapshotFactory = _bridgeSnapshotFactory;
         EnsureBuilt();
-        bridge.Update(BuildSnapshotCore());
+        bridge.Update(BuildSnapshotCore(BridgeBoundsScale));
         _lastPushTicks = Stopwatch.GetTimestamp();
         return new BridgeConnection(this, bridge);
     }
@@ -239,7 +239,7 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
         _rapidPushStreak = withinInterval ? Math.Min(_rapidPushStreak + 1, 16) : 0;
         Invalidate();
         EnsureBuilt();
-        _bridge.Update(BuildSnapshotCore());
+        _bridge.Update(BuildSnapshotCore(BridgeBoundsScale));
         _lastPushTicks = now;
         _pushPending = false;
     }
@@ -271,8 +271,11 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
             && _root.Selection.SelectionVersion == _selectionVersion && BoundsChanged())
             Invalidate();
         EnsureBuilt();
-        return BuildSnapshotCore();
+        return BuildSnapshotCore(BridgeBoundsScale);
     }
+
+    /// <summary>平台桥使用窗口客户区坐标：内容坐标乘以宿主的内容缩放。</summary>
+    double BridgeBoundsScale => _root.Host?.ContentScale ?? 1.0;
 
     bool BoundsChanged()
     {

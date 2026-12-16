@@ -44,7 +44,8 @@ internal sealed partial class AgentSession
         {
             var raw = new RawPointerEvent(type, PointerType.Mouse, 1, center, changed, buttons,
                 KeyModifiers.None, TimeSpan.FromMilliseconds(Environment.TickCount64), 0.5f, 0, wheel);
-            ((IWindowEvents)_host).OnPointer(raw);
+            // center 是内容坐标（盒模型），绕过窗口坐标换算直接派发
+            _host.OnContentPointer(raw);
         }
         switch (request.Command)
         {

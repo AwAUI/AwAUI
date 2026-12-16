@@ -22,9 +22,9 @@ public static class Golden
     public static string GoldenDir => System.IO.Path.Combine(RepoRoot, "tests", "TestFiles", "Golden");
     public static string OutputDir => System.IO.Path.Combine(RepoRoot, "tests", "TestFiles", "Output");
 
-    public static Bitmap Render(DisplayList list, int width, int height, double scale = 1, Color? clear = null)
+    public static Bitmap Render(DisplayList list, int width, int height, double scale = 1, Color? clear = null, bool portableText = false)
     {
-        using var backend = new SoftwareRenderBackend();
+        using var backend = new SoftwareRenderBackend { UseNativeGlyphRasterization = !portableText };
         var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(
             new PixelSize((int)Math.Ceiling(width * scale), (int)Math.Ceiling(height * scale)), scale);
         target.Render(list, new RenderOptions(clear ?? Color.White));

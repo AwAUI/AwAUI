@@ -156,7 +156,7 @@ public class GoldenParagraphSceneTests
         var scene = ParagraphScenes.All.Single(s => s.Name == name);
         var dc = new DrawingContext();
         scene.Draw(dc);
-        using var bmp = Golden.Render(dc.Finish(), scene.Width, scene.Height);
+        using var bmp = Golden.Render(dc.Finish(), scene.Width, scene.Height, portableText: true);
         Golden.AssertMatches(name, bmp);
     }
 }

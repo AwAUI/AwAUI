@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using AwAUI.Graphics;
 
 namespace AwAUI.Scene;
@@ -26,7 +27,7 @@ public sealed class SceneDiffResult
         _removed = Copy(removed);
         _propertyChanged = Copy(propertyChanged);
         _contentChanged = Copy(contentChanged);
-        Damage = damage ?? new DamageRegion();
+        Damage = damage ?? DamageRegion.Empty;
     }
 
     /// <summary>这一帧新增的层。</summary>
@@ -68,128 +69,169 @@ public sealed class SceneDiffResult
 /// </summary>
 public static class SceneDiff
 {
+    static readonly SceneDiffResult s_empty = new(null, null, null, null, DamageRegion.Empty);
+
     public static SceneDiffResult Compare(SceneFrame previous, SceneFrame current)
     {
         if (previous is null) throw new ArgumentNullException(nameof(previous));
         if (current is null) throw new ArgumentNullException(nameof(current));
 
-        var previousNodes = Collect(previous.Root, previous.Scale, 16);
-        var currentNodes = Collect(current.Root, current.Scale, previousNodes.Count);
+        // 相同根和缩放下，只有视口改变才需要重画，不必为整棵树建立索引。
+        if (ReferenceEquals(previous.Root, current.Root) && previous.Scale == current.Scale)
+        {
+            if (previous.ViewportSize == current.ViewportSize) return s_empty;
+            ReadOnlySpan<PixelRect> viewportDamage =
+            [
+                new(0, 0, current.ViewportSize.Width, current.ViewportSize.Height),
+                new(0, 0, previous.ViewportSize.Width, previous.ViewportSize.Height),
+            ];
+            return new SceneDiffResult(null, null, null, null, new DamageRegion(viewportDamage));
+        }
 
-        var added = new List<LayerId>();
-        var removed = new List<LayerId>();
-        var propertyChanged = new List<LayerId>();
-        var contentChanged = new List<LayerId>();
-        var damage = new List<PixelRect>();
-
+        var previousSpace = new DeviceSpace(Matrix3x2.CreateScale((float)previous.Scale), null);
+        var currentSpace = new DeviceSpace(Matrix3x2.CreateScale((float)current.Scale), null);
+        var changes = new Changes();
         if (previous.ViewportSize != current.ViewportSize || previous.Scale != current.Scale)
         {
-            if (!current.ViewportSize.IsEmpty) damage.Add(new PixelRect(0, 0, current.ViewportSize.Width, current.ViewportSize.Height));
-            if (!previous.ViewportSize.IsEmpty) damage.Add(new PixelRect(0, 0, previous.ViewportSize.Width, previous.ViewportSize.Height));
+            changes.AddDamage(new PixelRect(0, 0, current.ViewportSize.Width, current.ViewportSize.Height));
+            changes.AddDamage(new PixelRect(0, 0, previous.ViewportSize.Width, previous.ViewportSize.Height));
         }
 
-        foreach (var entry in currentNodes)
+        // 先核对结构，同构时直接成对计算损伤，避免建表。遇到移动/换序则按 ID 匹配。
+        if (SameStructure(previous.Root, current.Root))
         {
-            var node = entry.Value.Node;
-            if (!previousNodes.TryGetValue(entry.Key, out var old))
+            CompareAligned(previous.Root, current.Root, previousSpace, currentSpace, ref changes);
+        }
+        else
+        {
+            // 增删、重排与跨父层移动按全局 ID 匹配，保留先当前帧、再已删除层的报告顺序。
+            var oldNodes = Collect(previous.Root, previousSpace, 16);
+            var newNodes = Collect(current.Root, currentSpace, oldNodes.Count);
+            foreach (var (id, entry) in newNodes)
             {
-                added.Add(entry.Key);
-                AddDamage(damage, entry.Value.DeviceBounds);
-                continue;
+                if (oldNodes.TryGetValue(id, out var old))
+                    changes.CompareNode(old, entry);
+                else
+                {
+                    (changes.Added ??= []).Add(id);
+                    changes.AddDamage(entry.DeviceBounds);
+                }
             }
+            foreach (var (id, old) in oldNodes)
+            {
+                if (newNodes.ContainsKey(id)) continue;
+                (changes.Removed ??= []).Add(id);
+                changes.AddDamage(old.DeviceBounds);
+            }
+        }
+        return changes.Finish();
+    }
 
+    struct Changes
+    {
+        public List<LayerId>? Added, Removed;
+        List<LayerId>? _propertyChanged, _contentChanged;
+        List<PixelRect>? _damage;
+
+        public void AddDamage(PixelRect rect)
+        {
+            if (!rect.IsEmpty) (_damage ??= []).Add(rect);
+        }
+
+        public void CompareNode(in NodeInfo old, in NodeInfo current, bool structureKnown = false)
+        {
+            var node = current.Node;
             if (ReferenceEquals(node, old.Node))
             {
-                // 节点自身与其子树在相邻两帧之间是同一个对象（结构共享），但不代表它画在同一位置：
-                // 祖先的变换 / 滚动 / 裁剪变化会移动它。旧、新设备位置都要计入损伤，否则旧像素残留、新像素不重画。
-                if (entry.Value.DeviceBounds != old.DeviceBounds)
-                {
-                    AddDamage(damage, entry.Value.DeviceBounds);
-                    AddDamage(damage, old.DeviceBounds);
-                }
-                continue;
+                if (current.DeviceBounds == old.DeviceBounds) return;
             }
-
-            if (!SameOwnContent(node, old.Node))
-            {
-                contentChanged.Add(entry.Key);
-                AddDamage(damage, entry.Value.DeviceBounds);
-                AddDamage(damage, old.DeviceBounds);
-            }
+            else if (!SameOwnContent(node, old.Node, structureKnown))
+                (_contentChanged ??= []).Add(node.Id);
             else if (!SameProperties(node, old.Node))
-            {
-                propertyChanged.Add(entry.Key);
-                AddDamage(damage, entry.Value.DeviceBounds);
-                AddDamage(damage, old.DeviceBounds);
-            }
-            // 自身内容与属性都相同、只是子层变化：子层会各自报告；父层不必重复报。
+                (_propertyChanged ??= []).Add(node.Id);
+            else return;
+
+            AddDamage(current.DeviceBounds);
+            AddDamage(old.DeviceBounds);
         }
 
-        foreach (var entry in previousNodes)
+        public readonly SceneDiffResult Finish()
         {
-            if (currentNodes.ContainsKey(entry.Key)) continue;
-            removed.Add(entry.Key);
-            AddDamage(damage, entry.Value.DeviceBounds);
+            if (_damage is null && Added is null && Removed is null && _propertyChanged is null && _contentChanged is null)
+                return s_empty;
+            return new SceneDiffResult(Added, Removed, _propertyChanged, _contentChanged,
+                _damage is null ? DamageRegion.Empty : new DamageRegion(CollectionsMarshal.AsSpan(_damage)));
         }
-
-        return new SceneDiffResult(added, removed, propertyChanged, contentChanged, new DamageRegion(damage));
     }
 
-    readonly struct NodeInfo
-    {
-        public NodeInfo(LayerNode node, PixelRect deviceBounds)
-        {
-            Node = node;
-            DeviceBounds = deviceBounds;
-        }
+    readonly record struct NodeInfo(LayerNode Node, PixelRect DeviceBounds);
+    readonly record struct DeviceSpace(Matrix3x2 Matrix, Rect? Clip);
 
-        public LayerNode Node { get; }
-        public PixelRect DeviceBounds { get; }
+    static bool SameStructure(LayerNode old, LayerNode current)
+    {
+        int count = current.Children.Count;
+        if (old.Id != current.Id || old.Children.Count != count) return false;
+        for (int i = 0; i < count; i++)
+        {
+            var a = old.Children[i];
+            var b = current.Children[i];
+            if (!ReferenceEquals(a, b) && !SameStructure(a, b)) return false;
+        }
+        return true;
     }
 
-    static Dictionary<LayerId, NodeInfo> Collect(LayerNode root, double scale, int expectedCapacity)
+    static void CompareAligned(LayerNode old, LayerNode current, in DeviceSpace oldParent, in DeviceSpace newParent,
+        ref Changes changes)
     {
-        Dictionary<LayerId, NodeInfo> map = [with(capacity: Math.Max(4, expectedCapacity))];
-        var rootMatrix = Matrix3x2.CreateScale((float)scale);
-        Walk(root, rootMatrix, null);
-
-        void Walk(LayerNode node, Matrix3x2 parentMatrix, Rect? parentClip)
+        var oldInfo = Map(old, oldParent, out var oldSpace);
+        var newInfo = Map(current, newParent, out var newSpace);
+        changes.CompareNode(oldInfo, newInfo, structureKnown: true);
+        int count = current.Children.Count;
+        if (count == 0) return;
+        // 共享子树只有在继承的变换、滚动和裁剪都一致时才能跳过，否则要计入新旧两处损伤。
+        bool sameSpace = oldSpace.Matrix == newSpace.Matrix && oldSpace.Clip == newSpace.Clip;
+        for (int i = 0; i < count; i++)
         {
-            // 层局部坐标先按自身滚动偏移平移（-ScrollOffset），再经自身变换映射到父层坐标。
-            var matrix = node.Props.Transform * parentMatrix;
-            var scroll = node.Props.ScrollOffset;
-
-            var deviceClip = parentClip;
-            if (node.Clip is { } clip)
-            {
-                var clipDevice = clip.Rect.TransformBounds(matrix);
-                deviceClip = deviceClip is { } inherited ? inherited.Intersect(clipDevice) : clipDevice;
-            }
-
-            var content = node.Bounds.Offset(-scroll.X, -scroll.Y);
-            var deviceBounds = content.TransformBounds(matrix);
-            if (deviceClip is { } visible) deviceBounds = deviceBounds.Intersect(visible);
-
-            map[node.Id] = new NodeInfo(node, PixelRect.RoundOut(deviceBounds));
-
-            // 子层坐标到父层坐标：先减去本层的滚动偏移，再应用本层的变换（与合成器一致）。
-            var childParent = Matrix3x2.CreateTranslation(-scroll.X, -scroll.Y) * matrix;
-            for (int i = 0; i < node.Children.Count; i++) Walk(node.Children[i], childParent, deviceClip);
+            var a = old.Children[i];
+            var b = current.Children[i];
+            if (sameSpace && ReferenceEquals(a, b)) continue;
+            CompareAligned(a, b, oldSpace, newSpace, ref changes);
         }
+    }
 
+    static Dictionary<LayerId, NodeInfo> Collect(LayerNode root, in DeviceSpace rootSpace, int expectedCapacity)
+    {
+        Dictionary<LayerId, NodeInfo> map = [with(capacity: expectedCapacity)];
+        Walk(root, rootSpace);
         return map;
+
+        void Walk(LayerNode node, in DeviceSpace parent)
+        {
+            map[node.Id] = Map(node, parent, out var children);
+            for (int i = 0; i < node.Children.Count; i++) Walk(node.Children[i], children);
+        }
     }
 
-    static void AddDamage(List<PixelRect> damage, PixelRect rect)
+    static NodeInfo Map(LayerNode node, in DeviceSpace parent, out DeviceSpace children)
     {
-        if (!rect.IsEmpty) damage.Add(rect);
+        var matrix = node.Props.Transform * parent.Matrix;
+        var scroll = node.Props.ScrollOffset;
+        var deviceClip = parent.Clip;
+        if (node.Clip is { } clip)
+        {
+            var clipDevice = clip.Rect.TransformBounds(matrix);
+            deviceClip = deviceClip is { } inherited ? inherited.Intersect(clipDevice) : clipDevice;
+        }
+        var deviceBounds = node.Bounds.Offset(-scroll.X, -scroll.Y).TransformBounds(matrix);
+        if (deviceClip is { } visible) deviceBounds = deviceBounds.Intersect(visible);
+        children = new DeviceSpace(scroll == default ? matrix : Matrix3x2.CreateTranslation(-scroll.X, -scroll.Y) * matrix, deviceClip);
+        return new NodeInfo(node, PixelRect.RoundOut(deviceBounds));
     }
 
-    /// <summary>自身内容（含边界与直接子层 ID 序列），不含合成器属性。</summary>
-    static bool SameOwnContent(LayerNode a, LayerNode b)
+    static bool SameOwnContent(LayerNode a, LayerNode b, bool structureKnown)
     {
         if (a.Bounds != b.Bounds) return false;
-        if (!ChildrenIdsEqual(a, b)) return false;
+        if (!structureKnown && !ChildrenIdsEqual(a, b)) return false;
 
         return (a, b) switch
         {

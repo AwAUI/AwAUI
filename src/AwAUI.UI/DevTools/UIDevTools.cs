@@ -109,9 +109,9 @@ public sealed class UIDevTools : IDisposable
             Agent = new DevToolsAgent(agentOptions);
             _ownsAgent = true;
         }
-        var window = host.Window;
         string id = options.TargetId ?? "w" + Interlocked.Increment(ref s_nextTarget).ToString(CultureInfo.InvariantCulture);
-        Target = new DevToolsTarget(id, "AwAUI window", window.ClientSize, (float)window.RenderScale) { Dispatcher = dispatcher, Tag = host };
+        // 目标尺寸与缩放用内容坐标（考虑 UIHost.ContentScale），与元素盒模型、截图和命中测试的坐标系一致
+        Target = new DevToolsTarget(id, "AwAUI window", host.Pipeline.Viewport, host.Pipeline.Scale) { Dispatcher = dispatcher, Tag = host };
         _tree = new ElementInspectableTree(host.Root, host.Pipeline);
         _styles = new ElementStyleInspector(host.Root, host.Pipeline, _tree);
         _overlay = new ElementOverlayHost(_tree, host.Pipeline, host.Root.Input, host.OnOverlayChanged);
@@ -243,9 +243,8 @@ public sealed class UIDevTools : IDisposable
     /// <summary>每帧末尾（UI 线程）：同步目标尺寸、推送布局帧事件并发出按帧合并的事件。</summary>
     internal void AfterFrame()
     {
-        var w = _host.Window;
-        Target.Size = w.ClientSize;
-        Target.Scale = (float)w.RenderScale;
+        Target.Size = _host.Pipeline.Viewport;
+        Target.Scale = _host.Pipeline.Scale;
         var timings = _host.Pipeline.LastTimings;
         // 只在真的完成了一次布局计算时推送；缓存的帧没有 layoutPass。
         if (timings.LayoutRan)

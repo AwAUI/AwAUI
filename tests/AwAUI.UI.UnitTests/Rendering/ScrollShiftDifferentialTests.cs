@@ -104,6 +104,7 @@ public partial class ScrollShiftDifferentialTests(Xunit.Abstractions.ITestOutput
 
     [Theory]
     [InlineData(1f, 0f, 3f)]
+    [InlineData(1.25f, 0f, 4f)]
     [InlineData(2f, 0f, 3f)]
     [InlineData(1f, 3f, 0f)]
     [InlineData(2f, 5f, 0f)]

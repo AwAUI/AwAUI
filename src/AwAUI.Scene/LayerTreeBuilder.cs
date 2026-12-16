@@ -97,8 +97,11 @@ public sealed class LayerTreeResult
 public sealed class LayerTreeBuilder
 {
     readonly LayerBudget _budget;
-    readonly Dictionary<LayerId, int> _ages = new();
-    LayerNode? _previous;
+    // 两帧交替使用索引；只在构建成功后交换，失败或合并后不保留废弃的层与显示列表。
+    Dictionary<LayerId, LayerState> _previous = [];
+    Dictionary<LayerId, LayerState> _next = [];
+    LayerTreeResult? _lastResult;
+    readonly record struct LayerState(LayerNode Node, int Age);
 
     public LayerTreeBuilder(LayerBudget? budget = null) => _budget = budget ?? new LayerBudget();
 
@@ -111,108 +114,126 @@ public sealed class LayerTreeBuilder
         if (!(scale > 0) || double.IsNaN(scale) || double.IsInfinity(scale))
             throw new ArgumentOutOfRangeException(nameof(scale), "Scale must be a positive finite number.");
 
-        var previousById = new Dictionary<LayerId, LayerNode>();
-        if (_previous is not null) Index(_previous, previousById);
-
-        var context = new BuildContext(previousById);
-        var root = BuildNode(description, context, 0);
-
-        var ages = new Dictionary<LayerId, int>();
-        AssignAges(root, context.Reused, ages);
-
-        int layerCount = 0;
-        long textureBytes = 0;
-        Measure(root, scale, ref layerCount, ref textureBytes);
-
-        var diagnostics = new List<LayerBuildDiagnostic>();
-        if (layerCount > _budget.MaxLayers || textureBytes > _budget.MaxTextureBytes)
+        try
         {
-            diagnostics.Add(new LayerBuildDiagnostic(
-                LayerBuildDiagnosticKind.BudgetExceeded, root.Id,
-                $"层树超出预算：{layerCount}/{_budget.MaxLayers} 层，纹理估算 {textureBytes}/{_budget.MaxTextureBytes} 字节。"));
-
-            int guard = layerCount + 1;
-            while ((layerCount > _budget.MaxLayers || textureBytes > _budget.MaxTextureBytes) && guard-- > 0)
+            int layerCount = 0;
+            long textureBytes = 0;
+            var root = BuildNode(description, 0, scale, ref layerCount, ref textureBytes);
+            List<LayerBuildDiagnostic>? diagnostics = null;
+            if (layerCount > _budget.MaxLayers || textureBytes > _budget.MaxTextureBytes)
             {
-                var candidate = FindMergeCandidate(root, ages);
-                if (candidate is null)
-                {
-                    diagnostics.Add(new LayerBuildDiagnostic(
-                        LayerBuildDiagnosticKind.BudgetUnsatisfied, root.Id,
-                        $"已没有可合并的层，预算仍未满足：{layerCount}/{_budget.MaxLayers} 层，纹理估算 {textureBytes}/{_budget.MaxTextureBytes} 字节。"));
-                    break;
-                }
-
-                List<LayerId> mergedIds = [with(capacity: candidate.Value.Parent.Children.Count)];
-                for (int i = 0; i < candidate.Value.Parent.Children.Count; i++)
-                    mergedIds.Add(candidate.Value.Parent.Children[i].Id);
-
-                var replacement = MergeChildren(candidate.Value.Parent);
-                root = Replace(root, candidate.Value.Parent.Id, replacement);
-
-                diagnostics.Add(new LayerBuildDiagnostic(
-                    LayerBuildDiagnosticKind.LayerMerged, candidate.Value.OldestChild.Id,
-                    $"按「最久未变化优先」把层 {candidate.Value.OldestChild.Id}（未变化 {candidate.Value.Age} 帧）" +
-                    $"及其 {mergedIds.Count - 1} 个兄弟合并回父层 {candidate.Value.Parent.Id}；" +
-                    $"合并的层：[{string.Join(", ", mergedIds)}]。"));
-
-                for (int i = 0; i < mergedIds.Count; i++) RemoveSubtreeAges(candidate.Value.Parent.Children[i], ages);
-                ages[candidate.Value.Parent.Id] = 0;
-
-                layerCount = 0;
-                textureBytes = 0;
-                Measure(root, scale, ref layerCount, ref textureBytes);
+                diagnostics = [];
+                root = ApplyBudget(root, scale, diagnostics, ref layerCount, ref textureBytes);
+                // 压平还会替换候选的祖先。索引必须指向最终树，不能把合并前的节点带到下一帧。
+                Index(root);
             }
+
+            // 整树复用仍需更新年龄。缩放可能改变纹理估算，降级诊断也只属于当帧。
+            var result = diagnostics is null && _lastResult is { } last && ReferenceEquals(root, last.Root) &&
+                last.EstimatedTextureBytes == textureBytes
+                ? last : new LayerTreeResult(root, diagnostics, layerCount, textureBytes);
+            _lastResult = diagnostics is null ? result : null;
+            (_previous, _next) = (_next, _previous);
+            return result;
         }
+        finally
+        {
+            _next.Clear();
+            // 大场景退场后不让临时表长期占用峰值容量。
+            if (_next.Capacity > 1024 && _next.Capacity / 4 > _previous.Count) _next.TrimExcess();
+        }
+    }
 
-        _ages.Clear();
-        foreach (var pair in ages) _ages[pair.Key] = pair.Value;
-        _previous = root;
+    LayerNode ApplyBudget(LayerNode root, double scale, List<LayerBuildDiagnostic> diagnostics,
+        ref int layerCount, ref long textureBytes)
+    {
+        diagnostics.Add(new LayerBuildDiagnostic(
+            LayerBuildDiagnosticKind.BudgetExceeded, root.Id,
+            $"层树超出预算：{layerCount}/{_budget.MaxLayers} 层，纹理估算 {textureBytes}/{_budget.MaxTextureBytes} 字节。"));
 
-        return new LayerTreeResult(root, diagnostics, layerCount, textureBytes);
+        int guard = layerCount + 1;
+        while ((layerCount > _budget.MaxLayers || textureBytes > _budget.MaxTextureBytes) && guard-- > 0)
+        {
+            var candidate = FindMergeCandidate(root, _next);
+            if (candidate is null)
+            {
+                diagnostics.Add(new LayerBuildDiagnostic(
+                    LayerBuildDiagnosticKind.BudgetUnsatisfied, root.Id,
+                    $"已没有可合并的层，预算仍未满足：{layerCount}/{_budget.MaxLayers} 层，纹理估算 {textureBytes}/{_budget.MaxTextureBytes} 字节。"));
+                break;
+            }
+
+            List<LayerId> mergedIds = [with(capacity: candidate.Value.Parent.Children.Count)];
+            for (int i = 0; i < candidate.Value.Parent.Children.Count; i++)
+                mergedIds.Add(candidate.Value.Parent.Children[i].Id);
+
+            var replacement = MergeChildren(candidate.Value.Parent);
+            root = Replace(root, candidate.Value.Parent.Id, replacement);
+
+            diagnostics.Add(new LayerBuildDiagnostic(
+                LayerBuildDiagnosticKind.LayerMerged, candidate.Value.OldestChild.Id,
+                $"按「最久未变化优先」把层 {candidate.Value.OldestChild.Id}（未变化 {candidate.Value.Age} 帧）" +
+                $"及其 {mergedIds.Count - 1} 个兄弟合并回父层 {candidate.Value.Parent.Id}；" +
+                $"合并的层：[{string.Join(", ", mergedIds)}]。"));
+
+            for (int i = 0; i < mergedIds.Count; i++) RemoveSubtree(candidate.Value.Parent.Children[i], _next);
+            _next[replacement.Id] = new LayerState(replacement, 0);
+
+            layerCount = 0;
+            textureBytes = 0;
+            Measure(root, scale, ref layerCount, ref textureBytes);
+        }
+        return root;
     }
 
     /// <summary>丢弃上一帧，下一次构建不进行结构共享。</summary>
     public void Reset()
     {
-        _previous = null;
-        _ages.Clear();
+        _lastResult = null;
+        _previous.Clear();
+        _previous.TrimExcess();
+        _next.TrimExcess();
     }
 
-    // ---------------------------------------------------------------- 构建与复用
-
-    sealed class BuildContext
-    {
-        public BuildContext(Dictionary<LayerId, LayerNode> previous) => Previous = previous;
-
-        public Dictionary<LayerId, LayerNode> Previous { get; }
-        public HashSet<LayerId> Reused { get; } = new();
-    }
-
-    static LayerNode BuildNode(LayerDescription description, BuildContext context, int depth)
+    LayerNode BuildNode(LayerDescription description, int depth, double scale, ref int layerCount, ref long textureBytes)
     {
         if (depth > 512) throw new InvalidOperationException("Layer tree is nested deeper than 512 levels.");
 
-        var childNodes = new LayerNode[description.Children.Count];
-        for (int i = 0; i < childNodes.Length; i++)
-            childNodes[i] = BuildNode(description.Children[i], context, depth + 1);
-
-        LayerNode? previous = context.Previous.TryGetValue(description.Id, out var candidate) ? candidate : null;
-        if (previous is not null && SameValues(previous, description) && SameChildren(previous, childNodes))
+        _previous.TryGetValue(description.Id, out var old);
+        var previous = old.Node;
+        int count = description.Children.Count;
+        var prior = previous?.Children;
+        // 按需复制：兄弟节点一致时借用不可变列表，遇到第一处变化再补齐前缀。
+        LayerNode[]? changed = count > 0 && prior?.Count != count ? new LayerNode[count] : null;
+        for (int i = 0; i < count; i++)
         {
-            context.Reused.Add(description.Id);
-            return previous;
+            var child = BuildNode(description.Children[i], depth + 1, scale, ref layerCount, ref textureBytes);
+            if (changed is null)
+            {
+                if (ReferenceEquals(prior![i], child)) continue;
+                changed = new LayerNode[count];
+                for (int j = 0; j < i; j++) changed[j] = prior[j];
+            }
+            changed[i] = child;
         }
 
-        return CreateNode(description, childNodes);
-    }
-
-    static bool SameChildren(LayerNode previous, LayerNode[] children)
-    {
-        if (previous.Children.Count != children.Length) return false;
-        for (int i = 0; i < children.Length; i++)
-            if (!ReferenceEquals(previous.Children[i], children[i])) return false;
-        return true;
+        LayerNode node;
+        int age = 0;
+        if (changed is null && previous is not null && prior!.Count == count && SameValues(previous, description))
+        {
+            node = previous;
+            age = old.Age + 1;
+        }
+        else
+        {
+            IReadOnlyList<LayerNode> children = changed is not null ? new LayerNode.OwnedChildren(changed) :
+                count == 0 ? Array.Empty<LayerNode>() : prior!;
+            node = CreateNode(description, children);
+        }
+        _next[node.Id] = new LayerState(node, age);
+        layerCount++;
+        textureBytes = SaturatingAdd(textureBytes, EstimateTextureBytes(node.Bounds, scale));
+        return node;
     }
 
     static bool SameValues(LayerNode previous, LayerDescription description)
@@ -252,22 +273,11 @@ public sealed class LayerTreeBuilder
 
     // ---------------------------------------------------------------- 年龄与预算
 
-    static void Index(LayerNode node, Dictionary<LayerId, LayerNode> map)
+    void Index(LayerNode node)
     {
-        map[node.Id] = node;
-        for (int i = 0; i < node.Children.Count; i++) Index(node.Children[i], map);
-    }
-
-    void AssignAges(LayerNode node, HashSet<LayerId> reused, Dictionary<LayerId, int> ages)
-    {
-        int age = 0;
-        if (reused.Contains(node.Id))
-        {
-            _ages.TryGetValue(node.Id, out int previousAge);
-            age = previousAge + 1;
-        }
-        ages[node.Id] = age;
-        for (int i = 0; i < node.Children.Count; i++) AssignAges(node.Children[i], reused, ages);
+        _next.TryGetValue(node.Id, out var state);
+        _next[node.Id] = new LayerState(node, state.Age);
+        for (int i = 0; i < node.Children.Count; i++) Index(node.Children[i]);
     }
 
     static void Measure(LayerNode node, double scale, ref int layerCount, ref long textureBytes)
@@ -310,7 +320,7 @@ public sealed class LayerTreeBuilder
     /// 找到「最久未变化的层」所在的、可以把子层压平进自身内容的 <see cref="ContentLayer"/> 父层。
     /// 年龄相同时优先更深的父层（少破坏上层结构），再按最小的子层 ID 保证确定性。
     /// </summary>
-    static MergeCandidate? FindMergeCandidate(LayerNode root, Dictionary<LayerId, int> ages)
+    static MergeCandidate? FindMergeCandidate(LayerNode root, Dictionary<LayerId, LayerState> layers)
     {
         MergeCandidate? best = null;
         Walk(root, 0);
@@ -324,7 +334,7 @@ public sealed class LayerTreeBuilder
                 for (int i = 0; i < node.Children.Count; i++)
                 {
                     var child = node.Children[i];
-                    int age = ages.TryGetValue(child.Id, out int a) ? a : 0;
+                    int age = layers.TryGetValue(child.Id, out var state) ? state.Age : 0;
                     if (age > oldestAge || (age == oldestAge && oldest is not null && child.Id.Value < oldest.Id.Value))
                     {
                         oldest = child;
@@ -359,10 +369,10 @@ public sealed class LayerTreeBuilder
             parent.Reasons, Array.Empty<LayerNode>());
     }
 
-    static void RemoveSubtreeAges(LayerNode node, Dictionary<LayerId, int> ages)
+    static void RemoveSubtree(LayerNode node, Dictionary<LayerId, LayerState> layers)
     {
-        ages.Remove(node.Id);
-        for (int i = 0; i < node.Children.Count; i++) RemoveSubtreeAges(node.Children[i], ages);
+        layers.Remove(node.Id);
+        for (int i = 0; i < node.Children.Count; i++) RemoveSubtree(node.Children[i], layers);
     }
 
     // ---------------------------------------------------------------- 不可变替换
@@ -382,7 +392,7 @@ public sealed class LayerTreeBuilder
             children[i] = updated;
         }
 
-        return children is null ? current : WithChildren(current, children);
+        return children is null ? current : WithChildren(current, new LayerNode.OwnedChildren(children));
     }
 
     static LayerNode[] CopyChildren(LayerNode node)

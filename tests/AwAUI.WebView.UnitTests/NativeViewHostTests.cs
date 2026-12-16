@@ -79,6 +79,38 @@ public sealed class NativeViewHostTests
     }
 
     [Fact]
+    public void Content_scale_maps_native_view_geometry_back_to_window_coordinates()
+    {
+        var root = new Div
+        {
+            Style = "padding: 20px;",
+            Children =
+            [
+                new NativeViewHost
+                {
+                    Handle = new NativeViewHandle(new IntPtr(0x5678), "slot_zoom"),
+                    Style = "width: 300px; height: 200px; border-radius: 12px;",
+                },
+            ],
+        };
+
+        var (_, window, host) = CreateTestHost(root, scale: 2.0);
+        using (host)
+        {
+            host.ContentScale = 1.5;
+            host.RunFrame();
+
+            var layout = window.NativeViewHostManager.ActiveSlots[0].LastLayout!.Value;
+            Assert.True(layout.IsVisible);
+            // 内容坐标 (20, 20, 300, 200) → 窗口客户区坐标 ×1.5；RenderScale 仍是窗口 DPI
+            Assert.Equal(new Rect(30, 30, 450, 300), layout.Bounds);
+            Assert.Equal(new Rect(30, 30, 450, 300), layout.ClipRect);
+            Assert.Equal(new NativeViewCornerRadius(18f), layout.ClipRadius);
+            Assert.Equal(2.0, layout.RenderScale);
+        }
+    }
+
+    [Fact]
     public void Intersects_ancestor_overflow_hidden_clip_and_sorts_z_order()
     {
         var h1 = new NativeViewHandle(new IntPtr(0x10), "first");

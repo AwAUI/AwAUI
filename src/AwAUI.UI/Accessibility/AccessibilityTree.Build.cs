@@ -761,7 +761,10 @@ public sealed partial class AccessibilityTree
 
     // ------------------------------------------------------------ 平台快照
 
-    AccessibilitySnapshot BuildSnapshotCore()
+    /// <param name="boundsScale">
+    /// 边界乘数：平台桥的快照用窗口客户区坐标，等于宿主的 <see cref="UIHost.ContentScale"/>；<see cref="CreateSnapshot"/> 保持内容坐标（1.0）。
+    /// </param>
+    AccessibilitySnapshot BuildSnapshotCore(double boundsScale = 1.0)
     {
         var nodes = new AccessibilityNodeSnapshot[_nodes.Count];
         for (int i = 0; i < _nodes.Count; i++)
@@ -779,7 +782,7 @@ public sealed partial class AccessibilityTree
                 Value = node.Value,
                 States = StateNames(node.State),
                 Actions = ActionKinds(node.Actions),
-                Bounds = node.Bounds,
+                Bounds = UIHost.ScaleRect(node.Bounds, boundsScale),
                 ParentId = node.Parent?.Id,
                 ChildIds = childIds,
                 LabelledBy = node.LabelledBy,

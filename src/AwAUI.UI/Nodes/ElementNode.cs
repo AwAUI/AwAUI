@@ -17,8 +17,20 @@ public abstract class ElementNode : Node
     internal HandlerStore _handlers;
     // 低频属性按需分配：绝大多数描述节点（文本、普通容器）只有 Class / Children，
     // 移入附加对象后 Div / Text 描述节点从 120-128 B 缩减至 56-64 B（大幅降低常驻与每帧重建分配）。
-    NodeExtras? _extras;
-    NodeExtras Extras => _extras ??= new NodeExtras();
+    // 只有 Id 时直接用同一引用槽保存字符串，访问其他属性时再展开。
+    union NodeData(string, NodeExtras);
+    NodeData _data;
+    NodeExtras? _extras => _data.Value as NodeExtras;
+    NodeExtras Extras
+    {
+        get
+        {
+            if (_extras is { } existing) return existing;
+            var extras = new NodeExtras { Id = _data.Value as string };
+            _data = extras;
+            return extras;
+        }
+    }
 
     sealed class NodeExtras
     {
@@ -37,8 +49,13 @@ public abstract class ElementNode : Node
 
     public string? Id
     {
-        get => _extras?.Id;
-        set { if (_extras is not null || value is not null) Extras.Id = value; }
+        get => _data.Value as string ?? _extras?.Id;
+        set
+        {
+            if (_extras is { } extras) extras.Id = value;
+            else if (value is null) _data = default;
+            else _data = value;
+        }
     }
 
     /// <summary>class 列表；可由字符串隐式转换，条件类名用 <see cref="ClassValue.Cx(string?, (string Name, bool On)[])"/>。</summary>
@@ -458,9 +475,9 @@ public abstract class ElementNode : Node
         {
             element.SetVisualBinding(null);
         }
+        if (!string.Equals(oldNode?.Id, Id, StringComparison.Ordinal)) element.SetId(Id);
         if (ox is not null || nx is not null)
         {
-            if (!string.Equals(ox?.Id, nx?.Id, StringComparison.Ordinal)) element.SetId(nx?.Id);
             if (!string.Equals(ox?.Scope, nx?.Scope, StringComparison.Ordinal)) element.SetScope(nx?.Scope);
             var oldRole = ox?.Role ?? Role.None;
             var newRole = nx?.Role ?? Role.None;
@@ -486,14 +503,14 @@ public abstract class ElementNode : Node
     {
         if (_handlers.HasValue || other._handlers.HasValue) return false;
         if (Class != other.Class || Style != other.Style) return false;
+        if (!string.Equals(Id, other.Id, StringComparison.Ordinal)) return false;
         var a = _extras;
         var b = other._extras;
         if (a is not null || b is not null)
         {
             if (!ReferenceEquals(a?.Ref, b?.Ref) || !ReferenceEquals(a?.ScrollController, b?.ScrollController)) return false;
             if (!Equals(a?.BindClass, b?.BindClass) || !Equals(a?.BindStyle, b?.BindStyle) || !Equals(a?.BindVisual, b?.BindVisual)) return false;
-            if (!string.Equals(a?.Id, b?.Id, StringComparison.Ordinal)
-                || !string.Equals(a?.Scope, b?.Scope, StringComparison.Ordinal)
+            if (!string.Equals(a?.Scope, b?.Scope, StringComparison.Ordinal)
                 || (a?.Role ?? Role.None) != (b?.Role ?? Role.None)
                 || !string.Equals(a?.AriaLabel, b?.AriaLabel, StringComparison.Ordinal)
                 || a?.TabIndex != b?.TabIndex

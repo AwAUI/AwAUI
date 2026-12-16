@@ -153,7 +153,7 @@ internal static partial class Shorthands
 
     /// <summary>
     /// <c>flex: none | [ &lt;flex-grow&gt; &lt;flex-shrink&gt;? || &lt;flex-basis&gt; ]</c>。
-    /// 省略 grow 时为 1，省略 shrink 时为 1，省略 basis 时为 0（CSS Flexbox §7.2）。
+    /// 省略 grow 时为 1，省略 shrink 时为 1，省略 basis 时为 0%（CSS Flexbox §7.1.1：百分比在主轴尺寸不确定的容器中按内容回退，不能写成 0px）。
     /// </summary>
     public static bool Flex(IReadOnlyList<CssComponentValue> value, List<PropertyValue> output, CssPropertyId[] longhands)
     {
@@ -192,7 +192,7 @@ internal static partial class Shorthands
             }
             grow ??= Num(1);
             shrink ??= Num(1);
-            basis ??= SizeSpecifiedValue.Length(CalcLeaf.Length(CssLength.Px(0)));
+            basis ??= SizeSpecifiedValue.Length(CalcLeaf.Percent(0));
         }
         output.Add(new PropertyValue(longhands[0], grow));
         output.Add(new PropertyValue(longhands[1], shrink));

@@ -165,4 +165,51 @@ public class SceneDiffTests
         Assert.Equal(1, joined.Count);
         Assert.Equal(new PixelRect(0, 0, 25, 25), joined.Rects[0]);
     }
+
+    [Fact]
+    public void Reparented_shared_child_is_matched_by_id_and_damaged_in_both_spaces()
+    {
+        var child = Child(4);
+        static LayerNode Group(long id, int offset, params LayerNode[] children) =>
+            new ContentLayer(new LayerId(id), new Rect(0, 0, 5, 5), DisplayList.Empty,
+                CompositorProps.Identity.WithTransform(Matrix3x2.CreateTranslation(offset, 0)), children: children);
+        var first = Frame(1, Root(Group(2, 0, child), Group(3, 40)));
+        var second = Frame(2, Root(Group(2, 0), Group(3, 40, child)));
+        var diff = SceneDiff.Compare(first, second);
+        Assert.Empty(diff.Added);
+        Assert.Empty(diff.Removed);
+        Assert.Equal(new[] { new LayerId(2), new LayerId(3) }, diff.ContentChanged);
+        Assert.Contains(new PixelRect(10, 10, 20, 20), diff.Damage.Rects);
+        Assert.Contains(new PixelRect(50, 10, 20, 20), diff.Damage.Rects);
+    }
+
+    [Fact]
+    public void Shared_descendant_damage_tracks_ancestor_clip_and_device_scale()
+    {
+        var child = Child(2);
+        var root = Root(child);
+        var clipped = new ContentLayer(new LayerId(1), root.Bounds, DisplayList.Empty,
+            clip: new RoundRect(new Rect(0, 0, 15, 40), 0), children: [child]);
+        var diff = SceneDiff.Compare(Frame(1, root), Frame(2, clipped));
+        Assert.Contains(new PixelRect(10, 10, 5, 20), diff.Damage.Rects);
+        Assert.Contains(new PixelRect(10, 10, 20, 20), diff.Damage.Rects);
+        var scaled = SceneDiff.Compare(Frame(2, clipped), Frame(3, clipped, scale: 2));
+        Assert.Contains(new PixelRect(20, 20, 10, 40), scaled.Damage.Rects);
+        Assert.Contains(new PixelRect(0, 0, 100, 100), scaled.Damage.Rects);
+    }
+
+    [Fact]
+    public void Reordering_after_a_changed_sibling_reports_each_id_once_in_tree_order()
+    {
+        var a = Child(2);
+        var b = Child(3);
+        var c = Child(4);
+        var first = Frame(1, Root(a, b, c));
+        var second = Frame(2, Root(Child(2, content: DisplayList.Empty), c, b));
+        var diff = SceneDiff.Compare(first, second);
+        Assert.Equal(new[] { new LayerId(1), new LayerId(2) }, diff.ContentChanged);
+        Assert.Empty(diff.Added);
+        Assert.Empty(diff.Removed);
+        Assert.Equal(4, diff.Damage.Count);
+    }
 }

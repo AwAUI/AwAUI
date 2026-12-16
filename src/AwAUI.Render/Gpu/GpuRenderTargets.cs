@@ -54,6 +54,78 @@ public closed class GpuRenderTarget : RenderTarget
         Backend.NotifyPendingConsumedFrames();
     }
 
+    // 交换链后备缓冲不保留上一帧。第一次滚动建立快照；中断、场景切换和尺寸变化时失效。
+    GpuTexture? _history;
+    bool _validHistory;
+    private protected void InvalidateScrollHistory(bool release = false)
+    {
+        _validHistory = false;
+        if (!release) return;
+        _history?.Dispose();
+        _history = null;
+    }
+
+    private protected GpuFrameStats DrawFrame(GpuCommandList commands, DisplayList content, GpuTexture texture,
+        in RenderOptions options, bool surface)
+    {
+        var full = new PixelRect(0, 0, texture.Width, texture.Height);
+        bool valid = _validHistory;
+        _validHistory = false;
+        if (options.Shift is not { IsEmpty: false } shift || options.Damage is null || content.HasBackdrop
+            || (Backend.Capabilities & BackendCapabilities.ScrollShift) == 0
+            || options.DamageRects is not { Count: > 0 and <= 4 } rects
+            || shift.Source.Intersect(full) != shift.Source
+            || (long)shift.Source.X + shift.Dx < 0 || (long)shift.Source.Y + shift.Dy < 0
+            || (long)shift.Source.Right + shift.Dx > full.Right || (long)shift.Source.Bottom + shift.Dy > full.Bottom)
+        {
+            // 传入位移但无法搬移时，仅重绘 damage 会留下旧像素。
+            var area = !surface && options.Shift is null && options.Damage is { } damage ? damage.Intersect(full) : full;
+            return Backend.RenderFrame(commands, content, texture, Scale, area, options.ClearColor, options.VisualSlots);
+        }
+        for (int i = 0; i < rects.Count; i++)
+            if (rects[i].IsEmpty || rects[i].Intersect(full) != rects[i])
+                return Backend.RenderFrame(commands, content, texture, Scale, full, options.ClearColor, options.VisualSlots);
+
+        if (_history is null || _history.Size != texture.Size || _history.Format != texture.Format)
+        {
+            InvalidateScrollHistory(release: true);
+            _history = Backend.Device.CreateTexture(new GpuTextureDesc(full.Width, full.Height, texture.Format,
+                GpuTextureUsage.Sampled, "AwAUI scroll history"));
+            valid = false;
+        }
+        GpuFrameStats stats;
+        if (surface && !valid)
+            stats = Backend.RenderFrame(commands, content, texture, Scale, full, options.ClearColor, options.VisualSlots);
+        else
+        {
+            // 离屏目标自身保存上帧；借助独立纹理避免同一资源上重叠复制。
+            if (surface) commands.CopyTexture(_history, full, texture, 0, 0);
+            else commands.CopyTexture(texture, shift.Source, _history, shift.Source.X, shift.Source.Y);
+            commands.CopyTexture(_history, shift.Source, texture, shift.Source.X + shift.Dx, shift.Source.Y + shift.Dy);
+            stats = Backend.RenderFrame(commands, content, texture, Scale, rects[0], options.ClearColor, options.VisualSlots);
+            for (int i = 1; i < rects.Count; i++)
+            {
+                var more = Backend.RenderFrame(commands, content, texture, Scale, rects[i], options.ClearColor, options.VisualSlots, append: true);
+                stats.RecordTime += more.RecordTime;
+                stats.EncodeTime += more.EncodeTime;
+                stats.Instances += more.Instances;
+                stats.Layers += more.Layers;
+                stats.DrawCalls += more.DrawCalls;
+                stats.RenderPasses += more.RenderPasses;
+                stats.DstCopies += more.DstCopies;
+                stats.UploadBytes += more.UploadBytes;
+                stats.PathMasksRasterized += more.PathMasksRasterized;
+                stats.GlyphsRasterized += more.GlyphsRasterized;
+            }
+        }
+        if (surface)
+        {
+            commands.CopyTexture(texture, full, _history, 0, 0);
+            _validHistory = true;
+        }
+        return stats;
+    }
+
     private protected static void ReadBack(GpuDevice device, GpuTexture texture, PixelRect rect, Span<byte> destination, PixelFormat format)
     {
         rect = rect.Intersect(new PixelRect(0, 0, texture.Width, texture.Height));
@@ -104,6 +176,7 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
     public override void Resize(PixelSize size, double scale)
     {
         if (size.IsEmpty) throw new ArgumentOutOfRangeException(nameof(size));
+        InvalidateScrollHistory(release: true);
         _scale = scale;
         if (size == _texture.Size) return;
         _texture.Dispose();
@@ -118,11 +191,12 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
         var commands = Backend.Device.BeginCommands();
         try
         {
-            var stats = Backend.RenderFrame(commands, content, _texture, _scale, area, options.ClearColor, options.VisualSlots);
+            var stats = DrawFrame(commands, content, _texture, options, surface: false);
             Submit(commands, stats);
         }
         catch
         {
+            InvalidateScrollHistory();
             commands.Dispose();
             throw;
         }
@@ -141,6 +215,7 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
         }
         catch
         {
+            InvalidateScrollHistory();
             commands.Dispose();
             throw;
         }
@@ -149,7 +224,11 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
     public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format) =>
         ReadBack(Backend.Device, _texture, rect, destination, format);
 
-    public override void Dispose() => _texture.Dispose();
+    public override void Dispose()
+    {
+        InvalidateScrollHistory(release: true);
+        _texture.Dispose();
+    }
 }
 
 internal union RenderedFrame(DisplayList, SceneFrame);
@@ -178,6 +257,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
     public override void Resize(PixelSize size, double scale)
     {
         _scale = scale;
+        InvalidateScrollHistory(release: true);
         _swapchain.Resize(size);
     }
 
@@ -195,19 +275,21 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         if (texture is null)
         {
             // 取不到可绘制纹理（窗口不可见或超时）：丢帧，由调用方在下一次机会重画
+            InvalidateScrollHistory();
             _presented = false;
             return;
         }
         var commands = Backend.Device.BeginCommands();
         try
         {
-            var stats = Backend.RenderFrame(commands, content, texture, _scale, new PixelRect(0, 0, texture.Width, texture.Height), options.ClearColor, options.VisualSlots);
+            var stats = DrawFrame(commands, content, texture, options, surface: true);
             commands.Present(_swapchain);
             Submit(commands, stats);
             _presented = true;
         }
         catch
         {
+            InvalidateScrollHistory();
             commands.Dispose();
             throw;
         }
@@ -215,11 +297,13 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
 
     internal override void RenderScene(SceneFrame frame, in RenderOptions options)
     {
+        InvalidateScrollHistory();
         _lastFrame = frame;
         _lastClear = options.ClearColor;
         var texture = _swapchain.AcquireNextTexture();
         if (texture is null)
         {
+            InvalidateScrollHistory();
             _presented = false;
             return;
         }
@@ -233,6 +317,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         }
         catch
         {
+            InvalidateScrollHistory();
             commands.Dispose();
             throw;
         }
@@ -255,5 +340,9 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         offscreen.ReadPixels(rect, destination, format);
     }
 
-    public override void Dispose() => _swapchain.Dispose();
+    public override void Dispose()
+    {
+        InvalidateScrollHistory(release: true);
+        _swapchain.Dispose();
+    }
 }

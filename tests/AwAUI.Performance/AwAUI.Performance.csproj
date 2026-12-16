@@ -32,6 +32,7 @@
     <ProjectReference Include="$(EngineSrc)/AwAUI.Css/AwAUI.Css.csproj" />
     <ProjectReference Include="$(EngineSrc)/AwAUI.Render/AwAUI.Render.csproj" />
     <ProjectReference Include="$(EngineSrc)/AwAUI.Layout/AwAUI.Layout.csproj" />
+    <ProjectReference Include="$(EngineSrc)/AwAUI.Scene/AwAUI.Scene.csproj" />
   </ItemGroup>
 
 </Project>
