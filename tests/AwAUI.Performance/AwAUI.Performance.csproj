@@ -19,6 +19,10 @@
     <Features>$(Features);runtime-async=on</Features>
   </PropertyGroup>
 
+  <PropertyGroup Condition="Exists('$(EngineSrc)/AwAUI.Css/Animation/CssAnimationValues.cs')">
+    <DefineConstants>$(DefineConstants);AWAUI_ANIMATION_VALUES</DefineConstants>
+  </PropertyGroup>
+
   <!-- Keep the pre-existing benchmarks buildable against a baseline without liquid glass. -->
   <ItemGroup Condition="!Exists('$(EngineSrc)/AwAUI.Render/Raster/GlassMath.cs')">
     <Compile Remove="LiquidGlassBenchmarks.cs" />

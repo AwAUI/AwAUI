@@ -61,6 +61,32 @@ public class AnimationBenchmarks
         _events.Clear();
     }
 
+#if AWAUI_ANIMATION_VALUES
+    readonly CssAnimationValues[] _samples = new CssAnimationValues[Elements];
+
+    [GlobalSetup(Targets = new[] { nameof(KeyframeValues), nameof(KeyframeValuesStaggered) })]
+    public void SetupValues() => Build(_ => "a");
+
+    [Benchmark] public double KeyframeValues() => AdvanceValues(0);
+    [Benchmark] public double KeyframeValuesStaggered() => AdvanceValues(0.001);
+
+    double AdvanceValues(double phaseStep)
+    {
+        _now += Frame;
+        double checksum = 0;
+        for (int i = 0; i < Elements; i++)
+        {
+            var sample = _animator.TickValues(_states[i]!, _now + i * phaseStep, _events);
+            _samples[i] = sample;
+            var matrix = sample.GetTransformMatrix(202, 129);
+            checksum += sample.Opacity + sample.Width.Value.Length + sample.BackgroundColor.Value.R + matrix.M41 + matrix.M11;
+        }
+        _events.Clear();
+        _animator.ClearFrameCaches();
+        return checksum;
+    }
+#endif
+
     [GlobalSetup(Targets = new[] { nameof(KeyframeTick), nameof(KeyframeRecalc) })]
     public void SetupKeyframes() => Build(_ => "a");
 

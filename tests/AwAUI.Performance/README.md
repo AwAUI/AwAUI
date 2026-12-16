@@ -4,12 +4,14 @@
 
 | 类 | 驱动的 API | 场景 |
 |---|---|---|
-| `AnimationBenchmarks` | `CssAnimator.Resolve` / `Tick` | 200 个元素的关键帧动画、整体重算、class 切换触发过渡 |
+| `AnimationBenchmarks` | `CssAnimator.Resolve` / `Tick` / `TickValues` | 200 个元素的完整样式、同步 / 错相值采样、整体重算、class 切换触发过渡 |
 | `RetainedCompositorBenchmarks` | `SoftwareCompositor.Composite` | 800×500 保留层，1 / 81 层，整帧、8×8 损伤及不透明背景 |
 | `RenderBenchmarks` | `SoftwareRenderBackend` → `BitmapRenderTarget.Render`（单线程） | 1280×800 整帧：纯色形状、描边、渐变、混合仪表盘 |
 | `LiquidGlassBenchmarks` | `SoftwareRenderBackend` → `BitmapRenderTarget.Render` | 1200×800 背景捕获、窄 / 宽折射带及不透明 / 半透明合成 |
 | `SceneBenchmarks` | `LayerTreeBuilder.Build` / `SceneDiff.Compare` | 101 层：整树复用、单叶变化、全部叶子变化与视口调整，输入在测量前创建 |
 | `LayoutBenchmarks` | `LayoutEngine.Compute` | 约 1 万节点完整重排；新建引擎布局小树 |
+
+`KeyframeTick` 保留每个元素的完整 `ComputedStyle`。`KeyframeValues` 和 `KeyframeValuesStaggered` 在相同 CSS 下消费宽度、透明度、背景色和变换矩阵，后者每个元素错开 1 ms。两者都收集循环事件、清理帧缓存。只测 CSS 采样，不包含布局与绘制；读取 `CurrentStyle` 或调用 `ToComputedStyle()` 会按需构造完整快照。
 
 ## 只测当前源码
 

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using AwAUI.Graphics;
 using AwAUI.Scene;
 
@@ -105,6 +107,7 @@ public sealed class SoftwareCompositor : IDisposable
     int _tilesMissing;
     int _tilesRemaining;
     bool _usedFallback;
+    CompositorFrameStats? _lastStats;
 
     public SoftwareCompositor(CompositorOptions? options = null) => _options = options ?? new CompositorOptions();
 
@@ -214,7 +217,7 @@ public sealed class SoftwareCompositor : IDisposable
     // ---------------------------------------------------------------- 层组
 
     // 叶子的内容已经光栅化，直接贴到目标，无需再分配透明组位图。
-    // 背景透明且不需要组透明度的根也能直接写入；其他组必须先隔离再统一混合。
+    // 无组透明度且没有蒙版时，目标透明或本层完全覆盖组背景才可直绘，避免改变半透明像素的取整顺序。
     void CompositeLayer(LayerNode node, Rect extent, double deviceScale, Bitmap destination,
         int destX, int destY, PixelRect? clip, bool transparentTarget, int depth)
     {
@@ -236,7 +239,25 @@ public sealed class SoftwareCompositor : IDisposable
         bool tiled = !contentRect.IsEmpty && ShouldTile(pixelWidth, pixelHeight);
         float opacity = ClampOpacity(node.Props.Opacity);
         bool needsMask = node.Clip is { IsRect: false } || node is EffectLayer { Mask: not null };
-        bool direct = !tiled && !needsMask && (node.Children.Count == 0 || (transparentTarget && opacity == 1f));
+        var scroll = node.Props.ScrollOffset;
+        var cache = contentRect.IsEmpty ? null : GetOrCreateCache(node.Id, content!, contentRect, deviceScale, tiled);
+        int contentX = 0, contentY = 0;
+        if (cache is not null && !tiled)
+        {
+            if (cache.Full is null)
+            {
+                RasterizeFull(cache, content!, contentRect, deviceScale, pixelWidth, pixelHeight);
+                _layersRasterized++;
+            }
+            else _cacheHits++;
+
+            contentX = (int)Math.Round((float)((contentRect.X - scroll.X - extent.X) * deviceScale));
+            contentY = (int)Math.Round((float)((contentRect.Y - scroll.Y - extent.Y) * deviceScale));
+        }
+
+        bool coversGroup = cache is { FullIsOpaque: true } && contentX == 0 && contentY == 0
+            && pixelWidth == width && pixelHeight == height;
+        bool direct = !tiled && !needsMask && (node.Children.Count == 0 || (opacity == 1f && (transparentTarget || coversGroup)));
         int originX = direct ? destX : 0, originY = direct ? destY : 0;
         if (!direct && !tiled && !needsMask && clip is { } dirty)
         {
@@ -259,28 +280,13 @@ public sealed class SoftwareCompositor : IDisposable
         var localClip = direct ? new PixelRect(destX, destY, width, height) : new PixelRect(0, 0, width, height);
         if (direct && clip is { } damage) localClip = localClip.Intersect(damage);
 
-        var scroll = node.Props.ScrollOffset;
-        if (content is not null && !contentRect.IsEmpty)
+        if (cache is not null)
         {
-            var cache = GetOrCreateCache(node.Id, content, contentRect, deviceScale, tiled);
             if (tiled)
-            {
-                DrawTiled(cache, node, content, group, extent, deviceScale, pixelWidth, pixelHeight, contentRect);
-            }
+                DrawTiled(cache, node, content!, group, extent, deviceScale, pixelWidth, pixelHeight, contentRect);
             else
-            {
-                if (cache.Full is null)
-                {
-                    RasterizeFull(cache, content, contentRect, deviceScale, pixelWidth, pixelHeight);
-                    _layersRasterized++;
-                }
-                else _cacheHits++;
-
-                float dx = (float)((contentRect.X - scroll.X - extent.X) * deviceScale);
-                float dy = (float)((contentRect.Y - scroll.Y - extent.Y) * deviceScale);
-                Blit(group, cache.Full!.Bitmap, originX + (int)Math.Round(dx), originY + (int)Math.Round(dy),
-                    direct ? opacity : 1f, localClip);
-            }
+                Blit(group, cache.Full!.Bitmap, originX + contentX, originY + contentY,
+                    direct ? opacity : 1f, localClip, cache.FullIsOpaque);
             _lastScroll[node.Id] = scroll;
         }
 
@@ -362,6 +368,7 @@ public sealed class SoftwareCompositor : IDisposable
         public Rect Bounds;
         public double Scale;
         public PixelFormat Format;
+        public bool FullIsOpaque;
         public int TileSize; // 0 表示整层；切换瓦片尺寸后不能再沿用旧网格的坐标。
         public BitmapRenderTarget? Full;
         public Dictionary<long, TileRender>? Tiles;
@@ -435,6 +442,7 @@ public sealed class SoftwareCompositor : IDisposable
 
         var list = BuildTranslatedList(content, -contentRect.X, -contentRect.Y);
         cache.Full.Render(list, new RenderOptions(Color.Transparent));
+        cache.FullIsOpaque = IsOpaque(cache.Full.Bitmap);
     }
 
     bool ShouldTile(int pixelWidth, int pixelHeight)
@@ -666,6 +674,7 @@ public sealed class SoftwareCompositor : IDisposable
     {
         cache.Full?.Dispose();
         cache.Full = null;
+        cache.FullIsOpaque = false;
         cache.Placeholder?.Dispose();
         cache.Placeholder = null;
         if (cache.Tiles is not null)
@@ -885,7 +894,28 @@ public sealed class SoftwareCompositor : IDisposable
         destination.Invalidate();
     }
 
-    static void Blit(Bitmap destination, Bitmap source, int destX, int destY, float opacity, PixelRect? clip)
+    // 仅在整层重新光栅化时检查一次。RGBA / BGRA 的第 4 个字节都是 alpha。
+    static bool IsOpaque(Bitmap bitmap)
+    {
+        var alpha = Vector128.Create(BitConverter.IsLittleEndian ? 0xff000000u : 0xffu);
+        for (int y = 0; y < bitmap.Height; y++)
+        {
+            var row = bitmap.GetRow(y);
+            int i = 0;
+            if (Vector128.IsHardwareAccelerated)
+            {
+                var blocks = MemoryMarshal.Cast<byte, Vector128<uint>>(row);
+                foreach (var block in blocks)
+                    if ((block & alpha) != alpha) return false;
+                i = blocks.Length * Vector128<byte>.Count;
+            }
+            for (; i < row.Length; i += 4)
+                if (row[i + 3] != 255) return false;
+        }
+        return true;
+    }
+
+    static void Blit(Bitmap destination, Bitmap source, int destX, int destY, float opacity, PixelRect? clip, bool opaque = false)
     {
         if (opacity <= 0 || source.Width <= 0 || source.Height <= 0) return;
         if (opacity > 1) opacity = 1;
@@ -907,7 +937,10 @@ public sealed class SoftwareCompositor : IDisposable
             int sourceY = y - destY;
             var from = source.GetRow(sourceY).Slice(sourceX * 4, width * 4);
             var to = destination.GetRow(y).Slice(area.X * 4, width * 4);
-            BlendRow(to, from, opacity, sourceRed, destinationRed);
+            if (opaque && opacity == 1f && sourceRed == destinationRed)
+                from.CopyTo(to);
+            else
+                BlendRow(to, from, opacity, sourceRed, destinationRed);
         }
 
         destination.Invalidate();
@@ -1005,6 +1038,14 @@ public sealed class SoftwareCompositor : IDisposable
             for (int i = 0; i < staleScroll.Count; i++) _lastScroll.Remove(staleScroll[i]);
     }
 
-    CompositorFrameStats CreateStats() =>
-        new(_layersComposited, _layersRasterized, _cacheHits, _tilesRasterized, _tilesMissing, _usedFallback);
+    CompositorFrameStats CreateStats()
+    {
+        // 统计是不可变快照，稳定帧只保留并复用上一份，不修改调用者已经持有的结果。
+        var last = _lastStats;
+        if (last is not null && last.LayersComposited == _layersComposited && last.LayersRasterized == _layersRasterized
+            && last.CacheHits == _cacheHits && last.TilesRasterized == _tilesRasterized
+            && last.TilesMissing == _tilesMissing && last.UsedFlattenFallback == _usedFallback)
+            return last;
+        return _lastStats = new CompositorFrameStats(_layersComposited, _layersRasterized, _cacheHits, _tilesRasterized, _tilesMissing, _usedFallback);
+    }
 }

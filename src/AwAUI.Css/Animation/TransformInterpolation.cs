@@ -194,6 +194,45 @@ public static class TransformInterpolation
         return dx * dx + dy * dy + dz * dz < 1e-12;
     }
 
+    // 端点保持不可变。直接消费矩阵的调用方不需要构造插值后的函数列表。
+    internal static Matrix4x4 InterpolateToMatrix(CssTransformList from, CssTransformList to, double p, float width, float height)
+    {
+        if (p == 0 || from.Equals(to)) return from.ToMatrix(width, height);
+        if (p == 1) return to.ToMatrix(width, height);
+        var a = from.Functions;
+        var b = to.Functions;
+        var result = Matrix4x4.Identity;
+        for (int i = Math.Max(a.Count, b.Count) - 1; i >= 0; i--)
+        {
+            var x = i < a.Count ? a[i] : null;
+            var y = i < b.Count ? b[i] : null;
+            var primitive = PrimitiveOf((x ?? y!).Kind);
+            if (y is not null && primitive != PrimitiveOf(y.Kind))
+                return Interpolate(from, to, p).ToMatrix(width, height);
+            switch (primitive)
+            {
+                case Primitive.Translate:
+                    var translation = InterpolateTranslation(x, y, p);
+                    result *= Matrix4x4.CreateTranslation(translation.X.Resolve(width), translation.Y.Resolve(height), translation.Z);
+                    break;
+                case Primitive.Scale:
+                    result *= Matrix4x4.CreateScale(InterpolateScale(x, y, p));
+                    break;
+                default:
+                    // 不同旋转轴、透视与矩阵分解保留原有的离散回退及百分比处理。
+                    return Interpolate(from, to, p).ToMatrix(width, height);
+            }
+        }
+        return result;
+    }
+
+    static (LengthPercentage X, LengthPercentage Y, float Z) InterpolateTranslation(CssTransformFunction? a, CssTransformFunction? b, double p) =>
+        (CssInterpolation.LerpLength(a?.X ?? default, b?.X ?? default, p, false),
+         CssInterpolation.LerpLength(a?.Y ?? default, b?.Y ?? default, p, false), L(a?.Z ?? 0, b?.Z ?? 0, p));
+
+    static Vector3 InterpolateScale(CssTransformFunction? a, CssTransformFunction? b, double p) =>
+        new(L(a?.A ?? 1, b?.A ?? 1, p), L(a?.B ?? 1, b?.B ?? 1, p), L(a?.C ?? 1, b?.C ?? 1, p));
+
     static float L(double a, double b, double p) => CalcMath.Finite(a + (b - a) * p);
 
     /// <summary>同基元的一对函数插值；没有共同基元时返回 null。</summary>
@@ -205,9 +244,11 @@ public static class TransformInterpolation
         switch (pa)
         {
             case Primitive.Translate:
-                return Make(kind, CssInterpolation.LerpLength(a.X, b.X, p, false), CssInterpolation.LerpLength(a.Y, b.Y, p, false), L(a.Z, b.Z, p), 0, 0, 0, 0);
+                var translation = InterpolateTranslation(a, b, p);
+                return Make(kind, translation.X, translation.Y, translation.Z, 0, 0, 0, 0);
             case Primitive.Scale:
-                return Make(kind, default, default, 0, L(a.A, b.A, p), L(a.B, b.B, p), L(a.C, b.C, p), 0);
+                var scale = InterpolateScale(a, b, p);
+                return Make(kind, default, default, 0, scale.X, scale.Y, scale.Z, 0);
             case Primitive.Skew:
                 return Make(kind, default, default, 0, L(a.A, b.A, p), L(a.B, b.B, p), 0, 0);
             case Primitive.Perspective:

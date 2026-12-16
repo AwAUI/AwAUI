@@ -51,6 +51,72 @@ public class RetainedBitmapTests
         Assert.Equal(hash, content.ContentHash);
     }
 
+    [Theory]
+    [InlineData(PixelFormat.Rgba8888, 3)]
+    [InlineData(PixelFormat.Bgra8888, 16)]
+    [InlineData(PixelFormat.Rgba8888, 19)]
+    public void Cached_group_rechecks_alpha_including_the_last_pixel_after_invalidation(PixelFormat format, int width)
+    {
+        var size = new PixelSize(width, 5);
+        var bounds = new Rect(0, 0, width, 5);
+        using var image = new Bitmap(size);
+        image.Clear(Red);
+        using var dc = new DrawingContext();
+        dc.DrawImage(image, bounds);
+        using var top = new DrawingContext();
+        top.FillRect(new Rect(0, 0, 1, 1), Blue);
+        var child = new ContentLayer(new LayerId(2), bounds, top.Finish());
+        var root = new ContentLayer(new LayerId(1), bounds, dc.Finish(), children: [child]);
+        var frame = new SceneFrame(1, size, 1, root);
+        using var compositor = new SoftwareCompositor();
+        using var output = new Bitmap(size, format);
+        var initial = compositor.Composite(frame, output, Color.White);
+        var cached = compositor.Composite(frame, output, Color.White);
+        Assert.Equal(2, initial.LayersRasterized);
+        Assert.Equal(2, cached.CacheHits);
+        Assert.Equal(Red, output.GetPixel(width - 1, 4));
+
+        // 只修改最后一行最后一个像素，验证向量块和尾部都参与不透明性判断。
+        var pixel = image.GetRow(4)[^4..];
+        pixel[0] = pixel[3] = 128;
+        image.Invalidate();
+        var damage = new PixelRect(width - 1, 4, 1, 1);
+        var changed = compositor.Composite(frame, output, new RenderOptions(Color.White, damage: damage));
+        Assert.Equal(1, changed.LayersRasterized);
+        Assert.Equal(2, cached.CacheHits);
+        Assert.Equal(Blue, output.GetPixel(0, 0));
+        Assert.Equal(Red, output.GetPixel(width - 2, 4));
+        Assert.Equal(Color.FromRgb(255, 127, 127), output.GetPixel(width - 1, 4));
+    }
+
+    [Theory]
+    [InlineData(PixelFormat.Rgba8888)]
+    [InlineData(PixelFormat.Bgra8888)]
+    public void Opaque_group_preserves_clipping_and_children_across_partial_redraws(PixelFormat format)
+    {
+        var size = new PixelSize(41, 21);
+        var bounds = new Rect(0, 0, 41, 21);
+        using var dc = new DrawingContext();
+        dc.FillRect(bounds, Red);
+        using var top = new DrawingContext();
+        top.FillRect(new Rect(7, 4, 14, 10), Blue);
+        var child = new ContentLayer(new LayerId(2), bounds, top.Finish(), CompositorProps.Identity.WithOpacity(0.5f));
+        var root = new ContentLayer(new LayerId(1), bounds, dc.Finish(), children: [child]);
+        using var output = new Bitmap(size, format);
+        using var compositor = new SoftwareCompositor();
+        var frame = new SceneFrame(1, size, 1, root);
+        compositor.Composite(frame, output, Color.White);
+        output.Clear(Color.White);
+        var damage = new PixelRect(4, 3, 27, 16);
+        var options = new RenderOptions(Color.White, damage: damage);
+        compositor.Composite(frame, output, options);
+        Assert.Equal(Color.White, output.GetPixel(3, 3));
+        Assert.Equal(Red, output.GetPixel(4, 3));
+        Assert.Equal(Color.FromRgb(128, 0, 128), output.GetPixel(10, 8));
+        Assert.Equal(Red, output.GetPixel(30, 18));
+        Assert.Equal(Color.White, output.GetPixel(31, 18));
+    }
+
     [Fact]
     public void Changing_tile_size_rebuilds_the_grid_without_leaving_holes()
     {

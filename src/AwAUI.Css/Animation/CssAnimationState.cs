@@ -88,10 +88,26 @@ public sealed class CssAnimationState
     /// <summary>最近一次的最终样式（含动画与过渡）。</summary>
     ComputedStyle? _final;
     CssTransformList? _deferredTranslation;
+    // 只有使用 TickValues 的元素才需要这块存储；不增加常规动画的值快照大小。
+    sealed class PendingValues { public CssAnimationValues Sample; }
+    PendingValues? _pending;
+
+    internal void DeferValues(in CssAnimationValues sample)
+    {
+        (_pending ??= new PendingValues()).Sample = sample;
+        _final = null;
+        _deferredTranslation = null;
+    }
+
     internal ComputedStyle? Final
     {
         get
         {
+            if (_final is null && _pending is not null)
+            {
+                _final = _pending.Sample.ToComputedStyle();
+                _pending.Sample = default;
+            }
             if (_deferredTranslation is { } transform)
             {
                 _final = _final!.WithAnimatedTransform(transform);
@@ -99,12 +115,17 @@ public sealed class CssAnimationState
             }
             return _final;
         }
-        set { _final = value; _deferredTranslation = null; }
+        set
+        {
+            if (_final is null && _pending is not null) _pending.Sample = default;
+            _final = value;
+            _deferredTranslation = null;
+        }
     }
 
     internal void DeferTranslation(ComputedStyle basis, CssTransformList transform)
     {
-        _final = basis;
+        Final = basis;
         _deferredTranslation = transform;
     }
 

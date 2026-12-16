@@ -123,10 +123,18 @@ public sealed class CssKeyframes
         for (int i = 0; fast && i < idList.Count; i++)
             if (idList[i] is not (CssPropertyId.Opacity or CssPropertyId.Transform)) fast = false;
         IsFastComposited = fast;
+        CanSampleValues = simple;
+        foreach (var id in idList)
+            if (id is not (CssPropertyId.Opacity or CssPropertyId.Transform or CssPropertyId.BackgroundColor
+                or CssPropertyId.Width or CssPropertyId.Height)) CanSampleValues = false;
+        // 字体及行高变化会重新级联依赖元素的其他声明，不能共享结果。
+        CanShareSample = simple && !fast && !ids.Contains(CssPropertyId.FontSize) && !ids.Contains(CssPropertyId.LineHeight);
     }
 
     /// <summary>无自定义属性且全部关键帧均为默认 Replace 合成（可跳过 <c>_current</c> 字典与逐帧轨道重建）。</summary>
     internal bool IsSimpleReplace { get; }
+    internal bool CanShareSample { get; }
+    internal bool CanSampleValues { get; }
 
     /// <summary>仅含 <c>opacity</c> / <c>transform</c> 且无自定义属性与非 Replace 合成，可走零装箱合成快路径。</summary>
     internal bool IsFastComposited { get; }

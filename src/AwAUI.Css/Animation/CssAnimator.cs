@@ -199,6 +199,74 @@ public sealed class CssAnimator
         return final;
     }
 
+    /// <summary>
+    /// 推进时间轴并直接返回常用动画值。单个 replace 动画的透明度、宽高、背景色与 transform 可跳过完整样式构造。
+    /// 多动画、过渡和其他属性沿用 <see cref="Tick"/>。帧内只调用二者之一；事件仍按元素独立派发。
+    /// </summary>
+    public CssAnimationValues TickValues(CssAnimationState state, double now, List<CssAnimationEvent>? events)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        if (state.Base is not { } basis || state.Transitions.Count != 0 || state.Animations.Count != 1
+            || state.Animations[0] is not { Composite: CssCompositeOperation.Replace, Keyframes: { CanSampleValues: true } kf } a)
+            return new CssAnimationValues(Tick(state, now, events));
+
+        var timing = Timing(a);
+        var sample = SampleAt(a, timing, LocalTime(a, timing, now));
+        if (events is not null) AnimationEvents(state, a, timing, sample, events);
+        if (!sample.HasEffect)
+        {
+            state.Final = basis;
+            return new CssAnimationValues(basis);
+        }
+        EnsureFrameStyles(state, a, kf, basis);
+        bool share = state.AboveAnimation.Count == 0 && kf.CanShareSample;
+        if (share && _shared.Style is null && _shared.Matches(a, sample))
+        {
+            state.DeferValues(_shared.Values);
+            return _shared.Values;
+        }
+
+        float opacity = basis.Opacity;
+        var width = basis.Width;
+        var height = basis.Height;
+        var color = basis.BackgroundColor;
+        var from = basis.Transform;
+        CssTransformList? to = null;
+        double progress = 0;
+        foreach (ref readonly var track in kf.Tracks.AsSpan())
+        {
+            var id = track.Id;
+            if (state.AboveAnimation.Count != 0 && state.AboveAnimation.Contains(id)) continue;
+            if (id == CssPropertyId.Transform)
+            {
+                if (!TrySampleTrackInterval(a, track.Frames, sample, out var start, out var end, out progress)) continue;
+                from = start.Group < 0 ? basis.Transform : a.FrameStyles![start.Group]?.Transform ?? basis.Transform;
+                to = end.Group < 0 ? basis.Transform : a.FrameStyles![end.Group]?.Transform ?? basis.Transform;
+                if (progress == 1) from = to;
+                if (progress is 0 or 1 || ReferenceEquals(from, to)) to = null;
+                continue;
+            }
+            var value = SampleTrackReplace(a, track.Frames, id, basis, basis.InterpolateSize, sample);
+            if (!value.HasValue) continue;
+            switch (id)
+            {
+                case CssPropertyId.Opacity: opacity = value.AsFloat(); break;
+                case CssPropertyId.Width: width = value.AsSize(); break;
+                case CssPropertyId.Height: height = value.AsSize(); break;
+                case CssPropertyId.BackgroundColor: color = value.AsColor(); break;
+            }
+        }
+        var result = new CssAnimationValues(basis, opacity, width, height, color, from, to, progress);
+        if (share)
+        {
+            _shared.Update(a, sample);
+            _shared.Style = null;
+            _shared.Values = result;
+        }
+        state.DeferValues(result);
+        return result;
+    }
+
     // 与 Tick 共用时间轴、事件与插值；即使帧内切回普通路径，也不重复采样。
     internal ComputedStyle? TickTranslation(CssAnimationState state, double now, List<CssAnimationEvent> events,
         out CssTransformList? translation)
@@ -262,16 +330,18 @@ public sealed class CssAnimator
         if (names.Count == 0 && st.Animations.Count == 0) return;
 
         var old = st.Animations;
-        var used = old.Count == 0 ? null : new bool[old.Count];
-        var list = new List<RunningAnimation>(names.Count);
+        // 单动画原位更新，不为每个元素每次重算创建标记数组和替换列表。
+        bool single = old.Count == 1 && names.Count == 1 && names[0] == old[0].Name;
+        var used = old.Count == 0 || single ? null : new bool[old.Count];
+        var list = single ? old : new List<RunningAnimation>(names.Count);
         for (int i = 0; i < names.Count; i++)
         {
             var name = names[i];
             if (name.Length == 0) continue;
             var keyframes = _engine.FindKeyframes(name);
             if (keyframes is null) continue;
-            RunningAnimation? anim = null;
-            for (int k = 0; k < old.Count; k++)
+            RunningAnimation? anim = single ? old[0] : null;
+            for (int k = 0; anim is null && k < old.Count; k++)
             {
                 if (used![k] || !string.Equals(old[k].Name, name, StringComparison.Ordinal)) continue;
                 used[k] = true;
@@ -307,7 +377,15 @@ public sealed class CssAnimator
             anim.Fill = Repeat(style.AnimationFillMode, i, CssAnimationFillMode.None);
             anim.Easing = Repeat(style.AnimationTimingFunction, i, CssEasingFunction.Ease);
             anim.Composite = (CssCompositeOperation)(byte)Repeat(style.AnimationComposition, i, CssAnimationComposition.Replace);
+            if (single) return;
             list.Add(anim);
+        }
+        if (single)
+        {
+            // 同名规则由于 @media 或样式表变化不再可用。
+            CancelAnimation(st, old[0], now, events);
+            old.Clear();
+            return;
         }
         if (used is not null)
         {
@@ -445,6 +523,49 @@ public sealed class CssAnimator
 
     // ================================================================ 合成
 
+    // 已计算的关键帧端点可能依赖 attr() 或容器尺寸。端点重算时比较，帧内只检查数组身份。
+    // 仅保留最近一组。匹配只复用插值结果，时间轴与事件仍由各元素独立推进。
+    struct SharedSample
+    {
+        public ComputedStyle?[]? Endpoints;
+        public ComputedStyle? Basis;
+        public CssKeyframes? Rule;
+        public ComputedStyle? Style;
+        public CssAnimationValues Values;
+        CssEasingFunction? _easing;
+        double _progress;
+        bool _before;
+
+        public readonly bool Matches(RunningAnimation a, in Sample sample) =>
+            ReferenceEquals(Endpoints, a.FrameStyles) && ReferenceEquals(_easing, a.Easing)
+            && _progress == sample.Progress && _before == sample.BeforeFlag;
+
+        public void Update(RunningAnimation a, in Sample sample)
+        {
+            Endpoints = a.FrameStyles;
+            Basis = a.CacheBase;
+            Rule = a.Keyframes;
+            _easing = a.Easing;
+            _progress = sample.Progress;
+            _before = sample.BeforeFlag;
+        }
+    }
+
+    SharedSample _shared;
+
+    static bool SameEndpoints(ComputedStyle?[] left, ComputedStyle?[] right)
+    {
+        if (left.Length != right.Length) return false;
+        for (int i = 0; i < left.Length; i++)
+        {
+            var a = left[i];
+            var b = right[i];
+            if (ReferenceEquals(a, b)) continue;
+            if (a is null || b is null || !ComputedStyle.ValueEquals(a, b)) return false;
+        }
+        return true;
+    }
+
     struct TransformSampleEntry
     {
         public CssTransformList? From;
@@ -464,6 +585,7 @@ public sealed class CssAnimator
             Array.Clear(_transformCache, 0, _transformCache.Length);
             _transformCacheUsed = false;
         }
+        if (_shared.Endpoints is not null) _shared = default;
         _engine.ClearAnimationFrameCaches();
     }
 
@@ -544,6 +666,9 @@ public sealed class CssAnimator
         if (events is not null) AnimationEvents(st, a, t, s, events);
         if (!s.HasEffect) return baseStyle;
         EnsureFrameStyles(st, a, kf, baseStyle);
+        bool share = !recordAnimatedProperties && st.AboveAnimation.Count == 0 && kf.CanShareSample;
+        if (share && _shared.Style is { } hit && _shared.Matches(a, s)) return hit;
+
         var tracks = kf.Tracks;
         var interpolateSize = baseStyle.InterpolateSize;
         bool checkAbove = st.AboveAnimation.Count > 0;
@@ -565,7 +690,14 @@ public sealed class CssAnimator
         var s0 = baseStyle;
         if (early is not null && st.Element is { } element)
             s0 = _engine.ResolveForAnimation(element, st.Parent, st.Pseudo, false, null, early);
-        return _engine.ApplyComputedValues(s0, _values);
+        var result = _engine.ApplyComputedValues(s0, _values);
+        if (share)
+        {
+            _shared.Update(a, s);
+            if (_shared.Style is null) _shared.Values = default;
+            _shared.Style = result;
+        }
+        return result;
     }
 
     static AnimatedValue SampleTrackReplace(RunningAnimation a, KeyframeIntervalEntry[] frames, CssPropertyId id, ComputedStyle baseStyle,
@@ -714,6 +846,9 @@ public sealed class CssAnimator
             if (groups[i].Frozen.Length == 0 || st.Element is null) continue;
             styles[i] = _engine.ComputeDeclarations(st.Element, baseStyle, st.Parent, groups[i].Frozen);
         }
+        if (kf.CanShareSample && ReferenceEquals(_shared.Basis, baseStyle) && ReferenceEquals(_shared.Rule, kf)
+            && _shared.Endpoints is { } previous && SameEndpoints(previous, styles))
+            styles = previous;
         a.FrameStyles = styles;
         a.CacheBase = baseStyle;
     }
