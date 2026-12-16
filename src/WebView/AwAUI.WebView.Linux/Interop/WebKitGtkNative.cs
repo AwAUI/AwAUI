@@ -47,6 +47,7 @@ internal static unsafe class WebKitGtkNative
     static IntPtr s_wkLib;
     static IntPtr s_glibLib;
     static IntPtr s_gobjLib;
+    static IntPtr s_gioLib;
     static IntPtr s_gtk3Lib;
     static IntPtr s_gdk3Lib;
     static IntPtr s_cairoLib;
@@ -63,6 +64,59 @@ internal static unsafe class WebKitGtkNative
     public static delegate* unmanaged[Cdecl]<IntPtr, void> g_object_unref;
     public static delegate* unmanaged[Cdecl]<IntPtr, void> g_free;
     public static delegate* unmanaged[Cdecl]<IntPtr, void> g_error_free;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> g_object_ref;
+    // guint g_idle_add(GSourceFunc, gpointer): the default main context, safe to call from any thread.
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint> g_idle_add;
+    // GBytes* g_bytes_new(gconstpointer data, gsize size): copies the data.
+    public static delegate* unmanaged[Cdecl]<byte*, nuint, IntPtr> g_bytes_new;
+    public static delegate* unmanaged[Cdecl]<IntPtr, void> g_bytes_unref;
+    // GInputStream* g_memory_input_stream_new_from_bytes(GBytes*): takes its own reference to the bytes (gio).
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> g_memory_input_stream_new_from_bytes;
+    // GQuark (guint32) g_quark_from_string(const gchar*): copies the string.
+    public static delegate* unmanaged[Cdecl]<byte*, uint> g_quark_from_string;
+    // GError* g_error_new_literal(GQuark domain, gint code, const gchar* message)
+    public static delegate* unmanaged[Cdecl]<uint, int, byte*, IntPtr> g_error_new_literal;
+
+    // Custom URI schemes (WebKitWebContext / WebKitSecurityManager / WebKitURISchemeRequest / WebKitURISchemeResponse)
+    public static delegate* unmanaged[Cdecl]<IntPtr> webkit_web_context_get_default;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> webkit_web_view_get_context;
+    // void (WebKitWebContext*, const gchar* scheme, WebKitURISchemeRequestCallback, gpointer user_data, GDestroyNotify)
+    public static delegate* unmanaged[Cdecl]<IntPtr, byte*, IntPtr, IntPtr, IntPtr, void> webkit_web_context_register_uri_scheme;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> webkit_web_context_get_security_manager;
+    public static delegate* unmanaged[Cdecl]<IntPtr, byte*, void> webkit_security_manager_register_uri_scheme_as_secure;
+    public static delegate* unmanaged[Cdecl]<IntPtr, byte*, void> webkit_security_manager_register_uri_scheme_as_cors_enabled;
+    public static delegate* unmanaged[Cdecl]<IntPtr, byte*> webkit_uri_scheme_request_get_uri;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> webkit_uri_scheme_request_get_web_view;
+    public static delegate* unmanaged[Cdecl]<IntPtr, byte*> webkit_uri_scheme_request_get_http_method;
+    // void (WebKitURISchemeRequest*, GInputStream*, gint64 stream_length, const gchar* content_type)
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, long, byte*, void> webkit_uri_scheme_request_finish;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> webkit_uri_scheme_request_finish_error;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> webkit_uri_scheme_request_finish_with_response;
+    // WebKitURISchemeResponse* (GInputStream*, gint64 stream_length)
+    public static delegate* unmanaged[Cdecl]<IntPtr, long, IntPtr> webkit_uri_scheme_response_new;
+    public static delegate* unmanaged[Cdecl]<IntPtr, uint, byte*, void> webkit_uri_scheme_response_set_status;
+    public static delegate* unmanaged[Cdecl]<IntPtr, byte*, void> webkit_uri_scheme_response_set_content_type;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> webkit_uri_scheme_response_set_http_headers;
+    // libsoup (2.4 for WebKit2GTK 4.0, 3.0 otherwise), resolved through WebKit's own dependencies.
+    public static delegate* unmanaged[Cdecl]<int, IntPtr> soup_message_headers_new;
+    public static delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, void> soup_message_headers_append;
+
+    /// <summary>The minimum needed to serve a custom scheme: registration plus a body stream and a way to finish.</summary>
+    public static bool SupportsUriSchemes =>
+        s_wkLib != IntPtr.Zero
+        && webkit_web_context_register_uri_scheme != null
+        && webkit_uri_scheme_request_get_uri != null
+        && webkit_uri_scheme_request_get_web_view != null
+        && g_bytes_new != null && g_bytes_unref != null && g_memory_input_stream_new_from_bytes != null
+        && g_object_ref != null && g_object_unref != null && g_idle_add != null
+        && (webkit_uri_scheme_request_finish != null || webkit_uri_scheme_request_finish_with_response != null);
+
+    /// <summary>WebKitGTK 2.36+: status codes and headers. Older versions can only answer 200 or fail the request.</summary>
+    public static bool SupportsUriSchemeResponses =>
+        webkit_uri_scheme_request_finish_with_response != null
+        && webkit_uri_scheme_response_new != null
+        && webkit_uri_scheme_response_set_status != null
+        && webkit_uri_scheme_response_set_content_type != null;
 
     // GTK3 X11 嵌入辅助（仅 X11 路径）
     public static delegate* unmanaged[Cdecl]<byte*, void> gdk_set_allowed_backends;
@@ -153,6 +207,7 @@ internal static unsafe class WebKitGtkNative
             s_glibLib = TryDlOpen("libglib-2.0.so.0");
             s_gobjLib = TryDlOpen("libgobject-2.0.so.0");
             s_cairoLib = TryDlOpen("libcairo.so.2");
+            s_gioLib = TryDlOpen("libgio-2.0.so.0");
             if (s_glibLib == IntPtr.Zero || s_gobjLib == IntPtr.Zero) return false;
 
             var candidates = WebKitGtkLibraryResolver.GetCandidateLibraries(hostGtkVersion);
@@ -203,6 +258,13 @@ internal static unsafe class WebKitGtkNative
         g_signal_handler_disconnect = (delegate* unmanaged[Cdecl]<IntPtr, ulong, void>)Sym(s_gobjLib, "g_signal_handler_disconnect");
         g_object_ref_sink = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_gobjLib, "g_object_ref_sink");
         g_object_unref = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_gobjLib, "g_object_unref");
+        g_object_ref = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_gobjLib, "g_object_ref");
+        g_idle_add = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint>)Sym(s_glibLib, "g_idle_add");
+        g_bytes_new = (delegate* unmanaged[Cdecl]<byte*, nuint, IntPtr>)Sym(s_glibLib, "g_bytes_new");
+        g_bytes_unref = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_glibLib, "g_bytes_unref");
+        g_quark_from_string = (delegate* unmanaged[Cdecl]<byte*, uint>)Sym(s_glibLib, "g_quark_from_string");
+        g_error_new_literal = (delegate* unmanaged[Cdecl]<uint, int, byte*, IntPtr>)Sym(s_glibLib, "g_error_new_literal");
+        g_memory_input_stream_new_from_bytes = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_gioLib, "g_memory_input_stream_new_from_bytes");
 
         if (s_gtk3Lib != IntPtr.Zero)
         {
@@ -255,6 +317,26 @@ internal static unsafe class WebKitGtkNative
         webkit_web_view_run_javascript_finish = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr*, IntPtr>)Sym(s_wkLib, "webkit_web_view_run_javascript_finish");
         webkit_web_view_get_inspector = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_wkLib, "webkit_web_view_get_inspector");
         webkit_web_inspector_show = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_wkLib, "webkit_web_inspector_show");
+
+        webkit_web_context_get_default = (delegate* unmanaged[Cdecl]<IntPtr>)Sym(s_wkLib, "webkit_web_context_get_default");
+        webkit_web_view_get_context = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_wkLib, "webkit_web_view_get_context");
+        webkit_web_context_register_uri_scheme = (delegate* unmanaged[Cdecl]<IntPtr, byte*, IntPtr, IntPtr, IntPtr, void>)Sym(s_wkLib, "webkit_web_context_register_uri_scheme");
+        webkit_web_context_get_security_manager = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_wkLib, "webkit_web_context_get_security_manager");
+        webkit_security_manager_register_uri_scheme_as_secure = (delegate* unmanaged[Cdecl]<IntPtr, byte*, void>)Sym(s_wkLib, "webkit_security_manager_register_uri_scheme_as_secure");
+        webkit_security_manager_register_uri_scheme_as_cors_enabled = (delegate* unmanaged[Cdecl]<IntPtr, byte*, void>)Sym(s_wkLib, "webkit_security_manager_register_uri_scheme_as_cors_enabled");
+        webkit_uri_scheme_request_get_uri = (delegate* unmanaged[Cdecl]<IntPtr, byte*>)Sym(s_wkLib, "webkit_uri_scheme_request_get_uri");
+        webkit_uri_scheme_request_get_web_view = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_wkLib, "webkit_uri_scheme_request_get_web_view");
+        webkit_uri_scheme_request_get_http_method = (delegate* unmanaged[Cdecl]<IntPtr, byte*>)Sym(s_wkLib, "webkit_uri_scheme_request_get_http_method");
+        webkit_uri_scheme_request_finish = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, long, byte*, void>)Sym(s_wkLib, "webkit_uri_scheme_request_finish");
+        webkit_uri_scheme_request_finish_error = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)Sym(s_wkLib, "webkit_uri_scheme_request_finish_error");
+        webkit_uri_scheme_request_finish_with_response = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)Sym(s_wkLib, "webkit_uri_scheme_request_finish_with_response");
+        webkit_uri_scheme_response_new = (delegate* unmanaged[Cdecl]<IntPtr, long, IntPtr>)Sym(s_wkLib, "webkit_uri_scheme_response_new");
+        webkit_uri_scheme_response_set_status = (delegate* unmanaged[Cdecl]<IntPtr, uint, byte*, void>)Sym(s_wkLib, "webkit_uri_scheme_response_set_status");
+        webkit_uri_scheme_response_set_content_type = (delegate* unmanaged[Cdecl]<IntPtr, byte*, void>)Sym(s_wkLib, "webkit_uri_scheme_response_set_content_type");
+        webkit_uri_scheme_response_set_http_headers = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)Sym(s_wkLib, "webkit_uri_scheme_response_set_http_headers");
+        // dlsym on a dlopen handle also searches that library's dependencies, which include the libsoup WebKit links.
+        soup_message_headers_new = (delegate* unmanaged[Cdecl]<int, IntPtr>)Sym(s_wkLib, "soup_message_headers_new");
+        soup_message_headers_append = (delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, void>)Sym(s_wkLib, "soup_message_headers_append");
 
         webkit_settings_set_enable_javascript = (delegate* unmanaged[Cdecl]<IntPtr, int, void>)Sym(s_wkLib, "webkit_settings_set_enable_javascript");
         webkit_settings_set_enable_developer_extras = (delegate* unmanaged[Cdecl]<IntPtr, int, void>)Sym(s_wkLib, "webkit_settings_set_enable_developer_extras");

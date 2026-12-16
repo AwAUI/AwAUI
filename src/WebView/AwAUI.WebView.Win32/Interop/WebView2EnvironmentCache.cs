@@ -23,13 +23,16 @@ internal sealed class WebView2EnvironmentCache
     internal async Task<Lease> AcquireAsync(
         string? userDataFolder,
         Func<Task<IntPtr>> createEnvironment,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? optionsKey = null)
     {
         if (createEnvironment is null) throw new ArgumentNullException(nameof(createEnvironment));
         cancellationToken.ThrowIfCancellationRequested();
 
         string folder = NormalizeUserDataFolder(userDataFolder) ?? string.Empty;
-        var key = new EnvironmentKey(Thread.CurrentThread, folder);
+        // Environments sharing a folder must be created with identical options (e.g. custom schemes),
+        // so the options are part of the key instead of silently reusing a mismatched environment.
+        var key = new EnvironmentKey(Thread.CurrentThread, folder, optionsKey ?? string.Empty);
         Entry entry;
         bool startCreation;
         lock (_gate)
@@ -156,21 +159,27 @@ internal sealed class WebView2EnvironmentCache
     {
         readonly Thread _thread;
         readonly string _userDataFolder;
+        readonly string _optionsKey;
 
-        internal EnvironmentKey(Thread thread, string userDataFolder)
+        internal EnvironmentKey(Thread thread, string userDataFolder, string optionsKey)
         {
             _thread = thread;
             _userDataFolder = userDataFolder;
+            _optionsKey = optionsKey;
         }
 
         public bool Equals(EnvironmentKey other) =>
             ReferenceEquals(_thread, other._thread)
-            && StringComparer.OrdinalIgnoreCase.Equals(_userDataFolder, other._userDataFolder);
+            && StringComparer.OrdinalIgnoreCase.Equals(_userDataFolder, other._userDataFolder)
+            && StringComparer.Ordinal.Equals(_optionsKey, other._optionsKey);
 
         public override bool Equals(object? obj) => obj is EnvironmentKey other && Equals(other);
 
         public override int GetHashCode() =>
-            (RuntimeHelpers.GetHashCode(_thread) * 397) ^ StringComparer.OrdinalIgnoreCase.GetHashCode(_userDataFolder);
+            HashCode.Combine(
+                RuntimeHelpers.GetHashCode(_thread),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(_userDataFolder),
+                StringComparer.Ordinal.GetHashCode(_optionsKey));
     }
 
     internal sealed class Lease : IDisposable

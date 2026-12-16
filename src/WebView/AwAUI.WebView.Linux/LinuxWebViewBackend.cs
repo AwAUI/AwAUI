@@ -137,6 +137,9 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     IntPtr _ucm; // transfer-none (owned by _webView)
     IntPtr _webView;
     IntPtr _x11ContainerWindow;
+    IntPtr _webContext; // transfer-none (owned by WebKit)
+    readonly Dictionary<string, WebKitSchemeRegistration> _schemeRegistrations = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, WebResourceHandler> _resourceHandlers = new(StringComparer.OrdinalIgnoreCase);
     bool _lastLoadFailed;
     bool _disposed;
 
@@ -163,9 +166,24 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
                 }, maxPollIntervalMs: 12);
             }
 
+            // Custom schemes and their security policy belong to the web context; register them before the
+            // view exists so its first load (and web process) already sees them. webkit_web_view_new uses the default context.
+            foreach (var scheme in WebKitSchemeRegistration.Plan(options.CustomSchemes))
+                _schemeRegistrations[scheme.Scheme] = scheme;
+            IntPtr defaultContext = WebKitGtkNative.webkit_web_context_get_default != null
+                ? WebKitGtkNative.webkit_web_context_get_default()
+                : IntPtr.Zero;
+            WebKitUriSchemeBridge.Register(defaultContext, [.. _schemeRegistrations.Values]);
+
             _webView = WebKitGtkNative.webkit_web_view_new();
             if (_webView == IntPtr.Zero)
                 throw new WebViewInitializationException(WebViewFailureReason.InternalError, "webkit_web_view_new returned null.");
+
+            _webContext = WebKitGtkNative.webkit_web_view_get_context != null
+                ? WebKitGtkNative.webkit_web_view_get_context(_webView)
+                : defaultContext;
+            if (_webContext != defaultContext)
+                WebKitUriSchemeBridge.Register(_webContext, [.. _schemeRegistrations.Values]);
 
             // 持有强引用（sink floating ref），防止 GtkNativeViewSlot 摘除时 refcount 归零直接释放 _webView
             if (WebKitGtkNative.g_object_ref_sink != null)
@@ -227,6 +245,33 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
 
     public override NativeViewHandle NativeHandle { get; }
     public override string NativePostMessageExpression => "window.webkit.messageHandlers.awaui.postMessage";
+
+    public override void RegisterResourceHandler(string scheme, WebResourceHandler handler)
+    {
+        if (_disposed || string.IsNullOrEmpty(scheme) || handler is null || WebKitSchemeRegistration.IsBuiltInScheme(scheme)) return;
+        _resourceHandlers[scheme] = handler;
+        if (!_schemeRegistrations.TryGetValue(scheme, out var registration))
+        {
+            // Not declared in the creation options: use the defaults of a CustomSchemeRegistration.
+            registration = WebKitSchemeRegistration.From(new CustomSchemeRegistration(scheme));
+            _schemeRegistrations[scheme] = registration;
+        }
+        WebKitUriSchemeBridge.Register(_webContext, [registration]);
+    }
+
+    /// <summary>Finds the handler a view registered for <paramref name="scheme"/>. Main loop thread only.</summary>
+    internal static bool TryGetResourceHandler(IntPtr webView, string scheme, out WebResourceHandler handler, out string currentUri)
+    {
+        handler = null!;
+        currentUri = string.Empty;
+        if (webView == IntPtr.Zero || !s_byWidget.TryGetValue(webView, out var inst) || inst._disposed
+            || !inst._resourceHandlers.TryGetValue(scheme, out var found))
+            return false;
+        handler = found;
+        if (WebKitGtkNative.webkit_web_view_get_uri != null)
+            currentUri = WebKitGtkNative.ReadUtf8(WebKitGtkNative.webkit_web_view_get_uri(webView));
+        return true;
+    }
 
     void ConfigureSettings(WebViewCreationOptions options)
     {
@@ -404,6 +449,8 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
             }
         }
         _signalHandlers.Clear();
+        _resourceHandlers.Clear();
+        _webContext = IntPtr.Zero;
 
         if (_ucm != IntPtr.Zero)
         {

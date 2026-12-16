@@ -116,6 +116,8 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
     const uint WM_SIZE = 0x0005;
     const uint WM_SETFOCUS = 0x0007;
     const uint WM_NCDESTROY = 0x0082;
+    // WM_APP range: runs work queued from background threads (resource handlers) back on the UI STA thread.
+    const uint WM_RUN_QUEUED = 0x8000 + 0x57;
     static readonly IntPtr HWND_MESSAGE = new(-3);
     static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, Win32WebViewInstance> s_byHwnd = new();
 
@@ -139,6 +141,10 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
     IntPtr _webView;
     WebView2EnvironmentCache.Lease? _environmentLease;
     bool _disposed;
+    readonly int _uiThreadId = Environment.CurrentManagedThreadId;
+    readonly Dictionary<string, WebResourceHandler> _resourceHandlers = new(StringComparer.OrdinalIgnoreCase);
+    readonly HashSet<string> _filteredSchemes = new(StringComparer.OrdinalIgnoreCase);
+    readonly System.Collections.Concurrent.ConcurrentQueue<Action> _uiQueue = new();
 
     internal Win32WebViewInstance(WebViewCreationOptions options, IWebViewEvents events)
     {
@@ -169,10 +175,13 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
     {
         // 1. 按 UserDataFolder 共享环境，调用与后续控制器创建仍保持 UI STA 线程亲和
         string? userDataFolder = WebView2EnvironmentCache.NormalizeUserDataFolder(_options.ProfileDirectory);
+        // Custom schemes are environment options: WebView2 only serves a registered scheme through WebResourceRequested.
+        var customSchemes = new List<CustomSchemeRegistration>(_options.CustomSchemes);
         WebView2EnvironmentCache.Lease environmentLease = await Win32WebViewBackend.s_environmentCache.AcquireAsync(
             userDataFolder,
-            () => CreateEnvironmentAsync(createEnvFn, userDataFolder),
-            ct);
+            () => CreateEnvironmentAsync(createEnvFn, userDataFolder, customSchemes),
+            ct,
+            WebView2EnvironmentOptions.Signature(customSchemes));
         if (!TryAdoptEnvironmentLease(environmentLease, _disposed, ct, out _environment))
         {
             throw new OperationCanceledException("WebView2 instance was disposed during initialization.");
@@ -299,7 +308,21 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
         }
     }
 
-    async Task<IntPtr> CreateEnvironmentAsync(IntPtr createEnvFn, string? userDataFolder)
+    async Task<IntPtr> CreateEnvironmentAsync(IntPtr createEnvFn, string? userDataFolder, IReadOnlyList<CustomSchemeRegistration> customSchemes)
+    {
+        WebView2EnvironmentOptions? environmentOptions = WebView2EnvironmentOptions.Create(customSchemes);
+        try
+        {
+            return await CreateEnvironmentAsync(createEnvFn, userDataFolder, environmentOptions?.ComPointer ?? IntPtr.Zero);
+        }
+        finally
+        {
+            // The runtime AddRefs the options if it keeps them; drop the creator's reference.
+            environmentOptions?.Release();
+        }
+    }
+
+    async Task<IntPtr> CreateEnvironmentAsync(IntPtr createEnvFn, string? userDataFolder, IntPtr environmentOptions)
     {
         var envTcs = new TaskCompletionSource<IntPtr>();
         var envCb = WebView2ComCallback.CreateCompletedHandler(WebView2Guids.CreateEnvironmentCompletedHandler, (hr, envPtr) =>
@@ -318,7 +341,7 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
         var createEnv = (delegate* unmanaged[Stdcall]<int, int, char*, IntPtr, IntPtr, int>)createEnvFn;
         fixed (char* userData = userDataFolder)
         {
-            callHr = createEnv(1, 0, userDataFolder is null ? null : userData, IntPtr.Zero, envCb.ComPointer);
+            callHr = createEnv(1, 0, userDataFolder is null ? null : userData, environmentOptions, envCb.ComPointer);
         }
         envCb.ReleaseManagedRef();
         if (callHr < 0)
@@ -518,6 +541,183 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             getKind(argsPtr, &kind);
             _events.OnProcessTerminated(kind == 0 || kind == 1 ? WebProcessTerminationKind.Crashed : WebProcessTerminationKind.Unknown);
         });
+
+        // WebResourceRequested: serves registered custom schemes through WebResourceHandler.
+        RegisterEvent(_webView, WebView2VtableSlots.WebView_add_WebResourceRequested, WebView2Guids.WebResourceRequestedHandler,
+            (_, argsPtr) => OnWebResourceRequested(argsPtr));
+        foreach (var scheme in _resourceHandlers.Keys)
+            AddResourceFilter(scheme);
+    }
+
+    public override void RegisterResourceHandler(string scheme, WebResourceHandler handler)
+    {
+        if (_disposed || string.IsNullOrEmpty(scheme) || handler is null) return;
+        _resourceHandlers[scheme] = handler;
+        if (_webView != IntPtr.Zero) AddResourceFilter(scheme);
+    }
+
+    void AddResourceFilter(string scheme)
+    {
+        if (!_filteredSchemes.Add(scheme)) return;
+        var addFilter = (delegate* unmanaged[Stdcall]<IntPtr, char*, int, int>)
+            WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_AddWebResourceRequestedFilter);
+        int hr;
+        fixed (char* pattern = scheme + ":*")
+            hr = addFilter(_webView, pattern, WebView2VtableSlots.WebResourceContext_All);
+        if (hr < 0) _filteredSchemes.Remove(scheme);
+    }
+
+    void OnWebResourceRequested(IntPtr argsPtr)
+    {
+        if (_disposed || argsPtr == IntPtr.Zero || _environment == IntPtr.Zero) return;
+
+        IntPtr request = IntPtr.Zero;
+        var getRequest = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)
+            WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.WebResourceRequestedArgs_get_Request);
+        if (getRequest(argsPtr, &request) < 0 || request == IntPtr.Zero) return;
+        string url, method;
+        try
+        {
+            IntPtr uriPtr = IntPtr.Zero, methodPtr = IntPtr.Zero;
+            var getUri = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)
+                WebView2Com.GetVtableSlot(request, WebView2VtableSlots.WebResourceRequest_get_Uri);
+            if (getUri(request, &uriPtr) < 0) return;
+            url = WebView2Com.TakeCoTaskMemString(uriPtr);
+            var getMethod = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)
+                WebView2Com.GetVtableSlot(request, WebView2VtableSlots.WebResourceRequest_get_Method);
+            method = getMethod(request, &methodPtr) >= 0 ? WebView2Com.TakeCoTaskMemString(methodPtr) : "GET";
+        }
+        finally
+        {
+            WebView2Com.Release(request);
+        }
+
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !_resourceHandlers.TryGetValue(uri.Scheme, out var handler))
+            return;
+
+        int context = WebView2VtableSlots.WebResourceContext_All;
+        var getContext = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)
+            WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.WebResourceRequestedArgs_get_ResourceContext);
+        getContext(argsPtr, &context);
+
+        Task<WebResourceResponse?> pending;
+        try
+        {
+            // DOCUMENT also covers iframes; it is the closest WebView2 gives to "main frame" here.
+            var resourceRequest = new WebResourceRequest(uri, method, isMainFrame: context == WebView2VtableSlots.WebResourceContext_Document);
+            pending = handler.HandleAsync(resourceRequest, CancellationToken.None);
+        }
+        catch (ArgumentException)
+        {
+            RespondToResourceRequest(argsPtr, WebView2ResourceResponse.Error(400));
+            return;
+        }
+        catch
+        {
+            RespondToResourceRequest(argsPtr, WebView2ResourceResponse.Error(500));
+            return;
+        }
+
+        if (pending.IsCompleted)
+        {
+            RespondToResourceRequest(argsPtr, WebView2ResourceResponse.FromCompletedTask(pending));
+            return;
+        }
+
+        // The handler is still running: hold the request open with a deferral and answer on the UI thread later.
+        IntPtr deferral = IntPtr.Zero;
+        var getDeferral = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)
+            WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.WebResourceRequestedArgs_GetDeferral);
+        if (getDeferral(argsPtr, &deferral) < 0 || deferral == IntPtr.Zero)
+        {
+            RespondToResourceRequest(argsPtr, WebView2ResourceResponse.Error(500));
+            return;
+        }
+        WebView2Com.AddRef(argsPtr);
+        _ = CompleteDeferredResourceAsync(pending, argsPtr, deferral);
+    }
+
+    async Task CompleteDeferredResourceAsync(Task<WebResourceResponse?> pending, IntPtr argsPtr, IntPtr deferral)
+    {
+        WebView2ResourceResponse response;
+        try
+        {
+            // Body reads are synchronous, so keep them on the thread pool.
+            response = await Task.Run(async () =>
+            {
+                try { await pending.ConfigureAwait(false); } catch { }
+                return WebView2ResourceResponse.FromCompletedTask(pending);
+            }).ConfigureAwait(false);
+        }
+        catch
+        {
+            response = WebView2ResourceResponse.Error(500);
+        }
+
+        PostToUi(() =>
+        {
+            try
+            {
+                if (!_disposed && Environment.CurrentManagedThreadId == _uiThreadId)
+                    RespondToResourceRequest(argsPtr, response);
+                var complete = (delegate* unmanaged[Stdcall]<IntPtr, int>)
+                    WebView2Com.GetVtableSlot(deferral, WebView2VtableSlots.Deferral_Complete);
+                complete(deferral);
+            }
+            catch { }
+            finally
+            {
+                WebView2Com.Release(deferral);
+                WebView2Com.Release(argsPtr);
+            }
+        });
+    }
+
+    void RespondToResourceRequest(IntPtr argsPtr, in WebView2ResourceResponse response)
+    {
+        if (_disposed || _environment == IntPtr.Zero) return;
+        IntPtr stream;
+        var body = response.Body;
+        fixed (byte* bytes = body.Array)
+            stream = WebView2Com.SHCreateMemStream(body.Count == 0 ? null : bytes + body.Offset, (uint)body.Count);
+        if (stream == IntPtr.Zero) return;
+
+        IntPtr webResponse = IntPtr.Zero;
+        try
+        {
+            var create = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int, char*, char*, IntPtr*, int>)
+                WebView2Com.GetVtableSlot(_environment, WebView2VtableSlots.Env_CreateWebResourceResponse);
+            int hr;
+            fixed (char* reason = response.ReasonPhrase)
+            fixed (char* headers = response.Headers)
+                hr = create(_environment, stream, response.StatusCode, reason, headers, &webResponse);
+            if (hr < 0 || webResponse == IntPtr.Zero) return;
+            var putResponse = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)
+                WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.WebResourceRequestedArgs_put_Response);
+            putResponse(argsPtr, webResponse);
+        }
+        finally
+        {
+            WebView2Com.Release(webResponse);
+            WebView2Com.Release(stream);
+        }
+    }
+
+    void PostToUi(Action action)
+    {
+        _uiQueue.Enqueue(action);
+        IntPtr hwnd = _hostHwnd;
+        // After disposal (or if posting fails) the window is gone; run inline so COM references are still released.
+        if (_disposed || hwnd == IntPtr.Zero || WebView2Com.PostMessageW(hwnd, WM_RUN_QUEUED, IntPtr.Zero, IntPtr.Zero) == 0)
+            DrainUiQueue();
+    }
+
+    void DrainUiQueue()
+    {
+        while (_uiQueue.TryDequeue(out var action))
+        {
+            try { action(); } catch { }
+        }
     }
 
     void RegisterEvent(IntPtr targetCom, int addSlot, Guid handlerIid, Action<IntPtr, IntPtr> callback)
@@ -551,6 +751,11 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
                     if (msg == WM_SIZE)
                     {
                         inst.SyncControllerBounds();
+                    }
+                    else if (msg == WM_RUN_QUEUED)
+                    {
+                        inst.DrainUiQueue();
+                        return IntPtr.Zero;
                     }
                     else if (msg == WM_SETFOCUS && inst._controller != IntPtr.Zero)
                     {
@@ -789,5 +994,8 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             WebView2Com.DestroyWindow(_hostHwnd);
             _hostHwnd = IntPtr.Zero;
         }
+        // Queued resource completions only release their COM references once disposed.
+        DrainUiQueue();
+        _resourceHandlers.Clear();
     }
 }

@@ -61,6 +61,8 @@ public static class WebView2VtableSlots
     public const int WebView_add_DocumentTitleChanged = 46;
     public const int WebView_get_DocumentTitle = 48;
     public const int WebView_OpenDevToolsWindow = 51;
+    public const int WebView_add_WebResourceRequested = 55;
+    public const int WebView_AddWebResourceRequestedFilter = 57;
 
     // ICoreWebView2Settings (IID: E562E4F0-D7FA-43AC-8D71-C05150499F02)
     public const int Settings_put_IsScriptEnabled = 4;
@@ -87,6 +89,19 @@ public static class WebView2VtableSlots
     public const int ProcessFailedArgs_get_ProcessFailedKind = 3;
     public const int MoveFocusArgs_get_Reason = 3;
     public const int MoveFocusArgs_put_Handled = 5;
+
+    // ICoreWebView2WebResourceRequestedEventArgs / ICoreWebView2WebResourceRequest / ICoreWebView2Deferral
+    public const int WebResourceRequestedArgs_get_Request = 3;
+    public const int WebResourceRequestedArgs_put_Response = 5;
+    public const int WebResourceRequestedArgs_GetDeferral = 6;
+    public const int WebResourceRequestedArgs_get_ResourceContext = 7;
+    public const int WebResourceRequest_get_Uri = 3;
+    public const int WebResourceRequest_get_Method = 5;
+    public const int Deferral_Complete = 3;
+
+    // COREWEBVIEW2_WEB_RESOURCE_CONTEXT
+    public const int WebResourceContext_All = 0;
+    public const int WebResourceContext_Document = 1;
 }
 
 internal static class WebView2Guids
@@ -106,6 +121,10 @@ internal static class WebView2Guids
     public static readonly Guid ProcessFailedHandler = new("79E0AEA4-990B-42D9-AA1D-0FCC2E5BC7F1");
     public static readonly Guid NewWindowRequestedHandler = new("D4C185FE-C81C-4989-97AF-2D3FA7AB5651");
     public static readonly Guid MoveFocusRequestedHandler = new("2D6AA13B-3839-4A15-92FC-D88B3C0D9C9D");
+    public static readonly Guid WebResourceRequestedHandler = new("AB00B74C-15F1-4646-80E8-E76341D25D71");
+    public static readonly Guid ICoreWebView2EnvironmentOptions = new("2FDE08A8-1E9A-4766-8C05-95A9CEB9D1C5");
+    public static readonly Guid ICoreWebView2EnvironmentOptions4 = new("AC52D13F-0D38-475A-9DCA-876580D6793E");
+    public static readonly Guid ICoreWebView2CustomSchemeRegistration = new("D60AC92C-37A6-4B26-A39E-95CFE59047BB");
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -135,6 +154,13 @@ internal static unsafe class WebView2Com
 
     [DllImport("ole32.dll", ExactSpelling = true)]
     public static extern int CreateStreamOnHGlobal(IntPtr hGlobal, int fDeleteOnRelease, out IntPtr ppStm);
+
+    /// <summary>Creates an IStream holding a copy of the given bytes (shlwapi; used for WebView2 resource responses).</summary>
+    [DllImport("shlwapi.dll", ExactSpelling = true)]
+    public static extern IntPtr SHCreateMemStream(byte* pInit, uint cbInit);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    public static extern int PostMessageW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("ole32.dll", ExactSpelling = true)]
     public static extern int GetHGlobalFromStream(IntPtr pStm, out IntPtr hGlobal);
