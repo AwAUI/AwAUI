@@ -241,6 +241,8 @@ public class PresentHelperTests
     [InlineData(CursorShape.Crosshair, "crosshair")]
     [InlineData(CursorShape.ResizeHorizontal, "ew-resize")]
     [InlineData(CursorShape.ResizeVertical, "ns-resize")]
+    [InlineData(CursorShape.ResizeNwse, "nwse-resize")]
+    [InlineData(CursorShape.ResizeNesw, "nesw-resize")]
     [InlineData(CursorShape.Wait, "wait")]
     [InlineData(CursorShape.NotAllowed, "not-allowed")]
     [InlineData(CursorShape.None, "none")]

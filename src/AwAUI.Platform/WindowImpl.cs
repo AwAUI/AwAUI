@@ -197,4 +197,4 @@ public interface IWindowEvents
     void OnClosed();
 }
 
-public enum CursorShape { Arrow, IBeam, Hand, Crosshair, ResizeHorizontal, ResizeVertical, Wait, NotAllowed, None }
+public enum CursorShape { Arrow, IBeam, Hand, Crosshair, ResizeHorizontal, ResizeVertical, Wait, NotAllowed, None, ResizeNwse, ResizeNesw }

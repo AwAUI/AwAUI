@@ -246,7 +246,8 @@ internal static unsafe class Xlib
 
     // 光标字体（cursorfont.h）
     public const uint XC_X_cursor = 0, XC_crosshair = 34, XC_hand2 = 60, XC_left_ptr = 68,
-        XC_sb_h_double_arrow = 108, XC_sb_v_double_arrow = 116, XC_watch = 150, XC_xterm = 152;
+        XC_sb_h_double_arrow = 108, XC_sb_v_double_arrow = 116,
+        XC_top_left_corner = 134, XC_top_right_corner = 136, XC_watch = 150, XC_xterm = 152;
 
     // 输入法（Xlib.h）
     public const long XIMPreeditArea = 0x0001, XIMPreeditCallbacks = 0x0002, XIMPreeditPosition = 0x0004, XIMPreeditNothing = 0x0008,

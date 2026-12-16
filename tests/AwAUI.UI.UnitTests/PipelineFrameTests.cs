@@ -110,6 +110,27 @@ public partial class PipelineFrameTests
         Assert.Null(ex);
     }
 
+    [Theory]
+    [InlineData("nw-resize", CursorShape.ResizeNwse)]
+    [InlineData("se-resize", CursorShape.ResizeNwse)]
+    [InlineData("nwse-resize", CursorShape.ResizeNwse)]
+    [InlineData("ne-resize", CursorShape.ResizeNesw)]
+    [InlineData("sw-resize", CursorShape.ResizeNesw)]
+    [InlineData("nesw-resize", CursorShape.ResizeNesw)]
+    public void Resize_cursor_resets_on_leave(string keyword, CursorShape expected)
+    {
+        var platform = new HeadlessPlatform();
+        using var host = AwApp.CreateHost(platform, new WindowOptions { Size = new Size(200, 100) }, new SoftwareRenderBackend(), new TestTextEngine(),
+            new Clicker(), Css.StyleSheet.Parse(RowCss + " #inc { cursor: " + keyword + "; }"));
+        var window = (HeadlessWindow)host.Window;
+        platform.RunFrame();
+        var point = host.Root.RootElement.ById("inc").BoundingRect.Center;
+        window.SendPointer(new RawPointerEvent(RawPointerEventType.Move, PointerType.Mouse, 1, point, PointerButtons.None, PointerButtons.None, KeyModifiers.None, TimeSpan.Zero));
+        Assert.Equal(expected, window.Cursor);
+        window.SendPointer(new RawPointerEvent(RawPointerEventType.Leave, PointerType.Mouse, 1, point, PointerButtons.None, PointerButtons.None, KeyModifiers.None, TimeSpan.Zero));
+        Assert.Equal(CursorShape.Arrow, window.Cursor);
+    }
+
     [Fact]
     public void Host_drives_frames_input_cursor_and_resize_through_headless_window()
     {

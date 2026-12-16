@@ -13,6 +13,8 @@ internal static class CursorCss
         CursorShape.Crosshair => "crosshair",
         CursorShape.ResizeHorizontal => "ew-resize",
         CursorShape.ResizeVertical => "ns-resize",
+        CursorShape.ResizeNwse => "nwse-resize",
+        CursorShape.ResizeNesw => "nesw-resize",
         CursorShape.Wait => "wait",
         CursorShape.NotAllowed => "not-allowed",
         CursorShape.None => "none",

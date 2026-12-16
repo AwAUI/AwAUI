@@ -836,6 +836,8 @@ public sealed class PreviewSession : IDisposable
         CursorShape.IBeam => "text",
         CursorShape.Crosshair => "crosshair",
         CursorShape.ResizeVertical => "ns-resize",
+        CursorShape.ResizeNwse => "nwse-resize",
+        CursorShape.ResizeNesw => "nesw-resize",
         CursorShape.ResizeHorizontal => "ew-resize",
         CursorShape.NotAllowed => "not-allowed",
         CursorShape.Wait => "wait",

@@ -619,6 +619,8 @@ internal static class Const
     public const int IDC_IBEAM = 32513;
     public const int IDC_WAIT = 32514;
     public const int IDC_CROSS = 32515;
+    public const int IDC_SIZENWSE = 32642;
+    public const int IDC_SIZENESW = 32643;
     public const int IDC_SIZEWE = 32644;
     public const int IDC_SIZENS = 32645;
     public const int IDC_NO = 32648;

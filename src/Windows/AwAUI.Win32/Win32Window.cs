@@ -1152,6 +1152,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             CursorShape.Crosshair => IDC_CROSS,
             CursorShape.ResizeHorizontal => IDC_SIZEWE,
             CursorShape.ResizeVertical => IDC_SIZENS,
+            CursorShape.ResizeNwse => IDC_SIZENWSE,
+            CursorShape.ResizeNesw => IDC_SIZENESW,
             CursorShape.Wait => IDC_WAIT,
             CursorShape.NotAllowed => IDC_NO,
             CursorShape.None => 0,

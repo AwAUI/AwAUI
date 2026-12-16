@@ -1255,6 +1255,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             CssCursor.Crosshair or CssCursor.Cell => CursorShape.Crosshair,
             CssCursor.EwResize or CssCursor.ColResize or CssCursor.EResize or CssCursor.WResize => CursorShape.ResizeHorizontal,
             CssCursor.NsResize or CssCursor.RowResize or CssCursor.NResize or CssCursor.SResize => CursorShape.ResizeVertical,
+            CssCursor.NwseResize or CssCursor.NwResize or CssCursor.SeResize => CursorShape.ResizeNwse,
+            CssCursor.NeswResize or CssCursor.NeResize or CssCursor.SwResize => CursorShape.ResizeNesw,
             CssCursor.Wait or CssCursor.Progress => CursorShape.Wait,
             CssCursor.NotAllowed or CssCursor.NoDrop => CursorShape.NotAllowed,
             CssCursor.None => CursorShape.None,

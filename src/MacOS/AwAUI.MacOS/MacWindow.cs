@@ -954,6 +954,18 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
     public override void SetCursor(CursorShape cursor)
     {
+        if (cursor is CursorShape.ResizeNwse or CursorShape.ResizeNesw)
+        {
+            var cls = Class("NSCursor");
+            var resize = Sel("frameResizeCursorFromPosition:inDirections:");
+            if (SendByte(cls, Sel("respondsToSelector:"), resize) != 0) // macOS 15+
+            {
+                const int top = 1, left = 2, right = 8, bothDirections = 3;
+                int corner = top | (cursor == CursorShape.ResizeNwse ? left : right);
+                Send(Send(cls, resize, (IntPtr)corner, (long)bothDirections), Sel("set"));
+                return;
+            }
+        }
         string sel = cursor switch
         {
             CursorShape.IBeam => "IBeamCursor",

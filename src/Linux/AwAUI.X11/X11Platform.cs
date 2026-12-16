@@ -754,6 +754,8 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
                 CursorShape.Crosshair => XC_crosshair,
                 CursorShape.ResizeHorizontal => XC_sb_h_double_arrow,
                 CursorShape.ResizeVertical => XC_sb_v_double_arrow,
+                CursorShape.ResizeNwse => XC_top_left_corner,
+                CursorShape.ResizeNesw => XC_top_right_corner,
                 CursorShape.Wait => XC_watch,
                 CursorShape.NotAllowed => XC_X_cursor,
                 _ => XC_left_ptr,
