@@ -60,22 +60,22 @@ public static class Win32MediaInteropMath
     public const uint MFVideoARMode_PreservePixel = 0x2;
     public const uint MFVideoARMode_NonLinearStretch = 0x4;
 
-    public const int MFP_EVENT_TYPE_PLAY = 1;
-    public const int MFP_EVENT_TYPE_PAUSE = 2;
-    public const int MFP_EVENT_TYPE_STOP = 3;
-    public const int MFP_EVENT_TYPE_POSITION_SET = 4;
-    public const int MFP_EVENT_TYPE_RATE_SET = 5;
-    public const int MFP_EVENT_TYPE_MEDIAITEM_CREATED = 6;
-    public const int MFP_EVENT_TYPE_MEDIAITEM_SET = 7;
-    public const int MFP_EVENT_TYPE_MEDIAITEM_CLEARED = 9;
-    public const int MFP_EVENT_TYPE_ERROR = 11;
-    public const int MFP_EVENT_TYPE_PLAYBACK_ENDED = 12;
+    public const int MFP_EVENT_TYPE_PLAY = 0;
+    public const int MFP_EVENT_TYPE_PAUSE = 1;
+    public const int MFP_EVENT_TYPE_STOP = 2;
+    public const int MFP_EVENT_TYPE_POSITION_SET = 3;
+    public const int MFP_EVENT_TYPE_RATE_SET = 4;
+    public const int MFP_EVENT_TYPE_MEDIAITEM_CREATED = 5;
+    public const int MFP_EVENT_TYPE_MEDIAITEM_SET = 6;
+    public const int MFP_EVENT_TYPE_MEDIAITEM_CLEARED = 8;
+    public const int MFP_EVENT_TYPE_ERROR = 10;
+    public const int MFP_EVENT_TYPE_PLAYBACK_ENDED = 11;
 
     public const int MFP_STATE_EMPTY = 0;
-    public const int MFP_STATE_SHUTDOWN = 1;
-    public const int MFP_STATE_STOPPED = 2;
+    public const int MFP_STATE_STOPPED = 1;
+    public const int MFP_STATE_PLAYING = 2;
     public const int MFP_STATE_PAUSED = 3;
-    public const int MFP_STATE_PLAYING = 4;
+    public const int MFP_STATE_SHUTDOWN = 4;
 
     public static uint ToAspectRatioMode(VideoStretch stretch) => stretch switch
     {
@@ -321,7 +321,8 @@ internal static unsafe class MediaFoundationNative
         IntPtr outItem = IntPtr.Zero;
         fixed (char* pUrl = url)
         {
-            int hr = fn(player, pUrl, sync ? 1 : 0, userData, &outItem);
+            // MFPlay 异步模式只通过 MEDIAITEM_CREATED 返回媒体项，ppMediaItem 必须为 NULL。
+            int hr = fn(player, pUrl, sync ? 1 : 0, userData, sync ? &outItem : null);
             item = outItem;
             return hr;
         }

@@ -251,8 +251,15 @@ internal sealed unsafe class Win32MediaPlayerInstance : MediaPlayerInstance
         {
             case Win32MediaInteropMath.MFP_EVENT_TYPE_MEDIAITEM_CREATED:
                 var created = *(MfpMediaItemCreatedEvent*)headerPtr;
-                if (created.MediaItem != IntPtr.Zero && _player != IntPtr.Zero)
-                    MediaFoundationNative.SetMediaItem(_player, created.MediaItem);
+                if (_player == IntPtr.Zero) return;
+                if (created.MediaItem == IntPtr.Zero)
+                {
+                    _events.OnError(MediaErrorCode.InvalidSource, "Media Foundation returned no media item.");
+                    return;
+                }
+                int hr = MediaFoundationNative.SetMediaItem(_player, created.MediaItem);
+                if (hr < 0)
+                    _events.OnError(MediaErrorCode.DecodeError, $"SetMediaItem failed (0x{hr:X8}).");
                 break;
 
             case Win32MediaInteropMath.MFP_EVENT_TYPE_MEDIAITEM_SET:

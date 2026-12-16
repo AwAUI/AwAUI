@@ -8,6 +8,7 @@
     <Description>Windows Media Foundation video and audio backend for AwAUI.Media (zero third-party dependencies).</Description>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="AwAUI.Media.UnitTests" />
     <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
     <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />

@@ -33,6 +33,76 @@ public sealed class PlatformMediaBackendsTests : IDisposable
 
     // ------------------------------------------------------------ Windows Media Foundation 纯逻辑与 ABI 校验
 
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int CreateItemCallback(IntPtr player, IntPtr url, int sync, IntPtr data, IntPtr result);
+
+    [Fact]
+    public void Win32_async_open_passes_null_output_and_receives_item_in_created_event()
+    {
+        // mfplay.h: CreateMediaItemFromURL is slot 14. Async mode forbids a result address.
+        var table = Marshal.AllocHGlobal(15 * IntPtr.Size);
+        var player = Marshal.AllocHGlobal(IntPtr.Size);
+        var item = new IntPtr(1234);
+        CreateItemCallback create = (self, url, sync, data, result) =>
+        {
+            if (self != player || sync != 0 || result != IntPtr.Zero) return unchecked((int)0x80070057);
+            return 0;
+        };
+        try
+        {
+            Marshal.WriteIntPtr(table, 14 * IntPtr.Size, Marshal.GetFunctionPointerForDelegate(create));
+            Marshal.WriteIntPtr(player, table);
+            int hr = MediaFoundationNative.CreateMediaItemFromURL(player, "file:///clip.mp4", false, IntPtr.Zero, out var immediate);
+            Assert.Equal(0, hr);
+            Assert.Equal(IntPtr.Zero, immediate);
+
+            // The native payload starts after the pointer-aligned MFP_EVENT_HEADER.
+            int offset = IntPtr.Size == 8 ? 32 : 20;
+            var buffer = Marshal.AllocHGlobal(offset + 2 * IntPtr.Size);
+            try
+            {
+                Marshal.Copy(new byte[offset + 2 * IntPtr.Size], 0, buffer, offset + 2 * IntPtr.Size);
+                Marshal.WriteInt32(buffer, 5);
+                Marshal.WriteIntPtr(buffer, offset, item);
+                var created = Marshal.PtrToStructure<MfpMediaItemCreatedEvent>(buffer);
+                Assert.Equal(Win32MediaInteropMath.MFP_EVENT_TYPE_MEDIAITEM_CREATED, created.Header.EventType);
+                Assert.Equal(item, created.MediaItem);
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+        finally
+        {
+            GC.KeepAlive(create);
+            Marshal.FreeHGlobal(player);
+            Marshal.FreeHGlobal(table);
+        }
+    }
+
+    // Windows SDK mfplay.h: use wire values, not the constants under test.
+    [Fact]
+    public void Win32_mfplay_event_ids_match_the_native_callback_sequence()
+    {
+        Assert.Equal(5, Win32MediaInteropMath.MFP_EVENT_TYPE_MEDIAITEM_CREATED);
+        Assert.Equal(6, Win32MediaInteropMath.MFP_EVENT_TYPE_MEDIAITEM_SET);
+        Assert.Equal(0, Win32MediaInteropMath.MFP_EVENT_TYPE_PLAY);
+        Assert.Equal(1, Win32MediaInteropMath.MFP_EVENT_TYPE_PAUSE);
+        Assert.Equal(2, Win32MediaInteropMath.MFP_EVENT_TYPE_STOP);
+        Assert.Equal(3, Win32MediaInteropMath.MFP_EVENT_TYPE_POSITION_SET);
+        Assert.Equal(4, Win32MediaInteropMath.MFP_EVENT_TYPE_RATE_SET);
+        Assert.Equal(8, Win32MediaInteropMath.MFP_EVENT_TYPE_MEDIAITEM_CLEARED);
+        Assert.Equal(10, Win32MediaInteropMath.MFP_EVENT_TYPE_ERROR);
+        Assert.Equal(11, Win32MediaInteropMath.MFP_EVENT_TYPE_PLAYBACK_ENDED);
+    }
+
+    [Theory]
+    [InlineData(0, MediaPlaybackState.Idle)]
+    [InlineData(1, MediaPlaybackState.Stopped)]
+    [InlineData(2, MediaPlaybackState.Playing)]
+    [InlineData(3, MediaPlaybackState.Paused)]
+    [InlineData(4, MediaPlaybackState.Disposed)]
+    public void Win32_mfplay_state_is_decoded_from_sdk_value(int state, MediaPlaybackState expected)
+        => Assert.Equal(expected, Win32MediaInteropMath.FromMfpState(state));
+
     [Fact]
     public void Win32_media_foundation_vtable_slots_and_math_match_abi()
     {
