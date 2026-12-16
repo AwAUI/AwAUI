@@ -75,6 +75,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     bool _suppressFrameRequest;
     bool _frameRequestSuppressed;
     bool _inRunFrame;
+    bool _targetBusy;
+    PixelSize? _pendingTargetSize;
     bool _reentrantFrameRequested;
     readonly IDispatcher? _dispatcher;
     readonly long _startTimestamp = Stopwatch.GetTimestamp();
@@ -583,7 +585,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         if (_disposed) return true;
         ApplyContentViewport();
         // 渲染目标的物理像素尺寸不变，只改变逻辑像素到设备像素的映射
-        if (!_target.PixelSize.IsEmpty) _target.Resize(_target.PixelSize, EffectiveRenderScale);
+        var size = _pendingTargetSize ?? _target.PixelSize;
+        if (!size.IsEmpty) ResizeTarget(size);
         _needsPresent = true;
         // 平台无障碍快照的边界按窗口坐标给出，倍数变化后要重新推送
         if (_accessibilityConnection is not null) Root.Accessibility.Invalidate();
@@ -745,7 +748,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     void RunFrameCore(TimeSpan timestamp)
     {
         if (_disposed) return;
-        if (_inRunFrame)
+        if (_inRunFrame || _targetBusy)
         {
             // 防御平台回调重入（例如 Windows COM/TSF/UIA 模态循环在帧内再次触发 OnFrame）：
             // 不重入 Root.RunFrame()，记下待补帧并在外层帧完成后重新请求一帧。
@@ -757,6 +760,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         try
         {
             long sw = Stopwatch.GetTimestamp();
+            // 上一次提交期间收到的最后一个物理尺寸，在取得新后备缓冲之前应用。
+            if (_pendingTargetSize is { } pending) ResizeTarget(pending);
             _suppressFrameRequest = true;
             _frameRequestSuppressed = false;
             try
@@ -818,7 +823,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
                 if (submitted)
                 {
                     var options = new RenderOptions(ClearColor, damage, shift, damageRects, Pipeline.VisualSlots);
-                    _target.Render(frame, options);
+                    _targetBusy = true;
+                    try { _target.Render(frame, options); }
+                    finally { _targetBusy = false; }
                 }
                 PresentedFrame = frame;
                 rasterMs = FrameClock.ElapsedMs(r);
@@ -892,7 +899,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         finally
         {
             _inRunFrame = false;
-            bool needFollowUp = _reentrantFrameRequested || (!ranRootFrame && _frameRequestSuppressed);
+            bool needFollowUp = _pendingTargetSize.HasValue || _reentrantFrameRequested || (!ranRootFrame && _frameRequestSuppressed);
             _reentrantFrameRequested = false;
             _frameRequestSuppressed = false;
             if (needFollowUp && !_disposed)
@@ -1288,9 +1295,25 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             && Math.Abs(surfaceSize.Height - clientSize.Height * scale) <= 1.5
             ? surfaceSize
             : PixelSize.FromSize(clientSize, scale);
-        _target.Resize(targetSize, _windowScale * _contentScale);
+        ResizeTarget(targetSize);
+        // 提交中收到的整批通知由 RunFrameCore 的 finally 统一申请一次补帧。
+        if (!_targetBusy || !_inRunFrame) RequestFrame();
+    }
+
+    // WM_SIZE 可能从驱动或平台消息循环同步重入。Render/Resize 返回前不能释放当前 RTV。
+    // 正常拖拽立即生效；帧间新通知也会取代上一帧留下的尺寸，不回放过期值。
+    void ResizeTarget(PixelSize size)
+    {
+        if (_targetBusy)
+        {
+            _pendingTargetSize = size;
+            return;
+        }
+        _pendingTargetSize = null;
+        _targetBusy = true;
+        try { _target.Resize(size, EffectiveRenderScale); }
+        finally { _targetBusy = false; }
         _needsPresent = true;
-        RequestFrame();
     }
 
     void IWindowEvents.OnPointer(in RawPointerEvent e) =>

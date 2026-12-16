@@ -1009,12 +1009,13 @@ internal sealed class D3D11Texture : GpuTexture
 
     public D3D11Texture(IntPtr handle, IntPtr srv, IntPtr rtv, int width, int height,
         GpuTextureFormat format, int physicalFormat, GpuTextureUsage usage,
-        IntPtr keyedMutex = default, IntPtr ownedNtHandle = default)
+        IntPtr keyedMutex = default, IntPtr ownedNtHandle = default, long backBufferGeneration = 0)
         : base(width, height, format, usage)
     {
         Handle = handle;
         Srv = srv;
         Rtv = rtv;
+        _backBufferGeneration = backBufferGeneration;
         PhysicalFormat = physicalFormat;
         KeyedMutex = keyedMutex;
         _ownedNtHandle = ownedNtHandle;
@@ -1022,7 +1023,17 @@ internal sealed class D3D11Texture : GpuTexture
 
     public IntPtr Handle { get; }
     public IntPtr Srv { get; }
+    readonly long _backBufferGeneration;
     public IntPtr Rtv { get; }
+
+    internal IntPtr GetLiveRenderTargetView()
+    {
+        if (IsDisposed)
+            throw new ObjectDisposedException(nameof(D3D11Texture), _backBufferGeneration == 0
+                ? "The D3D11 render target has been released."
+                : $"The D3D11 swapchain back buffer (generation {_backBufferGeneration}, {Width}x{Height}) has been released.");
+        return Rtv;
+    }
     public IntPtr KeyedMutex { get; }
 
     /// <summary>实际 DXGI 格式（与 <see cref="D3D11Mappings.ToPhysicalDxgiFormat"/> 一致）。</summary>

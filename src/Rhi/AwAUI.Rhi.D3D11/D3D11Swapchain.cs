@@ -29,6 +29,7 @@ public sealed class D3D11Swapchain : GpuSwapchain
     bool _compositionUnavailable;
     PixelSize _size;
     D3D11Texture? _texture;
+    long _backBufferGeneration;
     bool _firstPresent = true;
     bool _disposed;
 
@@ -279,7 +280,8 @@ public sealed class D3D11Swapchain : GpuSwapchain
         }
         // 后备缓冲由交换链拥有；在 D3D11 翻转模型下 GetBuffer(0) 与其 RTV 可跨帧复用，仅在 Resize / Release / 错误时释放。
         _texture = new D3D11Texture(backBuffer, IntPtr.Zero, rtv, _size.Width, _size.Height,
-            GpuTextureFormat.Bgra8Unorm, D3D11Constants.DxgiFormatB8G8R8A8Unorm, GpuTextureUsage.RenderTarget);
+            GpuTextureFormat.Bgra8Unorm, D3D11Constants.DxgiFormatB8G8R8A8Unorm, GpuTextureUsage.RenderTarget,
+            backBufferGeneration: ++_backBufferGeneration);
         return _texture;
     }
 
@@ -317,8 +319,9 @@ public sealed class D3D11Swapchain : GpuSwapchain
 
     void ReleaseTexture()
     {
-        _texture?.Dispose();
+        var texture = _texture;
         _texture = null;
+        texture?.Dispose();
     }
 
     protected override void Release()

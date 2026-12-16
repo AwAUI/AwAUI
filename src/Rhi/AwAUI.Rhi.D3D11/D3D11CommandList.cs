@@ -187,7 +187,7 @@ internal sealed class D3D11CommandList : GpuCommandList
         ThrowIfInPass();
         UnmapActiveChunk();
         var target = (D3D11Texture)desc.Target;
-        if ((target.Usage & GpuTextureUsage.RenderTarget) == 0 || target.Rtv == IntPtr.Zero)
+        if ((target.Usage & GpuTextureUsage.RenderTarget) == 0 || target.GetLiveRenderTargetView() == IntPtr.Zero)
             throw new ArgumentException("The texture is not a render target.", nameof(desc));
 
         // 先解除所有着色器资源绑定：上一帧用过的纹理可能即将作为渲染目标（D3D11 不允许同一资源同时作为 SRV 与 RTV）。
@@ -203,7 +203,6 @@ internal sealed class D3D11CommandList : GpuCommandList
             MaxDepth = 1,
         };
         var full = new D3D11Rect { Left = 0, Top = 0, Right = target.Width, Bottom = target.Height };
-        IntPtr rtv = target.Rtv;
         IntPtr uniforms = _device.UniformBuffer;
         IntPtr bases = _device.BufferBasesBuffer;
         IntPtr linearSampler = _device.Sampler(GpuSamplerFilter.Linear);
@@ -214,6 +213,7 @@ internal sealed class D3D11CommandList : GpuCommandList
                 Com.VSSetShaderResources(_context, 0, 6, none);
                 Com.PSSetShaderResources(_context, 0, 6, none);
             }
+            IntPtr rtv = target.GetLiveRenderTargetView();
             Com.OMSetRenderTargets(_context, 1, &rtv, IntPtr.Zero);
             Com.RSSetViewports(_context, 1, &viewport);
             Com.RSSetScissorRects(_context, 1, &full);
@@ -231,7 +231,7 @@ internal sealed class D3D11CommandList : GpuCommandList
             Span<float> clear = stackalloc float[4];
             D3D11Mappings.PremultiplyClearColor(desc.ClearColor, clear);
             fixed (float* p = clear)
-                unsafe { Com.ClearRenderTargetView(_context, rtv, p); }
+                unsafe { Com.ClearRenderTargetView(_context, target.GetLiveRenderTargetView(), p); }
         }
 
         _pass = _device.RentRenderPass(this, target);

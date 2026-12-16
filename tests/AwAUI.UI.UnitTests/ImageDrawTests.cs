@@ -456,16 +456,25 @@ public partial class ImageDrawTests
     {
         bool _presented = true;
         public int DropNext;
+        public Action? DuringRender;
+        public readonly List<PixelSize> Resizes = new();
         public readonly List<PixelRect?> Damages = new();
         public override PixelSize PixelSize => inner.PixelSize;
         public override double Scale => inner.Scale;
         public override bool LastFramePresented => _presented;
-        public override void Resize(PixelSize size, double scale) => inner.Resize(size, scale);
+        public override void Resize(PixelSize size, double scale)
+        {
+            Resizes.Add(size);
+            inner.Resize(size, scale);
+        }
         public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format) => inner.ReadPixels(rect, destination, format);
 
         public override void Render(DisplayList content, in RenderOptions options)
         {
             Damages.Add(options.Damage);
+            var duringRender = DuringRender;
+            DuringRender = null;
+            duringRender?.Invoke();
             if (DropNext > 0)
             {
                 DropNext--;
@@ -520,6 +529,63 @@ public partial class ImageDrawTests
     sealed partial class StaticContent : Component
     {
         protected override Node Build() => new Div();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Resize_burst_during_render_preserves_current_target_and_presents_last_size(bool dropFrame)
+    {
+        var backend = new DroppingBackend();
+        var g = CreateGallery(1, incremental: true, backend);
+        var target = backend.Target!;
+        var window = (HeadlessWindow)g.Host.Window;
+        int renders = target.Damages.Count;
+        target.Resizes.Clear();
+        target.DropNext = dropFrame ? 1 : 0;
+        target.DuringRender = () =>
+        {
+            for (int i = 1; i <= 20; i++) window.Resize(new Size(300 + i, 180 + i), 1.5);
+            Assert.Empty(target.Resizes);
+        };
+        g.Gallery.Step.Value = 2;
+        g.Platform.RunFrame();
+        Assert.Empty(target.Resizes);
+        Assert.Equal(renders + 1, target.Damages.Count);
+        g.Platform.RunFrame();
+        var expected = new PixelSize(480, 300);
+        Assert.Equal(expected, Assert.Single(target.Resizes));
+        Assert.Equal(expected, target.PixelSize);
+        Assert.Equal(1.5, target.Scale);
+        Assert.Equal(expected, window.Framebuffer!.Size);
+        Assert.True(g.Host.LastFrame.Rendered);
+        Assert.Null(target.Damages[^1]);
+        g.Platform.RunFrame();
+        Assert.Equal(renders + 2, target.Damages.Count);
+    }
+
+    [Fact]
+    public void Resize_between_ticks_replaces_pending_size_and_keeps_up_with_drag()
+    {
+        var backend = new DroppingBackend();
+        var g = CreateGallery(1, incremental: true, backend);
+        var target = backend.Target!;
+        var window = (HeadlessWindow)g.Host.Window;
+        target.Resizes.Clear();
+        target.DuringRender = () => window.Resize(new Size(320, 200), 1);
+        g.Gallery.Step.Value = 2;
+        g.Platform.RunFrame();
+        int renders = target.Damages.Count;
+        for (int i = 1; i <= 12; i++)
+        {
+            var size = new PixelSize(320 + i, 200 + i);
+            window.Resize(new Size(size.Width, size.Height), 1);
+            g.Platform.RunFrame();
+            Assert.Equal(i, target.Resizes.Count);
+            Assert.Equal(size, target.PixelSize);
+            Assert.Equal(size, window.Framebuffer!.Size);
+            Assert.Equal(renders + i, target.Damages.Count);
+        }
     }
 
     [Fact]

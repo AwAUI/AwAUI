@@ -15,6 +15,18 @@ namespace AwAUI.Rhi.D3D11.Tests;
 public class D3D11InteropTests
 {
     [Fact]
+    public void Released_back_buffer_is_rejected_before_native_binding()
+    {
+        var texture = new D3D11Texture(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 480, 300,
+            GpuTextureFormat.Bgra8Unorm, D3D11Constants.DxgiFormatB8G8R8A8Unorm,
+            GpuTextureUsage.RenderTarget, backBufferGeneration: 17);
+        texture.Dispose();
+        var error = Assert.Throws<ObjectDisposedException>(() => texture.GetLiveRenderTargetView());
+        Assert.Contains("generation 17", error.Message);
+        Assert.Contains("480x300", error.Message);
+    }
+
+    [Fact]
     public void Vtable_slots_match_documented_interface_order()
     {
         // IUnknown
