@@ -2,6 +2,26 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.21] - 2026-12-17
+
+### 新增
+
+- **WebView 自定义协议**：Win32 WebView2 与 Linux WebKitGTK 支持自定义 scheme 请求和响应流，便于应用托管本地资源与嵌入式内容。
+
+### 性能与内存
+
+- **基元批量绘制**：`DrawingContext` 识别连续矩形、圆角矩形和圆形等基元批次，GPU 帧录制与软件光栅共享批处理路径，减少绘制命令拆分、实例写入和重复状态设置。
+- **圆形批次与 DrawingSurface**：新增紧凑圆形实例流、Metal `CircleRun` 管线、软件圆形掩码模板复用和 `DrawingSurface` 分块失效，降低大量重复圆形、粒子和图表点绘制时的 CPU/GPU 开销。
+- **几何与路径**：优化 `Rect`、`RoundRect`、`VectorPath` / `PathBuilder` 和绘制列表读取，降低高频矢量场景的几何计算与命令读取开销。
+
+### 修复与改进
+
+- 修复 Win32 `ExtendClientArea` 的 Snap Layouts 与交互式调整大小呈现，延迟重入式目标尺寸调整并保护 D3D11 渲染目标视图；`ResizeBuffers` 前解绑并刷新，优先使用 `DXGI_SCALING_NONE`（#38、#43、#49）。
+- 修复 Wayland 首帧在等待 frame callback 前未提交已配置缓冲区的问题，并修复 X11 XI2 输入投递，补充 Linux 诊断日志（#45）。
+- 修正 Windows MFPlay 异步打开与播放事件映射，补充对角 CSS resize 光标的平台映射（#44、#47）。
+- 修复 Markup 条件链跨 HTML / Razor 注释时的保留问题，并修正语言服务器与 Visual Studio 对普通 `.cs` 文件和构建输出的监听过滤（#40、#46）。
+- 更新 Roslyn、测试 SDK、NetWasm SDK 和 VS Code 工具链依赖。
+
 ## [0.2.20] - 2026-12-16
 
 ### 新增
