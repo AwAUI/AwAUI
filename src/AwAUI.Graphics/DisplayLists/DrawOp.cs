@@ -25,6 +25,10 @@ public enum DrawOp : byte
     DrawBorder = 20,            // 保留：CSS 边框（M1）
     DrawBoxShadow = 21,
     DrawLine = 22,
+    FillEllipse = 23,        // 包括圆；仅记录矩形和画刷
+    FillRects = 24,          // FillBatchCmd + Rect[]
+    FillCircles = 25,        // FillBatchCmd + Point[]
+    DrawPolyline = 26,       // DrawPolylineCmd + Point[]
 
     // 通用
     FillPath = 32,

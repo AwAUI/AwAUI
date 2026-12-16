@@ -23,6 +23,10 @@
     <DefineConstants>$(DefineConstants);AWAUI_ANIMATION_VALUES</DefineConstants>
   </PropertyGroup>
 
+  <PropertyGroup Condition="Exists('$(EngineSrc)/AwAUI.Graphics/DisplayLists/DrawingContext.Batches.cs')">
+    <DefineConstants>$(DefineConstants);AWAUI_PRIMITIVE_BATCHES</DefineConstants>
+  </PropertyGroup>
+
   <!-- Keep the pre-existing benchmarks buildable against a baseline without liquid glass. -->
   <ItemGroup Condition="!Exists('$(EngineSrc)/AwAUI.Render/Raster/GlassMath.cs')">
     <Compile Remove="LiquidGlassBenchmarks.cs" />

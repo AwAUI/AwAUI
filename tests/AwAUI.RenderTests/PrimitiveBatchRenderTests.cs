@@ -1,0 +1,68 @@
+using System.Numerics;
+using AwAUI.Graphics;
+using AwAUI.Render;
+using AwAUI.Render.Gpu.Atlas;
+using AwAUI.Render.Gpu.Frame;
+using AwAUI.Render.Raster;
+using AwAUI.Render.Rhi;
+
+namespace AwAUI.RenderTests;
+
+public sealed class PrimitiveBatchRenderTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Batches_match_individual_fills_and_a_continuous_stroke(bool rotate)
+    {
+        Point[] points = [new(11, 15), new(16, 19), new(30, 21), new(44, 45)];
+        Rect[] rects = [new(2, 3, 10, 17), new(8, 12, 13, 14)];
+        var paint = new Paint(Color.Parse("#df473988"));
+        var stroke = new Stroke(3, StrokeCap.Round, StrokeJoin.Round);
+        byte[] Render(bool batch)
+        {
+            using var dc = new DrawingContext();
+            dc.ClipRect(new Rect(3, 5, 54, 53));
+            if (rotate) dc.Transform(Matrix3x2.CreateRotation(0.22f));
+            dc.PushLayer(new LayerOptions(0.75f));
+            if (batch)
+            {
+                dc.FillRects(rects, paint);
+                dc.FillCircles(points, 6.25f, paint);
+                dc.DrawPolyline(points, Color.Black, stroke);
+            }
+            else
+            {
+                foreach (var rect in rects) dc.FillRect(rect, paint);
+                foreach (var p in points) dc.FillCircle(p, 6.25f, paint);
+                var path = new PathBuilder().MoveTo(points[0]).LineTo(points[1]).LineTo(points[2]).LineTo(points[3]);
+                dc.StrokePath(path.ToPath(), Color.Black, stroke);
+            }
+            dc.PopLayer();
+            using var backend = new SoftwareRenderBackend();
+            using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(64, 64), 1);
+            target.Render(dc.Finish(), new RenderOptions(Color.White));
+            return target.Bitmap.ToRgbaUnpremultiplied();
+        }
+        var pixels = Render(true);
+        Assert.Contains((byte)255, pixels);
+        Assert.True(pixels.Any(v => v != 255));
+        Assert.True(pixels.AsSpan().SequenceEqual(Render(false)));
+    }
+
+    [Fact]
+    public void Ellipse_and_batches_emit_native_gpu_instances()
+    {
+        using var atlas = new MaskAtlas(null);
+        using var luts = new GradientLuts(null);
+        var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null, new GpuCapabilities(4096, false));
+        var graph = new FrameGraph();
+        var target = new PixelRect(0, 0, 128, 64);
+        using var dc = new DrawingContext();
+        dc.FillEllipse(new Rect(1, 1, 22, 14), Color.White);
+        dc.FillCircles([new Point(35, 10), new Point(55, 10)], 6, Color.Black);
+        dc.FillRects([new Rect(65, 1, 12, 15), new Rect(81, 1, 12, 15)], Color.Black);
+        recorder.Record(dc.Finish(), graph, target, target, 1, frame: 1, clear: null);
+        Assert.Equal(5, graph.InstanceCount);
+    }
+}

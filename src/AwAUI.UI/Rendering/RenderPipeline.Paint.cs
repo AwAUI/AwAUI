@@ -362,7 +362,13 @@ public sealed partial class RenderPipeline
         _layerTree = null;
         _layerStack.Clear();
         _suppressLayerPush = _buildLayerTree ? 0 : 1;
-        var dc = RentDrawingContext(4096);
+        bool directFrame = ReuseRootDisplayListBuffer && !_buildLayerTree;
+        var dc = RentDrawingContext(directFrame ? 0 : 4096);
+        if (directFrame)
+        {
+            if (!_rootFrameBufToggle) dc.ResetForFrame(ref _rootFrameBufA);
+            else dc.ResetForFrame(ref _rootFrameBufB);
+        }
         _dc = dc;
         _hits.Clear();
         _next3DContextId = 0;
@@ -430,7 +436,7 @@ public sealed partial class RenderPipeline
             _hitSpace = null;
         }
         if (!_damageAll) ExpandBackdropDamage();
-        if (ReuseRootDisplayListBuffer && !_buildLayerTree)
+        if (directFrame)
         {
             _rootFrameBufToggle = !_rootFrameBufToggle;
             _frame = _rootFrameBufToggle
@@ -1397,7 +1403,10 @@ public sealed partial class RenderPipeline
         Point savedUnitOrigin = activeLayer?.UnitOrigin ?? default;
         int itemsBefore = activeLayer?.Items.Count ?? 0;
 
-        var child = RentDrawingContext(256);
+        // 大型重复录制单元直接写入最终列表，绝不改写仍可能被渲染线程读取的旧缓存。
+        int previousBytes = b.Cache?.CommandBytes.Length ?? 0;
+        var child = RentDrawingContext(previousBytes > 4096 ? 0 : 256);
+        if (previousBytes > 4096) child.ResetForRetained(previousBytes);
         // 变换之内不用「平移到局部原点 + 合成时平移回来」：非轴对齐的变换下这对平移在浮点中不能精确抵消，
         // 结果会与整帧录制（不分单元）差 1/255。这时按绝对坐标录制，元素移动时重录
         bool local = _transformDepth == 0;

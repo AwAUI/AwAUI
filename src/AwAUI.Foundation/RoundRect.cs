@@ -48,6 +48,13 @@ public readonly struct RoundRect : IEquatable<RoundRect>
         BottomLeft = bottomLeft;
     }
 
+    /// <summary>四角半径均取半宽、半高，不需要重新约束半径。</summary>
+    public static RoundRect FromEllipse(Rect rect)
+    {
+        var radius = new Size(rect.Width * 0.5f, rect.Height * 0.5f);
+        return new RoundRect(rect, radius, radius, radius, radius, preclamped: true);
+    }
+
     public RoundRect Offset(float dx, float dy) =>
         new(Rect.Offset(dx, dy), TopLeft, TopRight, BottomRight, BottomLeft, preclamped: true);
 

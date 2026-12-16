@@ -589,30 +589,36 @@ internal sealed partial class FrameRecorder
         return reason.Length > 0;
     }
 
+    bool ConsumeDrawBudget(long maxInstancePixels)
+    {
+        if (--_commandBudget < 0)
+        {
+            if (!_budgetReported) Degrade($"More than {MaxCommandsPerFrame} draw commands in one frame (including nested display lists); the rest were skipped.");
+            _budgetReported = true;
+            return false;
+        }
+        if ((_rasterizer.Work > _workBudget
+                || _instancePixels > maxInstancePixels
+                || _graph.InstanceCount + _graph.PerspectiveInstanceCount >= MaxInstancesPerFrame)
+            && OverBudget(out var reason))
+        {
+            if (!_budgetReported) Degrade(reason + "; the rest of the frame was skipped.");
+            _budgetReported = true;
+            _commandBudget = 0;
+            return false;
+        }
+        return true;
+    }
+
     void Replay(DisplayList list)
     {
         var reader = list.GetReader();
         LayerIsolation.Summary? isolation = null;
         int layerIndex = 0;
         long maxInstancePixels = RasterContext.WorkBudgetOverride is { } ov ? ov << 4 : MaxInstancePixelsPerFrame;
-        while (reader.MoveNext())
+        replay: while (reader.MoveNext())
         {
-            if (--_commandBudget < 0)
-            {
-                if (!_budgetReported) Degrade($"More than {MaxCommandsPerFrame} draw commands in one frame (including nested display lists); the rest were skipped.");
-                _budgetReported = true;
-                return;
-            }
-            if ((_rasterizer.Work > _workBudget
-                    || _instancePixels > maxInstancePixels
-                    || _graph.InstanceCount + _graph.PerspectiveInstanceCount >= MaxInstancesPerFrame)
-                && OverBudget(out var reason))
-            {
-                if (!_budgetReported) Degrade(reason + "; the rest of the frame was skipped.");
-                _budgetReported = true;
-                _commandBudget = 0;
-                return;
-            }
+            if (!ConsumeDrawBudget(maxInstancePixels)) return;
             bool aa = (reader.Flags & DrawFlags.AntiAlias) != 0;
             switch (reader.Op)
             {
@@ -657,6 +663,55 @@ internal sealed partial class FrameRecorder
                         break;
                     }
                     FillRect(c.Rect, c.Paint, reader.GetBrush(c.Paint), aa);
+                    break;
+                }
+                case DrawOp.FillEllipse:
+                {
+                    var c = reader.Read<FillEllipseCmd>();
+                    FillEllipse(c.Rect, c.Paint, reader.GetBrush(c.Paint), aa);
+                    break;
+                }
+                case DrawOp.FillRects:
+                {
+                    var c = reader.Read<FillBatchCmd>();
+                    var rects = reader.GetRects();
+                    if (c.Paint.IsSolid && c.Paint.BlendMode == BlendMode.SrcOver && IsPositiveScaleTranslate(_state.Ctm)
+                        && !_state.Clip.IsEmpty && !_state.Clip.HasMask && _cachedBackdropTarget is null)
+                    {
+                        var first = new FillRectCmd { Rect = rects[0], Paint = c.Paint };
+                        if (!FillSolidRectRun(ref reader, first, aa, rects)) break replay;
+                        break;
+                    }
+                    var brush = reader.GetBrush(c.Paint);
+                    for (int i = 0; i < rects.Length; i++)
+                    {
+                        if (i != 0 && !ConsumeDrawBudget(maxInstancePixels)) break replay;
+                        FillRect(rects[i], c.Paint, brush, aa);
+                    }
+                    break;
+                }
+                case DrawOp.FillCircles:
+                {
+                    var c = reader.Read<FillBatchCmd>();
+                    var brush = reader.GetBrush(c.Paint);
+                    float r = c.Radius;
+                    var centers = reader.GetPoints();
+                    for (int i = 0; i < centers.Length; i++)
+                    {
+                        if (i != 0 && !ConsumeDrawBudget(maxInstancePixels)) break replay;
+                        var p = centers[i];
+                        FillEllipse(new Rect(p.X - r, p.Y - r, 2 * r, 2 * r), c.Paint, brush, aa);
+                    }
+                    break;
+                }
+                case DrawOp.DrawPolyline:
+                {
+                    var c = reader.Read<DrawPolylineCmd>();
+                    var stroke = reader.GetResource<Stroke>(c.StrokeRef);
+                    var builder = _polylineScratch ??= new PathBuilder();
+                    builder.Clear().AddPolyline(reader.GetPoints());
+                    builder.FillRule = FillRule.NonZero;
+                    StrokePath(builder.ToPathShared(), c.Paint, reader.GetBrush(c.Paint), stroke, aa);
                     break;
                 }
                 case DrawOp.FillRoundRect:
@@ -892,6 +947,14 @@ internal sealed partial class FrameRecorder
                 {
                     if (++drawCount > 1) return false;
                     var p = peek.Read<FillRectCmd>().Paint;
+                    if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
+                    break;
+                }
+                case DrawOp.FillEllipse:
+                case DrawOp.DrawPolyline:
+                {
+                    if (++drawCount > 1) return false;
+                    var p = peek.Op == DrawOp.FillEllipse ? peek.Read<FillEllipseCmd>().Paint : peek.Read<DrawPolylineCmd>().Paint;
                     if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
                     break;
                 }
@@ -1821,8 +1884,9 @@ internal sealed partial class FrameRecorder
     /// 连续纯色 SrcOver 正缩放平移矩形批量录制热路径（编辑器 Minimap / 网格色块）：
     /// 将 CTM、裁剪盒、不透明度与尾批指针提到寄存器中，零重复清零未读字段、同色免重复预乘、循环退出后一次合并包围盒。
     /// </summary>
-    void FillSolidRectRun(ref DisplayListReader reader, FillRectCmd cmd, bool aa)
+    bool FillSolidRectRun(ref DisplayListReader reader, FillRectCmd cmd, bool aa, scoped ReadOnlySpan<Rect> batch = default)
     {
+        int batchIndex = 1;
         var ctm = _state.Ctm;
         float sx = ctm.M11, sy = ctm.M22, tx = ctm.M31, ty = ctm.M32;
         var clip = _state.Clip;
@@ -1936,11 +2000,13 @@ internal sealed partial class FrameRecorder
                 }
             }
 
-            if (_commandBudget <= 1
-                || _instancePixels + addedPixels > maxInstancePixels
-                || _graph.InstanceCount >= maxQuadInstances
-                || !reader.TryMoveNextSolidFillRect(out cmd, out aa))
-                break;
+            if (_instancePixels + addedPixels > maxInstancePixels || _graph.InstanceCount >= maxQuadInstances) break;
+            if (!batch.IsEmpty)
+            {
+                if (batchIndex == batch.Length || _commandBudget == 0) break;
+                cmd.Rect = batch[batchIndex++];
+            }
+            else if (_commandBudget <= 1 || !reader.TryMoveNextSolidFillRect(out cmd, out aa)) break;
             _commandBudget--;
         }
 
@@ -1953,6 +2019,8 @@ internal sealed partial class FrameRecorder
                 runCount,
                 new PixelRect(runMinX, runMinY, runMaxX - runMinX, runMaxY - runMinY));
         }
+        // 包内没有下一个命令头来触发超限检查。
+        return batchIndex >= batch.Length || ConsumeDrawBudget(maxInstancePixels);
     }
 
     void FillRect(Rect rect, in PaintData paint, object? brush, bool aa)
@@ -2039,6 +2107,16 @@ internal sealed partial class FrameRecorder
 
     /// <summary>变换是否为正缩放 + 平移（解析形状快速路径的前提：角的顺序不变）。</summary>
     static bool IsPositiveScaleTranslate(in Matrix3x2 m) => m.M12 == 0 && m.M21 == 0 && m.M11 > 0 && m.M22 > 0;
+
+    PathBuilder? _polylineScratch;
+
+    void FillEllipse(Rect rect, in PaintData paint, object? brush, bool aa)
+    {
+        if (IsPositiveScaleTranslate(_state.Ctm))
+            FillRoundRect(RoundRect.FromEllipse(rect), paint, brush, aa);
+        else
+            FillPath(VectorPath.FromEllipse(rect), paint, brush, aa);
+    }
 
     void FillRoundRect(in RoundRect shape, in PaintData paint, object? brush, bool aa)
     {

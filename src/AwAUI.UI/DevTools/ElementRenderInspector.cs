@@ -112,6 +112,27 @@ internal sealed class ElementRenderInspector : RenderInspector, IDisposable
     {
         switch (reader.Op)
         {
+            case DrawOp.FillEllipse: return reader.Read<FillEllipseCmd>().Rect;
+            case DrawOp.FillRects:
+            {
+                var bounds = Rect.Empty;
+                foreach (var rect in reader.GetRects()) bounds = bounds.Union(rect);
+                return bounds;
+            }
+            case DrawOp.FillCircles:
+            case DrawOp.DrawPolyline:
+            {
+                var points = reader.GetPoints();
+                float l = points[0].X, t = points[0].Y, r = l, b = t;
+                foreach (var p in points)
+                {
+                    l = Math.Min(l, p.X); t = Math.Min(t, p.Y);
+                    r = Math.Max(r, p.X); b = Math.Max(b, p.Y);
+                }
+                float outset = reader.Op == DrawOp.FillCircles ? reader.Read<FillBatchCmd>().Radius
+                    : reader.GetResource<Stroke>(reader.Read<DrawPolylineCmd>().StrokeRef).Outset;
+                return Rect.FromLTRB(l, t, r, b).Inflate(outset);
+            }
             case DrawOp.FillRect: return reader.Read<FillRectCmd>().Rect;
             case DrawOp.FillRoundRect: return reader.Read<FillRoundRectCmd>().Shape.Rect;
             case DrawOp.StrokeRect: return reader.Read<StrokeRectCmd>().Rect;

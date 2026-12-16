@@ -133,6 +133,14 @@ public sealed class PathBuilder
         return Close();
     }
 
+    public PathBuilder AddPolyline(scoped ReadOnlySpan<Point> points)
+    {
+        if (points.IsEmpty) return this;
+        MoveTo(points[0]);
+        for (int i = 1; i < points.Length; i++) LineTo(points[i]);
+        return this;
+    }
+
     public PathBuilder AddEllipse(Rect r)
     {
         Span<Point> points = stackalloc Point[EllipsePointCount];

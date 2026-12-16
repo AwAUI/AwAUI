@@ -62,6 +62,25 @@ public ref struct DisplayListReader
         return MemoryMarshal.Read<T>(_data.Slice(_payloadStart, _payloadLength));
     }
 
+    /// <summary>当前批量命令的内联数据，生命周期与命令缓冲一致。</summary>
+    public ReadOnlySpan<Rect> GetRects() => Op == DrawOp.FillRects
+        ? InlineItems<FillBatchCmd, Rect>() : throw new InvalidOperationException();
+
+    public ReadOnlySpan<Point> GetPoints() => Op switch
+    {
+        DrawOp.FillCircles => InlineItems<FillBatchCmd, Point>(),
+        DrawOp.DrawPolyline => InlineItems<DrawPolylineCmd, Point>(),
+        _ => throw new InvalidOperationException(),
+    };
+
+    ReadOnlySpan<T> InlineItems<THeader, T>() where THeader : unmanaged where T : unmanaged
+    {
+        var bytes = Payload.Slice(System.Runtime.CompilerServices.Unsafe.SizeOf<THeader>());
+        if (bytes.IsEmpty || bytes.Length % System.Runtime.CompilerServices.Unsafe.SizeOf<T>() != 0)
+            throw new InvalidOperationException("Invalid inline primitive payload.");
+        return MemoryMarshal.Cast<byte, T>(bytes);
+    }
+
     public T GetResource<T>(int index) where T : class =>
         (T)_resources[index];
 

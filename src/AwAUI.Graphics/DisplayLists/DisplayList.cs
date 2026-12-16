@@ -66,9 +66,13 @@ public sealed class DisplayList
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public uint CommandRevision { get; private set; }
 
-    internal bool RefreshBorrowed(byte[] commands, int length, Rect bounds, int count, bool hasBackdrop)
+    internal bool RefreshBorrowed(byte[] commands, int length, Rect bounds, int count, bool hasBackdrop, List<object> resources)
     {
-        if (!_borrowedCommands || !ReferenceEquals(commands, _commands) || _resources.Length != 0 || HasBackdrop != hasBackdrop) return false;
+        if (!_borrowedCommands || !ReferenceEquals(commands, _commands) || HasBackdrop != hasBackdrop
+            || _resources.Length != resources.Count || _bitmapVersions is not null) return false;
+        // 快照或切片可能仍共享资源表。只比较，不修改；位图必须重新捕捉版本。
+        for (int i = 0; i < _resources.Length; i++)
+            if (!ReferenceEquals(_resources[i], resources[i])) return false;
         _commandLength = length;
         Bounds = bounds;
         CommandCount = count;

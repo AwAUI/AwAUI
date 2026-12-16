@@ -531,27 +531,33 @@ internal sealed partial class RasterContext
             Kernels.FillPixels(target.GetRow(y).Slice(area.X * 4, area.Width * 4), r, g, b, a);
     }
 
+    bool ConsumeDrawBudget()
+    {
+        if (--_commandBudget < 0)
+        {
+            if (!_budgetReported) _degraded?.Invoke($"More than {MaxCommandsPerFrame} draw commands in one frame (including nested display lists); the rest were skipped.");
+            _budgetReported = true;
+            return false;
+        }
+        if (FrameWork > _workBudget)
+        {
+            if (!_budgetReported) _degraded?.Invoke($"Frame exceeded the work limit of {_workBudget} pixel operations; the rest of the frame was skipped.");
+            _budgetReported = true;
+            _commandBudget = 0;
+            return false;
+        }
+        return true;
+    }
+
     void Replay(DisplayList list, int depth)
     {
         var reader = list.GetReader();
         LayerIsolation.Summary? isolation = null;
         int layerIndex = 0;
-        while (reader.MoveNext())
+        replay: while (reader.MoveNext())
         {
             _frameCommands++;
-            if (--_commandBudget < 0)
-            {
-                if (!_budgetReported) _degraded?.Invoke($"More than {MaxCommandsPerFrame} draw commands in one frame (including nested display lists); the rest were skipped.");
-                _budgetReported = true;
-                return;
-            }
-            if (FrameWork > _workBudget)
-            {
-                if (!_budgetReported) _degraded?.Invoke($"Frame exceeded the work limit of {_workBudget} pixel operations; the rest of the frame was skipped.");
-                _budgetReported = true;
-                _commandBudget = 0;
-                return;
-            }
+            if (!ConsumeDrawBudget()) return;
             bool aa = (reader.Flags & DrawFlags.AntiAlias) != 0;
             switch (reader.Op)
             {
@@ -589,6 +595,48 @@ internal sealed partial class RasterContext
                 {
                     var c = reader.Read<FillRectCmd>();
                     FillRect(c.Rect, c.Paint, reader.GetBrush(c.Paint), aa);
+                    break;
+                }
+                case DrawOp.FillEllipse:
+                {
+                    var c = reader.Read<FillEllipseCmd>();
+                    FillEllipse(c.Rect, c.Paint, reader.GetBrush(c.Paint), aa);
+                    break;
+                }
+                case DrawOp.FillRects:
+                {
+                    var c = reader.Read<FillBatchCmd>();
+                    var rects = reader.GetRects();
+                    var brush = reader.GetBrush(c.Paint);
+                    for (int i = 0; i < rects.Length; i++)
+                    {
+                        if (i != 0 && !ConsumeDrawBudget()) break replay;
+                        FillRect(rects[i], c.Paint, brush, aa);
+                    }
+                    break;
+                }
+                case DrawOp.FillCircles:
+                {
+                    var c = reader.Read<FillBatchCmd>();
+                    var brush = reader.GetBrush(c.Paint);
+                    float r = c.Radius;
+                    var centers = reader.GetPoints();
+                    for (int i = 0; i < centers.Length; i++)
+                    {
+                        if (i != 0 && !ConsumeDrawBudget()) break replay;
+                        var p = centers[i];
+                        FillEllipse(new Rect(p.X - r, p.Y - r, 2 * r, 2 * r), c.Paint, brush, aa);
+                    }
+                    break;
+                }
+                case DrawOp.DrawPolyline:
+                {
+                    var c = reader.Read<DrawPolylineCmd>();
+                    var stroke = reader.GetResource<Stroke>(c.StrokeRef);
+                    var builder = _pathScratch;
+                    builder.Clear().AddPolyline(reader.GetPoints());
+                    builder.FillRule = FillRule.NonZero;
+                    StrokePath(builder.ToPathShared(), c.Paint, reader.GetBrush(c.Paint), stroke, aa);
                     break;
                 }
                 case DrawOp.FillRoundRect:
@@ -877,6 +925,14 @@ internal sealed partial class RasterContext
                 {
                     if (++drawCount > 1) return false;
                     var p = peek.Read<FillRectCmd>().Paint;
+                    if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
+                    break;
+                }
+                case DrawOp.FillEllipse:
+                case DrawOp.DrawPolyline:
+                {
+                    if (++drawCount > 1) return false;
+                    var p = peek.Op == DrawOp.FillEllipse ? peek.Read<FillEllipseCmd>().Paint : peek.Read<DrawPolylineCmd>().Paint;
                     if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
                     break;
                 }
@@ -1341,6 +1397,15 @@ internal sealed partial class RasterContext
     static int Round(float v) => (int)MathF.Round(v);
 
     // ---------------------------------------------------------------- 填充与描边
+
+    void FillEllipse(Rect rect, in PaintData paint, object? brush, bool aa)
+    {
+        if (_state.Clip.IsEmpty || !IntersectsClip(rect)) return;
+        if (TryEmitCachedRoundRect(RoundRect.FromEllipse(rect), default, false, 0f, paint, brush, aa)) return;
+        _pathScratch.Clear().AddEllipse(rect);
+        _pathScratch.FillRule = FillRule.NonZero;
+        FillPath(_pathScratch.ToPathShared(), paint, brush, aa);
+    }
 
     void FillRoundRect(in RoundRect shape, in PaintData paint, object? brush, bool aa)
     {

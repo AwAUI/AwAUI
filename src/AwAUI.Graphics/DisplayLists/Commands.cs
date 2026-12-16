@@ -51,6 +51,16 @@ public struct ClipPathCmd { public int PathRef; }
 public struct FillRectCmd { public Rect Rect; public PaintData Paint; }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct FillEllipseCmd { public Rect Rect; public PaintData Paint; }
+
+/// <summary>后接连续的 Rect 或 Point。数量由命令长度确定，Radius 仅用于圆。</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct FillBatchCmd { public PaintData Paint; public float Radius; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct DrawPolylineCmd { public PaintData Paint; public int StrokeRef; }
+
+[StructLayout(LayoutKind.Sequential)]
 public struct FillRoundRectCmd { public RoundRect Shape; public PaintData Paint; }
 
 [StructLayout(LayoutKind.Sequential)]

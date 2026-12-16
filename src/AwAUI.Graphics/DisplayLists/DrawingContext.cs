@@ -13,8 +13,11 @@ namespace AwAUI.Graphics;
 /// 录制 API（design/02 的接缝①）。所有绘制都被编码成 <see cref="DisplayList"/>；
 /// 这里不做任何光栅化。不是线程安全的，一次录制只在一个线程上进行。
 /// </summary>
-public sealed class DrawingContext : IDisposable
+public sealed partial class DrawingContext : IDisposable
 {
+    enum Storage : byte { Pooled, Frame, Retained }
+    Storage _storage;
+    DisplayList? _frameShell;
     byte[] _buffer;
     int _length;
     int _commandCount;
@@ -246,15 +249,20 @@ public sealed class DrawingContext : IDisposable
 
     public void FillEllipse(Rect rect, Paint paint)
     {
-        if (rect.IsEmpty || IsInvisible(paint)) return;
-        FillPath(VectorPath.FromEllipse(rect), paint);
+        if (rect.IsEmpty || !rect.IsFinite || IsInvisible(paint)) return;
+        Include(rect);
+        Write(DrawOp.FillEllipse, Flags(paint), new FillEllipseCmd { Rect = rect, Paint = Encode(paint) });
     }
 
     /// <summary>纯色快速路径，见 <see cref="FillRect(Rect, Color)"/>。</summary>
     public void FillEllipse(Rect rect, Color color)
     {
-        if (rect.IsEmpty || color.IsTransparent) return;
-        FillPath(VectorPath.FromEllipse(rect), color);
+        if (rect.IsEmpty || !rect.IsFinite || color.IsTransparent) return;
+        Include(rect);
+        Write(DrawOp.FillEllipse, DrawFlags.AntiAlias, new FillEllipseCmd
+        {
+            Rect = rect, Paint = new PaintData(color, -1, BlendMode.SrcOver),
+        });
     }
 
     public void FillCircle(Point center, float radius, Paint paint) =>
@@ -593,32 +601,7 @@ public sealed class DrawingContext : IDisposable
     // ---------------------------------------------------------------- 完成
 
     /// <summary>冻结并返回 DisplayList。未配对的 Save / PushLayer 会被自动关闭。</summary>
-    public DisplayList Finish()
-    {
-        if (_finished) throw new InvalidOperationException("DrawingContext has already been finished.");
-        while (_stack.Count > 0)
-        {
-            if (_state.IsLayer) PopLayer();
-            else if (_state.IsVisualSlot) PopVisualSlot();
-            else Restore();
-        }
-        if (_commandCount == 0)
-        {
-            _finished = true;
-            ReturnBuffer();
-            return DisplayList.Empty;
-        }
-        _finished = true;
-        var bytes = new byte[_length];
-        Buffer.BlockCopy(_buffer, 0, bytes, 0, _length);
-        int resCount = _resources.Count;
-        var resources = resCount == 0 ? Array.Empty<object>()
-            : resCount == 1 ? new object[1] { _resources[0] }
-            : _resources.ToArray();
-        var list = new DisplayList(bytes, _length, resources, _bounds, _commandCount, _hasBackdrop);
-        ReturnBuffer();
-        return list;
-    }
+    public DisplayList Finish() => FinishKeepingBuffer(0);
 
     /// <summary>
     /// 复用调用方拥有的双缓冲字节数组冻结 <see cref="DisplayList"/>，彻底消除整帧大命令流（&gt; 85 KB）的逐帧 LOH 分配与清零开销。
@@ -635,16 +618,68 @@ public sealed class DrawingContext : IDisposable
         internal DisplayList? List;
     }
 
-    /// <summary>资源为空时也复用借用列表的外壳。需要跨帧保留命令的调用方应使用 Finish。</summary>
+    /// <summary>
+    /// 将帧存储移入录制器，直接写入最终缓冲区。开始执行时上一次借用的列表即失效；
+    /// 调用方必须确保读者已退出，且不得复制帧槽。配合 FinishReusing(ref frame) 使用。
+    /// </summary>
+    public void ResetForFrame(ref FrameBuffer frame, int initialCapacity = 4096)
+    {
+        Reset(0);
+        _storage = Storage.Frame;
+        _buffer = frame.Bytes ?? GC.AllocateUninitializedArray<byte>(Math.Max(initialCapacity, 64));
+        _frameShell = frame.List;
+        frame = default;
+    }
+
+    /// <summary>为跨帧保留的列表独占分配存储。按上一次的命令字节数预估，提交时转移所有权。</summary>
+    public void ResetForRetained(int expectedBytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(expectedBytes);
+        Reset(0);
+        _storage = Storage.Retained;
+        _buffer = GC.AllocateUninitializedArray<byte>(Math.Max(expectedBytes, 64));
+    }
+
+    /// <summary>复用帧命令存储。需要跨帧保留命令的调用方应使用 Finish。</summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public DisplayList FinishReusing(ref FrameBuffer frame)
     {
         var result = FinishReusing(ref frame.Bytes, frame.List);
-        frame.List = result.Resources.Count == 0 && !result.IsEmpty ? result : null;
+        frame.List = result.IsEmpty ? null : result;
         return result;
     }
 
     DisplayList FinishReusing(ref byte[]? reusableBytes, DisplayList? previous)
+    {
+        EndRecording();
+        if (_commandCount == 0)
+        {
+            if (_storage == Storage.Frame) reusableBytes = _buffer;
+            ReturnBuffer();
+            return DisplayList.Empty;
+        }
+        if (_storage == Storage.Frame)
+        {
+            reusableBytes = _buffer;
+            previous = _frameShell;
+        }
+        else
+        {
+            if (reusableBytes is null || reusableBytes.Length < _length)
+            {
+                int cap = Math.Max(_length, 4096);
+                if (reusableBytes is not null) cap = Math.Max(cap, reusableBytes.Length * 2);
+                reusableBytes = GC.AllocateUninitializedArray<byte>(cap);
+            }
+            Buffer.BlockCopy(_buffer, 0, reusableBytes, 0, _length);
+        }
+        var list = previous is not null && previous.RefreshBorrowed(reusableBytes, _length, _bounds, _commandCount, _hasBackdrop, _resources)
+            ? previous : new DisplayList(reusableBytes, _length, _resources.ToArray(), _bounds, _commandCount, _hasBackdrop, borrowedCommands: true);
+        ReturnBuffer();
+        return list;
+    }
+
+    void EndRecording()
     {
         if (_finished) throw new InvalidOperationException("DrawingContext has already been finished.");
         while (_stack.Count > 0)
@@ -653,30 +688,7 @@ public sealed class DrawingContext : IDisposable
             else if (_state.IsVisualSlot) PopVisualSlot();
             else Restore();
         }
-        if (_commandCount == 0)
-        {
-            _finished = true;
-            ReturnBuffer();
-            return DisplayList.Empty;
-        }
         _finished = true;
-        var bytes = reusableBytes;
-        if (bytes is null || bytes.Length < _length)
-        {
-            int cap = Math.Max(_length, 4096);
-            if (bytes is not null) cap = Math.Max(cap, bytes.Length * 2);
-            bytes = new byte[cap];
-            reusableBytes = bytes;
-        }
-        Buffer.BlockCopy(_buffer, 0, bytes, 0, _length);
-        int resCount = _resources.Count;
-        var resources = resCount == 0 ? Array.Empty<object>()
-            : resCount == 1 ? new object[1] { _resources[0] }
-            : _resources.ToArray();
-        var list = resCount == 0 && previous is not null && previous.RefreshBorrowed(bytes, _length, _bounds, _commandCount, _hasBackdrop)
-            ? previous : new DisplayList(bytes, _length, resources, _bounds, _commandCount, _hasBackdrop, borrowedCommands: true);
-        ReturnBuffer();
-        return list;
     }
 
     /// <summary>
@@ -685,29 +697,17 @@ public sealed class DrawingContext : IDisposable
     /// </summary>
     public DisplayList FinishKeepingBuffer(int maxRetainBytes = 4096)
     {
-        if (_finished) throw new InvalidOperationException("DrawingContext has already been finished.");
-        while (_stack.Count > 0)
+        EndRecording();
+        var result = DisplayList.Empty;
+        if (_commandCount != 0)
         {
-            if (_state.IsLayer) PopLayer();
-            else if (_state.IsVisualSlot) PopVisualSlot();
-            else Restore();
+            // 只有独占存储可移交。帧和池缓冲都必须快照；突发缩容时不要长期持有大数组。
+            var bytes = _storage == Storage.Retained && _length >= _buffer.Length / 2
+                ? _buffer : _buffer.AsSpan(0, _length).ToArray();
+            result = new DisplayList(bytes, _length, _resources.ToArray(), _bounds, _commandCount, _hasBackdrop);
         }
-        if (_commandCount == 0)
-        {
-            _finished = true;
-            if (_buffer.Length > maxRetainBytes) ReturnBuffer();
-            return DisplayList.Empty;
-        }
-        _finished = true;
-        var bytes = new byte[_length];
-        Buffer.BlockCopy(_buffer, 0, bytes, 0, _length);
-        int resCount = _resources.Count;
-        var resources = resCount == 0 ? Array.Empty<object>()
-            : resCount == 1 ? new object[1] { _resources[0] }
-            : _resources.ToArray();
-        var list = new DisplayList(bytes, _length, resources, _bounds, _commandCount, _hasBackdrop);
-        if (_buffer.Length > maxRetainBytes) ReturnBuffer();
-        return list;
+        if (_storage != Storage.Pooled || _buffer.Length > maxRetainBytes) ReturnBuffer();
+        return result;
     }
 
     public void Dispose() => ReturnBuffer();
@@ -727,7 +727,7 @@ public sealed class DrawingContext : IDisposable
         _resources.Clear();
         _resourceIndex?.Clear();
         _finished = false;
-        if (_buffer.Length > maxRetainBytes) ReturnBuffer();
+        if (_storage != Storage.Pooled || _buffer.Length > maxRetainBytes) ReturnBuffer();
     }
 
     /// <summary>
@@ -737,6 +737,7 @@ public sealed class DrawingContext : IDisposable
     /// </summary>
     public void Reset(int initialCapacity = 256)
     {
+        if (_storage != Storage.Pooled) ReturnBuffer();
         _stack.Clear();
         _state = new State(Matrix3x2.Identity, null, false);
         _bounds = Rect.Empty;
@@ -764,9 +765,10 @@ public sealed class DrawingContext : IDisposable
 
     void ReturnBuffer()
     {
-        if (_buffer.Length == 0) return;
-        ArrayPool<byte>.Shared.Return(_buffer);
+        if (_storage == Storage.Pooled && _buffer.Length != 0) ArrayPool<byte>.Shared.Return(_buffer);
         _buffer = Array.Empty<byte>();
+        _storage = Storage.Pooled;
+        _frameShell = null;
     }
 
     // ---------------------------------------------------------------- 内部
@@ -901,9 +903,11 @@ public sealed class DrawingContext : IDisposable
 
     void GrowBuffer(int extra)
     {
-        var next = ArrayPool<byte>.Shared.Rent(Math.Max(_buffer.Length * 2, _length + extra));
+        int capacity = Math.Max(_buffer.Length * 2, checked(_length + extra));
+        var next = _storage == Storage.Pooled ? ArrayPool<byte>.Shared.Rent(capacity)
+            : GC.AllocateUninitializedArray<byte>(capacity);
         Buffer.BlockCopy(_buffer, 0, next, 0, _length);
-        if (_buffer.Length > 0) ArrayPool<byte>.Shared.Return(_buffer);
+        if (_storage == Storage.Pooled && _buffer.Length > 0) ArrayPool<byte>.Shared.Return(_buffer);
         _buffer = next;
     }
 }

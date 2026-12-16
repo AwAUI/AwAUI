@@ -119,6 +119,10 @@ internal static class LayerIsolation
                     if (Analyze(child, depth + 1).TopLevelReadsDestination) Mark();
                     continue;
                 }
+                case DrawOp.FillEllipse: mode = reader.Read<FillEllipseCmd>().Paint.BlendMode; break;
+                case DrawOp.FillRects:
+                case DrawOp.FillCircles: mode = reader.Read<FillBatchCmd>().Paint.BlendMode; break;
+                case DrawOp.DrawPolyline: mode = reader.Read<DrawPolylineCmd>().Paint.BlendMode; break;
                 case DrawOp.FillRect: mode = reader.Read<FillRectCmd>().Paint.BlendMode; break;
                 case DrawOp.FillRoundRect: mode = reader.Read<FillRoundRectCmd>().Paint.BlendMode; break;
                 case DrawOp.StrokeRect: mode = reader.Read<StrokeRectCmd>().Paint.BlendMode; break;

@@ -277,16 +277,13 @@ public class DisplayListTests
         Assert.Equal(1, list.CommandCount);
         var reader = list.GetReader();
         Assert.True(reader.MoveNext());
-        Assert.Equal(DrawOp.FillPath, reader.Op);
+        Assert.Equal(DrawOp.FillEllipse, reader.Op);
         Assert.Equal(DrawFlags.None, reader.Flags);
-        var cmd = reader.Read<FillPathCmd>();
+        var cmd = reader.Read<FillEllipseCmd>();
         Assert.Equal(BlendMode.Clear, cmd.Paint.BlendMode);
-        var path = Assert.IsType<VectorPath>(Assert.Single(list.Resources));
-        var reference = new PathBuilder().AddEllipse(rect).ToPath();
-        Assert.True(reference.Verbs.SequenceEqual(path.Verbs));
-        Assert.True(reference.Points.SequenceEqual(path.Points));
-        Assert.Equal(reference.Bounds, list.Bounds);
-        Assert.Equal(reference.GetGeometryHash(), path.GetGeometryHash());
+        Assert.Empty(list.Resources);
+        Assert.Equal(rect, cmd.Rect);
+        Assert.Equal(rect, list.Bounds);
     }
 
     [Fact]
