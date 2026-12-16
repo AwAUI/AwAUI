@@ -981,9 +981,10 @@ public static class HotPatchCompiler
                     return SyntaxFactory.ParseExpression($"{constField.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}.{name}").WithTriviaFrom(node);
                 if (constField.HasConstantValue)
                 {
+                    string fallbackLiteral = $"default({constField.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})";
                     string lit = constField.ConstantValue is null
-                        ? $"default({constField.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})"
-                        : SymbolDisplay.FormatPrimitive(constField.ConstantValue, quoteStrings: true, useHexadecimalNumbers: false);
+                        ? fallbackLiteral
+                        : SymbolDisplay.FormatPrimitive(constField.ConstantValue, quoteStrings: true, useHexadecimalNumbers: false) ?? fallbackLiteral;
                     return SyntaxFactory.ParseExpression(lit).WithTriviaFrom(node);
                 }
             }

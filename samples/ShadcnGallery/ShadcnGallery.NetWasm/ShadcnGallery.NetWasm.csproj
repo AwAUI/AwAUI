@@ -1,4 +1,4 @@
-<Project Sdk="NetWasm.Sdk/0.16.1">
+<Project Sdk="NetWasm.Sdk/0.17.1">
   <!--
     ShadcnGallery 的 NetWasm 浏览器宿主头（独立于 Mono WebAssembly 的 ShadcnGallery.Browser）：
     - 使用 NetWasm.Sdk（net10.0-netwasm）将全部托管 CIL 静态闭世界编译为单文件独立 WASM，不含 Mono 运行时。

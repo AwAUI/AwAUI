@@ -1,4 +1,4 @@
-<Project Sdk="NetWasm.Sdk/0.16.1">
+<Project Sdk="NetWasm.Sdk/0.17.1">
   <PropertyGroup>
     <BridgeRoot>$(RepoRoot)samples/ShadcnGallery/ShadcnGallery.NetWasm/</BridgeRoot>
     <TargetFramework>net10.0-netwasm</TargetFramework>
