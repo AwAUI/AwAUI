@@ -131,7 +131,9 @@ internal static class D3D11Vtables
         public const int GetResourceMinLOD = 56;
         public const int ResolveSubresource = 57;
         public const int ExecuteCommandList = 58;
-        // Flush 是接口的最后一个方法；实现不使用它（Present 与 GetData(flags: 0) 都会刷新命令缓冲）。
+        // 59..109 为 HS/DS/CS 绑定与全阶段 Get* 方法；110..111 为 ClearState / Flush（后接 GetType/GetContextFlags/FinishCommandList）。
+        public const int ClearState = 110;
+        public const int Flush = 111;
     }
 
     /// <summary>IDXGISwapChain（继承 IDXGIDeviceSubObject 的 GetDevice 与 IDXGIObject 的 4 个方法）。</summary>

@@ -244,6 +244,9 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
     RenderedFrame _lastFrame;
     Color _lastClear;
     VisualSlotTable? _lastVisualSlots;
+    bool _rendering;
+    bool _disposed;
+    (PixelSize Size, double Scale)? _pendingResize;
 
     public GpuSurfaceRenderTarget(GpuRenderBackend backend, GpuSwapchain swapchain, double scale) : base(backend)
     {
@@ -256,9 +259,24 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
 
     public override void Resize(PixelSize size, double scale)
     {
+        if (_disposed) throw new ObjectDisposedException(nameof(GpuSurfaceRenderTarget));
+        if (_rendering)
+        {
+            // 防御绕过 UIHost 直接触发或 Present 期间同步重入的 Resize：待本帧渲染/提交完成后再调整交换链尺寸，
+            // 避免在命令列表仍引用当前后备缓冲时释放 RTV。
+            _pendingResize = (size, scale);
+            return;
+        }
+        ApplyResize(size, scale);
+    }
+
+    void ApplyResize(PixelSize size, double scale)
+    {
+        _pendingResize = null;
         _scale = scale;
-        InvalidateScrollHistory(release: true);
+        InvalidateScrollHistory(release: false);
         _swapchain.Resize(size);
+        InvalidateScrollHistory(release: true);
     }
 
     /// <summary>见 <see cref="RenderTarget.LastFramePresented"/>：交换链没有给出可绘制纹理时这一帧被丢弃，返回 false。</summary>
@@ -268,20 +286,24 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
 
     public override void Render(DisplayList content, in RenderOptions options)
     {
+        if (_disposed) throw new ObjectDisposedException(nameof(GpuSurfaceRenderTarget));
         _lastFrame = content;
         _lastClear = options.ClearColor;
         _lastVisualSlots = options.VisualSlots;
-        var texture = _swapchain.AcquireNextTexture();
-        if (texture is null)
-        {
-            // 取不到可绘制纹理（窗口不可见或超时）：丢帧，由调用方在下一次机会重画
-            InvalidateScrollHistory();
-            _presented = false;
-            return;
-        }
-        var commands = Backend.Device.BeginCommands();
+        bool failed = false;
+        GpuCommandList? commands = null;
+        _rendering = true;
         try
         {
+            var texture = _swapchain.AcquireNextTexture();
+            if (texture is null)
+            {
+                // 取不到可绘制纹理（窗口不可见或超时）：丢帧，由调用方在下一次机会重画
+                InvalidateScrollHistory();
+                _presented = false;
+                return;
+            }
+            commands = Backend.Device.BeginCommands();
             var stats = DrawFrame(commands, content, texture, options, surface: true);
             commands.Present(_swapchain);
             Submit(commands, stats);
@@ -289,27 +311,40 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         }
         catch
         {
+            failed = true;
             InvalidateScrollHistory();
-            commands.Dispose();
+            commands?.Dispose();
             throw;
+        }
+        finally
+        {
+            _rendering = false;
+            if (!failed && !_disposed && _pendingResize is { } pending)
+                ApplyResize(pending.Size, pending.Scale);
+            else if (failed)
+                _pendingResize = null;
         }
     }
 
     internal override void RenderScene(SceneFrame frame, in RenderOptions options)
     {
+        if (_disposed) throw new ObjectDisposedException(nameof(GpuSurfaceRenderTarget));
         InvalidateScrollHistory();
         _lastFrame = frame;
         _lastClear = options.ClearColor;
-        var texture = _swapchain.AcquireNextTexture();
-        if (texture is null)
-        {
-            InvalidateScrollHistory();
-            _presented = false;
-            return;
-        }
-        var commands = Backend.Device.BeginCommands();
+        bool failed = false;
+        GpuCommandList? commands = null;
+        _rendering = true;
         try
         {
+            var texture = _swapchain.AcquireNextTexture();
+            if (texture is null)
+            {
+                InvalidateScrollHistory();
+                _presented = false;
+                return;
+            }
+            commands = Backend.Device.BeginCommands();
             var stats = Backend.RenderSceneFrame(commands, frame, texture, new PixelRect(0, 0, texture.Width, texture.Height), options.ClearColor);
             commands.Present(_swapchain);
             Submit(commands, stats);
@@ -317,9 +352,18 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         }
         catch
         {
+            failed = true;
             InvalidateScrollHistory();
-            commands.Dispose();
+            commands?.Dispose();
             throw;
+        }
+        finally
+        {
+            _rendering = false;
+            if (!failed && !_disposed && _pendingResize is { } pending)
+                ApplyResize(pending.Size, pending.Scale);
+            else if (failed)
+                _pendingResize = null;
         }
     }
 
@@ -342,7 +386,11 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
 
     public override void Dispose()
     {
-        InvalidateScrollHistory(release: true);
+        if (_disposed) return;
+        _disposed = true;
+        _pendingResize = null;
+        InvalidateScrollHistory(release: false);
         _swapchain.Dispose();
+        InvalidateScrollHistory(release: true);
     }
 }

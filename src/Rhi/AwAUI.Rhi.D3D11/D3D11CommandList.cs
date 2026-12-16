@@ -123,9 +123,10 @@ internal sealed class D3D11CommandList : GpuCommandList
             Bottom = (uint)region.Bottom,
             Back = 1,
         };
+        IntPtr dstHandle = target.GetLiveHandle();
         fixed (byte* source = data)
         {
-            unsafe { Com.UpdateSubresource(_context, target.Handle, 0, &box, source, (uint)rowBytes, 0); }
+            unsafe { Com.UpdateSubresource(_context, dstHandle, 0, &box, source, (uint)rowBytes, 0); }
         }
     }
 
@@ -151,7 +152,9 @@ internal sealed class D3D11CommandList : GpuCommandList
             Bottom = (uint)sourceRect.Bottom,
             Back = 1,
         };
-        unsafe { Com.CopySubresourceRegion(_context, dst.Handle, 0, (uint)destinationX, (uint)destinationY, 0, src.Handle, 0, &box); }
+        IntPtr dstHandle = dst.GetLiveHandle();
+        IntPtr srcHandle = src.GetLiveHandle();
+        unsafe { Com.CopySubresourceRegion(_context, dstHandle, 0, (uint)destinationX, (uint)destinationY, 0, srcHandle, 0, &box); }
     }
 
     public override GpuReadback ReadTexture(GpuTexture texture, PixelRect rect)
@@ -175,7 +178,8 @@ internal sealed class D3D11CommandList : GpuCommandList
                 Bottom = (uint)rect.Bottom,
                 Back = 1,
             };
-            unsafe { Com.CopySubresourceRegion(_context, staging, 0, 0, 0, 0, target.Handle, 0, &box); }
+            IntPtr srcHandle = target.GetLiveHandle();
+            unsafe { Com.CopySubresourceRegion(_context, staging, 0, 0, 0, 0, srcHandle, 0, &box); }
         }
         readback.Attach(this);
         return readback;
@@ -187,7 +191,8 @@ internal sealed class D3D11CommandList : GpuCommandList
         ThrowIfInPass();
         UnmapActiveChunk();
         var target = (D3D11Texture)desc.Target;
-        if ((target.Usage & GpuTextureUsage.RenderTarget) == 0 || target.GetLiveRenderTargetView() == IntPtr.Zero)
+        IntPtr rtv = target.GetLiveRenderTargetView();
+        if ((target.Usage & GpuTextureUsage.RenderTarget) == 0 || rtv == IntPtr.Zero)
             throw new ArgumentException("The texture is not a render target.", nameof(desc));
 
         // 先解除所有着色器资源绑定：上一帧用过的纹理可能即将作为渲染目标（D3D11 不允许同一资源同时作为 SRV 与 RTV）。
@@ -213,7 +218,7 @@ internal sealed class D3D11CommandList : GpuCommandList
                 Com.VSSetShaderResources(_context, 0, 6, none);
                 Com.PSSetShaderResources(_context, 0, 6, none);
             }
-            IntPtr rtv = target.GetLiveRenderTargetView();
+            rtv = target.GetLiveRenderTargetView();
             Com.OMSetRenderTargets(_context, 1, &rtv, IntPtr.Zero);
             Com.RSSetViewports(_context, 1, &viewport);
             Com.RSSetScissorRects(_context, 1, &full);
@@ -288,19 +293,13 @@ internal sealed class D3D11CommandList : GpuCommandList
             Com.End(_context, _disjoint);
         }
 
-        try
-        {
-            _present?.PresentFrame();
-        }
-        catch
-        {
-            ReleaseQueries();
-            throw;
-        }
-
         // 仅在设备已标记丢失或查询失败时才调用 GetDeviceRemovedReason，避免每帧无条件 COM 轮询。
         bool deviceLost = _device.IsLost;
 
+        // 事件查询必须在 Present 之前插入立即上下文并登记进 _inFlight：
+        // 1) Present 会刷新当前命令缓冲，把事件查询随本帧命令一并提交到 GPU（不滞留到下次 Flush）；
+        // 2) 即使 Present 抛异常或触发同步窗口重入，本帧已录制的上传块与查询仍受 _inFlight 追踪，
+        //    不会被异常路径的 Dispose 提前归还复用，也不会被 Resize 的 WaitIdle 漏等。
         IntPtr eventQuery = IntPtr.Zero;
         bool hasEvent = _device.RentEventQuery(out eventQuery);
         if (hasEvent) Com.End(_context, eventQuery);
@@ -317,7 +316,22 @@ internal sealed class D3D11CommandList : GpuCommandList
         _chunks.Clear();
         Submission = submission;
         _device.Track(submission);
-        if (deviceLost) _device.NotifyDeviceLost("the Direct3D 11 device was removed");
+
+        try
+        {
+            _present?.PresentFrame();
+        }
+        catch
+        {
+            if (_device.IsLost) submission.MarkDeviceLost();
+            throw;
+        }
+
+        if (deviceLost || _device.IsLost)
+        {
+            submission.MarkDeviceLost();
+            _device.NotifyDeviceLost("the Direct3D 11 device was removed");
+        }
         return submission;
     }
 
@@ -344,8 +358,33 @@ internal sealed class D3D11CommandList : GpuCommandList
         _pass?.Abandon();
         _pass = null;
         UnmapActiveChunk();
+
+        bool hadWork = _chunks.Count > 0 || _timestampStart != IntPtr.Zero;
+        if (_timestampStart != IntPtr.Zero && !_device.IsDisposed)
+        {
+            // 构造时已调用 Com.Begin(_context, _disjoint)，弃置时必须配对 End 避免下帧复用同一查询出错。
+            Com.End(_context, _timestampEnd);
+            Com.End(_context, _disjoint);
+        }
+
+        if (hadWork && !_device.IsDisposed && !_device.IsLost)
+        {
+            // 已直接录制到立即上下文的命令无法撤销：插入事件查询并交给 _inFlight 追踪，待 GPU 完成后再回收上传块与查询。
+            IntPtr eventQuery = IntPtr.Zero;
+            bool hasEvent = _device.RentEventQuery(out eventQuery);
+            if (hasEvent) Com.End(_context, eventQuery);
+            var abandoned = new D3D11Submission(
+                _device, _context, eventQuery,
+                _timestampStart, _timestampEnd, _disjoint,
+                _chunks.Count == 0 ? Array.Empty<UploadChunk>() : _chunks.ToArray());
+            _timestampStart = _timestampEnd = _disjoint = IntPtr.Zero;
+            if (!hasEvent) abandoned.MarkDeviceLost();
+            _chunks.Clear();
+            _device.Track(abandoned);
+            return;
+        }
+
         ReleaseQueries();
-        // 命令已经直接进入立即上下文，无法撤销；上传块仍是本命令私有，立即归还。
         foreach (var chunk in _chunks)
         {
             chunk.Used = 0;
@@ -476,10 +515,10 @@ internal sealed class D3D11RenderPass : GpuRenderPass
     public override void SetTexture(int slot, GpuTexture texture, GpuSamplerFilter filter = GpuSamplerFilter.Nearest)
     {
         var t = (D3D11Texture)texture;
-        if (t.Srv == IntPtr.Zero)
+        IntPtr srv = t.GetLiveShaderResourceView();
+        if (srv == IntPtr.Zero)
             throw new ArgumentException("The texture does not have a shader resource view.", nameof(texture));
         uint register = (uint)(2 + slot);
-        IntPtr srv = t.Srv;
         IntPtr sampler = _device.Sampler(filter);
         var context = Context;
         bool inCache = (uint)slot < (uint)_boundSrvs.Length;
@@ -595,11 +634,12 @@ internal sealed class D3D11RenderPass : GpuRenderPass
     {
         if (_ended) return;
         _ended = true;
-        // 解绑颜色附件：接在通道之后的 CopyTexture / DstCopy 可能以这张纹理为拷贝源，
-        // D3D11 不允许源资源仍绑定为渲染目标（下一次 BeginRenderPass 会重新绑定）。
-        IntPtr none = IntPtr.Zero;
-        unsafe { Com.OMSetRenderTargets(_context, 0, &none, IntPtr.Zero); }
-        _owner.PassEnded(this);
+        // 解绑颜色附件：接在通道之后的 CopyTexture / DstCopy / ResizeBuffers 可能要求纹理不再作为渲染目标绑定。
+        unsafe { Com.OMSetRenderTargets(_context, 0, null, IntPtr.Zero); }
+        var owner = _owner;
+        _owner = null!;
+        _target = null!;
+        owner?.PassEnded(this);
     }
 
     internal void Abandon() => End();

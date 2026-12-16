@@ -224,6 +224,16 @@ internal static class Com
     public static unsafe int GetData(IntPtr context, IntPtr async, void* data, uint size, uint flags) =>
         ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, void*, uint, uint, int>)Slot(context, D3D11Vtables.Context.GetData))(context, async, data, size, flags);
 
+    public static void ClearState(IntPtr context)
+    {
+        unsafe { ((delegate* unmanaged[Stdcall]<IntPtr, void>)Slot(context, D3D11Vtables.Context.ClearState))(context); }
+    }
+
+    public static void Flush(IntPtr context)
+    {
+        unsafe { ((delegate* unmanaged[Stdcall]<IntPtr, void>)Slot(context, D3D11Vtables.Context.Flush))(context); }
+    }
+
     // ---------------------------------------------------------------- IDXGISwapChain / DXGI
 
     public static int GetBuffer(IntPtr swapChain, uint buffer, ref Guid iid, out IntPtr surface)

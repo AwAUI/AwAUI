@@ -80,6 +80,95 @@ public sealed class D3D11Swapchain : GpuSwapchain
     internal static int ResolveAlphaMode(bool useComposition) =>
         useComposition ? D3D11Constants.DxgiAlphaModePremultiplied : D3D11Constants.DxgiAlphaModeIgnore;
 
+    internal static bool IsFlipSwapEffect(int swapEffect) =>
+        swapEffect == D3D11Constants.DxgiSwapEffectFlipDiscard
+        || swapEffect == D3D11Constants.DxgiSwapEffectFlipSequential;
+
+    /// <summary>
+    /// 计算交换链期望的 DXGI Scaling：
+    /// DirectComposition 合成交换链与传统 BitBlt（DISCARD）只支持 <c>DXGI_SCALING_STRETCH</c>；
+    /// HWND 翻转模型（FLIP_DISCARD / FLIP_SEQUENTIAL）优先使用 <c>DXGI_SCALING_NONE</c>，
+    /// 防止窗口拖拽缩放时 DWM 将旧后备缓冲等比拉伸，创建失败时再回退 <c>DXGI_SCALING_STRETCH</c>。
+    /// </summary>
+    internal static int ResolveScaling(bool useComposition, int swapEffect, bool preferNoScaling = true)
+    {
+        if (useComposition || !preferNoScaling)
+            return D3D11Constants.DxgiScalingStretch;
+        return IsFlipSwapEffect(swapEffect)
+            ? D3D11Constants.DxgiScalingNone
+            : D3D11Constants.DxgiScalingStretch;
+    }
+
+    internal static int ResolveHwndScaling(int swapEffect, bool preferNoScaling = true) =>
+        ResolveScaling(useComposition: false, swapEffect, preferNoScaling);
+
+    static readonly (int SwapEffect, int Scaling)[] s_hwndSwapchainCandidates =
+    [
+        (D3D11Constants.DxgiSwapEffectFlipDiscard, ResolveHwndScaling(D3D11Constants.DxgiSwapEffectFlipDiscard, preferNoScaling: true)),
+        (D3D11Constants.DxgiSwapEffectFlipDiscard, ResolveHwndScaling(D3D11Constants.DxgiSwapEffectFlipDiscard, preferNoScaling: false)),
+        (D3D11Constants.DxgiSwapEffectFlipSequential, ResolveHwndScaling(D3D11Constants.DxgiSwapEffectFlipSequential, preferNoScaling: true)),
+        (D3D11Constants.DxgiSwapEffectFlipSequential, ResolveHwndScaling(D3D11Constants.DxgiSwapEffectFlipSequential, preferNoScaling: false)),
+        (D3D11Constants.DxgiSwapEffectDiscard, ResolveHwndScaling(D3D11Constants.DxgiSwapEffectDiscard, preferNoScaling: true)),
+    ];
+
+    /// <summary>返回 HWND 交换链创建的回退候选序列：优先保持翻转模型（NONE → STRETCH），再降级交换效果。</summary>
+    internal static ReadOnlySpan<(int SwapEffect, int Scaling)> GetHwndSwapchainCandidates() => s_hwndSwapchainCandidates;
+
+    internal static DxgiSwapChainDesc1 BuildSwapChainDesc(
+        uint width,
+        uint height,
+        uint flipBuffers,
+        int swapEffect,
+        int scaling,
+        bool useComposition) => new()
+    {
+        Width = width,
+        Height = height,
+        Format = D3D11Constants.DxgiFormatB8G8R8A8Unorm,
+        Stereo = 0,
+        SampleDesc = new DxgiSampleDesc { Count = 1, Quality = 0 },
+        BufferUsage = D3D11Constants.DxgiUsageRenderTargetOutput,
+        // 翻转模型默认三缓冲（与 MaxFramesInFlight 对齐；可通过 AWAUI_D3D11_BUFFER_COUNT 覆盖）
+        BufferCount = swapEffect == D3D11Constants.DxgiSwapEffectDiscard ? 1u : flipBuffers,
+        Scaling = scaling,
+        SwapEffect = swapEffect,
+        AlphaMode = ResolveAlphaMode(useComposition),
+        Flags = 0,
+    };
+
+    internal delegate int TryCreateSwapChainCallback(in DxgiSwapChainDesc1 desc, out IntPtr swapChain);
+
+    internal static int TryCreateHwndSwapchain(
+        uint width,
+        uint height,
+        uint flipBuffers,
+        TryCreateSwapChainCallback createCallback,
+        out IntPtr swapChain,
+        out int chosenEffect,
+        out int chosenScaling)
+    {
+        var candidates = GetHwndSwapchainCandidates();
+        int last = D3D11Constants.DxgiErrorInvalidCall;
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            var (effect, scaling) = candidates[i];
+            var desc = BuildSwapChainDesc(width, height, flipBuffers, effect, scaling, useComposition: false);
+            int hr = createCallback(in desc, out IntPtr created);
+            if (hr >= 0 && created != IntPtr.Zero)
+            {
+                swapChain = created;
+                chosenEffect = effect;
+                chosenScaling = scaling;
+                return hr;
+            }
+            last = hr;
+        }
+        swapChain = IntPtr.Zero;
+        chosenEffect = 0;
+        chosenScaling = D3D11Constants.DxgiScalingStretch;
+        return last;
+    }
+
     unsafe void CreateSwapchain(PixelSize size)
     {
         uint width = (uint)(size.IsEmpty ? 1 : size.Width);
@@ -93,41 +182,25 @@ public sealed class D3D11Swapchain : GpuSwapchain
             _compositionUnavailable = true;
         }
 
-        ReadOnlySpan<int> effects =
-        [
-            D3D11Constants.DxgiSwapEffectFlipDiscard,
-            D3D11Constants.DxgiSwapEffectFlipSequential,
-            D3D11Constants.DxgiSwapEffectDiscard,
-        ];
-        int last = D3D11Constants.DxgiErrorInvalidCall;
-        for (int i = 0; i < effects.Length; i++)
+        int hr = TryCreateHwndSwapchain(
+            width,
+            height,
+            flipBuffers,
+            (in DxgiSwapChainDesc1 desc, out IntPtr created) =>
+            {
+                var local = desc;
+                return Com.CreateSwapChainForHwnd(_device.Factory, _device.Handle, _hwnd, &local, IntPtr.Zero, IntPtr.Zero, out created);
+            },
+            out _swapChain,
+            out _swapEffect,
+            out _);
+        if (hr >= 0 && _swapChain != IntPtr.Zero)
         {
-            var desc = new DxgiSwapChainDesc1
-            {
-                Width = width,
-                Height = height,
-                Format = D3D11Constants.DxgiFormatB8G8R8A8Unorm,
-                Stereo = 0,
-                SampleDesc = new DxgiSampleDesc { Count = 1, Quality = 0 },
-                BufferUsage = D3D11Constants.DxgiUsageRenderTargetOutput,
-                // 翻转模型默认三缓冲（与 MaxFramesInFlight 对齐；可通过 AWAUI_D3D11_BUFFER_COUNT 覆盖）
-                BufferCount = effects[i] == D3D11Constants.DxgiSwapEffectDiscard ? 1u : flipBuffers,
-                Scaling = D3D11Constants.DxgiScalingStretch,
-                SwapEffect = effects[i],
-                AlphaMode = ResolveAlphaMode(useComposition: false),
-                Flags = 0,
-            };
-            int hr = Com.CreateSwapChainForHwnd(_device.Factory, _device.Handle, _hwnd, &desc, IntPtr.Zero, IntPtr.Zero, out _swapChain);
-            if (hr >= 0 && _swapChain != IntPtr.Zero)
-            {
-                _swapEffect = effects[i];
-                _usingComposition = false;
-                return;
-            }
-            last = hr;
-            _swapChain = IntPtr.Zero;
+            _usingComposition = false;
+            return;
         }
-        ThrowPresentError(last, "create the D3D11 swapchain");
+        _swapChain = IntPtr.Zero;
+        ThrowPresentError(hr, "create the D3D11 swapchain");
     }
 
     unsafe bool TryCreateCompositionSwapchain(uint width, uint height, uint flipBuffers)
@@ -155,20 +228,13 @@ public sealed class D3D11Swapchain : GpuSwapchain
             int chosenEffect = 0;
             for (int i = 0; i < effects.Length; i++)
             {
-                var desc = new DxgiSwapChainDesc1
-                {
-                    Width = width,
-                    Height = height,
-                    Format = D3D11Constants.DxgiFormatB8G8R8A8Unorm,
-                    Stereo = 0,
-                    SampleDesc = new DxgiSampleDesc { Count = 1, Quality = 0 },
-                    BufferUsage = D3D11Constants.DxgiUsageRenderTargetOutput,
-                    BufferCount = flipBuffers,
-                    Scaling = D3D11Constants.DxgiScalingStretch,
-                    SwapEffect = effects[i],
-                    AlphaMode = ResolveAlphaMode(useComposition: true),
-                    Flags = 0,
-                };
+                var desc = BuildSwapChainDesc(
+                    width,
+                    height,
+                    flipBuffers,
+                    effects[i],
+                    ResolveScaling(useComposition: true, effects[i]),
+                    useComposition: true);
                 if (Com.CreateSwapChainForComposition(_device.Factory, _device.Handle, &desc, IntPtr.Zero, out swapChain) >= 0 && swapChain != IntPtr.Zero)
                 {
                     chosenEffect = effects[i];
@@ -210,9 +276,27 @@ public sealed class D3D11Swapchain : GpuSwapchain
         }
     }
 
+    void ReleaseBackBufferForResize(bool waitIdle = true)
+    {
+        // 1. 等待在途 GPU 提交完成，避免驱动（如 Intel Arc）仍在读写旧后备缓冲或刚释放的离屏纹理时
+        //    与 ResizeBuffers / SwapChain 销毁并发操作内部资源表。
+        if (waitIdle && !_device.IsLost && !_device.IsDisposed)
+            _device.WaitIdle();
+
+        // 2. 先解除立即上下文的渲染目标/深度模板与全部管线绑定，清除上下文对后备缓冲 RTV 与离屏 SRV 的内部引用。
+        _device.UnbindContextState();
+
+        // 3. 释放托管层持有的后备缓冲 ID3D11Texture2D 与 ID3D11RenderTargetView。
+        ReleaseTexture();
+
+        // 4. 必须调用 ID3D11DeviceContext::Flush()：D3D11 立即上下文对已 Release 的对象采用延迟销毁，
+        //    不 Flush 则 DXGI ResizeBuffers 仍可能看到残留内部引用并触发原生 AV。
+        _device.FlushContext();
+    }
+
     void ReleaseSwapchainResources()
     {
-        ReleaseTexture();
+        ReleaseBackBufferForResize(waitIdle: !_device.IsLost && !_device.IsDisposed);
         if (_dcompVisual != IntPtr.Zero)
         {
             _ = Com.DCompVisualSetContent(_dcompVisual, IntPtr.Zero);
@@ -236,16 +320,26 @@ public sealed class D3D11Swapchain : GpuSwapchain
     {
         if (_disposed) throw new ObjectDisposedException(nameof(D3D11Swapchain));
         if (size == _size) return;
-        _size = size;
-        ReleaseTexture();
-        if (size.IsEmpty) return;
+        if (size.IsEmpty)
+        {
+            _size = size;
+            ReleaseBackBufferForResize();
+            return;
+        }
+        ReleaseBackBufferForResize();
         if (_swapChain == IntPtr.Zero)
         {
             CreateSwapchain(size);
+            _size = size;
             return;
         }
         int hr = Com.ResizeBuffers(_swapChain, 0, (uint)size.Width, (uint)size.Height, 0 /* DXGI_FORMAT_UNKNOWN */, 0);
-        if (hr < 0) ThrowPresentError(hr, "resize the D3D11 swapchain");
+        if (hr < 0)
+        {
+            _size = default;
+            ThrowPresentError(hr, "resize the D3D11 swapchain");
+        }
+        _size = size;
     }
 
     public override GpuTexture? AcquireNextTexture()
@@ -292,7 +386,7 @@ public sealed class D3D11Swapchain : GpuSwapchain
     /// </summary>
     internal void PresentFrame()
     {
-        if (_swapChain == IntPtr.Zero)
+        if (_disposed || _swapChain == IntPtr.Zero)
         {
             ReleaseTexture();
             return;
@@ -305,7 +399,7 @@ public sealed class D3D11Swapchain : GpuSwapchain
         if (hr >= 0) _surface?.NotifyGpuFramePresented();
         if (hr < 0)
         {
-            ReleaseTexture();
+            ReleaseBackBufferForResize(waitIdle: false);
             ThrowPresentError(hr, "present the D3D11 swapchain");
         }
     }

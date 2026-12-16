@@ -82,7 +82,7 @@ public sealed unsafe class D3D11Device : GpuDevice
     bool _disposed;
     bool _lostNotified;
 
-    D3D11Device(IntPtr device, IntPtr context, IntPtr factory, string name, byte[] adapterLuid)
+    internal D3D11Device(IntPtr device, IntPtr context, IntPtr factory, string name, byte[] adapterLuid)
     {
         _device = device;
         _context = context;
@@ -591,6 +591,31 @@ public sealed unsafe class D3D11Device : GpuDevice
 
     internal bool IsLost => _lostNotified;
 
+    internal bool IsDisposed => _disposed;
+
+    internal int InFlightCount => _inFlight.Count;
+
+    /// <summary>
+    /// 解除立即上下文上的输出合并渲染目标/深度模板与全部管线绑定（<c>OMSetRenderTargets(0, null, null)</c> + <c>ClearState</c>）。
+    /// 必须在释放交换链后备缓冲 RTV 与调用 <c>ResizeBuffers</c> 之前执行。
+    /// </summary>
+    internal void UnbindContextState()
+    {
+        if (_disposed || _context == IntPtr.Zero) return;
+        Com.OMSetRenderTargets(_context, 0, null, IntPtr.Zero);
+        Com.ClearState(_context);
+    }
+
+    /// <summary>
+    /// 刷新立即上下文（<c>ID3D11DeviceContext::Flush</c>），强制 D3D11 执行延迟销毁队列，
+    /// 确保已 Release 的后备缓冲与 RTV 内部引用在 <c>IDXGISwapChain::ResizeBuffers</c> 之前彻底清零。
+    /// </summary>
+    internal void FlushContext()
+    {
+        if (_disposed || _context == IntPtr.Zero) return;
+        Com.Flush(_context);
+    }
+
     internal bool RentEventQuery(out IntPtr query)
     {
         if (_freeEventQueries.Count > 0)
@@ -946,6 +971,7 @@ public sealed unsafe class D3D11Device : GpuDevice
     {
         if (_disposed) return;
         WaitIdle();
+        UnbindContextState();
         _disposed = true;
         foreach (var chunk in _freeChunks) ReleaseChunk(chunk);
         _freeChunks.Clear();
@@ -964,6 +990,7 @@ public sealed unsafe class D3D11Device : GpuDevice
         }
         _reusablePass = null;
         ReleaseState();
+        if (_context != IntPtr.Zero) Com.Flush(_context);
         Com.Release(_factory);
         Com.Release(_context);
         Com.Release(_device);
@@ -1005,46 +1032,78 @@ internal sealed class D3D11Buffer : GpuBuffer
 
 internal sealed class D3D11Texture : GpuTexture
 {
-    readonly IntPtr _ownedNtHandle;
+    IntPtr _handle;
+    IntPtr _srv;
+    IntPtr _rtv;
+    IntPtr _keyedMutex;
+    IntPtr _ownedNtHandle;
+    readonly long _backBufferGeneration;
 
     public D3D11Texture(IntPtr handle, IntPtr srv, IntPtr rtv, int width, int height,
         GpuTextureFormat format, int physicalFormat, GpuTextureUsage usage,
         IntPtr keyedMutex = default, IntPtr ownedNtHandle = default, long backBufferGeneration = 0)
         : base(width, height, format, usage)
     {
-        Handle = handle;
-        Srv = srv;
-        Rtv = rtv;
+        _handle = handle;
+        _srv = srv;
+        _rtv = rtv;
         _backBufferGeneration = backBufferGeneration;
         PhysicalFormat = physicalFormat;
-        KeyedMutex = keyedMutex;
+        _keyedMutex = keyedMutex;
         _ownedNtHandle = ownedNtHandle;
     }
 
-    public IntPtr Handle { get; }
-    public IntPtr Srv { get; }
-    readonly long _backBufferGeneration;
-    public IntPtr Rtv { get; }
+    public IntPtr Handle => _handle;
+    public IntPtr Srv => _srv;
+    public IntPtr Rtv => _rtv;
+    public IntPtr KeyedMutex => _keyedMutex;
+
+    internal IntPtr GetLiveHandle()
+    {
+        ThrowIfReleased();
+        return _handle;
+    }
+
+    internal IntPtr GetLiveShaderResourceView()
+    {
+        ThrowIfReleased();
+        return _srv;
+    }
 
     internal IntPtr GetLiveRenderTargetView()
     {
+        ThrowIfReleased();
+        return _rtv;
+    }
+
+    void ThrowIfReleased()
+    {
         if (IsDisposed)
             throw new ObjectDisposedException(nameof(D3D11Texture), _backBufferGeneration == 0
-                ? "The D3D11 render target has been released."
+                ? $"The D3D11 texture ({Width}x{Height}) has been released."
                 : $"The D3D11 swapchain back buffer (generation {_backBufferGeneration}, {Width}x{Height}) has been released.");
-        return Rtv;
     }
-    public IntPtr KeyedMutex { get; }
 
     /// <summary>实际 DXGI 格式（与 <see cref="D3D11Mappings.ToPhysicalDxgiFormat"/> 一致）。</summary>
     public int PhysicalFormat { get; }
 
     protected override void Release()
     {
-        Com.Release(KeyedMutex);
-        Com.Release(Rtv);
-        Com.Release(Srv);
-        Com.Release(Handle);
-        if (_ownedNtHandle != IntPtr.Zero) D3D11Native.CloseHandle(_ownedNtHandle);
+        IntPtr keyedMutex = _keyedMutex;
+        IntPtr rtv = _rtv;
+        IntPtr srv = _srv;
+        IntPtr handle = _handle;
+        IntPtr ownedNtHandle = _ownedNtHandle;
+        _keyedMutex = IntPtr.Zero;
+        _rtv = IntPtr.Zero;
+        _srv = IntPtr.Zero;
+        _handle = IntPtr.Zero;
+        _ownedNtHandle = IntPtr.Zero;
+
+        Com.Release(keyedMutex);
+        Com.Release(rtv);
+        Com.Release(srv);
+        Com.Release(handle);
+        if (ownedNtHandle != IntPtr.Zero) D3D11Native.CloseHandle(ownedNtHandle);
     }
 }

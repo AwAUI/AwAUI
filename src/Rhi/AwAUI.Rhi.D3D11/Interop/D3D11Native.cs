@@ -88,6 +88,7 @@ internal static class D3D11Constants
 
     public const uint DxgiUsageRenderTargetOutput = 0x20;
     public const int DxgiScalingStretch = 0;
+    public const int DxgiScalingNone = 1;
     public const int DxgiSwapEffectDiscard = 0;
     public const int DxgiSwapEffectFlipSequential = 3;
     public const int DxgiSwapEffectFlipDiscard = 4;

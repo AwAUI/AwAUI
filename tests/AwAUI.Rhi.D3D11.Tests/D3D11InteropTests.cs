@@ -21,9 +21,17 @@ public class D3D11InteropTests
             GpuTextureFormat.Bgra8Unorm, D3D11Constants.DxgiFormatB8G8R8A8Unorm,
             GpuTextureUsage.RenderTarget, backBufferGeneration: 17);
         texture.Dispose();
-        var error = Assert.Throws<ObjectDisposedException>(() => texture.GetLiveRenderTargetView());
-        Assert.Contains("generation 17", error.Message);
-        Assert.Contains("480x300", error.Message);
+        Assert.Equal(IntPtr.Zero, texture.Handle);
+        Assert.Equal(IntPtr.Zero, texture.Srv);
+        Assert.Equal(IntPtr.Zero, texture.Rtv);
+        Assert.Equal(IntPtr.Zero, texture.KeyedMutex);
+        var rtvError = Assert.Throws<ObjectDisposedException>(() => texture.GetLiveRenderTargetView());
+        Assert.Contains("generation 17", rtvError.Message);
+        Assert.Contains("480x300", rtvError.Message);
+        var srvError = Assert.Throws<ObjectDisposedException>(() => texture.GetLiveShaderResourceView());
+        Assert.Contains("generation 17", srvError.Message);
+        var handleError = Assert.Throws<ObjectDisposedException>(() => texture.GetLiveHandle());
+        Assert.Contains("generation 17", handleError.Message);
     }
 
     [Fact]
@@ -91,6 +99,8 @@ public class D3D11InteropTests
         Assert.Equal(49, D3D11Vtables.Context.CopyStructureCount);
         Assert.Equal(50, D3D11Vtables.Context.ClearRenderTargetView);
         Assert.Equal(58, D3D11Vtables.Context.ExecuteCommandList);
+        Assert.Equal(110, D3D11Vtables.Context.ClearState);
+        Assert.Equal(111, D3D11Vtables.Context.Flush);
 
         // IDXGISwapChain（IDXGIDeviceSubObject 的 GetDevice 在 7）
         Assert.Equal(7, D3D11Vtables.SwapChain.GetDevice);
@@ -129,10 +139,131 @@ public class D3D11InteropTests
     }
 
     [Fact]
+    public void Swapchain_scaling_prefers_none_for_hwnd_flip_and_stretch_for_composition_and_discard()
+    {
+        // HWND 翻转模型优先 DXGI_SCALING_NONE，防止拖拽缩放时 DWM 拉伸旧帧
+        Assert.Equal(D3D11Constants.DxgiScalingNone, D3D11Swapchain.ResolveHwndScaling(D3D11Constants.DxgiSwapEffectFlipDiscard));
+        Assert.Equal(D3D11Constants.DxgiScalingNone, D3D11Swapchain.ResolveHwndScaling(D3D11Constants.DxgiSwapEffectFlipSequential));
+        Assert.Equal(D3D11Constants.DxgiScalingStretch, D3D11Swapchain.ResolveHwndScaling(D3D11Constants.DxgiSwapEffectFlipDiscard, preferNoScaling: false));
+        Assert.Equal(D3D11Constants.DxgiScalingStretch, D3D11Swapchain.ResolveHwndScaling(D3D11Constants.DxgiSwapEffectFlipSequential, preferNoScaling: false));
+
+        // 传统 DISCARD 与 DirectComposition 合成交换链只支持 DXGI_SCALING_STRETCH
+        Assert.Equal(D3D11Constants.DxgiScalingStretch, D3D11Swapchain.ResolveHwndScaling(D3D11Constants.DxgiSwapEffectDiscard));
+        Assert.Equal(D3D11Constants.DxgiScalingStretch, D3D11Swapchain.ResolveScaling(useComposition: true, D3D11Constants.DxgiSwapEffectFlipDiscard));
+        Assert.Equal(D3D11Constants.DxgiScalingStretch, D3D11Swapchain.ResolveScaling(useComposition: true, D3D11Constants.DxgiSwapEffectFlipSequential));
+
+        var compDesc = D3D11Swapchain.BuildSwapChainDesc(
+            1280, 720, 3u,
+            D3D11Constants.DxgiSwapEffectFlipDiscard,
+            D3D11Swapchain.ResolveScaling(useComposition: true, D3D11Constants.DxgiSwapEffectFlipDiscard),
+            useComposition: true);
+        Assert.Equal(D3D11Constants.DxgiScalingStretch, compDesc.Scaling);
+        Assert.Equal(D3D11Constants.DxgiAlphaModePremultiplied, compDesc.AlphaMode);
+        Assert.Equal(3u, compDesc.BufferCount);
+    }
+
+    [Fact]
+    public void Hwnd_swapchain_creation_falls_back_from_scaling_none_to_stretch_before_downgrading_swap_effect()
+    {
+        var attempts = new System.Collections.Generic.List<(int Effect, int Scaling, uint Buffers, int Alpha)>();
+        var fakeHandle = new IntPtr(0x1234);
+
+        int hr = D3D11Swapchain.TryCreateHwndSwapchain(
+            960, 540, 3u,
+            (in DxgiSwapChainDesc1 desc, out IntPtr created) =>
+            {
+                attempts.Add((desc.SwapEffect, desc.Scaling, desc.BufferCount, desc.AlphaMode));
+                if (desc.SwapEffect == D3D11Constants.DxgiSwapEffectFlipDiscard && desc.Scaling == D3D11Constants.DxgiScalingStretch)
+                {
+                    created = fakeHandle;
+                    return D3D11Constants.S_OK;
+                }
+                created = IntPtr.Zero;
+                return D3D11Constants.DxgiErrorInvalidCall;
+            },
+            out IntPtr swapChain,
+            out int chosenEffect,
+            out int chosenScaling);
+
+        Assert.Equal(D3D11Constants.S_OK, hr);
+        Assert.Equal(fakeHandle, swapChain);
+        Assert.Equal(D3D11Constants.DxgiSwapEffectFlipDiscard, chosenEffect);
+        Assert.Equal(D3D11Constants.DxgiScalingStretch, chosenScaling);
+        Assert.Equal(2, attempts.Count);
+        Assert.Equal((D3D11Constants.DxgiSwapEffectFlipDiscard, D3D11Constants.DxgiScalingNone, 3u, D3D11Constants.DxgiAlphaModeIgnore), attempts[0]);
+        Assert.Equal((D3D11Constants.DxgiSwapEffectFlipDiscard, D3D11Constants.DxgiScalingStretch, 3u, D3D11Constants.DxgiAlphaModeIgnore), attempts[1]);
+    }
+
+    [Fact]
+    public void Hwnd_swapchain_creation_falls_back_through_flip_sequential_to_discard_with_stretch_only()
+    {
+        var attempts = new System.Collections.Generic.List<(int Effect, int Scaling, uint Buffers)>();
+        var fakeHandle = new IntPtr(0x5678);
+
+        int hr = D3D11Swapchain.TryCreateHwndSwapchain(
+            800, 600, 3u,
+            (in DxgiSwapChainDesc1 desc, out IntPtr created) =>
+            {
+                attempts.Add((desc.SwapEffect, desc.Scaling, desc.BufferCount));
+                if (desc.SwapEffect == D3D11Constants.DxgiSwapEffectDiscard)
+                {
+                    created = fakeHandle;
+                    return D3D11Constants.S_OK;
+                }
+                created = IntPtr.Zero;
+                return D3D11Constants.DxgiErrorInvalidCall;
+            },
+            out IntPtr swapChain,
+            out int chosenEffect,
+            out int chosenScaling);
+
+        Assert.Equal(D3D11Constants.S_OK, hr);
+        Assert.Equal(fakeHandle, swapChain);
+        Assert.Equal(D3D11Constants.DxgiSwapEffectDiscard, chosenEffect);
+        Assert.Equal(D3D11Constants.DxgiScalingStretch, chosenScaling);
+        Assert.Equal(
+            [
+                (D3D11Constants.DxgiSwapEffectFlipDiscard, D3D11Constants.DxgiScalingNone, 3u),
+                (D3D11Constants.DxgiSwapEffectFlipDiscard, D3D11Constants.DxgiScalingStretch, 3u),
+                (D3D11Constants.DxgiSwapEffectFlipSequential, D3D11Constants.DxgiScalingNone, 3u),
+                (D3D11Constants.DxgiSwapEffectFlipSequential, D3D11Constants.DxgiScalingStretch, 3u),
+                (D3D11Constants.DxgiSwapEffectDiscard, D3D11Constants.DxgiScalingStretch, 1u),
+            ],
+            attempts);
+    }
+
+    [Fact]
+    public void Hwnd_swapchain_creation_returns_last_error_when_all_candidates_fail()
+    {
+        const int customError = unchecked((int)0x887A0022);
+        int calls = 0;
+
+        int hr = D3D11Swapchain.TryCreateHwndSwapchain(
+            640, 480, 2u,
+            (in DxgiSwapChainDesc1 _, out IntPtr created) =>
+            {
+                calls++;
+                created = IntPtr.Zero;
+                return calls == D3D11Swapchain.GetHwndSwapchainCandidates().Length ? customError : D3D11Constants.DxgiErrorInvalidCall;
+            },
+            out IntPtr swapChain,
+            out int chosenEffect,
+            out int chosenScaling);
+
+        Assert.Equal(customError, hr);
+        Assert.Equal(IntPtr.Zero, swapChain);
+        Assert.Equal(0, chosenEffect);
+        Assert.Equal(D3D11Constants.DxgiScalingStretch, chosenScaling);
+        Assert.Equal(D3D11Swapchain.GetHwndSwapchainCandidates().Length, calls);
+    }
+
+    [Fact]
     public void Vtable_slots_are_strictly_increasing()
     {
         Assert.True(D3D11Vtables.Device.CreateBuffer < D3D11Vtables.Device.GetImmediateContext);
         Assert.True(D3D11Vtables.Context.GetDevice < D3D11Vtables.Context.ExecuteCommandList);
+        Assert.True(D3D11Vtables.Context.ExecuteCommandList < D3D11Vtables.Context.ClearState);
+        Assert.True(D3D11Vtables.Context.ClearState < D3D11Vtables.Context.Flush);
         Assert.True(D3D11Vtables.SwapChain.GetDevice < D3D11Vtables.SwapChain.GetLastPresentCount);
         Assert.True(D3D11Vtables.DxgiObject.GetParent < D3D11Vtables.DxgiDevice.GetAdapter);
         Assert.True(D3D11Vtables.DxgiAdapter.GetDesc < D3D11Vtables.Factory2.CreateSwapChainForHwnd);
@@ -204,6 +335,8 @@ public class D3D11InteropTests
         Assert.Equal(new Guid("a04bfb29-08ef-43d6-a49c-a9bdbdcbe686"), D3D11Iids.Id3D11Device1);
         Assert.Equal(new Guid("9d8e1289-d7b3-465f-8126-250e349af85d"), D3D11Iids.IdxgiKeyedMutex);
         Assert.Equal(0x20u, D3D11Constants.DxgiUsageRenderTargetOutput);
+        Assert.Equal(0, D3D11Constants.DxgiScalingStretch);
+        Assert.Equal(1, D3D11Constants.DxgiScalingNone);
         Assert.Equal(4, D3D11Constants.DxgiSwapEffectFlipDiscard);
         Assert.Equal(3, D3D11Constants.DxgiSwapEffectFlipSequential);
         Assert.Equal(0, D3D11Constants.DxgiSwapEffectDiscard);
