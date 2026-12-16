@@ -134,4 +134,7 @@ public sealed class GpuCapabilities
 
     /// <summary>是否支持 <see cref="GpuBlendState.Max"/> 混合状态（用于 R8 覆盖率图层联合渲染半透明描边）。</summary>
     public bool SupportsMaxBlend { get; }
+
+    /// <summary>支持按批次共享裁剪、颜色与半径的紧凑圆实例流。</summary>
+    public bool SupportsCircleRuns { get; init; }
 }

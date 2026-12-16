@@ -26,6 +26,7 @@ internal sealed class FrameEncoder : IDisposable
     GpuCommandList _commands = null!;
     GpuBufferRange _instances;
     GpuBufferRange _perspectiveInstances;
+    GpuBufferRange _circleInstances;
     GpuBufferRange _clipShapes;
     long _frame;
 
@@ -81,7 +82,11 @@ internal sealed class FrameEncoder : IDisposable
         uploaded += perspectiveInstances.Length;
         // 着色器只在实例引用时读裁剪形状数组，但槽位必须绑定：没有形状时绑定实例缓冲
         var clips = MemoryMarshal.AsBytes(graph.ClipShapes);
-        var fallbackBuffer = _instances.Buffer is not null ? _instances : _perspectiveInstances;
+        var circles = MemoryMarshal.AsBytes(graph.CircleData);
+        _circleInstances = circles.IsEmpty ? default : commands.Upload(circles);
+        uploaded += circles.Length;
+        var fallbackBuffer = _instances.Buffer is not null ? _instances
+            : _perspectiveInstances.Buffer is not null ? _perspectiveInstances : _circleInstances;
         _clipShapes = clips.Length > 0 ? commands.Upload(clips) : fallbackBuffer;
         uploaded += clips.Length;
         UploadBytes = uploaded;
@@ -118,7 +123,7 @@ internal sealed class FrameEncoder : IDisposable
                     _consumedFrames.Add(graph.FallbackConsumedFrames[i]);
             }
             _commands = null!;
-            _instances = _perspectiveInstances = _clipShapes = default;
+            _instances = _perspectiveInstances = _circleInstances = _clipShapes = default;
         }
     }
 
@@ -213,7 +218,7 @@ internal sealed class FrameEncoder : IDisposable
         public bool HasPipeline, HasUniforms;
         public GpuPipelineKind Pipeline;
         public GpuBlendState Blend;
-        public int BoundInstanceKind; // 0 = 未绑定，1 = Quad 实例，2 = PerspectiveQuad 实例
+        public int BoundInstanceKind; // 0 = 未绑定，1 = Quad 实例，2 = PerspectiveQuad 实例，3 = CircleRun 实例
         public GpuTexture? Coverage, Lut, Clip, Dst;
         public Vector4 DstOrigin;
     }
@@ -312,10 +317,15 @@ internal sealed class FrameEncoder : IDisposable
                 {
                     if (draw.Lut is ExternalSurfaceRef ext && !ext.Acquired) continue;
                     var pass = st.Pass ??= BeginPass(texture, ref st);
-                    int wantBuffer = draw.Pipeline == GpuPipelineKind.PerspectiveQuad ? 2 : 1;
+                    int wantBuffer = draw.Pipeline switch
+                    {
+                        GpuPipelineKind.PerspectiveQuad => 2,
+                        GpuPipelineKind.CircleRun => 3,
+                        _ => 1,
+                    };
                     if (st.BoundInstanceKind != wantBuffer)
                     {
-                        var range = wantBuffer == 2 ? _perspectiveInstances : _instances;
+                        var range = wantBuffer switch { 2 => _perspectiveInstances, 3 => _circleInstances, _ => _instances };
                         if (range.Buffer is not null) pass.SetBuffer(GpuQuadUniforms.InstanceSlot, range);
                         st.BoundInstanceKind = wantBuffer;
                     }

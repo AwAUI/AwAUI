@@ -72,6 +72,8 @@ public enum GpuPipelineKind : byte
     PerspectiveQuad,
     /// <summary>液态玻璃专用滤镜管线（仅在支持特化管线时使用）。</summary>
     QuadGlass,
+    /// <summary>每批 3 个 float4（裁剪、预乘颜色、半径），随后每实例 1 个 float4（设备空间 LTRB）。</summary>
+    CircleRun,
 }
 
 /// <summary>固定功能混合状态。片元着色器输出预乘颜色。</summary>

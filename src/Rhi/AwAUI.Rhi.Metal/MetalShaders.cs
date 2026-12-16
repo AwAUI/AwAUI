@@ -9,6 +9,8 @@ namespace AwAUI.Rhi.Metal;
 /// </summary>
 internal static partial class MetalShaders
 {
+    public const string CircleVertex = "circle_vertex";
+    public const string CircleFragment = "circle_fragment";
     public const string VertexFunction = "quad_vertex";
     public const string FragmentFunction = "quad_fragment";
     public const string FragmentFastFunction = "quad_fragment_fast";
@@ -219,6 +221,36 @@ static float roundRectCoverage(float4 r, float4 rx, float4 ry, float2 p)
     float dist = k1 * (k1 - 1.0) / k2;
     float2 n = g / k2;
     return min(base, halfPlaneCoverage(n, -dist));
+}
+
+// One float4 per circle; base_instance points just past the shared batch header.
+struct CircleOut {
+    float4 position [[position]];
+    float4 shape [[flat]];
+    float4 color [[flat]];
+    float2 radius [[flat]];
+};
+
+vertex CircleOut circle_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], uint first [[base_instance]],
+                               const device float4* stream [[buffer(0)]], constant QuadUniforms& u [[buffer(1)]])
+{
+    float4 clip = stream[first - 3];
+    float4 shape = stream[iid];
+    float2 lo = max(floor(shape.xy), clip.xy);
+    float2 hi = min(ceil(shape.zw), clip.zw);
+    float2 p = float2((vid & 1u) ? hi.x : lo.x, (vid & 2u) ? hi.y : lo.y);
+    CircleOut o;
+    o.position = float4((p.x - u.target.x) * u.target.z - 1.0, 1.0 - (p.y - u.target.y) * u.target.w, 0.0, 1.0);
+    o.shape = shape;
+    o.color = stream[first - 2];
+    o.radius = stream[first - 1].xy;
+    return o;
+}
+
+fragment float4 circle_fragment(CircleOut in [[stage_in]], constant QuadUniforms& u [[buffer(1)]])
+{
+    float2 p = in.position.xy + u.target.xy;
+    return in.color * roundRectCoverage(in.shape, float4(in.radius.x), float4(in.radius.y), p);
 }
 
 static float applyAliasing(float cov, uint paintBits)

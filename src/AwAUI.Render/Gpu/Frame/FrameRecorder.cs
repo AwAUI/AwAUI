@@ -215,6 +215,7 @@ internal sealed partial class FrameRecorder
     readonly bool _supportsSpecializedPipelines;
     readonly bool _supportsPerspectiveQuad;
     readonly bool _supportsCapsuleQuad;
+    readonly bool _supportsCircleRuns;
     readonly bool _supportsMaxBlend;
     readonly int _maxTextureSize;
 
@@ -235,6 +236,7 @@ internal sealed partial class FrameRecorder
         _supportsSpecializedPipelines = capabilities?.SupportsSpecializedPipelines ?? false;
         _supportsPerspectiveQuad = capabilities?.SupportsPerspectiveQuad ?? false;
         _supportsCapsuleQuad = capabilities?.SupportsCapsuleQuad ?? false;
+        _supportsCircleRuns = capabilities?.SupportsCircleRuns ?? false;
         _supportsMaxBlend = capabilities?.SupportsMaxBlend ?? false;
         _maxTextureSize = capabilities?.MaxTextureSize > 0 ? capabilities.MaxTextureSize : 8192;
     }
@@ -584,7 +586,7 @@ internal sealed partial class FrameRecorder
     {
         reason = _rasterizer.Work > _workBudget ? $"Frame exceeded the work limit of {_workBudget} rasterized pixel operations"
             : _instancePixels > (RasterContext.WorkBudgetOverride is { } o ? o << 4 : MaxInstancePixelsPerFrame) ? "Frame exceeded the work limit for GPU fill"
-            : (_graph.InstanceCount + _graph.PerspectiveInstanceCount) >= MaxInstancesPerFrame ? $"Frame exceeded the work limit of {MaxInstancesPerFrame} instances"
+            : _graph.TotalInstanceCount >= MaxInstancesPerFrame ? $"Frame exceeded the work limit of {MaxInstancesPerFrame} instances"
             : "";
         return reason.Length > 0;
     }
@@ -599,7 +601,7 @@ internal sealed partial class FrameRecorder
         }
         if ((_rasterizer.Work > _workBudget
                 || _instancePixels > maxInstancePixels
-                || _graph.InstanceCount + _graph.PerspectiveInstanceCount >= MaxInstancesPerFrame)
+                || _graph.TotalInstanceCount >= MaxInstancesPerFrame)
             && OverBudget(out var reason))
         {
             if (!_budgetReported) Degrade(reason + "; the rest of the frame was skipped.");
@@ -696,6 +698,12 @@ internal sealed partial class FrameRecorder
                     var brush = reader.GetBrush(c.Paint);
                     float r = c.Radius;
                     var centers = reader.GetPoints();
+                    if (c.Paint.IsSolid && c.Paint.BlendMode == BlendMode.SrcOver && IsPositiveScaleTranslate(_state.Ctm)
+                        && !_state.Clip.HasMask && _cachedBackdropTarget is null)
+                    {
+                        if (!FillSolidCircleRun(centers, r, c.Paint, aa, maxInstancePixels)) break replay;
+                        break;
+                    }
                     for (int i = 0; i < centers.Length; i++)
                     {
                         if (i != 0 && !ConsumeDrawBudget(maxInstancePixels)) break replay;
@@ -1920,7 +1928,7 @@ internal sealed partial class FrameRecorder
         int runMinX = int.MaxValue, runMinY = int.MaxValue, runMaxX = int.MinValue, runMaxY = int.MinValue;
         long addedPixels = 0;
         long maxInstancePixels = RasterContext.WorkBudgetOverride is { } ov ? ov << 4 : MaxInstancePixelsPerFrame;
-        int maxQuadInstances = MaxInstancesPerFrame - _graph.PerspectiveInstanceCount;
+        int maxQuadInstances = MaxInstancesPerFrame - _graph.PerspectiveInstanceCount - _graph.CircleCount;
 
         while (true)
         {

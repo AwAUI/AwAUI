@@ -608,6 +608,12 @@ internal sealed partial class RasterContext
                     var c = reader.Read<FillBatchCmd>();
                     var rects = reader.GetRects();
                     var brush = reader.GetBrush(c.Paint);
+                    if (aa && brush is null && c.Paint.BlendMode == BlendMode.SrcOver && !_state.Clip.HasMask
+                        && _state.Ctm.IsScaleTranslate() && Kernels.Active != SimdTier.Scalar && Vector.IsHardwareAccelerated)
+                    {
+                        if (!FillRectBatch(rects, c.Paint)) break replay;
+                        break;
+                    }
                     for (int i = 0; i < rects.Length; i++)
                     {
                         if (i != 0 && !ConsumeDrawBudget()) break replay;
@@ -621,6 +627,13 @@ internal sealed partial class RasterContext
                     var brush = reader.GetBrush(c.Paint);
                     float r = c.Radius;
                     var centers = reader.GetPoints();
+                    if (centers.Length >= 8 && r is >= 1 and <= 32 && r == MathF.Truncate(r)
+                        && _state.Ctm.IsIdentity && !_state.Clip.HasMask && brush is null
+                        && c.Paint.BlendMode == BlendMode.SrcOver)
+                    {
+                        if (!FillCircleBatch(centers, (int)r, c.Paint, aa)) break replay;
+                        break;
+                    }
                     for (int i = 0; i < centers.Length; i++)
                     {
                         if (i != 0 && !ConsumeDrawBudget()) break replay;

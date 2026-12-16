@@ -16,6 +16,37 @@ public class GpuBackendTests
 
     public GpuBackendTests(ITestOutputHelper output) => _output = output;
 
+    [MetalFact]
+    public void Solid_circle_run_matches_individual_instances_with_overlap_and_clip()
+    {
+        lock (MetalTestSupport.Lock)
+        {
+            var points = Enumerable.Range(0, 1100).Select(i => new Point(i % 77 * 1.25f - 8, i / 77 * 5.5f)).ToArray();
+            var paint = new Paint(Color.Parse("#0e6fd342"));
+            using var target = (GpuRenderTarget)MetalTestSupport.Backend.CreateOffscreenTarget(new PixelSize(96, 80), 1);
+            byte[] Render(bool batch)
+            {
+                var list = Scene(dc =>
+                {
+                    dc.ClipRect(new Rect(4, 4, 80, 60), false);
+                    dc.FillRect(new Rect(0, 0, 48, 48), Color.Black);
+                    if (batch) dc.FillCircles(points, 2.75f, paint);
+                    else foreach (var p in points) dc.FillCircle(p, 2.75f, paint);
+                    dc.FillRect(new Rect(6, 5, 10, 12), Color.White);
+                    // 不同的批头、非零 baseInstance，以及从常规四边形切回紧凑圆的绑定。
+                    dc.Translate(3.5f, 1);
+                    if (batch) dc.FillCircles(points.AsSpan(0, 96), 1.5f, Color.Black);
+                    else foreach (var p in points.AsSpan(0, 96)) dc.FillCircle(p, 1.5f, Color.Black);
+                });
+                target.Render(list, new RenderOptions(Color.White));
+                target.WaitForGpu();
+                using var image = Read(target);
+                return image.ToRgbaUnpremultiplied();
+            }
+            Assert.True(Render(false).AsSpan().SequenceEqual(Render(true)));
+        }
+    }
+
     static DisplayList Scene(Action<DrawingContext> draw)
     {
         var dc = new DrawingContext();

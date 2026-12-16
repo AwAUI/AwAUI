@@ -59,6 +59,7 @@ public sealed class MetalDevice : GpuDevice
     readonly IntPtr _queue;
     readonly IntPtr _library;
     readonly IntPtr _vertexFunction;
+    readonly IntPtr _circleVertex, _circleFragment;
     readonly IntPtr _fragmentFunction;
     readonly IntPtr _fragmentFastFunction;
     readonly IntPtr _fragmentFilterFunction;
@@ -131,6 +132,8 @@ public sealed class MetalDevice : GpuDevice
             {
                 throw new GpuException("Metal precompiled library unavailable and runtime MSL compilation is disabled.");
             }
+            _circleVertex = TryNewFunction(MetalShaders.CircleVertex);
+            _circleFragment = TryNewFunction(MetalShaders.CircleFragment);
             _fragmentFastFunction = TryNewFunction(MetalShaders.FragmentFastFunction);
             _fragmentFilterFunction = TryNewFunction(MetalShaders.FragmentFilterFunction);
             _fragmentGlassFunction = TryNewFunction(MetalShaders.FragmentGlassFunction);
@@ -150,7 +153,10 @@ public sealed class MetalDevice : GpuDevice
             supportsSpecializedPipelines: hasSpecialized,
             supportsPerspectiveQuad: hasPerspective,
             supportsCapsuleQuad: true,
-            supportsMaxBlend: true);
+            supportsMaxBlend: true)
+        {
+            SupportsCircleRuns = _circleVertex != IntPtr.Zero && _circleFragment != IntPtr.Zero,
+        };
         // PerspectiveQuad 管线按需延迟构建（Pipeline() 首次访问时创建并写入归档），避免常规 2D 窗口冷启动编译 4 个 3D PSO。
     }
 
@@ -672,10 +678,12 @@ public sealed class MetalDevice : GpuDevice
         try
         {
             bool isPerspective = kind == GpuPipelineKind.PerspectiveQuad;
-            SendVoid(desc, Sel("setVertexFunction:"), isPerspective ? _perspectiveVertexFunction : _vertexFunction);
+            SendVoid(desc, Sel("setVertexFunction:"), isPerspective ? _perspectiveVertexFunction
+                : kind == GpuPipelineKind.CircleRun ? _circleVertex : _vertexFunction);
             var frag = kind switch
             {
                 GpuPipelineKind.PerspectiveQuad => _perspectiveFragmentFunction,
+                GpuPipelineKind.CircleRun => _circleFragment,
                 GpuPipelineKind.QuadFast when _fragmentFastFunction != IntPtr.Zero => _fragmentFastFunction,
                 GpuPipelineKind.QuadFilter when _fragmentFilterFunction != IntPtr.Zero => _fragmentFilterFunction,
                 GpuPipelineKind.QuadGlass => _fragmentGlassFunction,
@@ -868,6 +876,8 @@ public sealed class MetalDevice : GpuDevice
         _freeChunkBytes = 0;
         foreach (var s in _samplers) Release(s);
         Release(_vertexFunction);
+        if (_circleVertex != IntPtr.Zero) Release(_circleVertex);
+        if (_circleFragment != IntPtr.Zero) Release(_circleFragment);
         Release(_fragmentFunction);
         if (_perspectiveVertexFunction != IntPtr.Zero) Release(_perspectiveVertexFunction);
         if (_perspectiveFragmentFunction != IntPtr.Zero) Release(_perspectiveFragmentFunction);

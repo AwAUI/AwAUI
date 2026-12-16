@@ -115,6 +115,48 @@ public sealed class DrawingSurfaceAndCustomImeTests
     }
 
     [Fact]
+    public void Surface_tiles_update_only_intersections_and_preserve_other_pixels()
+    {
+        var reference = new Ref<Element>();
+        var cells = new List<Rect>();
+        var color = Color.Black;
+        var h = new PipelineHarness(new DrawingSurface
+        {
+            Ref = reference, TileSize = 32, Style = "width: 80px; height: 64px;",
+            DrawTile = (context, tile) =>
+            {
+                cells.Add(tile);
+                context.DrawingContext.FillRect(context.ContentBox, color);
+            },
+        });
+        Assert.Equal(6, cells.Count);
+        var e = Assert.IsType<DrawingSurfaceElement>(reference.Current);
+        cells.Clear();
+        color = Color.White;
+        e.InvalidatePaint(new Rect(32, 0, 32, 32));
+        h.Frame();
+        Assert.Equal(new Rect(32, 0, 32, 32), Assert.Single(cells));
+        using (var image = h.Render())
+        {
+            Assert.Equal(Color.Black, image.GetPixel(31, 2));
+            Assert.Equal(Color.White, image.GetPixel(32, 2));
+            Assert.Equal(Color.Black, image.GetPixel(64, 2));
+        }
+        cells.Clear();
+        e.InvalidatePaint(new Rect(63, 31, 4, 4));
+        e.InvalidatePaint(new Rect(0, 0, 5, 5));
+        h.Frame();
+        Assert.Equal(5, cells.Count);
+        cells.Clear();
+        e.InvalidatePaint(new Rect(80, 20, 1, 2));
+        h.Frame();
+        Assert.Empty(cells);
+        e.InvalidatePaint();
+        h.Frame();
+        Assert.Equal(6, cells.Count);
+    }
+
+    [Fact]
     public void Repainting_a_surface_only_notifies_when_its_size_changes()
     {
         var surface = new Ref<Element>();

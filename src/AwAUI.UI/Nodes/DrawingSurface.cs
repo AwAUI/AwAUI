@@ -67,7 +67,7 @@ public readonly struct DrawingSurfacePaintContext
 ///    适合流式折行 Markdown 段落、比例列宽表格与虚拟化视口，消除首帧测量抖动；
 /// 2) 当 <see cref="AlwaysRepaint"/> 为 false（默认）且 <see cref="PaintVersion"/> 未变时，父组件重建不会触发重录，
 ///    便于代码编辑器将背景、文本、装饰、光标拆为独立图层，光标闪烁仅重绘光标层；
-/// 3) 可通过 <see cref="DrawingSurfaceElement.InvalidatePaint"/> / <see cref="DrawingSurfaceElement.InvalidateLayout"/> 跳过组件重建直接标脏。
+/// 3) 可通过 <see cref="DrawingSurfaceElement.InvalidatePaint()"/> / <see cref="DrawingSurfaceElement.InvalidateLayout"/> 跳过组件重建直接标脏。
 /// </para>
 /// </summary>
 public sealed class DrawingSurface : ElementNode
@@ -84,6 +84,16 @@ public sealed class DrawingSurface : ElementNode
 
     /// <summary>矢量与文本绘制回调，在 UI 线程绘制录制阶段执行。</summary>
     public Action<DrawingSurfacePaintContext>? Draw { get; set; }
+
+    /// <summary>
+    /// 可选分块绘制，设置时优先于 Draw。矩形与 ContentBox 同坐标系，自动裁剪到块内。
+    /// 只绘制与区域相交的内容（包括描边和阴影）；移动时同时失效新旧区域。
+    /// 依赖跨块背景采样、滤镜或非局部状态的内容应使用 Draw。
+    /// </summary>
+    public Action<DrawingSurfacePaintContext, Rect>? DrawTile { get; set; }
+
+    /// <summary>分块边长（逻辑像素），默认 256。超大画布自动增大以限制缓存块数。</summary>
+    public int TileSize { get; set; } = 256;
 
     /// <summary>可选固有宽度（仅在未提供 <see cref="Measure"/> 且 CSS 未指定宽度时生效）。</summary>
     public float? Width { get; set; }
@@ -121,16 +131,17 @@ public sealed class DrawingSurface : ElementNode
         bool measureChanged = first || !ReferenceEquals(old!.Measure, Measure) || !ReferenceEquals(old.Baseline, Baseline)
             || old.LayoutVersion != LayoutVersion || old.Width != Width || old.Height != Height;
         bool drawChanged = first || AlwaysRepaint || !ReferenceEquals(old!.Draw, Draw)
-            || old.PaintVersion != PaintVersion || old.ClipToBounds != ClipToBounds;
+            || old.PaintVersion != PaintVersion || old.ClipToBounds != ClipToBounds
+            || !ReferenceEquals(old.DrawTile, DrawTile) || old.TileSize != TileSize;
 
-        e.Configure(Measure, Baseline, Draw, Width, Height, ClipToBounds, OnContentBoxChanged, measureChanged, drawChanged);
+        e.Configure(Measure, Baseline, Draw, DrawTile, TileSize, Width, Height, ClipToBounds, OnContentBoxChanged, measureChanged, drawChanged);
         if (first || !ReferenceEquals(old!.TextInputClient, TextInputClient))
             e.CustomTextInputClient = TextInputClient;
     }
 }
 
 /// <summary><see cref="DrawingSurface"/> 背后的保留元素，支持命令式局部失效与尺寸查询。</summary>
-public sealed class DrawingSurfaceElement : ReplacedElement
+public sealed partial class DrawingSurfaceElement : ReplacedElement
 {
     readonly SurfaceContent _content;
     readonly SurfaceMeasure _customMeasure;
@@ -161,11 +172,25 @@ public sealed class DrawingSurfaceElement : ReplacedElement
     public TextEngine? TextEngine => Root?.TextEngine;
 
     /// <summary>直接标脏本图层重绘（不触发布局，不重建组件）。</summary>
-    public void InvalidatePaint() => MarkDirty(ElementDirtyFlags.Paint);
+    public void InvalidatePaint()
+    {
+        _content.Tiles?.InvalidateAll();
+        MarkDirty(ElementDirtyFlags.Paint);
+    }
+
+    /// <summary>使与脏区相交的块失效；坐标系与 LastContentBox 相同。未开启分块时整面重绘。</summary>
+    public void InvalidatePaint(Rect damage)
+    {
+        if (!damage.IsFinite) { InvalidatePaint(); return; }
+        if (damage.IsEmpty) return;
+        if (_content.Tiles is { } tiles && !tiles.Invalidate(damage)) return;
+        MarkDirty(ElementDirtyFlags.Paint);
+    }
 
     /// <summary>直接标脏本元素重新测量布局并重绘（不重建组件）。</summary>
     public void InvalidateLayout()
     {
+        _content.Tiles?.InvalidateAll();
         _measureVersion++;
         MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
     }
@@ -195,6 +220,8 @@ public sealed class DrawingSurfaceElement : ReplacedElement
         Func<DrawingSurfaceMeasureContext, Size>? measure,
         Func<Size, float>? baseline,
         Action<DrawingSurfacePaintContext>? draw,
+        Action<DrawingSurfacePaintContext, Rect>? drawTile,
+        int tileSize,
         float? width,
         float? height,
         bool clipToBounds,
@@ -210,6 +237,14 @@ public sealed class DrawingSurfaceElement : ReplacedElement
         _fixedWidth = width;
         _fixedHeight = height;
         _content.Draw = draw;
+        if (drawTile is null) _content.Tiles = null;
+        else
+        {
+            var tiles = _content.Tiles ??= new TileCache();
+            tiles.Draw = drawTile;
+            tiles.Size = Math.Max(1, tileSize);
+            if (measureChanged || drawChanged) tiles.InvalidateAll();
+        }
         _content.ClipToBounds = clipToBounds;
         _content.Natural = new Size(Clean(width ?? 0f), Clean(height ?? 0f));
 
@@ -263,6 +298,7 @@ public sealed class DrawingSurfaceElement : ReplacedElement
         readonly DrawingSurfaceElement _owner;
         public TextEngine? TextEngine;
         public Action<DrawingSurfacePaintContext>? Draw;
+        public TileCache? Tiles;
         public bool ClipToBounds = true;
         public Size Natural;
         public Rect LastContentBox;
@@ -277,11 +313,13 @@ public sealed class DrawingSurfaceElement : ReplacedElement
             _owner.ScheduleContentBoxNotificationIfChanged(contentBox, scale);
             var draw = Draw;
             var te = TextEngine;
-            if (draw is null || te is null || contentBox.Width <= 0 || contentBox.Height <= 0) return;
+            if ((draw is null && Tiles is null) || te is null || contentBox.IsEmpty || !contentBox.IsFinite) return;
             bool clipped = ClipToBounds && BeginContentClip(dc, contentBox, style, _owner, needRect: true);
             try
             {
-                draw(new DrawingSurfacePaintContext(dc, contentBox, te, style, scale));
+                var context = new DrawingSurfacePaintContext(dc, contentBox, te, style, scale);
+                if (Tiles is { } tiles) tiles.Paint(in context);
+                else draw!(context);
             }
             finally
             {

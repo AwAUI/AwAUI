@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using AwAUI.Graphics.Interop;
 using AwAUI.Render.Rhi;
 
@@ -44,6 +45,32 @@ internal sealed class FrameGraph
     public int InstanceCount { get; private set; }
 
     public ReadOnlySpan<GpuQuadInstance> Instances => new(_instances, 0, InstanceCount);
+
+    Vector4[] _circleData = [];
+    int _circleWords;
+    public int CircleCount { get; private set; }
+    public int TotalInstanceCount => InstanceCount + PerspectiveInstanceCount + CircleCount;
+    public ReadOnlySpan<Vector4> CircleData => _circleData.AsSpan(0, _circleWords);
+
+    public Span<Vector4> BeginCircles(int capacity, Vector4 clip, Vector4 color, Vector4 radius)
+    {
+        int required = checked(_circleWords + 3 + capacity);
+        if (required > _circleData.Length) Array.Resize(ref _circleData, Math.Max(required, 2 * _circleData.Length));
+        var span = _circleData.AsSpan(_circleWords, 3 + capacity);
+        span[0] = clip;
+        span[1] = color;
+        span[2] = radius;
+        return span[3..];
+    }
+
+    public DrawFrameOp EndCircles(int count, PixelRect bounds)
+    {
+        int first = _circleWords + 3;
+        _circleWords = first + count;
+        CircleCount += count;
+        return RentDrawOp(first, count, default, default, null, GpuBlendState.PremultipliedOver,
+            null, GpuPipelineKind.CircleRun, bounds);
+    }
 
     public int PerspectiveInstanceCount { get; private set; }
 
@@ -108,6 +135,7 @@ internal sealed class FrameGraph
     {
         InstanceCount = 0;
         PerspectiveInstanceCount = 0;
+        _circleWords = CircleCount = 0;
         ClipShapeCount = 0;
         _needsReorder = false;
         Main.Reset(mainRect, null);
@@ -220,6 +248,29 @@ internal sealed class FrameGraph
     }
 
     /// <summary>在实例数组末尾就地预留槽位返回引用（不重复清零），调用方负责写入着色器读取的全部字段。</summary>
+    // 写入 FrameEncoder 上传的同一块内存。调用者仅提交经过裁剪的有效前缀。
+    public Span<GpuQuadInstance> GetInstanceSpan(int count)
+    {
+        int required = checked(InstanceCount + count);
+        if (required > _instances.Length)
+        {
+            int capacity = Math.Max(required, _instances.Length * 2);
+            Array.Resize(ref _instances, capacity);
+            Array.Resize(ref _nextInstance, capacity);
+        }
+        return _instances.AsSpan(InstanceCount, count);
+    }
+
+    public void CommitInstanceRun(int count, DrawFrameOp draw, PixelRect bounds)
+    {
+        int first = InstanceCount;
+        InstanceCount += count;
+        _nextInstance[InstanceCount - 1] = -1;
+        // 新 draw 已包含第一个实例；旧 draw 从当前批次的首实例开始追加。
+        if (draw.Last == first) { first++; count--; }
+        if (count > 0) AppendContiguousRunToDrawOp(draw, first, count, bounds);
+    }
+
     public ref GpuQuadInstance ReserveUninit(out int index)
     {
         if (InstanceCount == _instances.Length)
@@ -315,7 +366,7 @@ internal sealed class FrameGraph
         var ops = target.Ops;
         for (int i = 0; i < ops.Count; i++)
         {
-            if (ops[i] is not DrawFrameOp draw || draw.Pipeline == GpuPipelineKind.PerspectiveQuad) continue;
+            if (ops[i] is not DrawFrameOp draw || draw.Pipeline is GpuPipelineKind.PerspectiveQuad or GpuPipelineKind.CircleRun) continue;
             int start = cursor;
             int idx = draw.First;
             int count = draw.Count;

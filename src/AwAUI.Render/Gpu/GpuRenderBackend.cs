@@ -291,7 +291,7 @@ public sealed class GpuRenderBackend : RenderBackend
         {
             RecordTime = record,
             EncodeTime = total - record,
-            Instances = _graph.InstanceCount + _graph.PerspectiveInstanceCount,
+            Instances = _graph.TotalInstanceCount,
             Layers = _graph.Layers.Count,
             DrawCalls = _encoder.DrawCalls,
             RenderPasses = _encoder.RenderPasses,
@@ -360,7 +360,7 @@ public sealed class GpuRenderBackend : RenderBackend
             {
                 RecordTime = record,
                 EncodeTime = total - record,
-                Instances = _graph.InstanceCount,
+                Instances = _graph.TotalInstanceCount,
                 Layers = layerCount,
                 DrawCalls = drawCalls,
                 RenderPasses = renderPasses,

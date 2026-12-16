@@ -51,6 +51,34 @@ public sealed class PrimitiveBatchRenderTests
     }
 
     [Fact]
+    public void Mixed_pixel_phases_and_narrow_subpixel_bars_match_scalar_geometry()
+    {
+        Point[] points = [new(-1, 1), new(12, 9), new(12.25f, 8), new(13, 9), new(5, 30),
+            new(9.5f, 32), new(27, 24), new(39, 31), new(50, 35), new(63, 24)];
+        Rect[] rects = [new(0.25f, 2, 7.5f, 21), new(5.5f, 3.25f, 0.375f, 28.125f),
+            new(9, 5, 12, 32), new(9.5f, 2, 31.5f, 33.5f), new(15.75f, 20, 41, 17)];
+        var paint = new Paint(Color.Parse("#ab3148a8"));
+        byte[] Record(bool batch)
+        {
+            using var dc = new DrawingContext();
+            dc.ClipRect(new Rect(2, 3, 58, 40), antiAlias: false);
+            if (batch)
+            {
+                dc.FillRects(rects, paint);
+                dc.FillCircles(points, 5, paint);
+            }
+            else
+            {
+                foreach (var rect in rects) dc.FillRect(rect, paint);
+                foreach (var point in points) dc.FillCircle(point, 5, paint);
+            }
+            using var bitmap = Golden.Render(dc.Finish(), 64, 48);
+            return bitmap.ToRgbaUnpremultiplied();
+        }
+        Assert.True(Record(false).AsSpan().SequenceEqual(Record(true)));
+    }
+
+    [Fact]
     public void Ellipse_and_batches_emit_native_gpu_instances()
     {
         using var atlas = new MaskAtlas(null);
