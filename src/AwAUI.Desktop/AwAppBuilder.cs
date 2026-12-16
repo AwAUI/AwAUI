@@ -253,7 +253,10 @@ public sealed class AwAppBuilder : IDisposable
         return this;
     }
 
-    /// <summary>宿主创建完成后的额外配置（例如挂接主题或帧事件），可多次调用按顺序执行。</summary>
+    /// <summary>
+    /// 宿主创建完成后的额外配置（例如挂接主题或帧事件），可多次调用按顺序执行。
+    /// 在窗口内容登记之后、挂载帧之前运行：此时组件树尚未构建，主题与样式表直接作用于首帧。
+    /// </summary>
     public AwAppBuilder ConfigureHost(Action<UIHost> configure)
     {
         ThrowIfDisposed();
@@ -312,9 +315,7 @@ public sealed class AwAppBuilder : IDisposable
         ThrowIfDisposed();
         if (root is null) throw new ArgumentNullException(nameof(root));
 
-        var host = AwApp.CreateHost(EnsurePlatform(), _options, EnsureRenderer(), EnsureTextEngine(), root, _styleSheets.ToArray());
-        ConfigureHostInstance(host);
-        return host;
+        return AwApp.CreateHost(EnsurePlatform(), _options, EnsureRenderer(), EnsureTextEngine(), root, ConfigureHostInstance, _styleSheets.ToArray());
     }
 
     /// <summary>

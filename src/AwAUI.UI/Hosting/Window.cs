@@ -689,8 +689,9 @@ public sealed class Window
         foreach (var sheet in Styles)
             if (sheet is not null) host.AddStyleSheet(sheet);
 
-        if (_content is not null) host.Mount(_content);
-        lifetime.OnHostReady(host);
+        // 宿主配置（主题、DevTools、服务容器）在挂载帧之前运行，首帧直接按最终样式构建
+        if (_content is not null) host.Mount(_content, lifetime.OnHostReady);
+        else lifetime.OnHostReady(host);
 
         if (owner is not null)
         {
