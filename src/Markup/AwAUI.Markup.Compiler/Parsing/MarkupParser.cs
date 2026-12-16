@@ -297,21 +297,11 @@ internal sealed class MarkupParser
     {
         int start = _pos;
         int body = start + 4;
-        if (PeekAt(body) == '>' || (PeekAt(body) == '-' && PeekAt(body + 1) == '>'))
+        int end = HtmlCommentEnd(body, out int contentEnd);
+        if (end >= 0)
         {
-            _pos = PeekAt(body) == '>' ? body + 1 : body + 2;
-            return new CommentSyntax(TextSpan.FromBounds(start, _pos), "", true, isHtml: true);
-        }
-        int dash = _s.IndexOf("--", body, StringComparison.Ordinal);
-        while (dash >= 0)
-        {
-            int close = PeekAt(dash + 2) == '>' ? dash + 3 : PeekAt(dash + 2) == '!' && PeekAt(dash + 3) == '>' ? dash + 4 : -1;
-            if (close >= 0)
-            {
-                _pos = close;
-                return new CommentSyntax(TextSpan.FromBounds(start, _pos), _s.Substring(body, dash - body), true, isHtml: true);
-            }
-            dash = _s.IndexOf("--", dash + 1, StringComparison.Ordinal);
+            _pos = end;
+            return new CommentSyntax(TextSpan.FromBounds(start, end), _s.Substring(body, contentEnd - body), true, isHtml: true);
         }
         _diag.Error(DiagnosticCodes.UnbalancedDelimiter, new TextSpan(start, 4), "注释 <!-- 缺少配对的 -->");
         _pos = _s.Length;
@@ -1373,6 +1363,44 @@ internal sealed class MarkupParser
 
     // ---------------------------------------------------------------- 控制流
 
+    int HtmlCommentEnd(int body, out int contentEnd)
+    {
+        contentEnd = body;
+        if (PeekAt(body) == '>') return body + 1;
+        if (PeekAt(body) == '-' && PeekAt(body + 1) == '>') return body + 2;
+        int dash = _s.IndexOf("--", body, StringComparison.Ordinal);
+        while (dash >= 0)
+        {
+            contentEnd = dash;
+            if (PeekAt(dash + 2) == '>') return dash + 3;
+            if (PeekAt(dash + 2) == '!' && PeekAt(dash + 3) == '>') return dash + 4;
+            dash = _s.IndexOf("--", dash + 1, StringComparison.Ordinal);
+        }
+        return -1;
+    }
+
+    // 只前瞻，不消费普通兄弟节点，也不提前报告未闭合注释。
+    int SkipBranchTrivia(int pos)
+    {
+        while (true)
+        {
+            pos = SkipWhitespace(pos);
+            if (IsHtmlCommentStart(pos))
+            {
+                int end = HtmlCommentEnd(pos + 4, out _);
+                if (end < 0) return pos;
+                pos = end;
+            }
+            else if (PeekAt(pos) == '@' && PeekAt(pos + 1) == '*')
+            {
+                int end = _s.IndexOf("*@", pos + 2, StringComparison.Ordinal);
+                if (end < 0) return pos;
+                pos = end + 2;
+            }
+            else return pos;
+        }
+    }
+
     IfSyntax ParseIf()
     {
         int start = _pos;
@@ -1385,7 +1413,7 @@ internal sealed class MarkupParser
         while (true)
         {
             int save = _pos;
-            int p = SkipWhitespace(_pos);
+            int p = SkipBranchTrivia(_pos);
             if (!MatchKeyword(p, "else"))
             {
                 _pos = save;

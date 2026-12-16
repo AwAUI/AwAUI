@@ -25,6 +25,35 @@ public class HtmlCommentAndEnumTests
 
     // ------------------------------------------------------------ HTML 注释
 
+    [Theory]
+    [InlineData("<!-- step -->")]
+    [InlineData("@* step *@")]
+    [InlineData("<!-- a --!> \n @* b *@<!-- c -->")]
+    public void Comments_between_branches_keep_one_conditional(string gap)
+    {
+        string source = "@if (a) { <text>A</text> }" + gap + "else if (b) { <text>B</text> }" + gap + "else { <text>C</text> }";
+        var chain = Single<IfSyntax>(ParseClean(source));
+        Assert.Equal(new[] { IfBranchKind.If, IfBranchKind.ElseIf, IfBranchKind.Else }, chain.Branches.Select(b => b.BranchKind));
+        Assert.Equal(source.Length, chain.Span.End);
+        Assert.Equal(source.IndexOf("else if", StringComparison.Ordinal), chain.Branches[1].Span.Start);
+    }
+
+    [Fact]
+    public void Comment_without_following_else_stays_a_sibling()
+    {
+        Assert.Contains("Comment html \" keep \"", Tree("@if (a) { <div/> }<!-- keep --><span/>"));
+    }
+
+    [Theory]
+    [InlineData("<!-- missing")]
+    [InlineData("@* missing")]
+    public void Incomplete_branch_comment_is_diagnosed_once(string comment)
+    {
+        const string prefix = "@if (a) { <div/> }";
+        var d = Assert.Single(Compile(prefix + comment).Diagnostics, x => x.Code == DiagnosticCodes.UnbalancedDelimiter);
+        Assert.Equal(prefix.Length, d.Span.Start);
+    }
+
     [Fact]
     public void Html_comments_parse_as_comments_inside_elements()
     {
