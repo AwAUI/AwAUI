@@ -13,6 +13,7 @@
     <Compile Include="../Shared/LinuxDBusNotificationService.cs" Link="Shared/LinuxDBusNotificationService.cs" />
     <Compile Include="../Shared/LinuxDBusMenuModel.cs" Link="Shared/LinuxDBusMenuModel.cs" />
     <Compile Include="../Shared/LinuxNativeMenuBar.cs" Link="Shared/LinuxNativeMenuBar.cs" />
+    <Compile Include="../Shared/LinuxDiagnosticsLog.cs" Link="Shared/LinuxDiagnosticsLog.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />

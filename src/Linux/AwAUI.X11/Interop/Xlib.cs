@@ -25,6 +25,10 @@ internal static unsafe class Xlib
     [DllImport(Lib, ExactSpelling = true)] public static extern ulong XBlackPixel(IntPtr display, int screen);
     [DllImport(Lib, ExactSpelling = true)] public static extern int XImageByteOrder(IntPtr display);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr XResourceManagerString(IntPtr display);
+    /// <summary><c>char* XServerVendor(Display*)</c>: owned by Xlib, do not free (diagnostics).</summary>
+    [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr XServerVendor(IntPtr display);
+    /// <summary><c>int XVendorRelease(Display*)</c> (diagnostics).</summary>
+    [DllImport(Lib, ExactSpelling = true)] public static extern int XVendorRelease(IntPtr display);
     [DllImport(Lib, ExactSpelling = true)] public static extern int XScreenCount(IntPtr display);
     [DllImport(Lib, ExactSpelling = true)] public static extern int XDisplayWidth(IntPtr display, int screen);
     [DllImport(Lib, ExactSpelling = true)] public static extern int XDisplayHeight(IntPtr display, int screen);

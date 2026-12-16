@@ -88,7 +88,8 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
             Screen = XDefaultScreen(_display);
             Root = XRootWindow(_display, Screen);
             Visual = X11Visual.Choose(_display, Screen, Root);
-            Scale = ReadScale(_display);
+            Scale = ReadScale(_display, out string scaleSource);
+            ScaleSource = scaleSource;
             _connectionFd = XConnectionNumber(_display);
 
             WmProtocols = InternAtom(_display, "WM_PROTOCOLS");
@@ -128,6 +129,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
             _preferences = new X11SettingsPreference(_display, Root, Scale);
             _screens = new X11Screens(this);
             _dispatcher = new X11Dispatcher();
+            try { LogStartupDiagnostics(displayName!); } catch { /* diagnostics are best-effort */ }
         }
         catch
         {
@@ -162,6 +164,12 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
 
     /// <summary>逻辑像素到设备像素的缩放：AWAUI_SCALE 环境变量，否则 Xft.dpi / 96，默认 1。</summary>
     public double Scale { get; }
+
+    /// <summary>Where <see cref="Scale"/> came from: <c>AWAUI_SCALE</c>, <c>Xft.dpi=N</c> or <c>default</c> (diagnostics).</summary>
+    internal string ScaleSource { get; }
+
+    /// <summary>XInput2 negotiation result for diagnostics, e.g. <c>2.2 (opcode 131)</c> or why XI2 is off.</summary>
+    internal string Input2Status { get; private set; } = "not initialized";
 
     /// <summary>帧之间的最小间隔（默认 60Hz）。X11 后端尚无垂直同步（Present 扩展），以单调时钟限速。</summary>
     public TimeSpan FrameInterval { get; set; } = TimeSpan.FromTicks(TimeSpan.TicksPerSecond / 60);
@@ -511,55 +519,128 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     void InitInput2()
     {
         Input2Available = false;
-        if (Environment.GetEnvironmentVariable("AWAUI_X11_XI2") == "0") return;
+        if (Environment.GetEnvironmentVariable("AWAUI_X11_XI2") == "0") { Input2Status = "disabled by AWAUI_X11_XI2=0"; return; }
         try
         {
             int opcode = 0, firstEvent = 0, firstError = 0;
             var name = Z("XInputExtension");
             fixed (byte* p = name)
-                if (XQueryExtension(_display, p, &opcode, &firstEvent, &firstError) == 0) return;
+                if (XQueryExtension(_display, p, &opcode, &firstEvent, &firstError) == 0) { Input2Status = "XInputExtension not present"; return; }
             int major = 2, minor = 2;
-            if (Xi.XIQueryVersion(_display, &major, &minor) != 0 || major < 2) return;
+            if (Xi.XIQueryVersion(_display, &major, &minor) != 0 || major < 2)
+            {
+                Input2Status = string.Create(CultureInfo.InvariantCulture, $"server XInput {major}.{minor} < 2.0");
+                return;
+            }
             Input2Opcode = opcode;
             Input2Minor = minor;
             _input2Devices = X11Input2Devices.Query(_display);
             Input2Available = true;
-            SelectInput2HierarchyEvents();
+            string hierarchy = SelectInput2HierarchyEvents();
+            Input2Status = string.Create(CultureInfo.InvariantCulture,
+                $"{major}.{minor} (opcode {opcode}, devices {_input2Devices.Count}, hierarchy {hierarchy})");
         }
-        catch (DllNotFoundException) { }
-        catch (EntryPointNotFoundException) { }
+        catch (DllNotFoundException) { Input2Status = "libXi.so.6 not found"; }
+        catch (EntryPointNotFoundException) { Input2Status = "libXi.so.6 missing entry points"; }
     }
 
-    void SelectInput2HierarchyEvents()
+    string SelectInput2HierarchyEvents()
     {
-        byte* mask = stackalloc byte[2];
+        // XI_HierarchyChanged is only meaningful (and only accepted by the server) for XIAllDevices.
+        byte* mask = stackalloc byte[X11Input2Logic.MaskLength(Xi.XIHierarchyChanged)];
+        new Span<byte>(mask, X11Input2Logic.MaskLength(Xi.XIHierarchyChanged)).Clear();
         Xi.SetMask(mask, Xi.XIHierarchyChanged);
-        var eventMask = new Xi.XIEventMask { deviceid = Xi.XIAllDevices, mask_len = 2, mask = mask };
-        try { Xi.XISelectEvents(_display, Root, &eventMask, 1); }
-        catch (DllNotFoundException) { Input2Available = false; }
-        catch (EntryPointNotFoundException) { Input2Available = false; }
+        var eventMask = new Xi.XIEventMask { deviceid = Xi.XIAllDevices, mask_len = X11Input2Logic.MaskLength(Xi.XIHierarchyChanged), mask = mask };
+        try
+        {
+            int error = SelectInput2Checked(Root, &eventMask);
+            return error == 0 ? "ok" : DescribeXError(error);
+        }
+        catch (DllNotFoundException) { Input2Available = false; return "libXi.so.6 not found"; }
+        catch (EntryPointNotFoundException) { Input2Available = false; return "libXi.so.6 missing entry points"; }
     }
 
-    /// <summary>Select XI2 touch, pen/motion and button events for a newly created window. BadWindow/BadValue is non-fatal.</summary>
-    internal bool SelectInput2(ulong window)
+    /// <summary>
+    /// Selects XI2 pointer (button / motion) and, with XI 2.2, touch events for a newly created window.
+    /// <para>
+    /// Selection is on <see cref="Xi.XIAllMasterDevices"/>: every physical event is reported once, by its master pointer
+    /// (<c>deviceid</c> = master, <c>sourceid</c> = the slave that generated it). Selecting <see cref="Xi.XIAllDevices"/>
+    /// would additionally deliver the same event from the slave device, i.e. every press / release / motion twice.
+    /// Valuator classes (pressure, smooth-scroll) are looked up by <c>sourceid</c>; the master carries the current slave's
+    /// classes (XI2proto "DeviceChanged / SlaveSwitch"), so valuator numbers in master events match the slave's.
+    /// </para>
+    /// <para>
+    /// <c>XISelectEvents</c> only queues the request; BadValue / BadWindow / BadAccess arrive asynchronously. The selection is
+    /// therefore made under <see cref="XErrors.Trap"/> + <c>XSync</c>. When the touch selection is rejected the pointer-only
+    /// mask is retried; when that also fails this returns false and the window must keep using core input
+    /// (the server then still delivers core ButtonPress / MotionNotify, because no XI2 selection exists on the window).
+    /// </para>
+    /// </summary>
+    internal bool SelectInput2(ulong window, out string detail)
     {
-        if (!Input2Available) return false;
-        byte* mask = stackalloc byte[3];
-        Xi.SetMask(mask, Xi.XIButtonPress);
-        Xi.SetMask(mask, Xi.XIButtonRelease);
-        Xi.SetMask(mask, Xi.XIMotion);
-        if (Input2Minor >= 2)
+        if (!Input2Available) { detail = "core input (XI2 unavailable: " + Input2Status + ")"; return false; }
+        bool touch = Input2Minor >= 2;
+        try
         {
-            Xi.SetMask(mask, Xi.XITouchBegin);
-            Xi.SetMask(mask, Xi.XITouchUpdate);
-            Xi.SetMask(mask, Xi.XITouchEnd);
+            int error = SelectInput2Pointer(window, touch);
+            if (error == 0)
+            {
+                detail = touch ? "XI2 master pointer + touch" : "XI2 master pointer (no touch: XI < 2.2)";
+                return true;
+            }
+            if (touch)
+            {
+                int pointerOnly = SelectInput2Pointer(window, includeTouch: false);
+                if (pointerOnly == 0)
+                {
+                    detail = "XI2 master pointer (touch selection rejected: " + DescribeXError(error) + ")";
+                    return true;
+                }
+                error = pointerOnly;
+            }
+            detail = "core input (XI2 selection rejected: " + DescribeXError(error) + ")";
+            return false;
         }
-        var eventMask = new Xi.XIEventMask { deviceid = Xi.XIAllDevices, mask_len = 3, mask = mask };
-        try { return Xi.XISelectEvents(_display, window, &eventMask, 1) == 0; }
         catch (DllNotFoundException) { Input2Available = false; }
         catch (EntryPointNotFoundException) { Input2Available = false; }
+        detail = "core input (libXi unusable)";
         return false;
     }
+
+    int SelectInput2Pointer(ulong window, bool includeTouch)
+    {
+        byte* mask = stackalloc byte[4];
+        int length = X11Input2Logic.BuildPointerEventMask(new Span<byte>(mask, 4), includeTouch);
+        var eventMask = new Xi.XIEventMask { deviceid = Xi.XIAllMasterDevices, mask_len = length, mask = mask };
+        return SelectInput2Checked(window, &eventMask);
+    }
+
+    /// <summary>XISelectEvents + XSync under an error trap. Returns 0 on success, the X error code, or -2 for a client-side failure.</summary>
+    int SelectInput2Checked(ulong window, Xi.XIEventMask* eventMask)
+    {
+        XErrors.Trap();
+        int status, error;
+        try
+        {
+            status = Xi.XISelectEvents(_display, window, eventMask, 1);
+            XSync(_display, 0); // round trip: any BadValue / BadWindow / BadAccess for the request has now been handled
+        }
+        finally
+        {
+            error = XErrors.Untrap();
+        }
+        if (error != 0) return error;
+        return status == 0 ? 0 : -2;
+    }
+
+    static string DescribeXError(int code) => code switch
+    {
+        -2 => "XISelectEvents failed client-side",
+        2 => "BadValue",
+        3 => "BadWindow",
+        10 => "BadAccess",
+        _ => "X error " + code.ToString(CultureInfo.InvariantCulture),
+    };
 
     bool HandleInput2Event(XEvent* ev)
     {
@@ -611,8 +692,8 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     {
         if (!ShmAvailable) return;
         ShmAvailable = false;
-        if (Environment.GetEnvironmentVariable("AWAUI_X11_DEBUG") == "1")
-            Console.Error.WriteLine("[AwAUI.X11] MIT-SHM disabled, falling back to XPutImage: " + reason);
+        // LinuxDiagnosticsLog mirrors to stderr under AWAUI_X11_DEBUG=1 (the previous behaviour) and to AWAUI_LINUX_LOG
+        LinuxDiagnosticsLog.Write("AwAUI.X11", "MIT-SHM disabled, falling back to XPutImage: " + reason);
     }
 
     // ---------------------------------------------------------------- 输入法
@@ -768,18 +849,58 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
 
     // ---------------------------------------------------------------- DPI
 
-    static double ReadScale(IntPtr display)
+    static double ReadScale(IntPtr display, out string source)
     {
         var env = Environment.GetEnvironmentVariable("AWAUI_SCALE");
         if (!string.IsNullOrEmpty(env) && double.TryParse(env, NumberStyles.Float, CultureInfo.InvariantCulture, out var forced) && forced > 0)
+        {
+            source = "AWAUI_SCALE";
             return forced;
+        }
         var rms = (byte*)XResourceManagerString(display);
         if (rms != null)
         {
             double? dpi = ParseXftDpi(ReadLatin1(rms));
-            if (dpi is double d && d > 0) return d / 96.0;
+            if (dpi is double d && d > 0)
+            {
+                source = "Xft.dpi=" + d.ToString(CultureInfo.InvariantCulture);
+                return d / 96.0;
+            }
         }
+        source = rms == null ? "default (no RESOURCE_MANAGER)" : "default (no Xft.dpi)";
         return 1.0;
+    }
+
+    // ---------------------------------------------------------------- 诊断
+
+    /// <summary>One-shot startup facts for <c>AWAUI_LINUX_LOG</c> (issue: input / scaling / presentation triage on X11 and XWayland).</summary>
+    void LogStartupDiagnostics(string displayName)
+    {
+        if (!LinuxDiagnosticsLog.IsEnabled) return;
+        string vendor = "?";
+        int release = 0;
+        bool xwayland = false;
+        try
+        {
+            var v = (byte*)XServerVendor(_display);
+            if (v != null) vendor = ReadLatin1(v);
+            release = XVendorRelease(_display);
+            int opcode = 0, firstEvent = 0, firstError = 0;
+            // Xwayland advertises the "XWAYLAND" extension; the session type is the fallback hint for older servers.
+            fixed (byte* p = Z("XWAYLAND"))
+                xwayland = XQueryExtension(_display, p, &opcode, &firstEvent, &firstError) != 0;
+        }
+        catch (EntryPointNotFoundException) { }
+        bool waylandSession = string.Equals(Environment.GetEnvironmentVariable("XDG_SESSION_TYPE"), "wayland", StringComparison.OrdinalIgnoreCase)
+            || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+        string xwaylandText = xwayland ? "yes (XWAYLAND extension)" : waylandSession ? "likely (Wayland session)" : "no";
+        var inv = CultureInfo.InvariantCulture;
+        LinuxDiagnosticsLog.Write("AwAUI.X11", string.Create(inv,
+            $"display='{displayName}' vendor='{vendor}' release={release} xwayland={xwaylandText} {LinuxDiagnosticsLog.DescribeSession()}"));
+        LinuxDiagnosticsLog.Write("AwAUI.X11", string.Create(inv,
+            $"scale={Scale:0.###} source={ScaleSource} xi2={(Input2Available ? Input2Status : "off: " + Input2Status)}"));
+        LinuxDiagnosticsLog.Write("AwAUI.X11", string.Create(inv,
+            $"visual depth={Visual.Depth} bpp={Visual.BitsPerPixel} direct={(Visual.DirectFormat?.ToString() ?? "converted")} compositor={(HasCompositor ? "yes" : "no")} shm={(ShmAvailable ? "yes" : "no")} xim={(HasInputMethod ? (_imCallbacks ? "on-the-spot" : "root") : "none")} xkbDetectableRepeat={DetectableAutoRepeat}"));
     }
 
     /// <summary>在 X 资源字符串（"name:\tvalue" 每行一条）中查找 Xft.dpi。</summary>

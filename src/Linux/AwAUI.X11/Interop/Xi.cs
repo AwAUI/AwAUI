@@ -45,14 +45,27 @@ internal static unsafe class Xi
     [DllImport(LibXi, ExactSpelling = true)]
     public static extern void XIFreeDeviceInfo(IntPtr devices);
 
+    /// <summary>
+    /// <c>int XISelectEvents(Display*, Window, XIEventMask*, int)</c>. The return value only reports client-side failures
+    /// (NoSuchExtension); BadValue / BadWindow from the server arrive asynchronously and must be checked with
+    /// <see cref="XErrors.Trap"/> + <c>XSync</c>.
+    /// </summary>
     [DllImport(LibXi, ExactSpelling = true)]
     public static extern int XISelectEvents(IntPtr display, ulong window, XIEventMask* masks, int num_masks);
 
+    /// <summary><c>Status XIUngrabDevice(Display*, int deviceid, Time)</c>: releases an active (including implicit) grab of this client on the device.</summary>
+    [DllImport(LibXi, ExactSpelling = true)]
+    public static extern int XIUngrabDevice(IntPtr display, int deviceid, ulong time);
+
+    /// <summary>
+    /// XInput2.h: <c>typedef struct { int deviceid; int mask_len; unsigned char* mask; } XIEventMask;</c> (16 bytes on LP64).
+    /// <c>mask_len</c> must be a 32-bit int: a 16-bit field would leave the high half to whatever padding bytes the struct holds.
+    /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     public struct XIEventMask
     {
         public int deviceid;
-        public ushort mask_len;
+        public int mask_len;
         public byte* mask;
     }
 

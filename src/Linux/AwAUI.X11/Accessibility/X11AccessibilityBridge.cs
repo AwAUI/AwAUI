@@ -50,25 +50,30 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
     /// <summary>
     /// 连接无障碍总线并注册应用根；环境变量关闭、非 Linux、总线不可用时返回 null。
     /// </summary>
-    public static X11AccessibilityBridge? TryCreate(X11Window window, IDispatcher dispatcher)
+    public static X11AccessibilityBridge? TryCreate(X11Window window, IDispatcher dispatcher) => TryCreate(window, dispatcher, out _);
+
+    /// <summary>同 <see cref="TryCreate(X11Window, IDispatcher)"/>，并给出连接状态（诊断：connected / disabled / 未连接的原因）。</summary>
+    public static X11AccessibilityBridge? TryCreate(X11Window window, IDispatcher dispatcher, out string status)
     {
+        status = "unavailable";
         if (window is null || dispatcher is null) return null;
-        if (!IsEnabled()) return null;
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return null;
+        if (!IsEnabled()) { status = "disabled (" + DisableVariable + ")"; return null; }
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) { status = "unsupported OS"; return null; }
 
         DBusClient? client = null;
         try
         {
             string uid = DBusUnixSocket.GetUid().ToString(CultureInfo.InvariantCulture);
             string? a11yAddress = Environment.GetEnvironmentVariable(A11yAddressVariable);
-            if (string.IsNullOrEmpty(a11yAddress))
+            bool fromEnvironment = !string.IsNullOrEmpty(a11yAddress);
+            if (!fromEnvironment)
                 a11yAddress = QueryA11yAddress(uid);
-            if (string.IsNullOrEmpty(a11yAddress)) return null;
+            if (string.IsNullOrEmpty(a11yAddress)) { status = "no AT-SPI bus (org.a11y.Bus GetAddress failed)"; return null; }
             if (a11yAddress!.IndexOf(':') < 0) a11yAddress = "unix:path=" + a11yAddress;
 
-            if (!DBusAddressParser.TryParse(a11yAddress, out var address, out _) || address is null) return null;
+            if (!DBusAddressParser.TryParse(a11yAddress, out var address, out _) || address is null) { status = "unparsable AT-SPI bus address"; return null; }
             var stream = DBusUnixSocket.TryConnect(address, out _);
-            if (stream is null) return null;
+            if (stream is null) { status = "AT-SPI bus connect failed"; return null; }
 
             client = new DBusClient(stream);
             client.Authenticate(uid);
@@ -78,11 +83,13 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
             client.StartReader(bridge.OnIncomingMessage, bridge.OnConnectionClosed);
             bridge.RegisterWithRegistry();
             client = null; // 所有权移交给桥
+            status = fromEnvironment ? "connected (" + A11yAddressVariable + ")" : "connected";
             return bridge;
         }
-        catch
+        catch (Exception e)
         {
             client?.Dispose();
+            status = "failed: " + e.GetType().Name;
             return null;
         }
     }

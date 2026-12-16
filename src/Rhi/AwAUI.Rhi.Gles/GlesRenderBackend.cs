@@ -101,6 +101,12 @@ public sealed class GlesRenderBackend : RenderBackend
     public event Action<string>? WindowFallback;
 
     /// <summary>
+    /// The deferred EGL / OpenGL ES device was created for the first window surface (diagnostics: <see cref="GlesDevice.Name"/>
+    /// is <c>GL_RENDERER</c>). Raised once, on the render thread; failures are reported through <see cref="RenderBackend.Degraded"/>.
+    /// </summary>
+    public event Action<GlesDevice>? DeviceCreated;
+
+    /// <summary>
     /// 诊断：窗口交换链每次呈现前复制一份实际送到窗口的像素，供 <see cref="ReadPresentedFrame"/> 读回（每帧多一次整帧回读）。
     /// 对已有与以后创建的窗口目标都生效。
     /// </summary>
@@ -162,6 +168,7 @@ public sealed class GlesRenderBackend : RenderBackend
             return false;
         }
         AttachGpu(gpu);
+        if (gpu.Device is GlesDevice device) DeviceCreated?.Invoke(device);
         return true;
     }
 

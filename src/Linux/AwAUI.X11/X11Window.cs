@@ -66,6 +66,9 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     bool _inside;
     bool _leavePending;    // 按住按钮拖出窗口：离开推迟到全部按钮抬起（与 Win32 的捕获语义一致）
     int _lastRootX, _lastRootY; // 最近一次指针事件的根窗口坐标（_NET_WM_MOVERESIZE）
+    Point _lastPointerPos;      // 最近一次指针事件的逻辑坐标（交给窗口管理器拖动后补发 Cancel 用）
+    TimeSpan _lastPointerTime;
+    int _input2PointerDevice;   // 最近一次 XI2 按下的主指针设备（_NET_WM_MOVERESIZE 前释放其隐式抓取）
 
     // 窗口模型（design/04「窗口状态与几何」）
     Point _position;
@@ -170,7 +173,8 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         _window = XCreateWindow(_display, platform.Root, startX, startY, (uint)px.Width, (uint)px.Height, 0, visual.Depth, InputOutput,
             visual.Visual, CWBackPixmap | CWBorderPixel | CWBitGravity | CWEventMask | CWColormap, &attributes);
         if (_window == 0) throw new InvalidOperationException("XCreateWindow failed.");
-        _useInput2 = platform.SelectInput2(_window);
+        // XI2 选择在服务器端失败时（异步 BadValue 等）退回核心输入：此时窗口上没有 XI2 选择，服务器照常投递核心事件
+        _useInput2 = platform.SelectInput2(_window, out string input2Detail);
 
         ulong deleteWindow = platform.WmDeleteWindow;
         XSetWMProtocols(_display, _window, &deleteWindow, 1);
@@ -215,7 +219,12 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         _dragDropTarget = new X11DragDropTarget(this);
         XFlush(_display);
         // AT-SPI2 桥（design/10）：连接失败时返回 null，框架因此不会构建语义树
-        _accessibility = X11AccessibilityBridge.TryCreate(this, platform.Dispatcher);
+        _accessibility = X11AccessibilityBridge.TryCreate(this, platform.Dispatcher, out string a11yStatus);
+        if (LinuxDiagnosticsLog.IsEnabled)
+        {
+            LinuxDiagnosticsLog.Write("AwAUI.X11", string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"window 0x{_window:x} size={px.Width}x{px.Height} input={input2Detail} visual depth={_visual.Depth}{(ownsVisual ? " (ARGB)" : "")} transparentRequested={_transparentRequested} decorations={options.Decorations} shm={(_platform.ShmAvailable ? "yes" : "no")} xic={(_ic != IntPtr.Zero ? (_onTheSpot ? "on-the-spot" : "root") : "none")} a11y={a11yStatus}"));
+        }
     }
 
     public override NativeSurface Surface => _surface;
@@ -683,8 +692,44 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     {
         if (_closed) return;
         // EWMH：把移动交给窗口管理器；坐标用最近一次指针事件的根窗口坐标
+        ReleasePointerForWindowManager();
         SendRootClientMessage(_platform.NetWmMoveresize, _lastRootX, _lastRootY,
             NetWmMoveresizeMove, 1 /* button 1 */, NetWmMoveresizeSourceApplication);
+    }
+
+    /// <summary>
+    /// EWMH _NET_WM_MOVERESIZE：「The Client MUST release all grabs prior to sending such message」。按下按钮时服务器为本客户端
+    /// 激活了隐式指针抓取（核心与 XI2 投递都会），不释放则窗口管理器的主动抓取失败（AlreadyGrabbed），拖动不开始，
+    /// 或者窗口管理器拿到抓取后按钮抬起不再送到本窗口。做法与 GTK（gdk_seat_ungrab）/ Qt（xcb_ungrab_pointer）一致：
+    /// <list type="bullet">
+    /// <item><c>XUngrabPointer(CurrentTime)</c> 释放 ClientPointer 主设备上本客户端的抓取（隐式抓取也是 deviceGrab）；</item>
+    /// <item>XI2 下再对产生这次按下的主指针设备 <c>XIUngrabDevice</c>（多主设备 / MPX 时它不一定是 ClientPointer）。</item>
+    /// </list>
+    /// 两个请求与随后的 ClientMessage 在同一连接上按序处理，窗口管理器收到消息时抓取已释放。之后的 ButtonRelease 归窗口管理器，
+    /// 本窗口收不到：立即清除按下状态，并在当前指针事件派发结束后补发一次 Cancel（与 macOS / Win32 后端的约定一致，见 IWindowChrome）。
+    /// </summary>
+    void ReleasePointerForWindowManager()
+    {
+        XUngrabPointer(_display, CurrentTime);
+        if (_useInput2 && _input2PointerDevice > 0)
+        {
+            try { Xi.XIUngrabDevice(_display, _input2PointerDevice, CurrentTime); }
+            catch (EntryPointNotFoundException) { }
+        }
+        XFlush(_display);
+
+        _leavePending = false;
+        if (_buttons == PointerButtons.None) return;
+        _buttons = PointerButtons.None;
+        var pos = _lastPointerPos;
+        var time = _lastPointerTime;
+        // 投递而不是同步派发：BeginDragMove 通常在框架的按下处理中被调用，Cancel 必须排在这次按下派发结束之后
+        _platform.Dispatcher.Post(() =>
+        {
+            if (_closed) return;
+            Events?.OnPointer(new RawPointerEvent(RawPointerEventType.Cancel, PointerType.Mouse, 0, pos,
+                PointerButtons.None, PointerButtons.None, KeyModifiers.None, time, 0f));
+        });
     }
 
     public void Minimize()
@@ -745,6 +790,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
             _ => -1,
         };
         if (direction < 0) return false;
+        ReleasePointerForWindowManager();
         SendRootClientMessage(_platform.NetWmMoveresize, _lastRootX, _lastRootY,
             direction, 1 /* button 1 */, NetWmMoveresizeSourceApplication);
         return true;
@@ -1210,6 +1256,8 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         ulong rawTime = Input2Time(e);
         var time = _platform.ServerTime(rawTime);
         var pos = Input2Position(e);
+        _lastPointerPos = pos;
+        _lastPointerTime = time;
         var mods = KeyMap.Modifiers(Input2ModifierState(e));
         _dragSource?.OnMotion(_lastRootX, _lastRootY, rawTime);
         int deviceId = Input2Device(e), sourceId = Input2Source(e);
@@ -1254,8 +1302,11 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         uint button = (uint)Input2Detail(e);
         var pos = Input2Position(e);
         var time = _platform.ServerTime(Input2Time(e));
+        _lastPointerPos = pos;
+        _lastPointerTime = time;
         var mods = KeyMap.Modifiers(Input2ModifierState(e));
         int deviceId = Input2Device(e), sourceId = Input2Source(e);
+        if (down) _input2PointerDevice = deviceId; // master pointer (selection is XIAllMasterDevices)
         var device = new X11Input2Devices.DeviceInfo();
         bool hasDevice = _platform.Input2Devices is not null && _platform.Input2Devices.TryGet(deviceId, sourceId, out device);
         if (!down) _dragSource?.OnButtonReleased(Input2Time(e));
@@ -1294,6 +1345,16 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         float pressure = Input2Pressure(e, device, _buttons != PointerButtons.None || down);
         Events?.OnPointer(new RawPointerEvent(down ? RawPointerEventType.Down : RawPointerEventType.Up,
             device.HasPressure ? PointerType.Pen : PointerType.Mouse, 0, pos, changed, _buttons, mods, time, pressure));
+        if (_closed) return;
+
+        // 与核心路径相同：拖出窗口后在外面抬起，补发推迟的离开（否则 _leavePending 残留，下一次进入被吞掉）
+        if (!down && _buttons == PointerButtons.None && _leavePending)
+        {
+            _leavePending = false;
+            _inside = false;
+            Events?.OnPointer(new RawPointerEvent(RawPointerEventType.Leave, PointerType.Mouse, 0, pos, PointerButtons.None,
+                PointerButtons.None, mods, time, 0f));
+        }
     }
 
     TimeSpan _lastCaptionClickTime = TimeSpan.MinValue;
@@ -1341,7 +1402,8 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     void OnButton(bool down, XButtonEvent* e)
     {
-        if (_useInput2) return; // XI2 button events carry valuators; the core event is the compatibility duplicate
+        // 窗口上有 XI2 按钮选择时服务器不再投递核心按钮事件（XI2 > XI1 > core，只投递最高的一种）；这里只是防御
+        if (_useInput2) return;
         if (!down && _dragSource is not null) _dragSource.OnButtonReleased(e->time);
         var events = Events;
         var pos = ToLogical(e->x, e->y);
@@ -1349,6 +1411,8 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         var mods = KeyMap.Modifiers(e->state);
         _lastRootX = e->x_root;
         _lastRootY = e->y_root;
+        _lastPointerPos = pos;
+        _lastPointerTime = time;
 
         // 滚轮是按钮 4–7（只有按下有意义）。符号约定与 macOS/Win32 后端一致：dy > 0 向上，dx > 0 向左（换算见 Input/X11Wheel.cs）
         if (X11Wheel.IsWheelButton(e->button))
@@ -1398,6 +1462,8 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         if (_useInput2) return; // XI2 motion is the authoritative stream (pressure and smooth-scroll valuators)
         _lastRootX = e->x_root;
         _lastRootY = e->y_root;
+        _lastPointerPos = ToLogical(e->x, e->y);
+        _lastPointerTime = _platform.ServerTime(e->time);
         _dragSource?.OnMotion(e->x_root, e->y_root, e->time);
         float pressure = _buttons == PointerButtons.None ? 0f : 0.5f;
         Events?.OnPointer(new RawPointerEvent(RawPointerEventType.Move, PointerType.Mouse, 0, ToLogical(e->x, e->y),

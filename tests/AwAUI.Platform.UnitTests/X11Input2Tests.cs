@@ -22,6 +22,33 @@ public unsafe class X11Input2Tests
     }
 
     [Fact]
+    public void Mask_length_matches_XIMaskLen()
+    {
+        Assert.Equal(1, X11Input2Logic.MaskLength(6));  // XI_Motion
+        Assert.Equal(2, X11Input2Logic.MaskLength(11)); // XI_HierarchyChanged
+        Assert.Equal(3, X11Input2Logic.MaskLength(20)); // XI_TouchEnd
+    }
+
+    [Fact]
+    public void Pointer_mask_selects_buttons_and_motion_and_touch_only_when_requested()
+    {
+        Span<byte> mask = stackalloc byte[4];
+        mask.Fill(0xFF); // the builder must clear stale bits (e.g. from a SkipLocalsInit stackalloc)
+
+        int len = X11Input2Logic.BuildPointerEventMask(mask, includeTouch: false);
+        Assert.Equal(1, len);
+        Assert.Equal((byte)((1 << 4) | (1 << 5) | (1 << 6)), mask[0]);
+        Assert.Equal(0, mask[1] | mask[2] | mask[3]);
+
+        len = X11Input2Logic.BuildPointerEventMask(mask, includeTouch: true);
+        Assert.Equal(3, len);
+        Assert.Equal((byte)((1 << 4) | (1 << 5) | (1 << 6)), mask[0]);
+        Assert.Equal(0, mask[1]);
+        Assert.Equal((byte)((1 << (18 - 16)) | (1 << (19 - 16)) | (1 << (20 - 16))), mask[2]);
+        Assert.Equal(0, mask[3]);
+    }
+
+    [Fact]
     public void Touch_mapping_uses_primary_button_during_contact()
     {
         Assert.Equal((PointerButtons.Left, PointerButtons.Left), X11Input2Logic.TouchButtons(RawPointerEventType.Down));

@@ -58,6 +58,8 @@ public sealed class GlesDevice : GpuDevice
     readonly IntPtr _offscreenSurface;
     readonly Queue<GlesSubmission> _inFlight = new();
     readonly string _name;
+    readonly string _glVendor;
+    readonly string _glVersion;
     readonly bool _supportsDmaBufImport;
     readonly bool _supportsDmaBufModifiers;
     readonly bool _supportsHardwareBufferImport;
@@ -81,6 +83,8 @@ public sealed class GlesDevice : GpuDevice
         _context = context;
         _offscreenSurface = offscreenSurface;
         _name = gl.GetStringValue(GL_RENDERER) ?? "OpenGL ES";
+        _glVendor = gl.GetStringValue(GL_VENDOR) ?? string.Empty;
+        _glVersion = gl.GetStringValue(GL_VERSION) ?? string.Empty;
         Capabilities = new GpuCapabilities(
             QueryMaxTextureSize(),
             supportsGpuTimestamps: false,
@@ -477,6 +481,12 @@ public sealed class GlesDevice : GpuDevice
     public override string Name => _name;
 
     public override string Api => "OpenGL ES";
+
+    /// <summary><c>GL_VENDOR</c> of the context (diagnostics); empty when the driver did not report it.</summary>
+    public string GlVendor => _glVendor;
+
+    /// <summary><c>GL_VERSION</c> of the context (diagnostics, e.g. <c>OpenGL ES 3.2 Mesa 24.0.5</c>); empty when not reported.</summary>
+    public string GlVersion => _glVersion;
 
     public override GpuCapabilities Capabilities { get; }
 

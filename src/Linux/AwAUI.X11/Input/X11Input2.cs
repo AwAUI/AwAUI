@@ -6,6 +6,36 @@ namespace AwAUI.X11;
 
 internal static class X11Input2Logic
 {
+    // XI2.h event type numbers (duplicated from Interop/Xi.cs so this file stays compilable into the unit tests)
+    const int XI_ButtonPress = 4, XI_ButtonRelease = 5, XI_Motion = 6, XI_TouchBegin = 18, XI_TouchUpdate = 19, XI_TouchEnd = 20;
+
+    /// <summary>XI2.h <c>XIMaskLen(event)</c>: bytes needed for a mask that contains <paramref name="lastEvent"/>.</summary>
+    public static int MaskLength(int lastEvent) => (lastEvent >> 3) + 1;
+
+    /// <summary>XI2.h <c>XISetMask(mask, event)</c>.</summary>
+    public static void SetMask(System.Span<byte> mask, int evtype) => mask[evtype >> 3] |= (byte)(1 << (evtype & 7));
+
+    /// <summary>
+    /// Fills the per-window pointer selection (ButtonPress / ButtonRelease / Motion, plus TouchBegin/Update/End when
+    /// <paramref name="includeTouch"/>; XI 2.2 requires the three touch types to be selected together) and returns the
+    /// mask length to put in <c>XIEventMask.mask_len</c>. <paramref name="mask"/> is cleared first.
+    /// </summary>
+    public static int BuildPointerEventMask(System.Span<byte> mask, bool includeTouch)
+    {
+        int length = MaskLength(includeTouch ? XI_TouchEnd : XI_Motion);
+        if (mask.Length < length) throw new System.ArgumentException("Mask buffer is too small.", nameof(mask));
+        mask.Clear();
+        SetMask(mask, XI_ButtonPress);
+        SetMask(mask, XI_ButtonRelease);
+        SetMask(mask, XI_Motion);
+        if (includeTouch)
+        {
+            SetMask(mask, XI_TouchBegin);
+            SetMask(mask, XI_TouchUpdate);
+            SetMask(mask, XI_TouchEnd);
+        }
+        return length;
+    }
 
     /// <summary>Touch contacts use the framework's primary-button convention, matching Android/iOS.</summary>
     public static (AwAUI.Platform.PointerButtons Changed, AwAUI.Platform.PointerButtons Buttons) TouchButtons(AwAUI.Platform.RawPointerEventType type) => type switch

@@ -1,4 +1,6 @@
 using System;
+using AwAUI.Graphics;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 using AwAUI.Render;
 
@@ -23,9 +25,30 @@ public static class LinuxDesktopBackend
             "Linux",
             preferWayland ? "AwAUI.Wayland" : "AwAUI.X11",
             static () => CreateLinuxPlatform(),
-            static preferGpu => DesktopPlatform.IsGpuRendererEnabled && preferGpu
-                ? AwAUI.Rhi.Gles.GlesRenderer.CreateDeferred(preferGpu: true)
-                : new SoftwareRenderBackend());
+            static preferGpu => CreateRenderBackend(DesktopPlatform.IsGpuRendererEnabled && preferGpu));
+    }
+
+    static RenderBackend CreateRenderBackend(bool useGpu)
+    {
+        RenderBackend backend = useGpu
+            ? AwAUI.Rhi.Gles.GlesRenderer.CreateDeferred(preferGpu: true)
+            : new SoftwareRenderBackend();
+        if (!LinuxDiagnosticsLog.IsEnabled) return backend;
+        if (backend is AwAUI.Rhi.Gles.GlesRenderBackend gles)
+        {
+            LinuxDiagnosticsLog.Write("AwAUI.Desktop.Linux", "renderer: OpenGL ES (deferred until the first window surface)");
+            gles.DeviceCreated += static device => LinuxDiagnosticsLog.Write("AwAUI.Desktop.Linux",
+                $"renderer: OpenGL ES device GL_RENDERER='{device.Name}' GL_VENDOR='{device.GlVendor}' GL_VERSION='{device.GlVersion}'");
+        }
+        else
+        {
+            string why = !useGpu
+                ? (DesktopPlatform.IsGpuRendererEnabled ? "GPU not preferred for this host" : "GPU renderer disabled (UseGpuRenderer(false) / --software)")
+                : "AWAUI_RENDERER=software";
+            LinuxDiagnosticsLog.Write("AwAUI.Desktop.Linux", "renderer: " + backend.Name + " (" + why + ")");
+        }
+        backend.Degraded += static message => LinuxDiagnosticsLog.Write("AwAUI.Desktop.Linux", "renderer degraded: " + message);
+        return backend;
     }
 
     internal static bool ShouldPreferWayland()
@@ -43,13 +66,15 @@ public static class LinuxDesktopBackend
 
     static PlatformBackend CreateLinuxPlatform()
     {
+        LinuxDiagnosticsLog.Write("AwAUI.Desktop.Linux", "session: " + LinuxDiagnosticsLog.DescribeSession());
         string? explicitBackend = Environment.GetEnvironmentVariable("AWAUI_LINUX_BACKEND");
         if (string.Equals(explicitBackend, "x11", StringComparison.OrdinalIgnoreCase))
-            return new AwAUI.X11.X11Platform();
+            return Chosen(new AwAUI.X11.X11Platform(), "AWAUI_LINUX_BACKEND=x11");
 
         if (string.Equals(explicitBackend, "wayland", StringComparison.OrdinalIgnoreCase))
-            return new AwAUI.Wayland.WaylandPlatform();
+            return Chosen(new AwAUI.Wayland.WaylandPlatform(), "AWAUI_LINUX_BACKEND=wayland");
 
+        string reason = "no Wayland compositor reachable";
         if (AwAUI.Wayland.WaylandPlatform.IsAvailable())
         {
             try
@@ -66,21 +91,31 @@ public static class LinuxDesktopBackend
                     {
                         var x11 = new AwAUI.X11.X11Platform();
                         wayland.Dispose();
-                        return x11;
+                        return Chosen(x11, "Wayland compositor has no server-side decorations (zxdg_decoration_manager_v1); using X11 via DISPLAY (XWayland)");
                     }
-                    catch (PlatformNotSupportedException)
+                    catch (PlatformNotSupportedException e)
                     {
                         // XWayland 连接失败时保留已建立的 Wayland 会话
+                        return Chosen(wayland, "no server-side decorations, but X11 fallback failed: " + e.Message);
                     }
                 }
-                return wayland;
+                return Chosen(wayland, wayland.SupportsServerSideDecorations
+                    ? "Wayland compositor with server-side decorations"
+                    : "Wayland compositor without server-side decorations and no DISPLAY for X11 fallback");
             }
-            catch (PlatformNotSupportedException)
+            catch (PlatformNotSupportedException e)
             {
                 // Wayland 会话不可连接或缺少必须协议时平滑回退到 X11（XWayland / DISPLAY）
+                reason = "Wayland unusable: " + e.Message;
             }
         }
 
-        return new AwAUI.X11.X11Platform();
+        return Chosen(new AwAUI.X11.X11Platform(), reason);
+    }
+
+    static PlatformBackend Chosen(PlatformBackend backend, string reason)
+    {
+        LinuxDiagnosticsLog.Write("AwAUI.Desktop.Linux", "backend: " + backend.Name + " (" + reason + ")");
+        return backend;
     }
 }
