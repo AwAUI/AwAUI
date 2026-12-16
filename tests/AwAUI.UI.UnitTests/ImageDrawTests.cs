@@ -589,6 +589,53 @@ public partial class ImageDrawTests
     }
 
     [Fact]
+    public void Synchronous_interactive_resize_presents_matching_high_dpi_frame_and_defers_nested_resize()
+    {
+        var backend = new DroppingBackend();
+        var g = CreateGallery(1, incremental: true, backend);
+        var target = backend.Target!;
+        var window = (HeadlessWindow)g.Host.Window;
+        target.Resizes.Clear();
+        int renders = target.Damages.Count;
+
+        // 模拟 Win32 WM_SIZE 在 150% DPI 拖拽缩放期间同步触发 OnResized -> UpdateWindow -> OnFrame
+        var step1 = new Size(400, 260);
+        window.Resize(step1, 1.5);
+        g.Host.RunFrame();
+
+        Assert.Equal(new PixelSize(600, 390), target.PixelSize);
+        Assert.Equal(1.5, target.Scale);
+        Assert.Equal(new PixelSize(600, 390), window.Framebuffer!.Size);
+        Assert.True(g.Host.LastFrame.Rendered);
+        Assert.Equal(renders + 1, target.Damages.Count);
+
+        // 在同步出帧的 Render 期间再次重入 OnResized + RunFrame（模拟驱动/消息循环重入）：
+        // 必须被 #43 保护推迟而不重入 Resize，且外层完成后补帧呈现最新尺寸
+        var nestedLogical = new Size(440, 280);
+        target.DuringRender = () =>
+        {
+            window.Resize(nestedLogical, 1.5);
+            g.Host.RunFrame();
+        };
+
+        window.Resize(new Size(420, 270), 1.5);
+        g.Host.RunFrame();
+
+        // 当前同步帧期间未重入 _target.Resize 到 660x420，也未重入 RunFrame 增加额外提交
+        Assert.Equal(new[] { new PixelSize(600, 390), new PixelSize(630, 405) }, target.Resizes);
+        Assert.Equal(renders + 2, target.Damages.Count);
+
+        // 外层帧结束后宿主已安排补帧，补帧立刻对齐到嵌套的最终尺寸 660x420
+        g.Platform.RunFrame();
+        Assert.Equal(new[] { new PixelSize(600, 390), new PixelSize(630, 405), new PixelSize(660, 420) }, target.Resizes);
+        Assert.Equal(new PixelSize(660, 420), target.PixelSize);
+        Assert.Equal(1.5, target.Scale);
+        Assert.Equal(new PixelSize(660, 420), window.Framebuffer!.Size);
+        Assert.True(g.Host.LastFrame.Rendered);
+        Assert.Equal(renders + 3, target.Damages.Count);
+    }
+
+    [Fact]
     public void Dropped_frame_is_rendered_again_in_full_on_the_next_tick()
     {
         var backend = new DroppingBackend();

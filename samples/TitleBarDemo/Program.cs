@@ -25,7 +25,8 @@ sealed class TitleBarApplication(bool extended) : Application
         {
             Title = extended ? "Title bar demo · Extended client area" : "Title bar demo · System",
             Size = new Size(720, 340),
-            MinWidth = 540,
+            // Microsoft recommends <= 330 epx minimum width so Windows 11 Snap Layouts can snap into narrow zones.
+            MinWidth = 330,
             MinHeight = 250,
             Decorations = extended ? WindowDecorations.ExtendClientArea : WindowDecorations.System,
         })

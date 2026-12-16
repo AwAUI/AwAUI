@@ -272,6 +272,9 @@ internal static unsafe class Dwmapi
     /// <summary>将 DWM 窗口玻璃/材质框架扩展到客户区（全 -1 扩展至整个客户区；顶边 1px 可在扩展客户区下保留原生阴影）。</summary>
     [DllImport("dwmapi.dll", ExactSpelling = true)]
     public static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, MARGINS* pMarInset);
+    /// <summary>DWM 默认窗口过程：配合扩展框架处理非客户区悬停/离开与 Windows 11 Snap Layouts 等 DWM 交互（返回非零表示已处理）。</summary>
+    [DllImport("dwmapi.dll", ExactSpelling = true)]
+    public static extern int DwmDefWindowProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, IntPtr* plResult);
 }
 
 /// <summary>Windows SDK 常量（winuser.h / wingdi.h / shellscalingapi.h）。</summary>
@@ -427,8 +430,11 @@ internal static class Const
     public const uint WM_NCRBUTTONUP = 0x00A5;
     public const uint WM_NCCALCSIZE = 0x0083;
     public const uint WM_NCHITTEST = 0x0084;
+    public const uint WM_NCMOUSEHOVER = 0x02A0;
     public const uint WM_NCMOUSELEAVE = 0x02A2;
     public const uint WM_SYSCOMMAND = 0x0112;
+    public const uint WM_INITMENU = 0x0116;
+    public const uint WM_DWMCOMPOSITIONCHANGED = 0x031E;
     public const uint FLASHW_STOP = 0;
     public const uint FLASHW_CAPTION = 0x00000001;
     public const uint FLASHW_TRAY = 0x00000002;
@@ -481,9 +487,12 @@ internal static class Const
     public const int MK_XBUTTON1 = 0x0020;
     public const int MK_XBUTTON2 = 0x0040;
 
+    public const uint TME_HOVER = 0x00000001;
     public const uint TME_LEAVE = 0x00000002;
     public const uint TME_NONCLIENT = 0x00000010;
+    public const uint TME_QUERY = 0x40000000;
     public const uint TME_CANCEL = 0x80000000;
+    public const uint HOVER_DEFAULT = 0xFFFFFFFF;
 
     // 虚拟键
     public const int VK_SHIFT = 0x10;

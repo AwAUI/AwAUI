@@ -164,6 +164,184 @@ public class WindowBackdropAndChromeTests
         Assert.Equal(HtNowhere, sysDefault);
     }
 
+    [Fact]
+    public void Win32_dwm_def_window_proc_forwarding_targets_nc_hover_and_leave_messages_only()
+    {
+        Assert.True(ShouldForwardToDwmDefWindowProc(extendedClientArea: true, WmNcMouseMove));
+        Assert.True(ShouldForwardToDwmDefWindowProc(extendedClientArea: true, WmNcMouseHover));
+        Assert.True(ShouldForwardToDwmDefWindowProc(extendedClientArea: true, WmNcMouseLeave));
+
+        // WM_NCHITTEST 由自绘区域回调主导，WM_NCLBUTTON* 拦截防止重绘经典按钮
+        Assert.False(ShouldForwardToDwmDefWindowProc(extendedClientArea: true, WmNcHitTest));
+        Assert.False(ShouldForwardToDwmDefWindowProc(extendedClientArea: true, WmNcLButtonDown));
+        Assert.False(ShouldForwardToDwmDefWindowProc(extendedClientArea: true, WmNcLButtonUp));
+        Assert.False(ShouldForwardToDwmDefWindowProc(extendedClientArea: true, WmNcLButtonDblClk));
+        Assert.False(ShouldForwardToDwmDefWindowProc(extendedClientArea: true, WmNcCalcSize));
+
+        // 非扩展客户区不额外截留给 DwmDefWindowProc
+        Assert.False(ShouldForwardToDwmDefWindowProc(extendedClientArea: false, WmNcMouseMove));
+        Assert.False(ShouldForwardToDwmDefWindowProc(extendedClientArea: false, WmNcMouseHover));
+        Assert.False(ShouldForwardToDwmDefWindowProc(extendedClientArea: false, WmNcMouseLeave));
+    }
+
+    [Fact]
+    public void Win32_non_client_leave_tracking_preserves_existing_hover_tracking_without_clobbering()
+    {
+        // DWM / DefWindowProc 已在同窗口启用 TME_HOVER | TME_LEAVE | TME_NONCLIENT 时，不再次调用 TrackMouseEvent，避免重置悬停计时器
+        var alreadyBoth = ResolveNonClientLeaveTrackFlags(TmeHover | TmeLeave | TmeNonClient, sameWindow: true);
+        Assert.False(alreadyBoth.ShouldTrack);
+        Assert.Equal(TmeHover | TmeLeave | TmeNonClient, alreadyBoth.Flags);
+
+        var alreadyLeave = ResolveNonClientLeaveTrackFlags(TmeLeave | TmeNonClient, sameWindow: true);
+        Assert.False(alreadyLeave.ShouldTrack);
+
+        // 若系统仅启用了 TME_HOVER | TME_NONCLIENT，按位并入 TME_LEAVE 保留原有悬停追踪
+        var hoverOnly = ResolveNonClientLeaveTrackFlags(TmeHover | TmeNonClient, sameWindow: true);
+        Assert.True(hoverOnly.ShouldTrack);
+        Assert.Equal(TmeHover | TmeLeave | TmeNonClient, hoverOnly.Flags);
+
+        // 客户区追踪或无追踪或其他窗口时，请求 TME_LEAVE | TME_NONCLIENT
+        var clientLeave = ResolveNonClientLeaveTrackFlags(TmeLeave, sameWindow: true);
+        Assert.True(clientLeave.ShouldTrack);
+        Assert.Equal(TmeLeave | TmeNonClient, clientLeave.Flags);
+
+        var otherWindow = ResolveNonClientLeaveTrackFlags(TmeHover | TmeLeave | TmeNonClient, sameWindow: false);
+        Assert.True(otherWindow.ShouldTrack);
+        Assert.Equal(TmeLeave | TmeNonClient, otherWindow.Flags);
+
+        var none = ResolveNonClientLeaveTrackFlags(0, sameWindow: true);
+        Assert.True(none.ShouldTrack);
+        Assert.Equal(TmeLeave | TmeNonClient, none.Flags);
+    }
+
+    [Fact]
+    public void Win32_extended_nccalcsize_preserves_side_and_bottom_resize_borders_while_removing_caption()
+    {
+        // Win11 普通窗口：DefWindowProcW 扣除左右/底部 8px 与顶部 31px 标题栏，恢复顶部为 originalTop（0px 留白）
+        var win11Normal = ComputeExtendedClientRect(
+            originalTop: 100,
+            defaultLeft: 108,
+            defaultTop: 131,
+            defaultRight: 828,
+            defaultBottom: 440,
+            isMaximized: false,
+            maximizedTopInset: 8,
+            normalTopInset: 0);
+        Assert.Equal((108, 100, 828, 440), win11Normal);
+
+        // Win10 普通无材质窗口：保留顶部 1px 焦点边线
+        var win10Normal = ComputeExtendedClientRect(
+            originalTop: 100,
+            defaultLeft: 108,
+            defaultTop: 131,
+            defaultRight: 828,
+            defaultBottom: 440,
+            isMaximized: false,
+            maximizedTopInset: 8,
+            normalTopInset: 1);
+        Assert.Equal((108, 101, 828, 440), win10Normal);
+
+        // Win11 最大化：proposed = (-8, -8, 1928, 1048)，DefWindowProcW 得 (0, 23, 1920, 1040)，顶部加 8px 与工作区齐平
+        var win11Maximized = ComputeExtendedClientRect(
+            originalTop: -8,
+            defaultLeft: 0,
+            defaultTop: 23,
+            defaultRight: 1920,
+            defaultBottom: 1040,
+            isMaximized: true,
+            maximizedTopInset: 8,
+            normalTopInset: 0);
+        Assert.Equal((0, 0, 1920, 1040), win11Maximized);
+
+        // Win11 左半屏贴靠：proposed = (-8, 0, 968, 1048)，DefWindowProcW 得 (0, 31, 960, 1040)，客户区像素级对齐屏幕边缘不裁切
+        var win11Snapped = ComputeExtendedClientRect(
+            originalTop: 0,
+            defaultLeft: 0,
+            defaultTop: 31,
+            defaultRight: 960,
+            defaultBottom: 1040,
+            isMaximized: false,
+            maximizedTopInset: 8,
+            normalTopInset: 0);
+        Assert.Equal((0, 0, 960, 1040), win11Snapped);
+    }
+
+    [Fact]
+    public void Win32_adjust_extended_window_rect_strips_system_caption_while_keeping_side_and_bottom_borders()
+    {
+        // 请求 720×340 客户区，AdjustWindowRectExForDpi 扩成 (-8, -31, 728, 348)
+        var win11 = AdjustExtendedWindowRect(
+            originalTop: 0,
+            adjustedLeft: -8,
+            adjustedTop: -31,
+            adjustedRight: 728,
+            adjustedBottom: 348,
+            normalTopInset: 0);
+        Assert.Equal((-8, 0, 728, 348), win11);
+        Assert.Equal(736, win11.Right - win11.Left);
+        Assert.Equal(348, win11.Bottom - win11.Top);
+
+        var win10 = AdjustExtendedWindowRect(
+            originalTop: 0,
+            adjustedLeft: -8,
+            adjustedTop: -31,
+            adjustedRight: 728,
+            adjustedBottom: 348,
+            normalTopInset: 1);
+        Assert.Equal((-8, -1, 728, 348), win10);
+        Assert.Equal(349, win10.Bottom - win10.Top);
+    }
+
+    [Fact]
+    public void Win32_non_client_hit_test_with_outer_frame_borders_separates_resize_ring_from_caption_buttons()
+    {
+        // 模拟 150% DPI：客户区 720×340 逻辑像素 = 1080×510 物理像素；窗口外框左右下各有 12px 原生非客户区边框
+        // windowRect = (100, 50, 1204, 572)，clientOrigin = (112, 50)
+        WindowHitTestKind Callback(Point logicalPt) => logicalPt switch
+        {
+            { X: >= 620 and < 664, Y: >= 10 and < 42 } => WindowHitTestKind.MaximizeButton,
+            { X: >= 664 and < 708, Y: >= 10 and < 42 } => WindowHitTestKind.CloseButton,
+            { Y: < 46 } => WindowHitTestKind.Caption,
+            _ => WindowHitTestKind.Default,
+        };
+
+        // 最大化按钮中心：logical (642, 26) -> physical client (963, 39) -> screen (1075, 89)
+        int maxHit = ResolveNonClientHitTest(
+            screenX: 1075, screenY: 89,
+            winLeft: 100, winTop: 50, winRight: 1204, winBottom: 572,
+            clientLogicalPoint: new Point(642, 26),
+            WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,
+            borderX: 12, borderY: 12, topBorderY: 8, Callback);
+        Assert.Equal(HtMaxButton, maxHit);
+
+        // 关闭按钮贴近右侧客户区边缘：logical (706, 26) -> screen (1171, 89)，位于 winRight - 12 = 1192 以内，不被 HTRIGHT 吞噬
+        int closeHit = ResolveNonClientHitTest(
+            screenX: 1171, screenY: 89,
+            winLeft: 100, winTop: 50, winRight: 1204, winBottom: 572,
+            clientLogicalPoint: new Point(706, 26),
+            WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,
+            borderX: 12, borderY: 12, topBorderY: 8, Callback);
+        Assert.Equal(HtClose, closeHit);
+
+        // 客户区外侧右边框（1195 >= 1204 - 12）→ HTRIGHT
+        int rightBorderHit = ResolveNonClientHitTest(
+            screenX: 1195, screenY: 89,
+            winLeft: 100, winTop: 50, winRight: 1204, winBottom: 572,
+            clientLogicalPoint: new Point(722, 26),
+            WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,
+            borderX: 12, borderY: 12, topBorderY: 8, Callback);
+        Assert.Equal(HtRight, rightBorderHit);
+
+        // 顶部 8px 缩放条（screenY = 53 < 50 + 8）→ HTTOP
+        int topBorderHit = ResolveNonClientHitTest(
+            screenX: 1075, screenY: 53,
+            winLeft: 100, winTop: 50, winRight: 1204, winBottom: 572,
+            clientLogicalPoint: new Point(642, 2),
+            WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,
+            borderX: 12, borderY: 12, topBorderY: 8, Callback);
+        Assert.Equal(HtTop, topBorderHit);
+    }
+
     // ------------------------------------------------------------ macOS 纯逻辑
 
     [Fact]

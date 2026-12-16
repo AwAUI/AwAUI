@@ -122,6 +122,146 @@ public class WindowBackdropAndChromeUiTests
     }
 
     [Fact]
+    public void Titlebar_nested_caption_buttons_with_raw_text_and_wrapped_controls_resolve_maximize_hit_test()
+    {
+        var platform = new HeadlessPlatform();
+        using var backend = new SoftwareRenderBackend();
+        var text = new TestTextEngine();
+        var options = new WindowOptions
+        {
+            Size = new Size(720, 340),
+            Decorations = WindowDecorations.ExtendClientArea,
+        };
+
+        var titleBarDemoStyles = StyleSheet.Parse("""
+            .demo { width: 100%; height: 100%; }
+            .caption { display: flex; align-items: center; height: 46px; gap: 8px; padding: 6px 12px 0; }
+            .drag-area { display: flex; flex: 1; align-items: center; justify-content: center; height: 100%; }
+            .input-area { flex: 0 1 160px; min-width: 80px; }
+            .input-area input { width: 100%; height: 30px; }
+            .caption-buttons { display: flex; flex-shrink: 0; }
+            .caption-button { display: flex; align-items: center; justify-content: center; width: 44px; height: 32px; }
+            .wrapped-max { width: 44px; height: 32px; display: flex; }
+            .wrapped-max button { width: 44px; height: 32px; }
+            """);
+
+        var dragRef = new Ref<Element>();
+        var inputRef = new Ref<Element>();
+        var minRef = new Ref<Element>();
+        var maxRef = new Ref<Element>();
+        var wrappedMaxRef = new Ref<Element>();
+        var closeRef = new Ref<Element>();
+
+        var root = new Div
+        {
+            Class = "demo",
+            Children =
+            {
+                new Div
+                {
+                    Id = "caption",
+                    Class = "caption",
+                    Attributes = { ["data-window-region"] = "caption" },
+                    Children =
+                    {
+                        new Div
+                        {
+                            Ref = dragRef,
+                            Class = "drag-area",
+                            Children = { new Text("Drag here") },
+                        },
+                        new Div
+                        {
+                            Class = "input-area",
+                            Attributes = { ["data-window-region"] = "client" },
+                            Children = { new Input { Ref = inputRef, Id = "caption-input", InputType = "text", Placeholder = "Type here" } },
+                        },
+                        new Div
+                        {
+                            Class = "caption-buttons",
+                            Children =
+                            {
+                                new Button
+                                {
+                                    Ref = minRef,
+                                    Id = "caption-minimize",
+                                    Class = "caption-button",
+                                    Attributes = { ["data-window-region"] = "minimize" },
+                                    OnClick = _ => { },
+                                    Children = { "−" },
+                                },
+                                new Button
+                                {
+                                    Ref = maxRef,
+                                    Id = "caption-maximize",
+                                    Class = "caption-button",
+                                    Attributes = { ["data-window-region"] = "maximize" },
+                                    OnClick = _ => { },
+                                    Children = { "□" },
+                                },
+                                new Div
+                                {
+                                    Ref = wrappedMaxRef,
+                                    Id = "wrapped-maximize",
+                                    Class = "wrapped-max",
+                                    Attributes = { ["data-window-region"] = "maximize" },
+                                    Children =
+                                    {
+                                        new Button { OnClick = _ => { }, Children = { new Span { Children = { "[]" } } } },
+                                    },
+                                },
+                                new Button
+                                {
+                                    Ref = closeRef,
+                                    Id = "caption-close",
+                                    Class = "caption-button",
+                                    Attributes = { ["data-window-region"] = "close" },
+                                    OnClick = _ => { },
+                                    Children = { "×" },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        };
+
+        using var host = AwApp.CreateHost(platform, options, backend, text, root, titleBarDemoStyles);
+        var window = (HeadlessWindow)host.Window;
+        platform.RunFrame();
+
+        Assert.NotNull(window.NonClientHitTest);
+
+        var dragEl = dragRef.Current!;
+        var inputEl = inputRef.Current!;
+        var minEl = minRef.Current!;
+        var maxEl = maxRef.Current!;
+        var wrappedMaxEl = wrappedMaxRef.Current!;
+        var closeEl = closeRef.Current!;
+
+        static Point CenterOf(Element el)
+        {
+            var r = el.GetBoundingClientRect();
+            return new Point(r.X + r.Width / 2f, r.Y + r.Height / 2f);
+        }
+
+        // 100% DPI 命中验证：包含裸文本子节点（"□"）的 Button 与包裹交互按钮的 data-window-region="maximize" 容器均返回 MaximizeButton
+        Assert.Equal(WindowHitTestKind.Caption, window.NonClientHitTest!(CenterOf(dragEl)));
+        Assert.Equal(WindowHitTestKind.Client, window.NonClientHitTest!(CenterOf(inputEl)));
+        Assert.Equal(WindowHitTestKind.MinimizeButton, window.NonClientHitTest!(CenterOf(minEl)));
+        Assert.Equal(WindowHitTestKind.MaximizeButton, window.NonClientHitTest!(CenterOf(maxEl)));
+        Assert.Equal(WindowHitTestKind.MaximizeButton, window.NonClientHitTest!(CenterOf(wrappedMaxEl)));
+        Assert.Equal(WindowHitTestKind.CloseButton, window.NonClientHitTest!(CenterOf(closeEl)));
+
+        // 高 DPI（150%）缩放后，逻辑坐标命中仍精确返回 MaximizeButton
+        window.Resize(new Size(720, 340), scale: 1.5);
+        platform.RunFrame();
+        Assert.Equal(WindowHitTestKind.MaximizeButton, window.NonClientHitTest!(CenterOf(maxEl)));
+        Assert.Equal(WindowHitTestKind.CloseButton, window.NonClientHitTest!(CenterOf(closeEl)));
+        Assert.Equal(WindowHitTestKind.Caption, window.NonClientHitTest!(CenterOf(dragEl)));
+    }
+
+    [Fact]
     public void Window_forwards_backdrop_clear_color_insets_and_non_client_hit_test()
     {
         var platform = new HeadlessPlatform();

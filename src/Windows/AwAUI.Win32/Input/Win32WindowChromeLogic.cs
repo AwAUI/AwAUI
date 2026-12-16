@@ -41,6 +41,21 @@ internal static class Win32WindowChromeLogic
     public const int HtBottomRight = 17;
     public const int HtClose = 20;
 
+    public const uint WmNcCalcSize = 0x0083;
+    public const uint WmNcHitTest = 0x0084;
+    public const uint WmNcMouseMove = 0x00A0;
+    public const uint WmNcLButtonDown = 0x00A1;
+    public const uint WmNcLButtonUp = 0x00A2;
+    public const uint WmNcLButtonDblClk = 0x00A3;
+    public const uint WmNcMouseHover = 0x02A0;
+    public const uint WmNcMouseLeave = 0x02A2;
+
+    public const uint TmeHover = 0x00000001;
+    public const uint TmeLeave = 0x00000002;
+    public const uint TmeNonClient = 0x00000010;
+    public const uint TmeQuery = 0x40000000;
+    public const uint HoverDefault = 0xFFFFFFFF;
+
     /// <summary>按装饰模式与可缩放标志计算 Win32 顶层窗口基础样式。</summary>
     public static uint ComputeWindowStyle(WindowDecorations decorations, bool resizable)
     {
@@ -99,6 +114,70 @@ internal static class Win32WindowChromeLogic
     /// <summary>是否为需要拦截经典按钮重绘并保留原生悬停交互（含 Win11 Snap Layouts）的标题栏系统按钮命中码。</summary>
     public static bool IsCaptionButtonHit(int hitTest) =>
         hitTest is HtMinButton or HtMaxButton or HtClose;
+
+    /// <summary>
+    /// 扩展客户区模式下，应先交由 <c>DwmDefWindowProc</c> 处理的非客户区悬停/离开消息：
+    /// 放行 <c>WM_NCMOUSEMOVE</c> / <c>WM_NCMOUSEHOVER</c> / <c>WM_NCMOUSELEAVE</c> 以协作驱动 DWM 帧交互与 Win11 Snap Layouts；
+    /// <c>WM_NCHITTEST</c> 由自绘区域命中结果主导，<c>WM_NCLBUTTON*</c> 拦截以防系统在自绘标题栏上重绘经典按钮。
+    /// </summary>
+    public static bool ShouldForwardToDwmDefWindowProc(bool extendedClientArea, uint message) =>
+        extendedClientArea && message is WmNcMouseMove or WmNcMouseHover or WmNcMouseLeave;
+
+    /// <summary>
+    /// 为自绘标题栏按钮请求 <c>WM_NCMOUSELEAVE</c> 追踪时，基于 <c>TME_QUERY</c> 的当前状态计算安全的 <c>TrackMouseEvent</c> 标志：
+    /// 若系统或 DWM 已在同窗口激活非客户区离开追踪（可能同时包含 <c>TME_HOVER</c>），则不再覆盖调用，避免打断/重置原生悬停计时器；
+    /// 若已激活非客户区悬停但缺少 <c>TME_LEAVE</c>，则按位并入 <c>TME_LEAVE</c> 保留原有 <c>TME_HOVER</c>。
+    /// </summary>
+    public static (bool ShouldTrack, uint Flags) ResolveNonClientLeaveTrackFlags(uint currentFlags, bool sameWindow)
+    {
+        const uint required = TmeLeave | TmeNonClient;
+        if (sameWindow && (currentFlags & required) == required)
+            return (false, currentFlags);
+        if (sameWindow && (currentFlags & TmeNonClient) != 0)
+            return (true, currentFlags | required);
+        return (true, required);
+    }
+
+    /// <summary>
+    /// 计算扩展客户区在 <c>WM_NCCALCSIZE</c>（<c>wParam != 0</c>）中的客户区矩形：
+    /// 先由 <c>DefWindowProcW</c> 扣除左右与底部的原生缩放框架厚度（保证贴靠与外缘缩放与原生窗口一致），
+    /// 再将顶部恢复为 <paramref name="originalTop"/> 加上最大化或普通态所需的顶部留白（去除系统标题栏）。
+    /// </summary>
+    public static (int Left, int Top, int Right, int Bottom) ComputeExtendedClientRect(
+        int originalTop,
+        int defaultLeft,
+        int defaultTop,
+        int defaultRight,
+        int defaultBottom,
+        bool isMaximized,
+        int maximizedTopInset,
+        int normalTopInset)
+    {
+        int topInset = isMaximized ? Math.Max(0, maximizedTopInset) : Math.Max(0, normalTopInset);
+        int top = originalTop + topInset;
+        int left = defaultLeft;
+        int right = defaultRight;
+        int bottom = defaultBottom;
+        if (right < left) left = right = defaultLeft + (defaultRight - defaultLeft) / 2;
+        if (bottom < top) top = bottom = defaultTop;
+        return (left, top, right, bottom);
+    }
+
+    /// <summary>
+    /// 把 <c>AdjustWindowRectExForDpi</c> 计算出的外框矩形修正为扩展客户区所需尺寸：
+    /// 保留左右与底部的原生缩放框架厚度，移除顶部系统标题栏高度（仅保留 <paramref name="normalTopInset"/>）。
+    /// </summary>
+    public static (int Left, int Top, int Right, int Bottom) AdjustExtendedWindowRect(
+        int originalTop,
+        int adjustedLeft,
+        int adjustedTop,
+        int adjustedRight,
+        int adjustedBottom,
+        int normalTopInset)
+    {
+        int topInset = Math.Max(0, normalTopInset);
+        return (adjustedLeft, originalTop - topInset, adjustedRight, adjustedBottom);
+    }
 
     /// <summary>
     /// 计算扩展客户区在非最大化/非全屏态下的顶部可见边框留白（物理像素，参考 WinUI 3 <c>topBorderVisibleHeight</c>）：
