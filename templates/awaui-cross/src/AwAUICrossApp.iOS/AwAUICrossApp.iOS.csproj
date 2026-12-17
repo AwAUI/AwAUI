@@ -19,7 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../AwAUICrossApp/AwAUICrossApp.csproj" />
-    <PackageReference Include="AwAUI.iOS" Version="0.2.21" />
-    <PackageReference Include="AwAUI.Rhi.Metal" Version="0.2.21" />
+    <PackageReference Include="AwAUI.iOS" Version="0.2.22" />
+    <PackageReference Include="AwAUI.Rhi.Metal" Version="0.2.22" />
   </ItemGroup>
 </Project>

@@ -14,19 +14,19 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="AwAUI" Version="0.2.21" />
-    <PackageReference Include="AwAUI.Markup" Version="0.2.21" />
+    <PackageReference Include="AwAUI" Version="0.2.22" />
+    <PackageReference Include="AwAUI.Markup" Version="0.2.22" />
     <!--#if (UseShadcn)-->
-    <PackageReference Include="AwAUI.Shadcn" Version="0.2.21" />
-    <PackageReference Include="AwAUI.Tailwind" Version="0.2.21" />
-    <PackageReference Include="AwAUI.Icons.Lucide" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Shadcn" Version="0.2.22" />
+    <PackageReference Include="AwAUI.Tailwind" Version="0.2.22" />
+    <PackageReference Include="AwAUI.Icons.Lucide" Version="0.2.22" />
     <!--#endif-->
     <!--#if (UseArc)-->
     <PackageReference Include="AwAUI.Arc" Version="0.1.11" />
-    <PackageReference Include="AwAUI.Tailwind" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Tailwind" Version="0.2.22" />
     <!--#endif-->
     <!--#if (IncludeMvvm)-->
-    <PackageReference Include="AwAUI.Mvvm" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Mvvm" Version="0.2.22" />
     <!--#endif-->
   </ItemGroup>
 

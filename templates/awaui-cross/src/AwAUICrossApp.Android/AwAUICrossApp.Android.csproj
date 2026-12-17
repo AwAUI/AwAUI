@@ -15,7 +15,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../AwAUICrossApp/AwAUICrossApp.csproj" />
-    <PackageReference Include="AwAUI.Android" Version="0.2.21" />
-    <PackageReference Include="AwAUI.Rhi.Gles" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Android" Version="0.2.22" />
+    <PackageReference Include="AwAUI.Rhi.Gles" Version="0.2.22" />
   </ItemGroup>
 </Project>
