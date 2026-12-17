@@ -85,6 +85,66 @@ internal static unsafe class Vector256Kernels
             Vector128Kernels.SrcOverSolidConst(dst.Slice(i * 4), bgra, color, coverage);
     }
 
+    /// <summary>Long runs: same bytes as <see cref="SrcOverSolidConst"/>, see <see cref="Vector128Kernels.SrcOverSolidConstRun"/>.</summary>
+    public static void SrcOverSolidConstRun(Span<byte> dst, bool bgra, Vector4 color, float coverage)
+    {
+        if (coverage <= 0f) return;
+        float r = bgra ? color.Z : color.X, g = color.Y, b = bgra ? color.X : color.Z, a = color.W;
+        if (coverage >= 1f && a >= 1f)
+        {
+            FillPixels(dst, ScalarKernels.Pack(ScalarKernels.ToByte(r), ScalarKernels.ToByte(g), ScalarKernels.ToByte(b), 255));
+            return;
+        }
+        int i = SrcOverSolidConstLong(dst, r, g, b, a, coverage);
+        if (i < dst.Length / 4)
+            Vector128Kernels.SrcOverSolidConst(dst.Slice(i * 4), bgra, color, coverage);
+    }
+
+    // A uniform group of eight pixels has a uniform result; a later group with
+    // that same input stores the cached output. Returns the pixels processed.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int SrcOverSolidConstLong(Span<byte> dst, float r, float g, float b, float a, float coverage)
+    {
+        int n = dst.Length / 4;
+        int i = 0;
+        float rc = r * coverage, gc = g * coverage, bc = b * coverage, ac = a * coverage;
+        float inv = 1f - ac;
+        fixed (byte* pd = dst)
+        {
+            uint* pu = (uint*)pd;
+            var vrc = Vector256.Create(rc);
+            var vgc = Vector256.Create(gc);
+            var vbc = Vector256.Create(bc);
+            var vac = Vector256.Create(ac);
+            var kInv = Vector256.Create(ToFloat * inv);
+            bool cached = false;
+            Vector256<uint> input = default, output = default;
+            for (; i <= n - 8; i += 8)
+            {
+                var u = Vector256.Load(pu + i);
+                if (cached && u == input)
+                {
+                    output.Store(pu + i);
+                    continue;
+                }
+                var p = Pack(
+                    ToByte(vrc + Channel(u, 0) * kInv),
+                    ToByte(vgc + Channel(u, 8) * kInv),
+                    ToByte(vbc + Channel(u, 16) * kInv),
+                    ToByte(vac + Channel(u, 24) * kInv));
+                p.Store(pu + i);
+                var first = Vector256.Create(u.ToScalar());
+                if (u == first)
+                {
+                    cached = true;
+                    input = first;
+                    output = p;
+                }
+            }
+        }
+        return i;
+    }
+
     public static void SrcOverBitmapRow(Span<byte> destination, ReadOnlySpan<byte> source, float opacity)
     {
         int count = source.Length / 4;

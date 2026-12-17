@@ -52,6 +52,8 @@ public sealed class ScatterSeries
 public sealed partial class ScatterChart : ChartBase
 {
     Point[] _centers = [];
+    CircleInstance[] _mixed = [];
+    const int MaxMixed = 1024;
     readonly ChartSpatialIndex _spatialIndex = new(24f);
     Rect _indexedPlotArea;
     int _indexedSignature;
@@ -146,8 +148,6 @@ public sealed partial class ScatterChart : ChartBase
         if (ShowGridLines) DrawGrid(dc, plotArea, yRange, xRange);
         if (ShowAxes) DrawAxes(dc, plotArea);
 
-        Span<CircleInstance> mixed = stackalloc CircleInstance[128];
-
         for (int si = 0; si < Series.Count; si++)
         {
             var s = Series[si];
@@ -156,7 +156,12 @@ public sealed partial class ScatterChart : ChartBase
             float alpha = Math.Clamp(s.PointOpacity, 0.05f, 1f);
             int capacity = Math.Min(4096, s.Points.Count);
             if (_centers.Length < capacity) _centers = new Point[Math.Min(4096, Math.Max(capacity, _centers.Length * 2))];
+            // Few, large instance commands: replay cost and identical-frame reuse
+            // both depend on the command count, not on how the runs are packed.
+            int pack = Math.Clamp(capacity, 128, MaxMixed);
+            if (_mixed.Length < pack) _mixed = new CircleInstance[Math.Min(MaxMixed, Math.Max(pack, _mixed.Length * 2))];
             var centers = _centers;
+            Span<CircleInstance> mixed = _mixed;
             var baseColor = seriesColor.WithAlpha(alpha);
             var runColor = baseColor;
             float runRadius = 0;

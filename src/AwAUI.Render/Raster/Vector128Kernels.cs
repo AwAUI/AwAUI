@@ -106,6 +106,81 @@ internal static unsafe class Vector128Kernels
         }
     }
 
+    /// <summary>Long runs: see <see cref="SrcOverSolidConstRun(Span{byte}, bool, Vector4, float)"/>.</summary>
+    public const int ConstCacheRun = 32;
+
+    /// <summary>
+    /// Same bytes as <see cref="SrcOverSolidConst"/>, for long runs. Every channel maps its own byte
+    /// through the same function, so a uniform group of eight pixels has a uniform result: a later
+    /// group with that same input stores the cached output instead of recomputing it. Kept apart so
+    /// the short-run kernel (narrow bars, edges) compiles exactly as before.
+    /// </summary>
+    public static void SrcOverSolidConstRun(Span<byte> dst, bool bgra, Vector4 color, float coverage)
+    {
+        if (coverage <= 0f) return;
+        float r = bgra ? color.Z : color.X, g = color.Y, b = bgra ? color.X : color.Z, a = color.W;
+        if (coverage >= 1f && a >= 1f)
+        {
+            FillPixels(dst, ScalarKernels.Pack(ScalarKernels.ToByte(r), ScalarKernels.ToByte(g), ScalarKernels.ToByte(b), 255));
+            return;
+        }
+        int n = dst.Length / 4;
+        float rc = r * coverage, gc = g * coverage, bc = b * coverage, ac = a * coverage;
+        float inv = 1f - ac;
+        fixed (byte* pd = dst)
+        {
+            uint* pu = (uint*)pd;
+            int i = 0;
+            var vrc = Vector128.Create(rc);
+            var vgc = Vector128.Create(gc);
+            var vbc = Vector128.Create(bc);
+            var vac = Vector128.Create(ac);
+            var kInv = Vector128.Create(ToFloat * inv);
+            bool cached = false;
+            Vector128<uint> input = default, output = default;
+            for (; i <= n - 8; i += 8)
+            {
+                var u0 = Vector128.Load(pu + i);
+                var u1 = Vector128.Load(pu + i + 4);
+                if (cached && u0 == input && u1 == input)
+                {
+                    output.Store(pu + i);
+                    output.Store(pu + i + 4);
+                    continue;
+                }
+                var p0 = Pack(
+                    ToByte(vrc + Channel(u0, 0) * kInv),
+                    ToByte(vgc + Channel(u0, 8) * kInv),
+                    ToByte(vbc + Channel(u0, 16) * kInv),
+                    ToByte(vac + Channel(u0, 24) * kInv));
+                var p1 = Pack(
+                    ToByte(vrc + Channel(u1, 0) * kInv),
+                    ToByte(vgc + Channel(u1, 8) * kInv),
+                    ToByte(vbc + Channel(u1, 16) * kInv),
+                    ToByte(vac + Channel(u1, 24) * kInv));
+                p0.Store(pu + i);
+                p1.Store(pu + i + 4);
+                var first = Vector128.Create(u0.ToScalar());
+                if (u0 == first && u1 == first)
+                {
+                    cached = true;
+                    input = first;
+                    output = p0;
+                }
+            }
+            for (; i <= n - 4; i += 4)
+            {
+                var u = Vector128.Load(pu + i);
+                Pack(
+                    ToByte(vrc + Channel(u, 0) * kInv),
+                    ToByte(vgc + Channel(u, 8) * kInv),
+                    ToByte(vbc + Channel(u, 16) * kInv),
+                    ToByte(vac + Channel(u, 24) * kInv)).Store(pu + i);
+            }
+            for (; i < n; i++) ScalarKernels.SrcOverPixel(pd + i * 4, r, g, b, a, coverage);
+        }
+    }
+
     public static void SrcOverBitmapRow(Span<byte> destination, ReadOnlySpan<byte> source, float opacity)
     {
         int count = source.Length / 4;

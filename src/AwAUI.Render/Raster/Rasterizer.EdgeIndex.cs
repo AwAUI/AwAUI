@@ -159,7 +159,7 @@ internal sealed unsafe partial class Rasterizer
                 mask &= mask - 1;
                 var a = points[i];
                 var b = points[successors.IsEmpty ? (i + 1 == points.Length ? 0 : i + 1) : successors[i]];
-                AddLine(a.X - origin, a.Y, b.X - origin, b.Y, top, bottom, acc, rowMin, rowMax, blocks);
+                AddLine<SparseRows>(a.X - origin, a.Y, b.X - origin, b.Y, top, bottom, acc, rowMin, rowMax, blocks);
             }
         }
     }

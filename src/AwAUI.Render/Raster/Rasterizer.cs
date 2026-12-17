@@ -223,7 +223,7 @@ internal sealed unsafe partial class Rasterizer
                     for (int k = eStart; k < eEnd; k++)
                     {
                         BandEdge* e = edgePtr + indicesPtr[k];
-                        AddLine(e->X0, e->Y0, e->X1, e->Y1, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
+                        AddLine<SparseRows>(e->X0, e->Y0, e->X1, e->Y1, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
                     }
 
                     int rowFrom = Math.Max(bandTop, area.Y), rowTo = Math.Min(bandBottom, area.Bottom);
@@ -271,7 +271,7 @@ internal sealed unsafe partial class Rasterizer
                                 var p0 = pts[i];
                                 var p1 = i + 1 < n ? pts[i + 1] : pts[0];
                                 if (Math.Max(p0.Y, p1.Y) > bandTop && Math.Min(p0.Y, p1.Y) < bandBottom)
-                                    AddLine(p0.X - win.X, p0.Y, p1.X - win.X, p1.Y, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
+                                    AddLine<SparseRows>(p0.X - win.X, p0.Y, p1.X - win.X, p1.Y, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
                             }
                         }
                     }
@@ -290,6 +290,100 @@ internal sealed unsafe partial class Rasterizer
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// 与 <see cref="Fill(PolyList, FillRule, bool, PixelRect, PixelRect, CoverageSink, int, float[], EdgeIndex)"/>
+    /// 配合 <c>MaskSink.Reset(mask, maskRect, null, offset)</c> 逐位相同，供小遮罩缓存未命中时使用。
+    /// 目标区域必须已清零：只在某行存在正覆盖率时写入 [起点, 终点) 的值，其余单元保持 0。
+    /// <para>
+    /// 区别只在簿记：不维护稀疏块位图、不经虚调用的接收者和中间行缓冲。条带划分、边的访问顺序和
+    /// 每个单元的加法顺序都与通用路径相同；<see cref="Kernels.AccumulateCoverage"/> 严格按单元顺序累加，
+    /// 所以把通用路径按块切开的若干段合成一次调用不改变任何结果。
+    /// </para>
+    /// </summary>
+    public void FillMask(PolyList poly, FillRule rule, bool antiAlias, PixelRect clip, PixelRect window,
+        float[] mask, PixelRect maskRect, int offset = 0)
+    {
+        if (!poly.TryGetBounds(out float l, out float t, out float r, out float b)) return;
+        if (float.IsNaN(l) || float.IsNaN(r) || float.IsNaN(t) || float.IsNaN(b)) return;
+        var win = PixelRect.RoundOut(Rect.FromLTRB(l, t, r, b)).Intersect(window);
+        var area = win.Intersect(clip);
+        if (area.IsEmpty) return;
+
+        int outFrom = area.X - win.X, outTo = area.Right - win.X;
+        int firstBand = win.Y + (area.Y - win.Y) / BandHeight * BandHeight;
+        int bands = (area.Bottom - firstBand + BandHeight - 1) / BandHeight;
+        Work += (long)outTo * (area.Bottom - firstBand) + (long)poly.PointCount * bands;
+        _width = win.Width;
+        _stride = _width + 2;
+        EnsureBuffers(_stride * BandHeight, _width);
+        bool nonZero = rule == FillRule.NonZero;
+        int maskWidth = maskRect.Width;
+
+        fixed (float* accPtr = _acc, rowPtr = _row)
+        fixed (int* rowMinPtr = _rowMin, rowMaxPtr = _rowMax)
+        {
+            for (int bandTop = firstBand; bandTop < area.Bottom; bandTop += BandHeight)
+            {
+                int bandBottom = Math.Min(bandTop + BandHeight, win.Bottom);
+                int rows = bandBottom - bandTop;
+                _bandTop = bandTop;
+                new Span<float>(accPtr, _stride * rows).Clear();
+                for (int i = 0; i < rows; i++) { rowMinPtr[i] = int.MaxValue; rowMaxPtr[i] = int.MinValue; }
+
+                for (int c = 0; c < poly.ContourCount; c++)
+                {
+                    var contour = poly.Contour(c);
+                    int n = contour.Length;
+                    if (n < 2) continue;
+                    fixed (Vector2* pts = contour)
+                    {
+                        for (int i = 0; i < n; i++)
+                        {
+                            var p0 = pts[i];
+                            var p1 = i + 1 < n ? pts[i + 1] : pts[0];
+                            if (Math.Max(p0.Y, p1.Y) > bandTop && Math.Min(p0.Y, p1.Y) < bandBottom)
+                                AddLine<DenseRows>(p0.X - win.X, p0.Y, p1.X - win.X, p1.Y, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, null);
+                        }
+                    }
+                }
+
+                int rowFrom = Math.Max(bandTop, area.Y), rowTo = Math.Min(bandBottom, area.Bottom);
+                for (int y = rowFrom; y < rowTo; y++)
+                {
+                    int i = y - bandTop;
+                    int rMin = rowMinPtr[i], rMax = rowMaxPtr[i];
+                    if (rMin > rMax) continue;
+                    int from = Math.Max(0, rMin);
+                    int to = Math.Min(Math.Min(_width, rMax + 1), outTo);
+                    if (to <= outFrom || from >= to) continue;
+                    float acc = 0;
+                    var row = new Span<float>(rowPtr, to - from);
+                    if (!Kernels.AccumulateCoverage(new ReadOnlySpan<float>(accPtr + i * _stride + from, to - from), ref acc, row, nonZero, antiAlias))
+                        continue;
+                    int start = Math.Max(from, outFrom);
+                    row.Slice(start - from).CopyTo(mask.AsSpan(offset + (y - maskRect.Y) * maskWidth + (win.X + start - maskRect.X), to - start));
+                }
+            }
+        }
+    }
+
+    /// <summary>边写入单元时如何记录行的有效范围；按结构体特化，JIT 为每种策略各生成一份 DrawLine。</summary>
+    internal interface IRowTracking
+    {
+        /// <summary>是否同时维护稀疏块位图（<see cref="EmitRow"/> 用它区分有边经过的块与恒定块）。</summary>
+        static abstract bool Sparse { get; }
+    }
+
+    internal readonly struct SparseRows : IRowTracking
+    {
+        public static bool Sparse => true;
+    }
+
+    internal readonly struct DenseRows : IRowTracking
+    {
+        public static bool Sparse => false;
     }
 
     /// <summary>稀疏行的块大小：连续的全零块（没有边经过）组成常量段。是各 SIMD 档位分组宽度的倍数。</summary>
@@ -379,15 +473,15 @@ internal sealed unsafe partial class Rasterizer
     }
 
     /// <summary>在 x = 0 与 x = width 处切分，区域外的部分贴到边界上（对面积累积而言等价）。</summary>
-    void AddLine(float x0, float y0, float x1, float y1, int bandTop, int bandBottom,
-        float* accPtr, int* rowMinPtr, int* rowMaxPtr, ulong* blocksPtr)
+    void AddLine<TRows>(float x0, float y0, float x1, float y1, int bandTop, int bandBottom,
+        float* accPtr, int* rowMinPtr, int* rowMaxPtr, ulong* blocksPtr) where TRows : struct, IRowTracking
     {
         if (y0 == y1) return;
         float w = _width;
         // 绝大部分多边形边完全落在 [0, width] 内：零除法、零 stackalloc 直接光栅化
         if (x0 >= 0 && x0 <= w && x1 >= 0 && x1 <= w)
         {
-            DrawLine(x0, y0, x1, y1, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
+            DrawLine<TRows>(x0, y0, x1, y1, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
             return;
         }
         float* ts = stackalloc float[4];
@@ -411,15 +505,15 @@ internal sealed unsafe partial class Rasterizer
             float bx = x0 + (x1 - x0) * tb, by = y0 + (y1 - y0) * tb;
             if (i == 0) { ax = x0; ay = y0; }
             if (i + 1 == count - 1) { bx = x1; by = y1; }
-            DrawLine(Clamp(ax, w), ay, Clamp(bx, w), by, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
+            DrawLine<TRows>(Clamp(ax, w), ay, Clamp(bx, w), by, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static float Clamp(float v, float max) => v < 0 ? 0 : v > max ? max : v;
 
-    void DrawLine(float x0, float y0, float x1, float y1, int bandTop, int bandBottom,
-        float* accPtr, int* rowMinPtr, int* rowMaxPtr, ulong* blocksPtr)
+    void DrawLine<TRows>(float x0, float y0, float x1, float y1, int bandTop, int bandBottom,
+        float* accPtr, int* rowMinPtr, int* rowMaxPtr, ulong* blocksPtr) where TRows : struct, IRowTracking
     {
         if (y0 == y1) return;
         float dir = 1;
@@ -464,7 +558,7 @@ internal sealed unsafe partial class Rasterizer
                 float xmf = 0.5f * (x + xnext) - xaFloor;
                 linePtr[xai] += d - d * xmf;
                 linePtr[xai + 1] += d * xmf;
-                Touch(ri, xai, xai + 1, blockWords, rowMinPtr, rowMaxPtr, blocksPtr);
+                Touch<TRows>(ri, xai, xai + 1, blockWords, rowMinPtr, rowMaxPtr, blocksPtr);
             }
             else
             {
@@ -488,17 +582,20 @@ internal sealed unsafe partial class Rasterizer
                     linePtr[xbi - 1] += d * (1 - a2 - am);
                 }
                 linePtr[xbi] += d * am;
-                Touch(ri, xai, xbi, blockWords, rowMinPtr, rowMaxPtr, blocksPtr);
+                Touch<TRows>(ri, xai, xbi, blockWords, rowMinPtr, rowMaxPtr, blocksPtr);
             }
             x = xnext;
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static void Touch(int row, int min, int max, int blockWords, int* rowMinPtr, int* rowMaxPtr, ulong* blocksPtr)
+    static void Touch<TRows>(int row, int min, int max, int blockWords, int* rowMinPtr, int* rowMaxPtr, ulong* blocksPtr)
+        where TRows : struct, IRowTracking
     {
         if (min < rowMinPtr[row]) rowMinPtr[row] = min;
         if (max > rowMaxPtr[row]) rowMaxPtr[row] = max;
+        // Specialized per struct: the dense variant never reads or writes the block bitmap.
+        if (!TRows.Sparse) return;
         ulong* rowBlocks = blocksPtr + row * blockWords;
         int firstBlk = min >> 4, lastBlk = max >> 4;
         int w0 = firstBlk >> 6, w1 = lastBlk >> 6;

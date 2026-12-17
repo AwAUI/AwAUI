@@ -54,7 +54,7 @@ internal sealed class RetainedPrimitives
         bool tiled = same && _rectangles && window.Width <= 64 * TileWidth && window.Height <= MaxRows * TileHeight;
         Span<ulong> tiles = stackalloc ulong[MaxRows];
         if (tiled) tiles.Clear();
-        int pos = 0, rects = 0, points = 0, changes = 0, rounded = 0, markers = 0;
+        int pos = 0, rects = 0, points = 0, changes = 0, rounded = 0, markers = 0, circles = 0;
         var reader = list.GetReader();
         while (reader.MoveNext())
         {
@@ -75,6 +75,17 @@ internal sealed class RetainedPrimitives
                 case DrawOp.FillRoundRects:
                     if (!reader.Read<FillBatchCmd>().Paint.IsSolid) return false;
                     rounded += reader.GetRects().Length;
+                    tiled = false;
+                    break;
+                // Independent translucent circles blend in order: like round
+                // bars, only an identical completed frame is reused.
+                case DrawOp.FillCircles:
+                    if (!reader.Read<FillBatchCmd>().Paint.IsSolid) return false;
+                    circles += reader.GetPoints().Length;
+                    tiled = false;
+                    break;
+                case DrawOp.FillCircleInstances:
+                    circles += reader.GetCircleInstances().Length;
                     tiled = false;
                     break;
                 case DrawOp.DrawPolyline:
@@ -100,8 +111,8 @@ internal sealed class RetainedPrimitives
             }
             pos += size;
         }
-        if (rects < MinRects && points < 256 && rounded < 32 && markers < 128) return false;
-        FullReplayOnly = rounded != 0 || markers != 0;
+        if (rects < MinRects && points < 256 && rounded < 32 && markers < 128 && circles < 128) return false;
+        FullReplayOnly = rounded != 0 || markers != 0 || circles != 0;
         _rectangles = points == 0 && !FullReplayOnly;
         ReplayUnits = rects + points;
         if (!tiled || !Coalesce(tiles, window, areas, out count))

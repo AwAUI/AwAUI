@@ -114,15 +114,15 @@ internal sealed partial class RasterContext
             // Adjacent strips can share one pass and one contiguous mask.
             int topRows = topEnd == botStart ? bounds.Height : topEnd;
             if (topRows > 0)
-                _rasterizer.Fill(_poly, FillRule.NonZero, aa, new PixelRect(0, 0, width, topRows), window, _roundSink.Reset(buffer, window, offset: start));
+                _rasterizer.FillMask(_poly, FillRule.NonZero, aa, new PixelRect(0, 0, width, topRows), window, buffer, window, start);
             if (topEnd < botStart && botStart < bounds.Height)
-                _rasterizer.Fill(_poly, FillRule.NonZero, aa, new PixelRect(0, botStart, width, bounds.Height - botStart), window,
-                    _roundSink.Reset(buffer, new PixelRect(0, botStart - topEnd, width, bounds.Height), offset: start));
+                _rasterizer.FillMask(_poly, FillRule.NonZero, aa, new PixelRect(0, botStart, width, bounds.Height - botStart), window,
+                    buffer, new PixelRect(0, botStart - topEnd, width, bounds.Height), start);
             if (topEnd < botStart)
             {
                 int mid = topEnd + bounds.Height - botStart;
-                _rasterizer.Fill(_poly, FillRule.NonZero, aa, new PixelRect(0, topEnd, width, 1), window,
-                    _roundSink.Reset(buffer, new PixelRect(0, topEnd - mid, width, bounds.Height), offset: start));
+                _rasterizer.FillMask(_poly, FillRule.NonZero, aa, new PixelRect(0, topEnd, width, 1), window,
+                    buffer, new PixelRect(0, topEnd - mid, width, bounds.Height), start);
                 entry.OpaqueMiddle = !rows.Slice(mid * width, width).ContainsAnyExcept(1f);
             }
             entry.TopEnd = topEnd;
@@ -384,6 +384,193 @@ internal sealed partial class RasterContext
         }
     }
 
+    // Adjacent thin bars are walked in scanline order instead of making one
+    // strided pass per bar. Each row still visits its rectangles in command
+    // order, with the same per-row coverage as the single-rectangle loop
+    // below, so every pixel receives the same blends in the same order.
+    bool TryColumnSweep(scoped ReadOnlySpan<Rect> rects, FillSink sink)
+    {
+        Span<PixelRect> areas = stackalloc PixelRect[ColumnBlock];
+        // Per bar: top edge row, first and end interior row, bottom edge row (int.MinValue: none).
+        Span<int> rows = stackalloc int[ColumnBlock * 4];
+        Span<float> masks = stackalloc float[ColumnBlock * 2];
+        Span<float> edges = stackalloc float[ColumnBlock * 4];
+        Span<int> events = stackalloc int[ColumnBlock * 4];
+        areas = areas[..rects.Length];
+        int left = int.MaxValue, right = int.MinValue, eventCount = 0;
+        for (int i = 0; i < rects.Length; i++)
+        {
+            if (!RectArea(rects[i], true, out var dev, out var a) || a.Width is < 1 or > 2 ||
+                !dev.IsFinite || IsInt(dev.Left) && IsInt(dev.Right)) return false;
+            left = Math.Min(left, a.X);
+            right = Math.Max(right, a.Right);
+            if (right - left > BatchMaskWidth) return false;
+            areas[i] = a;
+            var row = masks.Slice(2 * i, a.Width);
+            for (int x = 0; x < a.Width; x++)
+            {
+                float coverage = Overlap(a.X + x, a.X + x + 1, dev.Left, dev.Right);
+                if (!(coverage > 0)) return false;
+                row[x] = coverage;
+            }
+            // Rows with partial vertical coverage scale the horizontal mask,
+            // exactly as the per-rectangle loop does; all others are interior.
+            int from = a.Y, to = a.Bottom, top = int.MinValue, bottom = int.MinValue;
+            float vy = Overlap(from, from + 1, dev.Top, dev.Bottom);
+            if (!(vy > 0)) return false;
+            if (vy != 1f)
+            {
+                Kernels.Scale(row, vy, edges.Slice(4 * i, a.Width));
+                top = from++;
+            }
+            if (to > from)
+            {
+                vy = Overlap(to - 1, to, dev.Top, dev.Bottom);
+                if (!(vy > 0)) return false;
+                if (vy != 1f)
+                {
+                    Kernels.Scale(row, vy, edges.Slice(4 * i + 2, a.Width));
+                    bottom = --to;
+                }
+            }
+            rows[4 * i] = top;
+            rows[4 * i + 1] = from;
+            rows[4 * i + 2] = to;
+            rows[4 * i + 3] = bottom;
+            events[eventCount++] = a.Y;
+            events[eventCount++] = from;
+            events[eventCount++] = to;
+            events[eventCount++] = a.Bottom;
+        }
+        events = events[..eventCount];
+        events.Sort();
+        sink.ColumnSweep(areas, rows, masks, edges, left, right, events);
+        return true;
+    }
+
+    sealed partial class FillSink
+    {
+        public void ColumnSweep(scoped ReadOnlySpan<PixelRect> areas, scoped ReadOnlySpan<int> rows,
+            scoped ReadOnlySpan<float> masks, scoped Span<float> edges, int left, int right, scoped ReadOnlySpan<int> events)
+        {
+            bool bgra = _target.Format == PixelFormat.Bgra8888;
+            for (int i = 0; i < areas.Length; i++)
+            {
+                var area = areas[i];
+                int height = rows[4 * i + 2] - rows[4 * i + 1];
+                if (height <= 0) continue;
+                _surface.MarkContent(area.X - _ox, rows[4 * i + 1] - _oy, area.Width, height);
+                Pixels += height * area.Width;
+                RasterPixels += height * area.Width;
+            }
+            Span<byte> previous = stackalloc byte[BatchMaskWidth * 4];
+            Span<byte> output = stackalloc byte[BatchMaskWidth * 4];
+            // Interior rows of a bar always use the same coverage: its last
+            // input and result stay valid across spans (edge rows bypass them).
+            Span<ulong> last = stackalloc ulong[ColumnBlock];
+            Span<ulong> blended = stackalloc ulong[ColumnBlock];
+            Span<bool> cached = stackalloc bool[ColumnBlock];
+            Span<byte> active = stackalloc byte[ColumnBlock];
+            cached.Clear();
+            // As in RepeatNarrow, validate the clipped span once. The bitmap's
+            // signed stride also handles bottom-up and padded row layouts.
+            var target = _target;
+            int stride = target.RowBytes;
+            int topRow = events[0];
+            ref byte origin = ref MemoryMarshal.GetReference(target.GetRow(topRow - _oy).Slice((left - _ox) * 4, 4 * (right - left)));
+            for (int e = 0; e + 1 < events.Length; e++)
+            {
+                int y0 = events[e], y1 = events[e + 1];
+                if (y0 == y1) continue;
+                // The same rectangles are active, with the same coverage, on every row of [y0, y1).
+                int spanLeft = int.MaxValue, spanRight = int.MinValue;
+                bool edge = false;
+                for (int i = 0; i < areas.Length; i++)
+                {
+                    if (rows[4 * i] == y0 || rows[4 * i + 3] == y0) edge = true;
+                    else if (rows[4 * i + 1] <= y0 && y0 < rows[4 * i + 2])
+                    {
+                        spanLeft = Math.Min(spanLeft, areas[i].X);
+                        spanRight = Math.Max(spanRight, areas[i].Right);
+                    }
+                }
+                if (edge)
+                {
+                    // Partial rows are a single row each: blend every rectangle in order.
+                    for (int y = y0; y < y1; y++)
+                    {
+                        ref byte line = ref Unsafe.Add(ref origin, (nint)(y - topRow) * stride);
+                        for (int i = 0; i < areas.Length; i++)
+                        {
+                            var a = areas[i];
+                            if (rows[4 * i] == y) Row(y, a.X, edges.Slice(4 * i, a.Width));
+                            else if (rows[4 * i + 3] == y) Row(y, a.X, edges.Slice(4 * i + 2, a.Width));
+                            else if (rows[4 * i + 1] <= y && y < rows[4 * i + 2])
+                                Kernels.SrcOverSolid(MemoryMarshal.CreateSpan(ref Unsafe.Add(ref line, (a.X - left) * 4), a.Width * 4),
+                                    bgra, _solid, masks.Slice(2 * i, a.Width));
+                        }
+                    }
+                    continue;
+                }
+                if (spanLeft >= spanRight) continue;
+                int activeCount = 0;
+                for (int i = 0; i < areas.Length; i++)
+                    if (rows[4 * i + 1] <= y0 && y0 < rows[4 * i + 2]) active[activeCount++] = (byte)i;
+                int bytes = 4 * (spanRight - spanLeft);
+                var input = previous[..bytes];
+                var result = output[..bytes];
+                ref byte first = ref Unsafe.Add(ref origin, (nint)(y0 - topRow) * stride + (spanLeft - left) * 4);
+                // A destination row equal to the last blended input gets the
+                // same output. Keep that input across isolated grid rows, but
+                // relearn it promptly when the background actually changes.
+                int matches = 0;
+                for (int y = y0; y < y1; y++)
+                {
+                    bool compared = AdvSimd.Arm64.IsSupported && bytes is >= 64 and <= 80 && y != y0 && y1 - y >= 4;
+                    if (compared)
+                    {
+                        int repeat = RepeatArmRows(ref Unsafe.Add(ref first, (nint)(y - y0) * stride), stride, y1 - y, input, result);
+                        if (repeat > 0) matches = 2;
+                        y += repeat;
+                        if (y == y1) break;
+                    }
+                    ref byte line = ref Unsafe.Add(ref first, (nint)(y - y0) * stride);
+                    var dst = MemoryMarshal.CreateSpan(ref line, bytes);
+                    if (!compared && y != y0 && dst.SequenceEqual(input))
+                    {
+                        result.CopyTo(dst);
+                        matches = 2;
+                        continue;
+                    }
+                    bool replace = matches == 0;
+                    if (replace) dst.CopyTo(input);
+                    else matches--;
+                    // Otherwise each bar reuses its own last result for an
+                    // unchanged destination, as RepeatNarrow does per column.
+                    for (int k = 0; k < activeCount; k++)
+                    {
+                        int i = active[k];
+                        var a = areas[i];
+                        ref byte pixel = ref Unsafe.Add(ref line, (a.X - spanLeft) * 4);
+                        ulong value = a.Width == 1 ? Unsafe.ReadUnaligned<uint>(ref pixel) : Unsafe.ReadUnaligned<ulong>(ref pixel);
+                        if (cached[i] && value == last[i])
+                        {
+                            if (a.Width == 1) Unsafe.WriteUnaligned(ref pixel, (uint)blended[i]);
+                            else Unsafe.WriteUnaligned(ref pixel, blended[i]);
+                            continue;
+                        }
+                        Kernels.SrcOverSolid(MemoryMarshal.CreateSpan(ref pixel, a.Width * 4), bgra, _solid, masks.Slice(2 * i, a.Width));
+                        last[i] = value;
+                        blended[i] = a.Width == 1 ? Unsafe.ReadUnaligned<uint>(ref pixel) : Unsafe.ReadUnaligned<ulong>(ref pixel);
+                        cached[i] = true;
+                    }
+                    if (replace) dst.CopyTo(result);
+                }
+            }
+            GC.KeepAlive(target);
+        }
+    }
+
     bool FillRectBatch(scoped ReadOnlySpan<Rect> rects, in PaintData paint, scoped ReadOnlySpan<ushort> ordinals)
     {
         var sink = PrepareSink(paint, null);
@@ -398,10 +585,14 @@ internal sealed partial class RasterContext
             // A worst-case bound ensures the grouped loop cannot cross either
             // work budget. Indirect or tiny runs keep the ordinary loop.
             int block = Math.Min(length - i, ColumnBlock);
+            // Column-indexed jobs keep the shared-interval block: its long spans
+            // suit their short, column-split work. Elsewhere sweep all rows.
             if ((i & (ColumnBlock - 1)) == 0 && block >= 4 && ordinals.IsEmpty &&
-                _scheduledBatch is { IndexedColumns: true } && _commandBudget >= block - 1 &&
+                _commandBudget >= block - 1 &&
                 _workBudget - FrameWork >= 2L * block * _state.Clip.Bounds.Height &&
-                TryColumnBlock(rects.Slice(i, block), sink))
+                (_scheduledBatch is { IndexedColumns: true }
+                    ? TryColumnBlock(rects.Slice(i, block), sink)
+                    : TryColumnSweep(rects.Slice(i, block), sink)))
             {
                 _commandBudget -= block - 1;
                 i += block - 1;

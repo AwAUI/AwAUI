@@ -17,6 +17,8 @@
 
 ## 图表批量绘制
 
+[M4 复测：动态领取上限、ARM64 窄柱扫描线和线程 CPU 采样](ChartCpuM4Results.md)：FullBars 高负载逐轮差值、实测 FPS、26 个场景的耗时和全线程累计分配。
+
 [ARM64 窄柱 SIMD 与动态领取上限（M5）](ChartCpuM5Results.md)：独立进程整帧耗时、CPU 采样、后台吞吐与累计分配。
 
 [M4 通道公平准入与帧内任务回收](ChartFairM4Results.md)：常规和高负载独立进程的整帧均值、P50/P95/P99、实测 FPS、后台吞吐和全线程累计分配。

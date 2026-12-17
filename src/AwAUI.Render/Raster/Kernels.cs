@@ -67,8 +67,20 @@ internal static partial class Kernels
         if (dst.Length % 4 != 0) throw new ArgumentException("Malformed pixel row.", nameof(dst));
         if (UseHardwareDefault() && BitConverter.IsLittleEndian)
         {
-            if (Vector256.IsHardwareAccelerated) { Vector256Kernels.SrcOverSolidConst(dst, bgra, color, coverage); return; }
-            if (Vector128.IsHardwareAccelerated) { Vector128Kernels.SrcOverSolidConst(dst, bgra, color, coverage); return; }
+            // Long interior runs reuse the result of a repeated uniform input (same bytes).
+            bool run = dst.Length >= Vector128Kernels.ConstCacheRun * 4;
+            if (Vector256.IsHardwareAccelerated)
+            {
+                if (run) Vector256Kernels.SrcOverSolidConstRun(dst, bgra, color, coverage);
+                else Vector256Kernels.SrcOverSolidConst(dst, bgra, color, coverage);
+                return;
+            }
+            if (Vector128.IsHardwareAccelerated)
+            {
+                if (run) Vector128Kernels.SrcOverSolidConstRun(dst, bgra, color, coverage);
+                else Vector128Kernels.SrcOverSolidConst(dst, bgra, color, coverage);
+                return;
+            }
         }
         switch (s_active)
         {

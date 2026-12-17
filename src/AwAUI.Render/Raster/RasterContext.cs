@@ -1463,7 +1463,7 @@ internal sealed partial class RasterContext
     {
         int count = stripRect.Width * stripRect.Height;
         var buf = RoundScratch(count);
-        _rasterizer.Fill(_poly, fillRule, aa, stripRect, normBounds, _roundSink.Reset(buf, stripRect));
+        _rasterizer.FillMask(_poly, fillRule, aa, stripRect, normBounds, buf, stripRect);
         return RoundStrip.CompressFill(buf, stripRect.Width, stripRect.Height, returned);
     }
 
