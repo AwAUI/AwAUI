@@ -5,7 +5,15 @@ using AwAUI.Desktop;
 using AwAUI.DevTools;
 //#endif
 using AwAUI.Platform;
+//#if (UseShadcn)
+using AwAUI.Shadcn;
+//#endif
+//#if (UseArc)
+using AwA.Arc;
+//#endif
+//#if (UseFluent)
 using AwAUI.Themes.Fluent;
+//#endif
 using AwAUI.UI;
 
 namespace AwAUIApp;
@@ -30,12 +38,16 @@ public static class Program
 //#if (IncludeDevTools)
             .ConfigureHost((host, ctx) =>
             {
+//#if (UseFluent)
                 host.UseFluentTheme();
+//#endif
                 var panel = DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
                 if (openDevTools) panel.Open();
             })
 //#else
+//#if (UseFluent)
             .ConfigureHost(host => host.UseFluentTheme())
+//#endif
 //#endif
             .Run<App>(args);
     }
@@ -43,6 +55,19 @@ public static class Program
 
 public sealed class App : Application
 {
+//#if (UseTailwind)
+    public override void Initialize()
+    {
+//#if (UseShadcn)
+        ShadcnTheme.Register();
+//#endif
+//#if (UseArc)
+        ArcControls.Register();
+        ArcTheme.Register();
+//#endif
+    }
+
+//#endif
     public override void OnFrameworkInitializationCompleted()
     {
         switch (Lifetime)

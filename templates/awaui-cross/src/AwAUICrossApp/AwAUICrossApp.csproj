@@ -8,25 +8,29 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <IsAotCompatible>true</IsAotCompatible>
-    <!--#if (UseShadcn)-->
+    <!--#if (UseTailwind)-->
     <AwAUIMarkupBuiltInNamespaces>none</AwAUIMarkupBuiltInNamespaces>
     <!--#endif-->
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="AwAUI" Version="0.2.15" />
-    <PackageReference Include="AwAUI.Markup" Version="0.2.15" />
+    <PackageReference Include="AwAUI" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Markup" Version="0.2.21" />
     <!--#if (UseShadcn)-->
-    <PackageReference Include="AwAUI.Shadcn" Version="0.2.15" />
-    <PackageReference Include="AwAUI.Tailwind" Version="0.2.15" />
-    <PackageReference Include="AwAUI.Icons.Lucide" Version="0.2.15" />
+    <PackageReference Include="AwAUI.Shadcn" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Tailwind" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Icons.Lucide" Version="0.2.21" />
+    <!--#endif-->
+    <!--#if (UseArc)-->
+    <PackageReference Include="AwAUI.Arc" Version="0.1.11" />
+    <PackageReference Include="AwAUI.Tailwind" Version="0.2.21" />
     <!--#endif-->
     <!--#if (IncludeMvvm)-->
-    <PackageReference Include="AwAUI.Mvvm" Version="0.2.15" />
+    <PackageReference Include="AwAUI.Mvvm" Version="0.2.21" />
     <!--#endif-->
   </ItemGroup>
 
-  <!--#if (UseShadcn)-->
+  <!--#if (UseTailwind)-->
   <ItemGroup>
     <AwAUITailwindStylesheet Include="Styles/app.css" />
   </ItemGroup>

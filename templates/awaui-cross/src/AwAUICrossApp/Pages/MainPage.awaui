@@ -35,7 +35,42 @@
         </CardContent>
     </Card>
 </div>
-//#else
+//#endif
+//#if (UseArc)
+<div class="safe-shell flex h-full flex-col gap-6 bg-background p-6 text-foreground">
+    <div class="flex items-center justify-between gap-4">
+        <div class="flex flex-col gap-1">
+            <text class="text-2xl font-semibold">AwAUICrossApp</text>
+            <text class="text-sm text-muted">Single C# + .awaui core shared across your selected target platforms.</text>
+        </div>
+        <Badge Variant="BadgeVariant.Secondary">@PlatformLabel</Badge>
+    </div>
+
+    <Card Class="max-w-xl">
+        <CardHeader>
+            <CardTitle>Quick Workspace</CardTitle>
+            <CardDescription>@Summary</CardDescription>
+        </CardHeader>
+        <CardContent Class="flex flex-col gap-4">
+            <div class="flex items-center gap-2">
+                <Input Value="@Draft" ValueChanged="OnDraftChanged" Placeholder="Add an item..." Class="flex-1" />
+                <Button Variant="ButtonVariant.Primary" @onclick="AddItem">Add</Button>
+                <Button Variant="ButtonVariant.Secondary" @onclick="Increment">+1 (@Count)</Button>
+            </div>
+            <div class="flex flex-col gap-2">
+                @foreach (var item in Items)
+                {
+                    <div @key="item.Id" class="flex items-center justify-between rounded-control border border-border px-3 py-2">
+                        <text class="text-sm">@item.Title</text>
+                        <Badge Variant="BadgeVariant.Outline">#@item.Id</Badge>
+                    </div>
+                }
+            </div>
+        </CardContent>
+    </Card>
+</div>
+//#endif
+//#if (UseFluent)
 <div class="safe-shell page">
     <div class="card">
         <div class="top-row">
@@ -82,12 +117,21 @@
     int _nextId = 3;
 //#if (IncludeMvvm)
     readonly MainViewModel _vm = new();
-    ObservableStateAdapter<MainViewModel, int>? _countAdapter;
+    ObservableStateAdapter<int>? _countAdapter;
+//#endif
+//#if (UseArc || IncludeMvvm)
 
     protected override void OnMount()
     {
+//#if (UseArc)
+        if (Root is { } root) ArcTheme.Attach(root);
+//#endif
+//#if (IncludeMvvm)
         _countAdapter = ObservableStateAdapter.For(_vm, nameof(MainViewModel.Counter), x => x.Counter, (x, v) => x.Counter = v);
+//#endif
     }
+//#endif
+//#if (IncludeMvvm)
 
     protected override void OnUnmount()
     {

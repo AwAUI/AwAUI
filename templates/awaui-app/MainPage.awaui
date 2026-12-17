@@ -1,8 +1,63 @@
 @* 主页：演示 [State]、[Computed]、Reactive.Batch 与主题令牌。修改后在 awaui dev 下支持热重载。 *@
+//#if (UseShadcn)
+<div class="flex h-full items-center justify-center bg-background p-8 text-foreground">
+    <Card Class="w-full max-w-2xl">
+        <CardHeader>
+            <Badge Variant="BadgeVariant.Secondary" Class="w-fit">AwAUI 0.2.21 · Shadcn</Badge>
+            <CardTitle Class="text-2xl">Welcome to AwAUIApp</CardTitle>
+            <CardDescription>编辑 MainPage.awaui 保存即可实时预览；支持 Windows、macOS、Linux、Web、iOS、Android 与 HarmonyOS。</CardDescription>
+        </CardHeader>
+        <CardContent Class="flex flex-col gap-5">
+            <div class="flex items-center gap-3">
+                <Button Variant="ButtonVariant.Default" @onclick="Increment">点击计数：@Count</Button>
+                <Button Variant="ButtonVariant.Outline" @onclick="Reset">重置</Button>
+                <text class="text-sm text-muted-foreground">@Summary</text>
+            </div>
+            <div class="flex flex-col gap-2">
+                @foreach (var tip in _tips)
+                {
+                    <div @key="tip.Id" class="flex items-center gap-2.5 rounded-md border border-border px-3 py-2">
+                        <Badge Variant="BadgeVariant.Outline">@tip.Tag</Badge>
+                        <text class="text-sm">@tip.Text</text>
+                    </div>
+                }
+            </div>
+        </CardContent>
+    </Card>
+</div>
+//#endif
+//#if (UseArc)
+<div class="flex h-full items-center justify-center bg-background p-8 text-foreground">
+    <Card Class="w-full max-w-2xl">
+        <CardHeader>
+            <Badge Variant="BadgeVariant.Secondary" Class="w-fit">AwAUI 0.2.21 · Arc</Badge>
+            <CardTitle Class="text-2xl">Welcome to AwAUIApp</CardTitle>
+            <CardDescription>编辑 MainPage.awaui 保存即可实时预览；支持 Windows、macOS、Linux、Web、iOS、Android 与 HarmonyOS。</CardDescription>
+        </CardHeader>
+        <CardContent Class="flex flex-col gap-5">
+            <div class="flex items-center gap-3">
+                <Button Variant="ButtonVariant.Primary" @onclick="Increment">点击计数：@Count</Button>
+                <Button Variant="ButtonVariant.Secondary" @onclick="Reset">重置</Button>
+                <text class="text-sm text-muted">@Summary</text>
+            </div>
+            <div class="flex flex-col gap-2">
+                @foreach (var tip in _tips)
+                {
+                    <div @key="tip.Id" class="flex items-center gap-2.5 rounded-control border border-border px-3 py-2">
+                        <Badge Variant="BadgeVariant.Outline">@tip.Tag</Badge>
+                        <text class="text-sm">@tip.Text</text>
+                    </div>
+                }
+            </div>
+        </CardContent>
+    </Card>
+</div>
+//#endif
+//#if (UseFluent)
 <div class="page">
     <div class="card">
         <div class="header">
-            <text class="badge">AwAUI 0.2.15 · GPU-First</text>
+            <text class="badge">AwAUI 0.2.21 · GPU-First</text>
             <text class="title">Welcome to AwAUIApp</text>
             <text class="hint">编辑 MainPage.awaui 保存即可实时预览；支持 Windows、macOS、Linux、Web、iOS、Android 与 HarmonyOS。</text>
         </div>
@@ -24,6 +79,7 @@
         </div>
     </div>
 </div>
+//#endif
 
 @code {
     sealed record TipItem(int Id, string Tag, string Text);
@@ -37,12 +93,20 @@
     ];
 
     [Computed] string Summary => Count == 0 ? "尚未点击" : $"已累计点击 {Count} 次";
+//#if (UseArc)
+
+    protected override void OnMount()
+    {
+        if (Root is { } root) ArcTheme.Attach(root);
+    }
+//#endif
 
     void Increment() => Count++;
 
     void Reset() => Count = 0;
 }
 
+//#if (UseFluent)
 <style>
     .page {
         display: flex;
@@ -153,3 +217,4 @@
         cursor: pointer;
     }
 </style>
+//#endif

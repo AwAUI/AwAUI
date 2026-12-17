@@ -17,19 +17,19 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="AwAUI" Version="0.2.15" />
-    <PackageReference Include="AwAUI.Markup" Version="0.2.15" />
-    <PackageReference Include="AwAUI.Shadcn" Version="0.2.15" />
-    <PackageReference Include="AwAUI.Tailwind" Version="0.2.15" />
-    <PackageReference Include="AwAUI.Icons.Lucide" Version="0.2.15" />
+    <PackageReference Include="AwAUI" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Markup" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Shadcn" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Tailwind" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Icons.Lucide" Version="0.2.21" />
     <!--#if (IncludeDevTools)-->
-    <PackageReference Include="AwAUI.DevTools" Version="0.2.15" />
+    <PackageReference Include="AwAUI.DevTools" Version="0.2.21" />
     <!--#endif-->
-    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.15"
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.21"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('win'))" />
-    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.2.15"
+    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.2.21"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('osx'))" />
-    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.2.15"
+    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.2.21"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('linux'))" />
   </ItemGroup>
 

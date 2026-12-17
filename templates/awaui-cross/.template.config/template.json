@@ -4,7 +4,7 @@
   "classifications": [ "AwAUI", "Cross-Platform", "Multi-Platform", "Desktop", "WebAssembly", "iOS", "Android", "HarmonyOS" ],
   "identity": "AwAUI.Templates.Cross",
   "name": "AwAUI Cross-Platform Multi-Head App",
-  "description": "Shared AwAUI core UI library with selectable platform heads (Desktop, Browser/WASM, iOS, Android, HarmonyOS), Shadcn or Fluent UI stack, optional MVVM and Headless tests.",
+  "description": "Shared AwAUI core UI library with selectable platform heads (Desktop, Browser/WASM, iOS, Android, HarmonyOS), Shadcn, Arc, or Fluent UI stack, optional MVVM and Headless tests.",
   "shortName": [ "awaui-cross", "awaui-multi", "awaui-cross-platform" ],
   "sourceName": "AwAUICrossApp",
   "preferNameDirectory": true,
@@ -23,19 +23,19 @@
       "type": "parameter",
       "datatype": "bool",
       "defaultValue": "true",
-      "description": "Include WebAssembly Browser head (net10.0-browser)."
+      "description": "Include WebAssembly Browser head (<Framework>-browser)."
     },
     "Ios": {
       "type": "parameter",
       "datatype": "bool",
       "defaultValue": "false",
-      "description": "Include iOS / iPadOS head (net10.0-ios + Metal)."
+      "description": "Include iOS / iPadOS head (<Framework>-ios<IosTargetVersion> + Metal)."
     },
     "Android": {
       "type": "parameter",
       "datatype": "bool",
       "defaultValue": "false",
-      "description": "Include Android head (net10.0-android + GLES)."
+      "description": "Include Android head (<Framework>-android + GLES)."
     },
     "Harmony": {
       "type": "parameter",
@@ -47,9 +47,10 @@
       "type": "parameter",
       "datatype": "choice",
       "defaultValue": "shadcn",
-      "description": "Primary UI component stack: shadcn (Tailwind v4 + Lucide) or fluent (AwAUI.Controls + Fluent).",
+      "description": "Primary UI component stack: shadcn (AwAUI.Shadcn + Tailwind v4), arc (AwAUI.Arc + Tailwind v4), or fluent (AwAUI.Controls + Fluent).",
       "choices": [
         { "choice": "shadcn", "description": "AwAUI.Shadcn + Tailwind v4 + Lucide Icons" },
+        { "choice": "arc", "description": "AwAUI.Arc + Tailwind v4 + OKLCH & Spring Motion" },
         { "choice": "fluent", "description": "AwAUI.Controls + Fluent Theme" }
       ]
     },
@@ -76,11 +77,18 @@
       "datatype": "choice",
       "defaultValue": "net10.0",
       "replaces": "__AWAUI_TFM__",
-      "description": "Target .NET framework for shared core, Desktop, and Tests (net10.0 or net11.0).",
+      "description": "Target .NET framework for all projects in the solution (net10.0 or net11.0).",
       "choices": [
         { "choice": "net10.0", "description": ".NET 10.0 LTS" },
         { "choice": "net11.0", "description": ".NET 11.0" }
       ]
+    },
+    "IosTargetVersion": {
+      "type": "parameter",
+      "datatype": "string",
+      "defaultValue": "auto",
+      "replaces": "__AWAUI_CUSTOM_IOS_VER__",
+      "description": "Explicit iOS TargetPlatformVersion (e.g. 26.0 or 27.2), or 'auto' to use the Framework default (26.0 on net10.0, 27.2 on net11.0)."
     },
     "BundleId": {
       "type": "parameter",
@@ -93,9 +101,34 @@
       "type": "computed",
       "value": "(UiStack == 'shadcn')"
     },
+    "UseArc": {
+      "type": "computed",
+      "value": "(UiStack == 'arc')"
+    },
     "UseFluent": {
       "type": "computed",
       "value": "(UiStack == 'fluent')"
+    },
+    "UseTailwind": {
+      "type": "computed",
+      "value": "(UiStack == 'shadcn' || UiStack == 'arc')"
+    },
+    "HasCustomIosTargetVersion": {
+      "type": "computed",
+      "value": "(IosTargetVersion != 'auto' && IosTargetVersion != '')"
+    },
+    "DefaultIosTargetVersion": {
+      "type": "generated",
+      "generator": "switch",
+      "replaces": "__AWAUI_DEFAULT_IOS_VER__",
+      "parameters": {
+        "evaluator": "C++",
+        "datatype": "string",
+        "cases": [
+          { "condition": "(Framework == 'net11.0')", "value": "27.2" },
+          { "condition": "", "value": "26.0" }
+        ]
+      }
     }
   },
   "specialCustomOperations": {
@@ -105,8 +138,26 @@
           "type": "conditional",
           "configuration": {
             "if": [ "//#if" ],
+            "elseif": [ "//#elseif" ],
             "else": [ "//#else" ],
             "endif": [ "//#endif" ],
+            "evaluator": "C++",
+            "wholeLine": true,
+            "trim": true
+          }
+        }
+      ]
+    },
+    "**/*.css": {
+      "operations": [
+        {
+          "type": "conditional",
+          "configuration": {
+            "if": [ "/*#if" ],
+            "elseif": [ "/*#elseif" ],
+            "else": [ "/*#else" ],
+            "endif": [ "/*#endif" ],
+            "actionableIf": [ "/*#if" ],
             "evaluator": "C++",
             "wholeLine": true,
             "trim": true
@@ -123,7 +174,8 @@
         { "condition": "(!Ios)", "exclude": [ "src/AwAUICrossApp.iOS/**" ] },
         { "condition": "(!Android)", "exclude": [ "src/AwAUICrossApp.Android/**" ] },
         { "condition": "(!Harmony)", "exclude": [ "src/AwAUICrossApp.HarmonyOS/**" ] },
-        { "condition": "(!UseShadcn)", "exclude": [ "src/AwAUICrossApp/awaui.json", "src/AwAUICrossApp/Styles/**" ] },
+        { "condition": "(!UseShadcn)", "exclude": [ "src/AwAUICrossApp/awaui.json" ] },
+        { "condition": "(!UseTailwind)", "exclude": [ "src/AwAUICrossApp/Styles/**" ] },
         { "condition": "(!IncludeMvvm)", "exclude": [ "src/AwAUICrossApp/ViewModels/**" ] },
         { "condition": "(!IncludeTests)", "exclude": [ "tests/**" ] }
       ]

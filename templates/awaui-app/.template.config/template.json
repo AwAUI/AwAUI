@@ -4,7 +4,7 @@
   "classifications": [ "AwAUI", "Desktop", "GUI" ],
   "identity": "AwAUI.Templates.App",
   "name": "AwAUI Desktop App",
-  "description": "A modern AwAUI desktop application (Windows/macOS/Linux) with .awaui markup, GPU rendering, Fluent theme, and optional F12 DevTools.",
+  "description": "A modern AwAUI desktop application (Windows/macOS/Linux) with .awaui markup, GPU rendering, selectable UI stack (Fluent, Shadcn, or Arc), and optional F12 DevTools.",
   "shortName": "awaui-app",
   "sourceName": "AwAUIApp",
   "preferNameDirectory": true,
@@ -17,11 +17,22 @@
       "type": "parameter",
       "datatype": "choice",
       "defaultValue": "net10.0",
-      "replaces": "net10.0",
+      "replaces": "__AWAUI_TFM__",
       "description": "Target .NET framework (net10.0 or net11.0).",
       "choices": [
         { "choice": "net10.0", "description": ".NET 10.0 LTS" },
         { "choice": "net11.0", "description": ".NET 11.0" }
+      ]
+    },
+    "UiStack": {
+      "type": "parameter",
+      "datatype": "choice",
+      "defaultValue": "fluent",
+      "description": "Primary UI component stack: fluent (AwAUI.Controls + Fluent), shadcn (AwAUI.Shadcn + Tailwind v4), or arc (AwAUI.Arc + Tailwind v4).",
+      "choices": [
+        { "choice": "fluent", "description": "AwAUI.Controls + Fluent Theme" },
+        { "choice": "shadcn", "description": "AwAUI.Shadcn + Tailwind v4 + Lucide Icons" },
+        { "choice": "arc", "description": "AwAUI.Arc + Tailwind v4 + OKLCH & Spring Motion" }
       ]
     },
     "IncludeDevTools": {
@@ -29,6 +40,65 @@
       "datatype": "bool",
       "defaultValue": "false",
       "description": "Attach built-in F12 DevTools panel (AwAUI.DevTools)."
+    },
+    "UseFluent": {
+      "type": "computed",
+      "value": "(UiStack == 'fluent')"
+    },
+    "UseShadcn": {
+      "type": "computed",
+      "value": "(UiStack == 'shadcn')"
+    },
+    "UseArc": {
+      "type": "computed",
+      "value": "(UiStack == 'arc')"
+    },
+    "UseTailwind": {
+      "type": "computed",
+      "value": "(UiStack == 'shadcn' || UiStack == 'arc')"
     }
-  }
+  },
+  "specialCustomOperations": {
+    "**/*.awaui": {
+      "operations": [
+        {
+          "type": "conditional",
+          "configuration": {
+            "if": [ "//#if" ],
+            "elseif": [ "//#elseif" ],
+            "else": [ "//#else" ],
+            "endif": [ "//#endif" ],
+            "evaluator": "C++",
+            "wholeLine": true,
+            "trim": true
+          }
+        }
+      ]
+    },
+    "**/*.css": {
+      "operations": [
+        {
+          "type": "conditional",
+          "configuration": {
+            "if": [ "/*#if" ],
+            "elseif": [ "/*#elseif" ],
+            "else": [ "/*#else" ],
+            "endif": [ "/*#endif" ],
+            "actionableIf": [ "/*#if" ],
+            "evaluator": "C++",
+            "wholeLine": true,
+            "trim": true
+          }
+        }
+      ]
+    }
+  },
+  "sources": [
+    {
+      "modifiers": [
+        { "condition": "(!UseShadcn)", "exclude": [ "awaui.json" ] },
+        { "condition": "(!UseTailwind)", "exclude": [ "Styles/**" ] }
+      ]
+    }
+  ]
 }

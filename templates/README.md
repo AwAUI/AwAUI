@@ -1,20 +1,20 @@
 # AwAUI 项目模板
 
-`dotnet new` 与 `awaui new` 共用同一份 `templates/` 模板目录，全部升级到 AwAUI `0.2.15` 与最新最佳实践（GPU 优先渲染、`Application` 跨端生命周期、`[State]` / `[Computed]`、零重建快路径与可选多端头项目）。
+`dotnet new` 与 `awaui new` 共用同一份 `templates/` 模板目录，全部升级到 AwAUI `0.2.21` 与最新最佳实践（GPU 优先渲染、`Application` 跨端生命周期、`[State]` / `[Computed]`、零重建快路径与可选多端头项目）。
 
 ## 模板一览
 
 | shortName | 别名 | 适用场景 |
 |---|---|---|
-| **`awaui-cross`** | `awaui-multi`, `awaui-cross-platform` | **多端跨平台解决方案**：单一共享核心库 + 按需自由勾选目标端（Desktop / Browser / iOS / Android / HarmonyOS）+ `shadcn` / `fluent` 组件栈 + 可选 MVVM 与 Headless 测试 |
-| `awaui-app` | — | 桌面应用（Windows / macOS / Linux）：Fluent 主题 + `.awaui` + GPU 渲染 + 可选 F12 DevTools |
+| **`awaui-cross`** | `awaui-multi`, `awaui-cross-platform` | **多端跨平台解决方案**：单一共享核心库 + 按需自由勾选目标端（Desktop / Browser / iOS / Android / HarmonyOS）+ `shadcn` / `arc` / `fluent` 组件栈 + 统一 `.NET` 版本（`net10.0` / `net11.0`）与 iOS 平台版本 + 可选 MVVM 与 Headless 测试 |
+| `awaui-app` | — | 桌面应用（Windows / macOS / Linux）：可选 `fluent` / `shadcn` / `arc` 组件栈 + `.awaui` + GPU 渲染 + 可选 F12 DevTools |
 | `awaui-shadcn` | `awaui-shadcn-app` | 现代 SaaS / AI 应用：`AwAUI.Shadcn`（New York v4）+ `AwAUI.Tailwind` v4 + `AwAUI.Icons.Lucide` + `awaui.json` + F12 DevTools |
 | `awaui-mvvm` | `awaui-mvvm-app` | 企业桌面 MVVM 应用：Fluent 主题 + 强类型无泄漏 `ObservableStateAdapter.For` + 虚拟化 `ItemsRepeater` |
 | `awaui-csharp` | `awaui-code-app` | 纯 C# 代码优先应用（`AwAUIUseMarkup=false`）：`Text.BindFormatted` + `BindVisual` 零重建示例 |
 | `awaui-lib` | `awaui-component-lib` | 可复用跨端组件库（`net10.0;net11.0` + `IsAotCompatible` + `<style scoped>`） |
-| `awaui-browser-app` | — | WebAssembly 浏览器应用（`net10.0-browser` + `AwAUI.Browser` + WebGL/软件回退） |
-| `awaui-ios-app` | `awaui-ios` | iOS / iPadOS 原生应用（`net10.0-ios` + `AwAUI.iOS` + Metal GPU） |
-| `awaui-android-app` | `awaui-android` | Android 原生应用（`net10.0-android` + `AwAUI.Android` + OpenGL ES） |
+| `awaui-browser-app` | — | WebAssembly 浏览器应用（`net10.0-browser` / `net11.0-browser` + `AwAUI.Browser` + WebGL/软件回退） |
+| `awaui-ios-app` | `awaui-ios` | iOS / iPadOS 原生应用（`net10.0-ios26.0` / `net11.0-ios27.2`，可自定义 `IosTargetVersion` + `AwAUI.iOS` + Metal GPU） |
+| `awaui-android-app` | `awaui-android` | Android 原生应用（`net10.0-android` / `net11.0-android` + `AwAUI.Android` + OpenGL ES） |
 | `awaui-harmony-app` | `awaui-harmony` | HarmonyOS NEXT 原生应用（NativeAOT `.so` + ArkTS `XComponent` 宿主壳） |
 
 ## 自由选择目标平台的跨端用法
@@ -30,8 +30,9 @@ awaui new --list
 
 # 或安装 dotnet new 模板包后使用完全一致的参数
 dotnet pack templates/AwAUI.Templates.csproj -o artifacts/packages
-dotnet new install artifacts/packages/AwAUI.Templates.0.2.15.nupkg
+dotnet new install artifacts/packages/AwAUI.Templates.0.2.21.nupkg
 dotnet new awaui-cross -n MyProduct --Desktop true --Browser true --Ios false --Android false --Harmony false --UiStack shadcn
+dotnet new awaui-cross -n MyArcApp --Desktop true --Browser true --UiStack arc --Framework net11.0
 dotnet new awaui-cross -n MyMobileSuite --Desktop true --Browser false --Ios true --Android true --IncludeMvvm true --BundleId com.acme.suite
 ```
 

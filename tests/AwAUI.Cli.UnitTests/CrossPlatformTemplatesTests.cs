@@ -35,6 +35,8 @@ public sealed class CrossPlatformTemplatesTests
             string text = File.ReadAllText(file);
             Assert.DoesNotContain(sourceToken, text, StringComparison.Ordinal);
             Assert.DoesNotContain("__AWAUI_TFM__", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("__AWAUI_DEFAULT_IOS_VER__", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("__AWAUI_CUSTOM_IOS_VER__", text, StringComparison.Ordinal);
             Assert.DoesNotContain("//#if", text, StringComparison.Ordinal);
             Assert.DoesNotContain("//#endif", text, StringComparison.Ordinal);
             Assert.DoesNotContain("<!--#if", text, StringComparison.Ordinal);
@@ -92,7 +94,11 @@ public sealed class CrossPlatformTemplatesTests
         string coreCsproj = File.ReadAllText(Path.Combine(root, "src", "AcmePortal", "AcmePortal.csproj"));
         Assert.Contains("<TargetFramework>net10.0</TargetFramework>", coreCsproj);
         Assert.Contains("AwAUI.Shadcn", coreCsproj);
-        Assert.Contains("0.2.15", coreCsproj);
+        Assert.Contains("0.2.21", coreCsproj);
+
+        string browserCsproj = File.ReadAllText(Path.Combine(root, "src", "AcmePortal.Browser", "AcmePortal.Browser.csproj"));
+        Assert.Contains("<TargetFramework>net10.0-browser</TargetFramework>", browserCsproj);
+        Assert.Contains("0.2.21", browserCsproj);
 
         AssertNoTemplateArtifacts(root, "AwAUICrossApp");
     }
@@ -132,7 +138,11 @@ public sealed class CrossPlatformTemplatesTests
         Assert.DoesNotContain("AwAUI.Shadcn", coreCsproj);
 
         string iosCsproj = File.ReadAllText(Path.Combine(root, "src", "FieldSuite.iOS", "FieldSuite.iOS.csproj"));
+        Assert.Contains("<TargetFramework>net11.0-ios27.2</TargetFramework>", iosCsproj);
         Assert.Contains("<ApplicationId>com.acme.fieldsuite</ApplicationId>", iosCsproj);
+
+        string androidCsproj = File.ReadAllText(Path.Combine(root, "src", "FieldSuite.Android", "FieldSuite.Android.csproj"));
+        Assert.Contains("<TargetFramework>net11.0-android</TargetFramework>", androidCsproj);
 
         string androidManifest = File.ReadAllText(Path.Combine(root, "src", "FieldSuite.Android", "AndroidManifest.xml"));
         Assert.Contains("package=\"com.acme.fieldsuite\"", androidManifest);
@@ -166,6 +176,110 @@ public sealed class CrossPlatformTemplatesTests
         Assert.True(File.Exists(Path.Combine(root, "src", "OmniApp.Android", "OmniApp.Android.csproj")));
         Assert.True(File.Exists(Path.Combine(root, "src", "OmniApp.HarmonyOS", "Native", "OmniApp.HarmonyOS.csproj")));
         AssertNoTemplateArtifacts(root, "AwAUICrossApp");
+    }
+
+    [Fact]
+    public void Cross_template_unifies_net11_framework_across_all_heads_and_supports_custom_ios_version()
+    {
+        using var temp = new TempDirectory();
+        CliRun run = CliHarness.Run(
+            "new", "UnifiedApp",
+            "-t", "awaui-cross",
+            "--platforms", "all",
+            "--framework", "net11.0",
+            "--ios-version", "27.0",
+            "-o", temp.Path,
+            "--templates", TemplatesRoot);
+        Assert.Equal(0, run.ExitCode);
+
+        string root = Path.Combine(temp.Path, "UnifiedApp");
+        Assert.Contains("<TargetFramework>net11.0</TargetFramework>", File.ReadAllText(Path.Combine(root, "src", "UnifiedApp", "UnifiedApp.csproj")));
+        Assert.Contains("<TargetFramework>net11.0</TargetFramework>", File.ReadAllText(Path.Combine(root, "src", "UnifiedApp.Desktop", "UnifiedApp.Desktop.csproj")));
+        Assert.Contains("<TargetFramework>net11.0-browser</TargetFramework>", File.ReadAllText(Path.Combine(root, "src", "UnifiedApp.Browser", "UnifiedApp.Browser.csproj")));
+        Assert.Contains("<TargetFramework>net11.0-ios27.0</TargetFramework>", File.ReadAllText(Path.Combine(root, "src", "UnifiedApp.iOS", "UnifiedApp.iOS.csproj")));
+        Assert.Contains("<TargetFramework>net11.0-android</TargetFramework>", File.ReadAllText(Path.Combine(root, "src", "UnifiedApp.Android", "UnifiedApp.Android.csproj")));
+        Assert.Contains("<TargetFramework>net11.0</TargetFramework>", File.ReadAllText(Path.Combine(root, "src", "UnifiedApp.HarmonyOS", "Native", "UnifiedApp.HarmonyOS.csproj")));
+        Assert.Contains("<TargetFramework>net11.0</TargetFramework>", File.ReadAllText(Path.Combine(root, "tests", "UnifiedApp.Tests", "UnifiedApp.Tests.csproj")));
+        AssertNoTemplateArtifacts(root, "AwAUICrossApp");
+    }
+
+    [Fact]
+    public void Cross_and_desktop_templates_support_arc_ui_stack()
+    {
+        using var temp = new TempDirectory();
+        CliRun crossRun = CliHarness.Run(
+            "new", "ArcPortal",
+            "-t", "awaui-cross",
+            "--ui", "arc",
+            "--mvvm",
+            "-o", temp.Path,
+            "--templates", TemplatesRoot);
+        Assert.Equal(0, crossRun.ExitCode);
+
+        string crossRoot = Path.Combine(temp.Path, "ArcPortal");
+        string crossCoreCsproj = File.ReadAllText(Path.Combine(crossRoot, "src", "ArcPortal", "ArcPortal.csproj"));
+        Assert.Contains("AwAUI.Arc", crossCoreCsproj);
+        Assert.Contains("AwAUI.Tailwind", crossCoreCsproj);
+        Assert.DoesNotContain("AwAUI.Shadcn", crossCoreCsproj);
+        Assert.True(File.Exists(Path.Combine(crossRoot, "src", "ArcPortal", "Styles", "app.css")));
+        Assert.False(File.Exists(Path.Combine(crossRoot, "src", "ArcPortal", "awaui.json")));
+
+        string crossApp = File.ReadAllText(Path.Combine(crossRoot, "src", "ArcPortal", "App.cs"));
+        Assert.Contains("ArcControls.Register();", crossApp);
+        Assert.Contains("ArcTheme.Register();", crossApp);
+
+        string crossPage = File.ReadAllText(Path.Combine(crossRoot, "src", "ArcPortal", "Pages", "MainPage.awaui"));
+        Assert.Contains("ArcTheme.Attach(root);", crossPage);
+        Assert.Contains("ObservableStateAdapter.For(", crossPage);
+        AssertNoTemplateArtifacts(crossRoot, "AwAUICrossApp");
+
+        CliRun desktopRun = CliHarness.Run(
+            "new", "ArcDesktop",
+            "-t", "awaui-app",
+            "--ui", "arc",
+            "--framework", "net11.0",
+            "-o", temp.Path,
+            "--templates", TemplatesRoot);
+        Assert.Equal(0, desktopRun.ExitCode);
+
+        string desktopRoot = Path.Combine(temp.Path, "ArcDesktop");
+        string desktopCsproj = File.ReadAllText(Path.Combine(desktopRoot, "ArcDesktop.csproj"));
+        Assert.Contains("<TargetFramework>net11.0</TargetFramework>", desktopCsproj);
+        Assert.Contains("AwAUI.Arc", desktopCsproj);
+        Assert.True(File.Exists(Path.Combine(desktopRoot, "Styles", "app.css")));
+        Assert.False(File.Exists(Path.Combine(desktopRoot, "awaui.json")));
+        AssertNoTemplateArtifacts(desktopRoot, "AwAUIApp");
+    }
+
+    [Fact]
+    public void Single_platform_templates_support_net11_framework_and_ios_version()
+    {
+        using var temp = new TempDirectory();
+
+        CliRun browser = CliHarness.Run("new", "Web11", "-t", "awaui-browser-app", "--framework", "net11.0", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, browser.ExitCode);
+        Assert.Contains("<TargetFramework>net11.0-browser</TargetFramework>", File.ReadAllText(Path.Combine(temp.Path, "Web11", "Web11.csproj")));
+        AssertNoTemplateArtifacts(Path.Combine(temp.Path, "Web11"), "AwAUIBrowserApp");
+
+        CliRun ios = CliHarness.Run("new", "Ios11", "-t", "awaui-ios-app", "--framework", "net11.0", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, ios.ExitCode);
+        Assert.Contains("<TargetFramework>net11.0-ios27.2</TargetFramework>", File.ReadAllText(Path.Combine(temp.Path, "Ios11", "Ios11.csproj")));
+        AssertNoTemplateArtifacts(Path.Combine(temp.Path, "Ios11"), "AwAUIIosApp");
+
+        CliRun iosCustom = CliHarness.Run("new", "IosCustom", "-t", "awaui-ios-app", "--framework", "net10.0", "--ios-version", "26.2", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, iosCustom.ExitCode);
+        Assert.Contains("<TargetFramework>net10.0-ios26.2</TargetFramework>", File.ReadAllText(Path.Combine(temp.Path, "IosCustom", "IosCustom.csproj")));
+        AssertNoTemplateArtifacts(Path.Combine(temp.Path, "IosCustom"), "AwAUIIosApp");
+
+        CliRun android = CliHarness.Run("new", "Droid11", "-t", "awaui-android-app", "--framework", "net11.0", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, android.ExitCode);
+        Assert.Contains("<TargetFramework>net11.0-android</TargetFramework>", File.ReadAllText(Path.Combine(temp.Path, "Droid11", "Droid11.csproj")));
+        AssertNoTemplateArtifacts(Path.Combine(temp.Path, "Droid11"), "AwAUIAndroidApp");
+
+        CliRun harmony = CliHarness.Run("new", "Harmony11", "-t", "awaui-harmony-app", "--framework", "net11.0", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, harmony.ExitCode);
+        Assert.Contains("<TargetFramework>net11.0</TargetFramework>", File.ReadAllText(Path.Combine(temp.Path, "Harmony11", "Native", "Harmony11.csproj")));
+        AssertNoTemplateArtifacts(Path.Combine(temp.Path, "Harmony11"), "AwAUIHarmonyApp");
     }
 
     [Theory]

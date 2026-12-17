@@ -1,10 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
-    AwAUI iOS / iPadOS 应用：基于 .NET iOS (net10.0-ios) + AwAUI.iOS + Metal GPU 渲染后端。
+    AwAUI iOS / iPadOS 应用：基于 .NET iOS (__AWAUI_TFM__-ios) + AwAUI.iOS + Metal GPU 渲染后端。
     默认启用 Metal GPU 渲染并在不支持或设备丢失时自动回退到软件渲染。
   -->
   <PropertyGroup>
-    <TargetFramework>net10.0-ios</TargetFramework>
+    <!--#if (HasCustomIosTargetVersion)-->
+    <TargetFramework>__AWAUI_TFM__-ios__AWAUI_CUSTOM_IOS_VER__</TargetFramework>
+    <!--#else-->
+    <TargetFramework>__AWAUI_TFM__-ios__AWAUI_DEFAULT_IOS_VER__</TargetFramework>
+    <!--#endif-->
     <OutputType>Exe</OutputType>
     <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
     <ApplicationId>com.example.awauiiosapp</ApplicationId>
@@ -18,10 +22,10 @@
 
   <ItemGroup>
     <!-- 发布到 NuGet 的标准包引用 -->
-    <PackageReference Include="AwAUI" Version="0.2.15" />
-    <PackageReference Include="AwAUI.Markup" Version="0.2.15" />
-    <PackageReference Include="AwAUI.iOS" Version="0.2.15" />
-    <PackageReference Include="AwAUI.Rhi.Metal" Version="0.2.15" />
+    <PackageReference Include="AwAUI" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Markup" Version="0.2.21" />
+    <PackageReference Include="AwAUI.iOS" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Rhi.Metal" Version="0.2.21" />
   </ItemGroup>
 
   <!--

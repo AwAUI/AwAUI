@@ -39,11 +39,15 @@ dotnet run --project src/AwAUICrossApp.Browser/AwAUICrossApp.Browser.csproj
 <!--#endif-->
 <!--#if (Ios)-->
 # 构建 iOS 端（macOS + Xcode + ios workload）
-dotnet build src/AwAUICrossApp.iOS/AwAUICrossApp.iOS.csproj -f net10.0-ios
+<!--#if (HasCustomIosTargetVersion)-->
+dotnet build src/AwAUICrossApp.iOS/AwAUICrossApp.iOS.csproj -f __AWAUI_TFM__-ios__AWAUI_CUSTOM_IOS_VER__
+<!--#else-->
+dotnet build src/AwAUICrossApp.iOS/AwAUICrossApp.iOS.csproj -f __AWAUI_TFM__-ios__AWAUI_DEFAULT_IOS_VER__
+<!--#endif-->
 <!--#endif-->
 <!--#if (Android)-->
 # 构建 Android 端（android workload）
-dotnet build src/AwAUICrossApp.Android/AwAUICrossApp.Android.csproj -f net10.0-android
+dotnet build src/AwAUICrossApp.Android/AwAUICrossApp.Android.csproj -f __AWAUI_TFM__-android
 <!--#endif-->
 <!--#if (Harmony)-->
 # 交叉编译 HarmonyOS NativeAOT（需配置 OHOS_NDK_HOME）

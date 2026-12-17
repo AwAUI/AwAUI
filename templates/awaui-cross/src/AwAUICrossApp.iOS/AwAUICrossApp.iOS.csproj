@@ -1,7 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- iOS / iPadOS 头项目：引用共享核心库 AwAUICrossApp，默认 Metal GPU 渲染 -->
   <PropertyGroup>
-    <TargetFramework>net10.0-ios</TargetFramework>
+    <!--#if (HasCustomIosTargetVersion)-->
+    <TargetFramework>__AWAUI_TFM__-ios__AWAUI_CUSTOM_IOS_VER__</TargetFramework>
+    <!--#else-->
+    <TargetFramework>__AWAUI_TFM__-ios__AWAUI_DEFAULT_IOS_VER__</TargetFramework>
+    <!--#endif-->
     <OutputType>Exe</OutputType>
     <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
     <ApplicationId>com.example.awauicrossapp</ApplicationId>
@@ -15,7 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../AwAUICrossApp/AwAUICrossApp.csproj" />
-    <PackageReference Include="AwAUI.iOS" Version="0.2.15" />
-    <PackageReference Include="AwAUI.Rhi.Metal" Version="0.2.15" />
+    <PackageReference Include="AwAUI.iOS" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Rhi.Metal" Version="0.2.21" />
   </ItemGroup>
 </Project>

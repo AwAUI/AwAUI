@@ -13,7 +13,7 @@ public sealed class MainViewModel : ObservableObject
 {
     readonly List<CatalogItem> _all = new();
     string _query = string.Empty;
-    IReadOnlyList<CatalogItem> _filtered = Array.Empty<CatalogItem>();
+    List<CatalogItem> _filtered = [];
 
     public MainViewModel()
     {
@@ -32,7 +32,7 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
-    public IReadOnlyList<CatalogItem> Filtered
+    public List<CatalogItem> Filtered
     {
         get => _filtered;
         private set => SetProperty(ref _filtered, value);
@@ -43,7 +43,7 @@ public sealed class MainViewModel : ObservableObject
         string q = _query.Trim();
         if (q.Length == 0)
         {
-            Filtered = _all.ToArray();
+            Filtered = [.._all];
             return;
         }
         var list = new List<CatalogItem>();

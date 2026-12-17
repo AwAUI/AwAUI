@@ -337,13 +337,13 @@ public static class CliApplication
                     case "--ui":
                         if (++i >= args.Count)
                         {
-                            error.WriteLine("awaui: 选项 --ui 缺少组件栈名称（shadcn | fluent）。");
+                            error.WriteLine("awaui: 选项 --ui 缺少组件栈名称（shadcn | arc | fluent）。");
                             return ExitFailure;
                         }
                         string ui = args[i].Trim().ToLowerInvariant();
-                        if (ui is not ("shadcn" or "fluent"))
+                        if (ui is not ("shadcn" or "arc" or "fluent"))
                         {
-                            error.WriteLine("awaui: --ui 只支持 shadcn 或 fluent，实际为 '" + args[i] + "'。");
+                            error.WriteLine("awaui: --ui 只支持 shadcn、arc 或 fluent，实际为 '" + args[i] + "'。");
                             return ExitFailure;
                         }
                         parameters["UiStack"] = ui;
@@ -379,6 +379,14 @@ public static class CliApplication
                             return ExitFailure;
                         }
                         parameters["Framework"] = fw;
+                        break;
+                    case "--ios-version":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 --ios-version 缺少 iOS 平台版本号（如 26.0 或 27.2）。");
+                            return ExitFailure;
+                        }
+                        parameters["IosTargetVersion"] = args[i].Trim();
                         break;
                     case "--bundle-id":
                         if (++i >= args.Count)
@@ -1154,11 +1162,12 @@ public static class CliApplication
         "      --ios/--no-ios         开关 iOS 端头项目\n" +
         "      --android/--no-android 开关 Android 端头项目\n" +
         "      --harmony/--no-harmony 开关 HarmonyOS NEXT 端头项目\n" +
-        "      --ui <shadcn|fluent>   选择 UI 组件栈（默认按模板决定）\n" +
+        "      --ui <shadcn|arc|fluent> 选择 UI 组件栈（默认按模板决定）\n" +
         "      --mvvm/--no-mvvm       开关 AwAUI.Mvvm 视图模型脚手架\n" +
         "      --tests/--no-tests     开关 AwAUI.Headless 单元测试项目\n" +
         "      --devtools/--no-devtools 开关桌面端 F12 DevTools\n" +
         "      --framework <TFM>      目标框架（net10.0 | net11.0）\n" +
+        "      --ios-version <版本>   显式指定 iOS 平台版本号（留空默认随框架：net10.0→26.0，net11.0→27.2）\n" +
         "      --bundle-id <标识>     移动端 / 鸿蒙应用包标识（如 com.example.myapp）\n" +
         "  -f, --force                目标目录非空时覆盖同名文件\n" +
         "  -h, --help                 显示帮助\n";

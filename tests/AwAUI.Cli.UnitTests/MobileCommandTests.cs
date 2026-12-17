@@ -61,7 +61,7 @@ public class MobileCommandTests
         Assert.False(Directory.Exists(Path.Combine(project, ".template.config")));
 
         string csprojText = File.ReadAllText(csproj);
-        Assert.Contains("<TargetFramework>net10.0-ios</TargetFramework>", csprojText);
+        Assert.Contains("<TargetFramework>net10.0-ios26.0</TargetFramework>", csprojText);
         Assert.Contains("<OutputType>Exe</OutputType>", csprojText);
         Assert.Contains("<SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>", csprojText);
         Assert.Contains("<ApplicationId>com.acme.demoios</ApplicationId>", csprojText);
@@ -262,20 +262,20 @@ public class MobileCommandTests
         Assert.Equal(CliApplication.ExitSuccess, deviceBuild.ExitCode);
         Assert.Contains("dotnet build", deviceBuild.Output);
         Assert.Contains("-c Release", deviceBuild.Output);
-        Assert.Contains("-f net10.0-ios", deviceBuild.Output);
+        Assert.Contains("-f net10.0-ios26.0", deviceBuild.Output);
         Assert.Contains("-r ios-arm64", deviceBuild.Output);
 
         CliRun simBuild = CliHarness.Run("mobile", "build", project, "--platform", "ios", "--simulator", "-c", "Debug", "--dry-run");
         Assert.Equal(CliApplication.ExitSuccess, simBuild.ExitCode);
         Assert.Contains("dotnet build", simBuild.Output);
         Assert.Contains("-c Debug", simBuild.Output);
-        Assert.Contains("-f net10.0-ios", simBuild.Output);
+        Assert.Contains("-f net10.0-ios26.0", simBuild.Output);
         Assert.Contains("-r iossimulator-arm64", simBuild.Output);
 
         CliRun pubBuild = CliHarness.Run("mobile", "build", project, "--platform", "ios", "--publish", "--dry-run");
         Assert.Equal(CliApplication.ExitSuccess, pubBuild.ExitCode);
         Assert.Contains("dotnet publish", pubBuild.Output);
-        Assert.Contains("-f net10.0-ios", pubBuild.Output);
+        Assert.Contains("-f net10.0-ios26.0", pubBuild.Output);
         Assert.Contains("-r ios-arm64", pubBuild.Output);
     }
 
@@ -315,14 +315,14 @@ public class MobileCommandTests
         CliRun allDryRun = CliHarness.Run("mobile", "build", project, "--platform", "all", "--simulator", "--publish", "--dry-run");
         Assert.Equal(CliApplication.ExitSuccess, allDryRun.ExitCode);
         Assert.Contains("[ios:publish] dotnet publish", allDryRun.Output);
-        Assert.Contains("-f net10.0-ios -r iossimulator-arm64", allDryRun.Output);
+        Assert.Contains("-f net10.0-ios26.0 -r iossimulator-arm64", allDryRun.Output);
         Assert.Contains("[android:publish] dotnet publish", allDryRun.Output);
         Assert.Contains("-f net10.0-android -r android-arm64", allDryRun.Output);
 
         // 省略 --platform 时自动识别为 all
         CliRun inferred = CliHarness.Run("mobile", "build", project, "--dry-run");
         Assert.Equal(CliApplication.ExitSuccess, inferred.ExitCode);
-        Assert.Contains("-f net10.0-ios", inferred.Output);
+        Assert.Contains("-f net10.0-ios26.0", inferred.Output);
         Assert.Contains("-f net10.0-android", inferred.Output);
     }
 

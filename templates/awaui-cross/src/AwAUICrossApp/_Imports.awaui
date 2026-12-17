@@ -2,7 +2,11 @@
 //#if (UseShadcn)
 @using AwAUI.Shadcn
 @using AwAUI.Icons.Lucide
-//#else
+//#endif
+//#if (UseArc)
+@using AwA.Arc
+//#endif
+//#if (UseFluent)
 @using AwAUI.Controls
 @using AwAUI.Themes.Fluent
 //#endif

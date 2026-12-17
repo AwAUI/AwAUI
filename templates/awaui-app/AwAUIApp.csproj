@@ -6,10 +6,13 @@
   -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>__AWAUI_TFM__</TargetFramework>
     <RootNamespace>AwAUIApp</RootNamespace>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
+    <!--#if (UseTailwind)-->
+    <AwAUIMarkupBuiltInNamespaces>none</AwAUIMarkupBuiltInNamespaces>
+    <!--#endif-->
   </PropertyGroup>
 
   <!-- 发布时优先按 RuntimeIdentifier 选择；普通 dotnet run 没有 RID 时按构建机 OS 选择。 -->
@@ -21,20 +24,35 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- 核心运行时、标准控件与默认 Fluent 主题 -->
-    <PackageReference Include="AwAUI" Version="0.2.15" />
+    <!-- 核心运行时、标准控件与主题 -->
+    <PackageReference Include="AwAUI" Version="0.2.21" />
     <!-- .awaui 源生成器：自动把项目里的 *.awaui 编译成组件类 -->
-    <PackageReference Include="AwAUI.Markup" Version="0.2.15" />
+    <PackageReference Include="AwAUI.Markup" Version="0.2.21" />
+    <!--#if (UseShadcn)-->
+    <PackageReference Include="AwAUI.Shadcn" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Tailwind" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Icons.Lucide" Version="0.2.21" />
+    <!--#endif-->
+    <!--#if (UseArc)-->
+    <PackageReference Include="AwAUI.Arc" Version="0.1.11" />
+    <PackageReference Include="AwAUI.Tailwind" Version="0.2.21" />
+    <!--#endif-->
     <!--#if (IncludeDevTools)-->
-    <PackageReference Include="AwAUI.DevTools" Version="0.2.15" />
+    <PackageReference Include="AwAUI.DevTools" Version="0.2.21" />
     <!--#endif-->
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.15"
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.21"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('win'))" />
-    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.2.15"
+    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.2.21"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('osx'))" />
-    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.2.15"
+    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.2.21"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('linux'))" />
   </ItemGroup>
+
+  <!--#if (UseTailwind)-->
+  <ItemGroup>
+    <AwAUITailwindStylesheet Include="Styles/app.css" />
+  </ItemGroup>
+  <!--#endif-->
 </Project>

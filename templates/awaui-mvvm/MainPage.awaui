@@ -15,12 +15,12 @@
 
 @code {
     readonly MainViewModel _vm = new();
-    ObservableStateAdapter<MainViewModel, string>? _queryAdapter;
-    ObservableStateAdapter<MainViewModel, IReadOnlyList<CatalogItem>>? _itemsAdapter;
+    ObservableStateAdapter<string>? _queryAdapter;
+    ObservableStateAdapter<List<CatalogItem>>? _itemsAdapter;
 
     // 缓存模板与 Key 委托，防止父组件重建时静默关闭 ItemsRepeater 的行节点复用
-    static readonly Func<object?, object?> _itemKey = item => ((CatalogItem)item!).Id;
-    static readonly Func<object?, int, Node> _itemTemplate = (item, _) =>
+    static readonly Func<object?, object> _itemKey = item => ((CatalogItem)item!).Id;
+    static readonly Func<object?, Node> _itemTemplate = item =>
     {
         var row = (CatalogItem)item!;
         return new Div
@@ -28,8 +28,8 @@
             Class = "row",
             Children =
             [
-                new TextBlock { Class = "row-name", Text = row.Name },
-                new TextBlock { Class = "row-cat", Text = row.Category },
+                new AwAUI.Controls.TextBlock { Class = "row-name", Text = row.Name },
+                new AwAUI.Controls.TextBlock { Class = "row-cat", Text = row.Category },
             ],
         };
     };

@@ -1,10 +1,10 @@
 # AwAUIAndroidApp
 
-由 AwAUI Android 模板生成的原生 Android 应用，基于 `.NET Android` (`net10.0-android`) + `AwAUI.Android` + `AwAUI.Rhi.Gles`。
+由 AwAUI Android 模板生成的原生 Android 应用，基于 `.NET Android` (`__AWAUI_TFM__-android`) + `AwAUI.Android` + `AwAUI.Rhi.Gles`。
 
 ## 目录结构
 
-- `AwAUIAndroidApp.csproj`：.NET Android 应用工程（`net10.0-android`、`OutputType=Exe`）。
+- `AwAUIAndroidApp.csproj`：.NET Android 应用工程（`__AWAUI_TFM__-android`、`OutputType=Exe`）。
 - `AndroidManifest.xml`：Android 清单（`INTERNET` 权限、OpenGL ES 3.0 声明、`hardwareAccelerated`）。
 - `MainActivity.cs`：继承 `AwAUIAndroidActivity`，装配 `GlesRenderer`、`SystemFonts.Default` 与 `AwApp.CreateHost`。
 - `MainPage.cs`：响应式示例主页面（交互计数器、触觉反馈、深浅色主题切换与设备信息面板）。
@@ -26,7 +26,7 @@ awaui mobile doctor
 awaui mobile build --platform android -c Debug
 
 # 通过 adb 安装并启动（需已连接真机或启动模拟器）
-adb install -r bin/Debug/net10.0-android/android-arm64/com.example.awauiandroidapp-Signed.apk
+adb install -r bin/Debug/__AWAUI_TFM__-android/android-arm64/com.example.awauiandroidapp-Signed.apk
 adb shell monkey -p com.example.awauiandroidapp -c android.intent.category.LAUNCHER 1
 ```
 
@@ -45,7 +45,7 @@ keytool -genkeypair -v -keystore release.keystore -alias release -keyalg RSA -ke
 awaui mobile build --platform android --publish -c Release
 
 # 生成签名 AAB
-dotnet publish -f net10.0-android -c Release -r android-arm64 \
+dotnet publish -f __AWAUI_TFM__-android -c Release -r android-arm64 \
   -p:AndroidPackageFormat=aab \
   -p:AndroidKeyStore=true \
   -p:AndroidSigningKeyStore=release.keystore \

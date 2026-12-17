@@ -1,10 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
-    AwAUI Android 应用：基于 .NET Android (net10.0-android) + AwAUI.Android + OpenGL ES 渲染后端。
+    AwAUI Android 应用：基于 .NET Android (__AWAUI_TFM__-android) + AwAUI.Android + OpenGL ES 渲染后端。
     默认优先使用 OpenGL ES 3.0 GPU 渲染，并在不支持的模拟器/设备上自动回退到软件渲染。
   -->
   <PropertyGroup>
-    <TargetFramework>net10.0-android</TargetFramework>
+    <TargetFramework>__AWAUI_TFM__-android</TargetFramework>
     <OutputType>Exe</OutputType>
     <SupportedOSPlatformVersion>26.0</SupportedOSPlatformVersion>
     <ApplicationId>com.example.awauiandroidapp</ApplicationId>
@@ -18,10 +18,10 @@
 
   <ItemGroup>
     <!-- 发布到 NuGet 的标准包引用 -->
-    <PackageReference Include="AwAUI" Version="0.2.15" />
-    <PackageReference Include="AwAUI.Markup" Version="0.2.15" />
-    <PackageReference Include="AwAUI.Android" Version="0.2.15" />
-    <PackageReference Include="AwAUI.Rhi.Gles" Version="0.2.15" />
+    <PackageReference Include="AwAUI" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Markup" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Android" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Rhi.Gles" Version="0.2.21" />
   </ItemGroup>
 
   <!--

@@ -4,7 +4,7 @@
     完整 ArkTS XComponent 壳可通过 `awaui harmony new` 生成或直接拷贝自 awaui-harmony-app/App。
   -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>__AWAUI_TFM__</TargetFramework>
     <OutputType>Library</OutputType>
     <RootNamespace>AwAUICrossApp.HarmonyOS</RootNamespace>
     <AssemblyName>AwAUIApp</AssemblyName>
@@ -24,7 +24,7 @@
   <ItemGroup>
     <UnmanagedEntryPointsAssembly Include="AwAUI.HarmonyOS" />
     <ProjectReference Include="../../AwAUICrossApp/AwAUICrossApp.csproj" />
-    <PackageReference Include="AwAUI.HarmonyOS" Version="0.2.15" />
-    <PackageReference Include="AwAUI.Rhi.Gles" Version="0.2.15" />
+    <PackageReference Include="AwAUI.HarmonyOS" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Rhi.Gles" Version="0.2.21" />
   </ItemGroup>
 </Project>

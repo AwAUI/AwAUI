@@ -1,7 +1,4 @@
-@using System
-@using System.Collections.Generic
 @using AwAUI.Controls
 @using AwAUI.Mvvm
 @using AwAUI.Themes.Fluent
-@using AwAUI.UI
 @using AwAUIMvvmApp.ViewModels

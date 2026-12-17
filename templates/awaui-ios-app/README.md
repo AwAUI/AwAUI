@@ -1,10 +1,14 @@
 # AwAUIIosApp
 
-由 AwAUI iOS 模板生成的原生 iOS / iPadOS 应用，基于 `.NET iOS` (`net10.0-ios`) + `AwAUI.iOS` + `AwAUI.Rhi.Metal`。
+由 AwAUI iOS 模板生成的原生 iOS / iPadOS 应用，基于 `.NET iOS` (`__AWAUI_TFM__-ios`) + `AwAUI.iOS` + `AwAUI.Rhi.Metal`。
 
 ## 目录结构
 
-- `AwAUIIosApp.csproj`：.NET iOS 应用工程（`net10.0-ios`、`OutputType=Exe`）。
+<!--#if (HasCustomIosTargetVersion)-->
+- `AwAUIIosApp.csproj`：.NET iOS 应用工程（`__AWAUI_TFM__-ios__AWAUI_CUSTOM_IOS_VER__`、`OutputType=Exe`）。
+<!--#else-->
+- `AwAUIIosApp.csproj`：.NET iOS 应用工程（`__AWAUI_TFM__-ios__AWAUI_DEFAULT_IOS_VER__`、`OutputType=Exe`）。
+<!--#endif-->
 - `Info.plist`：iOS 应用清单（Bundle ID、显示名称、Scene 生命周期委托 `AwAUISceneDelegate` 与屏幕方向支持）。
 - `Program.cs`：调用 `IosApplication.Run` 启动 UIKit 主循环，装配 `IosPlatform`、`MetalRenderer`、系统字体与 `AwApp.CreateHost`。
 - `MainPage.cs`：响应式示例主页面（交互计数器、触觉反馈、深浅色主题切换与设备信息面板）。
@@ -26,7 +30,11 @@ awaui mobile doctor
 awaui mobile build --platform ios --simulator -c Debug
 
 # 启动模拟器并安装运行（先在 Xcode 或 simctl 中启动一台模拟器）
-xcrun simctl install booted bin/Debug/net10.0-ios/iossimulator-arm64/AwAUIIosApp.app
+<!--#if (HasCustomIosTargetVersion)-->
+xcrun simctl install booted bin/Debug/__AWAUI_TFM__-ios__AWAUI_CUSTOM_IOS_VER__/iossimulator-arm64/AwAUIIosApp.app
+<!--#else-->
+xcrun simctl install booted bin/Debug/__AWAUI_TFM__-ios__AWAUI_DEFAULT_IOS_VER__/iossimulator-arm64/AwAUIIosApp.app
+<!--#endif-->
 xcrun simctl launch --console booted com.example.awauiiosapp
 ```
 
@@ -37,7 +45,11 @@ xcrun simctl launch --console booted com.example.awauiiosapp
 awaui mobile build --platform ios --publish -c Release
 
 # 生成签名 .ipa（配置 Apple 开发者证书与描述文件）
-dotnet publish -f net10.0-ios -c Release -r ios-arm64 \
+<!--#if (HasCustomIosTargetVersion)-->
+dotnet publish -f __AWAUI_TFM__-ios__AWAUI_CUSTOM_IOS_VER__ -c Release -r ios-arm64 \
+<!--#else-->
+dotnet publish -f __AWAUI_TFM__-ios__AWAUI_DEFAULT_IOS_VER__ -c Release -r ios-arm64 \
+<!--#endif-->
   -p:ArchiveOnBuild=true \
   -p:CodesignKey="Apple Distribution: Your Name (TEAMID)" \
   -p:CodesignProvision="Your_AppStore_Provisioning_Profile"

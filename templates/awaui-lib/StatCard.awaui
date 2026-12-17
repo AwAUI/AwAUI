@@ -10,7 +10,7 @@
     public string? Class { get; set; }
 }
 
-<style scoped>
+<style>
     .stat-card {
         display: flex;
         flex-direction: column;

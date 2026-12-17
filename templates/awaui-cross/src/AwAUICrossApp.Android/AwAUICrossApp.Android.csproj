@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Android 头项目：引用共享核心库 AwAUICrossApp，默认 OpenGL ES 3.0 GPU 渲染 -->
   <PropertyGroup>
-    <TargetFramework>net10.0-android</TargetFramework>
+    <TargetFramework>__AWAUI_TFM__-android</TargetFramework>
     <OutputType>Exe</OutputType>
     <SupportedOSPlatformVersion>26.0</SupportedOSPlatformVersion>
     <ApplicationId>com.example.awauicrossapp</ApplicationId>
@@ -15,7 +15,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../AwAUICrossApp/AwAUICrossApp.csproj" />
-    <PackageReference Include="AwAUI.Android" Version="0.2.15" />
-    <PackageReference Include="AwAUI.Rhi.Gles" Version="0.2.15" />
+    <PackageReference Include="AwAUI.Android" Version="0.2.21" />
+    <PackageReference Include="AwAUI.Rhi.Gles" Version="0.2.21" />
   </ItemGroup>
 </Project>

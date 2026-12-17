@@ -13,6 +13,17 @@
     "type": "project"
   },
   "symbols": {
+    "Framework": {
+      "type": "parameter",
+      "datatype": "choice",
+      "defaultValue": "net10.0",
+      "replaces": "__AWAUI_TFM__",
+      "description": "Target .NET framework (net10.0 or net11.0).",
+      "choices": [
+        { "choice": "net10.0", "description": ".NET 10.0 LTS" },
+        { "choice": "net11.0", "description": ".NET 11.0" }
+      ]
+    },
     "BundleId": {
       "type": "parameter",
       "datatype": "string",

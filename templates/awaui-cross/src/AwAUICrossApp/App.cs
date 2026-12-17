@@ -3,6 +3,9 @@ using AwAUI.Platform;
 //#if (UseShadcn)
 using AwAUI.Shadcn;
 //#endif
+//#if (UseArc)
+using AwA.Arc;
+//#endif
 using AwAUI.UI;
 using AwAUICrossApp.Pages;
 
@@ -25,6 +28,10 @@ public sealed class App : Application
     {
 //#if (UseShadcn)
         ShadcnTheme.Register();
+//#endif
+//#if (UseArc)
+        ArcControls.Register();
+        ArcTheme.Register();
 //#endif
     }
 

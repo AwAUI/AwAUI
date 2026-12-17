@@ -73,7 +73,7 @@ public sealed class MobileCommand
     const string AndroidTemplateShortName = "awaui-android-app";
     const string DefaultIosBundleIdToken = "com.example.awauiiosapp";
     const string DefaultAndroidBundleIdToken = "com.example.awauiandroidapp";
-    const string DefaultIosTfm = "net10.0-ios";
+    const string DefaultIosTfm = "net10.0-ios26.0";
     const string DefaultAndroidTfm = "net10.0-android";
     const string DefaultIosDeviceRid = "ios-arm64";
     const string DefaultIosSimulatorRid = "iossimulator-arm64";
