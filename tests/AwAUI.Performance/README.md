@@ -17,6 +17,8 @@
 
 ## 图表批量绘制
 
+[M4 复测：小遮罩直写、窄柱优先共享区间和圆批量整帧复用](ChartCircleSweepM4Results.md)：已提交版本的单线程直角柱回退及其修正、关闭分层编译与默认 JIT 两种口径、26 个场景、高负载加测和全线程累计分配。
+
 [M4 复测：动态领取上限、ARM64 窄柱扫描线和线程 CPU 采样](ChartCpuM4Results.md)：FullBars 高负载逐轮差值、实测 FPS、26 个场景的耗时和全线程累计分配。
 
 [ARM64 窄柱 SIMD 与动态领取上限（M5）](ChartCpuM5Results.md)：独立进程整帧耗时、CPU 采样、后台吞吐与累计分配。

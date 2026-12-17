@@ -585,14 +585,12 @@ internal sealed partial class RasterContext
             // A worst-case bound ensures the grouped loop cannot cross either
             // work budget. Indirect or tiny runs keep the ordinary loop.
             int block = Math.Min(length - i, ColumnBlock);
-            // Column-indexed jobs keep the shared-interval block: its long spans
-            // suit their short, column-split work. Elsewhere sweep all rows.
+            // Prefer the shared-interval block: its long, repeated interior rows
+            // beat the per-row sweep on every plan. Sweep when bars lack one.
             if ((i & (ColumnBlock - 1)) == 0 && block >= 4 && ordinals.IsEmpty &&
                 _commandBudget >= block - 1 &&
                 _workBudget - FrameWork >= 2L * block * _state.Clip.Bounds.Height &&
-                (_scheduledBatch is { IndexedColumns: true }
-                    ? TryColumnBlock(rects.Slice(i, block), sink)
-                    : TryColumnSweep(rects.Slice(i, block), sink)))
+                (TryColumnBlock(rects.Slice(i, block), sink) || TryColumnSweep(rects.Slice(i, block), sink)))
             {
                 _commandBudget -= block - 1;
                 i += block - 1;
