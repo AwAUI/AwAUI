@@ -62,6 +62,7 @@ internal sealed partial class RasterContext
     {
         public RoundClipKey Key;
         public float[]? Rows;
+        public int TopEnd, BotStart;
         public bool OpaqueMiddle;
     }
     BatchMask[]? _batchMasks;
@@ -74,7 +75,7 @@ internal sealed partial class RasterContext
         var masks = _batchMasks ??= new BatchMask[BatchMaskSlots];
         ref var entry = ref masks[key.GetHashCode() & (BatchMaskSlots - 1)];
         int width = bounds.Width;
-        if (entry.Rows is null || !entry.Key.Equals(key))
+        if (entry.Rows is null || entry.TopEnd != topEnd || entry.BotStart != botStart || !entry.Key.Equals(key))
         {
             var buffer = entry.Rows ??= new float[BatchMaskSize];
             entry.Key = default;
@@ -98,6 +99,8 @@ internal sealed partial class RasterContext
                     _roundSink.Reset(buffer, new PixelRect(0, topEnd - mid, width, bounds.Height)));
                 entry.OpaqueMiddle = !buffer.AsSpan(mid * width, width).ContainsAnyExcept(1f);
             }
+            entry.TopEnd = topEnd;
+            entry.BotStart = botStart;
             entry.Key = key;
         }
         int offset = area.X - bounds.X;

@@ -40,6 +40,48 @@ public sealed class ChartBatchTests
     }
 
     [Fact]
+    public void Changing_markers_do_not_allocate_during_warm_single_threaded_software_frames()
+    {
+        var data = Enumerable.Range(0, 128).Select(i => new ChartPoint(i, i % 10)).ToArray();
+        var chart = new LineChart { Series = [new ChartSeries("line", data, Color.Black)] };
+        using var backend = new SoftwareRenderBackend { RasterThreads = 1 };
+        using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(320, 200), 1);
+        using var dc = new DrawingContext();
+        DrawingContext.FrameBuffer frame = default;
+        void Draw(int i)
+        {
+            data[21] = new ChartPoint(21, i % 8);
+            dc.ResetForFrame(ref frame);
+            chart.Render(dc, new Rect(0, 0, 320, 200));
+            target.Render(dc.FinishReusing(ref frame), new RenderOptions(Color.White));
+        }
+        for (int i = 0; i < 24; i++) Draw(i);
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 16; i++) Draw(i);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.Equal(0L, bytes);
+    }
+
+    [Fact]
+    public void A_missing_sample_keeps_the_remaining_markers_in_a_single_fill()
+    {
+        ChartPoint[] points = [new(0, 1), new(1, double.NaN), new(2, 3), new(2, 3)];
+        var series = new ChartSeries("missing", points, Color.Black.WithAlpha(.5f)) { StrokeWidth = 0 };
+        var chart = new LineChart { Series = [series], ShowGridLines = false, ShowAxes = false };
+        var actual = chart.RenderDisplayList(320, 200);
+        var plot = chart.ComputePlotArea(new Rect(0, 0, 320, 200));
+        var (left, right, range) = chart.ComputeRanges();
+        var path = new PathBuilder();
+        foreach (var p in points)
+            if (double.IsFinite(p.Y)) path.AddCircle(new Point(ChartScale.MapX(p.X, left, right, plot),
+                ChartScale.MapY(p.Y, range.Min, range.Max, plot)), series.MarkerRadius);
+        using var scalar = new DrawingContext();
+        scalar.FillPath(path.ToPath(), series.Color!.Value);
+        Assert.Equal(1, actual.CommandCount);
+        Assert.True(Pixels(scalar.Finish()).AsSpan().SequenceEqual(Pixels(actual)));
+    }
+
+    [Fact]
     public void Markers_and_area_follow_in_place_edits_and_leave_saved_frames_unchanged()
     {
         ChartPoint[] data = [new(0, 0), new(1, 4), new(1, 4), new(2, 10)];

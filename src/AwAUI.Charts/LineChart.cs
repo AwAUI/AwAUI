@@ -212,7 +212,17 @@ public sealed partial class LineChart : ChartBase
             else if (points.Length >= 2)
                 dc.DrawPolyline(points, color, series.LineStroke);
             // One nonzero fill keeps overlapping translucent markers at the same opacity.
-            if (markers) dc.FillCircleUnion(points, series.MarkerRadius, color);
+            if (!markers) continue;
+            if (!finite)
+            {
+                // The line and area already own their geometry. Compact only the marker input,
+                // since an invalid center would otherwise suppress the entire compound fill.
+                int n = 0;
+                foreach (var point in points)
+                    if (float.IsFinite(point.X) && float.IsFinite(point.Y)) points[n++] = point;
+                points = points[..n];
+            }
+            dc.FillCircleUnion(points, series.MarkerRadius, color);
         }
     }
 

@@ -620,8 +620,14 @@ internal sealed partial class RasterContext
                 case DrawOp.FillCircleUnion:
                 {
                     var c = reader.Read<FillBatchCmd>();
-                    var path = (_circleUnion ??= new()).GetPath(reader.GetPoints(), c.Radius);
-                    FillPath(path, c.Paint, reader.GetBrush(c.Paint), aa);
+                    if (_state.Clip.IsEmpty) break;
+                    var sink = PrepareSink(c.Paint, reader.GetBrush(c.Paint));
+                    if (sink is null) break;
+                    var builder = (_circleUnion ??= new()).GetBuilder(reader.GetPoints(), c.Radius);
+                    _poly.Clear();
+                    Flattener.FlattenToPolygons(builder.WrittenVerbs, builder.WrittenPoints, _state.Ctm,
+                        Flattener.DefaultTolerance, _poly, CullRect.FromPixels(_window, 1));
+                    _rasterizer.Fill(_poly, FillRule.NonZero, aa, _state.Clip.Bounds, _window, sink);
                     break;
                 }
                 case DrawOp.FillRoundRects:
@@ -680,10 +686,7 @@ internal sealed partial class RasterContext
                 {
                     var c = reader.Read<DrawPolylineCmd>();
                     var stroke = reader.GetResource<Stroke>(c.StrokeRef);
-                    var builder = _pathScratch;
-                    builder.Clear().AddPolyline(reader.GetPoints());
-                    builder.FillRule = FillRule.NonZero;
-                    StrokePath(builder.ToPathShared(), c.Paint, reader.GetBrush(c.Paint), stroke, aa);
+                    StrokeOpenPolyline(reader.GetPoints(), c.Paint, reader.GetBrush(c.Paint), stroke, aa);
                     break;
                 }
                 case DrawOp.FillRoundRect:
@@ -1876,10 +1879,35 @@ internal sealed partial class RasterContext
     void DrawSegment(LineSegment line, in PaintData paint, object? brush, Stroke stroke, bool aa)
     {
         if (_state.Clip.IsEmpty || !IntersectsClip(line.Bounds.Inflate(stroke.Outset))) return;
-        var builder = _pathScratch;
-        builder.Clear().MoveTo(line.P0).LineTo(line.P1);
-        builder.FillRule = FillRule.NonZero;
-        StrokePath(builder.ToPathShared(), paint, brush, stroke, aa);
+        float scale = _state.Ctm.MaxScale();
+        if (scale <= 0) return;
+        _polylines.Clear();
+        var points = _polylines.Rent().Points;
+        points.Add(line.P0);
+        points.Add(line.P1);
+        StrokePolylines(paint, brush, stroke, aa, Flattener.DefaultTolerance / scale, LocalCull(_window, _state.Ctm, stroke));
+    }
+
+    // Already straight: feed the same pooled polyline the flattener would have produced,
+    // without expanding N verbs or allocating a shared VectorPath wrapper on each replay.
+    void StrokeOpenPolyline(scoped ReadOnlySpan<Point> points, in PaintData paint, object? brush, Stroke stroke, bool aa)
+    {
+        if (_state.Clip.IsEmpty || points.Length < 2) return;
+        float scale = _state.Ctm.MaxScale();
+        if (scale <= 0) return;
+        var lo = new Vector2(float.PositiveInfinity);
+        var hi = new Vector2(float.NegativeInfinity);
+        foreach (var p in points)
+        {
+            lo = Vector2.Min(lo, p);
+            hi = Vector2.Max(hi, p);
+        }
+        if (!IntersectsClip(Rect.FromLTRB(lo.X, lo.Y, hi.X, hi.Y).Inflate(stroke.Outset))) return;
+        _polylines.Clear();
+        var line = _polylines.Rent().Points;
+        line.EnsureCapacity(points.Length);
+        foreach (var point in points) line.Add(point);
+        StrokePolylines(paint, brush, stroke, aa, Flattener.DefaultTolerance / scale, LocalCull(_window, _state.Ctm, stroke));
     }
 
     void FillPath(VectorPath path, in PaintData paint, object? brush, bool aa)
@@ -1909,6 +1937,11 @@ internal sealed partial class RasterContext
         var cull = LocalCull(_window, _state.Ctm, stroke);
         // 虚线不能用弦代替范围外的曲线（会改变弧长与可见部分的虚线相位），只在生成虚线时裁剪
         Flattener.FlattenToPolylines(path, tol, stroke.Dashes is null ? cull : null, _polylines);
+        StrokePolylines(paint, brush, stroke, aa, tol, cull);
+    }
+
+    void StrokePolylines(in PaintData paint, object? brush, Stroke stroke, bool aa, float tol, CullRect? cull)
+    {
         _poly.Clear();
         if (!Stroker.Stroke(_polylines, stroke, tol, _poly, stroke.Dashes is null ? null : cull, _strokePoints))
             _degraded?.Invoke($"Dash pattern produces more than {Stroker.MaxDashPieces} visible dashes; stroked as a solid line.");
