@@ -1,61 +1,66 @@
 # AwAUI
 
-纯 C# 实现的跨平台自绘 UI 引擎：声明式组件（`.awaui`）+ 标准 CSS + 自研渲染器 + 内建 F12 调试。
-目标平台：Windows、macOS、Linux、Android、iOS、WebAssembly；运行时：.NET 10–11。
+[简体中文](README.zh-CN.md)
 
-组件库正在推进首批标准控件和 Shadcn 组件。
+A pure C# cross-platform, self-drawn UI engine featuring declarative components (`.awaui`), standard CSS, a custom rendering pipeline, and built-in F12 DevTools.
+Target platforms: Windows, macOS, Linux, Android, iOS, and WebAssembly; runtime: .NET 10–11.
 
-## 已经可以用的部分
+Standard Fluent controls and Shadcn component libraries are actively developed alongside the core engine.
 
-| 程序集 | 内容 |
+## Core Modules
+
+| Assembly | Description |
 |---|---|
-| `AwAUI.Foundation` | 几何、颜色、调度器抽象 |
-| `AwAUI.Graphics` | 录制 API `DrawingContext`、DisplayList 格式、`VectorPath`、画刷、`Bitmap`、渲染后端抽象 |
-| `AwAUI.Render` | 纯 C# 软件渲染器（解析式抗锯齿、描边、渐变、裁剪、图层、混合模式、盒阴影） |
-| `AwAUI.Imaging` | PNG 编解码 |
-| `AwAUI.Platform` | 平台抽象（窗口、输入） |
-| `AwAUI.Headless` | 无窗口平台（测试、截图） |
-| `AwAUI.MacOS` | macOS 窗口（直接驱动 AppKit，无 workload 依赖，支持 NativeAOT） |
+| `AwAUI.Foundation` | Geometry primitives, colors, and dispatcher abstractions |
+| `AwAUI.Graphics` | `DrawingContext` recording API, `DisplayList` format, `VectorPath`, brushes, `Bitmap`, and render backend abstractions |
+| `AwAUI.UI` | Declarative components, layout and paint pipeline, including `DrawingSurface` custom measurement, drawing, and tiled caching |
+| `AwAUI.Render` | Pure C# software renderer and GPU rendering pipeline (anti-aliasing, strokes, gradients, clipping, layers, blend modes, box shadows) |
+| `AwAUI.Imaging` | Image decoding/encoding (PNG, etc.) |
+| `AwAUI.Platform` | Platform abstractions (windows, input, drag & drop, clipboard, IME) |
+| `AwAUI.Headless` | Windowless platform backend for testing and offscreen screenshots |
+| `AwAUI.MacOS` | macOS window backend driving AppKit directly with no workload dependencies and full NativeAOT support |
 
-## 构建与测试
+## Building and Testing
 
-需要 .NET SDK 11（见 `global.json`）。
+Requires .NET SDK 11 (see [`global.json`](global.json)).
 
 ```sh
 dotnet build AwAUI.slnx
 dotnet test AwAUI.slnx
 ```
 
-黄金图像在 `tests/TestFiles/Golden/`。比对失败时实际输出与差异图写入 `tests/TestFiles/Output/`；
-确认新输出正确后，用 `AWAUI_UPDATE_GOLDEN=1 dotnet test` 更新期望图片。
-
-
-## 发布 NuGet
-
-包通过 **NuGet.org Trusted Publishing**（GitHub OIDC）发布，不保存长期 API key。
-一次性配置、包清单与发布步骤见 [.github/PUBLISHING.md](.github/PUBLISHING.md)。
-
-## 运行示例
-
-完整索引与多端说明见 [samples/README.md](samples/README.md)：
-
-- [HelloWorld](samples/HelloWorld)：最小桌面程序与 NativeAOT 单文件发布示例。
-- [TodoApp](samples/TodoApp)：`State<T>` / `Computed<T>`、`.awaui` 与纯 C# 组件互操作、F12 内嵌 DevTools。
-- [DrawingCanvas](samples/DrawingCanvas)：直接使用 `DrawingContext` / `DisplayList` 的底层 2D 与 GPU 绘制示例。
-- [ControlCatalog](samples/ControlCatalog)：Fluent 标准控件、`DataGrid` 与 `AwAUI.Mvvm` 多端总览（Desktop + Browser）。
-- [ShadcnGallery](samples/ShadcnGallery)：Shadcn 组件声明式 `.awaui` 同源展示与 Tailwind v4 运行时 Playground（Desktop + Browser）。
-- [WorkspaceApp](samples/WorkspaceApp)：产品级参考应用（自定义标题栏、多窗口、三层 CSS、平台服务；Desktop + Browser）。
+Golden images live in `tests/TestFiles/Golden/`. When an image comparison fails, actual output and diff images are written to `tests/TestFiles/Output/`. After verifying that the new output is expected, update the baselines with:
 
 ```sh
-dotnet run --project samples/HelloWorld                                         # 最小桌面窗口
-dotnet run --project samples/ShadcnGallery/ShadcnGallery.Desktop -- --gpu       # GPU 加速运行 Shadcn 总览
+AWAUI_UPDATE_GOLDEN=1 dotnet test
+```
+
+## Publishing to NuGet
+
+Packages are published through **NuGet.org Trusted Publishing** (GitHub OIDC) without storing long-lived API keys.
+See [`.github/PUBLISHING.md`](.github/PUBLISHING.md) for one-time setup, package inventory, and release steps.
+
+## Running Samples
+
+See [`samples/README.md`](samples/README.md) for the full sample index and multi-platform instructions:
+
+- [HelloWorld](samples/HelloWorld): Minimal desktop application and single-file NativeAOT publish example.
+- [TodoApp](samples/TodoApp): `State<T>` / `Computed<T>`, `.awaui` and pure C# component interoperability, and built-in F12 DevTools.
+- [DrawingCanvas](samples/DrawingCanvas): Low-level 2D and GPU rendering directly via `DrawingContext` / `DisplayList`.
+- [ControlCatalog](samples/ControlCatalog): Fluent standard controls, `DataGrid`, and `AwAUI.Mvvm` showcase (Desktop + Browser).
+- [ShadcnGallery](samples/ShadcnGallery): Declarative `.awaui` Shadcn component showcase and Tailwind v4 runtime playground (Desktop + Browser).
+- [WorkspaceApp](samples/WorkspaceApp): Reference desktop/browser application with custom title bar, multi-window support, layered CSS, and platform services.
+
+```sh
+dotnet run --project samples/HelloWorld                                         # Minimal desktop window
+dotnet run --project samples/ShadcnGallery/ShadcnGallery.Desktop -- --gpu       # GPU-accelerated Shadcn showcase
 dotnet run --project samples/_tools/SamplePreview -- --app WorkspaceApp --out preview.png
 
-# NativeAOT 单文件发布
+# Single-file NativeAOT publish
 dotnet publish samples/HelloWorld -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true -o artifacts/hello-aot
 ```
 
-## 最小用法
+## Minimal Example
 
 ```csharp
 var dc = new DrawingContext();
@@ -69,3 +74,32 @@ var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(480
 target.Render(list, new RenderOptions(Color.Parse("#f3f4f6")));
 PngCodec.Save(target.Bitmap, "out.png");
 ```
+
+## High-Frequency Custom Drawing
+
+Use `AwAUI.UI.DrawingSurface` inside components. The framework owns the callback's `DrawingContext`—do not call `Finish()`, `Reset()`, or `Dispose()` on it. For example, a polyline and its markers only need two batched draw calls:
+
+```csharp
+using System;
+using AwAUI;
+using AwAUI.Graphics;
+using AwAUI.UI;
+
+var stroke = new Stroke(2);
+var ink = Color.FromRgb(26, 114, 216);
+var surface = new DrawingSurface(ctx =>
+{
+    var box = ctx.ContentBox;
+    ReadOnlySpan<Point> points = [
+        new(box.X + 8, box.Y + 48), new(box.X + 64, box.Y + 12),
+        new(box.X + 120, box.Y + 32)];
+    ctx.DrawingContext.DrawPolyline(points, ink, stroke);
+    ctx.DrawingContext.FillCircles(points, 3, ink);
+}) { Style = "width: 128px; height: 64px;" };
+```
+
+- **Full-surface updates**: Use `Draw` and `InvalidatePaint()`. Batch rectangles sharing a brush with `FillRects`, and circles sharing a brush and radius with `FillCircles`. For a single circle or ellipse, call `FillCircle` or `FillEllipse` directly.
+- **Localized updates**: Set `DrawTile` and `TileSize` (default `256` logical pixels) and call `DrawingSurfaceElement.InvalidatePaint(Rect)`. Dirty rects and tile rects share the same coordinate space as `LastContentBox`. When moving a primitive, invalidate both its old and new bounds. Tile caching reuses recorded draw commands; the backend may still render the full frame.
+- **Manual display list management**: Call `Finish()` when keeping a display list long-term. Only use `ResetForFrame(ref slot)` and `FinishReusing(ref slot)` to write directly into a reusable frame slot when you can guarantee the previous read has completed.
+
+See the [scatter, bar, and heatmap drawing benchmark](tests/AwAUI.DrawingPerformance/Program.cs) and [frame-time, P95, FPS, and managed allocation notes](tests/AwAUI.DrawingPerformance/README.md). To benchmark command recording alone, see [DrawingContextBenchmarks](tests/AwAUI.Performance/DrawingContextBenchmarks.cs).

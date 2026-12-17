@@ -293,6 +293,20 @@ public class CodeGenTests
     }
 
     [Fact]
+    public void Drag_and_drop_target_events_map_to_runtime_handlers()
+    {
+        var c = MarkupCompiler.Compile("""
+            <div @ondragenter="OnEnter" @ondragover="e => OnOver(e)" @ondragleave="OnLeave" @ondrop="OnDrop">x</div>
+            """, "D.awaui", new CSharpEmitOptions { EmitLineDirectives = false });
+        Assert.False(c.HasErrors, string.Join("\n", c.Diagnostics));
+        Assert.DoesNotContain(c.Diagnostics, d => d.Code == DiagnosticCodes.NotSupportedByRuntime);
+        Assert.Matches(TestUtil.CachedHandler(".OnDragEnter = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.DragEvent>(", "OnEnter);"), c.GeneratedCode);
+        Assert.Matches(TestUtil.CachedHandler(".OnDragOver = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.DragEvent>(", "e => OnOver(e));"), c.GeneratedCode);
+        Assert.Matches(TestUtil.CachedHandler(".OnDragLeave = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.DragEvent>(", "OnLeave);"), c.GeneratedCode);
+        Assert.Matches(TestUtil.CachedHandler(".OnDrop = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.DragEvent>(", "OnDrop);"), c.GeneratedCode);
+    }
+
+    [Fact]
     public void Uppercase_element_node_types_and_components_use_catalog_kinds()
     {
         var catalog = new StaticComponentCatalog(new[]

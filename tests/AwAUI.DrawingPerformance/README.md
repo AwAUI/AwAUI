@@ -9,11 +9,32 @@ dotnet build tests/AwAUI.DrawingPerformance -c Release
 DOTNET_TieredCompilation=0 dotnet tests/AwAUI.DrawingPerformance/bin/Release/net11.0/AwAUI.DrawingPerformance.dll 120 frames.txt
 ~~~
 
-第二个参数可选，逐次追加每帧毫秒数。对照旧框架时，将此测试目录复制至旧工作树，给 build 增加 -p:DrawingBaseline=true 以禁用新分块 API。仅修改该开关不等于切回旧渲染器。将两次构建输出分开保存，交替运行，先检查相同场景的 sha 是否一致。
+第二个参数可选，逐次追加每帧毫秒数。以下场景的实现见 [Program.cs](Program.cs)。
 
 - scatter：每帧移动 16,384 个同色散点，半径 3，调用 FillCircles。
 - bars：每帧改变 2,048 根柱子的高度，柱边落在亚像素位置，调用 FillRects。
 - heatmap：每帧只改变 24,576 个热力单元中的 256 个。旧版通过 Draw 全量录制；新版通过 DrawTile 和 InvalidatePaint(Rect) 只更新 96 块中的一块。两者都将整帧渲染到同样的目标。
+
+## 复现新旧版本对照
+
+`f7ac21f` 已有批量绘制 API，可作为这轮优化的基线。`8c5da15` 加入分块缓存、软件批量覆盖率计算和 Metal 紧凑实例。下面从当前仓库根目录建立两个独立工作树，保证基线实际加载旧的渲染器；只给同一份框架设置 `DrawingBaseline=true` 仅能关闭示例的分块调用。
+
+```sh
+git worktree add --detach ../awa-drawing-old f7ac21f
+git worktree add --detach ../awa-drawing-new 8c5da15
+mkdir ../awa-drawing-old/tests/AwAUI.DrawingPerformance
+cp ../awa-drawing-new/tests/AwAUI.DrawingPerformance/{Program.cs,AwAUI.DrawingPerformance.csproj} ../awa-drawing-old/tests/AwAUI.DrawingPerformance/
+dotnet build ../awa-drawing-old/tests/AwAUI.DrawingPerformance -c Release -p:DrawingBaseline=true
+dotnet build ../awa-drawing-new/tests/AwAUI.DrawingPerformance -c Release
+
+results=$(mktemp -d)
+for version in old new new old old new; do
+  DOTNET_TieredCompilation=0 dotnet "../awa-drawing-$version/tests/AwAUI.DrawingPerformance/bin/Release/net11.0/AwAUI.DrawingPerformance.dll" 120 "$results/$version.frames" >> "$results/$version.log"
+done
+echo "$results"
+```
+
+使用 Bash 或 Zsh。`.frames` 每行以 `后端/场景` 开头，后面是逐帧耗时（ms）。先按后端和场景核对 `.log` 里的 `sha`，再合并每组 360 个样本。P95 取升序第 342 个值，FPS 用 `1000 / 平均毫秒数`，不要直接平均各轮的 FPS 或 P95。`upload` 统计 GPU 上传字节，`B` 统计托管分配，两者应分开比较。
 
 ## Apple M5 / .NET 11 Release 实测
 

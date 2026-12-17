@@ -194,4 +194,17 @@ public class GeneratorDiagnosticsTests
         AssertAt(Single(r, "AW4004"), 2, 16); // 值的范围含引号（与其他 AW4004 一致）
         Assert.DoesNotContain(r.Output.GetDiagnostics(), d => d.Severity == RoslynSeverity.Error);
     }
+
+    [Fact]
+    public void Drag_and_drop_target_events_compile_against_runtime_div()
+    {
+        var r = new GeneratorHarness()
+            .Awaui("Probe.awaui", """
+                <div @ondragenter="OnDrag" @ondragover="OnDrag" @ondragleave="OnDrag" @ondrop="OnDrag"></div>
+                @code { private void OnDrag(AwAUI.UI.DragEvent e) { } }
+                """)
+            .Run();
+        r.AssertNoErrors();
+        Assert.DoesNotContain(r.AllDiagnostics, d => d.Id == "AW4012");
+    }
 }

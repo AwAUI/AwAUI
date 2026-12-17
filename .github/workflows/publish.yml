@@ -102,7 +102,10 @@ jobs:
           projects = []
           for project in root.iter('Project'):
               path = project.attrib['Path'].replace('\\', '/')
-              if path.startswith('src/tools/') and path != 'src/tools/AwAUI.Cli/AwAUI.Cli.csproj':
+              if path.startswith('src/tools/') and path not in {
+                  'src/tools/AwAUI.Cli/AwAUI.Cli.csproj',
+                  'src/tools/AwAUI.Generators/AwAUI.Generators.csproj',
+              }:
                   continue
               if path.startswith(skip_prefixes) or path in skip_exact:
                   continue

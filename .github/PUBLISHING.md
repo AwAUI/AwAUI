@@ -59,7 +59,8 @@ gh variable set NUGET_USER --repo AwAUI/AwAUI --body "<你的 nuget.org 用户�
   `AwAUI.Rhi.Metal`
 - 浏览器：`AwAUI.Browser`（`net10.0-browser`）
 - 组件与工具：`AwAUI.Controls`、`AwAUI.Controls.DataGrid`、`AwAUI.Mvvm`、
-  `AwAUI.Themes.Fluent`、`AwAUI.Shadcn`、`AwAUI.Icons.Lucide`、`AwAUI.Markup`
+  `AwAUI.Themes.Fluent`、`AwAUI.Shadcn`、`AwAUI.Icons.Lucide`、`AwAUI.Markup`、
+  `AwAUI.Generators`
 - 开发工具：`AwAUI.DevTools`、`AwAUI.Cli`（.NET 10 / 11 全局工具，命令名 `awaui`）
 - 项目模板：`AwAUI.Templates`
 
@@ -74,7 +75,7 @@ gh variable set NUGET_USER --repo AwAUI/AwAUI --body "<你的 nuget.org 用户�
 暂不发布：
 
 - `AwAUI.Markup.Compiler`：源码以链接方式编入 `AwAUI.Markup` 分析器包；
-- 除 `AwAUI.Cli` 外的 `src/tools/*`、`tests/*`、`samples/*`。
+- 除 `AwAUI.Cli`、`AwAUI.Generators` 外的 `src/tools/*`、`tests/*`、`samples/*`。
 
 首次上线 CLI 时，先在 NuGet.org 确认 `AwAUI.Cli` 由官方账号持有，发布稳定版本并从干净目录测试 `dotnet tool update --global AwAUI.Cli --source https://api.nuget.org/v3/index.json` 和 `awaui --version`。通过后再部署官网的 `/install.sh` 和 `/install.ps1`。
 

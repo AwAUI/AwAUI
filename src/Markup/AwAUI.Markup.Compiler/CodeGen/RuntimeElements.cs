@@ -138,6 +138,10 @@ internal static class RuntimeElements
         ["pointerenter"] = new("OnPointerEnter", "PointerEvent"),
         ["pointerleave"] = new("OnPointerLeave", "PointerEvent"),
         ["pointercancel"] = new("OnPointerCancel", "PointerEvent"),
+        ["dragenter"] = new("OnDragEnter", "DragEvent"),
+        ["dragover"] = new("OnDragOver", "DragEvent"),
+        ["dragleave"] = new("OnDragLeave", "DragEvent"),
+        ["drop"] = new("OnDrop", "DragEvent"),
         ["keydown"] = new("OnKeyDown", "KeyEvent"),
         ["keyup"] = new("OnKeyUp", "KeyEvent"),
         ["focus"] = new("OnFocus", "FocusEvent"),
@@ -168,7 +172,7 @@ internal static class RuntimeElements
     static readonly HashSet<string> EventArgTypes =
     [
         with(StringComparer.Ordinal),
-        "Event", "PointerEvent", "KeyEvent", "FocusEvent", "InputEvent", "SubmitEvent", "TapEvent", "PanEvent",
+        "Event", "PointerEvent", "DragEvent", "KeyEvent", "FocusEvent", "InputEvent", "SubmitEvent", "TapEvent", "PanEvent",
         "LongPressEvent", "DoubleTapEvent", "SwipeEvent", "PinchEvent", "RotateEvent", "EdgeSwipeEvent", "SmartMagnifyEvent", "ScrollEvent", "WheelEvent",
     ];
 

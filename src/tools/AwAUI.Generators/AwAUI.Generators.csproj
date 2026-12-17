@@ -10,7 +10,15 @@
     <RootNamespace>AwAUI.Generators</RootNamespace>
     <IsRoslynComponent>true</IsRoslynComponent>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
-    <IsPackable>false</IsPackable>
+    <!-- NuGet 分析器包：只含 analyzers/dotnet/cs 程序集，没有供引用的 lib -->
+    <PackageId>AwAUI.Generators</PackageId>
+    <Description>Roslyn source generators and analyzers for AwAUI C# components (PropsEqual/AdoptProps glue and [State]/[Motion]/[Computed] reactive members).</Description>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <!-- 分析器包没有 lib 产物，单独的 .snupkg 会被判为空包（NU5017） -->
+    <IncludeSymbols>false</IncludeSymbols>
+    <DevelopmentDependency>true</DevelopmentDependency>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
@@ -21,5 +29,8 @@
     <Compile Include="$(RepoRoot)src/Shared/Roslyn/**/*.cs" Link="Shared/Roslyn/%(RecursiveDir)%(Filename)%(Extension)" />
     <AdditionalFiles Include="AnalyzerReleases.Shipped.md" />
     <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
   </ItemGroup>
 </Project>
