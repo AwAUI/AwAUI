@@ -2,6 +2,19 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.25] - 2026-12-18
+
+### 性能与内存
+
+- **字形缓存快速桶扩容与 O(1) LRU 复用**：`GlyphCache` 快速字面桶上限由 `8` 提升至 `64`，改为 `Dictionary` + 双向链表 LRU 与数组就地复用（`Reuse`），消除多字号/多字重界面下每帧反复驱逐重建桶、O(8,192) 全表扫描及大量 16~48 KB 临时数组分配；引入 `BucketGeneration` 与 `TryGet` 命中时的 O(1) 回填，GPU/软件字形录制热点大幅下降。
+- **延后交换链帧缓冲获取**：`GpuRenderBackend` / `GpuRenderTargets` 新增 `TryRenderSurfaceFrame`，将 `swapchain.AcquireNextTexture()` 延后到 `FrameRecorder.Record(...)` 之后，让 CPU 录制与 GPU 呈现并行，不再在帧首提前阻塞于 `CAMetalLayer.nextDrawable`；丢帧时完整保留待上传的图集/LUT/图像脏标记并在尺寸变化时安全重录。
+- **Metal 默认三缓冲**：`MetalSwapchain` 默认 `maximumDrawableCount` 由 `2` 调整为 `3`（仍支持通过 `AWAUI_METAL_MAX_DRAWABLES` 环境变量覆盖），消除高刷滚动下的同步等待与掉帧。
+- **胶囊描边展平缓存与帧图重排批拷贝**：`FrameRecorder.TryEmitCapsuleStroke` 增加有界 256 项折线展平缓存，避免 Lucide 等矢量图标每帧重复 `FlattenToPolylines`；`FrameGraph.ReorderTarget` 对连续索引段改用 `Array.Copy` 批量搬运。
+
+### 修复与改进
+
+- **DirectWrite 按字体 `gasp` 表选择渲染模式（#56）**：遵循 Skia `SkScalerContext_DW` 行为，依据字体 version 1 `gasp` 表决定是否启用对称抗锯齿（无表时仅在 >20 px 或无 TrueType 指令字体上启用），改善 Windows 150% 缩放下 14 px 及以上 CJK 文本横向笔画糊连与高度不一致问题。
+
 ## [0.2.24] - 2026-12-17
 
 ### 性能与内存
