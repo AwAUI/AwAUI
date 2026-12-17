@@ -233,6 +233,10 @@ internal sealed partial class RasterContext
         if (_workers.Length < need)
         {
             int old = _workers.Length;
+            // Resolve the native thread clock before publishing workers. A
+            // contended pair may first appear long after frame warmup, and
+            // concurrent first P/Invokes can allocate on both render threads.
+            if (old == 0 && AutoSchedule && OperatingSystem.IsMacOS()) _ = StripTime.Read();
             Array.Resize(ref _workers, need);
             for (int i = old; i < _workers.Length; i++) _workers[i] = new BandWorker(this);
         }

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
+using AwAUI.Render;
 using BenchmarkDotNet.Attributes;
 
 namespace AwAUI.Performance;
@@ -111,7 +112,11 @@ internal static class ChartFrameProbe
         readonly Func<long> _wait, _queue;
         readonly Func<long>? _tail;
         readonly Func<int>? _helpers, _admitted, _shared;
-        readonly Func<int>? _claims, _recovered;
+        readonly Func<int>? _claims, _recovered, _limit;
+        readonly Func<long>? _ownerCpu, _helperCpu, _ownerOff, _helperOff;
+        long _ownerTime, _helperTime, _ownerLost, _helperLost;
+        int _samples, _wideLimits;
+        readonly int _oldLimit;
         int _sharedFrames, _extraClaims, _recoveryFrames;
         long _sharedPixels;
         readonly long[] _tails;
@@ -128,6 +133,7 @@ internal static class ChartFrameProbe
             var context = target.GetType().GetField("_context", flags)!.GetValue(target)!;
             Func<T> Bind<T>(string name) => context.GetType().GetProperty(name, flags)?.GetMethod?.CreateDelegate<Func<T>>(context)
                 ?? throw new NotSupportedException($"This renderer does not provide {name}.");
+            _oldLimit = target is BitmapRenderTarget bitmap ? bitmap.Bitmap.Width / 6 : int.MaxValue;
             _wait = Bind<long>("LastJoinTicks");
             _queue = Bind<long>("LastQueueTicks");
             _bands = Bind<int>("LastFrameBands");
@@ -141,6 +147,12 @@ internal static class ChartFrameProbe
             _shared = context.GetType().GetProperty("LastSharedWidth", flags)?.GetMethod?.CreateDelegate<Func<int>>(context);
             _claims = context.GetType().GetProperty("LastExtraClaims", flags)?.GetMethod?.CreateDelegate<Func<int>>(context);
             _recovered = context.GetType().GetProperty("LastCallerRecovery", flags)?.GetMethod?.CreateDelegate<Func<int>>(context);
+            Func<long>? Optional(string property) => context.GetType().GetProperty(property, flags)?.GetMethod?.CreateDelegate<Func<long>>(context);
+            _ownerCpu = Optional("LastOwnerCpuTicks");
+            _helperCpu = Optional("LastHelperCpuTicks");
+            _ownerOff = Optional("LastOwnerOffCpuTicks");
+            _helperOff = Optional("LastHelperOffCpuTicks");
+            _limit = context.GetType().GetProperty("LastExtraLimit", flags)?.GetMethod?.CreateDelegate<Func<int>>(context);
             _joins = new long[frames];
             _delays = new long[frames];
             _jobs = new int[frames];
@@ -152,6 +164,15 @@ internal static class ChartFrameProbe
             _delays[i] = _queue();
             _jobs[i] = _bands();
             _hits += _reused();
+            if (_limit?.Invoke() > _oldLimit) _wideLimits++;
+            if (_ownerCpu?.Invoke() is > 0 and long owner && _helperCpu?.Invoke() is > 0 and long helper)
+            {
+                _samples++;
+                _ownerTime += owner;
+                _helperTime += helper;
+                _ownerLost += _ownerOff!.Invoke();
+                _helperLost += _helperOff!.Invoke();
+            }
             _extraClaims += _claims?.Invoke() ?? 0;
             if (_recovered?.Invoke() is > 0) _recoveryFrames++;
             _tails[i] = _tail?.Invoke() ?? 0;
@@ -171,6 +192,8 @@ internal static class ChartFrameProbe
             Array.Sort(_tails);
             double us = 1e6 / Stopwatch.Frequency;
             int p99 = (_jobs.Length * 99 - 1) / 100;
+            if (_samples > 0)
+                Console.Error.WriteLine(FormattableString.Invariant($"cpu_samples={_samples} owner_cpu_us={_ownerTime * us / _samples:F2} helper_cpu_us={_helperTime * us / _samples:F2} owner_off_us={_ownerLost * us / _samples:F2} helper_off_us={_helperLost * us / _samples:F2} wider_limits={_wideLimits}"));
             string jobs = string.Join(",", _jobs.GroupBy(x => x).OrderBy(g => g.Key).Select(g => $"{g.Key}:{g.Count()}"));
             string lanes = _helpers is null ? "n/a" : string.Join(",", _lanes.GroupBy(x => x).OrderBy(g => g.Key).Select(g => $"{g.Key}:{g.Count()}"));
             string accepted = _admitted is null ? "n/a" : string.Join(",", _accepted.GroupBy(x => x).OrderBy(g => g.Key).Select(g => $"{g.Key}:{g.Count()}"));

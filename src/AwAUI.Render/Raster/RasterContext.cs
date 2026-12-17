@@ -357,7 +357,8 @@ internal sealed partial class RasterContext
         _bandWork = 0;
         LastFrameBands = 0;
         LastJoinTicks = LastQueueTicks = LastTailTicks = 0;
-        LastHelpers = LastAdmittedHelpers = LastSharedWidth = LastExtraClaims = LastCallerRecovery = 0;
+        LastHelpers = LastAdmittedHelpers = LastSharedWidth = LastExtraClaims = LastCallerRecovery = LastExtraLimit = 0;
+        LastOwnerCpuTicks = LastHelperCpuTicks = LastOwnerOffCpuTicks = LastHelperOffCpuTicks = 0;
         ReusedCircleCommands = 0;
         if (canRetain)
         {

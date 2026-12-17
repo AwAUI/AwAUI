@@ -2,6 +2,8 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Commands;
 
@@ -232,6 +234,43 @@ internal sealed partial class RasterContext
         }
     }
 
+    // Common body of sixteen narrow bars (16..20 pixels). The final vector
+    // overlaps the fourth for non-multiple widths, so we never read padding or
+    // touch a neighbouring worker's clip. Only identical source rows are copied.
+    internal static int RepeatArmRows(ref byte first, int stride, int rows,
+        scoped ReadOnlySpan<byte> input, scoped ReadOnlySpan<byte> output)
+    {
+        if (!AdvSimd.Arm64.IsSupported || input.Length is < 64 or > 80 || output.Length != input.Length) return 0;
+        nuint last = (nuint)(input.Length - 16);
+        ref byte a = ref MemoryMarshal.GetReference(input);
+        ref byte b = ref MemoryMarshal.GetReference(output);
+        var a0 = Vector128.LoadUnsafe(ref a);
+        var a1 = Vector128.LoadUnsafe(ref a, 16);
+        var a2 = Vector128.LoadUnsafe(ref a, 32);
+        var a3 = Vector128.LoadUnsafe(ref a, 48);
+        var a4 = Vector128.LoadUnsafe(ref a, last);
+        var b0 = Vector128.LoadUnsafe(ref b);
+        var b1 = Vector128.LoadUnsafe(ref b, 16);
+        var b2 = Vector128.LoadUnsafe(ref b, 32);
+        var b3 = Vector128.LoadUnsafe(ref b, 48);
+        var b4 = Vector128.LoadUnsafe(ref b, last);
+        int y = 0;
+        for (; y < rows; y++)
+        {
+            ref byte p = ref Unsafe.Add(ref first, (nint)y * stride);
+            var lo = (Vector128.LoadUnsafe(ref p) ^ a0) | (Vector128.LoadUnsafe(ref p, 16) ^ a1);
+            var hi = (Vector128.LoadUnsafe(ref p, 32) ^ a2) | (Vector128.LoadUnsafe(ref p, 48) ^ a3);
+            var diff = lo | hi | (Vector128.LoadUnsafe(ref p, last) ^ a4);
+            if (AdvSimd.Arm64.MaxAcross(diff).ToScalar() != 0) break;
+            b0.StoreUnsafe(ref p);
+            b1.StoreUnsafe(ref p, 16);
+            b2.StoreUnsafe(ref p, 32);
+            b3.StoreUnsafe(ref p, 48);
+            b4.StoreUnsafe(ref p, last);
+        }
+        return y;
+    }
+
     const int ColumnBlock = 16;
 
     // The middle of adjacent thin bars often covers hundreds of rows. Walk
@@ -315,8 +354,17 @@ internal sealed partial class RasterContext
             ref byte first = ref MemoryMarshal.GetReference(target.GetRow(top - _oy).Slice((left - _ox) * 4, bytes));
             for (int y = top; y < bottom; y++)
             {
+                bool compared = AdvSimd.Arm64.IsSupported && bytes is >= 64 and <= 80 && y != top && bottom - y >= 4;
+                if (compared)
+                {
+                    int repeat = RepeatArmRows(ref Unsafe.Add(ref first, (nint)(y - top) * stride), stride,
+                        bottom - y, previous, output);
+                    if (repeat > 0) matches = 2;
+                    y += repeat;
+                    if (y == bottom) break;
+                }
                 var dst = MemoryMarshal.CreateSpan(ref Unsafe.Add(ref first, (nint)(y - top) * stride), bytes);
-                if (y != top && dst.SequenceEqual(previous))
+                if (!compared && y != top && dst.SequenceEqual(previous))
                 {
                     output.CopyTo(dst);
                     matches = 2;

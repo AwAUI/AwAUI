@@ -29,6 +29,53 @@ public class ParallelBandTests
     }
 
     [Fact]
+    public void Delayed_helper_loses_claims_without_corrupting_the_cpu_rate()
+    {
+        var time = RasterContext.StripTime.Measure(210, 1000, 1110);
+        Assert.Equal(110, time.Execution);
+        Assert.Equal(100, time.OffCpu);
+        Assert.Equal(new RasterContext.StripTime(210, 0), RasterContext.StripTime.Measure(210, 0, 0));
+        Assert.Equal(new RasterContext.StripTime(210, 0), RasterContext.StripTime.Measure(210, 10, 240));
+        RasterContext.StripRates rates = default;
+        rates.Observe(400, 500, 0, 0);
+        int fast = rates.ExtraLimit(1200, 240, 400, 350, 0);
+        Assert.True(fast > 1200 / 6);
+        Assert.InRange(rates.ExtraLimit(1200, 240, 400, 350, 210), 0, fast - 1);
+        Assert.Equal(0, rates.ExtraLimit(1200, 240, 400, 350, 500));
+        Assert.Equal(0, rates.ExtraLimit(1200, 240, 400, 2000, 0));
+        rates.Observe(400, 500, 0, 0, 0);
+        int calibrated = rates.Initial(1200);
+        for (int i = 0; i < 15; i++) rates.Observe(400, 9000, 0, 0);
+        Assert.Equal(calibrated, rates.Initial(1200));
+        for (int i = 0; i < 4; i++) rates.Observe(400, 1600, 0, 0, 60);
+        Assert.True(rates.Initial(1200) < calibrated);
+    }
+
+    [Fact]
+    public void Arm_row_run_stops_before_a_changed_byte_without_writing_outside_the_clip()
+    {
+        if (!System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported) return;
+        const int stride = 101;
+        byte[] input = new byte[80], output = new byte[80];
+        new Random(12).NextBytes(input);
+        new Random(31).NextBytes(output);
+        foreach (int direction in new[] { 1, -1 })
+        for (int size = 64; size <= 80; size += 4)
+        for (int change = 0; change < size; change++)
+        {
+            var data = new byte[stride * 6];
+            int start = 5 + (direction < 0 ? stride * 5 : 0);
+            for (int y = 0; y < 6; y++) input.AsSpan(0, size).CopyTo(data.AsSpan(start + direction * y * stride));
+            data[start + direction * 3 * stride + change] ^= 1;
+            var expected = (byte[])data.Clone();
+            for (int y = 0; y < 3; y++) output.AsSpan(0, size).CopyTo(expected.AsSpan(start + direction * y * stride));
+            Assert.Equal(3, RasterContext.RepeatArmRows(ref data[start], direction * stride, 6,
+                input.AsSpan(0, size), output.AsSpan(0, size)));
+            Assert.True(data.AsSpan().SequenceEqual(expected));
+        }
+    }
+
+    [Fact]
     public void Caller_can_finish_all_unclaimed_pixels_while_a_helper_is_stalled()
     {
         RasterContext.StripQueue queue = default;

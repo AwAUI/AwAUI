@@ -11,18 +11,27 @@ internal sealed partial class RasterContext
     // Ticks per viewport. Update the model on the owner only after Join.
     internal struct StripRates
     {
-        long _owner, _helper, _queue;
+        long _owner, _helper, _queue, _offCpu;
+        bool _cpuCalibrated;
         int _slow;
 
         // Only aligned pixels in the unpainted interval can change hands.
         public static int Reserve(int width) => width / 12 / BandRowAlign * BandRowAlign;
 
-        public void Observe(long owner, long helper, long queue, long wait)
+        public void Observe(long owner, long helper, long queue, long wait, long? helperOffCpu = null)
         {
             if (owner <= 0 || helper <= 0) return;
-            _owner = Smooth(_owner, owner);
-            _helper = Smooth(_helper, helper);
+            // Wall-only outliers can change this frame's budget, but should
+            // not contaminate the CPU throughput model once calibrated.
+            if (!_cpuCalibrated || helperOffCpu.HasValue)
+            {
+                _owner = Smooth(_owner, owner);
+                _helper = Smooth(_helper, helper);
+                _cpuCalibrated |= helperOffCpu.HasValue;
+            }
             _queue = (3 * _queue + Math.Min(queue, _owner)) / 4;
+            if (helperOffCpu is long lost)
+                _offCpu = (3 * _offCpu + Math.Min(lost, _owner / 2)) / 4;
             if (wait > owner / 8) _slow = 4;
             else if (_slow > 0) _slow--;
         }
@@ -35,12 +44,24 @@ internal sealed partial class RasterContext
             int desired = width / 5;
             if (_owner != 0)
             {
-                long fair = (_owner - _queue) * width / (_owner + _helper);
-                desired = (int)Math.Clamp(fair - width / 16, width / 6, width * 9 / 32);
+                long fair = (_owner - _queue - _offCpu) * width / (_owner + _helper);
+                desired = (int)Math.Clamp(fair - width / 24, width / 6, width * 5 / 16);
             }
             // Align the cut, not the width: the viewport need not be aligned.
             int seam = (width - desired + BandRowAlign - 1) / BandRowAlign * BandRowAlign;
             return width - seam;
+        }
+
+        // Total additional work, not the size of an individual claim. A
+        // fast helper can keep taking slices; a delay consumes its lead.
+        public readonly int ExtraLimit(int width, int initial, long current, long helperCost, long lost)
+        {
+            if (_owner <= 0 || helperCost <= 0 || _slow != 0) return 0;
+            long owner = current > 0 ? Smooth(_owner, current) : _owner;
+            long lead = owner - _queue - Math.Max(lost, _offCpu);
+            if (lead <= 0) return 0;
+            long target = lead * width / (owner + helperCost);
+            return (int)Math.Clamp(target - initial, 0, width / 4) / BandRowAlign * BandRowAlign;
         }
 
         // Balance the predicted finish of both lanes. The helper has
@@ -99,6 +120,13 @@ internal sealed partial class RasterContext
     bool _trackPair;
     RasterContext? _pairOwner;
     long _backgroundReady;
+    int _clockPhase;
+    bool _readCpu;
+    internal long LastOwnerCpuTicks { get; private set; }
+    internal long LastHelperCpuTicks { get; private set; }
+    internal long LastOwnerOffCpuTicks { get; private set; }
+    internal long LastHelperOffCpuTicks { get; private set; }
+    internal int LastExtraLimit { get; private set; }
     internal int LastExtraClaims { get; private set; }
     internal int LastCallerRecovery { get; private set; }
     internal int LastSharedWidth { get; private set; }
@@ -108,16 +136,19 @@ internal sealed partial class RasterContext
         if (_rateKey != key)
         {
             _rates = default;
+            _clockPhase = 0;
             _rateKey = key;
         }
         _initial = local ? 0 : _rates.Initial(_window.Width);
+        _readCpu = !local && (_clockPhase++ & 15) == 0 && OperatingSystem.IsMacOS();
         _trackPair = true;
         _backgroundReady = 0;
         _remaining.Reset(Prefix(_window.Width), _window.Width - _initial);
         _ownerSample = _helperSample = 0;
     }
 
-    void FinishShare(long queue, long wait) => _rates.Observe(_ownerSample, _helperSample, queue, wait);
+    void FinishShare(long queue, long wait) => _rates.Observe(_ownerSample, _helperSample, queue, wait,
+        LastOwnerCpuTicks > 0 && LastHelperCpuTicks > 0 ? LastHelperOffCpuTicks : null);
 
     long DrainPair(RasterContext context)
     {
@@ -161,18 +192,27 @@ internal sealed partial class RasterContext
         if (area.X == 0)
         {
             int prefix = Prefix(width);
+            long ownerCpu = _readCpu ? StripTime.Read() : 0;
             long begin = Stopwatch.GetTimestamp();
             Volatile.Write(ref _backgroundReady, begin);
             context.DrawBarRange(bars, 0, prefix, true);
             int done = prefix;
             while (!context._budgetReported)
             {
-                Volatile.Write(ref _ownerSample, (Stopwatch.GetTimestamp() - begin) * width / done);
+                long elapsed = Stopwatch.GetTimestamp() - begin;
+                if (ownerCpu > 0)
+                {
+                    var time = StripTime.Measure(elapsed, ownerCpu, StripTime.Read());
+                    LastOwnerCpuTicks = elapsed = time.Execution;
+                    LastOwnerOffCpuTicks = time.OffCpu;
+                }
+                Volatile.Write(ref _ownerSample, elapsed * width / done);
                 int left = _remaining.Remaining;
                 if (left == 0) break;
                 // If the helper is still on its initial strip, do useful work
                 // and leave one opportunity to share before taking the tail.
-                int count = left > StripRates.Reserve(width) ? left - StripRates.Reserve(width) : left;
+                int keep = Volatile.Read(ref _helperSample) == 0 ? StripRates.Reserve(width) : 0;
+                int count = left > keep ? left - keep : left;
                 if (!_remaining.Take(true, count, out int from, out int to)) break;
                 if (Volatile.Read(ref _helperSample) != 0) LastCallerRecovery += to - from;
                 context.DrawBarRange(bars, from, to, false);
@@ -180,6 +220,7 @@ internal sealed partial class RasterContext
             }
             return;
         }
+        long helperCpu = _readCpu ? StripTime.Read() : 0;
         long start = Stopwatch.GetTimestamp();
         context.DrawBarRange(bars, area.X, area.Right, true);
         if (ReferenceEquals(context, this) || context._budgetReported) return;
@@ -187,16 +228,23 @@ internal sealed partial class RasterContext
         while (!context._budgetReported)
         {
             long finished = Stopwatch.GetTimestamp();
-            long cost = (finished - start) * width / painted;
+            long elapsed = finished - start;
+            if (helperCpu > 0)
+            {
+                var time = StripTime.Measure(elapsed, helperCpu, StripTime.Read());
+                LastHelperCpuTicks = elapsed = time.Execution;
+                LastHelperOffCpuTicks = time.OffCpu;
+            }
+            long cost = elapsed * width / painted;
             Volatile.Write(ref _helperSample, cost);
             long ready = Volatile.Read(ref _backgroundReady);
             if (ready == 0 || finished < ready || _remaining.Remaining == 0) break;
-            int offer = _rates.Offer(width, painted, cost, finished - ready, Stopwatch.Frequency / 50000,
-                Volatile.Read(ref _ownerSample));
-            // Never irrevocably assign the whole forecast to a worker.
-            // Recheck its measured speed and backlog after every small slice.
-            offer = Math.Min(offer, (width / 6 - LastSharedWidth) / BandRowAlign * BandRowAlign);
-            if (!_remaining.Take(false, offer, out int from, out int to)) break;
+            long current = Volatile.Read(ref _ownerSample);
+            int limit = _rates.ExtraLimit(width, area.Width, current, cost, LastHelperOffCpuTicks);
+            LastExtraLimit = limit;
+            if (limit <= LastSharedWidth) break;
+            int offer = _rates.Offer(width, painted, cost, finished - ready, Stopwatch.Frequency / 60000, current);
+            if (!_remaining.Take(false, Math.Min(offer, limit - LastSharedWidth), out int from, out int to)) break;
             context.DrawBarRange(bars, from, to, false);
             painted += to - from;
             LastSharedWidth += to - from;
