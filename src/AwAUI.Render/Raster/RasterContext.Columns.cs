@@ -16,6 +16,7 @@ internal sealed partial class RasterContext
         Column[] _columns = [];
         bool _columnsActive;
         public bool IndexedColumns => _columnsActive;
+        public bool OrderedColumns { get; private set; }
 
         int SplitColumns(RasterContext owner, PixelRect area, int count, int bars, Span<PixelRect> bands)
         {
@@ -23,7 +24,8 @@ internal sealed partial class RasterContext
             {
                 int factor = owner._pressure.Plan(area, bars, count);
                 ThreadLimit = count;
-                count = Math.Min(Math.Min(MaxBands, count * factor), Math.Min(bars / 64, area.Width / 64));
+                int capacity = Math.Min(MaxBands, Math.Min(bars / 64, area.Width / 64));
+                count *= owner._pressure.LimitWaves(Math.Min(factor, capacity / count));
             }
             int left = area.X;
             for (int i = 1; i <= count; i++)
@@ -100,15 +102,39 @@ internal sealed partial class RasterContext
             return count;
         }
 
-        public void ReplayStack(RasterContext context, DisplayList list)
+        public void ReplayStack(RasterContext context, DisplayList list, bool clipped = false)
         {
-            var range = _ranges[context._jobIndex];
+            Column range;
             var entries = MemoryMarshal.Cast<byte, StackEntry>(list.CommandBytes[_stackOffset..]);
+            if (clipped)
+            {
+                var clip = context._areaClip.Bounds;
+                int lo = 0, hi = entries.Length;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi) >> 1;
+                    if (entries[mid].Fill.Rect.Right <= clip.X) lo = mid + 1;
+                    else hi = mid;
+                }
+                int first = lo;
+                hi = entries.Length;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi) >> 1;
+                    if (entries[mid].Fill.Rect.X < clip.Right) lo = mid + 1;
+                    else hi = mid;
+                }
+                range = new Column(first, lo - first, false);
+            }
+            else range = _ranges[context._jobIndex];
             // The outer replay loop already charged one command. Account for
             // culled entries too; visible entries retain the per-draw work guard.
             int skipped = entries.Length - Math.Max(1, range.Length);
             context._frameCommands += skipped;
             context._commandBudget -= skipped;
+            Span<float> masks = stackalloc float[2];
+            Span<float> edge = stackalloc float[2];
+            bool fast = Kernels.Active != SimdTier.Scalar && System.Numerics.Vector.IsHardwareAccelerated;
             for (int i = 0; i < range.Length; i++)
             {
                 if (i > 0)
@@ -117,7 +143,33 @@ internal sealed partial class RasterContext
                     if (!context.ConsumeDrawBudget()) return;
                 }
                 ref readonly var e = ref entries[range.Start + i];
-                context.FillRect(e.Fill.Rect, e.Fill.Paint, null, (e.Header.Flags & DrawFlags.AntiAlias) != 0);
+                bool aa = (e.Header.Flags & DrawFlags.AntiAlias) != 0;
+                ref readonly var rect = ref e.Fill.Rect;
+                if (fast && aa && e.Fill.Paint.BlendMode == BlendMode.SrcOver && rect.Width is > 0 and <= 1 &&
+                    rect.Height >= 5 && context.RectArea(rect, true, out var dev, out var area) &&
+                    area.Width is 1 or 2 && area.Height >= 5 && !(IsInt(dev.Left) && IsInt(dev.Right)) &&
+                    MathF.Ceiling(dev.Left) >= MathF.Floor(dev.Right) && dev.Top >= int.MinValue && dev.Bottom < int.MaxValue)
+                {
+                    var sink = context.PrepareSink(e.Fill.Paint, null);
+                    if (sink is null) continue;
+                    int from = area.Y, to = area.Bottom;
+                    var row = masks[..area.Width];
+                    for (int x = 0; x < row.Length; x++)
+                        row[x] = Overlap(area.X + x, area.X + x + 1, dev.Left, dev.Right);
+                    if (dev.Top > from)
+                    {
+                        Kernels.Scale(row, Overlap(from, from + 1, dev.Top, dev.Bottom), edge[..row.Length]);
+                        sink.Row(from++, area.X, edge[..row.Length]);
+                    }
+                    if (dev.Bottom < to)
+                    {
+                        Kernels.Scale(row, Overlap(to - 1, to, dev.Top, dev.Bottom), edge[..row.Length]);
+                        sink.Row(--to, area.X, edge[..row.Length]);
+                    }
+                    sink.RepeatSolidScanline(from, to, area.X, row, false);
+                    continue;
+                }
+                context.FillRect(rect, e.Fill.Paint, null, aa);
             }
         }
 
@@ -129,8 +181,31 @@ internal sealed partial class RasterContext
             return range.Indirect ? _indices.AsSpan(range.Start, length) : default;
         }
 
+        // A stolen piece shares its parent's index. Both rectangle edges are
+        // monotone on the direct path, including rectangles spanning the cut.
+        internal static void TrimColumn(scoped ReadOnlySpan<Rect> rects, PixelRect clip, ref int start, ref int length)
+        {
+            int lo = start, hi = start + length;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) >> 1;
+                if (rects[mid].Right <= clip.X) lo = mid + 1;
+                else hi = mid;
+            }
+            hi = start + length;
+            start = lo;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) >> 1;
+                if (rects[mid].X < clip.Right) lo = mid + 1;
+                else hi = mid;
+            }
+            length = lo - start;
+        }
+
         bool IndexColumns(DisplayList list, ReadOnlySpan<PixelRect> bands, int total)
         {
+            OrderedColumns = true;
             _stride = bands.Length;
             // Reserve all legal cuts on the first frame. A change in worker
             // pressure must not allocate another table in a warmed scene.
@@ -165,7 +240,11 @@ internal sealed partial class RasterContext
                         slotsForCommand[j] = new Column(lo, hi - lo, false);
                     }
                 }
-                else if (!ScatterColumns(rects, bands, slotsForCommand, total, ref offset)) return false;
+                else
+                {
+                    OrderedColumns = false;
+                    if (!ScatterColumns(rects, bands, slotsForCommand, total, ref offset)) return false;
+                }
             }
             return true;
         }

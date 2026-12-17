@@ -11,6 +11,8 @@ internal sealed partial class RasterContext
     // bands, so a busy lane can decline work without blocking another target.
     sealed class BandLane
     {
+        internal static int ActiveTargets, PendingRetries;
+        internal static long PriorityUntil;
         const int Stopped = 0, Available = 1, Reserved = 2;
         const int IdleMilliseconds = 15000;
         static readonly BandLane[] s_lanes = CreateLanes();
@@ -23,6 +25,16 @@ internal sealed partial class RasterContext
             var lanes = new BandLane[SoftwareRenderBackend.MaxAutoRasterThreads - 1];
             for (int i = 0; i < lanes.Length; i++) lanes[i] = new BandLane();
             return lanes;
+        }
+
+        // Advisory only: TryQueue remains the atomic claim. Avoid constructing
+        // a worker frame or exchanging its state for an already busy lane.
+        public static uint AvailableMask(int requested)
+        {
+            uint mask = 0;
+            for (int i = 0; i < requested; i++)
+                if (Volatile.Read(ref s_lanes[i]._status) != Reserved) mask |= 1u << i;
+            return mask;
         }
 
         public static bool TryQueue(BandWorker job, int index)

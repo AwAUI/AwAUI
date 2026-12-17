@@ -190,6 +190,7 @@ internal sealed class RetainedCurve
         }
         var line = _line;
         int firstJoin = 0, endJoin = count;
+        int checkFrom = 1, checkTo = int.MaxValue;
         if (_ends.Length < count) _ends = new int[count];
         var stroke = (curve.Parts & CurveFlags.Stroke) != 0 ? (Stroke)list.Resources[curve.StrokeRef] : null;
         bool local = same && first > 0 && last < count - 1 && last - first < count / 4;
@@ -215,6 +216,10 @@ internal sealed class RetainedCurve
             IncludeSamples(line, start, stop, ref lo, ref hi);
             _patch.Clear();
             if (!Flattener.TryFlattenRange(knots, a, b, _patch, _ends, start, MaxSamples)) return false;
+            // The retained line already passed the duplicate guard. Recheck
+            // the edited samples and both edges connecting to unchanged data.
+            checkFrom = Math.Max(1, start);
+            checkTo = _ends[b] + 1;
             int delta = _ends[b] - stop;
             int length = line.Count;
             if (length + delta > MaxSamples) return false;
@@ -237,7 +242,8 @@ internal sealed class RetainedCurve
         {
             // The stroker removes coincident samples. A changed duplicate run can
             // move a join outside the edited interval, so use ordinary replay there.
-            for (int i = 1; i < line.Count; i++)
+            int stopCheck = Math.Min(line.Count, checkTo);
+            for (int i = checkFrom; i < stopCheck; i++)
                 if (Vector2.DistanceSquared(line[i - 1], line[i]) <= 1e-12f) return false;
             UpdateOutline(stroke, firstJoin, endJoin, count);
         }
@@ -303,6 +309,22 @@ internal sealed class RetainedCurve
         }
         _nextOutline = Outline;
         Outline = output;
+    }
+
+    // Full updates have no dirty-tile index. Build it once on the submitting
+    // thread, before any helper can pick up a previously unseen scan band.
+    public void PrepareParallelIndexes(PixelRect window)
+    {
+        if (AreaIndex is null && Area.PointCount >= 128)
+        {
+            _areaBounds = PixelBounds(Area);
+            if (_areaIndex.Prepare(Area, _areaBounds.Intersect(window))) AreaIndex = _areaIndex;
+        }
+        if (OutlineIndex is null && Outline.PointCount >= 128)
+        {
+            _outlineBounds = PixelBounds(Outline);
+            if (_outlineIndex.Prepare(Outline, _outlineBounds.Intersect(window))) OutlineIndex = _outlineIndex;
+        }
     }
 
     static PixelRect PixelBounds(PolyList poly) => poly.TryGetBounds(out var l, out var t, out var r, out var b)

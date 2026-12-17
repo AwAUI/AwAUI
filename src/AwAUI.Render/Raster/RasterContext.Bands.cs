@@ -49,6 +49,7 @@ internal sealed partial class RasterContext
     PixelRect[] _bands = Array.Empty<PixelRect>();
     int _bandCount;
     int _nextBand;
+    bool _guardColumnTail;
     DisplayList _bandList = null!;
     Bitmap _bandTarget = null!;
     double _bandScale;
@@ -76,6 +77,9 @@ internal sealed partial class RasterContext
         public BandWorker(RasterContext owner)
         {
             _owner = owner;
+            // A non-blocking wait on a fresh, unpublished event initializes
+            // the submitting thread's wait state before the first long join.
+            _finished.WaitOne(0);
             // 辅助条带工作上下文限制字形缓存为 2 MB（2048 项），并共享阴影与圆角蒙版缓存，避免多线程重复光栅与 4× 内存驻留。
             Context = new RasterContext(owner._degradedSink is null ? null : Messages.Add,
                 new GlyphCache(maxEntries: 2048, maxBytes: 2L << 20), owner._shadows.Cache, owner._roundClips)
@@ -167,10 +171,54 @@ internal sealed partial class RasterContext
         }
     }
 
+    // Automatic targets share a fixed number of lanes. Never hold a lock or
+    // retain a reference to another target. A declined target gets a bounded
+    // opportunity to retry while it is drawing its first column.
+    readonly struct LaneParticipation(bool active) : IDisposable
+    {
+        public readonly int Contenders = active ? Interlocked.Increment(ref BandLane.ActiveTargets) : 0;
+        public void Dispose()
+        {
+            if (Contenders != 0) Interlocked.Decrement(ref BandLane.ActiveTargets);
+        }
+    }
+
+    internal static int FairLimit(int lanes, int contenders, int ready, int waiting, bool missed)
+    {
+        if (contenders <= 1) return ready;
+        int quota = Math.Max(1, lanes / contenders);
+        int reserved = missed ? 0 : Math.Min(waiting, ready);
+        return Math.Min(quota, ready - reserved);
+    }
+
+    bool _missedLane;
+    long _ticket;
+
+    // One expiring opportunity, not a queued job or a target reference. The
+    // deadline is also the ticket: overlapping grants must have distinct ends.
+    internal static bool TryReserve(ref long pending, long now, long duration, out long ticket)
+    {
+        ticket = 0;
+        long seen = Volatile.Read(ref pending);
+        if (seen > now) return false;
+        long until = now + duration;
+        if (Interlocked.CompareExchange(ref pending, until, seen) != seen) return false;
+        ticket = until;
+        return true;
+    }
+
+    internal static bool ReservedForOther(ref long pending, long now, long ticket)
+    {
+        long until = Volatile.Read(ref pending);
+        if (until <= now) return false;
+        if (ticket != until) return true;
+        return Interlocked.CompareExchange(ref pending, 0, until) != until;
+    }
+
     void RenderAreaBanded(DisplayList list, Bitmap target, double scale, PixelRect area, Color clearColor)
     {
         LastJoinTicks = LastQueueTicks = LastTailTicks = 0;
-        LastHelpers = 0;
+        LastHelpers = LastAdmittedHelpers = 0;
         ReusedCircleCommands = 0;
         int count = BandCount(list, area);
         _scheduledBatch = null;
@@ -181,7 +229,6 @@ internal sealed partial class RasterContext
             RenderArea(list, target, scale, area, clearColor);
             return;
         }
-        LastFrameBands = Math.Max(LastFrameBands, count);
         int need = Math.Min(_scheduledBatch?.ThreadLimit ?? MaxThreads, count) - 1;
         if (_workers.Length < need)
         {
@@ -192,9 +239,31 @@ internal sealed partial class RasterContext
 
         // Reserve once before publication, even for a busy lane that declines
         // this frame. Avoid eagerly allocating large buffers for wide surfaces.
-        if (AutoSchedule && _scheduledBatch is { IndexedColumns: true, HasGrid: true } && area.Width <= 4096)
-            for (int i = 0; i < need; i++) _workers[i].ReserveGrid(area.Width);
+        if (_window.Width <= 4096 && (AutoSchedule || _activeCurve is not null && need < SoftwareRenderBackend.MaxAutoRasterThreads))
+        {
+            bool reserveGrid = _activeCurve is not null || _scheduledBatch is { HasGrid: true } or { HasOutlines: true };
+            bool reserveMasks = _scheduledBatch is { UsesSmallMasks: true };
+            for (int i = 0; i < need; i++)
+            {
+                if (reserveGrid) _workers[i].ReserveGrid(_window.Width);
+                if (reserveMasks) _workers[i].Context.ReserveSmallMasks();
+            }
+            if (_activeCurve is { } curve)
+            {
+                // No lane can steal a strip: clear and scan this damage rect
+                // once. Preserve a pre-existing tile carry and its origin.
+                if (AutoSchedule && curve.AreaIndex is not null && curve.OutlineIndex is not null &&
+                    need < SoftwareRenderBackend.MaxAutoRasterThreads && BandLane.AvailableMask(need) == 0)
+                {
+                    LastFrameBands = Math.Max(LastFrameBands, 1);
+                    RenderArea(list, target, scale, area, clearColor);
+                    return;
+                }
+                curve.PrepareParallelIndexes(_window);
+            }
+        }
 
+        LastFrameBands = Math.Max(LastFrameBands, count);
         _bandList = list;
         _bandTarget = target;
         _bandScale = scale;
@@ -208,29 +277,93 @@ internal sealed partial class RasterContext
         bool timed = AutoSchedule && _scheduledBatch is not null && !local;
         long start = 0;
         int helpers = local ? 0 : need;
+        long key = 0;
         if (timed)
         {
-            long key = HashCode.Combine(area.Width, area.Height, list.CommandCount,
+            key = HashCode.Combine(area.Width, area.Height, list.CommandCount,
                 list.CommandBytes.Length >> 10, _scheduledBatch!.IndexedColumns, _scheduledBatch.HasOutlines);
             helpers = _dispatch.Select(key, need + 1) - 1;
-            start = Stopwatch.GetTimestamp();
+            if (!_dispatch.SkipSample()) start = Stopwatch.GetTimestamp();
+            else timed = false;
+        }
+        int requested = helpers;
+        bool indexed = AutoSchedule && !local && _scheduledBatch is { IndexedColumns: true };
+        bool probeLanes = AutoSchedule && helpers is > 0 and < SoftwareRenderBackend.MaxAutoRasterThreads;
+        using var participation = new LaneParticipation(probeLanes);
+        uint lanes = probeLanes ? BandLane.AvailableMask(SoftwareRenderBackend.MaxAutoRasterThreads - 1) : 0;
+        if (probeLanes)
+        {
+            int waiting = Volatile.Read(ref BandLane.PendingRetries);
+            bool priority = _missedLane;
+            if (participation.Contenders > 1 && Volatile.Read(ref BandLane.PriorityUntil) != 0 &&
+                ReservedForOther(ref BandLane.PriorityUntil, Stopwatch.GetTimestamp(), _ticket))
+            {
+                waiting++;
+                priority = false;
+            }
+            _ticket = 0;
+            int ready = FairLimit(SoftwareRenderBackend.MaxAutoRasterThreads - 1, participation.Contenders,
+                System.Numerics.BitOperations.PopCount(lanes), waiting, priority);
+            ready = Math.Min(helpers, ready);
+            helpers = indexed ? _admission.Select(key, helpers, ready) : ready;
+        }
+        if (AutoSchedule && _scheduledBatch is not null && !local)
+        {
+            LastHelpers = requested;
+            LastAdmittedHelpers = helpers;
+            if (!timed && helpers < requested)
+            {
+                _dispatch.ResumeSampling();
+                timed = true;
+                start = Stopwatch.GetTimestamp();
+            }
         }
         _measureDispatch = timed;
-        long waited = 0, queue = 0, firstDone = long.MaxValue;
+        _trackPair = false;
+        _guardColumnTail = indexed && helpers < requested;
+        // A paired replay must have enough budget even if every slice
+        // re-enters the suffix. Other layouts retain their normal strip plan.
+        bool pair = _guardColumnTail && count >= 4 && helpers <= 1 && timed &&
+            _commandBudget >= 16L * (list.CommandCount + BatchPlan.MaxItems) &&
+            _scheduledBatch is ({ OrderedColumns: true, HasBarSuffix: true } or { StackStart: >= 0 }) &&
+            _window.Width is >= 768 and <= 4096 && Kernels.Active != SimdTier.Scalar &&
+            System.Numerics.Vector.IsHardwareAccelerated;
+        bool retry = probeLanes && _guardColumnTail && helpers == 0 && count >= 4 && !pair;
+        long waited = 0, queue = 0, firstDone = long.MaxValue, callerDone = 0;
         // 剩余工作量预算平分给 helpers + 1 个参与者（见文件头）
         long share = Math.Max(0, _workBudget - FrameWork) / (helpers + 1);
         long savedBudget = _workBudget;
         _workBudget = FrameWork + share;
         long workersWork = 0;
-        int started = 0;
+        int started = 0, useful = 0;
         Exception? error = null;
         try
         {
+            if (retry)
+            {
+                bool priority = _missedLane && participation.Contenders > 1;
+                if (priority) Interlocked.Increment(ref BandLane.PendingRetries);
+                try { DrainBands(this, firstOnly: true); }
+                finally { if (priority) Interlocked.Decrement(ref BandLane.PendingRetries); }
+                lanes = priority || _pressure.ShouldRetry(Stopwatch.GetTimestamp() - start)
+                    ? BandLane.AvailableMask(SoftwareRenderBackend.MaxAutoRasterThreads - 1) : 0;
+                if (lanes != 0 && !_budgetReported && FrameWork < savedBudget)
+                {
+                    helpers = LastAdmittedHelpers = 1;
+                    share = (savedBudget - FrameWork) / 2;
+                    _workBudget = FrameWork + share;
+                }
+            }
+            if (pair) PrepareShare(key, helpers == 0);
             for (; started < helpers; started++)
-                _workers[started].Start(share, started);
+            {
+                int lane = probeLanes ? System.Numerics.BitOperations.TrailingZeroCount(lanes) : started;
+                if (probeLanes) lanes &= lanes - 1;
+                _workers[started].Start(share, lane);
+            }
             // 调用线程用主上下文一起领取条带（主上下文的降级信息直接从调用线程上报）
-            long done = DrainBands(this);
-            if (done != 0) firstDone = done;
+            callerDone = DrainBands(this);
+            if (callerDone != 0) firstDone = callerDone;
         }
         catch (Exception e)
         {
@@ -242,7 +375,12 @@ internal sealed partial class RasterContext
             var w = _workers[i];
             var failure = w.Join(timed, ref waited);
             queue = Math.Max(queue, w.QueueTicks);
-            if (w.Finished != 0) firstDone = Math.Min(firstDone, w.Finished);
+            if (w.Finished != 0)
+            {
+                if (_trackPair && callerDone != 0) LastTailTicks = Math.Abs(callerDone - w.Finished);
+                firstDone = Math.Min(firstDone, w.Finished);
+                useful++;
+            }
             error ??= failure;
             var c = w.Context;
             _bandIncomplete |= c._budgetReported;
@@ -252,6 +390,12 @@ internal sealed partial class RasterContext
             workersWork += c.FrameWork;
             w.End();
         }
+        if (probeLanes && indexed)
+        {
+            if (_missedLane && useful == 0 && participation.Contenders > 1 && error is null)
+                TryReserve(ref BandLane.PriorityUntil, Stopwatch.GetTimestamp(), Stopwatch.Frequency / 8000, out _ticket);
+            _missedLane = useful == 0;
+        }
         _bandList = null!;
         _bandTarget = null!;
         // 恢复整帧预算，扣除工作线程本帧用掉的部分（之后的区域与本上下文的检查因此看到整帧的累计工作量）
@@ -260,12 +404,16 @@ internal sealed partial class RasterContext
         if (timed && !_bandIncomplete && !_budgetReported)
         {
             long elapsed = Stopwatch.GetTimestamp() - start;
+            if (_trackPair) FinishShare(queue, waited);
             LastJoinTicks = waited;
             LastQueueTicks = queue;
-            LastHelpers = helpers;
-            _dispatch.Observe(elapsed);
-            if (_scheduledBatch!.IndexedColumns && helpers > 0)
-                ObserveColumns(elapsed, waited, firstDone);
+            if (indexed) _admission.Observe(helpers, useful, elapsed, waited, queue);
+            // Contention is not a measurement of the requested parallelism.
+            if (requested == helpers && (!indexed || useful == helpers))
+            {
+                _dispatch.Observe(elapsed);
+                if (indexed && useful > 0) ObserveColumns(elapsed, waited, firstDone);
+            }
         }
         // User code can throw. Join all helpers and release the bitmap first.
         if (_degraded is { } report)
@@ -273,19 +421,37 @@ internal sealed partial class RasterContext
                 foreach (var message in _workers[i].Messages) report(message);
     }
 
-    /// <summary>用 <paramref name="context"/> 依次领取并画完剩余的条带。条带之间行不相交，领取顺序不影响结果。</summary>
-    long DrainBands(RasterContext context)
+    // In a contested dispatch a slower helper can outlive the
+    // caller even when it starts only one strip later. Claim and check in
+    // one atomic operation so the caller keeps the final strip.
+    internal static int ClaimBeforeTail(ref int cursor, int count)
+    {
+        int slot = Volatile.Read(ref cursor);
+        while (slot < count - 1)
+        {
+            int seen = Interlocked.CompareExchange(ref cursor, slot + 1, slot);
+            if (seen == slot) return slot;
+            slot = seen;
+        }
+        return count;
+    }
+
+    /// <summary>领取并绘制独立条带。通道繁忙时，调用者可在第一块之后再尝试一次。</summary>
+    long DrainBands(RasterContext context, bool firstOnly = false)
     {
         context._visualSlots = _visualSlots;
         context._fillRun = _fillRun;
         context._activeCurve = _activeCurve;
         context._scheduledBatch = _scheduledBatch;
-        bool measure = _measureDispatch && _scheduledBatch!.IndexedColumns;
+        if (_trackPair) return DrainPair(context);
+        bool indexed = AutoSchedule && _scheduledBatch is { IndexedColumns: true };
+        bool measure = _measureDispatch && indexed;
         long begin = measure ? Stopwatch.GetTimestamp() : 0, finished = 0;
+        bool guard = _guardColumnTail && !ReferenceEquals(context, this);
         int i;
-        while ((i = Interlocked.Increment(ref _nextBand) - 1) < _bandCount)
+        while ((i = guard ? ClaimBeforeTail(ref _nextBand, _bandCount) : Interlocked.Increment(ref _nextBand) - 1) < _bandCount)
         {
-            int job = measure ? _pressure.Job(i, _bandCount) : i;
+            int job = indexed ? _pressure.Job(i, _bandCount) : i;
             context._jobIndex = job;
             context.RenderArea(_bandList, _bandTarget, _bandScale, _bands[job], _bandClear);
             if (measure)
@@ -294,6 +460,7 @@ internal sealed partial class RasterContext
                 _times[job] = new BandTime(finished - begin, finished);
                 begin = finished;
             }
+            if (firstOnly) break;
         }
         return finished;
     }
@@ -312,7 +479,7 @@ internal sealed partial class RasterContext
         }
         else if (_activeCurve is { } curve)
         {
-            // The contour is shared but each band still bins its edges independently.
+            // Even with a shared index each band replays the grid and scans the prefix.
             long repeated = 8L * (curve.Area.PointCount + curve.Outline.PointCount);
             long pixels = (long)area.Width * area.Height;
             // Narrow clips still scan the polygon prefix. Two independent bands

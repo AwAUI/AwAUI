@@ -40,9 +40,24 @@ internal sealed unsafe partial class Rasterizer
                 _previous = new Vector2[Math.Min(MaxEdges, EdgeCapacity(points.Length, 256))];
                 reuse = false;
             }
+            // The prefix often contains hundreds of unchanged groups. A
+            // single vectorized comparison can skip them, except for the
+            // incoming edge of the first changed vertex and the closing edge.
+            if (reuse && _count == points.Length)
+            {
+                int prefix = MemoryMarshal.AsBytes(points).CommonPrefixLength(
+                    MemoryMarshal.AsBytes(_previous.AsSpan(0, _count))) / (2 * sizeof(float));
+                if (prefix == _count)
+                {
+                    Window = win;
+                    ReusedGroups = groups;
+                    return true;
+                }
+                ReusedGroups = Math.Max(0, prefix - 1) / GroupSize;
+            }
             // A group also depends on the next vertex. Walk forward so it is
             // still the previous frame's value; the closing edge uses saved Y.
-            for (int g = 0; g < groups; g++)
+            for (int g = ReusedGroups; g < groups; g++)
             {
                 int first = g * GroupSize;
                 int end = Math.Min(first + GroupSize, points.Length);
@@ -67,9 +82,12 @@ internal sealed unsafe partial class Rasterizer
                     float lo = MathF.Min(y0, y1), hi = MathF.Max(y0, y1);
                     if (hi <= win.Y || lo >= win.Bottom) continue;
                     int low = lo <= win.Y ? 0 : ((int)MathF.Floor(lo) - win.Y) / BandHeight;
-                    int high = hi >= win.Bottom ? bands - 1 : ((int)MathF.Ceiling(hi) - 1 - win.Y) / BandHeight;
                     ulong bit = 1UL << (i - first);
-                    for (int b = low; b <= high; b++) _masks[b * groups + g] |= bit;
+                    if ((uint)low >= (uint)bands) continue;
+                    _masks[low * groups + g] |= bit;
+                    if (hi <= win.Y + (low + 1) * BandHeight) continue;
+                    int high = hi >= win.Bottom ? bands - 1 : ((int)MathF.Ceiling(hi) - 1 - win.Y) / BandHeight;
+                    for (int b = low + 1; b <= high; b++) _masks[b * groups + g] |= bit;
                 }
             }
             Window = win;

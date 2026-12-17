@@ -33,7 +33,7 @@ internal static class ChartFrameProbe
             var chart = new ChartFrameBenchmarks { RasterThreads = threads };
             var draw = method.CreateDelegate<Action>(chart);
             chart.Setup();
-            try { Measure(chart, method.Name, threads, draw, frames); }
+            try { Measure(chart, method.Name, threads, draw, frames, pressure); }
             finally { chart.Cleanup(); }
         }
         if (!matched) throw new ArgumentException("Unknown chart scenario.", nameof(scenario));
@@ -46,10 +46,15 @@ internal static class ChartFrameProbe
         readonly Thread[] _threads;
         readonly CountdownEvent _ready;
         volatile bool _stop;
+        int _next;
+        readonly long[] _counts;
+        public long Completed(int i) => Volatile.Read(ref _counts[i * 16]);
+        public int Count => _threads.Length;
         Exception? _failure;
 
         public RenderLoad(int count)
         {
+            _counts = new long[count * 16];
             _threads = new Thread[count];
             _ready = new CountdownEvent(count);
             for (int i = 0; i < count; i++)
@@ -74,7 +79,13 @@ internal static class ChartFrameProbe
                 for (int i = 0; i < Warmup; i++) chart.AnimatedBars();
                 ready = true;
                 _ready.Signal();
-                while (!_stop) chart.AnimatedBars();
+                int slot = (Interlocked.Increment(ref _next) - 1) * 16;
+                long count = 0;
+                while (!_stop)
+                {
+                    chart.AnimatedBars();
+                    Volatile.Write(ref _counts[slot], ++count);
+                }
             }
             catch (Exception e) { Interlocked.CompareExchange(ref _failure, e, null); }
             finally
@@ -99,9 +110,12 @@ internal static class ChartFrameProbe
     {
         readonly Func<long> _wait, _queue;
         readonly Func<long>? _tail;
-        readonly Func<int>? _helpers;
+        readonly Func<int>? _helpers, _admitted, _shared;
+        readonly Func<int>? _claims, _recovered;
+        int _sharedFrames, _extraClaims, _recoveryFrames;
+        long _sharedPixels;
         readonly long[] _tails;
-        readonly int[] _lanes;
+        readonly int[] _lanes, _accepted;
         readonly Func<int> _bands, _reused;
         readonly long[] _joins, _delays;
         readonly int[] _jobs;
@@ -122,6 +136,11 @@ internal static class ChartFrameProbe
             _helpers = context.GetType().GetProperty("LastHelpers", flags)?.GetMethod?.CreateDelegate<Func<int>>(context);
             _tails = new long[frames];
             _lanes = new int[frames];
+            _admitted = context.GetType().GetProperty("LastAdmittedHelpers", flags)?.GetMethod?.CreateDelegate<Func<int>>(context);
+            _accepted = new int[frames];
+            _shared = context.GetType().GetProperty("LastSharedWidth", flags)?.GetMethod?.CreateDelegate<Func<int>>(context);
+            _claims = context.GetType().GetProperty("LastExtraClaims", flags)?.GetMethod?.CreateDelegate<Func<int>>(context);
+            _recovered = context.GetType().GetProperty("LastCallerRecovery", flags)?.GetMethod?.CreateDelegate<Func<int>>(context);
             _joins = new long[frames];
             _delays = new long[frames];
             _jobs = new int[frames];
@@ -133,8 +152,16 @@ internal static class ChartFrameProbe
             _delays[i] = _queue();
             _jobs[i] = _bands();
             _hits += _reused();
+            _extraClaims += _claims?.Invoke() ?? 0;
+            if (_recovered?.Invoke() is > 0) _recoveryFrames++;
             _tails[i] = _tail?.Invoke() ?? 0;
             _lanes[i] = _helpers?.Invoke() ?? 0;
+            _accepted[i] = _admitted?.Invoke() ?? 0;
+            if (_shared?.Invoke() is > 0 and int width)
+            {
+                _sharedFrames++;
+                _sharedPixels += width;
+            }
         }
 
         public void Report(string name)
@@ -146,11 +173,12 @@ internal static class ChartFrameProbe
             int p99 = (_jobs.Length * 99 - 1) / 100;
             string jobs = string.Join(",", _jobs.GroupBy(x => x).OrderBy(g => g.Key).Select(g => $"{g.Key}:{g.Count()}"));
             string lanes = _helpers is null ? "n/a" : string.Join(",", _lanes.GroupBy(x => x).OrderBy(g => g.Key).Select(g => $"{g.Key}:{g.Count()}"));
-            Console.Error.WriteLine(FormattableString.Invariant($"{name}: bands={jobs} planned_helpers={lanes} tail_p99_us={_tails[p99] * us:F2} join_p99_us={_joins[p99] * us:F2} queue_p99_us={_delays[p99] * us:F2} reused_commands={_hits}"));
+            string accepted = _admitted is null ? "n/a" : string.Join(",", _accepted.GroupBy(x => x).OrderBy(g => g.Key).Select(g => $"{g.Key}:{g.Count()}"));
+            Console.Error.WriteLine(FormattableString.Invariant($"{name}: bands={jobs} shared_frames={_sharedFrames} shared_pixels={_sharedPixels} extra_claims={_extraClaims} recovery_frames={_recoveryFrames} planned_helpers={lanes} admitted_helpers={accepted} tail_p99_us={_tails[p99] * us:F2} join_p99_us={_joins[p99] * us:F2} queue_p99_us={_delays[p99] * us:F2} reused_commands={_hits}"));
         }
     }
 
-    static void Measure(ChartFrameBenchmarks chart, string name, int threads, Action draw, int frames)
+    static void Measure(ChartFrameBenchmarks chart, string name, int threads, Action draw, int frames, RenderLoad pressure)
     {
         int batch = frames == 0 ? FramesPerSample : 1;
         Span<long> ticks = frames == 0 ? stackalloc long[Samples] : new long[frames];
@@ -158,8 +186,11 @@ internal static class ChartFrameProbe
             ? new DispatchTrace(chart, frames) : null;
         for (int i = 0; i < Warmup; i++) draw();
         _ = Stopwatch.GetTimestamp();
+        Span<long> counters = stackalloc long[pressure.Count];
+        for (int i = 0; i < counters.Length; i++) counters[i] = pressure.Completed(i);
         long total = GC.GetTotalAllocatedBytes(precise: true);
         long caller = GC.GetAllocatedBytesForCurrentThread();
+        long wall = Stopwatch.GetTimestamp();
         for (int sample = 0; sample < ticks.Length; sample++)
         {
             long start = Stopwatch.GetTimestamp();
@@ -167,8 +198,16 @@ internal static class ChartFrameProbe
             ticks[sample] = Stopwatch.GetTimestamp() - start;
             trace?.Record(sample);
         }
+        wall = Stopwatch.GetTimestamp() - wall;
         caller = GC.GetAllocatedBytesForCurrentThread() - caller;
         total = GC.GetTotalAllocatedBytes(precise: true) - total;
+        for (int i = 0; i < counters.Length; i++) counters[i] = pressure.Completed(i) - counters[i];
+        if (Environment.GetEnvironmentVariable("AWAUI_CHART_TOTALS") == "1")
+        {
+            long sum = 0;
+            foreach (long sample in ticks) sum += sample;
+            Console.Error.WriteLine(FormattableString.Invariant($"totals,{sum},{wall},{Stopwatch.Frequency},{string.Join(":", counters.ToArray())}"));
+        }
         trace?.Report(name);
         ticks.Sort();
         double unit = 1e9 / Stopwatch.Frequency / batch;

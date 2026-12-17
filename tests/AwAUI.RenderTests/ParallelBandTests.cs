@@ -12,6 +12,159 @@ namespace AwAUI.RenderTests;
 public class ParallelBandTests
 {
     [Fact]
+    public void A_steal_never_crosses_the_painted_prefix_for_non_aligned_viewports()
+    {
+        RasterContext.StripRates rates = default;
+        for (int i = 0; i < 12; i++) rates.Observe(900, 10, 0, 0);
+        for (int width = 768; width <= 4096; width++)
+        {
+            int first = rates.Initial(width), seam = width - first;
+            int offer = rates.Offer(width, first, 10, 1, 0);
+            int prefix = seam - RasterContext.StripRates.Reserve(width);
+            Assert.InRange(prefix, width / 2, seam);
+            Assert.InRange(seam - offer, prefix, seam);
+            Assert.Equal(0, seam % 16);
+            Assert.Equal(0, offer % 16);
+        }
+    }
+
+    [Fact]
+    public void Caller_can_finish_all_unclaimed_pixels_while_a_helper_is_stalled()
+    {
+        RasterContext.StripQueue queue = default;
+        queue.Reset(128, 912);
+        Assert.True(queue.Take(false, 64, out int from, out int to));
+        Assert.Equal((848, 912), (from, to));
+        Assert.True(queue.Take(true, 1024, out from, out to));
+        Assert.Equal((128, 848), (from, to));
+        Assert.False(queue.Take(false, 64, out _, out _));
+    }
+
+    [Fact]
+    public void Two_ended_claims_preserve_every_column_once_under_contention()
+    {
+        RasterContext.StripQueue queue = default;
+        using var gate = new System.Threading.Barrier(2);
+        const int rounds = 512;
+        var hits = new int[784];
+        void Drain(bool owner)
+        {
+            while (queue.Take(owner, owner ? 112 : 48, out int from, out int to))
+                for (int j = from; j < to; j++) System.Threading.Interlocked.Increment(ref hits[j]);
+        }
+        var worker = new System.Threading.Thread(() =>
+        {
+            for (int i = 0; i < rounds; i++)
+            {
+                gate.SignalAndWait();
+                Drain(false);
+                gate.SignalAndWait();
+            }
+        });
+        worker.Start();
+        for (int i = 0; i < rounds; i++)
+        {
+            queue.Reset(0, hits.Length);
+            gate.SignalAndWait();
+            Drain(true);
+            gate.SignalAndWait();
+        }
+        worker.Join();
+        Assert.All(hits, n => Assert.Equal(rounds, n));
+    }
+
+    [Fact]
+    public void A_missed_target_gets_one_bounded_opportunity_without_queuing_work()
+    {
+        long pending = 0;
+        Assert.True(RasterContext.TryReserve(ref pending, 300, 20, out long first));
+        Assert.False(RasterContext.TryReserve(ref pending, 301, 20, out _));
+        Assert.True(RasterContext.ReservedForOther(ref pending, 305, 0));
+        Assert.False(RasterContext.ReservedForOther(ref pending, 305, first));
+        Assert.False(RasterContext.ReservedForOther(ref pending, 306, 0));
+        Assert.True(RasterContext.TryReserve(ref pending, 308, 20, out _));
+        Assert.True(RasterContext.ReservedForOther(ref pending, 315, first));
+        Assert.False(RasterContext.ReservedForOther(ref pending, 328, 0));
+    }
+
+    [Fact]
+    public void Contending_targets_leave_a_lane_for_a_waiting_retry()
+    {
+        Assert.Equal(3, RasterContext.FairLimit(3, 1, 3, 0, false));
+        Assert.Equal(1, RasterContext.FairLimit(3, 4, 3, 0, false));
+        Assert.Equal(0, RasterContext.FairLimit(3, 4, 1, 1, false));
+        Assert.Equal(1, RasterContext.FairLimit(3, 4, 1, 1, true));
+    }
+
+    [Fact]
+    public void Extra_work_tracks_measured_rates_and_backs_off_after_a_stall()
+    {
+        RasterContext.StripRates rates = default;
+        Assert.Equal(0, rates.Offer(1200, 240, 900, 180, 30));
+        for (int i = 0; i < 10; i++) rates.Observe(400, 900, 10, 0);
+        int fast = rates.Offer(1200, 240, 800, 180, 30);
+        Assert.True(fast > 0);
+        Assert.True(rates.Offer(1200, 240, 800, 255, 30, 200) < rates.Offer(1200, 240, 800, 255, 30, 700));
+        Assert.Equal(0, fast % 16);
+        Assert.InRange(rates.Offer(1200, 240, 1300, 250, 30), 0, fast - 1);
+        Assert.Equal(0, rates.Offer(1200, 240, 900, 395, 30));
+        rates.Observe(400, 900, 10, 250);
+        Assert.Equal(0, rates.Offer(1200, 240, 800, 180, 30));
+        for (int i = 0; i < 8; i++) rates.Observe(400, 900, 10, 0);
+        Assert.True(rates.Offer(1200, 240, 800, 180, 30) > 0);
+    }
+
+    [Fact]
+    public void Contested_claims_never_duplicate_or_skip_a_strip_and_leave_the_tail_to_the_caller()
+    {
+        for (int count = 2; count <= 16; count++)
+        {
+            int cursor = 0;
+            var visits = new int[count];
+            int lastOwner = 0;
+            using var start = new System.Threading.Barrier(4);
+            void Drain(bool owner)
+            {
+                start.SignalAndWait();
+                while (true)
+                {
+                    int slot = owner ? System.Threading.Interlocked.Increment(ref cursor) - 1
+                                     : RasterContext.ClaimBeforeTail(ref cursor, count);
+                    if (slot >= count) break;
+                    System.Threading.Interlocked.Increment(ref visits[slot]);
+                    if (owner && slot == count - 1) lastOwner = 1;
+                }
+            }
+            var helpers = new System.Threading.Thread[3];
+            for (int i = 0; i < helpers.Length; i++)
+            {
+                helpers[i] = new System.Threading.Thread(() => Drain(false));
+                helpers[i].Start();
+            }
+            Drain(true);
+            foreach (var helper in helpers) helper.Join();
+            Assert.All(visits, value => Assert.Equal(1, value));
+            Assert.Equal(1, lastOwner);
+        }
+    }
+
+    [Fact]
+    public void A_slow_first_strip_retries_early_and_a_different_viewport_drops_the_history()
+    {
+        RasterContext.ColumnPressure pressure = default;
+        pressure.Plan(new PixelRect(0, 0, 1200, 480), 1024, 4);
+        Assert.False(pressure.ShouldRetry(100));
+        Assert.False(pressure.ShouldRetry(105));
+        Assert.True(pressure.ShouldRetry(220));
+        Assert.False(pressure.ShouldRetry(105));
+        pressure.Plan(new PixelRect(0, 0, 2400, 480), 1024, 4);
+        Assert.False(pressure.ShouldRetry(260));
+        Assert.False(pressure.ShouldRetry(260));
+        Assert.False(pressure.ShouldRetry(260));
+        Assert.True(pressure.ShouldRetry(260));
+    }
+
+    [Fact]
     public void Narrow_ordered_columns_preserve_intersections_across_grid_lines_and_fractional_edges()
     {
         var size = new PixelSize(1027, 397);
@@ -47,6 +200,69 @@ public class ParallelBandTests
             }
         }
         finally { parallel.ReleasePooledResources(); serial.ReleasePooledResources(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Contended_ordered_translucent_bars_match_serial_on_both_sides_of_every_cut(bool stacked)
+    {
+        var size = new PixelSize(1211, 387);
+        using var expected = new Bitmap(size);
+        using var dc = new DrawingContext();
+        DrawingContext.FrameBuffer slot = default;
+        dc.ResetForFrame(ref slot);
+        for (int y = 3; !stacked && y < size.Height; y += 23)
+            dc.FillRect(new Rect(0, y + .5f, size.Width, 1.25f), Color.FromRgba(60, 20, 30, 99));
+        var bars = new Rect[1200];
+        if (stacked)
+            for (int i = 0; i < bars.Length; i++)
+            {
+                dc.FillRect(new Rect(i + .25f, 3.6f, .9f, 160.8f), Color.FromRgba(255, 0, 0, 160));
+                dc.FillRect(new Rect(i + .25f, 164.1f, .9f, 171.5f), Color.FromRgba(0, 160, 0, 140));
+            }
+        for (int pass = 0; !stacked && pass < 2; pass++)
+        {
+            for (int i = 0; i < bars.Length; i++)
+                bars[i] = new Rect(i + .25f, 9.3f + i % 53, 1.55f, 282.5f);
+            dc.FillRects(bars, pass == 0 ? Color.FromRgba(30, 200, 48, 129) : Color.FromRgba(133, 45, 100, 184));
+        }
+        var list = dc.FinishReusing(ref slot);
+        var options = new RenderOptions(Color.White);
+        var serial = new RasterContext();
+        try { serial.Render(list, expected, 1, options); }
+        finally { serial.ReleasePooledResources(); }
+
+        // Four targets compete for the same lanes. Check every frame,
+        // including fallback frames; the OS decides which worker runs first.
+        using var start = new System.Threading.Barrier(4);
+        var threads = new System.Threading.Thread[4];
+        var errors = new Exception?[threads.Length];
+        for (int i = 0; i < threads.Length; i++)
+        {
+            int id = i;
+            threads[i] = new System.Threading.Thread(() =>
+            {
+                var renderer = new RasterContext { MaxThreads = 4, AutoSchedule = true };
+                try
+                {
+                    start.SignalAndWait();
+                    using var actual = new Bitmap(size);
+                    for (int frame = 0; frame < 24; frame++)
+                    {
+                        renderer.Render(list, actual, 1, options);
+                        for (int y = 0; y < size.Height; y++)
+                            if (!actual.GetRow(y).SequenceEqual(expected.GetRow(y)))
+                                throw new InvalidOperationException($"target {id}, frame {frame}, row {y}, shared {renderer.LastSharedWidth}");
+                    }
+                }
+                catch (Exception e) { errors[id] = e; }
+                finally { renderer.ReleasePooledResources(); }
+            });
+            threads[i].Start();
+        }
+        foreach (var thread in threads) thread.Join();
+        Assert.All(errors, error => Assert.Null(error));
     }
 
     [Fact]
@@ -86,6 +302,43 @@ public class ParallelBandTests
     }
 
     [Fact]
+    public void Incremental_masks_match_a_fresh_index_at_group_seams_and_on_the_closing_edge()
+    {
+        var points = Enumerable.Range(0, 320).Select(i => new Vector2(i, i % 57 + .25f)).ToArray();
+        var win = new PixelRect(0, 0, 320, 64);
+        var index = new Rasterizer.EdgeIndex();
+        var poly = new PolyList();
+        foreach (int position in new[] { 0, 64, 128, 192, 319, 0, 193, 254 })
+        {
+            points[position].Y = points[position].Y < 32 ? 48 : 16;
+            poly.Clear();
+            poly.BeginContour();
+            foreach (var pt in points) poly.Add(pt);
+            var fresh = new Rasterizer.EdgeIndex();
+            Assert.True(fresh.Prepare(poly, win));
+            Assert.True(index.Prepare(poly, win));
+            for (int y = 0; y < 64; y += 16) Assert.True(index.Band(y).SequenceEqual(fresh.Band(y)));
+            Assert.True(index.Prepare(poly, win));
+            Assert.Equal(5, index.ReusedGroups);
+        }
+    }
+
+    [Fact]
+    public void Short_frame_sampling_resumes_when_the_workload_or_lane_availability_changes()
+    {
+        RasterContext.DispatchHistory history = default;
+        history.Select(1, 4);
+        for (int i = 0; i < 12; i++) history.Observe(System.Diagnostics.Stopwatch.Frequency / 10000);
+        Assert.True(history.SkipSample());
+        history.ResumeSampling();
+        Assert.False(history.SkipSample());
+        history.Observe(System.Diagnostics.Stopwatch.Frequency / 10000);
+        Assert.True(history.SkipSample());
+        history.Select(2, 4);
+        Assert.False(history.SkipSample());
+    }
+
+    [Fact]
     public void Marker_edge_masks_close_each_contour_and_preserve_empty_rows()
     {
         var poly = new PolyList();
@@ -105,6 +358,43 @@ public class ParallelBandTests
         Assert.False(index.Band(32).ContainsAnyExcept(0UL));
         Assert.Equal(40, index.Band(0).ToArray().Sum(bits => BitOperations.PopCount(bits)));
         Assert.Equal(40, index.Band(48).ToArray().Sum(bits => BitOperations.PopCount(bits)));
+    }
+
+    [Fact]
+    public void Admission_leaves_busy_lanes_alone_and_restores_capacity_without_a_chart_reset()
+    {
+        RasterContext.HelperAdmission admission = default;
+        Assert.Equal(3, admission.Select(5, 3, 3));
+        Assert.Equal(0, admission.Select(5, 3, 0));
+        Assert.Equal(3, admission.Select(5, 3, 3));
+        for (int i = 0; i < 8; i++) Assert.Equal(0, admission.Select(5, 3, 0));
+        Assert.Equal(1, admission.Select(5, 3, 3));
+        for (int i = 0; i < 12; i++) admission.Select(5, 3, 3);
+        Assert.Equal(3, admission.Select(5, 3, 3));
+        for (int i = 0; i < 8; i++)
+        {
+            int admitted = admission.Select(5, 3, 3);
+            admission.Observe(admitted, 0, 300, 0, 200);
+        }
+        Assert.Equal(1, admission.Select(5, 3, 3));
+        Assert.Equal(3, admission.Select(6, 3, 3));
+    }
+
+    [Fact]
+    public void A_short_column_frame_cannot_afford_more_waves_after_one_slow_strip()
+    {
+        RasterContext.ColumnPressure pressure = default;
+        pressure.Plan(new PixelRect(0, 0, 1200, 480), 1024, 4);
+        long us = System.Diagnostics.Stopwatch.Frequency / 1000000;
+        for (int i = 0; i < 16; i++) pressure.Observe(200 * us, 0, 90 * us, 90 * us, 240 * us);
+        Assert.Equal(1, pressure.LimitWaves(3));
+        pressure.Observe(10000 * us, 0, 8000 * us, 9000 * us, 15000 * us);
+        Assert.Equal(1, pressure.LimitWaves(3));
+        for (int i = 0; i < 16; i++) pressure.Observe(320 * us, 0, 90 * us, 170 * us, 700 * us);
+        Assert.Equal(2, pressure.LimitWaves(3));
+        for (int i = 0; i < 16; i++) pressure.Observe(1000 * us, 0, 400 * us, 800 * us, 2100 * us);
+        Assert.Equal(3, pressure.LimitWaves(3));
+        Assert.Equal(2, pressure.LimitWaves(2));
     }
 
     [Fact]

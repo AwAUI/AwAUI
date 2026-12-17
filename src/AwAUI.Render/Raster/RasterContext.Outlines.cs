@@ -30,6 +30,9 @@ internal sealed partial class RasterContext
             public int Command;
             public Rect Bounds;
             public readonly PolyList Polygon = new();
+            readonly Rasterizer.EdgeIndex _edges = new();
+            public Rasterizer.EdgeIndex? Index { get; private set; }
+            PixelRect _indexedWindow;
             Point[] _points = [];
             int _length;
             Stroke? _stroke;
@@ -39,7 +42,7 @@ internal sealed partial class RasterContext
                 Command = command;
                 // FinishReusing can overwrite the same command buffer in place.
                 // Compare point bits, not the address or the DisplayList identity.
-                if (stroke == _stroke && _length == points.Length &&
+                if (_indexedWindow == owner._window && stroke == _stroke && _length == points.Length &&
                     MemoryMarshal.AsBytes(points).SequenceEqual(MemoryMarshal.AsBytes(_points.AsSpan(0, _length)))) return;
                 _stroke = null;
                 Bounds = StrokeBounds(points, stroke);
@@ -50,6 +53,16 @@ internal sealed partial class RasterContext
                 if (_points.Length < points.Length) _points = new Point[BitOperations.RoundUpToPowerOf2((uint)points.Length)];
                 points.CopyTo(_points);
                 _length = points.Length;
+                // The polygon is already shared. Index it once in its own
+                // pixel window instead of allocating edge bins on each lane.
+                _indexedWindow = owner._window;
+                Index = null;
+                if (Polygon.ContourCount == 1 && Polygon.TryGetBounds(out float l, out float t, out float r, out float b))
+                {
+                    var window = PixelRect.RoundOut(Rect.FromLTRB(l, t, r, b)).Intersect(_indexedWindow);
+                    if (_edges.Prepare(Polygon, window)) Index = _edges;
+                }
+                else if (_edges.PrepareContours(Polygon, _indexedWindow)) Index = _edges;
                 _stroke = stroke;
             }
         }
@@ -103,7 +116,7 @@ internal sealed partial class RasterContext
                 var outline = _outlines[i];
                 if (outline.Command != command) continue;
                 if (context.IntersectsClip(outline.Bounds) && context.PrepareSink(paint, null) is { } sink)
-                    context._rasterizer.Fill(outline.Polygon, FillRule.NonZero, aa, context._state.Clip.Bounds, context._window, sink);
+                    context._rasterizer.Fill(outline.Polygon, FillRule.NonZero, aa, context._state.Clip.Bounds, context._window, sink, index: outline.Index);
                 return true;
             }
             return false;

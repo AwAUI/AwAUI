@@ -17,6 +17,14 @@
 
 ## 图表批量绘制
 
+[M4 通道公平准入与帧内任务回收](ChartFairM4Results.md)：常规和高负载独立进程的整帧均值、P50/P95/P99、实测 FPS、后台吞吐和全线程累计分配。
+
+[M4 按实测速率动态分担直角柱](ChartSplitM4Results.md)：常规与高负载独立进程对照、逐轮分位数和 26 场景全线程累计分配。
+
+[M4 直角柱领取时机和尾部等待](ChartClaimM4Results.md)：独立进程三方对照、调度线程时间线、调用栈和逐轮 P99。
+
+[M4 共享边索引与首次分配排查](ChartEdgeM4Results.md)：三处 CLR 分配栈、常规与高负载独立进程 P50/P95/P99 和 26 场景复测。
+
 [短帧调度与交替颜色列索引](ChartTailResults.md)：常规、高负载各自独立进程对照旧版自动、新版自动和固定四线程，含逐轮 P99 与 26 场景分配。
 
 [跨帧散点索引、联合标记边表与条带等待反馈](ChartWaitResults.md)：`AWAUI_CHART_LOAD=3` 增加三个后台动态图表；`AWAUI_CHART_TRACE=1` 另测辅助线程排队、等待时间和散点索引复用数。

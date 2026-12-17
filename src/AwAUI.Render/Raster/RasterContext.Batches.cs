@@ -71,6 +71,14 @@ internal sealed partial class RasterContext
     BatchMask[]? _batchMasks;
     float[] _batchRows = [];
 
+    // Small circles and round columns share a fixed-size, direct-mapped
+    // cache. Reserve the common 64-sample tier only, before publishing work.
+    void ReserveSmallMasks()
+    {
+        _batchMasks ??= new BatchMask[BatchMaskSlots];
+        if (_batchRows.Length == 0) _batchRows = new float[BatchMaskSlots * 64];
+    }
+
     void EmitSmallBatchMask(in RoundClipKey key, in RoundRect shape, in Matrix3x2 transform,
         PixelRect bounds, PixelRect area, int topEnd, int botStart, in PaintData paint, bool aa)
     {
@@ -233,10 +241,11 @@ internal sealed partial class RasterContext
     bool TryColumnBlock(scoped ReadOnlySpan<Rect> rects, FillSink sink)
     {
         Span<PixelRect> areas = stackalloc PixelRect[ColumnBlock];
+        areas = areas[..rects.Length];
         Span<Rect> device = stackalloc Rect[ColumnBlock];
         Span<float> masks = stackalloc float[ColumnBlock * 2];
         int top = 0, bottom = int.MaxValue, left = int.MaxValue, right = 0;
-        for (int i = 0; i < ColumnBlock; i++)
+        for (int i = 0; i < rects.Length; i++)
         {
             if (!RectArea(rects[i], true, out var dev, out var a) || a.Width is < 1 or > 2 ||
                 a.Height < 24 || !dev.IsFinite || IsInt(dev.Left) && IsInt(dev.Right)) return false;
@@ -255,7 +264,7 @@ internal sealed partial class RasterContext
             }
         }
         Span<float> edge = stackalloc float[2];
-        for (int i = 0; i < ColumnBlock; i++)
+        for (int i = 0; i < rects.Length; i++)
         {
             var a = areas[i];
             var dev = device[i];
@@ -295,22 +304,35 @@ internal sealed partial class RasterContext
                 Pixels += (bottom - top) * area.Width;
                 RasterPixels += (bottom - top) * area.Width;
             }
+            // The first row may itself be an antialiased edge. Keep a
+            // repeated input across isolated grid rows, but relearn it
+            // promptly when the background actually changes.
+            int matches = 0;
+            // As in RepeatNarrow, validate the clipped span once. The bitmap's
+            // signed stride also handles bottom-up and padded row layouts.
+            var target = _target;
+            int stride = target.RowBytes;
+            ref byte first = ref MemoryMarshal.GetReference(target.GetRow(top - _oy).Slice((left - _ox) * 4, bytes));
             for (int y = top; y < bottom; y++)
             {
-                var dst = _target.GetRow(y - _oy).Slice((left - _ox) * 4, bytes);
+                var dst = MemoryMarshal.CreateSpan(ref Unsafe.Add(ref first, (nint)(y - top) * stride), bytes);
                 if (y != top && dst.SequenceEqual(previous))
                 {
                     output.CopyTo(dst);
+                    matches = 2;
                     continue;
                 }
-                dst.CopyTo(previous);
+                bool replace = matches == 0;
+                if (replace) dst.CopyTo(previous);
+                else matches--;
                 for (int i = 0; i < areas.Length; i++)
                 {
                     var a = areas[i];
                     Kernels.SrcOverSolid(dst.Slice((a.X - left) * 4, a.Width * 4), bgra, _solid, masks.Slice(2 * i, a.Width));
                 }
-                dst.CopyTo(output);
+                if (replace) dst.CopyTo(output);
             }
+            GC.KeepAlive(target);
         }
     }
 
@@ -327,13 +349,14 @@ internal sealed partial class RasterContext
             if (i != 0 && !ConsumeDrawBudget()) return false;
             // A worst-case bound ensures the grouped loop cannot cross either
             // work budget. Indirect or tiny runs keep the ordinary loop.
-            if ((i & (ColumnBlock - 1)) == 0 && length - i >= ColumnBlock && ordinals.IsEmpty &&
-                _scheduledBatch is { IndexedColumns: true } && _commandBudget >= ColumnBlock - 1 &&
-                _workBudget - FrameWork >= 2L * ColumnBlock * _state.Clip.Bounds.Height &&
-                TryColumnBlock(rects.Slice(i, ColumnBlock), sink))
+            int block = Math.Min(length - i, ColumnBlock);
+            if ((i & (ColumnBlock - 1)) == 0 && block >= 4 && ordinals.IsEmpty &&
+                _scheduledBatch is { IndexedColumns: true } && _commandBudget >= block - 1 &&
+                _workBudget - FrameWork >= 2L * block * _state.Clip.Bounds.Height &&
+                TryColumnBlock(rects.Slice(i, block), sink))
             {
-                _commandBudget -= ColumnBlock - 1;
-                i += ColumnBlock - 1;
+                _commandBudget -= block - 1;
+                i += block - 1;
                 continue;
             }
             ref readonly var rect = ref rects[ordinals.IsEmpty ? i : ordinals[i]];

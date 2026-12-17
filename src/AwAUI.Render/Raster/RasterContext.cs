@@ -357,7 +357,7 @@ internal sealed partial class RasterContext
         _bandWork = 0;
         LastFrameBands = 0;
         LastJoinTicks = LastQueueTicks = LastTailTicks = 0;
-        LastHelpers = 0;
+        LastHelpers = LastAdmittedHelpers = LastSharedWidth = LastExtraClaims = LastCallerRecovery = 0;
         ReusedCircleCommands = 0;
         if (canRetain)
         {
@@ -668,8 +668,9 @@ internal sealed partial class RasterContext
                     if (_scheduledBatch is { } stack && stack.StackStart == reader.Index &&
                         _commandBudget >= list.CommandCount - reader.Index - 1)
                     {
-                        stack.ReplayStack(this, list);
-                        return;
+                        if (_pairOwner is { } owner) owner.DrawSharedBars(this, reader);
+                        else stack.ReplayStack(this, list);
+                        break replay;
                     }
                     var c = reader.Read<FillRectCmd>();
                     FillRect(c.Rect, c.Paint, reader.GetBrush(c.Paint), aa);
@@ -729,6 +730,11 @@ internal sealed partial class RasterContext
                 }
                 case DrawOp.FillRects:
                 {
+                    if (_pairOwner is { } owner)
+                    {
+                        owner.DrawSharedBars(this, reader);
+                        break replay;
+                    }
                     var c = reader.Read<FillBatchCmd>();
                     var rects = reader.GetRects();
                     var brush = reader.GetBrush(c.Paint);
@@ -1988,8 +1994,10 @@ internal sealed partial class RasterContext
                 return;
             }
         }
-        var cov = RowScratch(ref _rowA, area.Width);
-        var horizontal = RowScratch(ref _rowB, area.Width);
+        // Fractional edges on stacked columns normally span one or two pixels.
+        // A late helper should not have to grow two 256-float row buffers.
+        Span<float> cov = area.Width <= 2 ? stackalloc float[area.Width] : RowScratch(ref _rowA, area.Width);
+        Span<float> horizontal = area.Width <= 2 ? stackalloc float[area.Width] : RowScratch(ref _rowB, area.Width);
         for (int x = 0; x < horizontal.Length; x++)
         {
             float px = area.X + x;

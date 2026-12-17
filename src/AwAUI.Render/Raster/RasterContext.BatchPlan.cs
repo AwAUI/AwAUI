@@ -10,7 +10,8 @@ internal sealed partial class RasterContext
     // list, clip, layer or brush must keep the ordinary replay and budget path.
     sealed partial class BatchPlan
     {
-        const int MaxItems = 65536, MaxBands = MaxColumnBands;
+        internal const int MaxItems = 65536;
+        const int MaxBands = MaxColumnBands;
         // Each input circle appears in at most two bins; wider ones use ordinary replay.
         ushort[] _indices = [];
         int[] _starts = [];
@@ -18,12 +19,15 @@ internal sealed partial class RasterContext
         public bool HasOutlines { get; private set; }
         public int ThreadLimit { get; private set; }
         public bool HasGrid { get; private set; }
+        public bool UsesSmallMasks { get; private set; }
+        public bool HasBarSuffix { get; private set; }
 
         public int Prepare(RasterContext owner, DisplayList list, PixelRect area, int limit, Span<PixelRect> bands)
         {
+            HasBarSuffix = true;
             StackStart = -1;
             ThreadLimit = limit;
-            HasGrid = false;
+            HasGrid = UsesSmallMasks = false;
             HasOutlines = false;
             _outlineCount = 0;
             _markerCommand = -1;
@@ -39,10 +43,12 @@ internal sealed partial class RasterContext
                 switch (reader.Op)
                 {
                     case DrawOp.DrawLines:
+                        if (bars != 0) HasBarSuffix = false;
                         HasGrid = true;
                         if (!reader.Read<DrawPolylineCmd>().Paint.IsSolid) return 0;
                         break;
                     case DrawOp.FillRect:
+                        if (bars != 0) HasBarSuffix = false;
                         if (!reader.Read<FillRectCmd>().Paint.IsSolid) return 0;
                         break;
                     case DrawOp.DrawPolyline:
@@ -52,12 +58,15 @@ internal sealed partial class RasterContext
                         if (vertices > 16384) return 0;
                         break;
                     case DrawOp.FillCircleUnion:
+                        HasBarSuffix = false;
                         if (!reader.Read<FillBatchCmd>().Paint.IsSolid) return 0;
                         markers += reader.GetPoints().Length;
                         break;
                     case DrawOp.FillRects:
                     case DrawOp.FillRoundRects:
                         if (!reader.Read<FillBatchCmd>().Paint.IsSolid || circles != 0) return 0;
+                        if ((reader.Flags & DrawFlags.AntiAlias) == 0 || reader.Read<FillBatchCmd>().Paint.BlendMode != BlendMode.SrcOver ||
+                            reader.GetRects().IsEmpty) HasBarSuffix = false;
                         bars += reader.GetRects().Length;
                         rounded |= reader.Op == DrawOp.FillRoundRects;
                         break;
@@ -83,6 +92,7 @@ internal sealed partial class RasterContext
             }
             // Mixed polylines/unions require the original full replay plan.
             if (lines != 0 || markers != 0 || bars + circles is 0 or > MaxItems) return 0;
+            UsesSmallMasks = circles != 0 || rounded;
             bool columns = bars != 0;
             // A tall bar should construct its corner mask once, not once per
             // intersected horizontal strip. Align columns to cache lines.
