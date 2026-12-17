@@ -1,6 +1,8 @@
 # AwAUI 项目模板
 
-`dotnet new` 与 `awaui new` 共用同一份 `templates/` 模板目录，全部升级到 AwAUI `0.2.22` 与最新最佳实践（GPU 优先渲染、`Application` 跨端生命周期、`[State]` / `[Computed]`、零重建快路径与可选多端头项目）。
+`dotnet new` 与 `awaui new` 共用同一份 `templates/` 模板目录，全部采用最新最佳实践（GPU 优先渲染、`Application` 跨端生命周期、`[State]` / `[Computed]`、零重建快路径与可选多端头项目）。
+
+生成项目中的 AwAUI 包版本不写死在模板里：模板文件使用占位符 `__AWAUI_VERSION__`，`dotnet pack` 模板包时替换为模板包自身的版本（`$(Version)`），`awaui new` 生成项目时替换为 CLI 自身的版本。因此模板包、CLI 与框架包的版本始终一致，发版时无需手动同步模板。
 
 ## 模板一览
 
@@ -30,7 +32,7 @@ awaui new --list
 
 # 或安装 dotnet new 模板包后使用完全一致的参数
 dotnet pack templates/AwAUI.Templates.csproj -o artifacts/packages
-dotnet new install artifacts/packages/AwAUI.Templates.0.2.22.nupkg
+dotnet new install artifacts/packages/AwAUI.Templates.<版本>.nupkg
 dotnet new awaui-cross -n MyProduct --Desktop true --Browser true --Ios false --Android false --Harmony false --UiStack shadcn
 dotnet new awaui-cross -n MyArcApp --Desktop true --Browser true --UiStack arc --Framework net11.0
 dotnet new awaui-cross -n MyMobileSuite --Desktop true --Browser false --Ios true --Android true --IncludeMvvm true --BundleId com.acme.suite

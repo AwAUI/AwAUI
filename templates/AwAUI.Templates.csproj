@@ -21,15 +21,87 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="/" />
-    <Content Include="awaui-cross/**/*" Exclude="awaui-cross/**/bin/**;awaui-cross/**/obj/**;awaui-cross/**/.DS_Store" PackagePath="content/awaui-cross/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Content Include="awaui-app/**/*" Exclude="awaui-app/**/bin/**;awaui-app/**/obj/**;awaui-app/**/.DS_Store" PackagePath="content/awaui-app/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Content Include="awaui-shadcn/**/*" Exclude="awaui-shadcn/**/bin/**;awaui-shadcn/**/obj/**;awaui-shadcn/**/.DS_Store" PackagePath="content/awaui-shadcn/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Content Include="awaui-mvvm/**/*" Exclude="awaui-mvvm/**/bin/**;awaui-mvvm/**/obj/**;awaui-mvvm/**/.DS_Store" PackagePath="content/awaui-mvvm/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Content Include="awaui-csharp/**/*" Exclude="awaui-csharp/**/bin/**;awaui-csharp/**/obj/**;awaui-csharp/**/.DS_Store" PackagePath="content/awaui-csharp/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Content Include="awaui-lib/**/*" Exclude="awaui-lib/**/bin/**;awaui-lib/**/obj/**;awaui-lib/**/.DS_Store" PackagePath="content/awaui-lib/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Content Include="awaui-browser-app/**/*" Exclude="awaui-browser-app/**/bin/**;awaui-browser-app/**/obj/**;awaui-browser-app/**/.DS_Store" PackagePath="content/awaui-browser-app/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Content Include="awaui-ios-app/**/*" Exclude="awaui-ios-app/**/bin/**;awaui-ios-app/**/obj/**;awaui-ios-app/**/.DS_Store" PackagePath="content/awaui-ios-app/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Content Include="awaui-android-app/**/*" Exclude="awaui-android-app/**/bin/**;awaui-android-app/**/obj/**;awaui-android-app/**/.DS_Store" PackagePath="content/awaui-android-app/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Content Include="awaui-harmony-app/**/*" Exclude="awaui-harmony-app/**/bin/**;awaui-harmony-app/**/obj/**;awaui-harmony-app/**/.DS_Store" PackagePath="content/awaui-harmony-app/%(RecursiveDir)%(Filename)%(Extension)" />
+    <!-- 各模板目录（awaui-*）的源文件；打包前经 StageAwAUITemplateContent 暂存并替换版本占位符，再作为 content 打包。 -->
+    <AwAUITemplateSource Include="awaui-*/**/*" Exclude="awaui-*/**/bin/**;awaui-*/**/obj/**;awaui-*/**/.DS_Store" />
   </ItemGroup>
+
+  <!--
+    模板中的 AwAUI 包版本写作占位符 __AWAUI_VERSION__（awaui new 由 CLI 替换为自身版本，见 TemplateProcessor.VersionToken）。
+    这里在打包时把它替换为模板包自身的 $(Version)，保证模板包与同批发布的框架包版本一致，发版时无需手动同步模板。
+  -->
+  <PropertyGroup>
+    <AwAUITemplateVersionToken>__AWAUI_VERSION__</AwAUITemplateVersionToken>
+    <BeforePack>$(BeforePack);StageAwAUITemplates</BeforePack>
+  </PropertyGroup>
+
+  <UsingTask TaskName="StageAwAUITemplateContent" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <SourceRoot ParameterType="System.String" Required="true" />
+      <DestinationRoot ParameterType="System.String" Required="true" />
+      <Token ParameterType="System.String" Required="true" />
+      <Value ParameterType="System.String" Required="true" />
+      <Staged ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        string root = Path.GetFullPath(SourceRoot).TrimEnd('/', '\\') + Path.DirectorySeparatorChar;
+        var staged = new List<ITaskItem>();
+        int replacedFiles = 0;
+        foreach (ITaskItem file in Files)
+        {
+            string full = Path.GetFullPath(file.GetMetadata("FullPath"));
+            if (!full.StartsWith(root, StringComparison.Ordinal))
+            {
+                Log.LogError("模板文件不在模板根目录下: " + full);
+                continue;
+            }
+            string relative = full.Substring(root.Length);
+            string destination = Path.Combine(DestinationRoot, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(destination));
+
+            byte[] bytes = File.ReadAllBytes(full);
+            bool bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
+            int offset = bom ? 3 : 0;
+            string text = Encoding.UTF8.GetString(bytes, offset, bytes.Length - offset);
+            if (text.IndexOf(Token, StringComparison.Ordinal) >= 0)
+            {
+                // 只改写含占位符的文本文件，并保留原有的 BOM；其余文件（含图片等二进制）原样复制。
+                File.WriteAllText(destination, text.Replace(Token, Value), new UTF8Encoding(bom));
+                replacedFiles++;
+            }
+            else
+            {
+                File.WriteAllBytes(destination, bytes);
+            }
+
+            var item = new TaskItem(destination);
+            item.SetMetadata("PackagePath", "content/" + relative.Replace('\\', '/'));
+            staged.Add(item);
+        }
+        Log.LogMessage(MessageImportance.High, "AwAUI.Templates: 暂存 " + staged.Count + " 个模板文件，其中 " + replacedFiles + " 个替换 " + Token + " -> " + Value);
+        Staged = staged.ToArray();
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="StageAwAUITemplates">
+    <PropertyGroup>
+      <_AwAUITemplateStageDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'template-content'))</_AwAUITemplateStageDir>
+    </PropertyGroup>
+    <Error Condition="'$(Version)' == ''" Text="AwAUI.Templates: 未设置 Version，无法替换模板中的 $(AwAUITemplateVersionToken)。" />
+    <!-- 先清空暂存目录，避免已删除的模板文件残留进包里。 -->
+    <RemoveDir Directories="$(_AwAUITemplateStageDir)" />
+    <StageAwAUITemplateContent Files="@(AwAUITemplateSource)" SourceRoot="$(MSBuildProjectDirectory)" DestinationRoot="$(_AwAUITemplateStageDir)"
+                               Token="$(AwAUITemplateVersionToken)" Value="$(Version)">
+      <Output TaskParameter="Staged" ItemName="_AwAUIStagedTemplateContent" />
+    </StageAwAUITemplateContent>
+    <ItemGroup>
+      <Content Include="@(_AwAUIStagedTemplateContent)" Pack="true" PackagePath="%(_AwAUIStagedTemplateContent.PackagePath)" />
+    </ItemGroup>
+  </Target>
 </Project>

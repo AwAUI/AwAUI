@@ -17,12 +17,12 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="AwAUI" Version="0.2.22" />
-    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.22"
+    <PackageReference Include="AwAUI" Version="__AWAUI_VERSION__" />
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="__AWAUI_VERSION__"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('win'))" />
-    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.2.22"
+    <PackageReference Include="AwAUI.Desktop.macOS" Version="__AWAUI_VERSION__"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('osx'))" />
-    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.2.22"
+    <PackageReference Include="AwAUI.Desktop.Linux" Version="__AWAUI_VERSION__"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('linux'))" />
   </ItemGroup>
 </Project>

@@ -37,6 +37,7 @@ public sealed class CrossPlatformTemplatesTests
             Assert.DoesNotContain("__AWAUI_TFM__", text, StringComparison.Ordinal);
             Assert.DoesNotContain("__AWAUI_DEFAULT_IOS_VER__", text, StringComparison.Ordinal);
             Assert.DoesNotContain("__AWAUI_CUSTOM_IOS_VER__", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("__AWAUI_VERSION__", text, StringComparison.Ordinal);
             Assert.DoesNotContain("//#if", text, StringComparison.Ordinal);
             Assert.DoesNotContain("//#endif", text, StringComparison.Ordinal);
             Assert.DoesNotContain("<!--#if", text, StringComparison.Ordinal);
@@ -94,11 +95,11 @@ public sealed class CrossPlatformTemplatesTests
         string coreCsproj = File.ReadAllText(Path.Combine(root, "src", "AcmePortal", "AcmePortal.csproj"));
         Assert.Contains("<TargetFramework>net10.0</TargetFramework>", coreCsproj);
         Assert.Contains("AwAUI.Shadcn", coreCsproj);
-        Assert.Contains("0.2.21", coreCsproj);
+        Assert.Contains("Include=\"AwAUI.Shadcn\" Version=\"" + CliApplication.PackageVersion + "\"", coreCsproj);
 
         string browserCsproj = File.ReadAllText(Path.Combine(root, "src", "AcmePortal.Browser", "AcmePortal.Browser.csproj"));
         Assert.Contains("<TargetFramework>net10.0-browser</TargetFramework>", browserCsproj);
-        Assert.Contains("0.2.21", browserCsproj);
+        Assert.Contains("Include=\"AwAUI.Browser\" Version=\"" + CliApplication.PackageVersion + "\"", browserCsproj);
 
         AssertNoTemplateArtifacts(root, "AwAUICrossApp");
     }

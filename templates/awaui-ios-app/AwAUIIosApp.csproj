@@ -22,10 +22,10 @@
 
   <ItemGroup>
     <!-- 发布到 NuGet 的标准包引用 -->
-    <PackageReference Include="AwAUI" Version="0.2.22" />
-    <PackageReference Include="AwAUI.Markup" Version="0.2.22" />
-    <PackageReference Include="AwAUI.iOS" Version="0.2.22" />
-    <PackageReference Include="AwAUI.Rhi.Metal" Version="0.2.22" />
+    <PackageReference Include="AwAUI" Version="__AWAUI_VERSION__" />
+    <PackageReference Include="AwAUI.Markup" Version="__AWAUI_VERSION__" />
+    <PackageReference Include="AwAUI.iOS" Version="__AWAUI_VERSION__" />
+    <PackageReference Include="AwAUI.Rhi.Metal" Version="__AWAUI_VERSION__" />
   </ItemGroup>
 
   <!--

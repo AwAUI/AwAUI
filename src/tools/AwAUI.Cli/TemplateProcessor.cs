@@ -67,6 +67,12 @@ public sealed class TemplateSourceModifier
 /// </summary>
 internal static class TemplateProcessor
 {
+    /// <summary>
+    /// 模板中 AwAUI 包版本的占位符。<c>awaui new</c> 替换为 <see cref="CliApplication.PackageVersion"/>；
+    /// <c>dotnet new</c> 模板包在打包时由 <c>AwAUI.Templates.csproj</c> 替换为 <c>$(Version)</c>。
+    /// </summary>
+    internal const string VersionToken = "__AWAUI_VERSION__";
+
     internal static (List<TemplateSymbol> Symbols, List<TemplateSourceModifier> Modifiers, string? Description) ReadMetadata(string configPath)
     {
         var symbols = new List<TemplateSymbol>();
@@ -246,6 +252,7 @@ internal static class TemplateProcessor
             list.Add((sym.Replaces, val));
         }
         list.Add((template.SourceName, projectName));
+        list.Add((VersionToken, CliApplication.PackageVersion));
         list.Sort((a, b) => b.Token.Length.CompareTo(a.Token.Length));
         return list;
     }

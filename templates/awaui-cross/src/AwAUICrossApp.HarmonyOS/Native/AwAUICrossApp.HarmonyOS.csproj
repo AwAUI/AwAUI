@@ -24,7 +24,7 @@
   <ItemGroup>
     <UnmanagedEntryPointsAssembly Include="AwAUI.HarmonyOS" />
     <ProjectReference Include="../../AwAUICrossApp/AwAUICrossApp.csproj" />
-    <PackageReference Include="AwAUI.HarmonyOS" Version="0.2.22" />
-    <PackageReference Include="AwAUI.Rhi.Gles" Version="0.2.22" />
+    <PackageReference Include="AwAUI.HarmonyOS" Version="__AWAUI_VERSION__" />
+    <PackageReference Include="AwAUI.Rhi.Gles" Version="__AWAUI_VERSION__" />
   </ItemGroup>
 </Project>

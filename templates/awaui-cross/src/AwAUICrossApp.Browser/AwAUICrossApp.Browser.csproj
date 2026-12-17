@@ -11,7 +11,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../AwAUICrossApp/AwAUICrossApp.csproj" />
-    <PackageReference Include="AwAUI.Browser" Version="0.2.22" />
-    <PackageReference Include="AwAUI.Rhi.WebGL" Version="0.2.22" />
+    <PackageReference Include="AwAUI.Browser" Version="__AWAUI_VERSION__" />
+    <PackageReference Include="AwAUI.Rhi.WebGL" Version="__AWAUI_VERSION__" />
   </ItemGroup>
 </Project>

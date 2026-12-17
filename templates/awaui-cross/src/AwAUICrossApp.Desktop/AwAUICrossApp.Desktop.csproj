@@ -18,19 +18,19 @@
   <ItemGroup>
     <ProjectReference Include="../AwAUICrossApp/AwAUICrossApp.csproj" />
     <!--#if (UseShadcn)-->
-    <PackageReference Include="AwAUI.Shadcn" Version="0.2.22" />
+    <PackageReference Include="AwAUI.Shadcn" Version="__AWAUI_VERSION__" />
     <!--#endif-->
     <!--#if (UseArc)-->
     <PackageReference Include="AwAUI.Arc" Version="0.1.11" />
     <!--#endif-->
     <!--#if (IncludeDevTools)-->
-    <PackageReference Include="AwAUI.DevTools" Version="0.2.22" />
+    <PackageReference Include="AwAUI.DevTools" Version="__AWAUI_VERSION__" />
     <!--#endif-->
-    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.22"
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="__AWAUI_VERSION__"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('win'))" />
-    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.2.22"
+    <PackageReference Include="AwAUI.Desktop.macOS" Version="__AWAUI_VERSION__"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('osx'))" />
-    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.2.22"
+    <PackageReference Include="AwAUI.Desktop.Linux" Version="__AWAUI_VERSION__"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('linux'))" />
   </ItemGroup>
 </Project>

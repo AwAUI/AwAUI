@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 
 namespace AwAUI.Cli;
 
@@ -28,6 +29,22 @@ public static class CliApplication
         {
             var version = typeof(CliApplication).Assembly.GetName().Version;
             return version is null ? "0.0.0" : version.Major + "." + version.Minor + "." + version.Build;
+        }
+    }
+
+    /// <summary>
+    /// 命令行工具的完整包版本：保留预发布后缀（如 <c>0.3.0-preview.1</c>），去掉 <c>+commit</c> 构建元数据。
+    /// <c>awaui new</c> 用它替换模板中的 <c>__AWAUI_VERSION__</c>，使生成项目引用与 CLI 同版本的 AwAUI 包。
+    /// </summary>
+    public static string PackageVersion
+    {
+        get
+        {
+            string? informational = typeof(CliApplication).Assembly
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            if (string.IsNullOrWhiteSpace(informational)) return Version;
+            int metadata = informational.IndexOf('+');
+            return metadata >= 0 ? informational[..metadata] : informational;
         }
     }
 

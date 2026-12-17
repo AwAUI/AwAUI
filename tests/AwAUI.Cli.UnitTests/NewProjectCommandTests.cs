@@ -51,6 +51,30 @@ public class NewProjectCommandTests
     }
 
     [Fact]
+    public void Template_AwAUI_package_versions_use_the_version_token()
+    {
+        // 模板不写死 AwAUI 版本：打包 / awaui new 时统一替换 __AWAUI_VERSION__，避免发版后模板引用不存在的版本（#55）。
+        // AwAUI.Arc 独立发版，不在此列。
+        var reference = new System.Text.RegularExpressions.Regex(
+            "<PackageReference\\s+Include=\"(?<id>AwAUI(\\.[A-Za-z0-9]+)*)\"\\s+Version=\"(?<version>[^\"]*)\"");
+        int checkedCount = 0;
+        foreach (string file in Directory.EnumerateFiles(TemplatesRoot, "*.csproj", SearchOption.AllDirectories))
+        {
+            string relative = Path.GetRelativePath(TemplatesRoot, file).Replace('\\', '/');
+            if (!relative.StartsWith("awaui-", System.StringComparison.Ordinal) || relative.Contains("/bin/") || relative.Contains("/obj/"))
+                continue;
+            foreach (System.Text.RegularExpressions.Match match in reference.Matches(File.ReadAllText(file)))
+            {
+                if (match.Groups["id"].Value == "AwAUI.Arc") continue;
+                Assert.True(match.Groups["version"].Value == "__AWAUI_VERSION__",
+                    relative + " 中 " + match.Groups["id"].Value + " 写死了版本 " + match.Groups["version"].Value + "，应使用 __AWAUI_VERSION__。");
+                checkedCount++;
+            }
+        }
+        Assert.True(checkedCount > 0);
+    }
+
+    [Fact]
     public void Desktop_template_references_only_published_packages()
     {
         // AwAUI.Markup.Compiler 是 IsPackable=false（编入 AwAUI.Markup 分析器包）：

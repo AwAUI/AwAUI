@@ -30,10 +30,10 @@
 
   <ItemGroup>
     <!-- 发布到 NuGet 的标准包引用 -->
-    <PackageReference Include="AwAUI" Version="0.2.22" />
-    <PackageReference Include="AwAUI.Markup" Version="0.2.22" />
-    <PackageReference Include="AwAUI.HarmonyOS" Version="0.2.22" />
-    <PackageReference Include="AwAUI.Rhi.Gles" Version="0.2.22" />
+    <PackageReference Include="AwAUI" Version="__AWAUI_VERSION__" />
+    <PackageReference Include="AwAUI.Markup" Version="__AWAUI_VERSION__" />
+    <PackageReference Include="AwAUI.HarmonyOS" Version="__AWAUI_VERSION__" />
+    <PackageReference Include="AwAUI.Rhi.Gles" Version="__AWAUI_VERSION__" />
   </ItemGroup>
 
   <!--

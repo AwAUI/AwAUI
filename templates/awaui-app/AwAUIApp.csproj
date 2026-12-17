@@ -25,28 +25,28 @@
 
   <ItemGroup>
     <!-- 核心运行时、标准控件与主题 -->
-    <PackageReference Include="AwAUI" Version="0.2.22" />
+    <PackageReference Include="AwAUI" Version="__AWAUI_VERSION__" />
     <!-- .awaui 源生成器：自动把项目里的 *.awaui 编译成组件类 -->
-    <PackageReference Include="AwAUI.Markup" Version="0.2.22" />
+    <PackageReference Include="AwAUI.Markup" Version="__AWAUI_VERSION__" />
     <!--#if (UseShadcn)-->
-    <PackageReference Include="AwAUI.Shadcn" Version="0.2.22" />
-    <PackageReference Include="AwAUI.Tailwind" Version="0.2.22" />
-    <PackageReference Include="AwAUI.Icons.Lucide" Version="0.2.22" />
+    <PackageReference Include="AwAUI.Shadcn" Version="__AWAUI_VERSION__" />
+    <PackageReference Include="AwAUI.Tailwind" Version="__AWAUI_VERSION__" />
+    <PackageReference Include="AwAUI.Icons.Lucide" Version="__AWAUI_VERSION__" />
     <!--#endif-->
     <!--#if (UseArc)-->
     <PackageReference Include="AwAUI.Arc" Version="0.1.11" />
-    <PackageReference Include="AwAUI.Tailwind" Version="0.2.22" />
+    <PackageReference Include="AwAUI.Tailwind" Version="__AWAUI_VERSION__" />
     <!--#endif-->
     <!--#if (IncludeDevTools)-->
-    <PackageReference Include="AwAUI.DevTools" Version="0.2.22" />
+    <PackageReference Include="AwAUI.DevTools" Version="__AWAUI_VERSION__" />
     <!--#endif-->
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.22"
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="__AWAUI_VERSION__"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('win'))" />
-    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.2.22"
+    <PackageReference Include="AwAUI.Desktop.macOS" Version="__AWAUI_VERSION__"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('osx'))" />
-    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.2.22"
+    <PackageReference Include="AwAUI.Desktop.Linux" Version="__AWAUI_VERSION__"
                       Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('linux'))" />
   </ItemGroup>
 
