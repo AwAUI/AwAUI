@@ -405,4 +405,133 @@ public class GpuBackendTests
             AssertClose(expected, actual, "metal-retained-layers");
         }
     }
+
+    sealed class TrackingSwapchain : GpuSwapchain
+    {
+        readonly GpuSwapchain _inner;
+        readonly Action _onAcquire;
+        public bool ReturnNull;
+        public PixelSize? OverrideSize;
+        public int AcquireCount;
+
+        public TrackingSwapchain(GpuSwapchain inner, Action onAcquire)
+        {
+            _inner = inner;
+            _onAcquire = onAcquire;
+        }
+
+        public override PixelSize Size => OverrideSize ?? _inner.Size;
+        public override GpuTextureFormat Format => _inner.Format;
+        public override void Resize(PixelSize size) => _inner.Resize(size);
+
+        public override GpuTexture? AcquireNextTexture()
+        {
+            AcquireCount++;
+            _onAcquire();
+            return ReturnNull ? null : _inner.AcquireNextTexture();
+        }
+
+        internal GpuSwapchain Inner => _inner;
+        protected override void Release() => _inner.Dispose();
+    }
+
+    sealed class TrackingCommandList : GpuCommandList
+    {
+        readonly GpuCommandList _inner;
+        public TrackingCommandList(GpuCommandList inner) => _inner = inner;
+        public override GpuBufferRange Upload(ReadOnlySpan<byte> data, int alignment = 256) => _inner.Upload(data, alignment);
+        public override void UploadTexture(GpuTexture texture, PixelRect region, ReadOnlySpan<byte> data, int rowBytes) => _inner.UploadTexture(texture, region, data, rowBytes);
+        public override void CopyTexture(GpuTexture source, PixelRect sourceRect, GpuTexture destination, int destinationX, int destinationY) => _inner.CopyTexture(source, sourceRect, destination, destinationX, destinationY);
+        public override GpuRenderPass BeginRenderPass(in GpuRenderPassDesc desc) => _inner.BeginRenderPass(in desc);
+        public override void Present(GpuSwapchain swapchain) => _inner.Present(swapchain is TrackingSwapchain t ? t.Inner : swapchain);
+        public override GpuReadback ReadTexture(GpuTexture texture, PixelRect rect) => _inner.ReadTexture(texture, rect);
+        public override GpuSubmission Submit() => _inner.Submit();
+        public override void Dispose() => _inner.Dispose();
+    }
+
+    sealed class OrderCheckingDevice : GpuDevice
+    {
+        readonly GpuDevice _inner;
+        public readonly List<string> Events = new();
+        public OrderCheckingDevice(GpuDevice inner) => _inner = inner;
+        public override string Name => _inner.Name;
+        public override string Api => _inner.Api;
+        public override GpuCapabilities Capabilities => _inner.Capabilities;
+        public override GpuTexture CreateTexture(in GpuTextureDesc desc) => _inner.CreateTexture(in desc);
+        public override GpuSwapchain CreateSwapchain(NativeSurface surface) => _inner.CreateSwapchain(surface);
+        public override GpuCommandList BeginCommands()
+        {
+            Events.Add("BeginCommands");
+            return new TrackingCommandList(_inner.BeginCommands());
+        }
+        public override void WaitIdle() => _inner.WaitIdle();
+        public override void Dispose() { }
+    }
+
+    /// <summary>
+    /// 延迟获取交换链纹理：先在 CPU 完成录制再调用 AcquireNextTexture；丢帧后下一帧不丢图集脏区；
+    /// 交换链返回与预录尺寸不同的纹理时自动按真实尺寸重录。
+    /// </summary>
+    [MetalFact]
+    public void Surface_render_defers_acquire_preserves_dirty_uploads_on_drop_and_handles_size_mismatch()
+    {
+        var list = Scene(dc =>
+        {
+            dc.FillRect(new Rect(0, 0, 160, 100), Color.Parse("#1e1e1e"));
+            dc.DrawGlyphRun(TextScenes.Run("Deferred Acquire", 16), new Point(12, 42), Color.Parse("#d4d4d4"));
+            dc.FillCircle(new Point(130, 68), 18, Color.Parse("#4fc1ff"));
+        });
+        using var expected = MetalTestSupport.RenderSoftware(list, 160, 100, 1);
+
+        lock (MetalTestSupport.Lock)
+        {
+            var rawDevice = (MetalDevice)MetalTestSupport.Backend.Device;
+            var device = new OrderCheckingDevice(rawDevice);
+            using var backend = new GpuRenderBackend(device, ownsDevice: false);
+            IntPtr layer;
+            using (AutoreleasePool.Push())
+                layer = ObjC.Retain(ObjC.Send(ObjC.Class("CAMetalLayer"), ObjC.Sel("layer")));
+            try
+            {
+                var innerSwapchain = rawDevice.CreateSwapchain(layer, new PixelSize(160, 100));
+                int glyphsAtAcquire = -1;
+                var tracking = new TrackingSwapchain(innerSwapchain, () =>
+                {
+                    device.Events.Add("AcquireNextTexture");
+                    glyphsAtAcquire = backend.Statistics.CachedGlyphs;
+                });
+                using var target = backend.CreateRenderTarget(tracking, scale: 1);
+
+                // 1. 首帧模拟丢帧（nextDrawable 返回 null）：录制已在 Acquire 之前完成，且不调用 BeginCommands
+                tracking.ReturnNull = true;
+                target.Render(list, new RenderOptions(Color.White));
+                Assert.False(target.LastFramePresented);
+                Assert.True(glyphsAtAcquire > 0);
+                Assert.Equal(new[] { "AcquireNextTexture" }, device.Events);
+
+                // 2. 下一帧恢复正常呈现：上一帧写入图集但未上传的字形必须正确上传并像素一致
+                device.Events.Clear();
+                tracking.ReturnNull = false;
+                target.Render(list, new RenderOptions(Color.White));
+                Assert.True(target.LastFramePresented);
+                Assert.Equal(new[] { "AcquireNextTexture", "BeginCommands" }, device.Events);
+                target.WaitForGpu();
+                using var recovered = Read(target);
+                AssertClose(expected, recovered, "deferred-acquire-after-drop");
+
+                // 3. 模拟预录尺寸与交换链实际返回纹理尺寸不一致：自动重录后正常呈现
+                tracking.OverrideSize = new PixelSize(120, 80);
+                target.Render(list, new RenderOptions(Color.White));
+                Assert.True(target.LastFramePresented);
+                target.WaitForGpu();
+                tracking.OverrideSize = null;
+                using var resized = Read(target);
+                AssertClose(expected, resized, "deferred-acquire-size-mismatch");
+            }
+            finally
+            {
+                ObjC.Release(layer);
+            }
+        }
+    }
 }

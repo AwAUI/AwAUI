@@ -258,20 +258,20 @@ public class MetalRendererTests
     }
 
     [Fact]
-    public void MetalSwapchain_resolves_maximum_drawable_count_with_double_buffer_default()
+    public void MetalSwapchain_resolves_maximum_drawable_count_with_triple_buffer_default()
     {
-        Assert.Equal(2UL, MetalSwapchain.ResolveMaximumDrawableCount(null));
-        Assert.Equal(2UL, MetalSwapchain.ResolveMaximumDrawableCount(""));
+        Assert.Equal(3UL, MetalSwapchain.ResolveMaximumDrawableCount(null));
+        Assert.Equal(3UL, MetalSwapchain.ResolveMaximumDrawableCount(""));
         Assert.Equal(2UL, MetalSwapchain.ResolveMaximumDrawableCount("2"));
+        Assert.Equal(2UL, MetalSwapchain.ResolveMaximumDrawableCount(" 2 "));
         Assert.Equal(3UL, MetalSwapchain.ResolveMaximumDrawableCount("3"));
-        Assert.Equal(3UL, MetalSwapchain.ResolveMaximumDrawableCount(" 3 "));
-        Assert.Equal(2UL, MetalSwapchain.ResolveMaximumDrawableCount("1"));
-        Assert.Equal(2UL, MetalSwapchain.ResolveMaximumDrawableCount("4"));
-        Assert.Equal(2UL, MetalSwapchain.ResolveMaximumDrawableCount("invalid"));
+        Assert.Equal(3UL, MetalSwapchain.ResolveMaximumDrawableCount("1"));
+        Assert.Equal(3UL, MetalSwapchain.ResolveMaximumDrawableCount("4"));
+        Assert.Equal(3UL, MetalSwapchain.ResolveMaximumDrawableCount("invalid"));
     }
 
     [MetalFact]
-    public void MetalSwapchain_defaults_to_double_buffering_and_honors_env_override()
+    public void MetalSwapchain_defaults_to_triple_buffering_and_honors_env_override()
     {
         string? previous = Environment.GetEnvironmentVariable(MetalSwapchain.MaxDrawablesEnvironmentVariable);
         IntPtr layer;
@@ -283,15 +283,15 @@ public class MetalRendererTests
             Environment.SetEnvironmentVariable(MetalSwapchain.MaxDrawablesEnvironmentVariable, null);
             using (var sc = device.CreateSwapchain(layer, new PixelSize(128, 128)))
             {
-                Assert.Equal(2UL, sc.MaximumDrawableCount);
-                Assert.Equal(2UL, ObjC.SendULong(layer, ObjC.Sel("maximumDrawableCount")));
+                Assert.Equal(3UL, sc.MaximumDrawableCount);
+                Assert.Equal(3UL, ObjC.SendULong(layer, ObjC.Sel("maximumDrawableCount")));
             }
 
-            Environment.SetEnvironmentVariable(MetalSwapchain.MaxDrawablesEnvironmentVariable, "3");
-            using (var sc3 = device.CreateSwapchain(layer, new PixelSize(128, 128)))
+            Environment.SetEnvironmentVariable(MetalSwapchain.MaxDrawablesEnvironmentVariable, "2");
+            using (var sc2 = device.CreateSwapchain(layer, new PixelSize(128, 128)))
             {
-                Assert.Equal(3UL, sc3.MaximumDrawableCount);
-                Assert.Equal(3UL, ObjC.SendULong(layer, ObjC.Sel("maximumDrawableCount")));
+                Assert.Equal(2UL, sc2.MaximumDrawableCount);
+                Assert.Equal(2UL, ObjC.SendULong(layer, ObjC.Sel("maximumDrawableCount")));
             }
         }
         finally

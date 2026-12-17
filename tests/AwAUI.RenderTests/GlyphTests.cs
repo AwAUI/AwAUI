@@ -58,6 +58,89 @@ public class GlyphTests
     }
 
     [Fact]
+    public void Fast_buckets_hold_many_styles_without_thrashing_and_reuse_cleanly_past_limit()
+    {
+        var cache = new GlyphCache(maxEntries: 1024, maxBytes: 4 << 20);
+        GlyphStyle[] styles =
+        [
+            GlyphStyle.None,
+            GlyphStyle.MidForeground,
+            GlyphStyle.LightForeground,
+            GlyphStyle.SyntheticOblique | GlyphStyle.LightForeground,
+        ];
+
+        // 模拟 IDE 单帧内 24 种（字号 × 前景色亮度/斜体）组合：全部驻留快表、不抖动
+        var buckets = new List<GlyphCache.FaceFastBucket>(24);
+        for (int size = 10; size < 16; size++)
+        {
+            foreach (var style in styles)
+            {
+                var bucket = cache.GetOrCreateBucket(TextScenes.Noto, default, size * GlyphKey.SizeScale, style, 0);
+                buckets.Add(bucket);
+                var key = new GlyphKey(TextScenes.Noto, default, 42, size * GlyphKey.SizeScale, 0, style);
+                cache.Add(new GlyphMask(key, new byte[8], 0, 0, 8, 1));
+            }
+        }
+        Assert.Equal(24, cache.FastBucketCount);
+        long genBefore = cache.BucketGeneration;
+
+        // 第二轮访问全部 24 个桶：必须全部命中原实例且世代不变
+        int idx = 0;
+        for (int size = 10; size < 16; size++)
+        {
+            foreach (var style in styles)
+            {
+                var again = cache.GetOrCreateBucket(TextScenes.Noto, default, size * GlyphKey.SizeScale, style, 0);
+                Assert.Same(buckets[idx++], again);
+                Assert.NotNull(again.Masks[42 << 2]);
+            }
+        }
+        Assert.Equal(genBefore, cache.BucketGeneration);
+
+        // 超过 MaxFastBuckets（64）后按真 LRU 复用旧桶：上限受控，复用后的桶不残留旧字形，且原字形仍在主字典 _map 中
+        for (int s = 20; s < 20 + GlyphCache.MaxFastBuckets + 8; s++)
+        {
+            var b = cache.GetOrCreateBucket(TextScenes.Noto, default, s * GlyphKey.SizeScale, GlyphStyle.None, 0);
+            Assert.Null(b.Masks[42 << 2]);
+        }
+        Assert.Equal(GlyphCache.MaxFastBuckets, cache.FastBucketCount);
+        Assert.True(cache.BucketGeneration > genBefore);
+        Assert.True(cache.TryGet(new GlyphKey(TextScenes.Noto, default, 42, 10 * GlyphKey.SizeScale, 0, GlyphStyle.None), out _));
+    }
+
+    [Fact]
+    public void Many_font_styles_render_consistently_with_lazy_fast_bucket_backfill()
+    {
+        Color[] palette =
+        [
+            Color.Parse("#1e1e1e"), // None
+            Color.Parse("#569cd6"), // MidForeground
+            Color.Parse("#ce9178"), // MidForeground
+            Color.Parse("#d4d4d4"), // LightForeground
+        ];
+        var list = Record(dc =>
+        {
+            for (int row = 0; row < 20; row++)
+            {
+                float size = 11 + (row % 5);
+                var run = TextScenes.Run("const value = 42;", size);
+                dc.DrawGlyphRun(run, new Point(4, 16 + row * 16), palette[row % palette.Length]);
+            }
+        });
+
+        var ctx = new RasterContext();
+        using var first = RenderWith(ctx, list, 260, 340);
+        long missesAfterFirst = ctx.GlyphCache.Misses;
+        Assert.True(missesAfterFirst > 0);
+        Assert.True(ctx.GlyphCache.FastBucketCount >= 12);
+
+        using var second = RenderWith(ctx, list, 260, 340);
+        Assert.Equal(missesAfterFirst, ctx.GlyphCache.Misses);
+        for (int y = 0; y < first.Height; y++)
+            Assert.True(first.GetRow(y).SequenceEqual(second.GetRow(y)), $"Row {y} differed.");
+    }
+
+    [Fact]
     public void Cache_evicts_least_recently_used_entries_beyond_the_entry_limit()
     {
         var cache = new GlyphCache(maxEntries: 2, maxBytes: 1 << 20);

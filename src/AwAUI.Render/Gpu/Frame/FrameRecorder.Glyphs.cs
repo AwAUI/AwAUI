@@ -45,7 +45,8 @@ internal sealed partial class FrameRecorder
             && _lastGlyphStyle == plan.Style
             && _lastGlyphBoldBucket == plan.BoldBucket
             && _lastGlyphVariation.IsDefault
-            && _lastGlyphBucket is not null)
+            && _lastGlyphBucket is not null
+            && _lastGlyphBucketGeneration == _glyphCache.BucketGeneration)
         {
             bucket = _lastGlyphBucket;
         }
@@ -58,6 +59,7 @@ internal sealed partial class FrameRecorder
             _lastGlyphStyle = plan.Style;
             _lastGlyphBoldBucket = plan.BoldBucket;
             _lastGlyphBucket = bucket;
+            _lastGlyphBucketGeneration = _glyphCache.BucketGeneration;
         }
 
         var fastMasks = bucket.Masks;
@@ -96,7 +98,11 @@ internal sealed partial class FrameRecorder
             else
             {
                 var key = new GlyphKey(face, default, gid, plan.SizeBucket, (byte)sub, plan.Style, plan.BoldBucket);
-                if (!_glyphCache.TryGet(key, out mask))
+                if (_glyphCache.TryGet(key, out mask))
+                {
+                    bucket.Store(mask);
+                }
+                else
                 {
                     if (GlyphRasterizer.IsCulled(plan, ix, iy, bounds)) continue;
                     mask = _glyphRasterizer.Rasterize(key);
@@ -215,7 +221,8 @@ internal sealed partial class FrameRecorder
                 && _lastGlyphStyle == plan.Style
                 && _lastGlyphBoldBucket == plan.BoldBucket
                 && _lastGlyphVariation.Equals(run.Variation)
-                && _lastGlyphBucket is not null)
+                && _lastGlyphBucket is not null
+                && _lastGlyphBucketGeneration == _glyphCache.BucketGeneration)
             {
                 bucket = _lastGlyphBucket;
             }
@@ -228,6 +235,7 @@ internal sealed partial class FrameRecorder
                 _lastGlyphStyle = plan.Style;
                 _lastGlyphBoldBucket = plan.BoldBucket;
                 _lastGlyphBucket = bucket;
+                _lastGlyphBucketGeneration = _glyphCache.BucketGeneration;
             }
             var fastMasks = bucket.Masks;
             var positions = run.Positions;
@@ -261,7 +269,11 @@ internal sealed partial class FrameRecorder
                 else
                 {
                     var key = new GlyphKey(run.Face, run.Variation, gid, plan.SizeBucket, (byte)sub, plan.Style, plan.BoldBucket);
-                    if (!_glyphCache.TryGet(key, out mask))
+                    if (_glyphCache.TryGet(key, out mask))
+                    {
+                        bucket.Store(mask);
+                    }
+                    else
                     {
                         if (GlyphRasterizer.IsCulled(plan, ix, iy, bounds)) continue;
                         mask = _glyphRasterizer.Rasterize(key);

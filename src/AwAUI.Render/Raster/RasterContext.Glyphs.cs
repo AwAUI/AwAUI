@@ -34,6 +34,7 @@ internal sealed partial class RasterContext
     FontFace? _lastColorFace;
     ColorGlyphTables? _lastColorTables;
     GlyphCache.FaceFastBucket? _lastGlyphBucket;
+    long _lastGlyphBucketGeneration;
     LcdPixelGeometry _lcdGeometry;
 
     ColorGlyphTables GetColorTables(FontFace face)
@@ -48,10 +49,13 @@ internal sealed partial class RasterContext
 
     GlyphCache.FaceFastBucket GetFastBucket(FontFace face, FontVariation variation, int sizeBucket, GlyphStyle style, int boldBucket)
     {
-        if (_lastGlyphBucket is { } last && last.Matches(face, variation, sizeBucket, style, boldBucket))
+        if (_lastGlyphBucket is { } last
+            && _lastGlyphBucketGeneration == _glyphCache.BucketGeneration
+            && last.Matches(face, variation, sizeBucket, style, boldBucket))
             return last;
         var bucket = _glyphCache.GetOrCreateBucket(face, variation, sizeBucket, style, boldBucket);
         _lastGlyphBucket = bucket;
+        _lastGlyphBucketGeneration = _glyphCache.BucketGeneration;
         return bucket;
     }
 
@@ -119,7 +123,11 @@ internal sealed partial class RasterContext
             else
             {
                 var key = new GlyphKey(face, default, gid, plan.SizeBucket, (byte)sub, style, plan.BoldBucket);
-                if (!_glyphCache.TryGet(key, out mask))
+                if (_glyphCache.TryGet(key, out mask))
+                {
+                    bucket.Store(mask);
+                }
+                else
                 {
                     mask = _glyphRasterizer.Rasterize(key);
                     _glyphCache.Add(mask);
@@ -210,7 +218,11 @@ internal sealed partial class RasterContext
                 else
                 {
                     var key = new GlyphKey(face, variation, gid, plan.SizeBucket, (byte)sub, style, plan.BoldBucket);
-                    if (!_glyphCache.TryGet(key, out mask))
+                    if (_glyphCache.TryGet(key, out mask))
+                    {
+                        bucket.Store(mask);
+                    }
+                    else
                     {
                         mask = _glyphRasterizer.Rasterize(key);
                         _glyphCache.Add(mask);

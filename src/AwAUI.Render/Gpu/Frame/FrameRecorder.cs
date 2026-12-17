@@ -68,6 +68,58 @@ internal sealed partial class FrameRecorder
     readonly PolyList _poly = new();
     readonly PolyList _scratch = new();
     readonly PolylinePool _polylinePool = new();
+
+    // 不可变小路径（例如 Lucide SVG 图标描边）按 (VectorPath 引用, 量化缩放桶) 缓存展平后的折线顶点，
+    // 避免整帧回放每帧重复执行贝塞尔细分；有界上限 256 条（约数十 KB），TrimMemory(aggressive) 时清空。
+    const int MaxCachedCapsulePolylines = 256;
+    const int MaxCacheablePathVerbs = 256;
+    const int MaxCacheableFlattenedPoints = 512;
+
+    readonly struct CapsulePolylineKey : IEquatable<CapsulePolylineKey>
+    {
+        public readonly VectorPath Path;
+        public readonly int ScaleBucket;
+
+        public CapsulePolylineKey(VectorPath path, int scaleBucket)
+        {
+            Path = path;
+            ScaleBucket = scaleBucket;
+        }
+
+        public bool Equals(CapsulePolylineKey other) => ReferenceEquals(Path, other.Path) && ScaleBucket == other.ScaleBucket;
+        public override bool Equals(object? obj) => obj is CapsulePolylineKey other && Equals(other);
+        public override int GetHashCode() => HashCodeCompat.Combine(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Path), ScaleBucket);
+    }
+
+    readonly struct PolylineRun
+    {
+        public readonly int Start;
+        public readonly int Count;
+        public readonly bool Closed;
+
+        public PolylineRun(int start, int count, bool closed)
+        {
+            Start = start;
+            Count = count;
+            Closed = closed;
+        }
+    }
+
+    sealed class CachedPolylines
+    {
+        public readonly Vector2[] Points;
+        public readonly PolylineRun[] Runs;
+        public long LastUsed;
+
+        public CachedPolylines(Vector2[] points, PolylineRun[] runs, long lastUsed)
+        {
+            Points = points;
+            Runs = runs;
+            LastUsed = lastUsed;
+        }
+    }
+
+    readonly Dictionary<CapsulePolylineKey, CachedPolylines> _capsulePolylineCache = new();
     readonly ByteMaskSink _byteSink = new();
     readonly List<PendingPathJob> _pendingPaths = new();
     static readonly ConcurrentBag<PathRasterWorker> s_pathWorkers = new();
@@ -109,6 +161,7 @@ internal sealed partial class FrameRecorder
     GlyphStyle _lastGlyphStyle;
     int _lastGlyphBoldBucket;
     GlyphCache.FaceFastBucket? _lastGlyphBucket;
+    long _lastGlyphBucketGeneration;
     readonly Stack<State> _stack = new();
     readonly Stack<LayerFrame> _layers = new();
     readonly Stack<LayerFrame> _freeLayerFrames = new();
@@ -2487,10 +2540,30 @@ internal sealed partial class FrameRecorder
             return false;
 
         float tol = Flattener.DefaultTolerance / scale;
-        var cull = RasterContext.LocalCull(area, ctm, stroke);
-        if (path is not null) Flattener.FlattenToPolylines(path, tol, cull, _polylinePool);
+        CachedPolylines? cachedPolylines = null;
+        if (path is not null && !path.IsShared && path.Verbs.Length <= MaxCacheablePathVerbs && scale > 0f && scale < 1024f)
+        {
+            int scaleBucket = Math.Max(1, (int)MathF.Round(scale * 64f));
+            var cacheKey = new CapsulePolylineKey(path, scaleBucket);
+            if (_capsulePolylineCache.TryGetValue(cacheKey, out cachedPolylines))
+            {
+                cachedPolylines.LastUsed = _frame;
+            }
+            else
+            {
+                float cacheTol = Flattener.DefaultTolerance / (scaleBucket / 64f);
+                Flattener.FlattenToPolylines(path, cacheTol, null, _polylinePool);
+                cachedPolylines = TryCacheFlattenedPolylines(cacheKey, _polylinePool);
+            }
+        }
+        else if (path is not null)
+        {
+            var cull = RasterContext.LocalCull(area, ctm, stroke);
+            Flattener.FlattenToPolylines(path, tol, cull, _polylinePool);
+        }
         else
         {
+            var cull = RasterContext.LocalCull(area, ctm, stroke);
             _polylinePool.Clear();
             Flattener.FlattenCurve(knots, tol, cull, _polylinePool.Rent().Points);
         }
@@ -2505,6 +2578,35 @@ internal sealed partial class FrameRecorder
             if (allowFastBatch && clipShapeW != 0) q.Clip.W = clipShapeW;
             DrawFrameOp? batchOp = null;
             var ops = _target.Ops;
+
+            if (cachedPolylines is not null)
+            {
+                var allPts = cachedPolylines.Points;
+                var runs = cachedPolylines.Runs;
+                for (int ri = 0; ri < runs.Length; ri++)
+                {
+                    var run = runs[ri];
+                    int n = run.Count;
+                    if (n == 0) continue;
+                    int start = run.Start;
+                    if (n == 1)
+                    {
+                        float ax = allPts[start].X * scale + tx, ay = allPts[start].Y * scale + ty;
+                        EmitCapsuleSegment(ref q, ax, ay, ax, ay, radius, margin, clip, lut, mode, allowFastBatch, ops, ref batchOp);
+                        continue;
+                    }
+                    int segCount = run.Closed ? n : n - 1;
+                    for (int i = 0; i < segCount; i++)
+                    {
+                        var p0 = allPts[start + i];
+                        var p1 = allPts[start + ((i + 1) % n)];
+                        float ax = p0.X * scale + tx, ay = p0.Y * scale + ty;
+                        float bx = p1.X * scale + tx, by = p1.Y * scale + ty;
+                        EmitCapsuleSegment(ref q, ax, ay, bx, by, radius, margin, clip, lut, mode, allowFastBatch, ops, ref batchOp);
+                    }
+                }
+                return true;
+            }
 
             for (int pi = 0; pi < _polylinePool.Count; pi++)
             {
@@ -2528,6 +2630,11 @@ internal sealed partial class FrameRecorder
                 }
             }
             return true;
+        }
+
+        if (cachedPolylines is not null)
+        {
+            CopyCachedPolylinesToPool(cachedPolylines, _polylinePool);
         }
 
         // 半透明 / 渐变 / 非 SrcOver 混合的多段圆端描边：先用硬件 Max 混合把各胶囊段的无重叠联合覆盖率
@@ -3019,12 +3126,70 @@ internal sealed partial class FrameRecorder
         }
     }
 
+    CachedPolylines? TryCacheFlattenedPolylines(in CapsulePolylineKey key, PolylinePool pool)
+    {
+        int totalPts = 0;
+        int contourCount = pool.Count;
+        for (int i = 0; i < contourCount; i++)
+            totalPts += pool[i].Points.Count;
+        if (totalPts > MaxCacheableFlattenedPoints)
+            return null;
+
+        if (_capsulePolylineCache.Count >= MaxCachedCapsulePolylines)
+        {
+            CapsulePolylineKey oldestKey = default;
+            long oldestFrame = long.MaxValue;
+            bool hasOldest = false;
+            foreach (var kv in _capsulePolylineCache)
+            {
+                if (kv.Value.LastUsed < oldestFrame)
+                {
+                    oldestFrame = kv.Value.LastUsed;
+                    oldestKey = kv.Key;
+                    hasOldest = true;
+                }
+            }
+            if (hasOldest) _capsulePolylineCache.Remove(oldestKey);
+        }
+
+        var pts = totalPts > 0 ? new Vector2[totalPts] : Array.Empty<Vector2>();
+        var runs = contourCount > 0 ? new PolylineRun[contourCount] : Array.Empty<PolylineRun>();
+        int offset = 0;
+        for (int i = 0; i < contourCount; i++)
+        {
+            var c = pool[i];
+            int n = c.Points.Count;
+            c.Points.CopyTo(0, pts, offset, n);
+            runs[i] = new PolylineRun(offset, n, c.Closed);
+            offset += n;
+        }
+        var entry = new CachedPolylines(pts, runs, _frame);
+        _capsulePolylineCache[key] = entry;
+        return entry;
+    }
+
+    static void CopyCachedPolylinesToPool(CachedPolylines cached, PolylinePool pool)
+    {
+        pool.Clear();
+        var allPts = cached.Points;
+        var runs = cached.Runs;
+        for (int i = 0; i < runs.Length; i++)
+        {
+            var run = runs[i];
+            var dst = pool.Rent();
+            dst.Closed = run.Closed;
+            for (int k = 0; k < run.Count; k++)
+                dst.Points.Add(allPts[run.Start + k]);
+        }
+    }
+
     internal void ClearShadowSlots()
     {
         _shadowSlots.Clear();
         _nestedRoundClips.Clear();
         _nestedMaskRoundClips.Clear();
         _backdropClips.Clear();
+        _capsulePolylineCache.Clear();
         _shadows.ClearCache();
         _curveMasks = null;
         s_clipMaskPool.Clear();

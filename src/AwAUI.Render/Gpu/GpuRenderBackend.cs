@@ -302,6 +302,131 @@ public sealed class GpuRenderBackend : RenderBackend
         };
     }
 
+    /// <summary>
+    /// 延迟获取交换链纹理的整帧表面渲染：先在 CPU 上完成 <see cref="FrameRecorder.Record"/>，
+    /// 再调用 <see cref="GpuSwapchain.AcquireNextTexture"/> 并编码提交。
+    /// 这样 Metal 等交换链的 <c>nextDrawable</c> 不会在 CPU 录制期间过早持有可绘制纹理或阻塞主线程；
+    /// 若交换链给出的纹理尺寸与预录尺寸不一致，自动按实际尺寸重录后再编码。
+    /// </summary>
+    internal bool TryRenderSurfaceFrame(
+        GpuSwapchain swapchain,
+        DisplayList list,
+        double scale,
+        Color clear,
+        VisualSlotTable? visualSlots,
+        out GpuCommandList? commands,
+        out GpuFrameStats stats)
+    {
+        ThrowIfDisposed();
+        if (list is null) throw new ArgumentNullException(nameof(list));
+        commands = null;
+        stats = null!;
+
+        var expectedSize = swapchain.Size;
+        if (expectedSize.IsEmpty)
+        {
+            // 例如 Vulkan 在首次 AcquireNextTexture 时惰性绑定表面并确定尺寸，沿用原路径
+            var immediateTexture = swapchain.AcquireNextTexture();
+            if (immediateTexture is null) return false;
+            commands = _device.BeginCommands();
+            try
+            {
+                stats = RenderFrame(commands, list, immediateTexture, scale, new PixelRect(0, 0, immediateTexture.Width, immediateTexture.Height), clear, visualSlots);
+                return true;
+            }
+            catch
+            {
+                commands.Dispose();
+                commands = null;
+                throw;
+            }
+        }
+
+        _pendingConsumedFrames.Clear();
+        _frame++;
+        long recordStart = Stopwatch.GetTimestamp();
+        _atlas.BeginFrame(_frame);
+        SyncAtlasEvictions();
+        _glyphs.NextEpoch();
+        _luts.BeginFrame(_frame);
+        _images.BeginFrame(_frame);
+        var full = new PixelRect(0, 0, expectedSize.Width, expectedSize.Height);
+        bool targetOpaque = clear.A >= 1f;
+        TimeSpan record;
+        TimeSpan encode;
+        try
+        {
+            _recorder.Record(list, _graph, full, full, scale, _frame, null, targetOpaque: targetOpaque, visualSlots: visualSlots);
+            record = ElapsedSince(recordStart);
+
+            var texture = swapchain.AcquireNextTexture();
+            if (texture is null)
+            {
+                // 未取得可绘制纹理（窗口不可见或超时）：仅回收本帧临时专用页；
+                // 常规图集页 / 渐变 LUT / 图片缓存的脏区保留到下一次成功提交的帧一并上传。
+                _atlas.EndFrame();
+                SyncAtlasEvictions();
+                _recorder.PruneShadowSlots(_frame, 120);
+                _layerCache.EndFrame(_frame);
+                _pool.ReturnAll();
+                _pool.Trim(_frame, 30);
+                return false;
+            }
+
+            if (texture.Size != expectedSize)
+            {
+                // 窗口缩放竞争或交换链重建导致实际纹理尺寸变化：回收预录的临时页并按真实尺寸重录
+                _atlas.EndFrame();
+                _pool.ReturnAll();
+                long reRecordStart = Stopwatch.GetTimestamp();
+                var actualFull = new PixelRect(0, 0, texture.Width, texture.Height);
+                _recorder.Record(list, _graph, actualFull, actualFull, scale, _frame, null, targetOpaque: targetOpaque, visualSlots: visualSlots);
+                record += ElapsedSince(reRecordStart);
+            }
+
+            commands = _device.BeginCommands();
+            long encodeStart = Stopwatch.GetTimestamp();
+            _encoder.Encode(commands, _graph, texture, GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images);
+            CollectConsumedFrames();
+            encode = ElapsedSince(encodeStart);
+        }
+        catch
+        {
+            commands?.Dispose();
+            commands = null;
+            _pendingConsumedFrames.Clear();
+            _atlas.Clear();
+            _luts.Clear();
+            _paths.Clear();
+            _glyphs.ClearInvalidSlots();
+            _recorder.ClearShadowSlots();
+            _images.Clear();
+            _lastAtlasEvictions = _atlas.Evictions;
+            _pool.ReturnAll();
+            throw;
+        }
+        _atlas.EndFrame();
+        SyncAtlasEvictions();
+        _recorder.PruneShadowSlots(_frame, 120);
+        _layerCache.EndFrame(_frame);
+        _pool.ReturnAll();
+        _pool.Trim(_frame, 30);
+        stats = new GpuFrameStats
+        {
+            RecordTime = record,
+            EncodeTime = encode,
+            Instances = _graph.TotalInstanceCount,
+            Layers = _graph.Layers.Count,
+            DrawCalls = _encoder.DrawCalls,
+            RenderPasses = _encoder.RenderPasses,
+            DstCopies = _encoder.DstCopies,
+            UploadBytes = _encoder.UploadBytes,
+            PathMasksRasterized = _recorder.PathMasksRasterized,
+            GlyphsRasterized = _recorder.GlyphsRasterized,
+        };
+        return true;
+    }
+
     /// <summary>使用保留层缓存合成一帧 <see cref="SceneFrame"/> 到 <paramref name="texture"/>。</summary>
     internal GpuFrameStats RenderSceneFrame(GpuCommandList commands, SceneFrame frame, GpuTexture texture, PixelRect area, Color clear)
     {

@@ -369,11 +369,27 @@ internal sealed class FrameGraph
             if (ops[i] is not DrawFrameOp draw || draw.Pipeline is GpuPipelineKind.PerspectiveQuad or GpuPipelineKind.CircleRun) continue;
             int start = cursor;
             int idx = draw.First;
-            int count = draw.Count;
-            for (int k = 0; k < count; k++)
+            int remaining = draw.Count;
+            while (remaining > 0)
             {
-                dst[cursor++] = src[idx];
+                int runStart = idx;
+                int runLen = 1;
+                while (runLen < remaining && next[idx] == idx + 1)
+                {
+                    idx++;
+                    runLen++;
+                }
+                if (runLen == 1)
+                {
+                    dst[cursor++] = src[runStart];
+                }
+                else
+                {
+                    Array.Copy(src, runStart, dst, cursor, runLen);
+                    cursor += runLen;
+                }
                 idx = next[idx];
+                remaining -= runLen;
             }
             draw.First = start;
             draw.Last = cursor - 1;

@@ -65,12 +65,8 @@ public closed class GpuRenderTarget : RenderTarget
         _history = null;
     }
 
-    private protected GpuFrameStats DrawFrame(GpuCommandList commands, DisplayList content, GpuTexture texture,
-        in RenderOptions options, bool surface)
+    private protected bool CanUseScrollShift(DisplayList content, in RenderOptions options, PixelRect full)
     {
-        var full = new PixelRect(0, 0, texture.Width, texture.Height);
-        bool valid = _validHistory;
-        _validHistory = false;
         if (options.Shift is not { IsEmpty: false } shift || options.Damage is null || content.HasBackdrop
             || (Backend.Capabilities & BackendCapabilities.ScrollShift) == 0
             || options.DamageRects is not { Count: > 0 and <= 4 } rects
@@ -78,13 +74,28 @@ public closed class GpuRenderTarget : RenderTarget
             || (long)shift.Source.X + shift.Dx < 0 || (long)shift.Source.Y + shift.Dy < 0
             || (long)shift.Source.Right + shift.Dx > full.Right || (long)shift.Source.Bottom + shift.Dy > full.Bottom)
         {
+            return false;
+        }
+        for (int i = 0; i < rects.Count; i++)
+            if (rects[i].IsEmpty || rects[i].Intersect(full) != rects[i])
+                return false;
+        return true;
+    }
+
+    private protected GpuFrameStats DrawFrame(GpuCommandList commands, DisplayList content, GpuTexture texture,
+        in RenderOptions options, bool surface)
+    {
+        var full = new PixelRect(0, 0, texture.Width, texture.Height);
+        bool valid = _validHistory;
+        _validHistory = false;
+        if (!CanUseScrollShift(content, options, full))
+        {
             // 传入位移但无法搬移时，仅重绘 damage 会留下旧像素。
             var area = !surface && options.Shift is null && options.Damage is { } damage ? damage.Intersect(full) : full;
             return Backend.RenderFrame(commands, content, texture, Scale, area, options.ClearColor, options.VisualSlots);
         }
-        for (int i = 0; i < rects.Count; i++)
-            if (rects[i].IsEmpty || rects[i].Intersect(full) != rects[i])
-                return Backend.RenderFrame(commands, content, texture, Scale, full, options.ClearColor, options.VisualSlots);
+        var shift = options.Shift!.Value;
+        var rects = options.DamageRects!;
 
         if (_history is null || _history.Size != texture.Size || _history.Format != texture.Format)
         {
@@ -295,6 +306,21 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         _rendering = true;
         try
         {
+            var swapSize = _swapchain.Size;
+            if (!swapSize.IsEmpty && !CanUseScrollShift(content, options, new PixelRect(0, 0, swapSize.Width, swapSize.Height)))
+            {
+                InvalidateScrollHistory();
+                if (!Backend.TryRenderSurfaceFrame(_swapchain, content, Scale, options.ClearColor, options.VisualSlots, out commands, out var deferredStats))
+                {
+                    _presented = false;
+                    return;
+                }
+                commands!.Present(_swapchain);
+                Submit(commands, deferredStats);
+                _presented = true;
+                return;
+            }
+
             var texture = _swapchain.AcquireNextTexture();
             if (texture is null)
             {

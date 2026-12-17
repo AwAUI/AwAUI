@@ -21,7 +21,8 @@ public sealed class MetalSwapchain : GpuSwapchain
 {
     /// <summary>
     /// 覆盖 CAMetalLayer 可绘制缓冲数量的环境变量名（支持 <c>2</c> 或 <c>3</c>）。
-    /// 默认采用双缓冲（<c>2</c>）以减少 Retina 窗口的 IOSurface 物理显存占用；120Hz 基准测试可设为 <c>3</c> 启用三缓冲。
+    /// 默认采用三缓冲（<c>3</c>），避免 macOS 60Hz/120Hz ProMotion 连续滚动与动画期间主线程在 <c>nextDrawable</c> 阻塞；
+    /// 极端省显存场景可设为 <c>2</c> 切换双缓冲。
     /// </summary>
     public const string MaxDrawablesEnvironmentVariable = "AWAUI_METAL_MAX_DRAWABLES";
 
@@ -38,7 +39,7 @@ public sealed class MetalSwapchain : GpuSwapchain
         SendVoid(_layer, Sel("setDevice:"), device.Handle);
         SendVoid(_layer, Sel("setPixelFormat:"), Mtl.PixelFormatBgra8Unorm);
         SendBool(_layer, Sel("setFramebufferOnly:"), 0);
-        // 默认双缓冲（2UL）以节省每块 Retina 窗口约 18 MB 的 IOSurface 显存；可通过 AWAUI_METAL_MAX_DRAWABLES=3 切换三缓冲
+        // 默认三缓冲（3UL）以消除连续帧在 nextDrawable 上的主线程阻塞；可通过 AWAUI_METAL_MAX_DRAWABLES=2 切回双缓冲
         MaximumDrawableCount = ReadMaximumDrawableCount();
         SendVoid(_layer, Sel("setMaximumDrawableCount:"), MaximumDrawableCount);
         Resize(size);
@@ -55,13 +56,13 @@ public sealed class MetalSwapchain : GpuSwapchain
         {
             return count;
         }
-        return 2UL;
+        return 3UL;
     }
 
     static ulong ReadMaximumDrawableCount()
     {
         try { return ResolveMaximumDrawableCount(Environment.GetEnvironmentVariable(MaxDrawablesEnvironmentVariable)); }
-        catch (System.Security.SecurityException) { return 2UL; }
+        catch (System.Security.SecurityException) { return 3UL; }
     }
 
     /// <summary>CAMetalLayer* 指针。</summary>
