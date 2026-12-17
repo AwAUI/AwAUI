@@ -297,6 +297,36 @@ public class BatchingTests
     }
 
     [Fact]
+    public void Inline_area_cache_checks_middle_knots_baseline_and_atlas_generation()
+    {
+        using var atlas = new MaskAtlas(null, 512, 2);
+        using var luts = new GradientLuts(null);
+        var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null);
+        var graph = new FrameGraph();
+        var full = new PixelRect(0, 0, 120, 100);
+        Point[] knots = [new(1, 5), new(23, 14), new(45, 46), new(76, 13), new(97, 19)];
+        int Record(int frame, float baseline, Color tint)
+        {
+            using var dc = new DrawingContext();
+            dc.FillArea(knots, baseline, tint, smooth: true);
+            atlas.BeginFrame(frame);
+            luts.BeginFrame(frame);
+            recorder.Record(dc.Finish(), graph, full, full, 1, frame, null);
+            atlas.EndFrame();
+            return recorder.PathMasksRasterized;
+        }
+        Assert.Equal(1, Record(1, 80, Color.Black));
+        Assert.Equal(0, Record(2, 80, Color.White));
+        // Bounds and first/last knot are unchanged. A bounds-only key would falsely hit.
+        knots[2] = new(45, 42);
+        Assert.Equal(1, Record(3, 80, Color.White));
+        Assert.Equal(1, Record(4, 80.25f, Color.White));
+        Assert.Equal(0, Record(5, 80.25f, Color.Black));
+        atlas.Clear();
+        Assert.Equal(1, Record(6, 80.25f, Color.Black));
+    }
+
+    [Fact]
     public void Repeated_paths_hit_the_mask_cache_across_frames()
     {
         var atlas = new MaskAtlas(null, 512, 2);

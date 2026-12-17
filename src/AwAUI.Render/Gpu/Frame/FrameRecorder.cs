@@ -501,6 +501,7 @@ internal sealed partial class FrameRecorder
         _reportedThisFrame.Clear();
         _dstOp = null;
         PathMasksRasterized = 0;
+        _curveIndex = 0;
         GlyphsRasterized = 0;
         for (int i = _nestedRoundClips.Count - 1; i >= 0; i--)
         {
@@ -742,6 +743,23 @@ internal sealed partial class FrameRecorder
                         var p = centers[i];
                         FillEllipse(new Rect(p.X - r, p.Y - r, 2 * r, 2 * r), c.Paint, brush, aa);
                     }
+                    break;
+                }
+                case DrawOp.DrawCurve:
+                {
+                    var c = reader.Read<DrawCurveCmd>();
+                    var points = reader.GetPoints();
+                    if ((c.Parts & CurveFlags.Fill) != 0)
+                    {
+                        EmitCurveMask(points, c, c.Fill, reader.GetBrush(c.Fill), null, (c.Parts & CurveFlags.FillAntiAlias) != 0);
+                        if ((c.Parts & CurveFlags.Stroke) == 0) break;
+                        if (!ConsumeDrawBudget(maxInstancePixels)) break replay;
+                    }
+                    var stroke = reader.GetResource<Stroke>(c.StrokeRef);
+                    var brush = reader.GetBrush(c.Line);
+                    bool lineAa = (c.Parts & CurveFlags.StrokeAntiAlias) != 0;
+                    if (!TryEmitCapsuleStroke(null, c.Line, brush, stroke, lineAa, points, c.Bounds))
+                        EmitCurveMask(points, c, c.Line, brush, stroke, lineAa);
                     break;
                 }
                 case DrawOp.DrawPolyline:
@@ -994,6 +1012,14 @@ internal sealed partial class FrameRecorder
                 {
                     if (++drawCount > 1) return false;
                     var p = peek.Read<FillRectCmd>().Paint;
+                    if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
+                    break;
+                }
+                case DrawOp.DrawCurve:
+                {
+                    var c = peek.Read<DrawCurveCmd>();
+                    if (++drawCount > 1 || (c.Parts & (CurveFlags.Fill | CurveFlags.Stroke)) == (CurveFlags.Fill | CurveFlags.Stroke)) return false;
+                    var p = (c.Parts & CurveFlags.Fill) != 0 ? c.Fill : c.Line;
                     if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
                     break;
                 }
@@ -2431,7 +2457,8 @@ internal sealed partial class FrameRecorder
         return true;
     }
 
-    bool TryEmitCapsuleStroke(VectorPath path, in PaintData paint, object? brush, Stroke stroke, bool aa)
+    bool TryEmitCapsuleStroke(VectorPath? path, in PaintData paint, object? brush, Stroke stroke, bool aa,
+        scoped ReadOnlySpan<Point> knots = default, Rect curveBounds = default)
     {
         if (!_supportsCapsuleQuad || stroke.Dashes is not null
             || stroke.Cap != StrokeCap.Round || stroke.Join != StrokeJoin.Round || !(stroke.Width > 0f))
@@ -2453,7 +2480,7 @@ internal sealed partial class FrameRecorder
         float tx = ctm.M31, ty = ctm.M32;
         float radius = stroke.Width * 0.5f * scale;
         float margin = radius + 1.5f;
-        var area = PixelRect.RoundOut(path.Bounds.Inflate(stroke.Outset).TransformBounds(ctm)).Intersect(clip.Bounds);
+        var area = PixelRect.RoundOut((path?.Bounds ?? curveBounds).Inflate(stroke.Outset).TransformBounds(ctm)).Intersect(clip.Bounds);
         if (area.IsEmpty) return true;
 
         if (!isOpaqueSolid && (!_supportsMaxBlend || _layerDepth >= MaxLayerDepth || !FitsTexture(area)))
@@ -2461,7 +2488,12 @@ internal sealed partial class FrameRecorder
 
         float tol = Flattener.DefaultTolerance / scale;
         var cull = RasterContext.LocalCull(area, ctm, stroke);
-        Flattener.FlattenToPolylines(path, tol, cull, _polylinePool);
+        if (path is not null) Flattener.FlattenToPolylines(path, tol, cull, _polylinePool);
+        else
+        {
+            _polylinePool.Clear();
+            Flattener.FlattenCurve(knots, tol, cull, _polylinePool.Rent().Points);
+        }
 
         if (isOpaqueSolid)
         {
@@ -2677,19 +2709,7 @@ internal sealed partial class FrameRecorder
     bool PathMask(VectorPath path, Stroke? stroke, in Matrix3x2 ctm, PixelRect area, bool aa, out AtlasSlot slot)
     {
         // 提取整数设备像素平移：滚动或平移同一路径时只改变整数平移量，归一化到 [0, 1) 子像素偏移后可跨帧 100% 命中缓存
-        int tx = 0, ty = 0;
-        var normCtm = ctm;
-        var normArea = area;
-        if (MathF.Abs(ctm.M31) < 1e7f && MathF.Abs(ctm.M32) < 1e7f)
-        {
-            tx = (int)MathF.Floor(ctm.M31);
-            ty = (int)MathF.Floor(ctm.M32);
-            if (tx != 0 || ty != 0)
-            {
-                normCtm = new Matrix3x2(ctm.M11, ctm.M12, ctm.M21, ctm.M22, ctm.M31 - tx, ctm.M32 - ty);
-                normArea = new PixelRect(area.X - tx, area.Y - ty, area.Width, area.Height);
-            }
-        }
+        NormalizeMask(ctm, area, out var normCtm, out var normArea);
         bool cacheable = PathMaskKey.IsCacheable(path);
         var key = cacheable ? new PathMaskKey(path, stroke, normCtm, normArea, aa) : default;
         if (cacheable && _pathCache.TryGet(key, _frame, out slot)) return true;
@@ -3006,6 +3026,7 @@ internal sealed partial class FrameRecorder
         _nestedMaskRoundClips.Clear();
         _backdropClips.Clear();
         _shadows.ClearCache();
+        _curveMasks = null;
         s_clipMaskPool.Clear();
         _lastClipMaskRentFrame = -1;
         Blur.ClearPool();

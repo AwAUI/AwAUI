@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Commands;
@@ -9,15 +10,17 @@ namespace AwAUI.Render.Raster;
 internal sealed partial class RasterContext
 {
     // 整像素平移不改变覆盖率。只在批次内部持有归一化模板，避免每个圆重复查表。
-    bool FillCircleBatch(scoped ReadOnlySpan<Point> centers, int radius, in PaintData paint, bool aa)
+    bool FillCircleBatch(scoped ReadOnlySpan<Point> centers, int radius, in PaintData paint, bool aa,
+        scoped ReadOnlySpan<ushort> indices)
     {
         int size = 2 * radius;
         RoundRectMask? mask = null;
         FillSink? sink = null;
-        for (int i = 0; i < centers.Length; i++)
+        int length = indices.IsEmpty ? centers.Length : indices.Length;
+        for (int i = 0; i < length; i++)
         {
             if (i != 0 && !ConsumeDrawBudget()) return false;
-            var p = centers[i];
+            var p = centers[indices.IsEmpty ? i : indices[i]];
             float x = p.X - radius, y = p.Y - radius;
             if (x != MathF.Floor(x) || y != MathF.Floor(y) || x < _window.X || y < _window.Y
                 || x + size > _window.Right || y + size > _window.Bottom)
@@ -56,16 +59,17 @@ internal sealed partial class RasterContext
     // 水平覆盖率，整根柱子复用；每个扫描行只提交一次（包括部分覆盖的上下边）。
     // A bounded direct-mapped cache per raster worker. No locks, dictionary nodes, path
     // wrappers or per-strip arrays. A collision costs a rasterization, never a false hit.
-    const int BatchMaskSize = 64;
+    const int BatchMaskWidth = 32;
+    const int BatchMaskSize = 256;
     const int BatchMaskSlots = 64;
     struct BatchMask
     {
         public RoundClipKey Key;
-        public float[]? Rows;
         public int TopEnd, BotStart;
         public bool OpaqueMiddle;
     }
     BatchMask[]? _batchMasks;
+    float[] _batchRows = [];
 
     void EmitSmallBatchMask(in RoundClipKey key, in RoundRect shape, in Matrix3x2 transform,
         PixelRect bounds, PixelRect area, int topEnd, int botStart, in PaintData paint, bool aa)
@@ -73,64 +77,270 @@ internal sealed partial class RasterContext
         var sink = PrepareSink(paint, null);
         if (sink is null) return;
         var masks = _batchMasks ??= new BatchMask[BatchMaskSlots];
-        ref var entry = ref masks[key.GetHashCode() & (BatchMaskSlots - 1)];
         int width = bounds.Width;
-        if (entry.Rows is null || entry.TopEnd != topEnd || entry.BotStart != botStart || !entry.Key.Equals(key))
+        int size = width * (topEnd + bounds.Height - botStart + 1);
+        // A worker may get a different column on every frame. Reserve all
+        // slots together, rather than allocating a row array on a late miss.
+        if (_batchRows.Length < size * BatchMaskSlots)
         {
-            var buffer = entry.Rows ??= new float[BatchMaskSize];
+            _batchRows = new float[BatchMaskSlots * (size <= 64 ? 64 : BatchMaskSize)];
+            Array.Clear(masks);
+        }
+        int slot = key.GetHashCode() & (BatchMaskSlots - 1);
+        ref var entry = ref masks[slot];
+        int start = slot * (_batchRows.Length / BatchMaskSlots);
+        var buffer = _batchRows;
+        var rows = buffer.AsSpan(start, size);
+        if (entry.TopEnd != topEnd || entry.BotStart != botStart || !entry.Key.Equals(key))
+        {
             entry.Key = default;
-            Array.Clear(buffer);
+            rows.Clear();
             var builder = _pathScratch.Clear().AddRoundRect(shape);
             _poly.Clear();
             var window = new PixelRect(0, 0, width, bounds.Height);
             Flattener.FlattenToPolygons(builder.WrittenVerbs, builder.WrittenPoints, transform,
                 Flattener.DefaultTolerance, _poly, CullRect.FromPixels(window, 1));
             // Store the top, then the bottom, then a single repeating middle scanline.
-            if (topEnd > 0)
-                _rasterizer.Fill(_poly, FillRule.NonZero, aa, new PixelRect(0, 0, width, topEnd), window,
-                    _roundSink.Reset(buffer, window));
-            if (botStart < bounds.Height)
+            // Adjacent strips can share one pass and one contiguous mask.
+            int topRows = topEnd == botStart ? bounds.Height : topEnd;
+            if (topRows > 0)
+                _rasterizer.Fill(_poly, FillRule.NonZero, aa, new PixelRect(0, 0, width, topRows), window, _roundSink.Reset(buffer, window, offset: start));
+            if (topEnd < botStart && botStart < bounds.Height)
                 _rasterizer.Fill(_poly, FillRule.NonZero, aa, new PixelRect(0, botStart, width, bounds.Height - botStart), window,
-                    _roundSink.Reset(buffer, new PixelRect(0, botStart - topEnd, width, bounds.Height)));
+                    _roundSink.Reset(buffer, new PixelRect(0, botStart - topEnd, width, bounds.Height), offset: start));
             if (topEnd < botStart)
             {
                 int mid = topEnd + bounds.Height - botStart;
                 _rasterizer.Fill(_poly, FillRule.NonZero, aa, new PixelRect(0, topEnd, width, 1), window,
-                    _roundSink.Reset(buffer, new PixelRect(0, topEnd - mid, width, bounds.Height)));
-                entry.OpaqueMiddle = !buffer.AsSpan(mid * width, width).ContainsAnyExcept(1f);
+                    _roundSink.Reset(buffer, new PixelRect(0, topEnd - mid, width, bounds.Height), offset: start));
+                entry.OpaqueMiddle = !rows.Slice(mid * width, width).ContainsAnyExcept(1f);
             }
             entry.TopEnd = topEnd;
             entry.BotStart = botStart;
             entry.Key = key;
         }
         int offset = area.X - bounds.X;
-        for (int y = area.Y; y < area.Bottom; y++)
+        int midFrom = Math.Max(area.Y, bounds.Y + topEnd);
+        int midTo = Math.Min(area.Bottom, bounds.Y + botStart);
+        // Only the caps change from row to row. Never include a rounded row in the body.
+        for (int y = area.Y; y < Math.Min(area.Bottom, midFrom); y++)
+            sink.Row(y, area.X, rows.Slice((y - bounds.Y) * width + offset, area.Width));
+        if (midFrom < midTo)
         {
-            int row = y - bounds.Y;
-            if (row >= botStart) row -= botStart - topEnd;
-            else if (row >= topEnd)
-            {
-                if (entry.OpaqueMiddle) { sink.Run(y, area.X, area.Width, 1f); continue; }
-                row = topEnd + bounds.Height - botStart;
-            }
-            sink.Row(y, area.X, entry.Rows.AsSpan(row * width + offset, area.Width));
+            int row = topEnd + bounds.Height - botStart;
+            sink.RepeatSolidScanline(midFrom, midTo, area.X,
+                rows.Slice(row * width + offset, area.Width), entry.OpaqueMiddle);
+        }
+        for (int y = Math.Max(area.Y, midTo); y < area.Bottom; y++)
+        {
+            int row = y - bounds.Y - botStart + topEnd;
+            sink.Row(y, area.X, rows.Slice(row * width + offset, area.Width));
         }
     }
 
-    bool FillRectBatch(scoped ReadOnlySpan<Rect> rects, in PaintData paint)
+    sealed partial class FillSink
+    {
+        // Already clipped to the target and the band. Called only for mask-free solid SrcOver.
+        // Each scanline has identical coverage; reblend on any destination change (grid lines,
+        // a translucent neighbor, a different background). The exact existing kernels handle misses.
+        public void RepeatSolidScanline(int top, int bottom, int x, ReadOnlySpan<float> coverage, bool allOne)
+        {
+            int height = bottom - top;
+            Pixels += height * coverage.Length;
+            int first = 0, last = coverage.Length;
+            while (first < last && coverage[first] <= 0) first++;
+            while (last > first && coverage[last - 1] <= 0) last--;
+            if (first == last) return;
+            coverage = coverage[first..last];
+            int left = x + first - _ox;
+            int width = coverage.Length;
+            top -= _oy;
+            bottom -= _oy;
+            RasterPixels += width * height;
+            _surface.MarkContent(left, top, width, height);
+            bool bgra = _target.Format == PixelFormat.Bgra8888;
+            if (allOne && _solid.W >= 1f)
+            {
+                uint pixel = ScalarKernels.Pack(ScalarKernels.ToByte(bgra ? _solid.Z : _solid.X),
+                    ScalarKernels.ToByte(_solid.Y), ScalarKernels.ToByte(bgra ? _solid.X : _solid.Z), 255);
+                if (!BitConverter.IsLittleEndian) pixel = System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(pixel);
+                for (int y = top; y < bottom; y++)
+                    MemoryMarshal.Cast<byte, uint>(_target.GetRow(y).Slice(left * 4, width * 4)).Fill(pixel);
+                return;
+            }
+            switch (width)
+            {
+                case 1: RepeatNarrow<uint>(top, bottom, left * 4, bgra, coverage, allOne); break;
+                case 2: RepeatNarrow<ulong>(top, bottom, left * 4, bgra, coverage, allOne); break;
+                default:
+                    // Only the active byte range is compared, including alpha and subpixel edges.
+                    Span<byte> previous = stackalloc byte[BatchMaskWidth * 4];
+                    Span<byte> result = stackalloc byte[BatchMaskWidth * 4];
+                    previous = previous[..(width * 4)];
+                    result = result[..(width * 4)];
+                    for (int y = top; y < bottom; y++)
+                    {
+                        var dst = _target.GetRow(y).Slice(left * 4, width * 4);
+                        if (y != top && dst.SequenceEqual(previous))
+                        {
+                            result.CopyTo(dst);
+                            continue;
+                        }
+                        dst.CopyTo(previous);
+                        if (allOne) Kernels.SrcOverSolidConst(dst, bgra, _solid, 1f);
+                        else Kernels.SrcOverSolid(dst, bgra, _solid, coverage);
+                        dst.CopyTo(result);
+                    }
+                    break;
+            }
+        }
+
+        void RepeatNarrow<T>(int top, int bottom, int offset, bool bgra, ReadOnlySpan<float> coverage, bool allOne)
+            where T : unmanaged, IEquatable<T>
+        {
+            // Already clipped. Advance by the bitmap's actual (possibly padded
+            // or negative) stride, not Width * 4. Two adjacent pixels need not
+            // be aligned to sizeof(ulong). Keep the unmanaged owner alive.
+            var target = _target;
+            int stride = target.RowBytes;
+            int bytes = Unsafe.SizeOf<T>();
+            ref byte first = ref MemoryMarshal.GetReference(target.GetRow(top).Slice(offset, bytes));
+            T previous = default, result = default;
+            for (int y = 0; y < bottom - top; y++)
+            {
+                ref byte pixel = ref Unsafe.Add(ref first, (nint)y * stride);
+                T input = Unsafe.ReadUnaligned<T>(ref pixel);
+                if (y != 0 && input.Equals(previous)) Unsafe.WriteUnaligned(ref pixel, result);
+                else
+                {
+                    previous = input;
+                    var dst = MemoryMarshal.CreateSpan(ref pixel, bytes);
+                    if (allOne) Kernels.SrcOverSolidConst(dst, bgra, _solid, 1f);
+                    else Kernels.SrcOverSolid(dst, bgra, _solid, coverage);
+                    result = Unsafe.ReadUnaligned<T>(ref pixel);
+                }
+            }
+            GC.KeepAlive(target);
+        }
+    }
+
+    const int ColumnBlock = 16;
+
+    // The middle of adjacent thin bars often covers hundreds of rows. Walk
+    // those pixels in scanline order instead of making sixteen strided passes.
+    // Only the common, fully covered Y interval is reordered. Compositing in
+    // each row still visits every contributing rectangle in command order.
+    bool TryColumnBlock(scoped ReadOnlySpan<Rect> rects, FillSink sink)
+    {
+        Span<PixelRect> areas = stackalloc PixelRect[ColumnBlock];
+        Span<Rect> device = stackalloc Rect[ColumnBlock];
+        Span<float> masks = stackalloc float[ColumnBlock * 2];
+        int top = 0, bottom = int.MaxValue, left = int.MaxValue, right = 0;
+        for (int i = 0; i < ColumnBlock; i++)
+        {
+            if (!RectArea(rects[i], true, out var dev, out var a) || a.Width is < 1 or > 2 ||
+                a.Height < 24 || !dev.IsFinite || IsInt(dev.Left) && IsInt(dev.Right)) return false;
+            top = Math.Max(top, a.Y + (dev.Top > a.Y ? 1 : 0));
+            bottom = Math.Min(bottom, a.Bottom - (dev.Bottom < a.Bottom ? 1 : 0));
+            left = Math.Min(left, a.X);
+            right = Math.Max(right, a.Right);
+            if (bottom - top < 24 || right - left > 32) return false;
+            areas[i] = a;
+            device[i] = dev;
+            for (int x = 0; x < a.Width; x++)
+            {
+                float coverage = Overlap(a.X + x, a.X + x + 1, dev.Left, dev.Right);
+                if (!(coverage > 0)) return false;
+                masks[2 * i + x] = coverage;
+            }
+        }
+        Span<float> edge = stackalloc float[2];
+        for (int i = 0; i < ColumnBlock; i++)
+        {
+            var a = areas[i];
+            var dev = device[i];
+            var row = masks.Slice(i * 2, a.Width);
+            int from = a.Y, to = a.Bottom;
+            if (dev.Top > from)
+            {
+                Kernels.Scale(row, Overlap(from, from + 1, dev.Top, dev.Bottom), edge[..a.Width]);
+                sink.Row(from++, a.X, edge[..a.Width]);
+            }
+            if (dev.Bottom < to)
+            {
+                Kernels.Scale(row, Overlap(to - 1, to, dev.Top, dev.Bottom), edge[..a.Width]);
+                sink.Row(--to, a.X, edge[..a.Width]);
+            }
+            if (from < top) sink.RepeatSolidScanline(from, top, a.X, row, false);
+            if (to > bottom) sink.RepeatSolidScanline(bottom, to, a.X, row, false);
+        }
+        sink.ColumnRows(areas, masks, left, right, top, bottom);
+        return true;
+    }
+
+    sealed partial class FillSink
+    {
+        public void ColumnRows(scoped ReadOnlySpan<PixelRect> areas, scoped ReadOnlySpan<float> masks,
+            int left, int right, int top, int bottom)
+        {
+            int bytes = 4 * (right - left);
+            Span<byte> previous = stackalloc byte[128];
+            Span<byte> output = stackalloc byte[128];
+            previous = previous[..bytes];
+            output = output[..bytes];
+            bool bgra = _target.Format == PixelFormat.Bgra8888;
+            foreach (var area in areas)
+            {
+                _surface.MarkContent(area.X - _ox, top - _oy, area.Width, bottom - top);
+                Pixels += (bottom - top) * area.Width;
+                RasterPixels += (bottom - top) * area.Width;
+            }
+            for (int y = top; y < bottom; y++)
+            {
+                var dst = _target.GetRow(y - _oy).Slice((left - _ox) * 4, bytes);
+                if (y != top && dst.SequenceEqual(previous))
+                {
+                    output.CopyTo(dst);
+                    continue;
+                }
+                dst.CopyTo(previous);
+                for (int i = 0; i < areas.Length; i++)
+                {
+                    var a = areas[i];
+                    Kernels.SrcOverSolid(dst.Slice((a.X - left) * 4, a.Width * 4), bgra, _solid, masks.Slice(2 * i, a.Width));
+                }
+                dst.CopyTo(output);
+            }
+        }
+    }
+
+    bool FillRectBatch(scoped ReadOnlySpan<Rect> rects, in PaintData paint, scoped ReadOnlySpan<ushort> ordinals)
     {
         var sink = PrepareSink(paint, null);
         if (sink is null) return true;
         Span<float> horizontal = stackalloc float[32];
         Span<float> scaled = stackalloc float[32];
         var lanes = MemoryMarshal.Cast<float, Vector4>(horizontal);
-        for (int i = 0; i < rects.Length; i++)
+        int length = ordinals.IsEmpty ? rects.Length : ordinals.Length;
+        for (int i = 0; i < length; i++)
         {
             if (i != 0 && !ConsumeDrawBudget()) return false;
-            if (!RectArea(rects[i], true, out var dev, out var area)) continue;
+            // A worst-case bound ensures the grouped loop cannot cross either
+            // work budget. Indirect or tiny runs keep the ordinary loop.
+            if ((i & (ColumnBlock - 1)) == 0 && length - i >= ColumnBlock && ordinals.IsEmpty &&
+                _scheduledBatch is { IndexedColumns: true } && _commandBudget >= ColumnBlock - 1 &&
+                _workBudget - FrameWork >= 2L * ColumnBlock * _state.Clip.Bounds.Height &&
+                TryColumnBlock(rects.Slice(i, ColumnBlock), sink))
+            {
+                _commandBudget -= ColumnBlock - 1;
+                i += ColumnBlock - 1;
+                continue;
+            }
+            ref readonly var rect = ref rects[ordinals.IsEmpty ? i : ordinals[i]];
+            if (!RectArea(rect, true, out var dev, out var area)) continue;
             if (area.Width > horizontal.Length || IsInt(dev.Left) && IsInt(dev.Right))
             {
-                FillRect(rects[i], paint, null, true);
+                FillRect(rect, paint, null, true);
                 continue;
             }
             var left = new Vector4(dev.Left);
@@ -147,7 +357,15 @@ internal sealed partial class RasterContext
             {
                 float vy = Overlap(y, y + 1, dev.Top, dev.Bottom);
                 if (vy <= 0) continue;
-                if (vy == 1f) sink.Row(y, area.X, row);
+                if (vy == 1f && area.Width <= 2 && area.Bottom - y >= 5)
+                {
+                    // Preserve fractional end rows; between them the horizontal
+                    // mask is constant. Destination checks keep overlaps ordered.
+                    int end = area.Bottom - (dev.Bottom < area.Bottom ? 1 : 0);
+                    sink.RepeatSolidScanline(y, end, area.X, row, false);
+                    y = end - 1;
+                }
+                else if (vy == 1f) sink.Row(y, area.X, row);
                 else
                 {
                     var coverage = scaled[..area.Width];

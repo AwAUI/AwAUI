@@ -56,8 +56,10 @@ public sealed partial class LineChart : ChartBase
         hc.Add(ShowGridLines);
         hc.Add(ShowAxes);
         hc.Add(YTickCount);
-        hc.Add(YMin);
-        hc.Add(YMax);
+        hc.Add(YMin.HasValue);
+        hc.Add(YMin.GetValueOrDefault());
+        hc.Add(YMax.HasValue);
+        hc.Add(YMax.GetValueOrDefault());
         hc.Add(MaxRenderPoints);
         hc.Add(Viewport?.XRange.Value);
         hc.Add(Viewport?.YRange.Value);
@@ -147,7 +149,7 @@ public sealed partial class LineChart : ChartBase
             yMax = yr.Max;
         }
 
-        var yRange = ChartScale.ComputeNiceRange(yMin, yMax, YTickCount);
+        var yRange = ChartScale.ComputeNiceRange(yMin, yMax, YTickCount, _cachedRanges.YRange);
         _cachedRanges = (xMin, xMax, yRange);
         _cachedRangesSignature = sig;
         _hasCachedRanges = true;
@@ -202,15 +204,30 @@ public sealed partial class LineChart : ChartBase
             bool area = series.ShowArea && points.Length >= 2;
             bool curve = Smooth && points.Length > 2;
             bool markers = series.ShowMarkers && points.Length is > 0 and <= 2000;
-            // DrawPolyline rejects the entire input on a non-finite point. Keep the original path semantics there.
-            bool pathStroke = points.Length >= 2 && (curve || !finite);
-            var geometry = GetGeometry(si, points, area, curve, pathStroke, plotArea.Bottom);
-            if (geometry.Area is { } fill)
-                dc.FillPath(fill, color.WithAlpha(Math.Clamp(series.AreaOpacity, 0f, 1f)));
-            if (geometry.Line is { } line)
-                dc.StrokePath(line, color, series.LineStroke);
-            else if (points.Length >= 2)
-                dc.DrawPolyline(points, color, series.LineStroke);
+            if (points.Length >= 2)
+            {
+                Paint fill = area ? new Paint(color.WithAlpha(Math.Clamp(series.AreaOpacity, 0f, 1f))) : default;
+                if (!finite)
+                {
+                    // Preserve the legacy path semantics for missing samples.
+                    var builder = _pathBuilder.Clear();
+                    if (curve) builder.AddSmoothCurve(points);
+                    else builder.AddPolyline(points);
+                    var open = builder.ToPath();
+                    if (area)
+                    {
+                        builder.LineTo(points[^1].X, plotArea.Bottom).LineTo(points[0].X, plotArea.Bottom).Close();
+                        dc.FillPath(builder.ToPath(), fill);
+                    }
+                    dc.StrokePath(open, color, series.LineStroke);
+                }
+                else if (curve) dc.DrawSmoothCurve(points, color, series.LineStroke, plotArea.Bottom, fill);
+                else
+                {
+                    if (area) dc.FillArea(points, plotArea.Bottom, fill);
+                    dc.DrawPolyline(points, color, series.LineStroke);
+                }
+            }
             // One nonzero fill keeps overlapping translucent markers at the same opacity.
             if (!markers) continue;
             if (!finite)
@@ -224,42 +241,6 @@ public sealed partial class LineChart : ChartBase
             }
             dc.FillCircleUnion(points, series.MarkerRadius, color);
         }
-    }
-
-    const int CachedSeries = 4;
-    GeometryCache?[]? _geometry;
-
-    sealed class GeometryCache
-    {
-        public Point[] Points = [];
-        public (bool Area, bool Curve, bool PathStroke, float Bottom) Key;
-        public (VectorPath? Area, VectorPath? Line) Paths;
-    }
-
-    (VectorPath? Area, VectorPath? Line) GetGeometry(int index, ReadOnlySpan<Point> points,
-        bool area, bool curve, bool pathStroke, float bottom)
-    {
-        if (!area && !pathStroke) return default;
-        var key = (area, curve, pathStroke, area ? bottom : 0f);
-        GeometryCache? cached = null;
-        if (index < CachedSeries && points.Length <= 2048)
-        {
-            _geometry ??= new GeometryCache?[CachedSeries];
-            cached = _geometry[index] ??= new GeometryCache();
-            // Compare every mapped point: the series may have been mutated in place.
-            if (cached.Key == key && points.SequenceEqual(cached.Points)) return cached.Paths;
-        }
-
-        VectorPath? fill = area ? BuildLinePathInto(_pathBuilder, points, curve, bottom) : null;
-        VectorPath? line = pathStroke ? BuildLinePathInto(_pathBuilder, points, curve, null) : null;
-        if (cached is not null)
-        {
-            if (cached.Points.Length != points.Length) cached.Points = new Point[points.Length];
-            points.CopyTo(cached.Points);
-            cached.Key = key;
-            cached.Paths = (fill, line);
-        }
-        return (fill, line);
     }
 
     protected override void RenderOverlay(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)
@@ -453,38 +434,4 @@ public sealed partial class LineChart : ChartBase
         }
     }
 
-    static VectorPath BuildLinePathInto(PathBuilder pb, ReadOnlySpan<Point> pts, bool smooth, float? closeToBottom)
-    {
-        pb.Clear();
-        pb.MoveTo(pts[0]);
-
-        if (!smooth || pts.Length < 3)
-        {
-            for (int i = 1; i < pts.Length; i++)
-                pb.LineTo(pts[i]);
-        }
-        else
-        {
-            for (int i = 0; i < pts.Length - 1; i++)
-            {
-                Point p0 = i > 0 ? pts[i - 1] : pts[i];
-                Point p1 = pts[i];
-                Point p2 = pts[i + 1];
-                Point p3 = i + 2 < pts.Length ? pts[i + 2] : pts[i + 1];
-
-                var c1 = new Point(p1.X + (p2.X - p0.X) / 6f, p1.Y + (p2.Y - p0.Y) / 6f);
-                var c2 = new Point(p2.X - (p3.X - p1.X) / 6f, p2.Y - (p3.Y - p1.Y) / 6f);
-                pb.CubicTo(c1, c2, p2);
-            }
-        }
-
-        if (closeToBottom is float bottom)
-        {
-            pb.LineTo(pts[pts.Length - 1].X, bottom);
-            pb.LineTo(pts[0].X, bottom);
-            pb.Close();
-        }
-
-        return pb.ToPath();
-    }
 }

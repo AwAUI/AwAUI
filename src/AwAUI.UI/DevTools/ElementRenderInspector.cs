@@ -119,6 +119,16 @@ internal sealed class ElementRenderInspector : RenderInspector, IDisposable
                 foreach (var circle in reader.GetCircleInstances()) bounds = bounds.Union(circle.Bounds);
                 return bounds;
             }
+            case DrawOp.DrawCurve:
+            {
+                var c = reader.Read<DrawCurveCmd>();
+                var box = c.Bounds;
+                if ((c.Parts & CurveFlags.Fill) != 0)
+                    box = Rect.FromLTRB(box.Left, Math.Min(box.Top, c.Baseline), box.Right, Math.Max(box.Bottom, c.Baseline));
+                if ((c.Parts & CurveFlags.Stroke) != 0)
+                    box = box.Union(c.Bounds.Inflate(reader.GetResource<Stroke>(c.StrokeRef).Outset));
+                return box;
+            }
             case DrawOp.DrawLines:
             {
                 var bounds = Rect.Empty;

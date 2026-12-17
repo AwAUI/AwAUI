@@ -35,6 +35,7 @@ public enum DrawOp : byte
     FillCircleUnion = 30,     // FillBatchCmd + Point[]，一次非零填充
 
     // 通用
+    DrawCurve = 31,          // DrawCurveCmd + Point[]，可选面积和描边
     FillPath = 32,
     StrokePath = 33,
     DrawImage = 34,             // DrawImageCmd，Bitmap 在资源表中

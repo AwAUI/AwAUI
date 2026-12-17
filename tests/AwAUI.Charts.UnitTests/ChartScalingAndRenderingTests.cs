@@ -438,7 +438,12 @@ public sealed class ChartScalingAndRenderingTests
         var reader = list.GetReader();
         while (reader.MoveNext())
         {
-            if (reader.Op is DrawOp.StrokePath or DrawOp.DrawPolyline)
+            if (reader.Op == DrawOp.DrawCurve)
+            {
+                var curve = reader.Read<DrawCurveCmd>();
+                if ((curve.Parts & CurveFlags.Stroke) != 0 && curve.Line.IsSolid && curve.Line.Color == color) count++;
+            }
+            else if (reader.Op is DrawOp.StrokePath or DrawOp.DrawPolyline)
             {
                 var paint = reader.Op == DrawOp.DrawPolyline ? reader.Read<DrawPolylineCmd>().Paint : reader.Read<StrokePathCmd>().Paint;
                 if (paint.IsSolid && paint.Color.Equals(color)) count++;
@@ -485,7 +490,12 @@ public sealed class ChartScalingAndRenderingTests
         var reader = list.GetReader();
         while (reader.MoveNext())
         {
-            if (reader.Op == DrawOp.FillPath)
+            if (reader.Op == DrawOp.DrawCurve)
+            {
+                var curve = reader.Read<DrawCurveCmd>();
+                if ((curve.Parts & CurveFlags.Fill) != 0 && curve.Fill.IsSolid && curve.Fill.Color == color) count++;
+            }
+            else if (reader.Op == DrawOp.FillPath)
             {
                 var command = reader.Read<FillPathCmd>();
                 if (command.Paint.IsSolid && command.Paint.Color.Equals(color)) count++;

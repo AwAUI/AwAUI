@@ -28,11 +28,15 @@
   </PropertyGroup>
 
   <!-- The chart suite requires the direct frame writer and the streaming chart. -->
-  <ItemGroup Condition="Exists('$(EngineSrc)/AwAUI.Graphics/DisplayLists/DrawingContext.Batches.cs') And Exists('$(EngineSrc)/AwAUI.Charts/StreamingLineChart.cs')">
+  <PropertyGroup Condition="Exists('$(EngineSrc)/AwAUI.Graphics/DisplayLists/DrawingContext.Batches.cs') And Exists('$(EngineSrc)/AwAUI.Charts/StreamingLineChart.cs')">
+    <DefineConstants>$(DefineConstants);AWAUI_CHART_FRAMES</DefineConstants>
+    <HasChartFrames>true</HasChartFrames>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(HasChartFrames)' == 'true'">
     <ProjectReference Include="$(EngineSrc)/AwAUI.Charts/AwAUI.Charts.csproj" />
   </ItemGroup>
-  <ItemGroup Condition="!Exists('$(EngineSrc)/AwAUI.Graphics/DisplayLists/DrawingContext.Batches.cs') Or !Exists('$(EngineSrc)/AwAUI.Charts/StreamingLineChart.cs')">
-    <Compile Remove="ChartRecordingBenchmarks.cs" />
+  <ItemGroup Condition="'$(HasChartFrames)' != 'true'">
+    <Compile Remove="ChartRecordingBenchmarks.cs;ChartFrameProbe.cs" />
   </ItemGroup>
 
   <!-- Keep the pre-existing benchmarks buildable against a baseline without liquid glass. -->

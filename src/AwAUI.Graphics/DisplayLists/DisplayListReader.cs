@@ -70,6 +70,7 @@ public ref struct DisplayListReader
     {
         DrawOp.FillCircles or DrawOp.FillCircleUnion => InlineItems<FillBatchCmd, Point>(),
         DrawOp.DrawPolyline => InlineItems<DrawPolylineCmd, Point>(),
+        DrawOp.DrawCurve => InlineItems<DrawCurveCmd, Point>(),
         _ => throw new InvalidOperationException(),
     };
 

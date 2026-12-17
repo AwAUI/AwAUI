@@ -22,6 +22,8 @@ public class PrimitiveBatchTests
             dc.FillRects(rects, Color.Black);
             dc.FillCircles(points, 3, Color.White);
             dc.DrawPolyline(points, Color.White, stroke);
+            dc.DrawSmoothCurve(points, Color.White, stroke, 50, Color.Black);
+            dc.FillArea(points, 32, Color.White);
             dc.FillCircles(dots);
             dc.FillCircleUnion(points, 4, Color.Black);
             dc.FillRoundRects(rects, 2, Color.White);
@@ -33,6 +35,51 @@ public class PrimitiveBatchTests
         for (int i = 0; i < 100; i++) Record();
         long delta = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(0L, delta);
+    }
+
+    [Fact]
+    public void Spline_bounds_include_overshoot_and_fill_baseline_and_storage_is_owned()
+    {
+        Point[] knots = [new(2, 9), new(5, 1), new(8, 1), new(11, 9)];
+        var stroke = new Stroke(2);
+        using var dc = new DrawingContext();
+        dc.DrawSmoothCurve(knots, Color.Black, stroke, 40, Color.White);
+        var list = dc.Finish();
+        var original = knots.ToArray();
+        Array.Clear(knots);
+        Assert.Equal(1, list.CommandCount);
+        Assert.Same(stroke, Assert.Single(list.Resources));
+        Assert.True(list.Bounds.Top < 1 - stroke.Outset);
+        Assert.Equal(40f, list.Bounds.Bottom, 4);
+        var reader = list.GetReader();
+        Assert.True(reader.MoveNext());
+        Assert.Equal(DrawOp.DrawCurve, reader.Op);
+        Assert.True(reader.GetPoints().SequenceEqual(original));
+    }
+
+    [Fact]
+    public void Curves_reject_invalid_input_and_oversized_splines_preserve_an_open_stroke()
+    {
+        using var dc = new DrawingContext();
+        var stroke = new Stroke(2);
+        dc.DrawSmoothCurve([new(0, 0), new(float.NaN, 1), new(3, 4)], Color.Black, stroke);
+        dc.FillArea([new(0, 1), new(2, 3)], float.PositiveInfinity, Color.Black);
+        dc.FillArea([new(0, 1)], 2, Color.White, true);
+        Point[] points = Enumerable.Range(0, 34000).Select(i => new Point(i, i % 11)).ToArray();
+        dc.DrawSmoothCurve(points, Color.Black, stroke, 90, Color.White);
+        var list = dc.Finish();
+        Assert.Equal(2, list.CommandCount);
+        var reader = list.GetReader();
+        Assert.True(reader.MoveNext());
+        Assert.Equal(DrawOp.FillPath, reader.Op);
+        var area = reader.GetResource<VectorPath>(reader.Read<FillPathCmd>().PathRef);
+        Assert.Equal(PathVerb.Close, area.Verbs[^1]);
+        Assert.True(reader.MoveNext());
+        Assert.Equal(DrawOp.StrokePath, reader.Op);
+        var open = reader.GetResource<VectorPath>(reader.Read<StrokePathCmd>().PathRef);
+        Assert.Equal(PathVerb.Cubic, open.Verbs[^1]);
+        Assert.Equal(points[^1], open.Points[^1]);
+        Assert.Equal(open.Points.Length + 2, area.Points.Length);
     }
 
     [Fact]

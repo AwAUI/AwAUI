@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using AwAUI.Graphics;
 
 namespace AwAUI.Render.Raster;
@@ -28,7 +29,7 @@ internal static class Stroker
     /// </param>
     /// <returns>虚线是否按要求生效（超出 <see cref="MaxDashPieces"/> 时改为实线，返回 false）。</returns>
     public static bool Stroke(IReadOnlyList<Polyline> lines, Stroke stroke, float tolerance, PolyList output, CullRect? cull = null,
-        List<Vector2>? pointsScratch = null)
+        List<Vector2>? pointsScratch = null, List<Vector2>? directionsScratch = null)
     {
         bool dashed = true;
         IReadOnlyList<Polyline> pieces = lines;
@@ -57,20 +58,35 @@ internal static class Stroker
                 continue;
             }
             if (closed && pts.Count == 2) closed = false; // 来回两点的闭合路径按开放处理
-            if (closed) StrokeClosed(pts, hw, stroke, tolerance, output, ref arcBudget);
-            else StrokeOpen(pts, hw, stroke, tolerance, output, ref arcBudget);
+            if (closed) StrokeClosed(pts, hw, stroke, tolerance, output, ref arcBudget, directionsScratch);
+            else StrokeOpen(pts, hw, stroke, tolerance, output, ref arcBudget, directionsScratch);
         }
         return dashed;
     }
 
     static Vector2 Normal(Vector2 d) => new(-d.Y, d.X);
 
-    static void StrokeOpen(List<Vector2> p, float hw, Stroke s, float tol, PolyList o, ref int budget)
+    // Direction storage belongs to the raster context, not the physical
+    // thread that happens to run this band. Cap retained storage at 64 KiB.
+    static Span<Vector2> Directions(int length, List<Vector2>? scratch, out Vector2[]? rented)
+    {
+        if (scratch is null || length > 8192)
+            return rented = ArrayPool<Vector2>.Shared.Rent(length);
+        rented = null;
+        if (scratch.Count < length)
+            CollectionsMarshal.SetCount(scratch, (int)BitOperations.RoundUpToPowerOf2((uint)length));
+        return CollectionsMarshal.AsSpan(scratch)[..length];
+    }
+
+    static void StrokeOpen(List<Vector2> p, float hw, Stroke s, float tol, PolyList o, ref int budget,
+        List<Vector2>? scratch)
     {
         int n = p.Count;
         // 方向数组逐条折线复用（池化；展开期间只有本条折线在使用）
-        var rented = ArrayPool<Vector2>.Shared.Rent(n - 1);
-        var d = rented;
+        // Grid and axis segments need only one direction. Avoid creating
+        // ArrayPool thread-local buckets when a new worker picks up a band.
+        Vector2[]? rented = null;
+        Span<Vector2> d = n <= 33 ? stackalloc Vector2[n - 1] : Directions(n - 1, scratch, out rented);
         try
         {
             for (int i = 0; i < n - 1; i++) d[i] = Vector2.Normalize(p[i + 1] - p[i]);
@@ -84,15 +100,59 @@ internal static class Stroker
         }
         finally
         {
-            ArrayPool<Vector2>.Shared.Return(rented);
+            if (rented is not null) ArrayPool<Vector2>.Shared.Return(rented);
         }
     }
 
-    static void StrokeClosed(List<Vector2> p, float hw, Stroke s, float tol, PolyList o, ref int budget)
+    // Use the ordinary open-stroke join/cap kernels on a linked interval of a
+    // retained line. Directions always point forward, including on the return side.
+    internal static void AppendOpenSide(ReadOnlySpan<Vector2> line, ReadOnlySpan<int> ends,
+        int first, int end, Stroke stroke, bool backward, PolyList output, Span<int> offsets)
+    {
+        float hw = stroke.Width * .5f;
+        const float tol = Flattener.DefaultTolerance;
+        // RetainedCurve bounds both the sample count and stroke radius so even
+        // the worst case of round joins cannot exhaust the global arc budget.
+        int budget = MaxArcPoints;
+        int step = backward ? -1 : 1;
+        int start = ends[first] - 1;
+        int stop = end == ends.Length ? line.Length : ends[end] - 1;
+        int i = backward ? stop - 1 : start;
+        Vector2 direction = default;
+        if (backward && stop < line.Length) direction = Vector2.Normalize(line[stop] - line[stop - 1]);
+        if (!backward && start > 0) direction = Vector2.Normalize(line[start] - line[start - 1]);
+        for (int k = backward ? end - 1 : first; k >= first && k < end; k += step)
+        {
+            if (!backward) offsets[k] = output.PointCount;
+            int count = k + 1 < ends.Length ? ends[k + 1] - ends[k] : 1;
+            for (int j = 0; j < count; j++, i += step)
+            {
+                if (!backward)
+                {
+                    if (i == line.Length - 1) { Cap(output, line[i], direction, hw, stroke.Cap, tol, ref budget); continue; }
+                    var next = Vector2.Normalize(line[i + 1] - line[i]);
+                    if (i == 0) output.Add(line[i] + Normal(next) * hw);
+                    else Join(output, line[i], direction, next, hw, stroke, tol, ref budget);
+                    direction = next;
+                }
+                else
+                {
+                    if (i == 0) { Cap(output, line[i], -direction, hw, stroke.Cap, tol, ref budget); continue; }
+                    var prev = Vector2.Normalize(line[i] - line[i - 1]);
+                    if (i != line.Length - 1) Join(output, line[i], -direction, -prev, hw, stroke, tol, ref budget);
+                    direction = prev;
+                }
+            }
+            if (backward) offsets[k] = output.PointCount;
+        }
+    }
+
+    static void StrokeClosed(List<Vector2> p, float hw, Stroke s, float tol, PolyList o, ref int budget,
+        List<Vector2>? scratch)
     {
         int n = p.Count;
-        var rented = ArrayPool<Vector2>.Shared.Rent(n);
-        var d = rented;
+        Vector2[]? rented = null;
+        Span<Vector2> d = n <= 32 ? stackalloc Vector2[n] : Directions(n, scratch, out rented);
         try
         {
             for (int i = 0; i < n; i++) d[i] = Vector2.Normalize(p[(i + 1) % n] - p[i]);
@@ -104,7 +164,7 @@ internal static class Stroker
         }
         finally
         {
-            ArrayPool<Vector2>.Shared.Return(rented);
+            if (rented is not null) ArrayPool<Vector2>.Shared.Return(rented);
         }
     }
 

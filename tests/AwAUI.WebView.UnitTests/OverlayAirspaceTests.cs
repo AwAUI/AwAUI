@@ -129,6 +129,49 @@ public sealed class OverlayAirspaceTests
     }
 
     [Fact]
+    public async Task Transparent_pointer_events_none_backdrop_only_freezes_when_menu_card_overlaps_webview()
+    {
+        var backend = new HeadlessWebViewBackend();
+        var controller = new WebViewController();
+        var scene = new OverlayTestScene(backend, controller);
+        var (platform, window, host) = CreateTestHost(scene);
+        try
+        {
+            await DrainUntil(platform, host, () => controller.State == WebViewState.Ready);
+            var slot = Assert.Single(window.NativeViewHostManager.ActiveSlots);
+            Assert.True(slot.LastLayout?.IsVisible);
+
+            // 全屏透明 pointer-events:none 遮罩 + 不与 WebView 相交的菜单卡片：不应触发冻结
+            scene.ShowNonOverlappingMenuBackdrop.Value = true;
+            platform.RunFrame();
+            host.RunFrame();
+
+            Assert.False(controller.IsAutoFrozenByOverlay);
+            Assert.False(controller.IsFrozenToSnapshot);
+            Assert.True(slot.LastLayout?.IsVisible);
+
+            // 切换到与 WebView 相交的菜单卡片：应自动触发快照冻结
+            scene.ShowNonOverlappingMenuBackdrop.Value = false;
+            scene.ShowOverlappingMenuBackdrop.Value = true;
+            await DrainUntil(platform, host, () => controller.IsAutoFrozenByOverlay && controller.IsFrozenToSnapshot && slot.LastLayout is { IsVisible: false });
+
+            Assert.True(controller.IsAutoFrozenByOverlay);
+            Assert.True(controller.IsFrozenToSnapshot);
+            Assert.False(slot.LastLayout?.IsVisible);
+
+            // 关闭后恢复原生视图
+            scene.ShowOverlappingMenuBackdrop.Value = false;
+            await DrainUntil(platform, host, () => !controller.IsAutoFrozenByOverlay && !controller.IsFrozenToSnapshot && slot.LastLayout is { IsVisible: true });
+            Assert.True(slot.LastLayout?.IsVisible);
+        }
+        finally
+        {
+            controller.Dispose();
+            host.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task AutoFreezeOnOverlay_false_keeps_native_view_active_while_reporting_occlusion()
     {
         var backend = new HeadlessWebViewBackend();
@@ -269,6 +312,8 @@ public sealed class OverlayAirspaceTests
         public bool AutoFreeze { get; set; } = true;
         public State<bool> ShowModal { get; } = new(false);
         public State<bool> ShowCornerPopover { get; } = new(false);
+        public State<bool> ShowNonOverlappingMenuBackdrop { get; } = new(false);
+        public State<bool> ShowOverlappingMenuBackdrop { get; } = new(false);
 
         protected override Node Build()
         {
@@ -303,6 +348,44 @@ public sealed class OverlayAirspaceTests
                     Children =
                     [
                         new Div { Style = "position: fixed; left: 500px; top: 400px; width: 120px; height: 60px; background-color: #222;" },
+                    ],
+                });
+            }
+
+            if (ShowNonOverlappingMenuBackdrop.Value)
+            {
+                children.Add(new Portal
+                {
+                    ZOrder = OverlayZOrder.Default,
+                    Children =
+                    [
+                        new Div
+                        {
+                            Style = "position: fixed; inset: 0; background: transparent; pointer-events: none;",
+                            Children =
+                            [
+                                new Div { Style = "position: fixed; left: 420px; top: 80px; width: 160px; height: 120px; background-color: #252526; pointer-events: auto;" },
+                            ],
+                        },
+                    ],
+                });
+            }
+
+            if (ShowOverlappingMenuBackdrop.Value)
+            {
+                children.Add(new Portal
+                {
+                    ZOrder = OverlayZOrder.Default,
+                    Children =
+                    [
+                        new Div
+                        {
+                            Style = "position: fixed; inset: 0; background: transparent; pointer-events: none;",
+                            Children =
+                            [
+                                new Div { Style = "position: fixed; left: 100px; top: 80px; width: 160px; height: 120px; background-color: #252526; pointer-events: auto;" },
+                            ],
+                        },
                     ],
                 });
             }

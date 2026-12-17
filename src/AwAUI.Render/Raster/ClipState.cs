@@ -314,6 +314,7 @@ internal sealed class ClipState
 internal sealed class MaskSink : CoverageSink
 {
     float[] _mask = Array.Empty<float>();
+    int _offset;
     PixelRect _rect;
     ClipState? _multiplyBy;
 
@@ -321,16 +322,16 @@ internal sealed class MaskSink : CoverageSink
 
     public MaskSink(float[] mask, PixelRect rect, ClipState? multiplyBy) => Reset(mask, rect, multiplyBy);
 
-    public MaskSink Reset(float[] mask, PixelRect rect, ClipState? multiplyBy = null)
+    public MaskSink Reset(float[] mask, PixelRect rect, ClipState? multiplyBy = null, int offset = 0)
     {
-        _mask = mask; _rect = rect; _multiplyBy = multiplyBy;
+        _mask = mask; _offset = offset; _rect = rect; _multiplyBy = multiplyBy;
         return this;
     }
 
     public override void Row(int y, int x, Span<float> coverage)
     {
         _multiplyBy?.Apply(y, x, coverage);
-        coverage.CopyTo(new Span<float>(_mask, (y - _rect.Y) * _rect.Width + (x - _rect.X), coverage.Length));
+        coverage.CopyTo(new Span<float>(_mask, _offset + (y - _rect.Y) * _rect.Width + (x - _rect.X), coverage.Length));
     }
 }
 

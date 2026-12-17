@@ -139,6 +139,29 @@ public sealed class PathBuilder
         return Close();
     }
 
+    public PathBuilder AddSmoothCurve(scoped ReadOnlySpan<Point> points)
+    {
+        if (points.Length < 3) return AddPolyline(points);
+        MoveTo(points[0]);
+        for (int i = 0; i < points.Length - 1; i++)
+        {
+            var (c1, c2) = SmoothControls(points, i);
+            CubicTo(c1, c2, points[i + 1]);
+        }
+        return this;
+    }
+
+    /// <summary>Catmull-Rom control points for the cubic from knot i to knot i + 1.</summary>
+    public static (Point C1, Point C2) SmoothControls(scoped ReadOnlySpan<Point> points, int i)
+    {
+        var a = points[i];
+        var b = points[i + 1];
+        var prev = i == 0 ? a : points[i - 1];
+        var next = i + 2 == points.Length ? b : points[i + 2];
+        return (new Point(a.X + (b.X - prev.X) / 6f, a.Y + (b.Y - prev.Y) / 6f),
+            new Point(b.X - (next.X - a.X) / 6f, b.Y - (next.Y - a.Y) / 6f));
+    }
+
     public PathBuilder AddPolyline(scoped ReadOnlySpan<Point> points)
     {
         if (points.IsEmpty) return this;

@@ -37,6 +37,17 @@ internal sealed class PolyList
         _points[PointCount++] = p;
     }
 
+    // Bulk copy a range from another polygon into the current contour.
+    public void AppendPoints(scoped ReadOnlySpan<Vector2> points)
+    {
+        if (points.IsEmpty) return;
+        if (ContourCount == 0) BeginContour();
+        int end = checked(PointCount + points.Length);
+        if (end > _points.Length) Array.Resize(ref _points, Math.Max(end, _points.Length * 2));
+        points.CopyTo(_points.AsSpan(PointCount));
+        PointCount = end;
+    }
+
     public ReadOnlySpan<Vector2> Contour(int index)
     {
         int start = _starts[index];

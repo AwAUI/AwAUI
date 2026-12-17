@@ -10,6 +10,45 @@ namespace AwAUI.RenderTests;
 
 public sealed class PrimitiveBatchRenderTests
 {
+    [Fact]
+    public void Retained_edge_groups_recheck_join_closure_and_changed_contour_length()
+    {
+        var poly = new PolyList();
+        var index = new Rasterizer.EdgeIndex();
+        var win = new PixelRect(0, 0, 256, 160);
+        foreach (int count in new[] { 251, 251, 193, 255, 256, 257, 257 })
+        {
+            poly.Clear();
+            poly.BeginContour();
+            for (int i = 0; i < count; i++) poly.Add(new Vector2(i, (i * 13) % 160));
+            Assert.True(index.Prepare(poly, win));
+            Assert.True(index.Prepare(poly, win));
+            Assert.Equal((count + 63) / 64, index.ReusedGroups);
+            poly.Clear();
+            poly.BeginContour();
+            for (int i = 0; i < count; i++)
+                poly.Add(new Vector2(i, i is 0 or 64 ? 112.25f : (i * 13) % 160));
+            Assert.True(index.Prepare(poly, win));
+            Assert.True(index.ReusedGroups > 0);
+            for (int y = 0; y < win.Height; y += 16)
+            {
+                var bits = index.Band(y);
+                for (int i = 0; i < bits.Length * 64; i++)
+                {
+                    bool expected = false;
+                    if (i < count)
+                    {
+                        float a = poly.Points[i].Y, b = poly.Points[(i + 1) % count].Y;
+                        expected = a != b && MathF.Min(a, b) < y + 16 && MathF.Max(a, b) > y;
+                    }
+                    Assert.Equal(expected, (bits[i >> 6] & (1UL << (i & 63))) != 0);
+                }
+            }
+        }
+        Assert.True(index.Prepare(poly, new PixelRect(0, 3, 256, 157)));
+        Assert.Equal(0, index.ReusedGroups);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -77,6 +116,59 @@ public sealed class PrimitiveBatchRenderTests
             return bitmap.ToRgbaUnpremultiplied();
         }
         Assert.True(Record(false).AsSpan().SequenceEqual(Record(true)));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Spline_area_matches_explicit_cubics_with_clipping_and_group_opacity(bool transform, bool dashed)
+    {
+        using var backend = new SoftwareRenderBackend { RasterThreads = 1 };
+        using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(64, 64), 1);
+        byte[] Render(bool inline)
+        {
+            using var dc = new DrawingContext();
+            if (transform)
+            {
+                dc.ClipRoundRect(new RoundRect(new Rect(3, 2, 54, 48), 7));
+                dc.Transform(Matrix3x2.CreateScale(1.15f, .85f) * Matrix3x2.CreateRotation(.18f));
+            }
+            dc.PushLayer(new LayerOptions(.55f));
+            Scenes.DrawSplineArea(dc, inline, 3.125f, dashed);
+            dc.PopLayer();
+            target.Render(dc.Finish(), new RenderOptions(Color.White));
+            return target.Bitmap.ToRgbaUnpremultiplied();
+        }
+        var expected = Render(false);
+        Assert.Contains(expected, b => b != 255);
+        Assert.True(expected.AsSpan().SequenceEqual(Render(true)));
+    }
+
+    [Theory]
+    [InlineData(1, 255)]
+    [InlineData(2, 119)]
+    [InlineData(7, 255)]
+    [InlineData(20, 119)]
+    public void Rounded_bar_bodies_reblend_when_the_background_changes(int width, int alpha)
+    {
+        using var backend = new SoftwareRenderBackend { RasterThreads = 1 };
+        using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(208, 168), 1);
+        byte[] Render(bool batch)
+        {
+            using var dc = new DrawingContext();
+            dc.ClipRect(new Rect(4, 22, 172, 117), false);
+            for (int y = 0; y < 160; y += 3)
+                dc.FillRect(new Rect(y % 7, y, 180, 1), Color.FromRgba(18, (byte)y, 105, 223));
+            var color = Color.FromRgba(211, 28, 90, (byte)alpha);
+            Rect[] bars = Enumerable.Range(0, 24).Select(i => new Rect(2 + i * (width - .25f), i * 1.5f, width, 144 - i)).ToArray();
+            if (batch) dc.FillRoundRects(bars, 2, color);
+            else foreach (var bar in bars) dc.FillRoundRect(new RoundRect(bar, 2), color);
+            target.Render(dc.Finish(), new RenderOptions(Color.White));
+            return target.Bitmap.ToRgbaUnpremultiplied();
+        }
+        Assert.True(Render(false).AsSpan().SequenceEqual(Render(true)));
     }
 
     [Theory]

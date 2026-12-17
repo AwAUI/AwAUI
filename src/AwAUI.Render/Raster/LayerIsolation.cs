@@ -125,6 +125,13 @@ internal static class LayerIsolation
                 case DrawOp.FillRoundRects:
                 case DrawOp.FillRects:
                 case DrawOp.FillCircles: mode = reader.Read<FillBatchCmd>().Paint.BlendMode; break;
+                case DrawOp.DrawCurve:
+                {
+                    var c = reader.Read<DrawCurveCmd>();
+                    if ((c.Parts & CurveFlags.Fill) != 0 && ReadsDestination(c.Fill.BlendMode)) Mark();
+                    if ((c.Parts & CurveFlags.Stroke) != 0 && ReadsDestination(c.Line.BlendMode)) Mark();
+                    continue;
+                }
                 case DrawOp.DrawLines:
                 case DrawOp.DrawPolyline: mode = reader.Read<DrawPolylineCmd>().Paint.BlendMode; break;
                 case DrawOp.FillRect: mode = reader.Read<FillRectCmd>().Paint.BlendMode; break;

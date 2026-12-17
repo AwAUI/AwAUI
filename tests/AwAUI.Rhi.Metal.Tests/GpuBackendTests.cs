@@ -17,6 +17,35 @@ public class GpuBackendTests
     public GpuBackendTests(ITestOutputHelper output) => _output = output;
 
     [MetalFact]
+    public void Smooth_area_preserves_open_stroke_and_saved_frame_across_deferred_masks()
+    {
+        lock (MetalTestSupport.Lock)
+        {
+            using var target = (GpuRenderTarget)MetalTestSupport.Backend.CreateOffscreenTarget(new PixelSize(64, 64), 1);
+            byte[] Render(DisplayList list)
+            {
+                target.Render(list, new RenderOptions(Color.White));
+                target.WaitForGpu();
+                using var image = Read(target);
+                return image.ToRgbaUnpremultiplied();
+            }
+            DisplayList Record(bool inline, int offset) => Scene(dc =>
+            {
+                Scenes.DrawSplineArea(dc, inline, offset);
+                dc.Translate(1, 3);
+                Scenes.DrawSplineArea(dc, inline, -offset - 5, dashed: true);
+            });
+            var saved = Record(true, 0);
+            var first = Render(saved);
+            var changed = Render(Record(true, 7));
+            Assert.False(first.AsSpan().SequenceEqual(changed));
+            Assert.True(first.AsSpan().SequenceEqual(Render(Record(false, 0))));
+            Assert.True(changed.AsSpan().SequenceEqual(Render(Record(false, 7))));
+            Assert.True(first.AsSpan().SequenceEqual(Render(saved)));
+        }
+    }
+
+    [MetalFact]
     public void Deferred_masks_keep_separate_dashes_and_unions_across_frames()
     {
         lock (MetalTestSupport.Lock)

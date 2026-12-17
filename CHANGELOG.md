@@ -2,6 +2,18 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.23] - 2026-12-17
+
+### 性能与内存
+
+- **折线/平滑曲线保留与共享轮廓**：新增 `DrawingContext` 曲线批量录制与 `RetainedCurve` / `RetainedPrimitives` 共享轮廓缓存，`LineChart`、GPU `FrameRecorder` 与软件光栅共享轮廓几何并复用本地采样容量，消除预热后稳态帧的托管分配。
+- **直角柱按列索引与自适应条带调度**：软件光栅新增直角柱列索引、扫描行重复像素复用与基于耗时的自适应并行条带调度，大幅降低密集柱图与多标记场景的帧耗时并避免线程池锁竞争与重复裁剪分配（新增 `ChartFrameProbe` 与 `ChartAdaptiveResults.md` / `ChartDispatchResults.md` 基准记录）。
+
+### 修复与改进
+
+- **WebView 弹出层闪烁修复**：调整 `UIHost` 帧渲染与原生子视图同步时序，确保弹出层出现或消失首帧先完成新画面提交再同步原生视图显隐/截图冻结，避免原生 WebView 周边右键弹出菜单时的 1 帧白闪或画面跳动；补充 `OverlayAirspaceTests` 对透明 `pointer-events: none` 背景与局部重叠菜单的回归测试。
+- **macOS WKWebView 不透明背景与滚动合成优化**：在 `MacWebViewBackend` / `WebKitObjC` 中设置原生 `underPageBackgroundColor` 并在不透明背景时启用 `drawsBackground = YES`，改善 macOS 上复杂网页与扩展 WebView 的滚动流畅度与超滚背景一致性。
+
 ## [0.2.22] - 2026-12-17
 
 ### 新增

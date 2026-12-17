@@ -30,7 +30,7 @@ internal abstract class CoverageSink
 /// （font-rs / tiny-skia 的思路）。结果与采样方式无关；支持非零与奇偶规则。
 /// 按水平条带处理，内存占用与形状高度无关。
 /// </summary>
-internal sealed unsafe class Rasterizer
+internal sealed unsafe partial class Rasterizer
 {
     const int BandHeight = 16;
 
@@ -77,11 +77,17 @@ internal sealed unsafe class Rasterizer
     /// window 外的几何按贴边处理（对面积累积而言等价），所以 window 必须包含 clip 内像素依赖的全部几何（clip ⊆ window 即可）。
     /// </para>
     /// </summary>
-    public void Fill(PolyList poly, FillRule rule, bool antiAlias, PixelRect clip, PixelRect window, CoverageSink sink)
+    public void Fill(PolyList poly, FillRule rule, bool antiAlias, PixelRect clip, PixelRect window, CoverageSink sink,
+        int column = 0, float[]? carry = null, EdgeIndex? index = null)
     {
-        if (!poly.TryGetBounds(out float l, out float t, out float r, out float b)) return;
-        if (float.IsNaN(l) || float.IsNaN(r) || float.IsNaN(t) || float.IsNaN(b)) return;
-        var win = PixelRect.RoundOut(Rect.FromLTRB(l, t, r, b)).Intersect(window);
+        PixelRect win;
+        if (index is not null) win = index.Window;
+        else
+        {
+            if (!poly.TryGetBounds(out float l, out float t, out float r, out float b)) return;
+            if (float.IsNaN(l) || float.IsNaN(r) || float.IsNaN(t) || float.IsNaN(b)) return;
+            win = PixelRect.RoundOut(Rect.FromLTRB(l, t, r, b)).Intersect(window);
+        }
         var area = win.Intersect(clip);
         if (area.IsEmpty) return;
 
@@ -100,11 +106,12 @@ internal sealed unsafe class Rasterizer
         bool nonZero = rule == FillRule.NonZero;
         // 跨 ≥ 6 个条带（≥ 192 设备像素）且点数 ≥ 32 时按条带分桶（O(E + B) 两遍计数排序），
         // 保证每条带内边按原始轮廓序访问（与逐条带全扫逐位一致）；小形状直接顺序扫描避免分桶缓冲写入。
-        bool useBinning = bands >= 6 && poly.PointCount >= 32;
-        if (useBinning)
+        // Long contours amortize the edge index even on a short dirty strip.
+        bool useBinning = bands >= 6 && poly.PointCount >= 32 || bands >= 3 && poly.PointCount >= 512;
+        if (useBinning && index is null)
         {
             int edgeCap = poly.PointCount;
-            if (_bandEdgeBuf.Length < edgeCap) _bandEdgeBuf = new BandEdge[Math.Max(edgeCap, 64)];
+            if (_bandEdgeBuf.Length < edgeCap) _bandEdgeBuf = new BandEdge[EdgeCapacity(edgeCap, 64)];
             if (_bandCounts.Length < bands)
             {
                 int bCap = Math.Max(bands, 32);
@@ -172,7 +179,17 @@ internal sealed unsafe class Rasterizer
             }
             _bandStarts[bands] = offset;
 
-            if (_bandIndices.Length < totalSpans) _bandIndices = new int[Math.Max(totalSpans, 128)];
+            // For a union of many small contours, the number of references
+            // varies with the band picked up by this worker. Use the full
+            // geometry as a bounded floor, independent of that first band.
+            if (_bandIndices.Length < totalSpans)
+            {
+                int reserve = poly.ContourCount >= 128 ? Math.Min(edgeCap, 16384) : 0;
+                // A worker can take a denser strip next frame. For a long
+                // contour, keep room for at least one index per input edge.
+                int minimum = Math.Min(edgeCap, 8192);
+                _bandIndices = new int[Math.Max(Math.Max(reserve, minimum), EdgeCapacity(totalSpans, 128))];
+            }
             fixed (BandEdge* edgePtr = _bandEdgeBuf)
             fixed (int* cursorsPtr = _bandCursors)
             fixed (int* indicesPtr = _bandIndices)
@@ -218,7 +235,7 @@ internal sealed unsafe class Rasterizer
                         int from = Math.Max(0, rMin);
                         int to = Math.Min(Math.Min(_width, rMax + 1), outTo);
                         if (to <= outFrom || from >= to) continue;
-                        EmitRow(y, i, i * _stride, from, to, outFrom, win.X, nonZero, antiAlias, sink, accPtr, rowPtr, blocksPtr);
+                        EmitRow(y, i, i * _stride, from, to, outFrom, win.X, nonZero, antiAlias, sink, accPtr, rowPtr, blocksPtr, column - win.X, carry);
                     }
                 }
             }
@@ -238,20 +255,24 @@ internal sealed unsafe class Rasterizer
                 for (int i = 0; i < rows; i++) { rowMinPtr[i] = int.MaxValue; rowMaxPtr[i] = int.MinValue; }
                 new Span<ulong>(blocksPtr, _blockWords * rows).Clear();
 
-                // 只处理与本条带相交的边
-                for (int c = 0; c < poly.ContourCount; c++)
+                if (index is not null)
+                    AddIndexedEdges(index, poly.Points, win.X, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
+                else
                 {
-                    var contour = poly.Contour(c);
-                    int n = contour.Length;
-                    if (n < 2) continue;
-                    fixed (Vector2* pts = contour)
+                    for (int c = 0; c < poly.ContourCount; c++)
                     {
-                        for (int i = 0; i < n; i++)
+                        var contour = poly.Contour(c);
+                        int n = contour.Length;
+                        if (n < 2) continue;
+                        fixed (Vector2* pts = contour)
                         {
-                            var p0 = pts[i];
-                            var p1 = i + 1 < n ? pts[i + 1] : pts[0];
-                            if (Math.Max(p0.Y, p1.Y) > bandTop && Math.Min(p0.Y, p1.Y) < bandBottom)
-                                AddLine(p0.X - win.X, p0.Y, p1.X - win.X, p1.Y, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
+                            for (int i = 0; i < n; i++)
+                            {
+                                var p0 = pts[i];
+                                var p1 = i + 1 < n ? pts[i + 1] : pts[0];
+                                if (Math.Max(p0.Y, p1.Y) > bandTop && Math.Min(p0.Y, p1.Y) < bandBottom)
+                                    AddLine(p0.X - win.X, p0.Y, p1.X - win.X, p1.Y, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
+                            }
                         }
                     }
                 }
@@ -265,7 +286,7 @@ internal sealed unsafe class Rasterizer
                     int from = Math.Max(0, rMin);
                     int to = Math.Min(Math.Min(_width, rMax + 1), outTo);   // 最后一个被写入的单元之后累积值回到 0
                     if (to <= outFrom || from >= to) continue;
-                    EmitRow(y, i, i * _stride, from, to, outFrom, win.X, nonZero, antiAlias, sink, accPtr, rowPtr, blocksPtr);
+                    EmitRow(y, i, i * _stride, from, to, outFrom, win.X, nonZero, antiAlias, sink, accPtr, rowPtr, blocksPtr, column - win.X, carry);
                 }
             }
         }
@@ -281,7 +302,7 @@ internal sealed unsafe class Rasterizer
     /// 累积按单元顺序逐个相加，与一次处理整行完全相同，所以逐位一致。
     /// </summary>
     void EmitRow(int y, int row, int baseIdx, int from, int to, int outFrom, int originX, bool nonZero, bool antiAlias, CoverageSink sink,
-        float* accPtr, float* rowPtr, ulong* blocksPtr)
+        float* accPtr, float* rowPtr, ulong* blocksPtr, int column, float[]? carry)
     {
         float acc = 0;
         int x = from;
@@ -293,6 +314,15 @@ internal sealed unsafe class Rasterizer
             int end = Math.Min(((x >> 4) + 1) << 4, to);
             while (end < to && Touched(rowBlocks, end >> 4) == dense)
                 end = Math.Min(end + SparseBlock, to);
+            // On a warm-up replay the checkpoint can fall inside a run. Keep
+            // the normal SIMD run intact and sum only its prefix, in cell order.
+            if (column > x && column < end && carry is not null)
+            {
+                float prefix = acc;
+                if (dense)
+                    for (int k = x; k < column; k++) prefix += accPtr[baseIdx + k];
+                carry[y] = prefix;
+            }
             if (!dense)
             {
                 // 没有写入过的块全为 0：累积值不变，覆盖率恒定
@@ -320,12 +350,27 @@ internal sealed unsafe class Rasterizer
                     for (int k = 0; k < len; k++) acc += cellBase[k];
                 }
             }
+            if (column == end && carry is not null) carry[y] = acc;
             x = end;
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static bool Touched(ulong* rowBlocks, int block) => (rowBlocks[block >> 6] & (1UL << (block & 63))) != 0;
+
+    // Small animated changes frequently add just one edge or bin entry. Leave
+    // headroom for the next sample, bounded even for exceptionally large paths.
+    static int EdgeCapacity(int required, int minimum) =>
+        Math.Max(minimum, required + Math.Min(required >> 2, Math.Min(4096, Array.MaxLength - required)));
+
+    // Grid strokes use the full shape window even when clipped to a narrow
+    // column. A helper may see its first job long after the target warmed up.
+    internal void ReserveGridWidth(int width)
+    {
+        EnsureBuffers((width + 2) * BandHeight, width);
+        int words = ((width + 2) + SparseBlock * 64 - 1) / (SparseBlock * 64);
+        if (_blocks.Length < words * BandHeight) _blocks = new ulong[words * BandHeight];
+    }
 
     void EnsureBuffers(int accSize, int width)
     {

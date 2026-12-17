@@ -17,7 +17,8 @@ internal sealed partial class RasterContext
     readonly PolyList _poly = new();
     // 描边展平 / 展开的复用缓冲（逐命令清空；避免每条描边分配折线与点列表）
     readonly PolylinePool _polylines = new();
-    readonly List<Vector2> _strokePoints = new();
+    readonly List<Vector2> _strokePoints = [with(capacity: 2)];
+    readonly List<Vector2> _strokeDirections = [];
     // 逐命令复用的路径构建器：圆角矩形 / 矩形的控制点直接写进可复用数组，避免每条命令分配路径数组
     // （VectorPath.FromRoundRect 每次都会复制 Verb/Point 数组）。视图只在下一次命令前有效。
     readonly PathBuilder _pathScratch = new();
@@ -58,6 +59,18 @@ internal sealed partial class RasterContext
     long _workBudget;
     long _filterWork;
     bool _budgetReported;
+    bool _bandIncomplete;
+    RetainedCurve? _retainedCurve;
+    RetainedCurve? _activeCurve;
+
+    RetainedPrimitives? _retainedPrimitives;
+    RetainedPrimitives? _activePrimitives;
+
+    internal void InvalidateRetainedFrame()
+    {
+        _retainedCurve?.Invalidate();
+        _retainedPrimitives?.Invalidate();
+    }
     long _frameCommands;
     long _frameRasterPixels;
 
@@ -159,6 +172,9 @@ internal sealed partial class RasterContext
     // 帧内复用的裁剪对象池与根表面（避免每条 ClipRect / PushLayer 分配 ClipState 与 Surface）
     readonly List<ClipState> _clipPool = new();
     int _clipPoolUsed;
+    // RenderArea is sequential within one context, even when this worker
+    // drains several regions. Only nested clips need a frame-long pool lease.
+    readonly ClipState _areaClip = new(default);
     readonly Surface _rootSurface = new();
 
     ClipState RentClip(PixelRect bounds, float[]? mask = null, PixelRect maskRect = default)
@@ -191,6 +207,9 @@ internal sealed partial class RasterContext
 
     internal void EndFrame()
     {
+        _activeCurve = null;
+        _activePrimitives = null;
+        _scheduledBatch = null;
         _surface = null!;
         _rootSurface.Clear();
         _gradientShader.Clear();
@@ -301,7 +320,7 @@ internal sealed partial class RasterContext
 
     /// <summary>把 DisplayList 画到位图上。DisplayList 坐标乘以 scale 得到设备像素。</summary>
     public void Render(DisplayList list, Bitmap target, double scale, in RenderOptions options,
-        LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown, bool measureRasterArea = false)
+        LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown, bool measureRasterArea = false, bool retainFrame = false)
     {
         var full = new PixelRect(0, 0, target.Width, target.Height);
         _frameCommands = 0;
@@ -314,6 +333,12 @@ internal sealed partial class RasterContext
         //
         // 但逐矩形重放要把命令流遍历 N 遍：矩形填充 / 图片的剔除很便宜（裁剪范围与区域求交后直接返回），
         // 路径填充与描边却每次都要展平。因此只在面积节省明显时分解，否则按包围盒重放一次——像素结果相同。
+        _activeCurve = null;
+        _activePrimitives = null;
+        _bandIncomplete = false;
+        bool canRetain = retainFrame && scale == 1 && !target.IsDisposed && WorkBudgetOverride is null &&
+            options.Damage is null && options.DamageRects is null && options.Shift is null && options.VisualSlots is null;
+        if (!canRetain) InvalidateRetainedFrame();
         bool multi = options.DamageRects is { Count: > 0 };
         var single = (options.Damage is { } dmg ? dmg : full).Intersect(full);
         int areaCount = 0;
@@ -331,6 +356,37 @@ internal sealed partial class RasterContext
         _bandRasterPixels = 0;
         _bandWork = 0;
         LastFrameBands = 0;
+        LastJoinTicks = LastQueueTicks = LastTailTicks = 0;
+        LastHelpers = 0;
+        ReusedCircleCommands = 0;
+        if (canRetain)
+        {
+            if (RetainedCurve.TryFind(list, full, out var curve, out var offset, out var count))
+            {
+                _retainedPrimitives?.Invalidate();
+                var retained = _retainedCurve ??= new RetainedCurve();
+                if (retained.Prepare(list, curve, offset, count, options.ClearColor, target.Version, full, out var damage))
+                {
+                    _activeCurve = retained;
+                    single = damage;
+                }
+            }
+            else
+            {
+                _retainedCurve?.Invalidate();
+                if (RetainedPrimitives.Candidate(list))
+                {
+                    var primitives = _retainedPrimitives ??= new RetainedPrimitives();
+                    if (primitives.Prepare(list, options.ClearColor, target.Version, full, _damageAreas, out areaCount))
+                    {
+                        _activePrimitives = primitives;
+                        useMulti = areaCount > 1;
+                        single = areaCount == 0 ? default : _damageAreas[0];
+                    }
+                }
+                else _retainedPrimitives?.Invalidate();
+            }
+        }
         // 纯滚动快路径：先把上一帧的像素搬到新位置，再只重画受损区域（新露出的条带、滚动条）。
         // 只有 Damage 非空（局部光栅化）时才搬移；整帧重画时搬移没有意义。
         if (options.Damage is not null && options.Shift is { } shift)
@@ -355,12 +411,26 @@ internal sealed partial class RasterContext
         {
             if (measureRasterArea) LastFrameRasterAreaPixels = (long)single.Width * single.Height;
             RenderAreaBanded(list, target, scale, single, options.ClearColor);
+            if (_activeCurve is { Column: > 0 } active)
+            {
+                var suffix = active.FinishTiles(full.Width);
+                if (!suffix.IsEmpty)
+                {
+                    if (measureRasterArea) LastFrameRasterAreaPixels += (long)suffix.Width * suffix.Height;
+                    RenderAreaBanded(list, target, scale, suffix, options.ClearColor);
+                }
+            }
         }
+        bool complete = !_budgetReported && !_bandIncomplete;
+        var curveDone = complete ? _activeCurve : null;
+        var primitivesDone = complete ? _activePrimitives : null;
         _frameRasterPixels = _fillSink.RasterPixels;
         _visualSlots = null;
         EndFrame();
         // 目标位图的内容变了：把它当作图片画的缓存（按版本做键）随之失效
-        target.Invalidate();
+        if ((curveDone is null && primitivesDone is null) || !single.IsEmpty) target.Invalidate();
+        primitivesDone?.Commit(target.Version);
+        curveDone?.Commit(target.Version);
     }
 
     /// <summary>帧开始：绑定目标、重置预算与统计。主上下文与并行条带的工作上下文都从这里开始一帧。</summary>
@@ -489,7 +559,8 @@ internal sealed partial class RasterContext
         _layers.Clear();
         _visualSlotStack.Clear();
         _layerDepth = 0;
-        _state = new State(Matrix3x2.CreateScale((float)scale), RentClip(area), false);
+        _areaClip.Reset(area);
+        _state = new State(Matrix3x2.CreateScale((float)scale), _areaClip, false);
         // 首条命令整块覆盖区域时，清屏的像素会被它完全覆盖：跳过清屏（结果逐字节相同）。
         // 预算检查与 Replay 的命令循环一致——首条命令会被跳过时不能省清屏，否则区域保持旧内容。
         var ctm = _state.Ctm;
@@ -594,6 +665,12 @@ internal sealed partial class RasterContext
                     break;
                 case DrawOp.FillRect:
                 {
+                    if (_scheduledBatch is { } stack && stack.StackStart == reader.Index &&
+                        _commandBudget >= list.CommandCount - reader.Index - 1)
+                    {
+                        stack.ReplayStack(this, list);
+                        return;
+                    }
                     var c = reader.Read<FillRectCmd>();
                     FillRect(c.Rect, c.Paint, reader.GetBrush(c.Paint), aa);
                     break;
@@ -608,10 +685,12 @@ internal sealed partial class RasterContext
                 {
                     var circles = reader.GetCircleInstances();
                     var paint = reader.Read<PaintData>();
-                    for (int i = 0; i < circles.Length; i++)
+                    var indices = _scheduledBatch is { } plan ? plan.Items(reader.Index, _jobIndex) : default;
+                    int length = _scheduledBatch is null ? circles.Length : indices.Length;
+                    for (int i = 0; i < length; i++)
                     {
                         if (i != 0 && !ConsumeDrawBudget()) break replay;
-                        ref readonly var item = ref circles[i];
+                        ref readonly var item = ref circles[indices.IsEmpty ? i : indices[i]];
                         paint.Color = item.Color;
                         FillEllipse(item.Bounds, paint, null, aa, circles.Length >= 8);
                     }
@@ -623,6 +702,11 @@ internal sealed partial class RasterContext
                     if (_state.Clip.IsEmpty) break;
                     var sink = PrepareSink(c.Paint, reader.GetBrush(c.Paint));
                     if (sink is null) break;
+                    if (_scheduledBatch?.MarkerPolygon(reader.Index) is { } markers)
+                    {
+                        _rasterizer.Fill(markers, FillRule.NonZero, aa, _state.Clip.Bounds, _window, sink, index: _scheduledBatch.MarkerIndex);
+                        break;
+                    }
                     var builder = (_circleUnion ??= new()).GetBuilder(reader.GetPoints(), c.Radius);
                     _poly.Clear();
                     Flattener.FlattenToPolygons(builder.WrittenVerbs, builder.WrittenPoints, _state.Ctm,
@@ -651,7 +735,17 @@ internal sealed partial class RasterContext
                     if (aa && brush is null && c.Paint.BlendMode == BlendMode.SrcOver && !_state.Clip.HasMask
                         && _state.Ctm.IsScaleTranslate() && Kernels.Active != SimdTier.Scalar && Vector.IsHardwareAccelerated)
                     {
-                        if (!FillRectBatch(rects, c.Paint)) break replay;
+                        ReadOnlySpan<ushort> ordinals = default;
+                        if (!rects.IsEmpty && _scheduledBatch is { IndexedColumns: true } plan && _commandBudget >= rects.Length)
+                        {
+                            ordinals = plan.SelectColumn(reader.Index, _jobIndex, out int start, out int length);
+                            // The opcode already paid for the first rectangle. Preserve the
+                            // skipped commands' cost; near exhaustion use ordinary replay.
+                            _commandBudget -= rects.Length - Math.Max(1, length);
+                            if (length == 0) break;
+                            if (ordinals.IsEmpty) rects = rects.Slice(start, length);
+                        }
+                        if (!FillRectBatch(rects, c.Paint, ordinals)) break replay;
                         break;
                     }
                     for (int i = 0; i < rects.Length; i++)
@@ -667,24 +761,75 @@ internal sealed partial class RasterContext
                     var brush = reader.GetBrush(c.Paint);
                     float r = c.Radius;
                     var centers = reader.GetPoints();
+                    var indices = _scheduledBatch is { } plan ? plan.Items(reader.Index, _jobIndex) : default;
+                    if (_scheduledBatch is not null && indices.IsEmpty) break;
                     if (centers.Length >= 8 && r is >= 1 and <= 32 && r == MathF.Truncate(r)
                         && _state.Ctm.IsIdentity && !_state.Clip.HasMask && brush is null
                         && c.Paint.BlendMode == BlendMode.SrcOver)
                     {
-                        if (!FillCircleBatch(centers, (int)r, c.Paint, aa)) break replay;
+                        if (!FillCircleBatch(centers, (int)r, c.Paint, aa, indices)) break replay;
                         break;
                     }
-                    for (int i = 0; i < centers.Length; i++)
+                    int length = indices.IsEmpty ? centers.Length : indices.Length;
+                    for (int i = 0; i < length; i++)
                     {
                         if (i != 0 && !ConsumeDrawBudget()) break replay;
-                        var p = centers[i];
+                        var p = centers[indices.IsEmpty ? i : indices[i]];
                         FillEllipse(new Rect(p.X - r, p.Y - r, 2 * r, 2 * r), c.Paint, brush, aa, centers.Length >= 8);
                     }
+                    break;
+                }
+                case DrawOp.DrawCurve:
+                {
+                    var c = reader.Read<DrawCurveCmd>();
+                    var points = reader.GetPoints();
+                    bool filled = false;
+                    var window = CullRect.FromPixels(_window, 1);
+                    if ((c.Parts & CurveFlags.Fill) != 0)
+                    {
+                        var area = Rect.FromLTRB(c.Bounds.Left, MathF.Min(c.Bounds.Top, c.Baseline),
+                            c.Bounds.Right, MathF.Max(c.Bounds.Bottom, c.Baseline));
+                        if (IntersectsClip(area) && PrepareSink(c.Fill, reader.GetBrush(c.Fill)) is { } sink)
+                        {
+                            if (_activeCurve is null)
+                                Flattener.FlattenArea(points, (c.Parts & CurveFlags.Smooth) != 0, c.Baseline, _state.Ctm, _poly, window);
+                            _rasterizer.Fill(_activeCurve?.Area ?? _poly, FillRule.NonZero, (c.Parts & CurveFlags.FillAntiAlias) != 0,
+                                _state.Clip.Bounds, _window, sink, _activeCurve?.Column ?? 0, _activeCurve?.FillCarry, _activeCurve?.AreaIndex);
+                            filled = true;
+                        }
+                        if ((c.Parts & CurveFlags.Stroke) == 0) break;
+                        if (!ConsumeDrawBudget()) break replay;
+                    }
+                    var stroke = reader.GetResource<Stroke>(c.StrokeRef);
+                    float scale = _state.Ctm.MaxScale();
+                    if (scale <= 0 || !IntersectsClip(c.Bounds.Inflate(stroke.Outset))) break;
+                    if (_activeCurve is { } retained)
+                    {
+                        if (PrepareSink(c.Line, null) is { } lineSink)
+                            _rasterizer.Fill(retained.Outline, FillRule.NonZero, (c.Parts & CurveFlags.StrokeAntiAlias) != 0,
+                                _state.Clip.Bounds, _window, lineSink, retained.Column, retained.StrokeCarry, retained.OutlineIndex);
+                        break;
+                    }
+                    var cull = LocalCull(_window, _state.Ctm, stroke);
+                    float tol = Flattener.DefaultTolerance / scale;
+                    _polylines.Clear();
+                    var line = _polylines.Rent().Points;
+                    // The two added baseline vertices are not part of the stroke. Outside
+                    // this window the local and device culling rules may have diverged.
+                    if (filled && _state.Ctm.IsIdentity && window.Contains(c.Bounds.TopLeft) && window.Contains(c.Bounds.BottomRight)
+                        && (cull is null || cull.Value.Contains(c.Bounds.TopLeft) && cull.Value.Contains(c.Bounds.BottomRight)))
+                    {
+                        line.AddRange(_poly.Points[..^2]);
+                    }
+                    else Flattener.FlattenCurve(points, tol, stroke.Dashes is null ? cull : null, line);
+                    StrokePolylines(c.Line, reader.GetBrush(c.Line), stroke,
+                        (c.Parts & CurveFlags.StrokeAntiAlias) != 0, tol, cull);
                     break;
                 }
                 case DrawOp.DrawPolyline:
                 {
                     var c = reader.Read<DrawPolylineCmd>();
+                    if (_scheduledBatch is { } plan && plan.DrawOutline(this, reader.Index, c.Paint, aa)) break;
                     var stroke = reader.GetResource<Stroke>(c.StrokeRef);
                     StrokeOpenPolyline(reader.GetPoints(), c.Paint, reader.GetBrush(c.Paint), stroke, aa);
                     break;
@@ -979,6 +1124,14 @@ internal sealed partial class RasterContext
                 {
                     if (++drawCount > 1) return false;
                     var p = peek.Read<FillRectCmd>().Paint;
+                    if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
+                    break;
+                }
+                case DrawOp.DrawCurve:
+                {
+                    var c = peek.Read<DrawCurveCmd>();
+                    if (++drawCount > 1 || (c.Parts & (CurveFlags.Fill | CurveFlags.Stroke)) == (CurveFlags.Fill | CurveFlags.Stroke)) return false;
+                    var p = (c.Parts & CurveFlags.Fill) != 0 ? c.Fill : c.Line;
                     if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
                     break;
                 }
@@ -1530,7 +1683,7 @@ internal sealed partial class RasterContext
         var key = new RoundClipKey(normOuter, normCtm, devBounds.Width, devBounds.Height, aa, strokeWidth);
         // Never publish short-lived subpixel phases to the locked, shared clip cache.
         if (batch && !_state.Clip.HasMask && brush is null && paint.BlendMode == BlendMode.SrcOver &&
-            devBounds.Width < 16 && devBounds.Width * (stripRows + 1) <= BatchMaskSize)
+            devBounds.Width <= BatchMaskWidth && devBounds.Width * (stripRows + 1) <= BatchMaskSize)
         {
             EmitSmallBatchMask(key, normOuter, normCtm, devBounds, area, topEnd, botStart, paint, aa);
             return true;
@@ -1722,6 +1875,23 @@ internal sealed partial class RasterContext
         }
         var sink = PrepareSink(paint, brush, precreated);
         if (sink == null) return;
+        // Fractional, very narrow columns repeatedly blend the same one or two
+        // pixels. RepeatSolidScanline checks the destination before reusing a row:
+        // grid lines and neighbouring translucent bars can change it underneath.
+        if (area.Width <= 2 && area.Height >= 5 && brush is null && paint.BlendMode == BlendMode.SrcOver &&
+            !_state.Clip.HasMask && MathF.Ceiling(dev.Left) >= MathF.Floor(dev.Right) &&
+            dev.Top >= int.MinValue && dev.Bottom < int.MaxValue)
+        {
+            int top = Math.Max(area.Y, (int)MathF.Ceiling(dev.Top));
+            int bottom = Math.Min(area.Bottom, (int)MathF.Floor(dev.Bottom));
+            if (top > area.Y) RectCoverage(dev, new PixelRect(area.X, area.Y, area.Width, 1), sink);
+            Span<float> coverage = stackalloc float[2];
+            for (int i = 0; i < area.Width; i++)
+                coverage[i] = Overlap(area.X + i, area.X + i + 1, dev.Left, dev.Right);
+            sink.RepeatSolidScanline(top, bottom, area.X, coverage[..area.Width], false);
+            if (bottom < area.Bottom) RectCoverage(dev, new PixelRect(area.X, bottom, area.Width, 1), sink);
+            return;
+        }
         RectCoverage(dev, area, sink);
     }
 
@@ -1895,6 +2065,13 @@ internal sealed partial class RasterContext
         if (_state.Clip.IsEmpty || points.Length < 2) return;
         float scale = _state.Ctm.MaxScale();
         if (scale <= 0) return;
+        if (!IntersectsClip(StrokeBounds(points, stroke))) return;
+        LoadPolyline(points);
+        StrokePolylines(paint, brush, stroke, aa, Flattener.DefaultTolerance / scale, LocalCull(_window, _state.Ctm, stroke));
+    }
+
+    static Rect StrokeBounds(scoped ReadOnlySpan<Point> points, Stroke stroke)
+    {
         var lo = new Vector2(float.PositiveInfinity);
         var hi = new Vector2(float.NegativeInfinity);
         foreach (var p in points)
@@ -1902,12 +2079,15 @@ internal sealed partial class RasterContext
             lo = Vector2.Min(lo, p);
             hi = Vector2.Max(hi, p);
         }
-        if (!IntersectsClip(Rect.FromLTRB(lo.X, lo.Y, hi.X, hi.Y).Inflate(stroke.Outset))) return;
+        return Rect.FromLTRB(lo.X, lo.Y, hi.X, hi.Y).Inflate(stroke.Outset);
+    }
+
+    void LoadPolyline(scoped ReadOnlySpan<Point> points)
+    {
         _polylines.Clear();
         var line = _polylines.Rent().Points;
         line.EnsureCapacity(points.Length);
         foreach (var point in points) line.Add(point);
-        StrokePolylines(paint, brush, stroke, aa, Flattener.DefaultTolerance / scale, LocalCull(_window, _state.Ctm, stroke));
     }
 
     void FillPath(VectorPath path, in PaintData paint, object? brush, bool aa)
@@ -1943,7 +2123,7 @@ internal sealed partial class RasterContext
     void StrokePolylines(in PaintData paint, object? brush, Stroke stroke, bool aa, float tol, CullRect? cull)
     {
         _poly.Clear();
-        if (!Stroker.Stroke(_polylines, stroke, tol, _poly, stroke.Dashes is null ? null : cull, _strokePoints))
+        if (!Stroker.Stroke(_polylines, stroke, tol, _poly, stroke.Dashes is null ? null : cull, _strokePoints, _strokeDirections))
             _degraded?.Invoke($"Dash pattern produces more than {Stroker.MaxDashPieces} visible dashes; stroked as a solid line.");
         _poly.Transform(_state.Ctm);
         var sink = PrepareSink(paint, brush);
@@ -2442,6 +2622,14 @@ internal sealed partial class RasterContext
     /// <summary>释放池中的离屏位图（渲染目标释放时调用；遗漏时由位图的终结器兜底）。</summary>
     internal void ReleasePooledResources()
     {
+        _retainedCurve = _activeCurve = null;
+        _retainedPrimitives = _activePrimitives = null;
+        _batchPlan = _scheduledBatch = null;
+        _batchMasks = null;
+        _batchRows = [];
+        _strokeDirections.Clear();
+        _strokeDirections.Capacity = 0;
+        _roundSink.Reset(Array.Empty<float>(), default);
         foreach (var b in _layerPool) b.Dispose();
         _layerPool.Clear();
         _roundClips.Clear();
@@ -2704,7 +2892,7 @@ internal sealed partial class RasterContext
     static byte ToByte(float v) => (byte)(Math.Max(0f, Math.Min(1f, v)) * 255f + 0.5f);
 
     /// <summary>覆盖率 → 裁剪蒙版 → 着色 → 混合 写入当前表面。</summary>
-    sealed class FillSink : CoverageSink
+    sealed partial class FillSink : CoverageSink
     {
         Bitmap _target = null!;
         Surface _surface = null!;

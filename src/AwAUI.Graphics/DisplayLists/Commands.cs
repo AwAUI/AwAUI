@@ -216,3 +216,26 @@ public struct PushVisualSlotCmd
 
 [StructLayout(LayoutKind.Sequential)]
 public struct AnnotationCmd { public long ElementId; public int Category; public int Reserved; }
+
+/// <summary>Inline knots. The fill closes to Baseline; the stroke always remains open.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DrawCurveCmd
+{
+    public PaintData Fill;
+    public PaintData Line;
+    public int StrokeRef;
+    public float Baseline;
+    public Rect Bounds;
+    public CurveFlags Parts;
+}
+
+[System.Flags]
+public enum CurveFlags : uint
+{
+    None = 0,
+    Smooth = 1,
+    Fill = 2,
+    Stroke = 4,
+    FillAntiAlias = 8,
+    StrokeAntiAlias = 16,
+}

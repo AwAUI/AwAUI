@@ -260,6 +260,61 @@ internal static class Flattener
         }
     }
 
+    // Directly feed the same subdivision kernel as a cubic path. Stroke coordinates
+    // are local, while the fill must be subdivided after the device transform.
+    public static void FlattenArea(scoped ReadOnlySpan<Point> points, bool smooth, float baseline,
+        in Matrix3x2 transform, PolyList output, CullRect cull)
+    {
+        output.Clear();
+        output.BeginContour();
+        FlattenKnots(points, smooth, transform, DefaultTolerance, cull, new PolySink(output));
+        output.Add(T(new Point(points[^1].X, baseline), transform));
+        output.Add(T(new Point(points[0].X, baseline), transform));
+    }
+
+    public static void FlattenCurve(scoped ReadOnlySpan<Point> points, float tolerance, CullRect? cull, List<Vector2> output)
+        => FlattenKnots(points, true, Matrix3x2.Identity, tolerance, cull, new ListSink(output));
+
+    static void FlattenKnots<TSink>(scoped ReadOnlySpan<Point> points, bool smooth, in Matrix3x2 matrix,
+        float tolerance, CullRect? cull, TSink sink) where TSink : struct, IPointSink
+    {
+        int budget = MaxSubdivisionPoints;
+        bool local = matrix.IsIdentity;
+        Vector2 last = local ? points[0] : T(points[0], matrix);
+        sink.Add(last);
+        for (int i = 1; i < points.Length; i++)
+        {
+            Vector2 next = local ? points[i] : T(points[i], matrix);
+            if (smooth)
+            {
+                var (a, b) = PathBuilder.SmoothControls(points, i - 1);
+                Vector2 c1 = local ? a : T(a, matrix);
+                Vector2 c2 = local ? b : T(b, matrix);
+                if (cull is { } box && box.Excludes(last, c1, c2, next)) sink.Add(next);
+                else Cubic(last, c1, c2, next, tolerance, ref budget, sink);
+            }
+            else sink.Add(next);
+            last = next;
+        }
+    }
+
+    // End offsets let an editor replace complete cubic segments without changing
+    // any neighboring samples. Every segment contributes its end but not its start.
+    internal static bool TryFlattenRange(scoped ReadOnlySpan<Point> knots, int first, int end,
+        List<Vector2> output, Span<int> offsets, int startOffset, int limit)
+    {
+        var sink = new ListSink(output);
+        int budget = MaxSubdivisionPoints;
+        for (int i = first; i < end; i++)
+        {
+            var (a, b) = PathBuilder.SmoothControls(knots, i);
+            Cubic((Vector2)knots[i], a, b, knots[i + 1], DefaultTolerance, ref budget, sink);
+            if (startOffset + output.Count > limit) return false;
+            offsets[i + 1] = startOffset + output.Count;
+        }
+        return true;
+    }
+
     static Vector2 T(Point p, in Matrix3x2 m) => Vector2.Transform(new Vector2(p.X, p.Y), m);
 
     /// <summary>按剩余预算限制段数：内部点数 n − 1 不超过预算，用完后为 1 段（弦）。</summary>

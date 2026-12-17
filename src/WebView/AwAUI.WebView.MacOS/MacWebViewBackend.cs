@@ -101,6 +101,8 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
     IntPtr _navDelegate;
     IntPtr _scriptHandler;
     IntPtr _schemeHandler;
+    bool _supportsUnderPageBackgroundColor;
+    bool _drawsBackground = true;
     bool _disposed;
 
     internal MacWebViewInstance(WebViewCreationOptions options, IWebViewEvents events)
@@ -178,9 +180,16 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
                 SendVoid(_webView, Sel("setCustomUserAgent:"), ToNSString(options.UserAgent));
             }
 
-            // 关闭默认白色底板绘制，避免深色主题首次加载闪烁（design/31 §4.2）
-            IntPtr noNum = SendBoolObj(Class("NSNumber"), Sel("numberWithBool:"), 0);
-            SendVoid(_webView, Sel("setValue:forKey:"), noNum, ToNSString("drawsBackground"));
+            _supportsUnderPageBackgroundColor = SendByte(_webView, Sel("respondsToSelector:"), Sel("setUnderPageBackgroundColor:")) != 0;
+            if (options.DefaultBackgroundColor is { } defaultBg)
+            {
+                SetBackgroundColor(defaultBg);
+            }
+            else
+            {
+                // 未指定底色时先关闭默认白色底板绘制，待后续 SetBackgroundColor 决定是否恢复不透明快路径（design/31 §4.2）
+                SetDrawsBackground(false);
+            }
 
             _navDelegate = Send(Send(Class("AwAUIWKNavDelegate"), Sel("alloc")), Sel("init"));
             s_byDelegate[_navDelegate] = this;
@@ -240,12 +249,39 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
             SendVoidDouble(_webView, Sel("setPageZoom:"), zoom);
     }
 
+    void SetDrawsBackground(bool draws)
+    {
+        if (_drawsBackground == draws || _webView == IntPtr.Zero) return;
+        _drawsBackground = draws;
+        IntPtr flag = SendBoolObj(Class("NSNumber"), Sel("numberWithBool:"), draws ? (byte)1 : (byte)0);
+        SendVoid(_webView, Sel("setValue:forKey:"), flag, ToNSString("drawsBackground"));
+    }
+
     public override void SetBackgroundColor(Color color)
     {
         if (_disposed || _webView == IntPtr.Zero) return;
         IntPtr pool = objc_autoreleasePoolPush();
         try
         {
+            // 不透明底色在 macOS 12+ 上使用原生 underPageBackgroundColor + drawsBackground=YES，
+            // 既避免深色主题首次加载白闪，又让 WebKit 保持不透明 GPU 合成快路径（避免整块 alpha 混合导致滚动卡顿）。
+            bool useOpaqueNativeBacking = color.A >= 0.999f && _supportsUnderPageBackgroundColor;
+            if (useOpaqueNativeBacking)
+            {
+                IntPtr nsColorCls = Class("NSColor");
+                if (nsColorCls != IntPtr.Zero)
+                {
+                    IntPtr nsColor = SendRgba(nsColorCls, Sel("colorWithSRGBRed:green:blue:alpha:"), color.R, color.G, color.B, color.A);
+                    if (nsColor != IntPtr.Zero)
+                        SendVoid(_webView, Sel("setUnderPageBackgroundColor:"), nsColor);
+                }
+                SetDrawsBackground(true);
+            }
+            else
+            {
+                SetDrawsBackground(false);
+            }
+
             SendVoidBool(_webView, Sel("setWantsLayer:"), 1);
             IntPtr layer = Send(_webView, Sel("layer"));
             if (layer != IntPtr.Zero)

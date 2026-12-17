@@ -64,6 +64,17 @@ public static class AbConfig
 
 public static class Program
 {
-    public static void Main(string[] args) =>
+    public static void Main(string[] args)
+    {
+#if AWAUI_CHART_FRAMES
+        if (args is ["--chart-frames", var threads, ..] && args.Length <= 4)
+        {
+            var culture = System.Globalization.CultureInfo.InvariantCulture;
+            ChartFrameProbe.Run(int.Parse(threads, culture), args.Length >= 3 ? int.Parse(args[2], culture) : 0,
+                args.Length == 4 ? args[3] : null);
+            return;
+        }
+#endif
         BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args, AbConfig.Create());
+    }
 }

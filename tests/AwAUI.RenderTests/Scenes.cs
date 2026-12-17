@@ -6,6 +6,34 @@ namespace AwAUI.RenderTests;
 /// <summary>黄金图像用的参考场景（design/13 的「一致性场景」雏形）。每个场景同时也是示例程序的素材。</summary>
 public static class Scenes
 {
+    internal static void DrawSplineArea(DrawingContext dc, bool inline, float shift, bool dashed = false)
+    {
+        Point[] knots = [new(2, 24), new(9, 6), new(17, 35 + shift), new(25, 7), new(44, 7), new(59, 31)];
+        var fill = new Paint(Color.FromRgba(10, 105, 235, 101));
+        var line = new Paint(Color.FromRgba(200, 63, 51, 155), antiAlias: !dashed);
+        var stroke = new Stroke(2.5f, StrokeCap.Round, StrokeJoin.Round, 4, dashed ? [4, 2] : null);
+        if (inline)
+        {
+            dc.DrawSmoothCurve(knots, line, stroke, 49, fill);
+            return;
+        }
+        // Independent reference: the original chart's uniform cubic interpolation.
+        var builder = new PathBuilder().MoveTo(knots[0]);
+        for (int i = 0; i < knots.Length - 1; i++)
+        {
+            var a = knots[i];
+            var b = knots[i + 1];
+            var prev = knots[Math.Max(i - 1, 0)];
+            var next = knots[Math.Min(i + 2, knots.Length - 1)];
+            builder.CubicTo(new(a.X + (b.X - prev.X) / 6f, a.Y + (b.Y - prev.Y) / 6f),
+                new(b.X - (next.X - a.X) / 6f, b.Y - (next.Y - a.Y) / 6f), b);
+        }
+        var path = builder.ToPath();
+        builder.LineTo(knots[^1].X, 49).LineTo(knots[0].X, 49).Close();
+        dc.FillPath(builder.ToPath(), fill);
+        dc.StrokePath(path, line, stroke);
+    }
+
     internal static void DrawMixedPrimitives(DrawingContext dc, bool batch, float offset)
     {
         var color = Color.FromRgba(180, 45, 75, 114);

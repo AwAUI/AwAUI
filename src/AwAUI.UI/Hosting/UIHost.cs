@@ -780,7 +780,6 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             ranRootFrame = true;
             Root.RunFrame();
             bool surfacePresentDirty = Root.ConsumeGpuSurfacePresentDirty(Pipeline, out var surfaceDamage);
-            SyncNativeViews();
             double frameMs = FrameClock.ElapsedMs(sw);
             var timings = Pipeline.LastTimings;
             double buildMs = Math.Max(0, frameMs - timings.StyleMs - timings.LayoutMs - timings.PaintMs);
@@ -848,6 +847,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
                     gate.OnInitialPresent();
                 }
             }
+            // 在帧呈现之后同步原生子视图显隐与几何，确保 Airspace 冻结快照已提交到表面后再隐藏原生视图，消除一帧白/黑闪。
+            SyncNativeViews();
             try
             {
                 if (_pointerInside && !_pointerPressed)

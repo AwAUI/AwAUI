@@ -64,7 +64,8 @@ public sealed class SoftwareRenderBackend : RenderBackend
 
     /// <summary>
     /// 大面积重画（整帧、窗口缩放、大块损伤）时并行光栅的最大线程数（含渲染线程）。0（默认）为自动：处理器数，至多 4；1 为串行。
-    /// 区域按行切成条带并行重放，结果与串行逐字节相同；小区域（典型的交互重画）总是串行。
+    /// 大区域按行或列并行重放；小区域串行。自动模式共享至多三个按需启动的辅助线程，空闲后退出。
+    /// 显式指定更高的线程数时，超过自动上限的辅助任务由运行时线程池处理。
     /// </summary>
     public int RasterThreads
     {
@@ -148,6 +149,7 @@ public sealed class BitmapRenderTarget : RenderTarget
 
     public override void Resize(PixelSize size, double scale)
     {
+        _context.InvalidateRetainedFrame();
         _scale = scale;
         if (size == _bitmap.Size) return;
         _bitmap.Dispose();
@@ -157,11 +159,15 @@ public sealed class BitmapRenderTarget : RenderTarget
     public override void Render(DisplayList content, in RenderOptions options)
     {
         _context.MaxThreads = _backend.EffectiveRasterThreads;
-        _context.Render(content, _bitmap, _scale, options);
+        _context.AutoSchedule = _backend.RasterThreads == 0;
+        _context.Render(content, _bitmap, _scale, options, retainFrame: true);
     }
 
-    void RenderScene(SceneFrame frame, in RenderOptions options) =>
+    void RenderScene(SceneFrame frame, in RenderOptions options)
+    {
+        _context.InvalidateRetainedFrame();
         LastCompositorStats = (_compositor ??= new SoftwareCompositor()).Composite(frame, _bitmap, options);
+    }
 
     public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format) =>
         PixelCopy.Copy(_bitmap, rect, destination, format);
@@ -222,6 +228,7 @@ internal sealed class FramebufferRenderTarget : RenderTarget
         long lockTicks = _timing is null ? 0 : Stopwatch.GetTimestamp() - lockStart;
         var bitmap = Bitmap.Wrap(locked.Address, locked.Size, locked.RowBytes, locked.Format);
         _context.MaxThreads = _backend.EffectiveRasterThreads;
+        _context.AutoSchedule = _backend.RasterThreads == 0;
         // 背景滤镜会重新采样已经绘制的像素；这种帧始终保持灰度。
         var geometry = !content.HasBackdrop && options.ClearColor.IsOpaque
             ? _lcdSurface?.LcdPixelGeometry ?? LcdPixelGeometry.Unknown : LcdPixelGeometry.Unknown;
