@@ -6,11 +6,13 @@
 
 ### 性能与内存
 
-- **折线/平滑曲线保留与共享轮廓**：新增 `DrawingContext` 曲线批量录制与 `RetainedCurve` / `RetainedPrimitives` 共享轮廓缓存，`LineChart`、GPU `FrameRecorder` 与软件光栅共享轮廓几何并复用本地采样容量，消除预热后稳态帧的托管分配。
-- **直角柱按列索引与自适应条带调度**：软件光栅新增直角柱列索引、扫描行重复像素复用与基于耗时的自适应并行条带调度，大幅降低密集柱图与多标记场景的帧耗时并避免线程池锁竞争与重复裁剪分配（新增 `ChartFrameProbe` 与 `ChartAdaptiveResults.md` / `ChartDispatchResults.md` 基准记录）。
+- **折线/平滑曲线保留与共享轮廓**：新增 `DrawingContext` 曲线批量录制与 `RetainedCurve` / `RetainedPrimitives` 共享轮廓缓存，`LineChart`、GPU `FrameRecorder` 与软件光栅共享轮廓几何、联合标记边索引并复用本地采样容量，消除预热后稳态帧的托管分配。
+- **直角柱按列索引、ARM64 窄柱 SIMD 与自适应条带调度**：软件光栅新增直角柱列索引、扫描行重复像素复用、ARM64 `AdvSimd` 窄柱连续扫描行批量比较复制（`RepeatArmRows`）及基于耗时的自适应并行条带调度，大幅降低密集柱图与多标记场景的帧耗时并避免线程池锁竞争与重复裁剪分配。
+- **尾部双端动态分担、线程 CPU 采样与通道公平准入**：新增 `StripRates` / `StripQueue` 无锁双端区间领取、`StripTime` 线程级 CPU 执行耗时采样与 `BandLane` 通道公平准入反馈，按调用线程与辅助通道实测 CPU 速率动态控制领取上限并在辅助通道受阻或抢占脱核时就地回收未绘制区间，消除多并发图表高负载下的帧尾停顿、速率污染与 P99 抖动（补充 `ParallelBandTests` 与 M4 / M5 图表基准记录）。
 
 ### 修复与改进
 
+- **项目模板版本占位符自动替换（#55）**：模板项目中的 `AwAUI.*` 包引用统一切换为 `__AWAUI_VERSION__` 占位符，由 `AwAUI.Templates` 打包阶段与 `awaui new` 脚手架按当前发布版本自动替换，避免模板版本与发布包漂移并补充防硬编码回归测试。
 - **WebView 弹出层闪烁修复**：调整 `UIHost` 帧渲染与原生子视图同步时序，确保弹出层出现或消失首帧先完成新画面提交再同步原生视图显隐/截图冻结，避免原生 WebView 周边右键弹出菜单时的 1 帧白闪或画面跳动；补充 `OverlayAirspaceTests` 对透明 `pointer-events: none` 背景与局部重叠菜单的回归测试。
 - **macOS WKWebView 不透明背景与滚动合成优化**：在 `MacWebViewBackend` / `WebKitObjC` 中设置原生 `underPageBackgroundColor` 并在不透明背景时启用 `drawsBackground = YES`，改善 macOS 上复杂网页与扩展 WebView 的滚动流畅度与超滚背景一致性。
 
