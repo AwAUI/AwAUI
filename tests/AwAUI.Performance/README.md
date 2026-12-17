@@ -6,6 +6,7 @@
 |---|---|---|
 | `AnimationBenchmarks` | `CssAnimator.Resolve` / `Tick` / `TickValues` | 200 个元素的完整样式、同步 / 错相值采样、整体重算、class 切换触发过渡 |
 | `RetainedCompositorBenchmarks` | `SoftwareCompositor.Composite` | 800×500 保留层，1 / 81 层，整帧、8×8 损伤及不透明背景 |
+| `ChartRecordingBenchmarks` | `ChartBase.Render` → `FinishReusing` | 4,096 个同色或交替色散点、直角与圆角柱、堆叠柱、静态与逐点更新折线、滚动数据。测量坐标映射和命令录制，不含布局与光栅化 |
 | `RenderBenchmarks` | `SoftwareRenderBackend` → `BitmapRenderTarget.Render`（单线程） | 1280×800 整帧：纯色形状、描边、渐变、混合仪表盘 |
 | `LiquidGlassBenchmarks` | `SoftwareRenderBackend` → `BitmapRenderTarget.Render` | 1200×800 背景捕获、窄 / 宽折射带及不透明 / 半透明合成 |
 | `SceneBenchmarks` | `LayerTreeBuilder.Build` / `SceneDiff.Compare` | 101 层：整树复用、单叶变化、全部叶子变化与视口调整，输入在测量前创建 |

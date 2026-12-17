@@ -27,6 +27,14 @@
     <DefineConstants>$(DefineConstants);AWAUI_PRIMITIVE_BATCHES</DefineConstants>
   </PropertyGroup>
 
+  <!-- The chart suite requires the direct frame writer and the streaming chart. -->
+  <ItemGroup Condition="Exists('$(EngineSrc)/AwAUI.Graphics/DisplayLists/DrawingContext.Batches.cs') And Exists('$(EngineSrc)/AwAUI.Charts/StreamingLineChart.cs')">
+    <ProjectReference Include="$(EngineSrc)/AwAUI.Charts/AwAUI.Charts.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="!Exists('$(EngineSrc)/AwAUI.Graphics/DisplayLists/DrawingContext.Batches.cs') Or !Exists('$(EngineSrc)/AwAUI.Charts/StreamingLineChart.cs')">
+    <Compile Remove="ChartRecordingBenchmarks.cs" />
+  </ItemGroup>
+
   <!-- Keep the pre-existing benchmarks buildable against a baseline without liquid glass. -->
   <ItemGroup Condition="!Exists('$(EngineSrc)/AwAUI.Render/Raster/GlassMath.cs')">
     <Compile Remove="LiquidGlassBenchmarks.cs" />
