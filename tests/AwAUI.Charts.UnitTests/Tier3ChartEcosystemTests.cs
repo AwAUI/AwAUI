@@ -356,7 +356,7 @@ public sealed partial class Tier3ChartEcosystemTests
             ],
         };
         var scatterDl = scatter.RenderDisplayList();
-        Assert.True(HasDrawOp(scatterDl, DrawOp.FillPath));
+        Assert.True(HasDrawOp(scatterDl, DrawOp.FillEllipse));
         var sArea = scatter.ComputePlotArea(new Rect(0, 0, 400, 240));
         var (sxRange, syRange) = scatter.ComputeRanges();
         var p2Pos = new Point(
@@ -404,7 +404,7 @@ public sealed partial class Tier3ChartEcosystemTests
             Series = [ring],
         };
         var streamDl = streamChart.RenderDisplayList();
-        Assert.True(HasDrawOp(streamDl, DrawOp.StrokePath));
+        Assert.True(HasDrawOp(streamDl, DrawOp.DrawPolyline));
         var stArea = streamChart.ComputePlotArea(new Rect(0, 0, 400, 200));
         var samplePt = ring[32];
         var stYRange = ChartScale.ComputeNiceRange(-60, 60, streamChart.YTickCount);

@@ -21,6 +21,10 @@ public enum BarChartMode : byte
 /// </summary>
 public sealed partial class BarChart : ChartBase
 {
+    readonly List<BarSegment> _segments = [];
+    readonly List<int> _visibleIndices = [];
+    static readonly Stroke s_highlightStroke = new(2f);
+
     public IReadOnlyList<ChartSeries> Series { get; set; } = Array.Empty<ChartSeries>();
     public IReadOnlyList<string> Categories { get; set; } = Array.Empty<string>();
     public BarChartMode Mode { get; set; } = BarChartMode.Grouped;
@@ -61,8 +65,9 @@ public sealed partial class BarChart : ChartBase
 
         if (Mode == BarChartMode.Grouped)
         {
-            foreach (var s in Series)
+            for (int si = 0; si < Series.Count; si++)
             {
+                var s = Series[si];
                 if (s is null || !s.IsVisible) continue;
                 for (int c = 0; c < s.Points.Count; c++)
                 {
@@ -80,8 +85,9 @@ public sealed partial class BarChart : ChartBase
             {
                 double posSum = 0;
                 double negSum = 0;
-                foreach (var s in Series)
+                for (int si = 0; si < Series.Count; si++)
                 {
+                    var s = Series[si];
                     if (s is null || !s.IsVisible || c >= s.Points.Count) continue;
                     double v = s.Points[c].Y;
                     if (double.IsNaN(v) || double.IsInfinity(v)) continue;
@@ -97,21 +103,28 @@ public sealed partial class BarChart : ChartBase
         if (!hasAny) max = 1;
         if (YMin.HasValue) min = YMin.Value;
         if (YMax.HasValue) max = YMax.Value;
-        return ChartScale.ComputeNiceRange(min, max, YTickCount);
+        return _lastYRange = ChartScale.ComputeNiceRange(min, max, YTickCount, _lastYRange);
     }
 
-    public IReadOnlyList<BarSegment> ComputeBars(Rect plotArea, ChartScale.AxisRange yRange)
+    public IReadOnlyList<BarSegment> ComputeBars(Rect plotArea, ChartScale.AxisRange yRange) =>
+        BuildBars(plotArea, yRange, [], []);
+
+    // Public callers own their snapshot. Internal consumers only use these segments until the next call.
+    List<BarSegment> GetBars(Rect plotArea, ChartScale.AxisRange yRange) =>
+        BuildBars(plotArea, yRange, _segments, _visibleIndices);
+
+    List<BarSegment> BuildBars(Rect plotArea, ChartScale.AxisRange yRange, List<BarSegment> segments, List<int> visibleSeries)
     {
-        var segments = new List<BarSegment>();
+        segments.Clear();
+        visibleSeries.Clear();
         int categoryCount = GetCategoryCount();
         if (categoryCount == 0 || plotArea.Width <= 0 || plotArea.Height <= 0)
             return segments;
 
-        var visibleSeries = new List<(int Index, ChartSeries Series)>();
         for (int i = 0; i < Series.Count; i++)
         {
-            if (Series[i] is { IsVisible: true } s)
-                visibleSeries.Add((i, s));
+            if (Series[i] is { IsVisible: true })
+                visibleSeries.Add(i);
         }
         if (visibleSeries.Count == 0) return segments;
 
@@ -133,7 +146,8 @@ public sealed partial class BarChart : ChartBase
                 float catLeft = plotArea.Left + c * catSlot + catGap * 0.5f;
                 for (int vi = 0; vi < n; vi++)
                 {
-                    var (si, series) = visibleSeries[vi];
+                    int si = visibleSeries[vi];
+                    var series = Series[si];
                     if (c >= series.Points.Count) continue;
                     double value = series.Points[c].Y;
                     if (double.IsNaN(value) || double.IsInfinity(value)) continue;
@@ -157,7 +171,8 @@ public sealed partial class BarChart : ChartBase
 
                 for (int vi = 0; vi < visibleSeries.Count; vi++)
                 {
-                    var (si, series) = visibleSeries[vi];
+                    int si = visibleSeries[vi];
+                    var series = Series[si];
                     if (c >= series.Points.Count) continue;
                     double value = series.Points[c].Y;
                     if (double.IsNaN(value) || double.IsInfinity(value)) continue;
@@ -195,33 +210,48 @@ public sealed partial class BarChart : ChartBase
 
         if (ShowGridLines)
         {
-            var gridStroke = new Stroke(1f);
-            foreach (double tick in yRange.Ticks)
+            var yTicks = yRange.Ticks;
+            for (int i = 0; i < yTicks.Count; i++)
             {
+                double tick = yTicks[i];
                 float y = ChartScale.MapY(tick, yRange.Min, yRange.Max, plotArea);
-                dc.DrawLine(new Point(plotArea.Left, y), new Point(plotArea.Right, y), GridColor, gridStroke);
+                dc.DrawLine(new Point(plotArea.Left, y), new Point(plotArea.Right, y), GridColor, GridStroke);
             }
         }
 
         if (ShowAxes)
         {
-            var axisStroke = new Stroke(1f);
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Top), new Point(plotArea.Left, plotArea.Bottom), AxisColor, axisStroke);
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Bottom), new Point(plotArea.Right, plotArea.Bottom), AxisColor, axisStroke);
+            dc.DrawLine(new Point(plotArea.Left, plotArea.Top), new Point(plotArea.Left, plotArea.Bottom), AxisColor, GridStroke);
+            dc.DrawLine(new Point(plotArea.Left, plotArea.Bottom), new Point(plotArea.Right, plotArea.Bottom), AxisColor, GridStroke);
         }
 
-        var bars = ComputeBars(plotArea, yRange);
-        foreach (var bar in bars)
+        var bars = GetBars(plotArea, yRange);
+        if (CornerRadius > 0)
         {
-            bool isHovered = hovered is not null && hovered.SeriesIndex == bar.SeriesIndex && hovered.PointIndex == bar.CategoryIndex;
-            Color fill = isHovered ? bar.Color.WithAlpha(0.8f) : bar.Color;
-            if (CornerRadius > 0)
-                dc.FillRoundRect(new RoundRect(bar.Rect, CornerRadius), fill);
-            else
-                dc.FillRect(bar.Rect, fill);
+            foreach (var bar in bars)
+                dc.FillRoundRect(new RoundRect(bar.Rect, CornerRadius), bar.Color);
+            return;
+        }
+
+        // Dense bars can overlap. Batch consecutive equal colors only.
+        Span<Rect> run = stackalloc Rect[128];
+        for (int i = 0; i < bars.Count;)
+        {
+            var bar = bars[i++];
+            if (i == bars.Count || bars[i].Color != bar.Color)
+            {
+                dc.FillRect(bar.Rect, bar.Color);
+                continue;
+            }
+            run[0] = bar.Rect;
+            int count = 1;
+            while (count < run.Length && i < bars.Count && bars[i].Color == bar.Color)
+                run[count++] = bars[i++].Rect;
+            dc.FillRects(run[..count], bar.Color);
         }
     }
 
+    ChartScale.AxisRange _lastYRange;
     protected override bool SupportsSplitOverlay => true;
 
     protected override int ComputeDataSignature()
@@ -258,16 +288,16 @@ public sealed partial class BarChart : ChartBase
         base.RenderOverlay(dc, plotArea, hovered);
         if (hovered is null) return;
         var yRange = ComputeYRange();
-        var bars = ComputeBars(plotArea, yRange);
+        var bars = GetBars(plotArea, yRange);
         for (int i = 0; i < bars.Count; i++)
         {
             var bar = bars[i];
             if (bar.SeriesIndex == hovered.SeriesIndex && bar.CategoryIndex == hovered.PointIndex)
             {
                 if (CornerRadius > 0)
-                    dc.StrokeRoundRect(new RoundRect(bar.Rect, CornerRadius), Color.White.WithAlpha(0.85f), new Stroke(2f));
+                    dc.StrokeRoundRect(new RoundRect(bar.Rect, CornerRadius), Color.White.WithAlpha(0.85f), s_highlightStroke);
                 else
-                    dc.StrokeRect(bar.Rect, Color.White.WithAlpha(0.85f), new Stroke(2f));
+                    dc.StrokeRect(bar.Rect, Color.White.WithAlpha(0.85f), s_highlightStroke);
                 break;
             }
         }
@@ -279,7 +309,7 @@ public sealed partial class BarChart : ChartBase
         if (plotArea.Width <= 0 || plotArea.Height <= 0) return null;
 
         var yRange = ComputeYRange();
-        var bars = ComputeBars(plotArea, yRange);
+        var bars = GetBars(plotArea, yRange);
 
         for (int i = bars.Count - 1; i >= 0; i--)
         {
@@ -304,7 +334,7 @@ public sealed partial class BarChart : ChartBase
         var plotArea = ComputePlotArea(bounds);
         if (plotArea.Width <= 0 || plotArea.Height <= 0) return Array.Empty<ChartHitTestResult>();
 
-        var bars = ComputeBars(plotArea, ComputeYRange());
+        var bars = GetBars(plotArea, ComputeYRange());
         var result = new List<ChartHitTestResult>(bars.Count);
         foreach (var bar in bars)
         {
@@ -352,7 +382,7 @@ public sealed partial class BarChart : ChartBase
             }
         }
 
-        var bars = ComputeBars(plotArea, yRange);
+        var bars = GetBars(plotArea, yRange);
         foreach (var bar in bars)
         {
             if (ShowValueLabels)
@@ -388,8 +418,9 @@ public sealed partial class BarChart : ChartBase
     int GetCategoryCount()
     {
         int count = Categories.Count;
-        foreach (var s in Series)
+        for (int si = 0; si < Series.Count; si++)
         {
+            var s = Series[si];
             if (s is not null && s.IsVisible && s.Points.Count > count)
                 count = s.Points.Count;
         }

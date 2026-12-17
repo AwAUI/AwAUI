@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using AwAUI.Controls;
 using AwAUI.Graphics;
 using AwAUI.UI;
@@ -14,7 +15,6 @@ namespace AwAUI.Charts;
 /// </summary>
 public sealed partial class LineChart : ChartBase
 {
-    static readonly Stroke s_gridStroke = new(1f);
     static readonly Stroke s_ringStroke = new(1.5f);
 
     readonly List<ChartPoint> _decimateScratch = new();
@@ -161,9 +161,10 @@ public sealed partial class LineChart : ChartBase
         return list;
     }
 
-    void FillMappedPoints(ChartSeries series, Rect plotArea, double xMin, double xMax, double yMin, double yMax, List<Point> output)
+    bool FillMappedPoints(ChartSeries series, Rect plotArea, double xMin, double xMax, double yMin, double yMax, List<Point> output)
     {
         output.Clear();
+        bool finite = true;
         IReadOnlyList<ChartPoint> source = series.Points;
         if (MaxRenderPoints > 0 && source.Count > MaxRenderPoints)
         {
@@ -177,7 +178,9 @@ public sealed partial class LineChart : ChartBase
             float px = ChartScale.MapX(p.X, xMin, xMax, plotArea);
             float py = ChartScale.MapY(p.Y, yMin, yMax, plotArea);
             output.Add(new Point(px, py));
+            finite &= float.IsFinite(px) && float.IsFinite(py);
         }
+        return finite;
     }
 
     protected override void RenderPlot(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)
@@ -186,17 +189,19 @@ public sealed partial class LineChart : ChartBase
 
         if (ShowGridLines)
         {
-            foreach (double tick in yRange.Ticks)
+            var yTicks = yRange.Ticks;
+            for (int i = 0; i < yTicks.Count; i++)
             {
+                double tick = yTicks[i];
                 float y = ChartScale.MapY(tick, yRange.Min, yRange.Max, plotArea);
-                dc.DrawLine(new Point(plotArea.Left, y), new Point(plotArea.Right, y), GridColor, s_gridStroke);
+                dc.DrawLine(new Point(plotArea.Left, y), new Point(plotArea.Right, y), GridColor, GridStroke);
             }
         }
 
         if (ShowAxes)
         {
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Top), new Point(plotArea.Left, plotArea.Bottom), AxisColor, s_gridStroke);
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Bottom), new Point(plotArea.Right, plotArea.Bottom), AxisColor, s_gridStroke);
+            dc.DrawLine(new Point(plotArea.Left, plotArea.Top), new Point(plotArea.Left, plotArea.Bottom), AxisColor, GridStroke);
+            dc.DrawLine(new Point(plotArea.Left, plotArea.Bottom), new Point(plotArea.Right, plotArea.Bottom), AxisColor, GridStroke);
         }
 
         for (int si = 0; si < Series.Count; si++)
@@ -205,34 +210,67 @@ public sealed partial class LineChart : ChartBase
             if (series is null || !series.IsVisible || series.Points.Count == 0) continue;
 
             var color = series.Color ?? ResolveColor(si);
-            FillMappedPoints(series, plotArea, xMin, xMax, yRange.Min, yRange.Max, _pointsScratch);
-            var pts = _pointsScratch;
-
-            if (series.ShowArea && pts.Count >= 2)
-            {
-                var areaPath = BuildLinePathInto(_pathBuilder, pts, Smooth, closeToBottom: plotArea.Bottom);
-                dc.FillPath(areaPath, color.WithAlpha(Math.Max(0f, Math.Min(1f, series.AreaOpacity))));
-            }
-
-            if (pts.Count >= 2)
-            {
-                var linePath = BuildLinePathInto(_pathBuilder, pts, Smooth, closeToBottom: null);
-                dc.StrokePath(linePath, color, new Stroke(series.StrokeWidth, StrokeCap.Round, StrokeJoin.Round));
-            }
-
-            if (series.ShowMarkers && pts.Count <= 2000)
-            {
-                // Batch all markers into a single VectorPath + single FillPath command (avoids N PathBuilder/VectorPath allocations)
-                _pathBuilder.Clear();
-                for (int pi = 0; pi < pts.Count; pi++)
-                {
-                    bool isHovered = hovered is not null && hovered.SeriesIndex == si && hovered.PointIndex == pi;
-                    float radius = isHovered ? series.MarkerRadius * 1.5f : series.MarkerRadius;
-                    _pathBuilder.AddCircle(pts[pi], radius);
-                }
-                dc.FillPath(_pathBuilder.ToPath(), color);
-            }
+            bool finite = FillMappedPoints(series, plotArea, xMin, xMax, yRange.Min, yRange.Max, _pointsScratch);
+            var points = CollectionsMarshal.AsSpan(_pointsScratch);
+            bool area = series.ShowArea && points.Length >= 2;
+            bool curve = Smooth && points.Length > 2;
+            bool markers = series.ShowMarkers && points.Length is > 0 and <= 2000;
+            // DrawPolyline rejects the entire input on a non-finite point. Keep the original path semantics there.
+            bool pathStroke = points.Length >= 2 && (curve || !finite);
+            var geometry = GetGeometry(si, points, area, curve, pathStroke, markers, plotArea.Bottom, series.MarkerRadius);
+            if (geometry.Area is { } fill)
+                dc.FillPath(fill, color.WithAlpha(Math.Clamp(series.AreaOpacity, 0f, 1f)));
+            if (geometry.Line is { } line)
+                dc.StrokePath(line, color, series.LineStroke);
+            else if (points.Length >= 2)
+                dc.DrawPolyline(points, color, series.LineStroke);
+            if (geometry.Markers is { } dots) dc.FillPath(dots, color);
         }
+    }
+
+    // Retain only small compound paths. Markers share a single nonzero fill: overlapping
+    // translucent circles would darken if drawn as separate FillCircles primitives.
+    const int CachedSeries = 4;
+    GeometryCache?[]? _geometry;
+
+    sealed class GeometryCache
+    {
+        public Point[] Points = [];
+        public (bool Area, bool Curve, bool PathStroke, bool Markers, float Bottom, float Radius) Key;
+        public (VectorPath? Area, VectorPath? Line, VectorPath? Markers) Paths;
+    }
+
+    (VectorPath? Area, VectorPath? Line, VectorPath? Markers) GetGeometry(int index, ReadOnlySpan<Point> points,
+        bool area, bool curve, bool pathStroke, bool markers, float bottom, float radius)
+    {
+        if (!area && !pathStroke && !markers) return default;
+        var key = (area, curve, pathStroke, markers, area ? bottom : 0f, markers ? radius : 0f);
+        GeometryCache? cached = null;
+        if (index < CachedSeries && points.Length <= 2048)
+        {
+            _geometry ??= new GeometryCache?[CachedSeries];
+            cached = _geometry[index] ??= new GeometryCache();
+            // Compare every mapped point: the series may have been mutated in place.
+            if (cached.Key == key && points.SequenceEqual(cached.Points)) return cached.Paths;
+        }
+
+        VectorPath? fill = area ? BuildLinePathInto(_pathBuilder, points, curve, bottom) : null;
+        VectorPath? line = pathStroke ? BuildLinePathInto(_pathBuilder, points, curve, null) : null;
+        VectorPath? dots = null;
+        if (markers)
+        {
+            _pathBuilder.Clear();
+            foreach (var point in points) _pathBuilder.AddCircle(point, radius);
+            dots = _pathBuilder.ToPath();
+        }
+        if (cached is not null)
+        {
+            if (cached.Points.Length != points.Length) cached.Points = new Point[points.Length];
+            points.CopyTo(cached.Points);
+            cached.Key = key;
+            cached.Paths = (fill, line, dots);
+        }
+        return (fill, line, dots);
     }
 
     protected override void RenderOverlay(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)
@@ -426,24 +464,24 @@ public sealed partial class LineChart : ChartBase
         }
     }
 
-    static VectorPath BuildLinePathInto(PathBuilder pb, IReadOnlyList<Point> pts, bool smooth, float? closeToBottom)
+    static VectorPath BuildLinePathInto(PathBuilder pb, ReadOnlySpan<Point> pts, bool smooth, float? closeToBottom)
     {
         pb.Clear();
         pb.MoveTo(pts[0]);
 
-        if (!smooth || pts.Count < 3)
+        if (!smooth || pts.Length < 3)
         {
-            for (int i = 1; i < pts.Count; i++)
+            for (int i = 1; i < pts.Length; i++)
                 pb.LineTo(pts[i]);
         }
         else
         {
-            for (int i = 0; i < pts.Count - 1; i++)
+            for (int i = 0; i < pts.Length - 1; i++)
             {
                 Point p0 = i > 0 ? pts[i - 1] : pts[i];
                 Point p1 = pts[i];
                 Point p2 = pts[i + 1];
-                Point p3 = i + 2 < pts.Count ? pts[i + 2] : pts[i + 1];
+                Point p3 = i + 2 < pts.Length ? pts[i + 2] : pts[i + 1];
 
                 var c1 = new Point(p1.X + (p2.X - p0.X) / 6f, p1.Y + (p2.Y - p0.Y) / 6f);
                 var c2 = new Point(p2.X - (p3.X - p1.X) / 6f, p2.Y - (p3.Y - p1.Y) / 6f);
@@ -453,7 +491,7 @@ public sealed partial class LineChart : ChartBase
 
         if (closeToBottom is float bottom)
         {
-            pb.LineTo(pts[pts.Count - 1].X, bottom);
+            pb.LineTo(pts[pts.Length - 1].X, bottom);
             pb.LineTo(pts[0].X, bottom);
             pb.Close();
         }

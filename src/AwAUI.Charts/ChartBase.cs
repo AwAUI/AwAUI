@@ -18,6 +18,7 @@ namespace AwAUI.Charts;
 /// </summary>
 public abstract partial class ChartBase : Control
 {
+    private protected static readonly Stroke GridStroke = new(1f);
     static readonly Stroke s_crosshairStroke = new(1f, StrokeCap.Butt, StrokeJoin.Miter, 4f, new[] { 4f, 3f });
 
     static readonly PopperMiddleware[] TooltipMiddleware =
@@ -531,7 +532,7 @@ public abstract partial class ChartBase : Control
                     new Point(x, plotArea.Top),
                     new Point(x, plotArea.Bottom),
                     CrosshairColor,
-                    new Stroke(1f, StrokeCap.Butt, StrokeJoin.Miter, 4f, new[] { 4f, 3f }));
+                    s_crosshairStroke);
             }
         }
     }

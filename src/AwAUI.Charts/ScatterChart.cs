@@ -51,6 +51,7 @@ public sealed class ScatterSeries
 /// </summary>
 public sealed partial class ScatterChart : ChartBase
 {
+    Point[] _centers = [];
     readonly ChartSpatialIndex _spatialIndex = new(24f);
     Rect _indexedPlotArea;
     int _indexedSignature;
@@ -64,6 +65,8 @@ public sealed partial class ScatterChart : ChartBase
     public float HitTestRadius { get; set; } = 14f;
     public ChartViewportController? Viewport { get; set; }
 
+    ChartScale.AxisRange _lastYRange;
+    ChartScale.AxisRange _lastXRange;
     protected override bool SupportsSplitOverlay => true;
 
     public (ChartScale.AxisRange XRange, ChartScale.AxisRange YRange) ComputeRanges()
@@ -108,8 +111,8 @@ public sealed partial class ScatterChart : ChartBase
         }
 
         return (
-            ChartScale.ComputeNiceRange(xMin, xMax, XTickCount),
-            ChartScale.ComputeNiceRange(yMin, yMax, YTickCount));
+            _lastXRange = ChartScale.ComputeNiceRange(xMin, xMax, XTickCount, _lastXRange),
+            _lastYRange = ChartScale.ComputeNiceRange(yMin, yMax, YTickCount, _lastYRange));
     }
 
     protected override int ComputeDataSignature()
@@ -130,6 +133,7 @@ public sealed partial class ScatterChart : ChartBase
             if (s is null) continue;
             hc.Add(s.IsVisible);
             hc.Add(s.Color);
+            hc.Add(s.PointOpacity);
             hc.Add(s.Points.Count);
         }
         return hc.ToHashCode();
@@ -138,27 +142,29 @@ public sealed partial class ScatterChart : ChartBase
     protected override void RenderPlot(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)
     {
         var (xRange, yRange) = ComputeRanges();
-        var gridStroke = new Stroke(1f);
 
         if (ShowGridLines)
         {
-            foreach (double tick in yRange.Ticks)
+            var yTicks = yRange.Ticks;
+            for (int i = 0; i < yTicks.Count; i++)
             {
+                double tick = yTicks[i];
                 float y = ChartScale.MapY(tick, yRange.Min, yRange.Max, plotArea);
-                dc.DrawLine(new Point(plotArea.Left, y), new Point(plotArea.Right, y), GridColor, gridStroke);
+                dc.DrawLine(new Point(plotArea.Left, y), new Point(plotArea.Right, y), GridColor, GridStroke);
             }
-            foreach (double tick in xRange.Ticks)
+            var xTicks = xRange.Ticks;
+            for (int i = 0; i < xTicks.Count; i++)
             {
+                double tick = xTicks[i];
                 float x = ChartScale.MapX(tick, xRange.Min, xRange.Max, plotArea);
-                dc.DrawLine(new Point(x, plotArea.Top), new Point(x, plotArea.Bottom), GridColor, gridStroke);
+                dc.DrawLine(new Point(x, plotArea.Top), new Point(x, plotArea.Bottom), GridColor, GridStroke);
             }
         }
 
         if (ShowAxes)
         {
-            var axisStroke = new Stroke(1f);
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Top), new Point(plotArea.Left, plotArea.Bottom), AxisColor, axisStroke);
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Bottom), new Point(plotArea.Right, plotArea.Bottom), AxisColor, axisStroke);
+            dc.DrawLine(new Point(plotArea.Left, plotArea.Top), new Point(plotArea.Left, plotArea.Bottom), AxisColor, GridStroke);
+            dc.DrawLine(new Point(plotArea.Left, plotArea.Bottom), new Point(plotArea.Right, plotArea.Bottom), AxisColor, GridStroke);
         }
 
         for (int si = 0; si < Series.Count; si++)
@@ -167,6 +173,13 @@ public sealed partial class ScatterChart : ChartBase
             if (s is null || !s.IsVisible) continue;
             var seriesColor = s.Color ?? ResolveColor(si);
             float alpha = Math.Clamp(s.PointOpacity, 0.05f, 1f);
+            int capacity = Math.Min(4096, s.Points.Count);
+            if (_centers.Length < capacity) _centers = new Point[Math.Min(4096, Math.Max(capacity, _centers.Length * 2))];
+            var centers = _centers;
+            var baseColor = seriesColor.WithAlpha(alpha);
+            var runColor = baseColor;
+            float runRadius = 0;
+            int count = 0;
             for (int pi = 0; pi < s.Points.Count; pi++)
             {
                 var p = s.Points[pi];
@@ -175,10 +188,25 @@ public sealed partial class ScatterChart : ChartBase
                 float py = ChartScale.MapY(p.Y, yRange.Min, yRange.Max, plotArea);
                 if (px < plotArea.Left - p.Radius || px > plotArea.Right + p.Radius || py < plotArea.Top - p.Radius || py > plotArea.Bottom + p.Radius)
                     continue;
-                var c = (p.Color ?? seriesColor).WithAlpha(alpha);
-                dc.FillCircle(new Point(px, py), p.Radius, c);
+                // Preserve paint order, especially for overlapping translucent markers.
+                var color = p.Color is { } custom ? custom.WithAlpha(alpha) : baseColor;
+                if (count != 0 && (count == centers.Length || p.Radius != runRadius || color != runColor))
+                {
+                    DrawRun(dc, centers.AsSpan(0, count), runRadius, runColor);
+                    count = 0;
+                }
+                runRadius = p.Radius;
+                runColor = color;
+                centers[count++] = new Point(px, py);
             }
+            if (count != 0) DrawRun(dc, centers.AsSpan(0, count), runRadius, runColor);
         }
+    }
+
+    static void DrawRun(DrawingContext dc, ReadOnlySpan<Point> centers, float radius, Color color)
+    {
+        if (centers.Length == 1) dc.FillCircle(centers[0], radius, color);
+        else dc.FillCircles(centers, radius, color);
     }
 
     protected override void RenderOverlay(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)

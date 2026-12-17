@@ -1,4 +1,5 @@
 using System;
+using AwAUI.Graphics;
 using System.Collections.Generic;
 using System.Globalization;
 
@@ -74,6 +75,10 @@ public sealed class ChartSeries
     public IReadOnlyList<ChartPoint> Points { get; set; } = Array.Empty<ChartPoint>();
     public bool IsVisible { get; set; } = true;
     public float StrokeWidth { get; set; } = 2f;
+
+    Stroke? _lineStroke;
+    internal Stroke LineStroke => _lineStroke is { } cached && cached.Width == StrokeWidth
+        ? cached : _lineStroke = new Stroke(StrokeWidth, StrokeCap.Round, StrokeJoin.Round);
     public bool ShowArea { get; set; }
     public float AreaOpacity { get; set; } = 0.2f;
     public bool ShowMarkers { get; set; } = true;
@@ -211,7 +216,10 @@ public static class ChartScale
         public IReadOnlyList<double> Ticks { get; }
     }
 
-    public static AxisRange ComputeNiceRange(double min, double max, int targetTicks = 5)
+    public static AxisRange ComputeNiceRange(double min, double max, int targetTicks = 5) =>
+        ComputeNiceRange(min, max, targetTicks, default);
+
+    internal static AxisRange ComputeNiceRange(double min, double max, int targetTicks, AxisRange previous)
     {
         if (double.IsNaN(min) || double.IsInfinity(min)) min = 0;
         if (double.IsNaN(max) || double.IsInfinity(max)) max = 1;
@@ -247,6 +255,10 @@ public static class ChartScale
         double niceMax = Math.Ceiling(max / step) * step;
         if (niceMax <= niceMin) niceMax = niceMin + step;
 
+        // Tick generation depends only on the rounded bounds and step, even when raw samples change.
+        if (previous.Ticks is not null && previous.Min == niceMin && previous.Max == niceMax && previous.Step == step)
+            return previous;
+
         var ticks = new List<double>();
         for (double v = niceMin; v <= niceMax + step * 0.5; v += step)
         {
@@ -254,7 +266,7 @@ public static class ChartScale
             ticks.Add(cleaned);
         }
 
-        return new AxisRange(niceMin, niceMax, step, ticks);
+        return new AxisRange(niceMin, niceMax, step, ticks.AsReadOnly());
     }
 
     public static float MapX(double value, double min, double max, Rect plotArea)

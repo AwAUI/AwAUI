@@ -31,6 +31,10 @@ public sealed class RingBufferSeries : IReadOnlyList<ChartPoint>
     public string Name { get; }
     public Color? Color { get; set; }
     public float StrokeWidth { get; set; } = 1.75f;
+
+    Stroke? _lineStroke;
+    internal Stroke LineStroke => _lineStroke is { } cached && cached.Width == StrokeWidth
+        ? cached : _lineStroke = new Stroke(StrokeWidth, StrokeCap.Round, StrokeJoin.Round);
     public int Capacity => _buffer.Length;
     public int Count => _count;
     public int Version => _version;
@@ -40,7 +44,9 @@ public sealed class RingBufferSeries : IReadOnlyList<ChartPoint>
         get
         {
             if ((uint)index >= (uint)_count) throw new ArgumentOutOfRangeException(nameof(index));
-            return _buffer[(_head + index) % _buffer.Length];
+            // Both operands are less than Capacity, so the index wraps at most once.
+            int physical = _head + index;
+            return _buffer[physical < _buffer.Length ? physical : physical - _buffer.Length];
         }
     }
 
@@ -80,9 +86,8 @@ public sealed class RingBufferSeries : IReadOnlyList<ChartPoint>
 /// </summary>
 public sealed partial class StreamingLineChart : ChartBase
 {
-    static readonly Stroke s_gridStroke = new(1f);
     readonly List<ChartPoint> _scratchDecimated = new();
-    readonly PathBuilder _pathBuilder = new();
+    Point[] _mappedPoints = [];
 
     public IReadOnlyList<RingBufferSeries> Series { get; set; } = Array.Empty<RingBufferSeries>();
     public bool ShowGridLines { get; set; } = true;
@@ -91,6 +96,7 @@ public sealed partial class StreamingLineChart : ChartBase
     public double? YMin { get; set; }
     public double? YMax { get; set; }
 
+    ChartScale.AxisRange _lastYRange;
     protected override bool SupportsSplitOverlay => true;
 
     protected override int ComputeDataSignature()
@@ -135,7 +141,7 @@ public sealed partial class StreamingLineChart : ChartBase
         else if (Math.Abs(xMax - xMin) < 1e-12) { xMin -= 0.5; xMax += 0.5; }
         if (YMin.HasValue) yMin = YMin.Value;
         if (YMax.HasValue) yMax = YMax.Value;
-        return (xMin, xMax, ChartScale.ComputeNiceRange(yMin, yMax, YTickCount));
+        return (xMin, xMax, _lastYRange = ChartScale.ComputeNiceRange(yMin, yMax, YTickCount, _lastYRange));
     }
 
     protected override void RenderPlot(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)
@@ -143,16 +149,18 @@ public sealed partial class StreamingLineChart : ChartBase
         var (xMin, xMax, yRange) = ComputeRanges();
         if (ShowGridLines)
         {
-            foreach (double tick in yRange.Ticks)
+            var yTicks = yRange.Ticks;
+            for (int i = 0; i < yTicks.Count; i++)
             {
+                double tick = yTicks[i];
                 float y = ChartScale.MapY(tick, yRange.Min, yRange.Max, plotArea);
-                dc.DrawLine(new Point(plotArea.Left, y), new Point(plotArea.Right, y), GridColor, s_gridStroke);
+                dc.DrawLine(new Point(plotArea.Left, y), new Point(plotArea.Right, y), GridColor, GridStroke);
             }
         }
         if (ShowAxes)
         {
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Top), new Point(plotArea.Left, plotArea.Bottom), AxisColor, s_gridStroke);
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Bottom), new Point(plotArea.Right, plotArea.Bottom), AxisColor, s_gridStroke);
+            dc.DrawLine(new Point(plotArea.Left, plotArea.Top), new Point(plotArea.Left, plotArea.Bottom), AxisColor, GridStroke);
+            dc.DrawLine(new Point(plotArea.Left, plotArea.Bottom), new Point(plotArea.Right, plotArea.Bottom), AxisColor, GridStroke);
         }
 
         int buckets = Math.Max(32, (int)MathF.Ceiling(plotArea.Width));
@@ -164,16 +172,21 @@ public sealed partial class StreamingLineChart : ChartBase
             SeriesDecimator.DecimateMinMax(s, buckets, _scratchDecimated);
             if (_scratchDecimated.Count < 2) continue;
 
-            _pathBuilder.Clear();
-            var first = _scratchDecimated[0];
-            _pathBuilder.MoveTo(ChartScale.MapX(first.X, xMin, xMax, plotArea), ChartScale.MapY(first.Y, yRange.Min, yRange.Max, plotArea));
-            for (int i = 1; i < _scratchDecimated.Count; i++)
+            int count = _scratchDecimated.Count;
+            if (_mappedPoints.Length < count)
+                _mappedPoints = new Point[Math.Max(count, _mappedPoints.Length * 2)];
+            var points = _mappedPoints.AsSpan(0, count);
+            bool finite = true;
+            for (int i = 0; i < points.Length; i++)
             {
                 var pt = _scratchDecimated[i];
-                _pathBuilder.LineTo(ChartScale.MapX(pt.X, xMin, xMax, plotArea), ChartScale.MapY(pt.Y, yRange.Min, yRange.Max, plotArea));
+                points[i] = new Point(ChartScale.MapX(pt.X, xMin, xMax, plotArea),
+                    ChartScale.MapY(pt.Y, yRange.Min, yRange.Max, plotArea));
+                finite &= float.IsFinite(points[i].X) && float.IsFinite(points[i].Y);
             }
             var color = s.Color ?? ResolveColor(si);
-            dc.StrokePath(_pathBuilder.ToPath(), color, new Stroke(s.StrokeWidth, StrokeCap.Round, StrokeJoin.Round));
+            if (finite) dc.DrawPolyline(points, color, s.LineStroke);
+            else dc.StrokePath(new PathBuilder().AddPolyline(points).ToPath(), color, s.LineStroke);
         }
     }
 

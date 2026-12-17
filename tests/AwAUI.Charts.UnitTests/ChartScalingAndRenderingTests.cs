@@ -244,7 +244,7 @@ public sealed class ChartScalingAndRenderingTests
 
         Assert.Contains(elements, e => e.GetAttribute("part") == "vector");
         Assert.Equal(3, elements.Count(e => e.GetAttribute("part") == "data-point"));
-        Assert.True(CountSolidStrokePaths(pipeline.Frame, color) > 0, "line stroke path should reach the live frame DisplayList");
+        Assert.True(CountSolidLineStrokes(pipeline.Frame, color) > 0, "line stroke path should reach the live frame DisplayList");
         Assert.True(CountSolidFillPaths(pipeline.Frame, color.WithAlpha(0.2f)) > 0, "area fill path should reach the live frame DisplayList");
     }
 
@@ -423,21 +423,21 @@ public sealed class ChartScalingAndRenderingTests
         RunSettled(root);
     }
 
-    static int CountSolidStrokePaths(DisplayList list, Color color, int depth = 0)
+    static int CountSolidLineStrokes(DisplayList list, Color color, int depth = 0)
     {
         if (depth > 64) return 0;
         int count = 0;
         var reader = list.GetReader();
         while (reader.MoveNext())
         {
-            if (reader.Op == DrawOp.StrokePath)
+            if (reader.Op is DrawOp.StrokePath or DrawOp.DrawPolyline)
             {
-                var command = reader.Read<StrokePathCmd>();
-                if (command.Paint.IsSolid && command.Paint.Color.Equals(color)) count++;
+                var paint = reader.Op == DrawOp.DrawPolyline ? reader.Read<DrawPolylineCmd>().Paint : reader.Read<StrokePathCmd>().Paint;
+                if (paint.IsSolid && paint.Color.Equals(color)) count++;
             }
             else if (reader.Op == DrawOp.DrawDisplayList)
             {
-                count += CountSolidStrokePaths(
+                count += CountSolidLineStrokes(
                     reader.GetResource<DisplayList>(reader.Read<DrawDisplayListCmd>().DisplayListRef), color, depth + 1);
             }
         }
@@ -451,7 +451,12 @@ public sealed class ChartScalingAndRenderingTests
         var reader = list.GetReader();
         while (reader.MoveNext())
         {
-            if (reader.Op == DrawOp.FillRect)
+            if (reader.Op == DrawOp.FillRects)
+            {
+                var paint = reader.Read<FillBatchCmd>().Paint;
+                if (paint.IsSolid && paint.Color.Equals(color)) count += reader.GetRects().Length;
+            }
+            else if (reader.Op == DrawOp.FillRect)
             {
                 var command = reader.Read<FillRectCmd>();
                 if (command.Paint.IsSolid && command.Paint.Color.Equals(color)) count++;
