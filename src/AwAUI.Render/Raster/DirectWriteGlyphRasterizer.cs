@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AwAUI.Graphics.Text;
@@ -30,10 +31,10 @@ internal static unsafe class DirectWriteGlyphRasterizer
             var run = new GlyphRun { Face = face.Pointer, Size = key.DeviceSize, Count = 1, Indices = &glyph, Advances = &advance };
             bool lcd = (key.Style & GlyphStyle.Lcd) != 0;
             // IDWriteFactory2::CreateGlyphRunAnalysis。字号已经是设备像素，不再乘 DPI。
-            // NATURAL 对小字做垂直对齐；大字用 NATURAL_SYMMETRIC 保留曲线平滑度。
             const int natural = 4, symmetric = 5, measureNatural = 0, gridFitEnabled = 2, clearType = 0, grayscale = 1;
+            bool smooth = UseSymmetricRendering(key.Face.GetTable(GaspTag).Span, key.Face.GetTable(MaxpTag).Span, key.DeviceSize);
             var analyze = (delegate* unmanaged[Stdcall]<nint, GlyphRun*, void*, int, int, int, int, float, float, nint*, int>)Slot(face.Factory, 30);
-            if (analyze(face.Factory, &run, null, key.DeviceSize <= 20 ? natural : symmetric, measureNatural,
+            if (analyze(face.Factory, &run, null, smooth ? symmetric : natural, measureNatural,
                 gridFitEnabled, lcd ? clearType : grayscale, key.SubpixelX / (float)GlyphKey.SubpixelSteps, 0, &analysis) < 0 || analysis == 0)
                 return null;
 
@@ -60,6 +61,43 @@ internal static unsafe class DirectWriteGlyphRasterizer
             GC.KeepAlive(face);
         }
     }
+
+    const uint GaspTag = 0x67617370, MaxpTag = 0x6D617870; // 'gasp'、'maxp'
+
+    /// <summary>
+    /// 是否用 NATURAL_SYMMETRIC（竖直方向也抗锯齿）。与 Chromium（Skia SkScalerContext_DW）一致：
+    /// 有 1 版 gasp 表时按该字号区间的 SYMMETRIC_SMOOTHING 位决定；否则大于 20 px 或没有 TrueType 指令时才用。
+    /// 否则用 NATURAL 让横画对齐像素行。只按 20 px 切换时，150% 缩放下 14px 以上的中文横画
+    /// 落在半像素上而糊在一起、各字号高度不一致，而同字体的 Chromium 仍保持对齐（#56）。
+    /// </summary>
+    internal static bool UseSymmetricRendering(ReadOnlySpan<byte> gasp, ReadOnlySpan<byte> maxp, float deviceSize)
+    {
+        // Skia 先把字号取整到 1/64 px，再四舍五入到整数 ppem 查 gasp。
+        int ppem = (int)MathF.Floor(MathF.Floor(deviceSize * 64f + 0.5f) / 64f + 0.5f);
+        if (gasp.Length >= 4 && BinaryPrimitives.ReadUInt16BigEndian(gasp) == 1)
+        {
+            int count = BinaryPrimitives.ReadUInt16BigEndian(gasp[2..]);
+            if (count <= 1024 && gasp.Length >= 4 + 4 * count)
+            {
+                int min = -1;
+                for (int i = 0; i < count; i++)
+                {
+                    int max = BinaryPrimitives.ReadUInt16BigEndian(gasp[(4 + 4 * i)..]);
+                    if (min < ppem && ppem <= max)
+                        return (BinaryPrimitives.ReadUInt16BigEndian(gasp[(6 + 4 * i)..]) & SymmetricSmoothing) != 0;
+                    min = max;
+                }
+            }
+        }
+        return deviceSize > 20 || !HasInstructions(maxp);
+
+        // maxp 1.0（TrueType）的 maxSizeOfInstructions 非零才算带字节码 hinting。
+        static bool HasInstructions(ReadOnlySpan<byte> maxp) =>
+            maxp.Length >= 32 && BinaryPrimitives.ReadUInt32BigEndian(maxp) == 0x00010000
+            && BinaryPrimitives.ReadUInt16BigEndian(maxp[26..]) != 0;
+    }
+
+    const int SymmetricSmoothing = 0x0008;
 
     // 内存加载器会保留已创建的文件。按字型注册，随弱键回收，避免进程级加载器永久留住字体。
     sealed class NativeFace

@@ -119,4 +119,64 @@ public sealed class DirectWriteGlyphTests
             Assert.NotEmpty(rasterizer.Rasterize(key).Coverage!);
         }
     }
+
+    // gasp：版本、区间数，再逐区间（最大 ppem、行为位）。0x0008 为 SYMMETRIC_SMOOTHING。
+    static byte[] Gasp(ushort version, params (ushort MaxPpem, ushort Flags)[] ranges)
+    {
+        var data = new byte[4 + 4 * ranges.Length];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(data, version);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(2), (ushort)ranges.Length);
+        for (int i = 0; i < ranges.Length; i++)
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(4 + 4 * i), ranges[i].MaxPpem);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(6 + 4 * i), ranges[i].Flags);
+        }
+        return data;
+    }
+
+    static byte[] Maxp(ushort instructions)
+    {
+        var data = new byte[32];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(data, 0x00010000);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(26), instructions);
+        return data;
+    }
+
+    [Theory]
+    // 1 版 gasp 优先：区间内没有对称平滑位时，超过 20 px 仍用 NATURAL 对齐横画（#56：150% 下的 14–20px 中文）。
+    [InlineData(21f, false)]
+    [InlineData(22.5f, false)]
+    [InlineData(30f, false)]
+    [InlineData(48f, true)]
+    // 区间上界包含在内；字号先取整到 1/64 px 再四舍五入到 ppem。
+    [InlineData(40f, false)]
+    [InlineData(40.49f, false)]
+    [InlineData(40.5f, true)]
+    // 不在任何区间（超出最后一个上界）时退回 20 px 规则。
+    [InlineData(70000f, true)]
+    public void Gasp_version_one_decides_symmetric_smoothing_per_size(float size, bool symmetric) =>
+        Assert.Equal(symmetric, DirectWriteGlyphRasterizer.UseSymmetricRendering(
+            Gasp(1, (8, 0x0002), (40, 0x0007), (65534, 0x000F)), Maxp(500), size));
+
+    [Theory]
+    [InlineData(18f, 500, false)]   // 带指令的小字：NATURAL
+    [InlineData(20f, 500, false)]
+    [InlineData(20.5f, 500, true)]  // 超过 20 px：NATURAL_SYMMETRIC
+    [InlineData(12f, 0, true)]      // 没有字节码 hinting：始终对称
+    public void Without_version_one_gasp_twenty_pixels_and_hinting_decide(float size, int instructions, bool symmetric)
+    {
+        var maxp = Maxp((ushort)instructions);
+        Assert.Equal(symmetric, DirectWriteGlyphRasterizer.UseSymmetricRendering(default, maxp, size));
+        // 0 版 gasp 不参与选择（与 Skia 一致），损坏的表也一样。
+        Assert.Equal(symmetric, DirectWriteGlyphRasterizer.UseSymmetricRendering(Gasp(0, (65535, 0x000F)), maxp, size));
+        Assert.Equal(symmetric, DirectWriteGlyphRasterizer.UseSymmetricRendering(Gasp(1, (65535, 0x000F))[..6], maxp, size));
+    }
+
+    [Fact]
+    public void Cff_maxp_counts_as_unhinted()
+    {
+        var cff = new byte[6];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(cff, 0x00005000);
+        Assert.True(DirectWriteGlyphRasterizer.UseSymmetricRendering(default, cff, 12f));
+    }
 }
