@@ -120,8 +120,12 @@ internal static class LayerIsolation
                     continue;
                 }
                 case DrawOp.FillEllipse: mode = reader.Read<FillEllipseCmd>().Paint.BlendMode; break;
+                case DrawOp.FillCircleInstances: mode = BlendMode.SrcOver; break;
+                case DrawOp.FillCircleUnion:
+                case DrawOp.FillRoundRects:
                 case DrawOp.FillRects:
                 case DrawOp.FillCircles: mode = reader.Read<FillBatchCmd>().Paint.BlendMode; break;
+                case DrawOp.DrawLines:
                 case DrawOp.DrawPolyline: mode = reader.Read<DrawPolylineCmd>().Paint.BlendMode; break;
                 case DrawOp.FillRect: mode = reader.Read<FillRectCmd>().Paint.BlendMode; break;
                 case DrawOp.FillRoundRect: mode = reader.Read<FillRoundRectCmd>().Paint.BlendMode; break;

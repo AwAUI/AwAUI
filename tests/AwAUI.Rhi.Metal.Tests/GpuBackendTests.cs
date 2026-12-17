@@ -17,6 +17,29 @@ public class GpuBackendTests
     public GpuBackendTests(ITestOutputHelper output) => _output = output;
 
     [MetalFact]
+    public void Deferred_masks_keep_separate_dashes_and_unions_across_frames()
+    {
+        lock (MetalTestSupport.Lock)
+        {
+            using var target = (GpuRenderTarget)MetalTestSupport.Backend.CreateOffscreenTarget(new PixelSize(64, 64), 1);
+            byte[] Render(DisplayList list)
+            {
+                target.Render(list, new RenderOptions(Color.White));
+                target.WaitForGpu();
+                using var image = Read(target);
+                return image.ToRgbaUnpremultiplied();
+            }
+            var saved = Scene(dc => Scenes.DrawMixedPrimitives(dc, true, 0));
+            var original = Render(saved);
+            var changed = Render(Scene(dc => Scenes.DrawMixedPrimitives(dc, true, 9)));
+            Assert.False(original.AsSpan().SequenceEqual(changed));
+            Assert.True(original.AsSpan().SequenceEqual(Render(Scene(dc => Scenes.DrawMixedPrimitives(dc, false, 0)))));
+            Assert.True(changed.AsSpan().SequenceEqual(Render(Scene(dc => Scenes.DrawMixedPrimitives(dc, false, 9)))));
+            Assert.True(original.AsSpan().SequenceEqual(Render(saved)));
+        }
+    }
+
+    [MetalFact]
     public void Solid_circle_run_matches_individual_instances_with_overlap_and_clip()
     {
         lock (MetalTestSupport.Lock)

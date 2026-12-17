@@ -208,46 +208,27 @@ public sealed partial class BarChart : ChartBase
     {
         var yRange = ComputeYRange();
 
-        if (ShowGridLines)
-        {
-            var yTicks = yRange.Ticks;
-            for (int i = 0; i < yTicks.Count; i++)
-            {
-                double tick = yTicks[i];
-                float y = ChartScale.MapY(tick, yRange.Min, yRange.Max, plotArea);
-                dc.DrawLine(new Point(plotArea.Left, y), new Point(plotArea.Right, y), GridColor, GridStroke);
-            }
-        }
-
-        if (ShowAxes)
-        {
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Top), new Point(plotArea.Left, plotArea.Bottom), AxisColor, GridStroke);
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Bottom), new Point(plotArea.Right, plotArea.Bottom), AxisColor, GridStroke);
-        }
+        if (ShowGridLines) DrawGrid(dc, plotArea, yRange);
+        if (ShowAxes) DrawAxes(dc, plotArea);
 
         var bars = GetBars(plotArea, yRange);
-        if (CornerRadius > 0)
-        {
-            foreach (var bar in bars)
-                dc.FillRoundRect(new RoundRect(bar.Rect, CornerRadius), bar.Color);
-            return;
-        }
-
-        // Dense bars can overlap. Batch consecutive equal colors only.
+        float radius = CornerRadius;
         Span<Rect> run = stackalloc Rect[128];
         for (int i = 0; i < bars.Count;)
         {
             var bar = bars[i++];
             if (i == bars.Count || bars[i].Color != bar.Color)
             {
-                dc.FillRect(bar.Rect, bar.Color);
+                if (radius > 0) dc.FillRoundRect(new RoundRect(bar.Rect, radius), bar.Color);
+                else dc.FillRect(bar.Rect, bar.Color);
                 continue;
             }
             run[0] = bar.Rect;
             int count = 1;
             while (count < run.Length && i < bars.Count && bars[i].Color == bar.Color)
                 run[count++] = bars[i++].Rect;
-            dc.FillRects(run[..count], bar.Color);
+            if (radius > 0) dc.FillRoundRects(run[..count], radius, bar.Color);
+            else dc.FillRects(run[..count], bar.Color);
         }
     }
 

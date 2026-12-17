@@ -38,6 +38,7 @@ public sealed class PrimitiveBatchRenderTests
                 var path = new PathBuilder().MoveTo(points[0]).LineTo(points[1]).LineTo(points[2]).LineTo(points[3]);
                 dc.StrokePath(path.ToPath(), Color.Black, stroke);
             }
+            Scenes.DrawMixedPrimitives(dc, batch, 1.75f);
             dc.PopLayer();
             using var backend = new SoftwareRenderBackend();
             using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(64, 64), 1);
@@ -46,7 +47,7 @@ public sealed class PrimitiveBatchRenderTests
         }
         var pixels = Render(true);
         Assert.Contains((byte)255, pixels);
-        Assert.True(pixels.Any(v => v != 255));
+        Assert.Contains(pixels, v => v != 255);
         Assert.True(pixels.AsSpan().SequenceEqual(Render(false)));
     }
 
@@ -76,6 +77,47 @@ public sealed class PrimitiveBatchRenderTests
             return bitmap.ToRgbaUnpremultiplied();
         }
         Assert.True(Record(false).AsSpan().SequenceEqual(Record(true)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Small_subpixel_masks_match_scalar_for_clips_collisions_and_replay(bool aa)
+    {
+        using var backend = new SoftwareRenderBackend { RasterThreads = 1 };
+        using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(160, 128), 1);
+        var paint = new Paint(Color.FromRgba(110, 95, 42, 110), antiAlias: aa);
+        var rects = new Rect[256];
+        var dots = new CircleInstance[256];
+        byte[] Render(bool batch, int phase)
+        {
+            using var dc = new DrawingContext();
+            dc.ClipRect(new Rect(4, 8, 141, 116), false);
+            dc.Transform(Matrix3x2.CreateScale(1.25f, .875f));
+            for (int i = 0; i < rects.Length; i++)
+            {
+                float x = (i * 13 + phase) % 128 + .375f;
+                float y = i % 33 + .0625f * (i % 13);
+                rects[i] = new(x, y, 1 + i % 6 * .375f, i % 3 == 0 ? 2.5f : 96 - y);
+                dots[i] = new(new(x, 96 + y), 1.125f + i % 5 * .5f, Color.FromRgba((byte)i, 10, 100, 120));
+            }
+            if (batch)
+            {
+                dc.FillRoundRects(rects, 2, paint);
+                dc.FillCircles(dots);
+            }
+            else
+            {
+                foreach (var rect in rects) dc.FillRoundRect(new RoundRect(rect, 2), paint);
+                foreach (var item in dots) dc.FillCircle(item.Center, item.Radius, item.Color);
+            }
+            target.Render(dc.Finish(), new RenderOptions(Color.White));
+            return target.Bitmap.ToRgbaUnpremultiplied();
+        }
+        var first = Render(true, 0);
+        Assert.True(first.AsSpan().SequenceEqual(Render(false, 0)));
+        Assert.True(Render(true, 3).AsSpan().SequenceEqual(Render(false, 3)));
+        Assert.True(first.AsSpan().SequenceEqual(Render(true, 0)));
     }
 
     [Fact]

@@ -143,29 +143,10 @@ public sealed partial class ScatterChart : ChartBase
     {
         var (xRange, yRange) = ComputeRanges();
 
-        if (ShowGridLines)
-        {
-            var yTicks = yRange.Ticks;
-            for (int i = 0; i < yTicks.Count; i++)
-            {
-                double tick = yTicks[i];
-                float y = ChartScale.MapY(tick, yRange.Min, yRange.Max, plotArea);
-                dc.DrawLine(new Point(plotArea.Left, y), new Point(plotArea.Right, y), GridColor, GridStroke);
-            }
-            var xTicks = xRange.Ticks;
-            for (int i = 0; i < xTicks.Count; i++)
-            {
-                double tick = xTicks[i];
-                float x = ChartScale.MapX(tick, xRange.Min, xRange.Max, plotArea);
-                dc.DrawLine(new Point(x, plotArea.Top), new Point(x, plotArea.Bottom), GridColor, GridStroke);
-            }
-        }
+        if (ShowGridLines) DrawGrid(dc, plotArea, yRange, xRange);
+        if (ShowAxes) DrawAxes(dc, plotArea);
 
-        if (ShowAxes)
-        {
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Top), new Point(plotArea.Left, plotArea.Bottom), AxisColor, GridStroke);
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Bottom), new Point(plotArea.Right, plotArea.Bottom), AxisColor, GridStroke);
-        }
+        Span<CircleInstance> mixed = stackalloc CircleInstance[128];
 
         for (int si = 0; si < Series.Count; si++)
         {
@@ -179,7 +160,7 @@ public sealed partial class ScatterChart : ChartBase
             var baseColor = seriesColor.WithAlpha(alpha);
             var runColor = baseColor;
             float runRadius = 0;
-            int count = 0;
+            int count = 0, pending = 0;
             for (int pi = 0; pi < s.Points.Count; pi++)
             {
                 var p = s.Points[pi];
@@ -192,21 +173,43 @@ public sealed partial class ScatterChart : ChartBase
                 var color = p.Color is { } custom ? custom.WithAlpha(alpha) : baseColor;
                 if (count != 0 && (count == centers.Length || p.Radius != runRadius || color != runColor))
                 {
-                    DrawRun(dc, centers.AsSpan(0, count), runRadius, runColor);
+                    AppendRun(dc, centers.AsSpan(0, count), runRadius, runColor, mixed, ref pending);
                     count = 0;
                 }
                 runRadius = p.Radius;
                 runColor = color;
                 centers[count++] = new Point(px, py);
             }
-            if (count != 0) DrawRun(dc, centers.AsSpan(0, count), runRadius, runColor);
+            if (count != 0) AppendRun(dc, centers.AsSpan(0, count), runRadius, runColor, mixed, ref pending);
+            if (pending != 0) FlushMixed(dc, mixed[..pending]);
         }
     }
 
-    static void DrawRun(DrawingContext dc, ReadOnlySpan<Point> centers, float radius, Color color)
+    // Keep long runs on the compact shared-paint path. Pack only adjacent short runs;
+    // sorting by color would change SrcOver at overlapping points.
+    static void AppendRun(DrawingContext dc, ReadOnlySpan<Point> centers, float radius, Color color,
+        Span<CircleInstance> mixed, ref int pending)
     {
-        if (centers.Length == 1) dc.FillCircle(centers[0], radius, color);
-        else dc.FillCircles(centers, radius, color);
+        if (centers.Length >= 8)
+        {
+            if (pending != 0) FlushMixed(dc, mixed[..pending]);
+            pending = 0;
+            dc.FillCircles(centers, radius, color);
+            return;
+        }
+        foreach (var center in centers)
+        {
+            mixed[pending++] = new(center, radius, color);
+            if (pending < mixed.Length) continue;
+            dc.FillCircles(mixed);
+            pending = 0;
+        }
+    }
+
+    static void FlushMixed(DrawingContext dc, ReadOnlySpan<CircleInstance> mixed)
+    {
+        if (mixed.Length > 2) dc.FillCircles(mixed);
+        else foreach (var item in mixed) dc.FillCircle(item.Center, item.Radius, item.Color);
     }
 
     protected override void RenderOverlay(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)

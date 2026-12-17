@@ -22,6 +22,7 @@ internal sealed partial class RasterContext
     // （VectorPath.FromRoundRect 每次都会复制 Verb/Point 数组）。视图只在下一次命令前有效。
     readonly PathBuilder _pathScratch = new();
     readonly FillSink _fillSink = new();
+    readonly MaskSink _roundSink = new();
     // 单命令复用的着色器槽位（每条绘制命令同步执行完毕后不再被读取，避免逐命令分配 GradientShader / ImageShader / BitmapRowShader）
     readonly SolidShader _solidShader = new SolidShader(default);
     readonly GradientShader _gradientShader = new();
@@ -603,6 +604,39 @@ internal sealed partial class RasterContext
                     FillEllipse(c.Rect, c.Paint, reader.GetBrush(c.Paint), aa);
                     break;
                 }
+                case DrawOp.FillCircleInstances:
+                {
+                    var circles = reader.GetCircleInstances();
+                    var paint = reader.Read<PaintData>();
+                    for (int i = 0; i < circles.Length; i++)
+                    {
+                        if (i != 0 && !ConsumeDrawBudget()) break replay;
+                        ref readonly var item = ref circles[i];
+                        paint.Color = item.Color;
+                        FillEllipse(item.Bounds, paint, null, aa, circles.Length >= 8);
+                    }
+                    break;
+                }
+                case DrawOp.FillCircleUnion:
+                {
+                    var c = reader.Read<FillBatchCmd>();
+                    var path = (_circleUnion ??= new()).GetPath(reader.GetPoints(), c.Radius);
+                    FillPath(path, c.Paint, reader.GetBrush(c.Paint), aa);
+                    break;
+                }
+                case DrawOp.FillRoundRects:
+                {
+                    var c = reader.Read<FillBatchCmd>();
+                    var rects = reader.GetRects();
+                    var brush = reader.GetBrush(c.Paint);
+                    for (int i = 0; i < rects.Length; i++)
+                    {
+                        if (i != 0 && !ConsumeDrawBudget()) break replay;
+                        if (_state.Clip.IsEmpty || !IntersectsClip(rects[i])) continue;
+                        FillRoundRect(new RoundRect(rects[i], c.Radius), c.Paint, brush, aa, rects.Length >= 8);
+                    }
+                    break;
+                }
                 case DrawOp.FillRects:
                 {
                     var c = reader.Read<FillBatchCmd>();
@@ -638,7 +672,7 @@ internal sealed partial class RasterContext
                     {
                         if (i != 0 && !ConsumeDrawBudget()) break replay;
                         var p = centers[i];
-                        FillEllipse(new Rect(p.X - r, p.Y - r, 2 * r, 2 * r), c.Paint, brush, aa);
+                        FillEllipse(new Rect(p.X - r, p.Y - r, 2 * r, 2 * r), c.Paint, brush, aa, centers.Length >= 8);
                     }
                     break;
                 }
@@ -675,19 +709,23 @@ internal sealed partial class RasterContext
                         StrokeRoundRect(c.Shape, c.Paint, reader.GetBrush(c.Paint), stroke, aa);
                     break;
                 }
+                case DrawOp.DrawLines:
+                {
+                    var c = reader.Read<DrawPolylineCmd>();
+                    var lines = reader.GetLines();
+                    var stroke = reader.GetResource<Stroke>(c.StrokeRef);
+                    var brush = reader.GetBrush(c.Paint);
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        if (i != 0 && !ConsumeDrawBudget()) break replay;
+                        DrawSegment(lines[i], c.Paint, brush, stroke, aa);
+                    }
+                    break;
+                }
                 case DrawOp.DrawLine:
                 {
                     var c = reader.Read<DrawLineCmd>();
-                    var stroke = reader.GetResource<Stroke>(c.StrokeRef);
-                    var lineBounds = Rect.FromLTRB(MathF.Min(c.P0.X, c.P1.X), MathF.Min(c.P0.Y, c.P1.Y),
-                        MathF.Max(c.P0.X, c.P1.X), MathF.Max(c.P0.Y, c.P1.Y)).Inflate(stroke.Outset);
-                    if (!_state.Clip.IsEmpty && IntersectsClip(lineBounds))
-                    {
-                        _pathScratch.Clear();
-                        _pathScratch.FillRule = FillRule.NonZero;
-                        var path = _pathScratch.MoveTo(c.P0).LineTo(c.P1).ToPathShared();
-                        StrokePath(path, c.Paint, reader.GetBrush(c.Paint), stroke, aa);
-                    }
+                    DrawSegment(new(c.P0, c.P1), c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa);
                     break;
                 }
                 case DrawOp.FillPath:
@@ -942,10 +980,16 @@ internal sealed partial class RasterContext
                     break;
                 }
                 case DrawOp.FillEllipse:
+                case DrawOp.FillCircleUnion:
                 case DrawOp.DrawPolyline:
                 {
                     if (++drawCount > 1) return false;
-                    var p = peek.Op == DrawOp.FillEllipse ? peek.Read<FillEllipseCmd>().Paint : peek.Read<DrawPolylineCmd>().Paint;
+                    var p = peek.Op switch
+                    {
+                        DrawOp.FillEllipse => peek.Read<FillEllipseCmd>().Paint,
+                        DrawOp.FillCircleUnion => peek.Read<FillBatchCmd>().Paint,
+                        _ => peek.Read<DrawPolylineCmd>().Paint,
+                    };
                     if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
                     break;
                 }
@@ -1256,7 +1300,7 @@ internal sealed partial class RasterContext
     {
         int count = stripRect.Width * stripRect.Height;
         var buf = RoundScratch(count);
-        _rasterizer.Fill(_poly, fillRule, aa, stripRect, normBounds, new MaskSink(buf, stripRect, null));
+        _rasterizer.Fill(_poly, fillRule, aa, stripRect, normBounds, _roundSink.Reset(buf, stripRect));
         return RoundStrip.CompressFill(buf, stripRect.Width, stripRect.Height, returned);
     }
 
@@ -1411,29 +1455,29 @@ internal sealed partial class RasterContext
 
     // ---------------------------------------------------------------- 填充与描边
 
-    void FillEllipse(Rect rect, in PaintData paint, object? brush, bool aa)
+    void FillEllipse(Rect rect, in PaintData paint, object? brush, bool aa, bool batch = false)
     {
         if (_state.Clip.IsEmpty || !IntersectsClip(rect)) return;
-        if (TryEmitCachedRoundRect(RoundRect.FromEllipse(rect), default, false, 0f, paint, brush, aa)) return;
+        if (TryEmitCachedRoundRect(RoundRect.FromEllipse(rect), default, false, 0f, paint, brush, aa, batch)) return;
         _pathScratch.Clear().AddEllipse(rect);
         _pathScratch.FillRule = FillRule.NonZero;
         FillPath(_pathScratch.ToPathShared(), paint, brush, aa);
     }
 
-    void FillRoundRect(in RoundRect shape, in PaintData paint, object? brush, bool aa)
+    void FillRoundRect(in RoundRect shape, in PaintData paint, object? brush, bool aa, bool batch = false)
     {
         if (shape.IsRect)
         {
             FillRect(shape.Rect, paint, brush, aa);
             return;
         }
-        if (TryEmitCachedRoundRect(shape, default, hasInner: false, strokeWidth: 0f, paint, brush, aa))
+        if (TryEmitCachedRoundRect(shape, default, hasInner: false, strokeWidth: 0f, paint, brush, aa, batch))
             return;
         FillPath(RoundRectPath(shape), paint, brush, aa);
     }
 
     bool TryEmitCachedRoundRect(in RoundRect outer, in RoundRect inner, bool hasInner, float strokeWidth,
-        in PaintData paint, object? brush, bool aa)
+        in PaintData paint, object? brush, bool aa, bool batch = false)
     {
         var ctm = _state.Ctm;
         if (ctm.M12 != 0 || ctm.M21 != 0 || !(ctm.M11 > 0) || !(ctm.M22 > 0)
@@ -1481,6 +1525,13 @@ internal sealed partial class RasterContext
         var normCtm = new Matrix3x2(ctm.M11, 0, 0, ctm.M22,
             ctm.M31 + outer.Rect.X * ctm.M11 - tx, ctm.M32 + outer.Rect.Y * ctm.M22 - ty);
         var key = new RoundClipKey(normOuter, normCtm, devBounds.Width, devBounds.Height, aa, strokeWidth);
+        // Never publish short-lived subpixel phases to the locked, shared clip cache.
+        if (batch && !_state.Clip.HasMask && brush is null && paint.BlendMode == BlendMode.SrcOver &&
+            devBounds.Width < 16 && devBounds.Width * (stripRows + 1) <= BatchMaskSize)
+        {
+            EmitSmallBatchMask(key, normOuter, normCtm, devBounds, area, topEnd, botStart, paint, aa);
+            return true;
+        }
         int replace = -1;
         bool local = (_insideSlotFill || _visualSlotStack.Count != 0) && !hasInner && strokeWidth == 0f
             && (long)devBounds.Width * (stripRows + 1) <= SmallMaskFloats;
@@ -1570,18 +1621,19 @@ internal sealed partial class RasterContext
                 _pathScratch.FillRule = FillRule.NonZero;
                 _pathScratch.AddRoundRect(normOuter);
             }
-            var path = _pathScratch.ToPathShared();
+            var rule = _pathScratch.FillRule;
             _poly.Clear();
-            Flattener.FlattenToPolygons(path, normCtm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(normBounds, 1));
+            Flattener.FlattenToPolygons(_pathScratch.WrittenVerbs, _pathScratch.WrittenPoints,
+                normCtm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(normBounds, 1));
             if (!_poly.TryGetBounds(out _, out _, out _, out _))
                 return null;
 
             RoundStrip? topStrip = topEnd > 0
-                ? RasterizeFillStrip(path.FillRule, aa, new PixelRect(0, 0, normBounds.Width, topEnd), normBounds, returned?.TopStrip)
+                ? RasterizeFillStrip(rule, aa, new PixelRect(0, 0, normBounds.Width, topEnd), normBounds, returned?.TopStrip)
                 : null;
 
             RoundStrip? botStrip = botStart < normBounds.Bottom
-                ? RasterizeFillStrip(path.FillRule, aa, new PixelRect(0, botStart, normBounds.Width, normBounds.Bottom - botStart), normBounds, returned?.BotStrip)
+                ? RasterizeFillStrip(rule, aa, new PixelRect(0, botStart, normBounds.Width, normBounds.Bottom - botStart), normBounds, returned?.BotStrip)
                 : null;
 
             RoundStrip? midStrip = null;
@@ -1589,7 +1641,7 @@ internal sealed partial class RasterContext
             {
                 var midRect = new PixelRect(0, topEnd, normBounds.Width, 1);
                 var row = RoundScratch(normBounds.Width);
-                _rasterizer.Fill(_poly, path.FillRule, aa, midRect, normBounds, new MaskSink(row, midRect, null));
+                _rasterizer.Fill(_poly, rule, aa, midRect, normBounds, _roundSink.Reset(row, midRect));
                 bool allOne = true;
                 for (int i = 0; i < normBounds.Width; i++)
                 {
@@ -1817,6 +1869,17 @@ internal sealed partial class RasterContext
         var dev = localBounds.TransformBounds(_state.Ctm);
         if (!dev.IsFinite) return true;
         return !PixelRect.RoundOut(dev.Inflate(1f)).Intersect(_state.Clip.Bounds).IsEmpty;
+    }
+
+    CircleUnionGeometry? _circleUnion;
+
+    void DrawSegment(LineSegment line, in PaintData paint, object? brush, Stroke stroke, bool aa)
+    {
+        if (_state.Clip.IsEmpty || !IntersectsClip(line.Bounds.Inflate(stroke.Outset))) return;
+        var builder = _pathScratch;
+        builder.Clear().MoveTo(line.P0).LineTo(line.P1);
+        builder.FillRule = FillRule.NonZero;
+        StrokePath(builder.ToPathShared(), paint, brush, stroke, aa);
     }
 
     void FillPath(VectorPath path, in PaintData paint, object? brush, bool aa)

@@ -29,6 +29,10 @@ public enum DrawOp : byte
     FillRects = 24,          // FillBatchCmd + Rect[]
     FillCircles = 25,        // FillBatchCmd + Point[]
     DrawPolyline = 26,       // DrawPolylineCmd + Point[]
+    FillCircleInstances = 27, // PaintData + CircleInstance[]
+    FillRoundRects = 28,      // FillBatchCmd + Rect[]
+    DrawLines = 29,           // DrawPolylineCmd + LineSegment[]
+    FillCircleUnion = 30,     // FillBatchCmd + Point[]，一次非零填充
 
     // 通用
     FillPath = 32,

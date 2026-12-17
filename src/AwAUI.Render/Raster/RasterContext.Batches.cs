@@ -22,7 +22,7 @@ internal sealed partial class RasterContext
             if (x != MathF.Floor(x) || y != MathF.Floor(y) || x < _window.X || y < _window.Y
                 || x + size > _window.Right || y + size > _window.Bottom)
             {
-                FillEllipse(new Rect(x, y, size, size), paint, null, aa);
+                FillEllipse(new Rect(x, y, size, size), paint, null, aa, batch: true);
                 continue;
             }
             int tx = (int)x, ty = (int)y;
@@ -54,6 +54,66 @@ internal sealed partial class RasterContext
 
     // 窄柱状图的每行通常需要左端、内部、右端三次混合。以四个像素为一组计算
     // 水平覆盖率，整根柱子复用；每个扫描行只提交一次（包括部分覆盖的上下边）。
+    // A bounded direct-mapped cache per raster worker. No locks, dictionary nodes, path
+    // wrappers or per-strip arrays. A collision costs a rasterization, never a false hit.
+    const int BatchMaskSize = 64;
+    const int BatchMaskSlots = 64;
+    struct BatchMask
+    {
+        public RoundClipKey Key;
+        public float[]? Rows;
+        public bool OpaqueMiddle;
+    }
+    BatchMask[]? _batchMasks;
+
+    void EmitSmallBatchMask(in RoundClipKey key, in RoundRect shape, in Matrix3x2 transform,
+        PixelRect bounds, PixelRect area, int topEnd, int botStart, in PaintData paint, bool aa)
+    {
+        var sink = PrepareSink(paint, null);
+        if (sink is null) return;
+        var masks = _batchMasks ??= new BatchMask[BatchMaskSlots];
+        ref var entry = ref masks[key.GetHashCode() & (BatchMaskSlots - 1)];
+        int width = bounds.Width;
+        if (entry.Rows is null || !entry.Key.Equals(key))
+        {
+            var buffer = entry.Rows ??= new float[BatchMaskSize];
+            entry.Key = default;
+            Array.Clear(buffer);
+            var builder = _pathScratch.Clear().AddRoundRect(shape);
+            _poly.Clear();
+            var window = new PixelRect(0, 0, width, bounds.Height);
+            Flattener.FlattenToPolygons(builder.WrittenVerbs, builder.WrittenPoints, transform,
+                Flattener.DefaultTolerance, _poly, CullRect.FromPixels(window, 1));
+            // Store the top, then the bottom, then a single repeating middle scanline.
+            if (topEnd > 0)
+                _rasterizer.Fill(_poly, FillRule.NonZero, aa, new PixelRect(0, 0, width, topEnd), window,
+                    _roundSink.Reset(buffer, window));
+            if (botStart < bounds.Height)
+                _rasterizer.Fill(_poly, FillRule.NonZero, aa, new PixelRect(0, botStart, width, bounds.Height - botStart), window,
+                    _roundSink.Reset(buffer, new PixelRect(0, botStart - topEnd, width, bounds.Height)));
+            if (topEnd < botStart)
+            {
+                int mid = topEnd + bounds.Height - botStart;
+                _rasterizer.Fill(_poly, FillRule.NonZero, aa, new PixelRect(0, topEnd, width, 1), window,
+                    _roundSink.Reset(buffer, new PixelRect(0, topEnd - mid, width, bounds.Height)));
+                entry.OpaqueMiddle = !buffer.AsSpan(mid * width, width).ContainsAnyExcept(1f);
+            }
+            entry.Key = key;
+        }
+        int offset = area.X - bounds.X;
+        for (int y = area.Y; y < area.Bottom; y++)
+        {
+            int row = y - bounds.Y;
+            if (row >= botStart) row -= botStart - topEnd;
+            else if (row >= topEnd)
+            {
+                if (entry.OpaqueMiddle) { sink.Run(y, area.X, area.Width, 1f); continue; }
+                row = topEnd + bounds.Height - botStart;
+            }
+            sink.Row(y, area.X, entry.Rows.AsSpan(row * width + offset, area.Width));
+        }
+    }
+
     bool FillRectBatch(scoped ReadOnlySpan<Rect> rects, in PaintData paint)
     {
         var sink = PrepareSink(paint, null);

@@ -309,7 +309,8 @@ public class BatchingTests
         {
             // 每帧新建同形路径对象：缓存按内容命中
             var dc = new DrawingContext();
-            dc.FillCircle(new Point(50, 50), 30, Color.Black);
+            // FillCircle now emits a native ellipse and does not participate in the path cache.
+            dc.FillPath(new PathBuilder().AddCircle(new Point(50, 50), 30).ToPath(), Color.Black);
             dc.StrokePath(new PathBuilder().MoveTo(10, 10).LineTo(150, 120).ToPath(), Color.Black, new Stroke(3));
             atlas.BeginFrame(frame);
             luts.BeginFrame(frame);

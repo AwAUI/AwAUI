@@ -7,12 +7,23 @@
 | `AnimationBenchmarks` | `CssAnimator.Resolve` / `Tick` / `TickValues` | 200 个元素的完整样式、同步 / 错相值采样、整体重算、class 切换触发过渡 |
 | `RetainedCompositorBenchmarks` | `SoftwareCompositor.Composite` | 800×500 保留层，1 / 81 层，整帧、8×8 损伤及不透明背景 |
 | `ChartRecordingBenchmarks` | `ChartBase.Render` → `FinishReusing` | 4,096 个同色或交替色散点、直角与圆角柱、堆叠柱、静态与逐点更新折线、滚动数据。测量坐标映射和命令录制，不含布局与光栅化 |
+| `ChartFrameBenchmarks` | `ChartBase.Render` → `FinishReusing` → `BitmapRenderTarget.Render` | 同一批数据，1200×480 单线程软件绘制，复用位图，每帧清屏，包含静态和动态标记，不含布局、窗口呈现或读回 |
 | `RenderBenchmarks` | `SoftwareRenderBackend` → `BitmapRenderTarget.Render`（单线程） | 1280×800 整帧：纯色形状、描边、渐变、混合仪表盘 |
 | `LiquidGlassBenchmarks` | `SoftwareRenderBackend` → `BitmapRenderTarget.Render` | 1200×800 背景捕获、窄 / 宽折射带及不透明 / 半透明合成 |
 | `SceneBenchmarks` | `LayerTreeBuilder.Build` / `SceneDiff.Compare` | 101 层：整树复用、单叶变化、全部叶子变化与视口调整，输入在测量前创建 |
 | `LayoutBenchmarks` | `LayoutEngine.Compute` | 约 1 万节点完整重排；新建引擎布局小树 |
 
 `KeyframeTick` 保留每个元素的完整 `ComputedStyle`。`KeyframeValues` 和 `KeyframeValuesStaggered` 在相同 CSS 下消费宽度、透明度、背景色和变换矩阵，后者每个元素错开 1 ms。两者都收集循环事件、清理帧缓存。只测 CSS 采样，不包含布局与绘制；读取 `CurrentStyle` 或调用 `ToComputedStyle()` 会按需构造完整快照。
+
+## 图表批量绘制
+
+在本目录运行 `dotnet run -c Release -f net11.0 -- --filter '*Chart*Benchmarks*'`，比对录制与整帧两组耗时，避免把路径生成开销转移到回放。帧耗时的倒数仅代表离屏吞吐量。A/B 基线需包含 `DrawingContext.FrameBuffer` 和 `StreamingLineChart`。
+
+- 同色同半径的长序列用 `FillCircles(centers, radius, paint)`；交替颜色或半径用 `FillCircles(ReadOnlySpan<CircleInstance>)`。两者都按输入顺序逐圆混合，后者仅支持抗锯齿实色 SrcOver。
+- 折线标记要求重叠处只混合一次，用 `FillCircleUnion(centers, radius, paint)`。超出内联大小时退回单个复合路径，不能分块分别混色。无效中心会使整次调用被忽略。
+- 同色圆角柱用 `FillRoundRects(rects, radius, paint)`。网格和坐标轴用 `DrawLines(segments, paint, stroke)`，线帽和虚线相位逐条独立；连续折线仍用 `DrawPolyline`。
+
+所有输入 span 在录制时写入命令流，可立即复用。`FinishReusing` 返回的帧仅在对应槽位下次重置前有效，历史帧应使用独立快照。
 
 ## 只测当前源码
 

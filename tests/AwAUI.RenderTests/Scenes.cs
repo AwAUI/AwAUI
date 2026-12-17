@@ -6,6 +6,40 @@ namespace AwAUI.RenderTests;
 /// <summary>黄金图像用的参考场景（design/13 的「一致性场景」雏形）。每个场景同时也是示例程序的素材。</summary>
 public static class Scenes
 {
+    internal static void DrawMixedPrimitives(DrawingContext dc, bool batch, float offset)
+    {
+        var color = Color.FromRgba(180, 45, 75, 114);
+        var paint = new Paint(Color.FromRgba(40, 90, 190, 125));
+        var stroke = new Stroke(2, StrokeCap.Round, StrokeJoin.Round, 4, [3, 2]);
+        CircleInstance[] dots = [new(new(23, 30), 10, color), new(new(28, 31), 7, Color.Black), new(new(23, 30), 6, color)];
+        Rect[] bars = [new(4, 40, 14, 21), new(12, 43, 23, 8.2f), new(41, 3, 1, 15)];
+        LineSegment[] lines = [new(new(2, 5), new(44, 5)), new(new(19, 41), new(48, 60)), new(new(7, 13), new(42, 13))];
+        if (batch)
+        {
+            dc.FillCircles(dots);
+            dc.FillRoundRects(bars, 4, paint);
+            dc.DrawLines(lines, paint, stroke);
+        }
+        else
+        {
+            foreach (var dot in dots) dc.FillCircle(dot.Center, dot.Radius, dot.Color);
+            foreach (var bar in bars) dc.FillRoundRect(new RoundRect(bar, 4), paint);
+            foreach (var line in lines) dc.DrawLine(line.P0, line.P1, paint, stroke);
+        }
+        for (int i = 0; i < 2; i++)
+        {
+            float y = 20 + i * 16;
+            Point[] centers = [new(34, y), new(34, y), new(39 + offset, y), new(52, y)];
+            if (batch) dc.FillCircleUnion(centers, 6.25f, paint);
+            else
+            {
+                var path = new PathBuilder();
+                foreach (var center in centers) path.AddCircle(center, 6.25f);
+                dc.FillPath(path.ToPath(), paint);
+            }
+        }
+    }
+
     static Color C(string hex) => Color.Parse(hex);
     static GradientStop[] Stops(params (float, string)[] s) => s.Select(x => new GradientStop(x.Item1, C(x.Item2))).ToArray();
 

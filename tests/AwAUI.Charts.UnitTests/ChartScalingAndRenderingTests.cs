@@ -53,7 +53,15 @@ public sealed class ChartScalingAndRenderingTests
 
         var list = chart.RenderDisplayList();
         Assert.False(list.IsEmpty);
-        Assert.True(list.CommandCount > 10);
+        int lineCount = 0, markerCount = 0;
+        var reader = list.GetReader();
+        while (reader.MoveNext())
+        {
+            if (reader.Op == DrawOp.DrawLines) lineCount += reader.GetLines().Length;
+            if (reader.Op == DrawOp.FillCircleUnion) markerCount += reader.GetPoints().Length;
+        }
+        Assert.Equal(chart.ComputeRanges().YRange.Ticks.Count + 2, lineCount);
+        Assert.Equal(8, markerCount);
         Assert.True(list.Bounds.Width > 0 && list.Bounds.Height > 0);
 
         var bounds = new Rect(0, 0, chart.Width, chart.Height);

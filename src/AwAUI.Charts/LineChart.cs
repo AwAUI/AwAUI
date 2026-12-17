@@ -68,7 +68,8 @@ public sealed partial class LineChart : ChartBase
             var s = Series[i];
             if (s is null) continue;
             hc.Add(s.IsVisible);
-            hc.Add(s.Color);
+            // HashCode.Add<Color?> boxes a present value on the rendering hot path.
+            hc.Add(s.Color.GetHashCode());
             hc.Add(s.StrokeWidth);
             hc.Add(s.ShowArea);
             hc.Add(s.AreaOpacity);
@@ -187,22 +188,8 @@ public sealed partial class LineChart : ChartBase
     {
         var (xMin, xMax, yRange) = ComputeRanges();
 
-        if (ShowGridLines)
-        {
-            var yTicks = yRange.Ticks;
-            for (int i = 0; i < yTicks.Count; i++)
-            {
-                double tick = yTicks[i];
-                float y = ChartScale.MapY(tick, yRange.Min, yRange.Max, plotArea);
-                dc.DrawLine(new Point(plotArea.Left, y), new Point(plotArea.Right, y), GridColor, GridStroke);
-            }
-        }
-
-        if (ShowAxes)
-        {
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Top), new Point(plotArea.Left, plotArea.Bottom), AxisColor, GridStroke);
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Bottom), new Point(plotArea.Right, plotArea.Bottom), AxisColor, GridStroke);
-        }
+        if (ShowGridLines) DrawGrid(dc, plotArea, yRange);
+        if (ShowAxes) DrawAxes(dc, plotArea);
 
         for (int si = 0; si < Series.Count; si++)
         {
@@ -217,34 +204,33 @@ public sealed partial class LineChart : ChartBase
             bool markers = series.ShowMarkers && points.Length is > 0 and <= 2000;
             // DrawPolyline rejects the entire input on a non-finite point. Keep the original path semantics there.
             bool pathStroke = points.Length >= 2 && (curve || !finite);
-            var geometry = GetGeometry(si, points, area, curve, pathStroke, markers, plotArea.Bottom, series.MarkerRadius);
+            var geometry = GetGeometry(si, points, area, curve, pathStroke, plotArea.Bottom);
             if (geometry.Area is { } fill)
                 dc.FillPath(fill, color.WithAlpha(Math.Clamp(series.AreaOpacity, 0f, 1f)));
             if (geometry.Line is { } line)
                 dc.StrokePath(line, color, series.LineStroke);
             else if (points.Length >= 2)
                 dc.DrawPolyline(points, color, series.LineStroke);
-            if (geometry.Markers is { } dots) dc.FillPath(dots, color);
+            // One nonzero fill keeps overlapping translucent markers at the same opacity.
+            if (markers) dc.FillCircleUnion(points, series.MarkerRadius, color);
         }
     }
 
-    // Retain only small compound paths. Markers share a single nonzero fill: overlapping
-    // translucent circles would darken if drawn as separate FillCircles primitives.
     const int CachedSeries = 4;
     GeometryCache?[]? _geometry;
 
     sealed class GeometryCache
     {
         public Point[] Points = [];
-        public (bool Area, bool Curve, bool PathStroke, bool Markers, float Bottom, float Radius) Key;
-        public (VectorPath? Area, VectorPath? Line, VectorPath? Markers) Paths;
+        public (bool Area, bool Curve, bool PathStroke, float Bottom) Key;
+        public (VectorPath? Area, VectorPath? Line) Paths;
     }
 
-    (VectorPath? Area, VectorPath? Line, VectorPath? Markers) GetGeometry(int index, ReadOnlySpan<Point> points,
-        bool area, bool curve, bool pathStroke, bool markers, float bottom, float radius)
+    (VectorPath? Area, VectorPath? Line) GetGeometry(int index, ReadOnlySpan<Point> points,
+        bool area, bool curve, bool pathStroke, float bottom)
     {
-        if (!area && !pathStroke && !markers) return default;
-        var key = (area, curve, pathStroke, markers, area ? bottom : 0f, markers ? radius : 0f);
+        if (!area && !pathStroke) return default;
+        var key = (area, curve, pathStroke, area ? bottom : 0f);
         GeometryCache? cached = null;
         if (index < CachedSeries && points.Length <= 2048)
         {
@@ -256,21 +242,14 @@ public sealed partial class LineChart : ChartBase
 
         VectorPath? fill = area ? BuildLinePathInto(_pathBuilder, points, curve, bottom) : null;
         VectorPath? line = pathStroke ? BuildLinePathInto(_pathBuilder, points, curve, null) : null;
-        VectorPath? dots = null;
-        if (markers)
-        {
-            _pathBuilder.Clear();
-            foreach (var point in points) _pathBuilder.AddCircle(point, radius);
-            dots = _pathBuilder.ToPath();
-        }
         if (cached is not null)
         {
             if (cached.Points.Length != points.Length) cached.Points = new Point[points.Length];
             points.CopyTo(cached.Points);
             cached.Key = key;
-            cached.Paths = (fill, line, dots);
+            cached.Paths = (fill, line);
         }
-        return (fill, line, dots);
+        return (fill, line);
     }
 
     protected override void RenderOverlay(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)

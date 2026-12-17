@@ -49,6 +49,12 @@ public sealed class VectorPath
     public ReadOnlySpan<Point> Points => new(_points, 0, _pointCount);
     public bool IsEmpty => _verbCount == 0;
 
+    /// <summary>Whether this view borrows mutable storage from a PathBuilder.</summary>
+    public bool IsShared => _shared;
+
+    /// <summary>Returns a stable path for deferred work or a cache key. Owned paths return themselves.</summary>
+    public VectorPath Snapshot() => _shared ? new VectorPath(Verbs.ToArray(), Points.ToArray(), FillRule) : this;
+
     /// <summary>得到一个只改变填充规则的副本（共享数据）。</summary>
     public VectorPath WithFillRule(FillRule rule) => rule == FillRule ? this : new VectorPath(_verbs, _verbCount, _points, _pointCount, rule, _shared);
 

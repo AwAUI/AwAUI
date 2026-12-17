@@ -12,6 +12,8 @@ public class PrimitiveBatchTests
         var rects = new[] { new Rect(1, 2, 3, 4), new Rect(5, 6, 7, 8) };
         var points = new[] { new Point(1, 2), new Point(3, 4), new Point(5, 6) };
         var stroke = new Stroke(1);
+        CircleInstance[] dots = [new(points[0], 2, Color.Black), new(points[1], 3, Color.White)];
+        LineSegment[] lines = [new(points[0], points[1]), new(points[2], points[0])];
         DrawingContext.FrameBuffer frame = default;
         void Record()
         {
@@ -20,6 +22,10 @@ public class PrimitiveBatchTests
             dc.FillRects(rects, Color.Black);
             dc.FillCircles(points, 3, Color.White);
             dc.DrawPolyline(points, Color.White, stroke);
+            dc.FillCircles(dots);
+            dc.FillCircleUnion(points, 4, Color.Black);
+            dc.FillRoundRects(rects, 2, Color.White);
+            dc.DrawLines(lines, Color.Black, stroke);
             dc.FinishReusing(ref frame);
         }
         for (int i = 0; i < 16; i++) Record();
@@ -27,6 +33,83 @@ public class PrimitiveBatchTests
         for (int i = 0; i < 100; i++) Record();
         long delta = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(0L, delta);
+    }
+
+    [Fact]
+    public void Independent_batches_split_and_own_data_but_a_large_union_is_one_draw()
+    {
+        const int n = 34000;
+        var circles = new CircleInstance[n];
+        var segments = new LineSegment[n];
+        var rects = new Rect[n];
+        var centers = new Point[n];
+        for (int i = 0; i < n; i++)
+        {
+            centers[i] = new Point(i, 1);
+            circles[i] = new(centers[i], i % 3 + 1, Color.Black);
+            segments[i] = new(centers[i], new Point(i, 3));
+            rects[i] = new Rect(i, 1, 2, 4);
+        }
+        using var dc = new DrawingContext();
+        dc.FillCircles(circles);
+        dc.DrawLines(segments, Color.White, new Stroke(1));
+        dc.FillRoundRects(rects, 1, Color.Black);
+        dc.FillCircleUnion(centers, 2, Color.Black);
+        Array.Clear(circles);
+        Array.Clear(segments);
+        Array.Clear(rects);
+        Array.Clear(centers);
+        var reader = dc.Finish().GetReader();
+        int dots = 0, edges = 0, bars = 0, unions = 0;
+        while (reader.MoveNext())
+        {
+            switch (reader.Op)
+            {
+                case DrawOp.FillCircleInstances:
+                    foreach (var item in reader.GetCircleInstances()) Assert.Equal((float)dots++, item.Center.X);
+                    break;
+                case DrawOp.DrawLines:
+                    foreach (var item in reader.GetLines()) Assert.Equal((float)edges++, item.P1.X);
+                    break;
+                case DrawOp.FillRoundRects:
+                    foreach (var item in reader.GetRects()) Assert.Equal((float)bars++, item.X);
+                    break;
+                case DrawOp.FillPath:
+                    unions++;
+                    var path = reader.GetResource<VectorPath>(reader.Read<FillPathCmd>().PathRef);
+                    Assert.Equal(n * 13, path.Points.Length);
+                    Assert.Equal(n + 1f, path.Points[^1].X);
+                    break;
+                default: Assert.Fail(reader.Op.ToString()); break;
+            }
+        }
+        Assert.Equal((n, n, n, 1), (dots, edges, bars, unions));
+    }
+
+    [Fact]
+    public void Invalid_items_and_transparent_colors_do_not_change_transformed_clipped_bounds()
+    {
+        var valid = new Point(4, 5);
+        var bad = new Point(float.NaN, 7);
+        var stroke = new Stroke(2, StrokeCap.Butt);
+        using var dc = new DrawingContext();
+        using var scalar = new DrawingContext();
+        foreach (var ctx in new[] { dc, scalar })
+        {
+            ctx.ClipRect(new Rect(0, 0, 15, 21));
+            ctx.Translate(3, 4);
+        }
+        dc.FillCircles([new(bad, 5, Color.White), new(valid, 4, Color.Black), new(valid, 10, default), new(valid, -1, Color.Black)]);
+        dc.DrawLines([new(valid, bad), new(valid, valid), new(valid, new(20, 10))], Color.Black, stroke);
+        dc.FillRoundRects([Rect.Empty, new Rect(1, 4, 5, 10)], 2, Color.Black);
+        dc.FillCircleUnion([valid, bad], 8, Color.White);
+        scalar.FillCircle(valid, 4, Color.Black);
+        scalar.DrawLine(valid, new(20, 10), Color.Black, stroke);
+        scalar.FillRoundRect(new RoundRect(new Rect(1, 4, 5, 10), 2), Color.Black);
+        var actual = dc.Finish();
+        var expected = scalar.Finish();
+        Assert.Equal(expected.CommandCount, actual.CommandCount);
+        Assert.Equal(expected.Bounds, actual.Bounds);
     }
 
     [Fact]

@@ -49,7 +49,11 @@ public sealed class ChartBatchTests
         var original = Pixels(saved);
         var repeated = chart.RenderDisplayList(320, 200);
         var paths = saved.Resources.OfType<VectorPath>().ToArray();
-        Assert.Equal(3, paths.Length);
+        Assert.Equal(2, paths.Length);
+        var markers = saved.GetReader();
+        while (markers.MoveNext() && markers.Op != DrawOp.FillCircleUnion) { }
+        Assert.Equal(DrawOp.FillCircleUnion, markers.Op);
+        Assert.Equal(data.Length, markers.GetPoints().Length);
         Assert.True(paths.SequenceEqual(repeated.Resources.OfType<VectorPath>()));
 
         data[1] = new ChartPoint(1, 8);
@@ -75,21 +79,23 @@ public sealed class ChartBatchTests
     }
 
     [Theory]
-    [InlineData(BarChartMode.Grouped)]
-    [InlineData(BarChartMode.Stacked)]
-    public void Bar_snapshots_survive_internal_reuse_and_match_scalar_fills(BarChartMode mode)
+    [InlineData(BarChartMode.Grouped, 0f)]
+    [InlineData(BarChartMode.Stacked, 0f)]
+    [InlineData(BarChartMode.Grouped, 2f)]
+    [InlineData(BarChartMode.Stacked, 2f)]
+    public void Bar_snapshots_survive_internal_reuse_and_match_scalar_fills(BarChartMode mode, float radius)
     {
         var values = Enumerable.Range(0, 255).Select(i => (i % 7 - 3) * 1.5).ToArray();
         var first = new ChartSeries("a", values, Color.Black.WithAlpha(0.6f));
         var chart = new BarChart
         {
-            CornerRadius = 0, Mode = mode, ShowAxes = false, ShowGridLines = false,
+            CornerRadius = radius, Mode = mode, ShowAxes = false, ShowGridLines = false,
             Series = [first, new ChartSeries("hidden", values) { IsVisible = false }],
         };
         var plot = chart.ComputePlotArea(new Rect(0, 0, 320, 200));
         var snapshot = chart.ComputeBars(plot, chart.ComputeYRange());
         using var scalar = new DrawingContext();
-        foreach (var b in snapshot) scalar.FillRect(b.Rect, b.Color);
+        foreach (var b in snapshot) scalar.FillRoundRect(new RoundRect(b.Rect, radius), b.Color);
         var batched = chart.RenderDisplayList(320, 200);
         Assert.True(batched.CommandCount < snapshot.Count);
         Assert.True(Pixels(scalar.Finish()).AsSpan().SequenceEqual(Pixels(batched)));

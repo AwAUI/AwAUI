@@ -135,13 +135,16 @@ internal static class Flattener
     /// <paramref name="cull"/> 为设备像素中的可见范围（应比实际绘制区域外扩至少 1 像素）。
     /// </summary>
     public static void FlattenToPolygons(VectorPath path, in Matrix3x2 transform, float tolerance, PolyList output, CullRect? cull = null)
+        => FlattenToPolygons(path.Verbs, path.Points, transform, tolerance, output, cull);
+
+    public static void FlattenToPolygons(scoped ReadOnlySpan<PathVerb> verbs, scoped ReadOnlySpan<Point> pts,
+        in Matrix3x2 transform, float tolerance, PolyList output, CullRect? cull = null)
     {
-        var pts = path.Points;
         int pi = 0;
         int budget = MaxSubdivisionPoints;
         var sink = new PolySink(output);
         Vector2 current = default;
-        foreach (var verb in path.Verbs)
+        foreach (var verb in verbs)
         {
             switch (verb)
             {

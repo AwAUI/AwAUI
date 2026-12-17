@@ -113,12 +113,27 @@ internal sealed class ElementRenderInspector : RenderInspector, IDisposable
         switch (reader.Op)
         {
             case DrawOp.FillEllipse: return reader.Read<FillEllipseCmd>().Rect;
+            case DrawOp.FillCircleInstances:
+            {
+                var bounds = Rect.Empty;
+                foreach (var circle in reader.GetCircleInstances()) bounds = bounds.Union(circle.Bounds);
+                return bounds;
+            }
+            case DrawOp.DrawLines:
+            {
+                var bounds = Rect.Empty;
+                var stroke = reader.GetResource<Stroke>(reader.Read<DrawPolylineCmd>().StrokeRef);
+                foreach (var line in reader.GetLines()) bounds = bounds.Union(line.Bounds.Inflate(stroke.Outset));
+                return bounds;
+            }
+            case DrawOp.FillRoundRects:
             case DrawOp.FillRects:
             {
                 var bounds = Rect.Empty;
                 foreach (var rect in reader.GetRects()) bounds = bounds.Union(rect);
                 return bounds;
             }
+            case DrawOp.FillCircleUnion:
             case DrawOp.FillCircles:
             case DrawOp.DrawPolyline:
             {
@@ -129,7 +144,7 @@ internal sealed class ElementRenderInspector : RenderInspector, IDisposable
                     l = Math.Min(l, p.X); t = Math.Min(t, p.Y);
                     r = Math.Max(r, p.X); b = Math.Max(b, p.Y);
                 }
-                float outset = reader.Op == DrawOp.FillCircles ? reader.Read<FillBatchCmd>().Radius
+                float outset = reader.Op != DrawOp.DrawPolyline ? reader.Read<FillBatchCmd>().Radius
                     : reader.GetResource<Stroke>(reader.Read<DrawPolylineCmd>().StrokeRef).Outset;
                 return Rect.FromLTRB(l, t, r, b).Inflate(outset);
             }

@@ -63,15 +63,21 @@ public ref struct DisplayListReader
     }
 
     /// <summary>当前批量命令的内联数据，生命周期与命令缓冲一致。</summary>
-    public ReadOnlySpan<Rect> GetRects() => Op == DrawOp.FillRects
+    public ReadOnlySpan<Rect> GetRects() => Op is DrawOp.FillRects or DrawOp.FillRoundRects
         ? InlineItems<FillBatchCmd, Rect>() : throw new InvalidOperationException();
 
     public ReadOnlySpan<Point> GetPoints() => Op switch
     {
-        DrawOp.FillCircles => InlineItems<FillBatchCmd, Point>(),
+        DrawOp.FillCircles or DrawOp.FillCircleUnion => InlineItems<FillBatchCmd, Point>(),
         DrawOp.DrawPolyline => InlineItems<DrawPolylineCmd, Point>(),
         _ => throw new InvalidOperationException(),
     };
+
+    public ReadOnlySpan<CircleInstance> GetCircleInstances() => Op == DrawOp.FillCircleInstances
+        ? InlineItems<PaintData, CircleInstance>() : throw new InvalidOperationException();
+
+    public ReadOnlySpan<LineSegment> GetLines() => Op == DrawOp.DrawLines
+        ? InlineItems<DrawPolylineCmd, LineSegment>() : throw new InvalidOperationException();
 
     ReadOnlySpan<T> InlineItems<THeader, T>() where THeader : unmanaged where T : unmanaged
     {

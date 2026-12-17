@@ -21,6 +21,12 @@ public sealed class PathBuilder
     public FillRule FillRule { get; set; }
 
     /// <summary>清空内容并保留已分配的缓冲，供下一次构建复用。</summary>
+    /// <summary>Current verbs, including any trailing move. Consume before mutating the builder.</summary>
+    public ReadOnlySpan<PathVerb> WrittenVerbs => _verbs.AsSpan(0, _verbCount);
+
+    /// <summary>Current control points. Consume before mutating the builder.</summary>
+    public ReadOnlySpan<Point> WrittenPoints => _points.AsSpan(0, _pointCount);
+
     public PathBuilder Clear()
     {
         _verbCount = 0;

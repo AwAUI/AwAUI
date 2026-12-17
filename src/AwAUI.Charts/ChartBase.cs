@@ -19,6 +19,38 @@ namespace AwAUI.Charts;
 public abstract partial class ChartBase : Control
 {
     private protected static readonly Stroke GridStroke = new(1f);
+    private protected void DrawGrid(DrawingContext dc, Rect plot, ChartScale.AxisRange yRange,
+        ChartScale.AxisRange? xRange = null)
+    {
+        Span<LineSegment> lines = stackalloc LineSegment[32];
+        int count = 0;
+        var ys = yRange.Ticks;
+        for (int i = 0; i < ys.Count; i++)
+        {
+            float y = ChartScale.MapY(ys[i], yRange.Min, yRange.Max, plot);
+            lines[count++] = new(new(plot.Left, y), new(plot.Right, y));
+            if (count != lines.Length) continue;
+            dc.DrawLines(lines, GridColor, GridStroke);
+            count = 0;
+        }
+        if (xRange is { } range)
+        {
+            var xs = range.Ticks;
+            for (int i = 0; i < xs.Count; i++)
+            {
+                float x = ChartScale.MapX(xs[i], range.Min, range.Max, plot);
+                lines[count++] = new(new(x, plot.Top), new(x, plot.Bottom));
+                if (count != lines.Length) continue;
+                dc.DrawLines(lines, GridColor, GridStroke);
+                count = 0;
+            }
+        }
+        if (count != 0) dc.DrawLines(lines[..count], GridColor, GridStroke);
+    }
+
+    private protected void DrawAxes(DrawingContext dc, Rect plot) =>
+        dc.DrawLines([new(plot.TopLeft, plot.BottomLeft), new(plot.BottomLeft, plot.BottomRight)], AxisColor, GridStroke);
+
     static readonly Stroke s_crosshairStroke = new(1f, StrokeCap.Butt, StrokeJoin.Miter, 4f, new[] { 4f, 3f });
 
     static readonly PopperMiddleware[] TooltipMiddleware =

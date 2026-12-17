@@ -147,21 +147,8 @@ public sealed partial class StreamingLineChart : ChartBase
     protected override void RenderPlot(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)
     {
         var (xMin, xMax, yRange) = ComputeRanges();
-        if (ShowGridLines)
-        {
-            var yTicks = yRange.Ticks;
-            for (int i = 0; i < yTicks.Count; i++)
-            {
-                double tick = yTicks[i];
-                float y = ChartScale.MapY(tick, yRange.Min, yRange.Max, plotArea);
-                dc.DrawLine(new Point(plotArea.Left, y), new Point(plotArea.Right, y), GridColor, GridStroke);
-            }
-        }
-        if (ShowAxes)
-        {
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Top), new Point(plotArea.Left, plotArea.Bottom), AxisColor, GridStroke);
-            dc.DrawLine(new Point(plotArea.Left, plotArea.Bottom), new Point(plotArea.Right, plotArea.Bottom), AxisColor, GridStroke);
-        }
+        if (ShowGridLines) DrawGrid(dc, plotArea, yRange);
+        if (ShowAxes) DrawAxes(dc, plotArea);
 
         int buckets = Math.Max(32, (int)MathF.Ceiling(plotArea.Width));
 

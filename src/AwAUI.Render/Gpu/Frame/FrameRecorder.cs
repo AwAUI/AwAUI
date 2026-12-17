@@ -673,6 +673,38 @@ internal sealed partial class FrameRecorder
                     FillEllipse(c.Rect, c.Paint, reader.GetBrush(c.Paint), aa);
                     break;
                 }
+                case DrawOp.FillCircleInstances:
+                {
+                    var circles = reader.GetCircleInstances();
+                    var paint = reader.Read<PaintData>();
+                    for (int i = 0; i < circles.Length; i++)
+                    {
+                        if (i != 0 && !ConsumeDrawBudget(maxInstancePixels)) break replay;
+                        ref readonly var item = ref circles[i];
+                        paint.Color = item.Color;
+                        FillEllipse(item.Bounds, paint, null, aa);
+                    }
+                    break;
+                }
+                case DrawOp.FillCircleUnion:
+                {
+                    var c = reader.Read<FillBatchCmd>();
+                    var path = (_circleUnion ??= new()).GetPath(reader.GetPoints(), c.Radius);
+                    FillPath(path, c.Paint, reader.GetBrush(c.Paint), aa);
+                    break;
+                }
+                case DrawOp.FillRoundRects:
+                {
+                    var c = reader.Read<FillBatchCmd>();
+                    var rects = reader.GetRects();
+                    var brush = reader.GetBrush(c.Paint);
+                    for (int i = 0; i < rects.Length; i++)
+                    {
+                        if (i != 0 && !ConsumeDrawBudget(maxInstancePixels)) break replay;
+                        FillRoundRect(new RoundRect(rects[i], c.Radius), c.Paint, brush, aa);
+                    }
+                    break;
+                }
                 case DrawOp.FillRects:
                 {
                     var c = reader.Read<FillBatchCmd>();
@@ -740,16 +772,23 @@ internal sealed partial class FrameRecorder
                     StrokeRoundRect(c.Shape, c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa);
                     break;
                 }
+                case DrawOp.DrawLines:
+                {
+                    var c = reader.Read<DrawPolylineCmd>();
+                    var lines = reader.GetLines();
+                    var stroke = reader.GetResource<Stroke>(c.StrokeRef);
+                    var brush = reader.GetBrush(c.Paint);
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        if (i != 0 && !ConsumeDrawBudget(maxInstancePixels)) break replay;
+                        DrawSegment(lines[i], c.Paint, brush, stroke, aa);
+                    }
+                    break;
+                }
                 case DrawOp.DrawLine:
                 {
                     var c = reader.Read<DrawLineCmd>();
-                    var stroke = reader.GetResource<Stroke>(c.StrokeRef);
-                    var brush = reader.GetBrush(c.Paint);
-                    if (!TryEmitCapsuleLine(c.P0, c.P1, c.Paint, brush, stroke, aa))
-                    {
-                        var path = new PathBuilder().MoveTo(c.P0).LineTo(c.P1).ToPath();
-                        StrokePath(path, c.Paint, brush, stroke, aa);
-                    }
+                    DrawSegment(new(c.P0, c.P1), c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa);
                     break;
                 }
                 case DrawOp.FillPath:
@@ -959,10 +998,16 @@ internal sealed partial class FrameRecorder
                     break;
                 }
                 case DrawOp.FillEllipse:
+                case DrawOp.FillCircleUnion:
                 case DrawOp.DrawPolyline:
                 {
                     if (++drawCount > 1) return false;
-                    var p = peek.Op == DrawOp.FillEllipse ? peek.Read<FillEllipseCmd>().Paint : peek.Read<DrawPolylineCmd>().Paint;
+                    var p = peek.Op switch
+                    {
+                        DrawOp.FillEllipse => peek.Read<FillEllipseCmd>().Paint,
+                        DrawOp.FillCircleUnion => peek.Read<FillBatchCmd>().Paint,
+                        _ => peek.Read<DrawPolylineCmd>().Paint,
+                    };
                     if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
                     break;
                 }
@@ -2276,6 +2321,17 @@ internal sealed partial class FrameRecorder
         return true;
     }
 
+    CircleUnionGeometry? _circleUnion;
+
+    void DrawSegment(LineSegment line, in PaintData paint, object? brush, Stroke stroke, bool aa)
+    {
+        if (TryEmitCapsuleLine(line.P0, line.P1, paint, brush, stroke, aa)) return;
+        var builder = _polylineScratch ??= new PathBuilder();
+        builder.Clear().MoveTo(line.P0).LineTo(line.P1);
+        builder.FillRule = FillRule.NonZero;
+        StrokePath(builder.ToPathShared(), paint, brush, stroke, aa);
+    }
+
     void FillPath(VectorPath path, in PaintData paint, object? brush, bool aa)
     {
         var clip = _state.Clip;
@@ -2641,10 +2697,20 @@ internal sealed partial class FrameRecorder
 
         slot.Commit();
         PathMasksRasterized++;
-        if (cacheable && !slot.Page.IsTransient) _pathCache.Add(key, slot, _frame);
+        if (cacheable && !slot.Page.IsTransient)
+        {
+            // Look up using borrowed geometry, but never retain it past the next builder.Clear().
+            if (path.IsShared)
+            {
+                path = path.Snapshot();
+                key = new PathMaskKey(path, stroke, normCtm, normArea, aa);
+            }
+            _pathCache.Add(key, slot, _frame);
+        }
 
         var job = new PendingPathJob(path, stroke, normCtm, normArea, aa, slot);
-        if (RasterContext.WorkBudgetOverride is not null)
+        // Oversized/transient borrowed paths must finish before their scratch storage is reused.
+        if (path.IsShared || RasterContext.WorkBudgetOverride is not null)
         {
             // 预算/模糊测试模式：同步立即光栅化以便 OverBudget 在同一帧录制期间立刻截断。
             if (RasterizePathJob(in job, _rasterizer, _poly, _polylinePool, _byteSink))

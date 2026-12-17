@@ -1,5 +1,6 @@
 using AwAUI.Charts;
 using AwAUI.Graphics;
+using AwAUI.Render;
 using BenchmarkDotNet.Attributes;
 
 namespace AwAUI.Performance;
@@ -90,4 +91,36 @@ public class ChartRecordingBenchmarks
 
     [GlobalCleanup]
     public void Cleanup() => _dc.Dispose();
+}
+
+/// <summary>Record a chart and software-render it into a reused 1200 x 480 bitmap each iteration.</summary>
+public class ChartFrameBenchmarks
+{
+    readonly ChartRecordingBenchmarks _charts = new();
+    readonly SoftwareRenderBackend _backend = new() { RasterThreads = 1 };
+    BitmapRenderTarget _target = null!;
+
+    [GlobalSetup]
+    public void Setup()
+    {
+        _charts.Setup();
+        _target = (BitmapRenderTarget)_backend.CreateOffscreenTarget(new PixelSize(1200, 480), 1);
+    }
+
+    [GlobalCleanup]
+    public void Cleanup()
+    {
+        _target.Dispose();
+        _backend.Dispose();
+        _charts.Cleanup();
+    }
+
+    void Render(DisplayList list) => _target.Render(list, new RenderOptions(Color.White));
+
+    [Benchmark] public void Scatter() => Render(_charts.Scatter());
+    [Benchmark] public void AlternatingScatter() => Render(_charts.AlternatingScatter());
+    [Benchmark] public void RoundedBars() => Render(_charts.RoundedBars());
+    [Benchmark] public void CachedMarkers() => Render(_charts.CachedMarkers());
+    [Benchmark] public void UpdatedMarkers() => Render(_charts.UpdatedMarkers());
+    [Benchmark] public void UpdatedArea() => Render(_charts.UpdatedArea());
 }
