@@ -610,17 +610,40 @@ public sealed class Window
             WindowState = placement.State;
     }
 
+    PlatformServices? _platformServices;
+
+    /// <summary>
+    /// 平台服务统一入口（剪贴板、文件选择器、Launcher、通知、消息框、托盘、热键、首选项……），owner 绑定为本窗口。
+    /// 窗口显示前也可访问：此时服务来自应用的平台后端，对话框不挂父窗口。属性永不为 null，不支持的服务 <c>IsSupported</c> 为 false。
+    /// </summary>
+    public PlatformServices Platform => _platformServices ??= new PlatformServices(
+        () => _host?.PlatformBackend ?? Application.Current?.Lifetime?.PlatformBackend,
+        () => _host?.Window);
+
+    /// <summary>本窗口的平台窗口；尚未显示或已关闭时为 null。</summary>
+    internal WindowImpl? Impl => _host?.Window;
+
     /// <summary>文件与目录选择器；平台不支持时为 null。</summary>
-    public StorageProvider? StorageProvider => _host?.Window.StorageProvider;
+    [Obsolete("Use Platform.Files; it is never null and binds this window as the dialog owner.")]
+    public StorageProvider? StorageProvider => Supported(Platform.Files);
 
     /// <summary>打开 URI / 文件；平台不支持时为 null。</summary>
-    public Launcher? Launcher => _host?.Window.Launcher;
+    [Obsolete("Use Platform.Launcher.")]
+    public Launcher? Launcher => Supported(Platform.Launcher);
 
-    /// <summary>系统通知服务；平台不支持（或窗口尚未显示）时为 null。</summary>
-    public NotificationService? Notifications => _host?.Window.Notifications;
+    /// <summary>系统通知服务；平台不支持时为 null。</summary>
+    [Obsolete("Use Platform.Notifications.")]
+    public NotificationService? Notifications => Supported(Platform.Notifications);
 
-    /// <summary>窗口级原生菜单栏；平台不支持（或窗口尚未显示）时为 null。</summary>
-    public NativeMenuBar? MenuBar => _host?.MenuBar;
+    /// <summary>原生菜单栏（Win32 / X11 为窗口级，macOS 为应用级）；平台不支持时为 null。</summary>
+    [Obsolete("Use Platform.MenuBar.")]
+    public NativeMenuBar? MenuBar => Supported(Platform.MenuBar);
+
+    static T? Supported<T>(T service) where T : class => service switch
+    {
+        StorageProvider { IsSupported: false } or Launcher { IsSupported: false } or NotificationService { IsSupported: false } or NativeMenuBar { IsSupported: false } => null,
+        _ => service,
+    };
 
     /// <summary>系统外观与输入设置；平台不提供（或窗口尚未显示）时为 null。</summary>
     public PlatformSettings? PlatformSettings => _host?.PlatformSettings;

@@ -35,6 +35,9 @@ public enum HapticFeedbackKind
 /// </summary>
 public interface IHapticsService
 {
+    /// <summary>平台是否真正提供触觉反馈。</summary>
+    bool IsSupported => true;
+
     /// <summary>触发一次触觉反馈；设备不支持或系统禁用触觉时静默忽略。</summary>
     void Perform(HapticFeedbackKind kind);
 }
@@ -64,6 +67,9 @@ public sealed class ShareRequest
 /// </summary>
 public interface IShareService
 {
+    /// <summary>平台是否真正提供系统分享面板。</summary>
+    bool IsSupported => true;
+
     /// <summary>弹出系统分享面板；成功发起分享返回 true，无有效内容或平台不支持返回 false。</summary>
     Task<bool> ShareAsync(ShareRequest request);
 }

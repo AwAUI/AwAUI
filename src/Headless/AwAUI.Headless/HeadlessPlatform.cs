@@ -25,6 +25,7 @@ public sealed class HeadlessPlatform : PlatformBackend
     readonly HeadlessReducedMotionPreference _reducedMotion = new();
     readonly HeadlessMenuBar _appMenuBar = new();
     readonly HeadlessTrayIconProvider _trayIcons = new();
+    readonly HeadlessDialogService _dialogs = new();
     readonly HeadlessNotificationService _notifications = new();
     readonly HeadlessGlobalHotKeyService _hotKeys = new();
     readonly MemoryPreferencesStore _preferences = new();
@@ -90,6 +91,9 @@ public sealed class HeadlessPlatform : PlatformBackend
     /// <summary>应用级原生菜单栏（macOS 的全局菜单栏）；窗口级菜单栏见 <see cref="HeadlessWindow.MenuBar"/>。</summary>
     public HeadlessMenuBar AppMenuBar => _appMenuBar;
 
+    /// <summary>可脚本化的原生消息框；经 <c>PlatformServices.Dialogs</c> 取得同一实例。</summary>
+    public HeadlessDialogService Dialogs => _dialogs;
+
     /// <summary>可脚本化的托盘图标工厂。</summary>
     public HeadlessTrayIconProvider TrayIcons => _trayIcons;
 
@@ -125,6 +129,7 @@ public sealed class HeadlessPlatform : PlatformBackend
         if (_reducedMotion is T reducedMotion) return reducedMotion;
         if (_appMenuBar is T menuBar) return menuBar;
         if (_trayIcons is T trayIconProvider) return trayIconProvider;
+        if (_dialogs is T dialogs) return dialogs;
         // 无头平台不使用进程级 DesktopServices：每个实例独立、不触碰磁盘与系统钥匙串
         if (_hotKeys is T hotKeys) return hotKeys;
         if (_preferences is T preferences) return preferences;

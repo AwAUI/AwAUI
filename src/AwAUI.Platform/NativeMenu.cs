@@ -84,6 +84,9 @@ public enum NativeMenuItemRole
 /// </summary>
 public abstract class NativeMenuBar
 {
+    /// <summary>平台是否真正提供这项服务；<see cref="PlatformServices"/> 在平台缺失时返回的占位实现为 false。</summary>
+    public virtual bool IsSupported => true;
+
     /// <summary>当前菜单；null 表示恢复平台默认菜单。</summary>
     public abstract NativeMenu? Menu { get; set; }
 }
@@ -145,5 +148,8 @@ public abstract class TrayIcon : IDisposable
 /// <summary>托盘图标工厂，经 <c>PlatformBackend.GetService&lt;TrayIconProvider&gt;()</c> 查询；平台没有托盘时为 null。</summary>
 public abstract class TrayIconProvider
 {
+    /// <summary>平台是否真正提供这项服务；<see cref="PlatformServices"/> 在平台缺失时返回的占位实现为 false。</summary>
+    public virtual bool IsSupported => true;
+
     public abstract TrayIcon Create();
 }

@@ -243,6 +243,43 @@ public sealed class HeadlessClipboard : Clipboard
         _image?.Dispose();
         _image = null;
         _files = Array.Empty<StorageFile>();
+        _custom.Clear();
+        return Task.FromResult(true);
+    }
+
+    readonly Dictionary<string, byte[]> _custom = new(StringComparer.Ordinal);
+
+    /// <summary>当前的自定义格式数据（格式名 → 字节）。</summary>
+    public IReadOnlyDictionary<string, byte[]> CustomData => _custom;
+
+    /// <inheritdoc />
+    public override ClipboardFormats SupportedFormats =>
+        ClipboardFormats.Text | ClipboardFormats.Html | ClipboardFormats.Image | ClipboardFormats.Files | ClipboardFormats.Custom;
+
+    /// <inheritdoc />
+    public override Task<byte[]?> GetDataAsync(string format)
+    {
+        ValidateFormat(format);
+        ReadCount++;
+        if (DenyAccess) return Task.FromResult<byte[]?>(null);
+        return Task.FromResult<byte[]?>(_custom.TryGetValue(format, out var data) ? (byte[])data.Clone() : null);
+    }
+
+    /// <summary>写入自定义格式；与系统剪贴板一样，替换全部已有内容（可选同时写入纯文本）。</summary>
+    public override Task<bool> SetDataAsync(string format, byte[] data, string? text = null)
+    {
+        ValidateFormat(format);
+        ArgumentNullException.ThrowIfNull(data);
+        if (data.Length > MaxDataLength) return Task.FromResult(false);
+        WriteCount++;
+        if (DenyAccess) return Task.FromResult(false);
+        Html = null;
+        _image?.Dispose();
+        _image = null;
+        _files = Array.Empty<StorageFile>();
+        _custom.Clear();
+        _custom[format] = (byte[])data.Clone();
+        Text = text;
         return Task.FromResult(true);
     }
 

@@ -15,14 +15,14 @@ public class AwAppBuilderRunRootTests
     {
         [ThreadStatic] public static Window? MainWindow;
         [ThreadStatic] public static int Constructed;
-        [ThreadStatic] public static PlatformBackend? Platform;
+        [ThreadStatic] public static PlatformBackend? Backend;
 
         public ProbeRoot()
         {
             Constructed++;
             var app = Application.Current ?? throw new InvalidOperationException("Root was constructed before the application started.");
             var lifetime = (DesktopApplicationLifetime)app.Lifetime!;
-            Platform!.Dispatcher.Post(() =>
+            Backend!.Dispatcher.Post(() =>
             {
                 MainWindow = lifetime.MainWindow;
                 lifetime.Shutdown(5);
@@ -37,7 +37,7 @@ public class AwAppBuilderRunRootTests
         ProbeRoot.MainWindow = null;
         ProbeRoot.Constructed = 0;
         var platform = new HeadlessPlatform();
-        ProbeRoot.Platform = platform;
+        ProbeRoot.Backend = platform;
         return platform;
     }
 

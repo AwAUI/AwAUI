@@ -144,7 +144,7 @@ public sealed class PreviewSession : IDisposable
 
         _renderer = new SoftwareRenderBackend();
         _textEngine = CreateTextEngine(useTestTextEngine, out _fontCollection);
-        _host = new UIHost(_window, _renderer, _textEngine, _platform.Dispatcher, _platform.GetService<PlatformSettings>());
+        _host = new UIHost(_window, _renderer, _textEngine, _platform.Dispatcher, _platform.GetService<PlatformSettings>()) { PlatformBackend = _platform };
         _host.Root.Clock = _clock;
         _host.ClearColor = new Color(1f, 1f, 1f, 1f);
         _host.Root.UnhandledError += e => _lastUnhandledError = e.Exception.Message;
