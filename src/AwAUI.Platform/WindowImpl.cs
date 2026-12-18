@@ -275,4 +275,5 @@ public interface IWindowPresentationGate
     void OnInitialPresent();
 }
 
-public enum CursorShape { Arrow, IBeam, Hand, Crosshair, ResizeHorizontal, ResizeVertical, Wait, NotAllowed, None, ResizeNwse, ResizeNesw }
+/// <summary>平台光标形状。HarmonyOS 宿主按序号映射（EntryAbility.ets），新增值只能追加在末尾。</summary>
+public enum CursorShape { Arrow, IBeam, Hand, Crosshair, ResizeHorizontal, ResizeVertical, Wait, NotAllowed, None, ResizeNwse, ResizeNesw, Move }

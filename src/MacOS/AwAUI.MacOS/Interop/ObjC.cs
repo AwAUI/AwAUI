@@ -75,6 +75,8 @@ internal static unsafe class ObjC
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void Send(IntPtr self, IntPtr sel, NSPoint a);
     /// <summary>-(id)xxx:(id)a yyy:(NSSize)b（如 initWithCGImage:size:）。</summary>
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, IntPtr a, NSSize b);
+    /// <summary>-(id)xxx:(id)a yyy:(NSPoint)b（如 initWithImage:hotSpot:）。</summary>
+    [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, IntPtr a, NSPoint b);
     /// <summary>-(id)xxx:(NSInteger)a yyy:(id)b（如 representationUsingType:properties:）。</summary>
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, long a, IntPtr b);
     /// <summary>-(void)xxx:(id)a yyy:(id)b zzz:(id)c www:(id)d vvv:(id)e uuu:(id)f（如 beginForDirectory:file:types:modelessDelegate:didEndSelector:contextInfo:）。</summary>

@@ -163,6 +163,8 @@ function mapCursorShape(shape: number): pointer.PointerStyle {
       return pointer.PointerStyle.CURSOR_FORBID;
     case 8: // None
       return pointer.PointerStyle.DEFAULT;
+    case 11: // Move
+      return pointer.PointerStyle.MOVE;
     default: // Arrow
       return pointer.PointerStyle.DEFAULT;
   }

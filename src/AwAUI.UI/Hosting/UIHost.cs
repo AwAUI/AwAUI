@@ -1279,6 +1279,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             CssCursor.Wait or CssCursor.Progress => CursorShape.Wait,
             CssCursor.NotAllowed or CssCursor.NoDrop => CursorShape.NotAllowed,
             CssCursor.None => CursorShape.None,
+            CssCursor.Move => CursorShape.Move,
             _ => CursorShape.Arrow,
         };
     }

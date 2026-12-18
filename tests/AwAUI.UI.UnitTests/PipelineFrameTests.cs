@@ -132,6 +132,19 @@ public partial class PipelineFrameTests
     }
 
     [Fact]
+    public void Move_cursor_shows_on_hover()
+    {
+        var platform = new HeadlessPlatform();
+        using var host = AwApp.CreateHost(platform, new WindowOptions { Size = new Size(200, 100) }, new SoftwareRenderBackend(), new TestTextEngine(),
+            new Clicker(), Css.StyleSheet.Parse(RowCss + " #inc { cursor: move; }"));
+        var window = (HeadlessWindow)host.Window;
+        platform.RunFrame();
+        var point = host.Root.RootElement.ById("inc").BoundingRect.Center;
+        window.SendPointer(new RawPointerEvent(RawPointerEventType.Move, PointerType.Mouse, 1, point, PointerButtons.None, PointerButtons.None, KeyModifiers.None, TimeSpan.Zero));
+        Assert.Equal(CursorShape.Move, window.Cursor);
+    }
+
+    [Fact]
     public void Host_drives_frames_input_cursor_and_resize_through_headless_window()
     {
         var platform = new HeadlessPlatform { DefaultScale = 2 };
