@@ -223,16 +223,16 @@ internal sealed class FramebufferRenderTarget : RenderTarget
 
     public override void Render(DisplayList content, in RenderOptions options)
     {
-        long lockStart = _timing is null ? 0 : Stopwatch.GetTimestamp();
-        using var locked = _framebuffer.Lock();
-        long lockTicks = _timing is null ? 0 : Stopwatch.GetTimestamp() - lockStart;
-        var bitmap = Bitmap.Wrap(locked.Address, locked.Size, locked.RowBytes, locked.Format);
-        _context.MaxThreads = _backend.EffectiveRasterThreads;
-        _context.AutoSchedule = _backend.RasterThreads == 0;
         // 背景滤镜会重新采样已经绘制的像素；这种帧始终保持灰度。
         var geometry = !content.HasBackdrop && options.ClearColor.IsOpaque
             ? _lcdSurface?.LcdPixelGeometry ?? LcdPixelGeometry.Unknown : LcdPixelGeometry.Unknown;
         var effectiveOptions = GeometryChangedOptions(options, geometry);
+        long lockStart = _timing is null ? 0 : Stopwatch.GetTimestamp();
+        using var locked = LockForRender(effectiveOptions);
+        long lockTicks = _timing is null ? 0 : Stopwatch.GetTimestamp() - lockStart;
+        var bitmap = Bitmap.Wrap(locked.Address, locked.Size, locked.RowBytes, locked.Format);
+        _context.MaxThreads = _backend.EffectiveRasterThreads;
+        _context.AutoSchedule = _backend.RasterThreads == 0;
         long start = _timing is null ? 0 : Stopwatch.GetTimestamp();
         _context.Render(content, bitmap, Scale, effectiveOptions, geometry, measureRasterArea: _timing is not null);
         if (_timing is { } timing)
@@ -243,12 +243,12 @@ internal sealed class FramebufferRenderTarget : RenderTarget
 
     void RenderScene(SceneFrame frame, in RenderOptions options)
     {
+        var effectiveOptions = GeometryChangedOptions(options, LcdPixelGeometry.Unknown);
         long lockStart = _timing is null ? 0 : Stopwatch.GetTimestamp();
-        using var locked = _framebuffer.Lock();
+        using var locked = _framebuffer.LockForUpdate(effectiveOptions.Damage);
         long lockTicks = _timing is null ? 0 : Stopwatch.GetTimestamp() - lockStart;
         var bitmap = Bitmap.Wrap(locked.Address, locked.Size, locked.RowBytes, locked.Format);
         var compositor = _compositor ??= new SoftwareCompositor();
-        var effectiveOptions = GeometryChangedOptions(options, LcdPixelGeometry.Unknown);
         long start = _timing is null ? 0 : Stopwatch.GetTimestamp();
         compositor.Composite(frame, bitmap, effectiveOptions);
         if (_timing is { } timing)
@@ -261,12 +261,29 @@ internal sealed class FramebufferRenderTarget : RenderTarget
         _lastLcdGeometry = LcdPixelGeometry.Unknown;
     }
 
+    ILockedFramebuffer LockForRender(in RenderOptions options)
+    {
+        if (options.Damage is not { } damage)
+            return options.DamageRects is { Count: > 0 } ? _framebuffer.Lock() : _framebuffer.LockForUpdate(null);
+
+        if (options.Shift is { IsEmpty: false } shift)
+        {
+            // 与 FramebufferBlit 一致，先裁剪源区，再裁剪平移后的目标，最后才计算包围盒。
+            var size = PixelSize;
+            var full = new PixelRect(0, 0, size.Width, size.Height);
+            var source = shift.Source.Intersect(full);
+            var dest = new PixelRect(source.X + shift.Dx, source.Y + shift.Dy, source.Width, source.Height);
+            damage = damage.Intersect(full).Union(dest.Intersect(full));
+        }
+        return _framebuffer.LockForUpdate(damage);
+    }
+
     RenderOptions GeometryChangedOptions(in RenderOptions options, LcdPixelGeometry geometry) =>
         geometry == _lastLcdGeometry ? options : new RenderOptions(options.ClearColor, visualSlots: options.VisualSlots);
 
     public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format)
     {
-        using var locked = _framebuffer.Lock();
+        using var locked = _framebuffer.LockForUpdate(default(PixelRect));
         var bitmap = Bitmap.Wrap(locked.Address, locked.Size, locked.RowBytes, locked.Format);
         PixelCopy.Copy(bitmap, rect, destination, format);
     }

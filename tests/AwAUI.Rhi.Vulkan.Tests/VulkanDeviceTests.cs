@@ -329,8 +329,8 @@ public class VulkanDeviceTests
         Assert.True(backend.IsSoftwareFallback);
         Assert.Equal(VulkanRenderBackend.DeviceLostCode, backend.FallbackCode);
 
-        // Next frame renders seamlessly on Software fallback
-        target.Render(list, new RenderOptions(Color.White));
+        // Even if only the corner was invalidated, the first software frame needs the whole scene.
+        target.Render(list, new RenderOptions(Color.White, new PixelRect(0, 0, 2, 2)));
         var rgba = new byte[32 * 32 * 4];
         target.ReadPixels(new PixelRect(0, 0, 32, 32), rgba, PixelFormat.Rgba8888);
         int blueOffset = (10 * 32 + 10) * 4;

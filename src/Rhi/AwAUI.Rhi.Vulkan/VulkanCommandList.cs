@@ -27,10 +27,10 @@ internal sealed class VulkanCommandList : GpuCommandList
     readonly VulkanRenderPass _reusablePass;
 
     List<VulkanReadback>? _readbacks;
-    List<VulkanSwapchain>? _presents;
+    VulkanSwapchain? _firstPresent;
+    List<VulkanSwapchain>? _otherPresents;
     List<ulong>? _externalWaitSemaphores;
     List<ulong>? _externalSignalSemaphores;
-    Dictionary<VulkanTexture, uint>? _initialLayouts;
 
     // 同一纹理连续非重叠 UploadTexture 的快速路径（例如字形图集批量上传）
     VulkanTexture? _lastUploadTex;
@@ -230,7 +230,7 @@ internal sealed class VulkanCommandList : GpuCommandList
         _lastUploadTex = null;
 
         // 1. 一次零分配批量屏障：把之前上传/渲染/新建的采样纹理全部转到 SHADER_READ_ONLY_OPTIMAL（排除当前渲染目标）
-        _device.FlushTexturesForShaderRead(_cmd, target, RecordInitialLayout);
+        _device.FlushTexturesForShaderRead(_cmd, target, _slot.InitialLayouts);
 
         // 2. 把渲染目标转到 COLOR_ATTACHMENT_OPTIMAL（Clear / DontCare 用 UNDEFINED 以允许移动 TBDR 丢弃旧 tile）
         bool preserve = desc.Load == GpuLoadAction.Load;
@@ -328,10 +328,12 @@ internal sealed class VulkanCommandList : GpuCommandList
         EnsureNoActivePass();
         if (swapchain is not VulkanSwapchain vkSwapchain)
             throw new ArgumentException("Swapchain does not belong to VulkanDevice.", nameof(swapchain));
-        if (vkSwapchain.PreparePresent(this, out var captureReadback))
+        if (ReferenceEquals(vkSwapchain, _firstPresent) || _otherPresents?.Contains(vkSwapchain) == true)
+            throw new InvalidOperationException("A swapchain can be presented only once per submission.");
+        if (vkSwapchain.PreparePresent(this))
         {
-            if (captureReadback is not null) (_readbacks ??= new List<VulkanReadback>(2)).Add(captureReadback);
-            (_presents ??= new List<VulkanSwapchain>(1)).Add(vkSwapchain);
+            if (_firstPresent is null) _firstPresent = vkSwapchain;
+            else (_otherPresents ??= new List<VulkanSwapchain>(1)).Add(vkSwapchain);
         }
     }
 
@@ -359,7 +361,7 @@ internal sealed class VulkanCommandList : GpuCommandList
     public override GpuSubmission Submit()
     {
         EnsureNoActivePass();
-        int presentCount = _presents?.Count ?? 0;
+        int presentCount = _firstPresent is null ? 0 : 1 + (_otherPresents?.Count ?? 0);
         int extWaitCount = _externalWaitSemaphores?.Count ?? 0;
         int extSignalCount = _externalSignalSemaphores?.Count ?? 0;
         int totalWaitCount = presentCount + extWaitCount;
@@ -371,9 +373,10 @@ internal sealed class VulkanCommandList : GpuCommandList
 
         for (int i = 0; i < presentCount; i++)
         {
-            waitSemaphores[i] = _presents![i].CurrentImageAvailableSemaphore;
-            waitStages[i] = VkConstants.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-            signalSemaphores[i] = _presents[i].CurrentRenderFinishedSemaphore;
+            var swapchain = i == 0 ? _firstPresent! : _otherPresents![i - 1];
+            waitSemaphores[i] = swapchain.CurrentImageAvailableSemaphore;
+            waitStages[i] = swapchain.AcquireWaitStage;
+            signalSemaphores[i] = swapchain.CurrentRenderFinishedSemaphore;
         }
         for (int i = 0; i < extWaitCount; i++)
         {
@@ -417,6 +420,10 @@ internal sealed class VulkanCommandList : GpuCommandList
         var submission = new VulkanSubmission(_device, _slot);
         _slot.MarkSubmitted(submission);
         _device.NoteSlotSubmitted(_slotIndex);
+        _submitted = true;
+        _slot.InitialLayouts.Clear();
+        for (int i = 0; i < presentCount; i++)
+            (i == 0 ? _firstPresent! : _otherPresents![i - 1]).OnSubmitted(submission);
 
         if (_readbacks is not null)
         {
@@ -425,10 +432,8 @@ internal sealed class VulkanCommandList : GpuCommandList
         }
 
         for (int i = 0; i < presentCount; i++)
-            _presents![i].SubmitPresent(submission);
+            (i == 0 ? _firstPresent! : _otherPresents![i - 1]).SubmitPresent();
 
-        _initialLayouts?.Clear();
-        _submitted = true;
         return submission;
     }
 
@@ -437,20 +442,20 @@ internal sealed class VulkanCommandList : GpuCommandList
         uint oldLayout = preserveContents ? tex.CurrentLayout : VkConstants.VK_IMAGE_LAYOUT_UNDEFINED;
         if (oldLayout == newLayout && !forceBarrierIfSameLayout) return;
 
-        RecordInitialLayout(tex, tex.CurrentLayout);
-        VulkanFormats.GetStageAndAccess(oldLayout, out uint srcStage, out uint srcAccess);
+        _slot.InitialLayouts.TryAdd(tex, tex.CurrentLayout);
+        // 即使 Clear 丢弃内容，先前的读写仍须完成，不能让布局转换提前执行。
+        VulkanFormats.GetStageAndAccess(tex.CurrentLayout, out uint srcStage, out uint srcAccess);
         VulkanFormats.GetStageAndAccess(newLayout, out uint dstStage, out uint dstAccess);
+        if (tex.IsSwapchainImage && tex.CurrentLayout is VkConstants.VK_IMAGE_LAYOUT_UNDEFINED or VkConstants.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+        {
+            // 第一次布局转换的源阶段必须与 acquire 信号量的等待阶段相交。
+            // 直接绘制只等颜色输出，离屏复制只等传输，不阻塞更早的无关工作。
+            tex.AcquireWaitStage = srcStage = dstStage;
+        }
 
         var barrier = VulkanDevice.MakeBarrier(tex.Image, oldLayout, newLayout, srcAccess, dstAccess);
         unsafe { _device.DeviceApi.CmdPipelineBarrier(_cmd, srcStage, dstStage, 0, 0, null, 0, null, 1, &barrier); }
         tex.CurrentLayout = newLayout;
-    }
-
-    void RecordInitialLayout(VulkanTexture tex, uint layoutBeforeCmd)
-    {
-        var map = _initialLayouts ??= new Dictionary<VulkanTexture, uint>(4);
-        if (!map.ContainsKey(tex))
-            map[tex] = layoutBeforeCmd;
     }
 
     void InvalidateUploadCoalescing(VulkanTexture a, VulkanTexture? b)
@@ -510,17 +515,17 @@ internal sealed class VulkanCommandList : GpuCommandList
                 _activePass = null;
             }
             // 未提交即丢弃：回滚本命令列表期间预判修改的纹理布局，保持 CPU 状态与 GPU 真实状态严格一致
-            if (_initialLayouts is not null && !_device.IsDisposed)
+            if (!_device.IsDisposed)
             {
-                foreach (var kv in _initialLayouts)
+                foreach (var kv in _slot.InitialLayouts)
                 {
                     if (kv.Key.IsDisposed) continue;
                     kv.Key.CurrentLayout = kv.Value;
                     if (kv.Value != VkConstants.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
                         _device.MarkTextureDirtyForShaderRead(kv.Key);
                 }
-                _initialLayouts.Clear();
             }
+            _slot.InitialLayouts.Clear();
             _device.NoteSlotAborted(_slotIndex);
         }
         _disposed = true;
@@ -860,7 +865,6 @@ internal sealed class VulkanSubmission : GpuSubmission
             if (status == VkConstants.VK_SUCCESS)
             {
                 CaptureGpuTimeAfterFence();
-                _completed = true;
                 if (ReferenceEquals(_slot.ActiveSubmission, this))
                     _slot.MarkCompleted();
                 return true;
@@ -887,14 +891,16 @@ internal sealed class VulkanSubmission : GpuSubmission
         ulong f = _fence;
         VulkanFormats.Check(unsafe(_device.DeviceApi.WaitForFences(_device.Handle, 1, &f, VkConstants.VK_TRUE, ulong.MaxValue)), "vkWaitForFences", _device);
         CaptureGpuTimeAfterFence();
-        _completed = true;
         if (ReferenceEquals(_slot.ActiveSubmission, this))
             _slot.MarkCompleted();
     }
 
     internal void CaptureGpuTimeAfterFence()
     {
-        if (_completed || _queryPool == 0 || _device.TimestampPeriod <= 0f || _device.IsDisposed || _device.IsLost) return;
+        if (_completed) return;
+        // 帧槽回收后 fence 会分配给下一次提交，旧提交的完成状态必须在复用前固定。
+        _completed = true;
+        if (_queryPool == 0 || _device.TimestampPeriod <= 0f || _device.IsDisposed || _device.IsLost) return;
         Span<ulong> timestamps = stackalloc ulong[2];
         int res;
         fixed (ulong* pTimestamps = timestamps)

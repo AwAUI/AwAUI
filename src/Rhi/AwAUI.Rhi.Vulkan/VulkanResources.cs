@@ -38,6 +38,7 @@ internal sealed unsafe class VulkanTexture : GpuTexture
     public uint VkFormat { get; }
     public bool IsSwapchainImage => !_ownsImage;
     public uint CurrentLayout { get; set; }
+    public uint AcquireWaitStage { get; set; } = VkConstants.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
 
     public ulong GetOrCreateFramebuffer()
     {

@@ -288,9 +288,25 @@ public class VulkanUnitTests
     }
 
     [Fact]
+    public void Wayland_frame_pacing_prefers_mailbox_but_never_tears_with_vsync()
+    {
+        const uint fifo = VkConstants.VK_PRESENT_MODE_FIFO_KHR;
+        const uint mailbox = VkConstants.VK_PRESENT_MODE_MAILBOX_KHR;
+        const uint immediate = VkConstants.VK_PRESENT_MODE_IMMEDIATE_KHR;
+        Assert.Equal(mailbox, VulkanSwapchain.SelectPresentMode([fifo, immediate, mailbox], 1, wayland: true));
+        Assert.Equal(fifo, VulkanSwapchain.SelectPresentMode([fifo, immediate], 1, wayland: true));
+        Assert.Equal(fifo, VulkanSwapchain.SelectPresentMode([mailbox, fifo], 1, wayland: false));
+        Assert.Equal(immediate, VulkanSwapchain.SelectPresentMode([fifo, immediate], 0, wayland: false));
+        Assert.Equal(mailbox, VulkanSwapchain.SelectPresentMode([immediate, mailbox], 0, wayland: true));
+        Assert.Equal(fifo, VulkanSwapchain.SelectPresentMode([], 0, wayland: true));
+    }
+
+    [Fact]
     public void Deferred_backend_falls_back_to_software_for_unsupported_surface()
     {
         using var backend = new VulkanRenderBackend();
+        bool created = false;
+        backend.DeviceCreated += _ => created = true;
         string? degradedMsg = null;
         backend.Degraded += msg => degradedMsg = msg;
 
@@ -298,6 +314,8 @@ public class VulkanUnitTests
         using var target = backend.CreateRenderTarget(surface);
 
         Assert.True(backend.IsSoftwareFallback);
+        Assert.False(created);
+        Assert.Null(backend.Device);
         Assert.Equal(VulkanRenderBackend.InitializationFailedCode, backend.FallbackCode);
         Assert.NotNull(degradedMsg);
         Assert.Contains(VulkanRenderBackend.InitializationFailedCode, degradedMsg);

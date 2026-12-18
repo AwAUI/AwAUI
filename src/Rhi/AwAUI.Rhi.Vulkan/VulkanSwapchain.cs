@@ -23,6 +23,10 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
     readonly VulkanDevice _device;
     readonly NativeSurface _surface;
     readonly ulong[] _imageAvailableSemaphores;
+    readonly VulkanSubmission?[] _acquireWaits = new VulkanSubmission?[VulkanDevice.MaxFramesInFlight];
+    readonly bool _wayland;
+    internal bool LastPresentAccepted { get; private set; } = true;
+    internal uint AcquireWaitStage => _images[_acquiredImageIndex].AcquireWaitStage;
     ulong[] _renderFinishedSemaphores = Array.Empty<ulong>();
 
     IntPtr _boundNativeWindow;
@@ -31,6 +35,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
     uint _vkFormat = VkConstants.VK_FORMAT_B8G8R8A8_UNORM;
     GpuTextureFormat _format = GpuTextureFormat.Bgra8Unorm;
     PixelSize _requestedSize;
+    PixelSize _appliedSize;
     PixelSize _extent;
     VulkanTexture[] _images = Array.Empty<VulkanTexture>();
     VulkanTexture? _stagingRenderTarget;
@@ -54,16 +59,26 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
     {
         _device = device;
         _surface = surface;
+        _wayland = surface.GetFeature<IWlEglSurface>() is not null;
         _boundNativeWindow = boundNativeWindow;
         _vkSurface = vkSurface;
         _requestedSize = size;
 
         _imageAvailableSemaphores = new ulong[VulkanDevice.MaxFramesInFlight];
-        for (int i = 0; i < VulkanDevice.MaxFramesInFlight; i++)
-            _imageAvailableSemaphores[i] = CreateSemaphore(device);
+        try
+        {
+            for (int i = 0; i < VulkanDevice.MaxFramesInFlight; i++)
+                _imageAvailableSemaphores[i] = CreateSemaphore(device);
 
-        if (_vkSurface != 0 && size.Width > 0 && size.Height > 0)
-            RecreateSwapchain();
+            if (_vkSurface != 0 && size.Width > 0 && size.Height > 0)
+                RecreateSwapchain();
+            surface.Releasing += DestroySurfaceAndSwapchain;
+        }
+        catch
+        {
+            Release();
+            throw;
+        }
     }
 
     internal static VulkanSwapchain Create(VulkanDevice device, NativeSurface surface)
@@ -76,8 +91,9 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         }
 
         ulong vkSurface = 0;
-        if (nativeWindow != IntPtr.Zero)
-            VulkanDevice.TryCreateVkSurface(device.InstanceApi, surface, out vkSurface, out nativeWindow);
+        if (nativeWindow != IntPtr.Zero &&
+            !VulkanDevice.TryCreateVkSurface(device.InstanceApi, surface, out vkSurface, out nativeWindow))
+            throw new GpuException("Vulkan could not create a presentation surface for the native window.");
 
         return new VulkanSwapchain(device, surface, nativeWindow, vkSurface, surface.Size);
     }
@@ -96,19 +112,11 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
     /// <summary>交换链是否已绑定有效原生表面。</summary>
     public bool IsValid => _vkSurface != 0 && _swapchain != 0;
 
-    /// <summary>垂直同步间隔：1 = FIFO（默认，跟随刷新率）；0 = 优先 Mailbox / Immediate。</summary>
+    /// <summary>1 跟随刷新率（Wayland 优先 Mailbox，其他平台 FIFO），0 允许 Immediate。</summary>
     public int SwapInterval
     {
         get => _swapInterval;
-        set
-        {
-            int clamped = value <= 0 ? 0 : 1;
-            if (_swapInterval != clamped)
-            {
-                _swapInterval = clamped;
-                _needsRecreate = true;
-            }
-        }
+        set => _swapInterval = value <= 0 ? 0 : 1;
     }
 
     /// <summary>诊断开关：每次呈现前录制一次完整帧回读，供 <see cref="ReadPresentedFrame"/> 检验输出像素。</summary>
@@ -132,9 +140,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
     public override void Resize(PixelSize size)
     {
         if (IsDisposed) throw new ObjectDisposedException(nameof(VulkanSwapchain));
-        if (size == _requestedSize) return;
         _requestedSize = size;
-        _needsRecreate = true;
     }
 
     public override GpuTexture? AcquireNextTexture()
@@ -146,23 +152,26 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
 
         var targetSize = _requestedSize.Width > 0 && _requestedSize.Height > 0 ? _requestedSize : _surface.Size;
         if (targetSize.Width <= 0 || targetSize.Height <= 0) return null;
-        if (targetSize != _requestedSize)
-        {
-            _requestedSize = targetSize;
-            _needsRecreate = true;
-        }
+        _requestedSize = targetSize;
 
-        if (_swapchain == 0 || _needsRecreate || _appliedSwapInterval != _swapInterval)
+        // 一轮布局中往返调整大小或交换间隔无需等待设备空闲。协议要求重建时仍须执行。
+        if (_swapchain == 0 || _needsRecreate || targetSize != _appliedSize || _appliedSwapInterval != _swapInterval)
         {
             if (!RecreateSwapchain()) return null;
         }
 
-        // 若上一帧 Acquire 后未调用 Present（帧被取消），轮换同步槽位避免复用仍处于已发信号状态的 Semaphore
-        if (_acquiredImageIndex >= 0)
+        if (_wayland && !_device.CanBeginCommands) return null;
+
+        // 取消录制时图像和已发信号的 acquire 信号量仍属于本交换链；下一次录制继续使用它们。
+        if (_acquiredSyncIndex >= 0)
+            return _directRender ? _images[_acquiredImageIndex] : _stagingRenderTarget;
+
+        // Acquire 在 BeginCommands 之前执行，多个窗口也不一定按照设备的帧槽顺序提交。
+        // 只有上一次等待此信号量的提交已完成，才可再次用它取图。
+        if (_acquireWaits[_syncIndex] is { IsCompleted: false } previous)
         {
-            _acquiredImageIndex = -1;
-            _acquiredSyncIndex = -1;
-            _syncIndex = (_syncIndex + 1) % VulkanDevice.MaxFramesInFlight;
+            if (_wayland) return null;
+            previous.Wait();
         }
 
         for (int attempt = 0; attempt < 2; attempt++)
@@ -172,7 +181,8 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
             int res = _device.DeviceApi.AcquireNextImageKHR(
                 _device.Handle,
                 _swapchain,
-                ulong.MaxValue,
+                // Wayland 窗口隐藏或合成器暂停时，事件线程仍需处理输入、重配和关闭。
+                _wayland ? 0UL : ulong.MaxValue,
                 _imageAvailableSemaphores[syncSlot],
                 0,
                 &imageIndex);
@@ -184,6 +194,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
                 _acquiredSyncIndex = syncSlot;
                 return _directRender ? _images[_acquiredImageIndex] : _stagingRenderTarget;
             }
+            if (res is VkConstants.VK_NOT_READY or VkConstants.VK_TIMEOUT) return null;
             if (res == VkConstants.VK_ERROR_OUT_OF_DATE_KHR)
             {
                 if (!RecreateSwapchain()) return null;
@@ -199,9 +210,8 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         return null;
     }
 
-    internal bool PreparePresent(VulkanCommandList commands, out VulkanReadback? captureReadback)
+    internal bool PreparePresent(VulkanCommandList commands)
     {
-        captureReadback = null;
         if (_acquiredImageIndex < 0 || _acquiredImageIndex >= _images.Length || _swapchain == 0)
             return false;
 
@@ -221,8 +231,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         if (_capturePresentedFrames && (_canReadSwapchainImage || !_directRender))
         {
             _lastCapturedReadback?.Dispose();
-            captureReadback = (VulkanReadback)commands.ReadTexture(sourceImg, new PixelRect(0, 0, _extent.Width, _extent.Height));
-            _lastCapturedReadback = captureReadback;
+            _lastCapturedReadback = (VulkanReadback)commands.ReadTexture(sourceImg, new PixelRect(0, 0, _extent.Width, _extent.Height));
             _lastCapturedSize = _extent;
             _lastCapturedFormat = sourceImg.Format;
         }
@@ -231,7 +240,14 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         return true;
     }
 
-    internal void SubmitPresent(VulkanSubmission submission)
+    internal void OnSubmitted(VulkanSubmission submission)
+    {
+        // 队列已消费全部 acquire 等待。即使稍后某个窗口的 present 失败，也不能再次等待。
+        _acquireWaits[_acquiredSyncIndex] = submission;
+        _acquiredSyncIndex = -1;
+    }
+
+    internal void SubmitPresent()
     {
         if (_acquiredImageIndex < 0 || _swapchain == 0) return;
         ulong sc = _swapchain;
@@ -247,8 +263,8 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
             pImageIndices = &imgIndex,
         };
         int res = _device.DeviceApi.QueuePresentKHR(_device.Queue, &presentInfo);
+        LastPresentAccepted = res is VkConstants.VK_SUCCESS or VkConstants.VK_SUBOPTIMAL_KHR;
         _acquiredImageIndex = -1;
-        _acquiredSyncIndex = -1;
         _syncIndex = (_syncIndex + 1) % VulkanDevice.MaxFramesInFlight;
 
         if (res == VkConstants.VK_ERROR_OUT_OF_DATE_KHR || res == VkConstants.VK_SUBOPTIMAL_KHR)
@@ -305,7 +321,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
 
         DestroySurfaceAndSwapchain();
         if (!VulkanDevice.TryCreateVkSurface(_device.InstanceApi, _surface, out ulong newSurface, out IntPtr bound))
-            return false;
+            throw new GpuException("Vulkan could not bind the new presentation surface.");
 
         _vkSurface = newSurface;
         _boundNativeWindow = bound;
@@ -322,27 +338,30 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         if (instApi.GetPhysicalDeviceSurfaceCapabilitiesKHR == null
             || instApi.GetPhysicalDeviceSurfaceFormatsKHR == null
             || instApi.GetPhysicalDeviceSurfacePresentModesKHR == null)
-        {
-            return false;
-        }
+            throw new GpuException("Vulkan surface queries are unavailable.");
 
         // 确认当前设备的队列族支持呈现到此表面（多 GPU 场景保护）
         if (instApi.GetPhysicalDeviceSurfaceSupportKHR != null)
         {
             uint supported = 0;
-            if (instApi.GetPhysicalDeviceSurfaceSupportKHR(_device.PhysicalDevice, _device.QueueFamilyIndex, _vkSurface, &supported) != VkConstants.VK_SUCCESS
-                || supported == 0)
-            {
-                return false;
-            }
+            VulkanFormats.Check(instApi.GetPhysicalDeviceSurfaceSupportKHR(
+                _device.PhysicalDevice, _device.QueueFamilyIndex, _vkSurface, &supported),
+                "vkGetPhysicalDeviceSurfaceSupportKHR", _device);
+            if (supported == 0)
+                throw new GpuException("The selected Vulkan queue cannot present to this window.");
         }
 
-        _device.WaitIdle();
-        DestroySwapchainImagesOnly();
-
+        // 取图时也可能发现交换链过期。最小化期间 extent 为零，保留旧资源，等下次可绘制时再替换。
+        _needsRecreate = true;
         VkSurfaceCapabilitiesKHR caps;
-        if (instApi.GetPhysicalDeviceSurfaceCapabilitiesKHR(_device.PhysicalDevice, _vkSurface, &caps) != VkConstants.VK_SUCCESS)
+        int capabilities = instApi.GetPhysicalDeviceSurfaceCapabilitiesKHR(_device.PhysicalDevice, _vkSurface, &caps);
+        // 已呈现的表面丢失时重新绑定；全新表面也无法查询能力时由后端回退，避免首帧无限重试。
+        if (capabilities == VkConstants.VK_ERROR_SURFACE_LOST_KHR && _swapchain != 0)
+        {
+            DestroySurfaceAndSwapchain();
             return false;
+        }
+        VulkanFormats.Check(capabilities, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", _device);
 
         uint width = caps.currentExtent.width != uint.MaxValue
             ? caps.currentExtent.width
@@ -372,6 +391,11 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
             : (caps.currentTransform != 0 ? caps.currentTransform : VkConstants.VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
 
         ulong oldSwapchain = _swapchain;
+        if (oldSwapchain != 0)
+        {
+            DrainSwapchain();
+            DestroySwapchainImagesOnly();
+        }
         var createInfo = new VkSwapchainCreateInfoKHR
         {
             sType = VkConstants.VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
@@ -396,19 +420,25 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
             devApi.DestroySwapchainKHR(_device.Handle, oldSwapchain, null);
         _swapchain = 0;
 
-        if (res != VkConstants.VK_SUCCESS || newSwapchain == 0)
+        if (res == VkConstants.VK_ERROR_OUT_OF_DATE_KHR) return false;
+        if (res == VkConstants.VK_ERROR_SURFACE_LOST_KHR && oldSwapchain != 0)
+        {
+            DestroySurfaceAndSwapchain();
             return false;
+        }
+        VulkanFormats.Check(res, "vkCreateSwapchainKHR", _device);
 
         _swapchain = newSwapchain;
         _vkFormat = vkFormat;
         _format = gpuFormat;
         _extent = new PixelSize((int)width, (int)height);
+        _appliedSize = _requestedSize;
         _appliedSwapInterval = _swapInterval;
-        _needsRecreate = false;
 
         uint scCount = 0;
         VulkanFormats.Check(devApi.GetSwapchainImagesKHR(_device.Handle, _swapchain, &scCount, null), "vkGetSwapchainImagesKHR(count)", _device);
-        var rawImages = new ulong[scCount];
+        if (scCount == 0) throw new GpuException("The Vulkan swapchain has no images.");
+        Span<ulong> rawImages = scCount <= 16 ? stackalloc ulong[(int)scCount] : new ulong[scCount];
         fixed (ulong* pImgs = rawImages)
             VulkanFormats.Check(devApi.GetSwapchainImagesKHR(_device.Handle, _swapchain, &scCount, pImgs), "vkGetSwapchainImagesKHR", _device);
 
@@ -431,6 +461,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
             _stagingRenderTarget = (VulkanTexture)_device.CreateTexture(
                 new GpuTextureDesc((int)width, (int)height, gpuFormat, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled));
         }
+        _needsRecreate = false;
         return true;
     }
 
@@ -441,16 +472,18 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         gpuFormat = GpuTextureFormat.Bgra8Unorm;
 
         uint count = 0;
-        if (instApi.GetPhysicalDeviceSurfaceFormatsKHR(_device.PhysicalDevice, _vkSurface, &count, null) != VkConstants.VK_SUCCESS || count == 0)
-            return;
+        VulkanFormats.Check(instApi.GetPhysicalDeviceSurfaceFormatsKHR(_device.PhysicalDevice, _vkSurface, &count, null),
+            "vkGetPhysicalDeviceSurfaceFormatsKHR(count)", _device);
+        if (count == 0) throw new GpuException("No Vulkan presentation format is available.");
 
-        var formats = new VkSurfaceFormatKHR[count];
+        Span<VkSurfaceFormatKHR> formats = count <= 32 ? stackalloc VkSurfaceFormatKHR[(int)count] : new VkSurfaceFormatKHR[count];
         fixed (VkSurfaceFormatKHR* pFormats = formats)
         {
-            if (instApi.GetPhysicalDeviceSurfaceFormatsKHR(_device.PhysicalDevice, _vkSurface, &count, pFormats) != VkConstants.VK_SUCCESS)
-                return;
+            VulkanFormats.Check(instApi.GetPhysicalDeviceSurfaceFormatsKHR(_device.PhysicalDevice, _vkSurface, &count, pFormats),
+                "vkGetPhysicalDeviceSurfaceFormatsKHR", _device);
         }
 
+        formats = formats[..(int)count];
         // 优先选择 BGRA8_UNORM / RGBA8_UNORM（非 sRGB，与 AwAUI 预乘管线一致）
         for (int i = 0; i < formats.Length; i++)
         {
@@ -486,26 +519,31 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
 
     uint SelectPresentMode(VulkanInstanceApi instApi, int swapInterval)
     {
-        if (swapInterval >= 1) return VkConstants.VK_PRESENT_MODE_FIFO_KHR;
+        if (swapInterval >= 1 && !_wayland) return VkConstants.VK_PRESENT_MODE_FIFO_KHR;
 
         uint count = 0;
         if (instApi.GetPhysicalDeviceSurfacePresentModesKHR(_device.PhysicalDevice, _vkSurface, &count, null) != VkConstants.VK_SUCCESS || count == 0)
             return VkConstants.VK_PRESENT_MODE_FIFO_KHR;
 
-        var modes = new uint[count];
+        Span<uint> modes = count <= 16 ? stackalloc uint[(int)count] : new uint[count];
         fixed (uint* pModes = modes)
         {
             if (instApi.GetPhysicalDeviceSurfacePresentModesKHR(_device.PhysicalDevice, _vkSurface, &count, pModes) != VkConstants.VK_SUCCESS)
                 return VkConstants.VK_PRESENT_MODE_FIFO_KHR;
         }
 
-        bool hasImmediate = false;
-        for (int i = 0; i < modes.Length; i++)
-        {
-            if (modes[i] == VkConstants.VK_PRESENT_MODE_MAILBOX_KHR) return VkConstants.VK_PRESENT_MODE_MAILBOX_KHR;
-            if (modes[i] == VkConstants.VK_PRESENT_MODE_IMMEDIATE_KHR) hasImmediate = true;
-        }
-        return hasImmediate ? VkConstants.VK_PRESENT_MODE_IMMEDIATE_KHR : VkConstants.VK_PRESENT_MODE_FIFO_KHR;
+        return SelectPresentMode(modes[..(int)count], swapInterval, _wayland);
+    }
+
+    internal static uint SelectPresentMode(ReadOnlySpan<uint> modes, int swapInterval, bool wayland)
+    {
+        // Wayland 已由 wl_surface.frame 限速。额外的 FIFO 屏障可能再等一次刷新，
+        // Mailbox 保留最新帧并仍在垂直同步时显示。未通告 Mailbox 时不能擅自关闭垂直同步。
+        if ((wayland || swapInterval == 0) && modes.Contains(VkConstants.VK_PRESENT_MODE_MAILBOX_KHR))
+            return VkConstants.VK_PRESENT_MODE_MAILBOX_KHR;
+        if (swapInterval == 0 && modes.Contains(VkConstants.VK_PRESENT_MODE_IMMEDIATE_KHR))
+            return VkConstants.VK_PRESENT_MODE_IMMEDIATE_KHR;
+        return VkConstants.VK_PRESENT_MODE_FIFO_KHR;
     }
 
     internal static uint SelectCompositeAlpha(uint supportedFlags)
@@ -538,10 +576,43 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         _acquiredSyncIndex = -1;
     }
 
+    void DrainSwapchain()
+    {
+        if (_swapchain == 0 || _device.IsDisposed) return;
+        // 已取图但录制被取消时，没有队列提交消费 acquire 信号量。重建前补一次只等待的提交，
+        // 使信号量回到未发信号状态。正常帧和首次创建均不经过此路径。
+        if (_acquiredSyncIndex >= 0 && !_device.IsLost)
+        {
+            ulong semaphore = CurrentImageAvailableSemaphore;
+            uint stage = VkConstants.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+            var wait = new VkSubmitInfo
+            {
+                sType = VkConstants.VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                waitSemaphoreCount = 1,
+                pWaitSemaphores = &semaphore,
+                pWaitDstStageMask = &stage,
+            };
+            VulkanFormats.Check(_device.DeviceApi.QueueSubmit(_device.Queue, 1, &wait, 0), "vkQueueSubmit(acquire)", _device);
+            _acquiredSyncIndex = -1;
+        }
+        // 丢失设备时不再提交新工作，但仍要终结在途操作，之后才能释放信号量与交换链。
+        _device.WaitIdle();
+        Array.Clear(_acquireWaits);
+    }
+
     void DestroySurfaceAndSwapchain()
     {
-        if (!_device.IsDisposed && !_device.IsLost)
+        try
+        {
+            DrainSwapchain();
+        }
+        catch (GpuException) when (_device.IsLost)
+        {
+            // 隐藏、换屏和关闭在绘制调用之外发生。若回收旧交换链时才发现设备丢失，
+            // MarkLost 已通知后端回退。仍需清理在途资源，不能中断原生表面的销毁。
             _device.WaitIdle();
+            Array.Clear(_acquireWaits);
+        }
         DestroySwapchainImagesOnly();
         if (_swapchain != 0 && !_device.IsDisposed && _device.DeviceApi.DestroySwapchainKHR != null)
         {
@@ -558,6 +629,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
 
     protected override void Release()
     {
+        _surface.Releasing -= DestroySurfaceAndSwapchain;
         _lastCapturedReadback?.Dispose();
         _lastCapturedReadback = null;
 

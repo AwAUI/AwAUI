@@ -52,6 +52,9 @@ public sealed class VulkanRenderBackend : RenderBackend
 
     public GpuRenderBackend? Gpu => _gpu;
     public VulkanDevice? Device => _gpu?.Device as VulkanDevice;
+    /// <summary>首个窗口表面成功创建设备时触发，可用于记录实际渲染设备。</summary>
+    public event Action<VulkanDevice>? DeviceCreated;
+
     public bool IsSoftwareFallback => _fallbackReason is not null;
     public string? FallbackCode => _fallbackCode;
     public string? FallbackReason => _fallbackReason;
@@ -99,6 +102,11 @@ public sealed class VulkanRenderBackend : RenderBackend
         if (_fallbackReason is not null) return false;
         if (_gpu is not null) return true;
 
+        if (!VulkanDevice.HasSupportedSurfaceFeature(surface, out _))
+        {
+            FallBack(InitializationFailedCode, "The native window has no Vulkan presentation surface.");
+            return false;
+        }
         var gpu = VulkanRenderer.TryCreateForSurface(surface, out string? reason);
         if (gpu is null)
         {
@@ -115,6 +123,7 @@ public sealed class VulkanRenderBackend : RenderBackend
         gpu.Degraded += ReportDegradation;
         gpu.Device.DeviceLost += OnDeviceLost;
         _gpu = gpu;
+        if (gpu.Device is VulkanDevice device) DeviceCreated?.Invoke(device);
     }
 
     public override RenderTarget CreateRenderTarget(NativeSurface surface)
@@ -235,6 +244,7 @@ internal sealed class VulkanFallbackRenderTarget : RenderTarget
     readonly NativeSurface? _surface;
     RenderTarget? _active;
     bool _isGpu = true;
+    bool _needsFullRepaint;
     PixelSize _size;
     double _scale;
     bool _disposed;
@@ -255,7 +265,8 @@ internal sealed class VulkanFallbackRenderTarget : RenderTarget
 
     public override PixelSize PixelSize => _active?.PixelSize ?? _size;
     public override double Scale => _active?.Scale ?? _scale;
-    public override bool LastFramePresented => _active?.LastFramePresented ?? true;
+    public override bool LastFramePresented => _active?.LastFramePresented != false && Swapchain?.LastPresentAccepted != false;
+    public override T? GetFeature<T>() where T : class => _active?.GetFeature<T>() ?? base.GetFeature<T>();
 
     public void SetCapture(bool capture)
     {
@@ -294,7 +305,12 @@ internal sealed class VulkanFallbackRenderTarget : RenderTarget
             }
         }
         SwitchToSoftware();
-        _active!.Render(content, options);
+        // 新软件缓冲区没有 GPU 的上一帧，首次呈现不能沿用局部损伤或滚动搬移。
+        var softwareOptions = _needsFullRepaint
+            ? new RenderOptions(options.ClearColor, visualSlots: options.VisualSlots)
+            : options;
+        _active!.Render(content, softwareOptions);
+        _needsFullRepaint = false;
     }
 
     public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format)
@@ -308,6 +324,7 @@ internal sealed class VulkanFallbackRenderTarget : RenderTarget
     {
         if (!_isGpu) return;
         _isGpu = false;
+        _needsFullRepaint = true;
         Swapchain = null;
         _active?.Dispose();
         _active = _surface is not null

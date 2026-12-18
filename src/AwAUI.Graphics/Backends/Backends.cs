@@ -109,6 +109,12 @@ public abstract class NativeSurface
     public abstract PixelSize Size { get; }
     public abstract double Scale { get; }
     public virtual T? GetFeature<T>() where T : class => this as T;
+
+    /// <summary>平台即将解除映射或替换原生句柄。交换链应在此时解除绑定，下次取图时按需重建。</summary>
+    public event Action? Releasing;
+
+    /// <summary>在原生句柄仍有效时同步通知呈现后端。</summary>
+    protected void OnReleasing() => Releasing?.Invoke();
 }
 
 /// <summary>可锁定为内存像素缓冲的表面（软件呈现）。</summary>
@@ -120,6 +126,12 @@ public abstract class NativeSurface
 public interface IFramebufferSurface
 {
     ILockedFramebuffer Lock();
+
+    /// <summary>
+    /// 按设备像素声明本次可能改写的范围（包括滚动搬移的目标）。传 null 表示将完整覆盖且不读取旧像素；
+    /// 否则保留上一帧，空矩形表示只读。不跟踪损伤的表面仍可沿用 <see cref="Lock"/>。
+    /// </summary>
+    ILockedFramebuffer LockForUpdate(PixelRect? damage) => Lock();
 }
 
 /// <summary>最终显示设备沿水平方向的逻辑子像素排列，与帧缓冲格式无关。</summary>
