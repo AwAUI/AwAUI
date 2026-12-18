@@ -1718,6 +1718,23 @@ export function historyGo(delta) {
     } catch { }
 }
 
+// ------------------------------------------------------------------ 原生消息框（BrowserDialogService）
+function dialogText(title, message) {
+    title = title || '';
+    message = message || '';
+    return title && message ? title + '\n\n' + message : (title || message);
+}
+
+export function showAlert(title, message) {
+    if (typeof window === 'undefined' || typeof window.alert !== 'function') return false;
+    try { window.alert(dialogText(title, message)); return true; } catch { return false; }
+}
+
+export function showConfirm(title, message) {
+    if (typeof window === 'undefined' || typeof window.confirm !== 'function') return -1;
+    try { return window.confirm(dialogText(title, message)) ? 1 : 0; } catch { return -1; }
+}
+
 
 
 // ------------------------------------------------------------------ 原生子视图覆盖层（WebView iframe / 媒体 video）

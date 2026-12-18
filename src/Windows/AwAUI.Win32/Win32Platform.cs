@@ -57,6 +57,7 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
     readonly uint _taskbarCreatedMessage;
     int _nextTrayId;
     Win32GlobalHotKeyService? _hotKeys;
+    Win32DialogService? _dialogs;
 
     const uint WM_HOTKEY = 0x0312;
 
@@ -176,10 +177,17 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
             return Notifications as T;
         if (typeof(T) == typeof(GlobalHotKeyService))
             return (T)(object)(_hotKeys ??= new Win32GlobalHotKeyService(this));
+        if (typeof(T) == typeof(DialogService))
+            return (T)(object)(_dialogs ??= new Win32DialogService(this));
         // 激活 / 首选项 / 安全存储是进程级单例（design/59，D94–D97）
         if (DesktopServices.GetService<T>(this, static appId => new Win32SecureStorage(appId)) is { } desktop)
             return desktop;
-        return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T ?? Notifications as T;
+        // 只在类型相关时实例化（含具体类型 Win32Screens……）：不为无关查询创建通知等重量级服务
+        if (typeof(T).IsAssignableFrom(typeof(Win32Clipboard))) return Clipboard as T;
+        if (typeof(T).IsAssignableFrom(typeof(Win32Screens))) return Screens as T;
+        if (typeof(T).IsAssignableFrom(typeof(Win32StorageProvider))) return StorageProvider as T;
+        if (typeof(T).IsAssignableFrom(typeof(Win32Launcher))) return Launcher as T;
+        return _notifications as T;
     }
 
     /// <summary>平台设置缓存；尚未创建时为 null（窗口收到系统设置消息时不强行创建）。</summary>

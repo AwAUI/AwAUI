@@ -163,7 +163,7 @@ internal sealed class LinuxStorageProvider : StorageProvider, IDisposable
         return [];
     }
 
-    static string? FindExecutable(string name)
+    internal static string? FindExecutable(string name)
     {
         string? path = Environment.GetEnvironmentVariable("PATH");
         if (string.IsNullOrEmpty(path)) return null;

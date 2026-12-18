@@ -30,6 +30,7 @@ public sealed class BrowserPlatform : PlatformBackend
     BrowserStorageProvider? _storage;
     BrowserNotificationService? _notifications;
     BrowserPreferences? _preferences;
+    BrowserDialogService? _dialogs;
     BrowserPlatformSettings? _settings;
     BrowserLocationHistoryService? _locationHistory;
     int _nextHandle = 1;
@@ -161,6 +162,7 @@ public sealed class BrowserPlatform : PlatformBackend
         if (typeof(T) == typeof(IAppearancePreference) || typeof(T) == typeof(IReducedMotionPreference))
             return Preferences as T;
         if (typeof(T) == typeof(PlatformSettings)) return BrowserSettings as T;
+        if (typeof(T) == typeof(DialogService)) return (_dialogs ??= new BrowserDialogService()) as T;
         return null;
     }
 

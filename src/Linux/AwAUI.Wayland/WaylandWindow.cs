@@ -810,6 +810,16 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         if (_remapState != WindowState.Normal) SetWindowState(_remapState);
     }
 
+    /// <summary>当前请求的光标；指针进入窗口时由平台应用。</summary>
+    internal CursorShape Cursor { get; private set; }
+
+    public override void SetCursor(CursorShape cursor)
+    {
+        if (Cursor == cursor) return;
+        Cursor = cursor;
+        _platform.SetCursor(this, cursor);
+    }
+
     public override void SetTitle(string title)
     {
         if (_closed || _xdgToplevel == IntPtr.Zero) return;

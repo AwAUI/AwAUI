@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Platform;
 using static AwAUI.MacOS.Interop.ObjC;
@@ -35,6 +37,33 @@ internal sealed class MacLauncher : Launcher
         if (folder is null || !MacLauncherValidation.IsSafePath(folder.Path) || !MacStoragePaths.Exists(folder.Path, directory: true))
             return Task.FromResult(false);
         return MacMainThread.Invoke(_platform, () => OpenPath(folder.Path));
+    }
+
+    /// <summary>在 Finder 中选中文件或目录：<c>[NSWorkspace selectFile:inFileViewerRootedAtPath:]</c>。</summary>
+    public override Task<bool> RevealAsync(string path, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return Task.FromResult(false);
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return Task.FromResult(false); }
+        if (!MacLauncherValidation.IsSafePath(full)
+            || (!MacStoragePaths.Exists(full, directory: false) && !MacStoragePaths.Exists(full, directory: true)))
+            return Task.FromResult(false);
+        return MacMainThread.Invoke(_platform, () =>
+        {
+            var pool = objc_autoreleasePoolPush();
+            try
+            {
+                var workspace = Send(Class("NSWorkspace"), Sel("sharedWorkspace"));
+                var ns = NewString(full);
+                var root = NewString("");
+                bool ok = workspace != IntPtr.Zero && SendByte(workspace, Sel("selectFile:inFileViewerRootedAtPath:"), ns, root) != 0;
+                Release(ns);
+                Release(root);
+                return ok;
+            }
+            finally { objc_autoreleasePoolPop(pool); }
+        });
     }
 
     static bool OpenUri(string absoluteUri)

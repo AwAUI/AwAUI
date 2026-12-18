@@ -85,6 +85,7 @@ internal static unsafe class User32
     [DllImport(Lib, EntryPoint = "GetWindowLongW")] public static extern int GetWindowLongW(IntPtr hwnd, int index);
     [DllImport(Lib, EntryPoint = "SetWindowLongW")] public static extern int SetWindowLongW(IntPtr hwnd, int index, int value);
     [DllImport(Lib, ExactSpelling = true)] public static extern uint RegisterClipboardFormatW(char* format);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int MessageBoxW(IntPtr hwnd, char* text, char* caption, uint type);
 
     // ------------------------------------------------------------ 消息循环
     [DllImport(Lib, ExactSpelling = true)] public static extern int GetMessageW(MSG* msg, IntPtr hwnd, uint filterMin, uint filterMax);

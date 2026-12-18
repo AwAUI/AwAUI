@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using AwAUI.Graphics;
 using AwAUI.MacOS.Interop;
@@ -94,6 +95,74 @@ public sealed class MacClipboard : Clipboard
     const int MaxPathLength = 4096;
 
     public override Task<string?> GetTextAsync() => OnMainThread(ReadText);
+
+    /// <inheritdoc />
+    public override ClipboardFormats SupportedFormats =>
+        ClipboardFormats.Text | ClipboardFormats.Html | ClipboardFormats.Image | ClipboardFormats.Files | ClipboardFormats.Custom;
+
+    /// <summary>读取自定义格式（格式名直接作为 NSPasteboard 类型）。</summary>
+    public override Task<byte[]?> GetDataAsync(string format)
+    {
+        ValidateFormat(format);
+        return OnMainThread(() =>
+        {
+            var pool = objc_autoreleasePoolPush();
+            try
+            {
+                var pb = Pasteboard();
+                if (pb == IntPtr.Zero) return null;
+                var data = DataForType(pb, format);
+                if (data == IntPtr.Zero) return null;
+                ulong length = SendULong(data, Sel("length"));
+                if (length > (ulong)MaxDataLength) return null;
+                var bytes = new byte[(int)length];
+                if (length > 0) Marshal.Copy(Send(data, Sel("bytes")), bytes, 0, bytes.Length);
+                return (byte[]?)bytes;
+            }
+            finally { objc_autoreleasePoolPop(pool); }
+        });
+    }
+
+    /// <summary>以自定义格式写入（替换剪贴板内容），可同时写入纯文本。</summary>
+    public override Task<bool> SetDataAsync(string format, byte[] data, string? text = null)
+    {
+        ValidateFormat(format);
+        ArgumentNullException.ThrowIfNull(data);
+        if (data.Length > MaxDataLength) return Task.FromResult(false);
+        var copy = (byte[])data.Clone();
+        return OnMainThread(() =>
+        {
+            var pool = objc_autoreleasePoolPush();
+            try
+            {
+                var pb = Pasteboard();
+                if (pb == IntPtr.Zero) return false;
+                Send(pb, Sel("clearContents"));
+                // dataWithBytes:length: 复制数据，所以临时的非托管缓冲区随后释放
+                IntPtr buffer = Marshal.AllocHGlobal(Math.Max(1, copy.Length));
+                IntPtr nsData;
+                try
+                {
+                    Marshal.Copy(copy, 0, buffer, copy.Length);
+                    nsData = Send(Class("NSData"), Sel("dataWithBytes:length:"), buffer, (long)copy.Length);
+                }
+                finally { Marshal.FreeHGlobal(buffer); }
+                var type = NewString(format);
+                bool ok = nsData != IntPtr.Zero && SendByte(pb, Sel("setData:forType:"), nsData, type) != 0;
+                Release(type);
+                if (text is not null)
+                {
+                    var plain = NewString(LimitLength(text));
+                    var textType = NewString(PasteboardTypeString);
+                    SendByte(pb, Sel("setString:forType:"), plain, textType);
+                    Release(plain);
+                    Release(textType);
+                }
+                return ok;
+            }
+            finally { objc_autoreleasePoolPop(pool); }
+        });
+    }
 
     IntPtr Pasteboard()
     {

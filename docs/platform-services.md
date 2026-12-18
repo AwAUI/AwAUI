@@ -133,18 +133,35 @@ if (notifications.IsSupported && await notifications.RequestPermissionAsync() ==
 
 ## 各平台支持情况
 
-✅ 已实现，— 当前返回 `null`。
+✅ 已实现；— 未实现，属性返回 `IsSupported == false` 的占位服务（调用返回 `null` / `false` / `Unsupported`，不抛异常）。
 
-| 服务 | Windows | macOS | Linux X11 | Linux Wayland | Linux GTK 宿主 | Browser |
-|---|---|---|---|---|---|---|
-| `Clipboard` | ✅ | ✅ | ✅ | ✅（仅文本） | — | ✅ |
-| `StorageProvider` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `Launcher` | ✅ | ✅ | ✅ | — | — | ✅ |
-| `NotificationService` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `Screens` | ✅ | ✅ | ✅ | ✅ | — | ✅ |
-| `PlatformSettings` | ✅ | ✅ | — | — | — | ✅ |
-| `TrayIconProvider` | ✅ | ✅ | ✅ | ✅ | ✅ | — |
-| `GlobalHotKeyService` | ✅ | ✅ | ✅（Linux 上不支持注册） | ✅（同左） | ✅（同左） | — |
+| 服务 | Windows | macOS | Linux X11 | Linux Wayland | Linux GTK 宿主 | Browser | iOS / Android / HarmonyOS |
+|---|---|---|---|---|---|---|---|
+| `Clipboard` 文本 / HTML | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
+| `Clipboard` 图片 | ✅ | ✅ | ✅ | — | — | ✅ | — |
+| `Clipboard` 文件 | ✅ | ✅ | ✅ | — | — | — | — |
+| `Clipboard` 自定义格式 | ✅ | ✅ | ✅ | ✅ | — | — | — |
+| `StorageProvider` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `Launcher` | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
+| `Launcher.RevealAsync` | ✅ 资源管理器选中 | ✅ Finder 选中 | ✅ FileManager1，退回打开父目录 | ✅（同左） | — | — | — |
+| `DialogService` | ✅ MessageBox | ✅ NSAlert（有窗口时为 sheet） | ✅ zenity / kdialog | ✅（同左） | ✅（同左） | ✅ alert / confirm | — |
+| `NotificationService` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `Screens` | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
+| `PlatformSettings` | ✅ | ✅ | ✅ XSETTINGS | ✅ portal Settings（含变更事件） | — | ✅ | ✅ |
+| `TrayIconProvider` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — |
+| `GlobalHotKeyService` | ✅ | ✅ | ✅ XGrabKey | ✅ portal GlobalShortcuts | ✅ portal GlobalShortcuts | — | — |
+| `AppPaths` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅（虚拟文件系统） | ✅ |
+
+说明：
+
+- **Wayland**：剪贴板按 MIME 收发（文本、`text/html` 与任意自定义 MIME）；`Launcher` 先用 `xdg-open`，非文件 URI 失败时退回
+  portal `OpenURI`；光标用 `wp_cursor_shape_v1`（合成器不支持时保持默认箭头）；外观设置通过 portal `Settings` 读取并订阅
+  `SettingChanged`（深色模式、强调色、高对比度、动画开关）。设置 `AWAUI_NO_PORTAL=1` 可跳过 portal。
+- **全局快捷键（Wayland / GTK）**：portal 会弹出由桌面环境控制的授权对话框；用户拒绝或桌面不实现 GlobalShortcuts 时注册失败。
+- **Linux 消息框**依赖 `zenity` 或 `kdialog`（KDE 会话优先 kdialog）；两者都没有时 `IsSupported == false`。
+- **自定义剪贴板格式**：格式名在 Windows 上是注册的剪贴板格式名，在 macOS 上是 UTI / pasteboard 类型，在 X11 / Wayland 上是
+  目标原子 / MIME 类型；建议统一用 `application/x-<应用>-<类型>` 形式。
+- **移动端消息框**暂未实现；需要时请用应用内的对话框组件。
 
 Linux 在 Wayland 可用时默认使用 Wayland 后端；合成器不提供服务端窗口装饰（例如 GNOME）且有 XWayland 时回退到 X11。用 `AWAUI_LINUX_BACKEND=wayland` 或 `x11` 显式指定。GTK 宿主只在 Wayland 上承载 WebKitGTK 等原生控件时使用。
 
