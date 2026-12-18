@@ -358,7 +358,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             ? LcdPixelGeometry.Unknown : _lcdText.Query(_hwnd, refreshSettings);
         if (_lcdPixelGeometry == geometry) return;
         _lcdPixelGeometry = geometry;
-        if (Events is not null && !_surface.IsGpuPresented) RequestFrame();
+        if (Events is not null) RequestFrame();
     }
 
     static bool IsWindows11 => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);

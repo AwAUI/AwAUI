@@ -137,4 +137,7 @@ public sealed class GpuCapabilities
 
     /// <summary>支持按批次共享裁剪、颜色与半径的紧凑圆实例流。</summary>
     public bool SupportsCircleRuns { get; init; }
+
+    /// <summary>是否支持双源混合（<see cref="GpuPipelineKind.QuadLcd"/> 与 <see cref="GpuBlendState.LcdDualSource"/>），用于 GPU LCD 子像素抗锯齿文字渲染。</summary>
+    public bool SupportsDualSourceBlend { get; init; }
 }

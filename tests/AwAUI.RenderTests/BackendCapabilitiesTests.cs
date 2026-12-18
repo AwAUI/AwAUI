@@ -20,7 +20,7 @@ public class BackendCapabilitiesTests
     public void Software_backend_declares_the_features_it_implements()
     {
         using var backend = new SoftwareRenderBackend();
-        Assert.Equal(Implemented, backend.Capabilities);
+        Assert.Equal(Implemented | BackendCapabilities.SubpixelText, backend.Capabilities);
     }
 
     [Fact]
@@ -32,17 +32,25 @@ public class BackendCapabilitiesTests
     }
 
     [Fact]
+    public void Gpu_backend_declares_subpixel_text_when_device_supports_dual_source_blend()
+    {
+        using var device = new StubGpuDevice(dualSourceBlend: true);
+        using var backend = new GpuRenderBackend(device);
+        Assert.Equal(Implemented | BackendCapabilities.Gpu | BackendCapabilities.SubpixelText, backend.Capabilities);
+    }
+
+    [Fact]
     public void Every_defined_blend_mode_is_supported_by_the_shared_contract()
     {
         foreach (var mode in Enum.GetValues<BlendMode>())
             Assert.True(Blender.IsSupported(mode), $"{mode} must not silently fall back to SrcOver");
     }
 
-    sealed class StubGpuDevice : GpuDevice
+    sealed class StubGpuDevice(bool dualSourceBlend = false) : GpuDevice
     {
         public override string Name => "Stub";
         public override string Api => "Stub";
-        public override GpuCapabilities Capabilities { get; } = new(4096, false);
+        public override GpuCapabilities Capabilities { get; } = new(4096, false) { SupportsDualSourceBlend = dualSourceBlend };
         public override GpuTexture CreateTexture(in GpuTextureDesc desc) => new StubTexture(desc);
         public override GpuSwapchain CreateSwapchain(NativeSurface surface) => throw new NotSupportedException();
         public override GpuCommandList BeginCommands() => new StubCommandList();

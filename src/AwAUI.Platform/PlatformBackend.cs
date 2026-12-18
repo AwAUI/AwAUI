@@ -132,7 +132,7 @@ public sealed class WindowOptions
     /// </summary>
     public WindowBackdrop Backdrop { get; set; } = WindowBackdrop.None;
 
-    /// <summary>窗口的文字抗锯齿方式。默认灰度；目前只有 Windows 软件窗口支持选择 LCD 子像素抗锯齿。</summary>
+    /// <summary>窗口的文字抗锯齿方式。默认灰度；Windows 软件渲染和 D3D11 GPU 窗口均支持选择 LCD 子像素抗锯齿。</summary>
     public TextAntialiasingMode TextAntialiasing { get; set; } = TextAntialiasingMode.Grayscale;
 
     /// <summary>

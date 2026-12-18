@@ -31,6 +31,7 @@ public sealed class GpuRenderBackend : RenderBackend
     readonly GpuDevice _device;
     readonly bool _ownsDevice;
     readonly MaskAtlas _atlas;
+    MaskAtlas? _lcdAtlas;
     readonly GradientLuts _luts;
     readonly GlyphCache _glyphs = new();
     readonly PathMaskCache _paths = new();
@@ -46,6 +47,7 @@ public sealed class GpuRenderBackend : RenderBackend
     int _deviceGeneration;
     long _frame;
     long _lastAtlasEvictions;
+    long _lastLcdAtlasEvictions;
     long _retainedLayerHits;
     long _retainedLayerMisses;
     bool _disposed;
@@ -70,6 +72,7 @@ public sealed class GpuRenderBackend : RenderBackend
         {
             Images = _images,
             Backend = this,
+            GetLcdAtlas = EnsureLcdAtlas,
         };
         _encoder = new FrameEncoder(device, _pool, ReportDegradation);
         device.DeviceLost += InvalidateDeviceResources;
@@ -97,10 +100,22 @@ public sealed class GpuRenderBackend : RenderBackend
 
     public override string Name => "GPU (" + _device.Api + ")";
 
+    MaskAtlas EnsureLcdAtlas()
+    {
+        if (_lcdAtlas is null)
+        {
+            int pageSize = Math.Min(_atlas.PageSize, 512);
+            _lcdAtlas = new MaskAtlas(_device, pageSize, maxPages: 2, format: GpuTextureFormat.Rgba8Unorm);
+            _lcdAtlas.BeginFrame(_frame);
+        }
+        return _lcdAtlas;
+    }
+
     public override BackendCapabilities Capabilities =>
         BackendCapabilities.Gpu | BackendCapabilities.RetainedLayers | BackendCapabilities.BlurFilter |
         BackendCapabilities.BackdropFilter | BackendCapabilities.ColorGlyphs | BackendCapabilities.AdvancedBlendModes |
-        (_device.Api == "Direct3D 11" ? BackendCapabilities.ScrollShift : BackendCapabilities.None);
+        (_device.Api == "Direct3D 11" ? BackendCapabilities.ScrollShift : BackendCapabilities.None) |
+        (_device.Capabilities.SupportsDualSourceBlend ? BackendCapabilities.SubpixelText : BackendCapabilities.None);
 
     public GpuDevice Device => _device;
 
@@ -108,7 +123,7 @@ public sealed class GpuRenderBackend : RenderBackend
     {
         if (surface is null) throw new ArgumentNullException(nameof(surface));
         ThrowIfDisposed();
-        return new GpuSurfaceRenderTarget(this, _device.CreateSwapchain(surface), surface.Scale);
+        return new GpuSurfaceRenderTarget(this, _device.CreateSwapchain(surface), surface.Scale, surface.GetFeature<ISoftwareLcdTextSurface>());
     }
 
     /// <summary>直接用已创建的交换链创建渲染目标（平台窗口尚未提供本设备能识别的 <see cref="NativeSurface"/> 特性时使用）。</summary>
@@ -131,6 +146,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _interopFeature?.NotifyContextLost();
         _pendingConsumedFrames.Clear();
         _atlas.Clear();
+        _lcdAtlas?.Clear();
         _luts.Clear();
         _paths.Clear();
         _glyphs.Clear();
@@ -139,6 +155,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _layerCache.Clear();
         _resolvedLayers.Clear();
         _lastAtlasEvictions = _atlas.Evictions;
+        _lastLcdAtlasEvictions = _lcdAtlas?.Evictions ?? 0;
         _pool.Dispose();
         _encoder.Dispose();
     }
@@ -158,6 +175,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _pool.TrimAllIdle(includeRecent: aggressive);
         _encoder.TrimTransientTextures(includeRecent: aggressive);
         _atlas.Trim(aggressive);
+        _lcdAtlas?.Trim(aggressive);
         _images.Trim(aggressive);
         if (aggressive)
         {
@@ -234,15 +252,17 @@ public sealed class GpuRenderBackend : RenderBackend
     void SyncAtlasEvictions()
     {
         long evictions = _atlas.Evictions;
-        if (evictions == _lastAtlasEvictions) return;
+        long lcdEvictions = _lcdAtlas?.Evictions ?? 0;
+        if (evictions == _lastAtlasEvictions && lcdEvictions == _lastLcdAtlasEvictions) return;
         _lastAtlasEvictions = evictions;
+        _lastLcdAtlasEvictions = lcdEvictions;
         _paths.PruneInvalid();
         _glyphs.ClearInvalidSlots();
         _recorder.PruneShadowSlots(_frame);
     }
 
     /// <summary>录制并编码一帧到 <paramref name="texture"/>。<paramref name="area"/> 小于整个目标时只重画该区域（目标原有内容保留）。</summary>
-    internal GpuFrameStats RenderFrame(GpuCommandList commands, DisplayList list, GpuTexture texture, double scale, PixelRect area, Color clear, VisualSlotTable? visualSlots = null, bool append = false)
+    internal GpuFrameStats RenderFrame(GpuCommandList commands, DisplayList list, GpuTexture texture, double scale, PixelRect area, Color clear, VisualSlotTable? visualSlots = null, bool append = false, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown)
     {
         ThrowIfDisposed();
         if (list is null) throw new ArgumentNullException(nameof(list));
@@ -250,6 +270,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _frame++;
         long startTicks = Stopwatch.GetTimestamp();
         _atlas.BeginFrame(_frame);
+        _lcdAtlas?.BeginFrame(_frame);
         SyncAtlasEvictions();
         _glyphs.NextEpoch();
         _luts.BeginFrame(_frame);
@@ -260,9 +281,9 @@ public sealed class GpuRenderBackend : RenderBackend
         TimeSpan record;
         try
         {
-            _recorder.Record(list, _graph, full, area, scale, _frame, partial ? clear : null, targetOpaque: !partial && clear.A >= 1f, visualSlots: visualSlots);
+            _recorder.Record(list, _graph, full, area, scale, _frame, partial ? clear : null, targetOpaque: !partial && clear.A >= 1f, visualSlots: visualSlots, lcdGeometry: lcdGeometry);
             record = ElapsedSince(startTicks);
-            _encoder.Encode(commands, _graph, texture, partial ? GpuLoadAction.Load : GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images);
+            _encoder.Encode(commands, _graph, texture, partial ? GpuLoadAction.Load : GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images, _lcdAtlas);
             CollectConsumedFrames();
         }
         catch
@@ -271,16 +292,19 @@ public sealed class GpuRenderBackend : RenderBackend
             // CPU 端却认为它们已在 GPU 上。丢弃这些缓存的设备内容，下一帧重新光栅化并上传（字形掩码保留 CPU 字节，随页代数失效后重传）。
             _pendingConsumedFrames.Clear();
             _atlas.Clear();
+            _lcdAtlas?.Clear();
             _luts.Clear();
             _paths.Clear();
             _glyphs.ClearInvalidSlots();
             _recorder.ClearShadowSlots();
             _images.Clear();
             _lastAtlasEvictions = _atlas.Evictions;
+            _lastLcdAtlasEvictions = _lcdAtlas?.Evictions ?? 0;
             _pool.ReturnAll();
             throw;
         }
         _atlas.EndFrame();
+        _lcdAtlas?.EndFrame();
         SyncAtlasEvictions();
         _recorder.PruneShadowSlots(_frame, 120);
         _layerCache.EndFrame(_frame);
@@ -315,7 +339,8 @@ public sealed class GpuRenderBackend : RenderBackend
         Color clear,
         VisualSlotTable? visualSlots,
         out GpuCommandList? commands,
-        out GpuFrameStats stats)
+        out GpuFrameStats stats,
+        LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown)
     {
         ThrowIfDisposed();
         if (list is null) throw new ArgumentNullException(nameof(list));
@@ -331,7 +356,7 @@ public sealed class GpuRenderBackend : RenderBackend
             commands = _device.BeginCommands();
             try
             {
-                stats = RenderFrame(commands, list, immediateTexture, scale, new PixelRect(0, 0, immediateTexture.Width, immediateTexture.Height), clear, visualSlots);
+                stats = RenderFrame(commands, list, immediateTexture, scale, new PixelRect(0, 0, immediateTexture.Width, immediateTexture.Height), clear, visualSlots, lcdGeometry: lcdGeometry);
                 return true;
             }
             catch
@@ -346,6 +371,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _frame++;
         long recordStart = Stopwatch.GetTimestamp();
         _atlas.BeginFrame(_frame);
+        _lcdAtlas?.BeginFrame(_frame);
         SyncAtlasEvictions();
         _glyphs.NextEpoch();
         _luts.BeginFrame(_frame);
@@ -356,7 +382,7 @@ public sealed class GpuRenderBackend : RenderBackend
         TimeSpan encode;
         try
         {
-            _recorder.Record(list, _graph, full, full, scale, _frame, null, targetOpaque: targetOpaque, visualSlots: visualSlots);
+            _recorder.Record(list, _graph, full, full, scale, _frame, null, targetOpaque: targetOpaque, visualSlots: visualSlots, lcdGeometry: lcdGeometry);
             record = ElapsedSince(recordStart);
 
             var texture = swapchain.AcquireNextTexture();
@@ -365,6 +391,7 @@ public sealed class GpuRenderBackend : RenderBackend
                 // 未取得可绘制纹理（窗口不可见或超时）：仅回收本帧临时专用页；
                 // 常规图集页 / 渐变 LUT / 图片缓存的脏区保留到下一次成功提交的帧一并上传。
                 _atlas.EndFrame();
+                _lcdAtlas?.EndFrame();
                 SyncAtlasEvictions();
                 _recorder.PruneShadowSlots(_frame, 120);
                 _layerCache.EndFrame(_frame);
@@ -377,16 +404,17 @@ public sealed class GpuRenderBackend : RenderBackend
             {
                 // 窗口缩放竞争或交换链重建导致实际纹理尺寸变化：回收预录的临时页并按真实尺寸重录
                 _atlas.EndFrame();
+                _lcdAtlas?.EndFrame();
                 _pool.ReturnAll();
                 long reRecordStart = Stopwatch.GetTimestamp();
                 var actualFull = new PixelRect(0, 0, texture.Width, texture.Height);
-                _recorder.Record(list, _graph, actualFull, actualFull, scale, _frame, null, targetOpaque: targetOpaque, visualSlots: visualSlots);
+                _recorder.Record(list, _graph, actualFull, actualFull, scale, _frame, null, targetOpaque: targetOpaque, visualSlots: visualSlots, lcdGeometry: lcdGeometry);
                 record += ElapsedSince(reRecordStart);
             }
 
             commands = _device.BeginCommands();
             long encodeStart = Stopwatch.GetTimestamp();
-            _encoder.Encode(commands, _graph, texture, GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images);
+            _encoder.Encode(commands, _graph, texture, GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images, _lcdAtlas);
             CollectConsumedFrames();
             encode = ElapsedSince(encodeStart);
         }
@@ -396,16 +424,19 @@ public sealed class GpuRenderBackend : RenderBackend
             commands = null;
             _pendingConsumedFrames.Clear();
             _atlas.Clear();
+            _lcdAtlas?.Clear();
             _luts.Clear();
             _paths.Clear();
             _glyphs.ClearInvalidSlots();
             _recorder.ClearShadowSlots();
             _images.Clear();
             _lastAtlasEvictions = _atlas.Evictions;
+            _lastLcdAtlasEvictions = _lcdAtlas?.Evictions ?? 0;
             _pool.ReturnAll();
             throw;
         }
         _atlas.EndFrame();
+        _lcdAtlas?.EndFrame();
         SyncAtlasEvictions();
         _recorder.PruneShadowSlots(_frame, 120);
         _layerCache.EndFrame(_frame);

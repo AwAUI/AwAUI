@@ -83,7 +83,7 @@ public closed class GpuRenderTarget : RenderTarget
     }
 
     private protected GpuFrameStats DrawFrame(GpuCommandList commands, DisplayList content, GpuTexture texture,
-        in RenderOptions options, bool surface)
+        in RenderOptions options, bool surface, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown)
     {
         var full = new PixelRect(0, 0, texture.Width, texture.Height);
         bool valid = _validHistory;
@@ -92,7 +92,7 @@ public closed class GpuRenderTarget : RenderTarget
         {
             // 传入位移但无法搬移时，仅重绘 damage 会留下旧像素。
             var area = !surface && options.Shift is null && options.Damage is { } damage ? damage.Intersect(full) : full;
-            return Backend.RenderFrame(commands, content, texture, Scale, area, options.ClearColor, options.VisualSlots);
+            return Backend.RenderFrame(commands, content, texture, Scale, area, options.ClearColor, options.VisualSlots, lcdGeometry: lcdGeometry);
         }
         var shift = options.Shift!.Value;
         var rects = options.DamageRects!;
@@ -106,17 +106,17 @@ public closed class GpuRenderTarget : RenderTarget
         }
         GpuFrameStats stats;
         if (surface && !valid)
-            stats = Backend.RenderFrame(commands, content, texture, Scale, full, options.ClearColor, options.VisualSlots);
+            stats = Backend.RenderFrame(commands, content, texture, Scale, full, options.ClearColor, options.VisualSlots, lcdGeometry: lcdGeometry);
         else
         {
             // 离屏目标自身保存上帧；借助独立纹理避免同一资源上重叠复制。
             if (surface) commands.CopyTexture(_history, full, texture, 0, 0);
             else commands.CopyTexture(texture, shift.Source, _history, shift.Source.X, shift.Source.Y);
             commands.CopyTexture(_history, shift.Source, texture, shift.Source.X + shift.Dx, shift.Source.Y + shift.Dy);
-            stats = Backend.RenderFrame(commands, content, texture, Scale, rects[0], options.ClearColor, options.VisualSlots);
+            stats = Backend.RenderFrame(commands, content, texture, Scale, rects[0], options.ClearColor, options.VisualSlots, lcdGeometry: lcdGeometry);
             for (int i = 1; i < rects.Count; i++)
             {
-                var more = Backend.RenderFrame(commands, content, texture, Scale, rects[i], options.ClearColor, options.VisualSlots, append: true);
+                var more = Backend.RenderFrame(commands, content, texture, Scale, rects[i], options.ClearColor, options.VisualSlots, append: true, lcdGeometry: lcdGeometry);
                 stats.RecordTime += more.RecordTime;
                 stats.EncodeTime += more.EncodeTime;
                 stats.Instances += more.Instances;
@@ -181,6 +181,9 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
     /// <summary>目标纹理（给合成器把它作为图层贴到其他目标上）。</summary>
     public GpuTexture Texture => _texture;
 
+    /// <summary>内部测试用：在 GPU 离屏目标上指定逻辑子像素排列以检验双源混合 LCD 路径。</summary>
+    internal LcdPixelGeometry LcdPixelGeometry { get; set; }
+
     public override PixelSize PixelSize => _texture.Size;
     public override double Scale => _scale;
 
@@ -202,7 +205,7 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
         var commands = Backend.Device.BeginCommands();
         try
         {
-            var stats = DrawFrame(commands, content, _texture, options, surface: false);
+            var stats = DrawFrame(commands, content, _texture, options, surface: false, lcdGeometry: options.ClearColor.A >= 1f ? LcdPixelGeometry : LcdPixelGeometry.Unknown);
             Submit(commands, stats);
         }
         catch
@@ -251,6 +254,8 @@ internal union RenderedFrame(DisplayList, SceneFrame);
 internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
 {
     readonly GpuSwapchain _swapchain;
+    readonly ISoftwareLcdTextSurface? _lcdSurface;
+    LcdPixelGeometry _lastLcdGeometry;
     double _scale;
     RenderedFrame _lastFrame;
     Color _lastClear;
@@ -259,9 +264,10 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
     bool _disposed;
     (PixelSize Size, double Scale)? _pendingResize;
 
-    public GpuSurfaceRenderTarget(GpuRenderBackend backend, GpuSwapchain swapchain, double scale) : base(backend)
+    public GpuSurfaceRenderTarget(GpuRenderBackend backend, GpuSwapchain swapchain, double scale, ISoftwareLcdTextSurface? lcdSurface = null) : base(backend)
     {
         _swapchain = swapchain;
+        _lcdSurface = lcdSurface;
         _scale = scale;
     }
 
@@ -306,11 +312,20 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         _rendering = true;
         try
         {
+            var lcdGeometry = options.ClearColor.A >= 1f
+                ? _lcdSurface?.LcdPixelGeometry ?? LcdPixelGeometry.Unknown
+                : LcdPixelGeometry.Unknown;
+            if (lcdGeometry != _lastLcdGeometry)
+            {
+                _lastLcdGeometry = lcdGeometry;
+                InvalidateScrollHistory();
+            }
+
             var swapSize = _swapchain.Size;
             if (!swapSize.IsEmpty && !CanUseScrollShift(content, options, new PixelRect(0, 0, swapSize.Width, swapSize.Height)))
             {
                 InvalidateScrollHistory();
-                if (!Backend.TryRenderSurfaceFrame(_swapchain, content, Scale, options.ClearColor, options.VisualSlots, out commands, out var deferredStats))
+                if (!Backend.TryRenderSurfaceFrame(_swapchain, content, Scale, options.ClearColor, options.VisualSlots, out commands, out var deferredStats, lcdGeometry: lcdGeometry))
                 {
                     _presented = false;
                     return;
@@ -330,7 +345,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
                 return;
             }
             commands = Backend.Device.BeginCommands();
-            var stats = DrawFrame(commands, content, texture, options, surface: true);
+            var stats = DrawFrame(commands, content, texture, options, surface: true, lcdGeometry: lcdGeometry);
             commands.Present(_swapchain);
             Submit(commands, stats);
             _presented = true;

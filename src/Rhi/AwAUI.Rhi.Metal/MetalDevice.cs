@@ -65,6 +65,8 @@ public sealed class MetalDevice : GpuDevice
     readonly IntPtr _fragmentFilterFunction;
     readonly IntPtr _fragmentGlassFunction;
     readonly IntPtr _fragmentFbFetchFunction;
+    IntPtr _lcdLibrary;
+    IntPtr _fragmentLcdFunction;
     readonly IntPtr _perspectiveVertexFunction;
     readonly IntPtr _perspectiveFragmentFunction;
     readonly bool _hasUnifiedMemory;
@@ -156,6 +158,7 @@ public sealed class MetalDevice : GpuDevice
             supportsMaxBlend: true)
         {
             SupportsCircleRuns = _circleVertex != IntPtr.Zero && _circleFragment != IntPtr.Zero,
+            SupportsDualSourceBlend = IsRuntimeShaderCompilationEnabled,
         };
         // PerspectiveQuad 管线按需延迟构建（Pipeline() 首次访问时创建并写入归档），避免常规 2D 窗口冷启动编译 4 个 3D PSO。
     }
@@ -670,6 +673,33 @@ public sealed class MetalDevice : GpuDevice
 
     internal IntPtr Sampler(GpuSamplerFilter f) => _samplers[(int)f];
 
+    IntPtr EnsureFragmentLcdFunction()
+    {
+        if (_fragmentLcdFunction != IntPtr.Zero) return _fragmentLcdFunction;
+        if (!IsRuntimeShaderCompilationEnabled)
+            throw new GpuException("Metal LCD dual-source shader requires runtime MSL compilation.");
+        using (AutoreleasePool.Push())
+        {
+            var source = NewString(string.Concat(MetalShaders.Source, MetalShaders.LcdExtension));
+            var options = New("MTLCompileOptions");
+            IntPtr error = IntPtr.Zero;
+            unsafe
+            {
+                _lcdLibrary = Send(_device, Sel("newLibraryWithSource:options:error:"), source, options, (IntPtr)(&error));
+            }
+            Release(options);
+            Release(source);
+            if (_lcdLibrary == IntPtr.Zero)
+                throw new GpuException("Metal LCD shader compilation failed: " + (ErrorDescription(error) ?? "unknown error"));
+            var name = NewString(MetalShaders.FragmentLcdFunction);
+            _fragmentLcdFunction = Send(_lcdLibrary, Sel("newFunctionWithName:"), name);
+            Release(name);
+            if (_fragmentLcdFunction == IntPtr.Zero)
+                throw new GpuException($"Metal LCD shader function '{MetalShaders.FragmentLcdFunction}' was not found.");
+        }
+        return _fragmentLcdFunction;
+    }
+
     internal IntPtr Pipeline(GpuPipelineKind kind, GpuBlendState blend, GpuTextureFormat format)
     {
         if (kind == GpuPipelineKind.QuadGlass && _fragmentGlassFunction == IntPtr.Zero) kind = GpuPipelineKind.QuadFilter;
@@ -687,6 +717,7 @@ public sealed class MetalDevice : GpuDevice
                 GpuPipelineKind.QuadFast when _fragmentFastFunction != IntPtr.Zero => _fragmentFastFunction,
                 GpuPipelineKind.QuadFilter when _fragmentFilterFunction != IntPtr.Zero => _fragmentFilterFunction,
                 GpuPipelineKind.QuadGlass => _fragmentGlassFunction,
+                GpuPipelineKind.QuadLcd => EnsureFragmentLcdFunction(),
                 GpuPipelineKind.QuadFramebufferFetch when _fragmentFbFetchFunction != IntPtr.Zero => _fragmentFbFetchFunction,
                 _ => _fragmentFunction,
             };
@@ -711,6 +742,14 @@ public sealed class MetalDevice : GpuDevice
                 SendVoid(a0, Sel("setSourceAlphaBlendFactor:"), Mtl.BlendFactorOne);
                 SendVoid(a0, Sel("setDestinationRGBBlendFactor:"), Mtl.BlendFactorOne);
                 SendVoid(a0, Sel("setDestinationAlphaBlendFactor:"), Mtl.BlendFactorOne);
+            }
+            else if (blend == GpuBlendState.LcdDualSource)
+            {
+                SendBool(a0, Sel("setBlendingEnabled:"), 1);
+                SendVoid(a0, Sel("setSourceRGBBlendFactor:"), Mtl.BlendFactorOne);
+                SendVoid(a0, Sel("setSourceAlphaBlendFactor:"), Mtl.BlendFactorOne);
+                SendVoid(a0, Sel("setDestinationRGBBlendFactor:"), Mtl.BlendFactorOneMinusSource1Color);
+                SendVoid(a0, Sel("setDestinationAlphaBlendFactor:"), Mtl.BlendFactorOneMinusSource1Alpha);
             }
             IntPtr error = IntPtr.Zero;
             using (AutoreleasePool.Push())
@@ -884,11 +923,13 @@ public sealed class MetalDevice : GpuDevice
         if (_fragmentFastFunction != IntPtr.Zero) Release(_fragmentFastFunction);
         if (_fragmentFilterFunction != IntPtr.Zero) Release(_fragmentFilterFunction);
         if (_fragmentGlassFunction != IntPtr.Zero) Release(_fragmentGlassFunction);
+        if (_fragmentLcdFunction != IntPtr.Zero) Release(_fragmentLcdFunction);
         if (_fragmentFbFetchFunction != IntPtr.Zero) Release(_fragmentFbFetchFunction);
         if (_binaryArchive != IntPtr.Zero && _binaryArchivePath is not null)
             FlushBinaryArchiveCore(_binaryArchive, _binaryArchivePath);
         if (_binaryArchiveArray != IntPtr.Zero) Release(_binaryArchiveArray);
         if (_binaryArchive != IntPtr.Zero) Release(_binaryArchive);
+        if (_lcdLibrary != IntPtr.Zero) Release(_lcdLibrary);
         Release(_library);
         Release(_queue);
         Release(_device);

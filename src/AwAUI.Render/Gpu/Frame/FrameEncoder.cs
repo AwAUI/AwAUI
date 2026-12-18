@@ -57,7 +57,7 @@ internal sealed class FrameEncoder : IDisposable
     }
 
     public void Encode(GpuCommandList commands, FrameGraph graph, GpuTexture mainTexture, GpuLoadAction mainLoad, Color clear,
-        MaskAtlas atlas, GradientLuts luts, long frame, ImageTextures? images = null)
+        MaskAtlas atlas, GradientLuts luts, long frame, ImageTextures? images = null, MaskAtlas? lcdAtlas = null)
     {
         DrawCalls = RenderPasses = DstCopies = 0;
         _consumedFrames.Clear();
@@ -72,6 +72,7 @@ internal sealed class FrameEncoder : IDisposable
         CountUses(graph);
 
         atlas.Upload(commands, ref uploaded);
+        lcdAtlas?.Upload(commands, ref uploaded);
         luts.Upload(commands, ref uploaded);
         images?.Upload(commands, ref uploaded);
         var instances = MemoryMarshal.AsBytes(graph.Instances);

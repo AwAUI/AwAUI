@@ -15,6 +15,15 @@ internal sealed partial class FrameRecorder
     internal const float MaxCachedGlyphSize = GlyphRasterizer.MaxCachedGlyphSize;
     internal const int MaxGlyphMaskPixels = GlyphRasterizer.MaxGlyphMaskPixels;
 
+    bool CanDrawLcd(GlyphStyle style, in PaintData paint, bool aa) =>
+        _lcdGeometry is LcdPixelGeometry.Rgb or LcdPixelGeometry.Bgr
+        && _supportsDualSourceBlend
+        && _targetStartedOpaque
+        && ReferenceEquals(_target, _graph.Main)
+        && aa && paint.IsSolid && paint.Color.IsOpaque && paint.BlendMode == BlendMode.SrcOver
+        && (style & (GlyphStyle.SyntheticBold | GlyphStyle.SyntheticOblique)) == 0
+        && _state.Opacity == 1f && !_state.Clip.HasMask && _layers.Count == 0;
+
     void DrawGlyphRunInline(FontFace face, float size, GlyphRunFlags runFlags, ReadOnlySpan<ushort> glyphs, ReadOnlySpan<float> xs, Point origin, in PaintData paint, object? brush, bool aa)
     {
         var clip = _state.Clip;
@@ -39,10 +48,14 @@ internal sealed partial class FrameRecorder
         }
         if (!visible) return;
 
+        bool lcd = CanDrawLcd(plan.Style, in paint, aa);
+        var style = lcd ? plan.Style | GlyphStyle.Lcd : plan.Style;
+        bool bgr = _lcdGeometry == LcdPixelGeometry.Bgr;
+
         GlyphCache.FaceFastBucket bucket;
         if (ReferenceEquals(_lastGlyphFace, face)
             && _lastGlyphSizeBucket == plan.SizeBucket
-            && _lastGlyphStyle == plan.Style
+            && _lastGlyphStyle == style
             && _lastGlyphBoldBucket == plan.BoldBucket
             && _lastGlyphVariation.IsDefault
             && _lastGlyphBucket is not null
@@ -52,11 +65,11 @@ internal sealed partial class FrameRecorder
         }
         else
         {
-            bucket = _glyphCache.GetOrCreateBucket(face, default, plan.SizeBucket, plan.Style, plan.BoldBucket);
+            bucket = _glyphCache.GetOrCreateBucket(face, default, plan.SizeBucket, style, plan.BoldBucket);
             _lastGlyphFace = face;
             _lastGlyphVariation = default;
             _lastGlyphSizeBucket = plan.SizeBucket;
-            _lastGlyphStyle = plan.Style;
+            _lastGlyphStyle = style;
             _lastGlyphBoldBucket = plan.BoldBucket;
             _lastGlyphBucket = bucket;
             _lastGlyphBucketGeneration = _glyphCache.BucketGeneration;
@@ -97,7 +110,7 @@ internal sealed partial class FrameRecorder
             }
             else
             {
-                var key = new GlyphKey(face, default, gid, plan.SizeBucket, (byte)sub, plan.Style, plan.BoldBucket);
+                var key = new GlyphKey(face, default, gid, plan.SizeBucket, (byte)sub, style, plan.BoldBucket);
                 if (_glyphCache.TryGet(key, out mask))
                 {
                     bucket.Store(mask);
@@ -132,6 +145,50 @@ internal sealed partial class FrameRecorder
                     q.Kinds.Blend = 0;
                     if (clipShapeW != 0) q.Clip.W = clipShapeW;
                 }
+            }
+            if (lcd)
+            {
+                // 若主目标中先前有 Src/Clear 等操作挖出了非不透明区域且与本字形相交，该字形回退到 A8 灰度路径。
+                if (!_nonOpaqueBounds.IsEmpty && !rect.Intersect(_nonOpaqueBounds).IsEmpty)
+                {
+                    batchOp = null;
+                    batchPage = null;
+                    EmitFallbackGrayGlyph(mask.Key, ix, iy, bounds, ref q, lut, mode);
+                    continue;
+                }
+                if (!GlyphSlotLcd(mask, out var lcdSlot)) continue;
+                if (allowFastBatch && batchOp is not null && ReferenceEquals(lcdSlot.Page, batchPage))
+                {
+                    ref var dst = ref _graph.ReserveUninit(out int idx);
+                    dst.Bounds = new System.Numerics.Vector4(rect.X, rect.Y, rect.Right, rect.Bottom);
+                    dst.Color = q.Color;
+                    dst.Paint0 = q.Paint0;
+                    dst.Paint1 = q.Paint1;
+                    dst.Texture = new System.Numerics.Vector4(lcdSlot.X - left, lcdSlot.Y - top, 0, bgr ? 1f : 0f);
+                    dst.Clip = q.Clip;
+                    dst.Kinds = q.Kinds;
+                    _graph.AppendContiguousToDrawOp(batchOp, idx, rect);
+                    _instancePixels += (long)rect.Width * rect.Height;
+                }
+                else
+                {
+                    EmitLcdMask(ref q, lcdSlot, left, top, rect, bgr);
+                    if (allowFastBatch && ops.Count > 0 && ops[ops.Count - 1] is DrawFrameOp tail
+                        && tail.Last == _graph.InstanceCount - 1
+                        && tail.Pipeline == GpuPipelineKind.QuadLcd
+                        && tail.Coverage is Atlas.AtlasPage tailPage
+                        && ReferenceEquals(tailPage, lcdSlot.Page))
+                    {
+                        batchOp = tail;
+                        batchPage = lcdSlot.Page;
+                    }
+                    else
+                    {
+                        batchOp = null;
+                        batchPage = null;
+                    }
+                }
+                continue;
             }
             if (!GlyphSlot(mask, out var slot)) continue;
             if (allowFastBatch && batchOp is not null && ReferenceEquals(slot.Page, batchPage))
@@ -215,10 +272,14 @@ internal sealed partial class FrameRecorder
         // 同时对同图集页的 SrcOver 字形直接紧邻追加到当前批次，避免逐字形 176B 结构体值传递与回看合批扫描。
         if (!colorTables.HasOpenTypeColorTables)
         {
+            bool lcd = CanDrawLcd(plan.Style, in paint, aa);
+            var style = lcd ? plan.Style | GlyphStyle.Lcd : plan.Style;
+            bool bgr = _lcdGeometry == LcdPixelGeometry.Bgr;
+
             GlyphCache.FaceFastBucket bucket;
             if (ReferenceEquals(_lastGlyphFace, run.Face)
                 && _lastGlyphSizeBucket == plan.SizeBucket
-                && _lastGlyphStyle == plan.Style
+                && _lastGlyphStyle == style
                 && _lastGlyphBoldBucket == plan.BoldBucket
                 && _lastGlyphVariation.Equals(run.Variation)
                 && _lastGlyphBucket is not null
@@ -228,11 +289,11 @@ internal sealed partial class FrameRecorder
             }
             else
             {
-                bucket = _glyphCache.GetOrCreateBucket(run.Face, run.Variation, plan.SizeBucket, plan.Style, plan.BoldBucket);
+                bucket = _glyphCache.GetOrCreateBucket(run.Face, run.Variation, plan.SizeBucket, style, plan.BoldBucket);
                 _lastGlyphFace = run.Face;
                 _lastGlyphVariation = run.Variation;
                 _lastGlyphSizeBucket = plan.SizeBucket;
-                _lastGlyphStyle = plan.Style;
+                _lastGlyphStyle = style;
                 _lastGlyphBoldBucket = plan.BoldBucket;
                 _lastGlyphBucket = bucket;
                 _lastGlyphBucketGeneration = _glyphCache.BucketGeneration;
@@ -268,7 +329,7 @@ internal sealed partial class FrameRecorder
                 }
                 else
                 {
-                    var key = new GlyphKey(run.Face, run.Variation, gid, plan.SizeBucket, (byte)sub, plan.Style, plan.BoldBucket);
+                    var key = new GlyphKey(run.Face, run.Variation, gid, plan.SizeBucket, (byte)sub, style, plan.BoldBucket);
                     if (_glyphCache.TryGet(key, out mask))
                     {
                         bucket.Store(mask);
@@ -303,6 +364,49 @@ internal sealed partial class FrameRecorder
                         q.Kinds.Blend = 0;
                         if (clipShapeW != 0) q.Clip.W = clipShapeW;
                     }
+                }
+                if (lcd)
+                {
+                    if (!_nonOpaqueBounds.IsEmpty && !rect.Intersect(_nonOpaqueBounds).IsEmpty)
+                    {
+                        batchOp = null;
+                        batchPage = null;
+                        EmitFallbackGrayGlyph(mask.Key, ix, iy, bounds, ref q, lut, mode);
+                        continue;
+                    }
+                    if (!GlyphSlotLcd(mask, out var lcdSlot)) continue;
+                    if (allowFastBatch && batchOp is not null && ReferenceEquals(lcdSlot.Page, batchPage))
+                    {
+                        ref var dst = ref _graph.ReserveUninit(out int idx);
+                        dst.Bounds = new System.Numerics.Vector4(rect.X, rect.Y, rect.Right, rect.Bottom);
+                        dst.Color = q.Color;
+                        dst.Paint0 = q.Paint0;
+                        dst.Paint1 = q.Paint1;
+                        dst.Texture = new System.Numerics.Vector4(lcdSlot.X - left, lcdSlot.Y - top, 0, bgr ? 1f : 0f);
+                        dst.Clip = q.Clip;
+                        dst.Kinds = q.Kinds;
+                        _graph.AppendContiguousToDrawOp(batchOp, idx, rect);
+                        _instancePixels += (long)rect.Width * rect.Height;
+                    }
+                    else
+                    {
+                        EmitLcdMask(ref q, lcdSlot, left, top, rect, bgr);
+                        if (allowFastBatch && ops.Count > 0 && ops[ops.Count - 1] is DrawFrameOp tail
+                            && tail.Last == _graph.InstanceCount - 1
+                            && tail.Pipeline == GpuPipelineKind.QuadLcd
+                            && tail.Coverage is Atlas.AtlasPage tailPage
+                            && ReferenceEquals(tailPage, lcdSlot.Page))
+                        {
+                            batchOp = tail;
+                            batchPage = lcdSlot.Page;
+                        }
+                        else
+                        {
+                            batchOp = null;
+                            batchPage = null;
+                        }
+                    }
+                    continue;
                 }
                 if (!GlyphSlot(mask, out var slot)) continue;
                 if (allowFastBatch && batchOp is not null && ReferenceEquals(slot.Page, batchPage))
@@ -429,6 +533,55 @@ internal sealed partial class FrameRecorder
         slot.Commit();
         if (!slot.Page.IsTransient) mask.Slot = slot;
         return true;
+    }
+
+    /// <summary>LCD 字形掩码（3 字节 RGB）写入 RGBA8 专页图集。</summary>
+    bool GlyphSlotLcd(GlyphMask mask, out Atlas.AtlasSlot slot)
+    {
+        if (mask.Slot.IsValid && mask.Slot.Page.Format == GpuTextureFormat.Rgba8Unorm)
+        {
+            mask.Slot.Touch(_frame);
+            slot = mask.Slot;
+            return true;
+        }
+        if (!AllocateLcd(mask.Width, mask.Height, out slot)) return false;
+        var src = mask.Coverage!;
+        var dst = slot.Page.Shadow;
+        int w = mask.Width, h = mask.Height;
+        int dstRowBytes = slot.Page.RowBytes;
+        int dstStart = slot.ByteOffset;
+        for (int y = 0; y < h; y++)
+        {
+            int si = y * w * 3;
+            int di = dstStart + y * dstRowBytes;
+            for (int x = 0; x < w; x++, si += 3, di += 4)
+            {
+                dst[di] = src[si];
+                dst[di + 1] = src[si + 1];
+                dst[di + 2] = src[si + 2];
+                dst[di + 3] = 255;
+            }
+        }
+        slot.Commit();
+        if (!slot.Page.IsTransient) mask.Slot = slot;
+        return true;
+    }
+
+    void EmitFallbackGrayGlyph(in GlyphKey lcdKey, int ix, int iy, PixelRect bounds, ref GpuQuadInstance q, LutSource lut, BlendMode mode)
+    {
+        var grayKey = new GlyphKey(lcdKey.Face, lcdKey.Variation, lcdKey.Glyph, lcdKey.SizeBucket, lcdKey.SubpixelX, lcdKey.Style & ~GlyphStyle.Lcd, lcdKey.BoldBucket);
+        if (!_glyphCache.TryGet(grayKey, out var grayMask))
+        {
+            grayMask = _glyphRasterizer.Rasterize(grayKey);
+            _glyphCache.Add(grayMask);
+            GlyphsRasterized++;
+        }
+        if (grayMask.IsEmpty || grayMask.TooLarge) return;
+        int left = ix + grayMask.Left, top = iy + grayMask.Top;
+        var rect = new PixelRect(left, top, grayMask.Width, grayMask.Height).Intersect(bounds);
+        if (rect.IsEmpty) return;
+        if (GlyphSlot(grayMask, out var slot))
+            EmitMask(ref q, slot, left, top, rect, lut, mode);
     }
 
     void DrawGlyphsAsPath(GlyphRun run, Point origin, int start, int count, in PaintData paint, object? brush, bool aa)

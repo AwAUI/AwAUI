@@ -261,6 +261,7 @@ internal sealed partial class FrameRecorder
     bool _budgetReported;
     bool _targetStartedOpaque;
     PixelRect _nonOpaqueBounds;
+    LcdPixelGeometry _lcdGeometry;
     DrawFrameOp? _dstOp;
 
     readonly bool _supportsFramebufferFetch;
@@ -270,7 +271,10 @@ internal sealed partial class FrameRecorder
     readonly bool _supportsCapsuleQuad;
     readonly bool _supportsCircleRuns;
     readonly bool _supportsMaxBlend;
+    readonly bool _supportsDualSourceBlend;
     readonly int _maxTextureSize;
+
+    public Func<MaskAtlas>? GetLcdAtlas { get; init; }
 
     public FrameRecorder(MaskAtlas atlas, GradientLuts luts, GlyphCache glyphCache, PathMaskCache pathCache, Action<string>? degraded, GpuCapabilities? capabilities = null)
     {
@@ -291,6 +295,7 @@ internal sealed partial class FrameRecorder
         _supportsCapsuleQuad = capabilities?.SupportsCapsuleQuad ?? false;
         _supportsCircleRuns = capabilities?.SupportsCircleRuns ?? false;
         _supportsMaxBlend = capabilities?.SupportsMaxBlend ?? false;
+        _supportsDualSourceBlend = capabilities?.SupportsDualSourceBlend ?? false;
         _maxTextureSize = capabilities?.MaxTextureSize > 0 ? capabilities.MaxTextureSize : 8192;
     }
 
@@ -527,7 +532,7 @@ internal sealed partial class FrameRecorder
     /// 录制一帧。<paramref name="area"/> 是要绘制的设备像素区域（整个目标或受损区域），<paramref name="clear"/> 非空时
     /// 先在区域内用 Replace 写入清屏色（局部重画；整帧时由渲染通道的清屏完成）。
     /// </summary>
-    public void Record(DisplayList list, FrameGraph graph, PixelRect target, PixelRect area, double scale, long frame, Color? clear, bool targetOpaque = false, VisualSlotTable? visualSlots = null)
+    public void Record(DisplayList list, FrameGraph graph, PixelRect target, PixelRect area, double scale, long frame, Color? clear, bool targetOpaque = false, VisualSlotTable? visualSlots = null, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown)
     {
         _visualSlots = visualSlots;
         _visualSlotStack.Clear();
@@ -538,6 +543,7 @@ internal sealed partial class FrameRecorder
         _target = graph.Main;
         _targetStartedOpaque = targetOpaque || (clear is { A: >= 1f } && area.Equals(target));
         _nonOpaqueBounds = default;
+        _lcdGeometry = _supportsDualSourceBlend && _targetStartedOpaque ? lcdGeometry : LcdPixelGeometry.Unknown;
         _cachedBackdropFilter = null;
         _cachedBackdropTarget = null;
         _cachedBackdropTail = default;
@@ -1744,6 +1750,15 @@ internal sealed partial class FrameRecorder
         return false;
     }
 
+    bool AllocateLcd(int width, int height, out AtlasSlot slot)
+    {
+        var lcdAtlas = GetLcdAtlas?.Invoke();
+        if (lcdAtlas is not null && lcdAtlas.TryAllocate(width, height, out slot)) return true;
+        slot = default;
+        Degrade($"LCD mask atlas budget exceeded; a {width}x{height} glyph was dropped.");
+        return false;
+    }
+
     /// <summary>裁剪蒙版在图集中的位置（本帧第一次用到时量化为 8 位并上传，上传后立即归还浮点临时缓冲）。</summary>
     bool ClipSlot(ClipInfo clip, out AtlasSlot slot, bool preferCachedLarge = false)
     {
@@ -2008,6 +2023,25 @@ internal sealed partial class FrameRecorder
         q.Kinds.Shape = QuadShape.Mask;
         q.Texture = new Vector4(slot.X - left, slot.Y - top, 0, 0);
         Emit(ref q, slot.Page, lut, mode, _state.Clip);
+    }
+
+    /// <summary>LCD 三通道子像素掩码实例：走 <see cref="GpuPipelineKind.QuadLcd"/> 与 <see cref="GpuBlendState.LcdDualSource"/>。</summary>
+    void EmitLcdMask(ref GpuQuadInstance q, AtlasSlot slot, int left, int top, PixelRect bounds, bool bgr)
+    {
+        slot.Touch(_frame);
+        q.Bounds = Box(bounds);
+        q.Kinds.Shape = QuadShape.Mask;
+        q.Kinds.Blend = 0;
+        q.Texture = new Vector4(slot.X - left, slot.Y - top, 0, bgr ? 1f : 0f);
+        q.Clip = _state.Clip.ShapeIndex >= 0 ? new Vector4(0, 0, 0, _state.Clip.ShapeIndex + 1) : default;
+        var ops = _target.Ops;
+        int index = _graph.Add(q);
+        if (ReferenceEquals(_target, _graph.Main) && _cachedBackdropTarget is not null)
+            _dirtySinceBackdrop = _dirtySinceBackdrop.IsEmpty ? bounds : _dirtySinceBackdrop.Union(bounds);
+        _instancePixels += (long)bounds.Width * bounds.Height;
+        if (TryMergeLookback(ops, index, bounds, slot.Page, default, null, GpuBlendState.LcdDualSource, GpuPipelineKind.QuadLcd))
+            return;
+        ops.Add(_graph.RentDrawOp(index, 1, slot.Page, default, null, GpuBlendState.LcdDualSource, null, GpuPipelineKind.QuadLcd, bounds));
     }
 
     // ---------------------------------------------------------------- 填充与描边

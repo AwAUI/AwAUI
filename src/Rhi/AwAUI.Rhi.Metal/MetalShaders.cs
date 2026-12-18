@@ -16,6 +16,7 @@ internal static partial class MetalShaders
     public const string FragmentFastFunction = "quad_fragment_fast";
     public const string FragmentFilterFunction = "quad_fragment_filter";
     public const string FragmentGlassFunction = "quad_fragment_glass";
+    public const string FragmentLcdFunction = "quad_fragment_lcd";
     public const string FragmentFbFetchFunction = "quad_fragment_fbfetch";
     public const string PerspectiveVertexFunction = "perspective_quad_vertex";
     public const string PerspectiveFragmentFunction = "perspective_quad_fragment";
@@ -1295,6 +1296,50 @@ fragment float4 quad_fragment_fbfetch(VOut in [[stage_in]],
     if (blend == 0u) return src * cov + fbColor * (1.0 - src.w * cov);
     float4 r = blendModes(src, fbColor, blend - 1u);
     return fbColor + (r - fbColor) * cov;
+}
+""";
+
+    // 单独编译的 LCD 双源混合片元函数，不改变预编译 .metallib 源指纹。
+    public const string LcdExtension = """
+
+struct LcdOut {
+    float4 color0 [[color(0), index(0)]];
+    float4 color1 [[color(0), index(1)]];
+};
+
+fragment LcdOut quad_fragment_lcd(VOut in [[stage_in]],
+                                  const device QuadInstance* instances [[buffer(0)]],
+                                  constant QuadUniforms& u [[buffer(1)]],
+                                  const device ClipShape* clips [[buffer(2)]],
+                                  texture2d<float> coverageTex [[texture(0)]],
+                                  texture2d<float> lutTex [[texture(1)]],
+                                  texture2d<float> clipTex [[texture(2)]],
+                                  texture2d<float> dstTex [[texture(3)]])
+{
+    float2 p = in.position.xy + u.target.xy;
+    int2 ip = int2(floor(p));
+    float3 cov;
+    float3 rgb;
+    if (in.fastKind == 3u) {
+        cov = coverageTex.read(uint2(ip + int2(in.data0.xy))).rgb;
+        if (in.data0.w > 0.5) cov = cov.bgr;
+        rgb = in.color.rgb;
+    } else {
+        QuadInstance q = instances[in.instance];
+        cov = coverageTex.read(uint2(ip + int2(q.tex.xy))).rgb;
+        if (q.tex.w > 0.5) cov = cov.bgr;
+        if (q.clip.w != 0.0) {
+            ClipShape c = clips[uint(q.clip.w) - 1u];
+            float cc = roundRectCoverage(c.rect, c.radiiX, c.radiiY, p);
+            cov *= c.flags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
+        }
+        rgb = q.color.rgb;
+    }
+    float a = max(cov.r, max(cov.g, cov.b));
+    LcdOut o;
+    o.color0 = float4(rgb * cov, a);
+    o.color1 = float4(cov, a);
+    return o;
 }
 """;
 }

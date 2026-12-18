@@ -74,6 +74,8 @@ public enum GpuPipelineKind : byte
     QuadGlass,
     /// <summary>每批 3 个 float4（裁剪、预乘颜色、半径），随后每实例 1 个 float4（设备空间 LTRB）。</summary>
     CircleRun,
+    /// <summary>LCD 子像素抗锯齿字形双源混合管线（RGBA8 三通道掩码 + 双源逐通道混合）。</summary>
+    QuadLcd,
 }
 
 /// <summary>固定功能混合状态。片元着色器输出预乘颜色。</summary>
@@ -85,6 +87,8 @@ public enum GpuBlendState : byte
     PremultipliedOver,
     /// <summary>按通道取最大值：dst = max(src, dst)（用于 R8 覆盖率图层的无重叠联合合成）。</summary>
     Max,
+    /// <summary>LCD 双源混合：dst.rgb = src0.rgb + dst.rgb·(1 − src1.rgb)，dst.a = src0.a + dst.a·(1 − src1.a)。</summary>
+    LcdDualSource,
 }
 
 /// <summary>渲染通道开始时如何处理附件已有内容。</summary>

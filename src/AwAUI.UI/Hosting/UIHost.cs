@@ -785,7 +785,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             double buildMs = Math.Max(0, frameMs - timings.StyleMs - timings.LayoutMs - timings.PaintMs);
             double rasterMs = 0;
             bool rendered = false;
-            if (_softwareLcdTextSurface is { } lcdSurface && (_backend.Capabilities & BackendCapabilities.Gpu) == 0)
+            if (_softwareLcdTextSurface is { } lcdSurface && (_backend.Capabilities & BackendCapabilities.SubpixelText) != 0)
             {
                 var geometry = lcdSurface.LcdPixelGeometry;
                 if (geometry != _softwareLcdGeometry)

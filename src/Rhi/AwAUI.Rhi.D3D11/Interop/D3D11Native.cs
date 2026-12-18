@@ -67,6 +67,8 @@ internal static class D3D11Constants
     public const int BlendOne = 2;
     public const int BlendSrcAlpha = 5;
     public const int BlendInvSrcAlpha = 6;
+    public const int BlendInvSrc1Color = 17;
+    public const int BlendInvSrc1Alpha = 19;
 
     // D3D11_BLEND_OP
     public const int BlendOpAdd = 1;

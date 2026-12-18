@@ -38,6 +38,8 @@ internal sealed class MaskAtlas : IDisposable
     const int TransientPoolEvictFrames = 24;
 
     readonly GpuDevice? _device;
+    readonly GpuTextureFormat _format;
+    readonly int _bytesPerPixel;
     readonly List<AtlasPage> _pages = new();
     readonly List<AtlasPage> _cachedLarge = new();
     readonly List<AtlasPage> _transient = new();
@@ -47,15 +49,22 @@ internal sealed class MaskAtlas : IDisposable
     long _frame;
 
     /// <param name="device">为 null 时不创建纹理（单元测试只检验装箱与淘汰逻辑）。</param>
-    public MaskAtlas(GpuDevice? device, int pageSize = DefaultPageSize, int maxPages = DefaultMaxPages, long frameOverflowBudget = DefaultFrameOverflowBudget)
+    public MaskAtlas(GpuDevice? device, int pageSize = DefaultPageSize, int maxPages = DefaultMaxPages, long frameOverflowBudget = DefaultFrameOverflowBudget, GpuTextureFormat format = GpuTextureFormat.R8Unorm)
     {
         if (pageSize < 16) throw new ArgumentOutOfRangeException(nameof(pageSize));
         if (maxPages < 1) throw new ArgumentOutOfRangeException(nameof(maxPages));
+        if (format is not (GpuTextureFormat.R8Unorm or GpuTextureFormat.Rgba8Unorm))
+            throw new ArgumentOutOfRangeException(nameof(format));
         _device = device;
+        _format = format;
+        _bytesPerPixel = GpuTexture.BytesPerPixel(format);
         PageSize = pageSize;
         MaxPages = maxPages;
         FrameOverflowBudget = frameOverflowBudget;
     }
+
+    public GpuTextureFormat Format => _format;
+    public int BytesPerPixel => _bytesPerPixel;
 
     public int PageSize { get; }
     public int MaxPages { get; }
@@ -82,7 +91,7 @@ internal sealed class MaskAtlas : IDisposable
             var page = _cachedLarge[i];
             if (frame - page.LastUsed > CachedLargeEvictFrames)
             {
-                _cachedLargeBytes -= (long)page.Width * page.Height;
+                _cachedLargeBytes -= (long)page.Width * page.Height * page.BytesPerPixel;
                 page.Invalidate();
                 page.Dispose();
                 _cachedLarge.RemoveAt(i);
@@ -95,7 +104,7 @@ internal sealed class MaskAtlas : IDisposable
             var page = _transientPool[i];
             if (frame - page.LastUsed > TransientPoolEvictFrames)
             {
-                _transientPoolBytes -= (long)page.Width * page.Height;
+                _transientPoolBytes -= (long)page.Width * page.Height * page.BytesPerPixel;
                 page.Dispose();
                 _transientPool.RemoveAt(i);
             }
@@ -140,7 +149,7 @@ internal sealed class MaskAtlas : IDisposable
         else
         {
             // 本帧用满全部页：临时超出上限（计入本帧预算）
-            long bytes = (long)PageSize * PageSize;
+            long bytes = (long)PageSize * PageSize * _bytesPerPixel;
             if (FrameOverflowBytes + bytes > FrameOverflowBudget)
             {
                 slot = default;
@@ -178,7 +187,7 @@ internal sealed class MaskAtlas : IDisposable
 
     AtlasPage AddPage()
     {
-        var page = new AtlasPage(_device, PageSize, PageSize, _pages.Count, transient: false);
+        var page = new AtlasPage(_device, PageSize, PageSize, _pages.Count, transient: false, _format);
         _pages.Add(page);
         return page;
     }
@@ -198,7 +207,7 @@ internal sealed class MaskAtlas : IDisposable
     bool TryAllocateTransient(int width, int height, out AtlasSlot slot)
     {
         int w = AlignTransient(width), h = AlignTransient(height);
-        long bytes = (long)w * h;
+        long bytes = (long)w * h * _bytesPerPixel;
         if (FrameOverflowBytes + bytes > FrameOverflowBudget || _device is not null && Math.Max(w, h) > _device.Capabilities.MaxTextureSize)
         {
             slot = default;
@@ -219,7 +228,7 @@ internal sealed class MaskAtlas : IDisposable
                 break;
             }
         }
-        page ??= new AtlasPage(_device, w, h, -1, transient: true);
+        page ??= new AtlasPage(_device, w, h, -1, transient: true, _format);
         page.Touch(_frame, bytes);
         _transient.Add(page);
         page.Packer.TryPack(width, height, out _, out _);
@@ -237,7 +246,7 @@ internal sealed class MaskAtlas : IDisposable
         if (width <= PageSize && height <= PageSize) return TryAllocate(width, height, out slot);
 
         int w = Align(width), h = Align(height);
-        long bytes = (long)w * h;
+        long bytes = (long)w * h * _bytesPerPixel;
         if (_device is not null && Math.Max(w, h) > _device.Capabilities.MaxTextureSize)
         {
             slot = default;
@@ -261,14 +270,14 @@ internal sealed class MaskAtlas : IDisposable
                 return TryAllocateTransient(width, height, out slot);
             }
             var evicted = _cachedLarge[oldest];
-            _cachedLargeBytes -= (long)evicted.Width * evicted.Height;
+            _cachedLargeBytes -= (long)evicted.Width * evicted.Height * evicted.BytesPerPixel;
             evicted.Invalidate();
             evicted.Dispose();
             _cachedLarge.RemoveAt(oldest);
             Evictions++;
         }
 
-        var page = new AtlasPage(_device, w, h, -2, transient: false);
+        var page = new AtlasPage(_device, w, h, -2, transient: false, _format);
         page.Touch(_frame, bytes);
         _cachedLarge.Add(page);
         _cachedLargeBytes += bytes;
@@ -300,7 +309,7 @@ internal sealed class MaskAtlas : IDisposable
         foreach (var p in _transient)
         {
             p.Invalidate();
-            long bytes = (long)p.Width * p.Height;
+            long bytes = (long)p.Width * p.Height * p.BytesPerPixel;
             if (_device is not null
                 && _transientPool.Count < MaxPooledTransientPages
                 && _transientPoolBytes + bytes <= MaxPooledTransientBytes)
@@ -348,7 +357,7 @@ internal sealed class MaskAtlas : IDisposable
             var page = _cachedLarge[i];
             if (_frame - page.LastUsed > CachedLargeEvictFrames)
             {
-                _cachedLargeBytes -= (long)page.Width * page.Height;
+                _cachedLargeBytes -= (long)page.Width * page.Height * page.BytesPerPixel;
                 page.Invalidate();
                 page.Dispose();
                 _cachedLarge.RemoveAt(i);
@@ -360,7 +369,7 @@ internal sealed class MaskAtlas : IDisposable
             var page = _transientPool[i];
             if (_frame - page.LastUsed >= 4)
             {
-                _transientPoolBytes -= (long)page.Width * page.Height;
+                _transientPoolBytes -= (long)page.Width * page.Height * page.BytesPerPixel;
                 page.Dispose();
                 _transientPool.RemoveAt(i);
             }
@@ -407,14 +416,17 @@ internal sealed class AtlasPage : IDisposable
     PixelRect _dirty;
     bool _shadowPooled;
 
-    public AtlasPage(GpuDevice? device, int width, int height, int index, bool transient)
+    public AtlasPage(GpuDevice? device, int width, int height, int index, bool transient, GpuTextureFormat format = GpuTextureFormat.R8Unorm)
     {
         _device = device;
         Width = width;
         Height = height;
         Index = index;
         IsTransient = transient;
-        int byteCount = width * height;
+        Format = format;
+        BytesPerPixel = GpuTexture.BytesPerPixel(format);
+        RowBytes = width * BytesPerPixel;
+        int byteCount = RowBytes * height;
         if (byteCount <= MaxPooledShadowBytes)
         {
             Shadow = s_shadowPool.Rent(byteCount);
@@ -431,6 +443,9 @@ internal sealed class AtlasPage : IDisposable
     public int Height { get; }
     public int Index { get; }
     public bool IsTransient { get; }
+    public GpuTextureFormat Format { get; }
+    public int BytesPerPixel { get; }
+    public int RowBytes { get; }
 
     /// <summary>CPU 端的完整副本（行距 = <see cref="Width"/>）；页销毁后置空以释放大数组。</summary>
     public byte[] Shadow { get; private set; }
@@ -460,7 +475,8 @@ internal sealed class AtlasPage : IDisposable
 
     public PixelRect Dirty => _dirty;
 
-    public GpuTexture Texture => _texture ??= _device?.CreateTexture(new GpuTextureDesc(Width, Height, GpuTextureFormat.R8Unorm, GpuTextureUsage.Sampled, "AwAUI mask atlas"))
+    public GpuTexture Texture => _texture ??= _device?.CreateTexture(new GpuTextureDesc(Width, Height, Format, GpuTextureUsage.Sampled,
+        Format == GpuTextureFormat.Rgba8Unorm ? "AwAUI LCD mask atlas" : "AwAUI mask atlas"))
                                              ?? throw new InvalidOperationException("The atlas has no device.");
 
     public void MarkDirty(PixelRect r)
@@ -517,21 +533,23 @@ internal sealed class AtlasPage : IDisposable
     {
         if (_dirty.IsEmpty || Shadow.Length == 0) return;
         var tex = Texture;
+        int bpp = BytesPerPixel;
+        int rowBytes = RowBytes;
         if (_dirtyRects.Count <= 1)
         {
             var d = _dirtyRects.Count == 1 ? _dirtyRects[0] : _dirty;
             _dirty = default;
             _dirtyRects.Clear();
-            commands.UploadTexture(tex, d, new ReadOnlySpan<byte>(Shadow, d.Y * Width + d.X, (d.Height - 1) * Width + d.Width), Width);
-            uploadedBytes += (long)d.Width * d.Height;
+            commands.UploadTexture(tex, d, new ReadOnlySpan<byte>(Shadow, d.Y * rowBytes + d.X * bpp, (d.Height - 1) * rowBytes + d.Width * bpp), rowBytes);
+            uploadedBytes += (long)d.Width * d.Height * bpp;
             return;
         }
         for (int i = 0; i < _dirtyRects.Count; i++)
         {
             var d = _dirtyRects[i];
             if (d.IsEmpty) continue;
-            commands.UploadTexture(tex, d, new ReadOnlySpan<byte>(Shadow, d.Y * Width + d.X, (d.Height - 1) * Width + d.Width), Width);
-            uploadedBytes += (long)d.Width * d.Height;
+            commands.UploadTexture(tex, d, new ReadOnlySpan<byte>(Shadow, d.Y * rowBytes + d.X * bpp, (d.Height - 1) * rowBytes + d.Width * bpp), rowBytes);
+            uploadedBytes += (long)d.Width * d.Height * bpp;
         }
         _dirty = default;
         _dirtyRects.Clear();
@@ -579,11 +597,12 @@ internal readonly struct AtlasSlot
 
     public bool IsValid => Page is not null && Page.Generation == Generation;
 
-    /// <summary>影子副本中本区域左上角的下标；行距为 <see cref="AtlasPage.Width"/>。</summary>
+    /// <summary>影子副本中本区域左上角的字节下标；行距为 <see cref="AtlasPage.RowBytes"/>。</summary>
     public int Offset => Y * Page.Width + X;
+    public int ByteOffset => Y * Page.RowBytes + X * Page.BytesPerPixel;
 
     /// <summary>本帧用到了这块区域：所在页本帧不会被淘汰。</summary>
-    public void Touch(long frame) => Page.Touch(frame, (long)Width * Height);
+    public void Touch(long frame) => Page.Touch(frame, (long)Width * Height * Page.BytesPerPixel);
 
     /// <summary>写入完成，标记待上传。</summary>
     public void Commit() => Page.MarkDirty(new PixelRect(X, Y, Width, Height));
@@ -592,7 +611,11 @@ internal readonly struct AtlasSlot
     public void Clear()
     {
         var s = Page.Shadow;
-        for (int y = 0; y < Height; y++) Array.Clear(s, Offset + y * Page.Width, Width);
+        int bpp = Page.BytesPerPixel;
+        int rowBytes = Page.RowBytes;
+        int spanBytes = Width * bpp;
+        int start = ByteOffset;
+        for (int y = 0; y < Height; y++) Array.Clear(s, start + y * rowBytes, spanBytes);
     }
 }
 

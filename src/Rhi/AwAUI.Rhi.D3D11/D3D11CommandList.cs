@@ -477,6 +477,12 @@ internal sealed class D3D11RenderPass : GpuRenderPass
                 Com.PSSetShader(context, kind == GpuPipelineKind.QuadGlass ? _device.PixelGlassShader : _device.PixelFilterShader);
                 _instanceWords = D3D11Shaders.InstanceWords;
             }
+            else if (kind == GpuPipelineKind.QuadLcd)
+            {
+                Com.VSSetShader(context, _device.VertexShader);
+                Com.PSSetShader(context, _device.PixelLcdShader);
+                _instanceWords = D3D11Shaders.InstanceWords;
+            }
             else if (kind == GpuPipelineKind.PerspectiveQuad)
             {
                 Com.VSSetShader(context, _device.PerspectiveVertexShader);

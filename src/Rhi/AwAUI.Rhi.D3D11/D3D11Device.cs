@@ -41,10 +41,11 @@ public sealed unsafe class D3D11Device : GpuDevice
     readonly IntPtr _pixelFastShader;
     IntPtr _pixelFilterShader;
     IntPtr _pixelGlassShader;
+    IntPtr _pixelLcdShader;
     IntPtr _perspectiveVertexShader;
     IntPtr _perspectivePixelShader;
     readonly IntPtr _rasterizerState;
-    readonly IntPtr[] _blendStates = new IntPtr[3];
+    readonly IntPtr[] _blendStates = new IntPtr[4];
     readonly IntPtr[] _samplers = new IntPtr[2];
     readonly IntPtr _uniformBuffer;
     readonly IntPtr _bufferBasesBuffer;
@@ -99,9 +100,11 @@ public sealed unsafe class D3D11Device : GpuDevice
             var blendReplace = D3D11Mappings.CreateBlendDesc(GpuBlendState.Replace);
             var blendOver = D3D11Mappings.CreateBlendDesc(GpuBlendState.PremultipliedOver);
             var blendMax = D3D11Mappings.CreateBlendDesc(GpuBlendState.Max);
+            var blendLcd = D3D11Mappings.CreateBlendDesc(GpuBlendState.LcdDualSource);
             _blendStates[(int)GpuBlendState.Replace] = CreateBlendState(&blendReplace);
             _blendStates[(int)GpuBlendState.PremultipliedOver] = CreateBlendState(&blendOver);
             _blendStates[(int)GpuBlendState.Max] = CreateBlendState(&blendMax);
+            _blendStates[(int)GpuBlendState.LcdDualSource] = CreateBlendState(&blendLcd);
 
             var rasterizer = D3D11Mappings.CreateRasterizerDesc();
             Check(Com.CreateRasterizerState(device, &rasterizer, out _rasterizerState), "create the rasterizer state");
@@ -121,7 +124,10 @@ public sealed unsafe class D3D11Device : GpuDevice
                 supportsSpecializedPipelines: true,
                 supportsPerspectiveQuad: true,
                 supportsCapsuleQuad: true,
-                supportsMaxBlend: true);
+                supportsMaxBlend: true)
+            {
+                SupportsDualSourceBlend = true,
+            };
         }
         catch
         {
@@ -346,8 +352,18 @@ public sealed unsafe class D3D11Device : GpuDevice
         {
             // Only applications that draw glass pay for loading D3DCompiler and compiling the shader.
             if (_pixelGlassShader == IntPtr.Zero)
-                _pixelGlassShader = CompileGlassShader(_device);
+                _pixelGlassShader = CompileEntryShader(_device, D3D11Shaders.GlassSource, D3D11Shaders.GlassFragmentFunction, "liquid glass");
             return _pixelGlassShader;
+        }
+    }
+    internal IntPtr PixelLcdShader
+    {
+        get
+        {
+            // Only windows that enable ClearType LCD text pay for compiling the dual-source pixel shader.
+            if (_pixelLcdShader == IntPtr.Zero)
+                _pixelLcdShader = CompileEntryShader(_device, D3D11Shaders.LcdSource, D3D11Shaders.LcdFragmentFunction, "LCD text");
+            return _pixelLcdShader;
         }
     }
     internal IntPtr PerspectiveVertexShader
@@ -880,10 +896,10 @@ public sealed unsafe class D3D11Device : GpuDevice
         return state;
     }
 
-    static IntPtr CompileGlassShader(IntPtr device)
+    static IntPtr CompileEntryShader(IntPtr device, string extensionSource, string entryFunction, string label)
     {
-        byte[] source = System.Text.Encoding.UTF8.GetBytes(string.Concat(D3D11Shaders.Source, "\n", D3D11Shaders.GlassSource));
-        IntPtr entry = Marshal.StringToHGlobalAnsi(D3D11Shaders.GlassFragmentFunction);
+        byte[] source = System.Text.Encoding.UTF8.GetBytes(string.Concat(D3D11Shaders.Source, "\n", extensionSource));
+        IntPtr entry = Marshal.StringToHGlobalAnsi(entryFunction);
         IntPtr target = Marshal.StringToHGlobalAnsi(D3D11Shaders.FragmentProfile);
         IntPtr code = IntPtr.Zero, errors = IntPtr.Zero;
         try
@@ -898,12 +914,12 @@ public sealed unsafe class D3D11Device : GpuDevice
                     0, out code, out errors);
             }
             if (hr < 0 || code == IntPtr.Zero)
-                throw new GpuException("Liquid glass HLSL shader compilation failed: " + ReadBlob(errors));
+                throw new GpuException($"D3D11 {label} HLSL shader compilation failed: " + ReadBlob(errors));
             IntPtr shader;
             IntPtr bytes = Com.BlobGetBufferPointer(code);
             UIntPtr size = Com.BlobGetBufferSize(code);
             hr = Com.CreatePixelShader(device, bytes, size, out shader);
-            if (hr < 0) throw new GpuException($"Could not create the liquid glass shader (HRESULT 0x{hr:X8}).");
+            if (hr < 0) throw new GpuException($"Could not create the {label} shader (HRESULT 0x{hr:X8}).");
             return shader;
         }
         finally
@@ -962,6 +978,7 @@ public sealed unsafe class D3D11Device : GpuDevice
         Com.Release(_perspectiveVertexShader);
         Com.Release(_pixelFilterShader);
         Com.Release(_pixelGlassShader);
+        Com.Release(_pixelLcdShader);
         Com.Release(_pixelFastShader);
         Com.Release(_pixelShader);
         Com.Release(_vertexShader);

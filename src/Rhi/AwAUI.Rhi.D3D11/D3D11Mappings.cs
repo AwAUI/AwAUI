@@ -106,6 +106,16 @@ internal static class D3D11Mappings
             desc.RenderTarget0.DestBlendAlpha = D3D11Constants.BlendOne;
             desc.RenderTarget0.BlendOpAlpha = D3D11Constants.BlendOpMax;
         }
+        else if (state == GpuBlendState.LcdDualSource)
+        {
+            desc.RenderTarget0.BlendEnable = 1;
+            desc.RenderTarget0.SrcBlend = D3D11Constants.BlendOne;
+            desc.RenderTarget0.DestBlend = D3D11Constants.BlendInvSrc1Color;
+            desc.RenderTarget0.BlendOp = D3D11Constants.BlendOpAdd;
+            desc.RenderTarget0.SrcBlendAlpha = D3D11Constants.BlendOne;
+            desc.RenderTarget0.DestBlendAlpha = D3D11Constants.BlendInvSrc1Alpha;
+            desc.RenderTarget0.BlendOpAlpha = D3D11Constants.BlendOpAdd;
+        }
         return desc;
     }
 

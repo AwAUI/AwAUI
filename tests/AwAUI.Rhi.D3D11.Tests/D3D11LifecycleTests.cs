@@ -277,7 +277,7 @@ public sealed class D3D11LifecycleTests
     /// 在托管测试进程中构造符合 D3D11 / DXGI 二进制 vtable 布局的伪 COM 对象，
     /// 直接承接 <see cref="Com"/> 的 <c>delegate* unmanaged[Stdcall]</c> 调用并记录精确时序。
     /// </summary>
-    sealed unsafe class FakeD3D11ComHarness : IDisposable
+    internal sealed unsafe class FakeD3D11ComHarness : IDisposable
     {
         enum ObjectKind
         {

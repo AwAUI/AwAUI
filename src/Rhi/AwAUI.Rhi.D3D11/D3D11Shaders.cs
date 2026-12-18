@@ -1226,4 +1226,43 @@ float4 quad_glass_fragment(VOut input) : SV_Target {
     return glassPass(q, ip, coverageTex);
 }
 """;
+
+    internal const string LcdFragmentFunction = "quad_lcd_fragment";
+
+    // Keep the LCD dual-source entry point separate so precompiled DXBC shaders remain valid as-is.
+    internal const string LcdSource = """
+// ---------------------------------------------------------------- LCD 子像素抗锯齿双源混合（GpuPipelineKind.QuadLcd）
+
+struct LcdOut {
+    float4 color0 : SV_Target0;
+    float4 color1 : SV_Target1;
+};
+
+LcdOut quad_lcd_fragment(VOut input) {
+    float2 p = input.position.xy + uTarget.xy;
+    int2 ip = (int2)floor(p);
+    float3 cov;
+    float3 rgb;
+    if (input.fastKind == 3u) {
+        cov = coverageTex.Load(int3(ip + (int2)input.data0.xy, 0)).rgb;
+        if (input.data0.w > 0.5) cov = cov.bgr;
+        rgb = input.color.rgb;
+    } else {
+        QuadInstance q = loadInstance(input.instance);
+        cov = coverageTex.Load(int3(ip + (int2)q.tex.xy, 0)).rgb;
+        if (q.tex.w > 0.5) cov = cov.bgr;
+        if (q.clip.w != 0.0) {
+            ClipShape c = loadClip((uint)q.clip.w - 1u);
+            float cc = roundRectCoverage(c.rect, c.radiiX, c.radiiY, p);
+            cov *= c.flags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
+        }
+        rgb = q.color.rgb;
+    }
+    float a = max(cov.r, max(cov.g, cov.b));
+    LcdOut o;
+    o.color0 = float4(rgb * cov, a);
+    o.color1 = float4(cov, a);
+    return o;
+}
+""";
 }
