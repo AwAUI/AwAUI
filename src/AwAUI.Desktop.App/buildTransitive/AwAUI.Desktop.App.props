@@ -1,0 +1,9 @@
+<Project>
+  <!--
+    告诉三个桌面平台包：它们是经单一入口包一起引用的，只有目标平台（AwAUIDesktopTargetOS）注入启动钩子。
+    单独引用某个平台包（AwAUI.Desktop.Windows / macOS / Linux）时不设置该属性，行为不变。
+  -->
+  <PropertyGroup>
+    <AwAUIDesktopEntryPackage>true</AwAUIDesktopEntryPackage>
+  </PropertyGroup>
+</Project>

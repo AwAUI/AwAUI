@@ -17,6 +17,7 @@
     <Project Path="src/AwAUI.Controls.DataGrid/AwAUI.Controls.DataGrid.csproj" />
     <Project Path="src/AwAUI.Css/AwAUI.Css.csproj" />
     <Project Path="src/AwAUI.Desktop/AwAUI.Desktop.csproj" />
+    <Project Path="src/AwAUI.Desktop.App/AwAUI.Desktop.App.csproj" />
     <Project Path="src/AwAUI.Desktop.Linux/AwAUI.Desktop.Linux.csproj" />
     <Project Path="src/AwAUI.Desktop.macOS/AwAUI.Desktop.macOS.csproj" />
     <Project Path="src/AwAUI.Desktop.Windows/AwAUI.Desktop.Windows.csproj" />
