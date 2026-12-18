@@ -19,6 +19,36 @@ All screenshots below are rendered directly by AwAUI's pure C# engine (`samples/
 |---|
 | ![AwAUI ControlCatalog DataGrid](docs/images/showcase-controls.png) |
 
+## Quick Start
+
+```sh
+dotnet new install AwAUI.Templates
+dotnet new awaui-app -n MyApp
+cd MyApp
+dotnet run
+```
+
+The whole composition root is one line. The platform, GPU rendering (with automatic software fallback), the text engine and the Fluent theme are all defaults; you only call a `Use*` method when you want something different:
+
+```csharp
+using AwAUI;
+using AwAUI.Desktop;
+using AwAUI.UI;
+
+return AwAppBuilder.Create().Run<HelloApp>(args);
+
+sealed class HelloApp : Application
+{
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (Lifetime is DesktopApplicationLifetime desktop)
+            desktop.MainWindow = new Window(new WindowOptions { Title = "Hello" }) { Content = new MainPage() };
+    }
+}
+```
+
+`--software` forces software rendering and `--devtools` opens the DevTools panel at startup; the framework parses both. See [Getting Started](docs/getting-started.md) (Chinese) for the defaults and how to override them, and [Platform Services](docs/platform-services.md) for file pickers, clipboard, launcher and notifications.
+
 ## Core Modules
 
 | Assembly | Description |
@@ -69,7 +99,7 @@ See [`samples/README.md`](samples/README.md) for the full sample index and multi
 
 ```sh
 dotnet run --project samples/HelloWorld                                         # Minimal desktop window
-dotnet run --project samples/ShadcnGallery/ShadcnGallery.Desktop -- --gpu       # GPU-accelerated Shadcn showcase
+dotnet run --project samples/ShadcnGallery/ShadcnGallery.Desktop                # Shadcn showcase (GPU by default; add -- --software to compare)
 dotnet run --project samples/_tools/SamplePreview -- --app WorkspaceApp --out preview.png
 
 # Single-file NativeAOT publish
