@@ -42,7 +42,7 @@ internal static unsafe class WaylandNative
     [DllImport(WaylandClientLib, ExactSpelling = true)]
     public static extern void wl_display_cancel_read(IntPtr display);
 
-    [DllImport(WaylandClientLib, ExactSpelling = true)]
+    [DllImport(WaylandClientLib, ExactSpelling = true, SetLastError = true)]
     public static extern int wl_display_flush(IntPtr display);
 
     [DllImport(WaylandClientLib, ExactSpelling = true)]
@@ -475,6 +475,21 @@ internal static unsafe class WaylandNative
     public const uint XDG_TOPLEVEL_ICON_V1_SET_NAME = 1;
     public const uint XDG_TOPLEVEL_ICON_V1_ADD_BUFFER = 2;
 
+    // wlr-layer-shell-unstable-v1 / xdg-output-unstable-v1
+    public const uint ZWLR_LAYER_SHELL_V1_GET_LAYER_SURFACE = 0;
+    public const uint ZWLR_LAYER_SHELL_V1_DESTROY = 1;
+    public const uint ZWLR_LAYER_SURFACE_V1_SET_SIZE = 0;
+    public const uint ZWLR_LAYER_SURFACE_V1_SET_ANCHOR = 1;
+    public const uint ZWLR_LAYER_SURFACE_V1_SET_EXCLUSIVE_ZONE = 2;
+    public const uint ZWLR_LAYER_SURFACE_V1_SET_MARGIN = 3;
+    public const uint ZWLR_LAYER_SURFACE_V1_SET_KEYBOARD_INTERACTIVITY = 4;
+    public const uint ZWLR_LAYER_SURFACE_V1_ACK_CONFIGURE = 6;
+    public const uint ZWLR_LAYER_SURFACE_V1_DESTROY = 7;
+    public const uint ZWLR_LAYER_SURFACE_V1_SET_LAYER = 8;
+    public const uint ZXDG_OUTPUT_MANAGER_V1_DESTROY = 0;
+    public const uint ZXDG_OUTPUT_MANAGER_V1_GET_XDG_OUTPUT = 1;
+    public const uint ZXDG_OUTPUT_V1_DESTROY = 0;
+
     // ---------------------------------------------------------------- Marshal helpers
 
     public static IntPtr MarshalConstructor(IntPtr proxy, uint opcode, WlInterface* @interface, uint version)
@@ -483,7 +498,7 @@ internal static unsafe class WaylandNative
         return wl_proxy_marshal_array_flags(proxy, opcode, @interface, version, 0, &arg);
     }
 
-    public static IntPtr MarshalConstructor(IntPtr proxy, uint opcode, WlInterface* @interface, uint version, params WlArgument[] args)
+    public static IntPtr MarshalConstructor(IntPtr proxy, uint opcode, WlInterface* @interface, uint version, params ReadOnlySpan<WlArgument> args)
     {
         fixed (WlArgument* p = args)
         {
@@ -491,7 +506,7 @@ internal static unsafe class WaylandNative
         }
     }
 
-    public static void MarshalVoid(IntPtr proxy, uint opcode, params WlArgument[] args)
+    public static void MarshalVoid(IntPtr proxy, uint opcode, params ReadOnlySpan<WlArgument> args)
     {
         if (args.Length == 0)
         {
@@ -627,6 +642,10 @@ internal static unsafe class WlProtocols
     public static readonly WlInterface* WlKeyboard;
     public static readonly WlInterface* WlTouch;
     public static readonly WlInterface* WlOutput;
+    public static readonly WlInterface* ZxdgOutputManagerV1;
+    public static readonly WlInterface* ZxdgOutputV1;
+    public static readonly WlInterface* ZwlrLayerShellV1;
+    public static readonly WlInterface* ZwlrLayerSurfaceV1;
     public static readonly WlInterface* XdgWmBase;
     public static readonly WlInterface* XdgSurface;
     public static readonly WlInterface* XdgToplevel;
@@ -674,6 +693,10 @@ internal static unsafe class WlProtocols
         WlKeyboard = AllocInterface("wl_keyboard", 7);
         WlTouch = AllocInterface("wl_touch", 7);
         WlOutput = AllocInterface("wl_output", 4);
+        ZxdgOutputManagerV1 = AllocInterface("zxdg_output_manager_v1", 3);
+        ZxdgOutputV1 = AllocInterface("zxdg_output_v1", 3);
+        ZwlrLayerShellV1 = AllocInterface("zwlr_layer_shell_v1", 4);
+        ZwlrLayerSurfaceV1 = AllocInterface("zwlr_layer_surface_v1", 4);
         XdgWmBase = AllocInterface("xdg_wm_base", 5);
         XdgSurface = AllocInterface("xdg_surface", 5);
         XdgToplevel = AllocInterface("xdg_toplevel", 5);
@@ -735,8 +758,8 @@ internal static unsafe class WlProtocols
             ("attach", "?oii", new[] { WlBuffer, null, null }),
             ("damage", "iiii", null),
             ("frame", "n", new[] { WlCallback }),
-            ("set_opaque_region", "?o", new[] { (WlInterface*)null }),
-            ("set_input_region", "?o", new[] { (WlInterface*)null }),
+            ("set_opaque_region", "?o", new[] { WlRegion }),
+            ("set_input_region", "?o", new[] { WlRegion }),
             ("commit", "", null),
             ("set_buffer_transform", "i", null),
             ("set_buffer_scale", "i", null),
@@ -808,6 +831,32 @@ internal static unsafe class WlProtocols
             ("commit_string", "?s", null),
             ("delete_surrounding_text", "uu", null),
             ("done", "u", null));
+
+        SetMethods(ZxdgOutputManagerV1,
+            ("destroy", "", null),
+            ("get_xdg_output", "no", new[] { ZxdgOutputV1, WlOutput }));
+        SetMethods(ZxdgOutputV1, ("destroy", "", null));
+        SetEvents(ZxdgOutputV1,
+            ("logical_position", "ii", null),
+            ("logical_size", "ii", null),
+            ("done", "", null),
+            ("name", "2s", null),
+            ("description", "2s", null));
+
+        SetMethods(ZwlrLayerShellV1,
+            ("get_layer_surface", "no?ous", new[] { ZwlrLayerSurfaceV1, WlSurface, WlOutput, null, null }),
+            ("destroy", "3", null));
+        SetMethods(ZwlrLayerSurfaceV1,
+            ("set_size", "uu", null),
+            ("set_anchor", "u", null),
+            ("set_exclusive_zone", "i", null),
+            ("set_margin", "iiii", null),
+            ("set_keyboard_interactivity", "u", null),
+            ("get_popup", "o", new[] { (WlInterface*)null }),
+            ("ack_configure", "u", null),
+            ("destroy", "", null),
+            ("set_layer", "2u", null));
+        SetEvents(ZwlrLayerSurfaceV1, ("configure", "uuu", null), ("closed", "", null));
 
         SetMethods(WlOutput, ("release", "", null));
         SetEvents(WlOutput,

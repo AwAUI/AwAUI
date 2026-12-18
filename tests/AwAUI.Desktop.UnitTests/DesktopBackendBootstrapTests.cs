@@ -3,6 +3,31 @@ namespace AwAUI.Desktop.UnitTests;
 /// <summary>桌面平台元包注入应用程序集的 bootstrap 回归。</summary>
 public class DesktopBackendBootstrapTests
 {
+#if AWAUI_LINUX
+    [Theory]
+    [InlineData(null, true, typeof(Rhi.Gles.GlesRenderBackend))]
+    [InlineData("gles", true, typeof(Rhi.Gles.GlesRenderBackend))]
+    [InlineData(" VULKAN ", true, typeof(Rhi.Vulkan.VulkanRenderBackend))]
+    [InlineData("vulkan", false, typeof(Render.SoftwareRenderBackend))]
+    [InlineData("software", true, typeof(Render.SoftwareRenderBackend))]
+    public void Linux_renderer_selection_is_deferred_and_respects_software_mode(string? renderer, bool preferGpu, Type backend)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        const string variable = "AWAUI_RENDERER";
+        string? previous = Environment.GetEnvironmentVariable(variable);
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, renderer);
+            using var instance = DesktopPlatform.CreateRenderer(preferGpu);
+            Assert.IsType(backend, instance);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, previous);
+        }
+    }
+#endif
+
     [Fact]
     public void Bootstrap_registers_host_backend()
     {
@@ -18,11 +43,16 @@ public class DesktopBackendBootstrapTests
             expectedTargetOS = "macOS";
             expectedBackend = "AwAUI.MacOS";
         }
+#if AWAUI_LINUX
         else if (OperatingSystem.IsLinux())
         {
             expectedTargetOS = "Linux";
-            expectedBackend = "AwAUI.X11";
+            string? requested = Environment.GetEnvironmentVariable("AWAUI_LINUX_BACKEND");
+            bool wayland = string.Equals(requested, "wayland", StringComparison.OrdinalIgnoreCase)
+                || (!string.Equals(requested, "x11", StringComparison.OrdinalIgnoreCase) && Wayland.WaylandPlatform.IsAvailable());
+            expectedBackend = wayland ? "AwAUI.Wayland" : "AwAUI.X11";
         }
+#endif
         else
         {
             return;

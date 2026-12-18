@@ -155,37 +155,9 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
         if (_disposed) throw new ObjectDisposedException(nameof(GtkPlatform));
         _exit = false;
         IntPtr ctx = GtkNative.g_main_context_default();
-        long lastFrameTicks = 0;
-        long frameIntervalTicks = Math.Max(1, System.Diagnostics.Stopwatch.Frequency / 60);
         while (!_exit && (!ExitOnLastWindowClose || _windows.Count > 0))
         {
             _dispatcher.Drain();
-            if (_exit) break;
-
-            var snapshot = _windows.ToArray();
-            bool anyWanted = false;
-            for (int i = 0; i < snapshot.Length; i++)
-            {
-                if (snapshot[i].IsFrameRequested) { anyWanted = true; break; }
-            }
-
-            if (anyWanted)
-            {
-                long now = System.Diagnostics.Stopwatch.GetTimestamp();
-                if (now - lastFrameTicks >= frameIntervalTicks)
-                {
-                    lastFrameTicks = now;
-                    for (int i = 0; i < snapshot.Length; i++) snapshot[i].DeliverPendingFrame();
-                }
-                else
-                {
-                    // 非阻塞处理待决事件并短暂让出避免 100% 空转
-                    GtkNative.g_main_context_iteration(ctx, 0);
-                    Thread.Sleep(1);
-                    continue;
-                }
-            }
-
             if (_exit || (ExitOnLastWindowClose && _windows.Count == 0)) break;
             GtkNative.g_main_context_iteration(ctx, 1);
         }
@@ -288,7 +260,10 @@ public sealed unsafe partial class GtkWindow : WindowImpl
     readonly IntPtr _fixedOverlay;
     readonly long _startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
     Size _clientSize;
-    bool _frameRequested;
+    int _frameRequested;
+    uint _tickId;
+    double _lastScale = 1;
+    ulong _scaleHandler;
     bool _closed;
 
     internal GtkWindow(GtkPlatform platform, WindowOptions options)
@@ -329,12 +304,17 @@ public sealed unsafe partial class GtkWindow : WindowImpl
         s_byWidget[_drawingArea] = this;
         WireSignals();
         WireInput();
+        SetInputRegion(options.InputRegion);
     }
-
-    internal bool IsFrameRequested => _frameRequested;
 
     void WireSignals()
     {
+        Connect(_drawingArea, "notify::scale-factor"u8, (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&OnScaleChanged);
+        if (GtkNative.gdk_surface_get_scale != null)
+        {
+            Connect(_gtkWindow, "realize"u8, (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&OnRealize);
+            Connect(_gtkWindow, "unrealize"u8, (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&OnUnrealize);
+        }
         if (GtkNative.Version == GtkApiVersion.Gtk4)
         {
             if (GtkNative.gtk_drawing_area_set_draw_func != null)
@@ -382,9 +362,17 @@ public sealed unsafe partial class GtkWindow : WindowImpl
     {
         if (_closed || width <= 0 || height <= 0) return;
         var next = new Size(width, height);
-        if (next.Equals(_clientSize)) return;
-        _clientSize = next;
-        Events?.OnResized(next, RenderScale);
+        UpdateMetrics(next);
+    }
+
+    void UpdateMetrics(Size size)
+    {
+        double scale = RenderScale;
+        if (_clientSize == size && _lastScale == scale) return;
+        _clientSize = size;
+        _lastScale = scale;
+        if (_inputRegion is not null) _inputRegionChanged = true;
+        Events?.OnResized(size, scale);
     }
 
     int HandleOsCloseRequest()
@@ -412,6 +400,7 @@ public sealed unsafe partial class GtkWindow : WindowImpl
             if (s_byWidget.TryGetValue(area, out var win))
             {
                 win.HandleResized(width, height);
+                if (win._inputRegionChanged) win.ApplyInputRegion();
                 win.PaintSurfaceToCairo(cr);
             }
         }
@@ -428,6 +417,7 @@ public sealed unsafe partial class GtkWindow : WindowImpl
             if (s_byWidget.TryGetValue(area, out var win))
             {
                 win.HandleResized(GtkNative.gtk_widget_get_allocated_width(area), GtkNative.gtk_widget_get_allocated_height(area));
+                if (win._inputRegionChanged) win.ApplyInputRegion();
                 win.PaintSurfaceToCairo(cr);
             }
         }
@@ -494,7 +484,13 @@ public sealed unsafe partial class GtkWindow : WindowImpl
     {
         get
         {
-            if (_closed || _gtkWindow == IntPtr.Zero || GtkNative.gtk_widget_get_scale_factor == null) return 1.0;
+            if (_closed) return 1.0;
+            if (GtkNative.gdk_surface_get_scale != null)
+            {
+                IntPtr surface = GtkNative.gtk_native_get_surface(_gtkWindow);
+                if (surface != IntPtr.Zero) return GtkNative.gdk_surface_get_scale(surface);
+            }
+            if (GtkNative.gtk_widget_get_scale_factor == null) return 1.0;
             int s = GtkNative.gtk_widget_get_scale_factor(_gtkWindow);
             return s > 0 ? s : 1.0;
         }
@@ -517,13 +513,16 @@ public sealed unsafe partial class GtkWindow : WindowImpl
         _visible = true;
         if (GtkNative.Version == GtkApiVersion.Gtk3 && GtkNative.gtk_widget_show_all != null)
             GtkNative.gtk_widget_show_all(_gtkWindow);
+        if (_inputRegion is not null) _inputRegionChanged = true;
         GtkNative.gtk_window_present(_gtkWindow);
+        EnsureTick();
     }
 
     public override void Hide()
     {
         if (_closed || _gtkWindow == IntPtr.Zero) return;
         _visible = false;
+        StopTick();
         GtkNative.gtk_widget_set_visible(_gtkWindow, 0);
     }
 
@@ -536,18 +535,73 @@ public sealed unsafe partial class GtkWindow : WindowImpl
 
     public override void RequestFrame()
     {
-        if (_closed) return;
-        _frameRequested = true;
-        if (GtkNative.g_main_context_default != null && GtkNative.g_main_context_wakeup != null)
-            GtkNative.g_main_context_wakeup(GtkNative.g_main_context_default());
+        if (_closed || Interlocked.Exchange(ref _frameRequested, 1) != 0) return;
+        if (_platform.Dispatcher.CheckAccess()) EnsureTick();
+        else _platform.Dispatcher.Post(EnsureTick);
     }
 
-    internal void DeliverPendingFrame()
+    void EnsureTick()
     {
-        if (_closed || !_frameRequested) return;
-        _frameRequested = false;
-        double elapsedSec = (System.Diagnostics.Stopwatch.GetTimestamp() - _startTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
-        Events?.OnFrame(TimeSpan.FromSeconds(elapsedSec));
+        if (!IsVisible || _tickId != 0 || Volatile.Read(ref _frameRequested) == 0) return;
+        _tickId = GtkNative.gtk_widget_add_tick_callback(_drawingArea,
+            (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, int>)&OnTick, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    void StopTick()
+    {
+        if (_tickId == 0) return;
+        GtkNative.gtk_widget_remove_tick_callback(_drawingArea, _tickId);
+        _tickId = 0;
+    }
+
+    // 使用控件所属输出的帧时钟；只有帧内再次请求绘制时才保留回调。
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int OnTick(IntPtr area, IntPtr clock, IntPtr data)
+    {
+        if (!s_byWidget.TryGetValue(area, out var win)) return 0;
+        uint tick = win._tickId;
+        try
+        {
+            if (win.IsVisible && Interlocked.Exchange(ref win._frameRequested, 0) != 0)
+                win.Events?.OnFrame(System.Diagnostics.Stopwatch.GetElapsedTime(win._startTicks));
+            if (win._tickId != tick) return 0;
+            if (win.IsVisible && Volatile.Read(ref win._frameRequested) != 0) return 1;
+        }
+        catch (Exception ex) { win.ReportInputError(ex); }
+        win._tickId = 0;
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void OnRealize(IntPtr widget, IntPtr area)
+    {
+        if (!s_byWidget.TryGetValue(area, out var win)) return;
+        IntPtr surface = GtkNative.gtk_native_get_surface(widget);
+        fixed (byte* name = "notify::scale"u8)
+            win._scaleHandler = GtkNative.g_signal_connect_data(surface, name,
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&OnScaleChanged, area, IntPtr.Zero, 0);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void OnUnrealize(IntPtr widget, IntPtr area)
+    {
+        if (s_byWidget.TryGetValue(area, out var win)) win.DisconnectScale();
+    }
+
+    void DisconnectScale()
+    {
+        if (_scaleHandler == 0) return;
+        IntPtr surface = GtkNative.gtk_native_get_surface(_gtkWindow);
+        if (surface != IntPtr.Zero) GtkNative.g_signal_handler_disconnect(surface, _scaleHandler);
+        _scaleHandler = 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void OnScaleChanged(IntPtr widget, IntPtr property, IntPtr area)
+    {
+        if (!s_byWidget.TryGetValue(area, out var win)) return;
+        try { win.UpdateMetrics(win._clientSize); }
+        catch (Exception ex) { win.ReportInputError(ex); }
     }
 
     internal void QueueDraw()
@@ -563,6 +617,11 @@ public sealed unsafe partial class GtkWindow : WindowImpl
         if (_closed) return;
         _closed = true;
         _visible = false;
+        if (destroyNative)
+        {
+            StopTick();
+            DisconnectScale();
+        }
         s_byWidget.TryRemove(_gtkWindow, out _);
         s_byWidget.TryRemove(_drawingArea, out _);
         ReleaseInput();

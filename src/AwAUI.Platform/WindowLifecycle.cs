@@ -96,6 +96,9 @@ public interface IWindowLifecycleEvents
 
     /// <summary>客户端自绘装饰（CSD）状态变化（例如 Wayland 合成器经 <c>zxdg_toplevel_decoration_v1.configure</c> 切换 SSD/CSD，design/58）。</summary>
     void OnClientSideDecorationsChanged(bool usesClientSideDecorations) { }
+
+    /// <summary>合成器的材质能力变化使实际生效的背景材质发生改变。</summary>
+    void OnBackdropChanged(WindowBackdrop backdrop) { }
 }
 
 /// <summary>平台 → 框架的可选窗口状态回调；同样与 <see cref="IWindowEvents"/> 分开以保持兼容。</summary>

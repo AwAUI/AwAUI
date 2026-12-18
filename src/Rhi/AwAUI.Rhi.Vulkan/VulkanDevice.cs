@@ -1138,6 +1138,9 @@ public sealed unsafe class VulkanDevice : GpuDevice
         return VulkanSwapchain.Create(this, surface);
     }
 
+    // 多窗口共享帧槽，下一次录制可能仍在等待另一条交换链的提交。
+    internal bool CanBeginCommands => Slots[_nextSlot].ActiveSubmission is not { IsCompleted: false };
+
     public override GpuCommandList BeginCommands()
     {
         ThrowIfDisposed();
@@ -1710,7 +1713,7 @@ public sealed unsafe class VulkanDevice : GpuDevice
         _dirtySampledTextures.Remove(tex);
     }
 
-    internal void FlushTexturesForShaderRead(IntPtr cmd, VulkanTexture? excludeTarget, Action<VulkanTexture, uint>? recordRollback = null)
+    internal void FlushTexturesForShaderRead(IntPtr cmd, VulkanTexture? excludeTarget, Dictionary<VulkanTexture, uint> initialLayouts)
     {
         int totalPending = _uninitializedTextures.Count + _dirtySampledTextures.Count;
         if (totalPending == 0) return;
@@ -1729,7 +1732,7 @@ public sealed unsafe class VulkanDevice : GpuDevice
                 if (tex.IsDisposed) continue;
                 if (ReferenceEquals(tex, excludeTarget)) { keepTarget = true; continue; }
                 if (tex.CurrentLayout == VkConstants.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) continue;
-                recordRollback?.Invoke(tex, tex.CurrentLayout);
+                initialLayouts.TryAdd(tex, tex.CurrentLayout);
                 _barrierScratch[count++] = MakeBarrier(tex.Image, VkConstants.VK_IMAGE_LAYOUT_UNDEFINED, VkConstants.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VkConstants.VK_ACCESS_SHADER_READ_BIT);
                 srcStage |= VkConstants.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
                 tex.CurrentLayout = VkConstants.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1746,7 +1749,7 @@ public sealed unsafe class VulkanDevice : GpuDevice
                 if (tex.IsDisposed) continue;
                 if (ReferenceEquals(tex, excludeTarget)) { keepTarget = true; continue; }
                 if (tex.CurrentLayout == VkConstants.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) continue;
-                recordRollback?.Invoke(tex, tex.CurrentLayout);
+                initialLayouts.TryAdd(tex, tex.CurrentLayout);
                 VulkanFormats.GetStageAndAccess(tex.CurrentLayout, out uint st, out uint acc);
                 _barrierScratch[count++] = MakeBarrier(tex.Image, tex.CurrentLayout, VkConstants.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, acc, VkConstants.VK_ACCESS_SHADER_READ_BIT);
                 srcStage |= st;
@@ -2006,6 +2009,8 @@ public sealed unsafe class VulkanDevice : GpuDevice
         public readonly ulong Fence;
         public readonly ulong QueryPool;
         public readonly List<DeferredResource> DeferredDeletes = new();
+        // 每个命令缓冲区独占一份布局回滚记录。提交或放弃时清空引用，复用已分配的容量。
+        public readonly Dictionary<VulkanTexture, uint> InitialLayouts = new(4);
         public VulkanSubmission? ActiveSubmission;
 
         public FrameSlot(VulkanDevice device, bool createTimestamps)

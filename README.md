@@ -41,6 +41,8 @@ dotnet build AwAUI.slnx
 dotnet test AwAUI.slnx
 ```
 
+See the [Wayland smoke test](tests/AwAUI.Wayland.Smoke/README.md) for native Linux window layers, input regions, Vulkan and software fallback.
+
 Golden images live in `tests/TestFiles/Golden/`. When an image comparison fails, actual output and diff images are written to `tests/TestFiles/Output/`. After verifying that the new output is expected, update the baselines with:
 
 ```sh

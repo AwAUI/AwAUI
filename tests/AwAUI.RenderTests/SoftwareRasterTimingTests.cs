@@ -41,6 +41,38 @@ public sealed class SoftwareRasterTimingTests
         target.ReadPixels(new PixelRect(0, 0, 1, 1), pixel, PixelFormat.Rgba8888);
         Assert.Equal(3, surface.Timings.Count); // 只读锁不应产生光栅样本。
         Assert.Equal(4, surface.Disposals);
+        Assert.Null(surface.Updates[0]); // LCD 几何变化导致全量覆盖。
+        Assert.Equal(dirty, surface.Updates[1]);
+        Assert.Equal(default(PixelRect), surface.Updates[3]); // 只读不产生新损伤。
+    }
+
+    [Fact]
+    public void Framebuffer_damage_includes_moved_pixels_even_outside_the_repaint()
+    {
+        using var backend = new SoftwareRenderBackend { RasterThreads = 1 };
+        using var surface = new TimingSurface();
+        using var target = backend.CreateRenderTarget(surface);
+        var list = new DrawingContext().Finish();
+        var dirty = new PixelRect(5, 1, 10, 2);
+        var shift = new FramebufferShift(new PixelRect(5, 1, 10, 25), 0, 2);
+        target.Render(list, new RenderOptions(Color.Black, dirty, shift));
+        Assert.Equal(new PixelRect(5, 1, 10, 27), Assert.Single(surface.Updates));
+    }
+
+    [Fact]
+    public void Scroll_damage_only_includes_visible_pixels_with_a_valid_source()
+    {
+        using var backend = new SoftwareRenderBackend { RasterThreads = 1 };
+        using var surface = new TimingSurface();
+        using var target = backend.CreateRenderTarget(surface);
+        var list = new DrawingContext().Finish();
+        var dirty = new PixelRect(33, 20, 4, 4);
+        var shift = new FramebufferShift(new PixelRect(-20, 20, 28, 4), 30, 0);
+        target.Render(list, new RenderOptions(Color.Black, dirty, shift));
+        Assert.Equal(new PixelRect(30, 20, 8, 4), Assert.Single(surface.Updates));
+
+        target.Render(list, new RenderOptions(Color.Black, dirty, new FramebufferShift(dirty, int.MaxValue, 0)));
+        Assert.Equal(dirty, surface.Updates[1]);
     }
 
     sealed class TimingSurface : NativeSurface, IFramebufferSurface, ISoftwareLcdTextSurface, ISoftwareRasterTimingSink, IDisposable
@@ -48,6 +80,7 @@ public sealed class SoftwareRasterTimingTests
         readonly Bitmap _bitmap = new(new PixelSize(80, 60));
         bool _locked;
 
+        public List<PixelRect?> Updates { get; } = new();
         public List<SoftwareRasterTiming> Timings { get; } = new();
         public int Disposals { get; private set; }
         public LcdPixelGeometry LcdPixelGeometry { get; init; }
@@ -58,6 +91,12 @@ public sealed class SoftwareRasterTimingTests
         {
             Assert.True(_locked); // Win32 在释放锁时可能立即 BitBlt。
             Timings.Add(timing);
+        }
+
+        public ILockedFramebuffer LockForUpdate(PixelRect? damage)
+        {
+            Updates.Add(damage);
+            return Lock();
         }
 
         public ILockedFramebuffer Lock()

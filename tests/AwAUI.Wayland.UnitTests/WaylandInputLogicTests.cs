@@ -6,6 +6,38 @@ namespace AwAUI.Wayland.UnitTests;
 public class WaylandInputLogicTests
 {
     [Fact]
+    public void Layer_drag_can_restart_without_a_motion_between_release_and_press()
+    {
+        var grab = new WaylandPointerGrab();
+        var start = new Point(440, 746);
+        var end = new Point(506, 623);
+        var local = new Point(260, 109);
+        var dragged = new Point(326, -14);
+        grab.Begin(start, local);
+        Assert.Equal(dragged, grab.Motion(dragged, grabbed: true));
+        Assert.Equal(local, grab.End(end, dragged));
+        grab.Begin(end, local);
+        Assert.Equal(local - (end - start), grab.Motion(local, grabbed: true));
+        Assert.Equal(local, grab.End(start, local - (end - start)));
+        Assert.Equal(local, grab.Motion(local, grabbed: false));
+    }
+
+    [Fact]
+    public void Layer_drag_recognizes_rounded_margins_and_respects_fresh_surface_coordinates()
+    {
+        var grab = new WaylandPointerGrab();
+        var local = new Point(80, 38);
+        var origin = new Point(40, 63);
+        grab.Begin(default, local);
+        Assert.Equal(local, grab.End(origin, local));
+        grab.Begin(origin, local);
+        var rounded = local + new Point(.25f, -.5f);
+        Assert.Equal(rounded, grab.End(default, rounded - origin));
+        Assert.Equal(origin, grab.Motion(origin, grabbed: false));
+        Assert.Equal(local, grab.Motion(local, grabbed: true));
+    }
+
+    [Fact]
     public void KeyRepeat_waits_for_delay_then_repeats_at_rate()
     {
         var repeat = new WaylandKeyRepeat();

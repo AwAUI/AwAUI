@@ -500,6 +500,14 @@ public partial class ImageDrawTests
         public bool CanPresent { get; set; }
         public bool NeedsInitialPresent { get; private set; } = true;
         public void OnInitialPresent() => NeedsInitialPresent = false;
+        public int Attempts { get; private set; }
+        public int Presentations { get; private set; }
+        public void PreparePresent() => Attempts++;
+        public void OnPresented()
+        {
+            Presentations++;
+            if (NeedsInitialPresent) OnInitialPresent();
+        }
     }
 
     [Fact]
@@ -513,16 +521,21 @@ public partial class ImageDrawTests
         var target = backend.Target!;
         host.RunFrame();
         Assert.Empty(target.Damages);
+        Assert.Equal(0, window.Attempts);
         window.CanPresent = true;
         target.DropNext = 1;
         host.RunFrame();
         Assert.True(window.NeedsInitialPresent);
+        Assert.Equal(1, window.Attempts);
+        Assert.Equal(0, window.Presentations);
         Assert.False(host.LastFrame.Rendered);
         host.RunFrame();
         Assert.False(window.NeedsInitialPresent);
         Assert.True(host.LastFrame.Rendered);
         host.RunFrame();
         Assert.Equal(2, target.Damages.Count);
+        Assert.Equal(2, window.Attempts);
+        Assert.Equal(1, window.Presentations);
         Assert.All(target.Damages, damage => Assert.Null(damage));
     }
 

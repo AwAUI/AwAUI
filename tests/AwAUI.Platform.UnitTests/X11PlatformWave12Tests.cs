@@ -14,6 +14,38 @@ namespace AwAUI.Platform.UnitTests;
 /// <summary>Wave-12 X11 后端的纯逻辑：首次位置、工作区、启动器校验、对话框参数、剪贴板富格式与 PNG 编解码。</summary>
 public class X11WindowGeometryTests
 {
+    sealed class TestScreens(params Screen[] screens) : Screens
+    {
+        public override Screen Primary => screens[0];
+        public override IReadOnlyList<Screen> All => screens;
+    }
+
+    [Theory]
+    [InlineData(DesktopAnchor.Bottom | DesktopAnchor.Right, -1, -230, 660)]
+    [InlineData(DesktopAnchor.Bottom | DesktopAnchor.Right, 0, -230, 620)]
+    [InlineData(DesktopAnchor.Left | DesktopAnchor.Top, -1, -1270, 20)]
+    [InlineData(DesktopAnchor.None, -1, -740, 350)]
+    public void Desktop_layers_resolve_anchors_in_logical_output_coordinates(DesktopAnchor anchor, int zone, int x, int y)
+    {
+        var screens = new TestScreens(
+            new Screen("main", new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1080), 1, true),
+            new Screen("left", new Rect(-1280, 0, 1280, 800), new Rect(-1280, 0, 1280, 760), 1.25));
+        var options = new WindowOptions
+        {
+            Size = new Size(200, 100),
+            DesktopLayer = new DesktopLayerOptions
+            {
+                Anchor = anchor,
+                Output = "left",
+                ExclusiveZone = zone,
+                Margin = new Thickness(10, 20, 30, 40),
+            },
+        };
+        Assert.Equal(new Point(x, y), X11WindowGeometry.ResolveDesktopPosition(options, screens));
+        options.Position = new Point(5, 7);
+        Assert.Equal(options.Position.Value, X11WindowGeometry.ResolveDesktopPosition(options, screens));
+    }
+
     [Fact]
     public void Manual_position_is_used_as_is()
     {

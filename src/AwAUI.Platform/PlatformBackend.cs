@@ -59,6 +59,9 @@ public abstract class PlatformBackend
 
 public sealed class WindowOptions
 {
+    /// <summary>复制窗口配置。图标、所有者和不可变的输入区域等引用保留原对象。</summary>
+    public WindowOptions Clone() => (WindowOptions)MemberwiseClone();
+
     public string Title { get; set; } = "AwAUI";
     public Size Size { get; set; } = new(800, 600);
     public bool Resizable { get; set; } = true;
@@ -126,11 +129,28 @@ public sealed class WindowOptions
     /// </summary>
     public bool TransparentBackground { get; set; }
 
+    /// <summary>初始系统输入区域；null 使用平台默认值。</summary>
+    public WindowInputRegion? InputRegion { get; set; }
+
+    /// <summary>桌面组件的可选窗口角色。null 使用常规应用窗口。</summary>
+    public DesktopLayerOptions? DesktopLayer { get; set; }
+
     /// <summary>
     /// 操作系统级窗口背景材质（design/58，D89）：如 Windows 11 Mica / Acrylic、macOS Vibrancy、HarmonyOS Glass。
     /// 默认 <see cref="WindowBackdrop.None"/>；后端或系统版本不支持时优雅降级为不透明窗口。
     /// </summary>
     public WindowBackdrop Backdrop { get; set; } = WindowBackdrop.None;
+
+    /// <summary>背景材质区域的圆角半径（逻辑像素），默认 0 为矩形。不改变窗口输入区域或内容裁剪。</summary>
+    public double BackdropCornerRadius
+    {
+        get;
+        set
+        {
+            if (!double.IsFinite(value) || value < 0) throw new ArgumentOutOfRangeException(nameof(value));
+            field = value;
+        }
+    }
 
     /// <summary>
     /// 顶层窗口外框圆角策略（design/58，D94）：Windows 11（Build 22000+）映射到 <c>DWMWA_WINDOW_CORNER_PREFERENCE</c>。

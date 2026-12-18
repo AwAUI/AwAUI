@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using AwAUI.Graphics;
 using AwAUI.Linux.Shared;
 using AwAUI.Platform;
@@ -18,11 +20,17 @@ internal static class WaylandGeometry
         scale120 == 0 ? 1.0 : scale120 / (double)FractionalScaleDenominator;
 
     /// <summary>Computes device pixel size from logical size and render scale, clamped to at least 1x1.</summary>
-    public static PixelSize LogicalToPixelSize(Size logicalSize, double scale)
+    public static PixelSize LogicalToPixelSize(Size logicalSize, double scale, bool integerBufferScale = false)
     {
         double s = scale > 0 && !double.IsNaN(scale) && !double.IsInfinity(scale) ? scale : 1.0;
-        int w = Math.Max(1, (int)Math.Round(Math.Max(0, logicalSize.Width) * s));
-        int h = Math.Max(1, (int)Math.Round(Math.Max(0, logicalSize.Height) * s));
+        if (integerBufferScale && s > 1)
+        {
+            // 没有 viewporter 时，wl_surface 要求缓冲区的每个维度都是 buffer_scale 的整数倍。
+            PixelSize logical = LogicalToPixelSize(logicalSize, 1);
+            return new PixelSize(checked(logical.Width * (int)s), checked(logical.Height * (int)s));
+        }
+        int w = Math.Max(1, (int)Math.Round(Math.Max(0, logicalSize.Width) * s, MidpointRounding.AwayFromZero));
+        int h = Math.Max(1, (int)Math.Round(Math.Max(0, logicalSize.Height) * s, MidpointRounding.AwayFromZero));
         return new PixelSize(w, h);
     }
 
@@ -70,7 +78,7 @@ internal static class WaylandGeometry
 
 /// <summary>
 /// Wayland window surface implementing both <see cref="IWlEglSurface"/> (lazy <c>wl_egl_window</c>)
-/// and <see cref="IFramebufferSurface"/> (double-buffered <c>wl_shm</c> software fallback).
+/// and <see cref="IFramebufferSurface"/> (release-paced <c>wl_shm</c> software fallback).
 /// </summary>
 internal sealed unsafe class WaylandSurface : NativeSurface, IFramebufferSurface, IWlEglSurface, IDisposable
 {
@@ -82,10 +90,12 @@ internal sealed unsafe class WaylandSurface : NativeSurface, IFramebufferSurface
     double _scale;
     bool _disposed;
 
-    readonly ShmSlot[] _slots = new ShmSlot[2];
-    int _activeSlot;
-    bool _hasPreviousContent;
-    byte[]? _backingShadow;
+    readonly ShmSlot?[] _slots = new ShmSlot?[WaylandShmQueue.Capacity];
+    readonly WaylandShmQueue _shmQueue = new();
+    int _stagedScale = 1;
+    int _committedScale = 1;
+    internal int BufferScale { get; set; } = 1;
+    internal bool HasPendingBuffer => _shmQueue.HasPending;
 
     public WaylandSurface(IntPtr wlDisplay, IntPtr wlShm, IntPtr wlSurface, PixelSize pixelSize, double scale)
     {
@@ -128,8 +138,7 @@ internal sealed unsafe class WaylandSurface : NativeSurface, IFramebufferSurface
 
         _pixelSize = clamped;
         _scale = s;
-        _hasPreviousContent = false;
-        _backingShadow = null;
+        _shmQueue.DiscardContent();
 
         if (_wlEglWindow != IntPtr.Zero)
         {
@@ -137,56 +146,78 @@ internal sealed unsafe class WaylandSurface : NativeSurface, IFramebufferSurface
         }
     }
 
-    public ILockedFramebuffer Lock()
+    public ILockedFramebuffer Lock() => LockCore(new PixelRect(0, 0, _pixelSize.Width, _pixelSize.Height));
+
+    public ILockedFramebuffer LockForUpdate(PixelRect? damage) => LockCore(damage);
+
+    ILockedFramebuffer LockCore(PixelRect? damage)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(WaylandSurface));
         if (_wlShm == IntPtr.Zero)
             throw new NotSupportedException("wl_shm is not available on this Wayland display.");
 
-        int idx = FindAvailableSlot();
-        ref ShmSlot slot = ref _slots[idx];
+        int previous = _shmQueue.LastDrawn;
+        bool readOnly = damage is { IsEmpty: true };
+        int idx = readOnly && previous >= 0 ? previous : _shmQueue.WritableSlot();
+        ShmSlot slot = _slots[idx] ??= new ShmSlot(this, idx);
         slot.EnsureAllocated(_wlShm, _pixelSize);
-
-        // Preserve previous frame content across buffer swaps so partial rasterization works.
-        if (_hasPreviousContent && _backingShadow is { Length: > 0 } shadow && shadow.Length == slot.ByteSize)
+        var full = new PixelRect(0, 0, _pixelSize.Width, _pixelSize.Height);
+        if (damage.HasValue && previous >= 0 && previous != idx)
         {
-            Marshal.Copy(shadow, 0, slot.Pixels, slot.ByteSize);
+            var source = _slots[previous]!;
+            foreach (var region in _shmQueue.Stale(idx)) slot.CopyFrom(source, region);
         }
 
-        _activeSlot = idx;
-        return new LockedShmFramebuffer(this, idx, slot.Pixels, _pixelSize, slot.Stride);
+        // 首个缓冲区相对新表面总是全帧损伤。只读锁既不占用新槽位也不触发呈现。
+        var changed = previous < 0 || !damage.HasValue ? full : damage.Value.Intersect(full);
+        return new LockedShmFramebuffer(this, readOnly ? -1 : idx, slot.Pixels, _pixelSize, slot.Stride, changed);
     }
 
-    int FindAvailableSlot()
+    internal void Suspend()
     {
-        for (int i = 0; i < _slots.Length; i++)
-        {
-            if (!_slots[i].Busy) return i;
-        }
-        return (_activeSlot + 1) % _slots.Length;
+        // FIFO 的驱动可能仍在等待上次 present 的 wl_callback。解除映射后该回调不保证送达，
+        // 重显时若沿用旧交换链，下一次 present 会在驱动内部永久等待。
+        OnReleasing();
+        _shmQueue.DiscardContent();
     }
+
+    void SubmitShmSlot(int idx, PixelRect damage)
+    {
+        if (!_disposed && _shmQueue.Submit(idx, damage)) CommitShmSlot(idx);
+    }
+
+    void OnBufferReleased(int idx)
+    {
+        int pending = _shmQueue.Release(idx);
+        if (pending >= 0) CommitShmSlot(pending);
+    }
+
+    // set_buffer_scale 和 attach 一起提交。取图失败或等待 wl_buffer.release 时，
+    // 仅含输入区域或帧回调的 commit 必须沿用旧缓冲区的比例。
+    internal void PrepareBufferScale(bool attach)
+    {
+        int scale = attach ? BufferScale : _committedScale;
+        if (scale == _stagedScale) return;
+        MarshalVoid(_wlSurface, WL_SURFACE_SET_BUFFER_SCALE, WlArgument.FromInt(scale));
+        _stagedScale = scale;
+    }
+
+    internal void MarkBufferCommitted() => _committedScale = _stagedScale;
 
     void CommitShmSlot(int idx)
     {
-        if (_disposed || _wlSurface == IntPtr.Zero) return;
-        ref ShmSlot slot = ref _slots[idx];
-        if (slot.WlBuffer == IntPtr.Zero) return;
+        PrepareBufferScale(attach: true);
+        ShmSlot slot = _slots[idx]!;
+        MarshalVoid(_wlSurface, WL_SURFACE_ATTACH,
+            WlArgument.FromPointer(slot.WlBuffer), WlArgument.FromInt(0), WlArgument.FromInt(0));
 
-        // Snapshot into shadow buffer so next Lock() preserves content even if compositor holds the slot.
-        if (_backingShadow == null || _backingShadow.Length != slot.ByteSize)
-            _backingShadow = new byte[slot.ByteSize];
-        Marshal.Copy(slot.Pixels, _backingShadow, 0, slot.ByteSize);
-        _hasPreviousContent = true;
-
-        slot.Busy = true;
-        wl_proxy_marshal_array_flags(_wlSurface, WL_SURFACE_ATTACH, null, wl_proxy_get_version(_wlSurface), 0,
-            stackalloc_Attach(slot.WlBuffer, stackalloc WlArgument[3]));
-
+        var damage = _shmQueue.TakeDamage();
         if (wl_proxy_get_version(_wlSurface) >= 4)
         {
-            MarshalVoid(_wlSurface, WL_SURFACE_DAMAGE_BUFFER,
-                WlArgument.FromInt(0), WlArgument.FromInt(0),
-                WlArgument.FromInt(_pixelSize.Width), WlArgument.FromInt(_pixelSize.Height));
+            if (!damage.IsEmpty)
+                MarshalVoid(_wlSurface, WL_SURFACE_DAMAGE_BUFFER,
+                    WlArgument.FromInt(damage.X), WlArgument.FromInt(damage.Y),
+                    WlArgument.FromInt(damage.Width), WlArgument.FromInt(damage.Height));
         }
         else
         {
@@ -196,40 +227,56 @@ internal sealed unsafe class WaylandSurface : NativeSurface, IFramebufferSurface
         }
 
         MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
-    }
-
-    static WlArgument* stackalloc_Attach(IntPtr buffer, Span<WlArgument> args)
-    {
-        args[0] = WlArgument.FromPointer(buffer);
-        args[1] = WlArgument.FromInt(0);
-        args[2] = WlArgument.FromInt(0);
-        fixed (WlArgument* p = args) return p;
+        MarkBufferCommitted();
     }
 
     public void Dispose()
     {
         if (_disposed) return;
+        Rebind(IntPtr.Zero);
         _disposed = true;
+    }
+
+    internal void Rebind(IntPtr surface)
+    {
+        if (_wlSurface == surface) return;
+        if (_wlSurface != IntPtr.Zero) OnReleasing();
         if (_wlEglWindow != IntPtr.Zero)
         {
             wl_egl_window_destroy(_wlEglWindow);
             _wlEglWindow = IntPtr.Zero;
         }
-        for (int i = 0; i < _slots.Length; i++) _slots[i].Dispose();
-        _backingShadow = null;
-        _wlSurface = IntPtr.Zero;
+        for (int i = 0; i < _slots.Length; i++) _slots[i]?.Dispose();
+        _shmQueue.Reset();
+        BufferScale = _stagedScale = _committedScale = 1;
+        _wlSurface = surface;
     }
 
-    struct ShmSlot : IDisposable
+    sealed class ShmSlot(WaylandSurface owner, int index) : IDisposable
     {
         public IntPtr WlBuffer;
         public IntPtr Pixels;
         public int ByteSize;
         public int Stride;
         public PixelSize Size;
-        public bool Busy;
         GCHandle _selfHandle;
         IntPtr* _listener;
+
+        public void CopyFrom(ShmSlot source, PixelRect stale)
+        {
+            var area = stale.Intersect(new PixelRect(0, 0, Size.Width, Size.Height));
+            if (area.IsEmpty || source.Size != Size) return;
+            int offset = area.Y * Stride + area.X * 4;
+            int bytes = area.Width * 4;
+            if (bytes == Stride)
+            {
+                int count = bytes * area.Height;
+                Buffer.MemoryCopy((byte*)source.Pixels + offset, (byte*)Pixels + offset, count, count);
+                return;
+            }
+            for (int y = 0; y < area.Height; y++, offset += Stride)
+                Buffer.MemoryCopy((byte*)source.Pixels + offset, (byte*)Pixels + offset, bytes, bytes);
+        }
 
         public void EnsureAllocated(IntPtr wlShm, PixelSize pixelSize)
         {
@@ -274,16 +321,15 @@ internal sealed unsafe class WaylandSurface : NativeSurface, IFramebufferSurface
                 ByteSize = byteSize;
                 Stride = stride;
                 Size = pixelSize;
-                Busy = false;
-
-                _selfHandle = GCHandle.Alloc(new BufferReleaseTarget(this));
+                _selfHandle = GCHandle.Alloc(this);
                 _listener = (IntPtr*)Marshal.AllocHGlobal(sizeof(IntPtr));
                 _listener[0] = BufferReleaseCallback;
                 wl_proxy_add_listener(buf, _listener, GCHandle.ToIntPtr(_selfHandle));
             }
             catch
             {
-                if (mem != IntPtr.Zero && mem != new IntPtr(-1)) munmap(mem, (UIntPtr)(uint)byteSize);
+                if (WlBuffer != IntPtr.Zero) Dispose();
+                else if (mem != IntPtr.Zero && mem != new IntPtr(-1)) munmap(mem, (UIntPtr)(uint)byteSize);
                 throw;
             }
             finally
@@ -302,24 +348,14 @@ internal sealed unsafe class WaylandSurface : NativeSurface, IFramebufferSurface
             ByteSize = 0;
             Stride = 0;
             Size = default;
-            Busy = false;
         }
 
-        sealed class BufferReleaseTarget
-        {
-            public readonly ShmSlot Slot;
-            public BufferReleaseTarget(ShmSlot slot) => Slot = slot;
-        }
+        void Released() => owner.OnBufferReleased(index);
 
         static void OnReleaseImpl(IntPtr data, IntPtr wlBuffer)
         {
-            if (data == IntPtr.Zero) return;
-            if (GCHandle.FromIntPtr(data).Target is BufferReleaseTarget target)
-            {
-                // Buffer is no longer in use by compositor.
-                var s = target.Slot;
-                s.Busy = false;
-            }
+            if (GCHandle.FromIntPtr(data).Target is ShmSlot slot && slot.WlBuffer == wlBuffer)
+                slot.Released();
         }
 
 #if NET8_0_OR_GREATER
@@ -338,10 +374,12 @@ internal sealed unsafe class WaylandSurface : NativeSurface, IFramebufferSurface
     {
         readonly WaylandSurface _owner;
         readonly int _slotIndex;
+        readonly PixelRect _damage;
         bool _disposed;
 
-        public LockedShmFramebuffer(WaylandSurface owner, int slotIndex, IntPtr address, PixelSize size, int rowBytes)
+        public LockedShmFramebuffer(WaylandSurface owner, int slotIndex, IntPtr address, PixelSize size, int rowBytes, PixelRect damage)
         {
+            _damage = damage;
             _owner = owner;
             _slotIndex = slotIndex;
             Address = address;
@@ -358,13 +396,13 @@ internal sealed unsafe class WaylandSurface : NativeSurface, IFramebufferSurface
         {
             if (_disposed) return;
             _disposed = true;
-            _owner.CommitShmSlot(_slotIndex);
+            if (_slotIndex >= 0) _owner.SubmitShmSlot(_slotIndex, _damage);
         }
     }
 }
 
 /// <summary>
-/// Wayland top-level window (<c>wl_surface</c> + <c>xdg_surface</c> + <c>xdg_toplevel</c>).
+/// Wayland 窗口。每个 wl_surface 只选择一种角色：普通 xdg_toplevel 或桌面 layer_surface。
 /// Implements <see cref="WindowImpl"/> and <see cref="IWindowChrome"/>.
 /// </summary>
 public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IWindowPresentationGate
@@ -401,21 +439,45 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
     readonly WindowDecorations _decorations;
     readonly bool _transparentBackground;
     uint _configuredDecorationMode;
-    WindowBackdrop _backdrop;
-    Thickness _frameShadowInsets;
-    bool _hasExplicitWindowGeometry;
-    bool _hasExplicitOpaqueRegion;
     Size _clientSize;
     double _renderScale;
     double _fractionalScaleFactor;
-    int _integerScale = 1;
+    readonly List<WaylandOutputState> _enteredOutputs = new();
+    int _preferredScale;
+    bool _remapping;
+    string? _appId, _title;
+    WindowState _remapState;
+    (int Width, int Height, WindowState State, bool Activated, bool Resizing)? _pendingConfigure;
     WindowState _windowState = WindowState.Normal;
     bool _isActive = true;
     bool _frameRequested;
+    int _postedFrame;
     readonly WaylandInitialFrame _initial = new();
-    bool IWindowPresentationGate.CanPresent => IsVisible && _initial.Configured;
+    bool IWindowPresentationGate.CanPresent => IsVisible && _initial.Configured && !_outputChangeQueued;
     bool IWindowPresentationGate.NeedsInitialPresent => !_initial.Presented;
-    void IWindowPresentationGate.OnInitialPresent()
+    void IWindowPresentationGate.PreparePresent()
+    {
+        // 帧回调属于 surface 的双缓冲状态，和即将 attach 的缓冲区一起生效。
+        // 取图失败时保留 commit 请求，让事件循环仍能调度下一次尝试。
+        ApplyPendingState();
+        _surface.PrepareBufferScale(attach: true);
+        if (_initial.Presented) ArmFrameCallback();
+    }
+
+    void IWindowPresentationGate.OnPresented()
+    {
+        // 第三个 SHM 槽位可能尚未 attach，缩放或隐藏又可能取消它，不能丢掉独立的帧回调。
+        if (!_surface.HasPendingBuffer)
+        {
+            _surface.MarkBufferCommitted();
+            _pending &= ~SurfaceChanges.Commit;
+        }
+        if (!_initial.Presented) MarkInitialPresent();
+    }
+
+    void IWindowPresentationGate.OnInitialPresent() => MarkInitialPresent();
+
+    void MarkInitialPresent()
     {
         if (!IsVisible) return;
         _initial.MarkPresented();
@@ -436,6 +498,43 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         _transparentBackground = options.TransparentBackground;
 
         _selfHandle = GCHandle.Alloc(this);
+        PixelSize pixelSize = WaylandGeometry.LogicalToPixelSize(_clientSize, _renderScale);
+        _surface = new WaylandSurface(_platform.Display, _platform.Shm, IntPtr.Zero, pixelSize, _renderScale);
+        try
+        {
+            CreateSurface();
+            IntPtr userData = GCHandle.ToIntPtr(_selfHandle);
+            if (options.DesktopLayer is { } desktopLayer && _platform.SupportsLayerShell
+                && options.Owner is null && !options.IsModal)
+                CreateLayerRole(options, desktopLayer, userData);
+            else
+                CreateXdgRole(options, userData);
+
+            _backdropCornerRadius = options.BackdropCornerRadius;
+            SetBackdrop(options.Backdrop);
+            if (_xdgToplevel != IntPtr.Zero && options.Icon is { } icon)
+                ApplyToplevelIcon(icon);
+
+            if (options.State != WindowState.Normal)
+                SetWindowState(options.State);
+
+            SetInputRegion(options.InputRegion);
+            _platform.Screens.Changed += OnOutputsChanged;
+            _accessibility = WaylandAccessibilityBridge.TryCreate(this, _platform.Dispatcher);
+        }
+        catch
+        {
+            _platform.Screens.Changed -= OnOutputsChanged;
+            _parentWindow?._childWindows?.Remove(this);
+            _surface.Dispose();
+            ReleaseSurface();
+            _selfHandle.Free();
+            throw;
+        }
+    }
+
+    void CreateSurface()
+    {
         IntPtr userData = GCHandle.ToIntPtr(_selfHandle);
 
         _wlSurface = MarshalConstructor(_platform.Compositor, WL_COMPOSITOR_CREATE_SURFACE,
@@ -446,6 +545,31 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         _surfaceListener = AllocTable(4, SurfaceEnterEntry, SurfaceLeaveEntry, SurfacePreferredScaleEntry, SurfacePreferredTransformEntry);
         wl_proxy_add_listener(_wlSurface, _surfaceListener, userData);
 
+        if (_platform.Viewporter != IntPtr.Zero)
+        {
+            _viewport = MarshalConstructor(_platform.Viewporter, WP_VIEWPORTER_GET_VIEWPORT,
+                WlProtocols.WpViewport, wl_proxy_get_version(_platform.Viewporter),
+                default, WlArgument.FromPointer(_wlSurface));
+        }
+
+        if (_viewport != IntPtr.Zero && _platform.FractionalScaleManager != IntPtr.Zero)
+        {
+            _fractionalScale = MarshalConstructor(_platform.FractionalScaleManager, WP_FRACTIONAL_SCALE_MANAGER_V1_GET_FRACTIONAL_SCALE,
+                WlProtocols.WpFractionalScaleV1, wl_proxy_get_version(_platform.FractionalScaleManager),
+                default, WlArgument.FromPointer(_wlSurface));
+            if (_fractionalScale != IntPtr.Zero)
+            {
+                _fractionalScaleListener = AllocTable(1, FractionalScalePreferredEntry);
+                wl_proxy_add_listener(_fractionalScale, _fractionalScaleListener, userData);
+            }
+        }
+        _surface.Rebind(_wlSurface);
+        _viewportDestination = default;
+        if (_viewport != IntPtr.Zero) _pending |= SurfaceChanges.Viewport;
+    }
+
+    void CreateXdgRole(WindowOptions options, IntPtr userData)
+    {
         _xdgSurface = MarshalConstructor(_platform.XdgWmBase, XDG_WM_BASE_GET_XDG_SURFACE,
             WlProtocols.XdgSurface, wl_proxy_get_version(_platform.XdgWmBase),
             default, WlArgument.FromPointer(_wlSurface));
@@ -465,8 +589,9 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         wl_proxy_add_listener(_xdgToplevel, _xdgToplevelListener, userData);
 
         SetTitle(options.Title);
-        if (!string.IsNullOrEmpty(options.AppId))
-            SetAppId(options.AppId!);
+        _appId = options.AppId;
+        if (!string.IsNullOrEmpty(_appId))
+            SetAppId(_appId);
 
         // 父子窗口（design/35，D74）：经 xdg_toplevel.set_parent 建立从属关系
         if (options.Owner is WaylandWindow owner && !owner.IsClosed && owner._xdgToplevel != IntPtr.Zero)
@@ -476,18 +601,7 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
             MarshalVoid(_xdgToplevel, XDG_TOPLEVEL_SET_PARENT, WlArgument.FromPointer(owner._xdgToplevel));
         }
 
-        if (options.MinWidth != null || options.MinHeight != null)
-        {
-            MarshalVoid(_xdgToplevel, XDG_TOPLEVEL_SET_MIN_SIZE,
-                WlArgument.FromInt((int)Math.Max(0, options.MinWidth ?? 0)),
-                WlArgument.FromInt((int)Math.Max(0, options.MinHeight ?? 0)));
-        }
-        if (options.MaxWidth != null || options.MaxHeight != null)
-        {
-            MarshalVoid(_xdgToplevel, XDG_TOPLEVEL_SET_MAX_SIZE,
-                WlArgument.FromInt((int)Math.Max(0, options.MaxWidth ?? 0)),
-                WlArgument.FromInt((int)Math.Max(0, options.MaxHeight ?? 0)));
-        }
+        SetSizeConstraints(options.MinWidth, options.MinHeight, options.MaxWidth, options.MaxHeight);
 
         if (_platform.DecorationManager != IntPtr.Zero)
         {
@@ -504,43 +618,6 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
                 MarshalVoid(_decoration, ZXDG_TOPLEVEL_DECORATION_V1_SET_MODE, WlArgument.FromUint(mode));
             }
         }
-
-        if (_platform.FractionalScaleManager != IntPtr.Zero)
-        {
-            _fractionalScale = MarshalConstructor(_platform.FractionalScaleManager, WP_FRACTIONAL_SCALE_MANAGER_V1_GET_FRACTIONAL_SCALE,
-                WlProtocols.WpFractionalScaleV1, wl_proxy_get_version(_platform.FractionalScaleManager),
-                default, WlArgument.FromPointer(_wlSurface));
-            if (_fractionalScale != IntPtr.Zero)
-            {
-                _fractionalScaleListener = AllocTable(1, FractionalScalePreferredEntry);
-                wl_proxy_add_listener(_fractionalScale, _fractionalScaleListener, userData);
-            }
-        }
-
-        if (_platform.Viewporter != IntPtr.Zero)
-        {
-            _viewport = MarshalConstructor(_platform.Viewporter, WP_VIEWPORTER_GET_VIEWPORT,
-                WlProtocols.WpViewport, wl_proxy_get_version(_platform.Viewporter),
-                default, WlArgument.FromPointer(_wlSurface));
-        }
-
-        PixelSize pixelSize = WaylandGeometry.LogicalToPixelSize(_clientSize, _renderScale);
-        _surface = new WaylandSurface(_platform.Display, _platform.Shm, _wlSurface, pixelSize, _renderScale);
-
-        if (options.Backdrop != WindowBackdrop.None)
-            _ = ApplyBackdropCore(options.Backdrop, commit: false);
-        else if (_transparentBackground)
-            ClearOpaqueRegion();
-        if (options.Icon is { } icon)
-            ApplyToplevelIcon(icon);
-
-        if (options.State != WindowState.Normal)
-            SetWindowState(options.State);
-
-        MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
-        wl_display_flush(_platform.Display);
-
-        _accessibility = WaylandAccessibilityBridge.TryCreate(this, _platform.Dispatcher);
     }
 
     internal IntPtr WlSurface => _wlSurface;
@@ -557,10 +634,16 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
     public override void SetClientSize(Size size)
     {
         if (_closed || _wlSurface == IntPtr.Zero) return;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            PostClientSize(size);
+            return;
+        }
         UpdateScaleAndResize(new Size(Math.Max(1, size.Width), Math.Max(1, size.Height)), _renderScale);
-        MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
-        wl_display_flush(_platform.Display);
     }
+
+    void PostClientSize(Size size) => _platform.Dispatcher.Post(() => SetClientSize(size));
+
     public override double RenderScale => _renderScale;
     public override WindowState WindowState => _windowState;
     public override bool IsActive => _isActive;
@@ -592,18 +675,42 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
 
     public override void Show()
     {
-        if (_closed) return;
+        if (_closed || _visible) return;
         _visible = true;
-        MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
+        if (_remapping)
+        {
+            _remapping = false;
+            if (_xdgToplevel != IntPtr.Zero) RestoreToplevel();
+        }
+        RequestSurfaceCommit();
+        FlushPendingState();
         ScheduleInitialFrame();
         wl_display_flush(_platform.Display);
     }
 
     public override void Hide()
     {
-        if (_closed || _wlSurface == IntPtr.Zero) return;
+        if (!IsVisible) return;
         _visible = false;
+        _frameRequested = false;
+        // 首个缓冲区尚未提交时没有发生 unmap，保留已确认的 configure。
+        if (!_initial.Presented)
+        {
+            bool configured = _initial.Configured;
+            _initial.Reset();
+            if (configured) _initial.Configure();
+            return;
+        }
+        _remapping = true;
+        _remapState = _windowState;
+        _pendingConfigure = null;
         _initial.Reset();
+        _pending &= ~SurfaceChanges.Commit;
+        _appliedLayer = null;
+        if (_layerSurface != IntPtr.Zero) _pending |= SurfaceChanges.Layer;
+        _appliedConstraints = default;
+        if (_constraints != default) _pending |= SurfaceChanges.Constraints;
+        _surface.Suspend();
         if (_frameCallback != IntPtr.Zero)
         {
             wl_proxy_destroy(_frameCallback);
@@ -619,6 +726,7 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         if (_closed) return;
         _visible = false;
         _closed = true;
+        _platform.Screens.Changed -= OnOutputsChanged;
         _initial.Reset();
 
         // 解除父子 xdg_toplevel 引用，避免父窗先销毁时留下悬空 parent 指针
@@ -647,6 +755,16 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         _accessibility?.Dispose();
         _accessibility = null;
 
+        _platform.OnWindowClosed(this);
+        _surface.Dispose();
+        ReleaseSurface();
+        if (_selfHandle.IsAllocated) _selfHandle.Free();
+
+        Events?.OnClosed();
+    }
+
+    void ReleaseSurface()
+    {
         if (_frameCallback != IntPtr.Zero)
         {
             wl_proxy_destroy(_frameCallback);
@@ -654,13 +772,13 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         }
         if (_viewport != IntPtr.Zero) { MarshalDestroy(_viewport, WP_VIEWPORT_DESTROY); _viewport = IntPtr.Zero; }
         if (_fractionalScale != IntPtr.Zero) { MarshalDestroy(_fractionalScale, WP_FRACTIONAL_SCALE_V1_DESTROY); _fractionalScale = IntPtr.Zero; }
-        ReleaseBackgroundBlur(commit: false);
+        ReleaseBackgroundBlur();
         if (_toplevelIcon != IntPtr.Zero) { MarshalDestroy(_toplevelIcon, XDG_TOPLEVEL_ICON_V1_DESTROY); _toplevelIcon = IntPtr.Zero; }
         if (_iconShmBuffer != IntPtr.Zero) { MarshalDestroy(_iconShmBuffer, WL_BUFFER_DESTROY); _iconShmBuffer = IntPtr.Zero; }
         if (_decoration != IntPtr.Zero) { MarshalDestroy(_decoration, ZXDG_TOPLEVEL_DECORATION_V1_DESTROY); _decoration = IntPtr.Zero; }
         if (_xdgToplevel != IntPtr.Zero) { MarshalDestroy(_xdgToplevel, XDG_TOPLEVEL_DESTROY); _xdgToplevel = IntPtr.Zero; }
         if (_xdgSurface != IntPtr.Zero) { MarshalDestroy(_xdgSurface, XDG_SURFACE_DESTROY); _xdgSurface = IntPtr.Zero; }
-        _surface.Dispose();
+        DestroyLayerRole();
         if (_wlSurface != IntPtr.Zero) { MarshalDestroy(_wlSurface, WL_SURFACE_DESTROY); _wlSurface = IntPtr.Zero; }
 
         FreeTable(ref _surfaceListener);
@@ -669,16 +787,38 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         FreeTable(ref _decorationListener);
         FreeTable(ref _fractionalScaleListener);
         FreeTable(ref _frameCallbackListener);
+    }
 
-        if (_selfHandle.IsAllocated) _selfHandle.Free();
-
-        _platform.OnWindowClosed(this);
-        Events?.OnClosed();
+    // xdg_toplevel 在 unmap 后丢弃角色属性。wl_surface 自身的输入区域和 viewport 仍然有效。
+    void RestoreToplevel()
+    {
+        if (!string.IsNullOrEmpty(_title)) SendTitle(_title);
+        if (!string.IsNullOrEmpty(_appId)) SetAppId(_appId);
+        if (_parentWindow is { IsClosed: false } owner)
+            MarshalVoid(_xdgToplevel, XDG_TOPLEVEL_SET_PARENT, WlArgument.FromPointer(owner._xdgToplevel));
+        if (_toplevelIcon != IntPtr.Zero && _platform.ToplevelIconManager != IntPtr.Zero)
+            MarshalVoid(_platform.ToplevelIconManager, XDG_TOPLEVEL_ICON_MANAGER_V1_SET_ICON,
+                WlArgument.FromPointer(_xdgToplevel), WlArgument.FromPointer(_toplevelIcon));
+        if (_remapState != WindowState.Normal) SetWindowState(_remapState);
     }
 
     public override void SetTitle(string title)
     {
         if (_closed || _xdgToplevel == IntPtr.Zero) return;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            PostTitle(title);
+            return;
+        }
+        if (title == _title) return;
+        _title = title;
+        if (!_remapping) SendTitle(title);
+    }
+
+    void PostTitle(string title) => _platform.Dispatcher.Post(() => SetTitle(title));
+
+    void SendTitle(string title)
+    {
         byte[] bytes = Encoding.UTF8.GetBytes((title ?? string.Empty) + "\0");
         fixed (byte* p = bytes)
         {
@@ -699,6 +839,11 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
     public override void SetWindowState(WindowState state)
     {
         if (_closed || _xdgToplevel == IntPtr.Zero) return;
+        if (_remapping)
+        {
+            _remapState = state;
+            return;
+        }
         switch (state)
         {
             case WindowState.Minimized:
@@ -722,10 +867,22 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
 
     public override void RequestFrame()
     {
-        if (_closed || _wlSurface == IntPtr.Zero) return;
+        if (_closed) return;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            if (Interlocked.Exchange(ref _postedFrame, 1) == 0) _platform.Dispatcher.Post(DispatchFrameRequest);
+            return;
+        }
+        if (_wlSurface == IntPtr.Zero) return;
         _frameRequested = true;
         if (_initial.Presented) ArmFrameCallback();
         else ScheduleInitialFrame();
+    }
+
+    void DispatchFrameRequest()
+    {
+        Interlocked.Exchange(ref _postedFrame, 0);
+        RequestFrame();
     }
 
     public override void Invalidate(in Rect rect) => RequestFrame();
@@ -767,8 +924,7 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
             if (_frameCallbackListener == null)
                 _frameCallbackListener = AllocTable(1, FrameCallbackDoneEntry);
             wl_proxy_add_listener(_frameCallback, _frameCallbackListener, GCHandle.ToIntPtr(_selfHandle));
-            MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
-            wl_display_flush(_platform.Display);
+            RequestSurfaceCommit();
         }
     }
 
@@ -792,7 +948,10 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
     public bool IsMaximized => _windowState == WindowState.Maximized;
 
     public override WindowCapabilities Capabilities =>
+        _layerSurface != IntPtr.Zero ? LayerCapabilities :
         WindowCapabilities.MultipleWindows
+        | WindowCapabilities.HideWithoutDestroy
+        | WindowCapabilities.InputRegion
         | WindowCapabilities.ClientResizing
         | WindowCapabilities.WindowStates
         | WindowCapabilities.CustomChrome
@@ -805,198 +964,10 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         | (_platform.XdgActivation != IntPtr.Zero ? WindowCapabilities.UserAttention : WindowCapabilities.None);
 
     public override bool UsesClientSideDecorations =>
-        WaylandWindowChromeLogic.ResolveUsesClientSideDecorations(
+        _layerSurface == IntPtr.Zero && WaylandWindowChromeLogic.ResolveUsesClientSideDecorations(
             _decorations,
             _platform.DecorationManager != IntPtr.Zero,
             _configuredDecorationMode);
-
-    public override WindowBackdrop Backdrop => _backdrop;
-
-    public override bool SetBackdrop(WindowBackdrop backdrop)
-    {
-        if (_closed || _wlSurface == IntPtr.Zero) return false;
-        if (backdrop != WindowBackdrop.None && !_platform.SupportsBackgroundBlur) return false;
-        if (!_platform.Dispatcher.CheckAccess())
-        {
-            _platform.Dispatcher.Post(() => SetBackdrop(backdrop));
-            return true;
-        }
-        if (_backdrop == backdrop) return true;
-        return ApplyBackdropCore(backdrop, commit: true);
-    }
-
-    public override Thickness FrameShadowInsets => _frameShadowInsets;
-
-    public override bool SetFrameShadowInsets(Thickness insets)
-    {
-        if (_closed || _xdgSurface == IntPtr.Zero) return false;
-        if (!_platform.Dispatcher.CheckAccess())
-        {
-            _platform.Dispatcher.Post(() => SetFrameShadowInsets(insets));
-            return true;
-        }
-        _frameShadowInsets = insets;
-        ApplyWindowGeometry(commit: false);
-        if (_backdrop != WindowBackdrop.None)
-            _ = ApplyBackdropCore(_backdrop, commit: false);
-        else if (_hasExplicitOpaqueRegion && !_transparentBackground)
-            RestoreOpaqueRegion();
-        if (_wlSurface != IntPtr.Zero)
-        {
-            MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
-            wl_display_flush(_platform.Display);
-        }
-        return true;
-    }
-
-    void ClearOpaqueRegion()
-    {
-        if (_wlSurface == IntPtr.Zero) return;
-        _hasExplicitOpaqueRegion = false;
-        MarshalVoid(_wlSurface, WL_SURFACE_SET_OPAQUE_REGION, WlArgument.FromPointer(IntPtr.Zero));
-    }
-
-    void RestoreOpaqueRegion()
-    {
-        if (_wlSurface == IntPtr.Zero || _transparentBackground || _backdrop != WindowBackdrop.None) return;
-        IntPtr region = CreateFullSurfaceRegion();
-        if (region == IntPtr.Zero) return;
-        try
-        {
-            MarshalVoid(_wlSurface, WL_SURFACE_SET_OPAQUE_REGION, WlArgument.FromPointer(region));
-            _hasExplicitOpaqueRegion = true;
-        }
-        finally
-        {
-            MarshalDestroy(region, WL_REGION_DESTROY);
-        }
-    }
-
-    void ApplyWindowGeometry(bool commit)
-    {
-        if (_xdgSurface == IntPtr.Zero) return;
-        _hasExplicitWindowGeometry = true;
-        var (x, y, w, h) = WaylandWindowChromeLogic.ComputeWindowGeometry(_clientSize, _frameShadowInsets);
-        MarshalVoid(_xdgSurface, XDG_SURFACE_SET_WINDOW_GEOMETRY,
-            WlArgument.FromInt(x), WlArgument.FromInt(y),
-            WlArgument.FromInt(w), WlArgument.FromInt(h));
-        if (commit && _wlSurface != IntPtr.Zero)
-        {
-            MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
-            wl_display_flush(_platform.Display);
-        }
-    }
-
-    IntPtr CreateFullSurfaceRegion()
-    {
-        if (_platform.Compositor == IntPtr.Zero) return IntPtr.Zero;
-        IntPtr region = MarshalConstructor(_platform.Compositor, WL_COMPOSITOR_CREATE_REGION,
-            WlProtocols.WlRegion, wl_proxy_get_version(_platform.Compositor));
-        if (region == IntPtr.Zero) return IntPtr.Zero;
-        var (x, y, w, h) = WaylandWindowChromeLogic.ComputeWindowGeometry(_clientSize, _frameShadowInsets);
-        MarshalVoid(region, WL_REGION_ADD,
-            WlArgument.FromInt(x), WlArgument.FromInt(y),
-            WlArgument.FromInt(w), WlArgument.FromInt(h));
-        return region;
-    }
-
-    void ReleaseBackgroundBlur(bool commit)
-    {
-        if (_extBackgroundEffectSurface != IntPtr.Zero)
-        {
-            MarshalDestroy(_extBackgroundEffectSurface, EXT_BACKGROUND_EFFECT_SURFACE_V1_DESTROY);
-            _extBackgroundEffectSurface = IntPtr.Zero;
-        }
-        if (_kdeBlur != IntPtr.Zero)
-        {
-            if (_platform.KdeBlurManager != IntPtr.Zero && _wlSurface != IntPtr.Zero)
-                MarshalVoid(_platform.KdeBlurManager, ORG_KDE_KWIN_BLUR_MANAGER_UNSET, WlArgument.FromPointer(_wlSurface));
-            MarshalDestroy(_kdeBlur, ORG_KDE_KWIN_BLUR_RELEASE);
-            _kdeBlur = IntPtr.Zero;
-        }
-        if (commit && _wlSurface != IntPtr.Zero)
-        {
-            MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
-            wl_display_flush(_platform.Display);
-        }
-    }
-
-    bool ApplyBackdropCore(WindowBackdrop backdrop, bool commit)
-    {
-        var protocol = WaylandWindowChromeLogic.ResolveBlurProtocol(
-            backdrop,
-            _platform.SupportsExtBackgroundBlur,
-            _platform.KdeBlurManager != IntPtr.Zero);
-
-        if (backdrop == WindowBackdrop.None)
-        {
-            _backdrop = WindowBackdrop.None;
-            ReleaseBackgroundBlur(commit: false);
-            if (!_transparentBackground)
-                RestoreOpaqueRegion();
-            if (commit && _wlSurface != IntPtr.Zero)
-            {
-                MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
-                wl_display_flush(_platform.Display);
-            }
-            return true;
-        }
-
-        if (protocol == WaylandBlurProtocol.None)
-            return false;
-
-        ClearOpaqueRegion();
-        IntPtr region = CreateFullSurfaceRegion();
-        try
-        {
-            if (protocol == WaylandBlurProtocol.ExtBackgroundEffectV1)
-            {
-                if (_kdeBlur != IntPtr.Zero) ReleaseBackgroundBlur(commit: false);
-                if (_extBackgroundEffectSurface == IntPtr.Zero)
-                {
-                    _extBackgroundEffectSurface = MarshalConstructor(
-                        _platform.ExtBackgroundEffectManager,
-                        EXT_BACKGROUND_EFFECT_MANAGER_V1_GET_BACKGROUND_EFFECT,
-                        WlProtocols.ExtBackgroundEffectSurfaceV1,
-                        wl_proxy_get_version(_platform.ExtBackgroundEffectManager),
-                        default,
-                        WlArgument.FromPointer(_wlSurface));
-                }
-                if (_extBackgroundEffectSurface == IntPtr.Zero) return false;
-                MarshalVoid(_extBackgroundEffectSurface, EXT_BACKGROUND_EFFECT_SURFACE_V1_SET_BLUR_REGION,
-                    WlArgument.FromPointer(region));
-            }
-            else if (protocol == WaylandBlurProtocol.KdeKwinBlur)
-            {
-                if (_extBackgroundEffectSurface != IntPtr.Zero) ReleaseBackgroundBlur(commit: false);
-                if (_kdeBlur == IntPtr.Zero)
-                {
-                    _kdeBlur = MarshalConstructor(
-                        _platform.KdeBlurManager,
-                        ORG_KDE_KWIN_BLUR_MANAGER_CREATE,
-                        WlProtocols.OrgKdeKwinBlur,
-                        wl_proxy_get_version(_platform.KdeBlurManager),
-                        default,
-                        WlArgument.FromPointer(_wlSurface));
-                }
-                if (_kdeBlur == IntPtr.Zero) return false;
-                MarshalVoid(_kdeBlur, ORG_KDE_KWIN_BLUR_SET_REGION, WlArgument.FromPointer(region));
-                MarshalVoid(_kdeBlur, ORG_KDE_KWIN_BLUR_COMMIT);
-            }
-        }
-        finally
-        {
-            if (region != IntPtr.Zero) MarshalDestroy(region, WL_REGION_DESTROY);
-        }
-
-        _backdrop = backdrop;
-        if (commit && _wlSurface != IntPtr.Zero)
-        {
-            MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
-            wl_display_flush(_platform.Display);
-        }
-        return true;
-    }
 
     void ApplyToplevelIcon(Bitmap icon)
     {
@@ -1101,19 +1072,6 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         Activate();
     }
 
-    public override void SetSizeConstraints(double? minWidth, double? minHeight, double? maxWidth, double? maxHeight)
-    {
-        if (_closed || _xdgToplevel == IntPtr.Zero) return;
-        MarshalVoid(_xdgToplevel, XDG_TOPLEVEL_SET_MIN_SIZE,
-            WlArgument.FromInt((int)Math.Max(0, minWidth ?? 0)),
-            WlArgument.FromInt((int)Math.Max(0, minHeight ?? 0)));
-        MarshalVoid(_xdgToplevel, XDG_TOPLEVEL_SET_MAX_SIZE,
-            WlArgument.FromInt((int)Math.Max(0, maxWidth ?? 0)),
-            WlArgument.FromInt((int)Math.Max(0, maxHeight ?? 0)));
-        if (_wlSurface != IntPtr.Zero) MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
-        wl_display_flush(_platform.Display);
-    }
-
     public override bool BeginDragResize(WindowResizeEdge edge)
     {
         if (_closed || _xdgToplevel == IntPtr.Zero || _platform.Seat == IntPtr.Zero) return false;
@@ -1128,7 +1086,7 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
 
     public override void Activate()
     {
-        if (_closed || _wlSurface == IntPtr.Zero || _platform.XdgActivation == IntPtr.Zero) return;
+        if (_closed || _xdgToplevel == IntPtr.Zero || _platform.XdgActivation == IntPtr.Zero) return;
         IntPtr token = MarshalConstructor(_platform.XdgActivation, XDG_ACTIVATION_V1_GET_ACTIVATION_TOKEN,
             WlProtocols.XdgActivationTokenV1, wl_proxy_get_version(_platform.XdgActivation));
         if (token == IntPtr.Zero) return;
@@ -1214,7 +1172,7 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
 
     bool TryHandleNonClientPointerDown(in RawPointerEvent e)
     {
-        if (NonClientHitTest is not { } hitTest) return false;
+        if (_xdgToplevel == IntPtr.Zero || NonClientHitTest is not { } hitTest) return false;
         var region = hitTest(e.Position);
         if (e.ChangedButton == PointerButtons.Left)
         {
@@ -1274,38 +1232,48 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
     internal void DispatchGesture(in RawGestureEvent e) => (Events as IWindowGestureEvents)?.OnGesture(e);
     internal void DispatchKey(in RawKeyEvent e) => Events?.OnKey(e);
     internal void DispatchTextInput(string text) => Events?.OnTextInput(text);
-    internal void DispatchFocusChanged(bool focused) => Events?.OnFocusChanged(focused);
+    internal void DispatchFocusChanged(bool focused)
+    {
+        if (_layerSurface != IntPtr.Zero && _isActive != focused)
+        {
+            _isActive = focused;
+            (Events as IWindowLifecycleEvents)?.OnActivated(focused);
+        }
+        Events?.OnFocusChanged(focused);
+    }
+
+    PixelSize _viewportDestination;
+
+    void ApplyViewportDestination()
+    {
+        if (_viewport == IntPtr.Zero) return;
+        var destination = WaylandGeometry.LogicalToPixelSize(_clientSize, 1);
+        if (destination == _viewportDestination) return;
+        _viewportDestination = destination;
+        MarshalVoid(_viewport, WP_VIEWPORT_SET_DESTINATION,
+            WlArgument.FromInt(destination.Width), WlArgument.FromInt(destination.Height));
+        RequestSurfaceCommit();
+    }
 
     void UpdateScaleAndResize(Size newLogicalSize, double newScale)
     {
-        bool changed = newLogicalSize != _clientSize || Math.Abs(newScale - _renderScale) > 0.0001;
+        bool sizeChanged = newLogicalSize != _clientSize;
+        bool scaleChanged = Math.Abs(newScale - _renderScale) > 0.0001;
+        if (!sizeChanged && !scaleChanged) return;
         _clientSize = newLogicalSize;
         _renderScale = newScale;
+        bool integerScale = _viewport == IntPtr.Zero && _renderScale > 1 && wl_proxy_get_version(_wlSurface) >= 3;
+        _surface.BufferScale = integerScale ? (int)_renderScale : 1;
+        _surface.UpdateSize(WaylandGeometry.LogicalToPixelSize(_clientSize, _renderScale, integerScale), _renderScale);
 
-        PixelSize px = WaylandGeometry.LogicalToPixelSize(_clientSize, _renderScale);
-        _surface.UpdateSize(px, _renderScale);
-
-        if (_hasExplicitWindowGeometry || _frameShadowInsets != Thickness.Zero)
-            ApplyWindowGeometry(commit: false);
-        if (_backdrop != WindowBackdrop.None)
-            _ = ApplyBackdropCore(_backdrop, commit: false);
-        else if (_hasExplicitOpaqueRegion && !_transparentBackground)
-            RestoreOpaqueRegion();
-
-        if (_viewport != IntPtr.Zero)
+        if (sizeChanged)
         {
-            MarshalVoid(_viewport, WP_VIEWPORT_SET_DESTINATION,
-                WlArgument.FromInt(Math.Max(1, (int)Math.Round(_clientSize.Width))),
-                WlArgument.FromInt(Math.Max(1, (int)Math.Round(_clientSize.Height))));
+            if (_windowGeometry.HasValue || _backdrop != WindowBackdrop.None || _opaqueRegionSet)
+                _pending |= SurfaceChanges.Geometry;
+            if (_viewport != IntPtr.Zero) _pending |= SurfaceChanges.Viewport;
+            if (_layerSurface != IntPtr.Zero) _pending |= SurfaceChanges.Layer;
         }
-        else if (_wlSurface != IntPtr.Zero && wl_proxy_get_version(_wlSurface) >= 3)
-        {
-            int intScale = Math.Max(1, (int)Math.Round(_renderScale));
-            MarshalVoid(_wlSurface, WL_SURFACE_SET_BUFFER_SCALE, WlArgument.FromInt(intScale));
-        }
-
-        if (changed)
-            Events?.OnResized(_clientSize, _renderScale);
+        Events?.OnResized(_clientSize, _renderScale);
     }
 
     // ---------------------------------------------------------------- Wayland protocol callbacks
@@ -1314,35 +1282,41 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
     {
         if (_closed || _xdgSurface == IntPtr.Zero) return;
         MarshalVoid(_xdgSurface, XDG_SURFACE_ACK_CONFIGURE, WlArgument.FromUint(serial));
+        if (_remapping) return;
+
+        // xdg_surface.configure 结束一组原子状态更新。ack 之前不能让布局回调提交新尺寸的缓冲区。
+        if (_pendingConfigure is { } pending)
+        {
+            _pendingConfigure = null;
+            if (pending.State != _windowState)
+            {
+                _windowState = pending.State;
+                (Events as IWindowStateEvents)?.OnWindowStateChanged(_windowState);
+            }
+            if (pending.Activated != _isActive)
+            {
+                _isActive = pending.Activated;
+                (Events as IWindowLifecycleEvents)?.OnActivated(_isActive);
+            }
+            var size = new Size(
+                pending.Width > 0 ? pending.Width : _clientSize.Width,
+                pending.Height > 0 ? pending.Height : _clientSize.Height);
+            if (pending.Resizing && size != _clientSize)
+                (Events as IWindowUserResizeEvents)?.OnUserResize();
+            if (_closed || _remapping) return;
+            UpdateScaleAndResize(size, _renderScale);
+        }
         _initial.Configure();
         ScheduleInitialFrame();
     }
 
     void OnXdgToplevelConfigure(int width, int height, WlArray* states)
     {
-        if (_closed) return;
-        Size newSize = width > 0 && height > 0 ? new Size(width, height) : _clientSize;
-        bool resizing = false;
-        if (states != null)
-        {
-            var (ws, activated, rs) = WaylandGeometry.ParseToplevelStates(states->AsUInt32Span());
-            resizing = rs;
-            if (ws != _windowState)
-            {
-                _windowState = ws;
-                (Events as IWindowStateEvents)?.OnWindowStateChanged(ws);
-            }
-            if (activated != _isActive)
-            {
-                _isActive = activated;
-                (Events as IWindowLifecycleEvents)?.OnActivated(activated);
-            }
-        }
-        // resizing 状态位是 xdg-shell 对「用户正在交互式拖动边框」的显式标记：
-        // 尺寸随拖动变化时报告「用户手动调整」，SizeToContent 停止跟随（WPF 语义）。
-        if (resizing && newSize != _clientSize)
-            (Events as IWindowUserResizeEvents)?.OnUserResize();
-        UpdateScaleAndResize(newSize, _renderScale);
+        if (!IsVisible) return;
+        var (state, activated, resizing) = states == null
+            ? (_windowState, _isActive, false)
+            : WaylandGeometry.ParseToplevelStates(states->AsUInt32Span());
+        _pendingConfigure = (width, height, state, activated, resizing);
     }
 
     void OnXdgToplevelClose()
@@ -1352,11 +1326,46 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         Close();
     }
 
+    internal WaylandOutputState? CurrentOutput =>
+        _layerOutput ?? (_enteredOutputs.Count > 0 ? _enteredOutputs[^1] : null);
+
+    void OnSurfaceOutput(IntPtr proxy, bool entered)
+    {
+        if (_closed || _platform.FindOutput(proxy) is not { } output) return;
+        if (entered)
+        {
+            if (_enteredOutputs.Contains(output)) return;
+            _enteredOutputs.Add(output);
+            if (_layerSurface != IntPtr.Zero) _lastLayerOutput = output;
+        }
+        else if (!_enteredOutputs.Remove(output)) return;
+        UpdateOutputScale();
+    }
+
+    void OnOutputsChanged()
+    {
+        for (int i = _enteredOutputs.Count - 1; i >= 0; i--)
+            if (_enteredOutputs[i].Handle == IntPtr.Zero) _enteredOutputs.RemoveAt(i);
+        var layerOutput = _outputChangeQueued ? _pendingOutput : _layerOutput ?? _lastLayerOutput;
+        if (layerOutput?.Handle == IntPtr.Zero && _layerSurface != IntPtr.Zero)
+            QueueLayerOutput(null);
+        UpdateOutputScale();
+    }
+
+    void UpdateOutputScale()
+    {
+        if (_closed || _fractionalScaleFactor > 0 || _preferredScale > 0 || _enteredOutputs.Count == 0) return;
+        int scale = 1;
+        foreach (var output in _enteredOutputs) scale = Math.Max(scale, output.Scale);
+        if (_viewport != IntPtr.Zero || wl_proxy_get_version(_wlSurface) >= 3)
+            UpdateScaleAndResize(_clientSize, scale);
+    }
+
     void OnPreferredScale(int scale)
     {
-        _integerScale = Math.Max(1, scale);
-        if (_fractionalScaleFactor == 0)
-            UpdateScaleAndResize(_clientSize, _integerScale);
+        if (_closed || scale <= 0) return;
+        _preferredScale = scale;
+        if (_fractionalScaleFactor == 0) UpdateScaleAndResize(_clientSize, scale);
     }
 
     void OnFractionalScale(uint scale120)
@@ -1365,20 +1374,20 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         UpdateScaleAndResize(_clientSize, _fractionalScaleFactor);
     }
 
-    void OnFrameDone(uint callbackTimeMs)
+    void OnFrameDone(IntPtr callback)
     {
-        if (_frameCallback != IntPtr.Zero)
-        {
-            wl_proxy_destroy(_frameCallback);
-            _frameCallback = IntPtr.Zero;
-        }
-        if (_closed) return;
-        if (_frameRequested)
-        {
-            _frameRequested = false;
-            Events?.OnFrame(MonotonicTime());
-            if (_frameRequested) ArmFrameCallback();
-        }
+        if (_frameCallback != callback) return;
+        wl_proxy_destroy(callback);
+        _frameCallback = IntPtr.Zero;
+        if (IsVisible && _frameRequested) _platform.QueueFrame(this);
+    }
+
+    internal void DispatchFrame()
+    {
+        if (!IsVisible || !_frameRequested || !_initial.Presented) return;
+        _frameRequested = false;
+        Events?.OnFrame(MonotonicTime());
+        if (_frameRequested) ArmFrameCallback();
     }
 
     // ---------------------------------------------------------------- Listener vtable plumbing
@@ -1399,8 +1408,8 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         if (table != null) { Marshal.FreeHGlobal((IntPtr)table); table = null; }
     }
 
-    static void SurfaceEnterImpl(IntPtr data, IntPtr surface, IntPtr output) { }
-    static void SurfaceLeaveImpl(IntPtr data, IntPtr surface, IntPtr output) { }
+    static void SurfaceEnterImpl(IntPtr data, IntPtr surface, IntPtr output) => FromUserData(data)?.OnSurfaceOutput(output, true);
+    static void SurfaceLeaveImpl(IntPtr data, IntPtr surface, IntPtr output) => FromUserData(data)?.OnSurfaceOutput(output, false);
     static void SurfacePreferredScaleImpl(IntPtr data, IntPtr surface, int factor) => FromUserData(data)?.OnPreferredScale(factor);
     static void SurfacePreferredTransformImpl(IntPtr data, IntPtr surface, uint transform) { }
     static void XdgSurfaceConfigureImpl(IntPtr data, IntPtr xdgSurface, uint serial) => FromUserData(data)?.OnXdgSurfaceConfigure(serial);
@@ -1410,7 +1419,7 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
     static void XdgToplevelWmCapabilitiesImpl(IntPtr data, IntPtr toplevel, WlArray* caps) { }
     static void DecorationConfigureImpl(IntPtr data, IntPtr decoration, uint mode) => FromUserData(data)?.OnDecorationConfigure(mode);
     static void FractionalScalePreferredImpl(IntPtr data, IntPtr frac, uint scale) => FromUserData(data)?.OnFractionalScale(scale);
-    static void FrameCallbackDoneImpl(IntPtr data, IntPtr cb, uint time) => FromUserData(data)?.OnFrameDone(time);
+    static void FrameCallbackDoneImpl(IntPtr data, IntPtr cb, uint time) => FromUserData(data)?.OnFrameDone(cb);
 
 #if NET8_0_OR_GREATER
     [UnmanagedCallersOnly] static void SurfaceEnterCb(IntPtr d, IntPtr s, IntPtr o) => SurfaceEnterImpl(d, s, o);

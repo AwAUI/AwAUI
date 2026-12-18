@@ -284,6 +284,7 @@ internal static class Scenario
 
             Program.Section("3. synthesised pointer and keyboard input (XTest)");
             CheckInput();
+            CheckDesktopLayer();
 
             Program.Section("4. resize");
             CheckResize();
@@ -436,6 +437,53 @@ internal static class Scenario
         Program.Check(s_events.LastKey == PhysicalKey.KeyA, "3.7 the key is translated to PhysicalKey.KeyA", s_events.LastKey.ToString());
     }
 
+    static void CheckDesktopLayer()
+    {
+        var overlayEvents = new SmokeEvents();
+        NativeSmoke.XTranslateCoordinates(s_display, s_window.Handle, NativeSmoke.XDefaultRootWindow(s_display),
+            0, 0, out int x, out int y, out _);
+        double scale = s_window.RenderScale;
+        var overlay = Ui(() =>
+        {
+            var window = Program.NewWindow(new WindowOptions
+            {
+                Title = "AwAUI X11 overlay",
+                Size = new Size(200, 140),
+                Position = new Point((float)(x / scale), (float)(y / scale)),
+                DesktopLayer = new DesktopLayerOptions(),
+                InputRegion = new WindowInputRegion(new Rect(60, 40, 32, 32)),
+            });
+            s_windows.Add(window);
+            window.Events = overlayEvents;
+            window.Show();
+            return window;
+        });
+        Program.Check(WaitFor(() => Ui(() => overlay.IsVisible), 3000), "3.8 desktop window mapped");
+        Program.Check(overlay.Capabilities.HasFlag(WindowCapabilities.DesktopLayer)
+            && !s_window.Capabilities.HasFlag(WindowCapabilities.DesktopLayer), "3.9 layer role is opt-in");
+        bool input = overlay.Capabilities.HasFlag(WindowCapabilities.InputRegion);
+        Program.Check(input, "3.10 X Shape input is available");
+        if (!input) return;
+
+        void Click(int left, int top, SmokeEvents target, string description)
+        {
+            int before = target.PointerPressed;
+            NativeSmoke.XTestFakeMotionEvent(s_display, -1, x + (int)(left * scale), y + (int)(top * scale), 0);
+            NativeSmoke.XTestFakeButtonEvent(s_display, 1, 1, 0);
+            NativeSmoke.XTestFakeButtonEvent(s_display, 1, 0, 0);
+            NativeSmoke.XSync(s_display, 0);
+            Program.Check(WaitFor(() => target.PointerPressed == before + 1, 2000), description);
+        }
+
+        Click(20, 20, s_events, "3.11 outside the input region reaches the underlying window");
+        Click(75, 55, overlayEvents, "3.12 inside the input region reaches the overlay");
+        Ui(() => overlay.SetInputRegion(WindowInputRegion.Empty));
+        Click(75, 55, s_events, "3.13 an empty region passes all input through");
+        Ui(() => overlay.SetInputRegion(null));
+        Click(20, 20, overlayEvents, "3.14 null restores the default region");
+        Ui(() => overlay.Close());
+    }
+
     // ------------------------------------------------------------------ 4
 
     static void CheckResize()
@@ -553,11 +601,11 @@ internal static class Scenario
 
     static void CloseEverything()
     {
-        foreach (var window in s_windows.ToArray())
+        // 关闭最后一个窗口会退出消息循环，故在同一个 UI 回调内清理剩余窗口。
+        Ui(() =>
         {
-            var w = window;
-            try { Ui(() => w.Close()); } catch { }
-        }
+            foreach (var window in s_windows) window.Close();
+        });
         s_windows.Clear();
     }
 

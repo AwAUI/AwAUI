@@ -247,6 +247,28 @@ public sealed class Window
     public bool UsesClientSideDecorations =>
         _host?.Window.UsesClientSideDecorations ?? (Options.Decorations != WindowDecorations.System);
 
+    /// <summary>合成器背景材质区域圆角半径，单位为逻辑像素。</summary>
+    public double BackdropCornerRadius
+    {
+        get => Options.BackdropCornerRadius;
+        set
+        {
+            Options.BackdropCornerRadius = value;
+            _host?.Window.SetBackdropCornerRadius(value);
+        }
+    }
+
+    /// <summary>系统级输入区域，null 恢复默认。支持情况见 <see cref="WindowCapabilities.InputRegion"/>。</summary>
+    public WindowInputRegion? InputRegion
+    {
+        get => Options.InputRegion;
+        set
+        {
+            Options.InputRegion = value;
+            _host?.Window.SetInputRegion(value);
+        }
+    }
+
     /// <summary>
     /// 客户端自绘阴影的外围逻辑内边距（Wayland <c>xdg_surface.set_window_geometry</c> / X11 <c>_GTK_FRAME_EXTENTS</c>）。
     /// </summary>

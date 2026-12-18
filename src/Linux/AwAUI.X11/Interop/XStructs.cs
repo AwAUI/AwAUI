@@ -124,6 +124,19 @@ internal struct XExposeEvent
     public int count;           // 56
 }
 
+/// <summary>XMapEvent（MapNotify，56 字节）。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct XMapEvent
+{
+    public int type;
+    public ulong serial;
+    public int send_event;
+    public IntPtr display;
+    public ulong @event;
+    public ulong window;
+    public int override_redirect;
+}
+
 /// <summary>XConfigureEvent（ConfigureNotify，88 字节）。注意第 32 字节处是 event，窗口在 40。</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct XConfigureEvent
@@ -170,6 +183,7 @@ internal struct XEvent
     [FieldOffset(0)] public XCrossingEvent xcrossing;
     [FieldOffset(0)] public XFocusChangeEvent xfocus;
     [FieldOffset(0)] public XExposeEvent xexpose;
+    [FieldOffset(0)] public XMapEvent xmap;
     [FieldOffset(0)] public XConfigureEvent xconfigure;
     [FieldOffset(0)] public XClientMessageEvent xclient;
     [FieldOffset(0)] public XSelectionRequestEvent xselectionrequest;

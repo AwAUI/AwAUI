@@ -68,6 +68,12 @@ public enum WindowCapabilities
     /// <summary>支持按窗口独立覆写原生外框与系统材质的浅色 / 深色外观（<see cref="WindowOptions.Theme"/> / <see cref="WindowImpl.SetTheme"/>，如 Win10/11 <c>DWMWA_USE_IMMERSIVE_DARK_MODE</c> 与 macOS <c>NSWindow.appearance</c>）。</summary>
     WindowThemeOverride = 1 << 18,
 
+    /// <summary>系统级整窗穿透和局部命中区域。</summary>
+    InputRegion = 1 << 19,
+
+    /// <summary>窗口由桌面合成器的独立层承载。</summary>
+    DesktopLayer = 1 << 20,
+
     /// <summary>常规桌面窗口的常见能力集合（不含透明背景、不抢焦点、系统材质等按平台/合成器决定的项）。</summary>
     StandardDesktop = MultipleWindows | ClientPositioning | ClientResizing | WindowStates
         | Topmost | CustomChrome | InteractiveResize | WindowOwnership | SystemModal | HideWithoutDestroy | UserAttention,

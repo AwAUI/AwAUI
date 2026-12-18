@@ -41,6 +41,7 @@ public sealed class GlesSwapchain : GpuSwapchain
         _boundNativeWindow = boundNativeWindow;
         _eglSurface = eglSurface;
         _size = size;
+        surface.Releasing += ReleaseWindowSurface;
     }
 
     /// <summary>为本表面创建交换链；表面不提供本设备能用的原生窗口时抛 <see cref="NotSupportedException"/>。</summary>
@@ -360,15 +361,22 @@ public sealed class GlesSwapchain : GpuSwapchain
 
     protected override void Release()
     {
+        _surface.Releasing -= ReleaseWindowSurface;
         _capture?.Dispose();
         _capture = null;
         _texture?.Dispose();
         _texture = null;
+        ReleaseWindowSurface();
+        GC.KeepAlive(_device);
+    }
+
+    void ReleaseWindowSurface()
+    {
+        _boundNativeWindow = IntPtr.Zero;
         if (_eglSurface != IntPtr.Zero && !_device.Disposed)
         {
             _device.Egl.DestroySurface(_eglDisplay, _eglSurface);
             _eglSurface = IntPtr.Zero;
         }
-        GC.KeepAlive(_device);
     }
 }

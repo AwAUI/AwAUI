@@ -254,7 +254,7 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     internal HeadlessWindow(HeadlessPlatform platform, WindowOptions options, double scale)
     {
         _platform = platform;
-        Options = Clone(options);
+        Options = options.Clone();
         Owner = options.Owner;
         IsModal = options.IsModal;
         TransparentBackground = options.TransparentBackground;
@@ -805,38 +805,6 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     }
 
     // ------------------------------------------------------------ WindowOptions 应用
-
-    static WindowOptions Clone(WindowOptions options) => new()
-    {
-        Title = options.Title,
-        Size = options.Size,
-        Resizable = options.Resizable,
-        Position = options.Position,
-        StartupLocation = options.StartupLocation,
-        State = options.State,
-        Topmost = options.Topmost,
-        MinWidth = options.MinWidth,
-        MinHeight = options.MinHeight,
-        MaxWidth = options.MaxWidth,
-        MaxHeight = options.MaxHeight,
-        Icon = options.Icon,
-        ShowInTaskbar = options.ShowInTaskbar,
-        ShowActivated = options.ShowActivated,
-        CanActivate = options.CanActivate,
-        SizeToContent = options.SizeToContent,
-        Decorations = options.Decorations,
-        Owner = options.Owner,
-        IsModal = options.IsModal,
-        TransparentBackground = options.TransparentBackground,
-        Backdrop = options.Backdrop,
-        CornerPreference = options.CornerPreference,
-        Theme = options.Theme,
-        BorderColor = options.BorderColor,
-        TitleBarColor = options.TitleBarColor,
-        TitleBarTextColor = options.TitleBarTextColor,
-        TextAntialiasing = options.TextAntialiasing,
-        AppId = options.AppId,
-    };
 
     static Size ApplySizeConstraints(Size size, WindowOptions options)
     {

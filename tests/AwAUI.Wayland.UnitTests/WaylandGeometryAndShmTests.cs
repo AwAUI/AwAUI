@@ -16,6 +16,8 @@ public class WaylandGeometryAndShmTests
     }
 
     [Theory]
+    [InlineData(802, 610, 1.25, 1003, 763)]
+    [InlineData(803, 601, 1.5, 1205, 902)]
     [InlineData(800, 600, 1.0, 800, 600)]
     [InlineData(800, 600, 1.5, 1200, 900)]
     [InlineData(100, 100, 1.25, 125, 125)]
@@ -25,6 +27,14 @@ public class WaylandGeometryAndShmTests
     {
         var px = WaylandGeometry.LogicalToPixelSize(new Size(lw, lh), scale);
         Assert.Equal(new PixelSize(pw, ph), px);
+    }
+
+    [Fact]
+    public void Without_viewporter_round_logical_size_before_applying_integer_scale()
+    {
+        var size = new Size(640.5f, 136.25f);
+        Assert.Equal(new PixelSize(1282, 272), WaylandGeometry.LogicalToPixelSize(size, 2, integerBufferScale: true));
+        Assert.Equal(new PixelSize(1281, 273), WaylandGeometry.LogicalToPixelSize(size, 2));
     }
 
     [Fact]

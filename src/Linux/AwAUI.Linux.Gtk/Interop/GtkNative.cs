@@ -75,6 +75,23 @@ internal static unsafe partial class GtkNative
     public static delegate* unmanaged[Cdecl]<IntPtr, void> gtk_widget_show_all;
     public static delegate* unmanaged[Cdecl]<IntPtr, void> gtk_widget_queue_draw;
     public static delegate* unmanaged[Cdecl]<IntPtr, int> gtk_widget_get_scale_factor;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, uint> gtk_widget_add_tick_callback;
+    public static delegate* unmanaged[Cdecl]<IntPtr, uint, void> gtk_widget_remove_tick_callback;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> gtk_native_get_surface;
+    public static delegate* unmanaged[Cdecl]<IntPtr, double> gdk_surface_get_scale;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> gdk_surface_set_input_region;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int, int, void> gdk_window_input_shape_combine_region;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int, int, int*, int*, int> gtk_widget_translate_coordinates;
+    public static delegate* unmanaged[Cdecl]<IntPtr> cairo_region_create;
+    public static delegate* unmanaged[Cdecl]<IntPtr, PixelRect*, int> cairo_region_union_rectangle;
+    public static delegate* unmanaged[Cdecl]<IntPtr, void> cairo_region_destroy;
+
+    public static bool SupportsInputRegion =>
+        gtk_widget_queue_draw != null && cairo_region_create != null && cairo_region_union_rectangle != null && cairo_region_destroy != null
+        && (Version == GtkApiVersion.Gtk4
+            ? gtk_native_get_surface != null && gtk_native_get_surface_transform != null
+                && gtk_widget_compute_point != null && gdk_surface_set_input_region != null
+            : gtk_widget_get_window != null && gtk_widget_translate_coordinates != null && gdk_window_input_shape_combine_region != null);
     public static delegate* unmanaged[Cdecl]<IntPtr, int> gtk_widget_get_width;
     public static delegate* unmanaged[Cdecl]<IntPtr, int> gtk_widget_get_height;
     public static delegate* unmanaged[Cdecl]<IntPtr, int, void> gtk_widget_set_overflow;
@@ -128,6 +145,7 @@ internal static unsafe partial class GtkNative
             return false;
         if (gtk_window_set_title == null || gtk_window_set_default_size == null || gtk_window_present == null
             || gtk_overlay_new == null || gtk_overlay_add_overlay == null || gtk_fixed_new == null
+            || gtk_widget_add_tick_callback == null || gtk_widget_remove_tick_callback == null
             || gtk_drawing_area_new == null || gtk_widget_set_size_request == null || gtk_widget_set_visible == null)
             return false;
         return Version == GtkApiVersion.Gtk4
@@ -157,10 +175,15 @@ internal static unsafe partial class GtkNative
         gtk_widget_set_size_request = (delegate* unmanaged[Cdecl]<IntPtr, int, int, void>)Sym(s_gtkLib, "gtk_widget_set_size_request");
         gtk_widget_set_visible = (delegate* unmanaged[Cdecl]<IntPtr, int, void>)Sym(s_gtkLib, "gtk_widget_set_visible");
         gtk_widget_queue_draw = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_gtkLib, "gtk_widget_queue_draw");
+        gtk_widget_add_tick_callback = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, uint>)Sym(s_gtkLib, "gtk_widget_add_tick_callback");
+        gtk_widget_remove_tick_callback = (delegate* unmanaged[Cdecl]<IntPtr, uint, void>)Sym(s_gtkLib, "gtk_widget_remove_tick_callback");
         gtk_widget_get_scale_factor = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_gtkLib, "gtk_widget_get_scale_factor");
 
         if (Version == GtkApiVersion.Gtk4)
         {
+            gtk_native_get_surface = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_gtkLib, "gtk_native_get_surface");
+            gdk_surface_set_input_region = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)Sym(s_gtkLib, "gdk_surface_set_input_region");
+            gdk_surface_get_scale = (delegate* unmanaged[Cdecl]<IntPtr, double>)Sym(s_gtkLib, "gdk_surface_get_scale");
             gtk_init_check_v4 = (delegate* unmanaged[Cdecl]<int>)Sym(s_gtkLib, "gtk_init_check");
             gtk_window_new_v4 = (delegate* unmanaged[Cdecl]<IntPtr>)Sym(s_gtkLib, "gtk_window_new");
             gtk_window_destroy = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_gtkLib, "gtk_window_destroy");
@@ -177,6 +200,8 @@ internal static unsafe partial class GtkNative
         else
         {
             gtk_init_check_v3 = (delegate* unmanaged[Cdecl]<int*, IntPtr*, int>)Sym(s_gtkLib, "gtk_init_check");
+            gtk_widget_translate_coordinates = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int, int, int*, int*, int>)Sym(s_gtkLib, "gtk_widget_translate_coordinates");
+            gdk_window_input_shape_combine_region = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int, int, void>)Sym(s_gtkLib, "gdk_window_input_shape_combine_region");
             gtk_window_new_v3 = (delegate* unmanaged[Cdecl]<int, IntPtr>)Sym(s_gtkLib, "gtk_window_new");
             gtk_widget_destroy = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_gtkLib, "gtk_widget_destroy");
             gtk_container_add = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)Sym(s_gtkLib, "gtk_container_add");
@@ -192,6 +217,9 @@ internal static unsafe partial class GtkNative
             cairo_scale = (delegate* unmanaged[Cdecl]<IntPtr, double, double, void>)Sym(s_cairoLib, "cairo_scale");
             cairo_set_source_surface = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, double, double, void>)Sym(s_cairoLib, "cairo_set_source_surface");
             cairo_paint = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_cairoLib, "cairo_paint");
+            cairo_region_create = (delegate* unmanaged[Cdecl]<IntPtr>)Sym(s_cairoLib, "cairo_region_create");
+            cairo_region_union_rectangle = (delegate* unmanaged[Cdecl]<IntPtr, PixelRect*, int>)Sym(s_cairoLib, "cairo_region_union_rectangle");
+            cairo_region_destroy = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_cairoLib, "cairo_region_destroy");
             cairo_surface_destroy = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_cairoLib, "cairo_surface_destroy");
         }
     }
