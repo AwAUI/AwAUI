@@ -92,7 +92,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     WaylandClipboard? _clipboard;
     WaylandDragDropManager? _dragDrop;
     WaylandDragSource? _activeDragSource;
-    WaylandTrayIconProvider? _trayProvider;
+    LinuxSniTrayIconProvider? _trayProvider;
     LinuxStorageProvider? _storageProvider;
     LinuxDBusNotificationService? _notifications;
     WaylandWindow? _pointerFocus;
@@ -301,7 +301,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         if (_trayProvider is T tray) return tray;
         if (typeof(T) == typeof(TrayIconProvider))
         {
-            _trayProvider ??= new WaylandTrayIconProvider(this);
+            _trayProvider ??= new LinuxSniTrayIconProvider(Dispatcher);
             return (T)(object)_trayProvider;
         }
         if (typeof(T) == typeof(StorageProvider))

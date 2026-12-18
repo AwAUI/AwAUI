@@ -23,6 +23,7 @@
     <Compile Include="../Shared/LinuxLaunchRules.cs" Link="Shared/LinuxLaunchRules.cs" />
     <Compile Include="../Shared/LinuxLauncher.cs" Link="Shared/LinuxLauncher.cs" />
     <Compile Include="../Shared/LinuxPortalSettings.cs" Link="Shared/LinuxPortalSettings.cs" />
+    <Compile Include="../Shared/LinuxSniTrayIcon.cs" Link="Shared/LinuxSniTrayIcon.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
