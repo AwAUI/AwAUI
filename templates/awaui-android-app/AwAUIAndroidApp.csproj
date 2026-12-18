@@ -18,10 +18,9 @@
 
   <ItemGroup>
     <!-- 发布到 NuGet 的标准包引用 -->
-    <PackageReference Include="AwAUI" Version="__AWAUI_VERSION__" />
+    <!-- 入口包：AwAUI 运行时 + Android 平台 + OpenGL ES 渲染器 + 构建器 -->
+    <PackageReference Include="AwAUI.Android.App" Version="__AWAUI_VERSION__" />
     <PackageReference Include="AwAUI.Markup" Version="__AWAUI_VERSION__" />
-    <PackageReference Include="AwAUI.Android" Version="__AWAUI_VERSION__" />
-    <PackageReference Include="AwAUI.Rhi.Gles" Version="__AWAUI_VERSION__" />
   </ItemGroup>
 
   <!--
@@ -36,6 +35,9 @@
       <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
       <ProjectReference Include="../../src/AwAUI.UI/AwAUI.UI.csproj" />
       <ProjectReference Include="../../src/Mobile/AwAUI.Android/AwAUI.Android.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Hosting/AwAUI.Hosting.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Themes.Fluent/AwAUI.Themes.Fluent.csproj" />
+      <ProjectReference Include="../../src/Mobile/AwAUI.Android.App/AwAUI.Android.App.csproj" />
       <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />
     </ItemGroup>
   -->

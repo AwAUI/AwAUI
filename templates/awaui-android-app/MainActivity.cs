@@ -1,20 +1,15 @@
-using System;
 using Android.App;
 using Android.Content.PM;
-using Android.OS;
 using AwAUI;
 using AwAUI.Android;
-using AwAUI.Graphics;
 using AwAUI.Platform;
-using AwAUI.Rhi.Gles;
-using AwAUI.Text;
 using AwAUI.UI;
 
 namespace AwAUIAndroidApp;
 
 /// <summary>
-/// Android 主入口 Activity：继承 <see cref="AwAUIAndroidActivity"/> 自动接管生命周期、安全区、
-/// 返回键与配置变更，并在 <see cref="OnAttachPlatform"/> 中装配 <see cref="GlesRenderer"/> 与 <see cref="AwApp.CreateHost"/>。
+/// Android 主入口 Activity：<see cref="AwAUIActivity"/> 接管生命周期、安全区、返回键与配置变更，
+/// 默认 OpenGL ES GPU 渲染（不可用时自动回退软件渲染）、系统字体与 Fluent 主题。
 /// </summary>
 [Activity(
     Label = "AwAUIAndroidApp",
@@ -27,47 +22,15 @@ namespace AwAUIAndroidApp;
         | ConfigChanges.ScreenLayout
         | ConfigChanges.UiMode
         | ConfigChanges.FontScale)]
-public sealed class MainActivity : AwAUIAndroidActivity
+public sealed class MainActivity : AwAUIActivity
 {
-    protected override IDisposable? OnAttachPlatform(AndroidPlatform platform, Bundle? savedInstanceState)
-    {
-        RenderBackend renderer = GlesRenderer.Create(preferGpu: true);
-        platform.GetService<ISystemBarsService>()?.SetStatusBarStyle(SystemBarStyle.LightContent);
+    // 页面用平台服务做触觉反馈与状态栏切换，所以从上下文取平台
+    protected override Node CreateMainView(AppHostContext context) =>
+        new MainPage(context.Platform, context.Renderer.Name);
 
-        var fonts = new FontCollection { SystemFonts = SystemFonts.Default };
-        var textEngine = new DefaultTextEngine(fonts);
-
-        var options = new WindowOptions
-        {
-            Title = "AwAUIAndroidApp",
-        };
-
-        var root = new MainPage(platform, renderer.Name);
-        UIHost host = AwApp.CreateHost(platform, options, renderer, textEngine, root, MainPage.Styles);
-        host.ClearColor = new Color(15, 23, 42, 255);
-        host.RequestFrame();
-
-        return new AppSession(host, renderer);
-    }
-
-    sealed class AppSession : IDisposable
-    {
-        readonly UIHost _host;
-        readonly RenderBackend _renderer;
-        bool _disposed;
-
-        public AppSession(UIHost host, RenderBackend renderer)
-        {
-            _host = host;
-            _renderer = renderer;
-        }
-
-        public void Dispose()
-        {
-            if (_disposed) return;
-            _disposed = true;
-            _host.Dispose();
-            _renderer.Dispose();
-        }
-    }
+    protected override void Configure(AndroidAppBuilder builder) =>
+        builder
+            .UseStyleSheet(MainPage.Styles)
+            .ConfigurePlatform(platform => platform.GetService<ISystemBarsService>()?.SetStatusBarStyle(SystemBarStyle.LightContent))
+            .ConfigureHost(host => host.ClearColor = new Color(15, 23, 42, 255));
 }

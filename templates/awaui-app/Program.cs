@@ -48,23 +48,13 @@ public sealed class App : Application
     }
 
 //#endif
-    public override void OnFrameworkInitializationCompleted()
+    // 主视图：桌面端放进主窗口，浏览器 / 移动端直接作为整个视图
+    protected override Node CreateMainView() => new MainPage();
+
+    // 只在桌面端生效；窗口默认居中
+    protected override void ConfigureMainWindow(WindowOptions options)
     {
-        switch (Lifetime)
-        {
-            case DesktopApplicationLifetime desktop:
-                desktop.MainWindow = new Window(new WindowOptions
-                {
-                    Title = "AwAUIApp",
-                    Size = new Size(920, 620),
-                })
-                {
-                    Content = new MainPage(),
-                };
-                break;
-            case SingleViewApplicationLifetime singleView:
-                singleView.MainView = new MainPage();
-                break;
-        }
+        options.Title = "AwAUIApp";
+        options.Size = new Size(920, 620);
     }
 }

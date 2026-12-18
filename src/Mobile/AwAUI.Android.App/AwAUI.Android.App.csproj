@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Android 应用的单一入口包：AwAUI 元包 + Android 平台 + OpenGL ES 渲染器 + AwAUIActivity / AndroidAppBuilder。
+    与 AwAUI.Android 一样只面向 net10.0-android（不导入 TargetFrameworks.props / Polyfills.props）。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>24</SupportedOSPlatformVersion>
+    <RootNamespace>AwAUI.Android</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <Description>AwAUI Android application entry package: the AwAUI runtime, the Android platform, the OpenGL ES renderer, AwAUIActivity and AndroidAppBuilder.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI/AwAUI.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../AwAUI.Android/AwAUI.Android.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../../Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" PrivateAssets="none" IncludeAssets="all" />
+  </ItemGroup>
+</Project>

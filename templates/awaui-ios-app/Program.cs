@@ -1,65 +1,20 @@
-using System;
 using AwAUI;
-using AwAUI.Graphics;
-using AwAUI.Graphics.Text;
 using AwAUI.iOS;
 using AwAUI.Platform;
-using AwAUI.Rhi.Metal;
-using AwAUI.Text;
-using AwAUI.UI;
 
 namespace AwAUIIosApp;
 
 /// <summary>
-/// iOS 应用入口（组合根）：使用 <see cref="IosApplication.Run"/> 启动 UIKit 消息循环，
-/// 并在场景/应用就绪后装配 <see cref="IosPlatform"/>、<see cref="MetalRenderer"/>、
-/// 系统字体提供者与 <see cref="AwApp.CreateHost"/>。
+/// iOS 应用入口：<see cref="IosAppBuilder"/> 启动 UIKit 消息循环，在场景就绪后挂载 <see cref="MainPage"/>。
+/// 默认 Metal GPU 渲染（不可用时自动回退软件渲染）、系统字体与 Fluent 主题。
 /// </summary>
 public static class Program
 {
-    public static void Main(string[] args)
-    {
-        IosApplication.Run(args, platform =>
-        {
-            RenderBackend renderer = MetalRenderer.Create(preferGpu: true);
-            platform.GetService<ISystemBarsService>()?.SetStatusBarStyle(SystemBarStyle.LightContent);
-
-            SystemFontProvider fontProvider = platform.GetService<SystemFontProvider>() ?? SystemFonts.Default;
-            var fonts = new FontCollection { SystemFonts = fontProvider };
-            var textEngine = new DefaultTextEngine(fonts);
-
-            var options = new WindowOptions
-            {
-                Title = "AwAUIIosApp",
-            };
-
-            var root = new MainPage(platform, renderer.Name);
-            UIHost host = AwApp.CreateHost(platform, options, renderer, textEngine, root, MainPage.Styles);
-            host.ClearColor = new Color(15, 23, 42, 255);
-            host.RequestFrame();
-
-            return new AppSession(host, renderer);
-        });
-    }
-
-    sealed class AppSession : IDisposable
-    {
-        readonly UIHost _host;
-        readonly RenderBackend _renderer;
-        bool _disposed;
-
-        public AppSession(UIHost host, RenderBackend renderer)
-        {
-            _host = host;
-            _renderer = renderer;
-        }
-
-        public void Dispose()
-        {
-            if (_disposed) return;
-            _disposed = true;
-            _host.Dispose();
-            _renderer.Dispose();
-        }
-    }
+    public static void Main(string[] args) =>
+        IosAppBuilder.Create()
+            .UseStyleSheet(MainPage.Styles)
+            .ConfigurePlatform(platform => platform.GetService<ISystemBarsService>()?.SetStatusBarStyle(SystemBarStyle.LightContent))
+            .ConfigureHost(host => host.ClearColor = new Color(15, 23, 42, 255))
+            // 页面用平台服务做触觉反馈与状态栏切换，所以通过上下文构造；不需要时写 .Run<MainPage>(args)
+            .Run(args, context => new MainPage(context.Platform, context.Renderer.Name));
 }

@@ -24,7 +24,7 @@
   <ItemGroup>
     <UnmanagedEntryPointsAssembly Include="AwAUI.HarmonyOS" />
     <ProjectReference Include="../../AwAUICrossApp/AwAUICrossApp.csproj" />
-    <PackageReference Include="AwAUI.HarmonyOS" Version="__AWAUI_VERSION__" />
-    <PackageReference Include="AwAUI.Rhi.Gles" Version="__AWAUI_VERSION__" />
+    <!-- 入口包：HarmonyOS 平台 + OpenGL ES 渲染器 + 构建器 -->
+    <PackageReference Include="AwAUI.HarmonyOS.App" Version="__AWAUI_VERSION__" />
   </ItemGroup>
 </Project>

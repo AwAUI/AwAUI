@@ -30,6 +30,8 @@ dotnet run
 
 桌面应用只引用一个包 `AwAUI.Desktop.App`（用 `.awaui` 标记时再加 `AwAUI.Markup`）。它带有 Windows、macOS、Linux 三个后端，每次构建只保留目标平台（`-r` 指定的 RID，没有时为构建机 OS）。
 
+其他平台也一样：`AwAUI.Browser.App`（`BrowserAppBuilder`）、`AwAUI.iOS.App`（`IosAppBuilder`）、`AwAUI.Android.App`（`AwAUIActivity`）、`AwAUI.HarmonyOS.App`（`OhosAppBuilder`）各自带上运行时、平台后端和默认渲染器，见[入门](docs/getting-started.md#3-其他平台)。
+
 组合根只有一行。平台、GPU 渲染（不可用时自动回退软件渲染）、文本引擎和 Fluent 主题都是默认值，只有想改的时候才调用对应的 `Use*` 方法：
 
 ```csharp

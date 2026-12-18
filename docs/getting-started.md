@@ -1,6 +1,6 @@
 # 入门
 
-本页从零开始创建一个 AwAUI 桌面应用，并说明框架替你做了哪些默认选择、什么时候需要改。
+本页从零开始创建一个 AwAUI 桌面应用，并说明框架替你做了哪些默认选择、什么时候需要改。浏览器与移动端见[第 3 节](#3-其他平台)。
 
 ## 1. 创建项目
 
@@ -22,6 +22,7 @@ dotnet run
 | `awaui-csharp` | 纯 C# 组件，不用标记 |
 | `awaui-mvvm` | MVVM（`AwAUI.Mvvm`） |
 | `awaui-cross` | 桌面、浏览器、iOS、Android、HarmonyOS 多端共享 |
+| `awaui-browser-app` / `awaui-ios-app` / `awaui-android-app` / `awaui-harmony-app` | 单个平台的应用（见[第 3 节](#3-其他平台)） |
 
 ### 手动引用
 
@@ -57,27 +58,62 @@ return AwAppBuilder.Create().Run<MainPage>(args, window =>
 
 根组件在平台初始化完成后、在 UI 线程上构造，所以构造函数里可以访问 `Application.Current` 与平台服务。
 
-需要多窗口、托盘、单视图（移动端）或自定义生命周期时，写一个 `Application` 子类，在 `OnFrameworkInitializationCompleted` 里自己创建窗口：
+已有 `Application` 子类（例如在 `Initialize` 里注册主题、跨端共享同一个应用）时，重写 `CreateMainView` 返回主视图即可，桌面端会把它放进主窗口，浏览器和移动端把它作为整个视图：
 
 ```csharp
 return AwAppBuilder.Create().Run<HelloApp>(args);
 
 sealed class HelloApp : Application
 {
-    public override void OnFrameworkInitializationCompleted()
+    protected override Node CreateMainView() => new MainPage();
+
+    // 只在桌面端生效，在 Run 的窗口默认值之后执行
+    protected override void ConfigureMainWindow(WindowOptions options)
     {
-        if (Lifetime is DesktopApplicationLifetime desktop)
-            desktop.MainWindow = new Window(new WindowOptions { Title = "Hello", Size = new Size(640, 400) })
-            {
-                Content = new MainPage(),
-            };
+        options.Title = "Hello";
+        options.Size = new Size(640, 400);
     }
 }
 ```
 
-两种写法共用同一个 `Run<T>` 名字，编译器按类型约束选择：`T` 是组件时走单窗口入口，是 `Application` 时走应用入口。
+两种写法共用同一个 `Run<T>` 名字，编译器按类型约束选择：`T` 是组件时走单窗口入口，是 `Application` 时走应用入口。需要多窗口、托盘或自定义生命周期时，不重写 `CreateMainView`，改为重写 `OnFrameworkInitializationCompleted`，按 `Lifetime` 自己创建窗口。
 
-## 3. 默认值
+## 3. 其他平台
+
+每个平台都有一个入口包，里面是 AwAUI 运行时、该平台的后端、默认渲染器和一个构建器。构建器与 `AwAppBuilder` 共用同一个基类 `AppBuilder<TSelf>`，所以 `UseStyleSheet`、`ConfigureFonts`、`ConfigureHost`、`ConfigurePlatform` 等写法在各端都一样。
+
+| 平台 | 入口包 | 入口 | 默认渲染（不可用时回退软件渲染） |
+|---|---|---|---|
+| 桌面 | `AwAUI.Desktop.App` | `AwAppBuilder.Create().Run<MainPage>(args)` | D3D11 / Metal / OpenGL ES |
+| 浏览器 | `AwAUI.Browser.App` | `BrowserAppBuilder.Create().RunAsync<MainPage>(args)` | WebGL2（`?renderer=software` 强制软件渲染） |
+| iOS | `AwAUI.iOS.App` | `IosAppBuilder.Create().Run<MainPage>(args)` | Metal |
+| Android | `AwAUI.Android.App` | `MainActivity : AwAUIActivity`，重写 `CreateMainView` | OpenGL ES 3 |
+| HarmonyOS | `AwAUI.HarmonyOS.App` | 导出函数里 `OhosAppBuilder.Create().Init<MainPage>(…)` | OpenGL ES 3 |
+
+浏览器包还带了 Noto Sans，WebAssembly 不能读系统字体，所以应用不用再嵌入字体。Noto Sans 不含中日韩字形，显示中文时用 `ConfigureFonts` 加上对应字体。
+
+页面需要平台服务时（触觉反馈、系统栏、设备类型），用带上下文的重载，主视图在平台和渲染器就绪后创建：
+
+```csharp
+// iOS
+IosAppBuilder.Create().Run(args, context => new MainPage(context.Platform, context.Renderer.Name));
+
+// Android
+public sealed class MainActivity : AwAUIActivity
+{
+    protected override Node CreateMainView(AppHostContext context) => new MainPage(context.Platform);
+    protected override void Configure(AndroidAppBuilder builder) => builder.UseStyleSheet(MainPage.Styles);
+}
+
+// HarmonyOS（ArkTS XComponent 宿主调用这个导出函数）
+[UnmanagedCallersOnly(EntryPoint = "awaui_ohos_app_init", CallConvs = new[] { typeof(CallConvCdecl) })]
+public static int Init(int width, int height, double density, delegate* unmanaged[Cdecl]<void> wakeup) =>
+    OhosAppBuilder.Create().Init(width, height, density, wakeup, context => new MainPage((OhosPlatform)context.Platform));
+```
+
+跨端共享同一个 `Application` 时，各端分别用 `RunApplicationAsync(new App(), args)`（浏览器）、`RunApplication(context => new App(), args)`（iOS）、重写 `CreateApplication`（Android）或 `InitApplication(…)`（HarmonyOS）。`awaui-cross` 模板就是这样组织的。
+
+## 4. 默认值
 
 不写任何配置时，`AwAppBuilder` 按下表装配。只有需要偏离默认值时才调用对应方法。
 
@@ -92,7 +128,7 @@ sealed class HelloApp : Application
 
 显式指定平台（`UsePlatform`，例如无头测试）时，默认渲染是软件渲染，因为自定义平台没有对应的 GPU 表面。
 
-## 4. 启动参数与环境变量
+## 5. 启动参数与环境变量
 
 框架统一识别这些约定，应用不需要自己解析：
 
@@ -107,7 +143,7 @@ sealed class HelloApp : Application
 dotnet run -- --software --devtools
 ```
 
-## 5. DevTools
+## 6. DevTools
 
 `awaui new <名称> --devtools` 生成的项目已经配好。手动添加时分两步：只在 Debug 引用包，组合根里用 `#if DEBUG` 加一行。
 
@@ -134,7 +170,7 @@ return AwAppBuilder.Create()
 - `UseDevTools()` 是另一回事：它只开启窗口内的 Agent（F12 拾取、WebSocket 远程调试），不带面板窗口。
 - `awaui dev --agent` 启动的开发会话可以用 `awaui debug snapshot` 等命令检查运行中的界面。
 
-## 6. 主题
+## 7. 主题
 
 默认套用 Fluent。需要切换调色板时在 `ConfigureHost` 里调用，它在默认主题之后执行：
 
@@ -148,7 +184,7 @@ AwAppBuilder.Create()
 
 使用 shadcn/ui 时在 `Application.Initialize` 里调用 `ShadcnTheme.Register()`，它会声明接管外观，桌面构建器不再套用 Fluent。其他自带外观的组件库在注册时调用 `AppTheme.Use("<名称>")` 达到同样效果。
 
-## 7. 发布
+## 8. 发布
 
 ```sh
 # 普通发布

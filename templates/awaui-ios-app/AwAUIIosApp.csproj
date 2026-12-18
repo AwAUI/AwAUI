@@ -22,10 +22,9 @@
 
   <ItemGroup>
     <!-- 发布到 NuGet 的标准包引用 -->
-    <PackageReference Include="AwAUI" Version="__AWAUI_VERSION__" />
+    <!-- 入口包：AwAUI 运行时 + iOS 平台 + Metal 渲染器 + 构建器 -->
+    <PackageReference Include="AwAUI.iOS.App" Version="__AWAUI_VERSION__" />
     <PackageReference Include="AwAUI.Markup" Version="__AWAUI_VERSION__" />
-    <PackageReference Include="AwAUI.iOS" Version="__AWAUI_VERSION__" />
-    <PackageReference Include="AwAUI.Rhi.Metal" Version="__AWAUI_VERSION__" />
   </ItemGroup>
 
   <!--
@@ -40,6 +39,9 @@
       <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
       <ProjectReference Include="../../src/AwAUI.UI/AwAUI.UI.csproj" />
       <ProjectReference Include="../../src/Mobile/AwAUI.iOS/AwAUI.iOS.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Hosting/AwAUI.Hosting.csproj" />
+      <ProjectReference Include="../../src/AwAUI.Themes.Fluent/AwAUI.Themes.Fluent.csproj" />
+      <ProjectReference Include="../../src/Mobile/AwAUI.iOS.App/AwAUI.iOS.App.csproj" />
       <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.Metal/AwAUI.Rhi.Metal.csproj" />
     </ItemGroup>
   -->

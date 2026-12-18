@@ -87,9 +87,10 @@ public class HarmonyCommandTests
         string appEntryText = File.ReadAllText(appEntry);
         Assert.Contains("namespace DemoHarmony;", appEntryText);
         Assert.Contains("awaui_ohos_app_init", appEntryText);
-        Assert.Contains("GlesRenderer.Create(preferGpu: true)", appEntryText);
-        Assert.Contains("SystemFonts.Default", appEntryText);
-        Assert.Contains("AwApp.CreateHost", appEntryText);
+        // 平台、OpenGL ES 渲染器、字体与挂载都在 AwAUI.HarmonyOS.App 的 OhosAppBuilder 里
+        Assert.Contains("OhosAppBuilder.Create()", appEntryText);
+        Assert.Contains(".Init(width, height, density, wakeupCallback, context => new MainPage((OhosPlatform)context.Platform))", appEntryText);
+        Assert.DoesNotContain("GlesRenderer", appEntryText);
 
         string mainPageText = File.ReadAllText(mainPage);
         Assert.Contains("namespace DemoHarmony;", mainPageText);
