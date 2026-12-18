@@ -122,7 +122,7 @@ public static int Init(int width, int height, double density, delegate* unmanage
 | 平台 | 按当前 OS 自动选择（由 `AwAUI.Desktop.App` 带的平台后端注册） | `UsePlatform(...)`（自定义平台、无窗口测试） |
 | 渲染 | GPU：Windows 用 Direct3D 11，macOS 用 Metal，Linux 用 OpenGL ES（`AWAUI_RENDERER=vulkan` 选 Vulkan）。设备不可用时自动回退软件渲染 | `--software` 参数、`AWAUI_RENDERER=software` 环境变量，或代码里 `UseSoftwareRenderer()` |
 | 文本 | 系统字体 + 默认整形器 | `ConfigureFonts(...)` 追加字体，`UseTextEngine(...)` 整体替换 |
-| 主题 | Fluent。Shadcn 在 `ShadcnTheme.Register()` 时自动接管 | `AppTheme.Use(AppTheme.None)` 不要任何内置主题 |
+| 主题 | Fluent | `.UseShadcnTheme()` 换成 shadcn/ui；`AppTheme.Use(AppTheme.None)` 不要任何内置主题 |
 | 诊断 / DevTools | 只在 Debug 构建开启；Release 中整体裁剪 | `-p:AwAUIDiagnostics=true` 在 Release 中保留 |
 | 退出策略 | 最后一个窗口关闭时退出 | `UseShutdownMode(...)` |
 
@@ -182,7 +182,13 @@ AwAppBuilder.Create()
     .Run<HelloApp>(args);
 ```
 
-使用 shadcn/ui 时在 `Application.Initialize` 里调用 `ShadcnTheme.Register()`，它会声明接管外观，桌面构建器不再套用 Fluent。其他自带外观的组件库在注册时调用 `AppTheme.Use("<名称>")` 达到同样效果。
+使用 shadcn/ui 时在构建器上调用 `UseShadcnTheme()`（`using AwAUI.Shadcn;`，各平台的构建器都可用）。它注册 shadcn/ui 的样式并声明接管外观，构建器因此不再套用 Fluent：
+
+```csharp
+AwAppBuilder.Create().UseShadcnTheme().Run<MainPage>(args);
+```
+
+已有 `Application` 子类时，在 `Initialize` 里调用 `ShadcnTheme.Register()` 效果相同。其他自带外观的组件库在注册时调用 `AppTheme.Use("<名称>")` 达到同样效果。
 
 ## 8. 发布
 
