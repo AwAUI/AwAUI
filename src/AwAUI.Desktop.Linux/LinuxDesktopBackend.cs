@@ -6,7 +6,7 @@ using AwAUI.Render;
 
 namespace AwAUI.Desktop.Linux;
 
-/// <summary>Linux（Wayland / X11 自动探测 + OpenGL ES 3）桌面后端注册入口。</summary>
+/// <summary>Linux（Wayland / X11 自动探测 + OpenGL ES 3 / Vulkan）桌面后端注册入口。</summary>
 public static class LinuxDesktopBackend
 {
     /// <summary>
@@ -15,6 +15,7 @@ public static class LinuxDesktopBackend
     /// 可通过环境变量 <c>AWAUI_LINUX_BACKEND=wayland|x11</c> 显式指定；未指定时在 Wayland 可用时优先使用 Wayland，
     /// 否则自动回退至 X11。
     /// </para>
+    /// <para>设置 <c>AWAUI_RENDERER=vulkan</c> 可选用 Vulkan；关闭 GPU 或指定 <c>software</c> 时使用软件渲染。</para>
     /// </summary>
     public static void Register()
     {
@@ -30,11 +31,19 @@ public static class LinuxDesktopBackend
 
     static RenderBackend CreateRenderBackend(bool useGpu)
     {
-        RenderBackend backend = useGpu
-            ? AwAUI.Rhi.Gles.GlesRenderer.CreateDeferred(preferGpu: true)
-            : new SoftwareRenderBackend();
+        RenderBackend backend = !useGpu
+            ? new SoftwareRenderBackend()
+            : string.Equals(Environment.GetEnvironmentVariable(Rhi.Vulkan.VulkanRenderer.EnvironmentVariable)?.Trim(), "vulkan", StringComparison.OrdinalIgnoreCase)
+                ? Rhi.Vulkan.VulkanRenderer.CreateDeferred()
+                : Rhi.Gles.GlesRenderer.CreateDeferred();
         if (!LinuxDiagnosticsLog.IsEnabled) return backend;
-        if (backend is AwAUI.Rhi.Gles.GlesRenderBackend gles)
+        if (backend is Rhi.Vulkan.VulkanRenderBackend vulkan)
+        {
+            LinuxDiagnosticsLog.Write("AwAUI.Desktop.Linux", "renderer: Vulkan (deferred until the first window surface)");
+            vulkan.DeviceCreated += static device => LinuxDiagnosticsLog.Write("AwAUI.Desktop.Linux",
+                $"renderer: Vulkan device '{device.Name}'");
+        }
+        else if (backend is Rhi.Gles.GlesRenderBackend gles)
         {
             LinuxDiagnosticsLog.Write("AwAUI.Desktop.Linux", "renderer: OpenGL ES (deferred until the first window surface)");
             gles.DeviceCreated += static device => LinuxDiagnosticsLog.Write("AwAUI.Desktop.Linux",

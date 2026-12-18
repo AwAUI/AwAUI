@@ -170,6 +170,66 @@ public unsafe class WaylandNativeViewHostTests
     }
 
     [Fact]
+    public void Layout_rollbacks_do_no_work_and_moves_do_not_recommit_or_restack_children()
+    {
+        var backend = new FakeSubsurfaceBackend();
+        int commits = 0;
+        var manager = new WaylandNativeViewHostManager(backend, () => new IntPtr(0x100), requestParentCommit: () => commits++);
+        static NativeViewLayout At(int x, int width = 100) =>
+            new(new Rect(x, 20, width, 40), new Rect(0, 0, 500, 500), NativeViewCornerRadius.Zero, 0, true, 1.0);
+        manager.BeginLayoutTransaction();
+        var first = manager.Attach(new NativeViewHandle(new IntPtr(0xA01)));
+        var second = manager.Attach(new NativeViewHandle(new IntPtr(0xB01)));
+        first.UpdateLayout(At(10));
+        second.UpdateLayout(At(130));
+        manager.EndLayoutTransaction();
+        Assert.Equal((1, 2, 2, 2, 2), Counts());
+
+        manager.BeginLayoutTransaction();
+        first.UpdateLayout(At(40, 99));
+        first.UpdateLayout(At(10));
+        manager.EndLayoutTransaction();
+        Assert.Equal((1, 2, 2, 2, 2), Counts());
+
+        manager.BeginLayoutTransaction();
+        for (int x = 11; x < 90; x++) first.UpdateLayout(At(x));
+        manager.EndLayoutTransaction();
+        Assert.Equal((2, 3, 2, 2, 2), Counts());
+        first.UpdateLayout(At(89, 101));
+        Assert.Equal((3, 3, 3, 3, 2), Counts());
+        manager.DisposeAll();
+
+        (int, int, int, int, int) Counts() =>
+            (commits, backend.Positions, backend.Viewports, backend.Commits, backend.PlaceAboveCalls.Count);
+    }
+
+    [Fact]
+    public void Replacing_the_parent_recreates_the_subsurface_but_preserves_the_viewport_and_layout()
+    {
+        var backend = new FakeSubsurfaceBackend();
+        var parent = new IntPtr(0x100);
+        int requested = 0;
+        var manager = new WaylandNativeViewHostManager(backend, () => parent, requestParentCommit: () => requested++);
+        var slot = Assert.IsType<WaylandNativeViewSlot>(manager.Attach(new NativeViewHandle(new IntPtr(0xA01))));
+        slot.UpdateLayout(new NativeViewLayout(new Rect(20, 40, 100, 60), new Rect(0, 0, 300, 300),
+            NativeViewCornerRadius.Zero, zOrder: 0, isVisible: true, renderScale: 1.25));
+        var (original, viewport, geometry) = (slot.Subsurface, slot.Viewport, slot.CurrentGeometry);
+        parent = new IntPtr(0x200);
+        requested = 0;
+        manager.Reparent(parent);
+        Assert.Equal(1, backend.DestroyedSubsurfaces);
+        Assert.NotEqual(original, slot.Subsurface);
+        Assert.Equal(viewport, slot.Viewport);
+        Assert.Equal(geometry, slot.CurrentGeometry);
+        Assert.Equal(parent, backend.PlaceAboveCalls[^1].Sibling);
+        Assert.Equal(1, requested);
+        Assert.Equal(0, backend.FlushCount);
+        manager.DisposeAll();
+        Assert.Equal(2, backend.DestroyedSubsurfaces);
+        Assert.Equal(1, backend.DestroyedViewports);
+    }
+
+    [Fact]
     public void HostManager_fallback_works_safely_when_subcompositor_missing()
     {
         var manager = new WaylandNativeViewHostManager(WaylandFallbackSubsurfaceBackend.Instance, () => new IntPtr(0x100));
@@ -210,12 +270,13 @@ public unsafe class WaylandNativeViewHostTests
         public bool IsSubcompositorAvailable => true;
         public IntPtr CreateSubsurface(IntPtr childSurface, IntPtr parentSurface) => new(++_nextHandle);
         public IntPtr CreateViewport(IntPtr childSurface) => new(++_nextHandle);
-        public void SetPosition(IntPtr subsurface, int x, int y) { }
+        public int Positions, Viewports, Commits;
+        public void SetPosition(IntPtr subsurface, int x, int y) => Positions++;
         public void PlaceAbove(IntPtr subsurface, IntPtr siblingSurface) => PlaceAboveCalls.Add((subsurface, siblingSurface));
         public void SetSync(IntPtr subsurface) { }
         public void SetDesync(IntPtr subsurface) { }
-        public void SetViewport(IntPtr viewport, in WaylandSubsurfaceGeometry geometry) { }
-        public void CommitSurface(IntPtr surface) { }
+        public void SetViewport(IntPtr viewport, in WaylandSubsurfaceGeometry geometry) => Viewports++;
+        public void CommitSurface(IntPtr surface) => Commits++;
         public void DestroyViewport(IntPtr viewport) => DestroyedViewports++;
         public void DestroySubsurface(IntPtr subsurface) => DestroyedSubsurfaces++;
         public void Flush() => FlushCount++;

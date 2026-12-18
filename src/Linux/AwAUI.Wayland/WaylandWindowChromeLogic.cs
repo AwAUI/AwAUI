@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using AwAUI.Platform;
 
 namespace AwAUI.Wayland;
@@ -53,6 +54,30 @@ internal static class WaylandWindowChromeLogic
         if (!hasDecorationManager)
             return true;
         return configuredMode == DecorationModeClientSide;
+    }
+
+    /// <summary>以像素中心采样，合并相同跨度的相邻行。只遍历圆角，避开中间的整块矩形。</summary>
+    public static IEnumerable<PixelRect> RoundedRegion(PixelRect bounds, int radius)
+    {
+        if (bounds.IsEmpty) yield break;
+        int r = Math.Clamp(radius, 0, Math.Min(bounds.Width, bounds.Height) / 2);
+        int start = 0, inset = 0;
+        for (int y = 0; y <= r; y++)
+        {
+            double dy = r - y - 0.5;
+            int x = y == r ? 0 : (int)Math.Round(r - Math.Sqrt((double)r * r - dy * dy));
+            if (inset == x) continue;
+            if (y > start)
+            {
+                int width = bounds.Width - inset * 2;
+                yield return new PixelRect(bounds.X + inset, bounds.Y + start, width, y - start);
+                yield return new PixelRect(bounds.X + inset, bounds.Bottom - y, width, y - start);
+            }
+            inset = x;
+            start = y;
+        }
+        if (bounds.Height > start * 2)
+            yield return new PixelRect(bounds.X, bounds.Y + start, bounds.Width, bounds.Height - start * 2);
     }
 
     /// <summary>计算扣除 CSD 外阴影内边距后的 <c>xdg_surface.set_window_geometry</c> 逻辑矩形。</summary>

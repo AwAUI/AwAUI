@@ -5,6 +5,42 @@ using AwAUI.Platform;
 namespace AwAUI.Wayland;
 
 /// <summary>
+/// 分层窗口跟随指针移动时，隐式抓取期间的坐标可相对按下时的原点。button 本身不携带坐标，
+/// 原地再次按下之前也不一定会有 motion。仅在窗口位移与指针位移吻合时换算缓存的位置。
+/// </summary>
+internal struct WaylandPointerGrab
+{
+    Point _origin;
+    Point _press;
+    Point _offset;
+
+    public void Begin(Point origin, Point position)
+    {
+        _origin = origin;
+        _press = position;
+    }
+
+    public Point End(Point origin, Point position)
+    {
+        var delta = origin - _origin;
+        if (delta == default) return position;
+        var local = position - delta;
+        // layer-shell 边距为整数，指针坐标可以带小数。已经按新原点发送的坐标不可重复换算。
+        if (MathF.Abs(local.X - _press.X) > .5f || MathF.Abs(local.Y - _press.Y) > .5f)
+            return position;
+        _offset -= delta;
+        return local;
+    }
+
+    public Point Motion(Point position, bool grabbed)
+    {
+        // 收到未抓取的定位后，立即恢复使用合成器报告的表面坐标。
+        if (!grabbed) _offset = default;
+        return position + _offset;
+    }
+}
+
+/// <summary>
 /// Pure timing state for <c>wl_keyboard.repeat_info</c>. Times are Stopwatch-like ticks;
 /// the first repeat is due after the compositor delay, later repeats at the compositor rate.
 /// </summary>

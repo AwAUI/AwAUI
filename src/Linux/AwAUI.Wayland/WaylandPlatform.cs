@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Diagnostics;
 using System.Threading.Tasks;
 using AwAUI.Linux.Shared;
 using AwAUI.Platform;
@@ -19,6 +18,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
 {
     readonly WaylandDispatcher _dispatcher;
     readonly List<WaylandWindow> _windows = new();
+    readonly Queue<WaylandWindow> _readyFrames = new();
     readonly Dictionary<IntPtr, WaylandWindow> _windowsBySurface = new();
     readonly Dictionary<uint, WaylandOutputState> _outputs = new();
     readonly WaylandScreens _screens;
@@ -45,12 +45,19 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     IntPtr _dataDeviceManager;
     IntPtr _dataDevice;
     IntPtr _decorationManager;
+    IntPtr _xdgOutputManager;
+    IntPtr _layerShell;
+    uint _layerShellName;
+    uint _xdgOutputManagerName;
     IntPtr _fractionalScaleManager;
     IntPtr _viewporter;
     IntPtr _textInputManager;
     IntPtr _xdgActivation;
     IntPtr _extBackgroundEffectManager;
     uint _extBackgroundEffectCaps;
+    uint _extBackgroundEffectName;
+    uint _kdeBlurManagerName;
+    bool _blurRefreshPending;
     IntPtr _kdeBlurManager;
     IntPtr _toplevelIconManager;
     IntPtr _pointerGestures;
@@ -80,6 +87,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     WaylandWindow? _gestureFocus;
     WaylandWindow? _keyboardFocus;
     Point _pointerPos;
+    WaylandPointerGrab _pointerGrab;
     PointerButtons _pointerButtons;
     uint _lastPointerPressSerial;
     uint _lastInputSerial;
@@ -195,6 +203,25 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     /// <summary>当前 Wayland 合成器是否通告了 <c>zxdg_decoration_manager_v1</c>（服务端标题栏装饰）。</summary>
     public bool SupportsServerSideDecorations => _decorationManager != IntPtr.Zero;
 
+    /// <summary>当前合成器是否提供可选的桌面分层窗口协议。</summary>
+    public bool SupportsLayerShell => _layerShell != IntPtr.Zero;
+    internal IntPtr LayerShell => _layerShell;
+
+    internal WaylandOutputState? FindOutput(string? name)
+    {
+        if (name is null) return null;
+        foreach (var output in _outputs.Values)
+            if (output.Name == name) return output;
+        return null;
+    }
+
+    internal WaylandOutputState? FindOutput(IntPtr proxy)
+    {
+        foreach (var output in _outputs.Values)
+            if (output.Handle == proxy) return output;
+        return null;
+    }
+
     internal IntPtr DecorationManager => _decorationManager;
     internal IntPtr FractionalScaleManager => _fractionalScaleManager;
     internal IntPtr Viewporter => _viewporter;
@@ -252,27 +279,45 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         _dispatcher.VerifyAccess();
         var window = new WaylandWindow(this, options);
         _windows.Add(window);
-        _windowsBySurface[window.WlSurface] = window;
+        AttachSurface(window);
         return window;
     }
 
-    internal void OnWindowClosed(WaylandWindow window)
+    internal void DetachSurface(WaylandWindow window)
     {
-        if (_pointerFocus == window) _pointerFocus = null;
-        if (_keyboardFocus == window) _keyboardFocus = null;
-        var staleTouches = new List<int>();
-        foreach (var pair in _touches)
-            if (ReferenceEquals(pair.Value, window)) staleTouches.Add(pair.Key);
-        foreach (int id in staleTouches)
+        if (_pointerFocus == window) ClearPointerFocus();
+        if (_gestureFocus == window) _gestureFocus = null;
+        if (_keyboardFocus == window)
         {
-            _touches.Remove(id);
-            _touchPositions.Remove(id);
+            _keyboardFocus = null;
+            _keyRepeat.Cancel();
+        }
+        if (_touches.Count > 0)
+        {
+            var staleTouches = new List<int>();
+            foreach (var pair in _touches)
+                if (ReferenceEquals(pair.Value, window)) staleTouches.Add(pair.Key);
+            foreach (int id in staleTouches)
+            {
+                _touches.Remove(id);
+                _touchPositions.Remove(id);
+            }
         }
         _dragDrop?.OnWindowClosed(window);
         _windowsBySurface.Remove(window.WlSurface);
+    }
+
+    internal void AttachSurface(WaylandWindow window) => _windowsBySurface.Add(window.WlSurface, window);
+
+    internal void OnWindowClosed(WaylandWindow window)
+    {
+        DetachSurface(window);
         _windows.Remove(window);
         if (_windows.Count == 0 && ExitOnLastWindowClose) Exit();
     }
+
+    // 在 dispatch_pending 返回后才进入绘制，避免从非托管回调重入 EGL / Vulkan 的事件队列。
+    internal void QueueFrame(WaylandWindow window) => _readyFrames.Enqueue(window);
 
     public override void Run()
     {
@@ -291,33 +336,43 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
             while (!_exit)
             {
                 _dispatcher.Drain();
+                while (!_exit && _readyFrames.TryDequeue(out var readyWindow))
+                    readyWindow.DispatchFrame();
                 if (_exit) break;
 
-                while (wl_display_prepare_read(_display) != 0)
+                foreach (var window in _windows) window.FlushPendingState();
+                if (wl_display_prepare_read(_display) != 0)
                 {
-                    if (wl_display_dispatch_pending(_display) < 0)
+                    if (wl_display_dispatch_pending(_display) < 0) break;
+                    continue;
+                }
+
+                short events = POLLIN;
+                if (wl_display_flush(_display) < 0)
+                {
+                    int error = Marshal.GetLastPInvokeError();
+                    if (error != EAGAIN)
                     {
-                        _exit = true;
+                        wl_display_cancel_read(_display);
+                        if (error == EINTR) continue;
                         break;
                     }
-                    _dispatcher.Drain();
-                    if (_exit) break;
+                    events |= POLLOUT;
                 }
-                if (_exit)
-                {
-                    wl_display_cancel_read(_display);
-                    break;
-                }
-
-                wl_display_flush(_display);
-
-                fds[0] = new PollFd { fd = displayFd, events = POLLIN, revents = 0 };
+                fds[0] = new PollFd { fd = displayFd, events = events, revents = 0 };
                 fds[1] = new PollFd { fd = _dispatcher.WakeFd, events = POLLIN, revents = 0 };
 
                 int timeout = _dispatcher.HasWork ? 0 : RepeatPollTimeoutMilliseconds();
                 int now = Environment.TickCount;
                 foreach (var window in _windows) timeout = window.PollInitialFrame(now, timeout);
                 int ready = poll(fds, 2, timeout);
+                if (ready < 0)
+                {
+                    int error = Marshal.GetLastPInvokeError();
+                    wl_display_cancel_read(_display);
+                    if (error == EINTR) continue;
+                    break;
+                }
 
                 if (ready > 0 && (fds[0].revents & POLLIN) != 0)
                 {
@@ -340,7 +395,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                 if (ready > 0 && (fds[1].revents & POLLIN) != 0)
                     _dispatcher.ClearWake();
 
-                if (ready > 0 && ((fds[0].revents & (POLLERR | POLLHUP)) != 0))
+                if (ready > 0 && ((fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0))
                 {
                     _exit = true;
                     break;
@@ -394,6 +449,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         if (_dataDevice != IntPtr.Zero) { wl_proxy_destroy(_dataDevice); _dataDevice = IntPtr.Zero; }
         if (_dataDeviceManager != IntPtr.Zero) { wl_proxy_destroy(_dataDeviceManager); _dataDeviceManager = IntPtr.Zero; }
         if (_seat != IntPtr.Zero) { wl_proxy_destroy(_seat); _seat = IntPtr.Zero; }
+        ReleaseLayerShell();
+        if (_xdgOutputManager != IntPtr.Zero) MarshalDestroy(_xdgOutputManager, ZXDG_OUTPUT_MANAGER_V1_DESTROY);
         if (_decorationManager != IntPtr.Zero) { MarshalDestroy(_decorationManager, ZXDG_DECORATION_MANAGER_V1_DESTROY); _decorationManager = IntPtr.Zero; }
         if (_fractionalScaleManager != IntPtr.Zero) { MarshalDestroy(_fractionalScaleManager, WP_FRACTIONAL_SCALE_MANAGER_V1_DESTROY); _fractionalScaleManager = IntPtr.Zero; }
         if (_viewporter != IntPtr.Zero) { MarshalDestroy(_viewporter, WP_VIEWPORTER_DESTROY); _viewporter = IntPtr.Zero; }
@@ -466,10 +523,21 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                 {
                     var output = new WaylandOutputState(name, outputProxy, _screens);
                     _outputs[name] = output;
+                    if (_xdgOutputManager != IntPtr.Zero) output.BindLogicalOutput(_xdgOutputManager);
                 }
                 break;
             case "wl_data_device_manager":
                 _dataDeviceManager = RegistryBind(_registry, name, WlProtocols.WlDataDeviceManager, Math.Min(version, 3u));
+                break;
+            case "zwlr_layer_shell_v1":
+                _layerShell = RegistryBind(_registry, name, WlProtocols.ZwlrLayerShellV1, Math.Min(version, 4u));
+                _layerShellName = name;
+                break;
+            case "zxdg_output_manager_v1":
+                _xdgOutputManager = RegistryBind(_registry, name, WlProtocols.ZxdgOutputManagerV1, Math.Min(version, 3u));
+                _xdgOutputManagerName = name;
+                if (_xdgOutputManager != IntPtr.Zero)
+                    foreach (var existing in _outputs.Values) existing.BindLogicalOutput(_xdgOutputManager);
                 break;
             case "zxdg_decoration_manager_v1":
                 _decorationManager = RegistryBind(_registry, name, WlProtocols.ZxdgDecorationManagerV1, 1u);
@@ -487,6 +555,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                 _xdgActivation = RegistryBind(_registry, name, WlProtocols.XdgActivationV1, 1u);
                 break;
             case "ext_background_effect_manager_v1":
+                _extBackgroundEffectName = name;
                 _extBackgroundEffectManager = RegistryBind(_registry, name, WlProtocols.ExtBackgroundEffectManagerV1, 1u);
                 if (_extBackgroundEffectManager != IntPtr.Zero)
                 {
@@ -496,7 +565,9 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                 }
                 break;
             case "org_kde_kwin_blur_manager":
+                _kdeBlurManagerName = name;
                 _kdeBlurManager = RegistryBind(_registry, name, WlProtocols.OrgKdeKwinBlurManager, 1u);
+                QueueBlurRefresh();
                 break;
             case "xdg_toplevel_icon_manager_v1":
                 _toplevelIconManager = RegistryBind(_registry, name, WlProtocols.XdgToplevelIconManagerV1, 1u);
@@ -509,13 +580,40 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         }
     }
 
+    void ReleaseLayerShell()
+    {
+        if (_layerShell == IntPtr.Zero) return;
+        if (wl_proxy_get_version(_layerShell) >= 3) MarshalDestroy(_layerShell, ZWLR_LAYER_SHELL_V1_DESTROY);
+        else wl_proxy_destroy(_layerShell);
+        _layerShell = IntPtr.Zero;
+    }
+
     void OnRegistryGlobalRemove(uint name)
     {
+        if (name == _layerShellName) ReleaseLayerShell();
+        if (name == _extBackgroundEffectName && _extBackgroundEffectManager != IntPtr.Zero)
+        {
+            MarshalDestroy(_extBackgroundEffectManager, EXT_BACKGROUND_EFFECT_MANAGER_V1_DESTROY);
+            _extBackgroundEffectManager = IntPtr.Zero;
+            _extBackgroundEffectCaps = 0;
+            QueueBlurRefresh();
+        }
+        if (name == _kdeBlurManagerName && _kdeBlurManager != IntPtr.Zero)
+        {
+            wl_proxy_destroy(_kdeBlurManager);
+            _kdeBlurManager = IntPtr.Zero;
+            QueueBlurRefresh();
+        }
+        if (name == _xdgOutputManagerName)
+        {
+            MarshalDestroy(_xdgOutputManager, ZXDG_OUTPUT_MANAGER_V1_DESTROY);
+            _xdgOutputManager = IntPtr.Zero;
+        }
         if (_outputs.TryGetValue(name, out var output))
         {
             _outputs.Remove(name);
-            _screens.RemoveOutput(output);
             output.Dispose();
+            _screens.RemoveOutput(output);
         }
     }
 
@@ -538,6 +636,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         }
         else if (!hasPointer && _pointer != IntPtr.Zero)
         {
+            ClearPointerFocus();
             ReleasePointerGestures();
             MarshalDestroy(_pointer, WL_POINTER_RELEASE);
             _pointer = IntPtr.Zero;
@@ -558,8 +657,12 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         }
         else if (!hasKeyboard && _keyboard != IntPtr.Zero)
         {
+            var focused = _keyboardFocus;
+            _keyboardFocus = null;
+            _keyRepeat.Cancel();
             MarshalDestroy(_keyboard, WL_KEYBOARD_RELEASE);
             _keyboard = IntPtr.Zero;
+            focused?.DispatchFocusChanged(false);
         }
 
         bool hasTouch = (caps & WL_SEAT_CAPABILITY_TOUCH) != 0;
@@ -586,9 +689,19 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
 
     // ---------------------------------------------------------------- Pointer & Keyboard events
 
+    void ClearPointerFocus()
+    {
+        _pointerFocus = null;
+        _pointerGrab = default;
+        _pointerButtons = PointerButtons.None;
+        _lastPointerPressSerial = 0;
+        _axisTracker.Reset();
+    }
+
     void OnPointerEnter(uint serial, IntPtr surface, int sx, int sy)
     {
         _lastInputSerial = serial;
+        _pointerGrab = default;
         _pointerPos = new Point((float)WlFixedToDouble(sx), (float)WlFixedToDouble(sy));
         if (_windowsBySurface.TryGetValue(surface, out var win))
         {
@@ -613,7 +726,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
 
     void OnPointerMotion(uint time, int sx, int sy)
     {
-        _pointerPos = new Point((float)WlFixedToDouble(sx), (float)WlFixedToDouble(sy));
+        var position = new Point((float)WlFixedToDouble(sx), (float)WlFixedToDouble(sy));
+        _pointerPos = _pointerGrab.Motion(position, _pointerButtons != PointerButtons.None);
         _pointerFocus?.DispatchPointer(new RawPointerEvent(
             RawPointerEventType.Move, PointerType.Mouse, 0, _pointerPos,
             PointerButtons.None, _pointerButtons, _xkb.Modifiers, TimeSpan.FromMilliseconds(time)));
@@ -626,8 +740,11 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         if (btn == PointerButtons.None) return;
 
         bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
+        var focus = _pointerFocus;
         if (pressed)
         {
+            if (_pointerButtons == PointerButtons.None && focus is not null)
+                _pointerGrab.Begin(focus.Position, _pointerPos);
             _lastPointerPressSerial = serial;
             _pointerButtons |= btn;
         }
@@ -636,10 +753,12 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
             _pointerButtons &= ~btn;
         }
 
-        _pointerFocus?.DispatchPointer(new RawPointerEvent(
+        focus?.DispatchPointer(new RawPointerEvent(
             pressed ? RawPointerEventType.Down : RawPointerEventType.Up,
             PointerType.Mouse, 0, _pointerPos, btn, _pointerButtons, _xkb.Modifiers,
             TimeSpan.FromMilliseconds(time)));
+        if (!pressed && _pointerButtons == PointerButtons.None && focus is not null && _pointerFocus == focus)
+            _pointerPos = _pointerGrab.End(focus.Position, _pointerPos);
     }
 
     void OnPointerAxis(uint time, uint axis, int value) => _axisTracker.OnAxis(time, axis, WlFixedToDouble(value));
@@ -881,7 +1000,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         }
     }
 
-    static long RepeatNowTicks => Stopwatch.GetTimestamp() * TimeSpan.TicksPerSecond / Stopwatch.Frequency;
+    // 与窗口帧共用单调时钟，避免先将纳秒时间戳乘以每秒刻度数导致溢出。
+    static long RepeatNowTicks => MonotonicTicks();
 
     void OnKeyboardKey(uint serial, uint time, uint key, uint state)
     {
@@ -930,8 +1050,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         long now = RepeatNowTicks;
         int count = _keyRepeat.TakeDueCount(now);
         if (count == 0 || _keyRepeat.RepeatedKey is not uint key) return;
-        uint time = (uint)Math.Max(0, Stopwatch.GetTimestamp() * 1000 / Stopwatch.Frequency);
-        for (int i = 0; i < count; i++)
+        uint time = unchecked((uint)(now / TimeSpan.TicksPerMillisecond));
+        for (int i = 0; i < count && _keyboardFocus == win; i++)
             DispatchKey(win, key, time, down: true, isRepeat: true);
     }
 
@@ -1023,7 +1143,20 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static void DataDeviceSelectionImpl(IntPtr d, IntPtr dd, IntPtr offer) => FromUserData(d)?.OnDataSelection(offer);
     static void ExtBackgroundEffectCapsImpl(IntPtr d, IntPtr mgr, uint caps)
     {
-        if (FromUserData(d) is { } p) p._extBackgroundEffectCaps = caps;
+        if (FromUserData(d) is not { } p || p._extBackgroundEffectManager != mgr || p._extBackgroundEffectCaps == caps) return;
+        p._extBackgroundEffectCaps = caps;
+        p.QueueBlurRefresh();
+    }
+
+    void QueueBlurRefresh()
+    {
+        if (_blurRefreshPending || _windows.Count == 0) return;
+        _blurRefreshPending = true;
+        _dispatcher.Post(() =>
+        {
+            _blurRefreshPending = false;
+            foreach (var window in _windows.ToArray()) window.OnBlurCapabilitiesChanged();
+        });
     }
 
 #if NET8_0_OR_GREATER
@@ -1293,12 +1426,29 @@ internal sealed unsafe class WaylandOutputState : IDisposable
     IntPtr _output;
     IntPtr* _listener;
 
+    IntPtr _logicalOutput;
+    IntPtr* _logicalListener;
+    Point? _logicalOrigin;
+    Size? _logicalSize;
     int _x, _y, _width = 1920, _height = 1080, _scale = 1;
-    string _name = "Wayland";
+    bool _rotated;
+    public IntPtr Handle => _output;
+    public string Name => _name;
+    public int Scale => _scale;
+    public Point Origin => _logicalOrigin ?? new Point(_x, _y);
+    string _name;
+    Screen? _screen;
+    readonly bool _hasDone;
+
+    public double Scaling => _logicalSize is { } size
+        ? Math.Max(1, Math.Round((_rotated ? _height : _width) * 120.0 / size.Width)) / 120
+        : _scale;
 
     public WaylandOutputState(uint globalName, IntPtr output, WaylandScreens screens)
     {
         GlobalName = globalName;
+        _name = $"Wayland-{globalName}";
+        _hasDone = wl_proxy_get_version(output) >= 2;
         _output = output;
         _screens = screens;
         _selfHandle = GCHandle.Alloc(this);
@@ -1314,16 +1464,57 @@ internal sealed unsafe class WaylandOutputState : IDisposable
 
     public uint GlobalName { get; }
 
+    public void BindLogicalOutput(IntPtr manager)
+    {
+        // zxdg_output v3 使用 wl_output.done，wl_output v1 不具备此事件。
+        if (_logicalOutput != IntPtr.Zero || (!_hasDone && wl_proxy_get_version(manager) >= 3)) return;
+        _logicalOutput = MarshalConstructor(manager, ZXDG_OUTPUT_MANAGER_V1_GET_XDG_OUTPUT,
+            WlProtocols.ZxdgOutputV1, wl_proxy_get_version(manager), default, WlArgument.FromPointer(_output));
+        if (_logicalOutput == IntPtr.Zero) return;
+        _logicalListener = (IntPtr*)Marshal.AllocHGlobal(sizeof(IntPtr) * 5);
+        _logicalListener[0] = (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, int, int, void>)&LogicalPosition;
+        _logicalListener[1] = (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, int, int, void>)&LogicalSize;
+        _logicalListener[2] = DoneEntry;
+        _logicalListener[3] = NameEntry;
+        _logicalListener[4] = DescriptionEntry;
+        wl_proxy_add_listener(_logicalOutput, _logicalListener, GCHandle.ToIntPtr(_selfHandle));
+    }
+
+    [UnmanagedCallersOnly]
+    static void LogicalPosition(IntPtr data, IntPtr output, int x, int y)
+    {
+        if (FromData(data) is { } state) state._logicalOrigin = new Point(x, y);
+    }
+
+    [UnmanagedCallersOnly]
+    static void LogicalSize(IntPtr data, IntPtr output, int width, int height)
+    {
+        if (FromData(data) is { } state && width > 0 && height > 0) state._logicalSize = new Size(width, height);
+    }
+
     public Screen ToScreen(bool isPrimary)
     {
-        double s = _scale > 0 ? _scale : 1.0;
-        var bounds = new Rect(_x, _y, (float)(_width / s), (float)(_height / s));
-        return new Screen(_name, bounds, bounds, s, isPrimary);
+        int width = _rotated ? _height : _width;
+        int height = _rotated ? _width : _height;
+        var bounds = new Rect(Origin, _logicalSize ?? new Size((float)width / _scale, (float)height / _scale));
+        // 屏幕的桌面逻辑尺寸可包含分数缩放；窗口渲染比例仍以合成器的首选比例为准。
+        double scale = Scaling;
+        if (_screen is { } cached && cached.Name == _name && cached.Bounds == bounds
+            && cached.Scaling == scale && cached.IsPrimary == isPrimary)
+            return cached;
+        return _screen = new Screen(_name, bounds, bounds, scale, isPrimary);
     }
 
     public void Dispose()
     {
-        if (_output != IntPtr.Zero) { MarshalDestroy(_output, WL_OUTPUT_RELEASE); _output = IntPtr.Zero; }
+        if (_logicalOutput != IntPtr.Zero) MarshalDestroy(_logicalOutput, ZXDG_OUTPUT_V1_DESTROY);
+        if (_logicalListener != null) Marshal.FreeHGlobal((IntPtr)_logicalListener);
+        if (_output != IntPtr.Zero)
+        {
+            if (wl_proxy_get_version(_output) >= 3) MarshalDestroy(_output, WL_OUTPUT_RELEASE);
+            else wl_proxy_destroy(_output);
+            _output = IntPtr.Zero;
+        }
         if (_listener != null) { Marshal.FreeHGlobal((IntPtr)_listener); _listener = null; }
         if (_selfHandle.IsAllocated) _selfHandle.Free();
     }
@@ -1333,13 +1524,23 @@ internal sealed unsafe class WaylandOutputState : IDisposable
 
     static void GeometryImpl(IntPtr d, IntPtr o, int x, int y, int pw, int ph, int sub, byte* make, byte* model, int tx)
     {
-        if (FromData(d) is { } s) { s._x = x; s._y = y; }
+        if (FromData(d) is not { } s) return;
+        s._x = x;
+        s._y = y;
+        s._rotated = (tx & 1) != 0;
+        if (!s._hasDone) s._screens.AddOrUpdateOutput(s);
     }
     static void ModeImpl(IntPtr d, IntPtr o, uint flags, int w, int h, int refresh)
     {
-        if (FromData(d) is { } s && (flags & 1u) != 0 && w > 0 && h > 0) { s._width = w; s._height = h; }
+        if (FromData(d) is not { } s || (flags & 1u) == 0 || w <= 0 || h <= 0) return;
+        s._width = w;
+        s._height = h;
+        if (!s._hasDone) s._screens.AddOrUpdateOutput(s);
     }
-    static void DoneImpl(IntPtr d, IntPtr o) => FromData(d)?._screens.AddOrUpdateOutput(FromData(d)!);
+    static void DoneImpl(IntPtr d, IntPtr o)
+    {
+        if (FromData(d) is { } s) s._screens.AddOrUpdateOutput(s);
+    }
     static void ScaleImpl(IntPtr d, IntPtr o, int factor) { if (FromData(d) is { } s && factor > 0) s._scale = factor; }
     static void NameImpl(IntPtr d, IntPtr o, byte* name) { if (FromData(d) is { } s) s._name = PtrToStringUtf8(name) ?? "Wayland"; }
     static void DescriptionImpl(IntPtr d, IntPtr o, byte* desc) { }
@@ -1388,9 +1589,21 @@ internal sealed class WaylandScreens : Screens
     public override IReadOnlyList<Screen> All => _screens;
     public override Screen Primary => _screens[0];
 
+    public override Screen? FromWindow(WindowImpl window)
+    {
+        if (window is WaylandWindow { CurrentOutput: { } output })
+        {
+            int index = _outputs.IndexOf(output);
+            if (index >= 0) return _screens[index];
+        }
+        return base.FromWindow(window);
+    }
+
     public void AddOrUpdateOutput(WaylandOutputState output)
     {
-        if (!_outputs.Contains(output)) _outputs.Add(output);
+        int index = _outputs.IndexOf(output);
+        if (index < 0) _outputs.Add(output);
+        else if (ReferenceEquals(_screens[index], output.ToScreen(index == 0))) return;
         Rebuild();
     }
 

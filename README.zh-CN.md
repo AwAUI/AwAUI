@@ -41,6 +41,8 @@ dotnet build AwAUI.slnx
 dotnet test AwAUI.slnx
 ```
 
+原生 Linux 分层窗口、输入区域、Vulkan 呈现与软件回退的验证步骤见 [Wayland 冒烟测试](tests/AwAUI.Wayland.Smoke/README.md)。
+
 黄金图像在 `tests/TestFiles/Golden/`。比对失败时实际输出与差异图写入 `tests/TestFiles/Output/`；
 确认新输出正确后，用 `AWAUI_UPDATE_GOLDEN=1 dotnet test` 更新期望图片。
 
