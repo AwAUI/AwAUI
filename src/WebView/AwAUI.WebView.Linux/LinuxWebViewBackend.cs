@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
@@ -636,36 +637,18 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
         long token = userData.ToInt64();
         s_snapshotCalls.TryRemove(token, out var tcs);
         IntPtr gError = IntPtr.Zero;
-        IntPtr surface = IntPtr.Zero;
+        IntPtr snapshot = IntPtr.Zero;
+        bool isTexture = WebKitGtkNative.IsWebKit6;
         try
         {
-            if (WebKitGtkNative.webkit_web_view_get_snapshot_finish != null)
-                surface = WebKitGtkNative.webkit_web_view_get_snapshot_finish(sourceObject, asyncResult, &gError);
-
-            if (tcs is null || gError != IntPtr.Zero || surface == IntPtr.Zero)
+            // 即使请求已取消，也要完成异步操作并释放 WebKit 交付的对象。
+            snapshot = WebKitGtkNative.webkit_web_view_get_snapshot_finish(sourceObject, asyncResult, &gError);
+            if (tcs is null || gError != IntPtr.Zero || snapshot == IntPtr.Zero)
             {
                 tcs?.TrySetResult(null);
                 return;
             }
-            if (WebKitGtkNative.cairo_surface_status != null && WebKitGtkNative.cairo_surface_status(surface) != 0)
-            {
-                tcs.TrySetResult(null);
-                return;
-            }
-
-            int width = WebKitGtkNative.cairo_image_surface_get_width(surface);
-            int height = WebKitGtkNative.cairo_image_surface_get_height(surface);
-            int stride = WebKitGtkNative.cairo_image_surface_get_stride(surface);
-            int format = WebKitGtkNative.cairo_image_surface_get_format(surface);
-            IntPtr data = WebKitGtkNative.cairo_image_surface_get_data(surface);
-            if (width <= 0 || height <= 0 || stride < width * 4 || (long)stride * height > int.MaxValue || data == IntPtr.Zero)
-            {
-                tcs.TrySetResult(null);
-                return;
-            }
-
-            var pixels = new ReadOnlySpan<byte>((void*)data, (int)((long)stride * height));
-            tcs.TrySetResult(CairoSnapshotConverter.Convert(width, height, stride, format, pixels, BitConverter.IsLittleEndian));
+            tcs.TrySetResult(isTexture ? DownloadTexture(snapshot) : ReadCairoSurface(snapshot));
         }
         catch
         {
@@ -673,14 +656,50 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
         }
         finally
         {
-            if (surface != IntPtr.Zero && WebKitGtkNative.cairo_surface_destroy != null)
-                WebKitGtkNative.cairo_surface_destroy(surface);
-            if (gError != IntPtr.Zero)
+            if (snapshot != IntPtr.Zero)
             {
-                if (WebKitGtkNative.g_error_free != null)
-                    WebKitGtkNative.g_error_free(gError);
+                if (isTexture) WebKitGtkNative.g_object_unref(snapshot);
+                else WebKitGtkNative.cairo_surface_destroy(snapshot);
+            }
+            if (gError != IntPtr.Zero && WebKitGtkNative.g_error_free != null)
+                WebKitGtkNative.g_error_free(gError);
+        }
+    }
+
+    static Bitmap? DownloadTexture(IntPtr texture)
+    {
+        int width = WebKitGtkNative.gdk_texture_get_width(texture);
+        int height = WebKitGtkNative.gdk_texture_get_height(texture);
+        if (width <= 0 || height <= 0 || (long)width * height > int.MaxValue / 4) return null;
+
+        // gdk_texture_download 输出本机字节序的预乘 ARGB32，小端下可直接写入 BGRA 位图。
+        var bitmap = new Bitmap(new PixelSize(width, height), PixelFormat.Bgra8888);
+        WebKitGtkNative.gdk_texture_download(texture, (byte*)bitmap.Address, (nuint)bitmap.RowBytes);
+        if (!BitConverter.IsLittleEndian)
+        {
+            for (int y = 0; y < height; y++)
+            {
+                var row = MemoryMarshal.Cast<byte, uint>(bitmap.GetRow(y));
+                BinaryPrimitives.ReverseEndianness(row, row);
             }
         }
+        bitmap.Invalidate();
+        return bitmap;
+    }
+
+    static Bitmap? ReadCairoSurface(IntPtr surface)
+    {
+        if (WebKitGtkNative.cairo_surface_status(surface) != 0) return null;
+        int width = WebKitGtkNative.cairo_image_surface_get_width(surface);
+        int height = WebKitGtkNative.cairo_image_surface_get_height(surface);
+        int stride = WebKitGtkNative.cairo_image_surface_get_stride(surface);
+        int format = WebKitGtkNative.cairo_image_surface_get_format(surface);
+        IntPtr data = WebKitGtkNative.cairo_image_surface_get_data(surface);
+        if (width <= 0 || height <= 0 || stride < (long)width * 4 || (long)stride * height > int.MaxValue || data == IntPtr.Zero)
+            return null;
+
+        var pixels = new ReadOnlySpan<byte>((void*)data, stride * height);
+        return CairoSnapshotConverter.Convert(width, height, stride, format, pixels, BitConverter.IsLittleEndian);
     }
 
     static string ReadJscString(IntPtr jscVal, bool asJson)
