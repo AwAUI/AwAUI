@@ -96,7 +96,15 @@ public class GpuFuzzTests
     {
         // 互不相同的大路径：常规页用尽后计入每帧预算，超出的绘制被丢弃并上报
         var dc = new DrawingContext();
-        for (int i = 0; i < 200; i++) dc.FillCircle(new Point(1000 + i * 0.01f, 1000), 990, Color.Black);
+        // 圆形走解析 SDF 实例化、不占遮罩图集，这里用互不相同的大曲线路径强制走遮罩
+        for (int i = 0; i < 200; i++)
+        {
+            float o = i * 0.01f;
+            dc.FillPath(new PathBuilder().MoveTo(10 + o, 1000)
+                .QuadTo(new Point(1000, 10 + o), new Point(1990 - o, 1000))
+                .QuadTo(new Point(1000, 1990 - o), new Point(10 + o, 1000))
+                .Close().ToPath(), Color.Black);
+        }
         var degraded = new List<string>();
         var atlas = new MaskAtlas(null, 2048, 1, frameOverflowBudget: 64L << 20);
         var recorder = new FrameRecorder(atlas, new GradientLuts(null), new GlyphCache(), new PathMaskCache(), degraded.Add);

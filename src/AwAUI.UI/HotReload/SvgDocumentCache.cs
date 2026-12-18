@@ -77,7 +77,7 @@ public static class SvgDocumentCache
     }
 
     /// <summary>
-    /// 读取 <paramref name="xml"/> 对应的已解析文档；未命中时调用 <paramref name="factory"/>（默认 <see cref="SvgDocument.Parse(string, SvgParseOptions)"/>）
+    /// 读取 <paramref name="xml"/> 对应的已解析文档；未命中时调用 <paramref name="factory"/>（默认以 <see cref="ImagingSvgImageResolver.DefaultOptions"/> 调用 <see cref="SvgDocument.Parse(string, SvgParseOptions)"/>）
     /// 并写入缓存。解析在锁外进行，同一段 XML 的并发未命中最多各自解析一次，最终缓存只保留一份。
     /// </summary>
     public static SvgDocument GetOrParse(string xml, Func<string, SvgDocument>? factory = null)
@@ -86,7 +86,8 @@ public static class SvgDocumentCache
         if (TryGet(xml, out var cached))
             return cached!;
 
-        var parsed = factory is not null ? factory(xml) : SvgDocument.Parse(xml);
+        // 与非热重载生成路径一致：用 ImagingSvgImageResolver 的默认选项，内联 <image> 的 data: 位图才能显示
+        var parsed = factory is not null ? factory(xml) : SvgDocument.Parse(xml, ImagingSvgImageResolver.DefaultOptions);
 
         lock (s_gate)
         {
