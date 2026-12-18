@@ -232,7 +232,7 @@ internal sealed unsafe class GtkDispatcher : IDispatcher
 }
 
 /// <summary>GTK 顶层宿主窗口：底层 <c>GtkDrawingArea</c> 自绘，上层 <c>GtkFixed</c> 承载原生 <c>GtkWidget*</c>。</summary>
-public sealed unsafe class GtkWindow : WindowImpl
+public sealed unsafe partial class GtkWindow : WindowImpl
 {
     const int CAIRO_FORMAT_ARGB32 = 0;
 
@@ -323,6 +323,7 @@ public sealed unsafe class GtkWindow : WindowImpl
         s_byWidget[_gtkWindow] = this;
         s_byWidget[_drawingArea] = this;
         WireSignals();
+        WireInput();
     }
 
     internal bool IsFrameRequested => _frameRequested;
@@ -420,7 +421,10 @@ public sealed unsafe class GtkWindow : WindowImpl
         try
         {
             if (s_byWidget.TryGetValue(area, out var win))
+            {
+                win.HandleResized(GtkNative.gtk_widget_get_allocated_width(area), GtkNative.gtk_widget_get_allocated_height(area));
                 win.PaintSurfaceToCairo(cr);
+            }
         }
         catch { }
         return 0;
@@ -553,6 +557,7 @@ public sealed unsafe class GtkWindow : WindowImpl
         _visible = false;
         s_byWidget.TryRemove(_gtkWindow, out _);
         s_byWidget.TryRemove(_drawingArea, out _);
+        ReleaseInput();
         _nativeViewHost.DisposeAll();
         _surface.Dispose();
         if (destroyNative && _gtkWindow != IntPtr.Zero)
@@ -711,14 +716,14 @@ internal sealed unsafe class GtkNativeViewSlot : NativeViewSlot
 
     public override void Focus()
     {
-        if (!_disposed && Handle.Handle != IntPtr.Zero && GtkNative.gtk_widget_grab_focus != null)
-            GtkNative.gtk_widget_grab_focus(Handle.Handle);
+        if (!_disposed && Handle.Handle != IntPtr.Zero)
+            GtkNative.GrabFocus(Handle.Handle);
     }
 
     public override void Blur()
     {
-        if (!_disposed && _baseWidget != IntPtr.Zero && GtkNative.gtk_widget_grab_focus != null)
-            GtkNative.gtk_widget_grab_focus(_baseWidget);
+        if (!_disposed && _baseWidget != IntPtr.Zero)
+            GtkNative.GrabFocus(_baseWidget);
     }
 
     public override void Dispose()
