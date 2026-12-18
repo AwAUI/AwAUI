@@ -11,6 +11,12 @@ using System.Threading.Tasks;
 
 namespace AwAUI.Linux.Shared;
 
+// Linux 共享的纯 C# D-Bus 栈（X11 / Wayland / GTK 共用）：线协议编解码、地址解析、SASL EXTERNAL 认证、
+// unix 套接字传输与客户端。编解码与地址 / 认证解析不引用任何原生 API，可在任何系统上单测；
+// 写入一律小端，读取同时接受小端与大端。会话总线上的托盘 / 通知 / 门户 / 全局菜单与
+// 无障碍总线上的 AT-SPI2 桥都建立在这一套类型之上。
+
+/// <summary>D-Bus 消息类型。</summary>
 internal enum LinuxDBusMessageType : byte
 {
     MethodCall = 1,
@@ -19,6 +25,7 @@ internal enum LinuxDBusMessageType : byte
     Signal = 4,
 }
 
+/// <summary>D-Bus 消息标志。</summary>
 [Flags]
 internal enum LinuxDBusMessageFlags : byte
 {
@@ -27,6 +34,7 @@ internal enum LinuxDBusMessageFlags : byte
     NoAutoStart = 2,
 }
 
+/// <summary>D-Bus 消息头字段代码。</summary>
 internal enum LinuxDBusHeaderField : byte
 {
     Path = 1,
@@ -40,31 +48,48 @@ internal enum LinuxDBusHeaderField : byte
     UnixFds = 9,
 }
 
-internal sealed class LinuxDBusException : Exception
+/// <summary>D-Bus 线协议、传输或连接错误。</summary>
+internal class LinuxDBusException : Exception
 {
     public LinuxDBusException(string message) : base(message) { }
 }
 
-/// <summary>D-Bus 类型化值（零反射、NativeAOT 安全）。</summary>
+/// <summary>SASL 认证被拒绝或回复不符合预期。</summary>
+internal sealed class LinuxDBusAuthException : LinuxDBusException
+{
+    public LinuxDBusAuthException(string message) : base(message) { }
+}
+
+/// <summary>对端以 D-Bus 错误消息回复了方法调用。</summary>
+internal sealed class LinuxDBusRemoteException : LinuxDBusException
+{
+    public LinuxDBusRemoteException(string errorName, string message) : base(message)
+    {
+        ErrorName = errorName;
+    }
+
+    /// <summary>D-Bus 错误名（如 <c>org.freedesktop.DBus.Error.UnknownMethod</c>）。</summary>
+    public string ErrorName { get; }
+}
+
+/// <summary>
+/// D-Bus 类型化值（零反射、NativeAOT 安全）。签名恰好是一个完整类型；变体的载荷、结构 / 字典项的字段、
+/// 数组的元素都保存在这里。构造时校验签名（数组元素类型一致、字典键为基本类型、结构非空）。
+/// <para>
+/// 读取访问器是宽松的：整数访问器对任意整数类型按位转换，类型不符时返回默认值而不抛异常
+/// （方法处理器据此对畸形参数降级，而不是让读取线程崩溃）。
+/// </para>
+/// </summary>
 internal sealed class LinuxDBusValue
 {
-    public string Signature { get; }
-    public byte ByteVal { get; }
-    public bool BoolVal { get; }
-    public int Int32Val { get; }
-    public uint UInt32Val { get; }
-    public double DoubleVal { get; }
-    public string? StringVal { get; }
-    public byte[]? ByteArrayVal { get; }
-    public LinuxDBusValue? Inner { get; }
-    public IReadOnlyList<LinuxDBusValue> Items { get; }
+    static readonly LinuxDBusValue[] NoItems = System.Array.Empty<LinuxDBusValue>();
+
+    // 整数类型（y b n q i u x t h）的原始位：有符号类型按符号扩展保存
+    readonly ulong _bits;
 
     LinuxDBusValue(
         string signature,
-        byte b = 0,
-        bool bo = false,
-        int i32 = 0,
-        uint u32 = 0,
+        ulong bits = 0,
         double d = 0,
         string? s = null,
         byte[]? bytes = null,
@@ -72,51 +97,647 @@ internal sealed class LinuxDBusValue
         IReadOnlyList<LinuxDBusValue>? items = null)
     {
         Signature = signature;
-        ByteVal = b;
-        BoolVal = bo;
-        Int32Val = i32;
-        UInt32Val = u32;
+        _bits = bits;
         DoubleVal = d;
         StringVal = s;
         ByteArrayVal = bytes;
         Inner = inner;
-        Items = items ?? System.Array.Empty<LinuxDBusValue>();
+        Items = items ?? NoItems;
     }
 
-    public static LinuxDBusValue Byte(byte v) => new("y", b: v);
-    public static LinuxDBusValue Boolean(bool v) => new("b", bo: v);
-    public static LinuxDBusValue Int32(int v) => new("i", i32: v);
-    public static LinuxDBusValue UInt32(uint v) => new("u", u32: v);
+    /// <summary>恰好一个完整类型的签名。</summary>
+    public string Signature { get; }
+
+    public byte ByteVal => IsInteger ? unchecked((byte)_bits) : (byte)0;
+    public bool BoolVal => Signature == "b" && _bits != 0;
+    public int Int32Val => IsInteger ? unchecked((int)_bits) : 0;
+    public uint UInt32Val => IsInteger ? unchecked((uint)_bits) : 0u;
+    public long Int64Val => IsInteger ? unchecked((long)_bits) : 0L;
+    public ulong UInt64Val => IsInteger ? _bits : 0UL;
+    public double DoubleVal { get; }
+
+    /// <summary>字符串、对象路径或类型签名的内容。</summary>
+    public string? StringVal { get; }
+
+    /// <summary><c>ay</c> 的原始字节（按字节数组构造或解码时）。</summary>
+    public byte[]? ByteArrayVal { get; }
+
+    /// <summary>变体的载荷；非变体为 null。</summary>
+    public LinuxDBusValue? Inner { get; }
+
+    /// <summary>数组元素、结构字段或字典项的键值。</summary>
+    public IReadOnlyList<LinuxDBusValue> Items { get; }
+
+    /// <summary>数组的元素类型；非数组为 null。</summary>
+    public string? ElementType => Signature.Length > 1 && Signature[0] == 'a' ? Signature.Substring(1) : null;
+
+    public bool IsVariant => Signature == "v";
+
+    /// <summary>基本类型的装箱值（与签名对应的 CLR 类型）；变体返回载荷；容器返回 null。</summary>
+    public object? Value => Signature switch
+    {
+        "y" => ByteVal,
+        "b" => BoolVal,
+        "n" => AsInt16(),
+        "q" => AsUInt16(),
+        "i" => Int32Val,
+        "u" or "h" => UInt32Val,
+        "x" => Int64Val,
+        "t" => UInt64Val,
+        "d" => DoubleVal,
+        "s" or "o" or "g" => StringVal ?? "",
+        "v" => Inner,
+        _ => null,
+    };
+
+    bool IsInteger => Signature.Length == 1 && Signature[0] is 'y' or 'b' or 'n' or 'q' or 'i' or 'u' or 'x' or 't' or 'h';
+
+    public static LinuxDBusValue Byte(byte v) => new("y", bits: v);
+    public static LinuxDBusValue Boolean(bool v) => new("b", bits: v ? 1UL : 0UL);
+    public static LinuxDBusValue Int16(short v) => new("n", bits: unchecked((ulong)(long)v));
+    public static LinuxDBusValue UInt16(ushort v) => new("q", bits: v);
+    public static LinuxDBusValue Int32(int v) => new("i", bits: unchecked((ulong)(long)v));
+    public static LinuxDBusValue UInt32(uint v) => new("u", bits: v);
+    public static LinuxDBusValue Int64(long v) => new("x", bits: unchecked((ulong)v));
+    public static LinuxDBusValue UInt64(ulong v) => new("t", bits: v);
     public static LinuxDBusValue Double(double v) => new("d", d: v);
     public static LinuxDBusValue String(string v) => new("s", s: v ?? "");
     public static LinuxDBusValue ObjectPath(string v) => new("o", s: v ?? "/");
     public static LinuxDBusValue TypeSignature(string v) => new("g", s: v ?? "");
-    public static LinuxDBusValue Variant(LinuxDBusValue inner) => new("v", inner: inner);
+
+    /// <summary>Unix 文件描述符索引（本实现不传递真正的 fd，只编解码索引值本身）。</summary>
+    public static LinuxDBusValue UnixFd(uint handle) => new("h", bits: handle);
+
+    public static LinuxDBusValue Variant(LinuxDBusValue inner)
+    {
+        if (inner is null) throw new ArgumentNullException(nameof(inner));
+        LinuxDBusSignature.ParseSingle(inner.Signature);
+        return new LinuxDBusValue("v", inner: inner);
+    }
+
     public static LinuxDBusValue ByteArray(byte[] bytes) => new("ay", bytes: bytes ?? System.Array.Empty<byte>());
 
-    public static LinuxDBusValue Array(string elementSig, IReadOnlyList<LinuxDBusValue> items) =>
-        new("a" + elementSig, items: items);
+    public static LinuxDBusValue Array(string elementSig, IReadOnlyList<LinuxDBusValue> items)
+    {
+        if (elementSig is null) throw new ArgumentNullException(nameof(elementSig));
+        LinuxDBusSignature.ParseArrayElement(elementSig);
+        if (items is null || items.Count == 0) return new LinuxDBusValue("a" + elementSig, items: NoItems);
+        var array = new LinuxDBusValue[items.Count];
+        for (int i = 0; i < array.Length; i++)
+        {
+            var item = items[i] ?? throw new ArgumentException("Array item is null.", nameof(items));
+            if (!string.Equals(item.Signature, elementSig, StringComparison.Ordinal))
+                throw new ArgumentException($"Array item {i} has signature '{item.Signature}', expected '{elementSig}'.", nameof(items));
+            array[i] = item;
+        }
+        return new LinuxDBusValue("a" + elementSig, items: array);
+    }
 
-    public static LinuxDBusValue EmptyArray(string elementSig) =>
-        new("a" + elementSig, items: System.Array.Empty<LinuxDBusValue>());
+    public static LinuxDBusValue EmptyArray(string elementSig) => Array(elementSig, NoItems);
 
     public static LinuxDBusValue Struct(params LinuxDBusValue[] fields)
     {
-        var sb = new StringBuilder("(");
-        for (int i = 0; i < fields.Length; i++) sb.Append(fields[i].Signature);
+        if (fields is null || fields.Length == 0)
+            throw new ArgumentException("A struct needs at least one field.", nameof(fields));
+        var sb = new StringBuilder(fields.Length + 2);
+        sb.Append('(');
+        for (int i = 0; i < fields.Length; i++)
+        {
+            var field = fields[i] ?? throw new ArgumentException("Struct field is null.", nameof(fields));
+            sb.Append(field.Signature);
+        }
         sb.Append(')');
-        return new LinuxDBusValue(sb.ToString(), items: fields);
+        return new LinuxDBusValue(sb.ToString(), items: (LinuxDBusValue[])fields.Clone());
     }
 
-    public static LinuxDBusValue DictEntry(LinuxDBusValue key, LinuxDBusValue value) =>
-        new("{" + key.Signature + value.Signature + "}", items: new[] { key, value });
+    public static LinuxDBusValue DictEntry(LinuxDBusValue key, LinuxDBusValue value)
+    {
+        if (key is null) throw new ArgumentNullException(nameof(key));
+        if (value is null) throw new ArgumentNullException(nameof(value));
+        if (key.Signature.Length != 1 || !LinuxDBusSignature.IsBasic(key.Signature[0]))
+            throw new ArgumentException("Dictionary keys must be basic types.", nameof(key));
+        return new LinuxDBusValue("{" + key.Signature + value.Signature + "}", items: new[] { key, value });
+    }
 
     public string AsString() => StringVal ?? "";
+    public bool AsBoolean() => BoolVal;
+    public byte AsByte() => ByteVal;
+    public short AsInt16() => IsInteger ? unchecked((short)_bits) : (short)0;
+    public ushort AsUInt16() => IsInteger ? unchecked((ushort)_bits) : (ushort)0;
     public int AsInt32() => Int32Val;
     public uint AsUInt32() => UInt32Val;
-    public bool AsBoolean() => BoolVal;
+    public long AsInt64() => Int64Val;
+    public ulong AsUInt64() => UInt64Val;
+
+    /// <summary><c>d</c> 的值；整数类型按数值转换；其他类型为 0。</summary>
+    public double AsDouble() => Signature switch
+    {
+        "d" => DoubleVal,
+        "t" => UInt64Val,
+        "y" or "q" or "u" or "h" => UInt32Val,
+        _ => IsInteger ? Int64Val : 0.0,
+    };
+
+    public override string ToString() =>
+        $"{Signature}:{Value ?? (Items.Count == 0 ? (ByteArrayVal is { } b ? b.Length + " bytes" : "<empty>") : Items.Count + " items")}";
 }
 
+/// <summary>D-Bus 类型签名解析与对齐规则。</summary>
+internal static class LinuxDBusSignature
+{
+    /// <summary>基本类型（可作字典键）。</summary>
+    public static bool IsBasic(char code) =>
+        code is 'y' or 'b' or 'n' or 'q' or 'i' or 'u' or 'x' or 't' or 'd' or 's' or 'o' or 'g' or 'h';
+
+    /// <summary>一个值类型在字节流中的对齐（1/2/4/8）。</summary>
+    public static int Alignment(char typeCode) => typeCode switch
+    {
+        'y' or 'g' or 'v' => 1,
+        'n' or 'q' => 2,
+        'b' or 'i' or 'u' or 's' or 'o' or 'a' or 'h' => 4,
+        'x' or 't' or 'd' or '(' or '{' => 8,
+        _ => throw new LinuxDBusException($"Unknown D-Bus type code '{typeCode}'."),
+    };
+
+    /// <summary>从 <paramref name="index"/> 起解析一个完整类型，返回其签名并推进下标。</summary>
+    public static string ParseType(string signature, ref int index)
+    {
+        if (signature is null) throw new ArgumentNullException(nameof(signature));
+        if (index < 0 || index >= signature.Length)
+            throw new LinuxDBusException("Unexpected end of D-Bus signature.");
+        char code = signature[index++];
+        switch (code)
+        {
+            case 'y': case 'b': case 'n': case 'q': case 'i': case 'u':
+            case 'x': case 't': case 'd': case 'h': case 's': case 'o': case 'g': case 'v':
+                return code.ToString();
+            case 'a':
+                return "a" + ParseType(signature, ref index);
+            case '(':
+            {
+                var sb = new StringBuilder();
+                sb.Append('(');
+                while (true)
+                {
+                    if (index >= signature.Length)
+                        throw new LinuxDBusException("Unterminated struct in D-Bus signature.");
+                    if (signature[index] == ')')
+                    {
+                        index++;
+                        break;
+                    }
+                    sb.Append(ParseType(signature, ref index));
+                }
+                if (sb.Length == 1) throw new LinuxDBusException("Empty struct in D-Bus signature.");
+                sb.Append(')');
+                return sb.ToString();
+            }
+            case '{':
+            {
+                if (index >= signature.Length) throw new LinuxDBusException("Unterminated dict entry in D-Bus signature.");
+                if (!IsBasic(signature[index]))
+                    throw new LinuxDBusException("D-Bus dictionary keys must be basic types.");
+                string key = ParseType(signature, ref index);
+                string value = ParseType(signature, ref index);
+                if (index >= signature.Length || signature[index] != '}')
+                    throw new LinuxDBusException("Unterminated dict entry in D-Bus signature.");
+                index++;
+                return "{" + key + value + "}";
+            }
+            default:
+                throw new LinuxDBusException($"Unknown D-Bus type code '{code}'.");
+        }
+    }
+
+    /// <summary>解析恰好一个完整类型；为空、带多余内容或为字典项时抛出。</summary>
+    public static string ParseSingle(string signature)
+    {
+        if (signature is null) throw new ArgumentNullException(nameof(signature));
+        if (signature.Length == 0) throw new LinuxDBusException("Empty D-Bus signature.");
+        if (signature.Length > 255) throw new LinuxDBusException("D-Bus type signature exceeds 255 bytes.");
+        int index = 0;
+        string type = ParseType(signature, ref index);
+        if (index != signature.Length)
+            throw new LinuxDBusException($"Trailing data in single D-Bus type signature '{signature}'.");
+        if (type[0] == '{')
+            throw new LinuxDBusException("D-Bus dict entries are only valid as array elements.");
+        return type;
+    }
+
+    /// <summary>解析数组的元素类型；允许字典项（它只能作为数组元素出现）。</summary>
+    public static string ParseArrayElement(string elementType)
+    {
+        if (elementType is null) throw new ArgumentNullException(nameof(elementType));
+        if (elementType.Length == 0) throw new LinuxDBusException("Empty D-Bus array element signature.");
+        int index = 0;
+        string type = ParseType(elementType, ref index);
+        if (index != elementType.Length)
+            throw new LinuxDBusException($"Trailing data in D-Bus array element signature '{elementType}'.");
+        return type;
+    }
+
+    /// <summary>把顶层多值签名拆成完整类型列表（如 <c>"sia{sv}"</c>）。</summary>
+    public static IReadOnlyList<string> ParseAll(string signature)
+    {
+        if (signature is null) throw new ArgumentNullException(nameof(signature));
+        if (signature.Length > 255) throw new LinuxDBusException("D-Bus signature exceeds 255 bytes.");
+        var result = new List<string>();
+        int index = 0;
+        while (index < signature.Length)
+        {
+            string type = ParseType(signature, ref index);
+            if (type[0] == '{')
+                throw new LinuxDBusException("D-Bus dict entries are only valid as array elements.");
+            result.Add(type);
+        }
+        return result;
+    }
+
+    /// <summary>值序列的拼接签名（消息体 / 方法出参）。</summary>
+    public static string Of(IReadOnlyList<LinuxDBusValue> values)
+    {
+        if (values is null || values.Count == 0) return "";
+        var sb = new StringBuilder();
+        for (int i = 0; i < values.Count; i++) sb.Append(values[i].Signature);
+        return sb.ToString();
+    }
+}
+
+/// <summary>把 D-Bus 值写入小端字节流，负责所有对齐与长度前缀。位置相对写入器起点（消息起点）。</summary>
+internal sealed class LinuxDBusWriter
+{
+    byte[] _buffer;
+    int _position;
+
+    public LinuxDBusWriter(int capacity = 256)
+    {
+        _buffer = new byte[Math.Max(16, capacity)];
+    }
+
+    public int Position => _position;
+
+    public void Align(int alignment)
+    {
+        while ((_position & (alignment - 1)) != 0) WriteRawByte(0);
+    }
+
+    public void WriteRawByte(byte value)
+    {
+        Ensure(1);
+        _buffer[_position++] = value;
+    }
+
+    public void WriteRawUInt32(uint value)
+    {
+        Ensure(4);
+        _buffer[_position++] = (byte)value;
+        _buffer[_position++] = (byte)(value >> 8);
+        _buffer[_position++] = (byte)(value >> 16);
+        _buffer[_position++] = (byte)(value >> 24);
+    }
+
+    public void WriteByte(byte value) => WriteRawByte(value);
+
+    public void WriteBoolean(bool value) => WriteUInt32(value ? 1u : 0u);
+
+    public void WriteInt16(short value) => WriteUInt16(unchecked((ushort)value));
+
+    public void WriteUInt16(ushort value)
+    {
+        Align(2);
+        Ensure(2);
+        _buffer[_position++] = (byte)value;
+        _buffer[_position++] = (byte)(value >> 8);
+    }
+
+    public void WriteInt32(int value) => WriteUInt32(unchecked((uint)value));
+
+    public void WriteUInt32(uint value)
+    {
+        Align(4);
+        WriteRawUInt32(value);
+    }
+
+    public void WriteInt64(long value) => WriteUInt64(unchecked((ulong)value));
+
+    public void WriteUInt64(ulong value)
+    {
+        Align(8);
+        Ensure(8);
+        for (int i = 0; i < 8; i++) _buffer[_position++] = (byte)(value >> (8 * i));
+    }
+
+    public void WriteDouble(double value) => WriteUInt64(unchecked((ulong)BitConverter.DoubleToInt64Bits(value)));
+
+    public void WriteString(string value) => WriteStringLike(value ?? "");
+
+    public void WriteObjectPath(string value)
+    {
+        if (value is null) throw new ArgumentNullException(nameof(value));
+        if (value.Length > 0 && value[0] != '/')
+            throw new LinuxDBusException($"D-Bus object paths must start with '/': '{value}'.");
+        WriteStringLike(value);
+    }
+
+    public void WriteSignature(string value)
+    {
+        if (value is null) throw new ArgumentNullException(nameof(value));
+        byte[] bytes = Encoding.ASCII.GetBytes(value);
+        if (bytes.Length > 255) throw new LinuxDBusException("D-Bus signature exceeds 255 bytes.");
+        LinuxDBusSignature.ParseAll(value);
+        WriteRawByte((byte)bytes.Length);
+        Ensure(bytes.Length + 1);
+        Buffer.BlockCopy(bytes, 0, _buffer, _position, bytes.Length);
+        _position += bytes.Length;
+        WriteRawByte(0);
+    }
+
+    public void WriteValue(LinuxDBusValue value)
+    {
+        if (value is null) throw new ArgumentNullException(nameof(value));
+        if (value.Signature.Length == 0) throw new LinuxDBusException("D-Bus value has an empty signature.");
+        switch (value.Signature[0])
+        {
+            case 'y': WriteByte(value.AsByte()); break;
+            case 'b': WriteBoolean(value.AsBoolean()); break;
+            case 'n': WriteInt16(value.AsInt16()); break;
+            case 'q': WriteUInt16(value.AsUInt16()); break;
+            case 'i': WriteInt32(value.AsInt32()); break;
+            case 'u': WriteUInt32(value.AsUInt32()); break;
+            case 'h': WriteUInt32(value.AsUInt32()); break;
+            case 'x': WriteInt64(value.AsInt64()); break;
+            case 't': WriteUInt64(value.AsUInt64()); break;
+            case 'd': WriteDouble(value.DoubleVal); break;
+            case 's': WriteString(value.AsString()); break;
+            case 'o': WriteObjectPath(value.AsString()); break;
+            case 'g': WriteSignature(value.AsString()); break;
+            case 'v':
+            {
+                var payload = value.Inner ?? throw new LinuxDBusException("Variant has no payload.");
+                WriteSignature(payload.Signature);
+                WriteValue(payload);
+                break;
+            }
+            case 'a': WriteArray(value); break;
+            case '(':
+                Align(8);
+                for (int i = 0; i < value.Items.Count; i++) WriteValue(value.Items[i]);
+                break;
+            case '{':
+                if (value.Items.Count != 2) throw new LinuxDBusException("A dict entry needs exactly two values.");
+                Align(8);
+                WriteValue(value.Items[0]);
+                WriteValue(value.Items[1]);
+                break;
+            default:
+                throw new LinuxDBusException($"Cannot write D-Bus type '{value.Signature}'.");
+        }
+    }
+
+    public byte[] ToArray()
+    {
+        var result = new byte[_position];
+        Buffer.BlockCopy(_buffer, 0, result, 0, _position);
+        return result;
+    }
+
+    public void PatchUInt32(int position, uint value)
+    {
+        if (position < 0 || position + 4 > _position)
+            throw new ArgumentOutOfRangeException(nameof(position));
+        _buffer[position] = (byte)value;
+        _buffer[position + 1] = (byte)(value >> 8);
+        _buffer[position + 2] = (byte)(value >> 16);
+        _buffer[position + 3] = (byte)(value >> 24);
+    }
+
+    void WriteStringLike(string value)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(value);
+        Align(4);
+        WriteRawUInt32((uint)bytes.Length);
+        Ensure(bytes.Length + 1);
+        Buffer.BlockCopy(bytes, 0, _buffer, _position, bytes.Length);
+        _position += bytes.Length;
+        WriteRawByte(0);
+    }
+
+    void WriteArray(LinuxDBusValue value)
+    {
+        string element = value.ElementType ?? throw new LinuxDBusException("Array has no element type.");
+        Align(4);
+        if (element == "y" && value.ByteArrayVal is byte[] raw)
+        {
+            WriteRawUInt32((uint)raw.Length);
+            Ensure(raw.Length);
+            Buffer.BlockCopy(raw, 0, _buffer, _position, raw.Length);
+            _position += raw.Length;
+            return;
+        }
+
+        int lengthPosition = _position;
+        WriteRawUInt32(0);
+        Align(LinuxDBusSignature.Alignment(element[0]));
+        int contentStart = _position;
+        var items = value.Items;
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (!string.Equals(items[i].Signature, element, StringComparison.Ordinal))
+                throw new LinuxDBusException($"Array item {i} has signature '{items[i].Signature}', expected '{element}'.");
+            WriteValue(items[i]);
+        }
+        PatchUInt32(lengthPosition, unchecked((uint)(_position - contentStart)));
+    }
+
+    void Ensure(int extra)
+    {
+        if (_position + extra <= _buffer.Length) return;
+        int size = _buffer.Length * 2;
+        while (size < _position + extra) size *= 2;
+        System.Array.Resize(ref _buffer, size);
+    }
+}
+
+/// <summary>从字节块读取 D-Bus 值（小端或大端），所有越界都抛 <see cref="LinuxDBusException"/>。</summary>
+internal sealed class LinuxDBusReader
+{
+    readonly byte[] _buffer;
+    readonly int _start;
+    readonly int _end;
+    readonly bool _bigEndian;
+    int _position;
+
+    public LinuxDBusReader(byte[] buffer, int offset, int length, bool bigEndian)
+    {
+        if (buffer is null) throw new ArgumentNullException(nameof(buffer));
+        if (offset < 0 || length < 0 || offset + length > buffer.Length)
+            throw new ArgumentOutOfRangeException(nameof(length));
+        _buffer = buffer;
+        _start = offset;
+        _end = offset + length;
+        _bigEndian = bigEndian;
+    }
+
+    /// <summary>相对数据块起点的位置（对齐以数据块起点为基准；消息头与消息体都从 8 字节边界开始）。</summary>
+    public int Position => _position;
+
+    public int Length => _end - _start;
+
+    public void Align(int alignment)
+    {
+        while ((_position & (alignment - 1)) != 0)
+        {
+            if (_position >= Length) throw new LinuxDBusException("Alignment padding runs past the end of the message.");
+            _position++;
+        }
+    }
+
+    public byte ReadRawByte()
+    {
+        if (_position >= Length) throw new LinuxDBusException("Unexpected end of D-Bus message.");
+        return _buffer[_start + _position++];
+    }
+
+    public ushort ReadRawUInt16()
+    {
+        if (_position + 2 > Length) throw new LinuxDBusException("Unexpected end of D-Bus message.");
+        int p = _start + _position;
+        _position += 2;
+        return _bigEndian ? (ushort)((_buffer[p] << 8) | _buffer[p + 1]) : (ushort)(_buffer[p] | (_buffer[p + 1] << 8));
+    }
+
+    public uint ReadRawUInt32()
+    {
+        if (_position + 4 > Length) throw new LinuxDBusException("Unexpected end of D-Bus message.");
+        int p = _start + _position;
+        _position += 4;
+        return LinuxDBusWire.ReadUInt32(_buffer, p, _bigEndian);
+    }
+
+    public ulong ReadRawUInt64()
+    {
+        if (_position + 8 > Length) throw new LinuxDBusException("Unexpected end of D-Bus message.");
+        int p = _start + _position;
+        _position += 8;
+        ulong value = 0;
+        if (_bigEndian)
+            for (int i = 0; i < 8; i++) value = (value << 8) | _buffer[p + i];
+        else
+            for (int i = 7; i >= 0; i--) value = (value << 8) | _buffer[p + i];
+        return value;
+    }
+
+    /// <summary>读取一个完整类型（允许字典项，用于数组元素）。</summary>
+    public LinuxDBusValue ReadValue(string signature)
+    {
+        string type = LinuxDBusSignature.ParseArrayElement(signature);
+        switch (type[0])
+        {
+            case 'y':
+                return LinuxDBusValue.Byte(ReadRawByte());
+            case 'b':
+            {
+                Align(4);
+                uint raw = ReadRawUInt32();
+                if (raw > 1) throw new LinuxDBusException($"Invalid D-Bus boolean value {raw}.");
+                return LinuxDBusValue.Boolean(raw != 0);
+            }
+            case 'n': Align(2); return LinuxDBusValue.Int16(unchecked((short)ReadRawUInt16()));
+            case 'q': Align(2); return LinuxDBusValue.UInt16(ReadRawUInt16());
+            case 'i': Align(4); return LinuxDBusValue.Int32(unchecked((int)ReadRawUInt32()));
+            case 'u': Align(4); return LinuxDBusValue.UInt32(ReadRawUInt32());
+            case 'h': Align(4); return LinuxDBusValue.UnixFd(ReadRawUInt32());
+            case 'x': Align(8); return LinuxDBusValue.Int64(unchecked((long)ReadRawUInt64()));
+            case 't': Align(8); return LinuxDBusValue.UInt64(ReadRawUInt64());
+            case 'd': Align(8); return LinuxDBusValue.Double(BitConverter.Int64BitsToDouble(unchecked((long)ReadRawUInt64())));
+            case 's': return LinuxDBusValue.String(ReadStringLike());
+            case 'o': return LinuxDBusValue.ObjectPath(ReadStringLike());
+            case 'g': return LinuxDBusValue.TypeSignature(ReadSignatureString());
+            case 'v':
+            {
+                string payloadType = ReadSignatureString();
+                if (payloadType.Length == 0) throw new LinuxDBusException("Variant has an empty signature.");
+                return LinuxDBusValue.Variant(ReadValue(LinuxDBusSignature.ParseSingle(payloadType)));
+            }
+            case 'a':
+                return ReadArray(type.Substring(1));
+            case '(':
+            {
+                Align(8);
+                var types = LinuxDBusSignature.ParseAll(type.Substring(1, type.Length - 2));
+                var fields = new LinuxDBusValue[types.Count];
+                for (int i = 0; i < fields.Length; i++) fields[i] = ReadValue(types[i]);
+                return LinuxDBusValue.Struct(fields);
+            }
+            case '{':
+            {
+                Align(8);
+                var types = LinuxDBusSignature.ParseAll(type.Substring(1, type.Length - 2));
+                if (types.Count != 2) throw new LinuxDBusException("A dict entry needs exactly two types.");
+                var key = ReadValue(types[0]);
+                var value = ReadValue(types[1]);
+                return LinuxDBusValue.DictEntry(key, value);
+            }
+            default:
+                throw new LinuxDBusException($"Cannot read D-Bus type '{type}'.");
+        }
+    }
+
+    /// <summary>按顶层多值签名依次读取。</summary>
+    public IReadOnlyList<LinuxDBusValue> ReadAll(string signature)
+    {
+        var types = LinuxDBusSignature.ParseAll(signature);
+        var values = new List<LinuxDBusValue>(types.Count);
+        for (int i = 0; i < types.Count; i++) values.Add(ReadValue(types[i]));
+        return values;
+    }
+
+    string ReadStringLike()
+    {
+        Align(4);
+        uint length = ReadRawUInt32();
+        if (length > (uint)Length || _position + (int)length + 1 > Length)
+            throw new LinuxDBusException("D-Bus string runs past the end of the message.");
+        string value = Encoding.UTF8.GetString(_buffer, _start + _position, (int)length);
+        _position += (int)length;
+        if (ReadRawByte() != 0) throw new LinuxDBusException("D-Bus string is not nul terminated.");
+        return value;
+    }
+
+    string ReadSignatureString()
+    {
+        int length = ReadRawByte();
+        if (_position + length + 1 > Length)
+            throw new LinuxDBusException("D-Bus signature runs past the end of the message.");
+        string value = Encoding.ASCII.GetString(_buffer, _start + _position, length);
+        _position += length;
+        if (ReadRawByte() != 0) throw new LinuxDBusException("D-Bus signature is not nul terminated.");
+        return value;
+    }
+
+    LinuxDBusValue ReadArray(string elementType)
+    {
+        Align(4);
+        uint length = ReadRawUInt32();
+        if (length > (uint)Length) throw new LinuxDBusException("D-Bus array runs past the end of the message.");
+        Align(LinuxDBusSignature.Alignment(elementType[0]));
+        int end = _position + (int)length;
+        if (end > Length) throw new LinuxDBusException("D-Bus array runs past the end of the message.");
+        if (elementType == "y")
+        {
+            var raw = new byte[length];
+            Buffer.BlockCopy(_buffer, _start + _position, raw, 0, (int)length);
+            _position = end;
+            return LinuxDBusValue.ByteArray(raw);
+        }
+        var items = new List<LinuxDBusValue>();
+        while (_position < end) items.Add(ReadValue(elementType));
+        if (_position != end) throw new LinuxDBusException("D-Bus array length does not match its elements.");
+        return LinuxDBusValue.Array(elementType, items);
+    }
+}
+
+/// <summary>一条完整的 D-Bus 消息。</summary>
 internal sealed class LinuxDBusMessage
 {
     public LinuxDBusMessageType Type { get; set; }
@@ -126,12 +747,22 @@ internal sealed class LinuxDBusMessage
     public string? Interface { get; set; }
     public string? Member { get; set; }
     public string? ErrorName { get; set; }
+
+    /// <summary>所回复调用的序列号；0 表示没有 REPLY_SERIAL 头（合法序列号从 1 开始）。</summary>
     public uint ReplySerial { get; set; }
     public string? Destination { get; set; }
     public string? Sender { get; set; }
+
+    /// <summary>UNIX_FDS 头（本实现不传递 fd，只保留数值）。</summary>
+    public uint UnixFds { get; set; }
     public IReadOnlyList<LinuxDBusValue> Body { get; set; } = Array.Empty<LinuxDBusValue>();
 
-    public static LinuxDBusMessage MethodCall(string dest, string path, string iface, string member, params LinuxDBusValue[] body) =>
+    public bool HasReplySerial => ReplySerial != 0;
+
+    /// <summary>body 各值签名的拼接（消息头的 SIGNATURE 字段）。</summary>
+    public string BodySignature => LinuxDBusSignature.Of(Body);
+
+    public static LinuxDBusMessage MethodCall(string? dest, string path, string? iface, string member, params LinuxDBusValue[] body) =>
         new()
         {
             Type = LinuxDBusMessageType.MethodCall,
@@ -139,7 +770,7 @@ internal sealed class LinuxDBusMessage
             Path = path,
             Interface = iface,
             Member = member,
-            Body = body,
+            Body = body ?? Array.Empty<LinuxDBusValue>(),
         };
 
     public static LinuxDBusMessage MethodReturn(uint replySerial, params LinuxDBusValue[] body) =>
@@ -147,7 +778,7 @@ internal sealed class LinuxDBusMessage
         {
             Type = LinuxDBusMessageType.MethodReturn,
             ReplySerial = replySerial,
-            Body = body,
+            Body = body ?? Array.Empty<LinuxDBusValue>(),
         };
 
     public static LinuxDBusMessage Error(uint replySerial, string errorName, string message) =>
@@ -166,401 +797,182 @@ internal sealed class LinuxDBusMessage
             Path = path,
             Interface = iface,
             Member = member,
-            Body = body,
+            Body = body ?? Array.Empty<LinuxDBusValue>(),
         };
 }
 
-/// <summary>纯 C# D-Bus 线协议编解码器（支持小端与大端解码，小端编码）。</summary>
+/// <summary>纯 C# D-Bus 线协议：消息编码（小端）、解码（小端 / 大端）与流上的分帧读取。</summary>
 internal static class LinuxDBusWire
 {
+    public const int FixedHeaderSize = 16;
+    public const int MaxMessageSize = 128 * 1024 * 1024;
+
     public static byte[] Encode(LinuxDBusMessage msg)
     {
-        var bodyBuf = new List<byte>(64);
-        var sigBuilder = new StringBuilder();
-        for (int i = 0; i < msg.Body.Count; i++)
-        {
-            sigBuilder.Append(msg.Body[i].Signature);
-            WriteValue(bodyBuf, msg.Body[i]);
-        }
-        string bodySig = sigBuilder.ToString();
+        if (msg is null) throw new ArgumentNullException(nameof(msg));
+        string bodySig = msg.BodySignature;
+        LinuxDBusSignature.ParseAll(bodySig);
 
-        var header = new List<byte>(128);
-        header.Add((byte)'l'); // little-endian
-        header.Add((byte)msg.Type);
-        header.Add((byte)msg.Flags);
-        header.Add(1); // protocol version
-        WriteUInt32(header, (uint)bodyBuf.Count);
-        WriteUInt32(header, msg.Serial);
+        var writer = new LinuxDBusWriter(128);
+        writer.WriteRawByte((byte)'l'); // 小端
+        writer.WriteRawByte((byte)msg.Type);
+        writer.WriteRawByte((byte)msg.Flags);
+        writer.WriteRawByte(1); // 协议版本
+        int bodyLengthPosition = writer.Position;
+        writer.WriteRawUInt32(0);
+        writer.WriteRawUInt32(msg.Serial);
+        int fieldsLengthPosition = writer.Position;
+        writer.WriteRawUInt32(0);
 
-        // Header fields array a(yv)
-        var fieldsBuf = new List<byte>(96);
-        if (msg.Path is not null) WriteHeaderField(fieldsBuf, LinuxDBusHeaderField.Path, LinuxDBusValue.ObjectPath(msg.Path));
-        if (msg.Interface is not null) WriteHeaderField(fieldsBuf, LinuxDBusHeaderField.Interface, LinuxDBusValue.String(msg.Interface));
-        if (msg.Member is not null) WriteHeaderField(fieldsBuf, LinuxDBusHeaderField.Member, LinuxDBusValue.String(msg.Member));
-        if (msg.ErrorName is not null) WriteHeaderField(fieldsBuf, LinuxDBusHeaderField.ErrorName, LinuxDBusValue.String(msg.ErrorName));
-        if (msg.ReplySerial != 0) WriteHeaderField(fieldsBuf, LinuxDBusHeaderField.ReplySerial, LinuxDBusValue.UInt32(msg.ReplySerial));
-        if (msg.Destination is not null) WriteHeaderField(fieldsBuf, LinuxDBusHeaderField.Destination, LinuxDBusValue.String(msg.Destination));
-        if (msg.Sender is not null) WriteHeaderField(fieldsBuf, LinuxDBusHeaderField.Sender, LinuxDBusValue.String(msg.Sender));
-        if (bodySig.Length > 0) WriteHeaderField(fieldsBuf, LinuxDBusHeaderField.Signature, LinuxDBusValue.TypeSignature(bodySig));
+        int fieldsStart = writer.Position;
+        if (msg.Path is not null) WriteHeaderField(writer, LinuxDBusHeaderField.Path, LinuxDBusValue.ObjectPath(msg.Path));
+        if (msg.Interface is not null) WriteHeaderField(writer, LinuxDBusHeaderField.Interface, LinuxDBusValue.String(msg.Interface));
+        if (msg.Member is not null) WriteHeaderField(writer, LinuxDBusHeaderField.Member, LinuxDBusValue.String(msg.Member));
+        if (msg.ErrorName is not null) WriteHeaderField(writer, LinuxDBusHeaderField.ErrorName, LinuxDBusValue.String(msg.ErrorName));
+        if (msg.HasReplySerial) WriteHeaderField(writer, LinuxDBusHeaderField.ReplySerial, LinuxDBusValue.UInt32(msg.ReplySerial));
+        if (msg.Destination is not null) WriteHeaderField(writer, LinuxDBusHeaderField.Destination, LinuxDBusValue.String(msg.Destination));
+        if (msg.Sender is not null) WriteHeaderField(writer, LinuxDBusHeaderField.Sender, LinuxDBusValue.String(msg.Sender));
+        if (bodySig.Length > 0) WriteHeaderField(writer, LinuxDBusHeaderField.Signature, LinuxDBusValue.TypeSignature(bodySig));
+        if (msg.UnixFds != 0) WriteHeaderField(writer, LinuxDBusHeaderField.UnixFds, LinuxDBusValue.UInt32(msg.UnixFds));
+        int fieldsEnd = writer.Position;
 
-        WriteUInt32(header, (uint)fieldsBuf.Count);
-        header.AddRange(fieldsBuf);
-        Pad(header, 8);
-        header.AddRange(bodyBuf);
-        return header.ToArray();
+        writer.Align(8);
+        int bodyStart = writer.Position;
+        for (int i = 0; i < msg.Body.Count; i++) writer.WriteValue(msg.Body[i]);
+        int bodyEnd = writer.Position;
+
+        writer.PatchUInt32(fieldsLengthPosition, unchecked((uint)(fieldsEnd - fieldsStart)));
+        writer.PatchUInt32(bodyLengthPosition, unchecked((uint)(bodyEnd - bodyStart)));
+        return writer.ToArray();
     }
 
+    /// <summary>从流读取一条完整消息；连接在消息边界或中途关闭时返回 null。</summary>
     public static LinuxDBusMessage? ReadMessage(Stream stream)
     {
-        var fixedHeader = new byte[16];
-        if (!ReadExact(stream, fixedHeader, 0, 16)) return null;
-
-        byte[] full = AllocateMessage(fixedHeader);
-        if (full.Length > 16 && !ReadExact(stream, full, 16, full.Length - 16)) return null;
+        var header = new byte[FixedHeaderSize];
+        if (!ReadExact(stream, header, 0, FixedHeaderSize)) return null;
+        int total = GetTotalLength(header);
+        if (total == FixedHeaderSize) return Decode(header);
+        var full = new byte[total];
+        Buffer.BlockCopy(header, 0, full, 0, FixedHeaderSize);
+        if (!ReadExact(stream, full, FixedHeaderSize, total - FixedHeaderSize)) return null;
         return Decode(full);
     }
 
     public static async ValueTask<LinuxDBusMessage> ReadMessageAsync(Stream stream, CancellationToken cancellationToken)
     {
-        var header = new byte[16];
+        var header = new byte[FixedHeaderSize];
         await stream.ReadExactlyAsync(header, cancellationToken).ConfigureAwait(false);
-        byte[] full = AllocateMessage(header);
-        await stream.ReadExactlyAsync(full.AsMemory(16), cancellationToken).ConfigureAwait(false);
+        int total = GetTotalLength(header);
+        var full = new byte[total];
+        Buffer.BlockCopy(header, 0, full, 0, FixedHeaderSize);
+        await stream.ReadExactlyAsync(full.AsMemory(FixedHeaderSize), cancellationToken).ConfigureAwait(false);
         return Decode(full);
     }
 
-    static byte[] AllocateMessage(byte[] header)
+    /// <summary>由固定头（16 字节）计算整条消息的字节数。传输层先读 16 字节，再读余下部分。</summary>
+    public static int GetTotalLength(byte[] header)
     {
-        bool bigEndian = header[0] == (byte)'B';
-        if (!bigEndian && header[0] != (byte)'l')
-            throw new LinuxDBusException($"Invalid D-Bus endianness byte 0x{header[0]:X2}.");
-
-        uint bodyLen = ReadUInt32(header, 4, bigEndian);
-        uint fieldsLen = ReadUInt32(header, 12, bigEndian);
-        long length = 16 + ((fieldsLen + 7L) & ~7L) + bodyLen;
-        if (length > 128 * 1024 * 1024) throw new LinuxDBusException("D-Bus message exceeds 128 MiB.");
-        var full = new byte[(int)length];
-        Buffer.BlockCopy(header, 0, full, 0, 16);
-        return full;
+        if (header is null) throw new ArgumentNullException(nameof(header));
+        if (header.Length < FixedHeaderSize) throw new LinuxDBusException("D-Bus header is shorter than 16 bytes.");
+        bool bigEndian = ReadEndianness(header[0]);
+        uint bodyLength = ReadUInt32(header, 4, bigEndian);
+        uint fieldsLength = ReadUInt32(header, 12, bigEndian);
+        if (bodyLength > MaxMessageSize || fieldsLength > MaxMessageSize)
+            throw new LinuxDBusException("D-Bus message exceeds 128 MiB.");
+        long total = Align8(FixedHeaderSize + (long)fieldsLength) + bodyLength;
+        if (total > MaxMessageSize) throw new LinuxDBusException("D-Bus message exceeds 128 MiB.");
+        return (int)total;
     }
 
-    public static LinuxDBusMessage Decode(byte[] buffer)
+    public static LinuxDBusMessage Decode(byte[] buffer) => Decode(buffer, 0, buffer?.Length ?? 0);
+
+    public static LinuxDBusMessage Decode(byte[] data, int offset, int length)
     {
-        if (buffer.Length < 16) throw new LinuxDBusException("Truncated D-Bus header.");
-        bool be = buffer[0] == (byte)'B';
+        if (data is null) throw new ArgumentNullException(nameof(data));
+        if (offset < 0 || length < FixedHeaderSize || offset + length > data.Length)
+            throw new LinuxDBusException("Truncated D-Bus header.");
+
+        bool bigEndian = ReadEndianness(data[offset]);
+        byte type = data[offset + 1];
+        if (type < 1 || type > 4) throw new LinuxDBusException($"Invalid D-Bus message type {type}.");
+        if (data[offset + 3] != 1) throw new LinuxDBusException($"Unsupported D-Bus protocol version {data[offset + 3]}.");
+        uint bodyLength = ReadUInt32(data, offset + 4, bigEndian);
+        uint serial = ReadUInt32(data, offset + 8, bigEndian);
+        uint fieldsLength = ReadUInt32(data, offset + 12, bigEndian);
+        if (bodyLength > MaxMessageSize || fieldsLength > MaxMessageSize)
+            throw new LinuxDBusException("D-Bus message exceeds 128 MiB.");
+
+        long fieldsEnd = FixedHeaderSize + (long)fieldsLength;
+        if (fieldsEnd > length) throw new LinuxDBusException("D-Bus header fields run past the end of the message.");
+        int bodyStart = Align8(fieldsEnd);
+        if ((long)bodyStart + bodyLength > length) throw new LinuxDBusException("D-Bus body runs past the end of the message.");
+
         var msg = new LinuxDBusMessage
         {
-            Type = (LinuxDBusMessageType)buffer[1],
-            Flags = (LinuxDBusMessageFlags)buffer[2],
-            Serial = ReadUInt32(buffer, 8, be),
+            Type = (LinuxDBusMessageType)type,
+            Flags = (LinuxDBusMessageFlags)data[offset + 2],
+            Serial = serial,
         };
-        uint bodyLen = ReadUInt32(buffer, 4, be);
-        uint fieldsLen = ReadUInt32(buffer, 12, be);
 
-        int pos = 16;
-        int fieldsEnd = 16 + (int)fieldsLen;
+        // 头字段数组 a(yv) 的内容从偏移 16 开始（8 字节对齐），各结构按 8 对齐
+        var fields = new LinuxDBusReader(data, offset + FixedHeaderSize, (int)fieldsLength, bigEndian);
         string bodySig = "";
-        while (pos < fieldsEnd)
+        while (fields.Position < fields.Length)
         {
-            pos = AlignPos(pos, 8);
-            if (pos >= fieldsEnd) break;
-            var code = (LinuxDBusHeaderField)buffer[pos++];
-            var variant = ReadValue(buffer, ref pos, "v", be);
-            var inner = variant.Inner;
-            if (inner is null) continue;
-            switch (code)
+            fields.Align(8);
+            if (fields.Position >= fields.Length) break;
+            byte code = fields.ReadRawByte();
+            var payload = fields.ReadValue("v").Inner
+                ?? throw new LinuxDBusException("D-Bus header field has no variant payload.");
+            switch ((LinuxDBusHeaderField)code)
             {
-                case LinuxDBusHeaderField.Path: msg.Path = inner.AsString(); break;
-                case LinuxDBusHeaderField.Interface: msg.Interface = inner.AsString(); break;
-                case LinuxDBusHeaderField.Member: msg.Member = inner.AsString(); break;
-                case LinuxDBusHeaderField.ErrorName: msg.ErrorName = inner.AsString(); break;
-                case LinuxDBusHeaderField.ReplySerial: msg.ReplySerial = inner.AsUInt32(); break;
-                case LinuxDBusHeaderField.Destination: msg.Destination = inner.AsString(); break;
-                case LinuxDBusHeaderField.Sender: msg.Sender = inner.AsString(); break;
-                case LinuxDBusHeaderField.Signature: bodySig = inner.AsString(); break;
+                case LinuxDBusHeaderField.Path: msg.Path = payload.AsString(); break;
+                case LinuxDBusHeaderField.Interface: msg.Interface = payload.AsString(); break;
+                case LinuxDBusHeaderField.Member: msg.Member = payload.AsString(); break;
+                case LinuxDBusHeaderField.ErrorName: msg.ErrorName = payload.AsString(); break;
+                case LinuxDBusHeaderField.ReplySerial: msg.ReplySerial = payload.AsUInt32(); break;
+                case LinuxDBusHeaderField.Destination: msg.Destination = payload.AsString(); break;
+                case LinuxDBusHeaderField.Sender: msg.Sender = payload.AsString(); break;
+                case LinuxDBusHeaderField.Signature: bodySig = payload.AsString(); break;
+                case LinuxDBusHeaderField.UnixFds: msg.UnixFds = payload.AsUInt32(); break;
+                // 未知头字段按规范忽略
             }
         }
 
-        pos = AlignPos(fieldsEnd, 8);
-        if (bodyLen > 0 && bodySig.Length > 0)
+        if (bodySig.Length > 0)
         {
-            var body = new List<LinuxDBusValue>();
-            int sigIdx = 0;
-            while (sigIdx < bodySig.Length)
-            {
-                string single = NextSingleType(bodySig, ref sigIdx);
-                body.Add(ReadValue(buffer, ref pos, single, be));
-            }
-            msg.Body = body;
+            var body = new LinuxDBusReader(data, offset + bodyStart, (int)bodyLength, bigEndian);
+            msg.Body = body.ReadAll(bodySig);
+            if (body.Position != body.Length)
+                throw new LinuxDBusException("D-Bus body length does not match its signature.");
+        }
+        else if (bodyLength != 0)
+        {
+            throw new LinuxDBusException("D-Bus message has a body but no signature.");
         }
         return msg;
     }
 
-    static void WriteHeaderField(List<byte> buf, LinuxDBusHeaderField code, LinuxDBusValue value)
+    static void WriteHeaderField(LinuxDBusWriter writer, LinuxDBusHeaderField code, LinuxDBusValue value)
     {
-        Pad(buf, 8);
-        buf.Add((byte)code);
-        WriteValue(buf, LinuxDBusValue.Variant(value));
+        writer.Align(8);
+        writer.WriteRawByte((byte)code);
+        writer.WriteValue(LinuxDBusValue.Variant(value));
     }
 
-    static void WriteValue(List<byte> buf, LinuxDBusValue val)
+    static bool ReadEndianness(byte value) => value switch
     {
-        string sig = val.Signature;
-        if (sig.Length == 0) return;
-
-        switch (sig[0])
-        {
-            case 'y':
-                buf.Add(val.ByteVal);
-                return;
-            case 'b':
-                Pad(buf, 4);
-                WriteUInt32(buf, val.BoolVal ? 1u : 0u);
-                return;
-            case 'i':
-                Pad(buf, 4);
-                WriteUInt32(buf, unchecked((uint)val.Int32Val));
-                return;
-            case 'u':
-                Pad(buf, 4);
-                WriteUInt32(buf, val.UInt32Val);
-                return;
-            case 'd':
-                Pad(buf, 8);
-                ulong bits = (ulong)BitConverter.DoubleToInt64Bits(val.DoubleVal);
-                for (int i = 0; i < 8; i++) buf.Add((byte)((bits >> (i * 8)) & 0xFF));
-                return;
-            case 's':
-            case 'o':
-            {
-                byte[] utf8 = Encoding.UTF8.GetBytes(val.StringVal ?? "");
-                Pad(buf, 4);
-                WriteUInt32(buf, (uint)utf8.Length);
-                buf.AddRange(utf8);
-                buf.Add(0);
-                return;
-            }
-            case 'g':
-            {
-                byte[] ascii = Encoding.UTF8.GetBytes(val.StringVal ?? "");
-                buf.Add((byte)ascii.Length);
-                buf.AddRange(ascii);
-                buf.Add(0);
-                return;
-            }
-            case 'v':
-            {
-                var inner = val.Inner ?? LinuxDBusValue.String("");
-                byte[] sigBytes = Encoding.UTF8.GetBytes(inner.Signature);
-                buf.Add((byte)sigBytes.Length);
-                buf.AddRange(sigBytes);
-                buf.Add(0);
-                WriteValue(buf, inner);
-                return;
-            }
-            case 'a':
-            {
-                string elemSig = sig.Substring(1);
-                Pad(buf, 4);
-                if (elemSig == "y" && val.ByteArrayVal is not null)
-                {
-                    WriteUInt32(buf, (uint)val.ByteArrayVal.Length);
-                    buf.AddRange(val.ByteArrayVal);
-                    return;
-                }
-
-                int lenPos = buf.Count;
-                WriteUInt32(buf, 0);
-                int elemAlign = AlignmentOf(elemSig);
-                Pad(buf, elemAlign);
-                int contentStart = buf.Count;
-                for (int i = 0; i < val.Items.Count; i++)
-                    WriteValue(buf, val.Items[i]);
-                uint byteLen = (uint)(buf.Count - contentStart);
-                buf[lenPos] = (byte)(byteLen & 0xFF);
-                buf[lenPos + 1] = (byte)((byteLen >> 8) & 0xFF);
-                buf[lenPos + 2] = (byte)((byteLen >> 16) & 0xFF);
-                buf[lenPos + 3] = (byte)((byteLen >> 24) & 0xFF);
-                return;
-            }
-            case '(':
-            case '{':
-                Pad(buf, 8);
-                for (int i = 0; i < val.Items.Count; i++)
-                    WriteValue(buf, val.Items[i]);
-                return;
-        }
-    }
-
-    static LinuxDBusValue ReadValue(byte[] buf, ref int pos, string sig, bool be)
-    {
-        switch (sig[0])
-        {
-            case 'y':
-                return LinuxDBusValue.Byte(buf[pos++]);
-            case 'b':
-                pos = AlignPos(pos, 4);
-                uint bv = ReadUInt32(buf, pos, be);
-                pos += 4;
-                return LinuxDBusValue.Boolean(bv != 0);
-            case 'i':
-                pos = AlignPos(pos, 4);
-                int iv = unchecked((int)ReadUInt32(buf, pos, be));
-                pos += 4;
-                return LinuxDBusValue.Int32(iv);
-            case 'u':
-                pos = AlignPos(pos, 4);
-                uint uv = ReadUInt32(buf, pos, be);
-                pos += 4;
-                return LinuxDBusValue.UInt32(uv);
-            case 'n':
-            case 'q':
-                pos = AlignPos(pos, 2);
-                int sv = be ? (buf[pos] << 8) | buf[pos + 1] : buf[pos] | (buf[pos + 1] << 8);
-                pos += 2;
-                return LinuxDBusValue.Int32(sv);
-            case 'x':
-            case 't':
-                pos = AlignPos(pos, 8);
-                pos += 8;
-                return LinuxDBusValue.UInt32(0);
-            case 'd':
-            {
-                pos = AlignPos(pos, 8);
-                ulong bits = 0;
-                if (be)
-                    for (int i = 0; i < 8; i++) bits = (bits << 8) | buf[pos + i];
-                else
-                    for (int i = 7; i >= 0; i--) bits = (bits << 8) | buf[pos + i];
-                pos += 8;
-                return LinuxDBusValue.Double(BitConverter.Int64BitsToDouble((long)bits));
-            }
-            case 's':
-            case 'o':
-            {
-                pos = AlignPos(pos, 4);
-                int len = (int)ReadUInt32(buf, pos, be);
-                pos += 4;
-                string s = Encoding.UTF8.GetString(buf, pos, len);
-                pos += len + 1;
-                return sig[0] == 'o' ? LinuxDBusValue.ObjectPath(s) : LinuxDBusValue.String(s);
-            }
-            case 'g':
-            {
-                int len = buf[pos++];
-                string s = Encoding.UTF8.GetString(buf, pos, len);
-                pos += len + 1;
-                return LinuxDBusValue.TypeSignature(s);
-            }
-            case 'v':
-            {
-                int sigLen = buf[pos++];
-                string innerSig = Encoding.UTF8.GetString(buf, pos, sigLen);
-                pos += sigLen + 1;
-                var inner = ReadValue(buf, ref pos, innerSig, be);
-                return LinuxDBusValue.Variant(inner);
-            }
-            case 'a':
-            {
-                string elemSig = sig.Substring(1);
-                pos = AlignPos(pos, 4);
-                int byteLen = (int)ReadUInt32(buf, pos, be);
-                pos += 4;
-                pos = AlignPos(pos, AlignmentOf(elemSig));
-                int end = pos + byteLen;
-                if (elemSig == "y")
-                {
-                    var raw = new byte[byteLen];
-                    Buffer.BlockCopy(buf, pos, raw, 0, byteLen);
-                    pos = end;
-                    return LinuxDBusValue.ByteArray(raw);
-                }
-                var items = new List<LinuxDBusValue>();
-                while (pos < end)
-                    items.Add(ReadValue(buf, ref pos, elemSig, be));
-                return LinuxDBusValue.Array(elemSig, items);
-            }
-            case '(':
-            case '{':
-            {
-                pos = AlignPos(pos, 8);
-                string inner = sig.Substring(1, sig.Length - 2);
-                var fields = new List<LinuxDBusValue>();
-                int idx = 0;
-                while (idx < inner.Length)
-                {
-                    string fieldSig = NextSingleType(inner, ref idx);
-                    fields.Add(ReadValue(buf, ref pos, fieldSig, be));
-                }
-                return sig[0] == '{'
-                    ? LinuxDBusValue.DictEntry(fields[0], fields[1])
-                    : LinuxDBusValue.Struct(fields.ToArray());
-            }
-            default:
-                throw new LinuxDBusException($"Unsupported D-Bus signature '{sig}'.");
-        }
-    }
-
-    internal static string NextSingleType(string sig, ref int index)
-    {
-        int start = index;
-        char c = sig[index++];
-        if (c == 'a')
-        {
-            NextSingleType(sig, ref index);
-            return sig.Substring(start, index - start);
-        }
-        if (c == '(' || c == '{')
-        {
-            char close = c == '(' ? ')' : '}';
-            int depth = 1;
-            while (index < sig.Length && depth > 0)
-            {
-                char ch = sig[index++];
-                if (ch == c) depth++;
-                else if (ch == close) depth--;
-            }
-            return sig.Substring(start, index - start);
-        }
-        return c.ToString();
-    }
-
-    static int AlignmentOf(string sig) => sig.Length == 0 ? 1 : sig[0] switch
-    {
-        'y' or 'g' or 'v' => 1,
-        'n' or 'q' => 2,
-        'b' or 'i' or 'u' or 's' or 'o' or 'a' => 4,
-        'x' or 't' or 'd' or '(' or '{' => 8,
-        _ => 1,
+        (byte)'l' => false,
+        (byte)'B' => true,
+        _ => throw new LinuxDBusException($"Invalid D-Bus endianness byte 0x{value:X2}."),
     };
 
-    static void Pad(List<byte> buf, int align)
-    {
-        int rem = buf.Count % align;
-        if (rem != 0)
-        {
-            int pad = align - rem;
-            for (int i = 0; i < pad; i++) buf.Add(0);
-        }
-    }
-
-    static int AlignPos(int pos, int align)
-    {
-        int rem = pos % align;
-        return rem == 0 ? pos : pos + (align - rem);
-    }
-
-    static void WriteUInt32(List<byte> buf, uint v)
-    {
-        buf.Add((byte)(v & 0xFF));
-        buf.Add((byte)((v >> 8) & 0xFF));
-        buf.Add((byte)((v >> 16) & 0xFF));
-        buf.Add((byte)((v >> 24) & 0xFF));
-    }
-
-    static uint ReadUInt32(byte[] buf, int offset, bool be) => be
+    internal static uint ReadUInt32(byte[] buf, int offset, bool be) => be
         ? ((uint)buf[offset] << 24) | ((uint)buf[offset + 1] << 16) | ((uint)buf[offset + 2] << 8) | buf[offset + 3]
         : buf[offset] | ((uint)buf[offset + 1] << 8) | ((uint)buf[offset + 2] << 16) | ((uint)buf[offset + 3] << 24);
+
+    static int Align8(long value) => (int)((value + 7) & ~7L);
 
     static bool ReadExact(Stream stream, byte[] buffer, int offset, int count)
     {
@@ -575,46 +987,102 @@ internal static class LinuxDBusWire
     }
 }
 
+/// <summary>
+/// 解析后的 D-Bus 服务器地址（只支持 unix 传输：文件系统路径或 Linux 抽象命名空间）。
+/// 解析 <c>DBUS_SESSION_BUS_ADDRESS</c> / <c>AT_SPI_BUS_ADDRESS</c> 形式的多段地址：分号分隔，
+/// 每段 <c>transport:key=value,...</c>，值按 <c>%xx</c> 转义。纯逻辑，单测覆盖。
+/// </summary>
 internal sealed class LinuxDBusAddress
 {
-    public LinuxDBusAddress(string path, bool isAbstract)
+    public LinuxDBusAddress(string path, bool isAbstract, string? guid = null)
     {
         Path = path;
         IsAbstract = isAbstract;
+        Guid = guid;
     }
 
+    /// <summary>套接字路径或抽象名（不含前导 NUL）。</summary>
     public string Path { get; }
     public bool IsAbstract { get; }
 
-    public static bool TryParse(string? address, out LinuxDBusAddress? parsed)
+    /// <summary>服务器 GUID（地址里的 <c>guid=</c>，可选）。</summary>
+    public string? Guid { get; }
+
+    public override string ToString() => (IsAbstract ? "unix:abstract=" : "unix:path=") + Path;
+
+    public static bool TryParse(string? address, out LinuxDBusAddress? parsed) => TryParse(address, out parsed, out _);
+
+    /// <summary>
+    /// 选择第一个可用的 unix 地址段（同一段同时有 path 与 abstract 时取 path）。
+    /// 没有 unix 段、或缺少 path/abstract 时返回 false 并给出原因；绝不抛异常。
+    /// </summary>
+    public static bool TryParse(string? address, out LinuxDBusAddress? parsed, out string? error)
     {
         parsed = null;
-        if (string.IsNullOrWhiteSpace(address)) return false;
+        error = null;
+        if (string.IsNullOrWhiteSpace(address))
+        {
+            error = "The D-Bus address is empty.";
+            return false;
+        }
 
         foreach (string rawEntry in address!.Split(';'))
         {
             string entry = rawEntry.Trim();
-            if (!entry.StartsWith("unix:", StringComparison.Ordinal)) continue;
-            string rest = entry.Substring(5);
-            foreach (string kv in rest.Split(','))
+            if (entry.Length == 0) continue;
+            int colon = entry.IndexOf(':');
+            if (colon <= 0)
             {
-                int eq = kv.IndexOf('=');
-                if (eq <= 0) continue;
-                string key = kv.Substring(0, eq).Trim();
-                string val = Unescape(kv.Substring(eq + 1).Trim());
-                if (key == "path" && val.Length > 0)
-                {
-                    parsed = new LinuxDBusAddress(val, isAbstract: false);
-                    return true;
-                }
-                if (key == "abstract" && val.Length > 0)
-                {
-                    parsed = new LinuxDBusAddress(val, isAbstract: true);
-                    return true;
-                }
+                error ??= $"Invalid D-Bus address entry '{entry}'.";
+                continue;
             }
+            // tcp / nonce-tcp / launchd 等不支持，继续找下一段
+            if (!string.Equals(entry.Substring(0, colon), "unix", StringComparison.Ordinal)) continue;
+
+            string? path = null;
+            string? abstractName = null;
+            string? guid = null;
+            foreach (string rawPair in entry.Substring(colon + 1).Split(','))
+            {
+                string pair = rawPair.Trim();
+                if (pair.Length == 0) continue;
+                int eq = pair.IndexOf('=');
+                if (eq <= 0)
+                {
+                    error ??= $"Invalid D-Bus address option '{pair}'.";
+                    continue;
+                }
+                string key = pair.Substring(0, eq);
+                string value = PercentDecode(pair.Substring(eq + 1));
+                if (key == "path") path = value;
+                else if (key == "abstract") abstractName = value;
+                else if (key == "guid") guid = value;
+            }
+
+            if (!string.IsNullOrEmpty(path))
+            {
+                parsed = new LinuxDBusAddress(path!, isAbstract: false, guid);
+                return true;
+            }
+            if (!string.IsNullOrEmpty(abstractName))
+            {
+                parsed = new LinuxDBusAddress(abstractName!, isAbstract: true, guid);
+                return true;
+            }
+            error ??= $"Unix D-Bus address entry '{entry}' has neither 'path' nor 'abstract'.";
         }
+
+        error ??= "The D-Bus address has no supported unix transport.";
         return false;
+    }
+
+    /// <summary>
+    /// 把裸路径（某些 <c>AT_SPI_BUS_ADDRESS</c> / <c>GetAddress</c> 返回值不带传输前缀）规范为 <c>unix:path=</c> 地址；空值返回 null。
+    /// </summary>
+    public static string? Normalize(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address)) return null;
+        return address!.IndexOf(':') < 0 ? "unix:path=" + address : address;
     }
 
     public static string? ResolveSessionBusAddress(string uid)
@@ -633,29 +1101,129 @@ internal sealed class LinuxDBusAddress
         return File.Exists(fallback) ? "unix:path=" + fallback : null;
     }
 
-    static string Unescape(string s)
+    /// <summary>解析地址里的 <c>%xx</c>；不合法的转义保留原样（与 libdbus 的宽松行为一致），非 ASCII 字符按 UTF-8 编码。</summary>
+    public static string PercentDecode(string value)
     {
-        if (s.IndexOf('%') < 0) return s;
-        var bytes = new List<byte>(s.Length);
-        for (int i = 0; i < s.Length; i++)
+        if (value is null) throw new ArgumentNullException(nameof(value));
+        if (value.IndexOf('%') < 0) return value;
+        var bytes = new List<byte>(value.Length);
+        for (int i = 0; i < value.Length; i++)
         {
-            if (s[i] == '%' && i + 2 < s.Length &&
-                byte.TryParse(s.Substring(i + 1, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte b))
+            char c = value[i];
+            if (c == '%' && i + 2 < value.Length && TryHex(value[i + 1], out int hi) && TryHex(value[i + 2], out int lo))
             {
-                bytes.Add(b);
+                bytes.Add((byte)((hi << 4) | lo));
                 i += 2;
+            }
+            else if (c < 0x80)
+            {
+                bytes.Add((byte)c);
             }
             else
             {
-                bytes.Add((byte)s[i]);
+                bytes.AddRange(Encoding.UTF8.GetBytes(c.ToString()));
             }
         }
         return Encoding.UTF8.GetString(bytes.ToArray());
     }
+
+    static bool TryHex(char c, out int value)
+    {
+        if (c >= '0' && c <= '9') { value = c - '0'; return true; }
+        if (c >= 'a' && c <= 'f') { value = c - 'a' + 10; return true; }
+        if (c >= 'A' && c <= 'F') { value = c - 'A' + 10; return true; }
+        value = 0;
+        return false;
+    }
 }
 
+/// <summary><c>OK</c> 回复及其可选服务器 GUID。</summary>
+internal sealed record LinuxDBusAuthOk(string? Guid);
+
+/// <summary><c>REJECTED</c> 回复及其可用机制列表。</summary>
+internal sealed record LinuxDBusAuthRejected(string? Mechanisms);
+
+/// <summary><c>ERROR</c> 回复及其错误说明。</summary>
+internal sealed record LinuxDBusAuthError(string? Message);
+
+/// <summary><c>DATA</c> 回复及其负载。</summary>
+internal sealed record LinuxDBusAuthData(string? Payload);
+
+/// <summary>未识别或空回复。</summary>
+internal sealed record LinuxDBusAuthUnknown(string? Arguments);
+
+/// <summary>一条 SASL 服务器回复。</summary>
+internal union LinuxDBusAuthReply(LinuxDBusAuthOk, LinuxDBusAuthRejected, LinuxDBusAuthError, LinuxDBusAuthData, LinuxDBusAuthUnknown);
+
+/// <summary>
+/// D-Bus 的 SASL EXTERNAL 认证（本机 uid 由内核 socket 凭证验证）：纯字符串构造与回复解析，
+/// 单测覆盖；真正的行读写由 <see cref="LinuxDBusClient.Authenticate"/> 完成。
+/// </summary>
+internal static class LinuxDBusAuth
+{
+    /// <summary>发送给服务器的首包：一个 NUL 字节 + <c>AUTH EXTERNAL &lt;hex(uid)&gt;</c>。</summary>
+    public static byte[] BuildExternalInitialBytes(string uid)
+    {
+        if (uid is null) throw new ArgumentNullException(nameof(uid));
+        byte[] command = Encoding.ASCII.GetBytes("AUTH EXTERNAL " + HexEncode(uid) + "\r\n");
+        var result = new byte[command.Length + 1];
+        Buffer.BlockCopy(command, 0, result, 1, command.Length);
+        return result;
+    }
+
+    /// <summary><c>BEGIN</c> 指令；认证成功后服务器不再发送行。</summary>
+    public static byte[] BuildBeginBytes() => Encoding.ASCII.GetBytes("BEGIN\r\n");
+
+    /// <summary>ASCII 字符串的十六进制（EXTERNAL 机制要求 uid 的十进制字符串再十六进制编码）。</summary>
+    public static string HexEncode(string value)
+    {
+        if (value is null) throw new ArgumentNullException(nameof(value));
+        byte[] bytes = Encoding.ASCII.GetBytes(value);
+        var sb = new StringBuilder(bytes.Length * 2);
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            sb.Append("0123456789abcdef"[bytes[i] >> 4]);
+            sb.Append("0123456789abcdef"[bytes[i] & 0xF]);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>解析一行（可带 <c>\r\n</c>）SASL 回复。</summary>
+    public static LinuxDBusAuthReply ParseReply(string? line)
+    {
+        if (line is null) return new LinuxDBusAuthUnknown(null);
+        string trimmed = line.TrimEnd('\r', '\n');
+        if (trimmed.Length == 0) return new LinuxDBusAuthUnknown(null);
+
+        string? arguments = null;
+        string command = trimmed;
+        int space = trimmed.IndexOf(' ');
+        if (space >= 0)
+        {
+            command = trimmed.Substring(0, space);
+            arguments = trimmed.Substring(space + 1).Trim();
+        }
+
+        return command.ToUpperInvariant() switch
+        {
+            "OK" => new LinuxDBusAuthOk(string.IsNullOrEmpty(arguments) ? null : arguments),
+            "REJECTED" => new LinuxDBusAuthRejected(arguments),
+            "ERROR" => new LinuxDBusAuthError(arguments),
+            "DATA" => new LinuxDBusAuthData(arguments),
+            _ => new LinuxDBusAuthUnknown(arguments),
+        };
+    }
+}
+
+/// <summary>unix 套接字传输与总线连接（会话总线、AT-SPI2 无障碍总线）。只在 Linux 上连接；其他系统返回 null。</summary>
 internal static class LinuxDBusTransport
 {
+    public const string DBusService = "org.freedesktop.DBus";
+    public const string DBusPath = "/org/freedesktop/DBus";
+    public const string A11yBusService = "org.a11y.Bus";
+    public const string A11yBusPath = "/org/a11y/bus";
+    public const string A11yAddressVariable = "AT_SPI_BUS_ADDRESS";
+
     [DllImport("libc", EntryPoint = "geteuid")]
     static extern uint GetEuidNative();
 
@@ -671,9 +1239,18 @@ internal static class LinuxDBusTransport
         }
     }
 
-    public static Stream? TryConnect(LinuxDBusAddress address)
+    public static Stream? TryConnect(LinuxDBusAddress address) => TryConnect(address, out _);
+
+    /// <summary>连接 unix 套接字（抽象命名空间以前导 NUL 表示）；失败返回 null 并给出原因，绝不抛异常。</summary>
+    public static Stream? TryConnect(LinuxDBusAddress address, out string? error)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return null;
+        error = null;
+        if (address is null) { error = "No D-Bus address."; return null; }
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        {
+            error = "Unix D-Bus sockets are only available on Linux.";
+            return null;
+        }
         Socket? socket = null;
         try
         {
@@ -684,8 +1261,9 @@ internal static class LinuxDBusTransport
             socket = null;
             return stream;
         }
-        catch
+        catch (Exception e)
         {
+            error = $"connect('{address}') failed: {e.Message}";
             socket?.Dispose();
             return null;
         }
@@ -694,39 +1272,86 @@ internal static class LinuxDBusTransport
     public static LinuxDBusClient? TryConnectSessionBus(int timeoutMilliseconds = Timeout.Infinite)
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return null;
+        string uid = GetUid().ToString(CultureInfo.InvariantCulture);
+        return TryConnectBus(LinuxDBusAddress.ResolveSessionBusAddress(uid), timeoutMilliseconds, out _);
+    }
+
+    /// <summary>
+    /// 连接任意 unix 总线地址并完成 EXTERNAL 认证与 Hello；任一步失败返回 null 并给出原因，绝不抛异常。
+    /// <paramref name="timeoutMilliseconds"/> 大于 0 时作为连接的读写超时保留（短连接用），否则阻塞读取。
+    /// </summary>
+    public static LinuxDBusClient? TryConnectBus(string? address, int timeoutMilliseconds, out string? error)
+    {
+        error = null;
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) { error = "unsupported OS"; return null; }
         LinuxDBusClient? client = null;
         try
         {
-            string uid = GetUid().ToString(CultureInfo.InvariantCulture);
-            string? addr = LinuxDBusAddress.ResolveSessionBusAddress(uid);
-            if (!LinuxDBusAddress.TryParse(addr, out var parsed) || parsed is null) return null;
-            var stream = TryConnect(parsed);
+            if (!LinuxDBusAddress.TryParse(address, out var parsed, out error) || parsed is null) return null;
+            var stream = TryConnect(parsed, out error);
             if (stream is null) return null;
 
             client = new LinuxDBusClient(stream);
             if (timeoutMilliseconds > 0) stream.ReadTimeout = stream.WriteTimeout = timeoutMilliseconds;
-            client.Authenticate(uid);
+            client.Authenticate(GetUid().ToString(CultureInfo.InvariantCulture));
             client.Hello();
             var ready = client;
             client = null;
             return ready;
         }
-        catch
+        catch (Exception e)
+        {
+            error = e.GetType().Name + ": " + e.Message;
+            return null;
+        }
+        finally
         {
             client?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// AT-SPI2 无障碍总线地址：优先 <c>AT_SPI_BUS_ADDRESS</c>，否则在会话总线上调用 <c>org.a11y.Bus.GetAddress</c>。
+    /// 结果已规范为带传输前缀的地址；不可用时返回 null。绝不抛异常。
+    /// </summary>
+    public static string? ResolveA11yBusAddress(out bool fromEnvironment)
+    {
+        string? env = Environment.GetEnvironmentVariable(A11yAddressVariable);
+        fromEnvironment = !string.IsNullOrEmpty(env);
+        if (fromEnvironment) return LinuxDBusAddress.Normalize(env);
+        try
+        {
+            using var session = TryConnectSessionBus(LinuxDBusClient.DefaultTimeoutMs);
+            return session is null ? null : LinuxDBusAddress.Normalize(session.GetA11yBusAddress());
+        }
+        catch
+        {
             return null;
         }
     }
 }
 
-/// <summary>纯 C# 会话总线 D-Bus 客户端（支持同步/异步调用、方法服务与信号订阅）。</summary>
+/// <summary>
+/// 纯 C# D-Bus 客户端（无 libdbus、无 NuGet）：SASL EXTERNAL 认证、序列号、同步 / 异步方法调用、
+/// 方法回复与信号发送，以及一个读取线程把入站消息交给回调。传输只是一个 <see cref="Stream"/>，
+/// 因此单测可以用进程内 socket 驱动一个假总线。
+/// <para>
+/// <see cref="StartReader"/> 之前的同步调用直接在调用线程上顺序读取（连接阶段）；之后由读取线程分发回复，
+/// 调用线程等待（带超时）。读取线程上的回调应自行封送到 UI 线程；单个回调抛出的异常不会终止连接。
+/// </para>
+/// </summary>
 internal sealed class LinuxDBusClient : IDisposable
 {
+    /// <summary>默认的调用 / 认证超时。</summary>
+    public const int DefaultTimeoutMs = 5000;
+
     readonly Stream _stream;
     readonly object _writeLock = new();
+    readonly object _stateLock = new();
     readonly ConcurrentDictionary<uint, ManualResetEventSlim> _waiters = new();
     readonly ConcurrentDictionary<uint, LinuxDBusMessage> _replies = new();
     Action<LinuxDBusMessage>? _incomingHandler;
+    Action<Exception?>? _closedHandler;
     Thread? _readerThread;
     int _nextSerial;
     volatile bool _closed;
@@ -737,51 +1362,78 @@ internal sealed class LinuxDBusClient : IDisposable
     }
 
     public bool IsClosed => _closed;
+
+    /// <summary>Hello 之后的总线唯一名（如 <c>:1.42</c>）。</summary>
     public string? UniqueName { get; private set; }
 
-    public void Authenticate(string uidDecimal)
+    /// <summary>
+    /// 执行 SASL EXTERNAL 握手：首包是 NUL + <c>AUTH EXTERNAL &lt;hex(uid)&gt;</c>，服务器回复 <c>OK</c> 后发送 <c>BEGIN</c>。
+    /// 失败抛出 <see cref="LinuxDBusAuthException"/>。
+    /// </summary>
+    public void Authenticate(string uidDecimal, int timeoutMs = DefaultTimeoutMs)
     {
-        var hexUid = new StringBuilder(uidDecimal.Length * 2);
-        for (int i = 0; i < uidDecimal.Length; i++)
-            hexUid.Append(((byte)uidDecimal[i]).ToString("x2", CultureInfo.InvariantCulture));
-
-        byte[] auth = Encoding.ASCII.GetBytes("\0AUTH EXTERNAL " + hexUid + "\r\n");
-        _stream.Write(auth, 0, auth.Length);
-        _stream.Flush();
-
-        string? line = ReadAsciiLine();
-        if (line is null || !line.StartsWith("OK ", StringComparison.Ordinal))
-            throw new LinuxDBusException("D-Bus EXTERNAL auth rejected: " + (line ?? "<eof>"));
-
-        byte[] begin = Encoding.ASCII.GetBytes("BEGIN\r\n");
-        _stream.Write(begin, 0, begin.Length);
-        _stream.Flush();
+        if (uidDecimal is null) throw new ArgumentNullException(nameof(uidDecimal));
+        int previous = SetReadTimeout(timeoutMs);
+        try
+        {
+            WriteRaw(LinuxDBusAuth.BuildExternalInitialBytes(uidDecimal));
+            string? line = ReadAsciiLine();
+            var reply = LinuxDBusAuth.ParseReply(line);
+            if (reply is not LinuxDBusAuthOk)
+            {
+                throw new LinuxDBusAuthException(reply is LinuxDBusAuthRejected rejected
+                    ? $"D-Bus EXTERNAL auth rejected (offered: {rejected.Mechanisms ?? "none"})."
+                    : "D-Bus EXTERNAL auth rejected: " + (line ?? "<eof>"));
+            }
+            WriteRaw(LinuxDBusAuth.BuildBeginBytes());
+        }
+        finally
+        {
+            SetReadTimeout(previous);
+        }
     }
 
-    public string Hello()
+    /// <summary>org.freedesktop.DBus.Hello，设置并返回 <see cref="UniqueName"/>。</summary>
+    public string Hello(int timeoutMs = 0)
     {
-        var reply = Call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello");
-        UniqueName = reply.Body.Count > 0 ? reply.Body[0].AsString() : "";
+        var reply = CallChecked(LinuxDBusMessage.MethodCall(LinuxDBusTransport.DBusService, LinuxDBusTransport.DBusPath,
+            LinuxDBusTransport.DBusService, "Hello"), timeoutMs);
+        if (reply.Body.Count == 0 || reply.Body[0].Signature != "s")
+            throw new LinuxDBusException("Hello reply did not contain a bus name.");
+        UniqueName = reply.Body[0].AsString();
         return UniqueName;
     }
 
-    public void RequestName(string name)
+    /// <summary>org.freedesktop.DBus.RequestName；返回总线的结果码（1 = 成为主所有者）。</summary>
+    public uint RequestName(string name, uint flags = 0u)
     {
-        _ = Call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
-            LinuxDBusValue.String(name), LinuxDBusValue.UInt32(0u));
+        var reply = Call(LinuxDBusTransport.DBusService, LinuxDBusTransport.DBusPath, LinuxDBusTransport.DBusService, "RequestName",
+            LinuxDBusValue.String(name), LinuxDBusValue.UInt32(flags));
+        return reply.Type == LinuxDBusMessageType.MethodReturn && reply.Body.Count > 0 ? reply.Body[0].AsUInt32() : 0u;
     }
 
     public bool NameHasOwner(string name)
     {
-        var reply = Call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+        var reply = Call(LinuxDBusTransport.DBusService, LinuxDBusTransport.DBusPath, LinuxDBusTransport.DBusService, "NameHasOwner",
             LinuxDBusValue.String(name));
         return reply.Type == LinuxDBusMessageType.MethodReturn && reply.Body.Count > 0 && reply.Body[0].AsBoolean();
     }
 
+    /// <summary>添加匹配规则（不等待回复）。</summary>
     public void AddMatch(string matchRule)
     {
-        SendCallNoReply("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch",
+        SendCallNoReply(LinuxDBusTransport.DBusService, LinuxDBusTransport.DBusPath, LinuxDBusTransport.DBusService, "AddMatch",
             LinuxDBusValue.String(matchRule));
+    }
+
+    /// <summary>向会话总线上的 <c>org.a11y.Bus</c> 查询 AT-SPI2 无障碍总线地址。</summary>
+    public string GetA11yBusAddress(int timeoutMs = DefaultTimeoutMs)
+    {
+        var reply = CallChecked(LinuxDBusMessage.MethodCall(LinuxDBusTransport.A11yBusService, LinuxDBusTransport.A11yBusPath,
+            LinuxDBusTransport.A11yBusService, "GetAddress"), timeoutMs);
+        if (reply.Body.Count == 0 || reply.Body[0].Signature != "s")
+            throw new LinuxDBusException("org.a11y.Bus.GetAddress did not return a string.");
+        return reply.Body[0].AsString();
     }
 
     /// <summary>仅供独占连接顺序读取；与 StartReader 互斥，不为等待用户操作的请求常驻读线程。</summary>
@@ -791,54 +1443,96 @@ internal sealed class LinuxDBusClient : IDisposable
         return LinuxDBusWire.ReadMessageAsync(_stream, cancellationToken);
     }
 
-    public void StartReader(Action<LinuxDBusMessage> onIncoming)
+    /// <summary>
+    /// 启动读取线程；<paramref name="onIncoming"/>（信号与入站方法调用）与 <paramref name="onClosed"/>（连接断开，参数为原因）
+    /// 都在读取线程上调用。读取线程不受连接阶段的读超时影响。
+    /// </summary>
+    public void StartReader(Action<LinuxDBusMessage> onIncoming, Action<Exception?>? onClosed = null)
     {
-        if (_readerThread is not null) return;
-        _incomingHandler = onIncoming;
-        _readerThread = new Thread(ReaderLoop)
+        lock (_stateLock)
         {
-            IsBackground = true,
-            Name = "AwAUI.Linux.DBus.Reader",
-        };
-        _readerThread.Start();
+            if (_readerThread is not null || _closed) return;
+            _incomingHandler = onIncoming;
+            _closedHandler = onClosed;
+            SetReadTimeout(Timeout.Infinite);
+            _readerThread = new Thread(ReaderLoop)
+            {
+                IsBackground = true,
+                Name = "AwAUI.Linux.DBus.Reader",
+            };
+            _readerThread.Start();
+        }
     }
 
-    public LinuxDBusMessage Call(string dest, string path, string iface, string member, params LinuxDBusValue[] body)
+    /// <summary>方法调用；返回 MethodReturn 或 Error 消息（不抛远端错误）。读取线程运行时最多等待 5 秒。</summary>
+    public LinuxDBusMessage Call(string dest, string path, string iface, string member, params LinuxDBusValue[] body) =>
+        Call(LinuxDBusMessage.MethodCall(dest, path, iface, member, body), 0);
+
+    /// <summary>
+    /// 方法调用；返回 MethodReturn 或 Error 消息。<paramref name="timeoutMs"/> 大于 0 时作为本次调用的超时；
+    /// 否则同步阶段沿用连接的读超时，读取线程阶段使用 <see cref="DefaultTimeoutMs"/>。
+    /// </summary>
+    public LinuxDBusMessage Call(LinuxDBusMessage call, int timeoutMs)
     {
-        var msg = LinuxDBusMessage.MethodCall(dest, path, iface, member, body);
-        msg.Serial = NextSerial();
+        if (call is null) throw new ArgumentNullException(nameof(call));
+        if (_closed) throw new LinuxDBusException("D-Bus connection closed.");
+        call.Serial = NextSerial();
+        string what = $"{call.Interface}.{call.Member}";
 
         if (_readerThread is null)
         {
-            SendEncoded(msg);
-            while (!_closed)
+            int previous = timeoutMs > 0 ? SetReadTimeout(timeoutMs) : int.MinValue;
+            try
             {
-                var incoming = LinuxDBusWire.ReadMessage(_stream);
-                if (incoming is null) throw new LinuxDBusException("D-Bus connection closed.");
-                if ((incoming.Type == LinuxDBusMessageType.MethodReturn || incoming.Type == LinuxDBusMessageType.Error)
-                    && incoming.ReplySerial == msg.Serial)
-                    return incoming;
+                SendEncoded(call);
+                while (!_closed)
+                {
+                    var incoming = LinuxDBusWire.ReadMessage(_stream);
+                    if (incoming is null) throw new LinuxDBusException("D-Bus connection closed.");
+                    // 连接阶段收到的信号 / 其他消息直接忽略
+                    if ((incoming.Type == LinuxDBusMessageType.MethodReturn || incoming.Type == LinuxDBusMessageType.Error)
+                        && incoming.ReplySerial == call.Serial)
+                        return incoming;
+                }
+                throw new LinuxDBusException("D-Bus connection closed.");
             }
-            throw new LinuxDBusException("D-Bus connection closed.");
+            finally
+            {
+                if (previous != int.MinValue) SetReadTimeout(previous);
+            }
         }
 
         using var waiter = new ManualResetEventSlim(false);
-        _waiters[msg.Serial] = waiter;
+        _waiters[call.Serial] = waiter;
         try
         {
-            SendEncoded(msg);
-            if (!waiter.Wait(TimeSpan.FromSeconds(5)))
-                throw new LinuxDBusException($"D-Bus call '{iface}.{member}' timed out.");
-            if (_replies.TryRemove(msg.Serial, out var reply))
+            SendEncoded(call);
+            if (!waiter.Wait(timeoutMs > 0 ? timeoutMs : DefaultTimeoutMs))
+                throw new LinuxDBusException($"D-Bus call '{what}' timed out.");
+            if (_replies.TryRemove(call.Serial, out var reply))
                 return reply;
-            throw new LinuxDBusException($"D-Bus call '{iface}.{member}' lost reply.");
+            throw new LinuxDBusException($"D-Bus call '{what}' lost reply.");
         }
         finally
         {
-            _waiters.TryRemove(msg.Serial, out _);
+            _waiters.TryRemove(call.Serial, out _);
         }
     }
 
+    /// <summary>同 <see cref="Call(LinuxDBusMessage, int)"/>，但错误回复抛出 <see cref="LinuxDBusRemoteException"/>。</summary>
+    public LinuxDBusMessage CallChecked(LinuxDBusMessage call, int timeoutMs = DefaultTimeoutMs)
+    {
+        var reply = Call(call, timeoutMs);
+        if (reply.Type == LinuxDBusMessageType.Error)
+        {
+            string name = reply.ErrorName ?? "org.freedesktop.DBus.Error.Failed";
+            string text = reply.Body.Count > 0 && reply.Body[0].Signature == "s" ? reply.Body[0].AsString() : name;
+            throw new LinuxDBusRemoteException(name, text);
+        }
+        return reply;
+    }
+
+    /// <summary>发出不等待回复的方法调用（如 RegisterStatusNotifierItem、Registry.Embed）。</summary>
     public void SendCallNoReply(string dest, string path, string iface, string member, params LinuxDBusValue[] body)
     {
         var msg = LinuxDBusMessage.MethodCall(dest, path, iface, member, body);
@@ -847,6 +1541,7 @@ internal sealed class LinuxDBusClient : IDisposable
         SendEncoded(msg);
     }
 
+    /// <summary>发送方法回复（目的地为调用方）；调用方带 NoReplyExpected 时忽略。</summary>
     public void Reply(LinuxDBusMessage call, params LinuxDBusValue[] body)
     {
         if ((call.Flags & LinuxDBusMessageFlags.NoReplyExpected) != 0) return;
@@ -856,6 +1551,7 @@ internal sealed class LinuxDBusClient : IDisposable
         SendEncoded(reply);
     }
 
+    /// <summary>发送错误回复（目的地为调用方）；调用方带 NoReplyExpected 时忽略。</summary>
     public void ReplyError(LinuxDBusMessage call, string errorName, string message)
     {
         if ((call.Flags & LinuxDBusMessageFlags.NoReplyExpected) != 0) return;
@@ -865,6 +1561,11 @@ internal sealed class LinuxDBusClient : IDisposable
         SendEncoded(err);
     }
 
+    /// <summary>发送信号（不指定目的地；总线填充 sender）。</summary>
+    public void EmitSignal(string path, string iface, string member, params LinuxDBusValue[] body) =>
+        Send(LinuxDBusMessage.Signal(path, iface, member, body));
+
+    /// <summary>发送一条消息；序列号为 0 时自动分配。写入是线程安全的；连接已关闭时静默丢弃。</summary>
     public void Send(LinuxDBusMessage msg)
     {
         if (msg.Serial == 0) msg.Serial = NextSerial();
@@ -875,6 +1576,11 @@ internal sealed class LinuxDBusClient : IDisposable
     {
         if (_closed) return;
         byte[] bytes = LinuxDBusWire.Encode(msg);
+        WriteRaw(bytes);
+    }
+
+    void WriteRaw(byte[] bytes)
+    {
         lock (_writeLock)
         {
             if (_closed) return;
@@ -885,6 +1591,7 @@ internal sealed class LinuxDBusClient : IDisposable
 
     void ReaderLoop()
     {
+        Exception? error = null;
         try
         {
             while (!_closed)
@@ -900,17 +1607,25 @@ internal sealed class LinuxDBusClient : IDisposable
                     continue;
                 }
 
-                _incomingHandler?.Invoke(msg);
+                try { _incomingHandler?.Invoke(msg); }
+                catch
+                {
+                    // 单个消息的处理错误不能终止整条连接
+                }
             }
         }
-        catch
+        catch (Exception e)
         {
+            if (!_closed) error = e;
         }
         finally
         {
+            bool wasOpen = !_closed;
             _closed = true;
+            if (wasOpen) { try { _stream.Dispose(); } catch { } }
             foreach (var kv in _waiters)
                 kv.Value.Set();
+            try { _closedHandler?.Invoke(error); } catch { }
         }
     }
 
@@ -923,20 +1638,38 @@ internal sealed class LinuxDBusClient : IDisposable
     string? ReadAsciiLine()
     {
         var sb = new StringBuilder(64);
-        while (true)
+        while (sb.Length < 16 * 1024)
         {
             int b = _stream.ReadByte();
             if (b < 0) return sb.Length == 0 ? null : sb.ToString();
-            if (b == '\n') break;
+            if (b == '\n') return sb.ToString();
             if (b != '\r') sb.Append((char)b);
         }
-        return sb.ToString();
+        throw new LinuxDBusException("D-Bus authentication reply line is too long.");
+    }
+
+    int SetReadTimeout(int milliseconds)
+    {
+        try
+        {
+            if (!_stream.CanTimeout) return Timeout.Infinite;
+            int previous = _stream.ReadTimeout;
+            _stream.ReadTimeout = milliseconds;
+            return previous;
+        }
+        catch (Exception e) when (e is InvalidOperationException or NotSupportedException or ObjectDisposedException)
+        {
+            return Timeout.Infinite;
+        }
     }
 
     public void Dispose()
     {
-        if (_closed) return;
-        _closed = true;
+        lock (_stateLock)
+        {
+            if (_closed) return;
+            _closed = true;
+        }
         try { _stream.Dispose(); } catch { }
         foreach (var kv in _waiters)
             kv.Value.Set();
