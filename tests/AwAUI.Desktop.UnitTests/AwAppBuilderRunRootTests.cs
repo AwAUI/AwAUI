@@ -120,12 +120,9 @@ public class AwAppBuilderRunRootTests
     [Fact]
     public void Explicit_position_keeps_manual_startup_location()
     {
-        var configured = new WindowOptions { Position = new(10, 20) };
-
-        var options = AwAppBuilder.CreateMainWindowOptions(configured);
+        var options = Application.ApplyMainWindowDefaults(new WindowOptions { Position = new(10, 20) });
 
         Assert.Equal(WindowStartupLocation.Manual, options.StartupLocation);
-        Assert.NotSame(configured, options);
     }
 }
 

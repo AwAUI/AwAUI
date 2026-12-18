@@ -30,7 +30,7 @@ public class DependencyRulesTests
         ["AwAUI.UI"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Layout", "AwAUI.Text", "AwAUI.Diagnostics", "AwAUI.Imaging", "AwAUI.Svg", "AwAUI.Scene" },
         // 内嵌 DevTools 面板：用 UI 写成，只经 Diagnostics 的协议客户端访问被检查的应用；不引用 Render（后端由组合根传入）；
         // 工具栏拾取图标使用 AwAUI.UI.Svg，因此允许引用 AwAUI.Svg（与 AwAUI.Controls 相同）。
-        ["AwAUI.DevTools"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Layout", "AwAUI.Text", "AwAUI.Diagnostics", "AwAUI.UI", "AwAUI.Svg", "AwAUI.Desktop" },
+        ["AwAUI.DevTools"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Layout", "AwAUI.Text", "AwAUI.Diagnostics", "AwAUI.UI", "AwAUI.Svg", "AwAUI.Desktop", "AwAUI.Hosting" },
         ["AwAUI.Markup.Compiler"] = Array.Empty<string>(),
         ["AwAUI.Svg"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics" },
         // design/23 第 3 层（D41）：Tailwind 工具类引擎只输出 CSS 文本，不引用任何 AwAUI 程序集，可被 Roslyn 源生成器（netstandard2.0）引用
@@ -73,7 +73,8 @@ public class DependencyRulesTests
         // 桌面组合根（design/01 规则 5、design/15）：仓库内始终平台中立，不引用任何平台后端；
         // 平台后端由 AwAUI.Desktop.Windows / macOS / Linux 元包注入注册。允许列表保留全部可能项，
         // 以兼容显式 -p:AwAUIDesktopTargetOS 的编译期静态选择（构建产物里最多只出现一个）。
-        ["AwAUI.Desktop"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Text", "AwAUI.Render", "AwAUI.UI", "AwAUI.Themes.Fluent", "AwAUI.MacOS", "AwAUI.Win32", "AwAUI.X11", "AwAUI.Rhi.Metal", "AwAUI.Rhi.D3D11", "AwAUI.Rhi.Gles" },
+        ["AwAUI.Hosting"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Text", "AwAUI.UI", "AwAUI.Themes.Fluent" },
+        ["AwAUI.Desktop"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Text", "AwAUI.Render", "AwAUI.UI", "AwAUI.Themes.Fluent", "AwAUI.Hosting", "AwAUI.MacOS", "AwAUI.Win32", "AwAUI.X11", "AwAUI.Rhi.Metal", "AwAUI.Rhi.D3D11", "AwAUI.Rhi.Gles" },
     };
 
     public static IEnumerable<object[]> Assemblies => Allowed.Keys.Select(k => new object[] { k });

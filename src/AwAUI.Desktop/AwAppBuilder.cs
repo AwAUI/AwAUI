@@ -34,28 +34,13 @@ namespace AwAUI.Desktop;
 /// <para>构建器是单次使用的：<see cref="Run{TApp}(string[])"/> 返回后释放它自己创建的渲染后端；外部通过
 /// <see cref="UseRenderer"/> 传入的后端仍由调用方负责释放。</para>
 /// </summary>
-public sealed class AwAppBuilder : IDisposable
+public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>
 {
-    readonly List<StyleSheet> _styleSheets = new();
-    WindowOptions _options = new();
     ShutdownMode _shutdownMode = ShutdownMode.OnLastWindowClose;
     PlatformBackend? _platform;
     Func<PlatformBackend>? _independentPlatformFactory;
     bool _explicitPlatform;
     bool _ownsPlatform;
-    RenderBackend? _renderer;
-    RenderCacheOptions? _cacheOptions;
-    TextEngine? _textEngine;
-    // DevTools 用延迟委托保存：未调用 UseDevTools 时，对 EnableDevTools 的引用在裁剪阶段不可达，
-    // 整个 Diagnostics / 协议栈不会进入 NativeAOT 产物。
-    Action<UIHost>? _devToolsConfigure;
-    Action<UIHost>? _configureHost;
-    Action<UIHost, DesktopHostContext>? _configureHostWithContext;
-    Action<FontCollection>? _configureFonts;
-    bool _inlineFormatting;
-    bool _ownsRenderer;
-    bool _tableLayout;
-    bool _disposed;
     SingleInstanceOptions? _singleInstance;
 
     AwAppBuilder()
@@ -128,155 +113,13 @@ public sealed class AwAppBuilder : IDisposable
     public AwAppBuilder UseGpuRenderer(bool preferGpu) =>
         preferGpu ? UseGpuRenderer() : UseSoftwareRenderer();
 
-    /// <summary>使用调用方提供的渲染后端（GPU 后端等）；构建器不负责释放它。</summary>
-    public AwAppBuilder UseRenderer(RenderBackend renderer)
-    {
-        ThrowIfDisposed();
-        if (renderer is null) throw new ArgumentNullException(nameof(renderer));
-        if (_ownsRenderer) _renderer?.Dispose();
-        _renderer = renderer;
-        _ownsRenderer = false;
-        return this;
-    }
-
-    /// <summary>配置渲染后端的 GPU / 光栅资源缓存预算（例如工控机或低显存设备上限制离屏图片与保留层显存占用）。</summary>
-    public AwAppBuilder UseRenderCacheOptions(RenderCacheOptions options)
-    {
-        ThrowIfDisposed();
-        if (options is null) throw new ArgumentNullException(nameof(options));
-        _cacheOptions = options.Clone();
-        return this;
-    }
-
-    /// <summary>增量配置渲染后端的 GPU / 光栅资源缓存预算。</summary>
-    public AwAppBuilder UseRenderCacheOptions(Action<RenderCacheOptions> configure)
-    {
-        ThrowIfDisposed();
-        if (configure is null) throw new ArgumentNullException(nameof(configure));
-        _cacheOptions ??= new RenderCacheOptions();
-        configure(_cacheOptions);
-        return this;
-    }
-
-    /// <summary>使用系统字体与默认整形器创建文本引擎（默认行为，通常不需要调用）。</summary>
-    public AwAppBuilder UseDefaultTextEngine()
-    {
-        ThrowIfDisposed();
-        _textEngine = CreateDefaultTextEngine();
-        return this;
-    }
-
-    /// <summary>在默认字体集合（含系统字体）上追加自定义字体或通用字体族映射（可多次调用，按注册顺序生效）。</summary>
-    public AwAppBuilder ConfigureFonts(Action<FontCollection> configure)
-    {
-        ThrowIfDisposed();
-        if (configure is null) throw new ArgumentNullException(nameof(configure));
-        _configureFonts += configure;
-        _textEngine = null;
-        return this;
-    }
-
-    /// <summary>使用调用方提供的文本引擎。</summary>
-    public AwAppBuilder UseTextEngine(TextEngine textEngine)
-    {
-        ThrowIfDisposed();
-        _textEngine = textEngine ?? throw new ArgumentNullException(nameof(textEngine));
-        return this;
-    }
-
-    /// <summary>设置兼容 <see cref="Run(Node)"/> 的窗口选项（标题、初始大小、是否可缩放、装饰方式）。</summary>
-    public AwAppBuilder UseWindowOptions(WindowOptions options)
-    {
-        ThrowIfDisposed();
-        _options = options ?? throw new ArgumentNullException(nameof(options));
-        return this;
-    }
-
-    /// <summary>在兼容 <see cref="Run(Node)"/> 的默认窗口选项上做增量配置。</summary>
-    public AwAppBuilder UseWindow(Action<WindowOptions> configure)
-    {
-        ThrowIfDisposed();
-        if (configure is null) throw new ArgumentNullException(nameof(configure));
-        configure(_options);
-        return this;
-    }
-
-    /// <summary>加入一张已解析的样式表，按加入顺序进入级联。</summary>
-    public AwAppBuilder UseStyleSheet(StyleSheet sheet)
-    {
-        ThrowIfDisposed();
-        _styleSheets.Add(sheet ?? throw new ArgumentNullException(nameof(sheet)));
-        return this;
-    }
-
-    /// <summary>解析并加入一段 CSS 文本。</summary>
-    public AwAppBuilder UseStyleSheet(string css, string sourceName = "app.css")
-    {
-        ThrowIfDisposed();
-        if (css is null) throw new ArgumentNullException(nameof(css));
-        _styleSheets.Add(StyleSheet.Parse(css, sourceName));
-        return this;
-    }
-
-    /// <summary>从文件读取并加入样式表（源名取文件名）。</summary>
-    public AwAppBuilder UseStyleSheetFile(string path)
-    {
-        ThrowIfDisposed();
-        if (path is null) throw new ArgumentNullException(nameof(path));
-        _styleSheets.Add(StyleSheet.Parse(File.ReadAllText(path), Path.GetFileName(path)));
-        return this;
-    }
-
-    /// <summary>为每个窗口启用 DevTools（F12 拾取元素；可按需在 WebSocket 上监听）。当 <c>AwAUI.Diagnostics.Enabled</c> 特性开关关闭时自动跳过以便 NativeAOT 裁剪。</summary>
-    public AwAppBuilder UseDevTools(Action<UIDevToolsOptions>? configure = null)
-    {
-        ThrowIfDisposed();
-        if (!UIDevToolsOptions.IsDiagnosticsEnabled) return this;
-        var options = new UIDevToolsOptions();
-        configure?.Invoke(options);
-        _devToolsConfigure = host => host.EnableDevTools(options);
-        return this;
-    }
-
-    /// <summary>
-    /// 显式启用 CSS 表格布局（默认已开启；即使设置了 <c>AWAUI_NEW_LAYOUT=0</c> 也会开启）：<c>table / tr / td</c> 等按表格算法布局
-    /// （列宽跨行对齐、colspan / rowspan、border-spacing、单元格纵向对齐、标题），并生成匿名表格对象。
-    /// 每个窗口的 <see cref="RenderPipeline.TableLayoutEnabled"/> 在挂载内容之前设置。
-    /// </summary>
-    public AwAppBuilder UseTableLayout()
-    {
-        ThrowIfDisposed();
-        _tableLayout = true;
-        return this;
-    }
-
-    /// <summary>
-    /// 显式开启行内格式化上下文（默认已开启；即使设置了 <c>AWAUI_NEW_LAYOUT=0</c> 也会开启，见 <see cref="RenderPipeline.InlineFormattingEnabled"/>）：
-    /// 块容器中 <c>display: inline</c> 的元素与文字同行排列、可以单独悬停与点击；行内块、图片、按钮等原子行内盒按基线与文字同行、随文字换行。
-    /// </summary>
-    public AwAppBuilder UseInlineFormatting()
-    {
-        ThrowIfDisposed();
-        _inlineFormatting = true;
-        return this;
-    }
-
-    /// <summary>宿主创建完成后的额外配置（例如挂接主题或帧事件），可多次调用按顺序执行。</summary>
-    public AwAppBuilder ConfigureHost(Action<UIHost> configure)
-    {
-        ThrowIfDisposed();
-        if (configure is null) throw new ArgumentNullException(nameof(configure));
-        _configureHost += configure;
-        return this;
-    }
-
     /// <summary>宿主创建完成后的额外配置，并暴露组合根装配的平台、渲染后端与文本引擎（例如附加内嵌 DevTools 面板）。</summary>
     public AwAppBuilder ConfigureHost(Action<UIHost, DesktopHostContext> configure)
     {
         ThrowIfDisposed();
         if (configure is null) throw new ArgumentNullException(nameof(configure));
-        _configureHostWithContext += configure;
-        return this;
+        // 桌面宿主总是以 DesktopHostContext 配置，包装成基类的上下文回调以保持与其他回调的登记顺序
+        return ConfigureHost((UIHost host, AppHostContext context) => configure(host, (DesktopHostContext)context));
     }
 
     /// <summary>
@@ -287,7 +130,7 @@ public sealed class AwAppBuilder : IDisposable
     {
         ThrowIfDisposed();
         DesktopServices.AppId = appId;
-        _options.AppId ??= appId;
+        WindowOptions.AppId ??= appId;
         return this;
     }
 
@@ -320,8 +163,8 @@ public sealed class AwAppBuilder : IDisposable
         ThrowIfDisposed();
         if (root is null) throw new ArgumentNullException(nameof(root));
 
-        var host = AwApp.CreateHost(EnsurePlatform(), _options, EnsureRenderer(), EnsureTextEngine(), root, _styleSheets.ToArray());
-        ConfigureHostInstance(host);
+        var host = AwApp.CreateHost(EnsurePlatform(), WindowOptions, EnsureRenderer(), EnsureTextEngine(), root, new List<StyleSheet>(StyleSheets).ToArray());
+        ConfigurePrimaryHost(host);
         return host;
     }
 
@@ -354,26 +197,8 @@ public sealed class AwAppBuilder : IDisposable
     public int Run<TRoot>(string[]? args = null, Action<WindowOptions>? configureWindow = null) where TRoot : Node, new()
     {
         ThrowIfDisposed();
-        var options = CreateMainWindowOptions(_options);
-        configureWindow?.Invoke(options);
-        return RunApplication(new SingleWindowApplication(static () => new TRoot(), options), args ?? Array.Empty<string>());
+        return RunApplication(CreateRootApplication<TRoot>(configureWindow), args ?? Array.Empty<string>());
     }
-
-    /// <summary>
-    /// <see cref="Run{TRoot}(string[], Action{WindowOptions})"/> 的主窗口默认值：标题仍是 <see cref="WindowOptions"/> 的默认值时
-    /// 改用入口程序集名；没有指定位置时居中。
-    /// </summary>
-    internal static WindowOptions CreateMainWindowOptions(WindowOptions configured)
-    {
-        var options = configured.Clone();
-        if (options.Title == DefaultWindowTitle && Assembly.GetEntryAssembly()?.GetName().Name is { Length: > 0 } name)
-            options.Title = name;
-        if (options.Position is null && options.StartupLocation == WindowStartupLocation.Manual)
-            options.StartupLocation = WindowStartupLocation.CenterScreen;
-        return options;
-    }
-
-    static readonly string DefaultWindowTitle = new WindowOptions().Title;
 
     /// <summary>启动一个已经构造好的应用实例（测试与工厂使用）。</summary>
     public int RunApplication(Application application, params string[] args)
@@ -406,17 +231,16 @@ public sealed class AwAppBuilder : IDisposable
             Args = args ?? Array.Empty<string>(),
             ShutdownMode = _shutdownMode,
             IndependentPlatformFactory = _independentPlatformFactory ?? (!_explicitPlatform && platform.SupportsMultipleUiThreads ? DesktopPlatform.Create : null),
-            IndependentRendererFactory = mode => CreateIndependentRenderer(renderer, mode, _cacheOptions),
+            IndependentRendererFactory = mode => CreateIndependentRenderer(renderer, mode, CacheOptions),
         };
-        lifetime.HostConfigured = ConfigureHostInstance;
-        lifetime.IndependentHostConfigured = ConfigureIndependentHostInstance;
+        lifetime.HostConfigured = ConfigurePrimaryHost;
+        lifetime.IndependentHostConfigured = ConfigureIndependentHost;
 
         try
         {
             Application.SetCurrent(application);
             application.Lifetime = lifetime;
-            foreach (var sheet in _styleSheets)
-                if (sheet is not null) application.Styles.Add(sheet);
+            PrepareApplication(application);
 
             application.Initialize();
             application.OnFrameworkInitializationCompleted();
@@ -507,39 +331,29 @@ public sealed class AwAppBuilder : IDisposable
     {
         ThrowIfDisposed();
         if (root is null) throw new ArgumentNullException(nameof(root));
-        return RunApplication(new SingleWindowApplication(() => root, _options), Array.Empty<string>());
+        return RunApplication(new SingleWindowApplication(() => root, WindowOptions), Array.Empty<string>());
     }
 
-    void ConfigureHostInstance(UIHost host)
-    {
-        if (_tableLayout) host.Pipeline.TableLayoutEnabled = true;
-        if (_inlineFormatting) host.Pipeline.InlineFormattingEnabled = true;
-        ApplyDefaultTheme(host);
-        _devToolsConfigure?.Invoke(host);
-        _configureHost?.Invoke(host);
-        if (_configureHostWithContext is not null)
-            _configureHostWithContext(host, new DesktopHostContext(EnsurePlatform(), EnsureRenderer(), EnsureTextEngine()));
-        HostIntegrations.Apply(host, EnsurePlatform(), EnsureRenderer(), EnsureTextEngine());
-    }
+    void ConfigurePrimaryHost(UIHost host) =>
+        ConfigureHostInstance(host, new DesktopHostContext(EnsurePlatform(), EnsureRenderer(), EnsureTextEngine()));
 
-    void ConfigureIndependentHostInstance(UIHost host, PlatformBackend threadPlatform, RenderBackend threadRenderer)
-    {
-        if (_tableLayout) host.Pipeline.TableLayoutEnabled = true;
-        if (_inlineFormatting) host.Pipeline.InlineFormattingEnabled = true;
-        ApplyDefaultTheme(host);
-        _configureHost?.Invoke(host);
-        if (_configureHostWithContext is not null)
-            _configureHostWithContext(host, new DesktopHostContext(threadPlatform, threadRenderer, EnsureTextEngine()));
-        HostIntegrations.Apply(host, threadPlatform, threadRenderer, EnsureTextEngine());
-    }
+    void ConfigureIndependentHost(UIHost host, PlatformBackend threadPlatform, RenderBackend threadRenderer) =>
+        ConfigureHostInstance(host, new DesktopHostContext(threadPlatform, threadRenderer, EnsureTextEngine()), primary: false);
 
     /// <summary>
-    /// 没有主题通过 <see cref="AppTheme"/> 接管外观时套用 Fluent。在应用自己的 <see cref="ConfigureHost(Action{UIHost})"/>
-    /// 之前执行，所以应用仍可覆盖；应用再调用 <c>UseFluentTheme()</c> 是幂等的。
+    /// 默认渲染后端：自动检测的桌面平台用 GPU（不可用时各后端自动回退软件渲染，<c>--software</c> 强制软件）；
+    /// 显式 <see cref="UsePlatform"/> 的自定义平台 / 无窗口宿主没有对应的 GPU 表面，用软件渲染。
     /// </summary>
-    static void ApplyDefaultTheme(UIHost host)
+    RenderBackend EnsureRenderer()
     {
-        if (AppTheme.Current is null) host.UseFluentTheme();
+        if (Renderer is null)
+        {
+            ReplaceOwnedRenderer(_explicitPlatform
+                ? new SoftwareRenderBackend()
+                : DesktopPlatform.CreateRenderer(preferGpu: true));
+        }
+        ApplyCacheOptions(Renderer!);
+        return Renderer!;
     }
 
     PlatformBackend EnsurePlatform()
@@ -553,22 +367,6 @@ public sealed class AwAppBuilder : IDisposable
         if (_ownsPlatform && _platform is IDisposable disposable) disposable.Dispose();
         _platform = platform;
         _ownsPlatform = true;
-    }
-
-    /// <summary>
-    /// 默认渲染后端：自动检测的桌面平台用 GPU（不可用时各后端自动回退软件渲染，<c>--software</c> 强制软件）；
-    /// 显式 <see cref="UsePlatform"/> 的自定义平台 / 无窗口宿主没有对应的 GPU 表面，用软件渲染。
-    /// </summary>
-    RenderBackend EnsureRenderer()
-    {
-        if (_renderer is null)
-        {
-            ReplaceOwnedRenderer(_explicitPlatform
-                ? new SoftwareRenderBackend()
-                : DesktopPlatform.CreateRenderer(preferGpu: true));
-        }
-        if (_cacheOptions is not null) _renderer!.ConfigureCacheOptions(_cacheOptions);
-        return _renderer!;
     }
 
     static RenderBackend CreateIndependentRenderer(RenderBackend primaryRenderer, IndependentWindowRendererMode mode, RenderCacheOptions? cacheOptions)
@@ -585,16 +383,7 @@ public sealed class AwAppBuilder : IDisposable
         return renderer;
     }
 
-    TextEngine EnsureTextEngine() => _textEngine ??= CreateDefaultTextEngine();
-
-    TextEngine CreateDefaultTextEngine()
-    {
-        var fonts = SystemFonts.CreateCollection();
-        _configureFonts?.Invoke(fonts);
-        return new DefaultTextEngine(fonts);
-    }
-
-    /// <summary><see cref="Run(Node)"/> 与 <see cref="Run{TRoot}(string[], Action{WindowOptions})"/>：初始化完成时创建根节点并放进主窗口。</summary>
+    /// <summary>兼容 <see cref="Run(Node)"/>：初始化完成时把根节点按原样的窗口选项放进主窗口。</summary>
     sealed class SingleWindowApplication : Application
     {
         readonly Func<Node> _root;
@@ -615,25 +404,11 @@ public sealed class AwAppBuilder : IDisposable
         }
     }
 
-    void ReplaceOwnedRenderer(RenderBackend renderer)
+    /// <summary>释放构建器创建的资源：它自己创建的渲染后端（基类）与平台后端。</summary>
+    protected override void Dispose(bool disposing)
     {
-        if (_ownsRenderer) _renderer?.Dispose();
-        _renderer = renderer;
-        _ownsRenderer = true;
-    }
-
-    void ThrowIfDisposed()
-    {
-        if (_disposed) throw new ObjectDisposedException(nameof(AwAppBuilder));
-    }
-
-    /// <summary>释放构建器创建的资源（它自己创建的渲染后端与平台后端）。</summary>
-    public void Dispose()
-    {
-        if (_disposed) return;
-        _disposed = true;
-        if (_ownsRenderer) _renderer?.Dispose();
-        _renderer = null;
+        base.Dispose(disposing);
+        if (!disposing) return;
         if (_ownsPlatform && _platform is IDisposable disposablePlatform) disposablePlatform.Dispose();
         _platform = null;
         _ownsPlatform = false;
@@ -641,21 +416,10 @@ public sealed class AwAppBuilder : IDisposable
 }
 
 /// <summary>传递给 <see cref="AwAppBuilder.ConfigureHost(Action{UIHost, DesktopHostContext})"/> 的组合根上下文。</summary>
-public sealed class DesktopHostContext
+public sealed class DesktopHostContext : AppHostContext
 {
     internal DesktopHostContext(PlatformBackend platform, RenderBackend renderer, TextEngine textEngine)
+        : base(platform, renderer, textEngine)
     {
-        Platform = platform;
-        Renderer = renderer;
-        TextEngine = textEngine;
     }
-
-    /// <summary>当前窗口所属的平台后端。</summary>
-    public PlatformBackend Platform { get; }
-
-    /// <summary>当前应用装配的渲染后端。</summary>
-    public RenderBackend Renderer { get; }
-
-    /// <summary>当前应用装配的文本引擎。</summary>
-    public TextEngine TextEngine { get; }
 }

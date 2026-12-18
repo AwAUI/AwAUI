@@ -35,5 +35,7 @@
     <!-- 控件与默认主题 -->
     <ProjectReference Include="../AwAUI.Controls/AwAUI.Controls.csproj" PrivateAssets="none" IncludeAssets="all" />
     <ProjectReference Include="../AwAUI.Themes.Fluent/AwAUI.Themes.Fluent.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <!-- 平台无关的应用构建器基类（各平台入口包共用） -->
+    <ProjectReference Include="../AwAUI.Hosting/AwAUI.Hosting.csproj" PrivateAssets="none" IncludeAssets="all" />
   </ItemGroup>
 </Project>
