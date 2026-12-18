@@ -12,6 +12,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../Shared/LinuxDBusCore.cs" Link="Shared/LinuxDBusCore.cs" />
+    <Compile Include="../Shared/LinuxAtSpiModel.cs" Link="Shared/LinuxAtSpiModel.cs" />
     <Compile Include="../Shared/LinuxFileChooserPortal.cs" Link="Shared/LinuxFileChooserPortal.cs" />
     <Compile Include="../Shared/LinuxFileDialogArguments.cs" Link="Shared/LinuxFileDialogArguments.cs" />
     <Compile Include="../Shared/LinuxStorageProvider.cs" Link="Shared/LinuxStorageProvider.cs" />

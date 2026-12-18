@@ -57,14 +57,14 @@ public class WaylandAccessibilityTests
     [Fact]
     public void AccessibilityPaths_encode_and_decode_reversibly()
     {
-        Assert.Equal(WaylandAccessibilityPaths.Root, WaylandAccessibilityPaths.ForNode("root-1", "root-1"));
+        Assert.Equal(LinuxAtSpiPaths.Root, LinuxAtSpiPaths.ForNode("root-1", "root-1"));
 
         string[] ids = { "btn_ok", "item/with spaces:中文", "", "a-b.c" };
         foreach (string id in ids)
         {
-            string path = WaylandAccessibilityPaths.ForNode(id, "root-1");
-            Assert.StartsWith(WaylandAccessibilityPaths.Prefix, path);
-            Assert.True(WaylandAccessibilityPaths.TryGetNodeId(path, "root-1", out string? decoded));
+            string path = LinuxAtSpiPaths.ForNode(id, "root-1");
+            Assert.StartsWith(LinuxAtSpiPaths.Prefix, path);
+            Assert.True(LinuxAtSpiPaths.TryGetNodeId(path, "root-1", out string? decoded));
             Assert.Equal(id, decoded);
         }
     }
@@ -72,11 +72,11 @@ public class WaylandAccessibilityTests
     [Fact]
     public void AccessibilityMapping_maps_roles_states_actions_and_interfaces()
     {
-        Assert.Equal(WaylandAccessibilityRoles.PushButton, WaylandAccessibilityMapping.Role("button"));
-        Assert.Equal(WaylandAccessibilityRoles.CheckBox, WaylandAccessibilityMapping.Role("checkbox"));
-        Assert.Equal(WaylandAccessibilityRoles.Text, WaylandAccessibilityMapping.Role("textbox"));
-        Assert.Equal(WaylandAccessibilityRoles.Slider, WaylandAccessibilityMapping.Role("slider"));
-        Assert.Equal(WaylandAccessibilityRoles.Heading, WaylandAccessibilityMapping.Role("heading"));
+        Assert.Equal(LinuxAtSpiRoles.PushButton, LinuxAtSpiMapping.Role("button"));
+        Assert.Equal(LinuxAtSpiRoles.CheckBox, LinuxAtSpiMapping.Role("checkbox"));
+        Assert.Equal(LinuxAtSpiRoles.Text, LinuxAtSpiMapping.Role("textbox"));
+        Assert.Equal(LinuxAtSpiRoles.Slider, LinuxAtSpiMapping.Role("slider"));
+        Assert.Equal(LinuxAtSpiRoles.Heading, LinuxAtSpiMapping.Role("heading"));
 
         var inputNode = new AccessibilityNodeSnapshot
         {
@@ -88,24 +88,24 @@ public class WaylandAccessibilityTests
             Text = new AccessibilityTextSnapshot { Value = "a@b.com", SelectionStart = 0, SelectionEnd = 3, SelectionFocus = 3 },
         };
 
-        var states = WaylandAccessibilityMapping.States(inputNode);
-        Assert.True(states.IsSet(WaylandAccessibilityStates.Enabled));
-        Assert.True(states.IsSet(WaylandAccessibilityStates.Focusable));
-        Assert.True(states.IsSet(WaylandAccessibilityStates.Focused));
-        Assert.True(states.IsSet(WaylandAccessibilityStates.Required));
-        Assert.True(states.IsSet(WaylandAccessibilityStates.Editable));
-        Assert.True(states.IsSet(WaylandAccessibilityStates.SingleLine));
-        Assert.False(states.IsSet(WaylandAccessibilityStates.MultiLine));
+        var states = LinuxAtSpiMapping.States(inputNode);
+        Assert.True(states.IsSet(LinuxAtSpiStates.Enabled));
+        Assert.True(states.IsSet(LinuxAtSpiStates.Focusable));
+        Assert.True(states.IsSet(LinuxAtSpiStates.Focused));
+        Assert.True(states.IsSet(LinuxAtSpiStates.Required));
+        Assert.True(states.IsSet(LinuxAtSpiStates.Editable));
+        Assert.True(states.IsSet(LinuxAtSpiStates.SingleLine));
+        Assert.False(states.IsSet(LinuxAtSpiStates.MultiLine));
 
-        var ifaces = WaylandAccessibilityMapping.Interfaces(inputNode, isRoot: false);
-        Assert.Contains(WaylandAccessibilityInterfaces.Accessible, ifaces);
-        Assert.Contains(WaylandAccessibilityInterfaces.Component, ifaces);
-        Assert.Contains(WaylandAccessibilityInterfaces.Action, ifaces);
-        Assert.Contains(WaylandAccessibilityInterfaces.Text, ifaces);
-        Assert.Contains(WaylandAccessibilityInterfaces.EditableText, ifaces);
+        var ifaces = LinuxAtSpiMapping.Interfaces(inputNode, isRoot: false);
+        Assert.Contains(LinuxAtSpiInterfaces.Accessible, ifaces);
+        Assert.Contains(LinuxAtSpiInterfaces.Component, ifaces);
+        Assert.Contains(LinuxAtSpiInterfaces.Action, ifaces);
+        Assert.Contains(LinuxAtSpiInterfaces.Text, ifaces);
+        Assert.Contains(LinuxAtSpiInterfaces.EditableText, ifaces);
 
-        Assert.Equal("a@b", WaylandAccessibilityMapping.SliceText(inputNode, 0, 3));
-        Assert.Equal("a@b.com", WaylandAccessibilityMapping.SliceText(inputNode, 0, -1));
+        Assert.Equal("a@b", LinuxAtSpiMapping.SliceText(inputNode, 0, 3));
+        Assert.Equal("a@b.com", LinuxAtSpiMapping.SliceText(inputNode, 0, -1));
     }
 
     [Fact]
@@ -133,21 +133,21 @@ public class WaylandAccessibilityTests
 
         // First AT-SPI2 query activates the bridge and pulls the initial snapshot!
         var rootRoleReply = bridge.HandleDBusCall(LinuxDBusMessage.MethodCall(
-            ":1.99", WaylandAccessibilityPaths.Root, WaylandAccessibilityInterfaces.Accessible, "GetRole"));
+            ":1.99", LinuxAtSpiPaths.Root, LinuxAtSpiInterfaces.Accessible, "GetRole"));
         Assert.True(bridge.NeedsUpdates);
         Assert.Equal(1, factoryCalls);
-        Assert.Equal((uint)WaylandAccessibilityRoles.Frame, rootRoleReply.Body[0].AsUInt32());
+        Assert.Equal((uint)LinuxAtSpiRoles.Frame, rootRoleReply.Body[0].AsUInt32());
 
         // Query children on root
         var childrenReply = bridge.HandleDBusCall(LinuxDBusMessage.MethodCall(
-            ":1.99", WaylandAccessibilityPaths.Root, WaylandAccessibilityInterfaces.Accessible, "GetChildren"));
+            ":1.99", LinuxAtSpiPaths.Root, LinuxAtSpiInterfaces.Accessible, "GetChildren"));
         Assert.Equal(2, childrenReply.Body[0].Items.Count);
         string btnPath = childrenReply.Body[0].Items[0].Items[1].AsString();
         string txtPath = childrenReply.Body[0].Items[1].Items[1].AsString();
 
         // Component.GetExtents applies 2.0 render scale
         var extentsReply = bridge.HandleDBusCall(LinuxDBusMessage.MethodCall(
-            ":1.99", btnPath, WaylandAccessibilityInterfaces.Component, "GetExtents", LinuxDBusValue.UInt32(0)));
+            ":1.99", btnPath, LinuxAtSpiInterfaces.Component, "GetExtents", LinuxDBusValue.UInt32(0)));
         Assert.Equal(20, extentsReply.Body[0].Items[0].AsInt32());  // 10 * 2
         Assert.Equal(40, extentsReply.Body[0].Items[1].AsInt32());  // 20 * 2
         Assert.Equal(200, extentsReply.Body[0].Items[2].AsInt32()); // 100 * 2
@@ -159,7 +159,7 @@ public class WaylandAccessibilityTests
         bridge.ActionHandler = r => r.NodeId == "btn-submit" && r.Action == AccessibilityActionKind.Invoke;
 
         var doActionReply = bridge.HandleDBusCall(LinuxDBusMessage.MethodCall(
-            ":1.99", btnPath, WaylandAccessibilityInterfaces.Action, "DoAction", LinuxDBusValue.Int32(0)));
+            ":1.99", btnPath, LinuxAtSpiInterfaces.Action, "DoAction", LinuxDBusValue.Int32(0)));
         Assert.True(doActionReply.Body[0].AsBoolean());
         Assert.NotNull(lastRequest);
         Assert.Equal("btn-submit", lastRequest!.NodeId);
@@ -167,22 +167,22 @@ public class WaylandAccessibilityTests
 
         // Text.GetText & EditableText.SetTextContents
         var textReply = bridge.HandleDBusCall(LinuxDBusMessage.MethodCall(
-            ":1.99", txtPath, WaylandAccessibilityInterfaces.Text, "GetText",
+            ":1.99", txtPath, LinuxAtSpiInterfaces.Text, "GetText",
             LinuxDBusValue.Int32(0), LinuxDBusValue.Int32(-1)));
         Assert.Equal("Hello", textReply.Body[0].AsString());
 
         bridge.ActionHandler = r => r.NodeId == "txt-name" && r.Action == AccessibilityActionKind.SetValue && r.Value == "World";
         var setTextReply = bridge.HandleDBusCall(LinuxDBusMessage.MethodCall(
-            ":1.99", txtPath, WaylandAccessibilityInterfaces.EditableText, "SetTextContents",
+            ":1.99", txtPath, LinuxAtSpiInterfaces.EditableText, "SetTextContents",
             LinuxDBusValue.String("World")));
         Assert.True(setTextReply.Body[0].AsBoolean());
 
         // Snapshot update diffs and emits Focus + StateChanged + TextChanged signals
         emittedSignals.Clear();
         bridge.Update(BuildSampleSnapshot(version: 2, buttonFocused: true, textValue: "World"));
-        Assert.Contains(emittedSignals, s => s.Interface == WaylandAccessibilityInterfaces.EventFocus && s.Member == "Focus");
-        Assert.Contains(emittedSignals, s => s.Interface == WaylandAccessibilityInterfaces.EventObject && s.Member == "StateChanged");
-        Assert.Contains(emittedSignals, s => s.Interface == WaylandAccessibilityInterfaces.EventObject && s.Member == "TextChanged");
+        Assert.Contains(emittedSignals, s => s.Interface == LinuxAtSpiInterfaces.EventFocus && s.Member == "Focus");
+        Assert.Contains(emittedSignals, s => s.Interface == LinuxAtSpiInterfaces.EventObject && s.Member == "StateChanged");
+        Assert.Contains(emittedSignals, s => s.Interface == LinuxAtSpiInterfaces.EventObject && s.Member == "TextChanged");
 
         // IsEnabled respects opt-out env values
         Assert.True(WaylandAccessibilityBridge.IsEnabled(_ => null));
@@ -194,7 +194,7 @@ public class WaylandAccessibilityTests
         bridge.Dispose();
         Assert.False(bridge.NeedsUpdates);
         var afterDispose = bridge.HandleDBusCall(LinuxDBusMessage.MethodCall(
-            ":1.99", WaylandAccessibilityPaths.Root, WaylandAccessibilityInterfaces.Peer, "Ping"));
+            ":1.99", LinuxAtSpiPaths.Root, LinuxAtSpiInterfaces.Peer, "Ping"));
         Assert.Equal(LinuxDBusMessageType.Error, afterDispose.Type);
     }
 

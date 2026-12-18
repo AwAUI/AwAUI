@@ -1,4 +1,5 @@
 using System;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 
 namespace AwAUI.X11;
@@ -73,7 +74,7 @@ internal static class X11AccessibilityGeometry
         for (int i = 0; i < snapshot.Nodes.Count; i++)
         {
             var node = snapshot.Nodes[i];
-            if (X11AccessibilityMapping.HasState(node, "hidden")) continue;
+            if (LinuxAtSpiMapping.HasState(node, "hidden")) continue;
             if (node.Bounds.IsEmpty) continue;
             Rect? parent = null;
             if (node.ParentId is string parentId)
