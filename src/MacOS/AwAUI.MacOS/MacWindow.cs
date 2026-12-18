@@ -70,7 +70,11 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     bool _transparentBackground;
     readonly WindowDecorations _decorations;
     WindowBackdrop _backdrop;
+    WindowCornerPreference _cornerPreference;
+    WindowTheme _theme;
+    Color? _titleBarColor;
     IntPtr _visualEffectView;
+    IntPtr _glassEffectView;
     Thickness _lastTitleBarInsets;
     bool _suppressNextLeftMouseUp;
 
@@ -135,6 +139,9 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         {
             SendBool(_window, Sel("setTitlebarAppearsTransparent:"), 1);
             SendVoidLong(_window, Sel("setTitleVisibility:"), MacWindowChromeLogic.TitleHidden);
+            var sepSel = Sel("setTitlebarSeparatorStyle:");
+            if (SendByte(_window, Sel("respondsToSelector:"), sepSel) != 0)
+                SendVoidLong(_window, sepSel, MacWindowChromeLogic.ResolveTitlebarSeparatorStyle(_decorations));
         }
         SetTitle(options.Title);
 
@@ -250,6 +257,8 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     /// <summary>桌面窗口没有刘海 / 软键盘安全区。</summary>
     public override Thickness SafeAreaInsets => Thickness.Zero;
 
+    public override bool UsesClientSideDecorations => _decorations != WindowDecorations.System;
+
     public override WindowBackdrop Backdrop => _backdrop;
 
     public override bool SetBackdrop(WindowBackdrop backdrop)
@@ -261,6 +270,48 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             return true;
         }
         return ApplyBackdrop(backdrop);
+    }
+
+    public override WindowCornerPreference CornerPreference => _cornerPreference;
+
+    public override bool SetCornerPreference(WindowCornerPreference preference)
+    {
+        if (_closed) return false;
+        if (!MacWindowChromeLogic.SupportsCornerPreference(_decorations, _glassEffectView != IntPtr.Zero)
+            && preference != WindowCornerPreference.Default)
+            return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetCornerPreference(preference));
+            return true;
+        }
+        return ApplyCornerPreference(preference);
+    }
+
+    public override WindowTheme Theme => _theme;
+
+    public override bool SetTheme(WindowTheme theme)
+    {
+        if (_closed) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetTheme(theme));
+            return true;
+        }
+        return ApplyTheme(theme);
+    }
+
+    public override Color? TitleBarColor => _titleBarColor;
+
+    public override bool SetTitleBarColor(Color? color)
+    {
+        if (_closed) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetTitleBarColor(color));
+            return true;
+        }
+        return ApplyTitleBarColor(color);
     }
 
     public override Thickness TitleBarInsets
@@ -449,7 +500,10 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
         _transparentBackground = options.TransparentBackground;
         if (_transparentBackground) ApplyTransparentBackground();
+        if (options.Theme != WindowTheme.System) ApplyTheme(options.Theme);
+        if (options.TitleBarColor is { } titleBarColor) ApplyTitleBarColor(titleBarColor);
         if (options.Backdrop != WindowBackdrop.None) ApplyBackdrop(options.Backdrop);
+        if (options.CornerPreference != WindowCornerPreference.Default) ApplyCornerPreference(options.CornerPreference);
 
         if (options.Topmost)
         {
@@ -492,57 +546,213 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
     bool RequiresNonOpaqueSurface => _transparentBackground || _backdrop != WindowBackdrop.None;
 
+    bool ApplyTheme(WindowTheme theme)
+    {
+        if (_closed) return false;
+        string? appearanceName = MacWindowChromeLogic.ResolveAppearanceName(theme);
+        if (appearanceName is null)
+        {
+            Send(_window, Sel("setAppearance:"), IntPtr.Zero);
+            _theme = WindowTheme.System;
+            return true;
+        }
+        var cls = TryClass("NSAppearance");
+        if (cls == IntPtr.Zero) return false;
+        var pool = objc_autoreleasePoolPush();
+        var nsName = NewString(appearanceName);
+        try
+        {
+            var appearance = Send(cls, Sel("appearanceNamed:"), nsName);
+            if (appearance == IntPtr.Zero) return false;
+            Send(_window, Sel("setAppearance:"), appearance);
+            _theme = theme;
+            return true;
+        }
+        finally
+        {
+            Release(nsName);
+            objc_autoreleasePoolPop(pool);
+        }
+    }
+
+    bool ApplyTitleBarColor(Color? color)
+    {
+        if (_closed) return false;
+        _titleBarColor = color;
+        if (RequiresNonOpaqueSurface) return true;
+        var pool = objc_autoreleasePoolPush();
+        try
+        {
+            var nsColorClass = Class("NSColor");
+            IntPtr nsColor = color is { } c
+                ? SendRGBA(nsColorClass, Sel("colorWithSRGBRed:green:blue:alpha:"), c.R, c.G, c.B, 1.0)
+                : Send(nsColorClass, Sel("windowBackgroundColor"));
+            if (nsColor != IntPtr.Zero)
+                Send(_window, Sel("setBackgroundColor:"), nsColor);
+            return true;
+        }
+        finally
+        {
+            objc_autoreleasePoolPop(pool);
+        }
+    }
+
+    bool ApplyCornerPreference(WindowCornerPreference preference)
+    {
+        if (_closed) return false;
+        if (!MacWindowChromeLogic.SupportsCornerPreference(_decorations, _glassEffectView != IntPtr.Zero))
+        {
+            if (preference != WindowCornerPreference.Default)
+                return false;
+            _cornerPreference = WindowCornerPreference.Default;
+            return true;
+        }
+        _cornerPreference = preference;
+        if (_glassEffectView != IntPtr.Zero)
+        {
+            double radius = MacWindowChromeLogic.ResolveCornerRadius(preference, forLiquidGlass: true);
+            var sel = Sel("setCornerRadius:");
+            if (radius >= 0 && SendByte(_glassEffectView, Sel("respondsToSelector:"), sel) != 0)
+                SendDoubleArg(_glassEffectView, sel, radius);
+            return true;
+        }
+
+        double cornerRadius = MacWindowChromeLogic.ResolveCornerRadius(preference, forLiquidGlass: false);
+        var hostView = Send(_window, Sel("contentView"));
+        if (hostView != IntPtr.Zero)
+        {
+            SendBool(hostView, Sel("setWantsLayer:"), 1);
+            var layer = Send(hostView, Sel("layer"));
+            if (layer != IntPtr.Zero)
+            {
+                double effective = cornerRadius >= 0 ? cornerRadius : 0.0;
+                SendDoubleArg(layer, Sel("setCornerRadius:"), effective);
+                SendBool(layer, Sel("setMasksToBounds:"), effective > 0 ? (byte)1 : (byte)0);
+            }
+            Send(_window, Sel("invalidateShadow"));
+        }
+        return true;
+    }
+
+    void DetachBackdropHostViews()
+    {
+        if (_visualEffectView == IntPtr.Zero && _glassEffectView == IntPtr.Zero) return;
+        var pool = objc_autoreleasePoolPush();
+        try
+        {
+            IntPtr currentHost = _glassEffectView != IntPtr.Zero ? _glassEffectView : _visualEffectView;
+            var bounds = SendRect(currentHost, Sel("bounds"));
+            Retain(_view);
+            if (_glassEffectView != IntPtr.Zero)
+            {
+                var contentSel = Sel("setContentView:");
+                if (SendByte(_glassEffectView, Sel("respondsToSelector:"), contentSel) != 0)
+                    Send(_glassEffectView, contentSel, IntPtr.Zero);
+            }
+            Send(_view, Sel("removeFromSuperview"));
+            Send(_view, Sel("setFrame:"), bounds);
+            Send(_window, Sel("setContentView:"), _view);
+            Release(_view);
+            Send(_window, Sel("makeFirstResponder:"), _view);
+            if (_visualEffectView != IntPtr.Zero) { Release(_visualEffectView); _visualEffectView = IntPtr.Zero; }
+            if (_glassEffectView != IntPtr.Zero) { Release(_glassEffectView); _glassEffectView = IntPtr.Zero; }
+        }
+        finally
+        {
+            objc_autoreleasePoolPop(pool);
+        }
+    }
+
     /// <summary>
-    /// 启用或切换 macOS 原生背景毛玻璃材质（<c>NSVisualEffectView</c>，BehindWindow 模式）：
-    /// 开启时将 <c>NSVisualEffectView</c> 设为窗口 contentView 并将透明 <c>AwAUIView</c> 叠置于其上；
-    /// 切回 <see cref="WindowBackdrop.None"/> 时恢复 <c>AwAUIView</c> 为直接 contentView。
+    /// 启用或切换 macOS 原生背景材质（macOS 26 Tahoe <c>NSGlassEffectView</c> 液态玻璃，或 <c>NSVisualEffectView</c> 毛玻璃）：
+    /// 切回 <see cref="WindowBackdrop.None"/> 时恢复 <c>AwAUIView</c> 为直接 contentView 并还原不透明背景色。
     /// </summary>
     bool ApplyBackdrop(WindowBackdrop backdrop)
     {
         if (_closed) return false;
-        long material = MacWindowChromeLogic.ResolveVisualEffectMaterial(backdrop);
-        if (material < 0)
+        var glassClass = TryClass("NSGlassEffectView");
+        var kind = MacWindowChromeLogic.ResolveBackdropKind(backdrop, supportsLiquidGlass: glassClass != IntPtr.Zero);
+        if (kind == MacBackdropKind.None)
         {
             _backdrop = WindowBackdrop.None;
-            if (_visualEffectView != IntPtr.Zero)
-            {
-                var pool = objc_autoreleasePoolPush();
-                try
-                {
-                    var bounds = SendRect(_visualEffectView, Sel("bounds"));
-                    Retain(_view);
-                    Send(_view, Sel("removeFromSuperview"));
-                    Send(_view, Sel("setFrame:"), bounds);
-                    Send(_window, Sel("setContentView:"), _view);
-                    Release(_view);
-                    Send(_window, Sel("makeFirstResponder:"), _view);
-                    Release(_visualEffectView);
-                    _visualEffectView = IntPtr.Zero;
-                }
-                finally
-                {
-                    objc_autoreleasePoolPop(pool);
-                }
-            }
+            DetachBackdropHostViews();
             if (!_transparentBackground)
             {
                 SendBool(_window, Sel("setOpaque:"), 1);
                 var layer = Send(_view, Sel("layer"));
                 if (layer != IntPtr.Zero) SendBool(layer, Sel("setOpaque:"), 1);
                 if (_metalLayer != IntPtr.Zero) SendBool(_metalLayer, Sel("setOpaque:"), 1);
+                ApplyTitleBarColor(_titleBarColor);
+            }
+            if (_decorations == WindowDecorations.None && _cornerPreference != WindowCornerPreference.Default)
+                ApplyCornerPreference(_cornerPreference);
+            return true;
+        }
+
+        if (kind == MacBackdropKind.LiquidGlass && glassClass != IntPtr.Zero)
+        {
+            var p = objc_autoreleasePoolPush();
+            try
+            {
+                if (_glassEffectView == IntPtr.Zero)
+                {
+                    var bounds = _visualEffectView != IntPtr.Zero
+                        ? SendRect(_visualEffectView, Sel("bounds"))
+                        : SendRect(_view, Sel("bounds"));
+                    var glassView = Send(Send(glassClass, Sel("alloc")), Sel("initWithFrame:"), bounds);
+                    if (glassView == IntPtr.Zero) return false;
+                    SendVoidULong(glassView, Sel("setAutoresizingMask:"), MacWindowChromeLogic.AutoresizingWidthAndHeight);
+                    var styleSel = Sel("setStyle:");
+                    if (SendByte(glassView, Sel("respondsToSelector:"), styleSel) != 0)
+                        SendVoidLong(glassView, styleSel, MacWindowChromeLogic.GlassEffectStyleRegular);
+                    double radius = MacWindowChromeLogic.ResolveCornerRadius(_cornerPreference, forLiquidGlass: true);
+                    var cornerSel = Sel("setCornerRadius:");
+                    if (radius >= 0 && SendByte(glassView, Sel("respondsToSelector:"), cornerSel) != 0)
+                        SendDoubleArg(glassView, cornerSel, radius);
+
+                    if (_visualEffectView != IntPtr.Zero) DetachBackdropHostViews();
+
+                    _backdrop = backdrop;
+                    ApplyTransparentBackground();
+                    Retain(_view);
+                    Send(_view, Sel("removeFromSuperview"));
+                    Send(_window, Sel("setContentView:"), glassView);
+                    Send(_view, Sel("setFrame:"), bounds);
+                    SendVoidULong(_view, Sel("setAutoresizingMask:"), MacWindowChromeLogic.AutoresizingWidthAndHeight);
+                    var contentSel = Sel("setContentView:");
+                    if (SendByte(glassView, Sel("respondsToSelector:"), contentSel) != 0)
+                        Send(glassView, contentSel, _view);
+                    else
+                        Send(glassView, Sel("addSubview:"), _view);
+                    Release(_view);
+                    Send(_window, Sel("makeFirstResponder:"), _view);
+                    _glassEffectView = glassView;
+                }
+                else
+                {
+                    _backdrop = backdrop;
+                    ApplyTransparentBackground();
+                }
+            }
+            finally
+            {
+                objc_autoreleasePoolPop(p);
             }
             return true;
         }
 
+        long material = MacWindowChromeLogic.ResolveVisualEffectMaterial(backdrop);
         var effectClass = TryClass("NSVisualEffectView");
-        if (effectClass == IntPtr.Zero) return false;
+        if (material < 0 || effectClass == IntPtr.Zero) return false;
 
-        var p = objc_autoreleasePoolPush();
+        var pool = objc_autoreleasePoolPush();
         try
         {
             if (_visualEffectView == IntPtr.Zero)
             {
-                var bounds = SendRect(_view, Sel("bounds"));
+                var bounds = _glassEffectView != IntPtr.Zero
+                    ? SendRect(_glassEffectView, Sel("bounds"))
+                    : SendRect(_view, Sel("bounds"));
                 var effectView = Send(Send(effectClass, Sel("alloc")), Sel("initWithFrame:"), bounds);
                 if (effectView == IntPtr.Zero) return false;
                 SendVoidULong(effectView, Sel("setAutoresizingMask:"), MacWindowChromeLogic.AutoresizingWidthAndHeight);
@@ -550,9 +760,12 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
                 SendVoidLong(effectView, Sel("setState:"), MacWindowChromeLogic.StateFollowsWindowActiveState);
                 SendVoidLong(effectView, Sel("setMaterial:"), material);
 
+                if (_glassEffectView != IntPtr.Zero) DetachBackdropHostViews();
+
                 _backdrop = backdrop;
                 ApplyTransparentBackground();
                 Retain(_view);
+                Send(_view, Sel("removeFromSuperview"));
                 Send(_window, Sel("setContentView:"), effectView);
                 Send(_view, Sel("setFrame:"), bounds);
                 SendVoidULong(_view, Sel("setAutoresizingMask:"), MacWindowChromeLogic.AutoresizingWidthAndHeight);
@@ -560,6 +773,8 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
                 Release(_view);
                 Send(_window, Sel("makeFirstResponder:"), _view);
                 _visualEffectView = effectView;
+                if (_decorations == WindowDecorations.None && _cornerPreference != WindowCornerPreference.Default)
+                    ApplyCornerPreference(_cornerPreference);
             }
             else
             {
@@ -570,7 +785,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         }
         finally
         {
-            objc_autoreleasePoolPop(p);
+            objc_autoreleasePoolPop(pool);
         }
         return true;
     }
@@ -783,7 +998,12 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         | WindowCapabilities.NoActivate
         | WindowCapabilities.SystemBackdrop
         | WindowCapabilities.NativeCaptionHitTest
-        | WindowCapabilities.ExtendedClientArea;
+        | WindowCapabilities.ExtendedClientArea
+        | WindowCapabilities.WindowThemeOverride
+        | WindowCapabilities.WindowFrameCustomization
+        | (MacWindowChromeLogic.SupportsCornerPreference(_decorations, _glassEffectView != IntPtr.Zero)
+            ? WindowCapabilities.WindowCornerPreference
+            : WindowCapabilities.None);
 
     public override void SetModalBlocked(bool blocked)
     {
@@ -1695,6 +1915,11 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         {
             Release(_visualEffectView);
             _visualEffectView = IntPtr.Zero;
+        }
+        if (_glassEffectView != IntPtr.Zero)
+        {
+            Release(_glassEffectView);
+            _glassEffectView = IntPtr.Zero;
         }
         _platform.OnWindowClosed(this);
     }

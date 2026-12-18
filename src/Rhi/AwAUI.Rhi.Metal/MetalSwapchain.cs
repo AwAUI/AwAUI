@@ -91,7 +91,7 @@ public sealed class MetalSwapchain : GpuSwapchain
     public TimeSpan LastAcquireTime { get; private set; }
 
     /// <summary>层当前是否要求随 Core Animation 事务呈现（每帧读取，平台层可随时切换）。</summary>
-    internal bool PresentsWithTransaction => SendByte(_layer, Sel("presentsWithTransaction")) != 0;
+    internal bool PresentsWithTransaction => SendByte(_layer, MetalSelectors.PresentsWithTransaction) != 0;
 
     /// <summary>
     /// 诊断：为 true 时每次呈现前把可绘制纹理复制到回读缓冲（每帧多一次整帧 blit），<see cref="ReadPresentedFrame"/> 读回最近呈现的那一帧。
@@ -140,7 +140,7 @@ public sealed class MetalSwapchain : GpuSwapchain
             _drawable = IntPtr.Zero;
         }
         _size = size;
-        if (!size.IsEmpty) SendSize(_layer, Sel("setDrawableSize:"), new CGSize(size.Width, size.Height));
+        if (!size.IsEmpty) SendSize(_layer, MetalSelectors.SetDrawableSize, new CGSize(size.Width, size.Height));
     }
 
     public override GpuTexture? AcquireNextTexture()
@@ -155,9 +155,9 @@ public sealed class MetalSwapchain : GpuSwapchain
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         using (AutoreleasePool.Push())
         {
-            drawable = Retain(Send(_layer, Sel("nextDrawable")));
+            drawable = Retain(Send(_layer, MetalSelectors.NextDrawable));
             LastAcquireTime = TimeSpan.FromTicks((long)((System.Diagnostics.Stopwatch.GetTimestamp() - start) * (double)TimeSpan.TicksPerSecond / System.Diagnostics.Stopwatch.Frequency));
-            texture = drawable == IntPtr.Zero ? IntPtr.Zero : Retain(Send(drawable, Sel("texture")));
+            texture = drawable == IntPtr.Zero ? IntPtr.Zero : Retain(Send(drawable, MetalSelectors.Texture));
         }
         if (drawable == IntPtr.Zero || texture == IntPtr.Zero)
         {
@@ -165,7 +165,7 @@ public sealed class MetalSwapchain : GpuSwapchain
             return null;
         }
         _drawable = drawable;
-        int w = (int)SendULong(texture, Sel("width")), h = (int)SendULong(texture, Sel("height"));
+        int w = (int)SendULong(texture, MetalSelectors.Width), h = (int)SendULong(texture, MetalSelectors.Height);
         _texture = new MetalTexture(texture, w, h, GpuTextureFormat.Bgra8Unorm, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled, owned: true);
         return _texture;
     }

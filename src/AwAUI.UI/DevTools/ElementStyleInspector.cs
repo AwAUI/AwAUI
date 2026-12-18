@@ -35,19 +35,35 @@ internal sealed class ElementStyleInspector : StyleInspector
     readonly Dictionary<string, StyleSheet> _originals = new(StringComparer.Ordinal);
     readonly Dictionary<StyleSheet, RuleTable> _ruleTables = new();
     readonly HashSet<Element> _overridden = new();
+    readonly Action<Element> _onComputedStyleChanged;
     CascadeStyleSheet? _devToolsSheet;
     int _nextSheet;
     bool _disposed;
 
-    public ElementStyleInspector(UIRoot root, RenderPipeline pipeline, ElementInspectableTree tree)
+    public ElementStyleInspector(UIRoot root, RenderPipeline pipeline, ElementInspectableTree tree, bool trackComputedStyleChanges = true)
     {
         _root = root;
         _pipeline = pipeline;
         _tree = tree;
+        _onComputedStyleChanged = OnComputedStyleChanged;
         pipeline.StyleSheetAdded += OnSheetAdded;
         pipeline.StyleSheetRemoved += OnSheetRemoved;
         pipeline.StyleSheetReplaced += OnSheetReplaced;
-        pipeline.ComputedStyleChanged = OnComputedStyleChanged;
+        if (trackComputedStyleChanges)
+            pipeline.ComputedStyleChanged = _onComputedStyleChanged;
+    }
+
+    /// <summary>
+    /// 按 <c>Css</c> 域启用状态动态挂接 / 卸下 <see cref="RenderPipeline.ComputedStyleChanged"/>：
+    /// 面板未打开或 <c>Css</c> 域未启用时保持为 null，保留帧管线的全部增量样式与动画快路径。
+    /// </summary>
+    internal void SetTrackComputedStyleChanges(bool enabled)
+    {
+        if (_disposed) return;
+        if (enabled)
+            _pipeline.ComputedStyleChanged = _onComputedStyleChanged;
+        else if (ReferenceEquals(_pipeline.ComputedStyleChanged, _onComputedStyleChanged))
+            _pipeline.ComputedStyleChanged = null;
     }
 
     public void Dispose()
@@ -57,7 +73,7 @@ internal sealed class ElementStyleInspector : StyleInspector
         _pipeline.StyleSheetAdded -= OnSheetAdded;
         _pipeline.StyleSheetRemoved -= OnSheetRemoved;
         _pipeline.StyleSheetReplaced -= OnSheetReplaced;
-        if (_pipeline.ComputedStyleChanged == (Action<Element>)OnComputedStyleChanged) _pipeline.ComputedStyleChanged = null;
+        if (ReferenceEquals(_pipeline.ComputedStyleChanged, _onComputedStyleChanged)) _pipeline.ComputedStyleChanged = null;
     }
 
     // ------------------------------------------------------------ 样式表 id

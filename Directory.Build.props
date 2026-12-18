@@ -13,6 +13,9 @@
     <AnalysisLevel>latest</AnalysisLevel>
     <IsSrcProject Condition="$(MSBuildProjectDirectory.Replace('\','/').Contains('/src/'))">true</IsSrcProject>
     <IsTestProject Condition="$(MSBuildProjectDirectory.Replace('\','/').Contains('/tests/'))">true</IsTestProject>
+    <!-- 可选高速 Debug 模式：-p:AwAUIOptimizeEngine=true 或环境变量 AWAUI_OPTIMIZE_ENGINE=1 时，
+         仅对底层纯 C# 渲染/光栅/CSS/布局/文本/RHI 引擎启用 JIT 优化（仍保留 PDB），上层 UI 与应用代码保持未优化以支持断点单步 -->
+    <AwAUIOptimizeEngine Condition="'$(AwAUIOptimizeEngine)' == '' and '$(AWAUI_OPTIMIZE_ENGINE)' == '1'">true</AwAUIOptimizeEngine>
   </PropertyGroup>
   <Import Project="$(MSBuildThisFileDirectory)build/Packaging.props" />
 </Project>

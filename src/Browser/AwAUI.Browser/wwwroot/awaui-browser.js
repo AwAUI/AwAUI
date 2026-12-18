@@ -489,6 +489,12 @@ function attachResize(w) {
         w.dprQuery.addEventListener('change', w.dprListener);
     };
     watchDpr();
+    if (typeof navigator !== 'undefined' && navigator.windowControlsOverlay
+        && typeof navigator.windowControlsOverlay.addEventListener === 'function') {
+        navigator.windowControlsOverlay.addEventListener('geometrychange', () => {
+            if (windows.has(w.handle)) report();
+        }, { signal: w.abort.signal });
+    }
 }
 
 function updateVisibility(w) {
@@ -1898,4 +1904,46 @@ export function nativeViewDetach(slotId) {
 export function nativeViewSync(handle) {
     const w = windows.get(handle);
     w?.nativeOverlay?.reposition();
+}
+
+export function setColorScheme(scheme) {
+    if (typeof document === 'undefined' || !document.documentElement) return;
+    document.documentElement.style.colorScheme = scheme || '';
+}
+
+export function setThemeColor(cssColor) {
+    if (typeof document === 'undefined' || !document.head) return;
+    let meta = document.querySelector('meta[name="theme-color"][data-awaui="1"]')
+        || document.querySelector('meta[name="theme-color"]');
+    if (!cssColor) {
+        if (meta) {
+            if (meta.getAttribute('data-awaui') === '1') {
+                meta.remove();
+            } else if (meta.hasAttribute('data-awaui-orig')) {
+                const orig = meta.getAttribute('data-awaui-orig');
+                if (orig === '') meta.removeAttribute('content');
+                else meta.setAttribute('content', orig);
+                meta.removeAttribute('data-awaui-orig');
+            }
+        }
+        return;
+    }
+    if (!meta) {
+        meta = document.createElement('meta');
+        meta.setAttribute('name', 'theme-color');
+        meta.setAttribute('data-awaui', '1');
+        document.head.appendChild(meta);
+    } else if (meta.getAttribute('data-awaui') !== '1' && !meta.hasAttribute('data-awaui-orig')) {
+        meta.setAttribute('data-awaui-orig', meta.getAttribute('content') ?? '');
+    }
+    meta.setAttribute('content', cssColor);
+}
+
+export function windowControlsOverlay() {
+    if (typeof navigator === 'undefined' || typeof window === 'undefined') return null;
+    const wco = navigator.windowControlsOverlay;
+    if (!wco || !wco.visible || typeof wco.getTitlebarAreaRect !== 'function') return null;
+    const rect = wco.getTitlebarAreaRect();
+    if (!rect) return null;
+    return [window.innerWidth || 0, rect.x || 0, rect.y || 0, rect.width || 0, rect.height || 0];
 }

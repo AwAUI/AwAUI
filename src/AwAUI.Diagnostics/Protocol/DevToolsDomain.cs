@@ -40,6 +40,9 @@ public abstract class DevToolsDomain
     /// <summary>是否至少有一个会话启用了本 Domain。</summary>
     public bool IsEnabled => System.Threading.Volatile.Read(ref _enabledSessions) > 0;
 
+    /// <summary>当 Domain 在「无启用会话」与「至少一个启用会话」之间切换时触发（参数为新的 <see cref="IsEnabled"/>）。</summary>
+    public event Action<bool>? EnabledChanged;
+
     /// <summary>登记方法。方法名不含 Domain 前缀。</summary>
     protected abstract void RegisterMethods(DevToolsMethodTable methods);
 
@@ -99,6 +102,7 @@ public abstract class DevToolsDomain
             foreach (var c in _categories) _probeTokens.Add(DiagnosticHub.Enable(c));
         }
         OnEnabled();
+        EnabledChanged?.Invoke(true);
     }
 
     internal void SessionDisabled(DevToolsSession session)
@@ -111,6 +115,7 @@ public abstract class DevToolsDomain
             _probeTokens.Clear();
         }
         OnDisabled();
+        EnabledChanged?.Invoke(false);
     }
 }
 

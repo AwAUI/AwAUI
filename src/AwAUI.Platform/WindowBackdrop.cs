@@ -22,6 +22,9 @@ public enum WindowBackdrop
     /// <summary>Windows 11 桌面亚克力（<c>DWMSBT_TRANSIENTWINDOW</c>）；macOS 映射为 HudWindow Vibrancy；HarmonyOS 映射为 ThinGlass。</summary>
     Acrylic = 4,
 
-    /// <summary>通用半透明毛玻璃材质（Win11 Acrylic / macOS Sidebar Vibrancy / HarmonyOS WindowEffect）。</summary>
+    /// <summary>通用半透明毛玻璃材质（Win11 Acrylic / macOS Sidebar Vibrancy / HarmonyOS WindowEffect / Linux 合成器模糊）。</summary>
     Vibrancy = 5,
+
+    /// <summary>现代液态玻璃材质（macOS 26 Tahoe <c>NSGlassEffectView</c> / iOS 26 <c>UIGlassEffect</c> / HarmonyOS RegularGlass；旧版 macOS 自动回退 <c>NSVisualEffectView</c>，Win11 映射为 Acrylic，Linux 映射为合成器背景模糊）。</summary>
+    Glass = 6,
 }

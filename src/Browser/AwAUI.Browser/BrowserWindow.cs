@@ -38,6 +38,9 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
     WindowState _windowState;
     AppLifecycle _lifecycle;
     Thickness _safeArea;
+    Thickness _titleBarInsets;
+    WindowTheme _theme = WindowTheme.System;
+    Color? _titleBarColor;
 
     internal BrowserWindow(BrowserPlatform platform, int handle, string canvasId, BrowserWindowOptions options, in AttachedCanvas initial)
     {
@@ -59,12 +62,14 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
             _activated = BrowserInterop.HasFocus();
             _windowState = BrowserInterop.IsFullscreen() ? WindowState.FullScreen : WindowState.Normal;
             _safeArea = ReadSafeArea();
+            _titleBarInsets = ReadPwaTitleBarInsets();
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
             _activated = true;
             _windowState = WindowState.Normal;
             _safeArea = Thickness.Zero;
+            _titleBarInsets = Thickness.Zero;
         }
     }
 
@@ -170,6 +175,37 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
     /// <summary>安全区来自 CSS <c>env(safe-area-inset-*)</c>；桌面浏览器上没有刘海时为 0。</summary>
     public override Thickness SafeAreaInsets => _safeArea;
 
+    /// <summary>桌面 PWA 开启 <c>window-controls-overlay</c> 时的原生标题栏按钮避让内边距；普通网页为 0。</summary>
+    public override Thickness TitleBarInsets => _titleBarInsets;
+
+    public override WindowCapabilities Capabilities =>
+        WindowCapabilities.WindowThemeOverride
+        | WindowCapabilities.WindowFrameCustomization
+        | (_alpha ? WindowCapabilities.TransparentBackground : WindowCapabilities.None)
+        | (_titleBarInsets != Thickness.Zero ? WindowCapabilities.ExtendedClientArea : WindowCapabilities.None);
+
+    public override WindowTheme Theme => _theme;
+
+    public override bool SetTheme(WindowTheme theme)
+    {
+        if (_closed) return false;
+        _theme = theme;
+        try { BrowserInterop.SetColorScheme(BrowserWindowChromeLogic.ResolveColorScheme(theme)); }
+        catch (Exception e) when (e is not OutOfMemoryException) { }
+        return true;
+    }
+
+    public override Color? TitleBarColor => _titleBarColor;
+
+    public override bool SetTitleBarColor(Color? color)
+    {
+        if (_closed) return false;
+        _titleBarColor = color;
+        try { BrowserInterop.SetThemeColor(BrowserWindowChromeLogic.FormatThemeColor(color)); }
+        catch (Exception e) when (e is not OutOfMemoryException) { }
+        return true;
+    }
+
     async Task SetFullscreenAsync(bool fullscreen)
     {
         try
@@ -249,6 +285,8 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
         {
             // 页面布局与全屏都由浏览器控制；失败时保持默认。
         }
+        if (options.Theme != WindowTheme.System) _ = SetTheme(options.Theme);
+        if (options.TitleBarColor is { } titleBarColor) _ = SetTitleBarColor(titleBarColor);
     }
 
     public override void Close()
@@ -593,9 +631,32 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
     void RefreshSafeArea()
     {
         var next = ReadSafeArea();
-        if (next == _safeArea) return;
-        _safeArea = next;
-        (Events as IWindowLifecycleEvents)?.OnSafeAreaChanged(next);
+        if (next != _safeArea)
+        {
+            _safeArea = next;
+            (Events as IWindowLifecycleEvents)?.OnSafeAreaChanged(next);
+        }
+        var nextTitleBar = ReadPwaTitleBarInsets();
+        if (nextTitleBar != _titleBarInsets)
+        {
+            _titleBarInsets = nextTitleBar;
+            (Events as IWindowLifecycleEvents)?.OnTitleBarInsetsChanged(nextTitleBar);
+        }
+    }
+
+    static Thickness ReadPwaTitleBarInsets()
+    {
+        try
+        {
+            var rect = BrowserInterop.WindowControlsOverlay();
+            return rect is { Length: >= 5 }
+                ? BrowserWindowChromeLogic.ComputePwaTitleBarInsets(true, rect[0], rect[1], rect[2], rect[3], rect[4])
+                : Thickness.Zero;
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return Thickness.Zero;
+        }
     }
 
     internal void HandleVisibility(bool visible)

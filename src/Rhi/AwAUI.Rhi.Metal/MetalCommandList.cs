@@ -24,6 +24,9 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
     MetalRenderPass? _reusablePass;
     MetalSwapchain? _present;
     bool _done;
+    bool _hasReadback;
+    bool _returnedToPool;
+    bool _usedPassSampling;
 
     // Opt-in diagnostics: configure pass descriptors before Metal creates the encoders.
     internal Action<IntPtr, bool>? ConfigurePassSampling { get; set; }
@@ -31,9 +34,35 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
     public MetalCommandList(MetalDevice device)
     {
         _device = device;
+        AcquireCommandBuffer();
+    }
+
+    void AcquireCommandBuffer()
+    {
         using (AutoreleasePool.Push())
-            _commandBuffer = Retain(Send(device.Queue, Sel("commandBuffer")));
+            _commandBuffer = Retain(Send(_device.Queue, MetalSelectors.CommandBuffer));
         if (_commandBuffer == IntPtr.Zero) throw new GpuException("Could not create a Metal command buffer.");
+    }
+
+    internal void ResetForReuse()
+    {
+        _present = null;
+        _done = false;
+        _hasReadback = false;
+        _returnedToPool = false;
+        if (_usedPassSampling)
+        {
+            ReleaseRenderPassDesc();
+            _usedPassSampling = false;
+        }
+        ConfigurePassSampling = null;
+        Submission = null;
+        AcquireCommandBuffer();
+    }
+
+    internal void ReleasePooledResources()
+    {
+        ReleaseRenderPassDesc();
     }
 
     public override GpuBufferRange Upload(ReadOnlySpan<byte> data, int alignment = 256)
@@ -81,11 +110,19 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         int pitch = MetalDevice.AlignUp(tight, 4);
         var (chunk, offset) = Allocate(pitch * region.Height, 256);
         byte* dst = (byte*)chunk.Contents + offset;
-        for (int y = 0; y < region.Height; y++)
-            data.Slice(y * rowBytes, tight).CopyTo(new Span<byte>(dst + (long)y * pitch, tight));
+        if (rowBytes == tight && pitch == tight)
+        {
+            int totalBytes = tight * region.Height;
+            data.Slice(0, totalBytes).CopyTo(new Span<byte>(dst, totalBytes));
+        }
+        else
+        {
+            for (int y = 0; y < region.Height; y++)
+                data.Slice(y * rowBytes, tight).CopyTo(new Span<byte>(dst + (long)y * pitch, tight));
+        }
 
         var blit = Blit();
-        SendCopyBufferToTexture(blit, Sel("copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:"),
+        SendCopyBufferToTexture(blit, MetalSelectors.CopyFromBufferToTexture,
             chunk.Buffer, (ulong)offset, (ulong)pitch, (ulong)(pitch * region.Height),
             new MTLSize(region.Width, region.Height), t.Handle, 0, 0, new MTLOrigin(region.X, region.Y));
     }
@@ -102,7 +139,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
             || destinationX < 0 || destinationY < 0 || destinationX + sourceRect.Width > d.Width || destinationY + sourceRect.Height > d.Height)
             throw new ArgumentOutOfRangeException(nameof(sourceRect));
         var blit = Blit();
-        SendCopyTextureToTexture(blit, Sel("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:"),
+        SendCopyTextureToTexture(blit, MetalSelectors.CopyFromTextureToTexture,
             s.Handle, 0, 0, new MTLOrigin(sourceRect.X, sourceRect.Y), new MTLSize(sourceRect.Width, sourceRect.Height),
             d.Handle, 0, 0, new MTLOrigin(destinationX, destinationY));
     }
@@ -116,9 +153,10 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         var readback = new MetalReadback(_device, rect.Size, t.Format);
         if (rect.IsEmpty) return readback;
         var blit = Blit();
-        SendCopyTextureToBuffer(blit, Sel("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:"),
+        SendCopyTextureToBuffer(blit, MetalSelectors.CopyFromTextureToBuffer,
             t.Handle, 0, 0, new MTLOrigin(rect.X, rect.Y), new MTLSize(rect.Width, rect.Height),
             readback.Buffer, 0, (ulong)readback.RowBytes, (ulong)(readback.RowBytes * rect.Height));
+        _hasReadback = true;
         readback.Attach(this);
         return readback;
     }
@@ -135,31 +173,40 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         IntPtr encoder;
         using (AutoreleasePool.Push())
         {
+            if (_usedPassSampling && ConfigurePassSampling is null)
+            {
+                ReleaseRenderPassDesc();
+                _usedPassSampling = false;
+            }
             if (_renderPassDesc == IntPtr.Zero)
             {
-                _renderPassDesc = Retain(Send(Class("MTLRenderPassDescriptor"), Sel("renderPassDescriptor")));
-                _renderPassColor0 = Send(Send(_renderPassDesc, Sel("colorAttachments")), Sel("objectAtIndexedSubscript:"), 0UL);
+                _renderPassDesc = Retain(Send(Class("MTLRenderPassDescriptor"), MetalSelectors.RenderPassDescriptor));
+                _renderPassColor0 = Send(Send(_renderPassDesc, MetalSelectors.ColorAttachments), MetalSelectors.ObjectAtIndexedSubscript, 0UL);
             }
             var a0 = _renderPassColor0;
-            SendVoid(a0, Sel("setTexture:"), target.Handle);
-            SendVoid(a0, Sel("setLoadAction:"), desc.Load switch
+            SendVoid(a0, MetalSelectors.SetTexture, target.Handle);
+            SendVoid(a0, MetalSelectors.SetLoadAction, desc.Load switch
             {
                 GpuLoadAction.Clear => Mtl.LoadActionClear,
                 GpuLoadAction.DontCare => Mtl.LoadActionDontCare,
                 _ => Mtl.LoadActionLoad,
             });
-            SendVoid(a0, Sel("setStoreAction:"), Mtl.StoreActionStore);
+            SendVoid(a0, MetalSelectors.SetStoreAction, Mtl.StoreActionStore);
             if (desc.Load == GpuLoadAction.Clear)
             {
                 var c = desc.ClearColor;
                 float a = Clamp01(c.A);
-                SendClearColor(a0, Sel("setClearColor:"), new MTLClearColor
+                SendClearColor(a0, MetalSelectors.SetClearColor, new MTLClearColor
                 {
                     Red = Clamp01(c.R) * a, Green = Clamp01(c.G) * a, Blue = Clamp01(c.B) * a, Alpha = a,
                 });
             }
-            ConfigurePassSampling?.Invoke(_renderPassDesc, true);
-            encoder = Retain(Send(_commandBuffer, Sel("renderCommandEncoderWithDescriptor:"), _renderPassDesc));
+            if (ConfigurePassSampling is { } configureSampling)
+            {
+                _usedPassSampling = true;
+                configureSampling(_renderPassDesc, true);
+            }
+            encoder = Retain(Send(_commandBuffer, MetalSelectors.RenderCommandEncoderWithDescriptor, _renderPassDesc));
         }
         if (encoder == IntPtr.Zero) throw new GpuException("Could not create a Metal render command encoder.");
         var rpObj = _reusablePass ??= new MetalRenderPass(this, _device);
@@ -189,7 +236,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         if (_pass != null)
             return false;
         EndBlit();
-        SendVoid(_commandBuffer, Sel("encodeWaitForEvent:value:"), (IntPtr)sync.SyncHandle, sync.AcquireKey);
+        SendVoid(_commandBuffer, MetalSelectors.EncodeWaitForEvent, (IntPtr)sync.SyncHandle, sync.AcquireKey);
         return true;
     }
 
@@ -205,7 +252,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
             return;
         }
         EndBlit();
-        SendVoid(_commandBuffer, Sel("encodeSignalEvent:value:"), (IntPtr)sync.SyncHandle, sync.ReleaseKey);
+        SendVoid(_commandBuffer, MetalSelectors.EncodeSignalEvent, (IntPtr)sync.SyncHandle, sync.ReleaseKey);
     }
 
     void FlushPendingSignalEvents()
@@ -216,7 +263,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         {
             var (ev, val) = _pendingSignalEvents[i];
             if (_commandBuffer != IntPtr.Zero)
-                SendVoid(_commandBuffer, Sel("encodeSignalEvent:value:"), ev, val);
+                SendVoid(_commandBuffer, MetalSelectors.EncodeSignalEvent, ev, val);
             Release(ev);
         }
         _pendingSignalEvents.Clear();
@@ -247,15 +294,17 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         IntPtr drawable = _present?.TakeDrawable() ?? IntPtr.Zero;
         // presentsWithTransaction：提交并等待调度后在本线程呈现，新帧随当前 CA 事务上屏（见 MetalSwapchain 说明）
         bool withTransaction = drawable != IntPtr.Zero && _present!.PresentsWithTransaction;
-        if (drawable != IntPtr.Zero && !withTransaction) SendVoid(_commandBuffer, Sel("presentDrawable:"), drawable);
-        SendVoid(_commandBuffer, Sel("commit"));
+        if (drawable != IntPtr.Zero && !withTransaction) SendVoid(_commandBuffer, MetalSelectors.PresentDrawable, drawable);
+        SendVoid(_commandBuffer, MetalSelectors.Commit);
         if (withTransaction)
         {
-            SendVoid(_commandBuffer, Sel("waitUntilScheduled"));
-            SendVoid(drawable, Sel("present"));
+            SendVoid(_commandBuffer, MetalSelectors.WaitUntilScheduled);
+            SendVoid(drawable, MetalSelectors.Present);
         }
         Release(drawable);
-        ReleaseRenderPassDesc();
+        // 解除描述符对上一帧可绘制纹理的引用；保留描述符本体供复用池在下一帧免分配复用
+        if (_renderPassColor0 != IntPtr.Zero)
+            SendVoid(_renderPassColor0, MetalSelectors.SetTexture, IntPtr.Zero);
         MetalSubmission submission = _chunks.Count switch
         {
             0 => new MetalSubmission(_commandBuffer, null, null),
@@ -263,6 +312,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
             _ => new MetalSubmission(_commandBuffer, null, _chunks.ToArray()),
         };
         _commandBuffer = IntPtr.Zero;
+        _present = null;
         _chunks.Clear();
         _done = true;
         Submission = submission;
@@ -277,12 +327,12 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         {
             if (ConfigurePassSampling is { } sample)
             {
-                var desc = Send(Class("MTLBlitPassDescriptor"), Sel("blitPassDescriptor"));
+                var desc = Send(Class("MTLBlitPassDescriptor"), MetalSelectors.BlitPassDescriptor);
                 sample(desc, false);
-                _blit = Retain(Send(_commandBuffer, Sel("blitCommandEncoderWithDescriptor:"), desc));
+                _blit = Retain(Send(_commandBuffer, MetalSelectors.BlitCommandEncoderWithDescriptor, desc));
             }
             else
-                _blit = Retain(Send(_commandBuffer, Sel("blitCommandEncoder")));
+                _blit = Retain(Send(_commandBuffer, MetalSelectors.BlitCommandEncoder));
         }
         if (_blit == IntPtr.Zero) throw new GpuException("Could not create a Metal blit encoder.");
         return _blit;
@@ -291,7 +341,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
     void EndBlit()
     {
         if (_blit == IntPtr.Zero) return;
-        SendVoid(_blit, Sel("endEncoding"));
+        SendVoid(_blit, MetalSelectors.EndEncoding);
         Release(_blit);
         _blit = IntPtr.Zero;
     }
@@ -299,6 +349,8 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
     void ReleaseRenderPassDesc()
     {
         if (_renderPassDesc == IntPtr.Zero) return;
+        if (_renderPassColor0 != IntPtr.Zero)
+            SendVoid(_renderPassColor0, MetalSelectors.SetTexture, IntPtr.Zero);
         Release(_renderPassDesc);
         _renderPassDesc = IntPtr.Zero;
         _renderPassColor0 = IntPtr.Zero;
@@ -316,18 +368,34 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
 
     public override void Dispose()
     {
-        if (_done) return;
-        _done = true;
-        _pass?.Abandon();
-        _pass = null;
-        DiscardPendingSignalEvents();
-        EndBlit();
-        ReleaseRenderPassDesc();
-        // 未提交的命令缓冲直接丢弃；上传块没有被 GPU 使用，立即归还
-        Release(_commandBuffer);
-        _commandBuffer = IntPtr.Zero;
-        foreach (var c in _chunks) { c.Used = 0; _device.ReturnChunkIfUnused(c); }
-        _chunks.Clear();
+        if (!_done)
+        {
+            _done = true;
+            _pass?.Abandon();
+            _pass = null;
+            DiscardPendingSignalEvents();
+            EndBlit();
+            if (_renderPassColor0 != IntPtr.Zero)
+                SendVoid(_renderPassColor0, MetalSelectors.SetTexture, IntPtr.Zero);
+            // 未提交的命令缓冲直接丢弃；上传块没有被 GPU 使用，立即归还
+            Release(_commandBuffer);
+            _commandBuffer = IntPtr.Zero;
+            _present = null;
+            for (int i = 0; i < _chunks.Count; i++) { _chunks[i].Used = 0; _device.ReturnChunkIfUnused(_chunks[i]); }
+            _chunks.Clear();
+        }
+        if (!_returnedToPool)
+        {
+            _returnedToPool = true;
+            if (_usedPassSampling)
+            {
+                ReleaseRenderPassDesc();
+                _usedPassSampling = false;
+            }
+            if (!_hasReadback && _device.TryReturnCommandList(this))
+                return;
+            ReleaseRenderPassDesc();
+        }
     }
 }
 
@@ -337,6 +405,8 @@ internal sealed unsafe class MetalRenderPass : GpuRenderPass
     readonly MetalDevice _device;
     MetalTexture _target = null!;
     IntPtr _encoder;
+    byte _boundSamplerMask;
+    byte _boundSamplerLinearMask;
 
     public MetalRenderPass(MetalCommandList owner, MetalDevice device)
     {
@@ -348,6 +418,8 @@ internal sealed unsafe class MetalRenderPass : GpuRenderPass
     {
         _encoder = encoder;
         _target = target;
+        _boundSamplerMask = 0;
+        _boundSamplerLinearMask = 0;
     }
 
     public override GpuTexture Target => _target;
@@ -355,14 +427,14 @@ internal sealed unsafe class MetalRenderPass : GpuRenderPass
     IntPtr Encoder => _encoder != IntPtr.Zero ? _encoder : throw new InvalidOperationException("The render pass has ended.");
 
     public override void SetPipeline(GpuPipelineKind kind, GpuBlendState blend) =>
-        SendVoid(Encoder, Sel("setRenderPipelineState:"), _device.Pipeline(kind, blend, _target.Format));
+        SendVoid(Encoder, MetalSelectors.SetRenderPipelineState, _device.Pipeline(kind, blend, _target.Format));
 
     public override void SetScissor(PixelRect rect)
     {
         rect = rect.Intersect(new PixelRect(0, 0, _target.Width, _target.Height));
         // Metal 不接受空的裁剪矩形：用 1×1 并在调用方跳过绘制
         if (rect.IsEmpty) rect = new PixelRect(0, 0, 1, 1);
-        SendScissor(Encoder, Sel("setScissorRect:"), new MTLScissorRect
+        SendScissor(Encoder, MetalSelectors.SetScissorRect, new MTLScissorRect
         {
             X = (ulong)rect.X, Y = (ulong)rect.Y, Width = (ulong)rect.Width, Height = (ulong)rect.Height,
         });
@@ -370,41 +442,60 @@ internal sealed unsafe class MetalRenderPass : GpuRenderPass
 
     public override void SetTexture(int slot, GpuTexture texture, GpuSamplerFilter filter = GpuSamplerFilter.Nearest)
     {
+        var enc = Encoder;
         var t = (MetalTexture)texture;
-        SendVoid(Encoder, Sel("setFragmentTexture:atIndex:"), t.Handle, (ulong)slot);
-        SendVoid(Encoder, Sel("setFragmentSamplerState:atIndex:"), _device.Sampler(filter), (ulong)slot);
+        SendVoid(enc, MetalSelectors.SetFragmentTextureAtIndex, t.Handle, (ulong)slot);
+        if ((uint)slot < 8u)
+        {
+            byte bit = (byte)(1 << slot);
+            bool linear = filter == GpuSamplerFilter.Linear;
+            if ((_boundSamplerMask & bit) == 0 || ((_boundSamplerLinearMask & bit) != 0) != linear)
+            {
+                SendVoid(enc, MetalSelectors.SetFragmentSamplerStateAtIndex, _device.Sampler(filter), (ulong)slot);
+                _boundSamplerMask |= bit;
+                if (linear) _boundSamplerLinearMask |= bit;
+                else _boundSamplerLinearMask &= (byte)~bit;
+            }
+        }
+        else
+        {
+            SendVoid(enc, MetalSelectors.SetFragmentSamplerStateAtIndex, _device.Sampler(filter), (ulong)slot);
+        }
     }
 
     public override void SetBuffer(int slot, in GpuBufferRange range)
     {
+        var enc = Encoder;
         var b = (MetalBuffer)range.Buffer;
-        SendVoid(Encoder, Sel("setVertexBuffer:offset:atIndex:"), b.Handle, (ulong)range.Offset, (ulong)slot);
-        SendVoid(Encoder, Sel("setFragmentBuffer:offset:atIndex:"), b.Handle, (ulong)range.Offset, (ulong)slot);
+        SendVoid(enc, MetalSelectors.SetVertexBufferOffsetAtIndex, b.Handle, (ulong)range.Offset, (ulong)slot);
+        SendVoid(enc, MetalSelectors.SetFragmentBufferOffsetAtIndex, b.Handle, (ulong)range.Offset, (ulong)slot);
     }
 
     public override void SetUniforms(int slot, ReadOnlySpan<byte> data)
     {
         if (data.Length > 4096) throw new ArgumentOutOfRangeException(nameof(data), "Uniform data is limited to 4 KB.");
+        var enc = Encoder;
         fixed (byte* p = data)
         {
-            SendVoid(Encoder, Sel("setVertexBytes:length:atIndex:"), p, (ulong)data.Length, (ulong)slot);
-            SendVoid(Encoder, Sel("setFragmentBytes:length:atIndex:"), p, (ulong)data.Length, (ulong)slot);
+            SendVoid(enc, MetalSelectors.SetVertexBytesLengthAtIndex, p, (ulong)data.Length, (ulong)slot);
+            SendVoid(enc, MetalSelectors.SetFragmentBytesLengthAtIndex, p, (ulong)data.Length, (ulong)slot);
         }
     }
 
     public override void DrawInstanced(int vertexCount, int instanceCount, int firstInstance)
     {
         if (vertexCount <= 0 || instanceCount <= 0) return;
-        SendVoid(Encoder, Sel("drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:"),
+        SendVoid(Encoder, MetalSelectors.DrawPrimitives,
             Mtl.PrimitiveTypeTriangleStrip, 0UL, (ulong)vertexCount, (ulong)instanceCount, (ulong)firstInstance);
     }
 
     public override void End()
     {
         if (_encoder == IntPtr.Zero) return;
-        SendVoid(_encoder, Sel("endEncoding"));
+        SendVoid(_encoder, MetalSelectors.EndEncoding);
         Release(_encoder);
         _encoder = IntPtr.Zero;
+        _target = null!;
         _owner.PassEnded(this);
     }
 
@@ -433,7 +524,7 @@ internal sealed class MetalSubmission : GpuSubmission
         get
         {
             if (_commandBuffer == IntPtr.Zero) return true;
-            ulong status = SendULong(_commandBuffer, Sel("status"));
+            ulong status = SendULong(_commandBuffer, MetalSelectors.Status);
             if (status < Mtl.CommandBufferStatusCompleted) return false;
             Finish(status);
             return true;
@@ -451,8 +542,8 @@ internal sealed class MetalSubmission : GpuSubmission
     internal void WaitNoThrow()
     {
         if (_commandBuffer == IntPtr.Zero) return;
-        SendVoid(_commandBuffer, Sel("waitUntilCompleted"));
-        Finish(SendULong(_commandBuffer, Sel("status")));
+        SendVoid(_commandBuffer, MetalSelectors.WaitUntilCompleted);
+        Finish(SendULong(_commandBuffer, MetalSelectors.Status));
     }
 
     void Finish(ulong status)
@@ -461,12 +552,12 @@ internal sealed class MetalSubmission : GpuSubmission
         if (status == Mtl.CommandBufferStatusError)
         {
             using (AutoreleasePool.Push())
-                ErrorMessage = ErrorDescription(Send(_commandBuffer, Sel("error"))) ?? "unknown error";
+                ErrorMessage = ErrorDescription(Send(_commandBuffer, MetalSelectors.Error)) ?? "unknown error";
         }
         else
         {
-            double start = SendDouble(_commandBuffer, Sel("GPUStartTime"));
-            double end = SendDouble(_commandBuffer, Sel("GPUEndTime"));
+            double start = SendDouble(_commandBuffer, MetalSelectors.GpuStartTime);
+            double end = SendDouble(_commandBuffer, MetalSelectors.GpuEndTime);
             if (end > start && start > 0) _gpuTime = TimeSpan.FromTicks((long)((end - start) * TimeSpan.TicksPerSecond));
         }
         Release(_commandBuffer);
@@ -516,7 +607,7 @@ internal sealed unsafe class MetalReadback : GpuReadback
         if (destinationRowBytes < RowBytes) throw new ArgumentOutOfRangeException(nameof(destinationRowBytes));
         if (destination.Length < (long)destinationRowBytes * (Size.Height - 1) + RowBytes)
             throw new ArgumentException("Destination is too small.", nameof(destination));
-        var src = (byte*)Send(Buffer, Sel("contents"));
+        var src = (byte*)Send(Buffer, MetalSelectors.Contents);
         for (int y = 0; y < Size.Height; y++)
             new ReadOnlySpan<byte>(src + (long)y * RowBytes, RowBytes).CopyTo(destination.Slice(y * destinationRowBytes, RowBytes));
     }

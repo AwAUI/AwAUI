@@ -119,6 +119,9 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
             NetWmStateModal = InternAtom(_display, "_NET_WM_STATE_MODAL");
             NetWmStateDemandsAttention = InternAtom(_display, "_NET_WM_STATE_DEMANDS_ATTENTION");
             NetWmUserTime = InternAtom(_display, "_NET_WM_USER_TIME");
+            GtkThemeVariant = InternAtom(_display, "_GTK_THEME_VARIANT");
+            KdeNetWmBlurBehindRegion = InternAtom(_display, "_KDE_NET_WM_BLUR_BEHIND_REGION");
+            GtkFrameExtents = InternAtom(_display, "_GTK_FRAME_EXTENTS");
 
             int supported = 0;
             DetectableAutoRepeat = XkbSetDetectableAutoRepeat(_display, 1, &supported) != 0 && supported != 0;
@@ -214,6 +217,9 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     internal ulong NetWmStateModal { get; }
     internal ulong NetWmStateDemandsAttention { get; }
     internal ulong NetWmUserTime { get; }
+    internal ulong GtkThemeVariant { get; }
+    internal ulong KdeNetWmBlurBehindRegion { get; }
+    internal ulong GtkFrameExtents { get; }
 
     /// <summary>
     /// 当前屏幕是否有合成管理器（<c>_NET_WM_CM_S&lt;n&gt;</c> 选择的所有者）。决定

@@ -43,6 +43,7 @@ public sealed class Window
     TaskCompletionSource<object?>? _dialogTcs;
     CancellationTokenRegistration _dialogCtRegistration;
     Func<Point, WindowHitTestKind>? _nonClientHitTest;
+    Thickness _frameShadowInsets;
 
     public Window() : this(new WindowOptions())
     {
@@ -165,10 +166,99 @@ public sealed class Window
     }
 
     /// <summary>
+    /// 顶层窗口外框圆角策略（design/58，D94；Win11 <c>DWMWA_WINDOW_CORNER_PREFERENCE</c>）。
+    /// 显示前写入 <see cref="WindowOptions.CornerPreference"/>，显示后动态转发给平台窗口。
+    /// </summary>
+    public WindowCornerPreference CornerPreference
+    {
+        get => _host?.Window.CornerPreference ?? Options.CornerPreference;
+        set
+        {
+            Options.CornerPreference = value;
+            _host?.Window.SetCornerPreference(value);
+        }
+    }
+
+    /// <summary>
+    /// 窗口级原生外框与系统材质的浅色 / 深色外观覆写（design/58，D94）。
+    /// 显示前写入 <see cref="WindowOptions.Theme"/>，显示后动态转发给平台窗口（同步 Win11 Mica/标题栏与 macOS Vibrancy）。
+    /// </summary>
+    public WindowTheme Theme
+    {
+        get => _host?.Window.Theme ?? Options.Theme;
+        set
+        {
+            Options.Theme = value;
+            if (_host is { } host && host.Window.SetTheme(value))
+                host.RequestFrame();
+        }
+    }
+
+    /// <summary>
+    /// 窗口原生外框边框颜色（design/58，D94；Win11 <c>DWMWA_BORDER_COLOR</c>）。
+    /// 传 <c>null</c> 恢复系统默认，传 <see cref="Color.Transparent"/> 隐藏 Win11 默认 1px 边框。
+    /// </summary>
+    public Color? BorderColor
+    {
+        get => _host?.Window.BorderColor ?? Options.BorderColor;
+        set
+        {
+            Options.BorderColor = value;
+            _host?.Window.SetBorderColor(value);
+        }
+    }
+
+    /// <summary>
+    /// 原生系统标题栏背景颜色（design/58，D94；Win11 <c>DWMWA_CAPTION_COLOR</c>）。传 <c>null</c> 恢复系统默认。
+    /// </summary>
+    public Color? TitleBarColor
+    {
+        get => _host?.Window.TitleBarColor ?? Options.TitleBarColor;
+        set
+        {
+            Options.TitleBarColor = value;
+            _host?.Window.SetTitleBarColor(value);
+        }
+    }
+
+    /// <summary>
+    /// 原生系统标题栏文字颜色（design/58，D94；Win11 <c>DWMWA_TEXT_COLOR</c>）。传 <c>null</c> 恢复系统默认。
+    /// </summary>
+    public Color? TitleBarTextColor
+    {
+        get => _host?.Window.TitleBarTextColor ?? Options.TitleBarTextColor;
+        set
+        {
+            Options.TitleBarTextColor = value;
+            _host?.Window.SetTitleBarTextColor(value);
+        }
+    }
+
+    /// <summary>
     /// 扩展客户区模式（<see cref="WindowDecorations.ExtendClientArea"/>）下原生标题栏与系统按钮占用的安全内边距（逻辑像素）。
     /// 未显示或非扩展模式时返回 <see cref="Thickness.Zero"/>。
     /// </summary>
     public Thickness TitleBarInsets => _host?.Window.TitleBarInsets ?? Thickness.Zero;
+
+    /// <summary>
+    /// 当前窗口是否实际处于客户端自绘装饰（CSD）状态（design/58，D95）。
+    /// 在 Wayland GNOME 等不提供服务端标题栏的合成器下，即便请求 <see cref="WindowDecorations.System"/> 也会返回 <c>true</c>。
+    /// </summary>
+    public bool UsesClientSideDecorations =>
+        _host?.Window.UsesClientSideDecorations ?? (Options.Decorations != WindowDecorations.System);
+
+    /// <summary>
+    /// 客户端自绘阴影的外围逻辑内边距（Wayland <c>xdg_surface.set_window_geometry</c> / X11 <c>_GTK_FRAME_EXTENTS</c>）。
+    /// </summary>
+    public Thickness FrameShadowInsets
+    {
+        get => _host?.Window.FrameShadowInsets ?? _frameShadowInsets;
+        set
+        {
+            _frameShadowInsets = value;
+            _host?.Window.SetFrameShadowInsets(value);
+        }
+    }
 
     /// <summary>扩展客户区模式下原生标题栏/系统按钮避让区变化时触发（例如 macOS 进入或退出全屏）。</summary>
     public event Action<Window>? TitleBarInsetsChanged;
@@ -689,6 +779,8 @@ public sealed class Window
             IsActiveChanged?.Invoke(this, activated);
         };
         host.TitleBarInsetsChanged += _ => TitleBarInsetsChanged?.Invoke(this);
+        if (_frameShadowInsets != Thickness.Zero)
+            host.Window.SetFrameShadowInsets(_frameShadowInsets);
 
         foreach (var sheet in application.Styles)
             if (sheet is not null) host.AddStyleSheet(sheet);

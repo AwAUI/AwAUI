@@ -78,8 +78,11 @@ public sealed class MetalDevice : GpuDevice
     bool _binaryArchiveFlushQueued;
     readonly IntPtr[] _samplers = new IntPtr[2];
     readonly Dictionary<(GpuPipelineKind, GpuBlendState, GpuTextureFormat), IntPtr> _pipelines = new();
+    readonly IntPtr[] _pipelineCache = new IntPtr[128];
     readonly Queue<MetalSubmission> _inFlight = new();
     readonly List<UploadChunk> _freeChunks = new();
+    readonly List<MetalCommandList> _freeCommandLists = new();
+    const int MaxFreeCommandLists = 4;
     long _freeChunkBytes;
     readonly string _name;
     bool _disposed;
@@ -533,7 +536,22 @@ public sealed class MetalDevice : GpuDevice
         ThrowIfDisposed();
         Recycle(block: false);
         while (_inFlight.Count >= MaxFramesInFlight) Recycle(block: true);
+        if (_freeCommandLists.Count > 0)
+        {
+            int last = _freeCommandLists.Count - 1;
+            var cmd = _freeCommandLists[last];
+            _freeCommandLists.RemoveAt(last);
+            cmd.ResetForReuse();
+            return cmd;
+        }
         return new MetalCommandList(this);
+    }
+
+    internal bool TryReturnCommandList(MetalCommandList cmd)
+    {
+        if (_disposed || _freeCommandLists.Count >= MaxFreeCommandLists) return false;
+        _freeCommandLists.Add(cmd);
+        return true;
     }
 
     public override void WaitIdle() => DrainCompletedFrames(waitForAll: true);
@@ -558,12 +576,21 @@ public sealed class MetalDevice : GpuDevice
     {
         if (_disposed) return;
         DrainCompletedFrames(waitForAll: aggressive);
-        if (aggressive && _freeChunks.Count > 0)
+        if (aggressive)
         {
-            for (int i = 0; i < _freeChunks.Count; i++)
-                ReleaseChunk(_freeChunks[i]);
-            _freeChunks.Clear();
-            _freeChunkBytes = 0;
+            if (_freeChunks.Count > 0)
+            {
+                for (int i = 0; i < _freeChunks.Count; i++)
+                    ReleaseChunk(_freeChunks[i]);
+                _freeChunks.Clear();
+                _freeChunkBytes = 0;
+            }
+            if (_freeCommandLists.Count > 0)
+            {
+                for (int i = 0; i < _freeCommandLists.Count; i++)
+                    _freeCommandLists[i].ReleasePooledResources();
+                _freeCommandLists.Clear();
+            }
         }
     }
 
@@ -700,10 +727,25 @@ public sealed class MetalDevice : GpuDevice
         return _fragmentLcdFunction;
     }
 
+    internal static int TryGetPipelineCacheIndex(GpuPipelineKind kind, GpuBlendState blend, GpuTextureFormat format) =>
+        (uint)kind < 8u && (uint)blend < 4u && (uint)format < 4u
+            ? ((int)kind << 4) | ((int)blend << 2) | (int)format
+            : -1;
+
     internal IntPtr Pipeline(GpuPipelineKind kind, GpuBlendState blend, GpuTextureFormat format)
     {
         if (kind == GpuPipelineKind.QuadGlass && _fragmentGlassFunction == IntPtr.Zero) kind = GpuPipelineKind.QuadFilter;
-        if (_pipelines.TryGetValue((kind, blend, format), out var p)) return p;
+        int cacheIndex = TryGetPipelineCacheIndex(kind, blend, format);
+        if ((uint)cacheIndex < (uint)_pipelineCache.Length)
+        {
+            var cached = _pipelineCache[cacheIndex];
+            if (cached != IntPtr.Zero) return cached;
+        }
+        if (_pipelines.TryGetValue((kind, blend, format), out var p))
+        {
+            if ((uint)cacheIndex < (uint)_pipelineCache.Length) _pipelineCache[cacheIndex] = p;
+            return p;
+        }
         var desc = New("MTLRenderPipelineDescriptor");
         try
         {
@@ -777,6 +819,7 @@ public sealed class MetalDevice : GpuDevice
             Release(desc);
         }
         _pipelines[(kind, blend, format)] = p;
+        if ((uint)cacheIndex < (uint)_pipelineCache.Length) _pipelineCache[cacheIndex] = p;
         return p;
     }
 
@@ -910,6 +953,9 @@ public sealed class MetalDevice : GpuDevice
         _disposed = true;
         foreach (var p in _pipelines.Values) Release(p);
         _pipelines.Clear();
+        Array.Clear(_pipelineCache, 0, _pipelineCache.Length);
+        for (int i = 0; i < _freeCommandLists.Count; i++) _freeCommandLists[i].ReleasePooledResources();
+        _freeCommandLists.Clear();
         foreach (var c in _freeChunks) ReleaseChunk(c);
         _freeChunks.Clear();
         _freeChunkBytes = 0;

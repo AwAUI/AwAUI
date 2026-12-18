@@ -322,10 +322,17 @@ internal static class Const
     public const uint SWP_SHOWWINDOW = 0x0040;
     public const uint SWP_HIDEWINDOW = 0x0080;
 
-    // DWM 窗口圆角偏好、沉浸式暗色与系统背景材质（Windows 10 20H1+ / Windows 11 Build 22000+ / 22621+）
+    // DWM 窗口圆角偏好、沉浸式暗色、边框/标题栏颜色与系统背景材质（Windows 10 1903+ / Windows 11 Build 22000+ / 22621+）
+    public const uint DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
     public const uint DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const uint DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+    public const uint DWMWA_BORDER_COLOR = 34;
+    public const uint DWMWA_CAPTION_COLOR = 35;
+    public const uint DWMWA_TEXT_COLOR = 36;
     public const uint DWMWA_SYSTEMBACKDROP_TYPE = 38;
+    public const uint DWMWA_MICA_EFFECT = 1029;
+    public const uint DWMWA_COLOR_NONE = 0xFFFFFFFE;
+    public const uint DWMWA_COLOR_DEFAULT = 0xFFFFFFFF;
     public const int DWMWCP_DEFAULT = 0;
     public const int DWMWCP_DONOTROUND = 1;
     public const int DWMWCP_ROUND = 2;

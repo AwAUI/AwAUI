@@ -36,11 +36,17 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     readonly AndroidDragSource _dragSource;
     readonly AndroidDragDropListener _dragListener;
     readonly AndroidTextContextMenuController _textMenu;
+    readonly bool _transparentBackground;
+    global::Android.Graphics.Drawables.Drawable? _originalWindowBackground;
+    bool _savedOriginalWindowBackground;
+    bool _appliedTranslucentWindow;
     Size _clientSize;
     PixelSize _pixelSize;
     double _renderScale;
     Thickness _safeAreaInsets;
     WindowState _windowState = WindowState.Normal;
+    WindowTheme _theme = WindowTheme.System;
+    WindowBackdrop _backdrop = WindowBackdrop.None;
     bool _isActive = true;
     bool _disposed;
 
@@ -48,6 +54,7 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     {
         _platform = platform;
         _activity = activity;
+        _transparentBackground = options.TransparentBackground;
         var metrics = activity.Resources?.DisplayMetrics;
         _renderScale = AndroidInputMapping.NormalizeScale(metrics?.Density ?? 1.0);
         if (metrics is { WidthPixels: > 0, HeightPixels: > 0 })
@@ -86,6 +93,12 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         _platform.Appearance.PrefersDarkChanged += OnPrefersDarkChanged;
         _platform.ReducedMotion.PrefersReducedMotionChanged += OnPrefersReducedMotionChanged;
 
+        if (_transparentBackground && _activity.Window is { } initWin)
+            SetWindowTranslucency(initWin, translucent: true);
+        if (options.Theme != WindowTheme.System)
+            _ = SetTheme(options.Theme);
+        if (options.Backdrop != WindowBackdrop.None)
+            _ = SetBackdrop(options.Backdrop);
         if (options.State == WindowState.FullScreen)
             SetWindowState(WindowState.FullScreen);
     }
@@ -110,6 +123,98 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     public override WindowState WindowState => _windowState;
     public override bool IsActive => _isActive;
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Overlay;
+
+    public override WindowCapabilities Capabilities =>
+        WindowCapabilities.WindowThemeOverride
+        | (SupportsBackgroundBlur ? WindowCapabilities.SystemBackdrop : WindowCapabilities.None);
+
+    bool SupportsBackgroundBlur =>
+        OperatingSystem.IsAndroidVersionAtLeast(31)
+        && _activity.WindowManager?.IsCrossWindowBlurEnabled == true;
+
+    public override WindowTheme Theme => _theme;
+
+    public override bool SetTheme(WindowTheme theme)
+    {
+        if (_disposed) return false;
+        _theme = theme;
+        if (OperatingSystem.IsAndroidVersionAtLeast(31)
+            && _activity.GetSystemService(Context.UiModeService) is UiModeManager uiModeManager)
+        {
+            uiModeManager.SetApplicationNightMode(AndroidInputMapping.ResolveApplicationNightMode(theme));
+        }
+        var barStyle = theme switch
+        {
+            WindowTheme.Dark => SystemBarStyle.LightContent,
+            WindowTheme.Light => SystemBarStyle.DarkContent,
+            _ => SystemBarStyle.Default,
+        };
+        _platform.SystemBarsService.SetStatusBarStyle(barStyle);
+        _platform.SystemBarsService.SetNavigationBarStyle(barStyle);
+        return true;
+    }
+
+    public override WindowBackdrop Backdrop => _backdrop;
+
+    public override bool SetBackdrop(WindowBackdrop backdrop)
+    {
+        if (_disposed) return false;
+        var win = _activity.Window;
+        if (win is null || !OperatingSystem.IsAndroidVersionAtLeast(31))
+            return backdrop == WindowBackdrop.None;
+        if (backdrop != WindowBackdrop.None && !SupportsBackgroundBlur)
+            return false;
+
+        int radiusPx = AndroidInputMapping.ResolveBackgroundBlurRadiusPx(backdrop, _renderScale);
+        bool enableBlur = backdrop != WindowBackdrop.None && radiusPx > 0;
+        SetWindowTranslucency(win, translucent: enableBlur || _transparentBackground);
+        if (enableBlur)
+        {
+            win.AddFlags(WindowManagerFlags.BlurBehind);
+            win.SetBackgroundBlurRadius(radiusPx);
+        }
+        else
+        {
+            win.SetBackgroundBlurRadius(0);
+            win.ClearFlags(WindowManagerFlags.BlurBehind);
+        }
+        _backdrop = backdrop;
+        return true;
+    }
+
+    void SetWindowTranslucency(global::Android.Views.Window win, bool translucent)
+    {
+        if (translucent)
+        {
+            if (!_savedOriginalWindowBackground)
+            {
+                _originalWindowBackground = win.DecorView?.Background;
+                _savedOriginalWindowBackground = true;
+            }
+            if (!_appliedTranslucentWindow)
+            {
+                win.SetFormat(global::Android.Graphics.Format.Translucent);
+                win.SetBackgroundDrawable(new global::Android.Graphics.Drawables.ColorDrawable(global::Android.Graphics.Color.Transparent));
+                _view.Holder?.SetFormat(global::Android.Graphics.Format.Translucent);
+                _appliedTranslucentWindow = true;
+            }
+        }
+        else if (_appliedTranslucentWindow)
+        {
+            win.SetFormat(global::Android.Graphics.Format.Opaque);
+            win.SetBackgroundDrawable(_originalWindowBackground);
+            _view.Holder?.SetFormat(global::Android.Graphics.Format.Rgba8888);
+            _appliedTranslucentWindow = false;
+        }
+    }
+
+    void RefreshBackdropBlurRadius()
+    {
+        if (_disposed || _backdrop == WindowBackdrop.None) return;
+        var win = _activity.Window;
+        if (win is null || !OperatingSystem.IsAndroidVersionAtLeast(31) || !SupportsBackgroundBlur) return;
+        win.SetBackgroundBlurRadius(AndroidInputMapping.ResolveBackgroundBlurRadiusPx(_backdrop, _renderScale));
+    }
 
     public bool PrefersDark => _platform.Appearance.PrefersDark;
     public event Action<bool>? PrefersDarkChanged;
@@ -286,10 +391,13 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
             var frame = holder.SurfaceFrame;
             if (frame is not null && frame.Width() > 0 && frame.Height() > 0)
             {
+                double previousScale = _renderScale;
                 double density = AndroidInputMapping.NormalizeScale(_activity.Resources?.DisplayMetrics?.Density ?? 1.0);
                 _renderScale = density;
                 _pixelSize = new PixelSize(frame.Width(), frame.Height());
                 _clientSize = new Size((float)(frame.Width() / density), (float)(frame.Height() / density));
+                if (_backdrop != WindowBackdrop.None && Math.Abs(_renderScale - previousScale) > 1e-6)
+                    RefreshBackdropBlurRadius();
                 Events?.OnResized(_clientSize, _renderScale);
             }
             (Events as IWindowLifecycleEvents)?.OnSurfaceRestored();
@@ -301,10 +409,13 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     {
         int w = Math.Max(1, widthPx);
         int h = Math.Max(1, heightPx);
+        double previousScale = _renderScale;
         double density = AndroidInputMapping.NormalizeScale(_activity.Resources?.DisplayMetrics?.Density ?? 1.0);
         _renderScale = density;
         _pixelSize = new PixelSize(w, h);
         _clientSize = new Size((float)(w / density), (float)(h / density));
+        if (_backdrop != WindowBackdrop.None && Math.Abs(_renderScale - previousScale) > 1e-6)
+            RefreshBackdropBlurRadius();
         // 不要在这里无条件调用 ANativeWindow_setBuffersGeometry：EGL/GLES 路径由 SurfaceView 与 EGL 共同协商
         // 缓冲尺寸，强行覆写会在冷启动过渡尺寸变化时把 Adreno 等驱动的 BufferQueue / EGLSurface 尺寸锁死或错位。
         // 软件路径（ANativeWindow_lock）在 AndroidSurface.PresentSoftwareBitmap 中按需设置。

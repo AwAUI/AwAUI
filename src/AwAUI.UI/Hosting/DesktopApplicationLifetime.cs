@@ -387,7 +387,7 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
         }
     }
 
-    static WindowOptions CloneWindowOptions(WindowOptions src) => new()
+    internal static WindowOptions CloneWindowOptions(WindowOptions src) => new()
     {
         Title = src.Title,
         Size = src.Size,
@@ -409,6 +409,11 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
         IsModal = false,
         TransparentBackground = src.TransparentBackground,
         Backdrop = src.Backdrop,
+        CornerPreference = src.CornerPreference,
+        Theme = src.Theme,
+        BorderColor = src.BorderColor,
+        TitleBarColor = src.TitleBarColor,
+        TitleBarTextColor = src.TitleBarTextColor,
         TextAntialiasing = src.TextAntialiasing,
         AppId = src.AppId,
         Decorations = src.Decorations,

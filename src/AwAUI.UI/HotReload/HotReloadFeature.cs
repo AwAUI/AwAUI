@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 
 namespace AwAUI.UI.HotReload;
 
@@ -20,14 +21,21 @@ public static class HotReloadFeature
     /// <summary>dotnet watch / 调试器启用程序集可修改性的环境变量名；只有值为 <c>debug</c> 时才启用热重载。</summary>
     public const string ModifiableAssembliesVariableName = "DOTNET_MODIFIABLE_ASSEMBLIES";
 
+    // 环境变量在进程生命周期内由启动器（dotnet watch / IDE 调试器）固定，缓存在静态字段中，
+    // 避免每个 .awaui 组件的 Build() 热路径反复执行原生 getenv P/Invoke 与字符串分配。
+    static readonly bool s_envEnabled = IsEnabledFromEnvironment();
+
     /// <summary>
-    /// 热重载功能是否启用。显式 <see cref="AppContext"/> 开关优先；否则由环境变量推断，
+    /// 热重载功能是否启用。显式 <see cref="AppContext"/> 开关优先；否则由启动期环境变量推断，
     /// 因此默认（普通测试进程 / Release / NativeAOT）为 <c>false</c>。
     /// </summary>
     /// <remarks>保持为计算属性而不是静态只读字段，测试与宿主可在进程内切换 <see cref="AppContext"/> 开关。</remarks>
     [FeatureSwitchDefinition(SwitchName)]
-    public static bool IsEnabled =>
-        AppContext.TryGetSwitch(SwitchName, out bool enabled) ? enabled : IsEnabledFromEnvironment();
+    public static bool IsEnabled
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => AppContext.TryGetSwitch(SwitchName, out bool enabled) ? enabled : s_envEnabled;
+    }
 
     static bool IsEnabledFromEnvironment() =>
         IsEnvironmentFlagSet(EnvironmentVariableName) ||

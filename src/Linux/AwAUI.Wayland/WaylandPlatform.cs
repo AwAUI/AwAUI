@@ -49,6 +49,10 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     IntPtr _viewporter;
     IntPtr _textInputManager;
     IntPtr _xdgActivation;
+    IntPtr _extBackgroundEffectManager;
+    uint _extBackgroundEffectCaps;
+    IntPtr _kdeBlurManager;
+    IntPtr _toplevelIconManager;
     IntPtr _pointerGestures;
     uint _pointerGesturesVersion;
     IntPtr _swipeGesture;
@@ -57,6 +61,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
 
     IntPtr* _registryListener;
     IntPtr* _xdgWmBaseListener;
+    IntPtr* _extBackgroundEffectListener;
     IntPtr* _seatListener;
     IntPtr* _pointerListener;
     IntPtr* _swipeGestureListener;
@@ -195,6 +200,13 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     internal IntPtr Viewporter => _viewporter;
     internal IntPtr TextInputManager => _textInputManager;
     internal IntPtr XdgActivation => _xdgActivation;
+    internal IntPtr ExtBackgroundEffectManager => _extBackgroundEffectManager;
+    internal bool SupportsExtBackgroundBlur =>
+        _extBackgroundEffectManager != IntPtr.Zero
+        && (_extBackgroundEffectCaps & WaylandWindowChromeLogic.ExtBackgroundEffectCapabilityBlur) != 0;
+    internal IntPtr KdeBlurManager => _kdeBlurManager;
+    internal bool SupportsBackgroundBlur => SupportsExtBackgroundBlur || _kdeBlurManager != IntPtr.Zero;
+    internal IntPtr ToplevelIconManager => _toplevelIconManager;
     internal IntPtr ActiveSurface => (_keyboardFocus ?? _pointerFocus)?.WlSurface ?? IntPtr.Zero;
     internal uint LastPointerPressSerial => _lastPointerPressSerial;
     internal uint LastInputSerial => _lastInputSerial;
@@ -387,6 +399,9 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         if (_viewporter != IntPtr.Zero) { MarshalDestroy(_viewporter, WP_VIEWPORTER_DESTROY); _viewporter = IntPtr.Zero; }
         if (_textInputManager != IntPtr.Zero) { MarshalDestroy(_textInputManager, ZWP_TEXT_INPUT_MANAGER_V3_DESTROY); _textInputManager = IntPtr.Zero; }
         if (_xdgActivation != IntPtr.Zero) { MarshalDestroy(_xdgActivation, XDG_ACTIVATION_V1_DESTROY); _xdgActivation = IntPtr.Zero; }
+        if (_extBackgroundEffectManager != IntPtr.Zero) { MarshalDestroy(_extBackgroundEffectManager, EXT_BACKGROUND_EFFECT_MANAGER_V1_DESTROY); _extBackgroundEffectManager = IntPtr.Zero; }
+        if (_kdeBlurManager != IntPtr.Zero) { wl_proxy_destroy(_kdeBlurManager); _kdeBlurManager = IntPtr.Zero; }
+        if (_toplevelIconManager != IntPtr.Zero) { MarshalDestroy(_toplevelIconManager, XDG_TOPLEVEL_ICON_MANAGER_V1_DESTROY); _toplevelIconManager = IntPtr.Zero; }
         if (_xdgWmBase != IntPtr.Zero) { MarshalDestroy(_xdgWmBase, XDG_WM_BASE_DESTROY); _xdgWmBase = IntPtr.Zero; }
         if (_shm != IntPtr.Zero) { wl_proxy_destroy(_shm); _shm = IntPtr.Zero; }
         if (_subcompositor != IntPtr.Zero) { MarshalDestroy(_subcompositor, WL_SUBCOMPOSITOR_DESTROY); _subcompositor = IntPtr.Zero; }
@@ -395,6 +410,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
 
         FreeTable(ref _registryListener);
         FreeTable(ref _xdgWmBaseListener);
+        FreeTable(ref _extBackgroundEffectListener);
         FreeTable(ref _seatListener);
         FreeTable(ref _pointerListener);
         FreeTable(ref _swipeGestureListener);
@@ -469,6 +485,21 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                 break;
             case "xdg_activation_v1":
                 _xdgActivation = RegistryBind(_registry, name, WlProtocols.XdgActivationV1, 1u);
+                break;
+            case "ext_background_effect_manager_v1":
+                _extBackgroundEffectManager = RegistryBind(_registry, name, WlProtocols.ExtBackgroundEffectManagerV1, 1u);
+                if (_extBackgroundEffectManager != IntPtr.Zero)
+                {
+                    if (_extBackgroundEffectListener == null)
+                        _extBackgroundEffectListener = AllocTable(1, ExtBackgroundEffectCapsEntry);
+                    wl_proxy_add_listener(_extBackgroundEffectManager, _extBackgroundEffectListener, GCHandle.ToIntPtr(_selfHandle));
+                }
+                break;
+            case "org_kde_kwin_blur_manager":
+                _kdeBlurManager = RegistryBind(_registry, name, WlProtocols.OrgKdeKwinBlurManager, 1u);
+                break;
+            case "xdg_toplevel_icon_manager_v1":
+                _toplevelIconManager = RegistryBind(_registry, name, WlProtocols.XdgToplevelIconManagerV1, 1u);
                 break;
             case "zwp_pointer_gestures_v1":
                 _pointerGesturesVersion = Math.Min(version, 3u);
@@ -990,8 +1021,14 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static void DataDeviceMotionImpl(IntPtr d, IntPtr dd, uint t, int x, int y) => FromUserData(d)?._dragDrop?.OnMotion(t, x, y);
     static void DataDeviceDropImpl(IntPtr d, IntPtr dd) => FromUserData(d)?._dragDrop?.OnDrop();
     static void DataDeviceSelectionImpl(IntPtr d, IntPtr dd, IntPtr offer) => FromUserData(d)?.OnDataSelection(offer);
+    static void ExtBackgroundEffectCapsImpl(IntPtr d, IntPtr mgr, uint caps)
+    {
+        if (FromUserData(d) is { } p) p._extBackgroundEffectCaps = caps;
+    }
 
 #if NET8_0_OR_GREATER
+    [UnmanagedCallersOnly] static void ExtBgCapsCb(IntPtr d, IntPtr m, uint c) => ExtBackgroundEffectCapsImpl(d, m, c);
+    static IntPtr ExtBackgroundEffectCapsEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, void>)&ExtBgCapsCb;
     [UnmanagedCallersOnly] static void RegGlobalCb(IntPtr d, IntPtr r, uint n, byte* i, uint v) => RegistryGlobalImpl(d, r, n, i, v);
     [UnmanagedCallersOnly] static void RegRemoveCb(IntPtr d, IntPtr r, uint n) => RegistryGlobalRemoveImpl(d, r, n);
     [UnmanagedCallersOnly] static void WmPingCb(IntPtr d, IntPtr w, uint s) => XdgWmBasePingImpl(d, w, s);
@@ -1107,7 +1144,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void GestureEndFn(IntPtr d, IntPtr g, uint ser, uint t, int c);
 
     static readonly RegGlobalFn s_regGlobal = RegistryGlobalImpl;
-    static readonly PtrUintFn s_regRemove = RegistryGlobalRemoveImpl, s_wmPing = XdgWmBasePingImpl, s_seatCaps = SeatCapabilitiesImpl, s_axisSrc = PointerAxisSourceImpl;
+    static readonly PtrUintFn s_regRemove = RegistryGlobalRemoveImpl, s_wmPing = XdgWmBasePingImpl, s_seatCaps = SeatCapabilitiesImpl, s_axisSrc = PointerAxisSourceImpl, s_extBgCaps = ExtBackgroundEffectCapsImpl;
     static readonly PtrStrFn s_seatName = SeatNameImpl;
     static readonly PtrEnterFn s_ptrEnter = PointerEnterImpl;
     static readonly PtrLeaveFn s_ptrLeave = PointerLeaveImpl, s_kbdLeave = KeyboardLeaveImpl;
@@ -1137,6 +1174,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static IntPtr RegistryGlobalEntry => Marshal.GetFunctionPointerForDelegate(s_regGlobal);
     static IntPtr RegistryGlobalRemoveEntry => Marshal.GetFunctionPointerForDelegate(s_regRemove);
     static IntPtr XdgWmBasePingEntry => Marshal.GetFunctionPointerForDelegate(s_wmPing);
+    static IntPtr ExtBackgroundEffectCapsEntry => Marshal.GetFunctionPointerForDelegate(s_extBgCaps);
     static IntPtr SeatCapabilitiesEntry => Marshal.GetFunctionPointerForDelegate(s_seatCaps);
     static IntPtr SeatNameEntry => Marshal.GetFunctionPointerForDelegate(s_seatName);
     static IntPtr PointerEnterEntry => Marshal.GetFunctionPointerForDelegate(s_ptrEnter);

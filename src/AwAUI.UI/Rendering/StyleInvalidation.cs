@@ -58,6 +58,9 @@ internal sealed class StyleInvalidation
     readonly HashSet<string> _generatedIds = new(StringComparer.Ordinal);
     readonly HashSet<string> _generatedTags = new(StringComparer.OrdinalIgnoreCase);
     readonly HashSet<string> _generatedAttributes = new(StringComparer.OrdinalIgnoreCase);
+    // 精确等值属性选择器（如 Shadcn 的 [data-slot=input-otp-slot]::after）按「属性名 → 候选值集合」索引，
+    // 避免带同名属性的其他组件（如所有 data-slot="..." 元素）误触发 ::before / ::after 完整级联与变量失效退化。
+    readonly Dictionary<string, HashSet<string>> _generatedExactAttributes = new(StringComparer.OrdinalIgnoreCase);
     bool _generatedUniversal;
 
     /// <summary>样式表中有可能生成 <c>::before / ::after</c> 盒的规则。</summary>
@@ -137,6 +140,7 @@ internal sealed class StyleInvalidation
         _generatedIds.Clear();
         _generatedTags.Clear();
         _generatedAttributes.Clear();
+        _generatedExactAttributes.Clear();
         _generatedUniversal = false;
         DeepStates = PseudoStates.None;
         HasSiblingCombinator = HasStructuralPseudo = HasDeepStructuralPseudo = UsesEmpty = false;
@@ -455,19 +459,38 @@ internal sealed class StyleInvalidation
             else if (kind == PseudoElementKind.FirstLetter) UsesFirstLetter = true;
             if (!declaresContent || kind is not (PseudoElementKind.Before or PseudoElementKind.After)) continue;
             UsesGeneratedContent = true;
-            string? id = null, cls = null, attr = null, tag = null;
+            string? id = null, cls = null, attr = null, exactAttrName = null, exactAttrValue = null, tag = null;
             foreach (var simple in subject.Selectors)
             {
                 switch (simple)
                 {
                     case IdSelector i: id ??= i.Id; break;
                     case ClassSelector c: cls ??= c.Name; break;
-                    case AttributeSelector a: attr ??= a.Name; break;
+                    case AttributeSelector a:
+                        if (a.Operator == AttributeOperator.Equals)
+                        {
+                            if (exactAttrName is null)
+                            {
+                                exactAttrName = a.Name;
+                                exactAttrValue = a.Value ?? string.Empty;
+                            }
+                        }
+                        else
+                        {
+                            attr ??= a.Name;
+                        }
+                        break;
                     case TypeSelector t: tag ??= t.Name; break;
                 }
             }
             if (id is not null) _generatedIds.Add(id);
             else if (cls is not null) _generatedClasses.Add(cls);
+            else if (exactAttrName is not null)
+            {
+                if (!_generatedExactAttributes.TryGetValue(exactAttrName, out var values))
+                    _generatedExactAttributes[exactAttrName] = values = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                values.Add(exactAttrValue!);
+            }
             else if (attr is not null) _generatedAttributes.Add(attr);
             else if (tag is not null) _generatedTags.Add(tag);
             else _generatedUniversal = true;
@@ -493,6 +516,9 @@ internal sealed class StyleInvalidation
         if (_generatedAttributes.Count > 0)
             foreach (var name in _generatedAttributes)
                 if (e.GetAttribute(name) is not null) return true;
+        if (_generatedExactAttributes.Count > 0)
+            foreach (var kv in _generatedExactAttributes)
+                if (e.GetAttribute(kv.Key) is { } val && kv.Value.Contains(val)) return true;
         return false;
     }
 

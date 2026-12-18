@@ -253,4 +253,22 @@ internal static partial class BrowserInterop
 
     [JSImport("historyGo", ModuleName)]
     public static partial void HistoryGo(int delta);
+
+    // ---------------------------------------------------------------- 窗口主题 / PWA 标题栏定制（design/58，D99）
+
+    /// <summary>设置根文档 CSS <c>color-scheme</c>（<c>"light"</c> / <c>"dark"</c> / <c>""</c>）。</summary>
+    [JSImport("setColorScheme", ModuleName)]
+    public static partial void SetColorScheme(string scheme);
+
+    /// <summary>设置或移除 <c>&lt;meta name="theme-color"&gt;</c>（同步移动浏览器地址栏与桌面 PWA 标题栏背景色）。</summary>
+    [JSImport("setThemeColor", ModuleName)]
+    public static partial void SetThemeColor(string? cssColor);
+
+    /// <summary>
+    /// 读取桌面 PWA <c>navigator.windowControlsOverlay</c> 标题栏安全矩形；
+    /// 不可见或浏览器不支持时返回 null，否则返回 [viewportWidth, x, y, width, height]。
+    /// </summary>
+    [JSImport("windowControlsOverlay", ModuleName)]
+    [return: JSMarshalAs<JSType.Array<JSType.Number>>]
+    public static partial double[]? WindowControlsOverlay();
 }

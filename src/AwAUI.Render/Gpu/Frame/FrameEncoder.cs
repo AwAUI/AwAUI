@@ -104,7 +104,7 @@ internal sealed class FrameEncoder : IDisposable
         bool completed = false;
         try
         {
-            EncodeTarget(graph.Main, mainLoad, clear);
+            EncodeTarget(graph.Main, mainLoad, clear, graph.RenderLayerOpCount > 0);
             completed = true;
         }
         finally
@@ -136,22 +136,26 @@ internal sealed class FrameEncoder : IDisposable
     {
         graph.Main.Uses = 0;
         graph.Main.Rendered = true;
-        foreach (var l in graph.Layers)
+        var layers = graph.Layers;
+        if (layers.Count == 0) return;
+        for (int i = 0; i < layers.Count; i++)
         {
+            var l = layers[i];
             l.Uses = 0;
             l.Rendered = false;
         }
         static void Count(FrameTarget t)
         {
-            foreach (var op in t.Ops)
+            var ops = t.Ops;
+            for (int i = 0; i < ops.Count; i++)
             {
-                if (op is not DrawFrameOp draw) continue;
+                if (ops[i] is not DrawFrameOp draw) continue;
                 if (draw.Coverage is FrameTarget a) a.Uses++;
                 if (draw.Lut is FrameTarget b && !(draw.Coverage is FrameTarget c && ReferenceEquals(b, c))) b.Uses++;
             }
         }
         Count(graph.Main);
-        foreach (var l in graph.Layers) Count(l);
+        for (int i = 0; i < layers.Count; i++) Count(layers[i]);
     }
 
     void Release(FrameTarget t)
@@ -167,17 +171,22 @@ internal sealed class FrameEncoder : IDisposable
     void PrepareDstTextures(FrameGraph graph, GpuTextureFormat mainFormat)
     {
         int rw = 0, rh = 0, bw = 0, bh = 0;
-        void Scan(FrameTarget t, GpuTextureFormat f)
+        if (graph.DstCopyOpCount > 0)
         {
-            foreach (var op in t.Ops)
+            void Scan(FrameTarget t, GpuTextureFormat f)
             {
-                if (op is not DstCopyFrameOp dstCopy) continue;
-                if (f == GpuTextureFormat.Bgra8Unorm) { bw = Math.Max(bw, dstCopy.CopyRect.Width); bh = Math.Max(bh, dstCopy.CopyRect.Height); }
-                else { rw = Math.Max(rw, dstCopy.CopyRect.Width); rh = Math.Max(rh, dstCopy.CopyRect.Height); }
+                var ops = t.Ops;
+                for (int i = 0; i < ops.Count; i++)
+                {
+                    if (ops[i] is not DstCopyFrameOp dstCopy) continue;
+                    if (f == GpuTextureFormat.Bgra8Unorm) { bw = Math.Max(bw, dstCopy.CopyRect.Width); bh = Math.Max(bh, dstCopy.CopyRect.Height); }
+                    else { rw = Math.Max(rw, dstCopy.CopyRect.Width); rh = Math.Max(rh, dstCopy.CopyRect.Height); }
+                }
             }
+            Scan(graph.Main, mainFormat);
+            var layers = graph.Layers;
+            for (int i = 0; i < layers.Count; i++) Scan(layers[i], GpuTextureFormat.Rgba8Unorm);
         }
-        Scan(graph.Main, mainFormat);
-        foreach (var l in graph.Layers) Scan(l, GpuTextureFormat.Rgba8Unorm);
         const long DstTextureMaxIdleFrames = 24;
         if (rw > 0 && rh > 0)
         {
@@ -224,7 +233,7 @@ internal sealed class FrameEncoder : IDisposable
         public Vector4 DstOrigin;
     }
 
-    void EncodeTarget(FrameTarget target, GpuLoadAction load, Color clear)
+    void EncodeTarget(FrameTarget target, GpuLoadAction load, Color clear, bool hasRenderLayers)
     {
         var texture = target.Texture!;
         var dst = texture.Format == GpuTextureFormat.Bgra8Unorm ? _dstBgra : _dstRgba;
@@ -263,7 +272,7 @@ internal sealed class FrameEncoder : IDisposable
                     break;
                 layer.Rendered = true;
                 layer.Texture = _pool.Rent(layer.Rect.Width, layer.Rect.Height, layer.Format, _frame);
-                EncodeTarget(layer, layer.FullCoverReplace ? GpuLoadAction.DontCare : GpuLoadAction.Clear, default);
+                EncodeTarget(layer, layer.FullCoverReplace ? GpuLoadAction.DontCare : GpuLoadAction.Clear, default, hasRenderLayers);
                 hoistedBytes += (long)layer.Texture.Width * layer.Texture.Height * bpp;
                 hoistedCount++;
             }
@@ -271,7 +280,8 @@ internal sealed class FrameEncoder : IDisposable
 
         // 在打开本目标的第一个渲染通道之前，批量前置编码全部不依赖本目标像素的离屏图层（如 preserve-3d 多面卡片），
         // 避免交替渲染离屏层与主目标导致主帧缓冲 TBDR RenderPass 被反复打断（Load/Store 带宽倍增）
-        HoistIndependentLayers(0);
+        if (hasRenderLayers)
+            HoistIndependentLayers(0);
 
         var opsList = target.Ops;
         for (int opIdx = 0; opIdx < opsList.Count; opIdx++)

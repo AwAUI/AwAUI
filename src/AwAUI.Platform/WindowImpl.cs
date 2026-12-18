@@ -108,11 +108,81 @@ public abstract class WindowImpl : IDisposable
     public virtual bool SetBackdrop(WindowBackdrop backdrop) => false;
 
     /// <summary>
+    /// 当前窗口的外框圆角策略（design/58，D94）；不支持的平台始终返回 <see cref="WindowCornerPreference.Default"/>。
+    /// </summary>
+    public virtual WindowCornerPreference CornerPreference => WindowCornerPreference.Default;
+
+    /// <summary>
+    /// 运行时切换窗口外框圆角策略（Win11 <c>DWMWA_WINDOW_CORNER_PREFERENCE</c>）。平台不支持时返回 false。
+    /// </summary>
+    public virtual bool SetCornerPreference(WindowCornerPreference preference) => false;
+
+    /// <summary>
+    /// 当前窗口的原生外框与系统材质明暗覆写（design/58，D94）；不支持的平台始终返回 <see cref="WindowTheme.System"/>。
+    /// </summary>
+    public virtual WindowTheme Theme => WindowTheme.System;
+
+    /// <summary>
+    /// 运行时切换窗口级原生外框与系统材质明暗外观（Win10/11 <c>DWMWA_USE_IMMERSIVE_DARK_MODE</c>、macOS <c>NSWindow.appearance</c>）。平台不支持时返回 false。
+    /// </summary>
+    public virtual bool SetTheme(WindowTheme theme) => false;
+
+    /// <summary>
+    /// 当前窗口的原生边框颜色覆盖（design/58，D94）；<c>null</c> 表示系统默认，<see cref="Color.Transparent"/> 表示隐藏边框。
+    /// </summary>
+    public virtual Color? BorderColor => null;
+
+    /// <summary>
+    /// 运行时设置窗口原生边框颜色（Win11 <c>DWMWA_BORDER_COLOR</c>）。传 <c>null</c> 恢复系统默认，传 <see cref="Color.Transparent"/> 隐藏边框；平台不支持时返回 false。
+    /// </summary>
+    public virtual bool SetBorderColor(Color? color) => false;
+
+    /// <summary>
+    /// 当前窗口原生系统标题栏的背景颜色覆盖（design/58，D94）；<c>null</c> 表示系统默认。
+    /// </summary>
+    public virtual Color? TitleBarColor => null;
+
+    /// <summary>
+    /// 运行时设置原生系统标题栏背景颜色（Win11 <c>DWMWA_CAPTION_COLOR</c>）。传 <c>null</c> 恢复系统默认；平台不支持时返回 false。
+    /// </summary>
+    public virtual bool SetTitleBarColor(Color? color) => false;
+
+    /// <summary>
+    /// 当前窗口原生系统标题栏的文字颜色覆盖（design/58，D94）；<c>null</c> 表示系统默认。
+    /// </summary>
+    public virtual Color? TitleBarTextColor => null;
+
+    /// <summary>
+    /// 运行时设置原生系统标题栏文字颜色（Win11 <c>DWMWA_TEXT_COLOR</c>）。传 <c>null</c> 恢复系统默认；平台不支持时返回 false。
+    /// </summary>
+    public virtual bool SetTitleBarTextColor(Color? color) => false;
+
+    /// <summary>
     /// 扩展客户区模式（<see cref="WindowDecorations.ExtendClientArea"/>）下原生标题栏与系统按钮占用的安全内边距（逻辑像素）。
     /// 例如 macOS 上 <see cref="Thickness.Left"/> 对应交通灯（红绿灯）区域宽度、<see cref="Thickness.Top"/> 对应标题栏高度；
-    /// 非扩展模式或由应用自绘按钮的平台通常为 <see cref="Thickness.Zero"/>。
+    /// HarmonyOS PC / 平板上 <see cref="Thickness.Right"/> 对应右上角原生三键宽度；PWA 上对应 <c>window-controls-overlay</c> 避让区。
     /// </summary>
     public virtual Thickness TitleBarInsets => Thickness.Zero;
+
+    /// <summary>
+    /// 当前窗口是否实际处于客户端自绘装饰（CSD）状态（design/58，D95）。
+    /// 当请求 <see cref="WindowDecorations.None"/> / <see cref="WindowDecorations.ExtendClientArea"/>，
+    /// 或在 Wayland GNOME（Mutter 不提供服务端装饰）下请求 <see cref="WindowDecorations.System"/> 却被回退为 CSD 时返回 <c>true</c>，
+    /// 应用可据此自动展示回退标题栏。
+    /// </summary>
+    public virtual bool UsesClientSideDecorations => false;
+
+    /// <summary>
+    /// 客户端自绘装饰（CSD）窗口外围自绘阴影占用的逻辑内边距（design/58，D95）。
+    /// Wayland 映射到 <c>xdg_surface.set_window_geometry</c>，X11 映射到 <c>_GTK_FRAME_EXTENTS</c>，使贴边吸附与最大化忽略外阴影环。
+    /// </summary>
+    public virtual Thickness FrameShadowInsets => Thickness.Zero;
+
+    /// <summary>
+    /// 设置客户端自绘阴影的外围逻辑内边距（Wayland <c>xdg_surface.set_window_geometry</c> / X11 <c>_GTK_FRAME_EXTENTS</c>）。
+    /// 平台不支持时返回 false。
+    /// </summary>
+    public virtual bool SetFrameShadowInsets(Thickness insets) => false;
 
     /// <summary>
     /// 在指定客户区逻辑坐标处弹出操作系统原生窗口菜单（Win32 系统菜单、Wayland <c>xdg_toplevel.show_window_menu</c> 等，design/58）。

@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using AwAUI.Graphics;
 using AwAUI.Mobile;
 using AwAUI.Platform;
@@ -27,14 +28,19 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
     readonly IosDragSource _dragSource;
     readonly IosNativeViewHostManager _nativeViewHost;
     readonly NSObject _keyboardObserver;
+    readonly bool _transparentBackground;
     double _keyboardOverlapHeight;
     Thickness _safeAreaInsets;
+    WindowTheme _theme = WindowTheme.System;
+    WindowBackdrop _backdrop = WindowBackdrop.None;
+    UIVisualEffectView? _backdropView;
     bool _isActive = true;
     bool _disposed;
 
     internal IosWindow(IosPlatform platform, WindowOptions options, UIWindowScene? windowScene = null)
     {
         _platform = platform;
+        _transparentBackground = options.TransparentBackground;
         CGRect bounds;
         if (windowScene is not null)
         {
@@ -67,6 +73,17 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
 
         _platform.Appearance.PrefersDarkChanged += OnPrefersDarkChanged;
         _platform.ReducedMotion.PrefersReducedMotionChanged += OnPrefersReducedMotionChanged;
+
+        if (_transparentBackground)
+        {
+            _view.Opaque = false;
+            _view.BackgroundColor = UIColor.Clear;
+            _surface.SetOpaque(false);
+        }
+        if (options.Theme != WindowTheme.System)
+            _ = SetTheme(options.Theme);
+        if (options.Backdrop != WindowBackdrop.None)
+            _ = SetBackdrop(options.Backdrop);
     }
 
     void OnPrefersDarkChanged(bool value) => PrefersDarkChanged?.Invoke(value);
@@ -74,6 +91,7 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
 
     public UIWindow NativeWindow => _uiWindow;
     public UIView View => _view;
+    public bool TransparentBackground => _transparentBackground;
     public override NativeSurface Surface => _surface;
 
     public override Size ClientSize
@@ -104,6 +122,107 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
     public override bool IsActive => _isActive;
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Overlay;
 
+    public override WindowCapabilities Capabilities =>
+        WindowCapabilities.WindowThemeOverride
+        | WindowCapabilities.SystemBackdrop;
+
+    public override WindowTheme Theme => _theme;
+
+    public override bool SetTheme(WindowTheme theme)
+    {
+        if (_disposed) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetTheme(theme));
+            return true;
+        }
+        _theme = theme;
+        _uiWindow.OverrideUserInterfaceStyle = (UIUserInterfaceStyle)IosInputMapping.ResolveUserInterfaceStyle(theme);
+        return true;
+    }
+
+    public override WindowBackdrop Backdrop => _backdrop;
+
+    public override bool SetBackdrop(WindowBackdrop backdrop)
+    {
+        if (_disposed) return false;
+        if (backdrop != WindowBackdrop.None && IosInputMapping.ResolveBlurEffectStyle(backdrop) < 0)
+            return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetBackdrop(backdrop));
+            return true;
+        }
+        if (backdrop == WindowBackdrop.None)
+        {
+            _backdrop = WindowBackdrop.None;
+            if (_backdropView is not null)
+            {
+                _backdropView.RemoveFromSuperview();
+                _backdropView.Dispose();
+                _backdropView = null;
+            }
+            bool opaque = !_transparentBackground;
+            _view.Opaque = opaque;
+            _view.BackgroundColor = opaque ? UIColor.SystemBackground : UIColor.Clear;
+            _surface.SetOpaque(opaque);
+            return true;
+        }
+
+        int blurStyle = IosInputMapping.ResolveBlurEffectStyle(backdrop);
+        if (blurStyle < 0) return false;
+
+        UIVisualEffect? effect = TryCreateVisualEffect(backdrop, blurStyle);
+        if (effect is null) return false;
+
+        _backdrop = backdrop;
+        _view.Opaque = false;
+        _view.BackgroundColor = UIColor.Clear;
+        _surface.SetOpaque(false);
+        if (_backdropView is null)
+        {
+            var effectView = new UIVisualEffectView(effect)
+            {
+                Frame = _view.Bounds,
+                AutoresizingMask = UIViewAutoresizing.FlexibleWidth | UIViewAutoresizing.FlexibleHeight,
+                UserInteractionEnabled = false,
+            };
+            _view.InsertSubview(effectView, 0);
+            _backdropView = effectView;
+        }
+        else
+        {
+            _backdropView.Effect = effect;
+        }
+        return true;
+    }
+
+    [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
+    static extern IntPtr ObjCMsgSend(IntPtr receiver, IntPtr selector);
+
+    [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
+    static extern void ObjCMsgSendVoid(IntPtr receiver, IntPtr selector);
+
+    static UIVisualEffect? TryCreateVisualEffect(WindowBackdrop backdrop, int blurStyle)
+    {
+        if (IosInputMapping.PrefersLiquidGlass(backdrop))
+        {
+            IntPtr glassClass = Class.GetHandle("UIGlassEffect");
+            if (glassClass != IntPtr.Zero)
+            {
+                IntPtr allocated = ObjCMsgSend(glassClass, Selector.GetHandle("alloc"));
+                IntPtr instance = allocated != IntPtr.Zero ? ObjCMsgSend(allocated, Selector.GetHandle("init")) : IntPtr.Zero;
+                if (instance != IntPtr.Zero)
+                {
+                    var glassObj = Runtime.GetNSObject<UIVisualEffect>(instance, owns: true);
+                    if (glassObj is not null) return glassObj;
+                    ObjCMsgSendVoid(instance, Selector.GetHandle("release"));
+                }
+            }
+        }
+        return UIBlurEffect.FromStyle((UIBlurEffectStyle)blurStyle);
+    }
+
     public bool PrefersDark => _platform.Appearance.PrefersDark;
     public event Action<bool>? PrefersDarkChanged;
 
@@ -133,6 +252,12 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
         _platform.ReducedMotion.PrefersReducedMotionChanged -= OnPrefersReducedMotionChanged;
         _frameClock.Stop();
         _nativeViewHost.DisposeAll();
+        if (_backdropView is not null)
+        {
+            _backdropView.RemoveFromSuperview();
+            _backdropView.Dispose();
+            _backdropView = null;
+        }
         NSNotificationCenter.DefaultCenter.RemoveObserver(_keyboardObserver);
         Events?.OnClosed();
         _surface.Dispose();
@@ -257,7 +382,7 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
         {
             Frame = view.Bounds,
             ContentsScale = view.ContentScaleFactor,
-            Opaque = true,
+            Opaque = !owner.TransparentBackground,
             AllowsNextDrawableTimeout = true,
         };
         view.Layer.AddSublayer(_metalLayer);
@@ -266,6 +391,14 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
     public override PixelSize Size => PixelSize.FromSize(_owner.ClientSize, _owner.RenderScale);
     public override double Scale => _owner.RenderScale;
     public IntPtr MetalLayer => _metalLayer.Handle;
+
+    internal void SetOpaque(bool opaque)
+    {
+        CATransaction.Begin();
+        CATransaction.DisableActions = true;
+        _metalLayer.Opaque = opaque;
+        CATransaction.Commit();
+    }
 
     internal void UpdateLayerFrame()
     {

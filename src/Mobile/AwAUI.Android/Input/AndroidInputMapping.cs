@@ -315,4 +315,34 @@ public static class AndroidInputMapping
             TimeSpan.FromMilliseconds(eventTimeMs),
             MapToolType(toolType));
     }
+
+    // ------------------------------------------------------------ 窗口主题与系统模糊材质映射（design/58，D98）
+
+    /// <summary>将跨平台 <see cref="WindowTheme"/> 映射为 Android <c>UiModeManager.MODE_NIGHT_*</c> 常量（0=Auto, 1=No/Light, 2=Yes/Dark）。</summary>
+    public static int ResolveApplicationNightMode(WindowTheme theme) => theme switch
+    {
+        WindowTheme.Light => 1, // MODE_NIGHT_NO
+        WindowTheme.Dark => 2,  // MODE_NIGHT_YES
+        _ => 0,                 // MODE_NIGHT_AUTO
+    };
+
+    /// <summary>
+    /// 将跨平台 <see cref="WindowBackdrop"/> 换算为 Android 12+（API 31+）<c>Window.setBackgroundBlurRadius</c> 像素半径；
+    /// <see cref="WindowBackdrop.None"/> 返回 0。
+    /// </summary>
+    public static int ResolveBackgroundBlurRadiusPx(WindowBackdrop backdrop, double density)
+    {
+        double scale = NormalizeScale(density);
+        double dip = backdrop switch
+        {
+            WindowBackdrop.Auto => 28.0,
+            WindowBackdrop.Mica => 28.0,
+            WindowBackdrop.MicaAlt => 36.0,
+            WindowBackdrop.Acrylic => 24.0,
+            WindowBackdrop.Vibrancy => 24.0,
+            WindowBackdrop.Glass => 20.0,
+            _ => 0.0,
+        };
+        return dip <= 0.0 ? 0 : Math.Max(1, (int)Math.Round(dip * scale));
+    }
 }

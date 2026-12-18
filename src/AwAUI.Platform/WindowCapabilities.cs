@@ -59,6 +59,15 @@ public enum WindowCapabilities
     /// <summary>支持将客户区扩展到标题栏区域同时保留系统窗口帧与原生行为（<see cref="WindowDecorations.ExtendClientArea"/>）。</summary>
     ExtendedClientArea = 1 << 15,
 
+    /// <summary>支持按窗口自定义外框圆角策略（<see cref="WindowOptions.CornerPreference"/> / <see cref="WindowImpl.SetCornerPreference"/>，如 Win11 <c>DWMWA_WINDOW_CORNER_PREFERENCE</c>）。</summary>
+    WindowCornerPreference = 1 << 16,
+
+    /// <summary>支持按窗口自定义原生外框边框色、系统标题栏背景色与标题文字色（<see cref="WindowImpl.SetBorderColor"/> / <see cref="WindowImpl.SetTitleBarColor"/> / <see cref="WindowImpl.SetTitleBarTextColor"/>，如 Win11 DWM 帧属性）。</summary>
+    WindowFrameCustomization = 1 << 17,
+
+    /// <summary>支持按窗口独立覆写原生外框与系统材质的浅色 / 深色外观（<see cref="WindowOptions.Theme"/> / <see cref="WindowImpl.SetTheme"/>，如 Win10/11 <c>DWMWA_USE_IMMERSIVE_DARK_MODE</c> 与 macOS <c>NSWindow.appearance</c>）。</summary>
+    WindowThemeOverride = 1 << 18,
+
     /// <summary>常规桌面窗口的常见能力集合（不含透明背景、不抢焦点、系统材质等按平台/合成器决定的项）。</summary>
     StandardDesktop = MultipleWindows | ClientPositioning | ClientResizing | WindowStates
         | Topmost | CustomChrome | InteractiveResize | WindowOwnership | SystemModal | HideWithoutDestroy | UserAttention,

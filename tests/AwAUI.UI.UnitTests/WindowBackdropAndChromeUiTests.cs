@@ -379,4 +379,200 @@ public class WindowBackdropAndChromeUiTests
             Application.ClearCurrent(app);
         }
     }
+
+    [Fact]
+    public void Window_forwards_corner_preference_theme_and_frame_colors_before_and_after_show()
+    {
+        var platform = new HeadlessPlatform();
+        using var backend = new SoftwareRenderBackend();
+        var text = new TestTextEngine();
+        var lifetime = new DesktopApplicationLifetime(platform, backend, text)
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown,
+        };
+        UIHost? capturedHost = null;
+        lifetime.HostConfigured += h => capturedHost = h;
+
+        var app = new Application { Lifetime = lifetime };
+        Application.SetCurrent(app);
+        try
+        {
+            var initialBorder = Color.Parse("#3b82f6");
+            var created = new Window(new WindowOptions
+            {
+                Size = new Size(400, 260),
+                Decorations = WindowDecorations.System,
+                Backdrop = WindowBackdrop.Mica,
+                CornerPreference = WindowCornerPreference.RoundSmall,
+                Theme = WindowTheme.Dark,
+                BorderColor = initialBorder,
+                TitleBarColor = Color.Parse("#181825"),
+                TitleBarTextColor = Color.Parse("#cdd6f4"),
+            })
+            {
+                Content = new Div(),
+            };
+
+            // 显示前读回 Options 中的初始配置
+            Assert.Equal(WindowCornerPreference.RoundSmall, created.CornerPreference);
+            Assert.Equal(WindowTheme.Dark, created.Theme);
+            Assert.Equal(initialBorder, created.BorderColor);
+
+            lifetime.MainWindow = created;
+            created.Show();
+
+            Assert.NotNull(capturedHost);
+            var impl = (HeadlessWindow)capturedHost!.Window;
+            Assert.Equal(WindowCornerPreference.RoundSmall, impl.CornerPreference);
+            Assert.Equal(WindowTheme.Dark, impl.Theme);
+            Assert.Equal(initialBorder, impl.BorderColor);
+            Assert.Equal(Color.Parse("#181825"), impl.TitleBarColor);
+            Assert.Equal(Color.Parse("#cdd6f4"), impl.TitleBarTextColor);
+
+            // 显示后动态切换
+            created.CornerPreference = WindowCornerPreference.None;
+            created.Theme = WindowTheme.Light;
+            created.BorderColor = Color.Transparent;
+            created.TitleBarColor = null;
+            created.TitleBarTextColor = Color.Black;
+
+            Assert.Equal(WindowCornerPreference.None, impl.CornerPreference);
+            Assert.Equal(WindowTheme.Light, impl.Theme);
+            Assert.Equal(Color.Transparent, impl.BorderColor);
+            Assert.Null(impl.TitleBarColor);
+            Assert.Equal(Color.Black, impl.TitleBarTextColor);
+
+            // UsesClientSideDecorations 与 FrameShadowInsets 转发
+            Assert.False(created.UsesClientSideDecorations);
+            impl.SimulatedUsesClientSideDecorations = true;
+            Assert.True(created.UsesClientSideDecorations);
+
+            var shadow = new Thickness(12, 8, 12, 16);
+            created.FrameShadowInsets = shadow;
+            Assert.Equal(shadow, impl.FrameShadowInsets);
+            Assert.Equal(shadow, created.FrameShadowInsets);
+
+            created.Close();
+        }
+        finally
+        {
+            Application.ClearCurrent(app);
+        }
+    }
+
+    [Fact]
+    public void Desktop_lifetime_clone_window_options_preserves_frame_and_theme_properties()
+    {
+        var src = new WindowOptions
+        {
+            Title = "Child",
+            Size = new Size(640, 480),
+            Decorations = WindowDecorations.ExtendClientArea,
+            Backdrop = WindowBackdrop.Glass,
+            CornerPreference = WindowCornerPreference.RoundSmall,
+            Theme = WindowTheme.Dark,
+            BorderColor = Color.Parse("#3b82f6"),
+            TitleBarColor = Color.Parse("#181825"),
+            TitleBarTextColor = Color.Parse("#cdd6f4"),
+        };
+
+        var cloned = DesktopApplicationLifetime.CloneWindowOptions(src);
+
+        Assert.Equal(src.CornerPreference, cloned.CornerPreference);
+        Assert.Equal(src.Theme, cloned.Theme);
+        Assert.Equal(src.BorderColor, cloned.BorderColor);
+        Assert.Equal(src.TitleBarColor, cloned.TitleBarColor);
+        Assert.Equal(src.TitleBarTextColor, cloned.TitleBarTextColor);
+        Assert.Equal(src.Backdrop, cloned.Backdrop);
+        Assert.Equal(src.Decorations, cloned.Decorations);
+    }
+
+    [Fact]
+    public void Host_wires_and_detaches_non_client_hit_test_on_dynamic_csd_transition()
+    {
+        var platform = new HeadlessPlatform();
+        using var backend = new SoftwareRenderBackend();
+        var text = new TestTextEngine();
+        var options = new WindowOptions
+        {
+            Size = new Size(400, 200),
+            Decorations = WindowDecorations.System,
+        };
+
+        var root = new Div
+        {
+            Class = "root",
+            Children =
+            {
+                new Div
+                {
+                    Class = "titlebar",
+                    Attributes = { ["data-window-region"] = "caption" },
+                    Children = { new Span { Class = "title", Children = { new Text("Wayland CSD") } } },
+                },
+                new Div { Class = "body" },
+            },
+        };
+
+        using var host = AwApp.CreateHost(platform, options, backend, text, root, TitleBarStyles);
+        var window = (HeadlessWindow)host.Window;
+        platform.RunFrame();
+
+        var csdEvents = new List<bool>();
+        host.ClientSideDecorationsChanged += csdEvents.Add;
+
+        // System 模式初始为 SSD，不挂默认命中桥
+        Assert.False(window.UsesClientSideDecorations);
+        Assert.Null(window.NonClientHitTest);
+
+        // 模拟 Wayland zxdg_toplevel_decoration_v1.configure 动态回退为 CSD
+        window.SimulatedUsesClientSideDecorations = true;
+        Assert.Single(csdEvents);
+        Assert.True(csdEvents[0]);
+        Assert.NotNull(window.NonClientHitTest);
+        Assert.Equal(WindowHitTestKind.Caption, window.NonClientHitTest!(new Point(50, 20)));
+        Assert.Equal(WindowHitTestKind.Default, window.NonClientHitTest!(new Point(50, 120)));
+
+        // 切回 SSD 后且未设置用户回调时自动卸载默认命中桥
+        window.SimulatedUsesClientSideDecorations = false;
+        Assert.Equal(2, csdEvents.Count);
+        Assert.False(csdEvents[1]);
+        Assert.Null(window.NonClientHitTest);
+    }
+
+    [Fact]
+    public void Style_invalidation_exact_attribute_pairs_name_and_value_without_cross_polluting()
+    {
+        var sheet = StyleSheet.Parse("""
+            [data-empty=""][data-kind="badge"]::after { content: "!"; }
+            """);
+        var engine = new AwAUI.Css.Cascade.StyleEngine();
+        engine.AddStyleSheet(sheet);
+        var inv = new StyleInvalidation();
+        inv.Rebuild(engine);
+
+        var mismatched = new Element("div");
+        mismatched.SetAttributeOverride("data-empty", "badge");
+        Assert.False(inv.MayGenerateContent(mismatched));
+
+        var matched = new Element("div");
+        matched.SetAttributeOverride("data-empty", "");
+        matched.SetAttributeOverride("data-kind", "badge");
+        Assert.True(inv.MayGenerateContent(matched));
+    }
+
+    [Fact]
+    public void Animation_tick_updating_custom_property_refreshes_pseudo_element_check()
+    {
+        var h = new PipelineHarness(new Lambda { Render = () => new Div { Id = "h" } }, ".h { width: 100px; height: 40px; }", deferMount: true);
+        h.MountNow();
+        h.Frame();
+
+        var el = h.El("h");
+        var box = el.Render!;
+        var style = box.Style!;
+        Assert.Null(box.Before);
+        Assert.False(h.Pipeline.NeedsPseudoUpdateOnAnimationTick(el, box, style, style, AwAUI.Css.Values.StyleDifference.Paint));
+        Assert.True(h.Pipeline.NeedsPseudoUpdateOnAnimationTick(el, box, style, style, AwAUI.Css.Values.StyleDifference.CustomProperties));
+    }
 }

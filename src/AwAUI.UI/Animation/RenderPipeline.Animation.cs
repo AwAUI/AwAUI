@@ -248,13 +248,28 @@ public sealed partial class RenderPipeline
             }
             box.Style = next;
             ComputedStyleChanged?.Invoke(e);
-            ApplyStyleDifference(e, box, ComputedStyle.Diff(old, next), old, next);
+            var diff = ComputedStyle.Diff(old, next);
+            ApplyStyleDifference(e, box, diff, old, next);
             if (AffectsLayering(old, next)) LayeringChanged();
-            UpdatePseudoElements(e, box);
+            // 仅时间推进且非继承/布局/结构属性不变、且元素当前没有已挂载伪元素时，跳过 ::before / ::after 等伪元素重算。
+            if (NeedsPseudoUpdateOnAnimationTick(e, box, old, next, diff))
+                UpdatePseudoElements(e, box);
             if (entry.State.IsEmpty) _cssAnimations.Remove(e);
         }
         _ticked.Clear();
         animator.ClearFrameCaches();
+    }
+
+    internal bool NeedsPseudoUpdateOnAnimationTick(Element e, RenderBox box, ComputedStyle old, ComputedStyle next, Css.Values.StyleDifference diff)
+    {
+        if (box.Before is not null || box.After is not null || box.Marker is not null) return true;
+        if (e is InputElement || _inlinePseudo.Count > 0) return true;
+        if ((diff & (Css.Values.StyleDifference.Layout | Css.Values.StyleDifference.Structure | Css.Values.StyleDifference.CustomProperties)) != 0) return true;
+        if (old.ContainerType != next.ContainerType) return true;
+        if (old.OverflowX != next.OverflowX || old.OverflowY != next.OverflowY
+            || old.ScrollbarGutter != next.ScrollbarGutter || old.ScrollbarWidth != next.ScrollbarWidth) return true;
+        if (!ReferenceEquals(old.Content, next.Content)) return true;
+        return false;
     }
 
     static bool AncestorOrSelfNeedsRestyle(Element e)

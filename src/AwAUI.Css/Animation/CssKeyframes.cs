@@ -127,8 +127,8 @@ public sealed class CssKeyframes
         foreach (var id in idList)
             if (id is not (CssPropertyId.Opacity or CssPropertyId.Transform or CssPropertyId.BackgroundColor
                 or CssPropertyId.Width or CssPropertyId.Height)) CanSampleValues = false;
-        // 字体及行高变化会重新级联依赖元素的其他声明，不能共享结果。
-        CanShareSample = simple && !fast && !ids.Contains(CssPropertyId.FontSize) && !ids.Contains(CssPropertyId.LineHeight);
+        // 字体及行高变化会重新级联依赖元素的其他声明，不能共享结果；纯合成（opacity / transform）同样可跨同相元素共享采样结果。
+        CanShareSample = simple && !ids.Contains(CssPropertyId.FontSize) && !ids.Contains(CssPropertyId.LineHeight);
     }
 
     /// <summary>无自定义属性且全部关键帧均为默认 Replace 合成（可跳过 <c>_current</c> 字典与逐帧轨道重建）。</summary>

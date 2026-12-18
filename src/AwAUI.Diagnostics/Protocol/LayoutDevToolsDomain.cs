@@ -34,7 +34,7 @@ public sealed class LayoutDevToolsDomain : DevToolsDomain
     /// </summary>
     public void NotifyLayoutPass(DevToolsTarget target, long frameId, double durationMs, bool layoutRan, int nodeCount)
     {
-        if (target.Agent != Agent) return;
+        if (!IsEnabled || target.Agent != Agent) return;
         Emit("layoutPass", new JsonObject
         {
             ["frameId"] = frameId,

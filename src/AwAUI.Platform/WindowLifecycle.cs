@@ -93,6 +93,9 @@ public interface IWindowLifecycleEvents
 
     /// <summary>扩展客户区模式下原生标题栏 / 系统按钮避让区变化（例如 macOS 进入或退出全屏，design/58）。</summary>
     void OnTitleBarInsetsChanged(Thickness insets) { }
+
+    /// <summary>客户端自绘装饰（CSD）状态变化（例如 Wayland 合成器经 <c>zxdg_toplevel_decoration_v1.configure</c> 切换 SSD/CSD，design/58）。</summary>
+    void OnClientSideDecorationsChanged(bool usesClientSideDecorations) { }
 }
 
 /// <summary>平台 → 框架的可选窗口状态回调；同样与 <see cref="IWindowEvents"/> 分开以保持兼容。</summary>

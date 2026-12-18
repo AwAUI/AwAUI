@@ -151,4 +151,67 @@ public class MetalDeviceTests
         for (int i = 0; i < fields.Length; i++)
             Assert.Equal(i * 16, (int)System.Runtime.InteropServices.Marshal.OffsetOf<GpuQuadInstance>(fields[i]));
     }
+
+    [Fact]
+    public void Pipeline_cache_index_guards_against_out_of_range_enum_collisions()
+    {
+        var seen = new HashSet<int>();
+        for (int k = 0; k < 8; k++)
+        {
+            for (int b = 0; b < 4; b++)
+            {
+                for (int f = 0; f < 4; f++)
+                {
+                    int idx = MetalDevice.TryGetPipelineCacheIndex((GpuPipelineKind)k, (GpuBlendState)b, (GpuTextureFormat)f);
+                    Assert.InRange(idx, 0, 127);
+                    Assert.True(seen.Add(idx), $"Collision at ({k}, {b}, {f}) -> {idx}");
+                }
+            }
+        }
+
+        Assert.Equal(-1, MetalDevice.TryGetPipelineCacheIndex((GpuPipelineKind)8, GpuBlendState.PremultipliedOver, GpuTextureFormat.Rgba8Unorm));
+        Assert.Equal(-1, MetalDevice.TryGetPipelineCacheIndex(GpuPipelineKind.Quad, (GpuBlendState)4, GpuTextureFormat.Rgba8Unorm));
+        Assert.Equal(-1, MetalDevice.TryGetPipelineCacheIndex(GpuPipelineKind.Quad, GpuBlendState.PremultipliedOver, (GpuTextureFormat)4));
+        Assert.Equal(-1, MetalDevice.TryGetPipelineCacheIndex((GpuPipelineKind)255, GpuBlendState.PremultipliedOver, GpuTextureFormat.Rgba8Unorm));
+    }
+
+    [MetalFact]
+    public void Pooled_command_list_releases_pass_sampling_descriptor_before_reuse()
+    {
+        using var device = MetalDevice.Create();
+        using var target = device.CreateTexture(new GpuTextureDesc(16, 16, GpuTextureFormat.Rgba8Unorm, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled));
+
+        IntPtr sampledDescriptor = IntPtr.Zero;
+        using (var cl = (MetalCommandList)device.BeginCommands())
+        {
+            if (MetalPassTimestamps.IsSupported(device))
+            {
+                using var timestamps = new MetalPassTimestamps(device);
+                timestamps.Begin(cl);
+                var inner = cl.ConfigurePassSampling!;
+                cl.ConfigurePassSampling = (desc, render) =>
+                {
+                    if (render) sampledDescriptor = desc;
+                    inner(desc, render);
+                };
+                cl.BeginRenderPass(new GpuRenderPassDesc(target, GpuLoadAction.Clear, new Color(0, 0, 1, 1))).End();
+                cl.Submit().Wait();
+            }
+            else
+            {
+                cl.ConfigurePassSampling = (desc, render) => { if (render) sampledDescriptor = desc; };
+                cl.BeginRenderPass(new GpuRenderPassDesc(target, GpuLoadAction.Clear, new Color(0, 0, 1, 1))).End();
+                cl.Submit().Wait();
+            }
+        }
+        Assert.NotEqual(IntPtr.Zero, sampledDescriptor);
+
+        // Next pooled command list must cleanly recreate its render pass descriptor without stale sampleBufferAttachments.
+        using (var cl2 = (MetalCommandList)device.BeginCommands())
+        {
+            Assert.Null(cl2.ConfigurePassSampling);
+            cl2.BeginRenderPass(new GpuRenderPassDesc(target, GpuLoadAction.Clear, new Color(0, 1, 0, 1))).End();
+            cl2.Submit().Wait();
+        }
+    }
 }

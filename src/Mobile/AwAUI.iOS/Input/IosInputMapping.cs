@@ -378,4 +378,33 @@ public static class IosInputMapping
             fingerCount: 2);
         return true;
     }
+
+    // ------------------------------------------------------------ 窗口主题与系统材质映射（design/58，D98）
+
+    /// <summary>将跨平台 <see cref="WindowTheme"/> 映射为 <c>UIUserInterfaceStyle</c> 原始枚举值（0=Unspecified, 1=Light, 2=Dark）。</summary>
+    public static int ResolveUserInterfaceStyle(WindowTheme theme) => theme switch
+    {
+        WindowTheme.Light => 1,
+        WindowTheme.Dark => 2,
+        _ => 0,
+    };
+
+    /// <summary>
+    /// 将跨平台 <see cref="WindowBackdrop"/> 映射为 iOS <c>UIBlurEffectStyle</c> 系统材质值（iOS 13+ System*Material）；
+    /// <see cref="WindowBackdrop.None"/> 返回 -1。
+    /// </summary>
+    public static int ResolveBlurEffectStyle(WindowBackdrop backdrop) => backdrop switch
+    {
+        WindowBackdrop.Auto => 8,      // UIBlurEffectStyleSystemMaterial
+        WindowBackdrop.Mica => 8,      // UIBlurEffectStyleSystemMaterial
+        WindowBackdrop.MicaAlt => 9,   // UIBlurEffectStyleSystemThickMaterial
+        WindowBackdrop.Acrylic => 7,   // UIBlurEffectStyleSystemThinMaterial
+        WindowBackdrop.Vibrancy => 10, // UIBlurEffectStyleSystemChromeMaterial
+        WindowBackdrop.Glass => 8,     // iOS 26+ 优先尝试 UIGlassEffect，旧版回退 SystemMaterial
+        _ => -1,
+    };
+
+    /// <summary>判断该材质在 iOS 26+ 是否应优先启用 <c>UIGlassEffect</c>。</summary>
+    public static bool PrefersLiquidGlass(WindowBackdrop backdrop) =>
+        backdrop is WindowBackdrop.Glass or WindowBackdrop.Auto;
 }

@@ -33,6 +33,13 @@ internal static class MacWindowChromeLogic
     // NSWindowTitleVisibility
     public const long TitleHidden = 1;
 
+    // NSTitlebarSeparatorStyle（macOS 11+）
+    public const long TitlebarSeparatorAutomatic = 0;
+    public const long TitlebarSeparatorNone = 1;
+
+    // NSGlassEffectViewStyle（macOS 26 Tahoe+）
+    public const long GlassEffectStyleRegular = 0;
+
     // NSWindowButton
     public const long StandardButtonZoom = 2;
 
@@ -58,7 +65,45 @@ internal static class MacWindowChromeLogic
         WindowBackdrop.MicaAlt => MaterialUnderWindowBackground,
         WindowBackdrop.Acrylic => MaterialHudWindow,
         WindowBackdrop.Vibrancy => MaterialSidebar,
+        WindowBackdrop.Glass => MaterialWindowBackground,
         _ => -1L,
+    };
+
+    /// <summary>
+    /// 选择 macOS 背景材质宿主实现（design/58，D96）：
+    /// macOS 26 Tahoe（<c>NSGlassEffectView</c> 可用）下 <see cref="WindowBackdrop.Glass"/> 与 <see cref="WindowBackdrop.Auto"/> 启用原生液态玻璃；
+    /// 传统毛玻璃（<see cref="WindowBackdrop.Mica"/> / <see cref="WindowBackdrop.MicaAlt"/> / <see cref="WindowBackdrop.Acrylic"/> / <see cref="WindowBackdrop.Vibrancy"/>）及旧版 macOS 使用 <c>NSVisualEffectView</c>。
+    /// </summary>
+    public static MacBackdropKind ResolveBackdropKind(WindowBackdrop backdrop, bool supportsLiquidGlass) => backdrop switch
+    {
+        WindowBackdrop.None => MacBackdropKind.None,
+        WindowBackdrop.Glass or WindowBackdrop.Auto when supportsLiquidGlass => MacBackdropKind.LiquidGlass,
+        _ => MacBackdropKind.VisualEffect,
+    };
+
+    /// <summary>将 <see cref="WindowCornerPreference"/> 换算为 macOS 无边框 / 液态玻璃圆角半径（逻辑像素；-1 表示交由系统默认）。</summary>
+    public static double ResolveCornerRadius(WindowCornerPreference preference, bool forLiquidGlass) => preference switch
+    {
+        WindowCornerPreference.None => 0.0,
+        WindowCornerPreference.RoundSmall => 6.0,
+        WindowCornerPreference.Round => forLiquidGlass ? 16.0 : 12.0,
+        _ => forLiquidGlass ? 16.0 : -1.0,
+    };
+
+    /// <summary>当前窗口是否支持运行时覆写圆角偏好（无边框窗口或当前已启用液态玻璃 <c>NSGlassEffectView</c>）。</summary>
+    public static bool SupportsCornerPreference(WindowDecorations decorations, bool hasGlassEffectView) =>
+        decorations == WindowDecorations.None || hasGlassEffectView;
+
+    /// <summary>扩展客户区模式下在 macOS 11+ 移除标题栏底部细分割线。</summary>
+    public static long ResolveTitlebarSeparatorStyle(WindowDecorations decorations) =>
+        decorations == WindowDecorations.ExtendClientArea ? TitlebarSeparatorNone : TitlebarSeparatorAutomatic;
+
+    /// <summary>将跨平台 <see cref="WindowTheme"/> 映射为 AppKit <c>NSAppearanceName</c>；<see cref="WindowTheme.System"/> 返回 <c>null</c> 以恢复跟随系统。</summary>
+    public static string? ResolveAppearanceName(WindowTheme theme) => theme switch
+    {
+        WindowTheme.Light => "NSAppearanceNameAqua",
+        WindowTheme.Dark => "NSAppearanceNameDarkAqua",
+        _ => null,
     };
 
     /// <summary>
@@ -102,4 +147,12 @@ internal enum MacTitleBarDoubleClickAction
     Maximize = 0,
     Minimize = 1,
     None = 2,
+}
+
+/// <summary>macOS 背景材质视图宿主类别。</summary>
+internal enum MacBackdropKind
+{
+    None = 0,
+    VisualEffect = 1,
+    LiquidGlass = 2,
 }

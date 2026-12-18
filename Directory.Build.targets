@@ -1,4 +1,20 @@
 <Project>
+  <!-- 在 SDK 默认设置 Debug Optimize=false 之后生效：高速 Debug 模式下仅优化底层渲染/布局/样式/文本/RHI 引擎 -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(AwAUIOptimizeEngine)' == 'true' and '$(IsSrcProject)' == 'true' and (
+      '$(MSBuildProjectName)' == 'AwAUI.Foundation' or
+      '$(MSBuildProjectName)' == 'AwAUI.Render' or
+      '$(MSBuildProjectName)' == 'AwAUI.Graphics' or
+      '$(MSBuildProjectName)' == 'AwAUI.Css' or
+      '$(MSBuildProjectName)' == 'AwAUI.Layout' or
+      '$(MSBuildProjectName)' == 'AwAUI.Text' or
+      '$(MSBuildProjectName)' == 'AwAUI.Unicode' or
+      '$(MSBuildProjectName)' == 'AwAUI.Imaging' or
+      '$(MSBuildProjectName)' == 'AwAUI.Scene' or
+      $(MSBuildProjectName.StartsWith('AwAUI.Rhi.'))
+    )">
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
   <!-- src 下的项目让同名测试项目可见内部成员 -->
   <ItemGroup Condition="'$(IsSrcProject)' == 'true'">
     <InternalsVisibleTo Include="$(AssemblyName).UnitTests" />

@@ -211,8 +211,11 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
         catch
         {
             InvalidateScrollHistory();
-            commands.Dispose();
             throw;
+        }
+        finally
+        {
+            commands.Dispose();
         }
     }
 
@@ -230,8 +233,11 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
         catch
         {
             InvalidateScrollHistory();
-            commands.Dispose();
             throw;
+        }
+        finally
+        {
+            commands.Dispose();
         }
     }
 
@@ -354,11 +360,11 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         {
             failed = true;
             InvalidateScrollHistory();
-            commands?.Dispose();
             throw;
         }
         finally
         {
+            commands?.Dispose();
             _rendering = false;
             if (!failed && !_disposed && _pendingResize is { } pending)
                 ApplyResize(pending.Size, pending.Scale);
@@ -395,11 +401,11 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         {
             failed = true;
             InvalidateScrollHistory();
-            commands?.Dispose();
             throw;
         }
         finally
         {
+            commands?.Dispose();
             _rendering = false;
             if (!failed && !_disposed && _pendingResize is { } pending)
                 ApplyResize(pending.Size, pending.Scale);

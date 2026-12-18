@@ -537,7 +537,7 @@ public sealed class CssAnimator
         bool _before;
 
         public readonly bool Matches(RunningAnimation a, in Sample sample) =>
-            ReferenceEquals(Endpoints, a.FrameStyles) && ReferenceEquals(_easing, a.Easing)
+            ReferenceEquals(Endpoints, a.FrameStyles) && ReferenceEquals(Basis, a.CacheBase) && ReferenceEquals(_easing, a.Easing)
             && _progress == sample.Progress && _before == sample.BeforeFlag;
 
         public void Update(RunningAnimation a, in Sample sample)
@@ -552,6 +552,9 @@ public sealed class CssAnimator
     }
 
     SharedSample _shared;
+    ComputedStyle?[]? _frameEndpoints;
+    ComputedStyle? _frameEndpointsBase;
+    CssKeyframes? _frameEndpointsRule;
 
     static bool SameEndpoints(ComputedStyle?[] left, ComputedStyle?[] right)
     {
@@ -586,6 +589,12 @@ public sealed class CssAnimator
             _transformCacheUsed = false;
         }
         if (_shared.Endpoints is not null) _shared = default;
+        if (_frameEndpoints is not null)
+        {
+            _frameEndpoints = null;
+            _frameEndpointsBase = null;
+            _frameEndpointsRule = null;
+        }
         _engine.ClearAnimationFrameCaches();
     }
 
@@ -741,6 +750,8 @@ public sealed class CssAnimator
         if (events is not null) AnimationEvents(st, a, t, s, events);
         if (!s.HasEffect) return baseStyle;
         EnsureFrameStyles(st, a, kf, baseStyle);
+        bool share = !deferTranslation && !recordAnimatedProperties && st.AboveAnimation.Count == 0 && kf.CanShareSample;
+        if (share && _shared.Style is { } hit && _shared.Matches(a, s)) return hit;
         bool hasOpacity = false, hasTransform = false;
         float opacity = 1f;
         CssTransformList? transform = null;
@@ -780,7 +791,14 @@ public sealed class CssAnimator
             translation = transform;
             return baseStyle;
         }
-        return _engine.ApplyCompositedValues(baseStyle, hasOpacity, opacity, hasTransform, transform);
+        var result = _engine.ApplyCompositedValues(baseStyle, hasOpacity, opacity, hasTransform, transform);
+        if (share)
+        {
+            _shared.Update(a, s);
+            if (_shared.Style is null) _shared.Values = default;
+            _shared.Style = result;
+        }
+        return result;
     }
 
     static bool TrySampleTrackInterval(RunningAnimation a, KeyframeIntervalEntry[] frames, in Sample s,
@@ -846,9 +864,20 @@ public sealed class CssAnimator
             if (groups[i].Frozen.Length == 0 || st.Element is null) continue;
             styles[i] = _engine.ComputeDeclarations(st.Element, baseStyle, st.Parent, groups[i].Frozen);
         }
-        if (kf.CanShareSample && ReferenceEquals(_shared.Basis, baseStyle) && ReferenceEquals(_shared.Rule, kf)
-            && _shared.Endpoints is { } previous && SameEndpoints(previous, styles))
-            styles = previous;
+        if (kf.CanShareSample)
+        {
+            if (ReferenceEquals(_frameEndpointsBase, baseStyle) && ReferenceEquals(_frameEndpointsRule, kf)
+                && _frameEndpoints is { } previous && SameEndpoints(previous, styles))
+            {
+                styles = previous;
+            }
+            else
+            {
+                _frameEndpointsBase = baseStyle;
+                _frameEndpointsRule = kf;
+                _frameEndpoints = styles;
+            }
+        }
         a.FrameStyles = styles;
         a.CacheBase = baseStyle;
     }

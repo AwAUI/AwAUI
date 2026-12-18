@@ -132,7 +132,9 @@ public sealed class UIDevTools : IDisposable
         // 目标尺寸与缩放用内容坐标（考虑 UIHost.ContentScale），与元素盒模型、截图和命中测试的坐标系一致
         Target = new DevToolsTarget(id, "AwAUI window", host.Pipeline.Viewport, host.Pipeline.Scale) { Dispatcher = dispatcher, Tag = host };
         _tree = new ElementInspectableTree(host.Root, host.Pipeline);
-        _styles = new ElementStyleInspector(host.Root, host.Pipeline, _tree);
+        _styles = new ElementStyleInspector(host.Root, host.Pipeline, _tree, trackComputedStyleChanges: false);
+        Agent.Css.EnabledChanged += OnCssDomainEnabledChanged;
+        _styles.SetTrackComputedStyleChanges(Agent.Css.IsEnabled);
         _overlay = new ElementOverlayHost(_tree, host.Pipeline, host.Root.Input, host.OnOverlayChanged);
         _render = new ElementRenderInspector(_tree, host.Pipeline, host.Backend);
         _perf = new ElementPerfInspector(host);
@@ -268,8 +270,8 @@ public sealed class UIDevTools : IDisposable
         Target.Size = _host.Pipeline.Viewport;
         Target.Scale = _host.Pipeline.Scale;
         var timings = _host.Pipeline.LastTimings;
-        // 只在真的完成了一次布局计算时推送；缓存的帧没有 layoutPass。
-        if (timings.LayoutRan)
+        // 只在真的完成了一次布局计算且 Layout 域启用时推送；缓存的帧或未启用时零分配跳过。
+        if (timings.LayoutRan && Agent.Layout.IsEnabled)
             Agent.Layout.NotifyLayoutPass(Target, _host.Root.FrameNumber, timings.LayoutMs, layoutRan: true, _host.Pipeline.LastLayoutNodeCount);
         _classCandidates?.Flush();
         // Perf 域：只有该域被启用时才采集本帧采样；未启用时连采样对象都不分配（design/20「未启用的 Domain 不付出开销」）。
@@ -385,10 +387,24 @@ public sealed class UIDevTools : IDisposable
         return ctrlShift || metaAlt || metaShift;
     }
 
+    void OnCssDomainEnabledChanged(bool _)
+    {
+        if (_disposed) return;
+        var d = Target.Dispatcher ?? Agent.Options.Dispatcher;
+        if (d is null || d.CheckAccess())
+            _styles.SetTrackComputedStyleChanges(Agent.Css.IsEnabled);
+        else
+            d.Post(() =>
+            {
+                if (!_disposed) _styles.SetTrackComputedStyleChanges(Agent.Css.IsEnabled);
+            });
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        Agent.Css.EnabledChanged -= OnCssDomainEnabledChanged;
         Agent.RemoveTarget(Target.Id);
         Target.Tree = null;
         Target.Styles = null;

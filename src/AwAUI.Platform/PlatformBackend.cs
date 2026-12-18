@@ -132,6 +132,37 @@ public sealed class WindowOptions
     /// </summary>
     public WindowBackdrop Backdrop { get; set; } = WindowBackdrop.None;
 
+    /// <summary>
+    /// 顶层窗口外框圆角策略（design/58，D94）：Windows 11（Build 22000+）映射到 <c>DWMWA_WINDOW_CORNER_PREFERENCE</c>。
+    /// 默认 <see cref="WindowCornerPreference.Default"/>。
+    /// </summary>
+    public WindowCornerPreference CornerPreference { get; set; } = WindowCornerPreference.Default;
+
+    /// <summary>
+    /// 窗口级原生外框与系统材质的浅色 / 深色外观覆写（design/58，D94）。
+    /// 默认 <see cref="WindowTheme.System"/>（跟随操作系统偏好）；应用内部独立切换明暗主题时可显式指定 <see cref="WindowTheme.Light"/> 或 <see cref="WindowTheme.Dark"/>。
+    /// </summary>
+    public WindowTheme Theme { get; set; } = WindowTheme.System;
+
+    /// <summary>
+    /// 窗口原生外框边框颜色（design/58，D94；Windows 11 <c>DWMWA_BORDER_COLOR</c>）。
+    /// <c>null</c> 表示跟随系统默认边框色；<see cref="Color.Transparent"/>（Alpha = 0）表示隐藏 Win11 默认 1px 边框（<c>DWMWA_COLOR_NONE</c>）；
+    /// 其他颜色按 RGB 应用自定义边框色。
+    /// </summary>
+    public Color? BorderColor { get; set; }
+
+    /// <summary>
+    /// 原生系统标题栏背景颜色（design/58，D94；Windows 11 <c>DWMWA_CAPTION_COLOR</c>，仅在 <see cref="WindowDecorations.System"/> 模式下可见）。
+    /// <c>null</c> 表示跟随系统默认标题栏颜色。
+    /// </summary>
+    public Color? TitleBarColor { get; set; }
+
+    /// <summary>
+    /// 原生系统标题栏文字颜色（design/58，D94；Windows 11 <c>DWMWA_TEXT_COLOR</c>，仅在 <see cref="WindowDecorations.System"/> 模式下可见）。
+    /// <c>null</c> 表示跟随系统默认标题文字颜色。
+    /// </summary>
+    public Color? TitleBarTextColor { get; set; }
+
     /// <summary>窗口的文字抗锯齿方式。默认灰度；Windows 软件渲染和 D3D11 GPU 窗口均支持选择 LCD 子像素抗锯齿。</summary>
     public TextAntialiasingMode TextAntialiasing { get; set; } = TextAntialiasingMode.Grayscale;
 

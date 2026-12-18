@@ -2,6 +2,7 @@ using AwAUI.Headless;
 using AwAUI.MacOS;
 using AwAUI.Platform;
 using AwAUI.Win32;
+using AwAUI.X11;
 using static AwAUI.Win32.Win32WindowChromeLogic;
 
 namespace AwAUI.Platform.UnitTests;
@@ -37,9 +38,81 @@ public class WindowBackdropAndChromeTests
     [InlineData(WindowBackdrop.MicaAlt, DwmSbtTabbedWindow)]
     [InlineData(WindowBackdrop.Acrylic, DwmSbtTransientWindow)]
     [InlineData(WindowBackdrop.Vibrancy, DwmSbtTransientWindow)]
+    [InlineData(WindowBackdrop.Glass, DwmSbtTransientWindow)]
     public void Win32_backdrop_maps_to_expected_dwm_system_backdrop_type(WindowBackdrop backdrop, int expected)
     {
         Assert.Equal(expected, ResolveSystemBackdropType(backdrop));
+    }
+
+    [Fact]
+    public void Win32_backdrop_mechanism_tiers_22h2_and_21h2_and_rejects_unsupported()
+    {
+        // Win11 22H2+ (Build 22621+): 所有材质走官方 DWMWA_SYSTEMBACKDROP_TYPE
+        Assert.Equal(Win32BackdropMechanism.SystemBackdropType, ResolveBackdropMechanism(WindowBackdrop.Mica, supportsSystemBackdropType: true, supportsLegacyMica: false));
+        Assert.Equal(Win32BackdropMechanism.SystemBackdropType, ResolveBackdropMechanism(WindowBackdrop.MicaAlt, supportsSystemBackdropType: true, supportsLegacyMica: false));
+        Assert.Equal(Win32BackdropMechanism.SystemBackdropType, ResolveBackdropMechanism(WindowBackdrop.Acrylic, supportsSystemBackdropType: true, supportsLegacyMica: false));
+        Assert.Equal(Win32BackdropMechanism.SystemBackdropType, ResolveBackdropMechanism(WindowBackdrop.None, supportsSystemBackdropType: true, supportsLegacyMica: false));
+
+        // Win11 21H2 (Build 22000–22620): Mica / Auto / None 回退 DWMWA_MICA_EFFECT，MicaAlt / Acrylic 降级不支持
+        Assert.Equal(Win32BackdropMechanism.LegacyMicaEffect, ResolveBackdropMechanism(WindowBackdrop.Mica, supportsSystemBackdropType: false, supportsLegacyMica: true));
+        Assert.Equal(Win32BackdropMechanism.LegacyMicaEffect, ResolveBackdropMechanism(WindowBackdrop.Auto, supportsSystemBackdropType: false, supportsLegacyMica: true));
+        Assert.Equal(Win32BackdropMechanism.LegacyMicaEffect, ResolveBackdropMechanism(WindowBackdrop.None, supportsSystemBackdropType: false, supportsLegacyMica: true));
+        Assert.Equal(Win32BackdropMechanism.Unsupported, ResolveBackdropMechanism(WindowBackdrop.MicaAlt, supportsSystemBackdropType: false, supportsLegacyMica: true));
+        Assert.Equal(Win32BackdropMechanism.Unsupported, ResolveBackdropMechanism(WindowBackdrop.Acrylic, supportsSystemBackdropType: false, supportsLegacyMica: true));
+        Assert.Equal(Win32BackdropMechanism.Unsupported, ResolveBackdropMechanism(WindowBackdrop.Vibrancy, supportsSystemBackdropType: false, supportsLegacyMica: true));
+
+        // Windows 10 及更早系统全部不支持
+        Assert.Equal(Win32BackdropMechanism.Unsupported, ResolveBackdropMechanism(WindowBackdrop.Mica, supportsSystemBackdropType: false, supportsLegacyMica: false));
+        Assert.Equal(Win32BackdropMechanism.Unsupported, ResolveBackdropMechanism(WindowBackdrop.Auto, supportsSystemBackdropType: false, supportsLegacyMica: false));
+    }
+
+    [Fact]
+    public void Win32_corner_preference_honors_explicit_override_and_squares_fullscreen_or_borderless_maximized()
+    {
+        // Default：普通标准窗交由系统（DWMWCP_DEFAULT），无边框普通态圆角、最大化/全屏直角
+        Assert.Equal(DwmWcpDefault, ResolveCornerPreference(WindowCornerPreference.Default, borderless: false, WindowState.Normal));
+        Assert.Equal(DwmWcpDefault, ResolveCornerPreference(WindowCornerPreference.Default, borderless: false, WindowState.Maximized));
+        Assert.Equal(DwmWcpDoNotRound, ResolveCornerPreference(WindowCornerPreference.Default, borderless: false, WindowState.FullScreen));
+        Assert.Equal(DwmWcpRound, ResolveCornerPreference(WindowCornerPreference.Default, borderless: true, WindowState.Normal));
+        Assert.Equal(DwmWcpDoNotRound, ResolveCornerPreference(WindowCornerPreference.Default, borderless: true, WindowState.Maximized));
+        Assert.Equal(DwmWcpDoNotRound, ResolveCornerPreference(WindowCornerPreference.Default, borderless: true, WindowState.FullScreen));
+
+        // 显式 None / Round / RoundSmall
+        Assert.Equal(DwmWcpDoNotRound, ResolveCornerPreference(WindowCornerPreference.None, borderless: false, WindowState.Normal));
+        Assert.Equal(DwmWcpDoNotRound, ResolveCornerPreference(WindowCornerPreference.None, borderless: true, WindowState.Normal));
+        Assert.Equal(DwmWcpRound, ResolveCornerPreference(WindowCornerPreference.Round, borderless: false, WindowState.Normal));
+        Assert.Equal(DwmWcpRoundSmall, ResolveCornerPreference(WindowCornerPreference.RoundSmall, borderless: false, WindowState.Normal));
+        Assert.Equal(DwmWcpRoundSmall, ResolveCornerPreference(WindowCornerPreference.RoundSmall, borderless: true, WindowState.Normal));
+        Assert.Equal(DwmWcpDoNotRound, ResolveCornerPreference(WindowCornerPreference.RoundSmall, borderless: true, WindowState.Maximized));
+        Assert.Equal(DwmWcpDoNotRound, ResolveCornerPreference(WindowCornerPreference.RoundSmall, borderless: false, WindowState.FullScreen));
+    }
+
+    [Fact]
+    public void Win32_effective_dark_mode_respects_window_theme_override()
+    {
+        Assert.False(ResolveEffectiveDarkMode(WindowTheme.System, systemPrefersDark: false));
+        Assert.True(ResolveEffectiveDarkMode(WindowTheme.System, systemPrefersDark: true));
+        Assert.False(ResolveEffectiveDarkMode(WindowTheme.Light, systemPrefersDark: true));
+        Assert.True(ResolveEffectiveDarkMode(WindowTheme.Dark, systemPrefersDark: false));
+    }
+
+    [Fact]
+    public void Win32_dwm_color_ref_encodes_bgr_default_and_border_none()
+    {
+        // null → DWMWA_COLOR_DEFAULT (0xFFFFFFFF)
+        Assert.Equal(DwmColorDefault, ToDwmColorRef(null, allowNone: true));
+        Assert.Equal(DwmColorDefault, ToDwmColorRef(null, allowNone: false));
+
+        // Color.Transparent → 边框允许隐藏（DWMWA_COLOR_NONE = 0xFFFFFFFE），标题栏/文字回退默认
+        Assert.Equal(DwmColorNone, ToDwmColorRef(Color.Transparent, allowNone: true));
+        Assert.Equal(DwmColorDefault, ToDwmColorRef(Color.Transparent, allowNone: false));
+
+        // 纯黑（Alpha = 1）必须编码为 0x00000000，不可误判为透明
+        Assert.Equal(0x00000000u, ToDwmColorRef(Color.Black, allowNone: true));
+
+        // RGB (0x12, 0x34, 0x56) → COLORREF (0x00BBGGRR = 0x00563412)
+        Assert.Equal(0x00563412u, ToDwmColorRef(Color.FromRgb(0x12, 0x34, 0x56), allowNone: true));
+        Assert.Equal(0x00F6823Bu, ToDwmColorRef(Color.Parse("#3b82f6"), allowNone: false));
     }
 
     [Fact]
@@ -366,6 +439,7 @@ public class WindowBackdropAndChromeTests
     [InlineData(WindowBackdrop.MicaAlt, MacWindowChromeLogic.MaterialUnderWindowBackground)]
     [InlineData(WindowBackdrop.Acrylic, MacWindowChromeLogic.MaterialHudWindow)]
     [InlineData(WindowBackdrop.Vibrancy, MacWindowChromeLogic.MaterialSidebar)]
+    [InlineData(WindowBackdrop.Glass, MacWindowChromeLogic.MaterialWindowBackground)]
     public void Mac_backdrop_maps_to_expected_visual_effect_material(WindowBackdrop backdrop, long expected)
     {
         Assert.Equal(expected, MacWindowChromeLogic.ResolveVisualEffectMaterial(backdrop));
@@ -399,6 +473,79 @@ public class WindowBackdropAndChromeTests
         Assert.Equal(MacTitleBarDoubleClickAction.None, MacWindowChromeLogic.ResolveDoubleClickAction("None"));
     }
 
+    [Fact]
+    public void Mac_theme_maps_to_ns_appearance_name()
+    {
+        Assert.Null(MacWindowChromeLogic.ResolveAppearanceName(WindowTheme.System));
+        Assert.Equal("NSAppearanceNameAqua", MacWindowChromeLogic.ResolveAppearanceName(WindowTheme.Light));
+        Assert.Equal("NSAppearanceNameDarkAqua", MacWindowChromeLogic.ResolveAppearanceName(WindowTheme.Dark));
+    }
+
+    [Fact]
+    public void Mac_backdrop_kind_selects_liquid_glass_on_macos_26_and_falls_back_to_visual_effect()
+    {
+        Assert.Equal(MacBackdropKind.None, MacWindowChromeLogic.ResolveBackdropKind(WindowBackdrop.None, supportsLiquidGlass: true));
+        Assert.Equal(MacBackdropKind.LiquidGlass, MacWindowChromeLogic.ResolveBackdropKind(WindowBackdrop.Glass, supportsLiquidGlass: true));
+        Assert.Equal(MacBackdropKind.LiquidGlass, MacWindowChromeLogic.ResolveBackdropKind(WindowBackdrop.Auto, supportsLiquidGlass: true));
+        Assert.Equal(MacBackdropKind.VisualEffect, MacWindowChromeLogic.ResolveBackdropKind(WindowBackdrop.Mica, supportsLiquidGlass: true));
+        Assert.Equal(MacBackdropKind.VisualEffect, MacWindowChromeLogic.ResolveBackdropKind(WindowBackdrop.Vibrancy, supportsLiquidGlass: true));
+
+        // 旧版 macOS（无 NSGlassEffectView）下 Glass / Auto 平滑回退 NSVisualEffectView
+        Assert.Equal(MacBackdropKind.VisualEffect, MacWindowChromeLogic.ResolveBackdropKind(WindowBackdrop.Glass, supportsLiquidGlass: false));
+        Assert.Equal(MacBackdropKind.VisualEffect, MacWindowChromeLogic.ResolveBackdropKind(WindowBackdrop.Auto, supportsLiquidGlass: false));
+    }
+
+    [Fact]
+    public void Mac_corner_radius_and_titlebar_separator_resolve_expected_values()
+    {
+        Assert.Equal(0.0, MacWindowChromeLogic.ResolveCornerRadius(WindowCornerPreference.None, forLiquidGlass: false));
+        Assert.Equal(6.0, MacWindowChromeLogic.ResolveCornerRadius(WindowCornerPreference.RoundSmall, forLiquidGlass: false));
+        Assert.Equal(12.0, MacWindowChromeLogic.ResolveCornerRadius(WindowCornerPreference.Round, forLiquidGlass: false));
+        Assert.Equal(-1.0, MacWindowChromeLogic.ResolveCornerRadius(WindowCornerPreference.Default, forLiquidGlass: false));
+        Assert.Equal(16.0, MacWindowChromeLogic.ResolveCornerRadius(WindowCornerPreference.Default, forLiquidGlass: true));
+        Assert.Equal(16.0, MacWindowChromeLogic.ResolveCornerRadius(WindowCornerPreference.Round, forLiquidGlass: true));
+
+        Assert.Equal(MacWindowChromeLogic.TitlebarSeparatorNone, MacWindowChromeLogic.ResolveTitlebarSeparatorStyle(WindowDecorations.ExtendClientArea));
+        Assert.Equal(MacWindowChromeLogic.TitlebarSeparatorAutomatic, MacWindowChromeLogic.ResolveTitlebarSeparatorStyle(WindowDecorations.System));
+
+        Assert.True(MacWindowChromeLogic.SupportsCornerPreference(WindowDecorations.None, hasGlassEffectView: false));
+        Assert.True(MacWindowChromeLogic.SupportsCornerPreference(WindowDecorations.None, hasGlassEffectView: true));
+        Assert.False(MacWindowChromeLogic.SupportsCornerPreference(WindowDecorations.System, hasGlassEffectView: false));
+        Assert.False(MacWindowChromeLogic.SupportsCornerPreference(WindowDecorations.ExtendClientArea, hasGlassEffectView: false));
+        Assert.True(MacWindowChromeLogic.SupportsCornerPreference(WindowDecorations.System, hasGlassEffectView: true));
+        Assert.True(MacWindowChromeLogic.SupportsCornerPreference(WindowDecorations.ExtendClientArea, hasGlassEffectView: true));
+    }
+
+    // ------------------------------------------------------------ X11 纯逻辑
+
+    [Fact]
+    public void X11_chrome_logic_maps_gtk_theme_variant_argb_blur_and_frame_extents()
+    {
+        Assert.Null(X11WindowChromeLogic.ResolveGtkThemeVariant(WindowTheme.System));
+        Assert.Equal("light", X11WindowChromeLogic.ResolveGtkThemeVariant(WindowTheme.Light));
+        Assert.Equal("dark", X11WindowChromeLogic.ResolveGtkThemeVariant(WindowTheme.Dark));
+
+        Assert.False(X11WindowChromeLogic.RequiresArgbVisual(transparentBackground: false, WindowBackdrop.None));
+        Assert.True(X11WindowChromeLogic.RequiresArgbVisual(transparentBackground: true, WindowBackdrop.None));
+        Assert.True(X11WindowChromeLogic.RequiresArgbVisual(transparentBackground: false, WindowBackdrop.Mica));
+        Assert.True(X11WindowChromeLogic.RequiresArgbVisual(transparentBackground: false, WindowBackdrop.Glass));
+
+        Assert.True(X11WindowChromeLogic.ShouldEnableBlurBehind(WindowBackdrop.Acrylic, hasCompositor: true, hasArgbVisual: true));
+        Assert.False(X11WindowChromeLogic.ShouldEnableBlurBehind(WindowBackdrop.None, hasCompositor: true, hasArgbVisual: true));
+        Assert.False(X11WindowChromeLogic.ShouldEnableBlurBehind(WindowBackdrop.Acrylic, hasCompositor: false, hasArgbVisual: true));
+        Assert.False(X11WindowChromeLogic.ShouldEnableBlurBehind(WindowBackdrop.Acrylic, hasCompositor: true, hasArgbVisual: false));
+
+        var extents = X11WindowChromeLogic.ComputeGtkFrameExtents(new Thickness(12, 8, 12, 16), scale: 1.5);
+        Assert.Equal((18L, 18L, 12L, 24L), extents);
+
+        Assert.False(X11WindowChromeLogic.SupportsThemeOverride(0));
+        Assert.True(X11WindowChromeLogic.SupportsThemeOverride(42));
+
+        Assert.False(X11WindowChromeLogic.ShouldRefreshGtkFrameExtents(Thickness.Zero, appliedScale: 1.0, currentScale: 2.0));
+        Assert.False(X11WindowChromeLogic.ShouldRefreshGtkFrameExtents(new Thickness(12), appliedScale: 1.5, currentScale: 1.5));
+        Assert.True(X11WindowChromeLogic.ShouldRefreshGtkFrameExtents(new Thickness(12), appliedScale: 1.0, currentScale: 2.0));
+    }
+
     // ------------------------------------------------------------ Headless 契约
 
     [Fact]
@@ -429,5 +576,57 @@ public class WindowBackdropAndChromeTests
         window.SimulatedCapabilities &= ~WindowCapabilities.SystemBackdrop;
         Assert.False(window.SetBackdrop(WindowBackdrop.Vibrancy));
         Assert.Equal(WindowBackdrop.Acrylic, window.Backdrop);
+    }
+
+    [Fact]
+    public void Headless_window_tracks_win11_frame_customization_and_capability_guards()
+    {
+        var platform = new HeadlessPlatform();
+        var border = Color.Parse("#3b82f6");
+        var caption = Color.Parse("#1e1e2e");
+        var captionText = Color.Parse("#cdd6f4");
+
+        using var window = (HeadlessWindow)platform.CreateWindow(new WindowOptions
+        {
+            CornerPreference = WindowCornerPreference.RoundSmall,
+            Theme = WindowTheme.Dark,
+            BorderColor = border,
+            TitleBarColor = caption,
+            TitleBarTextColor = captionText,
+        });
+
+        Assert.True(window.Capabilities.HasFlag(WindowCapabilities.WindowCornerPreference));
+        Assert.True(window.Capabilities.HasFlag(WindowCapabilities.WindowFrameCustomization));
+        Assert.True(window.Capabilities.HasFlag(WindowCapabilities.WindowThemeOverride));
+        Assert.Equal(WindowCornerPreference.RoundSmall, window.CornerPreference);
+        Assert.Equal(WindowTheme.Dark, window.Theme);
+        Assert.Equal(border, window.BorderColor);
+        Assert.Equal(caption, window.TitleBarColor);
+        Assert.Equal(captionText, window.TitleBarTextColor);
+
+        Assert.True(window.SetCornerPreference(WindowCornerPreference.None));
+        Assert.True(window.SetTheme(WindowTheme.Light));
+        Assert.True(window.SetBorderColor(Color.Transparent));
+        Assert.True(window.SetTitleBarColor(null));
+        Assert.True(window.SetTitleBarTextColor(Color.White));
+
+        Assert.Equal(WindowCornerPreference.None, window.CornerPreference);
+        Assert.Equal(WindowTheme.Light, window.Theme);
+        Assert.Equal(Color.Transparent, window.BorderColor);
+        Assert.Null(window.TitleBarColor);
+        Assert.Equal(Color.White, window.TitleBarTextColor);
+
+        // 模拟不支持自定义圆角/边框/主题的受限平台
+        window.SimulatedCapabilities &= ~(WindowCapabilities.WindowCornerPreference
+            | WindowCapabilities.WindowFrameCustomization
+            | WindowCapabilities.WindowThemeOverride);
+        Assert.False(window.SetCornerPreference(WindowCornerPreference.Round));
+        Assert.False(window.SetTheme(WindowTheme.Dark));
+        Assert.False(window.SetBorderColor(Color.Black));
+        Assert.False(window.SetTitleBarColor(Color.Black));
+        Assert.False(window.SetTitleBarTextColor(Color.Black));
+        Assert.Equal(WindowCornerPreference.None, window.CornerPreference);
+        Assert.Equal(WindowTheme.Light, window.Theme);
+        Assert.Equal(Color.Transparent, window.BorderColor);
     }
 }

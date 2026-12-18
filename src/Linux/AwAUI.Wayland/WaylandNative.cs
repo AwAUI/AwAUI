@@ -385,6 +385,7 @@ internal static unsafe class WaylandNative
     // xdg_surface
     public const uint XDG_SURFACE_DESTROY = 0;
     public const uint XDG_SURFACE_GET_TOPLEVEL = 1;
+    public const uint XDG_SURFACE_SET_WINDOW_GEOMETRY = 3;
     public const uint XDG_SURFACE_ACK_CONFIGURE = 4;
 
     // xdg_toplevel
@@ -447,6 +448,27 @@ internal static unsafe class WaylandNative
 
     // zwp_pointer_gesture_swipe_v1 / pinch_v1 / hold_v1
     public const uint ZWP_POINTER_GESTURE_DESTROY = 0;
+
+    // ext_background_effect_manager_v1 / ext_background_effect_surface_v1 (wayland-protocols staging 2025)
+    public const uint EXT_BACKGROUND_EFFECT_MANAGER_V1_DESTROY = 0;
+    public const uint EXT_BACKGROUND_EFFECT_MANAGER_V1_GET_BACKGROUND_EFFECT = 1;
+    public const uint EXT_BACKGROUND_EFFECT_SURFACE_V1_DESTROY = 0;
+    public const uint EXT_BACKGROUND_EFFECT_SURFACE_V1_SET_BLUR_REGION = 1;
+
+    // org_kde_kwin_blur_manager / org_kde_kwin_blur (KDE KWin fallback)
+    public const uint ORG_KDE_KWIN_BLUR_MANAGER_CREATE = 0;
+    public const uint ORG_KDE_KWIN_BLUR_MANAGER_UNSET = 1;
+    public const uint ORG_KDE_KWIN_BLUR_COMMIT = 0;
+    public const uint ORG_KDE_KWIN_BLUR_SET_REGION = 1;
+    public const uint ORG_KDE_KWIN_BLUR_RELEASE = 2;
+
+    // xdg_toplevel_icon_manager_v1 / xdg_toplevel_icon_v1
+    public const uint XDG_TOPLEVEL_ICON_MANAGER_V1_DESTROY = 0;
+    public const uint XDG_TOPLEVEL_ICON_MANAGER_V1_CREATE_ICON = 1;
+    public const uint XDG_TOPLEVEL_ICON_MANAGER_V1_SET_ICON = 2;
+    public const uint XDG_TOPLEVEL_ICON_V1_DESTROY = 0;
+    public const uint XDG_TOPLEVEL_ICON_V1_SET_NAME = 1;
+    public const uint XDG_TOPLEVEL_ICON_V1_ADD_BUFFER = 2;
 
     // ---------------------------------------------------------------- Marshal helpers
 
@@ -617,6 +639,12 @@ internal static unsafe class WlProtocols
     public static readonly WlInterface* ZwpPointerGestureSwipeV1;
     public static readonly WlInterface* ZwpPointerGesturePinchV1;
     public static readonly WlInterface* ZwpPointerGestureHoldV1;
+    public static readonly WlInterface* ExtBackgroundEffectManagerV1;
+    public static readonly WlInterface* ExtBackgroundEffectSurfaceV1;
+    public static readonly WlInterface* OrgKdeKwinBlurManager;
+    public static readonly WlInterface* OrgKdeKwinBlur;
+    public static readonly WlInterface* XdgToplevelIconManagerV1;
+    public static readonly WlInterface* XdgToplevelIconV1;
 
     static WlProtocols()
     {
@@ -656,6 +684,12 @@ internal static unsafe class WlProtocols
         ZwpPointerGestureSwipeV1 = AllocInterface("zwp_pointer_gesture_swipe_v1", 3);
         ZwpPointerGesturePinchV1 = AllocInterface("zwp_pointer_gesture_pinch_v1", 3);
         ZwpPointerGestureHoldV1 = AllocInterface("zwp_pointer_gesture_hold_v1", 3);
+        ExtBackgroundEffectManagerV1 = AllocInterface("ext_background_effect_manager_v1", 1);
+        ExtBackgroundEffectSurfaceV1 = AllocInterface("ext_background_effect_surface_v1", 1);
+        OrgKdeKwinBlurManager = AllocInterface("org_kde_kwin_blur_manager", 1);
+        OrgKdeKwinBlur = AllocInterface("org_kde_kwin_blur", 1);
+        XdgToplevelIconManagerV1 = AllocInterface("xdg_toplevel_icon_manager_v1", 1);
+        XdgToplevelIconV1 = AllocInterface("xdg_toplevel_icon_v1", 1);
 
         // Populate methods/events needed by libwayland-client for new_id & object signature verification.
         SetMethods(WlRegistry, ("bind", "usun", new[] { null, null, null, (WlInterface*)null }));
@@ -900,6 +934,32 @@ internal static unsafe class WlProtocols
         SetEvents(ZwpPointerGestureHoldV1,
             ("begin", "uuou", new[] { null, null, WlSurface, null }),
             ("end", "uui", null));
+
+        SetMethods(ExtBackgroundEffectManagerV1,
+            ("destroy", "", null),
+            ("get_background_effect", "no", new[] { ExtBackgroundEffectSurfaceV1, WlSurface }));
+        SetEvents(ExtBackgroundEffectManagerV1, ("capabilities", "u", null));
+        SetMethods(ExtBackgroundEffectSurfaceV1,
+            ("destroy", "", null),
+            ("set_blur_region", "?o", new[] { WlRegion }));
+
+        SetMethods(OrgKdeKwinBlurManager,
+            ("create", "no", new[] { OrgKdeKwinBlur, WlSurface }),
+            ("unset", "o", new[] { WlSurface }));
+        SetMethods(OrgKdeKwinBlur,
+            ("commit", "", null),
+            ("set_region", "?o", new[] { WlRegion }),
+            ("release", "", null));
+
+        SetMethods(XdgToplevelIconManagerV1,
+            ("destroy", "", null),
+            ("create_icon", "n", new[] { XdgToplevelIconV1 }),
+            ("set_icon", "o?o", new[] { XdgToplevel, XdgToplevelIconV1 }));
+        SetEvents(XdgToplevelIconManagerV1, ("icon_size", "i", null), ("done", "", null));
+        SetMethods(XdgToplevelIconV1,
+            ("destroy", "", null),
+            ("set_name", "s", null),
+            ("add_buffer", "oi", new[] { WlBuffer, null }));
         SetMethods(XdgActivationTokenV1,
             ("set_serial", "uo", new[] { null, WlSeat }),
             ("set_app_id", "s", null),

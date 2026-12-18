@@ -33,12 +33,21 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     readonly Win32LcdText? _lcdText;
     LcdPixelGeometry _lcdPixelGeometry;
     WindowBackdrop _backdrop;
+    WindowCornerPreference _cornerPreference;
+    WindowTheme _theme;
+    Color? _borderColor;
+    Color? _titleBarColor;
+    Color? _titleBarTextColor;
     bool _resizable;
     bool _inBorderlessResize;
     int _lastCornerPreference = -1;
     int _lastDarkMode = -1;
     bool _dwmFrameExtended;
     bool _hasAppliedBackdrop;
+    bool _hasAppliedCornerPreference;
+    bool _hasAppliedBorderColor;
+    bool _hasAppliedTitleBarColor;
+    bool _hasAppliedTitleBarTextColor;
     bool _ncTracking;
     readonly WindowState _initialState;
     readonly bool _topmost;
@@ -129,6 +138,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         _transparentBackground = options.TransparentBackground;
         if (options.TextAntialiasing == TextAntialiasingMode.Auto) _lcdText = new Win32LcdText();
         _backdrop = WindowBackdrop.None;
+        _cornerPreference = WindowCornerPreference.Default;
+        _theme = WindowTheme.System;
         _resizable = options.Resizable;
         _style = Win32WindowChromeLogic.ComputeWindowStyle(options.Decorations, options.Resizable);
         uint exStyle = borderless ? WS_EX_APPWINDOW : 0;
@@ -169,8 +180,32 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (hwnd == IntPtr.Zero)
             throw new InvalidOperationException($"CreateWindowExW failed, error {Marshal.GetLastWin32Error()}.");
         _hwnd = hwnd;
-        ApplyBorderlessCornerPreference(_initialState);
-        ApplyDwmDarkMode();
+        if (options.CornerPreference != WindowCornerPreference.Default && IsWindows11)
+        {
+            _cornerPreference = options.CornerPreference;
+            if (!ApplyCornerPreference(_initialState))
+                _cornerPreference = WindowCornerPreference.Default;
+        }
+        else
+        {
+            _ = ApplyCornerPreference(_initialState);
+        }
+        if (options.Theme != WindowTheme.System && SupportsImmersiveDarkMode)
+        {
+            _theme = options.Theme;
+            if (!ApplyDwmDarkMode())
+                _theme = WindowTheme.System;
+        }
+        else
+        {
+            _ = ApplyDwmDarkMode();
+        }
+        if (options.BorderColor is { } borderColor)
+            _ = ApplyBorderColorCore(borderColor);
+        if (options.TitleBarColor is { } titleBarColor)
+            _ = ApplyTitleBarColorCore(titleBarColor);
+        if (options.TitleBarTextColor is { } titleBarTextColor)
+            _ = ApplyTitleBarTextColorCore(titleBarTextColor);
         if (options.Backdrop != WindowBackdrop.None)
             _ = ApplyBackdropCore(options.Backdrop);
         else
@@ -333,6 +368,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     public override Thickness SafeAreaInsets => Thickness.Zero;
 
+    public override bool UsesClientSideDecorations => _decorations != WindowDecorations.System;
+
     public override WindowBackdrop Backdrop => _backdrop;
 
     public override bool SetBackdrop(WindowBackdrop backdrop)
@@ -340,7 +377,9 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (_closed || _hwnd == IntPtr.Zero) return false;
         if (!_platform.Dispatcher.CheckAccess())
         {
-            if (backdrop != WindowBackdrop.None && !SupportsSystemBackdrop) return false;
+            if (backdrop != WindowBackdrop.None
+                && Win32WindowChromeLogic.ResolveBackdropMechanism(backdrop, SupportsSystemBackdropType, SupportsLegacyMica) == Win32BackdropMechanism.Unsupported)
+                return false;
             _platform.Dispatcher.Post(() => SetBackdrop(backdrop));
             return true;
         }
@@ -349,6 +388,96 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         RefreshLcdText(refreshSettings: true);
         RequestFrame();
         return true;
+    }
+
+    public override WindowCornerPreference CornerPreference => _cornerPreference;
+
+    public override bool SetCornerPreference(WindowCornerPreference preference)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        if (!IsWindows11 && preference != WindowCornerPreference.Default) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetCornerPreference(preference));
+            return true;
+        }
+        if (_cornerPreference == preference) return true;
+        var previous = _cornerPreference;
+        _cornerPreference = preference;
+        if (!ApplyCornerPreference(WindowState))
+        {
+            _cornerPreference = previous;
+            return false;
+        }
+        return true;
+    }
+
+    public override WindowTheme Theme => _theme;
+
+    public override bool SetTheme(WindowTheme theme)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        if (!SupportsImmersiveDarkMode && theme != WindowTheme.System) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetTheme(theme));
+            return true;
+        }
+        if (_theme == theme) return true;
+        var previous = _theme;
+        _theme = theme;
+        if (!ApplyDwmDarkMode(refreshFrame: true) && theme != WindowTheme.System)
+        {
+            _theme = previous;
+            return false;
+        }
+        RequestFrame();
+        return true;
+    }
+
+    public override Color? BorderColor => _borderColor;
+
+    public override bool SetBorderColor(Color? color)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        if (!IsWindows11 && color is not null) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetBorderColor(color));
+            return true;
+        }
+        if (_borderColor == color) return true;
+        return ApplyBorderColorCore(color);
+    }
+
+    public override Color? TitleBarColor => _titleBarColor;
+
+    public override bool SetTitleBarColor(Color? color)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        if (!IsWindows11 && color is not null) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetTitleBarColor(color));
+            return true;
+        }
+        if (_titleBarColor == color) return true;
+        return ApplyTitleBarColorCore(color);
+    }
+
+    public override Color? TitleBarTextColor => _titleBarTextColor;
+
+    public override bool SetTitleBarTextColor(Color? color)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        if (!IsWindows11 && color is not null) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetTitleBarTextColor(color));
+            return true;
+        }
+        if (_titleBarTextColor == color) return true;
+        return ApplyTitleBarTextColorCore(color);
     }
 
     void RefreshLcdText(bool refreshSettings = false)
@@ -362,7 +491,10 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     }
 
     static bool IsWindows11 => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
-    static bool SupportsSystemBackdrop => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621);
+    static bool SupportsSystemBackdropType => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621);
+    static bool SupportsLegacyMica => IsWindows11 && !SupportsSystemBackdropType;
+    static bool SupportsSystemBackdrop => IsWindows11;
+    static bool SupportsImmersiveDarkMode => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 18362);
     static bool SupportsDirectComposition => OperatingSystem.IsWindowsVersionAtLeast(10, 0);
 
     public override bool ShowSystemMenu(Point? clientPosition = null)
@@ -478,7 +610,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (monitor != IntPtr.Zero && User32.GetMonitorInfoW(monitor, &info) != 0) bounds = info.rcMonitor;
 
         _fullScreen = true;
-        ApplyBorderlessCornerPreference(AwAUI.Platform.WindowState.FullScreen);
+        ApplyCornerPreference(AwAUI.Platform.WindowState.FullScreen);
         User32.SetWindowPos(_hwnd, HWND_TOP, bounds.Left, bounds.Top, bounds.Width, bounds.Height,
             SWP_FRAMECHANGED | SWP_NOACTIVATE);
         UpdateClientSize();
@@ -491,7 +623,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (!_fullScreen || _closed) return;
         _fullScreen = false;
         SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(_savedStyle));
-        ApplyBorderlessCornerPreference(WindowState);
+        ApplyCornerPreference(WindowState);
         User32.SetWindowPos(_hwnd, IntPtr.Zero, _savedRect.Left, _savedRect.Top, _savedRect.Width, _savedRect.Height,
             SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         UpdateClientSize();
@@ -952,7 +1084,9 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         | WindowCapabilities.NativeCaptionHitTest
         | WindowCapabilities.ExtendedClientArea
         | (SupportsDirectComposition ? WindowCapabilities.TransparentBackground : WindowCapabilities.None)
-        | (SupportsSystemBackdrop ? WindowCapabilities.SystemBackdrop : WindowCapabilities.None);
+        | (SupportsSystemBackdrop ? WindowCapabilities.SystemBackdrop : WindowCapabilities.None)
+        | (IsWindows11 ? WindowCapabilities.WindowCornerPreference | WindowCapabilities.WindowFrameCustomization : WindowCapabilities.None)
+        | (SupportsImmersiveDarkMode ? WindowCapabilities.WindowThemeOverride : WindowCapabilities.None);
 
     public override void SetModalBlocked(bool blocked)
     {
@@ -1313,41 +1447,122 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     /// <summary>无边框顶层窗口在 Windows 11 下的 DWM 圆角偏好：正常态圆角，最大化/全屏还原直角。</summary>
     internal static int ResolveBorderlessCornerPreference(AwAUI.Platform.WindowState state) =>
-        state is AwAUI.Platform.WindowState.Maximized or AwAUI.Platform.WindowState.FullScreen
-            ? DWMWCP_DONOTROUND
-            : DWMWCP_ROUND;
+        Win32WindowChromeLogic.ResolveCornerPreference(WindowCornerPreference.Default, borderless: true, state);
 
     /// <summary>
-    /// Windows 11 下对无边框（WS_POPUP）窗口显式请求 DWM 原生圆角与阴影；
-    /// 最大化或全屏时切回直角。Windows 10 不支持该属性时静默忽略。
+    /// Windows 11 下应用 <c>DWMWA_WINDOW_CORNER_PREFERENCE</c>：
+    /// 无边框（WS_POPUP）默认自动在正常态启用圆角、最大化/全屏切回直角；
+    /// 任意窗口均可通过 <see cref="CornerPreference"/> 显式指定直角 / 标准圆角 / 小圆角。Windows 10 不支持时静默忽略。
     /// </summary>
-    void ApplyBorderlessCornerPreference(AwAUI.Platform.WindowState state)
+    bool ApplyCornerPreference(AwAUI.Platform.WindowState state)
     {
-        if (!_borderless || _closed || _hwnd == IntPtr.Zero) return;
-        int preference = ResolveBorderlessCornerPreference(state);
-        if (preference == _lastCornerPreference) return;
-        _lastCornerPreference = preference;
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        int preference = Win32WindowChromeLogic.ResolveCornerPreference(_cornerPreference, _borderless, state);
+        if (!_borderless && _cornerPreference == WindowCornerPreference.Default && !_hasAppliedCornerPreference)
+            return true;
+        if (preference == _lastCornerPreference) return true;
         try
         {
-            _ = Dwmapi.DwmSetWindowAttribute(_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &preference, (uint)sizeof(int));
+            int hr = Dwmapi.DwmSetWindowAttribute(_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &preference, (uint)sizeof(int));
+            if (hr < 0 && _cornerPreference != WindowCornerPreference.Default)
+                return false;
+            _lastCornerPreference = preference;
+            _hasAppliedCornerPreference = true;
+            return true;
         }
-        catch (DllNotFoundException) { }
-        catch (EntryPointNotFoundException) { }
+        catch (DllNotFoundException) { return false; }
+        catch (EntryPointNotFoundException) { return false; }
     }
 
-    /// <summary>同步沉浸式暗色模式属性（DWMWA_USE_IMMERSIVE_DARK_MODE），使系统标题栏与 Mica/Acrylic 材质跟随暗色主题。</summary>
-    void ApplyDwmDarkMode()
+    /// <summary>同步沉浸式暗色模式属性（DWMWA_USE_IMMERSIVE_DARK_MODE），使系统标题栏与 Mica/Acrylic 材质跟随窗口主题或系统深浅色。</summary>
+    bool ApplyDwmDarkMode(bool refreshFrame = false)
     {
-        if (_closed || _hwnd == IntPtr.Zero) return;
-        int dark = _platform.AppearancePreference.PrefersDark ? 1 : 0;
-        if (dark == _lastDarkMode) return;
-        _lastDarkMode = dark;
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        int dark = Win32WindowChromeLogic.ResolveEffectiveDarkMode(_theme, _platform.AppearancePreference.PrefersDark) ? 1 : 0;
+        if (dark == _lastDarkMode) return true;
         try
         {
-            _ = Dwmapi.DwmSetWindowAttribute(_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, (uint)sizeof(int));
+            int hr = Dwmapi.DwmSetWindowAttribute(_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, (uint)sizeof(int));
+            if (hr < 0)
+                hr = Dwmapi.DwmSetWindowAttribute(_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1, &dark, (uint)sizeof(int));
+            if (hr < 0)
+                return false;
+            _lastDarkMode = dark;
+            if (refreshFrame && _decorations == WindowDecorations.System)
+            {
+                User32.SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+            return true;
         }
-        catch (DllNotFoundException) { }
-        catch (EntryPointNotFoundException) { }
+        catch (DllNotFoundException) { return false; }
+        catch (EntryPointNotFoundException) { return false; }
+    }
+
+    bool ApplyBorderColorCore(Color? color)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        if (!IsWindows11 && color is not null) return false;
+        if (color is null && !_hasAppliedBorderColor)
+        {
+            _borderColor = null;
+            return true;
+        }
+        uint colorRef = Win32WindowChromeLogic.ToDwmColorRef(color, allowNone: true);
+        try
+        {
+            int hr = Dwmapi.DwmSetWindowAttribute(_hwnd, DWMWA_BORDER_COLOR, &colorRef, (uint)sizeof(uint));
+            if (hr < 0 && color is not null) return false;
+            _hasAppliedBorderColor = true;
+            _borderColor = color;
+            return true;
+        }
+        catch (DllNotFoundException) { return false; }
+        catch (EntryPointNotFoundException) { return false; }
+    }
+
+    bool ApplyTitleBarColorCore(Color? color)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        if (!IsWindows11 && color is not null) return false;
+        if (color is null && !_hasAppliedTitleBarColor)
+        {
+            _titleBarColor = null;
+            return true;
+        }
+        uint colorRef = Win32WindowChromeLogic.ToDwmColorRef(color, allowNone: false);
+        try
+        {
+            int hr = Dwmapi.DwmSetWindowAttribute(_hwnd, DWMWA_CAPTION_COLOR, &colorRef, (uint)sizeof(uint));
+            if (hr < 0 && color is not null) return false;
+            _hasAppliedTitleBarColor = true;
+            _titleBarColor = color;
+            return true;
+        }
+        catch (DllNotFoundException) { return false; }
+        catch (EntryPointNotFoundException) { return false; }
+    }
+
+    bool ApplyTitleBarTextColorCore(Color? color)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        if (!IsWindows11 && color is not null) return false;
+        if (color is null && !_hasAppliedTitleBarTextColor)
+        {
+            _titleBarTextColor = null;
+            return true;
+        }
+        uint colorRef = Win32WindowChromeLogic.ToDwmColorRef(color, allowNone: false);
+        try
+        {
+            int hr = Dwmapi.DwmSetWindowAttribute(_hwnd, DWMWA_TEXT_COLOR, &colorRef, (uint)sizeof(uint));
+            if (hr < 0 && color is not null) return false;
+            _hasAppliedTitleBarTextColor = true;
+            _titleBarTextColor = color;
+            return true;
+        }
+        catch (DllNotFoundException) { return false; }
+        catch (EntryPointNotFoundException) { return false; }
     }
 
     /// <summary>同步 DWM 扩展框架边距；从玻璃/材质切回普通不透明窗口时恢复零边距。</summary>
@@ -1367,11 +1582,12 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         catch (EntryPointNotFoundException) { }
     }
 
-    /// <summary>配置 Windows 11 系统背景材质（DWMWA_SYSTEMBACKDROP_TYPE）并同步 DWM 扩展框架边距与暗色模式。</summary>
+    /// <summary>配置 Windows 11 系统背景材质（22H2+ <c>DWMWA_SYSTEMBACKDROP_TYPE</c> / 21H2 <c>DWMWA_MICA_EFFECT</c>）并同步 DWM 扩展框架边距与暗色模式。</summary>
     bool ApplyBackdropCore(WindowBackdrop backdrop)
     {
         if (_closed || _hwnd == IntPtr.Zero) return false;
-        if (backdrop != WindowBackdrop.None && !SupportsSystemBackdrop) return false;
+        var mechanism = Win32WindowChromeLogic.ResolveBackdropMechanism(backdrop, SupportsSystemBackdropType, SupportsLegacyMica);
+        if (backdrop != WindowBackdrop.None && mechanism == Win32BackdropMechanism.Unsupported) return false;
         if (backdrop == WindowBackdrop.None && !_hasAppliedBackdrop)
         {
             _backdrop = WindowBackdrop.None;
@@ -1380,10 +1596,23 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         }
 
         ApplyDwmDarkMode();
-        int backdropType = Win32WindowChromeLogic.ResolveSystemBackdropType(backdrop);
         try
         {
-            int hr = Dwmapi.DwmSetWindowAttribute(_hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdropType, (uint)sizeof(int));
+            int hr;
+            if (mechanism == Win32BackdropMechanism.SystemBackdropType)
+            {
+                int backdropType = Win32WindowChromeLogic.ResolveSystemBackdropType(backdrop);
+                hr = Dwmapi.DwmSetWindowAttribute(_hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdropType, (uint)sizeof(int));
+            }
+            else if (mechanism == Win32BackdropMechanism.LegacyMicaEffect)
+            {
+                int enable = backdrop != WindowBackdrop.None ? 1 : 0;
+                hr = Dwmapi.DwmSetWindowAttribute(_hwnd, DWMWA_MICA_EFFECT, &enable, (uint)sizeof(int));
+            }
+            else
+            {
+                return false;
+            }
             if (hr < 0 && backdrop != WindowBackdrop.None) return false;
             _hasAppliedBackdrop = true;
             _backdrop = backdrop;
@@ -1557,7 +1786,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     {
         if (_closed || _hwnd == IntPtr.Zero) return;
         var state = WindowState;
-        ApplyBorderlessCornerPreference(state);
+        ApplyCornerPreference(state);
         if (state == _lastReportedState) return;
         _lastReportedState = state;
         (Events as IWindowStateEvents)?.OnWindowStateChanged(state);
@@ -1753,8 +1982,15 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 break;
 
             case WM_DWMCOMPOSITIONCHANGED:
+                _lastDarkMode = -1;
+                _lastCornerPreference = -1;
+                ApplyCornerPreference(WindowState);
                 ApplyDwmDarkMode();
-                ApplyDwmFrameMargins();
+                if (_hasAppliedBorderColor) _ = ApplyBorderColorCore(_borderColor);
+                if (_hasAppliedTitleBarColor) _ = ApplyTitleBarColorCore(_titleBarColor);
+                if (_hasAppliedTitleBarTextColor) _ = ApplyTitleBarTextColorCore(_titleBarTextColor);
+                if (_backdrop != WindowBackdrop.None) _ = ApplyBackdropCore(_backdrop);
+                else ApplyDwmFrameMargins();
                 break;
 
             case WM_ERASEBKGND:
@@ -1938,7 +2174,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             case WM_SETTINGCHANGE:
                 // 外观（ImmersiveColorSet）、辅助功能与滚轮行数等系统设置变化
                 _platform.RefreshPreferences();
-                ApplyDwmDarkMode();
+                ApplyDwmDarkMode(refreshFrame: _theme == WindowTheme.System);
                 _platform.SettingsOrNull?.Refresh();
                 if ((uint)(long)wParam is SPI_SETWHEELSCROLLLINES or SPI_SETWHEELSCROLLCHARS) _wheelSettingsRead = false;
                 if ((uint)(long)wParam == SPI_SETWORKAREA) _platform.RefreshScreens();
@@ -1960,7 +2196,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
             case WM_THEMECHANGED:
                 _platform.RefreshPreferences();
-                ApplyDwmDarkMode();
+                ApplyDwmDarkMode(refreshFrame: _theme == WindowTheme.System);
                 break;
 
             case WM_CAPTURECHANGED:

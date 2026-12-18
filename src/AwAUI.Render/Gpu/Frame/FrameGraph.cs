@@ -100,6 +100,12 @@ internal sealed class FrameGraph
     /// <summary>本帧所有图层目标（诊断用）。</summary>
     public List<FrameTarget> Layers { get; } = new();
 
+    /// <summary>本帧录制的 <see cref="DstCopyFrameOp"/> 数量（为 0 时编码器可跳过整帧扫描）。</summary>
+    public int DstCopyOpCount => _dstCopyOpUsed;
+
+    /// <summary>本帧录制的 <see cref="RenderLayerFrameOp"/> 数量（为 0 时编码器可跳过离屏层前置提升扫描）。</summary>
+    public int RenderLayerOpCount => _renderLayerOpUsed;
+
     /// <summary>本帧引用的零拷贝外部 GPU 表面（编码前 Acquire、编码后 Release、提交后 NotifyConsumed）。</summary>
     public List<ExternalSurfaceRef> ExternalSurfaces { get; } = new();
 

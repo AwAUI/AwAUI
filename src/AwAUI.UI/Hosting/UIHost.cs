@@ -108,7 +108,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             && window.Capabilities.HasFlag(WindowCapabilities.TransparentBackground);
         if (_transparentSupported || window.Backdrop != WindowBackdrop.None)
             _clearColor = Color.Transparent;
-        _defaultHitTestBridgeEnabled = windowOptions is not null && windowOptions.Decorations != WindowDecorations.System;
+        _defaultHitTestBridgeEnabled = window.UsesClientSideDecorations
+            || (windowOptions is not null && windowOptions.Decorations != WindowDecorations.System);
         Root = new UIRoot(dispatcher);
         Root.Host = this;
         // 窗口宿主默认启用 32 MiB 有界 LRU 图片空闲保留池，避免虚拟列表滚动与 Tab 切换反复解码。
@@ -217,6 +218,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     /// <summary>扩展客户区模式下原生标题栏/系统按钮避让区变化（逻辑像素，design/58）。</summary>
     public event Action<Thickness>? TitleBarInsetsChanged;
 
+    /// <summary>窗口客户端自绘装饰（CSD）状态变化（例如 Wayland 合成器动态切换 SSD/CSD，design/58）。</summary>
+    public event Action<bool>? ClientSideDecorationsChanged;
+
     /// <summary>平台关闭请求（标题栏关闭按钮、Alt+F4）：返回 false 取消。由 <see cref="Window"/> 设置。</summary>
     internal Func<bool>? CloseRequested { get; set; }
 
@@ -247,7 +251,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     readonly ISoftwareLcdTextSurface? _softwareLcdTextSurface;
     LcdPixelGeometry _softwareLcdGeometry;
     readonly bool _transparentSupported;
-    readonly bool _defaultHitTestBridgeEnabled;
+    bool _defaultHitTestBridgeEnabled;
     bool? _partialRaster;
     bool _hasExplicitRootFontScale;
     Color _clearColor = Color.White;
@@ -1445,6 +1449,28 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     void IWindowLifecycleEvents.OnTitleBarInsetsChanged(Thickness insets)
     {
         TitleBarInsetsChanged?.Invoke(insets);
+        RequestFrame();
+    }
+
+    void IWindowLifecycleEvents.OnClientSideDecorationsChanged(bool usesClientSideDecorations)
+    {
+        if (_disposed) return;
+        _defaultHitTestBridgeEnabled = usesClientSideDecorations;
+        if (usesClientSideDecorations)
+        {
+            if (_nonClientHitTestBridge is null && _window.NonClientHitTest is null)
+            {
+                _nonClientHitTestBridge = ResolveNonClientHitTest;
+                _window.NonClientHitTest = _nonClientHitTestBridge;
+            }
+        }
+        else if (_userNonClientHitTest is null && _nonClientHitTestBridge is not null)
+        {
+            if (ReferenceEquals(_window.NonClientHitTest, _nonClientHitTestBridge))
+                _window.NonClientHitTest = null;
+            _nonClientHitTestBridge = null;
+        }
+        ClientSideDecorationsChanged?.Invoke(usesClientSideDecorations);
         RequestFrame();
     }
 

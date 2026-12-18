@@ -2294,14 +2294,67 @@ internal sealed partial class FrameRecorder
         }
         var clip = _state.Clip;
         if (clip.IsEmpty) return;
-        var dev = shape.Rect.TransformBounds(ctm);
-        var area = PixelRect.RoundOut(dev).Intersect(clip.Bounds);
-        if (area.IsEmpty) return;
+
+        float sx = ctm.M11, sy = ctm.M22, tx = ctm.M31, ty = ctm.M32;
+        var r = shape.Rect;
+        float dl = r.Left * sx + tx;
+        float dt = r.Top * sy + ty;
+        float dr = r.Right * sx + tx;
+        float db = r.Bottom * sy + ty;
+        var cb = clip.Bounds;
+        int ax0 = Math.Max((int)MathF.Floor(dl), cb.X);
+        int ay0 = Math.Max((int)MathF.Floor(dt), cb.Y);
+        int ax1 = Math.Min((int)MathF.Ceiling(dr), cb.Right);
+        int ay1 = Math.Min((int)MathF.Ceiling(db), cb.Bottom);
+        if (ax1 <= ax0 || ay1 <= ay0) return;
+
+        // 快路径：纯色 SrcOver 正缩放平移圆角矩形（卡片、按钮、输入框、标签、弹窗背景），
+        // 跳过 4 角矩阵变换、176B 栈拷贝、通用 SetPaint 与全窗回看扫描，直接就地写入并紧邻追加到尾批。
+        if (brush is null && paint.BlendMode == BlendMode.SrcOver
+            && !clip.HasMask && _cachedBackdropTarget is null)
+        {
+            var solid = GradientLuts.Premultiply(paint.Color);
+            if (_state.Opacity < 1f) solid *= _state.Opacity;
+            if (solid.W <= 0f) return;
+
+            ref var dst = ref _graph.ReserveZeroed(out int idx);
+            dst.Bounds = new Vector4(ax0, ay0, ax1, ay1);
+            dst.Shape = new Vector4(dl, dt, dr, db);
+            dst.RadiiX = new Vector4(shape.TopLeft.Width, shape.TopRight.Width, shape.BottomRight.Width, shape.BottomLeft.Width) * sx;
+            dst.RadiiY = new Vector4(shape.TopLeft.Height, shape.TopRight.Height, shape.BottomRight.Height, shape.BottomLeft.Height) * sy;
+            dst.Color = solid;
+            dst.Kinds.Shape = QuadShape.RoundRect;
+            dst.Kinds.Paint = aa ? QuadPaint.Solid : (QuadPaint.Solid | QuadPaint.Aliased);
+            if (clip.ShapeIndex >= 0) dst.Clip.W = clip.ShapeIndex + 1;
+
+            var areaFast = new PixelRect(ax0, ay0, ax1 - ax0, ay1 - ay0);
+            _instancePixels += (long)areaFast.Width * areaFast.Height;
+            var pipeline = _supportsSpecializedPipelines ? GpuPipelineKind.QuadFast : GpuPipelineKind.Quad;
+            var ops = _target.Ops;
+            if (ops.Count > 0 && ops[ops.Count - 1] is DrawFrameOp tail
+                && tail.Last == idx - 1
+                && tail.CopyOp is null
+                && tail.Pipeline == pipeline
+                && tail.Blend == GpuBlendState.PremultipliedOver
+                && tail.Coverage.IsEmpty
+                && tail.Lut.IsEmpty
+                && tail.Clip is null)
+            {
+                _graph.AppendContiguousToDrawOp(tail, idx, areaFast);
+                return;
+            }
+            if (TryMergeLookback(ops, idx, areaFast, default, default, null, GpuBlendState.PremultipliedOver, pipeline))
+                return;
+            ops.Add(_graph.RentDrawOp(idx, 1, default, default, null, GpuBlendState.PremultipliedOver, null, pipeline, areaFast));
+            return;
+        }
+
+        var area = new PixelRect(ax0, ay0, ax1 - ax0, ay1 - ay0);
         var q = new GpuQuadInstance();
         if (!SetPaint(ref q, paint, brush, out var lut, out var mode)) return;
         q.Bounds = Box(area);
-        q.Shape = Box(dev);
-        SetRadii(ref q, shape, ctm.M11, ctm.M22);
+        q.Shape = new Vector4(dl, dt, dr, db);
+        SetRadii(ref q, shape, sx, sy);
         q.Kinds.Shape = QuadShape.RoundRect;
         if (!aa) q.Kinds.Paint |= QuadPaint.Aliased;
         Emit(ref q, default, lut, mode, clip);
@@ -2374,23 +2427,92 @@ internal sealed partial class FrameRecorder
         var clip = _state.Clip;
         if (clip.IsEmpty) return;
         var ctm = _state.Ctm;
-        var devOuter = outer.TransformBounds(ctm);
-        var devInner = inner.TransformBounds(ctm);
-        var area = PixelRect.RoundOut(devOuter).Intersect(clip.Bounds);
-        if (area.IsEmpty) return;
+        float sx = ctm.M11, sy = ctm.M22, tx = ctm.M31, ty = ctm.M32;
+        float ol = outer.Left * sx + tx, ot = outer.Top * sy + ty, or = outer.Right * sx + tx, ob = outer.Bottom * sy + ty;
+        var cb = clip.Bounds;
+        int ax0 = Math.Max((int)MathF.Floor(ol), cb.X);
+        int ay0 = Math.Max((int)MathF.Floor(ot), cb.Y);
+        int ax1 = Math.Min((int)MathF.Ceiling(or), cb.Right);
+        int ay1 = Math.Min((int)MathF.Ceiling(ob), cb.Bottom);
+        if (ax1 <= ax0 || ay1 <= ay0) return;
+
+        float il = inner.Left * sx + tx, it = inner.Top * sy + ty, ir = inner.Right * sx + tx, ib = inner.Bottom * sy + ty;
+        var area = new PixelRect(ax0, ay0, ax1 - ax0, ay1 - ay0);
+        var devInner = Rect.FromLTRB(il, it, ir, ib);
+        var rx = radiiX * sx;
+        var ry = radiiY * sy;
+
+        // 快路径：纯色 SrcOver 无掩码且无需拆条带时直接就地写入实例槽，跳过 176B 栈拷贝与通用 SetPaint/Emit。
+        if (brush is null && paint.BlendMode == BlendMode.SrcOver
+            && !clip.HasMask && _cachedBackdropTarget is null)
+        {
+            var solid = GradientLuts.Premultiply(paint.Color);
+            if (_state.Opacity < 1f) solid *= _state.Opacity;
+            if (solid.W <= 0f) return;
+
+            float lw = il - ol, lh = it - ot;
+            var irx = Vector4.Max(rx - new Vector4(lw), Vector4.Zero);
+            var iry = Vector4.Max(ry - new Vector4(lh), Vector4.Zero);
+            int holeL = (int)MathF.Ceiling(il + MathF.Max(irx.X, irx.W)) + 1;
+            int holeR = (int)MathF.Floor(ir - MathF.Max(irx.Y, irx.Z)) - 1;
+            int holeT = (int)MathF.Ceiling(it + MathF.Max(iry.X, iry.Y)) + 1;
+            int holeB = (int)MathF.Floor(ib - MathF.Max(iry.Z, iry.W)) - 1;
+            bool hasLargeHole = false;
+            if (holeR > holeL && holeB > holeT)
+            {
+                int hl = Math.Max(holeL, ax0), ht = Math.Max(holeT, ay0);
+                int hr = Math.Min(holeR, ax1), hb = Math.Min(holeB, ay1);
+                if (hr > hl && hb > ht && (long)(hr - hl) * (hb - ht) >= 4096)
+                    hasLargeHole = true;
+            }
+            if (!hasLargeHole)
+            {
+                ref var dst = ref _graph.ReserveZeroed(out int idx);
+                dst.Bounds = new Vector4(ax0, ay0, ax1, ay1);
+                dst.Shape = new Vector4(ol, ot, or, ob);
+                dst.Texture = new Vector4(il, it, ir, ib);
+                dst.RadiiX = rx;
+                dst.RadiiY = ry;
+                dst.Color = solid;
+                dst.Kinds.Shape = QuadShape.Ring;
+                dst.Kinds.Paint = aa ? QuadPaint.Solid : (QuadPaint.Solid | QuadPaint.Aliased);
+                if (clip.ShapeIndex >= 0) dst.Clip.W = clip.ShapeIndex + 1;
+
+                _instancePixels += (long)area.Width * area.Height;
+                var pipeline = _supportsSpecializedPipelines ? GpuPipelineKind.QuadFast : GpuPipelineKind.Quad;
+                var ops = _target.Ops;
+                if (ops.Count > 0 && ops[ops.Count - 1] is DrawFrameOp tail
+                    && tail.Last == idx - 1
+                    && tail.CopyOp is null
+                    && tail.Pipeline == pipeline
+                    && tail.Blend == GpuBlendState.PremultipliedOver
+                    && tail.Coverage.IsEmpty
+                    && tail.Lut.IsEmpty
+                    && tail.Clip is null)
+                {
+                    _graph.AppendContiguousToDrawOp(tail, idx, area);
+                    return;
+                }
+                if (TryMergeLookback(ops, idx, area, default, default, null, GpuBlendState.PremultipliedOver, pipeline))
+                    return;
+                ops.Add(_graph.RentDrawOp(idx, 1, default, default, null, GpuBlendState.PremultipliedOver, null, pipeline, area));
+                return;
+            }
+        }
+
         var q = new GpuQuadInstance();
         if (!SetPaint(ref q, paint, brush, out var lut, out var mode)) return;
-        q.Shape = Box(devOuter);
-        q.Texture = Box(devInner);
-        q.RadiiX = radiiX * ctm.M11;
-        q.RadiiY = radiiY * ctm.M22;
+        q.Shape = new Vector4(ol, ot, or, ob);
+        q.Texture = new Vector4(il, it, ir, ib);
+        q.RadiiX = rx;
+        q.RadiiY = ry;
         q.Kinds.Shape = QuadShape.Ring;
         if (!aa) q.Kinds.Paint |= QuadPaint.Aliased;
         if (mode == BlendMode.SrcOver)
         {
-            float lw = devInner.Left - devOuter.Left, lh = devInner.Top - devOuter.Top;
-            var irx = Vector4.Max(q.RadiiX - new Vector4(lw), Vector4.Zero);
-            var iry = Vector4.Max(q.RadiiY - new Vector4(lh), Vector4.Zero);
+            float lw = il - ol, lh = it - ot;
+            var irx = Vector4.Max(rx - new Vector4(lw), Vector4.Zero);
+            var iry = Vector4.Max(ry - new Vector4(lh), Vector4.Zero);
             if (TryEmitHollowStrips(ref q, area, devInner, irx, iry, lut, mode, clip)) return;
         }
         q.Bounds = Box(area);

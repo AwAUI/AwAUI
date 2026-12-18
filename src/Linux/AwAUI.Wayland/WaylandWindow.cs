@@ -382,6 +382,10 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
     IntPtr _xdgSurface;
     IntPtr _xdgToplevel;
     IntPtr _decoration;
+    IntPtr _extBackgroundEffectSurface;
+    IntPtr _kdeBlur;
+    IntPtr _toplevelIcon;
+    IntPtr _iconShmBuffer;
     IntPtr _fractionalScale;
     IntPtr _viewport;
     IntPtr _frameCallback;
@@ -389,9 +393,17 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
     IntPtr* _surfaceListener;
     IntPtr* _xdgSurfaceListener;
     IntPtr* _xdgToplevelListener;
+    IntPtr* _decorationListener;
     IntPtr* _fractionalScaleListener;
     IntPtr* _frameCallbackListener;
 
+    readonly WindowDecorations _decorations;
+    readonly bool _transparentBackground;
+    uint _configuredDecorationMode;
+    WindowBackdrop _backdrop;
+    Thickness _frameShadowInsets;
+    bool _hasExplicitWindowGeometry;
+    bool _hasExplicitOpaqueRegion;
     Size _clientSize;
     double _renderScale;
     double _fractionalScaleFactor;
@@ -419,6 +431,8 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
             Math.Max(1, options.Size.Width),
             Math.Max(1, options.Size.Height));
         _renderScale = 1.0;
+        _decorations = options.Decorations;
+        _transparentBackground = options.TransparentBackground;
 
         _selfHandle = GCHandle.Alloc(this);
         IntPtr userData = GCHandle.ToIntPtr(_selfHandle);
@@ -481,6 +495,8 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
                 default, WlArgument.FromPointer(_xdgToplevel));
             if (_decoration != IntPtr.Zero)
             {
+                _decorationListener = AllocTable(1, DecorationConfigureEntry);
+                wl_proxy_add_listener(_decoration, _decorationListener, userData);
                 uint mode = options.Decorations != WindowDecorations.System
                     ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
                     : ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
@@ -509,6 +525,13 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
 
         PixelSize pixelSize = WaylandGeometry.LogicalToPixelSize(_clientSize, _renderScale);
         _surface = new WaylandSurface(_platform.Display, _platform.Shm, _wlSurface, pixelSize, _renderScale);
+
+        if (options.Backdrop != WindowBackdrop.None)
+            _ = ApplyBackdropCore(options.Backdrop, commit: false);
+        else if (_transparentBackground)
+            ClearOpaqueRegion();
+        if (options.Icon is { } icon)
+            ApplyToplevelIcon(icon);
 
         if (options.State != WindowState.Normal)
             SetWindowState(options.State);
@@ -627,6 +650,9 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
         }
         if (_viewport != IntPtr.Zero) { MarshalDestroy(_viewport, WP_VIEWPORT_DESTROY); _viewport = IntPtr.Zero; }
         if (_fractionalScale != IntPtr.Zero) { MarshalDestroy(_fractionalScale, WP_FRACTIONAL_SCALE_V1_DESTROY); _fractionalScale = IntPtr.Zero; }
+        ReleaseBackgroundBlur(commit: false);
+        if (_toplevelIcon != IntPtr.Zero) { MarshalDestroy(_toplevelIcon, XDG_TOPLEVEL_ICON_V1_DESTROY); _toplevelIcon = IntPtr.Zero; }
+        if (_iconShmBuffer != IntPtr.Zero) { MarshalDestroy(_iconShmBuffer, WL_BUFFER_DESTROY); _iconShmBuffer = IntPtr.Zero; }
         if (_decoration != IntPtr.Zero) { MarshalDestroy(_decoration, ZXDG_TOPLEVEL_DECORATION_V1_DESTROY); _decoration = IntPtr.Zero; }
         if (_xdgToplevel != IntPtr.Zero) { MarshalDestroy(_xdgToplevel, XDG_TOPLEVEL_DESTROY); _xdgToplevel = IntPtr.Zero; }
         if (_xdgSurface != IntPtr.Zero) { MarshalDestroy(_xdgSurface, XDG_SURFACE_DESTROY); _xdgSurface = IntPtr.Zero; }
@@ -636,6 +662,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
         FreeTable(ref _surfaceListener);
         FreeTable(ref _xdgSurfaceListener);
         FreeTable(ref _xdgToplevelListener);
+        FreeTable(ref _decorationListener);
         FreeTable(ref _fractionalScaleListener);
         FreeTable(ref _frameCallbackListener);
 
@@ -770,7 +797,283 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
         | WindowCapabilities.TransparentBackground
         | WindowCapabilities.NativeCaptionHitTest
         | WindowCapabilities.ExtendedClientArea
+        | (_platform.SupportsBackgroundBlur ? WindowCapabilities.SystemBackdrop : WindowCapabilities.None)
         | (_platform.XdgActivation != IntPtr.Zero ? WindowCapabilities.UserAttention : WindowCapabilities.None);
+
+    public override bool UsesClientSideDecorations =>
+        WaylandWindowChromeLogic.ResolveUsesClientSideDecorations(
+            _decorations,
+            _platform.DecorationManager != IntPtr.Zero,
+            _configuredDecorationMode);
+
+    public override WindowBackdrop Backdrop => _backdrop;
+
+    public override bool SetBackdrop(WindowBackdrop backdrop)
+    {
+        if (_closed || _wlSurface == IntPtr.Zero) return false;
+        if (backdrop != WindowBackdrop.None && !_platform.SupportsBackgroundBlur) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetBackdrop(backdrop));
+            return true;
+        }
+        if (_backdrop == backdrop) return true;
+        return ApplyBackdropCore(backdrop, commit: true);
+    }
+
+    public override Thickness FrameShadowInsets => _frameShadowInsets;
+
+    public override bool SetFrameShadowInsets(Thickness insets)
+    {
+        if (_closed || _xdgSurface == IntPtr.Zero) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetFrameShadowInsets(insets));
+            return true;
+        }
+        _frameShadowInsets = insets;
+        ApplyWindowGeometry(commit: false);
+        if (_backdrop != WindowBackdrop.None)
+            _ = ApplyBackdropCore(_backdrop, commit: false);
+        else if (_hasExplicitOpaqueRegion && !_transparentBackground)
+            RestoreOpaqueRegion();
+        if (_wlSurface != IntPtr.Zero)
+        {
+            MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
+            wl_display_flush(_platform.Display);
+        }
+        return true;
+    }
+
+    void ClearOpaqueRegion()
+    {
+        if (_wlSurface == IntPtr.Zero) return;
+        _hasExplicitOpaqueRegion = false;
+        MarshalVoid(_wlSurface, WL_SURFACE_SET_OPAQUE_REGION, WlArgument.FromPointer(IntPtr.Zero));
+    }
+
+    void RestoreOpaqueRegion()
+    {
+        if (_wlSurface == IntPtr.Zero || _transparentBackground || _backdrop != WindowBackdrop.None) return;
+        IntPtr region = CreateFullSurfaceRegion();
+        if (region == IntPtr.Zero) return;
+        try
+        {
+            MarshalVoid(_wlSurface, WL_SURFACE_SET_OPAQUE_REGION, WlArgument.FromPointer(region));
+            _hasExplicitOpaqueRegion = true;
+        }
+        finally
+        {
+            MarshalDestroy(region, WL_REGION_DESTROY);
+        }
+    }
+
+    void ApplyWindowGeometry(bool commit)
+    {
+        if (_xdgSurface == IntPtr.Zero) return;
+        _hasExplicitWindowGeometry = true;
+        var (x, y, w, h) = WaylandWindowChromeLogic.ComputeWindowGeometry(_clientSize, _frameShadowInsets);
+        MarshalVoid(_xdgSurface, XDG_SURFACE_SET_WINDOW_GEOMETRY,
+            WlArgument.FromInt(x), WlArgument.FromInt(y),
+            WlArgument.FromInt(w), WlArgument.FromInt(h));
+        if (commit && _wlSurface != IntPtr.Zero)
+        {
+            MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
+            wl_display_flush(_platform.Display);
+        }
+    }
+
+    IntPtr CreateFullSurfaceRegion()
+    {
+        if (_platform.Compositor == IntPtr.Zero) return IntPtr.Zero;
+        IntPtr region = MarshalConstructor(_platform.Compositor, WL_COMPOSITOR_CREATE_REGION,
+            WlProtocols.WlRegion, wl_proxy_get_version(_platform.Compositor));
+        if (region == IntPtr.Zero) return IntPtr.Zero;
+        var (x, y, w, h) = WaylandWindowChromeLogic.ComputeWindowGeometry(_clientSize, _frameShadowInsets);
+        MarshalVoid(region, WL_REGION_ADD,
+            WlArgument.FromInt(x), WlArgument.FromInt(y),
+            WlArgument.FromInt(w), WlArgument.FromInt(h));
+        return region;
+    }
+
+    void ReleaseBackgroundBlur(bool commit)
+    {
+        if (_extBackgroundEffectSurface != IntPtr.Zero)
+        {
+            MarshalDestroy(_extBackgroundEffectSurface, EXT_BACKGROUND_EFFECT_SURFACE_V1_DESTROY);
+            _extBackgroundEffectSurface = IntPtr.Zero;
+        }
+        if (_kdeBlur != IntPtr.Zero)
+        {
+            if (_platform.KdeBlurManager != IntPtr.Zero && _wlSurface != IntPtr.Zero)
+                MarshalVoid(_platform.KdeBlurManager, ORG_KDE_KWIN_BLUR_MANAGER_UNSET, WlArgument.FromPointer(_wlSurface));
+            MarshalDestroy(_kdeBlur, ORG_KDE_KWIN_BLUR_RELEASE);
+            _kdeBlur = IntPtr.Zero;
+        }
+        if (commit && _wlSurface != IntPtr.Zero)
+        {
+            MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
+            wl_display_flush(_platform.Display);
+        }
+    }
+
+    bool ApplyBackdropCore(WindowBackdrop backdrop, bool commit)
+    {
+        var protocol = WaylandWindowChromeLogic.ResolveBlurProtocol(
+            backdrop,
+            _platform.SupportsExtBackgroundBlur,
+            _platform.KdeBlurManager != IntPtr.Zero);
+
+        if (backdrop == WindowBackdrop.None)
+        {
+            _backdrop = WindowBackdrop.None;
+            ReleaseBackgroundBlur(commit: false);
+            if (!_transparentBackground)
+                RestoreOpaqueRegion();
+            if (commit && _wlSurface != IntPtr.Zero)
+            {
+                MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
+                wl_display_flush(_platform.Display);
+            }
+            return true;
+        }
+
+        if (protocol == WaylandBlurProtocol.None)
+            return false;
+
+        ClearOpaqueRegion();
+        IntPtr region = CreateFullSurfaceRegion();
+        try
+        {
+            if (protocol == WaylandBlurProtocol.ExtBackgroundEffectV1)
+            {
+                if (_kdeBlur != IntPtr.Zero) ReleaseBackgroundBlur(commit: false);
+                if (_extBackgroundEffectSurface == IntPtr.Zero)
+                {
+                    _extBackgroundEffectSurface = MarshalConstructor(
+                        _platform.ExtBackgroundEffectManager,
+                        EXT_BACKGROUND_EFFECT_MANAGER_V1_GET_BACKGROUND_EFFECT,
+                        WlProtocols.ExtBackgroundEffectSurfaceV1,
+                        wl_proxy_get_version(_platform.ExtBackgroundEffectManager),
+                        default,
+                        WlArgument.FromPointer(_wlSurface));
+                }
+                if (_extBackgroundEffectSurface == IntPtr.Zero) return false;
+                MarshalVoid(_extBackgroundEffectSurface, EXT_BACKGROUND_EFFECT_SURFACE_V1_SET_BLUR_REGION,
+                    WlArgument.FromPointer(region));
+            }
+            else if (protocol == WaylandBlurProtocol.KdeKwinBlur)
+            {
+                if (_extBackgroundEffectSurface != IntPtr.Zero) ReleaseBackgroundBlur(commit: false);
+                if (_kdeBlur == IntPtr.Zero)
+                {
+                    _kdeBlur = MarshalConstructor(
+                        _platform.KdeBlurManager,
+                        ORG_KDE_KWIN_BLUR_MANAGER_CREATE,
+                        WlProtocols.OrgKdeKwinBlur,
+                        wl_proxy_get_version(_platform.KdeBlurManager),
+                        default,
+                        WlArgument.FromPointer(_wlSurface));
+                }
+                if (_kdeBlur == IntPtr.Zero) return false;
+                MarshalVoid(_kdeBlur, ORG_KDE_KWIN_BLUR_SET_REGION, WlArgument.FromPointer(region));
+                MarshalVoid(_kdeBlur, ORG_KDE_KWIN_BLUR_COMMIT);
+            }
+        }
+        finally
+        {
+            if (region != IntPtr.Zero) MarshalDestroy(region, WL_REGION_DESTROY);
+        }
+
+        _backdrop = backdrop;
+        if (commit && _wlSurface != IntPtr.Zero)
+        {
+            MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
+            wl_display_flush(_platform.Display);
+        }
+        return true;
+    }
+
+    void ApplyToplevelIcon(Bitmap icon)
+    {
+        if (_platform.ToplevelIconManager == IntPtr.Zero || _platform.Shm == IntPtr.Zero || _xdgToplevel == IntPtr.Zero)
+            return;
+        if (icon.Width <= 0 || icon.Height <= 0 || icon.Width != icon.Height || icon.Width > 512)
+            return;
+
+        int stride = icon.Width * 4;
+        int byteSize = stride * icon.Height;
+        byte* name = stackalloc byte[16];
+        name[0] = (byte)'a'; name[1] = (byte)'w'; name[2] = (byte)'a'; name[3] = (byte)'u';
+        name[4] = (byte)'i'; name[5] = (byte)'-'; name[6] = (byte)'i'; name[7] = (byte)'c';
+        name[8] = (byte)'o'; name[9] = 0;
+
+        int fd = memfd_create(name, MFD_CLOEXEC);
+        if (fd < 0) return;
+
+        IntPtr mem = IntPtr.Zero;
+        IntPtr pool = IntPtr.Zero;
+        try
+        {
+            if (ftruncate(fd, byteSize) != 0) return;
+            mem = mmap(IntPtr.Zero, (UIntPtr)(uint)byteSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            if (mem == new IntPtr(-1)) { mem = IntPtr.Zero; return; }
+
+            byte[] src = icon.ToRgbaUnpremultiplied();
+            var dst = (byte*)mem;
+            for (int i = 0; i + 3 < src.Length && i + 3 < byteSize; i += 4)
+            {
+                // Bitmap RGBA → WL_SHM_FORMAT_ARGB8888（预乘小端 BGRA）
+                uint a = src[i + 3];
+                dst[i + 0] = (byte)((src[i + 2] * a + 127) / 255);
+                dst[i + 1] = (byte)((src[i + 1] * a + 127) / 255);
+                dst[i + 2] = (byte)((src[i + 0] * a + 127) / 255);
+                dst[i + 3] = (byte)a;
+            }
+
+            pool = MarshalConstructor(_platform.Shm, WL_SHM_CREATE_POOL, WlProtocols.WlShmPool,
+                wl_proxy_get_version(_platform.Shm), default, WlArgument.FromFd(fd), WlArgument.FromInt(byteSize));
+            if (pool == IntPtr.Zero) return;
+
+            IntPtr buf = MarshalConstructor(pool, WL_SHM_POOL_CREATE_BUFFER, WlProtocols.WlBuffer,
+                wl_proxy_get_version(pool), default,
+                WlArgument.FromInt(0), WlArgument.FromInt(icon.Width), WlArgument.FromInt(icon.Height),
+                WlArgument.FromInt(stride), WlArgument.FromUint(WL_SHM_FORMAT_ARGB8888));
+            if (buf == IntPtr.Zero) return;
+
+            IntPtr xdgIcon = MarshalConstructor(_platform.ToplevelIconManager, XDG_TOPLEVEL_ICON_MANAGER_V1_CREATE_ICON,
+                WlProtocols.XdgToplevelIconV1, wl_proxy_get_version(_platform.ToplevelIconManager));
+            if (xdgIcon == IntPtr.Zero)
+            {
+                MarshalDestroy(buf, WL_BUFFER_DESTROY);
+                return;
+            }
+
+            MarshalVoid(xdgIcon, XDG_TOPLEVEL_ICON_V1_ADD_BUFFER, WlArgument.FromPointer(buf), WlArgument.FromInt(1));
+            MarshalVoid(_platform.ToplevelIconManager, XDG_TOPLEVEL_ICON_MANAGER_V1_SET_ICON,
+                WlArgument.FromPointer(_xdgToplevel), WlArgument.FromPointer(xdgIcon));
+
+            if (_toplevelIcon != IntPtr.Zero) MarshalDestroy(_toplevelIcon, XDG_TOPLEVEL_ICON_V1_DESTROY);
+            if (_iconShmBuffer != IntPtr.Zero) MarshalDestroy(_iconShmBuffer, WL_BUFFER_DESTROY);
+            _toplevelIcon = xdgIcon;
+            _iconShmBuffer = buf;
+        }
+        finally
+        {
+            if (pool != IntPtr.Zero) MarshalDestroy(pool, WL_SHM_POOL_DESTROY);
+            if (mem != IntPtr.Zero) munmap(mem, (UIntPtr)(uint)byteSize);
+            close(fd);
+        }
+    }
+
+    void OnDecorationConfigure(uint mode)
+    {
+        bool previous = UsesClientSideDecorations;
+        _configuredDecorationMode = mode;
+        bool current = UsesClientSideDecorations;
+        if (current != previous)
+            (Events as IWindowLifecycleEvents)?.OnClientSideDecorationsChanged(current);
+    }
 
     public override bool ShowSystemMenu(Point? clientPosition = null)
     {
@@ -978,6 +1281,13 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
         PixelSize px = WaylandGeometry.LogicalToPixelSize(_clientSize, _renderScale);
         _surface.UpdateSize(px, _renderScale);
 
+        if (_hasExplicitWindowGeometry || _frameShadowInsets != Thickness.Zero)
+            ApplyWindowGeometry(commit: false);
+        if (_backdrop != WindowBackdrop.None)
+            _ = ApplyBackdropCore(_backdrop, commit: false);
+        else if (_hasExplicitOpaqueRegion && !_transparentBackground)
+            RestoreOpaqueRegion();
+
         if (_viewport != IntPtr.Zero)
         {
             MarshalVoid(_viewport, WP_VIEWPORT_SET_DESTINATION,
@@ -1094,6 +1404,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
     static void XdgToplevelCloseImpl(IntPtr data, IntPtr toplevel) => FromUserData(data)?.OnXdgToplevelClose();
     static void XdgToplevelConfigureBoundsImpl(IntPtr data, IntPtr toplevel, int w, int h) { }
     static void XdgToplevelWmCapabilitiesImpl(IntPtr data, IntPtr toplevel, WlArray* caps) { }
+    static void DecorationConfigureImpl(IntPtr data, IntPtr decoration, uint mode) => FromUserData(data)?.OnDecorationConfigure(mode);
     static void FractionalScalePreferredImpl(IntPtr data, IntPtr frac, uint scale) => FromUserData(data)?.OnFractionalScale(scale);
     static void FrameCallbackDoneImpl(IntPtr data, IntPtr cb, uint time) => FromUserData(data)?.OnFrameDone(time);
 
@@ -1107,6 +1418,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
     [UnmanagedCallersOnly] static void XdgToplevelCloseCb(IntPtr d, IntPtr tl) => XdgToplevelCloseImpl(d, tl);
     [UnmanagedCallersOnly] static void XdgToplevelConfigureBoundsCb(IntPtr d, IntPtr tl, int w, int h) => XdgToplevelConfigureBoundsImpl(d, tl, w, h);
     [UnmanagedCallersOnly] static void XdgToplevelWmCapabilitiesCb(IntPtr d, IntPtr tl, WlArray* c) => XdgToplevelWmCapabilitiesImpl(d, tl, c);
+    [UnmanagedCallersOnly] static void DecorationConfigureCb(IntPtr d, IntPtr dec, uint mode) => DecorationConfigureImpl(d, dec, mode);
     [UnmanagedCallersOnly] static void FractionalScalePreferredCb(IntPtr d, IntPtr fs, uint sc) => FractionalScalePreferredImpl(d, fs, sc);
     [UnmanagedCallersOnly] static void FrameCallbackDoneCb(IntPtr d, IntPtr cb, uint t) => FrameCallbackDoneImpl(d, cb, t);
     [UnmanagedCallersOnly] static void ActivationTokenDoneCb(IntPtr d, IntPtr tok, byte* s) => ActivationTokenDoneImpl(d, tok, s);
@@ -1120,6 +1432,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
     static IntPtr XdgToplevelCloseEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, void>)&XdgToplevelCloseCb;
     static IntPtr XdgToplevelConfigureBoundsEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, int, int, void>)&XdgToplevelConfigureBoundsCb;
     static IntPtr XdgToplevelWmCapabilitiesEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, WlArray*, void>)&XdgToplevelWmCapabilitiesCb;
+    static IntPtr DecorationConfigureEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, void>)&DecorationConfigureCb;
     static IntPtr FractionalScalePreferredEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, void>)&FractionalScalePreferredCb;
     static IntPtr FrameCallbackDoneEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, void>)&FrameCallbackDoneCb;
     static IntPtr ActivationTokenDoneEntry => (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, byte*, void>)&ActivationTokenDoneCb;
@@ -1135,7 +1448,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
 
     static readonly Ptr2Fn s_surfEnter = SurfaceEnterImpl, s_surfLeave = SurfaceLeaveImpl;
     static readonly PtrIntFn s_surfScale = SurfacePreferredScaleImpl;
-    static readonly PtrUintFn s_surfTx = SurfacePreferredTransformImpl, s_xdgCfg = XdgSurfaceConfigureImpl, s_frac = FractionalScalePreferredImpl, s_frame = FrameCallbackDoneImpl;
+    static readonly PtrUintFn s_surfTx = SurfacePreferredTransformImpl, s_xdgCfg = XdgSurfaceConfigureImpl, s_decCfg = DecorationConfigureImpl, s_frac = FractionalScalePreferredImpl, s_frame = FrameCallbackDoneImpl;
     static readonly ToplevelCfgFn s_topCfg = XdgToplevelConfigureImpl;
     static readonly PtrFn s_topClose = XdgToplevelCloseImpl;
     static readonly Ptr2IntFn s_topBounds = XdgToplevelConfigureBoundsImpl;
@@ -1151,6 +1464,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
     static IntPtr XdgToplevelCloseEntry => Marshal.GetFunctionPointerForDelegate(s_topClose);
     static IntPtr XdgToplevelConfigureBoundsEntry => Marshal.GetFunctionPointerForDelegate(s_topBounds);
     static IntPtr XdgToplevelWmCapabilitiesEntry => Marshal.GetFunctionPointerForDelegate(s_topCaps);
+    static IntPtr DecorationConfigureEntry => Marshal.GetFunctionPointerForDelegate(s_decCfg);
     static IntPtr FractionalScalePreferredEntry => Marshal.GetFunctionPointerForDelegate(s_frac);
     static IntPtr FrameCallbackDoneEntry => Marshal.GetFunctionPointerForDelegate(s_frame);
     static IntPtr ActivationTokenDoneEntry => Marshal.GetFunctionPointerForDelegate(s_actDone);

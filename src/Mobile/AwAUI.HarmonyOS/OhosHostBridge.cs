@@ -277,6 +277,12 @@ public abstract class OhosHostBridge
     /// <summary>按窗口 ID 设置窗口阴影半径（物理像素，对应 <c>Window.setWindowShadowRadius</c>）。</summary>
     public virtual void SetWindowShadowRadius(int windowId, double radiusPx) { }
 
+    /// <summary>按窗口 ID 覆写窗口原生外框与系统材质的浅色 / 深色外观（design/58，D98）。</summary>
+    public virtual void SetWindowTheme(int windowId, AwAUI.Platform.WindowTheme theme) { }
+
+    /// <summary>按窗口 ID 定制原生标题栏 / 系统栏背景色与文字色（对应 ArkUI <c>Window.setWindowSystemBarProperties</c>）。</summary>
+    public virtual void SetWindowTitleBarColors(int windowId, Color? backgroundColor, Color? textColor) { }
+
     /// <summary>按窗口 ID 启动无边框窗口拖动（<c>windowId == 0</c> 时回退到主窗口重载）。</summary>
     public virtual void BeginWindowDragMove(int windowId)
     {

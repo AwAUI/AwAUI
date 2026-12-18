@@ -237,7 +237,14 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     Point _position;
     WindowState _state;
     WindowBackdrop _backdrop;
+    WindowCornerPreference _cornerPreference;
+    WindowTheme _theme;
+    Color? _borderColor;
+    Color? _titleBarColor;
+    Color? _titleBarTextColor;
     Thickness _titleBarInsets;
+    Thickness _frameShadowInsets;
+    bool _simulatedUsesCsd;
     bool _topmost;
     bool _active = true;
     Thickness _safeArea;
@@ -252,6 +259,12 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         IsModal = options.IsModal;
         TransparentBackground = options.TransparentBackground;
         _backdrop = options.Backdrop;
+        _cornerPreference = options.CornerPreference;
+        _theme = options.Theme;
+        _borderColor = options.BorderColor;
+        _titleBarColor = options.TitleBarColor;
+        _titleBarTextColor = options.TitleBarTextColor;
+        _simulatedUsesCsd = options.Decorations != WindowDecorations.System;
         _scale = scale;
         _size = ApplySizeConstraints(Options.Size, Options);
         _position = ResolvePosition(Options, platform, _size);
@@ -292,7 +305,10 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         | WindowCapabilities.NoActivate
         | WindowCapabilities.SystemBackdrop
         | WindowCapabilities.NativeCaptionHitTest
-        | WindowCapabilities.ExtendedClientArea;
+        | WindowCapabilities.ExtendedClientArea
+        | WindowCapabilities.WindowCornerPreference
+        | WindowCapabilities.WindowFrameCustomization
+        | WindowCapabilities.WindowThemeOverride;
 
     public override WindowCapabilities Capabilities => SimulatedCapabilities;
 
@@ -302,6 +318,73 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     {
         if (!SimulatedCapabilities.HasFlag(WindowCapabilities.SystemBackdrop)) return false;
         _backdrop = backdrop;
+        return true;
+    }
+
+    public override WindowCornerPreference CornerPreference => _cornerPreference;
+
+    public override bool SetCornerPreference(WindowCornerPreference preference)
+    {
+        if (!SimulatedCapabilities.HasFlag(WindowCapabilities.WindowCornerPreference)) return false;
+        _cornerPreference = preference;
+        return true;
+    }
+
+    public override WindowTheme Theme => _theme;
+
+    public override bool SetTheme(WindowTheme theme)
+    {
+        if (!SimulatedCapabilities.HasFlag(WindowCapabilities.WindowThemeOverride)) return false;
+        _theme = theme;
+        return true;
+    }
+
+    public override Color? BorderColor => _borderColor;
+
+    public override bool SetBorderColor(Color? color)
+    {
+        if (!SimulatedCapabilities.HasFlag(WindowCapabilities.WindowFrameCustomization)) return false;
+        _borderColor = color;
+        return true;
+    }
+
+    public override Color? TitleBarColor => _titleBarColor;
+
+    public override bool SetTitleBarColor(Color? color)
+    {
+        if (!SimulatedCapabilities.HasFlag(WindowCapabilities.WindowFrameCustomization)) return false;
+        _titleBarColor = color;
+        return true;
+    }
+
+    public override Color? TitleBarTextColor => _titleBarTextColor;
+
+    public override bool SetTitleBarTextColor(Color? color)
+    {
+        if (!SimulatedCapabilities.HasFlag(WindowCapabilities.WindowFrameCustomization)) return false;
+        _titleBarTextColor = color;
+        return true;
+    }
+
+    /// <summary>模拟当前窗口是否处于客户端自绘装饰（如 GNOME Wayland 无 SSD 回退）；变更时自动触发 <see cref="IWindowLifecycleEvents.OnClientSideDecorationsChanged"/>。</summary>
+    public bool SimulatedUsesClientSideDecorations
+    {
+        get => _simulatedUsesCsd;
+        set
+        {
+            if (_simulatedUsesCsd == value) return;
+            _simulatedUsesCsd = value;
+            (Events as IWindowLifecycleEvents)?.OnClientSideDecorationsChanged(value);
+        }
+    }
+
+    public override bool UsesClientSideDecorations => _simulatedUsesCsd;
+
+    public override Thickness FrameShadowInsets => _frameShadowInsets;
+
+    public override bool SetFrameShadowInsets(Thickness insets)
+    {
+        _frameShadowInsets = insets;
         return true;
     }
 
@@ -746,6 +829,11 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         IsModal = options.IsModal,
         TransparentBackground = options.TransparentBackground,
         Backdrop = options.Backdrop,
+        CornerPreference = options.CornerPreference,
+        Theme = options.Theme,
+        BorderColor = options.BorderColor,
+        TitleBarColor = options.TitleBarColor,
+        TitleBarTextColor = options.TitleBarTextColor,
         TextAntialiasing = options.TextAntialiasing,
         AppId = options.AppId,
     };

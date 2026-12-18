@@ -38,9 +38,15 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
     double _renderScale;
     Thickness _safeAreaInsets;
     Rect _titleButtonRect;
+    Thickness _titleBarInsets;
     WindowState _windowState = WindowState.Normal;
     AwAUI.Platform.WindowBackdrop _backdrop = AwAUI.Platform.WindowBackdrop.None;
     OhosWindowBackdrop _windowBackdrop = OhosWindowBackdrop.None;
+    WindowCornerPreference _cornerPreference = WindowCornerPreference.Default;
+    bool _hasCustomCornerRadius;
+    WindowTheme _theme = WindowTheme.System;
+    Color? _titleBarColor;
+    Color? _titleBarTextColor;
     bool _topmost;
     bool _isActive = true;
     bool _disposed;
@@ -53,7 +59,11 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         _decorations = options.Decorations;
         _transparentBackground = options.TransparentBackground;
         _backdrop = options.Backdrop;
-        _windowBackdrop = MapToOhosBackdrop(options.Backdrop);
+        _windowBackdrop = OhosWindowChromeLogic.MapToOhosBackdrop(options.Backdrop);
+        _cornerPreference = options.CornerPreference;
+        _theme = options.Theme;
+        _titleBarColor = options.TitleBarColor;
+        _titleBarTextColor = options.TitleBarTextColor;
         _renderScale = OhosInputMapping.NormalizeScale(platform.ScreensInternal.Primary.Scaling);
         _clientSize = options.Size.Width > 0 && options.Size.Height > 0
             ? options.Size
@@ -82,10 +92,16 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
             SetTitle(options.Title);
         if (_decorations != WindowDecorations.System)
             _platform.HostBridge.SetWindowDecorVisible(WindowId, false);
-        if (_transparentBackground)
+        if (_transparentBackground || _windowBackdrop != OhosWindowBackdrop.None)
             _platform.HostBridge.SetTransparentBackground(WindowId, true);
         if (_windowBackdrop != OhosWindowBackdrop.None)
             _platform.HostBridge.SetWindowBackdrop(WindowId, _windowBackdrop);
+        if (_cornerPreference != WindowCornerPreference.Default)
+            ApplyCornerPreference(_cornerPreference);
+        if (_theme != WindowTheme.System)
+            _platform.HostBridge.SetWindowTheme(WindowId, _theme);
+        if (_titleBarColor is not null || _titleBarTextColor is not null)
+            _platform.HostBridge.SetWindowTitleBarColors(WindowId, _titleBarColor, _titleBarTextColor);
         if (options.Position.HasValue)
             SetPosition(options.Position.Value);
         if (options.Topmost)
@@ -257,7 +273,15 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
     public override WindowCapabilities Capabilities =>
         WindowCapabilities.CustomChrome
         | WindowCapabilities.TransparentBackground
-        | WindowCapabilities.SystemBackdrop;
+        | WindowCapabilities.SystemBackdrop
+        | WindowCapabilities.ExtendedClientArea
+        | WindowCapabilities.WindowCornerPreference
+        | WindowCapabilities.WindowThemeOverride
+        | WindowCapabilities.WindowFrameCustomization;
+
+    public override bool UsesClientSideDecorations => _decorations != WindowDecorations.System;
+
+    public override Thickness TitleBarInsets => _titleBarInsets;
 
     public override AwAUI.Platform.WindowBackdrop Backdrop => _backdrop;
 
@@ -265,19 +289,63 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
     {
         if (_disposed) return false;
         _backdrop = backdrop;
-        SetWindowBackdrop(MapToOhosBackdrop(backdrop));
+        if (backdrop != AwAUI.Platform.WindowBackdrop.None && !_transparentBackground)
+            _platform.HostBridge.SetTransparentBackground(WindowId, true);
+        else if (backdrop == AwAUI.Platform.WindowBackdrop.None && !_transparentBackground)
+            _platform.HostBridge.SetTransparentBackground(WindowId, false);
+        SetWindowBackdrop(OhosWindowChromeLogic.MapToOhosBackdrop(backdrop));
         return true;
     }
 
-    static OhosWindowBackdrop MapToOhosBackdrop(AwAUI.Platform.WindowBackdrop backdrop) => backdrop switch
+    public override WindowCornerPreference CornerPreference => _cornerPreference;
+
+    public override bool SetCornerPreference(WindowCornerPreference preference)
     {
-        AwAUI.Platform.WindowBackdrop.Auto => OhosWindowBackdrop.RegularGlass,
-        AwAUI.Platform.WindowBackdrop.Mica => OhosWindowBackdrop.RegularGlass,
-        AwAUI.Platform.WindowBackdrop.MicaAlt => OhosWindowBackdrop.ThickGlass,
-        AwAUI.Platform.WindowBackdrop.Acrylic => OhosWindowBackdrop.ThinGlass,
-        AwAUI.Platform.WindowBackdrop.Vibrancy => OhosWindowBackdrop.WindowEffect,
-        _ => OhosWindowBackdrop.None,
-    };
+        if (_disposed) return false;
+        _cornerPreference = preference;
+        ApplyCornerPreference(preference);
+        return true;
+    }
+
+    void ApplyCornerPreference(WindowCornerPreference preference)
+    {
+        double radius = OhosWindowChromeLogic.ResolveCornerRadiusDip(preference, _hasCustomCornerRadius || CornerRadius > 0.0);
+        if (radius >= 0.0)
+        {
+            SetCornerRadius(radius);
+            _hasCustomCornerRadius = preference != WindowCornerPreference.Default;
+        }
+    }
+
+    public override WindowTheme Theme => _theme;
+
+    public override bool SetTheme(WindowTheme theme)
+    {
+        if (_disposed) return false;
+        _theme = theme;
+        _platform.HostBridge.SetWindowTheme(WindowId, theme);
+        return true;
+    }
+
+    public override Color? TitleBarColor => _titleBarColor;
+
+    public override bool SetTitleBarColor(Color? color)
+    {
+        if (_disposed) return false;
+        _titleBarColor = color;
+        _platform.HostBridge.SetWindowTitleBarColors(WindowId, _titleBarColor, _titleBarTextColor);
+        return true;
+    }
+
+    public override Color? TitleBarTextColor => _titleBarTextColor;
+
+    public override bool SetTitleBarTextColor(Color? color)
+    {
+        if (_disposed) return false;
+        _titleBarTextColor = color;
+        _platform.HostBridge.SetWindowTitleBarColors(WindowId, _titleBarColor, _titleBarTextColor);
+        return true;
+    }
 
     /// <summary>设置窗口背景毛玻璃 / 系统材质效果。</summary>
     public void SetWindowBackdrop(OhosWindowBackdrop backdrop)
@@ -634,6 +702,12 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         if (rect == _titleButtonRect) return;
         _titleButtonRect = rect;
         TitleButtonRectChanged?.Invoke(rect);
+        var nextInsets = OhosWindowChromeLogic.ComputeTitleBarInsets(_decorations, rect, _clientSize);
+        if (nextInsets != _titleBarInsets)
+        {
+            _titleBarInsets = nextInsets;
+            (Events as IWindowLifecycleEvents)?.OnTitleBarInsetsChanged(nextInsets);
+        }
     }
 
     /// <summary>更新窗口输入焦点。</summary>
@@ -680,6 +754,15 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         _clientSize = newSize;
         if (!IsSubWindow)
             _platform.ScreensInternal.UpdateMetricsFromWindow(w, h, newScale);
+        if (_titleButtonRect.Width > 0f && _titleButtonRect.Height > 0f)
+        {
+            var nextInsets = OhosWindowChromeLogic.ComputeTitleBarInsets(_decorations, _titleButtonRect, _clientSize);
+            if (nextInsets != _titleBarInsets)
+            {
+                _titleBarInsets = nextInsets;
+                (Events as IWindowLifecycleEvents)?.OnTitleBarInsetsChanged(nextInsets);
+            }
+        }
         if (changed && raiseResize)
             Events?.OnResized(_clientSize, _renderScale);
     }

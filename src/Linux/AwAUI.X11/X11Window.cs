@@ -71,6 +71,11 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     int _input2PointerDevice;   // 最近一次 XI2 按下的主指针设备（_NET_WM_MOVERESIZE 前释放其隐式抓取）
 
     // 窗口模型（design/04「窗口状态与几何」）
+    readonly WindowDecorations _decorations;
+    WindowBackdrop _backdrop;
+    WindowTheme _theme;
+    Thickness _frameShadowInsets;
+    double _lastGtkFrameExtentsScale;
     Point _position;
     WindowState _windowState;
     bool _topmost;
@@ -117,10 +122,11 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         int startX = X11WindowGeometry.ToPixelCoordinate(start.X, scale);
         int startY = X11WindowGeometry.ToPixelCoordinate(start.Y, scale);
 
-        // 透明背景需要 32 位 ARGB 视觉；没有合成管理器或服务器没有该视觉时忽略，窗口保持不透明（design/04）
+        // 透明背景与系统背景模糊材质需要 32 位 ARGB 视觉；没有合成管理器或服务器没有该视觉时忽略，窗口保持不透明（design/04、58）
         X11Visual visual = platform.Visual;
         bool ownsVisual = false;
-        if (options.TransparentBackground && platform.HasCompositor)
+        bool needsArgb = X11WindowChromeLogic.RequiresArgbVisual(options.TransparentBackground, options.Backdrop);
+        if (needsArgb && platform.HasCompositor)
         {
             var argb = X11Visual.TryChooseArgb(_display, platform.Screen, platform.Root);
             if (argb is not null)
@@ -132,6 +138,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         _visual = visual;
         _ownsVisual = ownsVisual;
         _transparentRequested = options.TransparentBackground;
+        _decorations = options.Decorations;
 
         // 初始状态 / 置顶 / 任务栏可见性：映射前写入 _NET_WM_STATE 属性（EWMH 要求映射后改用 ClientMessage）
         _windowState = options.State;
@@ -199,6 +206,8 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         }
         if (_preMapStates.Count > 0) WritePreMapStates();
         if (options.Icon is Bitmap icon) SetIcon(icon);
+        if (options.Theme != WindowTheme.System) _ = ApplyThemeCore(options.Theme);
+        if (options.Backdrop != WindowBackdrop.None) _ = ApplyBackdropCore(options.Backdrop);
         if (options.Decorations != WindowDecorations.System)
         {
             // Motif 提示：窗口管理器不画标题栏与边框（必须在 map 之前设置）。未识别的 WM 仍可能加边框。
@@ -752,9 +761,129 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         | WindowCapabilities.NoActivate
         | WindowCapabilities.NativeCaptionHitTest
         | WindowCapabilities.ExtendedClientArea
+        | (X11WindowChromeLogic.SupportsThemeOverride(_platform.GtkThemeVariant)
+            ? WindowCapabilities.WindowThemeOverride
+            : WindowCapabilities.None)
         | ((_transparentRequested ? _ownsVisual : _platform.HasCompositor)
             ? WindowCapabilities.TransparentBackground
+            : WindowCapabilities.None)
+        | (_ownsVisual && _platform.HasCompositor && _platform.KdeNetWmBlurBehindRegion != 0
+            ? WindowCapabilities.SystemBackdrop
             : WindowCapabilities.None);
+
+    public override bool UsesClientSideDecorations => _decorations != WindowDecorations.System;
+
+    public override WindowTheme Theme => _theme;
+
+    public override bool SetTheme(WindowTheme theme)
+    {
+        if (_closed || !X11WindowChromeLogic.SupportsThemeOverride(_platform.GtkThemeVariant)) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetTheme(theme));
+            return true;
+        }
+        if (_theme == theme) return true;
+        return ApplyThemeCore(theme);
+    }
+
+    public override WindowBackdrop Backdrop => _backdrop;
+
+    public override bool SetBackdrop(WindowBackdrop backdrop)
+    {
+        if (_closed) return false;
+        if (backdrop != WindowBackdrop.None
+            && !X11WindowChromeLogic.ShouldEnableBlurBehind(backdrop, _platform.HasCompositor, _ownsVisual))
+            return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetBackdrop(backdrop));
+            return true;
+        }
+        if (_backdrop == backdrop) return true;
+        return ApplyBackdropCore(backdrop);
+    }
+
+    public override Thickness FrameShadowInsets => _frameShadowInsets;
+
+    public override bool SetFrameShadowInsets(Thickness insets)
+    {
+        if (_closed || _platform.GtkFrameExtents == 0) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetFrameShadowInsets(insets));
+            return true;
+        }
+        _frameShadowInsets = insets;
+        ApplyFrameShadowInsetsCore(insets);
+        return true;
+    }
+
+    void ApplyFrameShadowInsetsCore(Thickness insets)
+    {
+        if (_closed || _platform.GtkFrameExtents == 0) return;
+        double scale = RenderScale;
+        _lastGtkFrameExtentsScale = scale;
+        var (left, right, top, bottom) = X11WindowChromeLogic.ComputeGtkFrameExtents(insets, scale);
+        if (left == 0 && right == 0 && top == 0 && bottom == 0)
+        {
+            XDeleteProperty(_display, _window, _platform.GtkFrameExtents);
+        }
+        else
+        {
+            long* extents = stackalloc long[4];
+            extents[0] = left;
+            extents[1] = right;
+            extents[2] = top;
+            extents[3] = bottom;
+            XChangeProperty(_display, _window, _platform.GtkFrameExtents, XA_CARDINAL, 32, PropModeReplace, (byte*)extents, 4);
+        }
+        XFlush(_display);
+    }
+
+    internal void RefreshFrameShadowInsetsIfScaleChanged()
+    {
+        if (!_closed && X11WindowChromeLogic.ShouldRefreshGtkFrameExtents(_frameShadowInsets, _lastGtkFrameExtentsScale, RenderScale))
+            ApplyFrameShadowInsetsCore(_frameShadowInsets);
+    }
+
+    bool ApplyThemeCore(WindowTheme theme)
+    {
+        if (_platform.GtkThemeVariant == 0) return false;
+        string? variant = X11WindowChromeLogic.ResolveGtkThemeVariant(theme);
+        if (variant is null)
+        {
+            XDeleteProperty(_display, _window, _platform.GtkThemeVariant);
+        }
+        else
+        {
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(variant);
+            fixed (byte* p = bytes)
+                XChangeProperty(_display, _window, _platform.GtkThemeVariant, _platform.Utf8String, 8, PropModeReplace, p, bytes.Length);
+        }
+        _theme = theme;
+        XFlush(_display);
+        return true;
+    }
+
+    bool ApplyBackdropCore(WindowBackdrop backdrop)
+    {
+        if (_platform.KdeNetWmBlurBehindRegion == 0) return false;
+        if (backdrop == WindowBackdrop.None)
+        {
+            XDeleteProperty(_display, _window, _platform.KdeNetWmBlurBehindRegion);
+            _backdrop = WindowBackdrop.None;
+            XFlush(_display);
+            return true;
+        }
+        if (!X11WindowChromeLogic.ShouldEnableBlurBehind(backdrop, _platform.HasCompositor, _ownsVisual))
+            return false;
+        long zero = 0;
+        XChangeProperty(_display, _window, _platform.KdeNetWmBlurBehindRegion, XA_CARDINAL, 32, PropModeReplace, (byte*)&zero, 1);
+        _backdrop = backdrop;
+        XFlush(_display);
+        return true;
+    }
 
     public override void SetSizeConstraints(double? minWidth, double? minHeight, double? maxWidth, double? maxHeight)
     {
@@ -992,6 +1121,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     void OnConfigure(XConfigureEvent* e)
     {
         UpdatePosition(e);
+        RefreshFrameShadowInsetsIfScaleChanged();
         var size = new PixelSize(Math.Max(1, e->width), Math.Max(1, e->height));
         if (size == _clientPx) return; // 只是移动
         bool programmatic = _programmaticResizeTarget is { } target

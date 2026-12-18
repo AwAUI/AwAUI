@@ -62,6 +62,8 @@ internal static unsafe class ObjC
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendDoubleArg(IntPtr self, IntPtr sel, double a);
     /// <summary>-(id)xxx:(double)a（如 numberWithDouble:）。</summary>
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr SendDouble(IntPtr self, IntPtr sel, double a);
+    /// <summary>-(id)xxx:(CGFloat)r yyy:(CGFloat)g zzz:(CGFloat)b www:(CGFloat)a（如 NSColor colorWithSRGBRed:green:blue:alpha:）。</summary>
+    [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr SendRGBA(IntPtr self, IntPtr sel, double r, double g, double b, double a);
     /// <summary>-(void)xxx:(id)a（如 setAccessibilityValue:）。</summary>
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendVoid(IntPtr self, IntPtr sel, IntPtr a);
     /// <summary>-(void)xxx:(id)a yyy:(id)b（如 setObject:forKey:）。</summary>

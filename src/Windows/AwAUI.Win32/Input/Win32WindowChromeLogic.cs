@@ -25,6 +25,14 @@ internal static class Win32WindowChromeLogic
     public const int DwmSbtTransientWindow = 3;
     public const int DwmSbtTabbedWindow = 4;
 
+    public const int DwmWcpDefault = 0;
+    public const int DwmWcpDoNotRound = 1;
+    public const int DwmWcpRound = 2;
+    public const int DwmWcpRoundSmall = 3;
+
+    public const uint DwmColorNone = 0xFFFFFFFE;
+    public const uint DwmColorDefault = 0xFFFFFFFF;
+
     public const int HtNowhere = 0;
     public const int HtClient = 1;
     public const int HtCaption = 2;
@@ -75,8 +83,82 @@ internal static class Win32WindowChromeLogic
         WindowBackdrop.MicaAlt => DwmSbtTabbedWindow,
         WindowBackdrop.Acrylic => DwmSbtTransientWindow,
         WindowBackdrop.Vibrancy => DwmSbtTransientWindow,
+        WindowBackdrop.Glass => DwmSbtTransientWindow,
         _ => DwmSbtNone,
     };
+
+    /// <summary>
+    /// 根据系统版本能力选择 Win32 DWM 材质应用机制（design/58，D94）：
+    /// Windows 11 22H2+（Build 22621+）使用官方 <c>DWMWA_SYSTEMBACKDROP_TYPE (38)</c>；
+    /// Windows 11 21H2（Build 22000–22620）对 <see cref="WindowBackdrop.Mica"/> 与 <see cref="WindowBackdrop.Auto"/> 回退 <c>DWMWA_MICA_EFFECT (1029)</c>；
+    /// 其余组合返回 <see cref="Win32BackdropMechanism.Unsupported"/> 静默降级。
+    /// </summary>
+    public static Win32BackdropMechanism ResolveBackdropMechanism(
+        WindowBackdrop backdrop,
+        bool supportsSystemBackdropType,
+        bool supportsLegacyMica)
+    {
+        if (supportsSystemBackdropType)
+            return Win32BackdropMechanism.SystemBackdropType;
+        if (supportsLegacyMica && backdrop is WindowBackdrop.None or WindowBackdrop.Auto or WindowBackdrop.Mica)
+            return Win32BackdropMechanism.LegacyMicaEffect;
+        return Win32BackdropMechanism.Unsupported;
+    }
+
+    /// <summary>
+    /// 计算最终生效的沉浸式深色模式标志（<c>DWMWA_USE_IMMERSIVE_DARK_MODE</c>）：
+    /// 显式 <see cref="WindowTheme.Light"/> / <see cref="WindowTheme.Dark"/> 优先，<see cref="WindowTheme.System"/> 跟随系统偏好。
+    /// </summary>
+    public static bool ResolveEffectiveDarkMode(WindowTheme theme, bool systemPrefersDark) => theme switch
+    {
+        WindowTheme.Light => false,
+        WindowTheme.Dark => true,
+        _ => systemPrefersDark,
+    };
+
+    /// <summary>
+    /// 计算 Windows 11 <c>DWMWA_WINDOW_CORNER_PREFERENCE</c> 目标值（design/58，D94）：
+    /// <list type="bullet">
+    /// <item><see cref="WindowCornerPreference.None"/> 始终返回 <c>DWMWCP_DONOTROUND</c>。</item>
+    /// <item>全屏态（样式切换为无框铺满）及无边框最大化态始终返回 <c>DWMWCP_DONOTROUND</c>，防止圆角裁切露出桌面。</item>
+    /// <item><see cref="WindowCornerPreference.Default"/> 下：无边框正常态返回 <c>DWMWCP_ROUND</c>，标准/扩展窗口返回 <c>DWMWCP_DEFAULT</c>。</item>
+    /// <item><see cref="WindowCornerPreference.Round"/> / <see cref="WindowCornerPreference.RoundSmall"/> 分别返回 <c>DWMWCP_ROUND</c> / <c>DWMWCP_ROUNDSMALL</c>。</item>
+    /// </list>
+    /// </summary>
+    public static int ResolveCornerPreference(
+        WindowCornerPreference preference,
+        bool borderless,
+        WindowState state)
+    {
+        if (preference == WindowCornerPreference.None)
+            return DwmWcpDoNotRound;
+        if (state == WindowState.FullScreen)
+            return DwmWcpDoNotRound;
+        if (borderless && state == WindowState.Maximized)
+            return DwmWcpDoNotRound;
+        return preference switch
+        {
+            WindowCornerPreference.Round => DwmWcpRound,
+            WindowCornerPreference.RoundSmall => DwmWcpRoundSmall,
+            _ => borderless ? DwmWcpRound : DwmWcpDefault,
+        };
+    }
+
+    /// <summary>
+    /// 将跨平台 <see cref="Color"/> 编码为 Win32 DWM 颜色属性（<c>COLORREF = 0x00BBGGRR</c>）：
+    /// <c>null</c> 返回 <c>DWMWA_COLOR_DEFAULT (0xFFFFFFFF)</c>；
+    /// <see cref="Color.Transparent"/>（Alpha ≤ 0）在 <paramref name="allowNone"/> 为 true（<c>DWMWA_BORDER_COLOR</c>）时返回 <c>DWMWA_COLOR_NONE (0xFFFFFFFE)</c>，否则返回 <c>DWMWA_COLOR_DEFAULT</c>。
+    /// </summary>
+    public static uint ToDwmColorRef(Color? color, bool allowNone)
+    {
+        if (color is null) return DwmColorDefault;
+        var c = color.Value;
+        if (c.IsTransparent) return allowNone ? DwmColorNone : DwmColorDefault;
+        uint r = (uint)Math.Clamp((int)Math.Round(c.R * 255f), 0, 255);
+        uint g = (uint)Math.Clamp((int)Math.Round(c.G * 255f), 0, 255);
+        uint b = (uint)Math.Clamp((int)Math.Round(c.B * 255f), 0, 255);
+        return r | (g << 8) | (b << 16);
+    }
 
     /// <summary>计算 DWM 玻璃/材质扩展边距（启用透明或材质时全窗 -1；纯扩展客户区取顶边 1px 保留原生阴影；其余全 0）。</summary>
     public static (int Left, int Right, int Top, int Bottom) ResolveFrameMargins(
@@ -286,4 +368,14 @@ internal static class Win32WindowChromeLogic
         // 扩展客户区模式未命中特殊区域时默认回落为普通客户区；System 模式交还 DefWindowProcW
         return decorations == WindowDecorations.ExtendClientArea ? HtClient : HtNowhere;
     }
+}
+
+/// <summary>Win32 DWM 背景材质属性通道选择。</summary>
+internal enum Win32BackdropMechanism
+{
+    Unsupported = 0,
+    /// <summary>Windows 11 22H2+ 官方 <c>DWMWA_SYSTEMBACKDROP_TYPE (38)</c>。</summary>
+    SystemBackdropType = 1,
+    /// <summary>Windows 11 21H2（Build 22000–22620）兼容 <c>DWMWA_MICA_EFFECT (1029)</c>。</summary>
+    LegacyMicaEffect = 2,
 }
