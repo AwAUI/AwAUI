@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Net.Http;
 using System.Runtime.InteropServices.JavaScript;
 using System.Threading.Tasks;
 using AwAUI.Graphics;
@@ -37,6 +39,9 @@ public sealed class BrowserAppBuilder : AppBuilder<BrowserAppBuilder>
 
     string _canvasId = "app";
     bool _forceSoftware;
+    readonly List<(string Url, bool Preload)> _fallbackFonts = new();
+    readonly List<byte[]> _preloadedFonts = new();
+    FallbackFontLoader? _fallbackLoader;
 
     BrowserAppBuilder()
     {
@@ -61,6 +66,23 @@ public sealed class BrowserAppBuilder : AppBuilder<BrowserAppBuilder>
     {
         ThrowIfDisposed();
         _forceSoftware = true;
+        return this;
+    }
+
+    /// <summary>
+    /// 添加一个回退字体（相对页面的 URL，例如放在 <c>wwwroot/fonts/</c> 下的中日韩字体）。内置的 Noto Sans 只覆盖拉丁、希腊与西里尔文字，
+    /// 其他文字缺字时由回退字体显示。
+    /// <para>
+    /// 默认按需加载：第一次遇到内置字体没有的字符时才下载，下载完成后重新排版已显示的文字（之前短暂显示为方块）。
+    /// 界面主要使用这种文字时传 <paramref name="preload"/> = true，在挂载前下载，首帧就能正确显示。
+    /// 下载失败只写入控制台错误，不影响应用运行。
+    /// </para>
+    /// </summary>
+    public BrowserAppBuilder UseFallbackFont(string url, bool preload = false)
+    {
+        ThrowIfDisposed();
+        if (string.IsNullOrWhiteSpace(url)) throw new ArgumentException("Font URL must not be empty.", nameof(url));
+        _fallbackFonts.Add((url, preload));
         return this;
     }
 
@@ -90,6 +112,17 @@ public sealed class BrowserAppBuilder : AppBuilder<BrowserAppBuilder>
 
         var platform = await BrowserPlatform.CreateAsync().ConfigureAwait(true);
         RunPlatformConfiguration(platform);
+
+        foreach (var (url, preload) in _fallbackFonts)
+            if (preload && await FallbackFontLoader.TryDownloadAsync(url).ConfigureAwait(true) is { } bytes)
+                _preloadedFonts.Add(bytes);
+        var lazyUrls = _fallbackFonts.Where(f => !f.Preload).Select(f => f.Url).ToArray();
+        if (lazyUrls.Length > 0)
+        {
+            var loader = new FallbackFontLoader(lazyUrls, platform);
+            _fallbackLoader = loader;
+            ConfigureHost(loader.AddHost);
+        }
 
         bool useWebGL = Renderer is null && !SoftwareRequested(args);
         var window = platform.AttachCanvas(_canvasId, new BrowserWindowOptions { WebGL = useWebGL });
@@ -153,7 +186,76 @@ public sealed class BrowserAppBuilder : AppBuilder<BrowserAppBuilder>
         fonts.Register(bytes);
         foreach (string family in s_genericFamilies)
             fonts.SetGenericFamily(family, DefaultFontFamily);
+        foreach (byte[] preloaded in _preloadedFonts)
+            fonts.Register(preloaded);
+        _fallbackLoader?.Watch(fonts);
         return fonts;
+    }
+
+    /// <summary>按需回退字体：第一次缺字时下载全部 URL，注册后让已挂载的宿主重新排版文字。</summary>
+    sealed class FallbackFontLoader(string[] urls, PlatformBackend platform)
+    {
+        readonly List<UIHost> _hosts = new();
+        FontCollection? _fonts;
+        bool _started;
+
+        public void AddHost(UIHost host) => _hosts.Add(host);
+
+        public void Watch(FontCollection fonts)
+        {
+            _fonts = fonts;
+            fonts.MissingGlyphs += OnMissingGlyphs;
+        }
+
+        void OnMissingGlyphs(object? sender, MissingGlyphEventArgs e)
+        {
+            if (_started) return;
+            _started = true;
+            _fonts!.MissingGlyphs -= OnMissingGlyphs;
+            _ = LoadAsync();
+        }
+
+        async Task LoadAsync()
+        {
+            var loaded = new List<byte[]>();
+            foreach (string url in urls)
+                if (await TryDownloadAsync(url).ConfigureAwait(false) is { } bytes)
+                    loaded.Add(bytes);
+            if (loaded.Count == 0) return;
+            platform.Dispatcher.Post(() =>
+            {
+                foreach (byte[] bytes in loaded) _fonts!.Register(bytes);
+                foreach (UIHost host in _hosts)
+                {
+                    host.Pipeline.InvalidateTextLayout();
+                    host.RequestFrame();
+                }
+            });
+        }
+
+        public static async Task<byte[]?> TryDownloadAsync(string url)
+        {
+            try
+            {
+                using var http = new HttpClient();
+                return await http.GetByteArrayAsync(ResolveUrl(url)).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or UriFormatException or InvalidOperationException)
+            {
+                Console.Error.WriteLine($"AwAUI: failed to load fallback font '{url}': {ex.Message}");
+                return null;
+            }
+        }
+
+        static Uri ResolveUrl(string url)
+        {
+            // 只把 http(s) 当作绝对地址：Unix 上 "/fonts/a.ttf" 也能解析成 file:// 绝对 URI
+            if (Uri.TryCreate(url, UriKind.Absolute, out var absolute) && (absolute.Scheme == Uri.UriSchemeHttp || absolute.Scheme == Uri.UriSchemeHttps))
+                return absolute;
+            using var location = JSHost.GlobalThis.GetPropertyAsJSObject("location");
+            string href = location?.GetPropertyAsString("href") ?? throw new InvalidOperationException("The page location is not available.");
+            return new Uri(new Uri(href), url);
+        }
     }
 
     sealed class Session(IDisposable session, RenderBackend? renderer) : IDisposable

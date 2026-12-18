@@ -10,5 +10,8 @@ namespace AwAUIBrowserApp;
 public static class Program
 {
     public static Task<int> Main(string[] args) =>
-        BrowserAppBuilder.Create().RunAsync<MainPage>(args);
+        BrowserAppBuilder.Create()
+            // 内置字体只覆盖拉丁 / 希腊 / 西里尔文字。显示中日韩文字时把字体放进 wwwroot/fonts/ 并取消注释：
+            // .UseFallbackFont("fonts/NotoSansSC-Regular.otf")
+            .RunAsync<MainPage>(args);
 }

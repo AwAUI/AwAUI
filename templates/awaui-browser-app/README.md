@@ -13,6 +13,8 @@ python3 -m http.server -b 127.0.0.1 -d out/wwwroot 8080
 
 然后打开 <http://127.0.0.1:8080/>。在地址后加 `?renderer=software` 可强制软件渲染。
 
+内置的 Noto Sans 只覆盖拉丁、希腊和西里尔文字。显示中日韩文字时，把字体放进 `wwwroot/fonts/`，并在 `Program.cs` 里取消 `UseFallbackFont(...)` 那一行的注释。
+
 ## 结构
 
 - `Program.cs`：一行入口 `BrowserAppBuilder.Create().RunAsync<MainPage>(args)`，挂到 id 为 `app` 的 canvas（WebGL2 渲染、内置字体、Fluent 主题都是默认值）。
