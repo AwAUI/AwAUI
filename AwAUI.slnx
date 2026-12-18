@@ -163,6 +163,7 @@
     <Project Path="tests/AwAUI.Rhi.Metal.Tests/AwAUI.Rhi.Metal.Tests.csproj" />
     <Project Path="tests/AwAUI.Rhi.Vulkan.Tests/AwAUI.Rhi.Vulkan.Tests.csproj" />
     <Project Path="tests/AwAUI.Win32.Smoke/AwAUI.Win32.Smoke.csproj" />
+    <Project Path="tests/AwAUI.WebView.MacOS.Smoke/AwAUI.WebView.MacOS.Smoke.csproj" />
     <Project Path="tests/AwAUI.WebView.UnitTests/AwAUI.WebView.UnitTests.csproj" />
     <Project Path="tests/AwAUI.X11.Smoke/AwAUI.X11.Smoke.csproj" />
     <Project Path="tests/AwAUI.Samples.Tests/AwAUI.Samples.Tests.csproj" />
