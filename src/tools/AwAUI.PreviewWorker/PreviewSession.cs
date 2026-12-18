@@ -842,6 +842,7 @@ public sealed class PreviewSession : IDisposable
         CursorShape.NotAllowed => "not-allowed",
         CursorShape.Wait => "wait",
         CursorShape.None => "none",
+        CursorShape.Move => "move",
         _ => "default",
     };
 

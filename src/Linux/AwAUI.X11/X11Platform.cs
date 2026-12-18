@@ -845,6 +845,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
                 CursorShape.ResizeNesw => XC_top_right_corner,
                 CursorShape.Wait => XC_watch,
                 CursorShape.NotAllowed => XC_X_cursor,
+                CursorShape.Move => XC_fleur,
                 _ => XC_left_ptr,
             };
             c = XCreateFontCursor(_display, glyph);

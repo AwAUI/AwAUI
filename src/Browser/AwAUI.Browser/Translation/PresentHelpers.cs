@@ -18,6 +18,7 @@ internal static class CursorCss
         CursorShape.Wait => "wait",
         CursorShape.NotAllowed => "not-allowed",
         CursorShape.None => "none",
+        CursorShape.Move => "move",
         _ => "default",
     };
 }

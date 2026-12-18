@@ -249,7 +249,7 @@ internal static unsafe class Xlib
     public const ulong AnyPropertyType = 0, CurrentTime = 0;
 
     // 光标字体（cursorfont.h）
-    public const uint XC_X_cursor = 0, XC_crosshair = 34, XC_hand2 = 60, XC_left_ptr = 68,
+    public const uint XC_X_cursor = 0, XC_crosshair = 34, XC_fleur = 52, XC_hand2 = 60, XC_left_ptr = 68,
         XC_sb_h_double_arrow = 108, XC_sb_v_double_arrow = 116,
         XC_top_left_corner = 134, XC_top_right_corner = 136, XC_watch = 150, XC_xterm = 152;
 

@@ -1316,6 +1316,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             CursorShape.ResizeNesw => IDC_SIZENESW,
             CursorShape.Wait => IDC_WAIT,
             CursorShape.NotAllowed => IDC_NO,
+            CursorShape.Move => IDC_SIZEALL,
             CursorShape.None => 0,
             _ => IDC_ARROW,
         };

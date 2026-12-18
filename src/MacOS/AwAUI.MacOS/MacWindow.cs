@@ -1174,6 +1174,11 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
     public override void SetCursor(CursorShape cursor)
     {
+        if (cursor == CursorShape.Move)
+        {
+            Send(MoveCursor(), Sel("set"));
+            return;
+        }
         if (cursor is CursorShape.ResizeNwse or CursorShape.ResizeNesw)
         {
             var cls = Class("NSCursor");
@@ -1197,6 +1202,28 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             _ => "arrowCursor",
         };
         Send(Send(Class("NSCursor"), Sel(sel)), Sel("set"));
+    }
+
+    static IntPtr s_moveCursor;
+
+    /// <summary>
+    /// AppKit 没有公开的 move 光标：加载系统 HIServices 自带的四向箭头资源，
+    /// 热点取其 info.plist 的 (12, 12)；资源缺失时退回张开的手。进程内只创建一次。
+    /// </summary>
+    static IntPtr MoveCursor()
+    {
+        if (s_moveCursor != IntPtr.Zero) return s_moveCursor;
+        const string path = "/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/HIServices.framework/Versions/A/Resources/cursors/move/cursor.pdf";
+        var nsPath = NewString(path);
+        var image = Send(Send(Class("NSImage"), Sel("alloc")), Sel("initWithContentsOfFile:"), nsPath);
+        Release(nsPath);
+        if (image != IntPtr.Zero)
+        {
+            s_moveCursor = Send(Send(Class("NSCursor"), Sel("alloc")), Sel("initWithImage:hotSpot:"), image, new NSPoint(12, 12));
+            Release(image);
+        }
+        if (s_moveCursor == IntPtr.Zero) s_moveCursor = Send(Class("NSCursor"), Sel("openHandCursor"));
+        return s_moveCursor;
     }
 
     // ---------------------------------------------------------------- 原生回调

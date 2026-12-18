@@ -639,6 +639,7 @@ internal static class Const
     public const int IDC_SIZENESW = 32643;
     public const int IDC_SIZEWE = 32644;
     public const int IDC_SIZENS = 32645;
+    public const int IDC_SIZEALL = 32646;
     public const int IDC_NO = 32648;
     public const int IDC_HAND = 32649;
 

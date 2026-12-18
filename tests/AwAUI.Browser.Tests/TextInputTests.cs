@@ -246,6 +246,7 @@ public class PresentHelperTests
     [InlineData(CursorShape.Wait, "wait")]
     [InlineData(CursorShape.NotAllowed, "not-allowed")]
     [InlineData(CursorShape.None, "none")]
+    [InlineData(CursorShape.Move, "move")]
     [InlineData((CursorShape)200, "default")]
     public void Cursors(CursorShape shape, string css) => Assert.Equal(css, CursorCss.ToCss(shape));
 
