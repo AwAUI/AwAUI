@@ -388,7 +388,7 @@ internal sealed class WaylandFallbackSubsurfaceBackend : IWaylandSubsurfaceBacke
 /// (with optional <c>wp_viewporter</c> clipping and safe fallback when the compositor does not advertise
 /// <c>wl_subcompositor</c>). Exposed via <c>WaylandWindow.GetFeature&lt;NativeViewHostManager&gt;()</c>.
 /// </summary>
-internal sealed class WaylandNativeViewHostManager : NativeViewHostManager
+internal sealed partial class WaylandNativeViewHostManager : NativeViewHostManager
 {
     readonly IWaylandSubsurfaceBackend _backend;
     readonly Func<IntPtr> _parentSurfaceProvider;
@@ -399,6 +399,7 @@ internal sealed class WaylandNativeViewHostManager : NativeViewHostManager
     int _transactionDepth;
     bool _dirtyInTransaction;
     bool _parentChanged;
+    bool _hasSynchronizedViews;
 
     internal WaylandNativeViewHostManager(WaylandWindow window, WaylandPlatform platform)
         : this(
@@ -407,7 +408,7 @@ internal sealed class WaylandNativeViewHostManager : NativeViewHostManager
                 : WaylandFallbackSubsurfaceBackend.Instance,
             () => window.WlSurface,
             () => window.IsClosed,
-            window.RequestSurfaceCommit)
+            window.RequestSubsurfaceCommit)
     {
     }
 
@@ -433,6 +434,7 @@ internal sealed class WaylandNativeViewHostManager : NativeViewHostManager
         if (handle.IsEmpty)
             throw new ArgumentException("Wayland NativeViewHandle must specify a wl_surface pointer or non-empty tag.", nameof(handle));
 
+        var view = _views?.GetValueOrDefault(handle.Handle);
         IntPtr parentSurface = _parentSurfaceProvider();
         IntPtr subsurface = IntPtr.Zero;
         IntPtr viewport = IntPtr.Zero;
@@ -440,15 +442,12 @@ internal sealed class WaylandNativeViewHostManager : NativeViewHostManager
         if (!_isWindowClosed() && handle.Handle != IntPtr.Zero && parentSurface != IntPtr.Zero && _backend.IsSubcompositorAvailable)
         {
             subsurface = _backend.CreateSubsurface(handle.Handle, parentSurface);
-            if (subsurface != IntPtr.Zero)
-            {
-                _backend.SetSync(subsurface);
+            if (subsurface != IntPtr.Zero && view is null)
                 viewport = _backend.CreateViewport(handle.Handle);
-            }
         }
 
         int id = _nextSlotId++;
-        var slot = new WaylandNativeViewSlot(this, id, handle, subsurface, viewport);
+        var slot = new WaylandNativeViewSlot(this, id, handle, subsurface, viewport) { View = view };
         _slots.Add(slot);
 
         if (subsurface != IntPtr.Zero) NotifySlotUpdated();
@@ -483,6 +482,7 @@ internal sealed class WaylandNativeViewHostManager : NativeViewHostManager
 
     internal void Remove(WaylandNativeViewSlot slot)
     {
+        ForgetInput(slot);
         _slots.Remove(slot);
         if (_isWindowClosed()) return;
         _parentChanged = true;
@@ -500,6 +500,10 @@ internal sealed class WaylandNativeViewHostManager : NativeViewHostManager
         for (int i = _slots.Count - 1; i >= 0; i--)
             _slots[i].Dispose();
         _slots.Clear();
+        if (_views is null) return;
+        var views = _views;
+        _views = null;
+        foreach (var view in views.Values) view.Dispose();
     }
 
     void ApplyStackingAndCommit()
@@ -511,7 +515,7 @@ internal sealed class WaylandNativeViewHostManager : NativeViewHostManager
         bool changed = _parentChanged;
         _parentChanged = false;
         foreach (var slot in _slots)
-            changed |= slot.ApplyLayout(ref restack);
+            changed |= slot.ApplyLayout(ref restack, ref _hasSynchronizedViews);
 
         if (restack)
         {
@@ -536,6 +540,16 @@ internal sealed class WaylandNativeViewHostManager : NativeViewHostManager
         if (changed || restack) CommitParentAndFlush();
     }
 
+    // 布局更新必须和父表面原子生效。提交后允许框架管理的视图独立刷新，
+    // 否则每帧网页动画都需要额外提交一次完全不变的父表面。
+    internal void OnParentCommitted()
+    {
+        if (!_hasSynchronizedViews) return;
+        _hasSynchronizedViews = false;
+        foreach (var slot in _slots)
+            slot.ResumeIndependentFrames();
+    }
+
     void CommitParentAndFlush()
     {
         // 父表面可能尚未 Show 或正在切换输出，必须等角色的初始状态配置完毕再提交。
@@ -545,7 +559,11 @@ internal sealed class WaylandNativeViewHostManager : NativeViewHostManager
             return;
         }
         IntPtr parentSurface = _parentSurfaceProvider();
-        if (parentSurface != IntPtr.Zero) _backend.CommitSurface(parentSurface);
+        if (parentSurface != IntPtr.Zero)
+        {
+            _backend.CommitSurface(parentSurface);
+            OnParentCommitted();
+        }
         _backend.Flush();
     }
 }
@@ -579,11 +597,15 @@ internal sealed class WaylandNativeViewSlot : NativeViewSlot
         _viewport = viewport;
     }
 
+    internal IWaylandEmbeddedView? View { get; init; }
+    NativeViewLayout _layout;
+    bool _layoutDirty;
+    bool _synchronized;
+
     internal int SlotId { get; }
     internal IntPtr Subsurface => _subsurface;
     internal IntPtr Viewport => _viewport;
     internal WaylandSubsurfaceGeometry CurrentGeometry => _geometry;
-    internal bool IsFocused => _focused;
     internal bool IsDisposed => _disposed;
 
     public override NativeViewHandle Handle { get; }
@@ -595,7 +617,6 @@ internal sealed class WaylandNativeViewSlot : NativeViewSlot
         backend.DestroySubsurface(_subsurface);
         _subsurface = backend.CreateSubsurface(Handle.Handle, parent);
         if (_subsurface == IntPtr.Zero) return;
-        backend.SetSync(_subsurface);
         _attached = false;
         _applied = null;
     }
@@ -605,20 +626,39 @@ internal sealed class WaylandNativeViewSlot : NativeViewSlot
         if (_disposed) return;
 
         WaylandSubsurfaceGeometry next = WaylandNativeViewLayoutMath.Compute(in layout);
-        if (_hasLayout && next.Equals(_geometry))
-            return;
+        if (_hasLayout && next.Equals(_geometry) && (View is null || layout.Equals(_layout))) return;
+        if (View is not null)
+        {
+            _layout = layout;
+            _layoutDirty = true;
+        }
 
         _geometry = next;
         _hasLayout = true;
         if (_subsurface != IntPtr.Zero) _owner.NotifySlotUpdated();
     }
 
-    internal bool ApplyLayout(ref bool restack)
+    internal void ResumeIndependentFrames()
+    {
+        if (!_synchronized || _subsurface == IntPtr.Zero) return;
+        _synchronized = false;
+        _owner.Backend.SetDesync(_subsurface);
+    }
+
+    internal bool ApplyLayout(ref bool restack, ref bool hasSynchronizedViews)
     {
         if (_subsurface == IntPtr.Zero) return false;
         bool attach = !_attached;
         _attached = true;
         var backend = _owner.Backend;
+        bool synchronize = View is not null && (attach || _layoutDirty);
+        if (synchronize)
+        {
+            // wl_subsurface 创建时默认处于同步模式。外部子表面延续该默认行为。
+            if (!attach && !_synchronized) backend.SetSync(_subsurface);
+            _synchronized = hasSynchronizedViews = true;
+        }
+
         bool viewportChanged = false;
         bool moved = false;
         if (_hasLayout && (!_applied.HasValue || !_applied.Value.Equals(_geometry)))
@@ -637,9 +677,17 @@ internal sealed class WaylandNativeViewSlot : NativeViewSlot
             _applied = _geometry;
         }
 
+        if (_layoutDirty)
+        {
+            _layoutDirty = false;
+            if (!_geometry.IsVisible) _owner.ForgetInput(this);
+            View?.SetLayout(in _layout, in _geometry);
+            if (_focused) _owner.SetFocus(this, true);
+        }
+
         // 位置和层次由父表面提交。只有 viewport 变化或新挂接时才需提交子表面。
         if (attach || viewportChanged) backend.CommitSurface(Handle.Handle);
-        return attach || moved || viewportChanged;
+        return attach || moved || viewportChanged || synchronize;
     }
 
     static bool SameViewport(in WaylandSubsurfaceGeometry a, in WaylandSubsurfaceGeometry b) =>
@@ -651,6 +699,7 @@ internal sealed class WaylandNativeViewSlot : NativeViewSlot
     {
         if (_disposed || _focused) return;
         _focused = true;
+        _owner.SetFocus(this, true);
         Events?.OnNativeFocused();
     }
 
@@ -658,6 +707,7 @@ internal sealed class WaylandNativeViewSlot : NativeViewSlot
     {
         if (_disposed || !_focused) return;
         _focused = false;
+        _owner.SetFocus(this, false);
         Events?.OnNativeBlurred();
     }
 
@@ -669,9 +719,11 @@ internal sealed class WaylandNativeViewSlot : NativeViewSlot
         if (_focused)
         {
             _focused = false;
+            _owner.SetFocus(this, false);
             Events?.OnNativeBlurred();
         }
 
+        View?.SetLayout(default, default);
         if (_viewport != IntPtr.Zero)
         {
             _owner.Backend.DestroyViewport(_viewport);

@@ -206,6 +206,36 @@ public sealed class NativeViewHostTests
     }
 
     [Fact]
+    public void Native_key_capture_can_handle_a_shortcut_without_stealing_native_tab_navigation()
+    {
+        var handle = new NativeViewHandle(new IntPtr(0x55), "shortcut_slot");
+        var hostRef = new Ref<Element>();
+        var root = new Div
+        {
+            OnKeyDownCapture = e =>
+            {
+                if (e.PhysicalKey == PhysicalKey.F1) e.PreventDefault();
+            },
+            Children =
+            [
+                new NativeViewHost { Ref = hostRef, Handle = handle, Style = "width: 200px; height: 120px;" },
+                new Button { Style = "width: 80px; height: 30px;" },
+            ],
+        };
+
+        var (_, window, host) = CreateTestHost(root);
+        using (host)
+        {
+            var slot = Assert.Single(window.NativeViewHostManager.ActiveSlots);
+            slot.SimulateNativeFocus();
+            var events = Assert.IsAssignableFrom<INativeViewSlotEvents>(slot.Events);
+            Assert.True(events.OnNativeKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.F1, default, false, 0, default)));
+            Assert.False(events.OnNativeKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Tab, default, false, 0, default)));
+            Assert.Same(hostRef.Current, host.Root.FocusManager.FocusedElement);
+        }
+    }
+
+    [Fact]
     public void Snapshot_freeze_hides_native_slot_and_unmount_disposes_slot()
     {
         var hostRef = new Ref<Element>();

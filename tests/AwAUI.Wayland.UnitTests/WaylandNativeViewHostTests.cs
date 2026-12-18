@@ -250,6 +250,170 @@ public unsafe class WaylandNativeViewHostTests
         Assert.Equal(0, manager.ActiveSlotCount);
     }
 
+    [Fact]
+    public void Dma_buf_descriptors_define_asynchronous_import_and_modifier_events()
+    {
+        var dmabuf = WlProtocols.ZwpLinuxDmabufV1;
+        var parameters = WlProtocols.ZwpLinuxBufferParamsV1;
+        Assert.Equal("zwp_linux_dmabuf_v1", WaylandNative.PtrToStringUtf8(dmabuf->name));
+        Assert.Equal(3, dmabuf->version);
+        Assert.Equal("3uuu", WaylandNative.PtrToStringUtf8(dmabuf->events[1].signature));
+        Assert.True(dmabuf->methods[1].types[0] == parameters);
+        Assert.Equal("huuuuu", WaylandNative.PtrToStringUtf8(parameters->methods[1].signature));
+        Assert.Equal("iiuu", WaylandNative.PtrToStringUtf8(parameters->methods[2].signature));
+        Assert.Equal("created", WaylandNative.PtrToStringUtf8(parameters->events[0].name));
+        Assert.True(parameters->events[0].types[0] == WlProtocols.WlBuffer);
+        Assert.Equal("failed", WaylandNative.PtrToStringUtf8(parameters->events[1].name));
+    }
+
+    [Fact]
+    public void Embedded_view_resumes_independent_frames_only_after_parent_layout_commit()
+    {
+        var backend = new FakeSubsurfaceBackend();
+        int requested = 0;
+        var manager = new WaylandNativeViewHostManager(backend, () => 1, requestParentCommit: () => requested++);
+        var view = new EmbeddedView(10);
+        manager.Register(view);
+        var slot = manager.Attach(new NativeViewHandle(view.Surface));
+        var external = manager.Attach(new NativeViewHandle(20));
+        var bounds = new Rect(0, 0, 200, 100);
+        var layout = new NativeViewLayout(bounds, bounds, default, 0, true, 1);
+        slot.UpdateLayout(layout);
+        external.UpdateLayout(layout);
+        Assert.Equal((0, 0), (backend.Syncs, backend.Desyncs));
+        manager.OnParentCommitted();
+        manager.OnParentCommitted();
+        Assert.Equal((0, 1), (backend.Syncs, backend.Desyncs));
+
+        int before = requested;
+        slot.UpdateLayout(layout);
+        Assert.Equal(before, requested);
+        slot.UpdateLayout(new NativeViewLayout(bounds, bounds, default, 0, true, 1.25));
+        Assert.Equal(before + 1, requested);
+        slot.UpdateLayout(new NativeViewLayout(bounds, bounds, default, 0, true, 1.5));
+        Assert.Equal((1, 1), (backend.Syncs, backend.Desyncs));
+        manager.OnParentCommitted();
+        Assert.Equal((1, 2), (backend.Syncs, backend.Desyncs));
+
+        slot.UpdateLayout(layout);
+        slot.Dispose();
+        manager.OnParentCommitted();
+        Assert.Equal((2, 2), (backend.Syncs, backend.Desyncs));
+    }
+
+    [Fact]
+    public void Embedded_view_respects_clip_and_stacking_and_keeps_pointer_grab_until_button_up()
+    {
+        var backend = new FakeSubsurfaceBackend();
+        var manager = new WaylandNativeViewHostManager(backend, () => 1);
+        var back = new EmbeddedView(10);
+        var front = new EmbeddedView(20);
+        manager.Register(back);
+        manager.Register(front);
+        var a = manager.Attach(new NativeViewHandle(back.Surface));
+        var b = manager.Attach(new NativeViewHandle(front.Surface));
+        var bounds = new Rect(0, 0, 200, 100);
+        a.UpdateLayout(new NativeViewLayout(bounds, bounds, default, 0, true, 1.25));
+        b.UpdateLayout(new NativeViewLayout(bounds, new Rect(50, 0, 100, 100), default, 2, true, 1.25));
+
+        Assert.Equal(0, backend.Viewports);
+        Assert.True(manager.DispatchPointer(Mouse(RawPointerEventType.Down, 125, PointerButtons.Left)));
+        Assert.True(front.Focused);
+        Assert.False(back.Focused);
+        Assert.True(manager.DispatchPointer(Mouse(RawPointerEventType.Move, 20, PointerButtons.Left)));
+        Assert.True(manager.DispatchPointer(Mouse(RawPointerEventType.Up, 20)));
+        Assert.Equal([RawPointerEventType.Enter, RawPointerEventType.Down, RawPointerEventType.Move, RawPointerEventType.Up], front.PointerEvents);
+        Assert.True(manager.DispatchPointer(Mouse(RawPointerEventType.Down, 20, PointerButtons.Left)));
+        Assert.True(back.Focused);
+        Assert.False(front.Focused);
+        Assert.Equal(RawPointerEventType.Leave, front.PointerEvents[^1]);
+        Assert.Same(a, manager.FocusedSlot());
+        manager.SetWindowFocus(false);
+        Assert.False(back.Focused);
+        Assert.Null(manager.FocusedSlot());
+        manager.SetWindowFocus(true);
+        Assert.True(back.Focused);
+
+        a.UpdateLayout(default);
+        Assert.Null(manager.FocusedSlot());
+        Assert.False(back.Focused);
+        Assert.False(manager.DispatchPointer(Mouse(RawPointerEventType.Up, 120)));
+        b.Focus();
+        a.UpdateLayout(new NativeViewLayout(bounds, bounds, default, 0, true, 1.25));
+        Assert.Same(b, manager.FocusedSlot());
+        Assert.False(back.Focused);
+        manager.DisposeAll();
+        Assert.Null(manager.FocusedSlot());
+        Assert.True(back.Disposed);
+        Assert.True(front.Disposed);
+    }
+
+    [Fact]
+    public void Parent_drags_are_not_stolen_and_each_touch_keeps_its_initial_target()
+    {
+        var manager = new WaylandNativeViewHostManager(new FakeSubsurfaceBackend(), () => 1);
+        var view = new EmbeddedView(10);
+        manager.Register(view);
+        var slot = manager.Attach(new NativeViewHandle(view.Surface));
+        var bounds = new Rect(0, 0, 200, 100);
+        slot.UpdateLayout(new NativeViewLayout(bounds, bounds, default, 0, true, 1.0));
+        Assert.False(manager.DispatchPointer(Mouse(RawPointerEventType.Down, 240, PointerButtons.Left)));
+        Assert.False(manager.DispatchPointer(Mouse(RawPointerEventType.Move, 50, PointerButtons.Left)));
+        Assert.False(manager.DispatchPointer(Mouse(RawPointerEventType.Up, 50)));
+        Assert.Empty(view.PointerEvents);
+
+        static RawPointerEvent Touch(long id, RawPointerEventType type, float x) =>
+            new(type, PointerType.Touch, id, new Point(x, 20), default, default, default, default);
+
+        Assert.True(manager.DispatchPointer(Touch(1, RawPointerEventType.Down, 40)));
+        Assert.True(manager.DispatchPointer(Touch(2, RawPointerEventType.Down, 70)));
+        Assert.False(manager.DispatchPointer(Touch(3, RawPointerEventType.Down, 210)));
+        Assert.False(manager.DispatchPointer(Touch(3, RawPointerEventType.Move, 20)));
+        Assert.True(manager.DispatchPointer(Touch(1, RawPointerEventType.Move, 270)));
+        Assert.True(manager.DispatchPointer(Touch(2, RawPointerEventType.Cancel, 220)));
+        Assert.False(manager.DispatchPointer(Touch(2, RawPointerEventType.Up, 20)));
+        manager.Unregister(view);
+        Assert.False(manager.DispatchPointer(Touch(1, RawPointerEventType.Up, 15)));
+        Assert.Equal(0, manager.ActiveSlotCount);
+        Assert.False(view.Disposed);
+    }
+
+    [Theory]
+    [InlineData(PhysicalKey.KeyV, KeyModifiers.Control, true)]
+    [InlineData(PhysicalKey.KeyV, KeyModifiers.Control | KeyModifiers.AltGraph, false)]
+    [InlineData(PhysicalKey.KeyA, KeyModifiers.Shift, false)]
+    [InlineData(PhysicalKey.KeyA, KeyModifiers.None, false)]
+    [InlineData(PhysicalKey.F1, KeyModifiers.None, true)]
+    [InlineData(PhysicalKey.Escape, KeyModifiers.None, true)]
+    public void Native_shortcuts_exclude_ordinary_typing(PhysicalKey key, KeyModifiers modifiers, bool expected) =>
+        Assert.Equal(expected, WaylandNativeViewHostManager.IsShortcut(key, modifiers));
+
+    [Fact]
+    public void Clipboard_negotiation_uses_the_exact_offered_text_mime()
+    {
+        Assert.Null(WaylandClipboard.TextMime(["image/png", "text/uri-list"]));
+        Assert.Equal("text/plain", WaylandClipboard.TextMime(["text/html", "text/plain"]));
+        Assert.Equal("UTF8_STRING", WaylandClipboard.TextMime(["text/plain", "UTF8_STRING"]));
+        Assert.Equal("text/plain;charset=UTF-8", WaylandClipboard.TextMime(["UTF8_STRING", "text/plain;charset=UTF-8"]));
+    }
+
+    static RawPointerEvent Mouse(RawPointerEventType type, float x, PointerButtons buttons = default) =>
+        new(type, PointerType.Mouse, 1, new Point(x, 20), PointerButtons.Left, buttons, default, default);
+
+    sealed class EmbeddedView(IntPtr surface) : IWaylandEmbeddedView
+    {
+        public IntPtr Surface { get; } = surface;
+        public bool Disposed { get; private set; }
+        public bool Focused { get; private set; }
+        public List<RawPointerEventType> PointerEvents { get; } = new();
+
+        public void SetLayout(in NativeViewLayout layout, in WaylandSubsurfaceGeometry geometry) { }
+        public void SetFocus(bool focused) => Focused = focused;
+        public void Pointer(in RawPointerEvent e, RawPointerEventType type) => PointerEvents.Add(type);
+        public void Key(uint key, uint keysym, uint time, bool down, KeyModifiers modifiers) { }
+        public void Dispose() => Disposed = true;
+    }
+
     sealed class RecordingSlotEvents : INativeViewSlotEvents
     {
         public int FocusCount { get; private set; }
@@ -273,8 +437,9 @@ public unsafe class WaylandNativeViewHostTests
         public int Positions, Viewports, Commits;
         public void SetPosition(IntPtr subsurface, int x, int y) => Positions++;
         public void PlaceAbove(IntPtr subsurface, IntPtr siblingSurface) => PlaceAboveCalls.Add((subsurface, siblingSurface));
-        public void SetSync(IntPtr subsurface) { }
-        public void SetDesync(IntPtr subsurface) { }
+        public int Syncs, Desyncs;
+        public void SetSync(IntPtr subsurface) => Syncs++;
+        public void SetDesync(IntPtr subsurface) => Desyncs++;
         public void SetViewport(IntPtr viewport, in WaylandSubsurfaceGeometry geometry) => Viewports++;
         public void CommitSurface(IntPtr surface) => Commits++;
         public void DestroyViewport(IntPtr viewport) => DestroyedViewports++;

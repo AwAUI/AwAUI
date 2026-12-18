@@ -302,11 +302,14 @@ internal sealed unsafe class WaylandXkbState : IDisposable
     public bool KeyRepeats(uint evdevKeycode) =>
         _keymap != IntPtr.Zero && WaylandNative.xkb_keymap_key_repeats(_keymap, evdevKeycode + 8) != 0;
 
+    internal uint KeySym(uint evdevKeycode) => _state == IntPtr.Zero ? 0 :
+        WaylandNative.xkb_state_key_get_one_sym(_state, evdevKeycode + 8);
+
     public (string? logicalKey, string? utf8Text) TranslateKey(uint evdevKeycode)
     {
         if (_state == IntPtr.Zero) return (null, null);
         uint xkbKey = evdevKeycode + 8;
-        uint sym = WaylandNative.xkb_state_key_get_one_sym(_state, xkbKey);
+        uint sym = KeySym(evdevKeycode);
         byte* buf = stackalloc byte[64];
         int len = WaylandNative.xkb_state_key_get_utf8(_state, xkbKey, buf, (UIntPtr)64);
         string? utf8 = len > 0 ? Encoding.UTF8.GetString(buf, Math.Min(len, 63)) : null;

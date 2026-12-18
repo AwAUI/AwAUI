@@ -283,6 +283,9 @@ public sealed class NativeViewHostElement : ReplacedElement, INativeViewSlotEven
         }
     }
 
+    bool INativeViewSlotEvents.OnNativeKey(in RawKeyEvent e) =>
+        Root?.Input.DispatchNativeKey(this, e) == true;
+
     void INativeViewSlotEvents.OnNativeFocusExitRequested(bool forward)
     {
         Root?.FocusManager.MoveFocus(forward);

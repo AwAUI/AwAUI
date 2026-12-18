@@ -84,6 +84,14 @@ public sealed unsafe partial class WaylandWindow
         return true;
     }
 
+    // xdg_surface 未设置几何时，合成器会把所有子表面也计入窗口边界。
+    // 首次挂接时固定主窗口的范围，避免隐藏或移出裁剪区的子表面改变窗口原点。
+    internal void RequestSubsurfaceCommit()
+    {
+        if (_xdgSurface != IntPtr.Zero && !_windowGeometry.HasValue) _pending |= SurfaceChanges.Geometry;
+        RequestSurfaceCommit();
+    }
+
     // 输入区域、窗口几何与背景模糊均使用逻辑坐标。只改变 buffer_scale 不需要重建区域。
     void ApplyGeometry()
     {
@@ -92,8 +100,8 @@ public sealed unsafe partial class WaylandWindow
         var protocol = BlurProtocol;
         int radius = protocol == WaylandBlurProtocol.None ? 0
             : (int)Math.Min(Math.Min(w, h) / 2, Math.Round(_backdropCornerRadius, MidpointRounding.AwayFromZero));
-        if (_xdgSurface != IntPtr.Zero && (_windowGeometry.HasValue || _frameShadowInsets != default) &&
-            _windowGeometry != bounds)
+        if (_xdgSurface != IntPtr.Zero && _windowGeometry != bounds &&
+            (_windowGeometry.HasValue || _frameShadowInsets != default || _nativeViewHost is { ActiveSlotCount: > 0 }))
         {
             MarshalVoid(_xdgSurface, XDG_SURFACE_SET_WINDOW_GEOMETRY, WlArgument.FromInt(x),
                 WlArgument.FromInt(y), WlArgument.FromInt(w), WlArgument.FromInt(h));

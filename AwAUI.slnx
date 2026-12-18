@@ -165,6 +165,7 @@
     <Project Path="tests/AwAUI.Linux.Gtk.Smoke/AwAUI.Linux.Gtk.Smoke.csproj" />
     <Project Path="tests/AwAUI.Wayland.Smoke/AwAUI.Wayland.Smoke.csproj" />
     <Project Path="tests/AwAUI.Win32.Smoke/AwAUI.Win32.Smoke.csproj" />
+    <Project Path="tests/AwAUI.WebView.Linux.Smoke/AwAUI.WebView.Linux.Smoke.csproj" />
     <Project Path="tests/AwAUI.WebView.MacOS.Smoke/AwAUI.WebView.MacOS.Smoke.csproj" />
     <Project Path="tests/AwAUI.WebView.UnitTests/AwAUI.WebView.UnitTests.csproj" />
     <Project Path="tests/AwAUI.X11.Smoke/AwAUI.X11.Smoke.csproj" />

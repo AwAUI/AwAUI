@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using AwAUI.Linux.Gtk.Interop;
@@ -25,25 +26,23 @@ public static class WebKitGtkLibraryResolver
     };
 }
 
-[StructLayout(LayoutKind.Sequential)]
-internal struct GdkRGBA
-{
-    public double Red, Green, Blue, Alpha;
-}
-
-/// <summary>WebKitGTK 6.0 / WebKit2GTK 4.1 裸 <c>dlopen / dlsym</c> 互操作表。</summary>
+/// <summary>Linux WebKit GLib API 与 GTK 宿主的动态互操作表。同一进程只加载一种 WebKit 端口。</summary>
 internal static unsafe class WebKitGtkNative
 {
     const int RTLD_LAZY = 0x1;
+    const int RTLD_NOW = 0x2;
     const int RTLD_GLOBAL = 0x100;
 
     [DllImport("libdl.so.2", EntryPoint = "dlopen")] static extern IntPtr DlOpen2(byte* path, int flags);
+    [DllImport("libdl.so.2", EntryPoint = "dlerror")] static extern byte* DlError2();
     [DllImport("libdl.so.2", EntryPoint = "dlsym")] static extern IntPtr DlSym2(IntPtr handle, byte* name);
     [DllImport("libc.so.6", EntryPoint = "dlopen")] static extern IntPtr DlOpenC(byte* path, int flags);
+    [DllImport("libc.so.6", EntryPoint = "dlerror")] static extern byte* DlErrorC();
     [DllImport("libc.so.6", EntryPoint = "dlsym")] static extern IntPtr DlSymC(IntPtr handle, byte* name);
 
     static readonly object s_gate = new();
     static bool s_useLibC;
+    static bool s_bound;
     static IntPtr s_wkLib;
     static IntPtr s_glibLib;
     static IntPtr s_gobjLib;
@@ -53,6 +52,10 @@ internal static unsafe class WebKitGtkNative
     static IntPtr s_cairoLib;
 
     public static string? LoadedLibraryName { get; private set; }
+    internal static string? WpeLoadError { get; private set; }
+    public static bool IsWpe => LoadedLibraryName == WpeNative.Library;
+    internal static bool SupportsWpeScreenTiming => IsWpe && WpeNative.HasScreenTiming(s_wkLib);
+    public static bool UsesJscValues => IsWpe || IsWebKit6;
     public static bool IsWebKit6 => string.Equals(LoadedLibraryName, WebKitGtkLibraryResolver.WebKitGtk6, StringComparison.Ordinal);
 
     // GLib / GObject
@@ -155,7 +158,7 @@ internal static unsafe class WebKitGtkNative
     public static delegate* unmanaged[Cdecl]<IntPtr, int, int, IntPtr, IntPtr, IntPtr, void> webkit_web_view_get_snapshot;
     public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr*, IntPtr> webkit_web_view_get_snapshot_finish;
     public static delegate* unmanaged[Cdecl]<IntPtr, double, void> webkit_web_view_set_zoom_level;
-    public static delegate* unmanaged[Cdecl]<IntPtr, GdkRGBA*, void> webkit_web_view_set_background_color;
+    public static delegate* unmanaged[Cdecl]<IntPtr, void*, void> webkit_web_view_set_background_color;
     public static delegate* unmanaged[Cdecl]<IntPtr, byte*> webkit_web_view_get_uri;
     public static delegate* unmanaged[Cdecl]<IntPtr, byte*> webkit_web_view_get_title;
     public static delegate* unmanaged[Cdecl]<IntPtr, byte*, nint, byte*, byte*, IntPtr, IntPtr, IntPtr, void> webkit_web_view_evaluate_javascript;
@@ -188,46 +191,59 @@ internal static unsafe class WebKitGtkNative
         s_wkLib != IntPtr.Zero
         && webkit_web_view_get_snapshot != null
         && webkit_web_view_get_snapshot_finish != null
-        && (IsWebKit6
+        && (IsWpe || (IsWebKit6
             ? gdk_texture_get_width != null && gdk_texture_get_height != null
               && gdk_texture_download != null && g_object_unref != null
             : cairo_surface_status != null && cairo_surface_destroy != null
               && cairo_image_surface_get_width != null && cairo_image_surface_get_height != null
               && cairo_image_surface_get_stride != null && cairo_image_surface_get_format != null
-              && cairo_image_surface_get_data != null);
+              && cairo_image_surface_get_data != null));
 
-    public static bool EnsureLoaded(GtkApiVersion hostGtkVersion)
+    public static bool EnsureLoaded(GtkApiVersion hostGtkVersion) =>
+        EnsureLoaded(hostGtkVersion, WebKitGtkLibraryResolver.GetCandidateLibraries(hostGtkVersion));
+
+    public static bool EnsureWpeLoaded(string? libraryPath = null)
+    {
+        if (libraryPath is not null && (!Path.IsPathFullyQualified(libraryPath) || libraryPath.Contains('\0')))
+            throw new ArgumentException("The WPE WebKit library path must be absolute.", nameof(libraryPath));
+        return EnsureLoaded(null, [libraryPath ?? WpeNative.Library]);
+    }
+
+    static bool EnsureLoaded(GtkApiVersion? hostGtkVersion, IReadOnlyList<string> candidates)
     {
         lock (s_gate)
         {
             if (s_wkLib != IntPtr.Zero)
             {
-                // 防止 GTK4 与 GTK3 宿主混用不匹配的已加载 WebKit 库
+                // 两个端口导出同名符号并注册同名 GType，混载会破坏已存在的视图。
+                if (IsWpe != (hostGtkVersion is null)) return false;
                 if (hostGtkVersion == GtkApiVersion.Gtk4 && !IsWebKit6) return false;
                 if (hostGtkVersion == GtkApiVersion.Gtk3 && IsWebKit6) return false;
-                return ValidateRequiredSymbols(hostGtkVersion);
+                return s_bound;
             }
             if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return false;
 
-            s_glibLib = TryDlOpen("libglib-2.0.so.0");
-            s_gobjLib = TryDlOpen("libgobject-2.0.so.0");
-            s_gioLib = TryDlOpen("libgio-2.0.so.0");
+            if (s_glibLib == IntPtr.Zero) s_glibLib = TryDlOpen("libglib-2.0.so.0");
+            if (s_gobjLib == IntPtr.Zero) s_gobjLib = TryDlOpen("libgobject-2.0.so.0");
+            if (s_gioLib == IntPtr.Zero) s_gioLib = TryDlOpen("libgio-2.0.so.0");
             if (s_glibLib == IntPtr.Zero || s_gobjLib == IntPtr.Zero) return false;
 
-            var candidates = WebKitGtkLibraryResolver.GetCandidateLibraries(hostGtkVersion);
             for (int i = 0; i < candidates.Count; i++)
             {
-                IntPtr h = TryDlOpen(candidates[i]);
+                // WPE 子进程启动前就解析依赖，避免等到第一次调用缺失符号时终止整个应用。
+                IntPtr h = TryDlOpen(candidates[i], hostGtkVersion is null ? RTLD_NOW : RTLD_LAZY);
+                if (hostGtkVersion is null)
+                    WpeLoadError = h == IntPtr.Zero ? ReadUtf8(s_useLibC ? DlErrorC() : DlError2()) : null;
                 if (h != IntPtr.Zero)
                 {
                     s_wkLib = h;
-                    LoadedLibraryName = candidates[i];
+                    LoadedLibraryName = hostGtkVersion is null ? WpeNative.Library : candidates[i];
                     break;
                 }
             }
             if (s_wkLib == IntPtr.Zero) return false;
 
-            if (!IsWebKit6)
+            if (!IsWpe && !IsWebKit6)
             {
                 s_gtk3Lib = TryDlOpen("libgtk-3.so.0");
                 s_gdk3Lib = TryDlOpen("libgdk-3.so.0");
@@ -235,15 +251,22 @@ internal static unsafe class WebKitGtkNative
             }
 
             BindSymbols();
-            return ValidateRequiredSymbols(hostGtkVersion);
+            s_bound = ValidateRequiredSymbols(hostGtkVersion);
+            if (!s_bound && IsWpe)
+                WpeLoadError = "The loaded WPE WebKit lacks required WPEPlatform or WebKitImage APIs.";
+            return s_bound;
         }
     }
 
-    static bool ValidateRequiredSymbols(GtkApiVersion hostGtkVersion)
+    static bool ValidateRequiredSymbols(GtkApiVersion? hostGtkVersion)
     {
         if (g_main_context_default == null || g_main_context_iteration == null
-            || webkit_web_view_new == null || webkit_web_view_load_uri == null || webkit_web_view_load_html == null)
+            || webkit_web_view_load_uri == null || webkit_web_view_load_html == null)
             return false;
+        if (IsWpe)
+            return g_object_ref != null && g_object_unref != null && g_signal_connect_data != null
+                && g_signal_handler_disconnect != null && WpeNative.IsSupported(s_wkLib);
+        if (webkit_web_view_new == null) return false;
         if (hostGtkVersion == GtkApiVersion.Gtk3 && !IsWebKit6)
         {
             if (gtk_window_new == null || gtk_container_add == null || gtk_widget_realize == null
@@ -313,7 +336,7 @@ internal static unsafe class WebKitGtkNative
         webkit_web_view_get_snapshot = (delegate* unmanaged[Cdecl]<IntPtr, int, int, IntPtr, IntPtr, IntPtr, void>)Sym(s_wkLib, "webkit_web_view_get_snapshot");
         webkit_web_view_get_snapshot_finish = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr*, IntPtr>)Sym(s_wkLib, "webkit_web_view_get_snapshot_finish");
         webkit_web_view_set_zoom_level = (delegate* unmanaged[Cdecl]<IntPtr, double, void>)Sym(s_wkLib, "webkit_web_view_set_zoom_level");
-        webkit_web_view_set_background_color = (delegate* unmanaged[Cdecl]<IntPtr, GdkRGBA*, void>)Sym(s_wkLib, "webkit_web_view_set_background_color");
+        webkit_web_view_set_background_color = (delegate* unmanaged[Cdecl]<IntPtr, void*, void>)Sym(s_wkLib, "webkit_web_view_set_background_color");
         webkit_web_view_get_uri = (delegate* unmanaged[Cdecl]<IntPtr, byte*>)Sym(s_wkLib, "webkit_web_view_get_uri");
         webkit_web_view_get_title = (delegate* unmanaged[Cdecl]<IntPtr, byte*>)Sym(s_wkLib, "webkit_web_view_get_title");
         webkit_web_view_evaluate_javascript = (delegate* unmanaged[Cdecl]<IntPtr, byte*, nint, byte*, byte*, IntPtr, IntPtr, IntPtr, void>)Sym(s_wkLib, "webkit_web_view_evaluate_javascript");
@@ -380,17 +403,25 @@ internal static unsafe class WebKitGtkNative
 #endif
     }
 
-    static IntPtr TryDlOpen(string name)
+    static IntPtr TryDlOpen(string name, int mode = RTLD_LAZY)
     {
         var bytes = Encoding.UTF8.GetBytes(name + "\0");
         fixed (byte* p = bytes)
         {
             if (!s_useLibC)
             {
-                try { return DlOpen2(p, RTLD_LAZY | RTLD_GLOBAL); }
+                try
+                {
+                    if (mode == RTLD_NOW) _ = DlError2();
+                    return DlOpen2(p, mode | RTLD_GLOBAL);
+                }
                 catch (DllNotFoundException) { s_useLibC = true; }
             }
-            try { return DlOpenC(p, RTLD_LAZY | RTLD_GLOBAL); }
+            try
+            {
+                if (mode == RTLD_NOW) _ = DlErrorC();
+                return DlOpenC(p, mode | RTLD_GLOBAL);
+            }
             catch { return IntPtr.Zero; }
         }
     }
