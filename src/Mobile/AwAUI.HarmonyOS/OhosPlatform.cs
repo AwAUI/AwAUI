@@ -505,6 +505,8 @@ internal sealed class OhosClipboard : Clipboard
 
     public OhosClipboard(OhosHostBridge hostBridge) => _hostBridge = hostBridge;
 
+    public override ClipboardFormats SupportedFormats => ClipboardFormats.Text | ClipboardFormats.Html;
+
     public override async Task<string?> GetTextAsync()
     {
         string? raw = await _hostBridge.GetClipboardTextAsync().ConfigureAwait(false);

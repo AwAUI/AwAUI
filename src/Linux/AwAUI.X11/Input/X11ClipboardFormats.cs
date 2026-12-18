@@ -30,7 +30,7 @@ internal static class X11ClipboardFormats
         foreach (var path in paths)
         {
             if (count >= MaxUriListItems || sb.Length >= MaxUriListLength) break;
-            if (!X11LaunchRules.IsSafePath(path)) continue;
+            if (!LinuxLaunchRules.IsSafePath(path)) continue;
             // 与宿主系统无关的 POSIX 编码（new Uri(path) 在 Windows 上不接受 "/tmp/x"）
             if (LinuxStoragePath.ToFileUri(path) is not { } line || line.Length > MaxPathLength + 16) continue;
             if (sb.Length + line.Length + 2 > MaxUriListLength) break;
@@ -49,7 +49,7 @@ internal static class X11ClipboardFormats
         foreach (var path in paths)
         {
             if (count >= MaxUriListItems || sb.Length >= MaxUriListLength) break;
-            if (!X11LaunchRules.IsSafePath(path)) continue;
+            if (!LinuxLaunchRules.IsSafePath(path)) continue;
             sb.Append(path).Append('\n');
             count++;
         }
@@ -78,7 +78,7 @@ internal static class X11ClipboardFormats
             // 只接受主机为空或 localhost 的 POSIX 路径；不用 Uri.LocalPath（随宿主系统而变）
             if (LinuxStoragePath.FromFileUri(line) is not { } path) continue;
             if (path.Length == 0 || path.Length > MaxPathLength) continue;
-            if (!X11LaunchRules.IsSafePath(path)) continue;
+            if (!LinuxLaunchRules.IsSafePath(path)) continue;
             if (seen.Add(path)) result.Add(path);
         }
         return result;

@@ -324,6 +324,36 @@ public class X11SelectionTests
     }
 
     [Fact]
+    public void Custom_format_round_trips_and_is_advertised()
+    {
+        const ulong custom = 500;
+        var x = new FakeXServer { MaxChunk = 16 };
+        var a = x.Connect(1);
+        var b = x.Connect(2);
+        var payload = Enumerable.Range(0, 200).Select(i => (byte)i).ToArray(); // > MaxChunk：走 INCR
+        Assert.True(a.Server.Own(new X11ClipboardData { Custom = new() { [custom] = payload }, Text = "fallback" }, 1));
+        Assert.Equal(payload, a.Server.GetCustom(custom));
+        Assert.Null(a.Server.GetCustom(501));
+
+        a.Server.OnSelectionRequest(7, FakeXServer.Atoms.Clipboard, FakeXServer.Atoms.Targets, 50, 1, 0);
+        var t = x.Properties[(7, 50)].Data;
+        var targets = Enumerable.Range(0, t.Length / 8).Select(i => BitConverter.ToUInt64(t, i * 8)).ToList();
+        Assert.Contains(custom, targets);
+        Assert.Contains(FakeXServer.Atoms.Utf8String, targets);
+        x.Properties.Clear();
+
+        byte[]? got = null;
+        b.Reader.RequestBytes(custom, 1 << 20, 0, d => got = d);
+        x.Pump();
+        Assert.Equal(payload, got);
+        Assert.Equal("fallback", Paste(x, b));
+
+        // 只有自定义格式的内容不算空；不提供的目标被拒绝
+        Assert.True(a.Server.Own(new X11ClipboardData { Custom = new() { [custom] = new byte[] { 1 } } }, 2));
+        Assert.Null(Paste(x, b));
+    }
+
+    [Fact]
     public void Concurrent_requests_share_one_conversion()
     {
         var x = new FakeXServer();

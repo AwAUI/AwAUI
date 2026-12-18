@@ -134,6 +134,8 @@ public sealed class BrowserClipboard : Clipboard
     internal BrowserClipboard() { }
 
     /// <summary>读取剪贴板文本；不可用、被拒绝或为空时返回 null。</summary>
+    public override ClipboardFormats SupportedFormats => ClipboardFormats.Text | ClipboardFormats.Html | ClipboardFormats.Image;
+
     public override async Task<string?> GetTextAsync()
     {
         try

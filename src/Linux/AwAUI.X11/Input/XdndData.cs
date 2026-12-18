@@ -29,7 +29,7 @@ internal sealed class XdndUriList
 /// <summary>
 /// 拖放数据的纯逻辑：<c>text/uri-list</c> 的生成与解析、文本解码。
 /// 来自其他程序的数据视为不可信：条目数、单条长度与总长度都有上限；
-/// 本机文件路径走 <see cref="X11LaunchRules"/> 的安全检查，其他 URI 只接受只读 / 可安全交给应用的 scheme。
+/// 本机文件路径走 <see cref="LinuxLaunchRules"/> 的安全检查，其他 URI 只接受只读 / 可安全交给应用的 scheme。
 /// </summary>
 internal static class XdndData
 {
@@ -79,7 +79,7 @@ internal static class XdndData
                 // POSIX 路径按原文解码；不用 Uri.LocalPath（随宿主系统而变，Windows 上会把 localhost 映射成 UNC）
                 if (LinuxStoragePath.FromFileUri(line) is not { } path) continue;
                 if (path.Length == 0 || path.Length > MaxItemLength) continue;
-                if (!X11LaunchRules.IsSafePath(path)) continue;
+                if (!LinuxLaunchRules.IsSafePath(path)) continue;
                 if (seenFiles.Add(path)) { files.Add(path); count++; }
                 continue;
             }
@@ -108,7 +108,7 @@ internal static class XdndData
                 if (count >= MaxItems || sb.Length >= MaxBytes) break;
                 string? path = files[i]?.Path;
                 if (path is null || path.Length == 0 || path.Length > MaxItemLength) continue;
-                if (!X11LaunchRules.IsSafePath(path)) continue;
+                if (!LinuxLaunchRules.IsSafePath(path)) continue;
                 // 与宿主系统无关的 POSIX 编码（new Uri(path) 在 Windows 上不接受 "/tmp/x"）
                 if (LinuxStoragePath.ToFileUri(path) is not { } line || line.Length > MaxItemLength + 16) continue;
                 if (!seen.Add(line)) continue;

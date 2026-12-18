@@ -226,6 +226,8 @@ public sealed class IosClipboard : Clipboard
 
     public IosClipboard(IosDispatcher dispatcher) => _dispatcher = dispatcher;
 
+    public override ClipboardFormats SupportedFormats => ClipboardFormats.Text | ClipboardFormats.Html;
+
     public override Task<string?> GetTextAsync() => RunOnMain(() =>
     {
         var text = UIPasteboard.General.String;

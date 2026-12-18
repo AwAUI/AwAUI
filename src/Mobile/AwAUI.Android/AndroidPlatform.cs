@@ -317,6 +317,8 @@ public sealed class AndroidClipboard : Clipboard
         _manager = context.GetSystemService(Context.ClipboardService) as ClipboardManager;
     }
 
+    public override ClipboardFormats SupportedFormats => ClipboardFormats.Text | ClipboardFormats.Html;
+
     public override Task<string?> GetTextAsync()
     {
         if (_manager is null || !_manager.HasPrimaryClip)

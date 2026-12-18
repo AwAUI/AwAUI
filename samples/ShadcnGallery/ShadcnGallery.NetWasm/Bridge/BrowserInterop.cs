@@ -236,4 +236,11 @@ internal static partial class BrowserInterop
 
     [JSImport("windowControlsOverlay", ModuleName)]
     public static partial double[]? WindowControlsOverlay();
+
+    [JSImport("showAlert", ModuleName)]
+    public static partial bool ShowAlert(string title, string? message);
+
+    /// <summary>1 = 确认，0 = 取消，-1 = 页面不支持 / 被浏览器阻止。</summary>
+    [JSImport("showConfirm", ModuleName)]
+    public static partial int ShowConfirm(string title, string? message);
 }

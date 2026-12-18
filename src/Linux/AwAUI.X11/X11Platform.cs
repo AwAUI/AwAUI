@@ -42,10 +42,11 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     X11SettingsPreference? _preferences;
     X11Screens? _screens;
     LinuxStorageProvider? _storageProvider;
-    X11Launcher? _launcher;
+    LinuxLauncher? _launcher;
     X11TrayIconProvider? _trayProvider;
     X11Input2Devices? _input2Devices;
     X11GlobalHotKeyService? _hotKeys;
+    LinuxDialogService? _dialogs;
     readonly List<X11DragSource> _dragSources = new();
     readonly List<X11TrayIcon> _trayIcons = new();
     readonly List<LoopPumpEntry> _loopPumps = new();
@@ -256,7 +257,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     public override StorageProvider StorageProvider => _storageProvider ??= new LinuxStorageProvider();
 
     /// <summary>用默认程序打开 URI / 文件（xdg-open）。</summary>
-    public override Launcher Launcher => _launcher ??= new X11Launcher();
+    public override Launcher Launcher => _launcher ??= new LinuxLauncher();
 
     LinuxDBusNotificationService? _notifications;
 
@@ -285,10 +286,18 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
             if (_disposed) return null;
             return (T)(object)(_hotKeys ??= new X11GlobalHotKeyService(this));
         }
+        if (typeof(T) == typeof(DialogService))
+            return (T)(object)(_dialogs ??= new LinuxDialogService());
         // 激活 / 首选项 / 安全存储是进程级单例；Linux 安全存储默认为 0600 用户隔离文件（预留 D-Bus Secret Service 扩展点）
         if (DesktopServices.GetService<T>(this) is { } desktop)
             return desktop;
-        return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T ?? Notifications as T;
+        // 只在类型相关时实例化：无关的查询不应创建剪贴板窗口或连接 D-Bus
+        if (typeof(T).IsAssignableFrom(typeof(X11Clipboard))) return Clipboard as T;
+        if (typeof(T).IsAssignableFrom(typeof(X11Screens))) return Screens as T;
+        if (typeof(T).IsAssignableFrom(typeof(LinuxStorageProvider))) return StorageProvider as T;
+        if (typeof(T).IsAssignableFrom(typeof(LinuxLauncher))) return Launcher as T;
+        if (typeof(T).IsAssignableFrom(typeof(LinuxDBusNotificationService))) return Notifications as T;
+        return null;
     }
 
     public override WindowImpl CreateWindow(WindowOptions options)

@@ -46,6 +46,9 @@ public sealed unsafe class X11Clipboard : Clipboard
     /// <summary>选择窗口的 XID。</summary>
     internal ulong Window => _io.Window;
 
+    public override ClipboardFormats SupportedFormats =>
+        ClipboardFormats.Text | ClipboardFormats.Html | ClipboardFormats.Image | ClipboardFormats.Files | ClipboardFormats.Custom;
+
     bool Owns() => XGetSelectionOwner(_platform.Display, _io.Atoms.Clipboard) == _io.Window;
 
     public override Task<string?> GetTextAsync()
@@ -197,6 +200,50 @@ public sealed unsafe class X11Clipboard : Clipboard
             }
             string? text = X11ClipboardFormats.BuildTextFileList(paths);
             bool ok = _server.Own(new X11ClipboardData { UriList = uriList, Text = text }, _platform.LastEventTime);
+            XFlush(_platform.Display);
+            tcs.TrySetResult(ok);
+        }, tcs);
+        return tcs.Task;
+    }
+
+    /// <summary>自定义格式：格式名直接作为 X11 目标原子（通常是 MIME 类型，如 <c>application/x-myapp</c>）。</summary>
+    public override Task<byte[]?> GetDataAsync(string format)
+    {
+        ValidateFormat(format);
+        var tcs = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Run(() =>
+        {
+            ulong target = InternAtom(_platform.Display, format);
+            if (target == 0) { tcs.TrySetResult(null); return; }
+            if (Owns())
+            {
+                tcs.TrySetResult(_server.GetCustom(target) is { } own ? (byte[])own.Clone() : null);
+                return;
+            }
+            _reader.RequestBytes(target, MaxDataLength, LibC.MonotonicTicks(), data =>
+                tcs.TrySetResult(data is null || data.Length == 0 ? null : data));
+            XFlush(_platform.Display);
+        }, tcs);
+        return tcs.Task;
+    }
+
+    public override Task<bool> SetDataAsync(string format, byte[] data, string? text = null)
+    {
+        ValidateFormat(format);
+        ArgumentNullException.ThrowIfNull(data);
+        if (data.Length > MaxDataLength) return Task.FromResult(false);
+        var copy = (byte[])data.Clone();
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Run(() =>
+        {
+            ulong target = InternAtom(_platform.Display, format);
+            if (target == 0) { tcs.TrySetResult(false); return; }
+            var content = new X11ClipboardData
+            {
+                Custom = new Dictionary<ulong, byte[]> { [target] = copy },
+                Text = text is null ? null : LimitLength(text),
+            };
+            bool ok = _server.Own(content, _platform.LastEventTime);
             XFlush(_platform.Display);
             tcs.TrySetResult(ok);
         }, tcs);

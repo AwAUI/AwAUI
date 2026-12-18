@@ -1,14 +1,12 @@
 using System;
 using System.Collections.Generic;
-using AwAUI.Linux.Shared;
-
-namespace AwAUI.X11;
+namespace AwAUI.Linux.Shared;
 
 /// <summary>
-/// 用系统默认程序打开 URI / 文件前的严格校验（纯逻辑）。<see cref="X11Launcher"/> 只把通过校验的参数交给
+/// 用系统默认程序打开 URI / 文件前的严格校验（纯逻辑）。<see cref="LinuxLauncher"/> 只把通过校验的参数交给
 /// xdg-open：URI 必须是绝对 URI 且属于允许的方案，文件路径必须是本机绝对路径，且不含 NUL / 控制字符。
 /// </summary>
-internal static class X11LaunchRules
+internal static class LinuxLaunchRules
 {
     /// <summary>URI 长度上限，避免把异常大的字符串交给外部程序。</summary>
     public const int MaxUriLength = 8192;
