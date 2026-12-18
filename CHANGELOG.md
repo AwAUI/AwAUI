@@ -2,6 +2,27 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.27] - 2026-12-18
+
+### 新特性
+
+- **跨平台窗口背景材质与自定义边框/标题栏**：新增 `WindowFrameStyle`、`WindowBackdrop`（含 `WindowBackdropKind`）、`WindowCapabilities` 与窗口扩展属性，并在 Windows（Win32 DWM Mica / Acrylic / Tabbed 与自定义标题栏命中）、macOS（`NSVisualEffectView` 与自定义标题栏交通灯适配）、Linux（Wayland 与 X11）、iOS、Android、HarmonyOS、Browser 与 Headless 平台提供统一实现、能力探测与跨平台回归测试。
+- **DevTools 停靠/远程调试打磨与编译期组件诊断（#62）**：完善 `DevToolsDockHost`、`DevToolsPanel`、`RemoteDevToolsSession` 与 `InspectorModel`（新增画面采集与 Network/Console 视图），引入 `ComponentDiagnosticsGenerator` 编译期诊断源生成器；支持按 `Escape` 退出元素拾取、`Inspector` 属性筛选/一键清空，并修正 `Window.Content` 挂载顺序。
+- **MVVM 与 DataGrid AOT 零反射绑定 API（#61）**：在 `AwAUI.Mvvm.Binding` 与 `AwAUI.Controls.DataGrid` 中补充基于强类型 getter/setter 委托的 NativeAOT / Trimming 安全绑定重载，消除运行时属性反射依赖。
+
+### 性能与内存
+
+- **Metal RHI 命令编码与资源池化优化**：优化 `AwAUI.Rhi.Metal`（`MetalDevice`、`MetalCommandList`、`MetalSwapchain`）与 `AwAUI.Render`（`FrameEncoder`、`FrameGraph`、`FrameRecorder`、`GpuRenderTargets`）中的渲染描述符与缓冲复用，降低每帧托管与 ObjC 临时对象分配，并补充 `MetalDeviceTests`。
+- **CSS 动画与样式失效路径优化**：精简 `CssAnimator`、`RenderPipeline.Animation` 与 `StyleInvalidation` 的脏标记传播范围，避免无关属性触发多余布局或重绘。
+
+### 修复与改进
+
+- **GTK 3 / GTK 4 自绘窗口输入事件转发（#109）**：将指针、滚轮、键盘、焦点与输入法文本事件按绘制区坐标系转发至 `IWindowEvents`，同时保留原生子控件自身的 GTK 事件通道，并在 GTK 3 中以实际分配的内容区尺寸进行布局与命中测试。
+- **WebKitGTK 6 截图回读改用 `GdkTexture`（#110）**：按实际加载的 WebKitGTK 版本选择快照 API 与原生对象释放策略，将预乘像素写入目标位图并在正常完成或取消请求时正确回收资源。
+- **macOS `WKWebView` 导航后标题变更监听（#60）**：监听 `WKWebView` 的标题属性变更，确保页面导航完成后及时同步最新标题。
+- **自定义标题栏交互命中修复（#78）**：修复 `InputManager` 与 `WorkspaceApp` 自定义标题栏中控制按钮点击与拖拽区域冲突的问题。
+- **浏览器项目模板内置默认字体（#58）**：在 `awaui-browser-app` 与 `awaui-cross` 浏览器模板中内置 `NotoSans-Regular.ttf` 并修正启动加载逻辑，解决新建浏览器应用首次运行无默认字体的问题。
+
 ## [0.2.26] - 2026-12-18
 
 ### 新特性
