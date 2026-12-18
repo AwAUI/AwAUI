@@ -259,6 +259,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     public override T? GetFeature<T>() where T : class
     {
+        if (typeof(T) == typeof(StorageProvider)) return StorageProvider as T;
         if (typeof(T) == typeof(DragSource)) return (T)(object)(_dragSource ??= new X11DragSource(this));
         if (typeof(T) == typeof(NativeViewHostManager)) return (T)(object)(_nativeViewHost ??= new X11NativeViewHostManager(this));
         if (typeof(T) == typeof(NativeMenuBar) || typeof(T) == typeof(LinuxNativeMenuBar)) return GetGlobalMenuBar() as T;
@@ -332,7 +333,8 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     public override bool IsVisible => _mapped && !_closed;
 
-    public override StorageProvider StorageProvider => _platform.StorageProvider;
+    LinuxStorageProvider? _storageProvider;
+    public override StorageProvider StorageProvider => _storageProvider ??= new LinuxStorageProvider($"x11:{_window:x}");
 
     public override Launcher Launcher => _platform.Launcher;
 
@@ -1644,6 +1646,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         // 先于 _closed = true 与 XDestroyWindow 摘除原生子视图，防止连带销毁 GTK3 reparent 的 XID 引发 BadWindow
         _nativeViewHost?.DisposeAll();
         _closed = true;
+        _storageProvider?.Dispose();
         Events?.OnClosed();
         _dragSource?.Dispose();
         _dragSource = null;

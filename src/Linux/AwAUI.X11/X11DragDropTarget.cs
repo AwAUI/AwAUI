@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 using AwAUI.X11.Interop;
 using static AwAUI.X11.Interop.Xlib;
@@ -271,7 +272,7 @@ internal sealed unsafe class X11DragDropTarget
             var parsed = XdndData.ParseUriList(XdndData.DecodeUtf8Text(bytes));
             if (parsed.IsEmpty) return null;
             var files = new List<StorageFile>(parsed.Files.Count);
-            for (int i = 0; i < parsed.Files.Count; i++) files.Add(new X11StorageFile(parsed.Files[i]));
+            for (int i = 0; i < parsed.Files.Count; i++) files.Add(new LinuxStorageFile(parsed.Files[i]));
             return new DataTransfer { Files = files, Uris = parsed.Uris };
         }
         if (atom == _atoms.Html)

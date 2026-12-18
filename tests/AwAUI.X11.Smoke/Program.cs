@@ -316,7 +316,8 @@ internal static class Scenario
         Program.Check(screens is not null && screens.All.Count >= 1, "1.1 at least one screen",
             screens is null ? "null" : screens.All.Count.ToString(CultureInfo.InvariantCulture) + " screen(s)");
         Program.Check(Program.s_platform.Clipboard is X11Clipboard, "1.2 Clipboard is X11Clipboard");
-        Program.Check(Program.s_platform.StorageProvider is not null, "1.3 StorageProvider non-null");
+        Program.Check(Program.s_platform.StorageProvider is not null
+            && ReferenceEquals(Program.s_platform.StorageProvider, Program.s_platform.GetService<StorageProvider>()), "1.3 StorageProvider available");
         Program.Check(Program.s_platform.Launcher is not null, "1.4 Launcher non-null");
 
         var settings = Ui(() => Program.s_platform.GetService<PlatformSettings>());
@@ -349,6 +350,8 @@ internal static class Scenario
             return w;
         });
 
+        Program.Check(Ui(() => s_window.StorageProvider is { } storage && ReferenceEquals(storage, s_window.GetFeature<StorageProvider>())),
+            "Window file chooser service available");
         Program.Check(s_window.Handle != 0, "2.1 XCreateWindow returns a handle", "xid=0x" + s_window.Handle.ToString("X", CultureInfo.InvariantCulture));
         Ui(() => { s_window.Show(); s_window.RequestFrame(); });
 

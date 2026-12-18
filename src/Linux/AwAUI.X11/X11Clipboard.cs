@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Text;
 using System.Threading.Tasks;
 using AwAUI.Graphics;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 using AwAUI.X11.Interop;
 using static AwAUI.X11.Interop.Xlib;
@@ -221,7 +222,7 @@ public sealed unsafe class X11Clipboard : Clipboard
         {
             try
             {
-                if (System.IO.File.Exists(path)) files.Add(new X11StorageFile(path));
+                if (System.IO.File.Exists(path)) files.Add(new LinuxStorageFile(path));
             }
             catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or ArgumentException)
             {
