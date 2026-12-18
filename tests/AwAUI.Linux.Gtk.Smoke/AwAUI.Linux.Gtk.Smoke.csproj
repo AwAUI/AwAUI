@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Linux/AwAUI.Linux.Gtk/AwAUI.Linux.Gtk.csproj" />
+    <Compile Include="../AwAUI.X11.Smoke/NativeSmoke.cs" Link="NativeSmoke.cs" />
+  </ItemGroup>
+</Project>

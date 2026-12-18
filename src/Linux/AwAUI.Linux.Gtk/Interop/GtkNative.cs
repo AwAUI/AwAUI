@@ -14,9 +14,9 @@ public enum GtkApiVersion
 
 /// <summary>
 /// 轻量 GTK4/GTK3 + GLib + Cairo 裸动态加载互操作（design/31 §4.3）：
-/// 仅绑定窗口壳、DrawingArea 软件帧缓冲绘制与 GtkOverlay/GtkFixed 原生子控件承载所需的最小符号集。
+/// 仅绑定窗口壳、输入、DrawingArea 软件帧缓冲绘制与 GtkOverlay/GtkFixed 原生子控件承载所需的最小符号集。
 /// </summary>
-internal static unsafe class GtkNative
+internal static unsafe partial class GtkNative
 {
     const int RTLD_LAZY = 0x1;
     const int RTLD_GLOBAL = 0x100;
@@ -74,7 +74,6 @@ internal static unsafe class GtkNative
     public static delegate* unmanaged[Cdecl]<IntPtr, int, void> gtk_widget_set_visible;
     public static delegate* unmanaged[Cdecl]<IntPtr, void> gtk_widget_show_all;
     public static delegate* unmanaged[Cdecl]<IntPtr, void> gtk_widget_queue_draw;
-    public static delegate* unmanaged[Cdecl]<IntPtr, int> gtk_widget_grab_focus;
     public static delegate* unmanaged[Cdecl]<IntPtr, int> gtk_widget_get_scale_factor;
     public static delegate* unmanaged[Cdecl]<IntPtr, int> gtk_widget_get_width;
     public static delegate* unmanaged[Cdecl]<IntPtr, int> gtk_widget_get_height;
@@ -114,7 +113,7 @@ internal static unsafe class GtkNative
             if (Version == GtkApiVersion.None) return false;
 
             BindSymbols();
-            if (!ValidateRequiredSymbols())
+            if (!ValidateRequiredSymbols() || !BindInputSymbols())
             {
                 Version = GtkApiVersion.None;
                 return false;
@@ -158,7 +157,6 @@ internal static unsafe class GtkNative
         gtk_widget_set_size_request = (delegate* unmanaged[Cdecl]<IntPtr, int, int, void>)Sym(s_gtkLib, "gtk_widget_set_size_request");
         gtk_widget_set_visible = (delegate* unmanaged[Cdecl]<IntPtr, int, void>)Sym(s_gtkLib, "gtk_widget_set_visible");
         gtk_widget_queue_draw = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_gtkLib, "gtk_widget_queue_draw");
-        gtk_widget_grab_focus = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_gtkLib, "gtk_widget_grab_focus");
         gtk_widget_get_scale_factor = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_gtkLib, "gtk_widget_get_scale_factor");
 
         if (Version == GtkApiVersion.Gtk4)
