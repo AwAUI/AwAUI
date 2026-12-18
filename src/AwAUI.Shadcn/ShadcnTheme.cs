@@ -41,8 +41,18 @@ public enum ShadcnRadius
 /// <summary>The bundled shadcn/ui v4 New York theme with base palettes, accent colors, and radius presets.</summary>
 public static class ShadcnTheme
 {
-    /// <summary>Registers the bundled CSS. Call before mounting the app to establish its cascade layers early.</summary>
-    public static void Register() => TailwindStyles.Register();
+    /// <summary>The <see cref="AppTheme"/> name that shadcn/ui declares when it is registered.</summary>
+    public const string ThemeName = "shadcn";
+
+    /// <summary>
+    /// Registers the bundled CSS. Call before mounting the app to establish its cascade layers early.
+    /// It also declares shadcn/ui as the app theme, so the desktop builder does not add the default Fluent theme.
+    /// </summary>
+    public static void Register()
+    {
+        TailwindStyles.Register();
+        AppTheme.Use(ThemeName);
+    }
 
     /// <summary>Applies the dark palette to the window, including its portal layers.</summary>
     public static void SetDark(UIRoot root, bool dark)

@@ -118,7 +118,8 @@ public class DevCommandTests
             "--no-restore", "--no-hot-reload", "--non-interactive", "--verbose",
             "--", "--software", "value with space",
         }, launch.Arguments);
-        Assert.Equal("1", launch.Environment["AWAUI_DEV"]);
+        Assert.False(launch.Environment.ContainsKey("AWAUI_DEV"));
+        Assert.False(launch.Environment.ContainsKey("AwAUIDiagnostics"));
         Assert.Null(launch.Environment["MSBUILDENSURESTDOUTFORTASKPROCESSES"]);
     }
 
