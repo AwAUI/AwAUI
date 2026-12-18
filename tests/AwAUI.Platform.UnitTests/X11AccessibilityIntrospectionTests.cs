@@ -5,6 +5,7 @@ using System.Linq;
 using System.Xml;
 using System.Xml.Linq;
 using AwAUI.X11;
+using AwAUI.Linux.Shared;
 
 namespace AwAUI.Platform.UnitTests;
 
@@ -96,12 +97,12 @@ public class X11AccessibilityIntrospectionTests
         Assert.Throws<InvalidOperationException>(() =>
             X11AccessibilityIntrospection.EnsureReplySignature("org.a11y.atspi.Accessible", "NotAMethod", "s"));
 
-        Assert.Equal("", X11AccessibilityIntrospection.BodySignature(Array.Empty<DBusValue>()));
+        Assert.Equal("", X11AccessibilityIntrospection.BodySignature(Array.Empty<LinuxDBusValue>()));
         Assert.Equal("ii", X11AccessibilityIntrospection.BodySignature(
-            new[] { DBusValue.Int32(1), DBusValue.Int32(2) }));
+            new[] { LinuxDBusValue.Int32(1), LinuxDBusValue.Int32(2) }));
         Assert.Equal("au", X11AccessibilityIntrospection.BodySignature(new[]
         {
-            DBusValue.Array("u", new[] { DBusValue.UInt32(1), DBusValue.UInt32(0) }),
+            LinuxDBusValue.Array("u", new[] { LinuxDBusValue.UInt32(1), LinuxDBusValue.UInt32(0) }),
         }));
     }
 

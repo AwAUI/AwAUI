@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 
 namespace AwAUI.X11;
@@ -16,28 +17,28 @@ internal sealed partial class X11AccessibilityBridge
     // 无障碍注册器通过 Application.Id 写入的数值 id（AT-SPI 规范为 readwrite）。
     int _applicationId;
 
-    static DBusValue Arg(DBusMessage call, int index)
+    static LinuxDBusValue Arg(LinuxDBusMessage call, int index)
     {
         if (call.Body.Count <= index)
             throw new ArgumentException($"Missing argument {index} for {call.Interface}.{call.Member}.");
         return call.Body[index];
     }
 
-    static int ArgInt(DBusMessage call, int index)
+    static int ArgInt(LinuxDBusMessage call, int index)
     {
         var value = Arg(call, index);
         if (value.Signature != "i") throw new ArgumentException("Expected an int32 argument.");
         return value.AsInt32();
     }
 
-    static uint ArgUInt(DBusMessage call, int index)
+    static uint ArgUInt(LinuxDBusMessage call, int index)
     {
         var value = Arg(call, index);
         if (value.Signature != "u") throw new ArgumentException("Expected a uint32 argument.");
         return value.AsUInt32();
     }
 
-    static string ArgString(DBusMessage call, int index)
+    static string ArgString(LinuxDBusMessage call, int index)
     {
         var value = Arg(call, index);
         if (value.Signature != "s" && value.Signature != "o" && value.Signature != "g")
@@ -56,7 +57,7 @@ internal sealed partial class X11AccessibilityBridge
 
     string RoleOf(AccessibilityNodeSnapshot? node, bool isRoot) => node?.Role ?? (isRoot ? "root" : "");
 
-    void HandleAccessible(DBusMessage call, string? nodeId, AccessibilityNodeSnapshot? node)
+    void HandleAccessible(LinuxDBusMessage call, string? nodeId, AccessibilityNodeSnapshot? node)
     {
         bool isRoot = IsRootPath(call.Path);
         switch (call.Member)
@@ -64,9 +65,9 @@ internal sealed partial class X11AccessibilityBridge
             case "GetChildren":
             {
                 var ids = ChildIds(node);
-                var refs = new DBusValue[ids.Count];
+                var refs = new LinuxDBusValue[ids.Count];
                 for (int i = 0; i < ids.Count; i++) refs[i] = Reference(ids[i]);
-                SafeReply(call, DBusValue.Array("(so)", refs));
+                SafeReply(call, LinuxDBusValue.Array("(so)", refs));
                 break;
             }
             case "GetChildAtIndex":
@@ -82,18 +83,18 @@ internal sealed partial class X11AccessibilityBridge
                 break;
             }
             case "GetIndexInParent":
-                SafeReply(call, DBusValue.Int32(IndexInParent(node)));
+                SafeReply(call, LinuxDBusValue.Int32(IndexInParent(node)));
                 break;
             case "GetRole":
-                SafeReply(call, DBusValue.UInt32(unchecked((uint)X11AccessibilityMapping.Role(RoleOf(node, isRoot)))));
+                SafeReply(call, LinuxDBusValue.UInt32(unchecked((uint)X11AccessibilityMapping.Role(RoleOf(node, isRoot)))));
                 break;
             case "GetRoleName":
-                SafeReply(call, DBusValue.String(
+                SafeReply(call, LinuxDBusValue.String(
                     X11AccessibilityRoles.Name(X11AccessibilityMapping.Role(RoleOf(node, isRoot)))));
                 break;
             case "GetLocalizedRoleName":
                 // 角色名在本桥中不随语言变化；本地化名与规范名相同。
-                SafeReply(call, DBusValue.String(
+                SafeReply(call, LinuxDBusValue.String(
                     X11AccessibilityRoles.Name(X11AccessibilityMapping.Role(RoleOf(node, isRoot)))));
                 break;
             case "GetState":
@@ -107,9 +108,9 @@ internal sealed partial class X11AccessibilityBridge
                     states.Set(X11AccessibilityStates.Visible);
                 }
                 // at-spi2-core 的 spi_atk_state_to_dbus_array：两个 uint32 状态位域组成的数组。
-                SafeReply(call, DBusValue.Array("u", new[]
+                SafeReply(call, LinuxDBusValue.Array("u", new[]
                 {
-                    DBusValue.UInt32(states.Lo), DBusValue.UInt32(states.Hi),
+                    LinuxDBusValue.UInt32(states.Lo), LinuxDBusValue.UInt32(states.Hi),
                 }));
                 break;
             }
@@ -122,23 +123,23 @@ internal sealed partial class X11AccessibilityBridge
             case "GetInterfaces":
             {
                 var interfaces = X11AccessibilityMapping.Interfaces(node, isRoot, RoleOf(node, isRoot));
-                var values = new DBusValue[interfaces.Count];
-                for (int i = 0; i < interfaces.Count; i++) values[i] = DBusValue.String(interfaces[i]);
-                SafeReply(call, DBusValue.Array("s", values));
+                var values = new LinuxDBusValue[interfaces.Count];
+                for (int i = 0; i < interfaces.Count; i++) values[i] = LinuxDBusValue.String(interfaces[i]);
+                SafeReply(call, LinuxDBusValue.Array("s", values));
                 break;
             }
             case "GetRelationSet":
             {
                 var relations = X11AccessibilityMapping.Relations(node);
-                var values = new DBusValue[relations.Count];
+                var values = new LinuxDBusValue[relations.Count];
                 for (int i = 0; i < relations.Count; i++)
                 {
-                    var targets = new DBusValue[relations[i].Targets.Count];
+                    var targets = new LinuxDBusValue[relations[i].Targets.Count];
                     for (int t = 0; t < targets.Length; t++) targets[t] = Reference(relations[i].Targets[t]);
-                    values[i] = DBusValue.Struct(DBusValue.UInt32(unchecked((uint)relations[i].Type)),
-                        DBusValue.Array("(so)", targets));
+                    values[i] = LinuxDBusValue.Struct(LinuxDBusValue.UInt32(unchecked((uint)relations[i].Type)),
+                        LinuxDBusValue.Array("(so)", targets));
                 }
-                SafeReply(call, DBusValue.Array("(ua(so))", values));
+                SafeReply(call, LinuxDBusValue.Array("(ua(so))", values));
                 break;
             }
             default:
@@ -158,25 +159,25 @@ internal sealed partial class X11AccessibilityBridge
         return -1;
     }
 
-    static DBusValue AttributesDict(IReadOnlyList<KeyValuePair<string, string>> attributes)
+    static LinuxDBusValue AttributesDict(IReadOnlyList<KeyValuePair<string, string>> attributes)
     {
-        var entries = new DBusValue[attributes.Count];
+        var entries = new LinuxDBusValue[attributes.Count];
         for (int i = 0; i < attributes.Count; i++)
-            entries[i] = DBusValue.DictEntry(DBusValue.String(attributes[i].Key), DBusValue.String(attributes[i].Value));
-        return DBusValue.Array("{ss}", entries);
+            entries[i] = LinuxDBusValue.DictEntry(LinuxDBusValue.String(attributes[i].Key), LinuxDBusValue.String(attributes[i].Value));
+        return LinuxDBusValue.Array("{ss}", entries);
     }
 
-    void HandleApplication(DBusMessage call, AccessibilityNodeSnapshot? node)
+    void HandleApplication(LinuxDBusMessage call, AccessibilityNodeSnapshot? node)
     {
         switch (call.Member)
         {
             case "GetLocale":
                 ArgUInt(call, 0); // lctype；本桥只有一种区域设置
-                SafeReply(call, DBusValue.String(Locale()));
+                SafeReply(call, LinuxDBusValue.String(Locale()));
                 break;
             case "GetApplicationBusAddress":
                 // 桥只在无障碍总线上通信，不提供 P2P 地址。
-                SafeReply(call, DBusValue.String(""));
+                SafeReply(call, LinuxDBusValue.String(""));
                 break;
             default:
                 SafeError(call, "org.freedesktop.DBus.Error.UnknownMethod",
@@ -187,7 +188,7 @@ internal sealed partial class X11AccessibilityBridge
 
     // ---------------------------------------------------------------- Component
 
-    void HandleComponent(DBusMessage call, string? nodeId, AccessibilityNodeSnapshot? node)
+    void HandleComponent(LinuxDBusMessage call, string? nodeId, AccessibilityNodeSnapshot? node)
     {
         switch (call.Member)
         {
@@ -195,8 +196,8 @@ internal sealed partial class X11AccessibilityBridge
             {
                 uint coordType = ArgUInt(call, 0);
                 Extents(node, coordType, out int x, out int y, out int w, out int h);
-                SafeReply(call, DBusValue.Struct(DBusValue.Int32(x), DBusValue.Int32(y),
-                    DBusValue.Int32(w), DBusValue.Int32(h)));
+                SafeReply(call, LinuxDBusValue.Struct(LinuxDBusValue.Int32(x), LinuxDBusValue.Int32(y),
+                    LinuxDBusValue.Int32(w), LinuxDBusValue.Int32(h)));
                 break;
             }
             case "Contains":
@@ -207,7 +208,7 @@ internal sealed partial class X11AccessibilityBridge
                 bool contains = node is not null && !X11AccessibilityMapping.HasState(node, "hidden")
                     && X11AccessibilityGeometry.Contains(node.Bounds, ParentBounds(node), unchecked((int)coordType),
                         _window.Position, _window.RenderScale, x, y);
-                SafeReply(call, DBusValue.Boolean(contains));
+                SafeReply(call, LinuxDBusValue.Boolean(contains));
                 break;
             }
             case "GetAccessibleAtPoint":
@@ -227,33 +228,33 @@ internal sealed partial class X11AccessibilityBridge
                 break;
             }
             case "GrabFocus":
-                SafeReply(call, DBusValue.Boolean(node is not null && RaiseAction(node, AccessibilityActionKind.Focus)));
+                SafeReply(call, LinuxDBusValue.Boolean(node is not null && RaiseAction(node, AccessibilityActionKind.Focus)));
                 break;
             case "ScrollTo":
             case "ScrollToPoint":
             {
                 bool scrolled = node is not null && RaiseAction(node, AccessibilityActionKind.ScrollIntoView);
-                SafeReply(call, DBusValue.Boolean(scrolled));
+                SafeReply(call, LinuxDBusValue.Boolean(scrolled));
                 break;
             }
             case "GetPosition":
             {
                 uint coordType = ArgUInt(call, 0);
                 Extents(node, coordType, out int x, out int y, out _, out _);
-                SafeReply(call, DBusValue.Int32(x), DBusValue.Int32(y));
+                SafeReply(call, LinuxDBusValue.Int32(x), LinuxDBusValue.Int32(y));
                 break;
             }
             case "GetSize":
             {
                 Extents(node, X11AccessibilityGeometry.CoordWindow, out _, out _, out int width, out int height);
-                SafeReply(call, DBusValue.Int32(width), DBusValue.Int32(height));
+                SafeReply(call, LinuxDBusValue.Int32(width), LinuxDBusValue.Int32(height));
                 break;
             }
             case "GetLayer":
-                SafeReply(call, DBusValue.UInt32(0));
+                SafeReply(call, LinuxDBusValue.UInt32(0));
                 break;
             case "GetMDIZOrder":
-                SafeReply(call, DBusValue.Int16(-1));
+                SafeReply(call, LinuxDBusValue.Int16(-1));
                 break;
             default:
                 SafeError(call, "org.freedesktop.DBus.Error.UnknownMethod", "Unknown Component method.");
@@ -276,20 +277,20 @@ internal sealed partial class X11AccessibilityBridge
 
     // ---------------------------------------------------------------- Action
 
-    void HandleAction(DBusMessage call, AccessibilityNodeSnapshot? node)
+    void HandleAction(LinuxDBusMessage call, AccessibilityNodeSnapshot? node)
     {
         switch (call.Member)
         {
             case "GetActions":
             {
                 var actions = node?.Actions ?? Array.Empty<AccessibilityActionKind>();
-                var values = new DBusValue[actions.Count];
+                var values = new LinuxDBusValue[actions.Count];
                 for (int i = 0; i < actions.Count; i++)
                 {
                     string name = X11AccessibilityMapping.ActionName(actions[i]);
-                    values[i] = DBusValue.Struct(DBusValue.String(name), DBusValue.String(name), DBusValue.String(""));
+                    values[i] = LinuxDBusValue.Struct(LinuxDBusValue.String(name), LinuxDBusValue.String(name), LinuxDBusValue.String(""));
                 }
-                SafeReply(call, DBusValue.Array("(sss)", values));
+                SafeReply(call, LinuxDBusValue.Array("(sss)", values));
                 break;
             }
             case "DoAction":
@@ -298,16 +299,16 @@ internal sealed partial class X11AccessibilityBridge
                 var action = X11AccessibilityMapping.ActionAt(node, index);
                 bool result = action is AccessibilityActionKind kind && kind != AccessibilityActionKind.SetValue
                     && RaiseAction(node, kind);
-                SafeReply(call, DBusValue.Boolean(result));
+                SafeReply(call, LinuxDBusValue.Boolean(result));
                 break;
             }
             case "GetName":
             case "GetDescription":
             case "GetLocalizedName":
-                SafeReply(call, DBusValue.String(ActionNameAt(node, ArgInt(call, 0))));
+                SafeReply(call, LinuxDBusValue.String(ActionNameAt(node, ArgInt(call, 0))));
                 break;
             case "GetKeyBinding":
-                SafeReply(call, DBusValue.String(""));
+                SafeReply(call, LinuxDBusValue.String(""));
                 break;
             default:
                 SafeError(call, "org.freedesktop.DBus.Error.UnknownMethod", "Unknown Action method.");
@@ -329,7 +330,7 @@ internal sealed partial class X11AccessibilityBridge
 
     // ---------------------------------------------------------------- Value
 
-    void HandleValue(DBusMessage call, AccessibilityNodeSnapshot? node)
+    void HandleValue(LinuxDBusMessage call, AccessibilityNodeSnapshot? node)
     {
         SafeError(call, "org.freedesktop.DBus.Error.UnknownMethod",
             "The Value interface only exposes properties.");
@@ -337,7 +338,7 @@ internal sealed partial class X11AccessibilityBridge
 
     // ---------------------------------------------------------------- Text
 
-    void HandleText(DBusMessage call, AccessibilityNodeSnapshot? node)
+    void HandleText(LinuxDBusMessage call, AccessibilityNodeSnapshot? node)
     {
         string text = node?.Text?.Value ?? node?.Value ?? "";
         int length = text.Length;
@@ -347,7 +348,7 @@ internal sealed partial class X11AccessibilityBridge
             {
                 int start = ArgInt(call, 0);
                 int end = ArgInt(call, 1);
-                SafeReply(call, DBusValue.String(Slice(text, start, end)));
+                SafeReply(call, LinuxDBusValue.String(Slice(text, start, end)));
                 break;
             }
             case "GetTextAtOffset":
@@ -355,38 +356,38 @@ internal sealed partial class X11AccessibilityBridge
             case "GetTextBeforeOffset":
                 ArgInt(call, 0);
                 ArgUInt(call, 1);
-                SafeReply(call, DBusValue.String(text), DBusValue.Int32(0), DBusValue.Int32(length));
+                SafeReply(call, LinuxDBusValue.String(text), LinuxDBusValue.Int32(0), LinuxDBusValue.Int32(length));
                 break;
             case "GetStringAtOffset":
                 ArgInt(call, 0);
                 ArgUInt(call, 1);
-                SafeReply(call, DBusValue.String(text), DBusValue.Int32(0), DBusValue.Int32(length));
+                SafeReply(call, LinuxDBusValue.String(text), LinuxDBusValue.Int32(0), LinuxDBusValue.Int32(length));
                 break;
             case "GetCharacterAtOffset":
             {
                 int offset = ArgInt(call, 0);
-                SafeReply(call, DBusValue.Int32(offset >= 0 && offset < length ? text[offset] : -1));
+                SafeReply(call, LinuxDBusValue.Int32(offset >= 0 && offset < length ? text[offset] : -1));
                 break;
             }
             case "GetAttributeValue":
                 ArgInt(call, 0);
                 ArgString(call, 1);
-                SafeReply(call, DBusValue.String(""));
+                SafeReply(call, LinuxDBusValue.String(""));
                 break;
             case "GetAttributes":
                 ArgInt(call, 0);
-                SafeReply(call, DBusValue.EmptyArray("{ss}"), DBusValue.Int32(0), DBusValue.Int32(length));
+                SafeReply(call, LinuxDBusValue.EmptyArray("{ss}"), LinuxDBusValue.Int32(0), LinuxDBusValue.Int32(length));
                 break;
             case "GetDefaultAttributes":
-                SafeReply(call, DBusValue.EmptyArray("{ss}"));
+                SafeReply(call, LinuxDBusValue.EmptyArray("{ss}"));
                 break;
             case "GetCharacterExtents":
             {
                 int offset = ArgInt(call, 0);
                 uint coordType = ArgUInt(call, 1);
                 CharacterExtents(node, text, offset, offset + 1, coordType, out int x, out int y, out int w, out int h);
-                SafeReply(call, DBusValue.Int32(x), DBusValue.Int32(y),
-                    DBusValue.Int32(w), DBusValue.Int32(h));
+                SafeReply(call, LinuxDBusValue.Int32(x), LinuxDBusValue.Int32(y),
+                    LinuxDBusValue.Int32(w), LinuxDBusValue.Int32(h));
                 break;
             }
             case "GetRangeExtents":
@@ -395,12 +396,12 @@ internal sealed partial class X11AccessibilityBridge
                 int end = ArgInt(call, 1);
                 uint coordType = ArgUInt(call, 2);
                 CharacterExtents(node, text, start, end, coordType, out int x, out int y, out int w, out int h);
-                SafeReply(call, DBusValue.Int32(x), DBusValue.Int32(y),
-                    DBusValue.Int32(w), DBusValue.Int32(h));
+                SafeReply(call, LinuxDBusValue.Int32(x), LinuxDBusValue.Int32(y),
+                    LinuxDBusValue.Int32(w), LinuxDBusValue.Int32(h));
                 break;
             }
             case "GetNSelections":
-                SafeReply(call, DBusValue.Int32(SelectionLength(node) > 0 ? 1 : 0));
+                SafeReply(call, LinuxDBusValue.Int32(SelectionLength(node) > 0 ? 1 : 0));
                 break;
             case "GetSelection":
             {
@@ -410,21 +411,21 @@ internal sealed partial class X11AccessibilityBridge
                     SafeError(call, "org.freedesktop.DBus.Error.InvalidArgs", "Only one selection is supported.");
                     return;
                 }
-                SafeReply(call, DBusValue.Int32(SelectionStart(node)),
-                    DBusValue.Int32(SelectionEnd(node)));
+                SafeReply(call, LinuxDBusValue.Int32(SelectionStart(node)),
+                    LinuxDBusValue.Int32(SelectionEnd(node)));
                 break;
             }
             case "AddSelection":
             case "RemoveSelection":
             case "SetSelection":
             case "SetCaretOffset":
-                SafeReply(call, DBusValue.Boolean(false));
+                SafeReply(call, LinuxDBusValue.Boolean(false));
                 break;
             case "GetOffsetAtPoint":
                 ArgInt(call, 0);
                 ArgInt(call, 1);
                 ArgUInt(call, 2);
-                SafeReply(call, DBusValue.Int32(-1));
+                SafeReply(call, LinuxDBusValue.Int32(-1));
                 break;
             default:
                 SafeError(call, "org.freedesktop.DBus.Error.UnknownMethod", "Unknown Text method.");
@@ -472,14 +473,14 @@ internal sealed partial class X11AccessibilityBridge
 
     // ---------------------------------------------------------------- EditableText
 
-    void HandleEditableText(DBusMessage call, AccessibilityNodeSnapshot? node)
+    void HandleEditableText(LinuxDBusMessage call, AccessibilityNodeSnapshot? node)
     {
         switch (call.Member)
         {
             case "SetTextContents":
             {
                 string value = ArgString(call, 0);
-                SafeReply(call, DBusValue.Boolean(SetNodeText(node, value)));
+                SafeReply(call, LinuxDBusValue.Boolean(SetNodeText(node, value)));
                 break;
             }
             case "InsertText":
@@ -490,7 +491,7 @@ internal sealed partial class X11AccessibilityBridge
                 _ = length;
                 string current = node?.Text?.Value ?? "";
                 int at = Math.Max(0, Math.Min(offset, current.Length));
-                SafeReply(call, DBusValue.Boolean(SetNodeText(node, current.Substring(0, at) + inserted + current.Substring(at))));
+                SafeReply(call, LinuxDBusValue.Boolean(SetNodeText(node, current.Substring(0, at) + inserted + current.Substring(at))));
                 break;
             }
             case "DeleteText":
@@ -500,7 +501,7 @@ internal sealed partial class X11AccessibilityBridge
                 string current = node?.Text?.Value ?? "";
                 int from = Math.Max(0, Math.Min(start, current.Length));
                 int to = Math.Max(from, Math.Min(end, current.Length));
-                SafeReply(call, DBusValue.Boolean(SetNodeText(node, current.Remove(from, to - from))));
+                SafeReply(call, LinuxDBusValue.Boolean(SetNodeText(node, current.Remove(from, to - from))));
                 break;
             }
             case "CopyText":
@@ -510,7 +511,7 @@ internal sealed partial class X11AccessibilityBridge
             case "CutText":
             case "PasteText":
                 // 本桥不代理剪贴板，按规范仍需返回成功标志。
-                SafeReply(call, DBusValue.Boolean(false));
+                SafeReply(call, LinuxDBusValue.Boolean(false));
                 break;
             default:
                 SafeError(call, "org.freedesktop.DBus.Error.UnknownMethod", "Unknown EditableText method.");
@@ -526,7 +527,7 @@ internal sealed partial class X11AccessibilityBridge
 
     // ---------------------------------------------------------------- 属性
 
-    void HandleProperties(DBusMessage call)
+    void HandleProperties(LinuxDBusMessage call)
     {
         string member = call.Member ?? "";
         string iface = ArgString(call, 0);
@@ -548,13 +549,13 @@ internal sealed partial class X11AccessibilityBridge
                 SafeError(call, "org.freedesktop.DBus.Error.UnknownObject", "Unknown accessible object path.");
                 return;
             }
-            if (!TryGetProperty(iface, property, node, IsRootPath(call.Path), out DBusValue? value))
+            if (!TryGetProperty(iface, property, node, IsRootPath(call.Path), out LinuxDBusValue? value))
             {
                 SafeError(call, "org.freedesktop.DBus.Error.UnknownProperty",
                     $"Unknown property '{iface}.{property}'.");
                 return;
             }
-            SafeReply(call, DBusValue.Variant(value!));
+            SafeReply(call, LinuxDBusValue.Variant(value!));
             return;
         }
         if (member == "Set")
@@ -568,7 +569,7 @@ internal sealed partial class X11AccessibilityBridge
             }
             if (iface == X11AccessibilityInterfaces.Application && property == "Id")
             {
-                var payload = variant.VariantValue;
+                var payload = variant.Inner;
                 if (payload is null || payload.Signature != "i")
                 {
                     SafeError(call, "org.freedesktop.DBus.Error.InvalidArgs", "Application.Id expects an int32.");
@@ -580,7 +581,7 @@ internal sealed partial class X11AccessibilityBridge
             }
             if (iface == X11AccessibilityInterfaces.Value && property == "CurrentValue")
             {
-                var payload = variant.VariantValue;
+                var payload = variant.Inner;
                 if (payload is null || payload.Signature != "d")
                 {
                     SafeError(call, "org.freedesktop.DBus.Error.InvalidArgs", "Value.CurrentValue expects a double.");
@@ -599,15 +600,15 @@ internal sealed partial class X11AccessibilityBridge
         SafeError(call, "org.freedesktop.DBus.Error.UnknownMethod", "Unknown Properties method.");
     }
 
-    DBusValue PropertiesDictionary(string iface, AccessibilityNodeSnapshot? node, bool isRoot)
+    LinuxDBusValue PropertiesDictionary(string iface, AccessibilityNodeSnapshot? node, bool isRoot)
     {
-        var entries = new List<DBusValue>();
+        var entries = new List<LinuxDBusValue>();
         foreach (string property in PropertyNames(iface))
         {
-            if (TryGetProperty(iface, property, node, isRoot, out DBusValue? value))
-                entries.Add(DBusValue.DictEntry(DBusValue.String(property), DBusValue.Variant(value!)));
+            if (TryGetProperty(iface, property, node, isRoot, out LinuxDBusValue? value))
+                entries.Add(LinuxDBusValue.DictEntry(LinuxDBusValue.String(property), LinuxDBusValue.Variant(value!)));
         }
-        return DBusValue.Array("{sv}", entries);
+        return LinuxDBusValue.Array("{sv}", entries);
     }
 
     static IEnumerable<string> PropertyNames(string iface)
@@ -641,7 +642,7 @@ internal sealed partial class X11AccessibilityBridge
     }
 
     bool TryGetProperty(string iface, string property, AccessibilityNodeSnapshot? node, bool isRoot,
-        out DBusValue? value)
+        out LinuxDBusValue? value)
     {
         value = null;
         // 每个接口的 version 属性（Atspi 接口版本）；本桥实现的是第一版。
@@ -651,7 +652,7 @@ internal sealed partial class X11AccessibilityBridge
             || iface == X11AccessibilityInterfaces.Text
             || iface == X11AccessibilityInterfaces.EditableText))
         {
-            value = DBusValue.UInt32(1);
+            value = LinuxDBusValue.UInt32(1);
             return true;
         }
         switch (iface)
@@ -659,48 +660,48 @@ internal sealed partial class X11AccessibilityBridge
             case X11AccessibilityInterfaces.Accessible:
                 switch (property)
                 {
-                    case "Name": value = DBusValue.String(node?.Name ?? (isRoot ? "AwAUI" : "")); return true;
-                    case "Description": value = DBusValue.String(node?.Description ?? ""); return true;
+                    case "Name": value = LinuxDBusValue.String(node?.Name ?? (isRoot ? "AwAUI" : "")); return true;
+                    case "Description": value = LinuxDBusValue.String(node?.Description ?? ""); return true;
                     case "Parent": value = ParentReference(node); return true;
-                    case "ChildCount": value = DBusValue.Int32(ChildCount(node)); return true;
-                    case "Locale": value = DBusValue.String(Locale()); return true;
-                    case "AccessibleId": value = DBusValue.String(node?.Id ?? (isRoot ? "root" : "")); return true;
-                    case "HelpText": value = DBusValue.String(node?.Description ?? ""); return true;
+                    case "ChildCount": value = LinuxDBusValue.Int32(ChildCount(node)); return true;
+                    case "Locale": value = LinuxDBusValue.String(Locale()); return true;
+                    case "AccessibleId": value = LinuxDBusValue.String(node?.Id ?? (isRoot ? "root" : "")); return true;
+                    case "HelpText": value = LinuxDBusValue.String(node?.Description ?? ""); return true;
                 }
                 return false;
             case X11AccessibilityInterfaces.Application:
                 switch (property)
                 {
-                    case "ToolkitName": value = DBusValue.String("AwAUI"); return true;
+                    case "ToolkitName": value = LinuxDBusValue.String("AwAUI"); return true;
                     case "ToolkitVersion":
-                    case "Version": value = DBusValue.String("0.1.0"); return true;
-                    case "AtspiVersion": value = DBusValue.String("2.1"); return true;
-                    case "InterfaceVersion": value = DBusValue.UInt32(1); return true;
-                    case "Id": value = DBusValue.Int32(_applicationId); return true;
+                    case "Version": value = LinuxDBusValue.String("0.1.0"); return true;
+                    case "AtspiVersion": value = LinuxDBusValue.String("2.1"); return true;
+                    case "InterfaceVersion": value = LinuxDBusValue.UInt32(1); return true;
+                    case "Id": value = LinuxDBusValue.Int32(_applicationId); return true;
                 }
                 return false;
             case X11AccessibilityInterfaces.Action:
                 if (property != "NActions") return false;
-                value = DBusValue.Int32(node?.Actions.Count ?? 0);
+                value = LinuxDBusValue.Int32(node?.Actions.Count ?? 0);
                 return true;
             case X11AccessibilityInterfaces.Value:
             {
                 double number = X11AccessibilityMapping.Number(node) ?? 0;
                 switch (property)
                 {
-                    case "CurrentValue": value = DBusValue.Double(number); return true;
-                    case "MinimumValue": value = DBusValue.Double(0); return true;
-                    case "MaximumValue": value = DBusValue.Double(100); return true;
-                    case "MinimumIncrement": value = DBusValue.Double(1); return true;
-                    case "Text": value = DBusValue.String(X11AccessibilityMapping.TextValue(node)); return true;
+                    case "CurrentValue": value = LinuxDBusValue.Double(number); return true;
+                    case "MinimumValue": value = LinuxDBusValue.Double(0); return true;
+                    case "MaximumValue": value = LinuxDBusValue.Double(100); return true;
+                    case "MinimumIncrement": value = LinuxDBusValue.Double(1); return true;
+                    case "Text": value = LinuxDBusValue.String(X11AccessibilityMapping.TextValue(node)); return true;
                 }
                 return false;
             }
             case X11AccessibilityInterfaces.Text:
                 switch (property)
                 {
-                    case "CaretOffset": value = DBusValue.Int32(CaretOffset(node)); return true;
-                    case "CharacterCount": value = DBusValue.Int32((node?.Text?.Value ?? node?.Value ?? "").Length); return true;
+                    case "CaretOffset": value = LinuxDBusValue.Int32(CaretOffset(node)); return true;
+                    case "CharacterCount": value = LinuxDBusValue.Int32((node?.Text?.Value ?? node?.Value ?? "").Length); return true;
                 }
                 return false;
             case X11AccessibilityInterfaces.EditableText:
