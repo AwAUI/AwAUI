@@ -1137,6 +1137,75 @@ public class LanguageServerAdvancedTests
         }
     }
 
+    [Fact]
+    public void SemanticTokens_CoversMarkupTagsCommentsCSharpLiteralsAndNestedCssMedia()
+    {
+        var service = new AwAuiLanguageService();
+        string source = """
+            @using System
+            @* markup comment *@
+            <div class="hover:bg-blue-500 p-4">
+              <text>Hello</text>
+              <Button @onclick="OnClick">Click</Button>
+            </div>
+            @code {
+              // csharp comment
+              readonly int _count = 42;
+              string Label() => $"Count: {_count}";
+              void OnClick() { }
+            }
+            <style>
+              /* css comment */
+              @media (prefers-color-scheme: dark) {
+                .card::before {
+                  background-color: #111827;
+                  padding: 12px;
+                }
+              }
+            </style>
+            """;
+        const string uri = "file:///RichTokens.awaui";
+        service.OpenDocument(uri, source);
+        int[] data = service.GetSemanticTokens(uri);
+        Assert.True(data.Length >= 25 * 5, $"Expected rich tokens, got {data.Length / 5}.");
+
+        // Decode LSP delta-encoded semantic tokens into (line, col, len, type, slice).
+        string[] lines = source.Replace("\r\n", "\n").Split('\n');
+        var decoded = new List<(int Line, int Col, int Len, int Type, string Text)>();
+        int line = 0, col = 0;
+        for (int i = 0; i + 4 < data.Length; i += 5)
+        {
+            int dLine = data[i];
+            int dCol = data[i + 1];
+            int len = data[i + 2];
+            int type = data[i + 3];
+            line += dLine;
+            col = dLine == 0 ? col + dCol : dCol;
+            string slice = line < lines.Length && col + len <= lines[line].Length
+                ? lines[line].Substring(col, len)
+                : "";
+            decoded.Add((line, col, len, type, slice));
+        }
+
+        // Markup tags (16), Tailwind variant decorator (13), comments (15), numbers (14), strings (12), keywords (11)
+        Assert.Contains(decoded, t => t.Type == 16 && t.Text == "div");
+        Assert.Contains(decoded, t => t.Type == 16 && t.Text == "text");
+        Assert.Contains(decoded, t => t.Type == 13 && t.Text == "hover:");
+        Assert.Contains(decoded, t => t.Type == 15 && t.Text.Contains("markup comment"));
+        Assert.Contains(decoded, t => t.Type == 15 && t.Text.Contains("csharp comment"));
+        Assert.Contains(decoded, t => t.Type == 14 && t.Text == "42");
+        Assert.Contains(decoded, t => t.Type == 11 && t.Text == "readonly");
+
+        // Nested CSS inside @media: `.card` as class (2), `::before` as decorator (13), `background-color` as property (7), `#111827` as number (14).
+        Assert.Contains(decoded, t => t.Type == 15 && t.Text.Contains("css comment"));
+        Assert.Contains(decoded, t => t.Type == 11 && t.Text == "@media");
+        Assert.Contains(decoded, t => t.Type == 2 && t.Text == ".card");
+        Assert.Contains(decoded, t => t.Type == 13 && t.Text == "::before");
+        Assert.Contains(decoded, t => t.Type == 7 && t.Text == "background-color");
+        Assert.Contains(decoded, t => t.Type == 14 && t.Text == "#111827");
+        Assert.Contains(decoded, t => t.Type == 14 && t.Text == "12px");
+    }
+
     static string? FindRepoRoot()
     {
         string? dir = AppContext.BaseDirectory;

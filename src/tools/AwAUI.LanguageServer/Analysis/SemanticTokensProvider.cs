@@ -36,6 +36,9 @@ internal static class SemanticTokensProvider
         "keyword",       // 11
         "string",        // 12
         "decorator",     // 13
+        "number",        // 14
+        "comment",       // 15
+        "tag",           // 16
     };
 
     public static readonly string[] TokenModifiers =
@@ -56,11 +59,17 @@ internal static class SemanticTokensProvider
 
         Walk(root.Items, source, tokens);
 
-        // Full Roslyn semantic classification across all mapped C# regions
+        // Full Roslyn semantic classification across all mapped C# regions.
+        // Fall back to syntactic C# parsing when no Roslyn compilation exists yet (standalone files / pre-build),
+        // so C# keywords, strings, numbers and comments always highlight immediately.
         SemanticModel? model = doc.GetSemanticModel();
-        if (model is not null && doc.SyntaxTree is not null)
+        SyntaxTree? csTree = doc.SyntaxTree
+            ?? (!string.IsNullOrEmpty(doc.Compilation.GeneratedCode)
+                ? CSharpSyntaxTree.ParseText(doc.Compilation.GeneratedCode)
+                : null);
+        if (csTree is not null)
         {
-            RoslynSyntaxNode csRoot = doc.SyntaxTree.GetRoot();
+            RoslynSyntaxNode csRoot = csTree.GetRoot();
             EmitRoslynTokens(doc, source, model, csRoot, tokens);
         }
 
@@ -107,7 +116,7 @@ internal static class SemanticTokensProvider
     static void EmitRoslynTokens(
         ProjectedDocument doc,
         SourceText source,
-        SemanticModel model,
+        SemanticModel? model,
         RoslynSyntaxNode csRoot,
         List<RawToken> tokens)
     {
@@ -122,10 +131,10 @@ internal static class SemanticTokensProvider
                 continue;
 
             var genSpan = new RoslynTextSpan(m.GeneratedSpan.Start, m.GeneratedSpan.Length);
+            EmitTriviaComments(csRoot.DescendantTrivia(genSpan), genSpan, m, source, rawSource, tokens);
+
             foreach (SyntaxToken tok in csRoot.DescendantTokens(genSpan))
             {
-                if (!tok.IsKind(SyntaxKind.IdentifierToken))
-                    continue;
                 if (tok.Span.Start < genSpan.Start || tok.Span.End > genSpan.End)
                     continue;
 
@@ -139,8 +148,50 @@ internal static class SemanticTokensProvider
                 if (!rawSource.AsSpan(awauiStart, awauiLen).Equals(tok.Text.AsSpan(), StringComparison.Ordinal))
                     continue;
 
+                if (tok.IsKeyword())
+                {
+                    AddSpan(source, new TextSpan(awauiStart, awauiLen), 11, 0, tokens); // keyword
+                    continue;
+                }
+
+                if (tok.Kind() is SyntaxKind.StringLiteralToken
+                    or SyntaxKind.CharacterLiteralToken
+                    or SyntaxKind.InterpolatedStringStartToken
+                    or SyntaxKind.InterpolatedVerbatimStringStartToken
+                    or SyntaxKind.InterpolatedSingleLineRawStringStartToken
+                    or SyntaxKind.InterpolatedMultiLineRawStringStartToken
+                    or SyntaxKind.InterpolatedStringTextToken
+                    or SyntaxKind.InterpolatedStringEndToken
+                    or SyntaxKind.InterpolatedRawStringEndToken
+                    or SyntaxKind.SingleLineRawStringLiteralToken
+                    or SyntaxKind.MultiLineRawStringLiteralToken
+                    or SyntaxKind.Utf8StringLiteralToken)
+                {
+                    AddMultilineSpan(source, new TextSpan(awauiStart, awauiLen), 12, 0, tokens); // string
+                    continue;
+                }
+
+                if (tok.IsKind(SyntaxKind.NumericLiteralToken))
+                {
+                    AddSpan(source, new TextSpan(awauiStart, awauiLen), 14, 0, tokens); // number
+                    continue;
+                }
+
+                if (!tok.IsKind(SyntaxKind.IdentifierToken))
+                    continue;
+
                 RoslynSyntaxNode? parent = tok.Parent;
                 if (parent is null) continue;
+
+                // Contextual keywords (`var`, `async`, `await`, etc.) when parsed as identifiers in syntactic positions.
+                if (tok.Text == "var" && parent is Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax idName && idName.IsVar)
+                {
+                    AddSpan(source, new TextSpan(awauiStart, awauiLen), 11, 0, tokens); // keyword
+                    continue;
+                }
+
+                if (model is null)
+                    continue;
 
                 bool isDeclaration = false;
                 ISymbol? sym = model.GetDeclaredSymbol(parent);
@@ -223,10 +274,26 @@ internal static class SemanticTokensProvider
                         AddSpan(source, new TextSpan(cb.Span.Start, 5), 11, 0, tokens);
                     break;
 
+                case CommentSyntax comment:
+                    AddMultilineSpan(source, comment.Span, 15, 0, tokens); // comment
+                    break;
+
+                case StyleBlockSyntax style:
+                    EmitStyleBlockTokens(style, source, tokens);
+                    break;
+
+                case ExpressionSyntax expr:
+                    if (expr.Span.Length >= 1 && source.Text[expr.Span.Start] == '@')
+                        AddSpan(source, new TextSpan(expr.Span.Start, 1), 11, 0, tokens); // @ transition keyword
+                    break;
+
+                case StatementBlockSyntax stmt:
+                    if (stmt.Span.Length >= 1 && source.Text[stmt.Span.Start] == '@')
+                        AddSpan(source, new TextSpan(stmt.Span.Start, 1), 11, 0, tokens); // @ transition keyword
+                    Walk(stmt.Body.Nodes, source, tokens);
+                    break;
+
                 case ElementSyntax elem:
-                    // Only emit semantic `class` for Component tags (<Button>, <TodoRow>).
-                    // Leave intrinsic HTML tags (<div>, <text>, <style>) to TextMate / native HTML Element Name
-                    // so they keep the theme's authentic HTML tag color instead of C# keyword color!
                     if (elem.ElementKind == ElementKind.Component)
                     {
                         AddSpan(source, elem.OpenTagNameSpan, 2, 0, tokens); // class
@@ -234,6 +301,12 @@ internal static class SemanticTokensProvider
                             AddSpan(source, ta, 6, 0, tokens); // typeParameter
                         if (elem.EndTagNameSpan is TextSpan endName)
                             AddSpan(source, endName, 2, 0, tokens);
+                    }
+                    else
+                    {
+                        AddSpan(source, elem.OpenTagNameSpan, 16, 0, tokens); // tag (<div>, <text>, ...)
+                        if (elem.EndTagNameSpan is TextSpan endName)
+                            AddSpan(source, endName, 16, 0, tokens);
                     }
 
                     foreach (AttributeSyntax attr in elem.Attributes)
@@ -245,12 +318,8 @@ internal static class SemanticTokensProvider
                         else
                         {
                             AddSpan(source, attr.NameSpan, 7, 0, tokens); // property
-                            if (string.Equals(attr.Name, "class", StringComparison.OrdinalIgnoreCase)
-                                && attr.Value is { Parts.Count: 1 }
-                                && attr.Value.Parts[0] is AttributeLiteralSyntax lit && !string.IsNullOrEmpty(lit.Value))
-                            {
-                                EmitTailwindVariantTokens(source, lit, tokens);
-                            }
+                            if (attr.Value is { } attrVal)
+                                EmitAttributeValueTokens(attr, attrVal, source, tokens);
                         }
                     }
 
@@ -297,17 +366,266 @@ internal static class SemanticTokensProvider
         }
     }
 
-    static void EmitTailwindVariantTokens(SourceText source, AttributeLiteralSyntax lit, List<RawToken> tokens)
+    static void EmitTriviaComments(
+        IEnumerable<SyntaxTrivia> triviaList,
+        RoslynTextSpan genSpan,
+        SourceMapping mapping,
+        SourceText source,
+        string rawSource,
+        List<RawToken> tokens)
     {
-        int contentStart = CssAndTailwindIntelligence.GetLiteralInnerStart(source, lit);
-        foreach (var tok in CssAndTailwindIntelligence.TokenizeClasses(lit.Value))
+        foreach (SyntaxTrivia trivia in triviaList)
         {
-            int lastColon = tok.Token.LastIndexOf(':');
-            if (lastColon > 0)
+            if (trivia.Kind() is not (SyntaxKind.SingleLineCommentTrivia
+                or SyntaxKind.MultiLineCommentTrivia
+                or SyntaxKind.SingleLineDocumentationCommentTrivia
+                or SyntaxKind.MultiLineDocumentationCommentTrivia))
             {
-                // Highlight variant prefix (e.g. `dark:hover:`) as decorator
-                AddSpan(source, new TextSpan(contentStart + tok.Start, lastColon + 1), 13, 0, tokens);
+                continue;
             }
+            if (trivia.Span.Start < genSpan.Start || trivia.Span.End > genSpan.End)
+                continue;
+            int relOffset = trivia.Span.Start - mapping.GeneratedSpan.Start;
+            int awauiStart = mapping.AwauiSpan.Start + relOffset;
+            int awauiLen = trivia.Span.Length;
+            if (awauiStart < 0 || awauiStart + awauiLen > rawSource.Length)
+                continue;
+            if (!rawSource.AsSpan(awauiStart, awauiLen).Equals(trivia.ToString().AsSpan(), StringComparison.Ordinal))
+                continue;
+            AddMultilineSpan(source, new TextSpan(awauiStart, awauiLen), 15, 0, tokens);
+        }
+    }
+
+    static void EmitAttributeValueTokens(AttributeSyntax attr, AttributeValueSyntax attrVal, SourceText source, List<RawToken> tokens)
+    {
+        bool isClass = string.Equals(attr.Name, "class", StringComparison.OrdinalIgnoreCase);
+        // For quoted pure-literal attributes, color the full quoted string (or split around Tailwind variant prefixes).
+        if (attrVal.Parts.Count == 1 && attrVal.Parts[0] is AttributeLiteralSyntax lit)
+        {
+            if (isClass && !string.IsNullOrEmpty(lit.Value))
+            {
+                int contentStart = CssAndTailwindIntelligence.GetLiteralInnerStart(source, lit);
+                int cursor = attrVal.Span.Start;
+                int end = attrVal.Span.End;
+                foreach (var tok in CssAndTailwindIntelligence.TokenizeClasses(lit.Value))
+                {
+                    int lastColon = tok.Token.LastIndexOf(':');
+                    if (lastColon <= 0) continue;
+                    int varStart = contentStart + tok.Start;
+                    int varLen = lastColon + 1;
+                    if (varStart > cursor)
+                        AddMultilineSpan(source, new TextSpan(cursor, varStart - cursor), 12, 0, tokens);
+                    AddSpan(source, new TextSpan(varStart, varLen), 13, 0, tokens); // decorator
+                    cursor = varStart + varLen;
+                }
+                if (end > cursor)
+                    AddMultilineSpan(source, new TextSpan(cursor, end - cursor), 12, 0, tokens);
+                return;
+            }
+            AddMultilineSpan(source, attrVal.Span, 12, 0, tokens); // string
+            return;
+        }
+
+        // Mixed literal + @expr attribute values: highlight literal chunks as strings and @ markers as keywords.
+        foreach (MarkupSyntaxNode part in attrVal.Parts)
+        {
+            if (part is AttributeLiteralSyntax literalPart)
+                AddMultilineSpan(source, literalPart.Span, 12, 0, tokens);
+            else if (part is ExpressionSyntax exprPart && exprPart.Span.Length >= 1 && source.Text[exprPart.Span.Start] == '@')
+                AddSpan(source, new TextSpan(exprPart.Span.Start, 1), 11, 0, tokens);
+        }
+    }
+
+    static void EmitStyleBlockTokens(StyleBlockSyntax style, SourceText source, List<RawToken> tokens)
+    {
+        string text = source.Text;
+        // Highlight <style ...> open tag name and </style> close tag name as tag (16).
+        int openStart = style.Span.Start;
+        if (openStart + 6 <= text.Length && text[openStart] == '<')
+            AddSpan(source, new TextSpan(openStart + 1, 5), 16, 0, tokens);
+        if (style.IsClosed && style.Span.End >= 8)
+        {
+            int closeTag = text.LastIndexOf("</style", style.Span.End - 1, Math.Min(16, style.Span.End - style.Span.Start), StringComparison.OrdinalIgnoreCase);
+            if (closeTag >= style.Span.Start)
+                AddSpan(source, new TextSpan(closeTag + 2, 5), 16, 0, tokens);
+        }
+        foreach (AttributeSyntax attr in style.Attributes)
+        {
+            AddSpan(source, attr.NameSpan, attr.IsDirective ? 13 : 7, 0, tokens);
+            if (attr.Value is { } v)
+                EmitAttributeValueTokens(attr, v, source, tokens);
+        }
+
+        // Lightweight CSS tokenizer for <style> body: comments, at-rules, nested selectors (@media, &:hover, ::before),
+        // properties, strings, numbers/colors and functions.
+        int pos = style.ContentSpan.Start;
+        int end = style.ContentSpan.End;
+        int braceDepth = 0;
+        bool inValue = false;
+        bool statementIsRuleHeader = IsCssRuleHeader(text, pos, end);
+        while (pos < end)
+        {
+            char ch = text[pos];
+            if (char.IsWhiteSpace(ch)) { pos++; continue; }
+
+            if (ch == '/' && pos + 1 < end && text[pos + 1] == '*')
+            {
+                int close = text.IndexOf("*/", pos + 2, StringComparison.Ordinal);
+                int cEnd = close >= 0 && close + 2 <= end ? close + 2 : end;
+                AddMultilineSpan(source, new TextSpan(pos, cEnd - pos), 15, 0, tokens); // comment
+                pos = cEnd;
+                continue;
+            }
+            if (ch is '"' or '\'')
+            {
+                int sStart = pos++;
+                while (pos < end && text[pos] != ch)
+                {
+                    if (text[pos] == '\\' && pos + 1 < end) pos++;
+                    pos++;
+                }
+                if (pos < end) pos++;
+                AddMultilineSpan(source, new TextSpan(sStart, pos - sStart), 12, 0, tokens); // string
+                continue;
+            }
+            if (ch == '{')
+            {
+                braceDepth++;
+                inValue = false;
+                pos++;
+                statementIsRuleHeader = IsCssRuleHeader(text, pos, end);
+                continue;
+            }
+            if (ch == '}')
+            {
+                if (braceDepth > 0) braceDepth--;
+                inValue = false;
+                pos++;
+                statementIsRuleHeader = IsCssRuleHeader(text, pos, end);
+                continue;
+            }
+            if (ch == ';')
+            {
+                inValue = false;
+                pos++;
+                statementIsRuleHeader = IsCssRuleHeader(text, pos, end);
+                continue;
+            }
+            if (ch == ':' && braceDepth > 0 && !statementIsRuleHeader && !inValue)
+            {
+                inValue = true;
+                pos++;
+                continue;
+            }
+
+            if (ch == '@')
+            {
+                int kStart = pos++;
+                while (pos < end && (char.IsLetterOrDigit(text[pos]) || text[pos] == '-')) pos++;
+                AddSpan(source, new TextSpan(kStart, pos - kStart), 11, 0, tokens); // keyword (@media, @keyframes)
+                continue;
+            }
+
+            if (braceDepth == 0 || statementIsRuleHeader)
+            {
+                // Selector token: class `.foo`, id `#bar`, tag `div`, pseudo `:hover` / `::before`.
+                int selStart = pos;
+                if (ch == ':')
+                {
+                    pos++;
+                    if (pos < end && text[pos] == ':') pos++;
+                }
+                else if (ch is '.' or '#')
+                {
+                    pos++;
+                }
+                while (pos < end && (char.IsLetterOrDigit(text[pos]) || text[pos] is '-' or '_')) pos++;
+                if (pos > selStart)
+                {
+                    int tokType = ch is '.' or '#' ? 2 : ch == ':' ? 13 : 16;
+                    AddSpan(source, new TextSpan(selStart, pos - selStart), tokType, 0, tokens);
+                }
+                else pos++;
+                continue;
+            }
+
+            if (!inValue)
+            {
+                // CSS property name (`background-color`, `--custom-var`).
+                int pStart = pos;
+                while (pos < end && (char.IsLetterOrDigit(text[pos]) || text[pos] is '-' or '_')) pos++;
+                if (pos > pStart)
+                    AddSpan(source, new TextSpan(pStart, pos - pStart), 7, 0, tokens); // property
+                else pos++;
+                continue;
+            }
+
+            // Inside CSS property value: hex colors / numbers with units / identifiers.
+            if (ch == '#' || char.IsDigit(ch) || (ch == '-' && pos + 1 < end && char.IsDigit(text[pos + 1])))
+            {
+                int nStart = pos++;
+                while (pos < end && (char.IsLetterOrDigit(text[pos]) || text[pos] is '.' or '%')) pos++;
+                AddSpan(source, new TextSpan(nStart, pos - nStart), 14, 0, tokens); // number
+                continue;
+            }
+            if (char.IsLetter(ch) || ch == '-')
+            {
+                int vStart = pos;
+                while (pos < end && (char.IsLetterOrDigit(text[pos]) || text[pos] is '-' or '_')) pos++;
+                bool isFunc = pos < end && text[pos] == '(';
+                AddSpan(source, new TextSpan(vStart, pos - vStart), isFunc ? 8 : 12, 0, tokens); // function or value
+                continue;
+            }
+
+            pos++;
+        }
+    }
+
+    static bool IsCssRuleHeader(string text, int pos, int end)
+    {
+        while (pos < end)
+        {
+            char ch = text[pos];
+            if (ch == '/' && pos + 1 < end && text[pos + 1] == '*')
+            {
+                int close = text.IndexOf("*/", pos + 2, StringComparison.Ordinal);
+                pos = close >= 0 && close + 2 <= end ? close + 2 : end;
+                continue;
+            }
+            if (ch is '"' or '\'')
+            {
+                pos++;
+                while (pos < end && text[pos] != ch)
+                {
+                    if (text[pos] == '\\' && pos + 1 < end) pos++;
+                    pos++;
+                }
+                if (pos < end) pos++;
+                continue;
+            }
+            if (ch == '{') return true;
+            if (ch is ';' or '}') return false;
+            pos++;
+        }
+        return false;
+    }
+
+    static void AddMultilineSpan(SourceText source, TextSpan span, int type, int modifiers, List<RawToken> tokens)
+    {
+        if (span.Length <= 0 || span.Start < 0 || span.End > source.Length)
+            return;
+        string text = source.Text;
+        int cursor = span.Start;
+        int end = span.End;
+        while (cursor < end)
+        {
+            int nl = text.IndexOf('\n', cursor, end - cursor);
+            int lineEnd = nl < 0 ? end : nl;
+            int trimmedEnd = lineEnd > cursor && text[lineEnd - 1] == '\r' ? lineEnd - 1 : lineEnd;
+            if (trimmedEnd > cursor)
+                AddSpan(source, new TextSpan(cursor, trimmedEnd - cursor), type, modifiers, tokens);
+            if (nl < 0) break;
+            cursor = nl + 1;
         }
     }
 
