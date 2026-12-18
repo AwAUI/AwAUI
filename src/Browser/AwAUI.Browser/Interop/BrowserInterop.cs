@@ -261,6 +261,13 @@ internal static partial class BrowserInterop
     [JSImport("showConfirm", ModuleName)]
     public static partial int ShowConfirm(string title, string? message);
 
+    [JSImport("canShare", ModuleName)]
+    public static partial bool CanShare();
+
+    /// <summary>Web Share API：1 = 已分享，0 = 用户取消，-1 = 不支持 / 被拒绝。</summary>
+    [JSImport("share", ModuleName)]
+    public static partial Task<int> Share(string? title, string? text, string? url);
+
     // ---------------------------------------------------------------- 窗口主题 / PWA 标题栏定制（design/58，D99）
 
     /// <summary>设置根文档 CSS <c>color-scheme</c>（<c>"light"</c> / <c>"dark"</c> / <c>""</c>）。</summary>

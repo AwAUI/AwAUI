@@ -1735,6 +1735,26 @@ export function showConfirm(title, message) {
     try { return window.confirm(dialogText(title, message)) ? 1 : 0; } catch { return -1; }
 }
 
+// Web Share API：1 = 已分享，0 = 用户取消，-1 = 不支持 / 被拒绝（需要安全上下文与用户手势）。
+export function canShare() {
+    return typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+}
+
+export async function share(title, text, url) {
+    if (!canShare()) return -1;
+    const data = {};
+    if (title) data.title = title;
+    if (text) data.text = text;
+    if (url) data.url = url;
+    try {
+        if (typeof navigator.canShare === 'function' && !navigator.canShare(data)) return -1;
+        await navigator.share(data);
+        return 1;
+    } catch (e) {
+        return e && e.name === 'AbortError' ? 0 : -1;
+    }
+}
+
 
 
 // ------------------------------------------------------------------ 原生子视图覆盖层（WebView iframe / 媒体 video）
