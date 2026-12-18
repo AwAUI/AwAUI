@@ -31,11 +31,15 @@ internal static unsafe class DirectWriteGlyphRasterizer
             var run = new GlyphRun { Face = face.Pointer, Size = key.DeviceSize, Count = 1, Indices = &glyph, Advances = &advance };
             bool lcd = (key.Style & GlyphStyle.Lcd) != 0;
             // IDWriteFactory2::CreateGlyphRunAnalysis。字号已经是设备像素，不再乘 DPI。
-            const int natural = 4, symmetric = 5, measureNatural = 0, gridFitEnabled = 2, clearType = 0, grayscale = 1;
+            // 灰度网格对齐用 DWRITE_GRID_FIT_MODE_DEFAULT，由 DirectWrite 按字体 gasp 表决定。灰度下强制 ENABLED 时，
+            // NATURAL_SYMMETRIC 仍把横画吸附到像素行：微软雅黑 Bold 在 16 ppem 以上的 gasp 区间不要求对称网格对齐，
+            // 吸附后 150% 缩放下 12px 及以上粗体中文的相邻横画挤进同一像素行而发灰粘连（#56）。
+            // ClearType 保持 ENABLED（与 Skia 相同）：Chromium 以 ClearType + ENABLED 绘制的结果与灰度 + DEFAULT 一致。
+            const int natural = 4, symmetric = 5, measureNatural = 0, gridFitDefault = 0, gridFitEnabled = 2, clearType = 0, grayscale = 1;
             bool smooth = UseSymmetricRendering(key.Face.GetTable(GaspTag).Span, key.Face.GetTable(MaxpTag).Span, key.DeviceSize);
             var analyze = (delegate* unmanaged[Stdcall]<nint, GlyphRun*, void*, int, int, int, int, float, float, nint*, int>)Slot(face.Factory, 30);
             if (analyze(face.Factory, &run, null, smooth ? symmetric : natural, measureNatural,
-                gridFitEnabled, lcd ? clearType : grayscale, key.SubpixelX / (float)GlyphKey.SubpixelSteps, 0, &analysis) < 0 || analysis == 0)
+                lcd ? gridFitEnabled : gridFitDefault, lcd ? clearType : grayscale, key.SubpixelX / (float)GlyphKey.SubpixelSteps, 0, &analysis) < 0 || analysis == 0)
                 return null;
 
             // GRAYSCALE 的 8 位掩码也使用 DWRITE_TEXTURE_ALIASED_1x1。LCD 保留物理从左到右的三通道顺序。
