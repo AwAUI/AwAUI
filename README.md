@@ -7,6 +7,18 @@ Target platforms: Windows, macOS, Linux, Android, iOS, and WebAssembly; runtime:
 
 Standard Fluent controls and Shadcn component libraries are actively developed alongside the core engine.
 
+## Showcase
+
+All screenshots below are rendered directly by AwAUI's pure C# engine (`samples/ShadcnGallery`, `samples/WorkspaceApp`, and `samples/ControlCatalog`):
+
+| Shadcn UI & Charts (`.awaui` + Tailwind CSS v4) | Dark Desktop Workspace (`WorkspaceApp`) |
+|---|---|
+| ![AwAUI ShadcnGallery Charts Showcase](docs/images/showcase-shadcn.png) | ![AwAUI WorkspaceApp Dark Dashboard](docs/images/showcase-workspace-dark.png) |
+
+| Fluent Controls & DataGrid (`ControlCatalog`) |
+|---|
+| ![AwAUI ControlCatalog DataGrid](docs/images/showcase-controls.png) |
+
 ## Core Modules
 
 | Assembly | Description |

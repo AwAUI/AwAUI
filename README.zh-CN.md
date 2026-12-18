@@ -7,6 +7,18 @@
 
 组件库正在推进首批标准控件和 Shadcn 组件。
 
+## 界面预览
+
+以下截图均由 AwAUI 纯 C# 渲染引擎直接渲染（对应仓库内 `samples/ShadcnGallery`、`samples/WorkspaceApp` 与 `samples/ControlCatalog` 示例）：
+
+| Shadcn 组件与图表（`.awaui` + Tailwind CSS v4） | 深色桌面工作台（`WorkspaceApp`） |
+|---|---|
+| ![AwAUI ShadcnGallery 图表展示](docs/images/showcase-shadcn.png) | ![AwAUI WorkspaceApp 深色仪表盘](docs/images/showcase-workspace-dark.png) |
+
+| Fluent 标准控件与 DataGrid（`ControlCatalog`） |
+|---|
+| ![AwAUI ControlCatalog DataGrid](docs/images/showcase-controls.png) |
+
 ## 已经可以用的部分
 
 | 程序集 | 内容 |
