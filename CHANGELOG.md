@@ -2,6 +2,20 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.2.26] - 2026-12-18
+
+### 新特性
+
+- **GPU 双源混合 LCD 子像素文字渲染（#42）**：新增 `GpuPipelineKind.QuadLcd` 管线、`GpuBlendState.LcdDualSource`（`ONE` / `INV_SRC1_COLOR`）与 `GpuCapabilities.SupportsDualSourceBlend`，`MaskAtlas` 支持按需创建的 RGBA8 LCD 字形图集，D3D11 与 Metal 后端均接入双源混合片元着色器。Windows 上开启 `WindowOptions.TextAntialiasing = TextAntialiasingMode.Auto` 后，D3D11 GPU 窗口现可与软件渲染一致地跟随系统 ClearType 设置与显示器 RGB/BGR 排列；透明窗口、系统背景材质、离屏图层及含透明挖空的区域自动回退灰度。
+
+### 修复与改进
+
+- **DirectWrite 灰度网格对齐按字体 `gasp` 表决定（#56）**：灰度模式下将 `CreateGlyphRunAnalysis` 的网格对齐参数由 `DWRITE_GRID_FIT_MODE_ENABLED` 调整为 `DWRITE_GRID_FIT_MODE_DEFAULT`（ClearType 保持 `ENABLED`），修复 Windows 150% 缩放下 12 px 及以上粗体微软雅黑横画被强行吸附到同一像素行导致发灰粘连的问题。
+
+### 文档
+
+- **中英文 README 补充界面展示截图（#48）**：在 `README.md` 与 `README.zh-CN.md` 中新增 `ShadcnGallery`、`WorkspaceApp`（深色主题）与 `ControlCatalog`（DataGrid）的原生渲染预览截图。
+
 ## [0.2.25] - 2026-12-18
 
 ### 性能与内存
