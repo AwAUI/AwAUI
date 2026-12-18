@@ -161,12 +161,12 @@ public class DesktopHostingTests
                 .AddHostedService(_ => new Recording(log)))
             .RunApplication(app);
 
-        // 未经 RunHosted：Initialize 与首次构建还拿不到容器，首个窗口宿主配置后才可用
+        // 未经 RunHosted：Initialize 时还拿不到容器；首个窗口在挂载内容前触发 ConfigureHost，因此托管启动与首次构建均已可用
         Assert.Equal(new[]
         {
             "initialize missing",
-            "content missing",
             "hosted start",
+            "content resolved",
             "handler resolved",
             "hosted stop",
             "exit",

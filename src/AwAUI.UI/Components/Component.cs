@@ -1,9 +1,25 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 
 namespace AwAUI.UI;
+
+/// <summary>组件诊断快照的一条条目（Props 或响应式状态，用于 DevTools <c>Components</c> 域；零反射、NativeAOT 友好）。</summary>
+public readonly struct ComponentDiagnosticEntry
+{
+    public ComponentDiagnosticEntry(string name, string typeName, string value)
+    {
+        Name = name ?? "";
+        TypeName = typeName ?? "";
+        Value = value ?? "";
+    }
+
+    public string Name { get; }
+    public string TypeName { get; }
+    public string Value { get; }
+}
 
 /// <summary>
 /// 组件：<c>UI = f(state)</c>（design/05、12）。组件类既是描述（父组件 <c>new TodoRow { Todo = t }</c>）也是存活实例（持有 State）：
@@ -542,6 +558,31 @@ public abstract class Component : Node
     protected void InvalidateFromLayout()
     {
         if (_root?.TryScheduleLayoutRebuild(this) != true) Invalidate();
+    }
+
+    // ------------------------------------------------------------ DevTools 组件诊断（零反射）
+
+    /// <summary>向 DevTools <c>Components.getProps</c> 报告本组件当前的 Props 快照；由 <c>AwAUI.Generators</c> 自动生成。</summary>
+    protected virtual void CollectDiagnosticProps(IList<ComponentDiagnosticEntry> entries) { }
+
+    /// <summary>向 DevTools <c>Components.getState</c> 报告本组件当前的响应式状态快照；由 <c>AwAUI.Generators</c> 自动生成。</summary>
+    protected virtual void CollectDiagnosticState(IList<ComponentDiagnosticEntry> entries) { }
+
+    internal void InvokeCollectDiagnosticProps(IList<ComponentDiagnosticEntry> entries) => CollectDiagnosticProps(entries);
+
+    internal void InvokeCollectDiagnosticState(IList<ComponentDiagnosticEntry> entries) => CollectDiagnosticState(entries);
+
+    /// <summary>将诊断快照的值格式化为短预览文本（零反射、裁剪安全）。</summary>
+    protected static string FormatDiagnosticValue<T>(T value)
+    {
+        if (value is null) return "null";
+        if (value is string s) return "\"" + (s.Length > 120 ? s.Substring(0, 120) + "…" : s) + "\"";
+        if (value is bool b) return b ? "true" : "false";
+        if (value is Delegate) return "<delegate>";
+        string text = value is IFormattable formattable
+            ? formattable.ToString(null, CultureInfo.InvariantCulture) ?? ""
+            : value.ToString() ?? "";
+        return text.Length > 120 ? text.Substring(0, 120) + "…" : text;
     }
 
     // ------------------------------------------------------------ 运行时内部

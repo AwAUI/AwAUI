@@ -11,24 +11,39 @@ namespace AwAUI.DevTools;
 
 /// <summary>
 /// 远程独立 DevTools 会话入口（design/06 ④「远程」形态）：连接到目标应用的 WebSocket DevTools URL，
-/// 并驱动一个独立的 <see cref="DevToolsPanel"/>。
+/// 并驱动一个独立的 <see cref="DevToolsPanel"/>。支持断线自动指数退避重连与手动 <see cref="ReconnectAsync"/>。
 /// </summary>
 public sealed class RemoteDevToolsSession : IDisposable
 {
+    readonly WebSocketClientTransportOptions? _transportOptions;
+    readonly PlatformBackend _platform;
+    readonly object _reconnectGate = new();
+    WebSocketClientTransport _transport;
+    CancellationTokenSource? _reconnectCts;
+    bool _reconnecting;
     bool _disposed;
 
-    RemoteDevToolsSession(Uri endpoint, WebSocketClientTransport transport, DevToolsPanel panel)
+    RemoteDevToolsSession(
+        Uri endpoint,
+        WebSocketClientTransport transport,
+        WebSocketClientTransportOptions? transportOptions,
+        PlatformBackend platform,
+        DevToolsPanel panel)
     {
         Endpoint = endpoint;
-        Transport = transport;
+        _transport = transport;
+        _transportOptions = transportOptions;
+        _platform = platform;
         Panel = panel;
+        Panel.ReconnectRequested = () => _ = ReconnectAsync();
+        Panel.Client.Disconnected += OnClientDisconnected;
     }
 
     /// <summary>连接的 WebSocket 端点。</summary>
     public Uri Endpoint { get; }
 
-    /// <summary>底层 WebSocket 客户端传输。</summary>
-    public WebSocketClientTransport Transport { get; }
+    /// <summary>底层 WebSocket 客户端传输（重连后自动更新为新连接）。</summary>
+    public WebSocketClientTransport Transport => _transport;
 
     /// <summary>被驱动的 DevTools 面板。</summary>
     public DevToolsPanel Panel { get; }
@@ -38,6 +53,18 @@ public sealed class RemoteDevToolsSession : IDisposable
 
     /// <summary>面板窗口是否已打开。</summary>
     public bool IsOpen => Panel.IsOpen;
+
+    /// <summary>断线后是否自动以指数退避尝试重连（默认开启）。</summary>
+    public bool AutoReconnect { get; set; } = true;
+
+    /// <summary>自动重连的初始等待间隔（默认 500ms）。</summary>
+    public TimeSpan InitialReconnectDelay { get; set; } = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>自动重连的最大等待间隔（默认 5s）。</summary>
+    public TimeSpan MaxReconnectDelay { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>远程重连成功后触发（在 UI 线程上）。</summary>
+    public event Action<RemoteDevToolsSession>? Reconnected;
 
     /// <summary>连接到 <paramref name="url"/>（如 <c>ws://127.0.0.1:9230/devtools</c>）并创建 <see cref="DevToolsPanel"/>。</summary>
     public static Task<RemoteDevToolsSession> ConnectAsync(
@@ -75,7 +102,7 @@ public sealed class RemoteDevToolsSession : IDisposable
         try
         {
             panel = DevToolsPanel.Connect(transport, platform, backend, textEngine, panelOptions);
-            var session = new RemoteDevToolsSession(endpoint, transport, panel);
+            var session = new RemoteDevToolsSession(endpoint, transport, transportOptions, platform, panel);
             if (openPanel)
             {
                 if (platform.Dispatcher.CheckAccess()) session.Open();
@@ -88,6 +115,123 @@ public sealed class RemoteDevToolsSession : IDisposable
             if (panel is not null) panel.Dispose();
             else transport.Dispose();
             throw;
+        }
+    }
+
+    /// <summary>立即尝试重新连接到 <see cref="Endpoint"/>，成功后复用现有面板窗口并重新握手。</summary>
+    public async Task<bool> ReconnectAsync(CancellationToken cancellationToken = default)
+    {
+        if (_disposed) return false;
+        CancelAutoReconnectLoop();
+        if (Client.IsConnected) return true;
+
+        NotifyModelReconnecting(true, "Reconnecting…");
+        try
+        {
+            var next = await WebSocketClientTransport.ConnectAsync(Endpoint, _transportOptions, cancellationToken).ConfigureAwait(false);
+            if (_disposed)
+            {
+                next.Dispose();
+                return false;
+            }
+            var old = Client.ReplaceTransport(next);
+            _transport = next;
+            old.Dispose();
+            _platform.Dispatcher.Post(() =>
+            {
+                if (!_disposed) Reconnected?.Invoke(this);
+            });
+            return true;
+        }
+        catch (Exception)
+        {
+            NotifyModelReconnecting(false, "Disconnected");
+            return false;
+        }
+    }
+
+    void OnClientDisconnected()
+    {
+        if (_disposed || !AutoReconnect) return;
+        CancellationTokenSource cts;
+        lock (_reconnectGate)
+        {
+            if (_disposed || _reconnecting) return;
+            _reconnecting = true;
+            _reconnectCts?.Cancel();
+            _reconnectCts?.Dispose();
+            cts = new CancellationTokenSource();
+            _reconnectCts = cts;
+        }
+        _ = RunAutoReconnectLoopAsync(cts.Token);
+    }
+
+    async Task RunAutoReconnectLoopAsync(CancellationToken ct)
+    {
+        var delay = InitialReconnectDelay > TimeSpan.Zero ? InitialReconnectDelay : TimeSpan.FromMilliseconds(500);
+        var maxDelay = MaxReconnectDelay >= delay ? MaxReconnectDelay : delay;
+        try
+        {
+            while (!ct.IsCancellationRequested && !_disposed && AutoReconnect && !Client.IsConnected)
+            {
+                NotifyModelReconnecting(true, "Reconnecting…");
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || _disposed || !AutoReconnect || Client.IsConnected) break;
+
+                try
+                {
+                    var next = await WebSocketClientTransport.ConnectAsync(Endpoint, _transportOptions, ct).ConfigureAwait(false);
+                    if (_disposed || ct.IsCancellationRequested)
+                    {
+                        next.Dispose();
+                        break;
+                    }
+                    var old = Client.ReplaceTransport(next);
+                    _transport = next;
+                    old.Dispose();
+                    _platform.Dispatcher.Post(() =>
+                    {
+                        if (!_disposed) Reconnected?.Invoke(this);
+                    });
+                    return;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception)
+                {
+                    var doubled = TimeSpan.FromMilliseconds(delay.TotalMilliseconds * 2);
+                    delay = doubled <= maxDelay ? doubled : maxDelay;
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            lock (_reconnectGate) _reconnecting = false;
+            if (!_disposed && !Client.IsConnected)
+                NotifyModelReconnecting(false, "Disconnected");
+        }
+    }
+
+    void NotifyModelReconnecting(bool reconnecting, string status)
+    {
+        if (_disposed) return;
+        _platform.Dispatcher.Post(() =>
+        {
+            if (!_disposed) Panel.Model?.SetReconnecting(reconnecting, status);
+        });
+    }
+
+    void CancelAutoReconnectLoop()
+    {
+        lock (_reconnectGate)
+        {
+            _reconnectCts?.Cancel();
+            _reconnectCts?.Dispose();
+            _reconnectCts = null;
+            _reconnecting = false;
         }
     }
 
@@ -109,6 +253,8 @@ public sealed class RemoteDevToolsSession : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        CancelAutoReconnectLoop();
+        Panel.Client.Disconnected -= OnClientDisconnected;
         Panel.Dispose();
     }
 }

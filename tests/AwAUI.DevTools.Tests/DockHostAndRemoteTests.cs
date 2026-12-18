@@ -9,7 +9,7 @@ using UIText = AwAUI.UI.Text;
 
 namespace AwAUI.DevTools.Tests;
 
-public class DockHostAndRemoteTests
+public partial class DockHostAndRemoteTests
 {
     [Fact]
     public void DockHost_toggles_positions_and_resizes_via_splitter()
@@ -118,6 +118,182 @@ public class DockHostAndRemoteTests
         Assert.Equal("RemoteSessionApp", session.Panel.Model.AppName);
         session.Close();
         Assert.False(session.IsOpen);
+    }
+
+    sealed partial class MountCounterView : Component
+    {
+        public int MountCount { get; private set; }
+        public int UnmountCount { get; private set; }
+
+        protected override void OnMount() => MountCount++;
+        protected override void OnUnmount() => UnmountCount++;
+
+        protected override Node Build() => new Div
+        {
+            Id = "app-root",
+            Style = "width:100%;height:100%;",
+            Children =
+            [
+                new Button { Id = "app-btn", Style = "width:120px;height:36px;", Children = ["Run"] },
+            ],
+        };
+    }
+
+    sealed class SingleViewTestApp(Node mainView) : Application
+    {
+        public override void OnFrameworkInitializationCompleted()
+        {
+            if (Lifetime is SingleViewApplicationLifetime single)
+                single.MainView = mainView;
+        }
+    }
+
+    [Fact]
+    public void DockHost_attach_wraps_single_view_lifetime_host()
+    {
+        var platform = new HeadlessPlatform();
+        var window = (HeadlessWindow)platform.CreateWindow(new WindowOptions { Title = "DockAttachTest", Size = new Size(900, 600) });
+        using var backend = new SoftwareRenderBackend();
+        var textEngine = Harness.CreateTextEngine();
+        var lifetime = new SingleViewApplicationLifetime(window, platform, backend, textEngine);
+
+        DevToolsDockHost? dock = null;
+        lifetime.HostConfigured += host =>
+        {
+            dock = DevToolsDockHost.Attach(host, new DevToolsDockOptions
+            {
+                Position = DockPosition.Right,
+                InitialSize = 320,
+            });
+            // Idempotent when called a second time on the same host
+            Assert.Same(dock, DevToolsDockHost.Attach(host));
+        };
+
+        var view = new MountCounterView();
+        using var session = lifetime.Attach(new SingleViewTestApp(view));
+        for (int i = 0; i < 4; i++) platform.RunFrame();
+
+        Assert.NotNull(dock);
+        Assert.Same(dock, lifetime.Host!.Root.RootNode);
+        Assert.Same(view, dock!.Content);
+        Assert.NotNull(Harness.Descendants(lifetime.Host.Root.RootElement).FirstOrDefault(e => e.Id == "app-btn"));
+    }
+
+    [Fact]
+    public void DockHost_attach_wraps_already_mounted_root_and_rejects_empty_host()
+    {
+        var platform = new HeadlessPlatform();
+        using var backend = new SoftwareRenderBackend();
+        var textEngine = Harness.CreateTextEngine();
+        var window = (HeadlessWindow)platform.CreateWindow(new WindowOptions { Title = "MountedAttach", Size = new Size(800, 500) });
+        using var app = new UIHost(window, backend, textEngine, platform.Dispatcher);
+
+        Assert.Throws<InvalidOperationException>(() => DevToolsDockHost.Attach(app));
+
+        var content = new Div { Id = "mounted-body", Children = [new UIText { Children = ["Ready"] }] };
+        app.Mount(content);
+
+        using var dock = DevToolsDockHost.Attach(app, new DevToolsDockOptions { Position = DockPosition.Bottom, InitialSize = 200 });
+        Assert.Same(dock, app.Root.RootNode);
+        Assert.Same(content, dock.Content);
+        Assert.Same(dock, DevToolsDockHost.Attach(app));
+        Assert.NotNull(Harness.Descendants(app.Root.RootElement).FirstOrDefault(e => e.Id == "dt-dock-app"));
+        Assert.NotNull(Harness.Descendants(app.Root.RootElement).FirstOrDefault(e => e.Id == "mounted-body"));
+    }
+
+    [Fact]
+    public void DockHost_toolbar_switches_position_closes_during_pick_and_excludes_self_from_inspection()
+    {
+        var platform = new HeadlessPlatform();
+        using var backend = new SoftwareRenderBackend();
+        var textEngine = Harness.CreateTextEngine();
+        var window = (HeadlessWindow)platform.CreateWindow(new WindowOptions { Title = "DockSelfExclude", Size = new Size(900, 600) });
+        using var app = new UIHost(window, backend, textEngine, platform.Dispatcher);
+
+        var view = new MountCounterView();
+        using var dock = DevToolsDockHost.Attach(app, view, new DevToolsDockOptions
+        {
+            Position = DockPosition.Right,
+            InitialSize = 320,
+            OpenInitially = true,
+        });
+        app.Mount(dock);
+        window.Show();
+        for (int i = 0; i < 10; i++) platform.RunFrame();
+
+        Assert.True(dock.IsOpen);
+        Assert.True(dock.Model!.Loaded);
+
+        var splitterEl = Harness.Descendants(app.Root.RootElement).Single(e => e.Id == "dt-dock-splitter");
+        var panelEl = Harness.Descendants(app.Root.RootElement).Single(e => e.Id == "dt-dock-panel");
+        var appBtn = Harness.Descendants(app.Root.RootElement).Single(e => e.Id == "app-btn");
+
+        // Splitter receives resolved CSS variable background color (#e2e8f0, not transparent/white)
+        var fb = window.Framebuffer!;
+        var splitterCenter = splitterEl.BoundingRect.Center;
+        var splitterPixel = fb.GetPixel((int)(splitterCenter.X * window.RenderScale), (int)(splitterCenter.Y * window.RenderScale));
+        Assert.InRange(splitterPixel.R, 0xE2 / 255f - 0.02f, 0xE2 / 255f + 0.02f);
+        Assert.InRange(splitterPixel.G, 0xE8 / 255f - 0.02f, 0xE8 / 255f + 0.02f);
+        Assert.InRange(splitterPixel.B, 0xF0 / 255f - 0.02f, 0xF0 / 255f + 0.02f);
+
+        // Tree / query / hit-test / Components exclude docked DevTools chrome
+        var tree = app.DevTools!.Target.Tree!;
+        Assert.Null(tree.DescribeNode(panelEl.UniqueId));
+        Assert.Null(tree.DescribeNode(splitterEl.UniqueId));
+        Assert.NotNull(tree.DescribeNode(appBtn.UniqueId));
+
+        var queryMatches = new List<long>();
+        tree.QuerySelectorAll(tree.RootId, "#dt-dock-panel, #dt-dock-splitter, .dt-toolbar", queryMatches);
+        Assert.Empty(queryMatches);
+
+        Assert.Equal(0, tree.GetNodeAt(panelEl.BoundingRect.Center, ignorePointerEvents: true));
+        Assert.Equal(appBtn.UniqueId, tree.GetNodeAt(appBtn.BoundingRect.Center, ignorePointerEvents: true));
+
+        var components = app.DevTools.Target.Components!.GetTree();
+        var componentNames = new List<string>();
+        CollectComponentNames(components, componentNames);
+        Assert.Contains(nameof(MountCounterView), componentNames);
+        Assert.DoesNotContain("PanelView", componentNames);
+        Assert.DoesNotContain("Toolbar", componentNames);
+
+        // Enter pick mode: clicking inside app picks app element; clicking docked toolbar controls works without being picked
+        app.DevTools.StartInspecting();
+        Assert.Equal(AwAUI.Diagnostics.Inspection.InspectMode.Pick, app.DevTools.InspectMode);
+
+        // Hover over docked panel clears pick highlight instead of highlighting DevTools UI
+        SendPointer(window, RawPointerEventType.Move, panelEl.BoundingRect.Center, PointerButtons.None, PointerButtons.None);
+        platform.RunFrame();
+        Assert.Null(app.DevTools.HighlightedElement);
+
+        // Click dock position button while in pick mode -> cycles Right -> Bottom
+        var posBtn = Harness.Descendants(app.Root.RootElement).Single(e => e.Id == "dt-dock-position");
+        Click(window, posBtn.BoundingRect.Center);
+        for (int i = 0; i < 4; i++) platform.RunFrame();
+        Assert.Equal(DockPosition.Bottom, dock.Position);
+        Assert.Equal(AwAUI.Diagnostics.Inspection.InspectMode.Pick, app.DevTools.InspectMode);
+
+        // Click dock close button while in pick mode -> closes docked panel and exits pick mode
+        var closeBtn = Harness.Descendants(app.Root.RootElement).Single(e => e.Id == "dt-dock-close");
+        Click(window, closeBtn.BoundingRect.Center);
+        for (int i = 0; i < 4; i++) platform.RunFrame();
+        Assert.False(dock.IsOpen);
+        Assert.Equal(AwAUI.Diagnostics.Inspection.InspectMode.None, app.DevTools.InspectMode);
+    }
+
+    static void CollectComponentNames(IReadOnlyList<AwAUI.Diagnostics.Inspection.ComponentNodeInfo> nodes, List<string> names)
+    {
+        foreach (var node in nodes)
+        {
+            names.Add(node.Type);
+            if (node.Children is { Count: > 0 }) CollectComponentNames(node.Children, names);
+        }
+    }
+
+    static void Click(HeadlessWindow w, Point p)
+    {
+        SendPointer(w, RawPointerEventType.Move, p, PointerButtons.None, PointerButtons.None);
+        SendPointer(w, RawPointerEventType.Down, p, PointerButtons.Left, PointerButtons.Left);
+        SendPointer(w, RawPointerEventType.Up, p, PointerButtons.Left, PointerButtons.None);
     }
 
     static RemoteDevToolsSession ConnectRemote(Uri endpoint, PlatformBackend platform, RenderBackend backend, TextEngine textEngine) =>

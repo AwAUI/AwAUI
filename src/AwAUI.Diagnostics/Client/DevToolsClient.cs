@@ -106,7 +106,7 @@ public sealed class DevToolsClient : IDisposable
     /// <summary>未完成请求过多时新请求得到的错误码（客户端自定义）。</summary>
     public const int TooManyRequestsErrorCode = -32098;
 
-    readonly DevToolsTransport _transport;
+    DevToolsTransport _transport;
     readonly DevToolsClientOptions _options;
     readonly object _gate = new();
     readonly Dictionary<long, Action<DevToolsResponse>> _pending = new();
@@ -147,6 +147,37 @@ public sealed class DevToolsClient : IDisposable
 
     /// <summary>传输断开（在调度器上）；之前未完成的请求都已以 <see cref="DisconnectedErrorCode"/> 失败。</summary>
     public event Action? Disconnected;
+
+    /// <summary>传输重连或替换成功（在调度器上）。</summary>
+    public event Action? Reconnected;
+
+    /// <summary>
+    /// 替换底层传输（用于远程断线重连，保持现有客户端与面板窗口不变）；返回旧传输供调用方释放。
+    /// </summary>
+    public DevToolsTransport ReplaceTransport(DevToolsTransport transport)
+    {
+        if (transport is null) throw new ArgumentNullException(nameof(transport));
+        DevToolsTransport old;
+        bool connected;
+        lock (_gate)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(DevToolsClient));
+            old = _transport;
+            old.Received -= _onReceived;
+            old.Disconnected -= _onDisconnected;
+            old.Connected -= _onConnected;
+
+            _transport = transport;
+            connected = transport.IsConnected;
+            _down = !connected;
+            transport.Received += _onReceived;
+            transport.Disconnected += _onDisconnected;
+            transport.Connected += _onConnected;
+        }
+        FailAll("Transport replaced.");
+        if (connected) Deliver(() => Reconnected?.Invoke());
+        return old;
+    }
 
     /// <summary>
     /// 发送请求，结果交给 <paramref name="callback"/>（在调度器上，恰好调用一次；可以为 null 表示不关心结果）。
@@ -340,14 +371,16 @@ public sealed class DevToolsClient : IDisposable
     /// <summary>解除与传输的关联并让未完成的请求失败；不释放传输本身。</summary>
     public void Dispose()
     {
+        DevToolsTransport transport;
         lock (_gate)
         {
             if (_disposed) return;
             _disposed = true;
+            transport = _transport;
         }
-        _transport.Received -= _onReceived;
-        _transport.Disconnected -= _onDisconnected;
-        _transport.Connected -= _onConnected;
+        transport.Received -= _onReceived;
+        transport.Disconnected -= _onDisconnected;
+        transport.Connected -= _onConnected;
         FailAll("The client is disposed.");
     }
 }

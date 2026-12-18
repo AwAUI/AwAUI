@@ -58,13 +58,35 @@ internal sealed class ElementComponentInspector : ComponentInspector
         return result;
     }
 
-    /// <summary>State 快照；组件存在但尚未实现反射读取时返回空列表，未知组件返回 null。</summary>
-    public override IReadOnlyList<ComponentValueInfo>? GetState(long componentId) =>
-        _tree.FindComponent(componentId) is null ? null : Array.Empty<ComponentValueInfo>();
+    /// <summary>State 快照（零反射，来自源生成或手写的 <see cref="Component.CollectDiagnosticState"/>）；未知组件返回 null。</summary>
+    public override IReadOnlyList<ComponentValueInfo>? GetState(long componentId)
+    {
+        if (_tree.FindComponent(componentId) is not { } component) return null;
+        var entries = new List<ComponentDiagnosticEntry>();
+        component.InvokeCollectDiagnosticState(entries);
+        return ToValueInfos(entries);
+    }
 
-    /// <summary>Props 快照；组件存在但尚未实现反射读取时返回空列表，未知组件返回 null。</summary>
-    public override IReadOnlyList<ComponentValueInfo>? GetProps(long componentId) =>
-        _tree.FindComponent(componentId) is null ? null : Array.Empty<ComponentValueInfo>();
+    /// <summary>Props 快照（零反射，来自源生成或手写的 <see cref="Component.CollectDiagnosticProps"/>）；未知组件返回 null。</summary>
+    public override IReadOnlyList<ComponentValueInfo>? GetProps(long componentId)
+    {
+        if (_tree.FindComponent(componentId) is not { } component) return null;
+        var entries = new List<ComponentDiagnosticEntry>();
+        component.InvokeCollectDiagnosticProps(entries);
+        return ToValueInfos(entries);
+    }
+
+    static IReadOnlyList<ComponentValueInfo> ToValueInfos(List<ComponentDiagnosticEntry> entries)
+    {
+        if (entries.Count == 0) return Array.Empty<ComponentValueInfo>();
+        var list = new ComponentValueInfo[entries.Count];
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var e = entries[i];
+            list[i] = new ComponentValueInfo(e.Name, e.TypeName, e.Value);
+        }
+        return list;
+    }
 
     public override SourceLocation? GetSourceLocation(long componentId) =>
         _tree.FindComponent(componentId) is { } component && ComponentSourceMap.TryGetSourceLocation(component, out var location)
@@ -83,6 +105,7 @@ internal sealed class ElementComponentInspector : ComponentInspector
         while (stack.Count > 0)
         {
             var element = stack.Pop();
+            if (UIDevTools.IsInternalElement(element)) continue;
             if (element.Owner is { } owner)
             {
                 Add(owner);

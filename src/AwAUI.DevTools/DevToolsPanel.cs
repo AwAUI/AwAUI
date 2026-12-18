@@ -26,6 +26,9 @@ public sealed class DevToolsPanelOptions
     /// </summary>
     public bool OpenOnInspect { get; set; } = true;
 
+    /// <summary>是否响应 <c>Ctrl+Shift+I</c> / <c>Cmd+Option+I</c> 快捷键开关面板窗口（默认开启）。</summary>
+    public bool ToggleOnShortcut { get; set; } = true;
+
     /// <summary>要检查的目标（窗口）id；为 null 时：进程内为被附加窗口的目标，远程为 <c>App.hello</c> 列出的第一个目标。</summary>
     public string? TargetId { get; set; }
 
@@ -59,6 +62,7 @@ public sealed class DevToolsPanel : IDisposable
     readonly string? _targetId;
     readonly bool _ownsTransport;
     PanelSession? _session;
+    InspectorPreferences? _preferences;
     bool _disposed;
 
     DevToolsPanel(PlatformBackend platform, RenderBackend backend, TextEngine textEngine, DevToolsPanelOptions options,
@@ -100,6 +104,7 @@ public sealed class DevToolsPanel : IDisposable
         };
         app.FrameCompleted += panel.OnAppFrame;
         app.Closed += panel.OnAppClosed;
+        if (options.ToggleOnShortcut) devTools.TogglePanelRequested += panel.OnTogglePanelRequested;
         return panel;
     }
 
@@ -149,6 +154,17 @@ public sealed class DevToolsPanel : IDisposable
     public event Action<DevToolsPanel>? Closed;
 
     internal InspectorModel? Model => _session?.Model;
+    internal Action? RedockRequested { get; set; }
+    internal Action? ReconnectRequested { get; set; }
+
+    internal void SetPreferences(InspectorPreferences prefs) => _preferences = prefs;
+
+    /// <summary>切换面板窗口的打开/关闭状态。</summary>
+    public void Toggle()
+    {
+        if (IsOpen) Close();
+        else Open();
+    }
 
     /// <summary>打开面板窗口（已打开时什么也不做）：握手、启用 Tree / Css / Overlay 域并加载元素树。</summary>
     public void Open()
@@ -158,14 +174,23 @@ public sealed class DevToolsPanel : IDisposable
         var window = _platform.CreateWindow(new WindowOptions { Title = _options.Title, Size = _options.Size });
         var host = new UIHost(window, _backend, _textEngine, _platform.Dispatcher);
         host.AddStyleSheet(s_sheet ??= StyleSheet.Parse(PanelStyles.Css, "AwAUI.DevTools panel"));
-        var model = new InspectorModel(Client, _platform.Dispatcher, _targetId, _options.PairingToken) { AgentClipboard = _platform.Clipboard };
+        var model = new InspectorModel(Client, _platform.Dispatcher, _targetId, _options.PairingToken)
+        {
+            AgentClipboard = _platform.Clipboard,
+            ReconnectHandler = ReconnectRequested,
+        };
+        if (_preferences is { } prefs)
+            model.ApplyPreferences(prefs);
+        else if ((_app?.Window.GetFeature<IAppearancePreference>() ?? window.GetFeature<IAppearancePreference>()) is { PrefersDark: true })
+            model.SetDarkTheme(true);
+        model.SetPanelWidth(_options.Size.Width);
         var session = new PanelSession(this, host, model);
         _session = session;
         host.Closed += _ => OnPanelWindowClosed(session);
         host.FrameCompleted += session.AfterFrame;
         model.Start();
         window.Show();
-        host.Mount(new PanelView(model, session.Refs, session.HandleKey));
+        host.Mount(new PanelView(model, session.Refs, session.HandleKey, redock: RedockRequested));
         // 面板快捷键挂在根元素上（按键派发到焦点元素并冒泡）：一开始就让面板根持有焦点
         session.Refs.Root.Current?.Focus();
         Opened?.Invoke(this);
@@ -183,10 +208,20 @@ public sealed class DevToolsPanel : IDisposable
     void OnPanelWindowClosed(PanelSession s)
     {
         if (_session != s) return;
+        _preferences = s.Model.CapturePreferences();
         _session = null;
         s.Model.Dispose();
         s.Host.Dispose();
         Closed?.Invoke(this);
+    }
+
+    void OnTogglePanelRequested()
+    {
+        if (_disposed) return;
+        _platform.Dispatcher.Post(() =>
+        {
+            if (!_disposed) Toggle();
+        });
     }
 
     /// <summary>
@@ -218,6 +253,8 @@ public sealed class DevToolsPanel : IDisposable
         {
             _app.FrameCompleted -= OnAppFrame;
             _app.Closed -= OnAppClosed;
+            if (_options.ToggleOnShortcut && _app.DevTools is { } devTools)
+                devTools.TogglePanelRequested -= OnTogglePanelRequested;
         }
         Client.Dispose();
         if (_ownsTransport)
@@ -248,6 +285,7 @@ internal sealed class PanelSession
     /// <summary>每帧之后量取滚动区域（视口高度决定树视图要描述多少行）。</summary>
     public void AfterFrame(UIHost host)
     {
+        if (Refs.Root.Current is { } root) Model.SetPanelWidth(root.BoundingRect.Width);
         if (Refs.TreeViewport.Current is { } tree) Model.SetTreeViewport(tree.BoundingRect.Height);
         if (Refs.SideViewport.Current is { } side)
         {
@@ -257,11 +295,19 @@ internal sealed class PanelSession
     }
 
     /// <summary>
-    /// 面板窗口的快捷键（面板根元素的 keydown，冒泡而来）：方向键导航元素树，F12 / Ctrl+Shift+C 切换拾取，Esc 退出拾取。
+    /// 面板窗口的快捷键（面板根元素的 keydown，冒泡而来）：方向键导航元素树，F12 / Ctrl+Shift+C 切换拾取，Ctrl+F 聚焦搜索，H 临时显隐，Esc 退出拾取。
     /// 编辑框有焦点时不拦截。处理了的键阻止默认动作（包括滚动系统的键盘滚动）。
     /// </summary>
     public void HandleKey(KeyEvent ke)
     {
+        if (ke.PhysicalKey == PhysicalKey.KeyF && Shortcuts.HasPrimaryModifier(ke.Modifiers) && (ke.Modifiers & (KeyModifiers.Alt | KeyModifiers.Shift)) == 0)
+        {
+            if (Model.ActivePanel != PanelTab.Elements) Model.SetPanelTab(PanelTab.Elements);
+            if (Refs.SearchInput.Current is { } input) input.Focus();
+            else Host.Dispatcher?.Post(() => Refs.SearchInput.Current?.Focus());
+            ke.PreventDefault();
+            return;
+        }
         if (ke.Target is InputElement || Host.Root.FocusManager.FocusedElement is { Tag: "input" }) return;
         if (Handle(ke)) ke.PreventDefault();
     }
@@ -275,6 +321,9 @@ internal sealed class PanelSession
                 return true;
             case PhysicalKey.KeyC when (e.Modifiers & KeyModifiers.Shift) != 0 && Shortcuts.HasPrimaryModifier(e.Modifiers):
                 if (!e.IsRepeat) Model.TogglePick();
+                return true;
+            case PhysicalKey.KeyH when e.Modifiers == KeyModifiers.None && Model.ActivePanel == PanelTab.Elements:
+                if (!e.IsRepeat) Model.ToggleSelectedVisibility();
                 return true;
             case PhysicalKey.Escape when Model.Picking:
                 Model.TogglePick();

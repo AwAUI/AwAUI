@@ -67,14 +67,34 @@ internal sealed class ElementInspectableTree : InspectableTree
     TextElement? FindContentOwner(long id) =>
         id > ContentIdBase && _contentNodes.Contains(id) && Find(id - ContentIdBase) is TextElement te && HasContentNode(te) ? te : null;
 
+    static bool IsExcluded(Element e) => UIDevTools.IsInternalElement(e);
+
+    static int CountInspectableChildren(Element e)
+    {
+        int count = 0;
+        var ch = e.Children;
+        for (int i = 0; i < ch.Count; i++)
+            if (!IsExcluded(ch[i])) count++;
+        return count;
+    }
+
+    static long NextInspectableSiblingId(Element? sibling)
+    {
+        for (var cur = sibling; cur is not null; cur = cur.NextSibling)
+            if (!IsExcluded(cur)) return cur.UniqueId;
+        return 0;
+    }
+
     void Index(Element top)
     {
+        if (IsExcluded(top)) return;
         var stack = _walk;
         stack.Clear();
         stack.Push(top);
         while (stack.Count > 0)
         {
             var e = stack.Pop();
+            if (IsExcluded(e)) continue;
             _nodes[e.UniqueId] = e;
             if (HasContentNode(e)) _contentNodes.Add(ContentId(e));
             var ch = e.Children;
@@ -134,7 +154,7 @@ internal sealed class ElementInspectableTree : InspectableTree
             ComponentId = ComponentId(e.Owner),
             ComponentName = e.Owner?.GetType().Name,
             PseudoStates = StateNames(e.States),
-            ChildCount = e.ChildCount + (HasContentNode(e) ? 1 : 0),
+            ChildCount = CountInspectableChildren(e) + (HasContentNode(e) ? 1 : 0),
             Source = SourceOf(e),
         };
     }
@@ -219,7 +239,8 @@ internal sealed class ElementInspectableTree : InspectableTree
         if (e is null) return FindContentOwner(nodeId) is not null; // 文本子节点没有子节点
         if (HasContentNode(e)) children.Add(ContentId(e));
         var ch = e.Children;
-        for (int i = 0; i < ch.Count; i++) children.Add(ch[i].UniqueId);
+        for (int i = 0; i < ch.Count; i++)
+            if (!IsExcluded(ch[i])) children.Add(ch[i].UniqueId);
         return true;
     }
 
@@ -260,7 +281,7 @@ internal sealed class ElementInspectableTree : InspectableTree
         while (stack.Count > 0)
         {
             var e = stack.Pop();
-            if (e.IsTextNode) continue;
+            if (e.IsTextNode || IsExcluded(e)) continue;
             bool match;
             try
             {
@@ -289,7 +310,7 @@ internal sealed class ElementInspectableTree : InspectableTree
     }
 
     public override long GetNodeAt(Point point, bool ignorePointerEvents) =>
-        _pipeline.HitTest(point, ignorePointerEvents) is { } e && ReferenceEquals(e.Root, _root) ? e.UniqueId : 0;
+        _pipeline.HitTest(point, ignorePointerEvents) is { } e && ReferenceEquals(e.Root, _root) && !IsExcluded(e) ? e.UniqueId : 0;
 
     // ------------------------------------------------------------ 滚动、焦点与布局
 
@@ -439,34 +460,58 @@ internal sealed class ElementInspectableTree : InspectableTree
 
         public override void OnChildInserted(Element parent, Element child)
         {
+            if (!_t._nodes.ContainsKey(parent.UniqueId) || IsExcluded(child)) return;
             _t.Index(child);
             // 协调器从后往前报告插入：其后的兄弟都已报告过，位于最终位置
-            _t.NotifyChildInserted(parent.UniqueId, child.UniqueId, child.NextSibling?.UniqueId ?? 0);
+            _t.NotifyChildInserted(parent.UniqueId, child.UniqueId, NextInspectableSiblingId(child.NextSibling));
         }
 
         public override void OnChildRemoved(Element parent, Element child)
         {
+            if (!_t._nodes.ContainsKey(child.UniqueId)) return;
             _t.NotifyChildRemoved(parent.UniqueId, child.UniqueId);
             _t.Unindex(child);
         }
 
-        public override void OnChildMoved(Element parent, Element child, Element? before) =>
-            _t.NotifyChildMoved(parent.UniqueId, child.UniqueId, before?.UniqueId ?? 0);
+        public override void OnChildMoved(Element parent, Element child, Element? before)
+        {
+            if (!_t._nodes.ContainsKey(parent.UniqueId) || !_t._nodes.ContainsKey(child.UniqueId)) return;
+            _t.NotifyChildMoved(parent.UniqueId, child.UniqueId, NextInspectableSiblingId(before));
+        }
 
-        public override void OnIdChanged(Element element, string? oldId) => _t.NotifyAttributeChanged(element.UniqueId, "id");
+        public override void OnIdChanged(Element element, string? oldId)
+        {
+            if (_t._nodes.ContainsKey(element.UniqueId)) _t.NotifyAttributeChanged(element.UniqueId, "id");
+        }
 
-        public override void OnClassesChanged(Element element) => _t.NotifyAttributeChanged(element.UniqueId, "class");
+        public override void OnClassesChanged(Element element)
+        {
+            if (_t._nodes.ContainsKey(element.UniqueId)) _t.NotifyAttributeChanged(element.UniqueId, "class");
+        }
 
-        public override void OnAttributeChanged(Element element, string name, string? oldValue) => _t.NotifyAttributeChanged(element.UniqueId, name);
+        public override void OnAttributeChanged(Element element, string name, string? oldValue)
+        {
+            if (_t._nodes.ContainsKey(element.UniqueId)) _t.NotifyAttributeChanged(element.UniqueId, name);
+        }
 
-        public override void OnInlineStyleChanged(Element element) => _t.NotifyAttributeChanged(element.UniqueId, "style");
+        public override void OnInlineStyleChanged(Element element)
+        {
+            if (_t._nodes.ContainsKey(element.UniqueId)) _t.NotifyAttributeChanged(element.UniqueId, "style");
+        }
 
-        public override void OnPropertyChanged(Element element, string name) => _t.NotifyAttributeChanged(element.UniqueId, name);
+        public override void OnPropertyChanged(Element element, string name)
+        {
+            if (_t._nodes.ContainsKey(element.UniqueId)) _t.NotifyAttributeChanged(element.UniqueId, name);
+        }
 
-        public override void OnPseudoStatesChanged(Element element, PseudoStates oldStates) => _t.NotifyPseudoStatesChanged(element.UniqueId);
+        public override void OnPseudoStatesChanged(Element element, PseudoStates oldStates)
+        {
+            if (_t._nodes.ContainsKey(element.UniqueId)) _t.NotifyPseudoStatesChanged(element.UniqueId);
+        }
 
         public override void OnTextChanged(Element element)
         {
+            if (!_t._nodes.ContainsKey(element.UniqueId)) return;
             if (element.IsTextNode)
             {
                 _t.NotifyTextChanged(element.UniqueId);

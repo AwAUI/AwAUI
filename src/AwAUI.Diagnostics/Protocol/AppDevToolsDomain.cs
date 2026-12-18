@@ -19,6 +19,14 @@ public sealed class AppDevToolsDomain : DevToolsDomain
     {
         methods.Add("hello", Hello);
         methods.Add("getInfo", ctx => ctx.Agent.Options.AppInfo.ToJson());
+        methods.Add("getTargets", GetTargets);
+    }
+
+    static JsonValue GetTargets(DevToolsCallContext ctx)
+    {
+        var targets = new JsonArray();
+        foreach (var t in ctx.Agent.Targets) targets.Add(t.ToJson());
+        return new JsonObject { ["targets"] = targets };
     }
 
     static JsonValue Hello(DevToolsCallContext ctx)

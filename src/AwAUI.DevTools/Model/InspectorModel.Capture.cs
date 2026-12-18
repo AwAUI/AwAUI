@@ -147,4 +147,271 @@ internal sealed partial class InspectorModel
             ChromeRevision.Value++;
         });
     }
+
+    // ------------------------------------------------------------ 快捷操作（显隐、滚动定位、复制选择器 / 源码位置、数值微调）
+
+    readonly HashSet<long> _hiddenNodes = new();
+
+    public string SelectorCopyLabel { get; private set; } = "Copy selector";
+    public string? LastCopiedSource { get; private set; }
+
+    public bool IsSelectedHidden
+    {
+        get
+        {
+            var el = EffectiveSelectedElement();
+            if (el is null) return false;
+            if (_hiddenNodes.Contains(el.Id)) return true;
+            if (FindInlineBlock(el.Id) is { } inline)
+            {
+                foreach (var d in inline.Decls)
+                    if (!d.Disabled && string.Equals(d.Name, "visibility", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(d.Value.Trim(), "hidden", StringComparison.OrdinalIgnoreCase))
+                        return true;
+            }
+            return false;
+        }
+    }
+
+    DomNode? EffectiveSelectedElement()
+    {
+        var n = Selected;
+        if (n is null) return null;
+        return n.IsText ? n.Parent : n;
+    }
+
+    StyleBlock? FindInlineBlock(long nodeId)
+    {
+        if (Styles is null) return null;
+        foreach (var section in Styles.Sections)
+            foreach (var block in section.Blocks)
+                if (block.RuleId is null && block.NodeId == nodeId)
+                    return block;
+        return null;
+    }
+
+    /// <summary>切换选中元素的临时显隐（通过内联覆盖写回 <c>visibility: hidden !important</c>，不改动源码）。</summary>
+    public void ToggleSelectedVisibility()
+    {
+        var el = EffectiveSelectedElement();
+        if (el is null || !Connected) return;
+        CancelEdit();
+        bool currentlyHidden = IsSelectedHidden;
+        var inline = FindInlineBlock(el.Id);
+        string nextText;
+        if (inline is not null)
+        {
+            var sb = new StringBuilder();
+            bool removed = false;
+            for (int i = 0; i < inline.Decls.Count; i++)
+            {
+                var d = inline.Decls[i];
+                if (currentlyHidden && !d.Disabled
+                    && string.Equals(d.Name, "visibility", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(d.Value.Trim(), "hidden", StringComparison.OrdinalIgnoreCase))
+                {
+                    removed = true;
+                    continue;
+                }
+                if (sb.Length > 0) sb.Append(' ');
+                if (d.Disabled) sb.Append("/* ");
+                sb.Append(d.Name).Append(": ").Append(d.Value);
+                if (d.Important) sb.Append(" !important");
+                sb.Append(';');
+                if (d.Disabled) sb.Append(" */");
+            }
+            if (!currentlyHidden)
+            {
+                if (sb.Length > 0) sb.Append(' ');
+                sb.Append("visibility: hidden !important;");
+            }
+            else if (!removed)
+            {
+                // 节点被外部标记隐藏但内联中未出现，确保写回可见
+                if (sb.Length > 0) sb.Append(' ');
+                sb.Append("visibility: visible;");
+            }
+            nextText = sb.ToString();
+        }
+        else
+        {
+            nextText = currentlyHidden ? "" : "visibility: hidden !important;";
+        }
+
+        if (currentlyHidden) _hiddenNodes.Remove(el.Id);
+        else _hiddenNodes.Add(el.Id);
+
+        var target = new JsonObject { ["nodeId"] = el.Id };
+        Call("Css.setStyleText", new JsonObject { ["target"] = target, ["text"] = nextText }, r =>
+        {
+            StylesError = r.IsError ? "Visibility toggle rejected: " + r.ErrorMessage : null;
+            RefreshStyles();
+        });
+        BumpStyles();
+    }
+
+    /// <summary>将选中元素滚动到视口可见区域（<c>Tree.scrollIntoView</c>）。</summary>
+    public void ScrollSelectedIntoView()
+    {
+        var el = EffectiveSelectedElement();
+        if (el is null || !Connected) return;
+        Call("Tree.scrollIntoView", new JsonObject { ["nodeId"] = el.Id }, null);
+    }
+
+    /// <summary>为节点生成简洁稳定的 CSS 选择器（优先 <c>#id</c>，否则向上拼接最多 4 层路径）。</summary>
+    public static string BuildSelector(DomNode node)
+    {
+        if (node.IsText && node.Parent is not null) node = node.Parent;
+        if (!string.IsNullOrEmpty(node.ElementId)) return "#" + node.ElementId;
+
+        var parts = new List<string>(4);
+        for (var cur = node; cur is not null && parts.Count < 4; cur = cur.Parent)
+        {
+            if (cur.Tag is null || string.Equals(cur.Tag, "root", StringComparison.OrdinalIgnoreCase)) break;
+            if (!string.IsNullOrEmpty(cur.ElementId))
+            {
+                parts.Add("#" + cur.ElementId);
+                break;
+            }
+            var sb = new StringBuilder(cur.Tag);
+            if (cur.Classes is { Length: > 0 } classes)
+            {
+                int added = 0;
+                for (int i = 0; i < classes.Length && added < 3; i++)
+                {
+                    if (string.IsNullOrWhiteSpace(classes[i])) continue;
+                    sb.Append('.').Append(classes[i]);
+                    added++;
+                }
+            }
+            parts.Add(sb.ToString());
+        }
+        if (parts.Count == 0) return node.Tag ?? "*";
+        parts.Reverse();
+        return string.Join(" > ", parts);
+    }
+
+    /// <summary>复制选中元素的 CSS 选择器到剪贴板。</summary>
+    public async void CopySelectedSelector()
+    {
+        var el = EffectiveSelectedElement();
+        if (el is null || AgentClipboard is null) return;
+        string selector = BuildSelector(el);
+        long nodeId = el.Id;
+        bool copied;
+        try { copied = await AgentClipboard.SetTextAsync(selector).ConfigureAwait(false); }
+        catch (Exception) { copied = false; }
+        _dispatcher.Post(() =>
+        {
+            if (EffectiveSelectedElement()?.Id != nodeId) return;
+            SelectorCopyLabel = copied ? "Copied!" : "Copy failed";
+            BumpStyles();
+        });
+    }
+
+    /// <summary>复制源码位置（<c>File.awaui:42</c>）到剪贴板。</summary>
+    public async void CopySourceLocation(string location)
+    {
+        if (string.IsNullOrWhiteSpace(location) || AgentClipboard is null) return;
+        bool copied;
+        try { copied = await AgentClipboard.SetTextAsync(location).ConfigureAwait(false); }
+        catch (Exception) { copied = false; }
+        if (!copied) return;
+        _dispatcher.Post(() =>
+        {
+            LastCopiedSource = location;
+            BumpStyles();
+            ComponentsRevision.Value++;
+        });
+    }
+
+    /// <summary>
+    /// 样式值编辑框方向键微调（↑ / ↓ 按 ±1，Shift 按 ±10，Alt 或无单位小数按 ±0.1），并实时推送预览。
+    /// </summary>
+    public bool TryNudgeEditValue(int direction, bool fast, bool fine)
+    {
+        if (Editing is not { } edit) return false;
+        string draft = EditDraft ?? "";
+        if (!TryNudgeCssNumber(draft, direction, fast, fine, out string updated)) return false;
+        EditDraft = updated;
+        PreviewEdit(edit, updated);
+        BumpStyles();
+        return true;
+    }
+
+    internal static bool TryNudgeCssNumber(string input, int direction, bool fast, bool fine, out string updated)
+    {
+        updated = input;
+        if (string.IsNullOrEmpty(input) || direction == 0) return false;
+
+        int searchStart = 0;
+        int colon = input.IndexOf(':');
+        if (colon >= 0) searchStart = colon + 1;
+
+        int numStart = -1;
+        for (int i = searchStart; i < input.Length; i++)
+        {
+            char c = input[i];
+            if (c == '#')
+            {
+                // 跳过整个十六进制颜色字面量 #rgb / #rrggbb / #rrggbbaa
+                while (i + 1 < input.Length && IsHexDigit(input[i + 1])) i++;
+                continue;
+            }
+            if (char.IsDigit(c) || ((c == '-' || c == '+') && i + 1 < input.Length && (char.IsDigit(input[i + 1]) || input[i + 1] == '.'))
+                || (c == '.' && i + 1 < input.Length && char.IsDigit(input[i + 1])))
+            {
+                numStart = i;
+                break;
+            }
+        }
+        if (numStart < 0) return false;
+
+        int numEnd = numStart;
+        if (input[numEnd] is '-' or '+') numEnd++;
+        bool hasDot = false;
+        while (numEnd < input.Length)
+        {
+            char c = input[numEnd];
+            if (char.IsDigit(c)) { numEnd++; continue; }
+            if (c == '.' && !hasDot) { hasDot = true; numEnd++; continue; }
+            break;
+        }
+
+        string numSlice = input.Substring(numStart, numEnd - numStart);
+        if (!double.TryParse(numSlice, NumberStyles.Float, CultureInfo.InvariantCulture, out double value))
+            return false;
+
+        bool hasUnit = numEnd < input.Length && (char.IsLetter(input[numEnd]) || input[numEnd] == '%');
+        double step = fast ? 10.0 : (fine || (!hasUnit && hasDot)) ? 0.1 : 1.0;
+        double next = Math.Round(value + direction * step, 4, MidpointRounding.AwayFromZero);
+        if (Math.Abs(next) < 1e-9) next = 0;
+        string formatted = next.ToString("0.####", CultureInfo.InvariantCulture);
+        updated = input.Substring(0, numStart) + formatted + input.Substring(numEnd);
+        return true;
+    }
+
+    static bool IsHexDigit(char c) =>
+        (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+
+    void PreviewEdit(EditState edit, string text)
+    {
+        if (!Connected || !edit.Block.Editable) return;
+        string trimmed = text.Trim();
+        if (trimmed.Length == 0) return;
+        if (edit.Index < 0)
+        {
+            int colon = trimmed.IndexOf(':');
+            if (colon <= 0) return;
+            string name = trimmed.Substring(0, colon).Trim();
+            string value = trimmed.Substring(colon + 1).Trim().TrimEnd(';').Trim();
+            if (name.Length == 0 || value.Length == 0) return;
+            ApplyBlockText(edit.Block, edit.Block.BuildText(-1, ParseValue(name, value, disabled: false)));
+        }
+        else
+        {
+            var old = edit.Block.Decls[edit.Index];
+            ApplyBlockText(edit.Block, edit.Block.BuildText(edit.Index, ParseValue(old.Name, trimmed, old.Disabled)));
+        }
+    }
 }

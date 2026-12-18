@@ -70,6 +70,19 @@ internal sealed class EditState
         index == Index && b.RuleId == Block.RuleId && (b.RuleId is not null || b.NodeId == Block.NodeId);
 }
 
+/// <summary>被检查目标（窗口）的摘要条目。</summary>
+internal sealed class TargetSummary
+{
+    public TargetSummary(string id, string? title)
+    {
+        Id = id;
+        Title = string.IsNullOrWhiteSpace(title) ? id : title!;
+    }
+
+    public string Id { get; }
+    public string Title { get; }
+}
+
 /// <summary>
 /// 面板的全部状态与协议交互（只在面板的 UI 线程上使用）。视图组件读取这里的字段与几个 <see cref="State{T}"/> 版本号，
 /// 版本号变化时对应的组件重建；与被检查应用的一切交互都经 <see cref="DevToolsClient"/>（协议），不直接接触应用的元素。
@@ -109,6 +122,7 @@ internal sealed partial class InspectorModel : IDisposable
     readonly List<PerfFrameEntry> _perfHistory = new();
     readonly List<Action> _perfReadyActions = new();
     readonly List<Action> _resourcesReadyActions = new();
+    readonly List<TargetSummary> _targets = new();
     int _perfMetricsToken;
     int _memoryToken;
     bool _searchScheduled;
@@ -124,6 +138,7 @@ internal sealed partial class InspectorModel : IDisposable
         _pairingToken = pairingToken;
         _client.EventReceived += OnEvent;
         _client.Disconnected += OnDisconnected;
+        _client.Reconnected += OnReconnected;
     }
 
     // ------------------------------------------------------------ 视图读取的状态
@@ -161,6 +176,9 @@ internal sealed partial class InspectorModel : IDisposable
     public const int MaxPerfHistory = 120;
 
     public string? TargetId { get; private set; }
+    public IReadOnlyList<TargetSummary> Targets => _targets;
+    public Action? ReconnectHandler { get; init; }
+    public bool Reconnecting { get; private set; }
     public string? AppName { get; private set; }
     public bool Connected { get; private set; }
     public bool Loaded { get; private set; }
@@ -374,15 +392,26 @@ internal sealed partial class InspectorModel : IDisposable
             }
             var o = r.ResultObject;
             AppName = (o["app"] as JsonObject)?.GetStringOrDefault("name");
-            if (TargetId is null && o["targets"] is JsonArray { Count: > 0 } targets && targets[0] is JsonObject t0)
-                TargetId = t0.GetStringOrDefault("id");
+            _targets.Clear();
+            if (o["targets"] is JsonArray targets)
+            {
+                foreach (var item in targets)
+                {
+                    if (item is JsonObject to && to.GetStringOrDefault("id") is { } tid)
+                        _targets.Add(new TargetSummary(tid, to.GetStringOrDefault("title")));
+                }
+            }
+            if ((TargetId is null || (_targets.Count > 0 && _targets.Find(t => t.Id == TargetId) is null)) && _targets.Count > 0)
+                TargetId = _targets[0].Id;
             Connected = true;
+            Reconnecting = false;
             var domains = o["domains"] as JsonArray;
             _hasComponentsDomain = HasDomain(domains, "Components");
             _hasPerfDomain = domains is null || HasDomain(domains, "Perf");
             _hasResourcesDomain = domains is null || HasDomain(domains, "Resources");
             _hasNetworkDomain = domains is null || HasDomain(domains, "Network");
             _hasConsoleDomain = domains is null || HasDomain(domains, "Console");
+            Call("App.enable", null, null);
             Call("Tree.enable", null, null);
             Call("Css.enable", null, null);
             Call("Overlay.enable", null, null);
@@ -395,7 +424,70 @@ internal sealed partial class InspectorModel : IDisposable
             else if (ActivePanel == PanelTab.Memory) ActivateMemoryPanel();
             else if (ActivePanel == PanelTab.Network) ActivateNetworkPanel();
             else if (ActivePanel == PanelTab.Console) ActivateConsolePanel();
+            ChromeRevision.Value++;
         });
+    }
+
+    /// <summary>切换到另一个调试目标（多窗口场景），重新加载元素树与样式。</summary>
+    public void SwitchTarget(string targetId)
+    {
+        if (string.IsNullOrEmpty(targetId) || targetId == TargetId || !Connected) return;
+        if (Picking) SetPicking(false);
+        Call("Overlay.hideHighlight", null, null);
+        TargetId = targetId;
+        Selected = null;
+        HoveredId = 0;
+        SelectedComponentNodeId = 0;
+        SelectedComponentName = null;
+        SelectedComponentDetails = null;
+        CancelEdit();
+        CancelAttributeEdit();
+        _forcedPseudoStates.Clear();
+        _hiddenNodes.Clear();
+        ClearStyles();
+        Loaded = false;
+        Call("Tree.enable", null, null);
+        Call("Css.enable", null, null);
+        Call("Overlay.enable", null, null);
+        if (_hasComponentsDomain)
+            Call("Components.enable", null, ce => { if (!ce.IsError) _componentsEnabled = true; });
+        LoadStyleSheets();
+        LoadDocument();
+        SelectionChanged?.Invoke(null);
+        ChromeRevision.Value++;
+    }
+
+    /// <summary>循环切换到下一个可用目标窗口。</summary>
+    public void CycleTarget()
+    {
+        if (_targets.Count < 2) return;
+        int idx = _targets.FindIndex(t => t.Id == TargetId);
+        int next = idx < 0 ? 0 : (idx + 1) % _targets.Count;
+        SwitchTarget(_targets[next].Id);
+    }
+
+    /// <summary>手动触发远程重连。</summary>
+    public void RequestReconnect()
+    {
+        if (Connected || Reconnecting || ReconnectHandler is null) return;
+        SetReconnecting(true, "Reconnecting…");
+        ReconnectHandler();
+    }
+
+    internal void SetReconnecting(bool reconnecting, string? status = null)
+    {
+        if (_disposed) return;
+        Reconnecting = reconnecting;
+        if (status is not null) Status = status;
+        ChromeRevision.Value++;
+    }
+
+    void OnReconnected()
+    {
+        if (_disposed) return;
+        Reconnecting = false;
+        _hiddenNodes.Clear();
+        Start();
     }
 
     static bool HasDomain(JsonArray? domains, string name)
@@ -695,6 +787,26 @@ internal sealed partial class InspectorModel : IDisposable
         int dot = m.IndexOf('.');
         string domain = dot > 0 ? m.Substring(0, dot) : m;
         string name = dot > 0 ? m.Substring(dot + 1) : "";
+        if (domain == "App")
+        {
+            if (name == "targetAdded" && e.Params["target"] is JsonObject to && to.GetStringOrDefault("id") is { } addedId)
+            {
+                if (_targets.Find(t => t.Id == addedId) is null)
+                {
+                    _targets.Add(new TargetSummary(addedId, to.GetStringOrDefault("title")));
+                    if (TargetId is null) SwitchTarget(addedId);
+                    else ChromeRevision.Value++;
+                }
+            }
+            else if (name == "targetRemoved" && e.Params.GetStringOrDefault("targetId") is { } removedId)
+            {
+                int idx = _targets.FindIndex(t => t.Id == removedId);
+                if (idx >= 0) _targets.RemoveAt(idx);
+                if (TargetId == removedId && _targets.Count > 0) SwitchTarget(_targets[0].Id);
+                else ChromeRevision.Value++;
+            }
+            return;
+        }
         if (domain == "Perf" && name == "frame")
         {
             OnPerfFrame(e.Params);
@@ -1278,6 +1390,7 @@ internal sealed partial class InspectorModel : IDisposable
             SideScrollTop = 0;
             StylesError = null;
             AttributesError = null;
+            SelectorCopyLabel = "Copy selector";
             RefreshStyles();
             SelectionChanged?.Invoke(node);
         }
@@ -2287,6 +2400,7 @@ internal sealed partial class InspectorModel : IDisposable
         CancelEdit();
         CancelAttributeEdit();
         _forcedPseudoStates.Clear();
+        _hiddenNodes.Clear();
         PseudoError = null;
         BumpStyles();
         Call("Css.clearOverrides", null, _ => RefreshStyles());
@@ -2315,5 +2429,6 @@ internal sealed partial class InspectorModel : IDisposable
         _disposed = true;
         _client.EventReceived -= OnEvent;
         _client.Disconnected -= OnDisconnected;
+        _client.Reconnected -= OnReconnected;
     }
 }

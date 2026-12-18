@@ -184,6 +184,7 @@ public sealed class DevToolsAgent : IDisposable
             _targets.Add(target);
             target.Agent = this;
         }
+        SendEvent(App, null, "targetAdded", new JsonObject { ["target"] = target.ToJson() }, null);
     }
 
     /// <summary>移除目标；各会话为它保存的节点状态随之丢弃（不再推送它的事件）。</summary>
@@ -207,6 +208,7 @@ public sealed class DevToolsAgent : IDisposable
         Overlay.ForgetTarget(removed);
         Perf.ForgetTarget(removed);
         Resources.ForgetTarget(removed);
+        SendEvent(App, null, "targetRemoved", new JsonObject { ["targetId"] = removed.Id }, null);
         return true;
     }
 

@@ -257,4 +257,87 @@ public partial class ApplicationLifetimeTests
         Assert.Throws<InvalidOperationException>(() => window.Show());
         Assert.False(window.IsShown);
     }
+
+    sealed partial class TrackingView(string id, Action onMount) : Component
+    {
+        protected override void OnMount() => onMount();
+        protected override Node Build() => new Div { Id = id };
+    }
+
+    [Fact]
+    public void Replacing_window_content_in_host_configured_mounts_replacement_once()
+    {
+        var lifetime = NewLifetime(out _);
+        int oldMounts = 0;
+        int newMounts = 0;
+        var replacement = new TrackingView("replacement-root", () => newMounts++);
+        UIHost? capturedHost = null;
+        lifetime.HostConfigured += host =>
+        {
+            capturedHost = host;
+            Assert.NotNull(host.TopLevel);
+            host.TopLevel!.Content = replacement;
+        };
+
+        var app = new Application { Lifetime = lifetime };
+        Application.SetCurrent(app);
+        try
+        {
+            var window = new Window(new WindowOptions { Title = "ReplaceTest", Size = new AwAUI.Size(200, 120) })
+            {
+                Content = new TrackingView("original-root", () => oldMounts++),
+            };
+            lifetime.MainWindow = window;
+            window.Opened += w =>
+            {
+                Assert.Same(replacement, w.Content);
+                Assert.Same(replacement, capturedHost!.Root.RootNode);
+                Assert.Equal(0, oldMounts);
+                Assert.Equal(1, newMounts);
+                Assert.Throws<InvalidOperationException>(() => w.Content = new Blank());
+                w.Close();
+            };
+
+            lifetime.Start();
+        }
+        finally
+        {
+            Application.ClearCurrent(app);
+        }
+    }
+
+    [Fact]
+    public void Replacing_window_content_after_explicit_mount_in_host_configured_remounts_host()
+    {
+        var lifetime = NewLifetime(out _);
+        var first = new Div { Id = "first" };
+        var second = new Div { Id = "second" };
+        UIHost? capturedHost = null;
+        lifetime.HostConfigured += host =>
+        {
+            capturedHost = host;
+            host.Mount(first);
+            host.TopLevel!.Content = second;
+        };
+
+        var app = new Application { Lifetime = lifetime };
+        Application.SetCurrent(app);
+        try
+        {
+            var window = new Window(new WindowOptions { Title = "RemountTest", Size = new AwAUI.Size(200, 120) });
+            lifetime.MainWindow = window;
+            window.Opened += w =>
+            {
+                Assert.Same(second, w.Content);
+                Assert.Same(second, capturedHost!.Root.RootNode);
+                w.Close();
+            };
+
+            lifetime.Start();
+        }
+        finally
+        {
+            Application.ClearCurrent(app);
+        }
+    }
 }

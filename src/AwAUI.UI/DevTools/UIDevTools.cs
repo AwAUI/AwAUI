@@ -45,6 +45,9 @@ public sealed class UIDevToolsOptions
     /// <summary>切换拾取模式的按键（浏览器的 F12 / 检查元素）；为 null 时不拦截按键。拾取模式下 Esc 取消。</summary>
     public PhysicalKey? ToggleInspectKey { get; set; } = PhysicalKey.F12;
 
+    /// <summary>是否启用 <c>Ctrl+Shift+I</c>（macOS 兼容 <c>Cmd+Option+I</c> / <c>Cmd+Shift+I</c>）切换 DevTools 面板开关（默认开启）。</summary>
+    public bool TogglePanelShortcutEnabled { get; set; } = true;
+
     /// <summary>
     /// 运行时 Tailwind 补全的候选回调：帧末把该帧新出现（相对上一帧的整棵树）的类名一次性交给回调，可直接接到
     /// <c>TailwindRuntime.AddCandidates</c>。没有变化时不调用。为 null 时不报告新增。
@@ -79,7 +82,21 @@ public sealed class UIDevToolsOptions
 /// </summary>
 public sealed class UIDevTools : IDisposable
 {
+    /// <summary>
+    /// 标记 DevTools 自身内嵌界面（例如 <c>DevToolsDockHost</c> 的面板与分隔条）的内部属性名；
+    /// 元素树检查、组件树与 F12 元素拾取会自动跳过带该属性的元素及其子树。
+    /// </summary>
+    public const string InternalAttributeName = "data-awaui-devtools-internal";
+
     static int s_nextTarget;
+
+    internal static bool IsInternalElement(Element? element)
+    {
+        for (var cur = element; cur is not null; cur = cur.Parent)
+            if (cur.GetAttribute(InternalAttributeName) is not null)
+                return true;
+        return false;
+    }
 
     readonly UIHost _host;
     readonly bool _ownsAgent;
@@ -91,6 +108,7 @@ public sealed class UIDevTools : IDisposable
     readonly ElementResourceInspector _resources;
     readonly ClassCandidateObserver? _classCandidates;
     readonly PhysicalKey? _toggleKey;
+    readonly bool _togglePanelShortcutEnabled;
     WebSocketServerTransport? _webSocket;
     bool _localPick;
     long? _swallowPointer;
@@ -100,6 +118,7 @@ public sealed class UIDevTools : IDisposable
     {
         _host = host;
         _toggleKey = options.ToggleInspectKey;
+        _togglePanelShortcutEnabled = options.TogglePanelShortcutEnabled;
         if (options.Agent is { } agent) Agent = agent;
         else
         {
@@ -167,6 +186,9 @@ public sealed class UIDevTools : IDisposable
 
     /// <summary>拾取模式下用户选中了元素（本地 F12 拾取与前端发起的拾取都会触发）。</summary>
     public event Action<Element>? ElementPicked;
+
+    /// <summary>用户按下开关面板快捷键（<c>Ctrl+Shift+I</c> / <c>Cmd+Option+I</c>）时触发，由停靠宿主或独立面板订阅。</summary>
+    public event Action? TogglePanelRequested;
 
     /// <summary>高亮一个元素（null 隐藏）；与 <c>Overlay.highlightNode</c> 相同的外观。</summary>
     public void Highlight(Element? element, HighlightConfig? config = null) => _overlay.Highlight(element, config);
@@ -270,6 +292,7 @@ public sealed class UIDevTools : IDisposable
             else if (_overlay.Mode != InspectMode.Pick) return true;
         }
         if (_overlay.Mode != InspectMode.Pick) return false;
+        if (IsInternalElement(_host.Root.Input.GetCapture(e.PointerId))) return false;
         switch (e.Type)
         {
             case RawPointerEventType.Leave:
@@ -277,16 +300,32 @@ public sealed class UIDevTools : IDisposable
                 break;
             case RawPointerEventType.Down:
             {
-                _swallowPointer = e.PointerId;
                 var hit = _host.Pipeline.HitTest(e.Position, ignorePointerEvents: true);
+                if (IsInternalElement(hit)) return false;
+                _swallowPointer = e.PointerId;
                 if (hit is null) break;
                 _overlay.SetPickHover(hit);
                 Picked(hit);
                 break;
             }
             case RawPointerEventType.Move:
-                _overlay.SetPickHover(_host.Pipeline.HitTest(e.Position, ignorePointerEvents: true));
+            {
+                var hit = _host.Pipeline.HitTest(e.Position, ignorePointerEvents: true);
+                if (IsInternalElement(hit))
+                {
+                    _overlay.SetPickHover(null);
+                    return false;
+                }
+                _overlay.SetPickHover(hit);
                 break;
+            }
+            case RawPointerEventType.Up:
+            case RawPointerEventType.Cancel:
+            {
+                if (IsInternalElement(_host.Pipeline.HitTest(e.Position, ignorePointerEvents: true)))
+                    return false;
+                break;
+            }
         }
         return true;
     }
@@ -304,9 +343,15 @@ public sealed class UIDevTools : IDisposable
         ElementPicked?.Invoke(e);
     }
 
-    /// <summary>F12 切换拾取模式、拾取中 Esc 取消；返回 true 表示按键被 DevTools 消耗。</summary>
+    /// <summary>F12 切换拾取模式、Ctrl+Shift+I / Cmd+Option+I 切换面板开关、拾取中 Esc 取消；返回 true 表示按键被 DevTools 消耗。</summary>
     internal bool HandleKey(in RawKeyEvent e)
     {
+        if (_togglePanelShortcutEnabled && TogglePanelRequested is { } togglePanel && IsTogglePanelShortcut(e))
+        {
+            if (e.Type == RawKeyEventType.Down && !e.IsRepeat)
+                togglePanel();
+            return true;
+        }
         if (_toggleKey is { } toggle && e.Key == toggle)
         {
             if (e.Type == RawKeyEventType.Down && !e.IsRepeat)
@@ -325,6 +370,19 @@ public sealed class UIDevTools : IDisposable
             return true;
         }
         return false;
+    }
+
+    static bool IsTogglePanelShortcut(in RawKeyEvent e)
+    {
+        if (e.Key != PhysicalKey.KeyI) return false;
+        var m = e.Modifiers;
+        bool ctrlShift = (m & (KeyModifiers.Control | KeyModifiers.Shift)) == (KeyModifiers.Control | KeyModifiers.Shift)
+            && (m & (KeyModifiers.Alt | KeyModifiers.Meta)) == 0;
+        bool metaAlt = (m & (KeyModifiers.Meta | KeyModifiers.Alt)) == (KeyModifiers.Meta | KeyModifiers.Alt)
+            && (m & (KeyModifiers.Control | KeyModifiers.Shift)) == 0;
+        bool metaShift = (m & (KeyModifiers.Meta | KeyModifiers.Shift)) == (KeyModifiers.Meta | KeyModifiers.Shift)
+            && (m & (KeyModifiers.Control | KeyModifiers.Alt)) == 0;
+        return ctrlShift || metaAlt || metaShift;
     }
 
     public void Dispose()

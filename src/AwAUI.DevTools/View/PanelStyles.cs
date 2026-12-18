@@ -103,6 +103,13 @@ internal static class PanelStyles
           height: 36px; padding: 0 10px; flex-shrink: 0;
           background-color: var(--dt-surface); border-bottom: 1px solid var(--dt-border);
         }
+        .dt-toolbar-scroll {
+          display: flex; align-items: center; gap: 3px;
+          flex: 1; min-width: 0; height: 100%; overflow-x: auto; overflow-y: hidden;
+        }
+        .dt-dock-actions {
+          display: flex; align-items: center; gap: 2px; flex-shrink: 0; padding-left: 4px;
+        }
         .dt-tool {
           display: flex; align-items: center; gap: 5px;
           height: 26px; padding: 0 9px; border-radius: 6px; font-size: 12px; font-weight: 500;
@@ -142,7 +149,8 @@ internal static class PanelStyles
         .dt-dot { width: 7px; height: 7px; border-radius: 4px; margin-right: 6px; background-color: var(--dt-text-muted); }
         .dt-dot.ok { background-color: var(--dt-ok); }
 
-        .dt-main { flex: 1; display: flex; min-height: 0; min-width: 0; background-color: var(--dt-bg); }
+        .dt-main { flex: 1; display: flex; min-height: 0; min-width: 0; overflow: hidden; background-color: var(--dt-bg); }
+        .dt-main.stacked { flex-direction: column; }
 
         /* 面板内可拖拽分隔条 */
         .dt-vsplit {
@@ -150,9 +158,14 @@ internal static class PanelStyles
           background-color: var(--dt-border);
         }
         .dt-vsplit:hover { background-color: var(--dt-accent); }
+        .dt-hsplit {
+          height: 5px; flex-shrink: 0; cursor: row-resize;
+          background-color: var(--dt-border);
+        }
+        .dt-hsplit:hover { background-color: var(--dt-accent); }
 
         /* ==================== Elements：左侧元素树 ==================== */
-        .dt-left { min-width: 0; display: flex; flex-direction: column; position: relative; background-color: var(--dt-bg); }
+        .dt-left { min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; background-color: var(--dt-bg); }
         .dt-tree {
           flex: 1; min-height: 0; position: relative; overflow: hidden;
           background-color: var(--dt-bg);
@@ -217,9 +230,10 @@ internal static class PanelStyles
         .dt-thumb:hover { background-color: var(--dt-scroll-thumb-hover); }
 
         /* ==================== Elements：右侧 Inspector ==================== */
-        .dt-side { flex: 1; min-width: 0; display: flex; flex-direction: column; background-color: var(--dt-bg); }
+        .dt-side { flex: 1; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; background-color: var(--dt-bg); }
         .dt-tabs {
           display: flex; align-items: flex-end; gap: 2px; height: 32px; padding: 0 8px; flex-shrink: 0;
+          overflow-x: auto; overflow-y: hidden;
           border-bottom: 1px solid var(--dt-border); background-color: var(--dt-surface);
         }
         .dt-tab {
@@ -232,6 +246,7 @@ internal static class PanelStyles
         .dt-side-actions {
           display: flex; align-items: center; justify-content: space-between; gap: 6px;
           height: 28px; padding: 0 10px; flex-shrink: 0;
+          overflow-x: auto; overflow-y: hidden;
           background-color: var(--dt-surface); border-bottom: 1px solid var(--dt-border-subtle);
         }
         .dt-side-actions-label { font-size: 11px; color: var(--dt-text-muted); }
@@ -416,15 +431,23 @@ internal static class PanelStyles
         .dt-component-type { color: var(--dt-text-muted); font-size: 10px; }
 
         /* 应用内停靠宿主 */
-        .dt-dock-host { display: flex; width: 100%; height: 100%; overflow: hidden; }
+        .dt-dock-host {
+          --dt-dock-border: #e2e8f0;
+          --dt-dock-accent: #2563eb;
+          display: flex; width: 100%; height: 100%; overflow: hidden;
+        }
+        .dt-dock-host.dt-dark {
+          --dt-dock-border: #2c3240;
+          --dt-dock-accent: #60a5fa;
+        }
         .dt-dock-host.row { flex-direction: row; }
         .dt-dock-host.column { flex-direction: column; }
         .dt-dock-app { flex: 1; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
         .dt-dock-panel { flex-shrink: 0; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
-        .dt-dock-splitter { flex-shrink: 0; background-color: var(--dt-border); }
+        .dt-dock-splitter { flex-shrink: 0; background-color: var(--dt-dock-border); }
         .dt-dock-splitter.vertical { width: 4px; cursor: ew-resize; }
         .dt-dock-splitter.horizontal { height: 4px; cursor: ns-resize; }
-        .dt-dock-splitter:hover { background-color: var(--dt-accent); }
+        .dt-dock-splitter:hover { background-color: var(--dt-dock-accent); }
 
         /* ==================== 通用子工具栏与按钮（Perf / Memory / Network / Console） ==================== */
         .dt-full-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background-color: var(--dt-bg); }
@@ -676,5 +699,31 @@ internal static class PanelStyles
         .dt-reason { padding: 4px 9px; color: var(--dt-text-secondary); font-size: 11px; }
         .dt-related { justify-content: flex-start; text-align: left; border-radius: 0; }
         .dt-crumb { flex: 1; min-width: 0; overflow: hidden; color: var(--dt-text); font-family: monospace; }
+        .dt-crumb-bar {
+          flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px;
+          overflow-x: auto; overflow-y: hidden;
+        }
+        .dt-crumb-btn {
+          height: 18px; padding: 0 5px; border: none; border-radius: 3px; flex-shrink: 0;
+          background-color: transparent; color: var(--dt-text-secondary);
+          font-family: monospace; font-size: 11px; white-space: nowrap;
+        }
+        .dt-crumb-btn:hover { background-color: var(--dt-surface-2); color: var(--dt-text); }
+        .dt-crumb-btn.on { color: var(--dt-accent); font-weight: 600; }
+        .dt-crumb-sep { color: var(--dt-text-muted); font-size: 11px; flex-shrink: 0; }
+        .dt-source-btn {
+          border: none; padding: 0 3px; border-radius: 3px; background-color: transparent;
+          color: var(--dt-accent); font-family: monospace; font-size: 11px; cursor: pointer;
+        }
+        .dt-source-btn:hover { background-color: var(--dt-accent-soft); }
+        .dt-conn-btn {
+          min-width: 110px; justify-content: center; gap: 5px;
+          display: flex; align-items: center; flex-shrink: 0;
+          height: 24px; padding: 0 9px; border-radius: 12px;
+          border: 1px solid var(--dt-border); background-color: var(--dt-surface-2);
+          color: var(--dt-text-secondary); font-size: 11px;
+        }
+        .dt-conn-btn:hover { border-color: var(--dt-accent-border); color: var(--dt-text); }
+        .dt-side-actions-btns { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
         """;
 }

@@ -71,14 +71,20 @@ public sealed class Window
     /// </summary>
     public PlatformHandle? TryGetPlatformHandle() => _closed ? null : _host?.Window.TryGetPlatformHandle();
 
-    /// <summary>窗口内容；<see cref="Show()"/> 之后不能再改（换根请另开窗口）。</summary>
+    /// <summary>窗口内容；<see cref="Show()"/> 显示完成之后不能再改（换根请另开窗口）。在宿主配置回调中替换内容会自动同步挂载。</summary>
     public Node? Content
     {
         get => _content;
         set
         {
             if (_shown) throw new InvalidOperationException("Content cannot be changed after the window is shown.");
+            if (ReferenceEquals(_content, value)) return;
             _content = value;
+            if (_host is { } host && host.Root.RootNode is not null)
+            {
+                if (value is not null) host.Mount(value);
+                else host.Root.Unmount();
+            }
         }
     }
 
@@ -689,8 +695,8 @@ public sealed class Window
         foreach (var sheet in Styles)
             if (sheet is not null) host.AddStyleSheet(sheet);
 
-        if (_content is not null) host.Mount(_content);
         lifetime.OnHostReady(host);
+        if (_content is not null && host.Root.RootNode is null) host.Mount(_content);
 
         if (owner is not null)
         {

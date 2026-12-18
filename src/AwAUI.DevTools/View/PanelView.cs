@@ -15,9 +15,34 @@ internal sealed class PanelRefs
     public readonly Ref<Element> TreeViewport = new();
     public readonly Ref<Element> SideViewport = new();
     public readonly Ref<Element> BoxPane = new();
+    public readonly Ref<Element> SearchInput = new();
 
     /// <summary>面板根元素（可聚焦，面板快捷键挂在它的 keydown 上）。</summary>
     public readonly Ref<Element> Root = new();
+}
+
+/// <summary>停靠模式下面板工具栏所需的宿主动作（切换停靠方位、弹出独立窗口、关闭停靠面板）。</summary>
+internal sealed class DockChromeActions
+{
+    public DockChromeActions(Func<DockPosition> getPosition, Action<DockPosition> setPosition, Action close, Action? undock = null)
+    {
+        GetPosition = getPosition;
+        SetPosition = setPosition;
+        Close = close;
+        Undock = undock;
+    }
+
+    public Func<DockPosition> GetPosition { get; }
+    public Action<DockPosition> SetPosition { get; }
+    public Action Close { get; }
+    public Action? Undock { get; }
+
+    public DockPosition NextPosition() => GetPosition() switch
+    {
+        DockPosition.Right => DockPosition.Bottom,
+        DockPosition.Bottom => DockPosition.Left,
+        _ => DockPosition.Right,
+    };
 }
 
 /// <summary>面板根组件：工具栏、元素树 | 右侧页签（样式 / 计算值 / 事件）+ 盒模型、状态栏。</summary>
@@ -26,12 +51,16 @@ internal sealed class PanelView : Component
     readonly InspectorModel _m;
     readonly PanelRefs _refs;
     readonly Action<KeyEvent>? _onKey;
+    readonly DockChromeActions? _dock;
+    readonly Action? _redock;
 
-    public PanelView(InspectorModel model, PanelRefs refs, Action<KeyEvent>? onKey = null)
+    public PanelView(InspectorModel model, PanelRefs refs, Action<KeyEvent>? onKey = null, DockChromeActions? dock = null, Action? redock = null)
     {
         _m = model;
         _refs = refs;
         _onKey = onKey;
+        _dock = dock;
+        _redock = redock;
     }
 
     protected override Node Build()
@@ -46,7 +75,7 @@ internal sealed class PanelView : Component
             OnKeyDown = _onKey,
             Children =
             [
-                new Toolbar(_m),
+                new Toolbar(_m, _dock, _redock),
                 new PanelBody(_m, _refs),
                 new StatusBar(_m),
             ],
@@ -82,6 +111,49 @@ internal sealed class PanelBody : Component
 
     Node BuildElementsLayout()
     {
+        if (_m.IsStackedLayout)
+        {
+            float topPct = Math.Clamp(_m.ElementsTopRatio * 100f, 22f, 78f);
+            return new Div
+            {
+                Class = "dt-main stacked",
+                Children =
+                [
+                    new Div
+                    {
+                        Class = "dt-left",
+                        Style = string.Create(CultureInfo.InvariantCulture, $"height:{topPct:0.##}%;flex-shrink:0"),
+                        Children =
+                        [
+                            new SearchBar(_m, _refs),
+                            new TreeView(_m, _refs),
+                        ],
+                    },
+                    new Div
+                    {
+                        Class = "dt-hsplit",
+                        Id = "dt-elements-splitter",
+                        OnPointerDown = e =>
+                        {
+                            if (e.CurrentTarget is { } target) _splitDrag.Begin(target, e, _m.ElementsTopRatio);
+                            e.PreventDefault();
+                        },
+                        OnPointerMove = e =>
+                        {
+                            if (!_splitDrag.IsActiveFor(e)) return;
+                            float totalH = (_refs.Root.Current?.BoundingRect.Height ?? 600f) - 60f;
+                            if (totalH <= 100f) totalH = 540f;
+                            float deltaRatio = (e.Position.Y - _splitDrag.StartPosition.Y) / totalH;
+                            _m.SetElementsTopRatio(_splitDrag.State + deltaRatio);
+                        },
+                        OnPointerUp = e => _splitDrag.EndIfMatches(e),
+                        OnPointerCancel = _ => _splitDrag.End(),
+                    },
+                    new SidePane(_m, _refs),
+                ],
+            };
+        }
+
         float pct = Math.Clamp(_m.ElementsLeftRatio * 100f, 25f, 78f);
         return new Div
         {
@@ -94,7 +166,7 @@ internal sealed class PanelBody : Component
                     Style = string.Create(CultureInfo.InvariantCulture, $"width:{pct:0.##}%;flex-shrink:0"),
                     Children =
                     [
-                        new SearchBar(_m),
+                        new SearchBar(_m, _refs),
                         new TreeView(_m, _refs),
                     ],
                 },
@@ -128,8 +200,15 @@ internal sealed class PanelBody : Component
 internal sealed class Toolbar : Component
 {
     readonly InspectorModel _m;
+    readonly DockChromeActions? _dock;
+    readonly Action? _redock;
 
-    public Toolbar(InspectorModel m) => _m = m;
+    public Toolbar(InspectorModel m, DockChromeActions? dock = null, Action? redock = null)
+    {
+        _m = m;
+        _dock = dock;
+        _redock = redock;
+    }
 
     protected override Node Build()
     {
@@ -148,27 +227,111 @@ internal sealed class Toolbar : Component
                 Children = content,
             };
         }
+
+        var pickButton = new Button
+        {
+            Id = "dt-pick",
+            Class = _m.Picking ? "dt-tool on" : "dt-tool",
+            OnClick = _ => _m.TogglePick(),
+            Children =
+            [
+                new AwAUI.UI.Svg(DevToolsIcons.Pick(_m.Picking, _m.DarkTheme))
+                {
+                    Class = "dt-pick-icon",
+                    Width = 14,
+                    Height = 14,
+                },
+                "Select",
+            ],
+        };
+
+        var themeButton = new Button
+        {
+            Id = "dt-theme-toggle",
+            Class = "dt-icon-btn",
+            AriaLabel = _m.DarkTheme ? "Switch to light theme" : "Switch to dark theme",
+            OnClick = _ => _m.ToggleTheme(),
+            Children = [new AwAUI.UI.Svg(_m.DarkTheme ? DevToolsIcons.Sun : DevToolsIcons.Moon) { Width = 13, Height = 13 }],
+        };
+
+        if (_dock is { } dock)
+        {
+            var currentPos = dock.GetPosition();
+            var nextPos = dock.NextPosition();
+            var actions = new NodeList
+            {
+                new Button
+                {
+                    Id = "dt-copy-agent",
+                    Class = "dt-icon-btn",
+                    AriaLabel = _m.AgentCopyLabel,
+                    Disabled = _m.AgentClipboard is null || _m.ActivePanel is PanelTab.Console or PanelTab.Network,
+                    OnClick = _ => _m.CopyForAgent(),
+                    Children = [new AwAUI.UI.Svg(DevToolsIcons.Copy(_m.DarkTheme)) { Width = 13, Height = 13 }],
+                },
+                themeButton,
+                new Button
+                {
+                    Id = "dt-dock-position",
+                    Class = "dt-icon-btn",
+                    AriaLabel = "Dock to " + nextPos,
+                    OnClick = _ => dock.SetPosition(dock.NextPosition()),
+                    Children = [new AwAUI.UI.Svg(DevToolsIcons.Dock(currentPos, _m.DarkTheme)) { Width = 13, Height = 13 }],
+                },
+            };
+            if (dock.Undock is { } undock)
+            {
+                actions.Add(new Button
+                {
+                    Id = "dt-dock-undock",
+                    Class = "dt-icon-btn",
+                    AriaLabel = "Undock into separate window",
+                    OnClick = _ => undock(),
+                    Children = [new AwAUI.UI.Svg(DevToolsIcons.Undock(_m.DarkTheme)) { Width = 13, Height = 13 }],
+                });
+            }
+            actions.Add(new Button
+            {
+                Id = "dt-dock-close",
+                Class = "dt-icon-btn",
+                AriaLabel = "Close DevTools",
+                OnClick = _ => dock.Close(),
+                Children = [new AwAUI.UI.Svg(DevToolsIcons.Close(_m.DarkTheme)) { Width = 13, Height = 13 }],
+            });
+            return new Div
+            {
+                Class = "dt-toolbar",
+                Children =
+                [
+                    new Div
+                    {
+                        Class = "dt-toolbar-scroll",
+                        Children =
+                        [
+                            pickButton,
+                            new Div { Class = "dt-sep" },
+                            PanelButton("Elements", PanelTab.Elements, "dt-panel-elements"),
+                            PanelButton("Network", PanelTab.Network, "dt-panel-network", _m.NetworkRecording ? new Div { Class = "dt-tab-dot" } : null),
+                            PanelButton("Console", PanelTab.Console, "dt-panel-console"),
+                            PanelButton("Performance", PanelTab.Performance, "dt-panel-performance"),
+                            PanelButton("Memory", PanelTab.Memory, "dt-panel-memory"),
+                        ],
+                    },
+                    new Div
+                    {
+                        Class = "dt-dock-actions",
+                        Children = actions,
+                    },
+                ],
+            };
+        }
+
         return new Div
         {
             Class = "dt-toolbar",
             Children =
             [
-                new Button
-                {
-                    Id = "dt-pick",
-                    Class = _m.Picking ? "dt-tool on" : "dt-tool",
-                    OnClick = _ => _m.TogglePick(),
-                    Children =
-                    [
-                        new AwAUI.UI.Svg(DevToolsIcons.Pick(_m.Picking, _m.DarkTheme))
-                        {
-                            Class = "dt-pick-icon",
-                            Width = 14,
-                            Height = 14,
-                        },
-                        "Select",
-                    ],
-                },
+                pickButton,
                 new Div { Class = "dt-sep" },
                 PanelButton("Elements", PanelTab.Elements, "dt-panel-elements"),
                 PanelButton("Network", PanelTab.Network, "dt-panel-network", _m.NetworkRecording ? new Div { Class = "dt-tab-dot" } : null),
@@ -184,26 +347,57 @@ internal sealed class Toolbar : Component
                     OnClick = _ => _m.CopyForAgent(),
                     Children = [_m.AgentCopyLabel],
                 },
-                new Button
-                {
-                    Id = "dt-theme-toggle",
-                    Class = "dt-icon-btn",
-                    OnClick = _ => _m.ToggleTheme(),
-                    Children = [new AwAUI.UI.Svg(_m.DarkTheme ? DevToolsIcons.Sun : DevToolsIcons.Moon) { Width = 13, Height = 13 }],
-                },
-                new Div
-                {
-                    Class = "dt-conn",
-                    Children =
-                    [
-                        new Div { Class = _m.Connected ? "dt-dot ok" : "dt-dot" },
-                        new UIText
-                        {
-                            Id = "dt-connection",
-                            Children = [_m.Connected ? (_m.AppName ?? "app") + " · " + (_m.TargetId ?? "") : _m.Status],
-                        },
-                    ],
-                },
+                themeButton,
+                _redock is { } redock
+                    ? new Button
+                    {
+                        Id = "dt-panel-redock",
+                        Class = "dt-icon-btn",
+                        AriaLabel = "Dock to window",
+                        OnClick = _ => redock(),
+                        Children = [new AwAUI.UI.Svg(DevToolsIcons.Dock(DockPosition.Right, _m.DarkTheme)) { Width = 13, Height = 13 }],
+                    }
+                    : null,
+                !_m.Connected && _m.ReconnectHandler is not null
+                    ? new Button
+                    {
+                        Id = "dt-reconnect",
+                        Class = "dt-btn primary",
+                        Disabled = _m.Reconnecting,
+                        OnClick = _ => _m.RequestReconnect(),
+                        Children = [_m.Reconnecting ? "Reconnecting…" : "Reconnect"],
+                    }
+                    : null,
+                _m.Connected && _m.Targets.Count > 1
+                    ? new Button
+                    {
+                        Id = "dt-target-picker",
+                        Class = "dt-conn-btn",
+                        AriaLabel = "Switch target window",
+                        OnClick = _ => _m.CycleTarget(),
+                        Children =
+                        [
+                            new Div { Class = "dt-dot ok" },
+                            new UIText
+                            {
+                                Id = "dt-connection",
+                                Children = [(_m.AppName ?? "app") + " · " + (_m.TargetId ?? "") + " ▾"],
+                            },
+                        ],
+                    }
+                    : new Div
+                    {
+                        Class = "dt-conn",
+                        Children =
+                        [
+                            new Div { Class = _m.Connected ? "dt-dot ok" : "dt-dot" },
+                            new UIText
+                            {
+                                Id = "dt-connection",
+                                Children = [_m.Connected ? (_m.AppName ?? "app") + " · " + (_m.TargetId ?? "") : _m.Status],
+                            },
+                        ],
+                    },
             ],
         };
     }
@@ -216,8 +410,13 @@ internal sealed class Toolbar : Component
 internal sealed class SearchBar : Component
 {
     readonly InspectorModel _m;
+    readonly PanelRefs _refs;
 
-    public SearchBar(InspectorModel m) => _m = m;
+    public SearchBar(InspectorModel m, PanelRefs refs)
+    {
+        _m = m;
+        _refs = refs;
+    }
 
     protected override Node Build()
     {
@@ -228,6 +427,7 @@ internal sealed class SearchBar : Component
             {
                 Id = "dt-search",
                 Class = "dt-search-input",
+                Ref = _refs.SearchInput,
                 Value = _m.SearchQuery,
                 Placeholder = "Search tag, id, class, text or selector",
                 OnInput = e => _m.SetSearchQuery(e.Value),
@@ -531,13 +731,38 @@ internal sealed class SidePane : Component
                 Children =
                 [
                     new UIText { Class = "dt-side-actions-label", Children = ["Matched rules"] },
-                    new Button
+                    new Div
                     {
-                        Class = "dt-mini", Id = "dt-why-layout", Disabled = _m.Selected is null,
-                        OnClick = _ => _m.ToggleLayoutExplanation(),
-                        Children = [_m.ExplainLayout ? "Hide reasons" : "Why this size?"]
+                        Class = "dt-side-actions-btns",
+                        Children =
+                        [
+                            new Button
+                            {
+                                Class = "dt-mini", Id = "dt-scroll-into-view", Disabled = _m.Selected is null,
+                                OnClick = _ => _m.ScrollSelectedIntoView(),
+                                Children = ["Scroll"],
+                            },
+                            new Button
+                            {
+                                Class = "dt-mini", Id = "dt-copy-selector", Disabled = _m.Selected is null || _m.AgentClipboard is null,
+                                OnClick = _ => _m.CopySelectedSelector(),
+                                Children = [_m.SelectorCopyLabel],
+                            },
+                            new Button
+                            {
+                                Class = "dt-mini", Id = "dt-toggle-hide", Disabled = _m.Selected is null,
+                                OnClick = _ => _m.ToggleSelectedVisibility(),
+                                Children = [_m.IsSelectedHidden ? "Show" : "Hide"],
+                            },
+                            new Button
+                            {
+                                Class = "dt-mini", Id = "dt-why-layout", Disabled = _m.Selected is null,
+                                OnClick = _ => _m.ToggleLayoutExplanation(),
+                                Children = [_m.ExplainLayout ? "Hide reasons" : "Why this size?"],
+                            },
+                            new Button { Class = "dt-mini", Id = "dt-reset", OnClick = _ => _m.ClearOverrides(), Children = ["Reset edits"] },
+                        ],
                     },
-                    new Button { Class = "dt-mini", Id = "dt-reset", OnClick = _ => _m.ClearOverrides(), Children = ["Reset edits"] },
                 ],
             },
             SideTab.Computed => new Div
@@ -710,7 +935,14 @@ internal sealed class StylesView : Component
                         },
                     ],
                 },
-                b.Source is { } src ? new UIText { Class = "dt-source", Children = [TreeView.Clip(src, 60)] } : null,
+                b.Source is { } src
+                    ? new Button
+                    {
+                        Class = "dt-source-btn",
+                        OnClick = _ => _m.CopySourceLocation(src),
+                        Children = [_m.LastCopiedSource == src ? "Copied: " + TreeView.Clip(src, 48) : TreeView.Clip(src, 60)],
+                    }
+                    : null,
             ],
         };
         lines.Add(head);
@@ -785,9 +1017,11 @@ internal sealed class StylesView : Component
     }
 
     /// <summary>颜色值旁的色块（值先经 CSS 颜色解析器规范化，不会把对端的文本拼进面板的内联样式）。</summary>
-    static Node? Swatch(StyleDecl d)
+    internal static Node? Swatch(StyleDecl d) => Swatch(d.Value);
+
+    internal static Node? Swatch(string? rawValue)
     {
-        if (d.Value.Length > 64 || !CssColorParser.TryParse(d.Value.Trim(), out var color) || color.IsCurrentColor) return null;
+        if (string.IsNullOrEmpty(rawValue) || rawValue.Length > 64 || !CssColorParser.TryParse(rawValue.Trim(), out var color) || color.IsCurrentColor) return null;
         return new Div { Class = "dt-swatch", Style = "background-color:" + color };
     }
 }
@@ -814,9 +1048,19 @@ internal sealed class EditBox : Component
         OnSubmit = e => _m.CommitEdit(e.Value),
         OnKeyDown = e =>
         {
-            if (e.PhysicalKey != PhysicalKey.Escape) return;
-            e.PreventDefault();
-            _m.CancelEdit();
+            if (e.PhysicalKey == PhysicalKey.Escape)
+            {
+                e.PreventDefault();
+                _m.CancelEdit();
+                return;
+            }
+            if (e.PhysicalKey is PhysicalKey.ArrowUp or PhysicalKey.ArrowDown)
+            {
+                int dir = e.PhysicalKey == PhysicalKey.ArrowUp ? 1 : -1;
+                bool fast = (e.Modifiers & KeyModifiers.Shift) != 0;
+                bool fine = (e.Modifiers & KeyModifiers.Alt) != 0;
+                if (_m.TryNudgeEditValue(dir, fast, fine)) e.PreventDefault();
+            }
         },
         OnBlur = _ => _m.CommitEdit(_m.EditDraft),
     };
@@ -992,6 +1236,9 @@ internal sealed class ComputedView : Component
             foreach (var p in computed)
             {
                 if (!_m.ShowAllComputed && p.Origin is "initial" or "default") continue;
+                var valParts = new NodeList();
+                if (StylesView.Swatch(p.Value) is { } swatch) valParts.Add(swatch);
+                valParts.Add(new UIText { Class = "dt-computed-value", Children = [TreeView.Clip(p.Value, 200)] });
                 list.Add(new Div
                 {
                     Key = p.Name,
@@ -999,7 +1246,7 @@ internal sealed class ComputedView : Component
                     Children =
                     [
                         new UIText { Class = "dt-computed-name", Children = [TreeView.Clip(p.Name, 60)] },
-                        new UIText { Class = "dt-computed-value", Children = [TreeView.Clip(p.Value, 200)] },
+                        new Div { Style = "flex:1;min-width:0;display:flex;align-items:center", Children = valParts },
                         new UIText { Class = "dt-computed-origin", Children = [p.Origin] },
                     ],
                 });
@@ -1238,11 +1485,13 @@ internal sealed class ComponentsView : Component
             var source = details?.Source ?? node?.Source;
             if (source is { } src)
             {
-                content.Add(new UIText
+                string formattedSrc = FormatSource(src);
+                content.Add(new Button
                 {
-                    Class = "dt-component-source",
+                    Class = "dt-source-btn dt-component-source",
                     Id = "dt-component-source",
-                    Children = ["Source: " + FormatSource(src)],
+                    OnClick = _ => _m.CopySourceLocation(formattedSrc),
+                    Children = [_m.LastCopiedSource == formattedSrc ? "Copied: " + formattedSrc : "Source: " + formattedSrc],
                 });
             }
             if (details is not null && details.Props.Count > 0)
@@ -1463,17 +1712,34 @@ internal sealed class StatusBar : Component
             };
             return new Div { Class = "dt-status", Children = [new UIText { Id = "dt-panel-hint", Children = [hint] }] };
         }
-        var crumbs = new List<string>();
-        for (var n = _m.Selected; n is not null && crumbs.Count < 6; n = n.Parent) crumbs.Add(_m.Describe(n.Id));
+        var crumbs = new List<DomNode>();
+        for (var n = _m.Selected; n is not null && crumbs.Count < 8; n = n.Parent) crumbs.Add(n);
         crumbs.Reverse();
-        string path = crumbs.Count == 0 ? "" : string.Join("  ›  ", crumbs);
+        var crumbNodes = new NodeList();
+        for (int i = 0; i < crumbs.Count; i++)
+        {
+            var ancestor = crumbs[i];
+            if (i > 0) crumbNodes.Add(new UIText { Class = "dt-crumb-sep", Children = ["›"] });
+            bool current = i == crumbs.Count - 1;
+            var btn = new Button
+            {
+                Key = ancestor.Id,
+                Id = "dt-crumb-" + ancestor.Id.ToString(CultureInfo.InvariantCulture),
+                Class = current ? "dt-crumb-btn on" : "dt-crumb-btn",
+                OnClick = _ => _m.Select(ancestor),
+                OnPointerEnter = _ => _m.Hover(ancestor.Id),
+                OnPointerLeave = _ => _m.Hover(0),
+                Children = [TreeView.Clip(_m.Describe(ancestor.Id), 32)],
+            };
+            crumbNodes.Add(btn);
+        }
         string count = _m.Tree.Count.ToString(CultureInfo.InvariantCulture) + " nodes" + (_m.Tree.Truncated ? " (truncated)" : "");
         return new Div
         {
             Class = "dt-status",
             Children =
             [
-                new UIText { Class = "dt-crumb", Id = "dt-crumbs", Children = [path.Length > 72 ? "…" + path[^71..] : path] },
+                new Div { Class = "dt-crumb-bar", Id = "dt-crumbs", Children = crumbNodes },
                 new UIText { Id = "dt-count", Children = ["Tree: " + count] },
             ],
         };

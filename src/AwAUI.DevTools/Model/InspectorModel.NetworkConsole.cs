@@ -6,6 +6,17 @@ using AwAUI.UI;
 
 namespace AwAUI.DevTools;
 
+/// <summary>在停靠/独立窗口关闭重开之间保留的用户偏好。</summary>
+internal sealed class InspectorPreferences
+{
+    public bool DarkTheme { get; set; }
+    public PanelTab ActivePanel { get; set; } = PanelTab.Elements;
+    public SideTab Tab { get; set; } = SideTab.Styles;
+    public float ElementsLeftRatio { get; set; } = 0.54f;
+    public float ElementsTopRatio { get; set; } = 0.46f;
+    public bool BoxModelExpanded { get; set; } = true;
+}
+
 internal sealed partial class InspectorModel
 {
     public const int MaxNetworkEntries = 500;
@@ -45,8 +56,20 @@ internal sealed partial class InspectorModel
     /// <summary>Elements 右侧底部盒模型是否展开。</summary>
     public bool BoxModelExpanded { get; private set; } = true;
 
-    /// <summary>Elements 左侧元素树占比（0.25–0.78，可拖拽调整）。</summary>
+    /// <summary>Elements 左侧元素树占比（0.25–0.78，宽屏左右分栏时可拖拽调整）。</summary>
     public float ElementsLeftRatio { get; private set; } = 0.54f;
+
+    /// <summary>Elements 上方元素树占比（0.22–0.78，窄屏上下分栏时可拖拽调整）。</summary>
+    public float ElementsTopRatio { get; private set; } = 0.46f;
+
+    /// <summary>面板当前宽度（逻辑像素）；小于 <see cref="StackedLayoutBreakpoint"/> 时自动切换为上下分栏。</summary>
+    public float PanelWidth { get; private set; } = 980f;
+
+    /// <summary>自动切换上下分栏的宽度阈值（逻辑像素）。</summary>
+    public const float StackedLayoutBreakpoint = 560f;
+
+    /// <summary>是否因面板较窄而启用上下分栏（元素树在上、Styles/BoxModel 在下）。</summary>
+    public bool IsStackedLayout => PanelWidth > 1f && PanelWidth < StackedLayoutBreakpoint;
 
     /// <summary>Network 面板是否正在拦截（仅在处于 Network Tab 且未手动暂停时为 true）。</summary>
     public bool NetworkRecording { get; private set; }
@@ -89,6 +112,14 @@ internal sealed partial class InspectorModel
         ChromeRevision.Value++;
     }
 
+    public void SetDarkTheme(bool dark)
+    {
+        if (DarkTheme == dark) return;
+        DarkTheme = dark;
+        ThemeRevision.Value++;
+        ChromeRevision.Value++;
+    }
+
     public void ToggleBoxModel()
     {
         BoxModelExpanded = !BoxModelExpanded;
@@ -101,6 +132,42 @@ internal sealed partial class InspectorModel
         if (Math.Abs(clamped - ElementsLeftRatio) < 0.002f) return;
         ElementsLeftRatio = clamped;
         ChromeRevision.Value++;
+    }
+
+    public void SetElementsTopRatio(float ratio)
+    {
+        float clamped = Math.Clamp(ratio, 0.22f, 0.78f);
+        if (Math.Abs(clamped - ElementsTopRatio) < 0.002f) return;
+        ElementsTopRatio = clamped;
+        ChromeRevision.Value++;
+    }
+
+    public void SetPanelWidth(float width)
+    {
+        if (width <= 1f || float.IsNaN(width) || float.IsInfinity(width)) return;
+        bool wasStacked = IsStackedLayout;
+        PanelWidth = width;
+        if (wasStacked != IsStackedLayout) ChromeRevision.Value++;
+    }
+
+    internal InspectorPreferences CapturePreferences() => new()
+    {
+        DarkTheme = DarkTheme,
+        ActivePanel = ActivePanel,
+        Tab = Tab,
+        ElementsLeftRatio = ElementsLeftRatio,
+        ElementsTopRatio = ElementsTopRatio,
+        BoxModelExpanded = BoxModelExpanded,
+    };
+
+    internal void ApplyPreferences(InspectorPreferences prefs)
+    {
+        DarkTheme = prefs.DarkTheme;
+        ActivePanel = prefs.ActivePanel;
+        Tab = prefs.Tab;
+        ElementsLeftRatio = Math.Clamp(prefs.ElementsLeftRatio, 0.25f, 0.78f);
+        ElementsTopRatio = Math.Clamp(prefs.ElementsTopRatio, 0.22f, 0.78f);
+        BoxModelExpanded = prefs.BoxModelExpanded;
     }
 
     public void SetNetworkDetailWidth(float width)
