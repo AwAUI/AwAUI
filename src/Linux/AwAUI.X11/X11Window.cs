@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using System.Threading;
 using AwAUI.Graphics;
 using AwAUI.Linux.Shared;
 using AwAUI.Platform;
@@ -55,6 +56,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     // 帧调度
     bool _frameRequested;
+    int _postedFrame;
     bool _inFrame;
     bool _presentPending;
 
@@ -79,6 +81,8 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     Point _position;
     WindowState _windowState;
     bool _topmost;
+    internal bool IsDesktopLayer { get; }
+    WindowInputRegion? _inputRegion;
     bool _resizable;
     readonly bool _canActivate;
     readonly bool _showActivated;
@@ -105,8 +109,10 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         if (px.IsEmpty) px = new PixelSize(Math.Max(1, px.Width), Math.Max(1, px.Height));
         _clientPx = px;
         _normalClientPx = px;
-        _canActivate = options.CanActivate;
-        _showActivated = options.ShowActivated && options.CanActivate;
+        // override_redirect 只能在首次映射前确定。普通窗口、对话框仍由窗口管理器管理。
+        IsDesktopLayer = options.DesktopLayer is not null && options.Owner is null && !options.IsModal;
+        _canActivate = options.CanActivate && (!IsDesktopLayer || options.DesktopLayer!.KeyboardOnDemand);
+        _showActivated = options.ShowActivated && _canActivate && !IsDesktopLayer;
 
         // 所有者（design/04「所有者与模态」）：必须由同一个后端创建，否则按顶层窗口处理
         var owner = options.Owner as X11Window;
@@ -117,7 +123,9 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         Rect? ownerBounds = owner is null
             ? null
             : new Rect(owner.Position.X, owner.Position.Y, owner.ClientSize.Width, owner.ClientSize.Height);
-        var start = X11WindowGeometry.ResolveStartupPosition(options, platform.Screens.Primary, ownerBounds);
+        var start = IsDesktopLayer
+            ? X11WindowGeometry.ResolveDesktopPosition(options, platform.Screens)
+            : X11WindowGeometry.ResolveStartupPosition(options, platform.Screens.Primary, ownerBounds);
         _position = start;
         int startX = X11WindowGeometry.ToPixelCoordinate(start.X, scale);
         int startY = X11WindowGeometry.ToPixelCoordinate(start.Y, scale);
@@ -142,7 +150,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
         // 初始状态 / 置顶 / 任务栏可见性：映射前写入 _NET_WM_STATE 属性（EWMH 要求映射后改用 ClientMessage）
         _windowState = options.State;
-        _topmost = options.Topmost;
+        _topmost = IsDesktopLayer ? options.DesktopLayer!.Layer is DesktopLayer.Top or DesktopLayer.Overlay : options.Topmost;
         _resizable = options.Resizable;
         _minWidth = options.MinWidth;
         _minHeight = options.MinHeight;
@@ -174,14 +182,16 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
             border_pixel = 0,                // 非默认视觉时必须显式给出，否则 BadMatch
             bit_gravity = NorthWestGravity,  // 缩放时保留左上角内容，等待新帧
             colormap = visual.Colormap,
+            override_redirect = IsDesktopLayer ? 1 : 0,
             event_mask = KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask
                 | EnterWindowMask | LeaveWindowMask | ExposureMask | StructureNotifyMask | FocusChangeMask | PropertyChangeMask,
         };
         _window = XCreateWindow(_display, platform.Root, startX, startY, (uint)px.Width, (uint)px.Height, 0, visual.Depth, InputOutput,
-            visual.Visual, CWBackPixmap | CWBorderPixel | CWBitGravity | CWEventMask | CWColormap, &attributes);
+            visual.Visual, CWBackPixmap | CWBorderPixel | CWBitGravity | CWEventMask | CWColormap | CWOverrideRedirect, &attributes);
         if (_window == 0) throw new InvalidOperationException("XCreateWindow failed.");
         // XI2 选择在服务器端失败时（异步 BadValue 等）退回核心输入：此时窗口上没有 XI2 选择，服务器照常投递核心事件
         _useInput2 = platform.SelectInput2(_window, out string input2Detail);
+        if (options.InputRegion is { } region) SetInputRegion(region);
 
         ulong deleteWindow = platform.WmDeleteWindow;
         XSetWMProtocols(_display, _window, &deleteWindow, 1);
@@ -336,11 +346,30 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     public override Launcher Launcher => _platform.Launcher;
 
+    void PostInputRegion(WindowInputRegion? region) => _platform.Dispatcher.Post(() => SetInputRegion(region));
+
+    public override bool SetInputRegion(WindowInputRegion? region)
+    {
+        if (_closed || !_platform.SupportsInputRegion) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            PostInputRegion(region);
+            return true;
+        }
+        if (Equals(_inputRegion, region)) return true;
+        _inputRegion = region;
+        XShape.SetInput(_display, _window, region, RenderScale);
+        XFlush(_display);
+        return true;
+    }
+
     public override void SetPosition(Point position)
     {
         if (_closed) return;
         int x = X11WindowGeometry.ToPixelCoordinate(position.X, RenderScale);
         int y = X11WindowGeometry.ToPixelCoordinate(position.Y, RenderScale);
+        if (IsDesktopLayer && x == X11WindowGeometry.ToPixelCoordinate(_position.X, RenderScale)
+            && y == X11WindowGeometry.ToPixelCoordinate(_position.Y, RenderScale)) return;
         _position = position;
         XMoveWindow(_display, _window, x, y);
         XFlush(_display);
@@ -436,6 +465,13 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         if (_closed) return;
         if (_topmost == value) return;
         _topmost = value;
+        if (IsDesktopLayer)
+        {
+            if (value) XRaiseWindow(_display, _window);
+            else XLowerWindow(_display, _window);
+            XFlush(_display);
+            return;
+        }
         if (_mapped)
         {
             RequestNetWmState(_platform.NetWmStateAbove, value);
@@ -465,6 +501,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     void RefreshStateFromProperties()
     {
+        if (IsDesktopLayer) return;
         var atoms = ReadAtomList(_platform.NetWmState);
         bool fullscreen = ContainsAtom(atoms, _platform.NetWmStateFullscreen);
         bool maximized = ContainsAtom(atoms, _platform.NetWmStateMaximizedVert)
@@ -672,7 +709,12 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
             XChangeProperty(_display, _window, _platform.NetWmUserTime, XA_CARDINAL, 32, PropModeReplace, (byte*)&userTimeZero, 1);
         }
         XMapWindow(_display, _window);
-        if (_startMinimized)
+        if (IsDesktopLayer)
+        {
+            if (_topmost) XRaiseWindow(_display, _window);
+            else XLowerWindow(_display, _window);
+        }
+        else if (_startMinimized)
         {
             // ICCCM 没有「以图标状态映射」的请求；映射后立即请求窗口管理器最小化
             _startMinimized = false;
@@ -757,7 +799,11 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     public bool IsMaximized => _windowState == WindowState.Maximized;
 
     public override WindowCapabilities Capabilities =>
-        WindowCapabilities.StandardDesktop
+        (IsDesktopLayer
+            ? WindowCapabilities.DesktopLayer | WindowCapabilities.MultipleWindows | WindowCapabilities.ClientPositioning
+              | WindowCapabilities.ClientResizing | WindowCapabilities.Topmost | WindowCapabilities.HideWithoutDestroy
+            : WindowCapabilities.StandardDesktop)
+        | (_platform.SupportsInputRegion ? WindowCapabilities.InputRegion : WindowCapabilities.None)
         | WindowCapabilities.NoActivate
         | WindowCapabilities.NativeCaptionHitTest
         | WindowCapabilities.ExtendedClientArea
@@ -1006,7 +1052,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         if (_closed) return;
         if (!_platform.Dispatcher.CheckAccess())
         {
-            _platform.Dispatcher.Post(RequestFrame);
+            if (Interlocked.Exchange(ref _postedFrame, 1) == 0) _platform.Dispatcher.Post(DispatchFrameRequest);
             return;
         }
         // 只登记需求：在 OnFrame 内再次请求（动画）时，下一个节拍继续出帧
@@ -1014,6 +1060,12 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     }
 
     // ---------------------------------------------------------------- 帧与呈现
+
+    void DispatchFrameRequest()
+    {
+        Interlocked.Exchange(ref _postedFrame, 0);
+        RequestFrame();
+    }
 
     internal void DeliverFrame(TimeSpan timestamp)
     {
@@ -1143,7 +1195,8 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     {
         int rootX = e->x, rootY = e->y;
         ulong child;
-        if (XTranslateCoordinates(_display, _window, _platform.Root, 0, 0, &rootX, &rootY, &child) == 0)
+        // override-redirect 桌面窗口直接挂在根窗口下，拖动时不用每次同步查询服务器。
+        if (!IsDesktopLayer && XTranslateCoordinates(_display, _window, _platform.Root, 0, 0, &rootX, &rootY, &child) == 0)
         {
             rootX = e->x;
             rootY = e->y;

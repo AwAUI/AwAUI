@@ -108,6 +108,15 @@ public abstract class WindowImpl : IDisposable
     public virtual bool SetBackdrop(WindowBackdrop backdrop) => false;
 
     /// <summary>
+    /// 设置系统指针和触摸输入区域。null 恢复默认区域，<see cref="WindowInputRegion.Empty"/> 允许整窗穿透。
+    /// 不支持 <see cref="WindowCapabilities.InputRegion"/> 的窗口返回 false。
+    /// </summary>
+    public virtual bool SetInputRegion(WindowInputRegion? region) => false;
+
+    /// <summary>更新背景材质圆角半径（逻辑像素）。不支持独立材质区域的平台返回 false。</summary>
+    public virtual bool SetBackdropCornerRadius(double radius) => false;
+
+    /// <summary>
     /// 当前窗口的外框圆角策略（design/58，D94）；不支持的平台始终返回 <see cref="WindowCornerPreference.Default"/>。
     /// </summary>
     public virtual WindowCornerPreference CornerPreference => WindowCornerPreference.Default;
@@ -273,6 +282,15 @@ public interface IWindowPresentationGate
     bool CanPresent { get; }
     bool NeedsInitialPresent { get; }
     void OnInitialPresent();
+
+    /// <summary>宿主即将提交一帧。允许平台把下一次帧回调请求和本帧缓冲区一并提交。</summary>
+    void PreparePresent() { }
+
+    /// <summary>仅成功提交时调用。默认沿用原有的首次呈现通知。</summary>
+    void OnPresented()
+    {
+        if (NeedsInitialPresent) OnInitialPresent();
+    }
 }
 
 public enum CursorShape { Arrow, IBeam, Hand, Crosshair, ResizeHorizontal, ResizeVertical, Wait, NotAllowed, None, ResizeNwse, ResizeNesw }

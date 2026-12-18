@@ -17,6 +17,35 @@ internal static class X11WindowGeometry
     public static Point ResolveStartupPosition(WindowOptions options, Screen? primary) =>
         ResolveStartupPosition(options, primary, null);
 
+    /// <summary>未受窗口管理器控制的桌面窗口，以选中的输出为锚点。</summary>
+    public static Point ResolveDesktopPosition(WindowOptions options, Screens screens)
+    {
+        if (options.Position is { } position) return position;
+        if (options.DesktopLayer is not { } layer) return default;
+        Screen output = screens.Primary;
+        if (layer.Output is not null)
+        {
+            foreach (var candidate in screens.All)
+                if (candidate.Name == layer.Output) { output = candidate; break; }
+        }
+
+        var bounds = layer.ExclusiveZone == -1 ? output.Bounds : output.WorkingArea;
+        var margin = layer.Margin;
+        float x = (layer.Anchor & (DesktopAnchor.Left | DesktopAnchor.Right)) switch
+        {
+            DesktopAnchor.Left => bounds.Left + (float)margin.Left,
+            DesktopAnchor.Right => bounds.Right - options.Size.Width - (float)margin.Right,
+            _ => bounds.X + (bounds.Width - options.Size.Width) * 0.5f,
+        };
+        float y = (layer.Anchor & (DesktopAnchor.Top | DesktopAnchor.Bottom)) switch
+        {
+            DesktopAnchor.Top => bounds.Top + (float)margin.Top,
+            DesktopAnchor.Bottom => bounds.Bottom - options.Size.Height - (float)margin.Bottom,
+            _ => bounds.Y + (bounds.Height - options.Size.Height) * 0.5f,
+        };
+        return new Point(x, y);
+    }
+
     /// <summary>带所有者边界的重载：<see cref="WindowStartupLocation.CenterOwner"/> 以 <paramref name="ownerBounds"/> 为基准。</summary>
     public static Point ResolveStartupPosition(WindowOptions options, Screen? primary, Rect? ownerBounds)
     {

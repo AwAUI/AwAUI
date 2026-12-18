@@ -23,6 +23,13 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     readonly X11Dispatcher _dispatcher;
     readonly Dictionary<ulong, X11Window> _windowsByHandle = new();
     readonly List<X11Window> _windows = new();
+    X11Window[]? _windowSnapshot;
+    // 帧回调可能增删窗口。仅在集合发生变化时重建遍历快照。
+    X11Window[] WindowSnapshot => _windowSnapshot ??= _windows.ToArray();
+    int _desktopWindows;
+    bool _restackPending;
+    bool? _supportsInputRegion;
+    internal bool SupportsInputRegion => _supportsInputRegion ??= XShape.SupportsInput(_display);
     readonly Dictionary<CursorShape, ulong> _cursors = new();
     readonly int _threadId = Environment.CurrentManagedThreadId;
     readonly int _connectionFd;
@@ -42,6 +49,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     readonly List<X11DragSource> _dragSources = new();
     readonly List<X11TrayIcon> _trayIcons = new();
     readonly List<LoopPumpEntry> _loopPumps = new();
+    LoopPumpEntry[]? _pumpSnapshot;
     ulong _lastRawTime;
     long _lastFrame;
     volatile bool _exit;
@@ -289,19 +297,25 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         _dispatcher.VerifyAccess();
         var w = new X11Window(this, options);
         _windows.Add(w);
+        _windowSnapshot = null;
         _windowsByHandle[w.Handle] = w;
+        if (w.IsDesktopLayer && ++_desktopWindows == 1)
+            XSelectInput(_display, Root, PropertyChangeMask | StructureNotifyMask | SubstructureNotifyMask);
         return w;
     }
 
     internal void OnWindowClosed(X11Window w)
     {
         // 所有者关闭时一并关闭它的从属窗口（WM_TRANSIENT_FOR 的语义，design/04）
-        foreach (var child in _windows.ToArray())
+        foreach (var child in WindowSnapshot)
         {
             if (!ReferenceEquals(child, w) && ReferenceEquals(child.OwnerWindow, w)) child.Close();
         }
         _windowsByHandle.Remove(w.Handle);
         _windows.Remove(w);
+        _windowSnapshot = null;
+        if (w.IsDesktopLayer && --_desktopWindows == 0)
+            XSelectInput(_display, Root, PropertyChangeMask | StructureNotifyMask);
         if (_windows.Count == 0 && ExitOnLastWindowClose) Exit();
     }
 
@@ -331,7 +345,11 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         {
             if (_disposed) return;
             _disposed = true;
-            lock (_owner._loopPumps) _owner._loopPumps.Remove(this);
+            lock (_owner._loopPumps)
+            {
+                _owner._loopPumps.Remove(this);
+                _owner._pumpSnapshot = null;
+            }
         }
     }
 
@@ -343,13 +361,18 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     {
         if (tick is null) throw new ArgumentNullException(nameof(tick));
         var entry = new LoopPumpEntry(this, tick, maxPollIntervalMs);
-        lock (_loopPumps) _loopPumps.Add(entry);
+        lock (_loopPumps)
+        {
+            _loopPumps.Add(entry);
+            _pumpSnapshot = null;
+        }
+        _dispatcher.Wake();
         return entry;
     }
 
     LoopPumpEntry[] SnapshotLoopPumps()
     {
-        lock (_loopPumps) return _loopPumps.Count == 0 ? Array.Empty<LoopPumpEntry>() : _loopPumps.ToArray();
+        lock (_loopPumps) return _pumpSnapshot ??= _loopPumps.ToArray();
     }
 
     // ---------------------------------------------------------------- 消息循环
@@ -369,7 +392,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
             {
                 long loopNow = LibC.MonotonicTicks();
                 _clipboard?.CheckTimeouts(loopNow);
-                foreach (var window in _windows.ToArray()) window.CheckDragDropTimeouts(loopNow);
+                foreach (var window in WindowSnapshot) window.CheckDragDropTimeouts(loopNow);
                 for (int i = 0; i < _dragSources.Count; i++) _dragSources[i].CheckTimeout(loopNow);
                 _dispatcher.Drain();
                 if (_exit) break;
@@ -406,14 +429,14 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
                     int ms = wait <= 0 ? 0 : (int)Math.Min(int.MaxValue, (wait + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
                     timeout = timeout < 0 ? ms : Math.Min(timeout, ms);
                 }
-                foreach (var window in _windows.ToArray())
+                foreach (var window in WindowSnapshot)
                 {
                     if (window.NextDragDropDeadline is not long dragDeadline) continue;
                     long wait = dragDeadline - LibC.MonotonicTicks();
                     int ms = wait <= 0 ? 0 : (int)Math.Min(int.MaxValue, (wait + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
                     timeout = timeout < 0 ? ms : Math.Min(timeout, ms);
                 }
-                foreach (var source in _dragSources.ToArray())
+                foreach (var source in _dragSources)
                 {
                     if (source.NextDeadline is not long dragDeadline) continue;
                     long wait = dragDeadline - LibC.MonotonicTicks();
@@ -465,6 +488,13 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
             if (XFilterEvent(&ev, 0) != 0) continue;
             Dispatch(&ev);
         }
+        if (_restackPending)
+        {
+            _restackPending = false;
+            foreach (var window in _windows)
+                if (window.IsDesktopLayer && window.IsVisible && window.Topmost)
+                    XRaiseWindow(_display, window.Handle);
+        }
     }
 
     void Dispatch(XEvent* ev)
@@ -474,6 +504,17 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
             XRefreshKeyboardMapping(ev); // 键盘布局变化：更新 XLookupString 使用的映射
             _hotKeys?.OnKeyboardMappingChanged(); // 全局快捷键按新映射重新抓取
             return;
+        }
+        // 只响应普通根子窗，忽略自身和其他 override-redirect 窗口，避免两个悬浮窗相互抬升。
+        if (_desktopWindows > 0 && ev->xany.window == Root)
+        {
+            if (ev->type == MapNotify && ev->xmap.override_redirect == 0)
+                _restackPending = true;
+            if (ev->type == ConfigureNotify && ev->xconfigure.window != Root && ev->xconfigure.override_redirect == 0)
+            {
+                _restackPending = true;
+                return;
+            }
         }
         // 显示器布局事件（XRandR）与根窗口的工作区/尺寸变化先于 XSETTINGS：后者会消费所有根窗口 PropertyNotify
         if (_screens is not null && _screens.HandleEvent(ev)) return;
@@ -503,7 +544,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     void DeliverFrames(long now)
     {
         var t = TimeSpan.FromTicks(now - _epoch);
-        foreach (var w in _windows.ToArray())
+        foreach (var w in WindowSnapshot)
         {
             if (_exit) return;
             if (w.WantsFrame) w.DeliverFrame(t);
@@ -937,7 +978,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        foreach (var w in _windows.ToArray()) w.Close();
+        foreach (var w in WindowSnapshot) w.Close();
         _hotKeys?.Dispose();
         _hotKeys = null;
         _trayProvider?.Dispose();

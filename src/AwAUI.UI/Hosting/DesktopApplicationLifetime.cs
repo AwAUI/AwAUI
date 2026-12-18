@@ -387,37 +387,13 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
         }
     }
 
-    internal static WindowOptions CloneWindowOptions(WindowOptions src) => new()
+    internal static WindowOptions CloneWindowOptions(WindowOptions src)
     {
-        Title = src.Title,
-        Size = src.Size,
-        Resizable = src.Resizable,
-        Position = src.Position,
-        StartupLocation = src.StartupLocation,
-        State = src.State,
-        Topmost = src.Topmost,
-        MinWidth = src.MinWidth,
-        MinHeight = src.MinHeight,
-        MaxWidth = src.MaxWidth,
-        MaxHeight = src.MaxHeight,
-        Icon = src.Icon,
-        ShowInTaskbar = src.ShowInTaskbar,
-        ShowActivated = src.ShowActivated,
-        CanActivate = src.CanActivate,
-        SizeToContent = src.SizeToContent,
-        Owner = null,
-        IsModal = false,
-        TransparentBackground = src.TransparentBackground,
-        Backdrop = src.Backdrop,
-        CornerPreference = src.CornerPreference,
-        Theme = src.Theme,
-        BorderColor = src.BorderColor,
-        TitleBarColor = src.TitleBarColor,
-        TitleBarTextColor = src.TitleBarTextColor,
-        TextAntialiasing = src.TextAntialiasing,
-        AppId = src.AppId,
-        Decorations = src.Decorations,
-    };
+        var options = src.Clone();
+        options.Owner = null;
+        options.IsModal = false;
+        return options;
+    }
 
     internal override IWindowHostProvider? WindowHostProvider => this;
 

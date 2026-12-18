@@ -826,6 +826,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
                 if (submitted)
                 {
                     var options = new RenderOptions(ClearColor, damage, shift, damageRects, Pipeline.VisualSlots);
+                    gate?.PreparePresent();
                     _targetBusy = true;
                     try { _target.Render(frame, options); }
                     finally { _targetBusy = false; }
@@ -846,9 +847,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
                     DroppedFrames++;
                     RequestFrame();
                 }
-                else if (submitted && gate is { NeedsInitialPresent: true })
+                else if (submitted)
                 {
-                    gate.OnInitialPresent();
+                    gate?.OnPresented();
                 }
             }
             // 在帧呈现之后同步原生子视图显隐与几何，确保 Airspace 冻结快照已提交到表面后再隐藏原生视图，消除一帧白/黑闪。
@@ -1425,6 +1426,13 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         if (state == AppLifecycle.Background || state == AppLifecycle.Inactive)
             Root.Input.TextInputMethod?.ResetComposition();
         LifecycleChanged?.Invoke(state);
+        RequestFrame();
+    }
+
+    void IWindowLifecycleEvents.OnBackdropChanged(WindowBackdrop backdrop)
+    {
+        SyncBackdropClearColor(backdrop);
+        _needsPresent = true;
         RequestFrame();
     }
 

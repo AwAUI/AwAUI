@@ -15,7 +15,11 @@ if (args is not ["--xvfb"])
 }
 
 using var platform = new GtkPlatform();
-using var window = platform.CreateWindow(new WindowOptions { Size = new Size(400, 300) });
+using var window = platform.CreateWindow(new WindowOptions
+{
+    Size = new Size(400, 300),
+    InputRegion = new WindowInputRegion(new Rect(90, 70, 20, 20)),
+});
 IntPtr display = NativeSmoke.XOpenDisplay(null);
 if (display == IntPtr.Zero) return 2;
 try
@@ -28,7 +32,8 @@ try
     platform.Run();
 
     Console.WriteLine($"{platform.Name}: {string.Join(", ", events.Pointers)}, keys: {string.Join(", ", events.Keys)}, text: '{events.Text}'");
-    return events.Pointers is [RawPointerEventType.Down, RawPointerEventType.Up, RawPointerEventType.Wheel]
+    Console.WriteLine($"Input outside the region: {events.Outside}");
+    return !events.Outside && events.Pointers is [RawPointerEventType.Down, RawPointerEventType.Up, RawPointerEventType.Wheel]
         && events.Keys is [RawKeyEventType.Down, RawKeyEventType.Up] && events.Text == "a" ? 0 : 1;
 }
 finally
@@ -40,6 +45,8 @@ sealed class InputEvents(GtkPlatform platform, WindowImpl window, IntPtr display
 {
     static readonly Point s_target = new(100, 80);
     bool _sent;
+    int _frames;
+    public bool Outside { get; private set; }
 
     public List<RawPointerEventType> Pointers { get; } = new();
     public List<RawKeyEventType> Keys { get; } = new();
@@ -48,9 +55,17 @@ sealed class InputEvents(GtkPlatform platform, WindowImpl window, IntPtr display
     public void OnFrame(TimeSpan timestamp)
     {
         if (_sent) return;
+        // 映射后的第一次 layout / draw 才能确定客户区到 GdkSurface 的偏移。
+        if (++_frames < 3)
+        {
+            window.RequestFrame();
+            return;
+        }
         // 独立 Xvfb 中窗口位于原点。XTest 使用设备像素，窗口事件使用逻辑像素。
         double scale = window.RenderScale;
         NativeSmoke.XTestFakeMotionEvent(display, -1, 50, 40, 0);
+        NativeSmoke.XTestFakeButtonEvent(display, 1, 1, 0);
+        NativeSmoke.XTestFakeButtonEvent(display, 1, 0, 0);
         NativeSmoke.XTestFakeMotionEvent(display, -1, (int)(s_target.X * scale), (int)(s_target.Y * scale), 0);
         NativeSmoke.XFlush(display);
         window.RequestFrame();
@@ -58,7 +73,11 @@ sealed class InputEvents(GtkPlatform platform, WindowImpl window, IntPtr display
 
     public void OnPointer(in RawPointerEvent e)
     {
-        if (e.Position != s_target) return;
+        if (e.Position != s_target)
+        {
+            if (e.Type == RawPointerEventType.Down) Outside = true;
+            return;
+        }
         if (!_sent && e.Type is RawPointerEventType.Enter or RawPointerEventType.Move)
         {
             // 等自绘区实际收到指针再发送点击、滚轮和按键，避免依赖窗口映射耗时。

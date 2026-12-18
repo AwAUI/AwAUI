@@ -104,9 +104,10 @@ public sealed class AwAppBuilder : IDisposable
     }
 
     /// <summary>
-    /// 使用目标平台的 GPU 渲染后端（可选，默认仍是软件渲染）：Windows → Direct3D 11，macOS → Metal，Linux → OpenGL ES 3（EGL）。
+    /// 使用目标平台的 GPU 渲染后端（可选，默认仍是软件渲染）：Windows → Direct3D 11，macOS → Metal，
+    /// Linux → OpenGL ES 3（EGL），使用 Linux 桌面包时也可设置 <c>AWAUI_RENDERER=vulkan</c> 选择 Vulkan。
     /// 设备不可用（没有驱动、远程会话、环境变量禁用）时各后端自己退回软件渲染，所以调用总是成功；
-    /// 运行中设备丢失同样退回软件渲染。Linux 的 EGL 设备在拿到窗口表面后才创建（EGLDisplay 必须与窗口共享），
+    /// 运行中设备丢失同样退回软件渲染。Linux 的 EGL 和 Vulkan 设备在拿到首个窗口表面后才创建，
     /// 初始化失败经 <see cref="RenderBackend.Degraded"/> 上报并退回软件。裁剪 / NativeAOT 下不调用本方法就不会带上 GPU 后端的代码。
     /// </summary>
     public AwAppBuilder UseGpuRenderer()
@@ -545,17 +546,7 @@ public sealed class AwAppBuilder : IDisposable
         {
             if (Lifetime is not DesktopApplicationLifetime lifetime)
                 throw new InvalidOperationException("The single-window entry point requires a desktop application lifetime.");
-            var options = new WindowOptions
-            {
-                Title = _options.Title,
-                Size = _options.Size,
-                Resizable = _options.Resizable,
-                Decorations = _options.Decorations,
-                TransparentBackground = _options.TransparentBackground,
-                Backdrop = _options.Backdrop,
-                TextAntialiasing = _options.TextAntialiasing,
-                AppId = _options.AppId,
-            };
+            var options = _options.Clone();
             lifetime.MainWindow = new Window(options) { Content = _root };
         }
     }

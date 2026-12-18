@@ -68,6 +68,8 @@ internal static unsafe class Xlib
 
     [DllImport(Lib, ExactSpelling = true)]
     public static extern int XRaiseWindow(IntPtr display, ulong window);
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern int XLowerWindow(IntPtr display, ulong window);
     [DllImport(Lib, ExactSpelling = true)] public static extern ulong XInternAtom(IntPtr display, byte* name, int onlyIfExists);
     [DllImport(Lib, ExactSpelling = true)] public static extern int XSetWMProtocols(IntPtr display, ulong window, ulong* protocols, int count);
     [DllImport(Lib, ExactSpelling = true)]
