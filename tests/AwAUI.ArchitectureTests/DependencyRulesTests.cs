@@ -52,7 +52,7 @@ public class DependencyRulesTests
         // WebView2 快照返回编码后的 PNG，Windows 后端用 AwAUI.Imaging 解码为 Bitmap。
         ["AwAUI.WebView.Win32"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Imaging", "AwAUI.Platform", "AwAUI.Win32", "AwAUI.WebView" },
         ["AwAUI.WebView.MacOS"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.MacOS", "AwAUI.WebView" },
-        ["AwAUI.WebView.Linux"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.X11", "AwAUI.Linux.Gtk", "AwAUI.WebView" },
+        ["AwAUI.WebView.Linux"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.X11", "AwAUI.Wayland", "AwAUI.Linux.Gtk", "AwAUI.WebView" },
         ["AwAUI.WebView.Desktop"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.UI", "AwAUI.Desktop", "AwAUI.Linux.Gtk", "AwAUI.WebView", "AwAUI.WebView.Win32", "AwAUI.WebView.MacOS", "AwAUI.WebView.Linux" },
         // 鸿蒙平台后端与混合 WebView 后端（design/24、design/31 D57）
         ["AwAUI.HarmonyOS"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },

@@ -11,6 +11,7 @@ using AwAUI.Graphics;
 using AwAUI.Linux.Gtk;
 using AwAUI.Linux.Gtk.Interop;
 using AwAUI.Platform;
+using AwAUI.Wayland;
 using AwAUI.WebView.Linux.Interop;
 using AwAUI.X11;
 
@@ -25,23 +26,32 @@ internal unsafe struct GError
 }
 
 /// <summary>
-/// Linux WebKitGTK 后端（design/31 §4.3，D56 方案 A）：
+/// Linux WebKit 后端（design/31 §4.3）：
 /// 自动识别宿主窗口类型——
 /// <list type="bullet">
+/// <item><see cref="WaylandWindow"/>：通过 WPEPlatform 向原生 Wayland 子表面提交网页缓冲区；</item>
 /// <item><see cref="GtkWindow"/>（Wayland 轻量 GTK 宿主壳 / GTK 宿主）：直接交付 <c>WebKitWebView</c> widget 指针；</item>
 /// <item><see cref="X11Window"/>（纯 X11 宿主）：在 <c>X11Platform</c> 主循环注册 GLib 泵并通过 <c>XReparentWindow</c> 嵌入。</item>
 /// </list>
 /// </summary>
 public sealed class LinuxWebViewBackend : WebViewBackend
 {
-    public override string Name => WebKitGtkNative.LoadedLibraryName is { } lib
-        ? $"Linux WebKitGTK ({lib})"
-        : "Linux WebKitGTK";
+    static readonly SemaphoreSlim s_wpePreparation = new(1, 1);
+
+    /// <summary>
+    /// 原生 Wayland 找不到系统 WPE 时，允许应用异步准备受信任的运行库及其子进程。
+    /// 返回动态库的绝对路径，或返回 <see langword="null"/> 重新探测系统库。
+    /// 默认不下载或安装任何内容。多个视图同时请求时串行准备，加载成功后复用。
+    /// </summary>
+    public Func<CancellationToken, Task<string?>>? PrepareWpeRuntimeAsync { get; init; }
+
+    public override string Name => WebKitGtkNative.IsWpe ? "Linux WPE WebKit"
+        : WebKitGtkNative.LoadedLibraryName is { } lib ? $"Linux WebKitGTK ({lib})" : "Linux WebKit";
 
     public override WebViewCapabilities Capabilities =>
         WebViewCapabilities.CustomSchemes
         | WebViewCapabilities.PreloadScripts
-        | WebViewCapabilities.DevTools
+        | (WebKitGtkNative.IsWpe ? WebViewCapabilities.IncognitoProfile : WebViewCapabilities.DevTools)
         | WebViewCapabilities.SnapshotCapture
         | WebViewCapabilities.TransparentBackground
         | WebViewCapabilities.ProcessCrashRecovery;
@@ -60,12 +70,23 @@ public sealed class LinuxWebViewBackend : WebViewBackend
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
             throw new WebViewInitializationException(WebViewFailureReason.LibraryLoadFailed, "LinuxWebViewBackend can only run on Linux.");
 
+        if (hostWindow is WaylandWindow waylandWindow)
+        {
+            if (!WebKitGtkNative.EnsureWpeLoaded())
+            {
+                if (WebKitGtkNative.LoadedLibraryName is null && PrepareWpeRuntimeAsync is { } prepare)
+                    return PrepareAndCreateAsync(waylandWindow, options, events, prepare, ct);
+                throw MissingWpe();
+            }
+            return Task.FromResult<WebViewInstance>(new LinuxWebViewInstance(hostWindow, options, events));
+        }
+
         GtkApiVersion hostGtk = hostWindow switch
         {
             GtkWindow gw => gw.ApiVersion,
             X11Window => GtkApiVersion.Gtk3,
             _ => throw new WebViewInitializationException(WebViewFailureReason.NativeHostUnsupported,
-                $"LinuxWebViewBackend requires a GtkWindow (Wayland/GTK) or X11Window host, got '{hostWindow.GetType().Name}'."),
+                $"LinuxWebViewBackend requires a WaylandWindow, GtkWindow or X11Window host, got '{hostWindow.GetType().Name}'."),
         };
 
         if (!WebKitGtkNative.EnsureLoaded(hostGtk))
@@ -74,6 +95,63 @@ public sealed class LinuxWebViewBackend : WebViewBackend
 
         var instance = new LinuxWebViewInstance(hostWindow, options, events);
         return Task.FromResult<WebViewInstance>(instance);
+    }
+
+    static WebViewInitializationException MissingWpe(Exception? inner = null)
+    {
+        string message = $"Native Wayland requires WPE WebKit 2.0 ({WpeNative.Library}, WPEPlatform with headless support and its helper processes). "
+            + "Install the distribution's WPE runtime or select the GTK host before startup. "
+            + (inner?.Message ?? WebKitGtkNative.WpeLoadError ?? "A different WebKit port is already loaded.");
+        WpeView.LogFailure(message);
+        return new WebViewInitializationException(WebViewFailureReason.LibraryLoadFailed, message, inner);
+    }
+
+    static async Task<WebViewInstance> PrepareAndCreateAsync(WaylandWindow window, WebViewCreationOptions options,
+        IWebViewEvents events, Func<CancellationToken, Task<string?>> prepare, CancellationToken ct)
+    {
+        // 不在加载锁内调用应用代码。等待中的标签页只在上一请求失败或取消后重试。
+        await s_wpePreparation.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            string? path = null;
+            if (WebKitGtkNative.LoadedLibraryName is null)
+            {
+                try { path = await prepare(ct).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is not OperationCanceledException and not WebViewInitializationException)
+                {
+                    throw MissingWpe(ex);
+                }
+            }
+            return await CreateOnWindowThreadAsync(window, options, events, path, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            s_wpePreparation.Release();
+        }
+    }
+
+    static async Task<WebViewInstance> CreateOnWindowThreadAsync(WaylandWindow window, WebViewCreationOptions options,
+        IWebViewEvents events, string? libraryPath, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var completion = new TaskCompletionSource<WebViewInstance>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancellation = ct.Register(() => completion.TrySetCanceled(ct));
+        window.HostPlatform.Dispatcher.Post(() =>
+        {
+            if (window.IsClosed || ct.IsCancellationRequested)
+            {
+                completion.TrySetCanceled(ct);
+                return;
+            }
+            try
+            {
+                if (!WebKitGtkNative.EnsureWpeLoaded(libraryPath)) throw MissingWpe();
+                var instance = new LinuxWebViewInstance(window, options, events);
+                if (!completion.TrySetResult(instance)) instance.Dispose();
+            }
+            catch (Exception ex) { completion.TrySetException(ex); }
+        });
+        return await completion.Task.ConfigureAwait(false);
     }
 }
 
@@ -135,6 +213,7 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     readonly IWebViewEvents _events;
     readonly List<(IntPtr Target, ulong HandlerId)> _signalHandlers = new();
     IDisposable? _x11GlibPump;
+    WpeView? _wpeView;
     IntPtr _ucm; // transfer-none (owned by _webView)
     IntPtr _webView;
     IntPtr _x11ContainerWindow;
@@ -167,6 +246,12 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
                 }, maxPollIntervalMs: 12);
             }
 
+            if (hostWindow is WaylandWindow wayland)
+            {
+                WpeDisplay.Initialize(wayland);
+                _wpeView = new WpeView(wayland);
+            }
+
             // Custom schemes and their security policy belong to the web context; register them before the
             // view exists so its first load (and web process) already sees them. webkit_web_view_new uses the default context.
             foreach (var scheme in WebKitSchemeRegistration.Plan(options.CustomSchemes))
@@ -176,9 +261,9 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
                 : IntPtr.Zero;
             WebKitUriSchemeBridge.Register(defaultContext, [.. _schemeRegistrations.Values]);
 
-            _webView = WebKitGtkNative.webkit_web_view_new();
+            _webView = _wpeView is null ? WebKitGtkNative.webkit_web_view_new() : _wpeView.CreateWebView(options.IsIncognito);
             if (_webView == IntPtr.Zero)
-                throw new WebViewInitializationException(WebViewFailureReason.InternalError, "webkit_web_view_new returned null.");
+                throw new WebViewInitializationException(WebViewFailureReason.InternalError, "WebKit failed to create a view.");
 
             _webContext = WebKitGtkNative.webkit_web_view_get_context != null
                 ? WebKitGtkNative.webkit_web_view_get_context(_webView)
@@ -187,7 +272,7 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
                 WebKitUriSchemeBridge.Register(_webContext, [.. _schemeRegistrations.Values]);
 
             // 持有强引用（sink floating ref），防止 GtkNativeViewSlot 摘除时 refcount 归零直接释放 _webView
-            if (WebKitGtkNative.g_object_ref_sink != null)
+            if (_wpeView is null && WebKitGtkNative.g_object_ref_sink != null)
                 WebKitGtkNative.g_object_ref_sink(_webView);
 
             // WebKit2GTK 4.x 与 WebKitGTK 6.0 均提供 webkit_web_view_get_user_content_manager（transfer-none）
@@ -202,7 +287,7 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
                 var channel = Encoding.UTF8.GetBytes("awaui\0");
                 fixed (byte* pCh = channel)
                 {
-                    if (WebKitGtkNative.IsWebKit6 && WebKitGtkNative.webkit_user_content_manager_register_script_message_handler_v6 != null)
+                    if (WebKitGtkNative.UsesJscValues && WebKitGtkNative.webkit_user_content_manager_register_script_message_handler_v6 != null)
                         WebKitGtkNative.webkit_user_content_manager_register_script_message_handler_v6(_ucm, pCh, null);
                     else if (WebKitGtkNative.webkit_user_content_manager_register_script_message_handler_v4 != null)
                         WebKitGtkNative.webkit_user_content_manager_register_script_message_handler_v4(_ucm, pCh);
@@ -234,7 +319,9 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
             }
             else
             {
-                NativeHandle = new NativeViewHandle(_webView, "gtk_webkitgtk");
+                NativeHandle = _wpeView is null
+                    ? new NativeViewHandle(_webView, "gtk_webkitgtk")
+                    : new NativeViewHandle(_wpeView.Surface, "wayland_wpe");
             }
         }
         catch
@@ -279,6 +366,7 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
         if (WebKitGtkNative.webkit_web_view_get_settings == null) return;
         IntPtr settings = WebKitGtkNative.webkit_web_view_get_settings(_webView);
         if (settings == IntPtr.Zero) return;
+        if (_wpeView is not null) WpeDisplay.ConfigureRefresh(settings);
 
         if (WebKitGtkNative.webkit_settings_set_enable_javascript != null)
             WebKitGtkNative.webkit_settings_set_enable_javascript(settings, options.AllowJavaScript ? 1 : 0);
@@ -294,12 +382,24 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     void ConnectSignals()
     {
         if (WebKitGtkNative.g_signal_connect_data == null) return;
+        if (_wpeView is not null)
+            ConnectSignal(_webView, "run-file-chooser", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, int>)&OnRunFileChooser);
         ConnectSignal(_webView, "load-changed", s_onLoadChangedPtr);
         ConnectSignal(_webView, "load-failed", s_onLoadFailedPtr);
         ConnectSignal(_webView, "web-process-terminated", s_onProcessTerminatedPtr);
         ConnectSignal(_webView, "notify::title", s_onTitleChangedPtr);
         if (_ucm != IntPtr.Zero)
             ConnectSignal(_ucm, "script-message-received::awaui", s_onScriptMessagePtr);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int OnRunFileChooser(IntPtr webView, IntPtr request, IntPtr data)
+    {
+        if (s_byWidget.TryGetValue(webView, out var instance) && instance._wpeView is { } view)
+            view.ChooseFiles(request);
+        else
+            WpeNative.webkit_file_chooser_request_cancel(request);
+        return 1;
     }
 
     void ConnectSignal(IntPtr target, string signalName, IntPtr callbackPtr)
@@ -342,8 +442,17 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     public override void SetBackgroundColor(Color color)
     {
         if (_disposed || _webView == IntPtr.Zero || WebKitGtkNative.webkit_web_view_set_background_color == null) return;
-        var rgba = new GdkRGBA { Red = color.R, Green = color.G, Blue = color.B, Alpha = color.A };
-        WebKitGtkNative.webkit_web_view_set_background_color(_webView, &rgba);
+        // GTK4 的 GdkRGBA 使用 float，GTK3 的 GdkRGBA 与 WPE 的 WebKitColor 均使用 double。
+        if (WebKitGtkNative.IsWebKit6)
+        {
+            float* rgba = stackalloc float[4] { color.R, color.G, color.B, color.A };
+            WebKitGtkNative.webkit_web_view_set_background_color(_webView, rgba);
+        }
+        else
+        {
+            double* rgba = stackalloc double[4] { color.R, color.G, color.B, color.A };
+            WebKitGtkNative.webkit_web_view_set_background_color(_webView, rgba);
+        }
     }
 
     public override void AddPreloadScript(string script)
@@ -364,7 +473,7 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     {
         if (ct.IsCancellationRequested) return Task.FromCanceled<WebScriptResult>(ct);
         if (_disposed || _webView == IntPtr.Zero)
-            return Task.FromResult(WebScriptResult.Fail("WebKitGTK instance has been disposed."));
+            return Task.FromResult(WebScriptResult.Fail("WebKit instance has been disposed."));
 
         var tcs = new TaskCompletionSource<WebScriptResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         long token = Interlocked.Increment(ref s_evalTokenSeq);
@@ -463,6 +572,8 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
             WebKitGtkNative.gtk_widget_destroy(_x11ContainerWindow);
             _x11ContainerWindow = IntPtr.Zero;
         }
+        _wpeView?.Dispose();
+        _wpeView = null;
         if (_webView != IntPtr.Zero)
         {
             s_byWidget.TryRemove(_webView, out _);
@@ -568,7 +679,7 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
         try
         {
             if (!s_byUcm.TryGetValue(ucm, out var inst) || inst._disposed) return;
-            IntPtr jscVal = WebKitGtkNative.IsWebKit6
+            IntPtr jscVal = WebKitGtkNative.UsesJscValues
                 ? jsResultOrValue
                 : (WebKitGtkNative.webkit_javascript_result_get_js_value != null && jsResultOrValue != IntPtr.Zero
                     ? WebKitGtkNative.webkit_javascript_result_get_js_value(jsResultOrValue)
@@ -648,7 +759,9 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
                 tcs?.TrySetResult(null);
                 return;
             }
-            tcs.TrySetResult(isTexture ? DownloadTexture(snapshot) : ReadCairoSurface(snapshot));
+            var bitmap = WebKitGtkNative.IsWpe ? ReadWpeImage(snapshot)
+                : isTexture ? DownloadTexture(snapshot) : ReadCairoSurface(snapshot);
+            if (!tcs.TrySetResult(bitmap)) bitmap?.Dispose();
         }
         catch
         {
@@ -658,12 +771,27 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
         {
             if (snapshot != IntPtr.Zero)
             {
-                if (isTexture) WebKitGtkNative.g_object_unref(snapshot);
+                if (isTexture || WebKitGtkNative.IsWpe) WebKitGtkNative.g_object_unref(snapshot);
                 else WebKitGtkNative.cairo_surface_destroy(snapshot);
             }
             if (gError != IntPtr.Zero && WebKitGtkNative.g_error_free != null)
                 WebKitGtkNative.g_error_free(gError);
         }
+    }
+
+    static Bitmap? ReadWpeImage(IntPtr image)
+    {
+        int width = WpeNative.webkit_image_get_width(image);
+        int height = WpeNative.webkit_image_get_height(image);
+        int stride = WpeNative.webkit_image_get_stride(image);
+        IntPtr bytes = WpeNative.webkit_image_as_bytes(image);
+        if (bytes == IntPtr.Zero || width <= 0 || height <= 0 || stride < (long)width * 4) return null;
+
+        // WebKitImage 拥有 GBytes，按本机字节序存放预乘 ARGB32，与 Cairo 仅共享像素转换逻辑。
+        IntPtr data = WpeNative.g_bytes_get_data(bytes, out nuint length);
+        if (data == IntPtr.Zero || length > int.MaxValue || (long)stride * height > (long)length) return null;
+        return CairoSnapshotConverter.Convert(width, height, stride, CairoSnapshotConverter.CairoFormatArgb32,
+            new ReadOnlySpan<byte>((void*)data, (int)length), BitConverter.IsLittleEndian);
     }
 
     static Bitmap? DownloadTexture(IntPtr texture)

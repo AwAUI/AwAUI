@@ -596,11 +596,12 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
             failureException = ex;
         }
 
-        RunOnUiThread(() => CompleteInitializationOnUiThread(created, frozenOptions, generation, failureReason, failureMessage, failureException));
+        RunOnUiThread(() => CompleteInitializationOnUiThread(created, backend.Capabilities, frozenOptions, generation, failureReason, failureMessage, failureException));
     }
 
     void CompleteInitializationOnUiThread(
         WebViewInstance? created,
+        WebViewCapabilities capabilities,
         WebViewCreationOptions frozenOptions,
         int generation,
         WebViewFailureReason failureReason,
@@ -627,6 +628,8 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
             return;
         }
 
+        // Linux 在实际创建时才会根据宿主确定 WebKit 端口及其能力。
+        _capabilities = capabilities;
         _instance = created;
         ConfigureFreshInstance(created, frozenOptions);
 

@@ -14,7 +14,8 @@ public sealed class DesktopWebViewOptions
 
     /// <summary>
     /// 在 Linux Wayland 会话（检测到 <c>WAYLAND_DISPLAY</c>）下自动切换为轻量 GTK 宿主壳（<c>AwAUI.Linux.Gtk</c>）
-    /// 以原生承载 WebKitGTK（design/31 §4.3，D56 方案 A，默认 true）。
+    /// 以原生承载 WebKitGTK（默认 true）。设为 false 或通过 AWAUI_LINUX_BACKEND 显式选择平台时，
+    /// 保留应用选择的宿主；原生 Wayland 使用 WPE WebKit。
     /// </summary>
     public bool PreferGtkHostOnWayland { get; set; } = true;
 
@@ -103,8 +104,11 @@ public static class DesktopWebViewExtensions
         configure?.Invoke(options);
 
 #if AWAUI_WEBVIEW_LINUX
+        string? backendOverride = Environment.GetEnvironmentVariable("AWAUI_LINUX_BACKEND");
         if (options.CustomBackend is null
             && options.PreferGtkHostOnWayland
+            && !string.Equals(backendOverride, "wayland", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(backendOverride, "x11", StringComparison.OrdinalIgnoreCase)
             && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"))
             && AwAUI.Linux.Gtk.GtkPlatform.IsAvailable)
         {
