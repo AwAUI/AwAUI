@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot Condition="'$(NativeAot)' == 'true'">true</PublishAot>
+    <IsTestProject>false</IsTestProject>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/AwAUI.Desktop.Linux/AwAUI.Desktop.Linux.csproj" />
+    <ProjectReference Include="../../src/WebView/AwAUI.WebView.Linux/AwAUI.WebView.Linux.csproj" />
+    <ProjectReference Include="../../src/tools/AwAUI.Generators/AwAUI.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <Import Project="$(RepoRoot)src/AwAUI.Desktop.Linux/buildTransitive/AwAUI.Desktop.Linux.targets" />
+</Project>
