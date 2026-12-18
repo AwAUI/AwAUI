@@ -33,6 +33,7 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
     Action<UIHost>? _configureHost;
     Action<UIHost, AppHostContext>? _configureHostWithContext;
     Action<PlatformBackend>? _configurePlatform;
+    Action<Application>? _configureApplication;
     bool _tableLayout;
     bool _inlineFormatting;
     bool _disposed;
@@ -265,6 +266,18 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
     }
 
     /// <summary>
+    /// 应用实例创建后、<see cref="Application.Initialize"/> 之前调用（例如附加 DI 容器、启动托管服务）。
+    /// 桌面端此时 <see cref="Application.Lifetime"/> 已就绪；单视图平台（浏览器、移动端）的生命周期稍后附加。可多次调用按顺序执行。
+    /// </summary>
+    public TSelf ConfigureApplication(Action<Application> configure)
+    {
+        ThrowIfDisposed();
+        if (configure is null) throw new ArgumentNullException(nameof(configure));
+        _configureApplication += configure;
+        return Self;
+    }
+
+    /// <summary>
     /// 平台就绪后、应用初始化之前调用（例如设置状态栏样式、注册平台服务）。可多次调用按顺序执行。
     /// </summary>
     public TSelf ConfigurePlatform(Action<PlatformBackend> configure)
@@ -317,6 +330,7 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
         foreach (var sheet in _styleSheets)
             if (sheet is not null) application.Styles.Add(sheet);
         application.MainWindowOptions = _windowOptions.Clone();
+        _configureApplication?.Invoke(application);
     }
 
     /// <summary>
@@ -435,4 +449,13 @@ public class AppHostContext
 
     /// <summary>应用的文本引擎。</summary>
     public TextEngine TextEngine { get; }
+}
+
+/// <summary>
+/// 能同步运行一个应用实例直到退出的构建器（桌面 <c>AwAppBuilder</c>）。扩展包（如 DI 托管）借此在不依赖具体平台包的前提下包裹运行过程。
+/// </summary>
+public interface IApplicationRunner
+{
+    /// <summary>运行应用直到退出，返回退出码。</summary>
+    int RunApplication(Application application, params string[] args);
 }

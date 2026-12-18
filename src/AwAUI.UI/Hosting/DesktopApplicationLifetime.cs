@@ -21,6 +21,9 @@ namespace AwAUI.UI;
 public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHostProvider
 {
     readonly PlatformBackend _platform;
+
+    /// <inheritdoc />
+    public override PlatformBackend? PlatformBackend => _platform;
     readonly RenderBackend _renderer;
     readonly TextEngine _textEngine;
     readonly List<Window> _windows = new();
@@ -268,7 +271,7 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
             }
 
             var impl = threadPlatform.CreateWindow(windowOptions);
-            host = new UIHost(impl, threadRenderer, _textEngine, threadPlatform.Dispatcher, threadPlatform.GetService<PlatformSettings>(), windowOptions);
+            host = new UIHost(impl, threadRenderer, _textEngine, threadPlatform.Dispatcher, threadPlatform.GetService<PlatformSettings>(), windowOptions) { PlatformBackend = threadPlatform };
 
             foreach (var sheet in initialStyles)
                 if (sheet is not null) host.EnsureStyleSheet(sheet);
@@ -403,7 +406,7 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
     UIHost IWindowHostProvider.CreateHost(Window window)
     {
         var impl = _platform.CreateWindow(window.Options);
-        return new UIHost(impl, _renderer, _textEngine, _platform.Dispatcher, _platform.GetService<PlatformSettings>(), window.Options) { TopLevel = window };
+        return new UIHost(impl, _renderer, _textEngine, _platform.Dispatcher, _platform.GetService<PlatformSettings>(), window.Options) { TopLevel = window, PlatformBackend = _platform };
     }
 
     internal override void OnHostReady(UIHost host) => HostConfigured?.Invoke(host);

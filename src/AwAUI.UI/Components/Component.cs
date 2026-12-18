@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
+using AwAUI.Platform;
 
 namespace AwAUI.UI;
 
@@ -205,6 +206,12 @@ public abstract class Component : Node
 
     /// <summary>所属 UI 根；未挂载时为 null。</summary>
     public UIRoot? Root => _root;
+
+    /// <summary>
+    /// 平台服务统一入口（剪贴板、文件选择器、Launcher、消息框……），owner 绑定为组件所在窗口；
+    /// 未挂载时退回 <c>Application.Current.Platform</c>。永不为 null。
+    /// </summary>
+    protected PlatformServices Platform => _root?.Platform ?? Application.Current?.Platform ?? PlatformServices.Detached;
 
     /// <summary>
     /// 承载本组件的顶层窗口；无窗口宿主（测试、服务端渲染）上为 null。自绘标题栏用它实现拖动、最小化与关闭，

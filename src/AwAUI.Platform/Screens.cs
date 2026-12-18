@@ -41,6 +41,9 @@ public sealed class Screen
 /// </summary>
 public abstract class Screens
 {
+    /// <summary>平台是否真正提供这项服务；<see cref="PlatformServices"/> 在平台缺失时返回的占位实现为 false。</summary>
+    public virtual bool IsSupported => true;
+
     /// <summary>全部显示器（至少一个）。</summary>
     public abstract IReadOnlyList<Screen> All { get; }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Graphics;
 
@@ -18,6 +19,9 @@ public abstract class Clipboard
 {
     /// <summary>读取与写入的文本长度上限（UTF-16 码元，16M）。</summary>
     public const int MaxTextLength = 1 << 24;
+
+    /// <summary>平台是否真正提供这项服务；<see cref="PlatformServices"/> 在平台缺失时返回的占位实现为 false。</summary>
+    public virtual bool IsSupported => true;
 
     /// <summary>读取纯文本；剪贴板为空、没有文本格式、被拒绝或超时时返回 null。</summary>
     public abstract Task<string?> GetTextAsync();
@@ -47,6 +51,41 @@ public abstract class Clipboard
     /// <summary>清空剪贴板；默认写入空文本。</summary>
     public virtual Task<bool> ClearAsync() => SetTextAsync(string.Empty);
 
+    /// <summary>剪贴板支持的格式。默认只声明文本；支持更多格式的后端覆盖。</summary>
+    public virtual ClipboardFormats SupportedFormats => ClipboardFormats.Text;
+
+    /// <summary>读取纯文本；<paramref name="cancellationToken"/> 取消时不再等待。</summary>
+    public Task<string?> GetTextAsync(CancellationToken cancellationToken) =>
+        cancellationToken.CanBeCanceled ? GetTextAsync().WaitAsync(cancellationToken) : GetTextAsync();
+
+    /// <summary>写入纯文本；<paramref name="cancellationToken"/> 取消时不再等待。</summary>
+    public Task<bool> SetTextAsync(string text, CancellationToken cancellationToken) =>
+        cancellationToken.CanBeCanceled ? SetTextAsync(text).WaitAsync(cancellationToken) : SetTextAsync(text);
+
+    /// <summary>
+    /// 读取应用自定义格式（MIME 风格名称，例如 <c>application/x-myapp-node</c>）。没有该格式或平台不支持时返回 null。
+    /// 数据来自其他程序，视为不可信；长度不超过 <see cref="MaxDataLength"/>。
+    /// </summary>
+    public virtual Task<byte[]?> GetDataAsync(string format) => Task.FromResult<byte[]?>(null);
+
+    /// <summary>
+    /// 以自定义格式写入数据，可同时附带纯文本以便其他程序粘贴。成功返回 true；平台不支持自定义格式时返回 false
+    /// （检查 <see cref="SupportedFormats"/> 是否含 <see cref="ClipboardFormats.Custom"/>）。
+    /// </summary>
+    public virtual Task<bool> SetDataAsync(string format, byte[] data, string? text = null) => Task.FromResult(false);
+
+    /// <summary>自定义格式数据的长度上限（64 MiB）。</summary>
+    public const int MaxDataLength = 64 << 20;
+
+    /// <summary>校验自定义格式名称：非空、可打印 ASCII、不超过 128 个字符。</summary>
+    protected static void ValidateFormat(string format)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(format);
+        if (format.Length > 128) throw new ArgumentException("Clipboard format names are limited to 128 characters.", nameof(format));
+        foreach (char c in format)
+            if (c < 0x21 || c > 0x7e) throw new ArgumentException("Clipboard format names must be printable ASCII without spaces.", nameof(format));
+    }
+
     /// <summary>截断到 <see cref="MaxTextLength"/> 以内且不切开代理对（实现的公共辅助）。</summary>
     public static string LimitLength(string text, int max = MaxTextLength)
     {
@@ -75,4 +114,17 @@ public abstract class Clipboard
         }
         return sb.ToString();
     }
+}
+
+/// <summary>剪贴板支持的格式。</summary>
+[Flags]
+public enum ClipboardFormats
+{
+    None = 0,
+    Text = 1,
+    Html = 2,
+    Image = 4,
+    Files = 8,
+    /// <summary>应用自定义格式（<see cref="Clipboard.GetDataAsync"/> / <see cref="Clipboard.SetDataAsync"/>）。</summary>
+    Custom = 16,
 }

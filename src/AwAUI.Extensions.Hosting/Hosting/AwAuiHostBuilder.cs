@@ -38,6 +38,12 @@ public sealed class AwAuiHostBuilder
     /// <summary>内置容器的服务注册表（使用外部容器时仅在 <see cref="UseServiceProviderFactory"/> 中有意义）。</summary>
     public AwAuiServiceCollection Services { get; } = new();
 
+    /// <summary>
+    /// 构建内置容器时是否注册平台服务（<see cref="PlatformServiceCollectionExtensions.AddPlatformServices"/>）。默认 true；
+    /// 自行注册的同类型服务优先。使用外部容器或 <see cref="UseServiceProviderFactory"/> 时请自行调用。
+    /// </summary>
+    public bool RegisterPlatformServices { get; set; } = true;
+
     /// <summary>内置容器的构建选项。</summary>
     public AwAuiServiceProviderOptions ServiceProviderOptions { get; } = new();
 
@@ -132,6 +138,7 @@ public sealed class AwAuiHostBuilder
         }
         else
         {
+            if (RegisterPlatformServices) Services.AddPlatformServices();
             provider = Services.BuildServiceProvider(ServiceProviderOptions);
             ownsProvider = true;
         }
