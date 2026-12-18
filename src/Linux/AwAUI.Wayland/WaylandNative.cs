@@ -176,24 +176,8 @@ internal static unsafe class WaylandNative
     [DllImport(LibC, ExactSpelling = true)]
     public static extern int dlclose(IntPtr handle);
 
-    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
-    public static extern int socket(int domain, int type, int protocol);
-
-    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
-    public static extern int connect(int sockfd, byte* addr, uint addrlen);
-
-    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
-    public static extern int shutdown(int sockfd, int how);
-
-    [DllImport(LibC, ExactSpelling = true)]
-    public static extern uint getuid();
-
     public const int O_NONBLOCK = 0x800;
     public const int O_CLOEXEC = 0x80000;
-    public const int AF_UNIX = 1;
-    public const int SOCK_STREAM = 1;
-    public const int SOCK_CLOEXEC = 0x80000;
-    public const int SHUT_RDWR = 2;
     public const int EINTR = 4;
     public const int EAGAIN = 11;
     public const short POLLIN = 0x1;
