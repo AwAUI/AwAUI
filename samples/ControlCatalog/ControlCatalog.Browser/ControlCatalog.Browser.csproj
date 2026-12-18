@@ -10,6 +10,6 @@
   <ItemGroup>
     <ProjectReference Include="../ControlCatalog/ControlCatalog.csproj" />
     <ProjectReference Include="../../_shared/AwAUI.Samples.Browser/AwAUI.Samples.Browser.csproj" />
-    <ProjectReference Include="$(RepoRoot)src/Rhi/AwAUI.Rhi.WebGL/AwAUI.Rhi.WebGL.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/Browser/AwAUI.Browser.App/AwAUI.Browser.App.csproj" />
   </ItemGroup>
 </Project>

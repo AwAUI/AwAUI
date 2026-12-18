@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk.WebAssembly">
-  <!-- AwAUI 浏览器应用：WebAssembly 宿主 + 浏览器平台 + WebGL/软件渲染 + .awaui 标记编译器。 -->
+  <!-- AwAUI 浏览器应用：AwAUI.Browser.App 带上运行时、浏览器平台、WebGL/软件渲染与默认字体；AwAUI.Markup 编译 .awaui。 -->
   <PropertyGroup>
     <TargetFramework>__AWAUI_TFM__-browser</TargetFramework>
     <OutputType>Exe</OutputType>
@@ -10,12 +10,7 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="AwAUI" Version="__AWAUI_VERSION__" />
-    <PackageReference Include="AwAUI.Browser" Version="__AWAUI_VERSION__" />
-    <PackageReference Include="AwAUI.Rhi.WebGL" Version="__AWAUI_VERSION__" />
+    <PackageReference Include="AwAUI.Browser.App" Version="__AWAUI_VERSION__" />
     <PackageReference Include="AwAUI.Markup" Version="__AWAUI_VERSION__" />
-  </ItemGroup>
-  <ItemGroup>
-    <EmbeddedResource Include="Fonts/NotoSans-Regular.ttf" LogicalName="NotoSans-Regular.ttf" />
   </ItemGroup>
 </Project>

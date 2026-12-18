@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    浏览器应用的单一入口包：AwAUI 元包 + 浏览器平台 + WebGL2 渲染器 + BrowserAppBuilder。
+    内置 Noto Sans（WebAssembly 无法枚举系统字体，没有字体时文字无法渲染），应用不需要自己嵌入字体。
+  -->
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <TargetFramework>net10.0-browser</TargetFramework>
+    <RootNamespace>AwAUI.Browser</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <Description>AwAUI browser application entry package: the AwAUI runtime, the WebAssembly platform, the WebGL2 renderer, a built-in default font and BrowserAppBuilder.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AwAUI/AwAUI.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../AwAUI.Browser/AwAUI.Browser.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../../Rhi/AwAUI.Rhi.WebGL/AwAUI.Rhi.WebGL.csproj" PrivateAssets="none" IncludeAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="$(RepoRoot)tests/TestFiles/Fonts/NotoSans-Regular.ttf" LogicalName="AwAUI.Browser.App.NotoSans-Regular.ttf" />
+    <None Include="$(RepoRoot)tests/TestFiles/Fonts/NotoSans-OFL.txt" Pack="true" PackagePath="licenses/NotoSans-OFL.txt" />
+  </ItemGroup>
+</Project>

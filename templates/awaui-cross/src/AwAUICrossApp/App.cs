@@ -12,7 +12,7 @@ using AwAUICrossApp.Pages;
 namespace AwAUICrossApp;
 
 /// <summary>
-/// 跨端共享 <see cref="Application"/>：桌面端创建原生窗口，浏览器 / iOS / Android / HarmonyOS / 无头测试复用同一主视图。
+/// 跨端共享 <see cref="Application"/>：<see cref="CreateMainView"/> 返回唯一的主视图，桌面 / 浏览器 / iOS / Android / HarmonyOS / 无头测试共用。
 /// </summary>
 public sealed class App : Application
 {
@@ -37,24 +37,13 @@ public sealed class App : Application
 //#endif
     }
 
-    public override void OnFrameworkInitializationCompleted()
+    // 每端的入口构建器把主视图放到合适的位置：桌面端放进主窗口，浏览器 / 移动端 / 无头测试直接作为整个视图
+    protected override Node CreateMainView() => new MainPage { PlatformLabel = PlatformLabel };
+
+    // 只在桌面端生效；未设置的标题默认取程序集名，窗口默认居中
+    protected override void ConfigureMainWindow(WindowOptions options)
     {
-        var page = new MainPage { PlatformLabel = PlatformLabel };
-        switch (Lifetime)
-        {
-            case DesktopApplicationLifetime desktop:
-                desktop.MainWindow = new Window(new WindowOptions
-                {
-                    Title = "AwAUICrossApp",
-                    Size = new Size(1040, 700),
-                })
-                {
-                    Content = page,
-                };
-                break;
-            case SingleViewApplicationLifetime singleView:
-                singleView.MainView = page;
-                break;
-        }
+        options.Title = "AwAUICrossApp";
+        options.Size = new Size(1040, 700);
     }
 }
