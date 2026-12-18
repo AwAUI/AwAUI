@@ -20,6 +20,12 @@ IntPtr display = NativeSmoke.XOpenDisplay(null);
 if (display == IntPtr.Zero) return 2;
 try
 {
+    if (window.StorageProvider is not { } storage || !ReferenceEquals(storage, window.GetFeature<StorageProvider>())
+        || platform.StorageProvider is null || !ReferenceEquals(platform.StorageProvider, platform.GetService<StorageProvider>()))
+    {
+        Console.Error.WriteLine("Missing GTK file chooser service.");
+        return 1;
+    }
     var events = new InputEvents(platform, window, display);
     window.Events = events;
     window.Show();

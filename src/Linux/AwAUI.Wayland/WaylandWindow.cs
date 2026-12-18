@@ -2,6 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 using AwAUI.Graphics;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 using static AwAUI.Wayland.WaylandNative;
 
@@ -366,7 +367,7 @@ internal sealed unsafe class WaylandSurface : NativeSurface, IFramebufferSurface
 /// Wayland top-level window (<c>wl_surface</c> + <c>xdg_surface</c> + <c>xdg_toplevel</c>).
 /// Implements <see cref="WindowImpl"/> and <see cref="IWindowChrome"/>.
 /// </summary>
-public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPresentationGate
+public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IWindowPresentationGate
 {
     readonly WaylandPlatform _platform;
     readonly WaylandSurface _surface;
@@ -565,7 +566,8 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
     public override bool IsActive => _isActive;
     public override Clipboard? Clipboard => _platform.Clipboard;
     public override Screens? Screens => _platform.Screens;
-    public override StorageProvider? StorageProvider => _platform.StorageProvider;
+    LinuxStorageProvider? _storageProvider;
+    public override StorageProvider StorageProvider => _storageProvider ??= new LinuxStorageProvider(owner: this);
     public override Launcher? Launcher => _platform.Launcher;
     public override NotificationService? Notifications => _platform.Notifications;
     bool _visible;
@@ -580,6 +582,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
 
     public override T? GetFeature<T>() where T : class
     {
+        if (typeof(T) == typeof(StorageProvider)) return StorageProvider as T;
         if (typeof(T) == typeof(DragSource))
             return (T)(object)(_dragSource ??= new WaylandDragSource(this, _platform));
         if (typeof(T) == typeof(NativeViewHostManager))
@@ -635,6 +638,7 @@ public sealed unsafe class WaylandWindow : WindowImpl, IWindowChrome, IWindowPre
             children.Clear();
         }
         _textInput?.Dispose();
+        _storageProvider?.Dispose();
         _textInput = null;
         _dragSource?.Dispose();
         _dragSource = null;

@@ -11,8 +11,13 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../Shared/LinuxDBusCore.cs" Link="Shared/LinuxDBusCore.cs" />
+    <Compile Include="../Shared/LinuxFileChooserPortal.cs" Link="Shared/LinuxFileChooserPortal.cs" />
+    <Compile Include="../Shared/LinuxFileDialogArguments.cs" Link="Shared/LinuxFileDialogArguments.cs" />
+    <Compile Include="../Shared/LinuxStorageProvider.cs" Link="Shared/LinuxStorageProvider.cs" />
+    <Compile Include="../Shared/LinuxStoragePath.cs" Link="Shared/LinuxStoragePath.cs" />
     <Compile Include="../Shared/LinuxDBusNotificationService.cs" Link="Shared/LinuxDBusNotificationService.cs" />
     <Compile Include="../Shared/LinuxUnsupportedGlobalHotKeyService.cs" Link="Shared/LinuxUnsupportedGlobalHotKeyService.cs" />
+    <Compile Include="../Shared/LinuxDiagnosticsLog.cs" Link="Shared/LinuxDiagnosticsLog.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />

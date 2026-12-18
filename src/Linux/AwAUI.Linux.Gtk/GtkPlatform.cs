@@ -86,6 +86,7 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
     readonly List<GtkWindow> _windows = new();
     readonly int _threadId = Environment.CurrentManagedThreadId;
     LinuxSniTrayIconProvider? _trayProvider;
+    LinuxStorageProvider? _storageProvider;
     LinuxDBusNotificationService? _notifications;
     GlobalHotKeyService? _hotKeys;
     volatile bool _exit;
@@ -113,6 +114,7 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
     public GtkApiVersion ApiVersion => GtkNative.Version;
     public override string Name => ApiVersion == GtkApiVersion.Gtk4 ? "Linux GTK4" : "Linux GTK3";
     public override IDispatcher Dispatcher => _dispatcher;
+    public override StorageProvider StorageProvider => _storageProvider ??= new LinuxStorageProvider();
     public override NotificationService Notifications => _notifications ??= new LinuxDBusNotificationService(_dispatcher);
 
     public override T? GetService<T>() where T : class
@@ -123,6 +125,8 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
             _trayProvider ??= new LinuxSniTrayIconProvider(_dispatcher);
             return (T)(object)_trayProvider;
         }
+        if (typeof(T) == typeof(StorageProvider))
+            return StorageProvider as T;
         if (typeof(T) == typeof(NotificationService))
             return Notifications as T;
         // GTK 宿主主要用于 Wayland（也可能跑在 X11 上，但不直接持有 Xlib 连接）：全局快捷键安全降级为不支持（design/59 D95）
@@ -203,6 +207,7 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
         _windows.Clear();
         _trayProvider?.Dispose();
         _trayProvider = null;
+        _storageProvider?.Dispose();
         _notifications?.Dispose();
         _notifications = null;
     }
@@ -479,6 +484,8 @@ public sealed unsafe partial class GtkWindow : WindowImpl
     public override NativeSurface Surface => _surface;
     public override Size ClientSize => _clientSize;
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Classic;
+    LinuxStorageProvider? _storageProvider;
+    public override StorageProvider StorageProvider => _storageProvider ??= new LinuxStorageProvider(owner: this);
     public override NotificationService? Notifications => _platform.Notifications;
     bool _visible;
     public override bool IsVisible => _visible && !_closed;
@@ -495,6 +502,7 @@ public sealed unsafe partial class GtkWindow : WindowImpl
 
     public override T? GetFeature<T>() where T : class
     {
+        if (typeof(T) == typeof(StorageProvider)) return StorageProvider as T;
         if (typeof(T) == typeof(NativeViewHostManager)) return _nativeViewHost as T;
         return base.GetFeature<T>();
     }
@@ -558,6 +566,7 @@ public sealed unsafe partial class GtkWindow : WindowImpl
         s_byWidget.TryRemove(_gtkWindow, out _);
         s_byWidget.TryRemove(_drawingArea, out _);
         ReleaseInput();
+        _storageProvider?.Dispose();
         _nativeViewHost.DisposeAll();
         _surface.Dispose();
         if (destroyNative && _gtkWindow != IntPtr.Zero)

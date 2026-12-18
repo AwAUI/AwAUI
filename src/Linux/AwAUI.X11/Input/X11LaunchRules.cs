@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
+using AwAUI.Linux.Shared;
 
 namespace AwAUI.X11;
 
@@ -12,9 +12,6 @@ internal static class X11LaunchRules
 {
     /// <summary>URI 长度上限，避免把异常大的字符串交给外部程序。</summary>
     public const int MaxUriLength = 8192;
-
-    /// <summary>Linux 的 PATH_MAX；更长的路径直接拒绝。</summary>
-    public const int MaxPathLength = 4096;
 
     static readonly HashSet<string> AllowedSchemes =
     [
@@ -28,7 +25,7 @@ internal static class X11LaunchRules
         if (uri is null || !uri.IsAbsoluteUri) return false;
         if (!AllowedSchemes.Contains(uri.Scheme)) return false;
         if (uri.OriginalString.Length == 0 || uri.OriginalString.Length > MaxUriLength) return false;
-        if (HasControlCharacters(uri.OriginalString)) return false;
+        if (LinuxStoragePath.HasControlCharacters(uri.OriginalString)) return false;
         // 不把凭据写进交给外部程序的命令行（mailto 的「user」会被 Uri 解析成 UserInfo，不属于凭据）
         if (uri.UserInfo.Length > 0 && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == "ftp"))
             return false;
@@ -43,23 +40,7 @@ internal static class X11LaunchRules
     }
 
     /// <summary>是否是可供外部程序打开的本机绝对路径。</summary>
-    public static bool IsSafePath(string? path)
-    {
-        if (string.IsNullOrEmpty(path)) return false;
-        string value = path!;
-        if (value.Length > MaxPathLength) return false;
-        if (HasControlCharacters(value)) return false;
-        try
-        {
-            if (!Path.IsPathRooted(value)) return false;
-        }
-        catch (ArgumentException) { return false; }
-        // 拒绝 ".." 段：外部程序可能按自己的规则规范化路径，不留下歧义
-        string[] segments = value.Split('/');
-        foreach (var segment in segments)
-            if (segment == "..") return false;
-        return true;
-    }
+    public static bool IsSafePath(string? path) => LinuxStoragePath.IsSafePath(path);
 
     /// <summary>
     /// 为 netstandard2.0 的 <c>ProcessStartInfo.Arguments</c> 生成单个 POSIX 参数：用单引号包裹并把内部的
@@ -78,13 +59,5 @@ internal static class X11LaunchRules
         }
         sb.Append('\'');
         return sb.ToString();
-    }
-
-    /// <summary>是否含有 NUL 或其他 C0 / DEL 控制字符。</summary>
-    public static bool HasControlCharacters(string text)
-    {
-        foreach (var c in text)
-            if (c < 0x20 || c == 0x7F) return true;
-        return false;
     }
 }

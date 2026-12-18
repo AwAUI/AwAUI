@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using AwAUI.Graphics;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 using AwAUI.X11;
 
@@ -126,7 +128,7 @@ public class X11LaunchRulesTests
     }
 }
 
-public class X11FileDialogArgumentsTests
+public class LinuxFileDialogArgumentsTests
 {
     [Fact]
     public void Zenity_open_arguments_include_multiple_title_and_filters()
@@ -137,10 +139,11 @@ public class X11FileDialogArgumentsTests
         filter.Patterns.Add("*.jpg");
         options.FileTypes.Add(filter);
 
-        var command = X11FileDialogArguments.Build("zenity", X11FileDialogKind.Open, options);
+        var command = LinuxFileDialogArguments.Build("zenity", LinuxFileDialogKind.Open, options);
         Assert.Equal("zenity", command.FileName);
         Assert.Equal("--file-selection", command.Arguments[0]);
         Assert.Contains("--multiple", command.Arguments);
+        Assert.Contains("--separator=\n", command.Arguments);
         Assert.Contains("--title=Open file", command.Arguments);
         Assert.Contains("--file-filter=Images | *.png *.jpg", command.Arguments);
     }
@@ -153,7 +156,7 @@ public class X11FileDialogArgumentsTests
         filter.Patterns.Add("*.txt");
         options.FileTypes.Add(filter);
 
-        var command = X11FileDialogArguments.Build("kdialog", X11FileDialogKind.Save, options);
+        var command = LinuxFileDialogArguments.Build("kdialog", LinuxFileDialogKind.Save, options);
         Assert.Equal("--getsavefilename", command.Arguments[0]);
         Assert.Equal("./out.txt", command.Arguments[1]);
         Assert.Contains("Text (*.txt)", command.Arguments);
@@ -162,27 +165,27 @@ public class X11FileDialogArgumentsTests
     [Fact]
     public void Hostile_filters_are_sanitized()
     {
-        Assert.Equal("", X11FileDialogArguments.SanitizePattern("*.png|rm -rf /"));
-        Assert.Equal("", X11FileDialogArguments.SanitizePattern("*.p ng"));
-        Assert.Equal("Im ages x", X11FileDialogArguments.SanitizeName("Im|ages (x)"));
+        Assert.Equal("", LinuxFileDialogArguments.SanitizePattern("*.png|rm -rf /"));
+        Assert.Equal("", LinuxFileDialogArguments.SanitizePattern("*.p ng"));
+        Assert.Equal("Im ages x", LinuxFileDialogArguments.SanitizeName("Im|ages (x)"));
         // 模式不含分隔符时原样保留
-        Assert.Equal("*.png", X11FileDialogArguments.SanitizePattern(" *.png "));
+        Assert.Equal("*.png", LinuxFileDialogArguments.SanitizePattern(" *.png "));
     }
 
     [Fact]
-    public void Output_parsing_accepts_newlines_and_pipes()
+    public void Output_parsing_splits_lines_and_preserves_pipes_and_spaces()
     {
-        Assert.Equal(new[] { "/a", "/b", "/c" },
-            X11FileDialogArguments.ParseOutput("/a\n/b|/c\r\n", allowMultiple: true));
-        Assert.Equal(new[] { "/a" }, X11FileDialogArguments.ParseOutput("/a\n/b", allowMultiple: false));
-        Assert.Empty(X11FileDialogArguments.ParseOutput(null, true));
+        Assert.Equal(new[] { "/a", "/b|c " },
+            LinuxFileDialogArguments.ParseOutput("/a\n/b|c \r\n", allowMultiple: true));
+        Assert.Equal(new[] { "/a" }, LinuxFileDialogArguments.ParseOutput("/a\n/b", allowMultiple: false));
+        Assert.Empty(LinuxFileDialogArguments.ParseOutput(null, true));
     }
 
     [Fact]
-    public void Capped_reader_drains_the_rest_of_the_stream()
+    public async Task Capped_reader_drains_the_rest_of_the_stream()
     {
         var reader = new StringReader(new string('x', 10000));
-        string text = X11FileDialogArguments.ReadCapped(reader, 100);
+        string text = await LinuxFileDialogArguments.ReadCappedAsync(reader, 100);
         Assert.Equal(100, text.Length);
         Assert.Equal(-1, reader.Peek()); // 已经读到末尾，不会让子进程因管道写满而阻塞
     }

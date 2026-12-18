@@ -48,6 +48,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     IntPtr _fractionalScaleManager;
     IntPtr _viewporter;
     IntPtr _textInputManager;
+    uint _exporterName;
+    IntPtr _exporter;
     IntPtr _xdgActivation;
     IntPtr _extBackgroundEffectManager;
     uint _extBackgroundEffectCaps;
@@ -75,6 +77,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     WaylandDragDropManager? _dragDrop;
     WaylandDragSource? _activeDragSource;
     WaylandTrayIconProvider? _trayProvider;
+    LinuxStorageProvider? _storageProvider;
     LinuxDBusNotificationService? _notifications;
     WaylandWindow? _pointerFocus;
     WaylandWindow? _gestureFocus;
@@ -182,6 +185,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     public override IDispatcher Dispatcher => _dispatcher;
     public override Screens Screens => _screens;
     public override Clipboard Clipboard => _clipboard ??= new WaylandClipboard(this);
+    public override StorageProvider StorageProvider => _storageProvider ??= new LinuxStorageProvider();
     public override NotificationService Notifications => _notifications ??= new LinuxDBusNotificationService(_dispatcher);
 
     internal IntPtr Display => _display;
@@ -235,6 +239,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
             _trayProvider ??= new WaylandTrayIconProvider(this);
             return (T)(object)_trayProvider;
         }
+        if (typeof(T) == typeof(StorageProvider))
+            return StorageProvider as T;
         if (typeof(T) == typeof(NotificationService))
             return Notifications as T;
         // Wayland 不开放传统全局键盘抓取：安全降级占位（后续接 xdg-desktop-portal GlobalShortcuts，design/59 D95）
@@ -370,6 +376,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         foreach (var w in _windows.ToArray()) w.Close();
         _trayProvider?.Dispose();
         _trayProvider = null;
+        _storageProvider?.Dispose();
         _notifications?.Dispose();
         _notifications = null;
         _dragDrop?.Dispose();
@@ -398,6 +405,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         if (_fractionalScaleManager != IntPtr.Zero) { MarshalDestroy(_fractionalScaleManager, WP_FRACTIONAL_SCALE_MANAGER_V1_DESTROY); _fractionalScaleManager = IntPtr.Zero; }
         if (_viewporter != IntPtr.Zero) { MarshalDestroy(_viewporter, WP_VIEWPORTER_DESTROY); _viewporter = IntPtr.Zero; }
         if (_textInputManager != IntPtr.Zero) { MarshalDestroy(_textInputManager, ZWP_TEXT_INPUT_MANAGER_V3_DESTROY); _textInputManager = IntPtr.Zero; }
+        ReleaseExporter();
         if (_xdgActivation != IntPtr.Zero) { MarshalDestroy(_xdgActivation, XDG_ACTIVATION_V1_DESTROY); _xdgActivation = IntPtr.Zero; }
         if (_extBackgroundEffectManager != IntPtr.Zero) { MarshalDestroy(_extBackgroundEffectManager, EXT_BACKGROUND_EFFECT_MANAGER_V1_DESTROY); _extBackgroundEffectManager = IntPtr.Zero; }
         if (_kdeBlurManager != IntPtr.Zero) { wl_proxy_destroy(_kdeBlurManager); _kdeBlurManager = IntPtr.Zero; }
@@ -430,6 +438,21 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     }
 
     // ---------------------------------------------------------------- Registry & Globals
+
+    internal IntPtr ExportToplevel(IntPtr surface)
+    {
+        if (_exporterName == 0) return IntPtr.Zero;
+        if (_exporter == IntPtr.Zero) _exporter = RegistryBind(_registry, _exporterName, WlProtocols.ZxdgExporterV2, 1u);
+        return _exporter == IntPtr.Zero ? IntPtr.Zero : MarshalConstructor(_exporter, ZXDG_EXPORTER_V2_EXPORT_TOPLEVEL,
+            WlProtocols.ZxdgExportedV2, 1u, default, WlArgument.FromPointer(surface));
+    }
+
+    void ReleaseExporter()
+    {
+        if (_exporter != IntPtr.Zero) MarshalDestroy(_exporter, ZXDG_EXPORTER_V2_DESTROY);
+        _exporter = IntPtr.Zero;
+        _exporterName = 0;
+    }
 
     void OnRegistryGlobal(uint name, byte* ifacePtr, uint version)
     {
@@ -483,6 +506,9 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
             case "zwp_text_input_manager_v3":
                 _textInputManager = RegistryBind(_registry, name, WlProtocols.ZwpTextInputManagerV3, 1u);
                 break;
+            case "zxdg_exporter_v2":
+                _exporterName = name;
+                break;
             case "xdg_activation_v1":
                 _xdgActivation = RegistryBind(_registry, name, WlProtocols.XdgActivationV1, 1u);
                 break;
@@ -517,6 +543,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
             _screens.RemoveOutput(output);
             output.Dispose();
         }
+        if (name == _exporterName) ReleaseExporter();
     }
 
     void OnSeatCapabilities(uint caps)

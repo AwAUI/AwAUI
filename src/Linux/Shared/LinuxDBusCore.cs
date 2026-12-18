@@ -7,6 +7,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace AwAUI.Linux.Shared;
 
@@ -214,26 +215,33 @@ internal static class LinuxDBusWire
         var fixedHeader = new byte[16];
         if (!ReadExact(stream, fixedHeader, 0, 16)) return null;
 
-        bool bigEndian = fixedHeader[0] == (byte)'B';
-        if (!bigEndian && fixedHeader[0] != (byte)'l')
-            throw new LinuxDBusException($"Invalid D-Bus endianness byte 0x{fixedHeader[0]:X2}.");
-
-        var msg = new LinuxDBusMessage
-        {
-            Type = (LinuxDBusMessageType)fixedHeader[1],
-            Flags = (LinuxDBusMessageFlags)fixedHeader[2],
-        };
-        uint bodyLen = ReadUInt32(fixedHeader, 4, bigEndian);
-        msg.Serial = ReadUInt32(fixedHeader, 8, bigEndian);
-        uint fieldsLen = ReadUInt32(fixedHeader, 12, bigEndian);
-
-        int fieldsPad = (int)((8 - ((16 + fieldsLen) % 8)) % 8);
-        int restLen = checked((int)fieldsLen + fieldsPad + (int)bodyLen);
-        var full = new byte[16 + restLen];
-        Buffer.BlockCopy(fixedHeader, 0, full, 0, 16);
-        if (restLen > 0 && !ReadExact(stream, full, 16, restLen)) return null;
-
+        byte[] full = AllocateMessage(fixedHeader);
+        if (full.Length > 16 && !ReadExact(stream, full, 16, full.Length - 16)) return null;
         return Decode(full);
+    }
+
+    public static async ValueTask<LinuxDBusMessage> ReadMessageAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        var header = new byte[16];
+        await stream.ReadExactlyAsync(header, cancellationToken).ConfigureAwait(false);
+        byte[] full = AllocateMessage(header);
+        await stream.ReadExactlyAsync(full.AsMemory(16), cancellationToken).ConfigureAwait(false);
+        return Decode(full);
+    }
+
+    static byte[] AllocateMessage(byte[] header)
+    {
+        bool bigEndian = header[0] == (byte)'B';
+        if (!bigEndian && header[0] != (byte)'l')
+            throw new LinuxDBusException($"Invalid D-Bus endianness byte 0x{header[0]:X2}.");
+
+        uint bodyLen = ReadUInt32(header, 4, bigEndian);
+        uint fieldsLen = ReadUInt32(header, 12, bigEndian);
+        long length = 16 + ((fieldsLen + 7L) & ~7L) + bodyLen;
+        if (length > 128 * 1024 * 1024) throw new LinuxDBusException("D-Bus message exceeds 128 MiB.");
+        var full = new byte[(int)length];
+        Buffer.BlockCopy(header, 0, full, 0, 16);
+        return full;
     }
 
     public static LinuxDBusMessage Decode(byte[] buffer)
@@ -683,7 +691,7 @@ internal static class LinuxDBusTransport
         }
     }
 
-    public static LinuxDBusClient? TryConnectSessionBus()
+    public static LinuxDBusClient? TryConnectSessionBus(int timeoutMilliseconds = Timeout.Infinite)
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return null;
         LinuxDBusClient? client = null;
@@ -696,6 +704,7 @@ internal static class LinuxDBusTransport
             if (stream is null) return null;
 
             client = new LinuxDBusClient(stream);
+            if (timeoutMilliseconds > 0) stream.ReadTimeout = stream.WriteTimeout = timeoutMilliseconds;
             client.Authenticate(uid);
             client.Hello();
             var ready = client;
@@ -773,6 +782,13 @@ internal sealed class LinuxDBusClient : IDisposable
     {
         SendCallNoReply("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch",
             LinuxDBusValue.String(matchRule));
+    }
+
+    /// <summary>仅供独占连接顺序读取；与 StartReader 互斥，不为等待用户操作的请求常驻读线程。</summary>
+    public ValueTask<LinuxDBusMessage> ReadMessageAsync(CancellationToken cancellationToken)
+    {
+        if (_readerThread is not null) throw new InvalidOperationException("D-Bus reader already running.");
+        return LinuxDBusWire.ReadMessageAsync(_stream, cancellationToken);
     }
 
     public void StartReader(Action<LinuxDBusMessage> onIncoming)

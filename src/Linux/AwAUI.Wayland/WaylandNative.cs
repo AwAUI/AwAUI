@@ -428,6 +428,11 @@ internal static unsafe class WaylandNative
     public const uint WP_VIEWPORT_SET_SOURCE = 1;
     public const uint WP_VIEWPORT_SET_DESTINATION = 2;
 
+    // xdg-foreign-unstable-v2
+    public const uint ZXDG_EXPORTER_V2_DESTROY = 0;
+    public const uint ZXDG_EXPORTER_V2_EXPORT_TOPLEVEL = 1;
+    public const uint ZXDG_EXPORTED_V2_DESTROY = 0;
+
     // xdg_activation_v1
     public const uint XDG_ACTIVATION_V1_DESTROY = 0;
     public const uint XDG_ACTIVATION_V1_GET_ACTIVATION_TOKEN = 1;
@@ -633,6 +638,8 @@ internal static unsafe class WlProtocols
     public static readonly WlInterface* WpViewport;
     public static readonly WlInterface* ZwpTextInputManagerV3;
     public static readonly WlInterface* ZwpTextInputV3;
+    public static readonly WlInterface* ZxdgExporterV2;
+    public static readonly WlInterface* ZxdgExportedV2;
     public static readonly WlInterface* XdgActivationV1;
     public static readonly WlInterface* XdgActivationTokenV1;
     public static readonly WlInterface* ZwpPointerGesturesV1;
@@ -678,6 +685,8 @@ internal static unsafe class WlProtocols
         WpViewport = AllocInterface("wp_viewport", 1);
         ZwpTextInputManagerV3 = AllocInterface("zwp_text_input_manager_v3", 1);
         ZwpTextInputV3 = AllocInterface("zwp_text_input_v3", 1);
+        ZxdgExporterV2 = AllocInterface("zxdg_exporter_v2", 1);
+        ZxdgExportedV2 = AllocInterface("zxdg_exported_v2", 1);
         XdgActivationV1 = AllocInterface("xdg_activation_v1", 1);
         XdgActivationTokenV1 = AllocInterface("xdg_activation_token_v1", 1);
         ZwpPointerGesturesV1 = AllocInterface("zwp_pointer_gestures_v1", 3);
@@ -906,6 +915,12 @@ internal static unsafe class WlProtocols
             ("destroy", "", null),
             ("set_source", "ffff", null),
             ("set_destination", "ii", null));
+
+        SetMethods(ZxdgExporterV2,
+            ("destroy", "", null),
+            ("export_toplevel", "no", new[] { ZxdgExportedV2, WlSurface }));
+        SetMethods(ZxdgExportedV2, ("destroy", "", null));
+        SetEvents(ZxdgExportedV2, ("handle", "s", null));
 
         SetMethods(XdgActivationV1,
             ("destroy", "", null),

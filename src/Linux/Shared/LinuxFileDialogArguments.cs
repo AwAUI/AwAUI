@@ -2,12 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using AwAUI.Platform;
 
-namespace AwAUI.X11;
+namespace AwAUI.Linux.Shared;
 
 /// <summary>文件对话框类型。</summary>
-internal enum X11FileDialogKind
+internal enum LinuxFileDialogKind
 {
     Open,
     Save,
@@ -15,9 +17,9 @@ internal enum X11FileDialogKind
 }
 
 /// <summary>一个外部对话框命令：可执行文件与逐个参数（不经过 shell）。</summary>
-internal sealed class X11FileDialogCommand
+internal sealed class LinuxFileDialogCommand
 {
-    public X11FileDialogCommand(string fileName, IReadOnlyList<string> arguments)
+    public LinuxFileDialogCommand(string fileName, IReadOnlyList<string> arguments)
     {
         FileName = fileName;
         Arguments = arguments;
@@ -31,14 +33,14 @@ internal sealed class X11FileDialogCommand
 /// 把 <see cref="FilePickerOptions"/> 转换为 zenity / kdialog 的参数（纯逻辑），并解析它们的输出。
 /// 过滤器名称与模式里的控制字符、zenity 的分隔符 <c>|</c> 与 kdialog 的括号会被去掉，避免改变命令的语义。
 /// </summary>
-internal static class X11FileDialogArguments
+internal static class LinuxFileDialogArguments
 {
     /// <summary>读取对话框输出的上限（字符）。</summary>
     public const int MaxOutputLength = 1 << 20;
 
     static readonly char[] WhitespaceChars = { ' ', '\t' };
 
-    public static X11FileDialogCommand Build(string tool, X11FileDialogKind kind, FilePickerOptions options)
+    public static LinuxFileDialogCommand Build(string tool, LinuxFileDialogKind kind, FilePickerOptions options)
     {
         if (options is null) throw new ArgumentNullException(nameof(options));
         if (string.Equals(tool, "zenity", StringComparison.Ordinal)) return BuildZenity(kind, options);
@@ -46,43 +48,45 @@ internal static class X11FileDialogArguments
         throw new ArgumentException($"Unsupported dialog tool '{tool}'.", nameof(tool));
     }
 
-    static X11FileDialogCommand BuildZenity(X11FileDialogKind kind, FilePickerOptions options)
+    static LinuxFileDialogCommand BuildZenity(LinuxFileDialogKind kind, FilePickerOptions options)
     {
         var args = new List<string> { "--file-selection" };
         switch (kind)
         {
-            case X11FileDialogKind.Open:
+            case LinuxFileDialogKind.Open:
                 if (options.AllowMultiple)
                 {
-                    // zenity 多选时用默认的 '|' 分隔（ParseOutput 同时接受 '|' 与换行）
+                    // 两个工具都按行输出，文件名本身可以包含 "|"。
                     args.Add("--multiple");
+                    args.Add("--separator=\n");
                 }
                 break;
-            case X11FileDialogKind.Save:
+            case LinuxFileDialogKind.Save:
                 args.Add("--save");
-                if (IsSafeFileName(options.SuggestedFileName))
-                    args.Add("--filename=" + options.SuggestedFileName);
+                if (SuggestedName(options) is { } name)
+                    args.Add("--filename=" + name);
                 break;
-            case X11FileDialogKind.Folder:
+            case LinuxFileDialogKind.Folder:
                 args.Add("--directory");
                 break;
         }
         AddTitle(args, options.Title);
+        if (kind == LinuxFileDialogKind.Folder) return new LinuxFileDialogCommand("zenity", args);
         foreach (var filter in options.FileTypes)
         {
             string pattern = ZenityPatterns(filter);
             if (pattern.Length == 0) continue;
             args.Add("--file-filter=" + SanitizeName(filter.Name) + " | " + pattern);
         }
-        return new X11FileDialogCommand("zenity", args);
+        return new LinuxFileDialogCommand("zenity", args);
     }
 
-    static X11FileDialogCommand BuildKdialog(X11FileDialogKind kind, FilePickerOptions options)
+    static LinuxFileDialogCommand BuildKdialog(LinuxFileDialogKind kind, FilePickerOptions options)
     {
         var args = new List<string>();
         switch (kind)
         {
-            case X11FileDialogKind.Open:
+            case LinuxFileDialogKind.Open:
                 args.Add("--getopenfilename");
                 args.Add(".");
                 AddKdialogFilters(args, options);
@@ -92,18 +96,18 @@ internal static class X11FileDialogArguments
                     args.Add("--separate-output");
                 }
                 break;
-            case X11FileDialogKind.Save:
+            case LinuxFileDialogKind.Save:
                 args.Add("--getsavefilename");
-                args.Add(IsSafeFileName(options.SuggestedFileName) ? "./" + options.SuggestedFileName : ".");
+                args.Add(SuggestedName(options) is { } name ? "./" + name : ".");
                 AddKdialogFilters(args, options);
                 break;
-            case X11FileDialogKind.Folder:
+            case LinuxFileDialogKind.Folder:
                 args.Add("--getexistingdirectory");
                 args.Add(".");
                 break;
         }
         AddTitle(args, options.Title);
-        return new X11FileDialogCommand("kdialog", args);
+        return new LinuxFileDialogCommand("kdialog", args);
     }
 
     static void AddKdialogFilters(List<string> args, FilePickerOptions options)
@@ -169,22 +173,22 @@ internal static class X11FileDialogArguments
         return clean;
     }
 
-    /// <summary>解析对话框输出：按换行、回车或 zenity 的 <c>|</c> 分隔；去掉空项，限制数量。</summary>
+    /// <summary>两个工具均配置为按行输出。保留文件名首尾的空格，不接受可能被截断的路径。</summary>
     public static IReadOnlyList<string> ParseOutput(string? output, bool allowMultiple, int maxItems = 1024)
     {
         var result = new List<string>();
         if (string.IsNullOrEmpty(output) || maxItems <= 0) return result;
         string source = output!;
-        if (source.Length > MaxOutputLength) source = source.Substring(0, MaxOutputLength);
+        if (source.Length > MaxOutputLength) return result;
         int start = 0;
         for (int i = 0; i <= source.Length; i++)
         {
             bool end = i == source.Length;
             char c = end ? '\0' : source[i];
-            if (!end && c != '\n' && c != '\r' && c != '|') continue;
+            if (!end && c != '\n' && c != '\r') continue;
             if (i > start)
             {
-                string item = source.Substring(start, i - start).Trim();
+                string item = source.Substring(start, i - start);
                 if (item.Length > 0)
                 {
                     result.Add(item);
@@ -200,7 +204,7 @@ internal static class X11FileDialogArguments
     /// 从文本读取最多 <paramref name="maxChars"/> 个字符（防止对话框输出无界增长）。
     /// 到达上限后继续读取并丢弃剩余内容，避免子进程因管道写满而阻塞。
     /// </summary>
-    public static string ReadCapped(TextReader reader, int maxChars)
+    public static async Task<string> ReadCappedAsync(TextReader reader, int maxChars, CancellationToken cancellationToken = default)
     {
         if (reader is null) throw new ArgumentNullException(nameof(reader));
         if (maxChars <= 0) maxChars = 0;
@@ -208,13 +212,26 @@ internal static class X11FileDialogArguments
         var buffer = new char[4096];
         while (true)
         {
-            int n = reader.Read(buffer, 0, buffer.Length);
+            int n = await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
             if (n <= 0) break;
             if (sb.Length >= maxChars) continue;
             int take = Math.Min(n, maxChars - sb.Length);
             sb.Append(buffer, 0, take);
         }
         return sb.ToString();
+    }
+
+    public static string? SuggestedName(FilePickerOptions options)
+    {
+        string? name = options.SuggestedFileName;
+        if (!IsSafeFileName(name)) return null;
+        string? extension = options.DefaultExtension?.TrimStart('.');
+        if (!Path.HasExtension(name) && IsSafeFileName(extension))
+        {
+            string withExtension = name + "." + extension;
+            if (IsSafeFileName(withExtension)) return withExtension;
+        }
+        return name;
     }
 
     static bool IsSafeFileName(string? name)
@@ -228,7 +245,7 @@ internal static class X11FileDialogArguments
         return value != "." && value != "..";
     }
 
-    static string StripControl(string text)
+    public static string StripControl(string text)
     {
         var sb = new StringBuilder(text.Length);
         foreach (var c in text)

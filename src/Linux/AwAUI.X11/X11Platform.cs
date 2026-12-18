@@ -34,7 +34,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     X11Clipboard? _clipboard;
     X11SettingsPreference? _preferences;
     X11Screens? _screens;
-    X11StorageProvider? _storageProvider;
+    LinuxStorageProvider? _storageProvider;
     X11Launcher? _launcher;
     X11TrayIconProvider? _trayProvider;
     X11Input2Devices? _input2Devices;
@@ -244,8 +244,8 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     /// <summary>显示器集合（平台线程上创建；布局变化时触发 <see cref="Screens.Changed"/>）。</summary>
     public override Screens Screens => _screens!;
 
-    /// <summary>文件与目录选择器（zenity / kdialog；都没有时为 null 语义的空结果）。</summary>
-    public override StorageProvider StorageProvider => _storageProvider ??= new X11StorageProvider();
+    /// <summary>文件与目录选择器。优先使用桌面 portal，不可用时回退到 zenity / kdialog。</summary>
+    public override StorageProvider StorageProvider => _storageProvider ??= new LinuxStorageProvider();
 
     /// <summary>用默认程序打开 URI / 文件（xdg-open）。</summary>
     public override Launcher Launcher => _launcher ??= new X11Launcher();
@@ -943,6 +943,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         _hotKeys = null;
         _trayProvider?.Dispose();
         _trayProvider = null;
+        _storageProvider?.Dispose();
         _notifications?.Dispose();
         _notifications = null;
         foreach (var source in _dragSources.ToArray()) source.Dispose();
