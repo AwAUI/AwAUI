@@ -1,0 +1,28 @@
+<Project>
+  <!--
+    从输出中去掉非目标平台独有的包程序集（AwAUIDesktopTargetOS 来自 AwAUI.Desktop.props：RID 优先，否则为构建机 OS）。
+    只去掉运行时资产（复制到输出、写进 deps.json、交给 NativeAOT 的那部分），编译引用保持不变。
+    这些程序集只被各自平台包注入的启动钩子引用，而非目标平台的钩子不会注入，所以运行时不会加载它们。
+    AwAUIDesktopTargetOS=All 时不做任何去除。
+
+    列表必须是「只属于该平台」的包：PackagingTests 会根据平台包的依赖闭包校验它。
+  -->
+  <Target Name="_AwAUIDesktopRemoveOtherPlatformAssets"
+          AfterTargets="ResolvePackageAssets"
+          Condition="'$(AwAUIDesktopTargetOS)' != 'All'">
+    <ItemGroup>
+      <_AwAUIDesktopForeignPackage Include="AwAUI.Desktop.Windows;AwAUI.Win32;AwAUI.Rhi.D3D11"
+                                   Condition="'$(AwAUIDesktopTargetOS)' != 'Windows'" />
+      <_AwAUIDesktopForeignPackage Include="AwAUI.Desktop.macOS;AwAUI.MacOS;AwAUI.Rhi.Metal"
+                                   Condition="'$(AwAUIDesktopTargetOS)' != 'macOS'" />
+      <_AwAUIDesktopForeignPackage Include="AwAUI.Desktop.Linux;AwAUI.X11;AwAUI.Wayland;AwAUI.Rhi.Gles;AwAUI.Rhi.Vulkan"
+                                   Condition="'$(AwAUIDesktopTargetOS)' != 'Linux'" />
+      <_AwAUIDesktopForeignPackage NuGetPackageId="%(Identity)" />
+
+      <RuntimeCopyLocalItems Remove="@(_AwAUIDesktopForeignPackage)" MatchOnMetadata="NuGetPackageId" MatchOnMetadataOptions="CaseInsensitive" />
+      <RuntimeTargetsCopyLocalItems Remove="@(_AwAUIDesktopForeignPackage)" MatchOnMetadata="NuGetPackageId" MatchOnMetadataOptions="CaseInsensitive" />
+      <NativeCopyLocalItems Remove="@(_AwAUIDesktopForeignPackage)" MatchOnMetadata="NuGetPackageId" MatchOnMetadataOptions="CaseInsensitive" />
+      <ResourceCopyLocalItems Remove="@(_AwAUIDesktopForeignPackage)" MatchOnMetadata="NuGetPackageId" MatchOnMetadataOptions="CaseInsensitive" />
+    </ItemGroup>
+  </Target>
+</Project>

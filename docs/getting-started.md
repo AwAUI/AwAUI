@@ -23,6 +23,18 @@ dotnet run
 | `awaui-mvvm` | MVVM（`AwAUI.Mvvm`） |
 | `awaui-cross` | 桌面、浏览器、iOS、Android、HarmonyOS 多端共享 |
 
+### 手动引用
+
+不用模板时，桌面应用只需要引用一个包：
+
+```xml
+<PackageReference Include="AwAUI.Desktop.App" Version="x.y.z" />
+<!-- 使用 .awaui 标记时再加 -->
+<PackageReference Include="AwAUI.Markup" Version="x.y.z" />
+```
+
+`AwAUI.Desktop.App` 包含 AwAUI 运行时、标准控件、Fluent 主题和 Windows / macOS / Linux 三个后端。构建时按目标平台只保留一个后端：有 `-r <RID>` 时按 RID，没有时按构建机的 OS。`AwAUI.Desktop.Windows / macOS / Linux` 仍然可以单独引用，只需要某个平台时用它们。
+
 ## 2. 最小程序
 
 单窗口应用不需要写 `Application` 子类，把根组件交给 `Run<TRoot>` 就行：
@@ -71,7 +83,7 @@ sealed class HelloApp : Application
 
 | 装配项 | 默认 | 怎么改 |
 |---|---|---|
-| 平台 | 按当前 OS 自动选择（由 `AwAUI.Desktop.Windows / macOS / Linux` 包注册） | `UsePlatform(...)`（自定义平台、无窗口测试） |
+| 平台 | 按当前 OS 自动选择（由 `AwAUI.Desktop.App` 带的平台后端注册） | `UsePlatform(...)`（自定义平台、无窗口测试） |
 | 渲染 | GPU：Windows 用 Direct3D 11，macOS 用 Metal，Linux 用 OpenGL ES（`AWAUI_RENDERER=vulkan` 选 Vulkan）。设备不可用时自动回退软件渲染 | `--software` 参数、`AWAUI_RENDERER=software` 环境变量，或代码里 `UseSoftwareRenderer()` |
 | 文本 | 系统字体 + 默认整形器 | `ConfigureFonts(...)` 追加字体，`UseTextEngine(...)` 整体替换 |
 | 主题 | Fluent。Shadcn 在 `ShadcnTheme.Register()` 时自动接管 | `AppTheme.Use(AppTheme.None)` 不要任何内置主题 |
@@ -150,6 +162,8 @@ dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true -
 ```
 
 Windows 用 `win-x64` / `win-arm64`，Linux 用 `linux-x64` / `linux-arm64`。
+
+指定 RID 时输出里只有该平台的后端程序集（例如 `-r linux-x64` 不会带 macOS 的 Metal 与 Cocoa 后端）。不带 RID 构建时按构建机 OS 选择；要发布一份在三个平台都能运行的框架依赖版本，加 `-p:AwAUIDesktopTargetOS=All` 保留全部后端。
 
 ## 下一步
 

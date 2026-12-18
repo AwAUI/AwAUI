@@ -125,17 +125,16 @@ public class NewProjectCommandTests
 
         Assert.DoesNotContain("AwAUI.Markup.Compiler", csproj, System.StringComparison.Ordinal);
 
-        // 必须引用已发布的聚合包与标记编译器。
-        Assert.Contains("Include=\"AwAUI\" Version=", csproj, System.StringComparison.Ordinal);
+        // 必须引用已发布的桌面入口包与标记编译器。
+        Assert.Contains("Include=\"AwAUI.Desktop.App\" Version=", csproj, System.StringComparison.Ordinal);
         Assert.Contains("Include=\"AwAUI.Markup\" Version=", csproj, System.StringComparison.Ordinal);
 
-        // 平台元包按 RuntimeIdentifier 或构建机操作系统选择，无需手写 PlatformFactory。
-        Assert.Contains("IsOSPlatform('Windows')", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("IsOSPlatform('OSX')", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("IsOSPlatform('Linux')", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("Include=\"AwAUI.Desktop.Windows\" Version=", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("Include=\"AwAUI.Desktop.macOS\" Version=", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("Include=\"AwAUI.Desktop.Linux\" Version=", csproj, System.StringComparison.Ordinal);
+        // 入口包在构建时按 RuntimeIdentifier 或构建机操作系统选择平台，模板不再手写 OS 判断与三个平台包引用。
+        Assert.DoesNotContain("IsOSPlatform", csproj, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("AwAUIDesktopRuntime", csproj, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("Include=\"AwAUI.Desktop.Windows\"", csproj, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("Include=\"AwAUI.Desktop.macOS\"", csproj, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("Include=\"AwAUI.Desktop.Linux\"", csproj, System.StringComparison.Ordinal);
 
         string program = File.ReadAllText(Path.Combine(project, "Program.cs"));
         Assert.Contains("AwAUI.Desktop", program, System.StringComparison.Ordinal);
