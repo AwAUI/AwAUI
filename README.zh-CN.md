@@ -19,6 +19,36 @@
 |---|
 | ![AwAUI ControlCatalog DataGrid](docs/images/showcase-controls.png) |
 
+## 快速开始
+
+```sh
+dotnet new install AwAUI.Templates
+dotnet new awaui-app -n MyApp
+cd MyApp
+dotnet run
+```
+
+组合根只有一行。平台、GPU 渲染（不可用时自动回退软件渲染）、文本引擎和 Fluent 主题都是默认值，只有想改的时候才调用对应的 `Use*` 方法：
+
+```csharp
+using AwAUI;
+using AwAUI.Desktop;
+using AwAUI.UI;
+
+return AwAppBuilder.Create().Run<HelloApp>(args);
+
+sealed class HelloApp : Application
+{
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (Lifetime is DesktopApplicationLifetime desktop)
+            desktop.MainWindow = new Window(new WindowOptions { Title = "Hello" }) { Content = new MainPage() };
+    }
+}
+```
+
+`--software` 强制软件渲染，`--devtools` 启动时打开 DevTools 面板，两者都由框架解析。默认值和覆盖方式见[入门](docs/getting-started.md)；文件选择器、剪贴板、打开链接、通知等见[平台服务参考](docs/platform-services.md)。
+
 ## 已经可以用的部分
 
 | 程序集 | 内容 |
@@ -66,7 +96,7 @@ dotnet test AwAUI.slnx
 
 ```sh
 dotnet run --project samples/HelloWorld                                         # 最小桌面窗口
-dotnet run --project samples/ShadcnGallery/ShadcnGallery.Desktop -- --gpu       # GPU 加速运行 Shadcn 总览
+dotnet run --project samples/ShadcnGallery/ShadcnGallery.Desktop                # Shadcn 总览（默认 GPU；加 -- --software 对比软件渲染）
 dotnet run --project samples/_tools/SamplePreview -- --app WorkspaceApp --out preview.png
 
 # NativeAOT 单文件发布
