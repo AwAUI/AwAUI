@@ -1294,7 +1294,8 @@ internal static class LinuxDBusTransport
             client = new LinuxDBusClient(stream);
             if (timeoutMilliseconds > 0) stream.ReadTimeout = stream.WriteTimeout = timeoutMilliseconds;
             client.Authenticate(GetUid().ToString(CultureInfo.InvariantCulture));
-            client.Hello();
+            // 没有保留的读超时时，Hello 仍以默认超时为界，避免卡死在不应答的总线上
+            client.Hello(timeoutMilliseconds > 0 ? 0 : LinuxDBusClient.DefaultTimeoutMs);
             var ready = client;
             client = null;
             return ready;

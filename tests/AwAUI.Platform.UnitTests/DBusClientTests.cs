@@ -3,7 +3,7 @@ using System.IO;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
-using AwAUI.X11;
+using AwAUI.Linux.Shared;
 
 namespace AwAUI.Platform.UnitTests;
 
@@ -31,8 +31,8 @@ public class DBusClientTests
         using var serverReady = new ManualResetEventSlim(false);
         using var clientSignal = new ManualResetEventSlim(false);
         using var serverGotSignal = new ManualResetEventSlim(false);
-        DBusMessage? pushed = null;
-        DBusMessage? lastMessage = null;
+        LinuxDBusMessage? pushed = null;
+        LinuxDBusMessage? lastMessage = null;
         int messageCount = 0;
 
         var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -64,34 +64,34 @@ public class DBusClientTests
                 var begin = ReadLine(stream);
                 if (begin != "BEGIN") throw new InvalidOperationException("Unexpected auth command: " + begin);
 
-                var hello = DBusMessageStream.Read(stream);
+                var hello = LinuxDBusWire.ReadMessage(stream)!;
                 if (hello.Member != "Hello") throw new InvalidOperationException("Expected Hello.");
-                var helloReply = DBusMessage.MethodReturn(hello.Serial, DBusValue.String(":1.42"));
+                var helloReply = LinuxDBusMessage.MethodReturn(hello.Serial, LinuxDBusValue.String(":1.42"));
                 helloReply.Serial = 1;
                 WriteMessage(stream, helloReply);
 
-                var getAddress = DBusMessageStream.Read(stream);
+                var getAddress = LinuxDBusWire.ReadMessage(stream)!;
                 if (getAddress.Member != "GetAddress") throw new InvalidOperationException("Expected GetAddress.");
-                var addressReply = DBusMessage.MethodReturn(getAddress.Serial,
-                    DBusValue.String("unix:path=/tmp/fake-at-spi-bus,guid=deadbeef"));
+                var addressReply = LinuxDBusMessage.MethodReturn(getAddress.Serial,
+                    LinuxDBusValue.String("unix:path=/tmp/fake-at-spi-bus,guid=deadbeef"));
                 addressReply.Serial = 2;
                 WriteMessage(stream, addressReply);
 
-                var addMatch = DBusMessageStream.Read(stream);
+                var addMatch = LinuxDBusWire.ReadMessage(stream)!;
                 if (addMatch.Member != "AddMatch") throw new InvalidOperationException("Expected AddMatch.");
-                var matchReply = DBusMessage.MethodReturn(addMatch.Serial);
+                var matchReply = LinuxDBusMessage.MethodReturn(addMatch.Serial);
                 matchReply.Serial = 4;
                 WriteMessage(stream, matchReply);
                 serverReady.Set();
 
-                var signal = DBusMessage.Signal("/org/a11y/atspi/accessible/n1",
+                var signal = LinuxDBusMessage.Signal("/org/a11y/atspi/accessible/n1",
                     "org.a11y.atspi.Event.Object", "StateChanged",
-                    DBusValue.String("focused"), DBusValue.Int32(0), DBusValue.Int32(0),
-                    DBusValue.Variant(DBusValue.Int32(1)), DBusValue.EmptyArray("{sv}"));
+                    LinuxDBusValue.String("focused"), LinuxDBusValue.Int32(0), LinuxDBusValue.Int32(0),
+                    LinuxDBusValue.Variant(LinuxDBusValue.Int32(1)), LinuxDBusValue.EmptyArray("{sv}"));
                 signal.Serial = 3;
                 WriteMessage(stream, signal);
 
-                var emitted = DBusMessageStream.Read(stream);
+                var emitted = LinuxDBusWire.ReadMessage(stream)!;
                 receivedMember = emitted.Member;
                 if (emitted.Body.Count > 0) receivedSignalBody = emitted.Body[0].AsString();
                 serverGotSignal.Set();
@@ -110,7 +110,7 @@ public class DBusClientTests
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             socket.Connect(new UnixDomainSocketEndPoint(path));
             using var stream = new NetworkStream(socket, ownsSocket: false);
-            using var client = new DBusClient(stream);
+            using var client = new LinuxDBusClient(stream);
 
             client.Authenticate("1000");
             Assert.Equal(":1.42", client.Hello());
@@ -121,7 +121,7 @@ public class DBusClientTests
             {
                 lastMessage = message;
                 Interlocked.Increment(ref messageCount);
-                if (message.Type == DBusMessageType.Signal && message.Member == "StateChanged")
+                if (message.Type == LinuxDBusMessageType.Signal && message.Member == "StateChanged")
                 {
                     pushed = message;
                     clientSignal.Set();
@@ -137,11 +137,11 @@ public class DBusClientTests
             Assert.NotNull(pushed);
             Assert.Equal("focused", pushed!.Body[0].AsString());
             Assert.Equal(0, pushed.Body[1].AsInt32());
-            Assert.Equal(1, pushed.Body[3].VariantValue!.AsInt32());
+            Assert.Equal(1, pushed.Body[3].Inner!.AsInt32());
 
             client.EmitSignal("/org/a11y/atspi/accessible/n1", "org.a11y.atspi.Event.Object", "PropertyChange",
-                DBusValue.String("accessible-name"), DBusValue.Int32(0),
-                DBusValue.Variant(DBusValue.String("Hello")), DBusValue.EmptyArray("{sv}"));
+                LinuxDBusValue.String("accessible-name"), LinuxDBusValue.Int32(0),
+                LinuxDBusValue.Variant(LinuxDBusValue.String("Hello")), LinuxDBusValue.EmptyArray("{sv}"));
 
             Assert.True(serverGotSignal.Wait(5000), "The fake bus did not receive the outbound signal.");
             Assert.Equal("PropertyChange", receivedMember);
@@ -186,8 +186,8 @@ public class DBusClientTests
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             socket.Connect(new UnixDomainSocketEndPoint(path));
             using var stream = new NetworkStream(socket, ownsSocket: false);
-            using var client = new DBusClient(stream);
-            Assert.Throws<DBusAuthException>(() => client.Authenticate("1000"));
+            using var client = new LinuxDBusClient(stream);
+            Assert.Throws<LinuxDBusAuthException>(() => client.Authenticate("1000"));
         }
         finally
         {
@@ -205,9 +205,9 @@ public class DBusClientTests
         stream.Flush();
     }
 
-    static void WriteMessage(Stream stream, DBusMessage message)
+    static void WriteMessage(Stream stream, LinuxDBusMessage message)
     {
-        byte[] bytes = DBusMessageCodec.Encode(message);
+        byte[] bytes = LinuxDBusWire.Encode(message);
         stream.Write(bytes, 0, bytes.Length);
         stream.Flush();
     }

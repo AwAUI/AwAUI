@@ -11,6 +11,7 @@
     <Compile Include="../../src/Windows/AwAUI.Win32/Input/**/*.cs" Link="Platforms/Win32/%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="../../src/Linux/AwAUI.Linux.Gtk/Input/**/*.cs" Link="Platforms/Gtk/%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="../../src/Linux/AwAUI.X11/Input/**/*.cs" Link="Platforms/X11/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../../src/Linux/Shared/LinuxDBusCore.cs" Link="Platforms/Linux/LinuxDBusCore.cs" />
     <Compile Include="../../src/Linux/Shared/LinuxFileDialogArguments.cs" Link="Platforms/Linux/LinuxFileDialogArguments.cs" />
     <Compile Include="../../src/Linux/Shared/LinuxStoragePath.cs" Link="Platforms/Linux/LinuxStoragePath.cs" />
     <Compile Include="../../src/Linux/Shared/LinuxLaunchRules.cs" Link="Platforms/Linux/LinuxLaunchRules.cs" />

@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Text;
+using AwAUI.Linux.Shared;
 
 namespace AwAUI.X11;
 
@@ -206,13 +206,7 @@ internal static class X11AccessibilityIntrospection
         => s_replySignatures.TryGetValue(Key(iface ?? "", member ?? ""), out string? signature) ? signature : null;
 
     /// <summary>拼出回复体的 D-Bus 签名（多个出参按顺序拼接，无出参为空串）。</summary>
-    public static string BodySignature(IReadOnlyList<DBusValue> body)
-    {
-        if (body.Count == 0) return "";
-        var builder = new StringBuilder();
-        for (int i = 0; i < body.Count; i++) builder.Append(body[i].Signature);
-        return builder.ToString();
-    }
+    public static string BodySignature(IReadOnlyList<LinuxDBusValue> body) => LinuxDBusSignature.Of(body);
 
     /// <summary>运行期校验：处理器实际回复的签名必须与内省 XML 声明一致。</summary>
     public static void EnsureReplySignature(string? iface, string? member, string actual)
