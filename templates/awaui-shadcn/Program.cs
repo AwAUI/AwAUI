@@ -1,4 +1,3 @@
-using System;
 using AwAUI;
 using AwAUI.Desktop;
 //#if (IncludeDevTools)
@@ -12,26 +11,13 @@ namespace AwAUIShadcnApp;
 
 public static class Program
 {
-    public static int Main(string[] args)
-    {
-        bool preferGpu = Array.IndexOf(args, "--software") < 0;
+    public static int Main(string[] args) =>
+        AwAppBuilder.Create()
 //#if (IncludeDevTools)
-        bool openDevTools = Array.IndexOf(args, "--devtools") >= 0;
-//#endif
-
-        return AwAppBuilder.Create()
-            .UsePlatformDetect()
-            .UseGpuRenderer(preferGpu)
-            .UseDefaultTextEngine()
-//#if (IncludeDevTools)
-            .ConfigureHost((host, ctx) =>
-            {
-                var panel = DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
-                if (openDevTools) panel.Open();
-            })
+            // F12 拾取元素，Ctrl+Shift+I / Cmd+Option+I 开关面板；启动参数 --devtools 直接打开
+            .ConfigureHost((host, ctx) => DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine))
 //#endif
             .Run<ShadcnApp>(args);
-    }
 }
 
 public sealed class ShadcnApp : Application

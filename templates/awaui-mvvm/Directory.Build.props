@@ -1,52 +1,17 @@
 <Project>
   <!--
-    NativeAOT defaults for AwAUI desktop templates.
+    NativeAOT switch for AwAUI desktop templates.
 
     The awaui package AOT option passes NativeAot=true as a project-level switch instead of
     PublishAot=true, because global PublishAot propagates into netstandard2.0
     source-generator projects and fails with NETSDK1207.
+
+    The mapping lives here rather than only in the AwAUI.Desktop package because restore must see
+    PublishAot=true to download the NativeAOT compiler, and package props are not imported yet
+    during the first restore. Everything else (the SizeOptimized preset, diagnostics off outside
+    Debug, AwAUIGpuRenderer) comes from the AwAUI.Desktop package's buildTransitive props.
   -->
   <PropertyGroup>
     <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true'">true</PublishAot>
   </PropertyGroup>
-
-  <!-- Size-optimized NativeAOT preset. -->
-  <PropertyGroup Condition="'$(PublishAot)' == 'true' and '$(SizeOptimized)' == 'true'">
-    <StripSymbols Condition="'$(StripSymbols)' == ''">true</StripSymbols>
-    <DebugType Condition="'$(DebugType)' == ''">None</DebugType>
-    <DebugSymbols Condition="'$(DebugSymbols)' == ''">false</DebugSymbols>
-    <InvariantGlobalization Condition="'$(InvariantGlobalization)' == ''">true</InvariantGlobalization>
-    <InvariantTimezone Condition="'$(InvariantTimezone)' == ''">true</InvariantTimezone>
-    <OptimizationPreference Condition="'$(OptimizationPreference)' == ''">Speed</OptimizationPreference>
-    <StackTraceSupport Condition="'$(StackTraceSupport)' == ''">false</StackTraceSupport>
-    <UseSystemResourceKeys Condition="'$(UseSystemResourceKeys)' == ''">true</UseSystemResourceKeys>
-    <IlcFoldIdenticalMethodBodies Condition="'$(IlcFoldIdenticalMethodBodies)' == ''">all</IlcFoldIdenticalMethodBodies>
-    <IlcGenerateCompleteTypeMetadata Condition="'$(IlcGenerateCompleteTypeMetadata)' == ''">false</IlcGenerateCompleteTypeMetadata>
-    <EventSourceSupport Condition="'$(EventSourceSupport)' == ''">false</EventSourceSupport>
-    <MetricsSupport Condition="'$(MetricsSupport)' == ''">false</MetricsSupport>
-    <StartupHookSupport Condition="'$(StartupHookSupport)' == ''">false</StartupHookSupport>
-  </PropertyGroup>
-
-  <ItemGroup Condition="'$(PublishAot)' == 'true' and '$(SizeOptimized)' == 'true'">
-    <RuntimeHostConfigurationOption Include="AwAUI.Diagnostics.Enabled"
-                                    Value="false"
-                                    Trim="true"
-                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Diagnostics.Enabled')))" />
-    <RuntimeHostConfigurationOption Include="AwAUI.UI.HotReload.Enabled"
-                                    Value="false"
-                                    Trim="true"
-                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.UI.HotReload.Enabled')))" />
-    <RuntimeHostConfigurationOption Include="AwAUI.UI.DesignMode.Enabled"
-                                    Value="false"
-                                    Trim="true"
-                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.UI.DesignMode.Enabled')))" />
-    <RuntimeHostConfigurationOption Include="AwAUI.Render.AllowForcedSimdTier"
-                                    Value="false"
-                                    Trim="true"
-                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Render.AllowForcedSimdTier')))" />
-    <RuntimeHostConfigurationOption Include="AwAUI.Rhi.Metal.RuntimeShaderCompilation.Enabled"
-                                    Value="false"
-                                    Trim="true"
-                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Rhi.Metal.RuntimeShaderCompilation.Enabled')))" />
-  </ItemGroup>
 </Project>

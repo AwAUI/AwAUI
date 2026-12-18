@@ -16,11 +16,11 @@ internal static class Program
 {
     public static int Main(string[] args)
     {
-        bool preferGpu = Array.IndexOf(args, "--software") < 0;
         var platform = DesktopPlatform.Create();
         try
         {
-            using var backend = DesktopPlatform.CreateRenderer(preferGpu);
+            // 优先 GPU；--software 或 AWAUI_RENDERER=software 时由 CreateRenderer 自己选择软件后端
+            using var backend = DesktopPlatform.CreateRenderer(preferGpu: true);
             backend.Degraded += message => Console.Error.WriteLine("[renderer] " + message);
 
             var window = platform.CreateWindow(new WindowOptions

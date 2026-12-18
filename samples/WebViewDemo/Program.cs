@@ -16,21 +16,17 @@ internal static class Program
     static int Main(string[] args)
     {
         bool smokeMode = Array.IndexOf(args, "--smoke") >= 0;
-        bool preferGpu = !smokeMode && Array.IndexOf(args, "--software") < 0;
 
         WebViewDemoApplication.SmokeMode = smokeMode;
 
-        int exitCode = AwAppBuilder.Create()
-            .UsePlatformDetect()
+        var builder = AwAppBuilder.Create()
             .UseWebView(wv => wv.RegisterCustomScheme("app", DemoAssets.CreateHandler()))
-            .UseGpuRenderer(preferGpu)
-            .UseDefaultTextEngine()
-            .ConfigureHost(host =>
-            {
-                host.UseFluentTheme();
-                FluentTheme.SetVariant(host.Root, FluentThemeVariant.Dark);
-            })
-            .Run<WebViewDemoApplication>(args);
+            // 默认的 Fluent 主题先于这里套用，这里只切换深色调色板
+            .ConfigureHost(host => FluentTheme.SetVariant(host.Root, FluentThemeVariant.Dark));
+        // 冒烟测试固定使用软件渲染，结果不受 GPU 驱动影响
+        if (smokeMode) builder.UseSoftwareRenderer();
+
+        int exitCode = builder.Run<WebViewDemoApplication>(args);
 
         return smokeMode ? WebViewDemoApplication.SmokeExitCode : exitCode;
     }

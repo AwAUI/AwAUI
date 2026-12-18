@@ -4,30 +4,22 @@ using AwAUI.Desktop;
 using AwAUI.DevTools;
 using AwAUI.Diagnostics;
 using AwAUI.Platform;
-using AwAUI.Themes.Fluent;
 using AwAUI.UI;
 using MarkupCookbook;
 
-bool preferGpu = Array.IndexOf(args, "--software") < 0;
-bool openDevTools = Array.IndexOf(args, "--devtools") >= 0;
 bool startDark = Array.IndexOf(args, "--dark") >= 0;
 string initialRecipe = "direct-binding";
 int pageIndex = Array.IndexOf(args, "--page");
 if (pageIndex >= 0 && pageIndex + 1 < args.Length)
     initialRecipe = args[pageIndex + 1];
 
-var builder = AwAppBuilder.Create()
-    .UsePlatformDetect()
-    .UseGpuRenderer(preferGpu)
-    .UseDefaultTextEngine()
-    .ConfigureHost(host => host.UseFluentTheme());
+var builder = AwAppBuilder.Create();
 
 if (DiagnosticsFeature.IsEnabled)
 {
     builder.ConfigureHost((host, ctx) =>
     {
-        var panel = DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
-        if (openDevTools) panel.Open();
+        DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
     });
 }
 

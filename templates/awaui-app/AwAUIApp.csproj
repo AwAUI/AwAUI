@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     AwAUI 桌面应用：核心元包 + .awaui 标记编译器 + OS 对应的 AwAUI.Desktop.* 平台元包。
-    平台元包通过 NuGet buildTransitive 在应用程序集注入启动注册钩子；UsePlatformDetect()
-    在运行时使用当前 OS 注册的后端，无需手写 PlatformFactory 或平台常量。
+    平台元包通过 NuGet buildTransitive 在应用程序集注入启动注册钩子；AwAppBuilder
+    默认使用当前 OS 注册的后端，无需手写 PlatformFactory 或平台常量。
   -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>

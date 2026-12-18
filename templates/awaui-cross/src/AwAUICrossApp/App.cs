@@ -32,6 +32,8 @@ public sealed class App : Application
 //#if (UseArc)
         ArcControls.Register();
         ArcTheme.Register();
+        // Arc 接管应用外观，桌面构建器因此不再套用默认的 Fluent 主题
+        AppTheme.Use("arc");
 //#endif
     }
 

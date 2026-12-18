@@ -1,19 +1,10 @@
-using System;
 using AwAUI;
 using AwAUI.Desktop;
 using AwAUI.Platform;
-using AwAUI.Themes.Fluent;
 using AwAUI.UI;
 using RouterDemo;
 
-bool preferGpu = Array.IndexOf(args, "--software") < 0;
-
-return AwAppBuilder.Create()
-    .UsePlatformDetect()
-    .UseGpuRenderer(preferGpu)
-    .UseDefaultTextEngine()
-    .ConfigureHost(host => host.UseFluentTheme())
-    .Run<RouterDemoApplication>(args);
+return AwAppBuilder.Create().Run<RouterDemoApplication>(args);
 
 namespace RouterDemo
 {

@@ -1,38 +1,17 @@
-using System;
-using AwAUI;
 using AwAUI.Desktop;
 //#if (IncludeDevTools)
 using AwAUI.DevTools;
-//#endif
-//#if (UseFluent)
-using AwAUI.Themes.Fluent;
 //#endif
 
 namespace AwAUICrossApp.Desktop;
 
 public static class Program
 {
-    public static int Main(string[] args)
-    {
-        bool preferGpu = Array.IndexOf(args, "--software") < 0;
+    public static int Main(string[] args) =>
+        AwAppBuilder.Create()
 //#if (IncludeDevTools)
-        bool openDevTools = Array.IndexOf(args, "--devtools") >= 0;
+            // F12 拾取元素，Ctrl+Shift+I / Cmd+Option+I 开关面板；启动参数 --devtools 直接打开
+            .ConfigureHost((host, ctx) => DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine))
 //#endif
-
-        return AwAppBuilder.Create()
-            .UsePlatformDetect()
-            .UseGpuRenderer(preferGpu)
-            .UseDefaultTextEngine()
-            .ConfigureHost((host, ctx) =>
-            {
-//#if (UseFluent)
-                host.UseFluentTheme();
-//#endif
-//#if (IncludeDevTools)
-                var panel = DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
-                if (openDevTools) panel.Open();
-//#endif
-            })
             .RunApplication(new App("Desktop"), args);
-    }
 }
