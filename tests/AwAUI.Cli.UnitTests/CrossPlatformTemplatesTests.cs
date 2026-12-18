@@ -337,7 +337,13 @@ public sealed class CrossPlatformTemplatesTests
             """;
         File.WriteAllText(csprojPath, localCsproj);
 
-        DotnetResult build = DotnetProcess.Run(root, "build", csprojPath, "--nologo", "-v", "minimal");
+        // 与测试程序集相同的配置：CI 已经以 Release 构建了整个仓库，复用其输出，而不是在并行测试负载下从头构建 Debug 依赖链
+#if DEBUG
+        const string configuration = "Debug";
+#else
+        const string configuration = "Release";
+#endif
+        DotnetResult build = DotnetProcess.Run(root, "build", csprojPath, "-c", configuration, "--nologo", "-v", "minimal");
         Assert.True(build.ExitCode == 0, $"awaui-csharp template failed to compile:{Environment.NewLine}{build.Output}{Environment.NewLine}{build.Error}");
     }
 
