@@ -10,7 +10,7 @@ public sealed class DesktopMediaOptions
     public MediaBackend? CustomBackend { get; set; }
 }
 
-/// <summary>桌面端音视频后端工厂（支持构建期按 RID 静态绑定及运行期注册）。</summary>
+/// <summary>桌面端音视频后端工厂：运行期按操作系统选择，可用 <see cref="Register"/> 覆盖。</summary>
 public static class DesktopMedia
 {
     static readonly object s_gate = new();
@@ -25,15 +25,10 @@ public static class DesktopMedia
             {
                 if (s_registeredOs is not null) return s_registeredOs;
             }
-#if AWAUI_MEDIA_WIN32
-            return "Windows";
-#elif AWAUI_MEDIA_MACOS
-            return "macOS";
-#elif AWAUI_MEDIA_LINUX
-            return "Linux";
-#else
-            return "unsupported";
-#endif
+            return OperatingSystem.IsWindows() ? "Windows"
+                : OperatingSystem.IsMacOS() ? "macOS"
+                : OperatingSystem.IsLinux() ? "Linux"
+                : "unsupported";
         }
     }
 
@@ -65,17 +60,12 @@ public static class DesktopMedia
         lock (s_gate) factory = s_registeredFactory;
         if (factory is not null) return factory();
 
-#if AWAUI_MEDIA_WIN32
-        return new AwAUI.Media.Win32.Win32MediaBackend();
-#elif AWAUI_MEDIA_MACOS
-        return new AwAUI.Media.MacOS.MacMediaBackend();
-#elif AWAUI_MEDIA_LINUX
-        return new AwAUI.Media.Linux.LinuxMediaBackend();
-#else
+        if (OperatingSystem.IsWindows()) return new AwAUI.Media.Win32.Win32MediaBackend();
+        if (OperatingSystem.IsMacOS()) return new AwAUI.Media.MacOS.MacMediaBackend();
+        if (OperatingSystem.IsLinux()) return new AwAUI.Media.Linux.LinuxMediaBackend();
         throw new PlatformNotSupportedException(
-            "AwAUI.Media.Desktop did not bind a platform media backend for the current target OS. "
-            + "Reference the matching platform media package or pass CustomBackend via UseMedia(...).");
-#endif
+            "AwAUI.Media.Desktop has no media backend for this operating system. "
+            + "Register one with DesktopMedia.Register(...) or pass CustomBackend via UseMedia(...).");
     }
 }
 

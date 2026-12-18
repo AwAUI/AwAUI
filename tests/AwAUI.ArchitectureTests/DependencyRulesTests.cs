@@ -156,6 +156,8 @@ public class DependencyRulesTests
             "AwAUI.Platform.IShareService",
             "AwAUI.Platform.IAppActivationService",
             "AwAUI.Platform.ISystemBarsService",
+            // 路线图第 3 阶段：各平台构建器（AppBuilder<TSelf> 的 CRTP 子类）共同的“运行应用”能力，供 RunHosted 等扩展使用
+            "AwAUI.IApplicationRunner",
             // design/23、24：MVVM 绑定目标与值转换器是小而稳定的能力契约，与 WPF 的 IValueConverter 对应
             "AwAUI.Mvvm.IBindingTarget",
             "AwAUI.Mvvm.IValueConverter",
