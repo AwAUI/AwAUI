@@ -66,6 +66,7 @@
   </Folder>
   <Folder Name="/src/Mobile/">
     <Project Path="src/Mobile/AwAUI.HarmonyOS/AwAUI.HarmonyOS.csproj" />
+    <Project Path="src/Mobile/AwAUI.HarmonyOS.App/AwAUI.HarmonyOS.App.csproj" />
   </Folder>
   <Folder Name="/src/Markup/">
     <Project Path="src/Markup/AwAUI.Markup.Compiler/AwAUI.Markup.Compiler.csproj" />

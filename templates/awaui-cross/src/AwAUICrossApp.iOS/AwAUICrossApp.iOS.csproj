@@ -19,7 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../AwAUICrossApp/AwAUICrossApp.csproj" />
-    <PackageReference Include="AwAUI.iOS" Version="__AWAUI_VERSION__" />
-    <PackageReference Include="AwAUI.Rhi.Metal" Version="__AWAUI_VERSION__" />
+    <!-- 入口包：iOS 平台 + Metal 渲染器 + 构建器 -->
+    <PackageReference Include="AwAUI.iOS.App" Version="__AWAUI_VERSION__" />
   </ItemGroup>
 </Project>

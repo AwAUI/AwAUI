@@ -1,6 +1,5 @@
 using System;
 using AwAUI.Css;
-using AwAUI.iOS;
 using AwAUI.Platform;
 using AwAUI.UI;
 using UiText = AwAUI.UI.Text;
@@ -13,12 +12,12 @@ namespace AwAUIIosApp;
 /// </summary>
 public sealed class MainPage : Component
 {
-    readonly IosPlatform _platform;
+    readonly PlatformBackend _platform;
     readonly string _rendererName;
     int _count;
     bool _darkTheme = true;
 
-    public MainPage(IosPlatform platform, string rendererName)
+    public MainPage(PlatformBackend platform, string rendererName)
     {
         _platform = platform ?? throw new ArgumentNullException(nameof(platform));
         _rendererName = string.IsNullOrWhiteSpace(rendererName) ? "Metal" : rendererName;

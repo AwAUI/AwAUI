@@ -74,6 +74,9 @@ public class DependencyRulesTests
         // 平台后端由 AwAUI.Desktop.Windows / macOS / Linux 元包注入注册。允许列表保留全部可能项，
         // 以兼容显式 -p:AwAUIDesktopTargetOS 的编译期静态选择（构建产物里最多只出现一个）。
         ["AwAUI.Hosting"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Text", "AwAUI.UI", "AwAUI.Themes.Fluent" },
+        // 单视图平台的入口包（AwAUI.Browser.App / iOS.App / Android.App 只有平台专属目标，不在此加载）：
+        // 构建器在 Hosting 之上把平台后端与渲染器组合起来，是平台层之上唯一同时引用 UI 与具体后端的地方
+        ["AwAUI.HarmonyOS.App"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Text", "AwAUI.Render", "AwAUI.UI", "AwAUI.Hosting", "AwAUI.HarmonyOS", "AwAUI.Rhi.Gles" },
         ["AwAUI.Desktop"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Text", "AwAUI.Render", "AwAUI.UI", "AwAUI.Themes.Fluent", "AwAUI.Hosting", "AwAUI.MacOS", "AwAUI.Win32", "AwAUI.X11", "AwAUI.Rhi.Metal", "AwAUI.Rhi.D3D11", "AwAUI.Rhi.Gles" },
     };
 

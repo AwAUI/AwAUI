@@ -113,9 +113,10 @@ jobs:
           print('\n'.join(projects))
           PY
 
-          # AwAUI.Android 不在 slnx 中（见上），在此显式追加；
-          # AwAUI.iOS 只能在 macOS 上构建，由 pack-ios 作业处理。
+          # AwAUI.Android 与其入口包 AwAUI.Android.App 不在 slnx 中（见上），在此显式追加；
+          # AwAUI.iOS / AwAUI.iOS.App 只能在 macOS 上构建，由 pack-ios 作业处理。
           echo "src/Mobile/AwAUI.Android/AwAUI.Android.csproj" >> artifacts/pack-projects.txt
+          echo "src/Mobile/AwAUI.Android.App/AwAUI.Android.App.csproj" >> artifacts/pack-projects.txt
 
           while IFS= read -r project; do
             echo "Packing $project"
@@ -187,13 +188,16 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts/packages
-          dotnet pack src/Mobile/AwAUI.iOS/AwAUI.iOS.csproj \
-            -c Release \
-            -p:Version="$PACKAGE_VERSION" \
-            -p:ContinuousIntegrationBuild=true \
-            -p:RunAOTCompilation=false \
-            -p:RepositoryCommit="${{ github.sha }}" \
-            -p:PackageOutputPath="$GITHUB_WORKSPACE/artifacts/packages"
+          # AwAUI.iOS.App 的依赖（AwAUI 元包、Rhi.Metal 等）由 pack 作业打包，这里只产出两个 iOS 专属包
+          for project in src/Mobile/AwAUI.iOS/AwAUI.iOS.csproj src/Mobile/AwAUI.iOS.App/AwAUI.iOS.App.csproj; do
+            dotnet pack "$project" \
+              -c Release \
+              -p:Version="$PACKAGE_VERSION" \
+              -p:ContinuousIntegrationBuild=true \
+              -p:RunAOTCompilation=false \
+              -p:RepositoryCommit="${{ github.sha }}" \
+              -p:PackageOutputPath="$GITHUB_WORKSPACE/artifacts/packages"
+          done
           find artifacts/packages -maxdepth 1 -type f \( -name '*.nupkg' -o -name '*.snupkg' \) -print | sort
 
       - uses: actions/upload-artifact@v7

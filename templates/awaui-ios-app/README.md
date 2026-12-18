@@ -1,6 +1,6 @@
 # AwAUIIosApp
 
-由 AwAUI iOS 模板生成的原生 iOS / iPadOS 应用，基于 `.NET iOS` (`__AWAUI_TFM__-ios`) + `AwAUI.iOS` + `AwAUI.Rhi.Metal`。
+由 AwAUI iOS 模板生成的原生 iOS / iPadOS 应用，基于 `.NET iOS` (`__AWAUI_TFM__-ios`) + `AwAUI.iOS.App`（iOS 平台、Metal 渲染器与 `IosAppBuilder`）。
 
 ## 目录结构
 
@@ -10,7 +10,7 @@
 - `AwAUIIosApp.csproj`：.NET iOS 应用工程（`__AWAUI_TFM__-ios__AWAUI_DEFAULT_IOS_VER__`、`OutputType=Exe`）。
 <!--#endif-->
 - `Info.plist`：iOS 应用清单（Bundle ID、显示名称、Scene 生命周期委托 `AwAUISceneDelegate` 与屏幕方向支持）。
-- `Program.cs`：调用 `IosApplication.Run` 启动 UIKit 主循环，装配 `IosPlatform`、`MetalRenderer`、系统字体与 `AwApp.CreateHost`。
+- `Program.cs`：`IosAppBuilder.Create()…Run(args, …)` 启动 UIKit 主循环并挂载主页；Metal 渲染（自动回退软件渲染）、系统字体与 Fluent 主题都是默认值。
 - `MainPage.cs`：响应式示例主页面（交互计数器、触觉反馈、深浅色主题切换与设备信息面板）。
 
 ## 快速开始

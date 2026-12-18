@@ -326,12 +326,32 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
         => new RootApplication(static () => new TRoot(), configureWindow);
 
     /// <summary>
+    /// 与 <see cref="CreateRootApplication{TRoot}"/> 相同，但主视图由 <paramref name="createMainView"/> 创建
+    /// （例如需要构造参数的页面）。
+    /// </summary>
+    protected static Application CreateRootApplication(Func<Node> createMainView, Action<WindowOptions>? configureWindow = null)
+    {
+        if (createMainView is null) throw new ArgumentNullException(nameof(createMainView));
+        return new RootApplication(createMainView, configureWindow);
+    }
+
+    /// <summary>
     /// 单视图平台（浏览器、移动端）的挂载：创建 <see cref="SingleViewApplicationLifetime"/>，在挂载主视图之前执行
     /// <see cref="ConfigureHostInstance"/>，然后启动应用。返回的会话负责结束应用；渲染后端的释放由调用方决定。
     /// </summary>
     protected IDisposable AttachSingleView(Application application, WindowImpl window, PlatformBackend platform, RenderBackend renderer, string[]? args)
     {
         if (application is null) throw new ArgumentNullException(nameof(application));
+        return AttachSingleView(_ => application, window, platform, renderer, args);
+    }
+
+    /// <summary>
+    /// 同上，但应用由 <paramref name="createApplication"/> 在平台、渲染后端与文本引擎就绪后创建，
+    /// 以便主视图拿到平台服务（移动端页面常用：触觉反馈、系统栏等）。
+    /// </summary>
+    protected IDisposable AttachSingleView(Func<AppHostContext, Application> createApplication, WindowImpl window, PlatformBackend platform, RenderBackend renderer, string[]? args)
+    {
+        if (createApplication is null) throw new ArgumentNullException(nameof(createApplication));
         if (window is null) throw new ArgumentNullException(nameof(window));
         if (platform is null) throw new ArgumentNullException(nameof(platform));
         if (renderer is null) throw new ArgumentNullException(nameof(renderer));
@@ -339,8 +359,10 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
 
         var textEngine = EnsureTextEngine(platform);
         ApplyCacheOptions(renderer);
-        PrepareApplication(application);
         var context = new AppHostContext(platform, renderer, textEngine);
+        var application = createApplication(context)
+            ?? throw new InvalidOperationException("The application factory returned null.");
+        PrepareApplication(application);
         var lifetime = new SingleViewApplicationLifetime(window, platform, renderer, textEngine)
         {
             HostConfiguring = host => ConfigureHostInstance(host, context),

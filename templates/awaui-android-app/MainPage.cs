@@ -1,5 +1,4 @@
 using System;
-using AwAUI.Android;
 using AwAUI.Css;
 using AwAUI.Platform;
 using AwAUI.UI;
@@ -13,12 +12,12 @@ namespace AwAUIAndroidApp;
 /// </summary>
 public sealed class MainPage : Component
 {
-    readonly AndroidPlatform _platform;
+    readonly PlatformBackend _platform;
     readonly string _rendererName;
     int _count;
     bool _darkTheme = true;
 
-    public MainPage(AndroidPlatform platform, string rendererName)
+    public MainPage(PlatformBackend platform, string rendererName)
     {
         _platform = platform ?? throw new ArgumentNullException(nameof(platform));
         _rendererName = string.IsNullOrWhiteSpace(rendererName) ? "GLES" : rendererName;
