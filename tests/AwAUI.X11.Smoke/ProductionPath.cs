@@ -1,5 +1,5 @@
 // 生产路径冒烟：不直接构造 GlesDevice / GpuRenderBackend，而是走真实应用的组合根
-//   AwAppBuilder.Create().UsePlatformDetect().UseGpuRenderer()
+//   AwAppBuilder.Create().UseGpuRenderer()（平台检测是默认行为）
 // 这条路径覆盖 GlesRenderer.CreateDeferred → GlesRenderBackend 的延迟创建设备（拿到窗口表面后才建 EGL 设备）、
 // 捕获已呈现帧与整后端软件回退。把 AwAppBuilder 的 X11 分支改回旧的“先 Create() 再传给 UIHost”实现时，
 // UIHost 构造期间 CreateRenderTarget 会因 EGLDisplay / EGL config 不一致失败，本用例必须变红。
@@ -45,7 +45,6 @@ internal static class ProductionPath
         try
         {
             var builder = AwAppBuilder.Create()
-                .UsePlatformDetect()
                 .UseGpuRenderer()
                 .UseWindow(options =>
                 {
@@ -83,7 +82,7 @@ internal static class ProductionPath
                     };
                 });
 
-            exitCode = builder.Run(BuildRoot());
+            exitCode = builder.Run(Array.Empty<string>(), _ => BuildRoot());
         }
         catch (Exception e)
         {

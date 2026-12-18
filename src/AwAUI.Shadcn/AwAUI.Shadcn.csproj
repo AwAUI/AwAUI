@@ -11,6 +11,8 @@
     <ProjectReference Include="../AwAUI.Icons.Lucide/AwAUI.Icons.Lucide.csproj" />
     <ProjectReference Include="../AwAUI.Tailwind/AwAUI.Tailwind.csproj" />
     <ProjectReference Include="../AwAUI.UI/AwAUI.UI.csproj" />
+    <!-- UseShadcnTheme() 扩展各平台构建器的共享基类 -->
+    <ProjectReference Include="../AwAUI.Hosting/AwAUI.Hosting.csproj" />
     <ProjectReference Include="../Markup/AwAUI.Markup.Generator/AwAUI.Markup.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../tools/AwAUI.Generators/AwAUI.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>

@@ -15,7 +15,7 @@ namespace AwAUI.Android;
 /// 内存压力通知与 SAF 文件选择回调，并将 <see cref="AndroidPlatform"/> 交付给应用。
 /// <para>
 /// 应用的 <c>MainActivity</c> 继承本类并重写 <see cref="OnAttachPlatform"/>，在其中使用
-/// <c>SingleViewApplicationLifetime</c> 或 <c>AwApp.CreateHost</c> 挂载根组件即可。
+/// <c>SingleViewApplicationLifetime</c> 或 <c>AwApp.CreateHost</c> 挂载根组件即可。应用通常继承 <c>AwAUI.Android.App</c> 包里的 <c>AwAUIActivity</c>，它在此之上提供构建器、默认渲染器与主题。
 /// </para>
 /// </summary>
 public abstract class AwAUIAndroidActivity : Activity

@@ -8,7 +8,7 @@
 //   5. 剪贴板（CLIPBOARD 选择的所有者路径）
 //   6. 托盘工厂、所有者 / 模态窗口
 //   7. 可选：AT-SPI2 桥（AWAUI_EXPECT_A11Y=1 时要求总线可用）
-//   8. （--production）生产组合根 AwAppBuilder.Create().UsePlatformDetect().UseGpuRenderer()：
+//   8. （--production）生产组合根 AwAppBuilder.Create().UseGpuRenderer()：
 //      延迟创建设备、捕获帧回读、后端名，以及隐藏 libEGL 时的软件回退诊断
 //
 // 用法（在 Linux 上）：xvfb-run -a dotnet run --project tests/AwAUI.X11.Smoke/AwAUI.X11.Smoke.csproj

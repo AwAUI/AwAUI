@@ -1,8 +1,6 @@
 using AwAUI;
 using AwAUI.Desktop;
-using AwAUI.Platform;
 using AwAUI.Shadcn;
-using AwAUI.UI;
 
 namespace AwAUIShadcnApp;
 
@@ -19,20 +17,11 @@ public static class Program
 #endif
 //+:cnd:noEmit
 //#endif
-            .Run<ShadcnApp>(args);
-}
-
-public sealed class ShadcnApp : Application
-{
-    public override void Initialize() => ShadcnTheme.Register();
-
-    // 主视图：桌面端放进主窗口，浏览器 / 移动端直接作为整个视图
-    protected override Node CreateMainView() => new MainPage();
-
-    // 只在桌面端生效；窗口默认居中
-    protected override void ConfigureMainWindow(WindowOptions options)
-    {
-        options.Title = "AwAUIShadcnApp";
-        options.Size = new Size(1120, 740);
-    }
+            // 注册 shadcn/ui 样式并声明为应用主题，构建器因此不再套用默认的 Fluent
+            .UseShadcnTheme()
+            .Run<MainPage>(args, window =>
+            {
+                window.Title = "AwAUIShadcnApp";
+                window.Size = new Size(1120, 740);
+            });
 }

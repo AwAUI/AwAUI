@@ -186,6 +186,7 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
     }
 
     /// <summary>使用默认字体集合与默认整形器创建文本引擎（默认行为，通常不需要调用）。</summary>
+    [Obsolete("The default text engine is used automatically; remove the call. Use ConfigureFonts(...) to add fonts.")]
     public TSelf UseDefaultTextEngine()
     {
         ThrowIfDisposed();

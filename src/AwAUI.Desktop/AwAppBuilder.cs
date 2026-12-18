@@ -52,6 +52,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>
 
     /// <summary>按构建期选定的目标平台创建窗口后端（默认行为，通常不需要调用）。Windows / macOS / Linux 之外的目标会抛
     /// <see cref="PlatformNotSupportedException"/>，此时请改用 <see cref="UsePlatform"/>。</summary>
+    [Obsolete("Platform detection is the default; remove the call. To undo an earlier UsePlatform(...), create a new builder.")]
     public AwAppBuilder UsePlatformDetect()
     {
         ThrowIfDisposed();
@@ -200,6 +201,20 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>
         return RunApplication(CreateRootApplication<TRoot>(configureWindow), args ?? Array.Empty<string>());
     }
 
+    /// <summary>
+    /// 与 <see cref="Run{TRoot}(string[], Action{WindowOptions})"/> 相同，但主视图由 <paramref name="createMainView"/> 创建：
+    /// 页面需要构造参数，或需要平台服务（托盘、全局热键、剪贴板等）时使用。工厂在 UI 线程上、平台与渲染后端就绪后调用，
+    /// <see cref="AppHostContext.Platform"/> 就是本应用的平台对象。
+    /// </summary>
+    public int Run(string[]? args, Func<AppHostContext, Node> createMainView, Action<WindowOptions>? configureWindow = null)
+    {
+        ThrowIfDisposed();
+        if (createMainView is null) throw new ArgumentNullException(nameof(createMainView));
+        return RunApplication(
+            CreateRootApplication(() => createMainView(new DesktopHostContext(EnsurePlatform(), EnsureRenderer(), EnsureTextEngine())), configureWindow),
+            args ?? Array.Empty<string>());
+    }
+
     /// <summary>启动一个已经构造好的应用实例（测试与工厂使用）。</summary>
     public int RunApplication(Application application, params string[] args)
     {
@@ -327,6 +342,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>
     /// 单窗口兼容入口：把 <paramref name="root"/> 作为主窗口内容，按 <see cref="UseWindowOptions"/> 的设置显示。
     /// 新代码请用 <see cref="Run{TRoot}(string[], Action{WindowOptions})"/>（单窗口）或 <see cref="Run{TApp}(string[])"/>（自定义应用）。
     /// </summary>
+    [Obsolete("Use Run<TRoot>(args) for a parameterless root, or Run(args, context => root) to pass a constructed view.")]
     public int Run(Node root)
     {
         ThrowIfDisposed();
