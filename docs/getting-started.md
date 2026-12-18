@@ -90,7 +90,14 @@ sealed class HelloApp : Application
 | Android | `AwAUI.Android.App` | `MainActivity : AwAUIActivity`，重写 `CreateMainView` | OpenGL ES 3 |
 | HarmonyOS | `AwAUI.HarmonyOS.App` | 导出函数里 `OhosAppBuilder.Create().Init<MainPage>(…)` | OpenGL ES 3 |
 
-浏览器包还带了 Noto Sans，WebAssembly 不能读系统字体，所以应用不用再嵌入字体。Noto Sans 不含中日韩字形，显示中文时用 `ConfigureFonts` 加上对应字体。
+浏览器包还带了 Noto Sans，WebAssembly 不能读系统字体，所以应用不用再嵌入字体。Noto Sans 只覆盖拉丁、希腊和西里尔文字；显示中日韩等文字时，把字体文件放进 `wwwroot/fonts/`，再用 `UseFallbackFont` 注册为回退字体：
+
+```csharp
+BrowserAppBuilder.Create()
+    .UseFallbackFont("fonts/NotoSansSC-Regular.otf")                 // 第一次缺字时才下载，下载后重新排版
+    // .UseFallbackFont("fonts/NotoSansSC-Regular.otf", preload: true) // 界面以中文为主时在首帧前下载
+    .RunAsync<MainPage>(args);
+```
 
 页面需要平台服务时（触觉反馈、系统栏、设备类型），用带上下文的重载，主视图在平台和渲染器就绪后创建：
 

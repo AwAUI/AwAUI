@@ -362,7 +362,9 @@ public sealed class CrossPlatformTemplatesTests
         Assert.Contains("runtime.runMain(", crossMainJs);
         Assert.DoesNotContain("await dotnet.run()", crossMainJs);
         // 字体、渲染器选择与挂载都在 AwAUI.Browser.App 里，头项目只剩一行入口
-        Assert.Contains("BrowserAppBuilder.Create().RunApplicationAsync(new App(\"WebAssembly\"), args)", crossProgram);
+        Assert.Contains("BrowserAppBuilder.Create()", crossProgram);
+        Assert.Contains(".RunApplicationAsync(new App(\"WebAssembly\"), args)", crossProgram);
+        Assert.Contains("// .UseFallbackFont(", crossProgram);
         Assert.DoesNotContain("SingleViewApplicationLifetime", crossProgram);
         Assert.False(Directory.Exists(Path.Combine(crossBrowser, "Fonts")));
         string crossCsproj = File.ReadAllText(Path.Combine(crossBrowser, "WebCross.Browser.csproj"));
@@ -377,7 +379,9 @@ public sealed class CrossPlatformTemplatesTests
         Assert.Contains("createAwAuiRuntime", soloMainJs);
         Assert.Contains("runtime.runMain(", soloMainJs);
         Assert.DoesNotContain("await dotnet.run()", soloMainJs);
-        Assert.Contains("BrowserAppBuilder.Create().RunAsync<MainPage>(args)", soloProgram);
+        Assert.Contains("BrowserAppBuilder.Create()", soloProgram);
+        Assert.Contains(".RunAsync<MainPage>(args)", soloProgram);
+        Assert.Contains("// .UseFallbackFont(", soloProgram);
         Assert.False(Directory.Exists(Path.Combine(soloRoot, "Fonts")));
         string soloCsproj = File.ReadAllText(Path.Combine(soloRoot, "WebSolo.csproj"));
         Assert.Contains("Include=\"AwAUI.Browser.App\" Version=\"" + CliApplication.PackageVersion + "\"", soloCsproj);
