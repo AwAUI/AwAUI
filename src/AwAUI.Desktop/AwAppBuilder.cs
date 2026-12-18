@@ -6,6 +6,7 @@ using AwAUI.Graphics;
 using AwAUI.Platform;
 using AwAUI.Render;
 using AwAUI.Text;
+using AwAUI.Themes.Fluent;
 using AwAUI.Threading;
 using AwAUI.UI;
 
@@ -17,16 +18,16 @@ namespace AwAUI.Desktop;
 /// 应用通过 <c>AwAUI.Desktop.Windows / macOS / Linux</c> 元包注入的启动注册钩子注册当前平台后端
 /// （仓库内示例与冒烟测试也使用同一条路径，AwAUI.Desktop 本身始终平台中立）。
 /// </para>
+/// <para>
+/// 不写任何配置时的默认值：平台按当前 OS 自动选择；GPU 渲染（设备不可用时各后端自动回退软件渲染，
+/// <c>--software</c> 或 <c>AWAUI_RENDERER=software</c> 强制软件渲染）；系统字体文本引擎；
+/// 没有主题通过 <see cref="AppTheme"/> 接管外观时套用 Fluent 主题。只有偏离默认值时才需要调用对应的 <c>Use*</c> 方法。
+/// </para>
 /// <example>
 /// <code>
 /// using AwAUI.Desktop;
 ///
-/// AwAppBuilder.Create()
-///     .UsePlatformDetect()
-///     .UseSoftwareRenderer()
-///     .UseDefaultTextEngine()
-///     .UseStyleSheetFile("Styles/app.css")
-///     .Run&lt;App&gt;();
+/// AwAppBuilder.Create().Run&lt;App&gt;(args);
 /// </code>
 /// </example>
 /// <para>构建器是单次使用的：<see cref="Run{TApp}()"/> 返回后释放它自己创建的渲染后端；外部通过
@@ -60,10 +61,10 @@ public sealed class AwAppBuilder : IDisposable
     {
     }
 
-    /// <summary>创建构建器。所有装配项都有默认值：平台按目标 OS、软件渲染、系统字体文本引擎。</summary>
+    /// <summary>创建构建器。所有装配项都有默认值：平台按目标 OS、GPU 渲染（自动回退软件）、系统字体文本引擎、Fluent 主题。</summary>
     public static AwAppBuilder Create() => new();
 
-    /// <summary>按构建期选定的目标平台创建窗口后端。Windows / macOS / Linux 之外的目标会抛
+    /// <summary>按构建期选定的目标平台创建窗口后端（默认行为，通常不需要调用）。Windows / macOS / Linux 之外的目标会抛
     /// <see cref="PlatformNotSupportedException"/>，此时请改用 <see cref="UsePlatform"/>。</summary>
     public AwAppBuilder UsePlatformDetect()
     {
@@ -95,7 +96,10 @@ public sealed class AwAppBuilder : IDisposable
         return this;
     }
 
-    /// <summary>使用软件渲染后端（默认）。</summary>
+    /// <summary>
+    /// 强制使用软件渲染后端。默认是 GPU 渲染；只想临时切换时不需要改代码，
+    /// 用 <c>--software</c> 参数或 <c>AWAUI_RENDERER=software</c> 环境变量即可。
+    /// </summary>
     public AwAppBuilder UseSoftwareRenderer()
     {
         ThrowIfDisposed();
@@ -104,11 +108,13 @@ public sealed class AwAppBuilder : IDisposable
     }
 
     /// <summary>
-    /// 使用目标平台的 GPU 渲染后端（可选，默认仍是软件渲染）：Windows → Direct3D 11，macOS → Metal，
+    /// 使用目标平台的 GPU 渲染后端（默认行为，通常不需要调用）：Windows → Direct3D 11，macOS → Metal，
     /// Linux → OpenGL ES 3（EGL），使用 Linux 桌面包时也可设置 <c>AWAUI_RENDERER=vulkan</c> 选择 Vulkan。
     /// 设备不可用（没有驱动、远程会话、环境变量禁用）时各后端自己退回软件渲染，所以调用总是成功；
     /// 运行中设备丢失同样退回软件渲染。Linux 的 EGL 和 Vulkan 设备在拿到首个窗口表面后才创建，
-    /// 初始化失败经 <see cref="RenderBackend.Degraded"/> 上报并退回软件。裁剪 / NativeAOT 下不调用本方法就不会带上 GPU 后端的代码。
+    /// 初始化失败经 <see cref="RenderBackend.Degraded"/> 上报并退回软件。<c>--software</c> 参数与
+    /// <c>AWAUI_RENDERER=software</c> 同样生效。只需要软件渲染的 NativeAOT 发布可设置 MSBuild 属性
+    /// <c>AwAUIGpuRenderer=false</c>，由裁剪去掉 GPU 后端的代码。
     /// </summary>
     public AwAppBuilder UseGpuRenderer()
     {
@@ -151,7 +157,7 @@ public sealed class AwAppBuilder : IDisposable
         return this;
     }
 
-    /// <summary>使用系统字体与默认整形器创建文本引擎（默认）。</summary>
+    /// <summary>使用系统字体与默认整形器创建文本引擎（默认行为，通常不需要调用）。</summary>
     public AwAppBuilder UseDefaultTextEngine()
     {
         ThrowIfDisposed();
@@ -472,6 +478,7 @@ public sealed class AwAppBuilder : IDisposable
     {
         if (_tableLayout) host.Pipeline.TableLayoutEnabled = true;
         if (_inlineFormatting) host.Pipeline.InlineFormattingEnabled = true;
+        ApplyDefaultTheme(host);
         _devToolsConfigure?.Invoke(host);
         _configureHost?.Invoke(host);
         if (_configureHostWithContext is not null)
@@ -482,9 +489,19 @@ public sealed class AwAppBuilder : IDisposable
     {
         if (_tableLayout) host.Pipeline.TableLayoutEnabled = true;
         if (_inlineFormatting) host.Pipeline.InlineFormattingEnabled = true;
+        ApplyDefaultTheme(host);
         _configureHost?.Invoke(host);
         if (_configureHostWithContext is not null)
             _configureHostWithContext(host, new DesktopHostContext(threadPlatform, threadRenderer, EnsureTextEngine()));
+    }
+
+    /// <summary>
+    /// 没有主题通过 <see cref="AppTheme"/> 接管外观时套用 Fluent。在应用自己的 <see cref="ConfigureHost(Action{UIHost})"/>
+    /// 之前执行，所以应用仍可覆盖；应用再调用 <c>UseFluentTheme()</c> 是幂等的。
+    /// </summary>
+    static void ApplyDefaultTheme(UIHost host)
+    {
+        if (AppTheme.Current is null) host.UseFluentTheme();
     }
 
     PlatformBackend EnsurePlatform()
@@ -500,9 +517,18 @@ public sealed class AwAppBuilder : IDisposable
         _ownsPlatform = true;
     }
 
+    /// <summary>
+    /// 默认渲染后端：自动检测的桌面平台用 GPU（不可用时各后端自动回退软件渲染，<c>--software</c> 强制软件）；
+    /// 显式 <see cref="UsePlatform"/> 的自定义平台 / 无窗口宿主没有对应的 GPU 表面，用软件渲染。
+    /// </summary>
     RenderBackend EnsureRenderer()
     {
-        if (_renderer is null) ReplaceOwnedRenderer(new SoftwareRenderBackend());
+        if (_renderer is null)
+        {
+            ReplaceOwnedRenderer(_explicitPlatform
+                ? new SoftwareRenderBackend()
+                : DesktopPlatform.CreateRenderer(preferGpu: true));
+        }
         if (_cacheOptions is not null) _renderer!.ConfigureCacheOptions(_cacheOptions);
         return _renderer!;
     }

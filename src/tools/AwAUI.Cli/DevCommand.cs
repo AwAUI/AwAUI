@@ -108,6 +108,8 @@ public sealed class DevCommand
         {
             launch.Environment["AWAUI_AGENT_RUN"] = session.Id;
             launch.Environment["AWAUI_AGENT_PROJECT"] = projectPath;
+            // 诊断默认只在 Debug 构建开启；MSBuild 把环境变量当作属性读取，--agent 在任何配置下都保留诊断
+            launch.Environment["AwAUIDiagnostics"] = "true";
             if (options.AllowInput)
             {
                 launch.Environment["AWAUI_AGENT_INPUT"] = session.Id;
@@ -284,7 +286,6 @@ public sealed class DevCommand
         launch.Environment["DOTNET_NOLOGO"] = "1";
         launch.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         launch.Environment["DOTNET_WATCH_SUPPRESS_LAUNCH_BROWSER"] = "1";
-        launch.Environment["AWAUI_DEV"] = "1";
         launch.Environment["AWAUI_AGENT_RUN"] = null;
         launch.Environment["AWAUI_AGENT_INPUT"] = null;
         launch.Environment["AWAUI_AGENT_PROJECT"] = null;

@@ -31,6 +31,30 @@
     <MetadataUpdaterSupport Condition="'$(PublishAot)' == 'true' and '$(MetadataUpdaterSupport)' == ''">false</MetadataUpdaterSupport>
   </PropertyGroup>
 
+  <!--
+    诊断（DevTools、AI 调试会话、诊断探针）默认只在 Debug 构建开启（design/06）。
+    其他配置写入常量 false，裁剪可以整体去掉诊断代码。需要在 Release 中调试时传 -p:AwAUIDiagnostics=true；
+    反过来 AwAUIDiagnostics=false 在任何配置下都关闭。
+    条件写在 ItemGroup 上：项求值发生在所有属性之后，所以能看到项目最终的 Configuration。
+  -->
+  <ItemGroup Condition="'$(AwAUIDiagnostics)' == 'false' or ('$(AwAUIDiagnostics)' != 'true' and '$(Configuration)' != 'Debug')">
+    <RuntimeHostConfigurationOption Include="AwAUI.Diagnostics.Enabled"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Diagnostics.Enabled')))" />
+  </ItemGroup>
+
+  <!--
+    默认使用 GPU 渲染（设备不可用时自动回退软件渲染）。只需要软件渲染的发布设置 AwAUIGpuRenderer=false，
+    裁剪会去掉平台 GPU 后端与着色器字节码。
+  -->
+  <ItemGroup Condition="'$(AwAUIGpuRenderer)' == 'false'">
+    <RuntimeHostConfigurationOption Include="AwAUI.Desktop.GpuRenderer.Enabled"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Desktop.GpuRenderer.Enabled')))" />
+  </ItemGroup>
+
   <!-- NativeAOT 发布默认关闭热重载反射桥与测试专用的强制 SIMD 降档分支，保留最高档 SIMD 指令并减少体积 -->
   <ItemGroup Condition="'$(PublishAot)' == 'true'">
     <RuntimeHostConfigurationOption Include="AwAUI.UI.HotReload.Enabled"

@@ -73,7 +73,7 @@ public class DependencyRulesTests
         // 桌面组合根（design/01 规则 5、design/15）：仓库内始终平台中立，不引用任何平台后端；
         // 平台后端由 AwAUI.Desktop.Windows / macOS / Linux 元包注入注册。允许列表保留全部可能项，
         // 以兼容显式 -p:AwAUIDesktopTargetOS 的编译期静态选择（构建产物里最多只出现一个）。
-        ["AwAUI.Desktop"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Text", "AwAUI.Render", "AwAUI.UI", "AwAUI.MacOS", "AwAUI.Win32", "AwAUI.X11", "AwAUI.Rhi.Metal", "AwAUI.Rhi.D3D11", "AwAUI.Rhi.Gles" },
+        ["AwAUI.Desktop"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Text", "AwAUI.Render", "AwAUI.UI", "AwAUI.Themes.Fluent", "AwAUI.MacOS", "AwAUI.Win32", "AwAUI.X11", "AwAUI.Rhi.Metal", "AwAUI.Rhi.D3D11", "AwAUI.Rhi.Gles" },
     };
 
     public static IEnumerable<object[]> Assemblies => Allowed.Keys.Select(k => new object[] { k });

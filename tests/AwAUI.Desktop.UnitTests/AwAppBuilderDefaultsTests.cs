@@ -1,0 +1,105 @@
+using System;
+using AwAUI.Graphics;
+using AwAUI.Headless;
+using AwAUI.Platform;
+using AwAUI.Render;
+using AwAUI.Themes.Fluent;
+using AwAUI.UI;
+
+namespace AwAUI.Desktop.UnitTests;
+
+/// <summary>
+/// AwAppBuilder 的零配置默认值：不写 Use* 调用时，主题与渲染后端按约定装配。
+/// <see cref="AppTheme"/> 是进程级状态，所以这些用例放在同一个测试类里顺序执行，并在结束时恢复。
+/// </summary>
+public class AwAppBuilderDefaultsTests
+{
+    const string FluentOptIn = "data-aw-fluent";
+
+    [Fact]
+    public void Fluent_theme_is_applied_when_no_theme_is_declared()
+    {
+        AppTheme.Use(null);
+        using var builder = AwAppBuilder.Create().UsePlatform(new HeadlessPlatform());
+        using var host = builder.CreateHost(new TextNode("hello"));
+
+        Assert.Equal("", host.Root.RootElement.GetAttributeOverride(FluentOptIn));
+        Assert.Contains(host.Pipeline.StyleEngine.StyleSheets, s => ReferenceEquals(s.Sheet, FluentTheme.StyleSheet));
+    }
+
+    [Fact]
+    public void Declared_theme_suppresses_the_default_fluent_theme()
+    {
+        try
+        {
+            AppTheme.Use("custom");
+            using var builder = AwAppBuilder.Create().UsePlatform(new HeadlessPlatform());
+            using var host = builder.CreateHost(new TextNode("hello"));
+
+            Assert.Null(host.Root.RootElement.GetAttributeOverride(FluentOptIn));
+            Assert.DoesNotContain(host.Pipeline.StyleEngine.StyleSheets, s => ReferenceEquals(s.Sheet, FluentTheme.StyleSheet));
+        }
+        finally
+        {
+            AppTheme.Use(null);
+        }
+    }
+
+    [Fact]
+    public void Explicit_fluent_call_after_the_default_does_not_add_the_sheet_twice()
+    {
+        AppTheme.Use(null);
+        using var builder = AwAppBuilder.Create()
+            .UsePlatform(new HeadlessPlatform())
+            .ConfigureHost(h => h.UseFluentTheme());
+        using var host = builder.CreateHost(new TextNode("hello"));
+
+        int count = 0;
+        foreach (var registered in host.Pipeline.StyleEngine.StyleSheets)
+            if (ReferenceEquals(registered.Sheet, FluentTheme.StyleSheet)) count++;
+        Assert.Equal(1, count);
+    }
+
+    [Fact]
+    public void Empty_theme_name_is_rejected()
+    {
+        Assert.Throws<ArgumentException>(() => AppTheme.Use("  "));
+    }
+
+    [Fact]
+    public void Explicit_platform_defaults_to_the_software_renderer()
+    {
+        AppTheme.Use(null);
+        RenderBackend? renderer = null;
+        using var builder = AwAppBuilder.Create()
+            .UsePlatform(new HeadlessPlatform())
+            .ConfigureHost((_, ctx) => renderer = ctx.Renderer);
+        using var host = builder.CreateHost(new TextNode("hello"));
+
+        Assert.IsType<SoftwareRenderBackend>(renderer);
+    }
+
+    [Fact]
+    public void Software_renderer_environment_variable_overrides_a_gpu_request()
+    {
+        string? previous = Environment.GetEnvironmentVariable(AppLaunchOptions.RendererEnvironmentVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(AppLaunchOptions.RendererEnvironmentVariable, "Software");
+            Assert.True(AppLaunchOptions.SoftwareRendererRequested);
+            using var renderer = DesktopPlatform.CreateRenderer(preferGpu: true);
+            Assert.IsType<SoftwareRenderBackend>(renderer);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(AppLaunchOptions.RendererEnvironmentVariable, previous);
+        }
+    }
+
+    [Fact]
+    public void Launch_options_ignore_arguments_that_were_not_passed()
+    {
+        Assert.False(AppLaunchOptions.HasArgument("--awaui-test-not-passed"));
+        Assert.Throws<ArgumentNullException>(() => AppLaunchOptions.HasArgument(null!));
+    }
+}

@@ -29,6 +29,12 @@ public sealed class DevToolsPanelOptions
     /// <summary>是否响应 <c>Ctrl+Shift+I</c> / <c>Cmd+Option+I</c> 快捷键开关面板窗口（默认开启）。</summary>
     public bool ToggleOnShortcut { get; set; } = true;
 
+    /// <summary>
+    /// <see cref="DevToolsPanel.Attach"/> 后是否立即打开面板窗口。为 null（默认）时由启动约定决定：
+    /// 进程参数含 <c>--devtools</c> 或 <c>AWAUI_DEVTOOLS=open</c> 时打开（见 <see cref="AppLaunchOptions"/>）。
+    /// </summary>
+    public bool? OpenOnAttach { get; set; }
+
     /// <summary>要检查的目标（窗口）id；为 null 时：进程内为被附加窗口的目标，远程为 <c>App.hello</c> 列出的第一个目标。</summary>
     public string? TargetId { get; set; }
 
@@ -105,6 +111,7 @@ public sealed class DevToolsPanel : IDisposable
         app.FrameCompleted += panel.OnAppFrame;
         app.Closed += panel.OnAppClosed;
         if (options.ToggleOnShortcut) devTools.TogglePanelRequested += panel.OnTogglePanelRequested;
+        if (options.OpenOnAttach ?? AppLaunchOptions.OpenDevToolsRequested) panel.Open();
         return panel;
     }
 
