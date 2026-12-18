@@ -11,11 +11,11 @@ dotnet publish -c Release -o out
 python3 -m http.server -b 127.0.0.1 -d out/wwwroot 8080
 ```
 
-然后打开 <http://127.0.0.1:8080/>。
+然后打开 <http://127.0.0.1:8080/>。在地址后加 `?renderer=software` 可强制软件渲染。
 
 ## 结构
 
-- `Program.cs`：创建浏览器平台、附加 canvas、挂载主页。
+- `Program.cs`：一行入口 `BrowserAppBuilder.Create().RunAsync<MainPage>(args)`，挂到 id 为 `app` 的 canvas（WebGL2 渲染、内置字体、Fluent 主题都是默认值）。
 - `MainPage.awaui`：主页面（标记、C# 逻辑与作用域样式在同一个文件里）。
 - `wwwroot/`：页面与启动脚本。
 

@@ -45,6 +45,7 @@
   </Folder>
   <Folder Name="/src/Browser/">
     <Project Path="src/Browser/AwAUI.Browser/AwAUI.Browser.csproj" />
+    <Project Path="src/Browser/AwAUI.Browser.App/AwAUI.Browser.App.csproj" />
   </Folder>
   <Folder Name="/src/Headless/">
     <Project Path="src/Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
