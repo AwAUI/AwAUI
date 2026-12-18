@@ -36,6 +36,7 @@ public class PackagingTests
         "AwAUI.Render",
         "AwAUI.Controls",
         "AwAUI.Themes.Fluent",
+        "AwAUI.Hosting",
     };
 
     readonly ITestOutputHelper _output;

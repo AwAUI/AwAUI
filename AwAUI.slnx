@@ -25,6 +25,7 @@
     <Project Path="src/AwAUI.Diagnostics/AwAUI.Diagnostics.csproj" />
     <Project Path="src/AwAUI.Foundation/AwAUI.Foundation.csproj" />
     <Project Path="src/AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <Project Path="src/AwAUI.Hosting/AwAUI.Hosting.csproj" />
     <Project Path="src/AwAUI.Icons.Lucide/AwAUI.Icons.Lucide.csproj" />
     <Project Path="src/AwAUI.Imaging/AwAUI.Imaging.csproj" />
     <Project Path="src/AwAUI.Layout/AwAUI.Layout.csproj" />
