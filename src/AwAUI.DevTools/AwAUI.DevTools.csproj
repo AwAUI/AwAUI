@@ -2,7 +2,7 @@
   <!--
     内嵌 DevTools 面板（design/06 ④）：用 AwAUI.UI 自己写的检查器前端，在第二个窗口里打开（F12 或 DevToolsPanel.Open）。
     面板只通过 Diagnostics 的协议客户端（DevToolsClient）与被检查的应用通信：同进程用 InProcTransport，
-    远程应用用 WebSocketClientTransport，同一套界面。不引用 AwAUI.Render：渲染后端与文本引擎由应用的组合根传入。
+    远程应用用 WebSocketClientTransport，同一套界面。不直接使用 AwAUI.Render：渲染后端与文本引擎由应用的组合根传入。
   -->
   <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
   <Import Project="$(RepoRoot)build/Polyfills.props" />
@@ -17,6 +17,8 @@
     <ProjectReference Include="../AwAUI.Text/AwAUI.Text.csproj" />
     <ProjectReference Include="../AwAUI.Diagnostics/AwAUI.Diagnostics.csproj" />
     <ProjectReference Include="../AwAUI.UI/AwAUI.UI.csproj" />
+    <!-- UseDevToolsPanel() 扩展桌面组合根 AwAppBuilder；面板本身仍只用组合根传入的渲染后端与文本引擎 -->
+    <ProjectReference Include="../AwAUI.Desktop/AwAUI.Desktop.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- 测试项目名不符合 Directory.Build.targets 的 .UnitTests 约定 -->

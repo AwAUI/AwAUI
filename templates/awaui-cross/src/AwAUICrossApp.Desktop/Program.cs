@@ -1,7 +1,4 @@
 using AwAUI.Desktop;
-//#if (IncludeDevTools)
-using AwAUI.DevTools;
-//#endif
 
 namespace AwAUICrossApp.Desktop;
 
@@ -10,8 +7,13 @@ public static class Program
     public static int Main(string[] args) =>
         AwAppBuilder.Create()
 //#if (IncludeDevTools)
-            // F12 拾取元素，Ctrl+Shift+I / Cmd+Option+I 开关面板；启动参数 --devtools 直接打开
-            .ConfigureHost((host, ctx) => DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine))
+//-:cnd:noEmit
+#if DEBUG
+            // DevTools 只进 Debug 构建（见 csproj），Release 与发布输出里没有它：
+            // F12 拾取元素，Ctrl+Shift+I / Cmd+Option+I 开关面板，--devtools 启动即打开
+            .UseDevToolsPanel()
+#endif
+//+:cnd:noEmit
 //#endif
             .RunApplication(new App("Desktop"), args);
 }

@@ -7,6 +7,43 @@ public class NewProjectCommandTests
 {
     static string TemplatesRoot => TestRepository.TemplatesRoot;
 
+    [Theory]
+    [InlineData("awaui-app", "Program.cs", "DevSample.csproj")]
+    [InlineData("awaui-shadcn", "Program.cs", "DevSample.csproj")]
+    public void Devtools_option_wires_the_panel_into_debug_builds_only(string template, string programFile, string projectFile)
+    {
+        using var temp = new TempDirectory();
+
+        CliRun run = CliHarness.Run("new", "DevSample", "--template", template, "--devtools", "--output", temp.Path, "--templates", TemplatesRoot);
+
+        Assert.Equal(0, run.ExitCode);
+        string project = Path.Combine(temp.Path, "DevSample");
+        string program = File.ReadAllText(Path.Combine(project, programFile));
+        Assert.Contains("#if DEBUG", program, StringComparison.Ordinal);
+        Assert.Contains(".UseDevToolsPanel()", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("cnd:noEmit", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("using AwAUI.DevTools;", program, StringComparison.Ordinal);
+        string csproj = File.ReadAllText(Path.Combine(project, projectFile));
+        Assert.Contains("<PackageReference Include=\"AwAUI.DevTools\" Version=", csproj, StringComparison.Ordinal);
+        Assert.Contains("Condition=\"'$(Configuration)' == 'Debug'\"", csproj, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Without_devtools_option_the_project_has_no_devtools_code()
+    {
+        using var temp = new TempDirectory();
+
+        CliRun run = CliHarness.Run("new", "PlainSample", "--output", temp.Path, "--templates", TemplatesRoot);
+
+        Assert.Equal(0, run.ExitCode);
+        string project = Path.Combine(temp.Path, "PlainSample");
+        string program = File.ReadAllText(Path.Combine(project, "Program.cs"));
+        Assert.DoesNotContain("DevTools", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("#if DEBUG", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("cnd:noEmit", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("AwAUI.DevTools", File.ReadAllText(Path.Combine(project, "PlainSample.csproj")), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void New_creates_the_desktop_project_and_replaces_the_source_name_token()
     {

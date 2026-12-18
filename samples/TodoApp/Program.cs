@@ -1,23 +1,10 @@
 using AwAUI;
 using AwAUI.Desktop;
-using AwAUI.DevTools;
-using AwAUI.Diagnostics;
 using AwAUI.Platform;
 using AwAUI.UI;
 using TodoApp;
 
-var builder = AwAppBuilder.Create();
-
-if (DiagnosticsFeature.IsEnabled)
-{
-    builder.ConfigureHost((host, ctx) =>
-    {
-        // F12 自动打开内嵌检查器窗口；传 --devtools 启动时立即打开。
-        DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
-    });
-}
-
-return builder.Run<TodoApplication>(args);
+return AwAppBuilder.Create().UseDevToolsPanel().Run<TodoApplication>(args);
 
 namespace TodoApp
 {
