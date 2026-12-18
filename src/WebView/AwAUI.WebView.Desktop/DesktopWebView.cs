@@ -50,15 +50,10 @@ public static class DesktopWebView
             {
                 if (s_registeredOs is not null) return s_registeredOs;
             }
-#if AWAUI_WEBVIEW_WIN32
-            return "Windows";
-#elif AWAUI_WEBVIEW_MACOS
-            return "macOS";
-#elif AWAUI_WEBVIEW_LINUX
-            return "Linux";
-#else
-            return "unsupported";
-#endif
+            return OperatingSystem.IsWindows() ? "Windows"
+                : OperatingSystem.IsMacOS() ? "macOS"
+                : OperatingSystem.IsLinux() ? "Linux"
+                : "unsupported";
         }
     }
 
@@ -80,17 +75,12 @@ public static class DesktopWebView
         lock (s_gate) factory = s_registeredFactory;
         if (factory is not null) return factory();
 
-#if AWAUI_WEBVIEW_WIN32
-        return new AwAUI.WebView.Win32.Win32WebViewBackend();
-#elif AWAUI_WEBVIEW_MACOS
-        return new AwAUI.WebView.MacOS.MacWebViewBackend();
-#elif AWAUI_WEBVIEW_LINUX
-        return new AwAUI.WebView.Linux.LinuxWebViewBackend();
-#else
+        if (OperatingSystem.IsWindows()) return new AwAUI.WebView.Win32.Win32WebViewBackend();
+        if (OperatingSystem.IsMacOS()) return new AwAUI.WebView.MacOS.MacWebViewBackend();
+        if (OperatingSystem.IsLinux()) return new AwAUI.WebView.Linux.LinuxWebViewBackend();
         throw new PlatformNotSupportedException(
-            "AwAUI.WebView.Desktop did not bind a platform WebView backend for the current target OS. "
-            + "Reference the matching platform WebView package or pass CustomBackend via UseWebView(...).");
-#endif
+            "AwAUI.WebView.Desktop has no WebView backend for this operating system. "
+            + "Register one with DesktopWebView.Register(...) or pass CustomBackend via UseWebView(...).");
     }
 }
 
@@ -103,9 +93,9 @@ public static class DesktopWebViewExtensions
         var options = new DesktopWebViewOptions();
         configure?.Invoke(options);
 
-#if AWAUI_WEBVIEW_LINUX
         string? backendOverride = Environment.GetEnvironmentVariable("AWAUI_LINUX_BACKEND");
-        if (options.CustomBackend is null
+        if (OperatingSystem.IsLinux()
+            && options.CustomBackend is null
             && options.PreferGtkHostOnWayland
             && !string.Equals(backendOverride, "wayland", StringComparison.OrdinalIgnoreCase)
             && !string.Equals(backendOverride, "x11", StringComparison.OrdinalIgnoreCase)
@@ -114,7 +104,6 @@ public static class DesktopWebViewExtensions
         {
             builder.UsePlatform(new AwAUI.Linux.Gtk.GtkPlatform());
         }
-#endif
 
         var backend = options.CustomBackend ?? DesktopWebView.CreateBackend();
         var schemes = new List<CustomSchemeRegistration>(options.Schemes.Count);

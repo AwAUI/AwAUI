@@ -117,6 +117,9 @@ jobs:
           # AwAUI.iOS / AwAUI.iOS.App 只能在 macOS 上构建，由 pack-ios 作业处理。
           echo "src/Mobile/AwAUI.Android/AwAUI.Android.csproj" >> artifacts/pack-projects.txt
           echo "src/Mobile/AwAUI.Android.App/AwAUI.Android.App.csproj" >> artifacts/pack-projects.txt
+          # Android 上的音视频与 WebView 后端同样面向 net10.0-android，不在 slnx 中
+          echo "src/Media/AwAUI.Media.Android/AwAUI.Media.Android.csproj" >> artifacts/pack-projects.txt
+          echo "src/WebView/AwAUI.WebView.Android/AwAUI.WebView.Android.csproj" >> artifacts/pack-projects.txt
 
           while IFS= read -r project; do
             echo "Packing $project"
@@ -188,8 +191,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts/packages
-          # AwAUI.iOS.App 的依赖（AwAUI 元包、Rhi.Metal 等）由 pack 作业打包，这里只产出两个 iOS 专属包
-          for project in src/Mobile/AwAUI.iOS/AwAUI.iOS.csproj src/Mobile/AwAUI.iOS.App/AwAUI.iOS.App.csproj; do
+          # AwAUI.iOS.App 的依赖（AwAUI 元包、Rhi.Metal 等）由 pack 作业打包，这里只产出 iOS 专属包
+          for project in src/Mobile/AwAUI.iOS/AwAUI.iOS.csproj src/Mobile/AwAUI.iOS.App/AwAUI.iOS.App.csproj \
+                         src/Media/AwAUI.Media.iOS/AwAUI.Media.iOS.csproj src/WebView/AwAUI.WebView.iOS/AwAUI.WebView.iOS.csproj; do
             dotnet pack "$project" \
               -c Release \
               -p:Version="$PACKAGE_VERSION" \
