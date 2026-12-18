@@ -170,7 +170,12 @@ internal static unsafe class WebKitGtkNative
     public static delegate* unmanaged[Cdecl]<IntPtr, int, void> webkit_settings_set_enable_developer_extras;
     public static delegate* unmanaged[Cdecl]<IntPtr, byte*, void> webkit_settings_set_user_agent;
 
-    // Cairo（WebKitGTK 快照返回 cairo_surface_t）
+    // WebKitGTK 6.0 (GTK4) 的快照为 GdkTexture。
+    public static delegate* unmanaged[Cdecl]<IntPtr, int> gdk_texture_get_width;
+    public static delegate* unmanaged[Cdecl]<IntPtr, int> gdk_texture_get_height;
+    public static delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, void> gdk_texture_download;
+
+    // WebKit2GTK 4.0 / 4.1 (GTK3) 的快照为 cairo_surface_t。
     public static delegate* unmanaged[Cdecl]<IntPtr, int> cairo_surface_status;
     public static delegate* unmanaged[Cdecl]<IntPtr, void> cairo_surface_destroy;
     public static delegate* unmanaged[Cdecl]<IntPtr, int> cairo_image_surface_get_width;
@@ -183,13 +188,13 @@ internal static unsafe class WebKitGtkNative
         s_wkLib != IntPtr.Zero
         && webkit_web_view_get_snapshot != null
         && webkit_web_view_get_snapshot_finish != null
-        && cairo_surface_status != null
-        && cairo_surface_destroy != null
-        && cairo_image_surface_get_width != null
-        && cairo_image_surface_get_height != null
-        && cairo_image_surface_get_stride != null
-        && cairo_image_surface_get_format != null
-        && cairo_image_surface_get_data != null;
+        && (IsWebKit6
+            ? gdk_texture_get_width != null && gdk_texture_get_height != null
+              && gdk_texture_download != null && g_object_unref != null
+            : cairo_surface_status != null && cairo_surface_destroy != null
+              && cairo_image_surface_get_width != null && cairo_image_surface_get_height != null
+              && cairo_image_surface_get_stride != null && cairo_image_surface_get_format != null
+              && cairo_image_surface_get_data != null);
 
     public static bool EnsureLoaded(GtkApiVersion hostGtkVersion)
     {
@@ -206,7 +211,6 @@ internal static unsafe class WebKitGtkNative
 
             s_glibLib = TryDlOpen("libglib-2.0.so.0");
             s_gobjLib = TryDlOpen("libgobject-2.0.so.0");
-            s_cairoLib = TryDlOpen("libcairo.so.2");
             s_gioLib = TryDlOpen("libgio-2.0.so.0");
             if (s_glibLib == IntPtr.Zero || s_gobjLib == IntPtr.Zero) return false;
 
@@ -227,6 +231,7 @@ internal static unsafe class WebKitGtkNative
             {
                 s_gtk3Lib = TryDlOpen("libgtk-3.so.0");
                 s_gdk3Lib = TryDlOpen("libgdk-3.so.0");
+                s_cairoLib = TryDlOpen("libcairo.so.2");
             }
 
             BindSymbols();
@@ -342,7 +347,13 @@ internal static unsafe class WebKitGtkNative
         webkit_settings_set_enable_developer_extras = (delegate* unmanaged[Cdecl]<IntPtr, int, void>)Sym(s_wkLib, "webkit_settings_set_enable_developer_extras");
         webkit_settings_set_user_agent = (delegate* unmanaged[Cdecl]<IntPtr, byte*, void>)Sym(s_wkLib, "webkit_settings_set_user_agent");
 
-        if (s_cairoLib != IntPtr.Zero)
+        if (IsWebKit6)
+        {
+            gdk_texture_get_width = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_wkLib, "gdk_texture_get_width");
+            gdk_texture_get_height = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_wkLib, "gdk_texture_get_height");
+            gdk_texture_download = (delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, void>)Sym(s_wkLib, "gdk_texture_download");
+        }
+        else if (s_cairoLib != IntPtr.Zero)
         {
             cairo_surface_status = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_cairoLib, "cairo_surface_status");
             cairo_surface_destroy = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_cairoLib, "cairo_surface_destroy");
