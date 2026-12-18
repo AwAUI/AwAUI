@@ -25,13 +25,29 @@ dotnet run
 
 ## 2. 最小程序
 
-`Program.cs` 只有一行装配代码，其余是应用自己的窗口结构：
+单窗口应用不需要写 `Application` 子类，把根组件交给 `Run<TRoot>` 就行：
 
 ```csharp
-using AwAUI;
 using AwAUI.Desktop;
-using AwAUI.UI;
 
+return AwAppBuilder.Create().Run<MainPage>(args);   // MainPage.awaui 生成的组件，或任何 Component
+```
+
+主窗口标题默认取入口程序集名，窗口居中，大小是 `WindowOptions` 的默认值（800×600）。要调整时传第二个参数，它最后执行，可以覆盖所有默认值：
+
+```csharp
+return AwAppBuilder.Create().Run<MainPage>(args, window =>
+{
+    window.Title = "Hello";
+    window.Size = new Size(640, 400);
+});
+```
+
+根组件在平台初始化完成后、在 UI 线程上构造，所以构造函数里可以访问 `Application.Current` 与平台服务。
+
+需要多窗口、托盘、单视图（移动端）或自定义生命周期时，写一个 `Application` 子类，在 `OnFrameworkInitializationCompleted` 里自己创建窗口：
+
+```csharp
 return AwAppBuilder.Create().Run<HelloApp>(args);
 
 sealed class HelloApp : Application
@@ -41,11 +57,13 @@ sealed class HelloApp : Application
         if (Lifetime is DesktopApplicationLifetime desktop)
             desktop.MainWindow = new Window(new WindowOptions { Title = "Hello", Size = new Size(640, 400) })
             {
-                Content = new MainPage(),   // MainPage.awaui 生成的组件
+                Content = new MainPage(),
             };
     }
 }
 ```
+
+两种写法共用同一个 `Run<T>` 名字，编译器按类型约束选择：`T` 是组件时走单窗口入口，是 `Application` 时走应用入口。
 
 ## 3. 默认值
 

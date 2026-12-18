@@ -1,34 +1,12 @@
 using AwAUI;
 using AwAUI.Desktop;
-using AwAUI.Platform;
-using AwAUI.UI;
 
 namespace AwAUICSharpApp;
 
 public static class Program
 {
-    public static int Main(string[] args) => AwAppBuilder.Create().Run<CodeFirstApp>(args);
-}
-
-public sealed class CodeFirstApp : Application
-{
-    public override void OnFrameworkInitializationCompleted()
-    {
-        switch (Lifetime)
-        {
-            case DesktopApplicationLifetime desktop:
-                desktop.MainWindow = new Window(new WindowOptions
-                {
-                    Title = "AwAUICSharpApp",
-                    Size = new Size(760, 520),
-                })
-                {
-                    Content = new MainView(),
-                };
-                break;
-            case SingleViewApplicationLifetime singleView:
-                singleView.MainView = new MainView();
-                break;
-        }
-    }
+    // 单窗口应用不需要 Application 子类：MainView 直接作为主窗口内容，标题默认取程序集名，窗口居中。
+    // 需要多窗口、托盘或自定义生命周期时改为 Run<MyApp>(args)，MyApp 继承 Application。
+    public static int Main(string[] args) => AwAppBuilder.Create()
+        .Run<MainView>(args, window => window.Size = new Size(760, 520));
 }
