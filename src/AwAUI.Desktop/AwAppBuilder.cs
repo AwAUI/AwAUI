@@ -519,6 +519,7 @@ public sealed class AwAppBuilder : IDisposable
         _configureHost?.Invoke(host);
         if (_configureHostWithContext is not null)
             _configureHostWithContext(host, new DesktopHostContext(EnsurePlatform(), EnsureRenderer(), EnsureTextEngine()));
+        HostIntegrations.Apply(host, EnsurePlatform(), EnsureRenderer(), EnsureTextEngine());
     }
 
     void ConfigureIndependentHostInstance(UIHost host, PlatformBackend threadPlatform, RenderBackend threadRenderer)
@@ -529,6 +530,7 @@ public sealed class AwAppBuilder : IDisposable
         _configureHost?.Invoke(host);
         if (_configureHostWithContext is not null)
             _configureHostWithContext(host, new DesktopHostContext(threadPlatform, threadRenderer, EnsureTextEngine()));
+        HostIntegrations.Apply(host, threadPlatform, threadRenderer, EnsureTextEngine());
     }
 
     /// <summary>

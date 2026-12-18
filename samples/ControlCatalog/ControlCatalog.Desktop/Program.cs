@@ -1,7 +1,5 @@
 using System;
 using AwAUI.Desktop;
-using AwAUI.DevTools;
-using AwAUI.Diagnostics;
 using AwAUI.Themes.Fluent;
 using ControlCatalog;
 
@@ -15,17 +13,7 @@ var theme = Option("--theme") switch
     _ => FluentThemeVariant.System,
 };
 
-var builder = AwAppBuilder.Create();
-
-if (DiagnosticsFeature.IsEnabled)
-{
-    builder.ConfigureHost((host, ctx) =>
-    {
-        DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
-    });
-}
-
-return builder.RunApplication(new ControlCatalogApp(page, theme, compact), args);
+return AwAppBuilder.Create().UseDevToolsPanel().RunApplication(new ControlCatalogApp(page, theme, compact), args);
 
 string? Option(string name)
 {

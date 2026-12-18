@@ -97,18 +97,29 @@ dotnet run -- --software --devtools
 
 ## 5. DevTools
 
-引用 `AwAUI.DevTools` 包，在组合根挂载面板：
+`awaui new <名称> --devtools` 生成的项目已经配好。手动添加时分两步：只在 Debug 引用包，组合根里用 `#if DEBUG` 加一行。
 
-```csharp
-using AwAUI.DevTools;
-
-return AwAppBuilder.Create()
-    .ConfigureHost((host, ctx) => DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine))
-    .Run<HelloApp>(args);
+```xml
+<PackageReference Include="AwAUI.DevTools" Version="x.y.z" Condition="'$(Configuration)' == 'Debug'" />
 ```
 
-- F12 进入元素拾取，`Ctrl+Shift+I`（macOS 为 `Cmd+Option+I`）开关面板。
-- 只有 Debug 构建有效；Release 构建里诊断开关是常量 `false`，面板和 Agent 都会被裁剪。
+```csharp
+using AwAUI.Desktop;   // UseDevToolsPanel() 在这个命名空间里，不需要 using AwAUI.DevTools
+
+return AwAppBuilder.Create()
+#if DEBUG
+    .UseDevToolsPanel()
+#endif
+    .Run<App>(args);
+```
+
+这样 Release 构建和 `dotnet publish`（默认 Release）的输出里完全没有 DevTools 程序集。
+
+- F12 进入元素拾取，`Ctrl+Shift+I`（macOS 为 `Cmd+Option+I`）开关面板，`--devtools` 启动参数让面板随窗口一起打开。
+- 自定义选项：`.UseDevToolsPanel(o => o.OpenOnAttach = true)`。
+- 即使包被带进了 Release（例如去掉了上面的条件），诊断开关在 Release 中也是常量 `false`，`UseDevToolsPanel()` 直接返回，NativeAOT 会裁掉面板；只是非裁剪发布的输出里还会有程序集文件。`-p:AwAUIDiagnostics=true` 让 Release 保留诊断。
+- 每个窗口只附加一个面板，重复调用或与手写的 `DevToolsPanel.Attach(...)` 共存时以先执行的为准。
+- `UseDevTools()` 是另一回事：它只开启窗口内的 Agent（F12 拾取、WebSocket 远程调试），不带面板窗口。
 - `awaui dev --agent` 启动的开发会话可以用 `awaui debug snapshot` 等命令检查运行中的界面。
 
 ## 6. 主题

@@ -1,8 +1,6 @@
 using System;
 using AwAUI;
 using AwAUI.Desktop;
-using AwAUI.DevTools;
-using AwAUI.Diagnostics;
 using AwAUI.Platform;
 using AwAUI.UI;
 using MarkupCookbook;
@@ -13,17 +11,7 @@ int pageIndex = Array.IndexOf(args, "--page");
 if (pageIndex >= 0 && pageIndex + 1 < args.Length)
     initialRecipe = args[pageIndex + 1];
 
-var builder = AwAppBuilder.Create();
-
-if (DiagnosticsFeature.IsEnabled)
-{
-    builder.ConfigureHost((host, ctx) =>
-    {
-        DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
-    });
-}
-
-return builder.RunApplication(new MarkupCookbookApplication(initialRecipe, startDark), args);
+return AwAppBuilder.Create().UseDevToolsPanel().RunApplication(new MarkupCookbookApplication(initialRecipe, startDark), args);
 
 namespace MarkupCookbook
 {

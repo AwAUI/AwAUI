@@ -72,6 +72,52 @@ public class AwAppBuilderRunRootTests
     }
 
     [Fact]
+    public void Host_integrations_run_after_the_application_configure_callbacks()
+    {
+        // 与其他用例互斥（见 RunRootCollection），所以进程级登记不会影响并行测试创建的宿主
+        const string name = "test.order";
+        var calls = new System.Collections.Generic.List<string>();
+        HostIntegrations.Register(name, ctx =>
+        {
+            Assert.NotNull(ctx.Platform);
+            Assert.NotNull(ctx.Renderer);
+            Assert.NotNull(ctx.TextEngine);
+            calls.Add("integration");
+        });
+        try
+        {
+            using var builder = AwAppBuilder.Create()
+                .UsePlatform(new HeadlessPlatform())
+                .ConfigureHost(_ => calls.Add("host"))
+                .ConfigureHost((_, _) => calls.Add("host+context"));
+            using var host = builder.CreateHost(new TextNode("hello"));
+
+            Assert.Equal(["host", "host+context", "integration"], calls);
+        }
+        finally
+        {
+            HostIntegrations.Unregister(name);
+        }
+    }
+
+    [Fact]
+    public void Host_integration_names_are_unique()
+    {
+        const string name = "test.unique";
+        try
+        {
+            Assert.True(HostIntegrations.Register(name, _ => { }));
+            Assert.False(HostIntegrations.Register(name, _ => { }));
+            Assert.Throws<ArgumentException>(() => HostIntegrations.Register(" ", _ => { }));
+        }
+        finally
+        {
+            Assert.True(HostIntegrations.Unregister(name));
+            Assert.False(HostIntegrations.Unregister(name));
+        }
+    }
+
+    [Fact]
     public void Explicit_position_keeps_manual_startup_location()
     {
         var configured = new WindowOptions { Position = new(10, 20) };

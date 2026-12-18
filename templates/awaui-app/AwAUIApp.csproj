@@ -38,7 +38,8 @@
     <PackageReference Include="AwAUI.Tailwind" Version="__AWAUI_VERSION__" />
     <!--#endif-->
     <!--#if (IncludeDevTools)-->
-    <PackageReference Include="AwAUI.DevTools" Version="__AWAUI_VERSION__" />
+    <!-- 只在 Debug 引用：Release 构建与 dotnet publish（默认 Release）的输出里没有 DevTools 程序集；Program.cs 用 #if DEBUG 对应 -->
+    <PackageReference Include="AwAUI.DevTools" Version="__AWAUI_VERSION__" Condition="'$(Configuration)' == 'Debug'" />
     <!--#endif-->
   </ItemGroup>
   <ItemGroup>
