@@ -32,6 +32,8 @@ public sealed partial class InputManager
     Element? _hover;
     Element? _active;
     long _activePointer = long.MinValue;
+    int _cancelSequence;
+    long _lastCancelledPointerId = long.MinValue;
     ButtonElement? _spacePressed;
 
     // 最近一次指针事件（应用内拖动在起点与 dragleave 时使用）
@@ -247,11 +249,15 @@ public sealed partial class InputManager
                         _root.Selection.Clear();
                         break;
                     }
+                    int cancelSeq = _cancelSequence;
                     var downEvent = CreatePointerEvent("pointerdown", raw, bubbles: true);
                     RaisePreview(PreviewPointerDown, downEvent, target);
                     bool proceed = downEvent.IsPropagationStopped
                         ? !downEvent.DefaultPrevented
                         : Dispatch(target, downEvent, EventKind.PointerDown, EventKind.PointerDownCapture);
+                    // 平台在 pointerdown 处理器内同步取消了该指针（例如 Win32/macOS BeginDragMove -> ReleaseCapture -> Cancel），
+                    // 不能再把已取消的指针写回 :active / _pressTargets 或启动手势。
+                    if (_cancelSequence != cancelSeq && _lastCancelledPointerId == raw.PointerId) break;
                     // 被屏蔽的按下不改变焦点（模态层之下的内容不可交互）
                     if (blocked) proceed = false;
                     if (!target.IsAttached) break;
@@ -320,6 +326,8 @@ public sealed partial class InputManager
                 }
 
                 case RawPointerEventType.Cancel:
+                    _cancelSequence++;
+                    _lastCancelledPointerId = raw.PointerId;
                     if (target is not null) DispatchPointerEvent(target, "pointercancel", EventKind.PointerCancel, null, raw);
                     if (raw.PointerId == _activePointer) ClearActive();
                     _pressTargets.Remove(raw.PointerId);

@@ -263,6 +263,40 @@ public class SamplesSmokeAndInteractionTests
         app.AssertHealthyFrame("WorkspaceApp/" + pageId);
     }
 
+    sealed class CustomChromeWorkspaceApp : AwAUI.UI.Application
+    {
+        public override void Initialize() => AwAUI.Shadcn.ShadcnTheme.Register();
+        public override void OnFrameworkInitializationCompleted()
+        {
+            if (Lifetime is AwAUI.UI.SingleViewApplicationLifetime singleView)
+                singleView.MainView = new WorkspaceApp.Shell { InitialPage = "dashboard", ShowCustomChrome = true };
+        }
+    }
+
+    [Fact]
+    public void WorkspaceApp_custom_chrome_titlebar_buttons_mark_window_regions_and_are_outside_drag_handler()
+    {
+        using var app = new SampleHarness(new CustomChromeWorkspaceApp());
+        app.AssertHealthyFrame("WorkspaceApp/custom-chrome");
+
+        var bar = app.Find(e => e.HasClass("tb-bar"));
+        var drag = app.Find(e => e.HasClass("tb-drag"));
+        var actions = app.Find(e => e.HasClass("tb-actions"));
+        var minBtn = app.Find(e => e.GetAttribute("aria-label") == "Minimize");
+        var maxBtn = app.Find(e => e.GetAttribute("aria-label") == "Maximize");
+        var closeBtn = app.Find(e => e.GetAttribute("aria-label") == "Close");
+
+        Assert.Equal("caption", bar.GetAttribute("data-window-region"));
+        Assert.Equal("client", actions.GetAttribute("data-window-region"));
+        Assert.Equal("minimize", minBtn.GetAttribute("data-window-region"));
+        Assert.Equal("maximize", maxBtn.GetAttribute("data-window-region"));
+        Assert.Equal("close", closeBtn.GetAttribute("data-window-region"));
+
+        // 窗口按钮必须是拖拽区域的兄弟子树，避免 pointerdown 冒泡触发 BeginDragMove 吞掉 click（#78）
+        for (var cur = closeBtn; cur is not null; cur = cur.Parent)
+            Assert.NotSame(drag, cur);
+    }
+
     [Fact]
     public void WorkspaceApp_validates_and_creates_project_and_auto_dismisses_toast()
     {

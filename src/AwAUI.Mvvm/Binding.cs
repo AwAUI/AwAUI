@@ -88,6 +88,91 @@ public sealed class Binding
     [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public BindingExpression AttachTo<T>(object source, State<T> target)
         => new(this, source, new StateBindingTarget<T>(target));
+
+    /// <summary>
+    /// Creates and starts a trim- and NativeAOT-safe binding expression using compiled delegates instead of reflection.
+    /// </summary>
+    /// <typeparam name="TSource">The source object type.</typeparam>
+    /// <typeparam name="TValue">The source property value type.</typeparam>
+    /// <param name="source">The source object.</param>
+    /// <param name="propertyName">The property name used to filter <see cref="INotifyPropertyChanged.PropertyChanged"/> notifications.</param>
+    /// <param name="getter">Reads the source value from <paramref name="source"/>.</param>
+    /// <param name="target">The target adapter.</param>
+    /// <param name="setter">Writes converted values back to <paramref name="source"/> in <see cref="BindingMode.TwoWay"/>; optional for one-way bindings.</param>
+    /// <returns>The active expression; dispose it to stop observing.</returns>
+    public BindingExpression Attach<TSource, TValue>(
+        TSource source,
+        string propertyName,
+        Func<TSource, TValue> getter,
+        IBindingTarget target,
+        Action<TSource, TValue>? setter = null)
+        where TSource : INotifyPropertyChanged
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        if (propertyName is null) throw new ArgumentNullException(nameof(propertyName));
+        if (getter is null) throw new ArgumentNullException(nameof(getter));
+        if (target is null) throw new ArgumentNullException(nameof(target));
+        return BindingExpression.CreateDelegate(this, source, propertyName, getter, setter, target);
+    }
+
+    /// <summary>
+    /// Creates and starts a trim- and NativeAOT-safe binding expression to a <see cref="State{T}"/> target using compiled delegates.
+    /// </summary>
+    /// <typeparam name="TSource">The source object type.</typeparam>
+    /// <typeparam name="TValue">The source property value type.</typeparam>
+    /// <typeparam name="TTarget">The target state value type.</typeparam>
+    /// <param name="source">The source object.</param>
+    /// <param name="propertyName">The property name used to filter <see cref="INotifyPropertyChanged.PropertyChanged"/> notifications.</param>
+    /// <param name="getter">Reads the source value from <paramref name="source"/>.</param>
+    /// <param name="target">The target state.</param>
+    /// <param name="setter">Writes converted values back to <paramref name="source"/> in <see cref="BindingMode.TwoWay"/>; optional for one-way bindings.</param>
+    /// <returns>The active expression; dispose it to stop observing.</returns>
+    public BindingExpression AttachTo<TSource, TValue, TTarget>(
+        TSource source,
+        string propertyName,
+        Func<TSource, TValue> getter,
+        State<TTarget> target,
+        Action<TSource, TValue>? setter = null)
+        where TSource : INotifyPropertyChanged
+        => Attach(source, propertyName, getter, new StateBindingTarget<TTarget>(target), setter);
+
+    /// <summary>
+    /// Creates and starts a trim- and NativeAOT-safe binding expression between an <see cref="INotifyPropertyChanged"/> source
+    /// and an <see cref="INotifyPropertyChanged"/> target using compiled delegates instead of reflection.
+    /// </summary>
+    public BindingExpression AttachTo<TSource, TTarget, TValue>(
+        TSource source,
+        string propertyName,
+        Func<TSource, TValue> getter,
+        TTarget target,
+        string targetPropertyName,
+        Func<TTarget, TValue> targetGetter,
+        Action<TTarget, TValue> targetSetter,
+        Action<TSource, TValue>? setter = null)
+        where TSource : INotifyPropertyChanged
+        where TTarget : INotifyPropertyChanged
+        => Attach(
+            source,
+            propertyName,
+            getter,
+            new DelegateBindingTarget<TTarget, TValue>(target, targetPropertyName, targetGetter, targetSetter),
+            setter);
+
+    /// <summary>
+    /// Convenience helper for creating and attaching a trim- and NativeAOT-safe binding to a <see cref="State{T}"/> without reflection.
+    /// </summary>
+    public static BindingExpression Bind<TSource, TValue>(
+        TSource source,
+        string propertyName,
+        Func<TSource, TValue> getter,
+        State<TValue> target,
+        Action<TSource, TValue>? setter = null,
+        BindingMode mode = BindingMode.OneWay)
+        where TSource : INotifyPropertyChanged
+    {
+        var binding = new Binding(propertyName) { Mode = mode };
+        return binding.AttachTo(source, propertyName, getter, target, setter);
+    }
 }
 
 /// <summary>
@@ -216,15 +301,96 @@ public sealed class PropertyBindingTarget : IBindingTarget, IDisposable
     }
 }
 
+/// <summary>An AOT-safe <see cref="IBindingTarget"/> backed by compiled delegates on an <see cref="INotifyPropertyChanged"/> object.</summary>
+public sealed class DelegateBindingTarget<TTarget, TValue> : IBindingTarget, IDisposable
+    where TTarget : INotifyPropertyChanged
+{
+    readonly TTarget _target;
+    readonly string _propertyName;
+    readonly Func<TTarget, TValue> _getter;
+    readonly Action<TTarget, TValue> _setter;
+    PropertyChangedEventHandler? _handler;
+
+    /// <summary>Creates a delegate-backed target for a property on <paramref name="target"/>.</summary>
+    public DelegateBindingTarget(
+        TTarget target,
+        string propertyName,
+        Func<TTarget, TValue> getter,
+        Action<TTarget, TValue> setter)
+    {
+        _target = target ?? throw new ArgumentNullException(nameof(target));
+        _propertyName = propertyName ?? throw new ArgumentNullException(nameof(propertyName));
+        _getter = getter ?? throw new ArgumentNullException(nameof(getter));
+        _setter = setter ?? throw new ArgumentNullException(nameof(setter));
+    }
+
+    /// <inheritdoc />
+    public Type? TargetType => typeof(TValue);
+
+    /// <inheritdoc />
+    public object? GetValue() => _getter(_target);
+
+    /// <inheritdoc />
+    public void SetValue(object? value)
+    {
+        if (value is null)
+        {
+            _setter(_target, default!);
+            return;
+        }
+        if (value is TValue typed)
+        {
+            _setter(_target, typed);
+            return;
+        }
+        _setter(_target, (TValue)Convert.ChangeType(value, typeof(TValue), CultureInfo.InvariantCulture));
+    }
+
+    /// <inheritdoc />
+    public IDisposable? Subscribe(Action<object?> onChanged)
+    {
+        Dispose();
+        _handler = (_, e) =>
+        {
+            if (string.IsNullOrEmpty(e.PropertyName) || string.Equals(e.PropertyName, _propertyName, StringComparison.Ordinal))
+                onChanged(GetValue());
+        };
+        _target.PropertyChanged += _handler;
+        return new ActionDisposable(Dispose);
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        var handler = _handler;
+        _handler = null;
+        if (handler is not null) _target.PropertyChanged -= handler;
+    }
+
+    sealed class ActionDisposable : IDisposable
+    {
+        Action? _dispose;
+        public ActionDisposable(Action dispose) => _dispose = dispose;
+        public void Dispose()
+        {
+            var d = _dispose;
+            _dispose = null;
+            d?.Invoke();
+        }
+    }
+}
+
 /// <summary>
 /// A live binding between a source property path and a target. Source changes update the target;
 /// in <see cref="BindingMode.TwoWay"/> target changes are written back to the source without feedback loops.
 /// </summary>
 public sealed class BindingExpression : IDisposable
 {
-    readonly object _source;
     readonly IBindingTarget _target;
-    readonly PropertyPathObserver _observer;
+    readonly Func<(bool Ok, object? Value)> _readSource;
+    readonly Func<object?, bool>? _writeSource;
+    readonly Type _sourceValueType;
+    readonly IDisposable _observer;
     IDisposable? _targetSubscription;
     bool _isUpdating;
     bool _isInitializing;
@@ -238,16 +404,88 @@ public sealed class BindingExpression : IDisposable
     public BindingExpression(Binding binding, object source, IBindingTarget target)
     {
         Binding = binding ?? throw new ArgumentNullException(nameof(binding));
-        _source = source ?? throw new ArgumentNullException(nameof(source));
+        if (source is null) throw new ArgumentNullException(nameof(source));
         _target = target ?? throw new ArgumentNullException(nameof(target));
-
+        _sourceValueType = typeof(object);
+        _readSource = () => binding.Path.TryGetValue(source, out object? v) ? (true, v) : (false, null);
+        _writeSource = value => binding.Path.TrySetValue(source, value);
         _observer = new PropertyPathObserver(source, binding.Path, OnSourceChanged);
+        Initialize();
+    }
+
+    BindingExpression(
+        Binding binding,
+        IBindingTarget target,
+        Type sourceValueType,
+        Func<(bool Ok, object? Value)> readSource,
+        Func<object?, bool>? writeSource,
+        Func<Action, IDisposable> createObserver)
+    {
+        Binding = binding;
+        _target = target;
+        _sourceValueType = sourceValueType;
+        _readSource = readSource;
+        _writeSource = writeSource;
+        _observer = createObserver(OnSourceChanged);
+        Initialize();
+    }
+
+    internal static BindingExpression CreateDelegate<TSource, TValue>(
+        Binding binding,
+        TSource source,
+        string propertyName,
+        Func<TSource, TValue> getter,
+        Action<TSource, TValue>? setter,
+        IBindingTarget target)
+        where TSource : INotifyPropertyChanged
+    {
+        Func<object?, bool>? writeSource = null;
+        if (setter is not null)
+        {
+            writeSource = value =>
+            {
+                if (value is null)
+                {
+                    if (typeof(TValue).IsValueType && Nullable.GetUnderlyingType(typeof(TValue)) is null)
+                        return false;
+                    setter(source, default!);
+                    return true;
+                }
+                if (value is TValue typed)
+                {
+                    setter(source, typed);
+                    return true;
+                }
+                Type targetType = Nullable.GetUnderlyingType(typeof(TValue)) ?? typeof(TValue);
+                try
+                {
+                    setter(source, (TValue)Convert.ChangeType(value, targetType, CultureInfo.InvariantCulture));
+                    return true;
+                }
+                catch
+                {
+                    return false;
+                }
+            };
+        }
+
+        return new BindingExpression(
+            binding,
+            target,
+            typeof(TValue),
+            () => (true, getter(source)),
+            writeSource,
+            onChanged => new PropertyNameObserver(source, propertyName, onChanged));
+    }
+
+    void Initialize()
+    {
         _isInitializing = true;
         try
         {
             UpdateTarget();
-            if (binding.Mode == BindingMode.TwoWay)
-                _targetSubscription = target.Subscribe(OnTargetChanged);
+            if (Binding.Mode == BindingMode.TwoWay)
+                _targetSubscription = _target.Subscribe(OnTargetChanged);
         }
         finally
         {
@@ -265,15 +503,14 @@ public sealed class BindingExpression : IDisposable
     public bool IsUpdating => _isUpdating;
 
     /// <summary>Re-evaluates the source and writes the result to the target.</summary>
-    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public void UpdateTarget()
     {
         if (_disposed) return;
         _isUpdating = true;
         try
         {
-            object? value;
-            if (!Binding.Path.TryGetValue(_source, out value))
+            var (ok, value) = _readSource();
+            if (!ok)
                 value = Binding.FallbackValue;
             else
                 value = ConvertForward(value);
@@ -294,10 +531,9 @@ public sealed class BindingExpression : IDisposable
     }
 
     /// <summary>Reads the target and, in <see cref="BindingMode.TwoWay"/>, writes it back to the source.</summary>
-    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     public void UpdateSource()
     {
-        if (_disposed || Binding.Mode != BindingMode.TwoWay) return;
+        if (_disposed || Binding.Mode != BindingMode.TwoWay || _writeSource is null) return;
         _isUpdating = true;
         try
         {
@@ -305,12 +541,13 @@ public sealed class BindingExpression : IDisposable
             if (Binding.Converter is not null)
             {
                 value = Binding.Converter.ConvertBack(
-                    value, typeof(object), Binding.ConverterParameter, Binding.ConverterCulture ?? CultureInfo.CurrentCulture);
+                    value, _sourceValueType, Binding.ConverterParameter, Binding.ConverterCulture ?? CultureInfo.CurrentCulture);
                 if (ReferenceEquals(value, BindingValue.Unset)) return;
             }
 
-            if (Binding.Path.TryGetValue(_source, out object? current) && Equals(current, value)) return;
-            Binding.Path.TrySetValue(_source, value);
+            var (ok, current) = _readSource();
+            if (ok && Equals(current, value)) return;
+            _writeSource(value);
         }
         finally
         {
@@ -318,7 +555,6 @@ public sealed class BindingExpression : IDisposable
         }
     }
 
-    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     void OnSourceChanged()
     {
         if (_disposed || _isUpdating || _isInitializing) return;
@@ -326,7 +562,6 @@ public sealed class BindingExpression : IDisposable
         UpdateTarget();
     }
 
-    [RequiresUnreferencedCode(MvvmTrimMessages.ReflectionBinding)]
     void OnTargetChanged(object? value)
     {
         if (_disposed || _isUpdating || _isInitializing || Binding.Mode != BindingMode.TwoWay) return;
@@ -468,5 +703,32 @@ internal sealed class PropertyPathObserver : IDisposable
             _handler = null;
             if (notifier is not null && handler is not null) notifier.PropertyChanged -= handler;
         }
+    }
+}
+
+/// <summary>AOT-safe observer for a single property name on an <see cref="INotifyPropertyChanged"/> instance.</summary>
+internal sealed class PropertyNameObserver : IDisposable
+{
+    INotifyPropertyChanged? _source;
+    PropertyChangedEventHandler? _handler;
+
+    public PropertyNameObserver(INotifyPropertyChanged source, string propertyName, Action onChanged)
+    {
+        _source = source;
+        _handler = (_, e) =>
+        {
+            if (string.IsNullOrEmpty(e.PropertyName) || string.Equals(e.PropertyName, propertyName, StringComparison.Ordinal))
+                onChanged();
+        };
+        source.PropertyChanged += _handler;
+    }
+
+    public void Dispose()
+    {
+        var source = _source;
+        var handler = _handler;
+        _source = null;
+        _handler = null;
+        if (source is not null && handler is not null) source.PropertyChanged -= handler;
     }
 }

@@ -1,17 +1,19 @@
 @using AwAUI
 @using AwAUI.Platform
 
-<div class="tb-bar" @onpointerdown="OnDragStart">
-    <div class="tb-brand">
-        <div class="tb-logo">N</div>
-        <text class="tb-title">@Title</text>
-        <Badge Variant="BadgeVariant.Outline">Custom Chrome</Badge>
+<div class="tb-bar" data-window-region="caption">
+    <div class="tb-drag" @onpointerdown="OnDragStart">
+        <div class="tb-brand">
+            <div class="tb-logo">N</div>
+            <text class="tb-title">@Title</text>
+            <Badge Variant="BadgeVariant.Outline">Custom Chrome</Badge>
+        </div>
     </div>
-    <div class="tb-actions">
+    <div class="tb-actions" data-window-region="client">
         <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Xs" @onclick="OpenAboutWindow">New Window</Button>
-        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" @onclick="Minimize" aria-label="Minimize">—</Button>
-        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" @onclick="ToggleMaximize" aria-label="Maximize">□</Button>
-        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" Class="tb-close" @onclick="Close" aria-label="Close">×</Button>
+        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" data-window-region="minimize" @onclick="Minimize" aria-label="Minimize">—</Button>
+        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" data-window-region="maximize" @onclick="ToggleMaximize" aria-label="Maximize">□</Button>
+        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" Class="tb-close" data-window-region="close" @onclick="Close" aria-label="Close">×</Button>
     </div>
 </div>
 

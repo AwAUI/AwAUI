@@ -15,4 +15,7 @@
     <PackageReference Include="AwAUI.Rhi.WebGL" Version="__AWAUI_VERSION__" />
     <PackageReference Include="AwAUI.Markup" Version="__AWAUI_VERSION__" />
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Fonts/NotoSans-Regular.ttf" LogicalName="NotoSans-Regular.ttf" />
+  </ItemGroup>
 </Project>

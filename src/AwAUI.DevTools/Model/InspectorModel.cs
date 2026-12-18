@@ -187,6 +187,7 @@ internal sealed partial class InspectorModel : IDisposable
     public PanelTab ActivePanel { get; private set; } = PanelTab.Elements;
     public SideTab Tab { get; private set; } = SideTab.Styles;
     public bool ShowAllComputed { get; private set; }
+    public string ComputedFilter { get; private set; } = "";
 
     // ---- 性能面板状态 ----
     public bool PerfRealtime { get; private set; }
@@ -2130,6 +2131,15 @@ internal sealed partial class InspectorModel : IDisposable
     public void ToggleShowAllComputed()
     {
         ShowAllComputed = !ShowAllComputed;
+        BumpStyles();
+    }
+
+    public void SetComputedFilter(string? query)
+    {
+        string normalized = query ?? "";
+        if (string.Equals(ComputedFilter, normalized, StringComparison.Ordinal)) return;
+        ComputedFilter = normalized;
+        SideScrollTop = 0;
         BumpStyles();
     }
 

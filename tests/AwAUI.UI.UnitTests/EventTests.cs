@@ -363,4 +363,41 @@ public class EventTests
             Shortcuts.ResetPlatformConventions();
         }
     }
+
+    [Fact]
+    public void Synchronous_pointer_cancel_during_pointerdown_clears_active_and_suppresses_click()
+    {
+        UIRoot? root = null;
+        int clicks = 0;
+        root = MountStatic(new Div
+        {
+            Id = "host",
+            OnPointerDown = _ =>
+            {
+                // 模拟 Win32/macOS BeginDragMove -> ReleaseCapture 在 pointerdown 派发期间同步送达 Cancel
+                var target = root!.RootElement.ById("btn");
+                root.Input.DispatchPointer(
+                    new RawPointerEvent(RawPointerEventType.Cancel, PointerType.Mouse, 1, new Point(10, 10),
+                        PointerButtons.None, PointerButtons.None, KeyModifiers.None, TimeSpan.Zero, 0, 0, 0),
+                    target);
+            },
+            Children = [new Button { Id = "btn", OnClick = _ => clicks++ }],
+        });
+
+        var btn = root.RootElement.ById("btn");
+        root.Input.DispatchPointer(
+            new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1, new Point(10, 10),
+                PointerButtons.Left, PointerButtons.Left, KeyModifiers.None, TimeSpan.Zero, 0.5f, 0, 0),
+            btn);
+
+        Assert.False(btn.States.HasFlag(PseudoStates.Active));
+
+        root.Input.DispatchPointer(
+            new RawPointerEvent(RawPointerEventType.Up, PointerType.Mouse, 1, new Point(10, 10),
+                PointerButtons.Left, PointerButtons.None, KeyModifiers.None, TimeSpan.Zero, 0, 0, 0),
+            btn);
+
+        Assert.Equal(0, clicks);
+        Assert.False(btn.States.HasFlag(PseudoStates.Active));
+    }
 }

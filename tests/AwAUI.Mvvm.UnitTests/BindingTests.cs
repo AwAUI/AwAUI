@@ -212,4 +212,51 @@ public sealed class BindingTests
             public void Dispose() => _dispose();
         }
     }
+
+    [Fact]
+    public void DelegateBindingSupportsTwoWayStateAndFormattingWithoutReflection()
+    {
+        var person = new Person { Name = "Ann" };
+        var state = new State<string>("");
+
+        using var expr = Binding.Bind(person, nameof(Person.Name), p => p.Name, state, (p, v) => p.Name = v, BindingMode.TwoWay);
+
+        Assert.Equal("Ann", state.Value);
+
+        person.Name = "Bob";
+        Assert.Equal("Bob", state.Value);
+
+        state.Value = "Cara";
+        Assert.Equal("Cara", person.Name);
+
+        var formatted = new State<string>("");
+        using var fmtExpr = new Binding(nameof(Person.Name))
+        {
+            StringFormat = "Hi, {0}!",
+            TargetNullValue = "(empty)",
+        }.AttachTo(person, nameof(Person.Name), p => p.Name, formatted);
+
+        Assert.Equal("Hi, Cara!", formatted.Value);
+
+        person.Name = "Dan";
+        Assert.Equal("Hi, Dan!", formatted.Value);
+    }
+
+    [Fact]
+    public void DelegateBindingBetweenTwoObservableObjectsSynchronizesTwoWay()
+    {
+        var source = new Person { Name = "Alpha" };
+        var target = new Person { Name = "Initial" };
+
+        using var expr = new Binding(nameof(Person.Name)) { Mode = BindingMode.TwoWay }
+            .AttachTo(source, nameof(Person.Name), s => s.Name, target, nameof(Person.Name), t => t.Name, (t, v) => t.Name = v, (s, v) => s.Name = v);
+
+        Assert.Equal("Alpha", target.Name);
+
+        source.Name = "Beta";
+        Assert.Equal("Beta", target.Name);
+
+        target.Name = "Gamma";
+        Assert.Equal("Gamma", source.Name);
+    }
 }

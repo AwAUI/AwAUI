@@ -29,12 +29,26 @@ public static class Program
             ? await WebGLRenderer.CreateAsync(window.Handle, preferGpu: true)
             : new SoftwareRenderBackend();
 
-        var lifetime = new SingleViewApplicationLifetime(window, platform, s_backend, new DefaultTextEngine(SystemFonts.CreateCollection()))
+        var lifetime = new SingleViewApplicationLifetime(window, platform, s_backend, CreateTextEngine())
         {
             HostConfiguring = host => host.UseFluentTheme(),
         };
         s_session = lifetime.Attach(new BrowserApp(), args);
         return 0;
+    }
+
+    static DefaultTextEngine CreateTextEngine()
+    {
+        var fonts = new FontCollection();
+        using var stream = typeof(Program).Assembly.GetManifestResourceStream("NotoSans-Regular.ttf")
+            ?? throw new InvalidOperationException("Missing embedded font resource: NotoSans-Regular.ttf");
+        byte[] bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        fonts.Register(bytes);
+        string[] generics = ["sans-serif", "system-ui", "ui-sans-serif", "serif", "monospace", "ui-monospace"];
+        foreach (string family in generics)
+            fonts.SetGenericFamily(family, "Noto Sans");
+        return new DefaultTextEngine(fonts);
     }
 }
 

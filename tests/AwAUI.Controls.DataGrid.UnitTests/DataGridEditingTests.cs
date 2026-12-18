@@ -222,4 +222,50 @@ public class DataGridEditingTests
         var h = new UIHarness(() => grid);
         Assert.False(grid.BeginEdit(0, 3));
     }
+
+    [Fact]
+    public void Delegate_columns_display_sort_and_edit_without_reflection()
+    {
+        var items = new List<Row>
+        {
+            new() { Name = "Charlie", Count = 30, Active = true },
+            new() { Name = "Alice", Count = 22, Active = false },
+        };
+        var nameCol = DataGridTextColumn.Create<Row, string>("Name", r => r.Name, (r, v) => r.Name = v);
+        var countCol = DataGridTextColumn.Create<Row, int>("Count", r => r.Count, (r, v) => r.Count = v);
+        var activeCol = DataGridCheckBoxColumn.Create<Row>("Active", r => r.Active, (r, v) => r.Active = v);
+        var readOnlyCol = DataGridTextColumn.Create<Row, string>("Summary", r => $"{r.Name}:{r.Count}");
+
+        var grid = new DataGrid
+        {
+            Style = "height:200px;width:400px;",
+            RowHeight = 24,
+            ItemsSource = items,
+            Columns = [nameCol, countCol, activeCol, readOnlyCol],
+        };
+        var h = new UIHarness(() => grid);
+
+        Assert.Equal(new[] { "Charlie", "Alice" }, GridTest.ColumnTexts(h, 0));
+        Assert.Equal(new[] { "30", "22" }, GridTest.ColumnTexts(h, 1));
+        Assert.Equal(new[] { "Charlie:30", "Alice:22" }, GridTest.ColumnTexts(h, 3));
+        Assert.False(grid.BeginEdit(0, 3));
+
+        // Sort ascending by Name using delegate ValueGetter
+        h.Click(GridTest.HeaderCells(h)[0]);
+        Assert.Equal(DataGridSortDirection.Ascending, nameCol.SortDirection);
+        Assert.Equal(new[] { "Alice", "Charlie" }, GridTest.ColumnTexts(h, 0));
+
+        // Edit Name and Count on first displayed row (Alice)
+        Assert.True(grid.BeginEdit(0, 0));
+        grid.SetEditText("Alicia");
+        h.Frame();
+        h.Key(PhysicalKey.Enter, "Enter");
+        Assert.Equal("Alicia", items[1].Name);
+
+        Assert.True(grid.BeginEdit(0, 1));
+        grid.SetEditText("25");
+        h.Frame();
+        h.Key(PhysicalKey.Enter, "Enter");
+        Assert.Equal(25, items[1].Count);
+    }
 }

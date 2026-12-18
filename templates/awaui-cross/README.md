@@ -34,7 +34,7 @@ dotnet run --project src/AwAUICrossApp.Desktop/AwAUICrossApp.Desktop.csproj
 awaui dev src/AwAUICrossApp.Desktop/AwAUICrossApp.Desktop.csproj
 <!--#endif-->
 <!--#if (Browser)-->
-# 运行浏览器 WebAssembly 端
+# 运行浏览器 WebAssembly 端（首次需安装 workload：dotnet workload install wasm-tools）
 dotnet run --project src/AwAUICrossApp.Browser/AwAUICrossApp.Browser.csproj
 <!--#endif-->
 <!--#if (Ios)-->

@@ -250,6 +250,11 @@ internal static class PanelStyles
           background-color: var(--dt-surface); border-bottom: 1px solid var(--dt-border-subtle);
         }
         .dt-side-actions-label { font-size: 11px; color: var(--dt-text-muted); }
+        .dt-computed-filter {
+          flex: 1; min-width: 80px; height: 20px; padding: 0 6px; border-radius: 4px; font-size: 11px;
+          border: 1px solid var(--dt-border); background-color: var(--dt-bg); color: var(--dt-text);
+        }
+        .dt-computed-filter:focus { border-color: var(--dt-accent); }
         .dt-mini {
           height: 20px; padding: 0 8px; font-size: 11px; font-weight: 500; border-radius: 4px;
           border: 1px solid var(--dt-border); background-color: var(--dt-bg); color: var(--dt-text-secondary);
@@ -299,6 +304,18 @@ internal static class PanelStyles
         .dt-edit {
           min-width: 64px; height: 19px; padding: 0 4px; border-radius: 3px; font-family: monospace; font-size: 12px;
           border: 1px solid var(--dt-accent); background-color: var(--dt-bg); color: var(--dt-text);
+        }
+        .dt-decl-edit { height: auto; min-height: 20px; align-items: flex-start; padding-top: 1px; padding-bottom: 1px; }
+        .dt-edit-wrap { display: flex; flex-direction: column; gap: 2px; min-width: 140px; }
+        .dt-suggest-list {
+          display: flex; flex-direction: column; border-radius: 4px; padding: 2px 0;
+          border: 1px solid var(--dt-border); background-color: var(--dt-bg);
+        }
+        .dt-suggest-item {
+          padding: 2px 6px; font-family: monospace; font-size: 11px; color: var(--dt-text); cursor: default;
+        }
+        .dt-suggest-item:hover, .dt-suggest-item.on {
+          background-color: var(--dt-accent-soft); color: var(--dt-accent);
         }
         .dt-add { height: 20px; padding-left: 33px; color: var(--dt-text-muted); font-family: sans-serif; font-size: 11px; display: flex; align-items: center; }
         .dt-add:hover { color: var(--dt-accent); }

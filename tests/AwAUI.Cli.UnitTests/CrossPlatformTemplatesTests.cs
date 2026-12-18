@@ -340,4 +340,35 @@ public sealed class CrossPlatformTemplatesTests
         DotnetResult build = DotnetProcess.Run(root, "build", csprojPath, "--nologo", "-v", "minimal");
         Assert.True(build.ExitCode == 0, $"awaui-csharp template failed to compile:{Environment.NewLine}{build.Output}{Environment.NewLine}{build.Error}");
     }
+
+    [Fact]
+    public void Browser_templates_use_runMain_and_embed_default_font()
+    {
+        using var temp = new TempDirectory();
+
+        CliRun cross = CliHarness.Run("new", "WebCross", "-t", "awaui-cross", "--platforms", "browser", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, cross.ExitCode);
+        string crossBrowser = Path.Combine(temp.Path, "WebCross", "src", "WebCross.Browser");
+        string crossMainJs = File.ReadAllText(Path.Combine(crossBrowser, "wwwroot", "main.js"));
+        string crossProgram = File.ReadAllText(Path.Combine(crossBrowser, "Program.cs"));
+        Assert.Contains("createAwAuiRuntime", crossMainJs);
+        Assert.Contains("runtime.runMain(", crossMainJs);
+        Assert.DoesNotContain("await dotnet.run()", crossMainJs);
+        Assert.DoesNotContain("SystemFonts.CreateCollection()", crossProgram);
+        Assert.Contains("NotoSans-Regular.ttf", crossProgram);
+        Assert.True(File.Exists(Path.Combine(crossBrowser, "Fonts", "NotoSans-Regular.ttf")));
+        Assert.True(new FileInfo(Path.Combine(crossBrowser, "Fonts", "NotoSans-Regular.ttf")).Length > 100_000);
+
+        CliRun standalone = CliHarness.Run("new", "WebSolo", "-t", "awaui-browser-app", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, standalone.ExitCode);
+        string soloRoot = Path.Combine(temp.Path, "WebSolo");
+        string soloMainJs = File.ReadAllText(Path.Combine(soloRoot, "wwwroot", "main.js"));
+        string soloProgram = File.ReadAllText(Path.Combine(soloRoot, "Program.cs"));
+        Assert.Contains("createAwAuiRuntime", soloMainJs);
+        Assert.Contains("runtime.runMain(", soloMainJs);
+        Assert.DoesNotContain("await dotnet.run()", soloMainJs);
+        Assert.DoesNotContain("SystemFonts.CreateCollection()", soloProgram);
+        Assert.Contains("NotoSans-Regular.ttf", soloProgram);
+        Assert.True(File.Exists(Path.Combine(soloRoot, "Fonts", "NotoSans-Regular.ttf")));
+    }
 }

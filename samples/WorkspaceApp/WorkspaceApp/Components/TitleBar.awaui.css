@@ -11,10 +11,22 @@
     user-select: none;
 }
 
+.tb-drag {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    align-items: center;
+}
+
 .tb-brand, .tb-actions {
     display: flex;
     align-items: center;
     gap: 8px;
+}
+
+.tb-actions {
+    flex-shrink: 0;
 }
 
 .tb-logo {

@@ -770,7 +770,17 @@ internal sealed class SidePane : Component
                 Class = "dt-side-actions",
                 Children =
                 [
-                    new UIText { Class = "dt-side-actions-label", Children = ["Resolved computed properties"] },
+                    new Input
+                    {
+                        Id = "dt-computed-filter",
+                        Class = "dt-computed-filter",
+                        Placeholder = "Filter computed styles…",
+                        Value = _m.ComputedFilter,
+                        OnInput = e => _m.SetComputedFilter(e.Value),
+                    },
+                    string.IsNullOrEmpty(_m.ComputedFilter)
+                        ? null
+                        : new Button { Class = "dt-mini", Id = "dt-computed-filter-clear", OnClick = _ => _m.SetComputedFilter(""), Children = ["Clear"] },
                     new Button { Class = "dt-mini", OnClick = _ => _m.ToggleShowAllComputed(), Children = [_m.ShowAllComputed ? "Hide initial" : "Show all"] },
                 ],
             },
@@ -953,7 +963,7 @@ internal sealed class StylesView : Component
             lines.Add(Decl(b, d, i));
         }
         if (_m.Editing is { } edit && edit.Matches(b, -1))
-            lines.Add(new Div { Key = "new", Class = "dt-decl", Children = [new EditBox(_m, "name: value") { Key = "edit" }] });
+            lines.Add(new Div { Key = "new", Class = "dt-decl dt-decl-edit", Children = [new EditBox(_m, "name: value", autocompleteProperty: true) { Key = "edit" }] });
         else if (b.Editable && !b.Inherited)
             lines.Add(new Div
             {
@@ -1026,48 +1036,206 @@ internal sealed class StylesView : Component
     }
 }
 
-/// <summary>声明的编辑框：挂载时获得焦点；回车提交，Esc 取消，失去焦点时提交（同浏览器）。</summary>
+/// <summary>CSS 属性名自动补全目录（直接读取 <see cref="CssProperties.All"/>，零反射、AOT 安全）。</summary>
+internal static class CssPropertySuggestions
+{
+    static readonly string[] s_allNames = BuildSortedNames();
+
+    static string[] BuildSortedNames()
+    {
+        var all = CssProperties.All;
+        var names = new string[all.Count];
+        for (int i = 0; i < all.Count; i++) names[i] = all[i].Name;
+        Array.Sort(names, StringComparer.Ordinal);
+        return names;
+    }
+
+    /// <summary>
+    /// 当新增声明尚未输入冒号时，按前缀优先、子串其次返回最多 <paramref name="max"/> 条匹配的属性名。
+    /// </summary>
+    public static List<string> Match(string? draft, int max = 8)
+    {
+        var result = new List<string>(max);
+        if (string.IsNullOrWhiteSpace(draft) || max <= 0) return result;
+        if (draft.IndexOf(':') >= 0) return result;
+        string query = draft.Trim();
+        if (query.Length == 0) return result;
+
+        for (int i = 0; i < s_allNames.Length && result.Count < max; i++)
+        {
+            if (s_allNames[i].StartsWith(query, StringComparison.OrdinalIgnoreCase))
+                result.Add(s_allNames[i]);
+        }
+        if (result.Count < max)
+        {
+            for (int i = 0; i < s_allNames.Length && result.Count < max; i++)
+            {
+                string name = s_allNames[i];
+                if (!name.StartsWith(query, StringComparison.OrdinalIgnoreCase)
+                    && name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
+                    result.Add(name);
+            }
+        }
+        return result;
+    }
+}
+
+/// <summary>声明的编辑框：挂载时获得焦点；回车提交，Esc 取消，失去焦点时提交（同浏览器）；新增属性时支持 CSS 属性名自动补全。</summary>
 internal sealed class EditBox : Component
 {
     readonly InspectorModel _m;
     readonly string _placeholder;
+    readonly bool _autocompleteProperty;
+    readonly Ref<Element> _inputRef = new();
+    readonly State<string> _draft;
+    readonly State<int> _selected = new(0);
+    bool _suppressBlurCommit;
 
-    public EditBox(InspectorModel m, string placeholder)
+    public EditBox(InspectorModel m, string placeholder, bool autocompleteProperty = false)
     {
         _m = m;
         _placeholder = placeholder;
+        _autocompleteProperty = autocompleteProperty;
+        _draft = new State<string>(m.EditDraft ?? "");
     }
 
-    protected override Node Build() => new Input
+    void ApplySuggestion(string propertyName)
     {
-        Class = "dt-edit",
-        Id = "dt-edit",
-        Value = _m.EditDraft,
-        Placeholder = _placeholder,
-        OnInput = e => _m.EditDraft = e.Value,
-        OnSubmit = e => _m.CommitEdit(e.Value),
-        OnKeyDown = e =>
+        string completed = propertyName + ": ";
+        _m.EditDraft = completed;
+        _draft.Value = completed;
+        _selected.Value = 0;
+        _inputRef.Current?.Focus();
+    }
+
+    protected override Node Build()
+    {
+        string current = _draft.Value;
+        List<string>? suggestions = _autocompleteProperty ? CssPropertySuggestions.Match(current) : null;
+        int selected = _selected.Value;
+        if (suggestions is { Count: > 0 })
         {
-            if (e.PhysicalKey == PhysicalKey.Escape)
+            if (selected < 0 || selected >= suggestions.Count) selected = 0;
+        }
+        else
+        {
+            selected = 0;
+        }
+
+        var input = new Input
+        {
+            Class = "dt-edit",
+            Id = "dt-edit",
+            Ref = _inputRef,
+            Value = current,
+            Placeholder = _placeholder,
+            OnInput = e =>
             {
-                e.PreventDefault();
-                _m.CancelEdit();
-                return;
-            }
-            if (e.PhysicalKey is PhysicalKey.ArrowUp or PhysicalKey.ArrowDown)
+                _m.EditDraft = e.Value;
+                _draft.Value = e.Value;
+                _selected.Value = 0;
+            },
+            OnSubmit = e =>
             {
-                int dir = e.PhysicalKey == PhysicalKey.ArrowUp ? 1 : -1;
-                bool fast = (e.Modifiers & KeyModifiers.Shift) != 0;
-                bool fine = (e.Modifiers & KeyModifiers.Alt) != 0;
-                if (_m.TryNudgeEditValue(dir, fast, fine)) e.PreventDefault();
-            }
-        },
-        OnBlur = _ => _m.CommitEdit(_m.EditDraft),
-    };
+                if (suggestions is { Count: > 0 } && e.Value.IndexOf(':') < 0)
+                {
+                    ApplySuggestion(suggestions[selected]);
+                    return;
+                }
+                _m.CommitEdit(e.Value);
+            },
+            OnKeyDown = e =>
+            {
+                if (e.PhysicalKey == PhysicalKey.Escape)
+                {
+                    e.PreventDefault();
+                    _m.CancelEdit();
+                    return;
+                }
+                if (suggestions is { Count: > 0 })
+                {
+                    if (e.PhysicalKey == PhysicalKey.ArrowDown)
+                    {
+                        e.PreventDefault();
+                        _selected.Value = (selected + 1) % suggestions.Count;
+                        return;
+                    }
+                    if (e.PhysicalKey == PhysicalKey.ArrowUp)
+                    {
+                        e.PreventDefault();
+                        _selected.Value = (selected - 1 + suggestions.Count) % suggestions.Count;
+                        return;
+                    }
+                    if (e.PhysicalKey == PhysicalKey.Tab)
+                    {
+                        e.PreventDefault();
+                        ApplySuggestion(suggestions[selected]);
+                        return;
+                    }
+                }
+                if (e.PhysicalKey is PhysicalKey.ArrowUp or PhysicalKey.ArrowDown)
+                {
+                    int dir = e.PhysicalKey == PhysicalKey.ArrowUp ? 1 : -1;
+                    bool fast = (e.Modifiers & KeyModifiers.Shift) != 0;
+                    bool fine = (e.Modifiers & KeyModifiers.Alt) != 0;
+                    if (_m.TryNudgeEditValue(dir, fast, fine))
+                    {
+                        _draft.Value = _m.EditDraft;
+                        e.PreventDefault();
+                    }
+                }
+            },
+            OnBlur = _ =>
+            {
+                if (_suppressBlurCommit)
+                {
+                    _suppressBlurCommit = false;
+                    return;
+                }
+                _m.CommitEdit(_m.EditDraft);
+            },
+        };
+
+        if (suggestions is not { Count: > 0 })
+            return input;
+
+        var items = new NodeList();
+        for (int i = 0; i < suggestions.Count; i++)
+        {
+            string name = suggestions[i];
+            int idx = i;
+            var item = new Div
+            {
+                Key = name,
+                Class = idx == selected ? "dt-suggest-item on" : "dt-suggest-item",
+                OnPointerDown = e =>
+                {
+                    e.PreventDefault();
+                    _suppressBlurCommit = true;
+                    ApplySuggestion(name);
+                    _suppressBlurCommit = false;
+                },
+                Children = [new UIText { Children = [name] }],
+            };
+            item.Attributes["data-suggest"] = name;
+            items.Add(item);
+        }
+
+        return new Div
+        {
+            Class = "dt-edit-wrap",
+            Children =
+            [
+                input,
+                new Div { Id = "dt-suggest-list", Class = "dt-suggest-list", Children = items },
+            ],
+        };
+    }
 
     protected override void OnMount()
     {
-        foreach (var e in GetRootElements()) e.Focus();
+        if (_inputRef.Current is { } el) el.Focus();
+        else foreach (var e in GetRootElements()) e.Focus();
     }
 }
 
@@ -1233,9 +1401,15 @@ internal sealed class ComputedView : Component
         var list = new NodeList();
         if (_m.Selected is null) list.Add(new UIText { Class = "dt-note", Children = ["No element selected."] });
         else if (_m.Computed is { } computed)
+        {
+            string filter = _m.ComputedFilter.Trim();
             foreach (var p in computed)
             {
                 if (!_m.ShowAllComputed && p.Origin is "initial" or "default") continue;
+                if (filter.Length > 0
+                    && p.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0
+                    && p.Value.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
                 var valParts = new NodeList();
                 if (StylesView.Swatch(p.Value) is { } swatch) valParts.Add(swatch);
                 valParts.Add(new UIText { Class = "dt-computed-value", Children = [TreeView.Clip(p.Value, 200)] });
@@ -1251,6 +1425,9 @@ internal sealed class ComputedView : Component
                     ],
                 });
             }
+            if (list.Count == 0 && filter.Length > 0)
+                list.Add(new UIText { Class = "dt-note", Children = ["No matching computed properties."] });
+        }
         return new Div
         {
             Class = "dt-scroll-content",

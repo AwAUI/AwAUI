@@ -382,6 +382,76 @@ public partial class DevToolsPolishTests
         Assert.Equal("RemoteAppV2", session.Panel.Model.AppName);
     }
 
+    [Fact]
+    public void Styles_property_autocomplete_and_computed_filter_work()
+    {
+        // Unit check for CSS property catalog suggestions
+        var bgMatches = CssPropertySuggestions.Match("backg");
+        Assert.NotEmpty(bgMatches);
+        Assert.Contains("background-color", bgMatches);
+        Assert.All(bgMatches, name => Assert.StartsWith("backg", name, StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(CssPropertySuggestions.Match("background-color: red"));
+
+        var subMatches = CssPropertySuggestions.Match("radius");
+        Assert.Contains("border-radius", subMatches);
+
+        // Headless panel check for Computed filter & Styles add-property autocomplete
+        var platform = new HeadlessPlatform();
+        using var backend = new SoftwareRenderBackend();
+        var textEngine = Harness.CreateTextEngine();
+        var window = (HeadlessWindow)platform.CreateWindow(new WindowOptions { Title = "ComputedAndAutocomplete", Size = new Size(960, 620) });
+        using var app = new UIHost(window, backend, textEngine, platform.Dispatcher);
+
+        using var dock = DevToolsDockHost.Attach(app, new StatefulSample(), new DevToolsDockOptions
+        {
+            Position = DockPosition.Right,
+            InitialSize = 380,
+            OpenInitially = true,
+        });
+        app.Mount(dock);
+        window.Show();
+        for (int i = 0; i < 10; i++) platform.RunFrame();
+
+        var model = dock.Model!;
+        var btnEl = Harness.Descendants(app.Root.RootElement).Single(e => e.Id == "sample-btn");
+        model.Select(model.Tree.Get(btnEl.UniqueId)!);
+        for (int i = 0; i < 6; i++) platform.RunFrame();
+        Assert.NotNull(model.Selected);
+
+        // 1. Computed filter narrows displayed rows
+        model.SetTab(SideTab.Computed);
+        model.ToggleShowAllComputed();
+        for (int i = 0; i < 6; i++) platform.RunFrame();
+
+        int allCount = Harness.Descendants(app.Root.RootElement).Count(e => e.HasClass("dt-computed-row"));
+        Assert.True(allCount > 10);
+
+        model.SetComputedFilter("padding");
+        for (int i = 0; i < 6; i++) platform.RunFrame();
+
+        var filteredRows = Harness.Descendants(app.Root.RootElement).Where(e => e.HasClass("dt-computed-row")).ToList();
+        Assert.NotEmpty(filteredRows);
+        Assert.True(filteredRows.Count < allCount);
+        Assert.All(filteredRows, row => Assert.Contains("padding", row.TextContent, StringComparison.OrdinalIgnoreCase));
+
+        // 2. Styles add-property shows autocomplete dropdown
+        model.SetTab(SideTab.Styles);
+        for (int i = 0; i < 4; i++) platform.RunFrame();
+        var editableBlock = model.Styles!.Sections.SelectMany(s => s.Blocks).First(b => b.Editable && !b.Inherited);
+        model.BeginEdit(editableBlock, -1);
+        for (int i = 0; i < 4; i++) platform.RunFrame();
+
+        var editInput = Harness.Descendants(app.Root.RootElement).Single(e => e.Id == "dt-edit");
+        Assert.IsType<InputElement>(editInput);
+        editInput.Focus();
+        window.SendText("backg");
+        for (int i = 0; i < 4; i++) platform.RunFrame();
+
+        var suggestList = Harness.Descendants(app.Root.RootElement).FirstOrDefault(e => e.Id == "dt-suggest-list");
+        Assert.NotNull(suggestList);
+        Assert.Contains(Harness.Descendants(suggestList), e => e.GetAttribute("data-suggest") == "background-color");
+    }
+
     static RemoteDevToolsSession ConnectRemote(Uri endpoint, PlatformBackend platform, RenderBackend backend, AwAUI.Text.TextEngine textEngine) =>
         RemoteDevToolsSession.ConnectAsync(endpoint, platform, backend, textEngine, openPanel: false).GetAwaiter().GetResult();
 

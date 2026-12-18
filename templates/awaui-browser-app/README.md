@@ -4,6 +4,8 @@
 
 ## 发布与运行
 
+首次构建浏览器项目需先安装 WebAssembly 工作负载：`dotnet workload install wasm-tools`。
+
 ```bash
 dotnet publish -c Release -o out
 python3 -m http.server -b 127.0.0.1 -d out/wwwroot 8080
