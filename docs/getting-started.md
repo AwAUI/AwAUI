@@ -175,7 +175,16 @@ return AwAppBuilder.Create()
 - 即使包被带进了 Release（例如去掉了上面的条件），诊断开关在 Release 中也是常量 `false`，`UseDevToolsPanel()` 直接返回，NativeAOT 会裁掉面板；只是非裁剪发布的输出里还会有程序集文件。`-p:AwAUIDiagnostics=true` 让 Release 保留诊断。
 - 每个窗口只附加一个面板，重复调用或与手写的 `DevToolsPanel.Attach(...)` 共存时以先执行的为准。
 - `UseDevTools()` 是另一回事：它只开启窗口内的 Agent（F12 拾取、WebSocket 远程调试），不带面板窗口。
-- `awaui dev --agent` 启动的开发会话可以用 `awaui debug snapshot` 等命令检查运行中的界面。
+- `awaui dev --agent` 启动的开发会话，以及在 IDE 里按 F5 启动的热重载调试会话，都可以用 `awaui debug snapshot` 等命令检查运行中的界面（`awaui debug sessions` 列出窗口）。
+- 同一窗口的完整 DevTools 协议（与面板相同的 Tree、Css、Layout、Perf、Render 等域）也对 CLI 开放：
+
+  ```bash
+  awaui debug devtools                       # 打印本窗口的回环 WebSocket 端点
+  awaui debug call Tree.getDocument --params '{"depth":2}'
+  awaui debug call Perf.getMetrics --json
+  ```
+
+  端点只绑定 127.0.0.1，路径带每窗口随机密钥，只写在用户私有目录的会话标记里，并拒绝浏览器来源的连接。`call` 会先启用方法所在的域。设置 `AWAUI_AGENT_DEVTOOLS=0` 关闭该端点，`AWAUI_AGENT=0` 让进程完全不登记调试会话。
 
 ## 7. 主题
 

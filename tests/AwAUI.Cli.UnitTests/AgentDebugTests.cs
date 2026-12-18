@@ -130,4 +130,71 @@ public class AgentDebugTests
             File.Delete(two.Marker);
         }
     }
+
+    [Fact]
+    public void Devtools_prints_the_marker_endpoint_and_call_validates_arguments()
+    {
+        using var temp = new TempDirectory();
+        using var run = new AgentLog();
+        var window = new AgentWindow(Guid.NewGuid().ToString("N"), run.Id, Environment.ProcessId, temp.WriteFile("sample.csproj", "<Project/>"),
+            "ws://127.0.0.1:1/devtools/0123456789abcdef0123456789abcdef");
+        var legacy = window with { Id = Guid.NewGuid().ToString("N"), DevTools = null };
+        try
+        {
+            File.WriteAllText(window.Marker, JsonSerializer.Serialize(window, AgentJson.Default.AgentWindow));
+            File.WriteAllText(legacy.Marker, JsonSerializer.Serialize(legacy, AgentJson.Default.AgentWindow));
+            var endpoint = CliHarness.Run("debug", "devtools", "--project", temp.Path, "--session", window.Id);
+            Assert.Equal(0, endpoint.ExitCode);
+            Assert.Equal(window.DevTools, endpoint.Output.Trim());
+            var missing = CliHarness.Run("debug", "devtools", "--project", temp.Path, "--session", legacy.Id, "--json");
+            Assert.NotEqual(0, missing.ExitCode);
+            Assert.Contains("devtools_unavailable", missing.Output);
+            Assert.Contains("devtools_unavailable", CliHarness.Run("debug", "call", "Tree.getDocument", "--project", temp.Path, "--session", legacy.Id, "--json").Output);
+            Assert.NotEqual(0, CliHarness.Run("debug", "call", "--project", temp.Path, "--session", window.Id).ExitCode);
+            Assert.NotEqual(0, CliHarness.Run("debug", "status", "--params", "{}", "--project", temp.Path, "--session", window.Id).ExitCode);
+            // 端口 1 没有监听：连接失败要报告为传输错误，而不是挂起
+            var refused = CliHarness.Run("debug", "call", "App.getInfo", "--project", temp.Path, "--session", window.Id, "--timeout", "3000", "--json");
+            Assert.NotEqual(0, refused.ExitCode);
+        }
+        finally
+        {
+            File.Delete(window.Marker);
+            File.Delete(legacy.Marker);
+        }
+    }
+
+    [Fact]
+    public void Devtools_requests_enable_the_domain_and_reject_malformed_input()
+    {
+        var request = DebugCommand.BuildDevToolsRequest("Css.getComputedStyle", "{\"nodeId\":3}", "w2");
+        Assert.Equal("2.0", (string?)request["jsonrpc"]);
+        Assert.Equal(3, (int?)request["params"]!["nodeId"]);
+        Assert.Equal("w2", (string?)request["target"]);
+        Assert.Equal("Css.enable", (string?)DebugCommand.DomainEnableRequest("Css.getComputedStyle", null)!["method"]);
+        Assert.Null(DebugCommand.DomainEnableRequest("App.getInfo", null));
+        Assert.Null(DebugCommand.DomainEnableRequest("Tree.enable", null));
+        Assert.Throws<ArgumentException>(() => DebugCommand.BuildDevToolsRequest("nodot", null, null));
+        Assert.Throws<ArgumentException>(() => DebugCommand.BuildDevToolsRequest("Tree.getDocument", "[1]", null));
+        Assert.Throws<ArgumentException>(() => DebugCommand.BuildDevToolsRequest("Tree.getDocument", "{bad", null));
+    }
+
+    [Fact]
+    public void Discovery_removes_markers_of_dead_processes()
+    {
+        using var temp = new TempDirectory();
+        using var run = new AgentLog();
+        var dead = new AgentWindow(Guid.NewGuid().ToString("N"), run.Id, int.MaxValue - 7, temp.WriteFile("sample.csproj", "<Project/>"));
+        File.WriteAllText(dead.Marker, JsonSerializer.Serialize(dead, AgentJson.Default.AgentWindow));
+        try
+        {
+            var list = CliHarness.Run("debug", "sessions", "--project", temp.Path, "--json");
+            Assert.Equal(0, list.ExitCode);
+            Assert.DoesNotContain(dead.Id, list.Output);
+            Assert.False(File.Exists(dead.Marker));
+        }
+        finally
+        {
+            File.Delete(dead.Marker);
+        }
+    }
 }

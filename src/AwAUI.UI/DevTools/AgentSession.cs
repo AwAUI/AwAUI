@@ -2,11 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipes;
+using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.AgentDebug;
 using AwAUI.Diagnostics.Inspection;
+using AwAUI.Diagnostics.Transport;
 
 namespace AwAUI.UI;
 
@@ -16,6 +19,7 @@ internal sealed partial class AgentSession : IDisposable
     readonly UIHost _host;
     readonly AgentCaptures _captures;
     readonly AgentWindow _window;
+    WebSocketServerTransport? _devTools;
     readonly CancellationTokenSource _stop = new();
     readonly InspectableTree _tree;
     int _revision;
@@ -26,23 +30,111 @@ internal sealed partial class AgentSession : IDisposable
     {
         if (OperatingSystem.IsBrowser() || OperatingSystem.IsAndroid() || OperatingSystem.IsIOS() ||
             OperatingSystem.IsTvOS() || OperatingSystem.IsMacCatalyst()) return null;
+        if (Environment.GetEnvironmentVariable("AWAUI_AGENT") == "0") return null;
         string? run = Environment.GetEnvironmentVariable("AWAUI_AGENT_RUN");
         string? project = Environment.GetEnvironmentVariable("AWAUI_AGENT_PROJECT");
+        if (run is null && IdeRun.TryGet(project) is { } ide) (run, project) = ide;
         if (!Guid.TryParseExact(run, "N", out _) || string.IsNullOrEmpty(project) ||
             !File.Exists(AgentWindow.LogPath(run))) return null;
         return new AgentSession(host, new AgentWindow(Guid.NewGuid().ToString("N"), run, Environment.ProcessId, project));
     }
 
+    /// <summary>
+    /// IDE 启动的调试会话（F5 热重载注入了 <c>AWAUI_HOTRELOAD_ENDPOINT</c>，但不经过 <c>awaui dev --agent</c>）：
+    /// 进程自己登记一个运行（日志文件只写一行说明，控制台输出在 IDE 的调试控制台里），使 <c>awaui debug</c> 也能看到这些窗口。
+    /// 项目路径取 <c>AWAUI_AGENT_PROJECT</c>，否则从输出目录向上查找与入口程序集同名的 .csproj。
+    /// </summary>
+    static class IdeRun
+    {
+        static readonly object s_gate = new();
+        static (string Run, string Project)? s_run;
+        static bool s_tried;
+
+        internal static (string Run, string Project)? TryGet(string? project)
+        {
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("AWAUI_HOTRELOAD_ENDPOINT"))) return null;
+            lock (s_gate)
+            {
+                if (s_tried) return s_run;
+                s_tried = true;
+                project = !string.IsNullOrEmpty(project) && Path.IsPathFullyQualified(project) ? project : FindProject();
+                if (project is null) return null;
+                try
+                {
+                    if (OperatingSystem.IsWindows()) Directory.CreateDirectory(AgentWindow.DirectoryPath);
+                    else Directory.CreateDirectory(AgentWindow.DirectoryPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                    SweepStaleLogs();
+                    string run = Guid.NewGuid().ToString("N");
+                    string log = AgentWindow.LogPath(run);
+                    File.WriteAllText(log, Header + Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture) + Environment.NewLine +
+                        "[awaui] Launched from an IDE debug session; console output is in the IDE debug console." + Environment.NewLine);
+                    AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+                    {
+                        try { File.Delete(log); }
+                        catch (IOException) { }
+                    };
+                    s_run = (run, project);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                return s_run;
+            }
+        }
+
+        const string Header = "[awaui] ide-run pid=";
+
+        /// <summary>删除进程已退出（被强制结束、没机会清理）的 IDE 运行日志。</summary>
+        static void SweepStaleLogs()
+        {
+            foreach (string path in Directory.EnumerateFiles(AgentWindow.DirectoryPath, "*.log"))
+            {
+                try
+                {
+                    string? first;
+                    using (var reader = new StreamReader(path)) first = reader.ReadLine();
+                    if (first is null || !first.StartsWith(Header, StringComparison.Ordinal) ||
+                        !int.TryParse(first.AsSpan(Header.Length), out int pid) || IsRunning(pid)) continue;
+                    File.Delete(path);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+
+        static bool IsRunning(int pid)
+        {
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById(pid);
+                return !process.HasExited;
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { return false; }
+        }
+
+        static string? FindProject()
+        {
+            string? name = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name;
+            if (string.IsNullOrEmpty(name)) return null;
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            for (int i = 0; i < 6 && dir is not null; i++, dir = dir.Parent)
+            {
+                string candidate = Path.Combine(dir.FullName, name + ".csproj");
+                if (File.Exists(candidate)) return candidate;
+            }
+            return null;
+        }
+    }
+
     AgentSession(UIHost host, AgentWindow window)
     {
-        _window = window;
         _allowInput = Environment.GetEnvironmentVariable("AWAUI_AGENT_INPUT") == window.Run;
         _host = host;
         var tools = host.EnableDevTools();
         _tree = tools.Target.Tree!;
         _captures = new AgentCaptures(tools);
+        _window = window with { DevTools = StartDevToolsEndpoint(tools) };
         host.Root.HotReloadApplied += Invalidate;
         host.FrameCompleted += Presented;
+        // 进程被结束时宿主不一定有机会 Dispose：至少删掉标记，避免 awaui debug 看到失效窗口
+        AppDomain.CurrentDomain.ProcessExit += DeleteMarker;
         _ = Task.Run(() => ListenAsync(_stop.Token));
     }
 
@@ -63,6 +155,45 @@ internal sealed partial class AgentSession : IDisposable
         _host.Root.HotReloadApplied -= Invalidate;
         _host.FrameCompleted -= Presented;
         _stop.Cancel();
+        _devTools?.Dispose();
+        AppDomain.CurrentDomain.ProcessExit -= DeleteMarker;
+    }
+
+    void DeleteMarker(object? sender, EventArgs e)
+    {
+        try { File.Delete(_window.Marker); }
+        catch (IOException) { }
+    }
+
+    /// <summary>
+    /// 在回环地址上为本窗口开放完整的 DevTools 协议（与 DevTools 面板相同的 JSON-RPC 域），路径带每窗口随机密钥，
+    /// 只写进用户私有目录中的标记文件（<c>awaui debug devtools</c> / <c>awaui debug call</c> 使用）。失败时返回 null，管道照常工作。
+    /// </summary>
+    string? StartDevToolsEndpoint(UIDevTools tools)
+    {
+        if (Environment.GetEnvironmentVariable("AWAUI_AGENT_DEVTOOLS") == "0") return null;
+        try
+        {
+            string secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+            var transport = new WebSocketServerTransport(new WebSocketServerOptions
+            {
+                Address = IPAddress.Loopback,
+                Path = "/devtools/" + secret,
+                // 只接受非浏览器客户端：网页即使猜到端口也不能连
+                OriginValidator = origin => origin is null,
+            });
+            tools.Connect(transport);
+            transport.Start();
+            _devTools = transport;
+            return transport.LocalEndPoint is { } ep
+                ? "ws://127.0.0.1:" + ep.Port.ToString(System.Globalization.CultureInfo.InvariantCulture) + "/devtools/" + secret
+                : null;
+        }
+        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or InvalidOperationException)
+        {
+            Console.Error.WriteLine("[awaui] DevTools endpoint unavailable: " + ex.Message);
+            return null;
+        }
     }
 
     async Task ListenAsync(CancellationToken stop)

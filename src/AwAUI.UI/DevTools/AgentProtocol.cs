@@ -6,7 +6,9 @@ using System.Text.Json.Serialization;
 namespace AwAUI.AgentDebug;
 
 // Shared source: the CLI must not load the UI framework to inspect a session.
-internal sealed record AgentWindow(string Id, string Run, int Pid, string Project)
+// DevTools: loopback WebSocket endpoint of the full DevTools protocol (JSON-RPC 2.0). The path carries a per-window
+// secret, and the marker directory is private to the user, so only this user's tools can find it.
+internal sealed record AgentWindow(string Id, string Run, int Pid, string Project, string? DevTools = null)
 {
     internal static string DirectoryPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AwAUI", "debug-v1");
