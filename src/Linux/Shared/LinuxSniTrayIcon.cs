@@ -27,6 +27,48 @@ internal static class LinuxSniConstants
         "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.kde.StatusNotifierWatcher'";
 }
 
+/// <summary>把 <see cref="Bitmap"/> 像素编码为 StatusNotifierItem 的网络字节序 ARGB32 图像（<c>a(iiay)</c>）。</summary>
+internal static class LinuxSniTrayPixmap
+{
+    /// <summary>把非预乘 RGBA 字节转换为 SNI 规范要求的大端 ARGB32（每像素 <c>[A, R, G, B]</c>）。</summary>
+    public static byte[] EncodeRgbaToSniArgb32(byte[] rgba, int width, int height)
+    {
+        if (rgba is null) throw new ArgumentNullException(nameof(rgba));
+        if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width));
+        int expected = checked(width * height * 4);
+        if (rgba.Length < expected) throw new ArgumentException("RGBA buffer is smaller than width * height * 4.", nameof(rgba));
+
+        var argb = new byte[expected];
+        for (int i = 0; i < expected; i += 4)
+        {
+            argb[i] = rgba[i + 3];     // A（最高字节）
+            argb[i + 1] = rgba[i];     // R
+            argb[i + 2] = rgba[i + 1]; // G
+            argb[i + 3] = rgba[i + 2]; // B（最低字节）
+        }
+        return argb;
+    }
+
+    /// <summary><c>IconPixmap</c> 属性值；没有位图或位图已释放时为空数组。</summary>
+    public static LinuxDBusValue ToDBusIconPixmap(Bitmap? bitmap)
+    {
+        if (bitmap is null || bitmap.IsDisposed || bitmap.Width <= 0 || bitmap.Height <= 0)
+            return LinuxDBusValue.EmptyArray("(iiay)");
+
+        byte[] argb = EncodeRgbaToSniArgb32(bitmap.ToRgbaUnpremultiplied(), bitmap.Width, bitmap.Height);
+        var entry = LinuxDBusValue.Struct(
+            LinuxDBusValue.Int32(bitmap.Width),
+            LinuxDBusValue.Int32(bitmap.Height),
+            LinuxDBusValue.ByteArray(argb));
+        return LinuxDBusValue.Array("(iiay)", new[] { entry });
+    }
+}
+
+/// <summary>
+/// 托盘菜单的 <c>com.canonical.dbusmenu</c> 树模型（纯逻辑，可单测）：由 <see cref="NativeMenu"/> 分配 ID、
+/// 转换助记符与快捷键、序列化 <c>GetLayout</c> / <c>GetGroupProperties</c>，并把 <c>Event("clicked")</c>
+/// 分发到 <see cref="NativeMenuItem.RaiseClick"/>。
+/// </summary>
 internal sealed class LinuxDBusMenuTree
 {
     sealed class Node
@@ -47,6 +89,10 @@ internal sealed class LinuxDBusMenuTree
 
     public uint Revision => _revision;
 
+    /// <summary>当前菜单项数（不含根）。</summary>
+    public int ItemCount => Math.Max(0, _byId.Count - 1);
+
+    /// <summary>按 <paramref name="menu"/> 重建按 ID 索引的树，并递增 <see cref="Revision"/>。</summary>
     public uint Rebuild(NativeMenu? menu)
     {
         _byId.Clear();
@@ -74,22 +120,73 @@ internal sealed class LinuxDBusMenuTree
         }
     }
 
+    /// <summary>按 ID 查菜单项；根或未知 ID 返回 false。</summary>
+    public bool TryGetItem(int id, out NativeMenuItem? item)
+    {
+        if (_byId.TryGetValue(id, out var node) && node.Item is not null)
+        {
+            item = node.Item;
+            return true;
+        }
+        item = null;
+        return false;
+    }
+
+    /// <summary>处理 <c>Event</c>：只有 <c>clicked</c> 触发菜单项（禁用项与分隔符由 <see cref="NativeMenuItem.RaiseClick"/> 自行忽略）。</summary>
     public bool TryDispatchEvent(int id, string? eventId)
     {
         if (!string.Equals(eventId, "clicked", StringComparison.OrdinalIgnoreCase))
             return false;
-        if (!_byId.TryGetValue(id, out var node) || node.Item is null)
+        if (!TryGetItem(id, out var item) || item is null)
             return false;
-        node.Item.RaiseClick();
+        item.RaiseClick();
         return true;
     }
 
+    /// <summary>
+    /// 助记符转换：AwAUI 用 <c>&amp;</c> 标记助记符（<c>&amp;&amp;</c> 为字面 &amp;），dbusmenu / GTK 用 <c>_</c>（<c>__</c> 为字面下划线）。
+    /// </summary>
+    public static string FormatDBusMenuLabel(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        string src = text!;
+        var sb = new StringBuilder(src.Length);
+        for (int i = 0; i < src.Length; i++)
+        {
+            char c = src[i];
+            if (c == '_') sb.Append("__");
+            else if (c == '&')
+            {
+                if (i + 1 < src.Length && src[i + 1] == '&') { sb.Append('&'); i++; }
+                else sb.Append('_');
+            }
+            else sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>把 <c>"Control+Shift+S"</c> 形式的手势拆成 dbusmenu 快捷键记号。</summary>
+    public static IReadOnlyList<string> ParseShortcut(string? gesture)
+    {
+        if (string.IsNullOrWhiteSpace(gesture)) return Array.Empty<string>();
+        string[] parts = gesture!.Split('+');
+        var tokens = new List<string>(parts.Length);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string t = parts[i].Trim();
+            if (t.Length > 0) tokens.Add(t);
+        }
+        return tokens;
+    }
+
+    /// <summary>把节点及其后代序列化为 dbusmenu 布局结构 <c>(ia{sv}av)</c>；未知 ID 返回 null。</summary>
     public LinuxDBusValue? BuildLayoutValue(int parentId, int depth, HashSet<string>? filter = null)
     {
         if (!_byId.TryGetValue(parentId, out var node)) return null;
         return SerializeNode(node, depth, filter);
     }
 
+    /// <summary><c>GetGroupProperties</c> 的结果 <c>a(ia{sv})</c>；未知 ID 被跳过。</summary>
     public LinuxDBusValue BuildGroupPropertiesValue(IReadOnlyList<int> ids, HashSet<string>? filter = null)
     {
         var results = new List<LinuxDBusValue>(ids.Count);
@@ -167,7 +264,7 @@ internal sealed class LinuxDBusMenuTree
         }
 
         Add("type", LinuxDBusValue.String("standard"));
-        Add("label", LinuxDBusValue.String(FormatLabel(item.Text)));
+        Add("label", LinuxDBusValue.String(FormatDBusMenuLabel(item.Text)));
         Add("enabled", LinuxDBusValue.Boolean(item.IsEnabled));
         Add("visible", LinuxDBusValue.Boolean(true));
 
@@ -177,17 +274,12 @@ internal sealed class LinuxDBusMenuTree
             Add("toggle-state", LinuxDBusValue.Int32(item.IsChecked.Value ? 1 : 0));
         }
 
-        if (!string.IsNullOrWhiteSpace(item.Gesture))
+        var shortcut = ParseShortcut(item.Gesture);
+        if (shortcut.Count > 0)
         {
-            string[] parts = item.Gesture!.Split('+');
-            var tokens = new List<LinuxDBusValue>(parts.Length);
-            for (int i = 0; i < parts.Length; i++)
-            {
-                string t = parts[i].Trim();
-                if (t.Length > 0) tokens.Add(LinuxDBusValue.String(t));
-            }
-            if (tokens.Count > 0)
-                Add("shortcut", LinuxDBusValue.Array("as", new[] { LinuxDBusValue.Array("s", tokens) }));
+            var tokens = new LinuxDBusValue[shortcut.Count];
+            for (int i = 0; i < tokens.Length; i++) tokens[i] = LinuxDBusValue.String(shortcut[i]);
+            Add("shortcut", LinuxDBusValue.Array("as", new[] { LinuxDBusValue.Array("s", tokens) }));
         }
 
         if (node.Children.Count > 0 || item.Submenu is not null)
@@ -196,24 +288,6 @@ internal sealed class LinuxDBusMenuTree
         return list;
     }
 
-    static string FormatLabel(string? text)
-    {
-        if (string.IsNullOrEmpty(text)) return "";
-        string src = text!;
-        var sb = new StringBuilder(src.Length);
-        for (int i = 0; i < src.Length; i++)
-        {
-            char c = src[i];
-            if (c == '_') sb.Append("__");
-            else if (c == '&')
-            {
-                if (i + 1 < src.Length && src[i + 1] == '&') { sb.Append('&'); i++; }
-                else sb.Append('_');
-            }
-            else sb.Append(c);
-        }
-        return sb.ToString();
-    }
 }
 
 /// <summary>
@@ -265,6 +339,8 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
     public string ItemId => _itemId;
     public bool IsRegisteredWithWatcher => _registeredWithWatcher;
     public int RegisterCount => _registerCount;
+    public bool IsDisposed => _disposed;
+    internal LinuxDBusMenuTree MenuTree => _menuTree;
 
     public static bool IsWatcherAvailable()
     {
@@ -452,8 +528,10 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
         return false;
     }
 
+    /// <summary>纯逻辑的 D-Bus 方法处理（<c>/StatusNotifierItem</c> 与 <c>/MenuBar</c>），返回 MethodReturn 或 Error。</summary>
     public LinuxDBusMessage HandleDBusCall(LinuxDBusMessage call)
     {
+        if (call is null) throw new ArgumentNullException(nameof(call));
         if (_disposed)
             return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.Disconnected", "Tray icon disposed.");
 
@@ -603,7 +681,7 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
         "Status" => LinuxDBusValue.String(StatusString),
         "WindowId" => LinuxDBusValue.UInt32(0u),
         "IconName" => LinuxDBusValue.String(""),
-        "IconPixmap" => EncodeIconPixmap(_icon),
+        "IconPixmap" => LinuxSniTrayPixmap.ToDBusIconPixmap(_icon),
         "AttentionIconName" => LinuxDBusValue.String(""),
         "AttentionIconPixmap" => LinuxDBusValue.EmptyArray("(iiay)"),
         "ToolTip" => LinuxDBusValue.Struct(
@@ -642,26 +720,6 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
         _ => null,
     };
 
-    static LinuxDBusValue EncodeIconPixmap(Bitmap? bitmap)
-    {
-        if (bitmap is null || bitmap.IsDisposed || bitmap.Width <= 0 || bitmap.Height <= 0)
-            return LinuxDBusValue.EmptyArray("(iiay)");
-
-        byte[] rgba = bitmap.ToRgbaUnpremultiplied();
-        var argb = new byte[rgba.Length];
-        for (int i = 0; i < rgba.Length; i += 4)
-        {
-            argb[i] = rgba[i + 3];
-            argb[i + 1] = rgba[i];
-            argb[i + 2] = rgba[i + 1];
-            argb[i + 3] = rgba[i + 2];
-        }
-        var entry = LinuxDBusValue.Struct(
-            LinuxDBusValue.Int32(bitmap.Width),
-            LinuxDBusValue.Int32(bitmap.Height),
-            LinuxDBusValue.ByteArray(argb));
-        return LinuxDBusValue.Array("(iiay)", new[] { entry });
-    }
 
     void EmitSniSignal(string member, params LinuxDBusValue[] body)
     {
@@ -762,18 +820,31 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
         """;
 }
 
+/// <summary>StatusNotifierItem 托盘图标工厂（Wayland / GTK 的 <c>TrayIconProvider</c> 服务；X11 在有 watcher 时也用它）。</summary>
 internal sealed class LinuxSniTrayIconProvider : TrayIconProvider, IDisposable
 {
     readonly IDispatcher? _dispatcher;
+    readonly bool _connectToBus;
+    readonly Action<LinuxDBusMessage>? _signalSink;
     readonly List<LinuxSniTrayIcon> _icons = new();
     bool _disposed;
 
-    public LinuxSniTrayIconProvider(IDispatcher? dispatcher) => _dispatcher = dispatcher;
+    public LinuxSniTrayIconProvider(IDispatcher? dispatcher) : this(dispatcher, connectToBus: true) { }
+
+    /// <summary>测试用：<paramref name="connectToBus"/> 为 false 时离线运行，信号交给 <paramref name="signalSink"/>。</summary>
+    internal LinuxSniTrayIconProvider(IDispatcher? dispatcher, bool connectToBus, Action<LinuxDBusMessage>? signalSink = null)
+    {
+        _dispatcher = dispatcher;
+        _connectToBus = connectToBus;
+        _signalSink = signalSink;
+    }
+
+    internal int ActiveIconCount => _icons.Count;
 
     public override TrayIcon Create()
     {
         if (_disposed) throw new ObjectDisposedException(nameof(LinuxSniTrayIconProvider));
-        var icon = new LinuxSniTrayIcon(_dispatcher, connectToBus: true, onDisposed: i => _icons.Remove(i));
+        var icon = new LinuxSniTrayIcon(_dispatcher, _connectToBus, onDisposed: i => _icons.Remove(i), signalSink: _signalSink);
         _icons.Add(icon);
         return icon;
     }
