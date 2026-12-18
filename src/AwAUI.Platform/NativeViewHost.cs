@@ -173,6 +173,9 @@ public interface INativeViewSlotEvents
 
     /// <summary>原生子视图内按 Tab / Shift+Tab 移出焦点链，请求将焦点交还给 AwAUI 焦点管理器。</summary>
     void OnNativeFocusExitRequested(bool forward);
+
+    /// <summary>在转发原生子视图的快捷键之前派发给宿主。返回 true 表示宿主已阻止默认动作。</summary>
+    bool OnNativeKey(in RawKeyEvent e) => false;
 }
 
 /// <summary>挂接到平台窗口中的单个原生子视图槽位。</summary>

@@ -1,5 +1,7 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
@@ -36,6 +38,10 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     IntPtr _registry;
     IntPtr _compositor;
     IntPtr _subcompositor;
+    uint _dmaBufName;
+    IntPtr _dmaBuf;
+    IntPtr* _dmaBufListener;
+    HashSet<(uint Format, ulong Modifier)>? _dmaBufFormats;
     IntPtr _shm;
     IntPtr _xdgWmBase;
     IntPtr _seat;
@@ -325,6 +331,11 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     // 在 dispatch_pending 返回后才进入绘制，避免从非托管回调重入 EGL / Vulkan 的事件队列。
     internal void QueueFrame(WaylandWindow window) => _readyFrames.Enqueue(window);
 
+    WaylandGlibPoll? _glib;
+
+    // WebKit 的异步响应和子进程回收可能晚于最后一个视图销毁，保留到本次平台循环结束。
+    internal void EnableGlibDispatch() => _glib ??= new WaylandGlibPoll();
+
     public override void Run()
     {
         if (_disposed) throw new ObjectDisposedException(nameof(WaylandPlatform));
@@ -346,6 +357,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                     readyWindow.DispatchFrame();
                 if (_exit) break;
 
+                using var glib = _glib?.Prepare();
                 foreach (var window in _windows) window.FlushPendingState();
                 if (wl_display_prepare_read(_display) != 0)
                 {
@@ -369,9 +381,11 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                 fds[1] = new PollFd { fd = _dispatcher.WakeFd, events = POLLIN, revents = 0 };
 
                 int timeout = _dispatcher.HasWork ? 0 : RepeatPollTimeoutMilliseconds();
+                // 仅在其他线程暂时占有 GLib 上下文时限时重试，避免无限等待未注册的 GLib fd。
+                if (_glib is not null && glib is null && (timeout < 0 || timeout > 10)) timeout = 10;
                 int now = Environment.TickCount;
                 foreach (var window in _windows) timeout = window.PollInitialFrame(now, timeout);
-                int ready = poll(fds, 2, timeout);
+                int ready = glib is null ? poll(fds, 2, timeout) : glib.Wait(fds, timeout);
                 if (ready < 0)
                 {
                     int error = Marshal.GetLastPInvokeError();
@@ -407,6 +421,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                     break;
                 }
 
+                // 不能在 prepare_read 和 read_events/cancel_read 之间调用应用回调。
+                glib?.Dispatch();
                 ProcessKeyRepeat();
             }
         }
@@ -457,6 +473,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         if (_dataDeviceManager != IntPtr.Zero) { wl_proxy_destroy(_dataDeviceManager); _dataDeviceManager = IntPtr.Zero; }
         if (_seat != IntPtr.Zero) { wl_proxy_destroy(_seat); _seat = IntPtr.Zero; }
         ReleaseLayerShell();
+        ReleaseDmaBuf();
         if (_xdgOutputManager != IntPtr.Zero) MarshalDestroy(_xdgOutputManager, ZXDG_OUTPUT_MANAGER_V1_DESTROY);
         if (_decorationManager != IntPtr.Zero) { MarshalDestroy(_decorationManager, ZXDG_DECORATION_MANAGER_V1_DESTROY); _decorationManager = IntPtr.Zero; }
         if (_fractionalScaleManager != IntPtr.Zero) { MarshalDestroy(_fractionalScaleManager, WP_FRACTIONAL_SCALE_MANAGER_V1_DESTROY); _fractionalScaleManager = IntPtr.Zero; }
@@ -526,6 +543,9 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                 break;
             case "wl_shm":
                 _shm = RegistryBind(_registry, name, WlProtocols.WlShm, Math.Min(version, 1u));
+                break;
+            case "zwp_linux_dmabuf_v1":
+                if (version >= 3) _dmaBufName = name;
                 break;
             case "xdg_wm_base":
                 _xdgWmBase = RegistryBind(_registry, name, WlProtocols.XdgWmBase, Math.Min(version, 5u));
@@ -614,8 +634,49 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         _layerShell = IntPtr.Zero;
     }
 
+    // 第一个嵌入视图按需绑定。一个连接共享一份修饰符表，避免每个标签重复请求完整列表。
+    internal void EnsureDmaBuf()
+    {
+        if (_dmaBufName == 0 || _dmaBuf != IntPtr.Zero) return;
+        _dmaBuf = RegistryBind(_registry, _dmaBufName, WlProtocols.ZwpLinuxDmabufV1, 3);
+        if (_dmaBuf == IntPtr.Zero) return;
+        _dmaBufListener = AllocTable(2,
+            (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, void>)&DmaBufFormat,
+            (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, uint, uint, void>)&DmaBufModifier);
+        if (wl_proxy_add_listener(_dmaBuf, _dmaBufListener, GCHandle.ToIntPtr(_selfHandle)) != 0) ReleaseDmaBuf();
+    }
+
+    internal IntPtr DmaBufForFormat(uint format, ulong modifier) =>
+        _dmaBufFormats?.Contains((format, modifier)) == true ? _dmaBuf : IntPtr.Zero;
+
+    void ReleaseDmaBuf()
+    {
+        if (_dmaBuf != IntPtr.Zero) MarshalDestroy(_dmaBuf, ZWP_LINUX_DMABUF_V1_DESTROY);
+        _dmaBuf = IntPtr.Zero;
+        FreeTable(ref _dmaBufListener);
+        _dmaBufFormats = null;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void DmaBufFormat(IntPtr data, IntPtr dmaBuf, uint format)
+    {
+        // v3 的 format 事件不能单独证明支持某个 modifier。
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void DmaBufModifier(IntPtr data, IntPtr dmaBuf, uint format, uint high, uint low)
+    {
+        if (FromUserData(data) is { } platform && platform._dmaBuf == dmaBuf)
+            (platform._dmaBufFormats ??= new()).Add((format, ((ulong)high << 32) | low));
+    }
+
     void OnRegistryGlobalRemove(uint name)
     {
+        if (name == _dmaBufName)
+        {
+            _dmaBufName = 0;
+            ReleaseDmaBuf();
+        }
         if (name == _layerShellName) ReleaseLayerShell();
         if (name == _extBackgroundEffectName && _extBackgroundEffectManager != IntPtr.Zero)
         {
@@ -1051,6 +1112,19 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     void DispatchKey(WaylandWindow win, uint key, uint time, bool down, bool isRepeat)
     {
         PhysicalKey physical = WaylandInput.EvdevToPhysicalKey(key);
+        if (win.FocusedSlot is { View: { } view } slot)
+        {
+            var modifiers = _xkb.Modifiers;
+            if (slot.Events is { } events && WaylandNativeViewHostManager.IsShortcut(physical, modifiers))
+            {
+                var shortcut = new RawKeyEvent(down ? RawKeyEventType.Down : RawKeyEventType.Up,
+                    physical, modifiers, isRepeat, (int)key, TimeSpan.FromMilliseconds(time), _xkb.TranslateKey(key).logicalKey);
+                if (events.OnNativeKey(in shortcut) || win.FocusedSlot != slot) return;
+            }
+            view.Key(key, _xkb.KeySym(key), time, down, modifiers);
+            return;
+        }
+
         var (logical, utf8) = _xkb.TranslateKey(key);
 
         win.DispatchKey(new RawKeyEvent(
@@ -1150,16 +1224,13 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     static void TouchCancelImpl(IntPtr d, IntPtr t) => FromUserData(d)?.OnTouchCancel();
     static void TouchShapeImpl(IntPtr d, IntPtr t, int id, int major, int minor) { }
     static void TouchOrientationImpl(IntPtr d, IntPtr t, int id, int orientation) { }
-    void OnDataOffer(IntPtr offer)
-    {
-        _dragDrop?.OnDataOffer(offer);
-        _clipboard?.OnDataOffer(offer);
-    }
+    void OnDataOffer(IntPtr offer) => _dragDrop?.OnDataOffer(offer);
 
     void OnDataSelection(IntPtr offer)
     {
-        _dragDrop?.OnSelection(offer);
-        _clipboard?.OnSelection(offer);
+        // Selection may arrive before a control first requests the clipboard.
+        if (offer == IntPtr.Zero && _clipboard is null) return;
+        (_clipboard ??= new WaylandClipboard(this)).OnSelection(offer, _dragDrop?.TakeSelection(offer));
     }
 
     static void DataDeviceOfferImpl(IntPtr d, IntPtr dd, IntPtr offer) => FromUserData(d)?.OnDataOffer(offer);
@@ -1490,6 +1561,10 @@ internal sealed unsafe class WaylandOutputState : IDisposable
     }
 
     public uint GlobalName { get; }
+    internal int RefreshMilliHz { get; private set; }
+    internal PixelSize PhysicalMillimetres { get; private set; }
+    internal Rect LogicalBounds => new(Origin, _logicalSize ?? new Size(
+        (float)(_rotated ? _height : _width) / _scale, (float)(_rotated ? _width : _height) / _scale));
 
     public void BindLogicalOutput(IntPtr manager)
     {
@@ -1521,9 +1596,7 @@ internal sealed unsafe class WaylandOutputState : IDisposable
 
     public Screen ToScreen(bool isPrimary)
     {
-        int width = _rotated ? _height : _width;
-        int height = _rotated ? _width : _height;
-        var bounds = new Rect(Origin, _logicalSize ?? new Size((float)width / _scale, (float)height / _scale));
+        var bounds = LogicalBounds;
         // 屏幕的桌面逻辑尺寸可包含分数缩放；窗口渲染比例仍以合成器的首选比例为准。
         double scale = Scaling;
         if (_screen is { } cached && cached.Name == _name && cached.Bounds == bounds
@@ -1555,6 +1628,9 @@ internal sealed unsafe class WaylandOutputState : IDisposable
         s._x = x;
         s._y = y;
         s._rotated = (tx & 1) != 0;
+        s.PhysicalMillimetres = pw > 0 && ph > 0
+            ? (s._rotated ? new PixelSize(ph, pw) : new PixelSize(pw, ph))
+            : default;
         if (!s._hasDone) s._screens.AddOrUpdateOutput(s);
     }
     static void ModeImpl(IntPtr d, IntPtr o, uint flags, int w, int h, int refresh)
@@ -1562,6 +1638,11 @@ internal sealed unsafe class WaylandOutputState : IDisposable
         if (FromData(d) is not { } s || (flags & 1u) == 0 || w <= 0 || h <= 0) return;
         s._width = w;
         s._height = h;
+        if (s.RefreshMilliHz != refresh)
+        {
+            s.RefreshMilliHz = refresh;
+            s._screen = null; // 只切换刷新率也需要通知屏幕观察者。
+        }
         if (!s._hasDone) s._screens.AddOrUpdateOutput(s);
     }
     static void DoneImpl(IntPtr d, IntPtr o)
@@ -1659,7 +1740,7 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
 {
     readonly WaylandPlatform _platform;
     readonly GCHandle _selfHandle;
-    IntPtr _currentOffer;
+    WaylandDragDropManager.TrackedOffer? _currentOffer;
     IntPtr _currentSource;
     IntPtr* _sourceListener;
     string _ownedText = string.Empty;
@@ -1670,56 +1751,78 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
         _selfHandle = GCHandle.Alloc(this);
     }
 
-    public void OnDataOffer(IntPtr offer)
+    public void OnSelection(IntPtr proxy, WaylandDragDropManager.TrackedOffer? offer)
     {
-        // Tracked via OnSelection
+        if (_currentOffer?.Proxy == proxy) return;
+        _currentOffer?.Dispose();
+        _currentOffer = offer;
     }
 
-    public void OnSelection(IntPtr offer)
+    internal static string? TextMime(IReadOnlyList<string> formats)
     {
-        if (_currentOffer != IntPtr.Zero && _currentOffer != offer)
-            MarshalDestroy(_currentOffer, WL_DATA_OFFER_DESTROY);
-        _currentOffer = offer;
+        string? plain = null;
+        foreach (string mime in formats)
+        {
+            if (string.Equals(mime, WaylandDragDropLogic.MimeTextUtf8, StringComparison.OrdinalIgnoreCase))
+                return mime;
+            if (mime == WaylandDragDropLogic.MimeUtf8String) plain = mime;
+            else if (plain is null && mime == WaylandDragDropLogic.MimeTextPlain) plain = mime;
+        }
+        return plain;
     }
 
     public override Task<string?> GetTextAsync()
     {
-        if (_currentOffer == IntPtr.Zero) return Task.FromResult<string?>(null);
+        if (_currentSource != IntPtr.Zero) return Task.FromResult<string?>(_ownedText);
+        if (_currentOffer is not { } offer || TextMime(offer.Metadata.Mimes) is not { } mime)
+            return Task.FromResult<string?>(null);
 
         int* fds = stackalloc int[2];
         if (pipe2(fds, O_CLOEXEC) != 0) return Task.FromResult<string?>(null);
 
         try
         {
-            byte[] mime = Encoding.UTF8.GetBytes("text/plain;charset=utf-8\0");
-            fixed (byte* p = mime)
-            {
-                MarshalVoid(_currentOffer, WL_DATA_OFFER_RECEIVE,
+            fixed (byte* p = Encoding.UTF8.GetBytes(mime + "\0"))
+                MarshalVoid(offer.Proxy, WL_DATA_OFFER_RECEIVE,
                     WlArgument.FromPointer((IntPtr)p), WlArgument.FromFd(fds[1]));
-            }
             wl_display_flush(_platform.Display);
-            close(fds[1]);
-            fds[1] = -1;
-
-            var bytes = new List<byte>();
-            byte* buf = stackalloc byte[4096];
-            int maxBytes = MaxTextLength * 3;
-            while (bytes.Count < maxBytes)
-            {
-                long n = (long)read(fds[0], buf, (UIntPtr)4096u);
-                if (n <= 0) break;
-                for (int i = 0; i < n; i++) bytes.Add(buf[i]);
-            }
-
-            if (bytes.Count == 0) return Task.FromResult<string?>(string.Empty);
-            string text = Encoding.UTF8.GetString(bytes.ToArray());
-            return Task.FromResult<string?>(LimitLength(text));
+            // Keep Wayland calls on the display thread. The sender may itself need this event loop.
+            int fd = fds[0];
+            var task = Task.Run(() => ReadText(fd));
+            fds[0] = -1;
+            return task;
         }
         finally
         {
-            if (fds[1] >= 0) close(fds[1]);
+            close(fds[1]);
             if (fds[0] >= 0) close(fds[0]);
         }
+    }
+
+    static string? ReadText(int fd)
+    {
+        try
+        {
+            var buffer = new ArrayBufferWriter<byte>(4096);
+            var pfd = new PollFd { fd = fd, events = POLLIN };
+            const int maxBytes = MaxTextLength * 3;
+            long deadline = Environment.TickCount64 + 5000;
+            while (buffer.WrittenCount < maxBytes)
+            {
+                if (Environment.TickCount64 >= deadline || poll(&pfd, 1, 2000) <= 0) return null;
+                if ((pfd.revents & POLLIN) == 0) break;
+                int count = Math.Min(4096, maxBytes - buffer.WrittenCount);
+                fixed (byte* p = buffer.GetSpan(count))
+                {
+                    int length = (int)read(fd, p, (nuint)count);
+                    if (length < 0) return null;
+                    if (length == 0) break;
+                    buffer.Advance(length);
+                }
+            }
+            return LimitLength(Encoding.UTF8.GetString(buffer.WrittenSpan));
+        }
+        finally { close(fd); }
     }
 
     public override Task<bool> SetTextAsync(string text)
@@ -1759,31 +1862,32 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
             MarshalVoid(_currentSource, WL_DATA_SOURCE_OFFER, WlArgument.FromPointer((IntPtr)p));
     }
 
-    void OnSourceSend(int fd)
+    static void SendText(int fd, string text)
     {
         try
         {
-            byte[] data = Encoding.UTF8.GetBytes(_ownedText);
-            fixed (byte* p = data)
+            byte[] data = Encoding.UTF8.GetBytes(text);
+            var pfd = new PollFd { fd = fd, events = POLLOUT };
+            long deadline = Environment.TickCount64 + 5000;
+            int offset = 0;
+            while (offset < data.Length && Environment.TickCount64 < deadline)
             {
-                int offset = 0;
-                while (offset < data.Length)
+                if (poll(&pfd, 1, 2000) <= 0 || (pfd.revents & POLLOUT) == 0) break;
+                fixed (byte* p = data)
                 {
-                    long written = (long)write(fd, p + offset, (UIntPtr)(uint)(data.Length - offset));
+                    int written = (int)write(fd, p + offset, (nuint)Math.Min(4096, data.Length - offset));
                     if (written <= 0) break;
-                    offset += (int)written;
+                    offset += written;
                 }
             }
         }
-        finally
-        {
-            close(fd);
-        }
+        finally { close(fd); }
     }
 
     public void Dispose()
     {
-        if (_currentOffer != IntPtr.Zero) { MarshalDestroy(_currentOffer, WL_DATA_OFFER_DESTROY); _currentOffer = IntPtr.Zero; }
+        _currentOffer?.Dispose();
+        _currentOffer = null;
         if (_currentSource != IntPtr.Zero) { MarshalDestroy(_currentSource, WL_DATA_SOURCE_DESTROY); _currentSource = IntPtr.Zero; }
         if (_sourceListener != null) { Marshal.FreeHGlobal((IntPtr)_sourceListener); _sourceListener = null; }
         if (_selfHandle.IsAllocated) _selfHandle.Free();
@@ -1805,8 +1909,24 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
         d != IntPtr.Zero && GCHandle.FromIntPtr(d).Target is WaylandClipboard c ? c : null;
 
     static void TargetImpl(IntPtr d, IntPtr src, byte* mime) { }
-    static void SendImpl(IntPtr d, IntPtr src, byte* mime, int fd) => FromData(d)?.OnSourceSend(fd);
-    static void CancelledImpl(IntPtr d, IntPtr src) { }
+    static void SendImpl(IntPtr d, IntPtr src, byte* mime, int fd)
+    {
+        if (FromData(d) is not { } clipboard || clipboard._currentSource != src)
+        {
+            close(fd);
+            return;
+        }
+        string text = clipboard._ownedText;
+        _ = Task.Run(() => SendText(fd, text));
+    }
+
+    static void CancelledImpl(IntPtr d, IntPtr src)
+    {
+        if (FromData(d) is not { } clipboard || clipboard._currentSource != src) return;
+        MarshalDestroy(src, WL_DATA_SOURCE_DESTROY);
+        clipboard._currentSource = IntPtr.Zero;
+        clipboard._ownedText = string.Empty;
+    }
     static void NoOpVoidImpl(IntPtr d, IntPtr src) { }
     static void NoOpUintImpl(IntPtr d, IntPtr src, uint action) { }
 

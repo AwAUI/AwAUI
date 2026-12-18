@@ -784,14 +784,8 @@ internal sealed unsafe class WaylandDragDropManager : IDisposable
     }
 
     /// <summary>Transfers an offer to clipboard ownership when <c>wl_data_device.selection</c> fires.</summary>
-    public void OnSelection(IntPtr offerProxy)
-    {
-        if (offerProxy != IntPtr.Zero && _offers.TryGetValue(offerProxy, out var tracked))
-        {
-            _offers.Remove(offerProxy);
-            tracked.DetachWithoutDestroying();
-        }
-    }
+    public TrackedOffer? TakeSelection(IntPtr offerProxy) =>
+        _offers.Remove(offerProxy, out var tracked) ? tracked : null;
 
     public void OnEnter(uint serial, IntPtr surface, int fixedX, int fixedY, IntPtr offerProxy)
     {
@@ -972,7 +966,7 @@ internal sealed unsafe class WaylandDragDropManager : IDisposable
         _offers.Clear();
     }
 
-    sealed class TrackedOffer : IDisposable
+    internal sealed class TrackedOffer : IDisposable
     {
         readonly GCHandle _selfHandle;
         IntPtr _proxy;
@@ -993,16 +987,6 @@ internal sealed unsafe class WaylandDragDropManager : IDisposable
 
         public IntPtr Proxy => _proxy;
         public WaylandDragOfferMetadata Metadata { get; }
-
-        public void DetachWithoutDestroying()
-        {
-            if (_disposed) return;
-            _disposed = true;
-            _proxy = IntPtr.Zero;
-            // Keep listener pointer & handle clean? Note: libwayland keeps the listener pointer until proxy destroy,
-            // so once handed to clipboard we simply mark detached and stop updating.
-            if (_selfHandle.IsAllocated) _selfHandle.Free();
-        }
 
         public void Dispose()
         {

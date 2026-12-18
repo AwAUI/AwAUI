@@ -252,7 +252,7 @@ internal sealed unsafe class WaylandSurface : NativeSurface, IFramebufferSurface
         _wlSurface = surface;
     }
 
-    sealed class ShmSlot(WaylandSurface owner, int index) : IDisposable
+    internal sealed class ShmSlot(WaylandSurface? owner, int index) : IDisposable
     {
         public IntPtr WlBuffer;
         public IntPtr Pixels;
@@ -350,7 +350,13 @@ internal sealed unsafe class WaylandSurface : NativeSurface, IFramebufferSurface
             Size = default;
         }
 
-        void Released() => owner.OnBufferReleased(index);
+        internal Action? BufferReleased { get; init; }
+
+        void Released()
+        {
+            if (owner is not null) owner.OnBufferReleased(index);
+            else BufferReleased?.Invoke();
+        }
 
         static void OnReleaseImpl(IntPtr data, IntPtr wlBuffer)
         {
@@ -471,6 +477,7 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         {
             _surface.MarkBufferCommitted();
             _pending &= ~SurfaceChanges.Commit;
+            _nativeViewHost?.OnParentCommitted();
         }
         if (!_initial.Presented) MarkInitialPresent();
     }
@@ -620,6 +627,7 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         }
     }
 
+    internal WaylandPlatform HostPlatform => _platform;
     internal IntPtr WlSurface => _wlSurface;
     internal bool IsClosed => _closed;
 
@@ -1167,7 +1175,7 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
             _suppressNextNonClientUp = false;
             return;
         }
-        Events?.OnPointer(e);
+        if (_nativeViewHost?.DispatchPointer(in e) != true) Events?.OnPointer(e);
     }
 
     bool TryHandleNonClientPointerDown(in RawPointerEvent e)
@@ -1232,8 +1240,11 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
     internal void DispatchGesture(in RawGestureEvent e) => (Events as IWindowGestureEvents)?.OnGesture(e);
     internal void DispatchKey(in RawKeyEvent e) => Events?.OnKey(e);
     internal void DispatchTextInput(string text) => Events?.OnTextInput(text);
+    internal WaylandNativeViewSlot? FocusedSlot => _nativeViewHost?.FocusedSlot();
+
     internal void DispatchFocusChanged(bool focused)
     {
+        _nativeViewHost?.SetWindowFocus(focused);
         if (_layerSurface != IntPtr.Zero && _isActive != focused)
         {
             _isActive = focused;
@@ -1326,6 +1337,8 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         Close();
     }
 
+    internal event Action? OutputChanged;
+
     internal WaylandOutputState? CurrentOutput =>
         _layerOutput ?? (_enteredOutputs.Count > 0 ? _enteredOutputs[^1] : null);
 
@@ -1354,7 +1367,9 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
 
     void UpdateOutputScale()
     {
-        if (_closed || _fractionalScaleFactor > 0 || _preferredScale > 0 || _enteredOutputs.Count == 0) return;
+        if (_closed) return;
+        OutputChanged?.Invoke();
+        if (_fractionalScaleFactor > 0 || _preferredScale > 0 || _enteredOutputs.Count == 0) return;
         int scale = 1;
         foreach (var output in _enteredOutputs) scale = Math.Max(scale, output.Scale);
         if (_viewport != IntPtr.Zero || wl_proxy_get_version(_wlSurface) >= 3)

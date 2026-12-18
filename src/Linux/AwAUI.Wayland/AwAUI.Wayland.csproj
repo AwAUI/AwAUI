@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="AwAUI.Wayland.UnitTests" />
+    <InternalsVisibleTo Include="AwAUI.WebView.Linux" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../Shared/LinuxDBusCore.cs" Link="Shared/LinuxDBusCore.cs" />

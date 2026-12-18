@@ -150,5 +150,6 @@ public sealed unsafe partial class WaylandWindow
         _surface.PrepareBufferScale(attach: false);
         _pending &= ~SurfaceChanges.Commit;
         MarshalVoid(_wlSurface, WL_SURFACE_COMMIT);
+        _nativeViewHost?.OnParentCommitted();
     }
 }

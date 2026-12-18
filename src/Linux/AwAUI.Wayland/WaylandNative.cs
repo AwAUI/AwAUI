@@ -314,6 +314,11 @@ internal static unsafe class WaylandNative
 
     // wl_buffer
     public const uint WL_BUFFER_DESTROY = 0;
+    public const uint ZWP_LINUX_DMABUF_V1_DESTROY = 0;
+    public const uint ZWP_LINUX_DMABUF_V1_CREATE_PARAMS = 1;
+    public const uint ZWP_LINUX_BUFFER_PARAMS_V1_DESTROY = 0;
+    public const uint ZWP_LINUX_BUFFER_PARAMS_V1_ADD = 1;
+    public const uint ZWP_LINUX_BUFFER_PARAMS_V1_CREATE = 2;
 
     // wl_surface
     public const uint WL_SURFACE_DESTROY = 0;
@@ -629,6 +634,8 @@ internal static unsafe class WlProtocols
     public static readonly WlInterface* WlRegion;
     public static readonly WlInterface* WlSubcompositor;
     public static readonly WlInterface* WlSubsurface;
+    public static readonly WlInterface* ZwpLinuxDmabufV1;
+    public static readonly WlInterface* ZwpLinuxBufferParamsV1;
     public static readonly WlInterface* WlShmPool;
     public static readonly WlInterface* WlShm;
     public static readonly WlInterface* WlBuffer;
@@ -680,6 +687,8 @@ internal static unsafe class WlProtocols
         WlRegion = AllocInterface("wl_region", 1);
         WlSubcompositor = AllocInterface("wl_subcompositor", 1);
         WlSubsurface = AllocInterface("wl_subsurface", 1);
+        ZwpLinuxDmabufV1 = AllocInterface("zwp_linux_dmabuf_v1", 3);
+        ZwpLinuxBufferParamsV1 = AllocInterface("zwp_linux_buffer_params_v1", 3);
         WlShmPool = AllocInterface("wl_shm_pool", 1);
         WlShm = AllocInterface("wl_shm", 1);
         WlBuffer = AllocInterface("wl_buffer", 1);
@@ -749,6 +758,17 @@ internal static unsafe class WlProtocols
             ("create_buffer", "niiiiu", new[] { WlBuffer, null, null, null, null, null }),
             ("destroy", "", null),
             ("resize", "i", null));
+
+        SetMethods(ZwpLinuxDmabufV1,
+            ("destroy", "", null),
+            ("create_params", "n", new[] { ZwpLinuxBufferParamsV1 }));
+        SetEvents(ZwpLinuxDmabufV1, ("format", "u", null), ("modifier", "3uuu", null));
+        SetMethods(ZwpLinuxBufferParamsV1,
+            ("destroy", "", null),
+            ("add", "huuuuu", null),
+            ("create", "iiuu", null),
+            ("create_immed", "2niiuu", new[] { WlBuffer, null, null, null, null }));
+        SetEvents(ZwpLinuxBufferParamsV1, ("created", "n", new[] { WlBuffer }), ("failed", "", null));
 
         SetMethods(WlBuffer, ("destroy", "", null));
         SetEvents(WlBuffer, ("release", "", null));

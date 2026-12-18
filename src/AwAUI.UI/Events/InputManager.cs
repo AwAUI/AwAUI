@@ -692,7 +692,12 @@ public sealed partial class InputManager
     /// Tab / Shift+Tab 移动焦点；按钮上回车（按下时）与空格（抬起时）激活；输入框上的编辑键、剪贴板快捷键与回车提交
     /// （见 <see cref="InputElement"/>）。<paramref name="text"/> 是旧式调用方给出的按键文本，只用于推断逻辑键。
     /// </summary>
-    public void DispatchKey(in RawKeyEvent raw, string? text = null)
+    public void DispatchKey(in RawKeyEvent raw, string? text = null) => DispatchKeyCore(raw, text, nativeTarget: null);
+
+    internal bool DispatchNativeKey(NativeViewHostElement target, in RawKeyEvent raw) =>
+        DispatchKeyCore(raw, null, target);
+
+    bool DispatchKeyCore(in RawKeyEvent raw, string? text, NativeViewHostElement? nativeTarget)
     {
         _root.BeginDispatch();
         try
@@ -702,10 +707,10 @@ public sealed partial class InputManager
             if (down && raw.Key == PhysicalKey.Escape && _dragSession is not null)
             {
                 CancelInProcessDrag();
-                return;
+                return true;
             }
             if (!PhysicalKeys.IsModifier(raw.Key)) _root.FocusManager.LastInteractionWasKeyboard = true;
-            var target = _root.FocusManager.FocusedElement ?? _root.RootElement;
+            var target = nativeTarget ?? _root.FocusManager.FocusedElement ?? _root.RootElement;
             var e = new KeyEvent(down ? "keydown" : "keyup")
             {
                 Key = KeyNames.Get(raw, text),
@@ -722,7 +727,9 @@ public sealed partial class InputManager
                 : down
                     ? Dispatch(target, e, EventKind.KeyDown, EventKind.KeyDownCapture)
                     : Dispatch(target, e, EventKind.KeyUp, EventKind.KeyUpCapture);
-            if (proceed) DefaultKeyAction(target, raw, e.Key, down);
+            // 原生子视图自行处理未消费的默认动作（编辑、滚动及 Tab 导航等）。
+            if (proceed && nativeTarget is null) DefaultKeyAction(target, raw, e.Key, down);
+            return !proceed;
         }
         finally
         {
