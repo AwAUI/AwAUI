@@ -73,6 +73,8 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate void DecidePolicyCallback(IntPtr self, IntPtr sel, IntPtr webView, IntPtr navigationAction, IntPtr decisionHandler);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate void ObserveTitleCallback(IntPtr self, IntPtr sel, IntPtr keyPath, IntPtr obj, IntPtr change, IntPtr context);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate void NavFinishedCallback(IntPtr self, IntPtr sel, IntPtr webView, IntPtr navigation);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate void NavFailedCallback(IntPtr self, IntPtr sel, IntPtr webView, IntPtr navigation, IntPtr error);
@@ -101,6 +103,7 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
     IntPtr _navDelegate;
     IntPtr _scriptHandler;
     IntPtr _schemeHandler;
+    bool _observingTitle;
     bool _supportsUnderPageBackgroundColor;
     bool _drawsBackground = true;
     bool _disposed;
@@ -194,6 +197,10 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
             _navDelegate = Send(Send(Class("AwAUIWKNavDelegate"), Sel("alloc")), Sel("init"));
             s_byDelegate[_navDelegate] = this;
             SendVoid(_webView, Sel("setNavigationDelegate:"), _navDelegate);
+
+            // WKWebView.title can arrive after didFinishNavigation and change without navigation.
+            SendVoid(_webView, Sel("addObserver:forKeyPath:options:context:"), _navDelegate, ToNSString("title"), 0, _navDelegate);
+            _observingTitle = true;
 
             NativeHandle = new NativeViewHandle(_webView);
         }
@@ -437,6 +444,8 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
         {
             if (_webView != IntPtr.Zero)
             {
+                if (_observingTitle)
+                    SendVoid(_webView, Sel("removeObserver:forKeyPath:context:"), _navDelegate, ToNSString("title"), _navDelegate);
                 SendVoid(_webView, Sel("setNavigationDelegate:"), IntPtr.Zero);
                 SendVoid(_webView, Sel("stopLoading"));
             }
@@ -483,6 +492,7 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
             if (s_classesRegistered) return;
 #if NET8_0_OR_GREATER
             IntPtr impDecide = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&OnDecidePolicy;
+            IntPtr impTitle = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&OnTitleObserved;
             IntPtr impFinish = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, void>)&OnDidFinishNavigation;
             IntPtr impFail = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&OnDidFailNavigation;
             IntPtr impTerm = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&OnProcessTerminated;
@@ -491,6 +501,7 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
             IntPtr impStop = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, void>)&OnStopSchemeTask;
 #else
             DecidePolicyCallback dDecide = OnDecidePolicy; PinDelegate(dDecide);
+            ObserveTitleCallback dTitle = OnTitleObserved; PinDelegate(dTitle);
             NavFinishedCallback dFinish = OnDidFinishNavigation; PinDelegate(dFinish);
             NavFailedCallback dFail = OnDidFailNavigation; PinDelegate(dFail);
             ProcessTerminatedCallback dTerm = OnProcessTerminated; PinDelegate(dTerm);
@@ -498,6 +509,7 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
             SchemeTaskCallback dStart = OnStartSchemeTask; PinDelegate(dStart);
             SchemeTaskCallback dStop = OnStopSchemeTask; PinDelegate(dStop);
             IntPtr impDecide = Marshal.GetFunctionPointerForDelegate(dDecide);
+            IntPtr impTitle = Marshal.GetFunctionPointerForDelegate(dTitle);
             IntPtr impFinish = Marshal.GetFunctionPointerForDelegate(dFinish);
             IntPtr impFail = Marshal.GetFunctionPointerForDelegate(dFail);
             IntPtr impTerm = Marshal.GetFunctionPointerForDelegate(dTerm);
@@ -508,6 +520,7 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
             RegisterClass("AwAUIWKNavDelegate", "NSObject", new (string, string, IntPtr)[]
             {
                 ("webView:decidePolicyForNavigationAction:decisionHandler:", "v@:@@@", impDecide),
+                ("observeValueForKeyPath:ofObject:change:context:", "v@:@@@^v", impTitle),
                 ("webView:didFinishNavigation:", "v@:@@", impFinish),
                 ("webView:didFailNavigation:withError:", "v@:@@@", impFail),
                 ("webView:didFailProvisionalNavigation:withError:", "v@:@@@", impFail),
@@ -560,6 +573,19 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
         }
         catch { }
         InvokeLongDecisionBlock(decisionHandler, policy);
+    }
+
+#if NET8_0_OR_GREATER
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+#endif
+    static void OnTitleObserved(IntPtr self, IntPtr sel, IntPtr keyPath, IntPtr webView, IntPtr change, IntPtr context)
+    {
+        try
+        {
+            if (context != self || !s_byDelegate.TryGetValue(self, out var inst) || inst._disposed || inst._webView != webView) return;
+            inst._events.OnTitleChanged(FromNSString(Send(webView, Sel("title"))));
+        }
+        catch { }
     }
 
 #if NET8_0_OR_GREATER

@@ -104,6 +104,8 @@ internal static unsafe class WebKitObjC
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern void SendVoid(IntPtr self, IntPtr sel);
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern void SendVoid(IntPtr self, IntPtr sel, IntPtr a);
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern void SendVoid(IntPtr self, IntPtr sel, IntPtr a, IntPtr b);
+    [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern void SendVoid(IntPtr self, IntPtr sel, IntPtr a, IntPtr b, IntPtr c);
+    [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern void SendVoid(IntPtr self, IntPtr sel, IntPtr a, IntPtr b, nuint options, IntPtr context);
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern void SendVoidBool(IntPtr self, IntPtr sel, byte value);
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern void SendVoidDouble(IntPtr self, IntPtr sel, double value);
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern void SendVoidULong(IntPtr self, IntPtr sel, ulong value);
