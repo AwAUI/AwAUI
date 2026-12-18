@@ -5,8 +5,6 @@ using AwAUI.Diagnostics;
 using AwAUI.Themes.Fluent;
 using ControlCatalog;
 
-bool preferGpu = Array.IndexOf(args, "--software") < 0;
-bool openDevTools = Array.IndexOf(args, "--devtools") >= 0;
 bool compact = Array.IndexOf(args, "--compact") >= 0;
 string? page = Option("--page");
 var theme = Option("--theme") switch
@@ -17,18 +15,13 @@ var theme = Option("--theme") switch
     _ => FluentThemeVariant.System,
 };
 
-var builder = AwAppBuilder.Create()
-    .UsePlatformDetect()
-    .UseGpuRenderer(preferGpu)
-    .UseDefaultTextEngine()
-    .ConfigureHost(host => host.UseFluentTheme());
+var builder = AwAppBuilder.Create();
 
 if (DiagnosticsFeature.IsEnabled)
 {
     builder.ConfigureHost((host, ctx) =>
     {
-        var panel = DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
-        if (openDevTools) panel.Open();
+        DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
     });
 }
 
