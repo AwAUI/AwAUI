@@ -100,15 +100,15 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
     void RegisterWithRegistry()
     {
         // org.a11y.atspi.Socket.Embed (so)：把应用根挂到 Registry 的根对象下
-        var root = LinuxDBusValue.Struct(LinuxDBusValue.String(_uniqueName), LinuxDBusValue.ObjectPath(X11AccessibilityPaths.Root));
-        _bus.SendCallNoReply(X11AccessibilityInterfaces.Registry, X11AccessibilityPaths.Root,
-            X11AccessibilityInterfaces.Socket, "Embed", root);
+        var root = LinuxDBusValue.Struct(LinuxDBusValue.String(_uniqueName), LinuxDBusValue.ObjectPath(LinuxAtSpiPaths.Root));
+        _bus.SendCallNoReply(LinuxAtSpiInterfaces.Registry, LinuxAtSpiPaths.Root,
+            LinuxAtSpiInterfaces.Socket, "Embed", root);
     }
 
     public override void Update(AccessibilitySnapshot snapshot)
     {
         if (snapshot is null) return;
-        List<X11AccessibilityEvent> events;
+        List<LinuxAtSpiEvent> events;
         lock (_gate)
         {
             if (_disposed) return;
@@ -117,7 +117,7 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
             _snapshot = snapshot;
             _rootId = snapshot.RootId;
             BuildIndex(snapshot);
-            events = new List<X11AccessibilityEvent>(X11AccessibilityDiff.Compute(previous, snapshot));
+            events = new List<LinuxAtSpiEvent>(LinuxAtSpiDiff.Compute(previous, snapshot));
         }
         for (int i = 0; i < events.Count; i++)
         {
@@ -138,7 +138,7 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
         for (int i = 0; i < snapshot.Nodes.Count; i++)
         {
             var node = snapshot.Nodes[i];
-            _pathToId[X11AccessibilityPaths.ForNode(node.Id, snapshot.RootId)] = node.Id;
+            _pathToId[LinuxAtSpiPaths.ForNode(node.Id, snapshot.RootId)] = node.Id;
         }
     }
 
@@ -175,17 +175,17 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
         {
             string iface = call.Interface ?? "";
             string member = call.Member ?? "";
-            if (iface == X11AccessibilityInterfaces.Properties)
+            if (iface == LinuxAtSpiInterfaces.Properties)
             {
                 HandleProperties(call);
                 return;
             }
-            if (iface == X11AccessibilityInterfaces.Introspectable && member == "Introspect")
+            if (iface == LinuxAtSpiInterfaces.Introspectable && member == "Introspect")
             {
                 SafeReply(call, LinuxDBusValue.String(X11AccessibilityIntrospection.Xml));
                 return;
             }
-            if (iface == X11AccessibilityInterfaces.Peer)
+            if (iface == LinuxAtSpiInterfaces.Peer)
             {
                 HandlePeer(call);
                 return;
@@ -199,25 +199,25 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
 
             switch (iface)
             {
-                case X11AccessibilityInterfaces.Accessible:
+                case LinuxAtSpiInterfaces.Accessible:
                     HandleAccessible(call, nodeId, node);
                     break;
-                case X11AccessibilityInterfaces.Application:
+                case LinuxAtSpiInterfaces.Application:
                     HandleApplication(call, node);
                     break;
-                case X11AccessibilityInterfaces.Component:
+                case LinuxAtSpiInterfaces.Component:
                     HandleComponent(call, nodeId, node);
                     break;
-                case X11AccessibilityInterfaces.Action:
+                case LinuxAtSpiInterfaces.Action:
                     HandleAction(call, node);
                     break;
-                case X11AccessibilityInterfaces.Value:
+                case LinuxAtSpiInterfaces.Value:
                     HandleValue(call, node);
                     break;
-                case X11AccessibilityInterfaces.Text:
+                case LinuxAtSpiInterfaces.Text:
                     HandleText(call, node);
                     break;
-                case X11AccessibilityInterfaces.EditableText:
+                case LinuxAtSpiInterfaces.EditableText:
                     HandleEditableText(call, node);
                     break;
                 default:
@@ -255,7 +255,7 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
         if (string.IsNullOrEmpty(path)) return false;
         lock (_gate)
         {
-            if (string.Equals(path, X11AccessibilityPaths.Root, StringComparison.Ordinal))
+            if (string.Equals(path, LinuxAtSpiPaths.Root, StringComparison.Ordinal))
             {
                 nodeId = _rootId;
                 if (_rootId is not null) node = _snapshot?.Find(_rootId);
@@ -272,7 +272,7 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
         get { lock (_gate) return _rootId ?? ""; }
     }
 
-    string PathFor(string nodeId) => X11AccessibilityPaths.ForNode(nodeId, RootId);
+    string PathFor(string nodeId) => LinuxAtSpiPaths.ForNode(nodeId, RootId);
 
     int ChildCount(AccessibilityNodeSnapshot? node) => node?.ChildIds.Count ?? 0;
 
@@ -282,11 +282,11 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
         LinuxDBusValue.Struct(LinuxDBusValue.String(_uniqueName), LinuxDBusValue.ObjectPath(PathFor(nodeId)));
 
     LinuxDBusValue RootReference() =>
-        LinuxDBusValue.Struct(LinuxDBusValue.String(_uniqueName), LinuxDBusValue.ObjectPath(X11AccessibilityPaths.Root));
+        LinuxDBusValue.Struct(LinuxDBusValue.String(_uniqueName), LinuxDBusValue.ObjectPath(LinuxAtSpiPaths.Root));
 
     LinuxDBusValue RegistryReference() =>
-        LinuxDBusValue.Struct(LinuxDBusValue.String(X11AccessibilityInterfaces.Registry),
-            LinuxDBusValue.ObjectPath(X11AccessibilityPaths.Root));
+        LinuxDBusValue.Struct(LinuxDBusValue.String(LinuxAtSpiInterfaces.Registry),
+            LinuxDBusValue.ObjectPath(LinuxAtSpiPaths.Root));
 
     LinuxDBusValue ParentReference(AccessibilityNodeSnapshot? node)
     {
@@ -295,8 +295,6 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
         if (node is null || node.Id == rootId) return RegistryReference();
         return RootReference();
     }
-
-    static LinuxDBusValue EmptyDictionary() => LinuxDBusValue.EmptyArray("{sv}");
 
     void SafeReply(LinuxDBusMessage call, params LinuxDBusValue[] body)
     {
@@ -313,69 +311,12 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
 
     // ---------------------------------------------------------------- 事件
 
-    void Emit(X11AccessibilityEvent evt)
+    void Emit(LinuxAtSpiEvent evt)
     {
         string? rootId;
         lock (_gate) rootId = _rootId;
-        string path = X11AccessibilityPaths.ForNode(evt.NodeId, rootId);
-        switch (evt)
-        {
-            case X11StateChangedEvent state:
-            {
-                string name = X11AccessibilityStates.Name(state.StateBit);
-                var variant = LinuxDBusValue.Variant(LinuxDBusValue.Int32(
-                    state.StateBit == X11AccessibilityStates.Enabled && state.StateValue ? 1 : 0));
-                EmitObject(path, "StateChanged", name, 0, variant);
-                break;
-            }
-            case X11FocusEvent:
-                _bus.EmitSignal(path, X11AccessibilityInterfaces.EventFocus, "Focus", EventBody("", 0,
-                    LinuxDBusValue.Variant(LinuxDBusValue.Int32(0))));
-                break;
-            case X11ChildrenChangedEvent children:
-            {
-                string childPath = X11AccessibilityPaths.ForNode(children.ChildId, rootId);
-                var child = LinuxDBusValue.Variant(LinuxDBusValue.Struct(LinuxDBusValue.String(_uniqueName),
-                    LinuxDBusValue.ObjectPath(childPath)));
-                EmitObject(path, "ChildrenChanged", children.Added ? "add" : "remove", children.Index, child);
-                break;
-            }
-            case X11PropertyChangedEvent prop:
-                EmitObject(path, "PropertyChange", prop.Property, 0,
-                    LinuxDBusValue.Variant(LinuxDBusValue.String(prop.Value)));
-                break;
-            case X11TextChangedEvent text:
-                EmitObject(path, "TextChanged", "update", text.Index,
-                    LinuxDBusValue.Variant(LinuxDBusValue.String(text.Value)));
-                break;
-            case X11TextCaretMovedEvent caret:
-                EmitObject(path, "TextCaretMoved", "", caret.Index, LinuxDBusValue.Variant(LinuxDBusValue.Int32(0)));
-                break;
-            case X11AnnouncementEvent announce:
-                EmitObject(path, "Announcement",
-                    announce.Politeness == AccessibilityPoliteness.Assertive ? "assertive" : "polite",
-                    0, LinuxDBusValue.Variant(LinuxDBusValue.String(announce.Value)));
-                break;
-        }
+        _bus.Send(LinuxAtSpiSignals.Build(evt, rootId, _uniqueName));
     }
-
-    void EmitObject(string path, string member, string detail1, int detail2, LinuxDBusValue variant)
-    {
-        _bus.EmitSignal(path, X11AccessibilityInterfaces.EventObject, member,
-            EventBody(detail1, detail2, variant));
-    }
-
-    /// <summary>
-    /// AT-SPI 事件信号体 <c>siiva{sv}</c>：detail1 字符串、一个保留 int、detail2、variant、属性字典。
-    /// </summary>
-    static LinuxDBusValue[] EventBody(string detail1, int detail2, LinuxDBusValue variant) => new[]
-    {
-        LinuxDBusValue.String(detail1),
-        LinuxDBusValue.Int32(0),
-        LinuxDBusValue.Int32(detail2),
-        variant,
-        EmptyDictionary(),
-    };
 
     static string ReadMachineId()
     {

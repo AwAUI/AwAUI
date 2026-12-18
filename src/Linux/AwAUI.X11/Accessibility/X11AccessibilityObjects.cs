@@ -12,7 +12,7 @@ namespace AwAUI.X11;
 internal sealed partial class X11AccessibilityBridge
 {
     bool IsRootPath(string? path) =>
-        string.Equals(path, X11AccessibilityPaths.Root, StringComparison.Ordinal);
+        string.Equals(path, LinuxAtSpiPaths.Root, StringComparison.Ordinal);
 
     // 无障碍注册器通过 Application.Id 写入的数值 id（AT-SPI 规范为 readwrite）。
     int _applicationId;
@@ -86,26 +86,26 @@ internal sealed partial class X11AccessibilityBridge
                 SafeReply(call, LinuxDBusValue.Int32(IndexInParent(node)));
                 break;
             case "GetRole":
-                SafeReply(call, LinuxDBusValue.UInt32(unchecked((uint)X11AccessibilityMapping.Role(RoleOf(node, isRoot)))));
+                SafeReply(call, LinuxDBusValue.UInt32(unchecked((uint)LinuxAtSpiMapping.Role(RoleOf(node, isRoot)))));
                 break;
             case "GetRoleName":
                 SafeReply(call, LinuxDBusValue.String(
-                    X11AccessibilityRoles.Name(X11AccessibilityMapping.Role(RoleOf(node, isRoot)))));
+                    LinuxAtSpiRoles.Name(LinuxAtSpiMapping.Role(RoleOf(node, isRoot)))));
                 break;
             case "GetLocalizedRoleName":
                 // 角色名在本桥中不随语言变化；本地化名与规范名相同。
                 SafeReply(call, LinuxDBusValue.String(
-                    X11AccessibilityRoles.Name(X11AccessibilityMapping.Role(RoleOf(node, isRoot)))));
+                    LinuxAtSpiRoles.Name(LinuxAtSpiMapping.Role(RoleOf(node, isRoot)))));
                 break;
             case "GetState":
             {
-                var states = X11AccessibilityMapping.States(node);
+                var states = LinuxAtSpiMapping.States(node);
                 if (node is null && isRoot)
                 {
-                    states.Set(X11AccessibilityStates.Enabled);
-                    states.Set(X11AccessibilityStates.Sensitive);
-                    states.Set(X11AccessibilityStates.Showing);
-                    states.Set(X11AccessibilityStates.Visible);
+                    states.Set(LinuxAtSpiStates.Enabled);
+                    states.Set(LinuxAtSpiStates.Sensitive);
+                    states.Set(LinuxAtSpiStates.Showing);
+                    states.Set(LinuxAtSpiStates.Visible);
                 }
                 // at-spi2-core 的 spi_atk_state_to_dbus_array：两个 uint32 状态位域组成的数组。
                 SafeReply(call, LinuxDBusValue.Array("u", new[]
@@ -115,14 +115,14 @@ internal sealed partial class X11AccessibilityBridge
                 break;
             }
             case "GetAttributes":
-                SafeReply(call, AttributesDict(X11AccessibilityMapping.Attributes(node)));
+                SafeReply(call, AttributesDict(LinuxAtSpiMapping.Attributes(node)));
                 break;
             case "GetApplication":
                 SafeReply(call, RootReference());
                 break;
             case "GetInterfaces":
             {
-                var interfaces = X11AccessibilityMapping.Interfaces(node, isRoot, RoleOf(node, isRoot));
+                var interfaces = LinuxAtSpiMapping.Interfaces(node, isRoot, RoleOf(node, isRoot));
                 var values = new LinuxDBusValue[interfaces.Count];
                 for (int i = 0; i < interfaces.Count; i++) values[i] = LinuxDBusValue.String(interfaces[i]);
                 SafeReply(call, LinuxDBusValue.Array("s", values));
@@ -130,7 +130,7 @@ internal sealed partial class X11AccessibilityBridge
             }
             case "GetRelationSet":
             {
-                var relations = X11AccessibilityMapping.Relations(node);
+                var relations = LinuxAtSpiMapping.Relations(node);
                 var values = new LinuxDBusValue[relations.Count];
                 for (int i = 0; i < relations.Count; i++)
                 {
@@ -205,7 +205,7 @@ internal sealed partial class X11AccessibilityBridge
                 int x = ArgInt(call, 0);
                 int y = ArgInt(call, 1);
                 uint coordType = ArgUInt(call, 2);
-                bool contains = node is not null && !X11AccessibilityMapping.HasState(node, "hidden")
+                bool contains = node is not null && !LinuxAtSpiMapping.HasState(node, "hidden")
                     && X11AccessibilityGeometry.Contains(node.Bounds, ParentBounds(node), unchecked((int)coordType),
                         _window.Position, _window.RenderScale, x, y);
                 SafeReply(call, LinuxDBusValue.Boolean(contains));
@@ -287,7 +287,7 @@ internal sealed partial class X11AccessibilityBridge
                 var values = new LinuxDBusValue[actions.Count];
                 for (int i = 0; i < actions.Count; i++)
                 {
-                    string name = X11AccessibilityMapping.ActionName(actions[i]);
+                    string name = LinuxAtSpiMapping.ActionName(actions[i]);
                     values[i] = LinuxDBusValue.Struct(LinuxDBusValue.String(name), LinuxDBusValue.String(name), LinuxDBusValue.String(""));
                 }
                 SafeReply(call, LinuxDBusValue.Array("(sss)", values));
@@ -296,7 +296,7 @@ internal sealed partial class X11AccessibilityBridge
             case "DoAction":
             {
                 int index = ArgInt(call, 0);
-                var action = X11AccessibilityMapping.ActionAt(node, index);
+                var action = LinuxAtSpiMapping.ActionAt(node, index);
                 bool result = action is AccessibilityActionKind kind && kind != AccessibilityActionKind.SetValue
                     && RaiseAction(node, kind);
                 SafeReply(call, LinuxDBusValue.Boolean(result));
@@ -318,8 +318,8 @@ internal sealed partial class X11AccessibilityBridge
 
     static string ActionNameAt(AccessibilityNodeSnapshot? node, int index)
     {
-        var action = X11AccessibilityMapping.ActionAt(node, index);
-        return action is AccessibilityActionKind kind ? X11AccessibilityMapping.ActionName(kind) : "";
+        var action = LinuxAtSpiMapping.ActionAt(node, index);
+        return action is AccessibilityActionKind kind ? LinuxAtSpiMapping.ActionName(kind) : "";
     }
 
     bool RaiseAction(AccessibilityNodeSnapshot? node, AccessibilityActionKind action)
@@ -567,7 +567,7 @@ internal sealed partial class X11AccessibilityBridge
                 SafeError(call, "org.freedesktop.DBus.Error.UnknownObject", "Unknown accessible object path.");
                 return;
             }
-            if (iface == X11AccessibilityInterfaces.Application && property == "Id")
+            if (iface == LinuxAtSpiInterfaces.Application && property == "Id")
             {
                 var payload = variant.Inner;
                 if (payload is null || payload.Signature != "i")
@@ -579,7 +579,7 @@ internal sealed partial class X11AccessibilityBridge
                 SafeReply(call);
                 return;
             }
-            if (iface == X11AccessibilityInterfaces.Value && property == "CurrentValue")
+            if (iface == LinuxAtSpiInterfaces.Value && property == "CurrentValue")
             {
                 var payload = variant.Inner;
                 if (payload is null || payload.Signature != "d")
@@ -615,26 +615,26 @@ internal sealed partial class X11AccessibilityBridge
     {
         switch (iface)
         {
-            case X11AccessibilityInterfaces.Accessible:
+            case LinuxAtSpiInterfaces.Accessible:
                 return new[]
                 {
                     "version", "Name", "Description", "Parent", "ChildCount", "Locale", "AccessibleId", "HelpText",
                 };
-            case X11AccessibilityInterfaces.Application:
+            case LinuxAtSpiInterfaces.Application:
                 return new[]
                 {
                     "ToolkitName", "ToolkitVersion", "Version", "AtspiVersion", "InterfaceVersion", "Id",
                 };
-            case X11AccessibilityInterfaces.Action:
+            case LinuxAtSpiInterfaces.Action:
                 return new[] { "version", "NActions" };
-            case X11AccessibilityInterfaces.Value:
+            case LinuxAtSpiInterfaces.Value:
                 return new[]
                 {
                     "version", "CurrentValue", "MinimumValue", "MaximumValue", "MinimumIncrement", "Text",
                 };
-            case X11AccessibilityInterfaces.Text:
+            case LinuxAtSpiInterfaces.Text:
                 return new[] { "version", "CaretOffset", "CharacterCount" };
-            case X11AccessibilityInterfaces.EditableText:
+            case LinuxAtSpiInterfaces.EditableText:
                 return new[] { "version" };
             default:
                 return Array.Empty<string>();
@@ -646,18 +646,18 @@ internal sealed partial class X11AccessibilityBridge
     {
         value = null;
         // 每个接口的 version 属性（Atspi 接口版本）；本桥实现的是第一版。
-        if (property == "version" && (iface == X11AccessibilityInterfaces.Accessible
-            || iface == X11AccessibilityInterfaces.Action
-            || iface == X11AccessibilityInterfaces.Value
-            || iface == X11AccessibilityInterfaces.Text
-            || iface == X11AccessibilityInterfaces.EditableText))
+        if (property == "version" && (iface == LinuxAtSpiInterfaces.Accessible
+            || iface == LinuxAtSpiInterfaces.Action
+            || iface == LinuxAtSpiInterfaces.Value
+            || iface == LinuxAtSpiInterfaces.Text
+            || iface == LinuxAtSpiInterfaces.EditableText))
         {
             value = LinuxDBusValue.UInt32(1);
             return true;
         }
         switch (iface)
         {
-            case X11AccessibilityInterfaces.Accessible:
+            case LinuxAtSpiInterfaces.Accessible:
                 switch (property)
                 {
                     case "Name": value = LinuxDBusValue.String(node?.Name ?? (isRoot ? "AwAUI" : "")); return true;
@@ -669,7 +669,7 @@ internal sealed partial class X11AccessibilityBridge
                     case "HelpText": value = LinuxDBusValue.String(node?.Description ?? ""); return true;
                 }
                 return false;
-            case X11AccessibilityInterfaces.Application:
+            case LinuxAtSpiInterfaces.Application:
                 switch (property)
                 {
                     case "ToolkitName": value = LinuxDBusValue.String("AwAUI"); return true;
@@ -680,31 +680,31 @@ internal sealed partial class X11AccessibilityBridge
                     case "Id": value = LinuxDBusValue.Int32(_applicationId); return true;
                 }
                 return false;
-            case X11AccessibilityInterfaces.Action:
+            case LinuxAtSpiInterfaces.Action:
                 if (property != "NActions") return false;
                 value = LinuxDBusValue.Int32(node?.Actions.Count ?? 0);
                 return true;
-            case X11AccessibilityInterfaces.Value:
+            case LinuxAtSpiInterfaces.Value:
             {
-                double number = X11AccessibilityMapping.Number(node) ?? 0;
+                double number = LinuxAtSpiMapping.Number(node) ?? 0;
                 switch (property)
                 {
                     case "CurrentValue": value = LinuxDBusValue.Double(number); return true;
                     case "MinimumValue": value = LinuxDBusValue.Double(0); return true;
                     case "MaximumValue": value = LinuxDBusValue.Double(100); return true;
                     case "MinimumIncrement": value = LinuxDBusValue.Double(1); return true;
-                    case "Text": value = LinuxDBusValue.String(X11AccessibilityMapping.TextValue(node)); return true;
+                    case "Text": value = LinuxDBusValue.String(LinuxAtSpiMapping.TextValue(node)); return true;
                 }
                 return false;
             }
-            case X11AccessibilityInterfaces.Text:
+            case LinuxAtSpiInterfaces.Text:
                 switch (property)
                 {
                     case "CaretOffset": value = LinuxDBusValue.Int32(CaretOffset(node)); return true;
                     case "CharacterCount": value = LinuxDBusValue.Int32((node?.Text?.Value ?? node?.Value ?? "").Length); return true;
                 }
                 return false;
-            case X11AccessibilityInterfaces.EditableText:
+            case LinuxAtSpiInterfaces.EditableText:
                 return false;
             default:
                 return false;
