@@ -92,8 +92,12 @@ public class ScalingTests
     /// </summary>
     const double RatioLimit = 24, FirstRoundRatioLimit = 16;
 
-    /// <summary>计时下限：小于它的耗时按它计，吸收计时器分辨率（Windows 的线程时间约 15.6 ms 一跳）与零星停顿。</summary>
-    const double FloorMs = 5;
+    /// <summary>
+    /// 计时下限：小于它的耗时按它计，吸收零星停顿与计时器分辨率。Windows 的线程时间约 15.6 ms 一跳，
+    /// 十几毫秒的 n 会读成 0 或 15.6，取多轮最小值后几乎总是 0，所以下限不能低于时钟粒度
+    /// （否则 8n 的 125 ms 除以 5 ms 的下限得到 25，线性实现也会越过上限）。
+    /// </summary>
+    static readonly double FloorMs = Math.Max(5, ThreadCpuClock.ResolutionMs);
 
     /// <summary>最多交错测量的轮数。正常机器上一两轮即通过，满载机器上靠更多轮次取到未被抢占的样本。</summary>
     const int MaxRounds = 7;

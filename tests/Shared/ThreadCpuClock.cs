@@ -17,6 +17,12 @@ static class ThreadCpuClock
     /// <summary>是否真的在测线程 CPU 时间（否则是墙钟）。</summary>
     public static readonly bool IsThreadCpuTime = Probe();
 
+    /// <summary>
+    /// 时钟的粒度（毫秒）：Windows 的 <c>GetThreadTimes</c> 只在时钟中断时累计（约 15.6 ms 一跳），
+    /// 短于它的测量会读成 0 或一整跳。比较耗时的调用方应把它作为计时下限。其他平台为纳秒级，取 0。
+    /// </summary>
+    public static double ResolutionMs => IsThreadCpuTime && RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? 15.625 : 0;
+
     static readonly Stopwatch s_wall = Stopwatch.StartNew();
 
     public static double NowMs()
