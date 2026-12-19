@@ -151,7 +151,7 @@ if (notifications.IsSupported && await notifications.RequestPermissionAsync() ==
 | `TrayIconProvider` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — |
 | `GlobalHotKeyService` | ✅ | ✅ | ✅ XGrabKey | ✅ portal GlobalShortcuts | ✅ portal GlobalShortcuts | — | — |
 | `AppPaths` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅（虚拟文件系统） | ✅ |
-| `IShareService`（`Platform.Share`） | — | ✅ NSSharingServicePicker | — | — | — | ✅ Web Share（文本、链接） | ✅ |
+| `IShareService`（`Platform.Share`） | ✅ DataTransferManager（文本、链接） | ✅ NSSharingServicePicker | — | — | — | ✅ Web Share（文本、链接） | ✅ |
 
 说明：
 
@@ -163,7 +163,7 @@ if (notifications.IsSupported && await notifications.RequestPermissionAsync() ==
 - **自定义剪贴板格式**：格式名在 Windows 上是注册的剪贴板格式名，在 macOS 上是 UTI / pasteboard 类型，在 X11 / Wayland 上是
   目标原子 / MIME 类型；建议统一用 `application/x-<应用>-<类型>` 形式。
 - **移动端消息框**：iOS 用 `UIAlertController`，Android 用 `AlertDialog`（默认按钮文字取系统本地化字符串；返回键或点外部关闭时，有取消按钮记为 `Cancel`，否则为 `None`）。HarmonyOS 需要 ArkTS 宿主侧配合，暂未实现，`IsSupported` 为 false。
-- **桌面分享**：macOS 在当前窗口顶部弹出系统分享菜单；Windows（需要 WinRT DataTransferManager）与 Linux（没有对应的 portal）暂不支持，`Platform.Share.IsSupported` 为 false。浏览器的 Web Share 需要安全上下文和用户手势。
+- **桌面分享**：macOS 在当前窗口顶部弹出系统分享菜单；Windows 10+ 在活动窗口上打开系统分享面板（WinRT `DataTransferManager`），只分享文本与链接，附带的文件会被忽略，只有文件时返回 false；没有标题时依次取链接主机名、正文第一行。Linux 没有对应的 portal，`Platform.Share.IsSupported` 为 false。浏览器的 Web Share 需要安全上下文和用户手势。
 
 Linux 在 Wayland 可用时默认使用 Wayland 后端；合成器不提供服务端窗口装饰（例如 GNOME）且有 XWayland 时回退到 X11。用 `AWAUI_LINUX_BACKEND=wayland` 或 `x11` 显式指定。GTK 后端的定位是**嵌入宿主**，不是第三个通用 Linux 后端：只在 Wayland 上需要承载 WebKitGTK 等 GTK 原生控件时使用（`UseWebView()` 检测到 Wayland 会自动切换，`AWAUI_LINUX_BACKEND` 显式指定时不切换），也可以用 `UsePlatform(new GtkPlatform())` 手动选择。它与 Wayland / X11 共用 Linux 共享层的文件选择、通知、托盘、全局快捷键（portal）与消息框，但不提供剪贴板、Launcher、屏幕信息和系统设置。新能力优先加在 Wayland / X11 与共享层上，GTK 只补嵌入所需的部分。
 

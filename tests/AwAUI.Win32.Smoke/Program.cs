@@ -98,6 +98,7 @@ internal static unsafe class Program
         Section("6. tray icon", CheckTrayIcon);
         Section("7. owner / modal windows", CheckOwnerModal);
         Section("8. LCD text opt-in", CheckLcdTextOptIn);
+        Section("9. share (WinRT DataTransferManager, hand-written vtables)", CheckShare);
 
         // 关掉所有剩余窗口
         while (s_platform.Windows.Count > 0)
@@ -112,6 +113,74 @@ internal static unsafe class Program
             try { Ole32.OleUninitialize(); }
             catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
         }
+    }
+
+    static void CheckShare()
+    {
+        var service = s_platform.GetService<IShareService>();
+        Check(service is Win32ShareService, "9.1 GetService<IShareService> returns the Win32 share service", service?.GetType().FullName);
+        if (service is not Win32ShareService share) return;
+        Check(share.IsSupported, "9.2 IDataTransferManagerInterop activation factory is available");
+        if (!share.IsSupported) return;
+
+        // DataPackage 的 vtable 槽位：写入标题 / 文本 / 链接后从同一个包读回
+        IntPtr inspectable = IntPtr.Zero, package = IntPtr.Zero, props = IntPtr.Zero, view = IntPtr.Zero;
+        try
+        {
+            Check(WinRt.TryActivate("Windows.ApplicationModel.DataTransfer.DataPackage", out inspectable), "9.3 RoActivateInstance(DataPackage)");
+            Check(WinRt.TryQueryInterface(inspectable, new Guid("61EBF5C7-EFEA-4346-9554-981D7E198FFE"), out package), "9.4 QueryInterface(IDataPackage)");
+            if (package == IntPtr.Zero) return;
+
+            var request = new ShareRequest { Title = "Smoke share", Text = "hello from AwAUI", Uri = new Uri("https://example.com/awaui") };
+            Check(Win32ShareService.FillPackage(package, request), "9.5 FillPackage writes title, text and web link");
+
+            var getProperties = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)(*(IntPtr**)package)[7];
+            IntPtr p;
+            int hr = getProperties(package, &p);
+            props = p;
+            string? title = hr >= 0 ? WinRt.GetHString(props, 6) : null; // IDataPackagePropertySet.get_Title
+            Check(title == "Smoke share", "9.6 package title reads back", $"hr=0x{hr:X8} title={title}");
+
+            var getView = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)(*(IntPtr**)package)[6];
+            IntPtr v;
+            hr = getView(package, &v);
+            view = v;
+            Check(hr >= 0 && view != IntPtr.Zero, "9.7 IDataPackage.GetView", $"hr=0x{hr:X8}");
+            if (view != IntPtr.Zero)
+            {
+                Check(ViewContains(view, "Text"), "9.8 view contains the Text format");
+                Check(ViewContains(view, "UniformResourceLocatorW"), "9.9 view contains the web link format");
+            }
+        }
+        finally
+        {
+            WinRt.Release(view);
+            WinRt.Release(props);
+            WinRt.Release(package);
+            WinRt.Release(inspectable);
+        }
+
+        // 真实 HWND 上的 GetForWindow + add_DataRequested（不调用 ShowShareUIForWindow，避免在 CI 上弹出界面）
+        using var win = NewWindow(new WindowOptions { Size = new Size(240, 160) });
+        win.Show();
+        Pump(50);
+        Check(share.Register(win.Handle), "9.10 GetForWindow + add_DataRequested on a real window");
+        Check(!share.ShareAsync(new ShareRequest { Files = new StorageFile[] { new Win32StorageFile(@"C:\x.txt") } }).Result,
+            "9.11 file-only requests are rejected without touching WinRT");
+        win.Close();
+        Pump(50);
+    }
+
+    static bool ViewContains(IntPtr view, string formatId)
+    {
+        IntPtr h = WinRt.CreateHString(formatId);
+        try
+        {
+            byte value;
+            var contains = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, byte*, int>)(*(IntPtr**)view)[10]; // IDataPackageView.Contains
+            return contains(view, h, &value) >= 0 && value != 0;
+        }
+        finally { WinRt.DeleteHString(h); }
     }
 
     static void CheckLcdTextOptIn()
