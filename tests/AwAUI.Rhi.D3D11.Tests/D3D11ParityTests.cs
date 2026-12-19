@@ -18,7 +18,7 @@ namespace AwAUI.Rhi.D3D11.Tests;
 /// GPU 的解析描边（外圈 − 内圈）给出几何上正确的覆盖率，只在这些像素上不同（ring-strokes 单独的容差）。
 /// </para>
 /// <para>
-/// 每个场景的 GPU 输出都写到 tests/TestFiles/Output/GpuD3D11，失败时（或设置 AWAUI_SAVE_DIFF=1 时）另存软件输出与差异图（红色 = 差值 × 8）。
+/// 每个场景的 GPU 输出都写到 tests/TestFiles/Output/GpuD3D11/&lt;目标框架&gt;，失败时（或设置 AWAUI_SAVE_DIFF=1 时）另存软件输出与差异图（红色 = 差值 × 8）。
 /// </para>
 /// </summary>
 public class D3D11ParityTests

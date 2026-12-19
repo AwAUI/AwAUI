@@ -18,7 +18,7 @@ namespace AwAUI.Rhi.Metal.Tests;
 /// 路径描边走与软件相同的光栅器，结果一致。
 /// </para>
 /// <para>
-/// 每个场景的 GPU 输出都写到 tests/TestFiles/Output/Gpu，失败时（或设置 AWAUI_SAVE_DIFF=1 时）另存软件输出与差异图（红色 = 差值 × 8）。
+/// 每个场景的 GPU 输出都写到 tests/TestFiles/Output/Gpu/&lt;目标框架&gt;，失败时（或设置 AWAUI_SAVE_DIFF=1 时）另存软件输出与差异图（红色 = 差值 × 8）。
 /// </para>
 /// </summary>
 public class GpuParityTests

@@ -38,7 +38,8 @@ public static class VulkanTestSupport
 
     public static readonly object Lock = new();
 
-    public static string OutputDir => Path.Combine(Golden.OutputDir, "Vulkan");
+    // 每个目标框架各用一个子目录：net10 / net11 两个测试进程并行运行，写同一个 PNG 会在 Windows 上撞文件锁
+    public static string OutputDir => Path.Combine(Golden.OutputDir, "Vulkan", "net" + Environment.Version.Major);
 
     public static Bitmap RenderGpu(DisplayList list, int width, int height, double scale = 1, Color? clear = null)
     {
