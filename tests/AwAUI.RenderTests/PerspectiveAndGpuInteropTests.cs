@@ -566,7 +566,15 @@ public class PerspectiveAndGpuInteropTests
         });
 
         int lostCount = 0;
-        feature.ContextLost += () => lostCount++;
+        int invalidatedCount = 0;
+        bool texValidInHandler = true, availableInHandler = true;
+        feature.ContextLost += () =>
+        {
+            lostCount++;
+            texValidInHandler = tex.IsValid;
+            availableInHandler = feature.IsAvailable;
+        };
+        feature.ResourcesInvalidated += () => invalidatedCount++;
         Assert.True(tex.IsValid);
         Assert.True(feature.IsAvailable);
 
@@ -574,6 +582,10 @@ public class PerspectiveAndGpuInteropTests
         device.TriggerDeviceLost();
 
         Assert.Equal(1, lostCount);
+        Assert.Equal(0, invalidatedCount);
+        // 处理器运行时导入纹理已失效、互操作已不可用
+        Assert.False(texValidInHandler);
+        Assert.False(availableInHandler);
         Assert.False(feature.IsAvailable);
         Assert.False(tex.IsValid);
 
@@ -603,10 +615,20 @@ public class PerspectiveAndGpuInteropTests
         });
 
         int lostCount = 0;
+        int invalidatedCount = 0;
+        bool firstValidInHandler = true;
         feature.ContextLost += () => lostCount++;
+        feature.ResourcesInvalidated += () =>
+        {
+            invalidatedCount++;
+            firstValidInHandler = first.IsValid;
+        };
         backend.InvalidateDeviceResources();
 
+        // 资源重建不是设备丢失：不触发 ContextLost，但要通知使用方重新导入
         Assert.Equal(0, lostCount);
+        Assert.Equal(1, invalidatedCount);
+        Assert.False(firstValidInHandler);
         Assert.True(feature.IsAvailable);
         Assert.False(first.IsValid);
 
@@ -618,6 +640,45 @@ public class PerspectiveAndGpuInteropTests
             Height = 64,
         });
         Assert.True(second.IsValid);
+    }
+
+    [Fact]
+    public void GpuBackend_Dispose_FiresContextLost()
+    {
+        using var device = new MockGpuDevice(interopInfo: DefaultInteropInfo());
+        var backend = new GpuRenderBackend(device);
+        var feature = backend.GetFeature<GpuInteropFeature>()!;
+
+        int lostCount = 0;
+        int invalidatedCount = 0;
+        feature.ContextLost += () => lostCount++;
+        feature.ResourcesInvalidated += () => invalidatedCount++;
+
+        backend.Dispose();
+
+        Assert.Equal(1, lostCount);
+        Assert.Equal(0, invalidatedCount);
+        Assert.False(feature.IsAvailable);
+
+        backend.Dispose();
+        Assert.Equal(1, lostCount);
+    }
+
+    [Fact]
+    public void GpuBackend_ResourcesInvalidated_IsNotRaisedAfterContextLost()
+    {
+        using var device = new MockGpuDevice(interopInfo: DefaultInteropInfo());
+        using var backend = new GpuRenderBackend(device);
+        var feature = backend.GetFeature<GpuInteropFeature>()!;
+
+        int invalidatedCount = 0;
+        feature.ResourcesInvalidated += () => invalidatedCount++;
+
+        device.TriggerDeviceLost();
+        backend.InvalidateDeviceResources();
+
+        Assert.Equal(0, invalidatedCount);
+        Assert.False(feature.IsAvailable);
     }
 
     // ---------------------------------------------------------------- GPU 后端：DrawGpuSurface

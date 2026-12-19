@@ -107,6 +107,12 @@ public sealed class GpuViewport : ElementNode
     /// <summary>底层 <see cref="GpuInteropFeature.ContextLost"/> 触发时转发到 UI 线程的通知回调。</summary>
     public Action? OnContextLost { get; set; }
 
+    /// <summary>
+    /// 底层 <see cref="GpuInteropFeature.ResourcesInvalidated"/> 触发时转发到 UI 线程的通知回调：
+    /// 此前导入的纹理已失效，互操作仍可用，应重新导入并 <see cref="GpuSurface.Present"/> 新帧。
+    /// </summary>
+    public Action? OnResourcesInvalidated { get; set; }
+
     protected internal override Element CreateElement() => new GpuViewportElement();
 
     protected internal override void Diff(ElementNode? oldNode, Element element)
@@ -120,6 +126,7 @@ public sealed class GpuViewport : ElementNode
         if (old is null || !ReferenceEquals(old.OnViewportResize, OnViewportResize)) e.SetViewportResizeCallback(OnViewportResize);
         if (old is null || !ReferenceEquals(old.OnRenderTick, OnRenderTick)) e.SetRenderTickCallback(OnRenderTick);
         if (old is null || !ReferenceEquals(old.OnContextLost, OnContextLost)) e.SetContextLostCallback(OnContextLost);
+        if (old is null || !ReferenceEquals(old.OnResourcesInvalidated, OnResourcesInvalidated)) e.SetResourcesInvalidatedCallback(OnResourcesInvalidated);
         if (old is null || !ReferenceEquals(old.Surface, Surface)) e.SetExternalSurface(Surface);
         if (old is null || old.ContinuousRendering != ContinuousRendering) e.SetContinuousRendering(ContinuousRendering);
     }
@@ -135,6 +142,7 @@ public sealed class GpuViewportElement : ReplacedElement
     readonly GpuViewportContent _content = new();
     readonly Action _crossThreadPaintAction;
     readonly Action _crossThreadContextLostAction;
+    readonly Action _crossThreadResourcesInvalidatedAction;
     readonly Action _crossThreadRequestRenderAction;
 
     UIRoot? _attachedRoot;
@@ -152,12 +160,14 @@ public sealed class GpuViewportElement : ReplacedElement
     Action<PixelSize>? _onViewportResize;
     Action<GpuViewportFrameEventArgs>? _onRenderTick;
     Action? _onContextLost;
+    Action? _onResourcesInvalidated;
 
     public GpuViewportElement() : base("gpu-viewport")
     {
         _content.Owner = this;
         _crossThreadPaintAction = ApplyCrossThreadFramePresented;
         _crossThreadContextLostAction = DispatchContextLostOnUiThread;
+        _crossThreadResourcesInvalidatedAction = DispatchResourcesInvalidatedOnUiThread;
         _crossThreadRequestRenderAction = ApplyRequestRenderOnUiThread;
     }
 
@@ -256,6 +266,8 @@ public sealed class GpuViewportElement : ReplacedElement
 
     internal void SetContextLostCallback(Action? callback) => _onContextLost = callback;
 
+    internal void SetResourcesInvalidatedCallback(Action? callback) => _onResourcesInvalidated = callback;
+
     internal override void OnRootChanged(UIRoot? oldRoot, UIRoot? newRoot)
     {
         if (oldRoot is not null)
@@ -312,7 +324,10 @@ public sealed class GpuViewportElement : ReplacedElement
         DetachInterop();
         _interop = interop;
         if (interop is not null)
+        {
             interop.ContextLost += OnInteropContextLost;
+            interop.ResourcesInvalidated += OnInteropResourcesInvalidated;
+        }
     }
 
     void DetachInterop()
@@ -321,6 +336,7 @@ public sealed class GpuViewportElement : ReplacedElement
         if (interop is null) return;
         _interop = null;
         interop.ContextLost -= OnInteropContextLost;
+        interop.ResourcesInvalidated -= OnInteropResourcesInvalidated;
     }
 
     void RebindActiveSurface()
@@ -427,6 +443,30 @@ public sealed class GpuViewportElement : ReplacedElement
         MarkDirty(ElementDirtyFlags.Paint);
         root.RequestFrame();
         _onContextLost?.Invoke();
+    }
+
+    void OnInteropResourcesInvalidated()
+    {
+        var root = Volatile.Read(ref _attachedRoot);
+        if (root is null) return;
+        var dispatcher = root.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            DispatchResourcesInvalidatedOnUiThread();
+            return;
+        }
+        dispatcher.Post(_crossThreadResourcesInvalidatedAction);
+    }
+
+    void DispatchResourcesInvalidatedOnUiThread()
+    {
+        var root = Root;
+        if (root is null) return;
+        // 失效的帧不再绘制；按需渲染模式也补一次渲染节拍，使用方可在 OnRenderTick 中重新导入。
+        _renderRequested = true;
+        MarkDirty(ElementDirtyFlags.Paint);
+        root.RequestFrame();
+        _onResourcesInvalidated?.Invoke();
     }
 
     void OnRootLayoutCompleted(UIRoot root)

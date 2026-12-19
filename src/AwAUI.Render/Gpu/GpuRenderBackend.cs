@@ -140,9 +140,20 @@ public sealed class GpuRenderBackend : RenderBackend
     }
 
     /// <summary>丢弃全部设备资源；图集条目、查找表与离屏纹理在下一帧按需重建。</summary>
-    public override void InvalidateDeviceResources()
+    /// <remarks>
+    /// 外部互操作保持可用，经 <see cref="GpuInteropFeature.ResourcesInvalidated"/> 通知使用方重新导入纹理；
+    /// 只有真正的设备丢失与后端释放才触发 <see cref="GpuInteropFeature.ContextLost"/>。
+    /// </remarks>
+    public override void InvalidateDeviceResources() => InvalidateDeviceResources(contextLost: false);
+
+    void OnDeviceLost() => InvalidateDeviceResources(contextLost: true);
+
+    void InvalidateDeviceResources(bool contextLost)
     {
         Interlocked.Increment(ref _deviceGeneration);
+        // 先通知再释放：处理器看到的导入纹理已失效、后端仍完整；释放过程中在已丢失的设备上抛出也不会漏掉通知。
+        if (contextLost) _interopFeature?.NotifyContextLost();
+        else _interopFeature?.NotifyResourcesInvalidated();
         _pendingConsumedFrames.Clear();
         _atlas.Clear();
         _lcdAtlas?.Clear();
@@ -157,12 +168,6 @@ public sealed class GpuRenderBackend : RenderBackend
         _lastLcdAtlasEvictions = _lcdAtlas?.Evictions ?? 0;
         _pool.Dispose();
         _encoder.Dispose();
-    }
-
-    void OnDeviceLost()
-    {
-        InvalidateDeviceResources();
-        _interopFeature?.NotifyContextLost();
     }
 
     /// <summary>
@@ -773,7 +778,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _disposed = true;
         _device.DeviceLost -= OnDeviceLost;
         _device.WaitIdle();
-        InvalidateDeviceResources();
+        InvalidateDeviceResources(contextLost: true);
         if (_ownsDevice) _device.Dispose();
     }
 }

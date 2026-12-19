@@ -187,6 +187,19 @@ public sealed class HeadlessGpuInteropFeature : GpuInteropFeature
         OnContextLost();
     }
 
+    /// <summary>
+    /// 模拟宿主重建设备资源（表面丢失 / 恢复、内存压力）：全部已导入纹理失效，<see cref="IsAvailable"/> 不变，
+    /// 随后触发 <see cref="GpuInteropFeature.ResourcesInvalidated"/>。
+    /// </summary>
+    public void SimulateResourcesInvalidated()
+    {
+        HeadlessImportedGpuTexture[] snapshot;
+        lock (_gate) snapshot = _importedTextures.ToArray();
+        for (int i = 0; i < snapshot.Length; i++)
+            snapshot[i].Invalidate();
+        OnResourcesInvalidated();
+    }
+
     /// <summary>模拟 GPU 设备恢复：重新允许导入新纹理（此前失效的旧纹理保持无效状态）。</summary>
     public void SimulateContextRestored()
     {
