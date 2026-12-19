@@ -7,7 +7,7 @@ namespace AwAUI.Markup.UnitTests;
 
 public class ParserTests
 {
-    static string Norm(string text) => Dump(ParseNormalized(text)).Replace("\r", "");
+    static string Norm(string text) => Dump(ParseNormalized(Lf(text))).Replace("\r", "");
 
     static void AssertTree(string text, string expected) =>
         Assert.Equal(expected.Replace("\r", "").TrimEnd() + "\n", Norm(text));
@@ -83,7 +83,7 @@ public class ParserTests
     [Fact]
     public void Parses_style_blocks_raw()
     {
-        var doc = ParseClean("""
+        var doc = ParseClean(Lf("""
             <div/>
             <style>
                 .a { color: red; } @media (min-width: 10px) { .b { x: "@y" } }
@@ -91,7 +91,7 @@ public class ParserTests
             <style global>
                 :root { --x: 1; }
             </style>
-            """);
+            """));
         var styles = doc.Items.OfType<StyleBlockSyntax>().ToList();
         Assert.Equal(2, styles.Count);
         Assert.False(styles[0].IsGlobal);

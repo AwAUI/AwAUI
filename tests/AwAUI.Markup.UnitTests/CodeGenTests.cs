@@ -17,7 +17,9 @@ public class CodeGenTests
 
     static void AssertSnapshot(string name, string text, CSharpEmitOptions options)
     {
-        var analysis = MarkupCompiler.Analyze(text, name + ".awaui");
+        // 快照按 LF 源生成：样例（原始字符串字面量）的换行符随检出而变，Windows 上为 CRLF。
+        // CRLF 源生成同样的代码由 Crlf_sources_generate_the_same_code_as_lf_sources 单独验证。
+        var analysis = MarkupCompiler.Analyze(TestUtil.Lf(text), name + ".awaui");
         Assert.False(analysis.HasErrors, string.Join("\n", analysis.Diagnostics));
         string actual = CSharpEmitter.Emit(analysis, options);
         if (Environment.GetEnvironmentVariable("AWAUI_UPDATE_SNAPSHOTS") == "1")
@@ -101,7 +103,38 @@ public class CodeGenTests
         Assert.EndsWith("#line default\n", cs);
     }
 
-    public static TheoryData<string> LineSamples() => new() { Samples.Counter, Samples.TodoApp, Samples.Flow };
+    /// <summary>每个样例的 LF 与 CRLF 两种形式（与检出时的换行符无关）。</summary>
+    public static TheoryData<string> LineSamples()
+    {
+        var data = new TheoryData<string>();
+        foreach (string s in new[] { Samples.Counter, Samples.TodoApp, Samples.Flow })
+        {
+            data.Add(TestUtil.Lf(s));
+            data.Add(TestUtil.Crlf(s));
+        }
+        return data;
+    }
+
+    /// <summary>
+    /// CRLF 源（Windows 上的常见情况）与 LF 源生成的代码除了从源中原样保留的换行符外完全一致：
+    /// 行号、列对齐与 <c>#line</c> 指令都不受换行符影响。
+    /// </summary>
+    [Theory]
+    [InlineData(nameof(Samples.Counter))]
+    [InlineData(nameof(Samples.TodoApp))]
+    [InlineData(nameof(Samples.Flow))]
+    public void Crlf_sources_generate_the_same_code_as_lf_sources(string name)
+    {
+        string sample = name switch { nameof(Samples.Counter) => Samples.Counter, nameof(Samples.TodoApp) => Samples.TodoApp, _ => Samples.Flow };
+        foreach (var options in new[] { new CSharpEmitOptions { Namespace = "MyApp" }, new CSharpEmitOptions { Namespace = "MyApp", EmitLineDirectives = false } })
+        {
+            var lf = MarkupCompiler.Analyze(TestUtil.Lf(sample), "S.awaui");
+            var crlf = MarkupCompiler.Analyze(TestUtil.Crlf(sample), "S.awaui");
+            Assert.Equal(lf.Diagnostics.Select(d => d.ToString()), crlf.Diagnostics.Select(d => d.ToString()));
+            // 原样保留的源文本（代码块中的换行、作为字符串字面量嵌入的 <style> 内容）保留 CRLF，其余都必须相同
+            Assert.Equal(CSharpEmitter.Emit(lf, options), CSharpEmitter.Emit(crlf, options).Replace("\r\n", "\n").Replace("\\r\\n", "\\n"));
+        }
+    }
 
     /// <summary>
     /// 每个 <c>#line N</c> 之后的那一行（补齐空格之后）与源文件第 N 行在同一列上有相同的文本：
@@ -113,7 +146,8 @@ public class CodeGenTests
     {
         string cs = CSharpEmitter.Emit(MarkupCompiler.Analyze(sample, "S.awaui"));
         string[] src = sample.Replace("\r\n", "\n").Split('\n');
-        string[] gen = cs.Split('\n');
+        // 从 CRLF 源原样复制的代码保留其 CRLF，C# 编译器把它当作一个换行
+        string[] gen = cs.Replace("\r\n", "\n").Split('\n');
         int checkedLines = 0;
         for (int i = 0; i < gen.Length - 1; i++)
         {

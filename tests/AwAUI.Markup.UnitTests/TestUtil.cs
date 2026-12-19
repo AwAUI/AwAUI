@@ -13,6 +13,15 @@ static class TestUtil
     public static string CachedHandler(string prefix, string handler)
         => System.Text.RegularExpressions.Regex.Escape(prefix) + @"ref __hs\d+, ref __hr\d+, " + System.Text.RegularExpressions.Regex.Escape(handler);
 
+    /// <summary>
+    /// 把 CRLF 换成 LF。测试源文件中的原始字符串字面量带有检出时的换行符（Windows 上 git 的 autocrlf 会检出为 CRLF），
+    /// 断言逐字比较文本（代码块、样式块、快照）的测试用它固定输入的换行符。CRLF 源本身另有专门的测试覆盖。
+    /// </summary>
+    public static string Lf(string text) => text.Replace("\r\n", "\n");
+
+    /// <summary>把（任意换行符的）文本统一成 CRLF，用于验证 CRLF 源与 LF 源得到相同的结果。</summary>
+    public static string Crlf(string text) => Lf(text).Replace("\n", "\r\n");
+
     /// <summary>解析并断言没有任何诊断（含检查器的诊断）。</summary>
     public static DocumentSyntax ParseClean(string text)
     {

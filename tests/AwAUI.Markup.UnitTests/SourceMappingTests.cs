@@ -153,7 +153,8 @@ public class SourceMappingTests
     public void Classic_output_matches_the_existing_snapshot()
     {
         // 默认（LineDirectiveMode.Classic）必须与改动前的快照逐字节一致
-        var analysis = MarkupCompiler.Analyze(Samples.Counter, "CounterLines.awaui");
+        // 快照按 LF 源生成；样例的换行符随检出而变（Windows 上为 CRLF），这里固定为 LF
+        var analysis = MarkupCompiler.Analyze(TestUtil.Lf(Samples.Counter), "CounterLines.awaui");
         string expected = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Snapshots", "CounterLines.g.cs.txt"))
             .Replace("\r\n", "\n");
         string actual = CSharpEmitter.Emit(analysis, new CSharpEmitOptions { Namespace = "MyApp" });
