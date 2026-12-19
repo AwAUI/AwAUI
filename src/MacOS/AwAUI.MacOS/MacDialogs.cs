@@ -90,7 +90,8 @@ internal sealed unsafe class MacDialogService : DialogService
             if (!string.IsNullOrEmpty(options.Message))
                 SendVoid(alert, Sel("setInformativeText:"), NewAutoreleasedString(options.Message!));
 
-            var (labels, results, cancelIndex) = MacDialogLayout.Buttons(options);
+            var (ok, cancel, yes, no) = DefaultLabels();
+            var (labels, results, cancelIndex) = MacDialogLayout.Buttons(options, ok, cancel, yes, no);
             var buttons = new IntPtr[labels.Length];
             for (int i = 0; i < labels.Length; i++)
                 buttons[i] = Send(alert, Sel("addButtonWithTitle:"), NewAutoreleasedString(labels[i]));
@@ -146,6 +147,30 @@ internal sealed unsafe class MacDialogService : DialogService
             Complete(request, response);
         }
         finally { objc_autoreleasePoolPop(pool); }
+    }
+
+    /// <summary>
+    /// 默认按钮文字取自 AppKit 包的字符串表（与系统面板同一种语言，例如应用声明了中文本地化或 <c>-AppleLanguages (zh-Hans)</c> 时为「好 / 取消」），
+    /// 语言取 AppKit 实际选中的本地化（<c>preferredLocalizations</c> 第一项）。
+    /// </summary>
+    static (string Ok, string Cancel, string Yes, string No) DefaultLabels()
+    {
+        var appKit = Send(Class("NSBundle"), Sel("bundleForClass:"), Class("NSAlert"));
+        if (appKit == IntPtr.Zero) return MacDialogLayout.DefaultLabels(static (_, _) => null, null);
+        string? language = null;
+        var localizations = Send(appKit, Sel("preferredLocalizations"));
+        if (localizations != IntPtr.Zero && (long)Send(localizations, Sel("count")) > 0)
+            language = GetString(Send(localizations, Sel("objectAtIndex:"), 0L));
+
+        // 表里没有的键会原样返回 value，用不可能出现的哨兵值区分「缺失」与「译文恰好等于键」（如德语的 OK）
+        const string Missing = "\u0001";
+        var missing = NewAutoreleasedString(Missing);
+        return MacDialogLayout.DefaultLabels((table, key) =>
+        {
+            string? value = GetString(Send(appKit, Sel("localizedStringForKey:value:table:"),
+                NewAutoreleasedString(key), missing, NewAutoreleasedString(table)));
+            return value == Missing ? null : value;
+        }, language);
     }
 
     static void Complete(AlertRequest request, long response)
