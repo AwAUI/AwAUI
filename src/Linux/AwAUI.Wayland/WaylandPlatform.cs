@@ -293,6 +293,11 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
 
     GlobalHotKeyService? _hotKeys;
     LinuxDialogService? _dialogs;
+    LinuxShareService? _share;
+
+    /// <summary>分享 portal 的父窗口：键盘焦点窗口，否则活动或第一个可见窗口（在平台线程上调用，经 xdg-foreign 导出）。</summary>
+    ILinuxFileChooserParent? FindShareParent() =>
+        _keyboardFocus is { IsVisible: true } focused ? focused : LinuxPortalParent.PickWindow(_windows);
 
     public override T? GetService<T>() where T : class
     {
@@ -313,6 +318,12 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
             return (T)(object)(_hotKeys ??= new LinuxPortalGlobalHotKeyService(_dispatcher));
         if (typeof(T) == typeof(DialogService))
             return (T)(object)(_dialogs ??= new LinuxDialogService());
+        // 分享映射为撰写邮件：Email portal，回退 xdg-email
+        if (typeof(T) == typeof(IShareService))
+        {
+            if (_disposed) return null;
+            return (T)(object)(_share ??= new LinuxShareService(_dispatcher, FindShareParent));
+        }
         // 激活 / 首选项 / 安全存储是进程级单例；Linux 安全存储默认为 0600 用户隔离文件（design/59，D94–D97）
         if (DesktopServices.GetService<T>(this) is { } desktop)
             return desktop;
@@ -492,6 +503,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         _storageProvider?.Dispose();
         _notifications?.Dispose();
         _notifications = null;
+        _share?.Dispose();
+        _share = null;
         _dragDrop?.Dispose();
         _dragDrop = null;
         _clipboard?.Dispose();

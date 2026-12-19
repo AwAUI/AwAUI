@@ -22,20 +22,8 @@ internal static class Win32ShareLogic
         request is not null && (!string.IsNullOrEmpty(request.Text) || request.Uri is not null);
 
     /// <summary>
-    /// DataPackage 必须有标题，否则分享面板会报「无法分享」。依次取：显式标题、链接主机名、正文第一行（截断）、"Share"。
+    /// DataPackage 必须有标题，否则分享面板会报「无法分享」。依次取：显式标题、链接主机名、正文第一行（截断）、"Share"
+    /// （规则与 Linux 邮件主题共用，见 <see cref="ShareRequestText"/>）。
     /// </summary>
-    public static string Title(ShareRequest request)
-    {
-        if (!string.IsNullOrWhiteSpace(request.Title)) return request.Title!.Trim();
-        if (request.Uri is { IsAbsoluteUri: true } uri && !string.IsNullOrEmpty(uri.Host)) return uri.Host;
-        if (!string.IsNullOrWhiteSpace(request.Text))
-        {
-            string text = request.Text!.Trim();
-            int nl = text.IndexOfAny(new[] { '\r', '\n' });
-            if (nl >= 0) text = text.Substring(0, nl).TrimEnd();
-            const int Max = 60;
-            return text.Length <= Max ? text : text.Substring(0, Max - 1) + "…";
-        }
-        return "Share";
-    }
+    public static string Title(ShareRequest request) => ShareRequestText.Title(request);
 }

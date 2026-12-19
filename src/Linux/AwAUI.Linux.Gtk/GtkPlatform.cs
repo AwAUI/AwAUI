@@ -90,6 +90,7 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
     LinuxDBusNotificationService? _notifications;
     GlobalHotKeyService? _hotKeys;
     LinuxDialogService? _dialogs;
+    LinuxShareService? _share;
     volatile bool _exit;
     bool _disposed;
 
@@ -135,6 +136,12 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
             return (T)(object)(_hotKeys ??= new LinuxPortalGlobalHotKeyService(_dispatcher));
         if (typeof(T) == typeof(DialogService))
             return (T)(object)(_dialogs ??= new LinuxDialogService());
+        // 分享映射为撰写邮件：Email portal（父窗口经 GDK 导出），回退 xdg-email
+        if (typeof(T) == typeof(IShareService))
+        {
+            if (_disposed) return null;
+            return (T)(object)(_share ??= new LinuxShareService(_dispatcher, () => LinuxPortalParent.PickWindow(_windows)));
+        }
         // 激活 / 首选项 / 安全存储是进程级单例；Linux 安全存储默认为 0600 用户隔离文件（design/59，D94–D97）
         return DesktopServices.GetService<T>(this);
     }
@@ -187,6 +194,8 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
         _storageProvider?.Dispose();
         _notifications?.Dispose();
         _notifications = null;
+        _share?.Dispose();
+        _share = null;
     }
 }
 

@@ -63,7 +63,7 @@ public sealed class ShareRequest
 
 /// <summary>
 /// 系统原生分享服务（Android <c>Intent.ActionSend</c> + Chooser、iOS <c>UIActivityViewController</c>、macOS <c>NSSharingServicePicker</c>、
-/// Windows <c>DataTransferManager</c>、浏览器 Web Share）。
+/// Windows <c>DataTransferManager</c>、浏览器 Web Share；Linux 没有通用分享面板，映射为撰写邮件：xdg-desktop-portal Email，退回 <c>xdg-email</c>）。
 /// 经 <see cref="PlatformBackend.GetService{T}"/> 或 <see cref="WindowImpl.GetFeature{T}"/> 查询。
 /// </summary>
 public interface IShareService
