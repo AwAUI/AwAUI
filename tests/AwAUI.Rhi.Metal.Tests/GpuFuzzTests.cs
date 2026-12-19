@@ -34,7 +34,9 @@ public class GpuFuzzTests
             luts.BeginFrame(frame);
             recorder.Record(list, graph, full, full, scale, frame, null);
             atlas.EndFrame();
-            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"seed {seed} frame {frame} took {sw.Elapsed}");
+            // 正常一帧只要几毫秒到几百毫秒，这里只拦失控的开销。墙钟在繁忙的 CI 上会被并行测试拉长
+            // （Windows 上见过 10.3 s），录制又用 Parallel.For，线程 CPU 时间统计不全，所以放宽到 60 s
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(60), $"seed {seed} frame {frame} took {sw.Elapsed}");
             // 每个实例的四边形都在它所属的目标内且为整数（主目标是整个渲染目标；第九批的滤镜中间图像可以超出它，
             // 或位于降采样后的坐标系中，按各自目标的矩形检查）
             var instances = graph.Instances.ToArray();
@@ -128,7 +130,9 @@ public class GpuFuzzTests
                 var sw = Stopwatch.StartNew();
                 target.Render(fuzz.Build(60), new RenderOptions(Color.White));
                 ((AwAUI.Render.Gpu.GpuRenderTarget)target).WaitForGpu();
-                Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"seed {seed} frame {frame} took {sw.Elapsed}");
+                // 正常一帧只要几毫秒到几百毫秒，这里只拦失控的开销。墙钟在繁忙的 CI 上会被并行测试拉长
+                // （Windows 上见过 10.3 s），录制又用 Parallel.For，线程 CPU 时间统计不全，所以放宽到 60 s
+                Assert.True(sw.Elapsed < TimeSpan.FromSeconds(60), $"seed {seed} frame {frame} took {sw.Elapsed}");
             }
             var px = new byte[160 * 120 * 4];
             target.ReadPixels(new PixelRect(0, 0, 160, 120), px, PixelFormat.Rgba8888);
