@@ -188,7 +188,7 @@ public readonly struct OhosSystemBarsState
 /// <para>
 /// NDK 原生层无法直接访问的 ArkTS Kit 能力（剪贴板 <c>@ohos.pasteboard</c>、文件选择器 <c>@ohos.file.picker</c>、
 /// 链接拉起 <c>UIAbilityContext.openLink</c>、软键盘 <c>@ohos.inputMethod</c>、系统分享 <c>systemShare</c>、
-/// 震动 <c>@ohos.vibrator</c> 与系统栏设置）均通过本桥路由到 ArkTS 宿主，同时在桌面单元测试中可直接派生替身实现。
+/// 震动 <c>@ohos.vibrator</c>、消息框 <c>promptAction.showDialog</c> 与系统栏设置）均通过本桥路由到 ArkTS 宿主，同时在桌面单元测试中可直接派生替身实现。
 /// </para>
 /// </summary>
 public abstract class OhosHostBridge
@@ -402,6 +402,22 @@ public abstract class OhosHostBridge
 
     /// <summary>拉起系统分享面板（<c>systemShare.ShareController</c>）。</summary>
     public virtual Task<bool> ShareAsync(ShareRequest request) => Task.FromResult(false);
+
+    /// <summary>宿主是否实现了原生消息框（<see cref="ShowMessageBox"/>）；为 false 时 <see cref="DialogService.IsSupported"/> 为 false。</summary>
+    public virtual bool SupportsMessageBox => false;
+
+    /// <summary>
+    /// 在主线程请求宿主显示原生消息框（ArkTS <c>UIContext.getPromptAction().showDialog</c>）；未能发起时返回 false。
+    /// 用户选择或关闭后，宿主经 <c>awaui_ohos_message_box_result(requestId, buttonIndex)</c> 回传
+    /// （<paramref name="request"/> 中按钮数组的下标，-1 表示被返回手势 / 点遮罩关闭）。
+    /// </summary>
+    public virtual bool ShowMessageBox(OhosMessageBoxRequest request) => false;
+
+    /// <summary>
+    /// 在主线程请求宿主关闭仍在显示的消息框（调用方取消了 <c>CancellationToken</c>）。
+    /// 宿主 API 不支持代码关闭时可忽略：C# 侧已经以取消结束等待，之后回传的结果会被丢弃。
+    /// </summary>
+    public virtual void DismissMessageBox(int requestId) { }
 
     /// <summary>屏幕朗读播报（无障碍 LiveRegion 通知）。</summary>
     public virtual void AnnounceAccessibility(string text, bool assertive) { }

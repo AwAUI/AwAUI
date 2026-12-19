@@ -62,7 +62,7 @@ public sealed class MessageBoxOptions
 }
 
 /// <summary>
-/// 原生消息框与确认框（Win32 <c>MessageBoxW</c>、macOS <c>NSAlert</c>、Linux zenity / kdialog、浏览器 <c>alert/confirm</c>、iOS <c>UIAlertController</c>、Android <c>AlertDialog</c>）。
+/// 原生消息框与确认框（Win32 <c>MessageBoxW</c>、macOS <c>NSAlert</c>、Linux zenity / kdialog、浏览器 <c>alert/confirm</c>、iOS <c>UIAlertController</c>、Android <c>AlertDialog</c>、HarmonyOS <c>promptAction.showDialog</c>）。
 /// 通过 <see cref="PlatformServices.Dialogs"/> 获取；平台不支持时 <see cref="IsSupported"/> 为 false，调用返回 <see cref="MessageBoxResult.Unsupported"/>。
 /// </summary>
 public abstract class DialogService

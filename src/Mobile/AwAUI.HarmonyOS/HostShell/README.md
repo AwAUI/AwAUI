@@ -71,6 +71,26 @@ ArkTS → C# 回调（NAPI 导出 → C ABI）：
 - 系统最多显示 3 个操作按钮（`OhosNotificationService.MaxActions`）。
 - 鸿蒙未向三方应用开放系统状态栏托盘 API：托盘状态（图标、提示、菜单 JSON）发布到 `AppStorage('awaui_tray_icons')`，菜单栏发布到 `AppStorage('awaui_menu_bar_{windowId}')`，由宿主页面（或 PC 形态的自定义标题栏 / 侧边栏）自行渲染。
 
+## 原生消息框
+
+`DialogService`（`OhosDialogService`）经同一结构体继续**追加**的两个字段调用 ArkTS `UIContext.getPromptAction().showDialog`：
+
+| 结构体字段 | C# `OhosHostBridge` 成员 | ArkTS 处理器 |
+| --- | --- | --- |
+| `ShowMessageBox(json, len)` → `uint8_t` | `SupportsMessageBox`（函数指针非空即可返回 true）/ `ShowMessageBox(OhosMessageBoxRequest)`（传 `request.ToJson()`） | `showMessageBox(json): boolean` |
+| `DismissMessageBox(requestId)` | `DismissMessageBox(int)` | `dismissMessageBox`（空操作，见下） |
+
+ArkTS → C#：`onMessageBoxResult(requestId, buttonIndex)` → `awaui_ohos_message_box_result`（buttonIndex 为 JSON `buttons` 下标，-1 表示被关闭）。
+
+要点：
+
+- JSON：`{"requestId","title","message","kind","buttons":[{"text","role":"ok|cancel|yes|no","destructive","primary"}]}`，按钮从左到右，确认按钮在最右（鸿蒙弹窗习惯）。
+- `text` 为空串时由宿主按 `i18n.System.getSystemLanguage()` 填默认文字（`defaultMessageBoxLabels`，内置简 / 繁中文与英文，可自行扩充）；`showDialog` 没有系统本地化的默认按钮文字。
+- 破坏性确认按钮用 `sys.color.ohos_id_color_warning`，其余用 `sys.color.ohos_id_color_text_primary_activated`；`primary`（API 12+）决定回车默认按钮，破坏性操作时落在取消上。
+- 返回手势 / 点遮罩关闭时 `showDialog` 的 Promise 被拒绝，回传 -1，C# 侧有取消按钮记为 `Cancel`，否则为 `None`。
+- `showDialog` 没有关闭接口：C# `CancellationToken` 取消时等待立即以取消结束，对话框留到用户关闭，之后的回传被忽略。
+- 消息框显示在主窗口（`mainWin`）上；主窗口尚未创建时 `showMessageBox` 返回 false，C# 侧结果为 `Unsupported`。
+
 ## 零配置 NativeAOT 交叉编译（`AwAUI.HarmonyOS.targets`）
 
 `AwAUI.HarmonyOS` NuGet 包内置 `build/AwAUI.HarmonyOS.targets`（同时打包到 `build/` 与 `buildTransitive/`）和 `build/ohos-clang-link.sh`，支持 **arm64-v8a 真机** 与 **x86_64 鸿蒙模拟器** 零配置交叉链接：

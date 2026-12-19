@@ -3,7 +3,7 @@ using AwAUI.Platform;
 
 namespace AwAUI.Mobile.UnitTests;
 
-/// <summary>iOS UIAlertController / Android AlertDialog 共用的消息框按钮布局。</summary>
+/// <summary>iOS UIAlertController / Android AlertDialog / HarmonyOS showDialog 共用的消息框按钮布局。</summary>
 public class MobileDialogLayoutTests
 {
     [Fact]
@@ -32,6 +32,42 @@ public class MobileDialogLayoutTests
         Assert.Equal(new[] { "确定" }, okLabels);
         Assert.Equal(new[] { MessageBoxResult.Ok }, okResults);
         Assert.Equal(-1, okCancel);
+    }
+
+    [Fact]
+    public void Confirm_last_layout_reverses_order_and_moves_cancel_index()
+    {
+        var (labels, results, cancel) = MobileDialogLayout.ButtonsConfirmLast(new MessageBoxOptions
+        {
+            Buttons = MessageBoxButtons.OkCancel, ConfirmText = "删除",
+        }, cancel: "取消");
+        Assert.Equal(new[] { "取消", "删除" }, labels);
+        Assert.Equal(new[] { MessageBoxResult.Cancel, MessageBoxResult.Ok }, results);
+        Assert.Equal(0, cancel);
+
+        var (ync, yncResults, yncCancel) = MobileDialogLayout.ButtonsConfirmLast(
+            new MessageBoxOptions { Buttons = MessageBoxButtons.YesNoCancel }, cancel: "取消", yes: "是", no: "否");
+        Assert.Equal(new[] { "取消", "否", "是" }, ync);
+        Assert.Equal(new[] { MessageBoxResult.Cancel, MessageBoxResult.No, MessageBoxResult.Yes }, yncResults);
+        Assert.Equal(0, yncCancel);
+
+        var (yn, ynResults, ynCancel) = MobileDialogLayout.ButtonsConfirmLast(new MessageBoxOptions { Buttons = MessageBoxButtons.YesNo });
+        Assert.Equal(new[] { "No", "Yes" }, yn);
+        Assert.Equal(new[] { MessageBoxResult.No, MessageBoxResult.Yes }, ynResults);
+        Assert.Equal(0, ynCancel);
+
+        var (ok, okResults, okCancel) = MobileDialogLayout.ButtonsConfirmLast(new MessageBoxOptions());
+        Assert.Equal(new[] { "OK" }, ok);
+        Assert.Equal(new[] { MessageBoxResult.Ok }, okResults);
+        Assert.Equal(-1, okCancel);
+    }
+
+    [Fact]
+    public void Empty_defaults_leave_unlabelled_buttons_empty_for_the_host()
+    {
+        var (labels, _, _) = MobileDialogLayout.ButtonsConfirmLast(
+            new MessageBoxOptions { Buttons = MessageBoxButtons.OkCancel, CancelText = "Keep" }, ok: "", cancel: "", yes: "", no: "");
+        Assert.Equal(new[] { "Keep", "" }, labels);
     }
 
     [Theory]
