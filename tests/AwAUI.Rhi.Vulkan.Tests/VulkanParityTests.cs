@@ -24,9 +24,13 @@ public class VulkanParityTests
     static readonly Tolerance RingStrokes = new(MaxDiff: 96, MaxOver8Percent: 1.0, MaxOver24Percent: 0.15, MaxOver2Percent: 3);
     static readonly Tolerance Aliased = new(MaxDiff: 255, MaxOver8Percent: 0.05, MaxOver24Percent: 0.05, MaxOver2Percent: 0.05);
 
+    /// <summary>many-paths：GPU 解析圆与软件内接多边形圆的边缘覆盖率差（见 Metal GpuParityTests.ManyCircles）。</summary>
+    static readonly Tolerance ManyCircles = new(MaxDiff: 64, MaxOver8Percent: 0.3, MaxOver24Percent: 0.02, MaxOver2Percent: 6);
+
     static Tolerance For(string id) =>
         id.StartsWith("gpu:ring-strokes", StringComparison.Ordinal) ? RingStrokes
         : id.StartsWith("gpu:aliased", StringComparison.Ordinal) ? Aliased
+        : id == "gpu:many-paths" ? ManyCircles
         : Default;
 
     public static IEnumerable<object[]> AllScenes()
