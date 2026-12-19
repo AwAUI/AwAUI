@@ -224,7 +224,8 @@ public class LayoutRobustnessTests
             static double Median(double[] a) => a.OrderBy(x => x).ElementAt(a.Length / 2);
             _output.WriteLine($"{name}: {text.Length} chars / 2000 words, {l.LineCount} lines at 314px; build (itemize + shape + break opportunities) + layout: " +
                 $"cold cache {Median(cold):F2} ms, warm cache {Median(warm):F2} ms; re-layout at a new width {Median(relayout):F3} ms (medians of {runs})");
-            Assert.True(Median(relayout) < Median(cold));
+            // 用最小值比较：墙钟中位数在繁忙的 CI 机器上会被调度/GC 抖动翻转（Noto 本机冷缓存约 0.43 ms、重新断行约 0.14 ms）
+            Assert.True(relayout.Min() < cold.Min(), $"re-layout min {relayout.Min():F3} ms, cold min {cold.Min():F3} ms");
         }
     }
 }
