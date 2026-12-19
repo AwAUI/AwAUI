@@ -347,7 +347,8 @@ internal sealed partial class X11AccessibilityBridge
             {
                 int start = ArgInt(call, 0);
                 int end = ArgInt(call, 1);
-                SafeReply(call, LinuxDBusValue.String(Slice(text, start, end)));
+                // end = -1 表示到末尾（AT-SPI 约定）；与 Wayland 共用同一切片规则
+                SafeReply(call, LinuxDBusValue.String(LinuxAtSpiMapping.SliceText(node, start, end)));
                 break;
             }
             case "GetTextAtOffset":
@@ -438,15 +439,6 @@ internal sealed partial class X11AccessibilityBridge
         var slice = LinuxAtSpiGeometry.TextRangeBounds(node?.Bounds ?? Rect.Empty, text.Length, start, end);
         LinuxAtSpiGeometry.ToExtents(slice, ParentBounds(node), unchecked((int)coordType),
             _window.Position, _window.RenderScale, out x, out y, out width, out height);
-    }
-
-    static string Slice(string text, int start, int end)
-    {
-        int length = text.Length;
-        start = Math.Max(0, Math.Min(start, length));
-        end = Math.Max(0, Math.Min(end, length));
-        if (end < start) end = start;
-        return text.Substring(start, end - start);
     }
 
     // ---------------------------------------------------------------- EditableText
