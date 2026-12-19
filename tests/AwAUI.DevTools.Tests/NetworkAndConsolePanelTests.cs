@@ -110,7 +110,8 @@ public sealed class NetworkAndConsolePanelTests
                 done.Set();
             }, TaskScheduler.Default);
         });
-        Assert.True(done.Wait(TimeSpan.FromSeconds(5)), "Background HTTP request timed out.");
+        // 本机回环请求；Windows runner 满负载时首个 HttpClient 的初始化可能就要几秒
+        Assert.True(done.Wait(TimeSpan.FromSeconds(30)), "Background HTTP request timed out.");
         if (failure is not null) throw failure;
     }
 
