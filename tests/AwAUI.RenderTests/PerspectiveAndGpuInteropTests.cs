@@ -587,6 +587,39 @@ public class PerspectiveAndGpuInteropTests
         }));
     }
 
+    [Fact]
+    public void GpuBackend_InvalidateDeviceResources_KeepsInteropUsableForNewImports()
+    {
+        using var device = new MockGpuDevice(interopInfo: DefaultInteropInfo());
+        using var backend = new GpuRenderBackend(device);
+        var feature = backend.GetFeature<GpuInteropFeature>()!;
+
+        using var first = feature.ImportTexture(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.IOSurface,
+            Handle = (nint)0xCAFE,
+            Width = 128,
+            Height = 128,
+        });
+
+        int lostCount = 0;
+        feature.ContextLost += () => lostCount++;
+        backend.InvalidateDeviceResources();
+
+        Assert.Equal(0, lostCount);
+        Assert.True(feature.IsAvailable);
+        Assert.False(first.IsValid);
+
+        using var second = feature.ImportTexture(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.IOSurface,
+            Handle = (nint)0xCAFF,
+            Width = 64,
+            Height = 64,
+        });
+        Assert.True(second.IsValid);
+    }
+
     // ---------------------------------------------------------------- GPU 后端：DrawGpuSurface
 
     [Fact]
