@@ -11,6 +11,11 @@
     <Description>AwAUI platform-neutral application builder shared by the desktop, browser and mobile entry packages.</Description>
   </PropertyGroup>
   <ItemGroup>
+    <!-- 诊断特性开关的默认值（Debug 之外关闭），经 AwAUI 元包流向所有平台的入口包 -->
+    <None Remove="buildTransitive\**" />
+    <None Include="buildTransitive\**" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../AwAUI.Foundation/AwAUI.Foundation.csproj" />
     <ProjectReference Include="../AwAUI.Graphics/AwAUI.Graphics.csproj" />
     <ProjectReference Include="../AwAUI.Platform/AwAUI.Platform.csproj" />

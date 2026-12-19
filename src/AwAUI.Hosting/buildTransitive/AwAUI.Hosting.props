@@ -1,0 +1,18 @@
+<Project>
+  <!--
+    诊断（DevTools、AI 调试会话、诊断探针）默认只在 Debug 构建开启（design/06），对所有平台的应用一致。
+
+    AwAUI.Hosting 经 AwAUI 元包流向每一个入口包（AwAUI.Desktop.App、AwAUI.Browser.App、AwAUI.iOS.App、
+    AwAUI.Android.App、AwAUI.HarmonyOS.App），所以浏览器与移动端应用也得到与桌面相同的默认值：
+    非 Debug 配置写入常量 false（Trim="true"），裁剪 / NativeAOT 整体去掉诊断代码，UseDevTools()、UseRemoteDevTools()、
+    UseDevToolsPanel() 都直接返回。需要在 Release 中调试时传 -p:AwAUIDiagnostics=true；AwAUIDiagnostics=false 在任何配置下都关闭。
+    条件写在 ItemGroup 上：项求值发生在所有属性之后，所以能看到项目最终的 Configuration。
+    AwAUI.Desktop.props 里有同一条（桌面包单独引用时也生效）；两处同时导入时只登记一次。
+  -->
+  <ItemGroup Condition="'$(AwAUIDiagnostics)' == 'false' or ('$(AwAUIDiagnostics)' != 'true' and '$(Configuration)' != 'Debug')">
+    <RuntimeHostConfigurationOption Include="AwAUI.Diagnostics.Enabled"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Diagnostics.Enabled')))" />
+  </ItemGroup>
+</Project>
