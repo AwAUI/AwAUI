@@ -1,8 +1,7 @@
 using System;
 using System.Collections.Generic;
-using AwAUI.Linux.Shared;
 
-namespace AwAUI.X11;
+namespace AwAUI.Linux.Shared;
 
 /// <summary>
 /// AT-SPI2 的 D-Bus 内省 XML 与方法回复签名的唯一来源。
@@ -11,8 +10,9 @@ namespace AwAUI.X11;
 /// EditableText / Value / Application）。<see cref="ReplySignatures"/> 是处理器必须遵守的
 /// 出参签名；<see cref="EnsureReplySignature"/> 在运行期校验，单元测试则校验它与 XML 一致。
 /// </para>
+/// <para>X11 与 Wayland 的 AT-SPI 桥都用这里的 XML 回答 Introspect，并按同一张表校验回复。</para>
 /// </summary>
-internal static class X11AccessibilityIntrospection
+internal static class LinuxAtSpiIntrospection
 {
     public const string Xml =
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +

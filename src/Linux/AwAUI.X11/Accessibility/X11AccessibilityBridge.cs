@@ -182,7 +182,7 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
             }
             if (iface == LinuxAtSpiInterfaces.Introspectable && member == "Introspect")
             {
-                SafeReply(call, LinuxDBusValue.String(X11AccessibilityIntrospection.Xml));
+                SafeReply(call, LinuxDBusValue.String(LinuxAtSpiIntrospection.Xml));
                 return;
             }
             if (iface == LinuxAtSpiInterfaces.Peer)
@@ -274,8 +274,6 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
 
     string PathFor(string nodeId) => LinuxAtSpiPaths.ForNode(nodeId, RootId);
 
-    int ChildCount(AccessibilityNodeSnapshot? node) => node?.ChildIds.Count ?? 0;
-
     IReadOnlyList<string> ChildIds(AccessibilityNodeSnapshot? node) => node?.ChildIds ?? Array.Empty<string>();
 
     LinuxDBusValue Reference(string nodeId) =>
@@ -299,8 +297,8 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
     void SafeReply(LinuxDBusMessage call, params LinuxDBusValue[] body)
     {
         // 处理器回复必须与内省 XML 声明的出参签名一致；不一致是代码缺陷，交给 HandleCall 转成错误回复。
-        X11AccessibilityIntrospection.EnsureReplySignature(call.Interface, call.Member,
-            X11AccessibilityIntrospection.BodySignature(body));
+        LinuxAtSpiIntrospection.EnsureReplySignature(call.Interface, call.Member,
+            LinuxAtSpiIntrospection.BodySignature(body));
         try { _bus.Reply(call, body); } catch { }
     }
 

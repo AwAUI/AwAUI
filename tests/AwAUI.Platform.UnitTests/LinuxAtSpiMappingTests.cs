@@ -296,4 +296,76 @@ public class LinuxAtSpiMappingTests
         Assert.Equal("", LinuxAtSpiMapping.SliceText(text, 4, 2));
         Assert.Equal("", LinuxAtSpiMapping.SliceText(null, 0, -1));
     }
+
+    [Fact]
+    public void Text_helpers_clamp_offsets_selection_and_edits()
+    {
+        var node = Node("textbox", text: new AccessibilityTextSnapshot
+        {
+            Value = "hello", SelectionStart = 4, SelectionEnd = 99, SelectionFocus = 99,
+        });
+        Assert.Equal(4, LinuxAtSpiMapping.SelectionStart(node));
+        Assert.Equal(5, LinuxAtSpiMapping.SelectionEnd(node));
+        Assert.Equal(1, LinuxAtSpiMapping.SelectionLength(node));
+        Assert.Equal(5, LinuxAtSpiMapping.CaretOffset(node));
+        Assert.Equal(0, LinuxAtSpiMapping.SelectionLength(null));
+
+        Assert.Equal('e', LinuxAtSpiMapping.CharacterAt("hello", 1));
+        Assert.Equal(-1, LinuxAtSpiMapping.CharacterAt("hello", 5));
+        Assert.Equal(-1, LinuxAtSpiMapping.CharacterAt("hello", -1));
+
+        Assert.Equal("heXllo", LinuxAtSpiMapping.InsertText("hello", 2, "X"));
+        Assert.Equal("helloX", LinuxAtSpiMapping.InsertText("hello", 99, "X"));
+        Assert.Equal("ho", LinuxAtSpiMapping.DeleteText("hello", 1, 4));
+        Assert.Equal("hello", LinuxAtSpiMapping.DeleteText("hello", 4, 1));
+    }
+
+    [Fact]
+    public void Locale_prefers_lc_all_over_lang()
+    {
+        Assert.Equal("de_DE.UTF-8", LinuxAtSpiMapping.Locale(name => name == "LC_ALL" ? "de_DE.UTF-8" : "en_US.UTF-8"));
+        Assert.Equal("en_US.UTF-8", LinuxAtSpiMapping.Locale(name => name == "LANG" ? "en_US.UTF-8" : null));
+        Assert.Equal("", LinuxAtSpiMapping.Locale(_ => null));
+    }
+
+    [Fact]
+    public void Properties_cover_every_advertised_property_and_parse_writes()
+    {
+        var node = Node("slider", name: "Volume");
+        node.Value = "40";
+        var parent = LinuxDBusValue.Struct(LinuxDBusValue.String(":1.1"), LinuxDBusValue.ObjectPath("/p"));
+        foreach (string iface in new[]
+        {
+            LinuxAtSpiInterfaces.Accessible, LinuxAtSpiInterfaces.Application, LinuxAtSpiInterfaces.Action,
+            LinuxAtSpiInterfaces.Value, LinuxAtSpiInterfaces.Text, LinuxAtSpiInterfaces.EditableText,
+        })
+        {
+            foreach (string property in LinuxAtSpiProperties.Names(iface))
+                Assert.True(LinuxAtSpiProperties.TryGet(iface, property, node, false, 7, () => parent, out _),
+                    $"{iface}.{property}");
+        }
+        Assert.True(LinuxAtSpiProperties.TryGet(LinuxAtSpiInterfaces.Value, "CurrentValue", node, false, 0, () => parent,
+            out LinuxDBusValue? current));
+        Assert.Equal(40.0, current!.AsDouble());
+        Assert.True(LinuxAtSpiProperties.TryGet(LinuxAtSpiInterfaces.Application, "Id", null, true, 7, () => parent,
+            out LinuxDBusValue? id));
+        Assert.Equal(7, id!.AsInt32());
+        Assert.True(LinuxAtSpiProperties.TryGet(LinuxAtSpiInterfaces.Accessible, "Name", null, true, 0, () => parent,
+            out LinuxDBusValue? rootName));
+        Assert.Equal("AwAUI", rootName!.AsString());
+        Assert.False(LinuxAtSpiProperties.TryGet(LinuxAtSpiInterfaces.Accessible, "Nope", node, false, 0, () => parent, out _));
+
+        Assert.True(LinuxAtSpiProperties.TryParseSet(LinuxAtSpiInterfaces.Application, "Id",
+            LinuxDBusValue.Variant(LinuxDBusValue.Int32(9)), out var write, out _, out _));
+        Assert.Equal(new LinuxAtSpiPropertyWrite(LinuxAtSpiPropertyWriteKind.ApplicationId, 9, ""), write);
+        Assert.True(LinuxAtSpiProperties.TryParseSet(LinuxAtSpiInterfaces.Value, "CurrentValue",
+            LinuxDBusValue.Variant(LinuxDBusValue.Double(2.5)), out write, out _, out _));
+        Assert.Equal("2.5", write.Value);
+        Assert.False(LinuxAtSpiProperties.TryParseSet(LinuxAtSpiInterfaces.Value, "CurrentValue",
+            LinuxDBusValue.Variant(LinuxDBusValue.Int32(2)), out _, out string error, out _));
+        Assert.Equal("org.freedesktop.DBus.Error.InvalidArgs", error);
+        Assert.False(LinuxAtSpiProperties.TryParseSet(LinuxAtSpiInterfaces.Accessible, "Name",
+            LinuxDBusValue.Variant(LinuxDBusValue.String("x")), out _, out error, out _));
+        Assert.Equal("org.freedesktop.DBus.Error.PropertyReadOnly", error);
+    }
 }

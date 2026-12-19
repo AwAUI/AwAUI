@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 
@@ -173,7 +172,7 @@ internal sealed partial class X11AccessibilityBridge
         {
             case "GetLocale":
                 ArgUInt(call, 0); // lctype；本桥只有一种区域设置
-                SafeReply(call, LinuxDBusValue.String(Locale()));
+                SafeReply(call, LinuxDBusValue.String(LinuxAtSpiMapping.Locale()));
                 break;
             case "GetApplicationBusAddress":
                 // 桥只在无障碍总线上通信，不提供 P2P 地址。
@@ -206,7 +205,7 @@ internal sealed partial class X11AccessibilityBridge
                 int y = ArgInt(call, 1);
                 uint coordType = ArgUInt(call, 2);
                 bool contains = node is not null && !LinuxAtSpiMapping.HasState(node, "hidden")
-                    && X11AccessibilityGeometry.Contains(node.Bounds, ParentBounds(node), unchecked((int)coordType),
+                    && LinuxAtSpiGeometry.Contains(node.Bounds, ParentBounds(node), unchecked((int)coordType),
                         _window.Position, _window.RenderScale, x, y);
                 SafeReply(call, LinuxDBusValue.Boolean(contains));
                 break;
@@ -221,7 +220,7 @@ internal sealed partial class X11AccessibilityBridge
                 {
                     hit = _snapshot is null
                         ? null
-                        : X11AccessibilityGeometry.HitTest(_snapshot, unchecked((int)coordType),
+                        : LinuxAtSpiGeometry.HitTest(_snapshot, unchecked((int)coordType),
                             _window.Position, _window.RenderScale, x, y);
                 }
                 SafeReply(call, hit is null ? RootReference() : Reference(hit));
@@ -246,7 +245,7 @@ internal sealed partial class X11AccessibilityBridge
             }
             case "GetSize":
             {
-                Extents(node, X11AccessibilityGeometry.CoordWindow, out _, out _, out int width, out int height);
+                Extents(node, LinuxAtSpiGeometry.CoordWindow, out _, out _, out int width, out int height);
                 SafeReply(call, LinuxDBusValue.Int32(width), LinuxDBusValue.Int32(height));
                 break;
             }
@@ -265,7 +264,7 @@ internal sealed partial class X11AccessibilityBridge
     void Extents(AccessibilityNodeSnapshot? node, uint coordType, out int x, out int y, out int width, out int height)
     {
         var bounds = node?.Bounds ?? Rect.Empty;
-        X11AccessibilityGeometry.ToExtents(bounds, ParentBounds(node), unchecked((int)coordType),
+        LinuxAtSpiGeometry.ToExtents(bounds, ParentBounds(node), unchecked((int)coordType),
             _window.Position, _window.RenderScale, out x, out y, out width, out height);
     }
 
@@ -366,7 +365,7 @@ internal sealed partial class X11AccessibilityBridge
             case "GetCharacterAtOffset":
             {
                 int offset = ArgInt(call, 0);
-                SafeReply(call, LinuxDBusValue.Int32(offset >= 0 && offset < length ? text[offset] : -1));
+                SafeReply(call, LinuxDBusValue.Int32(LinuxAtSpiMapping.CharacterAt(text, offset)));
                 break;
             }
             case "GetAttributeValue":
@@ -401,7 +400,7 @@ internal sealed partial class X11AccessibilityBridge
                 break;
             }
             case "GetNSelections":
-                SafeReply(call, LinuxDBusValue.Int32(SelectionLength(node) > 0 ? 1 : 0));
+                SafeReply(call, LinuxDBusValue.Int32(LinuxAtSpiMapping.SelectionLength(node) > 0 ? 1 : 0));
                 break;
             case "GetSelection":
             {
@@ -411,8 +410,8 @@ internal sealed partial class X11AccessibilityBridge
                     SafeError(call, "org.freedesktop.DBus.Error.InvalidArgs", "Only one selection is supported.");
                     return;
                 }
-                SafeReply(call, LinuxDBusValue.Int32(SelectionStart(node)),
-                    LinuxDBusValue.Int32(SelectionEnd(node)));
+                SafeReply(call, LinuxDBusValue.Int32(LinuxAtSpiMapping.SelectionStart(node)),
+                    LinuxDBusValue.Int32(LinuxAtSpiMapping.SelectionEnd(node)));
                 break;
             }
             case "AddSelection":
@@ -436,31 +435,10 @@ internal sealed partial class X11AccessibilityBridge
     void CharacterExtents(AccessibilityNodeSnapshot? node, string text, int start, int end, uint coordType,
         out int x, out int y, out int width, out int height)
     {
-        var bounds = node?.Bounds ?? Rect.Empty;
-        int length = Math.Max(1, text.Length);
-        int from = Math.Max(0, Math.Min(start, text.Length));
-        int to = Math.Max(from + 1, Math.Min(end, text.Length));
-        float charWidth = bounds.Width / length;
-        var slice = new Rect(bounds.X + from * charWidth, bounds.Y,
-            Math.Max(0, (to - from) * charWidth), bounds.Height);
-        X11AccessibilityGeometry.ToExtents(slice, ParentBounds(node), unchecked((int)coordType),
+        var slice = LinuxAtSpiGeometry.TextRangeBounds(node?.Bounds ?? Rect.Empty, text.Length, start, end);
+        LinuxAtSpiGeometry.ToExtents(slice, ParentBounds(node), unchecked((int)coordType),
             _window.Position, _window.RenderScale, out x, out y, out width, out height);
     }
-
-    int SelectionLength(AccessibilityNodeSnapshot? node)
-    {
-        if (node?.Text is not AccessibilityTextSnapshot text) return 0;
-        return Math.Max(0, Math.Min(text.SelectionEnd, text.Value.Length)
-            - Math.Max(0, Math.Min(text.SelectionStart, text.Value.Length)));
-    }
-
-    int SelectionStart(AccessibilityNodeSnapshot? node) =>
-        node?.Text is AccessibilityTextSnapshot text ? Math.Max(0, Math.Min(text.SelectionStart, text.Value.Length)) : 0;
-
-    int SelectionEnd(AccessibilityNodeSnapshot? node) =>
-        node?.Text is AccessibilityTextSnapshot text
-            ? Math.Max(SelectionStart(node), Math.Min(text.SelectionEnd, text.Value.Length))
-            : 0;
 
     static string Slice(string text, int start, int end)
     {
@@ -490,8 +468,7 @@ internal sealed partial class X11AccessibilityBridge
                 int length = ArgInt(call, 2); // 长度参数不使用：插入的文本已经给出
                 _ = length;
                 string current = node?.Text?.Value ?? "";
-                int at = Math.Max(0, Math.Min(offset, current.Length));
-                SafeReply(call, LinuxDBusValue.Boolean(SetNodeText(node, current.Substring(0, at) + inserted + current.Substring(at))));
+                SafeReply(call, LinuxDBusValue.Boolean(SetNodeText(node, LinuxAtSpiMapping.InsertText(current, offset, inserted))));
                 break;
             }
             case "DeleteText":
@@ -499,9 +476,7 @@ internal sealed partial class X11AccessibilityBridge
                 int start = ArgInt(call, 0);
                 int end = ArgInt(call, 1);
                 string current = node?.Text?.Value ?? "";
-                int from = Math.Max(0, Math.Min(start, current.Length));
-                int to = Math.Max(from, Math.Min(end, current.Length));
-                SafeReply(call, LinuxDBusValue.Boolean(SetNodeText(node, current.Remove(from, to - from))));
+                SafeReply(call, LinuxDBusValue.Boolean(SetNodeText(node, LinuxAtSpiMapping.DeleteText(current, start, end))));
                 break;
             }
             case "CopyText":
@@ -538,7 +513,8 @@ internal sealed partial class X11AccessibilityBridge
                 SafeError(call, "org.freedesktop.DBus.Error.UnknownObject", "Unknown accessible object path.");
                 return;
             }
-            SafeReply(call, PropertiesDictionary(iface, node, IsRootPath(call.Path)));
+            SafeReply(call, LinuxAtSpiProperties.All(iface, node, IsRootPath(call.Path), _applicationId,
+                () => ParentReference(node)));
             return;
         }
         if (member == "Get")
@@ -549,7 +525,8 @@ internal sealed partial class X11AccessibilityBridge
                 SafeError(call, "org.freedesktop.DBus.Error.UnknownObject", "Unknown accessible object path.");
                 return;
             }
-            if (!TryGetProperty(iface, property, node, IsRootPath(call.Path), out LinuxDBusValue? value))
+            if (!LinuxAtSpiProperties.TryGet(iface, property, node, IsRootPath(call.Path), _applicationId,
+                    () => ParentReference(node), out LinuxDBusValue? value))
             {
                 SafeError(call, "org.freedesktop.DBus.Error.UnknownProperty",
                     $"Unknown property '{iface}.{property}'.");
@@ -567,160 +544,19 @@ internal sealed partial class X11AccessibilityBridge
                 SafeError(call, "org.freedesktop.DBus.Error.UnknownObject", "Unknown accessible object path.");
                 return;
             }
-            if (iface == LinuxAtSpiInterfaces.Application && property == "Id")
+            if (!LinuxAtSpiProperties.TryParseSet(iface, property, variant, out var write,
+                    out string errorName, out string errorMessage))
             {
-                var payload = variant.Inner;
-                if (payload is null || payload.Signature != "i")
-                {
-                    SafeError(call, "org.freedesktop.DBus.Error.InvalidArgs", "Application.Id expects an int32.");
-                    return;
-                }
-                _applicationId = payload.AsInt32();
-                SafeReply(call);
+                SafeError(call, errorName, errorMessage);
                 return;
             }
-            if (iface == LinuxAtSpiInterfaces.Value && property == "CurrentValue")
-            {
-                var payload = variant.Inner;
-                if (payload is null || payload.Signature != "d")
-                {
-                    SafeError(call, "org.freedesktop.DBus.Error.InvalidArgs", "Value.CurrentValue expects a double.");
-                    return;
-                }
-                string value = payload.AsDouble().ToString("R", CultureInfo.InvariantCulture);
-                if (node is not null)
-                    RaiseActionRequested(new AccessibilityActionRequest(node.Id, AccessibilityActionKind.SetValue, value));
-                SafeReply(call);
-                return;
-            }
-            SafeError(call, "org.freedesktop.DBus.Error.PropertyReadOnly",
-                $"Property '{iface}.{property}' is read-only.");
+            if (write.Kind == LinuxAtSpiPropertyWriteKind.ApplicationId)
+                _applicationId = write.ApplicationId;
+            else if (node is not null)
+                RaiseActionRequested(new AccessibilityActionRequest(node.Id, AccessibilityActionKind.SetValue, write.Value));
+            SafeReply(call);
             return;
         }
         SafeError(call, "org.freedesktop.DBus.Error.UnknownMethod", "Unknown Properties method.");
-    }
-
-    LinuxDBusValue PropertiesDictionary(string iface, AccessibilityNodeSnapshot? node, bool isRoot)
-    {
-        var entries = new List<LinuxDBusValue>();
-        foreach (string property in PropertyNames(iface))
-        {
-            if (TryGetProperty(iface, property, node, isRoot, out LinuxDBusValue? value))
-                entries.Add(LinuxDBusValue.DictEntry(LinuxDBusValue.String(property), LinuxDBusValue.Variant(value!)));
-        }
-        return LinuxDBusValue.Array("{sv}", entries);
-    }
-
-    static IEnumerable<string> PropertyNames(string iface)
-    {
-        switch (iface)
-        {
-            case LinuxAtSpiInterfaces.Accessible:
-                return new[]
-                {
-                    "version", "Name", "Description", "Parent", "ChildCount", "Locale", "AccessibleId", "HelpText",
-                };
-            case LinuxAtSpiInterfaces.Application:
-                return new[]
-                {
-                    "ToolkitName", "ToolkitVersion", "Version", "AtspiVersion", "InterfaceVersion", "Id",
-                };
-            case LinuxAtSpiInterfaces.Action:
-                return new[] { "version", "NActions" };
-            case LinuxAtSpiInterfaces.Value:
-                return new[]
-                {
-                    "version", "CurrentValue", "MinimumValue", "MaximumValue", "MinimumIncrement", "Text",
-                };
-            case LinuxAtSpiInterfaces.Text:
-                return new[] { "version", "CaretOffset", "CharacterCount" };
-            case LinuxAtSpiInterfaces.EditableText:
-                return new[] { "version" };
-            default:
-                return Array.Empty<string>();
-        }
-    }
-
-    bool TryGetProperty(string iface, string property, AccessibilityNodeSnapshot? node, bool isRoot,
-        out LinuxDBusValue? value)
-    {
-        value = null;
-        // 每个接口的 version 属性（Atspi 接口版本）；本桥实现的是第一版。
-        if (property == "version" && (iface == LinuxAtSpiInterfaces.Accessible
-            || iface == LinuxAtSpiInterfaces.Action
-            || iface == LinuxAtSpiInterfaces.Value
-            || iface == LinuxAtSpiInterfaces.Text
-            || iface == LinuxAtSpiInterfaces.EditableText))
-        {
-            value = LinuxDBusValue.UInt32(1);
-            return true;
-        }
-        switch (iface)
-        {
-            case LinuxAtSpiInterfaces.Accessible:
-                switch (property)
-                {
-                    case "Name": value = LinuxDBusValue.String(node?.Name ?? (isRoot ? "AwAUI" : "")); return true;
-                    case "Description": value = LinuxDBusValue.String(node?.Description ?? ""); return true;
-                    case "Parent": value = ParentReference(node); return true;
-                    case "ChildCount": value = LinuxDBusValue.Int32(ChildCount(node)); return true;
-                    case "Locale": value = LinuxDBusValue.String(Locale()); return true;
-                    case "AccessibleId": value = LinuxDBusValue.String(node?.Id ?? (isRoot ? "root" : "")); return true;
-                    case "HelpText": value = LinuxDBusValue.String(node?.Description ?? ""); return true;
-                }
-                return false;
-            case LinuxAtSpiInterfaces.Application:
-                switch (property)
-                {
-                    case "ToolkitName": value = LinuxDBusValue.String("AwAUI"); return true;
-                    case "ToolkitVersion":
-                    case "Version": value = LinuxDBusValue.String("0.1.0"); return true;
-                    case "AtspiVersion": value = LinuxDBusValue.String("2.1"); return true;
-                    case "InterfaceVersion": value = LinuxDBusValue.UInt32(1); return true;
-                    case "Id": value = LinuxDBusValue.Int32(_applicationId); return true;
-                }
-                return false;
-            case LinuxAtSpiInterfaces.Action:
-                if (property != "NActions") return false;
-                value = LinuxDBusValue.Int32(node?.Actions.Count ?? 0);
-                return true;
-            case LinuxAtSpiInterfaces.Value:
-            {
-                double number = LinuxAtSpiMapping.Number(node) ?? 0;
-                switch (property)
-                {
-                    case "CurrentValue": value = LinuxDBusValue.Double(number); return true;
-                    case "MinimumValue": value = LinuxDBusValue.Double(0); return true;
-                    case "MaximumValue": value = LinuxDBusValue.Double(100); return true;
-                    case "MinimumIncrement": value = LinuxDBusValue.Double(1); return true;
-                    case "Text": value = LinuxDBusValue.String(LinuxAtSpiMapping.TextValue(node)); return true;
-                }
-                return false;
-            }
-            case LinuxAtSpiInterfaces.Text:
-                switch (property)
-                {
-                    case "CaretOffset": value = LinuxDBusValue.Int32(CaretOffset(node)); return true;
-                    case "CharacterCount": value = LinuxDBusValue.Int32((node?.Text?.Value ?? node?.Value ?? "").Length); return true;
-                }
-                return false;
-            case LinuxAtSpiInterfaces.EditableText:
-                return false;
-            default:
-                return false;
-        }
-    }
-
-    static int CaretOffset(AccessibilityNodeSnapshot? node)
-    {
-        if (node?.Text is not AccessibilityTextSnapshot text) return 0;
-        return Math.Max(0, Math.Min(text.SelectionFocus, text.Value.Length));
-    }
-
-    static string Locale()
-    {
-        string? value = Environment.GetEnvironmentVariable("LC_ALL");
-        if (string.IsNullOrEmpty(value)) value = Environment.GetEnvironmentVariable("LANG");
-        return value ?? "";
     }
 }
