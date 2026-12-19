@@ -93,10 +93,20 @@ public class ReviewRegressionTests
     [Fact]
     public void Very_deep_display_contents_chain_throws_instead_of_crashing()
     {
-        // 嵌套的 display:contents 由 CollectChildren 递归展开，同样不经过 ComputeNode 的检查
+        // 嵌套的 display:contents 由 CollectChildren 递归展开，同样不经过 ComputeNode 的检查。
+        // CollectChildren 的栈帧很小：在 Linux 上（线程池线程的栈默认取 ulimit -s，通常 8 MB）10 万层可能放得下，
+        // 布局就正常完成了。在固定 1 MB 栈的线程上运行，使「栈不够时抛异常而不是让进程崩溃」在各平台上都被验证
         var deep = Chain(100_000, Block with { Display = Display.Contents }, N(Block with { Height = 10 }));
         var root = N(Block, deep);
-        Assert.Throws<InsufficientExecutionStackException>(() => Run(root, 100));
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            try { Run(root, 100); }
+            catch (Exception e) { error = e; }
+        }, maxStackSize: 1024 * 1024);
+        thread.Start();
+        thread.Join();
+        Assert.IsType<InsufficientExecutionStackException>(error);
     }
 
     [Fact]
