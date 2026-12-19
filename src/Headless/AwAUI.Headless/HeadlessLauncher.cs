@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Platform;
 
@@ -15,6 +16,17 @@ public sealed class HeadlessLauncher : Launcher
     readonly List<Uri> _uriCalls = new();
     readonly List<StorageFile> _fileCalls = new();
     readonly List<StorageFolder> _folderCalls = new();
+    readonly List<string> _revealCalls = new();
+
+    /// <summary>记录的 <see cref="RevealAsync"/> 路径（不检查文件是否存在）。</summary>
+    public IReadOnlyList<string> RevealCalls => _revealCalls;
+
+    public override Task<bool> RevealAsync(string path, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return Task.FromResult(false);
+        _revealCalls.Add(path);
+        return Task.FromResult(Result);
+    }
 
     /// <summary>受支持的请求返回的结果；默认 true。</summary>
     public bool Result { get; set; } = true;
@@ -56,5 +68,6 @@ public sealed class HeadlessLauncher : Launcher
         _uriCalls.Clear();
         _fileCalls.Clear();
         _folderCalls.Clear();
+        _revealCalls.Clear();
     }
 }

@@ -30,6 +30,15 @@ public class Application
     /// <summary>由组合根注入的生命周期；在 <see cref="Initialize"/> 之前就绪。</summary>
     public ApplicationLifetime? Lifetime { get; internal set; }
 
+    PlatformServices? _platformServices;
+
+    /// <summary>
+    /// 平台服务统一入口：后端取自 <see cref="Lifetime"/>，对话框 owner 跟随当前活动窗口（没有时为主窗口）。永不为 null。
+    /// </summary>
+    public PlatformServices Platform => _platformServices ??= new PlatformServices(
+        () => Lifetime?.PlatformBackend,
+        () => (WindowManager?.ActiveWindow ?? WindowManager?.MainWindow)?.Impl);
+
     /// <summary>
     /// 应用级窗口编排服务（design/35，D76）：默认由当前 <see cref="Lifetime"/> 提供
     /// （桌面端为 <see cref="DesktopWindowManager"/>，单视图端为 <see cref="SingleViewWindowManager"/>）；

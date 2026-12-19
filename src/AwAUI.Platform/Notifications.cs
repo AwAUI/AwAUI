@@ -182,6 +182,9 @@ public sealed class NotificationDismissedEventArgs
 /// </summary>
 public abstract class NotificationService
 {
+    /// <summary>平台是否真正提供这项服务；<see cref="PlatformServices"/> 在平台缺失时返回的占位实现为 false。</summary>
+    public virtual bool IsSupported => true;
+
     protected NotificationService() { }
 
     /// <summary>当前后端支持的通知能力集合。</summary>

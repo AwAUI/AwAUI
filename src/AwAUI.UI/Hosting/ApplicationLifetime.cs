@@ -1,5 +1,6 @@
 using System;
 using AwAUI.Css;
+using AwAUI.Platform;
 
 namespace AwAUI.UI;
 
@@ -25,6 +26,9 @@ public abstract class ApplicationLifetime
 
     /// <summary>请求退出（强制关闭窗口，忽略关闭取消）。</summary>
     public abstract void Shutdown(int exitCode = 0);
+
+    /// <summary>主线程的平台后端；没有后端的生命周期（测试替身）为 null。</summary>
+    public virtual PlatformBackend? PlatformBackend => null;
 
     /// <summary>由组合根调用：显示主窗口并运行主循环，返回退出码。</summary>
     internal abstract int Start();

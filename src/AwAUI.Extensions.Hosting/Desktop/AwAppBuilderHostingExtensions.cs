@@ -1,16 +1,17 @@
 using System;
 using System.Runtime.CompilerServices;
-using AwAUI.Desktop;
 using AwAUI.UI;
 
 namespace AwAUI.Extensions.Hosting;
 
 /// <summary>
-/// <see cref="AwAppBuilder"/> 的 DI 与托管扩展（design/59 §3，D99）。
+/// 应用构建器（<see cref="AppBuilder{TSelf}"/>：桌面、浏览器、iOS、Android、HarmonyOS）的 DI 与托管扩展（design/59 §3，D99）。
 /// <para>
-/// 接线方式：<c>UseServiceProvider / UseHosting / UseHost</c> 经 <see cref="AwAppBuilder.ConfigureHost(Action{UIHost})"/>
-/// 把容器附加到每个窗口宿主（含独立 UI 线程窗口）；终结方法 <see cref="RunHosted{TApp}"/> 在
-/// <see cref="Application.Initialize"/> 之前把容器附加到应用实例、同步启动托管服务，消息循环结束后逆序停止并释放宿主。
+/// 接线方式：<c>UseServiceProvider / UseHosting / UseHost</c> 经 <c>ConfigureApplication</c> 在 <see cref="Application.Initialize"/>
+/// 之前把容器附加到应用实例并启动托管服务，经 <c>ConfigureHost</c> 附加到每个窗口宿主（含独立 UI 线程窗口），
+/// 应用退出（<see cref="ApplicationLifetime.Exit"/>）时逆序停止并释放宿主。因此普通的 <c>Run&lt;TApp&gt;()</c> / <c>Run&lt;TRoot&gt;()</c> /
+/// 浏览器与移动端入口都直接可用；<see cref="RunHosted{TApp}"/> 额外保证消息循环结束后同步停止托管服务。
+/// <c>UseHosting</c> 构建的内置容器默认注册全部平台服务（见 <see cref="PlatformServiceCollectionExtensions.AddPlatformServices"/>）。
 /// </para>
 /// <example>
 /// <code>
@@ -26,29 +27,24 @@ namespace AwAUI.Extensions.Hosting;
 /// return AwAppBuilder.Create().UseServiceProvider(provider).RunHosted&lt;App&gt;(args);
 /// </code>
 /// </example>
-/// <para>
-/// 仍可使用普通的 <see cref="AwAppBuilder.Run{TApp}(string[])"/>：此时容器在第一个窗口宿主配置完成时才附加到应用、
-/// 托管服务在那时启动并在 <see cref="ApplicationLifetime.Exit"/> 时停止，因此 <see cref="Application.Initialize"/> 与
-/// 第一个窗口的首次构建还拿不到应用级容器。推荐使用 <see cref="RunHosted{TApp}"/>。
-/// </para>
 /// </summary>
 public static class AwAppBuilderHostingExtensions
 {
-    static readonly ConditionalWeakTable<AwAppBuilder, HostingState> s_states = new();
+    static readonly ConditionalWeakTable<object, HostingState> s_states = new();
 
     /// <summary>使用外部容器（例如 <c>Microsoft.Extensions.DependencyInjection</c> 构建的 <see cref="IServiceProvider"/>）；调用方拥有并负责释放它。</summary>
-    public static AwAppBuilder UseServiceProvider(this AwAppBuilder builder, IServiceProvider services)
+    public static TSelf UseServiceProvider<TSelf>(this AppBuilder<TSelf> builder, IServiceProvider services) where TSelf : AppBuilder<TSelf>
     {
         if (services is null) throw new ArgumentNullException(nameof(services));
         Configure(builder, state => state.Services = services);
-        return builder;
+        return (TSelf)builder;
     }
 
     /// <summary>
     /// 配置并使用 <see cref="AwAuiHost"/>：宿主在运行时（<see cref="RunHosted{TApp}"/> 或首个窗口）才构建，
     /// 托管服务随应用启停，应用退出后宿主（含内置容器）被释放。
     /// </summary>
-    public static AwAppBuilder UseHosting(this AwAppBuilder builder, Action<AwAuiHostBuilder> configure)
+    public static TSelf UseHosting<TSelf>(this AppBuilder<TSelf> builder, Action<AwAuiHostBuilder> configure) where TSelf : AppBuilder<TSelf>
     {
         if (configure is null) throw new ArgumentNullException(nameof(configure));
         Configure(builder, state => state.HostFactory = () =>
@@ -57,14 +53,14 @@ public static class AwAppBuilderHostingExtensions
             configure(hostBuilder);
             return hostBuilder.Build();
         });
-        return builder;
+        return (TSelf)builder;
     }
 
     /// <summary>使用调用方构建好的 <see cref="AwAuiHost"/>：托管服务随应用启停；宿主默认由调用方释放。</summary>
     /// <param name="builder">应用构建器。</param>
     /// <param name="host">尚未启动的宿主。</param>
     /// <param name="disposeOnExit">应用退出后是否释放宿主（默认 false）。</param>
-    public static AwAppBuilder UseHost(this AwAppBuilder builder, AwAuiHost host, bool disposeOnExit = false)
+    public static TSelf UseHost<TSelf>(this AppBuilder<TSelf> builder, AwAuiHost host, bool disposeOnExit = false) where TSelf : AppBuilder<TSelf>
     {
         if (host is null) throw new ArgumentNullException(nameof(host));
         Configure(builder, state =>
@@ -73,21 +69,21 @@ public static class AwAppBuilderHostingExtensions
             state.Services = host.Services;
             state.OwnsHost = disposeOnExit;
         });
-        return builder;
+        return (TSelf)builder;
     }
 
     /// <summary>
-    /// 托管启动：创建 <typeparamref name="TApp"/>，附加应用级容器并启动托管服务后进入 <see cref="AwAppBuilder.RunApplication"/>，
+    /// 托管启动（桌面）：创建 <typeparamref name="TApp"/>，附加应用级容器并启动托管服务后进入 <see cref="IApplicationRunner.RunApplication"/>，
     /// 退出后逆序停止托管服务。返回退出码。
     /// </summary>
-    public static int RunHosted<TApp>(this AwAppBuilder builder, params string[] args) where TApp : Application, new()
+    public static int RunHosted<TApp>(this IApplicationRunner builder, params string[] args) where TApp : Application, new()
     {
         if (builder is null) throw new ArgumentNullException(nameof(builder));
         return builder.RunHosted(new TApp(), args);
     }
 
     /// <summary>托管启动一个已构造好的应用实例；语义同 <see cref="RunHosted{TApp}"/>。</summary>
-    public static int RunHosted(this AwAppBuilder builder, Application application, params string[] args)
+    public static int RunHosted(this IApplicationRunner builder, Application application, params string[] args)
     {
         if (builder is null) throw new ArgumentNullException(nameof(builder));
         if (application is null) throw new ArgumentNullException(nameof(application));
@@ -114,7 +110,7 @@ public static class AwAppBuilderHostingExtensions
             }
             catch
             {
-                builder.Dispose();
+                (builder as IDisposable)?.Dispose();
                 throw;
             }
 
@@ -144,14 +140,15 @@ public static class AwAppBuilderHostingExtensions
         }
     }
 
-    static void Configure(AwAppBuilder builder, Action<HostingState> apply)
+    static void Configure<TSelf>(AppBuilder<TSelf> builder, Action<HostingState> apply) where TSelf : AppBuilder<TSelf>
     {
         if (builder is null) throw new ArgumentNullException(nameof(builder));
         if (s_states.TryGetValue(builder, out _))
-            throw new InvalidOperationException("A service provider or host has already been configured for this AwAppBuilder.");
+            throw new InvalidOperationException("A service provider or host has already been configured for this builder.");
         var state = new HostingState();
         apply(state);
         s_states.Add(builder, state);
+        builder.ConfigureApplication(state.OnApplicationPrepared);
         builder.ConfigureHost(state.OnHostConfigured);
     }
 
@@ -177,42 +174,61 @@ public static class AwAppBuilderHostingExtensions
             return Host;
         }
 
+        Application? _application;
+        bool _exitHooked;
+
+        /// <summary>应用初始化之前（未经 <see cref="RunHosted{TApp}"/>）：附加应用级容器并启动托管服务。</summary>
+        public void OnApplicationPrepared(Application application)
+        {
+            lock (this)
+            {
+                if (Running || _fallbackStarted) return;
+                _application = application;
+                StartFallback(application);
+            }
+        }
+
         public void OnHostConfigured(UIHost uiHost)
         {
             IServiceProvider services;
             lock (this)
             {
-                if (!Running && !_fallbackStarted) StartFallback();
+                if (!Running && !_fallbackStarted && Application.Current is { Lifetime: not null } current) StartFallback(current);
+                if (!Running) HookExit();
                 services = Services!;
             }
             ServiceProviderContext.Attach(uiHost, services);
         }
 
         /// <summary>
-        /// 未经 <see cref="RunHosted{TApp}"/> 启动（普通 <c>Run&lt;TApp&gt;()</c>）时的退化路径：
-        /// 首个窗口宿主配置时附加应用级容器、启动托管服务，并在生命周期退出时停止。
-        /// 没有运行中的应用（<see cref="AwAppBuilder.CreateHost"/> 等无生命周期场景）时只附加窗口宿主，不启动托管服务。
+        /// 未经 <see cref="RunHosted{TApp}"/> 启动（普通 <c>Run&lt;TApp&gt;()</c>、浏览器与移动端入口）时：附加应用级容器、启动托管服务，
+        /// 并在生命周期退出时停止（生命周期在单视图平台上稍后才附加，见 <see cref="HookExit"/>）。
         /// </summary>
-        void StartFallback()
+        void StartFallback(Application application)
         {
             var host = EnsureHost();
-            var application = Application.Current;
-            if (application?.Lifetime is not { } lifetime) return;
-
             _fallbackStarted = true;
+            _application = application;
             if (!ServiceProviderContext.TryGet(application, out _)) ServiceProviderContext.Attach(application, Services!);
-            if (host is null) return;
+            host?.Start();
+            HookExit();
+        }
 
-            host.Start();
+        void HookExit()
+        {
+            if (_exitHooked || !_fallbackStarted || _application?.Lifetime is not { } lifetime) return;
+            _exitHooked = true;
+            var application = _application;
+            var host = Host;
             lifetime.Exit += _ =>
             {
                 lock (this)
                 {
-                    try { host.Stop(); }
+                    try { host?.Stop(); }
                     finally
                     {
                         ServiceProviderContext.Detach(application);
-                        if (OwnsHost) host.Dispose();
+                        if (OwnsHost) host?.Dispose();
                     }
                 }
             };

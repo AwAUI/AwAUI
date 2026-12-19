@@ -32,6 +32,7 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
     readonly AndroidBackButtonService _backButton;
     readonly AndroidHapticsService _haptics;
     readonly AndroidShareService _share;
+    readonly AndroidDialogService _dialogs;
     readonly AndroidAppActivationService _activation;
     readonly AndroidSystemBarsService _systemBars;
     readonly AndroidPlatformSettings _settings;
@@ -52,6 +53,7 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
         _backButton = new AndroidBackButtonService();
         _haptics = new AndroidHapticsService(this, activity);
         _share = new AndroidShareService(activity, _dispatcher);
+        _dialogs = new AndroidDialogService(activity, _dispatcher);
         _activation = new AndroidAppActivationService(activity);
         _systemBars = new AndroidSystemBarsService(activity);
         _settings = new AndroidPlatformSettings(activity);
@@ -83,6 +85,7 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
         if (typeof(T) == typeof(IBackButtonService)) return _backButton as T;
         if (typeof(T) == typeof(IHapticsService)) return _haptics as T;
         if (typeof(T) == typeof(IShareService)) return _share as T;
+        if (typeof(T) == typeof(DialogService)) return _dialogs as T;
         if (typeof(T) == typeof(IAppActivationService)) return _activation as T;
         if (typeof(T) == typeof(ISystemBarsService)) return _systemBars as T;
         if (typeof(T) == typeof(PlatformSettings)) return _settings as T;
@@ -316,6 +319,8 @@ public sealed class AndroidClipboard : Clipboard
     {
         _manager = context.GetSystemService(Context.ClipboardService) as ClipboardManager;
     }
+
+    public override ClipboardFormats SupportedFormats => ClipboardFormats.Text | ClipboardFormats.Html;
 
     public override Task<string?> GetTextAsync()
     {

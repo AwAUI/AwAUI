@@ -126,7 +126,7 @@ public class X11WindowGeometryTests
     }
 }
 
-public class X11LaunchRulesTests
+public class LinuxLaunchRulesTests
 {
     [Theory]
     [InlineData("https://example.com/a?b=c", true)]
@@ -138,25 +138,25 @@ public class X11LaunchRulesTests
     [InlineData("file://remotehost/tmp/x", false)]
     [InlineData("file:///tmp/x", true)]
     public void Uri_schemes_are_restricted(string text, bool expected) =>
-        Assert.Equal(expected, X11LaunchRules.CanLaunch(new Uri(text)));
+        Assert.Equal(expected, LinuxLaunchRules.CanLaunch(new Uri(text)));
 
     [Fact]
     public void Unsafe_paths_are_rejected()
     {
-        Assert.True(X11LaunchRules.IsSafePath("/tmp/a b.txt"));
-        Assert.False(X11LaunchRules.IsSafePath("relative/path"));
-        Assert.False(X11LaunchRules.IsSafePath("/tmp/../etc/passwd"));
-        Assert.False(X11LaunchRules.IsSafePath("/tmp/a\0b"));
-        Assert.False(X11LaunchRules.IsSafePath(""));
-        Assert.False(X11LaunchRules.IsSafePath(null));
+        Assert.True(LinuxLaunchRules.IsSafePath("/tmp/a b.txt"));
+        Assert.False(LinuxLaunchRules.IsSafePath("relative/path"));
+        Assert.False(LinuxLaunchRules.IsSafePath("/tmp/../etc/passwd"));
+        Assert.False(LinuxLaunchRules.IsSafePath("/tmp/a\0b"));
+        Assert.False(LinuxLaunchRules.IsSafePath(""));
+        Assert.False(LinuxLaunchRules.IsSafePath(null));
     }
 
     [Fact]
     public void Posix_quoting_handles_spaces_and_quotes()
     {
-        Assert.Equal("''", X11LaunchRules.QuotePosix(""));
-        Assert.Equal("'a b'", X11LaunchRules.QuotePosix("a b"));
-        Assert.Equal("'a'\\''b'", X11LaunchRules.QuotePosix("a'b"));
+        Assert.Equal("''", LinuxLaunchRules.QuotePosix(""));
+        Assert.Equal("'a b'", LinuxLaunchRules.QuotePosix("a b"));
+        Assert.Equal("'a'\\''b'", LinuxLaunchRules.QuotePosix("a'b"));
     }
 }
 

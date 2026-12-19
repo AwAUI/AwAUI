@@ -191,7 +191,7 @@ public sealed class DevToolsPanel : IDisposable
         if (_disposed) throw new ObjectDisposedException(nameof(DevToolsPanel));
         if (_session is not null) return;
         var window = _platform.CreateWindow(new WindowOptions { Title = _options.Title, Size = _options.Size });
-        var host = new UIHost(window, _backend, _textEngine, _platform.Dispatcher);
+        var host = new UIHost(window, _backend, _textEngine, _platform.Dispatcher) { PlatformBackend = _platform };
         host.AddStyleSheet(s_sheet ??= StyleSheet.Parse(PanelStyles.Css, "AwAUI.DevTools panel"));
         var model = new InspectorModel(Client, _platform.Dispatcher, _targetId, _options.PairingToken)
         {

@@ -28,6 +28,8 @@ public sealed class MacPlatform : PlatformBackend
     MacPlatformSettings? _settings;
     MacTrayIconProvider? _trayIconProvider;
     MacGlobalHotKeyService? _hotKeys;
+    MacDialogService? _dialogs;
+    MacShareService? _share;
     readonly IntPtr _appDelegate;
 
     /// <summary>帧时间戳的原点（主机时间，秒）：OnFrame 收到的是相对平台创建时刻的时间。</summary>
@@ -104,9 +106,16 @@ public sealed class MacPlatform : PlatformBackend
         if (typeof(T) == typeof(PlatformSettings)) return (_settings ??= new MacPlatformSettings(this)) as T;
         if (typeof(T) == typeof(NotificationService)) return Notifications as T;
         if (typeof(T) == typeof(GlobalHotKeyService)) return (_hotKeys ??= new MacGlobalHotKeyService(this)) as T;
+        if (typeof(T) == typeof(DialogService)) return (_dialogs ??= new MacDialogService(this)) as T;
+        if (typeof(T) == typeof(IShareService)) return (_share ??= new MacShareService(this)) as T;
         // 激活 / 首选项 / 安全存储是进程级单例（design/59，D94–D97）
         if (DesktopServices.GetService<T>(this, static appId => new MacSecureStorage(appId)) is { } desktop) return desktop;
-        return Clipboard as T ?? Screens as T ?? StorageProvider as T ?? Launcher as T ?? Notifications as T ?? _dispatcher as T;
+        // 只按类型实例化：不要为无关的查询创建通知中心（UNUserNotificationCenter 在 .app 包外会直接终止进程）
+        if (typeof(T).IsAssignableFrom(typeof(MacClipboard))) return Clipboard as T;
+        if (typeof(T).IsAssignableFrom(typeof(MacScreens))) return Screens as T;
+        if (typeof(T).IsAssignableFrom(typeof(MacStorageProvider))) return StorageProvider as T;
+        if (typeof(T).IsAssignableFrom(typeof(MacLauncher))) return Launcher as T;
+        return _dispatcher as T;
     }
 
     /// <summary>

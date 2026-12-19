@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace AwAUI.Platform;
@@ -43,6 +44,12 @@ public sealed class FilePickerOptions
 
     /// <summary>是否允许多选（打开文件）。</summary>
     public bool AllowMultiple { get; set; }
+
+    /// <summary>
+    /// 对话框所属窗口（必须由同一后端创建）。null 时由平台挑选当前活动窗口；
+    /// 通过 <see cref="PlatformServices.Files"/> 调用时自动填入发起调用的窗口。
+    /// </summary>
+    public WindowImpl? Owner { get; set; }
 }
 
 /// <summary>平台文件句柄。实现方负责把路径与读写流映射到真实文件或浏览器文件对象。</summary>
@@ -89,6 +96,53 @@ public abstract class StorageFolder
 /// </summary>
 public abstract class StorageProvider
 {
+    /// <summary>平台是否真正提供文件选择器；<see cref="PlatformServices"/> 在平台缺失时返回的占位实现为 false。</summary>
+    public virtual bool IsSupported => true;
+
+    /// <summary>支持的选择器操作。默认全部支持；只能打开单个文件或不能选目录的平台应覆盖。</summary>
+    public virtual FilePickerCapabilities Capabilities => FilePickerCapabilities.All;
+
+    /// <summary>
+    /// 打开文件并返回区分「完成 / 取消 / 不支持 / 失败」的结果。取消令牌触发时抛出 <see cref="OperationCanceledException"/>
+    /// （平台对话框本身可能仍然显示，直到用户关闭）。
+    /// </summary>
+    public virtual Task<PickerResult<IReadOnlyList<StorageFile>>> PickFilesAsync(FilePickerOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        // 不支持多选的平台仍可打开单个文件：AllowMultiple 只是偏好
+        return RunPicker(FilePickerCapabilities.OpenFile, () => OpenFilesAsync(options), files => files is { Count: > 0 }, cancellationToken);
+    }
+
+    /// <summary>选择保存位置；语义同 <see cref="PickFilesAsync"/>。</summary>
+    public virtual Task<PickerResult<StorageFile>> PickSaveFileAsync(FilePickerOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return RunPicker<StorageFile>(FilePickerCapabilities.SaveFile, async () => (await SaveFileAsync(options).ConfigureAwait(false))!, file => file is not null, cancellationToken);
+    }
+
+    /// <summary>选择目录；语义同 <see cref="PickFilesAsync"/>。</summary>
+    public virtual Task<PickerResult<StorageFolder>> PickFolderAsync(FilePickerOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return RunPicker<StorageFolder>(FilePickerCapabilities.OpenFolder, async () => (await OpenFolderAsync(options).ConfigureAwait(false))!, folder => folder is not null, cancellationToken);
+    }
+
+    async Task<PickerResult<T>> RunPicker<T>(FilePickerCapabilities required, Func<Task<T>> show, Func<T, bool> hasValue, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsSupported || (Capabilities & required) != required) return PickerResult<T>.Unsupported();
+        try
+        {
+            var task = show();
+            var value = cancellationToken.CanBeCanceled ? await task.WaitAsync(cancellationToken).ConfigureAwait(false) : await task.ConfigureAwait(false);
+            return hasValue(value) ? PickerResult<T>.Ok(value) : PickerResult<T>.Cancelled();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) { return PickerResult<T>.Cancelled(); }
+        catch (Exception e) when (e is NotSupportedException or PlatformNotSupportedException) { return PickerResult<T>.Unsupported(); }
+        catch (Exception e) when (e is not OutOfMemoryException) { return PickerResult<T>.Failed(e); }
+    }
+
     /// <summary>打开一个或多个文件。用户取消时返回空列表。</summary>
     public abstract Task<IReadOnlyList<StorageFile>> OpenFilesAsync(FilePickerOptions options);
 

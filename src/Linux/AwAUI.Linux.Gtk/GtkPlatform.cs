@@ -89,6 +89,7 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
     LinuxStorageProvider? _storageProvider;
     LinuxDBusNotificationService? _notifications;
     GlobalHotKeyService? _hotKeys;
+    LinuxDialogService? _dialogs;
     volatile bool _exit;
     bool _disposed;
 
@@ -129,9 +130,11 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
             return StorageProvider as T;
         if (typeof(T) == typeof(NotificationService))
             return Notifications as T;
-        // GTK 宿主主要用于 Wayland（也可能跑在 X11 上，但不直接持有 Xlib 连接）：全局快捷键安全降级为不支持（design/59 D95）
+        // GTK 宿主主要用于 Wayland（也可能跑在 X11 上，但不直接持有 Xlib 连接）：全局快捷键经 portal GlobalShortcuts（design/59 D95）
         if (typeof(T) == typeof(GlobalHotKeyService))
-            return (T)(object)(_hotKeys ??= new LinuxUnsupportedGlobalHotKeyService());
+            return (T)(object)(_hotKeys ??= new LinuxPortalGlobalHotKeyService(_dispatcher));
+        if (typeof(T) == typeof(DialogService))
+            return (T)(object)(_dialogs ??= new LinuxDialogService());
         // 激活 / 首选项 / 安全存储是进程级单例；Linux 安全存储默认为 0600 用户隔离文件（design/59，D94–D97）
         return DesktopServices.GetService<T>(this);
     }
@@ -179,6 +182,8 @@ public sealed unsafe class GtkPlatform : PlatformBackend, IDisposable
         _windows.Clear();
         _trayProvider?.Dispose();
         _trayProvider = null;
+        _hotKeys?.Dispose();
+        _hotKeys = null;
         _storageProvider?.Dispose();
         _notifications?.Dispose();
         _notifications = null;

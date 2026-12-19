@@ -24,6 +24,9 @@ public sealed class SingleViewApplicationLifetime : ApplicationLifetime
 {
     readonly WindowImpl _window;
     readonly PlatformBackend _platform;
+
+    /// <inheritdoc />
+    public override PlatformBackend? PlatformBackend => _platform;
     readonly RenderBackend _renderer;
     readonly TextEngine _textEngine;
     UIHost? _host;
@@ -84,7 +87,7 @@ public sealed class SingleViewApplicationLifetime : ApplicationLifetime
             application.OnFrameworkInitializationCompleted();
             RaiseStartup(new StartupEventArgs(Args));
 
-            var host = new UIHost(_window, _renderer, _textEngine, _platform.Dispatcher, _platform.GetService<PlatformSettings>());
+            var host = new UIHost(_window, _renderer, _textEngine, _platform.Dispatcher, _platform.GetService<PlatformSettings>()) { PlatformBackend = _platform };
             _host = host;
 
             foreach (var sheet in application.Styles)

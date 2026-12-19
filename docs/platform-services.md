@@ -1,98 +1,170 @@
 # 平台服务参考
 
-AwAUI 把文件选择器、剪贴板、打开链接、通知等系统能力封装成平台无关的抽象类（`AwAUI.Platform` 程序集），
-每个平台后端提供自己的实现。应用代码只面向这些抽象类编程。
+AwAUI 把文件选择器、剪贴板、打开链接、通知、消息框等系统能力封装成平台无关的抽象类（`AwAUI.Platform` 程序集），
+每个平台后端提供自己的实现。应用代码通过一个统一入口 `PlatformServices` 使用它们。
 
-> 本页描述当前代码的实际状态。获取方式在后续版本会收敛到统一入口（见架构评审报告第 3 阶段），届时这里会同步更新。
+## 统一入口 `Platform`
 
-## 从哪里拿到服务
+| 位置 | 写法 | 对话框挂在 |
+|---|---|---|
+| 组件里（`.awaui` 或 C# 组件） | `Platform.Clipboard` | 组件所在窗口 |
+| 持有 `Window` 时 | `window.Platform.Files` | 该窗口 |
+| 应用级 | `Application.Current!.Platform.Launcher` | 当前活动窗口（没有时为主窗口） |
+| DI（`UseHosting`） | 构造函数注入 `Clipboard`、`StorageProvider`、`DialogService`、`PlatformServices`…… | 当前活动窗口 |
+| 低层宿主 | `host.Platform`（`UIHost`） | 该宿主的窗口 |
 
-优先从**窗口**取：窗口级实例会把对话框挂到正确的父窗口上。
+规则：
 
-| 位置 | 写法 |
-|---|---|
-| 组件里（`.awaui` 或 C# 组件） | `Root?.StorageProvider`、`Root?.Launcher`；其他服务用 `Root?.Host?.Window.Clipboard` 等 |
-| 持有 `Window` 时 | `window.StorageProvider`、`window.Launcher`、`window.Notifications`、`window.Screens`、`window.MenuBar`、`window.PlatformSettings` |
-| 持有平台后端时 | `platform.Clipboard`、`platform.StorageProvider`、`platform.Launcher`、`platform.Notifications`、`platform.Screens`，或 `platform.GetService<T>()` |
-| 应用级存储 | `DesktopServices.Preferences`、`DesktopServices.SecureStorage`、`DesktopServices.Activation` |
+- **属性永不为 `null`。** 平台没有实现时返回占位实现，`IsSupported` 为 `false`，调用返回 `false` / `null` /
+  `PickerStatus.Unsupported` / `MessageBoxResult.Unsupported`，不抛异常。
+- **解析顺序固定**：窗口级实现 → 平台后端 → 进程级桌面服务。macOS 的应用级菜单栏、移动端的通知这类「只在后端提供」的服务从窗口也能拿到。
+- **owner 自动绑定**：从窗口或组件取得的 `Files` / `Dialogs` 会把发起调用的窗口填入 `FilePickerOptions.Owner` / `MessageBoxOptions.Owner`（已显式指定时不覆盖）。
+- **扩展点**：`Platform.Get<T>()` 按同样的顺序解析任意可选服务或窗口特性（例如 `IAppearancePreference`、`IAppActivationService`），取代过去的 `GetService` / `GetFeature` 两条通道。
 
-所有服务属性都可能返回 `null`，表示当前平台没有实现。调用前要判空。
+| 属性 | 类型 | 说明 |
+|---|---|---|
+| `Clipboard` | `Clipboard` | 文本、HTML、图片、文件、自定义格式 |
+| `Files` | `StorageProvider` | 打开 / 保存 / 选择目录 |
+| `Launcher` | `Launcher` | 打开 URI、文件、目录；在文件管理器中显示 |
+| `Notifications` | `NotificationService` | 系统通知 |
+| `Dialogs` | `DialogService` | 原生消息框与确认框 |
+| `Paths` | `AppPaths` | 按应用标识分目录的数据、缓存、配置、临时目录 |
+| `Screens` | `Screens` | 显示器 |
+| `HotKeys` | `GlobalHotKeyService` | 全局快捷键 |
+| `Tray` | `TrayIconProvider` | 托盘图标 |
+| `MenuBar` | `NativeMenuBar` | 原生菜单栏 |
+| `Preferences` | `PreferencesStore` | 键值首选项（无平台实现时退回进程内存，不持久化） |
+| `SecureStorage` | `SecureStorage` | 钥匙串 / 凭据管理器 |
+| `Share` | `IShareService` | 系统分享面板 |
+| `Haptics` | `IHapticsService` | 触觉反馈（移动端） |
+| `Settings` | `PlatformSettings?` | 系统外观与输入设置快照（唯一可为 `null` 的属性） |
 
-## 文件选择器 `StorageProvider`
+`Window.StorageProvider`、`Window.Launcher`、`Window.Notifications`、`Window.MenuBar`、`UIRoot.StorageProvider`、`UIRoot.Launcher`
+已标记为 `[Obsolete]`，转发到 `Platform`。`PlatformBackend` / `WindowImpl` 上的同名成员是后端 SPI，保留不变。
+
+## 文件选择器 `Platform.Files`
 
 ```csharp
-var storage = Root?.StorageProvider;
-if (storage is null) return;
-
 var options = new FilePickerOptions { Title = "打开文档", AllowMultiple = true };
 var text = new FilePickerFileType("文本文件");
 text.Patterns.Add("*.txt");
 text.Patterns.Add("*.md");
 options.FileTypes.Add(text);
 
-IReadOnlyList<StorageFile> files = await storage.OpenFilesAsync(options);
-foreach (var file in files)
+var result = await Platform.Files.PickFilesAsync(options, cancellationToken);
+switch (result.Status)
 {
-    await using var stream = await file.OpenReadAsync();
-    // ...
+    case PickerStatus.Ok:
+        foreach (var file in result.Value!)
+        {
+            await using var stream = await file.OpenReadAsync();
+            // ...
+        }
+        break;
+    case PickerStatus.Cancelled: break;
+    case PickerStatus.Unsupported: ShowHint("当前桌面环境没有文件选择器"); break;
+    case PickerStatus.Failed: Log(result.Error); break;
 }
 
-StorageFile? target = await storage.SaveFileAsync(new FilePickerOptions { SuggestedFileName = "note.md" });
-StorageFolder? folder = await storage.OpenFolderAsync(new FilePickerOptions { Title = "选择文件夹" });
+var save = await Platform.Files.PickSaveFileAsync(new FilePickerOptions { SuggestedFileName = "note.md" });
+var folder = await Platform.Files.PickFolderAsync(new FilePickerOptions { Title = "选择文件夹" });
 ```
 
-- 用户取消时 `OpenFilesAsync` 返回空列表，`SaveFileAsync` / `OpenFolderAsync` 返回 `null`。
-- 在部分平台上 `await` 之后不在 UI 线程（结果在线程池上完成），更新界面前请通过窗口的调度器切回 UI 线程。
-- Linux 依次尝试 xdg-desktop-portal、zenity、kdialog；三者都不可用时返回空结果，不会抛异常。
+- `Pick*Async` 区分「完成 / 取消 / 不支持 / 失败」。旧的 `OpenFilesAsync` / `SaveFileAsync` / `OpenFolderAsync` 仍可用，取消时返回空列表或 `null`。
+- `Files.Capabilities` 说明能否多选、保存、选目录；缺少某项能力时对应调用返回 `Unsupported`。
+- 取消令牌触发时抛出 `OperationCanceledException`；系统对话框本身可能仍显示到用户关闭为止。
+- 在部分平台上 `await` 之后不在 UI 线程，更新界面前请切回 UI 线程。
 
-## 剪贴板 `Clipboard`
+## 剪贴板 `Platform.Clipboard`
 
 ```csharp
-var clipboard = Root?.Host?.Window.Clipboard;
-if (clipboard is not null)
-{
-    await clipboard.SetTextAsync("Hello");
-    string? text = await clipboard.GetTextAsync();
-}
+await Platform.Clipboard.SetTextAsync("Hello");
+string? text = await Platform.Clipboard.GetTextAsync();
+
+// 应用自定义格式（可同时附带纯文本，供其他程序粘贴）
+if (Platform.Clipboard.SupportedFormats.HasFlag(ClipboardFormats.Custom))
+    await Platform.Clipboard.SetDataAsync("application/x-myapp-node", bytes, text: plain);
+byte[]? data = await Platform.Clipboard.GetDataAsync("application/x-myapp-node");
 ```
 
-文本是所有平台都支持的格式。`GetHtmlAsync` / `SetHtmlAsync`、`GetImageAsync` / `SetImageAsync`、`GetFilesAsync` / `SetFilesAsync`
-在不支持的平台上返回 `null` / `false`。
+`SupportedFormats` 声明支持的格式。HTML、图片、文件与自定义格式在不支持的平台上返回 `null` / `false`。
 
-## 打开链接与文件 `Launcher`
+## 打开链接与文件 `Platform.Launcher`
 
 ```csharp
-if (Root?.Launcher is { } launcher)
-    await launcher.LaunchUriAsync(new Uri("https://example.com"));
+await Platform.Launcher.LaunchUriAsync(new Uri("https://example.com"));
+await Platform.Launcher.RevealAsync(path);   // 在资源管理器 / Finder / 文件管理器中选中
 ```
 
-`LaunchFileAsync` / `LaunchFolderAsync` 用系统默认程序打开文件或文件夹。
-
-## 通知 `NotificationService`
+## 消息框 `Platform.Dialogs`
 
 ```csharp
-if (window.Notifications is { } notifications
-    && await notifications.RequestPermissionAsync() == NotificationPermission.Granted)
-{
+bool delete = await Platform.Dialogs.ConfirmAsync("删除 3 个文件？", "此操作不可撤销",
+    confirm: "删除", cancel: "取消", destructive: true);
+await Platform.Dialogs.ShowMessageAsync("导出完成", kind: MessageBoxKind.Info);
+```
+
+需要更多控制时用 `ShowAsync(new MessageBoxOptions { Buttons = MessageBoxButtons.YesNoCancel, ... })`，结果为 `MessageBoxResult`。
+
+## 应用目录 `Platform.Paths`
+
+```csharp
+string data = Platform.Paths.AppData;   // %APPDATA%\id、~/Library/Application Support/id、$XDG_DATA_HOME/id
+string cache = Platform.Paths.Cache;
+string config = Platform.Paths.Config;  // 默认首选项文件所在目录
+```
+
+目录名来自 `DesktopServices.AppId`（默认是入口程序集名），首次访问时创建。
+
+## 通知 `Platform.Notifications`
+
+```csharp
+var notifications = Platform.Notifications;
+if (notifications.IsSupported && await notifications.RequestPermissionAsync() == NotificationPermission.Granted)
     await notifications.ShowAsync(new NotificationRequest { Title = "完成", Body = "导出已完成" });
-}
 ```
+
+## 依赖注入
+
+`UseHosting(...)` 构建的内置容器默认注册上表中的全部服务（`AwAuiHostBuilder.RegisterPlatformServices`，默认 `true`）；
+自行注册的同类型服务优先。使用外部容器时调用 `services.AddPlatformServices()`（内置容器）或按同样方式以
+`_ => Application.Current!.Platform.Clipboard` 注册。`UseHosting` / `UseServiceProvider` 对所有平台的构建器
+（`AwAppBuilder`、`BrowserAppBuilder`、`IosAppBuilder`、`AndroidAppBuilder`、`OhosAppBuilder`）都可用。
 
 ## 各平台支持情况
 
-✅ 已实现，— 当前返回 `null`。
+✅ 已实现；— 未实现，属性返回 `IsSupported == false` 的占位服务（调用返回 `null` / `false` / `Unsupported`，不抛异常）。
 
-| 服务 | Windows | macOS | Linux X11 | Linux Wayland | Linux GTK 宿主 | Browser |
-|---|---|---|---|---|---|---|
-| `Clipboard` | ✅ | ✅ | ✅ | ✅（仅文本） | — | ✅ |
-| `StorageProvider` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `Launcher` | ✅ | ✅ | ✅ | — | — | ✅ |
-| `NotificationService` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `Screens` | ✅ | ✅ | ✅ | ✅ | — | ✅ |
-| `PlatformSettings` | ✅ | ✅ | — | — | — | ✅ |
-| `TrayIconProvider` | ✅ | ✅ | ✅ | ✅ | ✅ | — |
-| `GlobalHotKeyService` | ✅ | ✅ | ✅（Linux 上不支持注册） | ✅（同左） | ✅（同左） | — |
+| 服务 | Windows | macOS | Linux X11 | Linux Wayland | Linux GTK 宿主 | Browser | iOS / Android / HarmonyOS |
+|---|---|---|---|---|---|---|---|
+| `Clipboard` 文本 / HTML | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
+| `Clipboard` 图片 | ✅ | ✅ | ✅ | — | — | ✅ | — |
+| `Clipboard` 文件 | ✅ | ✅ | ✅ | — | — | — | — |
+| `Clipboard` 自定义格式 | ✅ | ✅ | ✅ | ✅ | — | — | — |
+| `StorageProvider` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `Launcher` | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
+| `Launcher.RevealAsync` | ✅ 资源管理器选中 | ✅ Finder 选中 | ✅ FileManager1，退回打开父目录 | ✅（同左） | — | — | — |
+| `DialogService` | ✅ MessageBox | ✅ NSAlert（有窗口时为 sheet） | ✅ zenity / kdialog | ✅（同左） | ✅（同左） | ✅ alert / confirm | ✅ iOS UIAlertController、Android AlertDialog；HarmonyOS — |
+| `NotificationService` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `Screens` | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
+| `PlatformSettings` | ✅ | ✅ | ✅ XSETTINGS | ✅ portal Settings（含变更事件） | — | ✅ | ✅ |
+| `TrayIconProvider` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — |
+| `GlobalHotKeyService` | ✅ | ✅ | ✅ XGrabKey | ✅ portal GlobalShortcuts | ✅ portal GlobalShortcuts | — | — |
+| `AppPaths` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅（虚拟文件系统） | ✅ |
+| `IShareService`（`Platform.Share`） | ✅ DataTransferManager（文本、链接） | ✅ NSSharingServicePicker | — | — | — | ✅ Web Share（文本、链接） | ✅ |
 
-Linux 在 Wayland 可用时默认使用 Wayland 后端；合成器不提供服务端窗口装饰（例如 GNOME）且有 XWayland 时回退到 X11。用 `AWAUI_LINUX_BACKEND=wayland` 或 `x11` 显式指定。GTK 宿主只在 Wayland 上承载 WebKitGTK 等原生控件时使用。
+说明：
+
+- **Wayland**：剪贴板按 MIME 收发（文本、`text/html` 与任意自定义 MIME）；`Launcher` 先用 `xdg-open`，非文件 URI 失败时退回
+  portal `OpenURI`；光标用 `wp_cursor_shape_v1`（合成器不支持时保持默认箭头）；外观设置通过 portal `Settings` 读取并订阅
+  `SettingChanged`（深色模式、强调色、高对比度、动画开关）。设置 `AWAUI_NO_PORTAL=1` 可跳过 portal。
+- **全局快捷键（Wayland / GTK）**：portal 会弹出由桌面环境控制的授权对话框；用户拒绝或桌面不实现 GlobalShortcuts 时注册失败。
+- **Linux 消息框**依赖 `zenity` 或 `kdialog`（KDE 会话优先 kdialog）；两者都没有时 `IsSupported == false`。
+- **自定义剪贴板格式**：格式名在 Windows 上是注册的剪贴板格式名，在 macOS 上是 UTI / pasteboard 类型，在 X11 / Wayland 上是
+  目标原子 / MIME 类型；建议统一用 `application/x-<应用>-<类型>` 形式。
+- **移动端消息框**：iOS 用 `UIAlertController`，Android 用 `AlertDialog`（默认按钮文字取系统本地化字符串；返回键或点外部关闭时，有取消按钮记为 `Cancel`，否则为 `None`）。HarmonyOS 需要 ArkTS 宿主侧配合，暂未实现，`IsSupported` 为 false。
+- **桌面分享**：macOS 在当前窗口顶部弹出系统分享菜单；Windows 10+ 在活动窗口上打开系统分享面板（WinRT `DataTransferManager`），只分享文本与链接，附带的文件会被忽略，只有文件时返回 false；没有标题时依次取链接主机名、正文第一行。Linux 没有对应的 portal，`Platform.Share.IsSupported` 为 false。浏览器的 Web Share 需要安全上下文和用户手势。
+
+Linux 在 Wayland 可用时默认使用 Wayland 后端；合成器不提供服务端窗口装饰（例如 GNOME）且有 XWayland 时回退到 X11。用 `AWAUI_LINUX_BACKEND=wayland` 或 `x11` 显式指定。GTK 后端的定位是**嵌入宿主**，不是第三个通用 Linux 后端：只在 Wayland 上需要承载 WebKitGTK 等 GTK 原生控件时使用（`UseWebView()` 检测到 Wayland 会自动切换，`AWAUI_LINUX_BACKEND` 显式指定时不切换），也可以用 `UsePlatform(new GtkPlatform())` 手动选择。它与 Wayland / X11 共用 Linux 共享层的文件选择、通知、托盘、全局快捷键（portal）与消息框，但不提供剪贴板、Launcher、屏幕信息和系统设置。新能力优先加在 Wayland / X11 与共享层上，GTK 只补嵌入所需的部分。
 
 `NotificationRequest`、`NotificationPermission` 等类型的完整成员见 `src/AwAUI.Platform/Notifications.cs`。

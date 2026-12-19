@@ -149,7 +149,7 @@ public class DesktopHostingTests
     }
 
     [Fact]
-    public void Plain_Run_falls_back_to_attaching_on_first_window_and_stopping_on_exit()
+    public void Plain_Run_attaches_before_initialize_and_stops_on_exit()
     {
         var log = new Log();
         Repository? repository = null;
@@ -161,17 +161,60 @@ public class DesktopHostingTests
                 .AddHostedService(_ => new Recording(log)))
             .RunApplication(app);
 
-        // 未经 RunHosted：Initialize 时还拿不到容器；首个窗口在挂载内容前触发 ConfigureHost，因此托管启动与首次构建均已可用
+        // 未经 RunHosted：ConfigureApplication 在 Initialize 之前附加容器并启动托管服务，退出时停止
         Assert.Equal(new[]
         {
-            "initialize missing",
             "hosted start",
+            "initialize resolved",
             "content resolved",
             "handler resolved",
             "hosted stop",
             "exit",
         }, log.Items);
         Assert.True(repository!.Disposed);
+    }
+
+    sealed class ClipboardViewModel(Clipboard clipboard, StorageProvider files, DialogService dialogs, PlatformServices platform)
+    {
+        public Clipboard Clipboard { get; } = clipboard;
+        public StorageProvider Files { get; } = files;
+        public DialogService Dialogs { get; } = dialogs;
+        public PlatformServices Platform { get; } = platform;
+    }
+
+    [Fact]
+    public void Built_in_container_injects_platform_services_into_view_models()
+    {
+        var platform = new HeadlessPlatform();
+        ClipboardViewModel? resolved = null;
+        var app = new TestApp(new Log());
+        AwAppBuilder.Create()
+            .UsePlatform(platform)
+            .UseSoftwareRenderer()
+            .UseTextEngine(new TestTextEngine())
+            .UseHosting(h => h.ConfigureServices(s => s.AddTransient(sp => new ClipboardViewModel(
+                (Clipboard)sp.GetService(typeof(Clipboard))!,
+                (StorageProvider)sp.GetService(typeof(StorageProvider))!,
+                (DialogService)sp.GetService(typeof(DialogService))!,
+                (PlatformServices)sp.GetService(typeof(PlatformServices))!))))
+            .ConfigureHost(host => resolved ??= (ClipboardViewModel?)Application.Current!.GetServiceProvider().GetService(typeof(ClipboardViewModel)))
+            .RunApplication(app);
+
+        Assert.NotNull(resolved);
+        Assert.Same(platform.Clipboard, resolved!.Clipboard);
+        Assert.True(resolved.Files.IsSupported);
+        Assert.True(resolved.Dialogs.IsSupported);
+        Assert.Same(platform, resolved.Platform.Backend);
+    }
+
+    [Fact]
+    public void User_registrations_override_platform_defaults()
+    {
+        var custom = new HeadlessClipboard();
+        using var host = new AwAuiHostBuilder().ConfigureServices(s => s.AddSingleton<Clipboard>(custom)).Build();
+        Assert.Same(custom, host.Services.GetService(typeof(Clipboard)));
+        // 应用未运行：其他平台服务为占位实现，但不为 null
+        Assert.False(((Launcher)host.Services.GetService(typeof(Launcher))!).IsSupported);
     }
 
     [Fact]

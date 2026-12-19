@@ -34,7 +34,7 @@ namespace AwAUI.Desktop;
 /// <para>构建器是单次使用的：<see cref="Run{TApp}(string[])"/> 返回后释放它自己创建的渲染后端；外部通过
 /// <see cref="UseRenderer"/> 传入的后端仍由调用方负责释放。</para>
 /// </summary>
-public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>
+public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
 {
     ShutdownMode _shutdownMode = ShutdownMode.OnLastWindowClose;
     PlatformBackend? _platform;

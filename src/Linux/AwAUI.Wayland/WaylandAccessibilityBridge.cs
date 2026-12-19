@@ -1,662 +1,13 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Text;
+using System.Threading;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 using AwAUI.Threading;
 
 namespace AwAUI.Wayland;
-
-/// <summary>
-/// Stable reversible AT-SPI2 object path encoding: <c>/org/a11y/atspi/accessible/root</c> for the root node
-/// and <c>/org/a11y/atspi/accessible/n&lt;encoded&gt;</c> for descendant nodes.
-/// </summary>
-internal static class WaylandAccessibilityPaths
-{
-    public const string Prefix = "/org/a11y/atspi/accessible/";
-    public const string Root = "/org/a11y/atspi/accessible/root";
-    const char NodeMarker = 'n';
-
-    public static string ForNode(string? id, string? rootId)
-    {
-        if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(rootId)
-            && string.Equals(id, rootId, StringComparison.Ordinal))
-            return Root;
-        return Prefix + NodeMarker + EncodeId(id ?? "");
-    }
-
-    public static string EncodeId(string id)
-    {
-        if (id is null) throw new ArgumentNullException(nameof(id));
-        if (id.Length == 0) return "_";
-        byte[] bytes = Encoding.UTF8.GetBytes(id);
-        var sb = new StringBuilder(bytes.Length);
-        for (int i = 0; i < bytes.Length; i++)
-        {
-            byte b = bytes[i];
-            if ((b >= (byte)'a' && b <= (byte)'z') || (b >= (byte)'A' && b <= (byte)'Z') || (b >= (byte)'0' && b <= (byte)'9'))
-            {
-                sb.Append((char)b);
-            }
-            else
-            {
-                sb.Append('_');
-                sb.Append("0123456789abcdef"[b >> 4]);
-                sb.Append("0123456789abcdef"[b & 0xF]);
-            }
-        }
-        return sb.ToString();
-    }
-
-    public static bool TryDecodeId(string encoded, out string? id)
-    {
-        id = null;
-        if (string.IsNullOrEmpty(encoded)) return false;
-        if (encoded == "_") { id = ""; return true; }
-        var bytes = new List<byte>(encoded.Length);
-        for (int i = 0; i < encoded.Length; i++)
-        {
-            char c = encoded[i];
-            if (c == '_')
-            {
-                if (i + 2 >= encoded.Length) return false;
-                int hi = HexValue(encoded[i + 1]);
-                int lo = HexValue(encoded[i + 2]);
-                if (hi < 0 || lo < 0) return false;
-                bytes.Add((byte)((hi << 4) | lo));
-                i += 2;
-            }
-            else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
-            {
-                bytes.Add((byte)c);
-            }
-            else
-            {
-                return false;
-            }
-        }
-        id = Encoding.UTF8.GetString(bytes.ToArray());
-        return true;
-    }
-
-    public static bool TryGetNodeId(string path, string? rootId, out string? id)
-    {
-        id = null;
-        if (string.IsNullOrEmpty(path)) return false;
-        if (string.Equals(path, Root, StringComparison.Ordinal))
-        {
-            id = rootId;
-            return rootId is not null;
-        }
-        if (!path.StartsWith(Prefix, StringComparison.Ordinal)) return false;
-        string segment = path.Substring(Prefix.Length);
-        if (segment.Length < 2 || segment[0] != NodeMarker) return false;
-        return TryDecodeId(segment.Substring(1), out id);
-    }
-
-    static int HexValue(char c)
-    {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    }
-}
-
-internal static class WaylandAccessibilityStates
-{
-    public const int Active = 1;
-    public const int Armed = 2;
-    public const int Busy = 3;
-    public const int Checked = 4;
-    public const int Collapsed = 5;
-    public const int Defunct = 6;
-    public const int Editable = 7;
-    public const int Enabled = 8;
-    public const int Expandable = 9;
-    public const int Expanded = 10;
-    public const int Focusable = 11;
-    public const int Focused = 12;
-    public const int HasTooltip = 13;
-    public const int Horizontal = 14;
-    public const int Iconified = 15;
-    public const int Modal = 16;
-    public const int MultiLine = 17;
-    public const int Multiselectable = 18;
-    public const int Opaque = 19;
-    public const int Pressed = 20;
-    public const int Resizable = 21;
-    public const int Selectable = 22;
-    public const int Selected = 23;
-    public const int Sensitive = 24;
-    public const int Showing = 25;
-    public const int SingleLine = 26;
-    public const int Stale = 27;
-    public const int Transient = 28;
-    public const int Vertical = 29;
-    public const int Visible = 30;
-    public const int ManagesDescendants = 31;
-    public const int Indeterminate = 32;
-    public const int Required = 33;
-    public const int Truncated = 34;
-    public const int Animated = 35;
-    public const int InvalidEntry = 36;
-    public const int SupportsAutocompletion = 37;
-    public const int SelectableText = 38;
-    public const int IsDefault = 39;
-    public const int Visited = 40;
-    public const int Checkable = 41;
-    public const int HasPopup = 42;
-    public const int ReadOnly = 43;
-
-    static readonly string[] s_names =
-    {
-        "invalid", "active", "armed", "busy", "checked", "collapsed", "defunct", "editable",
-        "enabled", "expandable", "expanded", "focusable", "focused", "has tooltip",
-        "horizontal", "iconified", "modal", "multi line", "multiselectable", "opaque", "pressed",
-        "resizable", "selectable", "selected", "sensitive", "showing", "single line", "stale",
-        "transient", "vertical", "visible", "manages descendants", "indeterminate", "required",
-        "truncated", "animated", "invalid entry", "supports autocompletion", "selectable text",
-        "is default", "visited", "checkable", "has popup", "read only",
-    };
-
-    public static string Name(int bit) => bit >= 0 && bit < s_names.Length ? s_names[bit] : "invalid";
-    public static int Count => s_names.Length;
-}
-
-internal struct WaylandAccessibilityStateSet : IEquatable<WaylandAccessibilityStateSet>
-{
-    public uint Lo;
-    public uint Hi;
-
-    public bool IsSet(int bit)
-    {
-        if (bit < 0 || bit >= 64) return false;
-        return bit < 32 ? (Lo & (1u << bit)) != 0 : (Hi & (1u << (bit - 32))) != 0;
-    }
-
-    public void Set(int bit, bool value = true)
-    {
-        if (bit < 0 || bit >= 64) return;
-        if (bit < 32)
-        {
-            if (value) Lo |= 1u << bit;
-            else Lo &= ~(1u << bit);
-        }
-        else
-        {
-            if (value) Hi |= 1u << (bit - 32);
-            else Hi &= ~(1u << (bit - 32));
-        }
-    }
-
-    public bool Equals(WaylandAccessibilityStateSet other) => Lo == other.Lo && Hi == other.Hi;
-    public override bool Equals(object? obj) => obj is WaylandAccessibilityStateSet other && Equals(other);
-    public override int GetHashCode() => unchecked((int)(Lo ^ (Hi * 31)));
-}
-
-internal static class WaylandAccessibilityRoles
-{
-    public const int Invalid = 0;
-    public const int Alert = 2;
-    public const int CheckBox = 7;
-    public const int CheckMenuItem = 8;
-    public const int ColumnHeader = 10;
-    public const int ComboBox = 11;
-    public const int Dialog = 16;
-    public const int Frame = 23;
-    public const int Image = 27;
-    public const int Label = 29;
-    public const int List = 31;
-    public const int ListItem = 32;
-    public const int Menu = 33;
-    public const int MenuBar = 34;
-    public const int MenuItem = 35;
-    public const int PageTab = 37;
-    public const int PageTabList = 38;
-    public const int Panel = 39;
-    public const int ProgressBar = 42;
-    public const int PushButton = 43;
-    public const int RadioButton = 44;
-    public const int RadioMenuItem = 45;
-    public const int RowHeader = 47;
-    public const int ScrollBar = 48;
-    public const int Separator = 50;
-    public const int Slider = 51;
-    public const int SpinButton = 52;
-    public const int StatusBar = 54;
-    public const int Table = 55;
-    public const int TableCell = 56;
-    public const int Text = 61;
-    public const int ToggleButton = 62;
-    public const int ToolBar = 63;
-    public const int ToolTip = 64;
-    public const int Tree = 65;
-    public const int TreeTable = 66;
-    public const int Unknown = 67;
-    public const int Window = 69;
-    public const int DocumentFrame = 82;
-    public const int Heading = 83;
-    public const int Form = 87;
-    public const int Link = 88;
-    public const int TableRow = 90;
-    public const int TreeItem = 91;
-    public const int Landmark = 110;
-    public const int Log = 111;
-    public const int Marquee = 112;
-    public const int Timer = 115;
-    public const int Static = 116;
-
-    static readonly string[] s_names =
-    {
-        "invalid", "accelerator label", "alert", "animation", "arrow", "calendar", "canvas", "check box",
-        "check menu item", "color chooser", "column header", "combo box", "date editor", "desktop icon",
-        "desktop frame", "dial", "dialog", "directory pane", "drawing area", "file chooser", "filler",
-        "focus traversable", "font chooser", "frame", "glass pane", "html container", "icon", "image",
-        "internal frame", "label", "layered pane", "list", "list item", "menu", "menu bar", "menu item",
-        "option pane", "page tab", "page tab list", "panel", "password text", "popup menu", "progress bar",
-        "push button", "radio button", "radio menu item", "root pane", "row header", "scroll bar",
-        "scroll pane", "separator", "slider", "spin button", "split pane", "status bar", "table",
-        "table cell", "table column header", "table row header", "tearoff menu item", "terminal", "text",
-        "toggle button", "tool bar", "tool tip", "tree", "tree table", "unknown", "viewport", "window",
-        "extended", "header", "footer", "paragraph", "ruler", "application", "autocomplete", "editbar",
-        "embedded", "entry", "chart", "caption", "document frame", "heading", "page", "section",
-        "redundant object", "form", "link", "input method window", "table row", "tree item",
-        "document spreadsheet", "document presentation", "document text", "document web",
-        "document email", "comment", "list box", "grouping", "image map", "notification", "info bar",
-        "level bar", "title bar", "block quote", "audio", "video", "definition", "article", "landmark",
-        "log", "marquee", "math", "rating", "timer", "static",
-    };
-
-    public static string Name(int role) => role >= 0 && role < s_names.Length ? s_names[role] : "unknown";
-}
-
-internal static class WaylandAccessibilityInterfaces
-{
-    public const string Accessible = "org.a11y.atspi.Accessible";
-    public const string Application = "org.a11y.atspi.Application";
-    public const string Component = "org.a11y.atspi.Component";
-    public const string Action = "org.a11y.atspi.Action";
-    public const string Value = "org.a11y.atspi.Value";
-    public const string Text = "org.a11y.atspi.Text";
-    public const string EditableText = "org.a11y.atspi.EditableText";
-    public const string Properties = "org.freedesktop.DBus.Properties";
-    public const string Introspectable = "org.freedesktop.DBus.Introspectable";
-    public const string Peer = "org.freedesktop.DBus.Peer";
-    public const string Registry = "org.a11y.atspi.Registry";
-    public const string Socket = "org.a11y.atspi.Socket";
-    public const string EventObject = "org.a11y.atspi.Event.Object";
-    public const string EventFocus = "org.a11y.atspi.Event.Focus";
-}
-
-/// <summary>Pure ARIA → AT-SPI2 mapping functions (roles, states, actions, interfaces, relations, text).</summary>
-internal static class WaylandAccessibilityMapping
-{
-    static readonly string[] s_itemRoles = { "listitem", "option", "tab", "treeitem", "menuitem", "menuitemcheckbox", "menuitemradio", "radio", "row" };
-    static readonly string[] s_rangeRoles = { "slider", "spinbutton", "progressbar", "meter", "scrollbar" };
-    static readonly string[] s_valueRoles = { "textbox", "searchbox", "combobox", "slider", "spinbutton", "progressbar", "meter", "scrollbar" };
-    static readonly string[] s_textRoles = { "textbox", "searchbox", "textarea", "edit", "combobox", "statictext", "text" };
-    static readonly string[] s_checkableRoles = { "checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio", "togglebutton", "option" };
-    static readonly string[] s_interactiveRoles =
-    {
-        "button", "link", "checkbox", "switch", "radio", "textbox", "searchbox", "combobox", "listitem",
-        "option", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "treeitem", "slider", "spinbutton", "scrollbar",
-    };
-
-    public static int Role(string? role) => (role ?? "").ToLowerInvariant() switch
-    {
-        "root" or "application" => WaylandAccessibilityRoles.Frame,
-        "button" or "summary" => WaylandAccessibilityRoles.PushButton,
-        "link" => WaylandAccessibilityRoles.Link,
-        "checkbox" or "switch" => WaylandAccessibilityRoles.CheckBox,
-        "radio" => WaylandAccessibilityRoles.RadioButton,
-        "textbox" or "searchbox" or "textarea" or "edit" => WaylandAccessibilityRoles.Text,
-        "combobox" => WaylandAccessibilityRoles.ComboBox,
-        "list" or "listbox" => WaylandAccessibilityRoles.List,
-        "listitem" or "option" => WaylandAccessibilityRoles.ListItem,
-        "tab" => WaylandAccessibilityRoles.PageTab,
-        "tablist" => WaylandAccessibilityRoles.PageTabList,
-        "menu" => WaylandAccessibilityRoles.Menu,
-        "menubar" => WaylandAccessibilityRoles.MenuBar,
-        "menuitem" => WaylandAccessibilityRoles.MenuItem,
-        "menuitemcheckbox" => WaylandAccessibilityRoles.CheckMenuItem,
-        "menuitemradio" => WaylandAccessibilityRoles.RadioMenuItem,
-        "tree" => WaylandAccessibilityRoles.Tree,
-        "treeitem" => WaylandAccessibilityRoles.TreeItem,
-        "slider" => WaylandAccessibilityRoles.Slider,
-        "spinbutton" => WaylandAccessibilityRoles.SpinButton,
-        "progressbar" or "meter" => WaylandAccessibilityRoles.ProgressBar,
-        "scrollbar" => WaylandAccessibilityRoles.ScrollBar,
-        "heading" => WaylandAccessibilityRoles.Heading,
-        "text" or "statictext" or "label" or "paragraph" or "code" or "emphasis" or "strong" or "time" => WaylandAccessibilityRoles.Static,
-        "img" or "image" or "figure" => WaylandAccessibilityRoles.Image,
-        "dialog" or "alertdialog" => WaylandAccessibilityRoles.Dialog,
-        "alert" => WaylandAccessibilityRoles.Alert,
-        "table" => WaylandAccessibilityRoles.Table,
-        "grid" or "treegrid" or "spreadsheet" => WaylandAccessibilityRoles.TreeTable,
-        "row" => WaylandAccessibilityRoles.TableRow,
-        "cell" or "gridcell" or "dataitem" => WaylandAccessibilityRoles.TableCell,
-        "columnheader" => WaylandAccessibilityRoles.ColumnHeader,
-        "rowheader" => WaylandAccessibilityRoles.RowHeader,
-        "separator" or "hr" => WaylandAccessibilityRoles.Separator,
-        "tooltip" => WaylandAccessibilityRoles.ToolTip,
-        "toolbar" => WaylandAccessibilityRoles.ToolBar,
-        "document" => WaylandAccessibilityRoles.DocumentFrame,
-        "statusbar" or "status" => WaylandAccessibilityRoles.StatusBar,
-        "log" => WaylandAccessibilityRoles.Log,
-        "marquee" => WaylandAccessibilityRoles.Marquee,
-        "timer" => WaylandAccessibilityRoles.Timer,
-        "form" => WaylandAccessibilityRoles.Form,
-        "navigation" or "main" or "banner" or "contentinfo" or "complementary" or "aside" or "article" or "region" or "search" => WaylandAccessibilityRoles.Landmark,
-        "group" or "radiogroup" or "presentation" or "none" or "generic" => WaylandAccessibilityRoles.Panel,
-        _ => WaylandAccessibilityRoles.Unknown,
-    };
-
-    public static string RoleName(AccessibilityNodeSnapshot node) => WaylandAccessibilityRoles.Name(Role(node.Role));
-
-    public static bool HasState(AccessibilityNodeSnapshot? node, string state)
-    {
-        var states = node?.States;
-        if (states is null) return false;
-        for (int i = 0; i < states.Count; i++)
-            if (string.Equals(states[i], state, StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
-    }
-
-    public static bool HasAction(AccessibilityNodeSnapshot? node, AccessibilityActionKind action)
-    {
-        var actions = node?.Actions;
-        if (actions is null) return false;
-        for (int i = 0; i < actions.Count; i++)
-            if (actions[i] == action) return true;
-        return false;
-    }
-
-    public static WaylandAccessibilityStateSet States(AccessibilityNodeSnapshot? node)
-    {
-        var set = default(WaylandAccessibilityStateSet);
-        if (node is null) return set;
-        string role = (node.Role ?? "").ToLowerInvariant();
-        bool hidden = HasState(node, "hidden");
-        bool disabled = HasState(node, "disabled");
-        bool focused = HasState(node, "focused");
-        bool readOnly = HasState(node, "readonly");
-
-        set.Set(WaylandAccessibilityStates.Enabled, !disabled);
-        set.Set(WaylandAccessibilityStates.Sensitive, !disabled);
-        set.Set(WaylandAccessibilityStates.Showing, !hidden);
-        set.Set(WaylandAccessibilityStates.Visible, !hidden);
-        set.Set(WaylandAccessibilityStates.Active, !hidden && (focused || HasState(node, "active")));
-        set.Set(WaylandAccessibilityStates.Busy, HasState(node, "busy"));
-        set.Set(WaylandAccessibilityStates.Modal, HasState(node, "modal"));
-        set.Set(WaylandAccessibilityStates.Multiselectable, HasState(node, "multiselectable"));
-        set.Set(WaylandAccessibilityStates.Horizontal, HasState(node, "horizontal"));
-        set.Set(WaylandAccessibilityStates.Vertical, HasState(node, "vertical"));
-        set.Set(WaylandAccessibilityStates.Required, HasState(node, "required") || HasState(node, "aria-required"));
-        set.Set(WaylandAccessibilityStates.InvalidEntry, HasState(node, "invalid"));
-        set.Set(WaylandAccessibilityStates.IsDefault, HasState(node, "default"));
-        set.Set(WaylandAccessibilityStates.Visited, HasState(node, "visited"));
-        set.Set(WaylandAccessibilityStates.Checkable,
-            HasState(node, "checkable") || HasState(node, "checked") || HasState(node, "mixed")
-            || Contains(s_checkableRoles, role) || HasAction(node, AccessibilityActionKind.Toggle));
-        set.Set(WaylandAccessibilityStates.HasPopup, HasState(node, "haspopup"));
-        set.Set(WaylandAccessibilityStates.Focusable,
-            HasState(node, "focusable") || HasAction(node, AccessibilityActionKind.Focus) || Contains(s_interactiveRoles, role));
-        set.Set(WaylandAccessibilityStates.Focused, focused && !disabled && !hidden);
-        set.Set(WaylandAccessibilityStates.Checked, HasState(node, "checked"));
-        set.Set(WaylandAccessibilityStates.Indeterminate, HasState(node, "mixed"));
-        set.Set(WaylandAccessibilityStates.Pressed, HasState(node, "pressed"));
-
-        bool selected = HasState(node, "selected");
-        set.Set(WaylandAccessibilityStates.Selected, selected);
-        set.Set(WaylandAccessibilityStates.Selectable, selected || Contains(s_itemRoles, role));
-
-        bool expanded = HasState(node, "expanded");
-        bool collapsed = HasState(node, "collapsed");
-        bool expandable = expanded || collapsed || HasAction(node, AccessibilityActionKind.Expand) || HasAction(node, AccessibilityActionKind.Collapse);
-        set.Set(WaylandAccessibilityStates.Expanded, expanded);
-        set.Set(WaylandAccessibilityStates.Collapsed, collapsed || (expandable && !expanded));
-        set.Set(WaylandAccessibilityStates.Expandable, expandable);
-
-        bool hasText = node.Text is not null;
-        set.Set(WaylandAccessibilityStates.SelectableText, hasText);
-        set.Set(WaylandAccessibilityStates.Editable, hasText && !readOnly && (HasAction(node, AccessibilityActionKind.SetValue) || Contains(s_textRoles, role)));
-        set.Set(WaylandAccessibilityStates.ReadOnly, readOnly);
-        if (hasText)
-        {
-            bool multiLine = role == "textarea" || node.Text!.Value.IndexOf('\n') >= 0;
-            set.Set(WaylandAccessibilityStates.MultiLine, multiLine);
-            set.Set(WaylandAccessibilityStates.SingleLine, !multiLine);
-        }
-        return set;
-    }
-
-    public static string ActionName(AccessibilityActionKind action) => action switch
-    {
-        AccessibilityActionKind.Invoke => "click",
-        AccessibilityActionKind.Focus => "focus",
-        AccessibilityActionKind.Toggle => "toggle",
-        AccessibilityActionKind.SetValue => "set value",
-        AccessibilityActionKind.Increment => "increment",
-        AccessibilityActionKind.Decrement => "decrement",
-        AccessibilityActionKind.ScrollIntoView => "scroll into view",
-        AccessibilityActionKind.Expand => "expand",
-        AccessibilityActionKind.Collapse => "collapse",
-        _ => "action",
-    };
-
-    public static IReadOnlyList<string> Interfaces(AccessibilityNodeSnapshot? node, bool isRoot)
-    {
-        var list = new List<string> { WaylandAccessibilityInterfaces.Accessible };
-        if (isRoot) list.Add(WaylandAccessibilityInterfaces.Application);
-        list.Add(WaylandAccessibilityInterfaces.Component);
-        if (node is not null)
-        {
-            string role = (node.Role ?? "").ToLowerInvariant();
-            if (node.Actions is { Count: > 0 }) list.Add(WaylandAccessibilityInterfaces.Action);
-            if (Contains(s_valueRoles, role) || (node.Value is not null && Contains(s_rangeRoles, role)))
-                list.Add(WaylandAccessibilityInterfaces.Value);
-            if (node.Text is not null)
-            {
-                list.Add(WaylandAccessibilityInterfaces.Text);
-                if (!HasState(node, "readonly"))
-                    list.Add(WaylandAccessibilityInterfaces.EditableText);
-            }
-        }
-        return list;
-    }
-
-    public static IReadOnlyList<KeyValuePair<string, string>> Attributes(AccessibilityNodeSnapshot? node)
-    {
-        var list = new List<KeyValuePair<string, string>>();
-        if (node is null) return list;
-        list.Add(new KeyValuePair<string, string>("toolkit", "AwAUI"));
-        if (!string.IsNullOrEmpty(node.Role)) list.Add(new KeyValuePair<string, string>("xml-roles", node.Role));
-        if (node.HeadingLevel is int lvl) list.Add(new KeyValuePair<string, string>("level", lvl.ToString(CultureInfo.InvariantCulture)));
-        if (node.PosInSet is int pos) list.Add(new KeyValuePair<string, string>("posinset", pos.ToString(CultureInfo.InvariantCulture)));
-        if (node.SetSize is int sz) list.Add(new KeyValuePair<string, string>("setsize", sz.ToString(CultureInfo.InvariantCulture)));
-        if (node.LiveRegion != AccessibilityPoliteness.Off)
-            list.Add(new KeyValuePair<string, string>("live", node.LiveRegion == AccessibilityPoliteness.Assertive ? "assertive" : "polite"));
-        if (!string.IsNullOrEmpty(node.Id)) list.Add(new KeyValuePair<string, string>("id", node.Id));
-        return list;
-    }
-
-    public static string SliceText(AccessibilityNodeSnapshot? node, int startOffset, int endOffset)
-    {
-        string value = node?.Text?.Value ?? node?.Value ?? "";
-        if (value.Length == 0) return "";
-        int start = Math.Max(0, Math.Min(startOffset, value.Length));
-        int end = endOffset < 0 || endOffset > value.Length ? value.Length : endOffset;
-        return end <= start ? "" : value.Substring(start, end - start);
-    }
-
-    public static double? Number(AccessibilityNodeSnapshot? node)
-    {
-        string? val = node?.Value;
-        if (string.IsNullOrEmpty(val)) return null;
-        string trimmed = val!.Trim();
-        if (trimmed.EndsWith("%", StringComparison.Ordinal)) trimmed = trimmed.Substring(0, trimmed.Length - 1).Trim();
-        return double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) ? parsed : null;
-    }
-
-    static bool Contains(string[] arr, string? value)
-    {
-        if (string.IsNullOrEmpty(value)) return false;
-        for (int i = 0; i < arr.Length; i++)
-            if (string.Equals(arr[i], value, StringComparison.Ordinal)) return true;
-        return false;
-    }
-}
-
-internal enum WaylandAccessibilityEventKind
-{
-    Focus,
-    StateChanged,
-    PropertyChanged,
-    ChildrenAdded,
-    ChildrenRemoved,
-    TextChanged,
-    TextCaretMoved,
-    Announcement,
-}
-
-internal sealed class WaylandAccessibilityEvent
-{
-    public WaylandAccessibilityEvent(
-        WaylandAccessibilityEventKind kind,
-        string nodeId,
-        string detail = "",
-        int index = 0,
-        string value = "",
-        bool stateFlag = false,
-        int stateBit = 0,
-        AccessibilityPoliteness politeness = AccessibilityPoliteness.Off)
-    {
-        Kind = kind;
-        NodeId = nodeId;
-        Detail = detail;
-        Index = index;
-        Value = value;
-        StateFlag = stateFlag;
-        StateBit = stateBit;
-        Politeness = politeness;
-    }
-
-    public WaylandAccessibilityEventKind Kind { get; }
-    public string NodeId { get; }
-    public string Detail { get; }
-    public int Index { get; }
-    public string Value { get; }
-    public bool StateFlag { get; }
-    public int StateBit { get; }
-    public AccessibilityPoliteness Politeness { get; }
-}
-
-internal static class WaylandAccessibilityDiff
-{
-    static readonly int[] TrackedStateBits =
-    {
-        WaylandAccessibilityStates.Focused,
-        WaylandAccessibilityStates.Checked,
-        WaylandAccessibilityStates.Indeterminate,
-        WaylandAccessibilityStates.Pressed,
-        WaylandAccessibilityStates.Selected,
-        WaylandAccessibilityStates.Expanded,
-        WaylandAccessibilityStates.Enabled,
-        WaylandAccessibilityStates.Busy,
-    };
-
-    public static IReadOnlyList<WaylandAccessibilityEvent> Compute(AccessibilitySnapshot? previous, AccessibilitySnapshot current)
-    {
-        var events = new List<WaylandAccessibilityEvent>();
-        if (current is null) return events;
-
-        var prevById = new Dictionary<string, AccessibilityNodeSnapshot>(StringComparer.Ordinal);
-        if (previous is not null)
-        {
-            for (int i = 0; i < previous.Nodes.Count; i++)
-                prevById[previous.Nodes[i].Id] = previous.Nodes[i];
-        }
-
-        for (int i = 0; i < current.Nodes.Count; i++)
-        {
-            var cur = current.Nodes[i];
-            if (!prevById.TryGetValue(cur.Id, out var old))
-            {
-                if (WaylandAccessibilityMapping.HasState(cur, "focused"))
-                    events.Add(new WaylandAccessibilityEvent(WaylandAccessibilityEventKind.Focus, cur.Id));
-                if (cur.LiveRegion != AccessibilityPoliteness.Off && !string.IsNullOrEmpty(cur.Name))
-                    events.Add(new WaylandAccessibilityEvent(WaylandAccessibilityEventKind.Announcement, cur.Id, value: cur.Name!, politeness: cur.LiveRegion));
-                continue;
-            }
-
-            if (!string.Equals(old.Name, cur.Name, StringComparison.Ordinal))
-            {
-                events.Add(new WaylandAccessibilityEvent(WaylandAccessibilityEventKind.PropertyChanged, cur.Id, detail: "accessible-name", value: cur.Name ?? ""));
-                if (cur.LiveRegion != AccessibilityPoliteness.Off && !string.IsNullOrEmpty(cur.Name))
-                    events.Add(new WaylandAccessibilityEvent(WaylandAccessibilityEventKind.Announcement, cur.Id, value: cur.Name!, politeness: cur.LiveRegion));
-            }
-
-            if (!string.Equals(old.Description, cur.Description, StringComparison.Ordinal))
-                events.Add(new WaylandAccessibilityEvent(WaylandAccessibilityEventKind.PropertyChanged, cur.Id, detail: "accessible-description", value: cur.Description ?? ""));
-
-            if (!string.Equals(old.Value, cur.Value, StringComparison.Ordinal))
-                events.Add(new WaylandAccessibilityEvent(WaylandAccessibilityEventKind.PropertyChanged, cur.Id, detail: "accessible-value", value: cur.Value ?? ""));
-
-            var oldStates = WaylandAccessibilityMapping.States(old);
-            var curStates = WaylandAccessibilityMapping.States(cur);
-            if (!oldStates.Equals(curStates))
-            {
-                for (int b = 0; b < TrackedStateBits.Length; b++)
-                {
-                    int bit = TrackedStateBits[b];
-                    bool before = oldStates.IsSet(bit);
-                    bool after = curStates.IsSet(bit);
-                    if (before != after)
-                    {
-                        events.Add(new WaylandAccessibilityEvent(WaylandAccessibilityEventKind.StateChanged, cur.Id,
-                            detail: WaylandAccessibilityStates.Name(bit), stateFlag: after, stateBit: bit));
-                        if (bit == WaylandAccessibilityStates.Focused && after)
-                            events.Add(new WaylandAccessibilityEvent(WaylandAccessibilityEventKind.Focus, cur.Id));
-                    }
-                }
-            }
-
-            string oldText = old.Text?.Value ?? "";
-            string curText = cur.Text?.Value ?? "";
-            if (!string.Equals(oldText, curText, StringComparison.Ordinal))
-                events.Add(new WaylandAccessibilityEvent(WaylandAccessibilityEventKind.TextChanged, cur.Id, value: curText));
-
-            int oldCaret = old.Text?.SelectionFocus ?? 0;
-            int curCaret = cur.Text?.SelectionFocus ?? 0;
-            if (cur.Text is not null && oldCaret != curCaret)
-                events.Add(new WaylandAccessibilityEvent(WaylandAccessibilityEventKind.TextCaretMoved, cur.Id, index: curCaret));
-
-            DiffChildren(events, cur.Id, old.ChildIds, cur.ChildIds);
-        }
-
-        return events;
-    }
-
-    static void DiffChildren(List<WaylandAccessibilityEvent> events, string parentId, IReadOnlyList<string> oldChildren, IReadOnlyList<string> newChildren)
-    {
-        var oldSet = new HashSet<string>(oldChildren, StringComparer.Ordinal);
-        var newSet = new HashSet<string>(newChildren, StringComparer.Ordinal);
-
-        for (int i = 0; i < oldChildren.Count; i++)
-        {
-            if (!newSet.Contains(oldChildren[i]))
-                events.Add(new WaylandAccessibilityEvent(WaylandAccessibilityEventKind.ChildrenRemoved, parentId, index: i, value: oldChildren[i]));
-        }
-        for (int i = 0; i < newChildren.Count; i++)
-        {
-            if (!oldSet.Contains(newChildren[i]))
-                events.Add(new WaylandAccessibilityEvent(WaylandAccessibilityEventKind.ChildrenAdded, parentId, index: i, value: newChildren[i]));
-        }
-    }
-}
 
 /// <summary>
 /// Lazy-activated Wayland AT-SPI2 accessibility bridge over D-Bus.
@@ -666,16 +17,19 @@ internal static class WaylandAccessibilityDiff
 /// the bridge activates, pulls the current snapshot from <see cref="AccessibilityBridge.SnapshotFactory"/>, and serves
 /// AT-SPI2 Accessible / Application / Component / Action / Value / Text / EditableText queries.
 /// </para>
+/// <para>
+/// Introspection XML and reply signatures come from the shared <see cref="LinuxAtSpiIntrospection"/> (the same contract the
+/// X11 bridge serves); every method return is validated against it. Wayland has no global screen coordinates, so
+/// <c>ATSPI_COORD_TYPE_SCREEN</c> is answered in window coordinates; window and parent coordinates are exact.
+/// </para>
 /// </summary>
 internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposable
 {
     public const string DisableEnvVar = "AWAUI_WAYLAND_A11Y";
-    public const string A11yAddressEnvVar = "AT_SPI_BUS_ADDRESS";
-    public const string SessionAddressEnvVar = "DBUS_SESSION_BUS_ADDRESS";
 
     readonly IDispatcher? _dispatcher;
-    readonly WaylandDBusClient? _bus;
-    readonly Action<WaylandDBusMessage>? _signalSink;
+    readonly LinuxDBusClient? _bus;
+    readonly Action<LinuxDBusMessage>? _signalSink;
     readonly Func<double> _scaleProvider;
     readonly string _uniqueName;
     readonly string _machineId;
@@ -684,16 +38,18 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
 
     AccessibilitySnapshot? _snapshot;
     string? _rootId;
+    // Numeric id written by the registry through Application.Id (readwrite in the AT-SPI spec).
+    int _applicationId;
     volatile bool _activated;
     bool _disposed;
 
     internal WaylandAccessibilityBridge(
         string uniqueName,
         Func<double>? scaleProvider = null,
-        Action<WaylandDBusMessage>? signalSink = null,
+        Action<LinuxDBusMessage>? signalSink = null,
         bool activateImmediately = false,
         IDispatcher? dispatcher = null,
-        WaylandDBusClient? bus = null)
+        LinuxDBusClient? bus = null)
     {
         _uniqueName = string.IsNullOrEmpty(uniqueName) ? ":1.awaui" : uniqueName;
         _scaleProvider = scaleProvider ?? (static () => 1.0);
@@ -723,18 +79,6 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
             || string.Equals(value, "no", StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>Resolves the session D-Bus address from <c>DBUS_SESSION_BUS_ADDRESS</c> or <c>XDG_RUNTIME_DIR</c>.</summary>
-    public static string? ResolveSessionBusAddress(string uid, Func<string, string?>? envReader = null)
-    {
-        var read = envReader ?? Environment.GetEnvironmentVariable;
-        string? session = read(SessionAddressEnvVar);
-        if (!string.IsNullOrEmpty(session)) return session;
-        string? runtimeDir = read("XDG_RUNTIME_DIR");
-        return string.IsNullOrEmpty(runtimeDir)
-            ? $"unix:path=/run/user/{uid}/bus"
-            : $"unix:path={runtimeDir}/bus";
-    }
-
     /// <summary>
     /// Attempts to connect to the AT-SPI2 bus on Linux and register this window's accessible root.
     /// Returns <c>null</c> cleanly when disabled, on non-Linux hosts, or when D-Bus/AT-SPI2 is unavailable.
@@ -745,26 +89,17 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
         if (!IsEnabled()) return null;
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return null;
 
-        WaylandDBusClient? client = null;
+        LinuxDBusClient? client = null;
         try
         {
-            string uid = WaylandDBusUnixSocket.GetUid().ToString(CultureInfo.InvariantCulture);
-            string? a11yAddress = Environment.GetEnvironmentVariable(A11yAddressEnvVar);
-            if (string.IsNullOrEmpty(a11yAddress))
-                a11yAddress = QueryA11yAddressFromSessionBus(uid);
-            if (string.IsNullOrEmpty(a11yAddress)) return null;
-            if (a11yAddress!.IndexOf(':') < 0) a11yAddress = "unix:path=" + a11yAddress;
-
-            if (!WaylandDBusAddressParser.TryParse(a11yAddress, out var parsed) || parsed is null) return null;
-            var stream = WaylandDBusUnixSocket.TryConnect(parsed);
-            if (stream is null) return null;
-
-            client = new WaylandDBusClient(stream);
-            client.Authenticate(uid);
-            string uniqueName = client.Hello();
+            // AT_SPI_BUS_ADDRESS 优先，否则经会话总线上的 org.a11y.Bus.GetAddress 发现无障碍总线
+            string? a11yAddress = LinuxDBusTransport.ResolveA11yBusAddress(out _);
+            if (a11yAddress is null) return null;
+            client = LinuxDBusTransport.TryConnectBus(a11yAddress, Timeout.Infinite, out _);
+            if (client is null) return null;
 
             var bridge = new WaylandAccessibilityBridge(
-                uniqueName,
+                client.UniqueName ?? "",
                 scaleProvider: () => window.RenderScale,
                 signalSink: null,
                 activateImmediately: false,
@@ -783,28 +118,16 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
         }
     }
 
-    static string? QueryA11yAddressFromSessionBus(string uid)
-    {
-        string? sessionAddr = ResolveSessionBusAddress(uid);
-        if (!WaylandDBusAddressParser.TryParse(sessionAddr, out var parsed) || parsed is null) return null;
-        var stream = WaylandDBusUnixSocket.TryConnect(parsed);
-        if (stream is null) return null;
-        using var session = new WaylandDBusClient(stream);
-        session.Authenticate(uid);
-        session.Hello();
-        return session.GetA11yBusAddress();
-    }
-
     void RegisterWithRegistry()
     {
         if (_bus is null) return;
-        var rootRef = WaylandDBusValue.Struct(
-            WaylandDBusValue.String(_uniqueName),
-            WaylandDBusValue.ObjectPath(WaylandAccessibilityPaths.Root));
+        var rootRef = LinuxDBusValue.Struct(
+            LinuxDBusValue.String(_uniqueName),
+            LinuxDBusValue.ObjectPath(LinuxAtSpiPaths.Root));
         _bus.SendCallNoReply(
-            WaylandAccessibilityInterfaces.Registry,
-            WaylandAccessibilityPaths.Root,
-            WaylandAccessibilityInterfaces.Socket,
+            LinuxAtSpiInterfaces.Registry,
+            LinuxAtSpiPaths.Root,
+            LinuxAtSpiInterfaces.Socket,
             "Embed",
             rootRef);
     }
@@ -829,7 +152,7 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
     public override void Update(AccessibilitySnapshot snapshot)
     {
         if (snapshot is null) return;
-        IReadOnlyList<WaylandAccessibilityEvent> diffEvents;
+        IReadOnlyList<LinuxAtSpiEvent> diffEvents;
         lock (_gate)
         {
             if (_disposed) return;
@@ -838,7 +161,7 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
             _snapshot = snapshot;
             _rootId = snapshot.RootId;
             RebuildPathIndex(snapshot);
-            diffEvents = WaylandAccessibilityDiff.Compute(prev, snapshot);
+            diffEvents = LinuxAtSpiDiff.Compute(prev, snapshot);
         }
 
         for (int i = 0; i < diffEvents.Count; i++)
@@ -852,7 +175,7 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
         if (string.IsNullOrEmpty(path)) return false;
         lock (_gate)
         {
-            if (string.Equals(path, WaylandAccessibilityPaths.Root, StringComparison.Ordinal))
+            if (string.Equals(path, LinuxAtSpiPaths.Root, StringComparison.Ordinal))
             {
                 node = _rootId is not null ? _snapshot?.Find(_rootId) : null;
                 return true;
@@ -865,51 +188,60 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
 
     /// <summary>
     /// Pure testable AT-SPI2 D-Bus method call handler. Automatically activates lazy snapshot tracking on first query.
+    /// Method returns are checked against the reply signatures advertised by <see cref="LinuxAtSpiIntrospection"/>;
+    /// a mismatch is a bridge bug and throws <see cref="InvalidOperationException"/>.
     /// </summary>
-    public WaylandDBusMessage HandleDBusCall(WaylandDBusMessage call)
+    public LinuxDBusMessage HandleDBusCall(LinuxDBusMessage call)
     {
         if (call is null) throw new ArgumentNullException(nameof(call));
         if (_disposed)
-            return WaylandDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.Disconnected", "Accessibility bridge disposed.");
+            return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.Disconnected", "Accessibility bridge disposed.");
 
         Activate();
 
         string iface = call.Interface ?? "";
         string member = call.Member ?? "";
+        var reply = Dispatch(call, iface, member);
+        if (reply.Type == LinuxDBusMessageType.MethodReturn)
+            LinuxAtSpiIntrospection.EnsureReplySignature(iface, member, LinuxAtSpiIntrospection.BodySignature(reply.Body));
+        return reply;
+    }
 
-        if (iface == WaylandAccessibilityInterfaces.Peer)
+    LinuxDBusMessage Dispatch(LinuxDBusMessage call, string iface, string member)
+    {
+        if (iface == LinuxAtSpiInterfaces.Peer)
             return HandlePeer(call, member);
-        if (iface == WaylandAccessibilityInterfaces.Introspectable && member == "Introspect")
-            return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.String(IntrospectionXml));
-        if (iface == WaylandAccessibilityInterfaces.Properties)
+        if (iface == LinuxAtSpiInterfaces.Introspectable && member == "Introspect")
+            return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.String(LinuxAtSpiIntrospection.Xml));
+        if (iface == LinuxAtSpiInterfaces.Properties)
             return HandleProperties(call, member);
 
         if (!TryGetNodeByPath(call.Path, out var node))
-            return WaylandDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownObject", $"Unknown path '{call.Path}'.");
+            return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownObject", $"Unknown path '{call.Path}'.");
 
         return iface switch
         {
-            WaylandAccessibilityInterfaces.Accessible => HandleAccessible(call, member, node),
-            WaylandAccessibilityInterfaces.Application => HandleApplication(call, member),
-            WaylandAccessibilityInterfaces.Component => HandleComponent(call, member, node),
-            WaylandAccessibilityInterfaces.Action => HandleAction(call, member, node),
-            WaylandAccessibilityInterfaces.Value => HandleValue(call, member, node),
-            WaylandAccessibilityInterfaces.Text => HandleText(call, member, node),
-            WaylandAccessibilityInterfaces.EditableText => HandleEditableText(call, member, node),
-            _ => WaylandDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownInterface", $"Unknown interface '{iface}'."),
+            LinuxAtSpiInterfaces.Accessible => HandleAccessible(call, member, node),
+            LinuxAtSpiInterfaces.Application => HandleApplication(call, member),
+            LinuxAtSpiInterfaces.Component => HandleComponent(call, member, node),
+            LinuxAtSpiInterfaces.Action => HandleAction(call, member, node),
+            LinuxAtSpiInterfaces.Value => HandleValue(call, member, node),
+            LinuxAtSpiInterfaces.Text => HandleText(call, member, node),
+            LinuxAtSpiInterfaces.EditableText => HandleEditableText(call, member, node),
+            _ => LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownInterface", $"Unknown interface '{iface}'."),
         };
     }
 
-    void OnIncomingBusMessage(WaylandDBusMessage message)
+    void OnIncomingBusMessage(LinuxDBusMessage message)
     {
-        if (_disposed || message.Type != WaylandDBusMessageType.MethodCall) return;
+        if (_disposed || message.Type != LinuxDBusMessageType.MethodCall) return;
         void Dispatch()
         {
             if (_disposed || _bus is null) return;
             try
             {
                 var reply = HandleDBusCall(message);
-                if (reply.Type == WaylandDBusMessageType.Error)
+                if (reply.Type == LinuxDBusMessageType.Error)
                     _bus.ReplyError(message, reply.ErrorName ?? "org.freedesktop.DBus.Error.Failed",
                         reply.Body.Count > 0 ? reply.Body[0].AsString() : "");
                 else
@@ -925,330 +257,386 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
         else _dispatcher.Post(Dispatch);
     }
 
-    WaylandDBusMessage HandlePeer(WaylandDBusMessage call, string member) => member switch
+    // ---------------------------------------------------------------- arguments
+
+    // Lenient argument readers: a missing argument or a wrong D-Bus type falls back to the given default.
+    static int IntArg(LinuxDBusMessage call, int index, int fallback) =>
+        call.Body.Count > index && call.Body[index].Signature == "i" ? call.Body[index].AsInt32() : fallback;
+
+    static uint UIntArg(LinuxDBusMessage call, int index, uint fallback) =>
+        call.Body.Count > index && call.Body[index].Signature == "u" ? call.Body[index].AsUInt32() : fallback;
+
+    static string StringArg(LinuxDBusMessage call, int index) =>
+        call.Body.Count > index ? call.Body[index].AsString() : "";
+
+    static LinuxDBusMessage UnknownMethod(LinuxDBusMessage call, string iface, string member) =>
+        LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown {iface} method '{member}'.");
+
+    static LinuxDBusMessage Return(LinuxDBusMessage call, params LinuxDBusValue[] body) =>
+        LinuxDBusMessage.MethodReturn(call.Serial, body);
+
+    static LinuxDBusMessage ReturnBool(LinuxDBusMessage call, bool value) =>
+        LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Boolean(value));
+
+    // ---------------------------------------------------------------- Peer / Properties
+
+    LinuxDBusMessage HandlePeer(LinuxDBusMessage call, string member) => member switch
     {
-        "Ping" => WaylandDBusMessage.MethodReturn(call.Serial),
-        "GetMachineId" => WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.String(_machineId)),
-        _ => WaylandDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Peer method '{member}'."),
+        "Ping" => LinuxDBusMessage.MethodReturn(call.Serial),
+        "GetMachineId" => LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.String(_machineId)),
+        _ => UnknownMethod(call, "Peer", member),
     };
 
-    WaylandDBusMessage HandleProperties(WaylandDBusMessage call, string member)
+    LinuxDBusMessage HandleProperties(LinuxDBusMessage call, string member)
     {
         if (!TryGetNodeByPath(call.Path, out var node))
-            return WaylandDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownObject", "Unknown object.");
+            return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownObject", "Unknown object.");
+        bool isRoot = IsRootPath(call.Path);
 
         if (member == "Get" && call.Body.Count >= 2)
         {
             string iface = call.Body[0].AsString();
             string prop = call.Body[1].AsString();
-            var value = GetPropertyValue(iface, prop, node);
-            return value is not null
-                ? WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.Variant(value))
-                : WaylandDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.InvalidArgs", $"Unknown property '{iface}.{prop}'.");
+            return LinuxAtSpiProperties.TryGet(iface, prop, node, isRoot, _applicationId, () => ParentReference(node),
+                    out LinuxDBusValue? value)
+                ? LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Variant(value!))
+                : LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownProperty", $"Unknown property '{iface}.{prop}'.");
         }
         if (member == "GetAll" && call.Body.Count >= 1)
         {
             string iface = call.Body[0].AsString();
-            return WaylandDBusMessage.MethodReturn(call.Serial, GetAllProperties(iface, node));
+            return LinuxDBusMessage.MethodReturn(call.Serial,
+                LinuxAtSpiProperties.All(iface, node, isRoot, _applicationId, () => ParentReference(node)));
         }
-        return WaylandDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Properties method '{member}'.");
+        if (member == "Set" && call.Body.Count >= 3)
+        {
+            string iface = call.Body[0].AsString();
+            string prop = call.Body[1].AsString();
+            if (!LinuxAtSpiProperties.TryParseSet(iface, prop, call.Body[2], out var write,
+                    out string errorName, out string errorMessage))
+                return LinuxDBusMessage.Error(call.Serial, errorName, errorMessage);
+            if (write.Kind == LinuxAtSpiPropertyWriteKind.ApplicationId)
+                _applicationId = write.ApplicationId;
+            else if (node is not null)
+                RaiseActionRequested(new AccessibilityActionRequest(node.Id, AccessibilityActionKind.SetValue, write.Value));
+            return LinuxDBusMessage.MethodReturn(call.Serial);
+        }
+        if (member is "Get" or "GetAll" or "Set")
+            return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.InvalidArgs", $"Missing arguments for Properties.{member}.");
+        return UnknownMethod(call, "Properties", member);
     }
 
-    WaylandDBusValue? GetPropertyValue(string iface, string prop, AccessibilityNodeSnapshot? node)
-    {
-        if (iface == WaylandAccessibilityInterfaces.Accessible)
-        {
-            return prop switch
-            {
-                "Name" => WaylandDBusValue.String(node?.Name ?? ""),
-                "Description" => WaylandDBusValue.String(node?.Description ?? ""),
-                "Parent" => ParentReference(node),
-                "ChildCount" => WaylandDBusValue.Int32(node?.ChildIds.Count ?? 0),
-                "AccessibleId" => WaylandDBusValue.String(node?.Id ?? ""),
-                _ => null,
-            };
-        }
-        if (iface == WaylandAccessibilityInterfaces.Application)
-        {
-            return prop switch
-            {
-                "ToolkitName" => WaylandDBusValue.String("AwAUI"),
-                "Version" => WaylandDBusValue.String("0.1.0"),
-                "AtspiVersion" => WaylandDBusValue.String("2.1"),
-                "Id" => WaylandDBusValue.Int32(0),
-                _ => null,
-            };
-        }
-        if (iface == WaylandAccessibilityInterfaces.Action && prop == "NActions")
-            return WaylandDBusValue.Int32(node?.Actions.Count ?? 0);
-        if (iface == WaylandAccessibilityInterfaces.Text)
-        {
-            return prop switch
-            {
-                "CharacterCount" => WaylandDBusValue.Int32((node?.Text?.Value ?? node?.Value ?? "").Length),
-                "CaretOffset" => WaylandDBusValue.Int32(node?.Text?.SelectionFocus ?? 0),
-                _ => null,
-            };
-        }
-        if (iface == WaylandAccessibilityInterfaces.Value)
-        {
-            return prop switch
-            {
-                "CurrentValue" => WaylandDBusValue.Double(WaylandAccessibilityMapping.Number(node) ?? 0.0),
-                "MinimumValue" => WaylandDBusValue.Double(0.0),
-                "MaximumValue" => WaylandDBusValue.Double(100.0),
-                "MinimumIncrement" => WaylandDBusValue.Double(1.0),
-                _ => null,
-            };
-        }
-        return null;
-    }
+    // ---------------------------------------------------------------- Accessible / Application
 
-    WaylandDBusValue GetAllProperties(string iface, AccessibilityNodeSnapshot? node)
-    {
-        var entries = new List<WaylandDBusValue>();
-        void Add(string name)
-        {
-            var v = GetPropertyValue(iface, name, node);
-            if (v is not null)
-                entries.Add(WaylandDBusValue.DictEntry(WaylandDBusValue.String(name), WaylandDBusValue.Variant(v)));
-        }
-
-        if (iface == WaylandAccessibilityInterfaces.Accessible)
-        {
-            Add("Name"); Add("Description"); Add("Parent"); Add("ChildCount"); Add("AccessibleId");
-        }
-        else if (iface == WaylandAccessibilityInterfaces.Application)
-        {
-            Add("ToolkitName"); Add("Version"); Add("AtspiVersion"); Add("Id");
-        }
-        else if (iface == WaylandAccessibilityInterfaces.Action)
-        {
-            Add("NActions");
-        }
-        else if (iface == WaylandAccessibilityInterfaces.Text)
-        {
-            Add("CharacterCount"); Add("CaretOffset");
-        }
-        else if (iface == WaylandAccessibilityInterfaces.Value)
-        {
-            Add("CurrentValue"); Add("MinimumValue"); Add("MaximumValue"); Add("MinimumIncrement");
-        }
-        return WaylandDBusValue.Array("{sv}", entries);
-    }
-
-    WaylandDBusMessage HandleAccessible(WaylandDBusMessage call, string member, AccessibilityNodeSnapshot? node)
+    LinuxDBusMessage HandleAccessible(LinuxDBusMessage call, string member, AccessibilityNodeSnapshot? node)
     {
         switch (member)
         {
             case "GetRole":
-                return WaylandDBusMessage.MethodReturn(call.Serial,
-                    WaylandDBusValue.UInt32((uint)(node is null ? WaylandAccessibilityRoles.Frame : WaylandAccessibilityMapping.Role(node.Role))));
+                return Return(call,
+                    LinuxDBusValue.UInt32((uint)(node is null ? LinuxAtSpiRoles.Frame : LinuxAtSpiMapping.Role(node.Role))));
             case "GetRoleName":
             case "GetLocalizedRoleName":
-                return WaylandDBusMessage.MethodReturn(call.Serial,
-                    WaylandDBusValue.String(node is null ? "frame" : WaylandAccessibilityMapping.RoleName(node)));
+                return Return(call, LinuxDBusValue.String(node is null ? "frame" : LinuxAtSpiMapping.RoleName(node)));
             case "GetState":
             {
-                var st = WaylandAccessibilityMapping.States(node);
-                return WaylandDBusMessage.MethodReturn(call.Serial,
-                    WaylandDBusValue.Array("u", new[] { WaylandDBusValue.UInt32(st.Lo), WaylandDBusValue.UInt32(st.Hi) }));
+                var st = LinuxAtSpiMapping.States(node);
+                return Return(call, LinuxDBusValue.Array("u", new[] { LinuxDBusValue.UInt32(st.Lo), LinuxDBusValue.UInt32(st.Hi) }));
             }
             case "GetChildAtIndex":
             {
-                int idx = call.Body.Count > 0 ? call.Body[0].AsInt32() : -1;
+                int idx = IntArg(call, 0, -1);
                 var children = node?.ChildIds;
                 if (children is null || idx < 0 || idx >= children.Count)
-                    return WaylandDBusMessage.MethodReturn(call.Serial, NullReference());
-                return WaylandDBusMessage.MethodReturn(call.Serial, NodeReference(children[idx]));
+                    return Return(call, NullReference());
+                return Return(call, NodeReference(children[idx]));
             }
             case "GetChildren":
             {
                 var children = node?.ChildIds ?? Array.Empty<string>();
-                var refs = new List<WaylandDBusValue>(children.Count);
+                var refs = new List<LinuxDBusValue>(children.Count);
                 for (int i = 0; i < children.Count; i++) refs.Add(NodeReference(children[i]));
-                return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.Array("(so)", refs));
+                return Return(call, LinuxDBusValue.Array("(so)", refs));
             }
             case "GetIndexInParent":
-                return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.Int32(ComputeIndexInParent(node)));
+                return Return(call, LinuxDBusValue.Int32(ComputeIndexInParent(node)));
             case "GetInterfaces":
             {
-                bool isRoot = string.Equals(call.Path, WaylandAccessibilityPaths.Root, StringComparison.Ordinal);
-                var ifaces = WaylandAccessibilityMapping.Interfaces(node, isRoot);
-                var vals = new List<WaylandDBusValue>(ifaces.Count);
-                for (int i = 0; i < ifaces.Count; i++) vals.Add(WaylandDBusValue.String(ifaces[i]));
-                return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.Array("s", vals));
+                var ifaces = LinuxAtSpiMapping.Interfaces(node, IsRootPath(call.Path));
+                var vals = new List<LinuxDBusValue>(ifaces.Count);
+                for (int i = 0; i < ifaces.Count; i++) vals.Add(LinuxDBusValue.String(ifaces[i]));
+                return Return(call, LinuxDBusValue.Array("s", vals));
             }
             case "GetAttributes":
-            {
-                var attrs = WaylandAccessibilityMapping.Attributes(node);
-                var entries = new List<WaylandDBusValue>(attrs.Count);
-                for (int i = 0; i < attrs.Count; i++)
-                    entries.Add(WaylandDBusValue.DictEntry(WaylandDBusValue.String(attrs[i].Key), WaylandDBusValue.String(attrs[i].Value)));
-                return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.Array("{ss}", entries));
-            }
+                return Return(call, AttributesDict(LinuxAtSpiMapping.Attributes(node)));
             case "GetApplication":
-                return WaylandDBusMessage.MethodReturn(call.Serial, RootReference());
+                return Return(call, RootReference());
+            case "GetRelationSet":
+            {
+                var relations = LinuxAtSpiMapping.Relations(node);
+                var values = new LinuxDBusValue[relations.Count];
+                for (int i = 0; i < relations.Count; i++)
+                {
+                    var targets = new LinuxDBusValue[relations[i].Targets.Count];
+                    for (int t = 0; t < targets.Length; t++) targets[t] = NodeReference(relations[i].Targets[t]);
+                    values[i] = LinuxDBusValue.Struct(LinuxDBusValue.UInt32(unchecked((uint)relations[i].Type)),
+                        LinuxDBusValue.Array("(so)", targets));
+                }
+                return Return(call, LinuxDBusValue.Array("(ua(so))", values));
+            }
             default:
-                return WaylandDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Accessible method '{member}'.");
+                return UnknownMethod(call, "Accessible", member);
         }
     }
 
-    WaylandDBusMessage HandleApplication(WaylandDBusMessage call, string member) =>
-        WaylandDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Application method '{member}'.");
-
-    WaylandDBusMessage HandleComponent(WaylandDBusMessage call, string member, AccessibilityNodeSnapshot? node)
+    static LinuxDBusValue AttributesDict(IReadOnlyList<KeyValuePair<string, string>> attributes)
     {
-        double scale = _scaleProvider();
-        if (!(scale > 0) || double.IsNaN(scale) || double.IsInfinity(scale)) scale = 1.0;
-        Rect b = node?.Bounds ?? default;
-        int x = (int)Math.Round(b.X * scale);
-        int y = (int)Math.Round(b.Y * scale);
-        int w = Math.Max(0, (int)Math.Round(b.Width * scale));
-        int h = Math.Max(0, (int)Math.Round(b.Height * scale));
+        var entries = new LinuxDBusValue[attributes.Count];
+        for (int i = 0; i < attributes.Count; i++)
+            entries[i] = LinuxDBusValue.DictEntry(LinuxDBusValue.String(attributes[i].Key), LinuxDBusValue.String(attributes[i].Value));
+        return LinuxDBusValue.Array("{ss}", entries);
+    }
 
+    LinuxDBusMessage HandleApplication(LinuxDBusMessage call, string member) => member switch
+    {
+        // lctype is ignored: the bridge has a single locale.
+        "GetLocale" => Return(call, LinuxDBusValue.String(LinuxAtSpiMapping.Locale())),
+        // The bridge only talks over the accessibility bus; there is no peer-to-peer address.
+        "GetApplicationBusAddress" => Return(call, LinuxDBusValue.String("")),
+        _ => UnknownMethod(call, "Application", member),
+    };
+
+    // ---------------------------------------------------------------- Component
+
+    LinuxDBusMessage HandleComponent(LinuxDBusMessage call, string member, AccessibilityNodeSnapshot? node)
+    {
         switch (member)
         {
             case "GetExtents":
-                return WaylandDBusMessage.MethodReturn(call.Serial,
-                    WaylandDBusValue.Struct(WaylandDBusValue.Int32(x), WaylandDBusValue.Int32(y), WaylandDBusValue.Int32(w), WaylandDBusValue.Int32(h)));
+            {
+                Extents(node, UIntArg(call, 0, LinuxAtSpiGeometry.CoordWindow), out int x, out int y, out int w, out int h);
+                return Return(call,
+                    LinuxDBusValue.Struct(LinuxDBusValue.Int32(x), LinuxDBusValue.Int32(y), LinuxDBusValue.Int32(w), LinuxDBusValue.Int32(h)));
+            }
             case "GetPosition":
-                return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.Int32(x), WaylandDBusValue.Int32(y));
+            {
+                Extents(node, UIntArg(call, 0, LinuxAtSpiGeometry.CoordWindow), out int x, out int y, out _, out _);
+                return Return(call, LinuxDBusValue.Int32(x), LinuxDBusValue.Int32(y));
+            }
             case "GetSize":
-                return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.Int32(w), WaylandDBusValue.Int32(h));
+            {
+                Extents(node, LinuxAtSpiGeometry.CoordWindow, out _, out _, out int w, out int h);
+                return Return(call, LinuxDBusValue.Int32(w), LinuxDBusValue.Int32(h));
+            }
             case "Contains":
             {
-                int px = call.Body.Count > 0 ? call.Body[0].AsInt32() : 0;
-                int py = call.Body.Count > 1 ? call.Body[1].AsInt32() : 0;
-                bool inside = px >= x && px < x + w && py >= y && py < y + h;
-                return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.Boolean(inside));
+                int px = IntArg(call, 0, 0);
+                int py = IntArg(call, 1, 0);
+                uint coordType = UIntArg(call, 2, LinuxAtSpiGeometry.CoordWindow);
+                bool inside = node is not null && !LinuxAtSpiMapping.HasState(node, "hidden")
+                    && LinuxAtSpiGeometry.Contains(node.Bounds, ParentBounds(node), unchecked((int)coordType),
+                        LinuxAtSpiGeometry.WaylandWindowPosition, Scale(), px, py);
+                return ReturnBool(call, inside);
+            }
+            case "GetAccessibleAtPoint":
+            {
+                int px = IntArg(call, 0, 0);
+                int py = IntArg(call, 1, 0);
+                uint coordType = UIntArg(call, 2, LinuxAtSpiGeometry.CoordWindow);
+                string? hit;
+                lock (_gate)
+                {
+                    hit = _snapshot is null
+                        ? null
+                        : LinuxAtSpiGeometry.HitTest(_snapshot, unchecked((int)coordType),
+                            LinuxAtSpiGeometry.WaylandWindowPosition, Scale(), px, py);
+                }
+                return Return(call, hit is null ? RootReference() : NodeReference(hit));
             }
             case "GrabFocus":
-            {
-                bool ok = node is not null && RaiseActionRequested(new AccessibilityActionRequest(node.Id, AccessibilityActionKind.Focus));
-                return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.Boolean(ok));
-            }
+                return ReturnBool(call, RaiseAction(node, AccessibilityActionKind.Focus));
             case "ScrollTo":
-            {
-                bool ok = node is not null && RaiseActionRequested(new AccessibilityActionRequest(node.Id, AccessibilityActionKind.ScrollIntoView));
-                return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.Boolean(ok));
-            }
+            case "ScrollToPoint":
+                return ReturnBool(call, RaiseAction(node, AccessibilityActionKind.ScrollIntoView));
+            case "GetLayer":
+                return Return(call, LinuxDBusValue.UInt32(0));
+            case "GetMDIZOrder":
+                return Return(call, LinuxDBusValue.Int16(-1));
             default:
-                return WaylandDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Component method '{member}'.");
+                return UnknownMethod(call, "Component", member);
         }
     }
 
-    WaylandDBusMessage HandleAction(WaylandDBusMessage call, string member, AccessibilityNodeSnapshot? node)
+    double Scale() => _scaleProvider();
+
+    void Extents(AccessibilityNodeSnapshot? node, uint coordType, out int x, out int y, out int width, out int height) =>
+        LinuxAtSpiGeometry.ToExtents(node?.Bounds ?? default, ParentBounds(node), unchecked((int)coordType),
+            LinuxAtSpiGeometry.WaylandWindowPosition, Scale(), out x, out y, out width, out height);
+
+    Rect? ParentBounds(AccessibilityNodeSnapshot? node)
+    {
+        if (node?.ParentId is not string parentId) return null;
+        lock (_gate) return _snapshot?.Find(parentId)?.Bounds;
+    }
+
+    // ---------------------------------------------------------------- Action / Value
+
+    LinuxDBusMessage HandleAction(LinuxDBusMessage call, string member, AccessibilityNodeSnapshot? node)
     {
         var actions = node?.Actions ?? Array.Empty<AccessibilityActionKind>();
         switch (member)
         {
             case "GetName":
+            case "GetLocalizedName":
             {
-                int idx = call.Body.Count > 0 ? call.Body[0].AsInt32() : -1;
-                string name = idx >= 0 && idx < actions.Count ? WaylandAccessibilityMapping.ActionName(actions[idx]) : "";
-                return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.String(name));
+                var action = LinuxAtSpiMapping.ActionAt(node, IntArg(call, 0, -1));
+                return Return(call, LinuxDBusValue.String(action is AccessibilityActionKind kind ? LinuxAtSpiMapping.ActionName(kind) : ""));
             }
             case "GetDescription":
             case "GetKeyBinding":
-                return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.String(""));
+                return Return(call, LinuxDBusValue.String(""));
             case "GetActions":
             {
-                var items = new List<WaylandDBusValue>(actions.Count);
+                var items = new List<LinuxDBusValue>(actions.Count);
                 for (int i = 0; i < actions.Count; i++)
                 {
-                    items.Add(WaylandDBusValue.Struct(
-                        WaylandDBusValue.String(WaylandAccessibilityMapping.ActionName(actions[i])),
-                        WaylandDBusValue.String(""),
-                        WaylandDBusValue.String("")));
+                    items.Add(LinuxDBusValue.Struct(
+                        LinuxDBusValue.String(LinuxAtSpiMapping.ActionName(actions[i])),
+                        LinuxDBusValue.String(""),
+                        LinuxDBusValue.String("")));
                 }
-                return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.Array("(sss)", items));
+                return Return(call, LinuxDBusValue.Array("(sss)", items));
             }
             case "DoAction":
             {
-                int idx = call.Body.Count > 0 ? call.Body[0].AsInt32() : -1;
-                bool ok = node is not null && idx >= 0 && idx < actions.Count
-                    && RaiseActionRequested(new AccessibilityActionRequest(node.Id, actions[idx]));
-                return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.Boolean(ok));
+                var action = LinuxAtSpiMapping.ActionAt(node, IntArg(call, 0, -1));
+                return ReturnBool(call, action is AccessibilityActionKind kind && RaiseAction(node, kind));
             }
             default:
-                return WaylandDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Action method '{member}'.");
+                return UnknownMethod(call, "Action", member);
         }
     }
 
-    WaylandDBusMessage HandleValue(WaylandDBusMessage call, string member, AccessibilityNodeSnapshot? node) =>
-        WaylandDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Value method '{member}'.");
+    bool RaiseAction(AccessibilityNodeSnapshot? node, AccessibilityActionKind action) =>
+        node is not null && RaiseActionRequested(new AccessibilityActionRequest(node.Id, action));
 
-    WaylandDBusMessage HandleText(WaylandDBusMessage call, string member, AccessibilityNodeSnapshot? node)
+    LinuxDBusMessage HandleValue(LinuxDBusMessage call, string member, AccessibilityNodeSnapshot? node) =>
+        LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod",
+            $"The Value interface only exposes properties (got '{member}').");
+
+    // ---------------------------------------------------------------- Text
+
+    LinuxDBusMessage HandleText(LinuxDBusMessage call, string member, AccessibilityNodeSnapshot? node)
     {
+        string text = LinuxAtSpiMapping.TextValue(node);
+        int length = text.Length;
         switch (member)
         {
             case "GetText":
             {
-                int start = call.Body.Count > 0 ? call.Body[0].AsInt32() : 0;
-                int end = call.Body.Count > 1 ? call.Body[1].AsInt32() : -1;
-                return WaylandDBusMessage.MethodReturn(call.Serial,
-                    WaylandDBusValue.String(WaylandAccessibilityMapping.SliceText(node, start, end)));
+                int start = IntArg(call, 0, 0);
+                int end = IntArg(call, 1, -1);
+                return Return(call, LinuxDBusValue.String(LinuxAtSpiMapping.SliceText(node, start, end)));
             }
-            case "GetNSelections":
+            // Boundary types are not modelled (same as X11): the whole text is the unit at every offset.
+            case "GetStringAtOffset":
+            case "GetTextAtOffset":
+            case "GetTextBeforeOffset":
+            case "GetTextAfterOffset":
+                return Return(call, LinuxDBusValue.String(text), LinuxDBusValue.Int32(0), LinuxDBusValue.Int32(length));
+            case "GetCharacterAtOffset":
+                return Return(call, LinuxDBusValue.Int32(LinuxAtSpiMapping.CharacterAt(text, IntArg(call, 0, -1))));
+            case "GetAttributeValue":
+                return Return(call, LinuxDBusValue.String(""));
+            case "GetAttributes":
+                return Return(call, LinuxDBusValue.EmptyArray("{ss}"), LinuxDBusValue.Int32(0), LinuxDBusValue.Int32(length));
+            case "GetDefaultAttributes":
+                return Return(call, LinuxDBusValue.EmptyArray("{ss}"));
+            case "GetCharacterExtents":
             {
-                bool hasSel = node?.Text is { } t && t.SelectionEnd > t.SelectionStart;
-                return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.Int32(hasSel ? 1 : 0));
+                int offset = IntArg(call, 0, 0);
+                uint coordType = UIntArg(call, 1, LinuxAtSpiGeometry.CoordWindow);
+                TextExtents(node, length, offset, offset + 1, coordType, out int x, out int y, out int w, out int h);
+                return Return(call, LinuxDBusValue.Int32(x), LinuxDBusValue.Int32(y), LinuxDBusValue.Int32(w), LinuxDBusValue.Int32(h));
             }
+            case "GetRangeExtents":
+            {
+                int start = IntArg(call, 0, 0);
+                int end = IntArg(call, 1, 0);
+                uint coordType = UIntArg(call, 2, LinuxAtSpiGeometry.CoordWindow);
+                TextExtents(node, length, start, end, coordType, out int x, out int y, out int w, out int h);
+                return Return(call, LinuxDBusValue.Int32(x), LinuxDBusValue.Int32(y), LinuxDBusValue.Int32(w), LinuxDBusValue.Int32(h));
+            }
+            case "GetOffsetAtPoint":
+                // Character geometry is not in the snapshot; -1 is the spec's "no character at this point".
+                return Return(call, LinuxDBusValue.Int32(-1));
+            case "GetNSelections":
+                return Return(call, LinuxDBusValue.Int32(LinuxAtSpiMapping.SelectionLength(node) > 0 ? 1 : 0));
             case "GetSelection":
             {
-                int start = node?.Text?.SelectionStart ?? 0;
-                int end = node?.Text?.SelectionEnd ?? 0;
-                return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.Int32(start), WaylandDBusValue.Int32(end));
+                if (IntArg(call, 0, 0) != 0)
+                    return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.InvalidArgs", "Only one selection is supported.");
+                return Return(call, LinuxDBusValue.Int32(LinuxAtSpiMapping.SelectionStart(node)),
+                    LinuxDBusValue.Int32(LinuxAtSpiMapping.SelectionEnd(node)));
             }
+            // No selection / caret action exists in AccessibilityActionKind yet (same as X11): report failure.
+            case "AddSelection":
+            case "RemoveSelection":
+            case "SetSelection":
+            case "SetCaretOffset":
+                return ReturnBool(call, false);
             default:
-                return WaylandDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Text method '{member}'.");
+                return UnknownMethod(call, "Text", member);
         }
     }
 
-    WaylandDBusMessage HandleEditableText(WaylandDBusMessage call, string member, AccessibilityNodeSnapshot? node)
+    void TextExtents(AccessibilityNodeSnapshot? node, int textLength, int start, int end, uint coordType,
+        out int x, out int y, out int width, out int height)
     {
-        if (member == "SetTextContents" && call.Body.Count >= 1)
-        {
-            string newText = call.Body[0].AsString();
-            bool ok = node is not null && RaiseActionRequested(new AccessibilityActionRequest(node.Id, AccessibilityActionKind.SetValue, newText));
-            return WaylandDBusMessage.MethodReturn(call.Serial, WaylandDBusValue.Boolean(ok));
-        }
-        return WaylandDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown EditableText method '{member}'.");
+        var slice = LinuxAtSpiGeometry.TextRangeBounds(node?.Bounds ?? default, textLength, start, end);
+        LinuxAtSpiGeometry.ToExtents(slice, ParentBounds(node), unchecked((int)coordType),
+            LinuxAtSpiGeometry.WaylandWindowPosition, Scale(), out x, out y, out width, out height);
     }
 
-    void EmitEvent(WaylandAccessibilityEvent evt)
-    {
-        string path = WaylandAccessibilityPaths.ForNode(evt.NodeId, _rootId);
-        WaylandDBusMessage signal = evt.Kind switch
-        {
-            WaylandAccessibilityEventKind.Focus => WaylandDBusMessage.Signal(
-                path, WaylandAccessibilityInterfaces.EventFocus, "Focus",
-                EventBody("", 0, WaylandDBusValue.Variant(WaylandDBusValue.Int32(0)))),
-            WaylandAccessibilityEventKind.StateChanged => WaylandDBusMessage.Signal(
-                path, WaylandAccessibilityInterfaces.EventObject, "StateChanged",
-                EventBody(evt.Detail, evt.StateFlag ? 1 : 0, WaylandDBusValue.Variant(WaylandDBusValue.Int32(evt.StateFlag ? 1 : 0)))),
-            WaylandAccessibilityEventKind.PropertyChanged => WaylandDBusMessage.Signal(
-                path, WaylandAccessibilityInterfaces.EventObject, "PropertyChange",
-                EventBody(evt.Detail, 0, WaylandDBusValue.Variant(WaylandDBusValue.String(evt.Value)))),
-            WaylandAccessibilityEventKind.ChildrenAdded or WaylandAccessibilityEventKind.ChildrenRemoved => WaylandDBusMessage.Signal(
-                path, WaylandAccessibilityInterfaces.EventObject, "ChildrenChanged",
-                EventBody(evt.Kind == WaylandAccessibilityEventKind.ChildrenAdded ? "add" : "remove", evt.Index,
-                    WaylandDBusValue.Variant(NodeReference(evt.Value)))),
-            WaylandAccessibilityEventKind.TextChanged => WaylandDBusMessage.Signal(
-                path, WaylandAccessibilityInterfaces.EventObject, "TextChanged",
-                EventBody("update", evt.Index, WaylandDBusValue.Variant(WaylandDBusValue.String(evt.Value)))),
-            WaylandAccessibilityEventKind.TextCaretMoved => WaylandDBusMessage.Signal(
-                path, WaylandAccessibilityInterfaces.EventObject, "TextCaretMoved",
-                EventBody("", evt.Index, WaylandDBusValue.Variant(WaylandDBusValue.Int32(0)))),
-            WaylandAccessibilityEventKind.Announcement => WaylandDBusMessage.Signal(
-                path, WaylandAccessibilityInterfaces.EventObject, "Announcement",
-                EventBody(evt.Politeness == AccessibilityPoliteness.Assertive ? "assertive" : "polite", 0,
-                    WaylandDBusValue.Variant(WaylandDBusValue.String(evt.Value)))),
-            _ => WaylandDBusMessage.Signal(path, WaylandAccessibilityInterfaces.EventObject, "StateChanged",
-                EventBody("", 0, WaylandDBusValue.Variant(WaylandDBusValue.Int32(0)))),
-        };
+    // ---------------------------------------------------------------- EditableText
 
+    LinuxDBusMessage HandleEditableText(LinuxDBusMessage call, string member, AccessibilityNodeSnapshot? node)
+    {
+        string current = node?.Text?.Value ?? "";
+        switch (member)
+        {
+            case "SetTextContents" when call.Body.Count >= 1:
+                return ReturnBool(call, SetNodeText(node, StringArg(call, 0)));
+            case "InsertText" when call.Body.Count >= 2:
+                // The length argument is redundant: the inserted text is given in full.
+                return ReturnBool(call, SetNodeText(node,
+                    LinuxAtSpiMapping.InsertText(current, IntArg(call, 0, 0), StringArg(call, 1))));
+            case "DeleteText":
+                return ReturnBool(call, SetNodeText(node,
+                    LinuxAtSpiMapping.DeleteText(current, IntArg(call, 0, 0), IntArg(call, 1, 0))));
+            case "CopyText":
+                // Clipboard is owned by the host input layer; AT-SPI CopyText has no return value.
+                return LinuxDBusMessage.MethodReturn(call.Serial);
+            case "CutText":
+            case "PasteText":
+                // The bridge does not proxy the clipboard.
+                return ReturnBool(call, false);
+            case "SetTextContents":
+            case "InsertText":
+                return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.InvalidArgs", $"Missing arguments for EditableText.{member}.");
+            default:
+                return UnknownMethod(call, "EditableText", member);
+        }
+    }
+
+    bool SetNodeText(AccessibilityNodeSnapshot? node, string value) =>
+        node is not null && RaiseActionRequested(new AccessibilityActionRequest(node.Id, AccessibilityActionKind.SetValue, value));
+
+    static bool IsRootPath(string? path) => string.Equals(path, LinuxAtSpiPaths.Root, StringComparison.Ordinal);
+
+    void EmitEvent(LinuxAtSpiEvent evt)
+    {
+        var signal = LinuxAtSpiSignals.Build(evt, _rootId, _uniqueName);
         _signalSink?.Invoke(signal);
         if (_bus is not null && !_bus.IsClosed)
         {
@@ -1256,22 +644,13 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
         }
     }
 
-    static WaylandDBusValue[] EventBody(string detail1, int detail2, WaylandDBusValue variant) => new[]
-    {
-        WaylandDBusValue.String(detail1),
-        WaylandDBusValue.Int32(detail2),
-        WaylandDBusValue.Int32(0),
-        variant,
-        WaylandDBusValue.EmptyArray("{sv}"),
-    };
-
     void RebuildPathIndex(AccessibilitySnapshot snapshot)
     {
         _pathToId.Clear();
         for (int i = 0; i < snapshot.Nodes.Count; i++)
         {
             var node = snapshot.Nodes[i];
-            _pathToId[WaylandAccessibilityPaths.ForNode(node.Id, snapshot.RootId)] = node.Id;
+            _pathToId[LinuxAtSpiPaths.ForNode(node.Id, snapshot.RootId)] = node.Id;
         }
     }
 
@@ -1288,29 +667,29 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
         }
     }
 
-    WaylandDBusValue NodeReference(string nodeId) =>
-        WaylandDBusValue.Struct(WaylandDBusValue.String(_uniqueName), WaylandDBusValue.ObjectPath(WaylandAccessibilityPaths.ForNode(nodeId, _rootId)));
+    LinuxDBusValue NodeReference(string nodeId) =>
+        LinuxDBusValue.Struct(LinuxDBusValue.String(_uniqueName), LinuxDBusValue.ObjectPath(LinuxAtSpiPaths.ForNode(nodeId, _rootId)));
 
-    WaylandDBusValue RootReference() =>
-        WaylandDBusValue.Struct(WaylandDBusValue.String(_uniqueName), WaylandDBusValue.ObjectPath(WaylandAccessibilityPaths.Root));
+    LinuxDBusValue RootReference() =>
+        LinuxDBusValue.Struct(LinuxDBusValue.String(_uniqueName), LinuxDBusValue.ObjectPath(LinuxAtSpiPaths.Root));
 
-    WaylandDBusValue RegistryReference() =>
-        WaylandDBusValue.Struct(WaylandDBusValue.String(WaylandAccessibilityInterfaces.Registry), WaylandDBusValue.ObjectPath(WaylandAccessibilityPaths.Root));
+    LinuxDBusValue RegistryReference() =>
+        LinuxDBusValue.Struct(LinuxDBusValue.String(LinuxAtSpiInterfaces.Registry), LinuxDBusValue.ObjectPath(LinuxAtSpiPaths.Root));
 
-    static WaylandDBusValue NullReference() =>
-        WaylandDBusValue.Struct(WaylandDBusValue.String(""), WaylandDBusValue.ObjectPath("/org/a11y/atspi/null"));
+    static LinuxDBusValue NullReference() =>
+        LinuxDBusValue.Struct(LinuxDBusValue.String(""), LinuxDBusValue.ObjectPath("/org/a11y/atspi/null"));
 
-    WaylandDBusValue ParentReference(AccessibilityNodeSnapshot? node)
+    LinuxDBusValue ParentReference(AccessibilityNodeSnapshot? node)
     {
         if (node?.ParentId is string pid) return NodeReference(pid);
         if (node is null || string.Equals(node.Id, _rootId, StringComparison.Ordinal)) return RegistryReference();
         return RootReference();
     }
 
-    static WaylandDBusValue[] ToArray(IReadOnlyList<WaylandDBusValue> items)
+    static LinuxDBusValue[] ToArray(IReadOnlyList<LinuxDBusValue> items)
     {
-        if (items is WaylandDBusValue[] arr) return arr;
-        var res = new WaylandDBusValue[items.Count];
+        if (items is LinuxDBusValue[] arr) return arr;
+        var res = new LinuxDBusValue[items.Count];
         for (int i = 0; i < items.Count; i++) res[i] = items[i];
         return res;
     }
@@ -1345,77 +724,4 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
         }
         try { _bus?.Dispose(); } catch { }
     }
-
-    const string IntrospectionXml = """
-        <!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
-         "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
-        <node>
-          <interface name="org.freedesktop.DBus.Peer">
-            <method name="Ping"/>
-            <method name="GetMachineId"><arg type="s" direction="out"/></method>
-          </interface>
-          <interface name="org.freedesktop.DBus.Introspectable">
-            <method name="Introspect"><arg type="s" direction="out"/></method>
-          </interface>
-          <interface name="org.freedesktop.DBus.Properties">
-            <method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method>
-            <method name="GetAll"><arg type="s" direction="in"/><arg type="a{sv}" direction="out"/></method>
-          </interface>
-          <interface name="org.a11y.atspi.Accessible">
-            <property name="Name" type="s" access="read"/>
-            <property name="Description" type="s" access="read"/>
-            <property name="Parent" type="(so)" access="read"/>
-            <property name="ChildCount" type="i" access="read"/>
-            <property name="AccessibleId" type="s" access="read"/>
-            <method name="GetRole"><arg type="u" direction="out"/></method>
-            <method name="GetRoleName"><arg type="s" direction="out"/></method>
-            <method name="GetLocalizedRoleName"><arg type="s" direction="out"/></method>
-            <method name="GetState"><arg type="au" direction="out"/></method>
-            <method name="GetChildAtIndex"><arg type="i" direction="in"/><arg type="(so)" direction="out"/></method>
-            <method name="GetChildren"><arg type="a(so)" direction="out"/></method>
-            <method name="GetIndexInParent"><arg type="i" direction="out"/></method>
-            <method name="GetInterfaces"><arg type="as" direction="out"/></method>
-            <method name="GetAttributes"><arg type="a{ss}" direction="out"/></method>
-            <method name="GetApplication"><arg type="(so)" direction="out"/></method>
-          </interface>
-          <interface name="org.a11y.atspi.Application">
-            <property name="ToolkitName" type="s" access="read"/>
-            <property name="Version" type="s" access="read"/>
-            <property name="AtspiVersion" type="s" access="read"/>
-            <property name="Id" type="i" access="read"/>
-          </interface>
-          <interface name="org.a11y.atspi.Component">
-            <method name="GetExtents"><arg type="u" direction="in"/><arg type="(iiii)" direction="out"/></method>
-            <method name="GetPosition"><arg type="u" direction="in"/><arg type="i" direction="out"/><arg type="i" direction="out"/></method>
-            <method name="GetSize"><arg type="i" direction="out"/><arg type="i" direction="out"/></method>
-            <method name="Contains"><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="in"/><arg type="b" direction="out"/></method>
-            <method name="GrabFocus"><arg type="b" direction="out"/></method>
-            <method name="ScrollTo"><arg type="u" direction="in"/><arg type="b" direction="out"/></method>
-          </interface>
-          <interface name="org.a11y.atspi.Action">
-            <property name="NActions" type="i" access="read"/>
-            <method name="GetName"><arg type="i" direction="in"/><arg type="s" direction="out"/></method>
-            <method name="GetDescription"><arg type="i" direction="in"/><arg type="s" direction="out"/></method>
-            <method name="GetKeyBinding"><arg type="i" direction="in"/><arg type="s" direction="out"/></method>
-            <method name="GetActions"><arg type="a(sss)" direction="out"/></method>
-            <method name="DoAction"><arg type="i" direction="in"/><arg type="b" direction="out"/></method>
-          </interface>
-          <interface name="org.a11y.atspi.Value">
-            <property name="CurrentValue" type="d" access="read"/>
-            <property name="MinimumValue" type="d" access="read"/>
-            <property name="MaximumValue" type="d" access="read"/>
-            <property name="MinimumIncrement" type="d" access="read"/>
-          </interface>
-          <interface name="org.a11y.atspi.Text">
-            <property name="CharacterCount" type="i" access="read"/>
-            <property name="CaretOffset" type="i" access="read"/>
-            <method name="GetText"><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="s" direction="out"/></method>
-            <method name="GetNSelections"><arg type="i" direction="out"/></method>
-            <method name="GetSelection"><arg type="i" direction="in"/><arg type="i" direction="out"/><arg type="i" direction="out"/></method>
-          </interface>
-          <interface name="org.a11y.atspi.EditableText">
-            <method name="SetTextContents"><arg type="s" direction="in"/><arg type="b" direction="out"/></method>
-          </interface>
-        </node>
-        """;
 }

@@ -38,6 +38,7 @@ internal static class LinuxDBusMenuConstants
 /// 以及 Properties / Introspectable / Peer。</item>
 /// </list>
 /// 只在 UI 线程上访问（宿主负责把总线读线程上的调用转发过来）。
+/// 宿主：<c>LinuxNativeMenuBar</c>（窗口全局菜单）与 <c>LinuxSniTrayIcon</c>（托盘上下文菜单）。
 /// </summary>
 internal sealed class LinuxDBusMenuModel
 {

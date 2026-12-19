@@ -180,6 +180,14 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     public WindowImpl Window => _window;
 
+    /// <summary>创建这个宿主窗口的平台后端。由生命周期 / <see cref="AwApp.CreateHost"/> 设置；自行构造宿主时可选。</summary>
+    public PlatformBackend? PlatformBackend { get; init; }
+
+    PlatformServices? _platformServices;
+
+    /// <summary>平台服务统一入口，owner 绑定为本宿主的窗口。</summary>
+    public PlatformServices Platform => _platformServices ??= new PlatformServices(() => PlatformBackend ?? Application.Current?.Lifetime?.PlatformBackend, () => _window);
+
     /// <summary>UI 线程调度器；无窗口单线程构造时可能为 null。</summary>
     public IDispatcher? Dispatcher => _dispatcher;
 
@@ -187,10 +195,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     public PlatformSettings? PlatformSettings => _settings;
 
     /// <summary>
-    /// 窗口级原生菜单栏（Win32 / X11；macOS 的菜单栏是应用级的，经 <see cref="PlatformBackend.GetService{T}"/> 查询）；
-    /// 平台不支持时为 null。
+    /// 原生菜单栏：窗口级（Win32 / X11）或应用级（macOS，经平台后端解析）；平台不支持时为 null。
     /// </summary>
-    public NativeMenuBar? MenuBar => _window.GetFeature<NativeMenuBar>();
+    public NativeMenuBar? MenuBar => Platform.MenuBar is { IsSupported: true } menu ? menu : null;
 
     /// <summary>窗口级原生子视图宿主管理器（design/31 §2.1）；平台不支持原生嵌入时为 null。</summary>
     public NativeViewHostManager? NativeViewHostManager => _window.GetFeature<NativeViewHostManager>();
@@ -1631,7 +1638,7 @@ public static class AwApp
         if (root is null) throw new ArgumentNullException(nameof(root));
         var effectiveOptions = options ?? new WindowOptions();
         var window = platform.CreateWindow(effectiveOptions);
-        var host = new UIHost(window, backend, textEngine, platform.Dispatcher, platform.GetService<PlatformSettings>(), effectiveOptions);
+        var host = new UIHost(window, backend, textEngine, platform.Dispatcher, platform.GetService<PlatformSettings>(), effectiveOptions) { PlatformBackend = platform };
         if (styleSheets is not null)
             foreach (var sheet in styleSheets)
                 if (sheet is not null) host.AddStyleSheet(sheet);

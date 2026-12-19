@@ -390,11 +390,65 @@ public class LinuxDBusMenuTests
     }
 
     [Fact]
-    public void Unsupported_hotkey_service_degrades_safely()
+    public void Portal_hotkey_service_validates_arguments_and_reports_support_without_throwing()
     {
-        using var service = new LinuxUnsupportedGlobalHotKeyService();
-        Assert.False(service.IsSupported);
-        Assert.Null(service.Register(new GlobalHotKeyGesture(PhysicalKey.KeyK, KeyModifiers.Control | KeyModifiers.Alt), () => { }));
+        using var service = new LinuxPortalGlobalHotKeyService(new ImmediateDispatcher());
         Assert.Throws<System.ArgumentNullException>(() => service.Register(new GlobalHotKeyGesture(PhysicalKey.KeyK, KeyModifiers.None), null!));
+        // 没有会话总线或 portal（测试环境）时安全降级：不支持、注册返回 null
+        if (!service.IsSupported)
+            Assert.Null(service.Register(new GlobalHotKeyGesture(PhysicalKey.KeyK, KeyModifiers.Control | KeyModifiers.Alt), () => { }));
+    }
+
+    [Theory]
+    [InlineData(PhysicalKey.KeyK, KeyModifiers.Control | KeyModifiers.Alt, "CTRL+ALT+k")]
+    [InlineData(PhysicalKey.Digit3, KeyModifiers.Meta | KeyModifiers.Shift, "SHIFT+LOGO+3")]
+    [InlineData(PhysicalKey.F12, KeyModifiers.None, "F12")]
+    [InlineData(PhysicalKey.Space, KeyModifiers.Control, "CTRL+space")]
+    [InlineData(PhysicalKey.PageDown, KeyModifiers.Alt, "ALT+Next")]
+    public void Shortcut_triggers_use_xdg_shortcut_syntax(PhysicalKey key, KeyModifiers modifiers, string expected) =>
+        Assert.Equal(expected, LinuxShortcutTrigger.Format(new GlobalHotKeyGesture(key, modifiers)));
+
+    [Fact]
+    public void Shortcut_trigger_is_null_for_keys_without_a_keysym()
+    {
+        Assert.Null(LinuxShortcutTrigger.Format(new GlobalHotKeyGesture(PhysicalKey.IntlRo, KeyModifiers.Control)));
+    }
+
+    [Fact]
+    public void Portal_settings_parse_appearance_values()
+    {
+        var settings = LinuxPortalSettings.CreateDetached();
+        Assert.Null(settings.PrefersDark);
+
+        Assert.True(settings.Apply("org.freedesktop.appearance", "color-scheme", LinuxDBusValue.UInt32(1)));
+        Assert.True(settings.PrefersDark);
+        Assert.False(settings.Apply("org.freedesktop.appearance", "color-scheme", LinuxDBusValue.UInt32(1)));
+        Assert.True(settings.Apply("org.freedesktop.appearance", "color-scheme", LinuxDBusValue.UInt32(2)));
+        Assert.False(settings.PrefersDark);
+        Assert.True(settings.Apply("org.freedesktop.appearance", "color-scheme", LinuxDBusValue.UInt32(0)));
+        Assert.Null(settings.PrefersDark);
+
+        Assert.True(settings.Apply("org.freedesktop.appearance", "accent-color",
+            LinuxDBusValue.Struct(LinuxDBusValue.Double(1), LinuxDBusValue.Double(0.5), LinuxDBusValue.Double(0))));
+        Assert.Equal(new Color(1f, 0.5f, 0f), settings.AccentColor);
+        // 超出 [0,1] 表示未设置
+        Assert.True(settings.Apply("org.freedesktop.appearance", "accent-color",
+            LinuxDBusValue.Struct(LinuxDBusValue.Double(-1), LinuxDBusValue.Double(-1), LinuxDBusValue.Double(-1))));
+        Assert.Null(settings.AccentColor);
+
+        Assert.True(settings.Apply("org.freedesktop.appearance", "contrast", LinuxDBusValue.UInt32(1)));
+        Assert.True(settings.HighContrast);
+        Assert.True(settings.Apply("org.gnome.desktop.interface", "enable-animations", LinuxDBusValue.Boolean(false)));
+        Assert.True(settings.PrefersReducedMotion);
+
+        // 类型不符或未知键被忽略
+        Assert.False(settings.Apply("org.freedesktop.appearance", "color-scheme", LinuxDBusValue.String("dark")));
+        Assert.False(settings.Apply("org.example", "x", LinuxDBusValue.UInt32(1)));
+    }
+
+    sealed class ImmediateDispatcher : AwAUI.Threading.IDispatcher
+    {
+        public bool CheckAccess() => true;
+        public void Post(System.Action action) => action();
     }
 }

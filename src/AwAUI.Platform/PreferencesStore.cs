@@ -12,6 +12,9 @@ namespace AwAUI.Platform;
 /// </summary>
 public abstract class PreferencesStore
 {
+    /// <summary>平台是否真正提供这项服务；<see cref="PlatformServices"/> 在平台缺失时返回的占位实现为 false。</summary>
+    public virtual bool IsSupported => true;
+
     /// <summary>键被写入、删除或清空时触发；清空全部时参数为 null。</summary>
     public event Action<string?>? Changed;
 
@@ -151,7 +154,7 @@ public sealed class JsonFilePreferencesStore : PreferencesStore
         return Path.Combine(baseDir, safeAppId, fileName);
     }
 
-    static string SanitizePathSegment(string input)
+    internal static string SanitizePathSegment(string input)
     {
         Span<char> buffer = input.Length <= 128 ? stackalloc char[input.Length] : new char[input.Length];
         for (int i = 0; i < input.Length; i++)

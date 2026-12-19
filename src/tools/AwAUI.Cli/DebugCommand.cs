@@ -28,6 +28,10 @@ internal static partial class DebugCommand
         awaui debug memory take [--label NAME] --session ID [--json]
         awaui debug memory list --session ID [--json]
         awaui debug memory diff --baseline N --current N --session ID [--json]
+        awaui debug devtools [--session ID] [--json]
+          Print the window's DevTools protocol endpoint (loopback WebSocket, JSON-RPC 2.0).
+        awaui debug call METHOD [--params JSON] [--target ID] [--session ID] [--json]
+          Call any DevTools protocol method, e.g. Tree.getDocument, Css.getComputedStyle, Perf.getMetrics.
           Use --session ID for trace and memory. Stop a trace within 120 s.
           --project PATH    Select a project or project directory (default: current workspace)
           --session ID      Select a window by id from sessions
@@ -77,6 +81,7 @@ internal static partial class DebugCommand
     {
         string? project = null, session = null, token = null, command = null, target = null;
         string? comparison = null;
+        string? callParams = null, callTarget = null;
         string? snapshotLabel = null;
         long? baseline = null, current = null;
         static long SnapshotId(string value) => long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out long n) && n > 0
@@ -99,6 +104,8 @@ internal static partial class DebugCommand
                 case "--expect": expectations.Add(Value()); break;
                 case "--compare": comparison = Value(); break;
                 case "--label": snapshotLabel = Value(); break;
+                case "--params": callParams = Value(); break;
+                case "--target": callTarget = Value(); break;
                 case "--baseline": baseline = SnapshotId(Value()); break;
                 case "--current": current = SnapshotId(Value()); break;
                 case "--probe": probe = true; break;
@@ -127,8 +134,9 @@ internal static partial class DebugCommand
             throw new ArgumentException("Use --label with memory take only (1..80 printable characters).");
         if (operation == "memory.diff" ? baseline == null || current == null || baseline == current : baseline != null || current != null)
             throw new ArgumentException("Use memory diff --baseline N --current M with two different snapshot ids.");
-        if (command is not ("replay" or "trace" or "memory" or "sessions" or "metrics" or "status" or "snapshot" or "inspect" or "verify" or "screenshot" or "logs") ||
-            (command == "inspect" && target == null) || (command is "sessions" or "metrics" or "status" or "logs" && (target != null || screenshot)) ||
+        if (command is not ("replay" or "trace" or "memory" or "sessions" or "metrics" or "status" or "snapshot" or "inspect" or "verify" or "screenshot" or "logs" or "devtools" or "call") ||
+            (command is "inspect" or "call" && target == null) || (command is "sessions" or "metrics" or "status" or "logs" or "devtools" && (target != null || screenshot)) ||
+            (command == "call" && screenshot) || ((callParams != null || callTarget != null) && command != "call") ||
             (probe && command != "sessions") ||
             (token != null && command != "verify")) throw new ArgumentException(Usage);
         if (expectations.Count > 0 && (command != "verify" || target == null || expectations.Any(e => e.IndexOf('=') <= 0)))
@@ -166,7 +174,20 @@ internal static partial class DebugCommand
             return;
         }
 
+        if (command == "devtools")
+        {
+            if (window.DevTools is null)
+                throw new DebugFailure("devtools_unavailable", "This window does not expose a DevTools endpoint (older runtime or AWAUI_AGENT_DEVTOOLS=0).");
+            output.WriteLine(json ? JsonSerializer.Serialize(new { session = window.Id, project = window.Project, endpoint = window.DevTools }) : window.DevTools);
+            return;
+        }
+
         using var deadline = new CancellationTokenSource(timeout);
+        if (command == "call")
+        {
+            await CallDevToolsAsync(window, target!, callParams, callTarget, output, json, deadline.Token).ConfigureAwait(false);
+            return;
+        }
         if (command == "replay")
         {
             await ReplayAsync(window, target!, comparison, output, json, deadline.Token).ConfigureAwait(false);
@@ -327,13 +348,28 @@ internal static partial class DebugCommand
                 string folder = Path.GetDirectoryName(window.Project)!;
                 if (scope != window.Project && scope != folder &&
                     (project != null || !(Under(folder, scope) || Under(scope, folder)))) continue;
-                using var process = Process.GetProcessById(window.Pid);
-                if (process.HasExited) continue;
+                if (!IsAlive(window.Pid))
+                {
+                    // The process was killed before it could clean up: drop its marker so it never shows up again.
+                    try { File.Delete(path); }
+                    catch (IOException) { }
+                    continue;
+                }
             }
             catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or
                 InvalidOperationException or JsonException) { continue; }
             yield return window;
         }
+    }
+
+    static bool IsAlive(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return !process.HasExited;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { return false; }
     }
 
     static bool Under(string dir, string parent)

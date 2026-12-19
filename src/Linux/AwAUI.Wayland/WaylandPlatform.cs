@@ -58,6 +58,9 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     IntPtr _fractionalScaleManager;
     IntPtr _viewporter;
     IntPtr _textInputManager;
+    IntPtr _cursorShapeManager;
+    IntPtr _cursorShapeDevice;
+    uint _pointerEnterSerial;
     uint _exporterName;
     IntPtr _exporter;
     IntPtr _xdgActivation;
@@ -89,7 +92,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     WaylandClipboard? _clipboard;
     WaylandDragDropManager? _dragDrop;
     WaylandDragSource? _activeDragSource;
-    WaylandTrayIconProvider? _trayProvider;
+    LinuxSniTrayIconProvider? _trayProvider;
     LinuxStorageProvider? _storageProvider;
     LinuxDBusNotificationService? _notifications;
     WaylandWindow? _pointerFocus;
@@ -187,6 +190,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
 
             wl_display_roundtrip(_display);
             _dispatcher = new WaylandDispatcher();
+            AttachPortalSettings();
         }
         catch
         {
@@ -195,10 +199,37 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         }
     }
 
+    /// <summary>
+    /// 读取 xdg-desktop-portal Settings。首次连接（portal 可能正被 D-Bus 激活）最多等 300ms 以免首帧闪烁浅色主题，
+    /// 超时则在后台完成后再切换。
+    /// </summary>
+    void AttachPortalSettings()
+    {
+        if (string.Equals(Environment.GetEnvironmentVariable("AWAUI_NO_PORTAL"), "1", StringComparison.Ordinal)) return;
+        var dispatcher = _dispatcher;
+        var pending = Task.Run(LinuxPortalSettings.TryCreate);
+        void Attach(LinuxPortalSettings? portal)
+        {
+            if (_disposed) { portal?.Dispose(); return; }
+            _preferences.AttachPortal(portal, action => dispatcher.Post(action));
+        }
+        if (pending.Wait(300)) Attach(pending.Result);
+        else pending.ContinueWith(t => dispatcher.Post(() =>
+        {
+            Attach(t.Status == TaskStatus.RanToCompletion ? t.Result : null);
+            _preferences.NotifyAttachedLate();
+        }), TaskScheduler.Default);
+    }
+
     public override string Name => "Wayland";
     public override IDispatcher Dispatcher => _dispatcher;
     public override Screens Screens => _screens;
     public override Clipboard Clipboard => _clipboard ??= new WaylandClipboard(this);
+
+    LinuxLauncher? _launcher;
+
+    /// <summary>xdg-open，缺失时退回 xdg-desktop-portal OpenURI；在文件管理器中显示经 FileManager1。</summary>
+    public override Launcher Launcher => _launcher ??= new LinuxLauncher();
     public override StorageProvider StorageProvider => _storageProvider ??= new LinuxStorageProvider();
     public override NotificationService Notifications => _notifications ??= new LinuxDBusNotificationService(_dispatcher);
 
@@ -261,6 +292,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     }
 
     GlobalHotKeyService? _hotKeys;
+    LinuxDialogService? _dialogs;
 
     public override T? GetService<T>() where T : class
     {
@@ -269,20 +301,27 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         if (_trayProvider is T tray) return tray;
         if (typeof(T) == typeof(TrayIconProvider))
         {
-            _trayProvider ??= new WaylandTrayIconProvider(this);
+            _trayProvider ??= new LinuxSniTrayIconProvider(Dispatcher);
             return (T)(object)_trayProvider;
         }
         if (typeof(T) == typeof(StorageProvider))
             return StorageProvider as T;
         if (typeof(T) == typeof(NotificationService))
             return Notifications as T;
-        // Wayland 不开放传统全局键盘抓取：安全降级占位（后续接 xdg-desktop-portal GlobalShortcuts，design/59 D95）
+        // Wayland 不开放传统全局键盘抓取：经 xdg-desktop-portal GlobalShortcuts 申请（design/59 D95）
         if (typeof(T) == typeof(GlobalHotKeyService))
-            return (T)(object)(_hotKeys ??= new LinuxUnsupportedGlobalHotKeyService());
+            return (T)(object)(_hotKeys ??= new LinuxPortalGlobalHotKeyService(_dispatcher));
+        if (typeof(T) == typeof(DialogService))
+            return (T)(object)(_dialogs ??= new LinuxDialogService());
         // 激活 / 首选项 / 安全存储是进程级单例；Linux 安全存储默认为 0600 用户隔离文件（design/59，D94–D97）
         if (DesktopServices.GetService<T>(this) is { } desktop)
             return desktop;
-        return Clipboard as T ?? Screens as T ?? Notifications as T;
+        // 只在类型相关时实例化：无关的查询不应绑定数据设备或连接 D-Bus
+        if (typeof(T).IsAssignableFrom(typeof(WaylandClipboard))) return Clipboard as T;
+        if (typeof(T).IsAssignableFrom(typeof(WaylandScreens))) return Screens as T;
+        if (typeof(T).IsAssignableFrom(typeof(LinuxLauncher))) return Launcher as T;
+        if (typeof(T).IsAssignableFrom(typeof(LinuxDBusNotificationService))) return Notifications as T;
+        return null;
     }
 
     public override WindowImpl CreateWindow(WindowOptions options)
@@ -447,6 +486,9 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         foreach (var w in _windows.ToArray()) w.Close();
         _trayProvider?.Dispose();
         _trayProvider = null;
+        _preferences?.Dispose();
+        _hotKeys?.Dispose();
+        _hotKeys = null;
         _storageProvider?.Dispose();
         _notifications?.Dispose();
         _notifications = null;
@@ -466,6 +508,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
             _pointerGestures = IntPtr.Zero;
             _pointerGesturesVersion = 0;
         }
+        ReleaseCursorShapeDevice();
+        if (_cursorShapeManager != IntPtr.Zero) { MarshalDestroy(_cursorShapeManager, WP_CURSOR_SHAPE_MANAGER_V1_DESTROY); _cursorShapeManager = IntPtr.Zero; }
         if (_pointer != IntPtr.Zero) { MarshalDestroy(_pointer, WL_POINTER_RELEASE); _pointer = IntPtr.Zero; }
         if (_keyboard != IntPtr.Zero) { MarshalDestroy(_keyboard, WL_KEYBOARD_RELEASE); _keyboard = IntPtr.Zero; }
         if (_touch != IntPtr.Zero) { MarshalDestroy(_touch, WL_TOUCH_RELEASE); _touch = IntPtr.Zero; }
@@ -593,6 +637,9 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
                 break;
             case "zwp_text_input_manager_v3":
                 _textInputManager = RegistryBind(_registry, name, WlProtocols.ZwpTextInputManagerV3, 1u);
+                break;
+            case "wp_cursor_shape_manager_v1":
+                _cursorShapeManager = RegistryBind(_registry, name, WlProtocols.WpCursorShapeManagerV1, 1u);
                 break;
             case "zxdg_exporter_v2":
                 _exporterName = name;
@@ -726,6 +773,7 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         {
             ClearPointerFocus();
             ReleasePointerGestures();
+            ReleaseCursorShapeDevice();
             MarshalDestroy(_pointer, WL_POINTER_RELEASE);
             _pointer = IntPtr.Zero;
         }
@@ -786,14 +834,54 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         _axisTracker.Reset();
     }
 
+    void ReleaseCursorShapeDevice()
+    {
+        if (_cursorShapeDevice == IntPtr.Zero) return;
+        MarshalDestroy(_cursorShapeDevice, WP_CURSOR_SHAPE_DEVICE_V1_DESTROY);
+        _cursorShapeDevice = IntPtr.Zero;
+    }
+
+    /// <summary>窗口请求光标形状；只有指针当前在该窗口上时才立即生效，否则在下次 enter 时应用。</summary>
+    internal void SetCursor(WaylandWindow window, CursorShape shape)
+    {
+        if (_pointerFocus == window) ApplyCursor(shape);
+    }
+
+    /// <summary>
+    /// 经 <c>wp_cursor_shape_v1</c> 让合成器按系统光标主题绘制（GNOME 46+、KDE Plasma 6、wlroots）；
+    /// <see cref="CursorShape.None"/> 用空表面隐藏。合成器不支持该协议时保持合成器的默认光标。
+    /// </summary>
+    void ApplyCursor(CursorShape shape)
+    {
+        if (_pointer == IntPtr.Zero || _pointerEnterSerial == 0) return;
+        if (shape == CursorShape.None)
+        {
+            MarshalVoid(_pointer, WL_POINTER_SET_CURSOR, WlArgument.FromUint(_pointerEnterSerial),
+                WlArgument.FromPointer(IntPtr.Zero), WlArgument.FromInt(0), WlArgument.FromInt(0));
+            return;
+        }
+        if (_cursorShapeManager == IntPtr.Zero) return;
+        if (_cursorShapeDevice == IntPtr.Zero)
+        {
+            _cursorShapeDevice = MarshalConstructor(_cursorShapeManager, WP_CURSOR_SHAPE_MANAGER_V1_GET_POINTER,
+                WlProtocols.WpCursorShapeDeviceV1, wl_proxy_get_version(_cursorShapeManager),
+                default, WlArgument.FromPointer(_pointer));
+            if (_cursorShapeDevice == IntPtr.Zero) return;
+        }
+        MarshalVoid(_cursorShapeDevice, WP_CURSOR_SHAPE_DEVICE_V1_SET_SHAPE,
+            WlArgument.FromUint(_pointerEnterSerial), WlArgument.FromUint(WaylandCursorShapes.ToProtocol(shape)));
+    }
+
     void OnPointerEnter(uint serial, IntPtr surface, int sx, int sy)
     {
         _lastInputSerial = serial;
+        _pointerEnterSerial = serial;
         _pointerGrab = default;
         _pointerPos = new Point((float)WlFixedToDouble(sx), (float)WlFixedToDouble(sy));
         if (_windowsBySurface.TryGetValue(surface, out var win))
         {
             _pointerFocus = win;
+            ApplyCursor(win.Cursor);
             win.DispatchPointer(new RawPointerEvent(
                 RawPointerEventType.Enter, PointerType.Mouse, 0, _pointerPos,
                 PointerButtons.None, _pointerButtons, _xkb.Modifiers, MonotonicTime()));
@@ -1743,13 +1831,16 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
     WaylandDragDropManager.TrackedOffer? _currentOffer;
     IntPtr _currentSource;
     IntPtr* _sourceListener;
-    string _ownedText = string.Empty;
+    // 本进程持有选区时按 MIME 提供的数据（文本、HTML、应用自定义格式）
+    Dictionary<string, byte[]> _owned = new(StringComparer.Ordinal);
 
     public WaylandClipboard(WaylandPlatform platform)
     {
         _platform = platform;
         _selfHandle = GCHandle.Alloc(this);
     }
+
+    public override ClipboardFormats SupportedFormats => ClipboardFormats.Text | ClipboardFormats.Html | ClipboardFormats.Custom;
 
     public void OnSelection(IntPtr proxy, WaylandDragDropManager.TrackedOffer? offer)
     {
@@ -1771,15 +1862,44 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
         return plain;
     }
 
-    public override Task<string?> GetTextAsync()
+    static string? ExactMime(IReadOnlyList<string> formats, string wanted)
     {
-        if (_currentSource != IntPtr.Zero) return Task.FromResult<string?>(_ownedText);
-        if (_currentOffer is not { } offer || TextMime(offer.Metadata.Mimes) is not { } mime)
-            return Task.FromResult<string?>(null);
+        foreach (string mime in formats)
+            if (string.Equals(mime, wanted, StringComparison.Ordinal)) return mime;
+        return null;
+    }
 
+    public override async Task<string?> GetTextAsync()
+    {
+        if (_currentSource != IntPtr.Zero)
+            return _owned.TryGetValue(WaylandDragDropLogic.MimeTextUtf8, out var own) ? Encoding.UTF8.GetString(own) : string.Empty;
+        if (_currentOffer is not { } offer || TextMime(offer.Metadata.Mimes) is not { } mime) return null;
+        var bytes = await ReceiveAsync(offer, mime, MaxTextLength * 3).ConfigureAwait(false);
+        return bytes is null ? null : LimitLength(Encoding.UTF8.GetString(bytes));
+    }
+
+    public override async Task<string?> GetHtmlAsync()
+    {
+        if (_currentSource != IntPtr.Zero)
+            return _owned.TryGetValue(WaylandDragDropLogic.MimeHtml, out var own) ? Encoding.UTF8.GetString(own) : null;
+        if (_currentOffer is not { } offer || ExactMime(offer.Metadata.Mimes, WaylandDragDropLogic.MimeHtml) is not { } mime) return null;
+        var bytes = await ReceiveAsync(offer, mime, MaxTextLength * 3).ConfigureAwait(false);
+        return bytes is null ? null : LimitLength(Encoding.UTF8.GetString(bytes));
+    }
+
+    public override async Task<byte[]?> GetDataAsync(string format)
+    {
+        ValidateFormat(format);
+        if (_currentSource != IntPtr.Zero)
+            return _owned.TryGetValue(format, out var own) ? (byte[])own.Clone() : null;
+        if (_currentOffer is not { } offer || ExactMime(offer.Metadata.Mimes, format) is not { } mime) return null;
+        return await ReceiveAsync(offer, mime, MaxDataLength).ConfigureAwait(false);
+    }
+
+    Task<byte[]?> ReceiveAsync(WaylandDragDropManager.TrackedOffer offer, string mime, int maxBytes)
+    {
         int* fds = stackalloc int[2];
-        if (pipe2(fds, O_CLOEXEC) != 0) return Task.FromResult<string?>(null);
-
+        if (pipe2(fds, O_CLOEXEC) != 0) return Task.FromResult<byte[]?>(null);
         try
         {
             fixed (byte* p = Encoding.UTF8.GetBytes(mime + "\0"))
@@ -1788,7 +1908,7 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
             wl_display_flush(_platform.Display);
             // Keep Wayland calls on the display thread. The sender may itself need this event loop.
             int fd = fds[0];
-            var task = Task.Run(() => ReadText(fd));
+            var task = Task.Run(() => ReadAll(fd, maxBytes));
             fds[0] = -1;
             return task;
         }
@@ -1799,13 +1919,12 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
         }
     }
 
-    static string? ReadText(int fd)
+    static byte[]? ReadAll(int fd, int maxBytes)
     {
         try
         {
             var buffer = new ArrayBufferWriter<byte>(4096);
             var pfd = new PollFd { fd = fd, events = POLLIN };
-            const int maxBytes = MaxTextLength * 3;
             long deadline = Environment.TickCount64 + 5000;
             while (buffer.WrittenCount < maxBytes)
             {
@@ -1820,17 +1939,49 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
                     buffer.Advance(length);
                 }
             }
-            return LimitLength(Encoding.UTF8.GetString(buffer.WrittenSpan));
+            return buffer.WrittenSpan.ToArray();
         }
         finally { close(fd); }
     }
 
+    static void AddText(Dictionary<string, byte[]> payload, string text)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(LimitLength(text));
+        payload[WaylandDragDropLogic.MimeTextUtf8] = bytes;
+        payload[WaylandDragDropLogic.MimeTextPlain] = bytes;
+        payload[WaylandDragDropLogic.MimeUtf8String] = bytes;
+    }
+
     public override Task<bool> SetTextAsync(string text)
     {
-        if (_platform.DataDeviceManager == IntPtr.Zero || _platform.DataDevice == IntPtr.Zero)
-            return Task.FromResult(false);
+        var payload = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        AddText(payload, text ?? string.Empty);
+        return Task.FromResult(SetSelection(payload));
+    }
 
-        _ownedText = LimitLength(text ?? string.Empty);
+    public override Task<bool> SetHtmlAsync(string html)
+    {
+        var payload = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            [WaylandDragDropLogic.MimeHtml] = Encoding.UTF8.GetBytes(LimitLength(html ?? string.Empty)),
+        };
+        return Task.FromResult(SetSelection(payload));
+    }
+
+    public override Task<bool> SetDataAsync(string format, byte[] data, string? text = null)
+    {
+        ValidateFormat(format);
+        ArgumentNullException.ThrowIfNull(data);
+        if (data.Length > MaxDataLength) return Task.FromResult(false);
+        var payload = new Dictionary<string, byte[]>(StringComparer.Ordinal) { [format] = (byte[])data.Clone() };
+        if (text is not null) AddText(payload, text);
+        return Task.FromResult(SetSelection(payload));
+    }
+
+    bool SetSelection(Dictionary<string, byte[]> payload)
+    {
+        if (_platform.DataDeviceManager == IntPtr.Zero || _platform.DataDevice == IntPtr.Zero)
+            return false;
 
         if (_currentSource != IntPtr.Zero)
         {
@@ -1840,19 +1991,18 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
 
         _currentSource = MarshalConstructor(_platform.DataDeviceManager, WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE,
             WlProtocols.WlDataSource, wl_proxy_get_version(_platform.DataDeviceManager));
-        if (_currentSource == IntPtr.Zero) return Task.FromResult(false);
+        if (_currentSource == IntPtr.Zero) return false;
+        _owned = payload;
 
         if (_sourceListener == null) _sourceListener = AllocSourceTable();
         wl_proxy_add_listener(_currentSource, _sourceListener, GCHandle.ToIntPtr(_selfHandle));
 
-        OfferMime("text/plain;charset=utf-8");
-        OfferMime("text/plain");
-        OfferMime("UTF8_STRING");
+        foreach (string mime in payload.Keys) OfferMime(mime);
 
         MarshalVoid(_platform.DataDevice, WL_DATA_DEVICE_SET_SELECTION,
             WlArgument.FromPointer(_currentSource), WlArgument.FromUint(_platform.LastInputSerial));
         wl_display_flush(_platform.Display);
-        return Task.FromResult(true);
+        return true;
     }
 
     void OfferMime(string mime)
@@ -1862,11 +2012,10 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
             MarshalVoid(_currentSource, WL_DATA_SOURCE_OFFER, WlArgument.FromPointer((IntPtr)p));
     }
 
-    static void SendText(int fd, string text)
+    static void SendBytes(int fd, byte[] data)
     {
         try
         {
-            byte[] data = Encoding.UTF8.GetBytes(text);
             var pfd = new PollFd { fd = fd, events = POLLOUT };
             long deadline = Environment.TickCount64 + 5000;
             int offset = 0;
@@ -1916,8 +2065,13 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
             close(fd);
             return;
         }
-        string text = clipboard._ownedText;
-        _ = Task.Run(() => SendText(fd, text));
+        string? requested = mime == null ? null : Marshal.PtrToStringUTF8((IntPtr)mime);
+        if (requested is null || !clipboard._owned.TryGetValue(requested, out var data))
+        {
+            close(fd);
+            return;
+        }
+        _ = Task.Run(() => SendBytes(fd, data));
     }
 
     static void CancelledImpl(IntPtr d, IntPtr src)
@@ -1925,7 +2079,7 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
         if (FromData(d) is not { } clipboard || clipboard._currentSource != src) return;
         MarshalDestroy(src, WL_DATA_SOURCE_DESTROY);
         clipboard._currentSource = IntPtr.Zero;
-        clipboard._ownedText = string.Empty;
+        clipboard._owned = new Dictionary<string, byte[]>(StringComparer.Ordinal);
     }
     static void NoOpVoidImpl(IntPtr d, IntPtr src) { }
     static void NoOpUintImpl(IntPtr d, IntPtr src, uint action) { }
@@ -1958,24 +2112,109 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
 #endif
 }
 
-internal sealed class WaylandSettingsPreference : PlatformSettings, IAppearancePreference, IReducedMotionPreference
+/// <summary>
+/// Wayland 的系统外观：优先读取 xdg-desktop-portal Settings（深浅色、强调色、高对比、动效，并随桌面设置实时变化），
+/// 没有 portal 时退回环境变量 <c>GTK_THEME</c>（名称含 dark）与 <c>AWAUI_REDUCED_MOTION</c>。环境变量
+/// <c>AWAUI_REDUCED_MOTION</c> 始终优先于桌面设置。
+/// </summary>
+internal sealed class WaylandSettingsPreference : PlatformSettings, IAppearancePreference, IReducedMotionPreference, IDisposable
 {
+    readonly bool _envDark;
+    readonly bool? _envReducedMotion;
+    LinuxPortalSettings? _portal;
+    Action<Action>? _post;
+
     public WaylandSettingsPreference()
     {
         string? gtkTheme = Environment.GetEnvironmentVariable("GTK_THEME");
-        PrefersDark = !string.IsNullOrEmpty(gtkTheme) &&
+        _envDark = !string.IsNullOrEmpty(gtkTheme) &&
             gtkTheme!.IndexOf("dark", StringComparison.OrdinalIgnoreCase) >= 0;
 
         string? reduced = Environment.GetEnvironmentVariable("AWAUI_REDUCED_MOTION");
-        PrefersReducedMotion = string.Equals(reduced, "1", StringComparison.Ordinal) ||
-            string.Equals(reduced, "true", StringComparison.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(reduced))
+            _envReducedMotion = string.Equals(reduced, "1", StringComparison.Ordinal) ||
+                string.Equals(reduced, "true", StringComparison.OrdinalIgnoreCase);
+
+        PrefersDark = _envDark;
+        PrefersReducedMotion = _envReducedMotion ?? false;
     }
+
+    /// <summary>接入 portal：<paramref name="post"/> 把变化通知切回 UI 线程。没有 portal 时保持环境变量的值。</summary>
+    public void AttachPortal(LinuxPortalSettings? portal, Action<Action> post)
+    {
+        if (portal is null) return;
+        _portal = portal;
+        _post = post;
+        Refresh(raise: false);
+        portal.Changed += () => _post?.Invoke(() => Refresh(raise: true));
+    }
+
+    /// <summary>portal 在首帧之后才就绪：把与环境变量默认值不同的设置作为变化通知出去。</summary>
+    public void NotifyAttachedLate()
+    {
+        bool dark = PrefersDark, reduced = PrefersReducedMotion;
+        PrefersDark = _envDark;
+        PrefersReducedMotion = _envReducedMotion ?? false;
+        _accent = null;
+        _highContrast = false;
+        if (_portal is not null) Refresh(raise: true);
+        else { PrefersDark = dark; PrefersReducedMotion = reduced; }
+    }
+
+    void Refresh(bool raise)
+    {
+        if (_portal is not { } portal) return;
+        bool dark = portal.PrefersDark ?? _envDark;
+        bool reduced = _envReducedMotion ?? portal.PrefersReducedMotion ?? false;
+        bool settingsChanged = portal.AccentColor != _accent || portal.HighContrast != _highContrast;
+        _accent = portal.AccentColor;
+        _highContrast = portal.HighContrast;
+
+        bool darkChanged = dark != PrefersDark;
+        bool motionChanged = reduced != PrefersReducedMotion;
+        PrefersDark = dark;
+        PrefersReducedMotion = reduced;
+        if (!raise) return;
+        if (darkChanged) PrefersDarkChanged?.Invoke(dark);
+        if (motionChanged) PrefersReducedMotionChanged?.Invoke(reduced);
+        if (darkChanged || motionChanged || settingsChanged) OnChanged();
+    }
+
+    Color? _accent;
+    bool _highContrast;
+
+    public override Color? AccentColor => _accent;
+    public override bool HighContrast => _highContrast;
 
     public bool PrefersDark { get; private set; }
     public bool PrefersReducedMotion { get; private set; }
 
-#pragma warning disable CS0067 // Events part of IAppearancePreference / IReducedMotionPreference
     public event Action<bool>? PrefersDarkChanged;
     public event Action<bool>? PrefersReducedMotionChanged;
-#pragma warning restore CS0067
+
+    public void Dispose()
+    {
+        _post = null;
+        _portal?.Dispose();
+        _portal = null;
+    }
+}
+
+/// <summary><see cref="CursorShape"/> 到 <c>wp_cursor_shape_device_v1.shape</c> 枚举值的映射。</summary>
+internal static class WaylandCursorShapes
+{
+    public static uint ToProtocol(CursorShape shape) => shape switch
+    {
+        CursorShape.IBeam => 9,             // text
+        CursorShape.Hand => 4,              // pointer
+        CursorShape.Crosshair => 8,         // crosshair
+        CursorShape.ResizeHorizontal => 26, // ew_resize
+        CursorShape.ResizeVertical => 27,   // ns_resize
+        CursorShape.Wait => 6,              // wait
+        CursorShape.NotAllowed => 15,       // not_allowed
+        CursorShape.ResizeNwse => 29,       // nwse_resize
+        CursorShape.ResizeNesw => 28,       // nesw_resize
+        CursorShape.Move => 13,             // move
+        _ => 1,                             // default
+    };
 }

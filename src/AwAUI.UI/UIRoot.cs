@@ -328,11 +328,19 @@ public sealed class UIRoot
     /// <summary>渲染管线的文本引擎（字体、整形、段落布局）；没有 <see cref="RenderPipeline"/> 时为 null。</summary>
     public TextEngine? TextEngine => Pipeline is RenderPipeline p ? p.TextEngine : null;
 
+    /// <summary>
+    /// 平台服务统一入口（owner 绑定为宿主窗口）。无宿主时退回 <c>Application.Current.Platform</c>，
+    /// 再退回 <see cref="PlatformServices.Detached"/>；永不为 null。
+    /// </summary>
+    public PlatformServices Platform => Host?.Platform ?? Application.Current?.Platform ?? PlatformServices.Detached;
+
     /// <summary>平台 URI / 文件启动器（由宿主窗口提供）；无窗口时为 null。</summary>
-    public Launcher? Launcher => Host?.Window.Launcher;
+    [Obsolete("Use Platform.Launcher.")]
+    public Launcher? Launcher => Host?.Platform.Launcher is { IsSupported: true } launcher ? launcher : null;
 
     /// <summary>平台文件选择与保存服务（由宿主窗口提供）；无窗口时为 null。</summary>
-    public StorageProvider? StorageProvider => Host?.Window.StorageProvider;
+    [Obsolete("Use Platform.Files.")]
+    public StorageProvider? StorageProvider => Host?.Platform.Files is { IsSupported: true } files ? files : null;
 
     /// <summary>已执行的帧数（每次 <see cref="RunFrame"/> 加一）。</summary>
     public long FrameNumber { get; private set; }

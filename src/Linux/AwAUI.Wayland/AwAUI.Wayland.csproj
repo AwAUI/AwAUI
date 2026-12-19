@@ -12,13 +12,22 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../Shared/LinuxDBusCore.cs" Link="Shared/LinuxDBusCore.cs" />
+    <Compile Include="../Shared/LinuxAtSpiModel.cs" Link="Shared/LinuxAtSpiModel.cs" />
+    <Compile Include="../Shared/LinuxAtSpiIntrospection.cs" Link="Shared/LinuxAtSpiIntrospection.cs" />
+    <Compile Include="../Shared/LinuxAtSpiGeometry.cs" Link="Shared/LinuxAtSpiGeometry.cs" />
     <Compile Include="../Shared/LinuxFileChooserPortal.cs" Link="Shared/LinuxFileChooserPortal.cs" />
     <Compile Include="../Shared/LinuxFileDialogArguments.cs" Link="Shared/LinuxFileDialogArguments.cs" />
     <Compile Include="../Shared/LinuxStorageProvider.cs" Link="Shared/LinuxStorageProvider.cs" />
+    <Compile Include="../Shared/LinuxDialogService.cs" Link="Shared/LinuxDialogService.cs" />
     <Compile Include="../Shared/LinuxStoragePath.cs" Link="Shared/LinuxStoragePath.cs" />
     <Compile Include="../Shared/LinuxDBusNotificationService.cs" Link="Shared/LinuxDBusNotificationService.cs" />
-    <Compile Include="../Shared/LinuxUnsupportedGlobalHotKeyService.cs" Link="Shared/LinuxUnsupportedGlobalHotKeyService.cs" />
+    <Compile Include="../Shared/LinuxPortalGlobalHotKeyService.cs" Link="Shared/LinuxPortalGlobalHotKeyService.cs" />
     <Compile Include="../Shared/LinuxDiagnosticsLog.cs" Link="Shared/LinuxDiagnosticsLog.cs" />
+    <Compile Include="../Shared/LinuxLaunchRules.cs" Link="Shared/LinuxLaunchRules.cs" />
+    <Compile Include="../Shared/LinuxLauncher.cs" Link="Shared/LinuxLauncher.cs" />
+    <Compile Include="../Shared/LinuxPortalSettings.cs" Link="Shared/LinuxPortalSettings.cs" />
+    <Compile Include="../Shared/LinuxSniTrayIcon.cs" Link="Shared/LinuxSniTrayIcon.cs" />
+    <Compile Include="../Shared/LinuxDBusMenuModel.cs" Link="Shared/LinuxDBusMenuModel.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />

@@ -176,24 +176,8 @@ internal static unsafe class WaylandNative
     [DllImport(LibC, ExactSpelling = true)]
     public static extern int dlclose(IntPtr handle);
 
-    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
-    public static extern int socket(int domain, int type, int protocol);
-
-    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
-    public static extern int connect(int sockfd, byte* addr, uint addrlen);
-
-    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
-    public static extern int shutdown(int sockfd, int how);
-
-    [DllImport(LibC, ExactSpelling = true)]
-    public static extern uint getuid();
-
     public const int O_NONBLOCK = 0x800;
     public const int O_CLOEXEC = 0x80000;
-    public const int AF_UNIX = 1;
-    public const int SOCK_STREAM = 1;
-    public const int SOCK_CLOEXEC = 0x80000;
-    public const int SHUT_RDWR = 2;
     public const int EINTR = 4;
     public const int EAGAIN = 11;
     public const short POLLIN = 0x1;
@@ -345,6 +329,12 @@ internal static unsafe class WaylandNative
 
     // wl_touch
     public const uint WL_TOUCH_RELEASE = 0;
+
+    // wp_cursor_shape_manager_v1 / wp_cursor_shape_device_v1 (staging, protocol version 1)
+    public const uint WP_CURSOR_SHAPE_MANAGER_V1_DESTROY = 0;
+    public const uint WP_CURSOR_SHAPE_MANAGER_V1_GET_POINTER = 1;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_DESTROY = 0;
+    public const uint WP_CURSOR_SHAPE_DEVICE_V1_SET_SHAPE = 1;
 
     // zwp_text_input_manager_v3 / zwp_text_input_v3 (protocol version 1)
     public const uint ZWP_TEXT_INPUT_MANAGER_V3_DESTROY = 0;
@@ -662,6 +652,8 @@ internal static unsafe class WlProtocols
     public static readonly WlInterface* WpFractionalScaleV1;
     public static readonly WlInterface* WpViewporter;
     public static readonly WlInterface* WpViewport;
+    public static readonly WlInterface* WpCursorShapeManagerV1;
+    public static readonly WlInterface* WpCursorShapeDeviceV1;
     public static readonly WlInterface* ZwpTextInputManagerV3;
     public static readonly WlInterface* ZwpTextInputV3;
     public static readonly WlInterface* ZxdgExporterV2;
@@ -715,6 +707,8 @@ internal static unsafe class WlProtocols
         WpFractionalScaleV1 = AllocInterface("wp_fractional_scale_v1", 1);
         WpViewporter = AllocInterface("wp_viewporter", 1);
         WpViewport = AllocInterface("wp_viewport", 1);
+        WpCursorShapeManagerV1 = AllocInterface("wp_cursor_shape_manager_v1", 1);
+        WpCursorShapeDeviceV1 = AllocInterface("wp_cursor_shape_device_v1", 1);
         ZwpTextInputManagerV3 = AllocInterface("zwp_text_input_manager_v3", 1);
         ZwpTextInputV3 = AllocInterface("zwp_text_input_v3", 1);
         ZxdgExporterV2 = AllocInterface("zxdg_exporter_v2", 1);
@@ -831,6 +825,14 @@ internal static unsafe class WlProtocols
             ("cancel", "", null),
             ("shape", "iff", null),
             ("orientation", "if", null));
+
+        SetMethods(WpCursorShapeManagerV1,
+            ("destroy", "", null),
+            ("get_pointer", "no", new[] { WpCursorShapeDeviceV1, WlPointer }),
+            ("get_tablet_tool_v2", "no", new[] { WpCursorShapeDeviceV1, null }));
+        SetMethods(WpCursorShapeDeviceV1,
+            ("destroy", "", null),
+            ("set_shape", "uu", null));
 
         SetMethods(ZwpTextInputManagerV3,
             ("destroy", "", null),

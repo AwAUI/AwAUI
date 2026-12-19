@@ -1,8 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Text;
 
-namespace AwAUI.X11;
+namespace AwAUI.Linux.Shared;
 
 /// <summary>
 /// AT-SPI2 的 D-Bus 内省 XML 与方法回复签名的唯一来源。
@@ -11,8 +10,9 @@ namespace AwAUI.X11;
 /// EditableText / Value / Application）。<see cref="ReplySignatures"/> 是处理器必须遵守的
 /// 出参签名；<see cref="EnsureReplySignature"/> 在运行期校验，单元测试则校验它与 XML 一致。
 /// </para>
+/// <para>X11 与 Wayland 的 AT-SPI 桥都用这里的 XML 回答 Introspect，并按同一张表校验回复。</para>
 /// </summary>
-internal static class X11AccessibilityIntrospection
+internal static class LinuxAtSpiIntrospection
 {
     public const string Xml =
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
@@ -129,71 +129,71 @@ internal static class X11AccessibilityIntrospection
 
     static readonly Dictionary<string, string> s_replySignatures = new Dictionary<string, string>(StringComparer.Ordinal)
     {
-        [Key(X11AccessibilityInterfaces.Introspectable, "Introspect")] = "s",
-        [Key(X11AccessibilityInterfaces.Peer, "Ping")] = "",
-        [Key(X11AccessibilityInterfaces.Peer, "GetMachineId")] = "s",
-        [Key(X11AccessibilityInterfaces.Properties, "Get")] = "v",
-        [Key(X11AccessibilityInterfaces.Properties, "GetAll")] = "a{sv}",
-        [Key(X11AccessibilityInterfaces.Properties, "Set")] = "",
+        [Key(LinuxAtSpiInterfaces.Introspectable, "Introspect")] = "s",
+        [Key(LinuxAtSpiInterfaces.Peer, "Ping")] = "",
+        [Key(LinuxAtSpiInterfaces.Peer, "GetMachineId")] = "s",
+        [Key(LinuxAtSpiInterfaces.Properties, "Get")] = "v",
+        [Key(LinuxAtSpiInterfaces.Properties, "GetAll")] = "a{sv}",
+        [Key(LinuxAtSpiInterfaces.Properties, "Set")] = "",
 
-        [Key(X11AccessibilityInterfaces.Accessible, "GetChildren")] = "a(so)",
-        [Key(X11AccessibilityInterfaces.Accessible, "GetChildAtIndex")] = "(so)",
-        [Key(X11AccessibilityInterfaces.Accessible, "GetIndexInParent")] = "i",
-        [Key(X11AccessibilityInterfaces.Accessible, "GetRole")] = "u",
-        [Key(X11AccessibilityInterfaces.Accessible, "GetRoleName")] = "s",
-        [Key(X11AccessibilityInterfaces.Accessible, "GetLocalizedRoleName")] = "s",
-        [Key(X11AccessibilityInterfaces.Accessible, "GetState")] = "au",
-        [Key(X11AccessibilityInterfaces.Accessible, "GetAttributes")] = "a{ss}",
-        [Key(X11AccessibilityInterfaces.Accessible, "GetApplication")] = "(so)",
-        [Key(X11AccessibilityInterfaces.Accessible, "GetInterfaces")] = "as",
-        [Key(X11AccessibilityInterfaces.Accessible, "GetRelationSet")] = "a(ua(so))",
+        [Key(LinuxAtSpiInterfaces.Accessible, "GetChildren")] = "a(so)",
+        [Key(LinuxAtSpiInterfaces.Accessible, "GetChildAtIndex")] = "(so)",
+        [Key(LinuxAtSpiInterfaces.Accessible, "GetIndexInParent")] = "i",
+        [Key(LinuxAtSpiInterfaces.Accessible, "GetRole")] = "u",
+        [Key(LinuxAtSpiInterfaces.Accessible, "GetRoleName")] = "s",
+        [Key(LinuxAtSpiInterfaces.Accessible, "GetLocalizedRoleName")] = "s",
+        [Key(LinuxAtSpiInterfaces.Accessible, "GetState")] = "au",
+        [Key(LinuxAtSpiInterfaces.Accessible, "GetAttributes")] = "a{ss}",
+        [Key(LinuxAtSpiInterfaces.Accessible, "GetApplication")] = "(so)",
+        [Key(LinuxAtSpiInterfaces.Accessible, "GetInterfaces")] = "as",
+        [Key(LinuxAtSpiInterfaces.Accessible, "GetRelationSet")] = "a(ua(so))",
 
-        [Key(X11AccessibilityInterfaces.Application, "GetLocale")] = "s",
-        [Key(X11AccessibilityInterfaces.Application, "GetApplicationBusAddress")] = "s",
+        [Key(LinuxAtSpiInterfaces.Application, "GetLocale")] = "s",
+        [Key(LinuxAtSpiInterfaces.Application, "GetApplicationBusAddress")] = "s",
 
-        [Key(X11AccessibilityInterfaces.Component, "GetExtents")] = "(iiii)",
-        [Key(X11AccessibilityInterfaces.Component, "Contains")] = "b",
-        [Key(X11AccessibilityInterfaces.Component, "GetAccessibleAtPoint")] = "(so)",
-        [Key(X11AccessibilityInterfaces.Component, "GrabFocus")] = "b",
-        [Key(X11AccessibilityInterfaces.Component, "GetPosition")] = "ii",
-        [Key(X11AccessibilityInterfaces.Component, "GetSize")] = "ii",
-        [Key(X11AccessibilityInterfaces.Component, "GetLayer")] = "u",
-        [Key(X11AccessibilityInterfaces.Component, "GetMDIZOrder")] = "n",
-        [Key(X11AccessibilityInterfaces.Component, "ScrollTo")] = "b",
-        [Key(X11AccessibilityInterfaces.Component, "ScrollToPoint")] = "b",
+        [Key(LinuxAtSpiInterfaces.Component, "GetExtents")] = "(iiii)",
+        [Key(LinuxAtSpiInterfaces.Component, "Contains")] = "b",
+        [Key(LinuxAtSpiInterfaces.Component, "GetAccessibleAtPoint")] = "(so)",
+        [Key(LinuxAtSpiInterfaces.Component, "GrabFocus")] = "b",
+        [Key(LinuxAtSpiInterfaces.Component, "GetPosition")] = "ii",
+        [Key(LinuxAtSpiInterfaces.Component, "GetSize")] = "ii",
+        [Key(LinuxAtSpiInterfaces.Component, "GetLayer")] = "u",
+        [Key(LinuxAtSpiInterfaces.Component, "GetMDIZOrder")] = "n",
+        [Key(LinuxAtSpiInterfaces.Component, "ScrollTo")] = "b",
+        [Key(LinuxAtSpiInterfaces.Component, "ScrollToPoint")] = "b",
 
-        [Key(X11AccessibilityInterfaces.Action, "GetActions")] = "a(sss)",
-        [Key(X11AccessibilityInterfaces.Action, "DoAction")] = "b",
-        [Key(X11AccessibilityInterfaces.Action, "GetName")] = "s",
-        [Key(X11AccessibilityInterfaces.Action, "GetDescription")] = "s",
-        [Key(X11AccessibilityInterfaces.Action, "GetLocalizedName")] = "s",
-        [Key(X11AccessibilityInterfaces.Action, "GetKeyBinding")] = "s",
+        [Key(LinuxAtSpiInterfaces.Action, "GetActions")] = "a(sss)",
+        [Key(LinuxAtSpiInterfaces.Action, "DoAction")] = "b",
+        [Key(LinuxAtSpiInterfaces.Action, "GetName")] = "s",
+        [Key(LinuxAtSpiInterfaces.Action, "GetDescription")] = "s",
+        [Key(LinuxAtSpiInterfaces.Action, "GetLocalizedName")] = "s",
+        [Key(LinuxAtSpiInterfaces.Action, "GetKeyBinding")] = "s",
 
-        [Key(X11AccessibilityInterfaces.Text, "GetText")] = "s",
-        [Key(X11AccessibilityInterfaces.Text, "GetStringAtOffset")] = "sii",
-        [Key(X11AccessibilityInterfaces.Text, "GetTextBeforeOffset")] = "sii",
-        [Key(X11AccessibilityInterfaces.Text, "GetTextAtOffset")] = "sii",
-        [Key(X11AccessibilityInterfaces.Text, "GetTextAfterOffset")] = "sii",
-        [Key(X11AccessibilityInterfaces.Text, "GetCharacterAtOffset")] = "i",
-        [Key(X11AccessibilityInterfaces.Text, "GetAttributeValue")] = "s",
-        [Key(X11AccessibilityInterfaces.Text, "GetAttributes")] = "a{ss}ii",
-        [Key(X11AccessibilityInterfaces.Text, "GetDefaultAttributes")] = "a{ss}",
-        [Key(X11AccessibilityInterfaces.Text, "GetCharacterExtents")] = "iiii",
-        [Key(X11AccessibilityInterfaces.Text, "GetOffsetAtPoint")] = "i",
-        [Key(X11AccessibilityInterfaces.Text, "GetNSelections")] = "i",
-        [Key(X11AccessibilityInterfaces.Text, "GetSelection")] = "ii",
-        [Key(X11AccessibilityInterfaces.Text, "AddSelection")] = "b",
-        [Key(X11AccessibilityInterfaces.Text, "RemoveSelection")] = "b",
-        [Key(X11AccessibilityInterfaces.Text, "SetSelection")] = "b",
-        [Key(X11AccessibilityInterfaces.Text, "GetRangeExtents")] = "iiii",
-        [Key(X11AccessibilityInterfaces.Text, "SetCaretOffset")] = "b",
+        [Key(LinuxAtSpiInterfaces.Text, "GetText")] = "s",
+        [Key(LinuxAtSpiInterfaces.Text, "GetStringAtOffset")] = "sii",
+        [Key(LinuxAtSpiInterfaces.Text, "GetTextBeforeOffset")] = "sii",
+        [Key(LinuxAtSpiInterfaces.Text, "GetTextAtOffset")] = "sii",
+        [Key(LinuxAtSpiInterfaces.Text, "GetTextAfterOffset")] = "sii",
+        [Key(LinuxAtSpiInterfaces.Text, "GetCharacterAtOffset")] = "i",
+        [Key(LinuxAtSpiInterfaces.Text, "GetAttributeValue")] = "s",
+        [Key(LinuxAtSpiInterfaces.Text, "GetAttributes")] = "a{ss}ii",
+        [Key(LinuxAtSpiInterfaces.Text, "GetDefaultAttributes")] = "a{ss}",
+        [Key(LinuxAtSpiInterfaces.Text, "GetCharacterExtents")] = "iiii",
+        [Key(LinuxAtSpiInterfaces.Text, "GetOffsetAtPoint")] = "i",
+        [Key(LinuxAtSpiInterfaces.Text, "GetNSelections")] = "i",
+        [Key(LinuxAtSpiInterfaces.Text, "GetSelection")] = "ii",
+        [Key(LinuxAtSpiInterfaces.Text, "AddSelection")] = "b",
+        [Key(LinuxAtSpiInterfaces.Text, "RemoveSelection")] = "b",
+        [Key(LinuxAtSpiInterfaces.Text, "SetSelection")] = "b",
+        [Key(LinuxAtSpiInterfaces.Text, "GetRangeExtents")] = "iiii",
+        [Key(LinuxAtSpiInterfaces.Text, "SetCaretOffset")] = "b",
 
-        [Key(X11AccessibilityInterfaces.EditableText, "SetTextContents")] = "b",
-        [Key(X11AccessibilityInterfaces.EditableText, "InsertText")] = "b",
-        [Key(X11AccessibilityInterfaces.EditableText, "CopyText")] = "",
-        [Key(X11AccessibilityInterfaces.EditableText, "CutText")] = "b",
-        [Key(X11AccessibilityInterfaces.EditableText, "DeleteText")] = "b",
-        [Key(X11AccessibilityInterfaces.EditableText, "PasteText")] = "b",
+        [Key(LinuxAtSpiInterfaces.EditableText, "SetTextContents")] = "b",
+        [Key(LinuxAtSpiInterfaces.EditableText, "InsertText")] = "b",
+        [Key(LinuxAtSpiInterfaces.EditableText, "CopyText")] = "",
+        [Key(LinuxAtSpiInterfaces.EditableText, "CutText")] = "b",
+        [Key(LinuxAtSpiInterfaces.EditableText, "DeleteText")] = "b",
+        [Key(LinuxAtSpiInterfaces.EditableText, "PasteText")] = "b",
     };
 
     static string Key(string iface, string member) => iface + "." + member;
@@ -206,13 +206,7 @@ internal static class X11AccessibilityIntrospection
         => s_replySignatures.TryGetValue(Key(iface ?? "", member ?? ""), out string? signature) ? signature : null;
 
     /// <summary>拼出回复体的 D-Bus 签名（多个出参按顺序拼接，无出参为空串）。</summary>
-    public static string BodySignature(IReadOnlyList<DBusValue> body)
-    {
-        if (body.Count == 0) return "";
-        var builder = new StringBuilder();
-        for (int i = 0; i < body.Count; i++) builder.Append(body[i].Signature);
-        return builder.ToString();
-    }
+    public static string BodySignature(IReadOnlyList<LinuxDBusValue> body) => LinuxDBusSignature.Of(body);
 
     /// <summary>运行期校验：处理器实际回复的签名必须与内省 XML 声明一致。</summary>
     public static void EnsureReplySignature(string? iface, string? member, string actual)

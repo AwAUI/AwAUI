@@ -83,7 +83,10 @@ internal sealed class X11ClipboardData
     public byte[]? Png { get; set; }
     public string? UriList { get; set; }
 
-    public bool IsEmpty => Text is null && Html is null && Png is null && UriList is null;
+    /// <summary>应用自定义格式：目标原子 → 原始字节。</summary>
+    public Dictionary<ulong, byte[]>? Custom { get; set; }
+
+    public bool IsEmpty => Text is null && Html is null && Png is null && UriList is null && (Custom is null || Custom.Count == 0);
 }
 
 /// <summary>
@@ -127,6 +130,10 @@ internal sealed class X11SelectionServer
 
     /// <summary>我们拥有 CLIPBOARD 时的 <c>text/uri-list</c>；否则为 null。</summary>
     public string? UriList => _data?.UriList;
+
+    /// <summary>我们拥有 CLIPBOARD 时某个自定义格式（目标原子）的字节；否则为 null。</summary>
+    public byte[]? GetCustom(ulong target) =>
+        _data?.Custom is { } custom && custom.TryGetValue(target, out var bytes) ? bytes : null;
 
     public int ActiveTransfers => _transfers.Count;
 
@@ -213,6 +220,11 @@ internal sealed class X11SelectionServer
             data = Encoding.UTF8.GetBytes(uriList);
             type = _a.UriList;
         }
+        else if (content.Custom is { } custom && custom.TryGetValue(target, out var customBytes))
+        {
+            data = customBytes;
+            type = target;
+        }
         else
         {
             Reject(requestor, selection, target, time);
@@ -252,6 +264,9 @@ internal sealed class X11SelectionServer
         if (content.Html is not null && _a.Html != 0) targets.Add(_a.Html);
         if (content.Png is not null && _a.ImagePng != 0) targets.Add(_a.ImagePng);
         if (content.UriList is not null && _a.UriList != 0) targets.Add(_a.UriList);
+        if (content.Custom is { } custom)
+            foreach (var atom in custom.Keys)
+                if (atom != 0 && !targets.Contains(atom)) targets.Add(atom);
         return targets.ToArray();
     }
 
