@@ -79,6 +79,18 @@ public partial class MountMemoryTests
     static object? Field(object target, string name) =>
         target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(target);
 
+    /// <summary>
+    /// 按钮文字登记为共享模板的那一行：正常是第二次出现（第 1 行）。「见过」表是直接映射的哈希表，两次出现之间本行的序号或名字
+    /// 偶尔落进同一个槽位（进程内重复约 0.1%），登记就推迟一行 —— 多构建一次，结果不变；之后各行都共享这个模板。
+    /// </summary>
+    static int TemplateRow(UIHost host)
+    {
+        for (int r = 1; r <= 3; r++)
+            if (SharesAnalysis(ButtonText(host, r), ButtonText(host, r + 1))) return r;
+        Assert.Fail("button labels in rows 1–4 never started sharing a template");
+        return -1;
+    }
+
     /// <summary>整形结果（单元数组）是否与 <paramref name="b"/> 共享。</summary>
     static bool SharesAnalysis(TextLayout a, TextLayout b) => ReferenceEquals(Field(a, "_units"), Field(b, "_units"));
 
@@ -87,14 +99,15 @@ public partial class MountMemoryTests
     {
         var host = Mount(40, new TestTextEngine(), out _, out _);
         // 第一次出现只记下哈希，第二次登记为模板，之后的段落共享模板的分析结果（每个段落仍是独立的布局对象，各自断行）
-        var second = ButtonText(host, 1);
-        for (int i = 2; i < 40; i++)
+        int t = TemplateRow(host);
+        var template = ButtonText(host, t);
+        for (int i = t + 1; i < 40; i++)
         {
             var tl = ButtonText(host, i);
-            Assert.NotSame(second, tl);
-            Assert.True(SharesAnalysis(second, tl), "row " + i);
+            Assert.NotSame(template, tl);
+            Assert.True(SharesAnalysis(template, tl), "row " + i);
         }
-        Assert.False(SharesAnalysis(ButtonText(host, 0), second));
+        Assert.False(SharesAnalysis(ButtonText(host, 0), template));
         // 各行不同的名字不共享，也不占共享表
         Assert.False(SharesAnalysis(NameText(host, 1), NameText(host, 2)));
         var table = (System.Collections.IEnumerable)Field(host.Pipeline, "_sharedParagraphs")!;
@@ -127,9 +140,9 @@ public partial class MountMemoryTests
         host.Pipeline.InvalidateTextLayout();
         platform.RunFrame();
         var after = ButtonText(host, 5);
-        // 强制重建（字体集合变化）之后不再沿用旧的分析结果
+        // 强制重建（字体集合变化）之后不再沿用旧的分析结果，重新登记的模板照常共享
         Assert.False(SharesAnalysis(before, after));
-        Assert.True(SharesAnalysis(ButtonText(host, 6), after) || SharesAnalysis(ButtonText(host, 4), after));
+        Assert.True(SharesAnalysis(ButtonText(host, TemplateRow(host)), after));
     }
 
     [Fact]
