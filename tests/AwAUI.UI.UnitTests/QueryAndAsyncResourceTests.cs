@@ -25,10 +25,18 @@ public partial class QueryAndAsyncResourceTests : IDisposable
     }
 
     public void Dispose() => Reactive.CurrentThreadDispatcher = _previousDispatcher;
-    static async Task FlushAsync()
+    /// <summary>
+    /// 让排进线程池的后续处理跑完。只让出几次在本机足够，但 CI 满负载时后续处理可能还没被调度；
+    /// 等待某个结果时传入 <paramref name="until"/>，最多等 5 s（断言本身仍在调用处）。
+    /// </summary>
+    static async Task FlushAsync(Func<bool>? until = null)
     {
         for (int i = 0; i < 6; i++)
             await Task.Yield();
+        if (until is null) return;
+        var deadline = Environment.TickCount64 + 5000;
+        while (!until() && Environment.TickCount64 < deadline)
+            await Task.Delay(5);
     }
 
     // ------------------------------------------------------------ QueryKey
@@ -198,7 +206,7 @@ public partial class QueryAndAsyncResourceTests : IDisposable
         Assert.True(q2.IsFetching);
 
         tcs1.SetResult("Alice-v1");
-        await FlushAsync();
+        await FlushAsync(until: () => q1.IsSuccess && q2.IsSuccess);
 
         Assert.True(q1.IsSuccess);
         Assert.False(q1.IsFetching);
@@ -226,7 +234,7 @@ public partial class QueryAndAsyncResourceTests : IDisposable
         Assert.True(q4.IsFetching);             // 后台正在刷新
 
         tcs2.SetResult("Alice-v2");
-        await FlushAsync();
+        await FlushAsync(until: () => q1.Data == "Alice-v2" && q4.Data == "Alice-v2" && !q4.IsFetching);
         Assert.Equal("Alice-v2", q1.Data);
         Assert.Equal("Alice-v2", q4.Data);
         Assert.False(q4.IsFetching);
@@ -248,7 +256,7 @@ public partial class QueryAndAsyncResourceTests : IDisposable
         var inactiveDetail = client.UseQuery(QueryKey.Of("todos", 1), _ => Task.FromResult("item-" + (++detailCalls)), opts);
         using var other = client.UseQuery(QueryKey.Of("users", 1), _ => Task.FromResult("user-" + (++otherCalls)), opts);
 
-        await FlushAsync();
+        await FlushAsync(until: () => activeList.Data == "list-1" && inactiveDetail.Data == "item-1" && other.Data == "user-1");
         Assert.Equal("list-1", activeList.Data);
         Assert.Equal("item-1", inactiveDetail.Data);
         Assert.Equal("user-1", other.Data);
@@ -258,7 +266,7 @@ public partial class QueryAndAsyncResourceTests : IDisposable
 
         // 按前缀 "todos" 批量失效
         await client.InvalidateQueries(QueryKey.Of("todos"));
-        await FlushAsync();
+        await FlushAsync(until: () => activeList.Data == "list-2");
 
         // 有活跃观察者的 ["todos", "list"] 自动后台重取
         Assert.Equal(2, listCalls);
@@ -287,12 +295,12 @@ public partial class QueryAndAsyncResourceTests : IDisposable
             },
             new QueryOptions<string> { StaleTime = TimeSpan.FromMinutes(5) });
 
-        await FlushAsync();
+        await FlushAsync(until: () => q.Data == "U-1");
         Assert.Equal("U-1", q.Data);
         Assert.Equal(1, calls);
 
         selectedId.Value = 2;
-        await FlushAsync();
+        await FlushAsync(until: () => q.Data == "U-2");
         Assert.Equal("U-2", q.Data);
         Assert.Equal(2, calls);
 
@@ -328,24 +336,24 @@ public partial class QueryAndAsyncResourceTests : IDisposable
                 RetryDelay = (attempt, _) => TimeSpan.FromSeconds(attempt + 1), // 1s, 2s
             });
 
-        await FlushAsync();
+        await FlushAsync(until: () => q.Data == "ok-1");
         Assert.Equal("ok-1", q.Data);
         Assert.Equal(1, attempts);
 
         // 触发一次必然失败的重取：应尝试 1 + 2 次（分别等待 1s、2s），失败后仍保留 "ok-1"
         shouldFail = true;
         var refetchTask = q.RefetchAsync();
-        await FlushAsync();
+        await FlushAsync(until: () => attempts == 2);
         Assert.Equal(2, attempts);
         Assert.True(q.IsFetching);
 
         clock.Advance(TimeSpan.FromSeconds(1));
-        await FlushAsync();
+        await FlushAsync(until: () => attempts == 3);
         Assert.Equal(3, attempts);
 
         clock.Advance(TimeSpan.FromSeconds(2));
         await Assert.ThrowsAsync<InvalidOperationException>(() => refetchTask);
-        await FlushAsync();
+        await FlushAsync(until: () => attempts == 4);
 
         Assert.Equal(4, attempts);
         Assert.True(q.IsError);
@@ -374,12 +382,12 @@ public partial class QueryAndAsyncResourceTests : IDisposable
                 RefetchOnWindowFocus = true,
             });
 
-        await FlushAsync();
+        await FlushAsync(until: () => calls == 1);
         Assert.Equal(1, calls);
 
         // 前台 10s：触发轮询
         clock.Advance(TimeSpan.FromSeconds(10));
-        await FlushAsync();
+        await FlushAsync(until: () => calls == 2);
         Assert.Equal(2, calls);
 
         // 窗口失焦：轮询暂停
@@ -391,7 +399,7 @@ public partial class QueryAndAsyncResourceTests : IDisposable
 
         // 窗口重新获得焦点：因为已过期，立即自动重取一次
         client.SetWindowFocused(true);
-        await FlushAsync();
+        await FlushAsync(until: () => calls == 3 && !q.IsStale);
         Assert.Equal(3, calls);
         Assert.False(q.IsStale);
 
@@ -450,27 +458,27 @@ public partial class QueryAndAsyncResourceTests : IDisposable
             getNextPageParam: (last, _) => last.NextCursor,
             options: new InfiniteQueryOptions<PageResult, string?> { StaleTime = TimeSpan.FromMinutes(5) });
 
-        await FlushAsync();
+        await FlushAsync(until: () => feed.IsSuccess);
         Assert.True(feed.IsSuccess);
         Assert.Single(feed.Pages);
         Assert.True(feed.HasNextPage);
         Assert.Equal("v1-a", feed.Pages[0].Items[0]);
 
         await feed.FetchNextPageAsync();
-        await FlushAsync();
+        await FlushAsync(until: () => feed.Pages.Count == 2);
         Assert.Equal(2, feed.Pages.Count);
         Assert.True(feed.HasNextPage);
         Assert.Equal("v1-c", feed.Pages[1].Items[0]);
 
         await feed.FetchNextPageAsync();
-        await FlushAsync();
+        await FlushAsync(until: () => feed.Pages.Count == 3);
         Assert.Equal(3, feed.Pages.Count);
         Assert.False(feed.HasNextPage);
 
         // 失效后按序重取全部已加载页
         version = 2;
         await client.InvalidateQueries(QueryKey.Of("feed"));
-        await FlushAsync();
+        await FlushAsync(until: () => feed.Pages.Count == 3 && feed.Pages[0].Items[0] == "v2-a");
         Assert.Equal(3, feed.Pages.Count);
         Assert.Equal("v2-a", feed.Pages[0].Items[0]);
         Assert.Equal("v2-e", feed.Pages[2].Items[0]);
@@ -500,7 +508,7 @@ public partial class QueryAndAsyncResourceTests : IDisposable
 
         // 手动触发一次后台重取（处于在途状态）
         _ = todosQuery.RefetchAsync();
-        await FlushAsync();
+        await FlushAsync(until: () => todosQuery.IsFetching);
         Assert.True(todosQuery.IsFetching);
 
         // 2. 创建带乐观更新与失败回滚的 Mutation
@@ -538,7 +546,7 @@ public partial class QueryAndAsyncResourceTests : IDisposable
         // 3. 模拟写操作失败：自动回滚到快照 ["A", "B"]
         mutationTcs.SetException(new InvalidOperationException("write failed"));
         await Assert.ThrowsAsync<InvalidOperationException>(() => mutateTask);
-        await FlushAsync();
+        await FlushAsync(until: () => addTodo.IsError);
 
         Assert.True(addTodo.IsError);
         Assert.Equal(["A", "B"], todosQuery.Data!);
@@ -560,7 +568,7 @@ public partial class QueryAndAsyncResourceTests : IDisposable
             _ => Task.FromResult(serverCount),
             new QueryOptions<int> { StaleTime = TimeSpan.FromMinutes(5) });
 
-        await FlushAsync();
+        await FlushAsync(until: () => query.Data == 10);
         Assert.Equal(10, query.Data);
 
         using var increment = client.UseMutation<int, int>(
@@ -575,7 +583,7 @@ public partial class QueryAndAsyncResourceTests : IDisposable
             });
 
         int result = await increment.MutateAsync(5);
-        await FlushAsync();
+        await FlushAsync(until: () => increment.IsSuccess);
 
         Assert.Equal(15, result);
         Assert.True(increment.IsSuccess);
