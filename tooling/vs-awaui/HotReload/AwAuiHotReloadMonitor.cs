@@ -152,7 +152,7 @@ namespace AwAUI.VisualStudio.HotReload
                 $"  \"AWAUI_HOTRELOAD_ENDPOINT\": \"{endpoint.Replace("\\", "\\\\")}\",\n" +
                 $"  \"DOTNET_STARTUP_HOOKS\": \"{hook.Replace("\\", "\\\\")}\",\n" +
                 $"  \"DOTNET_MODIFIABLE_ASSEMBLIES\": \"debug\",\n" +
-                $"  \"AwAUI_HOTRELOAD\": \"1\"\n" +
+                $"  \"AWAUI_HOTRELOAD\": \"1\"\n" +
                 $"}}";
 
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();

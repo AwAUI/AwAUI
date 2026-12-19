@@ -266,7 +266,22 @@ Windows 用 `win-x64` / `win-arm64`，Linux 用 `linux-x64` / `linux-arm64`。
 
 指定 RID 时输出里只有该平台的后端程序集（例如 `-r linux-x64` 不会带 macOS 的 Metal 与 Cocoa 后端）。不带 RID 构建时按构建机 OS 选择；要发布一份在三个平台都能运行的框架依赖版本，加 `-p:AwAUIDesktopTargetOS=All` 保留全部后端。
 
+## 9. 从旧写法迁移
+
+下列 API 已标记 `[Obsolete]`，仍能编译，但新代码请用右列：
+
+| 旧写法 | 改为 |
+|---|---|
+| `UsePlatformDetect()` | 删除调用，平台检测是默认行为 |
+| `UseDefaultTextEngine()` | 删除调用；追加字体用 `ConfigureFonts(...)` |
+| `AwAppBuilder.Run(Node root)` | `Run<TRoot>(args)`，或 `Run(args, context => root)` |
+| `UIHost.Run(...)` | `AwAppBuilder.Create().Run<TRoot>(args)`（或其他平台的构建器）；不需要消息循环时用 `UIHost.CreateHost(...)` |
+| `Window.StorageProvider` / `Launcher` / `Notifications` / `MenuBar`、`UIRoot.StorageProvider` / `Launcher` | `Platform.Files` / `Platform.Launcher` / `Platform.Notifications` / `Platform.MenuBar`（见[平台服务参考](platform-services.md)） |
+| 环境变量 `AwAUI_HOTRELOAD` | `AWAUI_HOTRELOAD`（旧名仍会读取） |
+
+`UseGpuRenderer()` 与 `host.UseFluentTheme()` 没有过时，但和默认值相同，可以删掉；`--software` / `--devtools` 已由框架解析，应用不必自己处理。
+
 ## 下一步
 
-- [平台服务参考](platform-services.md)：文件选择器、剪贴板、打开链接、通知、托盘等跨平台 API。
-- [示例索引](../samples/README.md)。
+- [平台服务参考](platform-services.md)：文件选择器、剪贴板、打开链接、通知、消息框、分享、托盘等跨平台 API 与各平台支持情况。
+- [示例索引](../samples/README.md)。`samples/MobileServices` 是 iOS / Android 平台服务的验收页，`samples/_tools/RemoteDevTools` 是远程检查的桌面连接工具。

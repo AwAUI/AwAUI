@@ -3,7 +3,7 @@
 [简体中文](README.zh-CN.md)
 
 A pure C# cross-platform, self-drawn UI engine featuring declarative components (`.awaui`), standard CSS, a custom rendering pipeline, and built-in F12 DevTools.
-Target platforms: Windows, macOS, Linux, Android, iOS, and WebAssembly; runtime: .NET 10–11.
+Target platforms: Windows, macOS, Linux, Android, iOS, HarmonyOS, and WebAssembly; runtime: .NET 10–11.
 
 Standard Fluent controls and Shadcn component libraries are actively developed alongside the core engine.
 
@@ -30,8 +30,6 @@ dotnet run
 
 A desktop app references one package, `AwAUI.Desktop.App` (plus `AwAUI.Markup` for `.awaui` files). It carries the Windows, macOS and Linux backends; each build keeps only the target platform (the `-r` runtime identifier, or the build machine's OS).
 
-The other platforms follow the same pattern: `AwAUI.Browser.App` (`BrowserAppBuilder`), `AwAUI.iOS.App` (`IosAppBuilder`), `AwAUI.Android.App` (`AwAUIActivity`) and `AwAUI.HarmonyOS.App` (`OhosAppBuilder`) each bundle the runtime, the platform backend and its default renderer. See [Getting started](docs/getting-started.md#3-其他平台).
-
 The whole composition root is one line. The platform, GPU rendering (with automatic software fallback), the text engine and the Fluent theme are all defaults; you only call a `Use*` method when you want something different:
 
 ```csharp
@@ -40,9 +38,52 @@ using AwAUI.Desktop;
 return AwAppBuilder.Create().Run<MainPage>(args);   // any component; the window title defaults to the assembly name
 ```
 
-Apps with several windows, a tray icon or a custom lifetime pass an `Application` subclass instead: `Run<MyApp>(args)`.
+Apps with several windows, a tray icon or a custom lifetime pass an `Application` subclass instead: `Run<MyApp>(args)`. `--software` forces software rendering; the framework parses it. See [Getting Started](docs/getting-started.md) (Chinese) for the defaults and how to override them.
 
-`--software` forces software rendering and `--devtools` opens the DevTools panel at startup; the framework parses both. See [Getting Started](docs/getting-started.md) (Chinese) for the defaults and how to override them, and [Platform Services](docs/platform-services.md) for file pickers, clipboard, launcher and notifications.
+### Entry packages
+
+Every platform has one entry package with the AwAUI runtime, the platform backend, its default renderer (falling back to software rendering) and a builder. All builders share `AppBuilder<TSelf>`, so `UseStyleSheet`, `ConfigureFonts`, `ConfigureHost`, `UseShadcnTheme()` and `UseDevToolsPanel()` read the same everywhere.
+
+| Package | Entry | Default renderer |
+|---|---|---|
+| `AwAUI.Desktop.App` | `AwAppBuilder.Create().Run<MainPage>(args)` | Direct3D 11 / Metal / OpenGL ES |
+| `AwAUI.Browser.App` | `BrowserAppBuilder.Create().RunAsync<MainPage>(args)` | WebGL2 (`?renderer=software` forces software) |
+| `AwAUI.iOS.App` | `IosAppBuilder.Create().Run<MainPage>(args)` | Metal |
+| `AwAUI.Android.App` | `MainActivity : AwAUIActivity`, override `CreateMainView` | OpenGL ES 3 |
+| `AwAUI.HarmonyOS.App` | `OhosAppBuilder.Create().Init<MainPage>(…)` in the exported init function | OpenGL ES 3 |
+
+See [Getting started: other platforms](docs/getting-started.md#3-其他平台).
+
+### Platform services
+
+Components, windows, `UIRoot`, `Application` and `UIHost` expose one entry point, `Platform`. Its services are never `null`: where a platform has no implementation, the service reports `IsSupported == false` and calls return `false`, `null` or `Unsupported` instead of throwing. Dialogs and file pickers taken from a component or window use that window as their owner.
+
+```csharp
+// inside a component (Window, Application and UIHost have the same Platform property)
+if (await Platform.Dialogs.ConfirmAsync("Show the exported file?"))
+    await Platform.Launcher.RevealAsync(exportPath);
+if (Platform.Share.IsSupported)
+    await Platform.Share.ShareAsync(new ShareRequest { Text = "Report", Uri = new Uri("https://example.com") });
+```
+
+The same object provides the clipboard, notifications, message boxes, app paths, tray, global hot keys, menu bar, preferences, secure storage, share and haptics. See [Platform Services](docs/platform-services.md) (Chinese) for the per-platform support matrix.
+
+### DevTools
+
+Templates generated with DevTools (`awaui new … --devtools`, or `--IncludeDevTools true` with `dotnet new`; on by default for `awaui-shadcn` and `awaui-cross`) reference `AwAUI.DevTools` in Debug builds only, so Release builds and `dotnet publish` output contain no DevTools assemblies:
+
+```csharp
+return AwAppBuilder.Create()
+#if DEBUG
+    .UseDevToolsPanel()
+#endif
+    .Run<App>(args);
+```
+
+- Desktop: a separate panel window. F12 picks an element, `Ctrl+Shift+I` (`Cmd+Option+I` on macOS) toggles the panel, and `--devtools` opens it at startup.
+- Browser and mobile: the panel is docked inside the app view (right side on wide landscape screens, bottom otherwise), with a floating button. Mobile toggles it with a three-finger tap; the browser uses `Alt+Shift+D`, or `?devtools` in the page URL.
+- `UseRemoteDevTools()` exposes inspection on the device's loopback address (port 9230) for `adb forward`, `hdc fport` or `iproxy`; [`samples/_tools/RemoteDevTools`](samples/_tools/RemoteDevTools) connects from the desktop.
+- Outside Debug, the diagnostics switch `AwAUI.Diagnostics.Enabled` is off for every entry package and `UseDevToolsPanel()` does nothing; `-p:AwAUIDiagnostics=true` keeps it on.
 
 ## Core Modules
 
@@ -53,7 +94,8 @@ Apps with several windows, a tray icon or a custom lifetime pass an `Application
 | `AwAUI.UI` | Declarative components, layout and paint pipeline, including `DrawingSurface` custom measurement, drawing, and tiled caching |
 | `AwAUI.Render` | Pure C# software renderer and GPU rendering pipeline (anti-aliasing, strokes, gradients, clipping, layers, blend modes, box shadows) |
 | `AwAUI.Imaging` | Image decoding/encoding (PNG, etc.) |
-| `AwAUI.Platform` | Platform abstractions (windows, input, drag & drop, clipboard, IME) |
+| `AwAUI.Platform` | Platform abstractions (windows, input, drag & drop, clipboard, IME) and the `PlatformServices` entry point |
+| `AwAUI.Hosting` | `AppBuilder<TSelf>`, the application builder shared by the desktop, browser and mobile entry packages |
 | `AwAUI.Headless` | Windowless platform backend for testing and offscreen screenshots |
 | `AwAUI.MacOS` | macOS window backend driving AppKit directly with no workload dependencies and full NativeAOT support |
 
@@ -68,9 +110,16 @@ dotnet test AwAUI.slnx
 
 See the [Wayland smoke test](tests/AwAUI.Wayland.Smoke/README.md) for native Linux window layers, input regions, Vulkan and software fallback.
 
+Linux accessibility (AT-SPI) and tray (StatusNotifierItem + DBusMenu) runtime checks run in Docker on macOS or Linux. The script publishes `tests/AwAUI.Linux.Runtime.Smoke`, builds an Ubuntu image with the AT-SPI registry, Xvfb, headless sway and Orca, and writes logs to `artifacts/linux-runtime/<backend>/`:
+
+```sh
+build/linux-runtime/run.sh                      # X11 and Wayland
+build/linux-runtime/run.sh --backends wayland --no-orca
+```
+
 For native Wayland WebViews, see the [WPE WebKit setup and smoke test](tests/AwAUI.WebView.Linux.Smoke/README.md).
 
-Golden images live in `tests/TestFiles/Golden/`. When an image comparison fails, actual output and diff images are written to `tests/TestFiles/Output/`. After verifying that the new output is expected, update the baselines with:
+Golden images live in `tests/TestFiles/Golden/`. When an image comparison fails, actual output and diff images are written to `tests/TestFiles/Output/`. The GPU parity tests write every scenario to a per-framework folder, `tests/TestFiles/Output/Gpu/net10` or `net11` (`GpuD3D11/` for Direct3D 11), because the net10 and net11 test runs execute in parallel. After verifying that the new output is expected, update the baselines with:
 
 ```sh
 AWAUI_UPDATE_GOLDEN=1 dotnet test
@@ -91,6 +140,8 @@ See [`samples/README.md`](samples/README.md) for the full sample index and multi
 - [ControlCatalog](samples/ControlCatalog): Fluent standard controls, `DataGrid`, and `AwAUI.Mvvm` showcase (Desktop + Browser).
 - [ShadcnGallery](samples/ShadcnGallery): Declarative `.awaui` Shadcn component showcase and Tailwind v4 runtime playground (Desktop + Browser).
 - [WorkspaceApp](samples/WorkspaceApp): Reference desktop/browser application with custom title bar, multi-window support, layered CSS, and platform services.
+- [MobileServices](samples/MobileServices): iOS and Android check page for platform services (message boxes, share, clipboard, haptics, opening links).
+- [RemoteDevTools](samples/_tools/RemoteDevTools): Desktop tool that connects to a mobile app's `UseRemoteDevTools()` endpoint and opens the full DevTools panel.
 
 ```sh
 dotnet run --project samples/HelloWorld                                         # Minimal desktop window

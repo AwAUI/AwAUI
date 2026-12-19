@@ -53,6 +53,8 @@ gh variable set NUGET_USER --repo AwAUI/AwAUI --body "<你的 nuget.org 用户�
 - 运行时：`AwAUI.Foundation`、`AwAUI.Graphics`、`AwAUI.Imaging`、`AwAUI.Svg`、
   `AwAUI.Platform`、`AwAUI.Css`、`AwAUI.Layout`、`AwAUI.Text`、`AwAUI.Unicode`、
   `AwAUI.Diagnostics`、`AwAUI.UI`、`AwAUI.Render`、`AwAUI.Tailwind`
+- 应用入口包：`AwAUI.Hosting`（各平台构建器共用的 `AppBuilder<TSelf>`）、`AwAUI.Desktop.App`、
+  `AwAUI.Browser.App`、`AwAUI.HarmonyOS.App`（`AwAUI.iOS.App` 与 `AwAUI.Android.App` 见下方移动平台）
 - 桌面组合根与平台元包：`AwAUI.Desktop`、`AwAUI.Desktop.Windows`、
   `AwAUI.Desktop.macOS`、`AwAUI.Desktop.Linux`
 - 桌面与图形后端：`AwAUI.MacOS`、`AwAUI.Win32`、`AwAUI.X11`、`AwAUI.Headless`、
@@ -66,11 +68,13 @@ gh variable set NUGET_USER --repo AwAUI/AwAUI --body "<你的 nuget.org 用户�
 
 移动平台后端单独打包：
 
-- `AwAUI.Android`（`net10.0-android`）：在 ubuntu 打包作业中安装 android workload 后随其余包一起构建；
-- `AwAUI.iOS`（`net10.0-ios`）：只能在 macOS + Xcode 上构建，由独立的 `pack-ios` 作业（macOS runner + ios workload）打包。
+- Android（`net10.0-android`）：`AwAUI.Android`、入口包 `AwAUI.Android.App`、`AwAUI.Media.Android`、`AwAUI.WebView.Android`，
+  在 ubuntu 打包作业中安装 android workload 后随其余包一起构建；
+- iOS（`net10.0-ios`）：`AwAUI.iOS`、入口包 `AwAUI.iOS.App`、`AwAUI.Media.iOS`、`AwAUI.WebView.iOS`，
+  只能在 macOS + Xcode 上构建，由独立的 `pack-ios` 作业（macOS runner + ios workload）打包。
 
-两者**故意不加入 `AwAUI.slnx`**：否则全解决方案还原会强制所有开发机与 CI 安装移动 workload，
-且 `net10.0-ios` 在 Linux/Windows 上连还原都无法完成。发布工作流在枚举 slnx 之外显式追加这两个项目。
+这些项目**故意不加入 `AwAUI.slnx`**：否则全解决方案还原会强制所有开发机与 CI 安装移动 workload，
+且 `net10.0-ios` 在 Linux/Windows 上连还原都无法完成。发布工作流在枚举 slnx 之外显式追加这些项目。
 
 暂不发布：
 

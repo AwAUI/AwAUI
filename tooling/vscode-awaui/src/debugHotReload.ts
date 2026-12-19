@@ -115,7 +115,7 @@ export class AwAuiDebugHotReloadManager implements vscode.Disposable {
                             const env: Record<string, string> = { ...(config.env ?? {}) };
                             env['AWAUI_HOTRELOAD_ENDPOINT'] = hr.endpoint;
                             env['DOTNET_MODIFIABLE_ASSEMBLIES'] = 'debug';
-                            env['AwAUI_HOTRELOAD'] = '1';
+                            env['AWAUI_HOTRELOAD'] = '1';
 
                             if (hr.startupHookPath) {
                                 env['DOTNET_STARTUP_HOOKS'] = mergeStartupHooks(

@@ -2,6 +2,62 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [未发布]
+
+### 新特性
+
+- **零配置的 `AwAppBuilder`（#117）**：组合根只需 `AwAppBuilder.Create().Run<App>(args)`。默认按当前 OS 选择平台、使用 GPU 渲染（不可用时自动回退软件渲染）、系统字体与默认整形器，没有其他主题通过 `AppTheme` 声明接管时套用 Fluent。框架统一解析 `--software` / `AWAUI_RENDERER=software` 与 `--devtools` / `AWAUI_DEVTOOLS=open`（新增 `AppTheme`、`AppLaunchOptions`）。`-p:AwAUIGpuRenderer=false` 可在只需软件渲染的发布中裁掉 GPU 后端。
+- **`Run<TRoot>()` 单窗口入口（#118）**：`AwAppBuilder.Create().Run<MainPage>(args)` 不再需要 `Application` 子类；根组件在平台初始化后于 UI 线程构造，标题默认取入口程序集名，窗口居中，可选的 `Action<WindowOptions>` 最后执行。需要构造参数时用 `Run(args, context => new MainPage(...))`。
+- **`AwAUI.Desktop.App` 桌面入口包（#118）**：一个包引用带上 AwAUI 运行时与 Windows / macOS / Linux 三个后端；构建、`deps.json`、发布与 NativeAOT 输出只保留目标平台（有 RID 按 RID，否则按构建机 OS），`-p:AwAUIDesktopTargetOS=All` 保留全部后端。单独引用 `AwAUI.Desktop.Windows / macOS / Linux` 的写法不变。
+- **共享的 `AppBuilder<TSelf>` 与各平台入口包（#119）**：样式表、字体、渲染器、DevTools、`ConfigureHost`、`ConfigurePlatform` 与默认 Fluent 主题由 `AwAUI.Hosting` 中的 `AppBuilder<TSelf>` 统一提供，`AwAppBuilder` 公开 API 不变。新增 `AwAUI.Browser.App`（`BrowserAppBuilder.Create().RunAsync<MainPage>(args)`，WebGL2，内置 Noto Sans，`UseFallbackFont(...)` 追加回退字体）、`AwAUI.iOS.App`（`IosAppBuilder`，Metal）、`AwAUI.Android.App`（`AwAUIActivity` / `AndroidAppBuilder`，OpenGL ES 3）与 `AwAUI.HarmonyOS.App`（`OhosAppBuilder.Init(...)`，OpenGL ES 3）。新增 `UseShadcnTheme()`（`AwAUI.Shadcn`，各平台构建器通用）。`Application` 新增 `CreateMainView()` / `ConfigureMainWindow(...)`：桌面端放进主窗口，浏览器与移动端作为整个视图，跨端 `App` 不再需要 `switch (Lifetime)`。
+- **统一平台服务入口 `Platform`（#121）**：组件、`Window`、`UIRoot`、`Application` 与 `UIHost` 上的 `Platform` 属性返回 `PlatformServices`。服务属性永不为 `null`，平台没有实现时返回 `IsSupported == false` 的占位实现；从窗口或组件取得的文件选择器与消息框自动以该窗口为 owner。新增 `DialogService`（`Platform.Dialogs`，消息框 / 确认框）、`AppPaths`（`Platform.Paths`）、`Launcher.RevealAsync`、`StorageProvider.PickFilesAsync` / `PickSaveFileAsync` / `PickFolderAsync`（返回区分完成 / 取消 / 不支持 / 失败的 `PickerResult<T>`）与 `Capabilities`、剪贴板 `SupportedFormats` 与自定义格式（`GetDataAsync` / `SetDataAsync`）。`Platform.Get<T>()` 取代 `GetService` / `GetFeature` 两条查询通道。`UseHosting` / `UseServiceProvider` 可用于所有平台构建器，内置容器默认注册平台服务（`AddPlatformServices`）。
+- **平台能力补齐（#121、#124）**：
+  - 消息框：Windows `MessageBoxW`、macOS `NSAlert`（有窗口时为 sheet）、Linux zenity / kdialog、浏览器 `alert` / `confirm`、iOS `UIAlertController`、Android `AlertDialog`、HarmonyOS ArkTS `showDialog`（经宿主回调表 `OhosHostCallbacks`）。
+  - 在文件管理器中显示：Explorer、Finder、FileManager1（退回打开父目录）。
+  - 自定义剪贴板格式：Win32 注册格式、macOS pasteboard 类型、X11 任意目标（含 INCR）、Wayland MIME 类型。
+  - Wayland 与 X11 对齐：HTML / 自定义 MIME 剪贴板、`xdg-open` 与 portal `OpenURI`、`wp_cursor_shape_v1` 光标、portal Settings（含变更事件）、portal GlobalShortcuts（GTK 宿主同样使用）。
+  - 分享：Windows 10+ `DataTransferManager`（文本与链接）、macOS `NSSharingServicePicker`、浏览器 Web Share；Linux（X11 / Wayland / GTK 宿主）映射为撰写邮件，优先 xdg-desktop-portal `org.freedesktop.portal.Email`（附件以只读 fd 传递），退回 `xdg-email`；Android 普通文件路径经内置的只读 `AwAUIFileProvider` 分享，不需要 AndroidX。
+  - Linux AT-SPI：两个桥共用一份内省与属性实现，Wayland 桥实现全部已声明的方法；新增按字符、词、句、行的文本导航（`GetTextAtOffset` 等）；增加真正的 AT-SPI 应用对象，窗口框架的 Active 状态跟随窗口激活；辅助技术写入的值（SetValue、插入 / 删除）按用户编辑处理。
+  - Linux 托盘菜单改由 `LinuxDBusMenuModel` 提供（与原生菜单栏同一模型），条目 ID 稳定，只改属性时发送 `ItemsPropertiesUpdated`。
+  - 消息框的是 / 否按钮在 Android、iOS、macOS 上按界面语言本地化（共享表 `MessageBoxButtonLabels`）；macOS 的默认按钮文字取 AppKit 自身的字符串表。
+  - `awaui-harmony-app` 模板带上与 `HostShell` 相同的 NAPI / ArkTS 宿主代码并把 `OhosHostCallbacks*` 交给 `OhosAppBuilder`，模板应用因此可以使用消息框、剪贴板、分享、`Launcher`、触觉反馈、通知等宿主服务。
+- **DevTools（#118、#121、#124）**：
+  - `UseDevToolsPanel()`（`AwAUI.DevTools` 包，入口放在各构建器自己的命名空间里）：桌面默认打开独立面板窗口；浏览器与移动端停靠在应用视图内，宽屏横向停靠右侧、否则停靠底部，并显示浮动按钮。移动端三指轻触开关面板；浏览器用 `Alt+Shift+D` 开关，页面地址带 `?devtools` 时随页面打开。
+  - `UseRemoteDevTools()`：移动端应用在设备回环地址（默认端口 9230）上开放 DevTools 协议，电脑经 `adb forward` / `hdc fport` / `iproxy` 转发后连接；新增桌面连接工具 `samples/_tools/RemoteDevTools`。浏览器不能监听端口，只能使用页面内面板。
+  - 开发会话在回环 WebSocket 上开放窗口的完整 DevTools 协议，新增 `awaui debug devtools` 与 `awaui debug call <方法> [--params JSON]`；IDE 中 F5 启动的热重载调试会话也会登记，`awaui debug` 可以检查。
+  - 带 DevTools 的项目模板只在 Debug 构建引用 `AwAUI.DevTools`（`#if DEBUG` 包住 `UseDevToolsPanel()`），Release 构建与 `dotnet publish` 输出里没有 DevTools 程序集。
+- **打包（#121）**：`AwAUI.Media.Desktop` 与 `AwAUI.WebView.Desktop` 不再在构建时绑定 OS，改为运行时选择后端；Android 与 iOS 的 Media / WebView 包加入发布流程。
+- **示例**：新增 `samples/MobileServices`（iOS / Android 平台服务验收页：消息框、分享、剪贴板、触觉反馈、打开链接）与 `samples/_tools/RemoteDevTools`。
+
+### 行为变更
+
+- 从未调用 `UseGpuRenderer()` 的应用现在默认使用 GPU 渲染；没有主题的应用现在套用 Fluent（`AppTheme.Use(AppTheme.None)` 关闭）。
+- 所有入口包在 Debug 以外的配置中默认 `AwAUI.Diagnostics.Enabled=false`：DevTools、Agent 与 `UseDevToolsPanel()` 直接跳过，NativeAOT 会裁掉面板。之前浏览器与移动端的 Release 构建仍保留诊断。需要时用 `-p:AwAUIDiagnostics=true` 保留。
+- Linux AT-SPI 的文本偏移改为 Unicode 码点（AT-SPI 规范的约定），影响 Text、EditableText 接口与 `text-changed`、`text-caret-moved` 事件；之前为 UTF-16 码元。文本变更改为发送 `text-changed:insert` / `delete`，X11 的 `Text.GetText(start, -1)` 返回到末尾的文本。
+- GTK 后端定位为嵌入宿主（在 Wayland 上承载 WebKitGTK 等 GTK 原生控件），不作为第三个通用 Linux 后端。
+
+### 迁移（已标记 `[Obsolete]` 的 API）
+
+| 旧写法 | 改为 |
+|---|---|
+| `AppBuilder.UseDefaultTextEngine()` | 删除调用（默认文本引擎自动生效）；追加字体用 `ConfigureFonts(...)` |
+| `AwAppBuilder.UsePlatformDetect()` | 删除调用（平台检测是默认行为） |
+| `AwAppBuilder.Run(Node root)` | `Run<TRoot>(args)`，或 `Run(args, context => root)` |
+| `UIHost.Run(...)` | `AwAppBuilder.Create().Run<TRoot>(args)`（或其他平台的构建器）；没有消息循环时用 `UIHost.CreateHost(...)` |
+| `Window.StorageProvider` / `Launcher` / `Notifications` / `MenuBar` | `Platform.Files` / `Platform.Launcher` / `Platform.Notifications` / `Platform.MenuBar` |
+| `UIRoot.StorageProvider` / `UIRoot.Launcher` | `Platform.Files` / `Platform.Launcher` |
+| 环境变量 `AwAUI_HOTRELOAD` | `AWAUI_HOTRELOAD`（旧名仍会读取） |
+
+模板与示例已去掉 `UsePlatformDetect()`、`UseDefaultTextEngine()`、`UseGpuRenderer(preferGpu)`、`UseFluentTheme()` 与手写的 `--software` / `--devtools` 解析。桌面应用可以把三个条件引用的 `AwAUI.Desktop.*` 包换成一个 `AwAUI.Desktop.App`。
+
+### 验证范围
+
+Linux AT-SPI 与托盘（SNI + DBusMenu）在 `build/linux-runtime/` 的 Docker 环境中验证（X11 与 Wayland）；iOS 与 Android 的消息框、分享、剪贴板、触觉反馈与打开链接在模拟器上验证。以下尚未在真实环境中运行验证：HarmonyOS 真机、真实 KDE / GNOME 托盘宿主、Email portal 背后的真实桌面邮件客户端、Android API 24–29。
+
+### 文档
+
+- 新增 `docs/getting-started.md`（入门、默认值、各平台入口、DevTools）与 `docs/platform-services.md`（统一入口、各平台支持矩阵），中英文 README 增加快速开始与入口包说明。
+
 ## [0.2.27] - 2026-12-18
 
 ### 新特性

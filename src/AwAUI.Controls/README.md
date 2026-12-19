@@ -1,6 +1,6 @@
 # AwAUI.Controls
 
-Standard controls and reusable behavior primitives for AwAUI. Add `AwAUI.Themes.Fluent` and call `host.UseFluentTheme()` before mounting the root to use the bundled appearance. Applications can also supply their own styles for the `aw-*` classes and named `part` attributes.
+Standard controls and reusable behavior primitives for AwAUI. The app builders apply the bundled `AwAUI.Themes.Fluent` appearance by default; a `UIHost` created without a builder calls `host.UseFluentTheme()` before mounting the root. Applications can also supply their own styles for the `aw-*` classes and named `part` attributes.
 
 - `Button` wraps the built-in pointer and keyboard behavior. It also accepts `ICommand` and `CommandParameter` and listens for `CanExecuteChanged` on the UI thread. `IsAccent` selects the accent appearance.
 - `RepeatButton` activates repeatedly while a primary pointer or Space is held. `Delay` and `Interval` are in milliseconds. `HyperlinkButton` reports an absolute HTTP or HTTPS destination through `OnNavigate`; the app decides how to handle it.

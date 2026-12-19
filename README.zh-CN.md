@@ -3,7 +3,7 @@
 [English](README.md)
 
 纯 C# 实现的跨平台自绘 UI 引擎：声明式组件（`.awaui`）+ 标准 CSS + 自研渲染器 + 内建 F12 调试。
-目标平台：Windows、macOS、Linux、Android、iOS、WebAssembly；运行时：.NET 10–11。
+目标平台：Windows、macOS、Linux、Android、iOS、HarmonyOS、WebAssembly；运行时：.NET 10–11。
 
 组件库正在推进首批标准控件和 Shadcn 组件。
 
@@ -30,8 +30,6 @@ dotnet run
 
 桌面应用只引用一个包 `AwAUI.Desktop.App`（用 `.awaui` 标记时再加 `AwAUI.Markup`）。它带有 Windows、macOS、Linux 三个后端，每次构建只保留目标平台（`-r` 指定的 RID，没有时为构建机 OS）。
 
-其他平台也一样：`AwAUI.Browser.App`（`BrowserAppBuilder`）、`AwAUI.iOS.App`（`IosAppBuilder`）、`AwAUI.Android.App`（`AwAUIActivity`）、`AwAUI.HarmonyOS.App`（`OhosAppBuilder`）各自带上运行时、平台后端和默认渲染器，见[入门](docs/getting-started.md#3-其他平台)。
-
 组合根只有一行。平台、GPU 渲染（不可用时自动回退软件渲染）、文本引擎和 Fluent 主题都是默认值，只有想改的时候才调用对应的 `Use*` 方法：
 
 ```csharp
@@ -40,9 +38,52 @@ using AwAUI.Desktop;
 return AwAppBuilder.Create().Run<MainPage>(args);   // 任何组件；窗口标题默认取程序集名
 ```
 
-需要多窗口、托盘或自定义生命周期时改为传 `Application` 子类：`Run<MyApp>(args)`。
+需要多窗口、托盘或自定义生命周期时改为传 `Application` 子类：`Run<MyApp>(args)`。`--software` 强制软件渲染，由框架解析。默认值和覆盖方式见[入门](docs/getting-started.md)。
 
-`--software` 强制软件渲染，`--devtools` 启动时打开 DevTools 面板，两者都由框架解析。默认值和覆盖方式见[入门](docs/getting-started.md)；文件选择器、剪贴板、打开链接、通知等见[平台服务参考](docs/platform-services.md)。
+### 入口包
+
+每个平台都有一个入口包，里面是 AwAUI 运行时、平台后端、默认渲染器（不可用时回退软件渲染）和一个构建器。各构建器共用基类 `AppBuilder<TSelf>`，所以 `UseStyleSheet`、`ConfigureFonts`、`ConfigureHost`、`UseShadcnTheme()`、`UseDevToolsPanel()` 在各端写法相同。
+
+| 包 | 入口 | 默认渲染 |
+|---|---|---|
+| `AwAUI.Desktop.App` | `AwAppBuilder.Create().Run<MainPage>(args)` | Direct3D 11 / Metal / OpenGL ES |
+| `AwAUI.Browser.App` | `BrowserAppBuilder.Create().RunAsync<MainPage>(args)` | WebGL2（`?renderer=software` 强制软件渲染） |
+| `AwAUI.iOS.App` | `IosAppBuilder.Create().Run<MainPage>(args)` | Metal |
+| `AwAUI.Android.App` | `MainActivity : AwAUIActivity`，重写 `CreateMainView` | OpenGL ES 3 |
+| `AwAUI.HarmonyOS.App` | 导出的初始化函数里调用 `OhosAppBuilder.Create().Init<MainPage>(…)` | OpenGL ES 3 |
+
+见[入门：其他平台](docs/getting-started.md#3-其他平台)。
+
+### 平台服务
+
+组件、窗口、`UIRoot`、`Application` 与 `UIHost` 上都有同一个入口 `Platform`。服务属性永不为 `null`：平台没有实现时 `IsSupported == false`，调用返回 `false`、`null` 或 `Unsupported`，不抛异常。从组件或窗口取得的消息框与文件选择器以该窗口为 owner。
+
+```csharp
+// 组件里（Window、Application、UIHost 上有同样的 Platform 属性）
+if (await Platform.Dialogs.ConfirmAsync("显示导出的文件？"))
+    await Platform.Launcher.RevealAsync(exportPath);
+if (Platform.Share.IsSupported)
+    await Platform.Share.ShareAsync(new ShareRequest { Text = "报告", Uri = new Uri("https://example.com") });
+```
+
+同一个对象还提供剪贴板、通知、消息框、应用目录、托盘、全局快捷键、菜单栏、首选项、安全存储、分享与触觉反馈。各平台支持情况见[平台服务参考](docs/platform-services.md)。
+
+### DevTools
+
+带 DevTools 生成的模板项目（`awaui new … --devtools`，或 `dotnet new` 加 `--IncludeDevTools true`；`awaui-shadcn` 与 `awaui-cross` 默认开启）只在 Debug 构建引用 `AwAUI.DevTools`，Release 构建与 `dotnet publish` 的输出里没有 DevTools 程序集：
+
+```csharp
+return AwAppBuilder.Create()
+#if DEBUG
+    .UseDevToolsPanel()
+#endif
+    .Run<App>(args);
+```
+
+- 桌面：独立的面板窗口。F12 进入元素拾取，`Ctrl+Shift+I`（macOS 为 `Cmd+Option+I`）开关面板，`--devtools` 让面板随窗口一起打开。
+- 浏览器与移动端：面板停靠在应用视图里（宽屏横向在右侧，其余在底部），带一个浮动按钮。移动端三指轻触开关面板；浏览器用 `Alt+Shift+D`，或在页面地址加 `?devtools`。
+- `UseRemoteDevTools()` 在设备回环地址（端口 9230）上开放检查，电脑经 `adb forward`、`hdc fport` 或 `iproxy` 转发后，用 [`samples/_tools/RemoteDevTools`](samples/_tools/RemoteDevTools) 连接。
+- Debug 以外的配置中，所有入口包的诊断开关 `AwAUI.Diagnostics.Enabled` 默认关闭，`UseDevToolsPanel()` 什么也不做；`-p:AwAUIDiagnostics=true` 保留诊断。
 
 ## 已经可以用的部分
 
@@ -53,7 +94,8 @@ return AwAppBuilder.Create().Run<MainPage>(args);   // 任何组件；窗口标�
 | `AwAUI.UI` | 声明式组件、布局与绘制管线，支持 `DrawingSurface` 自定义测量、绘制和分块缓存 |
 | `AwAUI.Render` | 纯 C# 软件渲染器与 GPU 渲染管线（抗锯齿、描边、渐变、裁剪、图层、混合模式、盒阴影） |
 | `AwAUI.Imaging` | PNG 编解码 |
-| `AwAUI.Platform` | 平台抽象（窗口、输入） |
+| `AwAUI.Platform` | 平台抽象（窗口、输入、拖放、剪贴板、输入法）与统一入口 `PlatformServices` |
+| `AwAUI.Hosting` | 桌面、浏览器与移动端入口包共用的构建器基类 `AppBuilder<TSelf>` |
 | `AwAUI.Headless` | 无窗口平台（测试、截图） |
 | `AwAUI.MacOS` | macOS 窗口（直接驱动 AppKit，无 workload 依赖，支持 NativeAOT） |
 
@@ -68,9 +110,16 @@ dotnet test AwAUI.slnx
 
 原生 Linux 分层窗口、输入区域、Vulkan 呈现与软件回退的验证步骤见 [Wayland 冒烟测试](tests/AwAUI.Wayland.Smoke/README.md)。
 
+Linux 无障碍（AT-SPI）与托盘（StatusNotifierItem + DBusMenu）的运行时检查在 Docker 中进行，macOS 与 Linux 上都能运行。脚本发布 `tests/AwAUI.Linux.Runtime.Smoke`，构建带 AT-SPI 注册表、Xvfb、无头 sway 与 Orca 的 Ubuntu 镜像，日志写到 `artifacts/linux-runtime/<后端>/`：
+
+```sh
+build/linux-runtime/run.sh                      # X11 与 Wayland
+build/linux-runtime/run.sh --backends wayland --no-orca
+```
+
 原生 Wayland 内嵌网页的依赖、配置与验证步骤见 [WPE WebKit 冒烟测试](tests/AwAUI.WebView.Linux.Smoke/README.md)。
 
-黄金图像在 `tests/TestFiles/Golden/`。比对失败时实际输出与差异图写入 `tests/TestFiles/Output/`；
+黄金图像在 `tests/TestFiles/Golden/`。比对失败时实际输出与差异图写入 `tests/TestFiles/Output/`。GPU 一致性测试把每个场景按目标框架写到 `tests/TestFiles/Output/Gpu/net10` 或 `net11`（Direct3D 11 为 `GpuD3D11/`），因为 net10 与 net11 的测试进程并行运行。
 确认新输出正确后，用 `AWAUI_UPDATE_GOLDEN=1 dotnet test` 更新期望图片。
 
 ## 发布 NuGet
@@ -88,6 +137,8 @@ dotnet test AwAUI.slnx
 - [ControlCatalog](samples/ControlCatalog)：Fluent 标准控件、`DataGrid` 与 `AwAUI.Mvvm` 多端总览（Desktop + Browser）。
 - [ShadcnGallery](samples/ShadcnGallery)：Shadcn 组件声明式 `.awaui` 同源展示与 Tailwind v4 运行时 Playground（Desktop + Browser）。
 - [WorkspaceApp](samples/WorkspaceApp)：产品级参考应用（自定义标题栏、多窗口、三层 CSS、平台服务；Desktop + Browser）。
+- [MobileServices](samples/MobileServices)：iOS 与 Android 的平台服务验收页（消息框、分享、剪贴板、触觉反馈、打开链接）。
+- [RemoteDevTools](samples/_tools/RemoteDevTools)：桌面连接工具，连到移动端应用的 `UseRemoteDevTools()` 端点并打开完整的 DevTools 面板。
 
 ```sh
 dotnet run --project samples/HelloWorld                                         # 最小桌面窗口
