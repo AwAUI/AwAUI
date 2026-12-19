@@ -421,3 +421,34 @@ public static class MobileAccessibilityMapping
         return 0;
     }
 }
+
+/// <summary>
+/// 移动端原生消息框的按钮布局（iOS UIAlertController 与 Android AlertDialog 共用，纯逻辑）。
+/// 确认按钮在前；自定义文字优先，否则用传入的系统默认文字；YesNoCancel 的第三个按钮固定为取消。
+/// </summary>
+public static class MobileDialogLayout
+{
+    /// <summary>按钮文字、对应结果，以及取消按钮的下标（没有取消按钮时为 -1）。</summary>
+    public static (string[] Labels, MessageBoxResult[] Results, int CancelIndex) Buttons(
+        MessageBoxOptions options,
+        string ok = "OK", string cancel = "Cancel", string yes = "Yes", string no = "No")
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        string? confirmText = string.IsNullOrEmpty(options.ConfirmText) ? null : options.ConfirmText;
+        string? cancelText = string.IsNullOrEmpty(options.CancelText) ? null : options.CancelText;
+        return options.Buttons switch
+        {
+            MessageBoxButtons.OkCancel => (new[] { confirmText ?? ok, cancelText ?? cancel },
+                new[] { MessageBoxResult.Ok, MessageBoxResult.Cancel }, 1),
+            MessageBoxButtons.YesNo => (new[] { confirmText ?? yes, cancelText ?? no },
+                new[] { MessageBoxResult.Yes, MessageBoxResult.No }, 1),
+            MessageBoxButtons.YesNoCancel => (new[] { confirmText ?? yes, cancelText ?? no, cancel },
+                new[] { MessageBoxResult.Yes, MessageBoxResult.No, MessageBoxResult.Cancel }, 2),
+            _ => (new[] { confirmText ?? ok }, new[] { MessageBoxResult.Ok }, -1),
+        };
+    }
+
+    /// <summary>用户用返回键 / 点外部关闭对话框时的结果：有取消按钮时视为取消，否则为 <see cref="MessageBoxResult.None"/>。</summary>
+    public static MessageBoxResult DismissResult(MessageBoxOptions options) =>
+        options.Buttons == MessageBoxButtons.Ok ? MessageBoxResult.None : MessageBoxResult.Cancel;
+}

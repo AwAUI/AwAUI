@@ -26,6 +26,7 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
     readonly IosSystemFontProvider _systemFonts;
     readonly IosHapticsService _haptics;
     readonly IosShareService _share;
+    readonly IosDialogService _dialogs;
     readonly IosAppActivationService _activation;
     readonly IosSystemBarsService _systemBars;
     readonly IosPlatformSettings _settings;
@@ -48,6 +49,7 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
         _systemFonts = new IosSystemFontProvider();
         _haptics = new IosHapticsService(this, _dispatcher);
         _share = new IosShareService(this, _dispatcher);
+        _dialogs = new IosDialogService(this, _dispatcher);
         _activation = new IosAppActivationService();
         _systemBars = new IosSystemBarsService(this, _dispatcher);
         _settings = new IosPlatformSettings();
@@ -79,6 +81,7 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
         if (typeof(T) == typeof(SystemFontProvider)) return _systemFonts as T;
         if (typeof(T) == typeof(IHapticsService)) return _haptics as T;
         if (typeof(T) == typeof(IShareService)) return _share as T;
+        if (typeof(T) == typeof(DialogService)) return _dialogs as T;
         if (typeof(T) == typeof(IAppActivationService)) return _activation as T;
         if (typeof(T) == typeof(ISystemBarsService)) return _systemBars as T;
         if (typeof(T) == typeof(PlatformSettings)) return _settings as T;
