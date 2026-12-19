@@ -551,29 +551,6 @@ public class TreeDomainTests
     }
 
     [Fact]
-    public async Task Deep_and_wide_trees_are_handled_iteratively()
-    {
-        var f = new InspectionFixture(new DevToolsAgentOptions { MaxTreeNodesPerResponse = 1_000_000 });
-        var cur = f.Footer;
-        for (int i = 0; i < 100_000; i++) cur = f.Tree.Add(cur, "d");
-        var wide = f.Tree.Add(f.Span, "wide");
-        for (int i = 0; i < 100_000; i++) f.Tree.Add(wide, "w");
-        var c = f.Connect();
-        await c.OkAsync("Tree.enable");
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        await c.OkAsync("Tree.getDocument", P("depth", -1));                     // 深度受限，JSON 嵌套可被默认读取器解析
-        var path = await c.OkAsync("Tree.pushNodePath", Node(cur.Id));
-        Assert.Equal(100_000 + 2, path["path"]!.AsArray().Count);
-        await c.OkAsync("Tree.getOuterText", Node(f.Tree.Root.Id));
-        await c.OkAsync("Tree.pushNodePath", Node(wide.Id));
-        Assert.Equal(100_000, (await c.OkAsync("Tree.requestChildren", Node(wide.Id)))["children"]!.AsArray().Count);
-        // 移除一个已发送的大子树是线性的
-        f.Tree.Remove(f.Footer);
-        f.Tree.Remove(f.Main);
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(30), sw.Elapsed.ToString());
-    }
-
-    [Fact]
     public async Task Pending_changes_stay_bounded_without_frames()
     {
         var f = new InspectionFixture();
@@ -590,5 +567,48 @@ public class TreeDomainTests
         f.Agent.FlushFrame();
         Assert.Empty(c.Events("Tree.attributesChanged"));
         Assert.Equal(40_000, c.Events("Tree.childrenChanged").Count);
+    }
+}
+
+/// <summary>
+/// 建立数十万节点的大树：存活堆很大，频繁的 gen1 / gen2 回收会暂停整个测试进程的所有线程。
+/// 与依赖实时超时的 WebSocket 测试（握手 / 关闭超时）并行时，会让它们在慢速 CI 机器上超时，因此放在不并行的集合里单独运行。
+/// </summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class LargeHeapCollection
+{
+    public const string Name = "LargeHeap";
+}
+
+[Collection(LargeHeapCollection.Name)]
+public class TreeDomainScaleTests
+{
+    static JsonObject P(string name, JsonValue value) => new() { [name] = value };
+    static JsonObject Node(long id) => new() { ["nodeId"] = id };
+
+    [Fact]
+    public async Task Deep_and_wide_trees_are_handled_iteratively()
+    {
+        var f = new InspectionFixture(new DevToolsAgentOptions { MaxTreeNodesPerResponse = 1_000_000 });
+        var cur = f.Footer;
+        for (int i = 0; i < 100_000; i++) cur = f.Tree.Add(cur, "d");
+        var wide = f.Tree.Add(f.Span, "wide");
+        for (int i = 0; i < 100_000; i++) f.Tree.Add(wide, "w");
+        var c = f.Connect();
+        await c.OkAsync("Tree.enable");
+        // 线性复杂度的粗检查：按进程 CPU 时间计（不计等待 CPU 的时间），满载的 CI 机器上墙钟可以被拉长任意倍
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var cpuStart = System.Diagnostics.Process.GetCurrentProcess().TotalProcessorTime;
+        await c.OkAsync("Tree.getDocument", P("depth", -1));                     // 深度受限，JSON 嵌套可被默认读取器解析
+        var path = await c.OkAsync("Tree.pushNodePath", Node(cur.Id));
+        Assert.Equal(100_000 + 2, path["path"]!.AsArray().Count);
+        await c.OkAsync("Tree.getOuterText", Node(f.Tree.Root.Id));
+        await c.OkAsync("Tree.pushNodePath", Node(wide.Id));
+        Assert.Equal(100_000, (await c.OkAsync("Tree.requestChildren", Node(wide.Id)))["children"]!.AsArray().Count);
+        // 移除一个已发送的大子树是线性的
+        f.Tree.Remove(f.Footer);
+        f.Tree.Remove(f.Main);
+        var cpu = System.Diagnostics.Process.GetCurrentProcess().TotalProcessorTime - cpuStart;
+        Assert.True(cpu < TimeSpan.FromSeconds(30), $"CPU {cpu}, wall {sw.Elapsed}");
     }
 }
