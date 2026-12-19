@@ -1,4 +1,4 @@
-# AwAUI Linux 运行时检查镜像：会话总线 + AT-SPI 注册表 + Xvfb / 无头 Weston + libatspi 客户端 + Orca。
+# AwAUI Linux 运行时检查镜像：会话总线 + AT-SPI 注册表 + Xvfb + xdotool / 无头 sway（Weston 后备） + libatspi 客户端 + Orca。
 # 被测应用（tests/AwAUI.Linux.Runtime.Smoke 的自包含 linux 发布产物）与检查脚本在运行时挂载，镜像本身不含 .NET。
 # 由 build/linux-runtime/run.sh 构建与驱动；单独构建：docker build -t awaui-linux-runtime build/linux-runtime
 ARG BASE_IMAGE=ubuntu:26.04

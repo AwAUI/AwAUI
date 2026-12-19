@@ -2,7 +2,7 @@
 # AwAUI Linux 运行时检查（AT-SPI 无障碍、StatusNotifierItem 托盘 + DBusMenu）的宿主驱动。
 #
 #   1. 把 tests/AwAUI.Linux.Runtime.Smoke 发布为自包含的 linux-<arch> 可执行文件（不需要容器里装 .NET）；
-#   2. 构建 build/linux-runtime/Dockerfile（Ubuntu + at-spi2-core + Xvfb + Weston + libatspi + Orca）；
+#   2. 构建 build/linux-runtime/Dockerfile（Ubuntu + at-spi2-core + Xvfb/xdotool + 无头 sway/Weston + libatspi + Orca）；
 #   3. 在容器里对每个后端运行 container-run.sh，日志写到 artifacts/linux-runtime/<backend>/。
 #
 # 用法：build/linux-runtime/run.sh [--tfm net10.0|net11.0] [--backends "x11 wayland"] [--no-orca]
