@@ -91,6 +91,13 @@ public sealed class NetworkAndConsolePanelTests
         }
     }
 
+    /// <summary>
+    /// 连接回环测试服务器的客户端不经过系统代理：Windows 上默认代理开启了「自动检测设置」时，
+    /// 每个进程的第一个请求要先做 WPAD 代理发现（WinHTTP），常常耗时数秒，与被测的拦截逻辑无关。
+    /// 不用 DevToolsHttpHandler 包装的 HttpClient 仍是「普通」客户端，由全进程的诊断监听捕获。
+    /// </summary>
+    static HttpMessageHandler Direct() => new SocketsHttpHandler { UseProxy = false };
+
     static void RunHttpOnBackground(Func<Task> action)
     {
         Exception? failure = null;
@@ -131,7 +138,7 @@ public sealed class NetworkAndConsolePanelTests
         WaitUntil(h, () => m.NetworkEnabled);
         RunHttpOnBackground(async () =>
         {
-            using var client = DevToolsHttpHandler.CreateClient();
+            using var client = DevToolsHttpHandler.CreateClient(Direct());
             Assert.Contains("loopback", await client.GetStringAsync(server.BaseUrl + "/layout?private=hidden"));
         });
         WaitUntil(h, () => m.NetworkRequests.Any(r => r.Completed));
@@ -171,8 +178,8 @@ public sealed class NetworkAndConsolePanelTests
 
         RunHttpOnBackground(async () =>
         {
-            using var preClient = new HttpClient();
-            using var preHandlerClient = DevToolsHttpHandler.CreateClient();
+            using var preClient = new HttpClient(Direct());
+            using var preHandlerClient = DevToolsHttpHandler.CreateClient(Direct());
             var r1 = await preClient.GetStringAsync(server.BaseUrl + "/before-open-plain");
             var r2 = await preHandlerClient.GetStringAsync(server.BaseUrl + "/before-open-handler");
             Assert.Contains("loopback", r1);
@@ -193,8 +200,8 @@ public sealed class NetworkAndConsolePanelTests
         // 3. 发起普通 HttpClient 请求（零配置全进程自动拦截）+ DevToolsHttpHandler POST 请求（完整 Headers + Body）
         RunHttpOnBackground(async () =>
         {
-            using var plainClient = new HttpClient();
-            using var handlerClient = DevToolsHttpHandler.CreateClient();
+            using var plainClient = new HttpClient(Direct());
+            using var handlerClient = DevToolsHttpHandler.CreateClient(Direct());
             await plainClient.GetStringAsync(server.BaseUrl + "/api/plain-auto?foo=bar");
             using var content = new StringContent("{\"hello\":\"world\"}", Encoding.UTF8, "application/json");
             using var req = new HttpRequestMessage(HttpMethod.Post, server.BaseUrl + "/api/with-handler?page=1")
@@ -246,8 +253,8 @@ public sealed class NetworkAndConsolePanelTests
 
         RunHttpOnBackground(async () =>
         {
-            using var postClient = new HttpClient();
-            using var postHandlerClient = DevToolsHttpHandler.CreateClient();
+            using var postClient = new HttpClient(Direct());
+            using var postHandlerClient = DevToolsHttpHandler.CreateClient(Direct());
             await postClient.GetStringAsync(server.BaseUrl + "/after-leave-plain");
             await postHandlerClient.GetStringAsync(server.BaseUrl + "/after-leave-handler");
         });
