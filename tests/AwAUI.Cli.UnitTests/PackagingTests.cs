@@ -149,6 +149,58 @@ public class PackagingTests
     }
 
     [Fact]
+    public void Desktop_entry_package_strips_exactly_the_platform_exclusive_packages()
+    {
+        // AwAUI.Desktop.App.targets 为每个 OS 列出「只属于该平台」的包，构建其他平台时从输出去掉。
+        // 列表必须等于该平台包的依赖闭包减去另外两个平台包的依赖闭包：多列会删掉共享程序集，少列会把其他平台带进输出。
+        var closures = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (string os in new[] { "Windows", "macOS", "Linux" })
+        {
+            string project = Path.Combine(TestRepository.Root, "src", "AwAUI.Desktop." + os, "AwAUI.Desktop." + os + ".csproj");
+            var closure = new HashSet<string>(StringComparer.Ordinal) { "AwAUI.Desktop." + os };
+            CollectProjectReferences(project, closure);
+            closures[os] = closure;
+        }
+
+        XDocument targets = XDocument.Load(Path.Combine(TestRepository.Root, "src", "AwAUI.Desktop.App", "buildTransitive", "AwAUI.Desktop.App.targets"));
+        var listed = targets.Descendants("_AwAUIDesktopForeignPackage")
+            .Where(e => e.Attribute("Include") is not null)
+            .ToDictionary(
+                e => e.Attribute("Condition")!.Value.Split('\'')[3],
+                e => e.Attribute("Include")!.Value.Split(';').ToHashSet(StringComparer.Ordinal),
+                StringComparer.Ordinal);
+
+        foreach ((string os, HashSet<string> closure) in closures)
+        {
+            var exclusive = closure.Where(id => closures.Where(c => c.Key != os).All(c => !c.Value.Contains(id))).ToHashSet(StringComparer.Ordinal);
+            Assert.True(listed.ContainsKey(os), "AwAUI.Desktop.App.targets 缺少 " + os + " 的去除列表");
+            Assert.True(exclusive.SetEquals(listed[os]),
+                $"{os}: 期望 [{string.Join(";", exclusive.Order())}]，实际 [{string.Join(";", listed[os].Order())}]");
+        }
+
+        // 三个平台包都只在目标平台（或 All）时注入启动钩子
+        foreach (string os in closures.Keys)
+        {
+            string platformTargets = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "AwAUI.Desktop." + os, "buildTransitive", "AwAUI.Desktop." + os + ".targets"));
+            Assert.Contains("'$(AwAUIDesktopEntryPackage)' != 'true' or '$(AwAUIDesktopTargetOS)' == '" + os + "'", platformTargets, StringComparison.Ordinal);
+        }
+    }
+
+    static void CollectProjectReferences(string project, HashSet<string> closure)
+    {
+        foreach (XElement reference in XDocument.Load(project).Descendants("ProjectReference"))
+        {
+            if (string.Equals((string?)reference.Attribute("ReferenceOutputAssembly"), "false", StringComparison.OrdinalIgnoreCase)) continue;
+            // 带条件的引用（AwAUI.Desktop 按 AwAUIDesktopTargetOS 的仓库内静态选择）在打包时不成立，不会进入 nuspec
+            if (reference.Attribute("Condition") is not null) continue;
+            string include = reference.Attribute("Include")!.Value.Replace('\\', '/');
+            string path = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(project)!, include));
+            if (closure.Add(Path.GetFileNameWithoutExtension(path)))
+                CollectProjectReferences(path, closure);
+        }
+    }
+
+    [Fact]
     public void Desktop_platform_packages_contain_startup_bootstrap_assets()
     {
         string desktopProject = Path.Combine(TestRepository.Root, "src", "AwAUI.Desktop", "AwAUI.Desktop.csproj");

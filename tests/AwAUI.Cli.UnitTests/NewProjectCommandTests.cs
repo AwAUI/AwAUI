@@ -7,6 +7,43 @@ public class NewProjectCommandTests
 {
     static string TemplatesRoot => TestRepository.TemplatesRoot;
 
+    [Theory]
+    [InlineData("awaui-app", "Program.cs", "DevSample.csproj")]
+    [InlineData("awaui-shadcn", "Program.cs", "DevSample.csproj")]
+    public void Devtools_option_wires_the_panel_into_debug_builds_only(string template, string programFile, string projectFile)
+    {
+        using var temp = new TempDirectory();
+
+        CliRun run = CliHarness.Run("new", "DevSample", "--template", template, "--devtools", "--output", temp.Path, "--templates", TemplatesRoot);
+
+        Assert.Equal(0, run.ExitCode);
+        string project = Path.Combine(temp.Path, "DevSample");
+        string program = File.ReadAllText(Path.Combine(project, programFile));
+        Assert.Contains("#if DEBUG", program, StringComparison.Ordinal);
+        Assert.Contains(".UseDevToolsPanel()", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("cnd:noEmit", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("using AwAUI.DevTools;", program, StringComparison.Ordinal);
+        string csproj = File.ReadAllText(Path.Combine(project, projectFile));
+        Assert.Contains("<PackageReference Include=\"AwAUI.DevTools\" Version=", csproj, StringComparison.Ordinal);
+        Assert.Contains("Condition=\"'$(Configuration)' == 'Debug'\"", csproj, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Without_devtools_option_the_project_has_no_devtools_code()
+    {
+        using var temp = new TempDirectory();
+
+        CliRun run = CliHarness.Run("new", "PlainSample", "--output", temp.Path, "--templates", TemplatesRoot);
+
+        Assert.Equal(0, run.ExitCode);
+        string project = Path.Combine(temp.Path, "PlainSample");
+        string program = File.ReadAllText(Path.Combine(project, "Program.cs"));
+        Assert.DoesNotContain("DevTools", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("#if DEBUG", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("cnd:noEmit", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("AwAUI.DevTools", File.ReadAllText(Path.Combine(project, "PlainSample.csproj")), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void New_creates_the_desktop_project_and_replaces_the_source_name_token()
     {
@@ -88,17 +125,16 @@ public class NewProjectCommandTests
 
         Assert.DoesNotContain("AwAUI.Markup.Compiler", csproj, System.StringComparison.Ordinal);
 
-        // 必须引用已发布的聚合包与标记编译器。
-        Assert.Contains("Include=\"AwAUI\" Version=", csproj, System.StringComparison.Ordinal);
+        // 必须引用已发布的桌面入口包与标记编译器。
+        Assert.Contains("Include=\"AwAUI.Desktop.App\" Version=", csproj, System.StringComparison.Ordinal);
         Assert.Contains("Include=\"AwAUI.Markup\" Version=", csproj, System.StringComparison.Ordinal);
 
-        // 平台元包按 RuntimeIdentifier 或构建机操作系统选择，无需手写 PlatformFactory。
-        Assert.Contains("IsOSPlatform('Windows')", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("IsOSPlatform('OSX')", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("IsOSPlatform('Linux')", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("Include=\"AwAUI.Desktop.Windows\" Version=", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("Include=\"AwAUI.Desktop.macOS\" Version=", csproj, System.StringComparison.Ordinal);
-        Assert.Contains("Include=\"AwAUI.Desktop.Linux\" Version=", csproj, System.StringComparison.Ordinal);
+        // 入口包在构建时按 RuntimeIdentifier 或构建机操作系统选择平台，模板不再手写 OS 判断与三个平台包引用。
+        Assert.DoesNotContain("IsOSPlatform", csproj, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("AwAUIDesktopRuntime", csproj, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("Include=\"AwAUI.Desktop.Windows\"", csproj, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("Include=\"AwAUI.Desktop.macOS\"", csproj, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("Include=\"AwAUI.Desktop.Linux\"", csproj, System.StringComparison.Ordinal);
 
         string program = File.ReadAllText(Path.Combine(project, "Program.cs"));
         Assert.Contains("AwAUI.Desktop", program, System.StringComparison.Ordinal);

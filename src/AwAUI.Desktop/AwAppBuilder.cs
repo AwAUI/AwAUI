@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using AwAUI.Css;
 using AwAUI.Graphics;
 using AwAUI.Platform;
@@ -30,7 +31,7 @@ namespace AwAUI.Desktop;
 /// AwAppBuilder.Create().Run&lt;App&gt;(args);
 /// </code>
 /// </example>
-/// <para>构建器是单次使用的：<see cref="Run{TApp}()"/> 返回后释放它自己创建的渲染后端；外部通过
+/// <para>构建器是单次使用的：<see cref="Run{TApp}(string[])"/> 返回后释放它自己创建的渲染后端；外部通过
 /// <see cref="UseRenderer"/> 传入的后端仍由调用方负责释放。</para>
 /// </summary>
 public sealed class AwAppBuilder : IDisposable
@@ -339,6 +340,41 @@ public sealed class AwAppBuilder : IDisposable
         return RunApplication(new TApp(), args);
     }
 
+    /// <summary>
+    /// 最简入口：不需要 <see cref="Application"/> 子类，直接把 <typeparamref name="TRoot"/> 作为主窗口内容运行，返回退出码。
+    /// 例如 <c>AwAppBuilder.Create().Run&lt;MainPage&gt;(args)</c>。
+    /// </summary>
+    /// <remarks>
+    /// 根节点在 UI 线程上、平台初始化完成后才构造。主窗口从 <see cref="UseWindow"/> / <see cref="UseWindowOptions"/> 的设置出发，
+    /// 未改过的标题取入口程序集名，未指定位置时居中显示；<paramref name="configureWindow"/> 最后执行，可以覆盖这些默认值。
+    /// 需要多窗口、托盘或自定义生命周期时改用 <see cref="Run{TApp}(string[])"/>。
+    /// </remarks>
+    /// <param name="args">启动参数；为 null 或空时取进程命令行。</param>
+    /// <param name="configureWindow">主窗口选项的最终调整。</param>
+    public int Run<TRoot>(string[]? args = null, Action<WindowOptions>? configureWindow = null) where TRoot : Node, new()
+    {
+        ThrowIfDisposed();
+        var options = CreateMainWindowOptions(_options);
+        configureWindow?.Invoke(options);
+        return RunApplication(new SingleWindowApplication(static () => new TRoot(), options), args ?? Array.Empty<string>());
+    }
+
+    /// <summary>
+    /// <see cref="Run{TRoot}(string[], Action{WindowOptions})"/> 的主窗口默认值：标题仍是 <see cref="WindowOptions"/> 的默认值时
+    /// 改用入口程序集名；没有指定位置时居中。
+    /// </summary>
+    internal static WindowOptions CreateMainWindowOptions(WindowOptions configured)
+    {
+        var options = configured.Clone();
+        if (options.Title == DefaultWindowTitle && Assembly.GetEntryAssembly()?.GetName().Name is { Length: > 0 } name)
+            options.Title = name;
+        if (options.Position is null && options.StartupLocation == WindowStartupLocation.Manual)
+            options.StartupLocation = WindowStartupLocation.CenterScreen;
+        return options;
+    }
+
+    static readonly string DefaultWindowTitle = new WindowOptions().Title;
+
     /// <summary>启动一个已经构造好的应用实例（测试与工厂使用）。</summary>
     public int RunApplication(Application application, params string[] args)
     {
@@ -465,13 +501,13 @@ public sealed class AwAppBuilder : IDisposable
 
     /// <summary>
     /// 单窗口兼容入口：把 <paramref name="root"/> 作为主窗口内容，按 <see cref="UseWindowOptions"/> 的设置显示。
-    /// 新代码请用 <see cref="Run{TApp}()"/> 并从 <see cref="Application"/> 创建窗口。
+    /// 新代码请用 <see cref="Run{TRoot}(string[], Action{WindowOptions})"/>（单窗口）或 <see cref="Run{TApp}(string[])"/>（自定义应用）。
     /// </summary>
     public int Run(Node root)
     {
         ThrowIfDisposed();
         if (root is null) throw new ArgumentNullException(nameof(root));
-        return RunApplication(new SingleWindowApplication(root, _options), Array.Empty<string>());
+        return RunApplication(new SingleWindowApplication(() => root, _options), Array.Empty<string>());
     }
 
     void ConfigureHostInstance(UIHost host)
@@ -483,6 +519,7 @@ public sealed class AwAppBuilder : IDisposable
         _configureHost?.Invoke(host);
         if (_configureHostWithContext is not null)
             _configureHostWithContext(host, new DesktopHostContext(EnsurePlatform(), EnsureRenderer(), EnsureTextEngine()));
+        HostIntegrations.Apply(host, EnsurePlatform(), EnsureRenderer(), EnsureTextEngine());
     }
 
     void ConfigureIndependentHostInstance(UIHost host, PlatformBackend threadPlatform, RenderBackend threadRenderer)
@@ -493,6 +530,7 @@ public sealed class AwAppBuilder : IDisposable
         _configureHost?.Invoke(host);
         if (_configureHostWithContext is not null)
             _configureHostWithContext(host, new DesktopHostContext(threadPlatform, threadRenderer, EnsureTextEngine()));
+        HostIntegrations.Apply(host, threadPlatform, threadRenderer, EnsureTextEngine());
     }
 
     /// <summary>
@@ -556,13 +594,13 @@ public sealed class AwAppBuilder : IDisposable
         return new DefaultTextEngine(fonts);
     }
 
-    /// <summary>兼容 <see cref="Run(Node)"/>：初始化完成时把根节点放进主窗口。</summary>
+    /// <summary><see cref="Run(Node)"/> 与 <see cref="Run{TRoot}(string[], Action{WindowOptions})"/>：初始化完成时创建根节点并放进主窗口。</summary>
     sealed class SingleWindowApplication : Application
     {
-        readonly Node _root;
+        readonly Func<Node> _root;
         readonly WindowOptions _options;
 
-        public SingleWindowApplication(Node root, WindowOptions options)
+        public SingleWindowApplication(Func<Node> root, WindowOptions options)
         {
             _root = root;
             _options = options;
@@ -573,7 +611,7 @@ public sealed class AwAppBuilder : IDisposable
             if (Lifetime is not DesktopApplicationLifetime lifetime)
                 throw new InvalidOperationException("The single-window entry point requires a desktop application lifetime.");
             var options = _options.Clone();
-            lifetime.MainWindow = new Window(options) { Content = _root };
+            lifetime.MainWindow = new Window(options) { Content = _root() };
         }
     }
 

@@ -1,6 +1,5 @@
 using System;
 using AwAUI.Desktop;
-using AwAUI.DevTools;
 using AwAUI.Diagnostics;
 using ShadcnGallery;
 
@@ -23,16 +22,11 @@ var builder = AwAppBuilder.Create()
             fonts.SetGenericFamily("ui-monospace", "Consolas", "Courier New");
             fonts.SetGenericFamily("monospace", "Consolas", "Courier New");
         }
-    });
+    })
+    .UseDevToolsPanel();
 
-if (DiagnosticsFeature.IsEnabled)
-{
-    builder.ConfigureHost((host, ctx) =>
-    {
-        DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
-    });
-}
-else
+// Release（诊断关闭）构建在首帧后压缩堆并收缩工作集
+if (!DiagnosticsFeature.IsEnabled)
 {
     builder.ConfigureHost(host =>
     {

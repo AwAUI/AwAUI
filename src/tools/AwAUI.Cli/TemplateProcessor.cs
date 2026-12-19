@@ -306,6 +306,11 @@ internal static class TemplateProcessor
 
         foreach (string line in lines)
         {
+            // dotnet new 的「暂停条件处理」标记（//-:cnd:noEmit … //+:cnd:noEmit），用来保留模板里的 #if DEBUG 等 C# 预处理指令。
+            // 本处理器本来就不处理裸 #if，只需去掉标记行本身。
+            if (IsConditionalProcessingMarker(line))
+                continue;
+
             if (TryParseDirective(line, out string kind, out string? condition))
             {
                 switch (kind)
@@ -352,6 +357,12 @@ internal static class TemplateProcessor
 
         string joined = string.Join(newline, output);
         return trailingNewline ? joined + newline : joined;
+    }
+
+    static bool IsConditionalProcessingMarker(string line)
+    {
+        string trimmed = line.Trim();
+        return trimmed.StartsWith("//-:cnd", StringComparison.Ordinal) || trimmed.StartsWith("//+:cnd", StringComparison.Ordinal);
     }
 
     static bool TryParseDirective(string line, out string kind, out string? condition)

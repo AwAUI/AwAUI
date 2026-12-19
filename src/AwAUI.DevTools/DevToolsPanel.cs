@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using AwAUI.Css;
 using AwAUI.Diagnostics.Client;
 using AwAUI.Diagnostics.Inspection;
@@ -59,6 +60,7 @@ public sealed class DevToolsPanelOptions
 public sealed class DevToolsPanel : IDisposable
 {
     static StyleSheet? s_sheet;
+    static readonly ConditionalWeakTable<UIHost, DevToolsPanel> s_attached = new();
 
     readonly PlatformBackend _platform;
     readonly RenderBackend _backend;
@@ -97,6 +99,8 @@ public sealed class DevToolsPanel : IDisposable
     {
         if (app is null) throw new ArgumentNullException(nameof(app));
         Check(platform, backend, textEngine);
+        // 每个应用窗口只附加一个面板：UseDevToolsPanel() 与应用自己的 Attach 调用可以共存，先到的选项生效
+        if (s_attached.TryGetValue(app, out var existing)) return existing;
         options ??= new DevToolsPanelOptions();
         var devTools = app.DevTools ?? app.EnableDevTools();
         var (agentSide, clientSide) = InProcTransport.CreatePair();
@@ -111,8 +115,16 @@ public sealed class DevToolsPanel : IDisposable
         app.FrameCompleted += panel.OnAppFrame;
         app.Closed += panel.OnAppClosed;
         if (options.ToggleOnShortcut) devTools.TogglePanelRequested += panel.OnTogglePanelRequested;
+        s_attached.Add(app, panel);
         if (options.OpenOnAttach ?? AppLaunchOptions.OpenDevToolsRequested) panel.Open();
         return panel;
+    }
+
+    /// <summary>该应用窗口上已附加且尚未释放的面板；没有时为 null。</summary>
+    public static DevToolsPanel? GetAttached(UIHost app)
+    {
+        if (app is null) throw new ArgumentNullException(nameof(app));
+        return s_attached.TryGetValue(app, out var panel) ? panel : null;
     }
 
     /// <summary>
@@ -258,6 +270,7 @@ public sealed class DevToolsPanel : IDisposable
         Close();
         if (_app is not null)
         {
+            if (s_attached.TryGetValue(_app, out var attached) && ReferenceEquals(attached, this)) s_attached.Remove(_app);
             _app.FrameCompleted -= OnAppFrame;
             _app.Closed -= OnAppClosed;
             if (_options.ToggleOnShortcut && _app.DevTools is { } devTools)

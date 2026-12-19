@@ -28,24 +28,17 @@ cd MyApp
 dotnet run
 ```
 
+桌面应用只引用一个包 `AwAUI.Desktop.App`（用 `.awaui` 标记时再加 `AwAUI.Markup`）。它带有 Windows、macOS、Linux 三个后端，每次构建只保留目标平台（`-r` 指定的 RID，没有时为构建机 OS）。
+
 组合根只有一行。平台、GPU 渲染（不可用时自动回退软件渲染）、文本引擎和 Fluent 主题都是默认值，只有想改的时候才调用对应的 `Use*` 方法：
 
 ```csharp
-using AwAUI;
 using AwAUI.Desktop;
-using AwAUI.UI;
 
-return AwAppBuilder.Create().Run<HelloApp>(args);
-
-sealed class HelloApp : Application
-{
-    public override void OnFrameworkInitializationCompleted()
-    {
-        if (Lifetime is DesktopApplicationLifetime desktop)
-            desktop.MainWindow = new Window(new WindowOptions { Title = "Hello" }) { Content = new MainPage() };
-    }
-}
+return AwAppBuilder.Create().Run<MainPage>(args);   // 任何组件；窗口标题默认取程序集名
 ```
+
+需要多窗口、托盘或自定义生命周期时改为传 `Application` 子类：`Run<MyApp>(args)`。
 
 `--software` 强制软件渲染，`--devtools` 启动时打开 DevTools 面板，两者都由框架解析。默认值和覆盖方式见[入门](docs/getting-started.md)；文件选择器、剪贴板、打开链接、通知等见[平台服务参考](docs/platform-services.md)。
 

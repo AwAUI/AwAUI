@@ -8,15 +8,10 @@
     <ImplicitUsings>disable</ImplicitUsings>
   </PropertyGroup>
 
-  <PropertyGroup>
-    <AwAUIDesktopRuntime Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</AwAUIDesktopRuntime>
-    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">win</AwAUIDesktopRuntime>
-    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">osx</AwAUIDesktopRuntime>
-    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('Linux'))">linux</AwAUIDesktopRuntime>
-  </PropertyGroup>
-
   <ItemGroup>
     <ProjectReference Include="../AwAUICrossApp/AwAUICrossApp.csproj" />
+    <!-- 桌面后端：Windows / macOS / Linux，构建时只保留目标平台 -->
+    <PackageReference Include="AwAUI.Desktop.App" Version="__AWAUI_VERSION__" />
     <!--#if (UseShadcn)-->
     <PackageReference Include="AwAUI.Shadcn" Version="__AWAUI_VERSION__" />
     <!--#endif-->
@@ -24,13 +19,8 @@
     <PackageReference Include="AwAUI.Arc" Version="0.1.11" />
     <!--#endif-->
     <!--#if (IncludeDevTools)-->
-    <PackageReference Include="AwAUI.DevTools" Version="__AWAUI_VERSION__" />
+    <!-- 只在 Debug 引用：Release 构建与 dotnet publish（默认 Release）的输出里没有 DevTools 程序集；Program.cs 用 #if DEBUG 对应 -->
+    <PackageReference Include="AwAUI.DevTools" Version="__AWAUI_VERSION__" Condition="'$(Configuration)' == 'Debug'" />
     <!--#endif-->
-    <PackageReference Include="AwAUI.Desktop.Windows" Version="__AWAUI_VERSION__"
-                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('win'))" />
-    <PackageReference Include="AwAUI.Desktop.macOS" Version="__AWAUI_VERSION__"
-                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('osx'))" />
-    <PackageReference Include="AwAUI.Desktop.Linux" Version="__AWAUI_VERSION__"
-                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('linux'))" />
   </ItemGroup>
 </Project>

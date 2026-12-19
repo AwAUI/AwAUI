@@ -1,8 +1,5 @@
 using AwAUI;
 using AwAUI.Desktop;
-//#if (IncludeDevTools)
-using AwAUI.DevTools;
-//#endif
 using AwAUI.Platform;
 using AwAUI.Shadcn;
 using AwAUI.UI;
@@ -14,8 +11,13 @@ public static class Program
     public static int Main(string[] args) =>
         AwAppBuilder.Create()
 //#if (IncludeDevTools)
-            // F12 拾取元素，Ctrl+Shift+I / Cmd+Option+I 开关面板；启动参数 --devtools 直接打开
-            .ConfigureHost((host, ctx) => DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine))
+//-:cnd:noEmit
+#if DEBUG
+            // DevTools 只进 Debug 构建（见 csproj），Release 与发布输出里没有它：
+            // F12 拾取元素，Ctrl+Shift+I / Cmd+Option+I 开关面板，--devtools 启动即打开
+            .UseDevToolsPanel()
+#endif
+//+:cnd:noEmit
 //#endif
             .Run<ShadcnApp>(args);
 }

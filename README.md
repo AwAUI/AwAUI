@@ -28,24 +28,17 @@ cd MyApp
 dotnet run
 ```
 
+A desktop app references one package, `AwAUI.Desktop.App` (plus `AwAUI.Markup` for `.awaui` files). It carries the Windows, macOS and Linux backends; each build keeps only the target platform (the `-r` runtime identifier, or the build machine's OS).
+
 The whole composition root is one line. The platform, GPU rendering (with automatic software fallback), the text engine and the Fluent theme are all defaults; you only call a `Use*` method when you want something different:
 
 ```csharp
-using AwAUI;
 using AwAUI.Desktop;
-using AwAUI.UI;
 
-return AwAppBuilder.Create().Run<HelloApp>(args);
-
-sealed class HelloApp : Application
-{
-    public override void OnFrameworkInitializationCompleted()
-    {
-        if (Lifetime is DesktopApplicationLifetime desktop)
-            desktop.MainWindow = new Window(new WindowOptions { Title = "Hello" }) { Content = new MainPage() };
-    }
-}
+return AwAppBuilder.Create().Run<MainPage>(args);   // any component; the window title defaults to the assembly name
 ```
+
+Apps with several windows, a tray icon or a custom lifetime pass an `Application` subclass instead: `Run<MyApp>(args)`.
 
 `--software` forces software rendering and `--devtools` opens the DevTools panel at startup; the framework parses both. See [Getting Started](docs/getting-started.md) (Chinese) for the defaults and how to override them, and [Platform Services](docs/platform-services.md) for file pickers, clipboard, launcher and notifications.
 

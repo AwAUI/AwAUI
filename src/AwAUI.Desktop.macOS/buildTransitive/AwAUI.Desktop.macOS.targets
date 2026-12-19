@@ -1,5 +1,9 @@
 <Project>
-  <ItemGroup>
+  <!--
+    单独引用本包时总是注入启动钩子。经单一入口包 AwAUI.Desktop.App 引用时（三个平台包同时在依赖图里），
+    只有目标平台（AwAUIDesktopTargetOS，RID 优先，否则为构建机 OS）注入；All 表示全部注入。
+  -->
+  <ItemGroup Condition="'$(AwAUIDesktopEntryPackage)' != 'true' or '$(AwAUIDesktopTargetOS)' == 'macOS' or '$(AwAUIDesktopTargetOS)' == 'All'">
     <Compile Include="$(MSBuildThisFileDirectory)AwAUI.Desktop.macOS.Bootstrap.cs"
              Link="AwAUI.Desktop.macOS.Bootstrap.cs"
              Visible="false" />

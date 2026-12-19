@@ -9,20 +9,8 @@
     <AwAUIUseMarkup>false</AwAUIUseMarkup>
   </PropertyGroup>
 
-  <PropertyGroup>
-    <AwAUIDesktopRuntime Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</AwAUIDesktopRuntime>
-    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">win</AwAUIDesktopRuntime>
-    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">osx</AwAUIDesktopRuntime>
-    <AwAUIDesktopRuntime Condition="'$(AwAUIDesktopRuntime)' == '' and $([MSBuild]::IsOSPlatform('Linux'))">linux</AwAUIDesktopRuntime>
-  </PropertyGroup>
-
   <ItemGroup>
-    <PackageReference Include="AwAUI" Version="__AWAUI_VERSION__" />
-    <PackageReference Include="AwAUI.Desktop.Windows" Version="__AWAUI_VERSION__"
-                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('win'))" />
-    <PackageReference Include="AwAUI.Desktop.macOS" Version="__AWAUI_VERSION__"
-                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('osx'))" />
-    <PackageReference Include="AwAUI.Desktop.Linux" Version="__AWAUI_VERSION__"
-                      Condition="$([System.String]::Copy('$(AwAUIDesktopRuntime)').StartsWith('linux'))" />
+    <!-- 桌面应用入口：AwAUI 运行时、标准控件与主题，加 Windows / macOS / Linux 后端（构建时只保留目标平台） -->
+    <PackageReference Include="AwAUI.Desktop.App" Version="__AWAUI_VERSION__" />
   </ItemGroup>
 </Project>

@@ -23,15 +23,43 @@ dotnet run
 | `awaui-mvvm` | MVVM（`AwAUI.Mvvm`） |
 | `awaui-cross` | 桌面、浏览器、iOS、Android、HarmonyOS 多端共享 |
 
+### 手动引用
+
+不用模板时，桌面应用只需要引用一个包：
+
+```xml
+<PackageReference Include="AwAUI.Desktop.App" Version="x.y.z" />
+<!-- 使用 .awaui 标记时再加 -->
+<PackageReference Include="AwAUI.Markup" Version="x.y.z" />
+```
+
+`AwAUI.Desktop.App` 包含 AwAUI 运行时、标准控件、Fluent 主题和 Windows / macOS / Linux 三个后端。构建时按目标平台只保留一个后端：有 `-r <RID>` 时按 RID，没有时按构建机的 OS。`AwAUI.Desktop.Windows / macOS / Linux` 仍然可以单独引用，只需要某个平台时用它们。
+
 ## 2. 最小程序
 
-`Program.cs` 只有一行装配代码，其余是应用自己的窗口结构：
+单窗口应用不需要写 `Application` 子类，把根组件交给 `Run<TRoot>` 就行：
 
 ```csharp
-using AwAUI;
 using AwAUI.Desktop;
-using AwAUI.UI;
 
+return AwAppBuilder.Create().Run<MainPage>(args);   // MainPage.awaui 生成的组件，或任何 Component
+```
+
+主窗口标题默认取入口程序集名，窗口居中，大小是 `WindowOptions` 的默认值（800×600）。要调整时传第二个参数，它最后执行，可以覆盖所有默认值：
+
+```csharp
+return AwAppBuilder.Create().Run<MainPage>(args, window =>
+{
+    window.Title = "Hello";
+    window.Size = new Size(640, 400);
+});
+```
+
+根组件在平台初始化完成后、在 UI 线程上构造，所以构造函数里可以访问 `Application.Current` 与平台服务。
+
+需要多窗口、托盘、单视图（移动端）或自定义生命周期时，写一个 `Application` 子类，在 `OnFrameworkInitializationCompleted` 里自己创建窗口：
+
+```csharp
 return AwAppBuilder.Create().Run<HelloApp>(args);
 
 sealed class HelloApp : Application
@@ -41,11 +69,13 @@ sealed class HelloApp : Application
         if (Lifetime is DesktopApplicationLifetime desktop)
             desktop.MainWindow = new Window(new WindowOptions { Title = "Hello", Size = new Size(640, 400) })
             {
-                Content = new MainPage(),   // MainPage.awaui 生成的组件
+                Content = new MainPage(),
             };
     }
 }
 ```
+
+两种写法共用同一个 `Run<T>` 名字，编译器按类型约束选择：`T` 是组件时走单窗口入口，是 `Application` 时走应用入口。
 
 ## 3. 默认值
 
@@ -53,7 +83,7 @@ sealed class HelloApp : Application
 
 | 装配项 | 默认 | 怎么改 |
 |---|---|---|
-| 平台 | 按当前 OS 自动选择（由 `AwAUI.Desktop.Windows / macOS / Linux` 包注册） | `UsePlatform(...)`（自定义平台、无窗口测试） |
+| 平台 | 按当前 OS 自动选择（由 `AwAUI.Desktop.App` 带的平台后端注册） | `UsePlatform(...)`（自定义平台、无窗口测试） |
 | 渲染 | GPU：Windows 用 Direct3D 11，macOS 用 Metal，Linux 用 OpenGL ES（`AWAUI_RENDERER=vulkan` 选 Vulkan）。设备不可用时自动回退软件渲染 | `--software` 参数、`AWAUI_RENDERER=software` 环境变量，或代码里 `UseSoftwareRenderer()` |
 | 文本 | 系统字体 + 默认整形器 | `ConfigureFonts(...)` 追加字体，`UseTextEngine(...)` 整体替换 |
 | 主题 | Fluent。Shadcn 在 `ShadcnTheme.Register()` 时自动接管 | `AppTheme.Use(AppTheme.None)` 不要任何内置主题 |
@@ -79,18 +109,29 @@ dotnet run -- --software --devtools
 
 ## 5. DevTools
 
-引用 `AwAUI.DevTools` 包，在组合根挂载面板：
+`awaui new <名称> --devtools` 生成的项目已经配好。手动添加时分两步：只在 Debug 引用包，组合根里用 `#if DEBUG` 加一行。
 
-```csharp
-using AwAUI.DevTools;
-
-return AwAppBuilder.Create()
-    .ConfigureHost((host, ctx) => DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine))
-    .Run<HelloApp>(args);
+```xml
+<PackageReference Include="AwAUI.DevTools" Version="x.y.z" Condition="'$(Configuration)' == 'Debug'" />
 ```
 
-- F12 进入元素拾取，`Ctrl+Shift+I`（macOS 为 `Cmd+Option+I`）开关面板。
-- 只有 Debug 构建有效；Release 构建里诊断开关是常量 `false`，面板和 Agent 都会被裁剪。
+```csharp
+using AwAUI.Desktop;   // UseDevToolsPanel() 在这个命名空间里，不需要 using AwAUI.DevTools
+
+return AwAppBuilder.Create()
+#if DEBUG
+    .UseDevToolsPanel()
+#endif
+    .Run<App>(args);
+```
+
+这样 Release 构建和 `dotnet publish`（默认 Release）的输出里完全没有 DevTools 程序集。
+
+- F12 进入元素拾取，`Ctrl+Shift+I`（macOS 为 `Cmd+Option+I`）开关面板，`--devtools` 启动参数让面板随窗口一起打开。
+- 自定义选项：`.UseDevToolsPanel(o => o.OpenOnAttach = true)`。
+- 即使包被带进了 Release（例如去掉了上面的条件），诊断开关在 Release 中也是常量 `false`，`UseDevToolsPanel()` 直接返回，NativeAOT 会裁掉面板；只是非裁剪发布的输出里还会有程序集文件。`-p:AwAUIDiagnostics=true` 让 Release 保留诊断。
+- 每个窗口只附加一个面板，重复调用或与手写的 `DevToolsPanel.Attach(...)` 共存时以先执行的为准。
+- `UseDevTools()` 是另一回事：它只开启窗口内的 Agent（F12 拾取、WebSocket 远程调试），不带面板窗口。
 - `awaui dev --agent` 启动的开发会话可以用 `awaui debug snapshot` 等命令检查运行中的界面。
 
 ## 6. 主题
@@ -121,6 +162,8 @@ dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true -
 ```
 
 Windows 用 `win-x64` / `win-arm64`，Linux 用 `linux-x64` / `linux-arm64`。
+
+指定 RID 时输出里只有该平台的后端程序集（例如 `-r linux-x64` 不会带 macOS 的 Metal 与 Cocoa 后端）。不带 RID 构建时按构建机 OS 选择；要发布一份在三个平台都能运行的框架依赖版本，加 `-p:AwAUIDesktopTargetOS=All` 保留全部后端。
 
 ## 下一步
 

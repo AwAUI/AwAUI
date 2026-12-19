@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    桌面应用的单一入口包：应用只引用这一个包（标记编译另引 AwAUI.Markup）。
+    聚合 AwAUI 元包与 Windows / macOS / Linux 三个桌面平台包；运行时由各平台包注入的启动钩子按当前 OS 登记后端。
+    buildTransitive 按目标平台（RuntimeIdentifier，没有 RID 时为构建机 OS，见 AwAUI.Desktop.props 的 AwAUIDesktopTargetOS）
+    只注入该平台的启动钩子，并从输出中去掉其他平台独有的程序集，所以 build / publish / NativeAOT 都只带一个平台。
+    AwAUIDesktopTargetOS=All 保留全部平台（不带 RID 的跨平台发布）。
+    本身不包含程序集，只通过 ProjectReference（PrivateAssets=none）把依赖写进 nuspec。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI.Desktop.App</RootNamespace>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
+    <Description>AwAUI desktop application entry package: the AwAUI runtime plus the Windows, macOS and Linux backends, trimmed to the target platform at build time.</Description>
+    <!-- 只有依赖、没有 lib/ref 程序集的元包会触发 NU5128，这是元包的正常形态 -->
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AwAUI/AwAUI.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../AwAUI.Desktop.Windows/AwAUI.Desktop.Windows.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../AwAUI.Desktop.macOS/AwAUI.Desktop.macOS.csproj" PrivateAssets="none" IncludeAssets="all" />
+    <ProjectReference Include="../AwAUI.Desktop.Linux/AwAUI.Desktop.Linux.csproj" PrivateAssets="none" IncludeAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="buildTransitive\**" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
+</Project>
