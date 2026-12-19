@@ -183,18 +183,19 @@ public class LinuxAtSpiMappingTests
     public void Interfaces_depend_on_role_capabilities()
     {
         var root = Node("root");
-        Assert.Contains(LinuxAtSpiInterfaces.Application, LinuxAtSpiMapping.Interfaces(root, true, "root"));
-        Assert.DoesNotContain(LinuxAtSpiInterfaces.Application, LinuxAtSpiMapping.Interfaces(root, false, "root"));
+        // Application 只属于应用对象（LinuxAtSpiApplicationObject）；窗口（快照根）只有 Accessible + Component
+        Assert.Equal(new[] { LinuxAtSpiInterfaces.Accessible, LinuxAtSpiInterfaces.Component },
+            LinuxAtSpiMapping.Interfaces(root, "root"));
 
         var button = Node("button", actions: new[] { AccessibilityActionKind.Invoke });
-        var buttonInterfaces = LinuxAtSpiMapping.Interfaces(button, false, "button");
+        var buttonInterfaces = LinuxAtSpiMapping.Interfaces(button, "button");
         Assert.Contains(LinuxAtSpiInterfaces.Action, buttonInterfaces);
         Assert.DoesNotContain(LinuxAtSpiInterfaces.Text, buttonInterfaces);
         Assert.DoesNotContain(LinuxAtSpiInterfaces.Value, buttonInterfaces);
 
         var text = Node("textbox", actions: new[] { AccessibilityActionKind.SetValue },
             text: new AccessibilityTextSnapshot { Value = "hi" });
-        var textInterfaces = LinuxAtSpiMapping.Interfaces(text, false, "textbox");
+        var textInterfaces = LinuxAtSpiMapping.Interfaces(text, "textbox");
         Assert.Contains(LinuxAtSpiInterfaces.Text, textInterfaces);
         Assert.Contains(LinuxAtSpiInterfaces.EditableText, textInterfaces);
         Assert.Contains(LinuxAtSpiInterfaces.Value, textInterfaces);
@@ -262,7 +263,8 @@ public class LinuxAtSpiMappingTests
     [Fact]
     public void Object_paths_encode_and_decode_arbitrary_ids()
     {
-        Assert.Equal(LinuxAtSpiPaths.Root, LinuxAtSpiPaths.ForNode("root", "root"));
+        // 快照根是窗口；Root 留给应用对象（ROLE_APPLICATION）
+        Assert.Equal(LinuxAtSpiPaths.Window, LinuxAtSpiPaths.ForNode("root", "root"));
         Assert.Equal("/org/a11y/atspi/accessible/nbutton", LinuxAtSpiPaths.ForNode("button", "root"));
         Assert.Equal("a_20b", LinuxAtSpiPaths.EncodeId("a b"));
         Assert.Equal("a_5fb", LinuxAtSpiPaths.EncodeId("a_b"));
@@ -274,8 +276,9 @@ public class LinuxAtSpiMappingTests
         Assert.True(LinuxAtSpiPaths.TryDecodeId(encoded, out string? decoded));
         Assert.Equal(id, decoded);
 
-        Assert.True(LinuxAtSpiPaths.TryGetNodeId(LinuxAtSpiPaths.Root, "root", out string? rootId));
+        Assert.True(LinuxAtSpiPaths.TryGetNodeId(LinuxAtSpiPaths.Window, "root", out string? rootId));
         Assert.Equal("root", rootId);
+        Assert.False(LinuxAtSpiPaths.TryGetNodeId(LinuxAtSpiPaths.Root, "root", out _));
         Assert.True(LinuxAtSpiPaths.TryGetNodeId("/org/a11y/atspi/accessible/n" + encoded, "root", out string? nodeId));
         Assert.Equal(id, nodeId);
         Assert.False(LinuxAtSpiPaths.TryGetNodeId("/org/a11y/atspi/accessible/whatever", "root", out _));
@@ -286,8 +289,8 @@ public class LinuxAtSpiMappingTests
     public void Interfaces_ignore_role_case_and_text_slices_clamp()
     {
         var slider = new AccessibilityNodeSnapshot { Id = "s", Role = "Slider", Value = "5" };
-        Assert.Contains(LinuxAtSpiInterfaces.Value, LinuxAtSpiMapping.Interfaces(slider, isRoot: false));
-        Assert.Contains(LinuxAtSpiInterfaces.Value, LinuxAtSpiMapping.Interfaces(slider, false, "SLIDER"));
+        Assert.Contains(LinuxAtSpiInterfaces.Value, LinuxAtSpiMapping.Interfaces(slider));
+        Assert.Contains(LinuxAtSpiInterfaces.Value, LinuxAtSpiMapping.Interfaces(slider, "SLIDER"));
 
         var text = new AccessibilityNodeSnapshot { Id = "t", Role = "textbox", Text = new AccessibilityTextSnapshot { Value = "hello" } };
         Assert.Equal("ell", LinuxAtSpiMapping.SliceText(text, 1, 4));

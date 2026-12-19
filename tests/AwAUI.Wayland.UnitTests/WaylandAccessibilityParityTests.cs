@@ -41,6 +41,51 @@ public class WaylandAccessibilityParityTests
     }
 
     [Fact]
+    public void Window_hangs_under_an_application_object_with_the_title_and_activation_of_the_platform_window()
+    {
+        // Orca 只把“父对象是 application 的对象”当顶层窗口；窗口直接挂在桌面下时它找不到活动窗口
+        bool active = true;
+        var signals = new List<LinuxDBusMessage>();
+        using var bridge = new WaylandAccessibilityBridge(Bus, signalSink: signals.Add, activateImmediately: true,
+            titleProvider: () => "Probe window", activeProvider: () => active, applicationName: "probe-app");
+        var snapshot = Snapshot();
+        snapshot.Nodes[0].Name = null; // 真实快照的根没有可访问名称：用窗口标题
+        bridge.Update(snapshot);
+
+        Assert.Equal((uint)LinuxAtSpiRoles.Application,
+            bridge.HandleDBusCall(Call(LinuxAtSpiPaths.Root, LinuxAtSpiInterfaces.Accessible, "GetRole")).Body[0].AsUInt32());
+        Assert.Equal("probe-app", GetProperty(bridge, LinuxAtSpiPaths.Root, LinuxAtSpiInterfaces.Accessible, "Name").AsString());
+        Assert.Equal(LinuxAtSpiInterfaces.Registry,
+            GetProperty(bridge, LinuxAtSpiPaths.Root, LinuxAtSpiInterfaces.Accessible, "Parent").Items[0].AsString());
+
+        var windowParent = GetProperty(bridge, LinuxAtSpiPaths.Window, LinuxAtSpiInterfaces.Accessible, "Parent");
+        Assert.Equal((Bus, LinuxAtSpiPaths.Root), (windowParent.Items[0].AsString(), windowParent.Items[1].AsString()));
+        Assert.Equal(0, bridge.HandleDBusCall(Call(LinuxAtSpiPaths.Window, LinuxAtSpiInterfaces.Accessible, "GetIndexInParent")).Body[0].AsInt32());
+        Assert.Equal("Probe window", GetProperty(bridge, LinuxAtSpiPaths.Window, LinuxAtSpiInterfaces.Accessible, "Name").AsString());
+        Assert.Equal((uint)LinuxAtSpiRoles.Frame,
+            bridge.HandleDBusCall(Call(LinuxAtSpiPaths.Window, LinuxAtSpiInterfaces.Accessible, "GetRole")).Body[0].AsUInt32());
+        Assert.DoesNotContain(LinuxAtSpiInterfaces.Application, bridge.HandleDBusCall(
+            Call(LinuxAtSpiPaths.Window, LinuxAtSpiInterfaces.Accessible, "GetInterfaces")).Body[0].Items.Select(v => v.AsString()));
+        var groupParent = GetProperty(bridge, PathOf("group"), LinuxAtSpiInterfaces.Accessible, "Parent");
+        Assert.Equal(LinuxAtSpiPaths.Window, groupParent.Items[1].AsString());
+
+        bool WindowActive()
+        {
+            var state = bridge.HandleDBusCall(Call(LinuxAtSpiPaths.Window, LinuxAtSpiInterfaces.Accessible, "GetState")).Body[0].Items;
+            return (state[0].AsUInt32() & (1u << LinuxAtSpiStates.Active)) != 0;
+        }
+        Assert.True(WindowActive());
+        active = false;
+        Assert.False(WindowActive());
+
+        signals.Clear();
+        bridge.OnWindowActivated(false);
+        Assert.Equal(new[] { "StateChanged", "Deactivate" }, signals.Select(s => s.Member));
+        Assert.All(signals, s => Assert.Equal(LinuxAtSpiPaths.Window, s.Path));
+        Assert.Equal("Probe window", signals[1].Body[3].Inner!.AsString());
+    }
+
+    [Fact]
     public void Every_advertised_method_is_handled_with_the_advertised_reply_signature()
     {
         using var bridge = CreateBridge(scale: 1.0);
@@ -49,7 +94,7 @@ public class WaylandAccessibilityParityTests
 
         foreach (var (iface, member, inSignatures, outSignature) in AdvertisedMethods())
         {
-            foreach (string path in new[] { LinuxAtSpiPaths.Root, fieldPath })
+            foreach (string path in new[] { LinuxAtSpiPaths.Window, fieldPath })
             {
                 var args = iface == LinuxAtSpiInterfaces.Properties
                     ? PropertiesArguments(member)
@@ -151,13 +196,13 @@ public class WaylandAccessibilityParityTests
         Assert.True(contains.Body[0].AsBoolean());
 
         // Hit test picks the smallest visible node under the point, in device pixels.
-        var hit = bridge.HandleDBusCall(Call(LinuxAtSpiPaths.Root, LinuxAtSpiInterfaces.Component, "GetAccessibleAtPoint",
+        var hit = bridge.HandleDBusCall(Call(LinuxAtSpiPaths.Window, LinuxAtSpiInterfaces.Component, "GetAccessibleAtPoint",
             LinuxDBusValue.Int32(100), LinuxDBusValue.Int32(70), LinuxDBusValue.UInt32(LinuxAtSpiGeometry.CoordScreen)));
         Assert.Equal(Bus, hit.Body[0].Items[0].AsString());
         Assert.Equal(fieldPath, hit.Body[0].Items[1].AsString());
-        var miss = bridge.HandleDBusCall(Call(LinuxAtSpiPaths.Root, LinuxAtSpiInterfaces.Component, "GetAccessibleAtPoint",
+        var miss = bridge.HandleDBusCall(Call(LinuxAtSpiPaths.Window, LinuxAtSpiInterfaces.Component, "GetAccessibleAtPoint",
             LinuxDBusValue.Int32(5000), LinuxDBusValue.Int32(5000), LinuxDBusValue.UInt32(LinuxAtSpiGeometry.CoordWindow)));
-        Assert.Equal(LinuxAtSpiPaths.Root, miss.Body[0].Items[1].AsString());
+        Assert.Equal(LinuxAtSpiPaths.Window, miss.Body[0].Items[1].AsString());
 
         Assert.Equal(0u, bridge.HandleDBusCall(Call(fieldPath, LinuxAtSpiInterfaces.Component, "GetLayer")).Body[0].AsUInt32());
         Assert.Equal("n", bridge.HandleDBusCall(Call(fieldPath, LinuxAtSpiInterfaces.Component, "GetMDIZOrder")).Body[0].Signature);

@@ -10,8 +10,9 @@ namespace AwAUI.X11;
 
 internal sealed partial class X11AccessibilityBridge
 {
-    bool IsRootPath(string? path) =>
-        string.Equals(path, LinuxAtSpiPaths.Root, StringComparison.Ordinal);
+    /// <summary>窗口路径（快照根，ROLE_FRAME）；应用对象（<see cref="LinuxAtSpiPaths.Root"/>）由共享处理器回答。</summary>
+    static bool IsWindowPath(string? path) =>
+        string.Equals(path, LinuxAtSpiPaths.Window, StringComparison.Ordinal);
 
     // 无障碍注册器通过 Application.Id 写入的数值 id（AT-SPI 规范为 readwrite）。
     int _applicationId;
@@ -58,7 +59,7 @@ internal sealed partial class X11AccessibilityBridge
 
     void HandleAccessible(LinuxDBusMessage call, string? nodeId, AccessibilityNodeSnapshot? node)
     {
-        bool isRoot = IsRootPath(call.Path);
+        bool isRoot = IsWindowPath(call.Path);
         switch (call.Member)
         {
             case "GetChildren":
@@ -98,14 +99,7 @@ internal sealed partial class X11AccessibilityBridge
                 break;
             case "GetState":
             {
-                var states = LinuxAtSpiMapping.States(node);
-                if (node is null && isRoot)
-                {
-                    states.Set(LinuxAtSpiStates.Enabled);
-                    states.Set(LinuxAtSpiStates.Sensitive);
-                    states.Set(LinuxAtSpiStates.Showing);
-                    states.Set(LinuxAtSpiStates.Visible);
-                }
+                var states = isRoot ? LinuxAtSpiMapping.WindowStates(node, _window.IsActive) : LinuxAtSpiMapping.States(node);
                 // at-spi2-core 的 spi_atk_state_to_dbus_array：两个 uint32 状态位域组成的数组。
                 SafeReply(call, LinuxDBusValue.Array("u", new[]
                 {
@@ -121,7 +115,7 @@ internal sealed partial class X11AccessibilityBridge
                 break;
             case "GetInterfaces":
             {
-                var interfaces = LinuxAtSpiMapping.Interfaces(node, isRoot, RoleOf(node, isRoot));
+                var interfaces = LinuxAtSpiMapping.Interfaces(node, RoleOf(node, isRoot));
                 var values = new LinuxDBusValue[interfaces.Count];
                 for (int i = 0; i < interfaces.Count; i++) values[i] = LinuxDBusValue.String(interfaces[i]);
                 SafeReply(call, LinuxDBusValue.Array("s", values));
@@ -149,7 +143,8 @@ internal sealed partial class X11AccessibilityBridge
 
     int IndexInParent(AccessibilityNodeSnapshot? node)
     {
-        // 规范：没有父对象的对象（应用根）返回 -1。
+        // 窗口（快照根）是应用对象唯一的子项
+        if (node is not null && node.ParentId is null) return 0;
         if (node?.ParentId is not string parentId) return -1;
         var parent = FindNode(parentId);
         if (parent is null) return -1;
@@ -223,7 +218,7 @@ internal sealed partial class X11AccessibilityBridge
                         : LinuxAtSpiGeometry.HitTest(_snapshot, unchecked((int)coordType),
                             _window.Position, _window.RenderScale, x, y);
                 }
-                SafeReply(call, hit is null ? RootReference() : Reference(hit));
+                SafeReply(call, hit is null ? WindowReference() : Reference(hit));
                 break;
             }
             case "GrabFocus":
@@ -509,7 +504,7 @@ internal sealed partial class X11AccessibilityBridge
                 SafeError(call, "org.freedesktop.DBus.Error.UnknownObject", "Unknown accessible object path.");
                 return;
             }
-            SafeReply(call, LinuxAtSpiProperties.All(iface, node, IsRootPath(call.Path), _applicationId,
+            SafeReply(call, LinuxAtSpiProperties.All(iface, node, IsWindowPath(call.Path), _window.Title, _applicationId,
                 () => ParentReference(node)));
             return;
         }
@@ -521,7 +516,7 @@ internal sealed partial class X11AccessibilityBridge
                 SafeError(call, "org.freedesktop.DBus.Error.UnknownObject", "Unknown accessible object path.");
                 return;
             }
-            if (!LinuxAtSpiProperties.TryGet(iface, property, node, IsRootPath(call.Path), _applicationId,
+            if (!LinuxAtSpiProperties.TryGet(iface, property, node, IsWindowPath(call.Path), _window.Title, _applicationId,
                     () => ParentReference(node), out LinuxDBusValue? value))
             {
                 SafeError(call, "org.freedesktop.DBus.Error.UnknownProperty",

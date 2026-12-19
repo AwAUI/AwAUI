@@ -835,6 +835,9 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
 
     void PostTitle(string title) => _platform.Dispatcher.Post(() => SetTitle(title));
 
+    /// <summary>Last title sent to the compositor (the AT-SPI window object's name).</summary>
+    internal string? Title => _title;
+
     void SendTitle(string title)
     {
         byte[] bytes = Encoding.UTF8.GetBytes((title ?? string.Empty) + "\0");
@@ -1259,6 +1262,7 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         {
             _isActive = focused;
             (Events as IWindowLifecycleEvents)?.OnActivated(focused);
+            _accessibility?.OnWindowActivated(focused);
         }
         Events?.OnFocusChanged(focused);
     }
@@ -1318,6 +1322,7 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
             {
                 _isActive = pending.Activated;
                 (Events as IWindowLifecycleEvents)?.OnActivated(_isActive);
+                _accessibility?.OnWindowActivated(_isActive);
             }
             var size = new Size(
                 pending.Width > 0 ? pending.Width : _clientSize.Width,
