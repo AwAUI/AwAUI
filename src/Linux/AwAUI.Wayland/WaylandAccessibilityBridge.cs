@@ -209,6 +209,9 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
 
     LinuxDBusMessage Dispatch(LinuxDBusMessage call, string iface, string member)
     {
+        // libatspi fetches Cache.GetItems as soon as it discovers the application; an empty cache makes clients query live.
+        if (LinuxAtSpiCache.IsCachePath(call.Path))
+            return LinuxAtSpiCache.Handle(call, _machineId);
         if (iface == LinuxAtSpiInterfaces.Peer)
             return HandlePeer(call, member);
         if (iface == LinuxAtSpiInterfaces.Introspectable && member == "Introspect")

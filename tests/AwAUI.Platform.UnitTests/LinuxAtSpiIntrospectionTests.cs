@@ -14,10 +14,12 @@ namespace AwAUI.Platform.UnitTests;
 /// </summary>
 public class LinuxAtSpiIntrospectionTests
 {
-    static XDocument ParseXml()
+    static XDocument ParseXml() => Parse(LinuxAtSpiIntrospection.Xml);
+
+    static XDocument Parse(string xml)
     {
         var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null };
-        using var reader = XmlReader.Create(new StringReader(LinuxAtSpiIntrospection.Xml), settings);
+        using var reader = XmlReader.Create(new StringReader(xml), settings);
         return XDocument.Load(reader);
     }
 
@@ -25,7 +27,10 @@ public class LinuxAtSpiIntrospectionTests
     public void Every_advertised_method_declares_the_reply_signature_the_handlers_use()
     {
         var advertised = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var iface in ParseXml().Descendants("interface"))
+        // 可访问对象路径与 Cache 路径各有一份 XML，回复签名共用一张表
+        var interfaces = ParseXml().Descendants("interface")
+            .Concat(Parse(LinuxAtSpiIntrospection.CacheXml).Descendants("interface"));
+        foreach (var iface in interfaces)
         {
             string ifaceName = (string?)iface.Attribute("name") ?? "";
             foreach (var method in iface.Elements("method"))
@@ -38,6 +43,7 @@ public class LinuxAtSpiIntrospectionTests
                 Assert.True(LinuxAtSpiIntrospection.ReplySignatures.TryGetValue(key, out string? actual),
                     $"Missing reply signature contract for {key}.");
                 Assert.Equal(outSignature, actual);
+                if (advertised.TryGetValue(key, out string? previous)) Assert.Equal(previous, outSignature);
                 advertised[key] = outSignature;
             }
         }
@@ -103,6 +109,45 @@ public class LinuxAtSpiIntrospectionTests
         {
             LinuxDBusValue.Array("u", new[] { LinuxDBusValue.UInt32(1), LinuxDBusValue.UInt32(0) }),
         }));
+    }
+
+    /// <summary>
+    /// libatspi 发现应用后立即调用 /org/a11y/atspi/cache 上的 Cache.GetItems；以前回 UnknownObject，
+    /// 每个辅助技术客户端都会打印 “AT-SPI: Error in GetItems” 警告（容器里用真实 libatspi 观察到）。
+    /// 现在回空数组，签名必须是 libatspi 认识的 a((so)(so)(so)iiassusau)，否则它同样当作不支持。
+    /// </summary>
+    [Fact]
+    public void Cache_get_items_returns_an_empty_array_with_the_libatspi_item_signature()
+    {
+        var call = LinuxDBusMessage.MethodCall(":1.5", LinuxAtSpiPaths.Cache, LinuxAtSpiInterfaces.Cache, "GetItems");
+        Assert.True(LinuxAtSpiCache.IsCachePath(call.Path));
+        Assert.False(LinuxAtSpiCache.IsCachePath(LinuxAtSpiPaths.Root));
+
+        var reply = LinuxAtSpiCache.Handle(call, "machine");
+        Assert.Equal(LinuxDBusMessageType.MethodReturn, reply.Type);
+        string signature = LinuxAtSpiIntrospection.BodySignature(reply.Body);
+        Assert.Equal("a((so)(so)(so)iiassusau)", signature);
+        Assert.Empty(reply.Body[0].Items);
+        LinuxAtSpiIntrospection.EnsureReplySignature(LinuxAtSpiInterfaces.Cache, "GetItems", signature);
+
+        // 线上编码可往返（空的结构体数组也要按 8 字节对齐）
+        var decoded = LinuxDBusWire.Decode(LinuxDBusWire.Encode(LinuxDBusMessage.MethodReturn(7, reply.Body[0])));
+        Assert.Equal("a((so)(so)(so)iiassusau)", LinuxAtSpiIntrospection.BodySignature(decoded.Body));
+        Assert.Empty(decoded.Body[0].Items);
+
+        var introspect = LinuxAtSpiCache.Handle(
+            LinuxDBusMessage.MethodCall(":1.5", LinuxAtSpiPaths.Cache, LinuxAtSpiInterfaces.Introspectable, "Introspect"), "machine");
+        Assert.Equal(LinuxAtSpiIntrospection.CacheXml, introspect.Body[0].AsString());
+        var cacheInterface = Parse(LinuxAtSpiIntrospection.CacheXml).Descendants("interface")
+            .Single(i => (string?)i.Attribute("name") == LinuxAtSpiInterfaces.Cache);
+        Assert.Equal("a((so)(so)(so)iiassusau)", MethodOut(cacheInterface, "GetItems"));
+
+        Assert.Equal("machine", LinuxAtSpiCache.Handle(
+            LinuxDBusMessage.MethodCall(":1.5", LinuxAtSpiPaths.Cache, LinuxAtSpiInterfaces.Peer, "GetMachineId"), "machine").Body[0].AsString());
+        Assert.Equal("org.freedesktop.DBus.Error.UnknownInterface", LinuxAtSpiCache.Handle(
+            LinuxDBusMessage.MethodCall(":1.5", LinuxAtSpiPaths.Cache, LinuxAtSpiInterfaces.Accessible, "GetRole"), "machine").ErrorName);
+        Assert.Equal("org.freedesktop.DBus.Error.UnknownMethod", LinuxAtSpiCache.Handle(
+            LinuxDBusMessage.MethodCall(":1.5", LinuxAtSpiPaths.Cache, LinuxAtSpiInterfaces.Cache, "GetChildren"), "machine").ErrorName);
     }
 
     static string MethodOut(XElement iface, string member) =>
