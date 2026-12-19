@@ -22,6 +22,7 @@
     <Compile Include="../Shared/LinuxDialogService.cs" Link="Shared/LinuxDialogService.cs" />
     <Compile Include="../Shared/LinuxStoragePath.cs" Link="Shared/LinuxStoragePath.cs" />
     <Compile Include="../Shared/LinuxSniTrayIcon.cs" Link="Shared/LinuxSniTrayIcon.cs" />
+    <Compile Include="../Shared/LinuxDBusMenuModel.cs" Link="Shared/LinuxDBusMenuModel.cs" />
     <Compile Include="../Shared/LinuxDBusNotificationService.cs" Link="Shared/LinuxDBusNotificationService.cs" />
     <Compile Include="../Shared/LinuxPortalGlobalHotKeyService.cs" Link="Shared/LinuxPortalGlobalHotKeyService.cs" />
   </ItemGroup>

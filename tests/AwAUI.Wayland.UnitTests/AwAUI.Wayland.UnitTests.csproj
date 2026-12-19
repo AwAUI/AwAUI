@@ -7,8 +7,7 @@
     <ProjectReference Include="../../src/Linux/AwAUI.Wayland/AwAUI.Wayland.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <!-- Linux 共享的全局菜单（dbusmenu）只编进 X11 后端；这里源码链接以离线测试其纯逻辑，D-Bus 基础类型来自 AwAUI.Wayland（InternalsVisibleTo） -->
-    <Compile Include="../../src/Linux/Shared/LinuxDBusMenuModel.cs" Link="Shared/LinuxDBusMenuModel.cs" />
+    <!-- 全局菜单栏（LinuxNativeMenuBar）只编进 X11 后端；这里源码链接以离线测试。dbusmenu 模型（托盘菜单也用它）与 D-Bus 基础类型来自 AwAUI.Wayland（InternalsVisibleTo） -->
     <Compile Include="../../src/Linux/Shared/LinuxNativeMenuBar.cs" Link="Shared/LinuxNativeMenuBar.cs" />
   </ItemGroup>
 </Project>
