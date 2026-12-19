@@ -26,5 +26,7 @@
     <ProjectReference Include="../../src/AwAUI.Platform/AwAUI.Platform.csproj" />
     <ProjectReference Include="../../src/Mobile/AwAUI.HarmonyOS/AwAUI.HarmonyOS.csproj" />
     <ProjectReference Include="../../src/Mobile/AwAUI.HarmonyOS.App/AwAUI.HarmonyOS.App.csproj" />
+    <!-- 设备上的内嵌停靠面板（UseDevToolsPanel） -->
+    <ProjectReference Include="../../src/AwAUI.DevTools/AwAUI.DevTools.csproj" />
   </ItemGroup>
 </Project>

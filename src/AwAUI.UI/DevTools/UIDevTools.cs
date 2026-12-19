@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using AwAUI.Diagnostics;
 using AwAUI.Diagnostics.Inspection;
@@ -45,8 +46,18 @@ public sealed class UIDevToolsOptions
     /// <summary>切换拾取模式的按键（浏览器的 F12 / 检查元素）；为 null 时不拦截按键。拾取模式下 Esc 取消。</summary>
     public PhysicalKey? ToggleInspectKey { get; set; } = PhysicalKey.F12;
 
-    /// <summary>是否启用 <c>Ctrl+Shift+I</c>（macOS 兼容 <c>Cmd+Option+I</c> / <c>Cmd+Shift+I</c>）切换 DevTools 面板开关（默认开启）。</summary>
+    /// <summary>
+    /// 是否启用开关 DevTools 面板的快捷键（默认开启）：<c>Ctrl+Shift+I</c>（macOS 兼容 <c>Cmd+Option+I</c> / <c>Cmd+Shift+I</c>），
+    /// 以及 <c>Alt+Shift+D</c>（浏览器自己占用 <c>F12</c> / <c>Ctrl+Shift+I</c> 打开开发者工具，页面里用它代替）。
+    /// 同时控制 <see cref="TogglePanelTouchPoints"/> 的多指轻触。
+    /// </summary>
     public bool TogglePanelShortcutEnabled { get; set; } = true;
+
+    /// <summary>
+    /// 触屏上开关 DevTools 面板的多指轻触：同时按下这么多根手指时切换一次（默认 3，小于 2 时关闭）。
+    /// 只在有面板订阅 <see cref="UIDevTools.TogglePanelRequested"/> 时生效；触发手势的那根手指不会进入应用。
+    /// </summary>
+    public int TogglePanelTouchPoints { get; set; } = 3;
 
     /// <summary>
     /// 运行时 Tailwind 补全的候选回调：帧末把该帧新出现（相对上一帧的整棵树）的类名一次性交给回调，可直接接到
@@ -109,6 +120,7 @@ public sealed class UIDevTools : IDisposable
     readonly ClassCandidateObserver? _classCandidates;
     readonly PhysicalKey? _toggleKey;
     readonly bool _togglePanelShortcutEnabled;
+    readonly TouchPanelGesture? _touchGesture;
     WebSocketServerTransport? _webSocket;
     bool _localPick;
     long? _swallowPointer;
@@ -119,6 +131,8 @@ public sealed class UIDevTools : IDisposable
         _host = host;
         _toggleKey = options.ToggleInspectKey;
         _togglePanelShortcutEnabled = options.TogglePanelShortcutEnabled;
+        if (options.TogglePanelShortcutEnabled && options.TogglePanelTouchPoints >= 2)
+            _touchGesture = new TouchPanelGesture(options.TogglePanelTouchPoints);
         if (options.Agent is { } agent) Agent = agent;
         else
         {
@@ -156,9 +170,33 @@ public sealed class UIDevTools : IDisposable
         {
             if (dispatcher is null)
                 throw new InvalidOperationException("Listening on a WebSocket requires the host to have a UI-thread dispatcher (pass one to UIHost).");
-            _webSocket = new WebSocketServerTransport(new WebSocketServerOptions { Address = options.Address, Port = options.Port, Path = options.Path });
-            Agent.Attach(_webSocket);
-            _webSocket.Start();
+            StartWebSocket(options);
+        }
+    }
+
+    /// <summary>
+    /// 启动 WebSocket 监听。浏览器（WebAssembly）不能监听套接字，跳过并提示改用内嵌面板；端口被占用等绑定失败只写诊断输出、
+    /// 不让应用启动失败（调试设施不应该把被调试的应用拖垮），此时 <see cref="WebSocketEndpoint"/> 为 null。
+    /// </summary>
+    void StartWebSocket(UIDevToolsOptions options)
+    {
+        if (OperatingSystem.IsBrowser())
+        {
+            Console.Error.WriteLine("AwAUI DevTools: WebAssembly cannot listen on a WebSocket; remote inspection is skipped (use the in-app panel, UseDevToolsPanel()).");
+            return;
+        }
+        var server = new WebSocketServerTransport(new WebSocketServerOptions { Address = options.Address, Port = options.Port, Path = options.Path });
+        var session = Agent.Attach(server);
+        try
+        {
+            server.Start();
+            _webSocket = server;
+        }
+        catch (SocketException ex)
+        {
+            Agent.Detach(session);
+            server.Dispose();
+            Console.Error.WriteLine("AwAUI DevTools: cannot listen on " + options.Address + ":" + options.Port.ToString(CultureInfo.InvariantCulture) + " (" + ex.Message + "); remote inspection is disabled for this window.");
         }
     }
 
@@ -189,7 +227,10 @@ public sealed class UIDevTools : IDisposable
     /// <summary>拾取模式下用户选中了元素（本地 F12 拾取与前端发起的拾取都会触发）。</summary>
     public event Action<Element>? ElementPicked;
 
-    /// <summary>用户按下开关面板快捷键（<c>Ctrl+Shift+I</c> / <c>Cmd+Option+I</c>）时触发，由停靠宿主或独立面板订阅。</summary>
+    /// <summary>
+    /// 用户按下开关面板快捷键（<c>Ctrl+Shift+I</c> / <c>Cmd+Option+I</c> / <c>Alt+Shift+D</c>）或多指轻触
+    /// （<see cref="UIDevToolsOptions.TogglePanelTouchPoints"/>）时触发，由停靠宿主或独立面板订阅。
+    /// </summary>
     public event Action? TogglePanelRequested;
 
     /// <summary>高亮一个元素（null 隐藏）；与 <c>Overlay.highlightNode</c> 相同的外观。</summary>
@@ -282,6 +323,12 @@ public sealed class UIDevTools : IDisposable
     /// <summary>拾取模式下截获指针（返回 true 表示不再路由进应用）。</summary>
     internal bool HandlePointer(in RawPointerEvent e)
     {
+        // 多指轻触开关面板：只在有面板订阅时识别，触发手势的手指不进入应用
+        if (_touchGesture is { } gesture && TogglePanelRequested is not null && gesture.Handle(e, out bool triggered))
+        {
+            if (triggered) TogglePanelRequested?.Invoke();
+            return true;
+        }
         if (_swallowPointer is { } swallowed && e.PointerId == swallowed)
         {
             // 拾取用的那次按下已被截获：同一指针直到抬起 / 取消的事件也不进入应用（否则应用会收到没有 pointerdown 的 pointerup）
@@ -345,10 +392,10 @@ public sealed class UIDevTools : IDisposable
         ElementPicked?.Invoke(e);
     }
 
-    /// <summary>F12 切换拾取模式、Ctrl+Shift+I / Cmd+Option+I 切换面板开关、拾取中 Esc 取消；返回 true 表示按键被 DevTools 消耗。</summary>
+    /// <summary>F12 切换拾取模式、Ctrl+Shift+I / Cmd+Option+I / Alt+Shift+D 切换面板开关、拾取中 Esc 取消；返回 true 表示按键被 DevTools 消耗。</summary>
     internal bool HandleKey(in RawKeyEvent e)
     {
-        if (_togglePanelShortcutEnabled && TogglePanelRequested is { } togglePanel && IsTogglePanelShortcut(e))
+        if (_togglePanelShortcutEnabled && TogglePanelRequested is { } togglePanel && (IsTogglePanelShortcut(e) || IsAlternateTogglePanelShortcut(e)))
         {
             if (e.Type == RawKeyEventType.Down && !e.IsRepeat)
                 togglePanel();
@@ -386,6 +433,12 @@ public sealed class UIDevTools : IDisposable
             && (m & (KeyModifiers.Control | KeyModifiers.Alt)) == 0;
         return ctrlShift || metaAlt || metaShift;
     }
+
+    /// <summary><c>Alt+Shift+D</c>：浏览器把 <c>F12</c> / <c>Ctrl+Shift+I</c> 留给自己的开发者工具，页面里用这个组合开关面板。</summary>
+    static bool IsAlternateTogglePanelShortcut(in RawKeyEvent e) =>
+        e.Key == PhysicalKey.KeyD
+        && (e.Modifiers & (KeyModifiers.Alt | KeyModifiers.Shift)) == (KeyModifiers.Alt | KeyModifiers.Shift)
+        && (e.Modifiers & (KeyModifiers.Control | KeyModifiers.Meta)) == 0;
 
     void OnCssDomainEnabledChanged(bool _)
     {

@@ -109,6 +109,9 @@ public sealed class BrowserAppBuilder : AppBuilder<BrowserAppBuilder>
         ThrowIfDisposed();
         if (application is null) throw new ArgumentNullException(nameof(application));
         args ??= Array.Empty<string>();
+        // 页面地址带 ?devtools 时与桌面的 --devtools 启动参数等价（DevTools 面板挂载后立即打开）
+        if (Array.IndexOf(args, AppLaunchOptions.DevToolsArgument) < 0 && AppLaunchOptions.DevToolsRequestedByQuery(GetLocationSearch()))
+            args = [.. args, AppLaunchOptions.DevToolsArgument];
 
         var platform = await BrowserPlatform.CreateAsync().ConfigureAwait(true);
         RunPlatformConfiguration(platform);

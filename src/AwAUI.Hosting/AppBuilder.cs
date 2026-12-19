@@ -30,7 +30,10 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
     // DevTools 用延迟委托保存：未调用 UseDevTools 时，对 EnableDevTools 的引用在裁剪阶段不可达，
     // 整个 Diagnostics / 协议栈不会进入 NativeAOT 产物。
     Action<UIHost>? _devToolsConfigure;
+    Action<UIDevToolsOptions>? _configureDevToolsOptions;
+    bool _announceRemoteDevTools;
     Action<UIHost>? _configureHost;
+    Action<UIHost, AppHostContext>? _configureMountedHost;
     Action<UIHost, AppHostContext>? _configureHostWithContext;
     Action<PlatformBackend>? _configurePlatform;
     Action<Application>? _configureApplication;
@@ -234,18 +237,67 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
     }
 
     /// <summary>
-    /// 为窗口启用 DevTools Agent（F12 拾取元素；可按需在 WebSocket 上监听）。不带面板窗口，面板见 <c>AwAUI.DevTools</c> 包的 <c>UseDevToolsPanel()</c>。
+    /// 为主窗口 / 主视图启用 DevTools Agent（F12 拾取元素；可按需在 WebSocket 上监听）。不带面板，面板见 <c>AwAUI.DevTools</c> 包的 <c>UseDevToolsPanel()</c>。
+    /// 可多次调用（与 <see cref="UseRemoteDevTools"/> 一起），选项回调按调用顺序作用在同一份 <see cref="UIDevToolsOptions"/> 上。
     /// <c>AwAUI.Diagnostics.Enabled</c> 特性开关关闭时自动跳过以便 NativeAOT 裁剪。
     /// </summary>
     public TSelf UseDevTools(Action<UIDevToolsOptions>? configure = null)
     {
         ThrowIfDisposed();
         if (!UIDevToolsOptions.IsDiagnosticsEnabled) return Self;
-        var options = new UIDevToolsOptions();
-        configure?.Invoke(options);
-        _devToolsConfigure = host => host.EnableDevTools(options);
+        if (configure is not null) _configureDevToolsOptions += configure;
+        _devToolsConfigure ??= EnableDevTools;
         return Self;
     }
+
+    /// <summary>移动端远程检查的默认端口（固定端口，端口转发命令才能写成固定的一行）。</summary>
+    public const int DefaultRemoteDevToolsPort = 9230;
+
+    /// <summary>
+    /// 远程检查：主视图的 DevTools Agent 在本机回环地址的 <paramref name="port"/> 上监听 WebSocket
+    /// （<c>ws://127.0.0.1:9230/devtools</c>），电脑上的 DevTools 面板（<c>RemoteDevToolsSession</c>）经端口转发连进来：
+    /// Android 用 <c>adb forward tcp:9230 tcp:9230</c>，HarmonyOS 用 <c>hdc fport tcp:9230 tcp:9230</c>，iOS 模拟器与电脑共用回环地址可直接连接，
+    /// iOS 真机用 <c>iproxy 9230 9230</c>。启动后把端点与该平台的转发命令写到标准输出（logcat / 设备日志）。
+    /// <para>
+    /// 只绑定回环地址；需要经局域网直连时在 <paramref name="configure"/> 里改 <see cref="UIDevToolsOptions.Address"/>，并且必须设置
+    /// <see cref="UIDevToolsOptions.PairingToken"/>。浏览器（WebAssembly）不能监听套接字，调用无效果（只写一条提示），请用内嵌面板。
+    /// 端口被占用时只写错误输出，应用照常运行。可与 <c>UseDevToolsPanel()</c> 同时使用。
+    /// <c>AwAUI.Diagnostics.Enabled</c> 特性开关关闭（Release 默认）时什么也不做。
+    /// </para>
+    /// </summary>
+    /// <param name="port">监听端口；0 表示由系统分配。</param>
+    /// <param name="configure">额外的 Agent 选项（在端口设置之后执行）。</param>
+    public TSelf UseRemoteDevTools(int port = DefaultRemoteDevToolsPort, Action<UIDevToolsOptions>? configure = null)
+    {
+        ThrowIfDisposed();
+        if (port is < 0 or > 65535) throw new ArgumentOutOfRangeException(nameof(port), "Port must be between 0 and 65535.");
+        if (!UIDevToolsOptions.IsDiagnosticsEnabled) return Self;
+        _announceRemoteDevTools = true;
+        return UseDevTools(options =>
+        {
+            options.ListenWebSocket = true;
+            options.Port = port;
+            configure?.Invoke(options);
+        });
+    }
+
+    void EnableDevTools(UIHost host)
+    {
+        var options = new UIDevToolsOptions();
+        _configureDevToolsOptions?.Invoke(options);
+        var devTools = host.EnableDevTools(options);
+        if (_announceRemoteDevTools && devTools.WebSocketEndpoint is { } endpoint)
+        {
+            string? forwarding = DescribeRemoteDevToolsForwarding(endpoint.Port);
+            Console.WriteLine("AwAUI DevTools: remote inspection listening on " + endpoint + (forwarding is null ? "" : " — " + forwarding));
+        }
+    }
+
+    /// <summary>
+    /// 远程检查时写到日志里的一句话：电脑怎样连到设备上的 <paramref name="port"/>（例如 <c>adb forward</c> 命令）。
+    /// 默认 null（桌面直接连接本机端口）；移动端构建器返回各自的端口转发说明（见 <see cref="RemoteDevToolsForwarding"/>）。
+    /// </summary>
+    protected virtual string? DescribeRemoteDevToolsForwarding(int port) => null;
 
     /// <summary>宿主创建完成后的额外配置（例如挂接主题或帧事件），可多次调用按顺序执行。</summary>
     public TSelf ConfigureHost(Action<UIHost> configure)
@@ -262,6 +314,19 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
         ThrowIfDisposed();
         if (configure is null) throw new ArgumentNullException(nameof(configure));
         _configureHostWithContext += configure;
+        return Self;
+    }
+
+    /// <summary>
+    /// 宿主的内容就位之后的配置：单视图平台（浏览器、移动端）在主视图挂载之后、首帧呈现之前调用；桌面在窗口内容已经设置、
+    /// 窗口显示之前调用（紧接在 <see cref="ConfigureHost(Action{UIHost, AppHostContext})"/> 之后）。
+    /// 需要包装或读取主视图的配置（例如 <c>AwAUI.DevTools</c> 的停靠面板）用它；只需要在挂载前设置宿主的用 <c>ConfigureHost</c>。可多次调用按顺序执行。
+    /// </summary>
+    public TSelf ConfigureMountedHost(Action<UIHost, AppHostContext> configure)
+    {
+        ThrowIfDisposed();
+        if (configure is null) throw new ArgumentNullException(nameof(configure));
+        _configureMountedHost += configure;
         return Self;
     }
 
@@ -293,10 +358,19 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
 
     /// <summary>
     /// 每个窗口宿主创建后的统一流程：布局开关 → 默认主题 → DevTools Agent（<paramref name="primary"/> 为 true 时）→
-    /// <see cref="ConfigureHost(Action{UIHost})"/> 回调 → 带上下文的回调 → <see cref="HostIntegrations"/>。
+    /// <see cref="ConfigureHost(Action{UIHost})"/> 回调 → 带上下文的回调 → <see cref="HostIntegrations"/> →
+    /// <see cref="ConfigureMountedHost"/> 回调。调用时宿主的内容必须已经就位（桌面窗口已设置内容）；
+    /// 单视图平台由 <see cref="AttachSingleView(Func{AppHostContext, Application}, WindowImpl, PlatformBackend, RenderBackend, string[])"/>
+    /// 分成挂载前后两段调用。
     /// </summary>
     /// <param name="context">传给带上下文回调的对象；派生类可以传自己的子类（例如桌面的 <c>DesktopHostContext</c>）。</param>
     protected void ConfigureHostInstance(UIHost host, AppHostContext context, bool primary = true)
+    {
+        ConfigureHostBeforeMount(host, context, primary);
+        _configureMountedHost?.Invoke(host, context);
+    }
+
+    void ConfigureHostBeforeMount(UIHost host, AppHostContext context, bool primary)
     {
         if (host is null) throw new ArgumentNullException(nameof(host));
         if (context is null) throw new ArgumentNullException(nameof(context));
@@ -374,13 +448,14 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
 
         var textEngine = EnsureTextEngine(platform);
         ApplyCacheOptions(renderer);
-        var context = new AppHostContext(platform, renderer, textEngine);
+        var context = new AppHostContext(platform, renderer, textEngine) { IsSingleView = true, Args = args ?? Array.Empty<string>() };
         var application = createApplication(context)
             ?? throw new InvalidOperationException("The application factory returned null.");
         PrepareApplication(application);
         var lifetime = new SingleViewApplicationLifetime(window, platform, renderer, textEngine)
         {
-            HostConfiguring = host => ConfigureHostInstance(host, context),
+            HostConfiguring = host => ConfigureHostBeforeMount(host, context, primary: true),
+            HostConfigured = host => _configureMountedHost?.Invoke(host, context),
         };
         return lifetime.Attach(application, args ?? Array.Empty<string>());
     }
@@ -449,6 +524,14 @@ public class AppHostContext
 
     /// <summary>应用的文本引擎。</summary>
     public TextEngine TextEngine { get; }
+
+    /// <summary>
+    /// 宿主是否运行在单视图生命周期上（浏览器、移动端）：整个应用只有这一个视图，不能打开第二个原生窗口。桌面为 false。
+    /// </summary>
+    public bool IsSingleView { get; init; }
+
+    /// <summary>单视图平台的启动参数（浏览器把 <c>?devtools</c> 等页面参数也转换成启动参数）；桌面为空，见 <see cref="UI.ApplicationLifetime.Args"/>。</summary>
+    public string[] Args { get; init; } = Array.Empty<string>();
 }
 
 /// <summary>

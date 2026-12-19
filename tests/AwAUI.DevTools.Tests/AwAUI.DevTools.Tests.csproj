@@ -10,6 +10,8 @@
     <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
     <ProjectReference Include="../../src/AwAUI.Imaging/AwAUI.Imaging.csproj" />
     <ProjectReference Include="../../src/Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
+    <!-- UseDevToolsPanel() 的桌面组合根（AwAppBuilder）；面板包本身只引用平台无关的 AwAUI.Hosting -->
+    <ProjectReference Include="../../src/AwAUI.Desktop/AwAUI.Desktop.csproj" />
     <!-- Counter 测试夹具组件（partial 组件的 Props 胶水由生成器产出） -->
     <ProjectReference Include="../../src/tools/AwAUI.Generators/AwAUI.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>

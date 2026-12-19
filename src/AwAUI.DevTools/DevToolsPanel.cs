@@ -12,9 +12,33 @@ using AwAUI.UI;
 
 namespace AwAUI.DevTools;
 
+/// <summary><c>UseDevToolsPanel()</c> 把面板放在哪里。</summary>
+public enum DevToolsPanelMode : byte
+{
+    /// <summary>按平台决定：桌面（多窗口）打开独立的面板窗口，浏览器与移动端（单视图）停靠在应用视图里。</summary>
+    Auto,
+
+    /// <summary>独立的面板窗口（<see cref="DevToolsPanel"/>）。单视图平台不能打开第二个窗口，退回 <see cref="Docked"/>。</summary>
+    Window,
+
+    /// <summary>停靠在应用窗口 / 视图里（<see cref="DevToolsDockHost"/>），应用区域相应缩小。</summary>
+    Docked,
+}
+
 /// <summary><see cref="DevToolsPanel"/> 的选项。</summary>
 public sealed class DevToolsPanelOptions
 {
+    /// <summary>
+    /// <c>UseDevToolsPanel()</c> 的面板形态（默认 <see cref="DevToolsPanelMode.Auto"/>）。直接调用 <see cref="DevToolsPanel.Attach"/> 时不使用。
+    /// </summary>
+    public DevToolsPanelMode Mode { get; set; }
+
+    /// <summary>
+    /// 停靠形态的额外配置：在构建器按视口算好的默认值（位置、尺寸、浮动按钮、触屏尺寸）之上调整
+    /// <see cref="DevToolsDockOptions"/>。只在面板停靠时调用。
+    /// </summary>
+    public Action<DevToolsDockOptions>? ConfigureDock { get; set; }
+
     /// <summary>面板窗口的标题。</summary>
     public string Title { get; set; } = "AwAUI DevTools";
 
