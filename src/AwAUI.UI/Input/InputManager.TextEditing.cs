@@ -256,6 +256,25 @@ public sealed partial class InputManager
         if (IsActive(e)) _textInput?.ResetComposition();
     }
 
+    /// <summary>
+    /// 辅助技术（屏幕阅读器、语音输入、自动化）经无障碍 SetValue 改写整个值：按用户编辑处理，而不是程序赋值。
+    /// 进行中的组合被放弃，值整体替换（单行清洗、记入撤销历史），并派发 <c>input</c>；元素没有焦点时随后派发
+    /// <c>change</c>（有焦点时由失焦照常派发）。与浏览器对无障碍 setValue 的处理一致：受控输入框的
+    /// <c>OnInput</c> 因此能把新值写回状态，下一次重建不会把辅助技术的修改还原。
+    /// </summary>
+    internal void ApplyAssistiveValue(InputElement e, string value)
+    {
+        if (e.IsComposing)
+        {
+            e.SetCompositionState("", 0, 0, 0);
+            OnCompositionDiscarded(e);
+        }
+        string before = e.Value;
+        ReplaceValueRange(e, 0, before.Length, value ?? "", keepComposition: false);
+        if (!e.IsFocused && e.IsAttached && !string.Equals(before, e.Value, StringComparison.Ordinal))
+            Dispatch(e, new InputEvent("change", e.Value), EventKind.Change, null);
+    }
+
     /// <summary>输入选项变化（如切换为密码框、改变 inputmode/lang）：重新交给输入法桥以应用新选项。</summary>
     internal void OnTextInputOptionsChanged(InputElement e)
     {
