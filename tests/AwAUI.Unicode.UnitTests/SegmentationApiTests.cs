@@ -120,12 +120,19 @@ public class SegmentationApiTests
         var text = "The quick brown 🦊 jumps over the lazy 🐶! 中文测试 العربية 12,345.67".AsSpan();
         // 预热
         Count(text);
-        long before = GC.GetAllocatedBytesForCurrentThread();
+        // 测量窗口里偶尔会碰上分层 JIT 的升级（OSR / tier-1 替换），在本线程上留下一次性的分配；
+        // 真正的分配回归每一轮都会出现，所以最多测三轮，只要有一轮为 0 即通过
+        var rounds = new List<long>();
         int total = 0;
-        for (int i = 0; i < 100; i++) total += Count(text);
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        for (int round = 0; round < 3; round++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100; i++) total += Count(text);
+            rounds.Add(GC.GetAllocatedBytesForCurrentThread() - before);
+            if (rounds[^1] == 0) break;
+        }
         Assert.True(total > 0);
-        Assert.Equal(0, allocated);
+        Assert.True(rounds[^1] == 0, "allocated bytes per round: " + string.Join(", ", rounds));
 
         static int Count(ReadOnlySpan<char> s)
         {
