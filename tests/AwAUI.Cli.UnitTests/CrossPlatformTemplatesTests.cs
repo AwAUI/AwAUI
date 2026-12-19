@@ -7,6 +7,7 @@ namespace AwAUI.Cli.UnitTests;
 /// <summary>
 /// 跨平台可选端模板（awaui-cross）与新增栈模板（awaui-shadcn / awaui-mvvm / awaui-csharp / awaui-lib）及 --list 测试。
 /// </summary>
+[Collection(RepoBuildCollection.Name)]
 public sealed class CrossPlatformTemplatesTests
 {
     static string TemplatesRoot => TestRepository.TemplatesRoot;
