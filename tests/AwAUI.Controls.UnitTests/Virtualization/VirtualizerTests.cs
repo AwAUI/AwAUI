@@ -308,29 +308,37 @@ public class VirtualizerTests
     public void Hundred_thousand_variable_items_scale_logarithmically()
     {
         // 测量（单点修改 + 前缀和）与定位都是 O(log n)：n 增大 100 倍，每次操作的时间增长远小于线性。
-        // 用线程 CPU 时间，取多轮最小值，抵抗机器负载。
+        // 用线程 CPU 时间、取多轮最小值抵抗机器负载；Windows 的线程 CPU 时钟精度约 15.6 ms，
+        // 所以每轮至少跑满 100 ms，比较的是单次操作的平均耗时。
         double Measure(int n)
         {
             var v = new Virtualizer(n, new VirtualizerOptions { EstimatedItemSize = 30 }) { ViewportSize = 600 };
             var rng = new Random(7);
             double best = double.MaxValue;
-            for (int round = 0; round < 5; round++)
+            for (int round = 0; round < 3; round++)
             {
-                double t0 = ThreadCpuClock.NowMs();
-                for (int k = 0; k < 20_000; k++)
+                long ops = 0;
+                double t0 = ThreadCpuClock.NowMs(), elapsed;
+                do
                 {
-                    v.Measure(rng.Next(n), 20 + rng.Next(40));
-                    v.ScrollOffset = rng.NextDouble() * v.TotalSize;
-                    var r = v.GetRange();
-                    if (r.StartIndex < 0) throw new InvalidOperationException();
+                    for (int k = 0; k < 20_000; k++)
+                    {
+                        v.Measure(rng.Next(n), 20 + rng.Next(40));
+                        v.ScrollOffset = rng.NextDouble() * v.TotalSize;
+                        var r = v.GetRange();
+                        if (r.StartIndex < 0) throw new InvalidOperationException();
+                    }
+                    ops += 20_000;
+                    elapsed = ThreadCpuClock.NowMs() - t0;
                 }
-                best = Math.Min(best, ThreadCpuClock.NowMs() - t0);
+                while (elapsed < 100);
+                best = Math.Min(best, elapsed * 1_000_000 / ops);   // 纳秒/次
             }
             return best;
         }
         Measure(1000);   // 预热
-        double small = Math.Max(Measure(1000), 0.5);
+        double small = Measure(1000);
         double large = Measure(100_000);
-        Assert.True(large < small * 12, $"1k: {small:F2} ms, 100k: {large:F2} ms（线性增长会是约 100 倍）");
+        Assert.True(large < small * 12, $"1k: {small:F1} ns/op, 100k: {large:F1} ns/op（线性增长会是约 100 倍）");
     }
 }
