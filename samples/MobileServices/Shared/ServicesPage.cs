@@ -74,7 +74,9 @@ public sealed class ServicesPage : Component
                 Text = "来自 AwAUI 的分享",
                 Uri = new Uri("https://example.com/awaui"),
             })),
-            ("share-file", "分享文件", ShareFile),
+            ("share-file", "分享文件（缓存目录）", ShareFile),
+            ("share-files", "分享多个文件 + 文本", ShareFiles),
+            ("share-outside", "分享应用目录外的文件", ShareOutsideFile),
             ("clipboard", "剪贴板往返", ClipboardRoundTrip),
             ("haptics", "触觉反馈（Success）", () =>
             {
@@ -190,11 +192,38 @@ public sealed class ServicesPage : Component
         return "started=" + await share.ShareAsync(request);
     }
 
-    Task<string> ShareFile()
+    // Android 上临时目录就是应用缓存目录（Context.CacheDir），在 AwAUIFileProvider 的根目录内
+    async Task<string> ShareFile()
     {
         string path = Path.Combine(Path.GetTempPath(), "awaui-share.txt");
         File.WriteAllText(path, "AwAUI 分享文件示例\n");
-        return Share(new ShareRequest { Title = "awaui-share.txt", Files = new StorageFile[] { new LocalFile(path) } });
+        return $"path={path} " + await Share(new ShareRequest { Title = "awaui-share.txt", Files = new StorageFile[] { new LocalFile(path) } });
+    }
+
+    // 缓存目录的文本 + 应用数据目录（Android 为 Context.FilesDir）的 PNG，外加文字与链接：Android 用 ACTION_SEND_MULTIPLE
+    async Task<string> ShareFiles()
+    {
+        string text = Path.Combine(Path.GetTempPath(), "awaui-notes.txt");
+        File.WriteAllText(text, "AwAUI 多文件分享\n");
+        string dataDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        Directory.CreateDirectory(dataDir);
+        string png = Path.Combine(dataDir, "awaui-pixel.png");
+        File.WriteAllBytes(png, Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="));
+        return $"paths={text},{png} " + await Share(new ShareRequest
+        {
+            Title = "AwAUI 文件",
+            Text = "两个附件",
+            Uri = new Uri("https://example.com/awaui"),
+            Files = new StorageFile[] { new LocalFile(text), new LocalFile(png) },
+        });
+    }
+
+    // 应用目录之外、但应用可读的文件：Android 先复制到缓存目录 awaui-share/ 再分享
+    async Task<string> ShareOutsideFile()
+    {
+        string path = File.Exists("/system/etc/hosts") ? "/system/etc/hosts" : "/etc/hosts";
+        return $"path={path} " + await Share(new ShareRequest { Title = "hosts", Files = new StorageFile[] { new LocalFile(path) } });
     }
 
     async Task<string> ClipboardRoundTrip()
@@ -228,7 +257,7 @@ public sealed class ServicesPage : Component
         return page;
     }
 
-    /// <summary>应用临时目录里的普通文件（iOS 按路径分享；Android 分享面板只接受 content:// 文件）。</summary>
+    /// <summary>按普通路径给出的文件（iOS 按路径分享；Android 经 AwAUIFileProvider 转成 content:// URI）。</summary>
     sealed class LocalFile(string path) : StorageFile
     {
         public override string Name => System.IO.Path.GetFileName(path);
