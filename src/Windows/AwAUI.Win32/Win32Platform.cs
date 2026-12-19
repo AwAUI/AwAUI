@@ -58,6 +58,7 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
     int _nextTrayId;
     Win32GlobalHotKeyService? _hotKeys;
     Win32DialogService? _dialogs;
+    Win32ShareService? _share;
 
     const uint WM_HOTKEY = 0x0312;
 
@@ -179,6 +180,8 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
             return (T)(object)(_hotKeys ??= new Win32GlobalHotKeyService(this));
         if (typeof(T) == typeof(DialogService))
             return (T)(object)(_dialogs ??= new Win32DialogService(this));
+        if (typeof(T) == typeof(IShareService))
+            return (T)(object)(_share ??= new Win32ShareService(this));
         // 激活 / 首选项 / 安全存储是进程级单例（design/59，D94–D97）
         if (DesktopServices.GetService<T>(this, static appId => new Win32SecureStorage(appId)) is { } desktop)
             return desktop;
@@ -359,6 +362,8 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
             }
             _hotKeys?.Dispose();
             _hotKeys = null;
+            _share?.Dispose();
+            _share = null;
             if (_trayWindow != IntPtr.Zero)
             {
                 User32.DestroyWindow(_trayWindow);

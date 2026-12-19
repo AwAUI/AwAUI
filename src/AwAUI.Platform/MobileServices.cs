@@ -62,7 +62,8 @@ public sealed class ShareRequest
 }
 
 /// <summary>
-/// 系统原生分享服务（Android <c>Intent.ActionSend</c> + Chooser、iOS <c>UIActivityViewController</c>）。
+/// 系统原生分享服务（Android <c>Intent.ActionSend</c> + Chooser、iOS <c>UIActivityViewController</c>、macOS <c>NSSharingServicePicker</c>、
+/// Windows <c>DataTransferManager</c>、浏览器 Web Share）。
 /// 经 <see cref="PlatformBackend.GetService{T}"/> 或 <see cref="WindowImpl.GetFeature{T}"/> 查询。
 /// </summary>
 public interface IShareService
