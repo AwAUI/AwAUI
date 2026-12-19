@@ -72,7 +72,7 @@ public class InlineP3CostTests(Xunit.Abstractions.ITestOutputHelper output)
             h.Frame();
         }
         var times = new List<double>(frames);
-        long bytes = 0;
+        var bytes = new List<long>(frames);
         for (int i = 0; i < frames; i++)
         {
             change();
@@ -80,11 +80,14 @@ public class InlineP3CostTests(Xunit.Abstractions.ITestOutputHelper output)
             var sw = Stopwatch.StartNew();
             h.Frame();
             sw.Stop();
-            bytes += GC.GetAllocatedBytesForCurrentThread() - before;
+            bytes.Add(GC.GetAllocatedBytesForCurrentThread() - before);
             times.Add(sw.Elapsed.TotalMilliseconds);
         }
         times.Sort();
-        return new Cost((double)bytes / frames, times[times.Count / 2]);
+        // 分配取每帧的中位数而不是平均值：预热之后仍可能有一次性的分配（分层 JIT 换入新代码、首次初始化等），
+        // 平均到 200 帧上会让最先测的配置多出十几字节（CI 上见过 55.52 对 40），而它们不是每帧的开销
+        bytes.Sort();
+        return new Cost(bytes[bytes.Count / 2], times[times.Count / 2]);
     }
 
     [Fact]
