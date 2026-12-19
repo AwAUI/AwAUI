@@ -90,7 +90,9 @@ public class ScalingTests
     /// 耗时比值的判定上限：取在 8 与 64 之间（几何中点约 23）。只做了一轮时用更严的上限，
     /// 避免二次方实现恰好因为小输入那一次被抢占而蒙混过关。
     /// </summary>
-    const double RatioLimit = 24, FirstRoundRatioLimit = 16;
+    // 上限 40：GitHub 的 macOS 虚拟机缓存小，8n 的语法树放不进缓存，线性实现的 CPU 时间比也会到 25–31
+    // （本地每次重复的耗时随 n 基本不变）；二次方实现约 64，仍然远在上限之上。
+    const double RatioLimit = 40, FirstRoundRatioLimit = 16;
 
     /// <summary>
     /// 计时下限：小于它的耗时按它计，吸收零星停顿与计时器分辨率。Windows 的线程时间约 15.6 ms 一跳，
