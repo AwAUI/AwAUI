@@ -142,8 +142,10 @@ public sealed class NetworkAndConsolePanelTests
             using var client = DevToolsHttpHandler.CreateClient(Direct());
             Assert.Contains("loopback", await client.GetStringAsync(server.BaseUrl + "/layout?private=hidden"));
         });
-        WaitUntil(h, () => m.NetworkRequests.Any(r => r.Completed));
-        var request = m.NetworkRequests.First(r => r.Completed);
+        // 网络监控是进程级的：并行运行的其他测试（例如 /devtools 的 WebSocket 升级）也会出现在列表里，按路径找本测试的请求
+        static bool IsLayout(NetworkRequestEntry r) => r.Completed && r.Url.Contains("/layout", StringComparison.Ordinal);
+        WaitUntil(h, () => m.NetworkRequests.Any(IsLayout));
+        var request = m.NetworkRequests.First(IsLayout);
         var frame = new PerfFrameEntry { FrameId = 8, Timestamp = (long)request.TimestampMs + 2, TotalMs = 5 };
         m.PinFrame(frame);
         h.App.DevTools!.Agent.Console.Log(LogLevel.Info, "Layout calculated");
@@ -233,7 +235,9 @@ public sealed class NetworkAndConsolePanelTests
             _ = await resp.Content.ReadAsStringAsync();
         });
 
-        WaitUntil(h, () => model.NetworkRequests.Count >= 2 && model.NetworkRequests[0].Completed && model.NetworkRequests[1].Completed);
+        // 其他并行测试的请求也可能进入列表，按 URL 等待本测试自己的两条请求完成。
+        static bool Done(NetworkRequestEntry r, string path) => r.Completed && r.Url.Contains(path, StringComparison.Ordinal);
+        WaitUntil(h, () => model.NetworkRequests.Any(r => Done(r, "/api/plain-auto")) && model.NetworkRequests.Any(r => Done(r, "/api/with-handler")));
 
         Assert.True(model.NetworkRequests.Count >= 2, $"Expected >=2 requests, got {model.NetworkRequests.Count}");
         var plainEntry = Assert.Single(model.NetworkRequests, r => r.Url.Contains("/api/plain-auto", StringComparison.Ordinal));
@@ -260,8 +264,6 @@ public sealed class NetworkAndConsolePanelTests
         WaitUntil(h, () => handlerEntry.RequestBodyLoaded);
         Assert.Contains("\"hello\":\"world\"", handlerEntry.RequestBodyText);
 
-        int countBeforeLeave = model.NetworkRequests.Count;
-
         // 5. 离开 Network Tab：立即停止拦截，后续请求不再被捕获
         h.ClickPanel(h.PanelById("dt-panel-elements")!);
         WaitUntil(h, () => !networkDomain.IsCapturing && !NetworkCaptureGate.IsActive);
@@ -279,7 +281,7 @@ public sealed class NetworkAndConsolePanelTests
         });
         Thread.Sleep(60);
         h.Settle();
-        Assert.Equal(countBeforeLeave, model.NetworkRequests.Count);
+        Assert.DoesNotContain(model.NetworkRequests, r => r.Url.Contains("/after-leave", StringComparison.Ordinal));
     }
 
     [Fact]
