@@ -36,7 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Project-level F5 Debug Hot Reload coordinator client for JetBrains Rider.
  * Launches the shared `awaui-lsp` daemon's `awaui/hotReload` coordinator, exposes the
  * environment variables (`AWAUI_HOTRELOAD_ENDPOINT`, `DOTNET_STARTUP_HOOKS`,
- * `DOTNET_MODIFIABLE_ASSEMBLIES=debug`, `AwAUI_HOTRELOAD=1`) for Rider debug run configurations,
+ * `DOTNET_MODIFIABLE_ASSEMBLIES=debug`, `AWAUI_HOTRELOAD=1`) for Rider debug run configurations,
  * and pushes Style / Collectible-ALC Component patches automatically whenever `.awaui` or `.css`
  * files are saved during an active Rider debug session.
  */
@@ -80,7 +80,7 @@ class AwAuiHotReloadService(private val project: Project) : Disposable {
     fun getDebugEnvironmentVariables(): Map<String, String> {
         val env = linkedMapOf(
             "DOTNET_MODIFIABLE_ASSEMBLIES" to "debug",
-            "AwAUI_HOTRELOAD" to "1"
+            "AWAUI_HOTRELOAD" to "1"
         )
         endpointUrl?.let { env["AWAUI_HOTRELOAD_ENDPOINT"] = it }
         val hook = startupHookPath ?: AwAuiServerLocator.resolveStartupHookDll(project)?.absolutePath

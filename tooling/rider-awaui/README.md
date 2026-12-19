@@ -32,7 +32,7 @@ gradle buildPlugin   # Build distributable .zip under build/distributions/
 When launching a `.NET` Debug Run Configuration in Rider, `AwAuiHotReloadService` exposes the required environment variables (or configure them once in your Run Configuration template):
 
 - `DOTNET_MODIFIABLE_ASSEMBLIES=debug`
-- `AWAUI_HOTRELOAD=1` (the plugin currently sets the older mixed-case `AwAUI_HOTRELOAD`, which the runtime still reads; use the upper-case name in your own configurations)
+- `AWAUI_HOTRELOAD=1` (the runtime still reads the older mixed-case `AwAUI_HOTRELOAD` for compatibility)
 - `DOTNET_STARTUP_HOOKS=<path-to>/AwAUI.HotReload.Agent.dll`
 - `AWAUI_HOTRELOAD_ENDPOINT=<coordinator-ws-url>`
 
