@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 
 namespace AwAUI.X11;
@@ -75,7 +76,8 @@ internal static class XdndData
                     if (seenUris.Add(uri.AbsoluteUri)) { uris.Add(uri); count++; }
                     continue;
                 }
-                string path = uri.LocalPath;
+                // POSIX 路径按原文解码；不用 Uri.LocalPath（随宿主系统而变，Windows 上会把 localhost 映射成 UNC）
+                if (LinuxStoragePath.FromFileUri(line) is not { } path) continue;
                 if (path.Length == 0 || path.Length > MaxItemLength) continue;
                 if (!X11LaunchRules.IsSafePath(path)) continue;
                 if (seenFiles.Add(path)) { files.Add(path); count++; }
@@ -107,12 +109,8 @@ internal static class XdndData
                 string? path = files[i]?.Path;
                 if (path is null || path.Length == 0 || path.Length > MaxItemLength) continue;
                 if (!X11LaunchRules.IsSafePath(path)) continue;
-                Uri uri;
-                try { uri = new Uri(path); }
-                catch (UriFormatException) { continue; }
-                if (!uri.IsFile || !uri.IsAbsoluteUri) continue;
-                string line = uri.AbsoluteUri;
-                if (line.Length > MaxItemLength + 16) continue;
+                // 与宿主系统无关的 POSIX 编码（new Uri(path) 在 Windows 上不接受 "/tmp/x"）
+                if (LinuxStoragePath.ToFileUri(path) is not { } line || line.Length > MaxItemLength + 16) continue;
                 if (!seen.Add(line)) continue;
                 if (sb.Length + line.Length + 2 > MaxBytes) break;
                 sb.Append(line).Append("\r\n");

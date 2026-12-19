@@ -206,9 +206,8 @@ public class X11DesktopXdndTests
     [Fact]
     public void Uri_list_is_built_from_files_and_uris()
     {
-        // 纯逻辑跨平台编译：路径取自当前系统的临时目录，断言用 Uri 生成的规范形式
-        // （Windows 上 "/tmp/x" 不是可解析的绝对 file URI）。
-        string path = Path.Combine(Path.GetTempPath(), "awaui-b.txt");
+        // X11 的路径总是 POSIX 路径：编码不依赖宿主系统（不经过 new Uri(path)），在 Windows 上运行测试也得到同样的结果
+        string path = "/tmp/awaui b.txt";
         var data = new DataTransfer
         {
             Files = new StorageFile[] { new FakeFile(path) },
@@ -216,7 +215,7 @@ public class X11DesktopXdndTests
         };
         string? text = XdndData.BuildUriList(data);
         Assert.NotNull(text);
-        Assert.Contains(new Uri(path).AbsoluteUri, text);
+        Assert.StartsWith("file:///tmp/awaui%20b.txt\r\n", text);
         Assert.Contains("https://example.com/a", text);
         Assert.DoesNotContain("javascript", text);
         Assert.EndsWith("\r\n", text);

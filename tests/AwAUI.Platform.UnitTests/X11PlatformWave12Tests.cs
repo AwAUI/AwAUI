@@ -228,13 +228,15 @@ public class X11ClipboardFormatsTests
     [Fact]
     public void Uri_list_round_trips_local_paths()
     {
-        // X11 后端只在 Unix 上运行，但这段纯逻辑由跨平台测试编译：路径必须取自当前系统
-        // 的临时目录（Windows 上 "/tmp/x" 不是可解析的绝对 file URI）。
-        string root = Path.GetTempPath();
-        var paths = new List<string> { Path.Combine(root, "a b.txt"), Path.Combine(root, "plain") };
+        // X11 的路径总是 POSIX 路径：编码与解码不依赖宿主系统（不经过 new Uri(path) / Uri.LocalPath），
+        // 在 Windows 上运行测试也得到同样的结果
+        var paths = new List<string> { "/tmp/a b.txt", "/tmp/plain", "/tmp/中文#100%.txt" };
         string uriList = X11ClipboardFormats.BuildUriList(paths)!;
-        Assert.Contains(new Uri(paths[0]).AbsoluteUri, uriList);
+        Assert.Equal("file:///tmp/a%20b.txt\r\nfile:///tmp/plain\r\nfile:///tmp/%E4%B8%AD%E6%96%87%23100%25.txt\r\n", uriList);
+        if (!OperatingSystem.IsWindows()) // 在 Unix 上与 System.Uri 的编码一致（改写前的实现）
+            Assert.Equal(string.Concat(paths.Select(p => new Uri(p).AbsoluteUri + "\r\n")), uriList);
         Assert.Equal(paths, X11ClipboardFormats.ParseUriList(uriList));
+        Assert.Equal(new[] { "/tmp/a b.txt" }, X11ClipboardFormats.ParseUriList("file://localhost/tmp/a%20b.txt\r\nfile://host/tmp/x\r\n"));
     }
 
     [Fact]
