@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 按 awaui-android-app 模板的写法（AwAUIActivity 入口包）组装，仓库内用 ProjectReference 代替 PackageReference AwAUI.Android.App -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>24</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <ApplicationId>com.awaui.mobileservices</ApplicationId>
+    <ApplicationTitle>AwAUI Services</ApplicationTitle>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+    <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/ServicesPage.cs" Link="Shared/ServicesPage.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Mobile/AwAUI.Android.App/AwAUI.Android.App.csproj" />
+  </ItemGroup>
+</Project>
