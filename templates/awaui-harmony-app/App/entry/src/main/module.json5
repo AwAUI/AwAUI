@@ -12,6 +12,12 @@
     "deliveryWithInstall": true,
     "installationFree": false,
     "pages": "$profile:main_pages",
+    "requestPermissions": [
+      {
+        // 触觉反馈（IHapticsService → @ohos.vibrator）
+        "name": "ohos.permission.VIBRATE"
+      }
+    ],
     "abilities": [
       {
         "name": "EntryAbility",

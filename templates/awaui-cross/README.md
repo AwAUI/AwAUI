@@ -18,7 +18,7 @@
 - `src/AwAUICrossApp.Android/` — Android 原生端（OpenGL ES 3.0）
 <!--#endif-->
 <!--#if (Harmony)-->
-- `src/AwAUICrossApp.HarmonyOS/` — HarmonyOS NEXT NativeAOT 共享库（`libAwAUIApp.so`）
+- `src/AwAUICrossApp.HarmonyOS/` — HarmonyOS NEXT NativeAOT 共享库（`libAwAUIApp.so`）；ArkTS / NAPI 宿主工程用 `dotnet new awaui-harmony-app` 生成的 `App/`（与 `AwAUI.HarmonyOS` 的 HostShell 相同），消息框、剪贴板、分享等服务经宿主回调表提供
 <!--#endif-->
 <!--#if (IncludeTests)-->
 - `tests/AwAUICrossApp.Tests/` — `AwAUI.Headless` 无头 CI 测试

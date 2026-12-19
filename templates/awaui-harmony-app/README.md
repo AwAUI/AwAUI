@@ -8,6 +8,19 @@
 - `Native/AppEntry.cs`：导出 `awaui_ohos_app_init` 入口，一行 `OhosAppBuilder.Create()…Init(…)` 挂载主页；OpenGL ES 渲染（自动回退软件渲染）、系统字体与 Fluent 主题都是默认值。
 - `Native/MainPage.cs`：响应式示例主页面（计数器、深浅色主题切换、HarmonyOS 设备形态信息）。
 - `App/`：DevEco Studio / Hvigor Stage 模型宿主工程（ArkTS `EntryAbility.ets`、`Index.ets` 与 C++ N-API 桥 `awaui_ohos_napi.cpp`）。
+  这些文件与 `AwAUI.HarmonyOS` 仓库中的参考宿主 `src/Mobile/AwAUI.HarmonyOS/HostShell` 完全相同，升级框架时可从那里整体替换。
+
+## 宿主服务
+
+`awaui_ohos_napi.cpp` 把宿主回调表 `OhosHostCallbacks*` 传给 `awaui_ohos_app_init`，`AppEntry` 原样交给 `OhosAppBuilder`，
+不需要额外配置就能使用：
+
+- `DialogService` 消息框（ArkTS `promptAction.showDialog`）、`Clipboard` 文本读写（`@ohos.pasteboard`）、`Platform.Share`（`systemShare`）、
+  `Launcher` 打开链接（`openLink`）、触觉反馈（`@ohos.vibrator`，`module.json5` 已声明 `ohos.permission.VIBRATE`）、系统栏、软键盘与文本编辑菜单；
+- 系统通知（`notificationManager`）、PC / 2-in-1 的窗口装饰、菜单栏与托盘状态（发布到 `AppStorage`，由页面自行渲染）、跨应用拖放、多显示器。
+
+限制：读取系统剪贴板需要受限权限 `ohos.permission.READ_PASTEBOARD`（需在 AppGallery Connect 申请后在 `module.json5` 声明），
+没有权限时读取结果为 `null`；文件 / 目录选择器的结果尚未回传 C#，选择器返回空结果。
 
 ## 快速开始
 

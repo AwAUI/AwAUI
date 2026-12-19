@@ -48,6 +48,7 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
     {
         _hostBridge = hostBridge ?? new DefaultOhosHostBridge();
         _dispatcher = new OhosDispatcher(_hostBridge);
+        (_hostBridge as Interop.OhosHostCallbacksBridge)?.BindDispatcher(_dispatcher);
         _screens = new OhosScreens(initialPixelWidth, initialPixelHeight, initialDensity);
         _clipboard = new OhosClipboard(_hostBridge);
         _storageProvider = new OhosStorageProvider(_hostBridge);

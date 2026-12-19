@@ -89,17 +89,22 @@ public class HarmonyCommandTests
         Assert.Contains("awaui_ohos_app_init", appEntryText);
         // 平台、OpenGL ES 渲染器、字体与挂载都在 AwAUI.HarmonyOS.App 的 OhosAppBuilder 里
         Assert.Contains("OhosAppBuilder.Create()", appEntryText);
-        Assert.Contains(".Init(width, height, density, wakeupCallback, context => new MainPage((OhosPlatform)context.Platform))", appEntryText);
+        // 宿主回调表交给 OhosAppBuilder：消息框、剪贴板、分享等服务无需额外配置
+        Assert.Contains("OhosHostCallbacks* callbacks", appEntryText);
+        Assert.Contains(".Init(width, height, density, callbacks, context => new MainPage((OhosPlatform)context.Platform))", appEntryText);
         Assert.DoesNotContain("GlesRenderer", appEntryText);
 
         string mainPageText = File.ReadAllText(mainPage);
         Assert.Contains("namespace DemoHarmony;", mainPageText);
 
+        // App/ 的 ArkTS 与 NAPI 是 AwAUI.HarmonyOS HostShell 的原样副本（不含项目名令牌）：注册宿主处理器并传入回调表
         string entryAbilityText = File.ReadAllText(entryAbility);
-        Assert.Contains("DemoHarmony", entryAbilityText);
+        Assert.Contains("awaui.registerHostHandlers({", entryAbilityText);
+        Assert.Contains("showMessageBox: (json: string): boolean =>", entryAbilityText);
 
         string napiCppText = File.ReadAllText(napiCpp);
-        Assert.Contains("DemoHarmony", napiCppText);
+        Assert.Contains("struct OhosHostCallbacks {", napiCppText);
+        Assert.Contains("&g_callbacks) == 0", napiCppText);
 
         string moduleJson5Text = File.ReadAllText(moduleJson5);
         Assert.Contains("\"phone\"", moduleJson5Text);
