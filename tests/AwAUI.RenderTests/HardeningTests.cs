@@ -525,7 +525,9 @@ public class SoftwareFuzzTests
             long before = GC.GetAllocatedBytesForCurrentThread();
             var sw = Stopwatch.StartNew();
             target.Render(list, new RenderOptions(Color.White, frame % 5 == 0 ? new PixelRect(10, 10, 50, 40) : null));
-            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"seed {seed} frame {frame} took {sw.Elapsed}");
+            // 正常一帧只要几毫秒到几百毫秒，这里只拦失控的开销（与 GPU 模糊测试相同）。墙钟在繁忙的 CI 上会被并行测试拉长
+            // （Windows 上见过 16.2 s），光栅化又分带并行，线程 CPU 时间统计不全，所以放宽到 60 s
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(60), $"seed {seed} frame {frame} took {sw.Elapsed}");
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
             Assert.True(allocated < 512L << 20, $"seed {seed} frame {frame} allocated {allocated >> 20} MB");
         }
