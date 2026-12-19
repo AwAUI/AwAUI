@@ -35,7 +35,7 @@ jobs:
           Set-Location $root
           $env:DOTNET_CLI_HOME = $root
           $env:NUGET_PACKAGES = Join-Path $root 'packages'
-          dotnet tool update --global AwAUI.Cli --source $feed
+          dotnet tool update --global AwAUI.Cli --source $feed --prerelease
           $cli = Join-Path $root '.dotnet/tools/awaui'
           if ($IsWindows) { $cli += '.exe' }
           & $cli --version

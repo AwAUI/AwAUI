@@ -22,11 +22,13 @@ All screenshots below are rendered directly by AwAUI's pure C# engine (`samples/
 ## Quick Start
 
 ```sh
-dotnet new install AwAUI.Templates
+dotnet new install AwAUI.Templates --prerelease
 dotnet new awaui-app -n MyApp
 cd MyApp
 dotnet run
 ```
+
+0.3 is in preview: `--prerelease` installs the 0.3 preview templates. Without it you get the 0.2 stable templates, and the APIs below need 0.3.
 
 A desktop app references one package, `AwAUI.Desktop.App` (plus `AwAUI.Markup` for `.awaui` files). It carries the Windows, macOS and Linux backends; each build keeps only the target platform (the `-r` runtime identifier, or the build machine's OS).
 
