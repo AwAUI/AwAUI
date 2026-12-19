@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -283,12 +284,30 @@ try {
     execFileSync('tsc', ['--noEmit', '-p', root], { stdio: 'inherit' });
     console.log('Validated TypeScript with tsc --noEmit.');
 } catch {
-    for (const rel of tsFiles) {
-        execFileSync(process.execPath, ['--experimental-strip-types', '--check', path.join(root, rel)], {
-            stdio: 'inherit',
-        });
+    // 不直接对 .ts 用 `node --check`：较新的 Node 24 在 --check 模式下按 CommonJS 解析没有 "type": "module" 的 .ts，
+    // 源码里的 export 会被当成语法错误。改为先去掉类型，写成 .mjs（扩展名强制按 ES 模块解析）再检查。
+    const { stripTypeScriptTypes } = await import('node:module');
+    if (typeof stripTypeScriptTypes === 'function') {
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vscode-awaui-check-'));
+        try {
+            for (const rel of tsFiles) {
+                const js = stripTypeScriptTypes(fs.readFileSync(path.join(root, rel), 'utf8'), { mode: 'strip' });
+                const out = path.join(tmp, rel.replace(/[\\/]/g, '_').replace(/\.ts$/, '.mjs'));
+                fs.writeFileSync(out, js);
+                execFileSync(process.execPath, ['--check', out], { stdio: 'inherit' });
+            }
+        } finally {
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
+        console.log(`Validated ${tsFiles.length} TypeScript modules with node:module stripTypeScriptTypes + node --check.`);
+    } else {
+        for (const rel of tsFiles) {
+            execFileSync(process.execPath, ['--experimental-strip-types', '--check', path.join(root, rel)], {
+                stdio: 'inherit',
+            });
+        }
+        console.log(`Validated ${tsFiles.length} TypeScript modules with Node --experimental-strip-types --check.`);
     }
-    console.log(`Validated ${tsFiles.length} TypeScript modules with Node --experimental-strip-types --check.`);
 }
 
 console.log('All vscode-awaui validation checks passed.');
