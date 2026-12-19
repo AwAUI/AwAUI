@@ -109,7 +109,7 @@ public partial class DockHostAndRemoteTests
         var sw = Stopwatch.StartNew();
         while (!session.Panel.Model!.Loaded)
         {
-            if (sw.Elapsed > TimeSpan.FromSeconds(15))
+            if (sw.Elapsed > Harness.WaitLimit)
                 throw new TimeoutException("RemoteDevToolsSession did not load in time.");
             h.Frames();
             Thread.Sleep(2);

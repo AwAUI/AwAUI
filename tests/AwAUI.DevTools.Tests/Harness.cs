@@ -76,6 +76,12 @@ internal sealed class Harness : IDisposable
         for (int i = 0; i < n; i++) Platform.RunFrame();
     }
 
+    /// <summary>
+    /// 等待协议响应 / 远程状态时的上限。只用来防止挂死，不是性能断言：繁忙的 Windows runner 上整个测试进程会被拖慢上百倍
+    /// （同一轮里不走套接字的测试也从几十毫秒变成十几秒），10–30 秒的上限会偶发超时。
+    /// </summary>
+    public static readonly TimeSpan WaitLimit = TimeSpan.FromMinutes(2);
+
     /// <summary>足够让一次交互的请求、响应、重建与两边的重绘都完成。</summary>
     public void Settle() => Frames(8);
 

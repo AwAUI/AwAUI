@@ -27,7 +27,7 @@ public partial class InspectionProtocolMethodsTests
         var sw = Stopwatch.StartNew();
         while (response is null)
         {
-            if (sw.Elapsed > TimeSpan.FromSeconds(10)) throw new TimeoutException($"No response to {method}.");
+            if (sw.Elapsed > Harness.WaitLimit) throw new TimeoutException($"No response to {method}.");
             h.Frames();
             Thread.Sleep(1);
         }
@@ -106,7 +106,7 @@ public partial class InspectionProtocolMethodsTests
         var sw = Stopwatch.StartNew();
         while (viewport.ScrollController.OffsetY <= 0)
         {
-            if (sw.Elapsed > TimeSpan.FromSeconds(10)) throw new TimeoutException("scrollIntoView did not move the container.");
+            if (sw.Elapsed > Harness.WaitLimit) throw new TimeoutException("scrollIntoView did not move the container.");
             h.Frames();
         }
         Assert.True(viewport.ScrollController.OffsetY > 0);

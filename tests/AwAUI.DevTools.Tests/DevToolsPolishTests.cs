@@ -460,7 +460,7 @@ public partial class DevToolsPolishTests
         var sw = Stopwatch.StartNew();
         while (!predicate())
         {
-            if (sw.Elapsed > TimeSpan.FromSeconds(15))
+            if (sw.Elapsed > Harness.WaitLimit)
                 throw new TimeoutException("Condition was not met within timeout.");
             platform.RunFrame();
             Thread.Sleep(5);
