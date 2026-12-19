@@ -100,7 +100,7 @@ public sealed class CrossPlatformTemplatesTests
 
         string browserCsproj = File.ReadAllText(Path.Combine(root, "src", "AcmePortal.Browser", "AcmePortal.Browser.csproj"));
         Assert.Contains("<TargetFramework>net10.0-browser</TargetFramework>", browserCsproj);
-        Assert.Contains("Include=\"AwAUI.Browser\" Version=\"" + CliApplication.PackageVersion + "\"", browserCsproj);
+        Assert.Contains("Include=\"AwAUI.Browser.App\" Version=\"" + CliApplication.PackageVersion + "\"", browserCsproj);
 
         AssertNoTemplateArtifacts(root, "AwAUICrossApp");
     }
@@ -349,7 +349,7 @@ public sealed class CrossPlatformTemplatesTests
     }
 
     [Fact]
-    public void Browser_templates_use_runMain_and_embed_default_font()
+    public void Browser_templates_use_runMain_and_the_browser_entry_package()
     {
         using var temp = new TempDirectory();
 
@@ -361,10 +361,15 @@ public sealed class CrossPlatformTemplatesTests
         Assert.Contains("createAwAuiRuntime", crossMainJs);
         Assert.Contains("runtime.runMain(", crossMainJs);
         Assert.DoesNotContain("await dotnet.run()", crossMainJs);
-        Assert.DoesNotContain("SystemFonts.CreateCollection()", crossProgram);
-        Assert.Contains("NotoSans-Regular.ttf", crossProgram);
-        Assert.True(File.Exists(Path.Combine(crossBrowser, "Fonts", "NotoSans-Regular.ttf")));
-        Assert.True(new FileInfo(Path.Combine(crossBrowser, "Fonts", "NotoSans-Regular.ttf")).Length > 100_000);
+        // 字体、渲染器选择与挂载都在 AwAUI.Browser.App 里，头项目只剩一行入口
+        Assert.Contains("BrowserAppBuilder.Create()", crossProgram);
+        Assert.Contains(".RunApplicationAsync(new App(\"WebAssembly\"), args)", crossProgram);
+        Assert.Contains("// .UseFallbackFont(", crossProgram);
+        Assert.DoesNotContain("SingleViewApplicationLifetime", crossProgram);
+        Assert.False(Directory.Exists(Path.Combine(crossBrowser, "Fonts")));
+        string crossCsproj = File.ReadAllText(Path.Combine(crossBrowser, "WebCross.Browser.csproj"));
+        Assert.Contains("Include=\"AwAUI.Browser.App\" Version=\"" + CliApplication.PackageVersion + "\"", crossCsproj);
+        Assert.DoesNotContain("EmbeddedResource", crossCsproj);
 
         CliRun standalone = CliHarness.Run("new", "WebSolo", "-t", "awaui-browser-app", "-o", temp.Path, "--templates", TemplatesRoot);
         Assert.Equal(0, standalone.ExitCode);
@@ -374,8 +379,12 @@ public sealed class CrossPlatformTemplatesTests
         Assert.Contains("createAwAuiRuntime", soloMainJs);
         Assert.Contains("runtime.runMain(", soloMainJs);
         Assert.DoesNotContain("await dotnet.run()", soloMainJs);
-        Assert.DoesNotContain("SystemFonts.CreateCollection()", soloProgram);
-        Assert.Contains("NotoSans-Regular.ttf", soloProgram);
-        Assert.True(File.Exists(Path.Combine(soloRoot, "Fonts", "NotoSans-Regular.ttf")));
+        Assert.Contains("BrowserAppBuilder.Create()", soloProgram);
+        Assert.Contains(".RunAsync<MainPage>(args)", soloProgram);
+        Assert.Contains("// .UseFallbackFont(", soloProgram);
+        Assert.False(Directory.Exists(Path.Combine(soloRoot, "Fonts")));
+        string soloCsproj = File.ReadAllText(Path.Combine(soloRoot, "WebSolo.csproj"));
+        Assert.Contains("Include=\"AwAUI.Browser.App\" Version=\"" + CliApplication.PackageVersion + "\"", soloCsproj);
+        Assert.DoesNotContain("Include=\"AwAUI.Rhi.WebGL\"", soloCsproj);
     }
 }

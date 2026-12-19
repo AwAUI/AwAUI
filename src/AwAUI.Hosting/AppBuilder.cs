@@ -1,0 +1,438 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using AwAUI.Css;
+using AwAUI.Graphics;
+using AwAUI.Platform;
+using AwAUI.Text;
+using AwAUI.Themes.Fluent;
+using AwAUI.UI;
+
+namespace AwAUI;
+
+/// <summary>
+/// 各平台应用构建器的共同基类：桌面 <c>AwAppBuilder</c>，以及浏览器、iOS、Android、HarmonyOS 入口包里的构建器。
+/// 这里只放与平台无关的装配：样式表、字体与文本引擎、渲染器覆盖与缓存预算、布局开关、主窗口选项、宿主配置回调，
+/// 以及每个宿主创建后的统一流程（默认主题 → DevTools Agent → 应用回调 → <see cref="HostIntegrations"/>）。
+/// 平台、渲染器的默认值与启动方式（阻塞消息循环、异步挂载、Activity 回调、原生导出）由派生类决定。
+/// <para>所有配置方法返回 <typeparamref name="TSelf"/>，可以与派生类自己的方法任意链式调用。构建器是单次使用的。</para>
+/// </summary>
+/// <typeparam name="TSelf">派生的构建器类型。</typeparam>
+public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<TSelf>
+{
+    readonly List<StyleSheet> _styleSheets = new();
+    WindowOptions _windowOptions = new();
+    RenderBackend? _renderer;
+    bool _ownsRenderer;
+    RenderCacheOptions? _cacheOptions;
+    TextEngine? _textEngine;
+    Action<FontCollection>? _configureFonts;
+    // DevTools 用延迟委托保存：未调用 UseDevTools 时，对 EnableDevTools 的引用在裁剪阶段不可达，
+    // 整个 Diagnostics / 协议栈不会进入 NativeAOT 产物。
+    Action<UIHost>? _devToolsConfigure;
+    Action<UIHost>? _configureHost;
+    Action<UIHost, AppHostContext>? _configureHostWithContext;
+    Action<PlatformBackend>? _configurePlatform;
+    bool _tableLayout;
+    bool _inlineFormatting;
+    bool _disposed;
+
+    /// <summary>派生类型的自身引用，用于链式返回。</summary>
+    protected TSelf Self => (TSelf)this;
+
+    /// <summary>构建器是否已经释放（运行结束后自动释放）。</summary>
+    protected bool IsDisposed => _disposed;
+
+    // ---- 窗口 ----
+
+    /// <summary>
+    /// 在主窗口选项上做增量配置。桌面端用于主窗口；单视图平台（浏览器、移动端）只读取其中的标题等少数字段。
+    /// 主窗口由 <see cref="Application.CreateMainView"/> 路径创建时，这些设置写入 <see cref="Application.MainWindowOptions"/>。
+    /// </summary>
+    public TSelf UseWindow(Action<WindowOptions> configure)
+    {
+        ThrowIfDisposed();
+        if (configure is null) throw new ArgumentNullException(nameof(configure));
+        configure(_windowOptions);
+        return Self;
+    }
+
+    /// <summary>整体替换主窗口选项（标题、初始大小、是否可缩放、装饰方式等）。</summary>
+    public TSelf UseWindowOptions(WindowOptions options)
+    {
+        ThrowIfDisposed();
+        _windowOptions = options ?? throw new ArgumentNullException(nameof(options));
+        return Self;
+    }
+
+    /// <summary>当前的主窗口选项（派生类读取）。</summary>
+    protected WindowOptions WindowOptions => _windowOptions;
+
+    // ---- 样式 ----
+
+    /// <summary>加入一张已解析的样式表，按加入顺序进入级联。</summary>
+    public TSelf UseStyleSheet(StyleSheet sheet)
+    {
+        ThrowIfDisposed();
+        _styleSheets.Add(sheet ?? throw new ArgumentNullException(nameof(sheet)));
+        return Self;
+    }
+
+    /// <summary>解析并加入一段 CSS 文本。</summary>
+    public TSelf UseStyleSheet(string css, string sourceName = "app.css")
+    {
+        ThrowIfDisposed();
+        if (css is null) throw new ArgumentNullException(nameof(css));
+        _styleSheets.Add(StyleSheet.Parse(css, sourceName));
+        return Self;
+    }
+
+    /// <summary>从文件读取并加入样式表（源名取文件名）。</summary>
+    public TSelf UseStyleSheetFile(string path)
+    {
+        ThrowIfDisposed();
+        if (path is null) throw new ArgumentNullException(nameof(path));
+        _styleSheets.Add(StyleSheet.Parse(File.ReadAllText(path), Path.GetFileName(path)));
+        return Self;
+    }
+
+    /// <summary>已加入的样式表（按加入顺序）。</summary>
+    protected IReadOnlyList<StyleSheet> StyleSheets => _styleSheets;
+
+    // ---- 渲染 ----
+
+    /// <summary>使用调用方提供的渲染后端；构建器不负责释放它。</summary>
+    public TSelf UseRenderer(RenderBackend renderer)
+    {
+        ThrowIfDisposed();
+        if (renderer is null) throw new ArgumentNullException(nameof(renderer));
+        if (_ownsRenderer) _renderer?.Dispose();
+        _renderer = renderer;
+        _ownsRenderer = false;
+        return Self;
+    }
+
+    /// <summary>配置渲染后端的 GPU / 光栅资源缓存预算（例如低显存设备上限制离屏图片与保留层显存占用）。</summary>
+    public TSelf UseRenderCacheOptions(RenderCacheOptions options)
+    {
+        ThrowIfDisposed();
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        _cacheOptions = options.Clone();
+        return Self;
+    }
+
+    /// <summary>增量配置渲染后端的 GPU / 光栅资源缓存预算。</summary>
+    public TSelf UseRenderCacheOptions(Action<RenderCacheOptions> configure)
+    {
+        ThrowIfDisposed();
+        if (configure is null) throw new ArgumentNullException(nameof(configure));
+        _cacheOptions ??= new RenderCacheOptions();
+        configure(_cacheOptions);
+        return Self;
+    }
+
+    /// <summary>已配置的缓存预算；未配置时为 null。</summary>
+    protected RenderCacheOptions? CacheOptions => _cacheOptions;
+
+    /// <summary>当前的渲染后端；还没有创建或指定时为 null。</summary>
+    protected RenderBackend? Renderer => _renderer;
+
+    /// <summary>当前渲染后端是否由构建器创建（构建器负责释放）。</summary>
+    protected bool OwnsRenderer => _ownsRenderer;
+
+    /// <summary>替换为构建器自己创建的渲染后端（释放旧的自有后端）。</summary>
+    protected void ReplaceOwnedRenderer(RenderBackend renderer)
+    {
+        if (renderer is null) throw new ArgumentNullException(nameof(renderer));
+        if (_ownsRenderer) _renderer?.Dispose();
+        _renderer = renderer;
+        _ownsRenderer = true;
+    }
+
+    /// <summary>把缓存预算应用到渲染后端（未配置时什么也不做）。</summary>
+    protected void ApplyCacheOptions(RenderBackend renderer)
+    {
+        if (_cacheOptions is not null) renderer.ConfigureCacheOptions(_cacheOptions);
+    }
+
+    /// <summary>
+    /// 移交自有渲染后端的所有权：返回它并让构建器不再在 <see cref="Dispose()"/> 时释放（交给运行会话负责）。
+    /// </summary>
+    protected RenderBackend? DetachOwnedRenderer()
+    {
+        var renderer = _ownsRenderer ? _renderer : null;
+        _ownsRenderer = false;
+        return renderer;
+    }
+
+    // ---- 文本 ----
+
+    /// <summary>在默认字体集合上追加自定义字体或通用字体族映射（可多次调用，按注册顺序生效）。</summary>
+    public TSelf ConfigureFonts(Action<FontCollection> configure)
+    {
+        ThrowIfDisposed();
+        if (configure is null) throw new ArgumentNullException(nameof(configure));
+        _configureFonts += configure;
+        _textEngine = null;
+        return Self;
+    }
+
+    /// <summary>使用调用方提供的文本引擎。</summary>
+    public TSelf UseTextEngine(TextEngine textEngine)
+    {
+        ThrowIfDisposed();
+        _textEngine = textEngine ?? throw new ArgumentNullException(nameof(textEngine));
+        return Self;
+    }
+
+    /// <summary>使用默认字体集合与默认整形器创建文本引擎（默认行为，通常不需要调用）。</summary>
+    [Obsolete("The default text engine is used automatically; remove the call. Use ConfigureFonts(...) to add fonts.")]
+    public TSelf UseDefaultTextEngine()
+    {
+        ThrowIfDisposed();
+        _textEngine = CreateDefaultTextEngine(null);
+        return Self;
+    }
+
+    /// <summary>返回文本引擎，必要时用 <see cref="CreateFontCollection"/> 与 <see cref="ConfigureFonts"/> 创建。</summary>
+    /// <param name="platform">已就绪的平台；平台提供自己的系统字体来源时（例如 iOS）用于创建字体集合。</param>
+    protected TextEngine EnsureTextEngine(PlatformBackend? platform = null) => _textEngine ??= CreateDefaultTextEngine(platform);
+
+    TextEngine CreateDefaultTextEngine(PlatformBackend? platform)
+    {
+        var fonts = CreateFontCollection(platform);
+        _configureFonts?.Invoke(fonts);
+        return new DefaultTextEngine(fonts);
+    }
+
+    /// <summary>
+    /// 默认字体集合：系统字体（<see cref="SystemFonts.CreateCollection"/>）。没有系统字体可枚举的平台（浏览器）重写它注册内置字体，
+    /// 平台自带字体来源的（iOS）从 <paramref name="platform"/> 取。
+    /// </summary>
+    protected virtual FontCollection CreateFontCollection(PlatformBackend? platform) => SystemFonts.CreateCollection();
+
+    // ---- 宿主 ----
+
+    /// <summary>
+    /// 显式启用 CSS 表格布局（默认已开启；即使设置了 <c>AWAUI_NEW_LAYOUT=0</c> 也会开启），在挂载内容之前设置每个窗口的
+    /// <see cref="RenderPipeline.TableLayoutEnabled"/>。
+    /// </summary>
+    public TSelf UseTableLayout()
+    {
+        ThrowIfDisposed();
+        _tableLayout = true;
+        return Self;
+    }
+
+    /// <summary>显式开启行内格式化上下文（默认已开启，见 <see cref="RenderPipeline.InlineFormattingEnabled"/>）。</summary>
+    public TSelf UseInlineFormatting()
+    {
+        ThrowIfDisposed();
+        _inlineFormatting = true;
+        return Self;
+    }
+
+    /// <summary>
+    /// 为窗口启用 DevTools Agent（F12 拾取元素；可按需在 WebSocket 上监听）。不带面板窗口，面板见 <c>AwAUI.DevTools</c> 包的 <c>UseDevToolsPanel()</c>。
+    /// <c>AwAUI.Diagnostics.Enabled</c> 特性开关关闭时自动跳过以便 NativeAOT 裁剪。
+    /// </summary>
+    public TSelf UseDevTools(Action<UIDevToolsOptions>? configure = null)
+    {
+        ThrowIfDisposed();
+        if (!UIDevToolsOptions.IsDiagnosticsEnabled) return Self;
+        var options = new UIDevToolsOptions();
+        configure?.Invoke(options);
+        _devToolsConfigure = host => host.EnableDevTools(options);
+        return Self;
+    }
+
+    /// <summary>宿主创建完成后的额外配置（例如挂接主题或帧事件），可多次调用按顺序执行。</summary>
+    public TSelf ConfigureHost(Action<UIHost> configure)
+    {
+        ThrowIfDisposed();
+        if (configure is null) throw new ArgumentNullException(nameof(configure));
+        _configureHost += configure;
+        return Self;
+    }
+
+    /// <summary>宿主创建完成后的额外配置，并暴露组合根装配的平台、渲染后端与文本引擎。</summary>
+    public TSelf ConfigureHost(Action<UIHost, AppHostContext> configure)
+    {
+        ThrowIfDisposed();
+        if (configure is null) throw new ArgumentNullException(nameof(configure));
+        _configureHostWithContext += configure;
+        return Self;
+    }
+
+    /// <summary>
+    /// 平台就绪后、应用初始化之前调用（例如设置状态栏样式、注册平台服务）。可多次调用按顺序执行。
+    /// </summary>
+    public TSelf ConfigurePlatform(Action<PlatformBackend> configure)
+    {
+        ThrowIfDisposed();
+        if (configure is null) throw new ArgumentNullException(nameof(configure));
+        _configurePlatform += configure;
+        return Self;
+    }
+
+    /// <summary>调用 <see cref="ConfigurePlatform"/> 登记的回调。</summary>
+    protected void RunPlatformConfiguration(PlatformBackend platform) => _configurePlatform?.Invoke(platform);
+
+    /// <summary>
+    /// 每个窗口宿主创建后的统一流程：布局开关 → 默认主题 → DevTools Agent（<paramref name="primary"/> 为 true 时）→
+    /// <see cref="ConfigureHost(Action{UIHost})"/> 回调 → 带上下文的回调 → <see cref="HostIntegrations"/>。
+    /// </summary>
+    /// <param name="context">传给带上下文回调的对象；派生类可以传自己的子类（例如桌面的 <c>DesktopHostContext</c>）。</param>
+    protected void ConfigureHostInstance(UIHost host, AppHostContext context, bool primary = true)
+    {
+        if (host is null) throw new ArgumentNullException(nameof(host));
+        if (context is null) throw new ArgumentNullException(nameof(context));
+        if (_tableLayout) host.Pipeline.TableLayoutEnabled = true;
+        if (_inlineFormatting) host.Pipeline.InlineFormattingEnabled = true;
+        ApplyDefaultTheme(host);
+        if (primary) _devToolsConfigure?.Invoke(host);
+        _configureHost?.Invoke(host);
+        _configureHostWithContext?.Invoke(host, context);
+        HostIntegrations.Apply(host, context.Platform, context.Renderer, context.TextEngine);
+    }
+
+    /// <summary>
+    /// 没有主题通过 <see cref="AppTheme"/> 接管外观时套用 Fluent。在应用自己的 <c>ConfigureHost</c> 之前执行，所以应用仍可覆盖；
+    /// 应用再调用 <c>UseFluentTheme()</c> 是幂等的。
+    /// </summary>
+    protected static void ApplyDefaultTheme(UIHost host)
+    {
+        if (AppTheme.Current is null) host.UseFluentTheme();
+    }
+
+    // ---- 应用 ----
+
+    /// <summary>
+    /// 把构建器的配置交给应用：应用样式表按加入顺序进入 <see cref="Application.Styles"/>，主窗口选项写入
+    /// <see cref="Application.MainWindowOptions"/>（只用于 <see cref="Application.CreateMainView"/> 路径）。
+    /// </summary>
+    protected void PrepareApplication(Application application)
+    {
+        if (application is null) throw new ArgumentNullException(nameof(application));
+        foreach (var sheet in _styleSheets)
+            if (sheet is not null) application.Styles.Add(sheet);
+        application.MainWindowOptions = _windowOptions.Clone();
+    }
+
+    /// <summary>
+    /// 为 <c>Run&lt;TRoot&gt;</c> 入口创建应用：<typeparamref name="TRoot"/> 是主视图（在 UI 线程上、平台就绪后构造），
+    /// <paramref name="configureWindow"/> 最后调整桌面主窗口选项。
+    /// </summary>
+    protected static Application CreateRootApplication<TRoot>(Action<WindowOptions>? configureWindow = null) where TRoot : Node, new()
+        => new RootApplication(static () => new TRoot(), configureWindow);
+
+    /// <summary>
+    /// 与 <see cref="CreateRootApplication{TRoot}"/> 相同，但主视图由 <paramref name="createMainView"/> 创建
+    /// （例如需要构造参数的页面）。
+    /// </summary>
+    protected static Application CreateRootApplication(Func<Node> createMainView, Action<WindowOptions>? configureWindow = null)
+    {
+        if (createMainView is null) throw new ArgumentNullException(nameof(createMainView));
+        return new RootApplication(createMainView, configureWindow);
+    }
+
+    /// <summary>
+    /// 单视图平台（浏览器、移动端）的挂载：创建 <see cref="SingleViewApplicationLifetime"/>，在挂载主视图之前执行
+    /// <see cref="ConfigureHostInstance"/>，然后启动应用。返回的会话负责结束应用；渲染后端的释放由调用方决定。
+    /// </summary>
+    protected IDisposable AttachSingleView(Application application, WindowImpl window, PlatformBackend platform, RenderBackend renderer, string[]? args)
+    {
+        if (application is null) throw new ArgumentNullException(nameof(application));
+        return AttachSingleView(_ => application, window, platform, renderer, args);
+    }
+
+    /// <summary>
+    /// 同上，但应用由 <paramref name="createApplication"/> 在平台、渲染后端与文本引擎就绪后创建，
+    /// 以便主视图拿到平台服务（移动端页面常用：触觉反馈、系统栏等）。
+    /// </summary>
+    protected IDisposable AttachSingleView(Func<AppHostContext, Application> createApplication, WindowImpl window, PlatformBackend platform, RenderBackend renderer, string[]? args)
+    {
+        if (createApplication is null) throw new ArgumentNullException(nameof(createApplication));
+        if (window is null) throw new ArgumentNullException(nameof(window));
+        if (platform is null) throw new ArgumentNullException(nameof(platform));
+        if (renderer is null) throw new ArgumentNullException(nameof(renderer));
+        ThrowIfDisposed();
+
+        var textEngine = EnsureTextEngine(platform);
+        ApplyCacheOptions(renderer);
+        var context = new AppHostContext(platform, renderer, textEngine);
+        var application = createApplication(context)
+            ?? throw new InvalidOperationException("The application factory returned null.");
+        PrepareApplication(application);
+        var lifetime = new SingleViewApplicationLifetime(window, platform, renderer, textEngine)
+        {
+            HostConfiguring = host => ConfigureHostInstance(host, context),
+        };
+        return lifetime.Attach(application, args ?? Array.Empty<string>());
+    }
+
+    /// <summary>已释放时抛出 <see cref="ObjectDisposedException"/>。</summary>
+    protected void ThrowIfDisposed()
+    {
+        if (_disposed) throw new ObjectDisposedException(GetType().Name);
+    }
+
+    /// <summary>释放构建器创建的资源（它自己创建的渲染后端）；外部通过 <see cref="UseRenderer"/> 传入的后端由调用方释放。</summary>
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Dispose(true);
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>派生类释放自己的资源时重写，并调用基类实现。</summary>
+    protected virtual void Dispose(bool disposing)
+    {
+        if (!disposing) return;
+        if (_ownsRenderer) _renderer?.Dispose();
+        _renderer = null;
+        _ownsRenderer = false;
+    }
+
+    /// <summary><c>Run&lt;TRoot&gt;</c> 的应用：主视图由工厂创建，主窗口选项最后经回调调整。</summary>
+    sealed class RootApplication : Application
+    {
+        readonly Func<Node> _createRoot;
+        readonly Action<WindowOptions>? _configureWindow;
+
+        public RootApplication(Func<Node> createRoot, Action<WindowOptions>? configureWindow)
+        {
+            _createRoot = createRoot;
+            _configureWindow = configureWindow;
+        }
+
+        protected override Node? CreateMainView() => _createRoot();
+
+        protected override void ConfigureMainWindow(WindowOptions options) => _configureWindow?.Invoke(options);
+    }
+}
+
+/// <summary>
+/// 传给 <see cref="AppBuilder{TSelf}.ConfigureHost(Action{UIHost, AppHostContext})"/> 的组合根上下文：当前窗口所属的平台、
+/// 渲染后端与文本引擎（例如附加内嵌 DevTools 面板时需要）。
+/// </summary>
+public class AppHostContext
+{
+    /// <summary>创建上下文。</summary>
+    public AppHostContext(PlatformBackend platform, RenderBackend renderer, TextEngine textEngine)
+    {
+        Platform = platform ?? throw new ArgumentNullException(nameof(platform));
+        Renderer = renderer ?? throw new ArgumentNullException(nameof(renderer));
+        TextEngine = textEngine ?? throw new ArgumentNullException(nameof(textEngine));
+    }
+
+    /// <summary>当前窗口所属的平台后端。</summary>
+    public PlatformBackend Platform { get; }
+
+    /// <summary>当前窗口使用的渲染后端。</summary>
+    public RenderBackend Renderer { get; }
+
+    /// <summary>应用的文本引擎。</summary>
+    public TextEngine TextEngine { get; }
+}

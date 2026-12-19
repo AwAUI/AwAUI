@@ -1613,10 +1613,12 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 }
 
 /// <summary>
-/// 应用入口的组合根（design/01 规则 5）：平台、渲染后端、文本引擎与样式表都由应用选择并传入，框架核心不做猜测。
+/// 低层宿主 API：平台、渲染后端、文本引擎与样式表都由调用方传入，框架不做任何默认选择（design/01 规则 5）。
+/// 用于无窗口渲染、测试与在已有平台上挂载子宿主。应用入口请用各平台的构建器
+/// （<c>AwAppBuilder</c>、<c>BrowserAppBuilder</c>、<c>IosAppBuilder</c>、<c>AwAUIActivity</c>、<c>OhosAppBuilder</c>），
+/// 它们在此之上提供默认值、应用生命周期与主题。
 /// <code>
-/// AwApp.Run(new MacPlatform(), new WindowOptions { Title = "Counter" }, new SoftwareRenderBackend(),
-///           textEngine, new Counter(), StyleSheet.Parse(css));
+/// UIHost host = AwApp.CreateHost(platform, new WindowOptions { Title = "Counter" }, renderer, textEngine, new Counter());
 /// </code>
 /// </summary>
 public static class AwApp
@@ -1639,6 +1641,7 @@ public static class AwApp
     }
 
     /// <summary>创建宿主并运行平台消息循环，直到窗口关闭。</summary>
+    [Obsolete("Use AwAppBuilder.Create().Run<TRoot>(args), or another platform's app builder. For a host without a message loop use CreateHost.")]
     public static void Run(PlatformBackend platform, WindowOptions options, RenderBackend backend, TextEngine textEngine,
         Node root, params StyleSheet[] styleSheets)
     {

@@ -1,12 +1,12 @@
 # AwAUIAndroidApp
 
-由 AwAUI Android 模板生成的原生 Android 应用，基于 `.NET Android` (`__AWAUI_TFM__-android`) + `AwAUI.Android` + `AwAUI.Rhi.Gles`。
+由 AwAUI Android 模板生成的原生 Android 应用，基于 `.NET Android` (`__AWAUI_TFM__-android`) + `AwAUI.Android.App`（Android 平台、OpenGL ES 渲染器与 `AwAUIActivity`）。
 
 ## 目录结构
 
 - `AwAUIAndroidApp.csproj`：.NET Android 应用工程（`__AWAUI_TFM__-android`、`OutputType=Exe`）。
 - `AndroidManifest.xml`：Android 清单（`INTERNET` 权限、OpenGL ES 3.0 声明、`hardwareAccelerated`）。
-- `MainActivity.cs`：继承 `AwAUIAndroidActivity`，装配 `GlesRenderer`、`SystemFonts.Default` 与 `AwApp.CreateHost`。
+- `MainActivity.cs`：继承 `AwAUIActivity`，重写 `CreateMainView` 提供主页、`Configure` 调整构建器；OpenGL ES 渲染（自动回退软件渲染）、系统字体与 Fluent 主题都是默认值。
 - `MainPage.cs`：响应式示例主页面（交互计数器、触觉反馈、深浅色主题切换与设备信息面板）。
 
 ## 快速开始

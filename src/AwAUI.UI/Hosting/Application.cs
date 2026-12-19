@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using AwAUI.Css;
+using AwAUI.Platform;
 
 namespace AwAUI.UI;
 
@@ -65,11 +67,70 @@ public class Application
     }
 
     /// <summary>
-    /// 框架初始化完成：在这里创建主窗口并赋给 <see cref="DesktopApplicationLifetime.MainWindow"/>，
-    /// 或直接显示自己的窗口。桌面生命周期随后显示主窗口并进入消息循环。
+    /// 主窗口的初始选项，只用于 <see cref="CreateMainView"/> 路径。组合根把 <c>UseWindow</c> 的设置写到这里；
+    /// 之后再经过默认值（标题、居中）与 <see cref="ConfigureMainWindow"/>。
+    /// </summary>
+    public WindowOptions MainWindowOptions
+    {
+        get => _mainWindowOptions;
+        set => _mainWindowOptions = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    WindowOptions _mainWindowOptions = new();
+
+    /// <summary>
+    /// 返回应用的主视图。重写它就能用同一份代码跑在所有平台上：桌面端放进主窗口，
+    /// 浏览器与移动端（<see cref="SingleViewApplicationLifetime"/>）直接作为 <see cref="SingleViewApplicationLifetime.MainView"/>，
+    /// 不需要在 <see cref="OnFrameworkInitializationCompleted"/> 里按 <see cref="Lifetime"/> 分支。
+    /// 返回 null（默认）表示应用自己在 <see cref="OnFrameworkInitializationCompleted"/> 里创建窗口。
+    /// </summary>
+    protected virtual Node? CreateMainView() => null;
+
+    /// <summary>
+    /// 桌面端创建主窗口之前调整选项（只在 <see cref="CreateMainView"/> 返回主视图时调用）。
+    /// 调用时已应用默认值：标题仍是 <see cref="WindowOptions"/> 的默认值时取入口程序集名，没有指定位置时居中。
+    /// </summary>
+    protected virtual void ConfigureMainWindow(WindowOptions options)
+    {
+    }
+
+    /// <summary>
+    /// 框架初始化完成：默认实现调用 <see cref="CreateMainView"/>，桌面端为它创建主窗口（<see cref="DesktopApplicationLifetime.MainWindow"/>），
+    /// 单视图端设为 <see cref="SingleViewApplicationLifetime.MainView"/>。
+    /// 也可以重写本方法自己创建窗口；重写时如果还想使用 <see cref="CreateMainView"/>，调用 <c>base.OnFrameworkInitializationCompleted()</c>。
     /// </summary>
     public virtual void OnFrameworkInitializationCompleted()
     {
+        if (CreateMainView() is not { } view) return;
+        switch (Lifetime)
+        {
+            case DesktopApplicationLifetime desktop:
+                var options = ApplyMainWindowDefaults(MainWindowOptions.Clone());
+                ConfigureMainWindow(options);
+                desktop.MainWindow = new Window(options) { Content = view };
+                break;
+            case SingleViewApplicationLifetime singleView:
+                singleView.MainView = view;
+                break;
+            default:
+                throw new InvalidOperationException(
+                    "CreateMainView() requires a desktop or single-view lifetime; override OnFrameworkInitializationCompleted for custom lifetimes.");
+        }
+    }
+
+    static readonly string s_defaultWindowTitle = new WindowOptions().Title;
+
+    /// <summary>
+    /// 主窗口默认值：标题仍是 <see cref="WindowOptions"/> 的默认值时改用入口程序集名；没有指定位置时居中。返回同一个对象。
+    /// </summary>
+    public static WindowOptions ApplyMainWindowDefaults(WindowOptions options)
+    {
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        if (options.Title == s_defaultWindowTitle && Assembly.GetEntryAssembly()?.GetName().Name is { Length: > 0 } name)
+            options.Title = name;
+        if (options.Position is null && options.StartupLocation == WindowStartupLocation.Manual)
+            options.StartupLocation = WindowStartupLocation.CenterScreen;
+        return options;
     }
 
     /// <summary>主循环结束、进程退出之前调用。</summary>

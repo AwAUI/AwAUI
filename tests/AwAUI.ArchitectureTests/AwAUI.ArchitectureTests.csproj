@@ -33,6 +33,7 @@
     <ProjectReference Include="../../src/WebView/AwAUI.WebView.Linux/AwAUI.WebView.Linux.csproj" />
     <ProjectReference Include="../../src/WebView/AwAUI.WebView.Desktop/AwAUI.WebView.Desktop.csproj" />
     <ProjectReference Include="../../src/Mobile/AwAUI.HarmonyOS/AwAUI.HarmonyOS.csproj" />
+    <ProjectReference Include="../../src/Mobile/AwAUI.HarmonyOS.App/AwAUI.HarmonyOS.App.csproj" />
     <ProjectReference Include="../../src/WebView/AwAUI.WebView.HarmonyOS/AwAUI.WebView.HarmonyOS.csproj" />
     <ProjectReference Include="../../src/Media/AwAUI.Media/AwAUI.Media.csproj" />
     <ProjectReference Include="../../src/Media/AwAUI.Media.Win32/AwAUI.Media.Win32.csproj" />

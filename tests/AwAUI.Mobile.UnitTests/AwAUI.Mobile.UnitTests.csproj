@@ -25,5 +25,6 @@
   <ItemGroup>
     <ProjectReference Include="../../src/AwAUI.Platform/AwAUI.Platform.csproj" />
     <ProjectReference Include="../../src/Mobile/AwAUI.HarmonyOS/AwAUI.HarmonyOS.csproj" />
+    <ProjectReference Include="../../src/Mobile/AwAUI.HarmonyOS.App/AwAUI.HarmonyOS.App.csproj" />
   </ItemGroup>
 </Project>

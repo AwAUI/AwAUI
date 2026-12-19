@@ -21,10 +21,12 @@ internal static class Program
         if (Array.IndexOf(args, "--desktop-check") >= 0)
         {
             // 保留 AwAppBuilder 桌面组合根在裁剪图中的可达性（验证桌面后端代码可无警告裁剪）
+            // 显式触发平台检测（而不是等到 Run），让桌面平台创建路径进入裁剪图
+#pragma warning disable CS0618 // UsePlatformDetect 已是默认行为，这里只为保留可达性
             using var builder = AwAppBuilder.Create()
                 .UsePlatformDetect()
-                .UseSoftwareRenderer()
-                .UseDefaultTextEngine();
+                .UseSoftwareRenderer();
+#pragma warning restore CS0618
             return builder is not null ? 0 : 1;
         }
 

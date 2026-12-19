@@ -3,7 +3,7 @@
     <div class="card">
         <text class="badge">AwAUI __AWAUI_VERSION__ · WebAssembly</text>
         <text class="title">Hello from AwAUIBrowserApp</text>
-        <text class="hint">纯 C# 自绘 UI 渲染到 HTML5 Canvas（支持 WebGL GPU 与软件回退）。</text>
+        <text class="hint">Self-drawn C# UI rendered into an HTML5 canvas (WebGL2 with a software fallback).</text>
         <div class="actions">
             <Button Class="primary" @onclick="Increment">Clicked @Count time(s)</Button>
             <text class="status">@StatusText</text>

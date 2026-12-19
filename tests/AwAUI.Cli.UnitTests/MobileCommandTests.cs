@@ -66,9 +66,9 @@ public class MobileCommandTests
         Assert.Contains("<SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>", csprojText);
         Assert.Contains("<ApplicationId>com.acme.demoios</ApplicationId>", csprojText);
         Assert.Contains("<RootNamespace>DemoIos</RootNamespace>", csprojText);
-        Assert.Contains("Include=\"AwAUI\"", csprojText);
-        Assert.Contains("Include=\"AwAUI.iOS\"", csprojText);
-        Assert.Contains("Include=\"AwAUI.Rhi.Metal\"", csprojText);
+        Assert.Contains("Include=\"AwAUI.Markup\"", csprojText);
+        Assert.Contains("Include=\"AwAUI.iOS.App\"", csprojText);
+        Assert.DoesNotContain("Include=\"AwAUI.Rhi.Metal\"", csprojText);
 
         string plistText = File.ReadAllText(plist);
         Assert.Contains("<string>DemoIos</string>", plistText);
@@ -79,9 +79,10 @@ public class MobileCommandTests
 
         string programText = File.ReadAllText(program);
         Assert.Contains("namespace DemoIos;", programText);
-        Assert.Contains("IosApplication.Run", programText);
-        Assert.Contains("MetalRenderer.Create(preferGpu: true)", programText);
-        Assert.Contains("AwApp.CreateHost", programText);
+        // 平台、Metal 渲染器、字体与挂载都在 AwAUI.iOS.App 的 IosAppBuilder 里
+        Assert.Contains("IosAppBuilder.Create()", programText);
+        Assert.Contains(".Run(args, context => new MainPage(context.Platform, context.Renderer.Name))", programText);
+        Assert.DoesNotContain("MetalRenderer", programText);
 
         string mainPageText = File.ReadAllText(mainPage);
         Assert.Contains("namespace DemoIos;", mainPageText);
@@ -125,9 +126,9 @@ public class MobileCommandTests
         Assert.Contains("<SupportedOSPlatformVersion>26.0</SupportedOSPlatformVersion>", csprojText);
         Assert.Contains("<ApplicationId>com.acme.demoandroid</ApplicationId>", csprojText);
         Assert.Contains("<RootNamespace>DemoAndroid</RootNamespace>", csprojText);
-        Assert.Contains("Include=\"AwAUI\"", csprojText);
-        Assert.Contains("Include=\"AwAUI.Android\"", csprojText);
-        Assert.Contains("Include=\"AwAUI.Rhi.Gles\"", csprojText);
+        Assert.Contains("Include=\"AwAUI.Markup\"", csprojText);
+        Assert.Contains("Include=\"AwAUI.Android.App\"", csprojText);
+        Assert.DoesNotContain("Include=\"AwAUI.Rhi.Gles\"", csprojText);
 
         string manifestText = File.ReadAllText(manifest);
         Assert.Contains("package=\"com.acme.demoandroid\"", manifestText);
@@ -137,9 +138,10 @@ public class MobileCommandTests
 
         string activityText = File.ReadAllText(mainActivity);
         Assert.Contains("namespace DemoAndroid;", activityText);
-        Assert.Contains("AwAUIAndroidActivity", activityText);
-        Assert.Contains("GlesRenderer.Create(preferGpu: true)", activityText);
-        Assert.Contains("AwApp.CreateHost", activityText);
+        // 平台、OpenGL ES 渲染器、字体与挂载都在 AwAUI.Android.App 的 AwAUIActivity 里
+        Assert.Contains(": AwAUIActivity", activityText);
+        Assert.Contains("protected override Node CreateMainView(AppHostContext context)", activityText);
+        Assert.DoesNotContain("GlesRenderer", activityText);
         Assert.Contains("ConfigChanges.Orientation", activityText);
         Assert.Contains("ConfigChanges.ScreenSize", activityText);
         Assert.Contains("ConfigChanges.KeyboardHidden", activityText);

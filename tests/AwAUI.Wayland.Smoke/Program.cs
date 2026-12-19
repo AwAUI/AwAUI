@@ -39,8 +39,6 @@ internal static class Program
         bool passed = false;
 
         using var builder = AwAppBuilder.Create()
-            .UsePlatformDetect()
-            .UseDefaultTextEngine()
             .UseStyleSheet("root { background-color: transparent; }")
             .UseGpuRenderer()
             .UseWindow(options =>
@@ -135,7 +133,7 @@ internal static class Program
                 };
             });
 
-        int result = builder.Run(lyrics);
+        int result = builder.Run(Array.Empty<string>(), _ => lyrics);
         return result == 0 && (interactive || passed) ? 0 : 1;
     }
 

@@ -11,11 +11,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../AwAUICrossApp/AwAUICrossApp.csproj" />
-    <PackageReference Include="AwAUI.Browser" Version="__AWAUI_VERSION__" />
-    <PackageReference Include="AwAUI.Rhi.WebGL" Version="__AWAUI_VERSION__" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <EmbeddedResource Include="Fonts/NotoSans-Regular.ttf" LogicalName="NotoSans-Regular.ttf" />
+    <!-- 浏览器入口包：浏览器平台 + WebGL/软件渲染 + 默认字体 + BrowserAppBuilder -->
+    <PackageReference Include="AwAUI.Browser.App" Version="__AWAUI_VERSION__" />
   </ItemGroup>
 </Project>

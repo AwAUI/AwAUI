@@ -49,9 +49,7 @@ internal static class Program
         using var gtkPlatform = gtk ? new GtkPlatform() : null;
         using var builder = AwAppBuilder.Create();
         if (gtkPlatform is not null) builder.UsePlatform(gtkPlatform);
-        else builder.UsePlatformDetect();
-        builder.UseDefaultTextEngine()
-            .UseGpuRenderer(wpe && Array.IndexOf(args, "--software") < 0)
+        builder.UseGpuRenderer(wpe && Array.IndexOf(args, "--software") < 0)
             .UseStyleSheet("root { background-color: #152336; }")
             .UseWindow(options =>
             {
@@ -132,7 +130,7 @@ internal static class Program
                     if (e.Message == "ready") _ = CheckPage();
                 };
             });
-        int result = builder.Run(new Panel(controller, wpe ? "Native Wayland" : gtk ? "GTK" : "X11"));
+        int result = builder.Run(Array.Empty<string>(), _ => new Panel(controller, wpe ? "Native Wayland" : gtk ? "GTK" : "X11"));
         return result == 0 && passed ? 0 : 1;
     }
 

@@ -30,6 +30,8 @@ dotnet run
 
 A desktop app references one package, `AwAUI.Desktop.App` (plus `AwAUI.Markup` for `.awaui` files). It carries the Windows, macOS and Linux backends; each build keeps only the target platform (the `-r` runtime identifier, or the build machine's OS).
 
+The other platforms follow the same pattern: `AwAUI.Browser.App` (`BrowserAppBuilder`), `AwAUI.iOS.App` (`IosAppBuilder`), `AwAUI.Android.App` (`AwAUIActivity`) and `AwAUI.HarmonyOS.App` (`OhosAppBuilder`) each bundle the runtime, the platform backend and its default renderer. See [Getting started](docs/getting-started.md#3-其他平台).
+
 The whole composition root is one line. The platform, GPU rendering (with automatic software fallback), the text engine and the Fluent theme are all defaults; you only call a `Use*` method when you want something different:
 
 ```csharp

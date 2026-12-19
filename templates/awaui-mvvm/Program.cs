@@ -12,23 +12,13 @@ public static class Program
 
 public sealed class MvvmApp : Application
 {
-    public override void OnFrameworkInitializationCompleted()
+    // 主视图：桌面端放进主窗口，浏览器 / 移动端直接作为整个视图
+    protected override Node CreateMainView() => new MainPage();
+
+    // 只在桌面端生效；窗口默认居中
+    protected override void ConfigureMainWindow(WindowOptions options)
     {
-        switch (Lifetime)
-        {
-            case DesktopApplicationLifetime desktop:
-                desktop.MainWindow = new Window(new WindowOptions
-                {
-                    Title = "AwAUIMvvmApp",
-                    Size = new Size(980, 680),
-                })
-                {
-                    Content = new MainPage(),
-                };
-                break;
-            case SingleViewApplicationLifetime singleView:
-                singleView.MainView = new MainPage();
-                break;
-        }
+        options.Title = "AwAUIMvvmApp";
+        options.Size = new Size(980, 680);
     }
 }

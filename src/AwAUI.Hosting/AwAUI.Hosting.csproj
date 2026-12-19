@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    平台无关的启动层：各平台构建器共享的 AppBuilder<TSelf>（样式表、字体、主题默认值、宿主配置、单视图挂载）。
+    桌面 AwAppBuilder（AwAUI.Desktop）与浏览器 / iOS / Android / HarmonyOS 的入口包都继承它。
+    不引用任何平台后端与渲染器实现：渲染后端由各平台构建器创建。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <RootNamespace>AwAUI</RootNamespace>
+    <Description>AwAUI platform-neutral application builder shared by the desktop, browser and mobile entry packages.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../AwAUI.Css/AwAUI.Css.csproj" />
+    <ProjectReference Include="../AwAUI.Text/AwAUI.Text.csproj" />
+    <ProjectReference Include="../AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="../AwAUI.Themes.Fluent/AwAUI.Themes.Fluent.csproj" />
+  </ItemGroup>
+</Project>

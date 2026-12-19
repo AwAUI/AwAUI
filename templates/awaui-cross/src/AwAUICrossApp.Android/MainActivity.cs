@@ -1,17 +1,10 @@
-using System;
 using Android.App;
 using Android.Content.PM;
-using Android.OS;
 using AwAUI;
 using AwAUI.Android;
-using AwAUI.Graphics;
 using AwAUI.Platform;
-using AwAUI.Rhi.Gles;
-using AwAUI.Text;
-//#if (UseFluent)
-using AwAUI.Themes.Fluent;
-//#endif
 using AwAUI.UI;
+using Application = AwAUI.UI.Application;
 
 namespace AwAUICrossApp.Android;
 
@@ -26,32 +19,12 @@ namespace AwAUICrossApp.Android;
         | ConfigChanges.ScreenLayout
         | ConfigChanges.UiMode
         | ConfigChanges.FontScale)]
-public sealed class MainActivity : AwAUIAndroidActivity
+public sealed class MainActivity : AwAUIActivity
 {
-    protected override IDisposable? OnAttachPlatform(AndroidPlatform platform, Bundle? savedInstanceState)
-    {
-        RenderBackend renderer = GlesRenderer.Create(preferGpu: true);
-        platform.GetService<ISystemBarsService>()?.SetStatusBarStyle(SystemBarStyle.Default);
+    // OpenGL ES 渲染、系统字体与主题都是默认值
+    protected override Application CreateApplication(AppHostContext context) =>
+        new App("Android · " + context.Renderer.Name);
 
-        var textEngine = new DefaultTextEngine(new FontCollection { SystemFonts = SystemFonts.Default });
-        WindowImpl window = platform.CreateWindow(new WindowOptions { Title = "AwAUICrossApp" });
-
-        var lifetime = new SingleViewApplicationLifetime(window, platform, renderer, textEngine)
-        {
-//#if (UseFluent)
-            HostConfiguring = host => host.UseFluentTheme(),
-//#endif
-        };
-        IDisposable session = lifetime.Attach(new App("Android · " + renderer.Name), Array.Empty<string>());
-        return new CompositeDisposable(session, renderer);
-    }
-
-    sealed class CompositeDisposable(IDisposable session, RenderBackend renderer) : IDisposable
-    {
-        public void Dispose()
-        {
-            session.Dispose();
-            renderer.Dispose();
-        }
-    }
+    protected override void Configure(AndroidAppBuilder builder) =>
+        builder.ConfigurePlatform(platform => platform.GetService<ISystemBarsService>()?.SetStatusBarStyle(SystemBarStyle.Default));
 }
