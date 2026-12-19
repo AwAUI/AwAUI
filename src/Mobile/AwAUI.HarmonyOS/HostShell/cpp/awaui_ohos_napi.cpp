@@ -149,8 +149,9 @@ struct OhosAccessibilityNativeNodeInfo {
     uint32_t flags;
 };
 
-// 应用入口（由用户 NativeAOT 程序导出，内部创建 OhosPlatform 并调用 OhosNativeHost.Attach）
-void awaui_ohos_app_init(int32_t width, int32_t height, double density, OhosHostCallbacks* callbacks);
+// 应用入口（由用户 NativeAOT 程序导出，通常为一行 OhosAppBuilder.Create()...Init(width, height, density, callbacks)）；
+// 返回 0 表示成功，失败时下次创建 Surface 重试
+int32_t awaui_ohos_app_init(int32_t width, int32_t height, double density, OhosHostCallbacks* callbacks);
 
 // AwAUI.HarmonyOS 内置导出函数 (OhosNativeExports.cs)
 void awaui_ohos_surface_created(void* ohNativeWindow, int32_t pixelWidth, int32_t pixelHeight, double density);
@@ -232,6 +233,9 @@ uint8_t awaui_ohos_notification_dismissed(int32_t nativeId, int32_t reason);
 
 // AwAUI.HarmonyOS 原生消息框结果导出 (OhosDialogExports.cs)：buttonIndex 为按钮下标，-1 表示被关闭
 uint8_t awaui_ohos_message_box_result(int32_t requestId, int32_t buttonIndex);
+
+// AwAUI.HarmonyOS 剪贴板读取结果导出 (OhosHostCallbacks.cs)：回应 RequestClipboardText，hasText 为 0 表示没有文本或读取失败
+uint8_t awaui_ohos_clipboard_text_result(const char* utf8, int32_t byteLength, uint8_t hasText);
 }
 
 namespace {
@@ -1134,9 +1138,9 @@ void OnSurfaceCreatedCB(OH_NativeXComponent* component, void* window) {
     uint64_t width = 0;
     uint64_t height = 0;
     OH_NativeXComponent_GetXComponentSize(component, window, &width, &height);
-    if (!g_initialized) {
+    if (!g_initialized &&
+        awaui_ohos_app_init(static_cast<int32_t>(width), static_cast<int32_t>(height), g_density, &g_callbacks) == 0) {
         g_initialized = true;
-        awaui_ohos_app_init(static_cast<int32_t>(width), static_cast<int32_t>(height), g_density, &g_callbacks);
         if (g_hasDeviceType) {
             awaui_ohos_device_type(g_deviceType);
         }
@@ -2178,6 +2182,21 @@ napi_value OnTrayMenuItemClicked(napi_env env, napi_callback_info info) {
     return result;
 }
 
+// onClipboardText(text: string | null): boolean —— 回应 getClipboard；非字符串（null / undefined）表示没有文本
+napi_value OnClipboardText(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    napi_valuetype type = napi_undefined;
+    bool hasText = argc >= 1 && napi_typeof(env, args[0], &type) == napi_ok && type == napi_string;
+    std::string text = hasText ? ReadUtf8(env, args[0]) : std::string();
+    uint8_t handled = awaui_ohos_clipboard_text_result(
+        text.empty() ? nullptr : text.c_str(), static_cast<int32_t>(text.size()), hasText ? 1 : 0);
+    napi_value result = nullptr;
+    napi_get_boolean(env, handled != 0, &result);
+    return result;
+}
+
 // onMessageBoxResult(requestId: number, buttonIndex: number): boolean
 napi_value OnMessageBoxResult(napi_env env, napi_callback_info info) {
     size_t argc = 2;
@@ -2268,6 +2287,7 @@ napi_value Init(napi_env env, napi_value exports) {
         { "onNotificationActivated", nullptr, OnNotificationActivated, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "onNotificationDismissed", nullptr, OnNotificationDismissed, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "onMessageBoxResult", nullptr, OnMessageBoxResult, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onClipboardText", nullptr, OnClipboardText, nullptr, nullptr, nullptr, napi_default, nullptr },
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

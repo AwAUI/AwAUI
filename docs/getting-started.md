@@ -112,10 +112,10 @@ public sealed class MainActivity : AwAUIActivity
     protected override void Configure(AndroidAppBuilder builder) => builder.UseStyleSheet(MainPage.Styles);
 }
 
-// HarmonyOS（ArkTS XComponent 宿主调用这个导出函数）
+// HarmonyOS（ArkTS XComponent 宿主调用这个导出函数；callbacks 是宿主回调表，消息框、剪贴板、分享等服务经它调用 ArkTS）
 [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_app_init", CallConvs = new[] { typeof(CallConvCdecl) })]
-public static int Init(int width, int height, double density, delegate* unmanaged[Cdecl]<void> wakeup) =>
-    OhosAppBuilder.Create().Init(width, height, density, wakeup, context => new MainPage((OhosPlatform)context.Platform));
+public static int Init(int width, int height, double density, OhosHostCallbacks* callbacks) =>
+    OhosAppBuilder.Create().Init(width, height, density, callbacks, context => new MainPage((OhosPlatform)context.Platform));
 ```
 
 跨端共享同一个 `Application` 时，各端分别用 `RunApplicationAsync(new App(), args)`（浏览器）、`RunApplication(context => new App(), args)`（iOS）、重写 `CreateApplication`（Android）或 `InitApplication(…)`（HarmonyOS）。`awaui-cross` 模板就是这样组织的。

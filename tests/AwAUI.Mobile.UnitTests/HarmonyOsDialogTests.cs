@@ -126,15 +126,18 @@ public class HarmonyOsDialogTests
         Assert.Equal(MessageBoxResult.Cancel, await task);
     }
 
-    [Fact]
-    public void HostShell_napi_and_arkts_implement_the_message_box_contract()
+    // HostShell 与 awaui-harmony-app 模板的 App/（同一份代码）都必须实现消息框契约
+    [Theory]
+    [InlineData("src/Mobile/AwAUI.HarmonyOS/HostShell/cpp/awaui_ohos_napi.cpp", "src/Mobile/AwAUI.HarmonyOS/HostShell/ets/EntryAbility.ets")]
+    [InlineData("templates/awaui-harmony-app/App/entry/src/main/cpp/awaui_ohos_napi.cpp", "templates/awaui-harmony-app/App/entry/src/main/ets/entryability/EntryAbility.ets")]
+    public void Host_napi_and_arkts_implement_the_message_box_contract(string cppPath, string etsPath)
     {
         var export = typeof(OhosDialogExports).GetMethod(nameof(OhosDialogExports.MessageBoxClosed))!;
         string entryPoint = export.GetCustomAttribute<UnmanagedCallersOnlyAttribute>()!.EntryPoint!;
         Assert.Equal("awaui_ohos_message_box_result", entryPoint);
 
-        string hostShell = Path.Combine(FindRepoRoot(), "src", "Mobile", "AwAUI.HarmonyOS", "HostShell");
-        string cpp = File.ReadAllText(Path.Combine(hostShell, "cpp", "awaui_ohos_napi.cpp"));
+        string root = FindRepoRoot();
+        string cpp = File.ReadAllText(Path.Combine(root, cppPath));
         Assert.Contains($"uint8_t {entryPoint}(int32_t requestId, int32_t buttonIndex);", cpp);
         Assert.Contains("uint8_t (*ShowMessageBox)(const char* jsonUtf8, int32_t jsonLen);", cpp);
         Assert.Contains("void (*DismissMessageBox)(int32_t requestId);", cpp);
@@ -146,7 +149,7 @@ public class HarmonyOsDialogTests
         Assert.Contains("\"dismissMessageBox\"", cpp);
         Assert.Contains("{ \"onMessageBoxResult\", nullptr, OnMessageBoxResult,", cpp);
 
-        string ets = File.ReadAllText(Path.Combine(hostShell, "ets", "EntryAbility.ets"));
+        string ets = File.ReadAllText(Path.Combine(root, etsPath));
         Assert.Contains("showMessageBox: (json: string): boolean =>", ets);
         Assert.Contains("dismissMessageBox: (_requestId: number) =>", ets);
         Assert.Contains("awaui.onMessageBoxResult(requestId, response.index)", ets);

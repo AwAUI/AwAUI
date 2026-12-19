@@ -325,7 +325,8 @@ export default class EntryAbility extends UIAbility {
           this.dismissSubscriber = subscriber;
           commonEventManager.subscribe(subscriber, (err, data) => {
             if (err) return;
-            const nativeId = data.parameters?.[NOTIFICATION_PARAM_NATIVE_ID];
+            const params: Record<string, Object> | undefined = data.parameters;
+            const nativeId: Object | undefined = params ? params[NOTIFICATION_PARAM_NATIVE_ID] : undefined;
             if (typeof nativeId === 'number') {
               awaui.onNotificationDismissed(nativeId, DISMISS_REASON_USER);
             }
@@ -730,12 +731,16 @@ export default class EntryAbility extends UIAbility {
         }
       },
       getClipboard: () => {
+        // 结果必须经 onClipboardText 回传（没有文本或读取失败时传 null），否则 C# 侧等待超时后按 null 处理
         try {
-          pasteboard.getSystemPasteboard().getData().then((_data: pasteboard.PasteData) => {
-            // 应用侧可按需通过自定义 NAPI 回调把 _data.getPrimaryText() 传回 OhosHostBridge
+          pasteboard.getSystemPasteboard().getData().then((data: pasteboard.PasteData) => {
+            const hasText = data.getRecordCount() > 0 && data.hasType(pasteboard.MIMETYPE_TEXT_PLAIN);
+            awaui.onClipboardText(hasText ? data.getPrimaryText() : null);
           }).catch(() => {
+            awaui.onClipboardText(null);
           });
         } catch {
+          awaui.onClipboardText(null);
         }
       },
       launchUri: (uri: string) => {
@@ -1234,12 +1239,10 @@ export default class EntryAbility extends UIAbility {
             }
           });
 
-          // 窗口关闭拦截（API 15+ onWindowWillClose）
-          mainWin.on('windowWillClose', () => {
+          // 窗口关闭拦截（API 15+ windowWillClose）：Promise 解析为 true 时阻止关闭，false 时由系统继续关闭窗口
+          mainWin.on('windowWillClose', (): Promise<boolean> => {
             const cancelled: boolean = awaui.notifyCloseRequested();
-            if (!cancelled) {
-              this.context.terminateSelf();
-            }
+            return Promise.resolve(cancelled);
           });
 
           // PC/2-in-1 自由窗口右上角三键避让矩形

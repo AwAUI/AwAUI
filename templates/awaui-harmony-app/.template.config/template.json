@@ -8,6 +8,13 @@
   "shortName": [ "awaui-harmony-app", "awaui-harmony" ],
   "sourceName": "AwAUIHarmonyApp",
   "preferNameDirectory": true,
+  "sources": [
+    {
+      "modifiers": [
+        { "copyOnly": [ "App/entry/src/main/cpp/*.cpp", "**/*.png" ] }
+      ]
+    }
+  ],
   "tags": {
     "language": "C#",
     "type": "project"
