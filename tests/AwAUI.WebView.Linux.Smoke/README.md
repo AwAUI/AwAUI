@@ -6,7 +6,7 @@
 
 - 原生 Wayland 使用 WPE WebKit 2.0。安装包含 `libWPEWebKit-2.0.so.1`、WPEPlatform、headless 支持、辅助进程和 injected bundle 的运行时。本测试使用 WPE WebKit 2.54.5。仅有旧版 WPEBackend 或 WebKitGTK 时无法使用此路径。
 - GTK 4 使用 WebKitGTK 6.0。X11 使用 GTK 3 和 WebKitGTK 4.1。用独立进程测试各端口，避免同名 GType 冲突。
-- `UseWebView()` 保留默认的 Wayland 会话 GTK 偏好。应用可通过 `AWAUI_LINUX_BACKEND=wayland` 显式选择原生宿主，也可调用 `builder.UseWebView(web => web.PreferGtkHostOnWayland = false)` 配合 `UsePlatformDetect()`。如应用主动调用了 `UsePlatform(new GtkPlatform())`，应先取消该强制选择。
+- `UseWebView()` 保留默认的 Wayland 会话 GTK 偏好。应用可通过 `AWAUI_LINUX_BACKEND=wayland` 显式选择原生宿主，也可调用 `builder.UseWebView(web => web.PreferGtkHostOnWayland = false)`，保留构建器默认的平台检测。如应用主动调用了 `UsePlatform(new GtkPlatform())`，应先取消该强制选择。
 
 `AWAUI_RENDERER` 选择 AwAUI 窗口的渲染器。WPE 在单独的 Wayland 子表面呈现网页，优先复用可导入的 DMA-BUF，必要时使用共享内存。主窗口采用 Vulkan 时不要求 WebKit 也使用 Vulkan。原生宿主支持独立的临时网络会话，目前不提供内嵌开发者工具。
 

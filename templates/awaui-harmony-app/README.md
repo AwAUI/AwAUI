@@ -58,7 +58,7 @@ awaui harmony build -c Debug --hap
 ```
 
 - 应用内面板：停靠在应用视图里（竖屏在底部，横屏在右侧），点右下角按钮或三指同时轻触开关。
-- 远程检查：`UseRemoteDevTools()` 在设备回环地址监听端口 9230。电脑上运行 `hdc fport tcp:9230 tcp:9230`，再连接 `ws://127.0.0.1:9230/devtools`。
+- 远程检查：`UseRemoteDevTools()` 在设备回环地址监听端口 9230。电脑上运行 `hdc fport tcp:9230 tcp:9230`，再连接 `ws://127.0.0.1:9230/devtools`。电脑端可以用 AwAUI 仓库中的 `samples/_tools/RemoteDevTools` 连接，自己的工具可调用 `RemoteDevToolsSession.ConnectAsync(...)`。
 <!--#endif-->
 
 ### 使用 `dotnet new` 创建同类项目

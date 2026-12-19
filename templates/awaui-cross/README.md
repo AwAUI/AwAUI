@@ -82,4 +82,7 @@ dotnet test tests/AwAUICrossApp.Tests/AwAUICrossApp.Tests.csproj
 <!--#if (Harmony)-->
   - 鸿蒙：`hdc fport tcp:9230 tcp:9230`；`awaui harmony build` 默认 Release，调试 DevTools 时加 `-c Debug`。
 <!--#endif-->
+<!--#if (Ios || Android || Harmony)-->
+  - 电脑端可以用 AwAUI 仓库中的 `samples/_tools/RemoteDevTools` 连接，自己的工具可调用 `RemoteDevToolsSession.ConnectAsync(...)`。
+<!--#endif-->
 <!--#endif-->
