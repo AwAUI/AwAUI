@@ -22,7 +22,7 @@ public unsafe class MobileDevToolsTests
         try
         {
             // 1080×2340 @3x = 360×780 逻辑像素的竖屏手机
-            int result = OhosAppBuilder.Create().UseSoftwareRenderer().UseDevToolsPanel().Init<ProbeRoot>(1080, 2340, 3.0, null);
+            int result = OhosAppBuilder.Create().UseSoftwareRenderer().UseDevToolsPanel().Init<ProbeRoot>(1080, 2340, 3.0, (delegate* unmanaged[Cdecl]<void>)null);
             Assert.True(result == 0, OhosAppBuilder.LastInitError?.ToString());
 
             var host = CurrentHost();
@@ -48,7 +48,7 @@ public unsafe class MobileDevToolsTests
     {
         try
         {
-            int result = OhosAppBuilder.Create().UseSoftwareRenderer().UseRemoteDevTools(port: 0).Init<ProbeRoot>(800, 600, 2.0, null);
+            int result = OhosAppBuilder.Create().UseSoftwareRenderer().UseRemoteDevTools(port: 0).Init<ProbeRoot>(800, 600, 2.0, (delegate* unmanaged[Cdecl]<void>)null);
             Assert.True(result == 0, OhosAppBuilder.LastInitError?.ToString());
 
             var devTools = CurrentHost().DevTools;
@@ -77,7 +77,7 @@ public unsafe class MobileDevToolsTests
         try
         {
             int port = ((IPEndPoint)blocker.LocalEndpoint).Port;
-            int result = OhosAppBuilder.Create().UseSoftwareRenderer().UseRemoteDevTools(port).Init<ProbeRoot>(800, 600, 2.0, null);
+            int result = OhosAppBuilder.Create().UseSoftwareRenderer().UseRemoteDevTools(port).Init<ProbeRoot>(800, 600, 2.0, (delegate* unmanaged[Cdecl]<void>)null);
 
             Assert.True(result == 0, OhosAppBuilder.LastInitError?.ToString());
             var devTools = CurrentHost().DevTools;
@@ -99,7 +99,7 @@ public unsafe class MobileDevToolsTests
             int result = OhosAppBuilder.Create().UseSoftwareRenderer()
                 .UseRemoteDevTools(port: 0)
                 .UseDevToolsPanel()
-                .Init<ProbeRoot>(1080, 2340, 3.0, null);
+                .Init<ProbeRoot>(1080, 2340, 3.0, (delegate* unmanaged[Cdecl]<void>)null);
             Assert.True(result == 0, OhosAppBuilder.LastInitError?.ToString());
 
             var host = CurrentHost();
@@ -117,11 +117,11 @@ public unsafe class MobileDevToolsTests
     {
         try
         {
-            Assert.Equal(0, OhosAppBuilder.Create().UseSoftwareRenderer().UseRemoteDevTools(port: 0).Init<ProbeRoot>(800, 600, 2.0, null));
+            Assert.Equal(0, OhosAppBuilder.Create().UseSoftwareRenderer().UseRemoteDevTools(port: 0).Init<ProbeRoot>(800, 600, 2.0, (delegate* unmanaged[Cdecl]<void>)null));
             int port = CurrentHost().DevTools!.WebSocketEndpoint!.Port;
 
             // 宿主重建 Surface 时再次初始化：上一次的监听先释放，同一个固定端口可以重新绑定
-            Assert.Equal(0, OhosAppBuilder.Create().UseSoftwareRenderer().UseRemoteDevTools(port).Init<ProbeRoot>(800, 600, 2.0, null));
+            Assert.Equal(0, OhosAppBuilder.Create().UseSoftwareRenderer().UseRemoteDevTools(port).Init<ProbeRoot>(800, 600, 2.0, (delegate* unmanaged[Cdecl]<void>)null));
             Assert.Equal(port, CurrentHost().DevTools!.WebSocketEndpoint?.Port);
         }
         finally
