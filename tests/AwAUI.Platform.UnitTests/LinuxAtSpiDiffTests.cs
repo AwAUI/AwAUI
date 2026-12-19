@@ -122,13 +122,28 @@ public class LinuxAtSpiDiffTests
                 text: new AccessibilityTextSnapshot { Value = "abd", SelectionFocus = 3 }));
 
         var events = LinuxAtSpiDiff.Compute(before, after);
-        var changed = Single<LinuxAtSpiTextChangedEvent>(events);
-        Assert.Equal("edit", changed.NodeId);
-        Assert.Equal(2, changed.Index);
-        Assert.Equal("abd", changed.Value);
+        // "abc" → "abd"：先删除 "c"，再插入 "d"，都在偏移 2
+        var changes = events.OfType<LinuxAtSpiTextChangedEvent>().ToList();
+        Assert.Equal(2, changes.Count);
+        Assert.Equal(new LinuxAtSpiTextChangedEvent("edit", false, 2, "c"), changes[0]);
+        Assert.Equal(new LinuxAtSpiTextChangedEvent("edit", true, 2, "d"), changes[1]);
 
         var caret = Single<LinuxAtSpiTextCaretMovedEvent>(events);
         Assert.Equal(3, caret.Index);
+    }
+
+    [Theory]
+    [InlineData("hello", "hello world", 5, "", " world")]   // 末尾插入
+    [InlineData("hello world", "hello", 5, " world", "")]   // 末尾删除
+    [InlineData("abcdef", "abXYef", 2, "cd", "XY")]         // 中间替换
+    [InlineData("aaa", "aa", 2, "a", "")]                   // 重复字符：前缀优先，后缀不与前缀重叠
+    [InlineData("", "new", 0, "", "new")]
+    [InlineData("x\U0001F600y", "x\U0001F601y", 1, "\U0001F600", "\U0001F601")] // 只差低代理：整个代理对都算改动
+    [InlineData("x\U0001F600", "x\U00010600", 1, "\U0001F600", "\U00010600")]   // 低代理相同、高代理不同
+    public void Text_edit_is_the_replaced_span_between_common_prefix_and_suffix(
+        string before, string after, int start, string removed, string inserted)
+    {
+        Assert.Equal((start, removed, inserted), LinuxAtSpiDiff.TextEdit(before, after));
     }
 
     [Fact]
@@ -198,8 +213,10 @@ public class LinuxAtSpiDiffTests
 
         var caret = Body(LinuxAtSpiSignals.Build(new LinuxAtSpiTextCaretMovedEvent("t", 4), "root", ":1.5"));
         Assert.Equal(4, caret.Detail1);
-        var text = Body(LinuxAtSpiSignals.Build(new LinuxAtSpiTextChangedEvent("t", 2, "abc"), "root", ":1.5"));
-        Assert.Equal((2, "abc"), (text.Detail1, text.Any.AsString()));
+        var inserted = Body(LinuxAtSpiSignals.Build(new LinuxAtSpiTextChangedEvent("t", true, 2, "abc"), "root", ":1.5"));
+        Assert.Equal(("insert", 2, 3, "abc"), (inserted.Minor, inserted.Detail1, inserted.Detail2, inserted.Any.AsString()));
+        var deleted = Body(LinuxAtSpiSignals.Build(new LinuxAtSpiTextChangedEvent("t", false, 0, "xy"), "root", ":1.5"));
+        Assert.Equal(("delete", 0, 2, "xy"), (deleted.Minor, deleted.Detail1, deleted.Detail2, deleted.Any.AsString()));
         var prop = Body(LinuxAtSpiSignals.Build(new LinuxAtSpiPropertyChangedEvent("t", "accessible-name", "N"), "root", ":1.5"));
         Assert.Equal(("accessible-name", "N"), (prop.Minor, prop.Any.AsString()));
         var announce = Body(LinuxAtSpiSignals.Build(new LinuxAtSpiAnnouncementEvent("t", "Hi", AccessibilityPoliteness.Polite), "root", ":1.5"));

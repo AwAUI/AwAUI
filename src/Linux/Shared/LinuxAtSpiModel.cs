@@ -673,7 +673,8 @@ internal sealed record class LinuxAtSpiChildrenChangedEvent(string NodeId, strin
 internal sealed record class LinuxAtSpiPropertyChangedEvent(string NodeId, string Property, string Value)
     : LinuxAtSpiEvent(NodeId);
 
-internal sealed record class LinuxAtSpiTextChangedEvent(string NodeId, int Index, string Value)
+/// <summary>文本插入（<see cref="Inserted"/> 为 true）或删除：从 <see cref="Index"/>（UTF-16 偏移）起的 <see cref="Text"/>。</summary>
+internal sealed record class LinuxAtSpiTextChangedEvent(string NodeId, bool Inserted, int Index, string Text)
     : LinuxAtSpiEvent(NodeId);
 
 internal sealed record class LinuxAtSpiTextCaretMovedEvent(string NodeId, int Index)
@@ -796,10 +797,10 @@ internal static class LinuxAtSpiDiff
         string newText = after.Text.Value;
         if (!string.Equals(oldText, newText, StringComparison.Ordinal))
         {
-            int offset = 0;
-            int common = Math.Min(oldText.Length, newText.Length);
-            while (offset < common && oldText[offset] == newText[offset]) offset++;
-            events.Add(new LinuxAtSpiTextChangedEvent(after.Id, offset, newText));
+            // 屏幕阅读器按 insert / delete 播报改动的那一段：先删除旧片段，再插入新片段
+            var (start, removed, inserted) = TextEdit(oldText, newText);
+            if (removed.Length > 0) events.Add(new LinuxAtSpiTextChangedEvent(after.Id, false, start, removed));
+            if (inserted.Length > 0) events.Add(new LinuxAtSpiTextChangedEvent(after.Id, true, start, inserted));
         }
         int oldCaret = CaretOffset(before.Text);
         int newCaret = CaretOffset(after.Text);
@@ -819,6 +820,28 @@ internal static class LinuxAtSpiDiff
         if (text.Length == 0) text = LinuxAtSpiMapping.TextValue(after);
         if (text.Length == 0) return;
         events.Add(new LinuxAtSpiAnnouncementEvent(after.Id, text, after.LiveRegion));
+    }
+
+    /// <summary>
+    /// 新旧文本之间被替换的一段：去掉公共前缀与公共后缀（两者不重叠），且不在代理对中间切开。
+    /// </summary>
+    internal static (int Start, string Removed, string Inserted) TextEdit(string oldText, string newText)
+    {
+        int prefix = 0;
+        int maxPrefix = Math.Min(oldText.Length, newText.Length);
+        while (prefix < maxPrefix && oldText[prefix] == newText[prefix]) prefix++;
+        // 公共前缀以高代理结尾：两边的低代理不同，整个代理对都属于改动
+        if (prefix > 0 && char.IsHighSurrogate(oldText[prefix - 1])) prefix--;
+
+        int suffix = 0;
+        int maxSuffix = maxPrefix - prefix;
+        while (suffix < maxSuffix && oldText[oldText.Length - 1 - suffix] == newText[newText.Length - 1 - suffix]) suffix++;
+        // 公共后缀以低代理开头：两边的高代理不同，同理把它划进改动
+        if (suffix > 0 && char.IsLowSurrogate(oldText[oldText.Length - suffix])) suffix--;
+
+        return (prefix,
+            oldText.Substring(prefix, oldText.Length - suffix - prefix),
+            newText.Substring(prefix, newText.Length - suffix - prefix));
     }
 
     static int CaretOffset(AccessibilityTextSnapshot? text) =>
@@ -856,8 +879,8 @@ internal static class LinuxAtSpiSignals
                     LinuxDBusValue.ObjectPath(LinuxAtSpiPaths.ForNode(children.ChildId, rootId))))),
             LinuxAtSpiPropertyChangedEvent prop => Object(path, "PropertyChange", prop.Property, 0, 0,
                 LinuxDBusValue.Variant(LinuxDBusValue.String(prop.Value))),
-            LinuxAtSpiTextChangedEvent text => Object(path, "TextChanged", "update", text.Index, 0,
-                LinuxDBusValue.Variant(LinuxDBusValue.String(text.Value))),
+            LinuxAtSpiTextChangedEvent text => Object(path, "TextChanged", text.Inserted ? "insert" : "delete",
+                text.Index, text.Text.Length, LinuxDBusValue.Variant(LinuxDBusValue.String(text.Text))),
             LinuxAtSpiTextCaretMovedEvent caret => Object(path, "TextCaretMoved", "", caret.Index, 0,
                 LinuxDBusValue.Variant(LinuxDBusValue.Int32(0))),
             LinuxAtSpiAnnouncementEvent announce => Object(path, "Announcement",
