@@ -19,6 +19,9 @@ internal static class LinuxAtSpiPaths
 {
     public const string Prefix = "/org/a11y/atspi/accessible/";
     public const string Root = "/org/a11y/atspi/accessible/root";
+
+    /// <summary>org.a11y.atspi.Cache 的固定对象路径（libatspi 发现应用后立即调用其 GetItems）。</summary>
+    public const string Cache = "/org/a11y/atspi/cache";
     const char NodeMarker = 'n';
 
     /// <summary>根节点用 <see cref="Root"/>，其余节点用带 <c>n</c> 前缀的编码路径。</summary>
@@ -330,6 +333,7 @@ internal static class LinuxAtSpiInterfaces
     public const string Value = "org.a11y.atspi.Value";
     public const string Text = "org.a11y.atspi.Text";
     public const string EditableText = "org.a11y.atspi.EditableText";
+    public const string Cache = "org.a11y.atspi.Cache";
     public const string Properties = "org.freedesktop.DBus.Properties";
     public const string Introspectable = "org.freedesktop.DBus.Introspectable";
     public const string Peer = "org.freedesktop.DBus.Peer";

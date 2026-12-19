@@ -175,6 +175,16 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
         {
             string iface = call.Interface ?? "";
             string member = call.Member ?? "";
+            if (LinuxAtSpiCache.IsCachePath(call.Path))
+            {
+                // libatspi 发现应用后立即取 Cache.GetItems；回空数组，客户端按需实时查询
+                var reply = LinuxAtSpiCache.Handle(call, _machineId);
+                if (reply.Type == LinuxDBusMessageType.Error)
+                    SafeError(call, reply.ErrorName ?? "org.freedesktop.DBus.Error.Failed", reply.Body.Count > 0 ? reply.Body[0].AsString() : "");
+                else
+                    SafeReply(call, ToArray(reply.Body));
+                return;
+            }
             if (iface == LinuxAtSpiInterfaces.Properties)
             {
                 HandleProperties(call);
@@ -300,6 +310,14 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
         LinuxAtSpiIntrospection.EnsureReplySignature(call.Interface, call.Member,
             LinuxAtSpiIntrospection.BodySignature(body));
         try { _bus.Reply(call, body); } catch { }
+    }
+
+    static LinuxDBusValue[] ToArray(IReadOnlyList<LinuxDBusValue> items)
+    {
+        if (items is LinuxDBusValue[] array) return array;
+        var result = new LinuxDBusValue[items.Count];
+        for (int i = 0; i < items.Count; i++) result[i] = items[i];
+        return result;
     }
 
     void SafeError(LinuxDBusMessage call, string name, string text)

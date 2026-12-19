@@ -25,6 +25,22 @@ public class WaylandAccessibilityParityTests
     }
 
     [Fact]
+    public void Cache_path_answers_get_items_with_an_empty_cache_like_the_x11_bridge()
+    {
+        // libatspi 发现应用时立即调用 Cache.GetItems；以前这里是 UnknownObject，客户端会打印 GetItems 错误警告
+        using var bridge = CreateBridge(scale: 1.0);
+        var reply = bridge.HandleDBusCall(Call(LinuxAtSpiPaths.Cache, LinuxAtSpiInterfaces.Cache, "GetItems"));
+        Assert.Equal(LinuxDBusMessageType.MethodReturn, reply.Type);
+        Assert.Equal("a" + LinuxAtSpiIntrospection.CacheItemSignature, LinuxDBusSignature.Of(reply.Body));
+        Assert.Empty(reply.Body[0].Items);
+
+        var introspect = bridge.HandleDBusCall(Call(LinuxAtSpiPaths.Cache, LinuxAtSpiInterfaces.Introspectable, "Introspect"));
+        Assert.Equal(LinuxAtSpiIntrospection.CacheXml, introspect.Body[0].AsString());
+        var role = bridge.HandleDBusCall(Call(LinuxAtSpiPaths.Cache, LinuxAtSpiInterfaces.Accessible, "GetRole"));
+        Assert.Equal("org.freedesktop.DBus.Error.UnknownInterface", role.ErrorName);
+    }
+
+    [Fact]
     public void Every_advertised_method_is_handled_with_the_advertised_reply_signature()
     {
         using var bridge = CreateBridge(scale: 1.0);
