@@ -58,8 +58,12 @@ public class CalendarTests
         Assert.Equal(Role.Row, weekdayRow.Role);
         var weekdays = h.FindAll(e => A(e, "data-slot") == "calendar-weekday");
         Assert.Equal(7, weekdays.Count);
-        Assert.Equal("Su", weekdays[0].TextContent);
-        Assert.Equal("Sa", weekdays[6].TextContent);
+        // 星期的最短名称取自文化数据，各平台不同：ICU（Linux / macOS）为两个字母（"Su"、"lu"），
+        // Windows 为单个字母（"S"、"L"）。断言它来自所给的文化，并且一周从该文化的第一天开始。
+        var shortest = new CultureInfo("en-US").DateTimeFormat.ShortestDayNames;
+        Assert.Equal(shortest[(int)DayOfWeek.Sunday], weekdays[0].TextContent);
+        Assert.Equal(shortest[(int)DayOfWeek.Saturday], weekdays[6].TextContent);
+        Assert.Equal("Sunday", A(weekdays[0], "aria-label"));
 
         // January 2026 starts on Thursday, so the grid begins on December 28 and shows 35 cells.
         var days = h.FindAll(e => A(e, "data-slot") == "calendar-day");
@@ -324,9 +328,12 @@ public class CalendarTests
 
         // French weeks start on Monday.
         var weekdays = h.FindAll(e => A(e, "data-slot") == "calendar-weekday");
-        Assert.Equal("lu", weekdays[0].TextContent);
-        Assert.Equal("di", weekdays[6].TextContent);
+        // 星期的最短名称取自文化数据，各平台不同：ICU（Linux / macOS）为两个字母（"Su"、"lu"），
+        // Windows 为单个字母（"S"、"L"）。断言它来自所给的文化，并且一周从该文化的第一天开始。
+        Assert.Equal(culture.DateTimeFormat.ShortestDayNames[(int)DayOfWeek.Monday], weekdays[0].TextContent);
+        Assert.Equal(culture.DateTimeFormat.ShortestDayNames[(int)DayOfWeek.Sunday], weekdays[6].TextContent);
         Assert.Equal("lundi", A(weekdays[0], "aria-label"));
+        Assert.Equal("dimanche", A(weekdays[6], "aria-label"));
 
         Assert.Equal("janvier 2026", Slot(h, "calendar-caption")!.TextContent);
         Assert.Contains("15 janvier 2026", A(Day(h, "15/01/2026"), "aria-label"));

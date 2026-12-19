@@ -242,8 +242,12 @@ public class DatePickerTests
 
         Assert.Equal("janvier 2026", Slot(h, "calendar-caption")!.TextContent);
         var weekdays = h.FindAll(e => A(e, "data-slot") == "calendar-weekday");
-        Assert.Equal("lu", weekdays[0].TextContent);
-        Assert.Equal("di", weekdays[6].TextContent);
+        // 星期的最短名称取自文化数据，各平台不同：ICU（Linux / macOS）为两个字母（"Su"、"lu"），
+        // Windows 为单个字母（"S"、"L"）。断言它来自所给的文化，并且一周从该文化的第一天开始。
+        var shortest = new CultureInfo("fr-FR").DateTimeFormat.ShortestDayNames;
+        Assert.Equal(shortest[(int)DayOfWeek.Monday], weekdays[0].TextContent);
+        Assert.Equal(shortest[(int)DayOfWeek.Sunday], weekdays[6].TextContent);
+        Assert.Equal("lundi", A(weekdays[0], "aria-label"));
     }
 
     // ------------------------------------------------------------ range mode
