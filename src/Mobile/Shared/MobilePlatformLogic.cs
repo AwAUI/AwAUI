@@ -423,8 +423,9 @@ public static class MobileAccessibilityMapping
 }
 
 /// <summary>
-/// 移动端原生消息框的按钮布局（iOS UIAlertController 与 Android AlertDialog 共用，纯逻辑）。
+/// 移动端原生消息框的按钮布局（iOS UIAlertController、Android AlertDialog 与 HarmonyOS showDialog 共用，纯逻辑）。
 /// 确认按钮在前；自定义文字优先，否则用传入的系统默认文字；YesNoCancel 的第三个按钮固定为取消。
+/// HarmonyOS 的确认按钮在最右，用 <see cref="ButtonsConfirmLast"/>。
 /// </summary>
 public static class MobileDialogLayout
 {
@@ -446,6 +447,19 @@ public static class MobileDialogLayout
                 new[] { MessageBoxResult.Yes, MessageBoxResult.No, MessageBoxResult.Cancel }, 2),
             _ => (new[] { confirmText ?? ok }, new[] { MessageBoxResult.Ok }, -1),
         };
+    }
+
+    /// <summary>
+    /// 确认按钮放在最后的布局（HarmonyOS 弹窗习惯：取消 / 否在左，确认在右）：<see cref="Buttons"/> 的逆序，取消下标随之调整。
+    /// </summary>
+    public static (string[] Labels, MessageBoxResult[] Results, int CancelIndex) ButtonsConfirmLast(
+        MessageBoxOptions options,
+        string ok = "OK", string cancel = "Cancel", string yes = "Yes", string no = "No")
+    {
+        var (labels, results, cancelIndex) = Buttons(options, ok, cancel, yes, no);
+        Array.Reverse(labels);
+        Array.Reverse(results);
+        return (labels, results, cancelIndex < 0 ? -1 : labels.Length - 1 - cancelIndex);
     }
 
     /// <summary>用户用返回键 / 点外部关闭对话框时的结果：有取消按钮时视为取消，否则为 <see cref="MessageBoxResult.None"/>。</summary>

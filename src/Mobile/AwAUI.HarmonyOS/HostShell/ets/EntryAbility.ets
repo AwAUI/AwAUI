@@ -19,6 +19,8 @@ import notificationManager from '@ohos.notificationManager';
 import wantAgent from '@ohos.app.ability.wantAgent';
 import commonEventManager from '@ohos.commonEventManager';
 import image from '@ohos.multimedia.image';
+import promptAction from '@ohos.promptAction';
+import i18n from '@ohos.i18n';
 import awaui from 'libawaui_ohos.so';
 
 // ---- 通知 / 托盘桥接 ----
@@ -52,6 +54,62 @@ interface NotificationPayloadInput {
   autoDeletedTime: number;
   payload?: string;
   actions: Array<NotificationActionInput>;
+}
+
+// ---- 原生消息框桥接（UIContext.getPromptAction().showDialog）----
+// 与 C# OhosDialogService.DismissedIndex 对齐：返回手势 / 点遮罩 / 弹窗失败
+const MESSAGE_BOX_DISMISSED = -1;
+
+interface MessageBoxButtonInput {
+  text: string;
+  role: string;
+  destructive: boolean;
+  primary: boolean;
+}
+
+interface MessageBoxRequestInput {
+  requestId: number;
+  title: string;
+  message?: string;
+  kind: number;
+  buttons: Array<MessageBoxButtonInput>;
+}
+
+interface MessageBoxLabels {
+  ok: string;
+  cancel: string;
+  yes: string;
+  no: string;
+}
+
+// showDialog 没有系统本地化的默认按钮文字（C# 只在应用自定义时传文字）：按系统语言取，应用可按需扩充
+function defaultMessageBoxLabels(): MessageBoxLabels {
+  let lang = '';
+  try {
+    lang = i18n.System.getSystemLanguage().toLowerCase();
+  } catch {
+  }
+  if (lang.startsWith('zh')) {
+    const traditional = lang.includes('hant') || lang.endsWith('-tw') || lang.endsWith('-hk') || lang.endsWith('-mo');
+    return traditional
+      ? { ok: '確定', cancel: '取消', yes: '是', no: '否' }
+      : { ok: '确定', cancel: '取消', yes: '是', no: '否' };
+  }
+  return { ok: 'OK', cancel: 'Cancel', yes: 'Yes', no: 'No' };
+}
+
+function messageBoxButtonText(button: MessageBoxButtonInput, labels: MessageBoxLabels): string {
+  if (button.text && button.text.length > 0) return button.text;
+  switch (button.role) {
+    case 'cancel':
+      return labels.cancel;
+    case 'yes':
+      return labels.yes;
+    case 'no':
+      return labels.no;
+    default:
+      return labels.ok;
+  }
 }
 
 /** 托盘状态快照：发布到 AppStorage('awaui_tray_icons')，由宿主 UI / 状态栏扩展渲染。 */
@@ -938,8 +996,56 @@ export default class EntryAbility extends UIAbility {
       cancelAllNotifications: () => {
         notificationManager.cancelAll().catch(() => {
         });
+      },
+      // ---- 原生消息框 ----
+      showMessageBox: (json: string): boolean => {
+        return this.showMessageBox(json);
+      },
+      dismissMessageBox: (_requestId: number) => {
+        // showDialog 没有关闭接口：C# 侧已按取消结束等待，对话框留到用户关闭，之后回传的结果会被忽略
       }
     });
+  }
+
+  // 按钮从左到右即 C# 传入顺序（确认在最右）；回传的 index 是该数组下标
+  private showMessageBox(json: string): boolean {
+    if (!this.mainWin) return false;
+    let request: MessageBoxRequestInput;
+    try {
+      request = JSON.parse(json) as MessageBoxRequestInput;
+    } catch {
+      return false;
+    }
+    const requestId = request.requestId;
+    const labels = defaultMessageBoxLabels();
+    const buttons: Array<promptAction.Button> = [];
+    const inputs: Array<MessageBoxButtonInput> = request.buttons ?? [];
+    for (let i = 0; i < inputs.length; i++) {
+      const input = inputs[i];
+      buttons.push({
+        text: messageBoxButtonText(input, labels),
+        color: input.destructive
+          ? $r('sys.color.ohos_id_color_warning')
+          : $r('sys.color.ohos_id_color_text_primary_activated'),
+        primary: input.primary
+      });
+    }
+    if (buttons.length === 0) return false;
+    try {
+      this.mainWin.getUIContext().getPromptAction().showDialog({
+        title: request.title && request.title.length > 0 ? request.title : undefined,
+        message: request.message && request.message.length > 0 ? request.message : undefined,
+        buttons: buttons
+      }).then((response: promptAction.ShowDialogSuccessResponse) => {
+        awaui.onMessageBoxResult(requestId, response.index);
+      }).catch(() => {
+        // 返回手势 / 点遮罩关闭时 Promise 被拒绝
+        awaui.onMessageBoxResult(requestId, MESSAGE_BOX_DISMISSED);
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private startSystemDrag(text: string, html: string, filesNewline: string): boolean {
