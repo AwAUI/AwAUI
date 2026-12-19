@@ -629,7 +629,9 @@ internal static unsafe class Program
                 target.Dispose();
             }
 
-            // Win32Window 构造时已经为自己的 HWND 注册过 IDropTarget：再次注册必须返回 DRAGDROP_E_ALREADYREGISTERED。
+            // Win32Window 在首帧绘制后才为自己的 HWND 注册 IDropTarget（避免启动路径加载 OLE）；这里直接触发注册，
+            // 之后再次注册必须返回 DRAGDROP_E_ALREADYREGISTERED。
+            win.TryRegisterDropTarget();
             var duplicate = new Win32DropTarget(win);
             try
             {
