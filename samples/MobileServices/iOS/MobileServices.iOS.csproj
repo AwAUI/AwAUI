@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 按 awaui-ios-app 模板的写法（IosAppBuilder 入口包）组装，仓库内用 ProjectReference 代替 PackageReference AwAUI.iOS.App -->
+  <PropertyGroup>
+    <TargetFramework>net11.0-ios</TargetFramework>
+    <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <ApplicationId>com.awaui.mobileservices</ApplicationId>
+    <ApplicationTitle>AwAUI Services</ApplicationTitle>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+    <RuntimeIdentifier>iossimulator-arm64</RuntimeIdentifier>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/ServicesPage.cs" Link="Shared/ServicesPage.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Mobile/AwAUI.iOS.App/AwAUI.iOS.App.csproj" />
+  </ItemGroup>
+</Project>
