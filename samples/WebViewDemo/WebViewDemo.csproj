@@ -8,7 +8,11 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="$(RepoRoot)src/AwAUI/AwAUI.csproj" />
-    <ProjectReference Include="$(RepoRoot)src/WebView/AwAUI.WebView.Desktop/AwAUI.WebView.Desktop.csproj"
-                      AdditionalProperties="AwAUIDesktopTargetOS=$(AwAUIDesktopTargetOS)" />
+    <!--
+      AwAUI.WebView.Desktop 平台中立、运行期选择后端，不要再用 AdditionalProperties 传 AwAUIDesktopTargetOS：
+      全局属性会沿引用链传下去，让 Foundation/UI/Desktop 等以两组属性各构建一份并写同一个 bin，
+      Windows 上并行构建解决方案时会因 deps.json 被占用而失败（MSB4018）。
+    -->
+    <ProjectReference Include="$(RepoRoot)src/WebView/AwAUI.WebView.Desktop/AwAUI.WebView.Desktop.csproj" />
   </ItemGroup>
 </Project>
