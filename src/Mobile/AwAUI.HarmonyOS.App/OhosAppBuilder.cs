@@ -138,6 +138,10 @@ public sealed unsafe class OhosAppBuilder : AppBuilder<OhosAppBuilder>
         }
     }
 
+    /// <summary>模拟器与真机都经 hdc 把电脑的端口转发到设备回环地址。</summary>
+    protected override string? DescribeRemoteDevToolsForwarding(int port) =>
+        "on the computer run `" + RemoteDevToolsForwarding.Hdc(port) + "`, then connect " + RemoteDevToolsForwarding.Endpoint(port);
+
     sealed class NativeWakeupHostBridge(delegate* unmanaged[Cdecl]<void> wakeup) : OhosHostBridge
     {
         public override void RequestWakeup() => wakeup();

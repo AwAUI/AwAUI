@@ -451,7 +451,7 @@ internal static class PanelStyles
         .dt-dock-host {
           --dt-dock-border: #e2e8f0;
           --dt-dock-accent: #2563eb;
-          display: flex; width: 100%; height: 100%; overflow: hidden;
+          display: flex; width: 100%; height: 100%; overflow: hidden; position: relative;
         }
         .dt-dock-host.dt-dark {
           --dt-dock-border: #2c3240;
@@ -465,6 +465,25 @@ internal static class PanelStyles
         .dt-dock-splitter.vertical { width: 4px; cursor: ew-resize; }
         .dt-dock-splitter.horizontal { height: 4px; cursor: ns-resize; }
         .dt-dock-splitter:hover { background-color: var(--dt-dock-accent); }
+
+        /* 浮动开关按钮（浏览器 / 移动端面板关闭时） */
+        .dt-launcher {
+          position: absolute; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+          width: 40px; height: 40px; border-radius: 20px; padding: 0; margin: 0;
+          display: flex; align-items: center; justify-content: center;
+          background-color: #1e293b; border: 1px solid #334155; opacity: 0.85;
+          box-shadow: 0 4px 14px rgba(15, 23, 42, 0.35); cursor: pointer;
+        }
+        .dt-launcher:hover { opacity: 1; background-color: #0f172a; }
+        .dt-launcher.dt-launcher-touch { width: 48px; height: 48px; border-radius: 24px; }
+
+        /* 触屏：加大点按区域；底部停靠时避开系统手势区 */
+        .dt-touch .dt-dock-splitter.horizontal { height: 12px; }
+        .dt-touch .dt-dock-splitter.vertical { width: 12px; }
+        .dt-touch .dt-icon-btn { min-width: 36px; min-height: 36px; }
+        .dt-touch .dt-tool { min-height: 36px; }
+        .dt-touch .dt-panel-tab { min-height: 36px; }
+        .dt-touch.column .dt-dock-panel { padding-bottom: env(safe-area-inset-bottom, 0px); }
 
         /* ==================== 通用子工具栏与按钮（Perf / Memory / Network / Console） ==================== */
         .dt-full-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background-color: var(--dt-bg); }

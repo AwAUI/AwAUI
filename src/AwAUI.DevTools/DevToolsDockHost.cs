@@ -60,6 +60,24 @@ public sealed class DevToolsDockOptions
     /// <summary>远程配对令牌（进程内不需要）。</summary>
     public string? PairingToken { get; set; }
 
+    /// <summary>
+    /// 面板关闭时在应用区域右下角显示一个浮动按钮，点按打开面板（默认关闭）。触屏设备与浏览器页面没有可靠的
+    /// 开关快捷键时使用；<see cref="DevToolsAppBuilderExtensions"/> 在单视图平台（浏览器、移动端）上默认打开它。
+    /// </summary>
+    public bool ShowLauncher { get; set; }
+
+    /// <summary>
+    /// 停靠位置与尺寸跟随视口（默认关闭）：宽屏横向（宽度至少 720 且宽大于高）停靠右侧、约 45% 宽（最多 480），
+    /// 否则停靠底部、约一半高度；旋转屏幕或改变窗口大小时重新计算。用户用面板上的按钮换位置或拖动分隔条之后不再自动调整。
+    /// 单视图平台（浏览器、移动端）的 <c>UseDevToolsPanel()</c> 默认打开它。
+    /// </summary>
+    public bool AdaptiveLayout { get; set; }
+
+    /// <summary>
+    /// 触屏友好的尺寸（默认关闭）：加大工具栏按钮、页签与分隔条的点按区域，底部停靠时避开系统手势区（安全区）。
+    /// </summary>
+    public bool TouchFriendly { get; set; }
+
     /// <summary>可选：提供弹出独立窗口（Undock）所需的宿主依赖。</summary>
     internal (PlatformBackend Platform, RenderBackend Backend, TextEngine TextEngine, DevToolsPanelOptions? PanelOptions)? UndockTarget { get; set; }
 
@@ -106,7 +124,12 @@ public sealed class DevToolsDockHost : Component, IDisposable
     long _dragPointerId;
     float _dragStartPos;
     float _dragStartSize;
+    bool _adaptive;
+    Size _adaptedViewport;
     bool _disposed;
+
+    /// <summary><see cref="DevToolsDockOptions.AdaptiveLayout"/> 横向停靠需要的最小视口宽度；更窄或竖屏时停靠在底部。</summary>
+    internal const float SideDockMinViewportWidth = 720f;
 
     public DevToolsDockHost(Node content, UIHost app, DevToolsDockOptions? options = null)
     {
@@ -132,6 +155,8 @@ public sealed class DevToolsDockHost : Component, IDisposable
         app.Closed += OnAppClosed;
         if (_options.ToggleOnShortcut) devTools.TogglePanelRequested += OnTogglePanelRequested;
 
+        _adaptive = _options.AdaptiveLayout;
+        if (_adaptive) Adapt(app.Pipeline.Viewport);
         if (_options.OpenInitially) Open();
     }
 
@@ -349,8 +374,14 @@ public sealed class DevToolsDockHost : Component, IDisposable
         else Open();
     }
 
-    /// <summary>切换停靠方向（Left / Right / Bottom）。</summary>
+    /// <summary>切换停靠方向（Left / Right / Bottom）。之后不再按 <see cref="DevToolsDockOptions.AdaptiveLayout"/> 自动调整。</summary>
     public void SetPosition(DockPosition position)
+    {
+        _adaptive = false;
+        ApplyPosition(position);
+    }
+
+    void ApplyPosition(DockPosition position)
     {
         if (Position == position) return;
         Position = position;
@@ -373,6 +404,27 @@ public sealed class DevToolsDockHost : Component, IDisposable
         if (Position == DockPosition.Bottom) _verticalSize = clamped;
         else _horizontalSize = clamped;
         _revision.Value++;
+    }
+
+    /// <summary>自适应停靠在 <paramref name="viewport"/> 下的位置与尺寸（见 <see cref="DevToolsDockOptions.AdaptiveLayout"/>）。</summary>
+    internal static (DockPosition Position, float Size) AdaptiveLayoutFor(Size viewport)
+    {
+        if (viewport.Width >= SideDockMinViewportWidth && viewport.Width > viewport.Height)
+            return (DockPosition.Right, MathF.Min(480f, MathF.Round(viewport.Width * 0.45f)));
+        return (DockPosition.Bottom, MathF.Round(viewport.Height * 0.5f));
+    }
+
+    /// <summary>视口变化时（单视图平台首次报告真实尺寸、旋转屏幕）重新选择停靠位置与尺寸。</summary>
+    void Adapt(Size viewport)
+    {
+        if (viewport.Width <= 1f || viewport.Height <= 1f) return;
+        if (Math.Abs(viewport.Width - _adaptedViewport.Width) < 0.5f && Math.Abs(viewport.Height - _adaptedViewport.Height) < 0.5f) return;
+        _adaptedViewport = viewport;
+        var (position, size) = AdaptiveLayoutFor(viewport);
+        if (position == DockPosition.Bottom) _verticalSize = ClampSize(size);
+        else _horizontalSize = ClampSize(size);
+        if (Position != position) ApplyPosition(position);
+        else _revision.Value++;
     }
 
     float ClampSize(float size)
@@ -407,17 +459,20 @@ public sealed class DevToolsDockHost : Component, IDisposable
 
         if (_model is null)
         {
+            NodeList closedChildren = [appNode];
+            if (_options.ShowLauncher && !IsUndocked) closedChildren.Add(BuildLauncher());
             return new Div
             {
                 Id = "dt-dock-host",
                 Class = "dt-dock-host row",
-                Children = [appNode],
+                Children = closedChildren,
             };
         }
 
         _ = _model.ChromeRevision.Value;
         bool horizontal = Position is DockPosition.Left or DockPosition.Right;
-        string hostClass = (horizontal ? "dt-dock-host row" : "dt-dock-host column") + (_model.DarkTheme ? " dt-dark" : "");
+        string hostClass = (horizontal ? "dt-dock-host row" : "dt-dock-host column") + (_model.DarkTheme ? " dt-dark" : "")
+            + (_options.TouchFriendly ? " dt-touch" : "");
         string splitterClass = horizontal ? "dt-dock-splitter vertical" : "dt-dock-splitter horizontal";
         float effectiveSize = EffectiveDockSize;
         _lastEffectiveSize = effectiveSize;
@@ -460,6 +515,21 @@ public sealed class DevToolsDockHost : Component, IDisposable
         };
     }
 
+    /// <summary>面板关闭时的浮动开关按钮（DevTools 自身的界面：不出现在元素树里，拾取时跳过）。</summary>
+    Node BuildLauncher()
+    {
+        var launcher = new Button
+        {
+            Id = "dt-launcher",
+            Class = _options.TouchFriendly ? "dt-launcher dt-launcher-touch" : "dt-launcher",
+            AriaLabel = "Open DevTools",
+            OnClick = _ => Open(),
+            Children = [new AwAUI.UI.Svg(DevToolsIcons.PickDark) { Width = 18, Height = 18 }],
+        };
+        launcher.Attributes[UIDevTools.InternalAttributeName] = "true";
+        return launcher;
+    }
+
     void OnSplitterDown(PointerEvent e)
     {
         if (e.PointerType == PointerType.Mouse && (e.Buttons & PointerButtons.Left) == 0) return;
@@ -467,6 +537,7 @@ public sealed class DevToolsDockHost : Component, IDisposable
         _dragPointerId = e.PointerId;
         _dragStartPos = Position == DockPosition.Bottom ? e.Position.Y : e.Position.X;
         _dragStartSize = EffectiveDockSize;
+        _adaptive = false;
         e.CurrentTarget?.SetPointerCapture(e.PointerId);
         e.PreventDefault();
     }
@@ -492,6 +563,7 @@ public sealed class DevToolsDockHost : Component, IDisposable
 
     void OnAppFrame(UIHost host)
     {
+        if (_adaptive) Adapt(host.Pipeline.Viewport);
         if (_model is not null)
         {
             if (_refs.Root.Current is { } panelRoot)
