@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    远程 DevTools 连接器（桌面）：把电脑上的 DevTools 面板连到设备 / 模拟器上用 UseRemoteDevTools() 启动的应用
+    （Android 经 adb forward、HarmonyOS 经 hdc fport、iOS 模拟器直接连、iOS 真机经 iproxy）。
+      dotnet run (project samples/_tools/RemoteDevTools) 后跟端点参数，例如 ws://127.0.0.1:9230/devtools
+    主窗口显示连接状态与各平台的端口转发命令，连上后打开独立的面板窗口；应用重启后自动重连。
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>AwAUI.Samples.RemoteDevTools</RootNamespace>
+    <AwAUIUseDesktop>true</AwAUIUseDesktop>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RepoRoot)src/AwAUI/AwAUI.csproj" />
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.DevTools/AwAUI.DevTools.csproj" />
+  </ItemGroup>
+</Project>

@@ -132,6 +132,7 @@
     <Project Path="samples/WorkspaceApp/WorkspaceApp.NetWasm/WorkspaceApp.NetWasm.csproj" />
     <Project Path="samples/_shared/AwAUI.Samples.Browser/AwAUI.Samples.Browser.csproj" />
     <Project Path="samples/_tools/SamplePreview/SamplePreview.csproj" />
+    <Project Path="samples/_tools/RemoteDevTools/RemoteDevTools.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AwAUI.Localization.UnitTests/AwAUI.Localization.UnitTests.csproj" />
