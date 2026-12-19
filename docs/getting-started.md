@@ -1,0 +1,128 @@
+# 入门
+
+本页从零开始创建一个 AwAUI 桌面应用，并说明框架替你做了哪些默认选择、什么时候需要改。
+
+## 1. 创建项目
+
+需要 .NET SDK 10 或 11。
+
+```sh
+dotnet new install AwAUI.Templates
+dotnet new awaui-app -n MyApp
+cd MyApp
+dotnet run
+```
+
+其他模板：
+
+| 模板 | 用途 |
+|---|---|
+| `awaui-app` | `.awaui` 标记 + Fluent 主题（`--UiStack shadcn` / `arc` 切换组件库） |
+| `awaui-shadcn` | `.awaui` + shadcn/ui + Tailwind CSS v4 |
+| `awaui-csharp` | 纯 C# 组件，不用标记 |
+| `awaui-mvvm` | MVVM（`AwAUI.Mvvm`） |
+| `awaui-cross` | 桌面、浏览器、iOS、Android、HarmonyOS 多端共享 |
+
+## 2. 最小程序
+
+`Program.cs` 只有一行装配代码，其余是应用自己的窗口结构：
+
+```csharp
+using AwAUI;
+using AwAUI.Desktop;
+using AwAUI.UI;
+
+return AwAppBuilder.Create().Run<HelloApp>(args);
+
+sealed class HelloApp : Application
+{
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (Lifetime is DesktopApplicationLifetime desktop)
+            desktop.MainWindow = new Window(new WindowOptions { Title = "Hello", Size = new Size(640, 400) })
+            {
+                Content = new MainPage(),   // MainPage.awaui 生成的组件
+            };
+    }
+}
+```
+
+## 3. 默认值
+
+不写任何配置时，`AwAppBuilder` 按下表装配。只有需要偏离默认值时才调用对应方法。
+
+| 装配项 | 默认 | 怎么改 |
+|---|---|---|
+| 平台 | 按当前 OS 自动选择（由 `AwAUI.Desktop.Windows / macOS / Linux` 包注册） | `UsePlatform(...)`（自定义平台、无窗口测试） |
+| 渲染 | GPU：Windows 用 Direct3D 11，macOS 用 Metal，Linux 用 OpenGL ES（`AWAUI_RENDERER=vulkan` 选 Vulkan）。设备不可用时自动回退软件渲染 | `--software` 参数、`AWAUI_RENDERER=software` 环境变量，或代码里 `UseSoftwareRenderer()` |
+| 文本 | 系统字体 + 默认整形器 | `ConfigureFonts(...)` 追加字体，`UseTextEngine(...)` 整体替换 |
+| 主题 | Fluent。Shadcn 在 `ShadcnTheme.Register()` 时自动接管 | `AppTheme.Use(AppTheme.None)` 不要任何内置主题 |
+| 诊断 / DevTools | 只在 Debug 构建开启；Release 中整体裁剪 | `-p:AwAUIDiagnostics=true` 在 Release 中保留 |
+| 退出策略 | 最后一个窗口关闭时退出 | `UseShutdownMode(...)` |
+
+显式指定平台（`UsePlatform`，例如无头测试）时，默认渲染是软件渲染，因为自定义平台没有对应的 GPU 表面。
+
+## 4. 启动参数与环境变量
+
+框架统一识别这些约定，应用不需要自己解析：
+
+| 参数 / 变量 | 作用 |
+|---|---|
+| `--software`、`AWAUI_RENDERER=software` | 强制软件渲染，用于排查显卡驱动问题 |
+| `AWAUI_RENDERER=vulkan` | Linux 上使用 Vulkan 后端 |
+| `--devtools`、`AWAUI_DEVTOOLS=open` | DevTools 面板挂载后立即打开 |
+| `AWAUI_HOTRELOAD=1` | 在调试器 / `dotnet watch` 之外显式启用热重载 |
+
+```sh
+dotnet run -- --software --devtools
+```
+
+## 5. DevTools
+
+引用 `AwAUI.DevTools` 包，在组合根挂载面板：
+
+```csharp
+using AwAUI.DevTools;
+
+return AwAppBuilder.Create()
+    .ConfigureHost((host, ctx) => DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine))
+    .Run<HelloApp>(args);
+```
+
+- F12 进入元素拾取，`Ctrl+Shift+I`（macOS 为 `Cmd+Option+I`）开关面板。
+- 只有 Debug 构建有效；Release 构建里诊断开关是常量 `false`，面板和 Agent 都会被裁剪。
+- `awaui dev --agent` 启动的开发会话可以用 `awaui debug snapshot` 等命令检查运行中的界面。
+
+## 6. 主题
+
+默认套用 Fluent。需要切换调色板时在 `ConfigureHost` 里调用，它在默认主题之后执行：
+
+```csharp
+using AwAUI.Themes.Fluent;
+
+AwAppBuilder.Create()
+    .ConfigureHost(host => FluentTheme.SetVariant(host.Root, FluentThemeVariant.Dark))
+    .Run<HelloApp>(args);
+```
+
+使用 shadcn/ui 时在 `Application.Initialize` 里调用 `ShadcnTheme.Register()`，它会声明接管外观，桌面构建器不再套用 Fluent。其他自带外观的组件库在注册时调用 `AppTheme.Use("<名称>")` 达到同样效果。
+
+## 7. 发布
+
+```sh
+# 普通发布
+dotnet publish -c Release -r osx-arm64
+
+# 单文件 NativeAOT
+dotnet publish -c Release -r osx-arm64 -p:NativeAot=true
+
+# 体积优先：关闭全球化数据、堆栈信息等；只需要软件渲染时再加 AwAUIGpuRenderer=false 裁掉 GPU 后端
+dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true -p:AwAUIGpuRenderer=false
+```
+
+Windows 用 `win-x64` / `win-arm64`，Linux 用 `linux-x64` / `linux-arm64`。
+
+## 下一步
+
+- [平台服务参考](platform-services.md)：文件选择器、剪贴板、打开链接、通知、托盘等跨平台 API。
+- [示例索引](../samples/README.md)。

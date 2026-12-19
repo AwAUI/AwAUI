@@ -4,15 +4,11 @@ using AwAUI.DevTools;
 using AwAUI.Diagnostics;
 using ShadcnGallery;
 
-bool preferGpu = Array.IndexOf(args, "--software") < 0;
-bool openDevTools = Array.IndexOf(args, "--devtools") >= 0;
 bool dark = Array.IndexOf(args, "--dark") >= 0;
 bool rtl = Array.IndexOf(args, "--rtl") >= 0;
 string? page = Option("--page");
 
 var builder = AwAppBuilder.Create()
-    .UsePlatformDetect()
-    .UseGpuRenderer(preferGpu)
     .ConfigureFonts(fonts =>
     {
         if (OperatingSystem.IsWindows())
@@ -33,8 +29,7 @@ if (DiagnosticsFeature.IsEnabled)
 {
     builder.ConfigureHost((host, ctx) =>
     {
-        var panel = DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
-        if (openDevTools) panel.Open();
+        DevToolsPanel.Attach(host, ctx.Platform, ctx.Renderer, ctx.TextEngine);
     });
 }
 else

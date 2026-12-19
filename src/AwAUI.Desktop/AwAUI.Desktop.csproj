@@ -35,11 +35,13 @@
     <ProjectReference Include="../AwAUI.Text/AwAUI.Text.csproj" />
     <ProjectReference Include="../AwAUI.Render/AwAUI.Render.csproj" />
     <ProjectReference Include="../AwAUI.UI/AwAUI.UI.csproj" />
+    <!-- 默认主题：没有主题通过 AppTheme 接管外观时，AwAppBuilder 自动套用 Fluent -->
+    <ProjectReference Include="../AwAUI.Themes.Fluent/AwAUI.Themes.Fluent.csproj" />
     <!-- 只引用目标平台的窗口后端 -->
     <ProjectReference Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'" Include="../Windows/AwAUI.Win32/AwAUI.Win32.csproj" />
     <ProjectReference Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'" Include="../MacOS/AwAUI.MacOS/AwAUI.MacOS.csproj" />
     <ProjectReference Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'" Include="../Linux/AwAUI.X11/AwAUI.X11.csproj" />
-    <!-- 目标平台的 GPU 后端（UseGpuRenderer() 才会用到；不调用时裁剪掉） -->
+    <!-- 目标平台的 GPU 后端（默认使用；AwAUIGpuRenderer=false 时由裁剪去掉） -->
     <ProjectReference Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'" Include="../Rhi/AwAUI.Rhi.D3D11/AwAUI.Rhi.D3D11.csproj" />
     <ProjectReference Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'" Include="../Rhi/AwAUI.Rhi.Metal/AwAUI.Rhi.Metal.csproj" />
     <ProjectReference Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'" Include="../Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />

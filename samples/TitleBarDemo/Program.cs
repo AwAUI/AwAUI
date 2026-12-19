@@ -2,17 +2,11 @@ using System;
 using AwAUI;
 using AwAUI.Desktop;
 using AwAUI.Platform;
-using AwAUI.Themes.Fluent;
 using AwAUI.UI;
 
 bool extended = Array.IndexOf(args, "--system") < 0;
-bool preferGpu = Array.IndexOf(args, "--software") < 0;
 
 return AwAppBuilder.Create()
-    .UsePlatformDetect()
-    .UseGpuRenderer(preferGpu)
-    .UseDefaultTextEngine()
-    .ConfigureHost(host => host.UseFluentTheme())
     .RunApplication(new TitleBarApplication(extended), args);
 
 sealed class TitleBarApplication(bool extended) : Application

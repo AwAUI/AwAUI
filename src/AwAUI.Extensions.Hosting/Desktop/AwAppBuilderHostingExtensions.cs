@@ -16,7 +16,6 @@ namespace AwAUI.Extensions.Hosting;
 /// <code>
 /// // 内置容器 + 托管服务
 /// return AwAppBuilder.Create()
-///     .UsePlatformDetect()
 ///     .UseHosting(h =&gt; h
 ///         .ConfigureServices(s =&gt; s.AddSingleton&lt;TodoRepository&gt;())
 ///         .AddHostedService&lt;SyncService&gt;())
@@ -24,7 +23,7 @@ namespace AwAUI.Extensions.Hosting;
 ///
 /// // 外部容器（Microsoft.Extensions.DependencyInjection）
 /// var provider = services.BuildServiceProvider();
-/// return AwAppBuilder.Create().UsePlatformDetect().UseServiceProvider(provider).RunHosted&lt;App&gt;(args);
+/// return AwAppBuilder.Create().UseServiceProvider(provider).RunHosted&lt;App&gt;(args);
 /// </code>
 /// </example>
 /// <para>

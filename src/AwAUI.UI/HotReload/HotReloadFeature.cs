@@ -7,7 +7,7 @@ namespace AwAUI.UI.HotReload;
 /// <summary>
 /// 运行时热重载裁剪开关 <c>AwAUI.UI.HotReload.Enabled</c>。
 /// 默认关闭：只有 <c>DOTNET_MODIFIABLE_ASSEMBLIES=debug</c>（dotnet watch 与 IDE 调试器会注入）
-/// 或环境变量 <c>AwAUI_HOTRELOAD</c> 非空时才启用；Release / NativeAOT 发布中恒为 <c>false</c>，
+/// 或环境变量 <c>AWAUI_HOTRELOAD</c> 非空时才启用；Release / NativeAOT 发布中恒为 <c>false</c>，
 /// ILLink / ILC 会把热重载注册表与元数据更新桥整体裁剪。
 /// </summary>
 public static class HotReloadFeature
@@ -16,7 +16,11 @@ public static class HotReloadFeature
     public const string SwitchName = "AwAUI.UI.HotReload.Enabled";
 
     /// <summary>显式启用热重载的环境变量名（值非空即启用，<c>0</c> 视为关闭）。</summary>
-    public const string EnvironmentVariableName = "AwAUI_HOTRELOAD";
+    public const string EnvironmentVariableName = "AWAUI_HOTRELOAD";
+
+    /// <summary>旧的混合大小写写法。macOS / Linux 上环境变量区分大小写，为兼容已有脚本仍然读取。</summary>
+    [Obsolete("Use AWAUI_HOTRELOAD (EnvironmentVariableName). The mixed-case name is still read for compatibility.")]
+    public const string LegacyEnvironmentVariableName = "AwAUI_HOTRELOAD";
 
     /// <summary>dotnet watch / 调试器启用程序集可修改性的环境变量名；只有值为 <c>debug</c> 时才启用热重载。</summary>
     public const string ModifiableAssembliesVariableName = "DOTNET_MODIFIABLE_ASSEMBLIES";
@@ -39,6 +43,9 @@ public static class HotReloadFeature
 
     static bool IsEnabledFromEnvironment() =>
         IsEnvironmentFlagSet(EnvironmentVariableName) ||
+#pragma warning disable CS0618 // 兼容旧的环境变量名
+        IsEnvironmentFlagSet(LegacyEnvironmentVariableName) ||
+#pragma warning restore CS0618
         string.Equals(
             Environment.GetEnvironmentVariable(ModifiableAssembliesVariableName),
             "debug",

@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using AwAUI.Graphics;
 using AwAUI.Platform;
 using AwAUI.Render;
+using AwAUI.UI;
 
 namespace AwAUI.Desktop;
 
@@ -96,10 +97,14 @@ public static class DesktopPlatform
 #endif
     }
 
-    /// <summary>创建当前目标平台的渲染后端。</summary>
+    /// <summary>
+    /// 创建当前目标平台的渲染后端。<paramref name="preferGpu"/> 为 true 时仍会在以下情况得到软件渲染：
+    /// GPU 裁剪开关关闭（MSBuild 属性 <c>AwAUIGpuRenderer=false</c>）、进程参数含 <c>--software</c>、
+    /// 或 <c>AWAUI_RENDERER=software</c>（见 <see cref="AppLaunchOptions"/>）。
+    /// </summary>
     public static RenderBackend CreateRenderer(bool preferGpu = false)
     {
-        bool useGpu = IsGpuRendererEnabled && preferGpu;
+        bool useGpu = IsGpuRendererEnabled && preferGpu && !AppLaunchOptions.SoftwareRendererRequested;
         if (s_registered is { } reg)
             return reg.RendererFactory(useGpu);
 

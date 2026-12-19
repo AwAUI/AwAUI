@@ -35,12 +35,16 @@ public class NewProjectCommandTests
         Assert.DoesNotContain("AwAUIApp", csprojText);
         string buildPropsText = File.ReadAllText(buildProps);
         Assert.Contains("<PublishAot Condition=", buildPropsText, StringComparison.Ordinal);
-        Assert.Contains("SizeOptimized", buildPropsText, StringComparison.Ordinal);
+        // SizeOptimized 预设与诊断开关来自 AwAUI.Desktop 包的 buildTransitive props，模板不再复制一份
+        Assert.DoesNotContain("RuntimeHostConfigurationOption", buildPropsText, StringComparison.Ordinal);
 
         string programText = File.ReadAllText(program);
         Assert.Contains("namespace SampleApp;", programText);
         Assert.Contains("AwAppBuilder.Create()", programText);
-        Assert.Contains("UsePlatformDetect()", programText);
+        // 平台、渲染、文本引擎与主题都有默认值，模板不再写这些装配调用
+        Assert.DoesNotContain("UsePlatformDetect()", programText);
+        Assert.DoesNotContain("UseDefaultTextEngine()", programText);
+        Assert.DoesNotContain("\"--software\"", programText);
         Assert.Contains("new MainPage()", programText);
 
         Assert.Contains("SampleApp", File.ReadAllText(Path.Combine(project, "README.md")));
@@ -99,7 +103,8 @@ public class NewProjectCommandTests
         string program = File.ReadAllText(Path.Combine(project, "Program.cs"));
         Assert.Contains("AwAUI.Desktop", program, System.StringComparison.Ordinal);
         Assert.Contains("AwAppBuilder", program, System.StringComparison.Ordinal);
-        Assert.Contains("UsePlatformDetect()", program, System.StringComparison.Ordinal);
+        // 平台由 AwAUI.Desktop.* 元包注册，AwAppBuilder 默认按当前 OS 选择，模板不再写 UsePlatformDetect()
+        Assert.DoesNotContain("UsePlatformDetect()", program, System.StringComparison.Ordinal);
 
         Assert.False(File.Exists(Path.Combine(project, "PlatformFactory.cs")), "unexpected legacy PlatformFactory.cs");
     }
