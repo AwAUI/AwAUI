@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Linux 运行时探针：一个真实的 AwAUI 桌面应用（按钮、单行 / 多行文本框、托盘图标 + 菜单），
+    由 build/linux-runtime/ 的容器脚本在 Xvfb / 无头 Weston 下启动，再用 libatspi（Atspi GI）
+    与 D-Bus 客户端从进程外检查 AT-SPI 与 StatusNotifierItem / DBusMenu。
+    自身不做断言：把事件写到标准输出（PROBE 前缀行），断言都在 Python 检查脚本里。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsTestProject>false</IsTestProject>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/AwAUI.Desktop.Linux/AwAUI.Desktop.Linux.csproj" />
+    <ProjectReference Include="../../src/tools/AwAUI.Generators/AwAUI.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <Import Project="$(RepoRoot)src/AwAUI.Desktop.Linux/buildTransitive/AwAUI.Desktop.Linux.targets" />
+</Project>
