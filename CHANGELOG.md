@@ -77,7 +77,7 @@
 
 ### 验证范围
 
-Linux AT-SPI 与托盘（SNI + DBusMenu）在 `build/linux-runtime/` 的 Docker 环境中验证（X11 与 Wayland）；iOS 与 Android 的消息框、分享、剪贴板、触觉反馈与打开链接在模拟器上验证。以下尚未在真实环境中运行验证：HarmonyOS 真机、真实 KDE / GNOME 托盘宿主、Email portal 背后的真实桌面邮件客户端、Android API 24–29。
+Linux AT-SPI 与托盘（SNI + DBusMenu）在 `build/linux-runtime/` 的 Docker 环境中验证（X11 与 Wayland）。真实桌面宿主在 Debian 13 容器里验证（`run.sh --desktop "kde gnome"`）：KDE Plasma 6.3 系统托盘与 GNOME Shell 48 + AppIndicator 扩展，各自的 X11 会话与嵌套 Wayland 会话，托盘图标显示、Activate、菜单标签 / 勾选 / 不可用状态与菜单项回调经真实输入检查；分享经 xdg-desktop-portal（-kde / -gtk）与 xdg-email 打开 Thunderbird 153 ESR 与 Evolution 3.56 的撰写窗口，核对主题、正文与附件。观察到的第三方限制：portal-gtk 与 KDE 上没有邮件配置的 xdg-email 经 `mailto:` 传附件，Thunderbird 会忽略；portal-kde 6.3 及更早版本在成功时回应“取消”，`ShareAsync` 返回 false。iOS 与 Android 的消息框、分享、剪贴板、触觉反馈与打开链接在模拟器上验证。以下尚未在真实环境中运行验证：HarmonyOS 真机、真实硬件上的 KDE / GNOME 会话、Plasma 6.4 及以上的 portal-kde、GTK 宿主后端的托盘与分享、Flatpak / Snap 沙箱内的分享、Android API 24–29。
 
 ### 文档
 
