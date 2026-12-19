@@ -22,11 +22,13 @@
 ## 快速开始
 
 ```sh
-dotnet new install AwAUI.Templates
+dotnet new install AwAUI.Templates --prerelease
 dotnet new awaui-app -n MyApp
 cd MyApp
 dotnet run
 ```
+
+0.3 目前是预览版，`--prerelease` 安装的是 0.3 预览版模板；去掉它会装上 0.2 稳定版，下面的写法要从 0.3 起才适用。
 
 桌面应用只引用一个包 `AwAUI.Desktop.App`（用 `.awaui` 标记时再加 `AwAUI.Markup`）。它带有 Windows、macOS、Linux 三个后端，每次构建只保留目标平台（`-r` 指定的 RID，没有时为构建机 OS）。
 
