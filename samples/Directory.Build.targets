@@ -20,6 +20,11 @@
           Condition="'$(AwAUIUseMarkup)' == 'true'" />
 
   <!--
+    诊断特性开关的默认值（Debug 之外关闭）：外部应用经 AwAUI.Hosting 包的 buildTransitive 得到，浏览器 / 移动端示例也一样。
+  -->
+  <Import Project="$(RepoRoot)src/AwAUI.Hosting/buildTransitive/AwAUI.Hosting.props" />
+
+  <!--
     桌面组合根：与外部应用通过 NuGet 引用 AwAUI.Desktop + 平台元包的写法保持一致。
 
     不要给 AwAUI.Desktop 传 AwAUIDesktopTargetOS 做编译期静态选择：那会让同一个项目在
