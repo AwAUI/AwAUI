@@ -1,6 +1,6 @@
 # 平台服务参考
 
-AwAUI 把文件选择器、剪贴板、打开链接、通知、消息框等系统能力封装成平台无关的抽象类（`AwAUI.Platform` 程序集），
+AwAUI 把文件选择器、剪贴板、打开链接、通知、消息框等系统能力封装成平台无关的抽象类与接口（`AwAUI.Platform` 程序集），
 每个平台后端提供自己的实现。应用代码通过一个统一入口 `PlatformServices` 使用它们。
 
 ## 统一入口 `Platform`
@@ -40,7 +40,7 @@ AwAUI 把文件选择器、剪贴板、打开链接、通知、消息框等系�
 | `Settings` | `PlatformSettings?` | 系统外观与输入设置快照（唯一可为 `null` 的属性） |
 
 `Window.StorageProvider`、`Window.Launcher`、`Window.Notifications`、`Window.MenuBar`、`UIRoot.StorageProvider`、`UIRoot.Launcher`
-已标记为 `[Obsolete]`，转发到 `Platform`。`PlatformBackend` / `WindowImpl` 上的同名成员是后端 SPI，保留不变。
+已标记为 `[Obsolete]`，转发到 `Platform`：`StorageProvider` 改用 `Platform.Files`，其余改用 `Platform` 上的同名属性。`PlatformBackend` / `WindowImpl` 上的同名成员是后端 SPI，保留不变。
 
 ## 文件选择器 `Platform.Files`
 
@@ -127,8 +127,8 @@ if (notifications.IsSupported && await notifications.RequestPermissionAsync() ==
 ## 依赖注入
 
 `UseHosting(...)` 构建的内置容器默认注册上表中的全部服务（`AwAuiHostBuilder.RegisterPlatformServices`，默认 `true`）；
-自行注册的同类型服务优先。使用外部容器时调用 `services.AddPlatformServices()`（内置容器）或按同样方式以
-`_ => Application.Current!.Platform.Clipboard` 注册。`UseHosting` / `UseServiceProvider` 对所有平台的构建器
+自行注册的同类型服务优先。自己组装内置容器（`AwAuiServiceCollection`）时调用 `services.AddPlatformServices()`；
+经 `UseServiceProvider` 接入外部容器时，按同样方式用工厂注册，例如 `_ => Application.Current!.Platform.Clipboard`。`UseHosting` / `UseServiceProvider` 对所有平台的构建器
 （`AwAppBuilder`、`BrowserAppBuilder`、`IosAppBuilder`、`AndroidAppBuilder`、`OhosAppBuilder`）都可用。
 
 ## 各平台支持情况
@@ -141,17 +141,18 @@ if (notifications.IsSupported && await notifications.RequestPermissionAsync() ==
 | `Clipboard` 图片 | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | `Clipboard` 文件 | ✅ | ✅ | ✅ | — | — | — | — |
 | `Clipboard` 自定义格式 | ✅ | ✅ | ✅ | ✅ | — | — | — |
-| `StorageProvider` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `StorageProvider` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ iOS / Android；HarmonyOS 选择结果尚不回传，返回空结果 |
 | `Launcher` | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
 | `Launcher.RevealAsync` | ✅ 资源管理器选中 | ✅ Finder 选中 | ✅ FileManager1，退回打开父目录 | ✅（同左） | — | — | — |
 | `DialogService` | ✅ MessageBox | ✅ NSAlert（有窗口时为 sheet） | ✅ zenity / kdialog | ✅（同左） | ✅（同左） | ✅ alert / confirm | ✅ iOS UIAlertController、Android AlertDialog、HarmonyOS showDialog |
 | `NotificationService` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `Screens` | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
 | `PlatformSettings` | ✅ | ✅ | ✅ XSETTINGS | ✅ portal Settings（含变更事件） | — | ✅ | ✅ |
-| `TrayIconProvider` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — |
+| `TrayIconProvider` | ✅ | ✅ | ✅ | ✅ | ✅ | — | HarmonyOS PC / 2-in-1 ✅（托盘状态交给 ArkTS 页面渲染）；iOS / Android — |
 | `GlobalHotKeyService` | ✅ | ✅ | ✅ XGrabKey | ✅ portal GlobalShortcuts | ✅ portal GlobalShortcuts | — | — |
 | `AppPaths` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅（虚拟文件系统） | ✅ |
 | `IShareService`（`Platform.Share`） | ✅ DataTransferManager（文本、链接） | ✅ NSSharingServicePicker | ✅ portal Email，退回 xdg-email | ✅（同左） | ✅（同左） | ✅ Web Share（文本、链接） | ✅ |
+| `IHapticsService`（`Platform.Haptics`） | — | — | — | — | — | — | ✅ |
 
 说明：
 
@@ -168,6 +169,8 @@ if (notifications.IsSupported && await notifications.RequestPermissionAsync() ==
 - **移动端分享文件**：iOS 按路径直接交给 `UIActivityViewController`。Android 的分享目标只能读 `content://` URI：`content://` 路径（如文件选择器的结果）原样分享；应用缓存、文件、外部缓存、外部文件目录（`Context.CacheDir` / `FilesDir` / `ExternalCacheDir` / `GetExternalFilesDir(null)`，`Path.GetTempPath()` 与 `LocalApplicationData` 都在其中）下的普通路径或 `file://` URI 经 AwAUI 自带的只读 `AwAUIFileProvider`（授权名 `<applicationId>.awaui.fileprovider`，不导出，清单条目在构建应用时自动并入，不需要 AndroidX，也不会与应用自己的 FileProvider 冲突）转成 `content://` URI；其他位置的文件（以及没有路径、只能 `OpenReadAsync` 的文件）先复制到缓存目录的 `awaui-share/` 再分享，超过一天的副本在下次分享时清理。目标通过 `FLAG_GRANT_READ_URI_PERMISSION` 与 `ClipData` 获得只读临时授权。多个文件用 `ACTION_SEND_MULTIPLE`；Intent 类型按扩展名推断（全部相同取该类型，主类型相同取 `image/*` 这类通配，否则 `*/*`，未知扩展名为 `*/*`）；文本与链接放进 `EXTRA_TEXT`。任何一个文件不存在或无法读取、复制时不弹面板，返回 false。
 - **桌面分享**：macOS 在当前窗口顶部弹出系统分享菜单；Windows 10+ 在活动窗口上打开系统分享面板（WinRT `DataTransferManager`），只分享文本与链接，附带的文件会被忽略，只有文件时返回 false；没有标题时依次取链接主机名、正文第一行。Linux（X11 / Wayland / GTK 宿主）没有通用分享面板，分享映射为撰写邮件：优先 xdg-desktop-portal 的 `org.freedesktop.portal.Email`（标题 → 主题，没有标题时同样依次取链接主机名、正文第一行、第一个附件的文件名；文本在前、链接单独一行作为正文；文件以只读 fd 经 `attachment_fds` 传递；父窗口取活动窗口的 `x11:` / `wayland:` 句柄），portal 或其 Email 接口不可用、或总线不支持传 fd 而请求带文件时，运行 xdg-utils 的 `xdg-email`（附件按路径传递）；两者都没有时 `IsSupported` 为 false。portal 响应 0 返回 true，用户取消（1）或其他结束（2）返回 false，portal 已接受的请求不再退回 xdg-email；xdg-email 退出码 0 返回 true，这只表示邮件程序已启动，无法得知用户是否真的发送（10 秒内未退出也视为已启动）。设置 `AWAUI_NO_PORTAL=1` 时只用 xdg-email。浏览器的 Web Share 需要安全上下文和用户手势。
 
-Linux 在 Wayland 可用时默认使用 Wayland 后端；合成器不提供服务端窗口装饰（例如 GNOME）且有 XWayland 时回退到 X11。用 `AWAUI_LINUX_BACKEND=wayland` 或 `x11` 显式指定。GTK 后端的定位是**嵌入宿主**，不是第三个通用 Linux 后端：只在 Wayland 上需要承载 WebKitGTK 等 GTK 原生控件时使用（`UseWebView()` 检测到 Wayland 会自动切换，`AWAUI_LINUX_BACKEND` 显式指定时不切换），也可以用 `UsePlatform(new GtkPlatform())` 手动选择。它与 Wayland / X11 共用 Linux 共享层的文件选择、通知、托盘、全局快捷键（portal）与消息框，但不提供剪贴板、Launcher、屏幕信息和系统设置。新能力优先加在 Wayland / X11 与共享层上，GTK 只补嵌入所需的部分。
+Linux 在 Wayland 可用时默认使用 Wayland 后端；合成器不提供服务端窗口装饰（例如 GNOME）且有 XWayland 时回退到 X11。用 `AWAUI_LINUX_BACKEND=wayland` 或 `x11` 显式指定。GTK 后端的定位是**嵌入宿主**，不是第三个通用 Linux 后端：只在 Wayland 上需要承载 WebKitGTK 等 GTK 原生控件时使用（`UseWebView()` 检测到 Wayland 会自动切换，`AWAUI_LINUX_BACKEND` 显式指定时不切换），也可以用 `UsePlatform(new GtkPlatform())` 手动选择。它与 Wayland / X11 共用 Linux 共享层的文件选择、通知、托盘、全局快捷键（portal）、消息框与分享（Email portal），但不提供剪贴板、Launcher、屏幕信息和系统设置。新能力优先加在 Wayland / X11 与共享层上，GTK 只补嵌入所需的部分。
+
+运行时验证范围：Linux 的 AT-SPI 与托盘（SNI + DBusMenu）在 `build/linux-runtime/` 的 Docker 环境中对 X11 与 Wayland 验证；Email portal 分享在容器里用真实的 xdg-desktop-portal 与一个桩 Email 后端验证；iOS 与 Android 的消息框、分享、剪贴板、触觉反馈与打开链接在模拟器上用 `samples/MobileServices` 验证。尚未在真实环境中验证：HarmonyOS 真机、真实的 KDE / GNOME 托盘宿主、Email portal 背后的真实桌面邮件客户端、Android API 24–29。
 
 `NotificationRequest`、`NotificationPermission` 等类型的完整成员见 `src/AwAUI.Platform/Notifications.cs`。
