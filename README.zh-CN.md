@@ -119,6 +119,8 @@ build/linux-runtime/run.sh                      # X11 与 Wayland
 build/linux-runtime/run.sh --backends wayland --no-orca
 ```
 
+`--desktop "kde gnome"` 改为对真实桌面宿主检查托盘与分享（Debian 镜像，KDE Plasma 或 GNOME Shell + AppIndicator 扩展、xdg-desktop-portal、Thunderbird 与 Evolution），用真实输入操作面板，日志与截图写到 `artifacts/linux-desktop/<桌面>-<会话>/`。
+
 原生 Wayland 内嵌网页的依赖、配置与验证步骤见 [WPE WebKit 冒烟测试](tests/AwAUI.WebView.Linux.Smoke/README.md)。
 
 黄金图像在 `tests/TestFiles/Golden/`。比对失败时实际输出与差异图写入 `tests/TestFiles/Output/`。GPU 一致性测试把每个场景按目标框架写到 `tests/TestFiles/Output/Gpu/net10` 或 `net11`（Direct3D 11 为 `GpuD3D11/`），因为 net10 与 net11 的测试进程并行运行。

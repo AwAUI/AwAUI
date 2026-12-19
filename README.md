@@ -119,6 +119,8 @@ build/linux-runtime/run.sh                      # X11 and Wayland
 build/linux-runtime/run.sh --backends wayland --no-orca
 ```
 
+`--desktop "kde gnome"` runs the tray and share checks against real desktop hosts instead (Debian image with KDE Plasma or GNOME Shell + the AppIndicator extension, xdg-desktop-portal, Thunderbird and Evolution). It drives the panel with real input and writes logs and screenshots to `artifacts/linux-desktop/<desktop>-<session>/`.
+
 For native Wayland WebViews, see the [WPE WebKit setup and smoke test](tests/AwAUI.WebView.Linux.Smoke/README.md).
 
 Golden images live in `tests/TestFiles/Golden/`. When an image comparison fails, actual output and diff images are written to `tests/TestFiles/Output/`. The GPU parity tests write every scenario to a per-framework folder, `tests/TestFiles/Output/Gpu/net10` or `net11` (`GpuD3D11/` for Direct3D 11), because the net10 and net11 test runs execute in parallel. After verifying that the new output is expected, update the baselines with:

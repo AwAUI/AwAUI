@@ -1,0 +1,65 @@
+# AwAUI Linux 真实桌面宿主检查镜像：KDE Plasma 或 GNOME Shell（+ AppIndicator 扩展）、xdg-desktop-portal 与真实邮件客户端。
+# 由 build/linux-runtime/desktop-run.sh 构建与驱动；被测应用与检查脚本在运行时挂载，镜像本身不含 .NET。
+#
+#   docker build -f build/linux-runtime/Dockerfile.desktop --build-arg DESKTOP=kde   -t awaui-linux-desktop:kde   build/linux-runtime
+#   docker build -f build/linux-runtime/Dockerfile.desktop --build-arg DESKTOP=gnome -t awaui-linux-desktop:gnome build/linux-runtime
+#
+# 基础镜像用 Debian trixie：同时提供 X11 与 Wayland 两种会话的 KWin（kwin-x11 / kwin-wayland）与 GNOME Shell 48（GNOME 49 起去掉了 X11 会话），
+# gnome-shell-extension-appindicator，以及 deb 形式的 Thunderbird（Ubuntu 的 thunderbird 只是 snap 过渡包）。
+ARG BASE_IMAGE=debian:trixie
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+
+ARG APT_MIRROR=
+RUN echo 'Acquire::Retries "10";' > /etc/apt/apt.conf.d/80-retries \
+ && if [ -n "$APT_MIRROR" ]; then \
+      sed -i -E "s#^URIs: http://deb\.debian\.org/debian/?#URIs: ${APT_MIRROR%/}/#" /etc/apt/sources.list.d/debian.sources; \
+    fi
+
+COPY apt-fast-install.sh /usr/local/bin/apt-fast-install
+
+# 公共部分：会话总线、Xvfb（X11 会话的显示，也是嵌套 Wayland 合成器的宿主窗口）、xdotool、截图（xwd + ImageMagick）、
+# Gio 客户端（检查脚本）、mesa 软件渲染、xdg-desktop-portal 与 xdg-utils、邮件客户端（Thunderbird 与 Evolution）。
+RUN apt-get update \
+ && apt-fast-install \
+      ca-certificates dbus dbus-x11 at-spi2-core \
+      python3 python3-gi gir1.2-glib-2.0 gir1.2-atspi-2.0 libglib2.0-bin \
+      xvfb xauth x11-utils x11-xserver-utils x11-apps xdotool imagemagick \
+      libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libglvnd0 libvulkan1 mesa-vulkan-drivers \
+      libx11-6 libxext6 libxi6 libxrandr2 libxtst6 libxkbcommon0 \
+      libwayland-client0 libwayland-egl1 libwayland-cursor0 \
+      fontconfig fonts-dejavu-core fonts-noto-color-emoji \
+      xdg-desktop-portal xdg-utils desktop-file-utils shared-mime-info \
+      thunderbird evolution \
+      procps psmisc \
+ && (apt-get install -y --no-install-recommends '^libicu[0-9]+$' || true) \
+ && rm -rf /var/lib/apt/lists/* \
+ && rm -f /etc/machine-id && dbus-uuidgen --ensure=/etc/machine-id
+
+# DESKTOP 在公共层之后才声明，两个桌面镜像共用上面的缓存层
+ARG DESKTOP=kde
+# 桌面：
+# - kde：plasmashell（系统托盘 plasmoid 即 SNI 宿主）、kded6（statusnotifierwatcher 模块）、KWin 的 X11 与 Wayland 版本、portal-kde
+# - gnome：gnome-shell 48 + AppIndicator 扩展、portal-gtk（Email 后端由 -gtk 提供，-gnome 不实现 Email）
+RUN apt-get update \
+ && if [ "$DESKTOP" = "kde" ]; then \
+      apt-fast-install \
+        plasma-workspace plasma-desktop kwin-x11 kwin-wayland kded6 kde-cli-tools \
+        xdg-desktop-portal-kde breeze breeze-icon-theme qml6-module-org-kde-kirigami \
+        xwayland; \
+    else \
+      apt-fast-install \
+        gnome-shell mutter gnome-shell-extension-appindicator gnome-settings-daemon-common \
+        xdg-desktop-portal-gtk dconf-cli dconf-gsettings-backend adwaita-icon-theme \
+        xwayland; \
+    fi \
+ && rm -rf /var/lib/apt/lists/*
+
+# kwin_wayland 带文件能力（cap_sys_nice），默认能力集的容器里 exec 会被拒绝（Operation not permitted）；
+# 复制一份不带扩展属性的到 /usr/local/bin（PATH 里在 /usr/bin 之前）
+RUN if [ -x /usr/bin/kwin_wayland ]; then cp /usr/bin/kwin_wayland /usr/local/bin/kwin_wayland; fi
+
+WORKDIR /work

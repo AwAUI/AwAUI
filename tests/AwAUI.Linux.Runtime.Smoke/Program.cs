@@ -4,14 +4,19 @@
 //   - 按钮 "Press me"（AT-SPI push button，动作 click）；点击把计数写进状态文本
 //   - 单行输入框 "Probe input"（含非 ASCII 与 emoji，检查码位偏移）
 //   - 多行文本框 "Probe area"（多行多句，检查 word / sentence / line 边界）
-// 托盘：标题、工具提示、16×16 图标与菜单（Ping / Add item / Quit）；"Add item" 改变菜单结构以触发 LayoutUpdated。
+// 托盘：标题、工具提示、16×16 图标与菜单（Ping / Add item / Checked / Disabled / Share mail / Quit）；
+//   "Add item" 改变菜单结构以触发 LayoutUpdated；"Disabled" 不可用（enabled=false）；
+//   "Share mail" 经 Platform.Share 分享（Linux 上是 Email portal / xdg-email 撰写邮件），内容见 PROBE_SHARE_* 环境变量。
 //
 // 所有可观察事件以 "PROBE " 前缀写到标准输出，断言在 Python 检查脚本里完成。
 // 用法：AwAUI.Linux.Runtime.Smoke [--timeout 秒]；AWAUI_LINUX_BACKEND=x11|wayland 选择后端。
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 using AwAUI.Desktop;
 using AwAUI.Graphics;
 using AwAUI.Platform;
@@ -28,6 +33,7 @@ internal static class Program
     internal const string AreaText = "Hello wörld. Ünïcode 🙂 test!\nSecond line here. End";
 
     static TrayIcon? s_tray;
+    static PlatformBackend? s_platform;
     static NativeMenu? s_menu;
     static int s_extraItems;
 
@@ -61,6 +67,7 @@ internal static class Program
 
         int exit = builder.Run(args, context =>
         {
+            s_platform = context.Platform;
             CreateTray(context.Platform);
             return new ProbeView();
         });
@@ -89,6 +96,8 @@ internal static class Program
         s_menu.Items.Add(new NativeMenuItem("Ping", () => Log("tray-menu ping")));
         s_menu.Items.Add(new NativeMenuItem("Add item", AddMenuItem));
         s_menu.Items.Add(new NativeMenuItem { Text = "Checked", IsChecked = true });
+        s_menu.Items.Add(new NativeMenuItem("Disabled", () => Log("tray-menu disabled")) { IsEnabled = false });
+        s_menu.Items.Add(new NativeMenuItem("Share mail", Share));
         s_menu.Items.Add(NativeMenuItem.Separator());
         s_menu.Items.Add(new NativeMenuItem("Quit", () =>
         {
@@ -116,6 +125,40 @@ internal static class Program
         Log("tray-menu add-item " + text);
     }
 
+    /// <summary>
+    /// 分享一封邮件：标题 / 文本 / 链接 / 附件取 PROBE_SHARE_TITLE / _TEXT / _URI / _FILES（附件路径以 ':' 分隔，
+    /// 不存在的文件按名字在临时目录里创建）。默认值含非 ASCII、换行、逗号与单引号，检查邮件程序收到的内容是否完整。
+    /// </summary>
+    static void Share()
+    {
+        var share = s_platform?.GetService<IShareService>();
+        Log("share supported=" + (share?.IsSupported == true ? "true" : "false"));
+        if (share is null) return;
+        string? Env(string name, string fallback) => Environment.GetEnvironmentVariable(name) is { } value ? value : fallback;
+        var files = new List<StorageFile>();
+        foreach (string path in (Env("PROBE_SHARE_FILES", "/tmp/awaui-share/report.txt:/tmp/awaui-share/second file.csv") ?? "")
+                     .Split(':', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!File.Exists(path))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, "AwAUI share attachment " + Path.GetFileName(path) + "\n");
+            }
+            files.Add(new LocalFile(path));
+        }
+        string? uri = Env("PROBE_SHARE_URI", "https://example.com/awaui?a=1&b=2");
+        var request = new ShareRequest
+        {
+            Title = Env("PROBE_SHARE_TITLE", "AwAUI share Grüße"),
+            Text = Env("PROBE_SHARE_TEXT", "Hello from AwAUI, it's a test.\nSecond line"),
+            Uri = string.IsNullOrEmpty(uri) ? null : new Uri(uri),
+            Files = files,
+        };
+        Log("share start files=" + files.Count.ToString(CultureInfo.InvariantCulture));
+        _ = share.ShareAsync(request).ContinueWith(t => Log("share result=" + (t.IsCompletedSuccessfully ? t.Result.ToString() : t.Status.ToString())),
+            TaskScheduler.Default);
+    }
+
     /// <summary>16×16 纯红不透明图标：IconPixmap 的 ARGB32 字节可以直接断言（每像素 FF FF 00 00）。</summary>
     static Bitmap CreateIcon()
     {
@@ -130,6 +173,15 @@ internal static class Program
         }
         return Bitmap.FromRgbaUnpremultiplied(rgba, new PixelSize(size, size));
     }
+}
+
+/// <summary>本机文件（只用路径；分享服务自己打开文件）。</summary>
+internal sealed class LocalFile(string path) : StorageFile
+{
+    public override string Name => System.IO.Path.GetFileName(path);
+    public override string Path => path;
+    public override Task<Stream> OpenReadAsync() => Task.FromResult<Stream>(File.OpenRead(path));
+    public override Task<Stream> OpenWriteAsync() => Task.FromResult<Stream>(File.Create(path));
 }
 
 /// <summary>探针窗口内容：按钮、状态文本、受控单行输入框与多行文本框。</summary>
