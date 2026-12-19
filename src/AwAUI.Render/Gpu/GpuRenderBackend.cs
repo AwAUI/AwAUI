@@ -75,7 +75,7 @@ public sealed class GpuRenderBackend : RenderBackend
             GetLcdAtlas = EnsureLcdAtlas,
         };
         _encoder = new FrameEncoder(device, _pool, ReportDegradation);
-        device.DeviceLost += InvalidateDeviceResources;
+        device.DeviceLost += OnDeviceLost;
     }
 
     internal bool IsDisposed => _disposed;
@@ -143,7 +143,6 @@ public sealed class GpuRenderBackend : RenderBackend
     public override void InvalidateDeviceResources()
     {
         Interlocked.Increment(ref _deviceGeneration);
-        _interopFeature?.NotifyContextLost();
         _pendingConsumedFrames.Clear();
         _atlas.Clear();
         _lcdAtlas?.Clear();
@@ -158,6 +157,12 @@ public sealed class GpuRenderBackend : RenderBackend
         _lastLcdAtlasEvictions = _lcdAtlas?.Evictions ?? 0;
         _pool.Dispose();
         _encoder.Dispose();
+    }
+
+    void OnDeviceLost()
+    {
+        InvalidateDeviceResources();
+        _interopFeature?.NotifyContextLost();
     }
 
     /// <summary>
@@ -766,7 +771,7 @@ public sealed class GpuRenderBackend : RenderBackend
     {
         if (_disposed) return;
         _disposed = true;
-        _device.DeviceLost -= InvalidateDeviceResources;
+        _device.DeviceLost -= OnDeviceLost;
         _device.WaitIdle();
         InvalidateDeviceResources();
         if (_ownsDevice) _device.Dispose();
