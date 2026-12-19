@@ -44,7 +44,7 @@ public unsafe class HarmonyOsHostCallbacksTests
     [Fact]
     public void Csharp_callbacks_struct_matches_the_cpp_struct_field_by_field()
     {
-        var cppFields = ParseCppCallbacks(File.ReadAllText(Path.Combine(HostShell, "cpp", "awaui_ohos_napi.cpp")));
+        var cppFields = ParseCppCallbacks(File.ReadAllText(Path.Combine(HostShell, "cpp", "awaui_ohos_napi.cpp")).ReplaceLineEndings("\n"));
         var csFields = typeof(OhosHostCallbacks)
             .GetFields(BindingFlags.Public | BindingFlags.Instance)
             .OrderBy(f => Marshal.OffsetOf<OhosHostCallbacks>(f.Name).ToInt64())
@@ -76,7 +76,7 @@ public unsafe class HarmonyOsHostCallbacksTests
     [Fact]
     public void Every_cpp_import_is_exported_by_AwAUI_HarmonyOS()
     {
-        string cpp = File.ReadAllText(Path.Combine(HostShell, "cpp", "awaui_ohos_napi.cpp"));
+        string cpp = File.ReadAllText(Path.Combine(HostShell, "cpp", "awaui_ohos_napi.cpp")).ReplaceLineEndings("\n");
         int start = cpp.IndexOf("extern \"C\" {", StringComparison.Ordinal);
         int end = cpp.IndexOf("\n}\n\nnamespace {", start, StringComparison.Ordinal);
         var imports = Regex.Matches(cpp[start..end], @"\b(awaui_ohos_\w+)\s*\(").Select(m => m.Groups[1].Value).ToHashSet();
@@ -91,7 +91,7 @@ public unsafe class HarmonyOsHostCallbacksTests
         // awaui_ohos_app_init 由应用自己导出（模板的 Native/AppEntry.cs）
         Assert.DoesNotContain(imports, name => name != "awaui_ohos_app_init" && !exports.Contains(name));
 
-        string appEntry = File.ReadAllText(Path.Combine(Root, "templates", "awaui-harmony-app", "Native", "AppEntry.cs"));
+        string appEntry = File.ReadAllText(Path.Combine(Root, "templates", "awaui-harmony-app", "Native", "AppEntry.cs")).ReplaceLineEndings("\n");
         Assert.Contains("EntryPoint = \"awaui_ohos_app_init\"", appEntry);
         Assert.Contains("OhosHostCallbacks* callbacks) =>", appEntry);
         Assert.Contains("int32_t awaui_ohos_app_init(int32_t width, int32_t height, double density, OhosHostCallbacks* callbacks);", cpp);
@@ -100,9 +100,9 @@ public unsafe class HarmonyOsHostCallbacksTests
     [Fact]
     public void Dts_declares_every_napi_export_and_handler()
     {
-        string cpp = File.ReadAllText(Path.Combine(HostShell, "cpp", "awaui_ohos_napi.cpp"));
-        string dts = File.ReadAllText(Path.Combine(HostShell, "cpp", "types", "libawaui_ohos", "index.d.ts"));
-        string ets = File.ReadAllText(Path.Combine(HostShell, "ets", "EntryAbility.ets"));
+        string cpp = File.ReadAllText(Path.Combine(HostShell, "cpp", "awaui_ohos_napi.cpp")).ReplaceLineEndings("\n");
+        string dts = File.ReadAllText(Path.Combine(HostShell, "cpp", "types", "libawaui_ohos", "index.d.ts")).ReplaceLineEndings("\n");
+        string ets = File.ReadAllText(Path.Combine(HostShell, "ets", "EntryAbility.ets")).ReplaceLineEndings("\n");
 
         var napi = Regex.Matches(cpp, @"\{ ""(\w+)"", nullptr, \w+, nullptr").Select(m => m.Groups[1].Value).ToHashSet();
         var declared = Regex.Matches(dts, @"^export const (\w+):", RegexOptions.Multiline).Select(m => m.Groups[1].Value).ToHashSet();
@@ -123,8 +123,8 @@ public unsafe class HarmonyOsHostCallbacksTests
     {
         // HarmonyShowcase 用自己的入口 awaui_ohos_showcase_init 与自己的结构体，与 HostShell 无关；两边仍须逐字段一致
         string sample = Path.Combine(Root, "samples", "HarmonyShowcase");
-        var cpp = ParseCppCallbacks(File.ReadAllText(Path.Combine(sample, "App", "entry", "src", "main", "cpp", "awaui_ohos_napi.cpp")));
-        string cs = File.ReadAllText(Path.Combine(sample, "Native", "HarmonyShowcaseEntry.cs"));
+        var cpp = ParseCppCallbacks(File.ReadAllText(Path.Combine(sample, "App", "entry", "src", "main", "cpp", "awaui_ohos_napi.cpp")).ReplaceLineEndings("\n"));
+        string cs = File.ReadAllText(Path.Combine(sample, "Native", "HarmonyShowcaseEntry.cs")).ReplaceLineEndings("\n");
         string csStruct = Between(cs, "public unsafe struct OhosHostCallbacks", "\n}");
         var csFields = Regex.Matches(csStruct, @"public delegate\* unmanaged\[Cdecl\]<([^>]*)> (\w+);")
             .Select(m => (Name: m.Groups[2].Value, Arity: m.Groups[1].Value.Split(',').Length - 1))
