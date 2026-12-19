@@ -622,7 +622,8 @@ sealed class RawClient : IDisposable
     /// <summary>对端是否已关闭 TCP（读到 EOF）。</summary>
     public async Task<bool> IsClosedAsync()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        // 服务端在 CloseTimeout 后由 Task.Delay 断开；CI 线程池繁忙时回调可能延迟数秒，留足余量（正常路径立即返回）
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var buf = new byte[1];
         try { return await _stream.ReadAsync(buf, cts.Token) == 0; }
         catch (IOException) { return true; }

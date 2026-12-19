@@ -462,18 +462,26 @@ public partial class ImageTests
     [Fact]
     public void File_uri_and_percent_decoding_match_system_uri()
     {
-        string[] uris =
-        [
+        // 与 System.Uri 得到同一路径。Windows 上结果统一用 '\\' 分隔：System.Uri 对不带盘符的
+        // file:///Users/... 保留 '/'，ImageSource 换成本机分隔符（两者在 Windows 上指向同一位置）
+        static string Native(string path) => Path.DirectorySeparatorChar == '\\' ? path.Replace('/', '\\') : path;
+        var uris = new List<string>
+        {
             "file:///Users/test/a%20b/icon.png",
             "file:///tmp/hello%23world.svg?v=1#frag",
             "file:///tmp/%E4%B8%AD%E6%96%87%20file.png",
-        ];
+        };
+        if (OperatingSystem.IsWindows())
+        {
+            uris.Add("file:///C:/Users/test/a%20b/icon.png");
+            uris.Add("file://server/share/a%20b.png"); // UNC
+        }
         foreach (string uri in uris)
         {
-            Assert.Equal(new Uri(uri).LocalPath, ImageSource.ParseFileUriLocalPath(uri));
+            Assert.Equal(Native(new Uri(uri).LocalPath), ImageSource.ParseFileUriLocalPath(uri));
         }
         // RFC 8089: file://localhost/path 指向本机路径
-        Assert.Equal("/tmp/hello#world.svg", ImageSource.ParseFileUriLocalPath("file://localhost/tmp/hello%23world.svg?v=1#frag"));
+        Assert.Equal(Native("/tmp/hello#world.svg"), ImageSource.ParseFileUriLocalPath("file://localhost/tmp/hello%23world.svg?v=1#frag"));
 
         string[] payloads =
         [

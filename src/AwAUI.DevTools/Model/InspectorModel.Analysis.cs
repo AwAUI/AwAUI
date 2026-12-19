@@ -138,6 +138,20 @@ internal sealed partial class InspectorModel
         return events;
     }
 
+    /// <summary>
+    /// 最多取 <paramref name="max"/> 个离帧最近（|偏移| 最小）的事件，再按时间顺序返回。帧附近日志很多时，
+    /// 取“最早的若干条”会把恰好与帧重叠的请求挤掉，而它正是最相关的一条。
+    /// </summary>
+    internal static List<RelatedEvent> NearestEvents(List<RelatedEvent> events, int max)
+    {
+        if (events.Count <= max) return events;
+        var nearest = new List<RelatedEvent>(events);
+        nearest.Sort((a, b) => Math.Abs(a.Offset).CompareTo(Math.Abs(b.Offset)));
+        nearest.RemoveRange(max, nearest.Count - max);
+        nearest.Sort((a, b) => a.Offset.CompareTo(b.Offset));
+        return nearest;
+    }
+
     public void OpenRelatedEvent(RelatedEvent item)
     {
         if (item.RequestId is { } id)

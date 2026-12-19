@@ -127,7 +127,13 @@ public sealed class SingleInstanceGuard : IDisposable
         var guard = new SingleInstanceGuard(key, isPrimary: true, forwardedToPrimary: false,
             mutex: mutex, lockFile: null, socketPath: null, cts: cts, unixListener: null);
         if (onSecondaryInstance is not null) guard.SecondaryInstanceActivated += onSecondaryInstance;
-        _ = Task.Run(() => guard.ListenWindowsPipeAsync(cts.Token));
+        // 第一个管道实例在返回前同步创建：放进 Task.Run 时，线程池繁忙会让管道晚于 TryAcquire 返回才出现，
+        // 紧接着启动的第二实例在转发超时内连不上，参数就丢了（Unix 端的 Listen 本来就是同步的）
+        NamedPipeServerStream? first = null;
+        try { first = CreateWindowsPipeServer(key); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        _ = Task.Run(() => guard.ListenWindowsPipeAsync(first, cts.Token));
         return guard;
     }
 
@@ -216,15 +222,18 @@ public sealed class SingleInstanceGuard : IDisposable
         }
     }
 
-    async Task ListenWindowsPipeAsync(CancellationToken ct)
+    static NamedPipeServerStream CreateWindowsPipeServer(string key) =>
+        new($"AwAUI.SingleInstance.{key}", PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+
+    async Task ListenWindowsPipeAsync(NamedPipeServerStream? first, CancellationToken ct)
     {
-        string pipeName = $"AwAUI.SingleInstance.{_channelKey}";
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                using var server = new NamedPipeServerStream(
-                    pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                var created = first ?? CreateWindowsPipeServer(_channelKey);
+                first = null;
+                using var server = created;
                 await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
                 var args = ReadArguments(server);
                 RaiseSecondaryActivated(args);
@@ -239,6 +248,7 @@ public sealed class SingleInstanceGuard : IDisposable
                 try { await Task.Delay(50, ct).ConfigureAwait(false); } catch { break; }
             }
         }
+        first?.Dispose();   // 循环开始前就被取消时，同步创建的第一个实例还没被接管
     }
 
     async Task ListenUnixSocketAsync(Socket listener, CancellationToken ct)

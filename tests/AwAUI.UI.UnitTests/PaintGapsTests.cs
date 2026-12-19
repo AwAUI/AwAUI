@@ -551,9 +551,14 @@ public class PaintGapsTests
             using var target = (AwAUI.Render.BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(340, 380), 1);
             target.Render(h.Pipeline.Frame, new RenderOptions(Color.White));
             target.Render(h.Pipeline.Frame, new RenderOptions(Color.White));
-            before = GC.GetAllocatedBytesForCurrentThread();
-            target.Render(h.Pipeline.Frame, new RenderOptions(Color.White));
-            raster[v] = GC.GetAllocatedBytesForCurrentThread() - before;
+            // 取三次中的最小值：JIT 分层升级等一次性分配会偶尔落在某一帧上（CI 上见过多出约 3.7 KB）
+            raster[v] = long.MaxValue;
+            for (int round = 0; round < 3; round++)
+            {
+                before = GC.GetAllocatedBytesForCurrentThread();
+                target.Render(h.Pipeline.Frame, new RenderOptions(Color.White));
+                raster[v] = Math.Min(raster[v], GC.GetAllocatedBytesForCurrentThread() - before);
+            }
             _out.WriteLine($"variant {v}: re-record {rerecord[v]} B, steady raster {raster[v]} B");
             // 无变化的帧：不重录、不分配
             before = GC.GetAllocatedBytesForCurrentThread();

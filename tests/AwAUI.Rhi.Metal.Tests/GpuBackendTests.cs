@@ -146,7 +146,7 @@ public class GpuBackendTests
             Assert.Equal(0, stats.GlyphsRasterized);
             Assert.Equal(0, stats.PathMasksRasterized);
             Assert.True(stats.DrawCalls <= 12, $"{stats.DrawCalls} draw calls");
-            Assert.NotNull(stats.GpuTime);
+            // GpuTime 来自命令缓冲的时间戳，GitHub macOS 虚拟机的半虚拟化 GPU 上有时拿不到；与缓存复用无关，不在这里断言
         }
     }
 

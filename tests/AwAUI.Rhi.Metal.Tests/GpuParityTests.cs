@@ -18,7 +18,7 @@ namespace AwAUI.Rhi.Metal.Tests;
 /// 路径描边走与软件相同的光栅器，结果一致。
 /// </para>
 /// <para>
-/// 每个场景的 GPU 输出都写到 tests/TestFiles/Output/Gpu，失败时（或设置 AWAUI_SAVE_DIFF=1 时）另存软件输出与差异图（红色 = 差值 × 8）。
+/// 每个场景的 GPU 输出都写到 tests/TestFiles/Output/Gpu/&lt;目标框架&gt;，失败时（或设置 AWAUI_SAVE_DIFF=1 时）另存软件输出与差异图（红色 = 差值 × 8）。
 /// </para>
 /// </summary>
 public class GpuParityTests
@@ -39,9 +39,17 @@ public class GpuParityTests
     /// </summary>
     static readonly Tolerance Aliased = new(MaxDiff: 255, MaxOver8Percent: 0.05, MaxOver24Percent: 0.05, MaxOver2Percent: 0.05);
 
+    /// <summary>
+    /// 大量半透明小圆（many-paths）：GPU 对 FillCircle / FillEllipse 走解析圆角矩形（f7ac21f 起），软件后端仍是展平容差 0.05 px 的内接多边形，
+    /// 系统性少算约 2% 的边缘覆盖率（与 32×32 超采样的精确覆盖率相比，单圆边缘软件平均偏淡 4–5/255，GPU 平均差 1–3/255）。差值只在圆的抗锯齿边缘、且都不超过 24，
+    /// 但这个场景里约 130 个圆的边缘像素占比大，&gt; 2 的比例（Metal 4.16%、D3D11 4.23%）超出默认的 3%，其余指标仍按默认值。
+    /// </summary>
+    static readonly Tolerance ManyCircles = new(MaxDiff: 64, MaxOver8Percent: 0.3, MaxOver24Percent: 0.02, MaxOver2Percent: 6);
+
     static Tolerance For(string id) =>
         id.StartsWith("gpu:ring-strokes", StringComparison.Ordinal) ? RingStrokes
         : id.StartsWith("gpu:aliased", StringComparison.Ordinal) ? Aliased
+        : id == "gpu:many-paths" ? ManyCircles
         : Default;
 
     public static IEnumerable<object[]> AllScenes()

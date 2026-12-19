@@ -12,7 +12,8 @@
     <RootNamespace>ShadcnGallery.NetWasm</RootNamespace>
     <NetWasmJavaScriptHosts>page</NetWasmJavaScriptHosts>
     <NetWasmTypeNames>false</NetWasmTypeNames>
-    <NetWasmOptimization Condition="'$(Configuration)' == 'Release' and '$(NetWasmOptimization)' == ''">O2</NetWasmOptimization>
+    <!-- O2 只用于发布：优化编译要几十分钟、数 GB 内存，dotnet build -c Release（CI、全解决方案构建）走未优化编译。 -->
+    <NetWasmOptimization Condition="'$(Configuration)' == 'Release' and '$(_IsPublishing)' == 'true' and '$(NetWasmOptimization)' == ''">O2</NetWasmOptimization>
     <AwAUIUseMarkup>false</AwAUIUseMarkup>
     <InvariantGlobalization>true</InvariantGlobalization>
     <InvariantTimezone>true</InvariantTimezone>

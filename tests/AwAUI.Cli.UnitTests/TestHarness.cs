@@ -42,7 +42,8 @@ internal sealed class TempDirectory : IDisposable
 
     public string WriteFile(string relativePath, string content)
     {
-        string path = System.IO.Path.Combine(Path, relativePath);
+        // 规范化分隔符：relativePath 用 '/'，Windows 上要与工具报告的路径（'\'）一致
+        string path = System.IO.Path.GetFullPath(System.IO.Path.Combine(Path, relativePath));
         string? directory = System.IO.Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
         File.WriteAllText(path, content);

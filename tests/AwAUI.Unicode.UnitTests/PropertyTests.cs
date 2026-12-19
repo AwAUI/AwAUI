@@ -292,7 +292,7 @@ public class PropertyTests
     public void Case_mapping_matches_runtime_for_bmp()
     {
         var inv = CultureInfo.InvariantCulture.TextInfo;
-        int mismatches = 0;
+        int mismatches = 0, osLagging = 0;
         var report = new List<string>();
         for (int cp = 0; cp < 0x10000; cp++)
         {
@@ -306,6 +306,14 @@ public class PropertyTests
             // 映射目标在运行时的 Unicode 版本中尚未分配（如 Unicode 18 新增的 U+A7DD 等大写字母）
             if (CharUnicodeInfo.GetUnicodeCategory(ourUp) == UnicodeCategory.OtherNotAssigned
                 || CharUnicodeInfo.GetUnicodeCategory(ourLow) == UnicodeCategory.OtherNotAssigned) continue;
+            // Windows 上不变区域性的大小写映射来自操作系统（NLS），其 Unicode 版本可能落后于运行时自带的字符属性数据：
+            // 例如 Windows Server 2025 不认识 Unicode 16 新增的 U+019B ↔ U+A7DC、U+1C89 ↔ U+1C8A。
+            // 运行时在两个方向上都不映射（大小写都是自身）而我们映射的字符只说明系统数据较旧，不计为不一致。
+            if (OperatingSystem.IsWindows() && up == cp && low == cp && (ourUp != cp || ourLow != cp))
+            {
+                osLagging++;
+                continue;
+            }
             if (up != ourUp || low != ourLow)
             {
                 mismatches++;
@@ -313,6 +321,8 @@ public class PropertyTests
             }
         }
         Assert.True(mismatches == 0, string.Join("\n", report) + $"\n({mismatches} total)");
+        // 只容忍少量较新的字符；系统的映射整体失效时比较就没有意义了
+        Assert.True(osLagging < 100, $"{osLagging} characters are not case-mapped by the OS");
     }
 #endif
 }

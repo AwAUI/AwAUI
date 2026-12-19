@@ -45,6 +45,7 @@ public class FuzzTests
     /// <summary>对一个输入执行完整的前端流程并检查不变式。</summary>
     internal static void Exercise(string text)
     {
+        _ = s_warmUp.Value;
         var sw = Stopwatch.StartNew();
         try
         {
@@ -75,8 +76,22 @@ public class FuzzTests
         {
             throw new Exception("failing input: " + Escape(text), e);
         }
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"input took {sw.Elapsed}: {Escape(text)}");
+        // 单个输入的上限只为抓住性能爆炸（本地最慢的输入也不到 0.2 s）；Windows runner 满负载时冷路径的 JIT 就能吃掉几秒
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"input took {sw.Elapsed}: {Escape(text)}");
     }
+
+    /// <summary>计时前把整条前端管线（解析、分析、代码生成、格式化）预热一次，免得第一个输入替所有人付 JIT 的时间。</summary>
+    static readonly Lazy<bool> s_warmUp = new(() =>
+    {
+        const string doc = "@using System\n<div class=\"a\" @onclick=\"Go\">@x\n@if (x > 0) { <span>@x</span> } else { <i/> }\n"
+            + "@foreach (var i in items) { <p @key=\"i\">@i</p> }\n@switch (k) { case 1: <b/> break; default: <u/> break; }</div>\n"
+            + "<style>.a { color: red; }</style>\n@code { int x; int k; int[] items = []; void Go() { } }\n";
+        var a = MarkupCompiler.Analyze(doc, "WarmUp.awaui");
+        MarkupCompiler.Compile(a);
+        MarkupFormatter.Format(a.Tree);
+        MarkupSyntaxTree.Parse(MarkupFormatter.Format(a.Tree.Root));
+        return true;
+    }, LazyThreadSafetyMode.ExecutionAndPublication);
 
     static string Escape(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "\\r").Replace("\t", "\\t") + "\"";
 

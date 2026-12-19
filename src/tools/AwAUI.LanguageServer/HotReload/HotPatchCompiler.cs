@@ -127,9 +127,20 @@ public static class HotPatchCompiler
                 }
             }
 
-            if (refs.Count == 0)
+            // 降级的项目上下文（设计时构建失败或超时）只含输出目录里的 dll，没有框架引用；与 ProjectContext 的基础编译一致，
+            // 这时补上运行时的可信程序集（按程序集名去重），否则连 System 命名空间都找不到。
+            if (refs.Count == 0 || project?.IsFallback == true)
             {
-                refs.AddRange(MetadataReferenceCache.GetDefaultTrustedReferences());
+                var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string rp in seenRefPaths)
+                    seenNames.Add(Path.GetFileNameWithoutExtension(rp));
+                foreach (MetadataReference tpa in MetadataReferenceCache.GetDefaultTrustedReferences())
+                {
+                    if (tpa is PortableExecutableReference pe && !string.IsNullOrEmpty(pe.FilePath)
+                        && !seenNames.Add(Path.GetFileNameWithoutExtension(pe.FilePath)))
+                        continue;
+                    refs.Add(tpa);
+                }
             }
 
             // Build probe compilation to inspect the LIVE target type's existing members (from TargetPath / extraReferences)

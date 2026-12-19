@@ -23,8 +23,11 @@ namespace AwAUI.Cli.UnitTests;
 /// </summary>
 internal static class DotnetProcess
 {
-    /// <summary>单次调用的上限。正常的打包在几秒内完成；挂起时尽早失败并给出诊断，而不是拖到测试运行器的超时。</summary>
-    static readonly TimeSpan s_timeout = TimeSpan.FromMinutes(3);
+    /// <summary>
+    /// 单次调用的上限。打包通常几秒完成，但模板冒烟要增量检查十几个仓库项目，在 GitHub 的 Windows runner 上要两分多钟；
+    /// 挂起时仍会在上限内失败并给出诊断，而不是拖到测试运行器的超时。
+    /// </summary>
+    static readonly TimeSpan s_timeout = TimeSpan.FromMinutes(6);
 
     public static DotnetResult Run(string workingDirectory, params string[] args)
     {
@@ -125,4 +128,14 @@ internal readonly struct DotnetResult
     {
         return "exit " + ExitCode + Environment.NewLine + Output + Environment.NewLine + Error;
     }
+}
+
+/// <summary>
+/// 会构建 / 打包仓库项目的测试类放在同一个集合里串行执行：并行时它们同时写同一批 bin / obj，
+/// 在 Windows 上会互相等文件锁（Copy 重试），单次调用被拖过超时上限。
+/// </summary>
+[CollectionDefinition(Name)]
+public sealed class RepoBuildCollection
+{
+    public const string Name = "Repository builds";
 }

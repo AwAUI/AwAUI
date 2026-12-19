@@ -160,6 +160,13 @@ public class DependencyRulesTests
             "AwAUI.WebView.IWebViewEvents",
             // design/32（D58）：音视频后端回调框架的最小稳定接口，与 IWindowEvents / IWebViewEvents 同类
             "AwAUI.Media.IMediaPlayerEvents",
+            // Wayland（#45）：窗口实现的可选能力，宿主经 as 查询，首帧提交前需要平台许可
+            "AwAUI.Platform.IWindowPresentationGate",
+            // 软件呈现表面的可选能力（LCD 子像素文字、仅诊断用的光栅计时），与 IWindowEvents 一样按 as 查询
+            "AwAUI.Graphics.ISoftwareLcdTextSurface",
+            "AwAUI.Graphics.ISoftwareRasterTimingSink",
+            // 字体可选能力：原生字形后端按原始文件与集合索引重建同一字型
+            "AwAUI.Graphics.Text.IFontFileSource",
         };
         var asm = Assembly.Load(name);
         var unexpected = asm.GetExportedTypes()

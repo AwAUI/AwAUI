@@ -91,6 +91,13 @@ public sealed class NetworkAndConsolePanelTests
         }
     }
 
+    /// <summary>
+    /// 连接回环测试服务器的客户端不经过系统代理：Windows 上默认代理开启了「自动检测设置」时，
+    /// 每个进程的第一个请求要先做 WPAD 代理发现（WinHTTP），常常耗时数秒，与被测的拦截逻辑无关。
+    /// 不用 DevToolsHttpHandler 包装的 HttpClient 仍是「普通」客户端，由全进程的诊断监听捕获。
+    /// </summary>
+    static HttpMessageHandler Direct() => new SocketsHttpHandler { UseProxy = false };
+
     static void RunHttpOnBackground(Func<Task> action)
     {
         Exception? failure = null;
@@ -103,7 +110,8 @@ public sealed class NetworkAndConsolePanelTests
                 done.Set();
             }, TaskScheduler.Default);
         });
-        Assert.True(done.Wait(TimeSpan.FromSeconds(5)), "Background HTTP request timed out.");
+        // 本机回环请求；Windows runner 满负载时首个 HttpClient 的初始化可能就要几秒
+        Assert.True(done.Wait(TimeSpan.FromSeconds(30)), "Background HTTP request timed out.");
         if (failure is not null) throw failure;
     }
 
@@ -131,19 +139,22 @@ public sealed class NetworkAndConsolePanelTests
         WaitUntil(h, () => m.NetworkEnabled);
         RunHttpOnBackground(async () =>
         {
-            using var client = DevToolsHttpHandler.CreateClient();
+            using var client = DevToolsHttpHandler.CreateClient(Direct());
             Assert.Contains("loopback", await client.GetStringAsync(server.BaseUrl + "/layout?private=hidden"));
         });
-        WaitUntil(h, () => m.NetworkRequests.Any(r => r.Completed));
-        var request = m.NetworkRequests.First(r => r.Completed);
+        // 网络监控是进程级的：并行运行的其他测试（例如 /devtools 的 WebSocket 升级）也会出现在列表里，按路径找本测试的请求
+        static bool IsLayout(NetworkRequestEntry r) => r.Completed && r.Url.Contains("/layout", StringComparison.Ordinal);
+        WaitUntil(h, () => m.NetworkRequests.Any(IsLayout));
+        var request = m.NetworkRequests.First(IsLayout);
         var frame = new PerfFrameEntry { FrameId = 8, Timestamp = (long)request.TimestampMs + 2, TotalMs = 5 };
         m.PinFrame(frame);
         h.App.DevTools!.Agent.Console.Log(LogLevel.Info, "Layout calculated");
         h.Settle();
         var timeline = h.PanelById("dt-related-timeline")!;
-        Assert.Contains("/layout", timeline.TextContent);
+        Assert.True(timeline.TextContent.Contains("/layout", StringComparison.Ordinal),
+            "Timeline does not list the overlapping request: " + timeline.TextContent);
         Assert.DoesNotContain("private=hidden", timeline.TextContent);
-        var items = m.RelatedEvents(frame);
+        var items = InspectorModel.NearestEvents(m.RelatedEvents(frame), RelatedTimeline.MaxRows);
         int index = items.FindIndex(row => row.RequestId == request.Id);
         Assert.True(index >= 0);
         h.ClickPanel(h.PanelById("dt-related-" + index)!);
@@ -152,6 +163,23 @@ public sealed class NetworkAndConsolePanelTests
         h.ClickPanel(h.PanelById("dt-panel-elements")!);
         WaitUntil(h, () => !m.NetworkEnabled);
         Assert.False(m.NetworkEnabled);
+    }
+
+    [Fact]
+    public void Nearby_events_keep_the_closest_rows_in_time_order()
+    {
+        var events = Enumerable.Range(0, 20)
+            .Select(i => new InspectorModel.RelatedEvent(-90 + i * 4, "log " + i, null, "log " + i))
+            .Append(new InspectorModel.RelatedEvent(-2, "GET /layout", "r1", null))
+            .OrderBy(e => e.Offset)
+            .ToList();
+        var shown = InspectorModel.NearestEvents(events, 12);
+        Assert.Equal(12, shown.Count);
+        Assert.Contains(shown, e => e.RequestId == "r1");
+        Assert.Equal(shown.OrderBy(e => e.Offset), shown);
+        double farthestShown = shown.Max(e => Math.Abs(e.Offset));
+        Assert.All(events.Except(shown), e => Assert.True(Math.Abs(e.Offset) >= farthestShown));
+        Assert.Same(events, InspectorModel.NearestEvents(events, 100));
     }
 
     [Fact]
@@ -171,8 +199,8 @@ public sealed class NetworkAndConsolePanelTests
 
         RunHttpOnBackground(async () =>
         {
-            using var preClient = new HttpClient();
-            using var preHandlerClient = DevToolsHttpHandler.CreateClient();
+            using var preClient = new HttpClient(Direct());
+            using var preHandlerClient = DevToolsHttpHandler.CreateClient(Direct());
             var r1 = await preClient.GetStringAsync(server.BaseUrl + "/before-open-plain");
             var r2 = await preHandlerClient.GetStringAsync(server.BaseUrl + "/before-open-handler");
             Assert.Contains("loopback", r1);
@@ -193,8 +221,8 @@ public sealed class NetworkAndConsolePanelTests
         // 3. 发起普通 HttpClient 请求（零配置全进程自动拦截）+ DevToolsHttpHandler POST 请求（完整 Headers + Body）
         RunHttpOnBackground(async () =>
         {
-            using var plainClient = new HttpClient();
-            using var handlerClient = DevToolsHttpHandler.CreateClient();
+            using var plainClient = new HttpClient(Direct());
+            using var handlerClient = DevToolsHttpHandler.CreateClient(Direct());
             await plainClient.GetStringAsync(server.BaseUrl + "/api/plain-auto?foo=bar");
             using var content = new StringContent("{\"hello\":\"world\"}", Encoding.UTF8, "application/json");
             using var req = new HttpRequestMessage(HttpMethod.Post, server.BaseUrl + "/api/with-handler?page=1")
@@ -207,7 +235,9 @@ public sealed class NetworkAndConsolePanelTests
             _ = await resp.Content.ReadAsStringAsync();
         });
 
-        WaitUntil(h, () => model.NetworkRequests.Count >= 2 && model.NetworkRequests[0].Completed && model.NetworkRequests[1].Completed);
+        // 其他并行测试的请求也可能进入列表，按 URL 等待本测试自己的两条请求完成。
+        static bool Done(NetworkRequestEntry r, string path) => r.Completed && r.Url.Contains(path, StringComparison.Ordinal);
+        WaitUntil(h, () => model.NetworkRequests.Any(r => Done(r, "/api/plain-auto")) && model.NetworkRequests.Any(r => Done(r, "/api/with-handler")));
 
         Assert.True(model.NetworkRequests.Count >= 2, $"Expected >=2 requests, got {model.NetworkRequests.Count}");
         var plainEntry = Assert.Single(model.NetworkRequests, r => r.Url.Contains("/api/plain-auto", StringComparison.Ordinal));
@@ -234,8 +264,6 @@ public sealed class NetworkAndConsolePanelTests
         WaitUntil(h, () => handlerEntry.RequestBodyLoaded);
         Assert.Contains("\"hello\":\"world\"", handlerEntry.RequestBodyText);
 
-        int countBeforeLeave = model.NetworkRequests.Count;
-
         // 5. 离开 Network Tab：立即停止拦截，后续请求不再被捕获
         h.ClickPanel(h.PanelById("dt-panel-elements")!);
         WaitUntil(h, () => !networkDomain.IsCapturing && !NetworkCaptureGate.IsActive);
@@ -246,14 +274,14 @@ public sealed class NetworkAndConsolePanelTests
 
         RunHttpOnBackground(async () =>
         {
-            using var postClient = new HttpClient();
-            using var postHandlerClient = DevToolsHttpHandler.CreateClient();
+            using var postClient = new HttpClient(Direct());
+            using var postHandlerClient = DevToolsHttpHandler.CreateClient(Direct());
             await postClient.GetStringAsync(server.BaseUrl + "/after-leave-plain");
             await postHandlerClient.GetStringAsync(server.BaseUrl + "/after-leave-handler");
         });
         Thread.Sleep(60);
         h.Settle();
-        Assert.Equal(countBeforeLeave, model.NetworkRequests.Count);
+        Assert.DoesNotContain(model.NetworkRequests, r => r.Url.Contains("/after-leave", StringComparison.Ordinal));
     }
 
     [Fact]

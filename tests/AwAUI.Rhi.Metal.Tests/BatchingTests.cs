@@ -422,7 +422,8 @@ public class BatchingTests
         Assert.Null(op.Clip);
         Assert.Equal(0, atlas.TransientPageCount);
         Assert.Equal(0, atlas.CachedLargePageCount);
-        Assert.Equal(0, FrameRecorder.ClipMaskPoolBytes);
+        // 池是进程级静态的，并行运行的其他测试会往里放缓冲；只看本录制器有没有租用
+        Assert.False(recorder.RentedClipMaskThisFrame);
         Assert.Equal(0, recorder.FrameWork);
     }
 

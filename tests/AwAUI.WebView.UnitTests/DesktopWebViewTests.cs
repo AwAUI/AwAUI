@@ -223,7 +223,16 @@ public sealed class DesktopWebViewTests
             () => { createCount++; return Task.FromResult(new IntPtr(789)); },
             CancellationToken.None);
 
-        queuedContext.RunPending();
+        // second 的续延由 first 失败所在的线程投递到 queuedContext，可能晚于这里才到：
+        // 只抽取一次会与投递竞争，second 永远不结束（CI 的 macOS 上曾因此整个测试进程挂起）。抽取直到 second 结束。
+        var unwind = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            queuedContext.RunPending();
+            if (second.IsCompleted) break;
+            Assert.True(unwind.Elapsed < TimeSpan.FromSeconds(30), "the second waiter never unwound");
+            Thread.Sleep(1);
+        }
         await Assert.ThrowsAsync<InvalidOperationException>(() => second);
 
         WebView2EnvironmentCache.Lease sharedLease = await cache.AcquireAsync(

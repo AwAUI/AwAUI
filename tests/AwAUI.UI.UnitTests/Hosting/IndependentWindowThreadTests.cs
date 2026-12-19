@@ -139,75 +139,81 @@ public partial class IndependentWindowThreadTests
 
                 asyncBody = Task.Run(async () =>
                 {
-                    CounterBox? childComponent = null;
-                    int factoryThreadId = -1;
+                    // 任何断言失败或等待超时都要关掉主窗口，否则 lifetime.Start() 永不返回，整个测试进程挂住且看不到失败原因
+                    try
+                    {
+                        CounterBox? childComponent = null;
+                        int factoryThreadId = -1;
 
-                    var handle = await mgr.OpenOnNewThreadAsync(
-                        () =>
-                        {
-                            factoryThreadId = Environment.CurrentManagedThreadId;
-                            childComponent = new CounterBox();
-                            return childComponent;
-                        },
-                        new IndependentWindowOptions
-                        {
-                            ThreadName = "Test.OSK",
-                            Renderer = IndependentWindowRendererMode.Software,
-                            Window = new WindowOptions
+                        var handle = await mgr.OpenOnNewThreadAsync(
+                            () =>
                             {
-                                Title = "OSK",
-                                Size = new Size(420, 180),
-                                Topmost = true,
-                                ShowInTaskbar = false,
-                                ShowActivated = false,
-                                CanActivate = false,
+                                factoryThreadId = Environment.CurrentManagedThreadId;
+                                childComponent = new CounterBox();
+                                return childComponent;
                             },
-                        });
+                            new IndependentWindowOptions
+                            {
+                                ThreadName = "Test.OSK",
+                                Renderer = IndependentWindowRendererMode.Software,
+                                Window = new WindowOptions
+                                {
+                                    Title = "OSK",
+                                    Size = new Size(420, 180),
+                                    Topmost = true,
+                                    ShowInTaskbar = false,
+                                    ShowActivated = false,
+                                    CanActivate = false,
+                                },
+                            });
 
-                    Assert.True(handle.RunsOnIndependentThread);
-                    Assert.NotEqual(mainThreadId, handle.ManagedThreadId);
-                    Assert.Equal(handle.ManagedThreadId, factoryThreadId);
-                    Assert.NotNull(childComponent);
-                    Assert.Equal(handle.ManagedThreadId, childComponent!.CreatedOnThreadId);
-                    Assert.Equal(handle.ManagedThreadId, childComponent.LastBuiltThreadId);
-                    Assert.False(handle.Dispatcher.CheckAccess());
+                        Assert.True(handle.RunsOnIndependentThread);
+                        Assert.NotEqual(mainThreadId, handle.ManagedThreadId);
+                        Assert.Equal(handle.ManagedThreadId, factoryThreadId);
+                        Assert.NotNull(childComponent);
+                        Assert.Equal(handle.ManagedThreadId, childComponent!.CreatedOnThreadId);
+                        Assert.Equal(handle.ManagedThreadId, childComponent.LastBuiltThreadId);
+                        Assert.False(handle.Dispatcher.CheckAccess());
 
-                    // 跨线程通过目标窗口 Dispatcher 更新其私有 State<T>
-                    var updated = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    handle.Post(host =>
-                    {
-                        Assert.Equal(handle.ManagedThreadId, Environment.CurrentManagedThreadId);
-                        childComponent.Count.Value = 42;
-                        host.RunFrame();
-                        updated.TrySetResult(childComponent.LastBuiltValue);
-                    });
-                    Assert.Equal(42, await updated.Task.WaitAsync(TimeSpan.FromSeconds(5)));
-
-                    // 应用动态样式表同步到独立线程窗口
-                    var sheet = StyleSheet.Parse(".osk-box { width: 123px; }", "osk.css");
-                    var styled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    main.Host!.Dispatcher!.Post(() =>
-                    {
-                        app.AddStyleSheet(sheet);
+                        // 跨线程通过目标窗口 Dispatcher 更新其私有 State<T>
+                        var updated = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
                         handle.Post(host =>
                         {
+                            Assert.Equal(handle.ManagedThreadId, Environment.CurrentManagedThreadId);
+                            childComponent.Count.Value = 42;
                             host.RunFrame();
-                            styled.TrySetResult(childComponent.BoxElement is not null);
+                            updated.TrySetResult(childComponent.LastBuiltValue);
                         });
-                    });
-                    Assert.True(await styled.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+                        Assert.Equal(42, await updated.Task.WaitAsync(TimeSpan.FromSeconds(30)));
 
-                    await handle.CloseAsync().WaitAsync(TimeSpan.FromSeconds(5));
-                    Assert.True(handle.IsClosed);
-                    Assert.Empty(lifetime.IndependentWindows);
+                        // 应用动态样式表同步到独立线程窗口
+                        var sheet = StyleSheet.Parse(".osk-box { width: 123px; }", "osk.css");
+                        var styled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        main.Host!.Dispatcher!.Post(() =>
+                        {
+                            app.AddStyleSheet(sheet);
+                            handle.Post(host =>
+                            {
+                                host.RunFrame();
+                                styled.TrySetResult(childComponent.BoxElement is not null);
+                            });
+                        });
+                        Assert.True(await styled.Task.WaitAsync(TimeSpan.FromSeconds(30)));
 
-                    main.Host!.Dispatcher!.Post(main.Close);
+                        await handle.CloseAsync().WaitAsync(TimeSpan.FromSeconds(30));
+                        Assert.True(handle.IsClosed);
+                        Assert.Empty(lifetime.IndependentWindows);
+                    }
+                    finally
+                    {
+                        main.Host?.Dispatcher?.Post(main.Close);
+                    }
                 });
             };
 
             Assert.Equal(0, lifetime.Start());
             Assert.NotNull(asyncBody);
-            await asyncBody!.WaitAsync(TimeSpan.FromSeconds(5));
+            await asyncBody!.WaitAsync(TimeSpan.FromSeconds(30));
         }
         finally
         {
@@ -284,31 +290,37 @@ public partial class IndependentWindowThreadTests
 
                 asyncBody = Task.Run(async () =>
                 {
-                    var fallback = await mgr.OpenOnNewThreadAsync(
-                        () => new Div(),
-                        new IndependentWindowOptions
-                        {
-                            FallbackToMainThreadIfUnsupported = true,
-                            Window = new WindowOptions
+                    try
+                    {
+                        var fallback = await mgr.OpenOnNewThreadAsync(
+                            () => new Div(),
+                            new IndependentWindowOptions
                             {
-                                Title = "Fallback OSK",
-                                ShowActivated = false,
-                                CanActivate = false,
-                            },
-                        }).WaitAsync(TimeSpan.FromSeconds(5));
+                                FallbackToMainThreadIfUnsupported = true,
+                                Window = new WindowOptions
+                                {
+                                    Title = "Fallback OSK",
+                                    ShowActivated = false,
+                                    CanActivate = false,
+                                },
+                            }).WaitAsync(TimeSpan.FromSeconds(30));
 
-                    Assert.False(fallback.RunsOnIndependentThread);
-                    Assert.Equal(mainThreadId, fallback.ManagedThreadId);
+                        Assert.False(fallback.RunsOnIndependentThread);
+                        Assert.Equal(mainThreadId, fallback.ManagedThreadId);
 
-                    await fallback.CloseAsync().WaitAsync(TimeSpan.FromSeconds(5));
-                    Assert.True(fallback.IsClosed);
-                    main.Host!.Dispatcher!.Post(main.Close);
+                        await fallback.CloseAsync().WaitAsync(TimeSpan.FromSeconds(30));
+                        Assert.True(fallback.IsClosed);
+                    }
+                    finally
+                    {
+                        main.Host?.Dispatcher?.Post(main.Close);
+                    }
                 });
             };
 
             Assert.Equal(0, lifetime.Start());
             Assert.NotNull(asyncBody);
-            await asyncBody!.WaitAsync(TimeSpan.FromSeconds(5));
+            await asyncBody!.WaitAsync(TimeSpan.FromSeconds(30));
         }
         finally
         {
@@ -337,20 +349,26 @@ public partial class IndependentWindowThreadTests
 
                 asyncBody = Task.Run(async () =>
                 {
-                    var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                    try
                     {
-                        await mgr.OpenOnNewThreadAsync(() => new CrossThreadStateReader(mainThreadState))
-                            .WaitAsync(TimeSpan.FromSeconds(5));
-                    });
-                    Assert.Contains("different UI threads", ex.Message, StringComparison.OrdinalIgnoreCase);
+                        var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                        {
+                            await mgr.OpenOnNewThreadAsync(() => new CrossThreadStateReader(mainThreadState))
+                                .WaitAsync(TimeSpan.FromSeconds(30));
+                        });
+                        Assert.Contains("different UI threads", ex.Message, StringComparison.OrdinalIgnoreCase);
 
-                    main.Host!.Dispatcher!.Post(main.Close);
+                    }
+                    finally
+                    {
+                        main.Host?.Dispatcher?.Post(main.Close);
+                    }
                 });
             };
 
             Assert.Equal(0, lifetime.Start());
             Assert.NotNull(asyncBody);
-            await asyncBody!.WaitAsync(TimeSpan.FromSeconds(5));
+            await asyncBody!.WaitAsync(TimeSpan.FromSeconds(30));
         }
         finally
         {
@@ -380,7 +398,7 @@ public partial class IndependentWindowThreadTests
                     openedHandle = await mgr.OpenOnNewThreadAsync(
                         () => new Div(),
                         new IndependentWindowOptions { CloseOnApplicationShutdown = true })
-                        .WaitAsync(TimeSpan.FromSeconds(5));
+                        .WaitAsync(TimeSpan.FromSeconds(30));
 
                     Assert.False(openedHandle.IsClosed);
 
@@ -391,9 +409,9 @@ public partial class IndependentWindowThreadTests
 
             Assert.Equal(0, lifetime.Start());
             Assert.NotNull(asyncBody);
-            await asyncBody!.WaitAsync(TimeSpan.FromSeconds(5));
+            await asyncBody!.WaitAsync(TimeSpan.FromSeconds(30));
             Assert.NotNull(openedHandle);
-            await openedHandle!.Closed.WaitAsync(TimeSpan.FromSeconds(5));
+            await openedHandle!.Closed.WaitAsync(TimeSpan.FromSeconds(30));
             Assert.True(openedHandle.IsClosed);
         }
         finally
@@ -420,37 +438,43 @@ public partial class IndependentWindowThreadTests
                 var mgr = app.WindowManager!;
                 asyncBody = Task.Run(async () =>
                 {
-                    CounterBox? box = null;
-                    var handle = await mgr.OpenOnNewThreadAsync(() => box = new CounterBox())
-                        .WaitAsync(TimeSpan.FromSeconds(5));
-
-                    // InvokeAsync<T> 正常求值并返回
-                    int builtValue = await handle.InvokeAsync(host =>
+                    try
                     {
-                        box!.Count.Value = 99;
-                        host.RunFrame();
-                        return box.LastBuiltValue;
-                    }).WaitAsync(TimeSpan.FromSeconds(5));
-                    Assert.Equal(99, builtValue);
+                        CounterBox? box = null;
+                        var handle = await mgr.OpenOnNewThreadAsync(() => box = new CounterBox())
+                            .WaitAsync(TimeSpan.FromSeconds(30));
 
-                    // InvokeAsync 异常传播
-                    var boom = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                        handle.InvokeAsync(_ => throw new InvalidOperationException("boom")).WaitAsync(TimeSpan.FromSeconds(5)));
-                    Assert.Equal("boom", boom.Message);
+                        // InvokeAsync<T> 正常求值并返回
+                        int builtValue = await handle.InvokeAsync(host =>
+                        {
+                            box!.Count.Value = 99;
+                            host.RunFrame();
+                            return box.LastBuiltValue;
+                        }).WaitAsync(TimeSpan.FromSeconds(30));
+                        Assert.Equal(99, builtValue);
 
-                    await handle.CloseAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                        // InvokeAsync 异常传播
+                        var boom = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                            handle.InvokeAsync(_ => throw new InvalidOperationException("boom")).WaitAsync(TimeSpan.FromSeconds(30)));
+                        Assert.Equal("boom", boom.Message);
 
-                    // 关闭后调用 InvokeAsync 立即抛 ObjectDisposedException，不挂起
-                    await Assert.ThrowsAsync<ObjectDisposedException>(() =>
-                        handle.InvokeAsync(_ => 1).WaitAsync(TimeSpan.FromSeconds(5)));
+                        await handle.CloseAsync().WaitAsync(TimeSpan.FromSeconds(30));
 
-                    main.Host!.Dispatcher!.Post(main.Close);
+                        // 关闭后调用 InvokeAsync 立即抛 ObjectDisposedException，不挂起
+                        await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+                            handle.InvokeAsync(_ => 1).WaitAsync(TimeSpan.FromSeconds(30)));
+
+                    }
+                    finally
+                    {
+                        main.Host?.Dispatcher?.Post(main.Close);
+                    }
                 });
             };
 
             Assert.Equal(0, lifetime.Start());
             Assert.NotNull(asyncBody);
-            await asyncBody!.WaitAsync(TimeSpan.FromSeconds(5));
+            await asyncBody!.WaitAsync(TimeSpan.FromSeconds(30));
         }
         finally
         {
@@ -476,24 +500,30 @@ public partial class IndependentWindowThreadTests
                 var mgr = app.WindowManager!;
                 asyncBody = Task.Run(async () =>
                 {
-                    using var cts = new CancellationTokenSource();
-                    await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                    try
                     {
-                        await mgr.OpenOnNewThreadAsync(() =>
+                        using var cts = new CancellationTokenSource();
+                        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
                         {
-                            cts.Cancel();
-                            return new Div();
-                        }, cancellationToken: cts.Token).WaitAsync(TimeSpan.FromSeconds(5));
-                    });
+                            await mgr.OpenOnNewThreadAsync(() =>
+                            {
+                                cts.Cancel();
+                                return new Div();
+                            }, cancellationToken: cts.Token).WaitAsync(TimeSpan.FromSeconds(30));
+                        });
 
-                    Assert.Empty(lifetime.IndependentWindows);
-                    main.Host!.Dispatcher!.Post(main.Close);
+                        Assert.Empty(lifetime.IndependentWindows);
+                    }
+                    finally
+                    {
+                        main.Host?.Dispatcher?.Post(main.Close);
+                    }
                 });
             };
 
             Assert.Equal(0, lifetime.Start());
             Assert.NotNull(asyncBody);
-            await asyncBody!.WaitAsync(TimeSpan.FromSeconds(5));
+            await asyncBody!.WaitAsync(TimeSpan.FromSeconds(30));
         }
         finally
         {

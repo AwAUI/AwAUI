@@ -159,6 +159,18 @@ public class SystemFontFallbackTests
     }
 
     [Fact]
+    public void Only_the_actual_windows_fonts_directory_uses_the_registry_fast_paths()
+    {
+        // 注册表映射与直探文件名只对 %WINDIR%\Fonts 成立；测试字体目录（…\TestFiles\Fonts）与应用自带的
+        // Fonts 目录名字相同，但必须按目录内容枚举（曾按 "\Fonts" 后缀识别，Windows 上测试目录被当成系统目录）
+        string system = Path.Combine(Path.GetTempPath(), "awaui-windir", "Fonts");
+        Assert.Null(DirectorySystemFontProvider.FindSystemFontsDirectory(new[] { TestFonts.FontsDir }, system));
+        Assert.Null(DirectorySystemFontProvider.FindSystemFontsDirectory(new[] { TestFonts.FontsDir }, null));
+        string upper = system.ToUpperInvariant() + Path.DirectorySeparatorChar;
+        Assert.Equal(upper, DirectorySystemFontProvider.FindSystemFontsDirectory(new[] { TestFonts.FontsDir, upper }, system));
+    }
+
+    [Fact]
     public void Full_scan_keeps_only_the_file_that_covers_the_code_point()
     {
         // 没有回退族名、没有默认族：走全量 cmap 扫描。未命中的文件立即释放，命中的文件留在缓存中

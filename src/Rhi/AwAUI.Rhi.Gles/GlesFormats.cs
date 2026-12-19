@@ -107,6 +107,9 @@ internal static class GlesFormats
     {
         GpuBlendState.Replace => new GlBlendState(false, GL_ONE, GL_ZERO, GL_ONE, GL_ZERO, GL_FUNC_ADD),
         GpuBlendState.PremultipliedOver => new GlBlendState(true, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_FUNC_ADD),
+        // GLES 设备不声明 SupportsMaxBlend / SupportsDualSourceBlend，渲染器不会请求这两种状态
+        GpuBlendState.Max or GpuBlendState.LcdDualSource =>
+            throw new NotSupportedException($"The OpenGL ES backend does not support the {state} blend state."),
         _ => throw new ArgumentOutOfRangeException(nameof(state)),
     };
 

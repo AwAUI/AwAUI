@@ -1,3 +1,4 @@
+using AwAUI.Tests.Shared;
 using System.Diagnostics;
 using AwAUI.Graphics;
 using Xunit.Abstractions;
@@ -83,14 +84,16 @@ public class GifTests(ITestOutputHelper output)
     public void CorruptedFilesOnlyThrowDocumentedExceptions(string name)
     {
         var original = FormatTestImages.Read("gif", name);
-        var sw = Stopwatch.StartNew();
+        // 用线程 CPU 时间：墙钟在繁忙的 CI 机器上被并行测试拉长（Windows 上见过 32 s），而这里只想排除失控的解码开销
+        double t0 = ThreadCpuClock.NowMs();
         var (ok, failed) = FormatTestImages.Fuzz(original, 1500, name.GetHashCode(), data =>
         {
             var anim = GifCodec.DecodeAnimation(data);
             for (int i = 0; i < anim.FrameCount; i++) anim.RenderFrameRgba(i);
         });
-        output.WriteLine($"{name}: {ok} decoded, {failed} rejected in {sw.ElapsedMilliseconds} ms");
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(30));
+        double cpuMs = ThreadCpuClock.NowMs() - t0;
+        output.WriteLine($"{name}: {ok} decoded, {failed} rejected in {cpuMs:F0} ms {(ThreadCpuClock.IsThreadCpuTime ? "thread CPU" : "wall")}");
+        Assert.True(cpuMs < 30_000, $"{cpuMs:F0} ms");
     }
 
     static byte[] Header(int w, int h) =>
@@ -116,9 +119,9 @@ public class GifTests(ITestOutputHelper output)
         // 1000×1000 画布、2000 个覆盖整张画布、数据只有 2 字节的帧：总工作量远超输入允许的上限
         var frames = Enumerable.Range(0, 2000).SelectMany(_ => Frame(0, 0, 1000, 1000, new byte[] { 0x44, 0x01 }));
         var data = Header(1000, 1000).Concat(frames).Concat(new byte[] { 0x3B }).ToArray();
-        var sw = Stopwatch.StartNew();
+        double t0 = ThreadCpuClock.NowMs();
         Assert.Throws<NotSupportedException>(() => GifCodec.DecodeAnimation(data));
-        Assert.True(sw.ElapsedMilliseconds < 1000);
+        Assert.True(ThreadCpuClock.NowMs() - t0 < 1000, $"{ThreadCpuClock.NowMs() - t0:F0} ms");
     }
 
     [Fact]

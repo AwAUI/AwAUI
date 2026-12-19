@@ -69,7 +69,7 @@ public class WhitespaceTests
     [Fact]
     public void Line_text_attributes_code_and_style_are_untouched()
     {
-        var doc = ParseNormalized("""
+        var doc = ParseNormalized(Lf("""
             <div title="  a
                 b  ">
                 @{
@@ -79,7 +79,7 @@ public class WhitespaceTests
             <style>
                 .a {   }
             </style>
-            """);
+            """));
         var div = (ElementSyntax)doc.Items[0];
         Assert.Equal("  a\n    b  ", div.Attributes[0].Value!.LiteralValue);
         var lt = div.DescendantNodes().OfType<LineTextSyntax>().Single();

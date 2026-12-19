@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 using static AwAUI.Wayland.WaylandNative;
 
@@ -331,8 +332,9 @@ internal static class WaylandDragDropLogic
                     if (seenUris.Add(uri.AbsoluteUri)) { uris.Add(uri); count++; }
                     continue;
                 }
-                string localPath = uri.LocalPath;
-                if (!IsSafeLocalPath(localPath)) continue;
+                // POSIX 路径按原文解码；不用 Uri.LocalPath（随宿主系统而变，Windows 上会把 localhost 映射成 UNC）
+                string? localPath = LinuxStoragePath.FromFileUri(line);
+                if (localPath is null || !IsSafeLocalPath(localPath)) continue;
                 if (seenFiles.Add(localPath)) { files.Add(localPath); count++; }
                 continue;
             }
@@ -361,11 +363,8 @@ internal static class WaylandDragDropLogic
                 if (count >= MaxUriItems || sb.Length >= MaxPayloadBytes) break;
                 string? path = files[i]?.Path;
                 if (!IsSafeLocalPath(path)) continue;
-                Uri uri;
-                try { uri = new Uri(path!); }
-                catch (UriFormatException) { continue; }
-                if (!uri.IsFile || !uri.IsAbsoluteUri) continue;
-                string line = uri.AbsoluteUri;
+                // 与宿主系统无关的 POSIX 编码（new Uri(path) 在 Windows 上不接受 "/tmp/x"）
+                if (LinuxStoragePath.ToFileUri(path) is not { } line) continue;
                 if (line.Length > MaxItemLength + 16 || !seen.Add(line)) continue;
                 if (sb.Length + line.Length + 2 > MaxPayloadBytes) break;
                 sb.Append(line).Append("\r\n");
@@ -400,14 +399,7 @@ internal static class WaylandDragDropLogic
         if (value.Length > MaxItemLength) return false;
         for (int i = 0; i < value.Length; i++)
             if (value[i] < 0x20 || value[i] == 0x7F) return false;
-        try
-        {
-            if (!Path.IsPathRooted(value)) return false;
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
+        if (value[0] != '/') return false; // POSIX 绝对路径（Path.IsPathRooted 随宿主系统而变）
         string[] segments = value.Split('/');
         for (int i = 0; i < segments.Length; i++)
             if (segments[i] == "..") return false;

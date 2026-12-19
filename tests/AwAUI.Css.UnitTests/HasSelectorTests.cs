@@ -195,7 +195,8 @@ public class HasSelectorTests
         }
         double start = ThreadCpuClock.NowMs();
         using (engine.BeginRecalcBatch()) CascadeTestHelper.ResolveTree(engine, root);
-        Assert.True(ThreadCpuClock.NowMs() - start < 8_000, $"{ThreadCpuClock.NowMs() - start} ms");
+        // 本机约 1.4 s；CI 的 macOS 虚拟机慢 5～6 倍，上限与上一个用例一致取 20 s，仍远低于无界实现的开销
+        Assert.True(ThreadCpuClock.NowMs() - start < 20_000, $"{ThreadCpuClock.NowMs() - start} ms");
     }
 
     [Fact]

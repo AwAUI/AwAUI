@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using AwAUI.Linux.Shared;
 using AwAUI.Platform;
 
 namespace AwAUI.X11;
@@ -30,12 +31,8 @@ internal static class X11ClipboardFormats
         {
             if (count >= MaxUriListItems || sb.Length >= MaxUriListLength) break;
             if (!X11LaunchRules.IsSafePath(path)) continue;
-            Uri uri;
-            try { uri = new Uri(path); }
-            catch (UriFormatException) { continue; }
-            if (!uri.IsFile) continue;
-            string line = uri.AbsoluteUri;
-            if (line.Length > MaxPathLength + 16) continue;
+            // 与宿主系统无关的 POSIX 编码（new Uri(path) 在 Windows 上不接受 "/tmp/x"）
+            if (LinuxStoragePath.ToFileUri(path) is not { } line || line.Length > MaxPathLength + 16) continue;
             if (sb.Length + line.Length + 2 > MaxUriListLength) break;
             sb.Append(line).Append("\r\n");
             count++;
@@ -78,9 +75,8 @@ internal static class X11ClipboardFormats
             // 只接受明确的 file: URI；.NET 会把裸路径 "/tmp/x" 也解析为绝对 file URI，这里不要
             if (!line.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) continue;
             if (HasParentSegment(line)) continue; // 不可信的列表不允许父目录段（Uri 会把 .. 规范化掉）
-            if (!Uri.TryCreate(line, UriKind.Absolute, out var uri) || !uri.IsFile) continue;
-            if (!string.IsNullOrEmpty(uri.Host) && !string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase)) continue;
-            string path = uri.LocalPath;
+            // 只接受主机为空或 localhost 的 POSIX 路径；不用 Uri.LocalPath（随宿主系统而变）
+            if (LinuxStoragePath.FromFileUri(line) is not { } path) continue;
             if (path.Length == 0 || path.Length > MaxPathLength) continue;
             if (!X11LaunchRules.IsSafePath(path)) continue;
             if (seen.Add(path)) result.Add(path);

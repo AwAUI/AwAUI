@@ -18,6 +18,7 @@ namespace AwAUI.Cli.UnitTests;
 /// 测试项目按 net10.0 / net11.0 两个测试宿主并行运行，各自的打包不会并发写仓库里的 obj/bin。子进程的隔离见 <see cref="DotnetProcess"/>。
 /// </para>
 /// </summary>
+[Collection(RepoBuildCollection.Name)]
 public class PackagingTests
 {
     static readonly string[] s_metaDependencies =

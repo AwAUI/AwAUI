@@ -3355,6 +3355,9 @@ internal sealed partial class FrameRecorder
 
     internal static long ClipMaskPoolBytes => s_clipMaskPool.PooledBytes;
 
+    /// <summary>本录制器在当前帧是否租用过 CPU 裁剪蒙版缓冲（即走了蒙版回退）。按实例记录，不受并行录制的其他实例影响。</summary>
+    internal bool RentedClipMaskThisFrame => _lastClipMaskRentFrame >= 0 && _lastClipMaskRentFrame == _frame;
+
     /// <summary>旋转、错切或翻转下的盒阴影：用软件后端的同一实现（<see cref="ShadowRasterizer"/>）在 CPU 上生成覆盖率，再作为 A8 掩码绘制。</summary>
     void BoxShadowOnCpu(in BoxShadowCmd c)
     {

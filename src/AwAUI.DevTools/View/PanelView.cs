@@ -2702,6 +2702,8 @@ internal sealed class MemoryView : Component
 
 internal sealed class RelatedTimeline(InspectorModel model, PerfFrameEntry frame) : Component
 {
+    internal const int MaxRows = 12;
+
     protected override Node Build()
     {
         _ = model.ConsoleRevision.Value;
@@ -2715,9 +2717,10 @@ internal sealed class RelatedTimeline(InspectorModel model, PerfFrameEntry frame
             rows.Add(new UIText { Class = "dt-reason", Children = [model.LinkEvents ? "No matching events in the captured history." : "Enable Link events before reproducing to capture requests and logs."] });
         if (model.LinkEvents && (model.NetworkError ?? model.ConsoleError) is { } error)
             rows.Add(new UIText { Class = "dt-error", Children = [error] });
-        for (int i = 0; i < Math.Min(related.Count, 12); i++)
+        var shown = InspectorModel.NearestEvents(related, MaxRows);
+        for (int i = 0; i < shown.Count; i++)
         {
-            var item = related[i];
+            var item = shown[i];
             string offset = item.Offset.ToString("+0.0;-0.0;0", CultureInfo.InvariantCulture);
             rows.Add(new Button
             {
@@ -2726,7 +2729,7 @@ internal sealed class RelatedTimeline(InspectorModel model, PerfFrameEntry frame
                 Children = [offset + " ms · " + (item.RequestId == null ? "Console" : "Network") + " · " + TreeView.Clip(item.Text, 82)],
             });
         }
-        if (related.Count > 12) rows.Add(new UIText { Class = "dt-reason", Children = ["Showing the first 12 matches."] });
+        if (related.Count > MaxRows) rows.Add(new UIText { Class = "dt-reason", Children = ["Showing the " + MaxRows + " events closest to the frame."] });
         return new Div { Class = "dt-section", Id = "dt-related-timeline", Children = rows };
     }
 }

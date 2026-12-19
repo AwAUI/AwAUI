@@ -142,7 +142,13 @@ public class GlesFormatsTests
             Assert.True(storage.BytesPerPixel is 1 or 4 or 8);
         }
         foreach (GpuBlendState state in Enum.GetValues(typeof(GpuBlendState)))
-            Assert.Equal(GL_FUNC_ADD, GlesFormats.Blend(state).Equation);
+        {
+            // Max 与双源混合只在声明了对应能力的设备上使用；GLES 不声明，映射明确拒绝
+            if (state is GpuBlendState.Max or GpuBlendState.LcdDualSource)
+                Assert.Throws<NotSupportedException>(() => GlesFormats.Blend(state));
+            else
+                Assert.Equal(GL_FUNC_ADD, GlesFormats.Blend(state).Equation);
+        }
         foreach (GpuSamplerFilter filter in Enum.GetValues(typeof(GpuSamplerFilter)))
             Assert.True(GlesFormats.SamplerFilter(filter) != 0);
     }

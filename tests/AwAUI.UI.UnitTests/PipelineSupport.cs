@@ -88,7 +88,8 @@ sealed class PipelineHarness
     /// <summary>用软件后端把当前帧光栅化到离屏位图。</summary>
     public Bitmap Render(Color? clear = null)
     {
-        var backend = new SoftwareRenderBackend();
+        // 黄金图要跨系统一致：Windows 上默认用 DirectWrite 光栅化字形，抗锯齿与跨平台光栅器不同（与 RenderTests 的 portableText 一致）
+        var backend = new SoftwareRenderBackend { UseNativeGlyphRasterization = false };
         var px = PixelSize.FromSize(Pipeline.Viewport, Pipeline.Scale);
         using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(px, Pipeline.Scale);
         target.Render(Pipeline.Frame, new RenderOptions(clear ?? Color.White, visualSlots: Pipeline.VisualSlots));

@@ -412,17 +412,47 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
         return null;
     }
 
+    string? _windowsFontsDirectory;
+    bool _windowsFontsDirectoryResolved;
+
+    /// <summary>
+    /// 提供者目录中的 Windows 系统字体目录（<c>%WINDIR%\Fonts</c>）。注册表映射与直探文件名只对它成立：
+    /// 其他同样以 <c>Fonts</c> 结尾的目录（应用自带的字体、测试字体目录）必须按目录内容枚举。
+    /// </summary>
     string? FindWindowsFontsDirectory()
     {
-        for (int i = 0; i < _directories.Count; i++)
+        if (!_windowsFontsDirectoryResolved)
         {
-            var dir = _directories[i];
+            var windir = Environment.GetEnvironmentVariable("WINDIR");
+            if (string.IsNullOrEmpty(windir)) windir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            _windowsFontsDirectory = FindSystemFontsDirectory(_directories, string.IsNullOrEmpty(windir) ? null : Path.Combine(windir, "Fonts"));
+            _windowsFontsDirectoryResolved = true;
+        }
+        return _windowsFontsDirectory;
+    }
+
+    /// <summary>在 <paramref name="directories"/> 中找与 <paramref name="systemFontsDirectory"/> 相同（不区分大小写、忽略结尾分隔符）的目录。</summary>
+    internal static string? FindSystemFontsDirectory(IReadOnlyList<string> directories, string? systemFontsDirectory)
+    {
+        if (string.IsNullOrEmpty(systemFontsDirectory)) return null;
+        string? system = NormalizeDirectory(systemFontsDirectory!);
+        if (system is null) return null;
+        for (int i = 0; i < directories.Count; i++)
+        {
+            var dir = directories[i];
             if (string.IsNullOrEmpty(dir)) continue;
-            if (dir.EndsWith("\\Fonts", StringComparison.OrdinalIgnoreCase)
-                || dir.EndsWith("/Fonts", StringComparison.OrdinalIgnoreCase))
-                return dir;
+            if (string.Equals(NormalizeDirectory(dir), system, StringComparison.OrdinalIgnoreCase)) return dir;
         }
         return null;
+
+        static string? NormalizeDirectory(string dir)
+        {
+            try { return Path.GetFullPath(dir).TrimEnd('\\', '/'); }
+            catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException or System.Security.SecurityException)
+            {
+                return null;
+            }
+        }
     }
 
     /// <summary>

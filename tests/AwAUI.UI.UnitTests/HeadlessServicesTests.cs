@@ -328,6 +328,9 @@ public class HeadlessServicesTests
         Assert.Same(platform.Screens, platform.GetService<Screens>());
         Assert.Same(platform.StorageProvider, platform.GetService<StorageProvider>());
         Assert.Same(platform.Launcher, platform.GetService<Launcher>());
-        Assert.Null(platform.GetService<IDisposable>());
+        // 没有任何服务是这个类型（IDisposable 不行：全局快捷键服务实现了它）
+        Assert.Null(platform.GetService<NotAService>());
     }
+
+    sealed class NotAService;
 }

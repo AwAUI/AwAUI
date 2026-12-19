@@ -926,8 +926,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         _directManipulation = Win32DirectManipulation.TryCreate(this, _hwnd, _clientPx.Width, _clientPx.Height);
     }
 
-    /// <summary>注册 OLE 拖放目标；OLE 不可用或注册失败时窗口只是不接受拖放。</summary>
-    void TryRegisterDropTarget()
+    /// <summary>注册 OLE 拖放目标；OLE 不可用或注册失败时窗口只是不接受拖放。首帧绘制后自动调用，冒烟测试也会直接调用。</summary>
+    internal void TryRegisterDropTarget()
     {
         if (_dropTargetAttempted || _closed || _hwnd == IntPtr.Zero) return;
         _dropTargetAttempted = true;

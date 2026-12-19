@@ -79,14 +79,18 @@ public class DesktopOsServicesTests
     }
 
     [Fact]
-    public async Task Activation_from_another_thread_is_posted_to_the_attached_dispatcher()
+    public void Activation_from_another_thread_is_posted_to_the_attached_dispatcher()
     {
         var platform = new HeadlessPlatform();
         var service = platform.Activation;
         int raisedOnThread = -1;
         service.Activated += _ => raisedOnThread = Environment.CurrentManagedThreadId;
 
-        await Task.Run(() => service.NotifyUri(new Uri("myapp://from-ipc")));
+        // 用独立线程而不是 await Task.Run：异步测试在 await 期间会把当前线程还给线程池，
+        // 工作项可能恰好在 dispatcher 所在的线程上执行，事件就被同步触发了
+        var ipc = new Thread(() => service.NotifyUri(new Uri("myapp://from-ipc")));
+        ipc.Start();
+        ipc.Join();
         Assert.Equal(-1, raisedOnThread); // 还在调度队列里
 
         platform.RunFrame();

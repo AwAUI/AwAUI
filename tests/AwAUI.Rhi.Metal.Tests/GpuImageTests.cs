@@ -172,7 +172,8 @@ public class GpuImageTests
     {
         using var img = TestImages.Checker(16, 16);
         var leaf = new DrawingContext();
-        leaf.DrawImage(img, new Rect(0, 0, 128, 128), ImageSampling.Linear, 0.5f);
+        // 只验证实例数受帧上限约束；用很小的目标与绘制区域，免得几十万个实例的填充量在虚拟化 GPU 上触发命令缓冲超时
+        leaf.DrawImage(img, new Rect(0, 0, 8, 8), ImageSampling.Linear, 0.5f);
         var list = leaf.Finish();
         for (int i = 0; i < 22; i++)
         {
@@ -188,7 +189,7 @@ public class GpuImageTests
             backend.Degraded += degraded.Add;
             try
             {
-                using var target = (GpuRenderTarget)backend.CreateOffscreenTarget(new PixelSize(128, 128), 1);
+                using var target = (GpuRenderTarget)backend.CreateOffscreenTarget(new PixelSize(16, 16), 1);
                 target.Render(list, new RenderOptions(Color.White));
                 target.WaitForGpu();
                 Assert.True(target.LastFrameStats!.Instances <= Render.Gpu.Frame.FrameRecorder.MaxInstancesPerFrame);

@@ -225,4 +225,15 @@ internal static partial class BrowserInterop
 
     [JSImport("historyGo", ModuleName)]
     public static partial void HistoryGo(int delta);
+
+    // ---------------------------------------------------------------- 窗口主题 / PWA 标题栏定制（design/58，D99）
+
+    [JSImport("setColorScheme", ModuleName)]
+    public static partial void SetColorScheme(string scheme);
+
+    [JSImport("setThemeColor", ModuleName)]
+    public static partial void SetThemeColor(string? cssColor);
+
+    [JSImport("windowControlsOverlay", ModuleName)]
+    public static partial double[]? WindowControlsOverlay();
 }
