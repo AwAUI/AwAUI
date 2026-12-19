@@ -73,12 +73,18 @@ public sealed class KeepAliveStarvationTests
         }
     }
 
+    /// <summary>
+    /// 只用来防止挂死，不是时间断言（被测的是「连接不断、保活恢复」）：繁忙的 Windows runner 上整个测试进程会慢上百倍，
+    /// 10 秒的上限在保活其实已经恢复时也会超时。
+    /// </summary>
+    static readonly TimeSpan s_waitLimit = TimeSpan.FromMinutes(2);
+
     static void WaitUntil(Func<bool> condition, string message)
     {
         var deadline = Stopwatch.StartNew();
         while (!condition())
         {
-            if (deadline.Elapsed > TimeSpan.FromSeconds(10)) throw new TimeoutException(message);
+            if (deadline.Elapsed > s_waitLimit) throw new TimeoutException(message);
             Thread.Sleep(10);
         }
     }
