@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading.Tasks;
 using Android.App;
 using Android.Content;
@@ -58,9 +59,20 @@ public sealed class AndroidHapticsService : IHapticsService
     }
 }
 
-/// <summary>Android 系统分享面板服务（<see cref="Intent.ActionSend"/> / <c>Intent.CreateChooser</c>）。</summary>
+/// <summary>
+/// Android 系统分享面板服务（<see cref="Intent.ActionSend"/> / <see cref="Intent.ActionSendMultiple"/> + <c>Intent.CreateChooser</c>）。
+/// <para>
+/// 文件按 <see cref="StorageFile.Path"/> 分三类：<c>content://</c> URI（如 SAF 选择结果）原样分享；应用缓存、文件、外部缓存、
+/// 外部文件目录下的普通路径（含 <c>file://</c>）经 <see cref="AwAUIFileProvider"/> 转成 <c>content://</c> URI；
+/// 其余路径（其他目录、无路径但可读的文件）先用 <see cref="StorageFile.OpenReadAsync"/> 复制到缓存目录下的
+/// <c>awaui-share/</c> 再分享（超过一天的旧副本在下次分享时清理）。任何一个文件无法读取或复制时不弹面板，返回 false。
+/// 分享目标通过 <c>FLAG_GRANT_READ_URI_PERMISSION</c> 与 <see cref="ClipData"/> 获得只读的临时授权。
+/// </para>
+/// </summary>
 public sealed class AndroidShareService : IShareService
 {
+    static readonly TimeSpan s_stagingMaxAge = TimeSpan.FromDays(1);
+
     readonly Activity _activity;
     readonly AndroidDispatcher _dispatcher;
 
@@ -74,13 +86,32 @@ public sealed class AndroidShareService : IShareService
     {
         if (request is null || request.IsEmpty)
             return Task.FromResult(false);
+        return ShareCoreAsync(request);
+    }
+
+    async Task<bool> ShareCoreAsync(ShareRequest request)
+    {
+        // 复制文件可能较慢，放到线程池；启动 Activity 回到 UI 线程
+        IReadOnlyList<(AndroidUri Uri, string Mime)>? files;
+        try
+        {
+            files = request.Files.Count == 0
+                ? Array.Empty<(AndroidUri, string)>()
+                : await Task.Run(() => ResolveFilesAsync(request.Files)).ConfigureAwait(false);
+        }
+        catch
+        {
+            files = null;
+        }
+        if (files is null) return false;
+        var resolved = files;
 
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         Action action = () =>
         {
             try
             {
-                tcs.TrySetResult(StartShareIntent(request));
+                tcs.TrySetResult(StartShareIntent(request, resolved));
             }
             catch
             {
@@ -90,51 +121,138 @@ public sealed class AndroidShareService : IShareService
 
         if (_dispatcher.CheckAccess()) action();
         else _dispatcher.Post(action);
-        return tcs.Task;
+        return await tcs.Task.ConfigureAwait(false);
     }
 
-    bool StartShareIntent(ShareRequest request)
+    /// <summary>把每个文件解析为可授权的 <c>content://</c> URI 与 MIME 类型；任一失败返回 null。</summary>
+    async Task<IReadOnlyList<(AndroidUri Uri, string Mime)>?> ResolveFilesAsync(IReadOnlyList<StorageFile> files)
     {
-        var fileUris = new List<AndroidUri>();
-        for (int i = 0; i < request.Files.Count; i++)
+        var result = new List<(AndroidUri, string)>(files.Count);
+        string? stagingDir = null;
+        for (int i = 0; i < files.Count; i++)
         {
-            var f = request.Files[i];
+            var f = files[i];
+            if (f is null) return null;
+            AndroidUri? uri = null;
             if (f is AndroidStorageFile asf)
             {
-                fileUris.Add(asf.ContentUri);
+                uri = asf.ContentUri;
             }
-            else if (!string.IsNullOrWhiteSpace(f.Path) && f.Path.StartsWith("content://", StringComparison.OrdinalIgnoreCase))
+            else
             {
-                var parsed = AndroidUri.Parse(f.Path);
-                if (parsed is not null) fileUris.Add(parsed);
+                switch (MobileShareLogic.ClassifyPath(f.Path, out string? localPath))
+                {
+                    case MobileSharePathKind.ContentUri:
+                        uri = AndroidUri.Parse(f.Path.Trim());
+                        break;
+                    case MobileSharePathKind.LocalFile:
+                        if (!File.Exists(localPath)) return null;
+                        uri = AwAUIFileProvider.GetUriForFile(_activity, localPath!);
+                        break;
+                }
+                if (uri is null)
+                {
+                    stagingDir ??= CreateStagingDirectory();
+                    string? copy = await CopyToStagingAsync(f, stagingDir).ConfigureAwait(false);
+                    if (copy is null) return null;
+                    uri = AwAUIFileProvider.GetUriForFile(_activity, copy);
+                }
             }
-        }
+            if (uri is null) return null;
 
+            string mime = MobileShareLogic.MimeTypeForFile(f.Name);
+            if (mime == "*/*" && uri.Scheme == "content")
+            {
+                // content:// 的真实类型由提供方给出（SAF 文档名不一定带扩展名）
+                try { mime = _activity.ContentResolver?.GetType(uri) ?? mime; }
+                catch (Java.Lang.SecurityException) { }
+            }
+            result.Add((uri, mime));
+        }
+        return result;
+    }
+
+    string CreateStagingDirectory()
+    {
+        string root = Path.Combine(_activity.CacheDir!.AbsolutePath, MobileShareLogic.StagingDirectoryName);
+        Directory.CreateDirectory(root);
+        // 接收方可能在分享面板关闭后才读文件，所以不立即删除副本，只清理一天前的
+        foreach (string dir in Directory.EnumerateDirectories(root))
+        {
+            try
+            {
+                if (DateTime.UtcNow - Directory.GetLastWriteTimeUtc(dir) > s_stagingMaxAge)
+                    Directory.Delete(dir, recursive: true);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        string staging = Path.Combine(root, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(staging);
+        return staging;
+    }
+
+    static async Task<string?> CopyToStagingAsync(StorageFile file, string stagingDir)
+    {
+        string name = MobileShareLogic.SafeFileName(string.IsNullOrEmpty(file.Name) ? Path.GetFileName(file.Path) : file.Name);
+        string target = Path.Combine(stagingDir, name);
+        for (int n = 2; File.Exists(target); n++)
+            target = Path.Combine(stagingDir, Path.GetFileNameWithoutExtension(name) + " (" + n + ")" + Path.GetExtension(name));
+        try
+        {
+            using var source = await file.OpenReadAsync().ConfigureAwait(false);
+            using var destination = File.Create(target);
+            await source.CopyToAsync(destination).ConfigureAwait(false);
+            return target;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or Java.Lang.Exception)
+        {
+            try { File.Delete(target); } catch (IOException) { }
+            return null;
+        }
+    }
+
+    bool StartShareIntent(ShareRequest request, IReadOnlyList<(AndroidUri Uri, string Mime)> files)
+    {
         string? combinedText = BuildShareText(request.Text, request.Uri);
         Intent intent;
-        if (fileUris.Count > 1)
+        if (MobileShareLogic.UseSendMultiple(files.Count))
         {
             intent = new Intent(Intent.ActionSendMultiple);
-            intent.SetType("*/*");
-            var list = new List<IParcelable>(fileUris.Count);
-            for (int i = 0; i < fileUris.Count; i++) list.Add(fileUris[i]);
+            var list = new List<IParcelable>(files.Count);
+            var mimes = new string?[files.Count];
+            for (int i = 0; i < files.Count; i++)
+            {
+                list.Add(files[i].Uri);
+                mimes[i] = files[i].Mime;
+            }
+            intent.SetType(MobileShareLogic.ResolveIntentMimeType(mimes));
             intent.PutParcelableArrayListExtra(Intent.ExtraStream, list);
-            intent.AddFlags(ActivityFlags.GrantReadUriPermission);
         }
-        else if (fileUris.Count == 1)
+        else if (files.Count == 1)
         {
             intent = new Intent(Intent.ActionSend);
-            string mime = _activity.ContentResolver?.GetType(fileUris[0])
-                ?? MobileFileTypeMapping.GuessMimeType(request.Files[0].Name);
-            intent.SetType(mime);
-            intent.PutExtra(Intent.ExtraStream, fileUris[0]);
-            intent.AddFlags(ActivityFlags.GrantReadUriPermission);
+            intent.SetType(files[0].Mime);
+            intent.PutExtra(Intent.ExtraStream, files[0].Uri);
         }
         else
         {
             if (string.IsNullOrEmpty(combinedText)) return false;
             intent = new Intent(Intent.ActionSend);
             intent.SetType("text/plain");
+        }
+
+        if (files.Count > 0)
+        {
+            // EXTRA_STREAM 本身不会带上授权：URI 同时放进 ClipData，CreateChooser 会把 ClipData 与授权标志转给选中的目标
+            var clip = ClipData.NewRawUri(request.Title ?? "", files[0].Uri);
+            if (clip is not null)
+            {
+                for (int i = 1; i < files.Count; i++)
+                    clip.AddItem(new ClipData.Item(files[i].Uri));
+                intent.ClipData = clip;
+            }
+            intent.AddFlags(ActivityFlags.GrantReadUriPermission);
         }
 
         if (!string.IsNullOrEmpty(request.Title))
