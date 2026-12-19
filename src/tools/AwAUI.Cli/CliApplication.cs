@@ -75,7 +75,7 @@ public static class CliApplication
             case "-v":
             case "--version":
             case "version":
-                output.WriteLine("awaui " + Version);
+                output.WriteLine("awaui " + PackageVersion);
                 return ExitSuccess;
             case "compile":
                 return RunCompile(commandArgs, output, error);
