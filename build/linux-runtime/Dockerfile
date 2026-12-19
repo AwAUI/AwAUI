@@ -18,14 +18,16 @@ RUN echo 'Acquire::Retries "10";' > /etc/apt/apt.conf.d/80-retries \
 
 # - dbus / dbus-x11：会话总线（dbus-run-session）
 # - at-spi2-core：at-spi-bus-launcher、at-spi2-registryd；gir1.2-atspi-2.0 + python3-gi：Atspi 客户端
-# - xvfb / weston：X11 与无头 Wayland 显示；mesa：EGL / GLES 软件渲染（应用失败时自动回退软件）
+# - xvfb + xdotool：X11 显示，xdotool 把输入焦点交给被测窗口（没有窗口管理器时窗口不会自己变成活动窗口）
+# - sway（wlroots 无头后端）：Wayland 显示，新窗口自动获得焦点（xdg_toplevel activated）；weston 作为没有 sway 时的后备
+# - mesa：EGL / GLES 软件渲染（应用失败时自动回退软件）
 # - libglib2.0-bin：gdbus 命令行；python3-dbus 不需要，检查脚本只用 Gio
 # - libicu / fontconfig / 字体：.NET 全球化与文本排版
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates dbus dbus-x11 at-spi2-core \
       python3 python3-gi gir1.2-atspi-2.0 gir1.2-glib-2.0 libglib2.0-bin \
-      xvfb xauth x11-utils weston \
+      xvfb xauth x11-utils xdotool sway weston \
       libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libglvnd0 libvulkan1 \
       libx11-6 libxext6 libxi6 libxrandr2 libxtst6 libxkbcommon0 \
       libwayland-client0 libwayland-egl1 libwayland-cursor0 \
