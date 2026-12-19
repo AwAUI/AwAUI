@@ -71,6 +71,35 @@ public class MobileDialogLayoutTests
     }
 
     [Theory]
+    [InlineData("zh-Hans-CN", "是", "否")]
+    [InlineData("zh_CN", "是", "否")]
+    [InlineData("zh-TW", "是", "否")]
+    [InlineData("ja-JP", "はい", "いいえ")]
+    [InlineData("DE", "Ja", "Nein")]
+    [InlineData("en-US", "Yes", "No")]
+    [InlineData("sw", "Yes", "No")]
+    [InlineData("", "Yes", "No")]
+    [InlineData(null, "Yes", "No")]
+    public void Yes_no_labels_follow_the_primary_language(string? language, string yes, string no) =>
+        Assert.Equal((yes, no), MobileDialogLayout.YesNoLabels(language));
+
+    [Fact]
+    public void Yes_no_cancel_never_repeats_a_label_with_system_ok_cancel()
+    {
+        // 回归：Android 曾用 android.R.string.yes / no，而它们在 AOSP 中等于 OK / Cancel，界面显示成「OK / Cancel / Cancel」
+        foreach (var (language, ok, cancel) in new[] { ("en-US", "OK", "Cancel"), ("zh-CN", "确定", "取消"), ("de-DE", "OK", "Abbrechen") })
+        {
+            var (yes, no) = MobileDialogLayout.YesNoLabels(language);
+            var (labels, results, cancelIndex) = MobileDialogLayout.Buttons(
+                new MessageBoxOptions { Buttons = MessageBoxButtons.YesNoCancel }, ok, cancel, yes, no);
+            Assert.Equal(labels.Length, labels.Distinct().Count());
+            Assert.DoesNotContain(ok, labels);
+            Assert.Equal(new[] { MessageBoxResult.Yes, MessageBoxResult.No, MessageBoxResult.Cancel }, results);
+            Assert.Equal(cancel, labels[cancelIndex]);
+        }
+    }
+
+    [Theory]
     [InlineData(MessageBoxButtons.Ok, MessageBoxResult.None)]
     [InlineData(MessageBoxButtons.OkCancel, MessageBoxResult.Cancel)]
     [InlineData(MessageBoxButtons.YesNo, MessageBoxResult.Cancel)]

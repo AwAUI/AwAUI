@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Mobile;
 using AwAUI.Platform;
+using Foundation;
 using UIKit;
 
 namespace AwAUI.iOS;
@@ -35,7 +36,7 @@ public sealed class IosDialogService : DialogService
             }
 
             var alert = UIAlertController.Create(options.Title, options.Message, UIAlertControllerStyle.Alert);
-            var (labels, results, cancelIndex) = MobileDialogLayout.Buttons(options);
+            var (labels, results, cancelIndex) = ButtonLayout(options);
             for (int i = 0; i < labels.Length; i++)
             {
                 var result = results[i];
@@ -63,6 +64,20 @@ public sealed class IosDialogService : DialogService
         if (_dispatcher.CheckAccess()) show();
         else _dispatcher.Post(show);
         return tcs.Task;
+    }
+
+    /// <summary>
+    /// 默认按钮文字跟随 UIKit 自身的本地化（与系统控件一致：应用声明了中文本地化时为「好 / 取消」，只有英文时为 OK / Cancel）。
+    /// UIKit 字符串表没有 Yes，是 / 否按 UIKit 选中的语言取内置文字，避免同一对话框混用两种语言。
+    /// </summary>
+    static (string[] Labels, MessageBoxResult[] Results, int CancelIndex) ButtonLayout(MessageBoxOptions options)
+    {
+        var uikit = NSBundle.FromClass(new ObjCRuntime.Class(typeof(UIViewController)));
+        string ok = uikit.GetLocalizedString("OK", "OK", null).ToString();
+        string cancel = uikit.GetLocalizedString("Cancel", "Cancel", null).ToString();
+        string? language = uikit.PreferredLocalizations is { Length: > 0 } localizations ? localizations[0] : null;
+        var (yes, no) = MobileDialogLayout.YesNoLabels(language);
+        return MobileDialogLayout.Buttons(options, ok, cancel, yes, no);
     }
 
     UIViewController? FindPresenter()
