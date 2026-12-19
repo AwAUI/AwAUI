@@ -148,9 +148,10 @@ public sealed class NetworkAndConsolePanelTests
         h.App.DevTools!.Agent.Console.Log(LogLevel.Info, "Layout calculated");
         h.Settle();
         var timeline = h.PanelById("dt-related-timeline")!;
-        Assert.Contains("/layout", timeline.TextContent);
+        Assert.True(timeline.TextContent.Contains("/layout", StringComparison.Ordinal),
+            "Timeline does not list the overlapping request: " + timeline.TextContent);
         Assert.DoesNotContain("private=hidden", timeline.TextContent);
-        var items = m.RelatedEvents(frame);
+        var items = InspectorModel.NearestEvents(m.RelatedEvents(frame), RelatedTimeline.MaxRows);
         int index = items.FindIndex(row => row.RequestId == request.Id);
         Assert.True(index >= 0);
         h.ClickPanel(h.PanelById("dt-related-" + index)!);
@@ -159,6 +160,23 @@ public sealed class NetworkAndConsolePanelTests
         h.ClickPanel(h.PanelById("dt-panel-elements")!);
         WaitUntil(h, () => !m.NetworkEnabled);
         Assert.False(m.NetworkEnabled);
+    }
+
+    [Fact]
+    public void Nearby_events_keep_the_closest_rows_in_time_order()
+    {
+        var events = Enumerable.Range(0, 20)
+            .Select(i => new InspectorModel.RelatedEvent(-90 + i * 4, "log " + i, null, "log " + i))
+            .Append(new InspectorModel.RelatedEvent(-2, "GET /layout", "r1", null))
+            .OrderBy(e => e.Offset)
+            .ToList();
+        var shown = InspectorModel.NearestEvents(events, 12);
+        Assert.Equal(12, shown.Count);
+        Assert.Contains(shown, e => e.RequestId == "r1");
+        Assert.Equal(shown.OrderBy(e => e.Offset), shown);
+        double farthestShown = shown.Max(e => Math.Abs(e.Offset));
+        Assert.All(events.Except(shown), e => Assert.True(Math.Abs(e.Offset) >= farthestShown));
+        Assert.Same(events, InspectorModel.NearestEvents(events, 100));
     }
 
     [Fact]
