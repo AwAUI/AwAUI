@@ -16,6 +16,9 @@
 | [ControlCatalog](ControlCatalog) | **Stack A（Fluent）**：`AwAUI.Controls` 全家桶、`DataGrid`、`FluentTheme`、`AwAUI.Mvvm`（零 Tailwind/Shadcn） | Desktop + Browser | `dotnet run --project samples/ControlCatalog/ControlCatalog.Desktop` |
 | [ShadcnGallery](ShadcnGallery) | **Stack B（Shadcn）**：`AwAUI.Shadcn` 声明式 `.awaui` 同源示例、AI Elements、Tailwind v4 运行时 Playground（零 Fluent） | Desktop + Browser | `dotnet run --project samples/ShadcnGallery/ShadcnGallery.Desktop` |
 | [WorkspaceApp](WorkspaceApp) | 产品级参考应用：自定义无边框标题栏、多窗口、平台服务、三层 CSS、完整 CRUD + 校验 + Toast | Desktop + Browser | `dotnet run --project samples/WorkspaceApp/WorkspaceApp.Desktop` |
+| [RouterDemo](RouterDemo) | `AwAUI.Router` 文件路由：`Pages/` 目录约定、`_Layout` 布局、动态段 `Users/_Id`、分组标签页 `_Tabs_`、未匹配页 `_NotFound` 与登录保护页；用 `Application` 子类同时支持桌面窗口与单视图生命周期 | Desktop | `dotnet run --project samples/RouterDemo` |
+| [MobileBench](MobileBench) | 移动端渲染基准：同一套场景在 iOS / Android / HarmonyOS 上逐帧统计 build / style / layout / paint / raster 耗时与分配，输出 P50 / P95 / P99 | iOS + Android + HarmonyOS | `dotnet build samples/MobileBench/iOS` / `samples/MobileBench/Android`；HarmonyOS 见 `samples/MobileBench/HarmonyOS` |
+| [HarmonyShowcase](HarmonyShowcase) | HarmonyOS 专项：ArkTS 子窗口背景材质、ArkWeb 浮层与 AVPlayer 视频槽位，界面由 C# AwAUI 绘制；使用自己的宿主回调结构，不走 `awaui-harmony-app` 模板 | HarmonyOS | 见 `samples/HarmonyShowcase/App`（DevEco / hvigor 构建） |
 | [MobileServices](MobileServices) | 移动端平台服务验收页：`Platform.Dialogs` 消息框、分享面板、剪贴板、触觉反馈与打开链接，结果以 `[AWAUI_SERVICES]` 前缀写入日志；入口与 `awaui-ios-app` / `awaui-android-app` 模板相同 | iOS + Android | `dotnet build samples/MobileServices/iOS`（模拟器）/ `dotnet build samples/MobileServices/Android` |
 
 ## 常用选项
