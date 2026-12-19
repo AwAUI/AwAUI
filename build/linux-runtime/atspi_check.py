@@ -102,8 +102,18 @@ def main():
     app, seen = find_app(15)
     if not c.check(app is not None, "the AwAUI application is a child of the AT-SPI desktop", seen):
         c.finish()
-    c.check(safe(app.get_role) in (Atspi.Role.APPLICATION, Atspi.Role.FRAME), "the application root has an application/frame role",
-            safe(app.get_role_name))
+    # 层次：桌面 → application（应用名）→ frame（窗口标题，活动时带 ACTIVE）→ 内容。Orca 以“父对象是 application”识别顶层窗口
+    c.check(safe(app.get_role) == Atspi.Role.APPLICATION, "the desktop child has the application role", safe(app.get_role_name))
+    c.check(safe(app.get_name, "") == "AwAUI.Linux.Runtime.Smoke", "the application is named after the executable", safe(app.get_name))
+    frame = safe(lambda: app.get_child_at_index(0), None)
+    c.check(safe(app.get_child_count, 0) == 1 and frame is not None and safe(frame.get_role) == Atspi.Role.FRAME,
+            "the application's only child is the window frame", frame is not None and describe(frame))
+    if frame is not None and not isinstance(frame, str):
+        c.check(safe(frame.get_name, "") == "AwAUI runtime probe", "the window frame is named by the window title", safe(frame.get_name))
+        c.check(safe(lambda: frame.get_parent().get_role()) == Atspi.Role.APPLICATION, "the frame's parent is the application")
+        fstates = safe(lambda: frame.get_state_set().get_states(), [])
+        c.check(Atspi.StateType.ACTIVE in fstates, "the frame of the focused window is ACTIVE",
+                [s.value_nick for s in fstates] if isinstance(fstates, list) else fstates)
     print("  app: name=%r toolkit=%r version=%r pid=%r" % (safe(app.get_name), safe(app.get_toolkit_name),
           safe(app.get_toolkit_version), safe(app.get_process_id)), flush=True)
 

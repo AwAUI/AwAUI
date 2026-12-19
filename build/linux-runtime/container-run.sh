@@ -37,12 +37,22 @@ if [ "${1:-}" = "__session" ]; then
     [ -S /tmp/.X11-unix/X99 ] || fail "Xvfb did not start"
   else
     unset DISPLAY
-    weston --backend=headless --socket=wayland-awaui --idle-time=0 --width=1280 --height=1024 \
-      >"$LOG/weston.log" 2>&1 &
-    pids+=($!)
-    export WAYLAND_DISPLAY=wayland-awaui
-    for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/wayland-awaui" ] && break; sleep 0.1; done
-    [ -S "$XDG_RUNTIME_DIR/wayland-awaui" ] || fail "weston did not start (see weston.log)"
+    if command -v sway >/dev/null; then
+      # wlroots 无头后端：sway 给新窗口键盘焦点（xdg_toplevel activated），与真实桌面一致；weston 无头后端没有座位焦点
+      WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway -c /dev/null >"$LOG/sway.log" 2>&1 &
+      pids+=($!)
+      for _ in $(seq 100); do ls "$XDG_RUNTIME_DIR"/wayland-[0-9] >/dev/null 2>&1 && break; sleep 0.1; done
+      sock=$(ls "$XDG_RUNTIME_DIR"/wayland-[0-9] 2>/dev/null | head -1)
+      [ -n "$sock" ] || fail "sway did not start (see sway.log)"
+      export WAYLAND_DISPLAY=$(basename "${sock:-wayland-1}")
+    else
+      weston --backend=headless --socket=wayland-awaui --idle-time=0 --width=1280 --height=1024 \
+        >"$LOG/weston.log" 2>&1 &
+      pids+=($!)
+      export WAYLAND_DISPLAY=wayland-awaui
+      for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/wayland-awaui" ] && break; sleep 0.1; done
+      [ -S "$XDG_RUNTIME_DIR/wayland-awaui" ] || fail "weston did not start (see weston.log)"
+    fi
   fi
 
   # ------------------------------------------------------------ AT-SPI 总线与注册表
@@ -71,6 +81,18 @@ if [ "${1:-}" = "__session" ]; then
   pids+=($APP)
   for _ in $(seq 150); do grep -q 'PROBE window-ready' "$LOG/app.log" 2>/dev/null && break; sleep 0.1; done
   grep -q 'PROBE window-ready' "$LOG/app.log" || fail "probe app did not open its window (see app.log)"
+  # 没有窗口管理器时 X11 窗口不会获得输入焦点：像用户点击窗口一样把焦点交给它（窗口因此成为活动窗口）
+  if [ "$BACKEND" = "x11" ] && command -v xdotool >/dev/null; then
+    # window-ready 时窗口可能还没映射（对未映射窗口设焦点会 BadMatch），所以重试到焦点真的落在它上面
+    focused=0
+    for _ in $(seq 20); do
+      win=$(xdotool search --name '^AwAUI runtime probe$' 2>/dev/null | head -1)
+      if [ -n "$win" ] && timeout 2 xdotool windowfocus --sync "$win" >/dev/null 2>&1 \
+         && [ "$(xdotool getwindowfocus 2>/dev/null)" = "$win" ]; then focused=1; break; fi
+      sleep 0.5
+    done
+    [ $focused -eq 1 ] || echo "warning: xdotool could not focus the probe window"
+  fi
   sleep 1
   echo "--- app.log (startup)"; cat "$LOG/app.log"
 
@@ -100,8 +122,8 @@ if [ "${1:-}" = "__session" ]; then
       echo "  FAIL the tray item did not re-register with a restarted watcher"; status=1
     fi
 
-    # Orca（可选）：只在 X11 上跑，读出焦点控件后检查调试日志里的语音输出
-    if [ "$BACKEND" = "x11" ] && [ "${RUN_ORCA:-1}" != "0" ] && command -v orca >/dev/null; then
+    # Orca（可选，信息性）：移动焦点后检查调试日志里的语音输出。Orca 只走 AT-SPI，两个后端都能跑
+    if [ "${RUN_ORCA:-1}" != "0" ] && command -v orca >/dev/null; then
       (cd "$CHECKS" && LOG="$LOG" bash orca_smoke.sh) 2>&1 | tee "$LOG/orca-check.txt"
       [ "${PIPESTATUS[0]}" -eq 0 ] || echo "  (Orca smoke is informational; not counted as failure)"
     fi
