@@ -285,6 +285,9 @@ public class PackagingTests
         {
             "pack", project, "--nologo", "-c", "Release", "-o", outputDirectory,
             "-p:NoBuild=true", "-p:IncludeSymbols=false",
+            // 只还原被打包的项目本身（其 obj 在临时目录）。默认的递归还原会改写被引用项目在仓库里的
+            // obj/project.assets.json，与并行运行的其他测试程序集构建同一项目时竞争（"project.assets.json already exists"）。
+            "-p:RestoreRecursive=false",
             "-p:IntermediateOutputPath=" + intermediate,
             "-p:NuspecOutputPath=" + intermediate,
             "-p:OutputPath=" + Path.Combine(tempDirectory, "bin") + Path.DirectorySeparatorChar,
