@@ -11,5 +11,7 @@
     <ProjectReference Include="../ControlCatalog/ControlCatalog.csproj" />
     <ProjectReference Include="../../_shared/AwAUI.Samples.Browser/AwAUI.Samples.Browser.csproj" />
     <ProjectReference Include="$(RepoRoot)src/Browser/AwAUI.Browser.App/AwAUI.Browser.App.csproj" />
+    <!-- 内嵌 DevTools 面板只进 Debug 构建（与模板相同的写法）：Release / 发布输出里没有它，Program.cs 用 #if DEBUG 对应 -->
+    <ProjectReference Include="$(RepoRoot)src/AwAUI.DevTools/AwAUI.DevTools.csproj" Condition="'$(Configuration)' == 'Debug'" />
   </ItemGroup>
 </Project>
