@@ -8,7 +8,7 @@ namespace AwAUI.Linux.Shared;
 
 // Linux AT-SPI2 的纯逻辑模型（X11 / Wayland 无障碍桥共用，design/10「Linux AT-SPI2」）：
 // 对象路径、ARIA → AT-SPI 角色 / 状态 / 动作 / 接口 / 关系映射、快照差分事件与事件信号体。
-// 不依赖原生 API；坐标换算（X11 有全局坐标，Wayland 没有）留在各后端。
+// 不依赖原生 API；坐标换算在 LinuxAtSpiGeometry（X11 有全局坐标，Wayland 没有），内省 XML 在 LinuxAtSpiIntrospection。
 
 /// <summary>
 /// AT-SPI2 可访问对象路径：<c>/org/a11y/atspi/accessible/&lt;稳定 id&gt;</c>。应用根固定为
@@ -640,6 +640,59 @@ internal static class LinuxAtSpiMapping
         return end <= start ? "" : value.Substring(start, end - start);
     }
 
+    /// <summary>Text.GetCharacterAtOffset：偏移处的 UTF-16 码元，越界为 -1。</summary>
+    public static int CharacterAt(string text, int offset) =>
+        offset >= 0 && offset < text.Length ? text[offset] : -1;
+
+    /// <summary>选区起点（收敛到文本范围）；没有文本时为 0。</summary>
+    public static int SelectionStart(AccessibilityNodeSnapshot? node) =>
+        node?.Text is AccessibilityTextSnapshot text ? Math.Max(0, Math.Min(text.SelectionStart, text.Value.Length)) : 0;
+
+    /// <summary>选区终点（不小于起点、收敛到文本范围）；没有文本时为 0。</summary>
+    public static int SelectionEnd(AccessibilityNodeSnapshot? node) =>
+        node?.Text is AccessibilityTextSnapshot text
+            ? Math.Max(SelectionStart(node), Math.Min(text.SelectionEnd, text.Value.Length))
+            : 0;
+
+    /// <summary>选区长度（UTF-16 码元）。</summary>
+    public static int SelectionLength(AccessibilityNodeSnapshot? node)
+    {
+        if (node?.Text is not AccessibilityTextSnapshot text) return 0;
+        return Math.Max(0, Math.Min(text.SelectionEnd, text.Value.Length)
+            - Math.Max(0, Math.Min(text.SelectionStart, text.Value.Length)));
+    }
+
+    /// <summary>光标偏移（选区焦点端，收敛到文本范围）。</summary>
+    public static int CaretOffset(AccessibilityNodeSnapshot? node)
+    {
+        if (node?.Text is not AccessibilityTextSnapshot text) return 0;
+        return Math.Max(0, Math.Min(text.SelectionFocus, text.Value.Length));
+    }
+
+    /// <summary>EditableText.InsertText 之后的完整文本（偏移收敛到文本范围）。</summary>
+    public static string InsertText(string current, int offset, string inserted)
+    {
+        int at = Math.Max(0, Math.Min(offset, current.Length));
+        return current.Substring(0, at) + inserted + current.Substring(at);
+    }
+
+    /// <summary>EditableText.DeleteText 之后的完整文本（区间收敛到文本范围）。</summary>
+    public static string DeleteText(string current, int start, int end)
+    {
+        int from = Math.Max(0, Math.Min(start, current.Length));
+        int to = Math.Max(from, Math.Min(end, current.Length));
+        return current.Remove(from, to - from);
+    }
+
+    /// <summary>进程区域设置（<c>LC_ALL</c>，否则 <c>LANG</c>）；Accessible.Locale 与 Application.GetLocale 共用。</summary>
+    public static string Locale(Func<string, string?>? envReader = null)
+    {
+        envReader ??= Environment.GetEnvironmentVariable;
+        string? value = envReader("LC_ALL");
+        if (string.IsNullOrEmpty(value)) value = envReader("LANG");
+        return value ?? "";
+    }
+
     /// <summary>节点数值（无法解析时为 null）。</summary>
     public static double? Number(AccessibilityNodeSnapshot? node)
     {
@@ -657,6 +710,183 @@ internal static class LinuxAtSpiMapping
         if (string.IsNullOrEmpty(value)) return false;
         for (int i = 0; i < values.Length; i++)
             if (string.Equals(values[i], value, StringComparison.Ordinal)) return true;
+        return false;
+    }
+}
+
+/// <summary>Properties.Set 解析出的一次合法写入。</summary>
+internal enum LinuxAtSpiPropertyWriteKind
+{
+    /// <summary>注册器写入 <c>Application.Id</c>（<see cref="LinuxAtSpiPropertyWrite.ApplicationId"/>）。</summary>
+    ApplicationId,
+
+    /// <summary>辅助技术写入 <c>Value.CurrentValue</c>（<see cref="LinuxAtSpiPropertyWrite.Value"/> 为不变区域格式的数值）。</summary>
+    CurrentValue,
+}
+
+internal readonly record struct LinuxAtSpiPropertyWrite(LinuxAtSpiPropertyWriteKind Kind, int ApplicationId, string Value);
+
+/// <summary>
+/// AT-SPI 对象在 <c>org.freedesktop.DBus.Properties</c> 上暴露的属性（Get / GetAll / Set）。
+/// 纯函数；父引用与注册器分配的应用 id 由各桥传入。属性名与类型对应 <see cref="LinuxAtSpiIntrospection"/> 的 XML。
+/// </summary>
+internal static class LinuxAtSpiProperties
+{
+    static readonly string[] s_accessible =
+    {
+        "version", "Name", "Description", "Parent", "ChildCount", "Locale", "AccessibleId", "HelpText",
+    };
+
+    static readonly string[] s_application =
+    {
+        "ToolkitName", "ToolkitVersion", "Version", "AtspiVersion", "InterfaceVersion", "Id",
+    };
+
+    static readonly string[] s_action = { "version", "NActions" };
+
+    static readonly string[] s_value =
+    {
+        "version", "CurrentValue", "MinimumValue", "MaximumValue", "MinimumIncrement", "Text",
+    };
+
+    static readonly string[] s_text = { "version", "CaretOffset", "CharacterCount" };
+
+    static readonly string[] s_editableText = { "version" };
+
+    /// <summary>GetAll 按此顺序列出某接口的属性。</summary>
+    public static IReadOnlyList<string> Names(string iface)
+    {
+        switch (iface)
+        {
+            case LinuxAtSpiInterfaces.Accessible: return s_accessible;
+            case LinuxAtSpiInterfaces.Application: return s_application;
+            case LinuxAtSpiInterfaces.Action: return s_action;
+            case LinuxAtSpiInterfaces.Value: return s_value;
+            case LinuxAtSpiInterfaces.Text: return s_text;
+            case LinuxAtSpiInterfaces.EditableText: return s_editableText;
+            default: return Array.Empty<string>();
+        }
+    }
+
+    /// <summary>读取一个属性值；接口或属性未知时返回 false。</summary>
+    public static bool TryGet(string iface, string property, AccessibilityNodeSnapshot? node, bool isRoot,
+        int applicationId, Func<LinuxDBusValue> parentReference, out LinuxDBusValue? value)
+    {
+        value = null;
+        // 每个接口的 version 属性（Atspi 接口版本）；桥实现的是第一版。
+        if (property == "version" && (iface == LinuxAtSpiInterfaces.Accessible
+            || iface == LinuxAtSpiInterfaces.Action
+            || iface == LinuxAtSpiInterfaces.Value
+            || iface == LinuxAtSpiInterfaces.Text
+            || iface == LinuxAtSpiInterfaces.EditableText))
+        {
+            value = LinuxDBusValue.UInt32(1);
+            return true;
+        }
+        switch (iface)
+        {
+            case LinuxAtSpiInterfaces.Accessible:
+                switch (property)
+                {
+                    case "Name": value = LinuxDBusValue.String(node?.Name ?? (isRoot ? "AwAUI" : "")); return true;
+                    case "Description": value = LinuxDBusValue.String(node?.Description ?? ""); return true;
+                    case "Parent": value = parentReference(); return true;
+                    case "ChildCount": value = LinuxDBusValue.Int32(node?.ChildIds.Count ?? 0); return true;
+                    case "Locale": value = LinuxDBusValue.String(LinuxAtSpiMapping.Locale()); return true;
+                    case "AccessibleId": value = LinuxDBusValue.String(node?.Id ?? (isRoot ? "root" : "")); return true;
+                    case "HelpText": value = LinuxDBusValue.String(node?.Description ?? ""); return true;
+                }
+                return false;
+            case LinuxAtSpiInterfaces.Application:
+                switch (property)
+                {
+                    case "ToolkitName": value = LinuxDBusValue.String("AwAUI"); return true;
+                    case "ToolkitVersion":
+                    case "Version": value = LinuxDBusValue.String("0.1.0"); return true;
+                    case "AtspiVersion": value = LinuxDBusValue.String("2.1"); return true;
+                    case "InterfaceVersion": value = LinuxDBusValue.UInt32(1); return true;
+                    case "Id": value = LinuxDBusValue.Int32(applicationId); return true;
+                }
+                return false;
+            case LinuxAtSpiInterfaces.Action:
+                if (property != "NActions") return false;
+                value = LinuxDBusValue.Int32(node?.Actions.Count ?? 0);
+                return true;
+            case LinuxAtSpiInterfaces.Value:
+            {
+                double number = LinuxAtSpiMapping.Number(node) ?? 0;
+                switch (property)
+                {
+                    case "CurrentValue": value = LinuxDBusValue.Double(number); return true;
+                    case "MinimumValue": value = LinuxDBusValue.Double(0); return true;
+                    case "MaximumValue": value = LinuxDBusValue.Double(100); return true;
+                    case "MinimumIncrement": value = LinuxDBusValue.Double(1); return true;
+                    case "Text": value = LinuxDBusValue.String(LinuxAtSpiMapping.TextValue(node)); return true;
+                }
+                return false;
+            }
+            case LinuxAtSpiInterfaces.Text:
+                switch (property)
+                {
+                    case "CaretOffset": value = LinuxDBusValue.Int32(LinuxAtSpiMapping.CaretOffset(node)); return true;
+                    case "CharacterCount": value = LinuxDBusValue.Int32(LinuxAtSpiMapping.TextValue(node).Length); return true;
+                }
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>GetAll 的 <c>a{sv}</c> 字典。</summary>
+    public static LinuxDBusValue All(string iface, AccessibilityNodeSnapshot? node, bool isRoot, int applicationId,
+        Func<LinuxDBusValue> parentReference)
+    {
+        var names = Names(iface);
+        var entries = new List<LinuxDBusValue>(names.Count);
+        for (int i = 0; i < names.Count; i++)
+        {
+            if (TryGet(iface, names[i], node, isRoot, applicationId, parentReference, out LinuxDBusValue? value))
+                entries.Add(LinuxDBusValue.DictEntry(LinuxDBusValue.String(names[i]), LinuxDBusValue.Variant(value!)));
+        }
+        return LinuxDBusValue.Array("{sv}", entries);
+    }
+
+    /// <summary>
+    /// 解析 Properties.Set：只有 <c>Application.Id</c>（int32）与 <c>Value.CurrentValue</c>（double）可写。
+    /// 失败时给出 D-Bus 错误名与说明。
+    /// </summary>
+    public static bool TryParseSet(string iface, string property, LinuxDBusValue variant,
+        out LinuxAtSpiPropertyWrite write, out string errorName, out string errorMessage)
+    {
+        write = default;
+        errorName = "";
+        errorMessage = "";
+        var payload = variant.Inner;
+        if (iface == LinuxAtSpiInterfaces.Application && property == "Id")
+        {
+            if (payload is null || payload.Signature != "i")
+            {
+                errorName = "org.freedesktop.DBus.Error.InvalidArgs";
+                errorMessage = "Application.Id expects an int32.";
+                return false;
+            }
+            write = new LinuxAtSpiPropertyWrite(LinuxAtSpiPropertyWriteKind.ApplicationId, payload.AsInt32(), "");
+            return true;
+        }
+        if (iface == LinuxAtSpiInterfaces.Value && property == "CurrentValue")
+        {
+            if (payload is null || payload.Signature != "d")
+            {
+                errorName = "org.freedesktop.DBus.Error.InvalidArgs";
+                errorMessage = "Value.CurrentValue expects a double.";
+                return false;
+            }
+            write = new LinuxAtSpiPropertyWrite(LinuxAtSpiPropertyWriteKind.CurrentValue, 0,
+                payload.AsDouble().ToString("R", CultureInfo.InvariantCulture));
+            return true;
+        }
+        errorName = "org.freedesktop.DBus.Error.PropertyReadOnly";
+        errorMessage = $"Property '{iface}.{property}' is read-only.";
         return false;
     }
 }

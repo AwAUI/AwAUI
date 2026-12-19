@@ -4,21 +4,20 @@ using System.IO;
 using System.Linq;
 using System.Xml;
 using System.Xml.Linq;
-using AwAUI.X11;
 using AwAUI.Linux.Shared;
 
 namespace AwAUI.Platform.UnitTests;
 
 /// <summary>
-/// 内省 XML 与处理器回复签名的一致性：XML 是公开契约，<see cref="X11AccessibilityIntrospection.ReplySignatures"/>
+/// 内省 XML 与处理器回复签名的一致性：XML 是公开契约，<see cref="LinuxAtSpiIntrospection.ReplySignatures"/>
 /// 是处理器运行期校验所用的表，两者必须逐项相等。
 /// </summary>
-public class X11AccessibilityIntrospectionTests
+public class LinuxAtSpiIntrospectionTests
 {
     static XDocument ParseXml()
     {
         var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null };
-        using var reader = XmlReader.Create(new StringReader(X11AccessibilityIntrospection.Xml), settings);
+        using var reader = XmlReader.Create(new StringReader(LinuxAtSpiIntrospection.Xml), settings);
         return XDocument.Load(reader);
     }
 
@@ -36,7 +35,7 @@ public class X11AccessibilityIntrospectionTests
                     .Where(arg => (string?)arg.Attribute("direction") == "out")
                     .Select(arg => (string?)arg.Attribute("type") ?? ""));
                 string key = ifaceName + "." + member;
-                Assert.True(X11AccessibilityIntrospection.ReplySignatures.TryGetValue(key, out string? actual),
+                Assert.True(LinuxAtSpiIntrospection.ReplySignatures.TryGetValue(key, out string? actual),
                     $"Missing reply signature contract for {key}.");
                 Assert.Equal(outSignature, actual);
                 advertised[key] = outSignature;
@@ -44,7 +43,7 @@ public class X11AccessibilityIntrospectionTests
         }
 
         // 反向检查：表里不能有 XML 未声明的成员（否则处理器会实现客户端无法发现的私有契约）。
-        foreach (var pair in X11AccessibilityIntrospection.ReplySignatures)
+        foreach (var pair in LinuxAtSpiIntrospection.ReplySignatures)
             Assert.True(advertised.ContainsKey(pair.Key), $"Reply signature for {pair.Key} is not advertised.");
     }
 
@@ -91,16 +90,16 @@ public class X11AccessibilityIntrospectionTests
     [Fact]
     public void Runtime_validation_rejects_replies_that_do_not_match_the_introspection()
     {
-        X11AccessibilityIntrospection.EnsureReplySignature("org.a11y.atspi.Accessible", "GetState", "au");
+        LinuxAtSpiIntrospection.EnsureReplySignature("org.a11y.atspi.Accessible", "GetState", "au");
         Assert.Throws<InvalidOperationException>(() =>
-            X11AccessibilityIntrospection.EnsureReplySignature("org.a11y.atspi.Accessible", "GetState", "(uu)"));
+            LinuxAtSpiIntrospection.EnsureReplySignature("org.a11y.atspi.Accessible", "GetState", "(uu)"));
         Assert.Throws<InvalidOperationException>(() =>
-            X11AccessibilityIntrospection.EnsureReplySignature("org.a11y.atspi.Accessible", "NotAMethod", "s"));
+            LinuxAtSpiIntrospection.EnsureReplySignature("org.a11y.atspi.Accessible", "NotAMethod", "s"));
 
-        Assert.Equal("", X11AccessibilityIntrospection.BodySignature(Array.Empty<LinuxDBusValue>()));
-        Assert.Equal("ii", X11AccessibilityIntrospection.BodySignature(
+        Assert.Equal("", LinuxAtSpiIntrospection.BodySignature(Array.Empty<LinuxDBusValue>()));
+        Assert.Equal("ii", LinuxAtSpiIntrospection.BodySignature(
             new[] { LinuxDBusValue.Int32(1), LinuxDBusValue.Int32(2) }));
-        Assert.Equal("au", X11AccessibilityIntrospection.BodySignature(new[]
+        Assert.Equal("au", LinuxAtSpiIntrospection.BodySignature(new[]
         {
             LinuxDBusValue.Array("u", new[] { LinuxDBusValue.UInt32(1), LinuxDBusValue.UInt32(0) }),
         }));
