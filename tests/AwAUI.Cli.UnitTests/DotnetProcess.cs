@@ -1,5 +1,7 @@
 using System;
 using System.Diagnostics;
+using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -31,6 +33,7 @@ internal static class DotnetProcess
 
     public static DotnetResult Run(string workingDirectory, params string[] args)
     {
+        using var repoLock = RepoBuildLock.Acquire();
         var startInfo = new ProcessStartInfo("dotnet")
         {
             WorkingDirectory = workingDirectory,
@@ -128,6 +131,41 @@ internal readonly struct DotnetResult
     {
         return "exit " + ExitCode + Environment.NewLine + Output + Environment.NewLine + Error;
     }
+}
+
+/// <summary>
+/// 跨进程串行化对仓库项目的构建 / 打包。<see cref="RepoBuildCollection"/> 只能串行同一个测试宿主里的测试，
+/// 而 <c>dotnet test</c> 会为 net10.0 与 net11.0 各起一个宿主，两边同时运行同一个打包测试：被打包项目的还原
+/// 写的是仓库里的 <c>obj/project.assets.json</c>，一边写一边读时报 "project.assets.json already exists" 或
+/// "Found invalid data while decoding"。用临时目录里按仓库路径命名的文件做独占锁（Unix 上 <see cref="FileShare.None"/> 由 flock 实现）。
+/// </summary>
+internal sealed class RepoBuildLock : IDisposable
+{
+    static readonly TimeSpan s_wait = TimeSpan.FromMinutes(20);
+
+    readonly FileStream _stream;
+
+    RepoBuildLock(FileStream stream) => _stream = stream;
+
+    public static RepoBuildLock Acquire()
+    {
+        string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(TestRepository.Root))).Substring(0, 16);
+        string path = Path.Combine(Path.GetTempPath(), "awaui-repo-build-" + key + ".lock");
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                return new RepoBuildLock(new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None));
+            }
+            catch (IOException) when (sw.Elapsed < s_wait)
+            {
+                Thread.Sleep(200);
+            }
+        }
+    }
+
+    public void Dispose() => _stream.Dispose();
 }
 
 /// <summary>

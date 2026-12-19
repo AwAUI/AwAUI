@@ -20,7 +20,7 @@ public class OverlayTouchesTests
         var sw = Stopwatch.StartNew();
         while (response is null)
         {
-            if (sw.Elapsed > TimeSpan.FromSeconds(10)) throw new TimeoutException($"No response to {method}.");
+            if (sw.Elapsed > Harness.WaitLimit) throw new TimeoutException($"No response to {method}.");
             h.Frames();
             Thread.Sleep(1);
         }

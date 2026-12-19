@@ -44,7 +44,7 @@ public class RemotePanelTests
         var sw = Stopwatch.StartNew();
         while (!done())
         {
-            if (sw.Elapsed > TimeSpan.FromSeconds(30)) throw new TimeoutException("Remote panel did not reach the expected state.");
+            if (sw.Elapsed > Harness.WaitLimit) throw new TimeoutException("Remote panel did not reach the expected state.");
             h.Frames();
             Thread.Sleep(2);
         }
