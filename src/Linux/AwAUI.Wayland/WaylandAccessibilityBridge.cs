@@ -528,8 +528,9 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
 
     LinuxDBusMessage HandleText(LinuxDBusMessage call, string member, AccessibilityNodeSnapshot? node)
     {
+        // Offsets are code points (AT-SPI "characters"); conversion and segmentation live in Shared/LinuxAtSpiText, shared with X11.
         string text = LinuxAtSpiMapping.TextValue(node);
-        int length = text.Length;
+        int length = LinuxAtSpiText.Length(text);
         switch (member)
         {
             case "GetText":
@@ -538,12 +539,14 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
                 int end = IntArg(call, 1, -1);
                 return Return(call, LinuxDBusValue.String(LinuxAtSpiMapping.SliceText(node, start, end)));
             }
-            // Boundary types are not modelled (same as X11): the whole text is the unit at every offset.
-            case "GetStringAtOffset":
             case "GetTextAtOffset":
+                return ReturnRange(call, LinuxAtSpiText.TextAtOffset(text, IntArg(call, 0, -1), UIntArg(call, 1, 0)));
             case "GetTextBeforeOffset":
+                return ReturnRange(call, LinuxAtSpiText.TextBeforeOffset(text, IntArg(call, 0, -1), UIntArg(call, 1, 0)));
             case "GetTextAfterOffset":
-                return Return(call, LinuxDBusValue.String(text), LinuxDBusValue.Int32(0), LinuxDBusValue.Int32(length));
+                return ReturnRange(call, LinuxAtSpiText.TextAfterOffset(text, IntArg(call, 0, -1), UIntArg(call, 1, 0)));
+            case "GetStringAtOffset":
+                return ReturnRange(call, LinuxAtSpiText.StringAtOffset(text, IntArg(call, 0, -1), UIntArg(call, 1, 0)));
             case "GetCharacterAtOffset":
                 return Return(call, LinuxDBusValue.Int32(LinuxAtSpiMapping.CharacterAt(text, IntArg(call, 0, -1))));
             case "GetAttributeValue":
@@ -589,6 +592,9 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
                 return UnknownMethod(call, "Text", member);
         }
     }
+
+    static LinuxDBusMessage ReturnRange(LinuxDBusMessage call, LinuxAtSpiTextRange range) =>
+        Return(call, LinuxDBusValue.String(range.Text), LinuxDBusValue.Int32(range.Start), LinuxDBusValue.Int32(range.End));
 
     void TextExtents(AccessibilityNodeSnapshot? node, int textLength, int start, int end, uint coordType,
         out int x, out int y, out int width, out int height)

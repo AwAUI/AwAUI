@@ -18,7 +18,8 @@ public class DependencyRulesTests
         ["AwAUI.Headless"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
         ["AwAUI.MacOS"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
         ["AwAUI.Win32"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
-        ["AwAUI.X11"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
+        // AT-SPI Text 的字素簇 / 单词 / 句子分段用 AwAUI.Unicode（无任何 AwAUI 依赖的叶子程序集，不引入分层倒置）
+        ["AwAUI.X11"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Unicode" },
         ["AwAUI.Linux.Gtk"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
         ["AwAUI.Diagnostics"] = new[] { "AwAUI.Foundation" },
         ["AwAUI.Unicode"] = Array.Empty<string>(),

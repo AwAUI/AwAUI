@@ -321,6 +321,43 @@ public class LinuxAtSpiMappingTests
     }
 
     [Fact]
+    public void Text_helpers_count_code_points_not_utf16_units()
+    {
+        // "a\U0001F600b\U0001F389c"：5 个字符、7 个 UTF-16 码元；选区 [1, 6) 是 UTF-16 下标（"\U0001F600b\U0001F389"），光标在 6
+        const string value = "a\U0001F600b\U0001F389c";
+        var node = Node("textbox", text: new AccessibilityTextSnapshot
+        {
+            Value = value, SelectionStart = 1, SelectionEnd = 6, SelectionFocus = 6,
+        });
+        Assert.Equal(5, LinuxAtSpiMapping.CharacterCount(node));
+        Assert.Equal(1, LinuxAtSpiMapping.SelectionStart(node));
+        Assert.Equal(4, LinuxAtSpiMapping.SelectionEnd(node));
+        Assert.Equal(3, LinuxAtSpiMapping.SelectionLength(node));
+        Assert.Equal(4, LinuxAtSpiMapping.CaretOffset(node));
+
+        // 选区端点落在代理对中间时取该对的起点
+        var split = Node("textbox", text: new AccessibilityTextSnapshot { Value = value, SelectionStart = 2, SelectionEnd = 2, SelectionFocus = 2 });
+        Assert.Equal(1, LinuxAtSpiMapping.CaretOffset(split));
+
+        Assert.Equal("\U0001F600b", LinuxAtSpiMapping.SliceText(node, 1, 3));
+        Assert.Equal("\U0001F389c", LinuxAtSpiMapping.SliceText(node, 3, -1));
+        Assert.Equal(0x1F600, LinuxAtSpiMapping.CharacterAt(value, 1));
+        Assert.Equal('b', LinuxAtSpiMapping.CharacterAt(value, 2));
+        Assert.Equal('c', LinuxAtSpiMapping.CharacterAt(value, 4));
+        Assert.Equal(-1, LinuxAtSpiMapping.CharacterAt(value, 5));
+
+        Assert.Equal("a\U0001F600Xb\U0001F389c", LinuxAtSpiMapping.InsertText(value, 2, "X"));
+        Assert.Equal("ac", LinuxAtSpiMapping.DeleteText(value, 1, 4));
+
+        Assert.True(LinuxAtSpiProperties.TryGet(LinuxAtSpiInterfaces.Text, "CharacterCount", node, false, 0,
+            () => LinuxDBusValue.String(""), out var countValue));
+        Assert.Equal(5, countValue!.AsInt32());
+        Assert.True(LinuxAtSpiProperties.TryGet(LinuxAtSpiInterfaces.Text, "CaretOffset", node, false, 0,
+            () => LinuxDBusValue.String(""), out var caretValue));
+        Assert.Equal(4, caretValue!.AsInt32());
+    }
+
+    [Fact]
     public void Locale_prefers_lc_all_over_lang()
     {
         Assert.Equal("de_DE.UTF-8", LinuxAtSpiMapping.Locale(name => name == "LC_ALL" ? "de_DE.UTF-8" : "en_US.UTF-8"));

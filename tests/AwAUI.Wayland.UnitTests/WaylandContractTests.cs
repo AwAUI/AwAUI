@@ -103,7 +103,8 @@ public class WaylandContractTests
             .Where(n => n.StartsWith("AwAUI", StringComparison.Ordinal))
             .ToArray();
 
-        string[] allowed = { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" };
+        // AwAUI.Unicode: segmentation for the AT-SPI Text interface (a leaf assembly with no AwAUI dependencies).
+        string[] allowed = { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Unicode" };
         Assert.Empty(awRefs.Except(allowed));
 
         var thirdParty = asm.GetReferencedAssemblies()
