@@ -13,5 +13,9 @@
     <ProjectReference Include="../AwAUICrossApp/AwAUICrossApp.csproj" />
     <!-- 浏览器入口包：浏览器平台 + WebGL/软件渲染 + 默认字体 + BrowserAppBuilder -->
     <PackageReference Include="AwAUI.Browser.App" Version="__AWAUI_VERSION__" />
+    <!--#if (IncludeDevTools)-->
+    <!-- 只在 Debug 引用：Release 构建与 dotnet publish（默认 Release）的输出里没有 DevTools 程序集；入口代码用 #if DEBUG 对应 -->
+    <PackageReference Include="AwAUI.DevTools" Version="__AWAUI_VERSION__" Condition="'$(Configuration)' == 'Debug'" />
+    <!--#endif-->
   </ItemGroup>
 </Project>

@@ -47,6 +47,19 @@ awaui harmony build --hap
 # 同时编译真机 (arm64-v8a) 与模拟器 (x86_64) 并启用系统 ICU
 awaui harmony build --abi all --icu system --hap
 ```
+<!--#if (IncludeDevTools)-->
+
+### DevTools（仅 Debug 构建）
+
+`awaui harmony build` 默认是 Release，不含 DevTools；调试时加 `-c Debug`：
+
+```bash
+awaui harmony build -c Debug --hap
+```
+
+- 应用内面板：停靠在应用视图里（竖屏在底部，横屏在右侧），点右下角按钮或三指同时轻触开关。
+- 远程检查：`UseRemoteDevTools()` 在设备回环地址监听端口 9230。电脑上运行 `hdc fport tcp:9230 tcp:9230`，再连接 `ws://127.0.0.1:9230/devtools`。
+<!--#endif-->
 
 ### 使用 `dotnet new` 创建同类项目
 

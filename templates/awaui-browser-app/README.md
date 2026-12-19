@@ -22,3 +22,16 @@ python3 -m http.server -b 127.0.0.1 -d out/wwwroot 8080
 - `wwwroot/`：页面与启动脚本。
 
 在项目目录中可以用 `awaui compile MainPage.awaui` 查看编译出的 C#。
+<!--#if (IncludeDevTools)-->
+
+## DevTools
+
+Debug 构建带 DevTools 面板（Release 与 `dotnet publish` 默认的 Release 输出里没有）：
+
+```bash
+dotnet publish -c Debug -o out-debug
+python3 -m http.server -b 127.0.0.1 -d out-debug/wwwroot 8080
+```
+
+面板停靠在页面画布里，点右下角按钮或按 `Alt+Shift+D` 开关（F12 和 `Ctrl+Shift+I` 留给浏览器自己的开发者工具）。地址加 `?devtools`（<http://127.0.0.1:8080/?devtools>）让面板随页面打开。
+<!--#endif-->

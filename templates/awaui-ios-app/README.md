@@ -56,6 +56,14 @@ dotnet publish -f __AWAUI_TFM__-ios__AWAUI_DEFAULT_IOS_VER__ -c Release -r ios-a
 ```
 
 生成的 `.ipa` 可通过 Apple Transporter 或 `xcrun altool` / `xcrun notarytool` 上传至 App Store Connect / TestFlight。
+<!--#if (IncludeDevTools)-->
+
+### DevTools（仅 Debug 构建）
+
+- 应用内面板：停靠在应用视图里（竖屏在底部，横屏在右侧），点右下角按钮或三指同时轻触开关。
+- 远程检查：`UseRemoteDevTools()` 在设备回环地址监听 `ws://127.0.0.1:9230/devtools`。模拟器与电脑共用回环地址，直接连接；真机先运行 `iproxy 9230 9230`（libimobiledevice）。应用启动时会在控制台打印端点与转发命令。
+- Release 构建与发布输出里没有 DevTools 程序集。
+<!--#endif-->
 
 ### 使用 `dotnet new` 创建同类项目
 

@@ -12,6 +12,17 @@ public static class Program
 {
     public static void Main(string[] args) =>
         IosAppBuilder.Create()
+//#if (IncludeDevTools)
+//-:cnd:noEmit
+#if DEBUG
+            // DevTools 只进 Debug 构建（见 csproj），Release 与发布输出里没有它：
+            // 面板停靠在应用视图里，右下角按钮或三指轻触开关；UseRemoteDevTools 让电脑上的 DevTools 经端口转发连进来（见 README）
+            // 模拟器与电脑共用回环地址，直接连 ws://127.0.0.1:9230/devtools；真机先运行 iproxy 9230 9230
+            .UseDevToolsPanel()
+            .UseRemoteDevTools()
+#endif
+//+:cnd:noEmit
+//#endif
             .UseStyleSheet(MainPage.Styles)
             .ConfigurePlatform(platform => platform.GetService<ISystemBarsService>()?.SetStatusBarStyle(SystemBarStyle.LightContent))
             .ConfigureHost(host => host.ClearColor = new Color(15, 23, 42, 255))
