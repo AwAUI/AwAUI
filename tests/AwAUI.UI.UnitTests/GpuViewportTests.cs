@@ -494,6 +494,55 @@ public sealed class GpuViewportTests
     }
 
     [Fact]
+    public void SimulateResourcesInvalidated_keeps_interop_available_and_forwards_OnResourcesInvalidated_with_a_render_tick()
+    {
+        var platform = new HeadlessPlatform();
+        var window = (HeadlessWindow)platform.CreateWindow(new WindowOptions { Size = new Size(300, 200) });
+        var interop = new HeadlessGpuInteropFeature();
+        using var backend = new GpuInteropRenderBackend(interop);
+        using var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher);
+
+        int invalidatedCalls = 0, contextLostCalls = 0, ticks = 0;
+        bool calledOnUiThread = false;
+        host.Mount(new GpuViewport
+        {
+            Id = "vp",
+            Width = 100,
+            Height = 100,
+            OnContextLost = () => contextLostCalls++,
+            OnResourcesInvalidated = () =>
+            {
+                invalidatedCalls++;
+                calledOnUiThread = platform.Dispatcher.CheckAccess();
+            },
+            OnRenderTick = _ => ticks++,
+        });
+        platform.RunFrame();
+        int ticksBefore = ticks;
+
+        using var tex = interop.ImportTexture(ValidDesc(100, 100, handle: 0x501));
+        Assert.True(tex.IsValid);
+
+        var worker = new Thread(interop.SimulateResourcesInvalidated) { IsBackground = true };
+        worker.Start();
+        worker.Join();
+
+        Assert.True(interop.IsAvailable);
+        Assert.False(tex.IsValid);
+        Assert.Equal(0, invalidatedCalls);
+
+        platform.RunFrame();
+        Assert.Equal(1, invalidatedCalls);
+        Assert.True(calledOnUiThread);
+        Assert.Equal(0, contextLostCalls);
+        // 非连续渲染模式下也补一次渲染节拍，便于在 OnRenderTick 中重新导入
+        Assert.True(ticks > ticksBefore);
+
+        using var reimported = interop.ImportTexture(ValidDesc(100, 100, handle: 0x502));
+        Assert.True(reimported.IsValid);
+    }
+
+    [Fact]
     public void HeadlessGpuInteropFeature_validates_invalid_descriptors_with_GpuInteropException()
     {
         var interop = new HeadlessGpuInteropFeature(

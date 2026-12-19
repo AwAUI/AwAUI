@@ -68,6 +68,12 @@ internal sealed class BackendGpuInteropFeature : GpuInteropFeature
         _contextLost = true;
         OnContextLost();
     }
+
+    internal void NotifyResourcesInvalidated()
+    {
+        if (_contextLost) return;
+        OnResourcesInvalidated();
+    }
 }
 
 /// <summary>

@@ -451,6 +451,12 @@ internal sealed class DeferredD3D11GpuInteropFeature : GpuInteropFeature
         _inner = inner;
         if (_lost) return;
         inner.ContextLost += NotifyContextLost;
+        inner.ResourcesInvalidated += NotifyResourcesInvalidated;
+    }
+
+    void NotifyResourcesInvalidated()
+    {
+        if (!_lost) OnResourcesInvalidated();
     }
 
     internal void NotifyContextLost()

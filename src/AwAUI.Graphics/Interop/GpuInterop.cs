@@ -129,6 +129,7 @@ public abstract class ImportedGpuTexture : IDisposable
 /// <summary>
 /// GPU 外部纹理互操作能力（经 <see cref="RenderBackend.GetFeature{T}"/> 查询）。
 /// 软件渲染后端返回 null；设备丢失后 <see cref="IsAvailable"/> 变为 false 并触发 <see cref="ContextLost"/>。
+/// 宿主重建设备资源（表面丢失 / 恢复、内存压力）时触发 <see cref="ResourcesInvalidated"/>：此前导入的纹理失效，能力本身仍可用。
 /// </summary>
 public abstract class GpuInteropFeature
 {
@@ -150,9 +151,18 @@ public abstract class GpuInteropFeature
 
     public virtual GpuSurface CreateSurface() => new GpuSurface();
 
+    /// <summary>设备丢失或后端释放：<see cref="IsAvailable"/> 已变为 false，之后不能再导入纹理。</summary>
     public event Action? ContextLost;
 
+    /// <summary>
+    /// 设备资源被重建（平台表面丢失 / 恢复、系统内存压力等）：此前导入的纹理 <see cref="ImportedGpuTexture.IsValid"/> 变为 false，
+    /// 但 <see cref="IsAvailable"/> 保持不变，使用方应释放旧纹理并重新导入。可能在任意线程触发。
+    /// </summary>
+    public event Action? ResourcesInvalidated;
+
     protected void OnContextLost() => ContextLost?.Invoke();
+
+    protected void OnResourcesInvalidated() => ResourcesInvalidated?.Invoke();
 }
 
 /// <summary>单帧提交给 <see cref="GpuSurface"/> 的不可变快照。</summary>
