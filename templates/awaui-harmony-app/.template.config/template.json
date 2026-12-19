@@ -8,11 +8,24 @@
   "shortName": [ "awaui-harmony-app", "awaui-harmony" ],
   "sourceName": "AwAUIHarmonyApp",
   "preferNameDirectory": true,
+  "sources": [
+    {
+      "modifiers": [
+        { "copyOnly": [ "App/entry/src/main/cpp/*.cpp", "**/*.png" ] }
+      ]
+    }
+  ],
   "tags": {
     "language": "C#",
     "type": "project"
   },
   "symbols": {
+    "IncludeDevTools": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "false",
+      "description": "Dock the built-in DevTools panel into the app and enable remote inspection in Debug builds (AwAUI.DevTools)."
+    },
     "Framework": {
       "type": "parameter",
       "datatype": "choice",

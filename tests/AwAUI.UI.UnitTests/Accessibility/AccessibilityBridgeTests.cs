@@ -5,7 +5,7 @@ using AwAUI.UI.Accessibility;
 namespace AwAUI.UI.UnitTests.Accessibility;
 
 /// <summary>design/10「平台桥」：无头桥接收快照，并把动作回传给元素的既有行为。</summary>
-public class AccessibilityBridgeTests
+public partial class AccessibilityBridgeTests
 {
     [Fact]
     public void Headless_bridge_invokes_focus_set_value_and_increment_through_element_behavior()
@@ -61,6 +61,72 @@ public class AccessibilityBridgeTests
         Assert.True(bridge.Perform(AccessibilityActionKind.Decrement, "slider"));
         Assert.Equal(1, ups);
         Assert.Equal(1, downs);
+    }
+
+    /// <summary>
+    /// 受控输入框（Value + OnInput 写回状态）：辅助技术的 SetValue（AT-SPI EditableText、UIA ValuePattern）必须作为用户编辑
+    /// 派发 input，否则状态不更新，下一次重建把元素值还原成旧状态。Linux 容器里用 libatspi 的 InsertText 实测发现。
+    /// </summary>
+    [Fact]
+    public void Set_value_from_assistive_technology_reaches_a_controlled_input_and_survives_rebuilds()
+    {
+        var root = new UIRoot();
+        var view = new ControlledField();
+        root.Mount(view);
+        root.RunFrame();
+
+        var tree = root.Accessibility;
+        var bridge = new HeadlessAccessibilityBridge();
+        using var connection = tree.ConnectBridge(bridge);
+        var field = (InputElement)root.RootElement.ById("field");
+
+        Assert.True(bridge.Perform(AccessibilityActionKind.SetValue, "field", "Grüße 👋🏽!"));
+        Assert.Equal(new[] { "Grüße 👋🏽!" }, view.Inputs);
+        Assert.Equal("Grüße 👋🏽!", view.Draft.Value);
+        // 元素没有焦点：不会再有失焦，change 随 input 一起派发
+        Assert.Equal(new[] { "Grüße 👋🏽!" }, view.Changes);
+
+        // 任何重建（这里是无关状态变化）都不能把辅助技术写入的值还原
+        view.Unrelated.Value++;
+        root.RunFrame();
+        Assert.Equal("Grüße 👋🏽!", field.Value);
+        Assert.Equal("Grüße 👋🏽!", bridge.Find("field")!.Text!.Value);
+
+        // 有焦点时只派发 input；change 留给失焦
+        Assert.True(field.Focus());
+        Assert.True(bridge.Perform(AccessibilityActionKind.SetValue, "field", "second"));
+        Assert.Equal(new[] { "Grüße 👋🏽!", "second" }, view.Inputs);
+        Assert.Single(view.Changes);
+        Assert.Equal("second", field.Value);
+        Assert.Equal(field.Value.Length, field.SelectionFocus);
+    }
+
+    sealed partial class ControlledField : Component
+    {
+        public readonly State<string> Draft = new("old");
+        public readonly State<int> Unrelated = new(0);
+        public readonly List<string> Inputs = new();
+        public readonly List<string> Changes = new();
+
+        protected override Node Build() => new Div
+        {
+            Children =
+            {
+                new Text("rebuilds: " + Unrelated.Value),
+                new Input
+                {
+                    Id = "field",
+                    AriaLabel = "Draft",
+                    Value = Draft.Value,
+                    OnInput = e =>
+                    {
+                        Inputs.Add(e.Value);
+                        Draft.Value = e.Value;
+                    },
+                    OnChange = e => Changes.Add(e.Value),
+                },
+            },
+        };
     }
 
     [Fact]

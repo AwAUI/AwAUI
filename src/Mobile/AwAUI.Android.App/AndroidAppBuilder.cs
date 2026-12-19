@@ -66,6 +66,10 @@ public sealed class AndroidAppBuilder : AppBuilder<AndroidAppBuilder>
 
     internal static Application ForView(Func<Node> createMainView) => CreateRootApplication(createMainView);
 
+    /// <summary>模拟器与真机都经 adb 把电脑的端口转发到设备回环地址。</summary>
+    protected override string? DescribeRemoteDevToolsForwarding(int port) =>
+        "on the computer run `" + RemoteDevToolsForwarding.Adb(port) + "`, then connect " + RemoteDevToolsForwarding.Endpoint(port);
+
     sealed class Session(IDisposable session, RenderBackend? renderer) : IDisposable
     {
         public void Dispose()

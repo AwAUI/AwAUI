@@ -11,6 +11,7 @@ namespace AwAUI.Linux.Shared;
 /// 出参签名；<see cref="EnsureReplySignature"/> 在运行期校验，单元测试则校验它与 XML 一致。
 /// </para>
 /// <para>X11 与 Wayland 的 AT-SPI 桥都用这里的 XML 回答 Introspect，并按同一张表校验回复。</para>
+/// <para><see cref="CacheXml"/> 是 <see cref="LinuxAtSpiPaths.Cache"/> 单独的契约，回复签名同在一张表里。</para>
 /// </summary>
 internal static class LinuxAtSpiIntrospection
 {
@@ -127,6 +128,32 @@ internal static class LinuxAtSpiIntrospection
         "  </interface>\n" +
         "</node>\n";
 
+    /// <summary>Cache.GetItems 的条目签名（at-spi2-core 2.x 的 <c>CACHE_ITEM_SIGNATURE</c>）。</summary>
+    public const string CacheItemSignature = "((so)(so)(so)iiassusau)";
+
+    /// <summary>
+    /// <see cref="LinuxAtSpiPaths.Cache"/> 上的内省 XML：只有 Introspectable、Peer 与 org.a11y.atspi.Cache。
+    /// 可访问对象路径不实现 Cache，所以它与 <see cref="Xml"/> 分开。
+    /// </summary>
+    public const string CacheXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+        "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\"\n" +
+        " \"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\">\n" +
+        "<node name=\"/org/a11y/atspi/cache\">\n" +
+        "  <interface name=\"org.freedesktop.DBus.Introspectable\">\n" +
+        "    <method name=\"Introspect\"><arg direction=\"out\" type=\"s\"/></method>\n" +
+        "  </interface>\n" +
+        "  <interface name=\"org.freedesktop.DBus.Peer\">\n" +
+        "    <method name=\"Ping\"/>\n" +
+        "    <method name=\"GetMachineId\"><arg direction=\"out\" type=\"s\"/></method>\n" +
+        "  </interface>\n" +
+        "  <interface name=\"org.a11y.atspi.Cache\">\n" +
+        "    <method name=\"GetItems\"><arg direction=\"out\" type=\"a" + CacheItemSignature + "\"/></method>\n" +
+        "    <signal name=\"AddAccessible\"><arg type=\"" + CacheItemSignature + "\"/></signal>\n" +
+        "    <signal name=\"RemoveAccessible\"><arg type=\"(so)\"/></signal>\n" +
+        "  </interface>\n" +
+        "</node>\n";
+
     static readonly Dictionary<string, string> s_replySignatures = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [Key(LinuxAtSpiInterfaces.Introspectable, "Introspect")] = "s",
@@ -194,6 +221,8 @@ internal static class LinuxAtSpiIntrospection
         [Key(LinuxAtSpiInterfaces.EditableText, "CutText")] = "b",
         [Key(LinuxAtSpiInterfaces.EditableText, "DeleteText")] = "b",
         [Key(LinuxAtSpiInterfaces.EditableText, "PasteText")] = "b",
+
+        [Key(LinuxAtSpiInterfaces.Cache, "GetItems")] = "a" + CacheItemSignature,
     };
 
     static string Key(string iface, string member) => iface + "." + member;
@@ -217,5 +246,45 @@ internal static class LinuxAtSpiIntrospection
         if (!string.Equals(expected, actual, StringComparison.Ordinal))
             throw new InvalidOperationException(
                 $"Reply signature for '{key}' is '{actual}', but the introspection XML advertises '{expected}'.");
+    }
+}
+
+/// <summary>
+/// <see cref="LinuxAtSpiPaths.Cache"/> 上的 org.a11y.atspi.Cache（X11 / Wayland 共用的纯逻辑）。
+/// <para>
+/// libatspi 在发现应用时调用 GetItems 预取整棵树；对象不存在时它会在每个辅助技术客户端里打印
+/// “AT-SPI: Error in GetItems … Unknown accessible object path” 警告。这里与 Qt 一样返回空数组：
+/// 客户端因此不缓存任何节点，名称、角色、状态、子项都按需实时查询，不会因缺少 AddAccessible /
+/// RemoveAccessible 信号而读到过期缓存。
+/// </para>
+/// </summary>
+internal static class LinuxAtSpiCache
+{
+    public static bool IsCachePath(string? path) => string.Equals(path, LinuxAtSpiPaths.Cache, StringComparison.Ordinal);
+
+    /// <summary>处理发往 Cache 路径的调用：Introspect / Peer / GetItems，其余为 UnknownMethod / UnknownInterface。</summary>
+    public static LinuxDBusMessage Handle(LinuxDBusMessage call, string machineId)
+    {
+        string iface = call.Interface ?? "";
+        string member = call.Member ?? "";
+        switch (iface)
+        {
+            case LinuxAtSpiInterfaces.Cache when member == "GetItems":
+                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.EmptyArray(LinuxAtSpiIntrospection.CacheItemSignature));
+            case LinuxAtSpiInterfaces.Introspectable when member == "Introspect":
+                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.String(LinuxAtSpiIntrospection.CacheXml));
+            case LinuxAtSpiInterfaces.Peer when member == "Ping":
+                return LinuxDBusMessage.MethodReturn(call.Serial);
+            case LinuxAtSpiInterfaces.Peer when member == "GetMachineId":
+                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.String(machineId ?? ""));
+            case LinuxAtSpiInterfaces.Cache:
+            case LinuxAtSpiInterfaces.Introspectable:
+            case LinuxAtSpiInterfaces.Peer:
+                return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod",
+                    $"Unknown {iface} method '{member}'.");
+            default:
+                return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownInterface",
+                    $"Interface '{iface}' is not implemented on {LinuxAtSpiPaths.Cache}.");
+        }
     }
 }

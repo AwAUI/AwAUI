@@ -35,6 +35,7 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
     readonly OhosReducedMotionPreference _reducedMotion;
     readonly OhosTrayIconProvider _trayIconProvider;
     readonly OhosNotificationService _notifications;
+    readonly OhosDialogService _dialogs;
     readonly object _windowsLock = new();
     readonly Dictionary<int, OhosWindow> _windowsById = new();
     readonly List<OhosWindow> _windowsOrder = new();
@@ -47,6 +48,7 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
     {
         _hostBridge = hostBridge ?? new DefaultOhosHostBridge();
         _dispatcher = new OhosDispatcher(_hostBridge);
+        (_hostBridge as Interop.OhosHostCallbacksBridge)?.BindDispatcher(_dispatcher);
         _screens = new OhosScreens(initialPixelWidth, initialPixelHeight, initialDensity);
         _clipboard = new OhosClipboard(_hostBridge);
         _storageProvider = new OhosStorageProvider(_hostBridge);
@@ -61,6 +63,7 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
         _reducedMotion = new OhosReducedMotionPreference();
         _trayIconProvider = new OhosTrayIconProvider(_hostBridge);
         _notifications = new OhosNotificationService(_hostBridge, _dispatcher);
+        _dialogs = new OhosDialogService(_hostBridge, _dispatcher);
     }
 
     /// <summary>宿主 ArkTS / NAPI 桥接实例。</summary>
@@ -73,6 +76,9 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
     public OhosNotificationService NotificationService => _notifications;
 
     public override NotificationService? Notifications => _notifications;
+
+    /// <summary>鸿蒙原生消息框服务（与 <c>GetService&lt;DialogService&gt;()</c> 返回同一实例）。</summary>
+    public OhosDialogService DialogService => _dialogs;
 
     /// <summary>主窗口（<c>WindowId == 0</c>）；未创建或已关闭时为 null。</summary>
     public OhosWindow? MainWindow
@@ -132,6 +138,7 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
         if (typeof(T) == typeof(IReducedMotionPreference)) return _reducedMotion as T;
         if (typeof(T) == typeof(TrayIconProvider)) return _trayIconProvider as T;
         if (typeof(T) == typeof(NotificationService)) return _notifications as T;
+        if (typeof(T) == typeof(DialogService)) return _dialogs as T;
         return null;
     }
 
@@ -296,6 +303,7 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
         }
         _trayIconProvider.DisposeAll();
         _notifications.Dispose();
+        _dialogs.CompleteAllAsDismissed();
     }
 }
 

@@ -13,6 +13,12 @@
     "type": "project"
   },
   "symbols": {
+    "IncludeDevTools": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "false",
+      "description": "Dock the built-in DevTools panel into the page in Debug builds (AwAUI.DevTools; launcher button, Alt+Shift+D, ?devtools)."
+    },
     "Framework": {
       "type": "parameter",
       "datatype": "choice",

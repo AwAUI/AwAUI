@@ -36,7 +36,7 @@ public unsafe class MobileEntryPackageTests
             int result = OhosAppBuilder.Create()
                 .UseSoftwareRenderer()
                 .ConfigureHost(_ => hostCalls.Add("host"))
-                .Init(1080, 2340, 3.0, null, context =>
+                .Init(1080, 2340, 3.0, (OhosHostCallbacks*)null, context =>
                 {
                     seen = context;
                     return new ProbeRoot();
@@ -65,12 +65,12 @@ public unsafe class MobileEntryPackageTests
     {
         try
         {
-            Assert.Equal(0, OhosAppBuilder.Create().UseSoftwareRenderer().Init<ProbeRoot>(800, 600, 2.0, null));
+            Assert.Equal(0, OhosAppBuilder.Create().UseSoftwareRenderer().Init<ProbeRoot>(800, 600, 2.0, (OhosHostCallbacks*)null));
             var first = OhosNativeHost.CurrentPlatform;
             var firstApp = Application.Current;
 
             // 宿主重建 Surface 时会再次调用初始化函数：不能因为上一个 Application 仍在运行而失败
-            Assert.Equal(0, OhosAppBuilder.Create().UseSoftwareRenderer().Init<ProbeRoot>(800, 600, 2.0, null));
+            Assert.Equal(0, OhosAppBuilder.Create().UseSoftwareRenderer().Init<ProbeRoot>(800, 600, 2.0, (OhosHostCallbacks*)null));
             Assert.NotNull(first);
             Assert.NotSame(first, OhosNativeHost.CurrentPlatform);
             Assert.NotSame(firstApp, Application.Current);
@@ -85,7 +85,7 @@ public unsafe class MobileEntryPackageTests
     public void Harmony_init_failure_returns_minus_one_reports_the_error_and_leaves_nothing_attached()
     {
         var boom = new InvalidOperationException("boom");
-        int result = OhosAppBuilder.Create().UseSoftwareRenderer().Init(800, 600, 2.0, null, _ => throw boom);
+        int result = OhosAppBuilder.Create().UseSoftwareRenderer().Init(800, 600, 2.0, (OhosHostCallbacks*)null, _ => throw boom);
 
         Assert.Equal(-1, result);
         Assert.Same(boom, OhosAppBuilder.LastInitError);
@@ -95,7 +95,7 @@ public unsafe class MobileEntryPackageTests
         // 失败后仍可再次初始化
         try
         {
-            Assert.Equal(0, OhosAppBuilder.Create().UseSoftwareRenderer().Init<ProbeRoot>(800, 600, 2.0, null));
+            Assert.Equal(0, OhosAppBuilder.Create().UseSoftwareRenderer().Init<ProbeRoot>(800, 600, 2.0, (OhosHostCallbacks*)null));
             Assert.Null(OhosAppBuilder.LastInitError);
         }
         finally

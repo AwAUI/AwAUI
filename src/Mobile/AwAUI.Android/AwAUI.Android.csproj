@@ -16,6 +16,7 @@
   <ItemGroup>
     <Compile Include="../Shared/MobileTextInputEditing.cs" Link="Input/MobileTextInputEditing.cs" />
     <Compile Include="../Shared/MobilePlatformLogic.cs" Link="Shared/MobilePlatformLogic.cs" />
+    <Compile Include="$(RepoRoot)src/Shared/Platform/MessageBoxButtonLabels.cs" Link="Shared/Platform/MessageBoxButtonLabels.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -140,10 +140,28 @@ public class LinuxAtSpiDiffTests
     [InlineData("", "new", 0, "", "new")]
     [InlineData("x\U0001F600y", "x\U0001F601y", 1, "\U0001F600", "\U0001F601")] // 只差低代理：整个代理对都算改动
     [InlineData("x\U0001F600", "x\U00010600", 1, "\U0001F600", "\U00010600")]   // 低代理相同、高代理不同
+    [InlineData("\U0001F600ab", "\U0001F600ac", 2, "b", "c")]                    // 起点按码位计：代理对算一个字符（UTF-16 下标为 3）
+    [InlineData("\U0001F600\U0001F601x", "\U0001F600x", 1, "\U0001F601", "")]     // 删除整个代理对
     public void Text_edit_is_the_replaced_span_between_common_prefix_and_suffix(
         string before, string after, int start, string removed, string inserted)
     {
         Assert.Equal((start, removed, inserted), LinuxAtSpiDiff.TextEdit(before, after));
+    }
+
+    [Fact]
+    public void Text_and_caret_events_use_code_point_offsets()
+    {
+        // "\U0001F600ab|" → "\U0001F600abc|"：插入点与光标都按码位计（UTF-16 下标分别是 4 和 5）
+        var before = Snapshot(1, Node("root", "root", children: "edit"),
+            Node("edit", "textbox", parent: "root",
+                text: new AccessibilityTextSnapshot { Value = "\U0001F600ab", SelectionFocus = 4 }));
+        var after = Snapshot(2, Node("root", "root", children: "edit"),
+            Node("edit", "textbox", parent: "root",
+                text: new AccessibilityTextSnapshot { Value = "\U0001F600abc", SelectionFocus = 5 }));
+
+        var events = LinuxAtSpiDiff.Compute(before, after);
+        Assert.Equal(new LinuxAtSpiTextChangedEvent("edit", true, 3, "c"), Single<LinuxAtSpiTextChangedEvent>(events));
+        Assert.Equal(4, Single<LinuxAtSpiTextCaretMovedEvent>(events).Index);
     }
 
     [Fact]
@@ -217,6 +235,9 @@ public class LinuxAtSpiDiffTests
         Assert.Equal(("insert", 2, 3, "abc"), (inserted.Minor, inserted.Detail1, inserted.Detail2, inserted.Any.AsString()));
         var deleted = Body(LinuxAtSpiSignals.Build(new LinuxAtSpiTextChangedEvent("t", false, 0, "xy"), "root", ":1.5"));
         Assert.Equal(("delete", 0, 2, "xy"), (deleted.Minor, deleted.Detail1, deleted.Detail2, deleted.Any.AsString()));
+        // detail2 是码位数：两个 emoji 占 4 个 UTF-16 码元，但只是 2 个字符
+        var emoji = Body(LinuxAtSpiSignals.Build(new LinuxAtSpiTextChangedEvent("t", true, 1, "\U0001F600\U0001F601"), "root", ":1.5"));
+        Assert.Equal(("insert", 1, 2), (emoji.Minor, emoji.Detail1, emoji.Detail2));
         var prop = Body(LinuxAtSpiSignals.Build(new LinuxAtSpiPropertyChangedEvent("t", "accessible-name", "N"), "root", ":1.5"));
         Assert.Equal(("accessible-name", "N"), (prop.Minor, prop.Any.AsString()));
         var announce = Body(LinuxAtSpiSignals.Build(new LinuxAtSpiAnnouncementEvent("t", "Hi", AccessibilityPoliteness.Polite), "root", ":1.5"));
@@ -224,6 +245,6 @@ public class LinuxAtSpiDiffTests
 
         var focus = LinuxAtSpiSignals.Build(new LinuxAtSpiFocusEvent("root"), "root", ":1.5");
         Assert.Equal(LinuxAtSpiInterfaces.EventFocus, focus.Interface);
-        Assert.Equal(LinuxAtSpiPaths.Root, focus.Path);
+        Assert.Equal(LinuxAtSpiPaths.Window, focus.Path);
     }
 }

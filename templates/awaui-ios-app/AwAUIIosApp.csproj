@@ -25,6 +25,10 @@
     <!-- 入口包：AwAUI 运行时 + iOS 平台 + Metal 渲染器 + 构建器 -->
     <PackageReference Include="AwAUI.iOS.App" Version="__AWAUI_VERSION__" />
     <PackageReference Include="AwAUI.Markup" Version="__AWAUI_VERSION__" />
+    <!--#if (IncludeDevTools)-->
+    <!-- 只在 Debug 引用：Release 构建与 dotnet publish（默认 Release）的输出里没有 DevTools 程序集；入口代码用 #if DEBUG 对应 -->
+    <PackageReference Include="AwAUI.DevTools" Version="__AWAUI_VERSION__" Condition="'$(Configuration)' == 'Debug'" />
+    <!--#endif-->
   </ItemGroup>
 
   <!--

@@ -17,6 +17,10 @@
     <Compile Include="../Shared/LinuxDBusCore.cs" Link="Shared/LinuxDBusCore.cs" />
     <Compile Include="../Shared/LinuxDiagnosticsLog.cs" Link="Shared/LinuxDiagnosticsLog.cs" />
     <Compile Include="../Shared/LinuxFileChooserPortal.cs" Link="Shared/LinuxFileChooserPortal.cs" />
+    <Compile Include="../Shared/LinuxPortalRequest.cs" Link="Shared/LinuxPortalRequest.cs" />
+    <Compile Include="../Shared/LinuxShareLogic.cs" Link="Shared/LinuxShareLogic.cs" />
+    <Compile Include="../Shared/LinuxShareService.cs" Link="Shared/LinuxShareService.cs" />
+    <Compile Include="$(RepoRoot)src/Shared/Platform/ShareRequestText.cs" Link="Shared/Platform/ShareRequestText.cs" />
     <Compile Include="../Shared/LinuxFileDialogArguments.cs" Link="Shared/LinuxFileDialogArguments.cs" />
     <Compile Include="../Shared/LinuxStorageProvider.cs" Link="Shared/LinuxStorageProvider.cs" />
     <Compile Include="../Shared/LinuxDialogService.cs" Link="Shared/LinuxDialogService.cs" />

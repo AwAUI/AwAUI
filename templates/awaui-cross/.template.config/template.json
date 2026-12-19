@@ -70,7 +70,7 @@
       "type": "parameter",
       "datatype": "bool",
       "defaultValue": "true",
-      "description": "Attach built-in F12 DevTools in the Desktop head."
+      "description": "Attach the built-in DevTools in Debug builds of every head: a panel window on Desktop, a docked in-app panel on Browser / iOS / Android / HarmonyOS, plus remote inspection on mobile."
     },
     "Framework": {
       "type": "parameter",

@@ -50,13 +50,13 @@ public sealed class AndroidDialogService : DialogService
 
     void Show(MessageBoxOptions options, TaskCompletionSource<MessageBoxResult> tcs, CancellationToken cancellationToken)
     {
+        // 确定 / 取消用系统本地化文字；android.R.string.yes / no 实为「OK / Cancel」，是 / 否按界面语言取内置文字
+        var (yes, no) = MobileDialogLayout.YesNoLabels(_activity.Resources?.Configuration?.Locales.Get(0)?.ToLanguageTag());
         var (labels, results, _) = MobileDialogLayout.Buttons(options,
             ok: _activity.GetString(global::Android.Resource.String.Ok),
             cancel: _activity.GetString(global::Android.Resource.String.Cancel),
-#pragma warning disable CA1422 // android.R.string.yes / no 已标记过时，但仍是系统本地化的「是 / 否」
-            yes: _activity.GetString(global::Android.Resource.String.Yes),
-            no: _activity.GetString(global::Android.Resource.String.No));
-#pragma warning restore CA1422
+            yes: yes,
+            no: no);
 
         using var builder = new AlertDialog.Builder(_activity);
         builder.SetTitle(options.Title);

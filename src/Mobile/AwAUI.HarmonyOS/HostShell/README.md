@@ -29,6 +29,15 @@ AwAUI.UI / AwAUI.Render / AwAUI.Text (自动扫描 /system/fonts 与 HarmonyOS S
 
 ## 目录内容
 
+项目模板 `templates/awaui-harmony-app` 的 `App/entry/src/main/` 使用本目录的同一份文件（`cpp/awaui_ohos_napi.cpp`、`cpp/CMakeLists.txt`、
+`cpp/types/libawaui_ohos/index.d.ts`、`ets/EntryAbility.ets` → `ets/entryability/`、`ets/Index.ets` → `ets/pages/`），
+`AwAUI.Mobile.UnitTests` 校验两边逐字节相同：修改这里后把文件复制到模板。
+
+C# 侧：宿主把回调表 `OhosHostCallbacks*`（`Interop/OhosHostCallbacks.cs`，与 C++ 结构体逐字段对应）传给 `awaui_ohos_app_init`，
+应用入口写一行 `OhosAppBuilder.Create().Init<MainPage>(width, height, density, callbacks)`，平台经 `OhosHostCallbacksBridge`
+把消息框、剪贴板、分享、`Launcher`、触觉反馈、系统栏、软键盘、文本编辑菜单、窗口装饰、原生子视图、拖放、菜单栏 / 托盘与系统通知
+路由到下面的 ArkTS 处理器。宿主没有提供的函数指针（null）对应的服务按不支持处理。
+
 - `cpp/awaui_ohos_napi.cpp`：完整的 C++ NAPI + `OH_NativeXComponent` 胶水层：
   - `uv_async` 跨线程主循环唤醒与 `awaui_ohos_drain_dispatcher`
   - 纯 C NDK **`libohinputmethod.so`**（`OH_TextEditorProxy` + `OH_InputMethodController_Attach` / `Detach` / `OH_InputMethodProxy_NotifyCursorUpdate`），完整支持文本提交（`awaui_ohos_ime_commit`）、预编辑组合态（`awaui_ohos_ime_composing` / `finish_composing`）、前后删除（`delete_backward` / `delete_forward`）、回车动作（`editor_action`）、光标周围文本读取（`get_left_text` / `get_right_text` / `get_cursor_index`）、光标移动（`move_cursor`）、选区设置（`set_selection`）与剪切/复制/粘贴/全选扩展动作（`extend_action`），并在 C++ 侧无外部依赖完成 UTF-16 ↔ UTF-8 互转；若 NDK 不可用或附着失败则自动回退到 ArkTS `@ohos.inputMethod`
@@ -39,6 +48,7 @@ AwAUI.UI / AwAUI.Render / AwAUI.Text (自动扫描 /system/fonts 与 HarmonyOS S
   - 实体键盘修饰键与 CapsLock（`awaui_ohos_key_ex`）
   - 真实 `ArkUI_AccessibilityProvider` 回调实现（对接 `awaui_ohos_a11y_get_node_info` / `get_children` / `get_text` / `find_by_text` / `find_focused` / `find_next_focus` / `clear_focus`）
   - 跨应用拖放 NAPI 导出（`notifyDragEnter` / `notifyDragOver` / `notifyDragLeave` / `notifyDragDrop` / `notifyDragEnded`）与 `StartDragDrop` 宿主回调
+- `cpp/types/libawaui_ohos/index.d.ts`：NAPI 导出的 ArkTS 类型声明（含 `registerHostHandlers` 的 `HostHandlers` 接口）。
 - `cpp/CMakeLists.txt`：DevEco Studio `entry/src/main/cpp/CMakeLists.txt` 模板，链接 `libohinputmethod.so`、`libnative_display_soloist.so`、`libnative_vsync.so`、`libnative_window.so`、`libEGL.so`、`libGLESv3.so`、`libuv.so` 与 NativeAOT 生成的 `libAwAUIApp.so`。
 - `ets/EntryAbility.ets`：`UIAbility` 宿主模板：
   - `@ohos.display` 多物理显示器同步（`display.getAllDisplays()` + `display.on('add' | 'remove' | 'change')` → `awaui.notifyDisplaysChanged`）
@@ -48,7 +58,7 @@ AwAUI.UI / AwAUI.Render / AwAUI.Text (自动扫描 /system/fonts 与 HarmonyOS S
 
 ## 菜单栏、托盘与系统通知
 
-`OhosHostCallbacks` 结构体在末尾**追加**了以下字段（既有字段偏移不变；应用自己的 C# 原生回调宿主桥需按相同顺序追加函数指针，参考 `samples/MobileBench/HarmonyOS/Native/HarmonyBenchEntry.cs`）：
+`OhosHostCallbacks` 结构体在末尾**追加**了以下字段（既有字段偏移不变；C# 镜像 `Interop/OhosHostCallbacks.cs` 按相同顺序追加，单元测试逐字段核对两边的顺序与签名）：
 
 | 结构体字段 | C# `OhosHostBridge` 虚方法 | ArkTS 处理器 |
 | --- | --- | --- |
@@ -70,6 +80,36 @@ ArkTS → C# 回调（NAPI 导出 → C ABI）：
 - 用户删除通知通过 `commonEventManager` 订阅 `com.awaui.notification.DISMISS` 回传。
 - 系统最多显示 3 个操作按钮（`OhosNotificationService.MaxActions`）。
 - 鸿蒙未向三方应用开放系统状态栏托盘 API：托盘状态（图标、提示、菜单 JSON）发布到 `AppStorage('awaui_tray_icons')`，菜单栏发布到 `AppStorage('awaui_menu_bar_{windowId}')`，由宿主页面（或 PC 形态的自定义标题栏 / 侧边栏）自行渲染。
+
+## 原生消息框
+
+`DialogService`（`OhosDialogService`）经同一结构体继续**追加**的两个字段调用 ArkTS `UIContext.getPromptAction().showDialog`：
+
+| 结构体字段 | C# `OhosHostBridge` 成员 | ArkTS 处理器 |
+| --- | --- | --- |
+| `ShowMessageBox(json, len)` → `uint8_t` | `SupportsMessageBox`（函数指针非空即可返回 true）/ `ShowMessageBox(OhosMessageBoxRequest)`（传 `request.ToJson()`） | `showMessageBox(json): boolean` |
+| `DismissMessageBox(requestId)` | `DismissMessageBox(int)` | `dismissMessageBox`（空操作，见下） |
+
+ArkTS → C#：`onMessageBoxResult(requestId, buttonIndex)` → `awaui_ohos_message_box_result`（buttonIndex 为 JSON `buttons` 下标，-1 表示被关闭）。
+
+要点：
+
+- JSON：`{"requestId","title","message","kind","buttons":[{"text","role":"ok|cancel|yes|no","destructive","primary"}]}`，按钮从左到右，确认按钮在最右（鸿蒙弹窗习惯）。
+- `text` 为空串时由宿主按 `i18n.System.getSystemLanguage()` 填默认文字（`defaultMessageBoxLabels`，内置简 / 繁中文与英文，可自行扩充）；`showDialog` 没有系统本地化的默认按钮文字。
+- 破坏性确认按钮用 `sys.color.ohos_id_color_warning`，其余用 `sys.color.ohos_id_color_text_primary_activated`；`primary`（API 12+）决定回车默认按钮，破坏性操作时落在取消上。
+- 返回手势 / 点遮罩关闭时 `showDialog` 的 Promise 被拒绝，回传 -1，C# 侧有取消按钮记为 `Cancel`，否则为 `None`。
+- `showDialog` 没有关闭接口：C# `CancellationToken` 取消时等待立即以取消结束，对话框留到用户关闭，之后的回传被忽略。
+- 消息框显示在主窗口（`mainWin`）上；主窗口尚未创建时 `showMessageBox` 返回 false，C# 侧结果为 `Unsupported`。
+
+## 剪贴板读取
+
+`RequestClipboardText()` 让 ArkTS `getClipboard` 读取 `pasteboard`，结果经 NAPI `onClipboardText(text | null)` →
+`awaui_ohos_clipboard_text_result(utf8, len, hasText)` 回传（`hasText` 为 0 表示没有文本或读取失败）。并发读取合并为一次；
+宿主 5 秒内没有回传时 C# 侧按 `null` 结束（兼容没有实现回传的旧宿主）。鸿蒙 API 12 起读取系统剪贴板需要受限权限
+`ohos.permission.READ_PASTEBOARD`（模板没有声明），没有权限时 `getData` 被拒绝，读取结果为 `null`；写入不需要权限。
+
+文件 / 目录选择器（`OpenFiles` / `SaveFile` / `OpenFolder`）目前只把结果写入 `AppStorage`，没有回传 C# 的通道，
+`OhosHostCallbacksBridge` 因此不调用它们，`StorageProvider` 的选择器返回空结果。
 
 ## 零配置 NativeAOT 交叉编译（`AwAUI.HarmonyOS.targets`）
 
@@ -97,4 +137,5 @@ dotnet publish MyHarmonyApp.csproj -c Release -r linux-musl-x64 -p:PublishAot=tr
 ```
 
 > 若要在装有 OpenHarmony NDK 的开发机上构建标准 Linux musl 产物，传入 `-p:AwAUIHarmonyOSAutoLink=false` 即可关闭自动重链接。
-> 将产物 `libAwAUIApp.so` 放入 DevEco Studio 工程的 `entry/libs/arm64-v8a/` 或 `entry/libs/x86_64/` 目录，并拷贝本目录的 `cpp/` 与 `ets/` 文件即可运行。
+> 将产物 `libAwAUIApp.so` 放入 DevEco Studio 工程的 `entry/libs/arm64-v8a/` 或 `entry/libs/x86_64/` 目录，并拷贝本目录的 `cpp/` 与 `ets/` 文件即可运行；
+> 更省事的做法是用 `dotnet new awaui-harmony-app` 生成工程，`App/` 已经包含这些文件。触觉反馈需要在 `module.json5` 声明 `ohos.permission.VIBRATE`（模板已声明）。

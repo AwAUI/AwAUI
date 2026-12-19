@@ -31,6 +31,7 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
     readonly LinuxDBusClient _bus;
     readonly string _uniqueName;
     readonly string _machineId;
+    readonly string _applicationName = LinuxAtSpiApplicationObject.DefaultName();
     readonly object _gate = new object();
 
     AccessibilitySnapshot? _snapshot;
@@ -175,9 +176,10 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
         {
             string iface = call.Interface ?? "";
             string member = call.Member ?? "";
-            if (iface == LinuxAtSpiInterfaces.Properties)
+            if (LinuxAtSpiCache.IsCachePath(call.Path))
             {
-                HandleProperties(call);
+                // libatspi 发现应用后立即取 Cache.GetItems；回空数组，客户端按需实时查询
+                SendReply(call, LinuxAtSpiCache.Handle(call, _machineId));
                 return;
             }
             if (iface == LinuxAtSpiInterfaces.Introspectable && member == "Introspect")
@@ -188,6 +190,20 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
             if (iface == LinuxAtSpiInterfaces.Peer)
             {
                 HandlePeer(call);
+                return;
+            }
+            if (string.Equals(call.Path, LinuxAtSpiPaths.Root, StringComparison.Ordinal))
+            {
+                // 应用对象（ROLE_APPLICATION）：唯一的子项是窗口（快照根）
+                bool hasWindow;
+                lock (_gate) hasWindow = _rootId is not null;
+                SendReply(call, LinuxAtSpiApplicationObject.Handle(call, _uniqueName, _applicationName, hasWindow,
+                    ref _applicationId));
+                return;
+            }
+            if (iface == LinuxAtSpiInterfaces.Properties)
+            {
+                HandleProperties(call);
                 return;
             }
 
@@ -255,12 +271,8 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
         if (string.IsNullOrEmpty(path)) return false;
         lock (_gate)
         {
-            if (string.Equals(path, LinuxAtSpiPaths.Root, StringComparison.Ordinal))
-            {
-                nodeId = _rootId;
-                if (_rootId is not null) node = _snapshot?.Find(_rootId);
-                return true;
-            }
+            // 窗口路径（快照根）在第一版快照之前也存在：按空窗口回答
+            if (string.Equals(path, LinuxAtSpiPaths.Window, StringComparison.Ordinal) && _rootId is null) return true;
             if (!_pathToId.TryGetValue(path!, out nodeId)) return false;
             node = _snapshot?.Find(nodeId);
             return true;
@@ -282,17 +294,11 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
     LinuxDBusValue RootReference() =>
         LinuxDBusValue.Struct(LinuxDBusValue.String(_uniqueName), LinuxDBusValue.ObjectPath(LinuxAtSpiPaths.Root));
 
-    LinuxDBusValue RegistryReference() =>
-        LinuxDBusValue.Struct(LinuxDBusValue.String(LinuxAtSpiInterfaces.Registry),
-            LinuxDBusValue.ObjectPath(LinuxAtSpiPaths.Root));
+    LinuxDBusValue WindowReference() => LinuxAtSpiApplicationObject.WindowReference(_uniqueName);
 
-    LinuxDBusValue ParentReference(AccessibilityNodeSnapshot? node)
-    {
-        if (node?.ParentId is string parentId) return Reference(parentId);
-        string rootId = RootId;
-        if (node is null || node.Id == rootId) return RegistryReference();
-        return RootReference();
-    }
+    /// <summary>父对象：快照里的父节点；窗口（快照根）的父对象是应用对象。</summary>
+    LinuxDBusValue ParentReference(AccessibilityNodeSnapshot? node) =>
+        node?.ParentId is string parentId ? Reference(parentId) : RootReference();
 
     void SafeReply(LinuxDBusMessage call, params LinuxDBusValue[] body)
     {
@@ -300,6 +306,23 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
         LinuxAtSpiIntrospection.EnsureReplySignature(call.Interface, call.Member,
             LinuxAtSpiIntrospection.BodySignature(body));
         try { _bus.Reply(call, body); } catch { }
+    }
+
+    static LinuxDBusValue[] ToArray(IReadOnlyList<LinuxDBusValue> items)
+    {
+        if (items is LinuxDBusValue[] array) return array;
+        var result = new LinuxDBusValue[items.Count];
+        for (int i = 0; i < items.Count; i++) result[i] = items[i];
+        return result;
+    }
+
+    /// <summary>把共享处理器返回的 MethodReturn / Error 发回调用方（MethodReturn 同样按内省表校验签名）。</summary>
+    void SendReply(LinuxDBusMessage call, LinuxDBusMessage reply)
+    {
+        if (reply.Type == LinuxDBusMessageType.Error)
+            SafeError(call, reply.ErrorName ?? "org.freedesktop.DBus.Error.Failed", reply.Body.Count > 0 ? reply.Body[0].AsString() : "");
+        else
+            SafeReply(call, ToArray(reply.Body));
     }
 
     void SafeError(LinuxDBusMessage call, string name, string text)
@@ -314,6 +337,21 @@ internal sealed partial class X11AccessibilityBridge : AccessibilityBridge, IDis
         string? rootId;
         lock (_gate) rootId = _rootId;
         _bus.Send(LinuxAtSpiSignals.Build(evt, rootId, _uniqueName));
+    }
+
+    /// <summary>平台窗口激活 / 失活（X11Window 的 FocusIn / FocusOut）：发窗口的 active 状态与 window:activate 事件。</summary>
+    internal void OnWindowActivated(bool active)
+    {
+        if (_disposed) return;
+        try
+        {
+            foreach (var signal in LinuxAtSpiSignals.WindowActivation(active, _window.Title))
+                _bus.Send(signal);
+        }
+        catch
+        {
+            // 总线断开时静默降级
+        }
     }
 
     static string ReadMachineId()

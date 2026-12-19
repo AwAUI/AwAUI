@@ -112,10 +112,10 @@ public sealed class MainActivity : AwAUIActivity
     protected override void Configure(AndroidAppBuilder builder) => builder.UseStyleSheet(MainPage.Styles);
 }
 
-// HarmonyOS（ArkTS XComponent 宿主调用这个导出函数）
+// HarmonyOS（ArkTS XComponent 宿主调用这个导出函数；callbacks 是宿主回调表，消息框、剪贴板、分享等服务经它调用 ArkTS）
 [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_app_init", CallConvs = new[] { typeof(CallConvCdecl) })]
-public static int Init(int width, int height, double density, delegate* unmanaged[Cdecl]<void> wakeup) =>
-    OhosAppBuilder.Create().Init(width, height, density, wakeup, context => new MainPage((OhosPlatform)context.Platform));
+public static int Init(int width, int height, double density, OhosHostCallbacks* callbacks) =>
+    OhosAppBuilder.Create().Init(width, height, density, callbacks, context => new MainPage((OhosPlatform)context.Platform));
 ```
 
 跨端共享同一个 `Application` 时，各端分别用 `RunApplicationAsync(new App(), args)`（浏览器）、`RunApplication(context => new App(), args)`（iOS）、重写 `CreateApplication`（Android）或 `InitApplication(…)`（HarmonyOS）。`awaui-cross` 模板就是这样组织的。
@@ -171,8 +171,8 @@ return AwAppBuilder.Create()
 这样 Release 构建和 `dotnet publish`（默认 Release）的输出里完全没有 DevTools 程序集。
 
 - F12 进入元素拾取，`Ctrl+Shift+I`（macOS 为 `Cmd+Option+I`）开关面板，`--devtools` 启动参数让面板随窗口一起打开。
-- 自定义选项：`.UseDevToolsPanel(o => o.OpenOnAttach = true)`。
-- 即使包被带进了 Release（例如去掉了上面的条件），诊断开关在 Release 中也是常量 `false`，`UseDevToolsPanel()` 直接返回，NativeAOT 会裁掉面板；只是非裁剪发布的输出里还会有程序集文件。`-p:AwAUIDiagnostics=true` 让 Release 保留诊断。
+- 自定义选项：`.UseDevToolsPanel(o => o.OpenOnAttach = true)`。桌面默认是独立的面板窗口，`o.Mode = DevToolsPanelMode.Docked` 改为停靠在应用窗口内（面板上的按钮可以再拆成独立窗口）。
+- 即使包被带进了 Release（例如去掉了上面的条件），诊断开关在 Release 中也是常量 `false`（所有入口包——桌面、浏览器、iOS、Android、鸿蒙——都经 `AwAUI.Hosting` 的 buildTransitive 设置这个默认值），`UseDevToolsPanel()` 直接返回，NativeAOT 会裁掉面板；只是非裁剪发布的输出里还会有程序集文件。`-p:AwAUIDiagnostics=true` 让 Release 保留诊断。
 - 每个窗口只附加一个面板，重复调用或与手写的 `DevToolsPanel.Attach(...)` 共存时以先执行的为准。
 - `UseDevTools()` 是另一回事：它只开启窗口内的 Agent（F12 拾取、WebSocket 远程调试），不带面板窗口。
 - `awaui dev --agent` 启动的开发会话，以及在 IDE 里按 F5 启动的热重载调试会话，都可以用 `awaui debug snapshot` 等命令检查运行中的界面（`awaui debug sessions` 列出窗口）。
@@ -185,6 +185,49 @@ return AwAppBuilder.Create()
   ```
 
   端点只绑定 127.0.0.1，路径带每窗口随机密钥，只写在用户私有目录的会话标记里，并拒绝浏览器来源的连接。`call` 会先启用方法所在的域。设置 `AWAUI_AGENT_DEVTOOLS=0` 关闭该端点，`AWAUI_AGENT=0` 让进程完全不登记调试会话。
+
+### 浏览器与移动端
+
+浏览器、iOS、Android、鸿蒙的构建器上有同名的 `UseDevToolsPanel()`，各自在 `AwAUI.Browser`、`AwAUI.iOS`、`AwAUI.Android`、`AwAUI.HarmonyOS` 命名空间里，和构建器同一个 `using`。包引用与 `#if DEBUG` 的写法与桌面相同，`awaui new -t awaui-browser-app|awaui-ios-app|awaui-android-app|awaui-harmony-app|awaui-cross --devtools` 生成的项目已经配好。
+
+这些平台只有一个视图，没有第二个窗口可开，面板因此停靠在应用视图里：
+
+- 宽屏横向（宽 ≥ 720 且大于高）停靠在右侧，其余（手机竖屏）停靠在底部、占一半高度；旋转屏幕或改变页面大小时自动换边。拖动分隔条或调用 `SetPosition` 之后就固定下来，不再自动换边。
+- 右下角有一个浮动按钮，面板关闭时显示，点一下打开。不需要时用 `o.ConfigureDock = d => d.ShowLauncher = false` 关掉。
+- 移动端：三指同时轻触开关面板（`UIDevToolsOptions.TogglePanelTouchPoints`，小于 2 关闭这个手势），面板的按钮与分隔条放大到便于触摸的尺寸。
+- 浏览器：F12 和 `Ctrl+Shift+I` 会被浏览器自己的开发者工具拿走，用 `Alt+Shift+D` 开关面板（各平台都可用）；页面地址加 `?devtools`（如 `index.html?devtools`）让面板随页面一起打开。
+
+#### 远程检查（移动端）
+
+手机屏幕放不下完整面板时，可以在电脑上检查设备里运行的应用。`UseRemoteDevTools()` 让应用在设备的回环地址上监听 DevTools 协议，默认端口 9230：
+
+```csharp
+IosAppBuilder.Create()
+#if DEBUG
+    .UseDevToolsPanel()
+    .UseRemoteDevTools()        // ws://127.0.0.1:9230/devtools；端口可传参数修改
+#endif
+    .Run<App>(args);
+```
+
+端点只绑定设备的 127.0.0.1，不暴露在局域网里，电脑经调试连接把端口转发过来：
+
+| 平台 | 电脑上运行 | 然后连接 |
+|---|---|---|
+| iOS 模拟器 | 不需要：模拟器与电脑共用回环地址 | `ws://127.0.0.1:9230/devtools` |
+| iOS 真机 | `iproxy 9230 9230`（libimobiledevice） | 同上 |
+| Android 模拟器 / 真机 | `adb forward tcp:9230 tcp:9230` | 同上 |
+| 鸿蒙模拟器 / 真机 | `hdc fport tcp:9230 tcp:9230` | 同上 |
+
+应用启动时会在控制台打印实际端点和对应平台的转发命令（`RemoteDevToolsForwarding` 提供同样的字符串）。端口被占用时应用照常启动，只是不开远程检查，并在控制台说明原因。仓库里的 `samples/_tools/RemoteDevTools` 是一个桌面连接工具，连上后在电脑上打开完整面板窗口，断线自动重连：
+
+```bash
+dotnet run --project samples/_tools/RemoteDevTools -- ws://127.0.0.1:9230/devtools
+```
+
+自己的工具可以直接调用 `RemoteDevToolsSession.ConnectAsync(...)`。浏览器里的应用不能监听端口，`UseRemoteDevTools()` 在浏览器中只打印一条提示，用页面内的面板即可。
+
+鸿蒙的 `awaui harmony build` 默认是 Release，要带上 DevTools 需加 `-c Debug`。
 
 ## 7. 主题
 

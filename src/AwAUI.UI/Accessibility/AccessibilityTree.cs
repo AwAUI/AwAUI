@@ -329,7 +329,8 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
 
             case AccessibilityAction.SetValue:
                 if (disabled || element is not InputElement input || input.ReadOnly) return false;
-                input.SetValue(value ?? "");
+                // 辅助技术的改写是用户编辑：派发 input（受控输入框据此更新状态），不能当作程序赋值静默改值
+                _root.Input.ApplyAssistiveValue(input, value ?? "");
                 return true;
 
             case AccessibilityAction.Increment:

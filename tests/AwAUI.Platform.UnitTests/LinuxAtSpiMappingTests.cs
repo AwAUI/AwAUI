@@ -183,18 +183,19 @@ public class LinuxAtSpiMappingTests
     public void Interfaces_depend_on_role_capabilities()
     {
         var root = Node("root");
-        Assert.Contains(LinuxAtSpiInterfaces.Application, LinuxAtSpiMapping.Interfaces(root, true, "root"));
-        Assert.DoesNotContain(LinuxAtSpiInterfaces.Application, LinuxAtSpiMapping.Interfaces(root, false, "root"));
+        // Application 只属于应用对象（LinuxAtSpiApplicationObject）；窗口（快照根）只有 Accessible + Component
+        Assert.Equal(new[] { LinuxAtSpiInterfaces.Accessible, LinuxAtSpiInterfaces.Component },
+            LinuxAtSpiMapping.Interfaces(root, "root"));
 
         var button = Node("button", actions: new[] { AccessibilityActionKind.Invoke });
-        var buttonInterfaces = LinuxAtSpiMapping.Interfaces(button, false, "button");
+        var buttonInterfaces = LinuxAtSpiMapping.Interfaces(button, "button");
         Assert.Contains(LinuxAtSpiInterfaces.Action, buttonInterfaces);
         Assert.DoesNotContain(LinuxAtSpiInterfaces.Text, buttonInterfaces);
         Assert.DoesNotContain(LinuxAtSpiInterfaces.Value, buttonInterfaces);
 
         var text = Node("textbox", actions: new[] { AccessibilityActionKind.SetValue },
             text: new AccessibilityTextSnapshot { Value = "hi" });
-        var textInterfaces = LinuxAtSpiMapping.Interfaces(text, false, "textbox");
+        var textInterfaces = LinuxAtSpiMapping.Interfaces(text, "textbox");
         Assert.Contains(LinuxAtSpiInterfaces.Text, textInterfaces);
         Assert.Contains(LinuxAtSpiInterfaces.EditableText, textInterfaces);
         Assert.Contains(LinuxAtSpiInterfaces.Value, textInterfaces);
@@ -262,7 +263,8 @@ public class LinuxAtSpiMappingTests
     [Fact]
     public void Object_paths_encode_and_decode_arbitrary_ids()
     {
-        Assert.Equal(LinuxAtSpiPaths.Root, LinuxAtSpiPaths.ForNode("root", "root"));
+        // 快照根是窗口；Root 留给应用对象（ROLE_APPLICATION）
+        Assert.Equal(LinuxAtSpiPaths.Window, LinuxAtSpiPaths.ForNode("root", "root"));
         Assert.Equal("/org/a11y/atspi/accessible/nbutton", LinuxAtSpiPaths.ForNode("button", "root"));
         Assert.Equal("a_20b", LinuxAtSpiPaths.EncodeId("a b"));
         Assert.Equal("a_5fb", LinuxAtSpiPaths.EncodeId("a_b"));
@@ -274,8 +276,9 @@ public class LinuxAtSpiMappingTests
         Assert.True(LinuxAtSpiPaths.TryDecodeId(encoded, out string? decoded));
         Assert.Equal(id, decoded);
 
-        Assert.True(LinuxAtSpiPaths.TryGetNodeId(LinuxAtSpiPaths.Root, "root", out string? rootId));
+        Assert.True(LinuxAtSpiPaths.TryGetNodeId(LinuxAtSpiPaths.Window, "root", out string? rootId));
         Assert.Equal("root", rootId);
+        Assert.False(LinuxAtSpiPaths.TryGetNodeId(LinuxAtSpiPaths.Root, "root", out _));
         Assert.True(LinuxAtSpiPaths.TryGetNodeId("/org/a11y/atspi/accessible/n" + encoded, "root", out string? nodeId));
         Assert.Equal(id, nodeId);
         Assert.False(LinuxAtSpiPaths.TryGetNodeId("/org/a11y/atspi/accessible/whatever", "root", out _));
@@ -286,8 +289,8 @@ public class LinuxAtSpiMappingTests
     public void Interfaces_ignore_role_case_and_text_slices_clamp()
     {
         var slider = new AccessibilityNodeSnapshot { Id = "s", Role = "Slider", Value = "5" };
-        Assert.Contains(LinuxAtSpiInterfaces.Value, LinuxAtSpiMapping.Interfaces(slider, isRoot: false));
-        Assert.Contains(LinuxAtSpiInterfaces.Value, LinuxAtSpiMapping.Interfaces(slider, false, "SLIDER"));
+        Assert.Contains(LinuxAtSpiInterfaces.Value, LinuxAtSpiMapping.Interfaces(slider));
+        Assert.Contains(LinuxAtSpiInterfaces.Value, LinuxAtSpiMapping.Interfaces(slider, "SLIDER"));
 
         var text = new AccessibilityNodeSnapshot { Id = "t", Role = "textbox", Text = new AccessibilityTextSnapshot { Value = "hello" } };
         Assert.Equal("ell", LinuxAtSpiMapping.SliceText(text, 1, 4));
@@ -318,6 +321,43 @@ public class LinuxAtSpiMappingTests
         Assert.Equal("helloX", LinuxAtSpiMapping.InsertText("hello", 99, "X"));
         Assert.Equal("ho", LinuxAtSpiMapping.DeleteText("hello", 1, 4));
         Assert.Equal("hello", LinuxAtSpiMapping.DeleteText("hello", 4, 1));
+    }
+
+    [Fact]
+    public void Text_helpers_count_code_points_not_utf16_units()
+    {
+        // "a\U0001F600b\U0001F389c"：5 个字符、7 个 UTF-16 码元；选区 [1, 6) 是 UTF-16 下标（"\U0001F600b\U0001F389"），光标在 6
+        const string value = "a\U0001F600b\U0001F389c";
+        var node = Node("textbox", text: new AccessibilityTextSnapshot
+        {
+            Value = value, SelectionStart = 1, SelectionEnd = 6, SelectionFocus = 6,
+        });
+        Assert.Equal(5, LinuxAtSpiMapping.CharacterCount(node));
+        Assert.Equal(1, LinuxAtSpiMapping.SelectionStart(node));
+        Assert.Equal(4, LinuxAtSpiMapping.SelectionEnd(node));
+        Assert.Equal(3, LinuxAtSpiMapping.SelectionLength(node));
+        Assert.Equal(4, LinuxAtSpiMapping.CaretOffset(node));
+
+        // 选区端点落在代理对中间时取该对的起点
+        var split = Node("textbox", text: new AccessibilityTextSnapshot { Value = value, SelectionStart = 2, SelectionEnd = 2, SelectionFocus = 2 });
+        Assert.Equal(1, LinuxAtSpiMapping.CaretOffset(split));
+
+        Assert.Equal("\U0001F600b", LinuxAtSpiMapping.SliceText(node, 1, 3));
+        Assert.Equal("\U0001F389c", LinuxAtSpiMapping.SliceText(node, 3, -1));
+        Assert.Equal(0x1F600, LinuxAtSpiMapping.CharacterAt(value, 1));
+        Assert.Equal('b', LinuxAtSpiMapping.CharacterAt(value, 2));
+        Assert.Equal('c', LinuxAtSpiMapping.CharacterAt(value, 4));
+        Assert.Equal(-1, LinuxAtSpiMapping.CharacterAt(value, 5));
+
+        Assert.Equal("a\U0001F600Xb\U0001F389c", LinuxAtSpiMapping.InsertText(value, 2, "X"));
+        Assert.Equal("ac", LinuxAtSpiMapping.DeleteText(value, 1, 4));
+
+        Assert.True(LinuxAtSpiProperties.TryGet(LinuxAtSpiInterfaces.Text, "CharacterCount", node, false, 0,
+            () => LinuxDBusValue.String(""), out var countValue));
+        Assert.Equal(5, countValue!.AsInt32());
+        Assert.True(LinuxAtSpiProperties.TryGet(LinuxAtSpiInterfaces.Text, "CaretOffset", node, false, 0,
+            () => LinuxDBusValue.String(""), out var caretValue));
+        Assert.Equal(4, caretValue!.AsInt32());
     }
 
     [Fact]

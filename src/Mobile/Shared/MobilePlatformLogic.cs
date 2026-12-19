@@ -423,8 +423,9 @@ public static class MobileAccessibilityMapping
 }
 
 /// <summary>
-/// 移动端原生消息框的按钮布局（iOS UIAlertController 与 Android AlertDialog 共用，纯逻辑）。
+/// 移动端原生消息框的按钮布局（iOS UIAlertController、Android AlertDialog 与 HarmonyOS showDialog 共用，纯逻辑）。
 /// 确认按钮在前；自定义文字优先，否则用传入的系统默认文字；YesNoCancel 的第三个按钮固定为取消。
+/// HarmonyOS 的确认按钮在最右，用 <see cref="ButtonsConfirmLast"/>。
 /// </summary>
 public static class MobileDialogLayout
 {
@@ -448,7 +449,188 @@ public static class MobileDialogLayout
         };
     }
 
+    /// <summary>
+    /// 确认按钮放在最后的布局（HarmonyOS 弹窗习惯：取消 / 否在左，确认在右）：<see cref="Buttons"/> 的逆序，取消下标随之调整。
+    /// </summary>
+    public static (string[] Labels, MessageBoxResult[] Results, int CancelIndex) ButtonsConfirmLast(
+        MessageBoxOptions options,
+        string ok = "OK", string cancel = "Cancel", string yes = "Yes", string no = "No")
+    {
+        var (labels, results, cancelIndex) = Buttons(options, ok, cancel, yes, no);
+        Array.Reverse(labels);
+        Array.Reverse(results);
+        return (labels, results, cancelIndex < 0 ? -1 : labels.Length - 1 - cancelIndex);
+    }
+
     /// <summary>用户用返回键 / 点外部关闭对话框时的结果：有取消按钮时视为取消，否则为 <see cref="MessageBoxResult.None"/>。</summary>
     public static MessageBoxResult DismissResult(MessageBoxOptions options) =>
         options.Buttons == MessageBoxButtons.Ok ? MessageBoxResult.None : MessageBoxResult.Cancel;
+
+    /// <summary>
+    /// 「是 / 否」按钮的默认文字。系统没有可用的本地化版本：Android 的 <c>android.R.string.yes / no</c> 在 AOSP 中就是
+    /// 「OK / Cancel」的别名（YesNoCancel 会显示成「确定 / 取消 / 取消」），UIKit 的字符串表也只有 No 没有 Yes。
+    /// 文字表与 macOS 共用（<c>src/Shared/Platform/MessageBoxButtonLabels.cs</c>），这里只做转发。
+    /// </summary>
+    public static (string Yes, string No) YesNoLabels(string? language) => MessageBoxButtonLabels.YesNo(language);
+}
+
+/// <summary>移动端分享文件时对 <see cref="StorageFile.Path"/> 的分类。</summary>
+public enum MobileSharePathKind
+{
+    /// <summary>空、相对路径或无法识别的定位串：只能经 <see cref="StorageFile.OpenReadAsync"/> 读取内容。</summary>
+    Unresolved,
+
+    /// <summary>已经是 <c>content://</c> URI（SAF 选择结果、其他应用的 ContentProvider）。</summary>
+    ContentUri,
+
+    /// <summary>本机绝对路径（含 <c>file://</c> URI 转换后的路径）。</summary>
+    LocalFile,
+}
+
+/// <summary>
+/// 系统分享的纯逻辑（Android <c>ACTION_SEND</c> / <c>ACTION_SEND_MULTIPLE</c> 与 <c>AwAUIFileProvider</c> 共用）：
+/// 路径分类、文件提供器根目录映射、URI 路径段校验与分享 MIME 类型。
+/// </summary>
+public static class MobileShareLogic
+{
+    /// <summary>不在文件提供器根目录下的文件先复制到缓存目录下的这个子目录再分享。</summary>
+    public const string StagingDirectoryName = "awaui-share";
+
+    /// <summary>多于一个文件时用 <c>ACTION_SEND_MULTIPLE</c>。</summary>
+    public static bool UseSendMultiple(int fileCount) => fileCount > 1;
+
+    /// <summary>按扩展名取单个文件的 MIME 类型；未知扩展名用 <c>*/*</c>（分享目标据此筛选，不能谎报具体类型）。</summary>
+    public static string MimeTypeForFile(string? fileName) =>
+        MobileFileTypeMapping.GuessMimeType(fileName is null ? null : System.IO.Path.GetExtension(fileName), "*/*");
+
+    /// <summary>
+    /// 合并多个文件的 MIME 类型作为 Intent 类型：全部相同取该类型，主类型相同取 <c>主类型/*</c>（如 <c>image/*</c>），否则 <c>*/*</c>。
+    /// </summary>
+    public static string ResolveIntentMimeType(IReadOnlyList<string?> mimeTypes)
+    {
+        if (mimeTypes is null) throw new ArgumentNullException(nameof(mimeTypes));
+        string? common = null;
+        string? commonTop = null;
+        bool sameExact = true, sameTop = true;
+        for (int i = 0; i < mimeTypes.Count; i++)
+        {
+            string mime = string.IsNullOrWhiteSpace(mimeTypes[i]) ? "*/*" : mimeTypes[i]!.Trim().ToLowerInvariant();
+            int slash = mime.IndexOf('/');
+            if (slash <= 0 || slash == mime.Length - 1) mime = "*/*";
+            string top = mime.Substring(0, mime.IndexOf('/'));
+            if (common is null)
+            {
+                common = mime;
+                commonTop = top;
+                continue;
+            }
+            if (!string.Equals(mime, common, StringComparison.Ordinal)) sameExact = false;
+            if (!string.Equals(top, commonTop, StringComparison.Ordinal)) sameTop = false;
+        }
+        if (common is null) return "*/*";
+        if (sameExact) return common;
+        if (sameTop && commonTop != "*") return commonTop + "/*";
+        return "*/*";
+    }
+
+    /// <summary>分类 <see cref="StorageFile.Path"/>；<paramref name="localPath"/> 只在 <see cref="MobileSharePathKind.LocalFile"/> 时给出（已做词法规范化）。</summary>
+    public static MobileSharePathKind ClassifyPath(string? path, out string? localPath)
+    {
+        localPath = null;
+        if (string.IsNullOrWhiteSpace(path)) return MobileSharePathKind.Unresolved;
+        string p = path!.Trim();
+        if (p.StartsWith("content://", StringComparison.OrdinalIgnoreCase)) return MobileSharePathKind.ContentUri;
+        if (p.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Uri.TryCreate(p, UriKind.Absolute, out var uri) || !uri.IsFile || !string.IsNullOrEmpty(uri.Host))
+                return MobileSharePathKind.Unresolved;
+            p = uri.LocalPath;
+        }
+        if (p.Length == 0 || p[0] != '/' || p.IndexOf('\0') >= 0) return MobileSharePathKind.Unresolved;
+        localPath = NormalizeAbsolutePath(p);
+        return localPath is null ? MobileSharePathKind.Unresolved : MobileSharePathKind.LocalFile;
+    }
+
+    /// <summary>
+    /// 把规范路径映射到文件提供器的根目录（名称 → 规范绝对路径），选最长匹配；根目录本身或不在任何根下时返回 false。
+    /// 调用方先解析符号链接（Java <c>File.getCanonicalPath</c>），这里只做按段的前缀比较。
+    /// </summary>
+    public static bool TryMapToRoot(string canonicalPath, IReadOnlyList<KeyValuePair<string, string>> roots, out string rootName, out string relativePath)
+    {
+        rootName = "";
+        relativePath = "";
+        string? path = NormalizeAbsolutePath(canonicalPath);
+        if (path is null || roots is null) return false;
+        int best = -1;
+        for (int i = 0; i < roots.Count; i++)
+        {
+            string? root = NormalizeAbsolutePath(roots[i].Value);
+            if (root is null || string.IsNullOrEmpty(roots[i].Key)) continue;
+            string prefix = root == "/" ? "/" : root + "/";
+            if (!path.StartsWith(prefix, StringComparison.Ordinal) || path.Length == prefix.Length) continue;
+            if (best >= 0 && root.Length <= best) continue;
+            best = root.Length;
+            rootName = roots[i].Key;
+            relativePath = path.Substring(prefix.Length);
+        }
+        return best >= 0;
+    }
+
+    /// <summary>
+    /// 校验 <c>content://</c> URI 的已解码路径段：第一段是根目录名，其余是相对路径；
+    /// 空段、<c>.</c>、<c>..</c>、含 <c>/</c> 或 NUL 的段一律拒绝（防止越出根目录）。
+    /// </summary>
+    public static bool TryParseProviderPath(IReadOnlyList<string>? segments, IReadOnlyCollection<string> rootNames, out string rootName, out string relativePath)
+    {
+        rootName = "";
+        relativePath = "";
+        if (segments is null || segments.Count < 2 || rootNames is null) return false;
+        bool knownRoot = false;
+        foreach (string name in rootNames)
+        {
+            if (string.Equals(name, segments[0], StringComparison.Ordinal)) { knownRoot = true; break; }
+        }
+        if (!knownRoot) return false;
+        var parts = new string[segments.Count - 1];
+        for (int i = 1; i < segments.Count; i++)
+        {
+            string s = segments[i];
+            if (string.IsNullOrEmpty(s) || s == "." || s == ".." || s.IndexOf('/') >= 0 || s.IndexOf('\0') >= 0) return false;
+            parts[i - 1] = s;
+        }
+        rootName = segments[0];
+        relativePath = string.Join("/", parts);
+        return true;
+    }
+
+    /// <summary>暂存副本的文件名：去掉目录部分与不安全字符，保留扩展名；没有可用名称时用 <c>shared</c>。</summary>
+    public static string SafeFileName(string? name)
+    {
+        string n = (name ?? "").Replace('\\', '/');
+        int slash = n.LastIndexOf('/');
+        if (slash >= 0) n = n.Substring(slash + 1);
+        var sb = new System.Text.StringBuilder(n.Length);
+        foreach (char c in n)
+            sb.Append(char.IsControl(c) || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' ? '_' : c);
+        n = sb.ToString().Trim().TrimStart('.');
+        return n.Length == 0 ? "shared" : n;
+    }
+
+    /// <summary>词法规范化绝对路径（合并多余的 <c>/</c>、处理 <c>.</c> 与 <c>..</c>，去掉末尾 <c>/</c>）；不是绝对路径返回 null。</summary>
+    static string? NormalizeAbsolutePath(string? path)
+    {
+        if (string.IsNullOrEmpty(path) || path![0] != '/') return null;
+        var stack = new List<string>();
+        foreach (string part in path.Split('/'))
+        {
+            if (part.Length == 0 || part == ".") continue;
+            if (part == "..")
+            {
+                if (stack.Count > 0) stack.RemoveAt(stack.Count - 1);
+                continue;
+            }
+            stack.Add(part);
+        }
+        return "/" + string.Join("/", stack);
+    }
 }

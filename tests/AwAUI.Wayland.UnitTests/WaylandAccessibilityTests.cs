@@ -57,7 +57,7 @@ public class WaylandAccessibilityTests
     [Fact]
     public void AccessibilityPaths_encode_and_decode_reversibly()
     {
-        Assert.Equal(LinuxAtSpiPaths.Root, LinuxAtSpiPaths.ForNode("root-1", "root-1"));
+        Assert.Equal(LinuxAtSpiPaths.Window, LinuxAtSpiPaths.ForNode("root-1", "root-1"));
 
         string[] ids = { "btn_ok", "item/with spaces:中文", "", "a-b.c" };
         foreach (string id in ids)
@@ -97,7 +97,7 @@ public class WaylandAccessibilityTests
         Assert.True(states.IsSet(LinuxAtSpiStates.SingleLine));
         Assert.False(states.IsSet(LinuxAtSpiStates.MultiLine));
 
-        var ifaces = LinuxAtSpiMapping.Interfaces(inputNode, isRoot: false);
+        var ifaces = LinuxAtSpiMapping.Interfaces(inputNode);
         Assert.Contains(LinuxAtSpiInterfaces.Accessible, ifaces);
         Assert.Contains(LinuxAtSpiInterfaces.Component, ifaces);
         Assert.Contains(LinuxAtSpiInterfaces.Action, ifaces);
@@ -136,11 +136,18 @@ public class WaylandAccessibilityTests
             ":1.99", LinuxAtSpiPaths.Root, LinuxAtSpiInterfaces.Accessible, "GetRole"));
         Assert.True(bridge.NeedsUpdates);
         Assert.Equal(1, factoryCalls);
-        Assert.Equal((uint)LinuxAtSpiRoles.Frame, rootRoleReply.Body[0].AsUInt32());
-
-        // Query children on root
-        var childrenReply = bridge.HandleDBusCall(LinuxDBusMessage.MethodCall(
+        // The root path is the application object; its only child is the window (the snapshot root).
+        Assert.Equal((uint)LinuxAtSpiRoles.Application, rootRoleReply.Body[0].AsUInt32());
+        var appChildren = bridge.HandleDBusCall(LinuxDBusMessage.MethodCall(
             ":1.99", LinuxAtSpiPaths.Root, LinuxAtSpiInterfaces.Accessible, "GetChildren"));
+        Assert.Equal(LinuxAtSpiPaths.Window, Assert.Single(appChildren.Body[0].Items).Items[1].AsString());
+        var windowRole = bridge.HandleDBusCall(LinuxDBusMessage.MethodCall(
+            ":1.99", LinuxAtSpiPaths.Window, LinuxAtSpiInterfaces.Accessible, "GetRole"));
+        Assert.Equal((uint)LinuxAtSpiRoles.Frame, windowRole.Body[0].AsUInt32());
+
+        // Query children on the window
+        var childrenReply = bridge.HandleDBusCall(LinuxDBusMessage.MethodCall(
+            ":1.99", LinuxAtSpiPaths.Window, LinuxAtSpiInterfaces.Accessible, "GetChildren"));
         Assert.Equal(2, childrenReply.Body[0].Items.Count);
         string btnPath = childrenReply.Body[0].Items[0].Items[1].AsString();
         string txtPath = childrenReply.Body[0].Items[1].Items[1].AsString();

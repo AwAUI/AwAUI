@@ -48,6 +48,81 @@ public class NativeDialogLogicTests
         Assert.Equal(-1, okCancel);
     }
 
+    /// <summary>模拟 AppKit 字符串表：表名 → 键 → 译文；英文 Localizable 表没有条目（与系统一致，键即英文）。</summary>
+    static Func<string, string, string?> AppKitTables(Dictionary<string, Dictionary<string, string>> tables) =>
+        (table, key) => tables.TryGetValue(table, out var t) && t.TryGetValue(key, out var v) ? v : null;
+
+    [Fact]
+    public void Mac_default_labels_come_from_appkit_tables()
+    {
+        var zh = AppKitTables(new()
+        {
+            ["Common"] = new() { ["OK"] = "好", ["Cancel"] = "取消" },
+            ["Localizable"] = new() { ["OK"] = "好", ["Cancel"] = "取消", ["Yes"] = "是", ["No"] = "否" },
+        });
+        Assert.Equal(("好", "取消", "是", "否"), MacDialogLayout.DefaultLabels(zh, "zh_CN"));
+
+        // 译文恰好等于键（德语 OK）也算找到
+        var de = AppKitTables(new()
+        {
+            ["Common"] = new() { ["OK"] = "OK", ["Cancel"] = "Abbrechen" },
+            ["Localizable"] = new() { ["Yes"] = "Ja", ["No"] = "Nein" },
+        });
+        Assert.Equal(("OK", "Abbrechen", "Ja", "Nein"), MacDialogLayout.DefaultLabels(de, "de"));
+    }
+
+    [Fact]
+    public void Mac_default_labels_fall_back_to_shared_yes_no_table_without_mixing_languages()
+    {
+        // 将来系统去掉了 Yes（或只剩 No）：是 / 否整对改用共享内置表
+        var partial = AppKitTables(new()
+        {
+            ["Common"] = new() { ["OK"] = "OK", ["Cancel"] = "キャンセル" },
+            ["Localizable"] = new() { ["No"] = "いいえ" },
+        });
+        Assert.Equal(("OK", "キャンセル", "はい", "いいえ"), MacDialogLayout.DefaultLabels(partial, "ja"));
+
+        // 只有 Localizable 表：好 / 取消从它取
+        var localizableOnly = AppKitTables(new() { ["Localizable"] = new() { ["OK"] = "확인", ["Cancel"] = "취소" } });
+        Assert.Equal(("확인", "취소", "예", "아니요"), MacDialogLayout.DefaultLabels(localizableOnly, "ko"));
+
+        // 英文 / 拿不到 AppKit 包
+        var none = AppKitTables(new());
+        Assert.Equal(("OK", "Cancel", "Yes", "No"), MacDialogLayout.DefaultLabels(none, "en"));
+        Assert.Equal(("OK", "Cancel", "Yes", "No"), MacDialogLayout.DefaultLabels(none, null));
+        Assert.Equal(("OK", "Cancel", "是", "否"), MacDialogLayout.DefaultLabels(none, "zh-Hans"));
+    }
+
+    [Fact]
+    public void Mac_yes_no_cancel_uses_localized_defaults()
+    {
+        var (ok, cancel, yes, no) = MacDialogLayout.DefaultLabels(AppKitTables(new()
+        {
+            ["Common"] = new() { ["OK"] = "好", ["Cancel"] = "取消" },
+        }), "zh-Hans");
+        var (labels, results, cancelIndex) = MacDialogLayout.Buttons(
+            new MessageBoxOptions { Buttons = MessageBoxButtons.YesNoCancel }, ok, cancel, yes, no);
+        Assert.Equal(new[] { "是", "否", "取消" }, labels);
+        Assert.Equal(MessageBoxResult.Cancel, results[cancelIndex]);
+
+        // 自定义文字仍然优先
+        var (custom, _, _) = MacDialogLayout.Buttons(
+            new MessageBoxOptions { Buttons = MessageBoxButtons.OkCancel, ConfirmText = "删除" }, ok, cancel, yes, no);
+        Assert.Equal(new[] { "删除", "取消" }, custom);
+    }
+
+    [Theory]
+    [InlineData("zh-Hans-CN", "是", "否")]
+    [InlineData("zh_TW", "是", "否")]
+    [InlineData("ja", "はい", "いいえ")]
+    [InlineData("RU", "Да", "Нет")]
+    [InlineData("pt-BR", "Sim", "Não")]
+    [InlineData("en_GB", "Yes", "No")]
+    [InlineData("sw", "Yes", "No")]
+    [InlineData(null, "Yes", "No")]
+    public void Shared_yes_no_table_keys_on_the_primary_language(string? language, string yes, string no) =>
+        Assert.Equal((yes, no), MessageBoxButtonLabels.YesNo(language));
+
     // ------------------------------------------------------------ Windows 分享（WinRT DataTransferManager）
 
     /// <summary>WinRT 参数化接口 IID：UUID v5，命名空间 11f47ad5-7b73-42c0-abae-878b1e16adee，SHA-1 覆盖 UTF-8 签名。</summary>

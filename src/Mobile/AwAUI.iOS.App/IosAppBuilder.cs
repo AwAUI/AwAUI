@@ -92,6 +92,10 @@ public sealed class IosAppBuilder : AppBuilder<IosAppBuilder>
         }
     }
 
+    /// <summary>模拟器与电脑共用回环地址，直接连接；真机经 USB 转发（libimobiledevice 的 iproxy）。</summary>
+    protected override string? DescribeRemoteDevToolsForwarding(int port) =>
+        "simulator: connect " + RemoteDevToolsForwarding.Endpoint(port) + " directly; device: run `" + RemoteDevToolsForwarding.IProxy(port) + "` first";
+
     /// <summary>平台提供的系统字体（UIKit 字体目录不可直接枚举）。</summary>
     protected override FontCollection CreateFontCollection(PlatformBackend? platform) =>
         new() { SystemFonts = platform?.GetService<SystemFontProvider>() ?? SystemFonts.Default };

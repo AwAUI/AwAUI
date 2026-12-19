@@ -30,6 +30,14 @@ adb install -r bin/Debug/__AWAUI_TFM__-android/android-arm64/com.example.awauian
 adb shell monkey -p com.example.awauiandroidapp -c android.intent.category.LAUNCHER 1
 ```
 
+<!--#if (IncludeDevTools)-->
+### DevTools（仅 Debug 构建）
+
+- 应用内面板：停靠在应用视图里（竖屏在底部，横屏在右侧），点右下角按钮或三指同时轻触开关。
+- 远程检查：`UseRemoteDevTools()` 在设备回环地址监听端口 9230。电脑上运行 `adb forward tcp:9230 tcp:9230`，再连接 `ws://127.0.0.1:9230/devtools`。应用启动时会在 logcat 打印端点与转发命令。
+- Release 构建与发布输出里没有 DevTools 程序集。
+
+<!--#endif-->
 ### 3. APK / AAB 发布签名
 
 生成发布密钥库（切勿将 `.keystore` 或明文密码提交到仓库）：

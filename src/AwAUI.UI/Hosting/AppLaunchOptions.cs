@@ -6,7 +6,8 @@ namespace AwAUI.UI;
 /// 框架统一识别的启动约定（命令行参数与环境变量）。应用不需要自己解析这些参数：
 /// <list type="bullet">
 /// <item><c>--software</c> 或 <c>AWAUI_RENDERER=software</c>：强制使用软件渲染（驱动问题时的应急开关）。</item>
-/// <item><c>--devtools</c> 或 <c>AWAUI_DEVTOOLS=open</c>：DevTools 面板挂载后立即打开。</item>
+/// <item><c>--devtools</c> 或 <c>AWAUI_DEVTOOLS=open</c>：DevTools 面板挂载后立即打开。浏览器页面用查询参数 <c>?devtools</c>
+/// （<c>BrowserAppBuilder</c> 把它转换成 <c>--devtools</c> 启动参数）。</item>
 /// </list>
 /// </summary>
 public static class AppLaunchOptions
@@ -16,6 +17,9 @@ public static class AppLaunchOptions
 
     /// <summary>启动时打开 DevTools 面板的命令行参数。</summary>
     public const string DevToolsArgument = "--devtools";
+
+    /// <summary>浏览器页面地址里要求启动时打开 DevTools 面板的查询参数（<c>?devtools</c>、<c>?devtools=1</c>）。</summary>
+    public const string DevToolsQueryParameter = "devtools";
 
     /// <summary>选择渲染后端的环境变量；值为 <c>software</c> 时强制软件渲染。</summary>
     public const string RendererEnvironmentVariable = "AWAUI_RENDERER";
@@ -48,6 +52,32 @@ public static class AppLaunchOptions
         for (int i = 1; i < args.Length; i++)
         {
             if (string.Equals(args[i], argument, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 页面查询串（<c>location.search</c>，可带或不带开头的 <c>?</c>）是否要求打开 DevTools 面板：
+    /// 有 <see cref="DevToolsQueryParameter"/> 参数且值为空、<c>1</c>、<c>true</c> 或 <c>open</c>。
+    /// </summary>
+    public static bool DevToolsRequestedByQuery(string? search)
+    {
+        if (string.IsNullOrEmpty(search)) return false;
+        int start = search![0] == '?' ? 1 : 0;
+        while (start < search.Length)
+        {
+            int end = search.IndexOf('&', start);
+            if (end < 0) end = search.Length;
+            int eq = search.IndexOf('=', start, end - start);
+            int nameEnd = eq < 0 ? end : eq;
+            if (string.CompareOrdinal(search, start, DevToolsQueryParameter, 0, DevToolsQueryParameter.Length) == 0
+                && nameEnd - start == DevToolsQueryParameter.Length)
+            {
+                if (eq < 0 || eq + 1 == end) return true;
+                string value = search.Substring(eq + 1, end - eq - 1);
+                return IsTruthy(value);
+            }
+            start = end + 1;
         }
         return false;
     }

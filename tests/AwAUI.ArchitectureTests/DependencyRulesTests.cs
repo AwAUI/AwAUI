@@ -18,7 +18,8 @@ public class DependencyRulesTests
         ["AwAUI.Headless"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
         ["AwAUI.MacOS"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
         ["AwAUI.Win32"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
-        ["AwAUI.X11"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
+        // AT-SPI Text 的字素簇 / 单词 / 句子分段用 AwAUI.Unicode（无任何 AwAUI 依赖的叶子程序集，不引入分层倒置）
+        ["AwAUI.X11"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Unicode" },
         ["AwAUI.Linux.Gtk"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform" },
         ["AwAUI.Diagnostics"] = new[] { "AwAUI.Foundation" },
         ["AwAUI.Unicode"] = Array.Empty<string>(),
@@ -30,7 +31,7 @@ public class DependencyRulesTests
         ["AwAUI.UI"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Layout", "AwAUI.Text", "AwAUI.Diagnostics", "AwAUI.Imaging", "AwAUI.Svg", "AwAUI.Scene" },
         // 内嵌 DevTools 面板：用 UI 写成，只经 Diagnostics 的协议客户端访问被检查的应用；不引用 Render（后端由组合根传入）；
         // 工具栏拾取图标使用 AwAUI.UI.Svg，因此允许引用 AwAUI.Svg（与 AwAUI.Controls 相同）。
-        ["AwAUI.DevTools"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Layout", "AwAUI.Text", "AwAUI.Diagnostics", "AwAUI.UI", "AwAUI.Svg", "AwAUI.Desktop", "AwAUI.Hosting" },
+        ["AwAUI.DevTools"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Layout", "AwAUI.Text", "AwAUI.Diagnostics", "AwAUI.UI", "AwAUI.Svg", "AwAUI.Hosting" },
         ["AwAUI.Markup.Compiler"] = Array.Empty<string>(),
         ["AwAUI.Svg"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics" },
         // design/23 第 3 层（D41）：Tailwind 工具类引擎只输出 CSS 文本，不引用任何 AwAUI 程序集，可被 Roslyn 源生成器（netstandard2.0）引用

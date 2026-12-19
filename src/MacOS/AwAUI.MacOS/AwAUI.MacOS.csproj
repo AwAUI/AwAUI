@@ -8,6 +8,9 @@
     <InternalsVisibleTo Include="AwAUI.Platform.UnitTests" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="$(RepoRoot)src/Shared/Platform/MessageBoxButtonLabels.cs" Link="Shared/Platform/MessageBoxButtonLabels.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />
   </ItemGroup>
 </Project>
