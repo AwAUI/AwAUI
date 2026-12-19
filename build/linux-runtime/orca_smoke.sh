@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 可选的 Orca 冒烟（信息性）：启动真实的 Orca 屏幕阅读器（调试日志写文件，语音走 speech-dispatcher，
 # 没有语音合成器时 Orca 仍会把要说的话写进调试日志），用 AT-SPI 把焦点依次移到按钮和文本框，
-# 再在日志里找 Orca 生成的语音文本。由 container-run.sh 在 X11 会话里调用；需要 LOG 目录。
+# 再在日志里找 Orca 生成的语音文本。由 container-run.sh 在每个后端的会话里调用；需要 LOG 目录。
 set -u
 LOG=${LOG:?}
 DEBUG=$LOG/orca-debug.txt
