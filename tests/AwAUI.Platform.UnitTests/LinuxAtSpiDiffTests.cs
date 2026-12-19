@@ -245,6 +245,6 @@ public class LinuxAtSpiDiffTests
 
         var focus = LinuxAtSpiSignals.Build(new LinuxAtSpiFocusEvent("root"), "root", ":1.5");
         Assert.Equal(LinuxAtSpiInterfaces.EventFocus, focus.Interface);
-        Assert.Equal(LinuxAtSpiPaths.Root, focus.Path);
+        Assert.Equal(LinuxAtSpiPaths.Window, focus.Path);
     }
 }

@@ -11,25 +11,30 @@ namespace AwAUI.Linux.Shared;
 // 不依赖原生 API；坐标换算在 LinuxAtSpiGeometry（X11 有全局坐标，Wayland 没有），内省 XML 在 LinuxAtSpiIntrospection。
 
 /// <summary>
-/// AT-SPI2 可访问对象路径：<c>/org/a11y/atspi/accessible/&lt;稳定 id&gt;</c>。应用根固定为
-/// <c>.../root</c>；其他 id 以段前缀 <c>n</c> + 可逆转义编码（仅 A-Za-z0-9 原样保留，
-/// 其余 UTF-8 字节写成 <c>_xx</c>），因此任何 ARIA id 都能成为合法且不冲突的对象路径。
+/// AT-SPI2 可访问对象路径：<c>/org/a11y/atspi/accessible/&lt;稳定 id&gt;</c>。应用对象（ROLE_APPLICATION）固定为
+/// <c>.../root</c>，它唯一的子项——窗口（快照根，ROLE_FRAME）——固定为 <c>.../window</c>；其他 id 以段前缀
+/// <c>n</c> + 可逆转义编码（仅 A-Za-z0-9 原样保留，其余 UTF-8 字节写成 <c>_xx</c>），因此任何 ARIA id
+/// 都能成为合法且不冲突的对象路径。
 /// </summary>
 internal static class LinuxAtSpiPaths
 {
     public const string Prefix = "/org/a11y/atspi/accessible/";
+    /// <summary>应用对象（<see cref="LinuxAtSpiApplicationObject"/>）：注册表桌面的子项。</summary>
     public const string Root = "/org/a11y/atspi/accessible/root";
+
+    /// <summary>窗口：快照根节点，应用对象唯一的子项。</summary>
+    public const string Window = "/org/a11y/atspi/accessible/window";
 
     /// <summary>org.a11y.atspi.Cache 的固定对象路径（libatspi 发现应用后立即调用其 GetItems）。</summary>
     public const string Cache = "/org/a11y/atspi/cache";
     const char NodeMarker = 'n';
 
-    /// <summary>根节点用 <see cref="Root"/>，其余节点用带 <c>n</c> 前缀的编码路径。</summary>
+    /// <summary>快照根节点（窗口）用 <see cref="Window"/>，其余节点用带 <c>n</c> 前缀的编码路径。</summary>
     public static string ForNode(string? id, string? rootId)
     {
         if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(rootId)
             && string.Equals(id, rootId, StringComparison.Ordinal))
-            return Root;
+            return Window;
         return Prefix + NodeMarker + EncodeId(id ?? "");
     }
 
@@ -90,12 +95,13 @@ internal static class LinuxAtSpiPaths
         return true;
     }
 
-    /// <summary>对象路径 → 节点 id；根路径返回 <paramref name="rootId"/>（可能为 null）。</summary>
+    /// <summary>对象路径 → 节点 id；窗口路径返回 <paramref name="rootId"/>（可能为 null），应用对象路径不是节点。</summary>
     public static bool TryGetNodeId(string path, string? rootId, out string? id)
     {
         id = null;
         if (string.IsNullOrEmpty(path)) return false;
-        if (string.Equals(path, Root, StringComparison.Ordinal))
+        // 应用对象（Root）不是快照节点；快照根是窗口
+        if (string.Equals(path, Window, StringComparison.Ordinal))
         {
             id = rootId;
             return rootId is not null;
@@ -261,6 +267,7 @@ internal static class LinuxAtSpiRoles
     public const int TreeTable = 66;
     public const int Unknown = 67;
     public const int Window = 69;
+    public const int Application = 75;
     public const int Header = 71;
     public const int Heading = 83;
     public const int Form = 87;
@@ -341,6 +348,7 @@ internal static class LinuxAtSpiInterfaces
     public const string Socket = "org.a11y.atspi.Socket";
     public const string EventObject = "org.a11y.atspi.Event.Object";
     public const string EventFocus = "org.a11y.atspi.Event.Focus";
+    public const string EventWindow = "org.a11y.atspi.Event.Window";
 }
 
 /// <summary>
@@ -534,6 +542,24 @@ internal static class LinuxAtSpiMapping
         return set;
     }
 
+    /// <summary>
+    /// 窗口（快照根）的状态：节点自身的状态，没有快照时按可见、可用处理；ACTIVE 只跟随平台窗口是否为活动窗口
+    /// （Orca 用它找活动窗口），不受内部焦点影响。
+    /// </summary>
+    public static LinuxAtSpiStateSet WindowStates(AccessibilityNodeSnapshot? node, bool windowActive)
+    {
+        var set = States(node);
+        if (node is null)
+        {
+            set.Set(LinuxAtSpiStates.Enabled);
+            set.Set(LinuxAtSpiStates.Sensitive);
+            set.Set(LinuxAtSpiStates.Showing);
+            set.Set(LinuxAtSpiStates.Visible);
+        }
+        set.Set(LinuxAtSpiStates.Active, windowActive);
+        return set;
+    }
+
     /// <summary>快照动作 → AT-SPI Action 的 (name, description)。索引与 <see cref="AccessibilityNodeSnapshot.Actions"/> 一致。</summary>
     public static string ActionName(AccessibilityActionKind action)
     {
@@ -560,15 +586,16 @@ internal static class LinuxAtSpiMapping
     }
 
     /// <summary>节点暴露的 AT-SPI 接口名，角色取自节点本身。</summary>
-    public static IReadOnlyList<string> Interfaces(AccessibilityNodeSnapshot? node, bool isRoot) =>
-        Interfaces(node, isRoot, node?.Role);
+    public static IReadOnlyList<string> Interfaces(AccessibilityNodeSnapshot? node) => Interfaces(node, node?.Role);
 
-    /// <summary>节点暴露的 AT-SPI 接口名（Accessible 总是有；root 额外有 Application）。角色名不区分大小写。</summary>
-    public static IReadOnlyList<string> Interfaces(AccessibilityNodeSnapshot? node, bool isRoot, string? role)
+    /// <summary>
+    /// 节点暴露的 AT-SPI 接口名（Accessible 与 Component 总是有）。角色名不区分大小写。
+    /// Application 只属于应用对象（<see cref="LinuxAtSpiApplicationObject"/>），窗口与其他节点都没有。
+    /// </summary>
+    public static IReadOnlyList<string> Interfaces(AccessibilityNodeSnapshot? node, string? role)
     {
         role = role?.ToLowerInvariant();
         var result = new List<string> { LinuxAtSpiInterfaces.Accessible };
-        if (isRoot) result.Add(LinuxAtSpiInterfaces.Application);
         result.Add(LinuxAtSpiInterfaces.Component);
         if (node is not null)
         {
@@ -764,6 +791,14 @@ internal static class LinuxAtSpiProperties
 
     /// <summary>读取一个属性值；接口或属性未知时返回 false。</summary>
     public static bool TryGet(string iface, string property, AccessibilityNodeSnapshot? node, bool isRoot,
+        int applicationId, Func<LinuxDBusValue> parentReference, out LinuxDBusValue? value) =>
+        TryGet(iface, property, node, isRoot, null, applicationId, parentReference, out value);
+
+    /// <summary>
+    /// 读取一个属性值；接口或属性未知时返回 false。<paramref name="isRoot"/> 表示窗口（快照根），
+    /// 它没有可访问名称时用 <paramref name="rootName"/>（窗口标题），再退回 "AwAUI"。
+    /// </summary>
+    public static bool TryGet(string iface, string property, AccessibilityNodeSnapshot? node, bool isRoot, string? rootName,
         int applicationId, Func<LinuxDBusValue> parentReference, out LinuxDBusValue? value)
     {
         value = null;
@@ -782,7 +817,7 @@ internal static class LinuxAtSpiProperties
             case LinuxAtSpiInterfaces.Accessible:
                 switch (property)
                 {
-                    case "Name": value = LinuxDBusValue.String(node?.Name ?? (isRoot ? "AwAUI" : "")); return true;
+                    case "Name": value = LinuxDBusValue.String(node?.Name ?? (isRoot ? RootName(rootName) : "")); return true;
                     case "Description": value = LinuxDBusValue.String(node?.Description ?? ""); return true;
                     case "Parent": value = parentReference(); return true;
                     case "ChildCount": value = LinuxDBusValue.Int32(node?.ChildIds.Count ?? 0); return true;
@@ -831,15 +866,21 @@ internal static class LinuxAtSpiProperties
         }
     }
 
+    static string RootName(string? rootName) => string.IsNullOrEmpty(rootName) ? "AwAUI" : rootName!;
+
     /// <summary>GetAll 的 <c>a{sv}</c> 字典。</summary>
     public static LinuxDBusValue All(string iface, AccessibilityNodeSnapshot? node, bool isRoot, int applicationId,
-        Func<LinuxDBusValue> parentReference)
+        Func<LinuxDBusValue> parentReference) => All(iface, node, isRoot, null, applicationId, parentReference);
+
+    /// <summary>GetAll 的 <c>a{sv}</c> 字典；<paramref name="rootName"/> 同 <see cref="TryGet(string, string, AccessibilityNodeSnapshot?, bool, string?, int, Func{LinuxDBusValue}, out LinuxDBusValue?)"/>。</summary>
+    public static LinuxDBusValue All(string iface, AccessibilityNodeSnapshot? node, bool isRoot, string? rootName,
+        int applicationId, Func<LinuxDBusValue> parentReference)
     {
         var names = Names(iface);
         var entries = new List<LinuxDBusValue>(names.Count);
         for (int i = 0; i < names.Count; i++)
         {
-            if (TryGet(iface, names[i], node, isRoot, applicationId, parentReference, out LinuxDBusValue? value))
+            if (TryGet(iface, names[i], node, isRoot, rootName, applicationId, parentReference, out LinuxDBusValue? value))
                 entries.Add(LinuxDBusValue.DictEntry(LinuxDBusValue.String(names[i]), LinuxDBusValue.Variant(value!)));
         }
         return LinuxDBusValue.Array("{sv}", entries);
@@ -883,6 +924,197 @@ internal static class LinuxAtSpiProperties
         errorMessage = $"Property '{iface}.{property}' is read-only.";
         return false;
     }
+}
+
+/// <summary>
+/// AT-SPI 应用对象（<see cref="LinuxAtSpiPaths.Root"/>，ROLE_APPLICATION）：注册表桌面的直接子项，唯一的子项是窗口
+/// （快照根，<see cref="LinuxAtSpiPaths.Window"/>，ROLE_FRAME）。与 at-spi2-atk / Qt 的层次一致——Orca 把“父对象是
+/// application 的对象”当作顶层窗口，用它确定活动窗口、播报窗口标题；窗口本身直接挂在桌面下时 Orca 找不到顶层窗口，
+/// 会把获得焦点的控件当成活动窗口。纯逻辑，X11 / Wayland 共用；回复签名由各桥按内省表校验。
+/// </summary>
+internal static class LinuxAtSpiApplicationObject
+{
+    static readonly string[] s_interfaces = { LinuxAtSpiInterfaces.Accessible, LinuxAtSpiInterfaces.Application };
+
+    /// <summary>应用名：可执行文件名；经 <c>dotnet app.dll</c> 启动时取入口程序集名；都拿不到时为 "AwAUI"。</summary>
+    public static string DefaultName()
+    {
+        try
+        {
+            string? path = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(path))
+            {
+                // Linux 可执行文件没有扩展名：不能用 GetFileNameWithoutExtension（会把 App.Smoke 截成 App）
+                string name = System.IO.Path.GetFileName(path);
+                if (name.Length > 0 && !string.Equals(name, "dotnet", StringComparison.Ordinal)) return name;
+            }
+            string? assembly = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name;
+            if (!string.IsNullOrEmpty(assembly)) return assembly!;
+        }
+        catch
+        {
+            // 拿不到进程信息时用工具包名
+        }
+        return "AwAUI";
+    }
+
+    /// <summary>
+    /// 处理发往应用对象的 Accessible / Application / Properties 调用（Introspectable 与 Peer 由桥统一处理）。
+    /// <paramref name="hasWindow"/> 为 false（还没有快照）时没有子项；注册表写入的 Application.Id 经
+    /// <paramref name="applicationId"/> 带回。
+    /// </summary>
+    public static LinuxDBusMessage Handle(LinuxDBusMessage call, string uniqueName, string name, bool hasWindow,
+        ref int applicationId)
+    {
+        string iface = call.Interface ?? "";
+        string member = call.Member ?? "";
+        switch (iface)
+        {
+            case LinuxAtSpiInterfaces.Accessible:
+                return HandleAccessible(call, member, uniqueName, hasWindow);
+            case LinuxAtSpiInterfaces.Application:
+                return member switch
+                {
+                    "GetLocale" => LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.String(LinuxAtSpiMapping.Locale())),
+                    "GetApplicationBusAddress" => LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.String("")),
+                    _ => UnknownMethod(call, iface, member),
+                };
+            case LinuxAtSpiInterfaces.Properties:
+                return HandleProperties(call, member, uniqueName, name, hasWindow, ref applicationId);
+            default:
+                return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownInterface",
+                    $"The application object does not implement '{iface}'.");
+        }
+    }
+
+    static LinuxDBusMessage HandleAccessible(LinuxDBusMessage call, string member, string uniqueName, bool hasWindow)
+    {
+        switch (member)
+        {
+            case "GetChildren":
+                return LinuxDBusMessage.MethodReturn(call.Serial, hasWindow
+                    ? LinuxDBusValue.Array("(so)", new[] { WindowReference(uniqueName) })
+                    : LinuxDBusValue.EmptyArray("(so)"));
+            case "GetChildAtIndex":
+            {
+                bool first = call.Body.Count > 0 && call.Body[0].Signature == "i" && call.Body[0].AsInt32() == 0;
+                return LinuxDBusMessage.MethodReturn(call.Serial, first && hasWindow ? WindowReference(uniqueName) : NullReference());
+            }
+            case "GetIndexInParent":
+                // 与 at-spi2-atk 一致：应用根不知道自己在桌面中的位置
+                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Int32(-1));
+            case "GetRole":
+                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.UInt32(LinuxAtSpiRoles.Application));
+            case "GetRoleName":
+            case "GetLocalizedRoleName":
+                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.String(LinuxAtSpiRoles.Name(LinuxAtSpiRoles.Application)));
+            case "GetState":
+                return LinuxDBusMessage.MethodReturn(call.Serial,
+                    LinuxDBusValue.Array("u", new[] { LinuxDBusValue.UInt32(0), LinuxDBusValue.UInt32(0) }));
+            case "GetAttributes":
+                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Array("{ss}", new[]
+                {
+                    LinuxDBusValue.DictEntry(LinuxDBusValue.String("toolkit"), LinuxDBusValue.String("AwAUI")),
+                }));
+            case "GetApplication":
+                return LinuxDBusMessage.MethodReturn(call.Serial, Reference(uniqueName, LinuxAtSpiPaths.Root));
+            case "GetInterfaces":
+            {
+                var values = new LinuxDBusValue[s_interfaces.Length];
+                for (int i = 0; i < values.Length; i++) values[i] = LinuxDBusValue.String(s_interfaces[i]);
+                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Array("s", values));
+            }
+            case "GetRelationSet":
+                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.EmptyArray("(ua(so))"));
+            default:
+                return UnknownMethod(call, LinuxAtSpiInterfaces.Accessible, member);
+        }
+    }
+
+    static LinuxDBusMessage HandleProperties(LinuxDBusMessage call, string member, string uniqueName, string name,
+        bool hasWindow, ref int applicationId)
+    {
+        string iface = call.Body.Count > 0 ? call.Body[0].AsString() : "";
+        switch (member)
+        {
+            case "Get" when call.Body.Count >= 2:
+            {
+                string property = call.Body[1].AsString();
+                return TryGet(iface, property, uniqueName, name, hasWindow, applicationId, out LinuxDBusValue? value)
+                    ? LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Variant(value!))
+                    : LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownProperty",
+                        $"Unknown property '{iface}.{property}'.");
+            }
+            case "GetAll" when call.Body.Count >= 1:
+            {
+                var entries = new List<LinuxDBusValue>();
+                if (iface == LinuxAtSpiInterfaces.Accessible || iface == LinuxAtSpiInterfaces.Application)
+                {
+                    var names = LinuxAtSpiProperties.Names(iface);
+                    for (int i = 0; i < names.Count; i++)
+                    {
+                        if (TryGet(iface, names[i], uniqueName, name, hasWindow, applicationId, out LinuxDBusValue? value))
+                            entries.Add(LinuxDBusValue.DictEntry(LinuxDBusValue.String(names[i]), LinuxDBusValue.Variant(value!)));
+                    }
+                }
+                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Array("{sv}", entries));
+            }
+            case "Set" when call.Body.Count >= 3:
+            {
+                string property = call.Body[1].AsString();
+                if (!LinuxAtSpiProperties.TryParseSet(iface, property, call.Body[2], out var write,
+                        out string errorName, out string errorMessage))
+                    return LinuxDBusMessage.Error(call.Serial, errorName, errorMessage);
+                if (write.Kind != LinuxAtSpiPropertyWriteKind.ApplicationId)
+                    return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.PropertyReadOnly",
+                        $"Property '{iface}.{property}' is read-only on the application object.");
+                applicationId = write.ApplicationId;
+                return LinuxDBusMessage.MethodReturn(call.Serial);
+            }
+            case "Get":
+            case "GetAll":
+            case "Set":
+                return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.InvalidArgs",
+                    $"Missing arguments for Properties.{member}.");
+            default:
+                return UnknownMethod(call, LinuxAtSpiInterfaces.Properties, member);
+        }
+    }
+
+    static bool TryGet(string iface, string property, string uniqueName, string name, bool hasWindow, int applicationId,
+        out LinuxDBusValue? value)
+    {
+        value = null;
+        if (iface == LinuxAtSpiInterfaces.Application)
+            return LinuxAtSpiProperties.TryGet(iface, property, null, true, applicationId, RegistryReference, out value);
+        if (iface != LinuxAtSpiInterfaces.Accessible) return false;
+        switch (property)
+        {
+            case "version": value = LinuxDBusValue.UInt32(1); return true;
+            case "Name": value = LinuxDBusValue.String(name ?? ""); return true;
+            case "Description":
+            case "AccessibleId":
+            case "HelpText": value = LinuxDBusValue.String(""); return true;
+            case "Parent": value = RegistryReference(); return true;
+            case "ChildCount": value = LinuxDBusValue.Int32(hasWindow ? 1 : 0); return true;
+            case "Locale": value = LinuxDBusValue.String(LinuxAtSpiMapping.Locale()); return true;
+            default: return false;
+        }
+    }
+
+    /// <summary>窗口（快照根）的对象引用。</summary>
+    public static LinuxDBusValue WindowReference(string uniqueName) => Reference(uniqueName, LinuxAtSpiPaths.Window);
+
+    /// <summary>应用对象的父对象：注册表的桌面根。</summary>
+    public static LinuxDBusValue RegistryReference() => Reference(LinuxAtSpiInterfaces.Registry, LinuxAtSpiPaths.Root);
+
+    static LinuxDBusValue NullReference() => Reference("", "/org/a11y/atspi/null");
+
+    static LinuxDBusValue Reference(string bus, string path) =>
+        LinuxDBusValue.Struct(LinuxDBusValue.String(bus), LinuxDBusValue.ObjectPath(path));
+
+    static LinuxDBusMessage UnknownMethod(LinuxDBusMessage call, string iface, string member) =>
+        LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown {iface} method '{member}'.");
 }
 
 /// <summary>一版快照相对上一版产生的一条 AT-SPI 事件（C# 15 封闭继承层次）。</summary>
@@ -1115,6 +1347,18 @@ internal static class LinuxAtSpiSignals
                 LinuxDBusValue.Variant(LinuxDBusValue.String(announce.Value))),
         };
     }
+
+    /// <summary>
+    /// 窗口激活 / 失活：窗口上的 <c>object:state-changed:active</c> 与 <c>window:activate</c> / <c>window:deactivate</c>
+    /// （any_data 为窗口标题，同 at-spi2-atk）。Orca 据此切换活动窗口并播报标题。
+    /// </summary>
+    public static LinuxDBusMessage[] WindowActivation(bool active, string? title) => new[]
+    {
+        Object(LinuxAtSpiPaths.Window, "StateChanged", LinuxAtSpiStates.Name(LinuxAtSpiStates.Active), active ? 1 : 0, 0,
+            LinuxDBusValue.Variant(LinuxDBusValue.Int32(active ? 1 : 0))),
+        LinuxDBusMessage.Signal(LinuxAtSpiPaths.Window, LinuxAtSpiInterfaces.EventWindow, active ? "Activate" : "Deactivate",
+            EventBody("", 0, 0, LinuxDBusValue.Variant(LinuxDBusValue.String(title ?? "")))),
+    };
 
     /// <summary>AT-SPI 事件信号体 <c>siiva{sv}</c>。</summary>
     public static LinuxDBusValue[] EventBody(string minor, int detail1, int detail2, LinuxDBusValue anyData) => new[]

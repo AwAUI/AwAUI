@@ -31,6 +31,9 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
     readonly LinuxDBusClient? _bus;
     readonly Action<LinuxDBusMessage>? _signalSink;
     readonly Func<double> _scaleProvider;
+    readonly Func<string?> _titleProvider;
+    readonly Func<bool> _activeProvider;
+    readonly string _applicationName;
     readonly string _uniqueName;
     readonly string _machineId;
     readonly object _gate = new();
@@ -49,10 +52,16 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
         Action<LinuxDBusMessage>? signalSink = null,
         bool activateImmediately = false,
         IDispatcher? dispatcher = null,
-        LinuxDBusClient? bus = null)
+        LinuxDBusClient? bus = null,
+        Func<string?>? titleProvider = null,
+        Func<bool>? activeProvider = null,
+        string? applicationName = null)
     {
         _uniqueName = string.IsNullOrEmpty(uniqueName) ? ":1.awaui" : uniqueName;
         _scaleProvider = scaleProvider ?? (static () => 1.0);
+        _titleProvider = titleProvider ?? (static () => null);
+        _activeProvider = activeProvider ?? (static () => true);
+        _applicationName = string.IsNullOrEmpty(applicationName) ? LinuxAtSpiApplicationObject.DefaultName() : applicationName!;
         _signalSink = signalSink;
         _activated = activateImmediately;
         _dispatcher = dispatcher;
@@ -104,7 +113,9 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
                 signalSink: null,
                 activateImmediately: false,
                 dispatcher: dispatcher,
-                bus: client);
+                bus: client,
+                titleProvider: () => window.Title,
+                activeProvider: () => window.IsActive);
 
             client.StartReader(bridge.OnIncomingBusMessage);
             bridge.RegisterWithRegistry();
@@ -168,14 +179,17 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
             EmitEvent(diffEvents[i]);
     }
 
-    /// <summary>Looks up a node by its stable AT-SPI2 object path.</summary>
+    /// <summary>
+    /// Looks up a node by its stable AT-SPI2 object path. The window path (the snapshot root) always resolves, with a null
+    /// node before the first snapshot; the application object at <see cref="LinuxAtSpiPaths.Root"/> is not a snapshot node.
+    /// </summary>
     public bool TryGetNodeByPath(string? path, out AccessibilityNodeSnapshot? node)
     {
         node = null;
         if (string.IsNullOrEmpty(path)) return false;
         lock (_gate)
         {
-            if (string.Equals(path, LinuxAtSpiPaths.Root, StringComparison.Ordinal))
+            if (string.Equals(path, LinuxAtSpiPaths.Window, StringComparison.Ordinal))
             {
                 node = _rootId is not null ? _snapshot?.Find(_rootId) : null;
                 return true;
@@ -216,6 +230,13 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
             return HandlePeer(call, member);
         if (iface == LinuxAtSpiInterfaces.Introspectable && member == "Introspect")
             return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.String(LinuxAtSpiIntrospection.Xml));
+        // The application object (ROLE_APPLICATION) whose only child is the window (the snapshot root).
+        if (IsApplicationPath(call.Path))
+        {
+            bool hasWindow;
+            lock (_gate) hasWindow = _rootId is not null;
+            return LinuxAtSpiApplicationObject.Handle(call, _uniqueName, _applicationName, hasWindow, ref _applicationId);
+        }
         if (iface == LinuxAtSpiInterfaces.Properties)
             return HandleProperties(call, member);
 
@@ -294,13 +315,13 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
     {
         if (!TryGetNodeByPath(call.Path, out var node))
             return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownObject", "Unknown object.");
-        bool isRoot = IsRootPath(call.Path);
+        bool isRoot = IsWindowPath(call.Path);
 
         if (member == "Get" && call.Body.Count >= 2)
         {
             string iface = call.Body[0].AsString();
             string prop = call.Body[1].AsString();
-            return LinuxAtSpiProperties.TryGet(iface, prop, node, isRoot, _applicationId, () => ParentReference(node),
+            return LinuxAtSpiProperties.TryGet(iface, prop, node, isRoot, _titleProvider(), _applicationId, () => ParentReference(node),
                     out LinuxDBusValue? value)
                 ? LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Variant(value!))
                 : LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownProperty", $"Unknown property '{iface}.{prop}'.");
@@ -309,7 +330,7 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
         {
             string iface = call.Body[0].AsString();
             return LinuxDBusMessage.MethodReturn(call.Serial,
-                LinuxAtSpiProperties.All(iface, node, isRoot, _applicationId, () => ParentReference(node)));
+                LinuxAtSpiProperties.All(iface, node, isRoot, _titleProvider(), _applicationId, () => ParentReference(node)));
         }
         if (member == "Set" && call.Body.Count >= 3)
         {
@@ -343,7 +364,7 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
                 return Return(call, LinuxDBusValue.String(node is null ? "frame" : LinuxAtSpiMapping.RoleName(node)));
             case "GetState":
             {
-                var st = LinuxAtSpiMapping.States(node);
+                var st = IsWindowPath(call.Path) ? LinuxAtSpiMapping.WindowStates(node, _activeProvider()) : LinuxAtSpiMapping.States(node);
                 return Return(call, LinuxDBusValue.Array("u", new[] { LinuxDBusValue.UInt32(st.Lo), LinuxDBusValue.UInt32(st.Hi) }));
             }
             case "GetChildAtIndex":
@@ -365,7 +386,7 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
                 return Return(call, LinuxDBusValue.Int32(ComputeIndexInParent(node)));
             case "GetInterfaces":
             {
-                var ifaces = LinuxAtSpiMapping.Interfaces(node, IsRootPath(call.Path));
+                var ifaces = LinuxAtSpiMapping.Interfaces(node, node is null && IsWindowPath(call.Path) ? "root" : node?.Role);
                 var vals = new List<LinuxDBusValue>(ifaces.Count);
                 for (int i = 0; i < ifaces.Count; i++) vals.Add(LinuxDBusValue.String(ifaces[i]));
                 return Return(call, LinuxDBusValue.Array("s", vals));
@@ -454,7 +475,7 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
                         : LinuxAtSpiGeometry.HitTest(_snapshot, unchecked((int)coordType),
                             LinuxAtSpiGeometry.WaylandWindowPosition, Scale(), px, py);
                 }
-                return Return(call, hit is null ? RootReference() : NodeReference(hit));
+                return Return(call, hit is null ? LinuxAtSpiApplicationObject.WindowReference(_uniqueName) : NodeReference(hit));
             }
             case "GrabFocus":
                 return ReturnBool(call, RaiseAction(node, AccessibilityActionKind.Focus));
@@ -641,7 +662,23 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
     bool SetNodeText(AccessibilityNodeSnapshot? node, string value) =>
         node is not null && RaiseActionRequested(new AccessibilityActionRequest(node.Id, AccessibilityActionKind.SetValue, value));
 
-    static bool IsRootPath(string? path) => string.Equals(path, LinuxAtSpiPaths.Root, StringComparison.Ordinal);
+    static bool IsApplicationPath(string? path) => string.Equals(path, LinuxAtSpiPaths.Root, StringComparison.Ordinal);
+
+    static bool IsWindowPath(string? path) => string.Equals(path, LinuxAtSpiPaths.Window, StringComparison.Ordinal);
+
+    /// <summary>Platform window activation changed: emits the window's active state and window:activate / deactivate.</summary>
+    internal void OnWindowActivated(bool active)
+    {
+        if (_disposed) return;
+        foreach (var signal in LinuxAtSpiSignals.WindowActivation(active, _titleProvider()))
+        {
+            _signalSink?.Invoke(signal);
+            if (_bus is not null && !_bus.IsClosed)
+            {
+                try { _bus.Send(signal); } catch { }
+            }
+        }
+    }
 
     void EmitEvent(LinuxAtSpiEvent evt)
     {
@@ -665,6 +702,8 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
 
     int ComputeIndexInParent(AccessibilityNodeSnapshot? node)
     {
+        // The window (the snapshot root) is the application object's only child.
+        if (node is not null && node.ParentId is null) return 0;
         if (node?.ParentId is null) return -1;
         lock (_gate)
         {
@@ -682,18 +721,12 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
     LinuxDBusValue RootReference() =>
         LinuxDBusValue.Struct(LinuxDBusValue.String(_uniqueName), LinuxDBusValue.ObjectPath(LinuxAtSpiPaths.Root));
 
-    LinuxDBusValue RegistryReference() =>
-        LinuxDBusValue.Struct(LinuxDBusValue.String(LinuxAtSpiInterfaces.Registry), LinuxDBusValue.ObjectPath(LinuxAtSpiPaths.Root));
-
     static LinuxDBusValue NullReference() =>
         LinuxDBusValue.Struct(LinuxDBusValue.String(""), LinuxDBusValue.ObjectPath("/org/a11y/atspi/null"));
 
-    LinuxDBusValue ParentReference(AccessibilityNodeSnapshot? node)
-    {
-        if (node?.ParentId is string pid) return NodeReference(pid);
-        if (node is null || string.Equals(node.Id, _rootId, StringComparison.Ordinal)) return RegistryReference();
-        return RootReference();
-    }
+    /// <summary>Parent: the snapshot parent; the window (snapshot root) is a child of the application object.</summary>
+    LinuxDBusValue ParentReference(AccessibilityNodeSnapshot? node) =>
+        node?.ParentId is string pid ? NodeReference(pid) : RootReference();
 
     static LinuxDBusValue[] ToArray(IReadOnlyList<LinuxDBusValue> items)
     {

@@ -998,10 +998,14 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         XFlush(_display);
     }
 
+    /// <summary>最近一次设置的窗口标题（AT-SPI 窗口对象的名称）。</summary>
+    internal string Title { get; private set; } = "";
+
     public override void SetTitle(string title)
     {
         if (_closed) return;
         title ??= "";
+        Title = title;
         var utf8 = Encoding.UTF8.GetBytes(title);
         var latin1 = new byte[title.Length];
         for (int i = 0; i < title.Length; i++) latin1[i] = title[i] <= 0xFF ? (byte)title[i] : (byte)'?';
@@ -1227,6 +1231,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         _focused = focused;
         Events?.OnFocusChanged(focused);
         (Events as IWindowLifecycleEvents)?.OnActivated(focused);
+        _accessibility?.OnWindowActivated(focused);
     }
 
     void OnKey(XEvent* ev)
