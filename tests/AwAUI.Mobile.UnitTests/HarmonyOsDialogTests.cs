@@ -137,7 +137,7 @@ public class HarmonyOsDialogTests
         Assert.Equal("awaui_ohos_message_box_result", entryPoint);
 
         string root = FindRepoRoot();
-        string cpp = File.ReadAllText(Path.Combine(root, cppPath));
+        string cpp = File.ReadAllText(Path.Combine(root, cppPath)).ReplaceLineEndings("\n");
         Assert.Contains($"uint8_t {entryPoint}(int32_t requestId, int32_t buttonIndex);", cpp);
         Assert.Contains("uint8_t (*ShowMessageBox)(const char* jsonUtf8, int32_t jsonLen);", cpp);
         Assert.Contains("void (*DismissMessageBox)(int32_t requestId);", cpp);
@@ -149,7 +149,7 @@ public class HarmonyOsDialogTests
         Assert.Contains("\"dismissMessageBox\"", cpp);
         Assert.Contains("{ \"onMessageBoxResult\", nullptr, OnMessageBoxResult,", cpp);
 
-        string ets = File.ReadAllText(Path.Combine(root, etsPath));
+        string ets = File.ReadAllText(Path.Combine(root, etsPath)).ReplaceLineEndings("\n");
         Assert.Contains("showMessageBox: (json: string): boolean =>", ets);
         Assert.Contains("dismissMessageBox: (_requestId: number) =>", ets);
         Assert.Contains("awaui.onMessageBoxResult(requestId, response.index)", ets);
