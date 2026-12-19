@@ -10,12 +10,68 @@ using AwAUI.Threading;
 
 namespace AwAUI.Linux.Shared;
 
-/// <summary>只能在窗口线程导出和撤销句柄。层窗口或缺少协议时不指定父窗口。</summary>
+/// <summary>
+/// portal 对话框（文件选择、邮件撰写）的父窗口：只能在窗口线程导出和撤销句柄（<c>x11:&lt;xid&gt;</c> / <c>wayland:&lt;handle&gt;</c>）。
+/// 层窗口或缺少协议时不指定父窗口。
+/// </summary>
 internal interface ILinuxFileChooserParent
 {
     IDispatcher Dispatcher { get; }
     bool TryExport(TaskCompletionSource<string> ready);
     void Unexport();
+}
+
+/// <summary>portal 父窗口句柄的导出辅助。</summary>
+internal static class LinuxPortalParent
+{
+    /// <summary>
+    /// 在窗口线程上导出句柄并等待结果（最多 1 秒）。导出是可选的：合成器不响应时返回空串，绝不从后台线程驱动窗口的事件循环。
+    /// <c>Exported</c> 为 true 时调用方用完后应在窗口线程上调用 <see cref="ILinuxFileChooserParent.Unexport"/>。
+    /// </summary>
+    public static async ValueTask<(string Handle, bool Exported)> ExportAsync(ILinuxFileChooserParent owner, CancellationToken cancellationToken)
+    {
+        var ready = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool exported = false;
+        owner.Dispatcher.Post(() =>
+        {
+            if (cancellationToken.IsCancellationRequested || ready.Task.IsCompleted) return;
+            exported = owner.TryExport(ready);
+            if (!exported) ready.TrySetResult("");
+        });
+        try
+        {
+            string handle = await ready.Task.WaitAsync(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
+            return (handle, Volatile.Read(ref exported));
+        }
+        catch (TimeoutException)
+        {
+            ready.TrySetResult("");
+            return ("", Volatile.Read(ref exported));
+        }
+    }
+
+    /// <summary>不需要导出的固定句柄（X11 的 <c>x11:&lt;xid&gt;</c>）。</summary>
+    public static ILinuxFileChooserParent Fixed(IDispatcher dispatcher, string handle) => new FixedParent(dispatcher, handle);
+
+    /// <summary>选择父窗口：优先活动且可见的窗口，否则第一个可见窗口；须在窗口线程上调用。</summary>
+    public static T? PickWindow<T>(IEnumerable<T> windows) where T : WindowImpl
+    {
+        T? visible = null;
+        foreach (var window in windows)
+        {
+            if (!window.IsVisible) continue;
+            if (window.IsActive) return window;
+            visible ??= window;
+        }
+        return visible;
+    }
+
+    sealed class FixedParent(IDispatcher dispatcher, string handle) : ILinuxFileChooserParent
+    {
+        public IDispatcher Dispatcher => dispatcher;
+        public bool TryExport(TaskCompletionSource<string> ready) => ready.TrySetResult(handle);
+        public void Unexport() { }
+    }
 }
 
 /// <summary>原生 Wayland、X11 与 GTK 宿主共用的桌面文件选择器。关闭所属窗口时撤销尚未完成的请求。</summary>
@@ -101,22 +157,8 @@ internal sealed class LinuxStorageProvider : StorageProvider, IDisposable
     async ValueTask<string> GetParentAsync()
     {
         if (_owner is null) return _parent;
-        var ready = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _owner.Dispatcher.Post(() =>
-        {
-            if (_closed.IsCancellationRequested || ready.Task.IsCompleted) return;
-            if (!_owner.TryExport(ready)) ready.TrySetResult("");
-        });
-        try
-        {
-            // 导出是可选的。合成器不响应时仍可显示选择器，绝不从后台线程驱动窗口的事件循环。
-            return await ready.Task.WaitAsync(TimeSpan.FromSeconds(1), _closed).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            ready.TrySetResult("");
-            return "";
-        }
+        // 导出是可选的。合成器不响应时仍可显示选择器，绝不从后台线程驱动窗口的事件循环。
+        return (await LinuxPortalParent.ExportAsync(_owner, _closed).ConfigureAwait(false)).Handle;
     }
 
     static async Task<IReadOnlyList<string>> RunToolAsync(LinuxFileDialogKind kind, FilePickerOptions options, CancellationToken cancellationToken)

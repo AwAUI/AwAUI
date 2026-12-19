@@ -260,6 +260,11 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     public override Launcher Launcher => _launcher ??= new LinuxLauncher();
 
     LinuxDBusNotificationService? _notifications;
+    LinuxShareService? _share;
+
+    /// <summary>分享 portal 的父窗口：活动且可见的窗口，否则第一个可见窗口（在平台线程上调用）。</summary>
+    ILinuxFileChooserParent? FindShareParent() =>
+        LinuxPortalParent.PickWindow(_windows) is { } window ? LinuxPortalParent.Fixed(_dispatcher, $"x11:{window.Handle:x}") : null;
 
     /// <summary>系统通知服务（org.freedesktop.Notifications D-Bus）。</summary>
     public override NotificationService Notifications => _notifications ??= new LinuxDBusNotificationService(_dispatcher);
@@ -288,6 +293,12 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         }
         if (typeof(T) == typeof(DialogService))
             return (T)(object)(_dialogs ??= new LinuxDialogService());
+        // 分享映射为撰写邮件：Email portal（父窗口为活动窗口的 x11:<xid>），回退 xdg-email
+        if (typeof(T) == typeof(IShareService))
+        {
+            if (_disposed) return null;
+            return (T)(object)(_share ??= new LinuxShareService(_dispatcher, FindShareParent));
+        }
         // 激活 / 首选项 / 安全存储是进程级单例；Linux 安全存储默认为 0600 用户隔离文件（预留 D-Bus Secret Service 扩展点）
         if (DesktopServices.GetService<T>(this) is { } desktop)
             return desktop;
@@ -996,6 +1007,8 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         _storageProvider?.Dispose();
         _notifications?.Dispose();
         _notifications = null;
+        _share?.Dispose();
+        _share = null;
         foreach (var source in _dragSources.ToArray()) source.Dispose();
         _disposed = true;
         if (_display != IntPtr.Zero)

@@ -13,7 +13,8 @@ namespace AwAUI.Linux.Shared;
 
 // Linux 共享的纯 C# D-Bus 栈（X11 / Wayland / GTK 共用）：线协议编解码、地址解析、SASL EXTERNAL 认证、
 // unix 套接字传输与客户端。编解码与地址 / 认证解析不引用任何原生 API，可在任何系统上单测；
-// 写入一律小端，读取同时接受小端与大端。会话总线上的托盘 / 通知 / 门户 / 全局菜单与
+// 写入一律小端，读取同时接受小端与大端。协商过 UNIX_FD 的连接可以随消息发出文件描述符（SCM_RIGHTS），
+// 但不接收对端发来的 fd（目前没有任何调用会收到 fd）。会话总线上的托盘 / 通知 / 门户 / 全局菜单与
 // 无障碍总线上的 AT-SPI2 桥都建立在这一套类型之上。
 
 /// <summary>D-Bus 消息类型。</summary>
@@ -165,7 +166,9 @@ internal sealed class LinuxDBusValue
     public static LinuxDBusValue ObjectPath(string v) => new("o", s: v ?? "/");
     public static LinuxDBusValue TypeSignature(string v) => new("g", s: v ?? "");
 
-    /// <summary>Unix 文件描述符索引（本实现不传递真正的 fd，只编解码索引值本身）。</summary>
+    /// <summary>
+    /// Unix 文件描述符：线上只写入索引，指向随消息一起经 SCM_RIGHTS 发送的 fd 列表（见 <see cref="LinuxDBusClient.SendWithUnixFds"/>）。
+    /// </summary>
     public static LinuxDBusValue UnixFd(uint handle) => new("h", bits: handle);
 
     public static LinuxDBusValue Variant(LinuxDBusValue inner)
@@ -753,7 +756,7 @@ internal sealed class LinuxDBusMessage
     public string? Destination { get; set; }
     public string? Sender { get; set; }
 
-    /// <summary>UNIX_FDS 头（本实现不传递 fd，只保留数值）。</summary>
+    /// <summary>UNIX_FDS 头：随消息发送的 fd 个数（<see cref="LinuxDBusClient.SendWithUnixFds"/> 自动填写）。</summary>
     public uint UnixFds { get; set; }
     public IReadOnlyList<LinuxDBusValue> Body { get; set; } = Array.Empty<LinuxDBusValue>();
 
@@ -1174,6 +1177,13 @@ internal static class LinuxDBusAuth
     /// <summary><c>BEGIN</c> 指令；认证成功后服务器不再发送行。</summary>
     public static byte[] BuildBeginBytes() => Encoding.ASCII.GetBytes("BEGIN\r\n");
 
+    /// <summary><c>NEGOTIATE_UNIX_FD</c> 指令：在 <c>OK</c> 之后、<c>BEGIN</c> 之前请求传递 Unix fd。</summary>
+    public static byte[] BuildNegotiateUnixFdBytes() => Encoding.ASCII.GetBytes("NEGOTIATE_UNIX_FD\r\n");
+
+    /// <summary>服务器是否同意传递 Unix fd（<c>AGREE_UNIX_FD</c>；拒绝时回复 <c>ERROR</c>）。</summary>
+    public static bool IsAgreeUnixFd(string? line) =>
+        line is not null && string.Equals(line.Trim(), "AGREE_UNIX_FD", StringComparison.Ordinal);
+
     /// <summary>ASCII 字符串的十六进制（EXTERNAL 机制要求 uid 的十进制字符串再十六进制编码）。</summary>
     public static string HexEncode(string value)
     {
@@ -1269,18 +1279,19 @@ internal static class LinuxDBusTransport
         }
     }
 
-    public static LinuxDBusClient? TryConnectSessionBus(int timeoutMilliseconds = Timeout.Infinite)
+    /// <summary>连接会话总线；<paramref name="negotiateUnixFds"/> 为 true 时请求传递 Unix fd（见 <see cref="LinuxDBusClient.UnixFdsNegotiated"/>）。</summary>
+    public static LinuxDBusClient? TryConnectSessionBus(int timeoutMilliseconds = Timeout.Infinite, bool negotiateUnixFds = false)
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return null;
         string uid = GetUid().ToString(CultureInfo.InvariantCulture);
-        return TryConnectBus(LinuxDBusAddress.ResolveSessionBusAddress(uid), timeoutMilliseconds, out _);
+        return TryConnectBus(LinuxDBusAddress.ResolveSessionBusAddress(uid), timeoutMilliseconds, out _, negotiateUnixFds);
     }
 
     /// <summary>
     /// 连接任意 unix 总线地址并完成 EXTERNAL 认证与 Hello；任一步失败返回 null 并给出原因，绝不抛异常。
     /// <paramref name="timeoutMilliseconds"/> 大于 0 时作为连接的读写超时保留（短连接用），否则阻塞读取。
     /// </summary>
-    public static LinuxDBusClient? TryConnectBus(string? address, int timeoutMilliseconds, out string? error)
+    public static LinuxDBusClient? TryConnectBus(string? address, int timeoutMilliseconds, out string? error, bool negotiateUnixFds = false)
     {
         error = null;
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) { error = "unsupported OS"; return null; }
@@ -1293,7 +1304,7 @@ internal static class LinuxDBusTransport
 
             client = new LinuxDBusClient(stream);
             if (timeoutMilliseconds > 0) stream.ReadTimeout = stream.WriteTimeout = timeoutMilliseconds;
-            client.Authenticate(GetUid().ToString(CultureInfo.InvariantCulture));
+            client.Authenticate(GetUid().ToString(CultureInfo.InvariantCulture), negotiateUnixFds: negotiateUnixFds);
             // 没有保留的读超时时，Hello 仍以默认超时为界，避免卡死在不应答的总线上
             client.Hello(timeoutMilliseconds > 0 ? 0 : LinuxDBusClient.DefaultTimeoutMs);
             var ready = client;
@@ -1347,6 +1358,7 @@ internal sealed class LinuxDBusClient : IDisposable
     public const int DefaultTimeoutMs = 5000;
 
     readonly Stream _stream;
+    readonly Socket? _socket;
     readonly object _writeLock = new();
     readonly object _stateLock = new();
     readonly ConcurrentDictionary<uint, ManualResetEventSlim> _waiters = new();
@@ -1360,18 +1372,24 @@ internal sealed class LinuxDBusClient : IDisposable
     public LinuxDBusClient(Stream stream)
     {
         _stream = stream ?? throw new ArgumentNullException(nameof(stream));
+        // 只有真正的 unix 套接字才能附带 SCM_RIGHTS；单测里的内存流不协商 fd。
+        if (stream is NetworkStream { Socket: { AddressFamily: AddressFamily.Unix } socket }) _socket = socket;
     }
 
     public bool IsClosed => _closed;
+
+    /// <summary>认证时服务器同意了 <c>NEGOTIATE_UNIX_FD</c>，可以用 <see cref="SendWithUnixFds"/> 发送 fd。</summary>
+    public bool UnixFdsNegotiated { get; private set; }
 
     /// <summary>Hello 之后的总线唯一名（如 <c>:1.42</c>）。</summary>
     public string? UniqueName { get; private set; }
 
     /// <summary>
     /// 执行 SASL EXTERNAL 握手：首包是 NUL + <c>AUTH EXTERNAL &lt;hex(uid)&gt;</c>，服务器回复 <c>OK</c> 后发送 <c>BEGIN</c>。
-    /// 失败抛出 <see cref="LinuxDBusAuthException"/>。
+    /// <paramref name="negotiateUnixFds"/> 为 true 时在 <c>BEGIN</c> 之前发送 <c>NEGOTIATE_UNIX_FD</c>，结果见
+    /// <see cref="UnixFdsNegotiated"/>（服务器拒绝不算认证失败）。失败抛出 <see cref="LinuxDBusAuthException"/>。
     /// </summary>
-    public void Authenticate(string uidDecimal, int timeoutMs = DefaultTimeoutMs)
+    public void Authenticate(string uidDecimal, int timeoutMs = DefaultTimeoutMs, bool negotiateUnixFds = false)
     {
         if (uidDecimal is null) throw new ArgumentNullException(nameof(uidDecimal));
         int previous = SetReadTimeout(timeoutMs);
@@ -1385,6 +1403,11 @@ internal sealed class LinuxDBusClient : IDisposable
                 throw new LinuxDBusAuthException(reply is LinuxDBusAuthRejected rejected
                     ? $"D-Bus EXTERNAL auth rejected (offered: {rejected.Mechanisms ?? "none"})."
                     : "D-Bus EXTERNAL auth rejected: " + (line ?? "<eof>"));
+            }
+            if (negotiateUnixFds && _socket is not null)
+            {
+                WriteRaw(LinuxDBusAuth.BuildNegotiateUnixFdBytes());
+                UnixFdsNegotiated = LinuxDBusAuth.IsAgreeUnixFd(ReadAsciiLine());
             }
             WriteRaw(LinuxDBusAuth.BuildBeginBytes());
         }
@@ -1573,6 +1596,51 @@ internal sealed class LinuxDBusClient : IDisposable
         SendEncoded(msg);
     }
 
+    /// <summary>
+    /// 发送一条附带 Unix fd 的消息（如门户的 <c>ah</c> 参数）：消息体里的 <c>h</c> 值是 <paramref name="fds"/> 中的下标，
+    /// UNIX_FDS 头由这里填写，fd 随消息的第一个字节经 SCM_RIGHTS 发出（总线在发送时复制 fd，调用方随后即可关闭）。
+    /// 序列号为 0 时自动分配。连接未协商 fd 时抛出 <see cref="LinuxDBusException"/>。
+    /// </summary>
+    public void SendWithUnixFds(LinuxDBusMessage msg, IReadOnlyList<SafeHandle> fds)
+    {
+        if (msg is null) throw new ArgumentNullException(nameof(msg));
+        if (fds is null) throw new ArgumentNullException(nameof(fds));
+        if (fds.Count == 0)
+        {
+            Send(msg);
+            return;
+        }
+        if (!UnixFdsNegotiated || _socket is null)
+            throw new LinuxDBusException("Unix fd passing was not negotiated on this D-Bus connection.");
+        if (fds.Count > LinuxDBusUnixFds.MaxFdsPerMessage)
+            throw new LinuxDBusException($"Too many Unix fds for one D-Bus message ({fds.Count}).");
+        if (_closed) throw new LinuxDBusException("D-Bus connection closed.");
+
+        if (msg.Serial == 0) msg.Serial = NextSerial();
+        msg.UnixFds = (uint)fds.Count;
+        byte[] bytes = LinuxDBusWire.Encode(msg);
+        var raw = new int[fds.Count];
+        var added = new bool[fds.Count];
+        try
+        {
+            for (int i = 0; i < raw.Length; i++)
+            {
+                fds[i].DangerousAddRef(ref added[i]);
+                raw[i] = checked((int)fds[i].DangerousGetHandle());
+            }
+            lock (_writeLock)
+            {
+                if (_closed) throw new LinuxDBusException("D-Bus connection closed.");
+                LinuxDBusUnixFds.Send(_socket, bytes, raw);
+            }
+        }
+        finally
+        {
+            for (int i = 0; i < added.Length; i++)
+                if (added[i]) fds[i].DangerousRelease();
+        }
+    }
+
     void SendEncoded(LinuxDBusMessage msg)
     {
         if (_closed) return;
@@ -1674,5 +1742,107 @@ internal sealed class LinuxDBusClient : IDisposable
         try { _stream.Dispose(); } catch { }
         foreach (var kv in _waiters)
             kv.Value.Set();
+    }
+}
+
+/// <summary>
+/// 经 <c>sendmsg</c> + <c>SCM_RIGHTS</c> 在 unix 套接字上附带 fd（.NET 没有托管 API）。控制消息的布局按 Linux 的
+/// <c>cmsghdr</c>（<c>cmsg_len</c> 为 size_t，数据按 size_t 对齐；musl 在小端上的 <c>socklen_t + pad</c> 与之等价），
+/// 由 <see cref="BuildRightsControl"/> 纯逻辑生成并单测。
+/// </summary>
+internal static unsafe class LinuxDBusUnixFds
+{
+    /// <summary>一条消息最多附带的 fd 数（与 libdbus 的 DBUS_MAXIMUM_MESSAGE_UNIX_FDS 同级，远小于内核 SCM_MAX_FD=253）。</summary>
+    public const int MaxFdsPerMessage = 16;
+
+    const int SOL_SOCKET = 1;
+    const int SCM_RIGHTS = 1;
+    const int MSG_NOSIGNAL = 0x4000;
+    const int EINTR = 4;
+    const int EAGAIN = 11;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct IoVec
+    {
+        public void* Base;
+        public nuint Length;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MsgHdr
+    {
+        public void* Name;
+        public uint NameLength;
+        public IoVec* Iov;
+        public nuint IovLength;
+        public void* Control;
+        public nuint ControlLength;
+        public int Flags;
+    }
+
+    [DllImport("libc", EntryPoint = "sendmsg", SetLastError = true)]
+    static extern nint SendMsgNative(int socket, MsgHdr* message, int flags);
+
+    static int Align(int value, int alignment) => (value + alignment - 1) & ~(alignment - 1);
+
+    /// <summary>
+    /// 生成一个 <c>SCM_RIGHTS</c> 控制消息（CMSG_SPACE 字节）：<c>cmsg_len = CMSG_LEN(4n)</c>、<c>SOL_SOCKET</c>、
+    /// <c>SCM_RIGHTS</c>，随后是小端 int 形式的 fd。<paramref name="sizeOfSizeT"/> 是目标的 size_t 宽度（4 或 8）。
+    /// </summary>
+    public static byte[] BuildRightsControl(ReadOnlySpan<int> fds, int sizeOfSizeT)
+    {
+        if (sizeOfSizeT is not (4 or 8)) throw new ArgumentOutOfRangeException(nameof(sizeOfSizeT));
+        if (fds.Length == 0) throw new ArgumentException("At least one fd is required.", nameof(fds));
+        int header = Align(sizeOfSizeT + 8, sizeOfSizeT);
+        int length = header + fds.Length * 4;
+        var buffer = new byte[header + Align(fds.Length * 4, sizeOfSizeT)];
+        WriteInt32(buffer, 0, length); // cmsg_len 的高位（64 位）保持为 0
+        WriteInt32(buffer, sizeOfSizeT, SOL_SOCKET);
+        WriteInt32(buffer, sizeOfSizeT + 4, SCM_RIGHTS);
+        for (int i = 0; i < fds.Length; i++) WriteInt32(buffer, header + i * 4, fds[i]);
+        return buffer;
+    }
+
+    static void WriteInt32(byte[] buffer, int offset, int value)
+    {
+        buffer[offset] = (byte)value;
+        buffer[offset + 1] = (byte)(value >> 8);
+        buffer[offset + 2] = (byte)(value >> 16);
+        buffer[offset + 3] = (byte)(value >> 24);
+    }
+
+    /// <summary>
+    /// 把整条消息写入套接字，fd 附在第一次 <c>sendmsg</c> 上（dbus-broker 要求 fd 随消息的第一个字节到达）；
+    /// 余下的字节用普通写入补齐。只在 Linux 上可用。
+    /// </summary>
+    public static void Send(Socket socket, byte[] bytes, ReadOnlySpan<int> fds)
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            throw new PlatformNotSupportedException("SCM_RIGHTS fd passing is only implemented for Linux.");
+        if (bytes.Length == 0) throw new ArgumentException("Cannot attach fds to an empty write.", nameof(bytes));
+        byte[] control = BuildRightsControl(fds, sizeof(nuint));
+        int fd = checked((int)socket.Handle);
+        nint sent;
+        fixed (byte* data = bytes)
+        fixed (byte* cmsg = control)
+        {
+            var iov = new IoVec { Base = data, Length = (nuint)bytes.Length };
+            var header = new MsgHdr { Iov = &iov, IovLength = 1, Control = cmsg, ControlLength = (nuint)control.Length };
+            while (true)
+            {
+                sent = SendMsgNative(fd, &header, MSG_NOSIGNAL);
+                if (sent >= 0) break;
+                int errno = Marshal.GetLastPInvokeError();
+                if (errno == EINTR) continue;
+                // 阻塞套接字上的 EAGAIN 意味着 SO_SNDTIMEO（连接的写超时）到期
+                throw new LinuxDBusException(errno == EAGAIN
+                    ? "sendmsg(SCM_RIGHTS) timed out."
+                    : $"sendmsg(SCM_RIGHTS) failed with errno {errno}.");
+            }
+        }
+        // fd 已随第一段数据送达；剩余部分（大消息时的部分写入）普通写出即可
+        int offset = (int)sent;
+        while (offset < bytes.Length)
+            offset += socket.Send(bytes, offset, bytes.Length - offset, SocketFlags.None);
     }
 }

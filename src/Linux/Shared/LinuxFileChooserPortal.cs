@@ -14,12 +14,10 @@ namespace AwAUI.Linux.Shared;
 /// </summary>
 internal static class LinuxFileChooserPortal
 {
-    const string Service = "org.freedesktop.portal.Desktop";
-    const string Desktop = "/org/freedesktop/portal/desktop";
+    const string Service = LinuxPortalRequest.Service;
+    const string Desktop = LinuxPortalRequest.DesktopPath;
     const string Chooser = "org.freedesktop.portal.FileChooser";
-    const string Request = "org.freedesktop.portal.Request";
-    const string Bus = "org.freedesktop.DBus";
-    const int SetupTimeout = 5000;
+    const int SetupTimeout = LinuxPortalRequest.SetupTimeout;
 
     public static async Task<IReadOnlyList<string>?> TryPickAsync(
         LinuxFileDialogKind kind, FilePickerOptions options, Func<ValueTask<string>> getParent, CancellationToken cancellationToken)
@@ -28,26 +26,23 @@ internal static class LinuxFileChooserPortal
         {
             using var client = LinuxDBusTransport.TryConnectSessionBus(SetupTimeout);
             if (client is null) return null;
-            client.AddMatch($"type='signal',sender='{Bus}',interface='{Bus}',member='NameOwnerChanged',arg0='{Service}'");
-            var version = client.Call(Service, Desktop, "org.freedesktop.DBus.Properties", "Get",
-                Value.String(Chooser), Value.String("version"));
-            if (version.Type == LinuxDBusMessageType.Error && IsDenied(version.ErrorName)) return [];
+            LinuxPortalRequest.WatchOwner(client);
+            uint? version = LinuxPortalRequest.GetVersion(client, Chooser, out string? owner, out bool denied);
+            if (denied) return [];
             // 老版本会忽略 directory，不能把文件选择结果当成目录。
-            if (version.Type != LinuxDBusMessageType.MethodReturn || string.IsNullOrEmpty(version.Sender)
-                || version.Body.Count != 1 || version.Body[0].Inner is not { Signature: "u" } number
-                || (kind == LinuxFileDialogKind.Folder && number.AsUInt32() < 3))
+            if (version is not { } number || owner is null || (kind == LinuxFileDialogKind.Folder && number < 3))
                 return null;
 
-            string token = "awaui_" + Guid.NewGuid().ToString("N");
-            string expected = Desktop + "/request/" + client.UniqueName!.TrimStart(':').Replace('.', '_') + "/" + token;
+            string token = LinuxPortalRequest.NewToken();
+            string expected = LinuxPortalRequest.ExpectedHandle(client.UniqueName!, token);
             string parent = await getParent().ConfigureAwait(false);
             var call = CreateRequest(kind, options, parent, token);
             // 先订阅再发起请求，避免极快的响应在方法返回前丢失。
-            client.AddMatch($"type='signal',sender='{Service}',interface='{Request}',member='Response'");
+            LinuxPortalRequest.WatchResponses(client);
             cancellationToken.ThrowIfCancellationRequested();
             client.Send(call);
-            LinuxDiagnosticsLog.Write("FileChooser", $"Desktop portal v{number.AsUInt32()} ({kind}, parent={parent.Length != 0}).");
-            return await ReadResponseAsync(client, call.Serial, version.Sender, expected,
+            LinuxDiagnosticsLog.Write("FileChooser", $"Desktop portal v{number} ({kind}, parent={parent.Length != 0}).");
+            return await ReadResponseAsync(client, call.Serial, owner, expected,
                 kind == LinuxFileDialogKind.Open && options.AllowMultiple, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or LinuxDBusException or UnauthorizedAccessException)
@@ -56,9 +51,6 @@ internal static class LinuxFileChooserPortal
             return null;
         }
     }
-
-    static bool IsDenied(string? error) => error is "org.freedesktop.portal.Error.NotAllowed"
-        or "org.freedesktop.portal.Error.Cancelled" or "org.freedesktop.DBus.Error.AccessDenied";
 
     internal static LinuxDBusMessage CreateRequest(LinuxFileDialogKind kind, FilePickerOptions options, string parent, string token)
     {
@@ -99,52 +91,17 @@ internal static class LinuxFileChooserPortal
         }
     }
 
+    /// <summary>null 表示 portal 未接受请求（可以改用 zenity / kdialog）；已接受的请求即使取消或失败也返回空列表。</summary>
     internal static async Task<IReadOnlyList<string>?> ReadResponseAsync(
         LinuxDBusClient client, uint serial, string owner, string expected, bool multiple, CancellationToken cancellationToken)
     {
-        using var setup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        setup.CancelAfter(SetupTimeout);
-        string? handle = null;
-        LinuxDBusMessage? early = null;
-        try
+        var reply = await LinuxPortalRequest.ReadResponseAsync(client, serial, owner, expected, cancellationToken).ConfigureAwait(false);
+        return reply.Status switch
         {
-            while (true)
-            {
-                var msg = await client.ReadMessageAsync(setup.Token).ConfigureAwait(false);
-                if (msg.Type == LinuxDBusMessageType.Signal && msg.Sender == Bus && msg.Interface == Bus
-                    && msg.Member == "NameOwnerChanged" && msg.Body.Count == 3
-                    && msg.Body[0].AsString() == Service && msg.Body[1].AsString() == owner)
-                    return handle is null ? null : [];
-
-                if (handle is null && msg.ReplySerial == serial && msg.Type == LinuxDBusMessageType.Error
-                    && (msg.Sender == owner || msg.Sender == Bus))
-                    return IsDenied(msg.ErrorName) ? [] : null;
-                if (msg.Sender != owner) continue;
-                if (handle is null && msg.ReplySerial == serial && msg.Type == LinuxDBusMessageType.MethodReturn)
-                {
-                    if (msg.Body.Count != 1 || msg.Body[0].Signature != "o") return [];
-                    handle = msg.Body[0].AsString();
-                    // 只给建立请求设超时，用户可以任意长时间浏览。旧服务可能返回不同的句柄。
-                    setup.CancelAfter(Timeout.Infinite);
-                    if (early?.Path == handle) return ParseResponse(early, multiple);
-                }
-                if (msg.Type != LinuxDBusMessageType.Signal || msg.Interface != Request || msg.Member != "Response") continue;
-                if (handle is null)
-                {
-                    if (msg.Path == expected) early = msg;
-                }
-                else if (msg.Path == handle) return ParseResponse(msg, multiple);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            if (handle is not null) client.SendCallNoReply(owner, handle, Request, "Close");
-            return cancellationToken.IsCancellationRequested ? [] : null;
-        }
-        catch (Exception ex) when (ex is IOException or LinuxDBusException)
-        {
-            return handle is null ? null : [];
-        }
+            LinuxPortalRequestStatus.Unavailable => null,
+            LinuxPortalRequestStatus.Responded => ParseResponse(reply.Response!, multiple),
+            _ => [],
+        };
     }
 
     internal static IReadOnlyList<string> ParseResponse(LinuxDBusMessage response, bool multiple)
