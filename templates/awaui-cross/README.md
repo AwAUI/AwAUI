@@ -58,3 +58,28 @@ dotnet publish src/AwAUICrossApp.HarmonyOS/Native/AwAUICrossApp.HarmonyOS.csproj
 dotnet test tests/AwAUICrossApp.Tests/AwAUICrossApp.Tests.csproj
 <!--#endif-->
 ```
+<!--#if (IncludeDevTools)-->
+
+## DevTools（仅 Debug 构建）
+
+各平台头项目只在 Debug 引用 `AwAUI.DevTools`，Release 与发布输出里没有它。
+
+<!--#if (Desktop)-->
+- 桌面：F12 拾取元素，`Ctrl+Shift+I`（macOS 为 `Cmd+Option+I`）开关独立的面板窗口。
+<!--#endif-->
+<!--#if (Browser)-->
+- 浏览器：面板停靠在页面画布里，点右下角按钮或按 `Alt+Shift+D` 开关，地址加 `?devtools` 随页面打开。
+<!--#endif-->
+<!--#if (Ios || Android || Harmony)-->
+- 移动端：面板停靠在应用视图里，点右下角按钮或三指同时轻触开关。`UseRemoteDevTools()` 在设备回环地址监听 `ws://127.0.0.1:9230/devtools`，电脑经端口转发后连接：
+<!--#endif-->
+<!--#if (Ios)-->
+  - iOS：模拟器与电脑共用回环地址，直接连接；真机先运行 `iproxy 9230 9230`。
+<!--#endif-->
+<!--#if (Android)-->
+  - Android：`adb forward tcp:9230 tcp:9230`。
+<!--#endif-->
+<!--#if (Harmony)-->
+  - 鸿蒙：`hdc fport tcp:9230 tcp:9230`；`awaui harmony build` 默认 Release，调试 DevTools 时加 `-c Debug`。
+<!--#endif-->
+<!--#endif-->

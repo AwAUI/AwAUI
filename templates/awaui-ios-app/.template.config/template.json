@@ -13,6 +13,12 @@
     "type": "project"
   },
   "symbols": {
+    "IncludeDevTools": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "false",
+      "description": "Dock the built-in DevTools panel into the app and enable remote inspection in Debug builds (AwAUI.DevTools)."
+    },
     "Framework": {
       "type": "parameter",
       "datatype": "choice",

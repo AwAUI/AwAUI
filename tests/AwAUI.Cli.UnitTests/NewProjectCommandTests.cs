@@ -10,6 +10,10 @@ public class NewProjectCommandTests
     [Theory]
     [InlineData("awaui-app", "Program.cs", "DevSample.csproj")]
     [InlineData("awaui-shadcn", "Program.cs", "DevSample.csproj")]
+    [InlineData("awaui-browser-app", "Program.cs", "DevSample.csproj")]
+    [InlineData("awaui-ios-app", "Program.cs", "DevSample.csproj")]
+    [InlineData("awaui-android-app", "MainActivity.cs", "DevSample.csproj")]
+    [InlineData("awaui-harmony-app", "Native/AppEntry.cs", "Native/DevSample.csproj")]
     public void Devtools_option_wires_the_panel_into_debug_builds_only(string template, string programFile, string projectFile)
     {
         using var temp = new TempDirectory();
@@ -26,6 +30,58 @@ public class NewProjectCommandTests
         string csproj = File.ReadAllText(Path.Combine(project, projectFile));
         Assert.Contains("<PackageReference Include=\"AwAUI.DevTools\" Version=", csproj, StringComparison.Ordinal);
         Assert.Contains("Condition=\"'$(Configuration)' == 'Debug'\"", csproj, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("awaui-browser-app", "Program.cs", "PlainSample.csproj")]
+    [InlineData("awaui-ios-app", "Program.cs", "PlainSample.csproj")]
+    [InlineData("awaui-android-app", "MainActivity.cs", "PlainSample.csproj")]
+    [InlineData("awaui-harmony-app", "Native/AppEntry.cs", "Native/PlainSample.csproj")]
+    public void Browser_and_mobile_templates_have_no_devtools_code_by_default(string template, string programFile, string projectFile)
+    {
+        using var temp = new TempDirectory();
+
+        CliRun run = CliHarness.Run("new", "PlainSample", "--template", template, "--output", temp.Path, "--templates", TemplatesRoot);
+
+        Assert.Equal(0, run.ExitCode);
+        string project = Path.Combine(temp.Path, "PlainSample");
+        string program = File.ReadAllText(Path.Combine(project, programFile));
+        Assert.DoesNotContain("DevTools", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("#if DEBUG", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("cnd:noEmit", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("AwAUI.DevTools", File.ReadAllText(Path.Combine(project, projectFile)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Cross_template_devtools_reach_every_head_in_debug_builds_only()
+    {
+        using var temp = new TempDirectory();
+
+        CliRun run = CliHarness.Run("new", "DevCross", "--template", "awaui-cross", "--platforms", "desktop,browser,ios,android,harmony",
+            "--devtools", "--output", temp.Path, "--templates", TemplatesRoot);
+
+        Assert.Equal(0, run.ExitCode);
+        string src = Path.Combine(temp.Path, "DevCross", "src");
+        foreach ((string program, string csproj, bool remote) in new[]
+        {
+            ("DevCross.Desktop/Program.cs", "DevCross.Desktop/DevCross.Desktop.csproj", false),
+            ("DevCross.Browser/Program.cs", "DevCross.Browser/DevCross.Browser.csproj", false),
+            ("DevCross.iOS/Program.cs", "DevCross.iOS/DevCross.iOS.csproj", true),
+            ("DevCross.Android/MainActivity.cs", "DevCross.Android/DevCross.Android.csproj", true),
+            ("DevCross.HarmonyOS/Native/AppEntry.cs", "DevCross.HarmonyOS/Native/DevCross.HarmonyOS.csproj", true),
+        })
+        {
+            string code = File.ReadAllText(Path.Combine(src, program));
+            Assert.Contains("#if DEBUG", code, StringComparison.Ordinal);
+            Assert.Contains(".UseDevToolsPanel()", code, StringComparison.Ordinal);
+            Assert.DoesNotContain("cnd:noEmit", code, StringComparison.Ordinal);
+            Assert.DoesNotContain("using AwAUI.DevTools;", code, StringComparison.Ordinal);
+            // 浏览器不能监听套接字，只有移动端开启远程检查
+            Assert.Equal(remote, code.Contains(".UseRemoteDevTools()", StringComparison.Ordinal));
+            string project = File.ReadAllText(Path.Combine(src, csproj));
+            Assert.Contains("<PackageReference Include=\"AwAUI.DevTools\" Version=", project, StringComparison.Ordinal);
+            Assert.Contains("Condition=\"'$(Configuration)' == 'Debug'\"", project, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

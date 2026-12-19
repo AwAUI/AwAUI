@@ -1182,7 +1182,7 @@ public static class CliApplication
         "      --ui <shadcn|arc|fluent> 选择 UI 组件栈（默认按模板决定）\n" +
         "      --mvvm/--no-mvvm       开关 AwAUI.Mvvm 视图模型脚手架\n" +
         "      --tests/--no-tests     开关 AwAUI.Headless 单元测试项目\n" +
-        "      --devtools/--no-devtools 开关桌面端 F12 DevTools\n" +
+        "      --devtools/--no-devtools 开关 DevTools（Debug 构建：桌面面板窗口，浏览器 / 移动端内嵌面板与远程检查）\n" +
         "      --framework <TFM>      目标框架（net10.0 | net11.0）\n" +
         "      --ios-version <版本>   显式指定 iOS 平台版本号（留空默认随框架：net10.0→26.0，net11.0→27.2）\n" +
         "      --bundle-id <标识>     移动端 / 鸿蒙应用包标识（如 com.example.myapp）\n" +

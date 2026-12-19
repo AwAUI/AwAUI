@@ -17,6 +17,17 @@ public static unsafe class AppEntry
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_app_init", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static int Init(int width, int height, double density, OhosHostCallbacks* callbacks) =>
         OhosAppBuilder.Create()
+//#if (IncludeDevTools)
+//-:cnd:noEmit
+#if DEBUG
+            // DevTools 只进 Debug 构建（见 csproj），Release 与发布输出里没有它：
+            // 面板停靠在应用视图里，右下角按钮或三指轻触开关；UseRemoteDevTools 让电脑上的 DevTools 经端口转发连进来（见 README）
+            // 电脑上先运行 hdc fport tcp:9230 tcp:9230，再连 ws://127.0.0.1:9230/devtools
+            .UseDevToolsPanel()
+            .UseRemoteDevTools()
+#endif
+//+:cnd:noEmit
+//#endif
             .UseStyleSheet(MainPage.Styles)
             .ConfigureHost(host => host.ClearColor = new Color(15, 23, 42, 255))
             // 页面订阅设备类型变化（手机 / 平板 / 2-in-1），所以从上下文取鸿蒙平台
