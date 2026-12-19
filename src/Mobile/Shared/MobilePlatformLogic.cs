@@ -469,25 +469,7 @@ public static class MobileDialogLayout
     /// <summary>
     /// 「是 / 否」按钮的默认文字。系统没有可用的本地化版本：Android 的 <c>android.R.string.yes / no</c> 在 AOSP 中就是
     /// 「OK / Cancel」的别名（YesNoCancel 会显示成「确定 / 取消 / 取消」），UIKit 的字符串表也只有 No 没有 Yes。
-    /// 按界面语言（<c>zh-Hans</c>、<c>zh_CN</c>、<c>ja</c> 这类标签，取主语言子标签）查内置表，未收录的语言用英文。
+    /// 文字表与 macOS 共用（<c>src/Shared/Platform/MessageBoxButtonLabels.cs</c>），这里只做转发。
     /// </summary>
-    public static (string Yes, string No) YesNoLabels(string? language)
-    {
-        string primary = language ?? "";
-        int separator = primary.IndexOfAny(new[] { '-', '_' });
-        if (separator >= 0) primary = primary.Substring(0, separator);
-        return primary.ToLowerInvariant() switch
-        {
-            "zh" => ("是", "否"),
-            "ja" => ("はい", "いいえ"),
-            "ko" => ("예", "아니요"),
-            "de" => ("Ja", "Nein"),
-            "fr" => ("Oui", "Non"),
-            "es" => ("Sí", "No"),
-            "it" => ("Sì", "No"),
-            "pt" => ("Sim", "Não"),
-            "ru" => ("Да", "Нет"),
-            _ => ("Yes", "No"),
-        };
-    }
+    public static (string Yes, string No) YesNoLabels(string? language) => MessageBoxButtonLabels.YesNo(language);
 }
