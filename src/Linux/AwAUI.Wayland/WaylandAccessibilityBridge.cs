@@ -17,6 +17,11 @@ namespace AwAUI.Wayland;
 /// the bridge activates, pulls the current snapshot from <see cref="AccessibilityBridge.SnapshotFactory"/>, and serves
 /// AT-SPI2 Accessible / Application / Component / Action / Value / Text / EditableText queries.
 /// </para>
+/// <para>
+/// Introspection XML and reply signatures come from the shared <see cref="LinuxAtSpiIntrospection"/> (the same contract the
+/// X11 bridge serves); every method return is validated against it. Wayland has no global screen coordinates, so
+/// <c>ATSPI_COORD_TYPE_SCREEN</c> is answered in window coordinates; window and parent coordinates are exact.
+/// </para>
 /// </summary>
 internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposable
 {
@@ -33,6 +38,8 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
 
     AccessibilitySnapshot? _snapshot;
     string? _rootId;
+    // Numeric id written by the registry through Application.Id (readwrite in the AT-SPI spec).
+    int _applicationId;
     volatile bool _activated;
     bool _disposed;
 
@@ -181,6 +188,8 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
 
     /// <summary>
     /// Pure testable AT-SPI2 D-Bus method call handler. Automatically activates lazy snapshot tracking on first query.
+    /// Method returns are checked against the reply signatures advertised by <see cref="LinuxAtSpiIntrospection"/>;
+    /// a mismatch is a bridge bug and throws <see cref="InvalidOperationException"/>.
     /// </summary>
     public LinuxDBusMessage HandleDBusCall(LinuxDBusMessage call)
     {
@@ -192,11 +201,18 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
 
         string iface = call.Interface ?? "";
         string member = call.Member ?? "";
+        var reply = Dispatch(call, iface, member);
+        if (reply.Type == LinuxDBusMessageType.MethodReturn)
+            LinuxAtSpiIntrospection.EnsureReplySignature(iface, member, LinuxAtSpiIntrospection.BodySignature(reply.Body));
+        return reply;
+    }
 
+    LinuxDBusMessage Dispatch(LinuxDBusMessage call, string iface, string member)
+    {
         if (iface == LinuxAtSpiInterfaces.Peer)
             return HandlePeer(call, member);
         if (iface == LinuxAtSpiInterfaces.Introspectable && member == "Introspect")
-            return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.String(IntrospectionXml));
+            return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.String(LinuxAtSpiIntrospection.Xml));
         if (iface == LinuxAtSpiInterfaces.Properties)
             return HandleProperties(call, member);
 
@@ -241,218 +257,229 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
         else _dispatcher.Post(Dispatch);
     }
 
+    // ---------------------------------------------------------------- arguments
+
+    // Lenient argument readers: a missing argument or a wrong D-Bus type falls back to the given default.
+    static int IntArg(LinuxDBusMessage call, int index, int fallback) =>
+        call.Body.Count > index && call.Body[index].Signature == "i" ? call.Body[index].AsInt32() : fallback;
+
+    static uint UIntArg(LinuxDBusMessage call, int index, uint fallback) =>
+        call.Body.Count > index && call.Body[index].Signature == "u" ? call.Body[index].AsUInt32() : fallback;
+
+    static string StringArg(LinuxDBusMessage call, int index) =>
+        call.Body.Count > index ? call.Body[index].AsString() : "";
+
+    static LinuxDBusMessage UnknownMethod(LinuxDBusMessage call, string iface, string member) =>
+        LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown {iface} method '{member}'.");
+
+    static LinuxDBusMessage Return(LinuxDBusMessage call, params LinuxDBusValue[] body) =>
+        LinuxDBusMessage.MethodReturn(call.Serial, body);
+
+    static LinuxDBusMessage ReturnBool(LinuxDBusMessage call, bool value) =>
+        LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Boolean(value));
+
+    // ---------------------------------------------------------------- Peer / Properties
+
     LinuxDBusMessage HandlePeer(LinuxDBusMessage call, string member) => member switch
     {
         "Ping" => LinuxDBusMessage.MethodReturn(call.Serial),
         "GetMachineId" => LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.String(_machineId)),
-        _ => LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Peer method '{member}'."),
+        _ => UnknownMethod(call, "Peer", member),
     };
 
     LinuxDBusMessage HandleProperties(LinuxDBusMessage call, string member)
     {
         if (!TryGetNodeByPath(call.Path, out var node))
             return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownObject", "Unknown object.");
+        bool isRoot = IsRootPath(call.Path);
 
         if (member == "Get" && call.Body.Count >= 2)
         {
             string iface = call.Body[0].AsString();
             string prop = call.Body[1].AsString();
-            var value = GetPropertyValue(iface, prop, node);
-            return value is not null
-                ? LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Variant(value))
-                : LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.InvalidArgs", $"Unknown property '{iface}.{prop}'.");
+            return LinuxAtSpiProperties.TryGet(iface, prop, node, isRoot, _applicationId, () => ParentReference(node),
+                    out LinuxDBusValue? value)
+                ? LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Variant(value!))
+                : LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownProperty", $"Unknown property '{iface}.{prop}'.");
         }
         if (member == "GetAll" && call.Body.Count >= 1)
         {
             string iface = call.Body[0].AsString();
-            return LinuxDBusMessage.MethodReturn(call.Serial, GetAllProperties(iface, node));
+            return LinuxDBusMessage.MethodReturn(call.Serial,
+                LinuxAtSpiProperties.All(iface, node, isRoot, _applicationId, () => ParentReference(node)));
         }
-        return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Properties method '{member}'.");
+        if (member == "Set" && call.Body.Count >= 3)
+        {
+            string iface = call.Body[0].AsString();
+            string prop = call.Body[1].AsString();
+            if (!LinuxAtSpiProperties.TryParseSet(iface, prop, call.Body[2], out var write,
+                    out string errorName, out string errorMessage))
+                return LinuxDBusMessage.Error(call.Serial, errorName, errorMessage);
+            if (write.Kind == LinuxAtSpiPropertyWriteKind.ApplicationId)
+                _applicationId = write.ApplicationId;
+            else if (node is not null)
+                RaiseActionRequested(new AccessibilityActionRequest(node.Id, AccessibilityActionKind.SetValue, write.Value));
+            return LinuxDBusMessage.MethodReturn(call.Serial);
+        }
+        if (member is "Get" or "GetAll" or "Set")
+            return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.InvalidArgs", $"Missing arguments for Properties.{member}.");
+        return UnknownMethod(call, "Properties", member);
     }
 
-    LinuxDBusValue? GetPropertyValue(string iface, string prop, AccessibilityNodeSnapshot? node)
-    {
-        if (iface == LinuxAtSpiInterfaces.Accessible)
-        {
-            return prop switch
-            {
-                "Name" => LinuxDBusValue.String(node?.Name ?? ""),
-                "Description" => LinuxDBusValue.String(node?.Description ?? ""),
-                "Parent" => ParentReference(node),
-                "ChildCount" => LinuxDBusValue.Int32(node?.ChildIds.Count ?? 0),
-                "AccessibleId" => LinuxDBusValue.String(node?.Id ?? ""),
-                _ => null,
-            };
-        }
-        if (iface == LinuxAtSpiInterfaces.Application)
-        {
-            return prop switch
-            {
-                "ToolkitName" => LinuxDBusValue.String("AwAUI"),
-                "Version" => LinuxDBusValue.String("0.1.0"),
-                "AtspiVersion" => LinuxDBusValue.String("2.1"),
-                "Id" => LinuxDBusValue.Int32(0),
-                _ => null,
-            };
-        }
-        if (iface == LinuxAtSpiInterfaces.Action && prop == "NActions")
-            return LinuxDBusValue.Int32(node?.Actions.Count ?? 0);
-        if (iface == LinuxAtSpiInterfaces.Text)
-        {
-            return prop switch
-            {
-                "CharacterCount" => LinuxDBusValue.Int32((node?.Text?.Value ?? node?.Value ?? "").Length),
-                "CaretOffset" => LinuxDBusValue.Int32(node?.Text?.SelectionFocus ?? 0),
-                _ => null,
-            };
-        }
-        if (iface == LinuxAtSpiInterfaces.Value)
-        {
-            return prop switch
-            {
-                "CurrentValue" => LinuxDBusValue.Double(LinuxAtSpiMapping.Number(node) ?? 0.0),
-                "MinimumValue" => LinuxDBusValue.Double(0.0),
-                "MaximumValue" => LinuxDBusValue.Double(100.0),
-                "MinimumIncrement" => LinuxDBusValue.Double(1.0),
-                _ => null,
-            };
-        }
-        return null;
-    }
-
-    LinuxDBusValue GetAllProperties(string iface, AccessibilityNodeSnapshot? node)
-    {
-        var entries = new List<LinuxDBusValue>();
-        void Add(string name)
-        {
-            var v = GetPropertyValue(iface, name, node);
-            if (v is not null)
-                entries.Add(LinuxDBusValue.DictEntry(LinuxDBusValue.String(name), LinuxDBusValue.Variant(v)));
-        }
-
-        if (iface == LinuxAtSpiInterfaces.Accessible)
-        {
-            Add("Name"); Add("Description"); Add("Parent"); Add("ChildCount"); Add("AccessibleId");
-        }
-        else if (iface == LinuxAtSpiInterfaces.Application)
-        {
-            Add("ToolkitName"); Add("Version"); Add("AtspiVersion"); Add("Id");
-        }
-        else if (iface == LinuxAtSpiInterfaces.Action)
-        {
-            Add("NActions");
-        }
-        else if (iface == LinuxAtSpiInterfaces.Text)
-        {
-            Add("CharacterCount"); Add("CaretOffset");
-        }
-        else if (iface == LinuxAtSpiInterfaces.Value)
-        {
-            Add("CurrentValue"); Add("MinimumValue"); Add("MaximumValue"); Add("MinimumIncrement");
-        }
-        return LinuxDBusValue.Array("{sv}", entries);
-    }
+    // ---------------------------------------------------------------- Accessible / Application
 
     LinuxDBusMessage HandleAccessible(LinuxDBusMessage call, string member, AccessibilityNodeSnapshot? node)
     {
         switch (member)
         {
             case "GetRole":
-                return LinuxDBusMessage.MethodReturn(call.Serial,
+                return Return(call,
                     LinuxDBusValue.UInt32((uint)(node is null ? LinuxAtSpiRoles.Frame : LinuxAtSpiMapping.Role(node.Role))));
             case "GetRoleName":
             case "GetLocalizedRoleName":
-                return LinuxDBusMessage.MethodReturn(call.Serial,
-                    LinuxDBusValue.String(node is null ? "frame" : LinuxAtSpiMapping.RoleName(node)));
+                return Return(call, LinuxDBusValue.String(node is null ? "frame" : LinuxAtSpiMapping.RoleName(node)));
             case "GetState":
             {
                 var st = LinuxAtSpiMapping.States(node);
-                return LinuxDBusMessage.MethodReturn(call.Serial,
-                    LinuxDBusValue.Array("u", new[] { LinuxDBusValue.UInt32(st.Lo), LinuxDBusValue.UInt32(st.Hi) }));
+                return Return(call, LinuxDBusValue.Array("u", new[] { LinuxDBusValue.UInt32(st.Lo), LinuxDBusValue.UInt32(st.Hi) }));
             }
             case "GetChildAtIndex":
             {
-                int idx = call.Body.Count > 0 ? call.Body[0].AsInt32() : -1;
+                int idx = IntArg(call, 0, -1);
                 var children = node?.ChildIds;
                 if (children is null || idx < 0 || idx >= children.Count)
-                    return LinuxDBusMessage.MethodReturn(call.Serial, NullReference());
-                return LinuxDBusMessage.MethodReturn(call.Serial, NodeReference(children[idx]));
+                    return Return(call, NullReference());
+                return Return(call, NodeReference(children[idx]));
             }
             case "GetChildren":
             {
                 var children = node?.ChildIds ?? Array.Empty<string>();
                 var refs = new List<LinuxDBusValue>(children.Count);
                 for (int i = 0; i < children.Count; i++) refs.Add(NodeReference(children[i]));
-                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Array("(so)", refs));
+                return Return(call, LinuxDBusValue.Array("(so)", refs));
             }
             case "GetIndexInParent":
-                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Int32(ComputeIndexInParent(node)));
+                return Return(call, LinuxDBusValue.Int32(ComputeIndexInParent(node)));
             case "GetInterfaces":
             {
-                bool isRoot = string.Equals(call.Path, LinuxAtSpiPaths.Root, StringComparison.Ordinal);
-                var ifaces = LinuxAtSpiMapping.Interfaces(node, isRoot);
+                var ifaces = LinuxAtSpiMapping.Interfaces(node, IsRootPath(call.Path));
                 var vals = new List<LinuxDBusValue>(ifaces.Count);
                 for (int i = 0; i < ifaces.Count; i++) vals.Add(LinuxDBusValue.String(ifaces[i]));
-                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Array("s", vals));
+                return Return(call, LinuxDBusValue.Array("s", vals));
             }
             case "GetAttributes":
-            {
-                var attrs = LinuxAtSpiMapping.Attributes(node);
-                var entries = new List<LinuxDBusValue>(attrs.Count);
-                for (int i = 0; i < attrs.Count; i++)
-                    entries.Add(LinuxDBusValue.DictEntry(LinuxDBusValue.String(attrs[i].Key), LinuxDBusValue.String(attrs[i].Value)));
-                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Array("{ss}", entries));
-            }
+                return Return(call, AttributesDict(LinuxAtSpiMapping.Attributes(node)));
             case "GetApplication":
-                return LinuxDBusMessage.MethodReturn(call.Serial, RootReference());
+                return Return(call, RootReference());
+            case "GetRelationSet":
+            {
+                var relations = LinuxAtSpiMapping.Relations(node);
+                var values = new LinuxDBusValue[relations.Count];
+                for (int i = 0; i < relations.Count; i++)
+                {
+                    var targets = new LinuxDBusValue[relations[i].Targets.Count];
+                    for (int t = 0; t < targets.Length; t++) targets[t] = NodeReference(relations[i].Targets[t]);
+                    values[i] = LinuxDBusValue.Struct(LinuxDBusValue.UInt32(unchecked((uint)relations[i].Type)),
+                        LinuxDBusValue.Array("(so)", targets));
+                }
+                return Return(call, LinuxDBusValue.Array("(ua(so))", values));
+            }
             default:
-                return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Accessible method '{member}'.");
+                return UnknownMethod(call, "Accessible", member);
         }
     }
 
-    LinuxDBusMessage HandleApplication(LinuxDBusMessage call, string member) =>
-        LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Application method '{member}'.");
+    static LinuxDBusValue AttributesDict(IReadOnlyList<KeyValuePair<string, string>> attributes)
+    {
+        var entries = new LinuxDBusValue[attributes.Count];
+        for (int i = 0; i < attributes.Count; i++)
+            entries[i] = LinuxDBusValue.DictEntry(LinuxDBusValue.String(attributes[i].Key), LinuxDBusValue.String(attributes[i].Value));
+        return LinuxDBusValue.Array("{ss}", entries);
+    }
+
+    LinuxDBusMessage HandleApplication(LinuxDBusMessage call, string member) => member switch
+    {
+        // lctype is ignored: the bridge has a single locale.
+        "GetLocale" => Return(call, LinuxDBusValue.String(LinuxAtSpiMapping.Locale())),
+        // The bridge only talks over the accessibility bus; there is no peer-to-peer address.
+        "GetApplicationBusAddress" => Return(call, LinuxDBusValue.String("")),
+        _ => UnknownMethod(call, "Application", member),
+    };
+
+    // ---------------------------------------------------------------- Component
 
     LinuxDBusMessage HandleComponent(LinuxDBusMessage call, string member, AccessibilityNodeSnapshot? node)
     {
-        double scale = _scaleProvider();
-        if (!(scale > 0) || double.IsNaN(scale) || double.IsInfinity(scale)) scale = 1.0;
-        Rect b = node?.Bounds ?? default;
-        int x = (int)Math.Round(b.X * scale);
-        int y = (int)Math.Round(b.Y * scale);
-        int w = Math.Max(0, (int)Math.Round(b.Width * scale));
-        int h = Math.Max(0, (int)Math.Round(b.Height * scale));
-
         switch (member)
         {
             case "GetExtents":
-                return LinuxDBusMessage.MethodReturn(call.Serial,
+            {
+                Extents(node, UIntArg(call, 0, LinuxAtSpiGeometry.CoordWindow), out int x, out int y, out int w, out int h);
+                return Return(call,
                     LinuxDBusValue.Struct(LinuxDBusValue.Int32(x), LinuxDBusValue.Int32(y), LinuxDBusValue.Int32(w), LinuxDBusValue.Int32(h)));
+            }
             case "GetPosition":
-                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Int32(x), LinuxDBusValue.Int32(y));
+            {
+                Extents(node, UIntArg(call, 0, LinuxAtSpiGeometry.CoordWindow), out int x, out int y, out _, out _);
+                return Return(call, LinuxDBusValue.Int32(x), LinuxDBusValue.Int32(y));
+            }
             case "GetSize":
-                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Int32(w), LinuxDBusValue.Int32(h));
+            {
+                Extents(node, LinuxAtSpiGeometry.CoordWindow, out _, out _, out int w, out int h);
+                return Return(call, LinuxDBusValue.Int32(w), LinuxDBusValue.Int32(h));
+            }
             case "Contains":
             {
-                int px = call.Body.Count > 0 ? call.Body[0].AsInt32() : 0;
-                int py = call.Body.Count > 1 ? call.Body[1].AsInt32() : 0;
-                bool inside = px >= x && px < x + w && py >= y && py < y + h;
-                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Boolean(inside));
+                int px = IntArg(call, 0, 0);
+                int py = IntArg(call, 1, 0);
+                uint coordType = UIntArg(call, 2, LinuxAtSpiGeometry.CoordWindow);
+                bool inside = node is not null && !LinuxAtSpiMapping.HasState(node, "hidden")
+                    && LinuxAtSpiGeometry.Contains(node.Bounds, ParentBounds(node), unchecked((int)coordType),
+                        LinuxAtSpiGeometry.WaylandWindowPosition, Scale(), px, py);
+                return ReturnBool(call, inside);
+            }
+            case "GetAccessibleAtPoint":
+            {
+                int px = IntArg(call, 0, 0);
+                int py = IntArg(call, 1, 0);
+                uint coordType = UIntArg(call, 2, LinuxAtSpiGeometry.CoordWindow);
+                string? hit;
+                lock (_gate)
+                {
+                    hit = _snapshot is null
+                        ? null
+                        : LinuxAtSpiGeometry.HitTest(_snapshot, unchecked((int)coordType),
+                            LinuxAtSpiGeometry.WaylandWindowPosition, Scale(), px, py);
+                }
+                return Return(call, hit is null ? RootReference() : NodeReference(hit));
             }
             case "GrabFocus":
-            {
-                bool ok = node is not null && RaiseActionRequested(new AccessibilityActionRequest(node.Id, AccessibilityActionKind.Focus));
-                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Boolean(ok));
-            }
+                return ReturnBool(call, RaiseAction(node, AccessibilityActionKind.Focus));
             case "ScrollTo":
-            {
-                bool ok = node is not null && RaiseActionRequested(new AccessibilityActionRequest(node.Id, AccessibilityActionKind.ScrollIntoView));
-                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Boolean(ok));
-            }
+            case "ScrollToPoint":
+                return ReturnBool(call, RaiseAction(node, AccessibilityActionKind.ScrollIntoView));
+            case "GetLayer":
+                return Return(call, LinuxDBusValue.UInt32(0));
+            case "GetMDIZOrder":
+                return Return(call, LinuxDBusValue.Int16(-1));
             default:
-                return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Component method '{member}'.");
+                return UnknownMethod(call, "Component", member);
         }
     }
+
+    double Scale() => _scaleProvider();
+
+    void Extents(AccessibilityNodeSnapshot? node, uint coordType, out int x, out int y, out int width, out int height) =>
+        LinuxAtSpiGeometry.ToExtents(node?.Bounds ?? default, ParentBounds(node), unchecked((int)coordType),
+            LinuxAtSpiGeometry.WaylandWindowPosition, Scale(), out x, out y, out width, out height);
+
+    Rect? ParentBounds(AccessibilityNodeSnapshot? node)
+    {
+        if (node?.ParentId is not string parentId) return null;
+        lock (_gate) return _snapshot?.Find(parentId)?.Bounds;
+    }
+
+    // ---------------------------------------------------------------- Action / Value
 
     LinuxDBusMessage HandleAction(LinuxDBusMessage call, string member, AccessibilityNodeSnapshot? node)
     {
@@ -460,14 +487,14 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
         switch (member)
         {
             case "GetName":
+            case "GetLocalizedName":
             {
-                int idx = call.Body.Count > 0 ? call.Body[0].AsInt32() : -1;
-                string name = idx >= 0 && idx < actions.Count ? LinuxAtSpiMapping.ActionName(actions[idx]) : "";
-                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.String(name));
+                var action = LinuxAtSpiMapping.ActionAt(node, IntArg(call, 0, -1));
+                return Return(call, LinuxDBusValue.String(action is AccessibilityActionKind kind ? LinuxAtSpiMapping.ActionName(kind) : ""));
             }
             case "GetDescription":
             case "GetKeyBinding":
-                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.String(""));
+                return Return(call, LinuxDBusValue.String(""));
             case "GetActions":
             {
                 var items = new List<LinuxDBusValue>(actions.Count);
@@ -478,60 +505,134 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
                         LinuxDBusValue.String(""),
                         LinuxDBusValue.String("")));
                 }
-                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Array("(sss)", items));
+                return Return(call, LinuxDBusValue.Array("(sss)", items));
             }
             case "DoAction":
             {
-                int idx = call.Body.Count > 0 ? call.Body[0].AsInt32() : -1;
-                bool ok = node is not null && idx >= 0 && idx < actions.Count
-                    && RaiseActionRequested(new AccessibilityActionRequest(node.Id, actions[idx]));
-                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Boolean(ok));
+                var action = LinuxAtSpiMapping.ActionAt(node, IntArg(call, 0, -1));
+                return ReturnBool(call, action is AccessibilityActionKind kind && RaiseAction(node, kind));
             }
             default:
-                return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Action method '{member}'.");
+                return UnknownMethod(call, "Action", member);
         }
     }
 
+    bool RaiseAction(AccessibilityNodeSnapshot? node, AccessibilityActionKind action) =>
+        node is not null && RaiseActionRequested(new AccessibilityActionRequest(node.Id, action));
+
     LinuxDBusMessage HandleValue(LinuxDBusMessage call, string member, AccessibilityNodeSnapshot? node) =>
-        LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Value method '{member}'.");
+        LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod",
+            $"The Value interface only exposes properties (got '{member}').");
+
+    // ---------------------------------------------------------------- Text
 
     LinuxDBusMessage HandleText(LinuxDBusMessage call, string member, AccessibilityNodeSnapshot? node)
     {
+        string text = LinuxAtSpiMapping.TextValue(node);
+        int length = text.Length;
         switch (member)
         {
             case "GetText":
             {
-                int start = call.Body.Count > 0 ? call.Body[0].AsInt32() : 0;
-                int end = call.Body.Count > 1 ? call.Body[1].AsInt32() : -1;
-                return LinuxDBusMessage.MethodReturn(call.Serial,
-                    LinuxDBusValue.String(LinuxAtSpiMapping.SliceText(node, start, end)));
+                int start = IntArg(call, 0, 0);
+                int end = IntArg(call, 1, -1);
+                return Return(call, LinuxDBusValue.String(LinuxAtSpiMapping.SliceText(node, start, end)));
             }
-            case "GetNSelections":
+            // Boundary types are not modelled (same as X11): the whole text is the unit at every offset.
+            case "GetStringAtOffset":
+            case "GetTextAtOffset":
+            case "GetTextBeforeOffset":
+            case "GetTextAfterOffset":
+                return Return(call, LinuxDBusValue.String(text), LinuxDBusValue.Int32(0), LinuxDBusValue.Int32(length));
+            case "GetCharacterAtOffset":
+                return Return(call, LinuxDBusValue.Int32(LinuxAtSpiMapping.CharacterAt(text, IntArg(call, 0, -1))));
+            case "GetAttributeValue":
+                return Return(call, LinuxDBusValue.String(""));
+            case "GetAttributes":
+                return Return(call, LinuxDBusValue.EmptyArray("{ss}"), LinuxDBusValue.Int32(0), LinuxDBusValue.Int32(length));
+            case "GetDefaultAttributes":
+                return Return(call, LinuxDBusValue.EmptyArray("{ss}"));
+            case "GetCharacterExtents":
             {
-                bool hasSel = node?.Text is { } t && t.SelectionEnd > t.SelectionStart;
-                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Int32(hasSel ? 1 : 0));
+                int offset = IntArg(call, 0, 0);
+                uint coordType = UIntArg(call, 1, LinuxAtSpiGeometry.CoordWindow);
+                TextExtents(node, length, offset, offset + 1, coordType, out int x, out int y, out int w, out int h);
+                return Return(call, LinuxDBusValue.Int32(x), LinuxDBusValue.Int32(y), LinuxDBusValue.Int32(w), LinuxDBusValue.Int32(h));
             }
+            case "GetRangeExtents":
+            {
+                int start = IntArg(call, 0, 0);
+                int end = IntArg(call, 1, 0);
+                uint coordType = UIntArg(call, 2, LinuxAtSpiGeometry.CoordWindow);
+                TextExtents(node, length, start, end, coordType, out int x, out int y, out int w, out int h);
+                return Return(call, LinuxDBusValue.Int32(x), LinuxDBusValue.Int32(y), LinuxDBusValue.Int32(w), LinuxDBusValue.Int32(h));
+            }
+            case "GetOffsetAtPoint":
+                // Character geometry is not in the snapshot; -1 is the spec's "no character at this point".
+                return Return(call, LinuxDBusValue.Int32(-1));
+            case "GetNSelections":
+                return Return(call, LinuxDBusValue.Int32(LinuxAtSpiMapping.SelectionLength(node) > 0 ? 1 : 0));
             case "GetSelection":
             {
-                int start = node?.Text?.SelectionStart ?? 0;
-                int end = node?.Text?.SelectionEnd ?? 0;
-                return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Int32(start), LinuxDBusValue.Int32(end));
+                if (IntArg(call, 0, 0) != 0)
+                    return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.InvalidArgs", "Only one selection is supported.");
+                return Return(call, LinuxDBusValue.Int32(LinuxAtSpiMapping.SelectionStart(node)),
+                    LinuxDBusValue.Int32(LinuxAtSpiMapping.SelectionEnd(node)));
             }
+            // No selection / caret action exists in AccessibilityActionKind yet (same as X11): report failure.
+            case "AddSelection":
+            case "RemoveSelection":
+            case "SetSelection":
+            case "SetCaretOffset":
+                return ReturnBool(call, false);
             default:
-                return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown Text method '{member}'.");
+                return UnknownMethod(call, "Text", member);
         }
     }
 
+    void TextExtents(AccessibilityNodeSnapshot? node, int textLength, int start, int end, uint coordType,
+        out int x, out int y, out int width, out int height)
+    {
+        var slice = LinuxAtSpiGeometry.TextRangeBounds(node?.Bounds ?? default, textLength, start, end);
+        LinuxAtSpiGeometry.ToExtents(slice, ParentBounds(node), unchecked((int)coordType),
+            LinuxAtSpiGeometry.WaylandWindowPosition, Scale(), out x, out y, out width, out height);
+    }
+
+    // ---------------------------------------------------------------- EditableText
+
     LinuxDBusMessage HandleEditableText(LinuxDBusMessage call, string member, AccessibilityNodeSnapshot? node)
     {
-        if (member == "SetTextContents" && call.Body.Count >= 1)
+        string current = node?.Text?.Value ?? "";
+        switch (member)
         {
-            string newText = call.Body[0].AsString();
-            bool ok = node is not null && RaiseActionRequested(new AccessibilityActionRequest(node.Id, AccessibilityActionKind.SetValue, newText));
-            return LinuxDBusMessage.MethodReturn(call.Serial, LinuxDBusValue.Boolean(ok));
+            case "SetTextContents" when call.Body.Count >= 1:
+                return ReturnBool(call, SetNodeText(node, StringArg(call, 0)));
+            case "InsertText" when call.Body.Count >= 2:
+                // The length argument is redundant: the inserted text is given in full.
+                return ReturnBool(call, SetNodeText(node,
+                    LinuxAtSpiMapping.InsertText(current, IntArg(call, 0, 0), StringArg(call, 1))));
+            case "DeleteText":
+                return ReturnBool(call, SetNodeText(node,
+                    LinuxAtSpiMapping.DeleteText(current, IntArg(call, 0, 0), IntArg(call, 1, 0))));
+            case "CopyText":
+                // Clipboard is owned by the host input layer; AT-SPI CopyText has no return value.
+                return LinuxDBusMessage.MethodReturn(call.Serial);
+            case "CutText":
+            case "PasteText":
+                // The bridge does not proxy the clipboard.
+                return ReturnBool(call, false);
+            case "SetTextContents":
+            case "InsertText":
+                return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.InvalidArgs", $"Missing arguments for EditableText.{member}.");
+            default:
+                return UnknownMethod(call, "EditableText", member);
         }
-        return LinuxDBusMessage.Error(call.Serial, "org.freedesktop.DBus.Error.UnknownMethod", $"Unknown EditableText method '{member}'.");
     }
+
+    bool SetNodeText(AccessibilityNodeSnapshot? node, string value) =>
+        node is not null && RaiseActionRequested(new AccessibilityActionRequest(node.Id, AccessibilityActionKind.SetValue, value));
+
+    static bool IsRootPath(string? path) => string.Equals(path, LinuxAtSpiPaths.Root, StringComparison.Ordinal);
 
     void EmitEvent(LinuxAtSpiEvent evt)
     {
@@ -623,77 +724,4 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
         }
         try { _bus?.Dispose(); } catch { }
     }
-
-    const string IntrospectionXml = """
-        <!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
-         "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
-        <node>
-          <interface name="org.freedesktop.DBus.Peer">
-            <method name="Ping"/>
-            <method name="GetMachineId"><arg type="s" direction="out"/></method>
-          </interface>
-          <interface name="org.freedesktop.DBus.Introspectable">
-            <method name="Introspect"><arg type="s" direction="out"/></method>
-          </interface>
-          <interface name="org.freedesktop.DBus.Properties">
-            <method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method>
-            <method name="GetAll"><arg type="s" direction="in"/><arg type="a{sv}" direction="out"/></method>
-          </interface>
-          <interface name="org.a11y.atspi.Accessible">
-            <property name="Name" type="s" access="read"/>
-            <property name="Description" type="s" access="read"/>
-            <property name="Parent" type="(so)" access="read"/>
-            <property name="ChildCount" type="i" access="read"/>
-            <property name="AccessibleId" type="s" access="read"/>
-            <method name="GetRole"><arg type="u" direction="out"/></method>
-            <method name="GetRoleName"><arg type="s" direction="out"/></method>
-            <method name="GetLocalizedRoleName"><arg type="s" direction="out"/></method>
-            <method name="GetState"><arg type="au" direction="out"/></method>
-            <method name="GetChildAtIndex"><arg type="i" direction="in"/><arg type="(so)" direction="out"/></method>
-            <method name="GetChildren"><arg type="a(so)" direction="out"/></method>
-            <method name="GetIndexInParent"><arg type="i" direction="out"/></method>
-            <method name="GetInterfaces"><arg type="as" direction="out"/></method>
-            <method name="GetAttributes"><arg type="a{ss}" direction="out"/></method>
-            <method name="GetApplication"><arg type="(so)" direction="out"/></method>
-          </interface>
-          <interface name="org.a11y.atspi.Application">
-            <property name="ToolkitName" type="s" access="read"/>
-            <property name="Version" type="s" access="read"/>
-            <property name="AtspiVersion" type="s" access="read"/>
-            <property name="Id" type="i" access="read"/>
-          </interface>
-          <interface name="org.a11y.atspi.Component">
-            <method name="GetExtents"><arg type="u" direction="in"/><arg type="(iiii)" direction="out"/></method>
-            <method name="GetPosition"><arg type="u" direction="in"/><arg type="i" direction="out"/><arg type="i" direction="out"/></method>
-            <method name="GetSize"><arg type="i" direction="out"/><arg type="i" direction="out"/></method>
-            <method name="Contains"><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="in"/><arg type="b" direction="out"/></method>
-            <method name="GrabFocus"><arg type="b" direction="out"/></method>
-            <method name="ScrollTo"><arg type="u" direction="in"/><arg type="b" direction="out"/></method>
-          </interface>
-          <interface name="org.a11y.atspi.Action">
-            <property name="NActions" type="i" access="read"/>
-            <method name="GetName"><arg type="i" direction="in"/><arg type="s" direction="out"/></method>
-            <method name="GetDescription"><arg type="i" direction="in"/><arg type="s" direction="out"/></method>
-            <method name="GetKeyBinding"><arg type="i" direction="in"/><arg type="s" direction="out"/></method>
-            <method name="GetActions"><arg type="a(sss)" direction="out"/></method>
-            <method name="DoAction"><arg type="i" direction="in"/><arg type="b" direction="out"/></method>
-          </interface>
-          <interface name="org.a11y.atspi.Value">
-            <property name="CurrentValue" type="d" access="read"/>
-            <property name="MinimumValue" type="d" access="read"/>
-            <property name="MaximumValue" type="d" access="read"/>
-            <property name="MinimumIncrement" type="d" access="read"/>
-          </interface>
-          <interface name="org.a11y.atspi.Text">
-            <property name="CharacterCount" type="i" access="read"/>
-            <property name="CaretOffset" type="i" access="read"/>
-            <method name="GetText"><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="s" direction="out"/></method>
-            <method name="GetNSelections"><arg type="i" direction="out"/></method>
-            <method name="GetSelection"><arg type="i" direction="in"/><arg type="i" direction="out"/><arg type="i" direction="out"/></method>
-          </interface>
-          <interface name="org.a11y.atspi.EditableText">
-            <method name="SetTextContents"><arg type="s" direction="in"/><arg type="b" direction="out"/></method>
-          </interface>
-        </node>
-        """;
 }
