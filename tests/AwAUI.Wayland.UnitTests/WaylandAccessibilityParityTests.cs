@@ -219,6 +219,39 @@ public class WaylandAccessibilityParityTests
     }
 
     [Fact]
+    public void Text_boundary_queries_dispatch_to_the_shared_segmenter_with_code_point_offsets()
+    {
+        // "Hi \U0001F600 there. Bye\nnext"：\U0001F600 占两个 UTF-16 码元，但偏移按码位计
+        using var bridge = CreateBridge(scale: 1.0, fieldText: "Hi \U0001F600 there. Bye\nnext");
+        string fieldPath = PathOf("field");
+
+        (string, int, int) Query(string member, int offset, uint type)
+        {
+            var reply = bridge.HandleDBusCall(Call(fieldPath, LinuxAtSpiInterfaces.Text, member,
+                LinuxDBusValue.Int32(offset), LinuxDBusValue.UInt32(type)));
+            Assert.Equal("sii", LinuxDBusSignature.Of(reply.Body));
+            return (reply.Body[0].AsString(), reply.Body[1].AsInt32(), reply.Body[2].AsInt32());
+        }
+
+        Assert.Equal(("\U0001F600", 3, 4), Query("GetTextAtOffset", 3, LinuxAtSpiTextBoundary.Char));
+        Assert.Equal(("there. ", 5, 12), Query("GetTextAtOffset", 6, LinuxAtSpiTextBoundary.WordStart));
+        Assert.Equal(("Hi \U0001F600 ", 0, 5), Query("GetTextBeforeOffset", 6, LinuxAtSpiTextBoundary.WordStart));
+        Assert.Equal(("Bye\n", 12, 16), Query("GetTextAfterOffset", 6, LinuxAtSpiTextBoundary.WordStart));
+        Assert.Equal(("Hi \U0001F600 there. ", 0, 12), Query("GetTextAtOffset", 1, LinuxAtSpiTextBoundary.SentenceStart));
+        Assert.Equal(("next", 16, 20), Query("GetTextAfterOffset", 0, LinuxAtSpiTextBoundary.LineStart));
+        Assert.Equal(("there", 5, 10), Query("GetStringAtOffset", 10, LinuxAtSpiTextGranularity.Word));
+        Assert.Equal(("Hi \U0001F600 there. Bye", 0, 15), Query("GetStringAtOffset", 4, LinuxAtSpiTextGranularity.Line));
+        Assert.Equal(("", 0, 0), Query("GetTextAtOffset", 21, LinuxAtSpiTextBoundary.Char));
+
+        var ch = bridge.HandleDBusCall(Call(fieldPath, LinuxAtSpiInterfaces.Text, "GetCharacterAtOffset", LinuxDBusValue.Int32(3)));
+        Assert.Equal(0x1F600, ch.Body[0].AsInt32());
+        Assert.Equal(20, GetProperty(bridge, fieldPath, LinuxAtSpiInterfaces.Text, "CharacterCount").AsInt32());
+        var slice = bridge.HandleDBusCall(Call(fieldPath, LinuxAtSpiInterfaces.Text, "GetText",
+            LinuxDBusValue.Int32(3), LinuxDBusValue.Int32(5)));
+        Assert.Equal("\U0001F600 ", slice.Body[0].AsString());
+    }
+
+    [Fact]
     public void EditableText_edits_go_through_set_value()
     {
         using var bridge = CreateBridge(scale: 1.0);
@@ -242,14 +275,14 @@ public class WaylandAccessibilityParityTests
 
     // ---------------------------------------------------------------- helpers
 
-    static WaylandAccessibilityBridge CreateBridge(double scale)
+    static WaylandAccessibilityBridge CreateBridge(double scale, string fieldText = "Hello")
     {
         var bridge = new WaylandAccessibilityBridge(Bus, scaleProvider: () => scale, activateImmediately: true);
-        bridge.Update(Snapshot());
+        bridge.Update(Snapshot(fieldText));
         return bridge;
     }
 
-    static AccessibilitySnapshot Snapshot()
+    static AccessibilitySnapshot Snapshot(string fieldText = "Hello")
     {
         var root = new AccessibilityNodeSnapshot
         {
@@ -274,7 +307,7 @@ public class WaylandAccessibilityParityTests
             Bounds = new Rect(40, 30, 100, 20),
             LabelledBy = new[] { "label" },
             Actions = new[] { AccessibilityActionKind.SetValue, AccessibilityActionKind.Focus },
-            Text = new AccessibilityTextSnapshot { Value = "Hello", SelectionStart = 1, SelectionEnd = 3, SelectionFocus = 3 },
+            Text = new AccessibilityTextSnapshot { Value = fieldText, SelectionStart = 1, SelectionEnd = 3, SelectionFocus = 3 },
         };
         var slider = new AccessibilityNodeSnapshot
         {

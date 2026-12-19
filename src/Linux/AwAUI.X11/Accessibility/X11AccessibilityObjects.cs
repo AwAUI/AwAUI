@@ -339,8 +339,9 @@ internal sealed partial class X11AccessibilityBridge
 
     void HandleText(LinuxDBusMessage call, AccessibilityNodeSnapshot? node)
     {
-        string text = node?.Text?.Value ?? node?.Value ?? "";
-        int length = text.Length;
+        // 偏移一律按码位（AT-SPI 的“字符”），换算与分段都在 Shared/LinuxAtSpiText，与 Wayland 共用
+        string text = LinuxAtSpiMapping.TextValue(node);
+        int length = LinuxAtSpiText.Length(text);
         switch (call.Member)
         {
             case "GetText":
@@ -352,16 +353,16 @@ internal sealed partial class X11AccessibilityBridge
                 break;
             }
             case "GetTextAtOffset":
-            case "GetTextAfterOffset":
+                ReplyRange(call, LinuxAtSpiText.TextAtOffset(text, ArgInt(call, 0), ArgUInt(call, 1)));
+                break;
             case "GetTextBeforeOffset":
-                ArgInt(call, 0);
-                ArgUInt(call, 1);
-                SafeReply(call, LinuxDBusValue.String(text), LinuxDBusValue.Int32(0), LinuxDBusValue.Int32(length));
+                ReplyRange(call, LinuxAtSpiText.TextBeforeOffset(text, ArgInt(call, 0), ArgUInt(call, 1)));
+                break;
+            case "GetTextAfterOffset":
+                ReplyRange(call, LinuxAtSpiText.TextAfterOffset(text, ArgInt(call, 0), ArgUInt(call, 1)));
                 break;
             case "GetStringAtOffset":
-                ArgInt(call, 0);
-                ArgUInt(call, 1);
-                SafeReply(call, LinuxDBusValue.String(text), LinuxDBusValue.Int32(0), LinuxDBusValue.Int32(length));
+                ReplyRange(call, LinuxAtSpiText.StringAtOffset(text, ArgInt(call, 0), ArgUInt(call, 1)));
                 break;
             case "GetCharacterAtOffset":
             {
@@ -385,7 +386,7 @@ internal sealed partial class X11AccessibilityBridge
             {
                 int offset = ArgInt(call, 0);
                 uint coordType = ArgUInt(call, 1);
-                CharacterExtents(node, text, offset, offset + 1, coordType, out int x, out int y, out int w, out int h);
+                CharacterExtents(node, length, offset, offset + 1, coordType, out int x, out int y, out int w, out int h);
                 SafeReply(call, LinuxDBusValue.Int32(x), LinuxDBusValue.Int32(y),
                     LinuxDBusValue.Int32(w), LinuxDBusValue.Int32(h));
                 break;
@@ -395,7 +396,7 @@ internal sealed partial class X11AccessibilityBridge
                 int start = ArgInt(call, 0);
                 int end = ArgInt(call, 1);
                 uint coordType = ArgUInt(call, 2);
-                CharacterExtents(node, text, start, end, coordType, out int x, out int y, out int w, out int h);
+                CharacterExtents(node, length, start, end, coordType, out int x, out int y, out int w, out int h);
                 SafeReply(call, LinuxDBusValue.Int32(x), LinuxDBusValue.Int32(y),
                     LinuxDBusValue.Int32(w), LinuxDBusValue.Int32(h));
                 break;
@@ -433,10 +434,13 @@ internal sealed partial class X11AccessibilityBridge
         }
     }
 
-    void CharacterExtents(AccessibilityNodeSnapshot? node, string text, int start, int end, uint coordType,
+    void ReplyRange(LinuxDBusMessage call, LinuxAtSpiTextRange range) =>
+        SafeReply(call, LinuxDBusValue.String(range.Text), LinuxDBusValue.Int32(range.Start), LinuxDBusValue.Int32(range.End));
+
+    void CharacterExtents(AccessibilityNodeSnapshot? node, int textLength, int start, int end, uint coordType,
         out int x, out int y, out int width, out int height)
     {
-        var slice = LinuxAtSpiGeometry.TextRangeBounds(node?.Bounds ?? Rect.Empty, text.Length, start, end);
+        var slice = LinuxAtSpiGeometry.TextRangeBounds(node?.Bounds ?? Rect.Empty, textLength, start, end);
         LinuxAtSpiGeometry.ToExtents(slice, ParentBounds(node), unchecked((int)coordType),
             _window.Position, _window.RenderScale, out x, out y, out width, out height);
     }

@@ -628,59 +628,49 @@ internal static class LinuxAtSpiMapping
     /// <summary>可编辑文本或普通值。</summary>
     public static string TextValue(AccessibilityNodeSnapshot? node) => node?.Text?.Value ?? node?.Value ?? "";
 
+    // 以下 Text / EditableText 偏移都是码位（AT-SPI 的“字符”），快照里的 UTF-16 下标经 LinuxAtSpiText 换算。
+
+    /// <summary>Text.CharacterCount：文本的码位数。</summary>
+    public static int CharacterCount(AccessibilityNodeSnapshot? node) => LinuxAtSpiText.Length(TextValue(node));
+
     /// <summary>
-    /// Text.GetText 的切片：<paramref name="endOffset"/> 为 -1（或越界）表示到末尾；偏移按 UTF-16 码元，越界时收敛到文本范围。
+    /// Text.GetText 的切片：<paramref name="endOffset"/> 为 -1（或越界）表示到末尾；偏移按码位，越界时收敛到文本范围。
     /// </summary>
-    public static string SliceText(AccessibilityNodeSnapshot? node, int startOffset, int endOffset)
-    {
-        string value = TextValue(node);
-        if (value.Length == 0) return "";
-        int start = Math.Max(0, Math.Min(startOffset, value.Length));
-        int end = endOffset < 0 || endOffset > value.Length ? value.Length : endOffset;
-        return end <= start ? "" : value.Substring(start, end - start);
-    }
+    public static string SliceText(AccessibilityNodeSnapshot? node, int startOffset, int endOffset) =>
+        LinuxAtSpiText.Slice(TextValue(node), startOffset, endOffset);
 
-    /// <summary>Text.GetCharacterAtOffset：偏移处的 UTF-16 码元，越界为 -1。</summary>
-    public static int CharacterAt(string text, int offset) =>
-        offset >= 0 && offset < text.Length ? text[offset] : -1;
+    /// <summary>Text.GetCharacterAtOffset：码位偏移处的码位（代理对返回完整码位），越界为 -1。</summary>
+    public static int CharacterAt(string text, int offset) => LinuxAtSpiText.CharacterAt(text, offset);
 
-    /// <summary>选区起点（收敛到文本范围）；没有文本时为 0。</summary>
+    /// <summary>选区起点（码位，收敛到文本范围）；没有文本时为 0。</summary>
     public static int SelectionStart(AccessibilityNodeSnapshot? node) =>
-        node?.Text is AccessibilityTextSnapshot text ? Math.Max(0, Math.Min(text.SelectionStart, text.Value.Length)) : 0;
+        node?.Text is AccessibilityTextSnapshot text ? LinuxAtSpiText.ToCodePoints(text.Value, text.SelectionStart) : 0;
 
-    /// <summary>选区终点（不小于起点、收敛到文本范围）；没有文本时为 0。</summary>
+    /// <summary>选区终点（码位，不小于起点、收敛到文本范围）；没有文本时为 0。</summary>
     public static int SelectionEnd(AccessibilityNodeSnapshot? node) =>
         node?.Text is AccessibilityTextSnapshot text
-            ? Math.Max(SelectionStart(node), Math.Min(text.SelectionEnd, text.Value.Length))
+            ? Math.Max(SelectionStart(node), LinuxAtSpiText.ToCodePoints(text.Value, text.SelectionEnd))
             : 0;
 
-    /// <summary>选区长度（UTF-16 码元）。</summary>
-    public static int SelectionLength(AccessibilityNodeSnapshot? node)
-    {
-        if (node?.Text is not AccessibilityTextSnapshot text) return 0;
-        return Math.Max(0, Math.Min(text.SelectionEnd, text.Value.Length)
-            - Math.Max(0, Math.Min(text.SelectionStart, text.Value.Length)));
-    }
+    /// <summary>选区长度（码位）。</summary>
+    public static int SelectionLength(AccessibilityNodeSnapshot? node) => SelectionEnd(node) - SelectionStart(node);
 
-    /// <summary>光标偏移（选区焦点端，收敛到文本范围）。</summary>
-    public static int CaretOffset(AccessibilityNodeSnapshot? node)
-    {
-        if (node?.Text is not AccessibilityTextSnapshot text) return 0;
-        return Math.Max(0, Math.Min(text.SelectionFocus, text.Value.Length));
-    }
+    /// <summary>光标偏移（码位；选区焦点端，收敛到文本范围）。</summary>
+    public static int CaretOffset(AccessibilityNodeSnapshot? node) =>
+        node?.Text is AccessibilityTextSnapshot text ? LinuxAtSpiText.ToCodePoints(text.Value, text.SelectionFocus) : 0;
 
-    /// <summary>EditableText.InsertText 之后的完整文本（偏移收敛到文本范围）。</summary>
+    /// <summary>EditableText.InsertText 之后的完整文本（码位偏移，收敛到文本范围）。</summary>
     public static string InsertText(string current, int offset, string inserted)
     {
-        int at = Math.Max(0, Math.Min(offset, current.Length));
+        int at = LinuxAtSpiText.ToUtf16(current, offset);
         return current.Substring(0, at) + inserted + current.Substring(at);
     }
 
-    /// <summary>EditableText.DeleteText 之后的完整文本（区间收敛到文本范围）。</summary>
+    /// <summary>EditableText.DeleteText 之后的完整文本（码位区间，收敛到文本范围）。</summary>
     public static string DeleteText(string current, int start, int end)
     {
-        int from = Math.Max(0, Math.Min(start, current.Length));
-        int to = Math.Max(from, Math.Min(end, current.Length));
+        int from = LinuxAtSpiText.ToUtf16(current, start);
+        int to = Math.Max(from, LinuxAtSpiText.ToUtf16(current, end));
         return current.Remove(from, to - from);
     }
 
@@ -829,7 +819,7 @@ internal static class LinuxAtSpiProperties
                 switch (property)
                 {
                     case "CaretOffset": value = LinuxDBusValue.Int32(LinuxAtSpiMapping.CaretOffset(node)); return true;
-                    case "CharacterCount": value = LinuxDBusValue.Int32(LinuxAtSpiMapping.TextValue(node).Length); return true;
+                    case "CharacterCount": value = LinuxDBusValue.Int32(LinuxAtSpiMapping.CharacterCount(node)); return true;
                 }
                 return false;
             default:
@@ -903,10 +893,11 @@ internal sealed record class LinuxAtSpiChildrenChangedEvent(string NodeId, strin
 internal sealed record class LinuxAtSpiPropertyChangedEvent(string NodeId, string Property, string Value)
     : LinuxAtSpiEvent(NodeId);
 
-/// <summary>文本插入（<see cref="Inserted"/> 为 true）或删除：从 <see cref="Index"/>（UTF-16 偏移）起的 <see cref="Text"/>。</summary>
+/// <summary>文本插入（<see cref="Inserted"/> 为 true）或删除：从 <see cref="Index"/>（码位偏移，与 Text 接口一致）起的 <see cref="Text"/>。</summary>
 internal sealed record class LinuxAtSpiTextChangedEvent(string NodeId, bool Inserted, int Index, string Text)
     : LinuxAtSpiEvent(NodeId);
 
+/// <summary>光标移动到 <see cref="Index"/>（码位偏移）。</summary>
 internal sealed record class LinuxAtSpiTextCaretMovedEvent(string NodeId, int Index)
     : LinuxAtSpiEvent(NodeId);
 
@@ -1054,6 +1045,7 @@ internal static class LinuxAtSpiDiff
 
     /// <summary>
     /// 新旧文本之间被替换的一段：去掉公共前缀与公共后缀（两者不重叠），且不在代理对中间切开。
+    /// <c>Start</c> 是码位偏移（AT-SPI 事件的 detail1）；被替换的文本本身是原样的 UTF-16 字符串。
     /// </summary>
     internal static (int Start, string Removed, string Inserted) TextEdit(string oldText, string newText)
     {
@@ -1069,13 +1061,13 @@ internal static class LinuxAtSpiDiff
         // 公共后缀以低代理开头：两边的高代理不同，同理把它划进改动
         if (suffix > 0 && char.IsLowSurrogate(oldText[oldText.Length - suffix])) suffix--;
 
-        return (prefix,
+        return (LinuxAtSpiText.ToCodePoints(oldText, prefix),
             oldText.Substring(prefix, oldText.Length - suffix - prefix),
             newText.Substring(prefix, newText.Length - suffix - prefix));
     }
 
     static int CaretOffset(AccessibilityTextSnapshot? text) =>
-        text is null ? 0 : Math.Max(0, Math.Min(text.SelectionFocus, text.Value.Length));
+        text is null ? 0 : LinuxAtSpiText.ToCodePoints(text.Value, text.SelectionFocus);
 
     static int IndexOf(IReadOnlyList<string>? ids, string id)
     {
@@ -1088,7 +1080,8 @@ internal static class LinuxAtSpiDiff
 
 /// <summary>
 /// 差分事件 → AT-SPI 事件信号（纯函数）。信号体 <c>siiva{sv}</c> 依次为：minor（如状态名、<c>add</c>）、
-/// detail1、detail2、any_data、属性字典；与 at-spi2-atk 一致，状态值、子项索引、文本 / 光标偏移都放在 detail1。
+/// detail1、detail2、any_data、属性字典；与 at-spi2-atk 一致，状态值、子项索引、文本 / 光标偏移都放在 detail1，
+/// 文本改动的长度放在 detail2（偏移与长度都按码位计）。
 /// </summary>
 internal static class LinuxAtSpiSignals
 {
@@ -1110,7 +1103,7 @@ internal static class LinuxAtSpiSignals
             LinuxAtSpiPropertyChangedEvent prop => Object(path, "PropertyChange", prop.Property, 0, 0,
                 LinuxDBusValue.Variant(LinuxDBusValue.String(prop.Value))),
             LinuxAtSpiTextChangedEvent text => Object(path, "TextChanged", text.Inserted ? "insert" : "delete",
-                text.Index, text.Text.Length, LinuxDBusValue.Variant(LinuxDBusValue.String(text.Text))),
+                text.Index, LinuxAtSpiText.Length(text.Text), LinuxDBusValue.Variant(LinuxDBusValue.String(text.Text))),
             LinuxAtSpiTextCaretMovedEvent caret => Object(path, "TextCaretMoved", "", caret.Index, 0,
                 LinuxDBusValue.Variant(LinuxDBusValue.Int32(0))),
             LinuxAtSpiAnnouncementEvent announce => Object(path, "Announcement",
