@@ -2,7 +2,9 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
-## [未发布]
+## [0.3.0-preview.1] - 2026-12-19
+
+0.3 的第一个预览版。主线是简化上手：应用构建器默认零配置，每个平台一个入口包，平台能力统一收到 `Platform` 一个入口下，DevTools 覆盖到浏览器与移动端。旧入口仍可使用，但已标记 `[Obsolete]`，迁移方式见下文。预览期间 API 仍可能调整。
 
 ### 新特性
 
@@ -28,6 +30,10 @@
   - 带 DevTools 的项目模板只在 Debug 构建引用 `AwAUI.DevTools`（`#if DEBUG` 包住 `UseDevToolsPanel()`），Release 构建与 `dotnet publish` 输出里没有 DevTools 程序集。
 - **打包（#121）**：`AwAUI.Media.Desktop` 与 `AwAUI.WebView.Desktop` 不再在构建时绑定 OS，改为运行时选择后端；Android 与 iOS 的 Media / WebView 包加入发布流程。
 - **示例**：新增 `samples/MobileServices`（iOS / Android 平台服务验收页：消息框、分享、剪贴板、触觉反馈、打开链接）与 `samples/_tools/RemoteDevTools`。
+- **Wayland 桌面分层窗口与 Vulkan 呈现（#114）**：可选的 layer-shell 角色与输出选择、背景区域与按帧节奏提交、合并表面状态、复用已释放的共享内存缓冲；Linux 组合根可选 Vulkan，RHI 跟踪表面生命周期、损伤区域与呈现完成，处理交换链退役与设备丢失；窗口可声明原生输入区域（GTK / X11 同步）。
+- **原生 Wayland 窗口内嵌 WPE WebKit（#116）**：Wayland 上的 WebView 改用 WPE WebKit（GTK 与 X11 仍用 WebKitGTK），支持临时会话、脚本消息、文件输入、快照与按刷新率呈现；新增 Linux WebView 冒烟测试。
+- **CSS `cursor: move`（#115）**：映射到各平台原生的移动光标（Win32 `IDC_SIZEALL`、X11 `XC_fleur`、macOS HIServices move 光标、浏览器 `move`、HarmonyOS `PointerStyle.MOVE`），之前会回退为箭头。
+- **`.awaui` 语义高亮**：语言服务器为标记、内嵌 C# 与 CSS 提供更完整的语义着色。
 
 ### 行为变更
 
@@ -35,6 +41,25 @@
 - 所有入口包在 Debug 以外的配置中默认 `AwAUI.Diagnostics.Enabled=false`：DevTools、Agent 与 `UseDevToolsPanel()` 直接跳过，NativeAOT 会裁掉面板。之前浏览器与移动端的 Release 构建仍保留诊断。需要时用 `-p:AwAUIDiagnostics=true` 保留。
 - Linux AT-SPI 的文本偏移改为 Unicode 码点（AT-SPI 规范的约定），影响 Text、EditableText 接口与 `text-changed`、`text-caret-moved` 事件；之前为 UTF-16 码元。文本变更改为发送 `text-changed:insert` / `delete`，X11 的 `Text.GetText(start, -1)` 返回到末尾的文本。
 - GTK 后端定位为嵌入宿主（在 Wayland 上承载 WebKitGTK 等 GTK 原生控件），不作为第三个通用 Linux 后端。
+
+### 修复与改进
+
+- **Linux 系统文件选择器（#113）**：Wayland、GTK 与 X11 优先使用带父窗口的 desktop portal，区分“取消”与“服务不可用”，对话框随所属窗口关闭，必要时退回桌面辅助程序。
+- **单实例转发**：Windows 上主实例的命名管道改为在 `TryAcquire` 返回前同步创建；之前线程池繁忙时紧接着启动的第二实例可能连不上，参数丢失。
+- **NetWasm 构建恢复（#120）**：补上 NetWasm 桥缺失的 `SetColorScheme` / `SetThemeColor` / `WindowControlsOverlay`；NetWasm 示例只在 `dotnet publish` 时使用 O2，Release 构建不再耗时 25 分钟以上。
+- **GLES**：`GlesFormats.Blend` 对设备不支持的 `Max` 与 `LcdDualSource` 混合状态明确抛出 `NotSupportedException`（渲染器不会请求它们）。
+- **Linux 拖放与剪贴板的 `text/uri-list`**：编解码不再依赖宿主 OS 的路径规则。
+- **Windows 系统字体目录**：只有真正的 `%WINDIR%\Fonts` 走注册表快速路径，之前任何名为 `Fonts` 的目录都会被当作系统字体目录。
+- **热重载**：语言服务器的回退项目上下文补上 BCL 引用（之前热补丁编译报 CS0246）；热重载中的内联 SVG 图像恢复显示。
+- **IDE 插件**：VS Code、Rider 与 Visual Studio 改为设置 `AWAUI_HOTRELOAD`。
+- **示例**：`WebViewDemo` 不再以不同的全局属性重复构建引用树（Windows 上并行构建会争用同一输出文件）。
+
+### 测试与 CI
+
+- CI 重新跑通三个 OS 的完整测试；修复多处只在繁忙 runner 上出现的不稳定测试（并行测试共享的全局状态、计时精度与时间上限、一次性分配尖峰、CRLF 检出），均按原因修复，没有加重试。
+- CI 测试步骤加 `--blame-hang-timeout 20m`：测试挂起时报出测试名并失败，不再等满作业 6 小时上限。
+- GPU 一致性测试的输出按目标框架分目录（`tests/TestFiles/Output/Gpu/net10`、`net11`）。
+- 新增 Linux 运行时检查 `build/linux-runtime/run.sh`（Docker：AT-SPI 注册表、Xvfb、无头 sway、Orca 与托盘 watcher）。
 
 ### 迁移（已标记 `[Obsolete]` 的 API）
 
