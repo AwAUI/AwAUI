@@ -2,7 +2,7 @@
 # 在容器里启动一个真实的桌面会话（KDE Plasma 或 GNOME Shell + AppIndicator 扩展，X11 或 Wayland），
 # 供 desktop_check.py 从进程外驱动：探针应用的托盘图标经真实面板显示，分享经真实 xdg-desktop-portal 打开真实邮件客户端。
 #
-#   desktop-session.sh start <kde|gnome> <x11|wayland> [thunderbird|evolution]
+#   desktop-session.sh start <kde|gnome> <x11|wayland> [thunderbird|evolution|kmail]
 #                                                        启动会话，环境写到 /tmp/session.env，然后返回
 #   desktop-session.sh stop                              结束会话里的所有进程
 #
@@ -13,6 +13,8 @@
 #
 # 邮件：Thunderbird（默认）或 Evolution 是 mailto 的默认处理程序（mimeapps.list）。Thunderbird 预置一个离线账户的配置文件，
 # 避免首次运行的账户向导挡住撰写窗口；Evolution 没有账户时也直接打开撰写窗口（发件人为空）。
+# KMail（Dockerfile.desktop-kmail 镜像）：Akonadi 改用 SQLite，预置一个只有地址的身份并标记为非首次启动（不弹账户向导），
+# Akonadi 由 KMail 启动时自己拉起（akonadi_control → akonadiserver）。
 # AT-SPI 总线打开（org.a11y.Status.IsEnabled），检查脚本可以经 AT-SPI 读撰写窗口的主题、正文与附件。
 set -u
 
@@ -25,12 +27,18 @@ H=1024
 stop_session() (
   [ -f "$ENV_FILE" ] && . "$ENV_FILE"
   # 按进程名（comm，至多 15 个字符）或锚定的完整路径匹配，不会误杀命令行里恰好提到这些名字的 shell
-  pkill thunderbird 2>/dev/null; pkill -x evolution 2>/dev/null; pkill AwAUI.Linux 2>/dev/null
+  pkill thunderbird 2>/dev/null; pkill -x evolution 2>/dev/null; pkill -x kmail 2>/dev/null; pkill AwAUI.Linux 2>/dev/null
+  pkill -f '^/usr/bin/akonadi' 2>/dev/null
   pkill -x plasmashell 2>/dev/null; pkill -x kwin_x11 2>/dev/null; pkill -x kwin_wayland 2>/dev/null
   pkill -x kded6 2>/dev/null; pkill -x gnome-shell 2>/dev/null
   pkill -f '^/usr/(lib/[^ ]*/)?libexec/xdg-desktop-portal' 2>/dev/null; pkill -f '^/usr/libexec/at-spi' 2>/dev/null
   pkill -x Xvfb 2>/dev/null; pkill -x Xwayland 2>/dev/null; pkill -x dbus-monitor 2>/dev/null
   [ -n "${DBUS_SESSION_BUS_PID:-}" ] && kill "$DBUS_SESSION_BUS_PID" 2>/dev/null
+  # 用户总线（AWAUI_USER_BUS=1）不随会话结束：重启它，像 dbus-launch 那样每个会话一条干净的总线。否则上一个会话结束时
+  # 正在进行的激活（例如邮件程序在被结束前请求的 portal）留在总线上，120 秒内同名服务的请求都超时
+  if [ "${AWAUI_USER_BUS:-}" = "1" ]; then
+    XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user restart dbus.service 2>/dev/null
+  fi
   sleep 1
   rm -f "$ENV_FILE" /tmp/.X*-lock /tmp/.X11-unix/X*
   exit 0
@@ -42,11 +50,23 @@ DESKTOP=$2
 SESSION=$3
 MAILER=${4:-thunderbird}
 # PROBE_BACKEND=gtk：探针改用 GTK 宿主后端，日志目录加 -gtk 后缀，与 X11 / Wayland 后端的结果分开
+# PROBE_BACKEND=gtk3：同样是 GTK 宿主后端，但只让探针进程用 GTK 3（见下面的 AWAUI_GTK3_MASK），日志目录加 -gtk3 后缀
 # DESKTOP_TAG：日志目录用的名字（例如 Fedora 镜像的 kde-fedora），默认同 DESKTOP
 PROBE_BACKEND=${PROBE_BACKEND:-}
 LOG=$OUT/${DESKTOP_TAG:-$DESKTOP}-$SESSION${PROBE_BACKEND:+-$PROBE_BACKEND}
 mkdir -p "$LOG"
 stop_session
+
+# GTK 宿主后端按 dlopen("libgtk-4.so.1") → dlopen("libgtk-3.so.0") 的顺序选版本（GtkNative.EnsureLoaded），没有环境变量可选。
+# 只对探针进程屏蔽 GTK 4：在一个目录里放一个名为 libgtk-4.so.1 的非 ELF 文件，探针以 LD_LIBRARY_PATH 指向它启动；
+# 动态链接器先在 LD_LIBRARY_PATH 里找到它，加载失败（file too short / invalid ELF header）后 dlopen 返回 NULL，不再找系统路径，
+# 探针于是加载 libgtk-3.so.0。桌面本身（GNOME Shell 48 依赖 GTK 4）不受影响。
+AWAUI_GTK3_MASK=
+if [ "$PROBE_BACKEND" = "gtk3" ]; then
+  AWAUI_GTK3_MASK=/opt/awaui-gtk3-only
+  mkdir -p "$AWAUI_GTK3_MASK"
+  echo "AwAUI runtime checks: hides GTK 4 from the probe so the GTK host backend loads GTK 3" >"$AWAUI_GTK3_MASK/libgtk-4.so.1"
+fi
 
 fail() { echo "SETUP FAIL ($DESKTOP/$SESSION): $*"; exit 1; }
 wait_for() { # wait_for <秒> <命令...>
@@ -56,8 +76,17 @@ wait_for() { # wait_for <秒> <命令...>
 }
 
 export HOME=/root
-export XDG_RUNTIME_DIR=/tmp/xdg-runtime
-rm -rf "$XDG_RUNTIME_DIR"; mkdir -p -m 0700 "$XDG_RUNTIME_DIR"
+# AWAUI_USER_BUS=1（snap-run.sh，容器以 systemd 为 PID 1）：用 user@0.service 的用户总线（/run/user/0/bus）作会话总线，
+# 运行时目录也用 /run/user/0。snap 沙箱有私有的 /tmp，看不到 /tmp 下的总线与 Wayland 套接字；snap run 经用户 systemd
+# 为应用建立 snap.*.scope，xdg-desktop-portal 据此把它识别为 snap 应用。总线由 systemd 管理，会话结束时不结束它
+if [ "${AWAUI_USER_BUS:-}" = "1" ]; then
+  export XDG_RUNTIME_DIR=/run/user/$(id -u)
+  [ -S "$XDG_RUNTIME_DIR/bus" ] || fail "no user bus at $XDG_RUNTIME_DIR/bus (systemctl start user@$(id -u).service)"
+  rm -f "$XDG_RUNTIME_DIR"/wayland-awaui*
+else
+  export XDG_RUNTIME_DIR=/tmp/xdg-runtime
+  rm -rf "$XDG_RUNTIME_DIR"; mkdir -p -m 0700 "$XDG_RUNTIME_DIR"
+fi
 export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share XDG_CACHE_HOME=$HOME/.cache
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 export NO_AT_BRIDGE=0
@@ -72,8 +101,17 @@ rm -rf /run/systemd/seats
 if [ ! -S /run/dbus/system_bus_socket ]; then
   mkdir -p /run/dbus && rm -f /run/dbus/pid && dbus-daemon --system --fork
 fi
-eval "$(dbus-launch --sh-syntax)"
-[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || fail "dbus-launch failed"
+if [ "${AWAUI_USER_BUS:-}" = "1" ]; then
+  export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+  unset DBUS_SESSION_BUS_PID
+else
+  eval "$(dbus-launch --sh-syntax)"
+  [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || fail "dbus-launch failed"
+fi
+# 把环境交给总线激活的服务；用户 systemd 管理的总线还要交给 systemd（它启动 portal 等服务）
+update_activation_env() {
+  if [ "${AWAUI_USER_BUS:-}" = "1" ]; then dbus-update-activation-environment --systemd --all; else dbus-update-activation-environment --all; fi
+}
 
 # ------------------------------------------------------------ Xvfb（X11 会话的显示 / 嵌套合成器的宿主）
 Xvfb :99 -screen 0 ${W}x${H}x24 -nolisten tcp +extension GLX +extension RANDR >"$LOG/xvfb.log" 2>&1 &
@@ -97,8 +135,27 @@ case "$MAILER" in
   thunderbird) MAILER_DESKTOP=thunderbird.desktop
                [ -f /usr/share/applications/$MAILER_DESKTOP ] || MAILER_DESKTOP=net.thunderbird.Thunderbird.desktop ;;
   evolution) MAILER_DESKTOP=org.gnome.Evolution.desktop ;;
+  kmail) MAILER_DESKTOP=org.kde.kmail2.desktop
+         [ -f /usr/share/applications/$MAILER_DESKTOP ] || fail "KMail is not installed (use Dockerfile.desktop-kmail)" ;;
   *) fail "unknown mail client $MAILER" ;;
 esac
+if [ "$MAILER" = "kmail" ]; then
+  rm -rf "$XDG_DATA_HOME/kmail2/autosave"  # 上一次会话里被结束的撰写窗口，KMail 启动时会恢复
+  mkdir -p "$XDG_CONFIG_HOME/akonadi"
+  printf '[%%General]\nDriver=QSQLITE\n' >"$XDG_CONFIG_HOME/akonadi/akonadiserverrc"
+  cat >"$XDG_CONFIG_HOME/emailidentities" <<'EOF'
+[General]
+Default Identity=1000
+
+[Identity #0]
+Email Address=awaui-probe@example.com
+Identity=AwAUI probe
+Name=AwAUI Probe
+uoid=1000
+EOF
+  # first-start=false：不弹账户向导；启动时不收信
+  printf '[General]\nfirst-start=false\ncheck-mail-on-start=false\n' >"$XDG_CONFIG_HOME/kmail2rc"
+fi
 # 直接写 mimeapps.list：KDE 下的 xdg-mime 需要 qtpaths（Qt 开发工具包），镜像里没有
 printf '[Default Applications]\nx-scheme-handler/mailto=%s\n' "$MAILER_DESKTOP" >"$XDG_CONFIG_HOME/mimeapps.list"
 TB=$HOME/.thunderbird
@@ -124,7 +181,7 @@ gdbus call --session -d org.a11y.Bus -o /org/a11y/bus -m org.freedesktop.DBus.Pr
 export GNOME_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
 # 合成器可能在启动时就经总线激活 xdg-desktop-portal：激活环境里先要有 XDG_CURRENT_DESKTOP，
 # 否则 portal 前端按“未知桌面”选后端，不导出 Email 接口（Wayland 会话里 DISPLAY 稍后再更新一次）
-dbus-update-activation-environment --all
+update_activation_env
 
 # Wayland 会话：客户端的 DISPLAY 换成嵌套合成器启动的 Xwayland（/tmp/.X11-unix 里除 X99 外新出现的套接字），
 # 再把环境交给总线激活的服务（portal 与它拉起的邮件程序）
@@ -135,7 +192,19 @@ use_nested_xwayland() {
     [ -n "$sock" ] && break; sleep 0.1
   done
   if [ -n "$sock" ]; then export DISPLAY=":${sock#X}"; else unset DISPLAY; echo "warning: no nested Xwayland display"; fi
-  dbus-update-activation-environment --all
+  update_activation_env
+  # 合成器启动时可能已经激活了 portal：它们保留激活时的环境（DISPLAY=Xvfb、没有 WAYLAND_DISPLAY），由它们启动的邮件程序
+  # 会显示在没有窗口管理器的 Xvfb 上而不是嵌套会话里。结束它们，下次调用时按更新后的环境重新激活。
+  # 先等激活全部完成（前端导出了 Email 接口，说明它激活的后端也已就绪）：经 systemd 激活时，总线在名字出现前一直等
+  # 这次激活（120 秒超时），前端或后端在激活中途被结束的话，这段时间里所有 portal 请求都超时
+  if pgrep -f '^/usr/(lib/[^ ]*/)?libexec/xdg-desktop-portal' >/dev/null; then
+    wait_for 60 portal_ready || echo "warning: xdg-desktop-portal did not finish starting"
+    pkill -f '^/usr/(lib/[^ ]*/)?libexec/xdg-desktop-portal' 2>/dev/null
+  fi
+}
+portal_ready() {
+  gdbus call --session --timeout 5 -d org.freedesktop.portal.Desktop -o /org/freedesktop/portal/desktop \
+    -m org.freedesktop.DBus.Properties.Get org.freedesktop.portal.Email version >/dev/null 2>&1
 }
 
 # ------------------------------------------------------------ 桌面
@@ -145,7 +214,7 @@ if [ "$DESKTOP" = "kde" ]; then
     # kwin_x11 只有 OpenGL 合成（llvmpipe）或不合成，没有 QPainter 后端
     export QT_QPA_PLATFORM=xcb
     unset WAYLAND_DISPLAY
-    dbus-update-activation-environment --all
+    update_activation_env
     kwin_x11 >"$LOG/kwin.log" 2>&1 &
     sleep 2
   else
@@ -170,7 +239,7 @@ else
   gsettings set org.gnome.desktop.interface toolkit-accessibility true
   if [ "$SESSION" = "x11" ]; then
     unset WAYLAND_DISPLAY
-    dbus-update-activation-environment --all
+    update_activation_env
     gnome-shell --x11 --replace >"$LOG/gnome-shell.log" 2>&1 &
   else
     # 嵌套 mutter：在 Xvfb 里开一个窗口作为显示器
@@ -194,6 +263,7 @@ portal_version() {
 }
 if [ "$DESKTOP" = "kde" ]; then PORTAL_BACKEND=xdg-desktop-portal-kde; else PORTAL_BACKEND=xdg-desktop-portal-gtk; fi
 echo "export AWAUI_PORTAL_BACKEND_VERSION='$(portal_version $PORTAL_BACKEND)'" >>"$ENV_FILE"
+echo "export AWAUI_MAILER_VERSION='$(portal_version $MAILER)'" >>"$ENV_FILE"
 # 带 AWAUI_ 前缀：xdg-email 会把环境变量 MAILER 当作邮件程序命令，绕过桌面的默认程序与它对 Thunderbird 的特殊处理
-echo "export AWAUI_DESKTOP='$DESKTOP' AWAUI_SESSION='$SESSION' AWAUI_MAILER='$MAILER' AWAUI_LOG='$LOG' AWAUI_PROBE_BACKEND='${PROBE_BACKEND:-$SESSION}'" >>"$ENV_FILE"
+echo "export AWAUI_DESKTOP='$DESKTOP' AWAUI_SESSION='$SESSION' AWAUI_MAILER='$MAILER' AWAUI_LOG='$LOG' AWAUI_PROBE_BACKEND='${PROBE_BACKEND:-$SESSION}' AWAUI_GTK3_MASK='$AWAUI_GTK3_MASK'" >>"$ENV_FILE"
 echo "session $DESKTOP/$SESSION up (env: $ENV_FILE)"

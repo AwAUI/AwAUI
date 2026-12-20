@@ -178,6 +178,32 @@ public class LinuxShareTests
     }
 
     [Fact]
+    public void Sandbox_staging_root_is_the_flatpak_cache_or_the_snap_user_common_directory()
+    {
+        static string? Root(bool flatpak, params (string Name, string Value)[] env) =>
+            LinuxShareService.SandboxStagingRoot(
+                name => env.FirstOrDefault(e => e.Name == name).Value,
+                path => flatpak && path == "/.flatpak-info");
+
+        // Flatpak：$XDG_CACHE_HOME（~/.var/app/<id>/cache），没有时 ~/.cache；即使同时有 $SNAP 也按 Flatpak 处理
+        Assert.Equal("/home/u/.var/app/io.x.App/cache",
+            Root(true, ("XDG_CACHE_HOME", "/home/u/.var/app/io.x.App/cache"), ("HOME", "/home/u"), ("SNAP", "/snap/x/1")));
+        Assert.Equal(Path.Combine("/home/u", ".cache"), Root(true, ("XDG_CACHE_HOME", "relative"), ("HOME", "/home/u")));
+        Assert.Null(Root(true));
+
+        // snap：$SNAP_USER_COMMON，没有时 $SNAP_USER_DATA；不用 $XDG_CACHE_HOME（宿主会话的 ~/.cache，严格约束下不可写）
+        Assert.Equal("/home/u/snap/app/common",
+            Root(false, ("SNAP", "/snap/app/x1"), ("SNAP_USER_COMMON", "/home/u/snap/app/common"),
+                ("SNAP_USER_DATA", "/home/u/snap/app/x1"), ("XDG_CACHE_HOME", "/home/u/.cache")));
+        Assert.Equal("/home/u/snap/app/x1", Root(false, ("SNAP", "/snap/app/x1"), ("SNAP_USER_DATA", "/home/u/snap/app/x1")));
+        Assert.Null(Root(false, ("SNAP", "/snap/app/x1")));
+
+        // 不在沙箱里（没有 /.flatpak-info，也没有绝对路径的 $SNAP）：不复制、不重试
+        Assert.Null(Root(false, ("XDG_CACHE_HOME", "/home/u/.cache"), ("HOME", "/home/u"), ("SNAP_USER_COMMON", "/home/u/snap/app/common")));
+        Assert.Null(Root(false, ("SNAP", "relative"), ("SNAP_USER_COMMON", "/home/u/snap/app/common")));
+    }
+
+    [Fact]
     public void Staged_attachments_keep_their_names_in_a_fresh_cache_directory_and_expire_after_a_day()
     {
         string root = Path.Combine(Path.GetTempPath(), "awaui-stage-" + Guid.NewGuid().ToString("N"));

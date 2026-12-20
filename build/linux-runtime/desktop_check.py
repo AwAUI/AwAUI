@@ -11,6 +11,7 @@
 """
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -27,10 +28,16 @@ DESKTOP = os.environ["AWAUI_DESKTOP"]
 SESSION = os.environ["AWAUI_SESSION"]
 MAILER = os.environ.get("AWAUI_MAILER", "thunderbird")
 LOG = os.environ["AWAUI_LOG"]
-# 探针的后端（desktop-session.sh 写入）：默认与会话类型相同（x11 / wayland），PROBE_BACKEND=gtk 启动的会话为 GTK 宿主后端
+# 探针的后端（desktop-session.sh 写入）：默认与会话类型相同（x11 / wayland），PROBE_BACKEND=gtk 启动的会话为 GTK 宿主后端，
+# gtk3 为只让探针进程用 GTK 3 的 GTK 宿主后端（AWAUI_GTK3_MASK 目录里的假 libgtk-4.so.1 经 LD_LIBRARY_PATH 屏蔽 GTK 4）
 BACKEND = os.environ.get("AWAUI_PROBE_BACKEND") or SESSION
+GTK3_MASK = os.environ.get("AWAUI_GTK3_MASK", "")
 # flatpak-run.sh：探针在 Flatpak 沙箱里运行（PROBE 指向 flatpak-probe.sh）
 FLATPAK = os.environ.get("AWAUI_FLATPAK") == "1"
+# snap-run.sh：探针在严格约束的 snap 里运行（PROBE 指向 /snap/bin/awaui-probe）。snap 看不到 /out，诊断日志写到
+# AWAUI_DIAG_DIR（快照的 $SNAP_USER_COMMON，宿主上是同一路径），检查结束后复制到日志目录
+SNAP = os.environ.get("AWAUI_SNAP") == "1"
+DIAG_DIR = os.environ.get("AWAUI_DIAG_DIR") or os.environ["AWAUI_LOG"]
 HOST = os.environ.get("HOST_DISPLAY", ":99")
 
 SUBJECT = "AwAUI share Grüße"
@@ -97,12 +104,28 @@ def find_red_icon():
     return (min(xs) + max(xs)) // 2, (min(ys) + max(ys)) // 2, max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
 
 
+def keep_diag(log_name):
+    """诊断日志不在日志目录里（snap）时复制过去。"""
+    src = os.path.join(DIAG_DIR, log_name + "-awaui.log")
+    if DIAG_DIR != LOG and os.path.exists(src):
+        shutil.copyfile(src, os.path.join(LOG, log_name + "-awaui.log"))
+
+
+def probe_backend_env():
+    """探针选后端的环境变量：AWAUI_LINUX_BACKEND（gtk3 也是 gtk），gtk3 另把 LD_LIBRARY_PATH 指向屏蔽 GTK 4 的目录。"""
+    env = {"AWAUI_LINUX_BACKEND": "gtk" if BACKEND == "gtk3" else BACKEND}
+    if BACKEND == "gtk3" and GTK3_MASK:
+        old = os.environ.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = GTK3_MASK + (":" + old if old else "")
+    return env
+
+
 def start_probe(extra_env, log_name):
-    diag = os.path.join(LOG, log_name + "-awaui.log")
+    diag = os.path.join(DIAG_DIR, log_name + "-awaui.log")
     # 诊断日志按追加写：先删掉上一次运行（例如换邮件程序前）的内容，检查只看本次的 [Share] 行
     if os.path.exists(diag):
         os.remove(diag)
-    env = dict(os.environ, AWAUI_LINUX_BACKEND=BACKEND, AWAUI_LINUX_LOG=diag)
+    env = dict(os.environ, AWAUI_LINUX_LOG=diag, **probe_backend_env())
     env.update(extra_env)
     out = open(os.path.join(LOG, log_name + ".log"), "w")
     proc = subprocess.Popen([PROBE, "--timeout", "900"], stdout=out, stderr=subprocess.STDOUT, env=env)
@@ -185,11 +208,14 @@ def run_tray():
     proc, log = start_probe({}, "app")
     try:
         c.check(log.wait_for("PROBE window-ready", 30, since_mark=False), "the probe opened its window")
-        if FLATPAK:
-            c.check(log.wait_for("sandbox=flatpak", 5, since_mark=False), "the probe runs inside the Flatpak sandbox",
+        if FLATPAK or SNAP:
+            c.check(log.wait_for("sandbox=" + ("flatpak" if FLATPAK else "snap"), 5, since_mark=False),
+                    "the probe runs inside the %s sandbox" % ("Flatpak" if FLATPAK else "snap"),
                     [l for l in log.text().splitlines() if l.startswith("PROBE platform")])
-        if BACKEND == "gtk":
-            c.check(log.wait_for("PROBE platform Linux GTK", 5, since_mark=False), "the probe runs on the GTK host backend",
+        if BACKEND in ("gtk", "gtk3"):
+            needle = "PROBE platform Linux GTK3" if BACKEND == "gtk3" else "PROBE platform Linux GTK"
+            c.check(log.wait_for(needle, 5, since_mark=False),
+                    "the probe runs on the GTK host backend" + (" with GTK 3" if BACKEND == "gtk3" else ""),
                     [l for l in log.text().splitlines() if l.startswith("PROBE platform")])
         c.check(log.wait_for("PROBE tray created type=LinuxSniTrayIcon", 5, since_mark=False),
                 "the probe created an SNI tray icon (watcher was present at startup)")
@@ -236,13 +262,15 @@ def run_tray():
     finally:
         proc.terminate()
         proc.wait(10)
+        keep_diag("app")
     c.finish()
 
 
 # ------------------------------------------------------------------------------------------------ share
 def compose_window(timeout):
-    """经 AT-SPI 找邮件程序的撰写窗口，返回 (窗口名, 节点列表[(role, name, text)])。"""
-    app_name = "thunderbird" if MAILER == "thunderbird" else "evolution"
+    """经 AT-SPI 找邮件程序的撰写窗口，返回 (窗口名, 节点列表[(role, name, text)])。
+    一般按标题里的主题找；KMail 26 起撰写窗口的标题是启动参数 -qwindowtitle 给的 "KMail"，改按主题输入框的内容找。"""
+    app_name = MAILER  # AT-SPI 应用名：thunderbird / evolution / kmail（Fedora 的 KMail 26 为 kmail2）
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         desk = Atspi.get_desktop(0)
@@ -257,6 +285,11 @@ def compose_window(timeout):
                     nodes = []
                     walk(win, nodes, 0)
                     return name, nodes
+                if MAILER == "kmail" and win is not None:
+                    nodes = []
+                    walk(win, nodes, 0)
+                    if any(role == "text" and n.startswith("Subject") and t == SUBJECT for role, n, t in nodes):
+                        return name, nodes
         time.sleep(1)
     return None, []
 
@@ -292,7 +325,14 @@ def run_share(no_portal):
                     "portal-kde" if DESKTOP == "kde" else "portal-gtk", os.environ.get("AWAUI_PORTAL_BACKEND_VERSION", "?")))
     subprocess.run(["pkill", "thunderbird"], check=False)
     subprocess.run(["pkill", "-x", "evolution"], check=False)
+    subprocess.run(["pkill", "-x", "kmail"], check=False)
     time.sleep(1)
+    for _ in range(50):  # KMail 退出前还要写 autosave
+        if subprocess.run(["pgrep", "-x", "kmail"], capture_output=True, check=False).returncode != 0:
+            break
+        time.sleep(0.2)
+    # KMail 被结束时把打开的撰写窗口存进 autosave，下次启动时恢复（同一主题、没有附件），检查会读到恢复的旧窗口：先清掉
+    subprocess.run(["sh", "-c", "rm -rf \"$HOME/.local/share/kmail2/autosave\""], check=False)
     name = "app-xdgemail" if no_portal else "app-portal"
     proc, log = start_probe({"AWAUI_NO_PORTAL": "1"} if no_portal else {}, name)
     try:
@@ -305,13 +345,14 @@ def run_share(no_portal):
         open_menu(icon)
         log.mark()
         choose_menu_item(4)  # Ping, Add item, Checked, (Disabled), Share mail
-        if FLATPAK:
-            c.check("sandbox=flatpak" in log.text(), "the probe runs inside the Flatpak sandbox")
+        if FLATPAK or SNAP:
+            c.check("sandbox=" + ("flatpak" if FLATPAK else "snap") in log.text(),
+                    "the probe runs inside the %s sandbox" % ("Flatpak" if FLATPAK else "snap"))
         c.check(log.wait_for("PROBE share supported=true", 5), "Platform.Share.IsSupported is true")
         c.check(log.wait_for("PROBE share result=", 30), "ShareAsync completed")
         result = log.text()[log.offset:].split("PROBE share result=")[-1].split()[0] if "PROBE share result=" in log.text() else "?"
-        diag = open(os.path.join(LOG, name + "-awaui.log"), encoding="utf-8", errors="replace").read() \
-            if os.path.exists(os.path.join(LOG, name + "-awaui.log")) else ""
+        diag_file = os.path.join(DIAG_DIR, name + "-awaui.log")
+        diag = open(diag_file, encoding="utf-8", errors="replace").read() if os.path.exists(diag_file) else ""
         used_portal = "Email portal v" in diag
         used_xdg = "Using xdg-email" in diag
         c.check(used_xdg if no_portal else used_portal, "the share went through " + route,
@@ -324,18 +365,45 @@ def run_share(no_portal):
                     "and exits 1, so ShareAsync returns %s" % result)
             c.finish()
 
+        if SNAP and no_portal and used_xdg and result == "False":
+            # 快照里的 /usr/bin/xdg-email 来自基础快照 core24，是 "exec snapctl user-open \"$@\"" 的垫片：
+            # 它不认 --subject / --body / --attach（只有单个 mailto: URI 能经 snapd 的 userd 打开），以 1 退出
+            c.known(False, "core24's xdg-email composed the mail",
+                    "the base snap's xdg-email is a 'snapctl user-open' shim that rejects xdg-email options and exits 1, "
+                    "so ShareAsync returns %s" % result)
+            c.finish()
+
         title, nodes = compose_window(40)
+        # 撰写窗口出现后邮件程序可能还在异步添加附件（KMail 先显示窗口，再逐个加入附件）：最多再等 10 秒，直到两个附件都出现
+        deadline = time.monotonic() + 10
+        while title is not None and time.monotonic() < deadline and not all(
+                any(a in t or a in n for _, n, t in nodes) for a in ATTACHMENTS):
+            time.sleep(1)
+            title, nodes = compose_window(5)
         screenshot("share-%s-%s" % ("xdgemail" if no_portal else "portal", MAILER))
-        c.check(title is not None, "%s opened a compose window titled with the subject" % MAILER, title)
+        c.check(title is not None, "%s opened a compose window %s" % (
+            MAILER, "with the subject" if MAILER == "kmail" else "titled with the subject"), title)
         texts = [t for _, _, t in nodes if t] + [n for _, n, _ in nodes if n]
         blob = "\n".join(texts)
         with open(os.path.join(LOG, "compose-%s-%s.txt" % ("xdgemail" if no_portal else "portal", MAILER)), "w") as f:
             for role, n, t in nodes:
                 if n or t:
                     f.write("[%s] %r %r\n" % (role, n, t))
+            if MAILER == "kmail":
+                # 记下 KMail 收到的 mailto: 命令行，区分是 portal / xdg-email 的编码问题还是 KMail 的解析问题
+                ps = subprocess.run(["pgrep", "-a", "kmail"], capture_output=True, text=True, check=False).stdout
+                f.write("\n# kmail command line\n" + ps)
         c.check(any(t == SUBJECT for _, _, t in nodes) or SUBJECT in blob, "the subject reached the compose window", SUBJECT)
-        c.check(all(line in blob for line in BODY_LINES), "the body (text + link on its own line) reached the compose window",
-                [line for line in BODY_LINES if line not in blob])
+        body_missing = [line for line in BODY_LINES if line not in blob]
+        link = BODY_LINES[-1]
+        if MAILER == "kmail" and body_missing == [link] and link.split("&")[0] in blob:
+            # 两条路线交给 KMail 的 mailto: 都正确编码了正文里的 & 与 =（%26 / %3D，见 compose 日志旁的 kmail 命令行），
+            # 但 KMail 先对整个 URI 做百分号解码再拆查询参数，正文里的 "&b=2" 被当成新参数，链接在 & 处截断
+            c.known(False, "the body (text + link on its own line) reached the compose window",
+                    "KMail %s percent-decodes the whole mailto: URI before splitting its query, so the link is cut at '&': %r"
+                    % (os.environ.get("AWAUI_MAILER_VERSION", "?"), link.split("&")[0]))
+        else:
+            c.check(not body_missing, "the body (text + link on its own line) reached the compose window", body_missing)
         missing = [a for a in ATTACHMENTS if a not in blob and a.replace(".", " .") not in blob]
         # Thunderbird 忽略 mailto: URI 里的附件参数（只认 -compose 的 attachment=）。两条路线会把附件放进 mailto:：
         # portal-gtk 总是这样启动邮件程序；KDE 上的 xdg-email 在没有 KDE 邮件配置（emaildefaults）时用 kde-open 打开 mailto:。
@@ -361,6 +429,7 @@ def run_share(no_portal):
     finally:
         proc.terminate()
         proc.wait(10)
+        keep_diag(name)
     c.finish()
 
 

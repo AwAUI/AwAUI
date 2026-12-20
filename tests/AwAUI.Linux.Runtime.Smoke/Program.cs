@@ -71,8 +71,10 @@ internal static class Program
         int exit = builder.Run(args, context =>
         {
             s_platform = context.Platform;
-            // Flatpak 沙箱里有 /.flatpak-info：检查脚本据此确认探针确实运行在沙箱里
-            Log("platform " + context.Platform.Name + (File.Exists("/.flatpak-info") ? " sandbox=flatpak" : ""));
+            // Flatpak 沙箱里有 /.flatpak-info，snap 里 snap run 设置 SNAP_NAME：检查脚本据此确认探针确实运行在沙箱里
+            string? snap = Environment.GetEnvironmentVariable("SNAP_NAME");
+            Log("platform " + context.Platform.Name
+                + (File.Exists("/.flatpak-info") ? " sandbox=flatpak" : !string.IsNullOrEmpty(snap) ? " sandbox=snap:" + snap : ""));
             CreateTray(context.Platform);
             return new ProbeView();
         });
