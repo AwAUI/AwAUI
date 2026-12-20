@@ -2,6 +2,13 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [Unreleased]
+
+### 修复与改进
+
+- **Linux 托盘在 Flatpak 沙箱里不显示**：沙箱没有 `--own-name` 权限时申请不到 `org.kde.StatusNotifierItem-<pid>-<n>`，之前仍以这个名字向 watcher 注册，面板找不到条目；现在改用连接的唯一名注册，只需要 `--talk-name=org.kde.StatusNotifierWatcher`。
+- **Linux 分享在 Flatpak 沙箱里带不出附件**：沙箱私有路径（例如 `/tmp`）下的附件 fd 被 Email portal 以 `InvalidArgument` 拒绝，之前改走沙箱里的 `xdg-email` 后同样失败，`ShareAsync` 返回 false；现在把附件复制到应用缓存目录（`~/.var/app/<应用 id>/cache/awaui-share/`）后再经 portal 发送一次。
+
 ## [0.3.0-preview.1] - 2026-12-19
 
 0.3 的第一个预览版。主线是简化上手：应用构建器默认零配置，每个平台一个入口包，平台能力统一收到 `Platform` 一个入口下，DevTools 覆盖到浏览器与移动端。旧入口仍可使用，但已标记 `[Obsolete]`，迁移方式见下文。预览期间 API 仍可能调整。
@@ -77,7 +84,7 @@
 
 ### 验证范围
 
-Linux AT-SPI 与托盘（SNI + DBusMenu）在 `build/linux-runtime/` 的 Docker 环境中验证（X11 与 Wayland）。真实桌面宿主在 Debian 13 容器里验证（`run.sh --desktop "kde gnome"`）：KDE Plasma 6.3 系统托盘与 GNOME Shell 48 + AppIndicator 扩展，各自的 X11 会话与嵌套 Wayland 会话，托盘图标显示、Activate、菜单标签 / 勾选 / 不可用状态与菜单项回调经真实输入检查；分享经 xdg-desktop-portal（-kde / -gtk）与 xdg-email 打开 Thunderbird 153 ESR 与 Evolution 3.56 的撰写窗口，核对主题、正文与附件。观察到的第三方限制：portal-gtk 与 KDE 上没有邮件配置的 xdg-email 经 `mailto:` 传附件，Thunderbird 会忽略；portal-kde 6.3 及更早版本在成功时回应“取消”，`ShareAsync` 返回 false。iOS 与 Android 的消息框、分享、剪贴板、触觉反馈与打开链接在模拟器上验证，Android 覆盖 API 24、26、28、29 与 35（arm64 Google APIs 模拟器，含经 `AwAUIFileProvider` 分享文件）。以下尚未在真实环境中运行验证：HarmonyOS 真机、真实硬件上的 KDE / GNOME 会话、Plasma 6.4 及以上的 portal-kde、GTK 宿主后端的托盘与分享、Flatpak / Snap 沙箱内的分享。
+Linux AT-SPI 与托盘（SNI + DBusMenu）在 `build/linux-runtime/` 的 Docker 环境中验证（X11 与 Wayland）。真实桌面宿主在容器里验证（`run.sh --desktop "kde gnome kde-fedora"`）：Debian 13 的 KDE Plasma 6.3 系统托盘与 GNOME Shell 48 + AppIndicator 扩展、Fedora 43 的 KDE Plasma 6.7，各自的 X11 会话与嵌套 Wayland 会话，X11、Wayland 与 GTK 宿主后端（`--probe-backend gtk`，GTK 4；Debian 的 KDE 上另测 GTK 3）的托盘图标显示、Activate、菜单标签 / 勾选 / 不可用状态与菜单项回调经真实输入检查；分享经 xdg-desktop-portal（-kde 6.3 / 6.7、-gtk）与 xdg-email 打开 Thunderbird（153 ESR / 158）与 Evolution（3.56 / 3.58）的撰写窗口，核对主题、正文与附件，portal-kde 6.7 在成功时回应 0，`ShareAsync` 返回 true。Flatpak 沙箱（`--flatpak`，org.freedesktop.Platform 26.08，不开放文件系统、不给 `--own-name`）里在上述三个桌面的 X11 与 Wayland 会话中验证托盘与经 Email portal 以 fd 传附件的分享，验证中发现并修复了托盘注册与附件被拒两个问题（见 Unreleased）。观察到的第三方限制：portal-gtk 与 KDE 上没有邮件配置的 xdg-email 经 `mailto:` 传附件，Thunderbird 会忽略；portal-kde 6.3 及更早版本在成功时回应“取消”，`ShareAsync` 返回 false；Flatpak 运行时自带的 `xdg-email`（flatpak-xdg-utils）拒绝非 ASCII 参数。iOS 与 Android 的消息框、分享、剪贴板、触觉反馈与打开链接在模拟器上验证，Android 覆盖 API 24、26、28、29 与 35（arm64 Google APIs 模拟器，含经 `AwAUIFileProvider` 分享文件）。以下尚未在真实环境中运行验证：HarmonyOS 真机、真实硬件上的 KDE / GNOME 会话、GNOME 上以 GTK 3 运行的 GTK 宿主后端、Snap 沙箱内的分享、KMail 等其他邮件客户端。
 
 ### 文档
 
