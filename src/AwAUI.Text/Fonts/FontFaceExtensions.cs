@@ -84,7 +84,7 @@ public static class FontFaceExtensions
         return face;
     }
 
-    /// <summary>读取 COLR v0 彩色字形的分层矢量列表。</summary>
+    /// <summary>读取 COLR v0 彩色字形的分层矢量列表（COLR v1 绘制图由渲染后端直接光栅化，不经过这里）。</summary>
     public static bool TryGetColorGlyphLayers(this FontFace face, ushort glyph, out IReadOnlyList<ColorGlyphLayer> layers, int paletteIndex = 0)
     {
         if (face is null) throw new ArgumentNullException(nameof(face));
@@ -135,9 +135,11 @@ public static class FontFaceExtensions
                 return new Rect(float.NaN, float.NaN, 0, 0);
 
             Rect gb;
-            bool hasBounds = otFace is not null && !variation.IsDefault
-                ? otFace.TryGetGlyphBounds(glyphs[i], variation, out gb)
-                : face.TryGetGlyphBounds(glyphs[i], out gb);
+            // COLR v1 彩色字形（如 Noto Color Emoji 的 COLRv1 版本）的基字形没有轮廓：用裁剪框 / 绘制图的范围
+            bool hasBounds = otFace is not null && otFace.TryGetColrV1Bounds(glyphs[i], variation, out gb)
+                || (otFace is not null && !variation.IsDefault
+                    ? otFace.TryGetGlyphBounds(glyphs[i], variation, out gb)
+                    : face.TryGetGlyphBounds(glyphs[i], out gb));
             if (!hasBounds || gb.Width <= 0 && gb.Height <= 0) continue;
 
             float l = gb.Left * scale;

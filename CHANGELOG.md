@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 新特性
+
+- **COLRv1 彩色字形**：支持 OpenType `COLR` v1 绘制图（BaseGlyphList、LayerList、ClipList 与全部 32 种绘制格式：纯色、线性 / 径向 / 扫掠渐变及其 pad / repeat / reflect 延伸、PaintGlyph、PaintColrGlyph、平移 / 缩放 / 旋转 / 错切 / 仿射变换与全部 28 种合成模式），Fedora 等发行版自带的 COLRv1 版 Noto Color Emoji 不再显示为空白。软件与 GPU 后端都能绘制：字形按设备字号与 1/4 像素子像素位置光栅化成预乘 RGBA 位图后缓存，再走已有的彩色位图路径，没有新增着色器。来源优先级为 COLRv1 → COLRv0 → 位图（sbix / CBDT）→ 轮廓；尊重 ClipBox、CPAL 调色板与前景色（调色板索引 0xFFFF 取文字颜色），只有引用前景色的字形才按文字颜色分别缓存。成环、过深或指数级展开的绘制图与损坏的偏移不会抛异常，绘制图无效时回退到下一个来源。可变字体的 Var* 格式目前按默认实例求值（字形轮廓本身仍按当前变体取）；插值与合成在 sRGB 空间进行（与 Skia、FreeType 一致）。COLR / CPAL 解析由文本栈与渲染器共用一份实现。
+
 ### 修复与改进
 
 - **Linux 托盘在 Flatpak 沙箱里不显示**：沙箱没有 `--own-name` 权限时申请不到 `org.kde.StatusNotifierItem-<pid>-<n>`，之前仍以这个名字向 watcher 注册，面板找不到条目；现在改用连接的唯一名注册，只需要 `--talk-name=org.kde.StatusNotifierWatcher`。

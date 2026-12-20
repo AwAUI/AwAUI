@@ -4,6 +4,7 @@ using System.IO;
 using System.Numerics;
 using System.Threading;
 using AwAUI.Graphics;
+using AwAUI.ColorFonts;
 using AwAUI.Graphics.Text;
 
 namespace AwAUI.Text.OpenType;
@@ -228,11 +229,11 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
 
     internal CpalTable? Cpal => Volatile.Read(ref _cpal) is { } v
         ? v as CpalTable
-        : Publish(ref _cpal, TryParse(OpenTypeTag.Cpal, CpalTable.Parse));
+        : Publish(ref _cpal, TryParse(OpenTypeTag.Cpal, CpalTable.TryParse));
 
     internal ColrTable? Colr => Volatile.Read(ref _colr) is { } v
         ? v as ColrTable
-        : Publish(ref _colr, TryParse(OpenTypeTag.Colr, ColrTable.Parse));
+        : Publish(ref _colr, TryParse(OpenTypeTag.Colr, ColrTable.TryParse));
 
     internal SbixTable? Sbix => Volatile.Read(ref _sbix) is { } v
         ? v as SbixTable
@@ -443,13 +444,39 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
     public bool TryGetColorGlyphLayers(ushort glyph, out IReadOnlyList<ColorGlyphLayer> layers, int paletteIndex = 0)
     {
         var colr = Colr;
-        if (colr is not null && colr.TryGetLayers(glyph, Cpal, paletteIndex, out var arr))
+        if (colr is not null && colr.TryGetV0LayerRange(glyph, out int first, out int count))
         {
+            var cpal = Cpal;
+            var arr = new ColorGlyphLayer[count];
+            for (int i = 0; i < count; i++)
+            {
+                colr.GetV0Layer(first + i, out ushort layerGid, out ushort palIdx);
+                Color? color = null;
+                if (palIdx != 0xFFFF && cpal is not null && cpal.TryGetColor(paletteIndex, palIdx, out var c))
+                    color = c;
+                arr[i] = new ColorGlyphLayer(layerGid, palIdx, color);
+            }
             layers = arr;
             return true;
         }
         layers = Array.Empty<ColorGlyphLayer>();
         return false;
+    }
+
+    /// <summary>
+    /// COLR v1 彩色字形的墨迹范围（设计单位、y 向下，与 <see cref="TryGetGlyphBounds(ushort, out Rect)"/> 一致）：ClipList 的裁剪框，
+    /// 没有裁剪框时为绘制图里各 PaintGlyph 轮廓（经变换）的并集。v1 字形的基字形通常没有轮廓，不能用轮廓包围盒。
+    /// </summary>
+    internal bool TryGetColrV1Bounds(ushort glyph, in FontVariation variation, out Rect bounds)
+    {
+        bounds = default;
+        if (Colr?.GetV1Glyph(glyph) is not { } g) return false;
+        if (g.ClipBox is { } b)
+        {
+            bounds = new Rect(b.XMin, -b.YMax, b.XMax - b.XMin, b.YMax - b.YMin);
+            return true;
+        }
+        return g.TryGetPaintBounds(this, variation, Matrix3x2.CreateScale(1, -1), out bounds, out _);
     }
 
     /// <summary>读取 sbix 或 CBDT/CBLC 位图彩色字形。</summary>

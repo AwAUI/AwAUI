@@ -7,4 +7,7 @@
     <!-- 字形绘制场景用真实字体整形（测试不受 Render → Text 的依赖规则约束） -->
     <ProjectReference Include="../../src/AwAUI.Text/AwAUI.Text.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/ColrV1TableBuilder.cs" Link="Shared/ColrV1TableBuilder.cs" />
+  </ItemGroup>
 </Project>

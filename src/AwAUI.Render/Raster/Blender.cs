@@ -53,7 +53,8 @@ internal static class Blender
         }
     }
 
-    static Vector4 Blend(Vector4 s, Vector4 d, BlendMode mode)
+    /// <summary>单个预乘像素的混合（全部 Porter-Duff、可分离与非可分离模式；COLR v1 的 PaintComposite 也用它）。</summary>
+    internal static Vector4 Blend(Vector4 s, Vector4 d, BlendMode mode)
     {
         switch (mode)
         {

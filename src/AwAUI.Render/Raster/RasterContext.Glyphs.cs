@@ -15,7 +15,7 @@ namespace AwAUI.Render.Raster;
 // 回退路径：旋转、错切、非均匀缩放、翻转、超大字号或掩码超出上限时，把字形轮廓变换到局部坐标后
 // 合并成一条路径直接填充（不缓存）。
 //
-// 彩色字形（COLR v0 / CPAL 分层矢量与 sbix / CBDT 位图）按层或位图绘制并复用掩码/位图缓存。
+// 彩色字形：COLR v1 绘制图光栅化为位图（ColrPaintRasterizer）、COLR v0 / CPAL 分层矢量按层、sbix / CBDT 按位图绘制，并复用掩码 / 位图缓存。
 internal sealed partial class RasterContext
 {
     /// <summary>入缓存的最大设备字号（px）。</summary>
@@ -252,6 +252,19 @@ internal sealed partial class RasterContext
 
             if (hasColorTables)
             {
+                // 优先级：COLR v1 → COLR v0 → 位图（sbix / CBDT）→ 轮廓
+                if (colorTables.IsColrV1Glyph(glyphs[i]))
+                {
+                    if (!GlyphRasterizer.IsCulled(plan, ix, iy, bounds)
+                        && colorTables.TryGetColrV1Bitmap(run.Face, run.Variation, glyphs[i], key.DeviceSize, key.SubpixelX,
+                            (plan.Style & GlyphStyle.SyntheticOblique) != 0, paint, out var v1, out var v1Rect) && v1 is not null)
+                    {
+                        DrawColrV1Bitmap(v1, v1Rect, ix, iy, plan, paint, aa);
+                        sink = null;
+                    }
+                    continue;
+                }
+
                 if (colorTables.TryGetColrLayers(glyphs[i], out var layers))
                 {
                     if (!GlyphRasterizer.IsCulled(plan, ix, iy, bounds))
@@ -313,6 +326,14 @@ internal sealed partial class RasterContext
         }
     }
 
+    /// <summary>COLR v1 字形的位图：设备像素对齐、1:1 最近邻绘制（位图被缩小时线性放大）；整体不透明度取纯色画刷的 alpha。</summary>
+    void DrawColrV1Bitmap(Bitmap bmp, Rect deviceRect, int ix, int iy, in GlyphRunPlan plan, in PaintData paint, bool aa)
+    {
+        float opacity = paint.IsSolid ? paint.Color.A : 1f;
+        if (opacity <= 0f) return;
+        DrawImage(ColorGlyphTables.ColrV1ImageCommand(bmp, deviceRect, ix, iy, plan, opacity), bmp, aa);
+    }
+
     void CompositeGlyphMask(GlyphMask mask, int left, int top, PixelRect bounds, FillSink sink)
     {
         int y0 = Math.Max(top, bounds.Y), y1 = Math.Min(top + mask.Height, bounds.Bottom);
@@ -346,7 +367,13 @@ internal sealed partial class RasterContext
         var glyphs = run.Glyphs;
         for (int i = 0; i < run.Count; i++)
         {
-            if (colorTables.TryGetColrLayers(glyphs[i], out var layers))
+            if (colorTables.IsColrV1Glyph(glyphs[i]))
+            {
+                if (colorTables.TryGetColrV1Bitmap(run.Face, run.Variation, glyphs[i], approxSize, 0, run.IsSyntheticOblique, paint, out var v1, out var v1Rect)
+                    && v1 is not null && ColorGlyphTables.ColrV1FallbackImageCommand(v1, v1Rect, run, origin, i, approxSize, paint, out var cmd))
+                    DrawImage(cmd, v1, aa);
+            }
+            else if (colorTables.TryGetColrLayers(glyphs[i], out var layers))
             {
                 foreach (var layer in layers)
                 {

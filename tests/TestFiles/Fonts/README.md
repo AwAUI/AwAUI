@@ -1,6 +1,6 @@
 # 测试字体
 
-文本栈（`tests/AwAUI.Text.UnitTests`）使用的字体。全部为 SIL Open Font License 1.1，许可证文本与字体放在一起。
+文本栈（`tests/AwAUI.Text.UnitTests`）使用的字体。下表两款为 SIL Open Font License 1.1，许可证文本与字体放在一起；COLRv1 彩色字体见后文。
 字体文件按原样提交，不做任何修改（OFL 允许再分发；修改后须改名，因此这里只用原版）。
 
 | 文件 | 来源（固定到提交） | 许可证 | SHA-256 | 用途 |
@@ -9,6 +9,18 @@
 | `NotoSans-Regular.ttf` | https://raw.githubusercontent.com/notofonts/notofonts.github.io/28b15b4b43b7bed62b5cf6e6b0b5ff5846270535/fonts/NotoSans/unhinted/ttf/NotoSans-Regular.ttf | `NotoSans-OFL.txt`（https://raw.githubusercontent.com/notofonts/latin-greek-cyrillic/4bc63d7ebca1faed49c6c685f380ba0abc2c1941/OFL.txt） | `f3961a9cde016d41a4879aecda1474d3a36d6bf54fa0e4643de029cc2248b0e8` | 静态实例（unhinted）；3884 个字形，1621 个复合字形，cmap 格式 4 + 12，OS/2 v4，upem 1000 |
 
 两者都是 `glyf` 轮廓（非 CFF）。
+
+## COLRv1 彩色字体
+
+来自 googlefonts/color-fonts（固定到提交 `e830e042b0e93fd5b0197a7fe9f0398f6d87f467`，路径 `fonts/<文件名>`），Apache License 2.0，
+许可证文本为 `ColorFonts-Apache-2.0.txt`（同一提交的 `LICENSE`）。按原样提交。用于 `ColrV1Tests`（解析）与黄金图像
+`glyphs-colrv1` / `glyphs-colrv1-emoji`（软件后端与 GPU 一致性）。
+
+| 文件 | SHA-256 | 用途 |
+|---|---|---|
+| `test_glyphs-glyf_colr_1.ttf` | `8aa611b1ca97044ac6f13dc982fde29256612f0a5acc6ef47ca541a7a5b99b28` | 21 KB；COLRv1 规范测试字形（每种绘制格式、延伸模式、28 种合成模式、ClipBox、PaintColrGlyph、前景色、成环），静态格式 |
+| `test_glyphs-glyf_colr_1_variable.ttf` | `ad575a09d6748aebcb3b90ffd384c64d5c64b5fd9927967e7cd7cc0d70c98d34` | 53 KB；同一组字形的 Var* 格式版本（默认实例与静态版一致） |
+| `noto_handwriting-glyf_colr_1.ttf` | `a9067375e2d48a7a085311291d6931fbdae6f461ee8ed1db930f417c7ea727a4` | 5 KB；Noto Color Emoji 的 ✍（U+270D）COLRv1 版，代替 10 MB 以上的完整 Noto Color Emoji |
 
 ## 自制测试字体（AwATest-*）
 

@@ -6,6 +6,10 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <!-- COLR（v0 + v1 绘制图）与 CPAL 的唯一解析实现：Text 与 Render 互不引用，链接同一份源文件 -->
+    <Compile Include="$(RepoRoot)src/Shared/OpenType/ColrTables.cs" Link="Shared/OpenType/ColrTables.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../AwAUI.Graphics/AwAUI.Graphics.csproj" />
     <ProjectReference Include="../AwAUI.Unicode/AwAUI.Unicode.csproj" />
   </ItemGroup>
