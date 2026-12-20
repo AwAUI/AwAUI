@@ -31,6 +31,28 @@ public class LinuxSniTrayIconTests
         Assert.Empty(empty.Items);
     }
 
+    [Theory]
+    [InlineData(1u, "org.kde.StatusNotifierItem-2-1")] // 成为主所有者
+    [InlineData(4u, "org.kde.StatusNotifierItem-2-1")] // 已是所有者
+    [InlineData(0u, ":1.42")] // 总线代理拒绝（Flatpak 沙箱没有 --own-name）：RequestName 答复错误
+    [InlineData(2u, ":1.42")] // 名字已被占用，排队等待
+    [InlineData(3u, ":1.42")]
+    public void Tray_registers_the_unique_name_when_it_cannot_own_the_well_known_name(uint requestNameReply, string expected)
+    {
+        Assert.Equal(expected, LinuxSniConstants.RegistrationName(requestNameReply, "org.kde.StatusNotifierItem-2-1", ":1.42"));
+        // 没有唯一名（未完成 Hello）时只能用 well-known 名字
+        Assert.Equal("org.kde.StatusNotifierItem-2-1", LinuxSniConstants.RegistrationName(requestNameReply, "org.kde.StatusNotifierItem-2-1", null));
+    }
+
+    [Fact]
+    public void Tray_without_a_bus_registers_its_well_known_name()
+    {
+        using var provider = new LinuxSniTrayIconProvider(dispatcher: null, connectToBus: false);
+        var icon = (LinuxSniTrayIcon)provider.Create();
+        Assert.StartsWith("org.kde.StatusNotifierItem-", icon.ServiceName, StringComparison.Ordinal);
+        Assert.Equal(icon.ServiceName, icon.RegistrationName);
+    }
+
     static LinuxDBusMessage MenuCall(LinuxSniTrayIcon icon, string member, params LinuxDBusValue[] body) =>
         icon.HandleDBusCall(LinuxDBusMessage.MethodCall(
             icon.ServiceName, LinuxSniConstants.MenuObjectPath, LinuxSniConstants.DBusMenuInterface, member, body));
