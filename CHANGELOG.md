@@ -11,6 +11,7 @@
 ### 修复与改进
 
 - **Linux 托盘在 Flatpak 沙箱里不显示**：沙箱没有 `--own-name` 权限时申请不到 `org.kde.StatusNotifierItem-<pid>-<n>`，之前仍以这个名字向 watcher 注册，面板找不到条目；现在改用连接的唯一名注册，只需要 `--talk-name=org.kde.StatusNotifierWatcher`。
+- **Linux 分享在 Snap 沙箱里带不出附件**：snap 的 `/tmp` 是私有的，临时目录下的附件 fd 被 Email portal 以 `InvalidArgument` 拒绝（"Invalid attachment fd passed: stat /tmp/…: No such file or directory"）；之前只有 Flatpak 会复制后重试，snap 里改走基础快照里的 `xdg-email`（`snapctl user-open` 的垫片，不认 `--subject` 等选项）同样失败，`ShareAsync` 返回 false。现在 snap 里（有 `$SNAP`）把附件复制到 `$SNAP_USER_COMMON/awaui-share/`（`~/snap/<快照名>/common`，沙箱内外路径相同）后再经 portal 发送一次。
 - **Linux 分享在 Flatpak 沙箱里带不出附件**：沙箱私有路径（例如 `/tmp`）下的附件 fd 被 Email portal 以 `InvalidArgument` 拒绝，之前改走沙箱里的 `xdg-email` 后同样失败，`ShareAsync` 返回 false；现在把附件复制到应用缓存目录（`~/.var/app/<应用 id>/cache/awaui-share/`）后再经 portal 发送一次。
 
 ## [0.3.0-preview.1] - 2026-12-19

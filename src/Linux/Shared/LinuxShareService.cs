@@ -20,8 +20,8 @@ namespace AwAUI.Linux.Shared;
 /// <item>两者都没有时 <see cref="IsSupported"/> 为 false。</item>
 /// </list>
 /// portal 已接受的请求（包括用户取消）不再回退到 xdg-email，避免弹出第二个撰写窗口。
-/// Flatpak 沙箱里 portal 无法在宿主上找到应用私有路径（例如沙箱的 <c>/tmp</c>）下的附件，以 InvalidArgument 拒绝请求：
-/// 这时把附件复制到应用缓存目录（<c>$XDG_CACHE_HOME</c>，即宿主上同一路径的 <c>~/.var/app/&lt;id&gt;/cache</c>）的
+/// Flatpak 与 snap 沙箱里 portal 无法在宿主上找到应用私有路径（例如沙箱的 <c>/tmp</c>）下的附件，以 InvalidArgument 拒绝请求：
+/// 这时把附件复制到沙箱与宿主路径相同、应用可写的目录（见 <see cref="SandboxStagingRoot"/>）的
 /// <c>awaui-share/</c> 下再试一次；副本留给邮件程序读取，超过一天的在下次复制时清理。
 /// <see cref="ShareAsync"/> 仅在 portal 响应 0 或 xdg-email 退出码 0 时返回 true；xdg-email 只表示邮件程序已启动，无法得知是否真的发送。
 /// </summary>
@@ -127,8 +127,9 @@ internal sealed class LinuxShareService : IShareService, IDisposable
         {
             var (portal, rejected) = await TryPortalAsync(content, xdgEmail is not null).ConfigureAwait(false);
             if (portal is { } result) return result;
-            // 沙箱里 portal 由 fd 反查不到宿主上的文件：复制到宿主可见的应用缓存目录后重试一次
-            if (rejected && IsFlatpakSandbox() && StageAttachments(content, CacheRoot(), DateTime.UtcNow) is { } staged)
+            // 沙箱（Flatpak / snap）里 portal 由 fd 反查不到宿主上的文件：复制到沙箱内外路径相同的目录后重试一次
+            if (rejected && SandboxStagingRoot(Environment.GetEnvironmentVariable, FileExists) is { } root
+                && StageAttachments(content, root, DateTime.UtcNow) is { } staged)
             {
                 (portal, _) = await TryPortalAsync(staged, xdgEmail is not null).ConfigureAwait(false);
                 if (portal is { } retried) return retried;
@@ -255,21 +256,35 @@ internal sealed class LinuxShareService : IShareService, IDisposable
         }
     }
 
-    /// <summary>运行在 Flatpak 沙箱里（沙箱根目录有 <c>/.flatpak-info</c>）。</summary>
-    static bool IsFlatpakSandbox()
+    /// <summary>
+    /// 沙箱里重试 portal 时放附件副本的根目录：沙箱内外路径相同、应用可写、宿主上的邮件程序能读。不在沙箱里时为 null（不重试）。
+    /// <list type="bullet">
+    /// <item>Flatpak（沙箱根目录有 <c>/.flatpak-info</c>）：应用缓存目录 <c>$XDG_CACHE_HOME</c>（Flatpak 设为 <c>~/.var/app/&lt;id&gt;/cache</c>），
+    /// 没有时为 <c>~/.cache</c>；</item>
+    /// <item>snap（<c>snap run</c> 设置 <c>$SNAP</c>）：<c>$SNAP_USER_COMMON</c>（<c>~/snap/&lt;名字&gt;/common</c>），没有时为
+    /// <c>$SNAP_USER_DATA</c>。snap 的 <c>/tmp</c> 是私有的，严格约束下也不能写 <c>~/.cache</c> 这类隐藏目录。</item>
+    /// </list>
+    /// </summary>
+    internal static string? SandboxStagingRoot(Func<string, string?> getEnvironment, Func<string, bool> fileExists)
     {
-        try { return File.Exists("/.flatpak-info"); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        if (fileExists("/.flatpak-info"))
+        {
+            string? cache = getEnvironment("XDG_CACHE_HOME");
+            if (IsAbsolute(cache)) return cache;
+            string? home = getEnvironment("HOME");
+            return IsAbsolute(home) ? Path.Combine(home!, ".cache") : null;
+        }
+        if (IsAbsolute(getEnvironment("SNAP")))
+        {
+            string? common = getEnvironment("SNAP_USER_COMMON");
+            if (IsAbsolute(common)) return common;
+            string? data = getEnvironment("SNAP_USER_DATA");
+            return IsAbsolute(data) ? data : null;
+        }
+        return null;
     }
 
-    /// <summary>应用缓存目录：<c>$XDG_CACHE_HOME</c>（Flatpak 设为 <c>~/.var/app/&lt;id&gt;/cache</c>），没有时为 <c>~/.cache</c>。</summary>
-    static string? CacheRoot()
-    {
-        string? cache = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
-        if (!string.IsNullOrEmpty(cache) && Path.IsPathRooted(cache)) return cache;
-        string? home = Environment.GetEnvironmentVariable("HOME");
-        return string.IsNullOrEmpty(home) ? null : Path.Combine(home, ".cache");
-    }
+    static bool IsAbsolute(string? path) => !string.IsNullOrEmpty(path) && Path.IsPathRooted(path);
 
     /// <summary>
     /// 把附件复制到 <paramref name="root"/>/awaui-share/&lt;随机名&gt;/ 下（保留文件名，邮件程序显示它；同名文件放进编号子目录），
@@ -295,7 +310,7 @@ internal sealed class LinuxShareService : IShareService, IDisposable
                 File.Copy(path, target);
                 copies.Add(target);
             }
-            LinuxDiagnosticsLog.Write("Share", $"Retrying the Email portal with {copies.Count} attachment copies in the app cache.");
+            LinuxDiagnosticsLog.Write("Share", $"Retrying the Email portal with {copies.Count} attachment copies in {root}.");
             return content with { Attachments = copies };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
