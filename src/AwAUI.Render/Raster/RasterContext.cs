@@ -982,9 +982,11 @@ internal sealed partial class RasterContext
                     var child = reader.GetResource<DisplayList>(reader.Read<DrawDisplayListCmd>().DisplayListRef);
                     if (child.IsEmpty) break;
                     if (!child.HasBackdrop && !IntersectsChildBounds(child.Bounds)) break;
-                    if (depth >= MaxNestingDepth)
+                    // 深度上限之外还要看剩余栈空间：未优化构建里 Replay 的栈帧大得多，线程栈较小时
+                    // （例如测试宿主或线程池线程）256 层也可能耗尽栈；进程崩溃无法捕获，所以提前降级
+                    if (depth >= MaxNestingDepth || !System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
                     {
-                        _degraded?.Invoke($"DisplayList nesting deeper than {MaxNestingDepth} ignored.");
+                        _degraded?.Invoke($"DisplayList nesting deeper than {MaxNestingDepth} (or than the remaining stack allows) ignored.");
                         break;
                     }
                     var saved = _state;
