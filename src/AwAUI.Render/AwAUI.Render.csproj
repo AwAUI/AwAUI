@@ -11,6 +11,10 @@
     <RootNamespace>AwAUI.Render</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <!-- COLR（v0 + v1 绘制图）与 CPAL 的唯一解析实现：Text 与 Render 互不引用，链接同一份源文件 -->
+    <Compile Include="$(RepoRoot)src/Shared/OpenType/ColrTables.cs" Link="Shared/OpenType/ColrTables.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../AwAUI.Graphics/AwAUI.Graphics.csproj" />
     <!-- 软件合成器（design/18）是软件后端实现，位于 Compositing/；它复用场景模型（层树、场景帧）。 -->
     <ProjectReference Include="../AwAUI.Scene/AwAUI.Scene.csproj" />

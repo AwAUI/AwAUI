@@ -12,6 +12,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../Shared/ThreadCpuClock.cs" Link="Shared/ThreadCpuClock.cs" />
+    <Compile Include="../Shared/ColrV1TableBuilder.cs" Link="Shared/ColrV1TableBuilder.cs" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Expected/*.txt" CopyToOutputDirectory="PreserveNewest" LinkBase="Expected" />

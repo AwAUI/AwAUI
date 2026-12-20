@@ -21,6 +21,60 @@ public static class TextScenes
     /// <summary>同一个字型实例（字形缓存按对象引用识别字型）。</summary>
     public static OpenTypeFace Noto => s_noto.Value;
 
+    static OpenTypeFace LoadFont(string file) =>
+        OpenTypeFace.Load(System.IO.Path.Combine(Golden.RepoRoot, "tests", "TestFiles", "Fonts", file));
+
+    static readonly Lazy<OpenTypeFace> s_colrTest = new(() => LoadFont("test_glyphs-glyf_colr_1.ttf"));
+    static readonly Lazy<OpenTypeFace> s_colrTestVariable = new(() => LoadFont("test_glyphs-glyf_colr_1_variable.ttf"));
+    static readonly Lazy<OpenTypeFace> s_colrEmoji = new(() => LoadFont("noto_handwriting-glyf_colr_1.ttf"));
+
+    /// <summary>googlefonts/color-fonts 的 COLRv1 静态测试字体（覆盖全部非 Var 绘制格式与全部合成模式）。</summary>
+    public static OpenTypeFace ColrV1Test => s_colrTest.Value;
+
+    /// <summary>同一套测试字形的可变字体版本（Var* 绘制格式；按默认实例渲染）。</summary>
+    public static OpenTypeFace ColrV1TestVariable => s_colrTestVariable.Value;
+
+    /// <summary>Noto Color Emoji（COLRv1 构建）的 ✍️ 子集。</summary>
+    public static OpenTypeFace ColrV1Emoji => s_colrEmoji.Value;
+
+    /// <summary>按码点取字形、等距排成一行的字形串（码点没有字形时跳过）。</summary>
+    public static GlyphRun CodePointRun(FontFace face, float size, float advance, params int[] codePoints)
+    {
+        var glyphs = new List<ushort>();
+        var positions = new List<Point>();
+        foreach (int cp in codePoints)
+        {
+            if (!face.TryGetGlyph(cp, out var g)) continue;
+            positions.Add(new Point(glyphs.Count * advance, 0));
+            glyphs.Add(g);
+        }
+        return new GlyphRun(face, size, glyphs.ToArray(), positions.ToArray());
+    }
+
+    /// <summary>COLRv1 测试字形（码点见 googlefonts/color-fonts 的 glyph_descriptions.md）。</summary>
+    public static readonly int[][] ColrV1Rows =
+    {
+        // PaintLinearGradient 色标与 repeat；PaintSweepGradient（pad / reflect / repeat，窄 / 宽色标）
+        new[] { 0xF0100, 0xF0101, 0xF0102, 0xF0103, 0xF0200, 0xF0201, 0xF0202, 0xF0203, 0xF0207, 0xF020B, 0xF020C, 0xF020D },
+        new[] { 0xF0213, 0xF0218, 0xF0219, 0xF021F, 0xF0224, 0xF0225, 0xF0230, 0xF0233, 0xF023C, 0xF0243, 0xF1300, 0xF1301 },
+        // 扫掠渐变的重合角度 / 重合色标；线性与径向渐变的延伸方式
+        new[] { 0xF1302, 0xF1306, 0xF130C, 0xF130D, 0xF130E, 0xF1312, 0xF0500, 0xF0501, 0xF0502, 0xF0503, 0xF0504, 0xF0505 },
+        // 径向（水平圆锥）、PaintScale*、PaintRotate*
+        new[] { 0xF0506, 0xF0507, 0xF0508, 0xF0300, 0xF0301, 0xF0302, 0xF0303, 0xF0304, 0xF0305, 0xF0600, 0xF0601, 0xF0602 },
+        // PaintRotate*、PaintSkew*、PaintTransform
+        new[] { 0xF0603, 0xF0700, 0xF0701, 0xF0702, 0xF0703, 0xF0704, 0xF0705, 0xF0800, 0xF0801, 0xF0802, 0xF0803, 0xF0D00 },
+        // PaintTranslate、ClipBox、PaintColrLayers v0 / v1、Var 纯色与色标 alpha、PaintColrGlyph 成环与非成环
+        new[] { 0xF0900, 0xF0901, 0xF0905, 0xF0906, 0xF0C00, 0xF0C02, 0xF0C04, 0xF0E00, 0xF0E01, 0xF1000, 0xF1100, 0xF1200 },
+        // PaintComposite：Porter-Duff
+        new[] { 0xF0A00, 0xF0A01, 0xF0A02, 0xF0A03, 0xF0A04, 0xF0A05, 0xF0A06, 0xF0A07, 0xF0A08, 0xF0A09, 0xF0A0A, 0xF0A0B },
+        // PaintComposite：PLUS、可分离与非可分离混合
+        new[] { 0xF0A0C, 0xF0A0D, 0xF0A0E, 0xF0A0F, 0xF0A10, 0xF0A11, 0xF0A12, 0xF0A13, 0xF0A14, 0xF0A15, 0xF0A16, 0xF0A17 },
+        new[] { 0xF0A18, 0xF0A19, 0xF0A1A, 0xF0A1B, 0xF1400, 0xF1403, 0xF1405, 0xF140A, 0xF140F, 0xF0B00, 0xF0B02, 0xF0B04 },
+        // 前景色（调色板索引 0xFFFF）：alpha 1 / 0.3 的线性、径向、扫掠渐变与纯色
+        new[] { 0xF0B00, 0xF0B01, 0xF0B02, 0xF0B03, 0xF0B04, 0xF0B05, 0xF0B06, 0xF0B07 },
+    };
+
+
     public static GlyphRun Run(string text, float size, GlyphRunFlags flags = GlyphRunFlags.None) =>
         BasicTextShaper.Instance.Shape(new ShapeRequest(text, Noto, size)).ToGlyphRun(flags);
 
@@ -32,7 +86,47 @@ public static class TextScenes
         ("glyphs-transforms", 360, 260, Transforms),
         ("glyphs-clip-layers", 360, 200, ClipAndLayers),
         ("glyphs-synthetic", 360, 170, Synthetic),
+        ("glyphs-colrv1", 520, 452, ColrV1Glyphs),
+        ("glyphs-colrv1-emoji", 420, 220, ColrV1EmojiScene),
     };
+
+    /// <summary>COLRv1 测试字形的网格：每格 40 px，36 px 字号。最后一行用前景色（深蓝），倒数第二行的后三个用红色。</summary>
+    public static void ColrV1Glyphs(DrawingContext dc)
+    {
+        var face = ColrV1Test;
+        for (int r = 0; r < ColrV1Rows.Length; r++)
+        {
+            var fg = r == ColrV1Rows.Length - 1 ? C("#0d47a1") : r == ColrV1Rows.Length - 2 ? C("#c62828") : C("#000000");
+            float y = 8 + r * 44 + 36 * 0.8f;
+            dc.DrawGlyphRun(CodePointRun(face, 36, 43, ColrV1Rows[r]), new Point(4, MathF.Round(y)), fg);
+        }
+    }
+
+    /// <summary>真实的 COLRv1 emoji（Noto ✍️）：各种字号、子像素位置、半透明、旋转（回退路径）与可变字体的默认实例。</summary>
+    public static void ColrV1EmojiScene(DrawingContext dc)
+    {
+        var emoji = ColrV1Emoji;
+        float x = 6;
+        foreach (var size in new[] { 12f, 16f, 20f, 24f, 32f, 48f, 64f })
+        {
+            dc.DrawGlyphRun(CodePointRun(emoji, size, size, 0x270D), new Point(x, 80), C("#000000"));
+            x += size * 1.15f + 4;
+        }
+        // 子像素：起点相差 1/4 px
+        for (int i = 0; i < 4; i++)
+            dc.DrawGlyphRun(CodePointRun(emoji, 20, 20, 0x270D), new Point(300 + i * 24.25f, 30), C("#000000"));
+        // 半透明文字颜色：整个彩色字形按 alpha 淡出
+        dc.DrawGlyphRun(CodePointRun(emoji, 32, 32, 0x270D, 0x270D), new Point(300, 80), C("#00000080"));
+        // 旋转：回退路径按近似设备字号光栅化后线性采样
+        dc.Save();
+        dc.Translate(40, 170);
+        dc.Transform(Matrix3x2.CreateRotation(-0.3f));
+        dc.DrawGlyphRun(CodePointRun(emoji, 48, 48, 0x270D), new Point(0, 0), C("#000000"));
+        dc.Restore();
+        // 可变字体的 Var* 格式（默认实例）与静态版本并排
+        dc.DrawGlyphRun(CodePointRun(ColrV1TestVariable, 40, 46, 0xF0200, 0xF0503, 0xF0600, 0xF0700, 0xF0800, 0xF1000), new Point(110, 160), C("#000000"));
+        dc.DrawGlyphRun(CodePointRun(ColrV1Test, 40, 46, 0xF0200, 0xF0503, 0xF0600, 0xF0700, 0xF0800, 0xF1000), new Point(110, 210), C("#000000"));
+    }
 
     public static void Sizes(DrawingContext dc)
     {

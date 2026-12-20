@@ -10,6 +10,7 @@ namespace AwAUI.Render.Gpu.Frame;
 // 字形串（DrawOp.DrawGlyphRun）。规则与掩码生成用软件后端的同一实现（GlyphRasterizer）：
 // 「均匀正缩放 + 平移」且设备字号不超过 128px 时，每个字形按（字型、字形、设备字号桶、1/4 px 子像素 x、样式）光栅化为 A8 掩码，
 // 掩码放进 GPU 图集，每个字形一个实例；y 对齐到整像素。其他变换、超大字号或超大掩码时整串（或单个字形）按路径填充。
+// 彩色字形与软件后端同源：COLR v1 由 ColrPaintRasterizer 在 CPU 上光栅化成位图后按图片绘制（纹理按位图缓存），不需要额外的着色器。
 internal sealed partial class FrameRecorder
 {
     internal const float MaxCachedGlyphSize = GlyphRasterizer.MaxCachedGlyphSize;
@@ -447,6 +448,19 @@ internal sealed partial class FrameRecorder
         {
             if (!GlyphRasterizer.TryPlace(plan, origin, i, out var key, out int ix, out int iy)) continue;
 
+            // 优先级：COLR v1 → COLR v0 → 位图（sbix / CBDT）→ 轮廓
+            if (colorTables.IsColrV1Glyph(glyphs[i]))
+            {
+                if (!GlyphRasterizer.IsCulled(plan, ix, iy, bounds)
+                    && colorTables.TryGetColrV1Bitmap(run.Face, run.Variation, glyphs[i], key.DeviceSize, key.SubpixelX,
+                        (plan.Style & GlyphStyle.SyntheticOblique) != 0, paint, out var v1, out var v1Rect) && v1 is not null)
+                {
+                    float opacity = paint.IsSolid ? paint.Color.A : 1f;
+                    if (opacity > 0f) DrawImage(ColorGlyphTables.ColrV1ImageCommand(v1, v1Rect, ix, iy, plan, opacity), v1, aa);
+                }
+                continue;
+            }
+
             if (colorTables.TryGetColrLayers(glyphs[i], out var layers))
             {
                 if (!GlyphRasterizer.IsCulled(plan, ix, iy, bounds))
@@ -606,7 +620,13 @@ internal sealed partial class FrameRecorder
         var glyphs = run.Glyphs;
         for (int i = 0; i < run.Count; i++)
         {
-            if (colorTables.TryGetColrLayers(glyphs[i], out var layers))
+            if (colorTables.IsColrV1Glyph(glyphs[i]))
+            {
+                if (colorTables.TryGetColrV1Bitmap(run.Face, run.Variation, glyphs[i], approxSize, 0, run.IsSyntheticOblique, paint, out var v1, out var v1Rect)
+                    && v1 is not null && ColorGlyphTables.ColrV1FallbackImageCommand(v1, v1Rect, run, origin, i, approxSize, paint, out var cmd))
+                    DrawImage(cmd, v1, aa);
+            }
+            else if (colorTables.TryGetColrLayers(glyphs[i], out var layers))
             {
                 foreach (var layer in layers)
                 {

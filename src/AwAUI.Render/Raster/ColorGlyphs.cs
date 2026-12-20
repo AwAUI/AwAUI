@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
+using System.Numerics;
+using AwAUI.ColorFonts;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Commands;
 using AwAUI.Graphics.Text;
@@ -58,7 +60,11 @@ internal readonly struct BitmapGlyphData
 }
 
 /// <summary>
-/// 每个 <see cref="FontFace"/> 缓存一次的 OpenType 彩色字形表（COLR v0 / CPAL / sbix / CBLC+CBDT）与解码后的位图缓存。
+/// 每个 <see cref="FontFace"/> 缓存一次的 OpenType 彩色字形表（COLR v0 + v1 / CPAL / sbix / CBLC+CBDT）与解码后的位图缓存。
+/// <para>
+/// 同一字形有多种来源时按 FreeType / Skia 的优先级取用：COLR v1 绘制图 → COLR v0 图层 → 位图（sbix / CBDT）→ 普通轮廓。
+/// COLR v1 字形由 <see cref="ColrPaintRasterizer"/> 光栅化成位图并缓存，之后与位图字形走同一条绘制路径。
+/// </para>
 /// </summary>
 internal sealed class ColorGlyphTables
 {
@@ -73,8 +79,8 @@ internal sealed class ColorGlyphTables
 
     static readonly ConditionalWeakTable<FontFace, ColorGlyphTables> s_cache = new();
 
-    readonly ColrReader? _colr;
-    readonly CpalReader? _cpal;
+    readonly ColrTable? _colr;
+    readonly CpalTable? _cpal;
     readonly SbixReader? _sbix;
     readonly CbdtReader? _cbdt;
     readonly object _bitmapLock = new();
@@ -85,10 +91,10 @@ internal sealed class ColorGlyphTables
     ColorGlyphTables(FontFace face)
     {
         var cpalMem = face.GetTable(TagCpal);
-        if (!cpalMem.IsEmpty) _cpal = CpalReader.TryParse(cpalMem);
+        if (!cpalMem.IsEmpty) _cpal = CpalTable.TryParse(cpalMem);
 
         var colrMem = face.GetTable(TagColr);
-        if (!colrMem.IsEmpty) _colr = ColrReader.TryParse(colrMem);
+        if (!colrMem.IsEmpty) _colr = ColrTable.TryParse(colrMem);
 
         var sbixMem = face.GetTable(TagSbix);
         if (!sbixMem.IsEmpty) _sbix = SbixReader.TryParse(sbixMem, face.GlyphCount);
@@ -105,13 +111,150 @@ internal sealed class ColorGlyphTables
 
     public bool TryGetColrLayers(ushort glyph, out ColorGlyphLayer[] layers, int paletteIndex = 0)
     {
-        if (_colr is null)
+        if (_colr is null || !_colr.TryGetV0LayerRange(glyph, out int first, out int count))
         {
             layers = Array.Empty<ColorGlyphLayer>();
             return false;
         }
-        return _colr.TryGetLayers(glyph, _cpal, paletteIndex, out layers);
+        layers = new ColorGlyphLayer[count];
+        for (int i = 0; i < count; i++)
+        {
+            _colr.GetV0Layer(first + i, out ushort layerGid, out ushort palIdx);
+            Color? color = null;
+            if (palIdx != 0xFFFF && _cpal is not null && _cpal.TryGetColor(paletteIndex, palIdx, out var c))
+                color = c;
+            layers[i] = new ColorGlyphLayer(layerGid, palIdx, color);
+        }
+        return true;
     }
+
+    /// <summary>解析后的 'COLR' 表（测试与诊断用）。</summary>
+    internal ColrTable? Colr => _colr;
+
+    /// <summary>
+    /// 字形是否由 COLR v1 绘制图定义（且根绘制表有效）。为 true 时调用方不再查 v0 图层与位图：
+    /// 即使光栅化后没有可见内容，也按 v1 字形处理（什么都不画）。
+    /// </summary>
+    public bool IsColrV1Glyph(ushort glyph) => _colr is { V1GlyphCount: > 0 } colr && colr.GetV1Glyph(glyph) is not null;
+
+    // ---------------------------------------------------------------- COLR v1 位图缓存
+
+    readonly record struct ColrV1Key(ushort Glyph, int SizeBucket, byte SubpixelX, bool Oblique, int Palette, uint Foreground, FontVariation Variation);
+
+    sealed class ColrV1Entry
+    {
+        public ColrV1Entry(Bitmap? bitmap, Rect deviceRect)
+        {
+            Bitmap = bitmap;
+            DeviceRect = deviceRect;
+        }
+
+        public Bitmap? Bitmap { get; }
+        public Rect DeviceRect { get; }
+        public long Bytes => Bitmap is null ? 64 : 64 + (long)Bitmap.Width * Bitmap.Height * 4;
+    }
+
+    readonly Dictionary<ColrV1Key, ColrV1Entry> _colrV1 = new();
+    readonly Queue<ColrV1Key> _colrV1Order = new();
+    long _colrV1Bytes;
+
+    /// <summary>每个字型缓存的 COLR v1 位图总字节数上限（先进先出淘汰；被淘汰的位图由终结器回收，本帧仍在使用的不受影响）。</summary>
+    internal const long MaxColrV1BytesPerFace = 16L << 20;
+
+    [ThreadStatic] static ColrPaintRasterizer? t_colrRasterizer;
+
+    /// <summary>COLR v1 光栅化次数（测试与诊断用：命中缓存时不增加）。</summary>
+    internal int ColrV1Rasterizations;
+
+    /// <summary>
+    /// 取 COLR v1 字形在设备字号 <paramref name="deviceSize"/>、子像素 x 偏移 <paramref name="subpixelX"/>（1/4 px）下的位图（缓存）。
+    /// <paramref name="deviceRect"/> 是位图在设备像素中的目标矩形，相对字形原点所在的整像素位置。
+    /// 字形不是 v1 字形时返回 false；是 v1 字形但没有可见内容时返回 true 且 <paramref name="bitmap"/> 为 null。
+    /// 前景色（调色板索引 0xFFFF）取 <paramref name="paint"/> 的纯色（alpha 视为 1，整体不透明度由调用方在绘制时乘上）；
+    /// 非纯色画刷时用黑色。只有绘制图引用了前景色时前景色才进入缓存键。
+    /// </summary>
+    public bool TryGetColrV1Bitmap(FontFace face, in FontVariation variation, ushort glyph, float deviceSize, int subpixelX, bool oblique,
+        in PaintData paint, out Bitmap? bitmap, out Rect deviceRect)
+    {
+        bitmap = null;
+        deviceRect = default;
+        if (_colr is not { V1GlyphCount: > 0 } colr || colr.GetV1Glyph(glyph) is not { } g) return false;
+        int upem = face.Metrics.UnitsPerEm;
+        int sizeBucket = (int)Math.Min(1 << 24, deviceSize * GlyphKey.SizeScale + 0.5f);
+        if (upem <= 0 || sizeBucket <= 0 || !float.IsFinite(deviceSize)) return true;
+
+        var fg = paint.IsSolid ? paint.Color.WithAlpha(1f) : Color.Black;
+        uint fgKey = g.UsesForeground ? PackRgb(fg) : 0u;
+        var key = new ColrV1Key(glyph, sizeBucket, (byte)subpixelX, oblique, 0, fgKey, variation);
+        ColrV1Entry? entry;
+        lock (_bitmapLock)
+        {
+            _colrV1.TryGetValue(key, out entry);
+        }
+        if (entry is null)
+        {
+            float scale = sizeBucket / (float)GlyphKey.SizeScale / upem;
+            // 设计单位（y 向上）→ 设备像素（y 向下）：缩放、合成倾斜（与字形掩码的 GlyphMatrix 一致）、子像素平移
+            var m = Matrix3x2.CreateScale(scale, -scale);
+            if (oblique) m *= new Matrix3x2(1, 0, -GlyphRun.SyntheticObliqueSkew, 1, 0, 0);
+            m *= Matrix3x2.CreateTranslation(subpixelX / (float)GlyphKey.SubpixelSteps, 0);
+            var rasterizer = t_colrRasterizer ??= new ColrPaintRasterizer();
+            var bmp = rasterizer.Render(face, variation, g, _cpal, 0, fg, m, out var rect);
+            entry = new ColrV1Entry(bmp, rect);
+            lock (_bitmapLock)
+            {
+                ColrV1Rasterizations++;
+                if (_colrV1.TryGetValue(key, out var raced))
+                {
+                    entry = raced;   // 另一个线程（并行分带）先完成
+                }
+                else
+                {
+                    while (_colrV1Order.Count > 0 && _colrV1Bytes + entry.Bytes > MaxColrV1BytesPerFace)
+                    {
+                        var evict = _colrV1Order.Dequeue();
+                        if (_colrV1.Remove(evict, out var old)) _colrV1Bytes -= old.Bytes;
+                    }
+                    _colrV1[key] = entry;
+                    _colrV1Order.Enqueue(key);
+                    _colrV1Bytes += entry.Bytes;
+                }
+            }
+        }
+        bitmap = entry.Bitmap is { IsDisposed: false } b ? b : null;
+        deviceRect = entry.DeviceRect;
+        return true;
+    }
+
+    /// <summary>缓存路径（均匀缩放 + 平移）下 COLR v1 位图的绘制命令：设备矩形换回局部坐标；1:1 时最近邻，被缩小过时线性。</summary>
+    internal static DrawImageCmd ColrV1ImageCommand(Bitmap bmp, Rect deviceRect, int ix, int iy, in GlyphRunPlan plan, float opacity)
+    {
+        float s = plan.Scale;
+        var dst = new Rect((ix + deviceRect.X - plan.TranslateX) / s, (iy + deviceRect.Y - plan.TranslateY) / s,
+            deviceRect.Width / s, deviceRect.Height / s);
+        bool exact = deviceRect.Width == bmp.Width && deviceRect.Height == bmp.Height;
+        return new DrawImageCmd(-1, new Rect(0, 0, bmp.Width, bmp.Height), dst, exact ? ImageSampling.Nearest : ImageSampling.Linear, opacity);
+    }
+
+    /// <summary>
+    /// 回退路径（旋转、非均匀缩放、超大字号）下 COLR v1 位图的绘制命令：位图按近似设备字号 <paramref name="deviceSize"/> 光栅化，
+    /// 目标矩形换算到字形串的局部坐标后在当前变换下线性采样。不透明度为 0 时返回 false。
+    /// </summary>
+    internal static bool ColrV1FallbackImageCommand(Bitmap bmp, Rect deviceRect, GlyphRun run, Point origin, int index, float deviceSize,
+        in PaintData paint, out DrawImageCmd cmd)
+    {
+        cmd = default;
+        float opacity = paint.IsSolid ? paint.Color.A : 1f;
+        if (opacity <= 0f || !(deviceSize > 0)) return false;
+        float k = run.Size / deviceSize;
+        var pos = run.Positions[index];
+        var dst = new Rect(origin.X + pos.X + deviceRect.X * k, origin.Y + pos.Y + deviceRect.Y * k, deviceRect.Width * k, deviceRect.Height * k);
+        cmd = new DrawImageCmd(-1, new Rect(0, 0, bmp.Width, bmp.Height), dst, ImageSampling.Linear, opacity);
+        return true;
+    }
+
+    static uint PackRgb(Color c) =>
+        0xFF000000u | ((uint)ScalarKernels.ToByte(c.R) << 16) | ((uint)ScalarKernels.ToByte(c.G) << 8) | ScalarKernels.ToByte(c.B);
 
     public bool TryGetBitmapGlyph(FontFace face, ushort glyph, float logicalSize, float deviceSize, out Bitmap? bitmap, out Rect logicalDstRelativeToOrigin)
     {
@@ -209,123 +352,6 @@ internal sealed class ColorGlyphTables
     static short ReadI16(ReadOnlySpan<byte> s, int o) => (short)((s[o] << 8) | s[o + 1]);
     static uint ReadU32(ReadOnlySpan<byte> s, int o) => (uint)((s[o] << 24) | (s[o + 1] << 16) | (s[o + 2] << 8) | s[o + 3]);
     static int ReadOffset32(ReadOnlySpan<byte> s, int o) => (int)ReadU32(s, o);
-
-    sealed class CpalReader
-    {
-        readonly ReadOnlyMemory<byte> _data;
-        readonly int _numPaletteEntries;
-        readonly int _numPalettes;
-        readonly int _numColorRecords;
-        readonly int _colorRecordsOffset;
-
-        CpalReader(ReadOnlyMemory<byte> data, int numPaletteEntries, int numPalettes, int numColorRecords, int colorRecordsOffset)
-        {
-            _data = data;
-            _numPaletteEntries = numPaletteEntries;
-            _numPalettes = numPalettes;
-            _numColorRecords = numColorRecords;
-            _colorRecordsOffset = colorRecordsOffset;
-        }
-
-        public static CpalReader? TryParse(ReadOnlyMemory<byte> data)
-        {
-            var s = data.Span;
-            if (s.Length < 12) return null;
-            int version = ReadU16(s, 0);
-            if (version > 1) return null;
-            int numPaletteEntries = ReadU16(s, 2);
-            int numPalettes = ReadU16(s, 4);
-            int numColorRecords = ReadU16(s, 6);
-            int colorRecordsOffset = ReadOffset32(s, 8);
-            if (colorRecordsOffset < 0) return null;
-            if (12 + (long)numPalettes * 2 > s.Length) return null;
-            if ((long)colorRecordsOffset + (long)numColorRecords * 4 > s.Length) return null;
-            return new CpalReader(data, numPaletteEntries, numPalettes, numColorRecords, colorRecordsOffset);
-        }
-
-        public bool TryGetColor(int paletteIndex, int entryIndex, out Color color)
-        {
-            color = default;
-            if ((uint)paletteIndex >= (uint)_numPalettes || (uint)entryIndex >= (uint)_numPaletteEntries) return false;
-            var s = _data.Span;
-            int firstRecord = ReadU16(s, 12 + paletteIndex * 2);
-            int recIdx = firstRecord + entryIndex;
-            if ((uint)recIdx >= (uint)_numColorRecords) return false;
-            int p = _colorRecordsOffset + recIdx * 4;
-            byte b = s[p], g = s[p + 1], r = s[p + 2], a = s[p + 3];
-            color = Color.FromRgba(r, g, b, a);
-            return true;
-        }
-    }
-
-    sealed class ColrReader
-    {
-        readonly ReadOnlyMemory<byte> _data;
-        readonly int _numBaseGlyphs;
-        readonly int _baseGlyphsOffset;
-        readonly int _layersOffset;
-        readonly int _numLayers;
-
-        ColrReader(ReadOnlyMemory<byte> data, int numBaseGlyphs, int baseGlyphsOffset, int layersOffset, int numLayers)
-        {
-            _data = data;
-            _numBaseGlyphs = numBaseGlyphs;
-            _baseGlyphsOffset = baseGlyphsOffset;
-            _layersOffset = layersOffset;
-            _numLayers = numLayers;
-        }
-
-        public static ColrReader? TryParse(ReadOnlyMemory<byte> data)
-        {
-            var s = data.Span;
-            if (s.Length < 14) return null;
-            int version = ReadU16(s, 0);
-            if (version > 1) return null;
-            int numBaseGlyphs = ReadU16(s, 2);
-            int baseGlyphsOffset = ReadOffset32(s, 4);
-            int layersOffset = ReadOffset32(s, 8);
-            int numLayers = ReadU16(s, 12);
-            if (baseGlyphsOffset < 0 || layersOffset < 0) return null;
-            if ((long)baseGlyphsOffset + (long)numBaseGlyphs * 6 > s.Length) return null;
-            if ((long)layersOffset + (long)numLayers * 4 > s.Length) return null;
-            return new ColrReader(data, numBaseGlyphs, baseGlyphsOffset, layersOffset, numLayers);
-        }
-
-        public bool TryGetLayers(ushort glyph, CpalReader? cpal, int paletteIndex, out ColorGlyphLayer[] layers)
-        {
-            layers = Array.Empty<ColorGlyphLayer>();
-            if (_numBaseGlyphs == 0) return false;
-            var s = _data.Span;
-            int lo = 0, hi = _numBaseGlyphs - 1;
-            while (lo <= hi)
-            {
-                int mid = (int)(((uint)lo + (uint)hi) >> 1);
-                int p = _baseGlyphsOffset + mid * 6;
-                ushort gid = ReadU16(s, p);
-                if (gid == glyph)
-                {
-                    int firstLayer = ReadU16(s, p + 2);
-                    int count = ReadU16(s, p + 4);
-                    if (count == 0 || (long)firstLayer + count > _numLayers) return false;
-                    layers = new ColorGlyphLayer[count];
-                    for (int i = 0; i < count; i++)
-                    {
-                        int lp = _layersOffset + (firstLayer + i) * 4;
-                        ushort layerGid = ReadU16(s, lp);
-                        ushort palIdx = ReadU16(s, lp + 2);
-                        Color? color = null;
-                        if (palIdx != 0xFFFF && cpal is not null && cpal.TryGetColor(paletteIndex, palIdx, out var c))
-                            color = c;
-                        layers[i] = new ColorGlyphLayer(layerGid, palIdx, color);
-                    }
-                    return true;
-                }
-                if (gid < glyph) lo = mid + 1;
-                else hi = mid - 1;
-            }
-            return false;
-        }
-    }
 
     sealed class SbixReader
     {
