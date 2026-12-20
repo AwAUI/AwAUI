@@ -13,6 +13,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/AwAUI.Desktop.Linux/AwAUI.Desktop.Linux.csproj" />
+    <!-- AWAUI_LINUX_BACKEND=gtk 时探针用 UsePlatform(new GtkPlatform()) 选择 GTK 宿主后端 -->
+    <ProjectReference Include="../../src/Linux/AwAUI.Linux.Gtk/AwAUI.Linux.Gtk.csproj" />
     <ProjectReference Include="../../src/tools/AwAUI.Generators/AwAUI.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
   <Import Project="$(RepoRoot)src/AwAUI.Desktop.Linux/buildTransitive/AwAUI.Desktop.Linux.targets" />

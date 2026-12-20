@@ -9,7 +9,8 @@
 //   "Share mail" 经 Platform.Share 分享（Linux 上是 Email portal / xdg-email 撰写邮件），内容见 PROBE_SHARE_* 环境变量。
 //
 // 所有可观察事件以 "PROBE " 前缀写到标准输出，断言在 Python 检查脚本里完成。
-// 用法：AwAUI.Linux.Runtime.Smoke [--timeout 秒]；AWAUI_LINUX_BACKEND=x11|wayland 选择后端。
+// 用法：AwAUI.Linux.Runtime.Smoke [--timeout 秒]；AWAUI_LINUX_BACKEND=x11|wayland 选择后端，
+// AWAUI_LINUX_BACKEND=gtk 时用 UsePlatform(new GtkPlatform()) 选择 GTK 宿主后端（GDK 按 WAYLAND_DISPLAY / GDK_BACKEND 连 Wayland 或 X11）。
 
 using System;
 using System.Collections.Generic;
@@ -57,6 +58,8 @@ internal static class Program
                 Log("window-ready backend=" + host.BackendName
                     + " a11y=" + (host.Window.Accessibility is null ? "none" : host.Window.Accessibility.GetType().Name));
             });
+        if (string.Equals(Environment.GetEnvironmentVariable("AWAUI_LINUX_BACKEND"), "gtk", StringComparison.OrdinalIgnoreCase))
+            builder.UsePlatform(new AwAUI.Linux.Gtk.GtkPlatform());
 
         // 超时保护：容器脚本异常退出时进程也不会一直挂着
         var watchdog = new Timer(_ =>
@@ -68,6 +71,8 @@ internal static class Program
         int exit = builder.Run(args, context =>
         {
             s_platform = context.Platform;
+            // Flatpak 沙箱里有 /.flatpak-info：检查脚本据此确认探针确实运行在沙箱里
+            Log("platform " + context.Platform.Name + (File.Exists("/.flatpak-info") ? " sandbox=flatpak" : ""));
             CreateTray(context.Platform);
             return new ProbeView();
         });

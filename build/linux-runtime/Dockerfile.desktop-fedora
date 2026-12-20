@@ -1,0 +1,42 @@
+# AwAUI Linux 真实桌面宿主检查镜像（Fedora 变体）：较新的 KDE Plasma（Fedora 43 为 Plasma 6.7）与 xdg-desktop-portal-kde，
+# 用来覆盖 Debian 13（Plasma 6.3）之外的 portal-kde 版本。由 run.sh --desktop kde-fedora 构建，会话与检查脚本同 Dockerfile.desktop。
+#
+#   docker build -f build/linux-runtime/Dockerfile.desktop-fedora -t awaui-linux-desktop:kde-fedora build/linux-runtime
+#
+# Fedora 43 仍提供 kwin-x11 / plasma-workspace-x11，X11 与 Wayland 两种会话都能检查。
+ARG BASE_IMAGE=fedora:43
+FROM ${BASE_IMAGE}
+
+ENV LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+
+RUN echo 'install_weak_deps=False' >> /etc/dnf/dnf.conf \
+ && echo 'max_parallel_downloads=16' >> /etc/dnf/dnf.conf \
+ && echo 'retries=10' >> /etc/dnf/dnf.conf
+
+# 公共部分（与 Dockerfile.desktop 的 Debian 包一一对应）：会话总线、Xvfb、xdotool、截图、Gio / Atspi 客户端、mesa 软件渲染、
+# portal 与 xdg-utils、邮件客户端；GTK 3 / 4 供 GTK 宿主后端
+RUN dnf install -y \
+      ca-certificates dbus-daemon dbus-x11 dbus-tools at-spi2-core at-spi2-atk \
+      python3 python3-gobject glib2 \
+      xorg-x11-server-Xvfb xorg-x11-xauth xdpyinfo xwininfo xwd xdotool ImageMagick \
+      mesa-dri-drivers mesa-libEGL mesa-libGL mesa-vulkan-drivers libglvnd-gles libglvnd-egl vulkan-loader \
+      libX11 libXext libXi libXrandr libXtst libxkbcommon libwayland-client libwayland-egl libwayland-cursor \
+      fontconfig dejavu-sans-fonts google-noto-color-emoji-fonts \
+      xdg-desktop-portal xdg-utils desktop-file-utils shared-mime-info \
+      thunderbird evolution gtk3 gtk4 libicu \
+      procps-ng psmisc findutils \
+ && dnf clean all \
+ && rm -f /etc/machine-id && dbus-uuidgen --ensure=/etc/machine-id
+
+# KDE：plasmashell（系统托盘）、kded6（statusnotifierwatcher）、KWin 的 X11 与 Wayland 版本、portal-kde
+RUN dnf install -y \
+      plasma-workspace plasma-workspace-x11 plasma-desktop kwin kwin-x11 kf6-kded kde-cli-tools \
+      xdg-desktop-portal-kde breeze-icon-theme plasma-breeze kf6-kirigami \
+      xorg-x11-server-Xwayland \
+ && dnf clean all
+
+# kwin_wayland 带文件能力（cap_sys_nice），默认能力集的容器里 exec 会被拒绝；复制一份不带扩展属性的到 /usr/local/bin
+RUN if [ -x /usr/bin/kwin_wayland ]; then cp /usr/bin/kwin_wayland /usr/local/bin/kwin_wayland; fi
+
+WORKDIR /work

@@ -41,7 +41,10 @@ if [ "${1:-}" = "stop" ]; then stop_session; exit 0; fi
 DESKTOP=$2
 SESSION=$3
 MAILER=${4:-thunderbird}
-LOG=$OUT/$DESKTOP-$SESSION
+# PROBE_BACKEND=gtk：探针改用 GTK 宿主后端，日志目录加 -gtk 后缀，与 X11 / Wayland 后端的结果分开
+# DESKTOP_TAG：日志目录用的名字（例如 Fedora 镜像的 kde-fedora），默认同 DESKTOP
+PROBE_BACKEND=${PROBE_BACKEND:-}
+LOG=$OUT/${DESKTOP_TAG:-$DESKTOP}-$SESSION${PROBE_BACKEND:+-$PROBE_BACKEND}
 mkdir -p "$LOG"
 stop_session
 
@@ -90,7 +93,9 @@ export MOZ_LEGACY_PROFILES=1 MOZ_CRASHREPORTER_DISABLE=1
 
 # ------------------------------------------------------------ 默认邮件程序与 Thunderbird 配置文件
 case "$MAILER" in
-  thunderbird) MAILER_DESKTOP=thunderbird.desktop ;;
+  # Debian 的 deb 包是 thunderbird.desktop，Fedora 的 rpm 包是 net.thunderbird.Thunderbird.desktop
+  thunderbird) MAILER_DESKTOP=thunderbird.desktop
+               [ -f /usr/share/applications/$MAILER_DESKTOP ] || MAILER_DESKTOP=net.thunderbird.Thunderbird.desktop ;;
   evolution) MAILER_DESKTOP=org.gnome.Evolution.desktop ;;
   *) fail "unknown mail client $MAILER" ;;
 esac
@@ -183,6 +188,12 @@ sleep 3
 
 env | grep -E '^(DBUS_SESSION_BUS_ADDRESS|DBUS_SESSION_BUS_PID|DISPLAY|WAYLAND_DISPLAY|XDG_[A-Z_]+|KDE_[A-Z_]+|DESKTOP_SESSION|QT_QPA_PLATFORM|QT_QUICK_BACKEND|GDK_BACKEND|MOZ_[A-Z_]+|GNOME_ACCESSIBILITY|QT_LINUX_ACCESSIBILITY_ALWAYS_ON|HOME|LIBGL_ALWAYS_SOFTWARE|HOST_DISPLAY|WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS)=' \
   | sed -E "s/^([^=]+)=(.*)$/export \1='\2'/" >"$ENV_FILE"
+# portal 后端的版本（检查脚本按版本区分已知的第三方行为）：Debian 用 dpkg，Fedora 用 rpm；去掉 epoch 与发行号
+portal_version() {
+  { dpkg-query -W -f '${Version}' "$1" 2>/dev/null || rpm -q --qf '%{VERSION}' "$1" 2>/dev/null; } | sed -E 's/^[0-9]+://; s/[-+~].*//'
+}
+if [ "$DESKTOP" = "kde" ]; then PORTAL_BACKEND=xdg-desktop-portal-kde; else PORTAL_BACKEND=xdg-desktop-portal-gtk; fi
+echo "export AWAUI_PORTAL_BACKEND_VERSION='$(portal_version $PORTAL_BACKEND)'" >>"$ENV_FILE"
 # 带 AWAUI_ 前缀：xdg-email 会把环境变量 MAILER 当作邮件程序命令，绕过桌面的默认程序与它对 Thunderbird 的特殊处理
-echo "export AWAUI_DESKTOP='$DESKTOP' AWAUI_SESSION='$SESSION' AWAUI_MAILER='$MAILER' AWAUI_LOG='$LOG'" >>"$ENV_FILE"
+echo "export AWAUI_DESKTOP='$DESKTOP' AWAUI_SESSION='$SESSION' AWAUI_MAILER='$MAILER' AWAUI_LOG='$LOG' AWAUI_PROBE_BACKEND='${PROBE_BACKEND:-$SESSION}'" >>"$ENV_FILE"
 echo "session $DESKTOP/$SESSION up (env: $ENV_FILE)"

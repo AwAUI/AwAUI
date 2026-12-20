@@ -123,6 +123,17 @@ internal static class LinuxShareLogic
         _ => LinuxShareResult.Failed,
     };
 
+    /// <summary>portal 拒绝参数的错误名；对 Email 来说包括无法在宿主上解析的附件 fd（"Invalid attachment fd passed"）。</summary>
+    public const string InvalidArgumentError = "org.freedesktop.portal.Error.InvalidArgument";
+
+    /// <summary>
+    /// portal 是否因附件 fd 拒绝了请求：带了附件，且方法调用以 <see cref="InvalidArgumentError"/> 错误回复（请求未被接受）。
+    /// Flatpak 沙箱里的应用私有路径（例如沙箱的 <c>/tmp</c>）在宿主上不存在，portal 由 fd 反查路径失败时就这样答复。
+    /// </summary>
+    public static bool AttachmentsRejected(LinuxPortalReply reply, int attachmentCount) =>
+        attachmentCount > 0 && reply.Status == LinuxPortalRequestStatus.Unavailable
+        && string.Equals(reply.ErrorName, InvalidArgumentError, StringComparison.Ordinal);
+
     /// <summary>xdg-email 的退出码：0 表示已启动邮件程序（无法得知用户是否真的发送），其余为失败。</summary>
     public static LinuxShareResult MapXdgEmailExitCode(int exitCode) => exitCode == 0 ? LinuxShareResult.Shared : LinuxShareResult.Failed;
 

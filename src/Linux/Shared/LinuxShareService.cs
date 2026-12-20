@@ -20,12 +20,19 @@ namespace AwAUI.Linux.Shared;
 /// <item>两者都没有时 <see cref="IsSupported"/> 为 false。</item>
 /// </list>
 /// portal 已接受的请求（包括用户取消）不再回退到 xdg-email，避免弹出第二个撰写窗口。
+/// Flatpak 沙箱里 portal 无法在宿主上找到应用私有路径（例如沙箱的 <c>/tmp</c>）下的附件，以 InvalidArgument 拒绝请求：
+/// 这时把附件复制到应用缓存目录（<c>$XDG_CACHE_HOME</c>，即宿主上同一路径的 <c>~/.var/app/&lt;id&gt;/cache</c>）的
+/// <c>awaui-share/</c> 下再试一次；副本留给邮件程序读取，超过一天的在下次复制时清理。
 /// <see cref="ShareAsync"/> 仅在 portal 响应 0 或 xdg-email 退出码 0 时返回 true；xdg-email 只表示邮件程序已启动，无法得知是否真的发送。
 /// </summary>
 internal sealed class LinuxShareService : IShareService, IDisposable
 {
     const string Tool = "xdg-email";
     const int ProbeTimeout = 1000;
+    internal const string StagingDirectoryName = "awaui-share";
+
+    /// <summary>附件副本保留的时间：邮件程序在撰写期间按路径读取，不能在分享返回后立即删除。</summary>
+    static readonly TimeSpan StagingLifetime = TimeSpan.FromDays(1);
 
     /// <summary>xdg-email 在这段时间内没有退出（有的邮件程序前台运行直到关闭），视为已成功启动。</summary>
     static readonly TimeSpan XdgEmailLaunchGrace = TimeSpan.FromSeconds(10);
@@ -118,16 +125,25 @@ internal sealed class LinuxShareService : IShareService, IDisposable
 
         if (PortalEnabled)
         {
-            var portal = await TryPortalAsync(content, xdgEmail is not null).ConfigureAwait(false);
+            var (portal, rejected) = await TryPortalAsync(content, xdgEmail is not null).ConfigureAwait(false);
             if (portal is { } result) return result;
+            // 沙箱里 portal 由 fd 反查不到宿主上的文件：复制到宿主可见的应用缓存目录后重试一次
+            if (rejected && IsFlatpakSandbox() && StageAttachments(content, CacheRoot(), DateTime.UtcNow) is { } staged)
+            {
+                (portal, _) = await TryPortalAsync(staged, xdgEmail is not null).ConfigureAwait(false);
+                if (portal is { } retried) return retried;
+            }
         }
         if (xdgEmail is not null) return await RunXdgEmailAsync(xdgEmail, content).ConfigureAwait(false);
         LinuxDiagnosticsLog.Write("Share", "No Email portal or xdg-email available.");
         return LinuxShareResult.Failed;
     }
 
-    /// <summary>走 Email portal；portal 不可用（或应改走 xdg-email）时返回 null。</summary>
-    async Task<LinuxShareResult?> TryPortalAsync(LinuxShareContent content, bool xdgEmailAvailable)
+    /// <summary>
+    /// 走 Email portal；portal 不可用（或应改走 xdg-email）时结果为 null。<c>AttachmentsRejected</c>：portal 以 InvalidArgument
+    /// 拒绝了带附件 fd 的请求（见 <see cref="LinuxShareLogic.AttachmentsRejected"/>）。
+    /// </summary>
+    async Task<(LinuxShareResult? Result, bool AttachmentsRejected)> TryPortalAsync(LinuxShareContent content, bool xdgEmailAvailable)
     {
         var files = new List<SafeFileHandle>();
         ILinuxFileChooserParent? exportedParent = null;
@@ -135,11 +151,11 @@ internal sealed class LinuxShareService : IShareService, IDisposable
         {
             using var client = LinuxDBusTransport.TryConnectSessionBus(LinuxPortalRequest.SetupTimeout,
                 negotiateUnixFds: content.Attachments.Count > 0);
-            if (client is null) return null;
+            if (client is null) return (null, false);
             LinuxPortalRequest.WatchOwner(client);
             uint? version = LinuxPortalRequest.GetVersion(client, LinuxShareLogic.EmailInterface, out string? owner, out bool denied);
-            if (denied) return LinuxShareResult.Cancelled;
-            if (version is not { } number || number < LinuxShareLogic.MinimumPortalVersion || owner is null) return null;
+            if (denied) return (LinuxShareResult.Cancelled, false);
+            if (version is not { } number || number < LinuxShareLogic.MinimumPortalVersion || owner is null) return (null, false);
 
             bool canPassFds = client.UnixFdsNegotiated && content.Attachments.Count <= LinuxDBusUnixFds.MaxFdsPerMessage;
             if (canPassFds)
@@ -152,7 +168,7 @@ internal sealed class LinuxShareService : IShareService, IDisposable
                 }
             }
             var route = LinuxShareLogic.ChooseRoute(portalAvailable: true, canPassFds, content.Attachments.Count > 0, content.HasBody, xdgEmailAvailable);
-            if (route is not (LinuxShareRoute.Portal or LinuxShareRoute.PortalWithoutAttachments)) return null;
+            if (route is not (LinuxShareRoute.Portal or LinuxShareRoute.PortalWithoutAttachments)) return (null, false);
             if (route == LinuxShareRoute.PortalWithoutAttachments)
             {
                 LinuxDiagnosticsLog.Write("Share", "Cannot pass attachment fds and no xdg-email; sharing text only.");
@@ -174,12 +190,17 @@ internal sealed class LinuxShareService : IShareService, IDisposable
             LinuxDiagnosticsLog.Write("Share", $"Email portal v{number} (attachments={call.UnixFds}, parent={parent.Length != 0}).");
 
             var reply = await LinuxPortalRequest.ReadResponseAsync(client, call.Serial, owner, expected, _closed).ConfigureAwait(false);
-            return LinuxShareLogic.MapPortalReply(reply);
+            if (LinuxShareLogic.AttachmentsRejected(reply, (int)call.UnixFds))
+            {
+                LinuxDiagnosticsLog.Write("Share", "Email portal rejected the attachment fds (InvalidArgument).");
+                return (null, true);
+            }
+            return (LinuxShareLogic.MapPortalReply(reply), false);
         }
         catch (Exception ex) when (ex is IOException or LinuxDBusException or UnauthorizedAccessException or PlatformNotSupportedException)
         {
             LinuxDiagnosticsLog.Write("Share", $"Email portal unavailable ({ex.GetType().Name}).");
-            return null;
+            return (null, false);
         }
         finally
         {
@@ -231,6 +252,71 @@ internal sealed class LinuxShareService : IShareService, IDisposable
         {
             LinuxDiagnosticsLog.Write("Share", $"{Tool} failed ({ex.GetType().Name}).");
             return LinuxShareResult.Failed;
+        }
+    }
+
+    /// <summary>运行在 Flatpak 沙箱里（沙箱根目录有 <c>/.flatpak-info</c>）。</summary>
+    static bool IsFlatpakSandbox()
+    {
+        try { return File.Exists("/.flatpak-info"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>应用缓存目录：<c>$XDG_CACHE_HOME</c>（Flatpak 设为 <c>~/.var/app/&lt;id&gt;/cache</c>），没有时为 <c>~/.cache</c>。</summary>
+    static string? CacheRoot()
+    {
+        string? cache = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
+        if (!string.IsNullOrEmpty(cache) && Path.IsPathRooted(cache)) return cache;
+        string? home = Environment.GetEnvironmentVariable("HOME");
+        return string.IsNullOrEmpty(home) ? null : Path.Combine(home, ".cache");
+    }
+
+    /// <summary>
+    /// 把附件复制到 <paramref name="root"/>/awaui-share/&lt;随机名&gt;/ 下（保留文件名，邮件程序显示它；同名文件放进编号子目录），
+    /// 返回换成副本路径的内容。先清理该目录下超过一天的旧副本。任何一个文件复制失败时删除本次副本并返回 null。
+    /// </summary>
+    internal static LinuxShareContent? StageAttachments(LinuxShareContent content, string? root, DateTime utcNow)
+    {
+        if (string.IsNullOrEmpty(root) || content.Attachments.Count == 0) return null;
+        string staging = Path.Combine(root, StagingDirectoryName);
+        string directory = Path.Combine(staging, Guid.NewGuid().ToString("N"));
+        try
+        {
+            DeleteExpiredStaging(staging, utcNow);
+            Directory.CreateDirectory(directory);
+            var copies = new List<string>(content.Attachments.Count);
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string path in content.Attachments)
+            {
+                string name = Path.GetFileName(path);
+                string target = names.Add(name)
+                    ? Path.Combine(directory, name)
+                    : Path.Combine(Directory.CreateDirectory(Path.Combine(directory, copies.Count.ToString(System.Globalization.CultureInfo.InvariantCulture))).FullName, name);
+                File.Copy(path, target);
+                copies.Add(target);
+            }
+            LinuxDiagnosticsLog.Write("Share", $"Retrying the Email portal with {copies.Count} attachment copies in the app cache.");
+            return content with { Attachments = copies };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            LinuxDiagnosticsLog.Write("Share", $"Could not copy attachments for the Email portal ({ex.GetType().Name}).");
+            try { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
+            return null;
+        }
+    }
+
+    static void DeleteExpiredStaging(string staging, DateTime utcNow)
+    {
+        if (!Directory.Exists(staging)) return;
+        foreach (string old in Directory.EnumerateDirectories(staging))
+        {
+            try
+            {
+                if (utcNow - Directory.GetLastWriteTimeUtc(old) > StagingLifetime) Directory.Delete(old, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
     }
 

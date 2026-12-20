@@ -24,6 +24,16 @@ internal static class LinuxSniConstants
     public const string PeerInterface = "org.freedesktop.DBus.Peer";
     public const string WatcherMatchRule =
         "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.kde.StatusNotifierWatcher'";
+
+    /// <summary>
+    /// 向 watcher 注册用的名字。<c>RequestName</c> 答复 1（成为主所有者）或 4（已是所有者）时用 well-known 名字
+    /// <c>org.kde.StatusNotifierItem-&lt;pid&gt;-&lt;n&gt;</c>；拿不到这个名字时（例如 Flatpak 沙箱没有 <c>--own-name</c> 权限，
+    /// 总线代理以 AccessDenied 拒绝，这里记为 0；或名字已被占用）改用本连接的唯一名：watcher 对非 <c>/</c> 开头的参数
+    /// 按“总线名 + /StatusNotifierItem”解析，唯一名同样有效（Qt、libappindicator 在沙箱里也这样注册）。
+    /// 没有唯一名时仍用 well-known 名字。
+    /// </summary>
+    public static string RegistrationName(uint requestNameReply, string wellKnownName, string? uniqueName) =>
+        requestNameReply is 1u or 4u || string.IsNullOrEmpty(uniqueName) ? wellKnownName : uniqueName!;
 }
 
 /// <summary>把 <see cref="Bitmap"/> 像素编码为 StatusNotifierItem 的网络字节序 ARGB32 图像（<c>a(iiay)</c>）。</summary>
@@ -82,6 +92,8 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
     readonly LinuxDBusMenuModel _menuModel = new();
     readonly string _serviceName;
     readonly string _itemId;
+    // 实际向 watcher 注册的名字：拥有的 well-known 名字，或拿不到它时的唯一连接名
+    string _registrationName;
 
     LinuxDBusClient? _bus;
     Bitmap? _icon;
@@ -107,6 +119,7 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
         int id = Interlocked.Increment(ref s_nextInstanceId);
         int pid = GetPidSafe();
         _serviceName = $"org.kde.StatusNotifierItem-{pid}-{id}";
+        _registrationName = _serviceName;
         _itemId = $"awaui-tray-{pid}-{id}";
 
         if (connectToBus && RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
@@ -114,6 +127,8 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
     }
 
     public string ServiceName => _serviceName;
+    /// <summary>向 watcher 注册的名字（<see cref="LinuxSniConstants.RegistrationName"/>）。</summary>
+    public string RegistrationName => _registrationName;
     public string ItemId => _itemId;
     public bool IsRegisteredWithWatcher => _registeredWithWatcher;
     public int RegisterCount => _registerCount;
@@ -215,7 +230,10 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
         if (client is null) return;
         try
         {
-            client.RequestName(_serviceName);
+            uint owned = client.RequestName(_serviceName);
+            _registrationName = LinuxSniConstants.RegistrationName(owned, _serviceName, client.UniqueName);
+            if (!ReferenceEquals(_registrationName, _serviceName))
+                LinuxDiagnosticsLog.Write("Tray", $"Could not own {_serviceName} (RequestName -> {owned}); registering the unique name {_registrationName}.");
             _bus = client;
             _bus.StartReader(OnIncomingBusMessage);
             _bus.AddMatch(LinuxSniConstants.WatcherMatchRule);
@@ -241,7 +259,7 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
                 LinuxSniConstants.WatcherPath,
                 LinuxSniConstants.WatcherInterface,
                 "RegisterStatusNotifierItem",
-                LinuxDBusValue.String(_serviceName));
+                LinuxDBusValue.String(_registrationName));
             _registeredWithWatcher = true;
         }
         catch

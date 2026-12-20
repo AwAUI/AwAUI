@@ -1,0 +1,21 @@
+# 在真实桌面镜像（Dockerfile.desktop / Dockerfile.desktop-fedora 构建的 awaui-linux-desktop:<desktop>）上加 Flatpak 与 freedesktop 运行时，
+# 供 flatpak-run.sh 把探针打成 Flatpak、在沙箱里检查托盘与分享（Email portal 以 fd 传附件）。
+#
+#   docker build -f build/linux-runtime/Dockerfile.desktop-flatpak --build-arg DESKTOP=gnome -t awaui-linux-desktop:gnome-flatpak build/linux-runtime
+#
+# 运行时只装 org.freedesktop.Platform 与 Mesa GL 扩展（不装 Locale / codecs 等相关扩展）。安装本身不需要 bubblewrap；
+# 运行沙箱要放宽容器的 seccomp / systempaths 并加 CAP_SYS_ADMIN、CAP_NET_ADMIN，见 run.sh --flatpak。
+ARG DESKTOP=gnome
+FROM awaui-linux-desktop:${DESKTOP}
+ARG RUNTIME_BRANCH=26.08
+# Debian 镜像（kde / gnome）用 apt，Fedora 镜像（kde-fedora）用 dnf
+RUN if command -v apt-get >/dev/null; then \
+      apt-get update && apt-fast-install flatpak && rm -rf /var/lib/apt/lists/*; \
+    else \
+      dnf install -y flatpak && dnf clean all; \
+    fi
+RUN flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo \
+ && flatpak install -y --noninteractive --no-related flathub \
+      runtime/org.freedesktop.Platform/$(flatpak --default-arch)/${RUNTIME_BRANCH} \
+      runtime/org.freedesktop.Platform.GL.default/$(flatpak --default-arch)/${RUNTIME_BRANCH} \
+ && flatpak list --runtime
