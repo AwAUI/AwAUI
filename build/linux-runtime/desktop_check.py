@@ -27,6 +27,10 @@ DESKTOP = os.environ["AWAUI_DESKTOP"]
 SESSION = os.environ["AWAUI_SESSION"]
 MAILER = os.environ.get("AWAUI_MAILER", "thunderbird")
 LOG = os.environ["AWAUI_LOG"]
+# 探针的后端（desktop-session.sh 写入）：默认与会话类型相同（x11 / wayland），PROBE_BACKEND=gtk 启动的会话为 GTK 宿主后端
+BACKEND = os.environ.get("AWAUI_PROBE_BACKEND") or SESSION
+# flatpak-run.sh：探针在 Flatpak 沙箱里运行（PROBE 指向 flatpak-probe.sh）
+FLATPAK = os.environ.get("AWAUI_FLATPAK") == "1"
 HOST = os.environ.get("HOST_DISPLAY", ":99")
 
 SUBJECT = "AwAUI share Grüße"
@@ -42,6 +46,14 @@ class KnownChecks(Checks):
             return self.check(True, description)
         print("  KNOWN " + description + "  (" + why + ")", flush=True)
         return False
+
+
+def portal_version():
+    """portal 后端（-kde / -gtk）的版本元组，取不到时为 (0,)。"""
+    try:
+        return tuple(int(p) for p in os.environ.get("AWAUI_PORTAL_BACKEND_VERSION", "").split("."))
+    except ValueError:
+        return (0,)
 
 
 def xdotool(*args):
@@ -86,7 +98,11 @@ def find_red_icon():
 
 
 def start_probe(extra_env, log_name):
-    env = dict(os.environ, AWAUI_LINUX_BACKEND=SESSION, AWAUI_LINUX_LOG=os.path.join(LOG, log_name + "-awaui.log"))
+    diag = os.path.join(LOG, log_name + "-awaui.log")
+    # 诊断日志按追加写：先删掉上一次运行（例如换邮件程序前）的内容，检查只看本次的 [Share] 行
+    if os.path.exists(diag):
+        os.remove(diag)
+    env = dict(os.environ, AWAUI_LINUX_BACKEND=BACKEND, AWAUI_LINUX_LOG=diag)
     env.update(extra_env)
     out = open(os.path.join(LOG, log_name + ".log"), "w")
     proc = subprocess.Popen([PROBE, "--timeout", "900"], stdout=out, stderr=subprocess.STDOUT, env=env)
@@ -152,15 +168,29 @@ def locate_icon(c, timeout=20):
     return found[0]
 
 
+def probe_window_on_x11():
+    """探针窗口是不是 X11 窗口：在会话客户端的 X 显示（Wayland 会话里是嵌套合成器的 Xwayland）上按标题查找。
+    原生 Wayland 窗口（Wayland 后端，或 GDK 连 Wayland 的 GTK 后端）不在 X 显示上。"""
+    r = subprocess.run(["xdotool", "search", "--name", "^AwAUI runtime probe$"], capture_output=True, text=True,
+                       env=dict(os.environ), check=False)
+    return bool(r.stdout.strip())
+
+
 # ------------------------------------------------------------------------------------------------ tray
 def run_tray():
-    c = KnownChecks("tray via real host (%s/%s)" % (DESKTOP, SESSION))
+    c = KnownChecks("tray via real host (%s/%s, %s backend)" % (DESKTOP, SESSION, BACKEND))
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     c.check(host_registered(bus), "the real StatusNotifierWatcher reports a registered host (%s)"
             % ("plasmashell system tray" if DESKTOP == "kde" else "AppIndicator extension"))
     proc, log = start_probe({}, "app")
     try:
         c.check(log.wait_for("PROBE window-ready", 30, since_mark=False), "the probe opened its window")
+        if FLATPAK:
+            c.check(log.wait_for("sandbox=flatpak", 5, since_mark=False), "the probe runs inside the Flatpak sandbox",
+                    [l for l in log.text().splitlines() if l.startswith("PROBE platform")])
+        if BACKEND == "gtk":
+            c.check(log.wait_for("PROBE platform Linux GTK", 5, since_mark=False), "the probe runs on the GTK host backend",
+                    [l for l in log.text().splitlines() if l.startswith("PROBE platform")])
         c.check(log.wait_for("PROBE tray created type=LinuxSniTrayIcon", 5, since_mark=False),
                 "the probe created an SNI tray icon (watcher was present at startup)")
         items = []
@@ -170,6 +200,10 @@ def run_tray():
         icon = locate_icon(c)
         screenshot("tray-icon")
         c.check(icon is not None, "the panel draws the icon (red pixels in the screenshot)", icon)
+        # 窗口此时已显示（window-ready 早于映射）：X11 窗口在会话的 X 显示上，原生 Wayland 窗口不在
+        want_x11 = SESSION == "x11" or BACKEND == "x11"
+        on_x11 = pump_until(probe_window_on_x11, 5) if want_x11 else probe_window_on_x11()
+        c.check(on_x11 == want_x11, "the probe window is a%s window" % (("n X11" if want_x11 else " native Wayland")))
         if icon is None:
             c.finish()
 
@@ -254,7 +288,8 @@ def walk(o, out, depth):
 
 def run_share(no_portal):
     route = "xdg-email" if no_portal else "Email portal"
-    c = KnownChecks("share via %s -> %s (%s/%s)" % (route, MAILER, DESKTOP, SESSION))
+    c = KnownChecks("share via %s -> %s (%s/%s, %s backend, %s %s)" % (route, MAILER, DESKTOP, SESSION, BACKEND,
+                    "portal-kde" if DESKTOP == "kde" else "portal-gtk", os.environ.get("AWAUI_PORTAL_BACKEND_VERSION", "?")))
     subprocess.run(["pkill", "thunderbird"], check=False)
     subprocess.run(["pkill", "-x", "evolution"], check=False)
     time.sleep(1)
@@ -270,6 +305,8 @@ def run_share(no_portal):
         open_menu(icon)
         log.mark()
         choose_menu_item(4)  # Ping, Add item, Checked, (Disabled), Share mail
+        if FLATPAK:
+            c.check("sandbox=flatpak" in log.text(), "the probe runs inside the Flatpak sandbox")
         c.check(log.wait_for("PROBE share supported=true", 5), "Platform.Share.IsSupported is true")
         c.check(log.wait_for("PROBE share result=", 30), "ShareAsync completed")
         result = log.text()[log.offset:].split("PROBE share result=")[-1].split()[0] if "PROBE share result=" in log.text() else "?"
@@ -279,6 +316,13 @@ def run_share(no_portal):
         used_xdg = "Using xdg-email" in diag
         c.check(used_xdg if no_portal else used_portal, "the share went through " + route,
                 [l for l in diag.splitlines() if "[Share]" in l])
+        if FLATPAK and no_portal and "Invalid byte sequence in conversion input" in log.text():
+            # 运行时的 /usr/bin/xdg-email 是 flatpak-xdg-utils（把参数转发给 Email portal），它不调用 setlocale，
+            # GOption 按 C 字符集转换参数，含非 ASCII 字符（这里的主题 "Grüße"）时直接以 1 退出
+            c.known(False, "the runtime's xdg-email composed the mail",
+                    "flatpak-xdg-utils' xdg-email rejects non-ASCII arguments ('Invalid byte sequence in conversion input') "
+                    "and exits 1, so ShareAsync returns %s" % result)
+            c.finish()
 
         title, nodes = compose_window(40)
         screenshot("share-%s-%s" % ("xdgemail" if no_portal else "portal", MAILER))
@@ -294,19 +338,22 @@ def run_share(no_portal):
                 [line for line in BODY_LINES if line not in blob])
         missing = [a for a in ATTACHMENTS if a not in blob and a.replace(".", " .") not in blob]
         # Thunderbird 忽略 mailto: URI 里的附件参数（只认 -compose 的 attachment=）。两条路线会把附件放进 mailto:：
-        # portal-gtk 总是这样启动邮件程序；KDE 上的 xdg-email 在没有 KDE 邮件配置（emaildefaults）时用 kde-open 打开 mailto:
-        if MAILER == "thunderbird" and not no_portal and DESKTOP == "gnome":
+        # portal-gtk 总是这样启动邮件程序；KDE 上的 xdg-email 在没有 KDE 邮件配置（emaildefaults）时用 kde-open 打开 mailto:。
+        # Flatpak 沙箱里的 xdg-email 是 flatpak-xdg-utils 的实现，也转发给 Email portal，所以按 portal 路线处理
+        via_portal = not no_portal or FLATPAK
+        if MAILER == "thunderbird" and via_portal and DESKTOP == "gnome":
             c.known(not missing, "both attachments reached the compose window",
                     "xdg-desktop-portal-gtk passes attachments as mailto 'attachment=' parameters, which Thunderbird ignores; "
                     "missing: %s" % missing)
-        elif MAILER == "thunderbird" and no_portal and DESKTOP == "kde":
+        elif MAILER == "thunderbird" and not via_portal and DESKTOP == "kde":
             c.known(not missing, "both attachments reached the compose window",
                     "xdg-email on KDE without an emaildefaults profile runs kde-open on a mailto URI with 'attach=' "
                     "parameters, which Thunderbird ignores; missing: %s" % missing)
         else:
             c.check(not missing, "both attachments reached the compose window", missing)
 
-        if not no_portal and DESKTOP == "kde" and result == "False" and title is not None:
+        portal_kde_63 = DESKTOP == "kde" and portal_version() < (6, 4)
+        if not no_portal and portal_kde_63 and result == "False" and title is not None:
             c.known(False, "ShareAsync returned true",
                     "xdg-desktop-portal-kde <= 6.3 answers ComposeEmail with response 1 (cancelled) on success; fixed in Plasma 6.4")
         else:
