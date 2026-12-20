@@ -158,6 +158,71 @@ public class LinuxShareTests
     }
 
     [Fact]
+    public async Task Rejected_attachment_fds_are_reported_so_the_service_can_retry_with_copies()
+    {
+        // Flatpak 沙箱私有路径下的附件：portal 由 fd 反查不到宿主上的文件，以 InvalidArgument 拒绝（请求未被接受）
+        var invalid = LinuxDBusMessage.Error(4, LinuxShareLogic.InvalidArgumentError, "Invalid attachment fd passed");
+        invalid.Sender = Owner;
+        var reply = await ReadReply(invalid);
+        Assert.Equal(LinuxPortalRequestStatus.Unavailable, reply.Status);
+        Assert.Equal(LinuxShareLogic.InvalidArgumentError, reply.ErrorName);
+        Assert.True(LinuxShareLogic.AttachmentsRejected(reply, attachmentCount: 2));
+        Assert.False(LinuxShareLogic.AttachmentsRejected(reply, attachmentCount: 0));
+        Assert.Null(LinuxShareLogic.MapPortalReply(reply));
+
+        // 其他错误、被接受的请求都不算附件被拒
+        var missing = LinuxDBusMessage.Error(4, "org.freedesktop.DBus.Error.UnknownMethod", "");
+        missing.Sender = Owner;
+        Assert.False(LinuxShareLogic.AttachmentsRejected(await ReadReply(missing), 2));
+        Assert.False(LinuxShareLogic.AttachmentsRejected(await ReadReply(Accepted(), Response(2)), 2));
+    }
+
+    [Fact]
+    public void Staged_attachments_keep_their_names_in_a_fresh_cache_directory_and_expire_after_a_day()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "awaui-stage-" + Guid.NewGuid().ToString("N"));
+        string source = Path.Combine(root, "src");
+        Directory.CreateDirectory(Path.Combine(source, "other"));
+        try
+        {
+            string a = Path.Combine(source, "report.txt");
+            string b = Path.Combine(source, "second file.csv");
+            string sameName = Path.Combine(source, "other", "report.txt");
+            File.WriteAllText(a, "a");
+            File.WriteAllText(b, "b");
+            File.WriteAllText(sameName, "c");
+            string cache = Path.Combine(root, "cache");
+            string expired = Path.Combine(cache, LinuxShareService.StagingDirectoryName, "old");
+            string recent = Path.Combine(cache, LinuxShareService.StagingDirectoryName, "recent");
+            Directory.CreateDirectory(expired);
+            Directory.CreateDirectory(recent);
+            var now = DateTime.UtcNow;
+            Directory.SetLastWriteTimeUtc(expired, now - TimeSpan.FromDays(2));
+
+            var content = new LinuxShareContent("s", "body", [a, b, sameName]);
+            var staged = LinuxShareService.StageAttachments(content, cache, now);
+
+            Assert.NotNull(staged);
+            Assert.Equal("s", staged!.Subject);
+            Assert.Equal("body", staged.Body);
+            Assert.Equal(["report.txt", "second file.csv", "report.txt"], staged.Attachments.Select(Path.GetFileName));
+            Assert.All(staged.Attachments, p => Assert.StartsWith(Path.Combine(cache, LinuxShareService.StagingDirectoryName), p, StringComparison.Ordinal));
+            Assert.NotEqual(staged.Attachments[0], staged.Attachments[2]);
+            Assert.Equal(["a", "b", "c"], staged.Attachments.Select(File.ReadAllText));
+            Assert.False(Directory.Exists(expired));
+            Assert.True(Directory.Exists(recent));
+
+            // 没有缓存目录或源文件已不存在：不重试
+            Assert.Null(LinuxShareService.StageAttachments(content, null, now));
+            Assert.Null(LinuxShareService.StageAttachments(new LinuxShareContent("s", "", [Path.Combine(source, "gone.txt")]), cache, now));
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { }
+        }
+    }
+
+    [Fact]
     public void Version_reply_decides_whether_the_email_interface_exists()
     {
         var ok = LinuxDBusMessage.MethodReturn(2, Value.Variant(Value.UInt32(4)));
@@ -282,10 +347,12 @@ public class LinuxShareTests
         return message;
     }
 
-    static async Task<LinuxShareResult?> Read(params LinuxDBusMessage[] messages)
+    static async Task<LinuxShareResult?> Read(params LinuxDBusMessage[] messages) => LinuxShareLogic.MapPortalReply(await ReadReply(messages));
+
+    static async Task<LinuxPortalReply> ReadReply(params LinuxDBusMessage[] messages)
     {
         using var stream = new MemoryStream(messages.SelectMany(LinuxDBusWire.Encode).ToArray());
         using var client = new LinuxDBusClient(stream);
-        return LinuxShareLogic.MapPortalReply(await LinuxPortalRequest.ReadResponseAsync(client, 4, Owner, PathName, CancellationToken.None));
+        return await LinuxPortalRequest.ReadResponseAsync(client, 4, Owner, PathName, CancellationToken.None);
     }
 }

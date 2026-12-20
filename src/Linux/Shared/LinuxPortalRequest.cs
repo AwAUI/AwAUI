@@ -21,8 +21,11 @@ internal enum LinuxPortalRequestStatus
     Responded,
 }
 
-/// <summary>portal 请求的结局；<see cref="Response"/> 只在 <see cref="LinuxPortalRequestStatus.Responded"/> 时非空。</summary>
-internal readonly record struct LinuxPortalReply(LinuxPortalRequestStatus Status, LinuxDBusMessage? Response = null)
+/// <summary>
+/// portal 请求的结局；<see cref="Response"/> 只在 <see cref="LinuxPortalRequestStatus.Responded"/> 时非空，
+/// <see cref="ErrorName"/> 是方法调用被错误回复拒绝时的错误名（例如 <c>org.freedesktop.portal.Error.InvalidArgument</c>）。
+/// </summary>
+internal readonly record struct LinuxPortalReply(LinuxPortalRequestStatus Status, LinuxDBusMessage? Response = null, string? ErrorName = null)
 {
     /// <summary>Response 信号的结果码（0 成功、1 用户取消、2 其他）；没有响应时为 null。</summary>
     public uint? Code => Response is { Body: { Count: > 0 } body } && body[0].Signature == "u" ? body[0].AsUInt32() : null;
@@ -104,7 +107,8 @@ internal static class LinuxPortalRequest
 
                 if (handle is null && msg.ReplySerial == serial && msg.Type == LinuxDBusMessageType.Error
                     && (msg.Sender == owner || msg.Sender == Bus))
-                    return new(IsDenied(msg.ErrorName) ? LinuxPortalRequestStatus.Denied : LinuxPortalRequestStatus.Unavailable);
+                    return new(IsDenied(msg.ErrorName) ? LinuxPortalRequestStatus.Denied : LinuxPortalRequestStatus.Unavailable,
+                        ErrorName: msg.ErrorName);
                 if (msg.Sender != owner) continue;
                 if (handle is null && msg.ReplySerial == serial && msg.Type == LinuxDBusMessageType.MethodReturn)
                 {
