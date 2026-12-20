@@ -1,0 +1,38 @@
+# 在真实桌面镜像（awaui-linux-desktop:<desktop>，Debian trixie）上加 systemd（PID 1）与 snapd，供 snap-run.sh 把探针打成
+# 严格约束（confinement: strict）的 snap，在 snap 沙箱里检查托盘与分享。
+#
+#   docker build -f build/linux-runtime/Dockerfile.desktop-snap --build-arg DESKTOP=gnome -t awaui-linux-desktop:gnome-snap build/linux-runtime
+#
+# 运行方式见 run.sh --snap：容器以 /sbin/init（systemd）为 PID 1、--privileged --cgroupns=host 挂载宿主 cgroup 启动，
+# 检查脚本经 docker exec 进入。snap 的基础快照是 core24（Ubuntu 24.04），探针需要而 core24 没有的库（X11 / Wayland 客户端库、
+# xkbcommon 与键盘布局数据、ICU）取自 Ubuntu 24.04 的 deb（第一个构建阶段），随 snap 一起打包，与 core24 的 glibc 一致。
+ARG DESKTOP=gnome
+
+FROM ubuntu:24.04 AS snaplibs
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libx11-6 libx11-xcb1 libxcb1 libxau6 libxdmcp6 libbsd0 libmd0 libxext6 libxi6 libxrandr2 libxrender1 libxfixes3 libxcursor1 \
+      libxkbcommon0 xkb-data libwayland-client0 libwayland-cursor0 libwayland-egl1 libicu74 \
+ && mkdir -p /stage \
+ && for p in libx11-6 libx11-xcb1 libxcb1 libxau6 libxdmcp6 libbsd0 libmd0 libxext6 libxi6 libxrandr2 libxrender1 libxfixes3 libxcursor1 \
+             libxkbcommon0 xkb-data libwayland-client0 libwayland-cursor0 libwayland-egl1 libicu74; do \
+      dpkg -L "$p" | while read -r f; do \
+        case "$f" in /usr/share/doc*|/usr/share/man*|/usr/share/lintian*) continue ;; esac; \
+        if [ -f "$f" ] || [ -L "$f" ]; then cp -a --parents "$f" /stage/; fi; \
+      done; \
+    done
+
+FROM awaui-linux-desktop:${DESKTOP}
+# systemd 作为 init；snapd 与 squashfs-tools（snap pack）；dbus-user-session 提供 /run/user/<uid>/bus 上的用户总线，
+# 让 snap run 能为应用建立 snap.<名字>.<应用>-<uuid>.scope（xdg-desktop-portal 据此把进程识别为 snap 应用）
+RUN apt-get update \
+ && apt-fast-install systemd systemd-sysv snapd squashfs-tools dbus-user-session libpam-systemd \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=snaplibs /stage /opt/awaui-snap-libs
+# 容器里用不到的单元：getty、udev 的硬件触发等不影响 snapd；不启动图形登录
+RUN systemctl mask getty@tty1.service console-getty.service systemd-firstboot.service \
+ && systemctl enable snapd.socket snapd.service snapd.seeded.service 2>/dev/null || true
+ENV container=docker
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

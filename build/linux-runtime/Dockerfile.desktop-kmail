@@ -1,0 +1,16 @@
+# 在 KDE 桌面镜像（Dockerfile.desktop / Dockerfile.desktop-fedora 构建的 awaui-linux-desktop:<kde|kde-fedora>）上加 KMail 与 Akonadi，
+# 供 desktop-run.sh 在 KMail 是 mailto 默认程序时检查分享（Email portal → portal-kde → KMail，xdg-email → KMail）。
+#
+#   docker build -f build/linux-runtime/Dockerfile.desktop-kmail --build-arg DESKTOP=kde -t awaui-linux-desktop:kde-kmail build/linux-runtime
+#
+# Akonadi 用 SQLite 存储（不需要 MySQL / PostgreSQL 服务；Qt 的 QSQLITE 驱动在 Debian 由 akonadi-backend-sqlite 拉入，Fedora 在 qt6-qtbase 里）；身份与“非首次启动”的配置由 desktop-session.sh 在会话启动时写入。
+ARG DESKTOP=kde
+FROM awaui-linux-desktop:${DESKTOP}
+# Debian 镜像（kde）用 apt，Fedora 镜像（kde-fedora）用 dnf
+RUN if command -v apt-get >/dev/null; then \
+      apt-get update \
+      && apt-fast-install kmail akonadi-server akonadi-backend-sqlite kdepim-runtime \
+      && rm -rf /var/lib/apt/lists/*; \
+    else \
+      dnf install -y kmail akonadi-server kdepim-runtime && dnf clean all; \
+    fi
