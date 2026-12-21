@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-21
+
+`0.3` 系列的第 3 个补丁版，修复 Android 端与跨线程重建场景下可能导致的帧时钟永久锁死问题。
+
+### 修复与改进
+
+- **修复 Android 帧时钟跨线程调用或异常时永久卡死**：`AndroidFrameClock.Request()` / `Cancel()` 在非主线程调用时自动封送回主 `Looper` 的 `Handler`，避免直接访问 `ThreadLocal` 的 `Choreographer.Instance` 抛出 `IllegalStateException`；并在 `PostFrameCallback` 抛出异常时复位 `_pending`，防止后续帧请求被永久短路。
+- **加固 `UIRoot` 跨线程调度与帧请求恢复**：`ScheduleRebuild`、`ScheduleBinding`、`ScheduleVisualBinding`、`ScheduleComposite` 在非 UI 线程调用时自动封送到 `_dispatcher`；`RaiseFrameRequested()` 在订阅回调抛出异常时复位 `_frameRequested`，防止渲染循环被永久锁死。
+
 ## [0.3.2] - 2026-12-21
 
 `0.3` 系列的第 2 个补丁版，新增零反射、NativeAOT 安全的 `.awaui` `@inject` 指令与纯 C# 只读 `partial` 属性 `[Inject]` 依赖注入支持，并深度优化服务解析热路径与内置容器性能。
