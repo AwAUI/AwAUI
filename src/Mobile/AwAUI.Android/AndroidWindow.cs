@@ -787,19 +787,49 @@ internal sealed class AwAUISurfaceView : SurfaceView, ISurfaceHolderCallback, Vi
 internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrameCallback
 {
     readonly AndroidWindow _owner;
+    readonly Looper? _mainLooper;
+    readonly Handler? _mainHandler;
     bool _pending;
+    bool _disposed;
 
-    public AndroidFrameClock(AndroidWindow owner) => _owner = owner;
+    public AndroidFrameClock(AndroidWindow owner)
+    {
+        _owner = owner;
+        _mainLooper = Looper.MainLooper;
+        _mainHandler = _mainLooper is not null ? new Handler(_mainLooper) : null;
+    }
 
     public void Request()
     {
+        if (_disposed) return;
+        if (_mainLooper is not null && Looper.MyLooper() != _mainLooper)
+        {
+            _mainHandler?.Post(Request);
+            return;
+        }
         if (_pending) return;
+        var choreographer = Choreographer.Instance;
+        if (choreographer is null) return;
         _pending = true;
-        Choreographer.Instance?.PostFrameCallback(this);
+        try
+        {
+            choreographer.PostFrameCallback(this);
+        }
+        catch
+        {
+            _pending = false;
+            throw;
+        }
     }
 
     public void Cancel()
     {
+        if (_disposed) return;
+        if (_mainLooper is not null && Looper.MyLooper() != _mainLooper)
+        {
+            _mainHandler?.Post(Cancel);
+            return;
+        }
         if (!_pending) return;
         _pending = false;
         Choreographer.Instance?.RemoveFrameCallback(this);
@@ -808,7 +838,18 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
     public void DoFrame(long frameTimeNanos)
     {
         _pending = false;
+        if (_disposed) return;
         _owner.DispatchFrame(frameTimeNanos);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        _disposed = true;
+        if (disposing)
+        {
+            _mainHandler?.Dispose();
+        }
+        base.Dispose(disposing);
     }
 }
 

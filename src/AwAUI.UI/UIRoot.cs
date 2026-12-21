@@ -896,9 +896,14 @@ public sealed class UIRoot
 
     internal void EnqueueCommit(Component c) => _commit.Add(c);
 
-    /// <summary>把组件排进脏集合并请求一帧。</summary>
+    /// <summary>把组件排进脏集合并请求一帧。跨线程调用时自动封送到 UI 线程调度器。</summary>
     internal void ScheduleRebuild(Component c)
     {
+        if (_dispatcher is not null && !_dispatcher.CheckAccess())
+        {
+            _dispatcher.Post(() => ScheduleRebuild(c));
+            return;
+        }
         if (!c._mounted || c._unmounting) return;
         if (!c._queued)
         {
@@ -911,6 +916,11 @@ public sealed class UIRoot
 
     internal void ScheduleBinding(ElementBindingObserver b)
     {
+        if (_dispatcher is not null && !_dispatcher.CheckAccess())
+        {
+            _dispatcher.Post(() => ScheduleBinding(b));
+            return;
+        }
         if (!b.Element.IsAttached || !ReferenceEquals(b.Element.Root, this)) return;
         if (!b._queued)
         {
@@ -922,6 +932,11 @@ public sealed class UIRoot
 
     internal void ScheduleVisualBinding(VisualBindingObserver b)
     {
+        if (_dispatcher is not null && !_dispatcher.CheckAccess())
+        {
+            _dispatcher.Post(() => ScheduleVisualBinding(b));
+            return;
+        }
         if (!b.Element.IsAttached || !ReferenceEquals(b.Element.Root, this)) return;
         if (!b._queued)
         {
@@ -933,6 +948,11 @@ public sealed class UIRoot
 
     internal void ScheduleComposite(Element e)
     {
+        if (_dispatcher is not null && !_dispatcher.CheckAccess())
+        {
+            _dispatcher.Post(() => ScheduleComposite(e));
+            return;
+        }
         if (!e.IsAttached || !ReferenceEquals(e.Root, this)) return;
         if (e.Render is { } box)
         {
@@ -958,7 +978,15 @@ public sealed class UIRoot
     void RaiseFrameRequested()
     {
         _frameRequested = true;
-        FrameRequested?.Invoke(this);
+        try
+        {
+            FrameRequested?.Invoke(this);
+        }
+        catch
+        {
+            _frameRequested = false;
+            throw;
+        }
     }
 
     internal void OnElementDirty()

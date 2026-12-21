@@ -314,6 +314,96 @@ public class ComponentTests
         var c = new UseEffectOutside();
         Assert.Throws<InvalidOperationException>(() => c.Call());
     }
+
+    [Fact]
+    public void Invalidate_from_background_thread_marshals_to_dispatcher()
+    {
+        var dispatcher = new QueueTestDispatcher();
+        var root = new UIRoot(dispatcher);
+        var comp = new InvalidatableComponent();
+        root.Mount(comp);
+        Assert.Equal(1, comp.Builds);
+
+        int uiThreadId = Environment.CurrentManagedThreadId;
+        int offThreadRequests = 0;
+        int uiThreadRequests = 0;
+        root.FrameRequested += _ =>
+        {
+            if (Environment.CurrentManagedThreadId == uiThreadId) uiThreadRequests++;
+            else Interlocked.Increment(ref offThreadRequests);
+        };
+
+        Exception? threadError = null;
+        using var done = new System.Threading.ManualResetEventSlim(false);
+        var bg = new System.Threading.Thread(() =>
+        {
+            try { comp.TriggerInvalidate(); }
+            catch (Exception ex) { threadError = ex; }
+            finally { done.Set(); }
+        }) { IsBackground = true };
+        bg.Start();
+        Assert.True(done.Wait(TimeSpan.FromSeconds(5)));
+        Assert.Null(threadError);
+        Assert.Equal(0, Volatile.Read(ref offThreadRequests));
+        Assert.Equal(1, dispatcher.PendingCount);
+
+        dispatcher.Drain();
+        Assert.Equal(1, uiThreadRequests);
+        root.RunFrame();
+        Assert.Equal(2, comp.Builds);
+    }
+
+    [Fact]
+    public void FrameRequested_exception_does_not_permanently_wedge_frame_requests()
+    {
+        var root = new UIRoot();
+        var comp = new InvalidatableComponent();
+        root.Mount(comp);
+
+        int calls = 0;
+        root.FrameRequested += _ =>
+        {
+            calls++;
+            if (calls == 1) throw new InvalidOperationException("simulated frame clock failure");
+        };
+
+        Assert.Throws<InvalidOperationException>(() => comp.TriggerInvalidate());
+        Assert.Equal(1, calls);
+
+        comp.TriggerInvalidate();
+        Assert.Equal(2, calls);
+    }
+}
+
+sealed class QueueTestDispatcher : AwAUI.Threading.IDispatcher
+{
+    readonly int _ownerThreadId = Environment.CurrentManagedThreadId;
+    readonly System.Collections.Concurrent.ConcurrentQueue<Action> _queue = new();
+
+    public int PendingCount => _queue.Count;
+
+    public bool CheckAccess() => Environment.CurrentManagedThreadId == _ownerThreadId;
+
+    public void Post(Action action) => _queue.Enqueue(action);
+
+    public void Drain()
+    {
+        while (_queue.TryDequeue(out var action))
+            action();
+    }
+}
+
+partial class InvalidatableComponent : Component
+{
+    public int Builds { get; private set; }
+
+    public void TriggerInvalidate() => Invalidate();
+
+    protected override Node Build()
+    {
+        Builds++;
+        return new Div();
+    }
 }
 
 partial class UseEffectOutside : Component
