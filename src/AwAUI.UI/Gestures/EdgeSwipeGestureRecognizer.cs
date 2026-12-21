@@ -75,6 +75,8 @@ public sealed class EdgeSwipeGestureRecognizer : GestureRecognizer
     /// <summary>赢得竞技场不等于已开始：必须向内移动超过容差。</summary>
     protected internal override void OnAccepted(long pointerId) { }
 
+    internal override bool SuppressesTextSelection => _phase is Active || State == GestureState.Ended;
+
     internal override void Reset()
     {
         base.Reset();

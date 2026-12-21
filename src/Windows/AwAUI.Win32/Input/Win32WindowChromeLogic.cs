@@ -193,6 +193,13 @@ internal static class Win32WindowChromeLogic
         _ => HtNowhere,
     };
 
+    /// <summary>
+    /// 将屏幕物理坐标打包为 Win32 <c>WM_NCLBUTTONDOWN</c> 等非客户区鼠标消息所需的 <c>lParam</c>（<c>MAKELPARAM(x, y)</c>）；
+    /// 按有符号 16 位截断并零扩展到指针宽度，兼容多显示器负坐标。
+    /// </summary>
+    public static IntPtr PackScreenPointLParam(int screenX, int screenY) =>
+        (IntPtr)(nuint)(((uint)(ushort)screenY << 16) | (ushort)screenX);
+
     /// <summary>是否为需要拦截经典按钮重绘并保留原生悬停交互（含 Win11 Snap Layouts）的标题栏系统按钮命中码。</summary>
     public static bool IsCaptionButtonHit(int hitTest) =>
         hitTest is HtMinButton or HtMaxButton or HtClose;

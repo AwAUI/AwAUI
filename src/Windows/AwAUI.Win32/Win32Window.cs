@@ -1155,6 +1155,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             _ => 0,
         };
         if (ht == 0) return false;
+        IntPtr lParam = GetCurrentCursorScreenLParam();
         User32.ReleaseCapture();
         if (_borderless)
         {
@@ -1165,7 +1166,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(prevStyle | WS_THICKFRAME));
             try
             {
-                User32.SendMessageW(_hwnd, WM_NCLBUTTONDOWN, new IntPtr(ht), IntPtr.Zero);
+                User32.SendMessageW(_hwnd, WM_NCLBUTTONDOWN, new IntPtr(ht), lParam);
             }
             finally
             {
@@ -1175,7 +1176,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             }
             return true;
         }
-        User32.SendMessageW(_hwnd, WM_NCLBUTTONDOWN, new IntPtr(ht), IntPtr.Zero);
+        User32.SendMessageW(_hwnd, WM_NCLBUTTONDOWN, new IntPtr(ht), lParam);
         return true;
     }
 
@@ -1244,12 +1245,22 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     // ------------------------------------------------------------ 自绘标题栏（design/04）
 
+    static IntPtr GetCurrentCursorScreenLParam()
+    {
+        POINT pt;
+        return User32.GetCursorPos(&pt) != 0
+            ? Win32WindowChromeLogic.PackScreenPointLParam(pt.X, pt.Y)
+            : IntPtr.Zero;
+    }
+
     public void BeginDragMove()
     {
         if (_closed || _hwnd == IntPtr.Zero) return;
-        // 交还给 DefWindowProc 的移动循环；拖动结束后 WM_CAPTURECHANGED 会让框架清除按下状态
+        // 交还给 DefWindowProc 的移动循环；传入真实屏幕光标坐标以符合 WM_NCLBUTTONDOWN 契约
+        // （最大化下拉还原与多屏负坐标依赖 lParam 中的按下点）；拖动结束后 WM_CAPTURECHANGED 会让框架清除按下状态
+        IntPtr lParam = GetCurrentCursorScreenLParam();
         User32.ReleaseCapture();
-        User32.SendMessageW(_hwnd, WM_NCLBUTTONDOWN, new IntPtr(HTCAPTION), IntPtr.Zero);
+        User32.SendMessageW(_hwnd, WM_NCLBUTTONDOWN, new IntPtr(HTCAPTION), lParam);
     }
 
     public void Minimize()

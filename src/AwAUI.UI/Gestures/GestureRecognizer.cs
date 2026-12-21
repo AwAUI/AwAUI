@@ -100,6 +100,12 @@ public abstract class GestureRecognizer
     /// <summary>当前是否处于终态（Failed / Cancelled / Ended）。</summary>
     internal bool IsTerminal => State is GestureState.Failed or GestureState.Cancelled or GestureState.Ended;
 
+    /// <summary>
+    /// 识别器是否已实际进入手势触发态，应中止并撤销同指针上的只读文本拖选（如 <see cref="PanGestureRecognizer"/>、
+    /// <see cref="SwipeGestureRecognizer"/>、<see cref="EdgeSwipeGestureRecognizer"/>、<see cref="LongPressGestureRecognizer"/>）。
+    /// </summary>
+    internal virtual bool SuppressesTextSelection => false;
+
     /// <summary>是否为主按钮按下（触摸 / 笔或鼠标左键）。</summary>
     internal static bool IsPrimaryPointer(in PointerEvent down) =>
         (down.Button & PointerButtons.Left) != 0 || down.Button == PointerButtons.None;

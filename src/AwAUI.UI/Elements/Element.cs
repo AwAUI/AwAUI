@@ -1990,8 +1990,19 @@ public sealed class TextElement : Element
     char[]? _formattedChars;
     int _formattedLength;
     bool _hasFormattedChars;
+    IReadOnlyList<TextHighlightSpan>? _highlightSpans;
 
     public TextElement() : base("text") { }
+
+    /// <summary>只读文本持久高亮区间（底色与可选文字色），由 <see cref="Text.HighlightSpans"/> 或 <see cref="TextBlock.HighlightSpans"/> 下发。</summary>
+    public IReadOnlyList<TextHighlightSpan>? HighlightSpans => _highlightSpans;
+
+    internal void SetHighlightSpans(IReadOnlyList<TextHighlightSpan>? spans)
+    {
+        if (TextSelection.HighlightSpansEqual(_highlightSpans, spans)) return;
+        _highlightSpans = spans is { Count: > 0 } ? spans : null;
+        MarkDirty(ElementDirtyFlags.Overlay);
+    }
 
     /// <summary>段首的纯文本内容（若经零分配格式化写入，则在首次读取时惰性物化为 <see cref="string"/>）。</summary>
     public string? Content => _hasFormattedChars

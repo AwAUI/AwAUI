@@ -58,6 +58,7 @@ public sealed class SwipeGestureRecognizer : GestureRecognizer
 
     readonly VelocityTracker _tracker = new();
     PhaseState _phase;
+    bool _activated;
 
     /// <summary>抬起时需要超过的最小速度（逻辑像素每秒）；null 时取 <see cref="GestureSettings.SwipeMinVelocity"/>。</summary>
     public float? MinVelocity { get; set; }
@@ -71,10 +72,18 @@ public sealed class SwipeGestureRecognizer : GestureRecognizer
     /// <summary>与拖动一样，<c>touch-action: none</c> 不允许滑动入场。</summary>
     internal override bool AllowsTouchAction(CssTouchAction action) => (action & CssTouchAction.None) == 0;
 
+    internal override bool SuppressesTextSelection => _activated;
+
     protected internal override void OnAccepted(long pointerId)
     {
         if (_phase is Tracking t) _phase = new Accepted(t.Start, t.PointerType);
         base.OnAccepted(pointerId);
+    }
+
+    protected internal override void OnRejected(long pointerId)
+    {
+        _activated = false;
+        base.OnRejected(pointerId);
     }
 
     internal override void Reset()
@@ -82,6 +91,7 @@ public sealed class SwipeGestureRecognizer : GestureRecognizer
         base.Reset();
         _tracker.Reset();
         _phase = default;
+        _activated = false;
     }
 
     protected internal override void HandleEvent(in PointerEvent e, ArenaEntry entry)
@@ -99,8 +109,13 @@ public sealed class SwipeGestureRecognizer : GestureRecognizer
                 {
                     case null:
                         break;
-                    case Accepted:
+                    case Accepted a:
                         _tracker.AddSample(e.Timestamp, e.Position);
+                        if (!_activated && !IsTerminal && ExceedsSlop(a.Start, e.Position, MaxDistance, e.PointerType)
+                            && Velocity().Length() >= MinVelocityValue())
+                        {
+                            _activated = true;
+                        }
                         break;
                     case Tracking t:
                         _tracker.AddSample(e.Timestamp, e.Position);
@@ -110,6 +125,7 @@ public sealed class SwipeGestureRecognizer : GestureRecognizer
                         if (Velocity().Length() >= MinVelocityValue())
                         {
                             _phase = new Accepted(t.Start, t.PointerType);
+                            _activated = true;
                             State = GestureState.Began;
                             entry.Accept();
                         }
@@ -144,12 +160,14 @@ public sealed class SwipeGestureRecognizer : GestureRecognizer
                 var velocity = Velocity();
                 if (ExceedsSlop(start, e.Position, MaxDistance, e.PointerType) && velocity.Length() >= MinVelocityValue())
                 {
+                    _activated = true;
                     State = GestureState.Ended;
                     if (!wasAccepted) entry.Accept();
                     Dispatch(e, pointerType, distance, velocity);
                 }
                 else
                 {
+                    _activated = false;
                     State = GestureState.Failed;
                     entry.Reject();
                 }

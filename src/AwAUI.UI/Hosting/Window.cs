@@ -18,10 +18,12 @@ namespace AwAUI.UI;
 /// <see cref="ShowDialogAsync{TResult}(Window, CancellationToken)"/> / <see cref="Close(object?)"/>）。
 /// </para>
 /// <para>
-/// 自绘边框：把 <see cref="WindowOptions.Decorations"/> 设为 <see cref="WindowDecorations.None"/>，
-/// 内容铺满整个窗口；标题栏的按下事件调用 <see cref="BeginDragMove"/>，边缘缩放柄调用
-/// <see cref="BeginDragResize"/>，按钮调用 <see cref="Minimize"/>、<see cref="ToggleMaximize"/> 与 <see cref="Close()"/>。
-/// 组件内用 <c>HostWindow</c> 拿到所在窗口。平台不支持这些动作时方法返回 false。
+/// 自绘标题栏：常规桌面主窗口推荐把 <see cref="WindowOptions.Decorations"/> 设为 <see cref="WindowDecorations.ExtendClientArea"/>，
+/// 在标题栏元素上声明 <c>data-window-region="caption"</c>（按钮声明 <c>minimize</c> / <c>maximize</c> / <c>close</c>）即可原生获得
+/// 拖动、拖顶自动最大化、贴边分屏、双击最大化与 Windows 11 Snap Layouts；启动页或异形无框浮窗可设为
+/// <see cref="WindowDecorations.None"/>，并在按下事件调用 <see cref="BeginDragMove"/> 与 <see cref="BeginDragResize"/>。
+/// 组件内用 <c>HostWindow</c> 拿到所在窗口，按钮调用 <see cref="Minimize"/>、<see cref="ToggleMaximize"/> 与 <see cref="Close()"/>。
+/// 平台不支持这些动作时方法返回 false。
 /// </para>
 /// </summary>
 public sealed class Window

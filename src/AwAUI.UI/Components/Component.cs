@@ -214,8 +214,10 @@ public abstract class Component : Node
     protected PlatformServices Platform => _root?.Platform ?? Application.Current?.Platform ?? PlatformServices.Detached;
 
     /// <summary>
-    /// 承载本组件的顶层窗口；无窗口宿主（测试、服务端渲染）上为 null。自绘标题栏用它实现拖动、最小化与关闭，
-    /// 例如 <c>@onpointerdown="() =&gt; HostWindow?.BeginDragMove()"</c>。
+    /// 承载本组件的顶层窗口；无窗口宿主（测试、服务端渲染）上为 null。自绘标题栏推荐使用
+    /// <see cref="WindowDecorations.ExtendClientArea"/> 配合 <c>data-window-region="caption"</c> 触发原生拖动与贴靠，
+    /// 按钮回调通过本属性调用 <c>HostWindow?.Minimize()</c> / <c>ToggleMaximize()</c> / <c>Close()</c>；
+    /// 无边框浮窗（<see cref="WindowDecorations.None"/>）亦可在按下事件中调用 <c>HostWindow?.BeginDragMove()</c>。
     /// </summary>
     protected Window? HostWindow => _root?.Host?.TopLevel;
 

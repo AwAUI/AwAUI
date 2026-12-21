@@ -32,6 +32,22 @@ public class WindowBackdropAndChromeTests
     }
 
     [Theory]
+    [InlineData(0, 0)]
+    [InlineData(640, 18)]
+    [InlineData(-400, -20)]
+    [InlineData(-1920, 1080)]
+    [InlineData(3840, -12)]
+    public void Win32_pack_screen_point_lparam_roundtrips_signed_multi_monitor_coordinates(int x, int y)
+    {
+        IntPtr lParam = PackScreenPointLParam(x, y);
+        long raw = lParam.ToInt64();
+
+        Assert.True(raw >= 0);
+        Assert.Equal((short)x, (short)(raw & 0xFFFF));
+        Assert.Equal((short)y, (short)((raw >> 16) & 0xFFFF));
+    }
+
+    [Theory]
     [InlineData(WindowBackdrop.None, DwmSbtNone)]
     [InlineData(WindowBackdrop.Auto, DwmSbtAuto)]
     [InlineData(WindowBackdrop.Mica, DwmSbtMainWindow)]

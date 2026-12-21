@@ -291,8 +291,11 @@ public class SamplesSmokeAndInteractionTests
         Assert.Equal("minimize", minBtn.GetAttribute("data-window-region"));
         Assert.Equal("maximize", maxBtn.GetAttribute("data-window-region"));
         Assert.Equal("close", closeBtn.GetAttribute("data-window-region"));
+        Assert.Equal(
+            AwAUI.Platform.WindowHitTestKind.Caption,
+            app.Host.HitTestWindowRegion(drag.GetBoundingClientRect().Center));
 
-        // 窗口按钮必须是拖拽区域的兄弟子树，避免 pointerdown 冒泡触发 BeginDragMove 吞掉 click（#78）
+        // 窗口按钮必须是拖拽区域的兄弟子树，避免命中测试或指针事件冲突（#78、#149）
         for (var cur = closeBtn; cur is not null; cur = cur.Parent)
             Assert.NotSame(drag, cur);
     }

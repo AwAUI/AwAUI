@@ -194,8 +194,9 @@ public sealed class WindowOptions
     public string? AppId { get; set; }
 
     /// <summary>
-    /// 窗口边框与标题栏（design/04「窗口装饰」）。<see cref="WindowDecorations.None"/> 时平台不画标题栏与边框，
-    /// 客户区覆盖整个窗口，由应用自绘标题栏；拖动、最小化、最大化经 <see cref="IWindowChrome"/> 完成。
+    /// 窗口边框与标题栏（design/04「窗口装饰」、design/58）。桌面端需要自绘标题栏且保留系统原生行为
+    /// （如 Windows 11 拖顶自动最大化、贴边分屏与 Snap Layouts）时推荐使用 <see cref="WindowDecorations.ExtendClientArea"/>；
+    /// 启动页或异形无框浮窗可使用 <see cref="WindowDecorations.None"/> 并经 <see cref="IWindowChrome"/> 控制拖动。
     /// 移动端与 Web 后端忽略此选项。
     /// </summary>
     public WindowDecorations Decorations { get; set; } = WindowDecorations.System;
@@ -217,14 +218,16 @@ public enum WindowDecorations
     System,
 
     /// <summary>
-    /// 无系统边框：客户区覆盖整个窗口，由应用自绘标题栏与窗口按钮（design/04）。
-    /// 平台仍保留阴影、圆角与输入焦点等系统行为；拖动 / 最小化 / 最大化用 <see cref="IWindowChrome"/>。
+    /// 无系统边框（Windows 为纯 <c>WS_POPUP</c>）：客户区覆盖整个窗口，适用于启动页、悬浮工具条或异形透明浮窗（design/04）。
+    /// 拖动 / 最小化 / 最大化用 <see cref="IWindowChrome"/>；在 Windows 上不具备系统框架样式，不会触发拖顶自动最大化、
+    /// 贴边分屏（Aero Snap）或 Win11 Snap Layouts（常规桌面自绘标题栏请改用 <see cref="ExtendClientArea"/>）。
     /// </summary>
     None,
 
     /// <summary>
-    /// 扩展客户区到标题栏（design/58，D90）：客户区延伸铺满窗口顶部，同时保留系统窗口帧、原生阴影/圆角、
-    /// 边缘缩放与贴靠能力（Windows 为 <c>WS_OVERLAPPEDWINDOW + WM_NCCALCSIZE + WM_NCHITTEST</c> / Win11 Snap Layouts；
+    /// 扩展客户区到标题栏（design/58，D90；常规桌面应用自绘标题栏推荐）：客户区延伸铺满窗口顶部，同时保留系统窗口帧、
+    /// 原生阴影/圆角、边缘缩放与贴靠能力（Windows 为 <c>WS_OVERLAPPEDWINDOW + WM_NCCALCSIZE + WM_NCHITTEST</c>，
+    /// 原生支持拖顶自动最大化、左右贴边分屏、双击最大化与 Win11 Snap Layouts；
     /// macOS 为 <c>FullSizeContentView</c> + 透明标题栏 + 原生交通灯按钮）。
     /// </summary>
     ExtendClientArea,

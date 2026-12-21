@@ -170,6 +170,9 @@ public sealed partial class InputManager
 
     // ------------------------------------------------------------ 指针
 
+    /// <summary>该指针是否有手势识别器已进入触发态（如长按/滑动/拖动），应阻止只读文本选择介入。</summary>
+    internal bool IsGestureClaimingTextSelection(long pointerId) => _gestures.ClaimsTextSelection(pointerId);
+
     /// <summary>用 <see cref="HitTester"/> 命中后派发；指针已被元素捕获时跳过整树命中测试。</summary>
     public void DispatchPointer(in RawPointerEvent raw)
     {
@@ -221,10 +224,14 @@ public sealed partial class InputManager
                 hit = _root.RootElement;
                 blocked = true;
             }
+            // 触摸选择手柄优先于滚动系统与常规派发，防止拖动手柄被滚动容器劫持
+            if (!blocked && _root.Selection.PreviewTouchHandlePointer(raw))
+                return;
             // 滚动系统先看：滚动条上的按下与拖动、已经变成滚动的触摸拖动都不再派发给元素
             if (!blocked && Scrolling is { } scrolling && raw.Type != RawPointerEventType.Wheel && scrolling.PreviewPointer(raw, hit))
             {
-                // 指针被滚动系统接管：取消该指针上的手势竞技场
+                // 指针被滚动系统接管：取消该指针上的手势竞技场与文本拖选/长按等待
+                _root.Selection.CancelDrag(raw.PointerId);
                 _gestures.PointerCancel(CreatePointerEvent("pointercancel", raw, bubbles: true));
                 return;
             }
@@ -237,9 +244,10 @@ public sealed partial class InputManager
                     if (raw.Device != PointerType.Touch || raw.Buttons != PointerButtons.None) UpdateHover(target, raw);
                     if (target is not null) DispatchPointerEvent(target, "pointermove", EventKind.PointerMove, EventKind.PointerMoveCapture, raw);
                     TextPointerMove(raw);
-                    _root.Selection.PointerMove(raw);
-                    // 手势竞技场观察全部存活识别器（指针捕获不改变竞技场的路由）；没有跟踪该指针时不创建事件
+                    // 手势竞技场先于只读文本拖选观察移动：若 Swipe / Pan / LongPress 已触发，立即撤销未决拖选，避免同时触发
                     if (_gestures.IsTracking(raw.PointerId)) _gestures.PointerMove(CreatePointerEvent("pointermove", raw, bubbles: true));
+                    if (_gestures.ClaimsTextSelection(raw.PointerId)) _root.Selection.CancelDrag(raw.PointerId);
+                    else _root.Selection.PointerMove(raw);
                     break;
 
                 case RawPointerEventType.Down:
@@ -348,9 +356,9 @@ public sealed partial class InputManager
                     }
                     _captures.Remove(raw.PointerId);
                     TextPointerUp(raw.PointerId);
-                    _root.Selection.PointerUp(raw.PointerId);
                     if (raw.Device == PointerType.Touch) UpdateHover(null, raw);
-                    _gestures.PointerUp(upEvent);
+                    if (_gestures.PointerUp(upEvent)) _root.Selection.CancelDrag(raw.PointerId);
+                    else _root.Selection.PointerUp(raw.PointerId);
                     if (_notifyPending && _lastPointerButtons == PointerButtons.None) AfterFrame();
                     break;
                 }
@@ -363,7 +371,7 @@ public sealed partial class InputManager
                     _pressTargets.Remove(raw.PointerId);
                     _captures.Remove(raw.PointerId);
                     TextPointerUp(raw.PointerId);
-                    _root.Selection.PointerUp(raw.PointerId);
+                    _root.Selection.CancelDrag(raw.PointerId);
                     if (raw.Device == PointerType.Touch) UpdateHover(null, raw);
                     _gestures.PointerCancel(CreatePointerEvent("pointercancel", raw, bubbles: true));
                     if (_notifyPending && _lastPointerButtons == PointerButtons.None) AfterFrame();

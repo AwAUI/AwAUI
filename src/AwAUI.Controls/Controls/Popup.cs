@@ -5,7 +5,8 @@ using AwAUI.UI;
 namespace AwAUI.Controls;
 
 /// <summary>
-/// A nonmodal surface positioned against an existing same-window element. The caller owns the anchor,
+/// A nonmodal surface positioned against an existing same-window element (<see cref="Anchor"/>) or an explicit
+/// window-coordinate rectangle (<see cref="AnchorRect"/> / <see cref="VirtualAnchor"/>). The caller owns the anchor,
 /// its expanded state and the popup's visibility. Use <see cref="Control.Id"/> to link the anchor's
 /// <c>aria-controls</c> to the surface and label the surface with <see cref="Control.AriaLabel"/> or <c>aria-labelledby</c>.
 /// The surface is <c>.aw-popup[part="content"]</c>; its final position is exposed as <c>data-side</c> and <c>data-align</c>.
@@ -17,8 +18,14 @@ public sealed partial class Popup : ContentControl
     bool _showing;
     Rect _lastAnchorRect;
 
-    /// <summary>A ref to a laid-out element in this window. While the anchor is unavailable, the popup is not shown.</summary>
+    /// <summary>A ref to a laid-out element in this window. Zero-width or zero-height anchors (such as a caret or empty inline marker) are supported. While the anchor is unavailable, the popup is not shown.</summary>
     public Ref<Element>? Anchor { get; set; }
+
+    /// <summary>Explicit window-coordinate anchor rectangle (used when <see cref="VirtualAnchor"/> is null). Supports zero-width and zero-height rects.</summary>
+    public Rect? AnchorRect { get; set; }
+
+    /// <summary>Dynamic window-coordinate anchor callback (takes precedence over <see cref="AnchorRect"/> and <see cref="Anchor"/>).</summary>
+    public Func<Rect>? VirtualAnchor { get; set; }
 
     /// <summary>Explicit visibility. Bind this value or update it in <see cref="IsOpenChanged"/> to accept a dismissal.</summary>
     public bool IsOpen { get; set; }
@@ -136,13 +143,47 @@ public sealed partial class Popup : ContentControl
 
     bool TryReadAnchor(UIRoot root, out Rect rect)
     {
+        if (VirtualAnchor is { } virtualAnchor)
+        {
+            rect = virtualAnchor();
+            return IsValidAnchorRect(rect)
+                && (root.Pipeline is not RenderPipeline || IsVisibleInClip(rect, ViewportRect(root)));
+        }
+        if (AnchorRect is { } explicitRect)
+        {
+            rect = explicitRect;
+            return IsValidAnchorRect(rect)
+                && (root.Pipeline is not RenderPipeline || IsVisibleInClip(rect, ViewportRect(root)));
+        }
         if (Anchor?.Current is { IsVisible: true } anchor && ReferenceEquals(anchor.Root, root))
         {
             rect = anchor.GetBoundingClientRect();
-            return root.Pipeline is not RenderPipeline || (rect.IsFinite && !rect.Intersect(anchor.GetClippingRect()).IsEmpty);
+            return root.Pipeline is not RenderPipeline || IsVisibleInClip(rect, anchor.GetClippingRect());
         }
         rect = default;
         return false;
+    }
+
+    static Rect ViewportRect(UIRoot root)
+    {
+        var vp = root.ViewportSize;
+        return new Rect(0, 0, vp.Width, vp.Height);
+    }
+
+    internal static bool IsValidAnchorRect(Rect r) =>
+        r.IsFinite && r.Width >= 0 && r.Height >= 0
+        && float.IsFinite(r.Right) && float.IsFinite(r.Bottom);
+
+    internal static bool IsVisibleInClip(Rect rect, Rect clip)
+    {
+        if (!IsValidAnchorRect(rect) || clip.IsEmpty || !clip.IsFinite) return false;
+        bool xOk = rect.Width > 0
+            ? rect.Left < clip.Right && rect.Right > clip.Left
+            : rect.X >= clip.Left && rect.X <= clip.Right;
+        bool yOk = rect.Height > 0
+            ? rect.Top < clip.Bottom && rect.Bottom > clip.Top
+            : rect.Y >= clip.Top && rect.Y <= clip.Bottom;
+        return xOk && yOk;
     }
 
     internal static StyleValue SurfaceStyle(StyleValue style, bool open) => open ? style

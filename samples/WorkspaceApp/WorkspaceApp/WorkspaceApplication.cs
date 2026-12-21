@@ -7,7 +7,8 @@ namespace WorkspaceApp;
 
 /// <summary>
 /// WorkspaceApp 跨端入口：
-/// - 桌面端启用无边框窗口（<see cref="WindowDecorations.None"/>）并由 <see cref="Components.TitleBar"/> 接管拖动与窗口按钮；
+/// - 桌面端启用扩展客户区（<see cref="WindowDecorations.ExtendClientArea"/>）并由 <see cref="Components.TitleBar"/> 声明
+///   <c>data-window-region</c> 接管原生拖动、拖顶最大化、贴边分屏与窗口按钮；
 /// - 浏览器 / 无头单视图端自动挂载 <see cref="Shell"/>，隐藏桌面专属标题栏。
 /// </summary>
 public sealed class WorkspaceApplication : Application
@@ -42,7 +43,7 @@ public sealed class WorkspaceApplication : Application
                 {
                     Title = "Northwind Workspace · AwAUI",
                     Size = new Size(1240, 820),
-                    Decorations = CustomChrome ? WindowDecorations.None : WindowDecorations.System,
+                    Decorations = CustomChrome ? WindowDecorations.ExtendClientArea : WindowDecorations.System,
                 })
                 {
                     Content = new Shell

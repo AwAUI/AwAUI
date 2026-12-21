@@ -39,6 +39,9 @@ public sealed class Text : ElementNode
     /// <summary>段首的纯文本内容。</summary>
     public string? Content { get; set; }
 
+    /// <summary>只读文本持久高亮区间（底色 / 前景色），独立于当前文本选区。</summary>
+    public IReadOnlyList<TextHighlightSpan>? HighlightSpans { get; set; }
+
     /// <summary>细粒度响应式文本直绑：依赖的 <see cref="State{T}"/> / <see cref="Computed{T}"/> 变化时以 O(1) 直接改写 <see cref="TextElement"/>，不触发父组件重建。</summary>
     public Func<string?>? BindContent { get; set; }
 
@@ -73,6 +76,8 @@ public sealed class Text : ElementNode
             if (old is null || hadBind || !string.Equals(old.Content, Content, StringComparison.Ordinal))
                 ((TextElement)element).SetContent(Content);
         }
+        if (old is null || !TextSelection.HighlightSpansEqual(old.HighlightSpans, HighlightSpans))
+            ((TextElement)element).SetHighlightSpans(HighlightSpans);
     }
 }
 
@@ -89,6 +94,9 @@ public class TextBlock : ElementNode
 
     /// <summary>Plain text at the start of the block.</summary>
     public string? Content { get; set; }
+
+    /// <summary>Persistent read-only highlight spans (background/foreground), independent of active text selection.</summary>
+    public IReadOnlyList<TextHighlightSpan>? HighlightSpans { get; set; }
 
     /// <summary>Fine-grained reactive text binding that updates the underlying <see cref="TextElement"/> directly without rebuilding parent components.</summary>
     public Func<string?>? BindContent { get; set; }
@@ -123,6 +131,8 @@ public class TextBlock : ElementNode
             if (old is null || hadBind || !string.Equals(old.Content, Content, StringComparison.Ordinal))
                 ((TextElement)element).SetContent(Content);
         }
+        if (old is null || !TextSelection.HighlightSpansEqual(old.HighlightSpans, HighlightSpans))
+            ((TextElement)element).SetHighlightSpans(HighlightSpans);
     }
 }
 

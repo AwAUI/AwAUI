@@ -135,4 +135,120 @@ public class OverlayInteractionTests
         Assert.Equal(1, selected);
         Assert.Empty(Popups(h));
     }
+
+    [Theory]
+    [InlineData("width: 0; height: 0;")]
+    [InlineData("width: 0; height: 20px;")]
+    [InlineData("width: 24px; height: 0;")]
+    public void Popup_opens_for_zero_area_element_anchor_inside_visible_clip(string anchorStyle)
+    {
+        var anchorRef = new Ref<Element>();
+        var h = new UIHarness(() => new Div
+        {
+            Style = "padding: 24px;",
+            Children =
+            [
+                new Div { Id = "zero-anchor", Ref = anchorRef, Style = anchorStyle },
+                new Popup
+                {
+                    Id = "zero-popup",
+                    Anchor = anchorRef,
+                    IsOpen = true,
+                    Content = new Div { Style = "width: 100px; height: 32px;", Children = [new UIText("BUBBLE")] },
+                },
+            ],
+        });
+
+        var popup = h.FindAll(e => e.Id == "zero-popup" && e.IsVisible).SingleOrDefault();
+        Assert.NotNull(popup);
+        Assert.Equal("open", popup!.GetAttribute("data-state"));
+        Assert.True(popup.GetBoundingClientRect().Width > 0);
+    }
+
+    [Fact]
+    public void Popup_zero_area_and_positive_anchors_outside_clip_remain_hidden()
+    {
+        // Per-axis clip predicate checks: zero-area inside/outside, empty clip, positive anchor flush off edge
+        var clip = new Rect(0, 0, 200, 200);
+        Assert.True(Popup.IsVisibleInClip(new Rect(24, 76, 0, 0), clip));
+        Assert.True(Popup.IsVisibleInClip(new Rect(0, 0, 0, 20), clip));
+        Assert.True(Popup.IsVisibleInClip(new Rect(200, 100, 0, 0), clip));
+        Assert.False(Popup.IsVisibleInClip(new Rect(201, 100, 0, 0), clip));
+        Assert.False(Popup.IsVisibleInClip(new Rect(50, -1, 0, 0), clip));
+        Assert.False(Popup.IsVisibleInClip(new Rect(10, 10, 0, 0), new Rect(10, 10, 0, 0))); // empty clip
+        Assert.False(Popup.IsVisibleInClip(new Rect(10, 200, 80, 30), clip)); // positive anchor scrolled flush past bottom
+        Assert.False(Popup.IsVisibleInClip(new Rect(10, 10, -5, 10), clip));
+        Assert.False(Popup.IsVisibleInClip(new Rect(float.NaN, 10, 0, 0), clip));
+
+        // Zero-area anchor scrolled/positioned outside overflow:hidden container stays hidden
+        var clippedAnchor = new Ref<Element>();
+        var h = new UIHarness(() => new Div
+        {
+            Style = "width: 120px; height: 80px; overflow: hidden; position: relative;",
+            Children =
+            [
+                new Div { Ref = clippedAnchor, Style = "position: absolute; left: 20px; top: 150px; width: 0; height: 0;" },
+                new Popup
+                {
+                    Id = "clipped-popup",
+                    Anchor = clippedAnchor,
+                    IsOpen = true,
+                    Content = new UIText("HIDDEN"),
+                },
+            ],
+        });
+
+        Assert.Empty(h.FindAll(e => e.Id == "clipped-popup" && e.IsVisible));
+    }
+
+    [Fact]
+    public void Popup_anchors_to_AnchorRect_and_VirtualAnchor_without_element_ref()
+    {
+        var anchorRect = new State<Rect?>(new Rect(120, 80, 40, 20));
+        var h = new UIHarness(() => new Div
+        {
+            Children =
+            [
+                new Popup
+                {
+                    Id = "rect-popup",
+                    AnchorRect = anchorRect.Value,
+                    IsOpen = true,
+                    Side = AwAUI.Controls.Primitives.Side.Bottom,
+                    SideOffset = 6,
+                    Content = new Div { Style = "width: 80px; height: 28px;", Children = [new UIText("MENU")] },
+                },
+            ],
+        });
+
+        var popup = h.FindAll(e => e.Id == "rect-popup" && e.IsVisible).Single();
+        var firstPos = popup.GetBoundingClientRect();
+        Assert.True(firstPos.Top >= 100f);
+
+        // Moving AnchorRect (including to a zero-area caret rect) repositions the popup
+        anchorRect.Value = new Rect(260, 180, 0, 18);
+        h.Frame();
+        var movedPos = h.FindAll(e => e.Id == "rect-popup" && e.IsVisible).Single().GetBoundingClientRect();
+        Assert.True(movedPos.Top > firstPos.Top + 50f);
+        Assert.True(movedPos.Left > firstPos.Left + 50f);
+
+        // VirtualAnchor callback takes precedence and works with 0x0 point
+        var vh = new UIHarness(() => new Div
+        {
+            Children =
+            [
+                new Popup
+                {
+                    Id = "virtual-popup",
+                    VirtualAnchor = () => new Rect(200, 140, 0, 0),
+                    IsOpen = true,
+                    Content = new Div { Style = "width: 60px; height: 24px;", Children = [new UIText("CARET")] },
+                },
+            ],
+        });
+
+        var vPopup = vh.FindAll(e => e.Id == "virtual-popup" && e.IsVisible).Single();
+        Assert.Equal("open", vPopup.GetAttribute("data-state"));
+        Assert.True(vPopup.GetBoundingClientRect().Top >= 140f);
+    }
 }

@@ -1,19 +1,23 @@
+@using System.Globalization
 @using AwAUI
 @using AwAUI.Platform
 
-<div class="tb-bar" data-window-region="caption">
-    <div class="tb-drag" @onpointerdown="OnDragStart">
+<div class="tb-bar" data-window-region="caption" style="@BarInsetStyle">
+    <div class="tb-drag">
         <div class="tb-brand">
-            <div class="tb-logo">N</div>
+            <div class="tb-logo" data-window-region="sysmenu">N</div>
             <text class="tb-title">@Title</text>
             <Badge Variant="BadgeVariant.Outline">Custom Chrome</Badge>
         </div>
     </div>
     <div class="tb-actions" data-window-region="client">
         <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Xs" @onclick="OpenAboutWindow">New Window</Button>
-        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" data-window-region="minimize" @onclick="Minimize" aria-label="Minimize">—</Button>
-        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" data-window-region="maximize" @onclick="ToggleMaximize" aria-label="Maximize">□</Button>
-        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" Class="tb-close" data-window-region="close" @onclick="Close" aria-label="Close">×</Button>
+        @if (ShowCaptionButtons)
+        {
+            <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" data-window-region="minimize" @onclick="Minimize" aria-label="Minimize">—</Button>
+            <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" data-window-region="maximize" @onclick="ToggleMaximize" aria-label="Maximize">□</Button>
+            <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" Class="tb-close" data-window-region="close" @onclick="Close" aria-label="Close">×</Button>
+        }
     </div>
 </div>
 
@@ -22,10 +26,20 @@
 
     Window? CurrentWindow => Root?.Host?.TopLevel;
 
-    void OnDragStart(PointerEvent e)
+    // macOS 在 ExtendClientArea 下保留原生左上角红绿灯，仅在非 macOS 或单视图测试宿主中渲染自绘三键。
+    bool ShowCaptionButtons =>
+        !(OperatingSystem.IsMacOS() && CurrentWindow is { Options.Decorations: WindowDecorations.ExtendClientArea });
+
+    string? BarInsetStyle
     {
-        if (e.Button == PointerButtons.Left)
-            CurrentWindow?.BeginDragMove();
+        get
+        {
+            var insets = CurrentWindow?.TitleBarInsets ?? Thickness.Zero;
+            if (insets.Left <= 0 && insets.Right <= 0) return null;
+            double left = 12.0 + insets.Left;
+            double right = 12.0 + insets.Right;
+            return string.Create(CultureInfo.InvariantCulture, $"padding-left: {left:0.##}px; padding-right: {right:0.##}px;");
+        }
     }
 
     void Minimize() => CurrentWindow?.Minimize();

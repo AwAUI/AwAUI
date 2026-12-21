@@ -118,6 +118,8 @@ public sealed class PanGestureRecognizer : GestureRecognizer
     /// <summary>胜出只表示赢得竞技场；真正开始拖动要等移动超过容差，所以不推进状态。</summary>
     protected internal override void OnAccepted(long pointerId) { }
 
+    internal override bool SuppressesTextSelection => State is GestureState.Began or GestureState.Changed or GestureState.Ended;
+
     internal override void Reset()
     {
         base.Reset();

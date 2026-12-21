@@ -70,6 +70,16 @@ internal sealed class GestureArena
 
     internal bool Contains(GestureRecognizer recognizer) => _byRecognizer.ContainsKey(recognizer);
 
+    internal bool HasSelectionSuppressingMember()
+    {
+        for (int i = 0; i < _members.Count; i++)
+        {
+            var member = _members[i];
+            if (member.Alive && member.Recognizer.SuppressesTextSelection) return true;
+        }
+        return false;
+    }
+
     /// <summary>把识别器加入竞技场（保持入场顺序）；重复加入被忽略。</summary>
     internal void Add(GestureRecognizer recognizer)
     {
@@ -405,6 +415,10 @@ internal sealed class GestureArenaManager
     /// <summary>该指针上有竞技场或多指识别器在跟踪（否则 <see cref="PointerMove"/> 什么也不做，调用方可以省去创建事件）。</summary>
     internal bool IsTracking(long pointerId) => _arenas.ContainsKey(pointerId) || _pointers.ContainsKey(pointerId);
 
+    /// <summary>该指针的竞技场中是否有识别器已实际进入手势触发态、应撤销只读文本拖选。</summary>
+    internal bool ClaimsTextSelection(long pointerId)
+        => _arenas.TryGetValue(pointerId, out var arena) && arena.HasSelectionSuppressingMember();
+
     internal void PointerMove(in PointerEvent move)
     {
         if (_arenas.TryGetValue(move.PointerId, out var arena)) arena.Dispatch(move);
@@ -413,11 +427,17 @@ internal sealed class GestureArenaManager
         ForwardMultiAll("pointermove", move.PointerId, move.Position, move.PointerType, move.Timestamp);
     }
 
-    internal void PointerUp(in PointerEvent up)
+    internal bool PointerUp(in PointerEvent up)
     {
-        if (_arenas.TryGetValue(up.PointerId, out var arena)) arena.PointerUp(up);
+        bool claimedSelection = false;
+        if (_arenas.TryGetValue(up.PointerId, out var arena))
+        {
+            arena.PointerUp(up);
+            claimedSelection = arena.HasSelectionSuppressingMember();
+        }
         ForwardMultiAll("pointerup", up.PointerId, up.Position, up.PointerType, up.Timestamp);
         RemovePointer(up.PointerId);
+        return claimedSelection;
     }
 
     internal void PointerCancel(in PointerEvent cancel)

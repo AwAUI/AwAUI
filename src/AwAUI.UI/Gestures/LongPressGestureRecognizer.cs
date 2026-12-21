@@ -49,6 +49,8 @@ public sealed class LongPressGestureRecognizer : GestureRecognizer
     /// <summary>长按与 <c>touch-action</c> 无关（它不是 CSS 默认手势）。</summary>
     internal override bool AllowsTouchAction(CssTouchAction action) => true;
 
+    internal override bool SuppressesTextSelection => _phase is Active;
+
     /// <summary>赢得竞技场不等于开始长按：必须等时长到达后由定时器 / 时间戳判定。</summary>
     protected internal override void OnAccepted(long pointerId)
     {

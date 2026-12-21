@@ -10,19 +10,29 @@ using AwAUI.Text;
 
 namespace AwAUI.UI;
 
+/// <summary>只读文本段落内的持久高亮区间（如书签、批注、搜索命中底色与文字色），下标为 UTF-16。</summary>
+public readonly record struct TextHighlightSpan(int Start, int End, Color? Background = null, Color? Foreground = null);
+
 /// <summary>
-/// 只读文本选择（design/05「文本选择」）：非编辑元素（<see cref="Text"/>、<see cref="Span"/>、裸文本）也能用鼠标拖选，
-/// 选中后按主修饰键 + C 复制。选择以「段落 + 字符偏移」表达，可跨段落；<c>user-select: none</c> 的片段不参与
-/// （行号、按钮文字等），<c>user-select: all</c> 的片段按下即整段选中。
+/// 只读文本选择（design/05「文本选择」）：非编辑元素（<see cref="Text"/>、<see cref="Span"/>、裸文本）也能用鼠标拖选
+/// 或在触摸设备上长按选词并拖动手柄扩展，选中后按主修饰键 + C 复制。选择以「段落 + 字符偏移」表达，可跨段落；
+/// <c>user-select: none</c> 的片段不参与（行号、按钮文字等），<c>user-select: all</c> 的片段按下即整段选中。
+/// <para>
+/// 支持编程式选区（<see cref="Select(Element, int, int)"/> / <see cref="ExtendToPoint"/>）、选区变更事件
+/// （<see cref="SelectionChanged"/>）、视口坐标几何查询（<see cref="TryGetSelectionRects"/> / <see cref="GetSelectionBounds"/> /
+/// <see cref="TryGetSelectionEndpoints"/>）以及独立于当前选区的只读文本持久高亮（<see cref="SetHighlights"/>）。
+/// </para>
 /// <para>
 /// 与 <see cref="InputElement"/> 的选区相互独立：输入框沿用自身的选区、剪贴板与输入法路径；本类只处理其余文本。
-/// 选中区域在段落绘制时画在字形之下，选择变化只重绘涉及的元素。
+/// 选中区域与持久高亮在段落绘制时画在字形之下，变化只重绘涉及的元素。
 /// </para>
 /// </summary>
 public sealed class TextSelection
 {
     const int MultiClickMilliseconds = 500;
     const float MultiClickDistance = 4;
+    internal const float TouchHandleRadius = 6f;
+    internal const float TouchHandleHitRadius = 16f;
 
     readonly UIRoot _root;
     readonly List<Fragment> _fragments = new();
@@ -30,11 +40,14 @@ public sealed class TextSelection
     readonly Dictionary<Element, (int Start, int End)> _ranges = new();
     readonly List<Element> _oldRangeElements = new();
     readonly List<TextRange> _spans = new();
+    readonly List<Rect> _scratchRects = new();
+    Dictionary<Element, IReadOnlyList<TextHighlightSpan>>? _highlights;
 
     Element? _anchorElement;
     Element? _focusElement;
     int _anchorOffset;
     int _focusOffset;
+    bool _isTouchSelection;
 
     long _version;
     long _rangesVersion = -1;
@@ -45,7 +58,9 @@ public sealed class TextSelection
     sealed class DragSession
     {
         public DragSession(long pointerId, Element captureElement, SelectionGranularity granularity,
-            Element? anchorElement = null, int wordStart = 0, int wordEnd = 0)
+            Element? anchorElement = null, int wordStart = 0, int wordEnd = 0,
+            Element? prevAnchor = null, int prevAnchorOffset = 0, Element? prevFocus = null, int prevFocusOffset = 0,
+            bool prevWasTouch = false, bool isTouch = false)
         {
             PointerId = pointerId;
             CaptureElement = captureElement;
@@ -53,6 +68,12 @@ public sealed class TextSelection
             AnchorElement = anchorElement;
             WordStart = wordStart;
             WordEnd = wordEnd;
+            PrevAnchor = prevAnchor;
+            PrevAnchorOffset = prevAnchorOffset;
+            PrevFocus = prevFocus;
+            PrevFocusOffset = prevFocusOffset;
+            PrevWasTouch = prevWasTouch;
+            IsTouch = isTouch;
         }
 
         public readonly long PointerId;
@@ -61,9 +82,53 @@ public sealed class TextSelection
         public readonly Element? AnchorElement;
         public readonly int WordStart;
         public readonly int WordEnd;
+        public readonly Element? PrevAnchor;
+        public readonly int PrevAnchorOffset;
+        public readonly Element? PrevFocus;
+        public readonly int PrevFocusOffset;
+        public readonly bool PrevWasTouch;
+        public readonly bool IsTouch;
+    }
+
+    sealed class TouchHoldSession
+    {
+        public TouchHoldSession(long pointerId, Element target, Point startPosition, TimeSpan downTimestamp, bool hadSelectionOnDown)
+        {
+            PointerId = pointerId;
+            Target = target;
+            StartPosition = startPosition;
+            LastPosition = startPosition;
+            DownTimestamp = downTimestamp;
+            HadSelectionOnDown = hadSelectionOnDown;
+        }
+
+        public readonly long PointerId;
+        public readonly Element Target;
+        public readonly Point StartPosition;
+        public Point LastPosition;
+        public readonly TimeSpan DownTimestamp;
+        public readonly bool HadSelectionOnDown;
+        public IDisposable? Timer;
+        public bool Cancelled;
+    }
+
+    sealed class HandleDragSession
+    {
+        public HandleDragSession(long pointerId, bool moveStart, Point offsetToLineCenter)
+        {
+            PointerId = pointerId;
+            MoveStart = moveStart;
+            OffsetToLineCenter = offsetToLineCenter;
+        }
+
+        public readonly long PointerId;
+        public readonly bool MoveStart;
+        public readonly Point OffsetToLineCenter;
     }
 
     DragSession? _drag;
+    TouchHoldSession? _touchHold;
+    HandleDragSession? _handleDrag;
 
     Element? _lastClickElement;
     Point _lastClickPosition;
@@ -79,6 +144,36 @@ public sealed class TextSelection
     /// <summary>Selection version; incremented on every selection change. The accessibility semantic tree rebuilds when it changes.</summary>
     public long SelectionVersion => _version;
 
+    /// <summary>选区变化时触发（包含指针拖选、触摸长按/手柄扩选、编程式选择、全选、清除及节点移除导致的选区变化）。</summary>
+    public event Action? SelectionChanged;
+
+    /// <summary>选区锚点所在段落元素（无非空选区时为 null）。</summary>
+    public Element? AnchorElement => HasSelection ? _anchorElement : null;
+
+    /// <summary>选区锚点在 <see cref="AnchorElement"/> 文本中的 UTF-16 偏移。</summary>
+    public int AnchorOffset => HasSelection ? _anchorOffset : 0;
+
+    /// <summary>选区焦点所在段落元素（无非空选区时为 null）。</summary>
+    public Element? FocusElement => HasSelection ? _focusElement : null;
+
+    /// <summary>选区焦点在 <see cref="FocusElement"/> 文本中的 UTF-16 偏移。</summary>
+    public int FocusOffset => HasSelection ? _focusOffset : 0;
+
+    /// <summary>是否启用触摸长按选词与手柄扩选（默认 true）。</summary>
+    public bool EnableTouchSelection { get; set; } = true;
+
+    /// <summary>触摸选区激活时是否由框架自动绘制并响应起止选择手柄（默认 true；应用自行绘制手柄时可设为 false）。</summary>
+    public bool ShowTouchHandles { get; set; } = true;
+
+    /// <summary>当前活动选区是否由触摸交互发起。</summary>
+    public bool IsTouchSelection => _isTouchSelection && HasSelection;
+
+    /// <summary>触摸选择手柄颜色（默认与选区蓝色主色一致）。</summary>
+    public Color HandleColor { get; set; } = new(0.15f, 0.45f, 0.90f, 1f);
+
+    /// <summary>当前是否登记了任何只读文本持久高亮。</summary>
+    internal bool HasHighlights => _highlights is { Count: > 0 };
+
     /// <summary>
     /// Gets the selection of a paragraph element relative to its text (clamped to the current text length).
     /// Returns false when there is no selection or the element is not part of it. Used for accessibility
@@ -91,7 +186,299 @@ public sealed class TextSelection
             start = end = 0;
             return false;
         }
-        return TryGetRange(element, out start, out end);
+        if (TryGetRange(element, out start, out end)) return true;
+        // 容器元素包含匿名段落时，尝试解析其唯一匿名段落的选区范围
+        if (ResolveAnonymousTarget(element) is { } anon && !ReferenceEquals(anon, element))
+            return TryGetRange(anon, out start, out end);
+        return false;
+    }
+
+    /// <summary>
+    /// 编程式设置单段落的只读文本选区（UTF-16 偏移 <paramref name="start"/>..<paramref name="end"/>）。
+    /// 当 <paramref name="start"/> == <paramref name="end"/> 时清除选区并返回 true；元素无效、未挂载或为输入框时返回 false。
+    /// </summary>
+    public bool Select(Element element, int start, int end)
+        => Select(element, start, element, end);
+
+    /// <summary>
+    /// 编程式设置只读文本选区（支持跨段落；偏移按对应段落文本长度钳制，支持反向选区）。
+    /// 元素无效、未挂载到当前根或为输入框时返回 false。
+    /// </summary>
+    public bool Select(Element anchorElement, int anchorOffset, Element focusElement, int focusOffset)
+    {
+        if (anchorElement is null || focusElement is null) return false;
+        if (!IsSelectableTarget(anchorElement) || !IsSelectableTarget(focusElement)) return false;
+
+        var resolvedAnchor = ResolveProgrammaticElement(anchorElement);
+        var resolvedFocus = ResolveProgrammaticElement(focusElement);
+        if (resolvedAnchor is null || resolvedFocus is null) return false;
+
+        int clampedAnchor = ClampProgrammaticOffset(resolvedAnchor, anchorOffset);
+        int clampedFocus = ClampProgrammaticOffset(resolvedFocus, focusOffset);
+
+        EndDrag();
+        CancelTouchHold();
+        EndHandleDrag();
+
+        if (ReferenceEquals(resolvedAnchor, resolvedFocus) && clampedAnchor == clampedFocus)
+        {
+            Clear();
+            return true;
+        }
+
+        if (ReferenceEquals(_anchorElement, resolvedAnchor) && ReferenceEquals(_focusElement, resolvedFocus)
+            && _anchorOffset == clampedAnchor && _focusOffset == clampedFocus && !_isTouchSelection)
+            return true;
+
+        bool prevTouch = _isTouchSelection;
+        EnsureRanges();
+        _oldRangeElements.Clear();
+        _oldRangeElements.AddRange(_ranges.Keys);
+
+        _anchorElement = resolvedAnchor;
+        _anchorOffset = clampedAnchor;
+        _focusElement = resolvedFocus;
+        _focusOffset = clampedFocus;
+        _isTouchSelection = false;
+        _version++;
+        EnsureRanges();
+        RepaintChanged(prevTouch || _isTouchSelection);
+        RaiseSelectionChanged();
+        return true;
+    }
+
+    /// <summary>
+    /// 将当前选区的起点（<paramref name="moveStart"/> = true）或终点（false）扩展到指定视口坐标对应的文本位置。
+    /// 供自定义或内置触摸选择手柄拖拽时使用；当无活动选区或坐标无法解析到文本片段时返回 false。
+    /// </summary>
+    public bool ExtendToPoint(Point viewportPoint, bool moveStart = false)
+    {
+        if (!HasSelection || _root.Pipeline is not RenderPipeline pipeline) return false;
+
+        CollectFragments();
+        if (_fragments.Count == 0) return false;
+
+        int ai = IndexOf(_anchorElement!), fi = IndexOf(_focusElement!);
+        if (ai < 0 || fi < 0) return false;
+        int ao = Clamp(_anchorOffset, 0, _fragments[ai].Text.Length);
+        int fo = Clamp(_focusOffset, 0, _fragments[fi].Text.Length);
+        if (ai > fi || (ai == fi && ao > fo))
+        {
+            (ai, fi) = (fi, ai);
+            (ao, fo) = (fo, ao);
+        }
+
+        Element startEl = _fragments[ai].Element;
+        int startOff = ao;
+        Element endEl = _fragments[fi].Element;
+        int endOff = fo;
+
+        var hit = pipeline.HitTest(viewportPoint);
+        if (!TryResolve(hit, viewportPoint, forStart: false, out var targetFragment, out int targetOffset))
+            return false;
+
+        Element newAnchorEl = moveStart ? endEl : startEl;
+        int newAnchorOff = moveStart ? endOff : startOff;
+        Element newFocusEl = targetFragment.Element;
+        int newFocusOff = targetOffset;
+
+        // 避免拖动手柄时完全折叠成空选区（保留至少 1 个字符宽度以维持手柄可见）
+        if (ReferenceEquals(newAnchorEl, newFocusEl) && newAnchorOff == newFocusOff)
+            return false;
+
+        if (ReferenceEquals(_anchorElement, newAnchorEl) && ReferenceEquals(_focusElement, newFocusEl)
+            && _anchorOffset == newAnchorOff && _focusOffset == newFocusOff)
+            return true;
+
+        EnsureRanges();
+        _oldRangeElements.Clear();
+        _oldRangeElements.AddRange(_ranges.Keys);
+
+        _anchorElement = newAnchorEl;
+        _anchorOffset = newAnchorOff;
+        _focusElement = newFocusEl;
+        _focusOffset = newFocusOff;
+        _version++;
+        EnsureRanges();
+        RepaintChanged(_isTouchSelection);
+        RaiseSelectionChanged();
+        return true;
+    }
+
+    /// <summary>
+    /// 获取指定元素上活动选区的视口坐标矩形列表（与 <see cref="Element.GetBoundingClientRect"/> 同坐标系，可直接用于浮层定位）。
+    /// 支持段落元素及包含行内匿名段落的块容器元素。
+    /// </summary>
+    public bool TryGetSelectionRects(Element element, List<Rect> destination)
+    {
+        if (element is null) throw new ArgumentNullException(nameof(element));
+        if (destination is null) throw new ArgumentNullException(nameof(destination));
+        if (!HasSelection || _root.Pipeline is not RenderPipeline pipeline) return false;
+
+        int before = destination.Count;
+        AppendElementSelectionRects(pipeline, element, destination);
+        if (destination.Count == before && element is not AnonymousBlockElement)
+        {
+            var children = RenderPipeline.BoxChildrenOf(element);
+            for (int i = 0; i < children.Count; i++)
+            {
+                if (children[i] is AnonymousBlockElement anon)
+                    AppendElementSelectionRects(pipeline, anon, destination);
+            }
+        }
+        return destination.Count > before;
+    }
+
+    /// <summary>
+    /// 获取当前活动选区在视口坐标系中的联合包围矩形（可直接传给 <c>Popup.AnchorRect</c> 定位自定义操作气泡）。
+    /// 无活动选区或选区当前不可见时返回 null。
+    /// </summary>
+    public Rect? GetSelectionBounds()
+    {
+        if (!HasSelection || _root.Pipeline is not RenderPipeline pipeline) return null;
+        EnsureRanges();
+        if (_ranges.Count == 0) return null;
+
+        CollectFragments();
+        bool hasAny = false;
+        Rect union = default;
+        var rects = _scratchRects;
+        for (int i = 0; i < _fragments.Count; i++)
+        {
+            var el = _fragments[i].Element;
+            if (!_ranges.ContainsKey(el)) continue;
+            rects.Clear();
+            AppendElementSelectionRects(pipeline, el, rects);
+            for (int r = 0; r < rects.Count; r++)
+            {
+                var rect = rects[r];
+                if (!rect.IsFinite) continue;
+                union = hasAny ? union.Union(rect) : rect;
+                hasAny = true;
+            }
+        }
+        rects.Clear();
+        return hasAny ? union : null;
+    }
+
+    /// <summary>
+    /// 获取当前活动选区首尾两个端点在视口坐标系中的零宽光标矩形（<paramref name="startCaret"/> 位于首个选区矩形左缘，
+    /// <paramref name="endCaret"/> 位于末个选区矩形右缘），可用于定位触摸选择手柄或锚定弹出气泡。
+    /// </summary>
+    public bool TryGetSelectionEndpoints(out Rect startCaret, out Rect endCaret)
+    {
+        startCaret = endCaret = default;
+        if (!HasSelection || _root.Pipeline is not RenderPipeline pipeline) return false;
+        EnsureRanges();
+        if (_ranges.Count == 0) return false;
+
+        CollectFragments();
+        bool hasFirst = false;
+        Rect first = default;
+        Rect last = default;
+        var rects = _scratchRects;
+        for (int i = 0; i < _fragments.Count; i++)
+        {
+            var el = _fragments[i].Element;
+            if (!_ranges.ContainsKey(el)) continue;
+            rects.Clear();
+            AppendElementSelectionRects(pipeline, el, rects);
+            for (int r = 0; r < rects.Count; r++)
+            {
+                var rect = rects[r];
+                if (!rect.IsFinite || rect.Height <= 0) continue;
+                if (!hasFirst)
+                {
+                    first = rect;
+                    hasFirst = true;
+                }
+                last = rect;
+            }
+        }
+        rects.Clear();
+        if (!hasFirst) return false;
+
+        startCaret = new Rect(first.Left, first.Top, 0f, first.Height);
+        endCaret = new Rect(last.Right, last.Top, 0f, last.Height);
+        return true;
+    }
+
+    // ------------------------------------------------------------ 只读文本持久高亮
+
+    /// <summary>
+    /// 为指定只读文本元素（或其包含匿名段落的容器）设置持久高亮区间列表；传入 null 或空列表时清除该元素的持久高亮。
+    /// 高亮独立于当前选区绘制，仅标脏覆盖层重绘，不触发重新布局或段落重排。
+    /// </summary>
+    public void SetHighlights(Element element, IReadOnlyList<TextHighlightSpan>? highlights)
+    {
+        if (element is null) throw new ArgumentNullException(nameof(element));
+        if (highlights is null || highlights.Count == 0)
+        {
+            ClearHighlights(element);
+            return;
+        }
+        if (!element.IsAttached || !ReferenceEquals(element.Root, _root)) return;
+
+        _highlights ??= new Dictionary<Element, IReadOnlyList<TextHighlightSpan>>();
+        if (_highlights.TryGetValue(element, out var existing) && HighlightSpansEqual(existing, highlights))
+            return;
+
+        _highlights[element] = highlights;
+        MarkHighlightsDirty(element);
+    }
+
+    /// <summary>获取为指定元素登记的只读持久高亮（不含通过 <see cref="TextElement.HighlightSpans"/> 声明的高亮；无则为空）。</summary>
+    public IReadOnlyList<TextHighlightSpan> GetHighlights(Element element)
+    {
+        if (element is not null && _highlights is not null && _highlights.TryGetValue(element, out var spans))
+            return spans;
+        return Array.Empty<TextHighlightSpan>();
+    }
+
+    /// <summary>清除指定元素的只读持久高亮。</summary>
+    public void ClearHighlights(Element element)
+    {
+        if (element is null || _highlights is null || !_highlights.Remove(element)) return;
+        MarkHighlightsDirty(element);
+    }
+
+    /// <summary>清除全部通过 <see cref="SetHighlights"/> 登记的只读持久高亮。</summary>
+    public void ClearAllHighlights()
+    {
+        if (_highlights is null || _highlights.Count == 0) return;
+        var elements = new List<Element>(_highlights.Count);
+        foreach (var el in _highlights.Keys) elements.Add(el);
+        _highlights.Clear();
+        for (int i = 0; i < elements.Count; i++) MarkHighlightsDirty(elements[i]);
+    }
+
+    /// <summary>绘制阶段查询段落盒的有效持久高亮列表（优先 <see cref="SetHighlights"/>，再查匿名段落宿主及 <see cref="TextElement.HighlightSpans"/>）。</summary>
+    internal bool TryGetHighlightsForBox(Element boxElement, out IReadOnlyList<TextHighlightSpan>? first, out IReadOnlyList<TextHighlightSpan>? second)
+    {
+        first = null;
+        second = null;
+        if (_highlights is { Count: > 0 })
+        {
+            if (_highlights.TryGetValue(boxElement, out var direct) && direct.Count > 0)
+                first = direct;
+            else if (boxElement is AnonymousBlockElement { Parent: { } host } && _highlights.TryGetValue(host, out var hostSpans) && hostSpans.Count > 0)
+                first = hostSpans;
+        }
+        if (boxElement is TextElement { HighlightSpans: { Count: > 0 } elemSpans })
+        {
+            if (first is null) first = elemSpans;
+            else second = elemSpans;
+        }
+        return first is not null;
+    }
+
+    internal static bool HighlightSpansEqual(IReadOnlyList<TextHighlightSpan>? a, IReadOnlyList<TextHighlightSpan>? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null || a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+            if (a[i] != b[i]) return false;
+        return true;
     }
 
     /// <summary>选中的文本。同一行内的片段直接相连，不同行之间插入换行。</summary>
@@ -139,27 +526,37 @@ public sealed class TextSelection
     public void Clear()
     {
         EndDrag();
-        if (_anchorElement is null && _focusElement is null) return;
+        CancelTouchHold();
+        EndHandleDrag();
+        if (_anchorElement is null && _focusElement is null && !_isTouchSelection) return;
+        bool hadSelection = HasSelection;
+        bool wasTouch = _isTouchSelection;
         EnsureRanges();
         _oldRangeElements.Clear();
         _oldRangeElements.AddRange(_ranges.Keys);
 
         _anchorElement = _focusElement = null;
         _anchorOffset = _focusOffset = 0;
+        _isTouchSelection = false;
         _version++;
         EnsureRanges();
-        RepaintChanged();
+        RepaintChanged(wasTouch);
+        if (hadSelection || wasTouch) RaiseSelectionChanged();
     }
 
     /// <summary>选中根下全部可选择文本。</summary>
     public void SelectAll()
     {
+        EndDrag();
+        CancelTouchHold();
+        EndHandleDrag();
         CollectFragments();
         if (_fragments.Count == 0)
         {
             Clear();
             return;
         }
+        bool prevTouch = _isTouchSelection;
         EnsureRanges();
         _oldRangeElements.Clear();
         _oldRangeElements.AddRange(_ranges.Keys);
@@ -168,9 +565,11 @@ public sealed class TextSelection
         _anchorOffset = 0;
         _focusElement = _fragments[_fragments.Count - 1].Element;
         _focusOffset = _fragments[_fragments.Count - 1].Text.Length;
+        _isTouchSelection = false;
         _version++;
         EnsureRanges();
-        RepaintChanged();
+        RepaintChanged(prevTouch);
+        RaiseSelectionChanged();
     }
 
     /// <summary>键盘默认动作（主修饰键 + C / A、Esc）；返回是否已处理。</summary>
@@ -210,12 +609,71 @@ public sealed class TextSelection
         task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
     }
 
+    // ------------------------------------------------------------ 触摸手柄命中与拖拽
+
+    internal static Point HandleCenter(in Rect caret, bool isStart)
+        => new(isStart ? caret.Left - TouchHandleRadius : caret.Right + TouchHandleRadius,
+            caret.Bottom + TouchHandleRadius);
+
+    /// <summary>在滚动系统与常规派发之前检查触摸按下/移动/抬起是否命中内置触摸选择手柄；若消费则返回 true。</summary>
+    internal bool PreviewTouchHandlePointer(in RawPointerEvent raw)
+    {
+        if (_handleDrag is { } active && raw.PointerId == active.PointerId)
+        {
+            switch (raw.Type)
+            {
+                case RawPointerEventType.Move:
+                    ExtendToPoint(raw.Position - active.OffsetToLineCenter, moveStart: active.MoveStart);
+                    return true;
+                case RawPointerEventType.Up:
+                case RawPointerEventType.Cancel:
+                    EndHandleDrag();
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        if (raw.Type != RawPointerEventType.Down || raw.Device != PointerType.Touch) return false;
+        if (!EnableTouchSelection || !ShowTouchHandles || !IsTouchSelection) return false;
+        if (!TryGetSelectionEndpoints(out var startCaret, out var endCaret)) return false;
+
+        var startCenter = HandleCenter(startCaret, isStart: true);
+        var endCenter = HandleCenter(endCaret, isStart: false);
+        float dStart = DistanceSquared(raw.Position, startCenter);
+        float dEnd = DistanceSquared(raw.Position, endCenter);
+        float maxDistSq = TouchHandleHitRadius * TouchHandleHitRadius;
+        if (dStart > maxDistSq && dEnd > maxDistSq) return false;
+
+        bool moveStart = dStart <= dEnd;
+        var caret = moveStart ? startCaret : endCaret;
+        var lineCenter = new Point(caret.X, caret.Top + caret.Height * 0.5f);
+        var offsetToLineCenter = raw.Position - lineCenter;
+
+        CancelTouchHold();
+        EndDrag();
+        _handleDrag = new HandleDragSession(raw.PointerId, moveStart, offsetToLineCenter);
+        if (_root.RootElement.IsAttached) _root.Input.SetCapture(raw.PointerId, _root.RootElement);
+        return true;
+    }
+
+    void EndHandleDrag()
+    {
+        if (_handleDrag is not { } drag) return;
+        _handleDrag = null;
+        _root.Input.ReleaseCapture(drag.PointerId, _root.RootElement);
+    }
+
     // ------------------------------------------------------------ 指针
 
-    /// <summary>指针按下（调用方已确认目标不是可获得焦点的控件）：开始选择、Shift 扩展或清除。</summary>
+    /// <summary>指针按下（调用方已确认目标不是可获得焦点的控件）：开始选择、Shift 扩展、触摸长按等待或清除。</summary>
     internal void PointerDown(in RawPointerEvent raw, Element target)
     {
-        if (raw.Device == PointerType.Touch) return; // 触摸的拖选（长按 + 手柄）尚未实现
+        if (raw.Device == PointerType.Touch)
+        {
+            StartTouchHold(raw, target);
+            return;
+        }
         if (raw.Device == PointerType.Mouse && raw.ChangedButton != PointerButtons.Left) return;
         if (_root.Pipeline is not RenderPipeline pipeline)
         {
@@ -224,6 +682,16 @@ public sealed class TextSelection
         }
 
         EndDrag();
+        CancelTouchHold();
+        EndHandleDrag();
+
+        Element? prevAnchor = _anchorElement;
+        int prevAnchorOffset = _anchorOffset;
+        Element? prevFocus = _focusElement;
+        int prevFocusOffset = _focusOffset;
+        bool prevWasTouch = _isTouchSelection;
+        bool hadSelectionBefore = HasSelection;
+
         EnsureRanges();
         _oldRangeElements.Clear();
         _oldRangeElements.AddRange(_ranges.Keys);
@@ -293,21 +761,136 @@ public sealed class TextSelection
             }
         }
 
+        _isTouchSelection = false;
         _version++;
         EnsureRanges();
-        RepaintChanged();
+        RepaintChanged(prevWasTouch);
+        if (hadSelectionBefore || HasSelection) RaiseSelectionChanged();
 
         // 行内格式化：按在段落中的行内元素上时由它捕获（随后的 click 合成到它上面，链接可以点击）；
         // 匿名段落不在元素树中，否则由它的容器捕获
         var capture = pipeline.InlineFormattingEnabled && target.Render is { Kind: BoxKind.Inline } && !target.IsTextNode ? target
             : fragment.Element is AnonymousBlockElement { Parent: { } container } ? container : fragment.Element;
-        _drag = new DragSession(raw.PointerId, capture, granularity, dragAnchor, dragWordStart, dragWordEnd);
+        _drag = new DragSession(raw.PointerId, capture, granularity, dragAnchor, dragWordStart, dragWordEnd,
+            prevAnchor, prevAnchorOffset, prevFocus, prevFocusOffset, prevWasTouch, isTouch: false);
         if (capture.IsAttached) _root.Input.SetCapture(raw.PointerId, capture);
     }
 
-    /// <summary>指针移动：拖动时把插入点移到指针处的文本位置。</summary>
+    void StartTouchHold(in RawPointerEvent raw, Element target)
+    {
+        CancelTouchHold();
+        if (!EnableTouchSelection) return;
+        if (_root.Pipeline is not RenderPipeline) return;
+
+        bool hadSelection = HasSelection;
+        if (!TryResolve(target, raw.Position, forStart: true, out _, out _))
+        {
+            if (hadSelection) Clear();
+            return;
+        }
+
+        var session = new TouchHoldSession(raw.PointerId, target, raw.Position, raw.Timestamp, hadSelection);
+        _touchHold = session;
+        if (_root.Clock is { } clock)
+        {
+            var duration = GestureSettings.Default.LongPressDuration;
+            session.Timer = clock.Schedule(duration, () =>
+            {
+                session.Timer = null;
+                if (session.Cancelled || !ReferenceEquals(_touchHold, session)) return;
+                ActivateTouchHold(session);
+            });
+        }
+    }
+
+    void ActivateTouchHold(TouchHoldSession session)
+    {
+        if (session.Cancelled || !ReferenceEquals(_touchHold, session)) return;
+        _touchHold = null;
+        session.Timer?.Dispose();
+        session.Timer = null;
+        if (_root.Input.IsGestureClaimingTextSelection(session.PointerId)) return;
+        if (_root.Pipeline is not RenderPipeline pipeline) return;
+        if (!session.Target.IsAttached || !ReferenceEquals(session.Target.Root, _root)) return;
+
+        var hit = pipeline.HitTest(session.LastPosition) ?? session.Target;
+        if (!TryResolve(hit, session.LastPosition, forStart: true, out var fragment, out int offset))
+            return;
+
+        Element? prevAnchor = _anchorElement;
+        int prevAnchorOffset = _anchorOffset;
+        Element? prevFocus = _focusElement;
+        int prevFocusOffset = _focusOffset;
+        bool prevWasTouch = _isTouchSelection;
+
+        EnsureRanges();
+        _oldRangeElements.Clear();
+        _oldRangeElements.AddRange(_ranges.Keys);
+
+        SelectionGranularity granularity;
+        int startOff, endOff;
+        if (pipeline.GetUsedUserSelect(fragment.Element) == CssUserSelect.All)
+        {
+            granularity = SelectionGranularity.Paragraph;
+            startOff = 0;
+            endOff = fragment.Text.Length;
+        }
+        else
+        {
+            granularity = SelectionGranularity.Word;
+            (startOff, endOff) = TextEditing.WordAt(fragment.Text, offset);
+            if (startOff == endOff && fragment.Text.Length > 0)
+            {
+                startOff = Clamp(offset, 0, fragment.Text.Length - 1);
+                endOff = startOff + 1;
+            }
+        }
+
+        if (startOff >= endOff) return;
+
+        _anchorElement = _focusElement = fragment.Element;
+        _anchorOffset = startOff;
+        _focusOffset = endOff;
+        _isTouchSelection = true;
+        _version++;
+        EnsureRanges();
+        RepaintChanged(includeRootOverlay: true);
+        RaiseSelectionChanged();
+
+        var capture = fragment.Element is AnonymousBlockElement { Parent: { } container } ? container : fragment.Element;
+        _drag = new DragSession(session.PointerId, capture, granularity, fragment.Element, startOff, endOff,
+            prevAnchor, prevAnchorOffset, prevFocus, prevFocusOffset, prevWasTouch, isTouch: true);
+        if (capture.IsAttached) _root.Input.SetCapture(session.PointerId, capture);
+    }
+
+    void CancelTouchHold()
+    {
+        if (_touchHold is not { } hold) return;
+        hold.Cancelled = true;
+        hold.Timer?.Dispose();
+        hold.Timer = null;
+        _touchHold = null;
+    }
+
+    /// <summary>指针移动：更新触摸长按判定，或在拖动时把插入点移到指针处的文本位置。</summary>
     internal void PointerMove(in RawPointerEvent raw)
     {
+        if (_touchHold is { } hold && raw.PointerId == hold.PointerId)
+        {
+            hold.LastPosition = raw.Position;
+            float slop = GestureSettings.Default.SlopFor(PointerType.Touch);
+            if (DistanceSquared(hold.StartPosition, raw.Position) > slop * slop)
+            {
+                CancelTouchHold();
+            }
+            else if (hold.Timer is null && raw.Timestamp > TimeSpan.Zero && hold.DownTimestamp > TimeSpan.Zero
+                && raw.Timestamp - hold.DownTimestamp >= GestureSettings.Default.LongPressDuration)
+            {
+                ActivateTouchHold(hold);
+            }
+            return;
+        }
+
         if (_drag is not { } drag || raw.PointerId != drag.PointerId) return;
         if (raw.Device == PointerType.Mouse && raw.Buttons == PointerButtons.None)
         {
@@ -324,7 +907,7 @@ public sealed class TextSelection
         Element focusElement = fragment.Element;
         if (drag.Granularity == SelectionGranularity.Word && ReferenceEquals(fragment.Element, drag.AnchorElement))
         {
-            // 双击后拖动：按词扩展（与输入框一致）
+            // 双击或长按后拖动：按词扩展（与输入框一致）
             if (offset < drag.WordStart)
             {
                 focusElement = anchorElement = fragment.Element;
@@ -343,7 +926,7 @@ public sealed class TextSelection
             focusOffset = fragment.Text.Length;
         }
 
-        if (ReferenceEquals(_anchorElement, anchorElement) && _focusElement == focusElement
+        if (ReferenceEquals(_anchorElement, anchorElement) && ReferenceEquals(_focusElement, focusElement)
             && _anchorOffset == anchorOffset && _focusOffset == focusOffset) return;
 
         EnsureRanges();
@@ -356,16 +939,79 @@ public sealed class TextSelection
         _focusOffset = focusOffset;
         _version++;
         EnsureRanges();
-        RepaintChanged();
+        RepaintChanged(_isTouchSelection);
+        RaiseSelectionChanged();
     }
 
     internal void PointerUp(long pointerId)
     {
+        if (_touchHold is { } hold && hold.PointerId == pointerId)
+        {
+            bool shouldClear = hold.HadSelectionOnDown;
+            CancelTouchHold();
+            if (shouldClear) Clear();
+            return;
+        }
         if (_drag is { } drag && pointerId == drag.PointerId) EndDrag();
+        if (_handleDrag is { } hd && pointerId == hd.PointerId) EndHandleDrag();
+    }
+
+    /// <summary>
+    /// 指针被手势竞技场（如 Swipe / Pan）或滚动系统接管时调用：中止该指针上的拖选或触摸长按，
+    /// 并撤销本次未完成拖动产生的误选区。
+    /// </summary>
+    internal void CancelDrag(long pointerId)
+    {
+        if (_touchHold is { } hold && hold.PointerId == pointerId)
+            CancelTouchHold();
+
+        if (_handleDrag is { } hd && hd.PointerId == pointerId)
+            EndHandleDrag();
+
+        if (_drag is not { } drag || drag.PointerId != pointerId) return;
+        EndDrag();
+
+        // 若本次拖动已经修改了选区，恢复拖动前的选区状态（避免滑动翻页/拖拽手势残留误选文本）
+        bool changed = !ReferenceEquals(_anchorElement, drag.PrevAnchor)
+            || !ReferenceEquals(_focusElement, drag.PrevFocus)
+            || _anchorOffset != drag.PrevAnchorOffset
+            || _focusOffset != drag.PrevFocusOffset
+            || _isTouchSelection != drag.PrevWasTouch;
+        if (!changed) return;
+
+        bool prevTouch = _isTouchSelection;
+        EnsureRanges();
+        _oldRangeElements.Clear();
+        _oldRangeElements.AddRange(_ranges.Keys);
+
+        _anchorElement = drag.PrevAnchor is { IsAttached: true } pa && ReferenceEquals(pa.Root, _root) ? pa : null;
+        _focusElement = drag.PrevFocus is { IsAttached: true } pf && ReferenceEquals(pf.Root, _root) ? pf : null;
+        _anchorOffset = _anchorElement is not null ? drag.PrevAnchorOffset : 0;
+        _focusOffset = _focusElement is not null ? drag.PrevFocusOffset : 0;
+        _isTouchSelection = _anchorElement is not null && _focusElement is not null && drag.PrevWasTouch;
+        _version++;
+        EnsureRanges();
+        RepaintChanged(prevTouch || _isTouchSelection);
+        RaiseSelectionChanged();
     }
 
     internal void OnSubtreeRemoved(Element removed)
     {
+        if (_touchHold is { } hold && removed.IsInclusiveAncestorOf(hold.Target))
+            CancelTouchHold();
+        if (_highlights is { Count: > 0 })
+        {
+            List<Element>? toRemove = null;
+            foreach (var el in _highlights.Keys)
+            {
+                if (removed.IsInclusiveAncestorOf(el))
+                    (toRemove ??= new List<Element>()).Add(el);
+            }
+            if (toRemove is not null)
+            {
+                for (int i = 0; i < toRemove.Count; i++) _highlights.Remove(toRemove[i]);
+            }
+        }
         if (_anchorElement is not null && removed.IsInclusiveAncestorOf(_anchorElement)
             || _focusElement is not null && removed.IsInclusiveAncestorOf(_focusElement))
             Clear();
@@ -388,6 +1034,8 @@ public sealed class TextSelection
         _drag = null;
         _root.Input.ReleaseCapture(drag.PointerId, drag.CaptureElement);
     }
+
+    void RaiseSelectionChanged() => SelectionChanged?.Invoke();
 
     int NextClickCount(in RawPointerEvent raw, Element element)
     {
@@ -423,6 +1071,64 @@ public sealed class TextSelection
         public readonly RenderBox Box;
         public readonly TextLayout Layout;
         public readonly string Text;
+    }
+
+    bool IsSelectableTarget(Element element)
+        => element.IsAttached && ReferenceEquals(element.Root, _root)
+           && element is not InputElement && element is not GeneratedContentElement
+           && AncestorInput(element) is null;
+
+    Element? ResolveProgrammaticElement(Element element)
+    {
+        if (element.IsTextNode && element.Parent is { } parent) element = parent;
+        if (element.Render is { Paragraph: { IsEmpty: false } }) return element;
+        if (ResolveAnonymousTarget(element) is { } anon) return anon;
+        return element;
+    }
+
+    static Element? ResolveAnonymousTarget(Element element)
+    {
+        var children = RenderPipeline.BoxChildrenOf(element);
+        for (int i = 0; i < children.Count; i++)
+            if (children[i] is AnonymousBlockElement { Render.Paragraph.IsEmpty: false } anon)
+                return anon;
+        return null;
+    }
+
+    static int ClampProgrammaticOffset(Element element, int offset)
+    {
+        if (offset < 0) return 0;
+        if (element.Render?.Paragraph is { } para)
+            return Clamp(offset, 0, para.Layout.Text.Length);
+        return offset;
+    }
+
+    void AppendElementSelectionRects(RenderPipeline pipeline, Element element, List<Rect> destination)
+    {
+        if (!TryGetRange(element, out int start, out int end)) return;
+        var box = element.Render;
+        if (box is not { HasBox: true, Paragraph: { IsEmpty: false } para }) return;
+        var tl = para.Layout;
+        var localRects = new List<Rect>();
+        if (para.Ranges is not null && pipeline.GetSelectableSpans(element, para, start, end, _spans))
+        {
+            for (int i = 0; i < _spans.Count; i++) tl.GetSelectionRects(_spans[i], localRects);
+            _spans.Clear();
+        }
+        else
+        {
+            tl.GetSelectionRects(new TextRange(start, end), localRects);
+        }
+        if (localRects.Count == 0) return;
+
+        var transform = pipeline.GetElementTransform(element);
+        bool hasTransform = !transform.IsIdentity;
+        for (int i = 0; i < localRects.Count; i++)
+        {
+            var r = localRects[i].Offset(box.ContentX, box.ContentY);
+            if (hasTransform) r = r.TransformBounds(transform);
+            destination.Add(r);
+        }
     }
 
     /// <summary>帧管线绘制段落之前取本元素的选区（相对段落文本的偏移，已按当前文本长度截断）。</summary>
@@ -590,20 +1296,40 @@ public sealed class TextSelection
         return best;
     }
 
-    void RepaintChanged()
+    void RepaintChanged(bool includeRootOverlay = false)
     {
         // 原来与新选中的片段集合可能重叠：重复标脏无副作用（标记是幂等的）
         foreach (var element in _oldRangeElements) MarkSelectionDirty(element);
         foreach (var element in _ranges.Keys) MarkSelectionDirty(element);
+        if (includeRootOverlay && _root.RootElement.IsAttached)
+            _root.RootElement.MarkDirty(ElementDirtyFlags.Overlay);
         _oldRangeElements.Clear();
+    }
+
+    static void MarkHighlightsDirty(Element element)
+    {
+        MarkSelectionDirty(element);
+        if (element is not AnonymousBlockElement)
+        {
+            var children = RenderPipeline.BoxChildrenOf(element);
+            for (int i = 0; i < children.Count; i++)
+                if (children[i] is AnonymousBlockElement anon)
+                    anon.MarkDirty(ElementDirtyFlags.Overlay);
+        }
     }
 
     static void MarkSelectionDirty(Element element)
     {
-        // 选区画在字形之下（独立的矩形），不改变段落：只重录绘制，不重建段落
+        // 选区与持久高亮画在字形之下（独立的矩形），不改变段落：只重录绘制，不重建段落
         element.MarkDirty(ElementDirtyFlags.Overlay);
         // 匿名文本（与行内格式化的匿名段落）由父元素的录制单元绘制（容器遍历子节点调用 PaintParagraph）
         if ((element.IsTextNode || element is AnonymousBlockElement) && element.Parent is { } parent) parent.MarkDirty(ElementDirtyFlags.Overlay);
+    }
+
+    static float DistanceSquared(Point a, Point b)
+    {
+        float dx = a.X - b.X, dy = a.Y - b.Y;
+        return dx * dx + dy * dy;
     }
 
     static int Clamp(int value, int min, int max) => value < min ? min : value > max ? max : value;

@@ -426,6 +426,7 @@ public sealed partial class RenderPipeline
                     if (!bg.IsTransparent) dc.FillRect(new Rect(0, 0, _viewport.Width, _viewport.Height), bg);
                 }
                 PaintStackingContext(rootBox, isRoot: true);
+                PaintTouchSelectionHandles(dc);
             }
         }
         finally
@@ -3004,6 +3005,8 @@ public sealed partial class RenderPipeline
             // ::first-line 的背景在所有行内盒之下（RenderPipeline.FirstLine.cs）
             if (para.FirstLine is not null) PaintFirstLineBackground(para, tl, origin);
             if (para.Decorations is not null) PaintInlineBoxes(b, para, origin, fx?.DecoLabels, -1);
+            bool hasHighlights = TryGetParagraphHighlights(b.Element, out var hlFirst, out var hlSecond);
+            if (hasHighlights) PaintTextHighlightsBackground(tl, origin, hlFirst, hlSecond);
             PaintTextSelection(b, tl, origin);
             // 带 opacity / filter / mix-blend-mode 的行内元素的文字在各自的图层中（RenderPipeline.InlineEffects.cs）
             if (fx is null)
@@ -3014,6 +3017,7 @@ public sealed partial class RenderPipeline
                     tl.Paint(_dc, origin);
             }
             else tl.Paint(_dc, origin, fx.Breaks, fx.SegmentLabels, -1);
+            if (hasHighlights) PaintTextHighlightsForeground(tl, origin, hlFirst, hlSecond);
             if (markerImage is not null) PaintMarkerImage(_dc, tl, origin, markerImage);
             if (para.Atomics is null)
             {
@@ -3042,6 +3046,116 @@ public sealed partial class RenderPipeline
         dc.Translate(origin.X, origin.Y);
         foreach (var r in _selectionRects) dc.FillRect(r, SelectionColor);
         dc.Restore();
+    }
+
+    bool TryGetParagraphHighlights(Element element, out IReadOnlyList<TextHighlightSpan>? first, out IReadOnlyList<TextHighlightSpan>? second)
+    {
+        if (_root?.Selection is { } selection)
+            return selection.TryGetHighlightsForBox(element, out first, out second);
+        if (element is TextElement { HighlightSpans: { Count: > 0 } spans })
+        {
+            first = spans;
+            second = null;
+            return true;
+        }
+        first = second = null;
+        return false;
+    }
+
+    void PaintTextHighlightsBackground(TextLayout tl, Point origin, IReadOnlyList<TextHighlightSpan>? first, IReadOnlyList<TextHighlightSpan>? second)
+    {
+        var dc = _dc!;
+        int textLen = tl.Text.Length;
+        if (textLen == 0) return;
+        bool saved = false;
+        PaintHighlightListBackground(dc, tl, origin, textLen, first, ref saved);
+        if (second is not null) PaintHighlightListBackground(dc, tl, origin, textLen, second, ref saved);
+        if (saved) dc.Restore();
+    }
+
+    void PaintHighlightListBackground(DrawingContext dc, TextLayout tl, Point origin, int textLen, IReadOnlyList<TextHighlightSpan>? spans, ref bool saved)
+    {
+        if (spans is null) return;
+        for (int i = 0; i < spans.Count; i++)
+        {
+            var span = spans[i];
+            if (span.Background is not { IsTransparent: false } bg) continue;
+            int hs = Math.Clamp(span.Start, 0, textLen);
+            int he = Math.Clamp(span.End, hs, textLen);
+            if (hs == he) continue;
+            _selectionRects.Clear();
+            tl.GetSelectionRects(new TextRange(hs, he), _selectionRects);
+            if (_selectionRects.Count == 0) continue;
+            if (!saved)
+            {
+                dc.Save();
+                dc.Translate(origin.X, origin.Y);
+                saved = true;
+            }
+            for (int r = 0; r < _selectionRects.Count; r++) dc.FillRect(_selectionRects[r], bg);
+        }
+    }
+
+    void PaintTextHighlightsForeground(TextLayout tl, Point origin, IReadOnlyList<TextHighlightSpan>? first, IReadOnlyList<TextHighlightSpan>? second)
+    {
+        var dc = _dc!;
+        int textLen = tl.Text.Length;
+        if (textLen == 0) return;
+        bool saved = false;
+        PaintHighlightListForeground(dc, tl, origin, textLen, first, ref saved);
+        if (second is not null) PaintHighlightListForeground(dc, tl, origin, textLen, second, ref saved);
+        if (saved) dc.Restore();
+    }
+
+    void PaintHighlightListForeground(DrawingContext dc, TextLayout tl, Point origin, int textLen, IReadOnlyList<TextHighlightSpan>? spans, ref bool saved)
+    {
+        if (spans is null) return;
+        for (int i = 0; i < spans.Count; i++)
+        {
+            var span = spans[i];
+            if (span.Foreground is not { IsTransparent: false } fg) continue;
+            int hs = Math.Clamp(span.Start, 0, textLen);
+            int he = Math.Clamp(span.End, hs, textLen);
+            if (hs == he) continue;
+            _selectionRects.Clear();
+            tl.GetSelectionRects(new TextRange(hs, he), _selectionRects);
+            if (_selectionRects.Count == 0) continue;
+            if (!saved)
+            {
+                dc.Save();
+                dc.Translate(origin.X, origin.Y);
+                saved = true;
+            }
+            var paint = new Paint(fg);
+            for (int r = 0; r < _selectionRects.Count; r++)
+            {
+                dc.Save();
+                dc.ClipRect(_selectionRects[r]);
+                tl.Paint(dc, default, paint);
+                dc.Restore();
+            }
+        }
+    }
+
+    void PaintTouchSelectionHandles(DrawingContext dc)
+    {
+        if (_root?.Selection is not { IsTouchSelection: true, ShowTouchHandles: true } selection) return;
+        if (!selection.TryGetSelectionEndpoints(out var startCaret, out var endCaret)) return;
+        var color = selection.HandleColor;
+        if (color.IsTransparent) return;
+        PaintTouchHandle(dc, startCaret, isStart: true, color);
+        PaintTouchHandle(dc, endCaret, isStart: false, color);
+    }
+
+    static void PaintTouchHandle(DrawingContext dc, Rect caret, bool isStart, Color color)
+    {
+        const float stemWidth = 2f;
+        float r = TextSelection.TouchHandleRadius;
+        float stemX = caret.X - stemWidth * 0.5f;
+        dc.FillRect(new Rect(stemX, caret.Top, stemWidth, MathF.Max(1f, caret.Height)), color);
+        var center = TextSelection.HandleCenter(caret, isStart);
+        var knob = new Rect(center.X - r, center.Y - r, r * 2f, r * 2f);
+        dc.FillRoundRect(new RoundRect(knob, r), color);
     }
 
     /// <summary>替换元素（图片、SVG）：内容画在内容盒内，裁剪到内容盒。只遍历时也记录可见性（动画图片只在可见时推进）。</summary>
