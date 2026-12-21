@@ -376,29 +376,58 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
         return wv;
     }
 
-    void ApplySettingsAndWireEvents()
+    internal static void ApplySettings(IntPtr webView, WebViewCreationOptions options)
     {
+        if (webView == IntPtr.Zero) return;
         IntPtr settings = IntPtr.Zero;
         var getSettings = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)
-            WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_get_Settings);
-        if (getSettings(_webView, &settings) >= 0 && settings != IntPtr.Zero)
+            WebView2Com.GetVtableSlot(webView, WebView2VtableSlots.WebView_get_Settings);
+        if (getSettings(webView, &settings) >= 0 && settings != IntPtr.Zero)
         {
             try
             {
-                var putScript = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(settings, WebView2VtableSlots.Settings_put_IsScriptEnabled);
-                putScript(settings, _options.AllowJavaScript ? 1 : 0);
-
-                var putWebMsg = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(settings, WebView2VtableSlots.Settings_put_IsWebMessageEnabled);
-                putWebMsg(settings, 1);
-
-                var putDevTools = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(settings, WebView2VtableSlots.Settings_put_AreDevToolsEnabled);
-                putDevTools(settings, _options.EnableDevTools ? 1 : 0);
+                ApplyCoreSettings(settings, options);
             }
             finally
             {
                 WebView2Com.Release(settings);
             }
         }
+    }
+
+    internal static void ApplyCoreSettings(IntPtr settings, WebViewCreationOptions options)
+    {
+        var putScript = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(settings, WebView2VtableSlots.Settings_put_IsScriptEnabled);
+        putScript(settings, options.AllowJavaScript ? 1 : 0);
+
+        var putWebMsg = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(settings, WebView2VtableSlots.Settings_put_IsWebMessageEnabled);
+        putWebMsg(settings, 1);
+
+        var putDevTools = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(settings, WebView2VtableSlots.Settings_put_AreDevToolsEnabled);
+        putDevTools(settings, options.EnableDevTools ? 1 : 0);
+
+        if (!string.IsNullOrEmpty(options.UserAgent)
+            && WebView2Com.QueryInterface(settings, WebView2Guids.ICoreWebView2Settings2, out IntPtr settings2) >= 0
+            && settings2 != IntPtr.Zero)
+        {
+            try
+            {
+                var putUserAgent = (delegate* unmanaged[Stdcall]<IntPtr, char*, int>)WebView2Com.GetVtableSlot(settings2, WebView2VtableSlots.Settings2_put_UserAgent);
+                fixed (char* uaPtr = options.UserAgent)
+                {
+                    putUserAgent(settings2, uaPtr);
+                }
+            }
+            finally
+            {
+                WebView2Com.Release(settings2);
+            }
+        }
+    }
+
+    void ApplySettingsAndWireEvents()
+    {
+        ApplySettings(_webView, _options);
 
         // 设为可见并同步宿主 HWND 客户区大小
         var putVisible = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(_controller, WebView2VtableSlots.Controller_put_IsVisible);

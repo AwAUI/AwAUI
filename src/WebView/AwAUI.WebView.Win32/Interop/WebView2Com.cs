@@ -64,10 +64,14 @@ public static class WebView2VtableSlots
     public const int WebView_add_WebResourceRequested = 55;
     public const int WebView_AddWebResourceRequestedFilter = 57;
 
-    // ICoreWebView2Settings (IID: E562E4F0-D7FA-43AC-8D71-C05150499F02)
+    // ICoreWebView2Settings (IID: E562E4F0-D7FA-43AC-8D71-C05150499F00; 21 slots: 0..20)
     public const int Settings_put_IsScriptEnabled = 4;
     public const int Settings_put_IsWebMessageEnabled = 6;
     public const int Settings_put_AreDevToolsEnabled = 12;
+
+    // ICoreWebView2Settings2 : ICoreWebView2Settings (IID: EE9A0F68-F46C-4E32-AC23-EF8CAC224D2A)
+    public const int Settings2_get_UserAgent = 21;
+    public const int Settings2_put_UserAgent = 22;
 
     // EventArgs getters
     public const int NavStartingArgs_get_Uri = 3;
@@ -109,6 +113,7 @@ internal static class WebView2Guids
     public static readonly Guid IUnknown = new("00000000-0000-0000-C000-000000000046");
     public static readonly Guid ICoreWebView2Controller2 = new("C979903E-D4CA-4228-92EB-47EE3FA96EAB");
     public static readonly Guid ICoreWebView2Environment10 = new("EE0EB9DF-6F12-46CE-B53F-3F47B9C928E0");
+    public static readonly Guid ICoreWebView2Settings2 = new("EE9A0F68-F46C-4E32-AC23-EF8CAC224D2A");
     public static readonly Guid ICoreWebView2NavigationCompletedEventArgs2 = new("FDF8B738-EE1E-4DB2-A329-8D7D7B74D792");
     public static readonly Guid CreateEnvironmentCompletedHandler = new("4E8A3389-C9D8-4BD2-B6B5-124FEE6CC14D");
     public static readonly Guid CapturePreviewCompletedHandler = new("697E05E9-3D8F-45FA-96F4-8FFE1EDEDAF5");

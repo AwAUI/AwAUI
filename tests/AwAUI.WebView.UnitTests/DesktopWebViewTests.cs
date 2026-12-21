@@ -119,9 +119,14 @@ public sealed class DesktopWebViewTests
         Assert.Equal(46, WebView2VtableSlots.WebView_add_DocumentTitleChanged);
         Assert.Equal(48, WebView2VtableSlots.WebView_get_DocumentTitle);
         Assert.Equal(51, WebView2VtableSlots.WebView_OpenDevToolsWindow);
+        Assert.Equal(4, WebView2VtableSlots.Settings_put_IsScriptEnabled);
         Assert.Equal(6, WebView2VtableSlots.Settings_put_IsWebMessageEnabled);
+        Assert.Equal(12, WebView2VtableSlots.Settings_put_AreDevToolsEnabled);
+        Assert.Equal(21, WebView2VtableSlots.Settings2_get_UserAgent);
+        Assert.Equal(22, WebView2VtableSlots.Settings2_put_UserAgent);
         Assert.Equal(8, WebView2VtableSlots.NewWindowArgs_get_IsUserInitiated);
         Assert.Equal(6, WebView2VtableSlots.NavCompletedArgs2_get_HttpStatusCode);
+        Assert.Equal("EE9A0F68-F46C-4E32-AC23-EF8CAC224D2A", WebView2Guids.ICoreWebView2Settings2.ToString().ToUpperInvariant());
         Assert.Equal("697E05E9-3D8F-45FA-96F4-8FFE1EDEDAF5", WebView2Guids.CapturePreviewCompletedHandler.ToString().ToUpperInvariant());
         Assert.True(new Win32WebViewBackend().Capabilities.HasFlag(WebViewCapabilities.SnapshotCapture));
     }
