@@ -7,13 +7,13 @@
 需要 .NET SDK 10 或 11。
 
 ```sh
-dotnet new install AwAUI.Templates --prerelease
+dotnet new install AwAUI.Templates
 dotnet new awaui-app -n MyApp
 cd MyApp
 dotnet run
 ```
 
-0.3 目前是预览版，`--prerelease` 安装 0.3 预览版模板；本文内容从 0.3 起适用。
+本文内容从 0.3 起适用。
 
 其他模板：
 

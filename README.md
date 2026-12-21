@@ -5,7 +5,7 @@
 A pure C# cross-platform, self-drawn UI engine featuring declarative components (`.awaui`), standard CSS, a custom rendering pipeline, and built-in F12 DevTools.
 Target platforms: Windows, macOS, Linux, Android, iOS, HarmonyOS, and WebAssembly; runtime: .NET 10–11.
 
-Standard Fluent controls and Shadcn component libraries are actively developed alongside the core engine.
+Includes standard Fluent controls, DataGrid, Shadcn UI + Tailwind CSS v4, Charts, MVVM, file-based routing, localization, native Media, WebView, and a CLI / IDE language server.
 
 ## Showcase
 
@@ -22,13 +22,11 @@ All screenshots below are rendered directly by AwAUI's pure C# engine (`samples/
 ## Quick Start
 
 ```sh
-dotnet new install AwAUI.Templates --prerelease
+dotnet new install AwAUI.Templates
 dotnet new awaui-app -n MyApp
 cd MyApp
 dotnet run
 ```
-
-0.3 is in preview: `--prerelease` installs the 0.3 preview templates. Without it you get the 0.2 stable templates, and the APIs below need 0.3.
 
 A desktop app references one package, `AwAUI.Desktop.App` (plus `AwAUI.Markup` for `.awaui` files). It carries the Windows, macOS and Linux backends; each build keeps only the target platform (the `-r` runtime identifier, or the build machine's OS).
 
@@ -48,7 +46,7 @@ Every platform has one entry package with the AwAUI runtime, the platform backen
 
 | Package | Entry | Default renderer |
 |---|---|---|
-| `AwAUI.Desktop.App` | `AwAppBuilder.Create().Run<MainPage>(args)` | Direct3D 11 / Metal / OpenGL ES |
+| `AwAUI.Desktop.App` | `AwAppBuilder.Create().Run<MainPage>(args)` | Direct3D 11 / Metal / OpenGL ES (optional Vulkan on Linux) |
 | `AwAUI.Browser.App` | `BrowserAppBuilder.Create().RunAsync<MainPage>(args)` | WebGL2 (`?renderer=software` forces software) |
 | `AwAUI.iOS.App` | `IosAppBuilder.Create().Run<MainPage>(args)` | Metal |
 | `AwAUI.Android.App` | `MainActivity : AwAUIActivity`, override `CreateMainView` | OpenGL ES 3 |
@@ -92,14 +90,15 @@ return AwAppBuilder.Create()
 | Assembly | Description |
 |---|---|
 | `AwAUI.Foundation` | Geometry primitives, colors, and dispatcher abstractions |
-| `AwAUI.Graphics` | `DrawingContext` recording API, `DisplayList` format, `VectorPath`, brushes, `Bitmap`, and render backend abstractions |
-| `AwAUI.UI` | Declarative components, layout and paint pipeline, including `DrawingSurface` custom measurement, drawing, and tiled caching |
-| `AwAUI.Render` | Pure C# software renderer and GPU rendering pipeline (anti-aliasing, strokes, gradients, clipping, layers, blend modes, box shadows) |
-| `AwAUI.Imaging` | Image decoding/encoding (PNG, etc.) |
-| `AwAUI.Platform` | Platform abstractions (windows, input, drag & drop, clipboard, IME) and the `PlatformServices` entry point |
-| `AwAUI.Hosting` | `AppBuilder<TSelf>`, the application builder shared by the desktop, browser and mobile entry packages |
-| `AwAUI.Headless` | Windowless platform backend for testing and offscreen screenshots |
-| `AwAUI.MacOS` | macOS window backend driving AppKit directly with no workload dependencies and full NativeAOT support |
+| `AwAUI.Graphics`, `AwAUI.Imaging`, `AwAUI.Svg` | `DrawingContext` / `DisplayList`, `VectorPath`, brushes, and `Bitmap`; pure C# image codecs (PNG, JPEG, GIF, WebP, BMP, ICO, animated images) and SVG |
+| `AwAUI.Render`, `AwAUI.Rhi.*` | Pure C# software renderer and GPU rendering pipeline (`D3D11`, `Metal`, `Gles`, `Vulkan`, `WebGL`) with anti-aliasing, strokes, gradients, clipping, layers, blend modes, and box shadows |
+| `AwAUI.Css`, `AwAUI.Layout`, `AwAUI.Text`, `AwAUI.Unicode` | Standard CSS engine & animations, Flexbox/Grid layout, OpenType text shaping (including `COLRv1`/`COLRv0`/`sbix`/`CBDT` color glyphs), and Unicode segmentation/bidi |
+| `AwAUI.UI`, `AwAUI.Markup`, `AwAUI.Generators`, `AwAUI.Canvas2D` | Declarative components, `.awaui` compile-time markup & source generators, `DrawingSurface` custom measurement/drawing/tiled caching, and Canvas2D API |
+| `AwAUI.Platform`, `AwAUI.Hosting`, `AwAUI.Headless` | Platform abstractions (windows, input, drag & drop, clipboard, IME, `PlatformServices`), shared `AppBuilder<TSelf>`, and windowless backend for testing and offscreen screenshots |
+| `AwAUI.Win32`, `AwAUI.MacOS`, `AwAUI.X11`, `AwAUI.Wayland`, `AwAUI.Linux.Gtk`, `AwAUI.Browser`, `AwAUI.Android`, `AwAUI.iOS`, `AwAUI.HarmonyOS` | Native platform backends with NativeAOT support (including direct AppKit on macOS with no workload dependencies) |
+| `AwAUI.Controls`, `AwAUI.Controls.DataGrid`, `AwAUI.Themes.Fluent`, `AwAUI.Shadcn`, `AwAUI.Tailwind`, `AwAUI.Charts`, `AwAUI.Icons.Lucide`, `AwAUI.Mvvm`, `AwAUI.Router`, `AwAUI.Localization`, `AwAUI.Extensions.Hosting` | Fluent standard controls, DataGrid, Shadcn UI + Tailwind CSS v4, Charts, Lucide icons, MVVM bindings, file-based routing, JSON/PO/XML localization, and DI hosting |
+| `AwAUI.Media.*`, `AwAUI.WebView.*` | Native audio/video playback (including progressive `IMediaDataSource` streaming/seek) and embedded WebView (`WebView2`, `WKWebView`, `WebKitGTK` / `WPE WebKit`, mobile, and browser) |
+| `AwAUI.DevTools`, `AwAUI.Diagnostics`, `AwAUI.Cli`, `AwAUI.LanguageServer` | Built-in F12 DevTools & remote inspection, `awaui` CLI, hot reload, and IDE language server |
 
 ## Building and Testing
 
@@ -119,7 +118,7 @@ build/linux-runtime/run.sh                      # X11 and Wayland
 build/linux-runtime/run.sh --backends wayland --no-orca
 ```
 
-`--desktop "kde gnome"` runs the tray and share checks against real desktop hosts instead (Debian image with KDE Plasma or GNOME Shell + the AppIndicator extension, xdg-desktop-portal, Thunderbird and Evolution). It drives the panel with real input and writes logs and screenshots to `artifacts/linux-desktop/<desktop>-<session>/`.
+`--desktop "kde gnome kde-fedora"` runs the tray and share checks against real desktop hosts instead (Debian with KDE Plasma 6.3 or GNOME Shell + the AppIndicator extension, and Fedora 43 with Plasma 6.7; xdg-desktop-portal, Thunderbird, Evolution, and `--kmail`). Combine with `--probe-backend gtk|gtk3`, `--flatpak`, or `--snap` to test GTK hosts and sandboxes; it drives the panel with real input and writes logs and screenshots to `artifacts/linux-desktop/<desktop>-<session>/`.
 
 For native Wayland WebViews, see the [WPE WebKit setup and smoke test](tests/AwAUI.WebView.Linux.Smoke/README.md).
 

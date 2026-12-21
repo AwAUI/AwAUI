@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
+AwAUI 0.3.0 正式版发布。本版本整合了 `0.3.0-preview.1` 与 `0.3.0-preview.2` 的全部新特性与平台补齐，包括零配置 `AwAppBuilder` 与各平台单包入口、统一 `Platform` 服务层、跨桌面/浏览器/移动端的内嵌与远程 DevTools、Wayland 分层窗口与 WPE WebKit、OpenType `COLRv1` 彩色字形、自定义渐进式 `IMediaDataSource` 媒体数据源以及文本编辑/剪贴板/输入法组合事件，并修复首帧前配置阶段的停靠 DevTools 包装与发布流程问题。
+
+### 核心亮点（相对 0.2.27）
+
+- **零配置构建器与各平台单入口包（#117–#119）**：`AwAppBuilder.Create().Run<MainPage>(args)` 一行即可启动应用，默认自动选择平台后端、GPU 渲染（自动回退软件渲染）、系统字体与 Fluent 主题；新增 `AwAUI.Desktop.App`、`AwAUI.Browser.App`、`AwAUI.iOS.App`、`AwAUI.Android.App`、`AwAUI.HarmonyOS.App` 统一入口包与共享 `AppBuilder<TSelf>`。
+- **统一平台服务入口 `Platform` 与跨端能力补齐（#113、#121、#124、#140、#144）**：组件、窗口与宿主统一暴露永不为 null 的 `Platform`（对话框、文件选择器、剪贴板自定义格式、文件管理器定位、分享、通知、托盘、全局快捷键、触觉反馈等），补齐 Linux Flatpak / Snap 沙箱托盘与邮件分享附件、AT-SPI 文本导航、Windows/macOS/Android/iOS/HarmonyOS 原生能力。
+- **全端 DevTools（#118、#121、#124）**：支持桌面独立窗口与浏览器/移动端内嵌停靠面板（`UseDevToolsPanel()`）、移动端回环远程调试（`UseRemoteDevTools()`），Release 构建默认裁剪诊断程序集。
+- **渲染、文本与媒体能力增强（#114–#116、#123、#133、#141–#143、#145）**：支持 Wayland 桌面分层窗口与 Vulkan 呈现、原生 Wayland WPE WebKit、OpenType `COLRv1` 彩色字形渲染、自定义渐进式媒体数据源 `IMediaDataSource` 无落盘 Seek 播放、Windows WebView2 `UserAgent`、文本编辑/剪贴板/输入法组合与双击事件，以及软件渲染 `clip-path` 遮罩复用与首帧前宿主配置优化。
+
+### 本版最终修复（相对 `0.3.0-preview.2`）
+
+- **首帧前配置回调中的 `DevToolsDockHost` 包装修复**：`UIRoot` 暴露内部 `PendingRoot`，`UIHost.Mount` 在首帧前配置阶段支持无提前建帧地替换待挂载根，`DevToolsDockHost.TryAttach` / `Attach` 同步识别 `PendingRoot`，修复桌面构建器请求停靠模式（`DevToolsPanelMode.Docked`）时未能包装根节点的问题。
+- **架构测试与回归验证**：将 `AwAUI.Media.IMediaDataSource` 加入架构接口白名单，补充 `ItemsRepeater` 多列虚拟网格（`Lanes=10/8/6/4`、缩放、Fluent 主题、滚轮滚动）回归测试矩阵。
+- **IDE 插件商店发布工作流修复**：预发布版本不再向 VS Code / Open VSX / Visual Studio 商店抢占正式版 `X.Y.Z` 版本号，并在目标版本已存在时降级告警而非阻断后续商店发布。
+- **文档更新**：移除 README 与入门指南中的 0.3 预览版 `--prerelease` 提示。
+
+> 完整的预览阶段细项、行为变更、旧 API 迁移表与验证范围请参见下方 `0.3.0-preview.2` 与 `0.3.0-preview.1` 章节。
+
 ## [0.3.0-preview.2] - 2026-12-21
 
 `0.3.0-preview` 系列的第 2 个预览补丁版，新增 OpenType `COLRv1` 彩色字形渲染、自定义渐进式媒体数据源（`IMediaDataSource`）无落盘播放与 Seek、以及文本编辑/剪贴板/输入法组合事件，并修复 Windows WebView2 `UserAgent`、Linux Flatpak/Snap 沙箱托盘与分享及多处渲染稳定性与性能问题。

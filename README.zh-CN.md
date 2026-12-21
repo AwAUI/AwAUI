@@ -5,7 +5,7 @@
 纯 C# 实现的跨平台自绘 UI 引擎：声明式组件（`.awaui`）+ 标准 CSS + 自研渲染器 + 内建 F12 调试。
 目标平台：Windows、macOS、Linux、Android、iOS、HarmonyOS、WebAssembly；运行时：.NET 10–11。
 
-组件库正在推进首批标准控件和 Shadcn 组件。
+内置 Fluent 标准控件、DataGrid、Shadcn 组件与 Tailwind CSS v4、图表、MVVM、文件路由、本地化、原生媒体、WebView 以及 CLI / IDE 语言服务器。
 
 ## 界面预览
 
@@ -22,13 +22,11 @@
 ## 快速开始
 
 ```sh
-dotnet new install AwAUI.Templates --prerelease
+dotnet new install AwAUI.Templates
 dotnet new awaui-app -n MyApp
 cd MyApp
 dotnet run
 ```
-
-0.3 目前是预览版，`--prerelease` 安装的是 0.3 预览版模板；去掉它会装上 0.2 稳定版，下面的写法要从 0.3 起才适用。
 
 桌面应用只引用一个包 `AwAUI.Desktop.App`（用 `.awaui` 标记时再加 `AwAUI.Markup`）。它带有 Windows、macOS、Linux 三个后端，每次构建只保留目标平台（`-r` 指定的 RID，没有时为构建机 OS）。
 
@@ -48,7 +46,7 @@ return AwAppBuilder.Create().Run<MainPage>(args);   // 任何组件；窗口标�
 
 | 包 | 入口 | 默认渲染 |
 |---|---|---|
-| `AwAUI.Desktop.App` | `AwAppBuilder.Create().Run<MainPage>(args)` | Direct3D 11 / Metal / OpenGL ES |
+| `AwAUI.Desktop.App` | `AwAppBuilder.Create().Run<MainPage>(args)` | Direct3D 11 / Metal / OpenGL ES（Linux 可选 Vulkan） |
 | `AwAUI.Browser.App` | `BrowserAppBuilder.Create().RunAsync<MainPage>(args)` | WebGL2（`?renderer=software` 强制软件渲染） |
 | `AwAUI.iOS.App` | `IosAppBuilder.Create().Run<MainPage>(args)` | Metal |
 | `AwAUI.Android.App` | `MainActivity : AwAUIActivity`，重写 `CreateMainView` | OpenGL ES 3 |
@@ -87,19 +85,20 @@ return AwAppBuilder.Create()
 - `UseRemoteDevTools()` 在设备回环地址（端口 9230）上开放检查，电脑经 `adb forward`、`hdc fport` 或 `iproxy` 转发后，用 [`samples/_tools/RemoteDevTools`](samples/_tools/RemoteDevTools) 连接。
 - Debug 以外的配置中，所有入口包的诊断开关 `AwAUI.Diagnostics.Enabled` 默认关闭，`UseDevToolsPanel()` 什么也不做；`-p:AwAUIDiagnostics=true` 保留诊断。
 
-## 已经可以用的部分
+## 核心模块
 
 | 程序集 | 内容 |
 |---|---|
 | `AwAUI.Foundation` | 几何、颜色、调度器抽象 |
-| `AwAUI.Graphics` | 录制 API `DrawingContext`、DisplayList 格式、`VectorPath`、画刷、`Bitmap`、渲染后端抽象 |
-| `AwAUI.UI` | 声明式组件、布局与绘制管线，支持 `DrawingSurface` 自定义测量、绘制和分块缓存 |
-| `AwAUI.Render` | 纯 C# 软件渲染器与 GPU 渲染管线（抗锯齿、描边、渐变、裁剪、图层、混合模式、盒阴影） |
-| `AwAUI.Imaging` | PNG 编解码 |
-| `AwAUI.Platform` | 平台抽象（窗口、输入、拖放、剪贴板、输入法）与统一入口 `PlatformServices` |
-| `AwAUI.Hosting` | 桌面、浏览器与移动端入口包共用的构建器基类 `AppBuilder<TSelf>` |
-| `AwAUI.Headless` | 无窗口平台（测试、截图） |
-| `AwAUI.MacOS` | macOS 窗口（直接驱动 AppKit，无 workload 依赖，支持 NativeAOT） |
+| `AwAUI.Graphics`、`AwAUI.Imaging`、`AwAUI.Svg` | 录制 API `DrawingContext` / `DisplayList`、`VectorPath`、画刷与 `Bitmap`；纯 C# 图像编解码（PNG / JPEG / GIF / WebP / BMP / ICO 与动图）及 SVG |
+| `AwAUI.Render`、`AwAUI.Rhi.*` | 纯 C# 软件渲染器与 GPU 渲染管线（`D3D11` / `Metal` / `Gles` / `Vulkan` / `WebGL`），支持抗锯齿、描边、渐变、裁剪、图层、混合模式与盒阴影 |
+| `AwAUI.Css`、`AwAUI.Layout`、`AwAUI.Text`、`AwAUI.Unicode` | 标准 CSS 引擎与动画、Flexbox / Grid 布局、OpenType 文本整形（含 `COLRv1` / `COLRv0` / `sbix` / `CBDT` 彩色字形）与 Unicode 分词/双向排版 |
+| `AwAUI.UI`、`AwAUI.Markup`、`AwAUI.Generators`、`AwAUI.Canvas2D` | 声明式组件、`.awaui` 编译期标记与源生成器、`DrawingSurface` 自定义测量/绘制/分块缓存及 Canvas2D API |
+| `AwAUI.Platform`、`AwAUI.Hosting`、`AwAUI.Headless` | 平台抽象（窗口、输入、拖放、剪贴板、输入法与统一入口 `PlatformServices`）、跨端构建器基类 `AppBuilder<TSelf>` 及无窗口测试/截图后端 |
+| `AwAUI.Win32`、`AwAUI.MacOS`、`AwAUI.X11`、`AwAUI.Wayland`、`AwAUI.Linux.Gtk`、`AwAUI.Browser`、`AwAUI.Android`、`AwAUI.iOS`、`AwAUI.HarmonyOS` | 各端原生平台后端，支持 NativeAOT（其中 macOS 直接驱动 AppKit，无 workload 依赖） |
+| `AwAUI.Controls`、`AwAUI.Controls.DataGrid`、`AwAUI.Themes.Fluent`、`AwAUI.Shadcn`、`AwAUI.Tailwind`、`AwAUI.Charts`、`AwAUI.Icons.Lucide`、`AwAUI.Mvvm`、`AwAUI.Router`、`AwAUI.Localization`、`AwAUI.Extensions.Hosting` | Fluent 标准控件、DataGrid、Shadcn 组件与 Tailwind CSS v4、图表、Lucide 图标、MVVM 绑定、文件路由、JSON / PO / XML 本地化与 DI 宿主集成 |
+| `AwAUI.Media.*`、`AwAUI.WebView.*` | 原生音视频播放（含渐进式 `IMediaDataSource` 流式播放与 Seek）及内嵌 WebView（`WebView2` / `WKWebView` / `WebKitGTK` 与 `WPE WebKit` / 移动端 / 浏览器） |
+| `AwAUI.DevTools`、`AwAUI.Diagnostics`、`AwAUI.Cli`、`AwAUI.LanguageServer` | 内建 F12 DevTools 与远程检查、`awaui` CLI、热重载与 IDE 语言服务器 |
 
 ## 构建与测试
 
@@ -119,7 +118,7 @@ build/linux-runtime/run.sh                      # X11 与 Wayland
 build/linux-runtime/run.sh --backends wayland --no-orca
 ```
 
-`--desktop "kde gnome"` 改为对真实桌面宿主检查托盘与分享（Debian 镜像，KDE Plasma 或 GNOME Shell + AppIndicator 扩展、xdg-desktop-portal、Thunderbird 与 Evolution），用真实输入操作面板，日志与截图写到 `artifacts/linux-desktop/<桌面>-<会话>/`。
+`--desktop "kde gnome kde-fedora"` 改为对真实桌面宿主检查托盘与分享（Debian 上的 KDE Plasma 6.3 / GNOME Shell + AppIndicator 扩展与 Fedora 43 上的 Plasma 6.7，搭配 xdg-desktop-portal、Thunderbird、Evolution 及 `--kmail`），可组合 `--probe-backend gtk|gtk3`、`--flatpak` 或 `--snap` 测试 GTK 宿主与沙箱。脚本用真实输入操作面板，日志与截图写到 `artifacts/linux-desktop/<桌面>-<会话>/`。
 
 原生 Wayland 内嵌网页的依赖、配置与验证步骤见 [WPE WebKit 冒烟测试](tests/AwAUI.WebView.Linux.Smoke/README.md)。
 
