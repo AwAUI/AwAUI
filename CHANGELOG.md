@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-21
+
+`0.3` 系列的第 1 个补丁版，补齐只读文本编程式选区、持久高亮与触摸选择体验，修复 `Popup` 零面积锚点被误隐藏并新增矩形锚定能力，并完善 Windows 扩展标题栏拖动坐标与示例文档指引。
+
+### 新特性
+
+- **只读文本选择 API、持久高亮与触摸选择（#147）**：
+  - `TextSelection` 新增编程式选区 `Select(Element, int start, int end)`、跨段落 `Select(Element anchorElement, int anchorOffset, Element focusElement, int focusOffset)`、`ExtendToPoint(Point viewportPoint, bool moveStart = false)`、`SelectionChanged` 事件、`AnchorElement` / `AnchorOffset` / `FocusElement` / `FocusOffset` 属性，以及视口坐标系几何查询 `TryGetSelectionRects(Element, List<Rect>)`、`GetSelectionBounds()` 与 `TryGetSelectionEndpoints(out Rect startCaret, out Rect endCaret)`。
+  - 新增只读文本持久高亮 `TextHighlightSpan`（支持底色与可选文字色），提供命令式（`TextSelection.SetHighlights` / `GetHighlights` / `ClearHighlights` / `ClearAllHighlights`）与声明式（`Text.HighlightSpans` / `TextBlock.HighlightSpans` / `Paragraph` / `SelectableTextBlock`）两套入口，独立于活动选区绘制且仅标脏覆盖层（零布局、零段落重建）。
+  - 支持触摸长按选词（`EnableTouchSelection`，默认开启）、长按后直接拖动按词扩选、轻点清除已有选区，并内置可拖拽起止选择手柄（`ShowTouchHandles`，默认开启；应用亦可关闭内置手柄并基于 `TryGetSelectionEndpoints` + `ExtendToPoint` 自绘）。
+- **`Popup` 支持矩形与虚拟锚点定位（#148）**：`AwAUI.Controls.Popup` 新增 `AnchorRect`（`Rect?`）与 `VirtualAnchor`（`Func<Rect>?`），优先级为 `VirtualAnchor > AnchorRect > Anchor`，无需创建临时占位元素即可直接按窗口坐标矩形（如文本选区包围盒或光标矩形）定位弹出层。
+
+### 修复与改进
+
+- **修复 `Popup` 零面积锚点被静默隐藏（#148）**：将 `Popup.TryReadAnchor` 从严格面积交集（`!rect.Intersect(clip).IsEmpty`）改为分轴裁剪判定（正尺寸轴保持开区间、零尺寸轴使用闭区间，并校验非空有限裁剪区与非负有限锚点矩形），`0×0`、`0×H`（光标）、`W×0` 锚点在可视区域内可正常打开弹出层，滚动出裁剪区外仍按预期隐藏。
+- **修复只读文本拖选与手势竞技场并发冲突（#147）**：为 `SwipeGestureRecognizer`、`PanGestureRecognizer`、`EdgeSwipeGestureRecognizer` 与 `LongPressGestureRecognizer` 接入选区抑制协作，调整 `InputManager` 中手势与文本选择的移动/抬起及滚动接管顺序，防止水平滑动/拖动翻页与文本拖选同时触发。
+- **完善 Win32 拖动坐标与扩展标题栏示例（#149）**：
+  - `Win32Window.BeginDragMove()` 与 `BeginDragResize()` 发送 `WM_NCLBUTTONDOWN` 时改由 `GetCursorPos` 打包真实屏幕物理坐标（`Win32WindowChromeLogic.PackScreenPointLParam`），兼容多屏负坐标与最大化下拉还原。
+  - 将 `samples/WorkspaceApp` 迁移至 `WindowDecorations.ExtendClientArea` + `data-window-region` 推荐写法（移除会降级 `caption` 命中的 `@onpointerdown`），补齐 `samples/TitleBarDemo` 的 Win11 拖顶自动最大化/贴边分屏验收项，并明确 `WindowDecorations.ExtendClientArea` 与 `WindowDecorations.None` 的 API 注释说明。
+
 ## [0.3.0] - 2026-12-21
 
 AwAUI 0.3.0 正式版发布。本版本整合了 `0.3.0-preview.1` 与 `0.3.0-preview.2` 的全部新特性与平台补齐，包括零配置 `AwAppBuilder` 与各平台单包入口、统一 `Platform` 服务层、跨桌面/浏览器/移动端的内嵌与远程 DevTools、Wayland 分层窗口与 WPE WebKit、OpenType `COLRv1` 彩色字形、自定义渐进式 `IMediaDataSource` 媒体数据源以及文本编辑/剪贴板/输入法组合事件，并修复首帧前配置阶段的停靠 DevTools 包装与发布流程问题。
