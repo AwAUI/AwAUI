@@ -192,7 +192,9 @@ public sealed class DevToolsDockHost : Component, IDisposable
     {
         if (app is null) throw new ArgumentNullException(nameof(app));
         if (options?.MainWindowOnly == true && !IsMainWindowHost(app)) return null;
-        if ((app.TopLevel is not { IsShown: false, Content: not null }) && app.Root.RootNode is null) return null;
+        if ((app.TopLevel is not { IsShown: false, Content: not null })
+            && (app.Root.RootNode ?? app.Root.PendingRoot) is null)
+            return null;
         return Attach(app, options);
     }
 
@@ -236,7 +238,7 @@ public sealed class DevToolsDockHost : Component, IDisposable
             return dock;
         }
 
-        if (app.Root.RootNode is { } mountedRoot)
+        if ((app.Root.RootNode ?? app.Root.PendingRoot) is { } mountedRoot)
         {
             if (mountedRoot is DevToolsDockHost existingMountedDock) return existingMountedDock;
             var dock = new DevToolsDockHost(mountedRoot, app, options);

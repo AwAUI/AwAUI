@@ -10,6 +10,8 @@
     <InternalsVisibleTo Include="AwAUI.Desktop" />
     <!-- 路由扩展包复用 Component 上下文查找与导航生命周期钩子（design/57） -->
     <InternalsVisibleTo Include="AwAUI.Router" />
+    <!-- DevTools 停靠宿主在首帧前配置回调中包装待挂载根（UIRoot.PendingRoot） -->
+    <InternalsVisibleTo Include="AwAUI.DevTools" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../AwAUI.Foundation/AwAUI.Foundation.csproj" />

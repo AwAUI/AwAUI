@@ -167,6 +167,8 @@ public class DependencyRulesTests
             "AwAUI.WebView.IWebViewEvents",
             // design/32（D58）：音视频后端回调框架的最小稳定接口，与 IWindowEvents / IWebViewEvents 同类
             "AwAUI.Media.IMediaPlayerEvents",
+            // Issue #143：渐进式自定义媒体数据源契约，与 IFontFileSource 同类的小而稳定读取接口
+            "AwAUI.Media.IMediaDataSource",
             // Wayland（#45）：窗口实现的可选能力，宿主经 as 查询，首帧提交前需要平台许可
             "AwAUI.Platform.IWindowPresentationGate",
             // 软件呈现表面的可选能力（LCD 子像素文字、仅诊断用的光栅计时），与 IWindowEvents 一样按 as 查询

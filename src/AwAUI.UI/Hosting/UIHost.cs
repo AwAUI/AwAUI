@@ -690,8 +690,18 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     /// <summary>解析并加入应用样式表。</summary>
     public void AddStyleSheet(string css, string? sourceName = null) => Pipeline.AddStyleSheet(css, sourceName);
 
+    bool _configuringBeforeFirstFrame;
+
     /// <summary>挂载根节点（通常是根组件）并请求第一帧。</summary>
-    public void Mount(Node root) => Mount(root, null);
+    public void Mount(Node root)
+    {
+        if (_configuringBeforeFirstFrame)
+        {
+            Root.SetPendingRoot(root);
+            return;
+        }
+        Mount(root, null);
+    }
 
     /// <summary>
     /// 挂载根节点；<paramref name="beforeFirstFrame"/> 在根节点登记之后、挂载帧之前运行（宿主配置回调：主题、服务容器等），
@@ -702,7 +712,15 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         if (beforeFirstFrame is not null)
         {
             Root.SetPendingRoot(root);
-            beforeFirstFrame(this);
+            _configuringBeforeFirstFrame = true;
+            try
+            {
+                beforeFirstFrame(this);
+            }
+            finally
+            {
+                _configuringBeforeFirstFrame = false;
+            }
         }
         // 立即执行一帧（Build → Style → Layout → Paint）；光栅化留给下一次帧时钟回调
         long sw = Stopwatch.GetTimestamp();

@@ -348,6 +348,9 @@ public sealed class UIRoot
     /// <summary>当前挂载的根节点描述。</summary>
     public Node? RootNode { get; private set; }
 
+    /// <summary>首帧前已登记但尚未挂载的根节点（<see cref="SetPendingRoot"/>）。</summary>
+    internal Node? PendingRoot => _rootDirty ? _pendingRoot : null;
+
     /// <summary>
     /// 需要一帧：有待重建的组件，或（存在 <see cref="Pipeline"/> 时）元素上有脏标记，或渲染管线的滚动需要后续的帧
     /// （<see cref="RenderPipeline.NeedsAnimationFrame"/>：平滑滚动、惯性、覆盖式滚动条淡出等），这样 <see cref="UIHost"/>

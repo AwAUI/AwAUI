@@ -267,4 +267,85 @@ public class ItemsRepeaterTests
         Assert.Equal(200, Rows(h)[0].GetBoundingClientRect().Width, 1);
         Assert.Equal(200, h.FindAll(e => e.GetAttribute("part") == "extent").Single().GetBoundingClientRect().Height, 1);
     }
+
+    [Theory]
+    [InlineData(10, 150, false, null)]
+    [InlineData(8, 150, false, null)]
+    [InlineData(6, 150, false, null)]
+    [InlineData(4, 150, false, null)]
+    [InlineData(10, 70, false, null)]
+    [InlineData(10, 150, true, null)]
+    [InlineData(10, 150, false, "height: 640px")]
+    public void Issue146_lanes_grid_in_flex_column_page_fills_viewport_and_scrolls(int lanes, int count, bool withFluentTheme, string? inlineStyle)
+    {
+        const string css = """
+            .sb-shell { display: flex; flex-direction: column; height: 100%; }
+            .sb-header { height: 82px; flex-shrink: 0; }
+            .sb-page { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; }
+            .sb-page .sb-chapter-grid { flex: 1; min-height: 240px; border: 0; border-radius: 0; padding: 0; background-color: transparent; }
+            .sb-page .sb-chapter-grid [part="item"] { display: flex; align-items: stretch; padding-inline: 0; border-bottom: 0; background-color: transparent; }
+            .sb-chapter { height: 100%; width: 100%; }
+            """;
+        var items = Enumerable.Range(1, count).ToList();
+        var h = new UIHarness(() => new Div
+        {
+            Class = "sb-shell",
+            Children =
+            [
+                new Div { Class = "sb-header" },
+                new Div
+                {
+                    Class = "sb-page",
+                    Children =
+                    [
+                        new ItemsRepeater
+                        {
+                            Class = "sb-chapter-grid",
+                            Style = inlineStyle,
+                            ItemsSource = items,
+                            ItemTemplate = item => new Div { Class = "sb-chapter", Children = [item!.ToString()!] },
+                            ItemKey = item => (int)item!,
+                            Lanes = lanes,
+                            RowGap = 8,
+                            ColumnGap = 8,
+                            ItemHeight = 44,
+                        },
+                    ],
+                },
+            ],
+        }, css: css, width: 800, height: 600, beforeMount: withFluentTheme
+            ? (Action<UIRoot>)(root =>
+            {
+                ((RenderPipeline)root.Pipeline!).AddStyleSheet(AwAUI.Themes.Fluent.FluentTheme.StyleSheet);
+                root.RootElement.SetAttributeOverride("data-aw-fluent", "");
+            })
+            : null);
+
+        // Simulate resizing window to 1120x760 after initial mount (like xdotool windowsize)
+        h.Pipeline.SetViewport(new Size(1120, 760), 1f);
+        h.Frame();
+
+        int expectedRows = (count + lanes - 1) / lanes;
+        double expectedExtent = expectedRows * 44 + (expectedRows - 1) * 8;
+        var list = h.FindAll(e => e.Role == Role.List).Single();
+        var extent = h.FindAll(e => e.GetAttribute("part") == "extent").Single();
+        var rows = Rows(h);
+
+        Assert.Equal(expectedExtent, extent.GetBoundingClientRect().Height, 1);
+        Assert.True(list.GetBoundingClientRect().Height >= 600,
+            $"lanes={lanes} count={count} listHeight={list.GetBoundingClientRect().Height}");
+
+        int expectedMinItems = Math.Min(count, 13 * lanes);
+        Assert.True(rows.Count >= expectedMinItems,
+            $"lanes={lanes} count={count} rows={rows.Count} expected>={expectedMinItems} vp={list.ScrollController!.ViewportSize.Height}");
+
+        if (expectedExtent > list.GetBoundingClientRect().Height + 1)
+        {
+            Assert.True(list.ScrollController!.MaxOffset.Y > 0,
+                $"lanes={lanes} count={count} maxOffset={list.ScrollController!.MaxOffset.Y}");
+            h.Wheel(list.GetBoundingClientRect().Center, -120);
+            Assert.True(list.ScrollController!.Offset.Y > 0,
+                $"lanes={lanes} count={count} offset={list.ScrollController!.Offset.Y}");
+        }
+    }
 }

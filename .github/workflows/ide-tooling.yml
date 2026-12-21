@@ -512,7 +512,9 @@ jobs:
           path: dist
 
       - name: Publish to VS Code Marketplace
-        if: github.event_name == 'release' || inputs.publish_vscode == true
+        if: >-
+          (github.event_name == 'release' && needs.build-server.outputs.is_prerelease != 'true')
+          || (github.event_name == 'workflow_dispatch' && inputs.publish_vscode == true)
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
           IS_PRERELEASE: ${{ needs.build-server.outputs.is_prerelease }}
@@ -527,10 +529,23 @@ jobs:
           if [ "$IS_PRERELEASE" = "true" ]; then
             ARGS+=(--pre-release)
           fi
-          npx --yes @vscode/vsce "${ARGS[@]}"
+          set +e
+          OUTPUT="$(npx --yes @vscode/vsce "${ARGS[@]}" 2>&1)"
+          STATUS=$?
+          set -e
+          echo "$OUTPUT"
+          if [ "$STATUS" -ne 0 ]; then
+            if echo "$OUTPUT" | grep -qi "already exists"; then
+              echo "::warning::VS Code Marketplace already has this version; skipping duplicate publish."
+              exit 0
+            fi
+            exit "$STATUS"
+          fi
 
       - name: Publish to Open VSX Registry
-        if: github.event_name == 'release' || inputs.publish_vscode == true
+        if: >-
+          (github.event_name == 'release' && needs.build-server.outputs.is_prerelease != 'true')
+          || (github.event_name == 'workflow_dispatch' && inputs.publish_vscode == true)
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
           IS_PRERELEASE: ${{ needs.build-server.outputs.is_prerelease }}
@@ -545,7 +560,18 @@ jobs:
           if [ "$IS_PRERELEASE" = "true" ]; then
             ARGS+=(--pre-release)
           fi
-          npx --yes ovsx "${ARGS[@]}"
+          set +e
+          OUTPUT="$(npx --yes ovsx "${ARGS[@]}" 2>&1)"
+          STATUS=$?
+          set -e
+          echo "$OUTPUT"
+          if [ "$STATUS" -ne 0 ]; then
+            if echo "$OUTPUT" | grep -qi "already published\|already exists"; then
+              echo "::warning::Open VSX already has this version; skipping duplicate publish."
+              exit 0
+            fi
+            exit "$STATUS"
+          fi
 
       - name: Publish to JetBrains Marketplace
         if: github.event_name == 'release' || inputs.publish_rider == true
@@ -585,7 +611,7 @@ jobs:
     needs: [ build-server, package-vs ]
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.publish_vs == true)
-      || github.event_name == 'release'
+      || (github.event_name == 'release' && needs.build-server.outputs.is_prerelease != 'true')
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -640,10 +666,15 @@ jobs:
             Write-Host $output
             # VSSDK 17.14 VsixPublisher may throw a harmless TelemetryLogger Unsafe.dll exception
             # during process teardown AFTER printing VsixPub0038 (Uploaded ... to the marketplace).
-            if ($LASTEXITCODE -ne 0 -and ($output -notmatch 'VsixPub0038')) {
+            # VsixPub0029 means this exact version already exists on the marketplace.
+            if ($output -match 'VsixPub0029' -and $output -match 'already exists') {
+              Write-Host "::warning::Visual Studio Marketplace already has this version; skipping duplicate publish."
+              $global:LASTEXITCODE = 0
+            } elseif ($LASTEXITCODE -ne 0 -and ($output -notmatch 'VsixPub0038')) {
               exit $LASTEXITCODE
+            } else {
+              $global:LASTEXITCODE = 0
             }
-            $global:LASTEXITCODE = 0
           } finally {
             Pop-Location
           }
