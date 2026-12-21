@@ -22,8 +22,7 @@ public static class BrowserMediaExtensions
 public sealed class BrowserMediaBackend(string? moduleUrl = null) : MediaBackend
 {
     public override string Name => "HTML5 Media";
-    public override MediaCapabilities Capabilities => MediaCapabilities.Video | MediaCapabilities.Audio |
-        MediaCapabilities.Seek | MediaCapabilities.PlaybackRate | MediaCapabilities.Loop | MediaCapabilities.NetworkStreaming;
+    public override MediaCapabilities Capabilities => BrowserMediaSourcePolicy.SupportedCapabilities;
 
     public override async Task<MediaPlayerInstance> CreatePlayerAsync(MediaKind kind, WindowImpl? hostWindow,
         MediaCreationOptions options, IMediaPlayerEvents events, CancellationToken ct)
@@ -75,13 +74,13 @@ internal sealed partial class BrowserPlayer : MediaPlayerInstance
     public override void Open(MediaSource source)
     {
         if (_disposed) return;
-        if (source.Uri is not { IsAbsoluteUri: true } uri || uri.Scheme is not ("http" or "https" or "blob" or "data") || source.Headers.Count != 0)
+        if (!BrowserMediaSourcePolicy.TryValidateSource(source, out var uri, out var errorCode, out var errorMessage))
         {
             Send("reset");
-            _events.OnError(MediaErrorCode.InvalidSource, "HTML media requires an HTTP(S), blob or data URL without custom headers.");
+            _events.OnError(errorCode, errorMessage);
             return;
         }
-        Send("open", text: uri.AbsoluteUri);
+        Send("open", text: uri!.AbsoluteUri);
     }
 
     public override void Play() => Send("play");

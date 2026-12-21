@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using AVFoundation;
@@ -32,7 +31,8 @@ public sealed class IosMediaBackend : MediaBackend
         | MediaCapabilities.CustomHttpHeaders
         | MediaCapabilities.SnapshotCapture
         | MediaCapabilities.HardwareAcceleration
-        | MediaCapabilities.AudioSessionControl;
+        | MediaCapabilities.AudioSessionControl
+        | MediaCapabilities.CustomDataSource;
 
     public override Task<MediaPlayerInstance> CreatePlayerAsync(
         MediaKind kind,
@@ -88,7 +88,7 @@ internal sealed class IosMediaPlayerInstance : MediaPlayerInstance
     IDisposable? _statusObserver;
     NSObject? _endObserver;
     NSObject? _failObserver;
-    string? _tempFilePath;
+    MediaDataSourceSession? _sourceSession;
     float _rate = 1.0f;
     bool _looping;
     bool _playRequested;
@@ -128,7 +128,7 @@ internal sealed class IosMediaPlayerInstance : MediaPlayerInstance
     {
         if (_disposed) return;
         DetachItemObservers();
-        CleanupTempFile();
+        CleanupSourceSession();
         _readyNotified = false;
         _failedNotified = false;
         _playRequested = false;
@@ -137,21 +137,25 @@ internal sealed class IosMediaPlayerInstance : MediaPlayerInstance
         _lastVideoSize = MediaVideoSize.Empty;
         _lastState = MediaPlaybackState.Idle;
 
-        NSUrl? url;
-        if (source.Kind == MediaSourceKind.File && !string.IsNullOrEmpty(source.FilePath))
+        MediaDataSourceSession session;
+        try
         {
-            url = NSUrl.CreateFileUrl(source.FilePath!, null);
+            session = MediaDataSourceSession.Open(source);
         }
-        else
+        catch (Exception ex)
         {
-            string uriStr = source.MaterializeToUriString(out _tempFilePath);
-            url = _tempFilePath is not null
-                ? NSUrl.CreateFileUrl(_tempFilePath, null)
-                : NSUrl.FromString(uriStr);
+            _events.OnError(MediaErrorCode.InvalidSource, ex.Message, ex);
+            return;
         }
+        _sourceSession = session;
+
+        NSUrl? url = session.LocalFilePath is not null
+            ? NSUrl.CreateFileUrl(session.LocalFilePath, null)
+            : NSUrl.FromString(session.UriString);
 
         if (url is null)
         {
+            CleanupSourceSession();
             _events.OnError(MediaErrorCode.InvalidSource, $"Invalid URL for iOS AVPlayer: {source}");
             return;
         }
@@ -431,20 +435,18 @@ internal sealed class IosMediaPlayerInstance : MediaPlayerInstance
         _currentItem = null;
     }
 
-    void CleanupTempFile()
+    void CleanupSourceSession()
     {
-        var path = _tempFilePath;
-        _tempFilePath = null;
-        if (!string.IsNullOrEmpty(path))
-        {
-            try { if (File.Exists(path)) File.Delete(path); } catch { }
-        }
+        var session = _sourceSession;
+        _sourceSession = null;
+        session?.Dispose();
     }
 
     public override void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        CleanupSourceSession();
         if (!NativeHandle.IsEmpty) IosNativeViewRegistry.Unregister(NativeHandle);
         _player.Pause();
         _player.RemoveTimeObserver(_timeObserver);
@@ -453,7 +455,6 @@ internal sealed class IosMediaPlayerInstance : MediaPlayerInstance
         _player.ReplaceCurrentItemWithPlayerItem(null);
         _containerView?.Dispose();
         _player.Dispose();
-        CleanupTempFile();
     }
 
     sealed class PlayerContainerView : UIView

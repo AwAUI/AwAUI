@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Linux.Gtk;
@@ -36,7 +35,8 @@ public sealed class LinuxMediaBackend : MediaBackend
         | MediaCapabilities.PlaybackRate
         | MediaCapabilities.Loop
         | MediaCapabilities.NetworkStreaming
-        | MediaCapabilities.HardwareAcceleration;
+        | MediaCapabilities.HardwareAcceleration
+        | MediaCapabilities.CustomDataSource;
 
     public override Task<MediaPlayerInstance> CreatePlayerAsync(
         MediaKind kind,
@@ -124,7 +124,7 @@ internal sealed class LinuxMediaPlayerInstance : MediaPlayerInstance
     readonly IntPtr _ownedGtkWidget;
     readonly Timer _pollTimer;
 
-    string? _tempFilePath;
+    MediaDataSourceSession? _sourceSession;
     double _rate = 1.0;
     bool _looping;
     bool _isPlaying;
@@ -167,17 +167,40 @@ internal sealed class LinuxMediaPlayerInstance : MediaPlayerInstance
 
     public override void Open(MediaSource source)
     {
+        MediaDataSourceSession? previousSession;
         lock (_sync)
         {
             if (_disposed) return;
-            CleanupTempFile();
+            previousSession = _sourceSession;
+            _sourceSession = null;
             _readyNotified = false;
             _lastDuration = TimeSpan.Zero;
             _lastPosition = TimeSpan.Zero;
+        }
 
-            string uri = source.MaterializeToUriString(out _tempFilePath);
+        previousSession?.Dispose();
+
+        MediaDataSourceSession? newSession;
+        try
+        {
+            newSession = MediaDataSourceSession.Open(source);
+        }
+        catch (Exception ex)
+        {
+            _events.OnError(MediaErrorCode.InvalidSource, ex.Message, ex);
+            return;
+        }
+
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                newSession.Dispose();
+                return;
+            }
+            _sourceSession = newSession;
             _gst.SetState(_playbin, LinuxMediaInteropMath.GstStateReady);
-            _gst.SetObjectStringProperty(_playbin, "uri", uri);
+            _gst.SetObjectStringProperty(_playbin, "uri", newSession.UriString);
             // 预滚到 PAUSED，等待 ASYNC_DONE 进入 Ready 状态
             _isPlaying = false;
             _gst.SetState(_playbin, LinuxMediaInteropMath.GstStatePaused);
@@ -335,23 +358,23 @@ internal sealed class LinuxMediaPlayerInstance : MediaPlayerInstance
         }
     }
 
-    void CleanupTempFile()
-    {
-        var path = _tempFilePath;
-        _tempFilePath = null;
-        if (!string.IsNullOrEmpty(path))
-        {
-            try { if (File.Exists(path)) File.Delete(path); } catch { }
-        }
-    }
-
     public override void Dispose()
     {
         _pollTimer.Dispose();
+        MediaDataSourceSession? session;
         lock (_sync)
         {
             if (_disposed) return;
             _disposed = true;
+            session = _sourceSession;
+            _sourceSession = null;
+        }
+
+        // 先关闭回环会话以解除 GStreamer souphttpsrc 等阻塞读取，再切换管线至 NULL
+        session?.Dispose();
+
+        lock (_sync)
+        {
             _gst.SetState(_playbin, LinuxMediaInteropMath.GstStateNull);
             if (_bus != IntPtr.Zero) _gst.UnrefObject(_bus);
             _gst.UnrefObject(_playbin);
@@ -365,7 +388,6 @@ internal sealed class LinuxMediaPlayerInstance : MediaPlayerInstance
                 }
                 catch { }
             }
-            CleanupTempFile();
         }
     }
 }

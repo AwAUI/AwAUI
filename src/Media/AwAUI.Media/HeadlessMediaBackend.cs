@@ -45,7 +45,8 @@ public sealed class HeadlessMediaBackend : MediaBackend
         | MediaCapabilities.NetworkStreaming
         | MediaCapabilities.CustomHttpHeaders
         | MediaCapabilities.TrackSelection
-        | MediaCapabilities.SnapshotCapture;
+        | MediaCapabilities.SnapshotCapture
+        | MediaCapabilities.CustomDataSource;
 
     public override async Task<MediaPlayerInstance> CreatePlayerAsync(
         MediaKind kind,
@@ -127,6 +128,8 @@ public sealed class HeadlessMediaPlayerInstance : MediaPlayerInstance
 
     public override void Open(MediaSource source)
     {
+        if (IsDisposed) return;
+        DisposeOwnedDataSource();
         CurrentSource = source;
         _position = TimeSpan.Zero;
         _commandLog.Add($"Open:{source}");
@@ -267,10 +270,20 @@ public sealed class HeadlessMediaPlayerInstance : MediaPlayerInstance
     public override Task<Bitmap?> CaptureSnapshotAsync(CancellationToken ct) =>
         Task.FromResult(SimulatedSnapshot);
 
+    void DisposeOwnedDataSource()
+    {
+        var prev = CurrentSource;
+        if (prev is { Kind: MediaSourceKind.DataSource, OwnsDataSource: true, DataSource: { } ds })
+        {
+            try { ds.Dispose(); } catch { }
+        }
+    }
+
     public override void Dispose()
     {
         if (IsDisposed) return;
         IsDisposed = true;
+        DisposeOwnedDataSource();
         _commandLog.Add("Dispose");
     }
 }

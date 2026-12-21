@@ -36,6 +36,7 @@ public enum MediaCapabilities
     SnapshotCapture = 1 << 8,
     HardwareAcceleration = 1 << 9,
     AudioSessionControl = 1 << 10,
+    CustomDataSource = 1 << 11,
 }
 
 /// <summary>媒体播放器生命周期与播放状态机（design/32 §2.2）。</summary>

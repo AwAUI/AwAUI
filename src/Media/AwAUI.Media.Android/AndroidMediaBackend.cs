@@ -1,7 +1,6 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Android.Content;
@@ -46,7 +45,8 @@ public sealed class AndroidMediaBackend : MediaBackend
         | MediaCapabilities.TrackSelection
         | MediaCapabilities.SnapshotCapture
         | MediaCapabilities.HardwareAcceleration
-        | MediaCapabilities.AudioSessionControl;
+        | MediaCapabilities.AudioSessionControl
+        | MediaCapabilities.CustomDataSource;
 
     public override Task<MediaPlayerInstance> CreatePlayerAsync(
         MediaKind kind,
@@ -87,7 +87,7 @@ internal sealed class AndroidMediaPlayerInstance : MediaPlayerInstance
     readonly AndroidMatrix _transformMatrix = new();
 
     Surface? _surface;
-    string? _tempFilePath;
+    MediaDataSourceSession? _sourceSession;
     float _volume = 1.0f;
     bool _muted;
     float _rate = 1.0f;
@@ -160,50 +160,66 @@ internal sealed class AndroidMediaPlayerInstance : MediaPlayerInstance
 
     public override void Open(MediaSource source)
     {
+        MediaDataSourceSession? previousSession;
         lock (_sync)
         {
             if (_disposed) return;
             SetPolling(false);
-            CleanupTempFile();
+            previousSession = _sourceSession;
+            _sourceSession = null;
             _prepared = false;
             _lastDuration = TimeSpan.Zero;
             _lastPositionMs = -1;
+        }
 
-            try
+        previousSession?.Dispose();
+
+        MediaDataSourceSession? newSession = null;
+        try
+        {
+            newSession = MediaDataSourceSession.Open(source);
+            lock (_sync)
             {
+                if (_disposed)
+                {
+                    newSession.Dispose();
+                    return;
+                }
+                _sourceSession = newSession;
                 _player.Reset();
                 if (_audioAttributes is not null) _player.SetAudioAttributes(_audioAttributes);
                 if (_surface is not null) _player.SetSurface(_surface);
 
-                string uriStr = source.MaterializeToUriString(out _tempFilePath);
-                if (_tempFilePath is not null)
+                if (newSession.LocalFilePath is not null)
                 {
-                    _player.SetDataSource(_tempFilePath);
-                }
-                else if (source.Kind == MediaSourceKind.File && !string.IsNullOrEmpty(source.FilePath))
-                {
-                    _player.SetDataSource(source.FilePath);
+                    _player.SetDataSource(newSession.LocalFilePath);
                 }
                 else if (_context is not null && source.Headers.Count > 0)
                 {
                     var headers = new Dictionary<string, string>(source.Headers.Count);
                     foreach (var kv in source.Headers) headers[kv.Key] = kv.Value;
-                    var androidUri = AndroidNetUri.Parse(uriStr)!;
+                    var androidUri = AndroidNetUri.Parse(newSession.UriString)!;
                     _player.SetDataSource(_context, androidUri, headers);
                 }
                 else
                 {
-                    _player.SetDataSource(uriStr);
+                    _player.SetDataSource(newSession.UriString);
                 }
 
                 _player.Looping = _looping;
                 ApplyVolume();
                 _player.PrepareAsync();
             }
-            catch (Exception ex)
+        }
+        catch (Exception ex)
+        {
+            lock (_sync)
             {
-                _events.OnError(MediaErrorCode.InvalidSource, ex.Message, ex);
+                if (ReferenceEquals(_sourceSession, newSession))
+                    _sourceSession = null;
             }
+            newSession?.Dispose();
+            _events.OnError(MediaErrorCode.InvalidSource, ex.Message, ex);
         }
     }
 
@@ -497,23 +513,22 @@ internal sealed class AndroidMediaPlayerInstance : MediaPlayerInstance
         }
     }
 
-    void CleanupTempFile()
-    {
-        var path = _tempFilePath;
-        _tempFilePath = null;
-        if (!string.IsNullOrEmpty(path))
-        {
-            try { if (File.Exists(path)) File.Delete(path); } catch { }
-        }
-    }
-
     public override void Dispose()
     {
         _pollTimer.Dispose();
+        MediaDataSourceSession? session;
         lock (_sync)
         {
             if (_disposed) return;
             _disposed = true;
+            session = _sourceSession;
+            _sourceSession = null;
+        }
+
+        session?.Dispose();
+
+        lock (_sync)
+        {
             if (!NativeHandle.IsEmpty) AndroidNativeViewRegistry.Unregister(NativeHandle);
             if (_textureView is not null) _textureView.SurfaceTextureListener = null;
             DetachSurfaceTexture();
@@ -523,7 +538,6 @@ internal sealed class AndroidMediaPlayerInstance : MediaPlayerInstance
             _surfaceListener?.Dispose();
             _textureView?.Dispose();
             _transformMatrix.Dispose();
-            CleanupTempFile();
         }
     }
 

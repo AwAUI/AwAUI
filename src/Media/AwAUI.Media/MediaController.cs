@@ -200,6 +200,13 @@ public sealed class MediaController : IMediaPlayerEvents, IDisposable
         if (source is null) throw new ArgumentNullException(nameof(source));
         if (_state == MediaPlaybackState.Disposed) return;
 
+        if (_sourceDirty
+            && _source is { Kind: MediaSourceKind.DataSource, OwnsDataSource: true, DataSource: { } oldDataSource }
+            && !ReferenceEquals(oldDataSource, source.DataSource))
+        {
+            try { oldDataSource.Dispose(); } catch { }
+        }
+
         _source = source;
         _sourceDirty = true;
         _lastErrorCode = MediaErrorCode.None;
@@ -783,6 +790,12 @@ public sealed class MediaController : IMediaPlayerEvents, IDisposable
             _hostElement = null;
         }
         CancelAndDisposeInstance();
+        if (_sourceDirty
+            && _source is { Kind: MediaSourceKind.DataSource, OwnsDataSource: true, DataSource: { } pendingDataSource })
+        {
+            _sourceDirty = false;
+            try { pendingDataSource.Dispose(); } catch { }
+        }
         _frozenSnapshot = null;
         _uiHost = null;
         SetState(MediaPlaybackState.Disposed);

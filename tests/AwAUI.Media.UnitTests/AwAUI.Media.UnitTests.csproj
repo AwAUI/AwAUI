@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="$(RepoRoot)build/Tests.props" />
   <ItemGroup>
+    <Compile Include="../../src/Media/AwAUI.Media.Browser/BrowserMediaSourcePolicy.cs" Link="Browser/BrowserMediaSourcePolicy.cs" />
     <ProjectReference Include="../../src/Media/AwAUI.Media/AwAUI.Media.csproj" />
     <ProjectReference Include="../../src/Media/AwAUI.Media.Win32/AwAUI.Media.Win32.csproj" />
     <ProjectReference Include="../../src/Media/AwAUI.Media.MacOS/AwAUI.Media.MacOS.csproj" />

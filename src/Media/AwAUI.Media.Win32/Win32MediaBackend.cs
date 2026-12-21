@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Media.Win32.Interop;
@@ -23,7 +22,8 @@ public sealed class Win32MediaBackend : MediaBackend
         | MediaCapabilities.PlaybackRate
         | MediaCapabilities.Loop
         | MediaCapabilities.NetworkStreaming
-        | MediaCapabilities.HardwareAcceleration;
+        | MediaCapabilities.HardwareAcceleration
+        | MediaCapabilities.CustomDataSource;
 
     public override Task<MediaPlayerInstance> CreatePlayerAsync(
         MediaKind kind,
@@ -96,7 +96,7 @@ internal sealed unsafe class Win32MediaPlayerInstance : MediaPlayerInstance
 
     IntPtr _videoHwnd;
     IntPtr _player;
-    string? _tempFilePath;
+    MediaDataSourceSession? _sourceSession;
     bool _looping;
     bool _disposed;
     TimeSpan _lastDuration;
@@ -145,19 +145,45 @@ internal sealed unsafe class Win32MediaPlayerInstance : MediaPlayerInstance
 
     public override void Open(MediaSource source)
     {
+        MediaDataSourceSession? previousSession;
         lock (_sync)
         {
             if (_disposed || _player == IntPtr.Zero) return;
             SetPolling(false);
-            CleanupTempFile();
+            previousSession = _sourceSession;
+            _sourceSession = null;
             _lastDuration = TimeSpan.Zero;
             _lastPositionHns = -1;
-            string uri = source.MaterializeToUriString(out _tempFilePath);
-            int hr = MediaFoundationNative.CreateMediaItemFromURL(_player, uri, sync: false, IntPtr.Zero, out _);
-            if (hr < 0)
+        }
+
+        // 先释放旧会话以立即取消旧的渐进读取并关闭回环套接字，避免原生管线切换时阻塞
+        previousSession?.Dispose();
+
+        MediaDataSourceSession? newSession = null;
+        try
+        {
+            newSession = MediaDataSourceSession.Open(source);
+            lock (_sync)
             {
-                _events.OnError(MediaErrorCode.InvalidSource, $"CreateMediaItemFromURL failed (0x{hr:X8}).");
+                if (_disposed || _player == IntPtr.Zero)
+                {
+                    newSession.Dispose();
+                    return;
+                }
+                _sourceSession = newSession;
+                int hr = MediaFoundationNative.CreateMediaItemFromURL(_player, newSession.UriString, sync: false, IntPtr.Zero, out _);
+                if (hr < 0)
+                {
+                    _sourceSession = null;
+                    newSession.Dispose();
+                    _events.OnError(MediaErrorCode.InvalidSource, $"CreateMediaItemFromURL failed (0x{hr:X8}).");
+                }
             }
+        }
+        catch (Exception ex)
+        {
+            newSession?.Dispose();
+            _events.OnError(MediaErrorCode.InvalidSource, ex.Message, ex);
         }
     }
 
@@ -337,21 +363,12 @@ internal sealed unsafe class Win32MediaPlayerInstance : MediaPlayerInstance
         }
     }
 
-    void CleanupTempFile()
-    {
-        var path = _tempFilePath;
-        _tempFilePath = null;
-        if (!string.IsNullOrEmpty(path))
-        {
-            try { if (File.Exists(path)) File.Delete(path); } catch { }
-        }
-    }
-
     public override void Dispose()
     {
         _pollTimer.Dispose();
         IntPtr player;
         IntPtr hwnd;
+        MediaDataSourceSession? session;
         lock (_sync)
         {
             if (_disposed) return;
@@ -360,7 +377,11 @@ internal sealed unsafe class Win32MediaPlayerInstance : MediaPlayerInstance
             _player = IntPtr.Zero;
             hwnd = _videoHwnd;
             _videoHwnd = IntPtr.Zero;
+            session = _sourceSession;
+            _sourceSession = null;
         }
+        // 优先终止回环数据源会话，确保 Media Foundation 网络读取线程立刻解除阻塞
+        session?.Dispose();
         if (player != IntPtr.Zero)
         {
             try { MediaFoundationNative.Shutdown(player); } catch { }
@@ -368,6 +389,5 @@ internal sealed unsafe class Win32MediaPlayerInstance : MediaPlayerInstance
         }
         _callback.Dispose();
         if (hwnd != IntPtr.Zero) MediaFoundationNative.DestroyWindow(hwnd);
-        CleanupTempFile();
     }
 }

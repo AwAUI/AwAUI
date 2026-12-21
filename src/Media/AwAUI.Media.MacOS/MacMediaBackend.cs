@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Media.MacOS.Interop;
@@ -25,7 +24,8 @@ public sealed class MacMediaBackend : MediaBackend
         | MediaCapabilities.Loop
         | MediaCapabilities.NetworkStreaming
         | MediaCapabilities.CustomHttpHeaders
-        | MediaCapabilities.HardwareAcceleration;
+        | MediaCapabilities.HardwareAcceleration
+        | MediaCapabilities.CustomDataSource;
 
     public override Task<MediaPlayerInstance> CreatePlayerAsync(
         MediaKind kind,
@@ -83,7 +83,7 @@ internal sealed class MacMediaPlayerInstance : MediaPlayerInstance
     IntPtr _videoView;
     IntPtr _playerLayer;
 
-    string? _tempFilePath;
+    MediaDataSourceSession? _sourceSession;
     float _rate = 1.0f;
     bool _looping;
     bool _isPlayingRequested;
@@ -156,10 +156,12 @@ internal sealed class MacMediaPlayerInstance : MediaPlayerInstance
 
     public override void Open(MediaSource source)
     {
+        MediaDataSourceSession? previousSession;
         lock (_sync)
         {
             if (_disposed || _player == IntPtr.Zero) return;
-            CleanupTempFile();
+            previousSession = _sourceSession;
+            _sourceSession = null;
             _readyNotified = false;
             _completedNotified = false;
             _failedNotified = false;
@@ -168,25 +170,41 @@ internal sealed class MacMediaPlayerInstance : MediaPlayerInstance
             _lastPosition = TimeSpan.MinValue;
             _lastVideoSize = MediaVideoSize.Empty;
             _lastReportedState = MediaPlaybackState.Idle;
+        }
+
+        previousSession?.Dispose();
+
+        MediaDataSourceSession? newSession = null;
+        try
+        {
+            newSession = MediaDataSourceSession.Open(source);
+        }
+        catch (Exception ex)
+        {
+            _events.OnError(MediaErrorCode.InvalidSource, ex.Message, ex);
+            return;
+        }
+
+        lock (_sync)
+        {
+            if (_disposed || _player == IntPtr.Zero)
+            {
+                newSession.Dispose();
+                return;
+            }
+            _sourceSession = newSession;
 
             IntPtr pool = objc_autoreleasePoolPush();
             try
             {
-                IntPtr nsUrl;
-                if (source.Kind == MediaSourceKind.File && !string.IsNullOrEmpty(source.FilePath))
-                {
-                    nsUrl = ToNSURL(source.FilePath!, isFilePath: true);
-                }
-                else
-                {
-                    string uri = source.MaterializeToUriString(out _tempFilePath);
-                    nsUrl = _tempFilePath is not null
-                        ? ToNSURL(_tempFilePath, isFilePath: true)
-                        : ToNSURL(uri, isFilePath: false);
-                }
+                IntPtr nsUrl = newSession.LocalFilePath is not null
+                    ? ToNSURL(newSession.LocalFilePath, isFilePath: true)
+                    : ToNSURL(newSession.UriString, isFilePath: false);
 
                 if (nsUrl == IntPtr.Zero)
                 {
+                    _sourceSession = null;
+                    newSession.Dispose();
                     _events.OnError(MediaErrorCode.InvalidSource, $"Invalid URL for AVPlayer: {source}");
                     return;
                 }
@@ -210,6 +228,8 @@ internal sealed class MacMediaPlayerInstance : MediaPlayerInstance
                 IntPtr item = Send(Class("AVPlayerItem"), Sel("playerItemWithAsset:"), asset);
                 if (item == IntPtr.Zero)
                 {
+                    _sourceSession = null;
+                    newSession.Dispose();
                     _events.OnError(MediaErrorCode.InvalidSource, "Failed to create AVPlayerItem.");
                     return;
                 }
@@ -425,24 +445,23 @@ internal sealed class MacMediaPlayerInstance : MediaPlayerInstance
         _events.OnStateChanged(next);
     }
 
-    void CleanupTempFile()
-    {
-        var path = _tempFilePath;
-        _tempFilePath = null;
-        if (!string.IsNullOrEmpty(path))
-        {
-            try { if (File.Exists(path)) File.Delete(path); } catch { }
-        }
-    }
-
     public override void Dispose()
     {
         _pollTimer.Dispose();
+        MediaDataSourceSession? session;
         lock (_sync)
         {
             if (_disposed) return;
             _disposed = true;
+            session = _sourceSession;
+            _sourceSession = null;
+        }
 
+        // 先终止回环数据源会话，确保 AVPlayer 不会在释放时等待挂起的 HTTP Range 请求
+        session?.Dispose();
+
+        lock (_sync)
+        {
             IntPtr pool = objc_autoreleasePoolPush();
             try
             {
@@ -460,7 +479,6 @@ internal sealed class MacMediaPlayerInstance : MediaPlayerInstance
             {
                 objc_autoreleasePoolPop(pool);
             }
-            CleanupTempFile();
         }
     }
 }

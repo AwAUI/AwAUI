@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Concurrent;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.HarmonyOS;
@@ -36,7 +35,8 @@ public sealed class OhosMediaBackend : MediaBackend
         | MediaCapabilities.Loop
         | MediaCapabilities.NetworkStreaming
         | MediaCapabilities.TrackSelection
-        | MediaCapabilities.HardwareAcceleration;
+        | MediaCapabilities.HardwareAcceleration
+        | MediaCapabilities.CustomDataSource;
 
     public override Task<MediaPlayerInstance> CreatePlayerAsync(
         MediaKind kind,
@@ -105,7 +105,7 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
     readonly IMediaPlayerEvents _events;
 
     IntPtr _nativeWindow;
-    string? _tempFilePath;
+    MediaDataSourceSession? _sourceSession;
     float _volume = 1.0f;
     bool _muted;
     double _rate = 1.0;
@@ -155,7 +155,7 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
     public override void Open(MediaSource source)
     {
         if (_disposed) return;
-        CleanupTempFile();
+        CleanupSourceSession();
         _prepared = false;
         _readyNotified = false;
         _hasSource = true;
@@ -163,10 +163,23 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
         _lastPositionMs = -1;
 
         _nativeApi.Reset(_player);
-        string uri = source.MaterializeToUriString(out _tempFilePath);
-        int rc = _nativeApi.SetUrlSource(_player, uri);
+
+        MediaDataSourceSession session;
+        try
+        {
+            session = MediaDataSourceSession.Open(source);
+        }
+        catch (Exception ex)
+        {
+            _events.OnError(MediaErrorCode.InvalidSource, ex.Message, ex);
+            return;
+        }
+        _sourceSession = session;
+
+        int rc = _nativeApi.SetUrlSource(_player, session.UriString);
         if (rc != OhosMediaInteropMath.AV_ERR_OK)
         {
+            CleanupSourceSession();
             _events.OnError(MediaErrorCode.InvalidSource, $"OH_AVPlayer_SetURLSource failed (err={rc}).");
             return;
         }
@@ -344,25 +357,22 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
         _nativeApi.SetVolume(_player, v, v);
     }
 
-    void CleanupTempFile()
+    void CleanupSourceSession()
     {
-        var path = _tempFilePath;
-        _tempFilePath = null;
-        if (!string.IsNullOrEmpty(path))
-        {
-            try { if (File.Exists(path)) File.Delete(path); } catch { }
-        }
+        var session = _sourceSession;
+        _sourceSession = null;
+        session?.Dispose();
     }
 
     public override void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        CleanupSourceSession();
         _backend.Unregister(_mediaTag);
         _nativeApi.ClearCallbacks(_player);
         try { _nativeApi.Release(_player); } catch { }
         if (_kind == MediaKind.Video) _hostBridge.DestroyVideoSurfaceSlot(_mediaTag);
-        CleanupTempFile();
     }
 }
 
