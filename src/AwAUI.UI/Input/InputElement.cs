@@ -1,7 +1,12 @@
 using System;
+using System.Collections.Generic;
+using AwAUI.Graphics;
 using AwAUI.Platform;
 
 namespace AwAUI.UI;
+
+/// <summary>输入框文本内的只读高亮区间（如 <c>@mention</c> / 行内令牌底色与文字色），下标为 UTF-16。</summary>
+public readonly record struct InputHighlightSpan(int Start, int End, Color? Background = null, Color? Foreground = null);
 
 /// <summary>
 /// <c>input</c> 元素：单行文本编辑。
@@ -108,6 +113,9 @@ public sealed class InputElement : Element
     /// <inheritdoc cref="CompositionSelectionStart"/>
     public int CompositionSelectionEnd => _compositionSelEnd;
 
+    /// <summary>只读高亮区间（背景/前景着色），由 <see cref="Input.HighlightSpans"/> 下发。</summary>
+    public IReadOnlyList<InputHighlightSpan>? HighlightSpans { get; private set; }
+
     /// <summary>插入点当前是否可见（闪烁状态）。每次光标移动、键入或聚焦都从可见阶段重新开始。</summary>
     internal bool CaretVisible = true;
 
@@ -191,6 +199,44 @@ public sealed class InputElement : Element
     /// <summary>选中全部文本。</summary>
     public void SelectAll() => SetSelectionRange(0, _value.Length);
 
+    /// <summary>
+    /// 替换 UTF-16 范围 <c>[start, end)</c> 并将光标置于新文本末尾。
+    /// 与直接修改受控 <see cref="Value"/> 不同，该方法保留撤销栈并正确维护光标位置（适合 <c>@mention</c> 插入与原子删除）。
+    /// </summary>
+    public bool ReplaceRange(int start, int end, string replacement, bool preserveHistory = true)
+    {
+        if (IsComposing) Root?.Input.FinishComposition(this, commit: true);
+        var v = _value;
+        start = TextEditing.Snap(v, start);
+        end = TextEditing.Snap(v, end);
+        if (end < start) (start, end) = (end, start);
+        var inserted = SanitizeInsertedText(replacement ?? "");
+        var next = string.Concat(v.AsSpan(0, start), inserted, v.AsSpan(end));
+        var caret = start + inserted.Length;
+        if (string.Equals(v, next, StringComparison.Ordinal))
+        {
+            SetSelectionCore(caret, caret);
+            return false;
+        }
+
+        if (preserveHistory && Root is not null)
+        {
+            Root.Input.ReplaceValueRange(this, start, end, inserted, keepComposition: false);
+            return true;
+        }
+
+        SetEditState(next, caret, caret);
+        if (!preserveHistory) History.Reset(next, caret, caret);
+        return true;
+    }
+
+    internal void SetHighlightSpans(IReadOnlyList<InputHighlightSpan>? spans)
+    {
+        if (ReferenceEquals(HighlightSpans, spans)) return;
+        HighlightSpans = spans;
+        MarkDirty(ElementDirtyFlags.Paint);
+    }
+
     internal void SetSelectionCore(int anchor, int focus)
     {
         anchor = TextEditing.Snap(_value, anchor);
@@ -200,6 +246,7 @@ public sealed class InputElement : Element
         _focus = focus;
         CaretBlinkVersion++;
         MarkDirty(ElementDirtyFlags.Overlay);
+        Root?.Input.NotifySelectionChanged(this);
     }
 
     /// <summary>编辑产生的新值与选区（不派发事件；由 <see cref="InputManager"/> 派发 <c>input</c>）。返回值是否变化。</summary>

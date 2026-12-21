@@ -301,16 +301,16 @@ public class CodeGenTests
             </div>
             """, "U.awaui", new CSharpEmitOptions { EmitLineDirectives = false });
         var errors = c.Diagnostics.Where(d => d.Code == DiagnosticCodes.NotSupportedByRuntime && d.IsError).Select(d => d.Message).ToList();
-        Assert.Equal(5, errors.Count);
+        Assert.Equal(4, errors.Count);
         Assert.Contains(errors, m => m.Contains("<canvas>"));
         Assert.Contains(errors, m => m.Contains("<path>"));   // path 只能用在内联 <svg> 中
         Assert.Contains(errors, m => m.Contains("@oncontextmenu"));
-        Assert.Contains(errors, m => m.Contains("@ondblclick"));
         Assert.Contains(errors, m => m.Contains("@onchange")); // change 只在 input 上存在
         Assert.Contains("new global::AwAUI.UI.TextArea()", c.GeneratedCode);
         Assert.DoesNotContain("inner", c.GeneratedCode);       // 跳过整个子树
         Assert.DoesNotContain("Path", c.GeneratedCode);
         Assert.Contains(".OnClick = ", c.GeneratedCode);
+        Assert.Contains(".OnDoubleClick = ", c.GeneratedCode);
         Assert.DoesNotContain("OnContextMenu", c.GeneratedCode);
     }
 

@@ -53,6 +53,14 @@ internal enum EventKind : byte
     TransitionStart,
     TransitionEnd,
     TransitionCancel,
+    DoubleClick,
+    SelectionChange,
+    Copy,
+    Cut,
+    Paste,
+    CompositionStart,
+    CompositionUpdate,
+    CompositionEnd,
     Count,
 }
 
@@ -151,6 +159,9 @@ public sealed class PointerEvent : Event
 
     /// <summary>由键盘或无障碍动作合成的激活（非真实指针）。</summary>
     public bool IsSynthetic { get; internal set; }
+
+    /// <summary>连续点击计数（1 单击，2 双击，…）。</summary>
+    public int ClickCount { get; internal set; } = 1;
 }
 
 /// <summary>键盘事件。</summary>
@@ -176,6 +187,9 @@ public sealed class KeyEvent : Event
     public string? Text { get; internal set; }
 
     public bool IsRepeat { get; internal set; }
+
+    /// <summary>按键发生时目标输入框是否处于输入法组合（预编辑）状态。</summary>
+    public bool IsComposing { get; internal set; }
 
     /// <summary>平台的主快捷键修饰键是否按下：macOS 为 Cmd（Meta），其他平台为 Ctrl。</summary>
     public bool HasPrimaryModifier => Shortcuts.HasPrimaryModifier(Modifiers);
@@ -218,6 +232,40 @@ public sealed class SubmitEvent : Event
     public SubmitEvent(string value) : base("submit") => Value = value;
 
     public string Value { get; }
+}
+
+/// <summary>输入框选区或光标位置变化（<c>selectionchange</c>）。</summary>
+public sealed class TextSelectionEvent : Event
+{
+    public TextSelectionEvent(int selectionStart, int selectionEnd, string selectedText) : base("selectionchange")
+    {
+        SelectionStart = selectionStart;
+        SelectionEnd = selectionEnd;
+        SelectedText = selectedText;
+    }
+
+    public int SelectionStart { get; }
+
+    public int SelectionEnd { get; }
+
+    public string SelectedText { get; }
+}
+
+/// <summary>剪贴板操作事件（<c>copy</c>、<c>cut</c>、<c>paste</c>）；调用 <see cref="Event.PreventDefault"/> 阻止默认读写行为。</summary>
+public sealed class ClipboardEvent : Event
+{
+    public ClipboardEvent(string type, string? text = null) : base(type) => Text = text;
+
+    /// <summary>复制/剪切时的选中文本（粘贴时若调用方未知则为 null）。</summary>
+    public string? Text { get; }
+}
+
+/// <summary>输入法组合状态事件（<c>compositionstart</c>、<c>compositionupdate</c>、<c>compositionend</c>）。</summary>
+public sealed class CompositionEvent : Event
+{
+    public CompositionEvent(string type, string data) : base(type) => Data = data;
+
+    public string Data { get; }
 }
 
 /// <summary>点按手势事件（design/21）。手势识别器在后续里程碑实现，目前只声明类型。</summary>

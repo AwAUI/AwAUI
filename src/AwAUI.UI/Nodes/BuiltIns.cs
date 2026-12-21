@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace AwAUI.UI;
 
@@ -336,6 +337,9 @@ public class Input : ElementNode
     /// </summary>
     public TimeSpan? CaretBlinkInterval { get; set; }
 
+    /// <summary>只读内联高亮区间（如 <c>@mention</c> / 原子令牌着色）。</summary>
+    public IReadOnlyList<InputHighlightSpan>? HighlightSpans { get; set; }
+
     /// <summary>每次内容变化。</summary>
     public Action<InputEvent>? OnInput { get => Get<InputEvent>(EventKind.Input); set => Set(EventKind.Input, value); }
 
@@ -386,6 +390,18 @@ public class Input : ElementNode
         if (old is null || old.Disabled != Disabled) e.SetDisabled(Disabled);
         if (old is null || old.ReadOnly != ReadOnly) e.SetReadOnly(ReadOnly);
         if (old is null || old.CaretBlinkInterval != CaretBlinkInterval) e.CaretBlinkInterval = CaretBlinkInterval;
+        if (old is null || !SpansEqual(old.HighlightSpans, HighlightSpans)) e.SetHighlightSpans(HighlightSpans);
+    }
+
+    static bool SpansEqual(IReadOnlyList<InputHighlightSpan>? a, IReadOnlyList<InputHighlightSpan>? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null || a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (a[i] != b[i]) return false;
+        }
+        return true;
     }
 }
 

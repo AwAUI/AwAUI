@@ -352,6 +352,7 @@ public sealed partial class InputManager
         e.SetCompositionState("", 0, 0, 0);
         if (commit && !e.ReadOnly && !e.IsDisabled) ReplaceValueRange(e, start, start, text, keepComposition: false);
         else e.SetSelectionCore(start, start);
+        NotifyComposition(e, EventKind.CompositionEnd, "compositionend", commit ? text : "");
         if (notifyPlatform && IsActive(e)) _textInput?.ResetComposition();
     }
 
@@ -365,10 +366,12 @@ public sealed partial class InputManager
             int at = e.CompositionStart;
             e.SetCompositionState("", 0, 0, 0);
             e.SetSelectionCore(at, at);
+            NotifyComposition(e, EventKind.CompositionEnd, "compositionend", "");
             return;
         }
+        bool wasComposing = e.IsComposing;
         int start;
-        if (e.IsComposing) start = e.CompositionStart;
+        if (wasComposing) start = e.CompositionStart;
         else
         {
             if (e.SelectionStart != e.SelectionEnd) ReplaceValueRange(e, e.SelectionStart, e.SelectionEnd, "", keepComposition: false);
@@ -377,6 +380,20 @@ public sealed partial class InputManager
         if (!e.IsAttached) return;
         e.SetSelectionCore(start, start);
         e.SetCompositionState(text, start, selStart, selEnd);
+        if (!wasComposing) NotifyComposition(e, EventKind.CompositionStart, "compositionstart", text);
+        NotifyComposition(e, EventKind.CompositionUpdate, "compositionupdate", text);
+    }
+
+    internal void NotifySelectionChanged(InputElement e)
+    {
+        if (!e.IsAttached || !HasHandlerOnPath(e, EventKind.SelectionChange, null)) return;
+        Dispatch(e, new TextSelectionEvent(e.SelectionStart, e.SelectionEnd, e.SelectedText), EventKind.SelectionChange, null);
+    }
+
+    void NotifyComposition(InputElement e, EventKind kind, string type, string data)
+    {
+        if (!e.IsAttached || !HasHandlerOnPath(e, kind, null)) return;
+        Dispatch(e, new CompositionEvent(type, data), kind, null);
     }
 
     /// <summary>提交文本：替换预编辑文本（没有组合时替换选区），派发 <c>input</c>。</summary>
@@ -387,6 +404,7 @@ public sealed partial class InputManager
             int start = e.CompositionStart;
             e.SetCompositionState("", 0, 0, 0);
             ReplaceValueRange(e, start, start, text, keepComposition: false);
+            NotifyComposition(e, EventKind.CompositionEnd, "compositionend", text);
             return;
         }
         ReplaceValueRange(e, e.SelectionStart, e.SelectionEnd, text, keepComposition: false);
@@ -461,13 +479,27 @@ public sealed partial class InputManager
                     if (!composing) input.SetSelectionCore(0, input.Value.Length);
                     return true;
                 case PhysicalKey.KeyC:
-                    if (!composing && !(_textInput?.HandlesClipboardShortcuts ?? false)) Copy(input, cut: false);
+                    if (!composing && !(_textInput?.HandlesClipboardShortcuts ?? false))
+                    {
+                        var copyText = input.IsPassword ? null : input.SelectedText;
+                        if (Dispatch(input, new ClipboardEvent("copy", copyText), EventKind.Copy, null))
+                            Copy(input, cut: false);
+                    }
                     return true;
                 case PhysicalKey.KeyX:
-                    if (!composing && editable && !(_textInput?.HandlesClipboardShortcuts ?? false)) Copy(input, cut: true);
+                    if (!composing && editable && !(_textInput?.HandlesClipboardShortcuts ?? false))
+                    {
+                        var cutText = input.IsPassword ? null : input.SelectedText;
+                        if (Dispatch(input, new ClipboardEvent("cut", cutText), EventKind.Cut, null))
+                            Copy(input, cut: true);
+                    }
                     return true;
                 case PhysicalKey.KeyV:
-                    if (!composing && editable && !(_textInput?.HandlesClipboardShortcuts ?? false)) Paste(input);
+                    if (!composing && editable && !(_textInput?.HandlesClipboardShortcuts ?? false))
+                    {
+                        if (Dispatch(input, new ClipboardEvent("paste"), EventKind.Paste, null))
+                            Paste(input);
+                    }
                     return true;
                 case PhysicalKey.KeyZ:
                     // 主修饰键 + Z 撤销；加 Shift 重做（macOS 与 Windows 相同）

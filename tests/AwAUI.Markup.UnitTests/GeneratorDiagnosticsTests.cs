@@ -80,7 +80,7 @@ public class GeneratorDiagnosticsTests
               <dvi>x</dvi>
               <canvas />
               <input maxlength="3" />
-              <span @ondblclick="Go">y</span>
+              <span @oncontextmenu="Go">y</span>
             </div>
             @code { void Go() { } }
             """);
@@ -93,7 +93,7 @@ public class GeneratorDiagnosticsTests
         Assert.Equal(RoslynSeverity.Error, unsupported[0].Severity);
         AssertAt(unsupported[1], 4, 10);  // maxlength：行为未实现 → 警告，透传为自定义属性
         Assert.Equal(RoslynSeverity.Warning, unsupported[1].Severity);
-        AssertAt(unsupported[2], 5, 9);   // @ondblclick：没有处理器属性 → 错误
+        AssertAt(unsupported[2], 5, 9);   // @oncontextmenu：没有处理器属性 → 错误
         Assert.Equal(RoslynSeverity.Error, unsupported[2].Severity);
         // 出错的元素被跳过：生成的 C# 本身没有编译错误
         Assert.DoesNotContain(r.Output.GetDiagnostics(), x => x.Severity == RoslynSeverity.Error);

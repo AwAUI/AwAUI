@@ -132,6 +132,15 @@ internal static class RuntimeElements
     static readonly Dictionary<string, RuntimeEvent> GlobalEvents = new(StringComparer.Ordinal)
     {
         ["click"] = new("OnClick", "PointerEvent"),
+        ["dblclick"] = new("OnDoubleClick", "PointerEvent"),
+        ["doubleclick"] = new("OnDoubleClick", "PointerEvent"),
+        ["copy"] = new("OnCopy", "ClipboardEvent"),
+        ["cut"] = new("OnCut", "ClipboardEvent"),
+        ["paste"] = new("OnPaste", "ClipboardEvent"),
+        ["selectionchange"] = new("OnSelectionChange", "TextSelectionEvent"),
+        ["compositionstart"] = new("OnCompositionStart", "CompositionEvent"),
+        ["compositionupdate"] = new("OnCompositionUpdate", "CompositionEvent"),
+        ["compositionend"] = new("OnCompositionEnd", "CompositionEvent"),
         ["pointerdown"] = new("OnPointerDown", "PointerEvent"),
         ["pointerup"] = new("OnPointerUp", "PointerEvent"),
         ["pointermove"] = new("OnPointerMove", "PointerEvent"),
@@ -172,7 +181,7 @@ internal static class RuntimeElements
     static readonly HashSet<string> EventArgTypes =
     [
         with(StringComparer.Ordinal),
-        "Event", "PointerEvent", "DragEvent", "KeyEvent", "FocusEvent", "InputEvent", "SubmitEvent", "TapEvent", "PanEvent",
+        "Event", "PointerEvent", "DragEvent", "KeyEvent", "FocusEvent", "InputEvent", "SubmitEvent", "TextSelectionEvent", "ClipboardEvent", "CompositionEvent", "TapEvent", "PanEvent",
         "LongPressEvent", "DoubleTapEvent", "SwipeEvent", "PinchEvent", "RotateEvent", "EdgeSwipeEvent", "SmartMagnifyEvent", "ScrollEvent", "WheelEvent",
     ];
 

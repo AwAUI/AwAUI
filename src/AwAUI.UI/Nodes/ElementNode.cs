@@ -142,6 +142,23 @@ public abstract class ElementNode : Node
 
     public Action<PointerEvent>? OnClick { get => Get<PointerEvent>(EventKind.Click); set => Set(EventKind.Click, value); }
 
+    /// <summary>鼠标双击（按平台双击间隔与位移判定，冒泡）。</summary>
+    public Action<PointerEvent>? OnDoubleClick { get => Get<PointerEvent>(EventKind.DoubleClick); set => Set(EventKind.DoubleClick, value); }
+
+    public Action<ClipboardEvent>? OnCopy { get => Get<ClipboardEvent>(EventKind.Copy); set => Set(EventKind.Copy, value); }
+
+    public Action<ClipboardEvent>? OnCut { get => Get<ClipboardEvent>(EventKind.Cut); set => Set(EventKind.Cut, value); }
+
+    public Action<ClipboardEvent>? OnPaste { get => Get<ClipboardEvent>(EventKind.Paste); set => Set(EventKind.Paste, value); }
+
+    public Action<TextSelectionEvent>? OnSelectionChange { get => Get<TextSelectionEvent>(EventKind.SelectionChange); set => Set(EventKind.SelectionChange, value); }
+
+    public Action<CompositionEvent>? OnCompositionStart { get => Get<CompositionEvent>(EventKind.CompositionStart); set => Set(EventKind.CompositionStart, value); }
+
+    public Action<CompositionEvent>? OnCompositionUpdate { get => Get<CompositionEvent>(EventKind.CompositionUpdate); set => Set(EventKind.CompositionUpdate, value); }
+
+    public Action<CompositionEvent>? OnCompositionEnd { get => Get<CompositionEvent>(EventKind.CompositionEnd); set => Set(EventKind.CompositionEnd, value); }
+
     public Action<PointerEvent>? OnPointerDown { get => Get<PointerEvent>(EventKind.PointerDown); set => Set(EventKind.PointerDown, value); }
 
     public Action<PointerEvent>? OnPointerUp { get => Get<PointerEvent>(EventKind.PointerUp); set => Set(EventKind.PointerUp, value); }
@@ -346,6 +363,15 @@ public abstract class ElementNode : Node
                 }
                 return true;
             case "onclick": return MergeHandler<PointerEvent>(EventKind.Click, name, value);
+            case "ondblclick":
+            case "ondoubleclick": return MergeHandler<PointerEvent>(EventKind.DoubleClick, name, value);
+            case "oncopy": return MergeHandler<ClipboardEvent>(EventKind.Copy, name, value);
+            case "oncut": return MergeHandler<ClipboardEvent>(EventKind.Cut, name, value);
+            case "onpaste": return MergeHandler<ClipboardEvent>(EventKind.Paste, name, value);
+            case "onselectionchange": return MergeHandler<TextSelectionEvent>(EventKind.SelectionChange, name, value);
+            case "oncompositionstart": return MergeHandler<CompositionEvent>(EventKind.CompositionStart, name, value);
+            case "oncompositionupdate": return MergeHandler<CompositionEvent>(EventKind.CompositionUpdate, name, value);
+            case "oncompositionend": return MergeHandler<CompositionEvent>(EventKind.CompositionEnd, name, value);
             case "onpointerdown": return MergeHandler<PointerEvent>(EventKind.PointerDown, name, value);
             case "onpointerup": return MergeHandler<PointerEvent>(EventKind.PointerUp, name, value);
             case "onpointermove": return MergeHandler<PointerEvent>(EventKind.PointerMove, name, value);

@@ -167,6 +167,22 @@ public sealed partial class RenderPipeline
         // 选区、文字、输入法下划线与插入点都在段落局部坐标中录制（与 TextLayout.Paint 相同）：小数坐标不随输入框的绝对位置舍入
         dc.Save();
         dc.Translate(b.Border.X + local.X + shiftX, b.Border.Y + local.Y + shiftY);
+        var spans = input.HighlightSpans;
+        if (!pw && hasText && spans is { Count: > 0 })
+        {
+            int docLen = doc.Length;
+            for (int si = 0; si < spans.Count; si++)
+            {
+                var span = spans[si];
+                if (span.Background is not { IsTransparent: false } bg) continue;
+                int hs = Math.Clamp(span.Start, 0, docLen);
+                int he = Math.Clamp(span.End, hs, docLen);
+                if (hs == he) continue;
+                _inputRects.Clear();
+                tl.GetSelectionRects(new TextRange(hs, he), _inputRects);
+                foreach (var r in _inputRects) dc.FillRect(r, bg);
+            }
+        }
         if (focused && hasText && selStartDoc != selEndDoc)
         {
             int ds = TextEditing.ToDisplay(doc, selStartDoc, pw), de = TextEditing.ToDisplay(doc, selEndDoc, pw);
@@ -176,6 +192,29 @@ public sealed partial class RenderPipeline
             foreach (var r in _inputRects) dc.FillRect(r, highlight);
         }
         if (!para.IsEmpty) tl.Paint(dc, default);
+        if (!pw && hasText && spans is { Count: > 0 })
+        {
+            int docLen = doc.Length;
+            for (int si = 0; si < spans.Count; si++)
+            {
+                var span = spans[si];
+                if (span.Foreground is not { IsTransparent: false } fg) continue;
+                int hs = Math.Clamp(span.Start, 0, docLen);
+                int he = Math.Clamp(span.End, hs, docLen);
+                if (hs == he) continue;
+                _inputRects.Clear();
+                tl.GetSelectionRects(new TextRange(hs, he), _inputRects);
+                if (_inputRects.Count == 0) continue;
+                var spanPaint = new Paint(fg);
+                foreach (var r in _inputRects)
+                {
+                    dc.Save();
+                    dc.ClipRect(r);
+                    tl.Paint(dc, default, spanPaint);
+                    dc.Restore();
+                }
+            }
+        }
         // ::selection 的文字色（selection:text-*）：只在选区矩形内用该颜色重绘字形。
         var elementColor = style.ResolveColor(style.Color);
         if (focused && hasText && selStartDoc != selEndDoc && SelectionTextColor(input) is { } selColor && selColor != elementColor)

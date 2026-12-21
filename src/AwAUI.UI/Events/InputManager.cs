@@ -42,6 +42,10 @@ public sealed partial class InputManager
     KeyModifiers _lastPointerModifiers;
     PointerType _lastPointerDevice = PointerType.Mouse;
     PointerButtons _lastPointerButtons;
+    Element? _lastDblClickTarget;
+    TimeSpan _lastDblClickTime;
+    Point _lastDblClickPosition;
+    int _pointerClickCount;
 
     // 没有平台 DragSource 时的应用内拖动会话（design/04「拖放」）
     InProcessDrag? _dragSession;
@@ -313,7 +317,33 @@ public sealed partial class InputManager
                         {
                             var clickTarget = CommonAncestor(press, target);
                             if (clickTarget is not null && !IsInsideDisabled(clickTarget))
-                                DispatchPointerEvent(clickTarget, "click", EventKind.Click, EventKind.ClickCapture, raw);
+                            {
+                                var settings = _root.PlatformSettings;
+                                var interval = settings?.DoubleClickTime ?? TimeSpan.FromMilliseconds(500);
+                                var distance = settings?.DoubleClickDistance ?? 4.0;
+                                var isRepeat = ReferenceEquals(_lastDblClickTarget, clickTarget)
+                                    && raw.Timestamp > TimeSpan.Zero
+                                    && _lastDblClickTime > TimeSpan.Zero
+                                    && raw.Timestamp >= _lastDblClickTime
+                                    && (raw.Timestamp - _lastDblClickTime) <= interval
+                                    && Math.Abs(raw.Position.X - _lastDblClickPosition.X) <= distance
+                                    && Math.Abs(raw.Position.Y - _lastDblClickPosition.Y) <= distance;
+                                _pointerClickCount = isRepeat ? _pointerClickCount + 1 : 1;
+                                _lastDblClickTarget = clickTarget;
+                                _lastDblClickTime = raw.Timestamp;
+                                _lastDblClickPosition = raw.Position;
+                                var clickEvent = CreatePointerEvent("click", raw, bubbles: true);
+                                clickEvent.ClickCount = _pointerClickCount;
+                                if (HasHandlerOnPath(clickTarget, EventKind.Click, EventKind.ClickCapture))
+                                    Dispatch(clickTarget, clickEvent, EventKind.Click, EventKind.ClickCapture);
+                                if (_pointerClickCount == 2 && clickTarget.IsAttached
+                                    && HasHandlerOnPath(clickTarget, EventKind.DoubleClick, null))
+                                {
+                                    var dblEvent = CreatePointerEvent("dblclick", raw, bubbles: true);
+                                    dblEvent.ClickCount = 2;
+                                    Dispatch(clickTarget, dblEvent, EventKind.DoubleClick, null);
+                                }
+                            }
                         }
                     }
                     _captures.Remove(raw.PointerId);
@@ -719,6 +749,7 @@ public sealed partial class InputManager
                 Location = raw.Location,
                 Text = text,
                 IsRepeat = raw.IsRepeat,
+                IsComposing = target is InputElement { IsComposing: true },
                 Timestamp = raw.Timestamp,
             };
             if (down) RaisePreview(PreviewKeyDown, e, target);
