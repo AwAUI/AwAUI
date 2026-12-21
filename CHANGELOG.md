@@ -4,6 +4,30 @@
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-21
+
+`0.3` 系列的第 4 个补丁版，对 Android 与 iOS 平台后端、Metal / OpenGL ES / Vulkan 渲染管线、系统字体冷启动、高频触控/输入法/无障碍与前后台内存管理进行了全链路极限性能优化。
+
+### 性能优化
+
+- **iOS Metal 零编译冷启动与 Apple TBDR 帧缓冲压缩**：
+  - `build/compile-metal-shaders.py` 与 `AwAUI.Rhi.Metal` 新增预编译 `IosAppleMetallib`、`IosSimulatorAppleMetallib` 与 `IosSimulatorMetallib`，按平台分支裁剪并直接加载对应 `.metallib`，消除 iOS 冷启动 150–400 ms 的运行时 MSL 源码编译；`MTLBinaryArchive` 在 iOS 上持久化至 `Library/Caches/awaui-metal-cache` 并关闭无用的 LCD 双源混合能力位。
+  - 新增 `GpuSwapchain.PrepareForFrame(bool needsFramebufferRead)`，`MetalSwapchain` 在支持片上 Framebuffer Fetch 且无 `backdrop-filter`/截帧的常规帧启用 `CAMetalLayer.framebufferOnly = YES`，打开 Apple GPU 无损帧缓冲压缩与片上 Tile Memory 优化。
+- **Android OpenGL ES 直绘默认帧缓冲、特化管线与着色器二进制缓存**：
+  - `AwAUI.Rhi.Gles` 新增默认帧缓冲（FBO 0）直绘快路径，消除每帧离屏 RGBA8 FBO 分配与全屏 `glBlitFramebuffer` 拷贝，大幅降低 Adreno / Mali TBDR 显存带宽；追踪当前绑定的 `EGLSurface` 消除每帧双 `eglMakeCurrent`，缓存表面尺寸消除稳态每帧 4 次 `eglQuerySurface` IPC，并跳过 `eglSwapBuffers` 后的冗余 `glFlush()`。
+  - 新增轻量 `QuadFast` / `QuadFilter` / `QuadGlass` 与按需惰性编译、支持 `GL_EXT_shader_framebuffer_fetch` / `GL_ARM_shader_framebuffer_fetch`、接入 ES 3.0 `glProgramBinary` 磁盘缓存与 `glInvalidateFramebuffer`；升级 UBO 为 64 KB 对齐 Ring + `glBindBufferRange`，`UploadTexture` 改用 `ArrayPool<byte>.Shared`，并实现 `GlesDevice.TrimMemory`。
+- **Vulkan 管线缓存落盘与显存回收**：`VulkanDevice` 接入 `VkPipelineCache` 磁盘持久化（按设备 UUID 与 SPIR-V 指纹校验）与 `TrimMemory` 空闲上传块/回读池回收；`VulkanSwapchain` 缓存窗口表面特性查询。
+- **iOS ProMotion 120Hz 帧钟、窗口缓存与零分配交互**：
+  - `IosFrameClock` 改为 2 帧空闲宽限后才暂停 `CADisplayLink` 并补齐跨线程安全，消除连续滚动/动画期间每帧切换 `Paused` 导致的 ProMotion 120Hz 降档抖动；`IosWindow` 缓存 `ClientSize`/`RenderScale` 与软件回退 `CGColorSpace`。
+  - `IosInput` 用 16 槽位内联值类型表替代 `ConditionalWeakTable<UITouch, StrongBox<long>>`，限制 `GetPredictedTouches` 仅用于 Apple Pencil、`GetCoalescedTouches` 仅用于 `Moved`；`IosAccessibilityBridge` 改为按 `node.Id` 增量复用与属性 diff；`IosNativeViewSlot` 增量缓存几何状态；`IosHapticsService` 池化复用触觉反馈生成器。
+- **Android 帧钟、触控 JNI 削减、硬件层原生视图平移与无障碍内存收敛**：
+  - `AndroidWindow` 缓存 `Choreographer`、`Action` 委托、`InputMethodManager`、`ClipboardManager` 与 `CursorAnchorInfo` 临时对象；无输入框聚焦时跳过 `AndroidTextMenu` 的 Java `GestureDetector`；软件提交在连续步幅下合并为单次 `Buffer.MemoryCopy`。
+  - `AndroidInput` 将 `GetPointerId`/`GetToolType` 提升出 `ACTION_MOVE` 历史循环并放入栈上 `Span<int>`，大幅削减 120Hz/240Hz 触控 JNI 调用；`AndroidNativeViewSlot` 尺寸不变时改用硬件层 `TranslationX`/`TranslationY` 消除滚动期间 `ViewGroup` 重排；`AndroidAccessibilityBridge` 剪枝失效节点 ID 并及时释放临时 JNI `Rect`/`CollectionItemInfo` 包装对象。
+- **双端字体 O(1) 冷启动、局部窗零分配文本编辑与生命周期保活**：
+  - `SystemFontProvider` 新增 `TryFindFontFile` 与 `TryBuildFamilyIndex` 扩展点：`IosSystemFontProvider` 支持单族 CoreText 直查与静态回退族名数组（跳过冷启动 300+ 字面全枚举与 5 目录递归）；Android 支持常用系统字体直探与 `/system/etc/fonts.xml` 快速建表。
+  - `MobileTextInputEditing` 改用 `StringInfo.GetNextTextElementLength(ReadOnlySpan<char>)` 消除字素枚举子串分配与 $O(N^2)$ 退化，并新增 `ITextInputClient` 局部窗口重载接入 Android/iOS 输入法，长文档编辑避免整篇文档拷贝。
+  - 前后台切换不再对存活的 Metal / EGL 上下文双倍清空 GPU 缓存：`IosWindow` 后台保留 Metal 纹理，`AndroidSurface` 先经 `OnReleasing()` 销毁 `EGLSurface` 而保活 `EGLContext` 与图集；`UIHost.OnLifecycle(Background)` 温和回收空闲缓冲，`UIHost.OnMemoryPressure()` 联动 `TrimMemory(aggressive: true)` 一并释放 GPU 缓存、文本缓存与 32 MiB CPU 解码图片池。
+
 ## [0.3.3] - 2026-12-21
 
 `0.3` 系列的第 3 个补丁版，修复 Android 端与跨线程重建场景下可能导致的帧时钟永久锁死问题。
