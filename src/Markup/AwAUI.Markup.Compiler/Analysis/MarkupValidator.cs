@@ -60,12 +60,134 @@ public static class MarkupValidator
             bag.Error(DiagnosticCodes.InvalidClassName, new TextSpan(0, 0), $"文件名 {name} 不是合法的 C# 类名（组件类名取自文件名）");
     }
 
+    /// <summary>
+    /// 解析 <c>@inject &lt;Type&gt; &lt;PropertyName&gt;</c> 的参数文本（支持泛型 <c>ILogger&lt;T&gt;</c>、嵌套泛型、元组、数组、可空 <c>T?</c> 与逐字标识符 <c>@event</c>）。
+    /// </summary>
+    public static bool TryParseInjectDirective(
+        string value,
+        out string rawType,
+        out string coreType,
+        out string propertyName,
+        out bool isOptional,
+        out int typeLength,
+        out int nameOffset)
+    {
+        rawType = "";
+        coreType = "";
+        propertyName = "";
+        isOptional = false;
+        typeLength = 0;
+        nameOffset = 0;
+
+        if (string.IsNullOrEmpty(value)) return false;
+
+        int end = value.Length;
+        while (end > 0 && char.IsWhiteSpace(value[end - 1])) end--;
+        if (end == 0) return false;
+
+        int nameStart = end;
+        while (nameStart > 0 && MarkupParser.IsIdentPart(value[nameStart - 1])) nameStart--;
+        if (nameStart > 0 && value[nameStart - 1] == '@') nameStart--;
+
+        int nameLen = end - nameStart;
+        if (nameLen == 0) return false;
+        string name = value.Substring(nameStart, nameLen);
+        if (name[0] == '@')
+        {
+            if (name.Length < 2 || !MarkupParser.IsIdentStart(name[1])) return false;
+        }
+        else
+        {
+            if (!MarkupParser.IsIdentStart(name[0]) || CSharpKeywords.Contains(name)) return false;
+        }
+
+        // 类型与属性名之间必须有空白分隔
+        if (nameStart == 0 || !char.IsWhiteSpace(value[nameStart - 1])) return false;
+        int typeEnd = nameStart;
+        while (typeEnd > 0 && char.IsWhiteSpace(value[typeEnd - 1])) typeEnd--;
+        if (typeEnd == 0) return false;
+
+        int typeStart = 0;
+        while (typeStart < typeEnd && char.IsWhiteSpace(value[typeStart])) typeStart++;
+        if (typeStart >= typeEnd) return false;
+
+        bool optional = value[typeEnd - 1] == '?';
+        int coreEnd = optional ? typeEnd - 1 : typeEnd;
+        while (coreEnd > typeStart && char.IsWhiteSpace(value[coreEnd - 1])) coreEnd--;
+        if (coreEnd <= typeStart) return false;
+
+        // 校验类型表达式定界符配对，并禁止顶层出现以空白分隔的两个相邻标识符（如 `@inject IFoo A B`）
+        int angle = 0, paren = 0, bracket = 0;
+        bool prevWasTopIdentOrClose = false;
+        bool sawSpaceSinceTopIdent = false;
+        for (int i = typeStart; i < coreEnd; i++)
+        {
+            char c = value[i];
+            if (c == '<') { angle++; prevWasTopIdentOrClose = false; sawSpaceSinceTopIdent = false; continue; }
+            if (c == '>') { if (--angle < 0) return false; prevWasTopIdentOrClose = angle == 0 && paren == 0 && bracket == 0; sawSpaceSinceTopIdent = false; continue; }
+            if (c == '(') { paren++; prevWasTopIdentOrClose = false; sawSpaceSinceTopIdent = false; continue; }
+            if (c == ')') { if (--paren < 0) return false; prevWasTopIdentOrClose = angle == 0 && paren == 0 && bracket == 0; sawSpaceSinceTopIdent = false; continue; }
+            if (c == '[') { bracket++; prevWasTopIdentOrClose = false; sawSpaceSinceTopIdent = false; continue; }
+            if (c == ']') { if (--bracket < 0) return false; prevWasTopIdentOrClose = angle == 0 && paren == 0 && bracket == 0; sawSpaceSinceTopIdent = false; continue; }
+
+            if (angle == 0 && paren == 0 && bracket == 0)
+            {
+                if (char.IsWhiteSpace(c))
+                {
+                    if (prevWasTopIdentOrClose) sawSpaceSinceTopIdent = true;
+                    continue;
+                }
+                if (c == '.' || c == ':' || c == ',')
+                {
+                    prevWasTopIdentOrClose = false;
+                    sawSpaceSinceTopIdent = false;
+                    continue;
+                }
+                if (MarkupParser.IsIdentPart(c) || c == '@')
+                {
+                    if (sawSpaceSinceTopIdent) return false;
+                    prevWasTopIdentOrClose = true;
+                    continue;
+                }
+                if (c == '?')
+                {
+                    // 顶层只允许末尾一个 ?
+                    return false;
+                }
+                return false;
+            }
+        }
+        if (angle != 0 || paren != 0 || bracket != 0) return false;
+
+        rawType = value.Substring(typeStart, typeEnd - typeStart);
+        coreType = value.Substring(typeStart, coreEnd - typeStart);
+        propertyName = name;
+        isOptional = optional;
+        typeLength = typeEnd - typeStart;
+        nameOffset = nameStart;
+        return true;
+    }
+
     static void ValidateDirectives(DocumentSyntax doc, DiagnosticBag bag)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in doc.Items)
         {
             if (item is not DirectiveSyntax d) continue;
+            if (d.DirectiveKind == DirectiveKind.Inject)
+            {
+                if (d.Value.Length == 0) continue; // 缺少参数已由解析器报告 AW4007
+                if (!TryParseInjectDirective(d.Value, out _, out _, out string propName, out _, out _, out _))
+                {
+                    bag.Error(DiagnosticCodes.InvalidDirective, d.ValueSpan, "指令 @inject 语法无效，应为 @inject <类型> <属性名>");
+                    continue;
+                }
+                string normalizedName = propName[0] == '@' ? propName.Substring(1) : propName;
+                if (!seen.Add("inject " + normalizedName))
+                    bag.Error(DiagnosticCodes.InvalidDirective, d.NameSpan, $"重复的 @inject 属性名 {propName}");
+                continue;
+            }
+
             string? key = d.DirectiveKind switch
             {
                 DirectiveKind.Namespace => "namespace",

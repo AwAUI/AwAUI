@@ -12,6 +12,8 @@
     <InternalsVisibleTo Include="AwAUI.Router" />
     <!-- DevTools 停靠宿主在首帧前配置回调中包装待挂载根（UIRoot.PendingRoot） -->
     <InternalsVisibleTo Include="AwAUI.DevTools" />
+    <!-- 宿主与依赖注入扩展包接入轻量 IServiceProvider 解析接缝（Issue #54） -->
+    <InternalsVisibleTo Include="AwAUI.Extensions.Hosting" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../AwAUI.Foundation/AwAUI.Foundation.csproj" />

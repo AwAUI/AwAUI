@@ -14,3 +14,4 @@ AW1010 | AwAUI.Reactive | Warning | ReactiveMembersGenerator
 AW1011 | AwAUI.Reactive | Warning | ReactiveMembersGenerator
 AW1013 | AwAUI.Reactive | Warning | ReactiveMembersGenerator
 AW1014 | AwAUI.Reactive | Error | ReactiveMembersGenerator
+AW1015 | AwAUI.Components | Error | ComponentInjectGenerator

@@ -536,6 +536,8 @@ internal sealed class Reconciler
                 live.Parent = owner;
                 live.Depth = owner is null ? 0 : owner._depth + 1;
                 live.Mounted = true;
+                if (c is IServiceProviderBoundary) _root._serviceBoundaryCount++;
+                if (c is IContextProviderMarker) _root._contextProviderCount++;
                 _root.RegisterComponentStyles(c);
                 Render(c, firstMount: true);
                 return f;
@@ -715,6 +717,9 @@ internal sealed class Reconciler
                 case FiberKind.Component:
                 {
                     var c = f.Component!;
+                    if (c is IServiceProviderBoundary && _root._serviceBoundaryCount > 0) _root._serviceBoundaryCount--;
+                    if (c is IContextProviderMarker && _root._contextProviderCount > 0) _root._contextProviderCount--;
+                    c._live?.ClearInjected();
                     c._mounted = false;
                     c._unmounting = false;
                     c._mountCalled = false;

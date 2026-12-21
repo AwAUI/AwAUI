@@ -23,6 +23,14 @@ namespace AwAUI.UI;
 public class Application
 {
     WindowManager? _windowManager;
+    internal IServiceProvider? _services;
+
+    internal void SetServices(IServiceProvider? services)
+    {
+        if (ReferenceEquals(_services, services)) return;
+        _services = services;
+        ServiceProviderRegistry.BumpGeneration();
+    }
 
     /// <summary>当前应用；组合根启动期间非 null，退出后清空。测试可以据此确认没有遗留实例。</summary>
     public static Application? Current { get; private set; }
@@ -153,10 +161,15 @@ public class Application
         if (Current is not null)
             throw new InvalidOperationException("Another Application is already running; Application.Current must be cleared before starting a new one.");
         Current = application;
+        ServiceProviderRegistry.BumpGeneration();
     }
 
     internal static void ClearCurrent(Application application)
     {
-        if (ReferenceEquals(Current, application)) Current = null;
+        if (ReferenceEquals(Current, application))
+        {
+            Current = null;
+            ServiceProviderRegistry.BumpGeneration();
+        }
     }
 }

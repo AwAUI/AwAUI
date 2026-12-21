@@ -6,5 +6,6 @@
     <ProjectReference Include="../../src/AwAUI.Desktop/AwAUI.Desktop.csproj" />
     <!-- 桌面集成测试用无窗口平台驱动真实的 AwAppBuilder / DesktopApplicationLifetime -->
     <ProjectReference Include="../../src/Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
+    <ProjectReference Include="../../src/tools/AwAUI.Generators/AwAUI.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

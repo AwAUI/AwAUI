@@ -23,14 +23,14 @@ internal sealed class MarkupParser
     static readonly HashSet<string> DirectiveNames =
     [
         with(StringComparer.Ordinal),
-        "using", "namespace", "inherits", "implements", "typeparam", "attribute",
+        "using", "namespace", "inherits", "implements", "typeparam", "attribute", "inject",
     ];
 
     /// <summary>Razor 中存在而 .awaui 不支持的指令：位于顶层行首时报告 AW4007。</summary>
     static readonly HashSet<string> UnsupportedDirectiveNames =
     [
         with(StringComparer.Ordinal),
-        "page", "inject", "layout", "model", "section", "functions", "preservewhitespace",
+        "page", "layout", "model", "section", "functions", "preservewhitespace",
         "rendermode", "addTagHelper", "removeTagHelper", "tagHelperPrefix", "helper",
     ];
 
@@ -436,6 +436,7 @@ internal sealed class MarkupParser
             "implements" => DirectiveKind.Implements,
             "typeparam" => DirectiveKind.TypeParam,
             "attribute" => DirectiveKind.Attribute,
+            "inject" => DirectiveKind.Inject,
             _ => DirectiveKind.Unknown,
         };
         _pos = nameSpan.End;

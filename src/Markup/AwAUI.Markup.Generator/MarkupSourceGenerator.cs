@@ -193,6 +193,8 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
         var interfaces = new List<string>();
         var typeParams = new List<string>();
         var constraints = new List<string>();
+        var injectStubs = new List<(string RawType, string Name, bool IsOptional)>();
+        var seenInjectNames = new HashSet<string>(StringComparer.Ordinal);
         var code = new StringBuilder();
         foreach (var item in analysis.NormalizedRoot.Items)
         {
@@ -208,6 +210,14 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
                             break;
                         case DirectiveKind.Inherits: baseType = d.Value; break;
                         case DirectiveKind.Implements: interfaces.Add(d.Value); break;
+                        case DirectiveKind.Inject:
+                            if (Compiler.Analysis.MarkupValidator.TryParseInjectDirective(d.Value, out string rawType, out _, out string propName, out bool isOptional, out _, out _))
+                            {
+                                string norm = propName[0] == '@' ? propName.Substring(1) : propName;
+                                if (seenInjectNames.Add(norm))
+                                    injectStubs.Add((rawType, propName, isOptional));
+                            }
+                            break;
                         case DirectiveKind.TypeParam:
                         {
                             int i = 0;
@@ -244,6 +254,12 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
         sb.Append('\n');
         foreach (var c in constraints) sb.Append(c).Append('\n');
         sb.Append("{\nprivate void ").Append(ComponentResolver.ProbeMethod).Append("() { }\n");
+        foreach (var (rawType, propName, isOptional) in injectStubs)
+        {
+            if (isOptional) sb.Append("#nullable enable\n");
+            sb.Append("protected ").Append(rawType).Append(' ').Append(propName).Append(" { get { return default; } }\n");
+            if (isOptional) sb.Append("#nullable restore\n");
+        }
         sb.Append(code);
         sb.Append("\n}\n}\n");
 

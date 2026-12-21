@@ -21,6 +21,7 @@ public enum DirectiveKind
     Implements,
     TypeParam,
     Attribute,
+    Inject,
     /// <summary>不支持的指令（如 Razor 的 <c>@page</c>）；已报告 AW4007。</summary>
     Unknown,
 }

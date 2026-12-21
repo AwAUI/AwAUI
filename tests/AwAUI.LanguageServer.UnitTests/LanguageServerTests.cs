@@ -137,9 +137,9 @@ public class LanguageServerTests
         var dirCompletions = service.GetCompletions("file:///Dir.awaui", new LspPosition(0, 1));
         Assert.Contains(dirCompletions, c => c.Label == "@code");
         Assert.Contains(dirCompletions, c => c.Label == "@using");
+        Assert.Contains(dirCompletions, c => c.Label == "@inject");
         Assert.DoesNotContain(dirCompletions, c => c.Label == "@try");
         Assert.DoesNotContain(dirCompletions, c => c.Label == "@page");
-        Assert.DoesNotContain(dirCompletions, c => c.Label == "@inject");
         Assert.DoesNotContain(dirCompletions, c => c.Label == "@else");
 
         // Tag completion
@@ -336,5 +336,26 @@ public class LanguageServerTests
 
         int exitCode = await serverTask;
         Assert.Equal(0, exitCode);
+    }
+
+    [Fact]
+    public void LanguageService_SupportsInjectDirectiveCompletionAndZeroDiagnostics()
+    {
+        var service = new AwAuiLanguageService();
+        string validDoc = """
+            @using System
+            @inject IServiceProvider Services
+
+            <div>
+                <text>@Services</text>
+            </div>
+            """;
+
+        IReadOnlyList<LspDiagnostic> diagnostics = service.OpenDocument("file:///Injected.awaui", validDoc);
+        Assert.Empty(diagnostics);
+
+        service.OpenDocument("file:///Draft.awaui", "@in\n<div />\n");
+        IReadOnlyList<LspCompletionItem> completions = service.GetCompletions("file:///Draft.awaui", new LspPosition(0, 3));
+        Assert.Contains(completions, c => c.Label == "@inject");
     }
 }

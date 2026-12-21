@@ -569,6 +569,607 @@ public abstract class Component : Node
         if (_root?.TryScheduleLayoutRebuild(this) != true) Invalidate();
     }
 
+    // ------------------------------------------------------------ 源生成 @inject / [Inject] 零载体分配服务解析（Issue #54）
+
+    /// <summary>由 <c>@inject T</c> / <c>[Inject]</c>（单服务必需）生成属性调用：零数组分配、O(1) 代次校验内联快路径。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected T __GetInjectedSingleRequired<T>()
+    {
+        var live = _live;
+        if (live is not null
+            && live.InjectedGen == ServiceProviderRegistry.Generation
+            && live.InjectedCache is T hit)
+        {
+            if (live.InBuild && live.InjectedTracked is not null && live.InjectedTrackedBuildSeq != live.BuildSeq)
+                ReTrackInjected(live);
+            return hit;
+        }
+        return ResolveInjectedSingleRequiredSlow<T>();
+    }
+
+    /// <summary>由 <c>@inject T?</c> / <c>[Inject]</c>（单服务可选）生成属性调用：支持 <c>null</c> 哨兵缓存的 O(1) 内联快路径。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected T? __GetInjectedSingleOptional<T>()
+    {
+        var live = _live;
+        if (live is not null && live.InjectedGen == ServiceProviderRegistry.Generation)
+        {
+            var cached = live.InjectedCache;
+            if (cached is T hit)
+            {
+                if (live.InBuild && live.InjectedTracked is not null && live.InjectedTrackedBuildSeq != live.BuildSeq)
+                    ReTrackInjected(live);
+                return hit;
+            }
+            if (ReferenceEquals(cached, NullSentinel<T>.Instance))
+            {
+                if (live.InBuild && live.InjectedTracked is not null && live.InjectedTrackedBuildSeq != live.BuildSeq)
+                    ReTrackInjected(live);
+                return default;
+            }
+        }
+        return ResolveInjectedSingleOptionalSlow<T>();
+    }
+
+    /// <summary>由 <c>[Inject]</c>（单服务可选可空值类型 <c>T?</c>）生成属性调用。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected T? __GetInjectedSingleOptionalStruct<T>() where T : struct
+    {
+        var live = _live;
+        if (live is not null && live.InjectedGen == ServiceProviderRegistry.Generation)
+        {
+            var cached = live.InjectedCache;
+            if (cached is T hit)
+            {
+                if (live.InBuild && live.InjectedTracked is not null && live.InjectedTrackedBuildSeq != live.BuildSeq)
+                    ReTrackInjected(live);
+                return hit;
+            }
+            if (ReferenceEquals(cached, NullSentinel<T>.Instance))
+            {
+                if (live.InBuild && live.InjectedTracked is not null && live.InjectedTrackedBuildSeq != live.BuildSeq)
+                    ReTrackInjected(live);
+                return null;
+            }
+        }
+        return ResolveInjectedSingleOptionalStructSlow<T>();
+    }
+
+    /// <summary>由 <c>@inject T</c> / <c>[Inject]</c>（多服务必需槽位）生成属性调用：O(1) 槽位数组内联快路径。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected T __GetInjectedRequired<T>(int slot, int count)
+    {
+        var live = _live;
+        if (live is not null
+            && live.InjectedGen == ServiceProviderRegistry.Generation
+            && live.InjectedCache is object?[] arr
+            && (uint)slot < (uint)arr.Length
+            && arr[slot] is T hit)
+        {
+            if (live.InBuild && live.InjectedTracked is not null && live.InjectedTrackedBuildSeq != live.BuildSeq)
+                ReTrackInjected(live);
+            return hit;
+        }
+        return ResolveInjectedIndexedRequiredSlow<T>(slot, count);
+    }
+
+    /// <summary>由 <c>@inject T?</c> / <c>[Inject]</c>（多服务可选槽位）生成属性调用：支持 <c>null</c> 哨兵缓存的 O(1) 内联快路径。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected T? __GetInjectedOptional<T>(int slot, int count)
+    {
+        var live = _live;
+        if (live is not null
+            && live.InjectedGen == ServiceProviderRegistry.Generation
+            && live.InjectedCache is object?[] arr
+            && (uint)slot < (uint)arr.Length)
+        {
+            var cached = arr[slot];
+            if (cached is T hit)
+            {
+                if (live.InBuild && live.InjectedTracked is not null && live.InjectedTrackedBuildSeq != live.BuildSeq)
+                    ReTrackInjected(live);
+                return hit;
+            }
+            if (ReferenceEquals(cached, NullSentinel<T>.Instance))
+            {
+                if (live.InBuild && live.InjectedTracked is not null && live.InjectedTrackedBuildSeq != live.BuildSeq)
+                    ReTrackInjected(live);
+                return default;
+            }
+        }
+        return ResolveInjectedIndexedOptionalSlow<T>(slot, count);
+    }
+
+    /// <summary>由 <c>[Inject]</c>（多服务可选可空值类型 <c>T?</c> 槽位）生成属性调用。</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected T? __GetInjectedOptionalStruct<T>(int slot, int count) where T : struct
+    {
+        var live = _live;
+        if (live is not null
+            && live.InjectedGen == ServiceProviderRegistry.Generation
+            && live.InjectedCache is object?[] arr
+            && (uint)slot < (uint)arr.Length)
+        {
+            var cached = arr[slot];
+            if (cached is T hit)
+            {
+                if (live.InBuild && live.InjectedTracked is not null && live.InjectedTrackedBuildSeq != live.BuildSeq)
+                    ReTrackInjected(live);
+                return hit;
+            }
+            if (ReferenceEquals(cached, NullSentinel<T>.Instance))
+            {
+                if (live.InBuild && live.InjectedTracked is not null && live.InjectedTrackedBuildSeq != live.BuildSeq)
+                    ReTrackInjected(live);
+                return null;
+            }
+        }
+        return ResolveInjectedIndexedOptionalStructSlow<T>(slot, count);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    T ResolveInjectedSingleRequiredSlow<T>()
+    {
+        var live = PrepareInjectedLive<T>();
+        if (live.InjectedCache is InjectedOverflow ov)
+        {
+            if (ov.Primary is T primaryHit)
+            {
+                ReTrackIfNeeded(live);
+                return primaryHit;
+            }
+            if (ov.TryGet(typeof(T), out var found) && found is T hit)
+            {
+                ReTrackIfNeeded(live);
+                return hit;
+            }
+            TryResolveServiceCore<T>(live, required: true, out var resolved);
+            ov.Set(typeof(T), resolved!);
+            return resolved;
+        }
+        TryResolveServiceCore<T>(live, required: true, out var value);
+        if (live.InjectedCache is null)
+            live.InjectedCache = value!;
+        else
+        {
+            var overflow = new InjectedOverflow(live.InjectedCache);
+            overflow.Set(typeof(T), value!);
+            live.InjectedCache = overflow;
+        }
+        return value;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    T? ResolveInjectedSingleOptionalSlow<T>()
+    {
+        var live = PrepareInjectedLive<T>();
+        if (live.InjectedCache is InjectedOverflow ov)
+        {
+            if (ov.Primary is T primaryHit)
+            {
+                ReTrackIfNeeded(live);
+                return primaryHit;
+            }
+            if (ReferenceEquals(ov.Primary, NullSentinel<T>.Instance))
+            {
+                ReTrackIfNeeded(live);
+                return default;
+            }
+            if (ov.TryGet(typeof(T), out var found))
+            {
+                ReTrackIfNeeded(live);
+                return found is T hit ? hit : default;
+            }
+            bool ok = TryResolveServiceCore<T>(live, required: false, out var resolved);
+            ov.Set(typeof(T), ok ? resolved! : NullSentinel<T>.Instance);
+            return ok ? resolved : default;
+        }
+        bool has = TryResolveServiceCore<T>(live, required: false, out var value);
+        object toStore = has ? value! : NullSentinel<T>.Instance;
+        if (live.InjectedCache is null)
+            live.InjectedCache = toStore;
+        else
+        {
+            var overflow = new InjectedOverflow(live.InjectedCache);
+            overflow.Set(typeof(T), toStore);
+            live.InjectedCache = overflow;
+        }
+        return has ? value : default;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    T? ResolveInjectedSingleOptionalStructSlow<T>() where T : struct
+    {
+        var live = PrepareInjectedLive<T>();
+        if (live.InjectedCache is InjectedOverflow ov)
+        {
+            if (ov.Primary is T primaryHit)
+            {
+                ReTrackIfNeeded(live);
+                return primaryHit;
+            }
+            if (ReferenceEquals(ov.Primary, NullSentinel<T>.Instance))
+            {
+                ReTrackIfNeeded(live);
+                return null;
+            }
+            if (ov.TryGet(typeof(T), out var found))
+            {
+                ReTrackIfNeeded(live);
+                return found is T hit ? hit : null;
+            }
+            bool ok = TryResolveServiceCore<T>(live, required: false, out var resolved);
+            ov.Set(typeof(T), ok ? resolved : NullSentinel<T>.Instance);
+            return ok ? resolved : null;
+        }
+        bool has = TryResolveServiceCore<T>(live, required: false, out var value);
+        object toStore = has ? value : NullSentinel<T>.Instance;
+        if (live.InjectedCache is null)
+            live.InjectedCache = toStore;
+        else
+        {
+            var overflow = new InjectedOverflow(live.InjectedCache);
+            overflow.Set(typeof(T), toStore);
+            live.InjectedCache = overflow;
+        }
+        return has ? value : null;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    T ResolveInjectedIndexedRequiredSlow<T>(int slot, int count)
+    {
+        var live = PrepareInjectedLive<T>();
+        if (live.InjectedCache is InjectedOverflow ov)
+        {
+            if (ov.Primary is object?[] pArr && (uint)slot < (uint)pArr.Length && pArr[slot] is T primaryHit)
+            {
+                ReTrackIfNeeded(live);
+                return primaryHit;
+            }
+            if (ov.TryGet(typeof(T), out var found) && found is T hit)
+            {
+                ReTrackIfNeeded(live);
+                return hit;
+            }
+            TryResolveServiceCore<T>(live, required: true, out var resolved);
+            ov.Set(typeof(T), resolved!);
+            return resolved;
+        }
+        TryResolveServiceCore<T>(live, required: true, out var value);
+        if (live.InjectedCache is null)
+        {
+            var arr = new object?[count];
+            arr[slot] = value!;
+            live.InjectedCache = arr;
+        }
+        else if (live.InjectedCache is object?[] arr && (uint)slot < (uint)arr.Length && arr[slot] is null)
+        {
+            arr[slot] = value!;
+        }
+        else
+        {
+            var overflow = new InjectedOverflow(live.InjectedCache);
+            overflow.Set(typeof(T), value!);
+            live.InjectedCache = overflow;
+        }
+        return value;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    T? ResolveInjectedIndexedOptionalSlow<T>(int slot, int count)
+    {
+        var live = PrepareInjectedLive<T>();
+        if (live.InjectedCache is InjectedOverflow ov)
+        {
+            if (ov.Primary is object?[] pArr && (uint)slot < (uint)pArr.Length)
+            {
+                var pc = pArr[slot];
+                if (pc is T primaryHit)
+                {
+                    ReTrackIfNeeded(live);
+                    return primaryHit;
+                }
+                if (ReferenceEquals(pc, NullSentinel<T>.Instance))
+                {
+                    ReTrackIfNeeded(live);
+                    return default;
+                }
+            }
+            if (ov.TryGet(typeof(T), out var found))
+            {
+                ReTrackIfNeeded(live);
+                return found is T hit ? hit : default;
+            }
+            bool ok = TryResolveServiceCore<T>(live, required: false, out var resolved);
+            ov.Set(typeof(T), ok ? resolved! : NullSentinel<T>.Instance);
+            return ok ? resolved : default;
+        }
+        bool has = TryResolveServiceCore<T>(live, required: false, out var value);
+        object toStore = has ? value! : NullSentinel<T>.Instance;
+        if (live.InjectedCache is null)
+        {
+            var arr = new object?[count];
+            arr[slot] = toStore;
+            live.InjectedCache = arr;
+        }
+        else if (live.InjectedCache is object?[] arr && (uint)slot < (uint)arr.Length && arr[slot] is null)
+        {
+            arr[slot] = toStore;
+        }
+        else
+        {
+            var overflow = new InjectedOverflow(live.InjectedCache);
+            overflow.Set(typeof(T), toStore);
+            live.InjectedCache = overflow;
+        }
+        return has ? value : default;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    T? ResolveInjectedIndexedOptionalStructSlow<T>(int slot, int count) where T : struct
+    {
+        var live = PrepareInjectedLive<T>();
+        if (live.InjectedCache is InjectedOverflow ov)
+        {
+            if (ov.Primary is object?[] pArr && (uint)slot < (uint)pArr.Length)
+            {
+                var pc = pArr[slot];
+                if (pc is T primaryHit)
+                {
+                    ReTrackIfNeeded(live);
+                    return primaryHit;
+                }
+                if (ReferenceEquals(pc, NullSentinel<T>.Instance))
+                {
+                    ReTrackIfNeeded(live);
+                    return null;
+                }
+            }
+            if (ov.TryGet(typeof(T), out var found))
+            {
+                ReTrackIfNeeded(live);
+                return found is T hit ? hit : null;
+            }
+            bool ok = TryResolveServiceCore<T>(live, required: false, out var resolved);
+            ov.Set(typeof(T), ok ? resolved : NullSentinel<T>.Instance);
+            return ok ? resolved : null;
+        }
+        bool has = TryResolveServiceCore<T>(live, required: false, out var value);
+        object toStore = has ? value : NullSentinel<T>.Instance;
+        if (live.InjectedCache is null)
+        {
+            var arr = new object?[count];
+            arr[slot] = toStore;
+            live.InjectedCache = arr;
+        }
+        else if (live.InjectedCache is object?[] arr && (uint)slot < (uint)arr.Length && arr[slot] is null)
+        {
+            arr[slot] = toStore;
+        }
+        else
+        {
+            var overflow = new InjectedOverflow(live.InjectedCache);
+            overflow.Set(typeof(T), toStore);
+            live.InjectedCache = overflow;
+        }
+        return has ? value : null;
+    }
+
+    ComponentObserver PrepareInjectedLive<T>()
+    {
+        var live = _live;
+        if (live is null || !live.Mounted)
+            throw new InvalidOperationException(
+                "Cannot access injected service '" + typeof(T).Name + "' on component '" + GetType().Name +
+                "' before it is mounted (for example, inside its constructor). Access injected services in Build(), OnMount(), or event handlers.");
+
+        int currentGen = ServiceProviderRegistry.Generation;
+        if (live.InjectedGen != currentGen)
+        {
+            live.InjectedCache = null;
+            live.InjectedTracked = null;
+            live.InjectedTrackedBuildSeq = 0;
+            live.InjectedGen = currentGen;
+        }
+        return live;
+    }
+
+    bool TryResolveServiceCore<T>(ComponentObserver live, bool required, out T value)
+    {
+        var root = live.Root;
+        IServiceProvider? provider = null;
+        if (root is not null && root._serviceBoundaryCount > 0)
+        {
+            for (Component? c = this; c is not null; c = c._parent)
+            {
+                if (c is IServiceProviderBoundary boundary)
+                {
+                    if (boundary.BoundaryCell is { } cell) AddInjectedTracked(live, cell);
+                    if (boundary.CurrentServices is { } provided)
+                    {
+                        provider = provided;
+                        break;
+                    }
+                }
+            }
+        }
+        provider ??= root?.Host?._services ?? Application.Current?._services;
+
+        if (provider is not null)
+        {
+            if (typeof(T) == typeof(IServiceProvider))
+            {
+                value = (T)(object)provider;
+                return true;
+            }
+            var raw = provider.GetService(typeof(T));
+            if (raw is T resolved)
+            {
+                value = resolved;
+                return true;
+            }
+            if (raw is not null)
+                throw new InvalidOperationException(
+                    "The service registered for '" + typeof(T).FullName + "' has incompatible type '" + raw.GetType().FullName + "'.");
+        }
+
+        // 未命中 IServiceProvider 时，若组件树存在 Context.Provide<T> 则自动回落并登记响应式依赖
+        if (root is null || root._contextProviderCount > 0)
+        {
+            for (var c = live.Parent; c is not null; c = c._parent)
+            {
+                if (c is ContextProvider<T> cp)
+                {
+                    AddInjectedTracked(live, cp.Cell);
+                    var ctxVal = cp.Peek();
+                    if (ctxVal is not null)
+                    {
+                        value = ctxVal;
+                        return true;
+                    }
+                    break;
+                }
+            }
+        }
+
+        if (required)
+        {
+            if (provider is null)
+                throw new InvalidOperationException(
+                    "No IServiceProvider (or Context.Provide<" + typeof(T).Name + ">) is available to component '" + GetType().Name +
+                    "' for injected service '" + typeof(T).FullName + "'. Wrap the subtree with ServiceProviderContext.Provide(...), " +
+                    "attach a container to UIHost / Application, or start the app with UseServiceProvider(...) / UseHosting(...).");
+
+            throw new InvalidOperationException(
+                "No service for type '" + typeof(T).FullName + "' is registered in the IServiceProvider (or Context.Provide<" +
+                typeof(T).Name + ">) available to component '" + GetType().Name + "'.");
+        }
+
+        value = default!;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void ReTrackIfNeeded(ComponentObserver live)
+    {
+        if (live.InBuild && live.InjectedTracked is not null && live.InjectedTrackedBuildSeq != live.BuildSeq)
+            ReTrackInjected(live);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void ReTrackInjected(ComponentObserver live)
+    {
+        live.InjectedTrackedBuildSeq = live.BuildSeq;
+        var rt = ReactiveRuntime.Current;
+        if (rt.CurrentObserver is null) return;
+        if (live.InjectedTracked is ReactiveCell single)
+        {
+            rt.Track(single);
+        }
+        else if (live.InjectedTracked is ReactiveCell[] many)
+        {
+            for (int i = 0; i < many.Length; i++) rt.Track(many[i]);
+        }
+    }
+
+    static void AddInjectedTracked(ComponentObserver live, ReactiveCell cell)
+    {
+        if (live.InBuild)
+        {
+            var rt = ReactiveRuntime.Current;
+            if (rt.CurrentObserver is not null) rt.Track(cell);
+        }
+
+        var existing = live.InjectedTracked;
+        if (existing is null)
+        {
+            live.InjectedTracked = cell;
+            return;
+        }
+        if (ReferenceEquals(existing, cell)) return;
+        if (existing is ReactiveCell single)
+        {
+            live.InjectedTracked = new[] { single, cell };
+            return;
+        }
+        if (existing is ReactiveCell[] many)
+        {
+            for (int i = 0; i < many.Length; i++)
+                if (ReferenceEquals(many[i], cell)) return;
+            var grown = new ReactiveCell[many.Length + 1];
+            Array.Copy(many, grown, many.Length);
+            grown[many.Length] = cell;
+            live.InjectedTracked = grown;
+        }
+    }
+
+    static class NullSentinel<T>
+    {
+        internal static readonly object Instance = new();
+    }
+
+    internal sealed class InjectedOverflow
+    {
+        public readonly object? Primary;
+        (Type Type, object Value)[]? _entries;
+        int _count;
+
+        public InjectedOverflow(object? primary) => Primary = primary;
+
+        public bool TryGet(Type serviceType, out object value)
+        {
+            var entries = _entries;
+            if (entries is not null)
+            {
+                for (int i = 0; i < _count; i++)
+                {
+                    if (ReferenceEquals(entries[i].Type, serviceType))
+                    {
+                        value = entries[i].Value;
+                        return true;
+                    }
+                }
+            }
+            value = null!;
+            return false;
+        }
+
+        public void Set(Type serviceType, object value)
+        {
+            var entries = _entries;
+            if (entries is not null)
+            {
+                for (int i = 0; i < _count; i++)
+                {
+                    if (ReferenceEquals(entries[i].Type, serviceType))
+                    {
+                        entries[i].Value = value;
+                        return;
+                    }
+                }
+            }
+            if (entries is null)
+            {
+                entries = new (Type, object)[4];
+                _entries = entries;
+            }
+            else if (_count == entries.Length)
+            {
+                var grown = new (Type, object)[entries.Length * 2];
+                Array.Copy(entries, grown, _count);
+                entries = grown;
+                _entries = entries;
+            }
+            entries[_count++] = (serviceType, value);
+        }
+    }
+
     // ------------------------------------------------------------ DevTools 组件诊断（零反射）
 
     /// <summary>向 DevTools <c>Components.getProps</c> 报告本组件当前的 Props 快照；由 <c>AwAUI.Generators</c> 自动生成。</summary>
@@ -617,6 +1218,7 @@ public abstract class Component : Node
     internal Node InvokeBuild()
     {
         var live = EnsureLive();
+        live.BuildSeq++;
         live.InBuild = true;
         live.EffectCursor = 0;
         try
@@ -755,11 +1357,25 @@ internal sealed class ComponentObserver : ReactiveCell
     public ReactiveSlotCell?[]? StateSlots;
     public MotionSlotCell?[]? MotionSlots;
     public ReactiveCell?[]? ComputedSlots;
+    public object? InjectedCache;
+    public object? InjectedTracked;
     public long QueueSeq;
     public long BuiltFrame = -1;
     public int Depth;
     public int EffectCursor;
+    public int BuildSeq;
+    public int InjectedTrackedBuildSeq;
+    public int InjectedGen;
     byte _flags;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void ClearInjected()
+    {
+        InjectedCache = null;
+        InjectedTracked = null;
+        InjectedTrackedBuildSeq = 0;
+        InjectedGen = 0;
+    }
 
     public ComponentObserver(Component component) => Component = component;
 
@@ -852,7 +1468,7 @@ public static class Context
 }
 
 /// <summary>上下文提供者（<see cref="Context.Provide{T}"/> 产生）。值放在一个 State 中，读取者因此自动订阅。</summary>
-internal sealed class ContextProvider<T> : Component
+internal sealed class ContextProvider<T> : Component, IContextProviderMarker
 {
     readonly State<T> _cell;
     T _value;
@@ -864,6 +1480,10 @@ internal sealed class ContextProvider<T> : Component
         _child = child ?? throw new ArgumentNullException(nameof(child));
         _cell = new State<T>(value);
     }
+
+    internal ReactiveCell Cell => _cell;
+
+    internal T Peek() => _cell.Peek();
 
     internal T Read() => _cell.Value;
 
@@ -878,8 +1498,10 @@ internal sealed class ContextProvider<T> : Component
     protected override void AdoptProps(Component other)
     {
         var o = (ContextProvider<T>)other;
+        bool changed = !EqualityComparer<T>.Default.Equals(_value, o._value);
         _value = o._value;
         _child = o._child;
         _cell.Value = _value;
+        if (changed) ServiceProviderRegistry.BumpGeneration();
     }
 }

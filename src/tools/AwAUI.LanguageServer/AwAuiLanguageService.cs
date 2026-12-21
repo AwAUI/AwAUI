@@ -55,6 +55,7 @@ public sealed class AwAuiLanguageService
     {
         new("@code", "code {\n\t$0\n}", "C# component members block", "Declares C# fields, properties, and methods inside the generated component class."),
         new("@using", "using $0", "Import C# namespace", "Imports a C# namespace into the generated component file."),
+        new("@inject", "inject ${1:IService} ${2:Service}", "Inject DI service", "Injects a service from IServiceProvider (or Context.Provide<T> fallback) as a zero-allocation cached property."),
         new("@namespace", "namespace $0", "Override generated namespace", "Sets the C# namespace for the generated component class."),
         new("@inherits", "inherits $0", "Specify base component class", "Sets the base class for the generated component."),
         new("@implements", "implements $0", "Implement interface", "Implements an interface on the generated component class."),

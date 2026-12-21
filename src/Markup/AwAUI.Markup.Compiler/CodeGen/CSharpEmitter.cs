@@ -323,6 +323,8 @@ public static class CSharpEmitter
             var typeParams = new List<string>();
             var constraints = new List<string>();
             var attributes = new List<DirectiveSyntax>();
+            var injects = new List<(DirectiveSyntax Directive, string CoreType, bool IsOptional)>();
+            var seenInjectNames = new HashSet<string>(StringComparer.Ordinal);
             bool hasInherits = false;
             foreach (var d in directives)
             {
@@ -334,6 +336,16 @@ public static class CSharpEmitter
                         break;
                     case DirectiveKind.Implements: interfaces.Add(d.Value); break;
                     case DirectiveKind.Attribute: attributes.Add(d); break;
+                    case DirectiveKind.Inject:
+                    {
+                        if (MarkupValidator.TryParseInjectDirective(d.Value, out _, out string coreType, out string propName, out bool isOptional, out _, out _))
+                        {
+                            string norm = propName[0] == '@' ? propName.Substring(1) : propName;
+                            if (seenInjectNames.Add(norm))
+                                injects.Add((d, coreType, isOptional));
+                        }
+                        break;
+                    }
                     case DirectiveKind.TypeParam:
                     {
                         int i = 0;
@@ -446,6 +458,28 @@ public static class CSharpEmitter
             }
             _indent--;
             Line("}");
+            if (injects.Count > 0)
+            {
+                int injectCount = injects.Count;
+                for (int idx = 0; idx < injectCount; idx++)
+                {
+                    var (d, coreType, isOptional) = injects[idx];
+                    Line("");
+                    if (isOptional && _options.EmitNullableRestore) Raw("#nullable enable");
+                    Mapped("protected", d.Value, d.ValueSpan.Start, "", kind: SourceMappingKind.CodeBlock);
+                    Hidden();
+                    Line("{");
+                    _indent++;
+                    Line("[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
+                    string call = injectCount == 1
+                        ? (isOptional ? $"this.__GetInjectedSingleOptional<{coreType}>()" : $"this.__GetInjectedSingleRequired<{coreType}>()")
+                        : (isOptional ? $"this.__GetInjectedOptional<{coreType}>({idx}, {injectCount})" : $"this.__GetInjectedRequired<{coreType}>({idx}, {injectCount})");
+                    Line($"get {{ return {call}; }}");
+                    _indent--;
+                    Line("}");
+                    if (isOptional && _options.EmitNullableRestore) Raw("#nullable restore");
+                }
+            }
             foreach (var c in codeBlocks)
             {
                 Line("");

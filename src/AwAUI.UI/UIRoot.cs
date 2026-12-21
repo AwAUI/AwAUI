@@ -118,6 +118,12 @@ public sealed class UIRoot
     /// <summary>树中带有正 TabIndex（&gt; 0）的已挂载元素计数；为 0 时 <see cref="FocusManager.MoveFocus"/> 走零分配前序增量步进。</summary>
     internal int PositiveTabIndexCount;
 
+    /// <summary>已挂载的 <see cref="IServiceProviderBoundary"/> 计数；为 0 时 <c>@inject</c>/<c>[Inject]</c> 完全跳过祖先链遍历。</summary>
+    internal int _serviceBoundaryCount;
+
+    /// <summary>已挂载的 <see cref="ContextProvider{T}"/> 计数；为 0 时 <c>@inject</c>/<c>[Inject]</c> 完全跳过上下文回落遍历。</summary>
+    internal int _contextProviderCount;
+
     /// <summary>构造时给定的 UI 线程调度器（异步图片解码据此回到 UI 线程）。</summary>
     internal IDispatcher? Dispatcher => _dispatcher;
 

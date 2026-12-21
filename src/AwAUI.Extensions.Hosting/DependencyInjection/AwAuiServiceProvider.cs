@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Threading;
@@ -28,7 +30,8 @@ public sealed class AwAuiServiceProvider : IServiceProvider, IDisposable, IAsync
 
     readonly ServiceRegistry _registry;
     readonly AwAuiServiceProvider _root;
-    readonly InstanceSlot?[] _slots;
+    readonly object?[] _slots;
+    object?[]? _slotLocks;
     readonly object _sync = new();
     List<object>? _disposables;
     volatile bool _disposed;
@@ -37,14 +40,14 @@ public sealed class AwAuiServiceProvider : IServiceProvider, IDisposable, IAsync
     {
         _registry = registry;
         _root = this;
-        _slots = new InstanceSlot?[registry.EntryCount];
+        _slots = new object?[registry.EntryCount];
     }
 
     AwAuiServiceProvider(AwAuiServiceProvider root)
     {
         _registry = root._registry;
         _root = root;
-        _slots = new InstanceSlot?[_registry.EntryCount];
+        _slots = new object?[_registry.EntryCount];
     }
 
     /// <summary>是否为根容器（而非 <see cref="CreateScope"/> 派生的作用域）。</summary>
@@ -78,8 +81,8 @@ public sealed class AwAuiServiceProvider : IServiceProvider, IDisposable, IAsync
         if (serviceType is null) throw new ArgumentNullException(nameof(serviceType));
         ThrowIfDisposed();
 
-        if (_registry.TryGetEntries(serviceType, out var entries))
-            return Resolve(entries[entries.Length - 1]);
+        if (_registry.TryGetPrimary(serviceType, out var primary))
+            return Resolve(primary);
 
         if (serviceType == typeof(IServiceProvider) || serviceType == typeof(AwAuiServiceProvider))
             return this;
@@ -94,6 +97,7 @@ public sealed class AwAuiServiceProvider : IServiceProvider, IDisposable, IAsync
         return null;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     object Resolve(ServiceEntry entry)
     {
         var descriptor = entry.Descriptor;
@@ -130,29 +134,42 @@ public sealed class AwAuiServiceProvider : IServiceProvider, IDisposable, IAsync
                 "Cannot resolve scoped service '" + entry.Descriptor.ServiceType.FullName + "' from the root provider; create a scope with CreateScope().");
     }
 
-    /// <summary>在本作用域（单例时为根）上按条目取得或创建唯一实例。</summary>
+    /// <summary>在本作用域（单例时为根）上按条目取得或创建唯一实例；热路径无锁单次读取。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     object GetOrCreate(ServiceEntry entry)
     {
-        var slot = Volatile.Read(ref _slots[entry.Index]);
-        if (slot is null)
+        var existing = Volatile.Read(ref _slots[entry.Index]);
+        return existing ?? GetOrCreateSlow(entry);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    object GetOrCreateSlow(ServiceEntry entry)
+    {
+        var locks = Volatile.Read(ref _slotLocks);
+        if (locks is null)
         {
-            Interlocked.CompareExchange(ref _slots[entry.Index], new InstanceSlot(), null);
-            slot = _slots[entry.Index]!;
+            Interlocked.CompareExchange(ref _slotLocks, new object?[_slots.Length], null);
+            locks = _slotLocks!;
         }
-        if (slot.Created) return slot.Value!;
+        var slotLock = Volatile.Read(ref locks[entry.Index]);
+        if (slotLock is null)
+        {
+            Interlocked.CompareExchange(ref locks[entry.Index], new object(), null);
+            slotLock = locks[entry.Index]!;
+        }
 
         // 先查环再进锁：Monitor 可重入，同线程循环依赖若不提前拦截会无限递归。
         EnterResolution(entry);
         try
         {
-            lock (slot)
+            lock (slotLock)
             {
-                if (slot.Created) return slot.Value!;
+                var existing = Volatile.Read(ref _slots[entry.Index]);
+                if (existing is not null) return existing;
                 ThrowIfDisposed();
                 var value = Invoke(entry);
                 TrackDisposable(value);
-                slot.Value = value;
-                slot.Created = true;
+                Volatile.Write(ref _slots[entry.Index], value);
                 return value;
             }
         }
@@ -290,13 +307,6 @@ public sealed class AwAuiServiceProvider : IServiceProvider, IDisposable, IAsync
         if (errors.Count == 1) ExceptionDispatchInfo.Capture(errors[0]).Throw();
         throw new AggregateException("One or more services failed to dispose.", errors);
     }
-
-    /// <summary>单例 / 作用域实例的懒创建槽。</summary>
-    sealed class InstanceSlot
-    {
-        public object? Value;
-        public volatile bool Created;
-    }
 }
 
 /// <summary>注册表中的一条条目（按 <see cref="Index"/> 定位实例槽）。</summary>
@@ -313,11 +323,11 @@ internal sealed class ServiceEntry
     public int Index { get; }
 }
 
-/// <summary>构建期快照的不可变注册表：按服务类型与 <c>IEnumerable&lt;T&gt;</c> 类型分别索引。</summary>
+/// <summary>构建期快照的不可变冻结注册表：按服务类型与 <c>IEnumerable&lt;T&gt;</c> 类型分别索引，单服务解析直接命中主条目。</summary>
 internal sealed class ServiceRegistry
 {
-    readonly Dictionary<Type, ServiceEntry[]> _byType;
-    readonly Dictionary<Type, (ServiceTypeShape Shape, ServiceEntry[] Entries)> _byEnumerable;
+    readonly FrozenDictionary<Type, ServiceEntry> _byTypePrimary;
+    readonly FrozenDictionary<Type, (ServiceTypeShape Shape, ServiceEntry[] Entries)> _byEnumerable;
 
     public ServiceRegistry(IReadOnlyList<AwAuiServiceDescriptor> descriptors, AwAuiServiceProviderOptions options)
     {
@@ -336,23 +346,26 @@ internal sealed class ServiceRegistry
         }
 
         EntryCount = descriptors.Count;
-        _byType = new Dictionary<Type, ServiceEntry[]>(groups.Count);
-        _byEnumerable = new Dictionary<Type, (ServiceTypeShape, ServiceEntry[])>(groups.Count);
+        var primary = new Dictionary<Type, ServiceEntry>(groups.Count);
+        var enumerables = new Dictionary<Type, (ServiceTypeShape, ServiceEntry[])>(groups.Count);
         foreach (var pair in groups)
         {
             var entries = pair.Value.ToArray();
-            _byType[pair.Key] = entries;
+            primary[pair.Key] = entries[entries.Length - 1];
             var shape = shapes[pair.Key];
-            _byEnumerable[shape.EnumerableType] = (shape, entries);
+            enumerables[shape.EnumerableType] = (shape, entries);
         }
+        _byTypePrimary = primary.ToFrozenDictionary();
+        _byEnumerable = enumerables.ToFrozenDictionary();
     }
 
     public AwAuiServiceProviderOptions Options { get; }
 
     public int EntryCount { get; }
 
-    public bool TryGetEntries(Type serviceType, out ServiceEntry[] entries) =>
-        _byType.TryGetValue(serviceType, out entries!);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetPrimary(Type serviceType, out ServiceEntry entry) =>
+        _byTypePrimary.TryGetValue(serviceType, out entry!);
 
     public bool TryGetEnumerable(Type enumerableType, out ServiceTypeShape shape, out ServiceEntry[] entries)
     {

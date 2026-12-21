@@ -9,7 +9,7 @@ namespace AwAUI.Extensions.Hosting.UnitTests;
 
 /// <summary>AwAppBuilder 集成：容器附加到应用与每个窗口宿主，托管服务在 UI 之前启动、退出后停止。</summary>
 [Collection("Application")]
-public class DesktopHostingTests
+public partial class DesktopHostingTests
 {
     sealed class Log
     {
@@ -32,7 +32,7 @@ public class DesktopHostingTests
         public override Task StopAsync(CancellationToken cancellationToken) { _log.Add("hosted stop"); return Task.CompletedTask; }
     }
 
-    sealed class Content : Component
+    sealed partial class Content : Component
     {
         readonly Log _log;
         public Content(Log log) => _log = log;

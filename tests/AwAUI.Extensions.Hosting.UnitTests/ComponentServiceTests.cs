@@ -5,7 +5,7 @@ namespace AwAUI.Extensions.Hosting.UnitTests;
 
 /// <summary>组件经 ServiceProviderContext 与 UseService / TryUseService 解析服务，以及子树作用域边界。</summary>
 [Collection("Application")]
-public class ComponentServiceTests
+public partial class ComponentServiceTests
 {
     public sealed class Greeting
     {
@@ -19,7 +19,7 @@ public class ComponentServiceTests
         public void Dispose() => Disposed = true;
     }
 
-    sealed class Reader : Component
+    sealed partial class Reader : Component
     {
         public readonly List<string?> Seen = new();
         public int Builds;
@@ -32,7 +32,7 @@ public class ComponentServiceTests
         }
     }
 
-    sealed class SessionReader : Component
+    sealed partial class SessionReader : Component
     {
         public Session? Session;
         public Session? SessionAgain;
@@ -47,7 +47,7 @@ public class ComponentServiceTests
         }
     }
 
-    sealed class Switcher : Component
+    sealed partial class Switcher : Component
     {
         public readonly State<bool> UseSecond = new(false);
         public IServiceProvider First = null!;
@@ -58,7 +58,7 @@ public class ComponentServiceTests
             ServiceProviderContext.Provide(UseSecond.Value ? Second : First, Reader);
     }
 
-    sealed class Toggle : Component
+    sealed partial class Toggle : Component
     {
         public readonly State<bool> Show = new(true);
         public Node Content = null!;

@@ -85,6 +85,14 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     int _renderedOverlayVersion = -1;
     bool _overlayShown;
     IDisposable? _accessibilityConnection;
+    internal IServiceProvider? _services;
+
+    internal void SetServices(IServiceProvider? services)
+    {
+        if (ReferenceEquals(_services, services)) return;
+        _services = services;
+        ServiceProviderRegistry.BumpGeneration();
+    }
 
     /// <param name="window">平台窗口；宿主成为它的 <see cref="WindowImpl.Events"/>。</param>
     /// <param name="backend">渲染后端（软件 / GPU），由应用的组合根选择。</param>

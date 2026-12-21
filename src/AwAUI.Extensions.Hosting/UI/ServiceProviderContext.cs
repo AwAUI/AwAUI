@@ -1,12 +1,11 @@
 using System;
-using System.Runtime.CompilerServices;
 using AwAUI.Extensions.DependencyInjection;
 using AwAUI.UI;
 
 namespace AwAUI.Extensions.Hosting;
 
 /// <summary>
-/// 组件树中的 <see cref="IServiceProvider"/> 上下文（design/59 §3，D99）。
+/// 组件树中的 <see cref="IServiceProvider"/> 上下文（design/59 §3，D99；Issue #54 极速路径）。
 /// <para>
 /// 组件解析服务时按以下顺序查找容器：
 /// <list type="number">
@@ -14,14 +13,11 @@ namespace AwAUI.Extensions.Hosting;
 /// <item>组件所在 <see cref="UIHost"/> 上 <see cref="Attach(UIHost, IServiceProvider)"/> 的容器（桌面集成为每个窗口宿主附加）；</item>
 /// <item><see cref="Application.Current"/> 上 <see cref="Attach(Application, IServiceProvider)"/> 的容器（应用级默认）。</item>
 /// </list>
-/// 附加信息保存在 <see cref="ConditionalWeakTable{TKey, TValue}"/> 中，不延长宿主或应用的生存期。
+/// 容器引用直接保存在 <see cref="UIHost"/> 与 <see cref="Application"/> 的内部字段中，零散列/弱表开销，并在变更时递增全局代次以刷新 <c>@inject</c> / <c>[Inject]</c> 缓存。
 /// </para>
 /// </summary>
 public static class ServiceProviderContext
 {
-    static readonly ConditionalWeakTable<Application, IServiceProvider> s_applications = new();
-    static readonly ConditionalWeakTable<UIHost, IServiceProvider> s_hosts = new();
-
     /// <summary>向 <paramref name="child"/> 子树提供 <paramref name="services"/>；替换为另一个容器时，读取它的后代组件自动重建。</summary>
     public static Node Provide(IServiceProvider services, Node child) => new ServiceProviderBoundary
     {
@@ -54,21 +50,29 @@ public static class ServiceProviderContext
     {
         if (application is null) throw new ArgumentNullException(nameof(application));
         if (services is null) throw new ArgumentNullException(nameof(services));
-        s_applications.AddOrUpdate(application, services);
+        application.SetServices(services);
     }
 
     /// <summary>移除 <paramref name="application"/> 的应用级容器。</summary>
     public static bool Detach(Application application)
     {
         if (application is null) throw new ArgumentNullException(nameof(application));
-        return s_applications.Remove(application);
+        if (application._services is null) return false;
+        application.SetServices(null);
+        return true;
     }
 
     /// <summary>读取 <paramref name="application"/> 的应用级容器。</summary>
     public static bool TryGet(Application application, out IServiceProvider services)
     {
         if (application is null) throw new ArgumentNullException(nameof(application));
-        return s_applications.TryGetValue(application, out services!);
+        if (application._services is { } found)
+        {
+            services = found;
+            return true;
+        }
+        services = null!;
+        return false;
     }
 
     /// <summary>把 <paramref name="services"/> 设为窗口宿主 <paramref name="host"/> 的容器（覆盖之前的值）。</summary>
@@ -76,21 +80,29 @@ public static class ServiceProviderContext
     {
         if (host is null) throw new ArgumentNullException(nameof(host));
         if (services is null) throw new ArgumentNullException(nameof(services));
-        s_hosts.AddOrUpdate(host, services);
+        host.SetServices(services);
     }
 
     /// <summary>移除窗口宿主 <paramref name="host"/> 的容器。</summary>
     public static bool Detach(UIHost host)
     {
         if (host is null) throw new ArgumentNullException(nameof(host));
-        return s_hosts.Remove(host);
+        if (host._services is null) return false;
+        host.SetServices(null);
+        return true;
     }
 
     /// <summary>读取窗口宿主 <paramref name="host"/> 的容器。</summary>
     public static bool TryGet(UIHost host, out IServiceProvider services)
     {
         if (host is null) throw new ArgumentNullException(nameof(host));
-        return s_hosts.TryGetValue(host, out services!);
+        if (host._services is { } found)
+        {
+            services = found;
+            return true;
+        }
+        services = null!;
+        return false;
     }
 
     /// <summary>按"祖先边界 → 窗口宿主 → 当前应用"的顺序查找 <paramref name="component"/> 可用的容器。</summary>
@@ -112,27 +124,30 @@ public static class ServiceProviderContext
     /// <summary>从 <paramref name="start"/>（含）沿祖先链查找边界，再回落到宿主与应用。</summary>
     internal static bool TryResolve(Component? start, UIRoot? root, out IServiceProvider services)
     {
-        for (var c = start; c is not null; c = c.ParentComponent)
+        if (root is null || root._serviceBoundaryCount > 0)
         {
-            if (c is ServiceProviderBoundary boundary && boundary.Current is { } provided)
+            for (var c = start; c is not null; c = c.ParentComponent)
             {
-                services = provided;
-                return true;
-            }
-            if (c is ServiceScopeBoundary scope && scope.Current is { } scoped)
-            {
-                services = scoped;
-                return true;
+                if (c is ServiceProviderBoundary boundary && boundary.Current is { } provided)
+                {
+                    services = provided;
+                    return true;
+                }
+                if (c is ServiceScopeBoundary scope && scope.Current is { } scoped)
+                {
+                    services = scoped;
+                    return true;
+                }
             }
         }
 
-        if (root?.Host is { } host && s_hosts.TryGetValue(host, out var hostServices))
+        if (root?.Host?._services is { } hostServices)
         {
             services = hostServices;
             return true;
         }
 
-        if (Application.Current is { } application && s_applications.TryGetValue(application, out var appServices))
+        if (Application.Current?._services is { } appServices)
         {
             services = appServices;
             return true;
@@ -147,7 +162,7 @@ public static class ServiceProviderContext
 /// 向子树提供 <see cref="IServiceProvider"/> 的边界组件（<see cref="ServiceProviderContext.Provide"/> 产生；也可在 <c>.awaui</c> 中直接使用）。
 /// 容器保存在 State 中：后代在 <c>Build()</c> 中解析服务时登记依赖，<see cref="Services"/> 换成另一个容器时只重建这些后代。
 /// </summary>
-public sealed class ServiceProviderBoundary : Component
+public sealed class ServiceProviderBoundary : Component, IServiceProviderBoundary
 {
     State<IServiceProvider?>? _cell;
 
@@ -159,6 +174,10 @@ public sealed class ServiceProviderBoundary : Component
 
     /// <summary>当前提供的容器（读取会在构建中的组件上登记依赖）。</summary>
     internal IServiceProvider? Current => _cell is { } cell ? cell.Value : Services;
+
+    IServiceProvider? IServiceProviderBoundary.CurrentServices => _cell is { } cell ? cell.Peek() : Services;
+
+    ReactiveCell? IServiceProviderBoundary.BoundaryCell => _cell;
 
     /// <inheritdoc />
     protected override Node Build()
@@ -178,9 +197,11 @@ public sealed class ServiceProviderBoundary : Component
     protected override void AdoptProps(Component other)
     {
         var o = (ServiceProviderBoundary)other;
+        bool changed = !ReferenceEquals(Services, o.Services);
         Services = o.Services;
         Child = o.Child;
         if (_cell is not null) _cell.Value = o.Services;
+        if (changed) ServiceProviderRegistry.BumpGeneration();
     }
 }
 
@@ -188,7 +209,7 @@ public sealed class ServiceProviderBoundary : Component
 /// 为子树创建独立服务作用域的边界组件（<see cref="ServiceProviderContext.ProvideScope(Node)"/> 产生）：
 /// 首次构建时从上层容器创建作用域，卸载时释放；同一实例再次挂载时重新创建。
 /// </summary>
-public sealed class ServiceScopeBoundary : Component
+public sealed class ServiceScopeBoundary : Component, IServiceProviderBoundary
 {
     IServiceProvider? _scope;
 
@@ -200,6 +221,10 @@ public sealed class ServiceScopeBoundary : Component
 
     /// <summary>当前作用域容器；未挂载时为 null。</summary>
     internal IServiceProvider? Current => _scope;
+
+    IServiceProvider? IServiceProviderBoundary.CurrentServices => _scope;
+
+    ReactiveCell? IServiceProviderBoundary.BoundaryCell => null;
 
     /// <inheritdoc />
     protected override Node Build()

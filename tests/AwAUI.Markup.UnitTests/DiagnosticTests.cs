@@ -149,7 +149,7 @@ public class DiagnosticTests
 
     [Theory]
     [InlineData("‸@page \"/x\"\n<div/>")]
-    [InlineData("‸@inject IFoo Foo\n<div/>")]
+    [InlineData("‸@layout MainLayout\n<div/>")]
     [InlineData("‸@functions {\n void M() { }\n}\n<div/>")]
     [InlineData("<div/>\n‸@using X")]                         // 指令必须在开头
     [InlineData("<div>\n‸@namespace X\n</div>")]              // 指令不能嵌套
@@ -158,6 +158,9 @@ public class DiagnosticTests
     [InlineData("<div ‸@foo=\"x\" />")]                        // 未知指令属性
     [InlineData("@inherits A\n‸@inherits B\n<div/>")]           // 重复的指令
     [InlineData("‸@using\n<div/>")]                            // 缺少参数
+    [InlineData("‸@inject\n<div/>")]                           // 缺少参数
+    [InlineData("@inject ‸IFoo\n<div/>")]                      // @inject 缺少属性名
+    [InlineData("@inject IFoo Foo\n‸@inject IBar Foo\n<div/>")] // 重复的 @inject 属性名
     [InlineData("<div ‸@onclick:prevent=\"Go\" />")]
     public void AW4007_directives(string marked) => AssertDiag(marked, DiagnosticCodes.InvalidDirective);
 

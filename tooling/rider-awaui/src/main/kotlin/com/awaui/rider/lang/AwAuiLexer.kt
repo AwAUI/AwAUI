@@ -34,7 +34,7 @@ class AwAuiLexer : LexerBase() {
         private const val ATTR_CSHARP = 3
 
         private val DIRECTIVES = setOf(
-            "using", "namespace", "inherits", "implements", "typeparam", "attribute", "code"
+            "using", "inject", "namespace", "inherits", "implements", "typeparam", "attribute", "code"
         )
         private val CONTROL_KEYWORDS = setOf(
             "if", "foreach", "for", "while", "switch"

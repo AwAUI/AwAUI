@@ -21,6 +21,7 @@ internal interface IComponentSymbolContract
     public const string StateAttributeMetadataName = "AwAUI.UI.StateAttribute";
     public const string MotionAttributeMetadataName = "AwAUI.UI.MotionAttribute";
     public const string ComputedAttributeMetadataName = "AwAUI.UI.ComputedAttribute";
+    public const string InjectAttributeMetadataName = "AwAUI.UI.InjectAttribute";
 
     /// <summary>成员是否带有 <c>[State]</c>、<c>[Motion]</c> 或 <c>[Computed]</c> 响应式特性（design/39 D86）。</summary>
     public static bool HasReactiveAttribute(ISymbol member)
@@ -32,6 +33,19 @@ internal interface IComponentSymbolContract
             string? ns = cls.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() : null;
             if (ns == "AwAUI.UI" && (cls.Name == "StateAttribute" || cls.Name == "MotionAttribute" || cls.Name == "ComputedAttribute"))
                 return true;
+        }
+        return false;
+    }
+
+    /// <summary>成员是否带有 <c>[Inject]</c> 依赖注入特性（Issue #54）。</summary>
+    public static bool HasInjectAttribute(ISymbol member)
+    {
+        foreach (var attr in member.GetAttributes())
+        {
+            var cls = attr.AttributeClass;
+            if (cls is null || cls.Name != "InjectAttribute") continue;
+            string? ns = cls.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() : null;
+            if (ns == "AwAUI.UI") return true;
         }
         return false;
     }
@@ -53,7 +67,8 @@ internal interface IComponentSymbolContract
             && p.Type.TypeKind != TypeKind.Pointer
             && p.Type.TypeKind != TypeKind.FunctionPointer
             && p.Name != "Key"
-            && !HasReactiveAttribute(p))
+            && !HasReactiveAttribute(p)
+            && !HasInjectAttribute(p))
         {
             prop = p;
             isInitOnly = set.IsInitOnly;

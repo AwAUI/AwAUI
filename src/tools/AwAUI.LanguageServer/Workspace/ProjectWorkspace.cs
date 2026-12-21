@@ -730,6 +730,8 @@ public sealed class ProjectContext
         var usings = new List<string>();
         var ifaces = new List<string>();
         var typeParams = new List<(string Name, string? Constraint)>();
+        var injectStubs = new List<(string RawType, string Name, bool IsOptional)>();
+        var seenInjectNames = new HashSet<string>(StringComparer.Ordinal);
         var codeBlocks = new List<string>();
 
         foreach (MarkupSyntaxNode node in root.Items)
@@ -751,6 +753,14 @@ public sealed class ProjectContext
                             break;
                         case "implements" when arg.Length > 0:
                             ifaces.Add(arg);
+                            break;
+                        case "inject" when arg.Length > 0:
+                            if (MarkupValidator.TryParseInjectDirective(arg, out string rawType, out _, out string propName, out bool isOptional, out _, out _))
+                            {
+                                string norm = propName[0] == '@' ? propName.Substring(1) : propName;
+                                if (seenInjectNames.Add(norm))
+                                    injectStubs.Add((rawType, propName, isOptional));
+                            }
                             break;
                         case "typeparam" when arg.Length > 0:
                             int whereIdx = arg.IndexOf(" where ", StringComparison.Ordinal);
@@ -806,6 +816,10 @@ public sealed class ProjectContext
         sb.AppendLine();
         sb.AppendLine("{");
         sb.AppendLine("private void __AwAUIMarkupBindProbe() { }");
+        foreach (var (rawType, propName, isOptional) in injectStubs)
+        {
+            sb.Append("protected ").Append(rawType).Append(' ').Append(propName).AppendLine(" => default!;");
+        }
         foreach (string code in codeBlocks)
             sb.AppendLine(code);
         sb.AppendLine("}");
