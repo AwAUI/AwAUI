@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using AwAUI.Headless;
 using AwAUI.Platform;
@@ -32,6 +33,18 @@ public class AwAppBuilderRunRootTests
         protected override Node Build() => new TextNode("probe");
     }
 
+    /// <summary>记录首次 Build 与宿主配置回调的相对顺序。</summary>
+    sealed class OrderingRoot : Component
+    {
+        [ThreadStatic] public static List<string>? Calls;
+
+        protected override Node Build()
+        {
+            Calls?.Add("build");
+            return new TextNode("ordering");
+        }
+    }
+
     static HeadlessPlatform Reset()
     {
         ProbeRoot.MainWindow = null;
@@ -39,6 +52,28 @@ public class AwAppBuilderRunRootTests
         var platform = new HeadlessPlatform();
         ProbeRoot.Backend = platform;
         return platform;
+    }
+
+    [Fact]
+    public void CreateHost_runs_configure_callbacks_before_the_first_build()
+    {
+        var calls = new List<string>();
+        OrderingRoot.Calls = calls;
+        try
+        {
+            using var builder = AwAppBuilder.Create()
+                .UsePlatform(new HeadlessPlatform())
+                .ConfigureHost(_ => calls.Add("host"))
+                .ConfigureHost((_, _) => calls.Add("host+context"));
+
+            using var host = builder.CreateHost(new OrderingRoot());
+
+            Assert.Equal(["host", "host+context", "build"], calls);
+        }
+        finally
+        {
+            OrderingRoot.Calls = null;
+        }
     }
 
     [Fact]

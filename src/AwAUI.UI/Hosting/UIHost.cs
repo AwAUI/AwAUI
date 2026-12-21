@@ -691,11 +691,23 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     public void AddStyleSheet(string css, string? sourceName = null) => Pipeline.AddStyleSheet(css, sourceName);
 
     /// <summary>挂载根节点（通常是根组件）并请求第一帧。</summary>
-    public void Mount(Node root)
+    public void Mount(Node root) => Mount(root, null);
+
+    /// <summary>
+    /// 挂载根节点；<paramref name="beforeFirstFrame"/> 在根节点登记之后、挂载帧之前运行（宿主配置回调：主题、服务容器等），
+    /// 使首帧直接以配置后的样式构建，而不是先按未配置状态完整排版一遍、配置后再整体重排。
+    /// </summary>
+    internal void Mount(Node root, Action<UIHost>? beforeFirstFrame)
     {
-        // UIRoot.Mount 立即执行一帧（Build → Style → Layout → Paint）；光栅化留给下一次帧时钟回调
+        if (beforeFirstFrame is not null)
+        {
+            Root.SetPendingRoot(root);
+            beforeFirstFrame(this);
+        }
+        // 立即执行一帧（Build → Style → Layout → Paint）；光栅化留给下一次帧时钟回调
         long sw = Stopwatch.GetTimestamp();
-        Root.Mount(root);
+        if (beforeFirstFrame is null) Root.Mount(root);
+        else Root.RunFrame();
         double total = FrameClock.ElapsedMs(sw);
         var t = Pipeline.LastTimings;
         LastFrame = new HostFrameStatistics(Root.FrameNumber, Math.Max(0, total - t.StyleMs - t.LayoutMs - t.PaintMs), t, 0, total, false);
@@ -1632,7 +1644,12 @@ public static class AwApp
 {
     /// <summary>创建窗口与宿主、加入样式表、挂载根节点并显示窗口；不进入消息循环（无窗口渲染与测试使用）。</summary>
     public static UIHost CreateHost(PlatformBackend platform, WindowOptions options, RenderBackend backend, TextEngine textEngine,
-        Node root, params StyleSheet[] styleSheets)
+        Node root, params StyleSheet[] styleSheets) =>
+        CreateHost(platform, options, backend, textEngine, root, null, styleSheets);
+
+    /// <summary>同上；<paramref name="configure"/> 在挂载帧之前运行（见 <see cref="UIHost.Mount(Node, Action{UIHost})"/>）。</summary>
+    internal static UIHost CreateHost(PlatformBackend platform, WindowOptions options, RenderBackend backend, TextEngine textEngine,
+        Node root, Action<UIHost>? configure, StyleSheet[]? styleSheets)
     {
         if (platform is null) throw new ArgumentNullException(nameof(platform));
         if (root is null) throw new ArgumentNullException(nameof(root));
@@ -1643,7 +1660,7 @@ public static class AwApp
             foreach (var sheet in styleSheets)
                 if (sheet is not null) host.AddStyleSheet(sheet);
         window.Show();
-        host.Mount(root);
+        host.Mount(root, configure);
         return host;
     }
 

@@ -85,11 +85,11 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
     /// <summary>强制退出：忽略 <see cref="ShutdownRequested"/> 与窗口的关闭取消。</summary>
     public override void Shutdown(int exitCode = 0) => DoShutdown(exitCode, force: true);
 
-    /// <summary>每个窗口的宿主挂载完内容之后调用（组合根用它挂 DevTools 与帧事件）。</summary>
+    /// <summary>每个窗口的宿主登记内容之后、挂载帧之前调用（组合根用它挂主题、DevTools 与帧事件；首帧直接按配置后的样式构建）。</summary>
     internal Action<UIHost>? HostConfigured { get; set; }
 
     /// <summary>
-    /// 独立 UI 线程窗口宿主挂载完内容之后调用，传入该独立线程自身的平台与渲染后端（避免把主线程平台/GPU 设备错传到子线程）。
+    /// 独立 UI 线程窗口宿主登记内容之后、挂载帧之前调用，传入该独立线程自身的平台与渲染后端（避免把主线程平台/GPU 设备错传到子线程）。
     /// </summary>
     internal Action<UIHost, PlatformBackend, RenderBackend>? IndependentHostConfigured { get; set; }
 
@@ -284,11 +284,13 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
                 return;
             }
 
-            host.Mount(rootNode);
-            if (IndependentHostConfigured is not null)
-                IndependentHostConfigured(host, threadPlatform, threadRenderer);
-            else
-                HostConfigured?.Invoke(host);
+            host.Mount(rootNode, configured =>
+            {
+                if (IndependentHostConfigured is not null)
+                    IndependentHostConfigured(configured, threadPlatform, threadRenderer);
+                else
+                    HostConfigured?.Invoke(configured);
+            });
 
             if (cancellationToken.IsCancellationRequested)
             {

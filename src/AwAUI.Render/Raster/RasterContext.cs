@@ -186,6 +186,64 @@ internal sealed partial class RasterContext
         return c;
     }
 
+    // 帧内复用的路径裁剪遮罩（ClipPath）：与 _clipPool 同生命周期——引用它们的 ClipState 在 EndFrame 清空引用，
+    // 所以帧开始 / 结束时整体归还；稳态帧（同样的裁剪路径）不再每次分配遮罩数组
+    readonly List<float[]> _frameMasks = new();
+    int _frameMasksUsed;
+    int _frameMasksIdleFrames;
+    const int MaskIdleFrames = 60;
+    const int MaxPooledMaskFloats = 1 << 22;   // 单个遮罩上限 16 MB（约 2048×2048 的整窗裁剪）
+    const long MaskPoolBudgetFloats = 1 << 22; // 闲置部分超出此总量时立即丢弃
+
+    float[] RentFrameMask(int count)
+    {
+        if (count > MaxPooledMaskFloats) return new float[count];
+        // 在本帧尚未占用的数组里取能装下的最小者
+        int best = -1;
+        for (int i = _frameMasksUsed; i < _frameMasks.Count; i++)
+        {
+            int len = _frameMasks[i].Length;
+            if (len >= count && (best < 0 || len < _frameMasks[best].Length)) best = i;
+        }
+        float[] mask;
+        if (best >= 0)
+        {
+            mask = _frameMasks[best];
+            Array.Clear(mask, 0, count);
+        }
+        else
+        {
+            mask = new float[count];
+            _frameMasks.Add(mask);
+            best = _frameMasks.Count - 1;
+        }
+        // 换到已占用区的末尾
+        (_frameMasks[best], _frameMasks[_frameMasksUsed]) = (_frameMasks[_frameMasksUsed], _frameMasks[best]);
+        _frameMasksUsed++;
+        return mask;
+    }
+
+    /// <summary>
+    /// 帧结束归还路径遮罩。条带在工作线程间动态分配，本帧没用到的数组下一帧可能又用到，所以连续闲置一段时间才丢弃；
+    /// 池内总量超过上限（例如裁剪尺寸逐帧变化的动画不断换新数组）时立即丢弃闲置部分。
+    /// </summary>
+    void ReleaseFrameMasks()
+    {
+        int idle = _frameMasks.Count - _frameMasksUsed;
+        if (idle > 0)
+        {
+            long floats = 0;
+            foreach (var m in _frameMasks) floats += m.Length;
+            if (++_frameMasksIdleFrames > MaskIdleFrames || floats > MaskPoolBudgetFloats)
+            {
+                _frameMasks.RemoveRange(_frameMasksUsed, idle);
+                _frameMasksIdleFrames = 0;
+            }
+        }
+        else _frameMasksIdleFrames = 0;
+        _frameMasksUsed = 0;
+    }
+
     ClipState RentClip(PixelRect bounds, RoundRectMask roundMask, ClipState? parent, int roundOffsetX = 0, int roundOffsetY = 0)
     {
         ClipState c;
@@ -221,6 +279,7 @@ internal sealed partial class RasterContext
         for (int i = 0; i < _clipPoolUsed; i++) _clipPool[i].ClearReferences();
         _clipPoolUsed = 0;
         if (_clipPool.Count > 256) _clipPool.RemoveRange(256, _clipPool.Count - 256);
+        ReleaseFrameMasks();
     }
 
     sealed class Surface
@@ -441,6 +500,7 @@ internal sealed partial class RasterContext
         _frameCommands = 0;
         _frameRasterPixels = 0;
         _clipPoolUsed = 0;
+        _frameMasksUsed = 0;
         if (_localFills is not null) Array.Clear(_localFills, 0, _localFills.Length);
         _rootSurface.Reset(target, 0, 0, target.Width, target.Height);
         _surface = _rootSurface;
@@ -1601,7 +1661,7 @@ internal sealed partial class RasterContext
             _state = _state.With(ClipState.Empty);
             return;
         }
-        var mask = new float[rect.Width * rect.Height];
+        var mask = RentFrameMask(rect.Width * rect.Height);
         _rasterizer.Fill(_poly, path.FillRule, aa, rect, _window, new MaskSink(mask, rect, clip));
         _state = _state.With(RentClip(rect, mask, rect));
     }
@@ -2647,6 +2707,8 @@ internal sealed partial class RasterContext
         _fillRun = null;
         _localFills = null;
         _roundScratch = null;
+        _frameMasks.Clear();
+        _frameMasksUsed = 0;
         _nextFill = 0;
         _shadows.Cache.Clear();
         _glyphCache.Clear();

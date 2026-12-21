@@ -164,9 +164,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
         ThrowIfDisposed();
         if (root is null) throw new ArgumentNullException(nameof(root));
 
-        var host = AwApp.CreateHost(EnsurePlatform(), WindowOptions, EnsureRenderer(), EnsureTextEngine(), root, new List<StyleSheet>(StyleSheets).ToArray());
-        ConfigurePrimaryHost(host);
-        return host;
+        return AwApp.CreateHost(EnsurePlatform(), WindowOptions, EnsureRenderer(), EnsureTextEngine(), root, ConfigurePrimaryHost, new List<StyleSheet>(StyleSheets).ToArray());
     }
 
     /// <summary>
