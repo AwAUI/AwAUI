@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-21
+
+`0.3` 系列的第 2 个补丁版，新增零反射、NativeAOT 安全的 `.awaui` `@inject` 指令与纯 C# 只读 `partial` 属性 `[Inject]` 依赖注入支持，并深度优化服务解析热路径与内置容器性能。
+
+### 新特性
+
+- **`.awaui` `@inject` 指令（#54）**：
+  - 标记编译器与源生成器新增 `@inject <Type> <PropertyName>` 文件级指令，支持泛型（如 `ILogger<Home>`）、嵌套泛型、元组、数组、可选服务（`T?`）、逐字标识符与可选尾部分号，并对非法语法与重复属性名报告 `AW4007`。
+  - 生成 `protected` 只读 `[MethodImpl(AggressiveInlining)]` 属性（带 `#line` 映射与 `SourceMapping`，不作为组件 Props 参与 `PropsEqual`/`AdoptProps`，零静态字段不影响热重载），并在组件骨架中自动投影以支持 `@bind="Store.Prop"` 识别 `State<T>`。
+  - `AwAUI.LanguageServer` 与 Rider 插件（`AwAuiLexer`）同步补齐 `@inject` 指令补全、骨架投影、语义高亮与词法着色。
+- **纯 C# `[Inject]` 只读 `partial` 属性源生成（#54）**：
+  - `AwAUI.UI` 新增 `[Inject]` 特性（零外部依赖）；`AwAUI.Generators` 新增 `ComponentInjectGenerator`，严格面向 C# 13+ 只读 `partial` 属性（如 `[Inject] protected partial ILogger Logger { get; }`、`[Inject] protected partial IAnalytics? Analytics { get; }`，含可空值类型、泛型嵌套类及 `.awaui.cs` 代码后置）生成零反射、零载体字段的内联实现；对非 `partial`、可写（含 `set`/`init`）、静态、索引器或非组件类型目标明确报告 `AW1015` 编译错误。
+- **自动 `Context.Provide<T>` 回落与完整生命周期语义（#54）**：
+  - 服务查找顺序为「最近祖先 `ServiceProviderBoundary` / `ServiceScopeBoundary` → `UIHost` → `Application.Current`」，未命中时自动回落到祖先 `Context.Provide<T>` 并登记响应式订阅。
+  - 同一组件生命期内 `Transient` 服务保持实例稳定，支持 `OnMount` / `OnUnmount` 期间读取，未挂载（如构造函数）提前访问抛出清晰异常。
+
+### 性能优化
+
+- **零 Props 载体开销与 O(1) 代次校验快路径（#54）**：注入缓存全部挂接在懒分配的 `ComponentObserver` 上，未挂载 Props 载体零新增字段；单服务走零数组分配直通快路径，多服务走槽位数组；以泛型 `NullSentinel<T>` 缓存可选服务的 `null` 结果；通过 `UIRoot` 边界/上下文计数在无祖先边界时跳过祖先链遍历，并在局部状态重建后经 `BuildSeq` 自动重登记祖先边界响应式依赖。
+- **移除 `ServiceProviderContext` 热路径弱表与优化 `AwAuiServiceProvider`（#54）**：`UIHost` 与 `Application` 直接持有内部容器字段取代 `ConditionalWeakTable`；`AwAuiServiceProvider` 内部注册表改用 `FrozenDictionary<Type, ServiceEntry>` 直接命中主条目，实例槽改用直接 `object?[]` + `Volatile.Read` 无锁快路径（消除每服务 `InstanceSlot` 堆分配）。
+
 ## [0.3.1] - 2026-12-21
 
 `0.3` 系列的第 1 个补丁版，补齐只读文本编程式选区、持久高亮与触摸选择体验，修复 `Popup` 零面积锚点被误隐藏并新增矩形锚定能力，并完善 Windows 扩展标题栏拖动坐标与示例文档指引。
