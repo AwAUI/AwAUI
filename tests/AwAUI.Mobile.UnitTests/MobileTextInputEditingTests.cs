@@ -197,6 +197,38 @@ public class MobileTextInputEditingTests
         Assert.Equal("hello AwAUI", client.Text);
     }
 
+    [Fact]
+    public void Windowed_client_editing_avoids_full_document_copy_on_large_documents()
+    {
+        string prefix = new string('a', 20_000);
+        string suffix = new string('b', 20_000);
+        const string middle = " hello 👨‍👩‍👧‍👦 world ";
+        var client = new FakeClient(prefix + middle + suffix);
+        int wordStart = prefix.Length + 1;
+        int emojiStart = prefix.Length + 7;
+        int emojiEnd = emojiStart + "👨‍👩‍👧‍👦".Length;
+
+        client.Selection = TextInputRange.Caret(emojiEnd);
+        client.ResetReadTracking();
+
+        var back = MobileTextInputEditing.DeleteBackwardRange(client);
+        Assert.Equal(new TextInputRange(emojiStart, emojiEnd), back);
+        Assert.True(client.MaxGetTextLength < 512, $"Expected windowed read, got {client.MaxGetTextLength}");
+
+        client.Selection = TextInputRange.Caret(emojiStart);
+        client.ResetReadTracking();
+        var fwd = MobileTextInputEditing.DeleteForwardRange(client);
+        Assert.Equal(new TextInputRange(emojiStart, emojiEnd), fwd);
+        Assert.True(client.MaxGetTextLength < 512, $"Expected windowed read, got {client.MaxGetTextLength}");
+
+        client.ResetReadTracking();
+        Assert.Equal(emojiEnd, MobileTextInputEditing.MoveByGraphemes(client, emojiStart, 1));
+        Assert.Equal(emojiStart, MobileTextInputEditing.MoveByGraphemes(client, emojiEnd, -1));
+        Assert.Equal(new TextInputRange(emojiStart, emojiEnd), MobileTextInputEditing.GraphemeRangeAt(client, emojiStart + 2));
+        Assert.Equal(new TextInputRange(wordStart, wordStart + 5), MobileTextInputEditing.WordRangeAt(client, wordStart + 2));
+        Assert.True(client.MaxGetTextLength < 512, $"Expected windowed reads, got {client.MaxGetTextLength}");
+    }
+
     sealed class FakeClient : ITextInputClient
     {
         string _text;
@@ -205,6 +237,8 @@ public class MobileTextInputEditingTests
 
         public string Text => _text;
         public int ReplaceCount { get; private set; }
+        public int MaxGetTextLength { get; private set; }
+        public void ResetReadTracking() => MaxGetTextLength = 0;
         public TextInputOptions Options { get; set; }
         public int Length => _text.Length;
         public TextInputRange Selection { get; set; }
@@ -213,6 +247,7 @@ public class MobileTextInputEditingTests
         public string GetText(TextInputRange range)
         {
             var r = range.Clamp(Length);
+            if (r.Length > MaxGetTextLength) MaxGetTextLength = r.Length;
             return r.IsEmpty ? string.Empty : _text.Substring(r.Start, r.Length);
         }
 

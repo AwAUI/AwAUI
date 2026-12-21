@@ -121,6 +121,7 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
     internal AndroidAppActivationService ActivationService => _activation;
     internal AndroidSystemBarsService SystemBarsService => _systemBars;
     internal AndroidScreens ScreensInternal => _screens;
+    internal AndroidClipboard ClipboardInternal => _clipboard;
 
     /// <summary>把宿主 Activity 的 <c>OnNewIntent</c> 转发给应用唤起服务（Deep Link / 文件打开）。</summary>
     public void HandleNewIntent(Intent? intent)
@@ -321,6 +322,23 @@ public sealed class AndroidClipboard : Clipboard
     }
 
     public override ClipboardFormats SupportedFormats => ClipboardFormats.Text | ClipboardFormats.Html;
+
+    internal bool HasText()
+    {
+        if (_manager is null || !_manager.HasPrimaryClip)
+            return false;
+        try
+        {
+            var desc = _manager.PrimaryClipDescription;
+            if (desc is null) return false;
+            return desc.HasMimeType(ClipDescription.MimetypeTextPlain)
+                || desc.HasMimeType(ClipDescription.MimetypeTextHtml);
+        }
+        catch (Java.Lang.SecurityException)
+        {
+            return false;
+        }
+    }
 
     public override Task<string?> GetTextAsync()
     {

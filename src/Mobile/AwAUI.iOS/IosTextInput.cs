@@ -109,8 +109,6 @@ internal sealed partial class AwAUIView : IUITextInput
         return (int)value;
     }
 
-    string DocumentText(ITextInputClient client) => client.GetText(new TextInputRange(0, client.Length));
-
     static CGRect ToCGRect(Rect rect)
     {
         if (!rect.IsFinite) return CGRect.Empty;
@@ -362,9 +360,8 @@ internal sealed partial class AwAUIView : IUITextInput
         if (TextClient is not { } client || client.Options.IsPassword || client.Length == 0) return;
         PerformTextInputEdit(() =>
         {
-            string doc = DocumentText(client);
-            var sel = client.Selection.Clamp(doc.Length);
-            var word = MobileTextInputEditing.WordRangeAt(doc, sel.Start);
+            var sel = client.Selection.Clamp(client.Length);
+            var word = MobileTextInputEditing.WordRangeAt(client, sel.Start);
             if (!word.IsEmpty)
                 client.Selection = word;
         });
@@ -383,8 +380,7 @@ internal sealed partial class AwAUIView : IUITextInput
             if (sel.IsEmpty)
             {
                 int index = MobileTextInputEditing.CharacterIndexAtPoint(client, new Point((float)pt.X, (float)pt.Y));
-                string doc = DocumentText(client);
-                var word = MobileTextInputEditing.WordRangeAt(doc, index);
+                var word = MobileTextInputEditing.WordRangeAt(client, index);
                 if (!word.IsEmpty)
                     PerformTextInputEdit(() => client.Selection = word);
             }
@@ -528,7 +524,7 @@ internal sealed partial class AwAUIView : IUITextInput
     public UITextPosition GetPosition(UITextPosition fromPosition, nint offset)
     {
         if (TextClient is not { } client || fromPosition is not AwAUITextPosition position) return null!;
-        var moved = MobileTextInputEditing.MoveByGraphemes(DocumentText(client), position.Index, ClampNint(offset));
+        var moved = MobileTextInputEditing.MoveByGraphemes(client, position.Index, ClampNint(offset));
         return moved is { } index ? new AwAUITextPosition(index) : null!;
     }
 
@@ -536,7 +532,7 @@ internal sealed partial class AwAUIView : IUITextInput
     {
         if (TextClient is not { } client || fromPosition is not AwAUITextPosition position) return null!;
         bool forward = inDirection is UITextLayoutDirection.Right or UITextLayoutDirection.Down;
-        int index = MobileTextInputEditing.MoveInDirection(DocumentText(client), position.Index, forward, ClampNint(offset));
+        int index = MobileTextInputEditing.MoveInDirection(client, position.Index, forward, ClampNint(offset));
         return new AwAUITextPosition(index);
     }
 
@@ -559,23 +555,29 @@ internal sealed partial class AwAUIView : IUITextInput
     public UITextRange GetCharacterRange(UITextPosition byExtendingPosition, UITextLayoutDirection direction)
     {
         if (TextClient is not { } client) return new AwAUITextRange(0, 0);
-        string text = DocumentText(client);
-        int position = Math.Min(PositionIndex(byExtendingPosition), text.Length);
+        int length = Math.Max(0, client.Length);
+        int position = Math.Min(PositionIndex(byExtendingPosition), length);
         bool forward = direction is UITextLayoutDirection.Right or UITextLayoutDirection.Down;
         if (forward)
         {
-            int end = MobileTextInputEditing.NextGraphemeBoundary(text, position);
+            int end = MobileTextInputEditing.NextGraphemeBoundary(client, position);
             return new AwAUITextRange(position, end);
         }
-        int start = MobileTextInputEditing.PreviousGraphemeBoundary(text, position);
+        int start = MobileTextInputEditing.PreviousGraphemeBoundary(client, position);
         return new AwAUITextRange(start, position);
     }
 
     public NSWritingDirection GetBaseWritingDirection(UITextPosition forPosition, UITextStorageDirection direction)
     {
         if (TextClient is not { } client) return NSWritingDirection.LeftToRight;
-        string doc = DocumentText(client);
-        return MobileAccessibilityMapping.IsRightToLeftAt(doc, PositionIndex(forPosition))
+        int length = Math.Max(0, client.Length);
+        if (length == 0) return NSWritingDirection.LeftToRight;
+        int pos = Math.Clamp(PositionIndex(forPosition), 0, length);
+        const int radius = 64;
+        int winStart = Math.Max(0, pos - radius);
+        int winEnd = Math.Min(length, pos + radius);
+        string slice = client.GetText(new TextInputRange(winStart, winEnd));
+        return MobileAccessibilityMapping.IsRightToLeftAt(slice, pos - winStart)
             ? NSWritingDirection.RightToLeft
             : NSWritingDirection.LeftToRight;
     }
@@ -621,7 +623,7 @@ internal sealed partial class AwAUIView : IUITextInput
     {
         if (TextClient is not { } client) return new AwAUITextRange(0, 0);
         int index = MobileTextInputEditing.CharacterIndexAtPoint(client, new Point((float)point.X, (float)point.Y));
-        var grapheme = MobileTextInputEditing.GraphemeRangeAt(DocumentText(client), index);
+        var grapheme = MobileTextInputEditing.GraphemeRangeAt(client, index);
         return new AwAUITextRange(grapheme.Start, grapheme.End);
     }
 

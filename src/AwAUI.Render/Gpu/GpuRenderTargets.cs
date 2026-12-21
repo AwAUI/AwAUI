@@ -328,6 +328,8 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
             }
 
             var swapSize = _swapchain.Size;
+            bool needsFramebufferRead = content.HasBackdrop || !Backend.Device.Capabilities.SupportsFramebufferFetch;
+            _swapchain.PrepareForFrame(needsFramebufferRead);
             if (!swapSize.IsEmpty && !CanUseScrollShift(content, options, new PixelRect(0, 0, swapSize.Width, swapSize.Height)))
             {
                 InvalidateScrollHistory();

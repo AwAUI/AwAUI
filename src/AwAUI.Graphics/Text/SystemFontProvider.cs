@@ -22,6 +22,18 @@ public abstract class SystemFontProvider
     /// </summary>
     public virtual IReadOnlyList<string> GetFallbackFamilies(int codePoint, string? locale) => Array.Empty<string>();
 
+    /// <summary>
+    /// 按（族名、字重、风格）零枚举直探单个系统字体文件路径；未命中或平台未实现直探时返回 null。
+    /// 供移动端（iOS CoreText 按需单族查询、Android 常用系统字体直探）与 Windows 避免冷启动全量枚举。
+    /// </summary>
+    public virtual string? TryFindFontFile(string familyName, int weight, FontStyle style) => null;
+
+    /// <summary>
+    /// 平台快速建立「族名 → 字体文件路径列表」索引（例如 Android 解析 <c>/system/etc/fonts.xml</c>、
+    /// Windows 读取注册表），避免逐一打开数百个系统字体文件读取 OpenType <c>name</c> 表；不支持时返回 null。
+    /// </summary>
+    public virtual IReadOnlyDictionary<string, IReadOnlyList<string>>? TryBuildFamilyIndex() => null;
+
     /// <summary>没有系统字体的平台。</summary>
     public static SystemFontProvider Empty { get; } = new EmptySystemFontProvider();
 

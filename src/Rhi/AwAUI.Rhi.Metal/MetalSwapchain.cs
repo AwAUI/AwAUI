@@ -10,7 +10,8 @@ namespace AwAUI.Rhi.Metal;
 /// <summary>
 /// 基于 CAMetalLayer 的交换链。层由平台窗口创建并挂在 NSView 上（AwAUI.MacOS 把它作为子层铺满视图的后备层，
 /// 并负责 <c>frame</c> 与 <c>contentsScale</c>）；这里只配置设备、像素格式（BGRA8Unorm）与可绘制尺寸，每帧取 nextDrawable。
-/// <c>framebufferOnly</c> 关闭：读目标的混合模式需要从可绘制纹理拷贝像素。
+/// <c>framebufferOnly</c> 在支持片上 Framebuffer Fetch 的 Apple TBDR GPU 上默认开启，以启用无损帧缓冲压缩并节省内存带宽；
+/// 仅当本帧需要从可绘制纹理读取像素（如背景模糊/非片上混合）或开启 <see cref="CapturePresentedFrames"/> 时按帧动态关闭。
 /// <para>
 /// 呈现方式跟随层的 <c>presentsWithTransaction</c>（由平台层设置，例如 AwAUI.MacOS 在拖动缩放期间打开）：关闭时命令缓冲
 /// <c>presentDrawable:</c>（GPU 完成后异步上屏）；打开时提交后等待命令缓冲被调度，再在调用线程上 <c>[drawable present]</c>，
@@ -31,6 +32,9 @@ public sealed class MetalSwapchain : GpuSwapchain
     PixelSize _size;
     IntPtr _drawable;
     MetalTexture? _texture;
+    bool _framebufferOnly;
+    bool _needsFramebufferRead;
+    bool _capturePresentedFrames;
 
     internal MetalSwapchain(MetalDevice device, IntPtr layer, PixelSize size)
     {
@@ -38,7 +42,8 @@ public sealed class MetalSwapchain : GpuSwapchain
         _layer = Retain(layer);
         SendVoid(_layer, Sel("setDevice:"), device.Handle);
         SendVoid(_layer, Sel("setPixelFormat:"), Mtl.PixelFormatBgra8Unorm);
-        SendBool(_layer, Sel("setFramebufferOnly:"), 0);
+        _framebufferOnly = device.Capabilities.SupportsFramebufferFetch;
+        SendBool(_layer, MetalSelectors.SetFramebufferOnly, _framebufferOnly ? (byte)1 : (byte)0);
         // 默认三缓冲（3UL）以消除连续帧在 nextDrawable 上的主线程阻塞；可通过 AWAUI_METAL_MAX_DRAWABLES=2 切回双缓冲
         MaximumDrawableCount = ReadMaximumDrawableCount();
         SendVoid(_layer, Sel("setMaximumDrawableCount:"), MaximumDrawableCount);
@@ -97,7 +102,38 @@ public sealed class MetalSwapchain : GpuSwapchain
     /// 诊断：为 true 时每次呈现前把可绘制纹理复制到回读缓冲（每帧多一次整帧 blit），<see cref="ReadPresentedFrame"/> 读回最近呈现的那一帧。
     /// 用于在无法截屏的环境里自检窗口里实际呈现的像素。
     /// </summary>
-    public bool CapturePresentedFrames { get; set; }
+    public bool CapturePresentedFrames
+    {
+        get => _capturePresentedFrames;
+        set
+        {
+            _capturePresentedFrames = value;
+            SyncFramebufferOnly();
+        }
+    }
+
+    public override void PrepareForFrame(bool needsFramebufferRead)
+    {
+        _needsFramebufferRead = needsFramebufferRead;
+        SyncFramebufferOnly();
+    }
+
+    void SyncFramebufferOnly()
+    {
+        bool desired = _device.Capabilities.SupportsFramebufferFetch
+            && !_needsFramebufferRead
+            && !_capturePresentedFrames;
+        if (desired == _framebufferOnly) return;
+        if (_drawable != IntPtr.Zero)
+        {
+            _texture?.Dispose();
+            _texture = null;
+            ObjC.Release(_drawable);
+            _drawable = IntPtr.Zero;
+        }
+        _framebufferOnly = desired;
+        SendBool(_layer, MetalSelectors.SetFramebufferOnly, desired ? (byte)1 : (byte)0);
+    }
 
     GpuReadback? _capture;
 
@@ -166,7 +202,10 @@ public sealed class MetalSwapchain : GpuSwapchain
         }
         _drawable = drawable;
         int w = (int)SendULong(texture, MetalSelectors.Width), h = (int)SendULong(texture, MetalSelectors.Height);
-        _texture = new MetalTexture(texture, w, h, GpuTextureFormat.Bgra8Unorm, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled, owned: true);
+        var usage = _framebufferOnly
+            ? GpuTextureUsage.RenderTarget
+            : (GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled);
+        _texture = new MetalTexture(texture, w, h, GpuTextureFormat.Bgra8Unorm, usage, owned: true);
         return _texture;
     }
 

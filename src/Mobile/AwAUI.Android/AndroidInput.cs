@@ -30,23 +30,65 @@ internal static class AndroidInput
             return true;
         }
 
+        int pointerCount = e.PointerCount;
+        if (pointerCount <= 0) return false;
+
+        bool isSinglePointerAction = action is AndroidInputMapping.ActionDown
+            or AndroidInputMapping.ActionUp
+            or AndroidInputMapping.ActionPointerDown
+            or AndroidInputMapping.ActionPointerUp;
+
+        long eventTime = e.EventTime;
+
+        if (isSinglePointerAction)
+        {
+            int actionIndex = e.ActionIndex;
+            if (actionIndex >= 0 && actionIndex < pointerCount)
+            {
+                if (AndroidInputMapping.TryCreatePointerEvent(
+                    action,
+                    e.GetPointerId(actionIndex),
+                    e.GetX(actionIndex),
+                    e.GetY(actionIndex),
+                    density,
+                    e.GetPressure(actionIndex),
+                    (int)e.GetToolType(actionIndex),
+                    buttonState,
+                    metaState,
+                    eventTime,
+                    out var pe))
+                {
+                    events.OnPointer(pe);
+                    return true;
+                }
+                return false;
+            }
+        }
+
         if (action == AndroidInputMapping.ActionMove)
         {
+            Span<int> pointerIds = pointerCount <= 16 ? stackalloc int[pointerCount] : new int[pointerCount];
+            Span<int> toolTypes = pointerCount <= 16 ? stackalloc int[pointerCount] : new int[pointerCount];
+            for (int p = 0; p < pointerCount; p++)
+            {
+                pointerIds[p] = e.GetPointerId(p);
+                toolTypes[p] = (int)e.GetToolType(p);
+            }
+
             int history = e.HistorySize;
-            int count = e.PointerCount;
             for (int h = 0; h < history; h++)
             {
                 long histTime = e.GetHistoricalEventTime(h);
-                for (int p = 0; p < count; p++)
+                for (int p = 0; p < pointerCount; p++)
                 {
                     if (AndroidInputMapping.TryCreatePointerEvent(
                         action,
-                        e.GetPointerId(p),
+                        pointerIds[p],
                         e.GetHistoricalX(p, h),
                         e.GetHistoricalY(p, h),
                         density,
                         e.GetHistoricalPressure(p, h),
-                        (int)e.GetToolType(p),
+                        toolTypes[p],
                         buttonState,
                         metaState,
                         histTime,
@@ -56,34 +98,28 @@ internal static class AndroidInput
                     }
                 }
             }
-        }
 
-        int pointerCount = e.PointerCount;
-        int actionIndex = e.ActionIndex;
-        bool isSinglePointerAction = action is AndroidInputMapping.ActionDown
-            or AndroidInputMapping.ActionUp
-            or AndroidInputMapping.ActionPointerDown
-            or AndroidInputMapping.ActionPointerUp;
-
-        if (isSinglePointerAction && actionIndex >= 0 && actionIndex < pointerCount)
-        {
-            if (AndroidInputMapping.TryCreatePointerEvent(
-                action,
-                e.GetPointerId(actionIndex),
-                e.GetX(actionIndex),
-                e.GetY(actionIndex),
-                density,
-                e.GetPressure(actionIndex),
-                (int)e.GetToolType(actionIndex),
-                buttonState,
-                metaState,
-                e.EventTime,
-                out var pe))
+            bool moveDispatched = false;
+            for (int p = 0; p < pointerCount; p++)
             {
-                events.OnPointer(pe);
-                return true;
+                if (AndroidInputMapping.TryCreatePointerEvent(
+                    action,
+                    pointerIds[p],
+                    e.GetX(p),
+                    e.GetY(p),
+                    density,
+                    e.GetPressure(p),
+                    toolTypes[p],
+                    buttonState,
+                    metaState,
+                    eventTime,
+                    out var pe))
+                {
+                    events.OnPointer(pe);
+                    moveDispatched = true;
+                }
             }
-            return false;
+            return moveDispatched;
         }
 
         bool dispatched = false;
@@ -99,7 +135,7 @@ internal static class AndroidInput
                 (int)e.GetToolType(p),
                 buttonState,
                 metaState,
-                e.EventTime,
+                eventTime,
                 out var pe))
             {
                 events.OnPointer(pe);
@@ -114,9 +150,11 @@ internal static class AndroidInput
         var events = window.Events;
         if (events is null) return false;
 
-        var physical = AndroidInputMapping.MapKeyCode((int)e.KeyCode);
-        var modifiers = AndroidInputMapping.MapMetaState((int)e.MetaState);
-        int unicode = e.GetUnicodeChar(e.MetaState);
+        int keyCode = (int)e.KeyCode;
+        var metaState = e.MetaState;
+        var physical = AndroidInputMapping.MapKeyCode(keyCode);
+        var modifiers = AndroidInputMapping.MapMetaState((int)metaState);
+        int unicode = e.GetUnicodeChar(metaState);
         string? logical = unicode > 0 ? char.ConvertFromUtf32(unicode) : null;
 
         var raw = new RawKeyEvent(
@@ -124,13 +162,13 @@ internal static class AndroidInput
             physical,
             modifiers,
             isRepeat: e.RepeatCount > 0,
-            nativeCode: (int)e.KeyCode,
+            nativeCode: keyCode,
             TimeSpan.FromMilliseconds(e.EventTime),
             logical);
         events.OnKey(raw);
 
-        if (isDown && unicode > 0 && window.TextInput?.Client is null && (modifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) == 0)
-            events.OnTextInput(char.ConvertFromUtf32(unicode));
+        if (isDown && logical is not null && window.TextInput?.Client is null && (modifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) == 0)
+            events.OnTextInput(logical);
 
         return physical != PhysicalKey.Unknown || unicode > 0;
     }

@@ -1,5 +1,8 @@
 using System;
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using AwAUI.Graphics;
@@ -45,10 +48,17 @@ public sealed class GlesDevice : GpuDevice
     /// <summary>同时在 GPU 上执行的命令列表上限；超出时 <see cref="BeginCommands"/> 等待最早的一个完成。</summary>
     internal const int MaxFramesInFlight = 3;
 
-    /// <summary>quad 管线 Uniforms UBO 的大小（<see cref="GpuRenderPass.SetUniforms"/> 的上限是 4 KB）。</summary>
+    /// <summary>quad 管线单次 Uniforms 的上限（<see cref="GpuRenderPass.SetUniforms"/> 的上限是 4 KB）。</summary>
     internal const int UniformBufferSize = 4096;
 
+    /// <summary>UBO 环形缓冲默认容量（64 KB = 256 个 256B 槽位，避免同帧多次 SetUniforms 触发驱动隐式同步停顿）。</summary>
+    internal const int DefaultUniformBufferRingSize = 65536;
+
     internal const uint GlInvalidIndex = 0xFFFFFFFF;
+
+    const uint ProgramBinaryCacheMagic = 0x41574742u; // 'AWGB'
+    const uint ProgramBinaryCacheVersion = 1u;
+    const int MaxProgramBinaryBytes = 16 * 1024 * 1024;
 
     readonly EglApi _egl;
     readonly GlesApi _gl;
@@ -56,6 +66,7 @@ public sealed class GlesDevice : GpuDevice
     readonly IntPtr _config;
     readonly IntPtr _context;
     readonly IntPtr _offscreenSurface;
+    IntPtr _currentEglSurface;
     readonly Queue<GlesSubmission> _inFlight = new();
     readonly string _name;
     readonly string _glVendor;
@@ -63,10 +74,20 @@ public sealed class GlesDevice : GpuDevice
     readonly bool _supportsDmaBufImport;
     readonly bool _supportsDmaBufModifiers;
     readonly bool _supportsHardwareBufferImport;
+    readonly bool _supportsFramebufferFetchExt;
+    readonly bool _supportsFramebufferFetchArm;
     readonly GpuDeviceInteropInfo _interopInfo;
+    string? _programBinaryCacheDir;
     int _program;
+    int _quadFastProgram;
+    int _quadFilterProgram;
+    int _quadGlassProgram;
+    int _framebufferFetchProgram;
     int _perspectiveProgram;
     int _uniformBuffer;
+    int _uniformBufferAlignment = 256;
+    int _uniformBufferCapacity = UniformBufferSize;
+    int _uniformBufferOffset;
     int _samplerNearest;
     int _samplerLinear;
     int _clipPlaceholderTexture;
@@ -82,17 +103,17 @@ public sealed class GlesDevice : GpuDevice
         _config = config;
         _context = context;
         _offscreenSurface = offscreenSurface;
+        _currentEglSurface = offscreenSurface;
         _name = gl.GetStringValue(GL_RENDERER) ?? "OpenGL ES";
         _glVendor = gl.GetStringValue(GL_VENDOR) ?? string.Empty;
         _glVersion = gl.GetStringValue(GL_VERSION) ?? string.Empty;
-        Capabilities = new GpuCapabilities(
-            QueryMaxTextureSize(),
-            supportsGpuTimestamps: false,
-            supportsPerspectiveQuad: true);
         string glExtensions = gl.GetStringValue(GL_EXTENSIONS) ?? string.Empty;
         string eglExtensions = egl.QueryExtensions(display);
         SupportsBgraUpload = glExtensions.Contains("GL_EXT_texture_format_BGRA8888")
                              || glExtensions.Contains("GL_NV_texture_format_BGRA8888");
+        // 严格按空格边界匹配相干的 Framebuffer Fetch 扩展（避免误匹配 GL_EXT_shader_framebuffer_fetch_non_coherent）
+        _supportsFramebufferFetchExt = HasExtensionToken(glExtensions, "GL_EXT_shader_framebuffer_fetch");
+        _supportsFramebufferFetchArm = !_supportsFramebufferFetchExt && HasExtensionToken(glExtensions, "GL_ARM_shader_framebuffer_fetch");
         bool hasEglImageTarget = gl.HasEglImageTargetTexture2DOes
                                  && (glExtensions.Contains("GL_OES_EGL_image") || glExtensions.Contains("GL_OES_EGL_image_external"));
         bool hasEglImageBase = egl.CreateImageKhr is not null
@@ -110,6 +131,29 @@ public sealed class GlesDevice : GpuDevice
             ReleaseGlObjects();
             throw;
         }
+        Capabilities = new GpuCapabilities(
+            QueryMaxTextureSize(),
+            supportsGpuTimestamps: false,
+            supportsFramebufferFetch: _framebufferFetchProgram != 0,
+            supportsSpecializedPipelines: true,
+            supportsPerspectiveQuad: true);
+    }
+
+    static bool HasExtensionToken(string extensions, string token)
+    {
+        if (string.IsNullOrEmpty(extensions)) return false;
+        int start = 0;
+        while (start < extensions.Length)
+        {
+            int idx = extensions.IndexOf(token, start, StringComparison.Ordinal);
+            if (idx < 0) return false;
+            bool leftOk = idx == 0 || extensions[idx - 1] == ' ';
+            int end = idx + token.Length;
+            bool rightOk = end == extensions.Length || extensions[end] == ' ';
+            if (leftOk && rightOk) return true;
+            start = idx + 1;
+        }
+        return false;
     }
 
     // ------------------------------------------------------------------ 探测与创建
@@ -327,28 +371,42 @@ public sealed class GlesDevice : GpuDevice
         if (major != 0 && major < 3)
             throw new PlatformNotSupportedException($"OpenGL ES {major}.x is not supported; AwAUI requires OpenGL ES 3.0.");
 
-        _program = LinkProgram(GlesShaders.VertexSource, GlesShaders.FragmentSource);
-        _gl.UseProgram(_program);
-        // 采样器单元：0..3 与 Metal 的纹理槽位一一对应，4 是裁剪形状数组。
-        SetSamplerUniform(_program, "coverageTex", GpuQuadUniforms.CoverageTextureSlot);
-        SetSamplerUniform(_program, "lutTex", GpuQuadUniforms.GradientTextureSlot);
-        SetSamplerUniform(_program, "clipTex", GpuQuadUniforms.ClipTextureSlot);
-        SetSamplerUniform(_program, "dstTex", GpuQuadUniforms.DstTextureSlot);
-        SetSamplerUniform(_program, "clipShapesTex", 4);
-        BindQuadUniformsBlock(_program);
+        if (_gl.HasProgramBinary)
+        {
+            _gl.GetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, out int binaryFormats);
+            if (binaryFormats > 0)
+                _programBinaryCacheDir = ResolveProgramBinaryCacheDirectory();
+        }
 
-        _perspectiveProgram = LinkProgram(GlesShaders.PerspectiveVertexSource, GlesShaders.PerspectiveFragmentSource);
-        _gl.UseProgram(_perspectiveProgram);
-        SetSamplerUniform(_perspectiveProgram, "coverageTex", GpuQuadUniforms.CoverageTextureSlot);
-        SetSamplerUniform(_perspectiveProgram, "clipTex", GpuQuadUniforms.ClipTextureSlot);
-        SetSamplerUniform(_perspectiveProgram, "dstTex", GpuQuadUniforms.DstTextureSlot);
-        SetSamplerUniform(_perspectiveProgram, "clipShapesTex", 4);
-        BindQuadUniformsBlock(_perspectiveProgram);
-        _gl.UseProgram(_program);
+        // 仅在启动时预编译最轻量的 QuadFast（常规 UI 覆盖 >95% 绘制，且可验证驱动 GLSL 编译链路正常）；
+        // 通用 Quad / QuadFilter / QuadGlass / PerspectiveQuad 按需惰性编译，配合程序二进制磁盘缓存大幅缩短移动端冷启动时间。
+        _quadFastProgram = CreateProgramForKind(GpuPipelineKind.QuadFast);
+
+        // 若驱动声明相干的 Framebuffer Fetch 扩展则尝试编译 FBF 管线；编译失败时优雅回退到 DstCopy，绝不影响设备启动。
+        if (_supportsFramebufferFetchExt || _supportsFramebufferFetchArm)
+        {
+            try
+            {
+                _framebufferFetchProgram = CreateProgramForKind(GpuPipelineKind.QuadFramebufferFetch);
+            }
+            catch
+            {
+                _framebufferFetchProgram = 0;
+                _gl.GetError();
+            }
+        }
+        _gl.UseProgram(_quadFastProgram);
+
+        _gl.GetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, out int uboAlign);
+        _uniformBufferAlignment = Math.Max(uboAlign > 0 ? NextPowerOfTwo(uboAlign) : 256, 256);
+        _uniformBufferCapacity = _gl.HasBindBufferRange
+            ? Math.Max(DefaultUniformBufferRingSize, _uniformBufferAlignment * 256)
+            : UniformBufferSize;
+        _uniformBufferOffset = 0;
 
         _gl.GenBuffers(1, out _uniformBuffer);
         _gl.BindBuffer(GL_UNIFORM_BUFFER, _uniformBuffer);
-        unsafe { _gl.BufferData(GL_UNIFORM_BUFFER, (IntPtr)UniformBufferSize, IntPtr.Zero, GL_STREAM_DRAW); }
+        unsafe { _gl.BufferData(GL_UNIFORM_BUFFER, (IntPtr)_uniformBufferCapacity, IntPtr.Zero, GL_STREAM_DRAW); }
         _gl.BindBufferBase(GL_UNIFORM_BUFFER, 0, _uniformBuffer);
 
         _samplerNearest = CreateSampler(GL_NEAREST);
@@ -357,8 +415,95 @@ public sealed class GlesDevice : GpuDevice
         CheckGl("device initialization");
     }
 
+    static int NextPowerOfTwo(int value)
+    {
+        if (value <= 1) return 1;
+        value--;
+        value |= value >> 1;
+        value |= value >> 2;
+        value |= value >> 4;
+        value |= value >> 8;
+        value |= value >> 16;
+        return value + 1;
+    }
+
+    internal int GetOrCreateProgram(GpuPipelineKind kind, out bool changedCurrentProgram)
+    {
+        changedCurrentProgram = false;
+        switch (kind)
+        {
+            case GpuPipelineKind.QuadFast:
+                if (_quadFastProgram != 0) return _quadFastProgram;
+                _quadFastProgram = CreateProgramForKind(GpuPipelineKind.QuadFast);
+                changedCurrentProgram = true;
+                return _quadFastProgram;
+            case GpuPipelineKind.Quad:
+                if (_program != 0) return _program;
+                _program = CreateProgramForKind(GpuPipelineKind.Quad);
+                changedCurrentProgram = true;
+                return _program;
+            case GpuPipelineKind.QuadFilter:
+                if (_quadFilterProgram != 0) return _quadFilterProgram;
+                _quadFilterProgram = CreateProgramForKind(GpuPipelineKind.QuadFilter);
+                changedCurrentProgram = true;
+                return _quadFilterProgram;
+            case GpuPipelineKind.QuadGlass:
+                if (_quadGlassProgram != 0) return _quadGlassProgram;
+                _quadGlassProgram = CreateProgramForKind(GpuPipelineKind.QuadGlass);
+                changedCurrentProgram = true;
+                return _quadGlassProgram;
+            case GpuPipelineKind.QuadFramebufferFetch:
+                if (_framebufferFetchProgram != 0) return _framebufferFetchProgram;
+                if (_program == 0)
+                {
+                    _program = CreateProgramForKind(GpuPipelineKind.Quad);
+                    changedCurrentProgram = true;
+                }
+                return _program;
+            case GpuPipelineKind.PerspectiveQuad:
+                if (_perspectiveProgram != 0) return _perspectiveProgram;
+                _perspectiveProgram = CreateProgramForKind(GpuPipelineKind.PerspectiveQuad);
+                changedCurrentProgram = true;
+                return _perspectiveProgram;
+            default:
+                throw new NotSupportedException($"The GLES backend does not implement the {kind} pipeline.");
+        }
+    }
+
+    int CreateProgramForKind(GpuPipelineKind kind)
+    {
+        string vertexSource;
+        string fragmentSource;
+        if (kind == GpuPipelineKind.QuadFramebufferFetch)
+        {
+            vertexSource = GlesShaders.VertexSource;
+            fragmentSource = GlesShaders.BuildFramebufferFetchFragmentSource(useArmExtension: _supportsFramebufferFetchArm);
+        }
+        else if (!GlesShaders.TryGet(kind, out vertexSource, out fragmentSource))
+        {
+            throw new NotSupportedException($"The GLES backend does not implement the {kind} pipeline.");
+        }
+
+        int program = LinkProgram(vertexSource, fragmentSource);
+        _gl.UseProgram(program);
+        // 采样器单元：0..3 与 Metal 的纹理槽位一一对应，4 是裁剪形状数组。
+        SetSamplerUniform(program, "coverageTex", GpuQuadUniforms.CoverageTextureSlot);
+        SetSamplerUniform(program, "lutTex", GpuQuadUniforms.GradientTextureSlot);
+        SetSamplerUniform(program, "clipTex", GpuQuadUniforms.ClipTextureSlot);
+        SetSamplerUniform(program, "dstTex", GpuQuadUniforms.DstTextureSlot);
+        SetSamplerUniform(program, "clipShapesTex", 4);
+        BindQuadUniformsBlock(program);
+        return program;
+    }
+
     int LinkProgram(string vertexSource, string fragmentSource)
     {
+        string? cachePath = _programBinaryCacheDir is not null
+            ? Path.Combine(_programBinaryCacheDir, ComputeProgramCacheKey(vertexSource, fragmentSource) + ".bin")
+            : null;
+        if (cachePath is not null && TryLoadProgramBinary(cachePath, out int cachedProgram))
+            return cachedProgram;
+
         int vertex = CompileShader(GL_VERTEX_SHADER, vertexSource);
         int fragment = -1;
         int program = 0;
@@ -369,6 +514,8 @@ public sealed class GlesDevice : GpuDevice
             if (program == 0) throw new GpuException("glCreateProgram failed.");
             _gl.AttachShader(program, vertex);
             _gl.AttachShader(program, fragment);
+            if (cachePath is not null)
+                _gl.ProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, 1);
             _gl.LinkProgram(program);
             _gl.GetProgramiv(program, GL_LINK_STATUS, out int linked);
             if (linked == 0)
@@ -377,6 +524,8 @@ public sealed class GlesDevice : GpuDevice
                 _gl.DeleteProgram(program);
                 throw new GpuException("GLSL link failed: " + log);
             }
+            if (cachePath is not null)
+                TrySaveProgramBinary(program, cachePath);
             return program;
         }
         finally
@@ -384,6 +533,156 @@ public sealed class GlesDevice : GpuDevice
             _gl.DeleteShader(vertex);
             if (fragment != -1) _gl.DeleteShader(fragment);
         }
+    }
+
+    static string? ResolveProgramBinaryCacheDirectory()
+    {
+        try
+        {
+            string baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrEmpty(baseDir))
+                baseDir = Path.GetTempPath();
+            if (string.IsNullOrEmpty(baseDir)) return null;
+            return Path.Combine(baseDir, "AwAUI", "gles-shader-cache");
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    string ComputeProgramCacheKey(string vertexSource, string fragmentSource)
+    {
+        // 双 64 位 FNV-1a（128 位指纹）覆盖驱动厂商/渲染器/版本及完整着色器源码，驱动升级或源码变更时自动失效。
+        ulong h1 = 14695981039346656037UL;
+        ulong h2 = 0x6C62272E07BB0142UL;
+        HashString(ref h1, ref h2, _glVendor);
+        HashString(ref h1, ref h2, _name);
+        HashString(ref h1, ref h2, _glVersion);
+        HashString(ref h1, ref h2, vertexSource);
+        HashString(ref h1, ref h2, fragmentSource);
+        return h1.ToString("x16", System.Globalization.CultureInfo.InvariantCulture)
+             + h2.ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    static void HashString(ref ulong h1, ref ulong h2, string value)
+    {
+        const ulong prime1 = 1099511628211UL;
+        const ulong prime2 = 0x100000001B3UL;
+        for (int i = 0; i < value.Length; i++)
+        {
+            uint ch = value[i];
+            h1 ^= ch;
+            h1 *= prime1;
+            h2 ^= ch ^ 0x9E3779B9u;
+            h2 *= prime2;
+        }
+        h1 ^= 0xFFu;
+        h1 *= prime1;
+        h2 ^= 0x5Au;
+        h2 *= prime2;
+    }
+
+    bool TryLoadProgramBinary(string cachePath, out int program)
+    {
+        program = 0;
+        byte[] fileBytes;
+        try
+        {
+            if (!File.Exists(cachePath)) return false;
+            var info = new FileInfo(cachePath);
+            if (info.Length < 16 || info.Length > MaxProgramBinaryBytes + 16) return false;
+            fileBytes = File.ReadAllBytes(cachePath);
+        }
+        catch
+        {
+            return false;
+        }
+
+        if (fileBytes.Length < 16) return false;
+        uint magic = BinaryPrimitives.ReadUInt32LittleEndian(fileBytes.AsSpan(0, 4));
+        uint version = BinaryPrimitives.ReadUInt32LittleEndian(fileBytes.AsSpan(4, 4));
+        uint binaryFormat = BinaryPrimitives.ReadUInt32LittleEndian(fileBytes.AsSpan(8, 4));
+        int binaryLength = BinaryPrimitives.ReadInt32LittleEndian(fileBytes.AsSpan(12, 4));
+        if (magic != ProgramBinaryCacheMagic || version != ProgramBinaryCacheVersion
+            || binaryLength <= 0 || binaryLength != fileBytes.Length - 16)
+        {
+            TryDeleteFile(cachePath);
+            return false;
+        }
+
+        int candidate = _gl.CreateProgram();
+        if (candidate == 0) return false;
+        _gl.GetError(); // 清掉先前无关错误
+        fixed (byte* p = fileBytes)
+            unsafe { _gl.ProgramBinary(candidate, binaryFormat, (IntPtr)(p + 16), binaryLength); }
+
+        uint err = _gl.GetError();
+        _gl.GetProgramiv(candidate, GL_LINK_STATUS, out int linked);
+        if (err == GL_NO_ERROR && linked != 0)
+        {
+            program = candidate;
+            return true;
+        }
+
+        _gl.DeleteProgram(candidate);
+        _gl.GetError();
+        TryDeleteFile(cachePath);
+        return false;
+    }
+
+    void TrySaveProgramBinary(int program, string cachePath)
+    {
+        try
+        {
+            _gl.GetProgramiv(program, GL_PROGRAM_BINARY_LENGTH, out int binLen);
+            if (binLen <= 0 || binLen > MaxProgramBinaryBytes) return;
+
+            byte[] buf = ArrayPool<byte>.Shared.Rent(16 + binLen);
+            try
+            {
+                int actualLen;
+                uint binFormat;
+                fixed (byte* p = buf)
+                    unsafe { _gl.GetProgramBinary(program, binLen, out actualLen, out binFormat, (IntPtr)(p + 16)); }
+                uint err = _gl.GetError();
+                if (err != GL_NO_ERROR || actualLen <= 0 || actualLen > binLen) return;
+
+                BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0, 4), ProgramBinaryCacheMagic);
+                BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(4, 4), ProgramBinaryCacheVersion);
+                BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(8, 4), binFormat);
+                BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(12, 4), actualLen);
+
+                string? dir = Path.GetDirectoryName(cachePath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                string tmpPath = cachePath + ".tmp." + Guid.NewGuid().ToString("N");
+                try
+                {
+                    using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                        fs.Write(buf, 0, 16 + actualLen);
+                    if (File.Exists(cachePath)) File.Delete(cachePath);
+                    File.Move(tmpPath, cachePath);
+                }
+                catch
+                {
+                    TryDeleteFile(tmpPath);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buf);
+            }
+        }
+        catch
+        {
+            _gl.GetError();
+        }
+    }
+
+    static void TryDeleteFile(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); }
+        catch { /* 缓存清理失败忽略 */ }
     }
 
     void BindQuadUniformsBlock(int program)
@@ -503,13 +802,29 @@ public sealed class GlesDevice : GpuDevice
     /// <summary>创建上下文时使用的 EGL config（窗口交换链必须使用同一个，否则呈现时 <c>eglMakeCurrent</c> 报 BAD_MATCH）。</summary>
     internal IntPtr Config => _config;
     internal IntPtr Context => _context;
-    internal int Program => _program;
-    internal int PerspectiveProgram => _perspectiveProgram;
+    internal int Program => GetOrCreateProgram(GpuPipelineKind.Quad, out _);
+    internal int PerspectiveProgram => GetOrCreateProgram(GpuPipelineKind.PerspectiveQuad, out _);
     internal int UniformBuffer => _uniformBuffer;
+    internal int UniformBufferAlignment => _uniformBufferAlignment;
+    internal int UniformBufferCapacity => _uniformBufferCapacity;
     internal int ClipPlaceholderTexture => _clipPlaceholderTexture;
     internal bool Disposed => _disposed;
     internal int Sampler(GpuSamplerFilter filter) =>
         filter == GpuSamplerFilter.Linear ? _samplerLinear : _samplerNearest;
+
+    internal int AdvanceUniformRing(int alignedSize, out bool needsOrphan)
+    {
+        if (_uniformBufferOffset + alignedSize > _uniformBufferCapacity)
+        {
+            needsOrphan = true;
+            _uniformBufferOffset = alignedSize;
+            return 0;
+        }
+        needsOrphan = false;
+        int offset = _uniformBufferOffset;
+        _uniformBufferOffset = offset + alignedSize;
+        return offset;
+    }
 
     public override GpuDeviceInteropInfo? GetInteropInfo()
     {
@@ -731,6 +1046,21 @@ public sealed class GlesDevice : GpuDevice
         while (_inFlight.Count > 0) _inFlight.Dequeue().Finish();
     }
 
+    public override void TrimMemory(bool aggressive = false)
+    {
+        if (_disposed || _lost) return;
+        if (aggressive)
+        {
+            WaitIdle();
+            if (_reusableCommandList is { IsDone: true } reusable)
+                reusable.TrimStagingBuffer();
+        }
+        else
+        {
+            Recycle(block: false);
+        }
+    }
+
     internal void Track(GlesSubmission submission) => _inFlight.Enqueue(submission);
 
     void Recycle(bool block)
@@ -751,20 +1081,33 @@ public sealed class GlesDevice : GpuDevice
 
     // ------------------------------------------------------------------ 上下文切换（呈现）
 
-    /// <summary>临时把窗口表面设为当前 draw / read 表面（呈现用）。</summary>
+    /// <summary>把窗口表面设为当前 draw / read 表面；已是当前表面时零开销直接返回。</summary>
     internal void MakeWindowCurrent(IntPtr eglSurface)
     {
+        if (_currentEglSurface == eglSurface) return;
         if (_egl.MakeCurrent(_display, eglSurface, eglSurface, _context) == 0)
         {
             int error = _egl.GetError();
             if (error == EglConstants.EGL_CONTEXT_LOST) MarkLost();
             throw new GpuException($"eglMakeCurrent(window) failed (0x{error:X4}).");
         }
+        _currentEglSurface = eglSurface;
     }
 
-    /// <summary>切回设备的离屏表面（surfaceless 或 pbuffer）。</summary>
-    internal void RestoreOffscreen() =>
-        _egl.MakeCurrent(_display, _offscreenSurface, _offscreenSurface, _context);
+    /// <summary>切回设备的离屏表面（surfaceless 或 pbuffer）；已在离屏表面时直接返回。</summary>
+    internal void RestoreOffscreen()
+    {
+        if (_currentEglSurface == _offscreenSurface) return;
+        if (_egl.MakeCurrent(_display, _offscreenSurface, _offscreenSurface, _context) != 0)
+            _currentEglSurface = _offscreenSurface;
+    }
+
+    /// <summary>销毁窗口表面前，若该表面仍是当前绑定表面，先安全切回离屏表面。</summary>
+    internal void DetachSurfaceIfCurrent(IntPtr eglSurface)
+    {
+        if (eglSurface != IntPtr.Zero && _currentEglSurface == eglSurface)
+            RestoreOffscreen();
+    }
 
     /// <summary>呈现窗口表面（eglSwapBuffers）；上下文丢失时触发 <see cref="GpuDevice.DeviceLost"/>。</summary>
     internal void SwapBuffers(IntPtr eglSurface)
@@ -847,6 +1190,10 @@ public sealed class GlesDevice : GpuDevice
             _reusableCommandList = null;
         }
         if (_program != 0) { _gl.DeleteProgram(_program); _program = 0; }
+        if (_quadFastProgram != 0) { _gl.DeleteProgram(_quadFastProgram); _quadFastProgram = 0; }
+        if (_quadFilterProgram != 0) { _gl.DeleteProgram(_quadFilterProgram); _quadFilterProgram = 0; }
+        if (_quadGlassProgram != 0) { _gl.DeleteProgram(_quadGlassProgram); _quadGlassProgram = 0; }
+        if (_framebufferFetchProgram != 0) { _gl.DeleteProgram(_framebufferFetchProgram); _framebufferFetchProgram = 0; }
         if (_perspectiveProgram != 0) { _gl.DeleteProgram(_perspectiveProgram); _perspectiveProgram = 0; }
         if (_uniformBuffer != 0) { int b = _uniformBuffer; _gl.DeleteBuffers(1, ref b); _uniformBuffer = 0; }
         if (_samplerNearest != 0) { int s = _samplerNearest; _gl.DeleteSamplers(1, ref s); _samplerNearest = 0; }
@@ -861,6 +1208,7 @@ public sealed class GlesDevice : GpuDevice
         _disposed = true;
         ReleaseGlObjects();
         _egl.MakeCurrent(_display, EglConstants.EGL_NO_SURFACE, EglConstants.EGL_NO_SURFACE, EglConstants.EGL_NO_CONTEXT);
+        _currentEglSurface = IntPtr.Zero;
         if (_offscreenSurface != IntPtr.Zero) _egl.DestroySurface(_display, _offscreenSurface);
         _egl.DestroyContext(_display, _context);
         _egl.Terminate(_display);

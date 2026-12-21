@@ -1471,6 +1471,16 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     {
         if (state == AppLifecycle.Background || state == AppLifecycle.Inactive)
             Root.Input.TextInputMethod?.ResetComposition();
+        if (state == AppLifecycle.Background)
+        {
+            // 进入后台时回收空闲 GPU/CPU 临时缓冲并等待在途命令完成（避免 iOS 后台 GPU 提交被终止），
+            // 但保留核心字形图集与图片纹理以便切回前台秒出首帧；后台状态不再申请新帧。
+            _backend.TrimMemory(aggressive: false);
+            LifecycleChanged?.Invoke(state);
+            return;
+        }
+        if (state == AppLifecycle.Foreground)
+            _needsPresent = true;
         LifecycleChanged?.Invoke(state);
         RequestFrame();
     }
@@ -1530,9 +1540,10 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     void IWindowMemoryPressureEvents.OnMemoryPressure()
     {
-        // 系统内存压力（移动端）：丢弃可重建的设备缓存（图集、字形位图、离屏图层），
-        // 下一次呈现时按需重建；保留窗口内容与布局。
+        // 系统内存压力（移动端）：同时回收 GPU 设备缓存、文本引擎缓存与 32 MiB CPU 解码图片保留池，
+        // 降低 iOS Jetsam / Android LMK 杀进程风险；保留窗口内容与布局，下一次呈现时按需重建。
         _backend.InvalidateDeviceResources();
+        TrimMemory(aggressive: true);
         _needsPresent = true;
     }
 

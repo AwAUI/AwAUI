@@ -15,10 +15,24 @@ namespace AwAUI.iOS;
 /// </summary>
 public sealed class IosAccessibilityBridge : AccessibilityBridge
 {
+    [Flags]
+    enum CustomActionFlags : byte
+    {
+        None = 0,
+        Expand = 1 << 0,
+        Collapse = 1 << 1,
+        ScrollIntoView = 1 << 2,
+    }
+
     readonly UIView _container;
-    readonly List<UIAccessibilityElement> _elements = new();
+    List<UIAccessibilityElement> _elements = new();
+    List<UIAccessibilityElement> _nextElements = new();
+    readonly Dictionary<string, AwAUIAccessibilityElement> _elementsById = new(StringComparer.Ordinal);
+    readonly HashSet<string> _seenIds = new(StringComparer.Ordinal);
+    readonly List<string> _staleIds = new();
     readonly Dictionary<string, string> _lastLiveAnnouncements = new(StringComparer.Ordinal);
     long _lastVersion = -1;
+    bool _hasSetElements;
 
     public IosAccessibilityBridge(UIView container)
     {
@@ -32,32 +46,71 @@ public sealed class IosAccessibilityBridge : AccessibilityBridge
         if (snapshot is null) throw new ArgumentNullException(nameof(snapshot));
         bool versionChanged = snapshot.Version != _lastVersion;
         _lastVersion = snapshot.Version;
-        _elements.Clear();
+        _nextElements.Clear();
+        _seenIds.Clear();
 
         for (int i = 0; i < snapshot.Nodes.Count; i++)
         {
             var node = snapshot.Nodes[i];
-            var el = new AwAUIAccessibilityElement(_container, this, node)
+            AwAUIAccessibilityElement el;
+            if (_seenIds.Add(node.Id))
             {
-                AccessibilityLabel = node.Name ?? node.Description,
-                AccessibilityHint = !string.IsNullOrEmpty(node.Name) ? node.Description : null,
-                AccessibilityValue = FormatValue(node),
-                AccessibilityIdentifier = node.Id,
-                AccessibilityFrameInContainerSpace = new CGRect(node.Bounds.X, node.Bounds.Y, node.Bounds.Width, node.Bounds.Height),
-                AccessibilityTraits = (ulong)MapTraits(node),
-                IsAccessibilityElement = true,
-            };
+                if (!_elementsById.TryGetValue(node.Id, out el!))
+                {
+                    el = new AwAUIAccessibilityElement(_container, this, node.Id);
+                    _elementsById[node.Id] = el;
+                }
+            }
+            else
+            {
+                el = new AwAUIAccessibilityElement(_container, this, node.Id);
+            }
 
-            var customActions = BuildCustomActions(node);
-            if (customActions.Length > 0)
-                el.AccessibilityCustomActions = customActions;
-
-            _elements.Add(el);
+            el.UpdateFrom(node, this);
+            _nextElements.Add(el);
             CheckLiveRegionAnnouncement(node);
         }
 
-        if (_container is IUIAccessibilityContainer container)
-            container.SetAccessibilityElements(NSArray.FromNSObjects(_elements.ToArray()));
+        bool structureChanged = !_hasSetElements || _nextElements.Count != _elements.Count;
+        if (!structureChanged)
+        {
+            for (int i = 0; i < _nextElements.Count; i++)
+            {
+                if (!ReferenceEquals(_nextElements[i], _elements[i]))
+                {
+                    structureChanged = true;
+                    break;
+                }
+            }
+        }
+
+        (_elements, _nextElements) = (_nextElements, _elements);
+        _nextElements.Clear();
+
+        if (structureChanged)
+        {
+            _hasSetElements = true;
+            if (_container is IUIAccessibilityContainer container)
+                container.SetAccessibilityElements(NSArray.FromNSObjects(_elements.ToArray()));
+        }
+
+        if (_elementsById.Count > _seenIds.Count)
+        {
+            _staleIds.Clear();
+            foreach (var id in _elementsById.Keys)
+            {
+                if (!_seenIds.Contains(id))
+                    _staleIds.Add(id);
+            }
+            for (int i = 0; i < _staleIds.Count; i++)
+            {
+                string staleId = _staleIds[i];
+                if (_elementsById.Remove(staleId, out var removed))
+                    removed.Dispose();
+                _lastLiveAnnouncements.Remove(staleId);
+            }
+            _staleIds.Clear();
+        }
 
         if (versionChanged && UIAccessibility.IsVoiceOverRunning)
             UIAccessibility.PostNotification(UIAccessibilityPostNotification.LayoutChanged, _container);
@@ -80,24 +133,28 @@ public sealed class IosAccessibilityBridge : AccessibilityBridge
             UIAccessibility.PostNotification(UIAccessibilityPostNotification.Announcement, new NSString(announcement));
     }
 
-    UIAccessibilityCustomAction[] BuildCustomActions(AccessibilityNodeSnapshot node)
+    static CustomActionFlags ComputeCustomActionFlags(AccessibilityNodeSnapshot node)
     {
-        var list = new List<UIAccessibilityCustomAction>();
+        var flags = CustomActionFlags.None;
         if (MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.Expand))
-        {
-            string id = node.Id;
-            list.Add(new UIAccessibilityCustomAction("Expand", (UIAccessibilityCustomActionHandler)(_ => RaiseAction(id, AccessibilityActionKind.Expand))));
-        }
+            flags |= CustomActionFlags.Expand;
         if (MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.Collapse))
-        {
-            string id = node.Id;
-            list.Add(new UIAccessibilityCustomAction("Collapse", (UIAccessibilityCustomActionHandler)(_ => RaiseAction(id, AccessibilityActionKind.Collapse))));
-        }
+            flags |= CustomActionFlags.Collapse;
         if (MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.ScrollIntoView))
-        {
-            string id = node.Id;
-            list.Add(new UIAccessibilityCustomAction("Scroll into view", (UIAccessibilityCustomActionHandler)(_ => RaiseAction(id, AccessibilityActionKind.ScrollIntoView))));
-        }
+            flags |= CustomActionFlags.ScrollIntoView;
+        return flags;
+    }
+
+    UIAccessibilityCustomAction[] BuildCustomActions(string nodeId, CustomActionFlags flags)
+    {
+        if (flags == CustomActionFlags.None) return Array.Empty<UIAccessibilityCustomAction>();
+        var list = new List<UIAccessibilityCustomAction>(3);
+        if ((flags & CustomActionFlags.Expand) != 0)
+            list.Add(new UIAccessibilityCustomAction("Expand", (UIAccessibilityCustomActionHandler)(_ => RaiseAction(nodeId, AccessibilityActionKind.Expand))));
+        if ((flags & CustomActionFlags.Collapse) != 0)
+            list.Add(new UIAccessibilityCustomAction("Collapse", (UIAccessibilityCustomActionHandler)(_ => RaiseAction(nodeId, AccessibilityActionKind.Collapse))));
+        if ((flags & CustomActionFlags.ScrollIntoView) != 0)
+            list.Add(new UIAccessibilityCustomAction("Scroll into view", (UIAccessibilityCustomActionHandler)(_ => RaiseAction(nodeId, AccessibilityActionKind.ScrollIntoView))));
         return list.ToArray();
     }
 
@@ -185,15 +242,91 @@ public sealed class IosAccessibilityBridge : AccessibilityBridge
     {
         readonly IosAccessibilityBridge _bridge;
         readonly string _nodeId;
-        readonly bool _preferToggle;
+        bool _preferToggle;
+        bool _initialized;
+        string? _lastLabel;
+        string? _lastHint;
+        string? _lastValue;
+        CGRect _lastFrame;
+        ulong _lastTraits;
+        CustomActionFlags _lastCustomActions;
 
-        public AwAUIAccessibilityElement(UIView container, IosAccessibilityBridge bridge, AccessibilityNodeSnapshot node)
+        public AwAUIAccessibilityElement(UIView container, IosAccessibilityBridge bridge, string nodeId)
             : base(container)
         {
             _bridge = bridge;
-            _nodeId = node.Id;
+            _nodeId = nodeId;
+        }
+
+        public void UpdateFrom(AccessibilityNodeSnapshot node, IosAccessibilityBridge bridge)
+        {
             _preferToggle = MobileAccessibilityMapping.IsCheckable(node)
                 && MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.Toggle);
+
+            string? label = node.Name ?? node.Description;
+            string? hint = !string.IsNullOrEmpty(node.Name) ? node.Description : null;
+            string? value = FormatValue(node);
+            var frame = new CGRect(node.Bounds.X, node.Bounds.Y, node.Bounds.Width, node.Bounds.Height);
+            ulong traits = (ulong)MapTraits(node);
+            CustomActionFlags actionFlags = ComputeCustomActionFlags(node);
+
+            if (!_initialized)
+            {
+                _initialized = true;
+                AccessibilityIdentifier = _nodeId;
+                IsAccessibilityElement = true;
+
+                _lastLabel = label;
+                AccessibilityLabel = label;
+
+                _lastHint = hint;
+                AccessibilityHint = hint;
+
+                _lastValue = value;
+                AccessibilityValue = value;
+
+                _lastFrame = frame;
+                AccessibilityFrameInContainerSpace = frame;
+
+                _lastTraits = traits;
+                AccessibilityTraits = traits;
+
+                _lastCustomActions = actionFlags;
+                if (actionFlags != CustomActionFlags.None)
+                    AccessibilityCustomActions = bridge.BuildCustomActions(_nodeId, actionFlags);
+                return;
+            }
+
+            if (!string.Equals(_lastLabel, label, StringComparison.Ordinal))
+            {
+                _lastLabel = label;
+                AccessibilityLabel = label;
+            }
+            if (!string.Equals(_lastHint, hint, StringComparison.Ordinal))
+            {
+                _lastHint = hint;
+                AccessibilityHint = hint;
+            }
+            if (!string.Equals(_lastValue, value, StringComparison.Ordinal))
+            {
+                _lastValue = value;
+                AccessibilityValue = value;
+            }
+            if (_lastFrame != frame)
+            {
+                _lastFrame = frame;
+                AccessibilityFrameInContainerSpace = frame;
+            }
+            if (_lastTraits != traits)
+            {
+                _lastTraits = traits;
+                AccessibilityTraits = traits;
+            }
+            if (_lastCustomActions != actionFlags)
+            {
+                _lastCustomActions = actionFlags;
+                AccessibilityCustomActions = bridge.BuildCustomActions(_nodeId, actionFlags);
+            }
         }
 
         [Export("accessibilityActivate")]

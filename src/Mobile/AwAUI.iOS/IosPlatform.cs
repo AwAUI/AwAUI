@@ -125,6 +125,7 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _haptics.Dispose();
         _storageProvider.Dispose();
         _notifications.Dispose();
         _window?.Dispose();

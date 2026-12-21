@@ -1,5 +1,5 @@
 using System;
-using System.Runtime.CompilerServices;
+using System.Collections.Generic;
 using AwAUI.Platform;
 using Foundation;
 using UIKit;
@@ -8,18 +8,66 @@ namespace AwAUI.iOS;
 
 internal sealed class IosTouchState
 {
-    readonly ConditionalWeakTable<UITouch, StrongBox<long>> _ids = new();
+    struct Entry
+    {
+        public IntPtr Handle;
+        public long Id;
+    }
+
+    readonly Entry[] _slots = new Entry[16];
+    Dictionary<IntPtr, long>? _overflow;
     long _nextId = 1;
 
     public long GetOrCreateId(UITouch touch)
     {
-        if (_ids.TryGetValue(touch, out var box)) return box.Value;
+        IntPtr handle = touch.Handle.Handle;
+        if (handle == IntPtr.Zero) return _nextId++;
+
+        int freeIndex = -1;
+        var slots = _slots;
+        for (int i = 0; i < slots.Length; i++)
+        {
+            IntPtr slotHandle = slots[i].Handle;
+            if (slotHandle == handle)
+                return slots[i].Id;
+            if (freeIndex < 0 && slotHandle == IntPtr.Zero)
+                freeIndex = i;
+        }
+
+        if (_overflow is not null && _overflow.TryGetValue(handle, out long existingId))
+            return existingId;
+
         long id = _nextId++;
-        _ids.Add(touch, new StrongBox<long>(id));
+        if (freeIndex >= 0)
+        {
+            slots[freeIndex].Handle = handle;
+            slots[freeIndex].Id = id;
+        }
+        else
+        {
+            _overflow ??= new Dictionary<IntPtr, long>();
+            _overflow[handle] = id;
+        }
         return id;
     }
 
-    public void Remove(UITouch touch) => _ids.Remove(touch);
+    public void Remove(UITouch touch)
+    {
+        IntPtr handle = touch.Handle.Handle;
+        if (handle == IntPtr.Zero) return;
+
+        var slots = _slots;
+        for (int i = 0; i < slots.Length; i++)
+        {
+            if (slots[i].Handle == handle)
+            {
+                slots[i].Handle = IntPtr.Zero;
+                slots[i].Id = 0;
+                return;
+            }
+        }
+        _overflow?.Remove(handle);
+    }
 }
 
 /// <summary>把 <see cref="UITouch"/> 与 <see cref="UIPress"/> 翻译为 <see cref="IWindowEvents"/>。</summary>
@@ -37,7 +85,9 @@ internal static class IosInput
             int phase = (int)touch.Phase;
             int touchType = (int)touch.Type;
 
-            var coalesced = evt?.GetCoalescedTouches(touch);
+            UITouch[]? coalesced = phase == IosInputMapping.TouchPhaseMoved
+                ? evt?.GetCoalescedTouches(touch)
+                : null;
             if (coalesced is { Length: > 0 })
             {
                 for (int i = 0; i < coalesced.Length; i++)
@@ -71,7 +121,9 @@ internal static class IosInput
                 }
             }
 
-            if (phase == IosInputMapping.TouchPhaseMoved && evt?.GetPredictedTouches(touch) is { Length: > 0 } predicted)
+            if (phase == IosInputMapping.TouchPhaseMoved
+                && touchType == IosInputMapping.TouchTypePencil
+                && evt?.GetPredictedTouches(touch) is { Length: > 0 } predicted)
             {
                 for (int i = 0; i < predicted.Length; i++)
                 {

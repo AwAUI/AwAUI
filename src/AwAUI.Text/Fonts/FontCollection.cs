@@ -335,15 +335,14 @@ public sealed class FontCollection : FontManager
         if (_systemFonts is null || string.IsNullOrWhiteSpace(family)) return null;
         if (!_systemFamilies.TryGetValue(family, out var entries))
         {
-            // 0. Windows 零枚举直探：只加载当前请求的单个字重文件，跳过 Directory.EnumerateFiles 与 6–8 个未使用变体的 mmap。
-            if (_systemFonts is DirectorySystemFontProvider dirProvider && _systemIndex.Count == 0)
+            // 0. 平台零枚举直探（Windows / Android / iOS CoreText）：只加载当前请求的单个字体文件，
+            //    跳过全盘目录枚举与未使用字重变体的 mmap。
+            if (_systemIndex.Count == 0)
             {
                 string effective = family;
                 if (!_generic.ContainsKey(effective) && IsGenericFamily(effective))
-                    effective = ResolveGenericDefaultFamily(effective) ?? dirProvider.DefaultFamilyName ?? effective;
-                string normalized = NormalizeFamily(effective);
-                if (normalized.Length > 0
-                    && dirProvider.TryFindDirectWindowsFontFile(normalized, query.Weight.Value, query.Style) is { } directPath)
+                    effective = ResolveGenericDefaultFamily(effective) ?? _systemFonts.DefaultFamilyName ?? effective;
+                if (_systemFonts.TryFindFontFile(effective, query.Weight.Value, query.Style) is { Length: > 0 } directPath)
                 {
                     var faces = LoadSystemFaces(directPath);
                     Entry? best = null;
@@ -355,6 +354,18 @@ public sealed class FontCollection : FontManager
                             best = entry;
                     }
                     if (best is not null) return best;
+                    // 若系统直探给出了有效文件（如 iOS 私有系统族名或 Android 静态别名），且文件内只有一个族，仍可安全回退第一个面
+                    if (faces.Length > 0 && faces.Length <= 4)
+                    {
+                        Entry? fallback = null;
+                        for (int i = 0; i < faces.Length; i++)
+                        {
+                            var entry = CreateEntry(faces[i], _entries.Count + i);
+                            if (fallback is null || Math.Abs(entry.Descriptor.Weight.Value - query.Weight.Value) < Math.Abs(fallback.Descriptor.Weight.Value - query.Weight.Value))
+                                fallback = entry;
+                        }
+                        if (fallback is not null) return fallback;
+                    }
                 }
             }
 
@@ -440,7 +451,38 @@ public sealed class FontCollection : FontManager
     {
         if (_systemIndexBuilt || _systemFonts is null) return;
         _systemIndexBuilt = true;
-        // Windows 快路径：从注册表直接建表，避免打开数百个 .ttf 文件读 name 表；仅 .ttc/.otc 集合文件按需读面序号。
+        // 平台快路径 1：provider 提供的结构化家族索引（例如 Android /system/etc/fonts.xml）
+        if (_systemFonts.TryBuildFamilyIndex() is { Count: > 0 } providerMap)
+        {
+            var ttcVisited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in providerMap)
+            {
+                var paths = pair.Value;
+                for (int p = 0; p < paths.Count; p++)
+                {
+                    string path = paths[p];
+                    if (path.EndsWith(".ttc", StringComparison.OrdinalIgnoreCase)
+                        || path.EndsWith(".otc", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!ttcVisited.Add(path)) continue;
+                        var faces = OpenTypeNameIndex.ReadFamilyNames(path);
+                        for (int i = 0; i < faces.Count; i++)
+                            foreach (var name in faces[i])
+                            {
+                                if (!_systemIndex.TryGetValue(name, out var ttcList))
+                                    _systemIndex.Add(name, ttcList = new List<SystemFaceRef>());
+                                ttcList.Add(new SystemFaceRef(path, i));
+                            }
+                        continue;
+                    }
+                    if (!_systemIndex.TryGetValue(pair.Key, out var list))
+                        _systemIndex.Add(pair.Key, list = new List<SystemFaceRef>());
+                    list.Add(new SystemFaceRef(path, 0));
+                }
+            }
+            return;
+        }
+        // 平台快路径 2：Windows 从注册表直接建表，避免打开数百个 .ttf 文件读 name 表；仅 .ttc/.otc 集合文件按需读面序号。
         if (_systemFonts is DirectorySystemFontProvider dirProvider
             && dirProvider.TryReadWindowsRegistryFontMap() is { Count: > 0 } regMap)
         {
@@ -549,6 +591,7 @@ public sealed class FontCollection : FontManager
             || genericName.Equals("ui-monospace", StringComparison.OrdinalIgnoreCase))
         {
             string mono = AwAUI.Text.SystemFonts.IsMacOsPlatform() || AwAUI.Text.SystemFonts.IsIosPlatform() ? "Menlo"
+                : AwAUI.Text.SystemFonts.IsAndroidPlatform() ? "Droid Sans Mono"
                 : System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows) ? "Consolas"
                 : "DejaVu Sans Mono";
             if (LookupSystemFamily(mono, allowFullIndex: false) is { Length: > 0 } entries)

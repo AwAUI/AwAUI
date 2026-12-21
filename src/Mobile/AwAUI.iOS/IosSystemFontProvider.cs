@@ -24,7 +24,56 @@ public sealed class IosSystemFontProvider : SystemFontProvider
         "/System/Library/Fonts/LanguageSupport",
     };
 
+    static readonly string[] s_emojiFallbacks = { "Apple Color Emoji" };
+    static readonly string[] s_cjkJaFallbacks = { "Hiragino Sans", "PingFang SC", "Apple SD Gothic Neo" };
+    static readonly string[] s_cjkKoFallbacks = { "Apple SD Gothic Neo", "PingFang SC", "Hiragino Sans" };
+    static readonly string[] s_cjkHantFallbacks = { "PingFang TC", "PingFang SC", "Hiragino Sans" };
+    static readonly string[] s_cjkHansFallbacks = { "PingFang SC", "PingFang TC", "Hiragino Sans", "Apple SD Gothic Neo" };
+    static readonly string[] s_kanaFallbacks = { "Hiragino Sans", "PingFang SC" };
+    static readonly string[] s_hangulFallbacks = { "Apple SD Gothic Neo", "PingFang SC" };
+    static readonly string[] s_arabicFallbacks = { "Geeza Pro" };
+    static readonly string[] s_hebrewFallbacks = { "Arial Hebrew" };
+    static readonly string[] s_devanagariFallbacks = { "Kohinoor Devanagari" };
+    static readonly string[] s_thaiFallbacks = { "Thonburi" };
+
+    static readonly string[] s_helveticaPaths =
+    {
+        "/System/Library/Fonts/Core/Helvetica.ttc",
+        "/System/Library/Fonts/Helvetica.ttc",
+    };
+    static readonly string[] s_helveticaNeuePaths =
+    {
+        "/System/Library/Fonts/Core/HelveticaNeue.ttc",
+        "/System/Library/Fonts/HelveticaNeue.ttc",
+    };
+    static readonly string[] s_pingFangPaths =
+    {
+        "/System/Library/Fonts/LanguageSupport/PingFang.ttc",
+        "/System/Library/Fonts/Core/PingFang.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+    };
+    static readonly string[] s_menloPaths =
+    {
+        "/System/Library/Fonts/Core/Menlo.ttc",
+        "/System/Library/Fonts/Menlo.ttc",
+    };
+    static readonly string[] s_appleColorEmojiPaths =
+    {
+        "/System/Library/Fonts/Core/AppleColorEmoji@2x.ttc",
+        "/System/Library/Fonts/Core/AppleColorEmoji.ttc",
+        "/System/Library/Fonts/CoreAddition/AppleColorEmoji@2x.ttc",
+    };
+    static readonly string[] s_hiraginoSansPaths =
+    {
+        "/System/Library/Fonts/LanguageSupport/HiraginoKakuGothic.ttc",
+        "/System/Library/Fonts/Core/HiraginoKakuGothic.ttc",
+        "/System/Library/Fonts/LanguageSupport/HiraginoSans.ttc",
+    };
+
+    static NSString[]? s_familyMandatoryAttrs;
+
     readonly object _lock = new();
+    readonly Dictionary<(string Family, int WeightBucket, bool Italic), string?> _directCache = new(DirectCacheKeyComparer.Instance);
     IReadOnlyList<string>? _files;
 
     public override IReadOnlyList<string> FontFiles
@@ -40,7 +89,7 @@ public sealed class IosSystemFontProvider : SystemFontProvider
     public override IReadOnlyList<string> GetFallbackFamilies(int codePoint, string? locale)
     {
         if (codePoint >= 0x1F000)
-            return new[] { "Apple Color Emoji" };
+            return s_emojiFallbacks;
 
         // CJK 标点与全角符号 / 汉字
         if ((codePoint >= 0x2E80 && codePoint <= 0x303F)
@@ -53,36 +102,204 @@ public sealed class IosSystemFontProvider : SystemFontProvider
             if (locale is not null)
             {
                 if (locale.Contains("ja", StringComparison.OrdinalIgnoreCase))
-                    return new[] { "Hiragino Sans", "PingFang SC", "Apple SD Gothic Neo" };
+                    return s_cjkJaFallbacks;
                 if (locale.Contains("ko", StringComparison.OrdinalIgnoreCase))
-                    return new[] { "Apple SD Gothic Neo", "PingFang SC", "Hiragino Sans" };
+                    return s_cjkKoFallbacks;
                 if (locale.Contains("Hant", StringComparison.OrdinalIgnoreCase)
                     || locale.Contains("TW", StringComparison.OrdinalIgnoreCase)
                     || locale.Contains("HK", StringComparison.OrdinalIgnoreCase))
-                    return new[] { "PingFang TC", "PingFang SC", "Hiragino Sans" };
+                    return s_cjkHantFallbacks;
             }
-            return new[] { "PingFang SC", "PingFang TC", "Hiragino Sans", "Apple SD Gothic Neo" };
+            return s_cjkHansFallbacks;
         }
 
         // 假名
         if (codePoint >= 0x3040 && codePoint <= 0x30FF)
-            return new[] { "Hiragino Sans", "PingFang SC" };
+            return s_kanaFallbacks;
 
         // 韩文
         if ((codePoint >= 0xAC00 && codePoint <= 0xD7AF) || (codePoint >= 0x1100 && codePoint <= 0x11FF))
-            return new[] { "Apple SD Gothic Neo", "PingFang SC" };
+            return s_hangulFallbacks;
 
-        // 阿拉伯文 / 希伯来文
+        // 阿拉伯文 / 希伯来文 / 天城文 / 泰文
         if (codePoint >= 0x0600 && codePoint <= 0x06FF)
-            return new[] { "Geeza Pro" };
+            return s_arabicFallbacks;
         if (codePoint >= 0x0590 && codePoint <= 0x05FF)
-            return new[] { "Arial Hebrew" };
+            return s_hebrewFallbacks;
         if (codePoint >= 0x0900 && codePoint <= 0x097F)
-            return new[] { "Kohinoor Devanagari" };
+            return s_devanagariFallbacks;
         if (codePoint >= 0x0E00 && codePoint <= 0x0E7F)
-            return new[] { "Thonburi" };
+            return s_thaiFallbacks;
 
         return Array.Empty<string>();
+    }
+
+    public override string? TryFindFontFile(string familyName, int weight, FontStyle style)
+    {
+        if (string.IsNullOrWhiteSpace(familyName)) return null;
+        string trimmed = familyName.Trim();
+        int weightBucket = Math.Clamp(((weight + 50) / 100) * 100, 100, 900);
+        bool italic = style != FontStyle.Normal;
+        var key = (trimmed, weightBucket, italic);
+
+        lock (_lock)
+        {
+            if (_directCache.TryGetValue(key, out string? cached))
+                return cached;
+        }
+
+        string? resolved = TryFindKnownStaticPath(trimmed) ?? TryFindViaCoreText(trimmed, weightBucket, italic);
+
+        lock (_lock)
+        {
+            _directCache[key] = resolved;
+        }
+        return resolved;
+    }
+
+    static string? TryFindKnownStaticPath(string familyName)
+    {
+        string[]? candidates = null;
+        if (familyName.Equals("Helvetica", StringComparison.OrdinalIgnoreCase))
+            candidates = s_helveticaPaths;
+        else if (familyName.Equals("Helvetica Neue", StringComparison.OrdinalIgnoreCase)
+            || familyName.Equals("HelveticaNeue", StringComparison.OrdinalIgnoreCase))
+            candidates = s_helveticaNeuePaths;
+        else if (familyName.Equals("PingFang SC", StringComparison.OrdinalIgnoreCase)
+            || familyName.Equals("PingFang TC", StringComparison.OrdinalIgnoreCase)
+            || familyName.Equals("PingFang HK", StringComparison.OrdinalIgnoreCase))
+            candidates = s_pingFangPaths;
+        else if (familyName.Equals("Menlo", StringComparison.OrdinalIgnoreCase))
+            candidates = s_menloPaths;
+        else if (familyName.Equals("Apple Color Emoji", StringComparison.OrdinalIgnoreCase))
+            candidates = s_appleColorEmojiPaths;
+        else if (familyName.Equals("Hiragino Sans", StringComparison.OrdinalIgnoreCase))
+            candidates = s_hiraginoSansPaths;
+
+        if (candidates is null) return null;
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            if (File.Exists(candidates[i]))
+                return candidates[i];
+        }
+        return null;
+    }
+
+    static string? TryFindViaCoreText(string familyName, int weightBucket, bool italic)
+    {
+        try
+        {
+            float targetWeight = CssWeightToCoreText(weightBucket);
+
+            // 1. 仅查询指定族名下的字体列表，避免枚举全系统所有族
+            var fontNames = UIFont.FontNamesForFamilyName(familyName);
+            if (fontNames is { Length: > 0 })
+            {
+                if (fontNames.Length == 1)
+                {
+                    using var singleDesc = new CTFontDescriptor(fontNames[0], 16f);
+                    return TryGetDescriptorFilePath(singleDesc);
+                }
+
+                string? bestPath = null;
+                double bestScore = double.MaxValue;
+                for (int i = 0; i < fontNames.Length; i++)
+                {
+                    using var desc = new CTFontDescriptor(fontNames[i], 16f);
+                    EvaluateDescriptor(desc, targetWeight, italic, ref bestPath, ref bestScore);
+                }
+                if (bestPath is not null) return bestPath;
+            }
+
+            // 2. 回退到单族 CTFontDescriptor 精确匹配（覆盖大小写差异或仅注册在 CoreText 的族名）
+            using var queryDesc = new CTFontDescriptor(new CTFontDescriptorAttributes { FamilyName = familyName });
+            var mandatory = s_familyMandatoryAttrs ??= new[] { CTFontDescriptorAttributeKey.FamilyName };
+            var matches = queryDesc.GetMatchingFontDescriptors(mandatory);
+            if (matches is { Length: > 0 })
+            {
+                string? bestPath = null;
+                double bestScore = double.MaxValue;
+                for (int i = 0; i < matches.Length; i++)
+                {
+                    var match = matches[i];
+                    if (match is null) continue;
+                    using (match)
+                    {
+                        EvaluateDescriptor(match, targetWeight, italic, ref bestPath, ref bestScore);
+                    }
+                }
+                return bestPath;
+            }
+        }
+        catch
+        {
+            // 受限环境下返回 null 交由上层回退
+        }
+        return null;
+    }
+
+    static void EvaluateDescriptor(CTFontDescriptor desc, float targetWeight, bool italic, ref string? bestPath, ref double bestScore)
+    {
+        string? path = TryGetDescriptorFilePath(desc);
+        if (path is null) return;
+
+        CTFontTraits? traits = desc.GetAttribute(CTFontDescriptorAttributeKey.Traits) is NSDictionary traitsDict
+            ? new CTFontTraits(traitsDict)
+            : desc.GetAttributes()?.Traits;
+        var symbolic = traits?.SymbolicTraits ?? CTFontSymbolicTraits.None;
+        bool descItalic = (symbolic & CTFontSymbolicTraits.Italic) != 0 || (traits?.Slant is > 0.01f);
+        float descWeight = traits?.Weight ?? ((symbolic & CTFontSymbolicTraits.Bold) != 0 ? 0.40f : 0.0f);
+
+        double score = Math.Abs(descWeight - targetWeight) + (descItalic == italic ? 0.0 : 10.0);
+        if (score < bestScore)
+        {
+            bestScore = score;
+            bestPath = path;
+        }
+    }
+
+    static string? TryGetDescriptorFilePath(CTFontDescriptor desc)
+    {
+        if (desc.GetAttribute(CTFontDescriptorAttributeKey.Url) is NSUrl url)
+            return ExtractValidFontPath(url);
+        return ExtractValidFontPath(desc.GetAttributes()?.Url);
+    }
+
+    static string? ExtractValidFontPath(NSUrl? url)
+    {
+        if (url is { IsFileUrl: true, Path: { Length: > 0 } path }
+            && HasFontExtension(path)
+            && File.Exists(path))
+        {
+            return path;
+        }
+        return null;
+    }
+
+    static float CssWeightToCoreText(int weightBucket) => weightBucket switch
+    {
+        <= 100 => -0.80f,
+        200 => -0.60f,
+        300 => -0.40f,
+        400 => 0.00f,
+        500 => 0.23f,
+        600 => 0.30f,
+        700 => 0.40f,
+        800 => 0.56f,
+        _ => 0.62f,
+    };
+
+    sealed class DirectCacheKeyComparer : IEqualityComparer<(string Family, int WeightBucket, bool Italic)>
+    {
+        public static readonly DirectCacheKeyComparer Instance = new();
+
+        public bool Equals((string Family, int WeightBucket, bool Italic) x, (string Family, int WeightBucket, bool Italic) y) =>
+            x.WeightBucket == y.WeightBucket
+            && x.Italic == y.Italic
+            && StringComparer.OrdinalIgnoreCase.Equals(x.Family, y.Family);
+
+        public int GetHashCode((string Family, int WeightBucket, bool Italic) obj) =>
+            HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Family), obj.WeightBucket, obj.Italic);
     }
 
     static IReadOnlyList<string> EnumerateFonts()

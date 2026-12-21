@@ -178,4 +178,11 @@ public abstract class GpuSwapchain : GpuResource
 
     /// <summary>取得下一张可绘制的图像；表面不可用（尺寸为 0、窗口不可见等）时返回 null，调用方跳过本帧。</summary>
     public abstract GpuTexture? AcquireNextTexture();
+
+    /// <summary>
+    /// 在本帧 <see cref="AcquireNextTexture"/> 之前提示交换链本帧是否需要从可绘制纹理读取像素（例如 <c>backdrop-filter</c>
+    /// 或设备不支持片上 Framebuffer Fetch 时的读目标混合）。Metal 可借此在常规帧开启 <c>framebufferOnly = true</c>
+    /// 以启用 Apple TBDR 无损帧缓冲压缩与片上 Tile 内存优化。
+    /// </summary>
+    public virtual void PrepareForFrame(bool needsFramebufferRead) { }
 }

@@ -102,6 +102,11 @@ internal sealed class IosNativeViewSlot : NativeViewSlot
     readonly UIView _childView;
     readonly UIView _rootView;
     int _zOrder;
+    bool _lastVisible;
+    bool _hasAppliedGeometry;
+    CGRect _lastClip;
+    CGRect _lastChildFrame;
+    float _lastCornerRadius;
     bool _disposed;
 
     internal IosNativeViewSlot(
@@ -127,25 +132,50 @@ internal sealed class IosNativeViewSlot : NativeViewSlot
         if (_disposed) return;
         if (!layout.IsVisible || layout.Bounds.IsEmpty || layout.ClipRect.IsEmpty)
         {
-            _clipContainer.Hidden = true;
+            if (_lastVisible)
+            {
+                _lastVisible = false;
+                _clipContainer.Hidden = true;
+            }
             return;
         }
 
         var clip = layout.ClipRect;
         var bounds = layout.Bounds;
-        _clipContainer.Frame = new CGRect(clip.X, clip.Y, clip.Width, clip.Height);
-        _childView.Frame = new CGRect(bounds.X - clip.X, bounds.Y - clip.Y, bounds.Width, bounds.Height);
+        var nextClip = new CGRect(clip.X, clip.Y, clip.Width, clip.Height);
+        var nextChildFrame = new CGRect(bounds.X - clip.X, bounds.Y - clip.Y, bounds.Width, bounds.Height);
+
+        if (!_hasAppliedGeometry || _lastClip != nextClip)
+        {
+            _lastClip = nextClip;
+            _clipContainer.Frame = nextClip;
+        }
+        if (!_hasAppliedGeometry || _lastChildFrame != nextChildFrame)
+        {
+            _lastChildFrame = nextChildFrame;
+            _childView.Frame = nextChildFrame;
+        }
 
         var r = layout.ClipRadius;
         float maxR = Math.Max(Math.Max(r.TopLeft, r.TopRight), Math.Max(r.BottomRight, r.BottomLeft));
-        _clipContainer.Layer.CornerRadius = maxR;
+        if (!_hasAppliedGeometry || _lastCornerRadius != maxR)
+        {
+            _lastCornerRadius = maxR;
+            _clipContainer.Layer.CornerRadius = maxR;
+        }
+        _hasAppliedGeometry = true;
+
         if (_zOrder != layout.ZOrder)
         {
             _zOrder = layout.ZOrder;
             _clipContainer.Layer.ZPosition = layout.ZOrder;
             _owner.SyncZOrder();
         }
-        _clipContainer.Hidden = false;
+        if (!_lastVisible)
+        {
+            _lastVisible = true;
+            _clipContainer.Hidden = false;
+        }
     }
 
     public override void Focus()

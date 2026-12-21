@@ -36,7 +36,10 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     readonly AndroidDragSource _dragSource;
     readonly AndroidDragDropListener _dragListener;
     readonly AndroidTextContextMenuController _textMenu;
+    readonly InputMethodManager? _imm;
+    readonly int[] _locationOnScreen = new int[2];
     readonly bool _transparentBackground;
+    global::Android.Graphics.Matrix? _cursorMatrix;
     global::Android.Graphics.Drawables.Drawable? _originalWindowBackground;
     bool _savedOriginalWindowBackground;
     bool _appliedTranslucentWindow;
@@ -54,6 +57,7 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     {
         _platform = platform;
         _activity = activity;
+        _imm = activity.GetSystemService(Context.InputMethodService) as InputMethodManager;
         _transparentBackground = options.TransparentBackground;
         var metrics = activity.Resources?.DisplayMetrics;
         _renderScale = AndroidInputMapping.NormalizeScale(metrics?.Density ?? 1.0);
@@ -259,6 +263,8 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         _dragListener.Dispose();
         _surface.Dispose();
         _frameClock.Dispose();
+        _cursorMatrix?.Dispose();
+        _cursorMatrix = null;
         _rootContainer.RemoveAllViews();
         _nativeOverlay.Dispose();
         _rootContainer.Dispose();
@@ -400,7 +406,6 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
                     RefreshBackdropBlurRadius();
                 Events?.OnResized(_clientSize, _renderScale);
             }
-            (Events as IWindowLifecycleEvents)?.OnSurfaceRestored();
             RequestFrame();
         }
     }
@@ -426,7 +431,6 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     internal void OnSurfaceDestroyed()
     {
         _frameClock.Cancel();
-        (Events as IWindowLifecycleEvents)?.OnSurfaceLost();
         _surface.ReleaseNativeWindow();
     }
 
@@ -443,35 +447,33 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
 
     internal void ShowSoftKeyboard()
     {
-        if (_activity.GetSystemService(Context.InputMethodService) is InputMethodManager imm)
+        if (_imm is not null)
         {
             _view.RequestFocus();
-            imm.ShowSoftInput(_view, ShowFlags.Implicit);
+            _imm.ShowSoftInput(_view, ShowFlags.Implicit);
         }
     }
 
     internal void HideSoftKeyboard()
     {
-        if (_activity.GetSystemService(Context.InputMethodService) is InputMethodManager imm)
-            imm.HideSoftInputFromWindow(_view.WindowToken, HideSoftInputFlags.None);
+        _imm?.HideSoftInputFromWindow(_view.WindowToken, HideSoftInputFlags.None);
     }
 
     internal void RestartInput()
     {
-        if (_activity.GetSystemService(Context.InputMethodService) is InputMethodManager imm)
-            imm.RestartInput(_view);
+        _imm?.RestartInput(_view);
     }
 
     internal void NotifyTextInputStateChanged(bool forceCursorAnchorInfo = false)
     {
         var client = _textInput.Client;
-        if (client is null || _activity.GetSystemService(Context.InputMethodService) is not InputMethodManager imm)
+        if (client is null || _imm is null)
             return;
 
         int length = client.Length;
         var selection = client.Selection.Clamp(length);
         var composition = client.Composition?.Clamp(length);
-        imm.UpdateSelection(
+        _imm.UpdateSelection(
             _view,
             selection.Start,
             selection.End,
@@ -479,7 +481,7 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
             composition?.End ?? -1);
 
         if (forceCursorAnchorInfo || _textInput.CursorUpdatesRequested)
-            UpdateCursorAnchorInfo(imm, client, selection, composition);
+            UpdateCursorAnchorInfo(_imm, client, selection, composition);
     }
 
     void UpdateCursorAnchorInfo(InputMethodManager imm, ITextInputClient client, TextInputRange selection, TextInputRange? composition)
@@ -487,7 +489,8 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         double scale = RenderScale;
         using var builder = new CursorAnchorInfo.Builder();
         builder.SetSelectionRange(selection.Start, selection.End);
-        using var matrix = new global::Android.Graphics.Matrix();
+        var matrix = _cursorMatrix ??= new global::Android.Graphics.Matrix();
+        matrix.Reset();
         if (OperatingSystem.IsAndroidVersionAtLeast(29))
         {
             _view.TransformMatrixToGlobal(matrix);
@@ -495,43 +498,51 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         else
         {
             matrix.Set(_view.Matrix);
-            int[] location = new int[2];
-            _view.GetLocationOnScreen(location);
-            matrix.PostTranslate(location[0], location[1]);
+            _view.GetLocationOnScreen(_locationOnScreen);
+            matrix.PostTranslate(_locationOnScreen[0], _locationOnScreen[1]);
         }
         builder.SetMatrix(matrix);
 
-        if (composition is { } comp && comp.End > comp.Start)
+        Java.Lang.String? composingJavaText = null;
+        try
         {
-            string text = client.GetText(comp);
-            builder.SetComposingText(comp.Start, new Java.Lang.String(text));
-            int count = Math.Min(text.Length, 256);
-            for (int i = 0; i < count; i++)
+            if (composition is { } comp && comp.End > comp.Start)
             {
-                var bounds = client.GetTextBounds(new TextInputRange(comp.Start + i, comp.Start + i + 1));
-                if (!bounds.IsFinite) continue;
-                builder.AddCharacterBounds(
-                    comp.Start + i,
-                    (float)(bounds.X * scale),
-                    (float)(bounds.Y * scale),
-                    (float)(bounds.Right * scale),
-                    (float)(bounds.Bottom * scale),
-                    GetCursorAnchorVisibilityFlags(bounds));
+                string text = client.GetText(comp);
+                composingJavaText = new Java.Lang.String(text);
+                builder.SetComposingText(comp.Start, composingJavaText);
+                int count = Math.Min(text.Length, 256);
+                for (int i = 0; i < count; i++)
+                {
+                    var bounds = client.GetTextBounds(new TextInputRange(comp.Start + i, comp.Start + i + 1));
+                    if (!bounds.IsFinite) continue;
+                    builder.AddCharacterBounds(
+                        comp.Start + i,
+                        (float)(bounds.X * scale),
+                        (float)(bounds.Y * scale),
+                        (float)(bounds.Right * scale),
+                        (float)(bounds.Bottom * scale),
+                        GetCursorAnchorVisibilityFlags(bounds));
+                }
             }
-        }
 
-        var caret = client.GetCaretRect();
-        if (caret.IsFinite)
+            var caret = client.GetCaretRect();
+            if (caret.IsFinite)
+            {
+                float x = (float)(caret.X * scale);
+                float top = (float)(caret.Y * scale);
+                float bottom = (float)(caret.Bottom * scale);
+                builder.SetInsertionMarkerLocation(x, top, bottom, bottom, GetCursorAnchorVisibilityFlags(caret));
+            }
+
+            using var info = builder.Build();
+            if (info is not null)
+                imm.UpdateCursorAnchorInfo(_view, info);
+        }
+        finally
         {
-            float x = (float)(caret.X * scale);
-            float top = (float)(caret.Y * scale);
-            float bottom = (float)(caret.Bottom * scale);
-            builder.SetInsertionMarkerLocation(x, top, bottom, bottom, GetCursorAnchorVisibilityFlags(caret));
+            composingJavaText?.Dispose();
         }
-
-        using var info = builder.Build();
-        if (info is not null)
-            imm.UpdateCursorAnchorInfo(_view, info);
     }
 
     CursorAnchorFlags GetCursorAnchorVisibilityFlags(Rect rect)
@@ -549,22 +560,7 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     internal AndroidTextInput TextInputMethod => _textInput;
     internal AndroidTextContextMenuController TextContextMenu => _textMenu;
 
-    internal bool HasClipboardText()
-    {
-        if (_activity.GetSystemService(Context.ClipboardService) is not global::Android.Content.ClipboardManager mgr || !mgr.HasPrimaryClip)
-            return false;
-        try
-        {
-            var desc = mgr.PrimaryClipDescription;
-            if (desc is null) return false;
-            return desc.HasMimeType(ClipDescription.MimetypeTextPlain)
-                || desc.HasMimeType(ClipDescription.MimetypeTextHtml);
-        }
-        catch (Java.Lang.SecurityException)
-        {
-            return false;
-        }
-    }
+    internal bool HasClipboardText() => _platform.ClipboardInternal.HasText();
 
     internal string? ReadClipboardTextSync()
     {
@@ -613,6 +609,7 @@ internal sealed class AndroidSurface : NativeSurface, IFramebufferSurface, IAndr
     {
         if (_nativeWindow != IntPtr.Zero)
         {
+            OnReleasing();
             ANativeWindowInterop.Release(_nativeWindow);
             _nativeWindow = IntPtr.Zero;
         }
@@ -646,13 +643,23 @@ internal sealed class AndroidSurface : NativeSurface, IFramebufferSurface, IAndr
         {
             if (buffer.Bits == IntPtr.Zero) return;
             int rows = Math.Min(bitmap.Size.Height, buffer.Height);
-            int copyBytes = Math.Min(bitmap.RowBytes, buffer.Stride * 4);
+            if (rows <= 0) return;
+            int dstStrideBytes = buffer.Stride * 4;
+            int copyBytes = Math.Min(bitmap.RowBytes, dstStrideBytes);
+            if (copyBytes <= 0) return;
             byte* src = (byte*)bitmap.Address;
             byte* dst = (byte*)buffer.Bits;
-            int dstStrideBytes = buffer.Stride * 4;
-            for (int y = 0; y < rows; y++)
+            if (bitmap.RowBytes == dstStrideBytes && copyBytes == dstStrideBytes)
             {
-                Buffer.MemoryCopy(src + (long)y * bitmap.RowBytes, dst + (long)y * dstStrideBytes, dstStrideBytes, copyBytes);
+                long totalBytes = (long)rows * dstStrideBytes;
+                Buffer.MemoryCopy(src, dst, totalBytes, totalBytes);
+            }
+            else
+            {
+                for (int y = 0; y < rows; y++)
+                {
+                    Buffer.MemoryCopy(src + (long)y * bitmap.RowBytes, dst + (long)y * dstStrideBytes, dstStrideBytes, copyBytes);
+                }
             }
         }
         finally
@@ -696,7 +703,7 @@ internal sealed class AwAUISurfaceView : SurfaceView, ISurfaceHolderCallback, Vi
     public AwAUISurfaceView(Context context, AndroidWindow owner) : base(context)
     {
         _owner = owner;
-        _accessibilityProvider = new AwAUIAccessibilityNodeProvider(this, owner.AccessibilityBridge);
+        _accessibilityProvider = new AwAUIAccessibilityNodeProvider(this, owner.AccessibilityBridge, () => _owner.RenderScale);
         Focusable = true;
         FocusableInTouchMode = true;
         Holder?.SetFormat(global::Android.Graphics.Format.Rgba8888);
@@ -754,7 +761,8 @@ internal sealed class AwAUISurfaceView : SurfaceView, ISurfaceHolderCallback, Vi
     {
         if (e is not null)
         {
-            _owner.TextContextMenu.OnTouchEvent(e);
+            if (_owner.TextInputMethod.Client is not null || _owner.TextContextMenu.IsActive)
+                _owner.TextContextMenu.OnTouchEvent(e);
             if (AndroidInput.DispatchMotionEvent(_owner, e))
                 return true;
         }
@@ -789,6 +797,9 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
     readonly AndroidWindow _owner;
     readonly Looper? _mainLooper;
     readonly Handler? _mainHandler;
+    readonly System.Action _requestAction;
+    readonly System.Action _cancelAction;
+    Choreographer? _choreographer;
     bool _pending;
     bool _disposed;
 
@@ -797,6 +808,8 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
         _owner = owner;
         _mainLooper = Looper.MainLooper;
         _mainHandler = _mainLooper is not null ? new Handler(_mainLooper) : null;
+        _requestAction = Request;
+        _cancelAction = Cancel;
     }
 
     public void Request()
@@ -804,11 +817,11 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
         if (_disposed) return;
         if (_mainLooper is not null && Looper.MyLooper() != _mainLooper)
         {
-            _mainHandler?.Post(Request);
+            _mainHandler?.Post(_requestAction);
             return;
         }
         if (_pending) return;
-        var choreographer = Choreographer.Instance;
+        var choreographer = _choreographer ??= Choreographer.Instance;
         if (choreographer is null) return;
         _pending = true;
         try
@@ -827,12 +840,12 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
         if (_disposed) return;
         if (_mainLooper is not null && Looper.MyLooper() != _mainLooper)
         {
-            _mainHandler?.Post(Cancel);
+            _mainHandler?.Post(_cancelAction);
             return;
         }
         if (!_pending) return;
         _pending = false;
-        Choreographer.Instance?.RemoveFrameCallback(this);
+        (_choreographer ??= Choreographer.Instance)?.RemoveFrameCallback(this);
     }
 
     public void DoFrame(long frameTimeNanos)
@@ -847,6 +860,7 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
         _disposed = true;
         if (disposing)
         {
+            _choreographer = null;
             _mainHandler?.Dispose();
         }
         base.Dispose(disposing);
@@ -1003,8 +1017,9 @@ internal sealed class AndroidTextInput : TextInputMethod
             _ => 0,
         };
 
-        string textBeforeCursor = client.GetText(new TextInputRange(0, selection.End));
-        var capsMode = TextUtils.GetCapsMode(textBeforeCursor, selection.End, CapitalizationMode.Sentences);
+        int capsStart = Math.Max(0, selection.End - 64);
+        string textBeforeCursor = client.GetText(new TextInputRange(capsStart, selection.End));
+        var capsMode = TextUtils.GetCapsMode(textBeforeCursor, textBeforeCursor.Length, CapitalizationMode.Sentences);
         ImeFlags imeOptions = ImeFlags.NoExtractUi | (ImeFlags)(options.ReturnKeyType switch
         {
             TextInputReturnKeyType.Done => ImeAction.Done,

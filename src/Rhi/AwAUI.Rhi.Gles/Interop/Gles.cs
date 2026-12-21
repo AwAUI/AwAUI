@@ -52,6 +52,7 @@ internal static class GlConstants
     public const uint GL_LINEAR = 0x2601;
     public const uint GL_CLAMP_TO_EDGE = 0x812F;
 
+    public const uint GL_COLOR = 0x1800;
     public const uint GL_RED = 0x1903;
     public const uint GL_RGBA = 0x1908;
     public const uint GL_BGRA_EXT = 0x80E1;
@@ -76,6 +77,7 @@ internal static class GlConstants
     public const uint GL_MAX_VERTEX_ATTRIBS = 0x8869;
     public const uint GL_MAX_TEXTURE_IMAGE_UNITS = 0x8872;
     public const uint GL_MAX_UNIFORM_BLOCK_SIZE = 0x8A30;
+    public const uint GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT = 0x8A34;
 
     public const uint GL_ARRAY_BUFFER = 0x8892;
     public const uint GL_UNIFORM_BUFFER = 0x8A11;
@@ -86,6 +88,10 @@ internal static class GlConstants
     public const uint GL_COMPILE_STATUS = 0x8B81;
     public const uint GL_LINK_STATUS = 0x8B82;
     public const uint GL_INFO_LOG_LENGTH = 0x8B84;
+    public const uint GL_PROGRAM_BINARY_RETRIEVABLE_HINT = 0x8257;
+    public const uint GL_PROGRAM_BINARY_LENGTH = 0x8741;
+    public const uint GL_NUM_PROGRAM_BINARY_FORMATS = 0x87FE;
+    public const uint GL_PROGRAM_BINARY_FORMATS = 0x87FF;
 
     public const uint GL_FRAMEBUFFER = 0x8D40;
     public const uint GL_READ_FRAMEBUFFER = 0x8CA8;
@@ -140,6 +146,7 @@ internal static class GlConstants
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlBufferDataDelegate(uint target, IntPtr size, IntPtr data, uint usage);
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlBufferSubDataDelegate(uint target, IntPtr offset, IntPtr size, IntPtr data);
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlBindBufferBaseDelegate(uint target, uint index, int buffer);
+[UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlBindBufferRangeDelegate(uint target, uint index, int buffer, IntPtr offset, IntPtr size);
 
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate int GlCreateShaderDelegate(uint type);
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlShaderSourceDelegate(int shader, int count, IntPtr strings, IntPtr lengths);
@@ -159,6 +166,9 @@ internal static class GlConstants
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate uint GlGetUniformBlockIndexDelegate(int program, [MarshalAs(UnmanagedType.LPStr)] string name);
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlUniformBlockBindingDelegate(int program, uint blockIndex, uint blockBinding);
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlUniform1iDelegate(int location, int value);
+[UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlProgramParameteriDelegate(int program, uint pname, int value);
+[UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlGetProgramBinaryDelegate(int program, int bufSize, out int length, out uint binaryFormat, IntPtr binary);
+[UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlProgramBinaryDelegate(int program, uint binaryFormat, IntPtr binary, int length);
 
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlDrawArraysInstancedDelegate(uint mode, int first, int count, int instanceCount);
 
@@ -181,6 +191,7 @@ internal static class GlConstants
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlFramebufferTexture2DDelegate(uint target, uint attachment, uint textarget, int texture, int level);
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate uint GlCheckFramebufferStatusDelegate(uint target);
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlCopyTexSubImage2DDelegate(uint target, int level, int xoffset, int yoffset, int x, int y, int width, int height);
+[UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate void GlInvalidateFramebufferDelegate(uint target, int numAttachments, IntPtr attachments);
 
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate IntPtr GlFenceSyncDelegate(uint condition, uint flags);
 [UnmanagedFunctionPointer(CallingConvention.Winapi)] internal delegate uint GlClientWaitSyncDelegate(IntPtr sync, uint flags, ulong timeout);
@@ -232,6 +243,7 @@ internal sealed class GlesApi
     readonly delegate* unmanaged[Stdcall]<uint, IntPtr, IntPtr, uint, void> _bufferData;
     readonly delegate* unmanaged[Stdcall]<uint, IntPtr, IntPtr, IntPtr, void> _bufferSubData;
     readonly delegate* unmanaged[Stdcall]<uint, uint, int, void> _bindBufferBase;
+    readonly delegate* unmanaged[Stdcall]<uint, uint, int, IntPtr, IntPtr, void> _bindBufferRange;
     readonly delegate* unmanaged[Stdcall]<uint, int> _createShader;
     readonly delegate* unmanaged[Stdcall]<int, int, IntPtr, IntPtr, void> _shaderSource;
     readonly delegate* unmanaged[Stdcall]<int, void> _compileShader;
@@ -249,6 +261,9 @@ internal sealed class GlesApi
     readonly delegate* unmanaged[Stdcall]<int, byte*, uint> _getUniformBlockIndex;
     readonly delegate* unmanaged[Stdcall]<int, uint, uint, void> _uniformBlockBinding;
     readonly delegate* unmanaged[Stdcall]<int, int, void> _uniform1i;
+    readonly delegate* unmanaged[Stdcall]<int, uint, int, void> _programParameteri;
+    readonly delegate* unmanaged[Stdcall]<int, int, int*, uint*, IntPtr, void> _getProgramBinary;
+    readonly delegate* unmanaged[Stdcall]<int, uint, IntPtr, int, void> _programBinary;
     readonly delegate* unmanaged[Stdcall]<uint, int, int, int, void> _drawArraysInstanced;
     readonly delegate* unmanaged[Stdcall]<uint, void> _enable;
     readonly delegate* unmanaged[Stdcall]<uint, void> _disable;
@@ -268,6 +283,7 @@ internal sealed class GlesApi
     readonly delegate* unmanaged[Stdcall]<uint, uint, uint, int, int, void> _framebufferTexture2D;
     readonly delegate* unmanaged[Stdcall]<uint, uint> _checkFramebufferStatus;
     readonly delegate* unmanaged[Stdcall]<uint, int, int, int, int, int, int, int, void> _copyTexSubImage2D;
+    readonly delegate* unmanaged[Stdcall]<uint, int, uint*, void> _invalidateFramebuffer;
     readonly delegate* unmanaged[Stdcall]<uint, uint, IntPtr> _fenceSync;
     readonly delegate* unmanaged[Stdcall]<IntPtr, uint, ulong, uint> _clientWaitSync;
     readonly delegate* unmanaged[Stdcall]<IntPtr, void> _deleteSync;
@@ -333,6 +349,7 @@ internal sealed class GlesApi
         _bufferData = (delegate* unmanaged[Stdcall]<uint, IntPtr, IntPtr, uint, void>)GetPtr<GlBufferDataDelegate>("glBufferData");
         _bufferSubData = (delegate* unmanaged[Stdcall]<uint, IntPtr, IntPtr, IntPtr, void>)GetPtr<GlBufferSubDataDelegate>("glBufferSubData");
         _bindBufferBase = (delegate* unmanaged[Stdcall]<uint, uint, int, void>)GetPtr<GlBindBufferBaseDelegate>("glBindBufferBase");
+        _bindBufferRange = (delegate* unmanaged[Stdcall]<uint, uint, int, IntPtr, IntPtr, void>)GetOptPtr<GlBindBufferRangeDelegate>("glBindBufferRange");
         _createShader = (delegate* unmanaged[Stdcall]<uint, int>)GetPtr<GlCreateShaderDelegate>("glCreateShader");
         _shaderSource = (delegate* unmanaged[Stdcall]<int, int, IntPtr, IntPtr, void>)GetPtr<GlShaderSourceDelegate>("glShaderSource");
         _compileShader = (delegate* unmanaged[Stdcall]<int, void>)GetPtr<GlCompileShaderDelegate>("glCompileShader");
@@ -350,6 +367,9 @@ internal sealed class GlesApi
         _getUniformBlockIndex = (delegate* unmanaged[Stdcall]<int, byte*, uint>)GetPtr<GlGetUniformBlockIndexDelegate>("glGetUniformBlockIndex");
         _uniformBlockBinding = (delegate* unmanaged[Stdcall]<int, uint, uint, void>)GetPtr<GlUniformBlockBindingDelegate>("glUniformBlockBinding");
         _uniform1i = (delegate* unmanaged[Stdcall]<int, int, void>)GetPtr<GlUniform1iDelegate>("glUniform1i");
+        _programParameteri = (delegate* unmanaged[Stdcall]<int, uint, int, void>)GetOptPtr<GlProgramParameteriDelegate>("glProgramParameteri");
+        _getProgramBinary = (delegate* unmanaged[Stdcall]<int, int, int*, uint*, IntPtr, void>)GetOptPtr<GlGetProgramBinaryDelegate>("glGetProgramBinary");
+        _programBinary = (delegate* unmanaged[Stdcall]<int, uint, IntPtr, int, void>)GetOptPtr<GlProgramBinaryDelegate>("glProgramBinary");
         _drawArraysInstanced = (delegate* unmanaged[Stdcall]<uint, int, int, int, void>)GetPtr<GlDrawArraysInstancedDelegate>("glDrawArraysInstanced");
         _enable = (delegate* unmanaged[Stdcall]<uint, void>)GetPtr<GlEnableDelegate>("glEnable");
         _disable = (delegate* unmanaged[Stdcall]<uint, void>)GetPtr<GlDisableDelegate>("glDisable");
@@ -369,6 +389,7 @@ internal sealed class GlesApi
         _framebufferTexture2D = (delegate* unmanaged[Stdcall]<uint, uint, uint, int, int, void>)GetPtr<GlFramebufferTexture2DDelegate>("glFramebufferTexture2D");
         _checkFramebufferStatus = (delegate* unmanaged[Stdcall]<uint, uint>)GetPtr<GlCheckFramebufferStatusDelegate>("glCheckFramebufferStatus");
         _copyTexSubImage2D = (delegate* unmanaged[Stdcall]<uint, int, int, int, int, int, int, int, void>)GetPtr<GlCopyTexSubImage2DDelegate>("glCopyTexSubImage2D");
+        _invalidateFramebuffer = (delegate* unmanaged[Stdcall]<uint, int, uint*, void>)GetOptPtr<GlInvalidateFramebufferDelegate>("glInvalidateFramebuffer");
         _fenceSync = (delegate* unmanaged[Stdcall]<uint, uint, IntPtr>)GetPtr<GlFenceSyncDelegate>("glFenceSync");
         _clientWaitSync = (delegate* unmanaged[Stdcall]<IntPtr, uint, ulong, uint>)GetPtr<GlClientWaitSyncDelegate>("glClientWaitSync");
         _deleteSync = (delegate* unmanaged[Stdcall]<IntPtr, void>)GetPtr<GlDeleteSyncDelegate>("glDeleteSync");
@@ -378,6 +399,9 @@ internal sealed class GlesApi
     }
 
     public bool HasEglImageTargetTexture2DOes => _eglImageTargetTexture2DOes != null;
+    public bool HasBindBufferRange => _bindBufferRange != null;
+    public bool HasInvalidateFramebuffer => _invalidateFramebuffer != null;
+    public bool HasProgramBinary => _programParameteri != null && _getProgramBinary != null && _programBinary != null;
 
     // ------------------------------------------------------------------ Safe Discharged Entry Points
 
@@ -493,6 +517,12 @@ internal sealed class GlesApi
     public void BindBufferBase(uint target, uint index, int buffer) { unsafe { _bindBufferBase(target, index, buffer); } }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void BindBufferRange(uint target, uint index, int buffer, IntPtr offset, IntPtr size)
+    {
+        if (_bindBufferRange != null) unsafe { _bindBufferRange(target, index, buffer, offset, size); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int CreateShader(uint type) => unsafe(_createShader(type));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -559,6 +589,12 @@ internal sealed class GlesApi
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Uniform1i(int location, int value) { unsafe { _uniform1i(location, value); } }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void ProgramParameteri(int program, uint pname, int value)
+    {
+        if (_programParameteri != null) unsafe { _programParameteri(program, pname, value); }
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void DrawArraysInstanced(uint mode, int first, int count, int instanceCount) { unsafe { _drawArraysInstanced(mode, first, count, instanceCount); } }
@@ -632,6 +668,14 @@ internal sealed class GlesApi
     public void CopyTexSubImage2D(uint target, int level, int xoffset, int yoffset, int x, int y, int width, int height)
     {
         unsafe { _copyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void InvalidateFramebuffer(uint target, uint attachment)
+    {
+        if (_invalidateFramebuffer == null) return;
+        uint a = attachment;
+        unsafe { _invalidateFramebuffer(target, 1, &a); }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -723,6 +767,29 @@ internal sealed class GlesApi
     public unsafe void ReadPixels(int x, int y, int width, int height, uint format, uint type, IntPtr pixels)
     {
         unsafe { _readPixels(x, y, width, height, format, type, pixels); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public unsafe void GetProgramBinary(int program, int bufSize, out int length, out uint binaryFormat, IntPtr binary)
+    {
+        if (_getProgramBinary == null)
+        {
+            length = 0;
+            binaryFormat = 0;
+            return;
+        }
+        int len = 0;
+        uint fmt = 0;
+        unsafe { _getProgramBinary(program, bufSize, &len, &fmt, binary); }
+        length = len;
+        binaryFormat = fmt;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public unsafe void ProgramBinary(int program, uint binaryFormat, IntPtr binary, int length)
+    {
+        if (_programBinary == null) return;
+        unsafe { _programBinary(program, binaryFormat, binary, length); }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

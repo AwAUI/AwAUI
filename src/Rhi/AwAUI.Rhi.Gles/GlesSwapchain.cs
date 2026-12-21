@@ -22,10 +22,17 @@ public sealed class GlesSwapchain : GpuSwapchain
     readonly IntPtr _eglDisplay;
     readonly IntPtr _config;
     readonly bool _recreateSurfaceOnResize;
+    readonly IAndroidWindowSurface? _androidSurface;
+    readonly IOhosWindowSurface? _ohosSurface;
+    readonly IWlEglSurface? _waylandSurface;
+    readonly IX11WindowSurface? _x11Surface;
+    readonly IWin32WindowSurface? _win32Surface;
     IntPtr _boundNativeWindow;
     IntPtr _eglSurface;
     PixelSize _size;
+    PixelSize _cachedEglSurfaceSize;
     bool _surfaceResizePending;
+    bool _surfaceSizeVerified;
     PixelSize _recreatedForSize;
     GlesTexture? _texture;
     int _swapInterval = 1;
@@ -38,6 +45,11 @@ public sealed class GlesSwapchain : GpuSwapchain
         _eglDisplay = device.EglDisplay;
         _config = config;
         _recreateSurfaceOnResize = recreateSurfaceOnResize;
+        _androidSurface = surface.GetFeature<IAndroidWindowSurface>();
+        _ohosSurface = _androidSurface is null ? surface.GetFeature<IOhosWindowSurface>() : null;
+        _waylandSurface = _androidSurface is null && _ohosSurface is null ? surface.GetFeature<IWlEglSurface>() : null;
+        _x11Surface = _androidSurface is null && _ohosSurface is null && _waylandSurface is null ? surface.GetFeature<IX11WindowSurface>() : null;
+        _win32Surface = _androidSurface is null && _ohosSurface is null && _waylandSurface is null && _x11Surface is null ? surface.GetFeature<IWin32WindowSurface>() : null;
         _boundNativeWindow = boundNativeWindow;
         _eglSurface = eglSurface;
         _size = size;
@@ -202,6 +214,9 @@ public sealed class GlesSwapchain : GpuSwapchain
     /// <summary>本帧取得、尚未呈现的纹理；呈现前为 null。</summary>
     internal GlesTexture? CurrentTexture => _texture;
 
+    /// <summary>最近一次查询到的 EGL 窗口表面像素尺寸（尺寸不匹配回退 blit 时使用）。</summary>
+    internal PixelSize CachedEglSurfaceSize => _cachedEglSurfaceSize;
+
     /// <summary>
     /// 诊断：为 true 时每次呈现都读回窗口默认帧缓冲的内容（上屏 blit 之后、<c>eglSwapBuffers</c> 之前），
     /// <see cref="ReadPresentedFrame"/> 因此可以读回最近实际呈现到窗口的那一帧（已包含 y 翻转）。
@@ -238,6 +253,7 @@ public sealed class GlesSwapchain : GpuSwapchain
         if (size == _size) return;
         _size = size;
         _surfaceResizePending = true;
+        _surfaceSizeVerified = false;
         _recreatedForSize = default;
         if (_texture is not null && (_texture.Width != size.Width || _texture.Height != size.Height))
         {
@@ -250,7 +266,23 @@ public sealed class GlesSwapchain : GpuSwapchain
     {
         SyncNativeWindowSurface();
         if (_size.IsEmpty || _eglSurface == IntPtr.Zero) return null;
-        if (_texture is null || _texture.Width != _size.Width || _texture.Height != _size.Height)
+
+        // 默认帧缓冲直出：只要 EGLSurface 实际尺寸与逻辑目标一致（绝大多数稳态帧），直接渲染到 FBO 0，
+        // 彻底省去每帧离屏 FBO 分配、全屏 glBlitFramebuffer 与两次 eglMakeCurrent 上下文切换。
+        bool useDirect = _cachedEglSurfaceSize.IsEmpty || _cachedEglSurfaceSize == _size;
+        if (useDirect)
+        {
+            _device.MakeWindowCurrent(_eglSurface);
+            if (_texture is null || !_texture.IsDefaultFramebuffer || _texture.Width != _size.Width
+                || _texture.Height != _size.Height || _texture.EglSurface != _eglSurface)
+            {
+                _texture?.Dispose();
+                _texture = GlesTexture.CreateDefaultFramebuffer(_device, _eglSurface, _size.Width, _size.Height, GpuTextureFormat.Rgba8Unorm);
+            }
+            return _texture;
+        }
+
+        if (_texture is null || _texture.IsDefaultFramebuffer || _texture.Width != _size.Width || _texture.Height != _size.Height)
         {
             _texture?.Dispose();
             _texture = (GlesTexture)_device.CreateTexture(new GpuTextureDesc(_size.Width, _size.Height,
@@ -307,22 +339,39 @@ public sealed class GlesSwapchain : GpuSwapchain
     void SyncNativeWindowSurface()
     {
         if (_device.Disposed || _config == IntPtr.Zero) return;
-        IntPtr current = ResolveNativeWindow(_surface);
+        IntPtr current = ResolveNativeWindow();
+        // 稳态热路径：表面已校验、无待处理 Resize 且原生窗口句柄未变，跳过每帧 eglQuerySurface IPC 开销。
+        if (!_surfaceResizePending && _surfaceSizeVerified && _eglSurface != IntPtr.Zero && current == _boundNativeWindow)
+            return;
+
         PixelSize? queried = _eglSurface != IntPtr.Zero && TryQueryEglSurfaceSize(out var eglSize) ? eglSize : null;
         if (!ShouldRecreateWindowSurface(_boundNativeWindow, current, _eglSurface, _recreateSurfaceOnResize, _surfaceResizePending, _size, queried, _recreatedForSize))
         {
             _surfaceResizePending = false;
+            if (_eglSurface != IntPtr.Zero)
+            {
+                _cachedEglSurfaceSize = queried ?? _size;
+                _surfaceSizeVerified = true;
+            }
             return;
         }
 
         if (_eglSurface != IntPtr.Zero)
         {
+            _device.DetachSurfaceIfCurrent(_eglSurface);
             _device.Egl.DestroySurface(_eglDisplay, _eglSurface);
             _eglSurface = IntPtr.Zero;
         }
         _boundNativeWindow = current;
         _appliedSwapInterval = null;
         _surfaceResizePending = false;
+        _surfaceSizeVerified = false;
+        _cachedEglSurfaceSize = default;
+        if (_texture is { IsDefaultFramebuffer: true })
+        {
+            _texture.Dispose();
+            _texture = null;
+        }
         if (current == IntPtr.Zero)
         {
             _recreatedForSize = default;
@@ -339,15 +388,17 @@ public sealed class GlesSwapchain : GpuSwapchain
         }
         _eglSurface = created;
         _recreatedForSize = _size;
+        _cachedEglSurfaceSize = TryQueryEglSurfaceSize(out var createdSize) ? createdSize : _size;
+        _surfaceSizeVerified = true;
     }
 
-    static IntPtr ResolveNativeWindow(NativeSurface surface)
+    IntPtr ResolveNativeWindow()
     {
-        if (surface.GetFeature<IAndroidWindowSurface>() is { } android) return android.ANativeWindow;
-        if (surface.GetFeature<IOhosWindowSurface>() is { } ohos) return ohos.OhNativeWindow;
-        if (surface.GetFeature<IWlEglSurface>() is { } wayland) return wayland.WlEglWindow;
-        if (surface.GetFeature<IX11WindowSurface>() is { } x11) return x11.Window;
-        if (surface.GetFeature<IWin32WindowSurface>() is { } win32) return win32.Hwnd;
+        if (_androidSurface is not null) return _androidSurface.ANativeWindow;
+        if (_ohosSurface is not null) return _ohosSurface.OhNativeWindow;
+        if (_waylandSurface is not null) return _waylandSurface.WlEglWindow;
+        if (_x11Surface is not null) return _x11Surface.Window;
+        if (_win32Surface is not null) return _win32Surface.Hwnd;
         return IntPtr.Zero;
     }
 
@@ -373,8 +424,16 @@ public sealed class GlesSwapchain : GpuSwapchain
     void ReleaseWindowSurface()
     {
         _boundNativeWindow = IntPtr.Zero;
+        _surfaceSizeVerified = false;
+        _cachedEglSurfaceSize = default;
+        if (_texture is { IsDefaultFramebuffer: true })
+        {
+            _texture.Dispose();
+            _texture = null;
+        }
         if (_eglSurface != IntPtr.Zero && !_device.Disposed)
         {
+            _device.DetachSurfaceIfCurrent(_eglSurface);
             _device.Egl.DestroySurface(_eglDisplay, _eglSurface);
             _eglSurface = IntPtr.Zero;
         }

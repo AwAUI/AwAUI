@@ -31,6 +31,9 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
     readonly bool _transparentBackground;
     double _keyboardOverlapHeight;
     Thickness _safeAreaInsets;
+    Size _clientSize;
+    PixelSize _pixelSize;
+    double _renderScale = 1.0;
     WindowTheme _theme = WindowTheme.System;
     WindowBackdrop _backdrop = WindowBackdrop.None;
     UIVisualEffectView? _backdropView;
@@ -60,6 +63,7 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
         _view = new AwAUIView(bounds, this, _dragSource);
         _viewController = new AwAUIViewController(this, _view);
         _uiWindow.RootViewController = _viewController;
+        RefreshCachedMetrics();
 
         _surface = new IosSurface(this, _view);
         _frameClock = new IosFrameClock(this);
@@ -94,22 +98,21 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
     public bool TransparentBackground => _transparentBackground;
     public override NativeSurface Surface => _surface;
 
-    public override Size ClientSize
-    {
-        get
-        {
-            var b = _view.Bounds;
-            return new Size((float)Math.Max(1, (double)b.Width), (float)Math.Max(1, (double)b.Height));
-        }
-    }
+    public override Size ClientSize => _clientSize;
 
-    public override double RenderScale
+    public override double RenderScale => _renderScale;
+
+    internal PixelSize PixelSize => _pixelSize;
+
+    void RefreshCachedMetrics()
     {
-        get
-        {
-            double s = (double)_view.ContentScaleFactor;
-            return s > 0 ? s : 1.0;
-        }
+        var b = _view.Bounds;
+        var clientSize = new Size((float)Math.Max(1, (double)b.Width), (float)Math.Max(1, (double)b.Height));
+        double scale = (double)_view.ContentScaleFactor;
+        if (scale <= 0) scale = 1.0;
+        _clientSize = clientSize;
+        _renderScale = scale;
+        _pixelSize = PixelSize.FromSize(clientSize, scale);
     }
 
     public override TextInputMethod? TextInput => _textInput;
@@ -292,11 +295,9 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
         {
             _frameClock.Pause();
             (Events as IWindowLifecycleEvents)?.OnLifecycle(state);
-            (Events as IWindowLifecycleEvents)?.OnSurfaceLost();
         }
         else if (state == AppLifecycle.Foreground)
         {
-            (Events as IWindowLifecycleEvents)?.OnSurfaceRestored();
             (Events as IWindowLifecycleEvents)?.OnLifecycle(state);
             UpdateSafeAreaInsets();
             RequestFrame();
@@ -311,8 +312,9 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
 
     internal void OnLayoutChanged()
     {
+        RefreshCachedMetrics();
         _surface.UpdateLayerFrame();
-        Events?.OnResized(ClientSize, RenderScale);
+        Events?.OnResized(_clientSize, _renderScale);
         UpdateSafeAreaInsets();
         RequestFrame();
     }
@@ -361,6 +363,14 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
 
     internal void OnTraitCollectionChanged(UITraitCollection? traitCollection)
     {
+        var prevSize = _clientSize;
+        double prevScale = _renderScale;
+        RefreshCachedMetrics();
+        if (_clientSize != prevSize || !_renderScale.Equals(prevScale))
+        {
+            _surface.UpdateLayerFrame();
+            Events?.OnResized(_clientSize, _renderScale);
+        }
         _platform.Appearance.UpdateFromTraitCollection(traitCollection);
         _platform.SettingsInternal.Refresh();
     }
@@ -373,6 +383,7 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
     readonly UIView _view;
     readonly CAMetalLayer _metalLayer;
     Bitmap? _framebuffer;
+    CGColorSpace? _deviceRgb;
 
     public IosSurface(IosWindow owner, UIView view)
     {
@@ -388,7 +399,7 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
         view.Layer.AddSublayer(_metalLayer);
     }
 
-    public override PixelSize Size => PixelSize.FromSize(_owner.ClientSize, _owner.RenderScale);
+    public override PixelSize Size => _owner.PixelSize;
     public override double Scale => _owner.RenderScale;
     public IntPtr MetalLayer => _metalLayer.Handle;
 
@@ -405,7 +416,7 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
         CATransaction.Begin();
         CATransaction.DisableActions = true;
         _metalLayer.Frame = _view.Bounds;
-        _metalLayer.ContentsScale = _view.ContentScaleFactor;
+        _metalLayer.ContentsScale = (nfloat)_owner.RenderScale;
         CATransaction.Commit();
     }
 
@@ -426,7 +437,7 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
         int byteCount = bitmap.RowBytes * bitmap.Size.Height;
         using var data = NSData.FromBytes(bitmap.Address, (nuint)byteCount);
         using var provider = new CGDataProvider(data);
-        using var colorSpace = CGColorSpace.CreateDeviceRGB();
+        var colorSpace = _deviceRgb ??= CGColorSpace.CreateDeviceRGB();
         using var image = new CGImage(
             bitmap.Size.Width,
             bitmap.Size.Height,
@@ -451,6 +462,8 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
         _metalLayer.Dispose();
         _framebuffer?.Dispose();
         _framebuffer = null;
+        _deviceRgb?.Dispose();
+        _deviceRgb = null;
     }
 
     sealed class LockedFramebuffer : ILockedFramebuffer
@@ -775,8 +788,7 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
             if (client.Options.IsReadOnly) return;
             PerformTextInputEdit(() =>
             {
-                string document = client.GetText(new TextInputRange(0, client.Length));
-                var range = MobileTextInputEditing.DeleteBackwardRange(document, client.Selection);
+                var range = MobileTextInputEditing.DeleteBackwardRange(client);
                 if (!range.IsEmpty)
                     client.ReplaceRange(range, string.Empty);
             });
@@ -790,18 +802,40 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
     }
 }
 
-/// <summary>基于 <see cref="CADisplayLink"/> 的 iOS 帧钟。</summary>
+/// <summary>基于 <see cref="CADisplayLink"/> 的 iOS 帧钟（支持 ProMotion 120Hz 连续帧节拍与跨线程安全调用）。</summary>
 internal sealed class IosFrameClock : NSObject
 {
     readonly IosWindow _owner;
+    readonly Action _requestAction;
+    readonly Action _pauseAction;
+    readonly Action _stopAction;
     CADisplayLink? _displayLink;
-    bool _requested;
+    volatile bool _requested;
+    volatile bool _stopped;
+    int _idleFrames;
 
-    public IosFrameClock(IosWindow owner) => _owner = owner;
+    public IosFrameClock(IosWindow owner)
+    {
+        _owner = owner;
+        _requestAction = RequestOnMain;
+        _pauseAction = PauseOnMain;
+        _stopAction = StopOnMain;
+    }
 
     public void Request()
     {
+        if (_stopped) return;
         _requested = true;
+        if (NSThread.IsMain)
+            RequestOnMain();
+        else
+            NSRunLoop.Main.BeginInvokeOnMainThread(_requestAction);
+    }
+
+    void RequestOnMain()
+    {
+        if (_stopped || !_requested) return;
+        _idleFrames = 0;
         if (_displayLink is null)
         {
             _displayLink = CADisplayLink.Create(OnDisplayLink);
@@ -816,18 +850,40 @@ internal sealed class IosFrameClock : NSObject
             }
             _displayLink.AddToRunLoop(NSRunLoop.Main, NSRunLoopMode.Common);
         }
-        _displayLink.Paused = false;
+        if (_displayLink.Paused)
+            _displayLink.Paused = false;
     }
 
     public void Pause()
     {
         _requested = false;
-        if (_displayLink is not null) _displayLink.Paused = true;
+        if (NSThread.IsMain)
+            PauseOnMain();
+        else
+            NSRunLoop.Main.BeginInvokeOnMainThread(_pauseAction);
+    }
+
+    void PauseOnMain()
+    {
+        if (_requested) return;
+        _idleFrames = 0;
+        if (_displayLink is not null && !_displayLink.Paused)
+            _displayLink.Paused = true;
     }
 
     public void Stop()
     {
+        _stopped = true;
         _requested = false;
+        if (NSThread.IsMain)
+            StopOnMain();
+        else
+            NSRunLoop.Main.BeginInvokeOnMainThread(_stopAction);
+    }
+
+    void StopOnMain()
+    {
+        _idleFrames = 0;
         _displayLink?.Invalidate();
         _displayLink?.Dispose();
         _displayLink = null;
@@ -835,11 +891,18 @@ internal sealed class IosFrameClock : NSObject
 
     void OnDisplayLink()
     {
-        if (!_requested || _displayLink is null) return;
-        _requested = false;
-        _displayLink.Paused = true;
-        using var pool = new NSAutoreleasePool();
-        _owner.DispatchFrame(_displayLink.Timestamp);
+        var link = _displayLink;
+        if (link is null || _stopped) return;
+        if (_requested)
+        {
+            _requested = false;
+            _idleFrames = 0;
+            using var pool = new NSAutoreleasePool();
+            _owner.DispatchFrame(link.Timestamp);
+            return;
+        }
+        if (++_idleFrames >= 2)
+            link.Paused = true;
     }
 
     protected override void Dispose(bool disposing)

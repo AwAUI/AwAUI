@@ -20,6 +20,8 @@ public sealed class AndroidAccessibilityBridge : AccessibilityBridge
     readonly Dictionary<string, int> _idToVirtual = new(StringComparer.Ordinal);
     readonly Dictionary<int, string> _virtualToId = new();
     readonly Dictionary<string, string> _lastLiveAnnouncements = new(StringComparer.Ordinal);
+    readonly HashSet<string> _seenIds = new(StringComparer.Ordinal);
+    readonly List<string> _staleIds = new();
     int _nextVirtualId = 1;
     long _lastVersion = -1;
     int _accessibilityFocusedVirtualId = AccessibilityNodeProvider.HostViewId;
@@ -46,12 +48,51 @@ public sealed class AndroidAccessibilityBridge : AccessibilityBridge
         _snapshot = snapshot;
         _lastVersion = snapshot.Version;
 
+        _seenIds.Clear();
         for (int i = 0; i < snapshot.Nodes.Count; i++)
         {
             var node = snapshot.Nodes[i];
+            _seenIds.Add(node.Id);
             GetOrCreateVirtualId(node.Id);
             CheckLiveRegionAnnouncement(node);
         }
+
+        if (_idToVirtual.Count > _seenIds.Count)
+        {
+            _staleIds.Clear();
+            foreach (var kv in _idToVirtual)
+            {
+                if (!_seenIds.Contains(kv.Key))
+                    _staleIds.Add(kv.Key);
+            }
+            for (int i = 0; i < _staleIds.Count; i++)
+            {
+                string staleId = _staleIds[i];
+                if (_idToVirtual.Remove(staleId, out int virtualId))
+                {
+                    _virtualToId.Remove(virtualId);
+                    if (_accessibilityFocusedVirtualId == virtualId)
+                        _accessibilityFocusedVirtualId = AccessibilityNodeProvider.HostViewId;
+                    if (_hoveredVirtualId == virtualId)
+                        _hoveredVirtualId = AccessibilityNodeProvider.HostViewId;
+                }
+            }
+            _staleIds.Clear();
+        }
+
+        if (_lastLiveAnnouncements.Count > 0)
+        {
+            _staleIds.Clear();
+            foreach (var key in _lastLiveAnnouncements.Keys)
+            {
+                if (!_seenIds.Contains(key))
+                    _staleIds.Add(key);
+            }
+            for (int i = 0; i < _staleIds.Count; i++)
+                _lastLiveAnnouncements.Remove(_staleIds[i]);
+            _staleIds.Clear();
+        }
+        _seenIds.Clear();
 
         if (versionChanged && _host is not null && (_manager?.IsEnabled ?? false))
             SendHostEvent(EventTypes.WindowContentChanged);
@@ -186,11 +227,14 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
 {
     readonly View _host;
     readonly AndroidAccessibilityBridge _bridge;
+    readonly Func<double> _getRenderScale;
+    readonly int[] _hostLocation = new int[2];
 
-    public AwAUIAccessibilityNodeProvider(View host, AndroidAccessibilityBridge bridge)
+    public AwAUIAccessibilityNodeProvider(View host, AndroidAccessibilityBridge bridge, Func<double> getRenderScale)
     {
         _host = host;
         _bridge = bridge;
+        _getRenderScale = getRenderScale;
     }
 
     public override AccessibilityNodeInfo? CreateAccessibilityNodeInfo(int virtualViewId)
@@ -281,24 +325,29 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
         if (node.PosInSet is { } posInSet && posInSet > 0)
         {
 #pragma warning disable CA1422 // CollectionItemInfo.Obtain 兼容低 API 级别
-            info.SetCollectionItemInfo(AccessibilityNodeInfo.CollectionItemInfo.Obtain(
-                posInSet - 1, 1, 0, 1, false, selected));
+            using var itemInfo = AccessibilityNodeInfo.CollectionItemInfo.Obtain(
+                posInSet - 1, 1, 0, 1, false, selected);
 #pragma warning restore CA1422
+            if (itemInfo is not null)
+                info.SetCollectionItemInfo(itemInfo);
         }
 
-        double scale = AndroidInputMapping.NormalizeScale(_host.Resources?.DisplayMetrics?.Density ?? 1.0);
+        double scale = AndroidInputMapping.NormalizeScale(_getRenderScale());
         int left = (int)Math.Floor(node.Bounds.X * scale);
         int top = (int)Math.Floor(node.Bounds.Y * scale);
         int right = (int)Math.Ceiling(node.Bounds.Right * scale);
         int bottom = (int)Math.Ceiling(node.Bounds.Bottom * scale);
-        var boundsInParent = new AndroidRect(left, top, right, bottom);
+        using var boundsInParent = new AndroidRect(left, top, right, bottom);
 #pragma warning disable CA1422
         info.SetBoundsInParent(boundsInParent);
 #pragma warning restore CA1422
 
-        int[] loc = new int[2];
-        _host.GetLocationOnScreen(loc);
-        var boundsInScreen = new AndroidRect(left + loc[0], top + loc[1], right + loc[0], bottom + loc[1]);
+        _host.GetLocationOnScreen(_hostLocation);
+        using var boundsInScreen = new AndroidRect(
+            left + _hostLocation[0],
+            top + _hostLocation[1],
+            right + _hostLocation[0],
+            bottom + _hostLocation[1]);
         info.SetBoundsInScreen(boundsInScreen);
 
         if (node.ParentId is not null)

@@ -22,6 +22,12 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
 {
     readonly VulkanDevice _device;
     readonly NativeSurface _surface;
+    readonly IOhosWindowSurface? _ohosSurface;
+    readonly IAndroidWindowSurface? _androidSurface;
+    readonly IWin32WindowSurface? _win32Surface;
+    readonly IX11WindowSurface? _x11Surface;
+    readonly IWlEglSurface? _waylandSurface;
+    readonly IMetalLayerSurface? _metalSurface;
     readonly ulong[] _imageAvailableSemaphores;
     readonly VulkanSubmission?[] _acquireWaits = new VulkanSubmission?[VulkanDevice.MaxFramesInFlight];
     readonly bool _wayland;
@@ -59,7 +65,13 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
     {
         _device = device;
         _surface = surface;
-        _wayland = surface.GetFeature<IWlEglSurface>() is not null;
+        _ohosSurface = surface.GetFeature<IOhosWindowSurface>();
+        _androidSurface = _ohosSurface is null ? surface.GetFeature<IAndroidWindowSurface>() : null;
+        _win32Surface = _ohosSurface is null && _androidSurface is null ? surface.GetFeature<IWin32WindowSurface>() : null;
+        _x11Surface = _ohosSurface is null && _androidSurface is null && _win32Surface is null ? surface.GetFeature<IX11WindowSurface>() : null;
+        _waylandSurface = _ohosSurface is null && _androidSurface is null && _win32Surface is null && _x11Surface is null ? surface.GetFeature<IWlEglSurface>() : null;
+        _metalSurface = _ohosSurface is null && _androidSurface is null && _win32Surface is null && _x11Surface is null && _waylandSurface is null ? surface.GetFeature<IMetalLayerSurface>() : null;
+        _wayland = _waylandSurface is not null;
         _boundNativeWindow = boundNativeWindow;
         _vkSurface = vkSurface;
         _requestedSize = size;
@@ -305,9 +317,21 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         return bmp;
     }
 
+    bool TryResolveNativeWindow(out IntPtr nativeWindowHandle)
+    {
+        if (_ohosSurface is not null) { nativeWindowHandle = _ohosSurface.OhNativeWindow; return true; }
+        if (_androidSurface is not null) { nativeWindowHandle = _androidSurface.ANativeWindow; return true; }
+        if (_win32Surface is not null) { nativeWindowHandle = _win32Surface.Hwnd; return true; }
+        if (_x11Surface is not null) { nativeWindowHandle = _x11Surface.Window; return true; }
+        if (_waylandSurface is not null) { nativeWindowHandle = _waylandSurface.WlSurface; return true; }
+        if (_metalSurface is not null) { nativeWindowHandle = _metalSurface.MetalLayer; return true; }
+        nativeWindowHandle = IntPtr.Zero;
+        return false;
+    }
+
     bool EnsureSurfaceBound()
     {
-        if (!VulkanDevice.HasSupportedSurfaceFeature(_surface, out IntPtr currentWindow))
+        if (!TryResolveNativeWindow(out IntPtr currentWindow))
             return false;
 
         if (currentWindow == IntPtr.Zero)

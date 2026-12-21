@@ -5,7 +5,10 @@ using static AwAUI.Rhi.Gles.Interop.GlConstants;
 
 namespace AwAUI.Rhi.Gles;
 
-/// <summary>GLES 的纹理：GL 纹理对象 + 按需创建的 FBO（渲染目标 / 回读 / 拷贝的源）+ 可选 EGLImage（外部导入纹理）。</summary>
+/// <summary>
+/// GLES 的纹理：GL 纹理对象 + 按需创建的 FBO（渲染目标 / 回读 / 拷贝的源）+ 可选 EGLImage（外部导入纹理），
+/// 或者直接包装窗口默认帧缓冲（FBO 0，<see cref="IsDefaultFramebuffer"/> 为 true，零离屏分配与零上屏 blit）。
+/// </summary>
 internal sealed class GlesTexture : GpuTexture
 {
     readonly GlesDevice _device;
@@ -21,21 +24,42 @@ internal sealed class GlesTexture : GpuTexture
         GpuTextureFormat format,
         GpuTextureUsage usage,
         IntPtr eglImage = default,
-        int ownedFd = -1)
+        int ownedFd = -1,
+        bool isDefaultFramebuffer = false,
+        IntPtr eglSurface = default)
         : base(width, height, format, usage)
     {
         _device = device;
         Handle = handle;
         _eglImage = eglImage;
         _ownedFd = ownedFd;
+        IsDefaultFramebuffer = isDefaultFramebuffer;
+        EglSurface = eglSurface;
     }
 
-    /// <summary>GL 纹理名。</summary>
+    /// <summary>创建直接指向窗口默认帧缓冲（FBO 0）的交换链渲染目标包装。</summary>
+    public static GlesTexture CreateDefaultFramebuffer(
+        GlesDevice device,
+        IntPtr eglSurface,
+        int width,
+        int height,
+        GpuTextureFormat format) =>
+        new(device, handle: 0, width, height, format, GpuTextureUsage.RenderTarget,
+            isDefaultFramebuffer: true, eglSurface: eglSurface);
+
+    /// <summary>GL 纹理名；默认帧缓冲包装时为 0。</summary>
     public int Handle { get; }
 
-    /// <summary>取得（必要时创建）只挂本纹理为 <c>GL_COLOR_ATTACHMENT0</c> 的 FBO。</summary>
+    /// <summary>是否为窗口默认帧缓冲（FBO 0，直出渲染，原点在左下）。</summary>
+    public bool IsDefaultFramebuffer { get; }
+
+    /// <summary>默认帧缓冲所属的 EGLSurface 句柄（非默认帧缓冲为 0）。</summary>
+    public IntPtr EglSurface { get; }
+
+    /// <summary>取得（必要时创建）只挂本纹理为 <c>GL_COLOR_ATTACHMENT0</c> 的 FBO；默认帧缓冲直接返回 0。</summary>
     public int EnsureFramebuffer()
     {
+        if (IsDefaultFramebuffer) return 0;
         if (_framebuffer != 0) return _framebuffer;
         var gl = _device.Gl;
         gl.GenFramebuffers(1, out int framebuffer);
@@ -53,6 +77,7 @@ internal sealed class GlesTexture : GpuTexture
 
     protected override void Release()
     {
+        if (IsDefaultFramebuffer) return;
         if (_framebuffer != 0)
         {
             _device.DeleteFramebuffer(_framebuffer);

@@ -35,6 +35,8 @@ internal sealed class AndroidTextContextMenuController : IDisposable
         };
     }
 
+    internal bool IsActive => _actionMode is not null || _magnifierActive;
+
     public void OnTouchEvent(MotionEvent e)
     {
         if (_disposed) return;
@@ -127,8 +129,7 @@ internal sealed class AndroidTextContextMenuController : IDisposable
             var sel = client.Selection.Clamp(client.Length);
             if (sel.IsEmpty && !client.Options.IsPassword)
             {
-                string doc = client.GetText(new TextInputRange(0, client.Length));
-                var word = MobileTextInputEditing.WordRangeAt(doc, index);
+                var word = MobileTextInputEditing.WordRangeAt(client, index);
                 if (!word.IsEmpty)
                 {
                     client.Selection = word;
@@ -272,6 +273,11 @@ internal sealed class AndroidTextContextMenuController : IDisposable
         if (_disposed) return;
         _disposed = true;
         Dismiss();
+        if (OperatingSystem.IsAndroidVersionAtLeast(28))
+        {
+            _magnifier?.Dispose();
+            _magnifier = null;
+        }
         _actionModeCallback?.Dispose();
         _actionModeCallback = null;
         _gestureDetector.Dispose();

@@ -1,5 +1,7 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using AwAUI.Graphics;
@@ -64,6 +66,9 @@ public sealed unsafe class VulkanDevice : GpuDevice
     readonly ulong _descriptorSetLayout;
     readonly ulong _pipelineLayout;
     readonly ulong _pipelineCache;
+    readonly delegate* unmanaged[Stdcall]<IntPtr, ulong, UIntPtr*, void*, int> _getPipelineCacheData;
+    readonly string? _pipelineCachePath;
+    bool _pipelineCacheDirty;
     readonly ulong _vertShader;
     readonly ulong _fragShader;
     readonly ulong _fragFastShader;
@@ -117,7 +122,8 @@ public sealed unsafe class VulkanDevice : GpuDevice
         bool hasExternalSemaphore,
         bool hasDedicatedAllocation,
         byte[] deviceUuid,
-        byte[] adapterLuid)
+        byte[] adapterLuid,
+        string? pipelineCachePath)
     {
         _loader = loader;
         _instanceApi = instanceApi;
@@ -142,6 +148,9 @@ public sealed unsafe class VulkanDevice : GpuDevice
         _hasDedicatedAllocation = hasDedicatedAllocation;
         _deviceUuid = deviceUuid;
         _adapterLuid = adapterLuid;
+        _pipelineCachePath = pipelineCachePath;
+        _getPipelineCacheData = (delegate* unmanaged[Stdcall]<IntPtr, ulong, UIntPtr*, void*, int>)
+            GetOptionalDeviceProc(instanceApi, device, "vkGetPipelineCacheData");
         _interopInfo = BuildInteropInfo(
             device,
             hasExternalMemoryFd,
@@ -303,6 +312,7 @@ public sealed unsafe class VulkanDevice : GpuDevice
         bool hasDedicatedAlloc = false;
         byte[] deviceUuid = Array.Empty<byte>();
         byte[] adapterLuid = Array.Empty<byte>();
+        string? pipelineCachePath = null;
 
         try
         {
@@ -320,6 +330,7 @@ public sealed unsafe class VulkanDevice : GpuDevice
             {
                 throw new NotSupportedException("No suitable Vulkan graphics physical device was found.");
             }
+            pipelineCachePath = BuildPipelineCachePath(&props);
 
             if (hasProps2 && instanceApi.GetPhysicalDeviceProperties2KHR != null)
             {
@@ -477,7 +488,8 @@ public sealed unsafe class VulkanDevice : GpuDevice
             hasExtSemAny,
             hasDedicatedAlloc,
             deviceUuid,
-            adapterLuid);
+            adapterLuid,
+            pipelineCachePath);
     }
 
     static IntPtr CreateVkInstance(VulkanLoader loader, List<string> extensions, bool portabilityEnum)
@@ -1171,6 +1183,31 @@ public sealed unsafe class VulkanDevice : GpuDevice
             if (i != _recordingSlot) Slots[i].FlushDeferredDeletes();
     }
 
+    public override void TrimMemory(bool aggressive = false)
+    {
+        if (_disposed || _lost) return;
+        if (aggressive)
+        {
+            WaitIdle();
+            for (int i = 0; i < Slots.Length; i++)
+                if (i != _recordingSlot) Slots[i].Trim(aggressive: true);
+
+            for (int i = 0; i < _readbackPool.Count; i++)
+            {
+                var r = _readbackPool[i];
+                if (r.Memory != 0) _api.UnmapMemory(_device, r.Memory);
+                DestroyResourceNow(0, 0, 0, r.Buffer, r.Memory);
+            }
+            _readbackPool.Clear();
+            SavePipelineCache();
+        }
+        else
+        {
+            for (int i = 0; i < Slots.Length; i++)
+                if (i != _recordingSlot) Slots[i].Trim(aggressive: false);
+        }
+    }
+
     // ---------------------------------------------------------------- Surface creation helper
 
     internal static bool TryCreateVkSurface(VulkanInstanceApi api, NativeSurface surface, out ulong vkSurface, out IntPtr nativeWindowHandle)
@@ -1565,18 +1602,192 @@ public sealed unsafe class VulkanDevice : GpuDevice
             ulong pipeline = 0;
             VulkanFormats.Check(_api.CreateGraphicsPipelines(_device, _pipelineCache, 1, &gpInfo, null, &pipeline), "vkCreateGraphicsPipelines", this);
             _pipelines[key] = pipeline;
+            _pipelineCacheDirty = true;
             return pipeline;
+        }
+    }
+
+    const int MaxPipelineCacheBytes = 16 * 1024 * 1024;
+    static readonly ulong s_spirvFingerprint = ComputeSpirvFingerprint();
+
+    static IntPtr GetOptionalDeviceProc(VulkanInstanceApi instanceApi, IntPtr device, string name)
+    {
+        byte* buf = stackalloc byte[128];
+        int len = Math.Min(name.Length, 127);
+        for (int i = 0; i < len; i++) buf[i] = (byte)name[i];
+        buf[len] = 0;
+        return instanceApi.GetDeviceProcAddr(device, buf);
+    }
+
+    static ulong ComputeSpirvFingerprint()
+    {
+        ulong h = 14695981039346656037UL;
+        const ulong prime = 1099511628211UL;
+        uint[][] modules =
+        {
+            VulkanShaders.QuadVertexSpv,
+            VulkanShaders.QuadFragmentSpv,
+            VulkanShaders.QuadFastFragmentSpv,
+            VulkanShaders.QuadFilterFragmentSpv,
+            VulkanShaders.PerspectiveQuadVertexSpv,
+            VulkanShaders.PerspectiveQuadFragmentSpv,
+        };
+        for (int m = 0; m < modules.Length; m++)
+        {
+            var words = modules[m];
+            h ^= (uint)words.Length;
+            h *= prime;
+            for (int i = 0; i < words.Length; i++)
+            {
+                h ^= words[i];
+                h *= prime;
+            }
+        }
+        return h;
+    }
+
+    static string? BuildPipelineCachePath(VkPhysicalDeviceProperties* props)
+    {
+        try
+        {
+            string baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrEmpty(baseDir))
+                baseDir = Path.GetTempPath();
+            if (string.IsNullOrEmpty(baseDir)) return null;
+
+            ulong h1 = 14695981039346656037UL;
+            ulong h2 = s_spirvFingerprint;
+            const ulong prime1 = 1099511628211UL;
+            const ulong prime2 = 0x100000001B3UL;
+
+            static void Mix(ref ulong a, ref ulong b, uint v)
+            {
+                a ^= v;
+                a *= prime1;
+                b ^= v ^ 0x9E3779B9u;
+                b *= prime2;
+            }
+
+            Mix(ref h1, ref h2, props->vendorID);
+            Mix(ref h1, ref h2, props->deviceID);
+            Mix(ref h1, ref h2, props->driverVersion);
+            for (int i = 0; i < (int)VkConstants.VK_UUID_SIZE; i++)
+                Mix(ref h1, ref h2, props->pipelineCacheUUID[i]);
+            Mix(ref h1, ref h2, (uint)s_spirvFingerprint);
+            Mix(ref h1, ref h2, (uint)(s_spirvFingerprint >> 32));
+
+            string fileName = "vkpc-"
+                + h1.ToString("x16", System.Globalization.CultureInfo.InvariantCulture)
+                + h2.ToString("x16", System.Globalization.CultureInfo.InvariantCulture)
+                + ".bin";
+            return Path.Combine(baseDir, "AwAUI", "vulkan-pipeline-cache", fileName);
+        }
+        catch
+        {
+            return null;
         }
     }
 
     ulong CreatePipelineCache()
     {
-        var info = new VkPipelineCacheCreateInfo
+        byte[]? initialData = null;
+        if (_pipelineCachePath is not null)
+        {
+            try
+            {
+                if (File.Exists(_pipelineCachePath))
+                {
+                    var fi = new FileInfo(_pipelineCachePath);
+                    if (fi.Length > 0 && fi.Length <= MaxPipelineCacheBytes)
+                        initialData = File.ReadAllBytes(_pipelineCachePath);
+                }
+            }
+            catch
+            {
+                initialData = null;
+            }
+        }
+
+        ulong cache = 0;
+        if (initialData is { Length: > 0 })
+        {
+            fixed (byte* pData = initialData)
+            {
+                var info = new VkPipelineCacheCreateInfo
+                {
+                    sType = VkConstants.VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+                    initialDataSize = (UIntPtr)initialData.Length,
+                    pInitialData = pData,
+                };
+                if (_api.CreatePipelineCache(_device, &info, null, &cache) == VkConstants.VK_SUCCESS && cache != 0)
+                    return cache;
+            }
+            // 驱动拒绝旧缓存数据时清理坏文件并退回空缓存
+            try { if (_pipelineCachePath is not null && File.Exists(_pipelineCachePath)) File.Delete(_pipelineCachePath); }
+            catch { /* 忽略清理失败 */ }
+        }
+
+        var emptyInfo = new VkPipelineCacheCreateInfo
         {
             sType = VkConstants.VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
         };
-        ulong cache = 0;
-        return _api.CreatePipelineCache(_device, &info, null, &cache) == VkConstants.VK_SUCCESS ? cache : 0;
+        return _api.CreatePipelineCache(_device, &emptyInfo, null, &cache) == VkConstants.VK_SUCCESS ? cache : 0;
+    }
+
+    void SavePipelineCache()
+    {
+        if (_pipelineCache == 0 || !_pipelineCacheDirty || _getPipelineCacheData == null
+            || _pipelineCachePath is null || _lost || _device == IntPtr.Zero)
+            return;
+
+        try
+        {
+            UIntPtr dataSize = UIntPtr.Zero;
+            if (_getPipelineCacheData(_device, _pipelineCache, &dataSize, null) != VkConstants.VK_SUCCESS)
+                return;
+            ulong byteCount = dataSize.ToUInt64();
+            if (byteCount == 0 || byteCount > MaxPipelineCacheBytes)
+                return;
+
+            int len = (int)byteCount;
+            byte[] buf = ArrayPool<byte>.Shared.Rent(len);
+            try
+            {
+                UIntPtr written = (UIntPtr)len;
+                fixed (byte* pBuf = buf)
+                {
+                    if (_getPipelineCacheData(_device, _pipelineCache, &written, pBuf) != VkConstants.VK_SUCCESS)
+                        return;
+                }
+                int actual = (int)Math.Min(written.ToUInt64(), (ulong)len);
+                if (actual <= 0) return;
+
+                string? dir = Path.GetDirectoryName(_pipelineCachePath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                string tmpPath = _pipelineCachePath + ".tmp." + Guid.NewGuid().ToString("N");
+                try
+                {
+                    using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                        fs.Write(buf, 0, actual);
+                    if (File.Exists(_pipelineCachePath)) File.Delete(_pipelineCachePath);
+                    File.Move(tmpPath, _pipelineCachePath);
+                    _pipelineCacheDirty = false;
+                }
+                catch
+                {
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); }
+                    catch { /* ignore */ }
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buf);
+            }
+        }
+        catch
+        {
+            // 磁盘持久化失败绝不影响渲染或设备释放
+        }
     }
 
     ulong CreateDescriptorSetLayout(ulong immutableSampler)
@@ -1884,6 +2095,8 @@ public sealed unsafe class VulkanDevice : GpuDevice
 
         if (_device != IntPtr.Zero)
             _api.DeviceWaitIdle(_device);
+
+        SavePipelineCache();
 
         if (Slots is not null)
         {
@@ -2222,6 +2435,68 @@ public sealed unsafe class VulkanDevice : GpuDevice
                 _device.DestroyResourceNow(d.Framebuffer, d.ImageView, d.Image, d.Buffer, d.Memory);
             }
             DeferredDeletes.Clear();
+        }
+
+        public void Trim(bool aggressive)
+        {
+            if (_disposed) return;
+            if (_inFlight)
+            {
+                if (!aggressive)
+                {
+                    int status = _device.DeviceApi.GetFenceStatus(_device.Handle, Fence);
+                    if (status != VkConstants.VK_SUCCESS) return;
+                }
+                ActiveSubmission?.CaptureGpuTimeAfterFence();
+                MarkCompleted();
+            }
+            else
+            {
+                FlushDeferredDeletes();
+            }
+
+            if (aggressive)
+            {
+                for (int i = 0; i < _uploadBuffers.Count; i++)
+                {
+                    var b = _uploadBuffers[i];
+                    if (b.Memory != 0) _device.DeviceApi.UnmapMemory(_device.Handle, b.Memory);
+                    _device.DestroyResourceNow(0, 0, 0, b.Buffer, b.Memory);
+                }
+                _uploadBuffers.Clear();
+                _activeUploadBuffer = 0;
+
+                for (int i = _descriptorPools.Count - 1; i >= 1; i--)
+                {
+                    if (_descriptorPools[i] != 0)
+                        _device.DeviceApi.DestroyDescriptorPool(_device.Handle, _descriptorPools[i], null);
+                    _descriptorPools.RemoveAt(i);
+                }
+                if (_descriptorPools.Count > 0 && _descriptorPools[0] != 0)
+                    _device.DeviceApi.ResetDescriptorPool(_device.Handle, _descriptorPools[0], 0);
+                _activeDescriptorPool = 0;
+                _descriptorCache.Clear();
+                return;
+            }
+
+            long retainedBytes = 0;
+            for (int i = 0; i < _uploadBuffers.Count; i++)
+                retainedBytes += _uploadBuffers[i].Length;
+            for (int i = _uploadBuffers.Count - 1; i >= 1; i--)
+            {
+                var buf = _uploadBuffers[i];
+                bool expired = (_slotEpoch - buf.LastUsedEpoch) > UploadChunkIdleTtlEpochs;
+                bool overBudget = retainedBytes > MaxRetainedUploadBytesPerSlot;
+                if (expired || overBudget)
+                {
+                    retainedBytes -= buf.Length;
+                    _uploadBuffers.RemoveAt(i);
+                    if (buf.Memory != 0) _device.DeviceApi.UnmapMemory(_device.Handle, buf.Memory);
+                    _device.DestroyResourceNow(0, 0, 0, buf.Buffer, buf.Memory);
+                }
+            }
+            if (_activeUploadBuffer >= _uploadBuffers.Count)
+                _activeUploadBuffer = 0;
         }
 
         public void Dispose()

@@ -66,8 +66,8 @@ internal sealed class AndroidNativeViewHostManager : NativeViewHostManager
         clipContainer.SetClipToPadding(false);
 
         if (childView.Parent is ViewGroup oldParent) oldParent.RemoveView(childView);
-        clipContainer.AddView(childView, new FrameLayout.LayoutParams(0, 0));
-        _overlay.AddView(clipContainer, new FrameLayout.LayoutParams(0, 0));
+        clipContainer.AddView(childView, new FrameLayout.LayoutParams(0, 0, GravityFlags.Top | GravityFlags.Left));
+        _overlay.AddView(clipContainer, new FrameLayout.LayoutParams(0, 0, GravityFlags.Top | GravityFlags.Left));
 
         var slot = new AndroidNativeViewSlot(this, handle, clipContainer, childView, _surfaceView);
         _slots.Add(slot);
@@ -97,6 +97,17 @@ internal sealed class AndroidNativeViewSlot : NativeViewSlot
     readonly FrameLayout.LayoutParams _clipParams = new(0, 0, GravityFlags.Top | GravityFlags.Left);
     readonly FrameLayout.LayoutParams _childParams = new(0, 0, GravityFlags.Top | GravityFlags.Left);
     readonly AndroidRect _clipBounds = new();
+    bool _lastVisible;
+    int _lastClipLeft = int.MinValue;
+    int _lastClipTop = int.MinValue;
+    int _lastClipW = -1;
+    int _lastClipH = -1;
+    int _lastBoundsW = -1;
+    int _lastBoundsH = -1;
+    int _lastChildOffsetX = int.MinValue;
+    int _lastChildOffsetY = int.MinValue;
+    float _lastRadiusPx = -1f;
+    int _lastZOrder = int.MinValue;
     bool _disposed;
 
     internal AndroidNativeViewSlot(
@@ -121,7 +132,11 @@ internal sealed class AndroidNativeViewSlot : NativeViewSlot
         if (_disposed) return;
         if (!layout.IsVisible || layout.Bounds.IsEmpty || layout.ClipRect.IsEmpty)
         {
-            _clipContainer.Visibility = ViewStates.Gone;
+            if (_lastVisible)
+            {
+                _clipContainer.Visibility = ViewStates.Gone;
+                _lastVisible = false;
+            }
             return;
         }
 
@@ -132,7 +147,11 @@ internal sealed class AndroidNativeViewSlot : NativeViewSlot
         int clipH = Math.Max(0, (int)Math.Round(layout.ClipRect.Bottom * scale) - clipTop);
         if (clipW <= 0 || clipH <= 0)
         {
-            _clipContainer.Visibility = ViewStates.Gone;
+            if (_lastVisible)
+            {
+                _clipContainer.Visibility = ViewStates.Gone;
+                _lastVisible = false;
+            }
             return;
         }
 
@@ -141,27 +160,72 @@ internal sealed class AndroidNativeViewSlot : NativeViewSlot
         int boundsW = Math.Max(0, (int)Math.Round(layout.Bounds.Right * scale) - boundsLeft);
         int boundsH = Math.Max(0, (int)Math.Round(layout.Bounds.Bottom * scale) - boundsTop);
 
-        // 显式使用 GravityFlags.Top | GravityFlags.Left 防止 RTL 语言环境下 LeftMargin 偏移错位，并复用 LayoutParams 避免每帧分配 JNI 句柄
-        _clipParams.Width = clipW;
-        _clipParams.Height = clipH;
-        _clipParams.LeftMargin = clipLeft;
-        _clipParams.TopMargin = clipTop;
-        _clipContainer.LayoutParameters = _clipParams;
-        _clipBounds.Set(0, 0, clipW, clipH);
-        _clipContainer.ClipBounds = _clipBounds;
+        // 仅在宽高变化时更新 LayoutParams 与 ClipBounds；滚动位移走硬件层 TranslationX/Y，避免触发 ViewGroup.requestLayout + measure + layout
+        if (clipW != _lastClipW || clipH != _lastClipH)
+        {
+            _clipParams.Width = clipW;
+            _clipParams.Height = clipH;
+            _clipContainer.LayoutParameters = _clipParams;
+            _clipBounds.Set(0, 0, clipW, clipH);
+            _clipContainer.ClipBounds = _clipBounds;
+            _lastClipW = clipW;
+            _lastClipH = clipH;
+        }
 
-        _childParams.Width = boundsW;
-        _childParams.Height = boundsH;
-        _childParams.LeftMargin = boundsLeft - clipLeft;
-        _childParams.TopMargin = boundsTop - clipTop;
-        _childView.LayoutParameters = _childParams;
+        if (clipLeft != _lastClipLeft)
+        {
+            _clipContainer.TranslationX = clipLeft;
+            _lastClipLeft = clipLeft;
+        }
+        if (clipTop != _lastClipTop)
+        {
+            _clipContainer.TranslationY = clipTop;
+            _lastClipTop = clipTop;
+        }
+
+        if (boundsW != _lastBoundsW || boundsH != _lastBoundsH)
+        {
+            _childParams.Width = boundsW;
+            _childParams.Height = boundsH;
+            _childView.LayoutParameters = _childParams;
+            _lastBoundsW = boundsW;
+            _lastBoundsH = boundsH;
+        }
+
+        int childOffsetX = boundsLeft - clipLeft;
+        int childOffsetY = boundsTop - clipTop;
+        if (childOffsetX != _lastChildOffsetX)
+        {
+            _childView.TranslationX = childOffsetX;
+            _lastChildOffsetX = childOffsetX;
+        }
+        if (childOffsetY != _lastChildOffsetY)
+        {
+            _childView.TranslationY = childOffsetY;
+            _lastChildOffsetY = childOffsetY;
+        }
 
         var r = layout.ClipRadius;
-        float maxR = Math.Max(Math.Max(r.TopLeft, r.TopRight), Math.Max(r.BottomRight, r.BottomLeft));
-        _outlineProvider.RadiusPx = (float)(maxR * scale);
-        _clipContainer.InvalidateOutline();
-        _clipContainer.SetZ(layout.ZOrder);
-        _clipContainer.Visibility = ViewStates.Visible;
+        float maxR = MathF.Max(MathF.Max(r.TopLeft, r.TopRight), MathF.Max(r.BottomRight, r.BottomLeft));
+        float radiusPx = MathF.Max(0f, (float)(maxR * scale));
+        if (MathF.Abs(radiusPx - _lastRadiusPx) > 0.01f)
+        {
+            _outlineProvider.RadiusPx = radiusPx;
+            _clipContainer.InvalidateOutline();
+            _lastRadiusPx = radiusPx;
+        }
+
+        if (layout.ZOrder != _lastZOrder)
+        {
+            _clipContainer.SetZ(layout.ZOrder);
+            _lastZOrder = layout.ZOrder;
+        }
+
+        if (!_lastVisible)
+        {
+            _clipContainer.Visibility = ViewStates.Visible;
+            _lastVisible = true;
+        }
     }
 
     public override void Focus()
@@ -183,6 +247,8 @@ internal sealed class AndroidNativeViewSlot : NativeViewSlot
         if (_disposed) return;
         _disposed = true;
         _clipContainer.OutlineProvider = null;
+        _childView.TranslationX = 0f;
+        _childView.TranslationY = 0f;
         _clipContainer.RemoveView(_childView);
         _owner.Remove(this, _clipContainer);
         _clipBounds.Dispose();

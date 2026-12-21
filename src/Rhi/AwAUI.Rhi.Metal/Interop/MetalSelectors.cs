@@ -53,4 +53,5 @@ internal static class MetalSelectors
     public static readonly IntPtr Height = ObjC.Sel("height");
     public static readonly IntPtr PresentsWithTransaction = ObjC.Sel("presentsWithTransaction");
     public static readonly IntPtr SetDrawableSize = ObjC.Sel("setDrawableSize:");
+    public static readonly IntPtr SetFramebufferOnly = ObjC.Sel("setFramebufferOnly:");
 }

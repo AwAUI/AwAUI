@@ -10,10 +10,17 @@ using UIKit;
 namespace AwAUI.iOS;
 
 /// <summary>iOS 触觉反馈服务（基于 <see cref="UIImpactFeedbackGenerator"/> / <see cref="UISelectionFeedbackGenerator"/> / <see cref="UINotificationFeedbackGenerator"/>）。</summary>
-public sealed class IosHapticsService : IHapticsService
+public sealed class IosHapticsService : IHapticsService, IDisposable
 {
     readonly IosPlatform _platform;
     readonly IosDispatcher _dispatcher;
+    UIView? _attachedView;
+    UIImpactFeedbackGenerator? _lightImpact;
+    UIImpactFeedbackGenerator? _mediumImpact;
+    UIImpactFeedbackGenerator? _heavyImpact;
+    UISelectionFeedbackGenerator? _selection;
+    UINotificationFeedbackGenerator? _notification;
+    bool _disposed;
 
     public IosHapticsService(IosPlatform platform, IosDispatcher dispatcher)
     {
@@ -23,13 +30,23 @@ public sealed class IosHapticsService : IHapticsService
 
     public void Perform(HapticFeedbackKind kind)
     {
-        Action action = () => PerformOnMain(kind);
-        if (_dispatcher.CheckAccess()) action();
-        else _dispatcher.Post(action);
+        if (_disposed) return;
+        if (_dispatcher.CheckAccess())
+            PerformOnMain(kind);
+        else
+            _dispatcher.Post(() => PerformOnMain(kind));
     }
 
     void PerformOnMain(HapticFeedbackKind kind)
     {
+        if (_disposed) return;
+        UIView? currentView = _platform.CurrentWindow?.View;
+        if (OperatingSystem.IsIOSVersionAtLeast(17, 5) && !ReferenceEquals(_attachedView, currentView))
+        {
+            DisposeGenerators();
+            _attachedView = currentView;
+        }
+
         switch (kind)
         {
             case HapticFeedbackKind.Light:
@@ -43,28 +60,28 @@ public sealed class IosHapticsService : IHapticsService
                 break;
             case HapticFeedbackKind.Selection:
             {
-                using var gen = new UISelectionFeedbackGenerator();
+                var gen = GetSelectionGenerator();
                 gen.Prepare();
                 gen.SelectionChanged();
                 break;
             }
             case HapticFeedbackKind.Success:
             {
-                using var gen = new UINotificationFeedbackGenerator();
+                var gen = GetNotificationGenerator();
                 gen.Prepare();
                 gen.NotificationOccurred(UINotificationFeedbackType.Success);
                 break;
             }
             case HapticFeedbackKind.Warning:
             {
-                using var gen = new UINotificationFeedbackGenerator();
+                var gen = GetNotificationGenerator();
                 gen.Prepare();
                 gen.NotificationOccurred(UINotificationFeedbackType.Warning);
                 break;
             }
             case HapticFeedbackKind.Error:
             {
-                using var gen = new UINotificationFeedbackGenerator();
+                var gen = GetNotificationGenerator();
                 gen.Prepare();
                 gen.NotificationOccurred(UINotificationFeedbackType.Error);
                 break;
@@ -74,18 +91,78 @@ public sealed class IosHapticsService : IHapticsService
 
     void PerformImpact(UIImpactFeedbackStyle style)
     {
-        if (OperatingSystem.IsIOSVersionAtLeast(17, 5) && _platform.CurrentWindow?.View is { } view)
+        var gen = GetImpactGenerator(style);
+        gen.Prepare();
+        gen.ImpactOccurred();
+    }
+
+    UIImpactFeedbackGenerator GetImpactGenerator(UIImpactFeedbackStyle style)
+    {
+        ref UIImpactFeedbackGenerator? slot = ref _mediumImpact;
+        if (style == UIImpactFeedbackStyle.Light) slot = ref _lightImpact;
+        else if (style == UIImpactFeedbackStyle.Heavy) slot = ref _heavyImpact;
+
+        if (slot is null)
         {
-            using var gen = UIImpactFeedbackGenerator.GetFeedbackGenerator(style, view);
-            gen.Prepare();
-            gen.ImpactOccurred();
-            return;
-        }
+            if (OperatingSystem.IsIOSVersionAtLeast(17, 5) && _attachedView is { } view)
+            {
+                slot = UIImpactFeedbackGenerator.GetFeedbackGenerator(style, view);
+            }
+            else
+            {
 #pragma warning disable CA1422 // iOS 15-17.4 回退构造函数
-        using var legacy = new UIImpactFeedbackGenerator(style);
+                slot = new UIImpactFeedbackGenerator(style);
 #pragma warning restore CA1422
-        legacy.Prepare();
-        legacy.ImpactOccurred();
+            }
+        }
+        return slot;
+    }
+
+    UISelectionFeedbackGenerator GetSelectionGenerator()
+    {
+        if (_selection is null)
+        {
+            _selection = OperatingSystem.IsIOSVersionAtLeast(17, 5) && _attachedView is { } view
+                ? UISelectionFeedbackGenerator.GetFeedbackGenerator(view)
+                : new UISelectionFeedbackGenerator();
+        }
+        return _selection;
+    }
+
+    UINotificationFeedbackGenerator GetNotificationGenerator()
+    {
+        if (_notification is null)
+        {
+            _notification = OperatingSystem.IsIOSVersionAtLeast(17, 5) && _attachedView is { } view
+                ? UINotificationFeedbackGenerator.GetFeedbackGenerator(view)
+                : new UINotificationFeedbackGenerator();
+        }
+        return _notification;
+    }
+
+    void DisposeGenerators()
+    {
+        _lightImpact?.Dispose();
+        _lightImpact = null;
+        _mediumImpact?.Dispose();
+        _mediumImpact = null;
+        _heavyImpact?.Dispose();
+        _heavyImpact = null;
+        _selection?.Dispose();
+        _selection = null;
+        _notification?.Dispose();
+        _notification = null;
+        _attachedView = null;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        if (_dispatcher.CheckAccess())
+            DisposeGenerators();
+        else
+            _dispatcher.Post(DisposeGenerators);
     }
 }
 

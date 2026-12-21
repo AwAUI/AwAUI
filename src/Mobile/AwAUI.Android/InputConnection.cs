@@ -128,7 +128,9 @@ internal sealed class AwAUIInputConnection : BaseInputConnection
     public override CapitalizationMode GetCursorCapsMode(CapitalizationMode reqModes)
     {
         var selection = _client.Selection.Clamp(_client.Length);
-        return TextUtils.GetCapsMode(_client.GetText(new TextInputRange(0, selection.End)), selection.End, reqModes);
+        int windowStart = Math.Max(0, selection.End - 64);
+        string window = _client.GetText(new TextInputRange(windowStart, selection.End));
+        return TextUtils.GetCapsMode(window, window.Length, reqModes);
     }
 
     public override ExtractedText? GetExtractedText(ExtractedTextRequest? request, GetTextFlags flags)
@@ -193,8 +195,7 @@ internal sealed class AwAUIInputConnection : BaseInputConnection
         {
             if (e.Action == KeyEventActions.Down && !_client.Options.IsReadOnly)
             {
-                string document = _client.GetText(new TextInputRange(0, _client.Length));
-                TextInputRange range = MobileTextInputEditing.DeleteBackwardRange(document, _client.Selection);
+                TextInputRange range = MobileTextInputEditing.DeleteBackwardRange(_client);
                 if (!range.IsEmpty)
                 {
                     _client.ReplaceRange(range, string.Empty);
@@ -209,8 +210,7 @@ internal sealed class AwAUIInputConnection : BaseInputConnection
         {
             if (e.Action == KeyEventActions.Down && !_client.Options.IsReadOnly)
             {
-                string document = _client.GetText(new TextInputRange(0, _client.Length));
-                TextInputRange range = MobileTextInputEditing.DeleteForwardRange(document, _client.Selection);
+                TextInputRange range = MobileTextInputEditing.DeleteForwardRange(_client);
                 if (!range.IsEmpty)
                 {
                     _client.ReplaceRange(range, string.Empty);

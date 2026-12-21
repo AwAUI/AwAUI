@@ -15,64 +15,288 @@ internal static class MobileTextInputEditing
 
     public static TextInputRange ClampRange(TextInputRange range, int length) => range.Clamp(Math.Max(0, length));
 
-    /// <summary>返回 <paramref name="index"/> 之后最近的字素边界；越界时取文档端点。</summary>
+    /// <summary>返回 <paramref name="index"/> 之后最近的字素边界；越界时取文档端点（零子串分配）。</summary>
     public static int NextGraphemeBoundary(string text, int index)
     {
         text ??= string.Empty;
         if (index >= text.Length) return text.Length;
         if (index < 0) return 0;
-        var e = StringInfo.GetTextElementEnumerator(text);
-        while (e.MoveNext())
-        {
-            int start = e.ElementIndex;
-            int end = start + e.GetTextElement().Length;
-            if (index < end) return end;
-        }
-        return text.Length;
+        ReadOnlySpan<char> span = text.AsSpan();
+        int pos = FindGraphemeStart(span, index);
+        int len = StringInfo.GetNextTextElementLength(span.Slice(pos));
+        return Math.Min(text.Length, pos + Math.Max(1, len));
     }
 
-    /// <summary>返回 <paramref name="index"/> 之前最近的字素边界；越界时取文档端点。</summary>
+    /// <summary>返回 <paramref name="index"/> 之前最近的字素边界；越界时取文档端点（零子串分配）。</summary>
     public static int PreviousGraphemeBoundary(string text, int index)
     {
         text ??= string.Empty;
         if (index <= 0) return 0;
         if (index > text.Length) return text.Length;
-        var e = StringInfo.GetTextElementEnumerator(text);
-        while (e.MoveNext())
-        {
-            int start = e.ElementIndex;
-            int end = start + e.GetTextElement().Length;
-            if (index <= end) return start;
-        }
-        return text.Length;
+        ReadOnlySpan<char> span = text.AsSpan();
+        int pos = FindPreviousGraphemeStart(span, index);
+        return pos;
     }
 
     /// <summary>
-    /// 按可见字符（字素簇）移动 <paramref name="offset"/> 步。无法完整移动到文档内位置时返回 null；
+    /// 按可见字符（字素簇）移动 <paramref name="offset"/> 步（单遍扫描零分配）。无法完整移动到文档内位置时返回 null；
     /// 这对应 iOS <c>positionFromPosition:offset:</c> 失败时返回 nil 的约定。
     /// </summary>
     public static int? MoveByGraphemes(string text, int position, int offset)
     {
-        int length = text?.Length ?? 0;
+        text ??= string.Empty;
+        int length = text.Length;
         if (position < 0 || position > length) return null;
-        int result = position;
+        if (offset == 0) return position;
+
+        ReadOnlySpan<char> span = text.AsSpan();
         if (offset > 0)
         {
-            for (int i = 0; i < offset; i++)
+            int pos = position;
+            // 若起点在某个字素簇中间，先对齐到该簇起点，保持与原 NextGraphemeBoundary 一致
+            if (pos > 0 && pos < length && IsPotentialClusterContinuation(span, pos))
             {
-                if (result >= length) return null;
-                result = NextGraphemeBoundary(text ?? string.Empty, result);
+                int aligned = FindGraphemeStart(span, pos);
+                if (aligned < pos)
+                {
+                    int stepLen = Math.Max(1, StringInfo.GetNextTextElementLength(span.Slice(aligned)));
+                    pos = Math.Min(length, aligned + stepLen);
+                    offset--;
+                }
             }
+            while (offset > 0)
+            {
+                if (pos >= length) return null;
+                int stepLen = Math.Max(1, StringInfo.GetNextTextElementLength(span.Slice(pos)));
+                pos = Math.Min(length, pos + stepLen);
+                offset--;
+            }
+            return pos;
         }
         else
         {
-            for (int i = 0; i < -offset; i++)
+            int steps = -offset;
+            int pos = position;
+            while (steps > 0)
             {
-                if (result <= 0) return null;
-                result = PreviousGraphemeBoundary(text ?? string.Empty, result);
+                if (pos <= 0) return null;
+                pos = FindPreviousGraphemeStart(span, pos);
+                steps--;
             }
+            return pos;
         }
-        return result;
+    }
+
+    /// <summary>在 <paramref name="span"/> 中找到包含 <paramref name="index"/> 的字素簇起始下标。</summary>
+    static int FindGraphemeStart(ReadOnlySpan<char> span, int index)
+    {
+        // ASCII 非控制/非组合快路径：普通可打印 ASCII 字符在周围无组合标记时自身即是完整字素起点
+        if (index < span.Length && IsSimpleAsciiBoundary(span, index))
+            return index;
+
+        // 向前寻找安全的局部扫描锚点（最多回退到前一个干净 ASCII 边界或文档开头），避免长文档 O(N) 重扫
+        int scanStart = FindSafeScanAnchor(span, index);
+        int pos = scanStart;
+        while (pos < span.Length)
+        {
+            int len = Math.Max(1, StringInfo.GetNextTextElementLength(span.Slice(pos)));
+            int end = pos + len;
+            if (index < end) return pos;
+            pos = end;
+        }
+        return span.Length;
+    }
+
+    /// <summary>在 <paramref name="span"/> 中找到严格位于 <paramref name="index"/> 之前的最近字素簇起点。</summary>
+    static int FindPreviousGraphemeStart(ReadOnlySpan<char> span, int index)
+    {
+        if (index <= 0) return 0;
+        // 常见纯 ASCII 快路径：index-1 与 index 处均为普通可打印 ASCII 且非 \r\n 组合
+        char prev = span[index - 1];
+        if (prev >= 0x20 && prev <= 0x7E)
+        {
+            // 若 index 处不是组合/扩展标记，且 prev 自身是纯 ASCII，则 [index-1, index) 是单个字素
+            if (index == span.Length || (span[index] >= 0x20 && span[index] <= 0x7E))
+                return index - 1;
+        }
+
+        int scanStart = FindSafeScanAnchor(span, index - 1);
+        int pos = scanStart;
+        while (pos < span.Length)
+        {
+            int len = Math.Max(1, StringInfo.GetNextTextElementLength(span.Slice(pos)));
+            int end = pos + len;
+            if (index <= end) return pos;
+            pos = end;
+        }
+        return 0;
+    }
+
+    static bool IsSimpleAsciiBoundary(ReadOnlySpan<char> span, int index)
+    {
+        char c = span[index];
+        if (c < 0x20 || c > 0x7E) return false;
+        if (index > 0)
+        {
+            char prev = span[index - 1];
+            if (prev < 0x20 || prev > 0x7E) return false;
+        }
+        return true;
+    }
+
+    static bool IsPotentialClusterContinuation(ReadOnlySpan<char> span, int index)
+    {
+        char c = span[index];
+        char prev = span[index - 1];
+        return c < 0x20 || c > 0x7E || prev < 0x20 || prev > 0x7E;
+    }
+
+    /// <summary>
+    /// 从 <paramref name="index"/> 向前寻找安全的字素扫描起点：遇到连续两个普通可打印 ASCII 字符时，
+    /// 后一个字符必然是字素簇边界，可 O(1) 截断回扫；遇复杂 Emoji / Regional Indicator 序列时继续回退。
+    /// </summary>
+    static int FindSafeScanAnchor(ReadOnlySpan<char> span, int index)
+    {
+        int i = Math.Min(index, span.Length - 1);
+        while (i > 0)
+        {
+            char cur = span[i];
+            if (cur >= 0x20 && cur <= 0x7E)
+            {
+                char prev = span[i - 1];
+                if (prev >= 0x20 && prev <= 0x7E)
+                    return i;
+            }
+            i--;
+        }
+        return 0;
+    }
+
+    // ------------------------------------------------------------ 局部窗口客户端重载（避免大文档整篇拷贝）
+
+    const int DefaultWindowMargin = 64;
+
+    /// <summary>直接从 <see cref="ITextInputClient"/> 局部窗口计算退格删除范围（大文档 O(1)，零全量拷贝）。</summary>
+    public static TextInputRange DeleteBackwardRange(ITextInputClient client)
+    {
+        int length = Math.Max(0, client.Length);
+        var sel = client.Selection.Clamp(length);
+        if (!sel.IsEmpty || sel.Start <= 0) return sel.IsEmpty ? TextInputRange.Caret(0) : sel;
+        int start = PreviousGraphemeBoundary(client, sel.Start);
+        return new TextInputRange(start, sel.Start);
+    }
+
+    /// <summary>直接从 <see cref="ITextInputClient"/> 局部窗口计算前向删除范围（大文档 O(1)，零全量拷贝）。</summary>
+    public static TextInputRange DeleteForwardRange(ITextInputClient client)
+    {
+        int length = Math.Max(0, client.Length);
+        var sel = client.Selection.Clamp(length);
+        if (!sel.IsEmpty || sel.End >= length) return sel.IsEmpty ? TextInputRange.Caret(length) : sel;
+        int end = NextGraphemeBoundary(client, sel.End);
+        return new TextInputRange(sel.End, end);
+    }
+
+    /// <summary>从客户端局部窗口求 <paramref name="index"/> 之后的最近字素边界。</summary>
+    public static int NextGraphemeBoundary(ITextInputClient client, int index)
+    {
+        int length = Math.Max(0, client.Length);
+        if (index >= length) return length;
+        if (index < 0) return 0;
+        int winStart = Math.Max(0, index - DefaultWindowMargin);
+        int winEnd = Math.Min(length, index + DefaultWindowMargin);
+        string slice = client.GetText(new TextInputRange(winStart, winEnd));
+        int localNext = NextGraphemeBoundary(slice, index - winStart);
+        if (winEnd < length && localNext >= slice.Length)
+        {
+            // 极长 Emoji/ZWJ 序列跨过窗口右界：退回完整窗口
+            string full = client.GetText(new TextInputRange(0, length));
+            return NextGraphemeBoundary(full, index);
+        }
+        return winStart + localNext;
+    }
+
+    /// <summary>从客户端局部窗口求 <paramref name="index"/> 之前的最近字素边界。</summary>
+    public static int PreviousGraphemeBoundary(ITextInputClient client, int index)
+    {
+        int length = Math.Max(0, client.Length);
+        if (index <= 0) return 0;
+        if (index > length) return length;
+        int winStart = Math.Max(0, index - DefaultWindowMargin);
+        int winEnd = Math.Min(length, index + 16);
+        string slice = client.GetText(new TextInputRange(winStart, winEnd));
+        int localPrev = PreviousGraphemeBoundary(slice, index - winStart);
+        if (winStart > 0 && localPrev == 0)
+        {
+            string full = client.GetText(new TextInputRange(0, length));
+            return PreviousGraphemeBoundary(full, index);
+        }
+        return winStart + localPrev;
+    }
+
+    /// <summary>从客户端局部窗口按字素簇移动 <paramref name="offset"/> 步。</summary>
+    public static int? MoveByGraphemes(ITextInputClient client, int position, int offset)
+    {
+        int length = Math.Max(0, client.Length);
+        if (position < 0 || position > length) return null;
+        if (offset == 0) return position;
+        // 每字素最多预估 4 UTF-16 码元 + 安全边界；超出窗口再退回全文
+        int absSteps = Math.Abs(offset);
+        if (absSteps > 512)
+            return MoveByGraphemes(client.GetText(new TextInputRange(0, length)), position, offset);
+
+        int radius = Math.Max(DefaultWindowMargin, absSteps * 4 + DefaultWindowMargin);
+        int winStart = Math.Max(0, position - (offset < 0 ? radius : DefaultWindowMargin));
+        int winEnd = Math.Min(length, position + (offset > 0 ? radius : DefaultWindowMargin));
+        string slice = client.GetText(new TextInputRange(winStart, winEnd));
+        var local = MoveByGraphemes(slice, position - winStart, offset);
+        if (local is null)
+        {
+            if ((offset > 0 && winEnd < length) || (offset < 0 && winStart > 0))
+                return MoveByGraphemes(client.GetText(new TextInputRange(0, length)), position, offset);
+            return null;
+        }
+        if ((offset < 0 && winStart > 0 && local.Value == 0)
+            || (offset > 0 && winEnd < length && local.Value >= slice.Length))
+        {
+            return MoveByGraphemes(client.GetText(new TextInputRange(0, length)), position, offset);
+        }
+        return winStart + local.Value;
+    }
+
+    /// <summary>从客户端局部窗口执行带方向移动。</summary>
+    public static int MoveInDirection(ITextInputClient client, int position, bool forward, int offset)
+    {
+        int signed = forward ? Math.Max(0, offset) : -Math.Max(0, offset);
+        return MoveByGraphemes(client, position, signed) ?? (forward ? Math.Max(0, client.Length) : 0);
+    }
+
+    /// <summary>从客户端局部窗口求包含 <paramref name="offset"/> 的字素簇范围。</summary>
+    public static TextInputRange GraphemeRangeAt(ITextInputClient client, int offset)
+    {
+        int length = Math.Max(0, client.Length);
+        if (length == 0) return new TextInputRange(0, 0);
+        int winStart = Math.Max(0, offset - DefaultWindowMargin);
+        int winEnd = Math.Min(length, offset + DefaultWindowMargin);
+        string slice = client.GetText(new TextInputRange(winStart, winEnd));
+        var local = GraphemeRangeAt(slice, offset - winStart);
+        if ((winStart > 0 && local.Start == 0) || (winEnd < length && local.End >= slice.Length))
+            return GraphemeRangeAt(client.GetText(new TextInputRange(0, length)), offset);
+        return new TextInputRange(winStart + local.Start, winStart + local.End);
+    }
+
+    /// <summary>从客户端局部窗口求 <paramref name="offset"/> 所在词的范围。</summary>
+    public static TextInputRange WordRangeAt(ITextInputClient client, int offset)
+    {
+        int length = Math.Max(0, client.Length);
+        if (length == 0) return new TextInputRange(0, 0);
+        const int wordMargin = 128;
+        int winStart = Math.Max(0, offset - wordMargin);
+        int winEnd = Math.Min(length, offset + wordMargin);
+        string slice = client.GetText(new TextInputRange(winStart, winEnd));
+        var local = WordRangeAt(slice, offset - winStart);
+        if ((winStart > 0 && local.Start == 0) || (winEnd < length && local.End >= slice.Length))
+            return WordRangeAt(client.GetText(new TextInputRange(0, length)), offset);
+        return new TextInputRange(winStart + local.Start, winStart + local.End);
     }
 
     /// <summary>
@@ -101,14 +325,11 @@ internal static class MobileTextInputEditing
         text ??= string.Empty;
         if (text.Length == 0) return new TextInputRange(0, 0);
         int index = ClampOffset(offset, text.Length - 1);
-        var e = StringInfo.GetTextElementEnumerator(text);
-        while (e.MoveNext())
-        {
-            int start = e.ElementIndex;
-            int end = start + e.GetTextElement().Length;
-            if (index >= start && index < end) return new TextInputRange(start, end);
-        }
-        return new TextInputRange(text.Length, text.Length);
+        ReadOnlySpan<char> span = text.AsSpan();
+        int start = FindGraphemeStart(span, index);
+        if (start >= text.Length) return new TextInputRange(text.Length, text.Length);
+        int len = Math.Max(1, StringInfo.GetNextTextElementLength(span.Slice(start)));
+        return new TextInputRange(start, Math.Min(text.Length, start + len));
     }
 
     /// <summary>

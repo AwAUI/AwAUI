@@ -182,6 +182,39 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
         return "DejaVu Sans";
     }
 
+    static readonly string[] s_arabicFallbacks = { "Geeza Pro", "Noto Sans Arabic", "Segoe UI", "Tahoma", "DejaVu Sans" };
+    static readonly string[] s_hebrewFallbacks = { "Arial Hebrew", "Noto Sans Hebrew", "Segoe UI", "DejaVu Sans" };
+    static readonly string[] s_indicFallbacks = { "Kohinoor Devanagari", "Nirmala UI", "Noto Sans Devanagari", "DejaVu Sans" };
+    static readonly string[] s_thaiFallbacks = { "Thonburi", "Leelawadee UI", "Noto Sans Thai", "DejaVu Sans" };
+    static readonly string[] s_armenianFallbacks = { "Mshtakan", "Segoe UI", "Noto Sans Armenian", "DejaVu Sans" };
+    static readonly string[] s_georgianFallbacks = { "Sylfaen", "Noto Sans Georgian", "DejaVu Sans" };
+    static readonly string[] s_emojiFallbacks = { "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Noto Emoji" };
+    static readonly string[] s_japaneseFallbacks = { "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Noto Sans JP", "Yu Gothic", "Meiryo", "MS Gothic" };
+    static readonly string[] s_koreanFallbacks = { "Apple SD Gothic Neo", "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", "NanumGothic" };
+    static readonly string[] s_hanSimplifiedApple = { "PingFang SC", "Hiragino Sans GB", "HarmonyOS Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "Heiti SC", "STHeiti" };
+    static readonly string[] s_hanSimplifiedWindows = { "Microsoft YaHei", "SimSun", "SimHei", "HarmonyOS Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC" };
+    static readonly string[] s_hanSimplifiedOther = { "HarmonyOS Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "WenQuanYi Micro Hei", "Droid Sans Fallback", "PingFang SC", "Microsoft YaHei", "SimHei", "SimSun" };
+    static readonly string[] s_hanTraditionalApple = { "PingFang TC", "Heiti TC", "HarmonyOS Sans TC", "Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC" };
+    static readonly string[] s_hanTraditionalWindows = { "Microsoft JhengHei", "HarmonyOS Sans TC", "Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC" };
+    static readonly string[] s_hanTraditionalOther = { "HarmonyOS Sans TC", "Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC", "PingFang TC", "Microsoft JhengHei", "Heiti TC" };
+    static readonly string[] s_hanDefaultOther = Combine(s_hanSimplifiedOther, s_hanTraditionalOther, s_japaneseFallbacks, s_koreanFallbacks);
+    static readonly string[] s_hanDefaultApple = Combine(s_hanSimplifiedApple, s_hanTraditionalApple, s_japaneseFallbacks, s_koreanFallbacks);
+    static readonly string[] s_hanDefaultWindows = Combine(s_hanSimplifiedWindows, s_hanTraditionalWindows, s_japaneseFallbacks, s_koreanFallbacks);
+
+    static string[] Combine(params string[][] arrays)
+    {
+        int total = 0;
+        for (int i = 0; i < arrays.Length; i++) total += arrays[i].Length;
+        var result = new string[total];
+        int offset = 0;
+        for (int i = 0; i < arrays.Length; i++)
+        {
+            Array.Copy(arrays[i], 0, result, offset, arrays[i].Length);
+            offset += arrays[i].Length;
+        }
+        return result;
+    }
+
     public override IReadOnlyList<string> GetFallbackFamilies(int codePoint, string? locale)
     {
         var (simplified, traditional, japanese, korean) = ResolveCjkLocale(locale);
@@ -191,28 +224,210 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
         return script switch
         {
             Script.Han => Han(simplified, traditional, japanese, korean),
-            Script.Hiragana or Script.Katakana or Script.Bopomofo => Japanese(),
-            Script.Hangul => KoreanFonts(),
-            Script.Arabic or Script.Syriac or Script.Nko or Script.Thaana or Script.Mongolian => new[]
-            {
-                "Geeza Pro", "Noto Sans Arabic", "Segoe UI", "Tahoma", "DejaVu Sans",
-            },
-            Script.Hebrew => new[] { "Arial Hebrew", "Noto Sans Hebrew", "Segoe UI", "DejaVu Sans" },
+            Script.Hiragana or Script.Katakana or Script.Bopomofo => s_japaneseFallbacks,
+            Script.Hangul => s_koreanFallbacks,
+            Script.Arabic or Script.Syriac or Script.Nko or Script.Thaana or Script.Mongolian => s_arabicFallbacks,
+            Script.Hebrew => s_hebrewFallbacks,
             Script.Devanagari or Script.Bengali or Script.Gurmukhi or Script.Gujarati or Script.Oriya or Script.Tamil
-                or Script.Telugu or Script.Kannada or Script.Malayalam or Script.Sinhala => new[]
-            {
-                "Kohinoor Devanagari", "Nirmala UI", "Noto Sans Devanagari", "DejaVu Sans",
-            },
-            Script.Thai or Script.Lao or Script.Khmer or Script.Myanmar => new[]
-            {
-                "Thonburi", "Leelawadee UI", "Noto Sans Thai", "DejaVu Sans",
-            },
-            Script.Armenian => new[] { "Mshtakan", "Segoe UI", "Noto Sans Armenian", "DejaVu Sans" },
-            Script.Georgian => new[] { "Sylfaen", "Noto Sans Georgian", "DejaVu Sans" },
-            _ => codePoint >= 0x1F000
-                ? new[] { "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Noto Emoji" }
-                : Array.Empty<string>(),
+                or Script.Telugu or Script.Kannada or Script.Malayalam or Script.Sinhala => s_indicFallbacks,
+            Script.Thai or Script.Lao or Script.Khmer or Script.Myanmar => s_thaiFallbacks,
+            Script.Armenian => s_armenianFallbacks,
+            Script.Georgian => s_georgianFallbacks,
+            _ => codePoint >= 0x1F000 ? s_emojiFallbacks : Array.Empty<string>(),
         };
+    }
+
+    /// <summary>Android / Windows 常用系统字体零枚举直探。</summary>
+    public override string? TryFindFontFile(string familyName, int weight, FontStyle style)
+    {
+        if (string.IsNullOrWhiteSpace(familyName)) return null;
+        string normalized = NormalizeFamilyKey(familyName);
+        if (normalized.Length == 0) return null;
+
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            return TryFindDirectWindowsFontFile(normalized, weight, style);
+
+        if (SystemFonts.IsAndroidPlatform())
+            return TryFindDirectAndroidFontFile(normalized, weight, style);
+
+        return null;
+    }
+
+    /// <summary>Android <c>/system/etc/fonts.xml</c> 快速家族索引，避免逐一打开数百个系统字体文件读取 name 表。</summary>
+    public override IReadOnlyDictionary<string, IReadOnlyList<string>>? TryBuildFamilyIndex()
+    {
+        if (!SystemFonts.IsAndroidPlatform()) return null;
+        if (FindSystemFontsDirectory(_directories, "/system/fonts") is null) return null;
+        return TryReadAndroidFontsXmlMap();
+    }
+
+    static string NormalizeFamilyKey(string name)
+    {
+        Span<char> buffer = name.Length <= 128 ? stackalloc char[name.Length] : new char[name.Length];
+        int n = 0;
+        for (int i = 0; i < name.Length; i++)
+        {
+            char c = name[i];
+            if (char.IsLetterOrDigit(c)) buffer[n++] = char.ToLowerInvariant(c);
+        }
+        return n == 0 ? string.Empty : new string(buffer.Slice(0, n));
+    }
+
+    string? TryFindDirectAndroidFontFile(string normalizedFamily, int weight, FontStyle style)
+    {
+        string? fontsDir = FindSystemFontsDirectory(_directories, "/system/fonts");
+        if (fontsDir is null) return null;
+
+        bool italic = style != FontStyle.Normal;
+        ReadOnlySpan<string> candidates = normalizedFamily switch
+        {
+            "roboto" or "sansserif" or "systemui" => italic
+                ? (weight >= 600
+                    ? new[] { "Roboto-BoldItalic.ttf", "RobotoStatic-Regular.ttf", "Roboto-Regular.ttf" }
+                    : weight >= 500
+                        ? new[] { "Roboto-MediumItalic.ttf", "Roboto-Italic.ttf", "Roboto-Regular.ttf" }
+                        : new[] { "Roboto-Italic.ttf", "Roboto-Regular.ttf" })
+                : (weight >= 800
+                    ? new[] { "Roboto-Black.ttf", "Roboto-Bold.ttf", "Roboto-Regular.ttf" }
+                    : weight >= 600
+                        ? new[] { "Roboto-Bold.ttf", "Roboto-Regular.ttf" }
+                        : weight >= 500
+                            ? new[] { "Roboto-Medium.ttf", "Roboto-Regular.ttf" }
+                            : weight <= 300
+                                ? new[] { "Roboto-Light.ttf", "Roboto-Regular.ttf" }
+                                : new[] { "Roboto-Regular.ttf", "RobotoStatic-Regular.ttf" }),
+            "robotomono" or "droidsansmono" or "monospace" => new[] { "DroidSansMono.ttf", "RobotoMono-Regular.ttf", "CutiveMono.ttf" },
+            "notoserif" or "serif" => italic
+                ? (weight >= 600 ? new[] { "NotoSerif-BoldItalic.ttf", "NotoSerif-Regular.ttf" } : new[] { "NotoSerif-Italic.ttf", "NotoSerif-Regular.ttf" })
+                : (weight >= 600 ? new[] { "NotoSerif-Bold.ttf", "NotoSerif-Regular.ttf" } : new[] { "NotoSerif-Regular.ttf" }),
+            "notosanscjksc" or "notosanssc" or "notosanscjktc" or "notosanscjkjp" or "notosanscjkkr" =>
+                new[] { "NotoSansCJK-Regular.ttc", "NotoSansSC-Regular.otf", "DroidSansFallback.ttf" },
+            "droidsansfallback" => new[] { "DroidSansFallback.ttf" },
+            "notocoloremoji" or "notoemoji" => new[] { "NotoColorEmoji.ttf", "NotoColorEmojiFlags.ttf" },
+            _ => default,
+        };
+
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            string full = Path.Combine(fontsDir, candidates[i]);
+            if (File.Exists(full)) return full;
+        }
+        return null;
+    }
+
+    static IReadOnlyDictionary<string, IReadOnlyList<string>>? TryReadAndroidFontsXmlMap()
+    {
+        var map = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var aliases = new List<(string Name, string To)>();
+
+        ParseAndroidFontsXml("/system/etc/fonts.xml", "/system/fonts", map, aliases);
+        ParseAndroidFontsXml("/system/etc/font_fallback.xml", "/system/fonts", map, aliases);
+
+        for (int i = 0; i < aliases.Count; i++)
+        {
+            var (name, to) = aliases[i];
+            if (map.TryGetValue(to, out var targetPaths))
+            {
+                for (int j = 0; j < targetPaths.Count; j++)
+                    AddToMap(map, name, targetPaths[j]);
+            }
+        }
+
+        if (map.Count == 0) return null;
+        var result = new Dictionary<string, IReadOnlyList<string>>(map.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in map)
+            result[kv.Key] = kv.Value;
+        return result;
+    }
+
+    static void ParseAndroidFontsXml(string xmlPath, string fontsDir, Dictionary<string, List<string>> map, List<(string Name, string To)> aliases)
+    {
+        if (!File.Exists(xmlPath)) return;
+        string content;
+        try { content = File.ReadAllText(xmlPath); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
+
+        string? currentFamily = null;
+        int pos = 0;
+        while (pos < content.Length)
+        {
+            int lt = content.IndexOf('<', pos);
+            if (lt < 0) break;
+            int gt = content.IndexOf('>', lt + 1);
+            if (gt < 0) break;
+
+            ReadOnlySpan<char> tag = content.AsSpan(lt + 1, gt - lt - 1).Trim();
+            pos = gt + 1;
+
+            if (tag.StartsWith("!--".AsSpan(), StringComparison.Ordinal))
+            {
+                int commentEnd = content.IndexOf("-->", lt + 4, StringComparison.Ordinal);
+                if (commentEnd < 0) break;
+                pos = commentEnd + 3;
+                continue;
+            }
+            if (tag.StartsWith("/family".AsSpan(), StringComparison.OrdinalIgnoreCase))
+            {
+                currentFamily = null;
+                continue;
+            }
+            if (tag.StartsWith("family".AsSpan(), StringComparison.OrdinalIgnoreCase)
+                && (tag.Length == 6 || char.IsWhiteSpace(tag[6])))
+            {
+                currentFamily = ExtractXmlAttribute(tag, "name");
+                continue;
+            }
+            if (tag.StartsWith("alias".AsSpan(), StringComparison.OrdinalIgnoreCase)
+                && tag.Length > 5 && char.IsWhiteSpace(tag[5]))
+            {
+                string? name = ExtractXmlAttribute(tag, "name");
+                string? to = ExtractXmlAttribute(tag, "to");
+                if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(to))
+                    aliases.Add((name!, to!));
+                continue;
+            }
+            if (currentFamily is not null
+                && tag.StartsWith("font".AsSpan(), StringComparison.OrdinalIgnoreCase)
+                && (tag.Length == 4 || char.IsWhiteSpace(tag[4]))
+                && !tag.EndsWith("/".AsSpan(), StringComparison.Ordinal))
+            {
+                int closeFont = content.IndexOf("</font", pos, StringComparison.OrdinalIgnoreCase);
+                if (closeFont < 0) continue;
+                string fileName = content.Substring(pos, closeFont - pos).Trim();
+                pos = closeFont + 6;
+                if (fileName.Length == 0 || !HasFontExtension(fileName)) continue;
+                string fullPath = Path.IsPathRooted(fileName) ? fileName : Path.Combine(fontsDir, fileName);
+                if (File.Exists(fullPath))
+                    AddToMap(map, currentFamily, fullPath);
+            }
+        }
+    }
+
+    static string? ExtractXmlAttribute(ReadOnlySpan<char> tag, string attrName)
+    {
+        int idx = 0;
+        while (idx < tag.Length)
+        {
+            int found = tag.Slice(idx).IndexOf(attrName.AsSpan(), StringComparison.OrdinalIgnoreCase);
+            if (found < 0) return null;
+            int abs = idx + found;
+            bool boundaryOk = abs == 0 || char.IsWhiteSpace(tag[abs - 1]);
+            int after = abs + attrName.Length;
+            idx = after;
+            if (!boundaryOk) continue;
+            while (after < tag.Length && char.IsWhiteSpace(tag[after])) after++;
+            if (after >= tag.Length || tag[after] != '=') continue;
+            after++;
+            while (after < tag.Length && char.IsWhiteSpace(tag[after])) after++;
+            if (after >= tag.Length) return null;
+            char quote = tag[after];
+            if (quote != '"' && quote != '\'') continue;
+            int valStart = after + 1;
+            int valEnd = tag.Slice(valStart).IndexOf(quote);
+            if (valEnd < 0) return null;
+            return tag.Slice(valStart, valEnd).ToString();
+        }
+        return null;
     }
 
     IReadOnlyList<string> Enumerate()
@@ -283,71 +498,27 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
     {
         bool isApple = SystemFonts.IsMacOsPlatform() || SystemFonts.IsIosPlatform();
         bool isWindows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
-        var families = new List<string>();
+
+        if (simplified && traditional && japanese && korean)
+            return isApple ? s_hanDefaultApple : isWindows ? s_hanDefaultWindows : s_hanDefaultOther;
+        if (simplified && !traditional && !japanese && !korean)
+            return isApple ? s_hanSimplifiedApple : isWindows ? s_hanSimplifiedWindows : s_hanSimplifiedOther;
+        if (!simplified && traditional && !japanese && !korean)
+            return isApple ? s_hanTraditionalApple : isWindows ? s_hanTraditionalWindows : s_hanTraditionalOther;
+        if (!simplified && !traditional && japanese && !korean)
+            return s_japaneseFallbacks;
+        if (!simplified && !traditional && !japanese && korean)
+            return s_koreanFallbacks;
+
+        var families = new List<string>(24);
         if (simplified)
-        {
-            if (isApple)
-            {
-                families.AddRange(new[]
-                {
-                    "PingFang SC", "Hiragino Sans GB", "HarmonyOS Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC",
-                    "Heiti SC", "STHeiti",
-                });
-            }
-            else if (isWindows)
-            {
-                families.AddRange(new[]
-                {
-                    "Microsoft YaHei", "SimSun", "SimHei", "HarmonyOS Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC",
-                });
-            }
-            else
-            {
-                families.AddRange(new[]
-                {
-                    "HarmonyOS Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "WenQuanYi Micro Hei",
-                    "Droid Sans Fallback", "PingFang SC", "Microsoft YaHei", "SimHei", "SimSun",
-                });
-            }
-        }
+            families.AddRange(isApple ? s_hanSimplifiedApple : isWindows ? s_hanSimplifiedWindows : s_hanSimplifiedOther);
         if (traditional)
-        {
-            if (isApple)
-            {
-                families.AddRange(new[]
-                {
-                    "PingFang TC", "Heiti TC", "HarmonyOS Sans TC", "Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC",
-                });
-            }
-            else if (isWindows)
-            {
-                families.AddRange(new[]
-                {
-                    "Microsoft JhengHei", "HarmonyOS Sans TC", "Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC",
-                });
-            }
-            else
-            {
-                families.AddRange(new[]
-                {
-                    "HarmonyOS Sans TC", "Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC", "PingFang TC", "Microsoft JhengHei", "Heiti TC",
-                });
-            }
-        }
-        if (japanese) families.AddRange(Japanese());
-        if (korean) families.AddRange(KoreanFonts());
+            families.AddRange(isApple ? s_hanTraditionalApple : isWindows ? s_hanTraditionalWindows : s_hanTraditionalOther);
+        if (japanese) families.AddRange(s_japaneseFallbacks);
+        if (korean) families.AddRange(s_koreanFallbacks);
         return families;
     }
-
-    static string[] Japanese() => new[]
-    {
-        "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Noto Sans JP", "Yu Gothic", "Meiryo", "MS Gothic",
-    };
-
-    static string[] KoreanFonts() => new[]
-    {
-        "Apple SD Gothic Neo", "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", "NanumGothic",
-    };
 
     // ---------------------------------------------------------------- Windows 零枚举直探 & 注册表索引
 

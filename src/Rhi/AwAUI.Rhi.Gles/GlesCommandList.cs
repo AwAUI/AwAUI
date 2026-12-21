@@ -1,4 +1,6 @@
 using System;
+using System.Buffers;
+using System.Runtime.InteropServices;
 using AwAUI.Graphics;
 using AwAUI.Render.Rhi;
 using static AwAUI.Rhi.Gles.Interop.GlConstants;
@@ -18,6 +20,8 @@ internal sealed class GlesCommandList : GpuCommandList
     readonly int _program;
     readonly int _perspectiveProgram;
     readonly int _uniformBuffer;
+    readonly int _uniformBufferAlignment;
+    readonly int _uniformBufferCapacity;
     readonly int _samplerNearest;
     readonly int _samplerLinear;
     readonly int _clipPlaceholderTexture;
@@ -32,9 +36,11 @@ internal sealed class GlesCommandList : GpuCommandList
     int _perspectiveVertexArray;
     int _clipTexture;
     int _clipTextureHeight;
+    int _uniformBufferOffset;
     GpuBufferRange _instanceRange;
     GlesRenderPass? _pass;
     GlesSwapchain? _present;
+    bool _currentTargetIsDefaultFramebuffer;
     bool _done;
 
     // GL 状态镜像缓存（在 BeginFrame / PassEnded / ReleaseGlObjects 时失效）
@@ -54,9 +60,11 @@ internal sealed class GlesCommandList : GpuCommandList
     {
         _device = device;
         _gl = device.Gl;
-        _program = device.Program;
-        _perspectiveProgram = device.PerspectiveProgram;
+        _program = 0;
+        _perspectiveProgram = 0;
         _uniformBuffer = device.UniformBuffer;
+        _uniformBufferAlignment = device.UniformBufferAlignment;
+        _uniformBufferCapacity = device.UniformBufferCapacity;
         _samplerNearest = device.Sampler(GpuSamplerFilter.Nearest);
         _samplerLinear = device.Sampler(GpuSamplerFilter.Linear);
         _clipPlaceholderTexture = device.ClipPlaceholderTexture;
@@ -78,6 +86,8 @@ internal sealed class GlesCommandList : GpuCommandList
         _program = program;
         _perspectiveProgram = perspectiveProgram != 0 ? perspectiveProgram : program;
         _uniformBuffer = uniformBuffer;
+        _uniformBufferAlignment = 256;
+        _uniformBufferCapacity = GlesDevice.UniformBufferSize;
         _samplerNearest = samplerNearest;
         _samplerLinear = samplerLinear;
         _clipPlaceholderTexture = clipPlaceholderTexture;
@@ -94,6 +104,7 @@ internal sealed class GlesCommandList : GpuCommandList
         _instanceRange = default;
         _pass = null;
         _present = null;
+        _currentTargetIsDefaultFramebuffer = false;
         _done = false;
         InvalidateStateCache();
     }
@@ -159,17 +170,24 @@ internal sealed class GlesCommandList : GpuCommandList
         {
             if (swapBgra)
             {
-                // 没有 EXT_texture_format_BGRA8888：逐行交换 R/B 后按紧密行距上传
-                var temp = new byte[tight * region.Height];
-                for (int y = 0; y < region.Height; y++)
+                // 没有 EXT_texture_format_BGRA8888：逐行交换 R/B 后按紧密行距上传（从 ArrayPool 租用零堆分配）
+                byte[] temp = ArrayPool<byte>.Shared.Rent(tight * region.Height);
+                try
                 {
-                    GlesFormats.SwapRedBlue(
-                        data.Slice(y * rowBytes, tight),
-                        new Span<byte>(temp, y * tight, tight));
+                    for (int y = 0; y < region.Height; y++)
+                    {
+                        GlesFormats.SwapRedBlue(
+                            data.Slice(y * rowBytes, tight),
+                            new Span<byte>(temp, y * tight, tight));
+                    }
+                    _gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+                    fixed (byte* p = temp)
+                        unsafe { _gl.TexSubImage2D(GL_TEXTURE_2D, 0, region.X, region.Y, region.Width, region.Height, uploadFormat, storage.Type, (IntPtr)p); }
                 }
-                _gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-                fixed (byte* p = temp)
-                    unsafe { _gl.TexSubImage2D(GL_TEXTURE_2D, 0, region.X, region.Y, region.Width, region.Height, uploadFormat, storage.Type, (IntPtr)p); }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(temp);
+                }
             }
             else if (rowBytes % bpp == 0)
             {
@@ -180,12 +198,19 @@ internal sealed class GlesCommandList : GpuCommandList
             }
             else
             {
-                var temp = new byte[tight * region.Height];
-                for (int y = 0; y < region.Height; y++)
-                    data.Slice(y * rowBytes, tight).CopyTo(new Span<byte>(temp, y * tight, tight));
-                _gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-                fixed (byte* p = temp)
-                    unsafe { _gl.TexSubImage2D(GL_TEXTURE_2D, 0, region.X, region.Y, region.Width, region.Height, uploadFormat, storage.Type, (IntPtr)p); }
+                byte[] temp = ArrayPool<byte>.Shared.Rent(tight * region.Height);
+                try
+                {
+                    for (int y = 0; y < region.Height; y++)
+                        data.Slice(y * rowBytes, tight).CopyTo(new Span<byte>(temp, y * tight, tight));
+                    _gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+                    fixed (byte* p = temp)
+                        unsafe { _gl.TexSubImage2D(GL_TEXTURE_2D, 0, region.X, region.Y, region.Width, region.Height, uploadFormat, storage.Type, (IntPtr)p); }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(temp);
+                }
             }
         }
         finally
@@ -208,6 +233,51 @@ internal sealed class GlesCommandList : GpuCommandList
             || destinationX < 0 || destinationY < 0
             || destinationX + sourceRect.Width > dst.Width || destinationY + sourceRect.Height > dst.Height)
             throw new ArgumentOutOfRangeException(nameof(sourceRect));
+
+        if (src.IsDefaultFramebuffer || dst.IsDefaultFramebuffer)
+        {
+            if (src.IsDefaultFramebuffer && src.EglSurface != IntPtr.Zero)
+                _device?.MakeWindowCurrent(src.EglSurface);
+            else if (dst.IsDefaultFramebuffer && dst.EglSurface != IntPtr.Zero)
+                _device?.MakeWindowCurrent(dst.EglSurface);
+
+            // 默认帧缓冲（FBO 0）原点在左下，离屏 FBO 原点在左上；通过 glBlitFramebuffer 完成精确 Y 翻转拷贝，
+            // 使 DstCopy（高级混合）与 CopyToLayer（backdrop-filter）在直出模式下输出逐像素一致的顶行优先图像。
+            _gl.Disable(GL_SCISSOR_TEST);
+            _gl.ColorMask(255, 255, 255, 255);
+            _gl.BindFramebuffer(GL_READ_FRAMEBUFFER, src.EnsureFramebuffer());
+            _gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, dst.EnsureFramebuffer());
+
+            int srcX0 = sourceRect.X;
+            int srcX1 = sourceRect.Right;
+            int srcY0 = src.IsDefaultFramebuffer ? src.Height - sourceRect.Bottom : sourceRect.Y;
+            int srcY1 = src.IsDefaultFramebuffer ? src.Height - sourceRect.Y : sourceRect.Bottom;
+
+            int dstX0 = destinationX;
+            int dstX1 = destinationX + sourceRect.Width;
+            int dstY0, dstY1;
+            if (src.IsDefaultFramebuffer == dst.IsDefaultFramebuffer)
+            {
+                dstY0 = dst.Height - (destinationY + sourceRect.Height);
+                dstY1 = dst.Height - destinationY;
+            }
+            else if (src.IsDefaultFramebuffer)
+            {
+                // FBO 0 (bottom-up) -> 离屏 FBO (top-down)：在目标端翻转 Y，使逻辑顶部落在 destinationY
+                dstY0 = destinationY + sourceRect.Height;
+                dstY1 = destinationY;
+            }
+            else
+            {
+                // 离屏 FBO (top-down) -> FBO 0 (bottom-up)：逻辑顶部落在 dst.Height - destinationY
+                dstY0 = dst.Height - destinationY;
+                dstY1 = dst.Height - (destinationY + sourceRect.Height);
+            }
+            _gl.BlitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1,
+                GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            _device?.CheckGl("texture copy");
+            return;
+        }
 
         // 逻辑行号 == FBO 行号，源 / 目标矩形都直接使用（见 GlesCoordinates）。
         int framebuffer = src.EnsureFramebuffer();
@@ -235,7 +305,10 @@ internal sealed class GlesCommandList : GpuCommandList
         var rgba = isHalfFloat ? data : new byte[rect.Width * rect.Height * 4];
 
         _gl.GetError(); // 清掉与本次读取无关的陈旧错误
+        if (target.IsDefaultFramebuffer && target.EglSurface != IntPtr.Zero)
+            _device?.MakeWindowCurrent(target.EglSurface);
         int framebuffer = target.EnsureFramebuffer();
+        int readY = target.IsDefaultFramebuffer ? target.Height - rect.Bottom : rect.Y;
         _gl.BindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
         _gl.PixelStorei(GL_PACK_ALIGNMENT, 1);
         _gl.PixelStorei(GL_PACK_ROW_LENGTH, 0);
@@ -243,7 +316,7 @@ internal sealed class GlesCommandList : GpuCommandList
         {
             uint readType = isHalfFloat ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
             fixed (byte* p = rgba)
-                unsafe { _gl.ReadPixels(rect.X, rect.Y, rect.Width, rect.Height, GL_RGBA, readType, (IntPtr)p); }
+                unsafe { _gl.ReadPixels(rect.X, readY, rect.Width, rect.Height, GL_RGBA, readType, (IntPtr)p); }
 
             uint error = _gl.GetError();
             if (error == GL_CONTEXT_LOST)
@@ -258,7 +331,7 @@ internal sealed class GlesCommandList : GpuCommandList
                 if (!isHalfFloat && implementationFormat == (int)GL_BGRA_EXT)
                 {
                     fixed (byte* p = rgba)
-                        unsafe { _gl.ReadPixels(rect.X, rect.Y, rect.Width, rect.Height, GL_BGRA_EXT, GL_UNSIGNED_BYTE, (IntPtr)p); }
+                        unsafe { _gl.ReadPixels(rect.X, readY, rect.Width, rect.Height, GL_BGRA_EXT, GL_UNSIGNED_BYTE, (IntPtr)p); }
                     uint retry = _gl.GetError();
                     if (retry != GL_NO_ERROR) throw new GpuException($"glReadPixels failed (0x{retry:X4}).");
                     for (int i = 0; i + 3 < rgba.Length; i += 4)
@@ -274,10 +347,29 @@ internal sealed class GlesCommandList : GpuCommandList
             {
                 for (int y = 0; y < rect.Height; y++)
                 {
+                    int srcRow = target.IsDefaultFramebuffer ? rect.Height - 1 - y : y;
                     GlesFormats.ConvertReadbackRow(
-                        new ReadOnlySpan<byte>(rgba, y * rect.Width * 4, rect.Width * 4),
+                        new ReadOnlySpan<byte>(rgba, srcRow * rect.Width * 4, rect.Width * 4),
                         new Span<byte>(data, y * rowBytes, rowBytes),
                         rect.Width, target.Format);
+                }
+            }
+            else if (target.IsDefaultFramebuffer && rect.Height > 1)
+            {
+                byte[] rowTemp = ArrayPool<byte>.Shared.Rent(rowBytes);
+                try
+                {
+                    for (int y = 0; y < rect.Height / 2; y++)
+                    {
+                        int opp = rect.Height - 1 - y;
+                        Buffer.BlockCopy(data, y * rowBytes, rowTemp, 0, rowBytes);
+                        Buffer.BlockCopy(data, opp * rowBytes, data, y * rowBytes, rowBytes);
+                        Buffer.BlockCopy(rowTemp, 0, data, opp * rowBytes, rowBytes);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(rowTemp);
                 }
             }
         }
@@ -296,6 +388,9 @@ internal sealed class GlesCommandList : GpuCommandList
         if ((target.Usage & GpuTextureUsage.RenderTarget) == 0)
             throw new ArgumentException("The texture is not a render target.", nameof(desc));
 
+        if (target.IsDefaultFramebuffer && target.EglSurface != IntPtr.Zero)
+            _device?.MakeWindowCurrent(target.EglSurface);
+
         int framebuffer = target.EnsureFramebuffer();
         _gl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         _gl.Viewport(0, 0, target.Width, target.Height);
@@ -307,17 +402,29 @@ internal sealed class GlesCommandList : GpuCommandList
         _gl.Disable(GL_DITHER);
         _gl.ColorMask(255, 255, 255, 255);
 
-        if (desc.Load != GpuLoadAction.Load)
+        if (desc.Load == GpuLoadAction.Clear)
         {
-            // Clear 用预乘色；DontCare 的内容未定义，清成透明黑最便宜且确定。
-            float a = desc.Load == GpuLoadAction.Clear ? Clamp01(desc.ClearColor.A) : 0f;
-            float r = desc.Load == GpuLoadAction.Clear ? Clamp01(desc.ClearColor.R) * a : 0f;
-            float g = desc.Load == GpuLoadAction.Clear ? Clamp01(desc.ClearColor.G) * a : 0f;
-            float b = desc.Load == GpuLoadAction.Clear ? Clamp01(desc.ClearColor.B) * a : 0f;
+            // Clear 用预乘色
+            float a = Clamp01(desc.ClearColor.A);
+            float r = Clamp01(desc.ClearColor.R) * a;
+            float g = Clamp01(desc.ClearColor.G) * a;
+            float b = Clamp01(desc.ClearColor.B) * a;
             _gl.ClearColor(r, g, b, a);
             _gl.Clear(GL_COLOR_BUFFER_BIT);
         }
+        else if (desc.Load == GpuLoadAction.DontCare)
+        {
+            // TBDR 移动端 GPU 上用 glInvalidateFramebuffer 告知瓦片引擎丢弃旧内容，避免昂贵的瓦片 DRAM 加载与冗余清屏写回
+            if (_gl.HasInvalidateFramebuffer)
+                _gl.InvalidateFramebuffer(GL_FRAMEBUFFER, target.IsDefaultFramebuffer ? GL_COLOR : GL_COLOR_ATTACHMENT0);
+            else
+            {
+                _gl.ClearColor(0f, 0f, 0f, 0f);
+                _gl.Clear(GL_COLOR_BUFFER_BIT);
+            }
+        }
 
+        _currentTargetIsDefaultFramebuffer = target.IsDefaultFramebuffer;
         _instanceRange = default;
         _pass = new GlesRenderPass(this, target);
         return _pass;
@@ -328,6 +435,7 @@ internal sealed class GlesCommandList : GpuCommandList
     internal void PassEnded(GlesRenderPass pass)
     {
         if (ReferenceEquals(_pass, pass)) _pass = null;
+        _currentTargetIsDefaultFramebuffer = false;
         InvalidateStateCache();
     }
 
@@ -346,8 +454,9 @@ internal sealed class GlesCommandList : GpuCommandList
             _pass.End();
             _pass = null;
         }
-        if (_present is { } swapchain) PresentToWindow(swapchain);
-        _gl.Flush();
+        // eglSwapBuffers 本身就会冲刷 GL 命令流，无需再额外调用冗余的 glFlush
+        bool swapped = _present is { } swapchain && PresentToWindow(swapchain);
+        if (!swapped) _gl.Flush();
         IntPtr fence = _gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         _done = true;
         if (_ownedByDevice)
@@ -359,48 +468,53 @@ internal sealed class GlesCommandList : GpuCommandList
         return submission;
     }
 
-    /// <summary>把本帧的交换链纹理画进默认帧缓冲（上下翻转）并 <c>eglSwapBuffers</c>。</summary>
-    void PresentToWindow(GlesSwapchain swapchain)
+    /// <summary>呈现窗口表面：直出模式直接 <c>eglSwapBuffers</c>（零 blit、零表面切回）；尺寸不匹配回退时执行 1:1 左上对齐 blit。</summary>
+    bool PresentToWindow(GlesSwapchain swapchain)
     {
         var texture = swapchain.CurrentTexture;
-        if (texture is null || !swapchain.IsValid) return;
+        if (texture is null || !swapchain.IsValid) return false;
 
         _device!.MakeWindowCurrent(swapchain.EglSurface);
-        try
+        if (texture.IsDefaultFramebuffer)
         {
-            _gl.Disable(GL_SCISSOR_TEST);
-            _gl.ColorMask(255, 255, 255, 255);
-            int framebuffer = texture.EnsureFramebuffer();
-            _gl.BindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
-            _gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-            var surfaceSize = swapchain.TryQueryEglSurfaceSize(out var queriedSize) ? queriedSize : texture.Size;
-            GlBlitRect src, dst;
-            if (surfaceSize.Width != texture.Width || surfaceSize.Height != texture.Height)
-            {
-                // 尺寸过渡期间纹理与 EGL 默认帧缓冲不一致时，先清空默认帧缓冲再 1:1 左上对齐 blit，避免残留旧帧像素或纵向压扁。
-                _gl.ClearColor(0f, 0f, 0f, 0f);
-                _gl.Clear(GL_COLOR_BUFFER_BIT);
-                (src, dst) = GlesCoordinates.PresentBlitRects(texture.Width, texture.Height, surfaceSize.Width, surfaceSize.Height);
-            }
-            else
-            {
-                src = GlesCoordinates.PresentBlitSource(texture.Width, texture.Height);
-                dst = GlesCoordinates.PresentBlitDestination(texture.Width, texture.Height);
-            }
-            if (src.X1 > src.X0 && src.Y1 > src.Y0)
-                _gl.BlitFramebuffer(src.X0, src.Y0, src.X1, src.Y1, dst.X0, dst.Y0, dst.X1, dst.Y1,
-                    GL_COLOR_BUFFER_BIT, GL_NEAREST);
-            // 诊断：读回实际送到窗口的像素（blit 之后、swap 之前），这样捕获帧也包含上屏的 y 翻转。
             if (swapchain.CapturePresentedFrames)
-                swapchain.SetCapture(ReadDefaultFramebuffer(surfaceSize.Width, surfaceSize.Height));
-            _gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+                swapchain.SetCapture(ReadDefaultFramebuffer(texture.Width, texture.Height));
             swapchain.ApplySwapInterval();
             _device!.SwapBuffers(swapchain.EglSurface);
+            return true;
         }
-        finally
+
+        _gl.Disable(GL_SCISSOR_TEST);
+        _gl.ColorMask(255, 255, 255, 255);
+        int framebuffer = texture.EnsureFramebuffer();
+        _gl.BindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+        _gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        var surfaceSize = !swapchain.CachedEglSurfaceSize.IsEmpty
+            ? swapchain.CachedEglSurfaceSize
+            : (swapchain.TryQueryEglSurfaceSize(out var queriedSize) ? queriedSize : texture.Size);
+        GlBlitRect src, dst;
+        if (surfaceSize.Width != texture.Width || surfaceSize.Height != texture.Height)
         {
-            _device!.RestoreOffscreen();
+            // 尺寸过渡期间纹理与 EGL 默认帧缓冲不一致时，先清空默认帧缓冲再 1:1 左上对齐 blit，避免残留旧帧像素或纵向压扁。
+            _gl.ClearColor(0f, 0f, 0f, 0f);
+            _gl.Clear(GL_COLOR_BUFFER_BIT);
+            (src, dst) = GlesCoordinates.PresentBlitRects(texture.Width, texture.Height, surfaceSize.Width, surfaceSize.Height);
         }
+        else
+        {
+            src = GlesCoordinates.PresentBlitSource(texture.Width, texture.Height);
+            dst = GlesCoordinates.PresentBlitDestination(texture.Width, texture.Height);
+        }
+        if (src.X1 > src.X0 && src.Y1 > src.Y0)
+            _gl.BlitFramebuffer(src.X0, src.Y0, src.X1, src.Y1, dst.X0, dst.Y0, dst.X1, dst.Y1,
+                GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        // 诊断：读回实际送到窗口的像素（blit 之后、swap 之前），这样捕获帧也包含上屏的 y 翻转。
+        if (swapchain.CapturePresentedFrames)
+            swapchain.SetCapture(ReadDefaultFramebuffer(surfaceSize.Width, surfaceSize.Height));
+        _gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+        swapchain.ApplySwapInterval();
+        _device!.SwapBuffers(swapchain.EglSurface);
+        return true;
     }
 
     /// <summary>
@@ -661,6 +775,81 @@ internal sealed class GlesCommandList : GpuCommandList
 
     internal void SetUniformBytes(ReadOnlySpan<byte> data)
     {
+        if (data.IsEmpty) return;
+
+        // 默认帧缓冲（FBO 0）直出时把 u.target.w（偏移 12 的 float）取负，通知顶点/片元着色器做 Y 翻转。
+        if (_currentTargetIsDefaultFramebuffer && data.Length >= 16)
+        {
+            if (data.Length <= 256)
+            {
+                Span<byte> flipped = stackalloc byte[data.Length];
+                data.CopyTo(flipped);
+                NegateTargetW(flipped);
+                UploadUniformData(flipped);
+            }
+            else
+            {
+                byte[] rented = ArrayPool<byte>.Shared.Rent(data.Length);
+                try
+                {
+                    var flipped = rented.AsSpan(0, data.Length);
+                    data.CopyTo(flipped);
+                    NegateTargetW(flipped);
+                    UploadUniformData(flipped);
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(rented);
+                }
+            }
+            return;
+        }
+
+        UploadUniformData(data);
+    }
+
+    static void NegateTargetW(Span<byte> uniforms)
+    {
+        int signByteIndex = BitConverter.IsLittleEndian ? 15 : 12;
+        uniforms[signByteIndex] ^= 0x80;
+    }
+
+    void UploadUniformData(ReadOnlySpan<byte> data)
+    {
+        if (_gl.HasBindBufferRange && _uniformBufferCapacity >= data.Length)
+        {
+            int alignedSize = AlignUp(Math.Max(data.Length, 16), _uniformBufferAlignment);
+            int offset;
+            bool orphan;
+            if (_device is not null)
+            {
+                offset = _device.AdvanceUniformRing(alignedSize, out orphan);
+            }
+            else
+            {
+                if (_uniformBufferOffset + alignedSize > _uniformBufferCapacity)
+                {
+                    orphan = true;
+                    offset = 0;
+                    _uniformBufferOffset = alignedSize;
+                }
+                else
+                {
+                    orphan = false;
+                    offset = _uniformBufferOffset;
+                    _uniformBufferOffset = offset + alignedSize;
+                }
+            }
+
+            _gl.BindBuffer(GL_UNIFORM_BUFFER, _uniformBuffer);
+            if (orphan)
+                unsafe { _gl.BufferData(GL_UNIFORM_BUFFER, (IntPtr)_uniformBufferCapacity, IntPtr.Zero, GL_STREAM_DRAW); }
+            fixed (byte* p = data)
+                unsafe { _gl.BufferSubData(GL_UNIFORM_BUFFER, (IntPtr)offset, (IntPtr)data.Length, (IntPtr)p); }
+            _gl.BindBufferRange(GL_UNIFORM_BUFFER, 0, _uniformBuffer, (IntPtr)offset, (IntPtr)data.Length);
+            return;
+        }
+
         _gl.BindBuffer(GL_UNIFORM_BUFFER, _uniformBuffer);
         fixed (byte* p = data)
             unsafe { _gl.BufferSubData(GL_UNIFORM_BUFFER, IntPtr.Zero, (IntPtr)data.Length, (IntPtr)p); }
@@ -670,7 +859,17 @@ internal sealed class GlesCommandList : GpuCommandList
 
     internal void UsePipeline(GpuPipelineKind kind, GpuBlendState blend)
     {
-        int program = kind == GpuPipelineKind.PerspectiveQuad ? _perspectiveProgram : _program;
+        int program;
+        if (_device is not null)
+        {
+            program = _device.GetOrCreateProgram(kind, out bool justBound);
+            if (justBound)
+                _boundProgram = program;
+        }
+        else
+        {
+            program = kind == GpuPipelineKind.PerspectiveQuad ? _perspectiveProgram : _program;
+        }
         _boundPipelineKind = kind;
         if (_boundProgram != program)
         {
@@ -693,6 +892,29 @@ internal sealed class GlesCommandList : GpuCommandList
             _hasBlendState = true;
             _boundBlendState = blend;
         }
+    }
+
+    internal void TrimStagingBuffer()
+    {
+        if (!_done) return;
+        _staging = Array.Empty<byte>();
+        _staged = 0;
+        _uploaded = 0;
+        if (_glBuffer != 0 && _glCapacity > 64 * 1024)
+        {
+            int buffer = _glBuffer;
+            _gl.DeleteBuffers(1, ref buffer);
+            _glBuffer = 0;
+            _glCapacity = 0;
+        }
+        if (_clipTexture != 0)
+        {
+            int texture = _clipTexture;
+            _gl.DeleteTextures(1, ref texture);
+            _clipTexture = 0;
+            _clipTextureHeight = 0;
+        }
+        InvalidateStateCache();
     }
 
     internal Interop.GlesApi Gl => _gl;
@@ -747,6 +969,7 @@ internal sealed class GlesCommandList : GpuCommandList
         if (_done) return;
         _done = true;
         _pass = null;
+        _currentTargetIsDefaultFramebuffer = false;
         // 立即模式：已录制的 GL 命令无法撤回；非设备池化列表释放上传资源，池化列表保留待下一帧 orphan 复用
         if (_ownedByDevice)
             InvalidateStateCache();
@@ -778,7 +1001,8 @@ internal sealed class GlesRenderPass : GpuRenderPass
     public override void SetPipeline(GpuPipelineKind kind, GpuBlendState blend)
     {
         ThrowIfEnded();
-        if (kind != GpuPipelineKind.Quad && kind != GpuPipelineKind.PerspectiveQuad)
+        if (kind is not (GpuPipelineKind.Quad or GpuPipelineKind.QuadFast or GpuPipelineKind.QuadFilter
+            or GpuPipelineKind.QuadGlass or GpuPipelineKind.QuadFramebufferFetch or GpuPipelineKind.PerspectiveQuad))
             throw new NotSupportedException($"The GLES backend does not implement the {kind} pipeline.");
         _owner.UsePipeline(kind, blend);
     }
@@ -787,7 +1011,10 @@ internal sealed class GlesRenderPass : GpuRenderPass
     {
         ThrowIfEnded();
         rect = GlesCoordinates.Scissor(rect, _target.Size);
-        _owner.Gl.Scissor(rect.X, rect.Y, rect.Width, rect.Height);
+        int glY = _target.IsDefaultFramebuffer
+            ? (rect.IsEmpty ? 0 : _target.Height - rect.Bottom)
+            : rect.Y;
+        _owner.Gl.Scissor(rect.X, glY, rect.Width, rect.Height);
     }
 
     public override void SetTexture(int slot, GpuTexture texture, GpuSamplerFilter filter = GpuSamplerFilter.Nearest)
