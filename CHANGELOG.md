@@ -4,15 +4,35 @@
 
 ## [Unreleased]
 
+## [0.3.0-preview.2] - 2026-12-21
+
+`0.3.0-preview` 系列的第 2 个预览补丁版，新增 OpenType `COLRv1` 彩色字形渲染、自定义渐进式媒体数据源（`IMediaDataSource`）无落盘播放与 Seek、以及文本编辑/剪贴板/输入法组合事件，并修复 Windows WebView2 `UserAgent`、Linux Flatpak/Snap 沙箱托盘与分享及多处渲染稳定性与性能问题。
+
 ### 新特性
 
-- **COLRv1 彩色字形**：支持 OpenType `COLR` v1 绘制图（BaseGlyphList、LayerList、ClipList 与全部 32 种绘制格式：纯色、线性 / 径向 / 扫掠渐变及其 pad / repeat / reflect 延伸、PaintGlyph、PaintColrGlyph、平移 / 缩放 / 旋转 / 错切 / 仿射变换与全部 28 种合成模式），Fedora 等发行版自带的 COLRv1 版 Noto Color Emoji 不再显示为空白。软件与 GPU 后端都能绘制：字形按设备字号与 1/4 像素子像素位置光栅化成预乘 RGBA 位图后缓存，再走已有的彩色位图路径，没有新增着色器。来源优先级为 COLRv1 → COLRv0 → 位图（sbix / CBDT）→ 轮廓；尊重 ClipBox、CPAL 调色板与前景色（调色板索引 0xFFFF 取文字颜色），只有引用前景色的字形才按文字颜色分别缓存。成环、过深或指数级展开的绘制图与损坏的偏移不会抛异常，绘制图无效时回退到下一个来源。可变字体的 Var* 格式目前按默认实例求值（字形轮廓本身仍按当前变体取）；插值与合成在 sRGB 空间进行（与 Skia、FreeType 一致）。COLR / CPAL 解析由文本栈与渲染器共用一份实现。
+- **COLRv1 彩色字形（#142）**：支持 OpenType `COLR` v1 绘制图（BaseGlyphList、LayerList、ClipList 与全部 32 种绘制格式：纯色、线性 / 径向 / 扫掠渐变及其 pad / repeat / reflect 延伸、PaintGlyph、PaintColrGlyph、平移 / 缩放 / 旋转 / 错切 / 仿射变换与全部 28 种合成模式），Fedora 等发行版自带的 COLRv1 版 Noto Color Emoji 不再显示为空白。软件与 GPU 后端都能绘制：字形按设备字号与 1/4 像素子像素位置光栅化成预乘 RGBA 位图后缓存，再走已有的彩色位图路径，没有新增着色器。来源优先级为 COLRv1 → COLRv0 → 位图（sbix / CBDT）→ 轮廓；尊重 ClipBox、CPAL 调色板与前景色（调色板索引 0xFFFF 取文字颜色），只有引用前景色的字形才按文字颜色分别缓存。成环、过深或指数级展开的绘制图与损坏的偏移不会抛异常，绘制图无效时回退到下一个来源。可变字体的 Var* 格式目前按默认实例求值（字形轮廓本身仍按当前变体取）；插值与合成在 sRGB 空间进行（与 Skia、FreeType 一致）。COLR / CPAL 解析由文本栈与渲染器共用一份实现。
+- **自定义渐进式媒体数据源与无落盘 Seek 播放（#143）**：
+  - `AwAUI.Media` 新增 `IMediaDataSource` 异步随机/渐进读取契约、`MediaSource.FromDataSource(...)`（支持 `ownsDataSource` 所有权释放语义）与 `MediaCapabilities.CustomDataSource` 能力位，明确区分“等待数据就绪”与真实 EOF（返回 `0`），并保持既有 `FromStream` / `FromFile` / `FromUri` API 100% 兼容。
+  - 新增零外部依赖、Native AOT 安全的本地回环（`127.0.0.1:0`）HTTP/1.1 Range 桥接（`LoopbackMediaDataSourceHost` / `MediaDataSourceSession`），使用 128-bit 加密随机路径 token、64 KB `ArrayPool<byte>` 有界分块，支持 `HEAD` / `GET` / `200` / `206 Partial Content` / `416` 及未知长度分块传输，并在客户端断连、切源或销毁时立即取消进行中的 `ReadAsync`。
+  - 统一接入 Windows / macOS / Linux / Android / iOS / HarmonyOS 与 Headless 后端；Browser 后端遇到 `DataSource` 时返回明确的不支持错误，绝不静默退回完整落盘。
+- **文本编辑、剪贴板、输入法组合与双击事件**：`AwAUI.UI` 与 `.awaui` 标记编译器新增 `DoubleClick`（`PointerEvent.ClickCount`）、`SelectionChange`（`TextSelectionEvent`）、`Copy` / `Cut` / `Paste`（`ClipboardEvent`）与 `CompositionStart` / `CompositionUpdate` / `CompositionEnd`（`CompositionEvent`、`KeyEvent.IsComposing`）事件支持。
 
 ### 修复与改进
 
-- **Linux 托盘在 Flatpak 沙箱里不显示**：沙箱没有 `--own-name` 权限时申请不到 `org.kde.StatusNotifierItem-<pid>-<n>`，之前仍以这个名字向 watcher 注册，面板找不到条目；现在改用连接的唯一名注册，只需要 `--talk-name=org.kde.StatusNotifierWatcher`。
-- **Linux 分享在 Snap 沙箱里带不出附件**：snap 的 `/tmp` 是私有的，临时目录下的附件 fd 被 Email portal 以 `InvalidArgument` 拒绝（"Invalid attachment fd passed: stat /tmp/…: No such file or directory"）；之前只有 Flatpak 会复制后重试，snap 里改走基础快照里的 `xdg-email`（`snapctl user-open` 的垫片，不认 `--subject` 等选项）同样失败，`ShareAsync` 返回 false。现在 snap 里（有 `$SNAP`）把附件复制到 `$SNAP_USER_COMMON/awaui-share/`（`~/snap/<快照名>/common`，沙箱内外路径相同）后再经 portal 发送一次。
-- **Linux 分享在 Flatpak 沙箱里带不出附件**：沙箱私有路径（例如 `/tmp`）下的附件 fd 被 Email portal 以 `InvalidArgument` 拒绝，之前改走沙箱里的 `xdg-email` 后同样失败，`ShareAsync` 返回 false；现在把附件复制到应用缓存目录（`~/.var/app/<应用 id>/cache/awaui-share/`）后再经 portal 发送一次。
+- **Windows 端 WebView2 支持设置 `UserAgent`（#145）**：在 `AwAUI.WebView.Win32` 中补充 `ICoreWebView2Settings2`（IID `EE9A0F68-F46C-4E32-AC23-EF8CAC224D2A`，vtable slot 21/22），在初始化设置阶段应用 `WebViewCreationOptions.UserAgent`，并在旧版运行时不支持该接口时安全降级。
+- **渲染器稳定性与性能改进（#123、#133、#141）**：
+  - 嵌套显示列表回放加入深度上限保护，防止异常深层嵌套导致栈溢出（#141）。
+  - GPU 设备资源失效时不再永久关闭外部互操作，正确发出重导入信号并恢复 teardown 通知（#123、#133）。
+  - 软件渲染器跨帧复用 `clip-path` 遮罩缓冲；桌面端将宿主配置提前至首帧挂载前执行，降低首帧构建开销。
+- **Linux 托盘在 Flatpak 沙箱里不显示（#140）**：沙箱没有 `--own-name` 权限时申请不到 `org.kde.StatusNotifierItem-<pid>-<n>`，之前仍以这个名字向 watcher 注册，面板找不到条目；现在改用连接的唯一名注册，只需要 `--talk-name=org.kde.StatusNotifierWatcher`。
+- **Linux 分享在 Snap 沙箱里带不出附件（#144）**：snap 的 `/tmp` 是私有的，临时目录下的附件 fd 被 Email portal 以 `InvalidArgument` 拒绝（"Invalid attachment fd passed: stat /tmp/…: No such file or directory"）；之前只有 Flatpak 会复制后重试，snap 里改走基础快照里的 `xdg-email`（`snapctl user-open` 的垫片，不认 `--subject` 等选项）同样失败，`ShareAsync` 返回 false。现在 snap 里（有 `$SNAP`）把附件复制到 `$SNAP_USER_COMMON/awaui-share/`（`~/snap/<快照名>/common`，沙箱内外路径相同）后再经 portal 发送一次。
+- **Linux 分享在 Flatpak 沙箱里带不出附件（#140）**：沙箱私有路径（例如 `/tmp`）下的附件 fd 被 Email portal 以 `InvalidArgument` 拒绝，之前改走沙箱里的 `xdg-email` 后同样失败，`ShareAsync` 返回 false；现在把附件复制到应用缓存目录（`~/.var/app/<应用 id>/cache/awaui-share/`）后再经 portal 发送一次。
+- **CLI 版本号输出（#138）**：`awaui --version` 现输出包含预发布后缀的完整包版本号。
+
+### 测试与 CI
+
+- 新增 Win32 WebView2 裸 COM vtable mock 回归测试（#145）、慢速渐进式 `IMediaDataSource` 播放/Seek/取消测试（#143）及文本编辑/剪贴板/输入法事件测试。
+- CI 冒烟流程支持安装 `--prerelease` CLI 构建（#132）；补充真实 KDE/GNOME 托盘与邮件分享以及 Android API 24–29 运行验证记录（#139），并修复多处并行测试与超时稳定性问题（#131、#134–#137）。
 
 ## [0.3.0-preview.1] - 2026-12-19
 
