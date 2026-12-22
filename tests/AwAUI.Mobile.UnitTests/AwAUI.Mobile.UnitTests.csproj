@@ -2,7 +2,7 @@
   <!--
     移动端纯逻辑与架构约束单元测试（design/24）：
     只面向 net10.0，在 macOS/Linux CI 上无需模拟器即可运行。
-    通过源码链接编译 Android / iOS 后端的纯逻辑映射（Input/*.cs），并校验两者的依赖规则。
+    通过源码链接编译 Android / iOS 后端的输入映射与渲染器选择逻辑，并校验两者的依赖规则。
   -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -20,6 +20,7 @@
   <Import Project="$(RepoRoot)build/Polyfills.props" />
   <ItemGroup>
     <Compile Include="../../src/Mobile/AwAUI.Android/Input/AndroidInputMapping.cs" Link="Platforms/Android/AndroidInputMapping.cs" />
+    <Compile Include="../../src/Mobile/AwAUI.Android.App/AndroidRendererSelection.cs" Link="Platforms/Android/AndroidRendererSelection.cs" />
     <Compile Include="../../src/Mobile/AwAUI.iOS/Input/IosInputMapping.cs" Link="Platforms/iOS/IosInputMapping.cs" />
   </ItemGroup>
   <ItemGroup>

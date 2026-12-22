@@ -288,6 +288,42 @@ public class VulkanUnitTests
     }
 
     [Fact]
+    public void Android_rotation_uses_the_new_surface_size_when_current_extent_lags()
+    {
+        var caps = new VkSurfaceCapabilitiesKHR
+        {
+            currentExtent = new VkExtent2D { width = 720, height = 1280 },
+            minImageExtent = new VkExtent2D { width = 1, height = 1 },
+            maxImageExtent = new VkExtent2D { width = 4096, height = 4096 },
+        };
+        var landscape = new PixelSize(1280, 720);
+        var extent = VulkanSwapchain.SelectImageExtent(caps, landscape, android: true);
+        Assert.Equal(1280u, extent.width);
+        Assert.Equal(720u, extent.height);
+
+        // 固定尺寸的桌面表面仍以驱动报告的尺寸为准。
+        Assert.Equal(caps.currentExtent, VulkanSwapchain.SelectImageExtent(caps, landscape, android: false));
+        caps.currentExtent = default;
+        Assert.Equal(default(VkExtent2D), VulkanSwapchain.SelectImageExtent(caps, landscape, android: true));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Variable_swapchain_extent_stays_within_device_limits(bool android)
+    {
+        var caps = new VkSurfaceCapabilitiesKHR
+        {
+            currentExtent = new VkExtent2D { width = uint.MaxValue, height = uint.MaxValue },
+            minImageExtent = new VkExtent2D { width = 16, height = 16 },
+            maxImageExtent = new VkExtent2D { width = 2048, height = 2048 },
+        };
+        var extent = VulkanSwapchain.SelectImageExtent(caps, new PixelSize(8, 2560), android);
+        Assert.Equal(16u, extent.width);
+        Assert.Equal(2048u, extent.height);
+    }
+
+    [Fact]
     public void Wayland_frame_pacing_prefers_mailbox_but_never_tears_with_vsync()
     {
         const uint fifo = VkConstants.VK_PRESENT_MODE_FIFO_KHR;

@@ -389,13 +389,8 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         }
         VulkanFormats.Check(capabilities, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", _device);
 
-        uint width = caps.currentExtent.width != uint.MaxValue
-            ? caps.currentExtent.width
-            : Clamp((uint)_requestedSize.Width, caps.minImageExtent.width, caps.maxImageExtent.width);
-        uint height = caps.currentExtent.height != uint.MaxValue
-            ? caps.currentExtent.height
-            : Clamp((uint)_requestedSize.Height, caps.minImageExtent.height, caps.maxImageExtent.height);
-        if (width == 0 || height == 0) return false;
+        VkExtent2D extent = SelectImageExtent(caps, _requestedSize, _androidSurface is not null);
+        if (extent.width == 0 || extent.height == 0) return false;
 
         SelectSurfaceFormat(instApi, out uint vkFormat, out uint colorSpace, out GpuTextureFormat gpuFormat);
         uint presentMode = SelectPresentMode(instApi, _swapInterval);
@@ -429,7 +424,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
             minImageCount = imageCount,
             imageFormat = vkFormat,
             imageColorSpace = colorSpace,
-            imageExtent = new VkExtent2D { width = width, height = height },
+            imageExtent = extent,
             imageArrayLayers = 1,
             imageUsage = usage,
             imageSharingMode = VkConstants.VK_SHARING_MODE_EXCLUSIVE,
@@ -457,7 +452,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         _swapchain = newSwapchain;
         _vkFormat = vkFormat;
         _format = gpuFormat;
-        _extent = new PixelSize((int)width, (int)height);
+        _extent = new PixelSize((int)extent.width, (int)extent.height);
         _appliedSize = _requestedSize;
         _appliedSwapInterval = _swapInterval;
 
@@ -468,7 +463,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         fixed (ulong* pImgs = rawImages)
             VulkanFormats.Check(devApi.GetSwapchainImagesKHR(_device.Handle, _swapchain, &scCount, pImgs), "vkGetSwapchainImagesKHR", _device);
 
-        var texDesc = new GpuTextureDesc((int)width, (int)height, gpuFormat, GpuTextureUsage.RenderTarget);
+        var texDesc = new GpuTextureDesc(_extent.Width, _extent.Height, gpuFormat, GpuTextureUsage.RenderTarget);
         _images = new VulkanTexture[scCount];
         _renderFinishedSemaphores = new ulong[scCount];
         for (int i = 0; i < scCount; i++)
@@ -485,7 +480,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         if (!_directRender)
         {
             _stagingRenderTarget = (VulkanTexture)_device.CreateTexture(
-                new GpuTextureDesc((int)width, (int)height, gpuFormat, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled));
+                new GpuTextureDesc(_extent.Width, _extent.Height, gpuFormat, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled));
         }
         _needsRecreate = false;
         // 交换链就绪后由 GPU 直接呈现，避免 WM_PAINT 再用 GDI 覆盖窗口。
@@ -543,6 +538,20 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
                 return;
             }
         }
+    }
+
+    internal static VkExtent2D SelectImageExtent(in VkSurfaceCapabilitiesKHR caps, PixelSize size, bool android)
+    {
+        VkExtent2D extent = caps.currentExtent;
+        if (extent.width == 0 || extent.height == 0) return default;
+
+        // Android 旋转后 currentExtent 可能仍是上一帧的尺寸。按 SurfaceChanged 给出的像素尺寸建链，
+        // 否则系统会把旧方向的图像拉伸到新窗口。其他平台仍遵守固定的 currentExtent。
+        if (android || extent.width == uint.MaxValue)
+            extent.width = Clamp((uint)size.Width, caps.minImageExtent.width, caps.maxImageExtent.width);
+        if (android || extent.height == uint.MaxValue)
+            extent.height = Clamp((uint)size.Height, caps.minImageExtent.height, caps.maxImageExtent.height);
+        return extent;
     }
 
     uint SelectPresentMode(VulkanInstanceApi instApi, int swapInterval)

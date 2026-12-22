@@ -49,7 +49,7 @@ Every platform has one entry package with the AwAUI runtime, the platform backen
 | `AwAUI.Desktop.App` | `AwAppBuilder.Create().Run<MainPage>(args)` | Direct3D 11 / Metal / OpenGL ES (optional Vulkan on Linux) |
 | `AwAUI.Browser.App` | `BrowserAppBuilder.Create().RunAsync<MainPage>(args)` | WebGL2 (`?renderer=software` forces software) |
 | `AwAUI.iOS.App` | `IosAppBuilder.Create().Run<MainPage>(args)` | Metal |
-| `AwAUI.Android.App` | `MainActivity : AwAUIActivity`, override `CreateMainView` | OpenGL ES 3 |
+| `AwAUI.Android.App` | `MainActivity : AwAUIActivity`, override `CreateMainView` | OpenGL ES 3 (optional Vulkan via `UseVulkanRenderer()`) |
 | `AwAUI.HarmonyOS.App` | `OhosAppBuilder.Create().Init<MainPage>(…)` in the exported init function | OpenGL ES 3 |
 
 See [Getting started: other platforms](docs/getting-started.md#3-其他平台).
