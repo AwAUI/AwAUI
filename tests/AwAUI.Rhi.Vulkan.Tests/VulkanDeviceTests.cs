@@ -305,6 +305,74 @@ public class VulkanDeviceTests
         }
     }
 
+    [VulkanWin32Fact]
+    public void Win32_surface_tracks_swapchain_lifetime_and_presented_frames()
+    {
+        using var window = new TestWindow();
+        using var backend = new VulkanRenderBackend();
+        var content = new DrawingContext().Finish();
+        var options = new RenderOptions(Color.White);
+        using (var target = backend.CreateRenderTarget(window))
+        {
+            Assert.True(window.GpuPresented);
+            Assert.Equal(0, window.PresentedFrames);
+
+            target.Render(content, options);
+            Assert.Equal(1, window.PresentedFrames);
+
+            window.Unbind();
+            Assert.False(window.GpuPresented);
+            target.Render(content, options);
+            Assert.False(target.LastFramePresented);
+            Assert.Equal(1, window.PresentedFrames);
+
+            window.Bind();
+            target.Render(content, options);
+            Assert.True(window.GpuPresented);
+            Assert.Equal(2, window.PresentedFrames);
+        }
+        Assert.False(window.GpuPresented);
+    }
+
+    sealed class TestWindow : NativeSurface, IWin32WindowSurface, IDisposable
+    {
+        const uint WS_POPUP = 0x80000000;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr CreateWindowExW(uint exStyle, string className, string title, uint style,
+            int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+
+        [DllImport("user32.dll")]
+        static extern bool DestroyWindow(IntPtr hwnd);
+
+        public TestWindow() => Bind();
+        public override PixelSize Size => new(64, 64);
+        public override double Scale => 1;
+        public IntPtr Hwnd { get; private set; }
+        public bool GpuPresented { get; private set; }
+        public int PresentedFrames { get; private set; }
+
+        public void SetGpuPresented(bool active) => GpuPresented = active;
+        public void NotifyGpuFramePresented() => PresentedFrames++;
+
+        public void Bind()
+        {
+            Hwnd = CreateWindowExW(0, "STATIC", "", WS_POPUP, 0, 0, Size.Width, Size.Height,
+                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            Assert.NotEqual(IntPtr.Zero, Hwnd);
+        }
+
+        public void Unbind()
+        {
+            if (Hwnd == IntPtr.Zero) return;
+            OnReleasing();
+            DestroyWindow(Hwnd);
+            Hwnd = IntPtr.Zero;
+        }
+
+        public void Dispose() => Unbind();
+    }
+
     [VulkanFact]
     public void Device_loss_is_reported_once_and_triggers_backend_fallback()
     {

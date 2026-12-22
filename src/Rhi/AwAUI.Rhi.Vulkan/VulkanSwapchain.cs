@@ -52,6 +52,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
     int _acquiredImageIndex = -1;
     int _acquiredSyncIndex = -1;
     bool _needsRecreate;
+    bool _win32GpuPresented;
     int _swapInterval = 1;
     int _appliedSwapInterval = 1;
 
@@ -278,6 +279,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         LastPresentAccepted = res is VkConstants.VK_SUCCESS or VkConstants.VK_SUBOPTIMAL_KHR;
         _acquiredImageIndex = -1;
         _syncIndex = (_syncIndex + 1) % VulkanDevice.MaxFramesInFlight;
+        if (LastPresentAccepted) _win32Surface?.NotifyGpuFramePresented();
 
         if (res == VkConstants.VK_ERROR_OUT_OF_DATE_KHR || res == VkConstants.VK_SUBOPTIMAL_KHR)
         {
@@ -486,6 +488,8 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
                 new GpuTextureDesc((int)width, (int)height, gpuFormat, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled));
         }
         _needsRecreate = false;
+        // 交换链就绪后由 GPU 直接呈现，避免 WM_PAINT 再用 GDI 覆盖窗口。
+        SetWin32GpuPresented(true);
         return true;
     }
 
@@ -624,8 +628,16 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         Array.Clear(_acquireWaits);
     }
 
+    void SetWin32GpuPresented(bool active)
+    {
+        if (_win32Surface is null || _win32GpuPresented == active) return;
+        _win32GpuPresented = active;
+        _win32Surface.SetGpuPresented(active);
+    }
+
     void DestroySurfaceAndSwapchain()
     {
+        SetWin32GpuPresented(false);
         try
         {
             DrainSwapchain();
