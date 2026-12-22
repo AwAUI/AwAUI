@@ -367,7 +367,7 @@ public class M4TextCompletenessTests
 
     // ------------------------------------------------------------------ Binary Table Builders
 
-    static byte[] BuildFvar(
+    internal static byte[] BuildFvar(
         (uint Tag, float Min, float Def, float Max, ushort Flags)[] axes,
         float[][] instances)
     {
@@ -520,7 +520,7 @@ public class M4TextCompletenessTests
         return w.ToArray();
     }
 
-    static byte[] BuildSbix(int numGlyphs,
+    internal static byte[] BuildSbix(int numGlyphs,
         (int Ppem, (int Glyph, short Ox, short Oy, string Tag, byte[] Data)[] Entries)[] strikes)
     {
         var strikeBytes = new List<byte[]>();

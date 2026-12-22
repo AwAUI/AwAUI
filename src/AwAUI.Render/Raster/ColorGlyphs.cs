@@ -261,16 +261,17 @@ internal sealed class ColorGlyphTables
         bitmap = null;
         logicalDstRelativeToOrigin = default;
 
-        // 1. 先检查 FontFace.GetColorGlyph（供自定义 FontFace 或未来直接实现使用）
+        // 1. 先检查 FontFace.GetColorGlyph（自定义 FontFace，或由平台字形源绘制的系统 emoji）
         var custom = face.GetColorGlyph(glyph, deviceSize);
         if (custom is not null && !custom.Bitmap.IsDisposed)
         {
             bitmap = custom.Bitmap;
+            float k = custom.EmSize > 0 ? logicalSize / custom.EmSize : 1f;
             logicalDstRelativeToOrigin = new Rect(
-                custom.Origin.X,
-                custom.Origin.Y,
-                bitmap.Width * custom.Scale,
-                bitmap.Height * custom.Scale);
+                custom.Origin.X * k,
+                custom.Origin.Y * k,
+                bitmap.Width * custom.Scale * k,
+                bitmap.Height * custom.Scale * k);
             return true;
         }
 

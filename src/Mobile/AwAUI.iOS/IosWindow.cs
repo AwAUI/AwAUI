@@ -538,17 +538,13 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
         ContentScaleFactor = UIScreen.MainScreen.Scale;
 #pragma warning restore CA1422
 
-        _hoverRecognizer = new UIHoverGestureRecognizer(OnHoverGesture)
-        {
-            CancelsTouchesInView = false,
-        };
+        _hoverRecognizer = new UIHoverGestureRecognizer(OnHoverGesture);
         AddGestureRecognizer(_hoverRecognizer);
 
         _scrollRecognizer = new UIPanGestureRecognizer(OnTrackpadScrollGesture)
         {
             AllowedScrollTypesMask = UIScrollTypeMask.All,
             MaximumNumberOfTouches = 0,
-            CancelsTouchesInView = false,
         };
         AddGestureRecognizer(_scrollRecognizer);
 
@@ -557,22 +553,25 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
         _pinchRecognizer = new UIPinchGestureRecognizer(OnTrackpadPinchGesture)
         {
             AllowedTouchTypes = indirectOnly,
-            CancelsTouchesInView = false,
         };
         AddGestureRecognizer(_pinchRecognizer);
 
         _rotationRecognizer = new UIRotationGestureRecognizer(OnTrackpadRotationGesture)
         {
             AllowedTouchTypes = indirectOnly,
-            CancelsTouchesInView = false,
         };
         AddGestureRecognizer(_rotationRecognizer);
 
-        _longPressRecognizer = new UILongPressGestureRecognizer(HandleTextLongPress)
-        {
-            CancelsTouchesInView = false,
-        };
+        _longPressRecognizer = new UILongPressGestureRecognizer(HandleTextLongPress);
         AddGestureRecognizer(_longPressRecognizer);
+
+        // 识别器只旁听触摸：不取消、也不推迟交给 TouchesBegan / TouchesEnded 的事件
+        foreach (var recognizer in new UIGestureRecognizer[] { _hoverRecognizer, _scrollRecognizer, _pinchRecognizer, _rotationRecognizer, _longPressRecognizer })
+        {
+            recognizer.CancelsTouchesInView = false;
+            recognizer.DelaysTouchesBegan = false;
+            recognizer.DelaysTouchesEnded = false;
+        }
 
         InitializeTextInteractions();
 

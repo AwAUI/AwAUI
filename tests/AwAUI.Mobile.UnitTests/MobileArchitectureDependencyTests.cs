@@ -45,6 +45,26 @@ public class MobileArchitectureDependencyTests
         Assert.DoesNotContain("\\samples\\", rawText, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// iOS 根视图同时承担文本输入与全部控件的触摸。UITextInteraction 会带来 UIKit 的文本手势，单击被识别后
+    /// 取消视图的原始触摸，所有按钮都不再触发点击；自己添加的识别器也必须只旁听。
+    /// </summary>
+    [Fact]
+    public void Ios_root_view_does_not_let_uikit_gestures_take_over_touches()
+    {
+        string dir = Path.Combine(FindRepoRoot(), "src", "Mobile", "AwAUI.iOS");
+        foreach (var file in Directory.EnumerateFiles(dir, "*.cs"))
+        {
+            string code = string.Join('\n', File.ReadLines(file).Where(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal)));
+            Assert.False(code.Contains("UITextInteraction", StringComparison.Ordinal), $"{Path.GetFileName(file)} must not attach UITextInteraction");
+        }
+
+        string window = File.ReadAllText(Path.Combine(dir, "IosWindow.cs"));
+        Assert.Contains("recognizer.CancelsTouchesInView = false;", window, StringComparison.Ordinal);
+        Assert.Contains("recognizer.DelaysTouchesBegan = false;", window, StringComparison.Ordinal);
+        Assert.Contains("recognizer.DelaysTouchesEnded = false;", window, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Mobile_surface_and_memory_pressure_contracts_exist()
     {

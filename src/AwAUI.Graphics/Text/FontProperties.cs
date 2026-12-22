@@ -69,4 +69,6 @@ public enum OutlineFormat : byte
     Cff,
     /// <summary>'CFF2'（P2 实现）。</summary>
     Cff2,
+    /// <summary>字体文件中的轮廓引擎不能解析，由 <see cref="PlatformGlyphSource"/> 提供（例如 Apple 的 'hvgl'）。</summary>
+    Platform,
 }

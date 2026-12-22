@@ -340,7 +340,11 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
         return result;
     }
 
-    static void ParseAndroidFontsXml(string xmlPath, string fontsDir, Dictionary<string, List<string>> map, List<(string Name, string To)> aliases)
+    /// <summary>
+    /// 解析 Android 字体配置中的命名族与别名。API 31 起可变字体的 <c>&lt;font&gt;</c> 在文件名之后带 <c>&lt;axis/&gt;</c> 子元素，
+    /// 文件名只取到第一个子元素为止。
+    /// </summary>
+    internal static void ParseAndroidFontsXml(string xmlPath, string fontsDir, Dictionary<string, List<string>> map, List<(string Name, string To)> aliases)
     {
         if (!File.Exists(xmlPath)) return;
         string content;
@@ -393,7 +397,8 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
             {
                 int closeFont = content.IndexOf("</font", pos, StringComparison.OrdinalIgnoreCase);
                 if (closeFont < 0) continue;
-                string fileName = content.Substring(pos, closeFont - pos).Trim();
+                int textEnd = content.IndexOf('<', pos);
+                string fileName = content.Substring(pos, textEnd - pos).Trim();
                 pos = closeFont + 6;
                 if (fileName.Length == 0 || !HasFontExtension(fileName)) continue;
                 string fullPath = Path.IsPathRooted(fileName) ? fileName : Path.Combine(fontsDir, fileName);

@@ -78,7 +78,6 @@ internal sealed partial class AwAUIView : IUITextInput
     NSObject? _inputDelegate;
     NSDictionary? _markedTextStyle;
     UIEditMenuInteraction? _editMenuInteraction;
-    UITextInteraction? _textInteraction;
     int _platformEditDepth;
 
     [DllImport("/usr/lib/libobjc.dylib", EntryPoint = "objc_msgSend")]
@@ -278,12 +277,13 @@ internal sealed partial class AwAUIView : IUITextInput
     [Export("textInputView")]
     public UIView TextInputView => this;
 
+    /// <summary>
+    /// 不要在这里挂 UITextInteraction：它给整个根视图加上 UIKit 的文本手势，单击被识别后会取消视图的原始触摸
+    /// （TouchesCancelled 代替 TouchesEnded），所有按钮都不再触发点击。软键盘与输入法只依赖 IUITextInput 与第一响应者，
+    /// 光标、选区由 AwAUI 自己绘制，长按选词与编辑菜单见 <see cref="HandleTextLongPress"/>。
+    /// </summary>
     internal void InitializeTextInteractions()
     {
-        _textInteraction = UITextInteraction.Create(UITextInteractionMode.Editable);
-        _textInteraction.TextInput = this;
-        AddInteraction(_textInteraction);
-
         if (OperatingSystem.IsIOSVersionAtLeast(16))
         {
             _editMenuInteraction = new UIEditMenuInteraction(null);

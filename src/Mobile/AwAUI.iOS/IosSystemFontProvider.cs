@@ -14,14 +14,19 @@ namespace AwAUI.iOS;
 /// </summary>
 public sealed class IosSystemFontProvider : SystemFontProvider
 {
+    // 模拟器进程的绝对路径指向宿主 macOS：直接访问 /System/Library/Fonts 读到的是 Mac 的字体（例如 PNG 格式的 emoji），
+    // 会掩盖真机上的问题。真机没有这个变量，前缀为空。
+    static readonly string SystemRoot = Environment.GetEnvironmentVariable("SIMULATOR_ROOT")
+        ?? Environment.GetEnvironmentVariable("IPHONE_SIMULATOR_ROOT") ?? string.Empty;
+
     static readonly string[] s_extensions = { ".ttf", ".otf", ".ttc", ".otc" };
     static readonly string[] s_fallbackDirs =
     {
-        "/System/Library/Fonts",
-        "/System/Library/Fonts/Core",
-        "/System/Library/Fonts/CoreAddition",
-        "/System/Library/Fonts/CoreUI",
-        "/System/Library/Fonts/LanguageSupport",
+        SystemRoot + "/System/Library/Fonts",
+        SystemRoot + "/System/Library/Fonts/Core",
+        SystemRoot + "/System/Library/Fonts/CoreAddition",
+        SystemRoot + "/System/Library/Fonts/CoreUI",
+        SystemRoot + "/System/Library/Fonts/LanguageSupport",
     };
 
     static readonly string[] s_emojiFallbacks = { "Apple Color Emoji" };
@@ -38,36 +43,38 @@ public sealed class IosSystemFontProvider : SystemFontProvider
 
     static readonly string[] s_helveticaPaths =
     {
-        "/System/Library/Fonts/Core/Helvetica.ttc",
-        "/System/Library/Fonts/Helvetica.ttc",
+        SystemRoot + "/System/Library/Fonts/Core/Helvetica.ttc",
+        SystemRoot + "/System/Library/Fonts/Helvetica.ttc",
     };
     static readonly string[] s_helveticaNeuePaths =
     {
-        "/System/Library/Fonts/Core/HelveticaNeue.ttc",
-        "/System/Library/Fonts/HelveticaNeue.ttc",
+        SystemRoot + "/System/Library/Fonts/Core/HelveticaNeue.ttc",
+        SystemRoot + "/System/Library/Fonts/HelveticaNeue.ttc",
     };
     static readonly string[] s_pingFangPaths =
     {
-        "/System/Library/Fonts/LanguageSupport/PingFang.ttc",
-        "/System/Library/Fonts/Core/PingFang.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
+        SystemRoot + "/System/Library/Fonts/LanguageSupport/PingFang.ttc",
+        SystemRoot + "/System/Library/Fonts/Core/PingFang.ttc",
+        SystemRoot + "/System/Library/Fonts/PingFang.ttc",
+        SystemRoot + "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc",
     };
     static readonly string[] s_menloPaths =
     {
-        "/System/Library/Fonts/Core/Menlo.ttc",
-        "/System/Library/Fonts/Menlo.ttc",
+        SystemRoot + "/System/Library/Fonts/Core/Menlo.ttc",
+        SystemRoot + "/System/Library/Fonts/Menlo.ttc",
     };
     static readonly string[] s_appleColorEmojiPaths =
     {
-        "/System/Library/Fonts/Core/AppleColorEmoji@2x.ttc",
-        "/System/Library/Fonts/Core/AppleColorEmoji.ttc",
-        "/System/Library/Fonts/CoreAddition/AppleColorEmoji@2x.ttc",
+        SystemRoot + "/System/Library/Fonts/Core/AppleColorEmoji@2x.ttc",
+        SystemRoot + "/System/Library/Fonts/Core/AppleColorEmoji.ttc",
+        SystemRoot + "/System/Library/Fonts/CoreAddition/AppleColorEmoji@2x.ttc",
+        SystemRoot + "/System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc",
     };
     static readonly string[] s_hiraginoSansPaths =
     {
-        "/System/Library/Fonts/LanguageSupport/HiraginoKakuGothic.ttc",
-        "/System/Library/Fonts/Core/HiraginoKakuGothic.ttc",
-        "/System/Library/Fonts/LanguageSupport/HiraginoSans.ttc",
+        SystemRoot + "/System/Library/Fonts/LanguageSupport/HiraginoKakuGothic.ttc",
+        SystemRoot + "/System/Library/Fonts/Core/HiraginoKakuGothic.ttc",
+        SystemRoot + "/System/Library/Fonts/LanguageSupport/HiraginoSans.ttc",
     };
 
     static NSString[]? s_familyMandatoryAttrs;
@@ -88,11 +95,18 @@ public sealed class IosSystemFontProvider : SystemFontProvider
 
     public override IReadOnlyList<string> GetFallbackFamilies(int codePoint, string? locale)
     {
-        if (codePoint >= 0x1F000)
+        // 扩展 B 及之后的汉字在下面处理；BMP 中的 emoji（⌚ ❤ ⭐）分布在杂项技术符号、杂项符号、装饰符号与箭头补充区，
+        // 同区块里不是 emoji 的符号（✓ ★）由调用方按字体是否收录继续回退
+        if ((codePoint >= 0x1F000 && codePoint <= 0x1FFFF)
+            || (codePoint >= 0x2300 && codePoint <= 0x23FF)
+            || (codePoint >= 0x2600 && codePoint <= 0x27BF)
+            || (codePoint >= 0x2B00 && codePoint <= 0x2BFF))
             return s_emojiFallbacks;
 
-        // CJK 标点与全角符号 / 汉字
+        // CJK 标点与全角符号 / 注音符号 / 汉字
         if ((codePoint >= 0x2E80 && codePoint <= 0x303F)
+            || (codePoint >= 0x3100 && codePoint <= 0x312F)
+            || (codePoint >= 0x31A0 && codePoint <= 0x31BF)
             || (codePoint >= 0x3400 && codePoint <= 0x9FFF)
             || (codePoint >= 0xF900 && codePoint <= 0xFAFF)
             || (codePoint >= 0xFE10 && codePoint <= 0xFE4F)
@@ -156,6 +170,9 @@ public sealed class IosSystemFontProvider : SystemFontProvider
         }
         return resolved;
     }
+
+    public override PlatformGlyphSource? TryCreateGlyphSource(string path, string postScriptName, int glyphCount, int weight) =>
+        IosCoreTextGlyphSource.TryCreate(path, postScriptName, glyphCount, weight);
 
     static string? TryFindKnownStaticPath(string familyName)
     {
@@ -260,6 +277,7 @@ public sealed class IosSystemFontProvider : SystemFontProvider
 
     static string? TryGetDescriptorFilePath(CTFontDescriptor desc)
     {
+        // GetAttributes() 只含创建描述符时给出的属性，不会解析出 kCTFontURLAttribute；必须逐个查询
         if (desc.GetAttribute(CTFontDescriptorAttributeKey.Url) is NSUrl url)
             return ExtractValidFontPath(url);
         return ExtractValidFontPath(desc.GetAttributes()?.Url);
@@ -320,18 +338,8 @@ public sealed class IosSystemFontProvider : SystemFontProvider
                     for (int j = 0; j < fontNames.Length; j++)
                     {
                         using var desc = new CTFontDescriptor(fontNames[j], 16f);
-                        var attrs = desc.GetAttributes();
-                        if (attrs?.Dictionary is { } dict
-                            && dict.TryGetValue(CTFontDescriptorAttributeKey.Url, out var urlObj)
-                            && urlObj is NSUrl url
-                            && url.IsFileUrl
-                            && url.Path is { Length: > 0 } path
-                            && HasFontExtension(path)
-                            && File.Exists(path)
-                            && seen.Add(path))
-                        {
+                        if (TryGetDescriptorFilePath(desc) is { } path && seen.Add(path))
                             files.Add(path);
-                        }
                     }
                 }
             }

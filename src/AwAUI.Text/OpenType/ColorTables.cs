@@ -50,6 +50,7 @@ public readonly struct BitmapGlyphData
 internal sealed class SbixTable
 {
     static readonly uint DupeTag = OpenTypeTag.Make("dupe");
+    static readonly uint EmjcTag = OpenTypeTag.Make("emjc");
 
     readonly ReadOnlyMemory<byte> _data;
     readonly int _numGlyphs;
@@ -88,6 +89,28 @@ internal sealed class SbixTable
             ppems[i] = Be.U16(s, off);
         }
         return new SbixTable(data, numGlyphs, offsets, ppems);
+    }
+
+    /// <summary>
+    /// 位图是否为 Apple 私有的 'emjc' 压缩格式（iOS 的 Apple Color Emoji；macOS 上同名字体是 PNG）。
+    /// 一个字体内格式一致，检查第一个 strike 里第一个有位图的字形即可。
+    /// </summary>
+    public bool UsesEmjc
+    {
+        get
+        {
+            if (_strikeOffsets.Length == 0) return false;
+            var s = _data.Span;
+            int strike = _strikeOffsets[0];
+            for (int g = 0; g < _numGlyphs; g++)
+            {
+                uint start = Be.U32(s, strike + 4 + g * 4), end = Be.U32(s, strike + 8 + g * 4);
+                if (end < start + 8UL || strike + (long)end > s.Length) continue;
+                uint tag = Be.U32(s, strike + (int)start + 4);
+                if (tag != DupeTag) return tag == EmjcTag;
+            }
+            return false;
+        }
     }
 
     public bool TryGetGlyph(ushort glyph, float size, out BitmapGlyphData bitmap)

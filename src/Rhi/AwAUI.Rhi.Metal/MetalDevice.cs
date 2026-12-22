@@ -440,6 +440,9 @@ public sealed class MetalDevice : GpuDevice
         archiveArray = IntPtr.Zero;
         archivePath = null;
         loadedFromDisk = false;
+        // 模拟器的 Metal 设备没有目标架构，serializeToURL:error: 会触发断言并终止进程（"Target device architecture is nil"），
+        // 不是可以捕获的错误；归档只用于真机的冷启动，模拟器上不使用
+        if (IsIosSimulator()) return;
         try
         {
             var descCls = TryClass("MTLBinaryArchiveDescriptor");

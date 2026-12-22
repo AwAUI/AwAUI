@@ -15,8 +15,9 @@ public sealed class FontCollection : FontManager
 {
     sealed class Entry
     {
-        public Entry(FontFace face, FontDescriptor descriptor, string[] familyNames, int order)
+        public Entry(FontFace face, FontDescriptor descriptor, string[] familyNames, int order, string? path = null)
         {
+            Path = path;
             Face = face;
             Descriptor = descriptor;
             FamilyNames = familyNames;
@@ -28,6 +29,8 @@ public sealed class FontCollection : FontManager
         /// <summary>可用于匹配的族名（排版族名、旧式族名）。</summary>
         public string[] FamilyNames { get; }
         public int Order { get; }
+        /// <summary>系统字体文件的路径；应用注册的字型为 null。</summary>
+        public string? Path { get; }
     }
 
     readonly object _lock = new();
@@ -50,6 +53,10 @@ public sealed class FontCollection : FontManager
     readonly Dictionary<string, List<SystemFaceRef>> _systemIndex = new(StringComparer.OrdinalIgnoreCase);
     SystemFontProvider? _systemFonts;
     bool _systemIndexBuilt;
+    // 索引是否含有全部文件的族名。provider 给出的索引（Android fonts.xml）只有别名与少数族名，查不到时仍要按文件名提示查找
+    bool _systemIndexHasAllNames;
+    // 需要平台字形源的字型（见 OpenTypeFace.NeedsPlatformGlyphs）→ 绑定后的字型；平台不支持时为 null
+    readonly Dictionary<(OpenTypeFace Face, int Weight), OpenTypeFace?> _platformFaces = new();
 
     /// <summary>系统字体索引中的一项：某个文件中的某个面。字型按需加载。</summary>
     readonly struct SystemFaceRef : IEquatable<SystemFaceRef>
@@ -89,6 +96,8 @@ public sealed class FontCollection : FontManager
                 _systemFaces.Clear();
                 _systemIndex.Clear();
                 _systemIndexBuilt = false;
+                _systemIndexHasAllNames = false;
+                _platformFaces.Clear();
                 _fallbackCache.Clear();
                 _matchCache.Clear();
             }
@@ -217,7 +226,7 @@ public sealed class FontCollection : FontManager
                 var system = ResolveSystemFamily(family, query, allowFullIndex: false);
                 if (system is not null)
                 {
-                    result = system.Face;
+                    result = system;
                     break;
                 }
             }
@@ -230,14 +239,14 @@ public sealed class FontCollection : FontManager
                     var system = ResolveSystemFamily(family, query, allowFullIndex: true);
                     if (system is not null)
                     {
-                        result = system.Face;
+                        result = system;
                         break;
                     }
                 }
             }
             // 指定的族名都不存在：退回系统默认族（与浏览器对未知 font-family 的处理一致）
             if (result is null && _systemFonts?.DefaultFamilyName is { } defaultFamily)
-                result = ResolveSystemFamily(defaultFamily, query, allowFullIndex: true)?.Face;
+                result = ResolveSystemFamily(defaultFamily, query, allowFullIndex: true);
 
             if (_matchCache.Count >= MaxMatchCache) _matchCache.Clear();
             _matchCache[key.Detach()] = result;
@@ -264,13 +273,13 @@ public sealed class FontCollection : FontManager
             foreach (var family in ExpandFamilies(baseQuery.Families))
             {
                 if (!_byFamily.TryGetValue(family, out var list)) continue;
-                result = BestWithGlyph(list, codePoint, baseQuery, candidates, visited);
+                result = BestWithGlyph(list, codePoint, baseQuery, candidates, visited)?.Face;
                 if (result is not null) break;
             }
             if (result is null)
                 foreach (var family in _familyNames)
                 {
-                    result = BestWithGlyph(_byFamily[family], codePoint, baseQuery, candidates, visited);
+                    result = BestWithGlyph(_byFamily[family], codePoint, baseQuery, candidates, visited)?.Face;
                     if (result is not null) break;
                 }
             if (result is null) result = SystemFallback(codePoint, baseQuery, locale, visited, candidates);
@@ -290,26 +299,27 @@ public sealed class FontCollection : FontManager
         if (provider is null || provider.FontFiles.Count == 0) return null;
         var fallbackFamilies = provider.GetFallbackFamilies(codePoint, locale);
         foreach (var family in fallbackFamilies)
-            if (ResolveSystemFamily(family, query, allowFullIndex: false) is { } fastEntry && Covers(fastEntry.Face, codePoint))
-                return fastEntry.Face;
+            if (ResolveSystemFamily(family, query, allowFullIndex: false) is { } fast && Covers(fast, codePoint))
+                return fast;
         foreach (var family in fallbackFamilies)
-            if (ResolveSystemFamily(family, query, allowFullIndex: true) is { } entry && Covers(entry.Face, codePoint))
-                return entry.Face;
+            if (ResolveSystemFamily(family, query, allowFullIndex: true) is { } face && Covers(face, codePoint))
+                return face;
         if (provider.DefaultFamilyName is { } defaultFamily && ResolveSystemFamily(defaultFamily, query, allowFullIndex: true) is { } fallback
-            && Covers(fallback.Face, codePoint))
-            return fallback.Face;
+            && Covers(fallback, codePoint))
+            return fallback;
 
         // 回退族名都不存在（例如精简的容器镜像）：逐个文件扫描 cmap。
         // 文件以内存映射打开，只触及 cmap 所在的页；没有命中的文件立即解除映射，
         // 不会为了报告缺字而把整个字体目录留在内存中。
         foreach (var path in provider.FontFiles)
         {
+            if (IsLastResortFile(path)) continue;
             bool cached = _systemFaces.TryGetValue(path, out var faces);
             IDisposable? owner = null;
             if (!cached) faces = ReadSystemFaces(path, out owner);
             var entries = new List<Entry>(faces!.Length);
-            foreach (var face in faces) entries.Add(CreateEntry(face, _entries.Count + entries.Count));
-            var hit = entries.Count > 0 ? BestWithGlyph(entries, codePoint, query, candidates, visited) : null;
+            foreach (var face in faces) entries.Add(CreateEntry(face, _entries.Count + entries.Count, path));
+            var hit = entries.Count > 0 && BestWithGlyph(entries, codePoint, query, candidates, visited) is { } entry ? ToRenderableFace(entry, query) : null;
             if (hit is null)
             {
                 owner?.Dispose();
@@ -317,8 +327,8 @@ public sealed class FontCollection : FontManager
             }
             if (!cached) _systemFaces[path] = faces;
             // 同一个族的其他风格可能在别的文件里（arial.ttf / arialbd.ttf）：按族名解析出风格最接近的字型
-            return ResolveSystemFamily(hit.Descriptor.FamilyName, query, allowFullIndex: true) is { } best && Covers(best.Face, codePoint)
-                ? best.Face
+            return ResolveSystemFamily(hit.Descriptor.FamilyName, query, allowFullIndex: true) is { } best && Covers(best, codePoint)
+                ? best
                 : hit;
         }
         return null;
@@ -327,46 +337,61 @@ public sealed class FontCollection : FontManager
     }
 
     /// <summary>
+    /// Apple 的 LastResort 字体：收录全部码点，但字形只是标示所属区块的占位框（显示为 [?]）。
+    /// 选中它既显示不出文字，又会让 <see cref="FontManager.MissingGlyphs"/> 不再触发，因此不参与回退。
+    /// </summary>
+    static bool IsLastResortFile(string path) =>
+        Path.GetFileName(path).StartsWith("LastResort", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 系统字型中引擎不能解析的（见 <see cref="OpenTypeFace.NeedsPlatformGlyphs"/>）换成由平台字形源绘制的版本，按字重绑定并缓存。
+    /// 两者都画不出内容时返回 null，让调用方继续查找其他字体，而不是选中一个空白的字型。
+    /// </summary>
+    FontFace? ToRenderableFace(Entry entry, in FontQuery query)
+    {
+        if (entry.Path is not { } path || entry.Face is not OpenTypeFace face || !face.NeedsPlatformGlyphs) return entry.Face;
+        // 字重取 50 的倍数：常用字重不受影响，font-weight 动画也只产生有限个平台字体对象
+        int weight = face.HasWeightAxis ? Math.Clamp((query.Weight.Value + 25) / 50 * 50, 50, 1000) : face.Descriptor.Weight.Value;
+        if (!_platformFaces.TryGetValue((face, weight), out var bound))
+        {
+            var source = face.Names.PostScriptName is { Length: > 0 } name
+                ? _systemFonts!.TryCreateGlyphSource(path, name, face.GlyphCount, weight)
+                : null;
+            _platformFaces[(face, weight)] = bound = source is null ? null : face.WithPlatformGlyphs(source);
+        }
+        return bound ?? (face.HasRenderableGlyphs ? face : null);
+    }
+
+    /// <summary><see cref="FindSystemFamily"/> 的结果换成可绘制的字型；没有该族或该族画不出内容时返回 null。</summary>
+    FontFace? ResolveSystemFamily(string family, in FontQuery query, bool allowFullIndex) =>
+        FindSystemFamily(family, query, allowFullIndex) is { } entry ? ToRenderableFace(entry, query) : null;
+
+    /// <summary>
     /// 解析一个族名对应的系统字型：Windows 常见字体先按（族名、字重、斜体）零枚举直探单文件，
     /// 再按文件名猜测（少数文件），最后按需查全量索引。返回风格最接近 <paramref name="query"/> 的字型；没有该族时返回 null。
     /// </summary>
-    Entry? ResolveSystemFamily(string family, in FontQuery query, bool allowFullIndex)
+    Entry? FindSystemFamily(string family, in FontQuery query, bool allowFullIndex)
     {
         if (_systemFonts is null || string.IsNullOrWhiteSpace(family)) return null;
         if (!_systemFamilies.TryGetValue(family, out var entries))
         {
             // 0. 平台零枚举直探（Windows / Android / iOS CoreText）：只加载当前请求的单个字体文件，
-            //    跳过全盘目录枚举与未使用字重变体的 mmap。
-            if (_systemIndex.Count == 0)
+            //    跳过全盘目录枚举与未使用字重变体的 mmap。索引建立后同样先直探：provider 给出的索引
+            //    （Android fonts.xml）以别名为键，不含 Roboto 这样的真实族名，只查索引会让默认字体从此找不到。
+            string effective = family;
+            if (!_generic.ContainsKey(effective) && IsGenericFamily(effective))
+                effective = ResolveGenericDefaultFamily(effective) ?? _systemFonts.DefaultFamilyName ?? effective;
+            if (_systemFonts.TryFindFontFile(effective, query.Weight.Value, query.Style) is { Length: > 0 } directPath)
             {
-                string effective = family;
-                if (!_generic.ContainsKey(effective) && IsGenericFamily(effective))
-                    effective = ResolveGenericDefaultFamily(effective) ?? _systemFonts.DefaultFamilyName ?? effective;
-                if (_systemFonts.TryFindFontFile(effective, query.Weight.Value, query.Style) is { Length: > 0 } directPath)
-                {
-                    var faces = LoadSystemFaces(directPath);
-                    Entry? best = null;
-                    for (int i = 0; i < faces.Length; i++)
-                    {
-                        if (!MatchesFamily(faces[i], effective)) continue;
-                        var entry = CreateEntry(faces[i], _entries.Count + i);
-                        if (best is null || Math.Abs(entry.Descriptor.Weight.Value - query.Weight.Value) < Math.Abs(best.Descriptor.Weight.Value - query.Weight.Value))
-                            best = entry;
-                    }
-                    if (best is not null) return best;
-                    // 若系统直探给出了有效文件（如 iOS 私有系统族名或 Android 静态别名），且文件内只有一个族，仍可安全回退第一个面
-                    if (faces.Length > 0 && faces.Length <= 4)
-                    {
-                        Entry? fallback = null;
-                        for (int i = 0; i < faces.Length; i++)
-                        {
-                            var entry = CreateEntry(faces[i], _entries.Count + i);
-                            if (fallback is null || Math.Abs(entry.Descriptor.Weight.Value - query.Weight.Value) < Math.Abs(fallback.Descriptor.Weight.Value - query.Weight.Value))
-                                fallback = entry;
-                        }
-                        if (fallback is not null) return fallback;
-                    }
-                }
+                var faces = LoadSystemFaces(directPath);
+                var matches = new List<Entry>(faces.Length);
+                // 序号递减：描述符完全相同时取文件中靠前的面（SelectBest 取序号较大者）
+                for (int i = 0; i < faces.Length; i++)
+                    if (MatchesFamily(faces[i], effective)) matches.Add(CreateEntry(faces[i], _entries.Count + faces.Length - i, directPath));
+                // 若系统直探给出了有效文件（如 iOS 私有系统族名或 Android 静态别名），且文件内只有一个族，仍可安全使用其中的面
+                if (matches.Count == 0 && faces.Length <= 4)
+                    for (int i = 0; i < faces.Length; i++) matches.Add(CreateEntry(faces[i], _entries.Count + faces.Length - i, directPath));
+                if (SelectBest(matches, query) is { } best) return best;
             }
 
             entries = LookupSystemFamily(family, allowFullIndex);
@@ -386,7 +411,7 @@ public sealed class FontCollection : FontManager
         if (normalized.Length == 0) return null;
 
         // 1. 文件名提示：族名与文件名（去掉风格后缀）互相包含时只加载少数文件
-        if (_systemIndex.Count == 0)
+        if (!_systemIndexHasAllNames)
         {
             var hints = new List<Entry>();
             foreach (var path in _systemFonts!.FontFiles)
@@ -394,7 +419,7 @@ public sealed class FontCollection : FontManager
                 var file = NormalizeFamily(Path.GetFileNameWithoutExtension(path));
                 if (!IsFileNameHint(file, normalized, family)) continue;
                 foreach (var face in LoadSystemFaces(path))
-                    if (MatchesFamily(face, family)) hints.Add(CreateEntry(face, _entries.Count + hints.Count));
+                    if (MatchesFamily(face, family)) hints.Add(CreateEntry(face, _entries.Count + hints.Count, path));
             }
             if (hints.Count > 0) return hints.ToArray();
         }
@@ -415,7 +440,7 @@ public sealed class FontCollection : FontManager
         {
             var faces = LoadSystemFaces(r.Path);
             if ((uint)r.FaceIndex >= (uint)faces.Length) continue;
-            entries.Add(CreateEntry(faces[r.FaceIndex], _entries.Count + entries.Count));
+            entries.Add(CreateEntry(faces[r.FaceIndex], _entries.Count + entries.Count, r.Path));
         }
         return entries.Count > 0 ? entries.ToArray() : null;
     }
@@ -482,6 +507,7 @@ public sealed class FontCollection : FontManager
             }
             return;
         }
+        _systemIndexHasAllNames = true;
         // 平台快路径 2：Windows 从注册表直接建表，避免打开数百个 .ttf 文件读 name 表；仅 .ttc/.otc 集合文件按需读面序号。
         if (_systemFonts is DirectorySystemFontProvider dirProvider
             && dirProvider.TryReadWindowsRegistryFontMap() is { Count: > 0 } regMap)
@@ -555,7 +581,7 @@ public sealed class FontCollection : FontManager
         }
     }
 
-    static Entry CreateEntry(FontFace face, int order)
+    static Entry CreateEntry(FontFace face, int order, string path)
     {
         var d = face.Descriptor;
         var names = new List<string>(2);
@@ -563,7 +589,7 @@ public sealed class FontCollection : FontManager
         if (face is OpenTypeFace ot && ot.Names.Family is { Length: > 0 } legacy
             && !names.Exists(n => string.Equals(n, legacy, StringComparison.OrdinalIgnoreCase)))
             names.Add(legacy);
-        return new Entry(face, d, names.ToArray(), order);
+        return new Entry(face, d, names.ToArray(), order, path);
     }
 
     static bool MatchesFamily(FontFace face, string family)
@@ -594,6 +620,7 @@ public sealed class FontCollection : FontManager
                 : AwAUI.Text.SystemFonts.IsAndroidPlatform() ? "Droid Sans Mono"
                 : System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows) ? "Consolas"
                 : "DejaVu Sans Mono";
+            if (_systemFonts?.TryFindFontFile(mono, 400, FontStyle.Normal) is { Length: > 0 }) return mono;
             if (LookupSystemFamily(mono, allowFullIndex: false) is { Length: > 0 } entries)
             {
                 _systemFamilies[mono] = entries;
@@ -614,13 +641,13 @@ public sealed class FontCollection : FontManager
     }
 
 
-    static FontFace? BestWithGlyph(List<Entry> family, int codePoint, in FontQuery query, List<Entry> scratch, HashSet<Entry> visited)
+    static Entry? BestWithGlyph(List<Entry> family, int codePoint, in FontQuery query, List<Entry> scratch, HashSet<Entry> visited)
     {
         scratch.Clear();
         foreach (var e in family)
             if (visited.Add(e) && e.Face.TryGetGlyph(codePoint, out _))   // 已检查过的字型不再重复检查
                 scratch.Add(e);
-        return scratch.Count == 0 ? null : SelectBest(scratch, query)?.Face;
+        return scratch.Count == 0 ? null : SelectBest(scratch, query);
     }
 
     IEnumerable<string> ExpandFamilies(IReadOnlyList<string> families)

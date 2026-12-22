@@ -42,7 +42,7 @@ public sealed class FontNames
 /// OpenType / TrueType 字型（.ttf、.otf 或 .ttc 中的一个面），直接在字体字节上按需解析，只读取用到的表。
 /// 必需表（head、hhea、maxp）损坏时加载失败并抛出 <see cref="InvalidFontException"/>；
 /// 可选表（name、OS/2、post、kern、cmap、GSUB、GPOS、GDEF、CFF）损坏时视为不存在。
-/// 轮廓：TrueType 'glyf'、'CFF '（含 CID 键字体）与 'CFF2'（默认实例）。
+/// 轮廓：TrueType 'glyf'、'CFF '（含 CID 键字体）与 'CFF2'（默认实例）；其他格式经 <see cref="PlatformGlyphSource"/> 由平台提供。
 /// </summary>
 public sealed class OpenTypeFace : FontFace, IFontFileSource
 {
@@ -53,7 +53,7 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
     readonly int _numGlyphs;
     readonly FontMetrics _metrics;
     readonly FontDescriptor _descriptor;
-
+    readonly PlatformGlyphSource? _platform;
 
     OpenTypeFace(SfntDirectory directory, int faceIndex)
     {
@@ -83,7 +83,46 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         _descriptor = BuildDescriptor(os2, post);
     }
 
+    /// <summary>与 <paramref name="source"/> 共享字体数据，字形由平台字形源提供；可变字体的字重取平台实际生效的值。</summary>
+    OpenTypeFace(OpenTypeFace source, PlatformGlyphSource platform)
+    {
+        _directory = source._directory;
+        FaceIndex = source.FaceIndex;
+        _head = source._head;
+        _hhea = source._hhea;
+        _hmtx = source._hmtx;
+        _numGlyphs = source._numGlyphs;
+        _metrics = source._metrics;
+        Names = source.Names;
+        OutlineFormat = source.OutlineFormat == OutlineFormat.None ? OutlineFormat.Platform : source.OutlineFormat;
+        var d = source._descriptor;
+        _descriptor = source.HasWeightAxis ? new FontDescriptor(d.FamilyName, new FontWeight(platform.Weight), d.Style, d.Stretch) : d;
+        _platform = platform;
+    }
+
     static readonly uint BhedTag = OpenTypeTag.Make("bhed");
+    static readonly uint WeightAxisTag = OpenTypeTag.Make("wght");
+
+    /// <summary>是否有 'wght' 轴。</summary>
+    internal bool HasWeightAxis
+    {
+        get
+        {
+            var axes = Axes;
+            for (int i = 0; i < axes.Count; i++)
+                if (axes[i].Tag == WeightAxisTag) return true;
+            return false;
+        }
+    }
+
+    /// <summary>引擎能否自行绘制该字型：有可解析的轮廓、彩色图层或位图。为 false 时即使 cmap 收录了码点也画不出任何内容。</summary>
+    internal bool HasRenderableGlyphs => OutlineFormat != OutlineFormat.None || Colr is not null || Cbdt is not null || Sbix is not null;
+
+    /// <summary>字型是否需要平台字形源：没有可解析的轮廓，或彩色位图是 Apple 私有的 'emjc' 格式。</summary>
+    internal bool NeedsPlatformGlyphs => _platform is null && (!HasRenderableGlyphs || Sbix is { UsesEmjc: true });
+
+    /// <summary>返回由平台字形源提供字形的同一字型。</summary>
+    internal OpenTypeFace WithPlatformGlyphs(PlatformGlyphSource platform) => new(this, platform);
 
     T? TryParse<T>(uint tag, Func<ReadOnlyMemory<byte>, T?> parse) where T : class
     {
@@ -276,6 +315,7 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
 
     public override int GetAdvance(ushort glyph)
     {
+        if (OutlineFormat == OutlineFormat.Platform && _platform!.TryGetAdvance(glyph, out int advance)) return advance;
         try
         {
             return _hmtx.GetAdvance(glyph);
@@ -316,6 +356,7 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
     public override bool TryGetGlyphBounds(ushort glyph, out Rect bounds)
     {
         bounds = default;
+        if (OutlineFormat == OutlineFormat.Platform) return glyph < _numGlyphs && _platform!.TryGetGlyphBounds(glyph, out bounds);
         if (Cff is not null)
         {
             // CFF 没有逐字形的边界框：解码轮廓后计算（含曲线极值点）
@@ -373,6 +414,8 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
     {
         if (sink is null) throw new ArgumentNullException(nameof(sink));
         if (glyph >= _numGlyphs) return false;
+        // 字重已绑定在平台字形源上；其他显式的可变轴取值不生效
+        if (OutlineFormat == OutlineFormat.Platform) return _platform!.GetOutline(glyph, sink, transform);
         if (OutlineFormat is OutlineFormat.Cff or OutlineFormat.Cff2)
         {
             var cff = DecodeCff(glyph);
@@ -500,7 +543,8 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         return outline;
     }
 
-    public override GlyphImage? GetColorGlyph(ushort glyph, float size) => null;   // P2
+    /// <summary>平台字形源绘制的彩色字形；COLR 与 PNG 位图由渲染后端直接读表，这里返回 null。</summary>
+    public override GlyphImage? GetColorGlyph(ushort glyph, float size) => _platform?.GetColorGlyph(glyph, size);
 
     // ---------------------------------------------------------------- 度量与描述符
 

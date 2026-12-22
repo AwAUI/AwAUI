@@ -52,6 +52,31 @@ public class ColorEmojiRenderTests
         Assert.True(center.B > 0.78f && center.R < 0.25f && center.G < 0.35f, $"Expected blue foreground layer, got {center}");
     }
 
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(3.0)]
+    public void Color_glyph_image_is_scaled_from_its_em_size_to_the_run_size(double renderScale)
+    {
+        // 平台字形源按固定的几档字号绘制 emoji：位图按 20 号字给出，用于 40 号字，应占满 [10, 50] × [10, 50]
+        var image = new Bitmap(new PixelSize(20, 20), PixelFormat.Bgra8888);
+        image.Clear(Color.FromRgb(230, 30, 30));
+        var face = new SyntheticColorFontFace(sbix: new byte[] { 0, 1, 0, 0, 0, 0, 0, 0 }) { Image = new GlyphImage(image, new Point(0, -20), 1f, 20f) };
+        var run = new GlyphRun(face, 40f, new ushort[] { 1 }, new[] { new Point(0, 0) });
+        var dc = new DrawingContext();
+        dc.DrawGlyphRun(run, new Point(10, 50), new Paint(Color.Black));
+        var list = dc.Finish();
+
+        var backend = new SoftwareRenderBackend();
+        int s = (int)renderScale;
+        using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(64 * s, 64 * s), renderScale);
+        target.Render(list, new RenderOptions(Color.White));
+        foreach (var (x, y, inside) in new[] { (12, 12, true), (47, 47, true), (30, 30, true), (7, 30, false), (53, 30, false), (30, 7, false), (30, 53, false) })
+        {
+            var c = target.Bitmap.GetPixel(x * s, y * s);
+            Assert.True(inside == c.G < 0.2f, $"({x}, {y}) at scale {renderScale}: {c}");
+        }
+    }
+
     [Fact]
     public void ColrCpal_fallback_path_renders_colored_layers_under_rotation()
     {
@@ -376,7 +401,8 @@ public class ColorEmojiRenderTests
             return true;
         }
 
-        public override GlyphImage? GetColorGlyph(ushort glyph, float size) => null;
+        public GlyphImage? Image { get; init; }
+        public override GlyphImage? GetColorGlyph(ushort glyph, float size) => Image;
     }
 
     sealed class StubGpuDevice : GpuDevice

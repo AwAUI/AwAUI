@@ -34,6 +34,16 @@ public abstract class SystemFontProvider
     /// </summary>
     public virtual IReadOnlyDictionary<string, IReadOnlyList<string>>? TryBuildFamilyIndex() => null;
 
+    /// <summary>
+    /// 为系统字体文件中引擎不能解析的字型创建平台字形源；平台没有实现或不认识该字型时返回 null。
+    /// 只在字型没有可用的轮廓或彩色位图格式时调用。
+    /// </summary>
+    /// <param name="path">字体文件路径（来自 <see cref="FontFiles"/>、<see cref="TryFindFontFile"/> 或 <see cref="TryBuildFamilyIndex"/>）。</param>
+    /// <param name="postScriptName">字型在文件中的 PostScript 名称（name 表 ID 6），用于在集合文件中定位字型。</param>
+    /// <param name="glyphCount">文件中该字型的字形数量，供实现确认平台打开的是同一个字型。</param>
+    /// <param name="weight">期望的字重；可变字体应按它设置 'wght' 轴。</param>
+    public virtual PlatformGlyphSource? TryCreateGlyphSource(string path, string postScriptName, int glyphCount, int weight) => null;
+
     /// <summary>没有系统字体的平台。</summary>
     public static SystemFontProvider Empty { get; } = new EmptySystemFontProvider();
 
