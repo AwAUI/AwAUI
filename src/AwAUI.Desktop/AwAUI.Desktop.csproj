@@ -39,6 +39,8 @@
     <ProjectReference Include="../AwAUI.Themes.Fluent/AwAUI.Themes.Fluent.csproj" />
     <!-- 共享的 AppBuilder<TSelf> 基类（平台无关的样式、字体、主题默认值与宿主配置） -->
     <ProjectReference Include="../AwAUI.Hosting/AwAUI.Hosting.csproj" />
+    <!-- 无窗口离屏后端（headless 参数 / AWAUI_PLATFORM=headless；SizeOptimized 或 AwAUIHeadless=false 时可裁剪掉） -->
+    <ProjectReference Include="../Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
     <!-- 只引用目标平台的窗口后端 -->
     <ProjectReference Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'" Include="../Windows/AwAUI.Win32/AwAUI.Win32.csproj" />
     <ProjectReference Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'" Include="../MacOS/AwAUI.MacOS/AwAUI.MacOS.csproj" />

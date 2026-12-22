@@ -177,7 +177,16 @@ return AwAppBuilder.Create()
 - 即使包被带进了 Release（例如去掉了上面的条件），诊断开关在 Release 中也是常量 `false`（所有入口包——桌面、浏览器、iOS、Android、鸿蒙——都经 `AwAUI.Hosting` 的 buildTransitive 设置这个默认值），`UseDevToolsPanel()` 直接返回，NativeAOT 会裁掉面板；只是非裁剪发布的输出里还会有程序集文件。`-p:AwAUIDiagnostics=true` 让 Release 保留诊断。
 - 每个窗口只附加一个面板，重复调用或与手写的 `DevToolsPanel.Attach(...)` 共存时以先执行的为准。
 - `UseDevTools()` 是另一回事：它只开启窗口内的 Agent（F12 拾取、WebSocket 远程调试），不带面板窗口。
-- `awaui dev --agent` 启动的开发会话，以及在 IDE 里按 F5 启动的热重载调试会话，都可以用 `awaui debug snapshot` 等命令检查运行中的界面（`awaui debug sessions` 列出窗口）。
+- `awaui dev --agent` 启动的开发会话，以及在 IDE 里按 F5 启动的热重载调试会话，都可以用 `awaui debug snapshot` / `a11y` / `inspect` / `screenshot` / `verify` 等命令检查运行中的界面（`awaui debug sessions` 列出窗口）。在无桌面环境的 Linux 控制台 / Docker / CI 中，加上 `--headless`（或 `AWAUI_PLATFORM=headless`）即可使用纯 C# 无窗口离屏后端搭配软件渲染运行。
+- 加上 `--allow-input`（`awaui dev --agent --allow-input [--headless]`）后，还可以用单步交互命令直接驱动界面：`awaui debug click`、`hover`、`type`、`key`、`scroll`、`resize`、`theme`、`wait-frames`。
+- 需要以 MCP（Model Context Protocol）形式接入 AI 客户端时，可直接运行内置的 stdio MCP 服务：
+
+  ```bash
+  awaui debug mcp --project ./MyApp --headless   # 自动托管无窗口离屏实例（无需 X11/Wayland/Xvfb）
+  awaui debug mcp --project ./MyApp              # 附加到已有 awaui dev --agent / F5 会话
+  awaui debug mcp --remote ws://127.0.0.1:9230/devtools  # 桥接 UseRemoteDevTools() 远程端点
+  ```
+
 - 同一窗口的完整 DevTools 协议（与面板相同的 Tree、Css、Layout、Perf、Render 等域）也对 CLI 开放：
 
   ```bash

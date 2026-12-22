@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using AwAUI.Graphics;
 using AwAUI.Platform;
@@ -147,6 +148,8 @@ public sealed class HeadlessPlatform : PlatformBackend
 
     internal void Remove(HeadlessWindow w) => _windows.Remove(w);
 
+    internal void Wake() => _dispatcher.Wake();
+
     /// <summary>执行排队的操作，并为请求了帧的窗口推进一帧。</summary>
     public void RunFrame()
     {
@@ -159,12 +162,27 @@ public sealed class HeadlessPlatform : PlatformBackend
     public override void Run()
     {
         _exit = false;
+        long lastFrameTicks = Stopwatch.GetTimestamp();
         while (!_exit && (!ExitOnLastWindowClose || _windows.Count > 0))
         {
             RunFrame();
             bool pending = false;
             foreach (var w in _windows) pending |= w.FrameRequested;
-            if (!pending && !_dispatcher.HasWork) _dispatcher.WaitForWork(TimeSpan.FromMilliseconds(16));
+            if (!pending)
+            {
+                if (!_dispatcher.HasWork) _dispatcher.WaitForWork(TimeSpan.FromMilliseconds(16));
+                lastFrameTicks = Stopwatch.GetTimestamp();
+            }
+            else if (!_dispatcher.HasWork)
+            {
+                // 连续动画按 FrameInterval 节流，同时仍会在收到 Dispatcher 投递时立刻唤醒。
+                long now = Stopwatch.GetTimestamp();
+                double elapsedMs = (now - lastFrameTicks) * 1000.0 / Stopwatch.Frequency;
+                double remainingMs = FrameInterval.TotalMilliseconds - elapsedMs;
+                if (remainingMs > 0.5)
+                    _dispatcher.WaitForWork(TimeSpan.FromMilliseconds(remainingMs));
+                lastFrameTicks = Stopwatch.GetTimestamp();
+            }
         }
     }
 
@@ -646,7 +664,11 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
 
     public override void SetTitle(string title) => Title = title;
     public override void SetCursor(CursorShape cursor) => Cursor = cursor;
-    public override void RequestFrame() => FrameRequested = true;
+    public override void RequestFrame()
+    {
+        FrameRequested = true;
+        _platform.Wake();
+    }
 
     public override void Close()
     {
@@ -665,6 +687,14 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         _size = ApplySizeConstraints(size, Options);
         _scale = scale;
         Events?.OnResized(_size, scale);
+    }
+
+    /// <inheritdoc />
+    public override bool SetClientSizeAndScale(Size size, double scale)
+    {
+        if (IsClosed || !(scale > 0) || double.IsNaN(scale) || double.IsInfinity(scale)) return false;
+        Resize(size, scale);
+        return true;
     }
 
     /// <summary>

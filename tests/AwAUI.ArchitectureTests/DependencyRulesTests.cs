@@ -80,7 +80,7 @@ public class DependencyRulesTests
         // 单视图平台的入口包（AwAUI.Browser.App / iOS.App / Android.App 只有平台专属目标，不在此加载）：
         // 构建器在 Hosting 之上把平台后端与渲染器组合起来，是平台层之上唯一同时引用 UI 与具体后端的地方
         ["AwAUI.HarmonyOS.App"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Text", "AwAUI.Render", "AwAUI.UI", "AwAUI.Hosting", "AwAUI.HarmonyOS", "AwAUI.Rhi.Gles" },
-        ["AwAUI.Desktop"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Text", "AwAUI.Render", "AwAUI.UI", "AwAUI.Themes.Fluent", "AwAUI.Hosting", "AwAUI.MacOS", "AwAUI.Win32", "AwAUI.X11", "AwAUI.Rhi.Metal", "AwAUI.Rhi.D3D11", "AwAUI.Rhi.Gles" },
+        ["AwAUI.Desktop"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Text", "AwAUI.Render", "AwAUI.UI", "AwAUI.Themes.Fluent", "AwAUI.Hosting", "AwAUI.Headless", "AwAUI.MacOS", "AwAUI.Win32", "AwAUI.X11", "AwAUI.Rhi.Metal", "AwAUI.Rhi.D3D11", "AwAUI.Rhi.Gles" },
     };
 
     public static IEnumerable<object[]> Assemblies => Allowed.Keys.Select(k => new object[] { k });

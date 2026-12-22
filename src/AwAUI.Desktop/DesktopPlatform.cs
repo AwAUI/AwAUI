@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using AwAUI.Graphics;
 using AwAUI.Platform;
 using AwAUI.Render;
@@ -13,11 +14,13 @@ namespace AwAUI.Desktop;
 /// 优先使用运行时通过 <see cref="Register"/> 注册的后端（由 <c>AwAUI.Desktop.Windows / macOS / Linux</c>
 /// 注入应用程序集的启动注册钩子）；仓库内的示例与冒烟测试走同一条注册路径，
 /// 只有在显式传入 <c>AwAUIDesktopTargetOS</c> 构建时才回退到编译期静态选择的后端。
+/// 命令行含 <c>--headless</c> 或环境变量 <c>AWAUI_PLATFORM=headless</c> 时，改用无窗口离屏后端搭配软件渲染。
 /// </para>
 /// </summary>
 public static class DesktopPlatform
 {
     public const string GpuRendererSwitchName = "AwAUI.Desktop.GpuRenderer.Enabled";
+    public const string HeadlessSwitchName = "AwAUI.Desktop.Headless.Enabled";
 
     /// <summary>
     /// GPU 渲染后端裁剪开关 <c>AwAUI.Desktop.GpuRenderer.Enabled</c>（默认 <c>true</c>）。
@@ -26,6 +29,19 @@ public static class DesktopPlatform
     [FeatureSwitchDefinition(GpuRendererSwitchName)]
     public static bool IsGpuRendererEnabled { get; } =
         !AppContext.TryGetSwitch(GpuRendererSwitchName, out bool enabled) || enabled;
+
+    /// <summary>
+    /// 无窗口离屏后端裁剪开关 <c>AwAUI.Desktop.Headless.Enabled</c>（默认 <c>true</c>）。
+    /// <c>SizeOptimized</c> 预设或显式设置 <c>AwAUIHeadless=false</c> 时为 <c>false</c>，由裁剪器去掉 <c>AwAUI.Headless</c>。
+    /// </summary>
+    [FeatureSwitchDefinition(HeadlessSwitchName)]
+    public static bool IsHeadlessEnabled { get; } =
+        !AppContext.TryGetSwitch(HeadlessSwitchName, out bool enabled) || enabled;
+
+    static bool UseHeadless => IsHeadlessEnabled && AppLaunchOptions.HeadlessRequested;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static PlatformBackend CreateHeadlessPlatform() => new AwAUI.Headless.HeadlessPlatform();
 
     sealed class BackendRegistration
     {
@@ -72,15 +88,17 @@ public static class DesktopPlatform
         }
     }
 
-    /// <summary>当前生效的目标平台名（如 <c>Windows</c>、<c>macOS</c>、<c>Linux</c> 或 <c>unsupported</c>）。</summary>
-    public static string TargetOS => s_registered?.TargetOS ?? CompileTimeTargetOS;
+    /// <summary>当前生效的目标平台名（如 <c>Windows</c>、<c>macOS</c>、<c>Linux</c>、<c>Headless</c> 或 <c>unsupported</c>）。</summary>
+    public static string TargetOS => UseHeadless ? "Headless" : s_registered?.TargetOS ?? CompileTimeTargetOS;
 
     /// <summary>当前生效的平台程序集名（诊断与错误信息使用）。</summary>
-    public static string BackendAssembly => s_registered?.BackendAssembly ?? CompileTimeBackendAssembly;
+    public static string BackendAssembly => UseHeadless ? "AwAUI.Headless" : s_registered?.BackendAssembly ?? CompileTimeBackendAssembly;
 
     /// <summary>创建当前目标平台的窗口后端。</summary>
     public static PlatformBackend Create()
     {
+        if (UseHeadless)
+            return CreateHeadlessPlatform();
         if (s_registered is { } reg)
             return reg.PlatformFactory();
 
@@ -104,6 +122,8 @@ public static class DesktopPlatform
     /// </summary>
     public static RenderBackend CreateRenderer(bool preferGpu = false)
     {
+        if (UseHeadless)
+            return new SoftwareRenderBackend();
         bool useGpu = IsGpuRendererEnabled && preferGpu && !AppLaunchOptions.SoftwareRendererRequested;
         if (s_registered is { } reg)
             return reg.RendererFactory(useGpu);

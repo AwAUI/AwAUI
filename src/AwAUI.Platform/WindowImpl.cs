@@ -75,6 +75,12 @@ public abstract class WindowImpl : IDisposable
     /// </summary>
     public virtual void SetClientSize(Size size) { }
 
+    /// <summary>
+    /// 请求同时把客户区逻辑尺寸与渲染缩放倍数调整为指定值（供 Headless 宿主与调试模拟不同 DPI 使用）。
+    /// 不支持运行时修改平台渲染缩放的窗口返回 false。
+    /// </summary>
+    public virtual bool SetClientSizeAndScale(Size size, double scale) => false;
+
     /// <summary>当前窗口状态；平台不报告时为 <see cref="AwAUI.Platform.WindowState.Normal"/>。</summary>
     public virtual WindowState WindowState => AwAUI.Platform.WindowState.Normal;
 

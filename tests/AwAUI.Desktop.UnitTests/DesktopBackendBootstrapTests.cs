@@ -61,4 +61,26 @@ public class DesktopBackendBootstrapTests
         Assert.Equal(expectedTargetOS, global::AwAUI.Desktop.DesktopPlatform.TargetOS);
         Assert.Equal(expectedBackend, global::AwAUI.Desktop.DesktopPlatform.BackendAssembly);
     }
+
+    [Fact]
+    public void Headless_platform_env_selects_headless_backend_and_software_renderer()
+    {
+        string? previous = Environment.GetEnvironmentVariable(global::AwAUI.UI.AppLaunchOptions.PlatformEnvironmentVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(global::AwAUI.UI.AppLaunchOptions.PlatformEnvironmentVariable, "headless");
+            Assert.Equal("Headless", global::AwAUI.Desktop.DesktopPlatform.TargetOS);
+            Assert.Equal("AwAUI.Headless", global::AwAUI.Desktop.DesktopPlatform.BackendAssembly);
+
+            var platform = global::AwAUI.Desktop.DesktopPlatform.Create();
+            Assert.IsType<global::AwAUI.Headless.HeadlessPlatform>(platform);
+
+            using var renderer = global::AwAUI.Desktop.DesktopPlatform.CreateRenderer(preferGpu: true);
+            Assert.IsType<global::AwAUI.Render.SoftwareRenderBackend>(renderer);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(global::AwAUI.UI.AppLaunchOptions.PlatformEnvironmentVariable, previous);
+        }
+    }
 }

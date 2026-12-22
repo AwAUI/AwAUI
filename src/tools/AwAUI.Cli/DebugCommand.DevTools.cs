@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net.WebSockets;
 using System.Text;
@@ -25,36 +26,71 @@ internal static partial class DebugCommand
         if (window.DevTools is not { } endpoint || !Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) ||
             uri.Scheme != "ws" || !uri.IsLoopback)
             throw new DebugFailure("devtools_unavailable", "This window does not expose a DevTools endpoint (older runtime or AWAUI_AGENT_DEVTOOLS=0).");
-        var request = BuildDevToolsRequest(method, parameters, target);
+        var result = await InvokeDevToolsEndpointAsync(uri, method, parameters, target, token).ConfigureAwait(false);
+        if (json) output.WriteLine(new JsonObject { ["session"] = window.Id, ["method"] = method, ["result"] = result?.DeepClone() }.ToJsonString());
+        else output.WriteLine(result?.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) ?? "null");
+    }
 
+    internal static async Task<JsonNode?> InvokeDevToolsEndpointAsync(Uri uri, string method, string? parameters, string? target,
+        CancellationToken token)
+    {
+        var (result, _) = await InvokeDevToolsWithBlobsAsync(uri, method, parameters, target, token).ConfigureAwait(false);
+        return result;
+    }
+
+    internal static async Task<(JsonNode? Result, List<byte[]> Blobs)> InvokeDevToolsWithBlobsAsync(Uri uri, string method, string? parameters, string? target,
+        CancellationToken token)
+    {
+        var request = BuildDevToolsRequest(method, parameters, target);
         using var socket = new ClientWebSocket();
-        try { await CallCoreAsync(socket, uri, window, method, request, target, output, json, token).ConfigureAwait(false); }
+        try
+        {
+            await socket.ConnectAsync(uri, token).ConfigureAwait(false);
+            if (DomainEnableRequest(method, target) is { } enable)
+            {
+                await SendAsync(socket, enable, token).ConfigureAwait(false);
+                await ReceiveReplyAsync(socket, 0, token).ConfigureAwait(false);
+            }
+            await SendAsync(socket, request, token).ConfigureAwait(false);
+            var message = await ReceiveReplyAsync(socket, 1, token).ConfigureAwait(false);
+            if (message["error"] is JsonObject error)
+                throw new DebugFailure("devtools_error", (error["message"]?.GetValue<string>() ?? "DevTools error") +
+                    (error["code"] is { } code ? " (" + code.ToJsonString() + ")" : "")) { Evidence = error };
+            var blobs = new List<byte[]>();
+            if (message["blobs"] is JsonArray blobMeta)
+            {
+                for (int i = 0; i < blobMeta.Count; i++)
+                {
+                    byte[]? data = await ReceiveBinaryAsync(socket, token).ConfigureAwait(false);
+                    if (data is null) throw new IOException("The DevTools endpoint closed before sending expected binary blob.");
+                    blobs.Add(data);
+                }
+            }
+            var result = message["result"];
+            try { await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is WebSocketException or TimeoutException or IOException) { }
+            return (result, blobs);
+        }
         catch (WebSocketException ex)
         {
             throw new IOException("DevTools endpoint unreachable (the window may have closed): " + ex.Message, ex);
         }
     }
 
-    static async Task CallCoreAsync(ClientWebSocket socket, Uri uri, AgentWindow window, string method, JsonObject request, string? target,
-        TextWriter output, bool json, CancellationToken token)
+    static async Task<byte[]?> ReceiveBinaryAsync(ClientWebSocket socket, CancellationToken token)
     {
-        await socket.ConnectAsync(uri, token).ConfigureAwait(false);
-        // Each call is a new protocol session: enable the method's domain first (its reply, even an error, is ignored).
-        if (DomainEnableRequest(method, target) is { } enable)
+        var buffer = new byte[64 * 1024];
+        using var message = new MemoryStream();
+        while (true)
         {
-            await SendAsync(socket, enable, token).ConfigureAwait(false);
-            await ReceiveReplyAsync(socket, 0, token).ConfigureAwait(false);
+            var result = await socket.ReceiveAsync(buffer, token).ConfigureAwait(false);
+            if (result.MessageType == WebSocketMessageType.Close) return null;
+            message.Write(buffer, 0, result.Count);
+            if (message.Length > MaxDevToolsMessage) throw new IOException("DevTools binary blob exceeds 32 MiB.");
+            if (!result.EndOfMessage) continue;
+            if (result.MessageType == WebSocketMessageType.Binary) return message.ToArray();
+            message.SetLength(0);
         }
-        await SendAsync(socket, request, token).ConfigureAwait(false);
-        var message = await ReceiveReplyAsync(socket, 1, token).ConfigureAwait(false);
-        if (message["error"] is JsonObject error)
-            throw new DebugFailure("devtools_error", (error["message"]?.GetValue<string>() ?? "DevTools error") +
-                (error["code"] is { } code ? " (" + code.ToJsonString() + ")" : "")) { Evidence = error };
-        var result = message["result"];
-        if (json) output.WriteLine(new JsonObject { ["session"] = window.Id, ["method"] = method, ["result"] = result?.DeepClone() }.ToJsonString());
-        else output.WriteLine(result?.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) ?? "null");
-        try { await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is WebSocketException or TimeoutException or IOException) { }
     }
 
     static Task SendAsync(ClientWebSocket socket, JsonObject message, CancellationToken token) =>

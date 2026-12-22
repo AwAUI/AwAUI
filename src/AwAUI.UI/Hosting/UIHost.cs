@@ -788,6 +788,48 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         RunFrame();
     }
 
+    internal string CurrentDebugTheme => Pipeline.IsPrefersDark ? "dark" : "light";
+
+    internal void ResizeForDebug(Size size, double? scale)
+    {
+        if (scale is { } s)
+        {
+            if (!_window.SetClientSizeAndScale(size, s))
+            {
+                _window.SetClientSize(size);
+                SetContentScale(s);
+            }
+        }
+        else
+        {
+            _window.SetClientSize(size);
+        }
+        PresentDebugFrame();
+    }
+
+    internal string SetDebugTheme(string theme)
+    {
+        switch (theme.ToLowerInvariant())
+        {
+            case "dark":
+                _window.SetTheme(WindowTheme.Dark);
+                Pipeline.SetPrefersDark(true);
+                break;
+            case "light":
+                _window.SetTheme(WindowTheme.Light);
+                Pipeline.SetPrefersDark(false);
+                break;
+            case "system":
+                _window.SetTheme(WindowTheme.System);
+                Pipeline.SetPrefersDark(_appearance?.PrefersDark ?? false);
+                break;
+            default:
+                throw new ArgumentException("Theme must be light, dark, or system.");
+        }
+        PresentDebugFrame();
+        return CurrentDebugTheme;
+    }
+
     TimeSpan CurrentTimestamp()
     {
         double elapsedSeconds = (Stopwatch.GetTimestamp() - _startTimestamp) / (double)Stopwatch.Frequency;

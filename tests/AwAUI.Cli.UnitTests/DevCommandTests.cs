@@ -19,6 +19,7 @@ public class DevCommandTests
             Assert.Contains("awaui watch", run.Output);
             Assert.Contains("--no-hot-reload", run.Output);
             Assert.Contains("--no-check", run.Output);
+            Assert.Contains("--headless", run.Output);
             Assert.Contains("-- 应用参数", run.Output);
         }
     }
@@ -121,6 +122,27 @@ public class DevCommandTests
         Assert.False(launch.Environment.ContainsKey("AWAUI_DEV"));
         Assert.False(launch.Environment.ContainsKey("AwAUIDiagnostics"));
         Assert.Null(launch.Environment["MSBUILDENSURESTDOUTFORTASKPROCESSES"]);
+    }
+
+    [Fact]
+    public void Headless_option_configures_headless_platform_and_software_renderer()
+    {
+        var options = new DevOptions(
+            "App.csproj",
+            configuration: null,
+            framework: null,
+            noRestore: false,
+            noHotReload: false,
+            noCheck: true,
+            nonInteractive: true,
+            verbose: false,
+            applicationArguments: Array.Empty<string>()) { Headless = true };
+
+        DevProcessLaunch launch = DevCommand.CreateDotnetWatchLaunch(
+            Path.Combine("root", "App.csproj"), "root", options);
+
+        Assert.Equal("headless", launch.Environment["AWAUI_PLATFORM"]);
+        Assert.Equal("software", launch.Environment["AWAUI_RENDERER"]);
     }
 
     [Fact]

@@ -21,9 +21,19 @@ internal static partial class DebugCommand
     }
 
     const string Usage = """
-        awaui debug [sessions|status|snapshot|inspect|metrics|screenshot|verify|logs] [selector|eN]
+        awaui debug [sessions|status|snapshot|a11y|inspect|metrics|screenshot|verify|logs] [selector|eN]
+        awaui debug click <selector|eN> | --x X --y Y [--screenshot] [--json]
+        awaui debug hover <selector|eN> | --x X --y Y [--screenshot] [--json]
+        awaui debug type [selector|eN] --text TEXT [--screenshot] [--json]
+        awaui debug key <KEY> [selector|eN] [--screenshot] [--json]
+        awaui debug scroll [<selector|eN> | --x X --y Y] --delta-y N [--screenshot] [--json]
+        awaui debug resize <WxH> | --width W --height H [--scale S] [--screenshot] [--json]
+        awaui debug theme <light|dark|system> [--screenshot] [--json]
+        awaui debug wait-frames [N] [--screenshot] [--json]
+        awaui debug mcp [--project PATH] [--session ID] [--headless] [--no-watch] [--no-check] [--remote WS_URL]
+          Run a stdio MCP (Model Context Protocol) server for AI agent closed-loop debugging.
         awaui debug replay PLAN.json --session ID [--compare REPORT.json] [--timeout MS] [--json]
-          Start a test app with dev --agent --allow-input. See docs/devtools-and-hotreload.md.
+          Start a test app with dev --agent --allow-input.
         awaui debug trace start|stop|show --session ID [--json]
         awaui debug memory take [--label NAME] --session ID [--json]
         awaui debug memory list --session ID [--json]
@@ -39,10 +49,12 @@ internal static partial class DebugCommand
           --since ID:REV    Require a newer hot-reloaded frame in the same window (verify)
           --expect KEY=VALUE Check text, width, height or a reported style (repeatable; all must match)
           --timeout MS      Wait up to 15000 ms by default
-          --screenshot      Also capture a PNG (snapshot, inspect, verify)
+          --screenshot      Also capture a PNG (snapshot, a11y, inspect, verify, actions)
+          --scale S         DPI/screenshot scale (screenshot, resize)
+          --output PATH     Write screenshot PNG to a specific path (screenshot)
           --json            Write one JSON object; nonzero exit means failure
 
-        Start once: awaui dev --agent <project>
+        Start once: awaui dev --agent <project> [--headless] [--allow-input]
         Multiple windows: awaui debug sessions --probe --json, then select --session ID.
         Sample latest frame and memory: awaui debug metrics --session ID --json
         Run awaui debug snapshot, edit source files, then awaui debug verify --since ID:REV.
@@ -51,6 +63,11 @@ internal static partial class DebugCommand
     public static int Run(List<string> args, TextWriter output, TextWriter error)
     {
         bool json = args.Contains("--json");
+        if (args.Count > 0 && args[0] == "mcp")
+        {
+            if (args.Contains("--help") || args.Contains("-h")) { output.WriteLine(McpUsage); return 0; }
+            return RunMcp(args.GetRange(1, args.Count - 1), output, error);
+        }
         if (args.Contains("--help") || args.Contains("-h")) { output.WriteLine(Usage); return 0; }
         try
         {
@@ -79,13 +96,23 @@ internal static partial class DebugCommand
 
     static async Task ExecuteAsync(List<string> args, TextWriter output, bool json)
     {
-        string? project = null, session = null, token = null, command = null, target = null;
+        string? project = null, session = null, token = null, command = null, target = null, extraArg = null;
         string? comparison = null;
         string? callParams = null, callTarget = null;
         string? snapshotLabel = null;
+        string? textValue = null, keyValue = null, outputPath = null;
+        float? coordX = null, coordY = null;
+        int? deltaY = null, width = null, height = null;
+        double? scaleValue = null;
         long? baseline = null, current = null;
         static long SnapshotId(string value) => long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out long n) && n > 0
             ? n : throw new ArgumentException("Snapshot ids must be positive integers from memory list in this session.");
+        static float ParseFloat(string value, string option) => float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float n) && float.IsFinite(n)
+            ? n : throw new ArgumentException($"Invalid number for {option}: {value}");
+        static int ParseInt(string value, string option) => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n)
+            ? n : throw new ArgumentException($"Invalid integer for {option}: {value}");
+        static double ParseDouble(string value, string option) => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double n) && double.IsFinite(n)
+            ? n : throw new ArgumentException($"Invalid number for {option}: {value}");
         int timeout = 15000;
         var expectations = new List<string>();
         bool probe = false;
@@ -108,6 +135,16 @@ internal static partial class DebugCommand
                 case "--target": callTarget = Value(); break;
                 case "--baseline": baseline = SnapshotId(Value()); break;
                 case "--current": current = SnapshotId(Value()); break;
+                case "--x": coordX = ParseFloat(Value(), option); break;
+                case "--y": coordY = ParseFloat(Value(), option); break;
+                case "--delta-y": deltaY = ParseInt(Value(), option); break;
+                case "--text": textValue = Value(); break;
+                case "--key": keyValue = Value(); break;
+                case "--width": width = ParseInt(Value(), option); break;
+                case "--height": height = ParseInt(Value(), option); break;
+                case "--scale": scaleValue = ParseDouble(Value(), option); break;
+                case "-o":
+                case "--output": outputPath = Value(); break;
                 case "--probe": probe = true; break;
                 case "--screenshot": screenshot = true; break;
                 case "--timeout":
@@ -115,13 +152,30 @@ internal static partial class DebugCommand
                         throw new ArgumentException("--timeout must be 1..120000 ms");
                     break;
                 default:
-                    if (option.StartsWith('-') || target != null) throw new ArgumentException("Unexpected argument: " + option);
+                    if (option.StartsWith('-') || extraArg != null) throw new ArgumentException("Unexpected argument: " + option);
                     if (command == null) command = option;
-                    else target = option;
+                    else if (target == null) target = option;
+                    else extraArg = option;
                     break;
             }
         }
         command ??= "status";
+        bool isKeyCommand = command == "key";
+        if (extraArg != null && !isKeyCommand)
+            throw new ArgumentException("Unexpected argument: " + extraArg);
+        if (isKeyCommand)
+        {
+            if (keyValue == null)
+            {
+                if (target == null) throw new ArgumentException("Use debug key <KEY> [selector|eN] or --key KEY.");
+                keyValue = target;
+                target = extraArg;
+            }
+            else if (extraArg != null)
+            {
+                throw new ArgumentException("Unexpected argument: " + extraArg);
+            }
+        }
         if (command == "replay" && (target == null || !Guid.TryParseExact(session, "N", out _) || screenshot))
             throw new ArgumentException("Use debug replay PLAN.json --session ID [--json].");
         if (comparison != null && command != "replay") throw new ArgumentException("--compare needs replay.");
@@ -134,13 +188,80 @@ internal static partial class DebugCommand
             throw new ArgumentException("Use --label with memory take only (1..80 printable characters).");
         if (operation == "memory.diff" ? baseline == null || current == null || baseline == current : baseline != null || current != null)
             throw new ArgumentException("Use memory diff --baseline N --current M with two different snapshot ids.");
-        if (command is not ("replay" or "trace" or "memory" or "sessions" or "metrics" or "status" or "snapshot" or "inspect" or "verify" or "screenshot" or "logs" or "devtools" or "call") ||
+        if (command is not ("replay" or "trace" or "memory" or "sessions" or "metrics" or "status" or "snapshot" or "a11y" or "inspect" or "verify" or "screenshot" or "logs" or "devtools" or "call" or "click" or "hover" or "scroll" or "type" or "key" or "resize" or "theme" or "wait-frames") ||
             (command is "inspect" or "call" && target == null) || (command is "sessions" or "metrics" or "status" or "logs" or "devtools" && (target != null || screenshot)) ||
+            (command == "a11y" && target != null) ||
             (command == "call" && screenshot) || ((callParams != null || callTarget != null) && command != "call") ||
             (probe && command != "sessions") ||
             (token != null && command != "verify")) throw new ArgumentException(Usage);
         if (expectations.Count > 0 && (command != "verify" || target == null || expectations.Any(e => e.IndexOf('=') <= 0)))
             throw new ArgumentException("Use verify <selector|eN> --since ID:REV --expect KEY=VALUE.");
+        if (coordX.HasValue != coordY.HasValue)
+            throw new ArgumentException("Specify both --x and --y coordinates.");
+        if (coordX.HasValue && command is not ("click" or "hover" or "scroll"))
+            throw new ArgumentException("--x/--y are only valid with click, hover, or scroll.");
+        if (coordX.HasValue && target != null)
+            throw new ArgumentException("Specify either a selector/eN or --x/--y, not both.");
+        if (command is "click" or "hover" && target == null && !coordX.HasValue)
+            throw new ArgumentException($"Use debug {command} <selector|eN> or --x X --y Y.");
+        if (command == "scroll")
+        {
+            if (deltaY is null or 0 or < -4000 or > 4000)
+                throw new ArgumentException("Use debug scroll [<selector|eN> | --x X --y Y] --delta-y N (non-zero, -4000..4000).");
+            if (target == null && !coordX.HasValue)
+                throw new ArgumentException("Use debug scroll <selector|eN> --delta-y N or --x X --y Y --delta-y N.");
+        }
+        else if (deltaY != null) throw new ArgumentException("--delta-y is only valid with scroll.");
+        if (command == "type")
+        {
+            if (string.IsNullOrEmpty(textValue) || textValue.Length > 512)
+                throw new ArgumentException("Use debug type [selector|eN] --text TEXT (1..512 characters).");
+        }
+        else if (textValue != null) throw new ArgumentException("--text is only valid with type.");
+        if (keyValue != null && !isKeyCommand) throw new ArgumentException("--key is only valid with key.");
+
+        int frames = 0;
+        if (command == "wait-frames")
+        {
+            frames = target == null ? 1 : ParseInt(target, "frames");
+            if (frames is < 1 or > 120) throw new ArgumentException("wait-frames count must be 1..120.");
+            target = null;
+        }
+        string? themeName = null;
+        if (command == "theme")
+        {
+            if (target is null || target.ToLowerInvariant() is not ("light" or "dark" or "system"))
+                throw new ArgumentException("Use debug theme <light|dark|system>.");
+            themeName = target.ToLowerInvariant();
+            target = null;
+        }
+        if (command == "resize")
+        {
+            if (target != null)
+            {
+                string[] dims = target.Split('x', 'X');
+                if (dims.Length != 2 || width != null || height != null)
+                    throw new ArgumentException("Use debug resize <WxH> or --width W --height H [--scale S].");
+                width = ParseInt(dims[0], "width");
+                height = ParseInt(dims[1], "height");
+                target = null;
+            }
+            if (width is null or < 1 or > 8192 || height is null or < 1 or > 8192)
+                throw new ArgumentException("Width and height must be 1..8192.");
+            if (scaleValue is { } s && s is < 0.25 or > 8)
+                throw new ArgumentException("--scale must be 0.25..8.");
+        }
+        else if (width != null || height != null)
+        {
+            throw new ArgumentException("--width/--height are only valid with resize.");
+        }
+        if (scaleValue != null && command is not ("resize" or "screenshot") && !screenshot)
+            throw new ArgumentException("--scale is only valid with resize or screenshot.");
+        if (scaleValue is { } sc && sc is < 0.25 or > 8)
+            throw new ArgumentException("--scale must be 0.25..8.");
+        if (outputPath != null && command != "screenshot" && !screenshot)
+            throw new ArgumentException("--output is only valid with screenshot or --screenshot.");
+
         int since = -1;
         if (command == "verify")
         {
@@ -167,9 +288,7 @@ internal static partial class DebugCommand
         var window = windows[0];
         if (command == "logs")
         {
-            using var reader = new StreamReader(new FileStream(AgentWindow.LogPath(window.Run), FileMode.Open,
-                FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
-            var tail = reader.ReadToEnd().Split('\n').TakeLast(60).ToArray();
+            var tail = ReadLogTail(window, 60);
             output.WriteLine(json ? JsonSerializer.Serialize(new { session = window.Id, lines = tail }) : string.Join("\n", tail));
             return;
         }
@@ -210,14 +329,34 @@ internal static partial class DebugCommand
             else output.WriteLine(JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true }));
             return;
         }
-        var request = new AgentRequest(command, target, since, screenshot || command == "screenshot");
+        bool capturePng = screenshot || command == "screenshot";
+        var request = new AgentRequest(
+            command,
+            target,
+            since,
+            capturePng,
+            DeltaY: deltaY ?? 0,
+            Text: textValue,
+            X: coordX,
+            Y: coordY,
+            Key: keyValue,
+            Width: width ?? 0,
+            Height: height ?? 0,
+            Scale: command == "resize" ? scaleValue ?? 0 : 0,
+            Theme: themeName,
+            Frames: frames,
+            ScreenshotScale: capturePng && scaleValue.HasValue ? (float)scaleValue.Value : 0);
         AgentReply reply;
         do
         {
             reply = await QueryAsync(window, request, deadline.Token).ConfigureAwait(false);
-            if (reply.Error != null) throw new InvalidOperationException(reply.Error);
+            if (reply.Error != null) throw new DebugFailure(reply.ErrorCode ?? "debug_error", reply.Error);
             if (reply.Pending) await Task.Delay(120, deadline.Token).ConfigureAwait(false);
         } while (reply.Pending);
+
+        // Single-step input actions request a frame asynchronously unless screenshot already rendered it.
+        if (command is "click" or "hover" or "scroll" or "type" or "key" && !capturePng)
+            reply = await WaitForActionFrameAsync(window, reply, deadline.Token).ConfigureAwait(false);
 
         string revision = window.Id + ":" + reply.Revision;
         if (command == "metrics" && reply.Metrics == null)
@@ -233,7 +372,11 @@ internal static partial class DebugCommand
         string? image = null;
         if (reply.Png != null)
         {
-            image = Path.Combine(AgentWindow.DirectoryPath, $"{window.Id}-{reply.Frame}-{Guid.NewGuid():N}.png");
+            image = outputPath != null
+                ? Path.GetFullPath(outputPath)
+                : Path.Combine(AgentWindow.DirectoryPath, $"{window.Id}-{reply.Frame}-{Guid.NewGuid():N}.png");
+            string? dir = Path.GetDirectoryName(image);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             File.WriteAllBytes(image, reply.Png);
         }
         if (json)
@@ -241,13 +384,32 @@ internal static partial class DebugCommand
             output.WriteLine(JsonSerializer.Serialize(new
             {
                 session = window.Id, project = window.Project, pid = window.Pid, revision, frame = reply.Frame,
-                verified = command == "verify", inputEnabled = reply.InputEnabled, nodes = reply.Nodes, styles = reply.Styles,
+                verified = command == "verify", inputEnabled = reply.InputEnabled, actionApplied = reply.ActionApplied ? (bool?)true : null,
+                width = reply.Width, height = reply.Height, scale = reply.Scale, theme = reply.Theme,
+                nodes = reply.Nodes, a11yNodes = reply.A11yNodes, styles = reply.Styles,
                 truncated = reply.Truncated, screenshot = image, metrics = reply.Metrics,
-            }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+            }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull }));
             return;
         }
         output.WriteLine($"{Path.GetFileNameWithoutExtension(window.Project)} pid:{window.Pid} frame:{reply.Frame} revision:{revision}");
-        if (command == "status") output.WriteLine("Hot reload session. Run awaui debug snapshot before editing.");
+        if (command == "status")
+        {
+            string info = reply.Width is { } w && reply.Height is { } h
+                ? $" ({w:0.#}x{h:0.#} @{reply.Scale ?? 1:0.##}x, theme:{reply.Theme ?? "light"})"
+                : "";
+            output.WriteLine($"Hot reload session{info}. Run awaui debug snapshot before editing.");
+        }
+        if (command is "click" or "hover" or "scroll" or "type" or "key" or "resize" or "theme" or "wait-frames")
+        {
+            string details = command switch
+            {
+                "resize" => $"Resized to {reply.Width:0.#}x{reply.Height:0.#} @{reply.Scale ?? 1:0.##}x.",
+                "theme" => $"Theme set to {reply.Theme}.",
+                "wait-frames" => $"Advanced {frames} frame(s).",
+                _ => $"Action '{command}' applied.",
+            };
+            output.WriteLine(details);
+        }
         if (reply.Metrics is { } metrics)
         {
             var f = metrics.LastFrame;
@@ -267,17 +429,53 @@ internal static partial class DebugCommand
                 if (node.Id != null) label += "#" + node.Id;
                 if (node.Classes != null) label += "." + node.Classes.Replace(' ', '.');
                 if (node.Text != null) label += " " + JsonSerializer.Serialize(node.Text);
-                if (node.Width != null) label += $" {node.Width:0.#}x{node.Height:0.#}";
+                if (node.Width != null) label += node.X != null
+                    ? $" ({node.X:0.#},{node.Y:0.#} {node.Width:0.#}x{node.Height:0.#})"
+                    : $" {node.Width:0.#}x{node.Height:0.#}";
                 if (node.Component != null) label += " " + node.Component;
                 if (node.Source != null) label += " " + node.Source;
                 output.WriteLine($"{new string(' ', node.Depth * 2)}[{node.Ref}] {label}");
             }
             if (reply.Truncated) output.WriteLine("Truncated. Use snapshot <selector|eN> for a subtree.");
         }
+        if (reply.A11yNodes != null)
+        {
+            foreach (var node in reply.A11yNodes)
+            {
+                var label = node.Role;
+                if (!string.IsNullOrEmpty(node.Name)) label += " " + JsonSerializer.Serialize(node.Name);
+                if (!string.IsNullOrEmpty(node.States)) label += " [" + node.States + "]";
+                label += $" ({node.X:0.#},{node.Y:0.#} {node.Width:0.#}x{node.Height:0.#})";
+                output.WriteLine($"{new string(' ', node.Depth * 2)}[{node.Ref}] {label}");
+            }
+            if (reply.Truncated) output.WriteLine("Truncated accessibility tree.");
+        }
         if (reply.Styles != null)
             foreach (var style in reply.Styles) output.WriteLine($"  {style.Key}: {style.Value}");
         if (image != null) output.WriteLine("Screenshot: " + image);
         if (command is "snapshot" or "status" or "inspect") output.WriteLine("Edit files, then: awaui debug verify --since " + revision);
+    }
+
+    internal static string[] ReadLogTail(AgentWindow window, int maxLines)
+    {
+        using var reader = new StreamReader(new FileStream(AgentWindow.LogPath(window.Run), FileMode.Open,
+            FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        return reader.ReadToEnd().Split('\n').TakeLast(maxLines).ToArray();
+    }
+
+    internal static async Task<AgentReply> WaitForActionFrameAsync(AgentWindow window, AgentReply applied, CancellationToken token)
+    {
+        while (true)
+        {
+            var next = await QueryAsync(window, new AgentRequest("status"), token).ConfigureAwait(false);
+            if (next.Error != null) throw new DebugFailure(next.ErrorCode ?? "debug_error", next.Error);
+            if (next.HostFrame > applied.HostFrame)
+            {
+                next.ActionApplied = true;
+                return next;
+            }
+            await Task.Delay(15, token).ConfigureAwait(false);
+        }
     }
 
     internal static void CheckExpectation(AgentReply reply, string expectation)

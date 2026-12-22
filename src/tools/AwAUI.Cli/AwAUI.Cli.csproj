@@ -19,6 +19,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="AwAUI.Cli.UnitTests" />
+    <InternalsVisibleTo Include="AwAUI.DevTools.Tests" />
     <Compile Include="../../AwAUI.UI/DevTools/AgentProtocol.cs" Link="AgentProtocol.cs" />
     <EmbeddedResource Include="../../../.agents/skills/awaui-debug/SKILL.md" LogicalName="awaui-debug.md" />
     <!-- awaui new resolves templates relative to the installed tool, outside the checkout. -->

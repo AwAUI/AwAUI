@@ -20,6 +20,8 @@ public sealed partial class RenderPipeline
     /// 同步宿主的系统外观（<c>prefers-color-scheme</c>）。即使没有媒体查询的匹配结果变化也重算样式：
     /// <c>light-dark()</c> 在 <c>color-scheme</c> 为 normal 或同时支持两者时按此偏好选分支（样式标记为 DependsOnEnvironment）。
     /// </summary>
+    internal bool IsPrefersDark => _engine.Environment.Media.ColorScheme == MediaColorScheme.Dark;
+
     internal bool SetPrefersDark(bool value)
     {
         var media = _engine.Environment.Media;

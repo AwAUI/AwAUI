@@ -55,6 +55,14 @@
                                     Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Desktop.GpuRenderer.Enabled')))" />
   </ItemGroup>
 
+  <!-- 无需无窗口离屏后端（headless 参数 / AWAUI_PLATFORM=headless）时可显式关闭以裁剪 AwAUI.Headless -->
+  <ItemGroup Condition="'$(AwAUIHeadless)' == 'false'">
+    <RuntimeHostConfigurationOption Include="AwAUI.Desktop.Headless.Enabled"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Desktop.Headless.Enabled')))" />
+  </ItemGroup>
+
   <!-- NativeAOT 发布默认关闭热重载反射桥与测试专用的强制 SIMD 降档分支，保留最高档 SIMD 指令并减少体积 -->
   <ItemGroup Condition="'$(PublishAot)' == 'true'">
     <RuntimeHostConfigurationOption Include="AwAUI.UI.HotReload.Enabled"
@@ -115,5 +123,10 @@
                                     Value="false"
                                     Trim="true"
                                     Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.MacOS.ConsoleError.Enabled')))" />
+    <!-- 极限体积预设不保留无窗口调试后端，需开启时传 -p:AwAUIHeadless=true -->
+    <RuntimeHostConfigurationOption Include="AwAUI.Desktop.Headless.Enabled"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="'$(AwAUIHeadless)' != 'true' and !('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Desktop.Headless.Enabled')))" />
   </ItemGroup>
 </Project>

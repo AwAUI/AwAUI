@@ -10,6 +10,8 @@ using System.Threading.Tasks;
 using AwAUI.AgentDebug;
 using AwAUI.Diagnostics.Inspection;
 using AwAUI.Diagnostics.Transport;
+using AwAUI.Graphics;
+using AwAUI.UI.Accessibility;
 
 namespace AwAUI.UI;
 
@@ -255,15 +257,70 @@ internal sealed partial class AgentSession : IDisposable
     {
         if (_presented == 0 || _invalidated) _host.PresentDebugFrame();
         else if (request.Command == "status") AdvanceStalledInput();
-        var reply = new AgentReply { Revision = _revision, Frame = _presented,
-            Pending = _presented == 0 || _invalidated || request.Since >= _revision };
-        reply.InputEnabled = _allowInput;
-        reply.HostFrame = _host.LastFrame.Frame;
+        var reply = new AgentReply
+        {
+            Revision = _revision,
+            Frame = _presented,
+            Pending = _presented == 0 || _invalidated || request.Since >= _revision,
+            InputEnabled = _allowInput,
+            HostFrame = _host.LastFrame.Frame,
+            Width = _host.Pipeline.Viewport.Width,
+            Height = _host.Pipeline.Viewport.Height,
+            Scale = _host.EffectiveRenderScale,
+            Theme = _host.CurrentDebugTheme,
+        };
         if (reply.Pending || request.Command == "status") return reply;
-        bool input = request.Command is "click" or "hover" or "scroll" or "type";
-        if (input && (!_allowInput || string.IsNullOrWhiteSpace(request.Target)))
-            return new() { ErrorCode = "input_disabled", Error = "Start a test project with dev --agent --allow-input and specify a target." };
+        bool input = request.Command is "click" or "hover" or "scroll" or "type" or "key";
+        bool mutateWindow = request.Command is "resize" or "theme";
+        if ((input || mutateWindow) && !_allowInput)
+            return new() { ErrorCode = "input_disabled", Error = "Start a test project with dev --agent --allow-input." };
         var target = _host.DevTools!.Target;
+        if (request.Command == "wait-frames")
+        {
+            int frames = request.Frames == 0 ? 1 : request.Frames;
+            if (frames is < 1 or > 120)
+                return new() { ErrorCode = "invalid_arguments", Error = "wait-frames count must be 1..120." };
+            for (int i = 0; i < frames; i++) _host.PresentDebugFrame();
+            reply.Frame = _presented;
+            reply.HostFrame = _host.LastFrame.Frame;
+            reply.Revision = _revision;
+            if (request.Screenshot) CaptureScreenshotInto(reply, target, 0, request.ScreenshotScale);
+            return reply;
+        }
+        if (request.Command == "resize")
+        {
+            if (request.Width is < 1 or > 8192 || request.Height is < 1 or > 8192)
+                return new() { ErrorCode = "invalid_arguments", Error = "Width and height must be 1..8192." };
+            if (request.Scale != 0 && (double.IsNaN(request.Scale) || double.IsInfinity(request.Scale) || request.Scale is < 0.25 or > 8))
+                return new() { ErrorCode = "invalid_arguments", Error = "Scale must be 0.25..8." };
+            _host.ResizeForDebug(new Size(request.Width, request.Height), request.Scale > 0 ? request.Scale : null);
+            reply.Frame = _presented;
+            reply.HostFrame = _host.LastFrame.Frame;
+            reply.Width = _host.Pipeline.Viewport.Width;
+            reply.Height = _host.Pipeline.Viewport.Height;
+            reply.Scale = _host.EffectiveRenderScale;
+            reply.ActionApplied = true;
+            if (request.Screenshot) CaptureScreenshotInto(reply, target, 0, request.ScreenshotScale);
+            return reply;
+        }
+        if (request.Command == "theme")
+        {
+            if (string.IsNullOrWhiteSpace(request.Theme))
+                return new() { ErrorCode = "invalid_arguments", Error = "Specify theme: light, dark, or system." };
+            try
+            {
+                reply.Theme = _host.SetDebugTheme(request.Theme!);
+            }
+            catch (ArgumentException ex)
+            {
+                return new() { ErrorCode = "invalid_arguments", Error = ex.Message };
+            }
+            reply.Frame = _presented;
+            reply.HostFrame = _host.LastFrame.Frame;
+            reply.ActionApplied = true;
+            if (request.Screenshot) CaptureScreenshotInto(reply, target, 0, request.ScreenshotScale);
+            return reply;
+        }
         if (request.Command == "metrics")
         {
             // Do not call CaptureFrame: that would inject an extra FPS sample and consume drop state.
@@ -279,9 +336,18 @@ internal sealed partial class AgentSession : IDisposable
                     memory.DisplayListBytes, memory.TextureBytes));
             return reply;
         }
-        long id = _tree.RootId;
-        if (request.Target is { } selector)
+        if (request.Command == "a11y")
         {
+            reply.A11yNodes = new();
+            VisitAccessibility(_host.Root.Accessibility.Root, 0, reply);
+            if (request.Screenshot) CaptureScreenshotInto(reply, target, 0, request.ScreenshotScale);
+            return reply;
+        }
+        long id = _tree.RootId;
+        bool hasTarget = !string.IsNullOrWhiteSpace(request.Target);
+        if (hasTarget)
+        {
+            string selector = request.Target!;
             if (selector.StartsWith('e') && long.TryParse(selector.AsSpan(1), out long number))
             {
                 if (!_tree.ContainsNode(number)) return new() { Error = "Stale reference. Run awaui debug snapshot again." };
@@ -295,13 +361,24 @@ internal sealed partial class AgentSession : IDisposable
                 id = matches[0];
             }
         }
-        if (input) return ApplyInput(request, id, reply);
+        if (input)
+        {
+            var actionReply = ApplyInput(request, hasTarget ? id : null, reply);
+            if (actionReply.Error == null && request.Screenshot)
+            {
+                _host.PresentDebugFrame();
+                actionReply.Frame = _presented;
+                actionReply.HostFrame = _host.LastFrame.Frame;
+                CaptureScreenshotInto(actionReply, target, 0, request.ScreenshotScale);
+            }
+            return actionReply;
+        }
         if (request.Command is "snapshot" or "verify" or "inspect")
         {
             reply.Nodes = new();
             Visit(id, 0, reply, request.Command == "inspect");
         }
-        if ((request.Command == "inspect" || (request.Command == "verify" && request.Target != null)) &&
+        if ((request.Command == "inspect" || (request.Command == "verify" && hasTarget)) &&
             target.Styles?.GetComputedStyle(id) is { } styles)
         {
             reply.Styles = new();
@@ -312,11 +389,43 @@ internal sealed partial class AgentSession : IDisposable
                     reply.Styles[style.Name] = style.Value;
         }
         if (request.Screenshot)
-        {
-            reply.Png = target.Render?.CaptureScreenshot(request.Target == null ? 0 : id, 1);
-            if (reply.Png is not { Length: > 0 }) reply.Error = "No screenshot available for this target.";
-        }
+            CaptureScreenshotInto(reply, target, hasTarget ? id : 0, request.ScreenshotScale);
         return reply;
+    }
+
+    void CaptureScreenshotInto(AgentReply reply, AwAUI.Diagnostics.Protocol.DevToolsTarget target, long nodeId, float requestedScale)
+    {
+        float scale = requestedScale is > 0 and <= 8
+            ? requestedScale
+            : _host.EffectiveRenderScale is > 0 and <= 8 ? (float)_host.EffectiveRenderScale : 1f;
+        reply.Png = target.Render?.CaptureScreenshot(nodeId, scale);
+        if (reply.Png is not { Length: > 0 }) reply.Error = "No screenshot available for this target.";
+    }
+
+    void VisitAccessibility(AccessibilityNode node, int depth, AgentReply reply)
+    {
+        if (reply.A11yNodes!.Count >= 256 || depth > 48) { reply.Truncated = true; return; }
+        if (UIDevTools.IsInternalElement(node.Element)) return;
+        var bounds = node.Bounds;
+        string? name = node.Name is { Length: > 160 } ? node.Name[..160] + "..." : node.Name;
+        string? desc = node.Description is { Length: > 160 } ? node.Description[..160] + "..." : node.Description;
+        reply.A11yNodes.Add(new AgentA11yNode(
+            "e" + node.Element.UniqueId,
+            node.Id,
+            node.Role,
+            name,
+            desc,
+            node.State == AccessibilityState.None ? null : node.State.ToString(),
+            bounds.X,
+            bounds.Y,
+            bounds.Width,
+            bounds.Height,
+            depth));
+        foreach (var child in node.Children)
+        {
+            VisitAccessibility(child, depth + 1, reply);
+            if (reply.A11yNodes.Count >= 256) { reply.Truncated = true; break; }
+        }
     }
 
     void Visit(long id, int depth, AgentReply reply, bool single)
@@ -335,7 +444,8 @@ internal sealed partial class AgentSession : IDisposable
         }
         reply.Nodes.Add(new AgentNode("e" + id, n.ParentId == 0 ? null : "e" + n.ParentId, n.Tag, n.ElementId,
             n.Classes is { Count: > 0 } ? string.Join(" ", n.Classes) : null,
-            text is { Length: > 160 } ? text[..160] + "..." : text, n.ComponentName, n.Source?.ToString(), box?.Width, box?.Height, depth));
+            text is { Length: > 160 } ? text[..160] + "..." : text, n.ComponentName, n.Source?.ToString(),
+            box?.Width, box?.Height, depth, box?.Border.P1.X, box?.Border.P1.Y));
         // Do not traverse editor internals or serialize input values, attributes or component state.
         if (single || n.Tag is "input" or "textarea") return;
         foreach (long childId in children)

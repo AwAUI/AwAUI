@@ -41,6 +41,7 @@ public sealed class DevOptions
     public bool Verbose { get; }
     public bool Agent { get; init; }
     public bool AllowInput { get; init; }
+    public bool Headless { get; init; }
     public IReadOnlyList<string> ApplicationArguments { get; }
 }
 
@@ -104,6 +105,12 @@ public sealed class DevCommand
         };
 
         DevProcessLaunch launch = CreateDotnetWatchLaunch(projectPath, projectDirectory, options);
+        if (options.Headless)
+        {
+            launch.Environment["AWAUI_PLATFORM"] = "headless";
+            launch.Environment["AWAUI_RENDERER"] = "software";
+            output.WriteLine("[awaui] Headless software rendering enabled (no display server required).");
+        }
         if (session != null)
         {
             launch.Environment["AWAUI_AGENT_RUN"] = session.Id;
@@ -289,6 +296,11 @@ public sealed class DevCommand
         launch.Environment["AWAUI_AGENT_RUN"] = null;
         launch.Environment["AWAUI_AGENT_INPUT"] = null;
         launch.Environment["AWAUI_AGENT_PROJECT"] = null;
+        if (options.Headless)
+        {
+            launch.Environment["AWAUI_PLATFORM"] = "headless";
+            launch.Environment["AWAUI_RENDERER"] = "software";
+        }
         foreach (string name in DotnetBuildEnvironment.InheritedVariables)
             launch.Environment[name] = null;
         return launch;

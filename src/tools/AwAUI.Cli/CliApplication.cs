@@ -1007,7 +1007,7 @@ public static class CliApplication
         string? framework = null;
         bool noRestore = false;
         bool noHotReload = false;
-        bool agent = false, agentInput = false;
+        bool agent = false, agentInput = false, headless = false;
         bool noCheck = false;
         bool nonInteractive = false;
         bool verbose = false;
@@ -1068,6 +1068,9 @@ public static class CliApplication
                     case "--agent":
                         agent = true;
                         break;
+                    case "--headless":
+                        headless = true;
+                        break;
                     case "--non-interactive":
                         nonInteractive = true;
                         break;
@@ -1101,7 +1104,7 @@ public static class CliApplication
                 noCheck,
                 nonInteractive,
                 verbose,
-                applicationArguments) { Agent = agent, AllowInput = agentInput },
+                applicationArguments) { Agent = agent, AllowInput = agentInput, Headless = headless },
             output, error);
     }
 
@@ -1285,7 +1288,8 @@ public static class CliApplication
         "      --no-check              跳过启动前 .awaui 与 CSS 预检查\n" +
         "      --non-interactive       以非交互模式运行 dotnet watch\n" +
         "      --agent                 允许本机当前用户通过 awaui debug 只读调试\n" +
-        "      --allow-input           与 --agent 一起显式允许本地测试操作回放\n" +
+        "      --allow-input           与 --agent 一起显式允许本地测试操作回放与交互\n" +
+        "      --headless              以无窗口离屏 + 软件渲染运行（无需 X11/Wayland/桌面环境）\n" +
         "      --verbose               打开 dotnet watch 详细输出\n" +
         "  -h, --help                  显示帮助\n" +
         "\n" +

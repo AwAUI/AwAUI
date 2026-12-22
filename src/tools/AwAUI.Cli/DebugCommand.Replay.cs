@@ -14,7 +14,7 @@ namespace AwAUI.Cli;
 internal static partial class DebugCommand
 {
     internal sealed record Step(string Op, string? Target = null, int DeltaY = 0, string? Text = null,
-        string? Expect = null, int Ms = 0);
+        string? Expect = null, int Ms = 0, string? Key = null);
     internal sealed record Budget(double? P95Ms = null, double? MaxMs = null, int? DroppedFrames = null,
         int MinFrames = 1, double TolerancePercent = 10);
     internal sealed record Plan(Step[] Steps, Budget? Budget = null);
@@ -34,14 +34,17 @@ internal static partial class DebugCommand
         for (int i = 0; i < plan.Steps.Length; i++)
         {
             var step = plan.Steps[i];
-            if (step is null || step.Op is not ("click" or "hover" or "scroll" or "type" or "wait" or "pause") ||
-                (step.Op == "pause" ? step.Target != null || step.Ms is < 1 or > 5000 : string.IsNullOrWhiteSpace(step.Target) || step.Target.Length > 512 || step.Ms != 0) ||
+            if (step is null || step.Op is not ("click" or "hover" or "scroll" or "type" or "key" or "wait" or "pause") ||
+                (step.Op == "pause" ? step.Target != null || step.Ms is < 1 or > 5000
+                    : step.Op == "key" ? (step.Target is { Length: > 512 } || step.Ms != 0)
+                    : string.IsNullOrWhiteSpace(step.Target) || step.Target.Length > 512 || step.Ms != 0) ||
                 (step.Op == "type" ? step.Text is not { Length: > 0 and <= 512 } : step.Text != null) ||
+                (step.Op == "key" ? string.IsNullOrWhiteSpace(step.Key) || step.Key.Length > 64 : step.Key != null) ||
                 (step.Op == "scroll" ? step.DeltaY is 0 or < -4000 or > 4000 : step.DeltaY != 0) ||
                 (step.Expect != null && (step.Op != "wait" || step.Expect.IndexOf('=') < 1)))
                 throw new ArgumentException($"Invalid replay step {i + 1}.");
         }
-        if (!plan.Steps.Any(s => s.Op is "click" or "hover" or "scroll" or "type"))
+        if (!plan.Steps.Any(s => s.Op is "click" or "hover" or "scroll" or "type" or "key"))
             throw new ArgumentException("Replay needs at least one input action.");
         if (plan.Budget is { } b && (b.MinFrames is < 1 or > 2048 || b.DroppedFrames < 0 ||
             b.P95Ms is < 0 or > 120000 || b.MaxMs is < 0 or > 120000 || b.TolerancePercent is < 0 or > 1000))
@@ -121,7 +124,7 @@ internal static partial class DebugCommand
                 }
                 else
                 {
-                    var response = await Send(new(step.Op, step.Target, DeltaY: step.DeltaY, Text: step.Text), token).ConfigureAwait(false);
+                    var response = await Send(new(step.Op, step.Target, DeltaY: step.DeltaY, Text: step.Text, Key: step.Key), token).ConfigureAwait(false);
                     if (!response.ActionApplied) throw new DebugFailure("action_failed", "Input was not dispatched.");
                     // Wait for an actual host tick, not a hot reload revision or an arbitrary delay.
                     while (true)
