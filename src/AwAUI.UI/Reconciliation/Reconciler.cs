@@ -98,7 +98,7 @@ internal sealed class Reconciler
             if (oldCount > 0 && count > 0)
             {
                 if (oldCount <= LinearMatchLimit && count <= LinearMatchLimit) MatchLinear(parent, oldSingle, oldList, list, single, count, matches, stamp, owner);
-                else MatchHashed(parent, oldList!, list, single, count, matches, stamp, owner);
+                else MatchHashed(parent, oldSingle, oldList, list, single, count, matches, stamp, owner);
             }
             else
             {
@@ -339,29 +339,39 @@ internal sealed class Reconciler
         }
     }
 
-    void MatchHashed(Fiber parent, List<Fiber> old, NodeList? list, Node? single, int count, Fiber?[] matches, long stamp, Component? owner)
+    void MatchHashed(Fiber parent, Fiber? oldSingle, List<Fiber>? oldList, NodeList? list, Node? single, int count, Fiber?[] matches, long stamp, Component? owner)
     {
         var keyed = RentKeyedMap();
         Dictionary<Type, int>? ordinals = null;
         try
         {
-            keyed.EnsureCapacity(old.Count);
-            var oldSpan = CollectionsMarshal.AsSpan(old);
-            for (int i = 0; i < oldSpan.Length; i++)
+            if (oldSingle is not null)
             {
-                var f = oldSpan[i];
-                MatchKey k;
-                if (f.Key is not null)
+                var k = oldSingle.Key is not null
+                    ? new MatchKey(oldSingle.Type!, oldSingle.Key, -1)
+                    : new MatchKey(oldSingle.Type!, null, 0);
+                keyed.TryAdd(k, oldSingle);
+            }
+            else if (oldList is not null)
+            {
+                keyed.EnsureCapacity(oldList.Count);
+                var oldSpan = CollectionsMarshal.AsSpan(oldList);
+                for (int i = 0; i < oldSpan.Length; i++)
                 {
-                    k = new MatchKey(f.Type!, f.Key, -1);
+                    var f = oldSpan[i];
+                    MatchKey k;
+                    if (f.Key is not null)
+                    {
+                        k = new MatchKey(f.Type!, f.Key, -1);
+                    }
+                    else
+                    {
+                        ordinals ??= RentOrdinalMap();
+                        ref int o = ref CollectionsMarshal.GetValueRefOrAddDefault(ordinals, f.Type!, out _);
+                        k = new MatchKey(f.Type!, null, o++);
+                    }
+                    keyed.TryAdd(k, f);
                 }
-                else
-                {
-                    ordinals ??= RentOrdinalMap();
-                    ref int o = ref CollectionsMarshal.GetValueRefOrAddDefault(ordinals, f.Type!, out _);
-                    k = new MatchKey(f.Type!, null, o++);
-                }
-                keyed.TryAdd(k, f);
             }
             ordinals?.Clear();
             for (int i = 0; i < count; i++)

@@ -261,4 +261,30 @@ public class ReconcilerTests
         Assert.False(host.IsEmpty);
         Assert.Equal(new[] { a, b, c }, host.ElementChildren.ToArray());
     }
+
+    [Fact]
+    public void Single_inline_child_expanding_beyond_linear_limit_uses_hashed_matching_without_crashing()
+    {
+        // Unkeyed single child -> > LinearMatchLimit unkeyed children -> back to single child
+        var (root, host, obs, items) = Setup(() => new Node[] { new Div { Id = "u0" } });
+        var firstUnkeyed = host.ById("u0");
+        items.Value = () => Enumerable.Range(0, 24).Select(i => (Node)new Div { Id = "u" + i }).ToArray();
+        root.RunFrame();
+        Assert.Equal(24, host.ChildCount);
+        Assert.Same(firstUnkeyed, host.Children[0]);
+
+        items.Value = () => new Node[] { new Div { Id = "only" } };
+        root.RunFrame();
+        Assert.Equal(1, host.ChildCount);
+        Assert.Same(firstUnkeyed, host.Children[0]);
+
+        // Keyed single child -> > LinearMatchLimit keyed children preserving the matching keyed element
+        var (kRoot, kHost, _, kItems) = Setup(() => Keyed("k10"));
+        var kept = kHost.ById("k10");
+        var manyKeys = Enumerable.Range(0, 24).Select(i => "k" + i).ToArray();
+        kItems.Value = () => Keyed(manyKeys);
+        kRoot.RunFrame();
+        Assert.Equal(24, kHost.ChildCount);
+        Assert.Same(kept, kHost.Children[10]);
+    }
 }
