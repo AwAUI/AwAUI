@@ -203,21 +203,57 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     static readonly IntPtr s_onSnapshotReadyPtr = Marshal.GetFunctionPointerForDelegate(s_onSnapshotReady);
 #endif
 
+    sealed class EvalCall
+    {
+        public EvalCall(LinuxWebViewInstance owner, TaskCompletionSource<WebScriptResult> tcs, bool useEvaluateApi, CancellationToken ct)
+        {
+            Owner = owner;
+            Tcs = tcs;
+            UseEvaluateApi = useEvaluateApi;
+            if (ct.CanBeCanceled)
+                Registration = ct.UnsafeRegister(static (state, token) => ((EvalCall)state!).Tcs.TrySetCanceled(token), this);
+        }
+
+        public LinuxWebViewInstance Owner { get; }
+        public TaskCompletionSource<WebScriptResult> Tcs { get; }
+        public bool UseEvaluateApi { get; }
+        public CancellationTokenRegistration Registration;
+    }
+
+    sealed class SnapshotCall
+    {
+        public SnapshotCall(LinuxWebViewInstance owner, TaskCompletionSource<Bitmap?> tcs, CancellationToken ct)
+        {
+            Owner = owner;
+            Tcs = tcs;
+            if (ct.CanBeCanceled)
+                Registration = ct.UnsafeRegister(static (state, token) => ((SnapshotCall)state!).Tcs.TrySetCanceled(token), this);
+        }
+
+        public LinuxWebViewInstance Owner { get; }
+        public TaskCompletionSource<Bitmap?> Tcs { get; }
+        public CancellationTokenRegistration Registration;
+    }
+
     static readonly ConcurrentDictionary<IntPtr, LinuxWebViewInstance> s_byWidget = new();
     static readonly ConcurrentDictionary<IntPtr, LinuxWebViewInstance> s_byUcm = new();
-    static readonly ConcurrentDictionary<long, (TaskCompletionSource<WebScriptResult> Tcs, bool IsEvaluateApi)> s_evalCalls = new();
-    static readonly ConcurrentDictionary<long, TaskCompletionSource<Bitmap?>> s_snapshotCalls = new();
+    static readonly ConcurrentDictionary<long, EvalCall> s_evalCalls = new();
+    static readonly ConcurrentDictionary<long, SnapshotCall> s_snapshotCalls = new();
     static long s_evalTokenSeq;
     static long s_snapshotTokenSeq;
 
     readonly IWebViewEvents _events;
     readonly List<(IntPtr Target, ulong HandlerId)> _signalHandlers = new();
+    readonly object _pendingGate = new();
+    readonly HashSet<long> _pendingEvalTokens = new();
+    readonly HashSet<long> _pendingSnapshotTokens = new();
     IDisposable? _x11GlibPump;
     WpeView? _wpeView;
     IntPtr _ucm; // transfer-none (owned by _webView)
     IntPtr _webView;
     IntPtr _x11ContainerWindow;
     IntPtr _webContext; // transfer-none (owned by WebKit)
+    IntPtr _cancellable;
     readonly Dictionary<string, WebKitSchemeRegistration> _schemeRegistrations = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, WebResourceHandler> _resourceHandlers = new(StringComparer.OrdinalIgnoreCase);
     bool _lastLoadFailed;
@@ -477,30 +513,43 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
 
         var tcs = new TaskCompletionSource<WebScriptResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         long token = Interlocked.Increment(ref s_evalTokenSeq);
-        bool useEvaluateApi = WebKitGtkNative.webkit_web_view_evaluate_javascript != null;
-        if (!useEvaluateApi && WebKitGtkNative.webkit_web_view_run_javascript == null)
+        bool useEvaluateApi = WebKitGtkNative.webkit_web_view_evaluate_javascript != null
+            && WebKitGtkNative.webkit_web_view_evaluate_javascript_finish != null;
+        if (!useEvaluateApi && (WebKitGtkNative.webkit_web_view_run_javascript == null
+            || WebKitGtkNative.webkit_web_view_run_javascript_finish == null))
             return Task.FromResult(WebScriptResult.Fail("WebKitGTK JavaScript evaluation API is unavailable."));
 
-        s_evalCalls[token] = (tcs, useEvaluateApi);
-        if (ct.CanBeCanceled)
-        {
-            ct.Register(static state =>
-            {
-                long id = (long)state!;
-                if (s_evalCalls.TryRemove(id, out var entry))
-                    entry.Tcs.TrySetCanceled();
-            }, token);
-        }
+        var call = new EvalCall(this, tcs, useEvaluateApi, ct);
+        s_evalCalls[token] = call;
+        lock (_pendingGate) _pendingEvalTokens.Add(token);
 
+        IntPtr cancellable = EnsureCancellable();
         var bytes = Encoding.UTF8.GetBytes(script + "\0");
         fixed (byte* p = bytes)
         {
             if (useEvaluateApi)
-                WebKitGtkNative.webkit_web_view_evaluate_javascript(_webView, p, bytes.Length - 1, null, null, IntPtr.Zero, s_onEvalReadyPtr, new IntPtr(token));
+                WebKitGtkNative.webkit_web_view_evaluate_javascript(_webView, p, bytes.Length - 1, null, null, cancellable, s_onEvalReadyPtr, new IntPtr(token));
             else
-                WebKitGtkNative.webkit_web_view_run_javascript(_webView, p, IntPtr.Zero, s_onEvalReadyPtr, new IntPtr(token));
+                WebKitGtkNative.webkit_web_view_run_javascript(_webView, p, cancellable, s_onEvalReadyPtr, new IntPtr(token));
         }
         return tcs.Task;
+    }
+
+    IntPtr EnsureCancellable()
+    {
+        if (_cancellable == IntPtr.Zero && WebKitGtkNative.g_cancellable_new != null)
+            _cancellable = WebKitGtkNative.g_cancellable_new();
+        return _cancellable;
+    }
+
+    void CompleteEval(long token)
+    {
+        lock (_pendingGate) _pendingEvalTokens.Remove(token);
+    }
+
+    void CompleteSnapshot(long token)
+    {
+        lock (_pendingGate) _pendingSnapshotTokens.Remove(token);
     }
 
     public override void PostWebMessage(string message)
@@ -525,20 +574,13 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
 
         var tcs = new TaskCompletionSource<Bitmap?>(TaskCreationOptions.RunContinuationsAsynchronously);
         long token = Interlocked.Increment(ref s_snapshotTokenSeq);
-        s_snapshotCalls[token] = tcs;
-        if (ct.CanBeCanceled)
-        {
-            ct.Register(static state =>
-            {
-                long id = (long)state!;
-                if (s_snapshotCalls.TryRemove(id, out var pending))
-                    pending.TrySetCanceled();
-            }, token);
-        }
+        var call = new SnapshotCall(this, tcs, ct);
+        s_snapshotCalls[token] = call;
+        lock (_pendingGate) _pendingSnapshotTokens.Add(token);
 
         // WEBKIT_SNAPSHOT_REGION_VISIBLE = 0, WEBKIT_SNAPSHOT_OPTIONS_NONE = 0
         WebKitGtkNative.webkit_web_view_get_snapshot(
-            _webView, 0, 0, IntPtr.Zero, s_onSnapshotReadyPtr, new IntPtr(token));
+            _webView, 0, 0, EnsureCancellable(), s_onSnapshotReadyPtr, new IntPtr(token));
         return tcs.Task;
     }
 
@@ -546,6 +588,7 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     {
         if (_disposed) return;
         _disposed = true;
+        CancelPendingOperations();
         _x11GlibPump?.Dispose();
         _x11GlibPump = null;
 
@@ -580,6 +623,47 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
             if (WebKitGtkNative.g_object_unref != null)
                 WebKitGtkNative.g_object_unref(_webView);
             _webView = IntPtr.Zero;
+        }
+        if (_cancellable != IntPtr.Zero && WebKitGtkNative.g_object_unref != null)
+        {
+            WebKitGtkNative.g_object_unref(_cancellable);
+            _cancellable = IntPtr.Zero;
+        }
+    }
+
+    void CancelPendingOperations()
+    {
+        if (_webView != IntPtr.Zero && WebKitGtkNative.webkit_web_view_stop_loading != null)
+            WebKitGtkNative.webkit_web_view_stop_loading(_webView);
+        if (_cancellable != IntPtr.Zero && WebKitGtkNative.g_cancellable_cancel != null)
+            WebKitGtkNative.g_cancellable_cancel(_cancellable);
+
+        long[] evalTokens;
+        long[] snapshotTokens;
+        lock (_pendingGate)
+        {
+            evalTokens = new long[_pendingEvalTokens.Count];
+            _pendingEvalTokens.CopyTo(evalTokens);
+            snapshotTokens = new long[_pendingSnapshotTokens.Count];
+            _pendingSnapshotTokens.CopyTo(snapshotTokens);
+            _pendingEvalTokens.Clear();
+            _pendingSnapshotTokens.Clear();
+        }
+        for (int i = 0; i < evalTokens.Length; i++)
+        {
+            if (s_evalCalls.TryRemove(evalTokens[i], out var call))
+            {
+                call.Tcs.TrySetResult(WebScriptResult.Fail("WebView instance has been disposed."));
+                call.Registration.Dispose();
+            }
+        }
+        for (int i = 0; i < snapshotTokens.Length; i++)
+        {
+            if (s_snapshotCalls.TryRemove(snapshotTokens[i], out var call))
+            {
+                call.Tcs.TrySetResult(null);
+                call.Registration.Dispose();
+            }
         }
     }
 
@@ -699,45 +783,72 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
 #endif
     static void OnEvalReady(IntPtr sourceObject, IntPtr asyncResult, IntPtr userData)
     {
+        EvalCall? call = null;
+        IntPtr gError = IntPtr.Zero;
         try
         {
             long token = userData.ToInt64();
-            if (!s_evalCalls.TryRemove(token, out var entry)) return;
-
-            IntPtr gError = IntPtr.Zero;
-            if (entry.IsEvaluateApi && WebKitGtkNative.webkit_web_view_evaluate_javascript_finish != null)
+            s_evalCalls.TryRemove(token, out call);
+            call?.Owner.CompleteEval(token);
+            bool useEvaluateApi = call?.UseEvaluateApi ?? (WebKitGtkNative.webkit_web_view_evaluate_javascript != null
+                && WebKitGtkNative.webkit_web_view_evaluate_javascript_finish != null);
+            if (useEvaluateApi)
             {
                 IntPtr jscVal = WebKitGtkNative.webkit_web_view_evaluate_javascript_finish(sourceObject, asyncResult, &gError);
-                if (gError != IntPtr.Zero || jscVal == IntPtr.Zero)
+                if (gError != IntPtr.Zero || jscVal == IntPtr.Zero || call is null)
                 {
-                    entry.Tcs.TrySetResult(WebScriptResult.Fail("WebKitGTK evaluate_javascript failed."));
+                    if (jscVal != IntPtr.Zero && WebKitGtkNative.g_object_unref != null) WebKitGtkNative.g_object_unref(jscVal);
+                    call?.Tcs.TrySetResult(WebScriptResult.Fail("WebKitGTK evaluate_javascript failed."));
                     return;
                 }
-                string json = ReadJscString(jscVal, asJson: true);
-                if (WebKitGtkNative.g_object_unref != null) WebKitGtkNative.g_object_unref(jscVal);
-                entry.Tcs.TrySetResult(WebScriptResult.Ok(string.IsNullOrEmpty(json) ? "null" : json));
+                try
+                {
+                    string json = ReadJscString(jscVal, asJson: true);
+                    call.Tcs.TrySetResult(WebScriptResult.Ok(string.IsNullOrEmpty(json) ? "null" : json));
+                }
+                finally
+                {
+                    if (WebKitGtkNative.g_object_unref != null) WebKitGtkNative.g_object_unref(jscVal);
+                }
             }
             else if (WebKitGtkNative.webkit_web_view_run_javascript_finish != null)
             {
                 IntPtr jsRes = WebKitGtkNative.webkit_web_view_run_javascript_finish(sourceObject, asyncResult, &gError);
-                if (gError != IntPtr.Zero || jsRes == IntPtr.Zero)
+                if (gError != IntPtr.Zero || jsRes == IntPtr.Zero || call is null)
                 {
-                    entry.Tcs.TrySetResult(WebScriptResult.Fail("WebKitGTK run_javascript failed."));
+                    if (jsRes != IntPtr.Zero && WebKitGtkNative.webkit_javascript_result_unref != null)
+                        WebKitGtkNative.webkit_javascript_result_unref(jsRes);
+                    call?.Tcs.TrySetResult(WebScriptResult.Fail("WebKitGTK run_javascript failed."));
                     return;
                 }
-                IntPtr jscVal = WebKitGtkNative.webkit_javascript_result_get_js_value != null
-                    ? WebKitGtkNative.webkit_javascript_result_get_js_value(jsRes)
-                    : IntPtr.Zero;
-                string json = ReadJscString(jscVal, asJson: true);
-                if (WebKitGtkNative.webkit_javascript_result_unref != null) WebKitGtkNative.webkit_javascript_result_unref(jsRes);
-                entry.Tcs.TrySetResult(WebScriptResult.Ok(string.IsNullOrEmpty(json) ? "null" : json));
+                try
+                {
+                    IntPtr jscVal = WebKitGtkNative.webkit_javascript_result_get_js_value != null
+                        ? WebKitGtkNative.webkit_javascript_result_get_js_value(jsRes)
+                        : IntPtr.Zero;
+                    string json = ReadJscString(jscVal, asJson: true);
+                    call.Tcs.TrySetResult(WebScriptResult.Ok(string.IsNullOrEmpty(json) ? "null" : json));
+                }
+                finally
+                {
+                    if (WebKitGtkNative.webkit_javascript_result_unref != null) WebKitGtkNative.webkit_javascript_result_unref(jsRes);
+                }
             }
             else
             {
-                entry.Tcs.TrySetResult(WebScriptResult.Ok("null"));
+                call?.Tcs.TrySetResult(WebScriptResult.Fail("WebKitGTK JavaScript evaluation API is unavailable."));
             }
         }
-        catch { }
+        catch
+        {
+            call?.Tcs.TrySetResult(WebScriptResult.Fail("WebKitGTK JavaScript evaluation failed."));
+        }
+        finally
+        {
+            if (gError != IntPtr.Zero && WebKitGtkNative.g_error_free != null)
+                WebKitGtkNative.g_error_free(gError);
+            call?.Registration.Dispose();
+        }
     }
 
 #if NET8_0_OR_GREATER
@@ -745,13 +856,17 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
 #endif
     static void OnSnapshotReady(IntPtr sourceObject, IntPtr asyncResult, IntPtr userData)
     {
-        long token = userData.ToInt64();
-        s_snapshotCalls.TryRemove(token, out var tcs);
+        SnapshotCall? call = null;
+        TaskCompletionSource<Bitmap?>? tcs = null;
         IntPtr gError = IntPtr.Zero;
         IntPtr snapshot = IntPtr.Zero;
         bool isTexture = WebKitGtkNative.IsWebKit6;
         try
         {
+            long token = userData.ToInt64();
+            s_snapshotCalls.TryRemove(token, out call);
+            call?.Owner.CompleteSnapshot(token);
+            tcs = call?.Tcs;
             // 即使请求已取消，也要完成异步操作并释放 WebKit 交付的对象。
             snapshot = WebKitGtkNative.webkit_web_view_get_snapshot_finish(sourceObject, asyncResult, &gError);
             if (tcs is null || gError != IntPtr.Zero || snapshot == IntPtr.Zero)
@@ -776,6 +891,7 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
             }
             if (gError != IntPtr.Zero && WebKitGtkNative.g_error_free != null)
                 WebKitGtkNative.g_error_free(gError);
+            call?.Registration.Dispose();
         }
     }
 

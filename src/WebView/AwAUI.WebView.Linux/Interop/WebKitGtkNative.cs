@@ -79,6 +79,9 @@ internal static unsafe class WebKitGtkNative
     public static delegate* unmanaged[Cdecl]<byte*, uint> g_quark_from_string;
     // GError* g_error_new_literal(GQuark domain, gint code, const gchar* message)
     public static delegate* unmanaged[Cdecl]<uint, int, byte*, IntPtr> g_error_new_literal;
+    // GCancellable* g_cancellable_new(void) / void g_cancellable_cancel(GCancellable*)
+    public static delegate* unmanaged[Cdecl]<IntPtr> g_cancellable_new;
+    public static delegate* unmanaged[Cdecl]<IntPtr, void> g_cancellable_cancel;
 
     // Custom URI schemes (WebKitWebContext / WebKitSecurityManager / WebKitURISchemeRequest / WebKitURISchemeResponse)
     public static delegate* unmanaged[Cdecl]<IntPtr> webkit_web_context_get_default;
@@ -292,6 +295,8 @@ internal static unsafe class WebKitGtkNative
         g_bytes_unref = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_glibLib, "g_bytes_unref");
         g_quark_from_string = (delegate* unmanaged[Cdecl]<byte*, uint>)Sym(s_glibLib, "g_quark_from_string");
         g_error_new_literal = (delegate* unmanaged[Cdecl]<uint, int, byte*, IntPtr>)Sym(s_glibLib, "g_error_new_literal");
+        g_cancellable_new = (delegate* unmanaged[Cdecl]<IntPtr>)Sym(s_gioLib, "g_cancellable_new");
+        g_cancellable_cancel = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_gioLib, "g_cancellable_cancel");
         g_memory_input_stream_new_from_bytes = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_gioLib, "g_memory_input_stream_new_from_bytes");
 
         if (s_gtk3Lib != IntPtr.Zero)
