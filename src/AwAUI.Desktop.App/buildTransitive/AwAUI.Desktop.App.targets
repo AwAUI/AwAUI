@@ -2,7 +2,7 @@
   <!--
     从输出中去掉非目标平台独有的包程序集（AwAUIDesktopTargetOS 来自 AwAUI.Desktop.props：RID 优先，否则为构建机 OS）。
     只去掉运行时资产（复制到输出、写进 deps.json、交给 NativeAOT 的那部分），编译引用保持不变。
-    这些程序集只被各自平台包注入的启动钩子引用，而非目标平台的钩子不会注入，所以运行时不会加载它们。
+    非目标平台的启动钩子不会注入，但应用也可以直接引用并自行选择渲染后端。
     AwAUIDesktopTargetOS=All 时不做任何去除。
 
     列表必须是「只属于该平台」的包：PackagingTests 会根据平台包的依赖闭包校验它。
@@ -17,6 +17,9 @@
                                    Condition="'$(AwAUIDesktopTargetOS)' != 'macOS'" />
       <_AwAUIDesktopForeignPackage Include="AwAUI.Desktop.Linux;AwAUI.X11;AwAUI.Wayland;AwAUI.Rhi.Gles;AwAUI.Rhi.Vulkan"
                                    Condition="'$(AwAUIDesktopTargetOS)' != 'Linux'" />
+      <!-- 保留应用显式引用的 RHI 包，例如在 Windows 上使用 Vulkan。 -->
+      <_AwAUIDesktopForeignPackage Remove="@(PackageReference)"
+                                   Condition="$([System.String]::Copy('%(PackageReference.Identity)').ToLowerInvariant().StartsWith('awaui.rhi.'))" />
       <_AwAUIDesktopForeignPackage NuGetPackageId="%(Identity)" />
 
       <RuntimeCopyLocalItems Remove="@(_AwAUIDesktopForeignPackage)" MatchOnMetadata="NuGetPackageId" MatchOnMetadataOptions="CaseInsensitive" />

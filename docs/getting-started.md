@@ -266,7 +266,9 @@ dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true -
 
 Windows 用 `win-x64` / `win-arm64`，Linux 用 `linux-x64` / `linux-arm64`。
 
-指定 RID 时输出里只有该平台的后端程序集（例如 `-r linux-x64` 不会带 macOS 的 Metal 与 Cocoa 后端）。不带 RID 构建时按构建机 OS 选择；要发布一份在三个平台都能运行的框架依赖版本，加 `-p:AwAUIDesktopTargetOS=All` 保留全部后端。
+指定 RID 时，`AwAUI.Desktop.App` 默认只保留该平台的后端程序集（例如 `-r linux-x64` 不会带 macOS 的 Metal 与 Cocoa 后端）。不带 RID 构建时按构建机 OS 选择。要发布一份在三个平台都能运行的框架依赖版本，加 `-p:AwAUIDesktopTargetOS=All` 保留全部后端。
+
+应用通过 `PackageReference` 显式引用的渲染后端会保留在输出中。例如在 Windows 上引用 `AwAUI.Rhi.Vulkan`，可以保留 Vulkan 后端，同时只注入 Windows 的启动钩子。
 
 ## 9. 从旧写法迁移
 
