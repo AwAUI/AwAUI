@@ -4,6 +4,32 @@
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-22
+
+`0.3` 系列的第 7 个补丁版，对 CSS、布局、文本/OpenType/Unicode、UI 协调与命中测试、图形录制、软件/GPU 光栅化及 Metal RHI 等 8 个底层引擎进行了全链路极限性能与常驻内存优化（13 页视觉回归逐像素 SHA-256 一致、零功能裁减），并同步更新项目模板依赖版本。
+
+### 性能优化
+
+- **CSS 引擎与样式表内存大幅优化**：
+  - 选择器匹配新增无排序候选收集、`class[]` 256×2-way 候选缓存、64 位属性名指纹桶跳过与冻结属性桶；级联收集改用固定槽缓冲 + 64 位打包键索引排序，并移除动画/过渡纯无状态路径的临时分配；`MatchedCache` / `StyleSharing` 升级为继承元组缓存，静态长度/半径值直接预计算。
+  - CSS 规则 `Prelude` 惰性解析、声明解析完成后按需释放原始记号对象（访问 `Value` 时透明重建），`CustomPropertyMap` 改用零/单/小数组紧凑存储：`fluent.css` / `shadcn.css` `add-to-engine` 耗时与分配下降 **92%–95%**，样式表常驻内存分别下降 **32.2%** / **21.8%**。
+  - UI 元素新增现成提示位掩码与 `SyncHost` 批处理结构失效合并；ShadcnGallery 端到端基准 `resize` 指令数下降 **51.1%**（分配 **-38.7%**），`mount` 下降 **28.5%**（分配 **-22.1%**），`restyle` 下降 **29.2%**，`hover` 下降 **27.4%**。
+- **布局引擎与 Layout↔Text 边界提速瘦身**：
+  - 新增 `LayoutMeasure.SupportsFastWidthMeasure` 与 `TextParagraph.MeasureWidth`，`WidthOnly` 固有宽度测量直取 `Min/MaxIntrinsicWidth`，避免触发 `tl.Layout` 反复重建或清空文本绘制缓存；端到端 `relayout-text` 分配下降 **16.6%–20.1%**，指令数下降 **12.8%–12.9%**。
+  - 精简 `LayoutInput`（28B→24B）与 `LayoutNode`（移除冗余 `_finalOutput` 20B，新增 `FlagHasOwnSize` 规范化）；Grid 轨道尺寸计算按 `DemandMask` 跳过未消费的贡献遍历；Absolute 定位改用零拷贝有效子列表：`deep-flex` 构建+布局指令数下降 **19.4%**，`flex-10k` / `block-10k` 布局树常驻内存各减少 **236.7 KB**。
+- **文本、OpenType 整形与 Unicode 极限提速**：
+  - `FontCollection` 引入版本号使 `TextLayout.SharedStyles` 在命中时彻底跳过全局字体锁与 `FontQuery` 哈希；单样式 ASCII 快路径扩展支持安全 ASCII 标点（按 UAX #14 精确断行）与 `letter-spacing != 0`；CJK 文本按最多 64 字符软断点分块统一整形并兼容增量尾更新拆分：`cjk layout-cold` 指令数下降 **53.3%**、分配骤降 **85.0%**，`cjk layout-warm` 指令数下降 **57.4%**、分配下降 **28.8%**。
+  - OpenType 整形池化 `OtApplyContext`、启用 `BitOperations.PopCount` 与 `CollectionsMarshal.AsSpan`、新增带特性 `ShapePlan` 线程单槽缓存、优化 `BigEndian` 单次边界检查与非对齐读取：`latin` / `latin-sf` / `code` / `emoji` / `arabic` / `hindi` `shape-run` 指令数全面下降 **10.6%–25.7%**（`latin` 与 `emoji` 整形指令数已低于 HarfBuzz）。
+  - `BidiAlgorithm` 新增 128B ASCII RVA 查表并消除首遍计数扫描；`GraphemeEnumerator` 增加可打印 ASCII 快路径；`UnicodeTables` 改用小端原语读取。
+- **UI 协调、命中测试、图形录制与渲染/Metal 底层优化**：
+  - `Fiber` 单子节点改用 C# 15 `union` 内联存储（免分配单元素 `List<Fiber>`）并清理死字段；`HitEntry` 从 136B 精简至 48B（裁剪/圆角按帧去重索引 + `ref readonly` Span 命中测试）；`DrawingContext.State` 从 168B 精简至 48B；`DisplayList.ComputeHash` 改用 64 位分块哈希：`sg:data` 常驻页面堆内存总计下降 **674.8 KB（-13.6%）**。
+  - Metal 渲染通道移除冗余采样器分发与片元专用 `ClipShapeSlot` 顶点绑定；`FrameRecorder` 支持 `PushVisualSlot` 内单图元 `DrawImage` 透明度折叠与路径并行光栅化面积阈值；软件 LCD 文本增加零/满覆盖快路径；`FilterExecutor` 启用免清零缓冲分配、`BlurY` 行指针外提消除内循环取模并实现 `BlurX` / `BlurY` / `DropShadow` 条带并行；`GlyphCache` 高字形快表按需倍增与复用；`SoftwareCompositor` 池化临时隔离位图。
+
+### 模板与工具链
+
+- **更新项目模板包依赖**：所有模板中的 `AwAUI.Arc` 从 `0.1.11` 更新至 `0.3.3`；跨端测试模板 `Microsoft.NET.Test.Sdk` 更新至 `18.13.0`、`xunit.runner.visualstudio` 更新至 `4.0.2`；其余 `AwAUI.*` 包继续通过 `__AWAUI_VERSION__` 自动对齐发版版本。
+- **同步 Agent 护栏文档**：更新 CLI 与模板中的内建标签清单及 `awaui-debug` 技能说明。
+
 ## [0.3.6] - 2026-12-22
 
 `0.3` 系列的第 6 个补丁版，重点带来 CSS/渲染/绑定热路径性能优化、NativeAOT 体积缩减，并修复 Windows 高回报率鼠标晃动导致动画掉帧、macOS 异常后 UI 调度器停摆、Vulkan Win32 交换链呈现同步、X11 最大化、Linux WebView 释放挂起与桌面发布渲染后端保留等问题。
