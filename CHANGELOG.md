@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-22
+
+`0.3` 系列的第 8 个补丁版，修复 `0.3.7` 引入的 `Fiber` 单子节点内联存储扩展至哈希匹配路径时的空引用崩溃问题。
+
+### 修复与改进
+
+- **修复 `Reconciler.MatchHashed` 在单子节点扩展至超过 `LinearMatchLimit` 时抛出 `NullReferenceException`**：`0.3.7` 将单子节点改为内联存储（`oldSingle` 非空、`oldList == null`），当旧子节点数为 `1` 而新子节点数超过 `LinearMatchLimit`（如表格/工作表从单行切换到多行视图）时，`ReconcileChildren` 跳过了 `MatchLinear` 并把空的 `oldList` 传入 `MatchHashed`。现改为向 `MatchHashed` 同时传递 `oldSingle` 与 `oldList`，在保持 $O(n)$ 哈希匹配的同时正确索引单旧节点，并补充无 Key 与带 Key 的单子↔多子往返回归测试。
+
 ## [0.3.7] - 2026-12-22
 
 `0.3` 系列的第 7 个补丁版，对 CSS、布局、文本/OpenType/Unicode、UI 协调与命中测试、图形录制、软件/GPU 光栅化及 Metal RHI 等 8 个底层引擎进行了全链路极限性能与常驻内存优化（13 页视觉回归逐像素 SHA-256 一致、零功能裁减），并同步更新项目模板依赖版本。
