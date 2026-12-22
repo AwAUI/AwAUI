@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-22
+
+`0.3` 系列的第 5 个补丁版，修复 iOS 18+ 中文与 emoji 无法显示、iOS 点击失效与模拟器启动崩溃，以及 Android 默认字体在运行中变成其他字体的问题。
+
+### 修复与改进
+
+- **修复 iOS 18+ 中文与 emoji 显示为空白或 `[?]`**：系统的 `PingFangUI.ttc` 只有 `hvgl` 轮廓，`AppleColorEmoji` 使用 `emjc` 位图，引擎都不能解析。新增平台扩展点 `PlatformGlyphSource` 与 `SystemFontProvider.TryCreateGlyphSource`：字符映射、整形与度量仍由 `OpenTypeFace` 读取字体文件，轮廓、边界、前进量与彩色位图由 iOS 的 CoreText 提供，字重按 `wght` 轴生效。平台也画不出内容的字型不再被选中，改用下一个回退字体；占位字体 `LastResort` 不再参与回退。
+- **修复 iOS 系统字体的枚举与选面**：`IosSystemFontProvider` 改用 `GetAttribute(Url)` 取得字体文件路径；注音符号与 BMP 区的 emoji（❤️ ⭐ ⌚ 等）使用正确的回退字体；集合文件中的正体与斜体按请求的样式选择。
+- **修复 iOS 点击失效**：根视图不再挂载 `UITextInteraction`，它的文本手势会取消视图的原始触摸，使按钮只收到 `PointerCancel`；根视图上的识别器统一不取消、不推迟触摸。软键盘、输入法组字、长按选词与编辑菜单不受影响，但不再有 UIKit 的选区手柄与放大镜。
+- **修复 iOS 模拟器启动崩溃**：模拟器的 Metal 设备不支持序列化 `MTLBinaryArchive`，不再创建管线归档。
+- **修复 Android 默认字体在运行中变成其他字体**：由 `fonts.xml` 建立的索引只有别名，不含 Roboto 等真实族名；索引建立后仍先直探字体文件，并保留按文件名的查找，之后首次用到的字重、斜体与 `monospace` 不再落到无关字体。`fonts.xml` 解析支持 API 31+ 带 `<axis/>` 子元素的可变字体。
+
 ## [0.3.4] - 2026-12-21
 
 `0.3` 系列的第 4 个补丁版，对 Android 与 iOS 平台后端、Metal / OpenGL ES / Vulkan 渲染管线、系统字体冷启动、高频触控/输入法/无障碍与前后台内存管理进行了全链路极限性能优化。
