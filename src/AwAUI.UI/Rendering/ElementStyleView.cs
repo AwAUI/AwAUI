@@ -22,7 +22,12 @@ internal sealed partial class RenderBox
 
     public override bool HasClass(string name) => Element.HasClass(name);
 
+    /// <summary>元素的 class 数组按 class 文本共享、从不原地修改且无重复（见 <see cref="Element.SetClasses"/>）。</summary>
+    public override bool HasStableClasses => true;
+
     public override string? GetAttribute(string name) => Element.GetAttribute(name);
+
+    public override ulong AttributeNameFilter => Element.AttributeNameFilter;
 
     public override StyleElement? Parent => Of(Element.Parent, _pipeline!);
 
@@ -65,10 +70,11 @@ internal sealed partial class RenderBox
     /// 另加 <c>aspect-ratio: auto w / h</c>（HTML §15.4.3「映射到 aspect-ratio 的属性」）。
     /// </summary>
     public override CssInlineStyle? PresentationalHints =>
-        Element is ReplacedElement r
-            ? r.PresentationalHintText is { } text ? _pipeline!.GetInlineStyle(text, Element) : null
-            : (ElementStyleView.ListHintText(Element) ?? (_pipeline!.TableLayoutEnabled ? ElementStyleView.TableHintText(Element) : null)) is { } hint
-                ? _pipeline!.GetInlineStyle(hint, Element) : null;
+        !Element.MayHavePresentationalHint ? null
+            : Element is ReplacedElement r
+                ? r.PresentationalHintText is { } text ? _pipeline!.GetInlineStyle(text, Element) : null
+                : (ElementStyleView.ListHintText(Element) ?? (_pipeline!.TableLayoutEnabled ? ElementStyleView.TableHintText(Element) : null)) is { } hint
+                    ? _pipeline!.GetInlineStyle(hint, Element) : null;
 
     /// <summary>表单与文档状态伪类（<see cref="StyleElement.MatchesStatePseudoClass"/>），按元素类型与属性求值。</summary>
     public override bool MatchesStatePseudoClass(PseudoClass pseudoClass) => StatePseudoClasses.Matches(Element, pseudoClass);

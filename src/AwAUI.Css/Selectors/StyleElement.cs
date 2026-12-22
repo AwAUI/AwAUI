@@ -42,8 +42,40 @@ public abstract class StyleElement
         return false;
     }
 
+    /// <summary>
+    /// <see cref="Classes"/> 返回的实例是否「稳定且无重复」：同一个实例的内容永不改变（class 变化时换成新的实例），且各项互不重复。
+    /// 为 true 时规则索引按实例缓存候选规则、祖先过滤器按实例缓存类名哈希，并省去逐项查重。默认 false（保守）。
+    /// </summary>
+    public virtual bool HasStableClasses => false;
+
     /// <summary>属性值；属性不存在时返回 null。<paramref name="name"/> 为选择器中书写的属性名。</summary>
     public abstract string? GetAttribute(string name);
+
+    /// <summary>
+    /// 元素可能具有的属性名的 64 位指纹：每个属性名（ASCII 小写）经 <see cref="AttributeNameBit"/> 映射到一位，
+    /// 某一位为 0 表示映射到该位的属性名 <see cref="GetAttribute"/> 必定返回 null。规则索引据此跳过不可能命中的属性桶。
+    /// 必须无假阴性：包含反射到属性的内建字段（id、class、role…）。默认全 1（未知，逐个查询）。
+    /// </summary>
+    public virtual ulong AttributeNameFilter => ulong.MaxValue;
+
+    /// <summary>
+    /// 属性名（按 ASCII 大小写不敏感）在 <see cref="AttributeNameFilter"/> 中对应的位。含非 ASCII 字符的名称返回全 1：
+    /// 宿主可能按 Unicode 规则折叠大小写（如 <c>ſ</c> 与 <c>s</c>），这样的名称不参与过滤。
+    /// </summary>
+    public static ulong AttributeNameBit(string name)
+    {
+        if (name is null) throw new ArgumentNullException(nameof(name));
+        uint h = 2166136261u;
+        for (int i = 0; i < name.Length; i++)
+        {
+            char c = name[i];
+            if (c >= 0x80) return ulong.MaxValue;
+            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+            h = unchecked((h ^ c) * 16777619u);
+        }
+        h ^= h >> 15;
+        return 1UL << (int)(h & 63);
+    }
 
     /// <summary>父元素；根元素为 null。</summary>
     public abstract StyleElement? Parent { get; }

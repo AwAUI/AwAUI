@@ -96,6 +96,16 @@ public abstract class LayoutMeasure
     public abstract Size Measure(LayoutNode node, in MeasureConstraints constraints);
 
     /// <summary>
+    /// 是否实现了免排版快速宽度测量（<see cref="MeasureWidth"/>）：为 true 时引擎在 <c>WidthOnly</c> 固有宽度查询中直接调用
+    /// <see cref="MeasureWidth"/>，避免文本段落按临时宽度断行并破坏已缓存的行盒与绘制数据。
+    /// </summary>
+    public virtual bool SupportsFastWidthMeasure => false;
+
+    /// <summary>仅测量内容盒宽度（用于 <c>WidthOnly</c> 固有宽度查询）。默认转发到 <see cref="Measure"/>。</summary>
+    public virtual float MeasureWidth(LayoutNode node, AvailableSpace width) =>
+        Measure(node, new MeasureConstraints(width, AvailableSpace.MaxContent)).Width;
+
+    /// <summary>
     /// 第一条基线到内容盒顶部的距离；没有基线时返回 NaN（引擎会以边框盒底边合成）。
     /// <paramref name="contentSize"/> 是最终内容盒尺寸。
     /// </summary>

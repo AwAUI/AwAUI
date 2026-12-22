@@ -29,6 +29,9 @@ public abstract class FontManager
 
     /// <summary>已注册的族名（按首次注册的顺序）。</summary>
     public abstract IReadOnlyList<string> FamilyNames { get; }
+
+    /// <summary>字体集合变更版本号（单调递增）；返回负值表示不支持版本感知，调用方需每次重新查询。</summary>
+    internal virtual int Generation => -1;
 }
 
 /// <summary><see cref="FontManager.MissingGlyphs"/> 的事件参数。</summary>

@@ -235,22 +235,28 @@ internal sealed class StyleComputer
     public SizeValue ComputeSize(CssValue v)
     {
         var s = (SizeSpecifiedValue)v;
+        if (s.HasPrecomputed) return s.Precomputed;
         if (s.Kind == SizeKind.CalcSize)
         {
             var cs = s.CalcSize!;
             if (cs.UsesViewport) Flags |= ComputedStyleFlags.DependsOnViewport;
             return SizeValue.FromCalcSize(cs.Compute(Context));
         }
-        if (s.Kind != SizeKind.LengthPercentage) return new SizeValue(s.Kind, default);
         return SizeValue.From(LengthPercentage(s.Node!, s.NonNegative));
     }
 
-    public LengthPercentage ComputeLengthPercentage(CssValue v, bool nonNegative) => LengthPercentage(((NumericValue)v).Node, nonNegative);
+    public LengthPercentage ComputeLengthPercentage(CssValue v, bool nonNegative)
+    {
+        var nv = (NumericValue)v;
+        return nv.TryGetPrecomputedLengthPercentage(nonNegative, out var pre) ? pre : LengthPercentage(nv.Node, nonNegative);
+    }
 
     /// <summary>绝对长度（px，非负），如边框宽度。</summary>
     public float ComputeLength(CssValue v)
     {
-        var r = Eval(((NumericValue)v).Node, Context);
+        var nv = (NumericValue)v;
+        if (nv.TryGetPrecomputedLength(out float pre)) return pre;
+        var r = Eval(nv.Node, Context);
         return Math.Max(0, CalcMath.Finite(r.Px));
     }
 
@@ -259,8 +265,9 @@ internal sealed class StyleComputer
     /// <summary>数。<paramref name="nonNegative"/> 时 calc() 的负结果钳制为 0（CSS Values 4 §10.12：超出属性允许范围的计算结果被钳制）。</summary>
     public float ComputeNumber(CssValue v, bool nonNegative)
     {
-        var node = ((NumericValue)v).Node;
-        float n = CalcMath.Finite(Eval(node, Context).Number);
+        var nv = (NumericValue)v;
+        if (nv.TryGetPrecomputedNumber(nonNegative, out float pre)) return pre;
+        float n = CalcMath.Finite(Eval(nv.Node, Context).Number);
         return nonNegative && n < 0 ? 0 : n;
     }
 
@@ -277,6 +284,7 @@ internal sealed class StyleComputer
     public CornerRadius ComputeRadius(CssValue v)
     {
         var r = (RadiusValue)v;
+        if (r.HasPrecomputed) return r.Precomputed;
         var h = LengthPercentage(r.Horizontal, nonNegative: true);
         var vert = ReferenceEquals(r.Horizontal, r.Vertical) ? h : LengthPercentage(r.Vertical, nonNegative: true);
         return new CornerRadius(h, vert);

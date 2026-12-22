@@ -22,7 +22,7 @@ internal static class AsciiCase
     /// <summary>比较 <paramref name="a"/>[aStart..] 与 <paramref name="b"/>[bStart..] 的 <paramref name="length"/> 个字符。</summary>
     public static bool RegionEquals(string a, int aStart, string b, int bStart, int length, bool ignoreCase)
     {
-        if (!ignoreCase) return string.CompareOrdinal(a, aStart, b, bStart, length) == 0;
+        if (!ignoreCase) return a.AsSpan(aStart, length).SequenceEqual(b.AsSpan(bStart, length));
         for (int i = 0; i < length; i++)
         {
             char x = a[aStart + i], y = b[bStart + i];

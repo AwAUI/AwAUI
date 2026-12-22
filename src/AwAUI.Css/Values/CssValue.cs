@@ -185,12 +185,66 @@ internal sealed class KeywordValue : CssValue
     public static KeywordValue Of(int value) => (uint)value < (uint)s_cache.Length ? s_cache[value] : new KeywordValue(value);
 }
 
-/// <summary>数值类：长度、长度百分比、数（均可为 calc 表达式）。</summary>
+/// <summary>数值类：长度、长度百分比、数（均可为 calc 表达式）。无上下文依赖的值在构造期预计算，跳过计算期的 CalcNode / LengthContext 开销。</summary>
 internal sealed class NumericValue : CssValue
 {
-    public NumericValue(CalcNode node) => Node = node;
+    readonly LengthPercentage _preLp;
+    readonly float _preScalar;
+    // 0 = 动态（依赖字体/视口/容器），1 = 预计算 LengthPercentage（_preScalar 存非负 px），2 = 预计算 Number（_preScalar 存数值）
+    readonly byte _preKind;
+
+    public NumericValue(CalcNode node)
+    {
+        Node = node;
+        if (!node.IsContextDependent && !node.UsesViewport)
+        {
+            var r = node.Compute(CalcLeaf.StaticContext);
+            if (node.Category is CalcCategory.Length or CalcCategory.Percent or CalcCategory.LengthPercent)
+            {
+                _preLp = r.ToLengthPercentage();
+                _preScalar = Math.Max(0, CalcMath.Finite(r.Px));
+                _preKind = 1;
+            }
+            else if (node.Category == CalcCategory.Number)
+            {
+                _preScalar = CalcMath.Finite(r.Number);
+                _preKind = 2;
+            }
+        }
+    }
 
     public CalcNode Node { get; }
+
+    public bool TryGetPrecomputedLengthPercentage(bool nonNegative, out LengthPercentage value)
+    {
+        if (_preKind == 1)
+        {
+            var lp = _preLp;
+            value = nonNegative && lp.IsFixed && lp.Length < 0 ? LengthPercentage.Zero : lp;
+            return true;
+        }
+        value = default;
+        return false;
+    }
+
+    public bool TryGetPrecomputedLength(out float px)
+    {
+        if (_preKind == 1) { px = _preScalar; return true; }
+        px = 0;
+        return false;
+    }
+
+    public bool TryGetPrecomputedNumber(bool nonNegative, out float number)
+    {
+        if (_preKind == 2)
+        {
+            float n = _preScalar;
+            number = nonNegative && n < 0 ? 0 : n;
+            return true;
+        }
+        number = 0;
+        return false;
+    }
 
     public override string ToString() => Node.ToString();
 }
@@ -247,7 +301,23 @@ internal sealed class SizeSpecifiedValue : CssValue
         Node = node;
         CalcSize = calcSize;
         NonNegative = nonNegative;
+        if (kind != SizeKind.LengthPercentage && kind != SizeKind.CalcSize)
+        {
+            HasPrecomputed = true;
+            Precomputed = new SizeValue(kind, default);
+        }
+        else if (kind == SizeKind.LengthPercentage && node is not null && !node.IsContextDependent && !node.UsesViewport)
+        {
+            var lp = node.Compute(CalcLeaf.StaticContext).ToLengthPercentage();
+            if (nonNegative && lp.IsFixed && lp.Length < 0) lp = LengthPercentage.Zero;
+            HasPrecomputed = true;
+            Precomputed = SizeValue.From(lp);
+        }
     }
+
+    public bool HasPrecomputed { get; }
+
+    public SizeValue Precomputed { get; }
 
     public static SizeSpecifiedValue Keyword(SizeKind kind) => s_keywords[(int)kind];
 
@@ -290,11 +360,24 @@ internal sealed class RadiusValue : CssValue
     {
         Horizontal = horizontal;
         Vertical = vertical;
+        if (!horizontal.IsContextDependent && !horizontal.UsesViewport && !vertical.IsContextDependent && !vertical.UsesViewport)
+        {
+            var h = horizontal.Compute(CalcLeaf.StaticContext).ToLengthPercentage();
+            if (h.IsFixed && h.Length < 0) h = LengthPercentage.Zero;
+            var v = ReferenceEquals(horizontal, vertical) ? h : vertical.Compute(CalcLeaf.StaticContext).ToLengthPercentage();
+            if (v.IsFixed && v.Length < 0) v = LengthPercentage.Zero;
+            HasPrecomputed = true;
+            Precomputed = new CornerRadius(h, v);
+        }
     }
 
     public CalcNode Horizontal { get; }
 
     public CalcNode Vertical { get; }
+
+    public bool HasPrecomputed { get; }
+
+    public CornerRadius Precomputed { get; }
 }
 
 internal sealed class FontFamilyValue : CssValue

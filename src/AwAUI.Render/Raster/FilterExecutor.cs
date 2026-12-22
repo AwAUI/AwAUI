@@ -159,9 +159,14 @@ internal sealed class FilterExecutor
         }
         else
         {
-            // 按 4 KB 向上取整，避免尺寸微调时反复扩容
+            // 按 4 KB 向上取整，避免尺寸微调时反复扩容；不要求清零时跳过无意义的大数组清零
             int alloc = (n + 4095) & ~4095;
+#if NET8_0_OR_GREATER
+            b = clear ? new byte[alloc] : GC.AllocateUninitializedArray<byte>(alloc);
+            return b;
+#else
             b = new byte[alloc];
+#endif
         }
         if (clear) Array.Clear(b, 0, n);
         return b;
@@ -479,21 +484,40 @@ internal sealed class FilterExecutor
     {
         var w = FilterPlan.Weights(sigma, radius, out float sum);
         float inv = 1 / sum;
+        int outW = outRect.Width, outH = outRect.Height;
+        int outX = outRect.X, outY = outRect.Y;
         // 每行先展开成浮点（含两侧 radius 个零），再卷积
-        int span = outRect.Width + 2 * radius;
-        var row = Ensure(ref _rowA, span);
-        for (int y = outRect.Y; y < outRect.Bottom; y++)
+        int span = outW + 2 * radius;
+
+        void ProcessRows(int rStart, int rEnd, Vector4[] row)
         {
-            LoadRow(src, inRect, y, outRect.X - radius, span, row);
-            int o = (y - outRect.Y) * outRect.Width * 4;
-            for (int x = 0; x < outRect.Width; x++, o += 4)
+            for (int r = rStart; r < rEnd; r++)
             {
-                var acc = Vector4.Zero;
-                int c = x + radius;
-                for (int t = radius; t >= 1; t--) acc += w[t] * (row[c - t] + row[c + t]);
-                acc += w[0] * row[c];
-                Write(dst, o, acc * inv);
+                LoadRow(src, inRect, outY + r, outX - radius, span, row);
+                int o = r * outW * 4;
+                for (int x = 0; x < outW; x++, o += 4)
+                {
+                    var acc = Vector4.Zero;
+                    int c = x + radius;
+                    for (int t = radius; t >= 1; t--) acc += w[t] * (row[c - t] + row[c + t]);
+                    acc += w[0] * row[c];
+                    Write(dst, o, acc * inv);
+                }
             }
+        }
+
+        if ((long)outW * outH * (2 * radius + 1) >= 65536 && outH >= 8)
+        {
+            int stripes = Math.Min(Environment.ProcessorCount, outH / 4);
+            Parallel.For(0, stripes, s =>
+            {
+                var localRow = new Vector4[span];
+                ProcessRows(s * outH / stripes, (s + 1) * outH / stripes, localRow);
+            });
+        }
+        else
+        {
+            ProcessRows(0, outH, Ensure(ref _rowA, span));
         }
     }
 
@@ -502,30 +526,72 @@ internal sealed class FilterExecutor
         var w = FilterPlan.Weights(sigma, radius, out float sum);
         float inv = 1 / sum;
         int width = outRect.Width;
-        // 输入行的环形缓冲：输出第 y 行读输入第 y − r … y + r 行
+        int height = outRect.Height;
+        int outX = outRect.X, outY = outRect.Y;
+        // 输入行的环形缓冲：输出第 y 行读输入第 y − r … y + r 行；行指针在外层 y 循环外提，消除内层 x 循环的取模运算
         int window = 2 * radius + 1;
-        if (_rows is null || _rows.Length < window) _rows = new Vector4[window][];
-        for (int i = 0; i < window; i++)
-            if (_rows[i] is null || _rows[i].Length < width) _rows[i] = new Vector4[Math.Max(width, 16)];
-        for (int i = 0; i < window - 1; i++) LoadRow(src, inRect, outRect.Y - radius + i, outRect.X, width, _rows[(outRect.Y - radius + i - (outRect.Y - radius)) % window]);
-        for (int y = outRect.Y; y < outRect.Bottom; y++)
+
+        void ProcessStripe(int rStart, int rEnd, Vector4[][] rows, Vector4[][] minusRows, Vector4[][] plusRows)
         {
-            int newest = y + radius;
-            LoadRow(src, inRect, newest, outRect.X, width, _rows[(newest - (outRect.Y - radius)) % window]);
-            int baseIndex = y - radius - (outRect.Y - radius);
-            int o = (y - outRect.Y) * width * 4;
-            for (int x = 0; x < width; x++, o += 4)
+            int y0 = outY + rStart;
+            for (int i = 0; i < window - 1; i++)
+                LoadRow(src, inRect, y0 - radius + i, outX, width, rows[i]);
+            int nextSlot = window - 1;
+            for (int r = rStart; r < rEnd; r++)
             {
-                var acc = Vector4.Zero;
-                for (int t = radius; t >= 1; t--)
-                    acc += w[t] * (_rows[(baseIndex + radius - t) % window][x] + _rows[(baseIndex + radius + t) % window][x]);
-                acc += w[0] * _rows[(baseIndex + radius) % window][x];
-                Write(dst, o, acc * inv);
+                int y = outY + r;
+                LoadRow(src, inRect, y + radius, outX, width, rows[nextSlot]);
+                int centerSlot = nextSlot - radius;
+                if (centerSlot < 0) centerSlot += window;
+                var centerRow = rows[centerSlot];
+                for (int t = 1; t <= radius; t++)
+                {
+                    int m = centerSlot - t;
+                    if (m < 0) m += window;
+                    int p = centerSlot + t;
+                    if (p >= window) p -= window;
+                    minusRows[t] = rows[m];
+                    plusRows[t] = rows[p];
+                }
+                int o = r * width * 4;
+                for (int x = 0; x < width; x++, o += 4)
+                {
+                    var acc = Vector4.Zero;
+                    for (int t = radius; t >= 1; t--)
+                        acc += w[t] * (minusRows[t][x] + plusRows[t][x]);
+                    acc += w[0] * centerRow[x];
+                    Write(dst, o, acc * inv);
+                }
+                if (++nextSlot == window) nextSlot = 0;
             }
+        }
+
+        if ((long)width * height * window >= 65536 && height >= 8)
+        {
+            int stripes = Math.Min(Environment.ProcessorCount, height / 4);
+            Parallel.For(0, stripes, s =>
+            {
+                var rows = new Vector4[window][];
+                for (int i = 0; i < window; i++) rows[i] = new Vector4[Math.Max(width, 16)];
+                var minusRows = new Vector4[radius + 1][];
+                var plusRows = new Vector4[radius + 1][];
+                ProcessStripe(s * height / stripes, (s + 1) * height / stripes, rows, minusRows, plusRows);
+            });
+        }
+        else
+        {
+            if (_rows is null || _rows.Length < window) _rows = new Vector4[window][];
+            for (int i = 0; i < window; i++)
+                if (_rows[i] is null || _rows[i].Length < width) _rows[i] = new Vector4[Math.Max(width, 16)];
+            if (_blurMinusRows is null || _blurMinusRows.Length <= radius) _blurMinusRows = new Vector4[radius + 1][];
+            if (_blurPlusRows is null || _blurPlusRows.Length <= radius) _blurPlusRows = new Vector4[radius + 1][];
+            ProcessStripe(0, height, _rows, _blurMinusRows, _blurPlusRows);
         }
     }
 
     Vector4[][]? _rows;
+    Vector4[][]? _blurMinusRows;
+    Vector4[][]? _blurPlusRows;
 
     void Upsample(byte[] src, PixelRect inRect, byte[] dst, PixelRect outRect, int k)
     {
@@ -605,18 +671,38 @@ internal sealed class FilterExecutor
     void DropShadow(byte[] src, PixelRect inRect, byte[] shadow, PixelRect shadowRect, byte[] dst, PixelRect outRect,
         Vector4 color, int dx, int dy)
     {
-        var a = Ensure(ref _rowA, outRect.Width);
-        var s = Ensure(ref _rowB, outRect.Width);
-        for (int y = outRect.Y; y < outRect.Bottom; y++)
+        int outW = outRect.Width, outH = outRect.Height;
+        int outX = outRect.X, outY = outRect.Y;
+
+        void ProcessRows(int rStart, int rEnd, Vector4[] a, Vector4[] s)
         {
-            LoadRow(src, inRect, y, outRect.X, outRect.Width, a);
-            LoadRow(shadow, shadowRect, y - dy, outRect.X - dx, outRect.Width, s);
-            int o = (y - outRect.Y) * outRect.Width * 4;
-            for (int x = 0; x < outRect.Width; x++, o += 4)
+            for (int r = rStart; r < rEnd; r++)
             {
-                var c = a[x];
-                Write(dst, o, c + color * (s[x].W * (1 - c.W)));
+                int y = outY + r;
+                LoadRow(src, inRect, y, outX, outW, a);
+                LoadRow(shadow, shadowRect, y - dy, outX - dx, outW, s);
+                int o = r * outW * 4;
+                for (int x = 0; x < outW; x++, o += 4)
+                {
+                    var c = a[x];
+                    Write(dst, o, c + color * (s[x].W * (1 - c.W)));
+                }
             }
+        }
+
+        if ((long)outW * outH >= 32768 && outH >= 8)
+        {
+            int stripes = Math.Min(Environment.ProcessorCount, outH / 4);
+            Parallel.For(0, stripes, st =>
+            {
+                var a = new Vector4[outW];
+                var s = new Vector4[outW];
+                ProcessRows(st * outH / stripes, (st + 1) * outH / stripes, a, s);
+            });
+        }
+        else
+        {
+            ProcessRows(0, outH, Ensure(ref _rowA, outW), Ensure(ref _rowB, outW));
         }
     }
 

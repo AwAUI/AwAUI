@@ -57,6 +57,16 @@ public sealed class FontCollection : FontManager
     bool _systemIndexHasAllNames;
     // 需要平台字形源的字型（见 OpenTypeFace.NeedsPlatformGlyphs）→ 绑定后的字型；平台不支持时为 null
     readonly Dictionary<(OpenTypeFace Face, int Weight), OpenTypeFace?> _platformFaces = new();
+    int _generation;
+
+    internal override int Generation => System.Threading.Volatile.Read(ref _generation);
+
+    void BumpGeneration()
+    {
+        int next = _generation + 1;
+        if (next < 0) next = 0;
+        System.Threading.Volatile.Write(ref _generation, next);
+    }
 
     /// <summary>系统字体索引中的一项：某个文件中的某个面。字型按需加载。</summary>
     readonly struct SystemFaceRef : IEquatable<SystemFaceRef>
@@ -100,6 +110,7 @@ public sealed class FontCollection : FontManager
                 _platformFaces.Clear();
                 _fallbackCache.Clear();
                 _matchCache.Clear();
+                BumpGeneration();
             }
         }
     }
@@ -144,6 +155,7 @@ public sealed class FontCollection : FontManager
             else _generic[name] = (string[])families.Clone();
             _fallbackCache.Clear();
             _matchCache.Clear();
+            BumpGeneration();
         }
     }
 
@@ -201,6 +213,7 @@ public sealed class FontCollection : FontManager
             }
             _fallbackCache.Clear();
             _matchCache.Clear();
+            BumpGeneration();
         }
         return new FontRegistration(source, faces, descriptors);
     }

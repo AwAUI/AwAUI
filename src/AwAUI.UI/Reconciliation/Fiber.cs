@@ -22,6 +22,11 @@ internal enum FiberKind : byte
 internal union FiberPayload(ElementNode, TextNode, Fragment, Portal, Component);
 
 /// <summary>
+/// <see cref="Fiber"/> 子节点紧凑存储（0 子节点为 default，单子节点直接内联 <see cref="Fiber"/> 引用免分配 List+数组，多子节点为 <see cref="List{T}"/>）。
+/// </summary>
+internal union FiberChildren(Fiber, List<Fiber>);
+
+/// <summary>
 /// 协调用的内部实例记录，镜像描述树的结构：元素、文本、组件、片段各一种。
 /// 组件与片段不产生元素，它们的元素放在最近的宿主（元素或根）下。
 /// </summary>
@@ -32,7 +37,16 @@ internal sealed class Fiber
     public Type? Type;
     public object? Key;
     public Fiber? Parent;
-    public List<Fiber>? Children;
+    public FiberChildren ChildrenStore;
+
+    public int ChildCount
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => ChildrenStore.Value is List<Fiber> list ? list.Count : ChildrenStore.Value is Fiber ? 1 : 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Fiber GetChild(int index) => ChildrenStore.Value is List<Fiber> list ? list[index] : (Fiber)ChildrenStore.Value!;
 
     /// <summary>元素 / 文本 / 根 / 传送门：对应的存活元素。</summary>
     public Element? Element;
@@ -87,7 +101,6 @@ internal sealed class Fiber
 
     /// <summary>匹配过程中的临时标记。</summary>
     public long Stamp;
-    public int Ordinal;
 
     public bool IsHost => Kind == FiberKind.Element || Kind == FiberKind.Text || Kind == FiberKind.Root || Kind == FiberKind.Portal;
 

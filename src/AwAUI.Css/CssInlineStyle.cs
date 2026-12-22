@@ -29,7 +29,7 @@ public sealed class CssInlineStyle
     public static CssInlineStyle Parse(string text, List<CssDiagnostic>? diagnostics = null)
     {
         var declarations = ParseDeclarations(text, diagnostics);
-        return new CssInlineStyle(text, declarations, PropertyDeclarationBlock.Parse(declarations, diagnostics));
+        return new CssInlineStyle(text, declarations, PropertyDeclarationBlock.ParseCore(declarations, diagnostics, releaseParsedTokens: true));
     }
 
     /// <summary>把 style 属性文本解析为声明列表（只做语法层解析）。</summary>

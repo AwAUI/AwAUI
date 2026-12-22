@@ -2187,7 +2187,7 @@ public sealed partial class RenderPipeline
             else if (s.Visibility == CssVisibility.Visible && s.Display != CssDisplay.Contents)
             {
                 var shape = plane.IsRoot ? new RoundRect(new Rect(0, 0, _viewport.Width, _viewport.Height), 0) : BoxPainter.OuterShape(s, b.Border);
-                _hits.Add(new HitEntry(b.Element, shape, _hitClip, _hitClipShape, s.PointerEvents == CssPointerEvents.None, _hitSpace));
+                AddHit(b.Element, in shape, s.PointerEvents == CssPointerEvents.None);
             }
             return;
         }

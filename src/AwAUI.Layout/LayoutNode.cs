@@ -24,7 +24,7 @@ public sealed class LayoutNode
 
     // ---- 脏标记、缓存计数与标志位全部压缩在单个 uint 中（节省 ~16 B/节点） ----
     // bit 0: IsDirty, bit 1: Hidden, bit 2: EscValid, bit 3: EscAbs, bit 4: EscFixed,
-    // bit 5: HasFinal, bit 6: GeometryDirty, bits 8-9: BasisFlags,
+    // bit 5: HasFinal, bit 6: GeometryDirty, bit 7: HasOwnSize, bits 8-9: BasisFlags,
     // bits 10-11: MCount (0..3), bits 12-15: CacheCount (0..6), bits 16-19: CacheNext (0..5),
     // bit 20: SubtreeNeedsRound, bit 21: SubtreeHasGeometryDirty
     uint _flags = FlagDirty | FlagSubtreeNeedsRound;
@@ -35,6 +35,7 @@ public sealed class LayoutNode
     const uint FlagEscFixed = 1u << 4;
     const uint FlagHasFinal = 1u << 5;
     const uint FlagGeometryDirty = 1u << 6;
+    const uint FlagHasOwnSize = 1u << 7;
     const uint FlagSubtreeNeedsRound = 1u << 20;
     const uint FlagSubtreeHasGeometryDirty = 1u << 21;
 
@@ -45,6 +46,7 @@ public sealed class LayoutNode
     internal bool _escFixed { get => (_flags & FlagEscFixed) != 0; set => _flags = value ? _flags | FlagEscFixed : _flags & ~FlagEscFixed; }
     internal bool _hasFinal { get => (_flags & FlagHasFinal) != 0; set => _flags = value ? _flags | FlagHasFinal : _flags & ~FlagHasFinal; }
     internal bool _geometryDirty { get => (_flags & FlagGeometryDirty) != 0; set => _flags = value ? _flags | FlagGeometryDirty : _flags & ~FlagGeometryDirty; }
+    internal bool _hasOwnSize { get => (_flags & FlagHasOwnSize) != 0; set => _flags = value ? _flags | FlagHasOwnSize : _flags & ~FlagHasOwnSize; }
     internal bool _subtreeNeedsRound { get => (_flags & FlagSubtreeNeedsRound) != 0; set => _flags = value ? _flags | FlagSubtreeNeedsRound : _flags & ~FlagSubtreeNeedsRound; }
     internal bool _subtreeHasGeometryDirty { get => (_flags & FlagSubtreeHasGeometryDirty) != 0; set => _flags = value ? _flags | FlagSubtreeHasGeometryDirty : _flags & ~FlagSubtreeHasGeometryDirty; }
     internal byte _basisFlags { get => (byte)((_flags >> 8) & 3u); set => _flags = (_flags & ~(3u << 8)) | (((uint)value & 3u) << 8); }
@@ -54,7 +56,6 @@ public sealed class LayoutNode
 
     internal CacheEntry[]? _cache;
     internal LayoutInput _finalInput;
-    internal LayoutOutput _finalOutput;
     // Definite 经 AvailableSpace.Definite 归一化到非负区间，负值可无损表示两种固有尺寸。
     // 每槽用 8 B 键替代 16 B 的 MeasureConstraints，保留三次测量结果与原有淘汰顺序。
     internal readonly struct MeasureKey(in MeasureConstraints constraints)
@@ -94,6 +95,11 @@ public sealed class LayoutNode
         if (s.Display == Display.TableWrapper) w = h = true;
         return (byte)((w ? UsesParentWidth : 0) | (h ? UsesParentHeight : 0));
     }
+
+    static bool ComputeHasOwnSize(LayoutStyle s) =>
+        !s.Width.IsAuto || !s.Height.IsAuto || !s.MinWidth.IsAuto || !s.MinHeight.IsAuto
+        || !s.MaxWidth.IsAuto || !s.MaxHeight.IsAuto || s.AspectRatio is not null
+        || s.Display == Display.TableWrapper;
 
     // ---- 结果 ----
     internal float _x, _y, _w, _h;
@@ -194,6 +200,7 @@ public sealed class LayoutNode
     {
         _style = style ?? throw new ArgumentNullException(nameof(style));
         _basisFlags = ComputeBasisFlags(style);
+        _hasOwnSize = ComputeHasOwnSize(style);
     }
 
     /// <summary>持有者（通常是 UI 元素）的反向引用，引擎不使用。</summary>
@@ -210,6 +217,7 @@ public sealed class LayoutNode
             bool changed = !value.Equals(_style);
             _style = value;
             _basisFlags = ComputeBasisFlags(value);
+            _hasOwnSize = ComputeHasOwnSize(value);
             if (changed) MarkDirty();
         }
     }
@@ -229,6 +237,7 @@ public sealed class LayoutNode
         if (!ReferenceEquals(cache.Owned, _style)) cache.Owned = _style = _style with { };
         _style.SetAnimatedSize(width, height);
         _basisFlags = ComputeBasisFlags(_style);
+        _hasOwnSize = ComputeHasOwnSize(_style);
         MarkDirty();
     }
 
@@ -415,7 +424,7 @@ public sealed class LayoutNode
     {
         if (_hasFinal && _finalInput.SameKey(input))
         {
-            output = _finalOutput;
+            output = new LayoutOutput(_w, _h, _baseline);
             return true;
         }
         var cache = _cache;

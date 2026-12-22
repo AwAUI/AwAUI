@@ -25,8 +25,13 @@ public sealed partial class DrawingContext : IDisposable
     Dictionary<object, int>? _resourceIndex;
 
     // 用于计算保守包围盒的状态（不影响编码）
+    const byte StateFlagLayer = 1;
+    const byte StateFlagVisualSlot = 2;
+    const byte StateFlagHasLayerState = 4;
+
     readonly Stack<State> _stack = new();
-    State _state = new(Matrix3x2.Identity, null, false);
+    Stack<LayerState>? _layerStates;
+    State _state = new(Matrix3x2.Identity, null, 0);
     Rect _bounds = Rect.Empty;
     bool _hasBackdrop;
     int _backdropCount;
@@ -34,15 +39,24 @@ public sealed partial class DrawingContext : IDisposable
 
     struct State
     {
-        public State(Matrix3x2 ctm, Rect? clip, bool isLayer, Filter? filter = null, Rect outerBounds = default, Rect? outerClip = null, Matrix4x4? perspective = null, bool isVisualSlot = false)
+        public State(Matrix3x2 ctm, Rect? clip, byte flags)
         {
-            Ctm = ctm; Clip = clip; IsLayer = isLayer; Filter = filter; OuterBounds = outerBounds; OuterClip = outerClip; Perspective = perspective; IsVisualSlot = isVisualSlot;
+            Ctm = ctm; Clip = clip; Flags = flags;
         }
-        public Matrix3x2 Ctm { get; set; }
-        public Rect? Clip { get; set; }       // 根坐标系下的裁剪包围盒
-        public bool IsLayer { get; }
-        public bool IsVisualSlot { get; }
+        public Matrix3x2 Ctm;
+        public Rect? Clip;       // 根坐标系下的裁剪包围盒
+        public byte Flags;
+        public readonly bool IsLayer => (Flags & StateFlagLayer) != 0;
+        public readonly bool IsVisualSlot => (Flags & StateFlagVisualSlot) != 0;
+        public readonly bool HasLayerState => (Flags & StateFlagHasLayerState) != 0;
+    }
 
+    readonly struct LayerState
+    {
+        public LayerState(Filter? filter, Rect outerBounds, Rect? outerClip, Matrix4x4? perspective)
+        {
+            Filter = filter; OuterBounds = outerBounds; OuterClip = outerClip; Perspective = perspective;
+        }
         /// <summary>带滤镜的图层：组内容的包围盒单独累计，弹出时按滤镜外扩、与外层裁剪求交后并入 <see cref="OuterBounds"/>。</summary>
         public Filter? Filter { get; }
         public Rect OuterBounds { get; }
@@ -73,7 +87,7 @@ public sealed partial class DrawingContext : IDisposable
     public void Save()
     {
         _stack.Push(_state);
-        _state = new State(_state.Ctm, _state.Clip, false);
+        _state = new State(_state.Ctm, _state.Clip, 0);
         WriteEmpty(DrawOp.Save);
     }
 
@@ -427,7 +441,8 @@ public sealed partial class DrawingContext : IDisposable
         {
             // 组内容的包围盒单独累计：外层裁剪不限制滤镜的输入
             var clip = bounds is { } b ? b.TransformBounds(_state.Ctm) : (Rect?)null;
-            _state = new State(_state.Ctm, clip, true, filter, _bounds, _state.Clip);
+            (_layerStates ??= new Stack<LayerState>()).Push(new LayerState(filter, _bounds, _state.Clip, null));
+            _state = new State(_state.Ctm, clip, StateFlagLayer | StateFlagHasLayerState);
             _bounds = Rect.Empty;
         }
         else
@@ -438,7 +453,7 @@ public sealed partial class DrawingContext : IDisposable
                 var dev = b.TransformBounds(_state.Ctm);
                 clip = clip is { } c ? IntersectConservative(c, dev) : dev;
             }
-            _state = new State(_state.Ctm, clip, true);
+            _state = new State(_state.Ctm, clip, StateFlagLayer);
         }
         Write(DrawOp.PushLayer, DrawFlags.None, new PushLayerCmd
         {
@@ -460,7 +475,8 @@ public sealed partial class DrawingContext : IDisposable
         _stack.Push(_state);
         Rect? bounds = options.Bounds is { } ob && ob.IsFinite ? ob : null;
         // 组内容在局部 2D 坐标中独立累计包围盒，PopLayer 时再经 4×4 投影并入外层包围盒
-        _state = new State(Matrix3x2.Identity, bounds, isLayer: true, filter: null, outerBounds: _bounds, outerClip: _state.Clip, perspective: transform);
+        (_layerStates ??= new Stack<LayerState>()).Push(new LayerState(null, _bounds, _state.Clip, transform));
+        _state = new State(Matrix3x2.Identity, bounds, StateFlagLayer | StateFlagHasLayerState);
         _bounds = Rect.Empty;
         Write(DrawOp.PushPerspectiveLayer, DrawFlags.AntiAlias, new PushPerspectiveLayerCmd
         {
@@ -478,32 +494,36 @@ public sealed partial class DrawingContext : IDisposable
         if (!_state.IsLayer) throw new InvalidOperationException("PopLayer without matching PushLayer.");
         var inner = _state;
         _state = _stack.Pop();
-        if (inner.Perspective is { } m4)
+        if (inner.HasLayerState)
         {
-            var content = _bounds;
-            var merged = inner.OuterBounds;
-            if (content.Width > 0 || content.Height > 0)
+            var ls = _layerStates!.Pop();
+            if (ls.Perspective is { } m4)
             {
-                var proj = ProjectBounds4x4(content, in m4, _state.Ctm);
-                if (inner.OuterClip is { } oc) proj = IntersectConservative(oc, proj);
-                if (proj.IsFinite && !proj.IsEmpty) merged = merged.Union(proj);
+                var content = _bounds;
+                var merged = ls.OuterBounds;
+                if (content.Width > 0 || content.Height > 0)
+                {
+                    var proj = ProjectBounds4x4(content, in m4, _state.Ctm);
+                    if (ls.OuterClip is { } oc) proj = IntersectConservative(oc, proj);
+                    if (proj.IsFinite && !proj.IsEmpty) merged = merged.Union(proj);
+                }
+                _bounds = merged;
             }
-            _bounds = merged;
-        }
-        else if (inner.Filter is { } filter)
-        {
-            // 组内容（设备坐标）按滤镜外扩（局部外扩量按当前变换的最大缩放换算），再受外层裁剪
-            var content = _bounds;
-            var merged = inner.OuterBounds;
-            if (content.Width > 0 || content.Height > 0)
+            else if (ls.Filter is { } filter)
             {
-                filter.GetOutset(out float l, out float t, out float r, out float b);
-                float k = inner.Ctm.MaxScale();
-                var dev = Rect.FromLTRB(content.Left - l * k, content.Top - t * k, content.Right + r * k, content.Bottom + b * k);
-                if (inner.OuterClip is { } oc) dev = IntersectConservative(oc, dev);
-                if (dev.IsFinite) merged = merged.Union(dev);
+                // 组内容（设备坐标）按滤镜外扩（局部外扩量按当前变换的最大缩放换算），再受外层裁剪
+                var content = _bounds;
+                var merged = ls.OuterBounds;
+                if (content.Width > 0 || content.Height > 0)
+                {
+                    filter.GetOutset(out float l, out float t, out float r, out float b);
+                    float k = inner.Ctm.MaxScale();
+                    var dev = Rect.FromLTRB(content.Left - l * k, content.Top - t * k, content.Right + r * k, content.Bottom + b * k);
+                    if (ls.OuterClip is { } oc) dev = IntersectConservative(oc, dev);
+                    if (dev.IsFinite) merged = merged.Union(dev);
+                }
+                _bounds = merged;
             }
-            _bounds = merged;
         }
         WriteEmpty(DrawOp.PopLayer);
     }
@@ -516,7 +536,7 @@ public sealed partial class DrawingContext : IDisposable
     public void PushVisualSlot(uint slotId, uint generation, Rect localBounds, bool canNeedLayer = true)
     {
         _stack.Push(_state);
-        _state = new State(_state.Ctm, _state.Clip, isLayer: false, isVisualSlot: true);
+        _state = new State(_state.Ctm, _state.Clip, StateFlagVisualSlot);
         Write(DrawOp.PushVisualSlot, DrawFlags.None, new PushVisualSlotCmd
         {
             SlotId = slotId,
@@ -718,7 +738,8 @@ public sealed partial class DrawingContext : IDisposable
     public void ResetForPool(int maxRetainBytes = 4096)
     {
         _stack.Clear();
-        _state = new State(Matrix3x2.Identity, null, false);
+        _layerStates?.Clear();
+        _state = new State(Matrix3x2.Identity, null, 0);
         _bounds = Rect.Empty;
         _hasBackdrop = false;
         _backdropCount = 0;
@@ -739,7 +760,8 @@ public sealed partial class DrawingContext : IDisposable
     {
         if (_storage != Storage.Pooled) ReturnBuffer();
         _stack.Clear();
-        _state = new State(Matrix3x2.Identity, null, false);
+        _layerStates?.Clear();
+        _state = new State(Matrix3x2.Identity, null, 0);
         _bounds = Rect.Empty;
         _hasBackdrop = false;
         _backdropCount = 0;

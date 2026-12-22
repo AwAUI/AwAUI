@@ -37,40 +37,56 @@ internal sealed class Reconciler
     public void ReconcileChildren(Fiber parent, NodeList? list, Node? single, Component? owner)
     {
         int count = list?.Count ?? (single is null ? 0 : 1);
-        var old = parent.Children;
-        int oldCount = old?.Count ?? 0;
+        var oldSingle = parent.ChildrenStore.Value as Fiber;
+        var oldList = parent.ChildrenStore.Value as List<Fiber>;
+        int oldCount = oldList?.Count ?? (oldSingle is not null ? 1 : 0);
         if (count == 0 && oldCount == 0) return;
 
-        // 首次挂载零租借快路径：旧子节点数为 0 时无需租借清零 ArrayPool 匹配表与中转 Fiber 列表，直接就地构建 Children。
+        // 首次挂载零租借快路径：旧子节点数为 0 时无需租借清零 ArrayPool 匹配表与中转 Fiber 列表；单子节点直接内联存储免分配 List。
         if (oldCount == 0)
         {
             parent.HadDuplicateKeys = false;
             _hostMutationSerial++;
-            if (list is not null && count > 1)
-                ReportDuplicateKeysOnMount(parent, list, count, owner);
-            var children = old ?? new List<Fiber>(count);
-            if (old is not null) children.Clear();
-            if (list is not null)
+            if (count == 1)
             {
-                for (int i = 0; i < count; i++)
-                {
-                    var f = Mount(list[i], parent, owner);
-                    if (f is not null) children.Add(f);
-                }
+                var node0 = list is not null ? list[0] : single!;
+                var f = Mount(node0, parent, owner);
+                parent.ChildrenStore = f is not null ? (FiberChildren)f : default;
+                if (oldList is not null) ReturnFiberList(oldList);
             }
             else
             {
-                var f = Mount(single!, parent, owner);
-                if (f is not null) children.Add(f);
+                if (list is not null && count > 1)
+                    ReportDuplicateKeysOnMount(parent, list, count, owner);
+                var children = oldList ?? new List<Fiber>(count);
+                if (oldList is not null) children.Clear();
+                for (int i = 0; i < count; i++)
+                {
+                    var f = Mount(list![i], parent, owner);
+                    if (f is not null) children.Add(f);
+                }
+                if (children.Count == 0)
+                {
+                    parent.ChildrenStore = default;
+                    ReturnFiberList(children);
+                }
+                else if (children.Count == 1)
+                {
+                    parent.ChildrenStore = children[0];
+                    ReturnFiberList(children);
+                }
+                else
+                {
+                    parent.ChildrenStore = children;
+                }
             }
-            parent.Children = children;
             if (parent.IsHost) SyncHost(parent);
             return;
         }
 
         // 零分配原地对账快路径：新旧数量相同、无历史重复 Key，且逐项类型与 Key 一一匹配时，
         // 省去 ArrayPool 租借、哈希表构建与查询、Fiber 列表搬移，且若子树无任何结构变更则连 SyncHost 的整树扫描也跳过。
-        if (oldCount == count && count > 0 && !parent.HadDuplicateKeys && TryReconcileInPlace(parent, old!, list, single, count, owner))
+        if (oldCount == count && count > 0 && !parent.HadDuplicateKeys && TryReconcileInPlace(parent, oldSingle, oldList, list, single, count, owner))
             return;
 
         parent.HadDuplicateKeys = false;
@@ -81,8 +97,8 @@ internal sealed class Reconciler
             long stamp = ++_stamp;
             if (oldCount > 0 && count > 0)
             {
-                if (oldCount <= LinearMatchLimit && count <= LinearMatchLimit) MatchLinear(parent, old!, list, single, count, matches, stamp, owner);
-                else MatchHashed(parent, old!, list, single, count, matches, stamp, owner);
+                if (oldCount <= LinearMatchLimit && count <= LinearMatchLimit) MatchLinear(parent, oldSingle, oldList, list, single, count, matches, stamp, owner);
+                else MatchHashed(parent, oldList!, list, single, count, matches, stamp, owner);
             }
             else
             {
@@ -92,40 +108,74 @@ internal sealed class Reconciler
             }
 
             // 未匹配的旧实例先卸载
-            if (oldCount > 0)
+            if (oldSingle is not null)
             {
-                for (int i = 0; i < oldCount; i++)
+                if (oldSingle.Stamp != stamp) Unmount(oldSingle);
+            }
+            else if (oldList is not null)
+            {
+                for (int i = 0; i < oldList.Count; i++)
                 {
-                    var f = old![i];
+                    var f = oldList[i];
                     if (f.Stamp != stamp) Unmount(f);
                 }
             }
 
-            var next = RentFiberList();
-            for (int i = 0; i < count; i++)
+            if (count == 0)
             {
-                var node = list is not null ? list[i] : single!;
-                var m = matches[i];
+                parent.ChildrenStore = default;
+                if (oldList is not null) ReturnFiberList(oldList);
+            }
+            else if (count == 1)
+            {
+                var node = list is not null ? list[0] : single!;
+                var m = matches[0];
+                Fiber? child;
                 if (m is not null)
                 {
                     Update(m, node, owner);
-                    next.Add(m);
+                    child = m;
                 }
                 else
                 {
-                    var f = Mount(node, parent, owner);
-                    if (f is not null) next.Add(f);
+                    child = Mount(node, parent, owner);
                 }
-            }
-
-            if (old is null)
-            {
-                parent.Children = next;
+                parent.ChildrenStore = child is not null ? (FiberChildren)child : default;
+                if (oldList is not null) ReturnFiberList(oldList);
             }
             else
             {
-                parent.Children = next;
-                ReturnFiberList(old);
+                var next = RentFiberList();
+                for (int i = 0; i < count; i++)
+                {
+                    var node = list is not null ? list[i] : single!;
+                    var m = matches[i];
+                    if (m is not null)
+                    {
+                        Update(m, node, owner);
+                        next.Add(m);
+                    }
+                    else
+                    {
+                        var f = Mount(node, parent, owner);
+                        if (f is not null) next.Add(f);
+                    }
+                }
+                if (oldList is not null) ReturnFiberList(oldList);
+                if (next.Count == 0)
+                {
+                    parent.ChildrenStore = default;
+                    ReturnFiberList(next);
+                }
+                else if (next.Count == 1)
+                {
+                    parent.ChildrenStore = next[0];
+                    ReturnFiberList(next);
+                }
+                else
+                {
+                    parent.ChildrenStore = next;
+                }
             }
         }
         finally
@@ -137,8 +187,35 @@ internal sealed class Reconciler
         if (parent.IsHost) SyncHost(parent);
     }
 
-    bool TryReconcileInPlace(Fiber parent, List<Fiber> old, NodeList? list, Node? single, int count, Component? owner)
+    bool TryReconcileInPlace(Fiber parent, Fiber? oldSingle, List<Fiber>? oldList, NodeList? list, Node? single, int count, Component? owner)
     {
+        if (oldSingle is not null)
+        {
+            var node = list is not null ? list[0] : single!;
+            if (!ReferenceEquals(oldSingle.Type, node.MatchType)) return false;
+            var fk = oldSingle.Key;
+            var nk = node.Key;
+            if (fk is null) { if (nk is not null) return false; }
+            else if (nk is null || (!ReferenceEquals(fk, nk) && !fk.Equals(nk))) return false;
+            if (oldSingle.Kind == FiberKind.Component)
+            {
+                var live = oldSingle.Component!;
+                var carrier = (Component)node;
+                if (!ReferenceEquals(live, carrier) && !live.InvokeCanAdoptProps(carrier)) return false;
+            }
+            long serialBefore1 = _hostMutationSerial;
+            bool overlayBefore1 = parent.Kind == FiberKind.Root && _root.Overlay.IsAttached;
+            Update(oldSingle, node, owner);
+            if (parent.IsHost)
+            {
+                bool overlayAfter1 = parent.Kind == FiberKind.Root && _root.Overlay.IsAttached;
+                if (_hostMutationSerial != serialBefore1 || overlayBefore1 != overlayAfter1)
+                    SyncHost(parent);
+            }
+            return true;
+        }
+
+        var old = oldList!;
         var oldSpan = CollectionsMarshal.AsSpan(old);
         if (list is not null)
         {
@@ -198,7 +275,7 @@ internal sealed class Reconciler
         return true;
     }
 
-    void MatchLinear(Fiber parent, List<Fiber> old, NodeList? list, Node? single, int count, Fiber?[] matches, long stamp, Component? owner)
+    void MatchLinear(Fiber parent, Fiber? oldSingle, List<Fiber>? oldList, NodeList? list, Node? single, int count, Fiber?[] matches, long stamp, Component? owner)
     {
         for (int i = 0; i < count; i++)
         {
@@ -208,13 +285,24 @@ internal sealed class Reconciler
             Fiber? found = null;
             if (key is not null)
             {
-                foreach (var f in old)
+                if (oldSingle is not null)
                 {
-                    if (ReferenceEquals(f.Type, type) && f.Key is not null && f.Key.Equals(key))
+                    if (ReferenceEquals(oldSingle.Type, type) && oldSingle.Key is not null && oldSingle.Key.Equals(key))
                     {
-                        if (f.Stamp == stamp) { parent.HadDuplicateKeys = true; ReportDuplicateKey(type, key, owner); }
-                        else found = f;
-                        break;
+                        if (oldSingle.Stamp == stamp) { parent.HadDuplicateKeys = true; ReportDuplicateKey(type, key, owner); }
+                        else found = oldSingle;
+                    }
+                }
+                else if (oldList is not null)
+                {
+                    foreach (var f in oldList)
+                    {
+                        if (ReferenceEquals(f.Type, type) && f.Key is not null && f.Key.Equals(key))
+                        {
+                            if (f.Stamp == stamp) { parent.HadDuplicateKeys = true; ReportDuplicateKey(type, key, owner); }
+                            else found = f;
+                            break;
+                        }
                     }
                 }
             }
@@ -226,16 +314,24 @@ internal sealed class Reconciler
                     var prev = list![j];
                     if (prev.Key is null && ReferenceEquals(prev.MatchType, type)) ordinal++;
                 }
-                foreach (var f in old)
+                if (oldSingle is not null)
                 {
-                    if (f.Key is null && ReferenceEquals(f.Type, type))
+                    if (ordinal == 0 && oldSingle.Key is null && ReferenceEquals(oldSingle.Type, type))
+                        found = oldSingle;
+                }
+                else if (oldList is not null)
+                {
+                    foreach (var f in oldList)
                     {
-                        if (ordinal == 0)
+                        if (f.Key is null && ReferenceEquals(f.Type, type))
                         {
-                            found = f;
-                            break;
+                            if (ordinal == 0)
+                            {
+                                found = f;
+                                break;
+                            }
+                            ordinal--;
                         }
-                        ordinal--;
                     }
                 }
             }
@@ -598,11 +694,11 @@ internal sealed class Reconciler
     {
         var fiber = c._fiber!;
         // 单一元素根快路径（95%+ 的组件）：渲染前后顶层仍是同一个 Element 引用时完全跳过两次 CollectHosts 与列表租借
-        if (fiber.Children is { Count: 1 } ch0 && ch0[0].Element is { } beforeSingle)
+        if (fiber.ChildrenStore.Value is Fiber ch0 && ch0.Element is { } beforeSingle)
         {
             Render(c, firstMount: false);
             if (c._fiber is null) return;
-            if (c._fiber.Children is { Count: 1 } ch1 && ReferenceEquals(ch1[0].Element, beforeSingle))
+            if (c._fiber.ChildrenStore.Value is Fiber ch1 && ReferenceEquals(ch1.Element, beforeSingle))
                 return;
             SyncHost(HostOf(c._fiber));
             return;
@@ -650,8 +746,17 @@ internal sealed class Reconciler
         while (stack.Count > 0)
         {
             var (f, next) = stack.Pop();
-            var children = f.Children;
-            if (children is not null && next < children.Count)
+            if (f.ChildrenStore.Value is Fiber singleChild)
+            {
+                if (next == 0)
+                {
+                    stack.Push((f, 1));
+                    BeginUnmount(singleChild);
+                    stack.Push((singleChild, 0));
+                    continue;
+                }
+            }
+            else if (f.ChildrenStore.Value is List<Fiber> children && next < children.Count)
             {
                 stack.Push((f, next + 1));
                 var child = children[next];
@@ -699,9 +804,14 @@ internal sealed class Reconciler
         while (stack.Count > 0)
         {
             var f = stack.Pop();
-            var children = f.Children;
-            if (children is not null)
+            if (f.ChildrenStore.Value is Fiber singleChild)
+            {
+                stack.Push(singleChild);
+            }
+            else if (f.ChildrenStore.Value is List<Fiber> children)
+            {
                 for (int i = children.Count - 1; i >= 0; i--) stack.Push(children[i]);
+            }
             switch (f.Kind)
             {
                 case FiberKind.Element:
@@ -739,8 +849,13 @@ internal sealed class Reconciler
     /// <summary>收集实例的顶层宿主元素（组件与片段展开）。</summary>
     public static void CollectHosts(Fiber f, List<Element> into)
     {
-        var children = f.Children;
-        if (children is null) return;
+        if (f.ChildrenStore.Value is Fiber singleChild)
+        {
+            if (singleChild.Kind == FiberKind.Element || singleChild.Kind == FiberKind.Text) into.Add(singleChild.Element!);
+            else if (singleChild.Kind != FiberKind.Portal) CollectHosts(singleChild, into);
+            return;
+        }
+        if (f.ChildrenStore.Value is not List<Fiber> children) return;
         for (int i = 0; i < children.Count; i++)
         {
             var c = children[i];
@@ -821,8 +936,17 @@ internal sealed class Reconciler
                 host.NoteInsertedChildrenDirty();
                 if (attached0 && _root.HasTreeObservers)
                 {
-                    for (int i = n0 - 1; i >= 0; i--)
-                        _root.NotifyChildInserted(host, list0[i]);
+                    var pipe = _root.Pipeline as RenderPipeline;
+                    pipe?.BeginStructureBatch(host);
+                    try
+                    {
+                        for (int i = n0 - 1; i >= 0; i--)
+                            _root.NotifyChildInserted(host, list0[i]);
+                    }
+                    finally
+                    {
+                        pipe?.EndStructureBatch();
+                    }
                 }
                 return;
             }
@@ -915,47 +1039,56 @@ internal sealed class Reconciler
                     host.ReplaceChildren(list);
                     host.MarkDirty(ElementDirtyFlags.Style | ElementDirtyFlags.Layout | ElementDirtyFlags.Children);
 
-                    if (removed is not null)
+                    var pipe = attached ? _root.Pipeline as RenderPipeline : null;
+                    pipe?.BeginStructureBatch(host);
+                    try
                     {
-                        for (int i = 0; i < removed.Count; i++)
+                        if (removed is not null)
                         {
-                            var r = removed[i];
-                            if (attached) _root.OnSubtreeRemoved(host, r);
-                            Element.SetRootRecursive(r, null);
-                            if (attached) _root.NotifyChildRemoved(host, r);
-                        }
-                    }
-                    if (anyInserted)
-                    {
-                        for (int i = 0; i < n; i++)
-                        {
-                            if (kinds[i] != 1) continue;
-                            var e = desired[i];
-                            if (attached) Element.SetRootRecursive(e, _root);
-                            e.MarkInsertedDirtyLocal();
-                        }
-                        host.NoteInsertedChildrenDirty();
-                    }
-                    if (attached && (anyMoved || anyInserted) && _root.HasTreeObservers)
-                    {
-                        // 通知顺序让增量维护子节点顺序的观察者（DevTools 的元素树镜像）每一步都能定位：
-                        // 先从后往前报告移动，before 取其后第一个不是新插入的兄弟（此时它们都已在最终位置）；
-                        // 再从后往前报告插入，此时其后的兄弟全部已报告且位于最终位置。总计 O(子节点数)。
-                        if (anyMoved)
-                        {
-                            Element? settled = null;
-                            for (int i = n - 1; i >= 0; i--)
+                            for (int i = 0; i < removed.Count; i++)
                             {
-                                if (kinds[i] == 1) continue;
-                                if (kinds[i] == 2) _root.NotifyChildMoved(host, desired[i], settled);
-                                settled = desired[i];
+                                var r = removed[i];
+                                if (attached) _root.OnSubtreeRemoved(host, r);
+                                Element.SetRootRecursive(r, null);
+                                if (attached) _root.NotifyChildRemoved(host, r);
                             }
                         }
                         if (anyInserted)
                         {
-                            for (int i = n - 1; i >= 0; i--)
-                                if (kinds[i] == 1) _root.NotifyChildInserted(host, desired[i]);
+                            for (int i = 0; i < n; i++)
+                            {
+                                if (kinds[i] != 1) continue;
+                                var e = desired[i];
+                                if (attached) Element.SetRootRecursive(e, _root);
+                                e.MarkInsertedDirtyLocal();
+                            }
+                            host.NoteInsertedChildrenDirty();
                         }
+                        if (attached && (anyMoved || anyInserted) && _root.HasTreeObservers)
+                        {
+                            // 通知顺序让增量维护子节点顺序的观察者（DevTools 的元素树镜像）每一步都能定位：
+                            // 先从后往前报告移动，before 取其后第一个不是新插入的兄弟（此时它们都已在最终位置）；
+                            // 再从后往前报告插入，此时其后的兄弟全部已报告且位于最终位置。总计 O(子节点数)。
+                            if (anyMoved)
+                            {
+                                Element? settled = null;
+                                for (int i = n - 1; i >= 0; i--)
+                                {
+                                    if (kinds[i] == 1) continue;
+                                    if (kinds[i] == 2) _root.NotifyChildMoved(host, desired[i], settled);
+                                    settled = desired[i];
+                                }
+                            }
+                            if (anyInserted)
+                            {
+                                for (int i = n - 1; i >= 0; i--)
+                                    if (kinds[i] == 1) _root.NotifyChildInserted(host, desired[i]);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        pipe?.EndStructureBatch();
                     }
                 }
                 finally

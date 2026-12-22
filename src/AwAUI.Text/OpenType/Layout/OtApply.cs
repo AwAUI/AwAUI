@@ -13,8 +13,8 @@ internal sealed class OtApplyContext
     public const int MaxNesting = 8;
     public const int MaxContextLength = 64;
 
-    readonly GlyphBuffer _buffer;
-    readonly GdefTable? _gdef;
+    GlyphBuffer _buffer;
+    GdefTable? _gdef;
     LayoutTable _table = null!;
     bool _isGpos;
     public uint LookupMask;
@@ -28,6 +28,28 @@ internal sealed class OtApplyContext
     {
         _buffer = buffer;
         _gdef = gdef;
+    }
+
+    public void Reset(GlyphBuffer buffer, GdefTable? gdef)
+    {
+        _buffer = buffer;
+        _gdef = gdef;
+        _table = null!;
+        _isGpos = false;
+        LookupMask = 0;
+        LookupProps = 0;
+        AutoZwj = false;
+        AutoZwnj = false;
+        _nestingLeft = MaxNesting;
+        _lastBase = -1;
+        _lastBaseUntil = 0;
+    }
+
+    public void ClearRefs()
+    {
+        _buffer = null!;
+        _gdef = null;
+        _table = null!;
     }
 
     /// <summary>查找应用中途遇到数据错误后恢复缓冲的一致状态（未处理的输入原样保留）。</summary>
@@ -779,8 +801,12 @@ internal sealed class OtApplyContext
 
     static int ValueSize(int format) => PopCount(format & 0xFF) * 2;
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     static int PopCount(int v)
     {
+#if NET8_0_OR_GREATER
+        return System.Numerics.BitOperations.PopCount((uint)v);
+#else
         int n = 0;
         while (v != 0)
         {
@@ -788,6 +814,7 @@ internal sealed class OtApplyContext
             n++;
         }
         return n;
+#endif
     }
 
     /// <summary>水平文本的 ValueRecord：设备表被忽略，YAdvance 不作用于水平排版。</summary>

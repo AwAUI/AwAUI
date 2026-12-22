@@ -11,37 +11,64 @@ namespace AwAUI.UI;
 
 public sealed partial class RenderPipeline
 {
-    /// <summary>命中测试表的一项：按绘制顺序记录，越靠后越在上层。</summary>
-    internal readonly struct HitEntry
+    /// <summary>命中测试表去重的祖先裁剪上下文（<see cref="HitEntry.ClipIndex"/> 索引）。</summary>
+    internal readonly struct HitClip
     {
-        public HitEntry(Element element, in RoundRect shape, Rect clip, in RoundRect clipShape, bool pointerEventsNone, HitSpace? space, byte scrollbarAxis = 0)
+        public HitClip(Rect clip, in RoundRect clipShape)
         {
-            Element = element;
-            Shape = shape;
             Clip = clip;
             ClipShape = clipShape;
-            PointerEventsNone = pointerEventsNone;
+        }
+
+        public readonly Rect Clip;
+        public readonly RoundRect ClipShape;
+    }
+
+    /// <summary>命中测试表去重的非直角圆角半径（<see cref="HitEntry.RadiiIndex"/> 索引，0 表示直角矩形）。</summary>
+    internal readonly struct HitRadii
+    {
+        public HitRadii(Size topLeft, Size topRight, Size bottomRight, Size bottomLeft)
+        {
+            TopLeft = topLeft;
+            TopRight = topRight;
+            BottomRight = bottomRight;
+            BottomLeft = bottomLeft;
+        }
+
+        public readonly Size TopLeft, TopRight, BottomRight, BottomLeft;
+
+        public bool Equals(in HitRadii other) =>
+            TopLeft.Equals(other.TopLeft) && TopRight.Equals(other.TopRight)
+            && BottomRight.Equals(other.BottomRight) && BottomLeft.Equals(other.BottomLeft);
+    }
+
+    /// <summary>命中测试表的一项：按绘制顺序记录，越靠后越在上层。紧凑 48B 布局（原 136B），裁剪与圆角按帧去重索引。</summary>
+    internal readonly struct HitEntry
+    {
+        public HitEntry(Element element, Rect shapeRect, int clipIndex, int radiiIndex, bool pointerEventsNone, HitSpace? space, byte scrollbarAxis = 0)
+        {
+            Element = element;
             Space = space;
-            ScrollbarAxis = scrollbarAxis;
+            ShapeRect = shapeRect;
+            ClipIndex = clipIndex;
+            RadiiIndex = radiiIndex;
+            _flags = (byte)((pointerEventsNone ? 1 : 0) | (scrollbarAxis << 1));
         }
 
         /// <summary>表项所在的坐标空间（变换 / clip-path 的上下文之内）；null 为根空间。形状与裁剪都在这个空间中。</summary>
-        public HitSpace? Space { get; }
+        public readonly HitSpace? Space;
 
-        /// <summary>滚动条命中项：1 横向、2 纵向；0 为元素本身。命中滚动条时 <see cref="HitTestCore"/> 仍返回滚动容器。</summary>
-        public byte ScrollbarAxis { get; }
+        public readonly Element Element;
+        public readonly Rect ShapeRect;
+        public readonly int ClipIndex;
+        public readonly int RadiiIndex;
+        readonly byte _flags;
 
         /// <summary><c>pointer-events: none</c>：常规命中测试跳过它，DevTools 的拾取（忽略 pointer-events）仍可选中。</summary>
-        public bool PointerEventsNone { get; }
+        public bool PointerEventsNone => (_flags & 1) != 0;
 
-        public Element Element { get; }
-        public RoundRect Shape { get; }
-
-        /// <summary>全部祖先裁剪的轴对齐交集。</summary>
-        public Rect Clip { get; }
-
-        /// <summary>最内层的圆角裁剪（没有时为空）；外层圆角裁剪只按矩形近似。</summary>
-        public RoundRect ClipShape { get; }
+        /// <summary>滚动条命中项：1 横向、2 纵向；0 为元素本身。命中滚动条时 <see cref="HitTestCore"/> 仍返回滚动容器。</summary>
+        public byte ScrollbarAxis => (byte)(_flags >> 1);
     }
 
     /// <summary>
@@ -54,7 +81,54 @@ public sealed partial class RenderPipeline
     const int MaxEscapeSteps = 4_000_000;
 
     readonly List<HitEntry> _hits = new();
+    readonly List<HitClip> _hitClips = new();
+    readonly List<HitRadii> _hitRadii = new();
     int _next3DContextId;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    int CurrentHitClipIndex()
+    {
+        int n = _hitClips.Count;
+        if (n > 0)
+        {
+            var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitClips);
+            ref readonly var last = ref span[n - 1];
+            if (last.Clip.Equals(_hitClip) && last.ClipShape.Equals(_hitClipShape)) return n - 1;
+            int min = Math.Max(0, n - 4);
+            for (int i = n - 2; i >= min; i--)
+            {
+                ref readonly var c = ref span[i];
+                if (c.Clip.Equals(_hitClip) && c.ClipShape.Equals(_hitClipShape)) return i;
+            }
+        }
+        _hitClips.Add(new HitClip(_hitClip, in _hitClipShape));
+        return n;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    int InternHitRadii(in RoundRect shape)
+    {
+        if (shape.IsRect) return 0;
+        var r = new HitRadii(shape.TopLeft, shape.TopRight, shape.BottomRight, shape.BottomLeft);
+        int n = _hitRadii.Count;
+        if (n > 0)
+        {
+            var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitRadii);
+            int min = Math.Max(0, n - 8);
+            for (int i = n - 1; i >= min; i--)
+                if (span[i].Equals(in r)) return i + 1;
+        }
+        _hitRadii.Add(r);
+        return n + 1;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    void AddHit(Element element, in RoundRect shape, bool pointerEventsNone, byte scrollbarAxis = 0) =>
+        _hits.Add(new HitEntry(element, shape.Rect, CurrentHitClipIndex(), InternHitRadii(in shape), pointerEventsNone, _hitSpace, scrollbarAxis));
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    void AddRectHit(Element element, Rect rect, bool pointerEventsNone, byte scrollbarAxis = 0) =>
+        _hits.Add(new HitEntry(element, rect, CurrentHitClipIndex(), 0, pointerEventsNone, _hitSpace, scrollbarAxis));
     bool _has3DHits;
     readonly List<HitMonotonicRange> _hitMonotonicRanges = new();
     readonly List<HitMonotonicRun> _hitRuns = new();
@@ -143,10 +217,13 @@ public sealed partial class RenderPipeline
         /// </summary>
         public void Set(DisplayList forList, HitEntry[]? entries, Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial,
             Point origin = default, bool hasInnerClip = false, bool isComplete = false,
-            HitMonotonicRange[]? monotonicRanges = null, HitMonotonicRun[]? monotonicRuns = null)
+            HitMonotonicRange[]? monotonicRanges = null, HitMonotonicRun[]? monotonicRuns = null,
+            HitClip[]? localClips = null, HitRadii[]? localRadii = null)
         {
             ForList = forList;
             Entries = entries;
+            LocalClips = localClips;
+            LocalRadii = localRadii;
             StartClip = startClip;
             StartClipShape = startClipShape;
             NestedUnits = nestedUnits;
@@ -162,6 +239,8 @@ public sealed partial class RenderPipeline
         public void DropEntries()
         {
             Entries = null;
+            LocalClips = null;
+            LocalRadii = null;
             MonotonicRanges = null;
             MonotonicRuns = null;
         }
@@ -171,6 +250,8 @@ public sealed partial class RenderPipeline
 
         /// <summary>命中表条目的快照；null 表示尚未物化（第一次复用时填充）。</summary>
         public HitEntry[]? Entries { get; private set; }
+        public HitClip[]? LocalClips { get; private set; }
+        public HitRadii[]? LocalRadii { get; private set; }
         public HitMonotonicRange[]? MonotonicRanges { get; private set; }
         public HitMonotonicRun[]? MonotonicRuns { get; private set; }
         public Rect StartClip { get; private set; }
@@ -371,6 +452,8 @@ public sealed partial class RenderPipeline
         }
         _dc = dc;
         _hits.Clear();
+        _hitClips.Clear();
+        _hitRadii.Clear();
         _next3DContextId = 0;
         _has3DHits = false;
         _hitMonotonicRanges.Clear();
@@ -1496,11 +1579,19 @@ public sealed partial class RenderPipeline
     bool HitsAreReusable(RenderBox b, int hitStart, int hitEnd, Rect startClip, RoundRect startClipShape)
     {
         if (b.ClipEscape || _escapeEverywhere) return false;
+        var hits = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hits);
+        var clips = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitClips);
+        int lastClipIdx = -1;
         for (int i = hitStart; i < hitEnd; i++)
         {
-            var h = _hits[i];
+            ref readonly var h = ref hits[i];
             if (h.Space is not null) return false;
-            if (!h.Clip.IsEmpty && !ContainsRect(startClip, h.Clip)) return false;
+            if (h.ClipIndex != lastClipIdx)
+            {
+                lastClipIdx = h.ClipIndex;
+                ref readonly var hc = ref clips[lastClipIdx];
+                if (!hc.Clip.IsEmpty && !ContainsRect(startClip, hc.Clip)) return false;
+            }
         }
         return true;
     }
@@ -1528,18 +1619,94 @@ public sealed partial class RenderPipeline
         int hitEnd = _hits.Count;
         if (!startSpaceNull || sideEffectStart != _paintSideEffectSerial || backdropStart != _backdrops.Count
             || !HitsAreReusable(b, hitStart, hitEnd, startClip, startClipShape)) return;
+
+        var hits = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hits);
+        var clips = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitClips);
+        var radii = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitRadii);
         bool hasInnerClip = false;
+        int checkedClipIdx = -1;
         for (int i = hitStart; i < hitEnd; i++)
         {
-            var h = _hits[i];
-            if (h.ScrollbarAxis != 0 || !h.Clip.Equals(startClip) || !h.ClipShape.Equals(startClipShape))
+            ref readonly var h = ref hits[i];
+            if (h.ScrollbarAxis != 0) { hasInnerClip = true; break; }
+            if (h.ClipIndex != checkedClipIdx)
             {
-                hasInnerClip = true;
-                break;
+                checkedClipIdx = h.ClipIndex;
+                ref readonly var hc = ref clips[checkedClipIdx];
+                if (!hc.Clip.Equals(startClip) || !hc.ClipShape.Equals(startClipShape))
+                {
+                    hasInnerClip = true;
+                    break;
+                }
             }
         }
-        var entries = new HitEntry[hitEnd - hitStart];
-        _hits.CopyTo(hitStart, entries, 0, entries.Length);
+
+        int count = hitEnd - hitStart;
+        var entries = new HitEntry[count];
+        List<HitClip>? localClipList = null;
+        List<int>? localClipSrcIdx = null;
+        List<HitRadii>? localRadiiList = null;
+        List<int>? localRadiiSrcIdx = null;
+        int lastSrcClip = -1, lastDstClip = 0;
+        int lastSrcRadii = 0, lastDstRadii = 0;
+
+        for (int i = 0; i < count; i++)
+        {
+            ref readonly var h = ref hits[hitStart + i];
+            int localClipIdx = 0;
+            if (hasInnerClip)
+            {
+                if (h.ClipIndex == lastSrcClip)
+                {
+                    localClipIdx = lastDstClip;
+                }
+                else
+                {
+                    localClipList ??= new List<HitClip>(4);
+                    localClipSrcIdx ??= new List<int>(4);
+                    int found = -1;
+                    for (int c = 0; c < localClipSrcIdx.Count; c++)
+                        if (localClipSrcIdx[c] == h.ClipIndex) { found = c; break; }
+                    if (found < 0)
+                    {
+                        found = localClipList.Count;
+                        localClipList.Add(clips[h.ClipIndex]);
+                        localClipSrcIdx.Add(h.ClipIndex);
+                    }
+                    lastSrcClip = h.ClipIndex;
+                    lastDstClip = found;
+                    localClipIdx = found;
+                }
+            }
+
+            int localRadiiIdx = 0;
+            if (h.RadiiIndex != 0)
+            {
+                if (h.RadiiIndex == lastSrcRadii)
+                {
+                    localRadiiIdx = lastDstRadii;
+                }
+                else
+                {
+                    localRadiiList ??= new List<HitRadii>(4);
+                    localRadiiSrcIdx ??= new List<int>(4);
+                    int found = -1;
+                    for (int r = 0; r < localRadiiSrcIdx.Count; r++)
+                        if (localRadiiSrcIdx[r] == h.RadiiIndex) { found = r + 1; break; }
+                    if (found < 0)
+                    {
+                        localRadiiList.Add(radii[h.RadiiIndex - 1]);
+                        localRadiiSrcIdx.Add(h.RadiiIndex);
+                        found = localRadiiList.Count;
+                    }
+                    lastSrcRadii = h.RadiiIndex;
+                    lastDstRadii = found;
+                    localRadiiIdx = found;
+                }
+            }
+
+            entries[i] = new HitEntry(h.Element, h.ShapeRect, localClipIdx, localRadiiIdx, h.PointerEventsNone, h.Space, h.ScrollbarAxis);
+        }
 
         HitMonotonicRange[]? cachedRanges = null;
         HitMonotonicRun[]? cachedRuns = null;
@@ -1571,7 +1738,24 @@ public sealed partial class RenderPipeline
         // 条目是本次遍历按当前层叠结构产生的：元数据以本次为准，下次即可直接重放。
         bool isComplete = ContainsRect(_cull, b.Ink);
         cache.Set(cache.ForList, entries, startClip, startClipShape, _recordedUnits + _reusedUnits - unitsStart, _layeringSerial,
-            new Point(b.Border.X, b.Border.Y), hasInnerClip, isComplete, cachedRanges, cachedRuns);
+            new Point(b.Border.X, b.Border.Y), hasInnerClip, isComplete, cachedRanges, cachedRuns,
+            localClipList?.ToArray(), localRadiiList?.ToArray());
+    }
+
+    int AppendHitClips(HitClip[] localClips)
+    {
+        int baseIdx = _hitClips.Count;
+        System.Runtime.InteropServices.CollectionsMarshal.SetCount(_hitClips, baseIdx + localClips.Length);
+        localClips.AsSpan().CopyTo(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitClips).Slice(baseIdx));
+        return baseIdx;
+    }
+
+    int AppendHitRadii(HitRadii[] localRadii)
+    {
+        int baseIdx = _hitRadii.Count;
+        System.Runtime.InteropServices.CollectionsMarshal.SetCount(_hitRadii, baseIdx + localRadii.Length);
+        localRadii.AsSpan().CopyTo(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitRadii).Slice(baseIdx));
+        return baseIdx;
     }
 
     /// <summary>
@@ -1596,7 +1780,7 @@ public sealed partial class RenderPipeline
         {
             for (int i = 0; i < replay.Length; i++)
             {
-                var h = replay[i];
+                ref readonly var h = ref replay[i];
                 if (h.ScrollbarAxis == 0 && ReferenceEquals(h.Element, sc.Element))
                 {
                     _shiftCandidateHitIndex = _hits.Count + i;
@@ -1637,19 +1821,29 @@ public sealed partial class RenderPipeline
                 }
             }
         }
+        int clipBase = cache.LocalClips is { } lc ? AppendHitClips(lc) : CurrentHitClipIndex();
+        int radiiBase = cache.LocalRadii is { } lr ? AppendHitRadii(lr) : 0;
+        bool hasLocalClips = cache.LocalClips is not null;
         int oldCount = _hits.Count;
         System.Runtime.InteropServices.CollectionsMarshal.SetCount(_hits, oldCount + replay.Length);
         var dstSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hits).Slice(oldCount);
         if (!moved)
         {
-            replay.AsSpan().CopyTo(dstSpan);
+            for (int i = 0; i < replay.Length; i++)
+            {
+                ref readonly var h = ref replay[i];
+                int ci = hasLocalClips ? clipBase + h.ClipIndex : clipBase;
+                int ri = h.RadiiIndex == 0 ? 0 : radiiBase + h.RadiiIndex;
+                dstSpan[i] = new HitEntry(h.Element, h.ShapeRect, ci, ri, h.PointerEventsNone, h.Space, h.ScrollbarAxis);
+            }
         }
         else
         {
             for (int i = 0; i < replay.Length; i++)
             {
                 ref readonly var h = ref replay[i];
-                dstSpan[i] = new HitEntry(h.Element, h.Shape.Offset(dx, dy), _hitClip, _hitClipShape, h.PointerEventsNone, null, 0);
+                int ri = h.RadiiIndex == 0 ? 0 : radiiBase + h.RadiiIndex;
+                dstSpan[i] = new HitEntry(h.Element, h.ShapeRect.Offset(dx, dy), clipBase, ri, h.PointerEventsNone, null, 0);
             }
         }
         _reusedUnits += cache.NestedUnits;
@@ -2249,7 +2443,7 @@ public sealed partial class RenderPipeline
                 }
             }
         }
-        _hits.Add(new HitEntry(ctx.Element, outer, _hitClip, _hitClipShape, s.PointerEvents == CssPointerEvents.None, _hitSpace));
+        AddHit(ctx.Element, in outer, s.PointerEvents == CssPointerEvents.None);
         if (_shiftCandidateHitIndex < 0 && _shiftCandidate is { } sc && ReferenceEquals(ctx.Element, sc.Element))
         {
             _shiftCandidateHitIndex = _hits.Count - 1;
@@ -2617,7 +2811,7 @@ public sealed partial class RenderPipeline
                 var border = b.Border;
                 if (!bgColor.IsTransparent && (border.Width > 0 || border.Height > 0))
                     fastDc.FillRect(border, bgColor);
-                _hits.Add(new HitEntry(b.Element, new RoundRect(border, 0), _hitClip, _hitClipShape, s.PointerEvents == CssPointerEvents.None, _hitSpace));
+                AddRectHit(b.Element, border, s.PointerEvents == CssPointerEvents.None);
                 if (_shiftCandidateHitIndex < 0 && _shiftCandidate is { } sc && ReferenceEquals(b.Element, sc.Element))
                 {
                     _shiftCandidateHitIndex = _hits.Count - 1;
@@ -2666,7 +2860,7 @@ public sealed partial class RenderPipeline
         {
             var shape = isRoot ? new RoundRect(new Rect(0, 0, _viewport.Width, _viewport.Height), 0)
                 : (hasCachedOuter ? cachedOuter : BoxPainter.OuterShape(s, b.Border));
-            _hits.Add(new HitEntry(b.Element, shape, _hitClip, _hitClipShape, s.PointerEvents == CssPointerEvents.None, _hitSpace));
+            AddHit(b.Element, in shape, s.PointerEvents == CssPointerEvents.None);
             // 纯滚动快路径：记下滚动容器的绘制位置，绘制结束后据此检查它之上有没有别的内容
             if (_shiftCandidateHitIndex < 0 && _shiftCandidate is { } sc && ReferenceEquals(b.Element, sc.Element))
             {
@@ -3328,17 +3522,18 @@ public sealed partial class RenderPipeline
         LastHitTestChecks = 0;
         if (MonotonicCullingEnabled && _hitMonotonicRanges.Count > 0)
             return HitTestSpan(0, _hits.Count, _hitMonotonicRanges.Count - 1, p, ignorePointerEvents);
-        for (int i = _hits.Count - 1; i >= 0; i--)
+        var hits = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hits);
+        for (int i = hits.Length - 1; i >= 0; i--)
         {
             LastHitTestChecks++;
-            var h = _hits[i];
+            ref readonly var h = ref hits[i];
             if (h.PointerEventsNone && !ignorePointerEvents) continue;
-            if (!HitsEntry(h, p)) continue;
+            if (!HitsEntry(in h, p)) continue;
             if (!h.Element.IsAttached || !ReferenceEquals(h.Element.Root, _root)) continue;
             if (_has3DHits && h.Space is { Context3DId: > 0 })
                 return ResolveHit3D(i, p, ignorePointerEvents);
             // 行内格式化：命中段落时细化到字符下方的行内元素（RenderPipeline.Inline.cs）
-            return _inlineFormatting ? RefineInlineHit(h, p) : h.Element;
+            return _inlineFormatting ? RefineInlineHit(in h, p) : h.Element;
         }
         return null;
     }
@@ -3348,16 +3543,17 @@ public sealed partial class RenderPipeline
     /// </summary>
     Element ResolveHit3D(int hitIndex, Point p, bool ignorePointerEvents)
     {
-        var best = _hits[hitIndex];
+        var hits = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hits);
+        var best = hits[hitIndex];
         int ctxId = best.Space!.Context3DId;
         float bestZ = GetHitZForContext(best.Space!, ctxId);
         for (int j = hitIndex - 1; j >= 0; j--)
         {
-            var h = _hits[j];
+            ref readonly var h = ref hits[j];
             if (h.Space is not { } sp || !BelongsTo3DContext(sp, ctxId)) break;
             LastHitTestChecks++;
             if (h.PointerEventsNone && !ignorePointerEvents) continue;
-            if (!HitsEntry(h, p)) continue;
+            if (!HitsEntry(in h, p)) continue;
             if (!h.Element.IsAttached || !ReferenceEquals(h.Element.Root, _root)) continue;
             float z = GetHitZForContext(sp, ctxId);
             if (z > bestZ + 1e-4f)
@@ -3366,7 +3562,7 @@ public sealed partial class RenderPipeline
                 best = h;
             }
         }
-        return _inlineFormatting ? RefineInlineHit(best, p) : best.Element;
+        return _inlineFormatting ? RefineInlineHit(in best, p) : best.Element;
     }
 
     static bool BelongsTo3DContext(HitSpace space, int ctxId)
@@ -3427,14 +3623,15 @@ public sealed partial class RenderPipeline
                             continue;
                         }
                     }
+                    var hitsSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hits);
                     for (int j = run.HitEnd - 1; j >= run.HitStart; j--)
                     {
                         LastHitTestChecks++;
-                        var h = _hits[j];
+                        ref readonly var h = ref hitsSpan[j];
                         if (h.PointerEventsNone && !ignorePointerEvents) continue;
-                        if (!HitsEntry(h, p)) continue;
+                        if (!HitsEntry(in h, p)) continue;
                         if (!h.Element.IsAttached || !ReferenceEquals(h.Element.Root, _root)) continue;
-                        return _inlineFormatting ? RefineInlineHit(h, p) : h.Element;
+                        return _inlineFormatting ? RefineInlineHit(in h, p) : h.Element;
                     }
                 }
 
@@ -3444,15 +3641,15 @@ public sealed partial class RenderPipeline
             }
 
             LastHitTestChecks++;
-            var entry = _hits[i];
+            ref readonly var entry = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hits)[i];
             if ((!entry.PointerEventsNone || ignorePointerEvents)
-                && HitsEntry(entry, p)
+                && HitsEntry(in entry, p)
                 && entry.Element.IsAttached
                 && ReferenceEquals(entry.Element.Root, _root))
             {
                 if (_has3DHits && entry.Space is { Context3DId: > 0 })
                     return ResolveHit3D(i, p, ignorePointerEvents);
-                return _inlineFormatting ? RefineInlineHit(entry, p) : entry.Element;
+                return _inlineFormatting ? RefineInlineHit(in entry, p) : entry.Element;
             }
             i--;
         }
@@ -3473,17 +3670,27 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>
-    /// 点（根空间）是否命中表项：先经表项所在空间链的逆变换与各层裁剪（含 clip-path），再在表项空间中检查裁剪与形状。
+    /// 点（根空间）是否命中表项：先经表项所在空间链的逆变换与各层裁剪（含 clip-path），再在表项空间中检查形状与裁剪。
     /// 调用前 <see cref="_hitQuery"/> 要为本次查询递增（空间按它缓存变换后的点）。
     /// </summary>
     bool HitsEntry(in HitEntry h, Point p)
     {
         var local = p;
         if (h.Space is { } space && !PassesSpaces(space, p, out local)) return false;
-        if (!h.Clip.Contains(local)) return false;
-        if (!h.ClipShape.IsRect && !Contains(h.ClipShape, local)) return false;
-        return Contains(h.Shape, local);
+        if (!h.ShapeRect.Contains(local)) return false;
+        ref readonly var clip = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitClips)[h.ClipIndex];
+        if (!clip.Clip.Contains(local)) return false;
+        if (!clip.ClipShape.IsRect && !Contains(clip.ClipShape, local)) return false;
+        if (h.RadiiIndex == 0) return true;
+        ref readonly var r = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitRadii)[h.RadiiIndex - 1];
+        return ContainsRadii(h.ShapeRect, in r, local);
     }
+
+    static bool ContainsRadii(Rect r, in HitRadii rr, Point p) =>
+        InCorner(p, r.Left + rr.TopLeft.Width, r.Top + rr.TopLeft.Height, rr.TopLeft, -1, -1)
+        && InCorner(p, r.Right - rr.TopRight.Width, r.Top + rr.TopRight.Height, rr.TopRight, 1, -1)
+        && InCorner(p, r.Right - rr.BottomRight.Width, r.Bottom - rr.BottomRight.Height, rr.BottomRight, 1, 1)
+        && InCorner(p, r.Left + rr.BottomLeft.Width, r.Bottom - rr.BottomLeft.Height, rr.BottomLeft, -1, 1);
 
     /// <summary>点是否在圆角矩形内（角上按椭圆判断）。</summary>
     static bool Contains(in RoundRect rr, Point p)

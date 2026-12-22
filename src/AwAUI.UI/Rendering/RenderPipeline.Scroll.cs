@@ -707,20 +707,23 @@ public sealed partial class RenderPipeline
         over.Clear();
         if (_shiftCandidateHitIndex < 0) return false;
         float scale = _scale;
-        for (int i = _shiftCandidateHitIndex + 1; i < _hits.Count; i++)
+        var hits = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hits);
+        var clips = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitClips);
+        for (int i = _shiftCandidateHitIndex + 1; i < hits.Length; i++)
         {
-            var h = _hits[i];
+            ref readonly var h = ref hits[i];
             if (IsInSubtree(h.Element, container)) continue;
             // 变换 / clip-path 上下文里的命中项坐标不在根空间：保守退回
             if (h.Space is not null) return false;
             // 完全透明且无任何自绘像素的空容器（如 pointer-events-none 的浮层宿主）不绘制像素；
             // 其有绘制内容的后代各自有独立的命中项，仍会在本循环中被检查。
-            if (IsVisuallyEmptyContainer(h)) continue;
-            if (!DevRect(h.Shape.Rect.Intersect(h.Clip), scale).Intersect(regionPx).IsEmpty) return false;
+            if (IsVisuallyEmptyContainer(in h)) continue;
+            var clip = clips[h.ClipIndex].Clip;
+            if (!DevRect(h.ShapeRect.Intersect(clip), scale).Intersect(regionPx).IsEmpty) return false;
             // 滚动条只画在轨道之内；祖先（之后的条目只可能是它的滚动条之类）不按整个祖先的墨迹算
             if (h.ScrollbarAxis != 0 || h.Element.Render is not { HasBox: true } hb || IsInSubtree(container, h.Element)) continue;
             // 元素的墨迹（含后代、阴影、轮廓、字形溢出，见 OwnInk），只算祖先裁剪之内画得出来的部分
-            var ink = DevRect(hb.Ink.Intersect(h.Clip), scale).Intersect(regionPx);
+            var ink = DevRect(hb.Ink.Intersect(clip), scale).Intersect(regionPx);
             if (ink.IsEmpty) continue;
             if (!AddPaintedOver(over, ink)) return false;
         }
@@ -758,16 +761,19 @@ public sealed partial class RenderPipeline
             if (!abg.IsTransparent) return false;
         }
         float scale = _scale;
+        var hits = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hits);
+        var clips = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitClips);
         for (int i = _shiftCandidateHitIndex - 1; i >= 0; i--)
         {
-            var h = _hits[i];
+            ref readonly var h = ref hits[i];
             if (bgAncestor is not null && ReferenceEquals(h.Element, bgAncestor) && h.ScrollbarAxis == 0) break;
             if (IsInSubtree(container, h.Element)) continue;
             if (h.Space is not null) return false;
-            if (IsVisuallyEmptyContainer(h)) continue;
-            if (!DevRect(h.Shape.Rect.Intersect(h.Clip), scale).Intersect(regionPx).IsEmpty) return false;
+            if (IsVisuallyEmptyContainer(in h)) continue;
+            var clip = clips[h.ClipIndex].Clip;
+            if (!DevRect(h.ShapeRect.Intersect(clip), scale).Intersect(regionPx).IsEmpty) return false;
             if (h.ScrollbarAxis != 0 || h.Element.Render is not { HasBox: true } hb) continue;
-            if (!DevRect(hb.Ink.Intersect(h.Clip), scale).Intersect(regionPx).IsEmpty) return false;
+            if (!DevRect(hb.Ink.Intersect(clip), scale).Intersect(regionPx).IsEmpty) return false;
         }
         return true;
     }
@@ -1062,8 +1068,8 @@ public sealed partial class RenderPipeline
             }
             if (rounded) dc.Restore();
         }
-        if (!g.TrackY.IsEmpty) _hits.Add(new HitEntry(e, new RoundRect(g.TrackY, 0), _hitClip, _hitClipShape, false, _hitSpace, 2));
-        if (!g.TrackX.IsEmpty) _hits.Add(new HitEntry(e, new RoundRect(g.TrackX, 0), _hitClip, _hitClipShape, false, _hitSpace, 1));
+        if (!g.TrackY.IsEmpty) AddRectHit(e, g.TrackY, false, 2);
+        if (!g.TrackX.IsEmpty) AddRectHit(e, g.TrackX, false, 1);
     }
 
     static void PaintClassicThumb(DrawingContext dc, ScrollController c, Rect thumb, int part, float thickness)
@@ -1114,11 +1120,12 @@ public sealed partial class RenderPipeline
     internal ScrollbarHit HitTestScrollbar(Point p)
     {
         _hitQuery++;
-        for (int i = _hits.Count - 1; i >= 0; i--)
+        var hits = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hits);
+        for (int i = hits.Length - 1; i >= 0; i--)
         {
-            var h = _hits[i];
+            ref readonly var h = ref hits[i];
             if (h.PointerEventsNone) continue;
-            if (!HitsEntry(h, p)) continue;
+            if (!HitsEntry(in h, p)) continue;
             if (!h.Element.IsAttached || !ReferenceEquals(h.Element.Root, _root)) continue;
             if (h.ScrollbarAxis == 0 || h.Element._scroll is not { } c) return default;
             return new ScrollbarHit(c, h.ScrollbarAxis - 1, ScrollbarGeometryFor(h.Element));

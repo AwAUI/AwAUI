@@ -1420,7 +1420,13 @@ public sealed partial class LayoutEngine
                 int g1 = g0;
                 while (g1 < spanning && (columns ? items[order[g1]].C1 - items[order[g1]].C0 : items[order[g1]].R1 - items[order[g1]].R0) == span) g1++;
                 // 先求出本组全部贡献（会递归布局子节点），再分配：分配阶段使用引擎的共享临时状态，不能被递归调用打断
-                for (int q = g0; q < g1; q++) PrecomputeContributions(ref items[order[q]], columns);
+                for (int q = g0; q < g1; q++)
+                {
+                    ref var it = ref items[order[q]];
+                    int a = columns ? it.C0 : it.R0, b = columns ? it.C1 : it.R1;
+                    int mask = DemandMask(t, a, b, constraint, flexMode: false, maxPhase: 5);
+                    if (mask != 0) PrecomputeContributions(ref it, columns, mask);
+                }
                 for (int phase = 1; phase <= 5; phase++)
                 {
                     DistributeRuns(t, items, order, g0, g1, columns, phase, constraint, false, gap);
@@ -1445,8 +1451,10 @@ public sealed partial class LayoutEngine
             {
                 ref var it = ref items[i];
                 if (!it.CrossesFlex) continue;
-                PrecomputeContributions(ref it, columns);
-                keys[k] = ((long)(columns ? it.C0 : it.R0) << 32) | (uint)(columns ? it.C1 : it.R1);
+                int a = columns ? it.C0 : it.R0, b = columns ? it.C1 : it.R1;
+                int mask = DemandMask(t, a, b, constraint, flexMode: true, maxPhase: 3);
+                if (mask != 0) PrecomputeContributions(ref it, columns, mask);
+                keys[k] = ((long)a << 32) | (uint)b;
                 flexOrder[k++] = i;
             }
             keys.Sort(flexOrder);
@@ -1592,11 +1600,57 @@ public sealed partial class LayoutEngine
         if (t.Limit < t.Base) t.Limit = t.Base;
     }
 
-    void PrecomputeContributions(ref GItem it, bool columns)
+    /// <summary>
+    /// 求出区间 [a, b) 在指定分配阶段中实际会被 <see cref="DistributeRuns"/> / <see cref="PhaseContribution"/> 消费的贡献种类掩码
+    /// （bit 0 = MinC，bit 1 = MaxC，bit 2 = Minimum），跳过对任何轨道都无影响的固有尺寸递归测量（例如 minmax(0, 1fr) 下的全部 3 遍）。
+    /// </summary>
+    static int DemandMask(GTrack[] t, int a, int b, byte constraint, bool flexMode, int maxPhase)
     {
-        Contribution(ref it, columns, 0);
-        Contribution(ref it, columns, 1);
-        Contribution(ref it, columns, 2);
+        int mask = 0;
+        bool hasLimit = false, limitChecked = false;
+        for (int phase = 1; phase <= maxPhase; phase++)
+        {
+            bool any = false;
+            for (int k = a; k < b; k++)
+                if (Affected(ref t[k], phase, constraint, flexMode)) { any = true; break; }
+            if (!any) continue;
+            switch (phase)
+            {
+                case 1:
+                    if (constraint != CDef)
+                    {
+                        mask |= 1;
+                        if (!limitChecked) { hasLimit = !float.IsPositiveInfinity(LimitSum(t, a, b)); limitChecked = true; }
+                        if (hasLimit) mask |= 4;
+                    }
+                    else mask |= 4;
+                    break;
+                case 2:
+                case 4:
+                    mask |= 1;
+                    break;
+                case 3:
+                    mask |= 2;
+                    if (constraint == CMax)
+                    {
+                        if (!limitChecked) { hasLimit = !float.IsPositiveInfinity(LimitSum(t, a, b)); limitChecked = true; }
+                        if (hasLimit) mask |= 4;
+                    }
+                    break;
+                default:
+                    mask |= 2;
+                    break;
+            }
+            if (mask == 7) return 7;
+        }
+        return mask;
+    }
+
+    void PrecomputeContributions(ref GItem it, bool columns, int mask)
+    {
+        if ((mask & 1) != 0) Contribution(ref it, columns, 0);
+        if ((mask & 2) != 0) Contribution(ref it, columns, 1);
+        if ((mask & 4) != 0) Contribution(ref it, columns, 2);
     }
 
     /// <summary>

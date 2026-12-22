@@ -84,10 +84,10 @@ public sealed partial class StyleEngine
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static uint ComputeSharingHash(int parentEquivId, ComputedStyle parentStyle, string tag, string? scope, IReadOnlyList<string> classes, int stateKey,
+    static uint ComputeSharingHash(int parentEquivId, ComputedStyle parentStyle, string tag, string? scope, IReadOnlyList<string> classes, bool stableClasses, int stateKey,
         IReadOnlyList<KeyValuePair<string, string>>? attributes, int role, string? ariaLabel, int? tabIndex)
     {
-        uint h = unchecked((uint)parentEquivId * 2654435761u ^ (uint)RuntimeHelpers.GetHashCode(parentStyle));
+        uint h = unchecked((uint)parentEquivId * 2654435761u ^ InheritedParentHash(parentStyle));
         h = unchecked((h ^ (uint)AsciiCase.Comparer.GetHashCode(tag)) * 16777619u ^ (uint)stateKey);
         if (scope is not null)
             h = unchecked((h ^ (uint)StringComparer.Ordinal.GetHashCode(scope)) * 16777619u);
@@ -99,8 +99,11 @@ public sealed partial class StyleEngine
             h = unchecked((h ^ (uint)(tabIndex.Value + 0x55AA)) * 16777619u);
         if (classes is string[] arr)
         {
-            for (int i = 0; i < arr.Length; i++)
-                h = unchecked((h ^ (uint)StringComparer.Ordinal.GetHashCode(arr[i])) * 16777619u);
+            if (stableClasses)
+                h = unchecked((h ^ (uint)RuntimeHelpers.GetHashCode(arr)) * 16777619u);
+            else
+                for (int i = 0; i < arr.Length; i++)
+                    h = unchecked((h ^ (uint)StringComparer.Ordinal.GetHashCode(arr[i])) * 16777619u);
         }
         else
         {
@@ -179,8 +182,16 @@ public sealed partial class StyleEngine
         var classes = element.Classes;
         element.GetStyleSharingExtras(out var attributes, out int role, out var ariaLabel, out var tabIndex);
         int stateKey = (int)element.States | (element.CanBeDisabled ? 0x10000 : 0);
-        uint hash = ComputeSharingHash(parentEquivId, parent, tag, scope, classes, stateKey, attributes, role, ariaLabel, tabIndex);
+        uint hash = ComputeSharingHash(parentEquivId, parent, tag, scope, classes, element.HasStableClasses, stateKey, attributes, role, ariaLabel, tabIndex);
         slot = (int)(hash & (StyleSharingSets - 1)) * StyleSharingWays;
+        _pendingShareTag = tag;
+        _pendingShareScope = scope;
+        _pendingShareClasses = classes;
+        _pendingShareAttributes = attributes;
+        _pendingShareRole = role;
+        _pendingShareAriaLabel = ariaLabel;
+        _pendingShareTabIndex = tabIndex;
+        _pendingShareStateKey = stateKey;
 
         var table = _sharingTable;
         if (table is null) return null;
@@ -190,10 +201,11 @@ public sealed partial class StyleEngine
             ref var e = ref table[slot + i];
             if (e.Result is null) break;
             if (e.ParentEquivId == parentEquivId
-                && ReferenceEquals(e.ParentStyle, parent)
                 && e.StateKey == stateKey
                 && e.Role == role
                 && e.TabIndex == tabIndex
+                && (ReferenceEquals(e.ParentStyle, parent)
+                    || ((e.Result.Flags & ComputedStyleFlags.InheritsNonInherited) == 0 && SameInheritedParent(e.ParentStyle!, parent)))
                 && string.Equals(e.Scope, scope, StringComparison.Ordinal)
                 && string.Equals(e.AriaLabel, ariaLabel, StringComparison.Ordinal)
                 && (ReferenceEquals(e.Tag, tag) || AsciiCase.EqualsIgnoreCase(e.Tag!, tag))
@@ -243,6 +255,12 @@ public sealed partial class StyleEngine
         leaf.IsPlainForStyleSharing && first.States == leaf.States && first.CanBeDisabled == leaf.CanBeDisabled
         && first.Tag == leaf.Tag && SameClasses(first.Classes, leaf.Classes);
 
+    string? _pendingShareTag, _pendingShareScope, _pendingShareAriaLabel;
+    IReadOnlyList<string>? _pendingShareClasses;
+    IReadOnlyList<KeyValuePair<string, string>>? _pendingShareAttributes;
+    int _pendingShareRole, _pendingShareStateKey;
+    int? _pendingShareTabIndex;
+
     void StorePreMatchShare(int slot, int parentEquivId, StyleElement element, ComputedStyle parent, ComputedStyle result,
         CssPropertyId[]? aboveAnim, CssPropertyId[]? aboveTrans)
     {
@@ -250,7 +268,6 @@ public sealed partial class StyleEngine
         var table = _sharingTable ??= new StyleSharingEntry[StyleSharingSets * StyleSharingWays];
         _sharingTableDirty = true;
         int selfEquivId = ++_nextEquivId;
-        element.GetStyleSharingExtras(out var attributes, out int role, out var ariaLabel, out var tabIndex);
         table[slot + 1] = table[slot];
         table[slot] = new StyleSharingEntry
         {
@@ -258,14 +275,14 @@ public sealed partial class StyleEngine
             ParentEquivId = parentEquivId,
             SelfEquivId = selfEquivId,
             ParentStyle = parent,
-            Tag = element.Tag,
-            Scope = element.StyleScope,
-            Classes = element.Classes,
-            Attributes = attributes,
-            Role = role,
-            AriaLabel = ariaLabel,
-            TabIndex = tabIndex,
-            StateKey = (int)element.States | (element.CanBeDisabled ? 0x10000 : 0),
+            Tag = _pendingShareTag,
+            Scope = _pendingShareScope,
+            Classes = _pendingShareClasses,
+            Attributes = _pendingShareAttributes,
+            Role = _pendingShareRole,
+            AriaLabel = _pendingShareAriaLabel,
+            TabIndex = _pendingShareTabIndex,
+            StateKey = _pendingShareStateKey,
             Result = result,
             AboveAnimation = aboveAnim,
             AboveTransition = aboveTrans,

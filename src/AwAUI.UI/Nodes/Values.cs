@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace AwAUI.UI;
@@ -143,34 +144,57 @@ public readonly struct ClassValue : IEquatable<ClassValue>
     static string? Normalize(string? text)
     {
         if (string.IsNullOrEmpty(text)) return null;
-        // 快速路径：已经是规范形式
-        bool clean = !IsWs(text![0]) && !IsWs(text[text.Length - 1]);
+        int len = text!.Length;
+        // 快速路径：已经是规范形式（首尾非空白、内部无连续空白且只有 ASCII 空格）
+        bool clean = !IsWs(text[0]) && !IsWs(text[len - 1]);
         if (clean)
         {
-            for (int i = 0; i < text.Length; i++)
+            for (int i = 1; i < len - 1; i++)
             {
                 char c = text[i];
-                if (IsWs(c) && (c != ' ' || IsWs(text[i + 1]))) { clean = false; break; }
+                if (c > ' ') continue;
+                if (c == ' ')
+                {
+                    if (IsWs(text[i + 1])) { clean = false; break; }
+                }
+                else if (IsWs(c)) { clean = false; break; }
             }
         }
         if (clean) return text;
-        var sb = new StringBuilder(text.Length);
-        bool pendingSpace = false;
-        foreach (char c in text)
+        Span<char> initial = stackalloc char[128];
+        char[]? rented = null;
+        Span<char> buf = len <= initial.Length ? initial : (rented = System.Buffers.ArrayPool<char>.Shared.Rent(len));
+        try
         {
-            if (IsWs(c))
+            int pos = 0;
+            bool pendingSpace = false;
+            for (int i = 0; i < len; i++)
             {
-                pendingSpace = sb.Length > 0;
-                continue;
+                char c = text[i];
+                if (IsWs(c))
+                {
+                    pendingSpace = pos > 0;
+                    continue;
+                }
+                if (pendingSpace)
+                {
+                    buf[pos++] = ' ';
+                    pendingSpace = false;
+                }
+                buf[pos++] = c;
             }
-            if (pendingSpace) sb.Append(' ');
-            pendingSpace = false;
-            sb.Append(c);
+            return pos == 0 ? null : new string(buf.Slice(0, pos));
         }
-        return sb.Length == 0 ? null : sb.ToString();
+        finally
+        {
+            if (rented is not null) System.Buffers.ArrayPool<char>.Shared.Return(rented);
+        }
     }
 
-    static bool IsWs(char c) => c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+    const ulong WsBitMask = (1UL << ' ') | (1UL << '\t') | (1UL << '\n') | (1UL << '\r') | (1UL << '\f');
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static bool IsWs(char c) => c <= ' ' && ((WsBitMask >> c) & 1UL) != 0;
 
     public bool Equals(ClassValue other) => string.Equals(Text, other.Text, StringComparison.Ordinal);
 
@@ -224,6 +248,22 @@ public sealed class AttributeMap : IReadOnlyList<KeyValuePair<string, string>>
     const int IndexThreshold = 16;
     readonly List<KeyValuePair<string, string>> _items = new();
     Dictionary<string, int>? _index;
+    // 属性名指纹的缓存（见 NameFilter）；0 表示尚未计算（非空表的指纹不为 0）
+    ulong _nameFilter;
+
+    /// <summary>
+    /// 表中全部属性名的 64 位指纹（<c>AwAUI.Css.Selectors.StyleElement.AttributeNameBit</c> 的并集），供规则索引跳过不可能命中的属性桶。
+    /// </summary>
+    internal ulong NameFilter
+    {
+        get
+        {
+            ulong f = _nameFilter;
+            if (f != 0 || _items.Count == 0) return f;
+            for (int i = 0; i < _items.Count; i++) f |= AwAUI.Css.Selectors.StyleElement.AttributeNameBit(_items[i].Key);
+            return _nameFilter = f;
+        }
+    }
 
     public AttributeMap() { }
 
@@ -255,6 +295,7 @@ public sealed class AttributeMap : IReadOnlyList<KeyValuePair<string, string>>
                 {
                     _items.RemoveAt(i);
                     _index = null;
+                    _nameFilter = 0;
                 }
             }
             else if (i >= 0)
@@ -265,6 +306,7 @@ public sealed class AttributeMap : IReadOnlyList<KeyValuePair<string, string>>
             {
                 _items.Add(new KeyValuePair<string, string>(name, value));
                 _index?.Add(name, _items.Count - 1);
+                _nameFilter = 0;
             }
         }
     }

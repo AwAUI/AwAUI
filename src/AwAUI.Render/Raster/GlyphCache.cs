@@ -216,34 +216,76 @@ internal sealed class GlyphCache
         internal FaceFastBucket? Prev;
         internal FaceFastBucket? Next;
 
-        // 高编号字形（如 CJK）按需分配有界的二级快表。冲突只退回完整键查找。
-        const int HighSlots = 4096;
+        // 高编号字形（如 CJK）按需分配有界的二级快表：从 256 槽起步，按负载自动倍增至 4096 槽。冲突只退回完整键查找。
+        const int InitialHighSlots = 256;
+        const int MaxHighSlots = 4096;
         GlyphMask?[]? _high;
+        int _highCount;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static int Index(int glyph, int phase) => (glyph + phase * 997) & (HighSlots - 1);
+        static int Index(int glyph, int phase, int mask) => (glyph + phase * 997) & mask;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public GlyphMask? LookupHigh(ushort glyph, int phase)
         {
-            var mask = _high?[Index(glyph, phase)];
+            var slots = _high;
+            if (slots is null) return null;
+            var mask = slots[Index(glyph, phase, slots.Length - 1)];
             return mask is not null && mask.Key.Glyph == glyph && mask.Key.SubpixelX == phase ? mask : null;
         }
 
         public void Store(GlyphMask mask)
         {
             var key = mask.Key;
-            if (key.Glyph < FastGlyphLimit) Masks[(key.Glyph << 2) | key.SubpixelX] = mask;
-            else (_high ??= new GlyphMask?[HighSlots])[Index(key.Glyph, key.SubpixelX)] = mask;
+            if (key.Glyph < FastGlyphLimit)
+            {
+                Masks[(key.Glyph << 2) | key.SubpixelX] = mask;
+                return;
+            }
+            var slots = _high;
+            if (slots is null)
+            {
+                slots = _high = new GlyphMask?[InitialHighSlots];
+            }
+            else if (_highCount * 4 >= slots.Length * 3 && slots.Length < MaxHighSlots)
+            {
+                var grown = new GlyphMask?[slots.Length * 2];
+                int newMask = grown.Length - 1;
+                int count = 0;
+                for (int i = 0; i < slots.Length; i++)
+                {
+                    if (slots[i] is { } existing)
+                    {
+                        int ni = Index(existing.Key.Glyph, existing.Key.SubpixelX, newMask);
+                        if (grown[ni] is null) count++;
+                        grown[ni] = existing;
+                    }
+                }
+                slots = _high = grown;
+                _highCount = count;
+            }
+            int idx = Index(key.Glyph, key.SubpixelX, slots.Length - 1);
+            if (slots[idx] is null) _highCount++;
+            slots[idx] = mask;
         }
 
         public void Forget(GlyphMask mask)
         {
             var key = mask.Key;
-            bool low = key.Glyph < FastGlyphLimit;
-            var slots = low ? Masks : _high;
-            int i = low ? (key.Glyph << 2) | key.SubpixelX : Index(key.Glyph, key.SubpixelX);
-            if (slots is not null && ReferenceEquals(slots[i], mask)) slots[i] = null;
+            if (key.Glyph < FastGlyphLimit)
+            {
+                int i = (key.Glyph << 2) | key.SubpixelX;
+                if (ReferenceEquals(Masks[i], mask)) Masks[i] = null;
+                return;
+            }
+            var slots = _high;
+            if (slots is null) return;
+            int hi = Index(key.Glyph, key.SubpixelX, slots.Length - 1);
+            if (ReferenceEquals(slots[hi], mask))
+            {
+                slots[hi] = null;
+                if (_highCount > 0) _highCount--;
+            }
         }
 
         public FaceFastBucket(in FaceBucketKey key)
@@ -260,7 +302,11 @@ internal sealed class GlyphCache
         internal void Reuse(in FaceBucketKey key)
         {
             Array.Clear(Masks, 0, Masks.Length);
-            _high = null;
+            if (_high is not null)
+            {
+                Array.Clear(_high, 0, _high.Length);
+                _highCount = 0;
+            }
             Face = key.Face;
             Variation = key.Variation;
             SizeBucket = key.SizeBucket;

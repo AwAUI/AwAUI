@@ -133,6 +133,9 @@ public sealed class PropertyDeclarationBlock
 
     /// <summary>解析声明列表。无效值报告 <see cref="CssDiagnosticCodes.InvalidValue"/>，不支持的属性报告 <see cref="CssDiagnosticCodes.UnsupportedProperty"/>。</summary>
     public static PropertyDeclarationBlock Parse(IReadOnlyList<CssDeclaration> declarations, List<CssDiagnostic>? diagnostics = null)
+        => ParseCore(declarations, diagnostics, releaseParsedTokens: false);
+
+    internal static PropertyDeclarationBlock ParseCore(IReadOnlyList<CssDeclaration> declarations, List<CssDiagnostic>? diagnostics, bool releaseParsedTokens)
     {
         if (declarations is null) throw new ArgumentNullException(nameof(declarations));
         if (declarations.Count == 0) return Empty;
@@ -147,11 +150,13 @@ public sealed class PropertyDeclarationBlock
             if (d.IsCustomProperty)
             {
                 // 自定义属性的值只有恰好是一个全局关键字时才是关键字；其余原样保留
-                CssValue custom = d.Value.Count == 1 && d.Value[0] is CssToken { Type: CssTokenType.Ident } k
+                var dVal = d.Value;
+                CssValue custom = dVal.Count == 1 && dVal[0] is CssToken { Type: CssTokenType.Ident } k
                                   && CssWideKeywordValue.TryParse(k.Value, out var wide)
                     ? CssWideKeywordValue.Of(wide)
-                    : new CustomPropertyValue(d.Value, PropertyParsers.ContainsReferences(d.Value, 0));
+                    : new CustomPropertyValue(dVal, PropertyParsers.ContainsReferences(dVal, 0));
                 target.Add(new ParsedDeclaration(default, d.Name, custom, d));
+                if (releaseParsedTokens && d.ValueText.IndexOf("attr(", StringComparison.OrdinalIgnoreCase) < 0) d.ReleaseTokens();
                 continue;
             }
             scratch.Clear();
@@ -162,6 +167,7 @@ public sealed class PropertyDeclarationBlock
                 continue;
             }
             foreach (var pv in scratch) target.Add(new ParsedDeclaration(pv.Id, null, pv.Value, d));
+            if (releaseParsedTokens && d.ValueText.IndexOf("attr(", StringComparison.OrdinalIgnoreCase) < 0) d.ReleaseTokens();
         }
         return new PropertyDeclarationBlock(normal?.ToArray() ?? NoDeclarations, important?.ToArray() ?? NoDeclarations,
             rejected?.ToArray() ?? Array.Empty<RejectedDeclaration>());

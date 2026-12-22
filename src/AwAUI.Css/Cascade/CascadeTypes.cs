@@ -38,8 +38,33 @@ public sealed class CascadeStyleSheet
 
     internal readonly List<CssDiagnostic> _diagnostics = new();
 
-    /// <summary>每条规则的声明只解析一次（按规则对象缓存）。</summary>
-    internal readonly Dictionary<CssRule, PropertyDeclarationBlock> Blocks = new();
+    /// <summary>仅当规则解析产生诊断时按表保存声明块；无诊断的规则直接缓存在规则对象上跨引擎共享。</summary>
+    Dictionary<CssRule, PropertyDeclarationBlock>? _blocks;
+
+    internal readonly struct BlockLookup
+    {
+        readonly CascadeStyleSheet _sheet;
+        public BlockLookup(CascadeStyleSheet sheet) => _sheet = sheet;
+        public PropertyDeclarationBlock this[CssRule rule] => _sheet.TryGetBlock(rule, out var b) ? b : throw new KeyNotFoundException();
+    }
+
+    internal BlockLookup Blocks => new(this);
+
+    internal bool TryGetBlock(CssRule rule, out PropertyDeclarationBlock block)
+    {
+        var cached = rule switch
+        {
+            CssStyleRule s => s.CachedBlock,
+            CssNestedDeclarationsRule n => n.CachedBlock,
+            _ => null,
+        };
+        if (cached is not null) { block = cached; return true; }
+        if (_blocks is not null && _blocks.TryGetValue(rule, out block!)) return true;
+        block = null!;
+        return false;
+    }
+
+    internal void SetBlock(CssRule rule, PropertyDeclarationBlock block) => (_blocks ??= new())[rule] = block;
 
     internal bool Parsed;
     internal int CompiledStart;
@@ -206,8 +231,11 @@ internal sealed class CompiledRule
     public CascadeStyleSheet Sheet { get; private set; }
 
     // 冻结索引持有最初的选择器。只有逐条验证结构后才能更换声明与调试来源。
-    internal void Rebind(CascadeStyleSheet sheet, CssRule source) =>
-        (Sheet, Source, Block) = (sheet, source, sheet.Blocks[source]);
+    internal void Rebind(CascadeStyleSheet sheet, CssRule source)
+    {
+        sheet.TryGetBlock(source, out var block);
+        (Sheet, Source, Block) = (sheet, source, block);
+    }
     public LayerNode Layer { get; }
     public MediaGate? Media { get; }
     public CascadeOrigin Origin => Sheet.Origin;
@@ -220,6 +248,12 @@ internal sealed class CompiledRule
 
     /// <summary>全局出现顺序（跨样式表）。</summary>
     public int Order;
+
+    // 解析期的暂存（见 StyleEngine.CollectBlocks）：戳等于引擎当前的收集代号时，本规则在这次收集中已建过块，
+    // 块在缓冲中从 MatchBlock 起连续 MatchBlockCount 个（普通、!important）。
+    internal long MatchStamp;
+    internal int MatchBlock;
+    internal byte MatchBlockCount;
 }
 
 /// <summary><c>@container</c> 条件（可嵌套），按元素求值。</summary>

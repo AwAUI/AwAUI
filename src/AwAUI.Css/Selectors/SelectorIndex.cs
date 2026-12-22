@@ -91,8 +91,28 @@ public sealed class SelectorIndex<T>
         public readonly List<Entry> Any = new();
         /// <summary>要求属性等于某个值的选择器。键按大小写不敏感比较（选择器可带 i 标志），精确比较由匹配器完成。</summary>
         public readonly Dictionary<string, List<Entry>> Values = new(AsciiCase.Comparer);
+        /// <summary>属性名在 <see cref="StyleElement.AttributeNameFilter"/> 中的位：元素的指纹不含它时整个桶跳过。</summary>
+        public readonly ulong NameBit;
+        public Entry[]? FrozenAny;
+        public FrozenDictionary<string, Entry[]>? FrozenValues;
 
-        public AttributeBucket(string name) => Name = name;
+        public AttributeBucket(string name)
+        {
+            Name = name;
+            NameBit = StyleElement.AttributeNameBit(name);
+        }
+
+        public void Freeze()
+        {
+            FrozenAny = Any.Count > 0 ? Any.ToArray() : Array.Empty<Entry>();
+            FrozenValues = Values.Count > 0 ? Buckets.FreezeMap(Values, AsciiCase.Comparer) : null;
+        }
+
+        public void Unfreeze()
+        {
+            FrozenAny = null;
+            FrozenValues = null;
+        }
     }
 
     static readonly Comparison<Entry> ByOrderComparison = (a, b) => a.Order.CompareTo(b.Order);
@@ -111,6 +131,7 @@ public sealed class SelectorIndex<T>
         /// <summary><paramref name="values"/> 为 null 时按「属性存在」索引，否则在每个值下各登记一次（同一元素只有一个值，不会重复命中）。</summary>
         public void AddAttribute(string name, List<string>? values, Entry entry, bool isSharingBreaker)
         {
+            if (_frozen) Unfreeze();
             if (isSharingBreaker) _universalBreaker = true;
             AttributeBucket? bucket = null;
             foreach (var b in Attributes)
@@ -129,23 +150,98 @@ public sealed class SelectorIndex<T>
         FrozenSet<string>? _frozenParentClassBreakers;
         bool _universalBreaker;
 
+        // 按 class 数组实例缓存合并后的候选（见 StyleElement.HasStableClasses）：同一份多 class 文本的元素共用一个数组实例，
+        // 每个元素只需一次按引用的查找，不再逐个 class 查字典。256 组 × 2 路组相联消除生日悖论冲突；单 class 直接查冻结字典，不分配缓存表。
+        const int ClassCacheSets = 256;
+        const int ClassCacheSize = ClassCacheSets * 2;
+        struct ClassCacheSlot
+        {
+            public string[]? Key;
+            public Entry[]? Candidates;
+        }
+        ClassCacheSlot[]? _classCache;
+        ClassCacheSlot[]? _parentClassCache;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Entry[] CachedCandidates(ref ClassCacheSlot[]? cache, FrozenDictionary<string, Entry[]> map, string[] classes)
+        {
+            var table = cache ??= new ClassCacheSlot[ClassCacheSize];
+            int baseIdx = (RuntimeHelpers.GetHashCode(classes) & (ClassCacheSets - 1)) << 1;
+            ref var s0 = ref table[baseIdx];
+            if (ReferenceEquals(s0.Key, classes)) return s0.Candidates!;
+            ref var s1 = ref table[baseIdx + 1];
+            if (ReferenceEquals(s1.Key, classes)) return s1.Candidates!;
+            return BuildCandidates(ref s0, ref s1, map, classes);
+        }
+
+        static Entry[] BuildCandidates(ref ClassCacheSlot s0, ref ClassCacheSlot s1, FrozenDictionary<string, Entry[]> map, string[] classes)
+        {
+            Entry[]? single = null;
+            int buckets = 0;
+            int total = 0;
+            for (int i = 0; i < classes.Length; i++)
+            {
+                // 稳定的 class 数组约定无重复；这里仍然查重，保证同一个桶不会合并两次
+                if (!map.TryGetValue(classes[i], out var bucket) || bucket.Length == 0 || (i > 0 && IsDuplicateSpan(classes, i))) continue;
+                single = bucket;
+                buckets++;
+                total += bucket.Length;
+            }
+            Entry[] result;
+            if (buckets == 0) result = Array.Empty<Entry>();
+            else if (buckets == 1) result = single!;
+            else
+            {
+                result = new Entry[total];
+                int pos = 0;
+                for (int i = 0; i < classes.Length; i++)
+                {
+                    if (!map.TryGetValue(classes[i], out var bucket) || bucket.Length == 0 || (i > 0 && IsDuplicateSpan(classes, i))) continue;
+                    Array.Copy(bucket, 0, result, pos, bucket.Length);
+                    pos += bucket.Length;
+                }
+            }
+            s1 = s0;
+            s0.Key = classes;
+            s0.Candidates = result;
+            return result;
+        }
+
+        const int BreakerCacheSize = 128;
+        struct BreakerCacheSlot
+        {
+            public string[]? Key;
+            public bool Hit;
+        }
+        BreakerCacheSlot[]? _classBreakerCache;
+        BreakerCacheSlot[]? _parentClassBreakerCache;
+
         FrozenDictionary<string, Entry[]>? _frozenIds;
         FrozenDictionary<string, Entry[]>? _frozenClasses;
         FrozenDictionary<string, Entry[]>? _frozenTags;
         FrozenDictionary<string, Entry[]>? _frozenParts;
         FrozenDictionary<string, Entry[]>? _frozenParentClasses;
         Entry[]? _frozenUniversal;
+        AttributeBucket[]? _frozenAttributes;
+        ulong _allAttributeBits;
         bool _frozen;
+
+        void Unfreeze()
+        {
+            _frozen = false;
+            _frozenIds = _frozenClasses = _frozenTags = _frozenParts = _frozenParentClasses = null;
+            _frozenUniversal = null;
+            _frozenAttributes = null;
+            _allAttributeBits = 0;
+            foreach (var b in Attributes) b.Unfreeze();
+            _frozenClassBreakers = _frozenTagBreakers = _frozenParentClassBreakers = null;
+            _classCache = _parentClassCache = null;
+            _classBreakerCache = _parentClassBreakerCache = null;
+        }
 
         public void Add(BucketKind kind, string? key, Entry entry, bool isSharingBreaker)
         {
-            if (_frozen)
-            {
-                _frozen = false;
-                _frozenIds = _frozenClasses = _frozenTags = _frozenParts = _frozenParentClasses = null;
-                _frozenUniversal = null;
-                _frozenClassBreakers = _frozenTagBreakers = _frozenParentClassBreakers = null;
-            }
+            if (_frozen) Unfreeze();
             switch (kind)
             {
                 case BucketKind.Id: AddTo(Ids, key!, entry); break;
@@ -178,6 +274,23 @@ public sealed class SelectorIndex<T>
             _frozenParts = Parts.Count > 0 ? FreezeMap(Parts, StringComparer.Ordinal) : null;
             _frozenParentClasses = ParentClasses.Count > 0 ? FreezeMap(ParentClasses, StringComparer.Ordinal) : null;
             _frozenUniversal = Universal.Count > 0 ? Universal.ToArray() : Array.Empty<Entry>();
+            if (Attributes.Count > 0)
+            {
+                var attrs = Attributes.ToArray();
+                ulong mask = 0;
+                for (int i = 0; i < attrs.Length; i++)
+                {
+                    attrs[i].Freeze();
+                    mask |= attrs[i].NameBit;
+                }
+                _frozenAttributes = attrs;
+                _allAttributeBits = mask;
+            }
+            else
+            {
+                _frozenAttributes = null;
+                _allAttributeBits = 0;
+            }
             _frozenClassBreakers = _classBreakers is { Count: > 0 } cb ? cb.ToFrozenSet(StringComparer.Ordinal) : null;
             _frozenTagBreakers = _tagBreakers is { Count: > 0 } tb ? tb.ToFrozenSet(AsciiCase.Comparer) : null;
             _frozenParentClassBreakers = _parentClassBreakers is { Count: > 0 } pcb ? pcb.ToFrozenSet(StringComparer.Ordinal) : null;
@@ -191,14 +304,35 @@ public sealed class SelectorIndex<T>
             if (_frozen)
             {
                 if (_frozenTagBreakers is not null && _frozenTagBreakers.Contains(element.Tag)) return false;
-                if (_frozenClassBreakers is not null && HasAnyBreaker(_frozenClassBreakers, element.Classes)) return false;
-                if (_frozenParentClassBreakers is not null && element.Parent is { } parent && HasAnyBreaker(_frozenParentClassBreakers, parent.Classes)) return false;
+                if (_frozenClassBreakers is not null && HasAnyBreakerCached(_frozenClassBreakers, element, ref _classBreakerCache)) return false;
+                if (_frozenParentClassBreakers is not null && element.Parent is { } parent && HasAnyBreakerCached(_frozenParentClassBreakers, parent, ref _parentClassBreakerCache)) return false;
                 return true;
             }
             if (_tagBreakers is not null && _tagBreakers.Contains(element.Tag)) return false;
             if (_classBreakers is not null && HasAnyBreaker(_classBreakers, element.Classes)) return false;
             if (_parentClassBreakers is not null && element.Parent is { } parent2 && HasAnyBreaker(_parentClassBreakers, parent2.Classes)) return false;
             return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool HasAnyBreakerCached(FrozenSet<string> breakers, StyleElement element, ref BreakerCacheSlot[]? cache)
+        {
+            var classes = element.Classes;
+            if (classes is string[] arr && element.HasStableClasses)
+            {
+                if (arr.Length == 0) return false;
+                if (arr.Length == 1) return breakers.Contains(arr[0]);
+                var table = cache ??= new BreakerCacheSlot[BreakerCacheSize];
+                ref var slot = ref table[RuntimeHelpers.GetHashCode(arr) & (BreakerCacheSize - 1)];
+                if (ReferenceEquals(slot.Key, arr)) return slot.Hit;
+                bool hit = false;
+                for (int i = 0; i < arr.Length; i++)
+                    if (breakers.Contains(arr[i])) { hit = true; break; }
+                slot.Key = arr;
+                slot.Hit = hit;
+                return hit;
+            }
+            return HasAnyBreaker(breakers, classes);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -231,7 +365,7 @@ public sealed class SelectorIndex<T>
             return false;
         }
 
-        static FrozenDictionary<string, Entry[]> FreezeMap(Dictionary<string, List<Entry>> map, IEqualityComparer<string> comparer)
+        internal static FrozenDictionary<string, Entry[]> FreezeMap(Dictionary<string, List<Entry>> map, IEqualityComparer<string> comparer)
         {
             var pairs = new KeyValuePair<string, Entry[]>[map.Count];
             int i = 0;
@@ -360,6 +494,20 @@ public sealed class SelectorIndex<T>
                                 MatchSpan(byClass, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                     }
+                    else if (classes is string[] stableArr && element.HasStableClasses)
+                    {
+                        if (stableArr.Length == 1)
+                        {
+                            if (_frozenClasses.TryGetValue(stableArr[0], out var byClass))
+                                MatchSpan(byClass, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        }
+                        else if (stableArr.Length > 1)
+                        {
+                            var merged = CachedCandidates(ref _classCache, _frozenClasses, stableArr);
+                            if (merged.Length != 0)
+                                MatchSpan(merged, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        }
+                    }
                     else if (classes is string[] clsArr)
                     {
                         ReadOnlySpan<string> span = clsArr;
@@ -396,7 +544,21 @@ public sealed class SelectorIndex<T>
                 if (_frozenParentClasses is not null && element.Parent is { } parentEl)
                 {
                     var pClasses = parentEl.Classes;
-                    if (pClasses is string[] pArr)
+                    if (pClasses is string[] pStable && parentEl.HasStableClasses)
+                    {
+                        if (pStable.Length == 1)
+                        {
+                            if (_frozenParentClasses.TryGetValue(pStable[0], out var byParent))
+                                MatchSpan(byParent, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        }
+                        else if (pStable.Length > 1)
+                        {
+                            var byParent = CachedCandidates(ref _parentClassCache, _frozenParentClasses, pStable);
+                            if (byParent.Length != 0)
+                                MatchSpan(byParent, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        }
+                    }
+                    else if (pClasses is string[] pArr)
                     {
                         ReadOnlySpan<string> span = pArr;
                         for (int i = 0; i < span.Length; i++)
@@ -467,8 +629,26 @@ public sealed class SelectorIndex<T>
             ref HasMatchCache? hasCache, AncestorBloomFilter? ancestorBloom, ref TFilter filter, ref bool evaluatedHas)
             where TFilter : struct, IEntryFilter<T>
         {
+            // 元素的属性名指纹（无假阴性）：不含该桶属性名的位时不必查询属性
+            ulong names = element.AttributeNameFilter;
+            if (_frozenAttributes is { } frozen)
+            {
+                if ((names & _allAttributeBits) == 0) return;
+                for (int i = 0; i < frozen.Length; i++)
+                {
+                    var b = frozen[i];
+                    if ((names & b.NameBit) == 0) continue;
+                    if (element.GetAttribute(b.Name) is not { } value) continue;
+                    if (b.FrozenAny!.Length > 0)
+                        MatchSpan(b.FrozenAny, element, states, pseudoElement, isRoot, false, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                    if (b.FrozenValues is not null && b.FrozenValues.TryGetValue(value, out var byValue))
+                        MatchSpan(byValue, element, states, pseudoElement, isRoot, false, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                }
+                return;
+            }
             foreach (var b in CollectionsMarshal.AsSpan(Attributes))
             {
+                if ((names & b.NameBit) == 0) continue;
                 if (element.GetAttribute(b.Name) is not { } value) continue;
                 if (b.Any.Count > 0)
                     MatchSpan(CollectionsMarshal.AsSpan(b.Any), element, states, pseudoElement, isRoot, false, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
@@ -485,11 +665,12 @@ public sealed class SelectorIndex<T>
             for (int i = 0; i < entries.Length; i++)
             {
                 var e = entries[i];
-                if (!filter.Accept(e.Value)) continue;
+                // 先做只读索引项自身的检查，过滤器（解引用规则）放在其后
                 if ((states & e.RequiredStates) != e.RequiredStates) continue;
                 if (e.TargetPseudo != pseudoElement) continue;
                 if (e.RequiresRoot && !isRoot) continue;
                 if (e.RequiresNonClassAttr && isPlain) continue;
+                if (!filter.Accept(e.Value)) continue;
                 if (e.ExactBucketMatch)
                 {
                     result.Add(e);
@@ -975,6 +1156,15 @@ public sealed class SelectorIndex<T>
         (TargetsPseudoElement(pseudoElement) ? _pseudo : _normal).CollectMatches(element, result, pseudoElement, ref hasCache, ancestorBloom, ref filter, out evaluatedHas);
         SortByOrder(result, start);
     }
+
+    /// <summary>
+    /// 与 <see cref="CollectMatches{TFilter}(StyleElement, List{Entry}, PseudoElementKind, HasMatchCache?, AncestorBloomFilter?, ref TFilter, out bool)"/> 相同，
+    /// 但不按出现顺序排序（结果按桶的遍历顺序）：调用方自行按优先级排序时省去一次排序。
+    /// </summary>
+    internal void CollectMatchesUnordered<TFilter>(StyleElement element, List<Entry> result, PseudoElementKind pseudoElement, HasMatchCache? hasCache,
+        AncestorBloomFilter? ancestorBloom, ref TFilter filter, out bool evaluatedHas)
+        where TFilter : struct, IEntryFilter<T>
+        => (TargetsPseudoElement(pseudoElement) ? _pseudo : _normal).CollectMatches(element, result, pseudoElement, ref hasCache, ancestorBloom, ref filter, out evaluatedHas);
 
     static bool IsDuplicate(IReadOnlyList<string> list, int index)
     {

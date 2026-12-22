@@ -1049,7 +1049,11 @@ public sealed class UIRoot
             if ((updatedTypes is null || IsUpdatedComponentType(type, updatedTypes)) && refreshed.Add(type))
                 RefreshComponentStyles(c);
         }
-        if (fiber.Children is { } children)
+        if (fiber.ChildrenStore.Value is Fiber singleChild)
+        {
+            RefreshComponentStylesRecursive(singleChild, updatedTypes, refreshed);
+        }
+        else if (fiber.ChildrenStore.Value is List<Fiber> children)
         {
             for (int i = 0; i < children.Count; i++)
                 RefreshComponentStylesRecursive(children[i], updatedTypes, refreshed);
@@ -1074,7 +1078,11 @@ public sealed class UIRoot
                 ScheduleRebuild(c);
             }
         }
-        if (fiber.Children is { } children)
+        if (fiber.ChildrenStore.Value is Fiber singleChild)
+        {
+            InvalidateComponentsRecursive(singleChild, updatedTypes);
+        }
+        else if (fiber.ChildrenStore.Value is List<Fiber> children)
         {
             for (int i = 0; i < children.Count; i++)
                 InvalidateComponentsRecursive(children[i], updatedTypes);

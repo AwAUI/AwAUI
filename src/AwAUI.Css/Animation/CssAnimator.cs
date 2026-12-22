@@ -55,6 +55,53 @@ public sealed class CssAnimator
     /// <summary>没有时间来源（宿主没有时钟）：过渡不运行，有限的动画立即结束，无限的动画停在 0 时刻。</summary>
     public bool Instant { get; set; }
 
+    static bool HasDeclaredAnimationName(ComputedStyle style)
+    {
+        if (ReferenceEquals(style.AnimationGroup, ComputedStyle.Initial.AnimationGroup)) return false;
+        var names = style.AnimationName;
+        for (int i = 0; i < names.Count; i++)
+            if (names[i].Length > 0) return true;
+        return false;
+    }
+
+    const int PropertyGroupCount = 12;
+
+    static uint DiffGroupMask(ComputedStyle a, ComputedStyle b)
+    {
+        if (ReferenceEquals(a, b)) return 0;
+        uint mask = 0;
+        if (!ReferenceEquals(a.BoxGroup, b.BoxGroup)) mask |= 1u << (int)CssPropertyGroup.Box;
+        if (!ReferenceEquals(a.PositionGroup, b.PositionGroup)) mask |= 1u << (int)CssPropertyGroup.Position;
+        if (!ReferenceEquals(a.FlexGroup, b.FlexGroup)) mask |= 1u << (int)CssPropertyGroup.Flex;
+        if (!ReferenceEquals(a.BorderGroup, b.BorderGroup)) mask |= 1u << (int)CssPropertyGroup.Border;
+        if (!ReferenceEquals(a.BackgroundGroup, b.BackgroundGroup)) mask |= 1u << (int)CssPropertyGroup.Background;
+        if (!ReferenceEquals(a.EffectsGroup, b.EffectsGroup)) mask |= 1u << (int)CssPropertyGroup.Effects;
+        if (!ReferenceEquals(a.TransformGroup, b.TransformGroup)) mask |= 1u << (int)CssPropertyGroup.Transform;
+        if (!ReferenceEquals(a.AnimationGroup, b.AnimationGroup)) mask |= 1u << (int)CssPropertyGroup.Animation;
+        if (!ReferenceEquals(a.BehaviorGroup, b.BehaviorGroup)) mask |= 1u << (int)CssPropertyGroup.Behavior;
+        if (!ReferenceEquals(a.FontGroup, b.FontGroup)) mask |= 1u << (int)CssPropertyGroup.Font;
+        if (!ReferenceEquals(a.TextGroup, b.TextGroup)) mask |= 1u << (int)CssPropertyGroup.Text;
+        if (!ReferenceEquals(a.InteractionGroup, b.InteractionGroup)) mask |= 1u << (int)CssPropertyGroup.Interaction;
+        return mask;
+    }
+
+    static readonly CssPropertyId[][] s_animatableByGroup = BuildAnimatableByGroup();
+
+    static CssPropertyId[][] BuildAnimatableByGroup()
+    {
+        var lists = new List<CssPropertyId>[PropertyGroupCount];
+        for (int g = 0; g < PropertyGroupCount; g++) lists[g] = new List<CssPropertyId>();
+        for (int id = 0; id < CssProperties.LonghandCount; id++)
+        {
+            var prop = CssProperties.Get((CssPropertyId)id);
+            if (prop.Animatable != CssAnimatable.No && prop.Group is { } grp)
+                lists[(int)grp].Add((CssPropertyId)id);
+        }
+        var result = new CssPropertyId[PropertyGroupCount][];
+        for (int g = 0; g < PropertyGroupCount; g++) result[g] = lists[g].ToArray();
+        return result;
+    }
+
     /// <summary>样式中是否声明了会运行的动画或过渡（没有时宿主不必为元素保存状态）。</summary>
     public static bool HasAnimationDeclarations(ComputedStyle style)
     {
@@ -125,6 +172,37 @@ public sealed class CssAnimator
         bool declared = HasAnimationDeclarations(baseStyle);
         if (state is null && !declared) return baseStyle;
         bool rendered = parentRendered && baseStyle.Display != CssDisplay.None;
+
+        // 常见无状态纯过渡快路径：没有运行中的动画/过渡、没有声明 animation-name，且不会触发新过渡时，
+        // 直接返回 baseStyle，避免为每个带 transition 声明的元素反复分配并丢弃 CssAnimationState。
+        if (state is null && !HasDeclaredAnimationName(baseStyle))
+        {
+            if (!parentRendered) return baseStyle;
+            bool newly = previousStyle is null || previousStyle.Display == CssDisplay.None;
+            if (!rendered)
+            {
+                if (newly || Instant || !AllowsDiscreteDisplay(baseStyle)) return baseStyle;
+            }
+            else if (Instant)
+            {
+                return baseStyle;
+            }
+            else if (newly)
+            {
+                if (!_engine.HasStartingStyle(element, pseudoElement)) return baseStyle;
+            }
+            else if (ReferenceEquals(previousStyle, baseStyle))
+            {
+                return baseStyle;
+            }
+            else
+            {
+                var fastPlan = PlanFor(baseStyle.TransitionProperty);
+                if ((DiffGroupMask(previousStyle!, baseStyle) & fastPlan.GroupMask) == 0
+                    && (fastPlan.Custom.Count == 0 || ReferenceEquals(previousStyle!.CustomProperties, baseStyle.CustomProperties)))
+                    return baseStyle;
+            }
+        }
 
         var st = state ?? new CssAnimationState();
 
@@ -954,12 +1032,15 @@ public sealed class CssAnimator
     {
         public readonly int[] Index = new int[CssProperties.LonghandCount];
         public readonly Dictionary<string, int> Custom = new(StringComparer.Ordinal);
-        public readonly List<CssPropertyId> Listed = new();
-        public bool All;
+        public readonly CssPropertyId[] Listed;
+        public readonly byte[] ListedGroups;
+        public readonly uint GroupMask;
+        public readonly bool All;
 
         public TransitionPlan(CssList<string> names)
         {
             for (int i = 0; i < Index.Length; i++) Index[i] = -1;
+            bool all = false;
             for (int i = 0; i < names.Count; i++)
             {
                 var n = names[i];
@@ -970,7 +1051,7 @@ public sealed class CssAnimator
                 }
                 if (string.Equals(n, "all", StringComparison.OrdinalIgnoreCase))
                 {
-                    All = true;
+                    all = true;
                     for (int id = 0; id < Index.Length; id++)
                         if (CssProperties.Get((CssPropertyId)id).Animatable != CssAnimatable.No) Index[id] = i;
                     continue;
@@ -983,8 +1064,38 @@ public sealed class CssAnimator
                 }
                 else if (prop.Animatable != CssAnimatable.No) Index[(int)prop.Id] = i;
             }
+            All = all;
+            int count = 0;
+            uint groupMask = 0;
             for (int id = 0; id < Index.Length; id++)
-                if (Index[id] >= 0) Listed.Add((CssPropertyId)id);
+            {
+                if (Index[id] >= 0)
+                {
+                    count++;
+                    if (CssProperties.Get((CssPropertyId)id).Group is { } grp) groupMask |= 1u << (int)grp;
+                }
+            }
+            GroupMask = groupMask;
+            if (all || count == 0)
+            {
+                Listed = Array.Empty<CssPropertyId>();
+                ListedGroups = Array.Empty<byte>();
+            }
+            else
+            {
+                var listed = new CssPropertyId[count];
+                var groups = new byte[count];
+                int p = 0;
+                for (int id = 0; id < Index.Length; id++)
+                {
+                    if (Index[id] < 0) continue;
+                    listed[p] = (CssPropertyId)id;
+                    groups[p] = (byte)CssProperties.Get((CssPropertyId)id).Group!.Value;
+                    p++;
+                }
+                Listed = listed;
+                ListedGroups = groups;
+            }
         }
     }
 
@@ -1013,23 +1124,81 @@ public sealed class CssAnimator
         }
         if (plan is null) return;
 
+        bool noRunning = st.Transitions.Count == 0;
+        if (noRunning && (before is null || ReferenceEquals(before, after))) return;
+        uint diffMask = before is null ? 0u : DiffGroupMask(before, after);
+
+        // 无进行中过渡时直接按分组掩码扫描可能变化的属性，避免填充 _candidateSet / _candidates
+        if (noRunning)
+        {
+            bool checkAnim = st.AnimatedProperties.Count > 0;
+            uint activeGroups = diffMask & plan.GroupMask;
+            if (activeGroups != 0)
+            {
+                if (plan.All)
+                {
+                    for (int g = 0; g < PropertyGroupCount; g++)
+                    {
+                        if (((activeGroups >> g) & 1u) == 0) continue;
+                        var ids = s_animatableByGroup[g];
+                        for (int k = 0; k < ids.Length; k++)
+                        {
+                            var id = ids[k];
+                            int index = plan.Index[(int)id];
+                            if (index < 0 || (checkAnim && st.AnimatedProperties.Contains(id)) || AnimationDispatch.ValueEquals(before!, after, id)) continue;
+                            var afterVal = AnimationDispatch.GetAnimatedValue(after, id);
+                            var beforeVal = AnimationDispatch.GetAnimatedValue(before!, id);
+                            StartOrUpdate(st, id, null, index, style, null, in beforeVal, in afterVal, now, events);
+                        }
+                    }
+                }
+                else
+                {
+                    var listed = plan.Listed;
+                    var groups = plan.ListedGroups;
+                    for (int k = 0; k < listed.Length; k++)
+                    {
+                        if (((activeGroups >> groups[k]) & 1u) == 0) continue;
+                        var id = listed[k];
+                        if ((checkAnim && st.AnimatedProperties.Contains(id)) || AnimationDispatch.ValueEquals(before!, after, id)) continue;
+                        var afterVal = AnimationDispatch.GetAnimatedValue(after, id);
+                        var beforeVal = AnimationDispatch.GetAnimatedValue(before!, id);
+                        StartOrUpdate(st, id, null, plan.Index[(int)id], style, null, in beforeVal, in afterVal, now, events);
+                    }
+                }
+            }
+            if (plan.Custom.Count > 0 && !ReferenceEquals(before!.CustomProperties, after.CustomProperties))
+                UpdateCustomTransitions(st, before, after, style, plan, now, events);
+            return;
+        }
+
         // 候选属性：列表中的属性；all 时只看 before / after 中不同的分组（加上进行中的过渡）
         _candidates.Clear();
         _candidateSet.Clear();
-        if (plan.All && before is not null)
+        uint changedGroups = diffMask & plan.GroupMask;
+        if (plan.All && changedGroups != 0)
         {
-            for (int id = 0; id < CssProperties.LonghandCount; id++)
+            for (int g = 0; g < PropertyGroupCount; g++)
             {
-                if (plan.Index[id] < 0) continue;
-                var g = CssProperties.Get((CssPropertyId)id).Group!.Value;
-                if (ReferenceEquals(AnimationDispatch.GetGroup(before, g), AnimationDispatch.GetGroup(after, g))) continue;
-                if (_candidateSet.Add((CssPropertyId)id)) _candidates.Add((CssPropertyId)id);
+                if (((changedGroups >> g) & 1u) == 0) continue;
+                var ids = s_animatableByGroup[g];
+                for (int k = 0; k < ids.Length; k++)
+                {
+                    var id = ids[k];
+                    if (plan.Index[(int)id] >= 0 && _candidateSet.Add(id)) _candidates.Add(id);
+                }
             }
         }
-        else if (!plan.All)
+        else if (!plan.All && changedGroups != 0)
         {
-            foreach (var id in plan.Listed)
+            var listed = plan.Listed;
+            var groups = plan.ListedGroups;
+            for (int k = 0; k < listed.Length; k++)
+            {
+                if (((changedGroups >> groups[k]) & 1u) == 0) continue;
+                var id = listed[k];
                 if (_candidateSet.Add(id)) _candidates.Add(id);
+            }
         }
         foreach (var t in st.Transitions)
             if (t.Custom is null && _candidateSet.Add(t.Id)) _candidates.Add(t.Id);
@@ -1060,6 +1229,11 @@ public sealed class CssAnimator
             StartOrUpdate(st, id, null, index, style, running, in beforeValue, in afterValue, now, events);
         }
 
+        if (plan.Custom.Count > 0) UpdateCustomTransitions(st, before, after, style, plan, now, events);
+    }
+
+    void UpdateCustomTransitions(CssAnimationState st, ComputedStyle? before, ComputedStyle after, ComputedStyle style, TransitionPlan plan, double now, List<CssAnimationEvent>? events)
+    {
         foreach (var kv in plan.Custom)
         {
             var name = kv.Key;

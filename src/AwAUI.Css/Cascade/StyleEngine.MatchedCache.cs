@@ -107,7 +107,39 @@ public sealed partial class StyleEngine
         return 0;
     }
 
-    /// <summary>当前匹配结果（<see cref="_blocks"/>）与 <paramref name="parent"/> 的缓存组起始槽位；不可缓存时返回 -1。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static bool ParentBlockifiesChildren(CssDisplay d) =>
+        d is CssDisplay.Flex or CssDisplay.InlineFlex or CssDisplay.Grid or CssDisplay.InlineGrid or CssDisplay.WebkitBox or CssDisplay.WebkitInlineBox;
+
+    /// <summary>
+    /// 两个父样式的继承输入（以及块级化子元素的 display 标志）是否完全等价。
+    /// 子元素未对非继承属性使用 <c>inherit</c> 时，计算结果仅依赖这组继承输入，父元素的非继承属性变化（如 hover 背景、宽度、透明度）不会击穿缓存。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static bool SameInheritedParent(ComputedStyle a, ComputedStyle b) =>
+        ReferenceEquals(a, b)
+        || (ReferenceEquals(a.FontGroup, b.FontGroup)
+            && ReferenceEquals(a.TextGroup, b.TextGroup)
+            && ReferenceEquals(a.InteractionGroup, b.InteractionGroup)
+            && ReferenceEquals(a.CustomProperties, b.CustomProperties)
+            && a.RootFontSize == b.RootFontSize
+            && a.RootLineHeight == b.RootLineHeight
+            && ParentBlockifiesChildren(a.Display) == ParentBlockifiesChildren(b.Display));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static uint InheritedParentHash(ComputedStyle parent)
+    {
+        uint h = unchecked((uint)RuntimeHelpers.GetHashCode(parent.FontGroup) * 2654435761u
+            ^ (uint)RuntimeHelpers.GetHashCode(parent.TextGroup) * 2246822519u
+            ^ (uint)RuntimeHelpers.GetHashCode(parent.InteractionGroup) * 3266489917u
+            ^ (uint)RuntimeHelpers.GetHashCode(parent.CustomProperties) * 668265263u);
+        h = unchecked((h ^ (uint)parent.RootFontSize.GetHashCode()) * 16777619u);
+        h = unchecked((h ^ (uint)parent.RootLineHeight.GetHashCode()) * 16777619u);
+        if (ParentBlockifiesChildren(parent.Display)) h ^= 0x9E3779B9u;
+        return h;
+    }
+
+    /// <summary>当前匹配结果（<see cref="_blockBuf"/>）与 <paramref name="parent"/> 的缓存组起始槽位；不可缓存时返回 -1。</summary>
     int MatchedCacheSlot(StyleElement element, ComputedStyle parent, bool isRoot, out sbyte dirHint)
     {
         dirHint = -1;
@@ -124,11 +156,13 @@ public sealed partial class StyleEngine
             _matchedCacheInputGeneration = _inputGeneration;
         }
         if (isRoot) return RootMatchedSlotSentinel;
-        uint h = unchecked((uint)RuntimeHelpers.GetHashCode(parent) * 2654435761u ^ (uint)((_evaluatedHas ? 1 : 0) | (dh << 1)));
-        var blocks = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_blocks);
-        for (int i = 0; i < blocks.Length; i++)
+        uint h = unchecked(InheritedParentHash(parent) ^ (uint)((_evaluatedHas ? 1 : 0) | (dh << 1)));
+        var blocks = _blockBuf;
+        var order = _blockOrder;
+        int n = _blockCount;
+        for (int i = 0; i < n; i++)
         {
-            ref readonly var b = ref blocks[i];
+            ref readonly var b = ref blocks[order[i]];
             h = unchecked((h ^ (uint)RuntimeHelpers.GetHashCode(b.Declarations)) * 16777619u ^ (uint)((b.Level << 8) | b.OriginRank));
         }
         _lastMatchedHash = h;
@@ -137,13 +171,19 @@ public sealed partial class StyleEngine
 
     bool EntryMatches(MatchedEntry e, ComputedStyle parent, bool isRoot, byte dirHint)
     {
-        int count = _blocks.Count;
-        if ((!isRoot && e.Hash != _lastMatchedHash) || !ReferenceEquals(e.Parent, parent) || e.IsRoot != isRoot || e.DirHint != dirHint
+        int count = _blockCount;
+        if ((!isRoot && e.Hash != _lastMatchedHash) || e.IsRoot != isRoot || e.DirHint != dirHint
             || e.EvaluatedHas != _evaluatedHas || e.BlockCount != count) return false;
-        var blocks = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_blocks);
+        if (!ReferenceEquals(e.Parent, parent))
+        {
+            if (isRoot || (e.Result.Flags & ComputedStyleFlags.InheritsNonInherited) != 0 || !SameInheritedParent(e.Parent, parent))
+                return false;
+        }
+        var blocks = _blockBuf;
+        var order = _blockOrder;
         var keys = e.Blocks;
         for (int i = 0; i < count; i++)
-            if (!keys[i].Matches(in blocks[i])) return false;
+            if (!keys[i].Matches(in blocks[order[i]])) return false;
         return true;
     }
 
@@ -235,17 +275,18 @@ public sealed partial class StyleEngine
         }
         else if (ReferenceEquals(entry, _lastHit)) entry = new MatchedEntry();
 
-        int blockCount = _blocks.Count;
+        int blockCount = _blockCount;
         var keys = entry.Blocks;
         if (keys.Length < blockCount || keys.Length > blockCount * 2 + 16)
             keys = entry.Blocks = blockCount == 0 ? Array.Empty<BlockKey>() : new BlockKey[blockCount];
-        var blocks = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_blocks);
-        for (int i = 0; i < blockCount; i++) keys[i] = new BlockKey(in blocks[i]);
+        var blocks = _blockBuf;
+        var order = _blockOrder;
+        for (int i = 0; i < blockCount; i++) keys[i] = new BlockKey(in blocks[order[i]]);
         entry.BlockCount = blockCount;
 
         // 层级信息（仅当存在高于 animation 层的声明块时才扫描 _touched，常规样式零循环）
         entry.Hash = _lastMatchedHash;
-        if (blockCount > 0 && blocks[0].Level > LevelAnimation)
+        if (blockCount > 0 && blocks[order[0]].Level > LevelAnimation)
         {
             _aboveAnimScratch.Clear();
             _aboveTransScratch.Clear();

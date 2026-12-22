@@ -34,7 +34,28 @@ public static class BidiAlgorithm
 
     static bool IsRemovedByX9(byte t) => t == BN || t == LRE || t == RLE || t == LRO || t == RLO || t == PDF;
 
-    static byte ClassOf(int cp) => (byte)(UnicodeTables.Bidi(cp) & UnicodeTables.BidiClassMask);
+    static ReadOnlySpan<byte> AsciiBidiClass => new byte[]
+    {
+        // 0x00..0x0F
+        BN, BN, BN, BN, BN, BN, BN, BN, BN, S,  B,  S,  WS, B,  BN, BN,
+        // 0x10..0x1F
+        BN, BN, BN, BN, BN, BN, BN, BN, BN, BN, BN, BN, B,  B,  B,  S,
+        // 0x20..0x2F: SP ! " # $ % & ' ( ) * + , - . /
+        WS, ON, ON, ET, ET, ET, ON, ON, ON, ON, ON, ES, CS, ES, CS, CS,
+        // 0x30..0x3F: 0..9 : ; < = > ?
+        EN, EN, EN, EN, EN, EN, EN, EN, EN, EN, CS, ON, ON, ON, ON, ON,
+        // 0x40..0x4F: @ A..O
+        ON, L,  L,  L,  L,  L,  L,  L,  L,  L,  L,  L,  L,  L,  L,  L,
+        // 0x50..0x5F: P..Z [ \ ] ^ _
+        L,  L,  L,  L,  L,  L,  L,  L,  L,  L,  L,  ON, ON, ON, ON, ON,
+        // 0x60..0x6F: ` a..o
+        ON, L,  L,  L,  L,  L,  L,  L,  L,  L,  L,  L,  L,  L,  L,  L,
+        // 0x70..0x7F: p..z { | } ~ DEL
+        L,  L,  L,  L,  L,  L,  L,  L,  L,  L,  L,  ON, ON, ON, ON, BN,
+    };
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    static byte ClassOf(int cp) => (uint)cp < 128u ? AsciiBidiClass[cp] : (byte)(UnicodeTables.Bidi(cp) & UnicodeTables.BidiClassMask);
 
     /// <summary>
     /// 按 P2/P3 求段落层级：跳过隔离段，第一个强字符为 L 时返回 0，R/AL 时返回 1；没有强字符时返回 <paramref name="defaultLevel"/>。
@@ -67,30 +88,28 @@ public static class BidiAlgorithm
     {
         if (levels.Length < text.Length) throw new ArgumentException("levels is shorter than text.", nameof(levels));
         if (text.IsEmpty) return direction == BidiDirection.RightToLeft ? 1 : 0;
-        int n = 0;
-        for (int i = 0; i < text.Length; n++)
-        {
-            CodePoint.Decode(text, i, out int len);
-            i += len;
-        }
-        var w = Workspace.Rent(n);
+        var w = Workspace.Rent(text.Length);
         try
         {
-            int k = 0;
-            for (int i = 0; i < text.Length; k++)
+            int n = 0;
+            bool anySurrogate = false;
+            var cps = w.CodePoints;
+            var orig = w.Original;
+            for (int i = 0; i < text.Length; n++)
             {
                 int cp = CodePoint.Decode(text, i, out int len);
-                w.CodePoints[k] = cp;
-                w.Original[k] = ClassOf(cp);
+                cps[n] = cp;
+                orig[n] = ClassOf(cp);
+                if (len == 2) anySurrogate = true;
                 i += len;
             }
             int firstLevel = -1;
             int start = 0;
             for (int p = 0; p < n; p++)
             {
-                if (w.Original[p] != B) continue;
+                if (orig[p] != B) continue;
                 // CR LF 作为一个段落分隔
-                if (w.CodePoints[p] == '\r' && p + 1 < n && w.CodePoints[p + 1] == '\n') p++;
+                if (cps[p] == '\r' && p + 1 < n && cps[p + 1] == '\n') p++;
                 int lvl = ResolveParagraph(w, start, p + 1, direction);
                 if (firstLevel < 0) firstLevel = lvl;
                 start = p + 1;
@@ -101,13 +120,21 @@ public static class BidiAlgorithm
                 if (firstLevel < 0) firstLevel = lvl;
             }
             // 码位层级 → UTF-16 层级
-            k = 0;
-            for (int i = 0; i < text.Length; k++)
+            if (!anySurrogate)
             {
-                CodePoint.Decode(text, i, out int len);
-                levels[i] = w.Levels[k];
-                if (len == 2) levels[i + 1] = w.Levels[k];
-                i += len;
+                w.Levels.AsSpan(0, n).CopyTo(levels);
+            }
+            else
+            {
+                int k = 0;
+                for (int i = 0; i < text.Length; k++)
+                {
+                    CodePoint.Decode(text, i, out int len);
+                    byte lv = w.Levels[k];
+                    levels[i] = lv;
+                    if (len == 2) levels[i + 1] = lv;
+                    i += len;
+                }
             }
             return firstLevel;
         }

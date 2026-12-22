@@ -127,6 +127,17 @@ public ref struct GraphemeEnumerator
         var text = _text;
         int start = _pos;
         if (start >= text.Length) return false;
+        char c0 = text[start];
+        if ((uint)(c0 - 0x20) < (0x7F - 0x20))
+        {
+            int nextPos = start + 1;
+            if (nextPos == text.Length || (uint)(text[nextPos] - 0x20) < (0x7F - 0x20))
+            {
+                _pos = nextPos;
+                Current = new TextSegment(start, 1);
+                return true;
+            }
+        }
         int cp = CodePoint.Decode(text, start, out int len);
         _state.Reset(UnicodeTables.Segment(cp));
         int p = start + len;

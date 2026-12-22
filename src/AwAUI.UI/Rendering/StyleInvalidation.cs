@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using AwAUI.Css;
 using AwAUI.Css.Cascade;
 using AwAUI.Css.Selectors;
@@ -61,6 +62,17 @@ internal sealed class StyleInvalidation
     // 精确等值属性选择器（如 Shadcn 的 [data-slot=input-otp-slot]::after）按「属性名 → 候选值集合」索引，
     // 避免带同名属性的其他组件（如所有 data-slot="..." 元素）误触发 ::before / ::after 完整级联与变量失效退化。
     readonly Dictionary<string, HashSet<string>> _generatedExactAttributes = new(StringComparer.OrdinalIgnoreCase);
+    ulong _generatedAttrFilter;
+    ulong _generatedExactAttrFilter;
+    (string Name, ulong NameBit)[] _generatedAttrList = Array.Empty<(string, ulong)>();
+    (string Name, ulong NameBit, HashSet<string> Values)[] _generatedExactAttrList = Array.Empty<(string, ulong, HashSet<string>)>();
+    const int GenClassCacheSize = 128;
+    struct GenClassCacheSlot
+    {
+        public string[]? Key;
+        public bool Hit;
+    }
+    GenClassCacheSlot[]? _generatedClassCache;
     bool _generatedUniversal;
 
     /// <summary>样式表中有可能生成 <c>::before / ::after</c> 盒的规则。</summary>
@@ -141,6 +153,11 @@ internal sealed class StyleInvalidation
         _generatedTags.Clear();
         _generatedAttributes.Clear();
         _generatedExactAttributes.Clear();
+        _generatedAttrFilter = 0;
+        _generatedExactAttrFilter = 0;
+        _generatedAttrList = Array.Empty<(string, ulong)>();
+        _generatedExactAttrList = Array.Empty<(string, ulong, HashSet<string>)>();
+        if (_generatedClassCache is not null) Array.Clear(_generatedClassCache);
         _generatedUniversal = false;
         DeepStates = PseudoStates.None;
         HasSiblingCombinator = HasStructuralPseudo = HasDeepStructuralPseudo = UsesEmpty = false;
@@ -183,6 +200,34 @@ internal sealed class StyleInvalidation
                     }
                 }
             }
+        }
+        if (_generatedAttributes.Count > 0)
+        {
+            var list = new (string Name, ulong NameBit)[_generatedAttributes.Count];
+            int idx = 0;
+            ulong mask = 0;
+            foreach (var name in _generatedAttributes)
+            {
+                ulong bit = StyleElement.AttributeNameBit(name);
+                mask |= bit;
+                list[idx++] = (name, bit);
+            }
+            _generatedAttrList = list;
+            _generatedAttrFilter = mask;
+        }
+        if (_generatedExactAttributes.Count > 0)
+        {
+            var list = new (string Name, ulong NameBit, HashSet<string> Values)[_generatedExactAttributes.Count];
+            int idx = 0;
+            ulong mask = 0;
+            foreach (var kv in _generatedExactAttributes)
+            {
+                ulong bit = StyleElement.AttributeNameBit(kv.Key);
+                mask |= bit;
+                list[idx++] = (kv.Key, bit, kv.Value);
+            }
+            _generatedExactAttrList = list;
+            _generatedExactAttrFilter = mask;
         }
     }
 
@@ -512,20 +557,53 @@ internal sealed class StyleInvalidation
     {
         if (!UsesGeneratedContent || e.IsTextNode) return false;
         if (_generatedUniversal) return true;
-        if (e.Id is { } id && _generatedIds.Contains(id)) return true;
+        if (_generatedIds.Count > 0 && e.Id is { } id && _generatedIds.Contains(id)) return true;
         if (_generatedClasses.Count > 0)
         {
-            var classes = e.Classes;
-            for (int i = 0; i < classes.Count; i++)
-                if (_generatedClasses.Contains(classes[i])) return true;
+            var classes = e.ClassArray;
+            if (classes.Length == 1)
+            {
+                if (_generatedClasses.Contains(classes[0])) return true;
+            }
+            else if (classes.Length > 1)
+            {
+                var table = _generatedClassCache ??= new GenClassCacheSlot[GenClassCacheSize];
+                ref var slot = ref table[RuntimeHelpers.GetHashCode(classes) & (GenClassCacheSize - 1)];
+                if (ReferenceEquals(slot.Key, classes))
+                {
+                    if (slot.Hit) return true;
+                }
+                else
+                {
+                    bool hit = false;
+                    for (int i = 0; i < classes.Length; i++)
+                    {
+                        if (_generatedClasses.Contains(classes[i])) { hit = true; break; }
+                    }
+                    slot.Key = classes;
+                    slot.Hit = hit;
+                    if (hit) return true;
+                }
+            }
         }
         if (_generatedTags.Count > 0 && _generatedTags.Contains(e.Tag)) return true;
-        if (_generatedAttributes.Count > 0)
-            foreach (var name in _generatedAttributes)
-                if (e.GetAttribute(name) is not null) return true;
-        if (_generatedExactAttributes.Count > 0)
-            foreach (var kv in _generatedExactAttributes)
-                if (e.GetAttribute(kv.Key) is { } val && kv.Value.Contains(val)) return true;
+        ulong attrFilter = _generatedAttrFilter | _generatedExactAttrFilter;
+        if (attrFilter != 0)
+        {
+            ulong elemFilter = e.AttributeNameFilter;
+            if ((elemFilter & _generatedAttrFilter) != 0)
+            {
+                var attrs = _generatedAttrList;
+                for (int i = 0; i < attrs.Length; i++)
+                    if ((elemFilter & attrs[i].NameBit) != 0 && e.GetAttribute(attrs[i].Name) is not null) return true;
+            }
+            if ((elemFilter & _generatedExactAttrFilter) != 0)
+            {
+                var exact = _generatedExactAttrList;
+                for (int i = 0; i < exact.Length; i++)
+                    if ((elemFilter & exact[i].NameBit) != 0 && e.GetAttribute(exact[i].Name) is { } val && exact[i].Values.Contains(val)) return true;
+            }
+        }
         return false;
     }
 
@@ -880,6 +958,8 @@ internal sealed class StyleInvalidation
         return default;
     }
 
+    readonly List<StructureRule> _matchedStructureScratch = new();
+
     /// <summary>父元素子节点增删改序时，只对受兄弟组合器或结构伪类影响的同级元素（及必要时的子树）标脏。</summary>
     public void InvalidateStructure(Element parent)
     {
@@ -894,7 +974,9 @@ internal sealed class StyleInvalidation
         }
         bool allChildren = _unconstrainedStructureShallow;
         bool allDeep = false;
-        bool anySpecific = false;
+        var matched = _matchedStructureScratch;
+        matched.Clear();
+        bool anyMatchedDeep = false;
         for (int i = 0; i < _structureRules.Count; i++)
         {
             var r = _structureRules[i];
@@ -906,7 +988,8 @@ internal sealed class StyleInvalidation
             }
             else
             {
-                anySpecific = true;
+                matched.Add(r);
+                if (r.Deep) anyMatchedDeep = true;
             }
         }
         if (allChildren)
@@ -915,27 +998,30 @@ internal sealed class StyleInvalidation
             pb.RestyleChildren = true;
             if (allDeep) pb.RestyleChildSubtrees = true;
             parent.MarkDirty(ElementDirtyFlags.Style);
-            if (allDeep || !anySpecific) return;
+            if (allDeep || matched.Count == 0) { matched.Clear(); return; }
         }
-        if (!anySpecific) return;
+        int matchedCount = matched.Count;
+        if (matchedCount == 0) return;
         var ch = parent.Children;
         for (int ci = 0; ci < ch.Count; ci++)
         {
             var c = ch[ci];
             if (c.IsTextNode) continue;
+            bool alreadyStyleDirty = (c.DirtyFlags & ElementDirtyFlags.Style) != 0;
+            if (alreadyStyleDirty && (!anyMatchedDeep || (c.Render is { RestyleSubtree: true }))) continue;
             bool hit = false, deep = false;
-            for (int ri = 0; ri < _structureRules.Count; ri++)
+            for (int ri = 0; ri < matchedCount; ri++)
             {
-                var r = _structureRules[ri];
-                if (r.Child.Kind == CompoundFilter.KindAny) continue;
-                if (!r.Parent.Matches(parent) || !r.Child.Matches(c)) continue;
+                var r = matched[ri];
+                if (!r.Child.Matches(c)) continue;
                 hit = true;
                 if (r.Deep) { deep = true; break; }
             }
             if (!hit) continue;
             if (deep) RenderBox.Get(c).RestyleSubtree = true;
-            c.MarkDirty(ElementDirtyFlags.Style);
+            if (!alreadyStyleDirty) c.MarkDirty(ElementDirtyFlags.Style);
         }
+        matched.Clear();
     }
 
     internal static PseudoStates MapState(PseudoClass pc) => pc switch

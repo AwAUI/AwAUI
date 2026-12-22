@@ -13,24 +13,100 @@ namespace AwAUI.Css.Cascade;
 public sealed class CustomPropertyMap
 {
     const int MaxChainDepth = 8;
+    const int SmallArrayThreshold = 4;
 
     /// <summary>空映射（初始样式）。</summary>
-    public static readonly CustomPropertyMap Empty = new(null, new Dictionary<string, CustomPropertyValue?>(StringComparer.Ordinal), 0);
+    public static readonly CustomPropertyMap Empty = new(null, null, null, 0);
 
     readonly CustomPropertyMap? _parent;
-    readonly Dictionary<string, CustomPropertyValue?> _own;
+    // 紧凑本层存储：0 项时 _singleKey == null && _own == null；1 项时 _singleKey != null 且 _own 为 CustomPropertyValue?（含 null 墓碑）；
+    // 2..4 项时 _singleKey == null && _own 为 KeyValuePair<string, CustomPropertyValue?>[]；>=5 项时 _own 为 Dictionary<string, CustomPropertyValue?>。
+    readonly string? _singleKey;
+    readonly object? _own;
     readonly int _depth;
 
     // 构造时的输入（父映射与差异）：用于判断再次构造会不会得到相同的映射（见 Matches）。
-    // 链未压平时差异就是 _own；压平后 _own 是合并结果，另存一份差异。
+    // 链未压平时差异就是本层存储；压平后本层是合并结果，另存一份差异。
     CustomPropertyMap? _base;
     Dictionary<string, CustomPropertyValue?>? _changes;
 
-    CustomPropertyMap(CustomPropertyMap? parent, Dictionary<string, CustomPropertyValue?> own, int depth)
+    CustomPropertyMap(CustomPropertyMap? parent, string? singleKey, object? own, int depth)
     {
         _parent = parent;
+        _singleKey = singleKey;
         _own = own;
         _depth = depth;
+    }
+
+    static (string? SingleKey, object? Own) Pack(Dictionary<string, CustomPropertyValue?> values)
+    {
+        int count = values.Count;
+        if (count == 0) return (null, null);
+        if (count == 1)
+        {
+            foreach (var kv in values) return (kv.Key, kv.Value);
+        }
+        if (count <= SmallArrayThreshold)
+        {
+            var arr = new KeyValuePair<string, CustomPropertyValue?>[count];
+            int i = 0;
+            foreach (var kv in values) arr[i++] = kv;
+            return (null, arr);
+        }
+        return (null, new Dictionary<string, CustomPropertyValue?>(values, StringComparer.Ordinal));
+    }
+
+    int OwnCount => _singleKey is not null ? 1
+        : _own is KeyValuePair<string, CustomPropertyValue?>[] arr ? arr.Length
+        : _own is Dictionary<string, CustomPropertyValue?> dict ? dict.Count : 0;
+
+    bool TryGetOwn(string name, out CustomPropertyValue? value)
+    {
+        if (_singleKey is not null)
+        {
+            if (string.Equals(_singleKey, name, StringComparison.Ordinal))
+            {
+                value = (CustomPropertyValue?)_own;
+                return true;
+            }
+            value = null;
+            return false;
+        }
+        if (_own is KeyValuePair<string, CustomPropertyValue?>[] arr)
+        {
+            for (int i = 0; i < arr.Length; i++)
+            {
+                if (string.Equals(arr[i].Key, name, StringComparison.Ordinal))
+                {
+                    value = arr[i].Value;
+                    return true;
+                }
+            }
+            value = null;
+            return false;
+        }
+        if (_own is Dictionary<string, CustomPropertyValue?> dict)
+            return dict.TryGetValue(name, out value);
+        value = null;
+        return false;
+    }
+
+    void CopyOwnTo(Dictionary<string, CustomPropertyValue?> dst)
+    {
+        if (_singleKey is not null)
+        {
+            dst.TryAdd(_singleKey, (CustomPropertyValue?)_own);
+            return;
+        }
+        if (_own is KeyValuePair<string, CustomPropertyValue?>[] arr)
+        {
+            for (int i = 0; i < arr.Length; i++) dst.TryAdd(arr[i].Key, arr[i].Value);
+            return;
+        }
+        if (_own is Dictionary<string, CustomPropertyValue?> dict)
+        {
+            foreach (var kv in dict) dst.TryAdd(kv.Key, kv.Value);
+        }
     }
 
     /// <summary>
@@ -41,14 +117,18 @@ public sealed class CustomPropertyMap
 
     /// <summary>不带父链的映射（已注册属性的初始值等）。</summary>
     internal static CustomPropertyMap CreateFlat(Dictionary<string, CustomPropertyValue?> values)
-        => values.Count == 0 ? Empty : new CustomPropertyMap(null, new Dictionary<string, CustomPropertyValue?>(values, StringComparer.Ordinal), 0);
+    {
+        if (values.Count == 0) return Empty;
+        var (sk, own) = Pack(values);
+        return new CustomPropertyMap(null, sk, own, 0);
+    }
 
     /// <summary>与 <see cref="Create"/> 相同，并记录本元素设置的不继承已注册属性。</summary>
     internal static CustomPropertyMap Create(CustomPropertyMap parent, Dictionary<string, CustomPropertyValue?> changes, string[]? nonInherited)
     {
         if (changes.Count == 0 && nonInherited is null) return parent;
-        var m = changes.Count == 0 ? new CustomPropertyMap(parent, new Dictionary<string, CustomPropertyValue?>(StringComparer.Ordinal), parent._depth + 1) : Create(parent, changes);
-        if (ReferenceEquals(m, parent)) m = new CustomPropertyMap(parent, new Dictionary<string, CustomPropertyValue?>(StringComparer.Ordinal), parent._depth + 1);
+        var m = changes.Count == 0 ? new CustomPropertyMap(parent, null, null, parent._depth + 1) : Create(parent, changes);
+        if (ReferenceEquals(m, parent)) m = new CustomPropertyMap(parent, null, null, parent._depth + 1);
         m.NonInheritedNames = nonInherited;
         m._base = parent;
         if (m._parent is null) m._changes = new Dictionary<string, CustomPropertyValue?>(changes, StringComparer.Ordinal);
@@ -63,10 +143,18 @@ public sealed class CustomPropertyMap
     internal bool Matches(CustomPropertyMap parent, Dictionary<string, CustomPropertyValue?> changes, IReadOnlyList<string>? nonInherited)
     {
         if (!ReferenceEquals(_base, parent)) return false;
-        var own = _changes ?? _own;
-        if (own.Count != changes.Count) return false;
-        foreach (var kv in changes)
-            if (!own.TryGetValue(kv.Key, out var v) || !SameValue(v, kv.Value)) return false;
+        if (_changes is { } ch)
+        {
+            if (ch.Count != changes.Count) return false;
+            foreach (var kv in changes)
+                if (!ch.TryGetValue(kv.Key, out var v) || !SameValue(v, kv.Value)) return false;
+        }
+        else
+        {
+            if (OwnCount != changes.Count) return false;
+            foreach (var kv in changes)
+                if (!TryGetOwn(kv.Key, out var v) || !SameValue(v, kv.Value)) return false;
+        }
         var names = NonInheritedNames;
         if (names is null || nonInherited is null) return names is null && nonInherited is null;
         if (names.Length != nonInherited.Count) return false;
@@ -121,23 +209,25 @@ public sealed class CustomPropertyMap
     {
         if (changes.Count == 0) return parent;
         if (parent._depth + 1 < MaxChainDepth)
-            return new CustomPropertyMap(parent, new Dictionary<string, CustomPropertyValue?>(changes, StringComparer.Ordinal), parent._depth + 1);
+        {
+            var (sk, own) = Pack(changes);
+            return new CustomPropertyMap(parent, sk, own, parent._depth + 1);
+        }
         // 压平：直接沿父链自下而上写入（跳过已由更近层覆盖或删除的键），省去 Enumerate() 的临时字典、列表与 O(N log N) 排序
         var flat = new Dictionary<string, CustomPropertyValue?>(StringComparer.Ordinal);
         foreach (var kv in changes)
             flat[kv.Key] = kv.Value;
         for (var m = parent; m is not null; m = m._parent)
-        {
-            foreach (var kv in m._own)
-                flat.TryAdd(kv.Key, kv.Value);
-        }
+            m.CopyOwnTo(flat);
         // 移除值为 null 的删除标记（根层平面字典不再需要墓碑）
         List<string>? toRemove = null;
         foreach (var kv in flat)
             if (kv.Value is null) (toRemove ??= new()).Add(kv.Key);
         if (toRemove is not null)
             for (int i = 0; i < toRemove.Count; i++) flat.Remove(toRemove[i]);
-        return new CustomPropertyMap(null, flat, 0);
+        if (flat.Count == 0) return Empty;
+        var (fsk, frown) = flat.Count <= SmallArrayThreshold ? Pack(flat) : ((string?)null, (object)flat);
+        return new CustomPropertyMap(null, fsk, frown, 0);
     }
 
     /// <summary>查找自定义属性的计算值；未定义或无效返回 false。</summary>
@@ -145,7 +235,7 @@ public sealed class CustomPropertyMap
     {
         for (var m = this; m is not null; m = m._parent)
         {
-            if (m._own.TryGetValue(name, out var v))
+            if (m.TryGetOwn(name, out var v))
             {
                 value = v!;
                 return v is not null;
@@ -163,8 +253,7 @@ public sealed class CustomPropertyMap
     {
         var seen = new Dictionary<string, CustomPropertyValue?>(StringComparer.Ordinal);
         for (var m = this; m is not null; m = m._parent)
-            foreach (var kv in m._own)
-                if (!seen.ContainsKey(kv.Key)) seen.Add(kv.Key, kv.Value);
+            m.CopyOwnTo(seen);
         var list = new List<KeyValuePair<string, CustomPropertyValue>>(seen.Count);
         foreach (var kv in seen)
             if (kv.Value is not null) list.Add(new KeyValuePair<string, CustomPropertyValue>(kv.Key, kv.Value));
@@ -173,7 +262,35 @@ public sealed class CustomPropertyMap
     }
 
     /// <summary>有效属性个数。</summary>
-    public int Count => Enumerate().Count;
+    public int Count
+    {
+        get
+        {
+            if (_parent is null)
+            {
+                if (_singleKey is not null) return _own is not null ? 1 : 0;
+                if (_own is KeyValuePair<string, CustomPropertyValue?>[] arr)
+                {
+                    int n = 0;
+                    for (int i = 0; i < arr.Length; i++) if (arr[i].Value is not null) n++;
+                    return n;
+                }
+                if (_own is Dictionary<string, CustomPropertyValue?> dict)
+                {
+                    int n = 0;
+                    foreach (var kv in dict) if (kv.Value is not null) n++;
+                    return n;
+                }
+                return 0;
+            }
+            var seen = new Dictionary<string, CustomPropertyValue?>(StringComparer.Ordinal);
+            for (var m = this; m is not null; m = m._parent)
+                m.CopyOwnTo(seen);
+            int count = 0;
+            foreach (var kv in seen) if (kv.Value is not null) count++;
+            return count;
+        }
+    }
 }
 
 /// <summary>

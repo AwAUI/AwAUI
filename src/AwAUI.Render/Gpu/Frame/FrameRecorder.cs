@@ -1132,6 +1132,11 @@ internal sealed partial class FrameRecorder
                     if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
                     break;
                 }
+                case DrawOp.DrawImage:
+                {
+                    if (++drawCount > 1) return false;
+                    break;
+                }
                 default:
                     return false;
             }
@@ -3007,15 +3012,29 @@ internal sealed partial class FrameRecorder
         return true;
     }
 
+    internal static void ClearPathWorkers()
+    {
+        while (s_pathWorkers.TryTake(out _)) { }
+    }
+
     void FlushPendingPaths()
     {
         int count = _pendingPaths.Count;
         if (count == 0) return;
-        if (count == 1)
+        long totalArea = 0;
+        if (count < 4)
         {
-            var job = _pendingPaths[0];
-            if (RasterizePathJob(in job, _rasterizer, _poly, _polylinePool, _byteSink))
-                Degrade($"Dash pattern produces more than {Stroker.MaxDashPieces} visible dashes; stroked as a solid line.");
+            for (int i = 0; i < count; i++)
+                totalArea += (long)_pendingPaths[i].Area.Width * _pendingPaths[i].Area.Height;
+        }
+        if (count == 1 || (count < 4 && totalArea < 16384))
+        {
+            for (int i = 0; i < count; i++)
+            {
+                var job = _pendingPaths[i];
+                if (RasterizePathJob(in job, _rasterizer, _poly, _polylinePool, _byteSink))
+                    Degrade($"Dash pattern produces more than {Stroker.MaxDashPieces} visible dashes; stroked as a solid line.");
+            }
             return;
         }
 

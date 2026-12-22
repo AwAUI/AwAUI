@@ -27,11 +27,13 @@ public closed class CssRule
 /// <summary>一条声明，如 <c>color: red !important</c>。值以组件值形式保留，值解析属于后续的值层。</summary>
 public sealed class CssDeclaration
 {
+    IReadOnlyList<CssComponentValue>? _value;
+
     internal CssDeclaration(string name, IReadOnlyList<CssComponentValue> value, bool important, string valueText,
         SourceRange range, SourceRange nameRange, SourceRange valueRange)
     {
         Name = name;
-        Value = value;
+        _value = value;
         Important = important;
         ValueText = valueText;
         Range = range;
@@ -45,8 +47,11 @@ public sealed class CssDeclaration
     /// <summary>是否为自定义属性。</summary>
     public bool IsCustomProperty => Name.Length >= 2 && Name[0] == '-' && Name[1] == '-';
 
-    /// <summary>值的组件值（不含 <c>!important</c>，首尾空白已去除）。</summary>
-    public IReadOnlyList<CssComponentValue> Value { get; }
+    /// <summary>值的组件值（不含 <c>!important</c>，首尾空白已去除）。已编译并释放记号时按需从 <see cref="ValueText"/> 重建。</summary>
+    public IReadOnlyList<CssComponentValue> Value => System.Threading.Volatile.Read(ref _value) ?? CssComponentValue.ParseList(ValueText);
+
+    /// <summary>声明已成功解析为强类型属性值后释放原始记号引用以节省常驻内存；外部再次访问 <see cref="Value"/> 时透明重建。</summary>
+    internal void ReleaseTokens() => System.Threading.Volatile.Write(ref _value, null);
 
     public bool Important { get; }
 
@@ -66,21 +71,23 @@ public sealed class CssDeclaration
 /// <summary>样式规则：选择器 + 声明，可含嵌套规则（CSS Nesting）。</summary>
 public sealed class CssStyleRule : CssRule
 {
+    IReadOnlyList<CssComponentValue>? _prelude;
     internal IReadOnlyList<CssDeclaration> _declarations = NoDeclarations;
     internal IReadOnlyList<CssRule> _children = NoRules;
+    internal Values.PropertyDeclarationBlock? CachedBlock;
 
-    internal CssStyleRule(IReadOnlyList<CssComponentValue> prelude, string selectorText, SelectorList selectors,
+    internal CssStyleRule(IReadOnlyList<CssComponentValue>? prelude, string selectorText, SelectorList selectors,
         CssStyleRule? parentStyleRule, SourceRange preludeRange, SourceRange range) : base(range)
     {
-        Prelude = prelude;
+        _prelude = prelude;
         SelectorText = selectorText;
         Selectors = selectors;
         ParentStyleRule = parentStyleRule;
         PreludeRange = preludeRange;
     }
 
-    /// <summary>序言的组件值（原样）。</summary>
-    public IReadOnlyList<CssComponentValue> Prelude { get; }
+    /// <summary>序言的组件值（原样；按需从 <see cref="SelectorText"/> 解析，避免常驻保留选择器记号）。</summary>
+    public IReadOnlyList<CssComponentValue> Prelude => _prelude ??= CssComponentValue.ParseList(SelectorText);
 
     /// <summary>选择器的原始文本（首尾空白已去除）。</summary>
     public string SelectorText { get; }
@@ -109,6 +116,8 @@ public sealed class CssStyleRule : CssRule
 /// </summary>
 public sealed class CssNestedDeclarationsRule : CssRule
 {
+    internal Values.PropertyDeclarationBlock? CachedBlock;
+
     internal CssNestedDeclarationsRule(IReadOnlyList<CssDeclaration> declarations, CssStyleRule parentStyleRule, SourceRange range)
         : base(range)
     {
@@ -128,16 +137,19 @@ public sealed class CssNestedDeclarationsRule : CssRule
 /// <summary><c>@media</c> 规则。</summary>
 public sealed class CssMediaRule : CssRule
 {
-    internal CssMediaRule(IReadOnlyList<CssComponentValue> prelude, MediaQueryList media, IReadOnlyList<CssRule> rules, SourceRange range)
+    readonly string _preludeText;
+    IReadOnlyList<CssComponentValue>? _prelude;
+
+    internal CssMediaRule(string preludeText, MediaQueryList media, IReadOnlyList<CssRule> rules, SourceRange range)
         : base(range)
     {
-        Prelude = prelude;
+        _preludeText = preludeText;
         Media = media;
         Rules = rules;
     }
 
-    /// <summary>序言的组件值（原样）。</summary>
-    public IReadOnlyList<CssComponentValue> Prelude { get; }
+    /// <summary>序言的组件值（原样；按需重建）。</summary>
+    public IReadOnlyList<CssComponentValue> Prelude => _prelude ??= CssComponentValue.ParseList(_preludeText);
 
     /// <summary>解析后的媒体查询列表。</summary>
     public MediaQueryList Media { get; }
@@ -153,16 +165,17 @@ public sealed class CssMediaRule : CssRule
 /// </summary>
 public sealed class CssSupportsRule : CssRule
 {
-    internal CssSupportsRule(IReadOnlyList<CssComponentValue> prelude, string conditionText, bool matches, IReadOnlyList<CssRule> rules, SourceRange range)
+    IReadOnlyList<CssComponentValue>? _prelude;
+
+    internal CssSupportsRule(string conditionText, bool matches, IReadOnlyList<CssRule> rules, SourceRange range)
         : base(range)
     {
-        Prelude = prelude;
         ConditionText = conditionText;
         Matches = matches;
         Rules = rules;
     }
 
-    public IReadOnlyList<CssComponentValue> Prelude { get; }
+    public IReadOnlyList<CssComponentValue> Prelude => _prelude ??= CssComponentValue.ParseList(ConditionText);
 
     /// <summary>条件原文。</summary>
     public string ConditionText { get; }
@@ -182,16 +195,19 @@ public sealed class CssSupportsRule : CssRule
 /// </summary>
 public sealed class CssContainerRule : CssRule
 {
-    internal CssContainerRule(IReadOnlyList<CssComponentValue> prelude, string? name, MediaCondition condition, IReadOnlyList<CssRule> rules, SourceRange range)
+    readonly string _preludeText;
+    IReadOnlyList<CssComponentValue>? _prelude;
+
+    internal CssContainerRule(string preludeText, string? name, MediaCondition condition, IReadOnlyList<CssRule> rules, SourceRange range)
         : base(range)
     {
-        Prelude = prelude;
+        _preludeText = preludeText;
         Name = name;
         Condition = condition;
         Rules = rules;
     }
 
-    public IReadOnlyList<CssComponentValue> Prelude { get; }
+    public IReadOnlyList<CssComponentValue> Prelude => _prelude ??= CssComponentValue.ParseList(_preludeText);
 
     /// <summary>容器名（区分大小写）；省略为 null（匹配任何查询容器）。</summary>
     public string? Name { get; }
@@ -284,16 +300,19 @@ public sealed class CssCounterStyleRule : CssRule
 /// </summary>
 public sealed class CssScopeRule : CssRule
 {
-    internal CssScopeRule(IReadOnlyList<CssComponentValue> prelude, SelectorList? start, SelectorList? end, IReadOnlyList<CssRule> rules, SourceRange range)
+    readonly string _preludeText;
+    IReadOnlyList<CssComponentValue>? _prelude;
+
+    internal CssScopeRule(string preludeText, SelectorList? start, SelectorList? end, IReadOnlyList<CssRule> rules, SourceRange range)
         : base(range)
     {
-        Prelude = prelude;
+        _preludeText = preludeText;
         Start = start;
         End = end;
         Rules = rules;
     }
 
-    public IReadOnlyList<CssComponentValue> Prelude { get; }
+    public IReadOnlyList<CssComponentValue> Prelude => _prelude ??= CssComponentValue.ParseList(_preludeText);
 
     /// <summary><c>scope-start</c> 选择器；null 表示隐式作用域（树的根元素）。</summary>
     public SelectorList? Start { get; }

@@ -390,12 +390,15 @@ public enum AttributeCaseSensitivity : byte
 /// <summary>属性选择器。属性名按书写原样交给 <see cref="StyleElement.GetAttribute"/>。</summary>
 public sealed class AttributeSelector : SimpleSelector
 {
+    readonly ulong _nameBit;
+
     internal AttributeSelector(string name, AttributeOperator op, string value, AttributeCaseSensitivity caseSensitivity)
     {
         Name = name;
         Operator = op;
         Value = value;
         CaseSensitivity = caseSensitivity;
+        _nameBit = StyleElement.AttributeNameBit(name);
     }
 
     public string Name { get; }
@@ -432,6 +435,7 @@ public sealed class AttributeSelector : SimpleSelector
 
     internal override bool Matches(StyleElement element, ref MatchContext context)
     {
+        if ((element.AttributeNameFilter & _nameBit) == 0) return false;
         var actual = element.GetAttribute(Name);
         if (actual is null) return false;
         bool ic = CaseSensitivity == AttributeCaseSensitivity.Insensitive;
@@ -440,7 +444,9 @@ public sealed class AttributeSelector : SimpleSelector
             case AttributeOperator.Exists:
                 return true;
             case AttributeOperator.Equals:
-                return actual.Length == Value.Length && AsciiCase.RegionEquals(actual, 0, Value, 0, Value.Length, ic);
+                return ic
+                    ? actual.Length == Value.Length && AsciiCase.RegionEquals(actual, 0, Value, 0, Value.Length, ignoreCase: true)
+                    : string.Equals(actual, Value, StringComparison.Ordinal);
             case AttributeOperator.Includes:
             {
                 if (Value.Length == 0 || ContainsWhitespace(Value)) return false;
@@ -945,8 +951,10 @@ public sealed class HasSelector : SimpleSelector
         context.HasAnchorParent = anchor.Parent;
         try
         {
-            foreach (var rel in Arguments.Selectors)
+            var sels = Arguments.Selectors;
+            for (int i = 0; i < sels.Count; i++)
             {
+                var rel = sels[i];
                 context.HasRelative = rel;
                 if (MatchRelative(rel, anchor, ref context)) return true;
                 if (context.HasBudgetExceeded) break;
@@ -967,8 +975,9 @@ public sealed class HasSelector : SimpleSelector
         bool leadingSibling = combinators[0] is Combinator.NextSibling or Combinator.SubsequentSibling;
         bool anyDescendant = false, anyChild = false, allNext = true;
         int childDepth = 0;
-        foreach (var c in combinators)
+        for (int i = 0; i < combinators.Count; i++)
         {
+            var c = combinators[i];
             if (c == Combinator.Descendant) anyDescendant = true;
             else if (c == Combinator.Child) { anyChild = true; childDepth++; }
             if (c != Combinator.NextSibling) allNext = false;

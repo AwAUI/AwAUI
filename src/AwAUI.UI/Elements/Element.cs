@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -110,10 +111,10 @@ public class Element
     PseudoStates _states;
     ElementDirtyFlags _dirty = ElementDirtyFlags.All;
     ElementDirtyFlags _descendantDirty;
-    // bit 0: IndicesValid, bit 1: IsTextNode, bit 2: HasTextChildren, bit 3: ShareablePlainType, bit 4: IsButtonType
+    // bit 0: IndicesValid, bit 1: IsTextNode, bit 2: HasTextChildren, bit 3: ShareablePlainType, bit 4: IsButtonType, bit 5: InlineStyle, bit 6: MayHavePresentationalHint
     byte _elemFlags = ElemFlagIndicesValid;
     const byte ElemFlagIndicesValid = 1, ElemFlagIsTextNode = 2, ElemFlagHasTextChildren = 4,
-        ElemFlagShareablePlainType = 8, ElemFlagIsButtonType = 16;
+        ElemFlagShareablePlainType = 8, ElemFlagIsButtonType = 16, ElemFlagMayHavePresentationalHint = 64;
 
     bool _indicesValid
     {
@@ -163,6 +164,7 @@ public class Element
         public string[]? Parts;
         public string? InlineStyle;
         public string? Scope;
+        public ulong ScopeBit;
         public List<KeyValuePair<string, string>>? StyleOverrides;
         public string? EffectiveStyle;
         public string? CachedDynamicInlineText;
@@ -208,6 +210,31 @@ public class Element
             _elemFlags |= ElemFlagIsButtonType;
         else if (this is TextNodeElement)
             _elemFlags |= ElemFlagIsTextNode;
+        if (this is ReplacedElement || MayHaveTagPresentationalHint(_tag))
+            _elemFlags |= ElemFlagMayHavePresentationalHint;
+    }
+
+    static bool MayHaveTagPresentationalHint(string tag)
+    {
+        if (tag.Length < 2 || tag.Length > 8) return false;
+        char c0 = (char)(tag[0] | 0x20);
+        return c0 switch
+        {
+            'o' => tag.Equals("ol", StringComparison.OrdinalIgnoreCase),
+            'l' => tag.Equals("li", StringComparison.OrdinalIgnoreCase),
+            'c' => tag.Equals("col", StringComparison.OrdinalIgnoreCase) || tag.Equals("colgroup", StringComparison.OrdinalIgnoreCase),
+            't' => tag.Equals("table", StringComparison.OrdinalIgnoreCase) || tag.Equals("td", StringComparison.OrdinalIgnoreCase)
+                || tag.Equals("th", StringComparison.OrdinalIgnoreCase) || tag.Equals("tr", StringComparison.OrdinalIgnoreCase)
+                || tag.Equals("thead", StringComparison.OrdinalIgnoreCase) || tag.Equals("tbody", StringComparison.OrdinalIgnoreCase)
+                || tag.Equals("tfoot", StringComparison.OrdinalIgnoreCase),
+            _ => false,
+        };
+    }
+
+    internal bool MayHavePresentationalHint
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (_elemFlags & ElemFlagMayHavePresentationalHint) != 0;
     }
 
     // ------------------------------------------------------------ 身份
@@ -223,6 +250,9 @@ public class Element
 
     /// <summary>class 列表（无重复，保持书写顺序）。</summary>
     public IReadOnlyList<string> Classes => _classes;
+
+    /// <summary>内部直接访问共享 class 数组，避免热路径上的接口派发。</summary>
+    internal string[] ClassArray => _classes;
 
     /// <summary>class 的规范化文本（空格分隔）。</summary>
     public string ClassName => _classText;
@@ -294,6 +324,49 @@ public class Element
         return GetReflectedAttribute(ToLowerAscii(name));
     }
 
+    static readonly ulong s_idBit = AwAUI.Css.Selectors.StyleElement.AttributeNameBit("id"),
+        s_classBit = AwAUI.Css.Selectors.StyleElement.AttributeNameBit("class"),
+        s_styleBit = AwAUI.Css.Selectors.StyleElement.AttributeNameBit("style"),
+        s_roleBit = AwAUI.Css.Selectors.StyleElement.AttributeNameBit("role"),
+        s_ariaLabelBit = AwAUI.Css.Selectors.StyleElement.AttributeNameBit("aria-label"),
+        s_tabIndexBit = AwAUI.Css.Selectors.StyleElement.AttributeNameBit("tabindex"),
+        s_disabledBit = AwAUI.Css.Selectors.StyleElement.AttributeNameBit("disabled"),
+        s_nonShareableAttrBits = s_idBit | s_classBit | s_styleBit | s_disabledBit
+            | AwAUI.Css.Selectors.StyleElement.AttributeNameBit("dir")
+            | AwAUI.Css.Selectors.StyleElement.AttributeNameBit("lang")
+            | AwAUI.Css.Selectors.StyleElement.AttributeNameBit("part");
+
+    /// <summary>
+    /// <see cref="GetAttribute"/> 可能返回非 null 的属性名指纹（<c>StyleElement.AttributeNameFilter</c>）：自定义属性、作用域标记与反射的内建字段。
+    /// 必须无假阴性，因此只有反射集合已知的类型（<see cref="Element"/>、<see cref="TextElement"/>、<see cref="SvgElement"/> 与 <see cref="ButtonElement"/>）
+    /// 给出精确指纹，其余重写了 <see cref="GetReflectedAttribute"/> 的类型一律返回全 1。
+    /// 修改这些类型的 <see cref="GetReflectedAttribute"/> 时必须同步这里。
+    /// </summary>
+    internal ulong AttributeNameFilter
+    {
+        get
+        {
+            ulong m;
+            if ((_elemFlags & ElemFlagShareablePlainType) != 0) m = 0;
+            else if ((_elemFlags & ElemFlagIsButtonType) != 0) m = IsDisabled ? s_disabledBit : 0;
+            else return ulong.MaxValue;
+            if (_classes.Length != 0) m |= s_classBit;
+            var data = _data.Value;
+            if (data is null) return m;
+            if (data is string) return m | ((_elemFlags & ElemFlagInlineStyle) != 0 ? s_styleBit : s_idBit);
+            var r = (ElementRare)data;
+            if (r.Id is not null) m |= s_idBit;
+            if (r.InlineStyle is not null) m |= s_styleBit;
+            if (r.Role != Role.None) m |= s_roleBit;
+            if (r.AriaLabel is not null) m |= s_ariaLabelBit;
+            if (r.TabIndex is not null) m |= s_tabIndexBit;
+            if (r.Scope is not null) m |= r.ScopeBit;
+            if (r.Attributes is not null) m |= r.Attributes.NameFilter;
+            if (r.AttributeOverrides is not null) m |= r.AttributeOverrides.NameFilter;
+            return m;
+        }
+    }
+
     /// <summary>属性名按 ASCII 大小写不敏感：已是小写（选择器匹配中的常见情况）时不分配。</summary>
     static string ToLowerAscii(string name)
     {
@@ -321,13 +394,21 @@ public class Element
     }
 
     /// <summary>普通元素、文本元素或未禁用按钮且无任何影响 CSS 选择器的非 class 属性（事件处理器、手势、滚动控制器等不影响选择器）。</summary>
-    internal bool IsPlainForStyleSharing => IsShareableElementType && _data.Value is not string && (_rare is null || HasNoCssAttributes(_rare, allowScope: false));
+    internal bool IsPlainForStyleSharing
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => IsShareableElementType && _data.Value is not string && (_rare is null || HasNoCssAttributes(_rare, allowScope: false));
+    }
 
     /// <summary>
     /// 可参与预匹配样式共享：允许携带 <c>.awaui</c> 作用域标记以及少量非特殊属性（如 <c>data-slot</c>、<c>type</c>、<c>role</c>、<c>aria-*</c>、<c>tabindex</c>），
     /// 这些属性会在共享键里精确哈希并逐项比较。
     /// </summary>
-    internal bool CanPreMatchShare => IsShareableElementType && _data.Value is not string && (_rare is null || CanPreMatchShareRare(_rare));
+    internal bool CanPreMatchShare
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => IsShareableElementType && _data.Value is not string && (_rare is null || CanPreMatchShareRare(_rare));
+    }
 
     internal void GetStyleSharingExtras(
         out IReadOnlyList<KeyValuePair<string, string>>? attributes,
@@ -349,9 +430,12 @@ public class Element
         tabIndex = r.TabIndex;
     }
 
-    bool IsShareableElementType =>
-        (_elemFlags & ElemFlagShareablePlainType) != 0
-        || ((_elemFlags & ElemFlagIsButtonType) != 0 && !IsDisabled);
+    bool IsShareableElementType
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (_elemFlags & ElemFlagShareablePlainType) != 0
+            || ((_elemFlags & ElemFlagIsButtonType) != 0 && !IsDisabled);
+    }
 
     static bool CanPreMatchShareRare(ElementRare r)
     {
@@ -361,6 +445,7 @@ public class Element
         if (r.Attributes is { Count: > 0 } attrs)
         {
             if (attrs.Count > 8) return false;
+            if ((attrs.NameFilter & s_nonShareableAttrBits) == 0) return true;
             for (int i = 0; i < attrs.Count; i++)
             {
                 var k = attrs[i].Key;
@@ -1637,7 +1722,9 @@ public class Element
     internal void SetScope(string? scope)
     {
         if (string.Equals(_rare?.Scope, scope, StringComparison.Ordinal)) return;
-        Rare.Scope = scope;
+        var r = Rare;
+        r.Scope = scope;
+        r.ScopeBit = scope is not null ? AwAUI.Css.Selectors.StyleElement.AttributeNameBit(scope) : 0;
         MarkDirty(ElementDirtyFlags.Style, "scope");
     }
 
@@ -2059,6 +2146,7 @@ public sealed class ButtonElement : Element
 
     public override bool CanBeDisabled => true;
 
+    // 反射的属性名要与 Element.AttributeNameFilter 保持一致（那里按类型给出精确的属性名指纹）
     protected override string? GetReflectedAttribute(string name) => name switch
     {
         "disabled" => IsDisabled ? "" : null,

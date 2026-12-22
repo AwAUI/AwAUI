@@ -34,6 +34,7 @@ internal sealed class OtFaceData
     public MorxTable? Morx { get; }
     public KerxTable? Kerx { get; }
     public ushort SpaceGlyph { get; }
+    public bool MayHaveKerning => Gpos is not null || Kern is not null || Kerx is not null;
 
     static T? TryParse<T>(OpenTypeFace face, uint tag, Func<ReadOnlyMemory<byte>, T> parse) where T : class
     {
@@ -55,19 +56,53 @@ internal sealed class OtFaceData
     [ThreadStatic] static PlanKey t_lastKey;
     [ThreadStatic] static ShapePlan? t_lastPlan;
 
+    const int MaxFastFeatures = 8;
+    [ThreadStatic] static OtFaceData? t_lastFeatData;
+    [ThreadStatic] static Script t_lastFeatScript;
+    [ThreadStatic] static uint t_lastFeatLang;
+    [ThreadStatic] static bool t_lastFeatRtl;
+    [ThreadStatic] static int t_lastFeatLen;
+    [ThreadStatic] static (uint Tag, uint Value, bool Global)[]? t_lastFeats;
+    [ThreadStatic] static ShapePlan? t_lastFeatPlan;
+
     public ShapePlan GetPlan(Script script, uint langTag, bool rtl, ReadOnlySpan<(uint Tag, uint Value, bool Global)> features)
     {
         // 快速路径：同一线程连续整形同一字型、同一设置（逐词整形的常见情况）不加锁、不查字典
-        if (features.Length == 0 && ReferenceEquals(t_lastData, this) && t_lastKey == new PlanKey(script, langTag, rtl, null) && t_lastPlan is { } last)
-            return last;
-        var plan = GetPlanSlow(script, langTag, rtl, features);
         if (features.Length == 0)
         {
+            if (ReferenceEquals(t_lastData, this) && t_lastKey == new PlanKey(script, langTag, rtl, null) && t_lastPlan is { } last)
+                return last;
+            var plan0 = GetPlanSlow(script, langTag, rtl, features);
             t_lastData = this;
             t_lastKey = new PlanKey(script, langTag, rtl, null);
-            t_lastPlan = plan;
+            t_lastPlan = plan0;
+            return plan0;
         }
-        return plan;
+        if (features.Length <= MaxFastFeatures)
+        {
+            if (ReferenceEquals(t_lastFeatData, this) && t_lastFeatScript == script && t_lastFeatLang == langTag
+                && t_lastFeatRtl == rtl && t_lastFeatLen == features.Length
+                && t_lastFeatPlan is { } lastFeat && t_lastFeats is { } cachedFeats)
+            {
+                bool match = true;
+                for (int i = 0; i < features.Length; i++)
+                {
+                    if (cachedFeats[i] != features[i]) { match = false; break; }
+                }
+                if (match) return lastFeat;
+            }
+            var planF = GetPlanSlow(script, langTag, rtl, features);
+            var buf = t_lastFeats ??= new (uint, uint, bool)[MaxFastFeatures];
+            features.CopyTo(buf);
+            t_lastFeatData = this;
+            t_lastFeatScript = script;
+            t_lastFeatLang = langTag;
+            t_lastFeatRtl = rtl;
+            t_lastFeatLen = features.Length;
+            t_lastFeatPlan = planF;
+            return planF;
+        }
+        return GetPlanSlow(script, langTag, rtl, features);
     }
 
     ShapePlan GetPlanSlow(Script script, uint langTag, bool rtl, ReadOnlySpan<(uint Tag, uint Value, bool Global)> features)

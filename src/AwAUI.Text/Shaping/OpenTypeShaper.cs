@@ -34,6 +34,7 @@ public sealed class OpenTypeShaper : TextShaper
     sealed class Scratch
     {
         public readonly GlyphBuffer Buffer = new();
+        public readonly OtApplyContext ApplyCtx = new(null!, null);
         public readonly List<(uint Tag, uint Value, bool Global)> Features = new();
         public readonly List<(uint Tag, uint Value, int Start, int End)> Ranged = new();
         public int[] Next = Array.Empty<int>();
@@ -54,6 +55,7 @@ public sealed class OpenTypeShaper : TextShaper
         }
         finally
         {
+            scratch.ApplyCtx.ClearRefs();
             t_scratch = scratch;
         }
     }
@@ -179,7 +181,8 @@ public sealed class OpenTypeShaper : TextShaper
         if (ranged.Count > 0) ApplyRangedFeatures(plan, b, ranged, scratch);
 
         // ---- GSUB（缓冲的字形摘要与查找的覆盖摘要不相交时整条查找跳过；替换后重算摘要）
-        var ctx = new OtApplyContext(b, gdef);
+        var ctx = scratch.ApplyCtx;
+        ctx.Reset(b, gdef);
         var digest = BufferDigest(b);
         bool finalReordered = false;
         if (data.Gsub is { } gsub)
@@ -278,7 +281,11 @@ public sealed class OpenTypeShaper : TextShaper
     static ReadOnlySpan<(uint Tag, uint Value, bool Global)> CollectionsSpan(List<(uint Tag, uint Value, bool Global)> list)
     {
         if (list.Count == 0) return default;
+#if NET8_0_OR_GREATER
+        return System.Runtime.InteropServices.CollectionsMarshal.AsSpan(list);
+#else
         return list.ToArray();
+#endif
     }
 
     static GlyphDigest BufferDigest(GlyphBuffer b)

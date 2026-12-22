@@ -248,23 +248,26 @@ public sealed partial class StyleEngine
             if (ReferenceEquals(rule, last))
             {
                 MatchedRule? better = null;
-                for (int i = lastFirstBlock; i < _blocks.Count; i++)
+                for (int i = lastFirstBlock; i < _blockCount; i++)
                 {
-                    var b = _blocks[i];
+                    ref var b = ref _blockBuf[i];
                     int s = e.Specificity.CompareTo(b.Specificity);
                     if (s > 0 || (s == 0 && proximity < b.Proximity))
                     {
                         b.Specificity = e.Specificity;
                         b.Proximity = proximity;
-                        b.Selector = e.Selector;
-                        if (b.Record is not null) b.Record = better ??= CreateRecord(rule, e.Specificity, e.Selector);
-                        _blocks[i] = b;
+                        if (_recordingBlocks)
+                        {
+                            ref var info = ref _blockRecords[i];
+                            info.Selector = e.Selector;
+                            if (info.Record is not null) info.Record = better ??= CreateRecord(rule, e.Specificity, e.Selector);
+                        }
                     }
                 }
                 continue;
             }
             last = rule;
-            lastFirstBlock = _blocks.Count;
+            lastFirstBlock = _blockCount;
             AddRuleBlocks(rule, e.Specificity, e.Selector, record is not null, proximity);
         }
     }

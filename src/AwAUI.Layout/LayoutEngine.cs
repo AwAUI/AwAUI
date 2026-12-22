@@ -135,7 +135,7 @@ public sealed partial class LayoutEngine
         float prevSW = node._scrollW;
         float prevSH = node._scrollH;
         var finalActual = ComputeLeaf(node, node._finalInput);
-        if (!SameOutput(node._finalOutput, finalActual)
+        if (!SameOutput(new LayoutOutput(node._w, node._h, node._baseline), finalActual)
             || !SameFloat(prevSW, node._scrollW)
             || !SameFloat(prevSH, node._scrollH))
         {
@@ -199,7 +199,7 @@ public sealed partial class LayoutEngine
             saved[i] = pCache![i];
 
         var prevFinalIn = parent._finalInput;
-        var prevFinalOut = parent._finalOutput;
+        var prevFinalOut = new LayoutOutput(parent._w, parent._h, parent._baseline);
         float prevSW = parent._scrollW;
         float prevSH = parent._scrollH;
 
@@ -257,6 +257,8 @@ public sealed partial class LayoutEngine
         //   （子节点的百分比基准是本节点自己的内容盒，与之无关）。
         if ((node._basisFlags & LayoutNode.UsesParentWidth) == 0) input.ParentWidth = float.NaN;
         if ((node._basisFlags & LayoutNode.UsesParentHeight) == 0) input.ParentHeight = float.NaN;
+        // 节点没有自身尺寸约束时，SizingMode.Content 与 Inherent 语义完全等价：归一化后合并两套探测缓存
+        if (input.Sizing == SizingMode.Content && !node._hasOwnSize) input.Sizing = SizingMode.Inherent;
 
         var style = node.Style;
         // 轨道数据只对 flex / grid 容器有意义：其他显示类型（含 display:none）的旧数据必须清掉，否则 DevTools 会报告过期的轨道。
@@ -281,7 +283,7 @@ public sealed partial class LayoutEngine
 
         if (input.IsPerform)
         {
-            if (node._hasFinal && node._finalInput.SameAs(input)) return node._finalOutput;
+            if (node._hasFinal && node._finalInput.SameAs(input)) return new LayoutOutput(node._w, node._h, node._baseline);
         }
         else if (node.TryGetCached(input, out var cached))
         {
@@ -310,7 +312,6 @@ public sealed partial class LayoutEngine
         {
             node._hasFinal = true;
             node._finalInput = input;
-            node._finalOutput = output;
             node._isDirty = false;
             node._hidden = false;
             node._w = output.Width;
@@ -379,6 +380,12 @@ public sealed partial class LayoutEngine
         var margin = ResolveMargin(s, input.ParentWidth, out _);
         // 宽度确定时高度只作为可用空间传递（文本只关心宽度），使「求高」与「最终布局」共享同一个测量结果
         var cw = IsDef(w) ? AvailableSpace.Definite(w - pbW) : input.AvailableWidth.Shrink(margin.Horizontal + pbW);
+        // 只求固有宽度且无宽高比时走免排版快路径（TextParagraph 直接返回 Min/MaxIntrinsicWidth，不破坏 _paintData / _lines）
+        if (input.WidthOnly && !inline && !IsDef(w) && UsableRatio(s) is null && cw.Kind != AvailableSpaceKind.Definite && node.Measure!.SupportsFastWidthMeasure)
+        {
+            float mw = node.Measure.MeasureWidth(node, cw);
+            return new LayoutOutput(Clamp(mw + pbW, sz.MinWidth, sz.MaxWidth), float.NaN, float.NaN);
+        }
         var ch = IsDef(h) && !IsDef(w) ? AvailableSpace.Definite(h - pbH) : input.AvailableHeight.Shrink(margin.Vertical + pbH);
         var measured = inline ? MeasureInlineContent(node, new MeasureConstraints(cw, ch), input.WidthOnly) : MeasureLeaf(node, new MeasureConstraints(cw, ch));
 

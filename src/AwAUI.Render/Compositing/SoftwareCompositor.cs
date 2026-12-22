@@ -96,6 +96,8 @@ public sealed class SoftwareCompositor : IDisposable
     readonly Dictionary<LayerId, LayerCache> _cache = new();
     readonly Dictionary<LayerId, Point> _lastScroll = new();
     readonly Dictionary<LayerNode, Rect> _paintRects = new();
+    readonly List<Bitmap> _isolatedPool = new();
+    const int MaxPooledIsolatedBitmaps = 4;
 
     long _frameSerial;
     PixelFormat _targetFormat;
@@ -206,6 +208,33 @@ public sealed class SoftwareCompositor : IDisposable
         _cache.Clear();
         _lastScroll.Clear();
         _paintRects.Clear();
+        for (int i = 0; i < _isolatedPool.Count; i++) _isolatedPool[i].Dispose();
+        _isolatedPool.Clear();
+    }
+
+    Bitmap RentIsolatedBitmap(int width, int height, PixelFormat format)
+    {
+        for (int i = _isolatedPool.Count - 1; i >= 0; i--)
+        {
+            var bmp = _isolatedPool[i];
+            if (bmp.Width == width && bmp.Height == height && bmp.Format == format)
+            {
+                _isolatedPool.RemoveAt(i);
+                bmp.Clear(Color.Transparent);
+                return bmp;
+            }
+        }
+        return new Bitmap(new PixelSize(width, height), format);
+    }
+
+    void ReturnIsolatedBitmap(Bitmap bmp)
+    {
+        if (_isolatedPool.Count >= MaxPooledIsolatedBitmaps)
+        {
+            _isolatedPool[0].Dispose();
+            _isolatedPool.RemoveAt(0);
+        }
+        _isolatedPool.Add(bmp);
     }
 
     public void Dispose()
@@ -275,36 +304,43 @@ public sealed class SoftwareCompositor : IDisposable
             }
         }
 
-        using var isolated = direct ? null : new Bitmap(new PixelSize(width, height), _targetFormat);
-        var group = isolated ?? destination;
-        var localClip = direct ? new PixelRect(destX, destY, width, height) : new PixelRect(0, 0, width, height);
-        if (direct && clip is { } damage) localClip = localClip.Intersect(damage);
-
-        if (cache is not null)
+        Bitmap? isolated = direct ? null : RentIsolatedBitmap(width, height, _targetFormat);
+        try
         {
-            if (tiled)
-                DrawTiled(cache, node, content!, group, extent, deviceScale, pixelWidth, pixelHeight, contentRect);
-            else
-                Blit(group, cache.Full!.Bitmap, originX + contentX, originY + contentY,
-                    direct ? opacity : 1f, localClip, cache.FullIsOpaque);
-            _lastScroll[node.Id] = scroll;
+            var group = isolated ?? destination;
+            var localClip = direct ? new PixelRect(destX, destY, width, height) : new PixelRect(0, 0, width, height);
+            if (direct && clip is { } damage) localClip = localClip.Intersect(damage);
+
+            if (cache is not null)
+            {
+                if (tiled)
+                    DrawTiled(cache, node, content!, group, extent, deviceScale, pixelWidth, pixelHeight, contentRect);
+                else
+                    Blit(group, cache.Full!.Bitmap, originX + contentX, originY + contentY,
+                        direct ? opacity : 1f, localClip, cache.FullIsOpaque);
+                _lastScroll[node.Id] = scroll;
+            }
+
+            for (int i = 0; i < node.Children.Count; i++)
+            {
+                var child = node.Children[i];
+                var childExtent = ComputePaintRect(child, 0);
+                var placed = childExtent.TopLeft.Transform(child.Props.Transform);
+                float dx = (float)((placed.X - scroll.X - extent.X) * deviceScale);
+                float dy = (float)((placed.Y - scroll.Y - extent.Y) * deviceScale);
+                CompositeLayer(child, childExtent, deviceScale * child.Props.Transform.M11, group,
+                    originX + (int)Math.Round(dx), originY + (int)Math.Round(dy), localClip, false, depth + 1);
+            }
+
+            if (isolated is not null)
+            {
+                ApplyMasks(node, isolated, extent, deviceScale);
+                Blit(destination, isolated, destX, destY, opacity, clip);
+            }
         }
-
-        for (int i = 0; i < node.Children.Count; i++)
+        finally
         {
-            var child = node.Children[i];
-            var childExtent = ComputePaintRect(child, 0);
-            var placed = childExtent.TopLeft.Transform(child.Props.Transform);
-            float dx = (float)((placed.X - scroll.X - extent.X) * deviceScale);
-            float dy = (float)((placed.Y - scroll.Y - extent.Y) * deviceScale);
-            CompositeLayer(child, childExtent, deviceScale * child.Props.Transform.M11, group,
-                originX + (int)Math.Round(dx), originY + (int)Math.Round(dy), localClip, false, depth + 1);
-        }
-
-        if (isolated is not null)
-        {
-            ApplyMasks(node, isolated, extent, deviceScale);
-            Blit(destination, isolated, destX, destY, opacity, clip);
+            if (isolated is not null) ReturnIsolatedBitmap(isolated);
         }
     }
 

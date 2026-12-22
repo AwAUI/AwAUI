@@ -1122,6 +1122,11 @@ public sealed partial class RenderPipeline : FramePipeline
 
         void Structure(Element parent)
         {
+            if (ReferenceEquals(_p._structureBatchParent, parent))
+            {
+                _p._structureBatchDirty = true;
+                return;
+            }
             Inv.InvalidateStructure(parent);
         }
 
@@ -1162,6 +1167,25 @@ public sealed partial class RenderPipeline : FramePipeline
             Structure(parent);
             if (Inv.Has.HasSiblingRelative || Inv.Has.UsesStructural) Inv.InvalidateHas(parent, inclusive: true);
         }
+    }
+
+    Element? _structureBatchParent;
+    bool _structureBatchDirty;
+
+    /// <summary>协调器批量同步同一父元素的子节点期间合并结构失效，避免 N 次插删触发 O(N²·R) 扫描。</summary>
+    internal void BeginStructureBatch(Element parent)
+    {
+        _structureBatchParent = parent;
+        _structureBatchDirty = false;
+    }
+
+    internal void EndStructureBatch()
+    {
+        var p = _structureBatchParent;
+        bool dirty = _structureBatchDirty;
+        _structureBatchParent = null;
+        _structureBatchDirty = false;
+        if (dirty && p is not null) _invalidation.InvalidateStructure(p);
     }
 
     /// <summary>

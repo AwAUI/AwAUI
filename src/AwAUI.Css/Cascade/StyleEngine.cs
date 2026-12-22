@@ -86,7 +86,17 @@ public sealed partial class StyleEngine
 
     // 每次解析复用的缓冲
     readonly List<SelectorIndex<CompiledRule>.Entry> _entries = new();
-    readonly List<Block> _blocks = new();
+    // 命中的声明块：_blockBuf[0.._blockCount) 按加入顺序存放，_blockOrder[0.._blockCount) 是按优先级从高到低排列的下标
+    Block[] _blockBuf = new Block[32];
+    BlockRecord[] _blockRecords = Array.Empty<BlockRecord>();
+    int[] _blockOrder = new int[32];
+    ulong[] _blockKeys = new ulong[32];
+    int _blockCount;
+    bool _recordingBlocks;
+    /// <summary>有块的排序键不能打包成 64 位（作用域近似度、超出范围的层号 / 特异性 / 出现顺序）：改用逐字段比较。</summary>
+    bool _blocksNeedCompare;
+    /// <summary>每次收集加一：规则上的戳与它相同表示本次已为该规则建过块（同一规则的多个选择器命中时合并）。</summary>
+    long _matchStamp;
     readonly Slot[] _slots = new Slot[CssProperties.LonghandCount];
     readonly List<int> _touched = new();
     readonly Dictionary<string, Slot> _customSlots = new(StringComparer.Ordinal);
@@ -276,7 +286,6 @@ public sealed partial class StyleEngine
     // ================= 编译 =================
 
     readonly List<CompiledRule> _compiledRules = new();
-    readonly System.Runtime.CompilerServices.ConditionalWeakTable<CssRule, PropertyDeclarationBlock> _parsedBlocks = new();
     internal int IndexBuilds { get; private set; }
 
     bool TryRebindDeclarations(CascadeStyleSheet previous, CascadeStyleSheet next, out bool sameFeatures)
@@ -299,7 +308,7 @@ public sealed partial class StyleEngine
                 || b.Rules[i] is not CssStyleRule { ChildRules.Count: 0 } newRule
                 || !ReferenceEquals(compiled.Sheet, previous) || !ReferenceEquals(compiled.Source, oldRule)
                 || oldRule.SelectorText != newRule.SelectorText
-                || !next.Blocks.TryGetValue(newRule, out var block) || block.IsEmpty) return false;
+                || !next.TryGetBlock(newRule, out var block) || block.IsEmpty) return false;
             if (stable && !ReferenceEquals(oldRule, newRule))
                 stable = !HasInvalidationInputs(oldRule) && !HasInvalidationInputs(newRule);
         }
@@ -332,22 +341,26 @@ public sealed partial class StyleEngine
         cs.Parsed = true;
         foreach (var rule in cs.Sheet.EnumerateRules())
         {
-            IReadOnlyList<CssDeclaration>? decls = rule switch
+            if (rule is CssStyleRule s)
             {
-                CssStyleRule s => s.Declarations,
-                CssNestedDeclarationsRule n => n.Declarations,
-                _ => null,
-            };
-            if (decls is null || decls.Count == 0) continue;
-            // ParseIncremental 保留的规则与反复安装的不可变表可复用声明。含诊断的规则重新解析，
-            // 保证每个注册句柄都拿到自己的诊断和源码位置。
-            if (!_parsedBlocks.TryGetValue(rule, out var block))
-            {
+                if (s.CachedBlock is not null) continue;
+                var decls = s.Declarations;
+                if (decls.Count == 0) continue;
                 int before = cs._diagnostics.Count;
-                block = PropertyDeclarationBlock.Parse(decls, cs._diagnostics);
-                if (cs._diagnostics.Count == before) _parsedBlocks.Add(rule, block);
+                var block = PropertyDeclarationBlock.ParseCore(decls, cs._diagnostics, releaseParsedTokens: true);
+                if (cs._diagnostics.Count == before) s.CachedBlock = block;
+                else cs.SetBlock(rule, block);
             }
-            cs.Blocks[rule] = block;
+            else if (rule is CssNestedDeclarationsRule n)
+            {
+                if (n.CachedBlock is not null) continue;
+                var decls = n.Declarations;
+                if (decls.Count == 0) continue;
+                int before = cs._diagnostics.Count;
+                var block = PropertyDeclarationBlock.ParseCore(decls, cs._diagnostics, releaseParsedTokens: true);
+                if (cs._diagnostics.Count == before) n.CachedBlock = block;
+                else cs.SetBlock(rule, block);
+            }
         }
     }
 
@@ -478,7 +491,7 @@ public sealed partial class StyleEngine
     void AddRule(CssRule rule, SelectorList selectors, CascadeStyleSheet sheet, LayerNode layer, MediaGate? media, ContainerGate? container,
         ScopeGate? scope, bool starting, HasInvalidationSet.Builder has, ref int order)
     {
-        if (!sheet.Blocks.TryGetValue(rule, out var block) || block.IsEmpty)
+        if (!sheet.TryGetBlock(rule, out var block) || block.IsEmpty)
         {
             // 只有无效声明的规则不参与级联，但 DevTools 仍需要看到它们：保留空块规则
             if (block is null || block.RejectedDeclarations.Count == 0) return;
@@ -493,30 +506,33 @@ public sealed partial class StyleEngine
 
     // ================= 解析 =================
 
+    /// <summary>
+    /// 一次解析中命中的声明块（级联的排序单位）。存放在可复用的缓冲 <see cref="_blockBuf"/> 里，位置固定：
+    /// 排序只移动下标（<see cref="_blockOrder"/>），不搬动带引用的结构体。只在 DevTools 记录模式下用到的字段在平行的 <see cref="BlockRecord"/> 里。
+    /// </summary>
     struct Block
     {
         public ParsedDeclaration[] Declarations;
-        public RejectedDeclaration[] Rejected;
-        public int Level;
+        public LayerNode? Layer;
         public int LayerKey;
         public Specificity Specificity;
         /// <summary>作用域近似度（到 @scope 根的代数，越小越优先）；不在作用域中的为 int.MaxValue。</summary>
         public int Proximity;
         public int Order;
-        public CompiledRule? Rule;
-        public LayerNode? Layer;
+        public byte Level;
         public byte OriginRank;
+    }
+
+    /// <summary>记录模式（DevTools）下与 <see cref="Block"/> 平行的附加信息。</summary>
+    struct BlockRecord
+    {
+        public RejectedDeclaration[] Rejected;
         public ComplexSelector? Selector;
         public MatchedRule? Record;
     }
 
-    sealed class BlockComparer : IComparer<Block>
+    static class BlockComparer
     {
-        public static readonly BlockComparer Descending = new();
-        public static readonly Comparison<Block> DescendingComparison = Descending.Compare;
-
-        public int Compare(Block a, Block b) => CompareDesc(in a, in b);
-
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int CompareDesc(in Block a, in Block b)
         {
@@ -684,7 +700,9 @@ public sealed partial class StyleEngine
     {
         MatchPasses++;
         _entries.Clear();
-        _blocks.Clear();
+        _blockCount = 0;
+        _blocksNeedCompare = false;
+        _recordingBlocks = record is not null;
         _blocksHaveLogicalInline = false;
         if (_containerResults.Count > 0) _containerResults.Clear();
         _usedContainer = false;
@@ -703,44 +721,46 @@ public sealed partial class StyleEngine
             else bloom.BuildFromAncestors(element);
         }
         var mediaFilter = new MediaFilter(_mediaGeneration, Environment.Media);
-        _index.CollectMatches(element, _entries, pseudo, _hasCache, bloom, ref mediaFilter, out _evaluatedHas);
-        if (startingStyle && _startingIndex.Count > 0)
+        bool recording = record is not null;
+        if (recording)
         {
-            int before = _entries.Count;
-            _startingIndex.CollectMatches(element, _entries, pseudo, _hasCache, bloom, ref mediaFilter, out bool h2);
-            _evaluatedHas |= h2;
-            // 两个索引的出现顺序是同一个全局计数：合并后按出现顺序排序（同一规则的项保持相邻）
-            if (_entries.Count > before) _entries.Sort(static (a, b) => a.Value.Order != b.Value.Order ? a.Value.Order.CompareTo(b.Value.Order) : a.Order.CompareTo(b.Order));
+            // 记录模式按出现顺序处理：同一规则的多个选择器命中时，特异性相同取先出现的那个（DevTools 的显示保持确定）
+            _index.CollectMatches(element, _entries, pseudo, _hasCache, bloom, ref mediaFilter, out _evaluatedHas);
+            if (startingStyle && _startingIndex.Count > 0)
+            {
+                int before = _entries.Count;
+                _startingIndex.CollectMatches(element, _entries, pseudo, _hasCache, bloom, ref mediaFilter, out bool h2);
+                _evaluatedHas |= h2;
+                // 两个索引的出现顺序是同一个全局计数：合并后按出现顺序排序
+                if (_entries.Count > before) _entries.Sort(static (a, b) => a.Value.Order != b.Value.Order ? a.Value.Order.CompareTo(b.Value.Order) : a.Order.CompareTo(b.Order));
+            }
         }
-        CompiledRule? last = null;
-        int lastFirstBlock = -1;
+        else
+        {
+            // 块最终按（层级, 层, 特异性, 近似度, 出现顺序）排序，候选不必先按出现顺序排好
+            _index.CollectMatchesUnordered(element, _entries, pseudo, _hasCache, bloom, ref mediaFilter, out _evaluatedHas);
+            if (startingStyle && _startingIndex.Count > 0)
+            {
+                _startingIndex.CollectMatchesUnordered(element, _entries, pseudo, _hasCache, bloom, ref mediaFilter, out bool h2);
+                _evaluatedHas |= h2;
+            }
+        }
+        long stamp = ++_matchStamp;
         var entries = CollectionsMarshal.AsSpan(_entries);
         for (int ei = 0; ei < entries.Length; ei++)
         {
             var e = entries[ei];
             var rule = e.Value;
             if (rule.Container is { } cg && !EvaluateContainer(cg, element, pseudo, parentStyle)) continue;
-            if (ReferenceEquals(rule, last))
+            if (rule.MatchStamp == stamp)
             {
-                // 同一规则的多个选择器都命中：取特异性最高的那个（同一规则的项在索引中相邻）
-                MatchedRule? better = null;
-                var blocksSpan = CollectionsMarshal.AsSpan(_blocks);
-                for (int i = lastFirstBlock; i < blocksSpan.Length; i++)
-                {
-                    ref var b = ref blocksSpan[i];
-                    if (e.Specificity > b.Specificity)
-                    {
-                        b.Specificity = e.Specificity;
-                        b.Selector = e.Selector;
-                        // 匹配记录也要反映实际参与级联的选择器与特异性
-                        if (b.Record is not null) b.Record = better ??= CreateRecord(rule, e.Specificity, e.Selector);
-                    }
-                }
+                // 同一规则的多个选择器都命中：取特异性最高的那个
+                MergeRuleSpecificity(rule, e.Specificity, e.Selector);
                 continue;
             }
-            last = rule;
-            lastFirstBlock = _blocks.Count;
-            AddRuleBlocks(rule, e.Specificity, e.Selector, record is not null, int.MaxValue);
+            rule.MatchStamp = stamp;
+            rule.MatchBlock = _blockCount;
+            AddRuleBlocks(rule, e.Specificity, e.Selector, recording, int.MaxValue);
         }
         // @scope 中的规则（没有时不进入）
         if (_scopedIndex.Count > 0 || (startingStyle && _startingScopedIndex.Count > 0)) CollectScopedBlocks(element, parentStyle, pseudo, record, startingStyle, bloom);
@@ -753,7 +773,7 @@ public sealed partial class StyleEngine
             {
                 MatchedRule? rec = record is null ? null
                     : new MatchedRule(null, "presentational hints", null, default, CascadeOrigin.Author, isInline: false, null, Array.Empty<MediaQueryList>(), null, -1);
-                AddBlock(block.Normal, Array.Empty<RejectedDeclaration>(), LevelPresentationalHint, 0, default, int.MaxValue, -1, null, null, (byte)CascadeOrigin.Author, null, rec, block.NormalHasLogicalInline);
+                AddBlock(block.Normal, Array.Empty<RejectedDeclaration>(), LevelPresentationalHint, 0, default, int.MaxValue, -1, null, (byte)CascadeOrigin.Author, null, rec, block.NormalHasLogicalInline);
             }
         }
 
@@ -764,9 +784,9 @@ public sealed partial class StyleEngine
             {
                 MatchedRule? rec = record is null ? null
                     : new MatchedRule(null, string.Empty, null, default, CascadeOrigin.Author, isInline: true, null, Array.Empty<MediaQueryList>(), null, int.MaxValue);
-                AddBlock(block.Normal, block.Rejected, LevelInline, 0, default, int.MaxValue, int.MaxValue, null, null, 1, null, rec, block.NormalHasLogicalInline);
+                AddBlock(block.Normal, block.Rejected, LevelInline, 0, default, int.MaxValue, int.MaxValue, null, 1, null, rec, block.NormalHasLogicalInline);
                 if (block.Important.Length > 0)
-                    AddBlock(block.Important, Array.Empty<RejectedDeclaration>(), LevelInlineImportant, 0, default, int.MaxValue, int.MaxValue, null, null, 1, null, rec, block.ImportantHasLogicalInline);
+                    AddBlock(block.Important, Array.Empty<RejectedDeclaration>(), LevelInlineImportant, 0, default, int.MaxValue, int.MaxValue, null, 1, null, rec, block.ImportantHasLogicalInline);
             }
         }
 
@@ -776,37 +796,131 @@ public sealed partial class StyleEngine
         {
             // 以普通声明的优先级给规则排序（每条规则只出现一次）
             _recordedRules.Clear();
-            foreach (var b in _blocks)
+            for (int i = 0; i < _blockCount; i++)
             {
-                if (b.Record is not null && _recordedRules.Add(b.Record)) record.Rules.Add(b.Record);
+                var rec = _blockRecords[_blockOrder[i]].Record;
+                if (rec is not null && _recordedRules.Add(rec)) record.Rules.Add(rec);
             }
         }
     }
 
+    /// <summary>同一规则又有一个选择器命中：其块（普通与 !important）取更高的特异性；记录模式下匹配记录也随之更新。</summary>
+    void MergeRuleSpecificity(CompiledRule rule, Specificity specificity, ComplexSelector selector)
+    {
+        MatchedRule? better = null;
+        int end = rule.MatchBlock + rule.MatchBlockCount;
+        for (int i = rule.MatchBlock; i < end; i++)
+        {
+            ref var b = ref _blockBuf[i];
+            if (!(specificity > b.Specificity)) continue;
+            b.Specificity = specificity;
+            if (!_blocksNeedCompare) PackBlockKey(i);
+            if (_recordingBlocks)
+            {
+                ref var info = ref _blockRecords[i];
+                info.Selector = selector;
+                // 匹配记录也要反映实际参与级联的选择器与特异性
+                if (info.Record is not null) info.Record = better ??= CreateRecord(rule, specificity, selector);
+            }
+        }
+    }
+
+    // 排序键（越大优先级越高）：层级 4 位 | 层序 16 位（带偏移）| 特异性 6 + 8 + 6 位 | 出现顺序 24 位。
+    const int KeyLayerBias = 1 << 15, KeyMaxIds = 63, KeyMaxClasses = 255, KeyMaxTypes = 63, KeyMaxOrder = (1 << 24) - 3;
+
+    /// <summary>为块 <paramref name="i"/> 计算打包的排序键；任一字段超出可打包的范围时改为逐字段比较（<see cref="_blocksNeedCompare"/>）。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    void PackBlockKey(int i)
+    {
+        ref readonly var b = ref _blockBuf[i];
+        int layer = b.LayerKey + KeyLayerBias;
+        var spec = b.Specificity;
+        // 内联样式的出现顺序是 int.MaxValue：它独占自己的层级，顺序位取最大值即可；表现提示为 -1
+        uint order = b.Order == int.MaxValue ? (uint)KeyMaxOrder + 2 : (uint)(b.Order + 1);
+        if (b.Proximity != int.MaxValue || (uint)layer > 0xFFFF || (uint)spec.Ids > KeyMaxIds || (uint)spec.Classes > KeyMaxClasses
+            || (uint)spec.Types > KeyMaxTypes || order > (uint)KeyMaxOrder + 2)
+        {
+            _blocksNeedCompare = true;
+            return;
+        }
+        _blockKeys[i] = ((ulong)b.Level << 60) | ((ulong)(uint)layer << 44) | ((ulong)(uint)spec.Ids << 38) | ((ulong)(uint)spec.Classes << 30)
+            | ((ulong)(uint)spec.Types << 24) | order;
+    }
+
+    /// <summary>
+    /// 求出按优先级从高到低的块顺序（<see cref="_blockOrder"/>）。块本身不移动：常见情况下只对 64 位键与下标做插入排序。
+    /// </summary>
     void SortBlocksDescending()
     {
-        int n = _blocks.Count;
-        if (n <= 1) return;
-        BlockSorts++;
-        if (n <= 16)
+        int n = _blockCount;
+        var order = _blockOrder;
+        if (n <= 1)
         {
-            var span = CollectionsMarshal.AsSpan(_blocks);
+            if (n == 1) order[0] = 0;
+            return;
+        }
+        BlockSorts++;
+        if (_blocksNeedCompare)
+        {
+            for (int i = 0; i < n; i++) order[i] = i;
+            var blocks = _blockBuf;
+            if (n <= 32)
+            {
+                for (int i = 1; i < n; i++)
+                {
+                    int cur = order[i];
+                    int j = i - 1;
+                    while (j >= 0 && BlockComparer.CompareDesc(in blocks[order[j]], in blocks[cur]) > 0)
+                    {
+                        order[j + 1] = order[j];
+                        j--;
+                    }
+                    order[j + 1] = cur;
+                }
+                return;
+            }
+            Array.Sort(order, 0, n, _blockOrderComparer ??= new BlockOrderComparer(this));
+            return;
+        }
+        var keys = _blockKeys;
+        if (n <= 48)
+        {
+            // 就地把键排成降序，下标随键移动
+            order[0] = 0;
             for (int i = 1; i < n; i++)
             {
-                if (BlockComparer.CompareDesc(in span[i - 1], in span[i]) <= 0) continue;
-                var cur = span[i];
+                ulong key = keys[i];
                 int j = i - 1;
-                while (j >= 0 && BlockComparer.CompareDesc(in span[j], in cur) > 0)
+                while (j >= 0 && keys[j] < key)
                 {
-                    span[j + 1] = span[j];
+                    keys[j + 1] = keys[j];
+                    order[j + 1] = order[j];
                     j--;
                 }
-                span[j + 1] = cur;
+                keys[j + 1] = key;
+                order[j + 1] = i;
             }
             return;
         }
-        // 用缓存的委托排序：List.Sort(IComparer) 每次调用都会把 comparer.Compare 包装成新的委托
-        _blocks.Sort(BlockComparer.DescendingComparison);
+        for (int i = 0; i < n; i++) order[i] = i;
+        Array.Sort(keys, order, 0, n);
+        Array.Reverse(order, 0, n);
+    }
+
+    BlockOrderComparer? _blockOrderComparer;
+
+    /// <summary>按块的逐字段优先级比较下标（键不能打包且块很多时使用）。</summary>
+    sealed class BlockOrderComparer : IComparer<int>
+    {
+        readonly StyleEngine _engine;
+
+        public BlockOrderComparer(StyleEngine engine) => _engine = engine;
+
+        public int Compare(int a, int b)
+        {
+            int c = BlockComparer.CompareDesc(in _engine._blockBuf[a], in _engine._blockBuf[b]);
+            return c != 0 ? c : a.CompareTo(b);
+        }
     }
 
     void AddRuleBlocks(CompiledRule rule, Specificity specificity, ComplexSelector selector, bool recording, int proximity)
@@ -822,11 +936,13 @@ public sealed partial class StyleEngine
             default: normalLevel = LevelAuthor; importantLevel = LevelAuthorImportant; break;
         }
         MatchedRule? rec = recording ? CreateRecord(rule, specificity, selector) : null;
+        int first = _blockCount;
         // 普通层：层按后序编号（未分层的根最大）；!important 层逆序（未分层最小）
         if (block.Normal.Length > 0 || (recording && block.Rejected.Length > 0))
-            AddBlock(block.Normal, block.Rejected, normalLevel, layer.Rank, specificity, proximity, rule.Order, rule, layer, originRank, selector, rec, block.NormalHasLogicalInline);
+            AddBlock(block.Normal, block.Rejected, normalLevel, layer.Rank, specificity, proximity, rule.Order, layer, originRank, selector, rec, block.NormalHasLogicalInline);
         if (block.Important.Length > 0)
-            AddBlock(block.Important, Array.Empty<RejectedDeclaration>(), importantLevel, -layer.Rank, specificity, proximity, rule.Order, rule, layer, originRank, selector, rec, block.ImportantHasLogicalInline);
+            AddBlock(block.Important, Array.Empty<RejectedDeclaration>(), importantLevel, -layer.Rank, specificity, proximity, rule.Order, layer, originRank, selector, rec, block.ImportantHasLogicalInline);
+        rule.MatchBlockCount = (byte)(_blockCount - first);
     }
 
     /// <summary>为一次解析中命中的规则创建 DevTools 记录（只在记录模式下调用）。</summary>
@@ -851,24 +967,36 @@ public sealed partial class StyleEngine
     }
 
     void AddBlock(ParsedDeclaration[] decls, RejectedDeclaration[] rejected, int level, int layerKey, Specificity specificity, int proximity, int order,
-        CompiledRule? rule, LayerNode? layer, byte originRank, ComplexSelector? selector, MatchedRule? rec, bool hasLogicalInline = false)
+        LayerNode? layer, byte originRank, ComplexSelector? selector, MatchedRule? rec, bool hasLogicalInline = false)
     {
         if (hasLogicalInline) _blocksHaveLogicalInline = true;
-        _blocks.Add(new Block
+        int i = _blockCount;
+        if (i == _blockBuf.Length) GrowBlocks();
+        _blockCount = i + 1;
+        // 逐字段写入缓冲中的槽位（不构造再整体复制带引用的结构体）
+        ref var b = ref _blockBuf[i];
+        b.Declarations = decls;
+        b.Layer = layer;
+        b.LayerKey = layerKey;
+        b.Specificity = specificity;
+        b.Proximity = proximity;
+        b.Order = order;
+        b.Level = (byte)level;
+        b.OriginRank = originRank;
+        if (_recordingBlocks)
         {
-            Declarations = decls,
-            Rejected = rejected,
-            Level = level,
-            LayerKey = layerKey,
-            Specificity = specificity,
-            Proximity = proximity,
-            Order = order,
-            Rule = rule,
-            Layer = layer,
-            OriginRank = originRank,
-            Selector = selector,
-            Record = rec,
-        });
+            if (_blockRecords.Length < _blockBuf.Length) Array.Resize(ref _blockRecords, _blockBuf.Length);
+            _blockRecords[i] = new BlockRecord { Rejected = rejected, Selector = selector, Record = rec };
+        }
+        if (!_blocksNeedCompare) PackBlockKey(i);
+    }
+
+    void GrowBlocks()
+    {
+        int size = _blockBuf.Length * 2;
+        Array.Resize(ref _blockBuf, size);
+        Array.Resize(ref _blockOrder, size);
+        Array.Resize(ref _blockKeys, size);
     }
 
     /// <summary>
@@ -882,9 +1010,12 @@ public sealed partial class StyleEngine
         _translateLogical = _blocksHaveLogicalInline;
         _cascadeDirection = _translateLogical ? ResolveDirection(parent, element, pseudo) : CssDirection.Ltr;
 
-        var blocks = CollectionsMarshal.AsSpan(_blocks);
-        for (int bi = 0; bi < blocks.Length; bi++)
+        var blocks = _blockBuf;
+        var order = _blockOrder;
+        int blockCount = _blockCount;
+        for (int oi = 0; oi < blockCount; oi++)
         {
+            int bi = order[oi];
             ref readonly var b = ref blocks[bi];
             var decls = b.Declarations;
             // 同一块内后出现的声明优先
@@ -898,7 +1029,7 @@ public sealed partial class StyleEngine
                     status = Consider(ref cs, b, d.Value);
                     if (record is not null)
                     {
-                        var m = Record(record, b, d, status);
+                        var m = Record(record, _blockRecords[bi].Record!, d, status);
                         if (status == DeclarationStatus.Active) cs.Record = m;
                     }
                 }
@@ -913,17 +1044,18 @@ public sealed partial class StyleEngine
                     status = Consider(ref slot, b, d.Value);
                     if (record is not null)
                     {
-                        var m = Record(record, b, d, status);
+                        var m = Record(record, _blockRecords[bi].Record!, d, status);
                         if (status == DeclarationStatus.Active) slot.Record = m;
                     }
                 }
             }
-            if (record is not null && b.Rejected.Length > 0)
+            if (record is not null && _blockRecords[bi].Rejected.Length > 0)
             {
-                foreach (var r in b.Rejected)
+                var matched = _blockRecords[bi].Record!;
+                foreach (var r in _blockRecords[bi].Rejected)
                 {
                     CssPropertyId? id = CssProperties.TryGet(r.Source.Name, out var p) ? p.Id : null;
-                    record.Decls.Add(new DeclarationMatch(b.Record!, r.Source, r.Source.Name, id, r.Status, r.Reason));
+                    record.Decls.Add(new DeclarationMatch(matched, r.Source, r.Source.Name, id, r.Status, r.Reason));
                 }
             }
         }
@@ -974,8 +1106,9 @@ public sealed partial class StyleEngine
     CssDirection ResolveDirection(ComputedStyle parent, StyleElement element, PseudoElementKind pseudo)
     {
         Slot slot = default;
-        foreach (var b in _blocks)
+        for (int oi = 0; oi < _blockCount; oi++)
         {
+            ref readonly var b = ref _blockBuf[_blockOrder[oi]];
             var decls = b.Declarations;
             for (int i = decls.Length - 1; i >= 0; i--)
             {
@@ -999,9 +1132,9 @@ public sealed partial class StyleEngine
         return parent.Direction;
     }
 
-    static DeclarationMatch Record(StyleMatchRecord record, in Block b, in ParsedDeclaration d, DeclarationStatus status)
+    static DeclarationMatch Record(StyleMatchRecord record, MatchedRule rule, in ParsedDeclaration d, DeclarationStatus status)
     {
-        var m = new DeclarationMatch(b.Record!, d.Source, d.Name, d.IsCustom ? null : d.Id, status, null);
+        var m = new DeclarationMatch(rule, d.Source, d.Name, d.IsCustom ? null : d.Id, status, null);
         record.Decls.Add(m);
         return m;
     }
@@ -1050,6 +1183,7 @@ public sealed partial class StyleEngine
     void ReportLevels(CascadeLevelSink sink)
     {
         sink.Clear();
+        if (_blockCount == 0 || _blockBuf[_blockOrder[0]].Level <= LevelAnimation) return;
         foreach (int id in _touched)
         {
             ref var slot = ref _slots[id];

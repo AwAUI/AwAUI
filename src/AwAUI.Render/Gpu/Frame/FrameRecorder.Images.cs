@@ -99,7 +99,7 @@ internal sealed partial class FrameRecorder
         var q = new GpuQuadInstance
         {
             Paint0 = new Vector4(m.M11, m.M21, m.M31 - ox, 0),
-            Paint1 = new Vector4(m.M12, m.M22, m.M32 - oy, c.Opacity),
+            Paint1 = new Vector4(m.M12, m.M22, m.M32 - oy, c.Opacity * _state.Opacity),
             Extra = new Vector4(r.X - ox, r.Y - oy, r.Right - 1 - ox, r.Bottom - 1 - oy),
         };
         q.Kinds.Paint = QuadPaint.Image | ((plan.Sampling == ImageSampling.Nearest ? 0u : 1u) << QuadPaint.SpreadShift);

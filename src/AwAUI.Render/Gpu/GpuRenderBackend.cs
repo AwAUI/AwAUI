@@ -191,6 +191,7 @@ public sealed class GpuRenderBackend : RenderBackend
         {
             _paths.Clear();
             _recorder.ClearShadowSlots();
+            FrameRecorder.ClearPathWorkers();
         }
         SyncAtlasEvictions();
     }

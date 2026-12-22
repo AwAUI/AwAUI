@@ -42,13 +42,23 @@ internal static partial class UnicodeTables
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static int ReadUInt16(ReadOnlySpan<byte> data, int index)
     {
+#if NET8_0_OR_GREATER
+        return System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(index << 1));
+#else
         index <<= 1;
         return data[index] | (data[index + 1] << 8);
+#endif
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int ReadInt32(ReadOnlySpan<byte> data, int offset)
-        => data[offset] | (data[offset + 1] << 8) | (data[offset + 2] << 16) | (data[offset + 3] << 24);
+    {
+#if NET8_0_OR_GREATER
+        return System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data.Slice(offset));
+#else
+        return data[offset] | (data[offset + 1] << 8) | (data[offset + 2] << 16) | (data[offset + 3] << 24);
+#endif
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static int ReadUInt24(ReadOnlySpan<byte> data, int offset)

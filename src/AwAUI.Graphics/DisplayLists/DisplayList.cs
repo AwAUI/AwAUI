@@ -131,10 +131,14 @@ public sealed class DisplayList
 
     static ulong ComputeHash(ReadOnlySpan<byte> bytes, object[] resources, long[]? bitmapVersions)
     {
-        ulong h = 14695981039346656037UL;
+        ulong h = 14695981039346656037UL ^ (ulong)bytes.Length;
         unchecked
         {
-            foreach (var b in bytes) h = (h ^ b) * 1099511628211UL;
+            var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ulong>(bytes);
+            for (int i = 0; i < words.Length; i++)
+                h = (h ^ words[i]) * 1099511628211UL;
+            for (int i = words.Length << 3; i < bytes.Length; i++)
+                h = (h ^ bytes[i]) * 1099511628211UL;
             for (int i = 0; i < resources.Length; i++)
             {
                 var r = resources[i];

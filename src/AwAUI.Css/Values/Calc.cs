@@ -167,11 +167,15 @@ internal sealed class CalcLeaf : CalcNode
     /// <summary>是否为 <c>calc-size()</c> 的 <c>size</c> 关键字。</summary>
     public bool IsSize { get; }
 
+    /// <summary>无上下文依赖表达式（px / % / 纯数）在解析期预计算时复用的静态上下文。</summary>
+    internal static readonly LengthContext StaticContext = new(16, 16, new CssEnvironment());
+
     public override bool IsLeaf => true;
 
-    public override bool IsContextDependent => Category == CalcCategory.Length && !new CssLength(Value, Unit).IsAbsolute;
+    public override bool IsContextDependent => Category == CalcCategory.Length && Unit > CssLengthUnit.Pc;
 
-    public override bool UsesViewport => Category == CalcCategory.Length && (new CssLength(Value, Unit).IsViewportRelative || new CssLength(Value, Unit).IsContainerRelative);
+    public override bool UsesViewport => Category == CalcCategory.Length
+        && ((Unit >= CssLengthUnit.Vw && Unit <= CssLengthUnit.Dvmax) || (Unit >= CssLengthUnit.Cqw && Unit <= CssLengthUnit.Cqmax));
 
     public override bool HasPercent => Category == CalcCategory.Percent;
 

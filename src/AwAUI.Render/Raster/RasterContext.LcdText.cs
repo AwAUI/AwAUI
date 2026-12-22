@@ -46,15 +46,31 @@ internal sealed partial class RasterContext
             // 两个跨度已按同一宽度裁剪；x 每前进一个 BGRA/RGBA 像素，i 就前进一个 RGB 样本。
             ref byte dst0 = ref MemoryMarshal.GetReference(dst);
             ref byte src0 = ref MemoryMarshal.GetReference(src);
+            byte c0 = lcd.C0, c1 = lcd.C1, c2 = lcd.C2;
             for (int x = 0, i = 0; x < dst.Length;)
             {
                 if (Unsafe.Add(ref dst0, x + 3) == 255)
                 {
-                    ref byte d = ref Unsafe.Add(ref dst0, x);
                     ref byte s = ref Unsafe.Add(ref src0, i);
-                    d = BlendLcdChannel(d, lcd.C0, Unsafe.Add(ref s, first));
-                    Unsafe.Add(ref d, 1) = BlendLcdChannel(Unsafe.Add(ref d, 1), lcd.C1, Unsafe.Add(ref s, 1));
-                    Unsafe.Add(ref d, 2) = BlendLcdChannel(Unsafe.Add(ref d, 2), lcd.C2, Unsafe.Add(ref s, last));
+                    byte s0 = Unsafe.Add(ref s, first);
+                    byte s1 = Unsafe.Add(ref s, 1);
+                    byte s2 = Unsafe.Add(ref s, last);
+                    if ((s0 | s1 | s2) != 0)
+                    {
+                        ref byte d = ref Unsafe.Add(ref dst0, x);
+                        if ((s0 & s1 & s2) == 255)
+                        {
+                            d = c0;
+                            Unsafe.Add(ref d, 1) = c1;
+                            Unsafe.Add(ref d, 2) = c2;
+                        }
+                        else
+                        {
+                            d = BlendLcdChannel(d, c0, s0);
+                            Unsafe.Add(ref d, 1) = BlendLcdChannel(Unsafe.Add(ref d, 1), c1, s1);
+                            Unsafe.Add(ref d, 2) = BlendLcdChannel(Unsafe.Add(ref d, 2), c2, s2);
+                        }
+                    }
                     x += 4;
                     i += 3;
                     continue;

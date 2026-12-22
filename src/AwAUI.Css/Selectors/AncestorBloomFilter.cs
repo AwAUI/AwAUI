@@ -201,6 +201,23 @@ public sealed class AncestorBloomFilter
     bool _dirty;
     bool _hasSaturated;
 
+    // 按稳定 class 数组实例与标签字符串引用缓存预计算哈希（不持有 StyleElement 引用）
+    const int ClassHashCacheSize = 256;
+    const int TagHashCacheSize = 64;
+    struct ClassHashSlot
+    {
+        public string[]? Key;
+        public uint Single;
+        public uint[]? Many;
+    }
+    struct TagHashSlot
+    {
+        public string? Key;
+        public uint Hash;
+    }
+    ClassHashSlot[]? _classHashCache;
+    TagHashSlot[]? _tagHashCache;
+
     /// <summary>当前过滤器中包含的祖先层数。</summary>
     public int Depth => _stack.Count;
 
@@ -484,12 +501,91 @@ public sealed class AncestorBloomFilter
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    uint CachedTagHash(string tag)
+    {
+        var table = _tagHashCache ??= new TagHashSlot[TagHashCacheSize];
+        ref var slot = ref table[RuntimeHelpers.GetHashCode(tag) & (TagHashCacheSize - 1)];
+        if (ReferenceEquals(slot.Key, tag)) return slot.Hash;
+        uint h = HashTag(tag);
+        slot.Key = tag;
+        slot.Hash = h;
+        return h;
+    }
+
+    void AddStableClasses(string[] clsArr)
+    {
+        if (clsArr.Length == 0) return;
+        var table = _classHashCache ??= new ClassHashSlot[ClassHashCacheSize];
+        ref var slot = ref table[RuntimeHelpers.GetHashCode(clsArr) & (ClassHashCacheSize - 1)];
+        if (ReferenceEquals(slot.Key, clsArr))
+        {
+            if (slot.Many is { } many)
+            {
+                for (int i = 0; i < many.Length; i++) AddHash(many[i]);
+            }
+            else if (slot.Single != 0)
+            {
+                AddHash(slot.Single);
+            }
+            return;
+        }
+        if (clsArr.Length == 1)
+        {
+            uint h = clsArr[0] is { Length: > 0 } c ? HashClass(c) : 0;
+            slot.Key = clsArr;
+            slot.Single = h;
+            slot.Many = null;
+            if (h != 0) AddHash(h);
+            return;
+        }
+        int count = 0;
+        for (int i = 0; i < clsArr.Length; i++)
+            if (clsArr[i] is { Length: > 0 }) count++;
+        if (count == 0)
+        {
+            slot.Key = clsArr;
+            slot.Single = 0;
+            slot.Many = null;
+            return;
+        }
+        if (count == 1)
+        {
+            uint h = 0;
+            for (int i = 0; i < clsArr.Length; i++)
+                if (clsArr[i] is { Length: > 0 } c) { h = HashClass(c); break; }
+            slot.Key = clsArr;
+            slot.Single = h;
+            slot.Many = null;
+            AddHash(h);
+            return;
+        }
+        var hashes = new uint[count];
+        int p = 0;
+        for (int i = 0; i < clsArr.Length; i++)
+        {
+            if (clsArr[i] is { Length: > 0 } c)
+            {
+                uint h = HashClass(c);
+                hashes[p++] = h;
+                AddHash(h);
+            }
+        }
+        slot.Key = clsArr;
+        slot.Single = 0;
+        slot.Many = hashes;
+    }
+
     void AddElement(StyleElement element)
     {
-        if (element.Tag is { Length: > 0 } tag) AddHash(HashTag(tag));
+        if (element.Tag is { Length: > 0 } tag) AddHash(CachedTagHash(tag));
         if (element.Id is { Length: > 0 } id) AddHash(HashId(id));
         var classes = element.Classes;
-        if (classes is List<string> clsList)
+        if (classes is string[] stableArr && element.HasStableClasses)
+        {
+            AddStableClasses(stableArr);
+        }
+        else if (classes is List<string> clsList)
         {
             var span = CollectionsMarshal.AsSpan(clsList);
             for (int i = 0; i < span.Length; i++)

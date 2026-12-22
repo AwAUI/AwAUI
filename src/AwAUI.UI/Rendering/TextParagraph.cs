@@ -116,6 +116,26 @@ internal sealed class TextParagraph : InlineContentMeasure
     /// </summary>
     public bool FixedInlineSize { get; set; }
 
+    public override bool SupportsFastWidthMeasure => true;
+
+    public override float MeasureWidth(LayoutNode node, AvailableSpace width)
+    {
+        if (IsEmpty || FixedInlineSize) return 0;
+        switch (width.Kind)
+        {
+            case AvailableSpaceKind.Definite:
+            {
+                var tl = Styled(At(width.Value), width.Value);
+                tl.Layout(width.Value + WidthSlack);
+                return Math.Min(tl.Width, width.Value);
+            }
+            case AvailableSpaceKind.MinContent:
+                return Styled(At(0), 0).MinIntrinsicWidth;
+            default:
+                return Styled(At(0), float.PositiveInfinity).MaxIntrinsicWidth;
+        }
+    }
+
     public override Size Measure(LayoutNode node, in MeasureConstraints constraints)
     {
         if (IsEmpty) return default;

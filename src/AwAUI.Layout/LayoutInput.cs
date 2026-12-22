@@ -25,10 +25,10 @@ internal struct LayoutInput
     public float KnownWidth, KnownHeight;
     /// <summary>包含块尺寸（百分比基准）。</summary>
     public float ParentWidth, ParentHeight;
-    float _availW, _availH;
-    // bits 0-1: AvailableWidth.Kind, bits 2-3: AvailableHeight.Kind,
+    float _availW;
+    // bits 0-1: AvailableWidth.Kind,
     // bit 4: Mode (PerformLayout), bit 5: Sizing (Content),
-    // bit 6: RequestBaseline, bit 7: RequestLastBaseline, bit 8: WidthOnly
+    // bit 6: RequestBaseline, bit 7: RequestLastBaseline, bit 8: WidthOnly, bit 9: OutputHasLastBaseline
     ushort _flags;
 
     const ushort ModeMask = 1 << 4;
@@ -50,10 +50,11 @@ internal struct LayoutInput
         set { _availW = value.Value; _flags = (ushort)((_flags & ~3) | ((int)value.Kind & 3)); }
     }
 
+    /// <summary>横排书写模式下可用高度始终归一化为 MaxContent（见 ComputeNode），不占缓存键空间。</summary>
     public AvailableSpace AvailableHeight
     {
-        readonly get => FromParts((AvailableSpaceKind)((_flags >> 2) & 3), _availH);
-        set { _availH = value.Value; _flags = (ushort)((_flags & ~(3 << 2)) | (((int)value.Kind & 3) << 2)); }
+        readonly get => AvailableSpace.MaxContent;
+        set { }
     }
 
     static AvailableSpace FromParts(AvailableSpaceKind kind, float value) => kind switch
@@ -110,15 +111,14 @@ internal struct LayoutInput
     public readonly bool SameKey(in LayoutInput o)
     {
         // 先排除可用空间类型 / 尺寸模式不匹配。已算出的基线可复用，完整结果也能回答只求宽度的查询。
-        const int exact = 0x0F | SizingMask;
+        const int exact = 0x03 | SizingMask;
         const int baselines = ReqBaselineMask | ReqLastBaselineMask;
         if (((_flags ^ o._flags) & exact) != 0 || (o._flags & ~_flags & baselines) != 0 ||
             (_flags & ~o._flags & WidthOnlyMask) != 0) return false;
 
         return Same(KnownWidth, o.KnownWidth) && Same(KnownHeight, o.KnownHeight) &&
             Same(ParentWidth, o.ParentWidth) && Same(ParentHeight, o.ParentHeight) &&
-            ((_flags & 3) != (int)AvailableSpaceKind.Definite || Same(_availW, o._availW)) &&
-            (((_flags >> 2) & 3) != (int)AvailableSpaceKind.Definite || Same(_availH, o._availH));
+            ((_flags & 3) != (int)AvailableSpaceKind.Definite || Same(_availW, o._availW));
     }
 
     public readonly bool SameAs(in LayoutInput o) => Mode == o.Mode && SameKey(o) && RequestBaseline == o.RequestBaseline

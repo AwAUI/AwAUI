@@ -405,8 +405,6 @@ internal sealed unsafe class MetalRenderPass : GpuRenderPass
     readonly MetalDevice _device;
     MetalTexture _target = null!;
     IntPtr _encoder;
-    byte _boundSamplerMask;
-    byte _boundSamplerLinearMask;
 
     public MetalRenderPass(MetalCommandList owner, MetalDevice device)
     {
@@ -418,8 +416,6 @@ internal sealed unsafe class MetalRenderPass : GpuRenderPass
     {
         _encoder = encoder;
         _target = target;
-        _boundSamplerMask = 0;
-        _boundSamplerLinearMask = 0;
     }
 
     public override GpuTexture Target => _target;
@@ -442,32 +438,18 @@ internal sealed unsafe class MetalRenderPass : GpuRenderPass
 
     public override void SetTexture(int slot, GpuTexture texture, GpuSamplerFilter filter = GpuSamplerFilter.Nearest)
     {
-        var enc = Encoder;
+        // 所有 Metal 着色器均使用 constexpr sampler（无 [[sampler(N)]] 绑定），省去多余的 ObjC 采样器分发调用
         var t = (MetalTexture)texture;
-        SendVoid(enc, MetalSelectors.SetFragmentTextureAtIndex, t.Handle, (ulong)slot);
-        if ((uint)slot < 8u)
-        {
-            byte bit = (byte)(1 << slot);
-            bool linear = filter == GpuSamplerFilter.Linear;
-            if ((_boundSamplerMask & bit) == 0 || ((_boundSamplerLinearMask & bit) != 0) != linear)
-            {
-                SendVoid(enc, MetalSelectors.SetFragmentSamplerStateAtIndex, _device.Sampler(filter), (ulong)slot);
-                _boundSamplerMask |= bit;
-                if (linear) _boundSamplerLinearMask |= bit;
-                else _boundSamplerLinearMask &= (byte)~bit;
-            }
-        }
-        else
-        {
-            SendVoid(enc, MetalSelectors.SetFragmentSamplerStateAtIndex, _device.Sampler(filter), (ulong)slot);
-        }
+        SendVoid(Encoder, MetalSelectors.SetFragmentTextureAtIndex, t.Handle, (ulong)slot);
     }
 
     public override void SetBuffer(int slot, in GpuBufferRange range)
     {
         var enc = Encoder;
         var b = (MetalBuffer)range.Buffer;
-        SendVoid(enc, MetalSelectors.SetVertexBufferOffsetAtIndex, b.Handle, (ulong)range.Offset, (ulong)slot);
+        // buffer(2)（ClipShapeSlot）仅在片元着色器中读取，无需多余的顶点阶段绑定调用
+        if (slot != GpuQuadUniforms.ClipShapeSlot)
+            SendVoid(enc, MetalSelectors.SetVertexBufferOffsetAtIndex, b.Handle, (ulong)range.Offset, (ulong)slot);
         SendVoid(enc, MetalSelectors.SetFragmentBufferOffsetAtIndex, b.Handle, (ulong)range.Offset, (ulong)slot);
     }
 

@@ -387,8 +387,7 @@ internal sealed class CssParser
             invalid = true;
             return null;
         }
-        var preludeArr = prelude.Count == 0 ? Array.Empty<CssComponentValue>() : prelude.ToArray();
-        var rule = new CssStyleRule(preludeArr, _src.Slice(preludeRange.Start, preludeRange.End), selectors, parentStyle, preludeRange,
+        var rule = new CssStyleRule(null, _src.Slice(preludeRange.Start, preludeRange.End), selectors, parentStyle, preludeRange,
             new SourceRange(preludeRange.Start, brace.Range.End));
         var decls = new List<CssDeclaration>();
         var children = new List<CssRule>();
@@ -851,6 +850,13 @@ internal sealed class CssParser
         return rules;
     }
 
+    string SlicePrelude(List<CssComponentValue> prelude, SourcePosition fallback)
+    {
+        if (prelude.Count == 0) return string.Empty;
+        var r = TrimmedRange(prelude, fallback);
+        return _src.Slice(r.Start, r.End);
+    }
+
     CssRule? BuildMedia(string name, List<CssComponentValue> prelude, BlockResult? contents, CssStyleRule? parentStyle, SourceRange range)
     {
         if (contents is null)
@@ -859,7 +865,7 @@ internal sealed class CssParser
             return null;
         }
         var media = MediaQueryParser.Parse(prelude, _d);
-        return new CssMediaRule(prelude, media, GroupRules(contents, parentStyle), range);
+        return new CssMediaRule(SlicePrelude(prelude, range.Start), media, GroupRules(contents, parentStyle), range);
     }
 
     CssRule? BuildSupports(List<CssComponentValue> prelude, BlockResult? contents, CssStyleRule? parentStyle, SourceRange range)
@@ -875,7 +881,7 @@ internal sealed class CssParser
             InvalidAtRule("无效的 @supports 条件，规则按不成立处理。", range);
         }
         var text = CssComponentValue.ToCss(prelude).Trim();
-        return new CssSupportsRule(prelude, text, result ?? false, GroupRules(contents, parentStyle), range);
+        return new CssSupportsRule(text, result ?? false, GroupRules(contents, parentStyle), range);
     }
 
     CssRule? BuildContainer(List<CssComponentValue> prelude, BlockResult? contents, CssStyleRule? parentStyle, SourceRange range)
@@ -905,7 +911,7 @@ internal sealed class CssParser
             InvalidAtRule("无效的 @container 条件（例：@container card (width > 400px)），规则被丢弃。", range);
             return null;
         }
-        return new CssContainerRule(prelude, name, condition, GroupRules(contents, parentStyle), range);
+        return new CssContainerRule(SlicePrelude(prelude, range.Start), name, condition, GroupRules(contents, parentStyle), range);
     }
 
     CssRule? BuildStartingStyle(List<CssComponentValue> prelude, BlockResult? contents, CssStyleRule? parentStyle, SourceRange range)
@@ -1107,7 +1113,7 @@ internal sealed class CssParser
             var d = contents.Decls;
             rules.Insert(0, new CssNestedDeclarationsRule(d, scope.Body, new SourceRange(d[0].Range.Start, d[d.Count - 1].Range.End)));
         }
-        return new CssScopeRule(prelude, scope.Start, scope.End, rules, range);
+        return new CssScopeRule(SlicePrelude(prelude, range.Start), scope.Start, scope.End, rules, range);
     }
 
     CssRule? BuildLayer(List<CssComponentValue> prelude, BlockResult? contents, CssStyleRule? parentStyle, SourceRange range)

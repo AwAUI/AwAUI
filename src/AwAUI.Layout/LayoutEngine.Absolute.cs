@@ -21,42 +21,48 @@ public sealed partial class LayoutEngine
 
     void WalkOutOfFlow(LayoutNode p, LayoutNode x, float ox, float oy, int mode, ref float extentR, ref float extentB)
     {
+        if (x.ChildCount == 0) return;
         RuntimeHelpers.EnsureSufficientExecutionStack();
-        var list = RentList();
-        CollectChildren(x, list, false);
-        for (int i = 0; i < list.Count; i++)
+        var list = GetEffectiveChildren(x, false, false, out bool rented);
+        try
         {
-            var c = list[i];
-            var cs = c.Style;
-            EnsureEscapeFlags(c);
-            if (cs.IsOutOfFlow)
+            for (int i = 0; i < list.Count; i++)
             {
-                bool isFixed = cs.Position == Position.Fixed;
-                if ((mode & (isFixed ? ModeFixed : ModeAbs)) != 0)
+                var c = list[i];
+                var cs = c.Style;
+                EnsureEscapeFlags(c);
+                if (cs.IsOutOfFlow)
                 {
-                    // 立即布局，之后再向它内部查找逃逸的 fixed 后代，这样用到的是它的最新位置
-                    LayoutAbsolute(p, c, ox, oy);
-                    // fixed 元素相对视口定位、不随视口滚动，不计入根（文档）的可滚动溢出（与浏览器一致）；
-                    // absolute 仍然计入
-                    if (!isFixed)
+                    bool isFixed = cs.Position == Position.Fixed;
+                    if ((mode & (isFixed ? ModeFixed : ModeAbs)) != 0)
                     {
-                        float r = 0, b = 0;
-                        AccumulateExtent(c, ref r, ref b);
-                        extentR = Math.Max(extentR, r + ox);
-                        extentB = Math.Max(extentB, b + oy);
+                        // 立即布局，之后再向它内部查找逃逸的 fixed 后代，这样用到的是它的最新位置
+                        LayoutAbsolute(p, c, ox, oy);
+                        // fixed 元素相对视口定位、不随视口滚动，不计入根（文档）的可滚动溢出（与浏览器一致）；
+                        // absolute 仍然计入
+                        if (!isFixed)
+                        {
+                            float r = 0, b = 0;
+                            AccumulateExtent(c, ref r, ref b);
+                            extentR = Math.Max(extentR, r + ox);
+                            extentB = Math.Max(extentB, b + oy);
+                        }
                     }
+                    if ((mode & ModeFixed) != 0 && c._escFixed)
+                        WalkOutOfFlow(p, c, ox + c._x, oy + c._y, ModeFixed, ref extentR, ref extentB);
                 }
-                if ((mode & ModeFixed) != 0 && c._escFixed)
-                    WalkOutOfFlow(p, c, ox + c._x, oy + c._y, ModeFixed, ref extentR, ref extentB);
-            }
-            else
-            {
-                int sub = cs.Position == Position.Static ? mode : mode & ModeFixed;
-                if (((sub & ModeAbs) != 0 && c._escAbs) || ((sub & ModeFixed) != 0 && c._escFixed))
-                    WalkOutOfFlow(p, c, ox + c._x, oy + c._y, sub, ref extentR, ref extentB);
+                else
+                {
+                    int sub = cs.Position == Position.Static ? mode : mode & ModeFixed;
+                    if (((sub & ModeAbs) != 0 && c._escAbs) || ((sub & ModeFixed) != 0 && c._escFixed))
+                        WalkOutOfFlow(p, c, ox + c._x, oy + c._y, sub, ref extentR, ref extentB);
+                }
             }
         }
-        ReturnList(list);
+        finally
+        {
+            if (rented) ReturnList(list);
+        }
     }
 
     /// <summary>
@@ -66,24 +72,29 @@ public sealed partial class LayoutEngine
     void EnsureEscapeFlags(LayoutNode n)
     {
         if (n._escValid) return;
-        RuntimeHelpers.EnsureSufficientExecutionStack();
         bool abs = false, fix = false;
         // 叶子的子节点不参与布局；行内内容节点的子节点（原子行内盒）参与，其中的绝对定位后代可能越过它们寻找包含块
-        if (n.Measure is null || IsInlineContent(n))
+        if (n.ChildCount > 0 && (n.Measure is null || IsInlineContent(n)))
         {
-            var list = RentList();
-            CollectChildren(n, list, false);
-            for (int i = 0; i < list.Count; i++)
+            RuntimeHelpers.EnsureSufficientExecutionStack();
+            var list = GetEffectiveChildren(n, false, false, out bool rented);
+            try
             {
-                var c = list[i];
-                var pos = c.Style.Position;
-                if (pos == Position.Fixed) fix = true;
-                else if (pos == Position.Absolute) abs = true;
-                EnsureEscapeFlags(c);
-                abs |= c._escAbs;
-                fix |= c._escFixed;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var c = list[i];
+                    var pos = c.Style.Position;
+                    if (pos == Position.Fixed) fix = true;
+                    else if (pos == Position.Absolute) abs = true;
+                    EnsureEscapeFlags(c);
+                    abs |= c._escAbs;
+                    fix |= c._escFixed;
+                }
             }
-            ReturnList(list);
+            finally
+            {
+                if (rented) ReturnList(list);
+            }
         }
         n._escAbs = abs && n.Style.Position == Position.Static;
         n._escFixed = fix;

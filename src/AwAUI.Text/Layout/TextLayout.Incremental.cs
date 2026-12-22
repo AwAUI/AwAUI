@@ -57,7 +57,17 @@ public sealed partial class TextLayout
         int newPiece = tail._units[skip].Piece;
         int oldItem = _pieces[_units[join - 1].Piece].Item;
         int newItem = tail._pieces[tail._units[skip - 1].Piece].Item;
-        if (_directGlyphs is null && (_pieces[oldPiece].Start != join || tail._pieces[newPiece].Start != skip)) return false;
+        bool splitOldPiece = false;
+        if (_directGlyphs is null)
+        {
+            if (_pieces[oldPiece].Start != join)
+            {
+                if (!CanSplitChunkPiece(this, oldPiece, join)) return false;
+                splitOldPiece = true;
+            }
+            if (tail._pieces[newPiece].Start != skip && !CanSplitChunkPiece(tail, newPiece, skip))
+                return false;
+        }
         if (_items[oldItem].Script != tail._items[newItem].Script
             || !ReferenceEquals(_items[oldItem].Face, tail._items[newItem].Face)) return false;
         int oldSegment = _segmentCount - 1;
@@ -69,7 +79,8 @@ public sealed partial class TextLayout
 
         dirtyTop = _lines[first].Top;
         int itemDelta = oldItem - newItem;
-        int pieceDelta = oldPiece - newPiece;
+        int dstPieceBase = splitOldPiece ? oldPiece + 1 : oldPiece;
+        int pieceDelta = dstPieceBase - newPiece;
         int itemStart = _items[oldItem].Start;
         int itemCount = tail._items.Length + itemDelta;
         int oldCount = _pieces[_units[_unitCount - 1].Piece].Item + 1;
@@ -94,6 +105,7 @@ public sealed partial class TextLayout
         }
         else
         {
+            if (splitOldPiece) _pieces[oldPiece].End = join;
             int previousEnd = _units[_unitCount - 1].Piece + 1;
             int end = tail._pieces.Length + pieceDelta;
             Grow(ref _pieces, end);
@@ -101,7 +113,7 @@ public sealed partial class TextLayout
             for (int i = newPiece; i < tail._pieces.Length; i++)
             {
                 var piece = tail._pieces[i];
-                piece.Start += offset;
+                piece.Start = i == newPiece && piece.Start < skip ? join : piece.Start + offset;
                 piece.End += offset;
                 piece.Item += itemDelta;
                 _pieces[i + pieceDelta] = piece;
@@ -149,6 +161,17 @@ public sealed partial class TextLayout
         && _style.TextIndent == 0 && _style.TextIndentPercent == 0 && _style.MaxLines <= 0
         && string.IsNullOrEmpty(_style.Ellipsis) && _style.TextStyle.TextTransform == TextTransform.None
         && _style.TextStyle.Decoration == 0 && _style.TextStyle.Shadows is not { Count: > 0 };
+
+    static bool CanSplitChunkPiece(TextLayout layout, int pieceIdx, int unitIdx)
+    {
+        if (unitIdx <= 0 || layout._units[unitIdx - 1].Piece != pieceIdx) return false;
+        var script = layout._items[layout._pieces[pieceIdx].Item].Script;
+        if (script is not (AwAUI.Unicode.Script.Han or AwAUI.Unicode.Script.Hiragana or AwAUI.Unicode.Script.Katakana or AwAUI.Unicode.Script.Hangul))
+            return false;
+        ref readonly var prev = ref layout._units[unitIdx - 1];
+        ref readonly var cur = ref layout._units[unitIdx];
+        return prev.GlyphCount > 0 && cur.GlyphCount > 0 && cur.GlyphStart >= prev.GlyphStart + prev.GlyphCount;
+    }
 
     static bool IsSimpleTail(ReadOnlySpan<char> text)
     {
