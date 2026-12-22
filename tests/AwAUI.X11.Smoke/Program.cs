@@ -288,6 +288,7 @@ internal static class Scenario
 
             Program.Section("4. resize");
             CheckResize();
+            CheckMaximizeRequests();
 
             Program.Section("5. clipboard");
             CheckClipboard();
@@ -494,6 +495,50 @@ internal static class Scenario
             "4.1 XResizeWindow updates the client size",
             s_window.ClientPixelSize.Width.ToString(CultureInfo.InvariantCulture) + "x" + s_window.ClientPixelSize.Height.ToString(CultureInfo.InvariantCulture));
         Program.Check(s_events.Resizes >= 1, "4.2 OnResized is raised", "resizes=" + s_events.Resizes);
+    }
+
+    // CI 的 Xvfb 没有窗口管理器。在第二条连接上监听根窗口，直接检查发给 WM 的请求。
+    static void CheckMaximizeRequests()
+    {
+        ulong root = NativeSmoke.XDefaultRootWindow(s_display);
+        ulong state = NativeSmoke.XInternAtom(s_display, "_NET_WM_STATE", 0);
+        ulong vert = NativeSmoke.XInternAtom(s_display, "_NET_WM_STATE_MAXIMIZED_VERT", 0);
+        ulong horz = NativeSmoke.XInternAtom(s_display, "_NET_WM_STATE_MAXIMIZED_HORZ", 0);
+
+        NativeSmoke.XSelectInput(s_display, root, NativeSmoke.SubstructureNotifyMask);
+        NativeSmoke.XSync(s_display, 0);
+        try
+        {
+            Check(WindowState.Maximized, 1, "4.3 maximize adds both axes in one message");
+            Check(WindowState.Normal, 0, "4.4 restore removes both axes in one message");
+            Check(WindowState.Maximized, 1, "4.5 maximize again adds both axes in one message");
+            Check(WindowState.FullScreen, 0, "4.6 fullscreen removes both axes in one message");
+        }
+        finally
+        {
+            NativeSmoke.XSelectInput(s_display, root, 0);
+            Ui(() => s_window.SetWindowState(WindowState.Normal));
+        }
+
+        void Check(WindowState requested, long action, string description)
+        {
+            Ui(() =>
+            {
+                s_window.SetWindowState(requested);
+                NativeSmoke.XSync(s_window.DisplayHandle, 0);
+            });
+
+            int count = 0;
+            bool paired = false;
+            while (NativeSmoke.XCheckTypedWindowEvent(s_display, s_window.Handle, NativeSmoke.ClientMessage, out var e) != 0)
+            {
+                if (e.MessageType != state || (e.First != vert && e.First != horz)) continue;
+                count++;
+                paired = e.Format == 32 && e.Action == action
+                    && e.Second == (e.First == vert ? horz : vert);
+            }
+            Program.Check(count == 1 && paired, description, "messages=" + count);
+        }
     }
 
     // ------------------------------------------------------------------ 5
