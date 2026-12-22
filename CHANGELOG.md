@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-22
+
+`0.3` 系列的第 6 个补丁版，重点带来 CSS/渲染/绑定热路径性能优化、NativeAOT 体积缩减，并修复 Windows 高回报率鼠标晃动导致动画掉帧、macOS 异常后 UI 调度器停摆、Vulkan Win32 交换链呈现同步、X11 最大化、Linux WebView 释放挂起与桌面发布渲染后端保留等问题。
+
 ### 性能优化
 
 - **消除绑定更新的逐元素闭包分配（0.3.3 引入的回归）**：`UIRoot.ScheduleRebuild` / `ScheduleBinding` / `ScheduleVisualBinding` / `ScheduleComposite` 里跨线程封送用的 lambda 捕获了参数，闭包在方法入口就会分配，UI 线程上的每次调用也要付出这笔开销；逐帧 `BindVisual` 时每个元素每帧多分配 64 字节。`State<T>.Update` 与 `ImageCache` 的绘制通知有同样的问题，一并修复。跨线程封送的行为不变。
@@ -25,8 +29,12 @@
 
 ### 修复与改进
 
-- **修复 macOS 上一次异常后 UI 线程不再执行任何投递**：投递到 UI 线程的某个操作抛出异常后，调度器不再安排执行，之后的跨线程更新、定时器回调与图片加载通知全部停止。现在异常照常报告，其余操作继续执行。
 - **修复 Windows 上在窗口内移动鼠标导致连续动画掉帧**：以前连续动画依赖低优先级 `WM_TIMER` 与 `WM_PAINT`，高回报率鼠标移动产生的 `WM_MOUSEMOVE` 会反复抢占消息队列并将定时推过 15.625 ms 系统时钟边界，导致 60 fps 动画掉至 17–50 fps。现在主循环改用高分辨率 `WaitableTimer` + `MsgWaitForMultipleObjectsEx` 按显示器刷新率锁相节拍，并在帧到期时优先出帧，同时保留模态循环下的 `WM_TIMER` 兜底。
+- **修复 macOS 上一次异常后 UI 线程不再执行任何投递**：投递到 UI 线程的某个操作抛出异常后，调度器不再安排执行，之后的跨线程更新、定时器回调与图片加载通知全部停止。现在异常照常报告，其余操作继续执行。
+- **修复发布桌面应用时显式引用的渲染后端被裁剪/丢弃（#160）**：`AwAUI.Desktop.App.targets` 在打包发布时保留项目显式引用的渲染后端。
+- **修复 Vulkan Win32 交换链未同步呈现状态（#159）**：同步 `IWin32WindowSurface` 的 GPU 呈现状态，避免与软件回退状态不同步。
+- **修复 X11 窗口最大化请求拆分导致的部分窗口管理器异常（#158）**：合并横向与纵向 `_NET_WM_STATE_MAXIMIZED_*` 请求为单次消息发送。
+- **修复 Linux WebView 释放时未决异步操作悬挂（#153）**：释放 `LinuxWebViewBackend` 时取消进行中的截图与脚本求值、收尾未决任务并正确释放原生 `GError` 与 JS 结果。
 
 ### 测试与 CI
 
