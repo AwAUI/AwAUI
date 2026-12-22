@@ -388,8 +388,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
                 if (_mapped)
                 {
                     RequestNetWmState(_platform.NetWmStateFullscreen, false);
-                    RequestNetWmState(_platform.NetWmStateMaximizedVert, false);
-                    RequestNetWmState(_platform.NetWmStateMaximizedHorz, false);
+                    RequestMaximized(false);
                     if (_windowState == WindowState.Minimized)
                     {
                         XMapWindow(_display, _window);
@@ -417,8 +416,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
                 if (_mapped)
                 {
                     RequestNetWmState(_platform.NetWmStateFullscreen, false);
-                    RequestNetWmState(_platform.NetWmStateMaximizedVert, true);
-                    RequestNetWmState(_platform.NetWmStateMaximizedHorz, true);
+                    RequestMaximized(true);
                 }
                 else
                 {
@@ -438,8 +436,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
                 ApplyRuntimeSizeHints();
                 if (_mapped)
                 {
-                    RequestNetWmState(_platform.NetWmStateMaximizedVert, false);
-                    RequestNetWmState(_platform.NetWmStateMaximizedHorz, false);
+                    RequestMaximized(false);
                     RequestNetWmState(_platform.NetWmStateFullscreen, true);
                 }
                 else
@@ -487,10 +484,14 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         }
     }
 
-    void RequestNetWmState(ulong atom, bool add)
+    // EWMH §5.7 允许一次改变两个状态。分开发送时，Xfwm4 可能在处理第二条消息时撤销最大化。
+    void RequestMaximized(bool maximized) =>
+        RequestNetWmState(_platform.NetWmStateMaximizedVert, maximized, _platform.NetWmStateMaximizedHorz);
+
+    void RequestNetWmState(ulong atom, bool add, ulong secondAtom = 0)
     {
         if (atom == 0) return;
-        SendRootClientMessage(_platform.NetWmState, add ? NetWmStateAdd : NetWmStateRemove, (long)atom, 0,
+        SendRootClientMessage(_platform.NetWmState, add ? NetWmStateAdd : NetWmStateRemove, (long)atom, (long)secondAtom,
             NetWmMoveresizeSourceApplication, 0);
     }
 

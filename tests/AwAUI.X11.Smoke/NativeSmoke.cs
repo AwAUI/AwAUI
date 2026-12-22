@@ -15,6 +15,19 @@ internal static unsafe class NativeSmoke
     public const ulong AllPlanes = ~0UL;
     public const int ZPixmap = 2;
     public const int RevertToParent = 2;
+    public const int ClientMessage = 33;
+    public const long SubstructureNotifyMask = 1L << 19;
+
+    // LP64 的 XEvent 占 24 个 long。只读取 XClientMessageEvent 的消息类型和前三个数据项。
+    [StructLayout(LayoutKind.Explicit, Size = 192)]
+    public struct ClientMessageEvent
+    {
+        [FieldOffset(40)] public ulong MessageType;
+        [FieldOffset(48)] public int Format;
+        [FieldOffset(56)] public long Action;
+        [FieldOffset(64)] public ulong First;
+        [FieldOffset(72)] public ulong Second;
+    }
 
     [DllImport(Xlib)]
     public static extern IntPtr XOpenDisplay(string? name);
@@ -30,6 +43,15 @@ internal static unsafe class NativeSmoke
 
     [DllImport(Xlib)]
     public static extern ulong XDefaultRootWindow(IntPtr display);
+
+    [DllImport(Xlib)]
+    public static extern ulong XInternAtom(IntPtr display, string name, int onlyIfExists);
+
+    [DllImport(Xlib)]
+    public static extern int XSelectInput(IntPtr display, ulong window, long mask);
+
+    [DllImport(Xlib)]
+    public static extern int XCheckTypedWindowEvent(IntPtr display, ulong window, int type, out ClientMessageEvent xevent);
 
     [DllImport(Xlib)]
     public static extern IntPtr XGetImage(IntPtr display, ulong drawable, int x, int y, uint width, uint height, ulong planeMask, int format);
