@@ -732,7 +732,11 @@ public sealed class SelectorIndex<T>
         bool targetsPseudo = TargetsPseudoElement(selector);
         bool breaker = !targetsPseudo && IsSharingBreaker(selector);
         var buckets = targetsPseudo ? _pseudo : _normal;
-        if (kind == BucketKind.Universal && AttributeKeyOf(selector.Subject, out var attribute, out var values))
+        // 组件库常写 div[data-slot="x"]：留在标签桶里时，每个带属性的 div 都要逐条试匹配全部组件的规则。等值属性的区分度远高于标签，
+        // 有它时改按属性值分桶。破坏共享的规则仍留在标签桶：属性桶只能用 _universalBreaker 表达，会让所有元素都不能共享样式。
+        if ((kind == BucketKind.Universal || (kind == BucketKind.Tag && !breaker))
+            && AttributeKeyOf(selector.Subject, out var attribute, out var values)
+            && (kind == BucketKind.Universal || values is not null))
             buckets.AddAttribute(attribute!, values, entry, breaker);
         else buckets.Add(kind, key, entry, breaker);
         return entry;

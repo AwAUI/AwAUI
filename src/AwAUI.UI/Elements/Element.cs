@@ -1593,6 +1593,9 @@ public class Element
         PropagateDirty(flags);
     }
 
+    /// <summary>样式阶段内部标记：只登记本元素「有脏后代」，使随后的 <see cref="MarkDirtyQuiet"/> 止于本元素，不再弄脏已处理过的祖先。</summary>
+    internal void NoteDescendantDirtyQuiet(ElementDirtyFlags flags) => _descendantDirty |= flags;
+
     void PropagateDirty(ElementDirtyFlags flags)
     {
         for (var child = this; child._parent is { } p; child = p)

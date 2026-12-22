@@ -111,6 +111,8 @@ public class SelectorIndexTests
             ".a::before", ":is(.b)::after", ":where(.a .b)::before",
             "[data-x=a]", "[data-x=A]", "[data-x=B i]", "[data-x][data-y=b]", "[data-y^=a]", "[data-y]:hover", "[class~=a]", "[data-x=a]::before",
             ":is([data-x=a], [data-x=A], [data-x=b])", ":where([data-x=a], .b)", ":is([data-x=a], [data-y=a])::after", ":not([data-x=a])",
+            "div[data-x=a]", "span[data-x=A]:hover", "div[data-x][data-y=b]", "div[data-y]", ".a + div[data-x=a]", "div[data-x=b]::before",
+            ":is(div[data-x=a], div[data-x=b])", ":is(.a div[data-x=a], span[data-x=b])[data-y=a]",
         ];
         var sb = new System.Text.StringBuilder();
         for (int i = 0; i < 80; i++)
@@ -197,6 +199,25 @@ public class SelectorIndexTests
             Candidates(new El("div").Attr("data-slot", "card")));
         Assert.Equal(new[] { "[hidden]", "[class~=\"x\"]", ":not([data-slot=\"card\"])" }, Candidates(new El("div").Attr("hidden", "")));
         Assert.Equal(new[] { "[class~=\"x\"]", ":not([data-slot=\"card\"])" }, Candidates(new El("div")));
+    }
+
+    [Fact]
+    public void Type_selectors_with_an_attribute_value_are_bucketed_by_the_value()
+    {
+        // 组件库的规则形式：每个带属性的 div 不应都成为全部组件规则的候选
+        var index = Index("div { } div[data-slot=card] { } div[data-slot=menu][data-side=top] { } [dir=rtl] div[data-slot=card] { } div[data-open] { } "
+            + ":is(div[data-slot=card], div[data-slot=menu])[data-side=top] { } .x + div[data-slot=card] { }");
+
+        string[] Candidates(El el)
+        {
+            var result = new List<SelectorIndex<string>.Entry>();
+            index.CollectCandidates(el, result);
+            return result.Select(e => e.Value).ToArray();
+        }
+        // div[data-open] 没有等值属性，仍在标签桶
+        Assert.Equal(new[] { "div", "div[data-open]" }, Candidates(new El("div").Attr("data-slot", "other")).Where(c => !c.Contains('+')));
+        Assert.Equal(new[] { "div", "div[data-slot=\"card\"]", "[dir=\"rtl\"] div[data-slot=\"card\"]", "div[data-open]" },
+            Candidates(new El("div").Attr("data-slot", "card")).Where(c => !c.Contains('+')));
     }
 
     [Fact]

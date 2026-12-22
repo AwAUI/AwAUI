@@ -181,6 +181,75 @@ public class AnimationPipelineTests
     }
 
     [Fact]
+    public void Toggling_ancestor_display_only_restyles_animated_descendants()
+    {
+        const string css = """
+            @keyframes wide { from { width: 0px } to { width: 100px } }
+            .page { display: flex; flex-direction: column; width: 200px; }
+            .anim { height: 10px; animation: wide 1s linear infinite; }
+            .pseudo { height: 10px; }
+            .pseudo::before { content: ''; display: block; height: 5px; animation: wide 1s linear infinite; }
+            .plain { height: 1px; transition: opacity 1s linear; }
+            """;
+        var clock = new ManualUIClock();
+        var h = new PipelineHarness(new Lambda
+        {
+            Render = () => new Div
+            {
+                Id = "page", Class = "page",
+                Children =
+                {
+                    new Div { Children = { new Div { Id = "deep", Children = { new Div { Id = "anim", Class = "anim" }, new Div { Id = "pseudo", Class = "pseudo" } } } } },
+                    new Div { Children = [.. Enumerable.Range(0, 200).Select(static _ => (Node)new Div { Class = "plain" })] },
+                    new Div { Style = "display:none", Children = { new Div { Id = "nested", Class = "anim" } } },
+                },
+            },
+        }, css, deferMount: true);
+        h.Root.Clock = clock;
+        h.MountNow();
+        h.Frame();
+        clock.Advance(TimeSpan.FromSeconds(0.25));
+        h.Root.RunFrame();
+        Assert.Equal(2, h.Pipeline.AnimatedElementCount);
+        Assert.Equal(25, h.El("anim").BoundingRect.Width, 3);
+
+        for (int round = 0; round < 2; round++)
+        {
+            h.El("page").SetStyleOverride("display", "none");
+            h.Root.RunFrame();
+            Assert.Equal(0, h.Pipeline.AnimatedElementCount);
+            Assert.InRange(h.Pipeline.LastTimings.StyledElements, 1, 12);
+            Assert.False(h.Root.NeedsFrame);
+
+            h.El("page").SetStyleOverride("display", null);
+            h.Root.RunFrame();
+            Assert.InRange(h.Pipeline.LastTimings.StyledElements, 1, 12);
+            Assert.Equal(2, h.Pipeline.AnimatedElementCount); // 嵌套隐藏的动画不启动
+            Assert.Equal(0, h.El("anim").BoundingRect.Width);
+            clock.Advance(TimeSpan.FromSeconds(0.5));
+            h.Root.RunFrame();
+            Assert.Equal(50, h.El("anim").BoundingRect.Width, 3);
+            Assert.Equal(50, h.Pipeline.GetGenerated(h.El("pseudo")).Before!.BoundingRect.Width, 3);
+        }
+    }
+
+    [Fact]
+    public void Style_changes_inside_a_hidden_subtree_apply_when_it_is_shown()
+    {
+        var s = new Scene("box");
+        s.H.El("parent").SetStyleOverride("display", "none");
+        s.H.Root.RunFrame();
+        s.Classes.Value = "grow";
+        s.H.Root.RunFrame();
+        Assert.Equal(0, s.H.Pipeline.AnimatedElementCount);
+        s.H.El("parent").SetStyleOverride("display", null);
+        s.H.Root.RunFrame();
+        Assert.Equal(1, s.H.Pipeline.AnimatedElementCount);
+        s.Advance(0.5);
+        Assert.Equal(50, s.T.BoundingRect.Width, 3);
+    }
+
+    [Fact]
     public void Removed_elements_drop_their_animations()
     {
         var s = new Scene("grow");

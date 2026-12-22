@@ -799,8 +799,9 @@ public sealed partial class RenderPipeline : FramePipeline
                         if (!variablesOnly && (old is null || InheritedChanged(old, next))) childMode = Math.Max(childMode, (byte)1);
                         // 子元素的块级化（CSS Display 3 §2.7）取决于本元素是不是 flex / grid 容器：变了时子元素的计算 display 随之变化
                         else if (old is not null && BlockifiesChildren(old.Display) != BlockifiesChildren(next.Display)) childMode = Math.Max(childMode, (byte)1);
-                        // 祖先的 display:none 切换会停止或重启后代的动画，包括暂停和延迟的动画。
-                        if (old is not null && (old.Display == CssDisplay.None) != (next.Display == CssDisplay.None)) childMode = 2;
+                        // 祖先的 display:none 切换会停止或重启后代的动画，包括暂停和延迟的动画。其余后代的计算样式不受影响，不重算。
+                        if (old is not null && childMode < 2 && (old.Display == CssDisplay.None) != (next.Display == CssDisplay.None))
+                            MarkAnimatedDescendants(e);
                         if (old is not null && (DecorationChanged(old, next) || (_inlineFormatting && (DecorationColorChanged(old, next) || DecorationBarrierChanged(old, next)))))
                             MarkDecoratedText(e);
                     }
@@ -979,6 +980,53 @@ public sealed partial class RenderPipeline : FramePipeline
         if (layout) e.MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
         else if (paint) e.MarkDirty(ElementDirtyFlags.Paint);
     }
+
+    /// <summary>
+    /// <paramref name="e"/> 的 <c>display: none</c> 切换后，标记子树中声明了动画或有动画 / 过渡状态的元素（含 ::before / ::after 的原始元素）。
+    /// 只在样式阶段处理 <paramref name="e"/> 时调用：标记止于 <paramref name="e"/>，随后由同一遍历处理并清除。
+    /// </summary>
+    void MarkAnimatedDescendants(Element e)
+    {
+        var stack = _clearStack;
+        stack.Clear();
+        var children = e.Children;
+        for (int i = children.Count - 1; i >= 0; i--) stack.Push(children[i]);
+        try
+        {
+            while (stack.Count > 0)
+            {
+                var c = stack.Pop();
+                // 没有样式的元素由样式阶段首次解析
+                if (c.IsTextNode || c.Render is not { Style: { } style } box) continue;
+                if (IsAnimated(c, style)
+                    || (_generated.Count != 0 && (IsAnimatedPseudo(box.Before) || IsAnimatedPseudo(box.After))))
+                {
+                    e.NoteDescendantDirtyQuiet(ElementDirtyFlags.Style);
+                    c.MarkDirtyQuiet(ElementDirtyFlags.Style);
+                }
+                // 自身已隐藏：后代本来就不渲染，祖先切换不改变它们
+                if (style.Display == CssDisplay.None) continue;
+                var ch = c.Children;
+                for (int i = ch.Count - 1; i >= 0; i--) stack.Push(ch[i]);
+            }
+        }
+        finally
+        {
+            stack.Clear();
+        }
+    }
+
+    // 只声明了过渡而没有运行中的过渡时不受祖先切换影响：过渡只看元素自身样式的前后差异。
+    bool IsAnimated(Element e, ComputedStyle style)
+    {
+        if (_cssAnimations.Count != 0 && _cssAnimations.ContainsKey(e)) return true;
+        var names = style.AnimationName;
+        for (int i = 0; i < names.Count; i++)
+            if (names[i].Length > 0) return true;
+        return false;
+    }
+
+    bool IsAnimatedPseudo(Element? pseudo) => pseudo?.Render?.Style is { } style && IsAnimated(pseudo, style);
 
     /// <summary>视口尺寸变化但媒体查询结果未变（或字体集合变化）：只重算带有 <paramref name="flags"/> 中依赖标记的元素。</summary>
     void MarkDependent(Element rootEl, ComputedStyleFlags flags)
