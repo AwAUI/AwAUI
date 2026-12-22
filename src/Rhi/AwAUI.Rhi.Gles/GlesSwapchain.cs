@@ -421,7 +421,8 @@ public sealed class GlesSwapchain : GpuSwapchain
         GC.KeepAlive(_device);
     }
 
-    void ReleaseWindowSurface()
+    /// <summary>释放 EGL 窗口表面；原生窗口仍在时，下一次 <see cref="AcquireNextTexture"/> 重新创建。</summary>
+    internal void ReleaseWindowSurface()
     {
         _boundNativeWindow = IntPtr.Zero;
         _surfaceSizeVerified = false;

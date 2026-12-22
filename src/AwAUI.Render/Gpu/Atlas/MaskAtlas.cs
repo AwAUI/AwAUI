@@ -414,7 +414,6 @@ internal sealed class AtlasPage : IDisposable
     const int MaxPooledShadowBytes = 2 << 20;
     const long MaxPooledShadowTotalBytes = 4L << 20;
     const int MaxDirtyRects = 64;
-    const long CoalesceWasteThresholdBytes = 2048;
     static readonly BoundedBufferPool<byte> s_shadowPool = new(
         maxArrayLength: MaxPooledShadowBytes,
         maxTotalBytes: MaxPooledShadowTotalBytes,
@@ -424,6 +423,7 @@ internal sealed class AtlasPage : IDisposable
     internal static long ShadowPoolBytes => s_shadowPool.PooledBytes;
 
     readonly GpuDevice? _device;
+    readonly int _uploadCallCost;
     readonly List<PixelRect> _dirtyRects = new(16);
     GpuTexture? _texture;
     PixelRect _dirty;
@@ -432,6 +432,7 @@ internal sealed class AtlasPage : IDisposable
     public AtlasPage(GpuDevice? device, int width, int height, int index, bool transient, GpuTextureFormat format = GpuTextureFormat.R8Unorm)
     {
         _device = device;
+        _uploadCallCost = device?.TextureUploadCallCost ?? 2048;
         Width = width;
         Height = height;
         Index = index;
@@ -503,7 +504,7 @@ internal sealed class AtlasPage : IDisposable
             var u = prev.Union(r);
             long uArea = (long)u.Width * u.Height;
             long prevArea = (long)prev.Width * prev.Height;
-            if (uArea <= prevArea + rArea + CoalesceWasteThresholdBytes)
+            if (uArea <= prevArea + rArea + _uploadCallCost)
             {
                 _dirtyRects[i] = u;
                 return;

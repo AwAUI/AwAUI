@@ -530,9 +530,10 @@ internal sealed partial class FrameRecorder
 
     /// <summary>
     /// 录制一帧。<paramref name="area"/> 是要绘制的设备像素区域（整个目标或受损区域），<paramref name="clear"/> 非空时
-    /// 先在区域内用 Replace 写入清屏色（局部重画；整帧时由渲染通道的清屏完成）。
+    /// 先在区域内用 Replace 写入清屏色（局部重画；整帧时由渲染通道的清屏完成）。<paramref name="background"/> 是渲染通道清屏的颜色，
+    /// 只用于判断背景滤镜的输入是否变化。
     /// </summary>
-    public void Record(DisplayList list, FrameGraph graph, PixelRect target, PixelRect area, double scale, long frame, Color? clear, bool targetOpaque = false, VisualSlotTable? visualSlots = null, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown)
+    public void Record(DisplayList list, FrameGraph graph, PixelRect target, PixelRect area, double scale, long frame, Color? clear, bool targetOpaque = false, VisualSlotTable? visualSlots = null, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown, Color background = default)
     {
         _visualSlots = visualSlots;
         _visualSlotStack.Clear();
@@ -548,6 +549,7 @@ internal sealed partial class FrameRecorder
         _cachedBackdropTarget = null;
         _cachedBackdropTail = default;
         _dirtySinceBackdrop = default;
+        BeginRetained(area, background);
         _stack.Clear();
         _layers.Clear();
         _depth = 0;
@@ -2530,7 +2532,7 @@ internal sealed partial class FrameRecorder
     /// 4 条带共享同一管线与纹理绑定，自动合入同一绘制调用，片元输出逐位相同。
     /// </summary>
     bool TryEmitHollowStrips(ref GpuQuadInstance q, PixelRect area, Rect coreRect, Vector4 coreRx, Vector4 coreRy,
-        LutSource lut, BlendMode mode, ClipInfo clip)
+        LutSource lut, BlendMode mode, ClipInfo clip, CoverageSource coverage = default)
     {
         int holeL = (int)MathF.Ceiling(coreRect.Left + MathF.Max(coreRx.X, coreRx.W)) + 1;
         int holeR = (int)MathF.Floor(coreRect.Right - MathF.Max(coreRx.Y, coreRx.Z)) - 1;
@@ -2542,22 +2544,22 @@ internal sealed partial class FrameRecorder
         if (hole.Y > area.Y)
         {
             q.Bounds = Box(PixelRect.FromLTRB(area.X, area.Y, area.Right, hole.Y));
-            Emit(ref q, default, lut, mode, clip);
+            Emit(ref q, coverage, lut, mode, clip);
         }
         if (area.Bottom > hole.Bottom)
         {
             q.Bounds = Box(PixelRect.FromLTRB(area.X, hole.Bottom, area.Right, area.Bottom));
-            Emit(ref q, default, lut, mode, clip);
+            Emit(ref q, coverage, lut, mode, clip);
         }
         if (hole.X > area.X)
         {
             q.Bounds = Box(PixelRect.FromLTRB(area.X, hole.Y, hole.X, hole.Bottom));
-            Emit(ref q, default, lut, mode, clip);
+            Emit(ref q, coverage, lut, mode, clip);
         }
         if (area.Right > hole.Right)
         {
             q.Bounds = Box(PixelRect.FromLTRB(hole.Right, hole.Y, area.Right, hole.Bottom));
-            Emit(ref q, default, lut, mode, clip);
+            Emit(ref q, coverage, lut, mode, clip);
         }
         return true;
     }
@@ -3107,7 +3109,7 @@ internal sealed partial class FrameRecorder
         float sigma = ShadowRasterizer.Sigma(c, ctm, out bool clamped);
         if (clamped) Degrade(ShadowRasterizer.SigmaClampedMessage);
         // 模糊外阴影优先走九宫格 A8 图集缓存：不同位置/同尺寸卡片共享同一小块掩码（1 次图集读替代 72 次 exp()/像素），并全程留在 QuadFast 单批次
-        if (_supportsFusedFilterLayer && c.Inset == 0 && sigma >= 0.3f && TryEmitNineSliceShadow(c, ctm, clip))
+        if (_supportsFusedFilterLayer && c.Inset == 0 && sigma >= 0.3f && ShouldBakeShadow(c, ctm) && TryEmitNineSliceShadow(c, ctm, clip))
             return;
         int margin = ShadowMargin(sigma);
         var offsetShape = new RoundRect(c.Shape.Rect.Offset(c.OffsetX, c.OffsetY),
@@ -3143,6 +3145,8 @@ internal sealed partial class FrameRecorder
         SetRadii(ref q, blurred, ctm.M11, ctm.M22);
         if (c.Inset == 0)
         {
+            if (sigma >= 0.3f && TryEmitRetainedShadow(q, Inflate(PixelRect.RoundOut(blurredDev), margin), outRect, box.Rect.TransformBounds(ctm), clip))
+                return;
             if (TryEmitHollowStrips(ref q, outRect, box.Rect.TransformBounds(ctm), q.Paint1, q.Texture, default, BlendMode.SrcOver, clip))
                 return;
         }
@@ -3302,6 +3306,7 @@ internal sealed partial class FrameRecorder
             if (!e.Slot.IsValid || currentFrame - e.LastUsed > maxIdleFrames)
                 _shadowSlots.RemoveAt(i);
         }
+        PruneSeenShadows(currentFrame);
     }
 
     CachedPolylines? TryCacheFlattenedPolylines(in CapsulePolylineKey key, PolylinePool pool)
@@ -3364,6 +3369,7 @@ internal sealed partial class FrameRecorder
     internal void ClearShadowSlots()
     {
         _shadowSlots.Clear();
+        ClearSeenShadows();
         _nestedRoundClips.Clear();
         _nestedMaskRoundClips.Clear();
         _backdropClips.Clear();
@@ -3742,7 +3748,7 @@ internal sealed partial class FrameRecorder
     /// <summary>滤镜的所有中间图像都在 limit 之内：limit 的边长不超过纹理上限时它们都能放进一张纹理。</summary>
     static bool FitsTexture(PixelRect limit) => limit.Width <= MaxFilterTextureSize && limit.Height <= MaxFilterTextureSize;
 
-    struct FusedLayerTail
+    internal struct FusedLayerTail
     {
         public PixelRect OutputRect;
         public uint Mode;          // bit 0 = Upsample, bit 1 = ColorMatrix
@@ -4026,26 +4032,35 @@ internal sealed partial class FrameRecorder
         }
         else
         {
+            int ordinal = _backdropOrdinal++;
+            // 跨帧复用：读取范围内的内容与上次逐字节相同（例如浮层自身在动、背后的页面静止），直接采样上次的结果
+            bool described = RetainedBackdrops is not null && TryDescribeBackdrop(c, filter, ctm, copyRect, area);
+            if (described && RetainedBackdrops!.TryHit(_signature) is { } hit)
+            {
+                result = RentRetained(hit);
+                tail = hit.Tail;
+                RememberBackdrop(filter, c.Shape, ctm, hit.InputRect, result, tail);
+                goto Composite;
+            }
             var source = _graph.RentTarget(copyRect);
             _graph.Layers.Add(source);
             result = RecordFilter(filter, ctm, source, _window, area, out tail, c.Shape, pruneInput: filter.IsShapeDependent);
             if (result is null) return;
+            // 没有单独滤镜步骤（全部融合到合成）时结果就是拷贝本身，不保留
+            if (described && !ReferenceEquals(result, source) && (long)result.Rect.Width * result.Rect.Height * 4 <= MaxRetainedTargetBytes
+                && RetainedBackdrops!.Reserve(_signature, HashCode.Combine(ordinal, _window.Width, _window.Height), result.Rect) is { } entry)
+            {
+                entry.InputRect = source.Rect;
+                entry.Tail = tail;
+                result.Retained = true;
+                result.RetainedEntry = entry;
+            }
             _target.Ops.Add(_graph.RentCopyToLayerOp(source, source.Rect));
             _dstOp = null;
             _target.Ops.Add(_graph.RentRenderLayerOp(result));
-            if (ReferenceEquals(_target, _graph.Main))
-            {
-                _cachedBackdropFilter = filter;
-                _cachedBackdropShape = c.Shape;
-                _cachedBackdropCtm = ctm;
-                _cachedBackdropSx = ctm.M11;
-                _cachedBackdropSy = ctm.M22;
-                _cachedBackdropInput = source.Rect;
-                _cachedBackdropTarget = result;
-                _cachedBackdropTail = tail;
-                _dirtySinceBackdrop = default;
-            }
+            if (ReferenceEquals(_target, _graph.Main)) RememberBackdrop(filter, c.Shape, ctm, source.Rect, result, tail);
         }
+    Composite:
         if (result is null || tail.OutputRect.IsEmpty) return;
 
         // 形状作为裁剪：解析的圆角矩形或蒙版（与软件后端的覆盖率相同的算法）
@@ -4091,6 +4106,20 @@ internal sealed partial class FrameRecorder
             if (copyRect.Bottom < unclippedInput.Bottom)
                 MarkNonOpaque(bounds.Intersect(PixelRect.FromLTRB(bounds.X, copyRect.Bottom - b, bounds.Right, bounds.Bottom)));
         }
+    }
+
+    /// <summary>记录主目标上最近一次背景滤镜的结果，供同一帧内后续相同的背景滤镜复用。</summary>
+    void RememberBackdrop(Filter filter, in RoundRect shape, in Matrix3x2 ctm, PixelRect input, FrameTarget result, in FusedLayerTail tail)
+    {
+        _cachedBackdropFilter = filter;
+        _cachedBackdropShape = shape;
+        _cachedBackdropCtm = ctm;
+        _cachedBackdropSx = ctm.M11;
+        _cachedBackdropSy = ctm.M22;
+        _cachedBackdropInput = input;
+        _cachedBackdropTarget = result;
+        _cachedBackdropTail = tail;
+        _dirtySinceBackdrop = default;
     }
 
     static bool ContainsRect(PixelRect outer, PixelRect inner) =>

@@ -165,6 +165,7 @@ internal sealed partial class FrameRecorder
                     dst.Color = q.Color;
                     dst.Paint0 = q.Paint0;
                     dst.Paint1 = q.Paint1;
+                    dst.Extra = q.Extra;
                     dst.Texture = new System.Numerics.Vector4(lcdSlot.X - left, lcdSlot.Y - top, 0, bgr ? 1f : 0f);
                     dst.Clip = q.Clip;
                     dst.Kinds = q.Kinds;
@@ -199,6 +200,7 @@ internal sealed partial class FrameRecorder
                 dst.Color = q.Color;
                 dst.Paint0 = q.Paint0;
                 dst.Paint1 = q.Paint1;
+                dst.Extra = q.Extra;
                 dst.Texture = new System.Numerics.Vector4(slot.X - left, slot.Y - top, 0, 0);
                 dst.Clip = q.Clip;
                 dst.Kinds = q.Kinds;
@@ -383,6 +385,7 @@ internal sealed partial class FrameRecorder
                         dst.Color = q.Color;
                         dst.Paint0 = q.Paint0;
                         dst.Paint1 = q.Paint1;
+                        dst.Extra = q.Extra;
                         dst.Texture = new System.Numerics.Vector4(lcdSlot.X - left, lcdSlot.Y - top, 0, bgr ? 1f : 0f);
                         dst.Clip = q.Clip;
                         dst.Kinds = q.Kinds;
@@ -417,6 +420,7 @@ internal sealed partial class FrameRecorder
                     dst.Color = q.Color;
                     dst.Paint0 = q.Paint0;
                     dst.Paint1 = q.Paint1;
+                    dst.Extra = q.Extra;
                     dst.Texture = new System.Numerics.Vector4(slot.X - left, slot.Y - top, 0, 0);
                     dst.Clip = q.Clip;
                     dst.Kinds = q.Kinds;

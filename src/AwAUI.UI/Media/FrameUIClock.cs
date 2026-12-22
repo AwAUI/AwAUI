@@ -1,0 +1,72 @@
+using System;
+using System.Collections.Generic;
+
+namespace AwAUI.UI;
+
+/// <summary>
+/// 根的默认时钟：时间与定时器沿用系统时钟，<see cref="ScheduleFrame"/> 由 <see cref="UIHost"/> 在每个垂直同步帧开始时触发。
+/// 线程池定时器再投递回 UI 线程的做法与刷新不同步：到期时刻在两次刷新之间漂移，有的帧推进两次、有的帧一次也没有，并且被限制在约 60 次 / 秒。
+/// </summary>
+internal sealed class FrameUIClock(UIRoot root, UIClock system) : UIClock
+{
+    readonly UIRoot _root = root;
+    readonly UIClock _system = system;
+    List<Entry> _pending = new();
+    List<Entry> _running = new();
+
+    public override TimeSpan Now => _system.Now;
+
+    public override IDisposable Schedule(TimeSpan delay, Action callback) => _system.Schedule(delay, callback);
+
+    public override IDisposable ScheduleFrame(Action callback)
+    {
+        if (callback is null) throw new ArgumentNullException(nameof(callback));
+        // 没有宿主就没有帧来触发回调
+        if (_root.Host is not { } host) return base.ScheduleFrame(callback);
+        var entry = new Entry(callback);
+        _pending.Add(entry);
+        host.RequestFrame();
+        return entry;
+    }
+
+    public bool HasPending
+    {
+        get
+        {
+            foreach (var e in _pending)
+                if (e.Callback is not null) return true;
+            return false;
+        }
+    }
+
+    /// <summary>执行此前登记的回调；执行期间新登记的留到下一帧。</summary>
+    public void RunFrameCallbacks()
+    {
+        if (_pending.Count == 0) return;
+        (_pending, _running) = (_running, _pending);
+        int next = 0;
+        try
+        {
+            while (next < _running.Count)
+            {
+                var entry = _running[next++];
+                var callback = entry.Callback;
+                entry.Callback = null;
+                callback?.Invoke();
+            }
+        }
+        finally
+        {
+            // 某个回调抛出时，其余回调留到下一帧
+            for (int i = next; i < _running.Count; i++) _pending.Add(_running[i]);
+            _running.Clear();
+        }
+    }
+
+    sealed class Entry(Action callback) : IDisposable
+    {
+        public Action? Callback = callback;
+
+        public void Dispose() => Callback = null;
+    }
+}

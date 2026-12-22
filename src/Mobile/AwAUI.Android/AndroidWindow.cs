@@ -431,6 +431,7 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     internal void OnSurfaceDestroyed()
     {
         _frameClock.Cancel();
+        _frameClock.ResetFrameRateVote();
         _surface.ReleaseNativeWindow();
     }
 
@@ -444,6 +445,35 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
 
     internal void DispatchFrame(long frameTimeNanos) =>
         Events?.OnFrame(TimeSpan.FromTicks(frameTimeNanos / 100));
+
+    /// <summary>
+    /// 请求（或撤销请求）当前分辨率下的最高刷新率。SurfaceView 没有投票时由系统猜测，部分机型会把应用停在 60 Hz。
+    /// </summary>
+    internal void VoteHighFrameRate(bool raise)
+    {
+        if (_disposed || !OperatingSystem.IsAndroidVersionAtLeast(30)) return;
+        if (_view.Holder?.Surface is not { IsValid: true } surface) return;
+        float rate = 0;
+        if (raise)
+        {
+            var display = _view.Display;
+            var current = display?.GetMode();
+            if (display?.GetSupportedModes() is not { } modes || current is null) return;
+            foreach (var mode in modes)
+            {
+                if (mode.PhysicalWidth == current.PhysicalWidth && mode.PhysicalHeight == current.PhysicalHeight)
+                    rate = Math.Max(rate, mode.RefreshRate);
+            }
+        }
+        try
+        {
+            surface.SetFrameRate(rate, (int)SurfaceFrameRateCompatibility.Default);
+        }
+        catch (Java.Lang.IllegalStateException)
+        {
+            // 表面刚好被系统释放：随下一个表面重新投票
+        }
+    }
 
     internal void ShowSoftKeyboard()
     {
@@ -799,7 +829,12 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
     readonly Handler? _mainHandler;
     readonly System.Action _requestAction;
     readonly System.Action _cancelAction;
+    readonly System.Action _idleCheckAction;
+    readonly AwAUI.Mobile.FrameRateVote _frameRate = new();
+    readonly AwAUI.Mobile.IdleCollection _idleCollection = new();
     Choreographer? _choreographer;
+    long _lastFrameNanos;
+    bool _idleCheckPending;
     bool _pending;
     bool _disposed;
 
@@ -810,6 +845,7 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
         _mainHandler = _mainLooper is not null ? new Handler(_mainLooper) : null;
         _requestAction = Request;
         _cancelAction = Cancel;
+        _idleCheckAction = CheckIdle;
     }
 
     public void Request()
@@ -852,8 +888,35 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
     {
         _pending = false;
         if (_disposed) return;
+        _lastFrameNanos = frameTimeNanos;
+        if (_frameRate.OnFrame(frameTimeNanos)) _owner.VoteHighFrameRate(raise: true);
+        ScheduleIdleCheck();
         _owner.DispatchFrame(frameTimeNanos);
     }
+
+    // 有帧时每秒至多检查一次，静止后不再有任何定时唤醒
+    void ScheduleIdleCheck()
+    {
+        if (_idleCheckPending || _mainHandler is null) return;
+        _idleCheckPending = _mainHandler.PostDelayed(_idleCheckAction, AwAUI.Mobile.FrameRateVote.IdleNanos / 1_000_000);
+    }
+
+    void CheckIdle()
+    {
+        _idleCheckPending = false;
+        if (_disposed) return;
+        long now = Java.Lang.JavaSystem.NanoTime();
+        if (_frameRate.OnIdleCheck(now)) _owner.VoteHighFrameRate(raise: false);
+        if (now - _lastFrameNanos < AwAUI.Mobile.FrameRateVote.IdleNanos)
+        {
+            ScheduleIdleCheck();
+            return;
+        }
+        for (int i = _idleCollection.OnIdle(GC.GetTotalAllocatedBytes(precise: false)); i > 0; i--)
+            GC.Collect(1, GCCollectionMode.Forced, blocking: true);
+    }
+
+    public void ResetFrameRateVote() => _frameRate.Reset();
 
     protected override void Dispose(bool disposing)
     {

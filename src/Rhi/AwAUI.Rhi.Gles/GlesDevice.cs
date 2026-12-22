@@ -109,8 +109,6 @@ public sealed class GlesDevice : GpuDevice
         _glVersion = gl.GetStringValue(GL_VERSION) ?? string.Empty;
         string glExtensions = gl.GetStringValue(GL_EXTENSIONS) ?? string.Empty;
         string eglExtensions = egl.QueryExtensions(display);
-        SupportsBgraUpload = glExtensions.Contains("GL_EXT_texture_format_BGRA8888")
-                             || glExtensions.Contains("GL_NV_texture_format_BGRA8888");
         // 严格按空格边界匹配相干的 Framebuffer Fetch 扩展（避免误匹配 GL_EXT_shader_framebuffer_fetch_non_coherent）
         _supportsFramebufferFetchExt = HasExtensionToken(glExtensions, "GL_EXT_shader_framebuffer_fetch");
         _supportsFramebufferFetchArm = !_supportsFramebufferFetchExt && HasExtensionToken(glExtensions, "GL_ARM_shader_framebuffer_fetch");
@@ -135,6 +133,7 @@ public sealed class GlesDevice : GpuDevice
             QueryMaxTextureSize(),
             supportsGpuTimestamps: false,
             supportsFramebufferFetch: _framebufferFetchProgram != 0,
+            supportsFusedFilterLayer: true,
             supportsSpecializedPipelines: true,
             supportsPerspectiveQuad: true);
     }
@@ -789,9 +788,6 @@ public sealed class GlesDevice : GpuDevice
 
     public override GpuCapabilities Capabilities { get; }
 
-    /// <summary>是否支持 <c>GL_BGRA_EXT</c> 上传（否则 BGRA8 在 CPU 上换成 RGBA8）。</summary>
-    internal bool SupportsBgraUpload { get; }
-
     /// <summary>上下文是否已丢失（设备不可再用）。</summary>
     public bool IsLost => _lost;
 
@@ -988,6 +984,12 @@ public sealed class GlesDevice : GpuDevice
     [DllImport("libc", EntryPoint = "close")]
     static unsafe extern int PosixClose(int fd);
 
+    /// <summary>
+    /// 驱动对每次 <c>glTexSubImage2D</c> 都要校验、复制，并处理纹理仍被上一帧使用的情况；
+    /// 一屏新字形拆成几十个小矩形时，时间全花在调用次数上，而不是数据量上。
+    /// </summary>
+    public override int TextureUploadCallCost => 64 * 1024;
+
     public override GpuTexture CreateTexture(in GpuTextureDesc desc)
     {
         ThrowIfDisposed();
@@ -1089,6 +1091,7 @@ public sealed class GlesDevice : GpuDevice
         {
             int error = _egl.GetError();
             if (error == EglConstants.EGL_CONTEXT_LOST) MarkLost();
+            _windowSurfaceFailed = true;
             throw new GpuException($"eglMakeCurrent(window) failed (0x{error:X4}).");
         }
         _currentEglSurface = eglSurface;
@@ -1115,7 +1118,18 @@ public sealed class GlesDevice : GpuDevice
         if (_egl.SwapBuffers(_display, eglSurface) != 0) return;
         int error = _egl.GetError();
         if (error == EglConstants.EGL_CONTEXT_LOST) MarkLost();
+        _windowSurfaceFailed = true;
         throw new GpuException($"eglSwapBuffers failed (0x{error:X4}).");
+    }
+
+    bool _windowSurfaceFailed;
+
+    /// <summary>上次调用以来是否有窗口表面无法绑定或呈现；重画之前需要先重建它（读取后清零）。</summary>
+    internal bool TakeWindowSurfaceFailure()
+    {
+        bool failed = _windowSurfaceFailed;
+        _windowSurfaceFailed = false;
+        return failed;
     }
 
     internal void SetSwapInterval(int interval)

@@ -32,19 +32,19 @@ public class GlesDeviceTests
     [GlesFact]
     public void Device_reports_name_and_api()
     {
-        lock (GlesTestSupport.Lock)
+        GlesTestSupport.Run(() =>
         {
             Assert.Equal("OpenGL ES", Device.Api);
             Assert.False(string.IsNullOrEmpty(Device.Name));
             Assert.True(Device.Capabilities.MaxTextureSize >= 2048);
             Assert.False(Device.Capabilities.SupportsGpuTimestamps);
-        }
+        });
     }
 
     [GlesFact]
     public void Clear_pass_writes_premultiplied_color()
     {
-        lock (GlesTestSupport.Lock)
+        GlesTestSupport.Run(() =>
         {
             using var texture = Device.CreateTexture(new GpuTextureDesc(8, 4, GpuTextureFormat.Rgba8Unorm,
                 GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled));
@@ -58,13 +58,13 @@ public class GlesDeviceTests
             Near(64, pixels[1]);
             Assert.Equal(0, pixels[2]);
             Near(128, pixels[3]);
-        }
+        });
     }
 
     [GlesFact]
     public void Upload_and_copy_round_trip()
     {
-        lock (GlesTestSupport.Lock)
+        GlesTestSupport.Run(() =>
         {
             using var a = Device.CreateTexture(new GpuTextureDesc(16, 16, GpuTextureFormat.R8Unorm,
                 GpuTextureUsage.Sampled | GpuTextureUsage.RenderTarget));
@@ -82,13 +82,49 @@ public class GlesDeviceTests
             for (int y = 0; y < 3; y++)
                 for (int x = 0; x < 4; x++)
                     Assert.Equal(data[y * 5 + x], pixels[y * 4 + x]);
-        }
+        });
+    }
+
+    [GlesTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Copy_from_the_window_framebuffer_into_a_new_texture_keeps_the_pixels(bool firstUse)
+    {
+        GlesTestSupport.Run(() =>
+        {
+            var device = (GlesDevice)Device;
+            // pbuffer 也是默认帧缓冲（FBO 0，原点在左下），不需要真实窗口
+            var surface = device.Egl.CreatePbufferSurface(device.EglDisplay, device.Config, EglConfigAttributes.BuildPbufferSurface(8, 8));
+            Assert.NotEqual(IntPtr.Zero, surface);
+            try
+            {
+                using var window = GlesTexture.CreateDefaultFramebuffer(device, surface, 8, 8, GpuTextureFormat.Rgba8Unorm);
+                using var copy = (GlesTexture)device.CreateTexture(new GpuTextureDesc(4, 4, GpuTextureFormat.Rgba8Unorm,
+                    GpuTextureUsage.Sampled | GpuTextureUsage.RenderTarget));
+                if (!firstUse) copy.EnsureFramebuffer();
+                device.MakeWindowCurrent(surface);
+                using (var commands = device.BeginCommands())
+                {
+                    commands.BeginRenderPass(new GpuRenderPassDesc(window, GpuLoadAction.Clear, new Color(1, 0, 0, 1))).End();
+                    commands.CopyTexture(window, new PixelRect(2, 1, 4, 4), copy, 0, 0);
+                    commands.Submit().Wait();
+                }
+                var pixels = Read(copy, new PixelRect(0, 0, 4, 4));
+                for (int i = 0; i < pixels.Length; i += 4)
+                    Assert.Equal(new byte[] { 255, 0, 0, 255 }, pixels.AsSpan(i, 4).ToArray());
+            }
+            finally
+            {
+                device.DetachSurfaceIfCurrent(surface);
+                device.Egl.DestroySurface(device.EglDisplay, surface);
+            }
+        });
     }
 
     [GlesFact]
     public void Quad_pipeline_draws_rect_coverage()
     {
-        lock (GlesTestSupport.Lock)
+        GlesTestSupport.Run(() =>
         {
             using var texture = Device.CreateTexture(new GpuTextureDesc(8, 8, GpuTextureFormat.Rgba8Unorm,
                 GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled));
@@ -121,13 +157,13 @@ public class GlesDeviceTests
             Near(64, Alpha(3, 6));    // 下边缘 1/4 像素
             Near(32, Alpha(1, 6));    // 角：1/2 × 1/4
             Assert.Equal(0, Alpha(6, 3));
-        }
+        });
     }
 
     [GlesFact]
     public void Device_loss_is_reported_once()
     {
-        lock (GlesTestSupport.Lock)
+        GlesTestSupport.Run(() =>
         {
             var device = (GlesDevice)Device;
             int raised = 0;
@@ -143,7 +179,8 @@ public class GlesDeviceTests
             finally
             {
                 device.DeviceLost -= OnLost;
+                GlesTestSupport.ResetBackend();
             }
-        }
+        });
     }
 }

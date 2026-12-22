@@ -83,10 +83,83 @@ public class GlesRenderBackendTests
     /// 后端（及其他窗口）继续使用 GPU，并上报独立的 <see cref="GlesRenderBackend.VisualMismatchCode"/>。
     /// 用假的 <see cref="IX11WindowSurface"/> 指向真实的 X 显示，设备可以创建，但不需要真实窗口或合成器。
     /// </summary>
+    [GlesFact]
+    public void A_single_gl_error_redraws_the_frame_on_the_gpu()
+    {
+        GlesTestSupport.Run(() =>
+        {
+            GlesTestSupport.ResetBackend();
+            try
+            {
+                using var backend = new GlesRenderBackend(GlesTestSupport.Backend);
+                var messages = new List<string>();
+                backend.Degraded += messages.Add;
+                using var target = backend.CreateOffscreenTarget(new PixelSize(16, 16), 1);
+                var context = new DrawingContext();
+                context.FillRect(new Rect(0, 0, 16, 16), Color.FromRgb(0, 255, 0));
+                var frame = context.Finish();
+
+                backend.Device!.Gl.Enable(0xFFFF);   // 无效枚举：留下一个待报告的 GL 错误，由这一帧的检查抛出
+                target.Render(frame, new RenderOptions(Color.White));
+
+                Assert.False(backend.IsSoftwareFallback);
+                Assert.Contains(messages, m => m.Contains(GlesRenderBackend.RenderFailedCode, StringComparison.Ordinal));
+                var pixel = new byte[4];
+                target.ReadPixels(new PixelRect(8, 8, 1, 1), pixel, PixelFormat.Rgba8888);
+                Assert.Equal(new byte[] { 0, 255, 0, 255 }, pixel);
+            }
+            finally
+            {
+                GlesTestSupport.ResetBackend();
+            }
+        });
+    }
+
+    [GlesFact]
+    public void Device_loss_still_switches_to_software_immediately()
+    {
+        GlesTestSupport.Run(() =>
+        {
+            GlesTestSupport.ResetBackend();
+            try
+            {
+                using var backend = new GlesRenderBackend(GlesTestSupport.Backend);
+                using var target = backend.CreateOffscreenTarget(new PixelSize(16, 16), 1);
+                var context = new DrawingContext();
+                context.FillRect(new Rect(0, 0, 16, 16), Color.FromRgb(0, 255, 0));
+                backend.SimulateDeviceLoss();
+                target.Render(context.Finish(), new RenderOptions(Color.White));
+                Assert.Equal(GlesRenderBackend.DeviceLostCode, backend.FallbackCode);
+            }
+            finally
+            {
+                GlesTestSupport.ResetBackend();
+            }
+        });
+    }
+
+    [Fact]
+    public void Failure_budget_gives_up_on_repeated_failures_only()
+    {
+        var budget = new GlesFailureBudget();
+        Assert.False(budget.RecordFailure());
+        budget.RecordSuccess();                       // 隔着零星成功帧的失败仍算反复失败
+        Assert.False(budget.RecordFailure());
+        Assert.True(budget.RecordFailure());
+
+        budget = new GlesFailureBudget();
+        for (int round = 0; round < 10; round++)
+        {
+            Assert.False(budget.RecordFailure());
+            for (int i = 0; i < GlesFailureBudget.RecoveryFrames; i++) budget.RecordSuccess();
+            Assert.Equal(0, budget.Failures);
+        }
+    }
+
     [GlesX11Fact]
     public void Visual_mismatch_only_falls_back_that_window_and_keeps_the_backend_on_gpu()
     {
-        lock (GlesTestSupport.Lock)
+        GlesTestSupport.Run(() =>
         {
             IntPtr display = X11TestInterop.XOpenDisplay(null);
             Assert.True(display != IntPtr.Zero, "XOpenDisplay failed");
@@ -134,7 +207,7 @@ public class GlesRenderBackendTests
             {
                 X11TestInterop.XCloseDisplay(display);
             }
-        }
+        });
     }
 
     sealed class FakeX11Surface : NativeSurface, IFramebufferSurface, IX11WindowSurface

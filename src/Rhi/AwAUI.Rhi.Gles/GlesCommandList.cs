@@ -159,9 +159,8 @@ internal sealed class GlesCommandList : GpuCommandList
         if (data.Length < needed) throw new ArgumentException("Not enough pixel data for the region.", nameof(data));
 
         var storage = GlesFormats.Storage(target.Format);
-        bool supportsBgra = _device?.SupportsBgraUpload ?? false;
-        uint uploadFormat = GlesFormats.UploadFormat(target.Format, supportsBgra);
-        bool swapBgra = GlesFormats.RequiresBgraToRgbaSwap(target.Format, supportsBgra);
+        uint uploadFormat = GlesFormats.UploadFormat(target.Format);
+        bool swapBgra = GlesFormats.RequiresBgraToRgbaSwap(target.Format);
 
         SetActiveTexture(GL_TEXTURE0);
         _gl.BindTexture(GL_TEXTURE_2D, target.Handle);
@@ -170,7 +169,7 @@ internal sealed class GlesCommandList : GpuCommandList
         {
             if (swapBgra)
             {
-                // 没有 EXT_texture_format_BGRA8888：逐行交换 R/B 后按紧密行距上传（从 ArrayPool 租用零堆分配）
+                // 逐行交换 R/B 后按紧密行距上传（从 ArrayPool 租用零堆分配）
                 byte[] temp = ArrayPool<byte>.Shared.Rent(tight * region.Height);
                 try
                 {
@@ -245,8 +244,13 @@ internal sealed class GlesCommandList : GpuCommandList
             // 使 DstCopy（高级混合）与 CopyToLayer（backdrop-filter）在直出模式下输出逐像素一致的顶行优先图像。
             _gl.Disable(GL_SCISSOR_TEST);
             _gl.ColorMask(255, 255, 255, 255);
-            _gl.BindFramebuffer(GL_READ_FRAMEBUFFER, src.EnsureFramebuffer());
-            _gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, dst.EnsureFramebuffer());
+            // 先取齐两个 FBO 再绑定：EnsureFramebuffer 第一次创建 FBO 时会绑定 GL_FRAMEBUFFER（读、写两个目标）。
+            // 夹在两次绑定之间会把「读」也换成目标自己，变成自己拷自己：严格的驱动（Adreno）报 GL_INVALID_OPERATION，
+            // 宽松的驱动不报错但拷出空白。
+            int readFramebuffer = src.EnsureFramebuffer();
+            int drawFramebuffer = dst.EnsureFramebuffer();
+            _gl.BindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
+            _gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFramebuffer);
 
             int srcX0 = sourceRect.X;
             int srcX1 = sourceRect.Right;

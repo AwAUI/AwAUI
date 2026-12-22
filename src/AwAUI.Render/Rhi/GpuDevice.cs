@@ -24,6 +24,12 @@ public abstract class GpuDevice : IDisposable
 
     public abstract GpuCapabilities Capabilities { get; }
 
+    /// <summary>
+    /// 一次 <see cref="GpuCommandList.UploadTexture"/> 调用的固定开销，折合成多上传多少像素。
+    /// 图集据此决定把零散的脏矩形合并到什么程度：调用便宜的 API 用小值少传数据，调用昂贵的 API 用大值少调用。
+    /// </summary>
+    public virtual int TextureUploadCallCost => 2048;
+
     /// <summary>创建纹理。内容未定义，渲染目标在第一次以 <see cref="GpuLoadAction.Clear"/> 开始的通道里初始化。</summary>
     public abstract GpuTexture CreateTexture(in GpuTextureDesc desc);
 

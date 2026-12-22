@@ -106,6 +106,7 @@ internal sealed class FrameEncoder : IDisposable
         {
             EncodeTarget(graph.Main, mainLoad, clear, graph.RenderLayerOpCount > 0);
             completed = true;
+            for (int i = 0; i < graph.Layers.Count; i++) graph.Layers[i].RetainedEntry?.Commit();
         }
         finally
         {
@@ -271,7 +272,9 @@ internal sealed class FrameEncoder : IDisposable
                 if (hoistedCount > 0 && (hoistedCount >= MaxHoistLayers || hoistedBytes + estBytes > MaxHoistBytes))
                     break;
                 layer.Rendered = true;
-                layer.Texture = _pool.Rent(layer.Rect.Width, layer.Rect.Height, layer.Format, _frame);
+                layer.Texture = layer.RetainedEntry is { } retained
+                    ? retained.BeginRender(_device, layer.Rect.Width, layer.Rect.Height, layer.Format)
+                    : _pool.Rent(layer.Rect.Width, layer.Rect.Height, layer.Format, _frame);
                 EncodeTarget(layer, layer.FullCoverReplace ? GpuLoadAction.DontCare : GpuLoadAction.Clear, default, hasRenderLayers);
                 hoistedBytes += (long)layer.Texture.Width * layer.Texture.Height * bpp;
                 hoistedCount++;

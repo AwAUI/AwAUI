@@ -54,8 +54,7 @@ internal readonly struct GlBlendState
 /// <summary>
 /// 格式、采样与混合状态的映射表（纯逻辑，可单元测试）。与 Metal 后端语义一致：
 /// <list type="bullet">
-/// <item>全部纹理内部存储为内存序 RGBA（<c>GL_RGBA8</c>）或单通道（<c>GL_R8</c>）；BGRA8 的逻辑字节序在上传 / 回读时转换，
-/// 或经 <c>EXT_texture_format_BGRA8888</c> 直接上传。</item>
+/// <item>全部纹理内部存储为内存序 RGBA（<c>GL_RGBA8</c>）或单通道（<c>GL_R8</c>）；BGRA8 的逻辑字节序在上传 / 回读时转换。</item>
 /// <item>颜色一律预乘；<see cref="GpuBlendState.PremultipliedOver"/> 是 <c>(ONE, ONE_MINUS_SRC_ALPHA)</c>。</item>
 /// <item>采样器一律钳制到边缘、无 mipmap。</item>
 /// </list>
@@ -88,19 +87,22 @@ internal static class GlesFormats
         _ => throw new GpuInteropException($"Unsupported external pixel format '{format}' for DMA-BUF."),
     };
 
-    /// <summary>上传该格式像素时使用的外部格式。BGRA8 在支持扩展时用 <c>GL_BGRA_EXT</c>，否则先交换 R/B。</summary>
-    public static uint UploadFormat(GpuTextureFormat format, bool supportsBgra) => format switch
+    /// <summary>
+    /// 上传该格式像素时使用的外部格式。BGRA8 先交换 R/B 再按 RGBA 上传：<c>EXT_texture_format_BGRA8888</c> 只允许把 BGRA 数据写进
+    /// 内部格式同为 BGRA 的纹理，写进这里统一使用的 <c>GL_RGBA8</c> 是 GL_INVALID_OPERATION，图片不会显示。
+    /// </summary>
+    public static uint UploadFormat(GpuTextureFormat format) => format switch
     {
         GpuTextureFormat.Rgba8Unorm => GL_RGBA,
-        GpuTextureFormat.Bgra8Unorm => supportsBgra ? GL_BGRA_EXT : GL_RGBA,
+        GpuTextureFormat.Bgra8Unorm => GL_RGBA,
         GpuTextureFormat.R8Unorm => GL_RED,
         GpuTextureFormat.Rgba16Float => GL_RGBA,
         _ => throw new ArgumentOutOfRangeException(nameof(format)),
     };
 
-    /// <summary>上传前是否需要在 CPU 上把 BGRA 像素交换为 RGBA（没有 BGRA 扩展时）。</summary>
-    public static bool RequiresBgraToRgbaSwap(GpuTextureFormat format, bool supportsBgra) =>
-        format == GpuTextureFormat.Bgra8Unorm && !supportsBgra;
+    /// <summary>上传前是否需要在 CPU 上把 BGRA 像素交换为 RGBA。</summary>
+    public static bool RequiresBgraToRgbaSwap(GpuTextureFormat format) =>
+        format == GpuTextureFormat.Bgra8Unorm;
 
     /// <summary>固定功能混合状态。片元着色器输出预乘颜色。</summary>
     public static GlBlendState Blend(GpuBlendState state) => state switch

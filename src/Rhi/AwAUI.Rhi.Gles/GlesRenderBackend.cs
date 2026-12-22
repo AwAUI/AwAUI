@@ -18,8 +18,9 @@ namespace AwAUI.Rhi.Gles;
 /// <item>窗口视觉与设备的 EGL config 不匹配（例如透明窗口的 ARGB visual 与普通窗口需要不同 config）时，只有这个窗口
 /// 回退软件：后端仍为其他窗口使用 GPU，诊断码是 <see cref="VisualMismatchCode"/>，经 <see cref="WindowFallback"/>
 /// 与 <see cref="LastWindowFallbackCode"/> 上报，而不是把整个应用永久降级。</item>
-/// <item>设备丢失或每次渲染抛出 <see cref="GpuException"/> 后同样永久切换到软件：已有渲染目标在下一次
-/// <see cref="RenderTarget.Render"/> 时改建为软件目标并重画这一帧（窗口表面须提供 <see cref="IFramebufferSurface"/>）。</item>
+/// <item>渲染抛出 <see cref="GpuException"/> 而上下文仍然有效时，先用 GPU 重画这一帧并上报诊断；短时间内反复失败
+/// （见 <see cref="GlesFailureBudget"/>）才永久切换到软件。设备丢失则立即切换。切换后已有渲染目标改建为软件目标
+/// 并重画这一帧（窗口表面须提供 <see cref="IFramebufferSurface"/>）。</item>
 /// </list>
 /// 线程模型与 <see cref="GpuRenderBackend"/> 相同：后端与它的渲染目标只在一个线程（渲染线程）上使用。
 /// </summary>
@@ -34,10 +35,11 @@ public sealed class GlesRenderBackend : RenderBackend
     /// <summary>窗口视觉与设备的 EGL config 不匹配时 <see cref="LastWindowFallbackCode"/> 的取值（只回退该窗口）。</summary>
     public const string VisualMismatchCode = "GLES-VISUAL-MISMATCH";
 
-    /// <summary>渲染抛出 <see cref="GpuException"/> 时 <see cref="FallbackCode"/> 的取值。</summary>
+    /// <summary>渲染反复抛出 <see cref="GpuException"/> 而放弃 GPU 时 <see cref="FallbackCode"/> 的取值。</summary>
     public const string RenderFailedCode = "GLES-RENDER-FAILED";
 
     readonly List<GlesFallbackRenderTarget> _targets = new();
+    readonly GlesFailureBudget _failures = new();
     GpuRenderBackend? _gpu;
     SoftwareRenderBackend? _software;
     string? _fallbackCode;
@@ -276,6 +278,25 @@ public sealed class GlesRenderBackend : RenderBackend
 
     void OnDeviceLost() => FallBack(DeviceLostCode, "the OpenGL ES device was lost.");
 
+    /// <summary>一帧由 GPU 正常画完。</summary>
+    internal void OnFrameSucceeded() => _failures.RecordSuccess();
+
+    /// <summary>
+    /// 渲染抛出 <see cref="GpuException"/>：返回 true 表示上下文仍然有效且额度未用尽，调用方应当用 GPU 重画这一帧；
+    /// 否则已经切换到软件后端。
+    /// </summary>
+    internal bool OnRenderFailed(string reason)
+    {
+        if (IsSoftwareFallback) return false;
+        if (_failures.RecordFailure())
+        {
+            FallBack(RenderFailedCode, reason);
+            return false;
+        }
+        ReportDegradation($"[{RenderFailedCode}] frame failed, redrawing it on the GPU ({_failures.Failures}/{GlesFailureBudget.MaxFailures}): {reason}");
+        return true;
+    }
+
     /// <summary>永久切换到软件后端（幂等），诊断经 <see cref="RenderBackend.Degraded"/> 上报。</summary>
     internal void FallBack(string code, string reason)
     {
@@ -367,19 +388,25 @@ internal sealed class GlesFallbackRenderTarget : RenderTarget
     public override void Render(DisplayList content, in RenderOptions options)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(GlesFallbackRenderTarget));
-        if (_isGpu && !_owner.IsSoftwareFallback)
+        while (_isGpu && !_owner.IsSoftwareFallback)
         {
             try
             {
                 _active!.Render(content, options);
                 LastRenderedFrame = _owner.NextFrameNumber();
+                _owner.OnFrameSucceeded();
             }
             catch (Exception e) when (e is GpuException || _owner.IsSoftwareFallback)
             {
-                _owner.FallBack(GlesRenderBackend.RenderFailedCode, e.Message);
+                if (_owner.OnRenderFailed(e.Message))
+                {
+                    // 切到后台时系统会销毁窗口表面，正在提交的帧因此失败；原表面不会恢复，重建后再画
+                    if (_owner.Device?.TakeWindowSurfaceFailure() == true) Swapchain?.ReleaseWindowSurface();
+                    continue;
+                }
             }
             if (!_owner.IsSoftwareFallback) return;
-            // 设备在这一帧里丢失：本帧改用软件重画，避免丢帧
+            // 设备在这一帧里丢失，或反复失败：本帧改用软件重画，避免丢帧
         }
         bool switched = _isGpu;
         if (switched) SwitchToSoftware();

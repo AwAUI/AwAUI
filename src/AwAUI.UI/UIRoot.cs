@@ -255,7 +255,7 @@ public sealed class UIRoot
     }
 
     /// <summary>
-    /// UI 线程的时间源与定时器（动画图片按帧时长推进）。默认：有调度器时为 <see cref="UIClock.CreateSystem"/>，否则为 null（动画停在第一帧）。
+    /// UI 线程的时间源与定时器（动画图片按帧时长推进）。默认：有调度器时为系统时钟（<see cref="UIClock.ScheduleFrame"/> 与窗口帧对齐），否则为 null（动画停在第一帧）。
     /// 测试与确定性的无窗口渲染可设置 <see cref="ManualUIClock"/>。
     /// </summary>
     public UIClock? Clock
@@ -265,7 +265,7 @@ public sealed class UIRoot
             if (!_clockSet)
             {
                 _clockSet = true;
-                if (_dispatcher is not null) _clock = UIClock.CreateSystem(_dispatcher);
+                if (_dispatcher is not null) _clock = new FrameUIClock(this, UIClock.CreateSystem(_dispatcher));
             }
             return _clock;
         }
@@ -275,6 +275,11 @@ public sealed class UIRoot
             _clock = value;
         }
     }
+
+    /// <summary>帧开始：执行 <see cref="UIClock.ScheduleFrame"/> 登记的回调。</summary>
+    internal void RunFrameCallbacks() => (_clock as FrameUIClock)?.RunFrameCallbacks();
+
+    internal bool HasPendingFrameCallbacks => _clock is FrameUIClock { HasPending: true };
 
     internal MotionEngine Motion => _motion ??= new MotionEngine(this);
 

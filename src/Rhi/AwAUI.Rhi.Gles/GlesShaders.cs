@@ -696,6 +696,25 @@ vec4 filterPass(QuadInstance q, vec2 p, ivec2 ip, sampler2D src, sampler2D src2)
                 acc += texelFetch(src, base + ivec2(a, b), 0);
         return acc / float(k * k);
     }
+    if (op == 6u || op == 7u) {
+        // 可分离盒式降采样：沿一个轴求 k 个纹素的平均，两步合计 2k 次读取（代替 k²）
+        int k = int(q.extra.x);
+        ivec2 step1 = op == 6u ? ivec2(1, 0) : ivec2(0, 1);
+        ivec2 base = (op == 6u ? ivec2(ip.x * k, ip.y) : ivec2(ip.x, ip.y * k)) + off;
+        vec4 acc = vec4(0.0);
+        int pos = op == 6u ? base.x : base.y;
+        int orthPos = op == 6u ? base.y : base.x;
+        int lo1 = op == 6u ? vmin.x : vmin.y;
+        int hi1 = op == 6u ? vmax.x : vmax.y;
+        int orthLo = op == 6u ? vmin.y : vmin.x;
+        int orthHi = op == 6u ? vmax.y : vmax.x;
+        if (orthPos >= orthLo && orthPos < orthHi) {
+            int a1 = min(k, hi1 - pos);
+            for (int a = max(0, lo1 - pos); a < a1; a++)
+                acc += texelFetch(src, base + step1 * a, 0);
+        }
+        return acc / float(k);
+    }
     if (op == 2u || op == 3u) {
         float inv = q.extra.x;
         int r = int(q.extra.y);
@@ -759,6 +778,39 @@ vec4 filterPass(QuadInstance q, vec2 p, ivec2 ip, sampler2D src, sampler2D src2)
     return c + q.color * (s * (1.0 - c.w));
 }
 
+// 图层合成：kinds.z 的 bit 0 / bit 1 把滤镜末尾的上采样 / 颜色矩阵融合进合成通道（与 Vulkan 的 sampleLayer 相同），
+// 省掉两张全尺寸离屏目标与对应的通道切换。
+vec4 sampleLayer(QuadInstance q, vec2 p, ivec2 ip, sampler2D layerTex)
+{
+    uint mode = q.kinds.z;
+    vec4 c;
+    if ((mode & 1u) != 0u) {
+        vec2 uv = p / q.tex.z - vec2(0.5);
+        vec2 f = floor(uv);
+        vec2 t = uv - f;
+        ivec2 i0 = ivec2(f) + ivec2(q.tex.xy);
+        vec4 c00 = filterRead(layerTex, i0, q.radiiY);
+        vec4 c10 = filterRead(layerTex, i0 + ivec2(1, 0), q.radiiY);
+        vec4 c01 = filterRead(layerTex, i0 + ivec2(0, 1), q.radiiY);
+        vec4 c11 = filterRead(layerTex, i0 + ivec2(1, 1), q.radiiY);
+        vec4 topRow = c00 + (c10 - c00) * t.x;
+        vec4 bottomRow = c01 + (c11 - c01) * t.x;
+        c = topRow + (bottomRow - topRow) * t.y;
+    } else {
+        c = readTex(layerTex, ip + ivec2(q.tex.xy));
+    }
+    if ((mode & 2u) != 0u) {
+        float a = c.w;
+        vec4 un = a > 0.0 ? vec4(c.xyz / a, a) : vec4(0.0, 0.0, 0.0, a);
+        float nr = clamp(dot(q.paint0, un) + q.extra.x, 0.0, 1.0);
+        float ng = clamp(dot(q.paint1, un) + q.extra.y, 0.0, 1.0);
+        float nb = clamp(dot(q.shape, un) + q.extra.z, 0.0, 1.0);
+        float na = clamp(dot(q.radiiX, un) + q.extra.w, 0.0, 1.0);
+        c = vec4(nr * na, ng * na, nb * na, na);
+    }
+    return c;
+}
+
 // ---------------------------------------------------------------- 片元
 
 void main()
@@ -790,7 +842,7 @@ void main()
         return;
     }
     if (shape == 4u) {
-        src = readTex(coverageTex, ip + ivec2(q.tex.xy));
+        src = sampleLayer(q, p, ip, coverageTex);
         cov = q.color.x;
     } else {
         if (shape == 0u) {
@@ -1368,6 +1420,47 @@ vec4 imageColor(QuadInstance q, vec2 p, uint mode, sampler2D img)
     return c * q.paint1.w;
 }
 
+vec4 filterRead(sampler2D t, ivec2 c, vec4 valid)
+{
+    if (c.x < int(valid.x) || c.y < int(valid.y) || c.x >= int(valid.z) || c.y >= int(valid.w)) return vec4(0.0);
+    ivec2 size = textureSize(t, 0);
+    if (c.x < 0 || c.y < 0 || c.x >= size.x || c.y >= size.y) return vec4(0.0);
+    return texelFetch(t, c, 0);
+}
+
+// 图层合成：kinds.z 的 bit 0 / bit 1 把滤镜末尾的上采样 / 颜色矩阵融合进合成通道（与 Vulkan 的 sampleLayer 相同），
+// 省掉两张全尺寸离屏目标与对应的通道切换。
+vec4 sampleLayer(QuadInstance q, vec2 p, ivec2 ip, sampler2D layerTex)
+{
+    uint mode = q.kinds.z;
+    vec4 c;
+    if ((mode & 1u) != 0u) {
+        vec2 uv = p / q.tex.z - vec2(0.5);
+        vec2 f = floor(uv);
+        vec2 t = uv - f;
+        ivec2 i0 = ivec2(f) + ivec2(q.tex.xy);
+        vec4 c00 = filterRead(layerTex, i0, q.radiiY);
+        vec4 c10 = filterRead(layerTex, i0 + ivec2(1, 0), q.radiiY);
+        vec4 c01 = filterRead(layerTex, i0 + ivec2(0, 1), q.radiiY);
+        vec4 c11 = filterRead(layerTex, i0 + ivec2(1, 1), q.radiiY);
+        vec4 topRow = c00 + (c10 - c00) * t.x;
+        vec4 bottomRow = c01 + (c11 - c01) * t.x;
+        c = topRow + (bottomRow - topRow) * t.y;
+    } else {
+        c = readTex(layerTex, ip + ivec2(q.tex.xy));
+    }
+    if ((mode & 2u) != 0u) {
+        float a = c.w;
+        vec4 un = a > 0.0 ? vec4(c.xyz / a, a) : vec4(0.0, 0.0, 0.0, a);
+        float nr = clamp(dot(q.paint0, un) + q.extra.x, 0.0, 1.0);
+        float ng = clamp(dot(q.paint1, un) + q.extra.y, 0.0, 1.0);
+        float nb = clamp(dot(q.shape, un) + q.extra.z, 0.0, 1.0);
+        float na = clamp(dot(q.radiiX, un) + q.extra.w, 0.0, 1.0);
+        c = vec4(nr * na, ng * na, nb * na, na);
+    }
+    return c;
+}
+
 void main()
 {
     float py = u.target.w < 0.0
@@ -1408,7 +1501,7 @@ void main()
     vec4 src;
 
     if (shape == 4u) {
-        src = readTex(coverageTex, ip + ivec2(q.tex.xy));
+        src = sampleLayer(q, p, ip, coverageTex);
         cov = q.color.x;
     } else {
         if (shape == 0u) {
@@ -1527,6 +1620,26 @@ void main()
             for (int a = a0; a < a1; a++)
                 acc += texelFetch(coverageTex, base + ivec2(a, b), 0);
         fragColor = acc / float(k * k);
+        return;
+    }
+    if (op == 6u || op == 7u) {
+        // 可分离盒式降采样：沿一个轴求 k 个纹素的平均，两步合计 2k 次读取（代替 k²）
+        int k = int(vExtra.x);
+        ivec2 step1 = op == 6u ? ivec2(1, 0) : ivec2(0, 1);
+        ivec2 base = (op == 6u ? ivec2(ip.x * k, ip.y) : ivec2(ip.x, ip.y * k)) + off;
+        vec4 acc = vec4(0.0);
+        int pos = op == 6u ? base.x : base.y;
+        int orthPos = op == 6u ? base.y : base.x;
+        int lo1 = op == 6u ? vmin.x : vmin.y;
+        int hi1 = op == 6u ? vmax.x : vmax.y;
+        int orthLo = op == 6u ? vmin.y : vmin.x;
+        int orthHi = op == 6u ? vmax.y : vmax.x;
+        if (orthPos >= orthLo && orthPos < orthHi) {
+            int a1 = min(k, hi1 - pos);
+            for (int a = max(0, lo1 - pos); a < a1; a++)
+                acc += texelFetch(coverageTex, base + step1 * a, 0);
+        }
+        fragColor = acc / float(k);
         return;
     }
     if (op == 2u || op == 3u) {

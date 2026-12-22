@@ -60,7 +60,8 @@ public class GpuOptimizationTests
             return new GpuBufferRange(new FakeGpuBuffer(data.Length), 0, data.Length);
         }
 
-        public override void UploadTexture(GpuTexture texture, PixelRect region, ReadOnlySpan<byte> data, int rowBytes) { }
+        public override void UploadTexture(GpuTexture texture, PixelRect region, ReadOnlySpan<byte> data, int rowBytes) => TextureUploads.Add(region);
+        public List<PixelRect> TextureUploads { get; } = new();
         public override void CopyTexture(GpuTexture source, PixelRect sourceRect, GpuTexture destination, int destinationX, int destinationY) { }
         public override GpuRenderPass BeginRenderPass(in GpuRenderPassDesc desc) => new FakeRenderPass(desc.Target, draws);
         public override GpuReadback ReadTexture(GpuTexture texture, PixelRect rect) => throw new NotSupportedException();
@@ -69,8 +70,9 @@ public class GpuOptimizationTests
         public override void Dispose() { }
     }
 
-    sealed class FakeGpuDevice(GpuCapabilities? capabilities = null) : GpuDevice
+    sealed class FakeGpuDevice(GpuCapabilities? capabilities = null, int uploadCallCost = 2048) : GpuDevice
     {
+        public override int TextureUploadCallCost => uploadCallCost;
         public List<(GpuPipelineKind Pipeline, GpuBlendState Blend, int First, int Count)> Draws { get; } = new();
         public override string Name => "Fake";
         public override string Api => "Fake";
@@ -97,6 +99,36 @@ public class GpuOptimizationTests
             rgba[i + 3] = a;
         }
         return Bitmap.FromRgbaUnpremultiplied(rgba, new PixelSize(w, h));
+    }
+
+    /// <summary>一屏新字形散落在图集各处：上传调用昂贵的设备合并成很少几次，便宜的设备少传多余的像素；两者都不能漏掉脏像素。</summary>
+    [Theory]
+    [InlineData(2048, 5, 64)]
+    [InlineData(64 * 1024, 1, 4)]
+    public void Scattered_glyph_uploads_are_merged_by_call_cost(int callCost, int minCalls, int maxCalls)
+    {
+        using var device = new FakeGpuDevice(uploadCallCost: callCost);
+        using var page = new AtlasPage(device, 1024, 1024, 0, transient: false);
+        var random = new Random(7);
+        var dirty = new List<PixelRect>();
+        for (int i = 0; i < 100; i++)
+        {
+            var r = new PixelRect(random.Next(0, 990), i / 25 * 40 + random.Next(0, 6), random.Next(6, 30), random.Next(10, 34));
+            dirty.Add(r);
+            page.MarkDirty(r);
+        }
+
+        var commands = new FakeCommandList(device.Draws);
+        long bytes = 0;
+        page.Upload(commands, ref bytes);
+
+        Assert.InRange(commands.TextureUploads.Count, minCalls, maxCalls);
+        Assert.Equal(commands.TextureUploads.Sum(u => (long)u.Width * u.Height), bytes);
+        foreach (var r in dirty)
+            Assert.Contains(commands.TextureUploads, u => u.X <= r.X && u.Y <= r.Y && u.Right >= r.Right && u.Bottom >= r.Bottom);
+
+        page.Upload(commands, ref bytes);
+        Assert.True(page.Dirty.IsEmpty);
     }
 
     [Fact]

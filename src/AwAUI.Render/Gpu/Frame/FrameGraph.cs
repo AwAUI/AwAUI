@@ -224,6 +224,7 @@ internal sealed class FrameGraph
 
     public CopyToLayerFrameOp RentCopyToLayerOp(FrameTarget layer, PixelRect copyRect)
     {
+        layer.CopiedFromParent = true;
         CopyToLayerFrameOp op;
         if (_copyToLayerOpUsed < _copyToLayerOpPool.Count)
         {
@@ -403,6 +404,9 @@ internal sealed class FrameGraph
     }
 
     public ref GpuQuadInstance At(int index) => ref _instances[index];
+
+    /// <summary>同一批次中 <paramref name="index"/> 之后的实例（<see cref="FinalizeOrder"/> 之前有效）；末尾为 −1。</summary>
+    public int NextInstance(int index) => _nextInstance[index];
 }
 
 /// <summary>一个渲染目标：主目标（纹理在编码时给出）或离屏图层（编码时从纹理池租用，合成后归还）。</summary>
@@ -433,6 +437,12 @@ internal sealed class FrameTarget
     /// <summary>保留层缓存纹理：编码结束后不归还给 <see cref="TexturePool"/>。</summary>
     internal bool Retained;
 
+    /// <summary>跨帧缓存条目：由它提供纹理（<see cref="Retained"/> 为 true）；内容变化以其版本号标识。</summary>
+    internal RetainedTargetCache.Entry? RetainedEntry;
+
+    /// <summary>内容由 <see cref="CopyToLayerFrameOp"/> 从父目标拷贝而来，<see cref="Ops"/> 不描述它。</summary>
+    internal bool CopiedFromParent;
+
     /// <summary>目标由单个 Replace 实例完整覆盖（如滤镜中间层），渲染通道可用 <see cref="GpuLoadAction.DontCare"/> 免清屏。</summary>
     internal bool FullCoverReplace;
 
@@ -446,11 +456,14 @@ internal sealed class FrameTarget
         Rendered = false;
         Retained = false;
         FullCoverReplace = false;
+        RetainedEntry = null;
+        CopiedFromParent = false;
     }
 
     internal void ClearReferences()
     {
         Texture = null;
+        RetainedEntry = null;
         Ops.Clear();
     }
 }

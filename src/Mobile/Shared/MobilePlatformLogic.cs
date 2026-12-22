@@ -634,3 +634,69 @@ public static class MobileShareLogic
         return "/" + string.Join("/", stack);
     }
 }
+
+/// <summary>
+/// 刷新率投票的判定（纯逻辑）：连续出帧（动画、滚动、手势）时请求屏幕的最高刷新率，停止出帧一段时间后撤销，
+/// 让可变刷新率屏幕在静止时降频省电。时间为单调时钟的纳秒数。
+/// </summary>
+public sealed class FrameRateVote
+{
+    /// <summary>两帧间隔不超过此值视为连续出帧。</summary>
+    public const long ContinuousGapNanos = 100_000_000;
+
+    /// <summary>停止出帧超过此值后撤销投票。</summary>
+    public const long IdleNanos = 1_000_000_000;
+
+    long _lastFrame = long.MinValue / 2;
+
+    /// <summary>当前是否请求最高刷新率。</summary>
+    public bool Raised { get; private set; }
+
+    /// <summary>执行了一帧。返回 true 表示从此刻起应请求最高刷新率。</summary>
+    public bool OnFrame(long frameTimeNanos)
+    {
+        bool continuous = frameTimeNanos - _lastFrame <= ContinuousGapNanos;
+        _lastFrame = frameTimeNanos;
+        if (Raised || !continuous) return false;
+        Raised = true;
+        return true;
+    }
+
+    /// <summary>定期检查。返回 true 表示已静止，应撤销请求。</summary>
+    public bool OnIdleCheck(long nowNanos)
+    {
+        if (!Raised || nowNanos - _lastFrame < IdleNanos) return false;
+        Raised = false;
+        return true;
+    }
+
+    /// <summary>表面重建：系统端的投票已随旧表面消失。</summary>
+    public void Reset() => Raised = false;
+}
+
+/// <summary>
+/// 决定画面静止时是否主动回收垃圾。启动与首次打开页面会留下大量存活对象，它们第一次被回收时要整批晋升，主线程停顿十几毫秒；
+/// 不处理的话，这次停顿总是发生在分配正多的时候，也就是动画中间。静止时做掉，用户看不见。
+/// </summary>
+public sealed class IdleCollection
+{
+    /// <summary>上次回收之后新分配不足这么多时不值得回收（静止页面偶尔走一帧不会反复触发）。</summary>
+    public const long MinAllocatedBytes = 1L << 20;
+
+    /// <summary>新分配超过这么多（启动、首次打开页面）时存活对象也多，需要回收两遍。</summary>
+    public const long LargeAllocatedBytes = 8L << 20;
+
+    long _allocatedAtLastCollection;
+
+    /// <summary>
+    /// 画面已静止；返回应立即执行几遍第 1 代回收（0 表示不必），调用方必须照做。一遍只把存活对象推进一代：
+    /// 大批对象只推到第 1 代的话，下一次切换页面又会触发回收，把它们再搬一次。
+    /// </summary>
+    public int OnIdle(long totalAllocatedBytes)
+    {
+        long allocated = totalAllocatedBytes - _allocatedAtLastCollection;
+        if (allocated < MinAllocatedBytes) return 0;
+        _allocatedAtLastCollection = totalAllocatedBytes;
+        return allocated < LargeAllocatedBytes ? 1 : 2;
+    }
+}

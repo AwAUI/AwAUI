@@ -857,6 +857,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             _frameRequestSuppressed = false;
             try
             {
+                // 先推进逐帧动画：它们写入的状态与重绘请求由紧接着的 Root.RunFrame 在本帧内处理
+                Root.RunFrameCallbacks();
                 TickGpuViewports(timestamp);
             }
             finally
@@ -982,8 +984,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
                 // DevTools 的 Perf 采样需要本帧统计；FlushFrame 仍在 FrameCompleted 之前执行
                 dt?.AfterFrame();
             }
-            // 滚动动画、惯性、覆盖式滚动条淡出与连续渲染 GPU 视口需要后续的帧
-            if (Pipeline.NeedsAnimationFrame || Root.HasPendingGpuViewportFrames) RequestFrame();
+            // 滚动动画、惯性、覆盖式滚动条淡出、连续渲染 GPU 视口与逐帧回调需要后续的帧
+            if (Pipeline.NeedsAnimationFrame || Root.HasPendingGpuViewportFrames || Root.HasPendingFrameCallbacks) RequestFrame();
             // 布局之后：输入框的插入点矩形可能变了，通知输入法（候选窗跟随）
             Root.Input.AfterFrame();
             ApplySizeToContent();

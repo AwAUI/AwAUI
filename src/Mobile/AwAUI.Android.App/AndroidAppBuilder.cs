@@ -47,6 +47,8 @@ public sealed class AndroidAppBuilder : AppBuilder<AndroidAppBuilder>
         RunPlatformConfiguration(platform);
         RenderBackend? owned = null;
         RenderBackend renderer = Renderer ?? (owned = GlesRenderer.Create(preferGpu: !_forceSoftware));
+        // 退回软件渲染时界面照常显示，只是每帧慢十几倍；不写日志就无从查起
+        if (owned is not null) owned.Degraded += static message => global::Android.Util.Log.Warn("AwAUI", "renderer degraded: " + message);
         try
         {
             WindowImpl window = platform.CreateWindow(WindowOptions.Clone());

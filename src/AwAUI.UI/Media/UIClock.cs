@@ -22,6 +22,18 @@ public abstract class UIClock
     /// <summary>在 <paramref name="delay"/> 之后于 UI 线程调用 <paramref name="callback"/> 一次。释放返回值可取消。</summary>
     public abstract IDisposable Schedule(TimeSpan delay, Action callback);
 
+    /// <summary>
+    /// 在下一帧开始时于 UI 线程调用 <paramref name="callback"/> 一次，用于逐帧推进的动画：回调里的状态写入与重绘请求在同一帧内生效，
+    /// 步长与屏幕刷新率一致（60 / 90 / 120 Hz）。回调用 <see cref="Now"/> 的差值推进，不要假设固定的帧间隔。释放返回值可取消。
+    /// <para>
+    /// 由窗口帧时钟驱动的根（<see cref="UIRoot.Clock"/> 的默认实现）与垂直同步对齐；窗口不可见、没有帧时回调暂停。
+    /// 其他时钟（包括 <see cref="ManualUIClock"/>）等价于 <see cref="Schedule"/> 16 毫秒。只能在 UI 线程上调用。
+    /// </para>
+    /// </summary>
+    public virtual IDisposable ScheduleFrame(Action callback) => Schedule(FallbackFrameInterval, callback);
+
+    static readonly TimeSpan FallbackFrameInterval = TimeSpan.FromMilliseconds(16);
+
     /// <summary>基于单调时钟与线程池定时器的实现；回调经 <paramref name="dispatcher"/> 投递回 UI 线程。</summary>
     public static UIClock CreateSystem(IDispatcher dispatcher) => new SystemUIClock(dispatcher ?? throw new ArgumentNullException(nameof(dispatcher)));
 

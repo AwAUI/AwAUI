@@ -35,9 +35,19 @@ public sealed class GpuRenderBackend : RenderBackend
     readonly GradientLuts _luts;
     readonly GlyphCache _glyphs = new();
     readonly PathMaskCache _paths = new();
+    /// <summary>
+    /// 离屏纹理空闲多少帧后释放。背景模糊只在背后内容变化时才执行，两次之间常隔数百帧；太早释放会让每次切换页面都重建整条模糊链的纹理。
+    /// 驻留量另由 <see cref="TexturePool.MaxIdleBytes"/> 限制。
+    /// </summary>
+    const int PooledTextureIdleFrames = 600;
+
     readonly TexturePool _pool;
     readonly ImageTextures _images;
     readonly GpuLayerCache _layerCache = new();
+    readonly RetainedTargetCache _backdrops = new(maxEntries: 8, budgetBytes: 16L << 20);
+    readonly RetainedTargetCache _largeShadows = new(maxEntries: 16, budgetBytes: 16L << 20);
+    // 已编码、尚未确认提交：命令被丢弃时保留纹理没有写入，下一帧开始前作废
+    bool _retainedUnsubmitted;
     readonly Dictionary<LayerId, GpuLayerCache.Entry> _resolvedLayers = new();
     readonly FrameGraph _graph = new();
     readonly FrameRecorder _recorder;
@@ -73,6 +83,8 @@ public sealed class GpuRenderBackend : RenderBackend
             Images = _images,
             Backend = this,
             GetLcdAtlas = EnsureLcdAtlas,
+            RetainedBackdrops = _backdrops,
+            RetainedShadows = _largeShadows,
         };
         _encoder = new FrameEncoder(device, _pool, ReportDegradation);
         device.DeviceLost += OnDeviceLost;
@@ -166,6 +178,8 @@ public sealed class GpuRenderBackend : RenderBackend
         _resolvedLayers.Clear();
         _lastAtlasEvictions = _atlas.Evictions;
         _lastLcdAtlasEvictions = _lcdAtlas?.Evictions ?? 0;
+        _backdrops.Clear();
+        _largeShadows.Clear();
         _pool.Dispose();
         _encoder.Dispose();
     }
@@ -189,6 +203,8 @@ public sealed class GpuRenderBackend : RenderBackend
         _images.Trim(aggressive);
         if (aggressive)
         {
+            _backdrops.Clear();
+            _largeShadows.Clear();
             _paths.Clear();
             _recorder.ClearShadowSlots();
             FrameRecorder.ClearPathWorkers();
@@ -206,6 +222,14 @@ public sealed class GpuRenderBackend : RenderBackend
         RetainedLayerBytes = _layerCache.Bytes,
         RetainedLayerHits = _retainedLayerHits,
         RetainedLayerMisses = _retainedLayerMisses,
+        RetainedBackdrops = _backdrops.Count,
+        RetainedBackdropBytes = _backdrops.Bytes,
+        RetainedBackdropHits = _backdrops.Hits,
+        RetainedBackdropRenders = _backdrops.Renders,
+        RetainedShadows = _largeShadows.Count,
+        RetainedShadowBytes = _largeShadows.Bytes,
+        RetainedShadowHits = _largeShadows.Hits,
+        RetainedShadowRenders = _largeShadows.Renders,
     };
 
     /// <inheritdoc />
@@ -233,7 +257,7 @@ public sealed class GpuRenderBackend : RenderBackend
         if (_disposed) return null;
         return new RenderCacheMetrics
         {
-            TotalTextureBytes = _images.Bytes + _layerCache.Bytes,
+            TotalTextureBytes = _images.Bytes + _layerCache.Bytes + _backdrops.Bytes + _largeShadows.Bytes,
             ImageCacheBytes = _images.Bytes,
             ImageCacheBudgetBytes = _images.CurrentBudgetBytes,
             RetainedLayerBytes = _layerCache.Bytes,
@@ -252,6 +276,18 @@ public sealed class GpuRenderBackend : RenderBackend
     }
 
     internal void ClearPendingConsumedFrames() => _pendingConsumedFrames.Clear();
+
+    /// <summary>命令已提交：本帧渲染的保留结果确实写进了纹理。</summary>
+    internal void NotifySubmitted() => _retainedUnsubmitted = false;
+
+    /// <summary>新的一帧开始：上一帧的命令若没有提交，它渲染的保留结果不可信。</summary>
+    void DiscardUnsubmittedRetained()
+    {
+        if (!_retainedUnsubmitted) return;
+        _retainedUnsubmitted = false;
+        _backdrops.Invalidate();
+        _largeShadows.Invalidate();
+    }
 
     void CollectConsumedFrames()
     {
@@ -277,7 +313,11 @@ public sealed class GpuRenderBackend : RenderBackend
     {
         ThrowIfDisposed();
         if (list is null) throw new ArgumentNullException(nameof(list));
-        if (!append) _pendingConsumedFrames.Clear();
+        if (!append)
+        {
+            _pendingConsumedFrames.Clear();
+            DiscardUnsubmittedRetained();
+        }
         _frame++;
         long startTicks = Stopwatch.GetTimestamp();
         _atlas.BeginFrame(_frame);
@@ -292,8 +332,9 @@ public sealed class GpuRenderBackend : RenderBackend
         TimeSpan record;
         try
         {
-            _recorder.Record(list, _graph, full, area, scale, _frame, partial ? clear : null, targetOpaque: !partial && clear.A >= 1f, visualSlots: visualSlots, lcdGeometry: lcdGeometry);
+            _recorder.Record(list, _graph, full, area, scale, _frame, partial ? clear : null, targetOpaque: !partial && clear.A >= 1f, visualSlots: visualSlots, lcdGeometry: lcdGeometry, background: clear);
             record = ElapsedSince(startTicks);
+            _retainedUnsubmitted = true;
             _encoder.Encode(commands, _graph, texture, partial ? GpuLoadAction.Load : GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images, _lcdAtlas);
             CollectConsumedFrames();
         }
@@ -320,7 +361,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _recorder.PruneShadowSlots(_frame, 120);
         _layerCache.EndFrame(_frame);
         _pool.ReturnAll();
-        _pool.Trim(_frame, 30);
+        _pool.Trim(_frame, PooledTextureIdleFrames);
         var total = ElapsedSince(startTicks);
         return new GpuFrameStats
         {
@@ -379,6 +420,7 @@ public sealed class GpuRenderBackend : RenderBackend
         }
 
         _pendingConsumedFrames.Clear();
+        DiscardUnsubmittedRetained();
         _frame++;
         long recordStart = Stopwatch.GetTimestamp();
         _atlas.BeginFrame(_frame);
@@ -393,7 +435,7 @@ public sealed class GpuRenderBackend : RenderBackend
         TimeSpan encode;
         try
         {
-            _recorder.Record(list, _graph, full, full, scale, _frame, null, targetOpaque: targetOpaque, visualSlots: visualSlots, lcdGeometry: lcdGeometry);
+            _recorder.Record(list, _graph, full, full, scale, _frame, null, targetOpaque: targetOpaque, visualSlots: visualSlots, lcdGeometry: lcdGeometry, background: clear);
             record = ElapsedSince(recordStart);
 
             var texture = swapchain.AcquireNextTexture();
@@ -407,7 +449,7 @@ public sealed class GpuRenderBackend : RenderBackend
                 _recorder.PruneShadowSlots(_frame, 120);
                 _layerCache.EndFrame(_frame);
                 _pool.ReturnAll();
-                _pool.Trim(_frame, 30);
+                _pool.Trim(_frame, PooledTextureIdleFrames);
                 return false;
             }
 
@@ -419,12 +461,13 @@ public sealed class GpuRenderBackend : RenderBackend
                 _pool.ReturnAll();
                 long reRecordStart = Stopwatch.GetTimestamp();
                 var actualFull = new PixelRect(0, 0, texture.Width, texture.Height);
-                _recorder.Record(list, _graph, actualFull, actualFull, scale, _frame, null, targetOpaque: targetOpaque, visualSlots: visualSlots, lcdGeometry: lcdGeometry);
+                _recorder.Record(list, _graph, actualFull, actualFull, scale, _frame, null, targetOpaque: targetOpaque, visualSlots: visualSlots, lcdGeometry: lcdGeometry, background: clear);
                 record += ElapsedSince(reRecordStart);
             }
 
             commands = _device.BeginCommands();
             long encodeStart = Stopwatch.GetTimestamp();
+            _retainedUnsubmitted = true;
             _encoder.Encode(commands, _graph, texture, GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images, _lcdAtlas);
             CollectConsumedFrames();
             encode = ElapsedSince(encodeStart);
@@ -452,7 +495,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _recorder.PruneShadowSlots(_frame, 120);
         _layerCache.EndFrame(_frame);
         _pool.ReturnAll();
-        _pool.Trim(_frame, 30);
+        _pool.Trim(_frame, PooledTextureIdleFrames);
         stats = new GpuFrameStats
         {
             RecordTime = record,
@@ -479,6 +522,7 @@ public sealed class GpuRenderBackend : RenderBackend
             return RenderFrame(commands, frame.Flatten(), texture, frame.Scale, area, clear);
 
         _pendingConsumedFrames.Clear();
+        DiscardUnsubmittedRetained();
         _frame++;
         long startTicks = Stopwatch.GetTimestamp();
         _atlas.BeginFrame(_frame);
@@ -507,6 +551,7 @@ public sealed class GpuRenderBackend : RenderBackend
             CompositeLayerNode(frame.Root, rootCtm, area, null, 1f, resolved);
             var record = ElapsedSince(startTicks);
 
+            _retainedUnsubmitted = true;
             _encoder.Encode(commands, _graph, texture, partial ? GpuLoadAction.Load : GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images);
             CollectConsumedFrames();
             drawCalls += _encoder.DrawCalls;
@@ -519,7 +564,7 @@ public sealed class GpuRenderBackend : RenderBackend
             _recorder.PruneShadowSlots(_frame, 120);
             _layerCache.EndFrame(_frame);
             _pool.ReturnAll();
-            _pool.Trim(_frame, 30);
+            _pool.Trim(_frame, PooledTextureIdleFrames);
 
             var total = ElapsedSince(startTicks);
             int layerCount = resolved.Count;
@@ -593,6 +638,7 @@ public sealed class GpuRenderBackend : RenderBackend
                     var translated = BuildTranslatedList(content, -contentRect.X, -contentRect.Y);
                     var layerFull = new PixelRect(0, 0, pw, ph);
                     _recorder.Record(translated, _graph, layerFull, layerFull, deviceScale, _frame, null);
+                    _retainedUnsubmitted = true;
                     _encoder.Encode(commands, _graph, layerTex, GpuLoadAction.Clear, Color.Transparent, _atlas, _luts, _frame, _images);
                     CollectConsumedFrames();
                     pathMasks += _recorder.PathMasksRasterized;
@@ -851,4 +897,28 @@ public readonly struct GpuBackendStatistics
 
     /// <summary>保留层缓存累计未命中（光栅化）次数。</summary>
     public long RetainedLayerMisses { get; init; }
+
+    /// <summary>可跨帧复用的背景滤镜结果数。</summary>
+    public int RetainedBackdrops { get; init; }
+
+    /// <summary>背景滤镜结果占用的显存字节数。</summary>
+    public long RetainedBackdropBytes { get; init; }
+
+    /// <summary>背景没有变化、直接复用上次结果的累计次数。</summary>
+    public long RetainedBackdropHits { get; init; }
+
+    /// <summary>重新拷贝并执行背景滤镜的累计次数（只计可保留的）。</summary>
+    public long RetainedBackdropRenders { get; init; }
+
+    /// <summary>可跨帧复用的大阴影覆盖率纹理数。</summary>
+    public int RetainedShadows { get; init; }
+
+    /// <summary>大阴影覆盖率纹理占用的显存字节数。</summary>
+    public long RetainedShadowBytes { get; init; }
+
+    /// <summary>大阴影覆盖率纹理的累计复用次数。</summary>
+    public long RetainedShadowHits { get; init; }
+
+    /// <summary>渲染大阴影覆盖率纹理的累计次数。</summary>
+    public long RetainedShadowRenders { get; init; }
 }

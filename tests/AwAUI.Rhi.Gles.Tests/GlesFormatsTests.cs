@@ -25,20 +25,17 @@ public class GlesFormatsTests
     [Fact]
     public void Rgba_and_r8_use_their_upload_formats()
     {
-        Assert.Equal(GL_RGBA, GlesFormats.UploadFormat(GpuTextureFormat.Rgba8Unorm, supportsBgra: false));
-        Assert.Equal(GL_RGBA, GlesFormats.UploadFormat(GpuTextureFormat.Rgba8Unorm, supportsBgra: true));
-        Assert.Equal(GL_RED, GlesFormats.UploadFormat(GpuTextureFormat.R8Unorm, supportsBgra: false));
+        Assert.Equal(GL_RGBA, GlesFormats.UploadFormat(GpuTextureFormat.Rgba8Unorm));
+        Assert.Equal(GL_RED, GlesFormats.UploadFormat(GpuTextureFormat.R8Unorm));
     }
 
     [Fact]
-    public void Bgra_is_uploaded_directly_only_with_the_extension()
+    public void Bgra_is_always_swapped_to_rgba_before_upload()
     {
-        Assert.Equal(GL_BGRA_EXT, GlesFormats.UploadFormat(GpuTextureFormat.Bgra8Unorm, supportsBgra: true));
-        Assert.Equal(GL_RGBA, GlesFormats.UploadFormat(GpuTextureFormat.Bgra8Unorm, supportsBgra: false));
+        Assert.Equal(GL_RGBA, GlesFormats.UploadFormat(GpuTextureFormat.Bgra8Unorm));
 
-        Assert.False(GlesFormats.RequiresBgraToRgbaSwap(GpuTextureFormat.Bgra8Unorm, supportsBgra: true));
-        Assert.True(GlesFormats.RequiresBgraToRgbaSwap(GpuTextureFormat.Bgra8Unorm, supportsBgra: false));
-        Assert.False(GlesFormats.RequiresBgraToRgbaSwap(GpuTextureFormat.Rgba8Unorm, supportsBgra: false));
+        Assert.True(GlesFormats.RequiresBgraToRgbaSwap(GpuTextureFormat.Bgra8Unorm));
+        Assert.False(GlesFormats.RequiresBgraToRgbaSwap(GpuTextureFormat.Rgba8Unorm));
     }
 
     [Fact]
@@ -114,8 +111,8 @@ public class GlesFormatsTests
         Assert.Equal(GL_HALF_FLOAT, storage.Type);
         Assert.Equal(8, storage.BytesPerPixel);
         Assert.Equal(8, GlesFormats.BytesPerPixel(GpuTextureFormat.Rgba16Float));
-        Assert.Equal(GL_RGBA, GlesFormats.UploadFormat(GpuTextureFormat.Rgba16Float, supportsBgra: false));
-        Assert.False(GlesFormats.RequiresBgraToRgbaSwap(GpuTextureFormat.Rgba16Float, supportsBgra: false));
+        Assert.Equal(GL_RGBA, GlesFormats.UploadFormat(GpuTextureFormat.Rgba16Float));
+        Assert.False(GlesFormats.RequiresBgraToRgbaSwap(GpuTextureFormat.Rgba16Float));
 
         var src = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
         var dst = new byte[16];

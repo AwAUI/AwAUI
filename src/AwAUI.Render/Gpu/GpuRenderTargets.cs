@@ -44,6 +44,7 @@ public closed class GpuRenderTarget : RenderTarget
         try
         {
             LastSubmission = commands.Submit();
+            Backend.NotifySubmitted();
             LastFrameStats = stats;
         }
         catch
