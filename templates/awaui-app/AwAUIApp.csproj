@@ -26,7 +26,7 @@
     <PackageReference Include="AwAUI.Icons.Lucide" Version="__AWAUI_VERSION__" />
     <!--#endif-->
     <!--#if (UseArc)-->
-    <PackageReference Include="AwAUI.Arc" Version="0.1.11" />
+    <PackageReference Include="AwAUI.Arc" Version="0.3.3" />
     <PackageReference Include="AwAUI.Tailwind" Version="__AWAUI_VERSION__" />
     <!--#endif-->
     <!--#if (IncludeDevTools)-->

@@ -16,7 +16,7 @@
     <PackageReference Include="AwAUI.Shadcn" Version="__AWAUI_VERSION__" />
     <!--#endif-->
     <!--#if (UseArc)-->
-    <PackageReference Include="AwAUI.Arc" Version="0.1.11" />
+    <PackageReference Include="AwAUI.Arc" Version="0.3.3" />
     <!--#endif-->
     <!--#if (IncludeDevTools)-->
     <!-- 只在 Debug 引用：Release 构建与 dotnet publish（默认 Release）的输出里没有 DevTools 程序集；Program.cs 用 #if DEBUG 对应 -->
