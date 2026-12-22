@@ -274,6 +274,14 @@ internal sealed class ClipState
         return Parent is { } p && p.HasMaskAt(y);
     }
 
+    /// <summary>[y0, y1) 中是否有任何一行需要施加蒙版。</summary>
+    public bool HasMaskIn(int y0, int y1)
+    {
+        for (int y = y0; HasMask && y < y1; y++)
+            if (HasMaskAt(y)) return true;
+        return false;
+    }
+
     /// <summary>把蒙版乘到一行覆盖率上。</summary>
     public void Apply(int y, int x, Span<float> coverage)
     {

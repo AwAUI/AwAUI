@@ -340,6 +340,7 @@ internal sealed partial class RasterContext
         if (y0 >= y1 || left >= bounds.Right || left + mask.Width <= bounds.X) return;
         var coverage = mask.Coverage!;
         int w = mask.Width;
+        if (sink.TryBlitMask(coverage, w, left, top, y0, y1)) return;
         for (int y = y0; y < y1; y++)
             sink.RowA8(y, left, new ReadOnlySpan<byte>(coverage, (y - top) * w, w), s_coverageLut);
     }

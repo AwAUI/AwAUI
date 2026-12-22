@@ -271,6 +271,73 @@ internal static unsafe class Vector128Kernels
         }
     }
 
+    /// <summary>颜色的三个通道都（在浮点误差内）是 n/255 时打包成目标通道顺序的不透明像素。</summary>
+    public static bool TryByteColor(Vector4 c, bool bgra, out uint packed)
+    {
+        float r = c.X * 255f, g = c.Y * 255f, b = c.Z * 255f;
+        packed = 0;
+        if (!(r >= 0 && r <= 255.0001f && g >= 0 && g <= 255.0001f && b >= 0 && b <= 255.0001f)) return false;
+        if (MathF.Abs(r - MathF.Round(r)) > 1e-4f || MathF.Abs(g - MathF.Round(g)) > 1e-4f || MathF.Abs(b - MathF.Round(b)) > 1e-4f) return false;
+        byte r8 = ScalarKernels.ToByte(c.X), g8 = ScalarKernels.ToByte(c.Y), b8 = ScalarKernels.ToByte(c.Z);
+        packed = bgra ? ScalarKernels.Pack(b8, g8, r8, 255) : ScalarKernels.Pack(r8, g8, b8, 255);
+        return true;
+    }
+
+    /// <summary>round((S·m + d·(255 − m)) / 255)，每个通道 16 位；m = 0 时结果就是 d，所以整组写回是安全的。</summary>
+    public static void SrcOverOpaqueMask(Span<byte> dst, int stride, int room, uint color, ReadOnlySpan<byte> mask, int maskStride, int width, int height)
+    {
+        if (width <= 0 || height <= 0) return;
+        if (width > room || dst.Length < (height - 1) * stride + room * 4 || mask.Length < (height - 1) * maskStride + width)
+            throw new ArgumentException("Mask or destination too short.");
+        var solid = Vector128.Create(color);
+        var s = Vector128.WidenLower(solid.AsByte());
+        var spread = Vector128.Create((byte)0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3);
+        int full = width & ~3, rest = width & 3;
+        bool wide = full + 4 <= room;   // 行尾不足 4 个的部分：右侧还有可写像素时补零掩码整组处理
+        fixed (byte* pd = dst)
+        fixed (byte* pm = mask)
+        {
+            uint* tail = stackalloc uint[4];
+            for (int y = 0; y < height; y++)
+            {
+                uint* d = (uint*)(pd + (long)y * stride);
+                byte* c = pm + (long)y * maskStride;
+                int i = 0;
+                for (; i < full; i += 4)
+                {
+                    uint m = Unsafe.ReadUnaligned<uint>(c + i);
+                    if (m == 0) continue;
+                    if (m == uint.MaxValue) { solid.Store(d + i); continue; }
+                    Mix(d + i, m, s, spread);
+                }
+                if (rest == 0) continue;
+                uint last = c[i];
+                if (rest > 1) last |= (uint)c[i + 1] << 8;
+                if (rest > 2) last |= (uint)c[i + 2] << 16;
+                if (last == 0) continue;
+                if (wide) { Mix(d + i, last, s, spread); continue; }
+                for (int j = 0; j < rest; j++) tail[j] = d[i + j];
+                Mix(tail, last, s, spread);
+                for (int j = 0; j < rest; j++) d[i + j] = tail[j];
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void Mix(uint* d, uint m, Vector128<ushort> s, Vector128<byte> spread)
+    {
+        var mask = Vector128.Shuffle(Vector128.CreateScalar(m).AsByte(), spread);
+        var u = Vector128.Load((byte*)d);
+        Vector128.Narrow(Mix(Vector128.WidenLower(u), Vector128.WidenLower(mask), s), Mix(Vector128.WidenUpper(u), Vector128.WidenUpper(mask), s)).Store((byte*)d);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector128<ushort> Mix(Vector128<ushort> d, Vector128<ushort> m, Vector128<ushort> s)
+    {
+        var x = s * m + d * (Vector128.Create((ushort)255) - m) + Vector128.Create((ushort)128);
+        return Vector128.ShiftRightLogical(x + Vector128.ShiftRightLogical(x, 8), 8);
+    }
+
     /// <summary>A8 字形掩码纯色 SrcOver：跳过中间 float[] 覆盖率缓冲写入与二次零扫描，直接以指针读取字节掩码与 L1 查找表。</summary>
     public static void SrcOverSolidA8(Span<byte> dst, bool bgra, Vector4 color, ReadOnlySpan<byte> coverage, float[] lut)
     {

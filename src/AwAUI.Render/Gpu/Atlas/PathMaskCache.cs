@@ -47,6 +47,34 @@ internal sealed class PathMaskCache
         return false;
     }
 
+    /// <summary>
+    /// 超过图集页的掩码至少在这么多帧里原样出现过，才放进跨帧保留的专用页。取 2 而不是 1：
+    /// 120 Hz 屏幕上以 60 fps 更新的内容每个画面正好用两帧，保留下来的页还没被用到就作废，只会多出纹理与影子缓冲的分配。
+    /// </summary>
+    internal const int FramesBeforeRetain = 2;
+    const int MaxCandidates = 256;
+    const int CandidateFrames = 8;
+    readonly Dictionary<int, (long Last, int Frames)> _candidates = new();
+
+    /// <summary>
+    /// 超过图集页的大掩码未命中时调用：最近已有 <see cref="FramesBeforeRetain"/> 帧用过同一个掩码时返回 true，否则记下来。
+    /// 每帧变化的路径（动画）键总是新的，一直使用单帧专用页。只记哈希：碰撞只会让一个掩码提前保留，不影响内容。
+    /// </summary>
+    public bool RepeatsAcrossFrames(in PathMaskKey key, long frame)
+    {
+        int hash = key.GetHashCode();
+        int seen = 0;
+        if (_candidates.TryGetValue(hash, out var c) && frame - c.Last <= CandidateFrames)
+        {
+            // 同一帧里重复出现不算：动画路径可能一帧画两次
+            if (c.Last == frame) return false;
+            seen = c.Frames;
+        }
+        else if (_candidates.Count >= MaxCandidates) _candidates.Clear();
+        _candidates[hash] = (frame, Math.Min(seen + 1, FramesBeforeRetain));
+        return seen >= FramesBeforeRetain;
+    }
+
     long _lastTrimFrame = -1;
 
     /// <summary>
@@ -88,7 +116,11 @@ internal sealed class PathMaskCache
         foreach (var k in remove) _map.Remove(k);
     }
 
-    public void Clear() => _map.Clear();
+    public void Clear()
+    {
+        _map.Clear();
+        _candidates.Clear();
+    }
 
     sealed class Entry
     {
@@ -132,7 +164,7 @@ internal readonly struct PathMaskKey : IEquatable<PathMaskKey>
         return h;
     }
 
-    static bool StrokeEquals(Stroke? a, Stroke? b)
+    internal static bool StrokeEquals(Stroke? a, Stroke? b)
     {
         if (ReferenceEquals(a, b)) return true;
         if (a is null || b is null) return false;

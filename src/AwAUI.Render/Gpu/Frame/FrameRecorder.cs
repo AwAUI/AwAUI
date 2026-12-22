@@ -2977,7 +2977,9 @@ internal sealed partial class FrameRecorder
         bool cacheable = PathMaskKey.IsCacheable(path);
         var key = cacheable ? new PathMaskKey(path, stroke, normCtm, normArea, aa) : default;
         if (cacheable && _pathCache.TryGet(key, _frame, out slot)) return true;
-        if (!Allocate(normArea.Width, normArea.Height, out slot)) return false;
+        bool large = normArea.Width > _atlas.PageSize || normArea.Height > _atlas.PageSize;
+        if (!(large && cacheable && _pathCache.RepeatsAcrossFrames(key, _frame) && _atlas.TryAllocateSpareLarge(normArea.Width, normArea.Height, out slot))
+            && !Allocate(normArea.Width, normArea.Height, out slot)) return false;
 
         slot.Commit();
         PathMasksRasterized++;

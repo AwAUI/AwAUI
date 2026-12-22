@@ -94,6 +94,138 @@ public class SimdTierTests
         AssertTiersIdentical($"random#{seed}", dc => RandomScene(new Random(seed), dc, 97, 83), 97, 83);
     }
 
+    [Theory]
+    [InlineData("image-sampling")]
+    [InlineData("image-transforms")]
+    [InlineData("image-downscale")]
+    public void Image_scene_is_identical_across_tiers(string name)
+    {
+        var scene = ImageScenes.All.Single(s => s.Name == name);
+        AssertTiersIdentical(name, scene.Draw, scene.Width, scene.Height);
+    }
+
+    /// <summary>
+    /// 轴对齐图片按行插值、1:1 图片直接合成源行；标量档逐像素采样。随机的源矩形、缩放、镜像、旋转、裁剪、不透明度与
+    /// 两种像素格式下，两条路径必须逐字节相同。
+    /// </summary>
+    [Fact]
+    public void Random_images_are_identical_across_tiers()
+    {
+        var bitmaps = new List<Bitmap>();
+        try
+        {
+            var br = new Random(5);
+            for (int i = 0; i < 24; i++)
+            {
+                int w = i < 6 ? 1 + i % 3 : br.Next(4, 60), h = i < 6 ? 1 + i / 3 : br.Next(4, 50);
+                var rgba = new byte[w * h * 4];
+                br.NextBytes(rgba);
+                for (int o = 3; o < rgba.Length; o += 4)
+                    rgba[o] = (i % 3) switch { 0 => 255, 1 => rgba[o], _ => (byte)(br.Next(3) == 0 ? 0 : 255) };
+                bitmaps.Add(Bitmap.FromRgbaUnpremultiplied(rgba, new PixelSize(w, h), i % 2 == 0 ? PixelFormat.Rgba8888 : PixelFormat.Bgra8888));
+            }
+            for (int seed = 0; seed < 60; seed++)
+            {
+                int s = seed;
+                AssertTiersIdentical($"images#{s}", dc => RandomImages(new Random(s), dc, bitmaps, 97, 83), 97, 83);
+            }
+        }
+        finally
+        {
+            foreach (var b in bitmaps) b.Dispose();
+        }
+    }
+
+    static void RandomImages(Random r, DrawingContext dc, List<Bitmap> bitmaps, float w, float h)
+    {
+        float F(float a, float b)
+        {
+            float v = a + (b - a) * r.NextSingle();
+            return r.Next(2) == 0 ? MathF.Round(v) : v;
+        }
+        dc.FillRect(new Rect(0, 0, w, h / 2), new Color(0.3f, 0.6f, 0.2f, 0.7f));
+        for (int k = 0; k < 5; k++)
+        {
+            var b = bitmaps[r.Next(bitmaps.Count)];
+            var src = r.Next(3) == 0 && b.Width > 4 && b.Height > 4
+                ? new Rect(F(0, b.Width / 2f), F(0, b.Height / 2f), F(1, b.Width / 2f), F(1, b.Height / 2f))
+                : new Rect(0, 0, b.Width, b.Height);
+            // 一半的绘制保持原始尺寸：缩放为 1、整数坐标时走 1:1 路径
+            var dst = r.Next(2) == 0
+                ? new Rect(F(-10, w), F(-10, h), src.Width, src.Height)
+                : new Rect(F(-20, w), F(-20, h), F(1, w), F(1, h));
+            dc.Save();
+            switch (r.Next(6))
+            {
+                case 0: dc.Transform(Matrix3x2.CreateRotation(F(-1, 1), new Vector2(w / 2, h / 2))); break;
+                case 1: dc.Transform(Matrix3x2.CreateScale(-1, 1, new Vector2(w / 2, 0))); break;
+                case 2: dc.Transform(Matrix3x2.CreateScale(1, -1, new Vector2(0, h / 2))); break;
+            }
+            if (r.Next(4) == 0) dc.ClipRoundRect(new RoundRect(new Rect(F(0, w / 2), F(0, h / 2), F(8, w), F(8, h)), F(1, 12)));
+            dc.DrawImage(b, src, dst, r.Next(6) == 0 ? ImageSampling.Nearest : ImageSampling.Linear, r.Next(3) == 0 ? 0.37f : 1f);
+            dc.Restore();
+        }
+    }
+
+    /// <summary>不透明 8 位颜色的整数混合公式：对全部（颜色，目标，覆盖率）组合与标量浮点公式相同。</summary>
+    [Fact]
+    public void Opaque_mask_blend_matches_the_float_formula_for_every_input()
+    {
+        var lut = new float[256];
+        for (int i = 0; i < 255; i++) lut[i] = i * ScalarKernels.ToFloat;
+        lut[255] = 1f;
+        // 第 d 行目标全为 d，第 m 列覆盖率为 m；三个通道取不同的颜色值
+        var mask = new byte[256 * 256];
+        var start = new byte[256 * 256 * 4];
+        for (int d = 0; d < 256; d++)
+        {
+            start.AsSpan(d * 1024, 1024).Fill((byte)d);
+            for (int m = 0; m < 256; m++) mask[d * 256 + m] = (byte)m;
+        }
+        for (int s = 0; s < 256; s += 3)
+        {
+            var color = Color.FromRgb((byte)s, (byte)Math.Min(255, s + 1), (byte)Math.Min(255, s + 2));
+            var c = new Vector4(color.R, color.G, color.B, 1f);
+            Assert.True(Vector128Kernels.TryByteColor(c, s % 2 == 0, out uint packed));
+            var expected = (byte[])start.Clone();
+            ScalarKernels.SrcOverSolidA8(expected, s % 2 == 0, c, mask, lut);
+            var actual = (byte[])start.Clone();
+            Vector128Kernels.SrcOverOpaqueMask(actual, 1024, 256, packed, mask, 256, 256, 256);
+            AssertIdentical($"opaque mask S={s}", expected, actual, 1024);
+        }
+    }
+
+    [Fact]
+    public void Mask_blits_are_identical_across_tiers_and_stay_inside_the_mask()
+    {
+        var lut = new float[256];
+        for (int i = 0; i < 255; i++) lut[i] = i * ScalarKernels.ToFloat;
+        lut[255] = 1f;
+        var r = new Random(77);
+        for (int iter = 0; iter < 3000; iter++)
+        {
+            int w = r.Next(1, 23), h = r.Next(1, 6), room = w + r.Next(0, 6), stride = (room + r.Next(0, 3)) * 4, maskStride = w + r.Next(0, 4);
+            var mask = new byte[(h - 1) * maskStride + w];
+            for (int i = 0; i < mask.Length; i++) mask[i] = r.Next(4) switch { 0 => 0, 1 => 255, _ => (byte)r.Next(256) };
+            var start = new byte[(h - 1) * stride + room * 4];
+            r.NextBytes(start);
+            // 不透明 8 位颜色、不透明但不是 8 位值、半透明（预乘）
+            float a = iter % 3 == 2 ? r.NextSingle() : 1f;
+            var color = iter % 3 == 0
+                ? new Vector4(r.Next(256) / 255f, r.Next(256) / 255f, r.Next(256) / 255f, 1f)
+                : new Vector4(r.NextSingle() * a, r.NextSingle() * a, r.NextSingle() * a, a);
+            bool bgra = r.Next(2) == 0;
+            var expected = (byte[])start.Clone();
+            WithTier(SimdTier.Scalar, () => { Kernels.SrcOverSolidMask(expected, stride, room, bgra, color, mask, maskStride, w, h, lut); return 0; });
+            for (int y = 0; y < h; y++)
+                for (int x = w * 4; x < room * 4; x++)
+                    Assert.Equal(start[y * stride + x], expected[y * stride + x]);
+            var actual = (byte[])start.Clone();
+            Kernels.SrcOverSolidMask(actual, stride, room, bgra, color, mask, maskStride, w, h, lut);
+            AssertIdentical($"mask#{iter} {w}x{h} room={room} color={color}", expected, actual, stride);
+        }
+    }
+
     [Fact]
     public void Forcing_a_tier_selects_it()
     {

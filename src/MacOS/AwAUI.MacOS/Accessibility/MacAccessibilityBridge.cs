@@ -792,7 +792,7 @@ internal sealed class MacAccessibilityBridge : AccessibilityBridge, IDisposable
 
     static void Report(Exception e)
     {
-        try { Console.Error.WriteLine("[AwAUI.MacOS] Accessibility bridge unavailable: " + e); } catch { }
+        try { StandardError.WriteLine("[AwAUI.MacOS] Accessibility bridge unavailable: " + e); } catch { }
     }
 
     // ---------------------------------------------------------------- 生命周期

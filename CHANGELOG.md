@@ -4,6 +4,34 @@
 
 ## [Unreleased]
 
+### 性能优化
+
+- **消除绑定更新的逐元素闭包分配（0.3.3 引入的回归）**：`UIRoot.ScheduleRebuild` / `ScheduleBinding` / `ScheduleVisualBinding` / `ScheduleComposite` 里跨线程封送用的 lambda 捕获了参数，闭包在方法入口就会分配，UI 线程上的每次调用也要付出这笔开销；逐帧 `BindVisual` 时每个元素每帧多分配 64 字节。`State<T>.Update` 与 `ImageCache` 的绘制通知有同样的问题，一并修复。跨线程封送的行为不变。
+- **含 `@container` 规则的页面缩放窗口快约 20 倍**：以前样式表里只要有容器查询，每次尺寸变化都会重算全部元素的样式；现在只重算依赖视口或容器的元素。Shadcn / Tailwind 页面拖拽缩放时每帧样式耗时从 3–6 ms 降到 0.1–0.3 ms。
+- **嵌套 `&::before` / `&::after` 规则不再让每个元素都解析伪元素**：按父选择器预筛，Tailwind v4 页面整页重算样式快约 1.3–1.4 倍。
+- **属性选择器按名称与值索引**：`[data-slot=…]`、`[part=…]` 及 `:is([x=a], [x=b])` 不再对每个元素逐条检查，整页重算样式快约 1.1–1.4 倍。
+- **设置样式属性不再清零约 3.5 KB 栈**：生成的 `Apply` / `CopyFrom` / `DiffGroups` 按属性或分组拆成独立方法，整页重算样式快约 1.1–1.3 倍。
+- **软件渲染的图片与文字更快，输出逐字节不变**：图片原尺寸绘制快约 28 倍，放大 10 倍，缩小 6 倍，位图 emoji 10 倍，不透明颜色的文字 3 倍（Apple M4，单线程）。
+- **GPU 渲染不再每帧重新上传不变的大路径**：超过 1024 像素的路径与图表曲线，内容连续几帧不变后保留在显存中，与大裁剪蒙版共用 24 MB 上限。Shadcn 图表页每帧上传从 1.13 MB 降到 0.24 MB，CPU 耗时从 0.37 ms 降到 0.14 ms。
+
+### 体积优化
+
+`SizeOptimized` 预设下的 HelloWorld（osx-arm64）从 9.40 MB 降到 8.97 MB。
+
+- **单实例支持按需链接**：没有调用 `UseSingleInstance()` 的应用，NativeAOT 发布时不再带上 `SingleInstanceGuard` 及其依赖的套接字与命名管道。
+- **macOS 后端不再强制链接 `System.Console`**：新增裁剪开关 `AwAUI.MacOS.ConsoleError.Enabled`，默认开启，行为不变；`SizeOptimized` 预设将其关闭，后端内部错误改为直接写标准错误，此时 `Console.SetError` 收不到这些错误，需要时可在项目文件中把它改回 `true`。
+- **修复 `AwAUI.UI.DesignMode` 裁剪开关从未生效**：体积预设与 `awaui-cross` 模板把它误写成 `AwAUI.UI.DesignMode.Enabled`。用旧模板创建的项目需要自行改名。
+- **`awaui package --dmg` 改用 LZMA 压缩（`ULMO`）**：体积减少约 30%，打开镜像需要 macOS 10.15 或更高版本。
+
+### 修复与改进
+
+- **修复 macOS 上一次异常后 UI 线程不再执行任何投递**：投递到 UI 线程的某个操作抛出异常后，调度器不再安排执行，之后的跨线程更新、定时器回调与图片加载通知全部停止。现在异常照常报告，其余操作继续执行。
+- **修复 Windows 上在窗口内移动鼠标导致连续动画掉帧**：以前连续动画依赖低优先级 `WM_TIMER` 与 `WM_PAINT`，高回报率鼠标移动产生的 `WM_MOUSEMOVE` 会反复抢占消息队列并将定时推过 15.625 ms 系统时钟边界，导致 60 fps 动画掉至 17–50 fps。现在主循环改用高分辨率 `WaitableTimer` + `MsgWaitForMultipleObjectsEx` 按显示器刷新率锁相节拍，并在帧到期时优先出帧，同时保留模态循环下的 `WM_TIMER` 兜底。
+
+### 测试与 CI
+
+- CI 新增 HelloWorld 的 NativeAOT 体积上限检查；新增测试，校验 MSBuild 里的裁剪开关名都能在代码中找到。
+
 ## [0.3.5] - 2026-12-22
 
 `0.3` 系列的第 5 个补丁版，修复 iOS 18+ 中文与 emoji 无法显示、iOS 点击失效与模拟器启动崩溃，以及 Android 默认字体在运行中变成其他字体的问题。

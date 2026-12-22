@@ -354,6 +354,52 @@ public class ComponentTests
     }
 
     [Fact]
+    public void Off_thread_bindings_and_composites_marshal_to_dispatcher()
+    {
+        var dispatcher = new QueueTestDispatcher();
+        var root = new UIRoot(dispatcher);
+        // 固定为无调度器的 State 不封送自己的写入：传播直接在后台线程上到达元素绑定，由 UIRoot 封送
+        var value = new State<int>(0, dispatcher: null, pinDispatcher: true);
+        root.Mount(new Lambda
+        {
+            Render = () => new Div
+            {
+                Id = "target",
+                BindClass = () => "c" + value.Value,
+                BindVisual = (ref VisualProps p) => p.TranslateX = value.Value,
+            },
+        });
+        var target = root.RootElement.ById("target");
+
+        int uiThreadId = Environment.CurrentManagedThreadId;
+        int offThreadRequests = 0;
+        root.FrameRequested += _ =>
+        {
+            if (Environment.CurrentManagedThreadId != uiThreadId) Interlocked.Increment(ref offThreadRequests);
+        };
+
+        Exception? threadError = null;
+        var bg = new System.Threading.Thread(() =>
+        {
+            try
+            {
+                value.Value = 3;
+                root.ScheduleComposite(target);
+            }
+            catch (Exception ex) { threadError = ex; }
+        }) { IsBackground = true };
+        bg.Start();
+        Assert.True(bg.Join(TimeSpan.FromSeconds(5)));
+        Assert.Null(threadError);
+        Assert.Equal(0, Volatile.Read(ref offThreadRequests));
+        Assert.Equal(3, dispatcher.PendingCount); // BindClass、BindVisual、合成各一次
+
+        dispatcher.Drain();
+        root.RunFrame();
+        Assert.True(target.HasClass("c3"));
+    }
+
+    [Fact]
     public void FrameRequested_exception_does_not_permanently_wedge_frame_requests()
     {
         var root = new UIRoot();

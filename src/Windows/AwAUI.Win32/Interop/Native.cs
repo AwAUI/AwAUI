@@ -40,6 +40,8 @@ internal static unsafe class User32
     /// <summary>与 <see cref="GetMonitorInfoW(IntPtr, MONITORINFO*)"/> 相同，但返回带设备名的 MONITORINFOEXW。</summary>
     [DllImport(Lib, ExactSpelling = true, EntryPoint = "GetMonitorInfoW")]
     public static extern int GetMonitorInfoExW(IntPtr monitor, MONITORINFOEXW* info);
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern int EnumDisplaySettingsW(char* lpszDeviceName, uint iModeNum, DEVMODEW* lpDevMode);
     /// <summary>显示器枚举回调：返回非零继续枚举。</summary>
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     public delegate int MonitorEnumProc(IntPtr monitor, IntPtr hdc, RECT* clip, IntPtr data);
@@ -90,6 +92,7 @@ internal static unsafe class User32
     // ------------------------------------------------------------ 消息循环
     [DllImport(Lib, ExactSpelling = true)] public static extern int GetMessageW(MSG* msg, IntPtr hwnd, uint filterMin, uint filterMax);
     [DllImport(Lib, ExactSpelling = true)] public static extern int PeekMessageW(MSG* msg, IntPtr hwnd, uint filterMin, uint filterMax, uint removeMsg);
+    [DllImport(Lib, ExactSpelling = true)] public static extern uint MsgWaitForMultipleObjectsEx(uint nCount, IntPtr* pHandles, uint dwMilliseconds, uint dwWakeMask, uint dwFlags);
     [DllImport(Lib, ExactSpelling = true)] public static extern int TranslateMessage(MSG* msg);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr DispatchMessageW(MSG* msg);
     [DllImport(Lib, ExactSpelling = true)] public static extern int PostMessageW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -184,6 +187,14 @@ internal static unsafe class Kernel32
     [DllImport("kernel32.dll", ExactSpelling = true)] public static extern int GlobalUnlock(IntPtr memory);
     [DllImport("kernel32.dll", ExactSpelling = true)] public static extern UIntPtr GlobalSize(IntPtr memory);
     [DllImport("kernel32.dll", ExactSpelling = true)] public static extern void Sleep(uint milliseconds);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    public static extern IntPtr CreateWaitableTimerExW(IntPtr lpTimerAttributes, char* lpTimerName, uint dwFlags, uint dwDesiredAccess);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    public static extern IntPtr CreateWaitableTimerW(IntPtr lpTimerAttributes, int bManualReset, char* lpTimerName);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    public static extern int SetWaitableTimer(IntPtr hTimer, long* lpDueTime, int lPeriod, IntPtr pfnCompletionRoutine, IntPtr lpArgToCompletionRoutine, int fResume);
+    [DllImport("kernel32.dll", ExactSpelling = true)] public static extern int CancelWaitableTimer(IntPtr hTimer);
+    [DllImport("kernel32.dll", ExactSpelling = true)] public static extern int CloseHandle(IntPtr hObject);
 }
 
 /// <summary>imm32.dll：输入法（IMM32）。所有 Windows 版本都有。</summary>
@@ -382,6 +393,7 @@ internal static class Const
     public const uint WM_KILLFOCUS = 0x0008;
     public const uint WM_PAINT = 0x000F;
     public const uint WM_CLOSE = 0x0010;
+    public const uint WM_QUIT = 0x0012;
     public const uint WM_ERASEBKGND = 0x0014;
     public const uint WM_SHOWWINDOW = 0x0018;
     public const uint WM_ACTIVATEAPP = 0x001C;
@@ -457,6 +469,18 @@ internal static class Const
     public const uint PM_NOREMOVE = 0x0000;
     /// <summary>PeekMessageW 的 removeMsg：取走消息（而不是只查看）。</summary>
     public const uint PM_REMOVE = 0x0001;
+    // MsgWaitForMultipleObjectsEx / 高分辨率 WaitableTimer（Windows 10 1803+）
+    public const uint QS_ALLINPUT = 0x04FF;
+    public const uint MWMO_INPUTAVAILABLE = 0x0004;
+    public const uint WAIT_OBJECT_0 = 0x00000000;
+    public const uint WAIT_TIMEOUT = 0x00000102;
+    public const uint WAIT_FAILED = 0xFFFFFFFF;
+    public const uint INFINITE = 0xFFFFFFFF;
+    public const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x00000002;
+    public const uint TIMER_ALL_ACCESS = 0x001F0003;
+    // EnumDisplaySettingsW 显示器刷新率查询
+    public const uint ENUM_CURRENT_SETTINGS = 0xFFFFFFFF;
+    public const uint DM_DISPLAYFREQUENCY = 0x00400000;
 
     public const int SIZE_RESTORED = 0;
     public const int SIZE_MINIMIZED = 1;

@@ -71,15 +71,26 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     bool _inPaint;
     bool _inSizeMessage;
     bool _framePending;
+    bool _frameScheduled;
     bool _frameTimerArmed;
     int _reentrantPaintLogCount;
     string? _pendingTitle;
     bool _titleUpdatePosted;
     long _lastPaintTimestamp;
+    long _nextFrameDueTicks;
+    long _lastFrameDueTicks;
+    long _frameIntervalTicks;
+    IntPtr _lastRefreshRateMonitor;
     static readonly UIntPtr FrameTimerId = new(0x4157);
 
     /// <summary>当前是否正在执行 WM_PAINT 帧回调（用于推迟可能触发 COM/TSF/UIA 重入的原生存取）。</summary>
     internal bool IsInPaint => _inPaint;
+    internal bool IsClosed => _closed;
+    internal long NextFrameDueTicks => _nextFrameDueTicks;
+    internal bool CanPumpScheduledFrame =>
+        _frameScheduled && !_closed && !_inPaint && _visible && _hwnd != IntPtr.Zero && User32.IsIconic(_hwnd) == 0;
+    internal bool IsFrameDue(long nowTicks) =>
+        _frameScheduled && _nextFrameDueTicks <= nowTicks && CanPumpScheduledFrame;
     bool _closed;
     bool _shown;
     bool _fullScreen;
@@ -1279,7 +1290,67 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     public bool IsMaximized => !_closed && User32.IsZoomed(_hwnd) != 0;
 
-    const double MinCoalescedFrameIntervalMs = 12.0;
+    long FrameIntervalTicks
+    {
+        get
+        {
+            if (_frameIntervalTicks <= 0)
+                RefreshMonitorRefreshRate(force: true);
+            return _frameIntervalTicks;
+        }
+    }
+
+    void RefreshMonitorRefreshRate(bool force = false)
+    {
+        int hz = 0;
+        if (_hwnd != IntPtr.Zero)
+        {
+            var monitor = User32.MonitorFromWindow(_hwnd, MONITOR_DEFAULTTONEAREST);
+            if (!force && _frameIntervalTicks > 0 && monitor == _lastRefreshRateMonitor)
+                return;
+            _lastRefreshRateMonitor = monitor;
+            if (monitor != IntPtr.Zero)
+            {
+                var info = new MONITORINFOEXW { cbSize = (uint)sizeof(MONITORINFOEXW) };
+                if (User32.GetMonitorInfoExW(monitor, &info) != 0)
+                {
+                    var dm = new DEVMODEW { dmSize = (ushort)sizeof(DEVMODEW) };
+                    if (User32.EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &dm) != 0
+                        && (dm.dmFields & DM_DISPLAYFREQUENCY) != 0)
+                    {
+                        hz = (int)dm.dmDisplayFrequency;
+                    }
+                }
+            }
+        }
+        _frameIntervalTicks = Win32FramePacingLogic.ComputeFrameIntervalTicks(hz, System.Diagnostics.Stopwatch.Frequency);
+    }
+
+    void ArmScheduledFrame(long dueTicks, long nowTicks)
+    {
+        _frameScheduled = true;
+        _nextFrameDueTicks = dueTicks;
+        _lastFrameDueTicks = dueTicks;
+        // 模态循环（菜单、系统缩放、COM/UIA 嵌套循环）期间 Win32Platform.Run() 不在栈上，保留 WM_TIMER 兜底；
+        // 正常主循环由高精度 WaitableTimer + 反饥饿调度率先到点并在 FlushDueFrame / Paint 中取消该定时器。
+        if (_visible && _hwnd != IntPtr.Zero && User32.IsIconic(_hwnd) == 0)
+        {
+            uint delayMs = Win32FramePacingLogic.ComputeFallbackTimerDelayMs(
+                nowTicks, dueTicks, System.Diagnostics.Stopwatch.Frequency);
+            if (User32.SetTimer(_hwnd, FrameTimerId, delayMs, IntPtr.Zero) != UIntPtr.Zero)
+                _frameTimerArmed = true;
+        }
+    }
+
+    /// <summary>由 <see cref="Win32Platform.Run"/> 在帧到期时直接驱动，绕开低优先级 WM_TIMER/WM_PAINT 被高频鼠标移动饿死。</summary>
+    internal void FlushDueFrame()
+    {
+        if (!CanPumpScheduledFrame) return;
+        _frameScheduled = false;
+        DisarmFrameTimer();
+        User32.InvalidateRect(_hwnd, null, 0);
+        User32.UpdateWindow(_hwnd);
+    }
 
     public override void RequestFrame()
     {
@@ -1287,22 +1358,19 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (!_platform.Dispatcher.CheckAccess()) { _platform.Dispatcher.Post(RequestFrame); return; }
         // 绘制中直接 InvalidateRect 会触发重入或在 EndPaint 时被验证掉，推迟到本次绘制结束后
         if (_inPaint) { _framePending = true; return; }
-        if (_frameTimerArmed) return;
-        if (_lastPaintTimestamp != 0)
+        if (_frameScheduled) return;
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        long dueTicks = Win32FramePacingLogic.ComputeRequestedFrameDueTicks(
+            now, _lastPaintTimestamp, _lastFrameDueTicks, FrameIntervalTicks);
+        if (dueTicks <= now)
         {
-            long elapsedTicks = System.Diagnostics.Stopwatch.GetTimestamp() - _lastPaintTimestamp;
-            double elapsedMs = elapsedTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            if (elapsedMs < MinCoalescedFrameIntervalMs)
-            {
-                uint delayMs = (uint)Math.Max(1, (int)Math.Ceiling(MinCoalescedFrameIntervalMs - elapsedMs));
-                if (User32.SetTimer(_hwnd, FrameTimerId, delayMs, IntPtr.Zero) != UIntPtr.Zero)
-                {
-                    _frameTimerArmed = true;
-                    return;
-                }
-            }
+            _frameScheduled = true;
+            _nextFrameDueTicks = now;
+            _lastFrameDueTicks = now;
+            User32.InvalidateRect(_hwnd, null, 0);
+            return;
         }
-        User32.InvalidateRect(_hwnd, null, 0);
+        ArmScheduledFrame(dueTicks, now);
     }
 
     public override void SetCursor(CursorShape cursor)
@@ -1848,16 +1916,28 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 {
                     DisarmFrameTimer();
                     if (_inPaint) _framePending = true;
-                    else if (!_closed && _hwnd != IntPtr.Zero) User32.InvalidateRect(_hwnd, null, 0);
+                    else if (!_closed && _hwnd != IntPtr.Zero)
+                    {
+                        _frameScheduled = false;
+                        User32.InvalidateRect(_hwnd, null, 0);
+                        if (_visible && User32.IsIconic(_hwnd) == 0)
+                            User32.UpdateWindow(_hwnd);
+                    }
                     return IntPtr.Zero;
                 }
                 break;
 
             case Win32Platform.WM_AWAUI_FRAME:
-                // 连续动画兜底消息（仅在 SetTimer 失败时投递）：不阻塞在 DwmFlush，直接安排重绘。
+                // 连续动画兜底消息：不阻塞在 DwmFlush，直接安排重绘。
                 if (_closed || _hwnd == IntPtr.Zero) return IntPtr.Zero;
                 if (_inPaint) _framePending = true;
-                else User32.InvalidateRect(_hwnd, null, 0);
+                else
+                {
+                    _frameScheduled = false;
+                    User32.InvalidateRect(_hwnd, null, 0);
+                    if (_visible && User32.IsIconic(_hwnd) == 0)
+                        User32.UpdateWindow(_hwnd);
+                }
                 return IntPtr.Zero;
 
             case WM_NCCALCSIZE:
@@ -1996,6 +2076,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             case WM_DWMCOMPOSITIONCHANGED:
                 _lastDarkMode = -1;
                 _lastCornerPreference = -1;
+                RefreshMonitorRefreshRate(force: true);
                 ApplyCornerPreference(WindowState);
                 ApplyDwmDarkMode();
                 if (_hasAppliedBorderColor) _ = ApplyBorderColorCore(_borderColor);
@@ -2009,6 +2090,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 return new IntPtr(1); // 整个客户区都由帧缓冲覆盖，跳过擦除以免闪烁
 
             case WM_MOVE:
+                RefreshMonitorRefreshRate();
                 RefreshLcdText();
                 RaisePositionChangedIfNeeded();
                 RefreshAccessibilityGeometry();
@@ -2104,6 +2186,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
             case WM_DISPLAYCHANGE:
                 _platform.RefreshScreens();
+                RefreshMonitorRefreshRate(force: true);
                 RefreshLcdText(refreshSettings: true);
                 return IntPtr.Zero;
 
@@ -2114,6 +2197,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 User32.SetWindowPos(_hwnd, IntPtr.Zero, suggested->Left, suggested->Top, suggested->Width, suggested->Height,
                     SWP_NOZORDER | SWP_NOACTIVATE);
                 UpdateClientSize();
+                RefreshMonitorRefreshRate(force: true);
                 RefreshLcdText(refreshSettings: true);
                 CheckResize();
                 RaisePositionChangedIfNeeded();
@@ -2318,8 +2402,11 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             return;
         }
 
+        _frameScheduled = false;
         DisarmFrameTimer();
-        _lastPaintTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        long scheduledDueTicks = _lastFrameDueTicks;
+        long paintStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        _lastPaintTimestamp = paintStartTicks;
 
         // 在进入 OnFrame 之前先经 BeginPaint/EndPaint 消费并验证本次更新区域（且不跨越 DXGI Present 持有 GDI HDC）：
         // 即使 OnFrame 内部触发了 STA COM/TSF/UIA 消息泵，窗口也不再残留脏区域，不会重复派发重入 WM_PAINT。
@@ -2389,21 +2476,16 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (_framePending && !_closed && _hwnd != IntPtr.Zero)
         {
             _framePending = false;
-            // 连续动画使用低优先级 WM_TIMER 定速（不阻塞输入消息，也不在虚拟显卡/混合刷新率显示器上卡死 DwmFlush）。
-            // DWM 负责对翻转模型交换链按显示器刷新率无撕裂合成；12ms (~83Hz) 兼顾高刷流畅度与极低滚动 CPU 占用。
-            long elapsedTicks = System.Diagnostics.Stopwatch.GetTimestamp() - _lastPaintTimestamp;
-            double elapsedMs = elapsedTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            uint delayMs = elapsedMs >= (MinCoalescedFrameIntervalMs - 0.5)
-                ? 1u
-                : (uint)Math.Max(1, (int)Math.Ceiling(MinCoalescedFrameIntervalMs - elapsedMs));
-            if (User32.SetTimer(_hwnd, FrameTimerId, delayMs, IntPtr.Zero) != UIntPtr.Zero)
-            {
-                _frameTimerArmed = true;
-            }
-            else if (User32.PostMessageW(_hwnd, Win32Platform.WM_AWAUI_FRAME, IntPtr.Zero, IntPtr.Zero) == 0)
-            {
-                User32.InvalidateRect(_hwnd, null, 0);
-            }
+            // 连续动画按当前显示器刷新率做无漂移锁相调度，并由 Win32Platform.Run() 的高精度 WaitableTimer + 反饥饿循环驱动；
+            // 同时在窗口可见时挂接 WM_TIMER 作为模态循环兜底（不阻塞在 DwmFlush，避免虚拟显卡/混合刷新率显示器卡死）。
+            long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+            long nextDueTicks = Win32FramePacingLogic.ComputeNextFrameDueTicks(
+                paintStartTicks, nowTicks, scheduledDueTicks, FrameIntervalTicks);
+            ArmScheduledFrame(nextDueTicks, nowTicks);
+        }
+        else if (!_frameScheduled)
+        {
+            _lastFrameDueTicks = 0;
         }
     }
 
@@ -2452,6 +2534,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         _inSizeMove = false;
         _inBorderlessResize = false;
         _framePending = false;
+        _frameScheduled = false;
+        _lastFrameDueTicks = 0;
         _buttons = PointerButtons.None;
         _tracking = false;
         _ncTracking = false;

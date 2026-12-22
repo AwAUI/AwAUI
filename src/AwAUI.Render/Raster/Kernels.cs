@@ -108,6 +108,23 @@ internal static partial class Kernels
         }
     }
 
+    /// <summary>
+    /// 整块 A8 掩码的纯色 SrcOver。<paramref name="room"/> 是每行从起点开始可以安全读写的像素数（≥ <paramref name="width"/>）。
+    /// 颜色不透明且各通道正好是 8 位值时用 16 位整数运算：对全部（颜色，目标，覆盖率）组合与浮点公式逐字节相同。
+    /// </summary>
+    public static void SrcOverSolidMask(Span<byte> dst, int stride, int room, bool bgra, Vector4 color,
+        ReadOnlySpan<byte> mask, int maskStride, int width, int height, float[] lut)
+    {
+        if (UseHardwareDefault() && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && color.W >= 1f
+            && Vector128Kernels.TryByteColor(color, bgra, out uint packed))
+        {
+            Vector128Kernels.SrcOverOpaqueMask(dst, stride, room, packed, mask, maskStride, width, height);
+            return;
+        }
+        for (int y = 0; y < height; y++)
+            SrcOverSolidA8(dst.Slice(y * stride, width * 4), bgra, color, mask.Slice(y * maskStride, width), lut);
+    }
+
     public static bool TrySrcOver(Span<byte> dst, bool bgra, ReadOnlySpan<Vector4> src, ReadOnlySpan<float> coverage)
     {
         if (dst.Length < coverage.Length * 4) throw new ArgumentException("Destination too short.", nameof(dst));

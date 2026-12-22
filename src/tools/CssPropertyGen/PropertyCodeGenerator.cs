@@ -877,17 +877,20 @@ internal static class PropertyCodeGenerator
         w.Line("static StyleDifference DiffGroups(ComputedStyle a, ComputedStyle b)");
         w.Open();
         w.Line("var d = StyleDifference.None;");
-        foreach (var g in groups)
-        {
-            w.Line($"if (!ReferenceEquals(a.{g.Prop}, b.{g.Prop}))");
-            w.Open();
-            w.Line($"var x = a.{g.Prop};");
-            w.Line($"var y = b.{g.Prop};");
-            foreach (var l in g.Members) w.Line($"if ({NotEqual(l, "x." + l.Pascal, "y." + l.Pascal)}) d |= {Affects(l.Affects)};");
-            w.Close();
-        }
+        foreach (var g in groups) w.Line($"if (!ReferenceEquals(a.{g.Prop}, b.{g.Prop})) d |= Diff{g.Name}(a.{g.Prop}, b.{g.Prop});");
         w.Line("return d;");
         w.Close();
+        foreach (var g in groups)
+        {
+            w.Line();
+            w.Line(NoInlining);
+            w.Line($"static StyleDifference Diff{g.Name}({g.Type} x, {g.Type} y)");
+            w.Open();
+            w.Line("var d = StyleDifference.None;");
+            foreach (var l in g.Members) w.Line($"if ({NotEqual(l, "x." + l.Pascal, "y." + l.Pascal)}) d |= {Affects(l.Affects)};");
+            w.Line("return d;");
+            w.Close();
+        }
         w.Line();
         w.Line("/// <summary>长属性计算值的 CSS 文本（DevTools 的 getComputedStyle）；简写返回空串。</summary>");
         w.Line("public string GetPropertyValueText(CssPropertyId id)");
@@ -993,10 +996,17 @@ internal static class PropertyCodeGenerator
         foreach (var l in longhands)
         {
             if (!l.Computed) continue;
-            w.Line($"case CssPropertyId.{l.Pascal}: {{ var x = source.{l.Group.Prop}.{l.Pascal}; if ({NotEqual(l, $"{l.Group.Name}.{l.Pascal}", "x")}) Mutable{l.Group.Name}().{l.Pascal} = x; return; }}");
+            w.Line($"case CssPropertyId.{l.Pascal}: Copy{l.Pascal}(source); return;");
         }
         w.Close();
         w.Close();
+        foreach (var l in longhands)
+        {
+            if (!l.Computed) continue;
+            w.Line();
+            w.Line(NoInlining);
+            w.Line($"void Copy{l.Pascal}(ComputedStyle source) {{ var x = source.{l.Group.Prop}.{l.Pascal}; if ({NotEqual(l, $"{l.Group.Name}.{l.Pascal}", "x")}) Mutable{l.Group.Name}().{l.Pascal} = x; }}");
+        }
         w.Line();
         w.Line("/// <summary>把指定值计算后写入（值相同则不复制分组）。</summary>");
         w.Line("public void Apply(CssPropertyId id, CssValue value, StyleComputer c)");
@@ -1006,15 +1016,25 @@ internal static class PropertyCodeGenerator
         foreach (var l in longhands)
         {
             if (!l.Computed) continue;
-            var t = Types[l.Type];
-            var compute = string.Format(CultureInfo.InvariantCulture, t.Compute, l.Enum, FlagsExpr(l.Flags), B(l.Flags.Contains("NonNegative")));
-            w.Line($"case CssPropertyId.{l.Pascal}: {{ var x = {compute}; if ({NotEqual(l, $"{l.Group.Name}.{l.Pascal}", "x")}) Mutable{l.Group.Name}().{l.Pascal} = x; return; }}");
+            w.Line($"case CssPropertyId.{l.Pascal}: Apply{l.Pascal}(value, c); return;");
         }
         w.Close();
         w.Close();
+        foreach (var l in longhands)
+        {
+            if (!l.Computed) continue;
+            var t = Types[l.Type];
+            var compute = string.Format(CultureInfo.InvariantCulture, t.Compute, l.Enum, FlagsExpr(l.Flags), B(l.Flags.Contains("NonNegative")));
+            w.Line();
+            w.Line(NoInlining);
+            w.Line($"void Apply{l.Pascal}(CssValue value, StyleComputer c) {{ var x = {compute}; if ({NotEqual(l, $"{l.Group.Name}.{l.Pascal}", "x")}) Mutable{l.Group.Name}().{l.Pascal} = x; }}");
+        }
         w.Close();
         return w.ToString();
     }
+
+    // 每个属性一个小方法：全部写在一个 switch 里时，所有分支的结构体临时变量合在同一个栈帧，每次调用都要先清零约 3.5 KB
+    const string NoInlining = "[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]";
 
     static string GenAnimationDispatch(List<Group> groups, List<Longhand> longhands)
     {

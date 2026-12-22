@@ -493,7 +493,14 @@ internal sealed class StyleInvalidation
             }
             else if (attr is not null) _generatedAttributes.Add(attr);
             else if (tag is not null) _generatedTags.Add(tag);
-            else _generatedUniversal = true;
+            else
+            {
+                // 嵌套写法 .x { &::before { … } }（Tailwind v4 的 before:* / after:* 工具类）：键在父选择器或 :is() / :where() 的参数里
+                _keyScratch.Clear();
+                if (!TryCollectCompoundKeys(subject, _keyScratch, 0)) { _generatedUniversal = true; continue; }
+                foreach (var (keyKind, value) in _keyScratch)
+                    (keyKind switch { 0 => _generatedIds, 1 => _generatedClasses, 2 => _generatedTags, _ => _generatedAttributes }).Add(value);
+            }
         }
     }
 

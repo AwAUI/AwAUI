@@ -48,7 +48,7 @@ internal static unsafe class Callbacks
 
     static void Report(Exception e)
     {
-        try { Console.Error.WriteLine("[AwAUI.MacOS] Unhandled exception in native callback: " + e); } catch { }
+        try { StandardError.WriteLine("[AwAUI.MacOS] Unhandled exception in native callback: " + e); } catch { }
     }
 
     static void EventImpl(IntPtr self, IntPtr sel, IntPtr arg)

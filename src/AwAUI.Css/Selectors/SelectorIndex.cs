@@ -78,7 +78,22 @@ public sealed class SelectorIndex<T>
         internal readonly bool RequiresNonClassAttr;
     }
 
-    enum BucketKind { Id, Class, Tag, Part, ParentClass, Universal }
+    enum BucketKind { Id, Class, Tag, Part, ParentClass, Attribute, Universal }
+
+    /// <summary>
+    /// 主体没有 id / class / 类型键、但要求某个属性的选择器（<c>[data-slot=card]</c>、<c>[part=item]:hover</c>、<c>:is([x=a], [x=b])</c>）按属性名分组：
+    /// 每个元素对每个属性名只读一次属性，再按值取候选，不必逐条检查。组件库的规则大多是这种形式，原先全部落入通配桶。
+    /// </summary>
+    sealed class AttributeBucket
+    {
+        public readonly string Name;
+        /// <summary>要求属性存在、但值不能直接索引的选择器（<c>[hidden]</c>、<c>[x^=a]</c>）。</summary>
+        public readonly List<Entry> Any = new();
+        /// <summary>要求属性等于某个值的选择器。键按大小写不敏感比较（选择器可带 i 标志），精确比较由匹配器完成。</summary>
+        public readonly Dictionary<string, List<Entry>> Values = new(AsciiCase.Comparer);
+
+        public AttributeBucket(string name) => Name = name;
+    }
 
     static readonly Comparison<Entry> ByOrderComparison = (a, b) => a.Order.CompareTo(b.Order);
 
@@ -91,6 +106,19 @@ public sealed class SelectorIndex<T>
         public readonly Dictionary<string, List<Entry>> Parts = new(StringComparer.Ordinal);
         public readonly Dictionary<string, List<Entry>> ParentClasses = new(StringComparer.Ordinal);
         public readonly List<Entry> Universal = new();
+        public readonly List<AttributeBucket> Attributes = new();
+
+        /// <summary><paramref name="values"/> 为 null 时按「属性存在」索引，否则在每个值下各登记一次（同一元素只有一个值，不会重复命中）。</summary>
+        public void AddAttribute(string name, List<string>? values, Entry entry, bool isSharingBreaker)
+        {
+            if (isSharingBreaker) _universalBreaker = true;
+            AttributeBucket? bucket = null;
+            foreach (var b in Attributes)
+                if (string.Equals(b.Name, name, StringComparison.Ordinal)) { bucket = b; break; }
+            if (bucket is null) Attributes.Add(bucket = new AttributeBucket(name));
+            if (values is null) { bucket.Any.Add(entry); return; }
+            foreach (var v in values) AddTo(bucket.Values, v, entry);
+        }
 
         // 预匹配样式共享安全性元数据（按桶记录含兄弟组合器 / 结构伪类 / :has() / 非状态伪类的规则）
         HashSet<string>? _classBreakers;
@@ -252,6 +280,7 @@ public sealed class SelectorIndex<T>
                             result.AddRange(byParent);
                     }
                 }
+                CollectAttributes(element, result);
                 if (_frozenUniversal is { Length: > 0 } univ)
                     result.AddRange(univ);
                 return;
@@ -290,7 +319,19 @@ public sealed class SelectorIndex<T>
                         result.AddRange(byParent);
                 }
             }
+            CollectAttributes(element, result);
             if (Universal.Count > 0) result.AddRange(Universal);
+        }
+
+        void CollectAttributes(StyleElement element, List<Entry> result)
+        {
+            if (Attributes.Count == 0 || element.IsPlainForStyleSharing) return;
+            foreach (var b in Attributes)
+            {
+                if (element.GetAttribute(b.Name) is not { } value) continue;
+                if (b.Any.Count > 0) result.AddRange(b.Any);
+                if (b.Values.TryGetValue(value, out var byValue)) result.AddRange(byValue);
+            }
         }
 
         /// <summary>直接按桶遍历并即时过滤匹配项，跳过未匹配候选的复制与排序。</summary>
@@ -374,6 +415,8 @@ public sealed class SelectorIndex<T>
                         }
                     }
                 }
+                if (Attributes.Count > 0 && !isPlain)
+                    MatchAttributes(element, states, pseudoElement, isRoot, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 if (_frozenUniversal is { Length: > 0 } univ)
                     MatchSpan(univ, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 return;
@@ -414,8 +457,24 @@ public sealed class SelectorIndex<T>
                         MatchSpan(CollectionsMarshal.AsSpan(byParent), element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 }
             }
+            if (Attributes.Count > 0 && !isPlain)
+                MatchAttributes(element, states, pseudoElement, isRoot, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
             if (Universal.Count > 0)
                 MatchSpan(CollectionsMarshal.AsSpan(Universal), element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+        }
+
+        void MatchAttributes<TFilter>(StyleElement element, PseudoStates states, PseudoElementKind pseudoElement, bool isRoot, List<Entry> result,
+            ref HasMatchCache? hasCache, AncestorBloomFilter? ancestorBloom, ref TFilter filter, ref bool evaluatedHas)
+            where TFilter : struct, IEntryFilter<T>
+        {
+            foreach (var b in CollectionsMarshal.AsSpan(Attributes))
+            {
+                if (element.GetAttribute(b.Name) is not { } value) continue;
+                if (b.Any.Count > 0)
+                    MatchSpan(CollectionsMarshal.AsSpan(b.Any), element, states, pseudoElement, isRoot, false, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                if (b.Values.Count > 0 && b.Values.TryGetValue(value, out var byValue))
+                    MatchSpan(CollectionsMarshal.AsSpan(byValue), element, states, pseudoElement, isRoot, false, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+            }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -491,8 +550,63 @@ public sealed class SelectorIndex<T>
         if (entry.AncestorHashes.H0 != 0) HasAncestorHashes = true;
         bool targetsPseudo = TargetsPseudoElement(selector);
         bool breaker = !targetsPseudo && IsSharingBreaker(selector);
-        (targetsPseudo ? _pseudo : _normal).Add(kind, key, entry, breaker);
+        var buckets = targetsPseudo ? _pseudo : _normal;
+        if (kind == BucketKind.Universal && AttributeKeyOf(selector.Subject, out var attribute, out var values))
+            buckets.AddAttribute(attribute!, values, entry, breaker);
+        else buckets.Add(kind, key, entry, breaker);
         return entry;
+    }
+
+    /// <summary>
+    /// 主体必须具备的属性（<paramref name="values"/> 非空时还必须等于其中之一）。优先取等值比较：
+    /// 直接的 <c>[name=value]</c>，其次是全部分支都要求同一属性等于某值的 <c>:is() / :where()</c>，最后才是只要求存在的形式。
+    /// <c>class</c> 不参与：带它的元素仍可能是「普通元素」，不能按属性跳过。
+    /// </summary>
+    static bool AttributeKeyOf(CompoundSelector subject, out string? name, out List<string>? values)
+    {
+        name = null;
+        values = null;
+        string? exists = null;
+        foreach (var s in subject.Selectors)
+        {
+            switch (s)
+            {
+                case AttributeSelector a when !AsciiCase.EqualsIgnoreCase(a.Name, "class"):
+                    if (a.Operator == AttributeOperator.Equals)
+                    {
+                        name = a.Name;
+                        values = new List<string>(1) { a.Value };
+                        return true;
+                    }
+                    exists ??= a.Name;
+                    break;
+                case LogicalSelector { LogicalKind: LogicalKind.Is or LogicalKind.Where } logical when name is null:
+                    CommonAttribute(logical, out name, out values);
+                    break;
+            }
+        }
+        if (name is not null) return true;
+        name = exists;
+        return name is not null;
+    }
+
+    static void CommonAttribute(LogicalSelector logical, out string? name, out List<string>? values)
+    {
+        name = null;
+        values = null;
+        foreach (var branch in logical.Arguments.Selectors)
+        {
+            AttributeSelector? equals = null;
+            if (branch.PseudoElement is null)
+                foreach (var s in branch.Subject.Selectors)
+                    if (s is AttributeSelector { Operator: AttributeOperator.Equals } a && !AsciiCase.EqualsIgnoreCase(a.Name, "class")
+                        && (name is null || string.Equals(name, a.Name, StringComparison.Ordinal))) { equals = a; break; }
+            if (equals is null) { name = null; values = null; return; }
+            name = equals.Name;
+            values ??= new List<string>(logical.Arguments.Selectors.Count);
+            // 同一个值（大小写不敏感）只登记一次，否则一条规则会在同一元素上命中两次
+            if (!values.Exists(v => AsciiCase.EqualsIgnoreCase(v, equals.Value))) values.Add(equals.Value);
+        }
     }
 
     static bool SubjectImpossibleForPlainElement(CompoundSelector subject)

@@ -142,6 +142,42 @@ public partial class ExtremeHighFrequencyPipelineTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void Visual_bindings_do_not_allocate_per_element()
+    {
+        const int elements = 200;
+        const int frames = 50;
+        var offset = new State<float>(0f);
+        var nodes = new NodeList();
+        for (int i = 0; i < elements; i++)
+        {
+            nodes.Add(new Div
+            {
+                Style = $"position: absolute; left: {i % 20 * 18}px; top: {i / 20 * 18}px; width: 12px; height: 12px; background-color: #2563eb;",
+                BindVisual = (ref VisualProps v) => v.TranslateX = offset.Value,
+            });
+        }
+        var h = new PipelineHarness(new Div { Style = "position: relative; width: 400px; height: 300px;", Children = nodes });
+        h.Frame();
+        for (int i = 1; i <= 5; i++)
+        {
+            offset.Value = i * 0.5f;
+            h.Root.RunFrame();
+        }
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 1; i <= frames; i++)
+        {
+            offset.Value = i % 2 == 0 ? 1f : 2f;
+            h.Root.RunFrame();
+        }
+        double perUpdate = (GC.GetAllocatedBytesForCurrentThread() - before) / (double)(elements * frames);
+
+        Assert.True(h.Pipeline.LastFramePureComposite, h.Pipeline.LastPureCompositeRejectReason);
+        // 排期路径上多一个闭包就是每次更新 32 字节；帧级的固定开销分摊后远小于 8 字节
+        Assert.True(perUpdate < 8, $"{perUpdate:F1} bytes per element update");
+    }
+
+    [Fact]
     public void Offscreen_culled_element_moved_into_viewport_via_VisualSlot_falls_back_and_renders_visibly()
     {
         var h = new PipelineHarness(new Div

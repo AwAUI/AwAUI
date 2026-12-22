@@ -98,10 +98,10 @@
                                     Value="false"
                                     Trim="true"
                                     Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.UI.HotReload.Enabled')))" />
-    <RuntimeHostConfigurationOption Include="AwAUI.UI.DesignMode.Enabled"
+    <RuntimeHostConfigurationOption Include="AwAUI.UI.DesignMode"
                                     Value="false"
                                     Trim="true"
-                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.UI.DesignMode.Enabled')))" />
+                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.UI.DesignMode')))" />
     <RuntimeHostConfigurationOption Include="AwAUI.Render.AllowForcedSimdTier"
                                     Value="false"
                                     Trim="true"
@@ -110,5 +110,10 @@
                                     Value="false"
                                     Trim="true"
                                     Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Rhi.Metal.RuntimeShaderCompilation.Enabled')))" />
+    <!-- macOS 后端的内部错误直接写标准错误，不经过 Console.Error（Console.SetError 收不到），以便裁掉 System.Console -->
+    <RuntimeHostConfigurationOption Include="AwAUI.MacOS.ConsoleError.Enabled"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.MacOS.ConsoleError.Enabled')))" />
   </ItemGroup>
 </Project>

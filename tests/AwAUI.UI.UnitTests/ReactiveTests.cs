@@ -60,6 +60,21 @@ public class ReactiveTests
     }
 
     [Fact]
+    public void Update_on_the_owning_thread_does_not_allocate()
+    {
+        var s = new State<int>(0);
+        Func<int, int> increment = static v => v + 1;
+        s.Update(increment); // 预热线程静态的运行时
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++) s.Update(increment);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(1001, s.Peek());
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
     public void Only_the_reading_component_rebuilds()
     {
         var parent = new Parent2();

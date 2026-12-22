@@ -118,6 +118,26 @@ public class AtlasTests
     }
 
     [Fact]
+    public void Spare_large_pages_never_evict_and_stay_within_the_budget()
+    {
+        var atlas = new MaskAtlas(null, pageSize: 64);
+        atlas.BeginFrame(1);
+        Assert.False(atlas.TryAllocateSpareLarge(64, 64, out _));   // 常规页放得下
+        var kept = new List<AtlasSlot>();
+        for (int i = 0; i < 20; i++)
+        {
+            atlas.BeginFrame(2 + i / 4);   // 后面的帧里，前面的页本帧还没有用到，也不能被挤掉
+            if (atlas.TryAllocateSpareLarge(2048, 2048, out var slot)) kept.Add(slot);
+        }
+        Assert.Equal(6, kept.Count);   // 24 MB / 4 MB
+        Assert.All(kept, s => Assert.True(s.IsValid));
+        Assert.Equal(0, atlas.Evictions);
+        atlas.BeginFrame(100);
+        Assert.Equal(0, atlas.CachedLargePageCount);
+        Assert.All(kept, s => Assert.False(s.IsValid));
+    }
+
+    [Fact]
     public void Atlas_tracks_dirty_region_for_upload()
     {
         var atlas = new MaskAtlas(null, pageSize: 64, maxPages: 1);

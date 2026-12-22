@@ -9,6 +9,8 @@ public sealed partial class RenderPipeline
 {
     // 只确认由本管线精确标脏的连续替换。外部直接改动引擎时，代号不匹配仍走全量路径。
     int? _targetedGeneration;
+    /// <summary>待处理的定向失效中含规则替换（不只是视口变化）：有容器查询时仍需全量重算。</summary>
+    bool _targetedRules;
     internal bool HasPendingRuleChange => _targetedGeneration.HasValue;
     RuleTargets? _ruleTargets;
     internal int RuleTargetScans => _ruleTargets?.Scans ?? 0;
@@ -21,6 +23,7 @@ public sealed partial class RenderPipeline
         var index = _ruleTargets ??= new RuleTargets();
         if (!index.TryFind(_root.RootElement, before, after, sameFeatures)) return false;
         _targetedGeneration = _engine.InputGeneration;
+        _targetedRules = true;
         // 一次合并请求；即使候选集为空，轮询 NeedsFrame 的宿主也要消费新的输入代号。
         foreach (var target in index.Targets) target.MarkDirtyQuiet(ElementDirtyFlags.Style);
         _root.RequestFrame();

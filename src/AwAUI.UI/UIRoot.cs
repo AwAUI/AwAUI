@@ -896,12 +896,19 @@ public sealed class UIRoot
 
     internal void EnqueueCommit(Component c) => _commit.Add(c);
 
+    // 跨线程封送单独成方法：lambda 捕获了参数，闭包对象在所在方法的入口就会分配；
+    // 直接写在下面的 Schedule* 里，UI 线程上的每次调用（逐元素、逐帧）也都会分配。
+    void PostRebuild(Component c) => _dispatcher!.Post(() => ScheduleRebuild(c));
+    void PostBinding(ElementBindingObserver b) => _dispatcher!.Post(() => ScheduleBinding(b));
+    void PostVisualBinding(VisualBindingObserver b) => _dispatcher!.Post(() => ScheduleVisualBinding(b));
+    void PostComposite(Element e) => _dispatcher!.Post(() => ScheduleComposite(e));
+
     /// <summary>把组件排进脏集合并请求一帧。跨线程调用时自动封送到 UI 线程调度器。</summary>
     internal void ScheduleRebuild(Component c)
     {
         if (_dispatcher is not null && !_dispatcher.CheckAccess())
         {
-            _dispatcher.Post(() => ScheduleRebuild(c));
+            PostRebuild(c);
             return;
         }
         if (!c._mounted || c._unmounting) return;
@@ -918,7 +925,7 @@ public sealed class UIRoot
     {
         if (_dispatcher is not null && !_dispatcher.CheckAccess())
         {
-            _dispatcher.Post(() => ScheduleBinding(b));
+            PostBinding(b);
             return;
         }
         if (!b.Element.IsAttached || !ReferenceEquals(b.Element.Root, this)) return;
@@ -934,7 +941,7 @@ public sealed class UIRoot
     {
         if (_dispatcher is not null && !_dispatcher.CheckAccess())
         {
-            _dispatcher.Post(() => ScheduleVisualBinding(b));
+            PostVisualBinding(b);
             return;
         }
         if (!b.Element.IsAttached || !ReferenceEquals(b.Element.Root, this)) return;
@@ -950,7 +957,7 @@ public sealed class UIRoot
     {
         if (_dispatcher is not null && !_dispatcher.CheckAccess())
         {
-            _dispatcher.Post(() => ScheduleComposite(e));
+            PostComposite(e);
             return;
         }
         if (!e.IsAttached || !ReferenceEquals(e.Root, this)) return;

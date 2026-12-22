@@ -351,6 +351,49 @@ public class BatchingTests
         Assert.Equal(4, cache.Hits);
     }
 
+    /// <summary>超过图集页的路径与曲线：内容不变时从第四帧起不再光栅化；每一两帧就变化的（动画）始终用单帧专用页，不占长期缓存。</summary>
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 0)]
+    [InlineData(true, 1)]
+    [InlineData(true, 2)]
+    public void Oversized_masks_are_retained_only_when_they_repeat(bool curve, int framesPerChange)
+    {
+        var atlas = new MaskAtlas(null, 64, 2);
+        var luts = new GradientLuts(null);
+        var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null);
+        var graph = new FrameGraph();
+        var full = new PixelRect(0, 0, 200, 200);
+        for (int frame = 1; frame <= 12; frame++)
+        {
+            float y = framesPerChange > 0 ? 20 + frame / framesPerChange * 1.5f : 20;
+            var dc = new DrawingContext();
+            Point[] points = [new(10, 100), new(60, y), new(120, 90), new(180, 40)];
+            // 一帧里画两次相同的内容：动画路径不能因此被当成重复内容
+            for (int k = 0; k < 2; k++)
+            {
+                if (curve) dc.DrawSmoothCurve(points, Color.Black, new Stroke(2));
+                else dc.FillPath(new PathBuilder().MoveTo(points[0]).LineTo(points[1]).LineTo(points[2]).LineTo(points[3]).ToPath(), Color.Black);
+            }
+            atlas.BeginFrame(frame);
+            luts.BeginFrame(frame);
+            recorder.Record(dc.Finish(), graph, full, full, 1, frame, null);
+            if (framesPerChange > 0)
+            {
+                Assert.Equal(2, recorder.PathMasksRasterized);
+                Assert.Equal(0, atlas.CachedLargePageCount);
+            }
+            else if (frame >= 4)
+            {
+                Assert.Equal(0, recorder.PathMasksRasterized);
+                Assert.Equal(0, atlas.TransientPageCount);
+            }
+            atlas.EndFrame();
+        }
+    }
+
     [Fact]
     public void Partial_redraw_clears_the_damage_rect_first()
     {

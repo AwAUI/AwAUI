@@ -23,6 +23,7 @@ internal sealed partial class FrameRecorder
         public AtlasSlot Slot;
         public Point[]? Knots;
         public int Count;
+        public int Frames;
         public Matrix3x2 Transform;
         public PixelRect Area;
         public float Baseline;
@@ -61,19 +62,25 @@ internal sealed partial class FrameRecorder
         bool smooth = (c.Parts & CurveFlags.Smooth) != 0;
         int index = _curveIndex++;
         bool cache = index < CurveSlots && knots.Length <= 4096 && stroke?.Dashes is null;
+        int seen = 0;   // 相同内容已连续光栅化过的帧数
         if (cache)
         {
             _curveMasks ??= new CurveMask[CurveSlots];
             ref var hit = ref _curveMasks[index];
-            if (hit.Slot.IsValid && hit.Area == box && hit.Transform == matrix && hit.Baseline == c.Baseline &&
-                hit.Smooth == smooth && hit.AntiAlias == aa && ReferenceEquals(hit.Stroke, stroke) &&
+            if (hit.Area == box && hit.Transform == matrix && hit.Baseline == c.Baseline &&
+                hit.Smooth == smooth && hit.AntiAlias == aa && PathMaskKey.StrokeEquals(hit.Stroke, stroke) &&
                 hit.Count == knots.Length && knots.SequenceEqual(hit.Knots.AsSpan(0, hit.Count)))
             {
-                EmitMask(ref q, hit.Slot, area.X, area.Y, area, lut, mode);
-                return;
+                if (hit.Slot.IsValid)
+                {
+                    EmitMask(ref q, hit.Slot, area.X, area.Y, area, lut, mode);
+                    return;
+                }
+                seen = hit.Frames;
             }
         }
-        if (!Allocate(box.Width, box.Height, out var slot)) return;
+        // 超过图集页的曲线先用单帧专用页；内容连续几帧没变（条目还在、区域已失效）才放进跨帧保留的专用页
+        if (!(seen >= PathMaskCache.FramesBeforeRetain && _atlas.TryAllocateSpareLarge(box.Width, box.Height, out var slot)) && !Allocate(box.Width, box.Height, out slot)) return;
         // Consume the span now: the frame buffer can be reset as soon as Record returns.
         if (stroke is null)
             Flattener.FlattenArea(knots, smooth, c.Baseline, matrix, _poly, CullRect.FromPixels(box, 1));
@@ -92,7 +99,7 @@ internal sealed partial class FrameRecorder
         _rasterizer.Fill(_poly, FillRule.NonZero, aa, box, _byteSink.Reset(slot.Page.Shadow, slot.Offset, slot.Page.Width, box));
         slot.Commit();
         PathMasksRasterized++;
-        if (cache && !slot.Page.IsTransient)
+        if (cache)
         {
             ref var entry = ref _curveMasks![index];
             if (entry.Knots is null || entry.Knots.Length < knots.Length) entry.Knots = new Point[knots.Length];
@@ -105,6 +112,7 @@ internal sealed partial class FrameRecorder
             entry.Smooth = smooth;
             entry.AntiAlias = aa;
             entry.Slot = slot;
+            entry.Frames = Math.Min(seen + 1, PathMaskCache.FramesBeforeRetain);
         }
         EmitMask(ref q, slot, area.X, area.Y, area, lut, mode);
     }

@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Commands;
@@ -2965,7 +2966,7 @@ internal sealed partial class RasterContext
     static byte ToByte(float v) => (byte)(Math.Max(0f, Math.Min(1f, v)) * 255f + 0.5f);
 
     /// <summary>覆盖率 → 裁剪蒙版 → 着色 → 混合 写入当前表面。</summary>
-    sealed partial class FillSink : CoverageSink
+    sealed unsafe partial class FillSink : CoverageSink
     {
         Bitmap _target = null!;
         Surface _surface = null!;
@@ -3065,6 +3066,11 @@ internal sealed partial class RasterContext
                 _surface.MarkContent(start - _ox, y - _oy, n, 1);
                 return;
             }
+            if (coverage >= 1f && _shader is ImageShader { CanShadeOver: true } image && _mode == BlendMode.SrcOver && !_clip.HasMaskAt(y))
+            {
+                RunImage(image, y, x, length);
+                return;
+            }
             if (coverage >= 1f && _fastPathEnabled && _shader is GradientShader grad && grad.CanShadeLinearOpaque
                 && _mode is BlendMode.Src or BlendMode.SrcOver && !_clip.HasMaskAt(y))
             {
@@ -3106,6 +3112,21 @@ internal sealed partial class RasterContext
             base.Run(y, x, length, coverage);
         }
 
+        /// <summary>图片的全覆盖段：直接合成到目标字节。独立成方法，不增大 <see cref="Run"/> 的栈帧。</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void RunImage(ImageShader image, int y, int x, int length)
+        {
+            var b = _clip.Bounds;
+            if (y < b.Y || y >= b.Bottom) return;
+            int start = Math.Max(x, b.X), end = Math.Min(x + length, b.Right);
+            if (end <= start) return;
+            int n = end - start;
+            Pixels += n;
+            RasterPixels += n;
+            image.ShadeOver(start, y, _target.GetRow(y - _oy).Slice((start - _ox) * 4, n * 4), _target.Format == PixelFormat.Bgra8888);
+            _surface.MarkContent(start - _ox, y - _oy, n, 1);
+        }
+
         /// <summary>
         /// 与 <see cref="Row"/> 相同，但覆盖率为 8 位（字形掩码）：先跳过两端的零字节，再经 <paramref name="lut"/> 转为浮点。
         /// 结果与先转换为浮点再调用 <see cref="Row"/> 逐字节一致。
@@ -3133,6 +3154,30 @@ internal sealed partial class RasterContext
             var src = coverage.Slice(start - x, n);
             for (int i = 0; i < n; i++) cov[i] = lut[src[i]];
             Blend(y, start, cov);
+        }
+
+        /// <summary>
+        /// 纯色 SrcOver 的整块 A8 掩码（字形）：裁剪、取行与内容标记每块只做一次；结果与逐行 <see cref="RowA8"/> 逐字节相同。
+        /// 有裁剪蒙版或不是纯色时返回 false。[y0, y1) 已在裁剪范围内。
+        /// </summary>
+        public bool TryBlitMask(byte[] coverage, int width, int left, int top, int y0, int y1)
+        {
+            if (!_isSolid || _mode != BlendMode.SrcOver || _clip.HasMaskIn(y0, y1)) return false;
+            var b = _clip.Bounds;
+            int start = Math.Max(left, b.X), end = Math.Min(left + width, b.Right);
+            if (end <= start) return true;
+            int n = end - start, h = y1 - y0;
+            Pixels += (long)n * h;
+            RasterPixels += (long)n * h;
+            _surface.MarkContent(start - _ox, y0 - _oy, n, h);
+            bool bgra = _target.Format == PixelFormat.Bgra8888;
+            int offset = (y0 - top) * width + (start - left), stride = _target.RowBytes, room = b.Right - start;
+            int length = (h - 1) * stride + room * 4;
+            fixed (byte* d = &System.Runtime.InteropServices.MemoryMarshal.GetReference(_target.GetRow(y0 - _oy)))
+                Kernels.SrcOverSolidMask(new Span<byte>(d + (start - _ox) * 4, length), stride, room, bgra, _solid,
+                    coverage.AsSpan(offset), width, n, h, s_coverageLut);
+            GC.KeepAlive(_target);
+            return true;
         }
 
         void Blend(int y, int start, Span<float> cov)

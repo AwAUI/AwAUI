@@ -286,6 +286,19 @@ internal sealed class MaskAtlas : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// 为已知会跨帧重复的大路径掩码分配专用页，只使用 <see cref="TryAllocateCachedLarge"/> 尚未占用的额度：不淘汰任何页，
+    /// 额度不足时返回 false（调用方改用单帧专用页）。静态大路径总量超过上限时，互相淘汰会让每帧都重建纹理，比不缓存更慢。
+    /// </summary>
+    public bool TryAllocateSpareLarge(int width, int height, out AtlasSlot slot)
+    {
+        slot = default;
+        if (width <= PageSize && height <= PageSize) return false;
+        int w = Align(width), h = Align(height);
+        if (_cachedLarge.Count >= MaxCachedLargePages || _cachedLargeBytes + (long)w * h * _bytesPerPixel > MaxCachedLargeTotalBytes) return false;
+        return TryAllocateCachedLarge(width, height, out slot);
+    }
+
     static int Align(int v) => (v + 63) & ~63;
 
     static int AlignTransient(int v)

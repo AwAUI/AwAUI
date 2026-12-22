@@ -338,3 +338,39 @@ internal struct NCCALCSIZE_PARAMS
     public RECT rgrc2;
     public IntPtr lppos;
 }
+
+/// <summary>DEVMODEW（wingdi.h，显示模式查询布局）：固定 220 字节，用于经 EnumDisplaySettingsW 读取显示器刷新率。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct DEVMODEW
+{
+    public fixed char dmDeviceName[32];
+    public ushort dmSpecVersion;
+    public ushort dmDriverVersion;
+    public ushort dmSize;
+    public ushort dmDriverExtra;
+    public uint dmFields;
+    public int dmPositionX;
+    public int dmPositionY;
+    public uint dmDisplayOrientation;
+    public uint dmDisplayFixedOutput;
+    public short dmColor;
+    public short dmDuplex;
+    public short dmYResolution;
+    public short dmTTOption;
+    public short dmCollate;
+    public fixed char dmFormName[32];
+    public ushort dmLogPixels;
+    public uint dmBitsPerPel;
+    public uint dmPelsWidth;
+    public uint dmPelsHeight;
+    public uint dmDisplayFlags;
+    public uint dmDisplayFrequency;
+    public uint dmICMMethod;
+    public uint dmICMIntent;
+    public uint dmMediaType;
+    public uint dmDitherType;
+    public uint dmReserved1;
+    public uint dmReserved2;
+    public uint dmPanningWidth;
+    public uint dmPanningHeight;
+}

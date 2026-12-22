@@ -37,6 +37,22 @@ public class PropertyManifestTests
             Assert.True(files.ContainsKey(Path.GetFileName(f)), $"多余的生成文件 {f}");
     }
 
+    /// <summary>
+    /// 每个属性一个方法：把所有分支写进同一个 switch 时，各分支的结构体临时变量合在一个栈帧里，
+    /// 每设置一个属性都要先清零数 KB（曾占整页重算样式的约 16%）。
+    /// </summary>
+    [Theory]
+    [InlineData(typeof(StyleBuilder), "Apply")]
+    [InlineData(typeof(StyleBuilder), "CopyFrom")]
+    [InlineData(typeof(ComputedStyle), "DiffGroups")]
+    public void Generated_dispatchers_keep_a_small_stack_frame(Type type, string method)
+    {
+        const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static
+            | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        var body = type.GetMethod(method, any)!.GetMethodBody()!;
+        Assert.InRange(body.LocalVariables.Count, 0, 4);
+    }
+
     [Fact]
     public void Generator_is_deterministic()
     {

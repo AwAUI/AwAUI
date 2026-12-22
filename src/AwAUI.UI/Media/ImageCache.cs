@@ -396,8 +396,11 @@ public sealed class ImageCache
         }
         var remaining = FrameDuration(anim, playback.FrameIndex) - (now - start);
         if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
-        playback.Timer = clock.Schedule(remaining, () => OnFrameTimer(entry));
+        playback.Timer = ScheduleFrameTimer(clock, remaining, entry);
     }
+
+    // 单独创建闭包，避免静态图片每次绘制经过 NotePainted 时也分配捕获对象
+    IDisposable ScheduleFrameTimer(UIClock clock, TimeSpan delay, ImageEntry entry) => clock.Schedule(delay, () => OnFrameTimer(entry));
 
     /// <summary>帧时长（≤ 10 ms 按 100 ms）。</summary>
     public static TimeSpan FrameDuration(AnimatedImage animation, int index)
@@ -447,7 +450,7 @@ public sealed class ImageCache
             {
                 var remaining = FrameDuration(anim, index) - (now - start);
                 if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
-                playback.Timer = clock.Schedule(remaining, () => OnFrameTimer(entry));
+                playback.Timer = ScheduleFrameTimer(clock, remaining, entry);
             }
             return;
         }

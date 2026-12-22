@@ -102,11 +102,14 @@ public sealed class State<T> : ReactiveCell
         var rt = ReactiveRuntime.Current;
         if (d is not null && !ReferenceEquals(d, rt.VerifiedDispatcher) && !d.CheckAccess())
         {
-            d.Post(() => SetCore(updater(Peek())));
+            PostUpdate(d, updater);
             return;
         }
         SetCore(updater(Peek()));
     }
+
+    // 单独创建闭包，避免 UI 线程上的每次 Update 也分配捕获对象
+    void PostUpdate(IDispatcher dispatcher, Func<T, T> updater) => dispatcher.Post(() => SetCore(updater(Peek())));
 
     void EnsureInitialized()
     {

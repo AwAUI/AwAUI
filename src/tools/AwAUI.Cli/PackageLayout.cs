@@ -469,7 +469,8 @@ internal static class MacAppBundleBuilder
             string dmg = Path.Combine(context.OutputDirectory, app.FileSystemName + "-" + app.Version + ".dmg");
             int? created = context.RunTool("hdiutil", "需要 macOS", invocation =>
             {
-                invocation.Arguments.AddRange(new[] { "create", "-volname", app.DisplayName, "-srcfolder", bundle, "-ov", "-format", "UDZO", dmg });
+                // ULMO（LZMA）比 UDZO（zlib）小约三成；需要 macOS 10.15，低于 .NET 支持的最低系统版本
+                invocation.Arguments.AddRange(new[] { "create", "-volname", app.DisplayName, "-srcfolder", bundle, "-ov", "-format", "ULMO", dmg });
             });
             if (created == CliApplication.ExitFailure) return CliApplication.ExitFailure;
             if (created == CliApplication.ExitSuccess) context.Info("已生成 " + dmg);

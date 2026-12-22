@@ -437,43 +437,23 @@ internal sealed class MacDispatcher : IDispatcher
 {
     readonly IntPtr _target;
     readonly int _mainThreadId;
-    readonly Queue<Action> _queue = new();
-    bool _scheduled;
+    readonly MacDispatchQueue _queue;
 
     public MacDispatcher(IntPtr target)
     {
         _target = target;
         _mainThreadId = SendByte(Class("NSThread"), Sel("isMainThread")) != 0 ? Environment.CurrentManagedThreadId : -1;
+        _queue = new MacDispatchQueue(RequestDrain);
     }
 
     public bool CheckAccess() => _mainThreadId >= 0
         ? Environment.CurrentManagedThreadId == _mainThreadId
         : SendByte(Class("NSThread"), Sel("isMainThread")) != 0;
 
-    public void Post(Action action)
-    {
-        bool schedule;
-        lock (_queue)
-        {
-            _queue.Enqueue(action);
-            schedule = !_scheduled;
-            _scheduled = true;
-        }
-        if (schedule)
-            Send(_target, Sel("performSelectorOnMainThread:withObject:waitUntilDone:"), Sel("awDrain:"), IntPtr.Zero, 0);
-    }
+    public void Post(Action action) => _queue.Post(action);
 
-    public void Drain()
-    {
-        while (true)
-        {
-            Action a;
-            lock (_queue)
-            {
-                if (_queue.Count == 0) { _scheduled = false; return; }
-                a = _queue.Dequeue();
-            }
-            a();
-        }
-    }
+    public void Drain() => _queue.Drain();
+
+    void RequestDrain() =>
+        Send(_target, Sel("performSelectorOnMainThread:withObject:waitUntilDone:"), Sel("awDrain:"), IntPtr.Zero, 0);
 }

@@ -41,7 +41,9 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
     Func<PlatformBackend>? _independentPlatformFactory;
     bool _explicitPlatform;
     bool _ownsPlatform;
-    SingleInstanceOptions? _singleInstance;
+    // 实现只在 UseSingleInstance() 里构造，其余代码只经接口调用：没有启用单实例的应用里不存在任何实现，
+    // NativeAOT 才能裁掉 SingleInstanceGuard 以及它依赖的套接字与命名管道
+    ISingleInstanceSession? _singleInstance;
 
     AwAppBuilder()
     {
@@ -146,7 +148,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
     public AwAppBuilder UseSingleInstance(string? appId = null, Action<SingleInstanceActivation>? onSecondaryInstance = null, bool activateMainWindow = true)
     {
         ThrowIfDisposed();
-        _singleInstance = new SingleInstanceOptions(appId, onSecondaryInstance, activateMainWindow);
+        _singleInstance = new SingleInstanceSession(appId, onSecondaryInstance, activateMainWindow);
         return this;
     }
 
@@ -220,19 +222,13 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
         if (application is null) throw new ArgumentNullException(nameof(application));
 
         var arguments = ResolveArguments(args);
-        SingleInstanceGuard? guard = null;
-        SingleInstanceForwarder? forwarder = null;
-        if (_singleInstance is { } singleInstance)
+        var singleInstance = _singleInstance;
+        // 先于窗口与渲染器创建判定：副实例只转发参数，不初始化任何 UI
+        if (singleInstance is not null && !singleInstance.TryEnter(arguments))
         {
-            // 先于窗口与渲染器创建判定：副实例只转发参数，不初始化任何 UI
-            forwarder = new SingleInstanceForwarder(singleInstance);
-            guard = SingleInstanceGuard.TryAcquire(singleInstance.AppId ?? DesktopServices.AppId, arguments, forwarder.Receive);
-            if (!guard.IsPrimaryInstance)
-            {
-                guard.Dispose();
-                Dispose();
-                return 0;
-            }
+            singleInstance.Dispose();
+            Dispose();
+            return 0;
         }
 
         var platform = EnsurePlatform();
@@ -257,14 +253,14 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
 
             application.Initialize();
             application.OnFrameworkInitializationCompleted();
-            forwarder?.Attach(platform.Dispatcher, activation, () => lifetime.MainWindow);
+            singleInstance?.Attach(platform.Dispatcher, activation, () => lifetime.MainWindow);
             var exitCode = lifetime.Start();
             application.OnExit(exitCode);
             return exitCode;
         }
         finally
         {
-            guard?.Dispose();
+            singleInstance?.Dispose();
             Application.ClearCurrent(application);
             Dispose();
         }
@@ -282,23 +278,37 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
         return all.Length > 1 ? all[1..] : Array.Empty<string>();
     }
 
-    sealed record SingleInstanceOptions(string? AppId, Action<SingleInstanceActivation>? Callback, bool ActivateMainWindow);
+    /// <summary>单实例会话的裁剪接缝（见 <see cref="_singleInstance"/>）。</summary>
+    interface ISingleInstanceSession : IDisposable
+    {
+        /// <summary>成为主实例时返回 true；已有主实例时把参数转发给它并返回 false。</summary>
+        bool TryEnter(string[] arguments);
+
+        /// <summary>UI 已就绪：此后在 UI 线程上投递转发，并补投此前排队的。</summary>
+        void Attach(IDispatcher dispatcher, DesktopAppActivationService? activation, Func<Window?> mainWindow);
+    }
 
     /// <summary>
     /// 把 IPC 线程上收到的副实例转发切回 UI 线程；UI 就绪前收到的转发先排队，避免在启动窗口期丢失。
     /// </summary>
-    sealed class SingleInstanceForwarder
+    sealed class SingleInstanceSession(string? appId, Action<SingleInstanceActivation>? callback, bool activateMainWindow) : ISingleInstanceSession
     {
-        readonly SingleInstanceOptions _options;
         readonly object _gate = new();
         readonly List<SingleInstanceActivation> _pending = new();
+        SingleInstanceGuard? _guard;
         IDispatcher? _dispatcher;
         DesktopAppActivationService? _activation;
         Func<Window?>? _mainWindow;
 
-        public SingleInstanceForwarder(SingleInstanceOptions options) => _options = options;
+        public bool TryEnter(string[] arguments)
+        {
+            _guard = SingleInstanceGuard.TryAcquire(appId ?? DesktopServices.AppId, arguments, Receive);
+            return _guard.IsPrimaryInstance;
+        }
 
-        public void Receive(SingleInstanceActivation activation)
+        public void Dispose() => _guard?.Dispose();
+
+        void Receive(SingleInstanceActivation activation)
         {
             IDispatcher? dispatcher;
             lock (_gate)
@@ -331,8 +341,8 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
         void Deliver(SingleInstanceActivation activation)
         {
             _activation?.NotifyCommandLine(activation.Arguments);
-            _options.Callback?.Invoke(activation);
-            if (_options.ActivateMainWindow) _mainWindow?.Invoke()?.BringToFront();
+            callback?.Invoke(activation);
+            if (activateMainWindow) _mainWindow?.Invoke()?.BringToFront();
         }
     }
 

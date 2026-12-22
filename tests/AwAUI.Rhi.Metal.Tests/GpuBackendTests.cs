@@ -151,6 +151,36 @@ public class GpuBackendTests
     }
 
     [MetalFact]
+    public void Retained_oversized_masks_draw_the_same_pixels_and_upload_once()
+    {
+        static DisplayList Chart(float peak) => Scene(dc =>
+        {
+            Point[] knots = [new(0, 300), new(400, peak), new(800, 260), new(1290, 40)];
+            dc.DrawSmoothCurve(knots, Color.Black, new Stroke(3), 380, new Color(0.2f, 0.4f, 0.9f, 0.4f));
+            dc.FillPath(new PathBuilder().MoveTo(5, 390).LineTo(700, peak + 90).LineTo(1295, 390).Close().ToPath(), new Color(0.9f, 0.3f, 0.1f, 0.5f));
+        });
+        lock (MetalTestSupport.Lock)
+        {
+            using var backend = new GpuRenderBackend(MetalTestSupport.Backend.Device, ownsDevice: false);
+            using var target = (GpuRenderTarget)backend.CreateOffscreenTarget(new PixelSize(1300, 400), 1);
+            byte[] Frame(float peak)
+            {
+                target.Render(Chart(peak), new RenderOptions(Color.White));
+                target.WaitForGpu();
+                using var image = Read(target);
+                return image.ToRgbaUnpremultiplied();
+            }
+            var first = Frame(50);
+            for (int i = 0; i < 4; i++) Assert.True(first.AsSpan().SequenceEqual(Frame(50)));
+            Assert.Equal(0, target.LastFrameStats!.PathMasksRasterized);
+            Assert.True(target.LastFrameStats.UploadBytes < 64 << 10, $"{target.LastFrameStats.UploadBytes} bytes uploaded");
+            // 内容变化后不能再用旧掩码；变回来后结果与第一帧相同
+            Assert.False(first.AsSpan().SequenceEqual(Frame(120)));
+            Assert.True(first.AsSpan().SequenceEqual(Frame(50)));
+        }
+    }
+
+    [MetalFact]
     public void Tiny_atlas_evicts_pages_between_frames_without_corrupting_output()
     {
         var a = Scene(TextScenes.Sizes);

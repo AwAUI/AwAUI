@@ -36,10 +36,10 @@
                                     Value="false"
                                     Trim="true"
                                     Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.UI.HotReload.Enabled')))" />
-    <RuntimeHostConfigurationOption Include="AwAUI.UI.DesignMode.Enabled"
+    <RuntimeHostConfigurationOption Include="AwAUI.UI.DesignMode"
                                     Value="false"
                                     Trim="true"
-                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.UI.DesignMode.Enabled')))" />
+                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.UI.DesignMode')))" />
     <RuntimeHostConfigurationOption Include="AwAUI.Render.AllowForcedSimdTier"
                                     Value="false"
                                     Trim="true"
@@ -48,5 +48,10 @@
                                     Value="false"
                                     Trim="true"
                                     Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Rhi.Metal.RuntimeShaderCompilation.Enabled')))" />
+    <!-- macOS backend errors go straight to stderr instead of Console.Error (Console.SetError does not see them), so System.Console can be trimmed. -->
+    <RuntimeHostConfigurationOption Include="AwAUI.MacOS.ConsoleError.Enabled"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.MacOS.ConsoleError.Enabled')))" />
   </ItemGroup>
 </Project>

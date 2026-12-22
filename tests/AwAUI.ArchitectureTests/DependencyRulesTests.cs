@@ -1,4 +1,6 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Xml.Linq;
 
 namespace AwAUI.ArchitectureTests;
 
@@ -239,6 +241,40 @@ public class DependencyRulesTests
         }
         Assert.True(violations.Count == 0,
             "Core libraries and non-sample tests must not reference samples/: " + string.Join(", ", violations));
+    }
+
+    /// <summary>MSBuild 里写错的裁剪开关名不会报错，只会静默失效：每个名字都必须对应代码里的一个特性开关。</summary>
+    [Fact]
+    public void Msbuild_trimming_switches_exist_in_code()
+    {
+        const BindingFlags anyStatic = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        var declared = Allowed.Keys
+            .SelectMany(name => Assembly.Load(name).GetTypes())
+            .SelectMany(t => t.GetProperties(anyStatic))
+            .Select(p => p.GetCustomAttribute<FeatureSwitchDefinitionAttribute>()?.SwitchName)
+            .OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
+
+        var root = FindRepoRoot();
+        int used = 0;
+        var violations = new List<string>();
+        foreach (string area in new[] { "src", "samples", "templates" })
+        foreach (string pattern in new[] { "*.props", "*.targets", "*.csproj" })
+        foreach (string file in Directory.EnumerateFiles(Path.Combine(root, area), pattern, SearchOption.AllDirectories))
+        {
+            string rel = Path.GetRelativePath(root, file).Replace('\\', '/');
+            if (rel.Contains("/obj/", StringComparison.Ordinal) || rel.Contains("/bin/", StringComparison.Ordinal)) continue;
+            foreach (var option in XDocument.Load(file).Descendants().Where(e => e.Name.LocalName == "RuntimeHostConfigurationOption"))
+            {
+                string name = (string?)option.Attribute("Include") ?? "";
+                if (!name.StartsWith("AwAUI.", StringComparison.Ordinal)) continue;
+                used++;
+                if (!declared.Contains(name)) violations.Add($"{rel}: {name}");
+            }
+        }
+        Assert.True(used > 0, "No AwAUI trimming switches found; the scan is broken.");
+        Assert.True(violations.Count == 0,
+            "RuntimeHostConfigurationOption names without a matching [FeatureSwitchDefinition]: " + string.Join(", ", violations));
     }
 
     static string FindRepoRoot()

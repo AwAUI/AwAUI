@@ -1,3 +1,4 @@
+using AwAUI.Css;
 using AwAUI.Css.Values;
 using AwAUI.Graphics;
 
@@ -46,6 +47,53 @@ public class ContainerQueryTests
         h.Frame();
         Assert.Equal(10, h.Box("body").Height);
         Assert.Equal(CssFlexDirection.Column, h.El("body").ComputedStyle!.FlexDirection);
+    }
+
+    const string ResizeCss = ".card { container-type: inline-size } .title { height: 10px; color: #000000 } .vw { width: 50vw }"
+        + "@container (min-width: 300px) { .title { color: #ff0000; height: 20px } }";
+
+    static PipelineHarness ResizeTree(string css = ResizeCss) => new(new Div
+    {
+        Children =
+        [
+            new Div { Id = "card", Class = "card", Children = [new Div { Id = "title", Class = "title" }] },
+            new Div { Id = "vw", Class = "vw" },
+            new Div { Children = [.. Enumerable.Range(0, 60).Select(i => (Node)new Div { Id = "p" + i, Class = "plain" })] },
+        ],
+    }, css, width: 400);
+
+    [Fact]
+    public void Resize_with_container_rules_only_restyles_dependent_elements()
+    {
+        var h = ResizeTree();
+        foreach (var (width, wide) in new[] { (380, true), (250, false), (240, false), (320, true) })
+        {
+            h.Pipeline.SetViewport(new Size(width, 300), 1);
+            h.Frame();
+            Assert.InRange(h.Pipeline.LastTimings.StyledElements, 1, 10);   // 共 60 多个元素，其余与视口、容器无关
+            Assert.Equal(wide ? C("#ff0000") : C("#000000"), ColorOf(h.El("title")));
+            Assert.Equal(wide ? 20 : 10, h.Box("title").Height);
+            Assert.Equal(width / 2f, h.Box("vw").Width);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Rule_replacement_and_resize_in_one_frame_still_apply_container_rules(bool resizeFirst)
+    {
+        const string changed = ".title { height: 10px; color: #000000 } @container (min-width: 200px) { .title { color: #00ff00; height: 30px } }";
+        var h = ResizeTree(".card { container-type: inline-size }");
+        var sheet = h.Pipeline.AddStyleSheet(".title { height: 10px; color: #000000 } @container (min-width: 300px) { .title { color: #ff0000; height: 20px } }");
+        h.Frame();
+        Assert.Equal(20, h.Box("title").Height);
+
+        if (resizeFirst) h.Pipeline.SetViewport(new Size(250, 300), 1);
+        h.Pipeline.ReplaceStyleSheet(sheet, StyleSheet.Parse(changed));
+        if (!resizeFirst) h.Pipeline.SetViewport(new Size(250, 300), 1);
+        h.Frame();
+        Assert.Equal(C("#00ff00"), ColorOf(h.El("title")));
+        Assert.Equal(30, h.Box("title").Height);
     }
 
     [Fact]

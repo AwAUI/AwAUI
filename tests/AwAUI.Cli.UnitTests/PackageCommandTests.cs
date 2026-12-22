@@ -593,6 +593,7 @@ public class PackageCommandTests
         PackageToolInvocation hdiutil = run.Runner.Invocations[1];
         Assert.EndsWith("hdiutil", hdiutil.FileName);
         Assert.Equal("create", hdiutil.Arguments[0]);
+        Assert.Equal("ULMO", hdiutil.Arguments[hdiutil.Arguments.IndexOf("-format") + 1]);
         Assert.EndsWith("Demo App-2.1.0.dmg", hdiutil.Arguments[^1]);
     }
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Commands;
 
@@ -346,9 +347,15 @@ internal sealed class ImageLevel
 /// <summary>
 /// 位图采样着色器（软件后端），语义见 <see cref="ImagePlan"/>。每个像素由绝对设备坐标直接求纹素坐标，所以与行起点、裁剪区无关。
 /// 颜色乘以不透明度。
+/// <para>
+/// 缩放 + 平移下的双线性采样按行处理：列下标与小数部分每次绘制只算一次；水平插值只与（源行，设备列）有关，
+/// 结果按源行保留两行，放大时相邻设备行直接复用。逐元素的浮点运算与 <see cref="ShadeGeneral"/> 完全相同，输出逐位一致。
+/// </para>
 /// </summary>
 internal sealed unsafe class ImageShader : Shader
 {
+    const float ToFloat = 1 / 255f;
+
     Bitmap? _bitmap;
     ImageLevel? _level;
     Matrix3x2 _map;
@@ -356,12 +363,23 @@ internal sealed unsafe class ImageShader : Shader
     bool _nearest;
     float _opacity;
 
+    bool _rows;                 // 可以按行处理（轴对齐、双线性、有硬件 SIMD）
+    bool _copy;                 // 纹素与设备像素一一对应且不透明度为 1：直接合成源行
+    int _shiftX, _shiftY;       // _copy：设备像素 + 偏移 = 纹素
+    int _left, _width;          // 列表覆盖的设备列
+    int _pair0, _pair1;         // 其中左右纹素相邻（没有被钳制）的连续区间：一次读两个纹素
+    int[] _column = Array.Empty<int>();
+    float[] _fraction = Array.Empty<float>();
+    Vector4[] _rowA = Array.Empty<Vector4>(), _rowB = Array.Empty<Vector4>();
+    int _rowAY, _rowBY;
+
     public ImageShader() { }
 
     public ImageShader(in ImagePlan plan, Bitmap bitmap, ImageLevel? level, float opacity) =>
-        Reset(in plan, bitmap, level, opacity);
+        Reset(in plan, bitmap, level, opacity, default);
 
-    public void Reset(in ImagePlan plan, Bitmap bitmap, ImageLevel? level, float opacity)
+    /// <param name="area">轴对齐绘制的设备范围（已与裁剪求交）；其他变换传空矩形。</param>
+    public void Reset(in ImagePlan plan, Bitmap bitmap, ImageLevel? level, float opacity, PixelRect area)
     {
         _bitmap = level is null ? bitmap : null;
         _level = level;
@@ -370,6 +388,10 @@ internal sealed unsafe class ImageShader : Shader
         _x0 = r.X; _y0 = r.Y; _x1 = r.Right - 1; _y1 = r.Bottom - 1;
         _nearest = plan.Sampling == ImageSampling.Nearest;
         _opacity = opacity;
+        // 强制标量档时走逐像素实现：档位一致性测试因此直接对照两种算法
+        _rows = !_nearest && Vector128.IsHardwareAccelerated && Kernels.Active != SimdTier.Scalar && !area.IsEmpty && _map.M12 == 0 && _map.M21 == 0;
+        _copy = false;
+        if (_rows) PrepareColumns(area);
     }
 
     public void Clear()
@@ -378,26 +400,214 @@ internal sealed unsafe class ImageShader : Shader
         _level = null;
     }
 
+    /// <summary>可以用 <see cref="ShadeOver"/> 直接合成到目标行。</summary>
+    public bool CanShadeOver => _rows;
+
+    void PrepareColumns(PixelRect area)
+    {
+        int n = area.Width;
+        _left = area.X; _width = n;
+        _rowAY = _rowBY = int.MinValue;
+        const float limit = 1 << 20;   // 坐标 + 0.5 在此范围内精确
+        if (_map.M11 == 1f && _map.M22 == 1f && _opacity == 1f
+            && MathF.Abs(_map.M31) < limit && MathF.Abs(_map.M32) < limit && MathF.Abs(area.X) < limit && MathF.Abs(area.Right) < limit
+            && MathF.Floor(_map.M31) == _map.M31 && MathF.Floor(_map.M32) == _map.M32)
+        {
+            _shiftX = (int)_map.M31; _shiftY = (int)_map.M32;
+            if (area.X + _shiftX >= _x0 && area.Right - 1 + _shiftX <= _x1) { _copy = true; return; }
+        }
+        if (_column.Length < n) { _column = new int[Math.Max(n, 256)]; _fraction = new float[_column.Length]; _rowA = new Vector4[_column.Length]; _rowB = new Vector4[_column.Length]; }
+        int pair0 = n, pair1 = 0;
+        for (int i = 0; i < n; i++)
+        {
+            float fu = (area.X + i + 0.5f) * _map.M11 + _map.M31 - 0.5f;
+            float iu = MathF.Floor(fu), tu = fu - iu;
+            if (!(tu >= 0 && tu <= 1)) tu = 0;
+            int xa = ClampIndex(iu, _x0, _x1), xb = ClampIndex(iu + 1, _x0, _x1);
+            _column[i] = xa; _fraction[i] = tu;
+            if (xb != xa) { if (i < pair0) pair0 = i; pair1 = i + 1; }
+        }
+        _pair0 = Math.Min(pair0, pair1); _pair1 = pair1;
+    }
+
+    byte* Source(byte* levelPtr, out int rowBytes, out bool bgra)
+    {
+        if (_level is not null) { rowBytes = _level.Width * 4; bgra = false; return levelPtr; }
+        rowBytes = _bitmap!.RowBytes; bgra = _bitmap.Format == PixelFormat.Bgra8888;
+        return (byte*)_bitmap.Address;
+    }
+
     public override void Shade(int x, int y, Span<Vector4> destination)
     {
-        const float k = 1 / 255f;
-        byte* basePtr;
-        int rowBytes;
-        bool bgra;
+        if (!_rows || _copy || x < _left || x + destination.Length > _left + _width) { ShadeGeneral(x, y, destination); return; }
         fixed (byte* levelPtr = _level?.Pixels)
+        fixed (Vector4* d = destination)
         {
-            if (_level is not null)
+            byte* basePtr = Source(levelPtr, out int rowBytes, out bool bgra);
+            float tv = PrepareRows(basePtr, rowBytes, y);
+            fixed (Vector4* pa = _rowA, pb = _rowB)
             {
-                basePtr = levelPtr;
-                rowBytes = _level.Width * 4;
-                bgra = false;
+                Vector4* a = pa + (x - _left), b = pb + (x - _left);
+                var scale = Vector128.Create(ToFloat * _opacity);
+                var t = Vector128.Create(tv);
+                for (int i = 0; i < destination.Length; i++)
+                {
+                    var c = a[i].AsVector128();
+                    if (tv != 0) c += (b[i].AsVector128() - c) * t;
+                    c *= scale;
+                    if (bgra) c = Vector128.Shuffle(c, Vector128.Create(2, 1, 0, 3));
+                    d[i] = c.AsVector4();
+                }
+            }
+        }
+        GC.KeepAlive(_bitmap);
+    }
+
+    /// <summary>
+    /// 覆盖率 1 的 SrcOver，直接写目标字节：与 <see cref="Shade"/> 后再经 <see cref="Blender.BlendRow"/> 逐字节相同。
+    /// 只在 <see cref="CanShadeOver"/> 时调用。
+    /// </summary>
+    public void ShadeOver(int x, int y, Span<byte> destination, bool dstBgra)
+    {
+        int n = destination.Length / 4;
+        fixed (byte* levelPtr = _level?.Pixels)
+        fixed (byte* d = destination)
+        {
+            byte* basePtr = Source(levelPtr, out int rowBytes, out bool bgra);
+            bool swap = bgra != dstBgra;
+            if (_copy)
+            {
+                int sy = Math.Clamp(y + _shiftY, _y0, _y1);
+                CopyOver((uint*)(basePtr + (long)sy * rowBytes) + (x + _shiftX), (uint*)d, n, swap);
             }
             else
             {
-                basePtr = (byte*)_bitmap!.Address;
-                rowBytes = _bitmap.RowBytes;
-                bgra = _bitmap.Format == PixelFormat.Bgra8888;
+                float tv = PrepareRows(basePtr, rowBytes, y);
+                fixed (Vector4* pa = _rowA, pb = _rowB) Combine(pa + (x - _left), pb + (x - _left), tv, ToFloat * _opacity, (uint*)d, n, swap);
             }
+        }
+        GC.KeepAlive(_bitmap);
+    }
+
+    /// <summary>取设备行 y 的上下两个源行（水平插值后）到 _rowA / _rowB，返回垂直小数部分；为 0 时只准备 _rowA。</summary>
+    float PrepareRows(byte* basePtr, int rowBytes, int y)
+    {
+        float fv = (y + 0.5f) * _map.M22 + _map.M32 - 0.5f;
+        float iv = MathF.Floor(fv), tv = fv - iv;
+        if (!(tv >= 0 && tv <= 1)) tv = 0;
+        int ya = ClampIndex(iv, _y0, _y1), yb = ClampIndex(iv + 1, _y0, _y1);
+        if (_rowAY != ya && (_rowBY == ya || _rowAY == yb))
+        {
+            (_rowA, _rowB) = (_rowB, _rowA);
+            (_rowAY, _rowBY) = (_rowBY, _rowAY);
+        }
+        if (_rowAY != ya) { InterpolateRow(basePtr + (long)ya * rowBytes, _rowA); _rowAY = ya; }
+        if (yb == ya) return 0;   // 两行相同：插值结果就是这一行
+        if (tv != 0 && _rowBY != yb) { InterpolateRow(basePtr + (long)yb * rowBytes, _rowB); _rowBY = yb; }
+        return tv;
+    }
+
+    void InterpolateRow(byte* row, Vector4[] result)
+    {
+        fixed (int* column = _column)
+        fixed (float* fraction = _fraction)
+        fixed (Vector4* pr = result)
+        {
+            float* r = (float*)pr;
+            int i = 0;
+            for (; i < _pair0; i++) Load(row + column[i] * 4).Store(r + i * 4);
+            int end = _pair1, width = _width;
+            for (; i < end; i++)
+            {
+                var two = LoadPair(row + column[i] * 4);
+                var c0 = Vector128.ConvertToSingle(Vector128.WidenLower(two).AsInt32());
+                var c1 = Vector128.ConvertToSingle(Vector128.WidenUpper(two).AsInt32());
+                (c0 + (c1 - c0) * Vector128.Create(fraction[i])).Store(r + i * 4);
+            }
+            for (; i < width; i++) Load(row + column[i] * 4).Store(r + i * 4);
+        }
+    }
+
+    // 按浮点标量加载（ldr s / ldr d、movss / movsd）：整个寄存器一次写入。CreateScalarUnsafe(整数) 在 arm64 上生成 ins，
+    // 会依赖寄存器原来的内容，把循环的相邻迭代串行化（实测慢约 4 倍）。
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector128<float> Load(byte* p) =>
+        Vector128.ConvertToSingle(Vector128.WidenLower(Vector128.WidenLower(Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<float>(p)).AsByte())).AsInt32());
+
+    /// <summary>相邻两个纹素的 8 个通道（16 位）。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector128<ushort> LoadPair(byte* p) =>
+        Vector128.WidenLower(Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<double>(p)).AsByte());
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector128<uint> ToByte(Vector128<float> v)
+    {
+        v = v * Vector128.Create(255f) + Vector128.Create(0.5f);
+        return Vector128.ConvertToInt32(Vector128.Min(Vector128.Max(v, Vector128<float>.Zero), Vector128.Create(255f))).AsUInt32();
+    }
+
+    static readonly Vector128<byte> SwapRedBlue = Vector128.Create((byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+
+    static void Combine(Vector4* a, Vector4* b, float tv, float scale, uint* d, int n, bool swap)
+    {
+        var t = Vector128.Create(tv); var s = Vector128.Create(scale); var order = SwapRedBlue;
+        int i = 0;
+        for (; i <= n - 4; i += 4)
+        {
+            var q0 = a[i].AsVector128(); var q1 = a[i + 1].AsVector128(); var q2 = a[i + 2].AsVector128(); var q3 = a[i + 3].AsVector128();
+            if (tv != 0)
+            {
+                q0 += (b[i].AsVector128() - q0) * t; q1 += (b[i + 1].AsVector128() - q1) * t;
+                q2 += (b[i + 2].AsVector128() - q2) * t; q3 += (b[i + 3].AsVector128() - q3) * t;
+            }
+            q0 *= s; q1 *= s; q2 *= s; q3 *= s;
+            if (Vector128.Min(Vector128.Min(q0, q1), Vector128.Min(q2, q3)).GetElement(3) >= 1f)
+            {
+                var packed = Vector128.Narrow(Vector128.Narrow(ToByte(q0), ToByte(q1)), Vector128.Narrow(ToByte(q2), ToByte(q3)));
+                (swap ? Vector128.Shuffle(packed, order) : packed).Store((byte*)(d + i));
+                continue;
+            }
+            OverPixel(q0, d + i, swap); OverPixel(q1, d + i + 1, swap); OverPixel(q2, d + i + 2, swap); OverPixel(q3, d + i + 3, swap);
+        }
+        for (; i < n; i++)
+        {
+            var q = a[i].AsVector128();
+            if (tv != 0) q += (b[i].AsVector128() - q) * t;
+            OverPixel(q * s, d + i, swap);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void OverPixel(Vector128<float> source, uint* d, bool swap)
+    {
+        if (swap) source = Vector128.Shuffle(source, Vector128.Create(2, 1, 0, 3));
+        var r = ToByte(source + Load((byte*)d) * Vector128.Create(ToFloat * (1 - source.GetElement(3))));
+        var narrow = Vector128.Narrow(r, r);
+        *d = Vector128.Narrow(narrow, narrow).AsUInt32().ToScalar();
+    }
+
+    static void CopyOver(uint* s, uint* d, int n, bool swap)
+    {
+        var alpha = Vector128.Create(0xFF000000u); var order = SwapRedBlue; var k = Vector128.Create(ToFloat);
+        int i = 0;
+        for (; i <= n - 4; i += 4)
+        {
+            var v = Vector128.Load(s + i);
+            if ((v & alpha) == alpha) { (swap ? Vector128.Shuffle(v.AsByte(), order).AsUInt32() : v).Store(d + i); continue; }
+            if (v == Vector128<uint>.Zero) continue;
+            for (int j = i; j < i + 4; j++) OverPixel(Load((byte*)(s + j)) * k, d + j, swap);
+        }
+        for (; i < n; i++) OverPixel(Load((byte*)(s + i)) * k, d + i, swap);
+    }
+
+    /// <summary>逐像素的通用实现（任意仿射变换、最近邻）；按行的实现以它为准。</summary>
+    void ShadeGeneral(int x, int y, Span<Vector4> destination)
+    {
+        const float k = 1 / 255f;
+        fixed (byte* levelPtr = _level?.Pixels)
+        {
+            byte* basePtr = Source(levelPtr, out int rowBytes, out bool bgra);
+            bool pairs = Vector128.IsHardwareAccelerated && Kernels.Active != SimdTier.Scalar;
             float py = y + 0.5f;
             float bu = py * _map.M21 + _map.M31, bv = py * _map.M22 + _map.M32;
             for (int i = 0; i < destination.Length; i++)
@@ -418,13 +628,28 @@ internal sealed unsafe class ImageShader : Shader
                     if (!(tv >= 0 && tv <= 1)) tv = 0;
                     int xa = ClampIndex(iu, _x0, _x1), xb = ClampIndex(iu + 1, _x0, _x1);
                     int ya = ClampIndex(iv, _y0, _y1), yb = ClampIndex(iv + 1, _y0, _y1);
-                    var c00 = Texel(basePtr, rowBytes, xa, ya);
-                    var c10 = Texel(basePtr, rowBytes, xb, ya);
-                    var c01 = Texel(basePtr, rowBytes, xa, yb);
-                    var c11 = Texel(basePtr, rowBytes, xb, yb);
-                    var top = c00 + (c10 - c00) * tu;
-                    var bottom = c01 + (c11 - c01) * tu;
-                    c = top + (bottom - top) * tv;
+                    if (pairs && xb == xa + 1)
+                    {
+                        // 左右纹素相邻：每行一次读 8 字节再展开，运算与逐个读取相同
+                        var r0 = LoadPair(basePtr + (long)ya * rowBytes + xa * 4);
+                        var r1 = LoadPair(basePtr + (long)yb * rowBytes + xa * 4);
+                        var t = Vector128.Create(tu);
+                        var a = Vector128.ConvertToSingle(Vector128.WidenLower(r0).AsInt32());
+                        a += (Vector128.ConvertToSingle(Vector128.WidenUpper(r0).AsInt32()) - a) * t;
+                        var b = Vector128.ConvertToSingle(Vector128.WidenLower(r1).AsInt32());
+                        b += (Vector128.ConvertToSingle(Vector128.WidenUpper(r1).AsInt32()) - b) * t;
+                        c = (a + (b - a) * Vector128.Create(tv)).AsVector4();
+                    }
+                    else
+                    {
+                        var c00 = Texel(basePtr, rowBytes, xa, ya);
+                        var c10 = Texel(basePtr, rowBytes, xb, ya);
+                        var c01 = Texel(basePtr, rowBytes, xa, yb);
+                        var c11 = Texel(basePtr, rowBytes, xb, yb);
+                        var top = c00 + (c10 - c00) * tu;
+                        var bottom = c01 + (c11 - c01) * tu;
+                        c = top + (bottom - top) * tv;
+                    }
                 }
                 c *= k * _opacity;
                 destination[i] = bgra ? new Vector4(c.Z, c.Y, c.X, c.W) : c;

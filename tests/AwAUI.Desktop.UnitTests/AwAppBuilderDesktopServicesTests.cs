@@ -67,4 +67,43 @@ public class AwAppBuilderDesktopServicesTests
         using var next = SingleInstanceGuard.TryAcquire(appId);
         Assert.True(next.IsPrimaryInstance);
     }
+
+    /// <summary>初始化期间就有第二个实例启动：此时转发还不能投递到 UI 线程，必须排队。</summary>
+    sealed class SecondLaunchApplication(string appId) : Application
+    {
+        public override void OnFrameworkInitializationCompleted()
+        {
+            ((DesktopApplicationLifetime)Lifetime!).ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            using var secondary = SingleInstanceGuard.TryAcquire(appId, ["--before-ready"]);
+        }
+    }
+
+    [Fact]
+    public void Primary_instance_delivers_forwarded_arguments_on_the_ui_thread()
+    {
+        string appId = "awaui.tests.builder." + Guid.NewGuid().ToString("N");
+        int uiThreadId = Environment.CurrentManagedThreadId;
+        var platform = new HeadlessPlatform();
+        var app = new SecondLaunchApplication(appId);
+        var received = new List<string>();
+        bool onUiThread = true;
+        void Exit(int code) => ((DesktopApplicationLifetime)app.Lifetime!).Shutdown(code);
+
+        using var builder = AwAppBuilder.Create().UsePlatform(platform).UseSingleInstance(appId, activation =>
+        {
+            onUiThread &= Environment.CurrentManagedThreadId == uiThreadId;
+            received.AddRange(activation.Arguments);
+            if (received.Count == 1)
+            {
+                using var secondary = SingleInstanceGuard.TryAcquire(appId, ["--while-running"]);
+            }
+            else Exit(0);
+        });
+        // 转发丢失时以非零退出码结束消息循环，而不是一直等待
+        using var watchdog = new Timer(_ => platform.Dispatcher.Post(() => Exit(1)), null, TimeSpan.FromSeconds(10), Timeout.InfiniteTimeSpan);
+
+        Assert.Equal(0, builder.RunApplication(app));
+        Assert.Equal(["--before-ready", "--while-running"], received);
+        Assert.True(onUiThread);
+    }
 }

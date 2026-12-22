@@ -97,6 +97,10 @@ public class SelectorIndexTests
     [InlineData(2)]
     [InlineData(3)]
     [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(8)]
     public void Index_matches_agree_with_brute_force(int seed)
     {
         var rng = new Random(seed);
@@ -105,6 +109,8 @@ public class SelectorIndexTests
             ".a", ".b", "#i", "div", "span", "*", ":hover", "[data-x]", ":first-child", ":is(.a .b)", ":where(.c > span)", ":is(.a, .b)",
             ":is(:where(.g):hover .b)", ":not(.a)", ":where(#i)", ":is(div)", ":has(> .a)", ".g .a", ".a + .b", "::before", "::after",
             ".a::before", ":is(.b)::after", ":where(.a .b)::before",
+            "[data-x=a]", "[data-x=A]", "[data-x=B i]", "[data-x][data-y=b]", "[data-y^=a]", "[data-y]:hover", "[class~=a]", "[data-x=a]::before",
+            ":is([data-x=a], [data-x=A], [data-x=b])", ":where([data-x=a], .b)", ":is([data-x=a], [data-y=a])::after", ":not([data-x=a])",
         ];
         var sb = new System.Text.StringBuilder();
         for (int i = 0; i < 80; i++)
@@ -125,7 +131,8 @@ public class SelectorIndexTests
         {
             var e = new El(rng.Next(2) == 0 ? "div" : "span", id: rng.Next(6) == 0 ? "i" : null,
                 classes: string.Join(" ", new[] { "a", "b", "c", "g" }.Where(_ => rng.Next(3) == 0)));
-            if (rng.Next(4) == 0) e.Attr("data-x", "1");
+            if (rng.Next(3) == 0) e.Attr("data-x", new[] { "1", "a", "A", "b" }[rng.Next(4)]);
+            if (rng.Next(4) == 0) e.Attr("data-y", new[] { "", "a", "ab", "b" }[rng.Next(4)]);
             if (rng.Next(4) == 0) e.State = PseudoStates.Hover;
             els.Add(e);
             if (depth > 0) for (int i = rng.Next(4); i > 0; i--) e.Add(Make(depth - 1));
@@ -133,8 +140,10 @@ public class SelectorIndexTests
         }
         Make(4);
         var got = new List<SelectorIndex<int>.Entry>();
-        foreach (var el in els)
+        // 冻结前后走不同的查找路径，结果必须相同
+        foreach (var (el, last) in els.Select(e => (e, false)).Concat(els.Select(e => (e, true))))
         {
+            if (last) index.Freeze();
             foreach (var pe in new[] { PseudoElementKind.None, PseudoElementKind.Before, PseudoElementKind.After })
             {
                 got.Clear();
@@ -168,6 +177,26 @@ public class SelectorIndexTests
         m.Clear();
         index.CollectMatches(label, m);
         Assert.Equal(new[] { "x::part(label)" }, m.Select(e => e.Value));
+    }
+
+    /// <summary>组件库的 <c>[data-slot=…]</c> / <c>[part=…]</c> 规则按属性值分桶，不能让每个元素逐条检查。</summary>
+    [Fact]
+    public void Attribute_selectors_are_bucketed_by_name_and_value()
+    {
+        var index = Index("[data-slot=card] { } [data-slot=button]:hover { } :is([data-slot=card], [data-slot=menu]) { } [hidden] { } "
+            + "[data-slot=card]::before { } [class~=x] { } :not([data-slot=card]) { }");
+        Assert.Equal(2, index.UniversalCount);   // [class~=x] 与 :not(…)：普通元素也可能命中
+
+        string[] Candidates(El el)
+        {
+            var result = new List<SelectorIndex<string>.Entry>();
+            index.CollectCandidates(el, result);
+            return result.Select(e => e.Value).ToArray();
+        }
+        Assert.Equal(new[] { "[data-slot=\"card\"]", ":is([data-slot=\"card\"], [data-slot=\"menu\"])", "[data-slot=\"card\"]::before", "[class~=\"x\"]", ":not([data-slot=\"card\"])" },
+            Candidates(new El("div").Attr("data-slot", "card")));
+        Assert.Equal(new[] { "[hidden]", "[class~=\"x\"]", ":not([data-slot=\"card\"])" }, Candidates(new El("div").Attr("hidden", "")));
+        Assert.Equal(new[] { "[class~=\"x\"]", ":not([data-slot=\"card\"])" }, Candidates(new El("div")));
     }
 
     [Fact]

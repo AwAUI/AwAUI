@@ -378,10 +378,9 @@ public sealed partial class RenderPipeline : FramePipeline
         else if (sizeChanged)
         {
             _viewportRestyle = true;
-            // 无 @media 结果变化且无容器查询时，仅重算依赖视口单位（vw/vh/env）的元素；
-            // 显式记录 _targetedGeneration 避免 EnvironmentChanged() 递增 _inputGeneration 后误触全树重算。
+            // 无 @media 结果变化时，仅重算依赖视口单位（vw/vh/env）与容器查询的元素；容器尺寸随后的变化由布局之后的
+            // ContainerQueryPasses 处理。显式记录 _targetedGeneration 避免 EnvironmentChanged() 递增 _inputGeneration 后误触全树重算。
             if (!_fullRestyle
-                && !_engine.HasContainerQueries
                 && (previousGeneration == _resolvedInputGeneration || previousGeneration == _targetedGeneration))
             {
                 _targetedGeneration = _engine.InputGeneration;
@@ -706,7 +705,7 @@ public sealed partial class RenderPipeline : FramePipeline
         if (_viewportRestyle)
         {
             _viewportRestyle = false;
-            if (!_fullRestyle) MarkDependent(rootEl, ComputedStyleFlags.DependsOnViewport | ComputedStyleFlags.DependsOnEnvironment);
+            if (!_fullRestyle) MarkDependent(rootEl, ComputedStyleFlags.DependsOnViewport | ComputedStyleFlags.DependsOnEnvironment | ComputedStyleFlags.DependsOnContainer);
         }
         if (_fontMetricsRestyle)
         {
@@ -717,8 +716,9 @@ public sealed partial class RenderPipeline : FramePipeline
         bool inputsChanged = _engine.InputGeneration != _resolvedInputGeneration;
         _resolvedInputGeneration = _engine.InputGeneration;
         if (inputsChanged) CounterStylesMayHaveChanged();
-        bool full = _fullRestyle || (inputsChanged && (_targetedGeneration != _resolvedInputGeneration || _engine.HasContainerQueries));
+        bool full = _fullRestyle || (inputsChanged && (_targetedGeneration != _resolvedInputGeneration || (_targetedRules && _engine.HasContainerQueries)));
         _targetedGeneration = null;
+        _targetedRules = false;
         if (full) _variableChildren?.Clear();
         _fullRestyle = false;
         if (!full && ((rootEl.DirtyFlags | rootEl.DescendantDirtyFlags) & ElementDirtyFlags.Style) == 0) return 0;

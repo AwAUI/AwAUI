@@ -39,9 +39,13 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
     readonly Win32Dispatcher _dispatcher;
     readonly Dictionary<IntPtr, Win32Window> _windowsByHandle = new();
     readonly List<Win32Window> _windows = new();
+    readonly List<Win32Window> _dueWindows = new();
     IntPtr _messageWindow;
     readonly ushort _messageClass;
     IntPtr _trayWindow;
+    IntPtr _frameWaitTimer;
+    bool _frameWaitTimerAttempted;
+    bool _frameWaitTimerArmed;
     internal readonly IntPtr Instance;
     internal readonly ushort WindowClass;
     internal readonly Stopwatch Clock = Stopwatch.StartNew();
@@ -295,33 +299,188 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
         if (!_dispatcher.CheckAccess()) throw new InvalidOperationException("Run must be called on the UI thread.");
         if (_disposed || _exitRequested || (ExitOnLastWindowClose && _windows.Count == 0)) return;
         _running = true;
+        EnsureFrameWaitTimer();
         try
         {
             MSG msg;
-            // GetMessageW 返回 0 表示 WM_QUIT，-1 表示错误
-            while (User32.GetMessageW(&msg, IntPtr.Zero, 0, 0) > 0)
+            while (!_exitRequested)
             {
-                // 鼠标移动合并（派发前先吞掉队首同窗口连续的 WM_MOUSEMOVE，只派发最后一个位置）：
-                // 避免既派发首条又派发末条导致 2x 命中测试与 :hover 重算，并让队列尽快空出来给 WM_PAINT。
-                // 只合并队首连续的移动：按下 / 抬起 / 离开等消息严格保持顺序。
-                if (msg.message == WM_MOUSEMOVE)
+                // 1. 排空队列消息；对同窗口连续 WM_MOUSEMOVE 合并，并在有帧到期时主动让位出帧，
+                // 彻底避免 Win32 队列优先级（WM_MOUSEMOVE > WM_PAINT > WM_TIMER）下高频鼠标移动饿死动画。
+                int dispatched = 0;
+                bool dispatchedMouseMove = false;
+                while (!_exitRequested && User32.PeekMessageW(&msg, IntPtr.Zero, 0, 0, PM_REMOVE) != 0)
                 {
-                    MSG next;
-                    while (User32.PeekMessageW(&next, msg.hwnd, 0, 0, PM_NOREMOVE) != 0 && next.message == WM_MOUSEMOVE)
+                    if (msg.message == WM_QUIT)
                     {
-                        if (User32.PeekMessageW(&msg, msg.hwnd, 0, 0, PM_REMOVE) == 0) break;
+                        _exitRequested = true;
+                        break;
+                    }
+                    if (msg.message == WM_MOUSEMOVE)
+                    {
+                        MSG next;
+                        int coalesced = 0;
+                        while (coalesced < Win32FramePacingLogic.MaxMouseMoveCoalesce
+                            && User32.PeekMessageW(&next, msg.hwnd, 0, 0, PM_NOREMOVE) != 0
+                            && next.message == WM_MOUSEMOVE)
+                        {
+                            if (User32.PeekMessageW(&msg, msg.hwnd, 0, 0, PM_REMOVE) == 0) break;
+                            coalesced++;
+                        }
+                        dispatchedMouseMove = true;
+                    }
+                    User32.TranslateMessage(&msg); // 由 WM_KEYDOWN 生成 WM_CHAR
+                    User32.DispatchMessageW(&msg);
+                    dispatched++;
+
+                    if (Win32FramePacingLogic.ShouldYieldDrainToDueFrame(
+                            hasDueFrame: HasDueFrame(Stopwatch.GetTimestamp()),
+                            dispatchedMouseMove: dispatchedMouseMove,
+                            messagesDispatched: dispatched))
+                    {
+                        break;
                     }
                 }
-                User32.TranslateMessage(&msg); // 由 WM_KEYDOWN 生成 WM_CHAR
-                User32.DispatchMessageW(&msg);
+                if (_exitRequested) break;
+
+                // 2. 立即推送所有已到点的计划帧（直达 Paint()），再回到顶部优先响应新到达的输入/调度器消息。
+                if (FlushDueFrames(Stopwatch.GetTimestamp()))
+                    continue;
+
+                // 3. 空闲时完全阻塞零 CPU；有连续动画时用高分辨率 WaitableTimer 精确定点唤醒，不改变系统全局时钟粒度。
+                long earliestDueTicks = GetEarliestFrameDueTicks();
+                if (earliestDueTicks == long.MaxValue)
+                {
+                    CancelFrameWaitTimer();
+                    uint wait = User32.MsgWaitForMultipleObjectsEx(0, null, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                    if (wait == WAIT_FAILED)
+                    {
+                        if (User32.GetMessageW(&msg, IntPtr.Zero, 0, 0) <= 0) break;
+                        User32.TranslateMessage(&msg);
+                        User32.DispatchMessageW(&msg);
+                    }
+                }
+                else
+                {
+                    long nowTicks = Stopwatch.GetTimestamp();
+                    if (earliestDueTicks <= nowTicks) continue;
+
+                    uint wait;
+                    if (_frameWaitTimer != IntPtr.Zero)
+                    {
+                        long due100ns = Win32FramePacingLogic.ComputeWaitableTimerDueTime100ns(
+                            nowTicks, earliestDueTicks, Stopwatch.Frequency);
+                        if (due100ns == 0) continue;
+                        if (Kernel32.SetWaitableTimer(_frameWaitTimer, &due100ns, 0, IntPtr.Zero, IntPtr.Zero, 0) != 0)
+                        {
+                            _frameWaitTimerArmed = true;
+                            IntPtr handle = _frameWaitTimer;
+                            wait = User32.MsgWaitForMultipleObjectsEx(1, &handle, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                        }
+                        else
+                        {
+                            uint timeoutMs = Win32FramePacingLogic.ComputeFallbackWaitTimeoutMs(
+                                nowTicks, earliestDueTicks, Stopwatch.Frequency);
+                            wait = User32.MsgWaitForMultipleObjectsEx(0, null, timeoutMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                        }
+                    }
+                    else
+                    {
+                        uint timeoutMs = Win32FramePacingLogic.ComputeFallbackWaitTimeoutMs(
+                            nowTicks, earliestDueTicks, Stopwatch.Frequency);
+                        wait = User32.MsgWaitForMultipleObjectsEx(0, null, timeoutMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                    }
+
+                    if (wait == WAIT_FAILED)
+                    {
+                        if (User32.GetMessageW(&msg, IntPtr.Zero, 0, 0) <= 0) break;
+                        User32.TranslateMessage(&msg);
+                        User32.DispatchMessageW(&msg);
+                    }
+                }
             }
         }
         finally
         {
+            CancelFrameWaitTimer();
             _running = false;
             // 消息循环在 UI 线程上结束：配对此前成功的 OleInitialize（只调用一次）。
             ReleaseOle();
         }
+    }
+
+    void EnsureFrameWaitTimer()
+    {
+        if (_frameWaitTimerAttempted) return;
+        _frameWaitTimerAttempted = true;
+        try
+        {
+            // Windows 10 1803+ 高分辨率自动复位定时器（亚毫秒唤醒且不全局拉高 timeBeginPeriod 功耗）
+            _frameWaitTimer = Kernel32.CreateWaitableTimerExW(
+                IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _frameWaitTimer = IntPtr.Zero;
+        }
+        if (_frameWaitTimer == IntPtr.Zero)
+        {
+            _frameWaitTimer = Kernel32.CreateWaitableTimerW(IntPtr.Zero, 0, null);
+        }
+    }
+
+    void CancelFrameWaitTimer()
+    {
+        if (!_frameWaitTimerArmed || _frameWaitTimer == IntPtr.Zero) return;
+        _frameWaitTimerArmed = false;
+        Kernel32.CancelWaitableTimer(_frameWaitTimer);
+    }
+
+    bool HasDueFrame(long nowTicks)
+    {
+        for (int i = 0; i < _windows.Count; i++)
+        {
+            if (_windows[i].IsFrameDue(nowTicks))
+                return true;
+        }
+        return false;
+    }
+
+    long GetEarliestFrameDueTicks()
+    {
+        long earliest = long.MaxValue;
+        for (int i = 0; i < _windows.Count; i++)
+        {
+            var w = _windows[i];
+            if (w.CanPumpScheduledFrame && w.NextFrameDueTicks < earliest)
+                earliest = w.NextFrameDueTicks;
+        }
+        return earliest;
+    }
+
+    bool FlushDueFrames(long nowTicks)
+    {
+        _dueWindows.Clear();
+        for (int i = 0; i < _windows.Count; i++)
+        {
+            var w = _windows[i];
+            if (w.IsFrameDue(nowTicks))
+                _dueWindows.Add(w);
+        }
+        if (_dueWindows.Count == 0) return false;
+        try
+        {
+            for (int i = 0; i < _dueWindows.Count; i++)
+            {
+                var w = _dueWindows[i];
+                if (!w.IsClosed) w.FlushDueFrame();
+            }
+        }
+        finally
+        {
+            _dueWindows.Clear();
+        }
+        return true;
     }
 
     /// <summary>在初始化 OLE 的同一线程上配对 <see cref="Ole32.OleUninitialize"/>；初始化未成功时什么也不做。</summary>
@@ -373,6 +532,12 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
             {
                 User32.DestroyWindow(_messageWindow);
                 _messageWindow = IntPtr.Zero;
+            }
+            if (_frameWaitTimer != IntPtr.Zero)
+            {
+                Kernel32.CloseHandle(_frameWaitTimer);
+                _frameWaitTimer = IntPtr.Zero;
+                _frameWaitTimerArmed = false;
             }
             ReleaseOle();
             if (ReferenceEquals(t_current, this)) t_current = null;

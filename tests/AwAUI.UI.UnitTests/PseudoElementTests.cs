@@ -1,3 +1,5 @@
+using AwAUI.Css;
+using AwAUI.Css.Cascade;
 using AwAUI.Graphics;
 using AwAUI.Imaging;
 
@@ -36,6 +38,39 @@ public class PseudoElementTests
         // 绘制：::after 的红色背景
         using var bmp = h.Render();
         Assert.Equal(Color.Parse("#ff0000"), bmp.GetPixel(42, 3));
+    }
+
+    /// <summary>嵌套写法 <c>.x { &amp;::before { … } }</c> 的主体没有直接的键：按父选择器的键预筛，不能让所有元素都解析伪元素。</summary>
+    [Theory]
+    [InlineData(".deco { &::before { content: 'x' } }", "deco")]
+    [InlineData(".deco { &:hover { color: #fff } &::after { content: 'x' } }", "deco")]
+    [InlineData(":is(.deco, #byid)::before { content: 'x' }", "deco,byid")]
+    [InlineData(".a, .deco { &::before { content: 'x' } }", "deco")]
+    [InlineData(".outer .deco { &::before { content: 'x' } }", "deco")]
+    [InlineData("[data-x] { &::before { content: 'x' } }", "attr")]
+    [InlineData("* { &::before { content: 'x' } }", "deco,byid,attr,plain")]   // 没有键：保守地按通配处理
+    public void Nested_pseudo_rules_are_prefiltered_by_the_parent_selector(string css, string expected)
+    {
+        var h = new PipelineHarness(new Div
+        {
+            Class = "outer",
+            Children =
+            [
+                new Div { Id = "deco", Class = "deco" }, new Div { Id = "byid" },
+                new Div { Id = "attr", Attributes = { ["data-x"] = "1" } }, new Div { Id = "plain", Class = "plain" },
+            ],
+        }, css);
+        var engine = new StyleEngine();
+        engine.AddStyleSheet(StyleSheet.Parse(css));
+        var invalidation = new StyleInvalidation();
+        invalidation.Rebuild(engine);
+        var ids = expected.Split(',');
+        foreach (var id in new[] { "deco", "byid", "attr", "plain" })
+        {
+            Assert.Equal(ids.Contains(id), invalidation.MayGenerateContent(h.El(id)));
+            var (before, after) = Gen(h, id);
+            Assert.Equal(ids.Contains(id), before is not null || after is not null);
+        }
     }
 
     [Fact]

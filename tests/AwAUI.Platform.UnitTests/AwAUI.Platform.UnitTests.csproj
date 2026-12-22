@@ -24,6 +24,7 @@
     <Compile Include="../../src/Linux/AwAUI.X11/Settings/**/*.cs" Link="Platforms/X11/%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="../../src/MacOS/AwAUI.MacOS/KeyMap.cs" Link="Platforms/MacOS/KeyMap.cs" />
     <Compile Include="../../src/MacOS/AwAUI.MacOS/Input/**/*.cs" Link="Platforms/MacOS/Input/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../../src/MacOS/AwAUI.MacOS/Interop/StandardError.cs" Link="Platforms/MacOS/StandardError.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/AwAUI.Platform/AwAUI.Platform.csproj" />
