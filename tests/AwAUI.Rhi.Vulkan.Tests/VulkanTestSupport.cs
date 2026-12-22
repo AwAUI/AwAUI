@@ -27,6 +27,16 @@ public sealed class VulkanTheoryAttribute : TheoryAttribute
     }
 }
 
+/// <summary>需要真实 HWND 与支持 Vulkan 的 Windows 驱动。</summary>
+public sealed class VulkanWin32FactAttribute : FactAttribute
+{
+    public VulkanWin32FactAttribute()
+    {
+        if (!OperatingSystem.IsWindows()) Skip = "Vulkan HWND presentation tests run only on Windows.";
+        else if (VulkanTestSupport.SkipReason is { } reason) Skip = reason;
+    }
+}
+
 public static class VulkanTestSupport
 {
     public static string? SkipReason { get; } =
