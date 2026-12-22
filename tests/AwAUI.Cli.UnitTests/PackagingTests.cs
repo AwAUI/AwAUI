@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Text.Json;
 using System.Xml.Linq;
 using Xunit;
 using Xunit.Abstractions;
@@ -198,6 +199,50 @@ public class PackagingTests
             string path = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(project)!, include));
             if (closure.Add(Path.GetFileNameWithoutExtension(path)))
                 CollectProjectReferences(path, closure);
+        }
+    }
+
+    [Theory]
+    [InlineData("Windows", "", "AwAUI.Rhi.D3D11")]
+    [InlineData("Windows", "awaui.rhi.vulkan", "AwAUI.Rhi.D3D11;AwAUI.Rhi.Vulkan")]
+    [InlineData("macOS", "AwAUI.Rhi.Gles", "AwAUI.Rhi.Metal;AwAUI.Rhi.Gles")]
+    [InlineData("Linux", "", "AwAUI.Rhi.Vulkan;AwAUI.Rhi.Gles;AwAUI.X11")]
+    [InlineData("All", "", "AwAUI.Rhi.D3D11;AwAUI.Rhi.Metal;AwAUI.Rhi.Vulkan;AwAUI.Rhi.Gles;AwAUI.X11")]
+    public void Desktop_entry_package_keeps_explicit_renderer_assets(string os, string renderer, string expected)
+    {
+        // 模拟 ResolvePackageAssets 的输出，执行入口包真正的筛选目标，无需还原或安装平台包。
+        using var temp = new TempDirectory();
+        string targets = Path.Combine(TestRepository.Root, "src", "AwAUI.Desktop.App", "buildTransitive", "AwAUI.Desktop.App.targets");
+        string project = temp.WriteFile("Assets.proj", """
+            <Project>
+              <Import Project="$(EntryTargets)" />
+              <ItemGroup>
+                <PackageReference Include="AwAUI.Desktop.App" />
+                <PackageReference Include="$(Renderer)" Condition="'$(Renderer)' != ''" />
+              </ItemGroup>
+              <Target Name="ResolvePackageAssets">
+                <ItemGroup>
+                  <_Asset Include="AwAUI.Rhi.D3D11;AwAUI.Rhi.Metal;AwAUI.Rhi.Vulkan;AwAUI.Rhi.Gles;AwAUI.X11" />
+                  <_Asset NuGetPackageId="%(Identity)" />
+                  <RuntimeCopyLocalItems Include="@(_Asset)" />
+                  <RuntimeTargetsCopyLocalItems Include="@(_Asset)" />
+                  <NativeCopyLocalItems Include="@(_Asset)" />
+                  <ResourceCopyLocalItems Include="@(_Asset)" />
+                </ItemGroup>
+              </Target>
+            </Project>
+            """);
+        string[] groups = { "RuntimeCopyLocalItems", "RuntimeTargetsCopyLocalItems", "NativeCopyLocalItems", "ResourceCopyLocalItems" };
+        DotnetResult result = DotnetProcess.Run(TestRepository.Root, "msbuild", project, "--nologo",
+            "-t:ResolvePackageAssets", "-getItem:" + string.Join(",", groups),
+            "-p:EntryTargets=" + targets, "-p:AwAUIDesktopTargetOS=" + os, "-p:Renderer=" + renderer);
+
+        Assert.True(result.ExitCode == 0, result.Describe());
+        using var json = JsonDocument.Parse(result.Output);
+        foreach (string group in groups)
+        {
+            var items = json.RootElement.GetProperty("Items").GetProperty(group).EnumerateArray();
+            Assert.Equal(expected.Split(';'), items.Select(item => item.GetProperty("NuGetPackageId").GetString()));
         }
     }
 
