@@ -278,6 +278,83 @@ public class LinuxSniTrayIconTests
         Assert.Throws<ObjectDisposedException>(() => provider.Create());
     }
 
+    static LinuxDBusMessage SniCall(LinuxSniTrayIcon icon, string member) =>
+        icon.HandleDBusCall(LinuxDBusMessage.MethodCall(
+            icon.ServiceName, LinuxSniConstants.SniObjectPath, LinuxSniConstants.SniInterface, member,
+            LinuxDBusValue.Int32(10), LinuxDBusValue.Int32(20)));
+
+    static string MenuPath(LinuxSniTrayIcon icon) =>
+        icon.HandleDBusCall(LinuxDBusMessage.MethodCall(
+            icon.ServiceName, LinuxSniConstants.SniObjectPath, LinuxSniConstants.PropertiesInterface, "Get",
+            LinuxDBusValue.String(LinuxSniConstants.SniInterface), LinuxDBusValue.String("Menu"))).Body[0].Inner!.AsString();
+
+    [Fact]
+    public void Tray_context_menu_call_raises_context_requested_only_without_a_menu()
+    {
+        using var provider = new LinuxSniTrayIconProvider(dispatcher: null, connectToBus: false);
+        var icon = (LinuxSniTrayIcon)provider.Create();
+        int requests = 0, clicks = 0;
+        icon.ContextRequested += () => requests++;
+        icon.Clicked += () => clicks++;
+
+        Assert.Equal(LinuxDBusMessageType.MethodReturn, SniCall(icon, "ContextMenu").Type);
+        Assert.Equal(1, requests);
+
+        // SecondaryActivate 是鼠标中键
+        Assert.Equal(LinuxDBusMessageType.MethodReturn, SniCall(icon, "SecondaryActivate").Type);
+        Assert.Equal(1, requests);
+
+        icon.Menu = new NativeMenu();
+        Assert.Equal(LinuxDBusMessageType.MethodReturn, SniCall(icon, "ContextMenu").Type);
+        Assert.Equal(1, requests);
+        Assert.Equal(0, clicks);
+    }
+
+    [Fact]
+    public void Tray_menu_path_opts_out_of_dbusmenu_only_while_the_app_handles_context_requests()
+    {
+        var signals = new List<LinuxDBusMessage>();
+        using var provider = new LinuxSniTrayIconProvider(dispatcher: null, connectToBus: false, signalSink: signals.Add);
+        var icon = (LinuxSniTrayIcon)provider.Create();
+        icon.DesktopRequiresMenu = false;
+        void OnRequested() { }
+        int NewMenuSignals() => signals.Count(s => s.Member == "NewMenu");
+
+        // 没有订阅者：保持原来的路径
+        Assert.Equal("/MenuBar", MenuPath(icon));
+        Assert.Equal(0, NewMenuSignals());
+
+        icon.ContextRequested += OnRequested;
+        Assert.Equal("/NO_DBUSMENU", MenuPath(icon));
+        Assert.Equal(1, NewMenuSignals());
+
+        icon.Menu = new NativeMenu();
+        Assert.Equal("/MenuBar", MenuPath(icon));
+        Assert.Equal(2, NewMenuSignals());
+
+        icon.Menu = null;
+        Assert.Equal("/NO_DBUSMENU", MenuPath(icon));
+        icon.ContextRequested -= OnRequested;
+        Assert.Equal("/MenuBar", MenuPath(icon));
+        Assert.Equal(4, NewMenuSignals());
+
+        // GNOME 的 AppIndicator 扩展不显示 /NO_DBUSMENU 的图标
+        icon.DesktopRequiresMenu = true;
+        icon.ContextRequested += OnRequested;
+        Assert.Equal("/MenuBar", MenuPath(icon));
+        Assert.Equal(4, NewMenuSignals());
+    }
+
+    [Theory]
+    [InlineData("GNOME", true)]
+    [InlineData("ubuntu:GNOME", true)]
+    [InlineData("Unity:Unity7:ubuntu", true)]
+    [InlineData("KDE", false)]
+    [InlineData("sway", false)]
+    [InlineData(null, false)]
+    public void Gnome_and_unity_require_a_dbusmenu_path(string? currentDesktop, bool expected) =>
+        Assert.Equal(expected, LinuxSniConstants.DesktopRequiresMenu(currentDesktop));
+
     [Fact]
     public void Tray_replies_and_signals_survive_a_wire_round_trip()
     {

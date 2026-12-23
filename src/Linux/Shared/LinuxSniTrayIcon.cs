@@ -17,6 +17,8 @@ internal static class LinuxSniConstants
     public const string WatcherPath = "/StatusNotifierWatcher";
     public const string WatcherInterface = "org.kde.StatusNotifierWatcher";
     public const string MenuObjectPath = "/MenuBar";
+    /// <summary>KStatusNotifierItem 约定的“没有 dbusmenu”路径：Plasma 等面板见到它才会在右键时调用 <c>ContextMenu</c>。</summary>
+    public const string NoMenuObjectPath = "/NO_DBUSMENU";
     public const string DBusMenuInterface = LinuxDBusMenuConstants.DBusMenuInterface;
     public const string DBusInterface = "org.freedesktop.DBus";
     public const string PropertiesInterface = "org.freedesktop.DBus.Properties";
@@ -34,6 +36,15 @@ internal static class LinuxSniConstants
     /// </summary>
     public static string RegistrationName(uint requestNameReply, string wellKnownName, string? uniqueName) =>
         requestNameReply is 1u or 4u || string.IsNullOrEmpty(uniqueName) ? wellKnownName : uniqueName!;
+
+    /// <summary>
+    /// 桌面（<c>XDG_CURRENT_DESKTOP</c>）是否要求图标一定带 dbusmenu。GNOME 的 AppIndicator 扩展把
+    /// <see cref="NoMenuObjectPath"/> 当作属性未就绪，图标完全不显示，它也从不调用 <c>ContextMenu</c>；Unity 的指示器同样只认 dbusmenu。
+    /// </summary>
+    public static bool DesktopRequiresMenu(string? currentDesktop) =>
+        currentDesktop is not null &&
+        (currentDesktop.Contains("GNOME", StringComparison.OrdinalIgnoreCase) ||
+         currentDesktop.Contains("Unity", StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>把 <see cref="Bitmap"/> 像素编码为 StatusNotifierItem 的网络字节序 ARGB32 图像（<c>a(iiay)</c>）。</summary>
@@ -102,6 +113,8 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
     NativeMenu? _menu;
     TrayIconClickBehavior _clickBehavior = TrayIconClickBehavior.PlatformDefault;
     bool _isVisible = true;
+    bool _desktopRequiresMenu = LinuxSniConstants.DesktopRequiresMenu(Environment.GetEnvironmentVariable("XDG_CURRENT_DESKTOP"));
+    string _menuPath = LinuxSniConstants.MenuObjectPath;
     bool _registeredWithWatcher;
     int _registerCount;
     bool _disposed;
@@ -188,6 +201,18 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
             _menu = value;
             if (_menu is not null) _menu.Changed += OnMenuChanged;
             RebuildMenuAndEmit();
+            UpdateMenuPath();
+        }
+    }
+
+    /// <summary>见 <see cref="LinuxSniConstants.DesktopRequiresMenu"/>；测试可以改写。</summary>
+    internal bool DesktopRequiresMenu
+    {
+        get => _desktopRequiresMenu;
+        set
+        {
+            _desktopRequiresMenu = value;
+            UpdateMenuPath();
         }
     }
 
@@ -210,6 +235,23 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
 
     internal string StatusString => _isVisible ? "Active" : "Passive";
     internal bool ItemIsMenu => _menu is not null && _clickBehavior == TrayIconClickBehavior.ClickOpensMenu;
+
+    protected override void OnContextRequestedHandlersChanged() => UpdateMenuPath();
+
+    /// <summary>
+    /// 应用自己处理右键（没有菜单且订阅了 ContextRequested）时，<c>Menu</c> 属性改报 <see cref="LinuxSniConstants.NoMenuObjectPath"/>，
+    /// 否则面板只会去取空的 dbusmenu。变化时发 <c>NewMenu</c>，Plasma 据此重新读取。没有订阅者时保持原来的路径。
+    /// </summary>
+    void UpdateMenuPath()
+    {
+        if (_disposed) return;
+        string path = _menu is null && HasContextRequestedHandlers && !_desktopRequiresMenu
+            ? LinuxSniConstants.NoMenuObjectPath
+            : LinuxSniConstants.MenuObjectPath;
+        if (path == _menuPath) return;
+        _menuPath = path;
+        EmitSniSignal("NewMenu");
+    }
 
     void OnMenuChanged()
     {
@@ -379,8 +421,10 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
                 case "Activate":
                     OnClicked();
                     return LinuxDBusMessage.MethodReturn(call.Serial);
-                case "SecondaryActivate":
                 case "ContextMenu":
+                    OnContextRequested();
+                    return LinuxDBusMessage.MethodReturn(call.Serial);
+                case "SecondaryActivate": // 规范中是鼠标中键，不是右键
                 case "Scroll":
                     return LinuxDBusMessage.MethodReturn(call.Serial);
             }
@@ -409,7 +453,7 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
             LinuxDBusValue.String(_toolTip ?? ""),
             LinuxDBusValue.String("")),
         "ItemIsMenu" => LinuxDBusValue.Boolean(ItemIsMenu),
-        "Menu" => LinuxDBusValue.ObjectPath(LinuxSniConstants.MenuObjectPath),
+        "Menu" => LinuxDBusValue.ObjectPath(_menuPath),
         _ => null,
     };
 
@@ -491,6 +535,7 @@ internal sealed class LinuxSniTrayIcon : TrayIcon
             <signal name="NewIcon"/>
             <signal name="NewToolTip"/>
             <signal name="NewStatus"><arg type="s"/></signal>
+            <signal name="NewMenu"/>
           </interface>
         </node>
         """;

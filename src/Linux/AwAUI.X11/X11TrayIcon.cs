@@ -13,7 +13,8 @@ namespace AwAUI.X11;
 /// <summary>
 /// XEmbed 系统托盘图标（design/04「托盘」）。创建一个 override-redirect 子窗口，设置 <c>_XEMBED_INFO</c>，
 /// 向 <c>_NET_SYSTEM_TRAY_S&lt;n&gt;</c> 选择的所有者发送 <c>SYSTEM_TRAY_REQUEST_DOCK</c>，由面板重设父窗口；
-/// Expose / 尺寸变化时把 <see cref="Icon"/> 画进窗口，主要点击触发 <see cref="TrayIcon.Clicked"/>。
+/// Expose / 尺寸变化时把 <see cref="Icon"/> 画进窗口，主要点击触发 <see cref="TrayIcon.Clicked"/>，
+/// 右键在没有菜单时触发 <see cref="TrayIcon.ContextRequested"/>。
 /// <para>
 /// 没有系统托盘（选择没有所有者）时创建仍然成功但什么也不显示；面板之后才启动时当前实现不会自动重新入坞（见注释）。
 /// 菜单与工具提示未实现：XEmbed 没有通用的菜单协议，工具提示需要面板协作；<see cref="TrayIcon.Menu"/> 只保存模型。
@@ -141,8 +142,9 @@ internal sealed unsafe class X11TrayIcon : TrayIcon
                 Paint();
                 return true;
             case ButtonPress:
-                // 主要点击；右键菜单未实现（见类型注释）
+                // 原生右键菜单未实现（见类型注释）；没有设置菜单时把右键交给应用
                 if (ev->xbutton.button == 1) OnClicked();
+                else if (ev->xbutton.button == 3) OnContextRequested();
                 return true;
             case DestroyNotify:
                 // 面板退出时可能销毁入坞的窗口；之后 IsVisible 重新设为 true 不会重建（没有自动恢复）
