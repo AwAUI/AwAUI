@@ -27,6 +27,9 @@ internal sealed class VariationInstance
     public float[]? HvarScalars;
     public float[]? CffScalars;
 
+    /// <summary>命中的 FeatureVariations 记录（装箱以便原子发布）。</summary>
+    public System.Runtime.CompilerServices.StrongBox<Layout.FeatureVariationIndices>? FeatureVariations;
+
     /// <summary>应用 'MVAR' 后的度量（装箱以便原子发布）。</summary>
     public System.Runtime.CompilerServices.StrongBox<FontMetrics>? Metrics;
 

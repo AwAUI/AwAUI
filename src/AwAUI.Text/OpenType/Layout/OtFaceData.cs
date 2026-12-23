@@ -5,6 +5,9 @@ using AwAUI.Unicode;
 
 namespace AwAUI.Text.OpenType.Layout;
 
+/// <summary>命中的 FeatureVariations 记录：序号 + 1，0 表示没有（default 即两张表都没有）。</summary>
+internal readonly record struct FeatureVariationIndices(int Gsub, int Gpos);
+
 /// <summary>一个字型的 OpenType 布局数据（GDEF / GSUB / GPOS / kern）与整形计划缓存。损坏的表视为不存在。线程安全。</summary>
 internal sealed class OtFaceData
 {
@@ -50,7 +53,7 @@ internal sealed class OtFaceData
         }
     }
 
-    readonly record struct PlanKey(Script Script, uint Lang, bool Rtl, string? Features);
+    readonly record struct PlanKey(Script Script, uint Lang, bool Rtl, string? Features, FeatureVariationIndices Variations);
 
     [ThreadStatic] static OtFaceData? t_lastData;
     [ThreadStatic] static PlanKey t_lastKey;
@@ -64,24 +67,38 @@ internal sealed class OtFaceData
     [ThreadStatic] static int t_lastFeatLen;
     [ThreadStatic] static (uint Tag, uint Value, bool Global)[]? t_lastFeats;
     [ThreadStatic] static ShapePlan? t_lastFeatPlan;
+    [ThreadStatic] static FeatureVariationIndices t_lastFeatVariations;
 
-    public ShapePlan GetPlan(Script script, uint langTag, bool rtl, ReadOnlySpan<(uint Tag, uint Value, bool Global)> features)
+    /// <summary>实例命中的 GSUB / GPOS 特性变化记录；默认实例（<paramref name="instance"/> 为 null）不应用。</summary>
+    public FeatureVariationIndices GetFeatureVariations(VariationInstance? instance)
+    {
+        if (instance is null) return default;
+        if (instance.FeatureVariations is { } cached) return cached.Value;
+        var result = new FeatureVariationIndices(
+            (Gsub?.FindFeatureVariation(instance.Coords) ?? -1) + 1,
+            (Gpos?.FindFeatureVariation(instance.Coords) ?? -1) + 1);
+        instance.FeatureVariations = new(result);
+        return result;
+    }
+
+    public ShapePlan GetPlan(Script script, uint langTag, bool rtl, ReadOnlySpan<(uint Tag, uint Value, bool Global)> features,
+        FeatureVariationIndices variations = default)
     {
         // 快速路径：同一线程连续整形同一字型、同一设置（逐词整形的常见情况）不加锁、不查字典
         if (features.Length == 0)
         {
-            if (ReferenceEquals(t_lastData, this) && t_lastKey == new PlanKey(script, langTag, rtl, null) && t_lastPlan is { } last)
+            if (ReferenceEquals(t_lastData, this) && t_lastKey == new PlanKey(script, langTag, rtl, null, variations) && t_lastPlan is { } last)
                 return last;
-            var plan0 = GetPlanSlow(script, langTag, rtl, features);
+            var plan0 = GetPlanSlow(script, langTag, rtl, features, variations);
             t_lastData = this;
-            t_lastKey = new PlanKey(script, langTag, rtl, null);
+            t_lastKey = new PlanKey(script, langTag, rtl, null, variations);
             t_lastPlan = plan0;
             return plan0;
         }
         if (features.Length <= MaxFastFeatures)
         {
             if (ReferenceEquals(t_lastFeatData, this) && t_lastFeatScript == script && t_lastFeatLang == langTag
-                && t_lastFeatRtl == rtl && t_lastFeatLen == features.Length
+                && t_lastFeatRtl == rtl && t_lastFeatLen == features.Length && t_lastFeatVariations == variations
                 && t_lastFeatPlan is { } lastFeat && t_lastFeats is { } cachedFeats)
             {
                 bool match = true;
@@ -91,7 +108,7 @@ internal sealed class OtFaceData
                 }
                 if (match) return lastFeat;
             }
-            var planF = GetPlanSlow(script, langTag, rtl, features);
+            var planF = GetPlanSlow(script, langTag, rtl, features, variations);
             var buf = t_lastFeats ??= new (uint, uint, bool)[MaxFastFeatures];
             features.CopyTo(buf);
             t_lastFeatData = this;
@@ -100,12 +117,14 @@ internal sealed class OtFaceData
             t_lastFeatRtl = rtl;
             t_lastFeatLen = features.Length;
             t_lastFeatPlan = planF;
+            t_lastFeatVariations = variations;
             return planF;
         }
-        return GetPlanSlow(script, langTag, rtl, features);
+        return GetPlanSlow(script, langTag, rtl, features, variations);
     }
 
-    ShapePlan GetPlanSlow(Script script, uint langTag, bool rtl, ReadOnlySpan<(uint Tag, uint Value, bool Global)> features)
+    ShapePlan GetPlanSlow(Script script, uint langTag, bool rtl, ReadOnlySpan<(uint Tag, uint Value, bool Global)> features,
+        FeatureVariationIndices variations)
     {
         string? sig = null;
         if (features.Length > 0)
@@ -114,13 +133,13 @@ internal sealed class OtFaceData
             foreach (var (tag, value, global) in features) sb.Append(tag).Append('=').Append(value).Append(global ? 'g' : 'r').Append(';');
             sig = sb.ToString();
         }
-        var key = new PlanKey(script, langTag, rtl, sig);
+        var key = new PlanKey(script, langTag, rtl, sig, variations);
         lock (_lock)
             if (_plans.TryGetValue(key, out var p)) return p;
         ShapePlan plan;
         try
         {
-            plan = ShapePlan.Create(this, script, langTag, rtl, features);
+            plan = ShapePlan.Create(this, script, langTag, rtl, features, variations);
         }
         catch (InvalidFontException)
         {

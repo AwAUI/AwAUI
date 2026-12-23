@@ -159,7 +159,7 @@ internal sealed class ShapePlan
 
     /// <summary>构建计划。用户特性：全局设置（覆盖整个整形范围）与范围设置（只分配掩码位，按范围设置字形掩码）。</summary>
     public static ShapePlan Create(OtFaceData data, Script script, uint langTag, bool rtl,
-        ReadOnlySpan<(uint Tag, uint Value, bool Global)> userFeatures)
+        ReadOnlySpan<(uint Tag, uint Value, bool Global)> userFeatures, FeatureVariationIndices variations = default)
     {
         var plan = new ShapePlan { RightToLeft = rtl, Kind = KindOf(script) };
         var b = new Builder();
@@ -257,7 +257,7 @@ internal sealed class ShapePlan
         foreach (var (tag, value, global) in userFeatures)
             b.Add(tag, global ? FFlags.Global : FFlags.None, value);
 
-        Compile(plan, data, b, script, langTag);
+        Compile(plan, data, b, script, langTag, variations);
         return plan;
     }
 
@@ -285,8 +285,9 @@ internal sealed class ShapePlan
         _ => ScriptShaperKind.Default,
     };
 
-    static void Compile(ShapePlan plan, OtFaceData data, Builder b, Script script, uint langTag)
+    static void Compile(ShapePlan plan, OtFaceData data, Builder b, Script script, uint langTag, FeatureVariationIndices variations)
     {
+        int gsubVariation = variations.Gsub - 1, gposVariation = variations.Gpos - 1;
         var gsub = data.Gsub;
         var gpos = data.Gpos;
         uint scriptTag = ScriptTags.ToOpenType(script), scriptTag2 = ScriptTags.Fallback(script);
@@ -367,10 +368,10 @@ internal sealed class ShapePlan
             for (int stage = 0; stage <= b.Stage0; stage++)
             {
                 lookups.Clear();
-                if (gsubRequired.Index >= 0 && gsubRequiredStage == stage) AddLookups(gsub, gsubRequired.Index, GlobalBit, true, true, lookups, tmp);
+                if (gsubRequired.Index >= 0 && gsubRequiredStage == stage) AddLookups(gsub, gsubRequired.Index, gsubVariation, GlobalBit, true, true, lookups, tmp);
                 foreach (var f in features)
                     if (f.Info.Stage0 == stage && f.GsubIndex >= 0)
-                        AddLookups(gsub, f.GsubIndex, f.Map.Mask, (f.Info.Flags & FFlags.ManualZwj) == 0, (f.Info.Flags & FFlags.ManualZwnj) == 0, lookups, tmp);
+                        AddLookups(gsub, f.GsubIndex, gsubVariation, f.Map.Mask, (f.Info.Flags & FFlags.ManualZwj) == 0, (f.Info.Flags & FFlags.ManualZwnj) == 0, lookups, tmp);
                 if (lookups.Count > 0) stages.Add(SortMerge(lookups));
                 if (stage == plan.FinalReorderAfterStage) newFinalReorderStage = stages.Count - 1;
             }
@@ -381,10 +382,10 @@ internal sealed class ShapePlan
         lookups.Clear();
         if (gpos is not null)
         {
-            if (gposRequired.Index >= 0) AddLookups(gpos, gposRequired.Index, GlobalBit, true, true, lookups, tmp);
+            if (gposRequired.Index >= 0) AddLookups(gpos, gposRequired.Index, gposVariation, GlobalBit, true, true, lookups, tmp);
             foreach (var f in features)
                 if (f.GposIndex >= 0)
-                    AddLookups(gpos, f.GposIndex, f.Map.Mask, (f.Info.Flags & FFlags.ManualZwj) == 0, (f.Info.Flags & FFlags.ManualZwnj) == 0, lookups, tmp);
+                    AddLookups(gpos, f.GposIndex, gposVariation, f.Map.Mask, (f.Info.Flags & FFlags.ManualZwj) == 0, (f.Info.Flags & FFlags.ManualZwnj) == 0, lookups, tmp);
             plan.GposLookups = SortMerge(lookups);
         }
 
@@ -399,7 +400,7 @@ internal sealed class ShapePlan
             {
                 gposKern = true;
                 tmp.Clear();
-                gpos.GetFeatureLookups(f.GposIndex, tmp);
+                gpos.GetFeatureLookups(f.GposIndex, tmp, gposVariation);
                 var pairs = new List<OtLookup>();
                 foreach (int li in tmp)
                     if (gpos.GetLookup(li) is { Type: 2, Broken: false } l) pairs.Add(l);
@@ -451,12 +452,12 @@ internal sealed class ShapePlan
         return n;
     }
 
-    static void AddLookups(LayoutTable table, int featureIndex, uint mask, bool autoZwj, bool autoZwnj, List<PlannedLookup> into, List<int> tmp)
+    static void AddLookups(LayoutTable table, int featureIndex, int variation, uint mask, bool autoZwj, bool autoZwnj, List<PlannedLookup> into, List<int> tmp)
     {
         tmp.Clear();
         try
         {
-            table.GetFeatureLookups(featureIndex, tmp);
+            table.GetFeatureLookups(featureIndex, tmp, variation);
         }
         catch (InvalidFontException)
         {

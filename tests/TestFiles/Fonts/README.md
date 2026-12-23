@@ -62,8 +62,8 @@ cd tests/AwAUI.Text.UnitTests/Expected
 
 | 文件 | 内容 |
 |---|---|
-| `AwATest-Var.ttf` | glyf + gvar、HVAR、MVAR |
-| `AwATest-VarCff2.otf` | CFF2（blend）、HVAR、MVAR |
+| `AwATest-Var.ttf` | glyf + gvar、HVAR、MVAR；GSUB / GPOS 的 FeatureVariations |
+| `AwATest-VarCff2.otf` | CFF2（blend）、HVAR、MVAR；GSUB / GPOS 的 FeatureVariations |
 
 步进与度量的期望值写在 `VariableFontCrossCheckTests.cs` 中，取自 HarfBuzz 15.1（`hb-shape --font-funcs=ot --variations=…`）。重新生成：
 

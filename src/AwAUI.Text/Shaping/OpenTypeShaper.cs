@@ -14,6 +14,8 @@ namespace AwAUI.Text;
 /// OpenType 整形器（design/19「整形器插件」中的通用整形引擎）：cmap 映射 → 文字整形器的掩码设置 → GSUB → 前进量（hmtx）→ GPOS → 附着偏移。
 /// 流程与默认特性与 HarfBuzz 的 hb-ot 整形一致：
 /// <list type="bullet">
+/// <item>可变字体：步进按 'HVAR'（没有时按 'gvar' 幻影点）随轴取值变化；非默认实例应用 GSUB / GPOS 的 FeatureVariations。
+/// GPOS 值与锚点的变化增量（VariationIndex）不应用。</item>
 /// <item>GSUB 查找类型 1–8（单一、多重、替代、连字、上下文 1–3、链式上下文 1–3、扩展、反向链式），查找标志（忽略基字形 / 连字 / 标记、标记附着类、GDEF 标记过滤集）。</item>
 /// <item>GPOS 查找类型 1–9（单一、成对含类别字距、草书、标记到基字形、标记到连字、标记到标记、上下文、链式上下文、扩展）；设备表被忽略。</item>
 /// <item>默认特性：rvrn、ltra/ltrm 或 rtla/rtlm、ccmp、locl、rlig、calt、clig、liga、rclt、curs、dist、kern、mark、mkmk、abvm、blwm；
@@ -29,7 +31,7 @@ namespace AwAUI.Text;
 /// 其余字符在这里处理：镜像码位的 UTF-16 长度不同而不能原位替换的（∝）在查字形时替换，没有镜像码位或字形的（∑、√ 等）应用 'rtlm'。
 /// 不处理：Unicode 规范组合（字体缺少预组合字形时会分解，但不会把基字符与标记组合成预组合字形）；
 /// 没有 GPOS 时的回退标记定位只做水平居中（HarfBuzz 另按组合类调整竖直位置）；AAT trak；
-/// 可变字体的 FeatureVariations 与非默认实例；竖排。
+/// 默认实例上的 FeatureVariations（坐标全为 0 时直接用默认特性表）；竖排。
 /// 簇值按 HarfBuzz 的默认级别（单调字素）：组合标记并入基字符的簇，连字取组件的最小簇值。
 /// 非 <see cref="OpenTypeFace"/> 的字型退回 <see cref="BasicTextShaper"/>。线程安全。
 /// </summary>
@@ -107,7 +109,8 @@ public sealed class OpenTypeShaper : TextShaper
             userFeatures.Add((f.Tag, f.Value, global));
             if (!global) ranged.Add((f.Tag, f.Value, f.Start, f.End));
         }
-        var plan = data.GetPlan(request.Script, LanguageTags.ToOpenType(request.Language), rtl, CollectionsSpan(userFeatures));
+        var plan = data.GetPlan(request.Script, LanguageTags.ToOpenType(request.Language), rtl, CollectionsSpan(userFeatures),
+            data.GetFeatureVariations(instance));
 
         // ---- 码点 → 字形
         var b = scratch.Buffer;
@@ -603,14 +606,15 @@ public sealed class OpenTypeShaper : TextShaper
     /// </summary>
     public override float GetBoundaryKerning(in ShapeRequest request, ushort first, ushort second)
     {
-        if (request.RightToLeft || ResolveFace(request, out _) is not { } face) return 0;
+        if (request.RightToLeft || ResolveFace(request, out var variation) is not { } face) return 0;
         var data = face.LayoutData;
         var scratch = t_scratch ??= new Scratch();
         var userFeatures = scratch.Features;
         userFeatures.Clear();
         foreach (var f in request.Features)
             if (f.Start <= 0 && f.End == int.MaxValue) userFeatures.Add((f.Tag, f.Value, true));
-        var plan = data.GetPlan(request.Script, LanguageTags.ToOpenType(request.Language), false, CollectionsSpan(userFeatures));
+        var plan = data.GetPlan(request.Script, LanguageTags.ToOpenType(request.Language), false, CollectionsSpan(userFeatures),
+            data.GetFeatureVariations(face.GetInstance(variation)));
         int total = 0;
         if (plan.PairKernLookups.Length > 0 && data.Gpos is { } gpos)
         {

@@ -46,7 +46,7 @@ internal static class LookupFlags
 }
 
 /// <summary>
-/// 'GSUB' 或 'GPOS' 表的公共部分：ScriptList、FeatureList、LookupList。FeatureVariations 被忽略（默认实例）。
+/// 'GSUB' 或 'GPOS' 表的公共部分：ScriptList、FeatureList、LookupList 与 FeatureVariations（版本 1.1）。
 /// 查找按需解析并缓存（线程安全：解析在锁内进行，结果不可变）。
 /// 不可信输入：许多查找可以指向同一个查找表、许多子表可以共享同一个（很大的）覆盖表，解析工作量因此不受表大小约束；
 /// 解析预算与表长度成正比（子表引用各计 1，覆盖表按条目数计且按偏移只计算一次），子表引用超出预算的查找视为损坏，
@@ -65,6 +65,8 @@ internal sealed class LayoutTable
     /// <summary>扩展查找的类型：GSUB 7，GPOS 9。</summary>
     int ExtensionType => _isGpos ? 9 : 7;
 
+    readonly int _featureVariations;
+
     LayoutTable(ReadOnlyMemory<byte> data, bool isGpos)
     {
         _data = data;
@@ -74,6 +76,9 @@ internal sealed class LayoutTable
         _scriptList = Be.U16(s, 4);
         _featureList = Be.U16(s, 6);
         _lookupList = Be.U16(s, 8);
+        // 版本 1.1 才有；偏移无效时只是没有特性变化，不影响整张表
+        if (Be.U16(s, 2) >= 1 && s.Length >= 14 && Be.U32(s, 10) is var variations && variations < (uint)s.Length)
+            _featureVariations = (int)variations;
         int count = _lookupList != 0 ? Be.U16(s, _lookupList) : 0;
         _lookups = new OtLookup?[count];
         _parseBudget = Math.Max(1L << 16, 8L * data.Length);
@@ -135,14 +140,100 @@ internal sealed class LayoutTable
         return Be.U32(s, _featureList + 2 + featureIndex * 6);
     }
 
-    public void GetFeatureLookups(int featureIndex, List<int> lookups)
+    /// <summary>特性引用的查找；<paramref name="variation"/> 是命中的特性变化记录序号（−1 表示没有）。</summary>
+    public void GetFeatureLookups(int featureIndex, List<int> lookups, int variation = -1)
     {
         var s = _data.Span;
         int count = Be.U16(s, _featureList);
         if ((uint)featureIndex >= (uint)count) return;
-        int f = _featureList + Be.U16(s, _featureList + 2 + featureIndex * 6 + 4);
-        int n = Be.U16(s, f + 2);
-        for (int i = 0; i < n; i++) lookups.Add(Be.U16(s, f + 4 + i * 2));
+        int start = lookups.Count;
+        if (variation >= 0)
+        {
+            try
+            {
+                if (FindSubstituteFeature(featureIndex, variation) is int substitute and >= 0)
+                {
+                    ReadFeature(s, substitute, lookups);
+                    return;
+                }
+            }
+            catch (InvalidFontException)
+            {
+                // 替换表损坏：沿用默认特性表
+                lookups.RemoveRange(start, lookups.Count - start);
+            }
+        }
+        ReadFeature(s, _featureList + Be.U16(s, _featureList + 2 + featureIndex * 6 + 4), lookups);
+    }
+
+    static void ReadFeature(ReadOnlySpan<byte> s, int feature, List<int> lookups)
+    {
+        int n = Be.U16(s, feature + 2);
+        for (int i = 0; i < n; i++) lookups.Add(Be.U16(s, feature + 4 + i * 2));
+    }
+
+    // ------------------------------------------------------------------ FeatureVariations
+
+    /// <summary>
+    /// 第一个全部条件都满足归一化坐标 <paramref name="coords"/> 的记录序号；没有或数据损坏时 −1。
+    /// 求值的条件总数与表长度成正比（许多记录可以指向同一个很长的条件集）。
+    /// </summary>
+    public int FindFeatureVariation(ReadOnlySpan<float> coords)
+    {
+        int table = _featureVariations;
+        if (table == 0) return -1;
+        var s = _data.Span;
+        try
+        {
+            if (Be.U16(s, table) != 1) return -1;
+            uint count = Be.U32(s, table + 4);
+            if (count > (uint)(s.Length - table - 8) / 8) return -1;
+            int budget = s.Length + 4096;
+            for (int i = 0; i < (int)count; i++)
+            {
+                if (--budget < 0) return -1;
+                int offset = Be.Offset32(s, table + 8 + i * 8);
+                if (offset == 0) return i;   // 空条件集：总是匹配
+                int set = table + offset;
+                int conditions = Be.U16(s, set);
+                bool match = true;
+                for (int c = 0; c < conditions && match; c++)
+                {
+                    if (--budget < 0) return -1;
+                    int condition = set + Be.Offset32(s, set + 2 + c * 4);
+                    // 只定义了格式 1（轴取值范围）；未知格式视为不满足
+                    if (Be.U16(s, condition) != 1) match = false;
+                    else
+                    {
+                        int axis = Be.U16(s, condition + 2);
+                        int coord = axis < coords.Length ? (int)MathF.Round(coords[axis] * 16384f) : 0;
+                        match = coord >= Be.I16(s, condition + 4) && coord <= Be.I16(s, condition + 6);
+                    }
+                }
+                if (match) return i;
+            }
+        }
+        catch (InvalidFontException)
+        {
+        }
+        return -1;
+    }
+
+    /// <summary>记录 <paramref name="variation"/> 为特性 <paramref name="featureIndex"/> 给出的替换特性表偏移，没有时 −1。</summary>
+    int FindSubstituteFeature(int featureIndex, int variation)
+    {
+        var s = _data.Span;
+        int offset = Be.Offset32(s, _featureVariations + 8 + variation * 8 + 4);
+        if (offset == 0) return -1;
+        int table = _featureVariations + offset;
+        if (Be.U16(s, table) != 1) return -1;
+        int count = Be.U16(s, table + 4);
+        for (int i = 0; i < count; i++)
+        {
+            int record = table + 6 + i * 6;
+            if (Be.U16(s, record) == featureIndex) return table + Be.Offset32(s, record + 2);
+        }
+        return -1;
     }
 
     // ------------------------------------------------------------------ Lookup

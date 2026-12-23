@@ -7,20 +7,22 @@
 """
 import os, sys
 from fontTools import varLib
-from fontTools.designspaceLib import DesignSpaceDocument, AxisDescriptor, SourceDescriptor
+from fontTools.designspaceLib import DesignSpaceDocument, AxisDescriptor, SourceDescriptor, RuleDescriptor
+from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.ttLib.tables import otTables as ot
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else '.'
-ORDER = ['.notdef', 'space', 'A', 'B', 'C']
-CMAP = {0x20: 'space', 0x41: 'A', 0x42: 'B', 0x43: 'C'}
+ORDER = ['.notdef', 'space', 'A', 'B', 'C', 'D', 'D.heavy']
+CMAP = {0x20: 'space', 0x41: 'A', 0x42: 'B', 0x43: 'C', 0x44: 'D'}
 
 
 def master(cff, wght, wdth):
     w = (wght - 400) / 500.0        # -0.6 .. 1
     d = (wdth - 100) / 25.0         # -1 .. 1
-    widths = {'.notdef': 500, 'space': 250, 'A': 600, 'B': 640, 'C': 560}
+    widths = {'.notdef': 500, 'space': 250, 'A': 600, 'B': 640, 'C': 560, 'D': 580, 'D.heavy': 700}
     advances = {g: round(a + 120 * w + 100 * d + (40 * w * d if g == 'A' else 0)) for g, a in widths.items()}
     fb = FontBuilder(1000, isTTF=not cff)
     fb.setupGlyphOrder(ORDER)
@@ -59,6 +61,30 @@ def master(cff, wght, wdth):
     return fb.font
 
 
+def add_kerning_variations(font):
+    """GPOS FeatureVariations：默认 C A 收紧 50；设计字重 ≥ 650 时 'kern' 换成收紧 200 的查找。"""
+    addOpenTypeFeaturesFromString(font, 'lookup heavy { pos C A -200; } heavy; feature kern { pos C A -50; } kern;', tables=['GPOS'])
+    gpos = font['GPOS'].table
+    # feaLib 按定义顺序编号：查找 0 = heavy（没有特性引用），查找 1 = 默认 kern
+    condition = ot.ConditionTable()
+    condition.Format, condition.AxisIndex = 1, 0
+    condition.FilterRangeMinValue, condition.FilterRangeMaxValue = 0.5, 1.0
+    record = ot.FeatureVariationRecord()
+    record.ConditionSet = ot.ConditionSet()
+    record.ConditionSet.ConditionTable = [condition]
+    feature = ot.Feature()
+    feature.FeatureParams, feature.LookupListIndex = None, [0]
+    substitution = ot.FeatureTableSubstitutionRecord()
+    substitution.FeatureIndex, substitution.Feature = 0, feature
+    record.FeatureTableSubstitution = ot.FeatureTableSubstitution()
+    record.FeatureTableSubstitution.Version = 0x00010000
+    record.FeatureTableSubstitution.SubstitutionRecord = [substitution]
+    gpos.FeatureVariations = ot.FeatureVariations()
+    gpos.FeatureVariations.Version = 0x00010000
+    gpos.FeatureVariations.FeatureVariationRecord = [record]
+    gpos.Version = 0x00010001
+
+
 def build(cff):
     ds = DesignSpaceDocument()
     for tag, name, lo, default, hi in (('wght', 'Weight', 100, 400, 900), ('wdth', 'Width', 75, 100, 125)):
@@ -72,7 +98,11 @@ def build(cff):
         source.font = master(cff, wght, wdth)
         source.location = {'Weight': wght, 'Width': wdth}
         ds.addSource(source)
+    # GSUB FeatureVariations（rvrn）：设计字重 ≥ 650 时 D → D.heavy
+    ds.addRule(RuleDescriptor(name='heavy', conditionSets=[[{'name': 'Weight', 'minimum': 650, 'maximum': 900}]],
+                              subs=[('D', 'D.heavy')]))
     font = varLib.build(ds)[0]
+    add_kerning_variations(font)
     font['head'].created = font['head'].modified = 0
     font.recalcTimestamp = False
     return font
