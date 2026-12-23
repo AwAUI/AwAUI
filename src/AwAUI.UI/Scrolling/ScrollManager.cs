@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Threading.Tasks;
+using AwAUI.Css.Values;
 using AwAUI.Platform;
 
 namespace AwAUI.UI;
@@ -1244,6 +1245,8 @@ internal sealed class ScrollManager
         public Element? Hit;
         public readonly VelocityTracker Tracker = new();
         public ScrollController? Controller;
+        /// <summary>按下时命中元素的 <c>touch-action</c> 允许平移的轴（之后样式变化不影响本次手势）。</summary>
+        public bool AllowX, AllowY;
         public bool LockX, LockY;
         public ScrollPhysics? Physics;
     }
@@ -1299,11 +1302,20 @@ internal sealed class ScrollManager
                 if ((raw.Device != PointerType.Mouse || raw.ChangedButton == PointerButtons.Left) && TryScrollbarDown(raw, hit)) return true;
                 if (raw.Device != PointerType.Mouse && _touch is null)
                 {
-                    var t = new TouchTrack { PointerId = raw.PointerId, Start = raw.Position, Last = raw.Position, Hit = hit };
-                    t.Tracker.AddSample(raw.Timestamp, raw.Position);
                     // 按下时停止惯性（点按停止）
                     for (var e = hit; e is not null; e = e.Parent)
                         if (e._scroll is { } sc && sc._animationIsFling && (sc._simX is not null || sc._simY is not null)) sc.Stop();
+                    var action = hit is null ? CssTouchAction.Auto : _p.GetEffectiveTouchAction(hit);
+                    bool allowX = action == CssTouchAction.Auto || (action & CssTouchAction.PanX) != 0;
+                    bool allowY = action == CssTouchAction.Auto || (action & CssTouchAction.PanY) != 0;
+                    // 两个轴都不允许平移：不跟踪，这次手势照常派发给元素
+                    if (!allowX && !allowY) return false;
+                    var t = new TouchTrack
+                    {
+                        PointerId = raw.PointerId, Start = raw.Position, Last = raw.Position, Hit = hit,
+                        AllowX = allowX, AllowY = allowY,
+                    };
+                    t.Tracker.AddSample(raw.Timestamp, raw.Position);
                     _touch = t;
                 }
                 return false;
@@ -1344,9 +1356,18 @@ internal sealed class ScrollManager
             float mx = raw.Position.X - t.Start.X, my = raw.Position.Y - t.Start.Y;
             float slop = GestureSettings.Default.SlopFor(raw.Device);
             if (mx * mx + my * my <= slop * slop) return false;
+            // 主导方向是 touch-action 禁止的轴：整个手势不再接管（例如 pan-x 下以竖向为主的拖动）
+            if ((!t.AllowX && Math.Abs(mx) > Math.Abs(my)) || (!t.AllowY && Math.Abs(my) > Math.Abs(mx)))
+            {
+                _touch = null;
+                return false;
+            }
             var settings = GestureSettings.Default;
             bool lockX = Math.Abs(my) > settings.AxisLockRatio * Math.Abs(mx);
             bool lockY = Math.Abs(mx) > settings.AxisLockRatio * Math.Abs(my);
+            // 禁止的轴在整个拖动与惯性中都锁定
+            lockX |= !t.AllowX;
+            lockY |= !t.AllowY;
             float probeX = lockX ? 0 : -mx, probeY = lockY ? 0 : -my;
             var c = FindScroller(t.Hit, probeX, probeY, out bool blocked, physicalX: true);
             // 允许越界的物理（回弹）：在边缘也可以拖动（橡皮筋），选最内层在该方向上有可滚动溢出的容器
@@ -1439,6 +1460,9 @@ internal sealed class ScrollManager
         // 手指速度向上 = 偏移增大；RTL 容器从右边缘量起，横向速度取反
         double velocityX = c._rtl ? v.X : -v.X;
         double velocityY = -v.Y;
+        // touch-action 禁止的轴连嵌套滚动联结的 fling 钩子也看不到速度
+        if (!t.AllowX) velocityX = 0;
+        if (!t.AllowY) velocityY = 0;
         var availableVelocity = new Vector2((float)velocityX, (float)velocityY);
         if (c.NestedConnection is not null)
         {

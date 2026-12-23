@@ -1569,7 +1569,7 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>
-    /// 元素上触摸手势允许的操作（CSS <c>touch-action</c> 的实际值）：从元素到最近的滚动容器（含），各元素的取值求交
+    /// 元素上触摸手势允许的操作（CSS <c>touch-action</c> 的实际值）：从元素到最近的可由用户滚动的容器（含，<c>overflow: hidden</c> 不算），各元素的取值求交
     /// （Pointer Events 3 §「Determining supported touch behavior」）。<c>auto</c> 为全部允许；结果含 <see cref="CssTouchAction.None"/> 时不做任何默认手势。
     /// </summary>
     public CssTouchAction GetEffectiveTouchAction(Element element)
@@ -1583,7 +1583,7 @@ public sealed partial class RenderPipeline
             var s = e.Render?.Style;
             if (s is not null) allowed &= Normalize(s.TouchAction);
             if (allowed == 0) return CssTouchAction.None;
-            if (ScrollAxes(e) != 0) break;
+            if ((ScrollAxes(e) & (UserScrollX | UserScrollY)) != 0) break;
         }
         return allowed == all ? CssTouchAction.Auto : allowed;
 
