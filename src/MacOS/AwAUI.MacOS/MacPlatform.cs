@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using AwAUI.Graphics.Text;
+using AwAUI.MacOS.Fonts;
 using AwAUI.MacOS.Interop;
 using AwAUI.Platform;
 using AwAUI.Threading;
@@ -30,6 +32,7 @@ public sealed class MacPlatform : PlatformBackend
     MacGlobalHotKeyService? _hotKeys;
     MacDialogService? _dialogs;
     MacShareService? _share;
+    MacSystemFontProvider? _systemFonts;
     readonly IntPtr _appDelegate;
 
     /// <summary>帧时间戳的原点（主机时间，秒）：OnFrame 收到的是相对平台创建时刻的时间。</summary>
@@ -108,6 +111,7 @@ public sealed class MacPlatform : PlatformBackend
         if (typeof(T) == typeof(GlobalHotKeyService)) return (_hotKeys ??= new MacGlobalHotKeyService(this)) as T;
         if (typeof(T) == typeof(DialogService)) return (_dialogs ??= new MacDialogService(this)) as T;
         if (typeof(T) == typeof(IShareService)) return (_share ??= new MacShareService(this)) as T;
+        if (typeof(T) == typeof(SystemFontProvider)) return (_systemFonts ??= new MacSystemFontProvider()) as T;
         // 激活 / 首选项 / 安全存储是进程级单例（design/59，D94–D97）
         if (DesktopServices.GetService<T>(this, static appId => new MacSecureStorage(appId)) is { } desktop) return desktop;
         // 只按类型实例化：不要为无关的查询创建通知中心（UNUserNotificationCenter 在 .app 包外会直接终止进程）

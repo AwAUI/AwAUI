@@ -179,7 +179,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
         ThrowIfDisposed();
         if (root is null) throw new ArgumentNullException(nameof(root));
 
-        return AwApp.CreateHost(EnsurePlatform(), WindowOptions, EnsureRenderer(), EnsureTextEngine(), root, ConfigurePrimaryHost, new List<StyleSheet>(StyleSheets).ToArray());
+        return AwApp.CreateHost(EnsurePlatform(), WindowOptions, EnsureRenderer(), EnsureTextEngine(EnsurePlatform()), root, ConfigurePrimaryHost, new List<StyleSheet>(StyleSheets).ToArray());
     }
 
     /// <summary>
@@ -224,7 +224,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
         ThrowIfDisposed();
         if (createMainView is null) throw new ArgumentNullException(nameof(createMainView));
         return RunApplication(
-            CreateRootApplication(() => createMainView(new DesktopHostContext(EnsurePlatform(), EnsureRenderer(), EnsureTextEngine())), configureWindow),
+            CreateRootApplication(() => createMainView(new DesktopHostContext(EnsurePlatform(), EnsureRenderer(), EnsureTextEngine(EnsurePlatform()))), configureWindow),
             args ?? Array.Empty<string>());
     }
 
@@ -248,7 +248,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
         var renderer = EnsureRenderer();
         var activation = platform.GetService<DesktopAppActivationService>();
         activation?.SetInitialArguments(arguments);
-        var lifetime = new DesktopApplicationLifetime(platform, renderer, EnsureTextEngine())
+        var lifetime = new DesktopApplicationLifetime(platform, renderer, EnsureTextEngine(EnsurePlatform()))
         {
             Args = args ?? Array.Empty<string>(),
             ShutdownMode = _shutdownMode,
@@ -372,10 +372,10 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
     }
 
     void ConfigurePrimaryHost(UIHost host) =>
-        ConfigureHostInstance(host, new DesktopHostContext(EnsurePlatform(), EnsureRenderer(), EnsureTextEngine()));
+        ConfigureHostInstance(host, new DesktopHostContext(EnsurePlatform(), EnsureRenderer(), EnsureTextEngine(EnsurePlatform())));
 
     void ConfigureIndependentHost(UIHost host, PlatformBackend threadPlatform, RenderBackend threadRenderer) =>
-        ConfigureHostInstance(host, new DesktopHostContext(threadPlatform, threadRenderer, EnsureTextEngine()), primary: false);
+        ConfigureHostInstance(host, new DesktopHostContext(threadPlatform, threadRenderer, EnsureTextEngine(EnsurePlatform())), primary: false);
 
     /// <summary>
     /// 默认渲染后端：自动检测的桌面平台用 GPU（不可用时各后端自动回退软件渲染，<c>--software</c> 强制软件）；

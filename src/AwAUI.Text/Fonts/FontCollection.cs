@@ -15,9 +15,10 @@ public sealed class FontCollection : FontManager
 {
     sealed class Entry
     {
-        public Entry(FontFace face, FontDescriptor descriptor, string[] familyNames, int order, string? path = null)
+        public Entry(FontFace face, FontDescriptor descriptor, string[] familyNames, int order, string? path = null, bool platformOutlines = false)
         {
             Path = path;
+            PlatformOutlines = platformOutlines;
             Face = face;
             Descriptor = descriptor;
             FamilyNames = familyNames;
@@ -31,6 +32,8 @@ public sealed class FontCollection : FontManager
         public int Order { get; }
         /// <summary>系统字体文件的路径；应用注册的字型为 null。</summary>
         public string? Path { get; }
+        /// <summary>见 <see cref="SystemFontFile.PlatformOutlines"/>。</summary>
+        public bool PlatformOutlines { get; }
     }
 
     readonly object _lock = new();
@@ -62,6 +65,7 @@ public sealed class FontCollection : FontManager
     bool _systemIndexHasAllNames;
     // 需要平台字形源的字型（见 OpenTypeFace.NeedsPlatformGlyphs）→ 绑定后的字型；平台不支持时为 null
     readonly Dictionary<(OpenTypeFace Face, int Weight), OpenTypeFace?> _platformFaces = new();
+    readonly Dictionary<(string Path, int FaceIndex), OpenTypeFace?> _outlineFreeFaces = new();
     int _generation;
 
     internal override int Generation => System.Threading.Volatile.Read(ref _generation);
@@ -113,6 +117,7 @@ public sealed class FontCollection : FontManager
                 _systemIndexBuilt = false;
                 _systemIndexHasAllNames = false;
                 _platformFaces.Clear();
+                _outlineFreeFaces.Clear();
                 _fallbackCache.Clear();
                 _matchCache.Clear();
                 BumpGeneration();
@@ -367,7 +372,14 @@ public sealed class FontCollection : FontManager
     FontFace? SystemFallback(int codePoint, in FontQuery query, string? locale, HashSet<Entry> visited, List<Entry> candidates)
     {
         var provider = _systemFonts;
-        if (provider is null || provider.FontFiles.Count == 0) return null;
+        if (provider is null) return null;
+        // 先问操作系统（在读取 FontFiles 之前：命中时不需要枚举字体目录）
+        if (provider.TryMatchFallbackFont(codePoint, locale, query.Weight.Value, query.Style, out var native)
+            && !IsLastResortFile(native.Path)
+            && FindNativeEntry(native, family: null, query) is { } matched
+            && ToRenderableFace(matched, query) is { } nativeFace && Covers(nativeFace, codePoint))
+            return nativeFace;
+        if (provider.FontFiles.Count == 0) return null;
         var fallbackFamilies = provider.GetFallbackFamilies(codePoint, locale);
         foreach (var family in fallbackFamilies)
             if (ResolveSystemFamily(family, query, allowFullIndex: false) is { } fast && Covers(fast, codePoint))
@@ -420,17 +432,67 @@ public sealed class FontCollection : FontManager
     /// </summary>
     FontFace? ToRenderableFace(Entry entry, in FontQuery query)
     {
-        if (entry.Path is not { } path || entry.Face is not OpenTypeFace face || !face.NeedsPlatformGlyphs) return entry.Face;
+        if (entry.Path is not { } path || entry.Face is not OpenTypeFace face
+            || (!face.NeedsPlatformGlyphs && !entry.PlatformOutlines)) return entry.Face;
         // 字重取 50 的倍数：常用字重不受影响，font-weight 动画也只产生有限个平台字体对象
         int weight = face.HasWeightAxis ? Math.Clamp((query.Weight.Value + 25) / 50 * 50, 50, 1000) : face.Descriptor.Weight.Value;
         if (!_platformFaces.TryGetValue((face, weight), out var bound))
         {
-            var source = face.Names.PostScriptName is { Length: > 0 } name
+            // 引擎能画、但要由平台实例化的字型：换一份隐藏了轮廓表的副本，让轮廓与步进都来自平台字形源
+            var target = face.NeedsPlatformGlyphs ? face : LoadWithoutOutlines(path, face.FaceIndex);
+            var source = target is not null && face.Names.PostScriptName is { Length: > 0 } name
                 ? _systemFonts!.TryCreateGlyphSource(path, name, face.GlyphCount, weight)
                 : null;
-            _platformFaces[(face, weight)] = bound = source is null ? null : face.WithPlatformGlyphs(source);
+            _platformFaces[(face, weight)] = bound = source is null ? null : target!.WithPlatformGlyphs(source);
         }
         return bound ?? (face.HasRenderableGlyphs ? face : null);
+    }
+
+    OpenTypeFace? LoadWithoutOutlines(string path, int faceIndex)
+    {
+        if (_outlineFreeFaces.TryGetValue((path, faceIndex), out var face)) return face;
+        try
+        {
+            var data = FontFileData.OpenWithoutOutlines(path, faceIndex);
+            face = OpenTypeFace.Load(data, faceIndex);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidFontException
+            or NotSupportedException or ArgumentOutOfRangeException)
+        {
+            face = null;
+        }
+        return _outlineFreeFaces[(path, faceIndex)] = face;
+    }
+
+    /// <summary>
+    /// 操作系统选定的字型。按族名查询时，文件里同名的多个字型仍按 CSS 算法选择；
+    /// 文件中的族名与查询不一致（通用族名、系统别名）或缺字回退时，采用系统指定的那一个。
+    /// </summary>
+    Entry? FindNativeEntry(in SystemFontFile file, string? family, in FontQuery query)
+    {
+        var faces = LoadSystemFaces(file.Path);
+        if (faces.Length == 0) return null;
+        if (family is not null && !file.PlatformOutlines)
+        {
+            var matches = new List<Entry>(faces.Length);
+            for (int i = 0; i < faces.Length; i++)
+                if (MatchesFamily(faces[i], family)) matches.Add(CreateEntry(faces[i], _entries.Count + faces.Length - i, file.Path));
+            if (SelectBest(matches, query) is { } best) return best;
+        }
+
+        int index = -1;
+        if (file.PostScriptName is { Length: > 0 } postScriptName)
+            for (int i = 0; i < faces.Length && index < 0; i++)
+                if (faces[i] is OpenTypeFace ot && string.Equals(ot.Names.PostScriptName, postScriptName, StringComparison.Ordinal))
+                    index = i;
+        // 可变字体的命名实例有自己的 PostScript 名称，name 表 ID 6 只记默认实例的（苹方 UI：-Regular 与 -Default），按连字符前的部分对应
+        if (index < 0 && file.PostScriptName is { } instance && instance.LastIndexOf('-') is var dash && dash > 0)
+            for (int i = 0; i < faces.Length && index < 0; i++)
+                if (faces[i] is OpenTypeFace ot && ot.Names.PostScriptName is { } other
+                    && other.Length > dash && other[dash] == '-' && string.CompareOrdinal(other, 0, instance, 0, dash) == 0)
+                    index = i;
+        if (index < 0) index = (uint)file.FaceIndex < (uint)faces.Length ? file.FaceIndex : faces.Length == 1 ? 0 : -1;
+        return index < 0 ? null : CreateEntry(faces[index], _entries.Count, file.Path, file.PlatformOutlines);
     }
 
     /// <summary><see cref="FindSystemFamily"/> 的结果换成可绘制的字型；没有该族或该族画不出内容时返回 null。</summary>
@@ -449,9 +511,18 @@ public sealed class FontCollection : FontManager
             // 0. 平台零枚举直探（Windows / Android / iOS CoreText）：只加载当前请求的单个字体文件，
             //    跳过全盘目录枚举与未使用字重变体的 mmap。索引建立后同样先直探：provider 给出的索引
             //    （Android fonts.xml）以别名为键，不含 Roboto 这样的真实族名，只查索引会让默认字体从此找不到。
+            // 操作系统字体服务优先：它认识通用族名与系统别名，且不需要枚举字体目录
+            if (_systemFonts.TryMatchFont(family, query.Weight.Value, query.Style, out var native)
+                && FindNativeEntry(native, family, query) is { } matched)
+                return matched;
             string effective = family;
             if (!_generic.ContainsKey(effective) && IsGenericFamily(effective))
                 effective = ResolveGenericDefaultFamily(effective) ?? _systemFonts.DefaultFamilyName ?? effective;
+            // 系统没有映射的通用族（cursive、fantasy）落到默认族：同样经字体服务解析，拿到可实例化的字型
+            if (!ReferenceEquals(effective, family)
+                && _systemFonts.TryMatchFont(effective, query.Weight.Value, query.Style, out native)
+                && FindNativeEntry(native, effective, query) is { } substituted)
+                return substituted;
             if (_systemFonts.TryFindFontFile(effective, query.Weight.Value, query.Style) is { Length: > 0 } directPath)
             {
                 var faces = LoadSystemFaces(directPath);
@@ -652,7 +723,7 @@ public sealed class FontCollection : FontManager
         }
     }
 
-    static Entry CreateEntry(FontFace face, int order, string path)
+    static Entry CreateEntry(FontFace face, int order, string path, bool platformOutlines = false)
     {
         var d = face.Descriptor;
         var names = new List<string>(2);
@@ -660,7 +731,7 @@ public sealed class FontCollection : FontManager
         if (face is OpenTypeFace ot && ot.Names.Family is { Length: > 0 } legacy
             && !names.Exists(n => string.Equals(n, legacy, StringComparison.OrdinalIgnoreCase)))
             names.Add(legacy);
-        return new Entry(face, d, names.ToArray(), order, path);
+        return new Entry(face, d, names.ToArray(), order, path, platformOutlines);
     }
 
     static bool MatchesFamily(FontFace face, string family)

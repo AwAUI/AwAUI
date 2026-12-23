@@ -22,6 +22,13 @@ public static class SystemFonts
     /// <summary>创建一个接入系统字体的字体集合：应用注册的字体优先，缺字时回退到系统字体。</summary>
     public static FontCollection CreateCollection() => new() { SystemFonts = Default };
 
+    /// <summary>
+    /// 在目录扫描之上接入平台层的原生字体服务（CoreText、fontconfig、DirectWrite）：原生查询优先，
+    /// 查不到或失败时退回 <see cref="DirectorySystemFontProvider"/> 的行为。<paramref name="native"/> 为 null 时返回 <see cref="Default"/>。
+    /// </summary>
+    public static SystemFontProvider CreateProvider(SystemFontProvider? native) =>
+        native is null ? Default : new DirectorySystemFontProvider(GetDefaultDirectories(), native);
+
     /// <summary>当前操作系统的字体目录（可能包含不存在或空的目录）。</summary>
     public static IReadOnlyList<string> GetDefaultDirectories() =>
         GetDefaultDirectories(
@@ -148,10 +155,19 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
 
     readonly IReadOnlyList<string> _directories;
     readonly object _lock = new();
+    readonly SystemFontProvider? _native;
     IReadOnlyList<string>? _files;
 
     public DirectorySystemFontProvider(IEnumerable<string> directories)
+        : this(directories, null)
     {
+    }
+
+    /// <param name="directories">扫描的字体目录。</param>
+    /// <param name="native">平台的原生字体服务，见 <see cref="SystemFonts.CreateProvider"/>。</param>
+    public DirectorySystemFontProvider(IEnumerable<string> directories, SystemFontProvider? native)
+    {
+        _native = native;
         _directories = directories as IReadOnlyList<string> ?? new List<string>(directories ?? Array.Empty<string>());
     }
 
@@ -163,7 +179,47 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
         }
     }
 
-    public override string? DefaultFamilyName =>
+    public override bool TryMatchFont(string familyName, int weight, FontStyle style, out SystemFontFile font)
+    {
+        font = default;
+        if (_native is null) return false;
+        try
+        {
+            return _native.TryMatchFont(familyName, weight, style, out font);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    public override bool TryMatchFallbackFont(int codePoint, string? locale, int weight, FontStyle style, out SystemFontFile font)
+    {
+        font = default;
+        if (_native is null) return false;
+        try
+        {
+            return _native.TryMatchFallbackFont(codePoint, locale, weight, style, out font);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    public override PlatformGlyphSource? TryCreateGlyphSource(string path, string postScriptName, int glyphCount, int weight)
+    {
+        try
+        {
+            return _native?.TryCreateGlyphSource(path, postScriptName, glyphCount, weight);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    public override string? DefaultFamilyName => NativeDefaultFamilyName() ??
         GetDefaultFamilyName(
             SystemFonts.IsAndroidPlatform(),
             SystemFonts.IsIosPlatform(),
@@ -171,12 +227,24 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
             RuntimeInformation.IsOSPlatform(OSPlatform.Windows),
             SystemFonts.IsHarmonyOsPlatform());
 
+    string? NativeDefaultFamilyName()
+    {
+        try
+        {
+            return _native?.DefaultFamilyName;
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
     internal static string GetDefaultFamilyName(
         bool isAndroid, bool isIos, bool isMacOs, bool isWindows, bool isHarmonyOs = false)
     {
         if (isHarmonyOs) return "HarmonyOS Sans";
         if (isAndroid) return "Roboto";
-        // 界面字体：macOS / iOS 的系统字体是 .AppleSystemUIFont / .SFUI（没有常规族名），用 Helvetica 作后备
+        // 界面字体：macOS / iOS 的系统字体是 .AppleSystemUIFont / .SFUI（没有常规族名），不接入 CoreText 时用 Helvetica
         if (isIos || isMacOs) return "Helvetica";
         if (isWindows) return "Segoe UI";
         return "DejaVu Sans";
