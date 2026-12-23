@@ -90,9 +90,15 @@ internal sealed unsafe class Win32TrayIcon : TrayIcon
         }
     }
 
+    /// <summary>
+    /// 收到 <c>TaskbarCreated</c> 后重新登记图标。该消息不只表示 Explorer 重启：Windows 10 起主显示器 DPI 变化时也会广播，
+    /// 此时旧图标仍在，直接 NIM_ADD 会失败。先删除（重启后图标本就不存在，失败可忽略）再添加。
+    /// </summary>
     internal void ReAddAfterTaskbarRestart()
     {
         if (_disposed || !_visible) return;
+        var data = CreateData();
+        Shell32.Shell_NotifyIconW(NIM_DELETE, &data);
         _added = false;
         Add();
     }

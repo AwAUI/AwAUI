@@ -1167,6 +1167,7 @@ exit 0
         Check(trayWindow != IntPtr.Zero, "6.2 tray callback window exists", $"hwnd=0x{trayWindow:X}");
 
         var icon = provider.Create();
+        bool iconShown = false;
         try
         {
             int clicks = 0;
@@ -1193,11 +1194,31 @@ exit 0
             IntPtr hIcon = Win32Window.CreateIcon(bitmap);
             Check(hIcon != IntPtr.Zero, "6.8 Bitmap converts to HICON", $"0x{hIcon:X}");
             if (hIcon != IntPtr.Zero) User32.DestroyIcon(hIcon);
+
+            // 主显示器 DPI 变化也会广播 TaskbarCreated，此时 Explorer 未重启、旧图标仍在（#179）
+            iconShown = TrayIconExists(trayWindow, 1);
+            if (iconShown)
+            {
+                uint taskbarCreated;
+                fixed (char* name = "TaskbarCreated") taskbarCreated = User32.RegisterWindowMessageW(name);
+                User32.SendMessageW(trayWindow, taskbarCreated, IntPtr.Zero, IntPtr.Zero);
+                Check(TrayIconExists(trayWindow, 1), "6.10 icon is present after TaskbarCreated");
+                icon.IsVisible = false;
+                Check(!TrayIconExists(trayWindow, 1), "6.11 IsVisible=false removes the icon after TaskbarCreated");
+                icon.IsVisible = true;
+                User32.SendMessageW(trayWindow, taskbarCreated, IntPtr.Zero, IntPtr.Zero);
+            }
+            else
+            {
+                Console.WriteLine("    [WARN] 本会话没有通知区域（explorer）；跳过 TaskbarCreated 检查 6.10–6.12。");
+            }
         }
         finally
         {
             icon.Dispose();
         }
+        if (iconShown)
+            Check(!TrayIconExists(trayWindow, 1), "6.12 Dispose removes the icon after TaskbarCreated");
 
         // 直接调用 Shell_NotifyIconW：SSH 会话可能没有 explorer 通知区域，结果只作报告。
         var data = default(NOTIFYICONDATAW);
@@ -1217,6 +1238,16 @@ exit 0
             Console.WriteLine("    [WARN] 本会话没有通知区域（explorer）；托盘图标无法真正出现，这不是代码失败。");
         else
             Check(delete != 0, "6.9 Shell_NotifyIconW NIM_DELETE succeeds");
+    }
+
+    /// <summary>不带任何标志的 NIM_MODIFY 不改变图标，只在图标存在时成功。</summary>
+    static bool TrayIconExists(IntPtr window, uint id)
+    {
+        var data = default(NOTIFYICONDATAW);
+        data.cbSize = (uint)sizeof(NOTIFYICONDATAW);
+        data.hWnd = window;
+        data.uID = id;
+        return Shell32.Shell_NotifyIconW(NIM_MODIFY, &data) != 0;
     }
 
     static Bitmap CreateSmokeBitmap()
