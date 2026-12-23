@@ -288,6 +288,19 @@ public class VulkanUnitTests
     }
 
     [Fact]
+    public void Suboptimal_only_skips_recreation_when_the_Android_compositor_rotates()
+    {
+        const uint identity = VkConstants.VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+        const uint rotate90 = 0x00000002;
+        const uint rotate270 = 0x00000008;
+        Assert.False(VulkanSwapchain.ShouldRecreateOnSuboptimal(true, identity, rotate90));
+        Assert.False(VulkanSwapchain.ShouldRecreateOnSuboptimal(true, identity, rotate270));
+        Assert.True(VulkanSwapchain.ShouldRecreateOnSuboptimal(true, identity, identity));
+        Assert.True(VulkanSwapchain.ShouldRecreateOnSuboptimal(true, rotate90, rotate90));
+        Assert.True(VulkanSwapchain.ShouldRecreateOnSuboptimal(false, identity, rotate90));
+    }
+
+    [Fact]
     public void Android_rotation_uses_the_new_surface_size_when_current_extent_lags()
     {
         var caps = new VkSurfaceCapabilitiesKHR
@@ -305,6 +318,27 @@ public class VulkanUnitTests
         Assert.Equal(caps.currentExtent, VulkanSwapchain.SelectImageExtent(caps, landscape, android: false));
         caps.currentExtent = default;
         Assert.Equal(default(VkExtent2D), VulkanSwapchain.SelectImageExtent(caps, landscape, android: true));
+    }
+
+    [Theory]
+    [InlineData(0, 720)]
+    [InlineData(1280, 0)]
+    [InlineData(-1, 720)]
+    [InlineData(1280, -1)]
+    public void Empty_window_size_does_not_get_clamped_to_a_drawable_extent(int width, int height)
+    {
+        var size = new PixelSize(width, height);
+        var caps = new VkSurfaceCapabilitiesKHR
+        {
+            currentExtent = new VkExtent2D { width = 720, height = 1280 },
+            minImageExtent = new VkExtent2D { width = 1, height = 1 },
+            maxImageExtent = new VkExtent2D { width = 4096, height = 4096 },
+        };
+        Assert.Equal(default(VkExtent2D), VulkanSwapchain.SelectImageExtent(caps, size, android: true));
+        Assert.Equal(caps.currentExtent, VulkanSwapchain.SelectImageExtent(caps, size, android: false));
+
+        caps.currentExtent = new VkExtent2D { width = uint.MaxValue, height = uint.MaxValue };
+        Assert.Equal(default(VkExtent2D), VulkanSwapchain.SelectImageExtent(caps, size, android: false));
     }
 
     [Theory]

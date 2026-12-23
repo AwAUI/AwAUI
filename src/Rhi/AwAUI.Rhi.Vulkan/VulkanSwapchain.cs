@@ -52,6 +52,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
     int _acquiredImageIndex = -1;
     int _acquiredSyncIndex = -1;
     bool _needsRecreate;
+    bool _recreateOnSuboptimal;
     bool _win32GpuPresented;
     int _swapInterval = 1;
     int _appliedSwapInterval = 1;
@@ -200,9 +201,8 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
                 0,
                 &imageIndex);
 
-            if (res == VkConstants.VK_SUCCESS || res == VkConstants.VK_SUBOPTIMAL_KHR)
+            if (AcceptSwapchainResult(res))
             {
-                if (res == VkConstants.VK_SUBOPTIMAL_KHR) _needsRecreate = true;
                 _acquiredImageIndex = (int)imageIndex;
                 _acquiredSyncIndex = syncSlot;
                 return _directRender ? _images[_acquiredImageIndex] : _stagingRenderTarget;
@@ -260,6 +260,14 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         _acquiredSyncIndex = -1;
     }
 
+    bool AcceptSwapchainResult(int result)
+    {
+        if (result == VkConstants.VK_SUCCESS) return true;
+        if (result != VkConstants.VK_SUBOPTIMAL_KHR) return false;
+        if (_recreateOnSuboptimal) _needsRecreate = true;
+        return true;
+    }
+
     internal void SubmitPresent()
     {
         if (_acquiredImageIndex < 0 || _swapchain == 0) return;
@@ -276,12 +284,15 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
             pImageIndices = &imgIndex,
         };
         int res = _device.DeviceApi.QueuePresentKHR(_device.Queue, &presentInfo);
-        LastPresentAccepted = res is VkConstants.VK_SUCCESS or VkConstants.VK_SUBOPTIMAL_KHR;
+        LastPresentAccepted = AcceptSwapchainResult(res);
         _acquiredImageIndex = -1;
         _syncIndex = (_syncIndex + 1) % VulkanDevice.MaxFramesInFlight;
-        if (LastPresentAccepted) _win32Surface?.NotifyGpuFramePresented();
-
-        if (res == VkConstants.VK_ERROR_OUT_OF_DATE_KHR || res == VkConstants.VK_SUBOPTIMAL_KHR)
+        if (LastPresentAccepted)
+        {
+            _win32Surface?.NotifyGpuFramePresented();
+            return;
+        }
+        if (res == VkConstants.VK_ERROR_OUT_OF_DATE_KHR)
         {
             _needsRecreate = true;
             return;
@@ -455,6 +466,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         _extent = new PixelSize((int)extent.width, (int)extent.height);
         _appliedSize = _requestedSize;
         _appliedSwapInterval = _swapInterval;
+        _recreateOnSuboptimal = ShouldRecreateOnSuboptimal(_androidSurface is not null, preTransform, caps.currentTransform);
 
         uint scCount = 0;
         VulkanFormats.Check(devApi.GetSwapchainImagesKHR(_device.Handle, _swapchain, &scCount, null), "vkGetSwapchainImagesKHR(count)", _device);
@@ -540,6 +552,11 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         }
     }
 
+    // Android 由合成器旋转时，每帧都可能返回 SUBOPTIMAL。重建不会消除变换差异，
+    // 仍由窗口尺寸变化或 OUT_OF_DATE 触发重建。
+    internal static bool ShouldRecreateOnSuboptimal(bool android, uint preTransform, uint currentTransform)
+        => !android || preTransform == currentTransform;
+
     internal static VkExtent2D SelectImageExtent(in VkSurfaceCapabilitiesKHR caps, PixelSize size, bool android)
     {
         VkExtent2D extent = caps.currentExtent;
@@ -547,9 +564,12 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
 
         // Android 旋转后 currentExtent 可能仍是上一帧的尺寸。按 SurfaceChanged 给出的像素尺寸建链，
         // 否则系统会把旧方向的图像拉伸到新窗口。其他平台仍遵守固定的 currentExtent。
-        if (android || extent.width == uint.MaxValue)
+        bool useWidth = android || extent.width == uint.MaxValue;
+        bool useHeight = android || extent.height == uint.MaxValue;
+        if ((useWidth || useHeight) && size.IsEmpty) return default;
+        if (useWidth)
             extent.width = Clamp((uint)size.Width, caps.minImageExtent.width, caps.maxImageExtent.width);
-        if (android || extent.height == uint.MaxValue)
+        if (useHeight)
             extent.height = Clamp((uint)size.Height, caps.minImageExtent.height, caps.maxImageExtent.height);
         return extent;
     }
