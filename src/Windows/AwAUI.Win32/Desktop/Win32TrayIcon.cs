@@ -18,7 +18,7 @@ internal sealed class Win32TrayIconProvider : TrayIconProvider
 
 /// <summary>
 /// 托盘图标：Shell_NotifyIconW + 平台的消息窗口（隐藏、message-only）接收回调。左键抬起触发 <see cref="TrayIcon.Clicked"/>，
-/// 右键抬起用 TrackPopupMenu 弹出 <see cref="TrayIcon.Menu"/>。任何原生调用失败都只让图标不出现，不抛异常。
+/// 右键抬起用 TrackPopupMenu 弹出 <see cref="TrayIcon.Menu"/>，没有菜单时触发 <see cref="TrayIcon.ContextRequested"/>。任何原生调用失败都只让图标不出现，不抛异常。
 /// </summary>
 internal sealed unsafe class Win32TrayIcon : TrayIcon
 {
@@ -119,7 +119,10 @@ internal sealed unsafe class Win32TrayIcon : TrayIcon
                 break;
             case WM_RBUTTONUP:
             case WM_CONTEXTMENU:
-                ShowMenu();
+                // 没有调用 NIM_SETVERSION：鼠标右键与键盘菜单键都只送来一次 WM_RBUTTONUP，不会重复触发。
+                // 在回调内同步触发，此时进程可以取得前台，应用自绘的菜单才能在点击别处时关闭
+                if (_menu is null) OnContextRequested();
+                else ShowMenu();
                 break;
         }
     }

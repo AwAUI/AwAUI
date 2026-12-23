@@ -150,6 +150,9 @@ public sealed class HeadlessTrayIcon : TrayIcon
     /// <summary>主要双击（左键双击）的次数。</summary>
     public int DoubleClickCount { get; private set; }
 
+    /// <summary>请求上下文菜单（右键）的次数。</summary>
+    public int ContextRequestCount { get; private set; }
+
     /// <summary>模拟用户主要点击：触发 <see cref="TrayIcon.Clicked"/>。</summary>
     public void RaiseClick()
     {
@@ -164,6 +167,14 @@ public sealed class HeadlessTrayIcon : TrayIcon
         if (IsDisposed) return;
         DoubleClickCount++;
         OnDoubleClicked();
+    }
+
+    /// <summary>模拟用户右键：<see cref="Menu"/> 为 null 时触发 <see cref="TrayIcon.ContextRequested"/>。</summary>
+    public void RaiseContextRequested()
+    {
+        if (IsDisposed) return;
+        ContextRequestCount++;
+        OnContextRequested();
     }
 
     public override void Dispose() => IsDisposed = true;

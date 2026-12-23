@@ -161,6 +161,7 @@ if (notifications.IsSupported && await notifications.RequestPermissionAsync() ==
   `SettingChanged`（深色模式、强调色、高对比度、动画开关）。设置 `AWAUI_NO_PORTAL=1` 可跳过 portal。
 - **全局快捷键（Wayland / GTK）**：portal 会弹出由桌面环境控制的授权对话框；用户拒绝或桌面不实现 GlobalShortcuts 时注册失败。
 - **Linux 托盘**（X11 / Wayland / GTK 共用）：StatusNotifierItem + DBusMenu，经会话总线上的 `org.kde.StatusNotifierWatcher` 注册（KDE Plasma 自带；GNOME 需要 AppIndicator 扩展）。先申请 `org.kde.StatusNotifierItem-<pid>-<n>` 名字，申请不到时（例如 Flatpak 沙箱没有 `--own-name=org.kde.*` 权限）改用连接的唯一名注册，沙箱里只需要 `--talk-name=org.kde.StatusNotifierWatcher`。
+- **托盘右键**：设置了 `TrayIcon.Menu` 时弹出原生菜单；`Menu` 为 `null` 时触发 `ContextRequested`，应用可以显示自绘的菜单。Linux 上此时 SNI 的 `Menu` 属性改报 `/NO_DBUSMENU`（切换时发 `NewMenu`），KDE Plasma 等面板才会调用 `ContextMenu`；Plasma 上用户右键过之后再设置 `Menu`，面板会立刻弹出一次该菜单（Plasma 自身的行为），所以尽量不要在运行中从自绘菜单切换到原生菜单；GNOME 的 AppIndicator 扩展不通知右键，且会隐藏 `/NO_DBUSMENU` 的图标，所以在 GNOME / Unity 上保持 `/MenuBar`，`ContextRequested` 不会触发，请同时提供 `Clicked`（在 GNOME 上是双击）或窗口内的入口。HarmonyOS 的托盘由 ArkTS 页面自行渲染，不触发此事件。
 - **Linux 消息框**依赖 `zenity` 或 `kdialog`（KDE 会话优先 kdialog）；两者都没有时 `IsSupported == false`。
 - **自定义剪贴板格式**：格式名在 Windows 上是注册的剪贴板格式名，在 macOS 上是 UTI / pasteboard 类型，在 X11 / Wayland 上是
   目标原子 / MIME 类型；建议统一用 `application/x-<应用>-<类型>` 形式。

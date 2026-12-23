@@ -18,7 +18,8 @@ internal sealed class MacTrayIconProvider : TrayIconProvider
 
 /// <summary>
 /// NSStatusItem 的实现。图标位图经 <see cref="MacImages.CreateNSImage"/> 转成 NSImage；菜单模型变化时重建菜单；
-/// 没有菜单时主点击触发 <see cref="TrayIcon.Clicked"/>（有菜单时 AppKit 用点击弹出菜单，不再触发 Clicked）。
+/// 没有菜单时主点击触发 <see cref="TrayIcon.Clicked"/>（有菜单时 AppKit 用点击弹出菜单，不再触发 Clicked），
+/// 右键或 Control + 点击触发 <see cref="TrayIcon.ContextRequested"/>（没有订阅者时 Control + 点击仍是 Clicked）。
 /// 所有成员都应在 UI 线程上使用。
 /// </summary>
 internal sealed class MacTrayIcon : TrayIcon
@@ -195,6 +196,8 @@ internal sealed class MacTrayIcon : TrayIcon
         }
     }
 
+    protected override void OnContextRequestedHandlersChanged() => RebuildMenu();
+
     void RebuildMenu()
     {
         if (_disposed || _statusItem == IntPtr.Zero) return;
@@ -213,7 +216,9 @@ internal sealed class MacTrayIcon : TrayIcon
                 Send(_statusItem, Sel("setMenu:"), IntPtr.Zero);
                 if (_button != IntPtr.Zero && _clickTarget != IntPtr.Zero)
                 {
-                    SendVoidULong(_button, Sel("sendActionOn:"), NSEventMaskLeftMouseUp);
+                    SendVoidULong(_button, Sel("sendActionOn:"), HasContextRequestedHandlers
+                        ? NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp
+                        : NSEventMaskLeftMouseUp);
                     Send(_button, Sel("setTarget:"), _clickTarget);
                     Send(_button, Sel("setAction:"), Sel(ClickSelector));
                 }
@@ -255,21 +260,30 @@ internal sealed class MacTrayIcon : TrayIcon
         if (selector != Sel(ClickSelector)) return false;
         if (_popupMenu != IntPtr.Zero && _statusItem != IntPtr.Zero)
         {
-            var app = Send(Class("NSApplication"), Sel("sharedApplication"));
-            var ev = app != IntPtr.Zero ? Send(app, Sel("currentEvent")) : IntPtr.Zero;
-            if (ev != IntPtr.Zero)
+            if (IsSecondaryClick())
             {
-                ulong type = SendULong(ev, Sel("type"));
-                ulong modifiers = SendULong(ev, Sel("modifierFlags"));
-                if (type == NSEventTypeRightMouseUp || (modifiers & NSEventModifierFlagControl) != 0)
-                {
-                    SendVoid(_statusItem, Sel("popUpStatusItemMenu:"), _popupMenu);
-                    return true;
-                }
+                SendVoid(_statusItem, Sel("popUpStatusItemMenu:"), _popupMenu);
+                return true;
             }
+        }
+        else if (_menu is null && HasContextRequestedHandlers && IsSecondaryClick())
+        {
+            OnContextRequested();
+            return true;
         }
         OnClicked();
         return true;
+    }
+
+    /// <summary>当前事件是右键抬起，或按住 Control 的点击。</summary>
+    static bool IsSecondaryClick()
+    {
+        var app = Send(Class("NSApplication"), Sel("sharedApplication"));
+        var ev = app != IntPtr.Zero ? Send(app, Sel("currentEvent")) : IntPtr.Zero;
+        if (ev == IntPtr.Zero) return false;
+        ulong type = SendULong(ev, Sel("type"));
+        ulong modifiers = SendULong(ev, Sel("modifierFlags"));
+        return type == NSEventTypeRightMouseUp || (modifiers & NSEventModifierFlagControl) != 0;
     }
 
     public override void Dispose()
