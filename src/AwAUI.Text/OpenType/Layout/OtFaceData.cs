@@ -22,6 +22,8 @@ internal sealed class OtFaceData
         Gdef = TryParse(face, OpenTypeTag.Make("GDEF"), d => GdefTable.Parse(d));
         Gsub = TryParse(face, OpenTypeTag.Make("GSUB"), d => LayoutTable.Parse(d, false));
         Gpos = TryParse(face, OpenTypeTag.Make("GPOS"), d => LayoutTable.Parse(d, true));
+        // 默认实例也可能命中包含 0 的条件。FindFeatureVariation 将缺省坐标视为 0，无需分配轴数组。
+        _defaultVariations = MatchVariations(default);
         Kern = face.Kern;
         Morx = face.Morx;
         Kerx = face.Kerx;
@@ -69,20 +71,24 @@ internal sealed class OtFaceData
     [ThreadStatic] static ShapePlan? t_lastFeatPlan;
     [ThreadStatic] static FeatureVariationIndices t_lastFeatVariations;
 
-    /// <summary>实例命中的 GSUB / GPOS 特性变化记录；默认实例（<paramref name="instance"/> 为 null）不应用。</summary>
+    readonly FeatureVariationIndices _defaultVariations;
+
+    FeatureVariationIndices MatchVariations(ReadOnlySpan<float> coords) => new(
+        (Gsub?.FindFeatureVariation(coords) ?? -1) + 1,
+        (Gpos?.FindFeatureVariation(coords) ?? -1) + 1);
+
+    /// <summary>实例命中的 GSUB / GPOS 特性变化记录；null 表示各轴都在默认位置。</summary>
     public FeatureVariationIndices GetFeatureVariations(VariationInstance? instance)
     {
-        if (instance is null) return default;
+        if (instance is null) return _defaultVariations;
         if (instance.FeatureVariations is { } cached) return cached.Value;
-        var result = new FeatureVariationIndices(
-            (Gsub?.FindFeatureVariation(instance.Coords) ?? -1) + 1,
-            (Gpos?.FindFeatureVariation(instance.Coords) ?? -1) + 1);
+        var result = MatchVariations(instance.Coords);
         instance.FeatureVariations = new(result);
         return result;
     }
 
     public ShapePlan GetPlan(Script script, uint langTag, bool rtl, ReadOnlySpan<(uint Tag, uint Value, bool Global)> features,
-        FeatureVariationIndices variations = default)
+        FeatureVariationIndices variations)
     {
         // 快速路径：同一线程连续整形同一字型、同一设置（逐词整形的常见情况）不加锁、不查字典
         if (features.Length == 0)

@@ -32,8 +32,9 @@ internal sealed class AsciiFastTable
     {
         _data = data;
         var face = data.Face;
-        _latinPlan = data.GetPlan(Script.Latin, langTag, rtl: false, default);
-        _commonPlan = data.GetPlan(Script.Common, langTag, rtl: false, default);
+        var variations = data.GetFeatureVariations(null);
+        _latinPlan = data.GetPlan(Script.Latin, langTag, rtl: false, default, variations);
+        _commonPlan = data.GetPlan(Script.Common, langTag, rtl: false, default, variations);
 
         if (_latinPlan.ArabicFallback || _commonPlan.ArabicFallback)
         {

@@ -92,11 +92,27 @@ public class VariableFeatureTests
     }
 
     [Fact]
-    public void Default_instance_ignores_feature_variations_even_if_a_condition_covers_it()
+    public void Zero_coordinates_match_feature_variations_in_shaping_kerning_and_ascii_layout()
     {
-        var face = LoadWith(t => BinaryPrimitives.WriteInt16BigEndian(t["GPOS"].AsSpan(FirstCondition(t["GPOS"]) + 4), -16384));
-        AssertRun(Shape(face, 400), D, 580, 510, 600);
-        AssertRun(Shape(face, 100), D, 508, 288, 528);
+        // 把两张表的条件改成仅匹配归一化坐标 0，覆盖默认实例与显式指定默认字重两条路径。
+        var face = LoadWith(t =>
+        {
+            foreach (string tag in new[] { "GSUB", "GPOS" })
+                t[tag].AsSpan(FirstCondition(t[tag]) + 4, 4).Clear();
+        });
+        var fonts = new FontCollection();
+        fonts.Register(face);
+        var engine = new DefaultTextEngine(fonts, defaultFontFamilies: new[] { face.Descriptor.FamilyName });
+        foreach (var variation in new[] { default(FontVariation), Weight(400) })
+        {
+            var request = new ShapeRequest("DCA", face, 1000) { Script = Script.Latin, Variation = variation };
+            AssertRun(OpenTypeShaper.Instance.Shape(request), DHeavy, 700, 360, 600);
+            Assert.Equal(-200, OpenTypeShaper.Instance.GetBoundaryKerning(request, C, A));
+            var style = new ParagraphStyle { TextStyle = new TextStyle { FontSize = 1000, Variation = variation } };
+            Assert.Equal(1660, engine.CreateLayout("DCA", style, float.PositiveInfinity).MaxIntrinsicWidth);
+            Assert.Equal(960, engine.CreateLayout("CA", style, float.PositiveInfinity).MaxIntrinsicWidth);
+            AssertRun(Shape(face, 100), D, 508, 438, 528);
+        }
     }
 
     [Theory]
