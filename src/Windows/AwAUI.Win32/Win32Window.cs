@@ -547,7 +547,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     bool ShowSystemMenuAtScreenPoint(int screenX, int screenY)
     {
         if (_closed || _hwnd == IntPtr.Zero) return false;
-        IntPtr menu = User32.GetSystemMenu(_hwnd, 0);
+        IntPtr menu = GetWindowSystemMenu();
         if (menu == IntPtr.Zero) return false;
 
         UpdateSystemMenuItems(menu);
@@ -634,6 +634,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (!_fullScreen || _closed) return;
         _fullScreen = false;
         SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(_savedStyle));
+        SyncCaptionButtonStyle(); // 全屏期间可能切换过背景材质
         ApplyCornerPreference(WindowState);
         User32.SetWindowPos(_hwnd, IntPtr.Zero, _savedRect.Left, _savedRect.Top, _savedRect.Width, _savedRect.Height,
             SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
@@ -1649,6 +1650,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     void ApplyDwmFrameMargins()
     {
         if (_closed || _hwnd == IntPtr.Zero) return;
+        SyncCaptionButtonStyle();
         var (left, right, top, bottom) = Win32WindowChromeLogic.ResolveFrameMargins(_extendedClientArea, _transparentBackground, _backdrop);
         bool wantsExtension = left != 0 || right != 0 || top != 0 || bottom != 0;
         if (!wantsExtension && !_dwmFrameExtended) return;
@@ -1660,6 +1662,35 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         }
         catch (DllNotFoundException) { }
         catch (EntryPointNotFoundException) { }
+    }
+
+    /// <summary>按当前玻璃帧状态增删 <c>WS_SYSMENU</c>，避免 DWM 原生标题栏按钮与自绘按钮重影。</summary>
+    void SyncCaptionButtonStyle()
+    {
+        // 全屏期间样式由 EnterFullScreen 接管，退出全屏时再同步。
+        if (_closed || _hwnd == IntPtr.Zero || _fullScreen) return;
+        uint style = (uint)(ulong)GetWindowLongPtr(_hwnd, GWL_STYLE);
+        uint updated = Win32WindowChromeLogic.ResolveCaptionButtonStyle(style, _extendedClientArea, _transparentBackground, _backdrop);
+        if (updated == style) return;
+        SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(updated));
+        User32.SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+
+    /// <summary>扩展客户区当前是否为隐藏原生按钮而去掉了 <c>WS_SYSMENU</c>。</summary>
+    bool IsSystemMenuStyleRemoved =>
+        _extendedClientArea && !_fullScreen
+        && ((uint)(ulong)GetWindowLongPtr(_hwnd, GWL_STYLE) & WS_SYSMENU) == 0;
+
+    /// <summary>取系统菜单句柄；样式中没有 <c>WS_SYSMENU</c> 时临时补回再取。</summary>
+    IntPtr GetWindowSystemMenu()
+    {
+        if (!IsSystemMenuStyleRemoved) return User32.GetSystemMenu(_hwnd, 0);
+        uint style = (uint)(ulong)GetWindowLongPtr(_hwnd, GWL_STYLE);
+        SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(style | WS_SYSMENU));
+        IntPtr menu = User32.GetSystemMenu(_hwnd, 0);
+        SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(style));
+        return menu;
     }
 
     /// <summary>配置 Windows 11 系统背景材质（22H2+ <c>DWMWA_SYSTEMBACKDROP_TYPE</c> / 21H2 <c>DWMWA_MICA_EFFECT</c>）并同步 DWM 扩展框架边距与暗色模式。</summary>
@@ -2329,6 +2360,12 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 return User32.DefWindowProcW(hwnd, msg, wParam, lParam);
 
             case WM_SYSCHAR:
+                // 去掉 WS_SYSMENU 后 DefWindowProc 不再响应 Alt+空格，需自行弹出系统菜单
+                if ((long)wParam == ' ' && IsSystemMenuStyleRemoved)
+                {
+                    _ = ShowSystemMenu(new Point(0, 0));
+                    return IntPtr.Zero;
+                }
                 // 有菜单栏时把 Alt+字母 交给 DefWindowProc 匹配助记符；
                 // 没有菜单可匹配时，交给系统只会响起提示音（仅 Alt+空格 保留给系统菜单）
                 if (_menuBar is { HasMenu: true }) break;

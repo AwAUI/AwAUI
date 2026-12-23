@@ -173,6 +173,23 @@ internal static class Win32WindowChromeLogic
         return (0, 0, 0, 0);
     }
 
+    /// <summary>
+    /// 扩展客户区启用透明背景或系统材质时整窗为玻璃帧，DWM 绘制的原生标题栏按钮会透过客户区、与自绘按钮重影，
+    /// 因此去掉 <c>WS_SYSMENU</c>（保留 <c>WS_MINIMIZEBOX</c> / <c>WS_MAXIMIZEBOX</c>）；切回不透明时恢复。
+    /// 非扩展客户区原样返回。
+    /// </summary>
+    public static uint ResolveCaptionButtonStyle(
+        uint style,
+        bool extendedClientArea,
+        bool transparentBackground,
+        WindowBackdrop backdrop)
+    {
+        if (!extendedClientArea) return style;
+        return transparentBackground || backdrop != WindowBackdrop.None
+            ? style & ~WsSysMenu
+            : style | WsSysMenu;
+    }
+
     /// <summary>将 <see cref="WindowHitTestKind"/> 映射为 Win32 <c>WM_NCHITTEST</c> 返回码（<c>Default</c> 返回 0）。</summary>
     public static int MapHitTestKind(WindowHitTestKind kind) => kind switch
     {
