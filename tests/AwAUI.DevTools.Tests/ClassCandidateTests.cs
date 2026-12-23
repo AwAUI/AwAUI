@@ -6,9 +6,8 @@ using AwAUI.UI;
 namespace AwAUI.DevTools.Tests;
 
 /// <summary>
-/// design/06「运行时 Tailwind」：DevTools 在帧末把元素树上新出现与不再出现的类名分别交给
-/// <see cref="UIDevToolsOptions.ClassCandidates"/> / <see cref="UIDevToolsOptions.ClassCandidatesRemoved"/>，
-/// 包括初始树、换根与经协议修改的 <c>class</c>；没有变化的帧不回调，消失后再出现会重新报告。
+/// design/06「运行时 Tailwind」：DevTools 在帧末把元素树上新出现的类名交给 <see cref="UIDevToolsOptions.ClassCandidates"/>，
+/// 包括初始树与经协议修改的 <c>class</c>；没有变化的帧不回调。类名移除与换根见 ClassCandidateObserverTests。
 /// </summary>
 public class ClassCandidateTests
 {
@@ -38,35 +37,6 @@ public class ClassCandidateTests
         int count = batches.Count;
         h.Frames(3);
         Assert.Equal(count, batches.Count);
-    }
-
-    [Fact]
-    public void Classes_that_leave_the_tree_are_reported_to_the_removal_sink()
-    {
-        using var h = new Harness(attach: false);
-        var added = new List<IReadOnlyList<string>>();
-        var removed = new List<IReadOnlyList<string>>();
-        h.App.EnableDevTools(new UIDevToolsOptions
-        {
-            ClassCandidates = added.Add,
-            ClassCandidatesRemoved = removed.Add,
-        });
-        h.Frames(1);
-        Assert.Contains("count", Flat(added));
-        Assert.Empty(removed);
-
-        // 换根：旧树的类名报告移除，新树的类名报告新增
-        h.App.Mount(new Div { Class = "fresh-class" });
-        h.Frames(1);
-        Assert.Contains("fresh-class", Flat(added));
-        Assert.Contains("count", Flat(removed));
-        Assert.Contains("counter", Flat(removed));
-
-        // 再换回来：count 重新报告新增，fresh-class 报告移除
-        h.App.Mount(new Div { Class = "count" });
-        h.Frames(1);
-        Assert.Contains("fresh-class", Flat(removed));
-        Assert.Equal(2, Flat(added).Count(name => name == "count"));
     }
 
     [Fact]
