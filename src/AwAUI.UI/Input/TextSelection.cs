@@ -362,8 +362,8 @@ public sealed class TextSelection
     }
 
     /// <summary>
-    /// 获取当前活动选区首尾两个端点在视口坐标系中的零宽光标矩形（<paramref name="startCaret"/> 位于首个选区矩形左缘，
-    /// <paramref name="endCaret"/> 位于末个选区矩形右缘），可用于定位触摸选择手柄或锚定弹出气泡。
+    /// 获取当前活动选区首尾两个端点在视口坐标系中的零宽光标矩形：<paramref name="startCaret"/> 是选区第一个字符之前的插入点，
+    /// <paramref name="endCaret"/> 是最后一个字符之后的插入点（从右到左的文字中分别在字符的右侧与左侧），可用于定位触摸选择手柄或锚定弹出气泡。
     /// </summary>
     public bool TryGetSelectionEndpoints(out Rect startCaret, out Rect endCaret)
     {
@@ -373,9 +373,7 @@ public sealed class TextSelection
         if (_ranges.Count == 0) return false;
 
         CollectFragments();
-        bool hasFirst = false;
-        Rect first = default;
-        Rect last = default;
+        Element? first = null, last = null;
         var rects = _scratchRects;
         for (int i = 0; i < _fragments.Count; i++)
         {
@@ -383,24 +381,33 @@ public sealed class TextSelection
             if (!_ranges.ContainsKey(el)) continue;
             rects.Clear();
             AppendElementSelectionRects(pipeline, el, rects);
-            for (int r = 0; r < rects.Count; r++)
-            {
-                var rect = rects[r];
-                if (!rect.IsFinite || rect.Height <= 0) continue;
-                if (!hasFirst)
-                {
-                    first = rect;
-                    hasFirst = true;
-                }
-                last = rect;
-            }
+            bool visible = false;
+            for (int r = 0; r < rects.Count && !visible; r++) visible = rects[r].IsFinite && rects[r].Height > 0;
+            if (!visible) continue;
+            first ??= el;
+            last = el;
         }
         rects.Clear();
-        if (!hasFirst) return false;
+        return first is not null && TryGetElementEndpoint(pipeline, first, atEnd: false, out startCaret)
+            && TryGetElementEndpoint(pipeline, last!, atEnd: true, out endCaret);
+    }
 
-        startCaret = new Rect(first.Left, first.Top, 0f, first.Height);
-        endCaret = new Rect(last.Right, last.Top, 0f, last.Height);
-        return true;
+    /// <summary>元素内选区的逻辑起点或终点处的插入点（视口坐标）。</summary>
+    bool TryGetElementEndpoint(RenderPipeline pipeline, Element element, bool atEnd, out Rect caret)
+    {
+        caret = default;
+        if (!TryGetRange(element, out int start, out int end)) return false;
+        if (element.Render is not { HasBox: true, Paragraph: { IsEmpty: false } para } box) return false;
+        if (para.Ranges is not null && pipeline.GetSelectableSpans(element, para, start, end, _spans))
+        {
+            if (_spans.Count > 0) (start, end) = (_spans[0].Min, _spans[^1].Max);
+            _spans.Clear();
+        }
+        caret = para.Layout.GetCaretRect(atEnd ? new TextPosition(end, TextAffinity.Upstream) : new TextPosition(start))
+            .Offset(box.ContentX, box.ContentY);
+        var transform = pipeline.GetElementTransform(element);
+        if (!transform.IsIdentity) caret = caret.TransformBounds(transform);
+        return caret.IsFinite;
     }
 
     // ------------------------------------------------------------ 只读文本持久高亮
