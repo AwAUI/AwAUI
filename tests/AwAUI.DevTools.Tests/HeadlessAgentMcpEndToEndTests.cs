@@ -22,17 +22,18 @@ using Xunit;
 namespace AwAUI.DevTools.Tests;
 
 /// <summary>
-/// 测试期间设置进程级的 AWAUI_AGENT_* 环境变量，此时创建的任何 <see cref="UIHost"/> 都会挂上调试会话
-/// （其他测试的 DevTools 选项因此被忽略，这里也会找到不止一个窗口），所以不能与其他测试并行。
+/// 不与其他测试并行：测试期间设置的 <c>AWAUI_AGENT_*</c> 是进程级环境变量，同时挂载的任何 <see cref="UIHost"/> 都会接入调试会话
+/// 并启用 DevTools，使那些测试自己的 <see cref="UIDevToolsOptions"/> 被忽略。
 /// </summary>
-[CollectionDefinition(nameof(AgentEnvironmentCollection), DisableParallelization = true)]
-public sealed class AgentEnvironmentCollection;
+[CollectionDefinition(Name, DisableParallelization = true)]
+public class AgentEnvironmentCollection
+{
+    public const string Name = "Agent environment variables";
+}
 
-[Collection(nameof(AgentEnvironmentCollection))]
+[Collection(AgentEnvironmentCollection.Name)]
 public partial class HeadlessAgentMcpEndToEndTests
 {
-    static readonly object s_envGate = new();
-
     sealed partial class DemoInteractiveApp : Component
     {
         readonly State<int> _count = new(0);
@@ -127,32 +128,28 @@ public partial class HeadlessAgentMcpEndToEndTests
         {
             try
             {
-                string? prevRun, prevInput, prevProject;
-                lock (s_envGate)
+                string? prevRun = Environment.GetEnvironmentVariable("AWAUI_AGENT_RUN");
+                string? prevInput = Environment.GetEnvironmentVariable("AWAUI_AGENT_INPUT");
+                string? prevProject = Environment.GetEnvironmentVariable("AWAUI_AGENT_PROJECT");
+                Environment.SetEnvironmentVariable("AWAUI_AGENT_RUN", agentLog.Id);
+                Environment.SetEnvironmentVariable("AWAUI_AGENT_INPUT", agentLog.Id);
+                Environment.SetEnvironmentVariable("AWAUI_AGENT_PROJECT", fakeProject);
+                try
                 {
-                    prevRun = Environment.GetEnvironmentVariable("AWAUI_AGENT_RUN");
-                    prevInput = Environment.GetEnvironmentVariable("AWAUI_AGENT_INPUT");
-                    prevProject = Environment.GetEnvironmentVariable("AWAUI_AGENT_PROJECT");
-                    Environment.SetEnvironmentVariable("AWAUI_AGENT_RUN", agentLog.Id);
-                    Environment.SetEnvironmentVariable("AWAUI_AGENT_INPUT", agentLog.Id);
-                    Environment.SetEnvironmentVariable("AWAUI_AGENT_PROJECT", fakeProject);
-                    try
-                    {
-                        platform = new HeadlessPlatform();
-                        renderer = new SoftwareRenderBackend();
-                        textEngine = Harness.CreateTextEngine();
+                    platform = new HeadlessPlatform();
+                    renderer = new SoftwareRenderBackend();
+                    textEngine = Harness.CreateTextEngine();
 
-                        var window = platform.CreateWindow(new WindowOptions { Size = new Size(640, 480), Title = "Demo" });
-                        host = new UIHost(window, renderer, textEngine, platform.Dispatcher) { PlatformBackend = platform };
-                        host.Pipeline.AddStyleSheet(StyleSheet.Parse(DemoCss));
-                        host.Mount(new DemoInteractiveApp());
-                    }
-                    finally
-                    {
-                        Environment.SetEnvironmentVariable("AWAUI_AGENT_RUN", prevRun);
-                        Environment.SetEnvironmentVariable("AWAUI_AGENT_INPUT", prevInput);
-                        Environment.SetEnvironmentVariable("AWAUI_AGENT_PROJECT", prevProject);
-                    }
+                    var window = platform.CreateWindow(new WindowOptions { Size = new Size(640, 480), Title = "Demo" });
+                    host = new UIHost(window, renderer, textEngine, platform.Dispatcher) { PlatformBackend = platform };
+                    host.Pipeline.AddStyleSheet(StyleSheet.Parse(DemoCss));
+                    host.Mount(new DemoInteractiveApp());
+                }
+                finally
+                {
+                    Environment.SetEnvironmentVariable("AWAUI_AGENT_RUN", prevRun);
+                    Environment.SetEnvironmentVariable("AWAUI_AGENT_INPUT", prevInput);
+                    Environment.SetEnvironmentVariable("AWAUI_AGENT_PROJECT", prevProject);
                 }
 
                 started.Set();
