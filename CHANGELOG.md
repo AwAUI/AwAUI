@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.3.10] - 2026-12-23
+
+`0.3` 系列的第 10 个补丁版，增强 `ItemsRepeater` 的变高估计、按索引滚动与 Fluent 无框选项，新增 Linux 自绘标题栏保留原生 Wayland 配置，并修复 `StyleSharing` 影响 `ToggleGroup` 样式、`Sidebar` 图标收起态文字残留、`Tooltip` 箭头偏移、指针进入重复派发 `pointermove` 等问题。
+
 ### 新特性
 
 - **`ItemsRepeater.EstimateItemSize`**：变尺寸模式下可按数据项给出估计尺寸，未测量的长短不一的项滚入视口时，总高度与滚动条不再大幅跳动；未设置时仍使用 `EstimatedItemHeight` / `EstimatedItemWidth`。
