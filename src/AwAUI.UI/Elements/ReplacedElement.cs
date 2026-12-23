@@ -325,29 +325,31 @@ internal closed class ReplacedContent
         SvgDocument? _doc;
         float _w, _h;
         Color _color;
+        EdgeCompensation _edges;
 
         /// <summary>重新录制的次数（测试与诊断）。</summary>
         public int Recordings { get; private set; }
 
-        public DisplayList Get(SvgDocument doc, float width, float height, Color currentColor)
+        public DisplayList Get(SvgDocument doc, float width, float height, Color currentColor, EdgeCompensation edges = EdgeCompensation.None)
         {
             if (!ImageContent.IsSvgEnabled) return DisplayList.Empty;
             bool colorMatters = doc.UsesCurrentColor;
-            if (_list is not null && ReferenceEquals(_doc, doc) && _w == width && _h == height && (!colorMatters || _color.Equals(currentColor)))
+            if (_list is not null && ReferenceEquals(_doc, doc) && _w == width && _h == height && _edges == edges && (!colorMatters || _color.Equals(currentColor)))
                 return _list;
-            _list = doc.ToDisplayList(new Rect(0, 0, width, height), new SvgRenderOptions { CurrentColor = currentColor });
+            _list = doc.ToDisplayList(new Rect(0, 0, width, height), new SvgRenderOptions { CurrentColor = currentColor, EdgeCompensation = edges });
             _doc = doc;
             _w = width;
             _h = height;
             _color = currentColor;
+            _edges = edges;
             Recordings++;
             return _list;
         }
 
-        public void Draw(DrawingContext dc, SvgDocument doc, Rect destination, Color currentColor)
+        public void Draw(DrawingContext dc, SvgDocument doc, Rect destination, Color currentColor, EdgeCompensation edges = EdgeCompensation.None)
         {
             if (!(destination.Width > 0) || !(destination.Height > 0)) return;
-            var list = Get(doc, destination.Width, destination.Height, currentColor);
+            var list = Get(doc, destination.Width, destination.Height, currentColor, edges);
             if (list.IsEmpty) return;
             dc.Save();
             dc.Translate(destination.X, destination.Y);
@@ -698,6 +700,16 @@ public sealed class SvgElement : ReplacedElement
 
     internal void SetSizeHints(float? width, float? height) => SetHints(width, height);
 
+    /// <summary>抗锯齿边缘补偿（见 <see cref="Svg.EdgeCompensation"/>）。</summary>
+    public EdgeCompensation EdgeCompensation { get; private set; }
+
+    internal void SetEdgeCompensation(EdgeCompensation value)
+    {
+        if (EdgeCompensation == value) return;
+        EdgeCompensation = value;
+        PropertyChanged("edge-compensation", ElementDirtyFlags.Paint);
+    }
+
     internal override ReplacedContent? GetContent(RenderPipeline pipeline) => _view;
 
     sealed class SvgContentView : ReplacedContent
@@ -721,7 +733,7 @@ public sealed class SvgElement : ReplacedElement
             if (!(dst.Width > 0) || !(dst.Height > 0)) return;
             var color = style.ResolveColor(style.Color);
             bool saved = BeginContentClip(dc, contentBox, style, Owner, Overflows(dst, contentBox));
-            Picture.Draw(dc, _doc, dst, color);
+            Picture.Draw(dc, _doc, dst, color, Owner?.EdgeCompensation ?? default);
             if (saved) dc.Restore();
         }
 

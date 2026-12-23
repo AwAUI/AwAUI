@@ -352,16 +352,18 @@ internal sealed class ByteMaskSink : CoverageSink
     byte[] _data = Array.Empty<byte>();
     int _offset, _stride;
     PixelRect _rect;
+    float _exponent = 1f;
 
-    public ByteMaskSink Reset(byte[] data, int offset, int stride, PixelRect rect)
+    public ByteMaskSink Reset(byte[] data, int offset, int stride, PixelRect rect, float edgeExponent = 1f)
     {
-        _data = data; _offset = offset; _stride = stride; _rect = rect;
+        _data = data; _offset = offset; _stride = stride; _rect = rect; _exponent = edgeExponent;
         return this;
     }
 
     public override void Row(int y, int x, Span<float> coverage)
     {
         int o = _offset + (y - _rect.Y) * _stride + (x - _rect.X);
+        if (_exponent != 1f) EdgeCoverage.Apply(coverage, _exponent);
         for (int i = 0; i < coverage.Length; i++) _data[o + i] = ScalarKernels.ToByte(coverage[i]);
     }
 }

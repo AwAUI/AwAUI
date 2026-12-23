@@ -113,7 +113,8 @@ internal closed class RenderNode
     /// <summary>绘制范围的保守估计（含描边），在父坐标系中。</summary>
     public Rect Bounds = Rect.Empty;
 
-    public void Emit(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer = null)
+    public void Emit(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer = null,
+        EdgeCompensation edges = EdgeCompensation.None)
     {
         bool layer = Opacity < 1f;
         bool state = !Transform.IsIdentity || ClipRect.HasValue || Clip != null;
@@ -122,12 +123,12 @@ internal closed class RenderNode
         if (!Transform.IsIdentity) dc.Transform(Transform);
         if (ClipRect is { } r) dc.ClipRect(r);
         if (Clip != null) dc.ClipPath(Clip);
-        EmitContent(dc, currentColor, textRenderer);
+        EmitContent(dc, currentColor, textRenderer, edges);
         if (layer) dc.PopLayer();
         else if (state) dc.Restore();
     }
 
-    protected abstract void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer);
+    protected abstract void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer, EdgeCompensation edges);
 
     public abstract bool DependsOnCurrentColor { get; }
 }
@@ -138,9 +139,9 @@ internal sealed class RenderGroup : RenderNode
 
     public RenderNode[] Children { get; }
 
-    protected override void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer)
+    protected override void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer, EdgeCompensation edges)
     {
-        foreach (var c in Children) c.Emit(dc, currentColor, textRenderer);
+        foreach (var c in Children) c.Emit(dc, currentColor, textRenderer, edges);
     }
 
     public override bool DependsOnCurrentColor
@@ -170,16 +171,16 @@ internal sealed class RenderShape : RenderNode
     public Stroke? StrokeStyle { get; }
     public bool StrokeFirst { get; }
 
-    protected override void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer)
+    protected override void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer, EdgeCompensation edges)
     {
-        if (StrokeFirst) EmitStroke(dc, currentColor);
-        if (Fill != null) dc.FillPath(Path, Fill.Resolve(currentColor));
-        if (!StrokeFirst) EmitStroke(dc, currentColor);
+        if (StrokeFirst) EmitStroke(dc, currentColor, edges);
+        if (Fill != null) dc.FillPath(Path, Fill.Resolve(currentColor), edges);
+        if (!StrokeFirst) EmitStroke(dc, currentColor, edges);
     }
 
-    void EmitStroke(DrawingContext dc, Color currentColor)
+    void EmitStroke(DrawingContext dc, Color currentColor, EdgeCompensation edges)
     {
-        if (StrokePaint != null && StrokeStyle != null) dc.StrokePath(Path, StrokePaint.Resolve(currentColor), StrokeStyle);
+        if (StrokePaint != null && StrokeStyle != null) dc.StrokePath(Path, StrokePaint.Resolve(currentColor), StrokeStyle, edges);
     }
 
     public override bool DependsOnCurrentColor =>
@@ -206,7 +207,7 @@ internal sealed class RenderImage : RenderNode
     /// <summary>元素的 opacity 直接乘到图像上（单个图像不需要透明度组）。</summary>
     public float ImageOpacity { get; }
 
-    protected override void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer) =>
+    protected override void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer, EdgeCompensation edges) =>
         dc.DrawImage(Image, Source, Destination, Sampling, ImageOpacity);
 
     public override bool DependsOnCurrentColor => false;
@@ -290,7 +291,7 @@ internal sealed class RenderText : RenderNode
     public float Y { get; }
     public RenderTextSpan[] Spans { get; }
 
-    protected override void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer)
+    protected override void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer, EdgeCompensation edges)
     {
         var renderer = textRenderer ?? _defaultRenderer;
         if (renderer is null || Spans.Length == 0) return;

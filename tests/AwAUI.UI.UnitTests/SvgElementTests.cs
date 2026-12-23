@@ -111,6 +111,31 @@ public partial class SvgElementTests
     }
 
     [Fact]
+    public void Icon_edge_compensation_is_off_by_default_and_rerecords_when_changed()
+    {
+        var doc = SvgDocument.Parse("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><circle cx='5' cy='5' r='4.3' fill='currentColor'/></svg>");
+        var edges = new State<EdgeCompensation>(EdgeCompensation.None);
+        var h = new PipelineHarness(new Lambda
+        {
+            Render = () => new Div { Style = "color: #000000", Children = [new Icon(doc) { EdgeCompensation = edges.Value }] },
+        });
+        var svg = (SvgElement)h.Root.RootElement.ByTag("svg");
+        Assert.Equal(EdgeCompensation.None, new Icon(doc).EdgeCompensation);
+        int Red() { using var bmp = h.Render(); int sum = 0; for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) sum += (int)(bmp.GetPixel(x, y).R * 255); return sum; }
+        int off = Red();
+
+        edges.Value = EdgeCompensation.Auto;
+        h.Frame();
+        Assert.Equal(EdgeCompensation.Auto, svg.EdgeCompensation);
+        Assert.Equal(2, svg.Recordings);
+        Assert.True(Red() > off, "dark ink: partially covered pixels get lighter");
+
+        edges.Value = EdgeCompensation.None;
+        h.Frame();
+        Assert.Equal(off, Red());
+    }
+
+    [Fact]
     public void Icon_rebuild_with_equal_props_is_skipped()
     {
         var doc = SvgDocument.Parse(TintedIcon);

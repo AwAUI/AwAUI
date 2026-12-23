@@ -104,6 +104,28 @@ public readonly struct Paint : IUnion
     public static implicit operator Paint(Brush? brush) => brush is null ? default : new(brush);
 }
 
+/// <summary>
+/// 抗锯齿边缘的覆盖度补偿（可选，默认关闭），用于小尺寸、细描边的矢量图标。覆盖度仍在 sRGB 编码值上混合，
+/// 这里只调整部分覆盖像素的覆盖度，使结果向线性光混合靠近；全覆盖与零覆盖像素不变。
+/// </summary>
+public enum EdgeCompensation : byte
+{
+    /// <summary>不补偿（默认）。</summary>
+    None,
+
+    /// <summary>
+    /// 按前景色亮度（sRGB 编码值的加权和）决定：不高于 0.40 按 <see cref="DarkOnLight"/>，不低于 0.75 按 <see cref="LightOnDark"/>，
+    /// 介于两者之间以及非纯色画刷不补偿。录制时看不到背景，深色图标画在更深的背景上时应显式指定方向。
+    /// </summary>
+    Auto,
+
+    /// <summary>深色前景、浅色背景：降低部分覆盖度，边缘变亮、变细。</summary>
+    DarkOnLight,
+
+    /// <summary>浅色前景、深色背景：提高部分覆盖度，边缘变亮、变粗。</summary>
+    LightOnDark,
+}
+
 public enum StrokeCap : byte { Butt, Round, Square }
 public enum StrokeJoin : byte { Miter, Round, Bevel }
 

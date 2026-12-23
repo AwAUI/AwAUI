@@ -1,4 +1,5 @@
 using System;
+using AwAUI.Graphics;
 
 namespace AwAUI.Svg;
 
@@ -94,6 +95,12 @@ public sealed class SvgRenderOptions
 
     /// <summary>绘制阶段可选覆盖的文本渲染器；为 null 时使用解析时传入的 <see cref="SvgParseOptions.TextRenderer"/>。</summary>
     public SvgTextRenderer? TextRenderer { get; init; }
+
+    /// <summary>
+    /// 路径填充与描边的抗锯齿边缘补偿，默认 <see cref="AwAUI.Graphics.EdgeCompensation.None"/>。不影响裁剪路径、位图与文字。
+    /// 相邻色块共享的边也会被调整，适合单色图标，不适合多色插画。
+    /// </summary>
+    public EdgeCompensation EdgeCompensation { get; init; }
 }
 
 /// <summary>preserveAspectRatio 的对齐方式。</summary>

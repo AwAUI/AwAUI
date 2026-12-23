@@ -227,12 +227,15 @@ public sealed partial class DrawingContext : IDisposable
         Write(DrawOp.DrawLine, DrawFlags.AntiAlias, new DrawLineCmd { P0 = p0, P1 = p1, Paint = new PaintData(color, -1, BlendMode.SrcOver), StrokeRef = AddResource(stroke) });
     }
 
-    public void FillPath(VectorPath path, Paint paint)
+    public void FillPath(VectorPath path, Paint paint) => FillPath(path, paint, EdgeCompensation.None);
+
+    /// <summary>同 <see cref="FillPath(VectorPath, Paint)"/>，并按 <paramref name="edges"/> 调整抗锯齿边缘的覆盖度。</summary>
+    public void FillPath(VectorPath path, Paint paint, EdgeCompensation edges)
     {
         if (path is null) throw new ArgumentNullException(nameof(path));
         if (path.IsEmpty || IsInvisible(paint)) return;
         Include(path.Bounds);
-        Write(DrawOp.FillPath, Flags(paint), new FillPathCmd { PathRef = AddResource(path), Paint = Encode(paint) });
+        Write(DrawOp.FillPath, Flags(paint) | EdgeFlags(paint, edges), new FillPathCmd { PathRef = AddResource(path), Paint = Encode(paint) });
     }
 
     /// <summary>纯色快速路径，见 <see cref="FillRect(Rect, Color)"/>。</summary>
@@ -244,12 +247,32 @@ public sealed partial class DrawingContext : IDisposable
         Write(DrawOp.FillPath, DrawFlags.AntiAlias, new FillPathCmd { PathRef = AddResource(path), Paint = new PaintData(color, -1, BlendMode.SrcOver) });
     }
 
-    public void StrokePath(VectorPath path, Paint paint, Stroke stroke)
+    public void StrokePath(VectorPath path, Paint paint, Stroke stroke) => StrokePath(path, paint, stroke, EdgeCompensation.None);
+
+    /// <summary>同 <see cref="StrokePath(VectorPath, Paint, Stroke)"/>，并按 <paramref name="edges"/> 调整抗锯齿边缘的覆盖度。</summary>
+    public void StrokePath(VectorPath path, Paint paint, Stroke stroke, EdgeCompensation edges)
     {
         if (path is null) throw new ArgumentNullException(nameof(path));
         if (path.IsEmpty || !IsDrawable(stroke) || IsInvisible(paint)) return;
         Include(path.Bounds.Inflate(stroke.Outset));
-        Write(DrawOp.StrokePath, Flags(paint), new StrokePathCmd { PathRef = AddResource(path), Paint = Encode(paint), StrokeRef = AddResource(stroke) });
+        Write(DrawOp.StrokePath, Flags(paint) | EdgeFlags(paint, edges),
+            new StrokePathCmd { PathRef = AddResource(path), Paint = Encode(paint), StrokeRef = AddResource(stroke) });
+    }
+
+    /// <summary><see cref="EdgeCompensation.Auto"/> 在录制时按画刷颜色定下方向，回放端只看命令头里的标志位。</summary>
+    static DrawFlags EdgeFlags(in Paint paint, EdgeCompensation edges)
+    {
+        switch (edges)
+        {
+            case EdgeCompensation.DarkOnLight: return DrawFlags.DarkOnLightEdges;
+            case EdgeCompensation.LightOnDark: return DrawFlags.LightOnDarkEdges;
+            case EdgeCompensation.Auto:
+                if (!paint.TryGetSolidColor(out var c)) return DrawFlags.None;
+                float luma = 0.2126f * c.R + 0.7152f * c.G + 0.0722f * c.B;
+                if (luma <= 0.40f) return DrawFlags.DarkOnLightEdges;
+                return luma >= 0.75f ? DrawFlags.LightOnDarkEdges : DrawFlags.None;
+            default: return DrawFlags.None;
+        }
     }
 
     /// <summary>纯色快速路径，见 <see cref="FillRect(Rect, Color)"/>。</summary>
