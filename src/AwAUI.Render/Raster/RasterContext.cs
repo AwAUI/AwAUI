@@ -697,7 +697,8 @@ internal sealed partial class RasterContext
             {
                 case DrawOp.Save:
                     _stack.Push(_state);
-                    _state = new State(_state.Ctm, _state.Clip, false);
+                    // 透明度随状态继承：单图元合成槽的透明度折算在 State 里，绘制常被 Save / 裁剪包着
+                    _state = new State(_state.Ctm, _state.Clip, false, _state.Opacity);
                     break;
                 case DrawOp.Restore:
                     if (_stack.Count > 0) _state = _stack.Pop();
@@ -1252,6 +1253,11 @@ internal sealed partial class RasterContext
                     if (++drawCount > 1) return false;
                     var p = peek.Read<DrawLineCmd>().Paint;
                     if (p.BlendMode != BlendMode.SrcOver || (p.BrushRef >= 0 && peek.GetBrush(p) is not SolidColorBrush)) return false;
+                    break;
+                }
+                case DrawOp.DrawImage:
+                {
+                    if (++drawCount > 1) return false;
                     break;
                 }
                 default:

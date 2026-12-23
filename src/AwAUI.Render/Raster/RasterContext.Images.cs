@@ -89,7 +89,7 @@ internal sealed partial class RasterContext
         ImageLevel? level = null;
         if (plan.Level > 0 && !TryGetLevel(image, ref plan, out level, c)) return;
 
-        _imageShader.Reset(in plan, image, level, c.Opacity, scaleTranslate ? area : default);
+        _imageShader.Reset(in plan, image, level, c.Opacity * _state.Opacity, scaleTranslate ? area : default);
         _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, _state.Clip, _imageShader, BlendMode.SrcOver);
         if (scaleTranslate) RectCoverage(dev, area, _fillSink);
         else FillPath(RectPath(c.Dst), aa, _fillSink);

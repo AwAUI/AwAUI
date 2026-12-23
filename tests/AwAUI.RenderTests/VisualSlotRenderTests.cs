@@ -120,6 +120,104 @@ public class VisualSlotRenderTests
         }
     }
 
+    public static TheoryData<string, string> FoldedPrimitives()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (string primitive in new[] { "rect", "roundRect", "ellipse", "strokeRoundRect", "path", "image" })
+            foreach (string wrapper in new[] { "none", "save", "clipRect", "clipRoundRect", "translate", "nestedList" })
+                data.Add(primitive, wrapper);
+        return data;
+    }
+
+    /// <summary>单图元槽位把透明度折算进状态而不开离屏图层：Save、裁剪、平移与嵌套列表都不能把它丢掉。</summary>
+    [Theory]
+    [MemberData(nameof(FoldedPrimitives))]
+    public void Software_folded_slot_opacity_matches_an_offscreen_layer(string primitive, string wrapper)
+    {
+        using var image = new Bitmap(new PixelSize(24, 20));
+        for (int y = 0; y < 20; y++)
+        {
+            var row = image.GetRow(y);
+            for (int x = 0; x < 24; x++)
+            {
+                row[x * 4] = (byte)(x * 10);
+                row[x * 4 + 1] = (byte)(y * 12);
+                row[x * 4 + 2] = 90;
+                row[x * 4 + 3] = 255;
+            }
+        }
+        image.Invalidate();
+
+        var table = new VisualSlotTable();
+        uint slotId = table.Allocate(out uint gen);
+        var box = new Rect(12, 10, 24, 20);
+
+        var slotted = new DrawingContext();
+        slotted.PushVisualSlot(slotId, gen, box, canNeedLayer: true);
+        Wrap(slotted);
+        slotted.PopVisualSlot();
+        var slottedList = slotted.Finish();
+
+        foreach (float opacity in new[] { 0.8f, 0.35f })
+        {
+            ref var slot = ref table.GetRef(slotId);
+            slot.Transform = Matrix3x2.Identity;
+            slot.Opacity = opacity;
+            slot.Flags = VisualSlotFlags.HasOpacity | VisualSlotFlags.AffineOnly;
+
+            var reference = new DrawingContext();
+            reference.PushLayer(new LayerOptions(opacity));
+            Wrap(reference);
+            reference.PopLayer();
+
+            byte[] expected = RenderSoftware(reference.Finish(), 60, 48);
+            byte[] actual = RenderSoftware(slottedList, 60, 48, table);
+            Assert.Contains(expected, b => b != 255);
+            for (int i = 0; i < expected.Length; i++)
+                Assert.True(Math.Abs(expected[i] - actual[i]) <= 1, $"opacity {opacity}, byte {i}: expected {expected[i]}, got {actual[i]}");
+            AssertPixelsIdentical(actual, RenderSoftware(slottedList, 60, 48, table, threads: 4), 60);
+        }
+
+        void Wrap(DrawingContext dc)
+        {
+            switch (wrapper)
+            {
+                case "none":
+                    Draw(dc);
+                    return;
+                case "nestedList":
+                    var child = new DrawingContext();
+                    child.Save();
+                    Draw(child);
+                    child.Restore();
+                    dc.DrawDisplayList(child.Finish());
+                    return;
+            }
+            dc.Save();
+            if (wrapper == "clipRect") dc.ClipRect(new Rect(14, 12, 18, 14));
+            else if (wrapper == "clipRoundRect") dc.ClipRoundRect(new RoundRect(new Rect(14, 12, 18, 14), 5f));
+            else if (wrapper == "translate") dc.Translate(3, 2);
+            Draw(dc);
+            dc.Restore();
+        }
+
+        void Draw(DrawingContext dc)
+        {
+            var color = Color.Parse("#2563eb");
+            switch (primitive)
+            {
+                case "rect": dc.FillRect(box, color); break;
+                case "roundRect": dc.FillRoundRect(new RoundRect(box, 8f), color); break;
+                case "ellipse": dc.FillEllipse(box, color); break;
+                case "strokeRoundRect": dc.StrokeRoundRect(new RoundRect(box.Inflate(-2), 6f), color, new Stroke(2f)); break;
+                case "path":
+                    dc.FillPath(new PathBuilder().MoveTo(new Point(12, 30)).LineTo(new Point(24, 10)).LineTo(new Point(36, 30)).Close().ToPath(), color);
+                    break;
+                case "image": dc.DrawImage(image, box); break;
+            }
+        }
+    }
+
     [Fact]
     public void Software_parallel_bands_and_partial_damage_match_serial_full_redraw_byte_for_byte()
     {

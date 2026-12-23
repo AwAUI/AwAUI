@@ -364,7 +364,7 @@ internal sealed unsafe class ImageShader : Shader
     float _opacity;
 
     bool _rows;                 // 可以按行处理（轴对齐、双线性、有硬件 SIMD）
-    bool _copy;                 // 纹素与设备像素一一对应且不透明度为 1：直接合成源行
+    bool _copy;                 // 纹素与设备像素一一对应：不经插值，直接合成源行
     int _shiftX, _shiftY;       // _copy：设备像素 + 偏移 = 纹素
     int _left, _width;          // 列表覆盖的设备列
     int _pair0, _pair1;         // 其中左右纹素相邻（没有被钳制）的连续区间：一次读两个纹素
@@ -409,7 +409,7 @@ internal sealed unsafe class ImageShader : Shader
         _left = area.X; _width = n;
         _rowAY = _rowBY = int.MinValue;
         const float limit = 1 << 20;   // 坐标 + 0.5 在此范围内精确
-        if (_map.M11 == 1f && _map.M22 == 1f && _opacity == 1f
+        if (_map.M11 == 1f && _map.M22 == 1f
             && MathF.Abs(_map.M31) < limit && MathF.Abs(_map.M32) < limit && MathF.Abs(area.X) < limit && MathF.Abs(area.Right) < limit
             && MathF.Floor(_map.M31) == _map.M31 && MathF.Floor(_map.M32) == _map.M32)
         {
@@ -478,7 +478,7 @@ internal sealed unsafe class ImageShader : Shader
             if (_copy)
             {
                 int sy = Math.Clamp(y + _shiftY, _y0, _y1);
-                CopyOver((uint*)(basePtr + (long)sy * rowBytes) + (x + _shiftX), (uint*)d, n, swap);
+                CopyOver((uint*)(basePtr + (long)sy * rowBytes) + (x + _shiftX), (uint*)d, n, ToFloat * _opacity, swap);
             }
             else
             {
@@ -567,7 +567,7 @@ internal sealed unsafe class ImageShader : Shader
                 (swap ? Vector128.Shuffle(packed, order) : packed).Store((byte*)(d + i));
                 continue;
             }
-            OverPixel(q0, d + i, swap); OverPixel(q1, d + i + 1, swap); OverPixel(q2, d + i + 2, swap); OverPixel(q3, d + i + 3, swap);
+            OverQuad(q0, q1, q2, q3, d + i, swap);
         }
         for (; i < n; i++)
         {
@@ -586,16 +586,43 @@ internal sealed unsafe class ImageShader : Shader
         *d = Vector128.Narrow(narrow, narrow).AsUInt32().ToScalar();
     }
 
-    static void CopyOver(uint* s, uint* d, int n, bool swap)
+    /// <summary>四个相邻像素的 SrcOver：运算与 <see cref="OverPixel"/> 相同，目标一次读写 16 字节。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void OverQuad(Vector128<float> q0, Vector128<float> q1, Vector128<float> q2, Vector128<float> q3, uint* d, bool swap)
     {
-        var alpha = Vector128.Create(0xFF000000u); var order = SwapRedBlue; var k = Vector128.Create(ToFloat);
+        if (swap)
+        {
+            var order = Vector128.Create(2, 1, 0, 3);
+            q0 = Vector128.Shuffle(q0, order); q1 = Vector128.Shuffle(q1, order); q2 = Vector128.Shuffle(q2, order); q3 = Vector128.Shuffle(q3, order);
+        }
+        var under = Vector128.Load((byte*)d);
+        var lower = Vector128.WidenLower(under); var upper = Vector128.WidenUpper(under);
+        q0 += Vector128.ConvertToSingle(Vector128.WidenLower(lower).AsInt32()) * Remaining(q0);
+        q1 += Vector128.ConvertToSingle(Vector128.WidenUpper(lower).AsInt32()) * Remaining(q1);
+        q2 += Vector128.ConvertToSingle(Vector128.WidenLower(upper).AsInt32()) * Remaining(q2);
+        q3 += Vector128.ConvertToSingle(Vector128.WidenUpper(upper).AsInt32()) * Remaining(q3);
+        Vector128.Narrow(Vector128.Narrow(ToByte(q0), ToByte(q1)), Vector128.Narrow(ToByte(q2), ToByte(q3))).Store((byte*)d);
+    }
+
+    /// <summary>目标字节的系数：(1 − 源 alpha) / 255。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector128<float> Remaining(Vector128<float> source) =>
+        Vector128.Create(ToFloat) * (Vector128<float>.One - Vector128.Shuffle(source, Vector128.Create(3, 3, 3, 3)));
+
+    /// <param name="scale">源字节的系数：不透明度 / 255。</param>
+    static void CopyOver(uint* s, uint* d, int n, float scale, bool swap)
+    {
+        var alpha = Vector128.Create(0xFF000000u); var order = SwapRedBlue; var k = Vector128.Create(scale);
+        bool full = scale == ToFloat;
         int i = 0;
         for (; i <= n - 4; i += 4)
         {
             var v = Vector128.Load(s + i);
-            if ((v & alpha) == alpha) { (swap ? Vector128.Shuffle(v.AsByte(), order).AsUInt32() : v).Store(d + i); continue; }
+            if (full && (v & alpha) == alpha) { (swap ? Vector128.Shuffle(v.AsByte(), order).AsUInt32() : v).Store(d + i); continue; }
             if (v == Vector128<uint>.Zero) continue;
-            for (int j = i; j < i + 4; j++) OverPixel(Load((byte*)(s + j)) * k, d + j, swap);
+            var lower = Vector128.WidenLower(v.AsByte()); var upper = Vector128.WidenUpper(v.AsByte());
+            OverQuad(Vector128.ConvertToSingle(Vector128.WidenLower(lower).AsInt32()) * k, Vector128.ConvertToSingle(Vector128.WidenUpper(lower).AsInt32()) * k,
+                Vector128.ConvertToSingle(Vector128.WidenLower(upper).AsInt32()) * k, Vector128.ConvertToSingle(Vector128.WidenUpper(upper).AsInt32()) * k, d + i, swap);
         }
         for (; i < n; i++) OverPixel(Load((byte*)(s + i)) * k, d + i, swap);
     }
