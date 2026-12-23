@@ -536,4 +536,26 @@ public class TextSelectionTests
 
         Assert.False(h.Root.Selection.HasSelection);
     }
+
+    [Fact]
+    public void Drag_selection_inside_transformed_container_maps_pointer_through_transform()
+    {
+        var h = new PipelineHarness(new Div
+        {
+            Style = "position: fixed; left: 50%; top: 50%; width: 240px; transform: translate(-50%, -50%);",
+            Children = [new Text("abcdef") { Id = "t", Style = "font-size: 14px;" }],
+        });
+        h.Frame();
+        var t = h.El("t");
+        var visual = h.Pipeline.GetTransformedBounds(t);
+        Assert.True(visual.X < t.BoundingRect.X - 100f);
+
+        // 选中 "cde"（字符下标 2..5，每字符宽 14px）
+        var start = new Point(visual.X + 2f * 14f + 1f, visual.Center.Y);
+        var end = new Point(visual.X + 5f * 14f + 1f, visual.Center.Y);
+        Down(h, start);
+        Drag(h, end);
+        Up(h, end);
+        Assert.Equal("cde", h.Root.Selection.SelectedText);
+    }
 }

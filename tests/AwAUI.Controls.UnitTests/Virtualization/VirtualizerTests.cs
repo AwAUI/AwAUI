@@ -97,6 +97,41 @@ public class VirtualizerTests
     }
 
     [Fact]
+    public void Measuring_partially_visible_row_does_not_adjust_scroll_offset()
+    {
+        var v = new Virtualizer(10, new VirtualizerOptions { EstimatedItemSize = 100 }) { ViewportSize = 400 };
+        v.Measure(0, 1000);
+        v.ScrollOffset = 700; // 第 0 行 [0, 1000) 跨越视口顶部 [700, 1100)
+
+        // 跨越视口顶部的长行在视口下方增长或收缩：不调整滚动偏移
+        Assert.Equal(0, v.Measure(0, 1600));
+        Assert.Equal(700, v.ScrollOffset);
+        Assert.Equal(0, v.Measure(0, 1000));
+        Assert.Equal(700, v.ScrollOffset);
+
+        // 恰好结束于视口顶部的行（完全在视口之上）尺寸变化时仍锚定
+        v.ScrollOffset = 1000;
+        Assert.Equal(150, v.Measure(0, 1150));
+        Assert.Equal(1150, v.ScrollOffset);
+    }
+
+    [Fact]
+    public void First_measurement_of_a_partially_visible_row_still_anchors_following_content()
+    {
+        var v = new Virtualizer(10, new VirtualizerOptions { EstimatedItemSize = 100 }) { ViewportSize = 400 };
+        v.ScrollOffset = 250; // 第 2 行 [200, 300) 跨越视口顶部，尚未测量
+        double before = v.GetItem(3).Start - v.ScrollOffset;
+
+        Assert.Equal(60, v.Measure(2, 160));
+        Assert.Equal(310, v.ScrollOffset);
+        Assert.Equal(before, v.GetItem(3).Start - v.ScrollOffset);
+
+        // 已测量后再变化：视为行内展开，不调整
+        Assert.Equal(0, v.Measure(2, 260));
+        Assert.Equal(310, v.ScrollOffset);
+    }
+
+    [Fact]
     public void Offset_for_index_alignments()
     {
         var v = new Virtualizer(100, new VirtualizerOptions { ItemSize = 20 }) { ViewportSize = 100, ScrollOffset = 200 };

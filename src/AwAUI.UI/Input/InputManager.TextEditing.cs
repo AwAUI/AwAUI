@@ -792,7 +792,10 @@ public sealed partial class InputManager
     {
         if (input.Value.Length == 0 && !input.IsComposing) return 0;
         if (!TryGetFreshLayout(input, out var tl, out var box, out var doc)) return -1;
-        var local = new Point(position.X - box.Border.X - input.TextOriginLocal.X, position.Y - box.Border.Y - input.TextOriginLocal.Y);
+        Point mapped = position;
+        if (_root.Pipeline is RenderPipeline pipeline && !pipeline.TryMapToElement(input, position, out mapped))
+            return -1;
+        var local = new Point(mapped.X - box.Border.X - input.TextOriginLocal.X, mapped.Y - box.Border.Y - input.TextOriginLocal.Y);
         var tp = tl.HitTest(local);
         int docOffset = TextEditing.FromDisplay(doc, tp.Offset, input.IsPassword);
         return input.DocumentToValue(docOffset);
@@ -817,6 +820,7 @@ public sealed partial class InputManager
     internal Rect GetTextBounds(InputElement input, TextInputRange range)
     {
         if (input.Render is not { HasBox: true } box) return default;
+        Rect rect;
         if (TryGetFreshLayout(input, out var tl, out _, out var doc))
         {
             bool pw = input.IsPassword;
@@ -834,10 +838,12 @@ public sealed partial class InputManager
                 tl.GetSelectionRects(new TextRange(ds, de), rects);
                 r = rects.Count > 0 ? rects[0] : tl.GetCaretRect(new TextPosition(ds));
             }
-            return new Rect(ox + r.X, oy + r.Y, r.Width, r.Height);
+            rect = new Rect(ox + r.X, oy + r.Y, r.Width, r.Height);
         }
-        if (input.HasPaintedGeometry)
-            return new Rect(box.Border.X + input.CaretLocal.X, box.Border.Y + input.CaretLocal.Y, Math.Max(1, input.CaretLocal.Width), input.CaretLocal.Height);
-        return new Rect(box.ContentX, box.ContentY, 1, Math.Max(1, box.ContentHeight));
+        else if (input.HasPaintedGeometry)
+            rect = new Rect(box.Border.X + input.CaretLocal.X, box.Border.Y + input.CaretLocal.Y, Math.Max(1, input.CaretLocal.Width), input.CaretLocal.Height);
+        else
+            rect = new Rect(box.ContentX, box.ContentY, 1, Math.Max(1, box.ContentHeight));
+        return _root.Pipeline is RenderPipeline pipeline ? pipeline.MapRectToWindow(input, rect) : rect;
     }
 }

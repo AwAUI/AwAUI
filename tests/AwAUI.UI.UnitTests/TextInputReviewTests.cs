@@ -180,4 +180,37 @@ public class TextInputReviewTests
         Assert.Equal(0, input.SelectionStart);
         Assert.Equal("bcd", input.Value);
     }
+
+    [Theory]
+    [InlineData("transform: translate(-50%, -50%)")]
+    [InlineData("translate: -50% -50%")]
+    public void Clicking_input_and_querying_ime_bounds_inside_transformed_container_maps_through_transform(string transformDecl)
+    {
+        var f = new TextInputFixture(_ => new Div
+        {
+            Id = "panel",
+            Style = $"position: fixed; left: 50%; top: 50%; width: 240px; padding: 16px; {transformDecl};",
+            Children = { new Input { Id = "in", Value = "abcdef", Style = "width: 120px; font-size: 14px; padding: 0 4px; border: 1px solid black;" } },
+        });
+
+        var input = f.Input();
+        var visual = f.Host.Pipeline.GetTransformedBounds(input);
+        Assert.True(visual.X < input.BoundingRect.X - 100f, $"expected transform to shift input left: visual={visual}, layout={input.BoundingRect}");
+
+        // 点击视觉框内的右侧：光标必须落到文本末尾，而不是因为未逆变换而卡在索引 0
+        f.Click(visual.Right - 4f, visual.Center.Y);
+        f.Frame();
+        Assert.Equal(6, input.SelectionStart);
+        Assert.Equal(6, input.SelectionEnd);
+
+        // 点击第 3 个字符附近（左侧内边距 4 + 边框 1 + 3 * 14 = 47）：光标落在中间字符上
+        f.Click(visual.X + 1f + 4f + 3f * 14f, visual.Center.Y);
+        f.Frame();
+        Assert.Equal(3, input.SelectionStart);
+
+        // IME 候选窗查询的插入点矩形也必须落在变换后的视觉框内
+        var caret = f.Ime.Client!.GetCaretRect();
+        Assert.InRange(caret.X, visual.Left, visual.Right);
+        Assert.InRange(caret.Y, visual.Top, visual.Bottom);
+    }
 }

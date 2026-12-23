@@ -900,10 +900,17 @@ public sealed partial class RenderPipeline
     public Rect GetTransformedBounds(Element element)
     {
         if (element is null) throw new ArgumentNullException(nameof(element));
+        return MapRectToWindow(element, element.BoundingRect);
+    }
+
+    /// <summary>把元素未变换布局坐标系中的矩形（与 <see cref="Element.BoundingRect"/> 同坐标系）映射到窗口坐标包围盒。</summary>
+    internal Rect MapRectToWindow(Element element, Rect layoutRect)
+    {
         if (TryGetElementTransform4x4(element, out var m4, out bool hasPerspective) && hasPerspective)
-            return ProjectBounds4x4(element.BoundingRect, in m4);
+            return ProjectBounds4x4(layoutRect, in m4);
         // 合成后再取一次包围盒：相邻的旋转可以互相抵消。
-        return element.BoundingRect.TransformBounds(GetElementTransform(element));
+        var transform = GetElementTransform(element);
+        return transform.IsIdentity ? layoutRect : layoutRect.TransformBounds(transform);
     }
 
     /// <summary>

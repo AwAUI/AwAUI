@@ -475,4 +475,127 @@ public class ItemsRepeaterTests
         Assert.Equal(10 * 30, controller.OffsetY, 1);
         Assert.Contains(Rows(h), r => r.GetAttribute("aria-posinset") == "11");
     }
+
+    [Fact]
+    public void Growing_the_visible_partially_scrolled_row_below_the_viewport_does_not_jump()
+    {
+        var items = Enumerable.Range(0, 20).ToList();
+        var expanded = new State<bool>(false);
+        var controller = new ScrollController();
+        var h = new UIHarness(() => new ItemsRepeater
+        {
+            ItemsSource = items,
+            ItemHeight = null,
+            EstimatedItemHeight = 100,
+            Overscan = 1,
+            ScrollController = controller,
+            Style = "width:600px;height:400px",
+            ItemTemplate = value => (int)value! == 0
+                ? new Host
+                {
+                    Render = () => new Div
+                    {
+                        Id = "expanding-content",
+                        Style = $"height:{(expanded.Value ? 1600 : 1000)}px",
+                    },
+                }
+                : new Div { Style = "height:100px" },
+        }, height: 600);
+
+        controller.JumpTo(0, 700);
+        h.Frame();
+        Assert.Equal(700, controller.OffsetY, 1);
+
+        expanded.Value = true;
+        h.Frame();
+        Assert.Equal(700, controller.OffsetY, 1);
+
+        // 收起时同样保持滚动位置稳定
+        expanded.Value = false;
+        h.Frame();
+        Assert.Equal(700, controller.OffsetY, 1);
+    }
+
+    [Fact]
+    public void Interactive_expansion_inside_partially_visible_tall_row_keeps_clicked_control_in_view()
+    {
+        var items = Enumerable.Range(0, 20).ToList();
+        var expanded = new State<bool>(false);
+        var controller = new ScrollController();
+        var h = new UIHarness(() => new ItemsRepeater
+        {
+            ItemsSource = items,
+            ItemHeight = null,
+            EstimatedItemHeight = 100,
+            Overscan = 1,
+            ScrollController = controller,
+            Style = "width:600px;height:400px",
+            ItemTemplate = value => (int)value! == 0
+                ? new Host
+                {
+                    Render = () => new Div
+                    {
+                        Children =
+                        [
+                            new Div { Style = "height:800px" },
+                            new Button
+                            {
+                                Id = "toggle-code",
+                                Style = "height:40px",
+                                OnClick = _ => expanded.Value = !expanded.Value,
+                                Children = [expanded.Value ? "Show less" : "Show all"],
+                            },
+                            new Div { Style = $"height:{(expanded.Value ? 760 : 160)}px" },
+                        ],
+                    },
+                }
+                : new Div { Style = "height:100px" },
+        }, height: 600);
+
+        controller.JumpTo(0, 700);
+        h.Frame();
+
+        var button = h.ById("toggle-code");
+        var beforeTop = button.GetBoundingClientRect().Top;
+        h.Click(button);
+        h.Frame();
+
+        Assert.True(expanded.Value);
+        Assert.Equal(700, controller.OffsetY, 1);
+        Assert.Equal(beforeTop, h.ById("toggle-code").GetBoundingClientRect().Top, 1);
+    }
+
+    [Fact]
+    public void Resizing_row_wholly_above_viewport_still_anchors_scroll()
+    {
+        var items = Enumerable.Range(0, 20).ToList();
+        var tall = new State<bool>(false);
+        var controller = new ScrollController();
+        var h = new UIHarness(() => new ItemsRepeater
+        {
+            ItemsSource = items,
+            ItemHeight = null,
+            EstimatedItemHeight = 100,
+            Overscan = 2,
+            ScrollController = controller,
+            Style = "width:600px;height:400px",
+            ItemTemplate = value => (int)value! == 0
+                ? new Host
+                {
+                    Render = () => new Div { Style = $"height:{(tall.Value ? 250 : 100)}px" },
+                }
+                : new Div { Id = $"row-{(int)value!}", Style = "height:100px" },
+        }, height: 600);
+
+        controller.JumpTo(0, 200);
+        h.Frame();
+        Assert.Equal(200, controller.OffsetY, 1);
+        var row2Before = h.ById("row-2").GetBoundingClientRect().Top;
+
+        tall.Value = true;
+        h.Frame();
+
+        Assert.Equal(350, controller.OffsetY, 1);
+        Assert.Equal(row2Before, h.ById("row-2").GetBoundingClientRect().Top, 1);
+    }
 }

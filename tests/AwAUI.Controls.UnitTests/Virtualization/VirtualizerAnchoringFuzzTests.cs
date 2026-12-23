@@ -30,6 +30,7 @@ public class VirtualizerAnchoringFuzzTests
         };
         var v = new Virtualizer(count, opts);
         var sizes = Enumerable.Repeat(20.0, count).ToList();
+        var measured = Enumerable.Repeat(false, count).ToList();
         double offset = 0, viewport = rng.Next(20, 200);
         v.ViewportSize = viewport;
 
@@ -54,7 +55,7 @@ public class VirtualizerAnchoringFuzzTests
             int op = rng.Next(10);
             if (op <= 4)
             {
-                // 测量：锚定调整量 = 行尺寸变化（当该行起点在滚动偏移之上）
+                // 测量：锚定调整量 = 行尺寸变化（当该行完全位于滚动偏移之上，或首次测量且行起点在偏移之上）
                 int i = rng.Next(sizes.Count);
                 double s = rng.Next(6) == 0 ? 0 : rng.Next(1, 80) + (rng.Next(3) == 0 ? 0.5 : 0);
                 var (start, size, _) = Model();
@@ -62,11 +63,12 @@ public class VirtualizerAnchoringFuzzTests
                 double oldRow = size[row];
                 sizes[i] = s;
                 var (_, size2, _) = Model();
-                double expectedDelta = start[row] < offset ? size2[row] - oldRow : 0;
+                double expectedDelta = start[row] < offset && (!measured[i] || start[row] + oldRow <= offset) ? size2[row] - oldRow : 0;
                 // 锚定前，测量行之后第一行相对视口的位置
                 int probeRow = Math.Min(size.Length - 1, row + 1 + rng.Next(3));
                 double before = start[probeRow] - offset;
                 double delta = v.Measure(i, s);
+                measured[i] = true;
                 Assert.True(Math.Abs(expectedDelta - delta) < 1e-9, $"step {step}: delta {delta} != {expectedDelta}");
                 offset += delta;
                 Assert.Equal(offset, v.ScrollOffset, 9);
@@ -81,6 +83,7 @@ public class VirtualizerAnchoringFuzzTests
                 int i = rng.Next(sizes.Count + 1), n = rng.Next(1, 4);
                 v.InsertItems(i, n);
                 sizes.InsertRange(i, Enumerable.Repeat(20.0, n));
+                measured.InsertRange(i, Enumerable.Repeat(false, n));
             }
             else if (op == 6 && sizes.Count > 1)
             {
@@ -88,6 +91,7 @@ public class VirtualizerAnchoringFuzzTests
                 if (n <= 0) continue;
                 v.RemoveItems(i, n);
                 sizes.RemoveRange(i, n);
+                measured.RemoveRange(i, n);
             }
             else if (op == 7 && sizes.Count > 1)
             {
@@ -97,6 +101,9 @@ public class VirtualizerAnchoringFuzzTests
                 var block = sizes.GetRange(from, n);
                 sizes.RemoveRange(from, n);
                 sizes.InsertRange(to, block);
+                var measuredBlock = measured.GetRange(from, n);
+                measured.RemoveRange(from, n);
+                measured.InsertRange(to, measuredBlock);
             }
             else
             {

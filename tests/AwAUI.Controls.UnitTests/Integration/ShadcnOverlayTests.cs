@@ -261,6 +261,42 @@ public class ShadcnOverlayTests
     }
 
     [Fact]
+    public void Clicking_input_inside_centered_dialog_places_caret_at_clicked_position()
+    {
+        var h = Harness(() => new Dialog
+        {
+            Open = true,
+            Children =
+            [
+                new DialogContent
+                {
+                    Children =
+                    [
+                        new DialogHeader
+                        {
+                            Children = [new DialogTitle { Children = [new UIText("列设置")] }],
+                        },
+                        new Input { Id = "col-width", Value = "123456", Class = "w-28" },
+                    ],
+                },
+            ],
+        });
+
+        var input = Assert.IsType<InputElement>(h.ById("col-width"));
+        var visual = h.Pipeline.GetTransformedBounds(input);
+        Assert.True(visual.X < input.BoundingRect.X - 50f, $"expected centered dialog transform: visual={visual}, layout={input.BoundingRect}");
+
+        // Issue #168：点击 Dialog 内输入框右侧，光标应落到文本末尾而非始终停在索引 0
+        h.ClickAt(new Point(visual.Right - 4f, visual.Center.Y));
+        Assert.Equal(6, input.SelectionStart);
+        Assert.Equal(6, input.SelectionEnd);
+
+        // 点击文本中段：光标落在文本内部
+        h.ClickAt(new Point(visual.X + 12f + 2f * 10f, visual.Center.Y));
+        Assert.InRange(input.SelectionStart, 1, 5);
+    }
+
+    [Fact]
     public void AlertDialog_uses_alert_dialog_role_and_cancel_closes()
     {
         var h = Harness(() => new AlertDialog

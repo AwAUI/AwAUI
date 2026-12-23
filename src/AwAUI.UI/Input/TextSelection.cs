@@ -1245,20 +1245,20 @@ public sealed class TextSelection
                 {
                     if (!ReferenceEquals(_fragments[i].Element, e)) continue;
                     fragment = _fragments[i];
-                    offset = OffsetAt(fragment, position);
+                    offset = OffsetAt(pipeline, fragment, position);
                     return true;
                 }
             }
         }
 
-        int best = Nearest(position);
+        int best = Nearest(pipeline, position);
         if (best < 0) return false;
         fragment = _fragments[best];
         // 按在非文本元素上（按钮似的 Div、图标）：只有当它包含最近的文本片段时才允许从空白处开始选择。
         // 否则不抢指针捕获 —— 否则随后的 click 会被合成到相邻的文本元素上，目标控件永远收不到点击。
         if (hit is not null && !ReferenceEquals(fragment.Element, hit) && !hit.IsInclusiveAncestorOf(fragment.Element))
             return false;
-        offset = OffsetAt(fragment, position);
+        offset = OffsetAt(pipeline, fragment, position);
         return true;
     }
 
@@ -1269,25 +1269,28 @@ public sealed class TextSelection
         return null;
     }
 
-    static int OffsetAt(in Fragment fragment, Point position)
+    static int OffsetAt(RenderPipeline pipeline, in Fragment fragment, Point position)
     {
-        var local = new Point(position.X - fragment.Box.ContentX, position.Y - fragment.Box.ContentY);
+        Point mapped = position;
+        if (!pipeline.TryMapToElement(fragment.Element, position, out mapped)) mapped = position;
+        var local = new Point(mapped.X - fragment.Box.ContentX, mapped.Y - fragment.Box.ContentY);
         var tp = fragment.Layout.HitTest(local);
         return Clamp(tp.Offset, 0, fragment.Text.Length);
     }
 
     /// <summary>离点最近的片段（按到内容盒的欧氏距离）。</summary>
-    int Nearest(Point position)
+    int Nearest(RenderPipeline pipeline, Point position)
     {
         int best = -1;
         float bestDistance = float.PositiveInfinity;
         for (int i = 0; i < _fragments.Count; i++)
         {
             var b = _fragments[i].Box;
-            float dx = position.X < b.ContentX ? b.ContentX - position.X
-                : position.X > b.ContentX + b.ContentWidth ? position.X - (b.ContentX + b.ContentWidth) : 0;
-            float dy = position.Y < b.ContentY ? b.ContentY - position.Y
-                : position.Y > b.ContentY + b.ContentHeight ? position.Y - (b.ContentY + b.ContentHeight) : 0;
+            var rect = pipeline.MapRectToWindow(_fragments[i].Element, new Rect(b.ContentX, b.ContentY, b.ContentWidth, b.ContentHeight));
+            float dx = position.X < rect.Left ? rect.Left - position.X
+                : position.X > rect.Right ? position.X - rect.Right : 0;
+            float dy = position.Y < rect.Top ? rect.Top - position.Y
+                : position.Y > rect.Bottom ? position.Y - rect.Bottom : 0;
             float distance = dx * dx + dy * dy;
             if (distance >= bestDistance) continue;
             bestDistance = distance;

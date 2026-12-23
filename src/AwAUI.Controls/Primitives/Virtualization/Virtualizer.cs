@@ -304,7 +304,8 @@ public sealed class Virtualizer
 
     /// <summary>
     /// 记录项的实测尺寸（TanStack 的 <c>resizeItem</c>）。返回为保持可见内容不动而施加到 <see cref="ScrollOffset"/> 的调整量
-    /// （该项所在行位于视口开头之上且行尺寸变化时非零），宿主应把滚动容器同步移动这个量。定高模式下忽略测量，返回 0。
+    /// （行尺寸变化，且该行完全位于视口开头之上，或该项首次测量而行起点在视口开头之上时非零），宿主应把滚动容器同步移动这个量。
+    /// 定高模式下忽略测量，返回 0。
     /// 非有限或负的尺寸被忽略。
     /// </summary>
     public double Measure(int index, double size)
@@ -315,14 +316,18 @@ public sealed class Virtualizer
         if (old == size) return 0;
         _itemSizes[index] = size;
         int row = index / _lanes;
+        double oldRow = _rowSizes[row];
         double newRow = ComputeRowSize(row);
-        double delta = newRow - _rowSizes[row];
+        double delta = newRow - oldRow;
         if (delta == 0) return 0;
         double start = RowStart(row);
         _rowSizes[row] = newRow;
         _tree.Add(row, delta);
         Version++;
-        if (_options.AdjustScrollOnMeasure && start < _scrollOffset)
+        // 已测量过的行跨过视口顶部时不锚定：它在视口内或下方展开 / 收起，补偿整个增减量会把可见内容推走。
+        // 首次测量是用实测值替换估计值，仍按行起点锚定，否则向上滚入未测量的行时其后的内容会跳动。
+        bool firstMeasure = double.IsNaN(old);
+        if (_options.AdjustScrollOnMeasure && start < _scrollOffset && (firstMeasure || start + oldRow <= _scrollOffset))
         {
             _scrollOffset += delta;
             return delta;
