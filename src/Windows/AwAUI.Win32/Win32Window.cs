@@ -2118,7 +2118,13 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 break;
 
             case WM_ERASEBKGND:
-                return new IntPtr(1); // 整个客户区都由帧缓冲覆盖，跳过擦除以免闪烁
+                if (wParam != IntPtr.Zero)
+                {
+                    RECT rc;
+                    if (User32.GetClientRect(_hwnd, &rc) != 0)
+                        User32.FillRect(wParam, &rc, Gdi32.GetStockObject(BLACK_BRUSH));
+                }
+                return new IntPtr(1);
 
             case WM_MOVE:
                 RefreshMonitorRefreshRate();
