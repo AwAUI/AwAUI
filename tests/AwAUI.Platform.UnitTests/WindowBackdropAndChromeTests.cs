@@ -148,6 +148,34 @@ public class WindowBackdropAndChromeTests
     }
 
     [Theory]
+    [InlineData(false, WindowBackdrop.Mica, false)]
+    [InlineData(false, WindowBackdrop.Acrylic, false)]
+    [InlineData(true, WindowBackdrop.None, false)]
+    [InlineData(false, WindowBackdrop.None, true)]
+    public void Win32_extended_client_area_drops_system_menu_only_under_glass_frame(
+        bool transparentBackground, WindowBackdrop backdrop, bool keepsSystemMenu)
+    {
+        uint style = ComputeWindowStyle(WindowDecorations.ExtendClientArea, resizable: true);
+
+        uint resolved = ResolveCaptionButtonStyle(style, extendedClientArea: true, transparentBackground, backdrop);
+
+        // 只增删 WS_SYSMENU，最小化 / 最大化位保留给任务栏最小化与贴靠
+        Assert.Equal(keepsSystemMenu ? style : style & ~WsSysMenu, resolved);
+        // 切回不透明背景后恢复原样式
+        Assert.Equal(style, ResolveCaptionButtonStyle(resolved, extendedClientArea: true, transparentBackground: false, WindowBackdrop.None));
+    }
+
+    [Theory]
+    [InlineData(WindowDecorations.System)]
+    [InlineData(WindowDecorations.None)]
+    public void Win32_other_decorations_keep_their_style_under_glass_frame(WindowDecorations decorations)
+    {
+        uint style = ComputeWindowStyle(decorations, resizable: true);
+
+        Assert.Equal(style, ResolveCaptionButtonStyle(style, extendedClientArea: false, transparentBackground: true, WindowBackdrop.Mica));
+    }
+
+    [Theory]
     [InlineData(WindowHitTestKind.Default, HtNowhere)]
     [InlineData(WindowHitTestKind.Client, HtClient)]
     [InlineData(WindowHitTestKind.Caption, HtCaption)]
