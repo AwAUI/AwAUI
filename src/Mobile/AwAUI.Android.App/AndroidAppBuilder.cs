@@ -1,7 +1,9 @@
 using System;
 using AwAUI.Graphics;
 using AwAUI.Platform;
+using AwAUI.Render;
 using AwAUI.Rhi.Gles;
+using AwAUI.Rhi.Vulkan;
 using AwAUI.UI;
 
 namespace AwAUI.Android;
@@ -10,7 +12,7 @@ namespace AwAUI.Android;
 /// Android 应用构建器：把应用挂到 <see cref="AndroidPlatform"/> 的窗口上。通常不直接使用——继承
 /// <see cref="AwAUIActivity"/> 即可，它在 <c>OnCreate</c> 中创建构建器并挂载。
 /// <para>
-/// 默认值：OpenGL ES 3 GPU 渲染（不可用时回退软件渲染，<see cref="UseSoftwareRenderer"/> 强制软件渲染）、系统字体、
+/// 默认值：OpenGL ES 3 GPU 渲染（可通过 <see cref="UseVulkanRenderer"/> 选用 Vulkan，不可用时回退软件渲染）、系统字体、
 /// Fluent 主题（没有其他主题接管时）。样式表、字体、<c>ConfigureHost</c> 等配置与桌面 <c>AwAppBuilder</c> 相同
 /// （见 <see cref="AppBuilder{TSelf}"/>）。
 /// </para>
@@ -18,6 +20,7 @@ namespace AwAUI.Android;
 public sealed class AndroidAppBuilder : AppBuilder<AndroidAppBuilder>
 {
     bool _forceSoftware;
+    bool _preferVulkan;
 
     AndroidAppBuilder()
     {
@@ -26,7 +29,18 @@ public sealed class AndroidAppBuilder : AppBuilder<AndroidAppBuilder>
     /// <summary>创建构建器。所有装配项都有默认值，见类型说明。</summary>
     public static AndroidAppBuilder Create() => new();
 
-    /// <summary>强制软件渲染（不使用 OpenGL ES）。</summary>
+    /// <summary>
+    /// 选用 Vulkan（也可设置 <c>AWAUI_RENDERER=vulkan</c>）。首次创建窗口渲染目标时初始化设备，
+    /// 失败时回退软件渲染并通过 <see cref="RenderBackend.Degraded"/> 报告原因。
+    /// </summary>
+    public AndroidAppBuilder UseVulkanRenderer()
+    {
+        ThrowIfDisposed();
+        _preferVulkan = true;
+        return this;
+    }
+
+    /// <summary>强制内置渲染器使用软件渲染，优先于 <see cref="UseVulkanRenderer"/>。</summary>
     public AndroidAppBuilder UseSoftwareRenderer()
     {
         ThrowIfDisposed();
@@ -46,7 +60,7 @@ public sealed class AndroidAppBuilder : AppBuilder<AndroidAppBuilder>
 
         RunPlatformConfiguration(platform);
         RenderBackend? owned = null;
-        RenderBackend renderer = Renderer ?? (owned = GlesRenderer.Create(preferGpu: !_forceSoftware));
+        RenderBackend renderer = Renderer ?? (owned = CreateRenderer());
         // 退回软件渲染时界面照常显示，只是每帧慢十几倍；不写日志就无从查起
         if (owned is not null) owned.Degraded += static message => global::Android.Util.Log.Warn("AwAUI", "renderer degraded: " + message);
         try
@@ -60,6 +74,17 @@ public sealed class AndroidAppBuilder : AppBuilder<AndroidAppBuilder>
             owned?.Dispose();
             throw;
         }
+    }
+
+    RenderBackend CreateRenderer()
+    {
+        string? environment = Environment.GetEnvironmentVariable(VulkanRenderer.EnvironmentVariable);
+        return AndroidRendererSelection.Select(_forceSoftware, _preferVulkan, environment) switch
+        {
+            AndroidRendererKind.Software => new SoftwareRenderBackend(),
+            AndroidRendererKind.Vulkan => VulkanRenderer.CreateDeferred(),
+            _ => GlesRenderer.Create(),
+        };
     }
 
     /// <summary>挂载 <typeparamref name="TRoot"/> 作为整个屏幕的主视图。</summary>

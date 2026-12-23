@@ -89,7 +89,7 @@ sealed class HelloApp : Application
 | 桌面 | `AwAUI.Desktop.App` | `AwAppBuilder.Create().Run<MainPage>(args)` | D3D11 / Metal / OpenGL ES |
 | 浏览器 | `AwAUI.Browser.App` | `BrowserAppBuilder.Create().RunAsync<MainPage>(args)` | WebGL2（`?renderer=software` 强制软件渲染） |
 | iOS | `AwAUI.iOS.App` | `IosAppBuilder.Create().Run<MainPage>(args)` | Metal |
-| Android | `AwAUI.Android.App` | `MainActivity : AwAUIActivity`，重写 `CreateMainView` | OpenGL ES 3 |
+| Android | `AwAUI.Android.App` | `MainActivity : AwAUIActivity`，重写 `CreateMainView` | OpenGL ES 3（可选 Vulkan） |
 | HarmonyOS | `AwAUI.HarmonyOS.App` | 导出函数里 `OhosAppBuilder.Create().Init<MainPage>(…)` | OpenGL ES 3 |
 
 浏览器包还带了 Noto Sans，WebAssembly 不能读系统字体，所以应用不用再嵌入字体。Noto Sans 只覆盖拉丁、希腊和西里尔文字；显示中日韩等文字时，把字体文件放进 `wwwroot/fonts/`，再用 `UseFallbackFont` 注册为回退字体：
@@ -122,6 +122,17 @@ public static int Init(int width, int height, double density, OhosHostCallbacks*
 
 跨端共享同一个 `Application` 时，各端分别用 `RunApplicationAsync(new App(), args)`（浏览器）、`RunApplication(context => new App(), args)`（iOS）、重写 `CreateApplication`（Android）或 `InitApplication(…)`（HarmonyOS）。`awaui-cross` 模板就是这样组织的。
 
+### Android 选用 Vulkan
+
+`AwAUI.Android.App` 默认使用 OpenGL ES 3。要试用 Vulkan，可在 `AwAUIActivity` 的 `Configure` 中选用它，或在应用进程启动时设置 `AWAUI_RENDERER=vulkan`。两种方式都不需要再引用其他包。
+
+```csharp
+protected override void Configure(AndroidAppBuilder builder) =>
+    builder.UseVulkanRenderer();
+```
+
+首次创建窗口渲染目标时才初始化 Vulkan。设备或表面创建失败时自动回退软件渲染，可在 `CreateMainView` 中订阅 `context.Renderer.Degraded` 获取原因。`UseSoftwareRenderer()` 或 `AWAUI_RENDERER=software` 优先于 Vulkan。通过 `UseRenderer(...)` 提供的自定义后端始终优先，由调用方负责释放。
+
 ## 4. 默认值
 
 不写任何配置时，`AwAppBuilder` 按下表装配。只有需要偏离默认值时才调用对应方法。
@@ -144,7 +155,7 @@ public static int Init(int width, int height, double density, OhosHostCallbacks*
 | 参数 / 变量 | 作用 |
 |---|---|
 | `--software`、`AWAUI_RENDERER=software` | 强制软件渲染，用于排查显卡驱动问题 |
-| `AWAUI_RENDERER=vulkan` | Linux 上使用 Vulkan 后端 |
+| `AWAUI_RENDERER=vulkan` | Linux 和 Android 上使用 Vulkan 后端 |
 | `--devtools`、`AWAUI_DEVTOOLS=open` | DevTools 面板挂载后立即打开 |
 | `AWAUI_HOTRELOAD=1` | 在调试器 / `dotnet watch` 之外显式启用热重载 |
 

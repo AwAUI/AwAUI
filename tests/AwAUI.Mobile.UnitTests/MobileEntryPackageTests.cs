@@ -1,4 +1,5 @@
 using System.Xml.Linq;
+using AwAUI.Android;
 using AwAUI.HarmonyOS;
 using AwAUI.HarmonyOS.Interop;
 using AwAUI.UI;
@@ -11,19 +12,43 @@ public unsafe class MobileEntryPackageTests
 {
     [Theory]
     [InlineData("src/Mobile/AwAUI.iOS.App/AwAUI.iOS.App.csproj", "net10.0-ios", "AwAUI.iOS", "AwAUI.Rhi.Metal")]
-    [InlineData("src/Mobile/AwAUI.Android.App/AwAUI.Android.App.csproj", "net10.0-android", "AwAUI.Android", "AwAUI.Rhi.Gles")]
+    [InlineData("src/Mobile/AwAUI.Android.App/AwAUI.Android.App.csproj", "net10.0-android", "AwAUI.Android", "AwAUI.Rhi.Gles", "AwAUI.Rhi.Vulkan")]
     [InlineData("src/Mobile/AwAUI.HarmonyOS.App/AwAUI.HarmonyOS.App.csproj", "net10.0", "AwAUI.HarmonyOS", "AwAUI.Rhi.Gles")]
-    public void Entry_package_flows_the_runtime_platform_and_renderer_to_the_app(string relCsproj, string expectedTfm, string platform, string renderer)
+    public void Entry_package_flows_the_runtime_platform_and_renderer_to_the_app(string relCsproj, string expectedTfm, string platform, params string[] renderers)
     {
         var doc = XDocument.Load(Path.Combine(FindRepoRoot(), relCsproj));
         Assert.Equal(expectedTfm, doc.Descendants("TargetFramework").Single().Value.Trim());
 
         var refs = doc.Descendants("ProjectReference").ToArray();
         var names = refs.Select(r => Path.GetFileNameWithoutExtension(r.Attribute("Include")!.Value.Replace('\\', '/'))).OrderBy(n => n, StringComparer.Ordinal);
-        Assert.Equal(new[] { "AwAUI", platform, renderer }.OrderBy(n => n, StringComparer.Ordinal), names);
-        // 应用只引用入口包：三项都必须作为依赖传给应用
+        Assert.Equal(new[] { "AwAUI", platform }.Concat(renderers).OrderBy(n => n, StringComparer.Ordinal), names);
+        // 应用只引用入口包：所有引用都必须作为依赖传给应用
         Assert.All(refs, r => Assert.Equal("none", r.Attribute("PrivateAssets")?.Value));
         Assert.Empty(doc.Descendants("PackageReference"));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("gles")]
+    [InlineData("unknown")]
+    public void Android_keeps_gles_by_default(string? environment)
+    {
+        Assert.Equal(AndroidRendererKind.Gles, AndroidRendererSelection.Select(false, false, environment));
+    }
+
+    [Fact]
+    public void Android_accepts_vulkan_from_the_builder_or_environment()
+    {
+        Assert.Equal(AndroidRendererKind.Vulkan, AndroidRendererSelection.Select(false, true, null));
+        Assert.Equal(AndroidRendererKind.Vulkan, AndroidRendererSelection.Select(false, false, " VuLkAn "));
+    }
+
+    [Fact]
+    public void Android_forced_software_takes_precedence_over_vulkan()
+    {
+        Assert.Equal(AndroidRendererKind.Software, AndroidRendererSelection.Select(true, true, "vulkan"));
+        Assert.Equal(AndroidRendererKind.Software, AndroidRendererSelection.Select(false, true, " SOFTWARE "));
     }
 
     [Fact]

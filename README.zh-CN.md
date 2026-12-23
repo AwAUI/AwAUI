@@ -49,7 +49,7 @@ return AwAppBuilder.Create().Run<MainPage>(args);   // 任何组件；窗口标�
 | `AwAUI.Desktop.App` | `AwAppBuilder.Create().Run<MainPage>(args)` | Direct3D 11 / Metal / OpenGL ES（Linux 可选 Vulkan） |
 | `AwAUI.Browser.App` | `BrowserAppBuilder.Create().RunAsync<MainPage>(args)` | WebGL2（`?renderer=software` 强制软件渲染） |
 | `AwAUI.iOS.App` | `IosAppBuilder.Create().Run<MainPage>(args)` | Metal |
-| `AwAUI.Android.App` | `MainActivity : AwAUIActivity`，重写 `CreateMainView` | OpenGL ES 3 |
+| `AwAUI.Android.App` | `MainActivity : AwAUIActivity`，重写 `CreateMainView` | OpenGL ES 3（`UseVulkanRenderer()` 选用 Vulkan） |
 | `AwAUI.HarmonyOS.App` | 导出的初始化函数里调用 `OhosAppBuilder.Create().Init<MainPage>(…)` | OpenGL ES 3 |
 
 见[入门：其他平台](docs/getting-started.md#3-其他平台)。
