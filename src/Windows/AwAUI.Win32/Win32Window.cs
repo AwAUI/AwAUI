@@ -2118,7 +2118,9 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 break;
 
             case WM_ERASEBKGND:
-                if (wParam != IntPtr.Zero)
+                // 不透明窗口的客户区都由帧覆盖，跳过擦除以免缩放时闪黑，也不污染 GPU 呈现窗口的重定向表面。
+                // 玻璃帧（透明背景或 Mica / Acrylic）会透出未擦除的更新区（截图时为白色矩形），须擦成黑色：GDI 黑色的 alpha 为 0，即全透明。
+                if (wParam != IntPtr.Zero && (_transparentBackground || _backdrop != WindowBackdrop.None))
                 {
                     RECT rc;
                     if (User32.GetClientRect(_hwnd, &rc) != 0)
