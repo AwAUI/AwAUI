@@ -109,6 +109,8 @@ public enum TrayIconClickBehavior
 /// </summary>
 public abstract class TrayIcon : IDisposable
 {
+    Action? _contextRequested;
+
     /// <summary>图标；null 时使用应用默认图标。</summary>
     public abstract Bitmap? Icon { get; set; }
 
@@ -120,7 +122,7 @@ public abstract class TrayIcon : IDisposable
     /// <summary>图标是否为单色模板图（macOS 上随菜单栏深浅色自动反色）；默认 false。</summary>
     public virtual bool IsTemplateIcon { get => false; set { } }
 
-    /// <summary>右键 / 次要点击弹出的菜单。</summary>
+    /// <summary>右键 / 次要点击弹出的菜单；为 null 时右键改为触发 <see cref="ContextRequested"/>。</summary>
     public abstract NativeMenu? Menu { get; set; }
 
     /// <summary>托盘图标左键点击行为策略。</summary>
@@ -137,6 +139,39 @@ public abstract class TrayIcon : IDisposable
 
     /// <summary>主要双击（Windows 等支持双击的平台触发）。</summary>
     public event Action? DoubleClicked;
+
+    /// <summary>
+    /// 用户请求图标的上下文菜单（右键，或图标有键盘焦点时的菜单键），供应用显示自绘的菜单或浮层。
+    /// 只在 <see cref="Menu"/> 为 null 时触发，在 UI 线程上同步调用（Windows 上此时进程可以取得前台）。
+    /// <para>GNOME 的 AppIndicator 扩展不把右键通知给应用，在那里不会触发；请同时提供 <see cref="Clicked"/> 或窗口内的入口。</para>
+    /// </summary>
+    public event Action? ContextRequested
+    {
+        add
+        {
+            bool had = HasContextRequestedHandlers;
+            _contextRequested += value;
+            if (had != HasContextRequestedHandlers) OnContextRequestedHandlersChanged();
+        }
+        remove
+        {
+            bool had = HasContextRequestedHandlers;
+            _contextRequested -= value;
+            if (had != HasContextRequestedHandlers) OnContextRequestedHandlersChanged();
+        }
+    }
+
+    /// <summary>是否有 <see cref="ContextRequested"/> 的订阅者。</summary>
+    protected bool HasContextRequestedHandlers => _contextRequested is not null;
+
+    /// <summary><see cref="HasContextRequestedHandlers"/> 变化后调用；需要据此调整原生状态的平台重写它。</summary>
+    protected virtual void OnContextRequestedHandlersChanged() { }
+
+    /// <summary>触发 <see cref="ContextRequested"/>；设置了 <see cref="Menu"/> 时不触发。</summary>
+    protected void OnContextRequested()
+    {
+        if (Menu is null) _contextRequested?.Invoke();
+    }
 
     protected void OnClicked() => Clicked?.Invoke();
 

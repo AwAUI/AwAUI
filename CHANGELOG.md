@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### 新特性
+
+- **托盘图标右键事件（#180）**：新增 `TrayIcon.ContextRequested`，在 `Menu` 为 `null` 时由右键（macOS 上还有 Control + 点击）触发，应用可以显示自绘的菜单或浮层；设置了 `Menu` 时行为不变。支持 Windows、macOS、X11 与 KDE Plasma 等面板；GNOME 的 AppIndicator 扩展不把右键通知给应用，在那里不会触发。`HeadlessTrayIcon` 增加对应的 `RaiseContextRequested()`。
+
+### 修复与改进
+
+- **Windows 上合成斜体与可变字体改用 DirectWrite 绘制（#185）**：与普通文字使用同一光栅器，同一页面内混排时清晰度与笔画粗细保持一致；可变字体的非默认轴值需要较新的 Windows 10，系统不支持时仍走轮廓光栅化。合成粗体暂不变。
+
 ## [0.3.14] - 2026-12-23
 
 `0.3` 系列的第 14 个补丁版，修复双向文本中的光标移动、组合字符与连字的编辑和显示、Emoji 字体回退等文本问题，以及 Windows 上扩展标题栏的原生按钮重影和托盘图标无法更新，并支持 OpenType `rtlm` 与关闭系统原生字形光栅化。

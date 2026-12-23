@@ -149,18 +149,132 @@ public sealed class DirectWriteGlyphTests
         return new WeakReference(data);
     }
 
+    static bool NativeAvailable => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063);
+
+    const uint Wght = 0x77676874, Wdth = 0x77647468;
+
+    static GlyphMask Outline(in GlyphKey key) =>
+        new GlyphRasterizer(new Rasterizer()) { UseNativeGlyphRasterization = false }.Rasterize(key);
+
+    static double Ink(GlyphMask mask) => mask.Coverage!.Sum(a => (double)a) / 255;
+
+    /// <summary>某一行（相对基线）的墨迹重心 x；没有墨迹时为 NaN。</summary>
+    static double Center(GlyphMask mask, int row)
+    {
+        double sum = 0, weighted = 0;
+        for (int x = 0; x < mask.Width; x++)
+        {
+            byte a = mask.Coverage![(row - mask.Top) * mask.Width + x];
+            sum += a;
+            weighted += a * (mask.Left + x + 0.5);
+        }
+        return weighted / sum;
+    }
+
     [Fact]
-    public void Unsupported_styles_and_variations_retain_the_outline_path()
+    public void Unsupported_styles_retain_the_outline_path()
     {
         var run = TextScenes.Run("A", 16);
         var rasterizer = new GlyphRasterizer(new Rasterizer());
-        foreach (var style in new[] { GlyphStyle.Aliased, GlyphStyle.SyntheticBold, GlyphStyle.SyntheticOblique, GlyphStyle.None })
+        foreach (var style in new[] { GlyphStyle.Aliased, GlyphStyle.SyntheticBold, GlyphStyle.SyntheticBold | GlyphStyle.SyntheticOblique })
         {
-            var variation = style == GlyphStyle.None ? new FontVariation(new VariationSetting(0x77676874, 700)) : default;
-            var key = new GlyphKey(run.Face, variation, run.Glyphs[0], 16 * GlyphKey.SizeScale, 0, style, GlyphKey.BoldScale);
+            var key = new GlyphKey(run.Face, default, run.Glyphs[0], 16 * GlyphKey.SizeScale, 0, style, GlyphKey.BoldScale);
             Assert.Null(DirectWriteGlyphRasterizer.TryRasterize(key, null));
             Assert.NotEmpty(rasterizer.Rasterize(key).Coverage!);
         }
+    }
+
+    [Fact]
+    public void Axis_values_resolve_to_complete_clamped_coordinates()
+    {
+        VariationAxis[] axes = { new(Wght, "Weight", 100, 400, 900), new(Wdth, "Width", 75, 100, 100) };
+        DirectWriteGlyphRasterizer.AxisValue[]? Resolve(params VariationSetting[] settings)
+        {
+            Assert.True(DirectWriteGlyphRasterizer.TryResolveAxes(axes, new FontVariation(settings), out var values));
+            return values;
+        }
+
+        // 标签按 DWRITE_FONT_AXIS_TAG 的字节序；未指定的轴取默认值，后设置者胜。
+        const uint wght = 0x74686777, wdth = 0x68746477;
+        Assert.Equal([new(wght, 700), new(wdth, 100)], Resolve(new(Wght, 300), new(Wght, 700))!);
+        Assert.Equal([new(wght, 900), new(wdth, 75)], Resolve(new(Wdth, -5), new(Wght, 5000))!);
+        // 等于默认实例：显式默认值、夹紧后的默认值、字体没有的轴。
+        Assert.Null(Resolve());
+        Assert.Null(Resolve(new(Wght, 400), new(Wdth, 200)));
+        Assert.Null(Resolve(new VariationSetting(0x736C6E74, -10)));
+        Assert.False(DirectWriteGlyphRasterizer.TryResolveAxes(axes, new FontVariation(new VariationSetting(Wght, float.NaN)), out _));
+    }
+
+    [Fact]
+    public void Variation_of_a_static_font_uses_the_default_native_instance()
+    {
+        if (!NativeAvailable) return;
+        var run = TextScenes.Run("A", 16);
+        GlyphMask? With(FontVariation variation) => DirectWriteGlyphRasterizer.TryRasterize(
+            new GlyphKey(run.Face, variation, run.Glyphs[0], 16 * GlyphKey.SizeScale, 0, GlyphStyle.None), null);
+        Assert.Equal(With(default)!.Coverage, With(new FontVariation(new VariationSetting(Wght, 700)))!.Coverage);
+    }
+
+    [Theory]
+    [InlineData(14)]
+    [InlineData(21)]
+    [InlineData(40)]
+    public void Windows_synthetic_oblique_leans_like_the_outline(int size)
+    {
+        if (!NativeAvailable) return;
+        var run = TextScenes.Run("l", size);
+        GlyphKey Key(GlyphStyle style) => new(run.Face, default, run.Glyphs[0], size * GlyphKey.SizeScale, 0, style);
+        var native = DirectWriteGlyphRasterizer.TryRasterize(Key(GlyphStyle.SyntheticOblique), null);
+        Assert.NotNull(native);
+        var outline = Outline(Key(GlyphStyle.SyntheticOblique));
+        Assert.InRange(Ink(native) / Ink(outline), 0.8, 1.25);
+        // 竖笔画的重心随高度右移，斜率与轮廓路径一致。
+        int top = -size / 2, bottom = -2;
+        double slope = (Center(native, top) - Center(native, bottom)) / (bottom - top);
+        Assert.InRange(slope, GlyphRun.SyntheticObliqueSkew - 0.08, GlyphRun.SyntheticObliqueSkew + 0.08);
+        AssertInside(native, outline);
+    }
+
+    /// <summary>墨迹不超出轮廓掩码外扩 1 px 的范围（网格对齐与滤波的余量），否则会被剔除或损伤边界切掉。</summary>
+    static void AssertInside(GlyphMask native, GlyphMask outline)
+    {
+        Assert.True(native.Left >= outline.Left - 1 && native.Top >= outline.Top - 1
+            && native.Left + native.Width <= outline.Left + outline.Width + 1
+            && native.Top + native.Height <= outline.Top + outline.Height + 1,
+            $"native ({native.Left}, {native.Top}, {native.Width}, {native.Height}) vs outline ({outline.Left}, {outline.Top}, {outline.Width}, {outline.Height})");
+    }
+
+    static Text.OpenType.OpenTypeFace? WindowsFont(string file, int index = 0)
+    {
+        var path = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), file);
+        return File.Exists(path) ? Text.OpenType.OpenTypeFace.Load(Text.FontSource.FromFile(path).GetData(), index) : null;
+    }
+
+    [Fact]
+    public void Windows_variable_font_instances_follow_the_axis_values()
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763) || WindowsFont("bahnschrift.ttf") is not { } face) return;
+        Assert.True(face.TryGetGlyph('H', out ushort glyph));
+        GlyphKey Key(float weight) => new(face, new FontVariation(new VariationSetting(Wght, weight)), glyph, 40 * GlyphKey.SizeScale, 0, GlyphStyle.None);
+        double last = 0;
+        foreach (float weight in new[] { 300f, 400f, 550f, 700f })
+        {
+            var native = DirectWriteGlyphRasterizer.TryRasterize(Key(weight), null);
+            Assert.NotNull(native);
+            var outline = Outline(Key(weight));
+            Assert.InRange(Ink(native) / Ink(outline), 0.85, 1.15);
+            AssertInside(native, outline);
+            Assert.True(Ink(native) > last);
+            last = Ink(native);
+        }
+
+        // 轴动画：取值远多于缓存上限，多线程同时淘汰，结果仍与单独光栅化一致。
+        var expected = DirectWriteGlyphRasterizer.TryRasterize(Key(550), null)!.Coverage;
+        Parallel.For(0, 400, i =>
+        {
+            Assert.NotNull(DirectWriteGlyphRasterizer.TryRasterize(Key(300 + i % 100 * 4), null));
+            if (i % 4 == 0) Assert.Equal(expected, DirectWriteGlyphRasterizer.TryRasterize(Key(550), null)!.Coverage);
+        });
     }
 
     // gasp：版本、区间数，再逐区间（最大 ppem、行为位）。0x0008 为 SYMMETRIC_SMOOTHING。

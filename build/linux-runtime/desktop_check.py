@@ -266,6 +266,54 @@ def run_tray():
     c.finish()
 
 
+def run_tray_context():
+    """没有菜单、订阅了 ContextRequested 的图标（PROBE_TRAY_CONTEXT=1）。KDE：右键 → ContextRequested，运行中设置 / 清除菜单后
+    面板跟着切换；GNOME AppIndicator 从不通知右键，只检查图标仍然显示（Menu 报 /NO_DBUSMENU 时扩展会隐藏它）。"""
+    c = KnownChecks("tray ContextRequested via real host (%s/%s, %s backend)" % (DESKTOP, SESSION, BACKEND))
+    proc, log = start_probe({"PROBE_TRAY_CONTEXT": "1"}, "app-context")
+
+    def right_click(icon):
+        xdotool("mousemove", icon[0], icon[1])
+        time.sleep(0.3)
+        log.mark()
+        xdotool("click", 3)
+
+    try:
+        c.check(log.wait_for("PROBE tray created type=LinuxSniTrayIcon", 30, since_mark=False), "the probe created an SNI tray icon")
+        time.sleep(3)
+        icon = locate_icon(c)
+        screenshot("tray-context-icon")
+        c.check(icon is not None, "the panel draws an icon that has no menu", icon)
+        if icon is not None and DESKTOP == "kde":
+            # 先切换菜单再右键：Plasma 在 /NO_DBUSMENU 下的每次右键都留下一个等待菜单就绪的任务，之后设置 Menu 时
+            # 它会立刻弹出菜单（Plasma 自身的行为），接下来的右键反而把菜单关掉
+            log.mark()
+            activate(icon)
+            c.check(log.wait_for("PROBE tray-menu-set", 5), "Clicked sets a menu at runtime")
+            time.sleep(2)
+            open_menu(icon)
+            screenshot("tray-context-menu-set")
+            log.mark()
+            choose_menu_item(1)  # Ping
+            c.check(log.wait_for("PROBE tray-menu ping", 5), "the panel shows the native menu once Menu is set (NewMenu)")
+            c.check("PROBE tray-context" not in log.text(), "ContextRequested is not raised while Menu is set")
+            time.sleep(1)
+
+            log.mark()
+            activate(icon)
+            c.check(log.wait_for("PROBE tray-menu-cleared", 5), "Clicked clears the menu")
+            time.sleep(2)
+            right_click(icon)
+            c.check(log.wait_for("PROBE tray-context", 5), "right-clicking the panel icon without a menu raises TrayIcon.ContextRequested")
+            time.sleep(1)
+            c.check(log.text().count("PROBE tray-context") == 1, "one right click raises it once")
+    finally:
+        proc.terminate()
+        proc.wait(10)
+        keep_diag("app-context")
+    c.finish()
+
+
 # ------------------------------------------------------------------------------------------------ share
 def compose_window(timeout):
     """经 AT-SPI 找邮件程序的撰写窗口，返回 (窗口名, 节点列表[(role, name, text)])。
@@ -435,11 +483,13 @@ def run_share(no_portal):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["tray", "share"])
+    parser.add_argument("mode", choices=["tray", "tray-context", "share"])
     parser.add_argument("--no-portal", action="store_true")
     args = parser.parse_args()
     if args.mode == "tray":
         run_tray()
+    elif args.mode == "tray-context":
+        run_tray_context()
     else:
         run_share(args.no_portal)
 

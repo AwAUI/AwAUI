@@ -112,6 +112,39 @@ public class HeadlessNotificationsAndTrayTests
     }
 
     [Fact]
+    public void Tray_icon_raises_context_requested_only_without_a_menu()
+    {
+        var platform = new HeadlessPlatform();
+        var tray = (HeadlessTrayIcon)platform.TrayIcons.Create();
+        int requests = 0;
+        void OnRequested() => requests++;
+
+        tray.RaiseContextRequested(); // 没有订阅者
+        tray.ContextRequested += OnRequested;
+        tray.RaiseContextRequested();
+        Assert.Equal(1, requests);
+
+        tray.Menu = new NativeMenu();
+        tray.RaiseContextRequested();
+        Assert.Equal(1, requests);
+
+        tray.Menu = null;
+        tray.RaiseContextRequested();
+        Assert.Equal(2, requests);
+
+        tray.ContextRequested -= OnRequested;
+        tray.RaiseContextRequested();
+        Assert.Equal(2, requests);
+        Assert.Equal(5, tray.ContextRequestCount);
+
+        tray.ContextRequested += OnRequested;
+        tray.Dispose();
+        tray.RaiseContextRequested();
+        Assert.Equal(2, requests);
+        Assert.Equal(5, tray.ContextRequestCount);
+    }
+
+    [Fact]
     public void Window_hide_and_show_toggle_visibility_without_closing()
     {
         var platform = new HeadlessPlatform();

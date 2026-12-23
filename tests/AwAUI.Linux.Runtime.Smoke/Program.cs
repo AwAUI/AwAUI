@@ -8,6 +8,8 @@
 //   "Add item" 改变菜单结构以触发 LayoutUpdated；"Disabled" 不可用（enabled=false）；
 //   "Share mail" 经 Platform.Share 分享（Linux 上是 Email portal / xdg-email 撰写邮件），内容见 PROBE_SHARE_* 环境变量。
 //
+// PROBE_TRAY_CONTEXT=1：托盘不设菜单，改为订阅 ContextRequested；每次 Clicked 在“有菜单 / 没有菜单”之间切换。
+//
 // 所有可观察事件以 "PROBE " 前缀写到标准输出，断言在 Python 检查脚本里完成。
 // 用法：AwAUI.Linux.Runtime.Smoke [--timeout 秒]；AWAUI_LINUX_BACKEND=x11|wayland 选择后端，
 // AWAUI_LINUX_BACKEND=gtk 时用 UsePlatform(new GtkPlatform()) 选择 GTK 宿主后端（GDK 按 WAYLAND_DISPLAY / GDK_BACKEND 连 Wayland 或 X11）。
@@ -116,8 +118,20 @@ internal static class Program
         tray.Title = "AwAUI probe";
         tray.ToolTip = "AwAUI probe tooltip";
         tray.Icon = CreateIcon();
-        tray.Menu = s_menu;
-        tray.Clicked += () => Log("tray-activate");
+        if (Environment.GetEnvironmentVariable("PROBE_TRAY_CONTEXT") == "1")
+        {
+            tray.ContextRequested += () => Log("tray-context");
+            tray.Clicked += () =>
+            {
+                tray.Menu = tray.Menu is null ? s_menu : null;
+                Log(tray.Menu is null ? "tray-menu-cleared" : "tray-menu-set");
+            };
+        }
+        else
+        {
+            tray.Menu = s_menu;
+            tray.Clicked += () => Log("tray-activate");
+        }
         s_tray = tray;
         Log("tray created type=" + tray.GetType().Name);
     }
