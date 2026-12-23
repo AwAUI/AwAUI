@@ -40,6 +40,14 @@ public static class DesktopPlatform
 
     static bool UseHeadless => IsHeadlessEnabled && AppLaunchOptions.HeadlessRequested;
 
+    /// <summary>
+    /// Linux 下应用自行绘制窗口标题栏与装饰（如 <see cref="WindowDecorations.ExtendClientArea"/> /
+    /// <see cref="WindowDecorations.None"/>）时设为 <c>true</c>：在 GNOME / Mutter 等不提供服务端装饰协议
+    /// （<c>zxdg_decoration_manager_v1</c>）的 Wayland 会话中优先保留原生 Wayland，不再为系统标题栏回退 X11。
+    /// 显式设置的环境变量 <c>AWAUI_LINUX_BACKEND=x11|wayland</c> 仍始终优先；其他平台上为空操作。
+    /// </summary>
+    public static bool PreferWaylandWithoutServerDecorations { get; set; }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     static PlatformBackend CreateHeadlessPlatform() => new AwAUI.Headless.HeadlessPlatform();
 

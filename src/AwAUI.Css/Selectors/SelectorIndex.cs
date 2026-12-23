@@ -93,6 +93,7 @@ public sealed class SelectorIndex<T>
         public readonly Dictionary<string, List<Entry>> Values = new(AsciiCase.Comparer);
         /// <summary>属性名在 <see cref="StyleElement.AttributeNameFilter"/> 中的位：元素的指纹不含它时整个桶跳过。</summary>
         public readonly ulong NameBit;
+        public bool HasSharingBreaker;
         public Entry[]? FrozenAny;
         public FrozenDictionary<string, Entry[]>? FrozenValues;
 
@@ -132,11 +133,15 @@ public sealed class SelectorIndex<T>
         public void AddAttribute(string name, List<string>? values, Entry entry, bool isSharingBreaker)
         {
             if (_frozen) Unfreeze();
-            if (isSharingBreaker) _universalBreaker = true;
             AttributeBucket? bucket = null;
             foreach (var b in Attributes)
                 if (string.Equals(b.Name, name, StringComparison.Ordinal)) { bucket = b; break; }
             if (bucket is null) Attributes.Add(bucket = new AttributeBucket(name));
+            if (isSharingBreaker)
+            {
+                bucket.HasSharingBreaker = true;
+                _attributeBreakerBits |= bucket.NameBit;
+            }
             if (values is null) { bucket.Any.Add(entry); return; }
             foreach (var v in values) AddTo(bucket.Values, v, entry);
         }
@@ -148,6 +153,8 @@ public sealed class SelectorIndex<T>
         FrozenSet<string>? _frozenClassBreakers;
         FrozenSet<string>? _frozenTagBreakers;
         FrozenSet<string>? _frozenParentClassBreakers;
+        AttributeBucket[]? _frozenAttributeBreakers;
+        ulong _attributeBreakerBits;
         bool _universalBreaker;
 
         // 按 class 数组实例缓存合并后的候选（见 StyleElement.HasStableClasses）：同一份多 class 文本的元素共用一个数组实例，
@@ -235,6 +242,7 @@ public sealed class SelectorIndex<T>
             _allAttributeBits = 0;
             foreach (var b in Attributes) b.Unfreeze();
             _frozenClassBreakers = _frozenTagBreakers = _frozenParentClassBreakers = null;
+            _frozenAttributeBreakers = null;
             _classCache = _parentClassCache = null;
             _classBreakerCache = _parentClassBreakerCache = null;
         }
@@ -294,6 +302,14 @@ public sealed class SelectorIndex<T>
             _frozenClassBreakers = _classBreakers is { Count: > 0 } cb ? cb.ToFrozenSet(StringComparer.Ordinal) : null;
             _frozenTagBreakers = _tagBreakers is { Count: > 0 } tb ? tb.ToFrozenSet(AsciiCase.Comparer) : null;
             _frozenParentClassBreakers = _parentClassBreakers is { Count: > 0 } pcb ? pcb.ToFrozenSet(StringComparer.Ordinal) : null;
+            if (_attributeBreakerBits != 0)
+            {
+                var ab = new List<AttributeBucket>();
+                foreach (var b in Attributes)
+                    if (b.HasSharingBreaker) ab.Add(b);
+                _frozenAttributeBreakers = ab.Count > 0 ? ab.ToArray() : null;
+            }
+            else _frozenAttributeBreakers = null;
             _frozen = true;
         }
 
@@ -306,11 +322,30 @@ public sealed class SelectorIndex<T>
                 if (_frozenTagBreakers is not null && _frozenTagBreakers.Contains(element.Tag)) return false;
                 if (_frozenClassBreakers is not null && HasAnyBreakerCached(_frozenClassBreakers, element, ref _classBreakerCache)) return false;
                 if (_frozenParentClassBreakers is not null && element.Parent is { } parent && HasAnyBreakerCached(_frozenParentClassBreakers, parent, ref _parentClassBreakerCache)) return false;
+                if (_frozenAttributeBreakers is not null && !element.IsPlainForStyleSharing && (element.AttributeNameFilter & _attributeBreakerBits) != 0)
+                {
+                    ulong filter = element.AttributeNameFilter;
+                    var breakers = _frozenAttributeBreakers;
+                    for (int i = 0; i < breakers.Length; i++)
+                    {
+                        var b = breakers[i];
+                        if ((filter & b.NameBit) != 0 && element.GetAttribute(b.Name) is not null) return false;
+                    }
+                }
                 return true;
             }
             if (_tagBreakers is not null && _tagBreakers.Contains(element.Tag)) return false;
             if (_classBreakers is not null && HasAnyBreaker(_classBreakers, element.Classes)) return false;
             if (_parentClassBreakers is not null && element.Parent is { } parent2 && HasAnyBreaker(_parentClassBreakers, parent2.Classes)) return false;
+            if (_attributeBreakerBits != 0 && !element.IsPlainForStyleSharing && (element.AttributeNameFilter & _attributeBreakerBits) != 0)
+            {
+                ulong filter = element.AttributeNameFilter;
+                for (int i = 0; i < Attributes.Count; i++)
+                {
+                    var b = Attributes[i];
+                    if (b.HasSharingBreaker && (filter & b.NameBit) != 0 && element.GetAttribute(b.Name) is not null) return false;
+                }
+            }
             return true;
         }
 
@@ -733,8 +768,8 @@ public sealed class SelectorIndex<T>
         bool breaker = !targetsPseudo && IsSharingBreaker(selector);
         var buckets = targetsPseudo ? _pseudo : _normal;
         // 组件库常写 div[data-slot="x"]：留在标签桶里时，每个带属性的 div 都要逐条试匹配全部组件的规则。等值属性的区分度远高于标签，
-        // 有它时改按属性值分桶。破坏共享的规则仍留在标签桶：属性桶只能用 _universalBreaker 表达，会让所有元素都不能共享样式。
-        if ((kind == BucketKind.Universal || (kind == BucketKind.Tag && !breaker))
+        // 有它时改按属性值分桶；属性桶按属性名位图记录共享破坏者，只阻断带有对应属性的元素，不影响无属性元素的样式共享。
+        if ((kind == BucketKind.Universal || kind == BucketKind.Tag)
             && AttributeKeyOf(selector.Subject, out var attribute, out var values)
             && (kind == BucketKind.Universal || values is not null))
             buckets.AddAttribute(attribute!, values, entry, breaker);
@@ -794,7 +829,11 @@ public sealed class SelectorIndex<T>
         }
     }
 
-    static bool SubjectImpossibleForPlainElement(CompoundSelector subject)
+    /// <summary>
+    /// 主体是否不可能匹配任何允许参与预匹配样式共享的元素（见 <see cref="StyleElement.CanPreMatchShare"/>）。
+    /// 带属性的元素可以参与预匹配共享，因此只有 <c>#id</c>、<c>:root</c> 与 <c>::part()</c> 可直接排除。
+    /// </summary>
+    static bool SubjectImpossibleForShareableElement(CompoundSelector subject)
     {
         if (subject.PseudoElement?.PseudoElement == PseudoElementKind.Part) return true;
         var simples = subject.Selectors;
@@ -805,21 +844,14 @@ public sealed class SelectorIndex<T>
                 case IdSelector:
                 case PseudoClassSelector { PseudoClass: PseudoClass.Root }:
                     return true;
-                case AttributeSelector attr when !AsciiCase.EqualsIgnoreCase(attr.Name, "class") && !IsScopedCssAttribute(attr):
-                    return true;
             }
         }
         return false;
     }
 
-    static bool IsScopedCssAttribute(AttributeSelector attr) =>
-        attr.Operator == AttributeOperator.Exists
-        && attr.Name.Length == 11
-        && attr.Name.StartsWith("aw-", StringComparison.OrdinalIgnoreCase);
-
     static bool IsSharingBreaker(ComplexSelector selector)
     {
-        if (SubjectImpossibleForPlainElement(selector.Subject)) return false;
+        if (SubjectImpossibleForShareableElement(selector.Subject)) return false;
         return IsSharingBreakerInner(selector, 0);
     }
 

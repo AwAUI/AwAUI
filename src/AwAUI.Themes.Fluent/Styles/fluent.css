@@ -544,18 +544,19 @@
     outline-offset: 2px;
   }
 
-  :where(:root[data-aw-fluent]) :is(.aw-listbox, .aw-items-repeater) {
+  :where(:root[data-aw-fluent]) .aw-listbox,
+  :where(:root[data-aw-fluent]) .aw-items-repeater:not([data-aw-repeater="plain"]):not(.aw-items-repeater--plain) {
     border: 1px solid var(--aw-border);
     border-radius: var(--aw-radius);
     color: var(--aw-text);
     background-color: var(--aw-control);
   }
   :where(:root[data-aw-fluent]) .aw-listbox { padding: 2px; }
-  :where(:root[data-aw-fluent]) .aw-items-repeater:focus-visible {
+  :where(:root[data-aw-fluent]) .aw-items-repeater:not([data-aw-repeater="plain"]):not(.aw-items-repeater--plain):focus-visible {
     outline: 2px solid var(--aw-focus);
     outline-offset: 2px;
   }
-  :where(:root[data-aw-fluent]) .aw-items-repeater [part="item"] {
+  :where(:root[data-aw-fluent]) .aw-items-repeater:not([data-aw-repeater="plain"]):not(.aw-items-repeater--plain) [part="item"] {
     display: flex;
     align-items: center;
     padding-inline: var(--aw-control-padding-x);

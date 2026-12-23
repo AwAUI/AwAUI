@@ -28,7 +28,7 @@ public static class VirtualizerScrolling
 
     /// <summary>
     /// 施加 <see cref="Virtualizer.Measure"/> 返回的锚定调整量（立即跳转，不打断语义上的位置）。
-    /// <see cref="ScrollController.JumpTo"/> 按控制器当前的内容尺寸钳制：须在滚动内容（尺寸为新的 <see cref="Virtualizer.TotalSize"/>）重新布局、控制器的内容尺寸更新之后再调用，
+    /// <see cref="ScrollController.AdjustForContentChange"/> 按控制器当前的内容尺寸钳制：须在滚动内容（尺寸为新的 <see cref="Virtualizer.TotalSize"/>）重新布局、控制器的内容尺寸更新之后再调用，
     /// 否则靠近末尾时（上方的项变高）调整量会被旧的最大偏移截掉。
     /// </summary>
     public static void ApplyAdjustment(Virtualizer virtualizer, ScrollController controller, double delta)
@@ -36,8 +36,8 @@ public static class VirtualizerScrolling
         if (virtualizer is null) throw new ArgumentNullException(nameof(virtualizer));
         if (controller is null) throw new ArgumentNullException(nameof(controller));
         if (delta == 0 || double.IsNaN(delta)) return;
-        if (virtualizer.Options.Horizontal) controller.JumpTo(controller.OffsetX + delta, controller.OffsetY);
-        else controller.JumpTo(controller.OffsetX, controller.OffsetY + delta);
+        if (virtualizer.Options.Horizontal) controller.AdjustForContentChange(delta, 0);
+        else controller.AdjustForContentChange(0, delta);
     }
 
     /// <summary>滚动到第 <paramref name="index"/> 项（默认平滑，见 <see cref="ScrollController.ScrollTo"/>）。</summary>

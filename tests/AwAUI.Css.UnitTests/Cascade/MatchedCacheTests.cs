@@ -292,4 +292,58 @@ public class MatchedCacheTests
         var darkLtrAgain = engine.Resolve(root, null);
         Assert.Same(darkRoot1, darkLtrAgain);
     }
+
+    [Fact]
+    public void Style_sharing_does_not_share_across_first_and_last_child_when_selector_has_attribute()
+    {
+        const string css = """
+            .seg[data-spacing="0"] { border-radius: 0; border-left: 0 solid black; }
+            .seg[data-spacing="0"]:first-child { border-top-left-radius: 6px; border-left-width: 1px; }
+            .seg[data-spacing="0"]:last-child { border-top-right-radius: 6px; }
+            [data-kind="pill"]:first-child { padding-left: 12px; }
+            [data-kind="pill"]:last-child { padding-right: 12px; }
+            .plain { color: rgb(1, 2, 3); }
+            """;
+        var engine = CascadeTestHelper.Engine(css);
+        var group = new El("div");
+        var first = new El("button", classes: "seg").Attr("data-spacing", "0").Attr("data-state", "off");
+        var middle = new El("button", classes: "seg").Attr("data-spacing", "0").Attr("data-state", "on");
+        var last = new El("button", classes: "seg").Attr("data-spacing", "0").Attr("data-state", "off");
+        group.Add(first, middle, last);
+
+        var pills = new El("div");
+        var p1 = new El("span").Attr("data-kind", "pill");
+        var p2 = new El("span").Attr("data-kind", "pill");
+        pills.Add(p1, p2);
+
+        var plains = new El("div");
+        var pl1 = new El("div", classes: "plain");
+        var pl2 = new El("div", classes: "plain");
+        plains.Add(pl1, pl2);
+
+        var root = new El("div").Add(group, pills, plains);
+        using (engine.BeginRecalcBatch())
+        {
+            var map = CascadeTestHelper.ResolveTree(engine, root);
+            Assert.Equal(6f, map[first].BorderTopLeftRadius.Horizontal.Resolve(0));
+            Assert.Equal(0f, map[first].BorderTopRightRadius.Horizontal.Resolve(0));
+            Assert.Equal(1f, map[first].BorderLeftWidth);
+
+            Assert.Equal(0f, map[middle].BorderTopLeftRadius.Horizontal.Resolve(0));
+            Assert.Equal(0f, map[middle].BorderTopRightRadius.Horizontal.Resolve(0));
+            Assert.Equal(0f, map[middle].BorderLeftWidth);
+
+            Assert.Equal(0f, map[last].BorderTopLeftRadius.Horizontal.Resolve(0));
+            Assert.Equal(6f, map[last].BorderTopRightRadius.Horizontal.Resolve(0));
+            Assert.Equal(0f, map[last].BorderLeftWidth);
+
+            Assert.Equal(12f, map[p1].PaddingLeft.Resolve(0));
+            Assert.Equal(0f, map[p1].PaddingRight.Resolve(0));
+            Assert.Equal(0f, map[p2].PaddingLeft.Resolve(0));
+            Assert.Equal(12f, map[p2].PaddingRight.Resolve(0));
+
+            // Attribute-bucketed breakers must not disable style sharing for plain elements.
+            Assert.Same(map[pl1], map[pl2]);
+        }
+    }
 }

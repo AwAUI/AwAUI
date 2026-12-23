@@ -740,6 +740,43 @@ public class ScrollInputTests
     }
 
     [Fact]
+    public void Scrollbar_thumb_keeps_following_the_pointer_when_the_content_grows_during_the_drag()
+    {
+        var height = new State<int>(1000);
+        var app = new Lambda
+        {
+            Render = () => new Div
+            {
+                Id = "scroller",
+                Style = "width:200px; height:200px; overflow-y:auto",
+                Children = [new Div { Style = "height:" + height.Value + "px" }],
+            },
+        };
+        var (host, window, _) = Create(app, smooth: false);
+        host.Pipeline.ScrollbarStyle = ScrollbarStyle.Classic;
+        host.RunFrame();
+        var el = host.Root.RootElement.ById("scroller");
+        var c = el.ScrollController;
+        c.JumpTo(0, c.MaxOffset.Y);
+        host.RunFrame();
+        var r = el.BoundingRect;
+        var grab = new Point(r.Right - 6f, r.Bottom - 10f);
+        Pointer(window, RawPointerEventType.Down, grab, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+        Pointer(window, RawPointerEventType.Move, grab + new Point(0, -40), buttons: PointerButtons.Left);
+        host.RunFrame();
+        double before = c.OffsetY / c.MaxOffset.Y;
+        Assert.Equal(1 - 40.0 / 160, before, 0.01);
+
+        height.Value = 3000;
+        host.RunFrame();
+        // 滑块变短，指针没动：再移动 1 像素时滑块仍在指针附近，而不是按旧的像素偏移跳走
+        Pointer(window, RawPointerEventType.Move, grab + new Point(0, -41), buttons: PointerButtons.Left);
+        host.RunFrame();
+        Assert.Equal(1 - 41.0 / 180, c.OffsetY / c.MaxOffset.Y, 0.01);
+        Pointer(window, RawPointerEventType.Up, grab + new Point(0, -41), changed: PointerButtons.Left);
+    }
+
+    [Fact]
     public void Sibling_layout_does_not_drop_nested_scroller_scroll_geometry()
     {
         // Reproduces GalleryShell layout: left pane has a non-scrolling wrapper <div> around the scrolling sidebar,

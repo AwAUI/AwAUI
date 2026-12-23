@@ -70,8 +70,11 @@ public static class LinuxDesktopBackend
         return AwAUI.Wayland.WaylandPlatform.IsAvailable();
     }
 
-    internal static bool ShouldFallbackToX11ForDecorations(bool supportsServerSideDecorations, string? displayEnv) =>
-        !supportsServerSideDecorations && !string.IsNullOrEmpty(displayEnv);
+    internal static bool ShouldFallbackToX11ForDecorations(
+        bool supportsServerSideDecorations,
+        string? displayEnv,
+        bool preferWaylandWithoutServerDecorations = false) =>
+        !preferWaylandWithoutServerDecorations && !supportsServerSideDecorations && !string.IsNullOrEmpty(displayEnv);
 
     static PlatformBackend CreateLinuxPlatform()
     {
@@ -83,6 +86,7 @@ public static class LinuxDesktopBackend
         if (string.Equals(explicitBackend, "wayland", StringComparison.OrdinalIgnoreCase))
             return Chosen(new AwAUI.Wayland.WaylandPlatform(), "AWAUI_LINUX_BACKEND=wayland");
 
+        bool preferWaylandWithoutSsd = DesktopPlatform.PreferWaylandWithoutServerDecorations;
         string reason = "no Wayland compositor reachable";
         if (AwAUI.Wayland.WaylandPlatform.IsAvailable())
         {
@@ -90,11 +94,13 @@ public static class LinuxDesktopBackend
             {
                 var wayland = new AwAUI.Wayland.WaylandPlatform();
                 // GNOME / Mutter（Ubuntu 默认桌面）不提供 zxdg_decoration_manager_v1 服务端装饰，
-                // 若存在 XWayland（DISPLAY），平滑回退到 X11 以提供完整的系统原生标题栏与窗口控制按钮；
-                // 支持 SSD 的合成器（KDE / Sway / Hyprland 等）或无 XWayland 环境保持使用原生 Wayland。
+                // 若存在 XWayland（DISPLAY）且应用未声明自绘标题栏（UseClientSideWindowDecorations），
+                // 平滑回退到 X11 以提供完整的系统原生标题栏与窗口控制按钮；
+                // 支持 SSD 的合成器（KDE / Sway / Hyprland 等）、自绘标题栏应用或无 XWayland 环境保持使用原生 Wayland。
                 if (ShouldFallbackToX11ForDecorations(
                         wayland.SupportsServerSideDecorations,
-                        Environment.GetEnvironmentVariable("DISPLAY")))
+                        Environment.GetEnvironmentVariable("DISPLAY"),
+                        preferWaylandWithoutSsd))
                 {
                     try
                     {
@@ -110,7 +116,9 @@ public static class LinuxDesktopBackend
                 }
                 return Chosen(wayland, wayland.SupportsServerSideDecorations
                     ? "Wayland compositor with server-side decorations"
-                    : "Wayland compositor without server-side decorations and no DISPLAY for X11 fallback");
+                    : preferWaylandWithoutSsd
+                        ? "Wayland compositor without server-side decorations (kept native Wayland via UseClientSideWindowDecorations)"
+                        : "Wayland compositor without server-side decorations and no DISPLAY for X11 fallback");
             }
             catch (PlatformNotSupportedException e)
             {

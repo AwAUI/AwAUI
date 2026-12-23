@@ -209,4 +209,36 @@ public class FluentThemeCascadeTests
         var utilBtn = h.ById("util-btn");
         Assert.Equal("rgb(220, 38, 38)", utilBtn.ComputedStyle!.BackgroundColor.ToString());
     }
+
+    [Fact]
+    public void Fluent_theme_plain_items_repeater_omits_frame_and_item_chrome()
+    {
+        var items = new[] { "A", "B" };
+        var h = FluentHarness(() => new StackPanel
+        {
+            Spacing = 12,
+            Children =
+            [
+                new ItemsRepeater { Id = "framed", ItemsSource = items, ItemHeight = 32, Style = "height:80px" },
+                new ItemsRepeater { Id = "plain-prop", Plain = true, ItemsSource = items, ItemHeight = 32, Style = "height:80px" },
+                new ItemsRepeater { Id = "plain-class", Class = "aw-items-repeater--plain", ItemsSource = items, ItemHeight = 32, Style = "height:80px" },
+            ],
+        });
+
+        var framed = h.ById("framed");
+        var framedItem = h.FindAll(e => framed.IsInclusiveAncestorOf(e) && e.GetAttribute("part") == "item").First();
+        Assert.Equal(1f, framed.ComputedStyle!.BorderTopWidth);
+        Assert.Equal(1f, framedItem.ComputedStyle!.BorderBottomWidth);
+        Assert.True(framedItem.ComputedStyle!.PaddingLeft.Resolve(0) > 0);
+
+        foreach (var id in new[] { "plain-prop", "plain-class" })
+        {
+            var plain = h.ById(id);
+            var plainItem = h.FindAll(e => plain.IsInclusiveAncestorOf(e) && e.GetAttribute("part") == "item").First();
+            Assert.Equal(0f, plain.ComputedStyle!.BorderTopWidth);
+            Assert.Equal("rgba(0, 0, 0, 0)", plain.ComputedStyle!.BackgroundColor.ToString());
+            Assert.Equal(0f, plainItem.ComputedStyle!.BorderBottomWidth);
+            Assert.Equal(0f, plainItem.ComputedStyle!.PaddingLeft.Resolve(0));
+        }
+    }
 }

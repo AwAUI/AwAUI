@@ -129,7 +129,6 @@
     <Project Path="samples/WorkspaceApp/WorkspaceApp/WorkspaceApp.csproj" />
     <Project Path="samples/WorkspaceApp/WorkspaceApp.Desktop/WorkspaceApp.Desktop.csproj" />
     <Project Path="samples/WorkspaceApp/WorkspaceApp.Browser/WorkspaceApp.Browser.csproj" />
-    <Project Path="samples/WorkspaceApp/WorkspaceApp.NetWasm/WorkspaceApp.NetWasm.csproj" />
     <Project Path="samples/_shared/AwAUI.Samples.Browser/AwAUI.Samples.Browser.csproj" />
     <Project Path="samples/_tools/SamplePreview/SamplePreview.csproj" />
     <Project Path="samples/_tools/RemoteDevTools/RemoteDevTools.csproj" />

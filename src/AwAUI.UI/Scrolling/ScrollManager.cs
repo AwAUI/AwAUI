@@ -1256,6 +1256,8 @@ internal sealed class ScrollManager
     int _thumbAxis;
     float _thumbStartPointer;
     double _thumbStartOffset;
+    double _thumbStartMax;
+    Point _thumbPosition;
 
     /// <summary>指定指针当前是否正被滚动条拖动或触摸滚动跟踪。</summary>
     internal bool IsPointerActive(long pointerId) =>
@@ -1275,6 +1277,7 @@ internal sealed class ScrollManager
             switch (raw.Type)
             {
                 case RawPointerEventType.Move:
+                    _thumbPosition = raw.Position;
                     DragThumb(td, raw.Position);
                     return true;
                 case RawPointerEventType.Up:
@@ -1510,7 +1513,9 @@ internal sealed class ScrollManager
             _thumbPointer = raw.PointerId;
             _thumbAxis = axis;
             _thumbStartPointer = p;
+            _thumbPosition = raw.Position;
             _thumbStartOffset = axis == 0 ? c._x : c._y;
+            _thumbStartMax = axis == 0 ? c.MaxOffsetX : c.MaxOffsetY;
             c._scrollbarPressed = axis + 1;
             c._lastActivity = Now;
             _p.InvalidateScrollbars(c);
@@ -1546,10 +1551,23 @@ internal sealed class ScrollManager
         if (float.IsNaN(p) || float.IsInfinity(p)) return;
         double delta = (p - _thumbStartPointer) * max / free;
         // RTL 的滑块从右端开始：向左拖动增大行内偏移
-        double offset = _thumbAxis == 0 && c._rtl ? _thumbStartOffset - delta : _thumbStartOffset + delta;
+        // 拖动中内容尺寸可能变化（变高虚拟化列表边滚边测量）：起始偏移按比例换算到新的范围，滑块才会一直跟着指针；
+        // 直接用起始时的像素偏移会让滑块与指针错开，并在每次测量后跳动
+        double start = max != _thumbStartMax && _thumbStartMax > 0 ? _thumbStartOffset * max / _thumbStartMax : _thumbStartOffset;
+        double offset = _thumbAxis == 0 && c._rtl ? start - delta : start + delta;
         if (_thumbAxis == 0) c.SetOffset(c.Clamp(offset, 0), c._y);
         else c.SetOffset(c._x, c.Clamp(offset, 1));
         c._lastActivity = Now;
+    }
+
+    /// <summary>
+    /// 内容尺寸在拖动中变化之后，按指针的最近位置重新对齐滑块。<paramref name="c"/> 的该轴没有在拖动滑块时返回 false。
+    /// </summary>
+    internal bool RealignThumbDrag(ScrollController c, int axis)
+    {
+        if (!ReferenceEquals(_thumbDrag, c) || _thumbAxis != axis) return false;
+        DragThumb(c, _thumbPosition);
+        return true;
     }
 
     void EndThumbDrag()

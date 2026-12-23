@@ -888,3 +888,9 @@
     transition: none !important;
   }
 }
+
+/* Icon-collapsed sidebar buttons keep only the leading icon/avatar visible so label text never peeks
+   into the padding box when icons are smaller than 16px or Size=Lg clears padding. */
+[data-collapsible=icon] [data-slot=sidebar-menu-button] > :not(:first-child) {
+  display: none;
+}

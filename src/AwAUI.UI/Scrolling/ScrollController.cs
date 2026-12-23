@@ -221,6 +221,22 @@ public sealed class ScrollController
     }
 
     /// <summary>
+    /// 内容在视口之上变高 / 变矮之后，把偏移移动同样的量，使可见内容不动（虚拟化列表测量行高后使用）。
+    /// 与 <see cref="JumpTo(double, double)"/> 的区别只在用户正拖动该轴的滚动条滑块时：此时位置由指针决定，
+    /// 滑块按新的内容尺寸重新对齐到指针，而不是从指针下移开。
+    /// </summary>
+    public void AdjustForContentChange(double deltaX, double deltaY)
+    {
+        if (Manager is { } manager
+            && ((deltaX != 0 && manager.RealignThumbDrag(this, 0)) || (deltaY != 0 && manager.RealignThumbDrag(this, 1))))
+        {
+            _anchorSuspended = true;
+            return;
+        }
+        JumpTo(_x + deltaX, _y + deltaY);
+    }
+
+    /// <summary>
     /// 滚动到 <paramref name="offset"/>（钳制到范围内）。不给动画时按容器的 CSS <c>scroll-behavior</c>：smooth（默认样式表的取值）为 <see cref="ScrollAnimation.Default"/>，auto 为立即。
     /// 返回的任务在动画结束、被 <see cref="Stop"/> / <see cref="JumpTo"/> / 新的滚动打断时完成（结果都是完成，不是取消）。
     /// </summary>

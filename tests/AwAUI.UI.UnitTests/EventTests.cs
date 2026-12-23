@@ -232,6 +232,26 @@ public class EventTests
     }
 
     [Fact]
+    public void Pointer_enter_updates_hover_without_dispatching_duplicate_pointermove()
+    {
+        var log = new List<string>();
+        var root = MountStatic(new Div
+        {
+            Id = "box",
+            OnPointerEnter = e => log.Add(e.Type),
+            OnPointerMove = e => log.Add(e.Type),
+        });
+        var box = root.RootElement.ById("box");
+
+        root.Input.DispatchPointer(TestUtil.Pointer(RawPointerEventType.Enter), box);
+        Assert.Equal(new[] { "pointerenter" }, log.ToArray());
+        Assert.True(box.States.HasFlag(PseudoStates.Hover));
+
+        root.Input.DispatchPointer(TestUtil.Pointer(RawPointerEventType.Move), box);
+        Assert.Equal(new[] { "pointerenter", "pointermove" }, log.ToArray());
+    }
+
+    [Fact]
     public void Active_state_and_click_synthesis_use_common_ancestor()
     {
         var clicks = new List<string>();

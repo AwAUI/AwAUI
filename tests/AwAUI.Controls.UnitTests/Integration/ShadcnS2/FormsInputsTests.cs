@@ -102,6 +102,51 @@ public class FormsInputsTests
     }
 
     [Fact]
+    public void ToggleGroup_outline_computed_radii_and_borders_match_first_middle_last_positions()
+    {
+        var h = Harness(() => new ToggleGroup
+        {
+            Variant = ToggleVariant.Outline,
+            Size = ToggleSize.Sm,
+            Value = "center",
+            Children =
+            [
+                new ToggleGroupItem { Value = "left", Children = [new UIText("Left")] },
+                new ToggleGroupItem { Value = "center", Children = [new UIText("Center")] },
+                new ToggleGroupItem { Value = "right", Children = [new UIText("Right")] },
+            ],
+        });
+
+        var items = Slots(h, "toggle-group-item");
+        Assert.Equal(3, items.Count);
+
+        var first = items[0].ComputedStyle!;
+        var middle = items[1].ComputedStyle!;
+        var last = items[2].ComputedStyle!;
+
+        // First item: rounded left, square right, has left border
+        Assert.False(first.BorderTopLeftRadius.IsZero);
+        Assert.False(first.BorderBottomLeftRadius.IsZero);
+        Assert.True(first.BorderTopRightRadius.IsZero);
+        Assert.True(first.BorderBottomRightRadius.IsZero);
+        Assert.Equal(1f, first.BorderLeftWidth);
+
+        // Middle item: all square, collapsed left border
+        Assert.True(middle.BorderTopLeftRadius.IsZero);
+        Assert.True(middle.BorderTopRightRadius.IsZero);
+        Assert.True(middle.BorderBottomLeftRadius.IsZero);
+        Assert.True(middle.BorderBottomRightRadius.IsZero);
+        Assert.Equal(0f, middle.BorderLeftWidth);
+
+        // Last item: square left, rounded right, collapsed left border (must NOT share first-child style!)
+        Assert.True(last.BorderTopLeftRadius.IsZero);
+        Assert.True(last.BorderBottomLeftRadius.IsZero);
+        Assert.False(last.BorderTopRightRadius.IsZero);
+        Assert.False(last.BorderBottomRightRadius.IsZero);
+        Assert.Equal(0f, last.BorderLeftWidth);
+    }
+
+    [Fact]
     public void ToggleGroup_spacing_adds_a_gap_between_items()
     {
         var h = Harness(() => new ToggleGroup

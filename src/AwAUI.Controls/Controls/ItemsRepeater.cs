@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Globalization;
+using System.Threading.Tasks;
 using AwAUI.Controls.Primitives;
 using AwAUI.UI;
 
@@ -27,6 +28,8 @@ public sealed partial class ItemsRepeater : Control
     double _optGap;
     bool _optHorizontal;
     bool _optInitialized;
+    bool _optPerItemEstimate;
+    Func<int, double>? _estimateAt;
     int _cachedCount = -1;
     string _cachedSetSize = "0";
     double _cachedTotalSize = double.NaN;
@@ -97,6 +100,15 @@ public sealed partial class ItemsRepeater : Control
     public double EstimatedItemWidth { get; set; } = 32;
 
     /// <summary>
+    /// Optional estimate of one item's main-axis size (height, or width in horizontal mode) used until that item has been
+    /// measured in variable-size mode. The closer it is to the real size, the less the scrollbar shifts while unmeasured
+    /// items scroll into view. It runs for every unmeasured item whenever the item count changes, so keep it cheap.
+    /// Results that are not finite and positive fall back to <see cref="EstimatedItemHeight"/> / <see cref="EstimatedItemWidth"/>.
+    /// Ignored when the item size is fixed.
+    /// </summary>
+    public Func<object?, double>? EstimateItemSize { get; set; }
+
+    /// <summary>
     /// Main axis of the virtualized list. <see cref="Orientation.Vertical"/> scrolls down and stacks items in rows;
     /// <see cref="Orientation.Horizontal"/> scrolls right and stacks items in columns. Horizontal mode uses
     /// <see cref="ItemWidth"/> / <see cref="EstimatedItemWidth"/> and requires a constrained width.
@@ -121,7 +133,59 @@ public sealed partial class ItemsRepeater : Control
     /// <summary>Optional controller for scrolling to content outside the currently realized range.</summary>
     public ScrollController? ScrollController { get; set; }
 
+    /// <summary>
+    /// When <c>true</c>, emits <c>data-aw-repeater="plain"</c> on the root element so themes such as Fluent omit
+    /// their default bordered container frame, focus ring, and per-item padding / divider chrome.
+    /// </summary>
+    public bool Plain { get; set; }
+
+    /// <summary>Underlying virtualizer tracking item positions and measured sizes.</summary>
+    public Virtualizer Virtualizer => Host.Virtualizer;
+
     VirtualizerHost Host => _host ??= new VirtualizerHost(OnScrollRangeRebuild);
+
+    /// <summary>
+    /// Returns the main-axis scroll offset that brings item <paramref name="index"/> into view according to
+    /// <paramref name="alignment"/>, using measured sizes where available and estimated sizes elsewhere.
+    /// Safe to call before the first frame to seed <see cref="ScrollController"/> synchronously.
+    /// </summary>
+    public double GetOffsetForIndex(int index, ScrollAlignment alignment = ScrollAlignment.Nearest)
+    {
+        var host = EnsureVirtualizerConfigured(out _, out _, out _, out _, out _, out _, out _);
+        host.SyncViewport();
+        return host.Virtualizer.GetOffsetForIndex(index, alignment);
+    }
+
+    /// <summary>
+    /// Synchronously jumps the scroll offset so item <paramref name="index"/> is aligned per <paramref name="alignment"/>,
+    /// without animation. Can be called before the first paint to present the initial frame at the target index.
+    /// </summary>
+    public void JumpToIndex(int index, ScrollAlignment alignment = ScrollAlignment.Nearest)
+    {
+        var host = EnsureVirtualizerConfigured(out bool horizontal, out _, out _, out _, out _, out _, out _);
+        host.SyncViewport();
+        double target = host.Virtualizer.GetOffsetForIndex(index, alignment);
+        var controller = host.Controller;
+        if (horizontal) controller.JumpTo(target, controller.OffsetY);
+        else controller.JumpTo(controller.OffsetX, target);
+        var before = host.Virtualizer.GetRange();
+        host.SyncViewport();
+        var after = host.Virtualizer.GetRange();
+        if (IsMounted && (before.StartIndex != after.StartIndex || before.EndIndex != after.EndIndex
+            || before.OverscanStartIndex != after.OverscanStartIndex || before.OverscanEndIndex != after.OverscanEndIndex))
+            Invalidate();
+    }
+
+    /// <summary>
+    /// Scrolls to item <paramref name="index"/> according to <paramref name="alignment"/> and optional
+    /// <paramref name="animation"/> (defaults to the container's CSS <c>scroll-behavior</c>).
+    /// </summary>
+    public Task ScrollToIndex(int index, ScrollAlignment alignment = ScrollAlignment.Nearest, ScrollAnimation? animation = null)
+    {
+        var host = EnsureVirtualizerConfigured(out _, out _, out _, out _, out _, out _, out _);
+        host.SyncViewport();
+        return VirtualizerScrolling.ScrollToIndex(host.Virtualizer, host.Controller, index, alignment, animation);
+    }
 
     void OnScrollRangeRebuild()
     {
@@ -129,28 +193,43 @@ public sealed partial class ItemsRepeater : Control
         InvalidateFromLayout();
     }
 
-    protected override Node Build()
+    /// <summary>虚拟化器按索引取估计值；数据源可能已经变短而项数还没同步，越界时用统一的估计值。</summary>
+    double EstimateAt(int index)
+    {
+        if (EstimateItemSize is { } estimate && ItemsSource is { } source && (uint)index < (uint)source.Count)
+        {
+            double size = estimate(source[index]);
+            if (size > 0 && !double.IsInfinity(size)) return size;
+        }
+        return _optEstimate;
+    }
+
+    VirtualizerHost EnsureVirtualizerConfigured(
+        out bool horizontal, out bool fixedSize, out double size, out double estimate,
+        out double gap, out int lanes, out int count)
     {
         var source = ItemsSource;
-        bool horizontal = Orientation == Orientation.Horizontal;
+        horizontal = Orientation == Orientation.Horizontal;
         double? requestedSize = horizontal ? ItemWidth : ItemHeight;
-        bool fixedSize = requestedSize is double requested && requested > 0 && !double.IsInfinity(requested);
-        double size = fixedSize ? requestedSize!.Value : 0;
+        fixedSize = requestedSize is double requested && requested > 0 && !double.IsInfinity(requested);
+        size = fixedSize ? requestedSize!.Value : 0;
         double estimated = horizontal ? EstimatedItemWidth : EstimatedItemHeight;
-        double estimate = estimated > 0 && !double.IsInfinity(estimated) ? estimated : 32;
+        estimate = estimated > 0 && !double.IsInfinity(estimated) ? estimated : 32;
         double mainGap = horizontal ? ColumnGap : RowGap;
-        double gap = mainGap > 0 && !double.IsInfinity(mainGap) ? mainGap : 0;
-        int lanes = Math.Max(1, Lanes);
+        gap = mainGap > 0 && !double.IsInfinity(mainGap) ? mainGap : 0;
+        lanes = Math.Max(1, Lanes);
         var host = Host;
         host.Mount(Root);
         host.UseController(ScrollController);
         // 定长、变长与列数都是主轴的项结构：选项未变化时跳过 VirtualizerOptions 分配
         int overscan = Math.Max(0, Overscan);
         double? optItemSize = fixedSize ? size : null;
-        if (!_optInitialized || _optItemSize != optItemSize || _optEstimate != estimate
+        bool perItemEstimate = !fixedSize && EstimateItemSize is not null;
+        if (!_optInitialized || _optPerItemEstimate != perItemEstimate || _optItemSize != optItemSize || _optEstimate != estimate
             || _optOverscan != overscan || _optLanes != lanes || _optGap != gap || _optHorizontal != horizontal)
         {
             _optInitialized = true;
+            _optPerItemEstimate = perItemEstimate;
             _optItemSize = optItemSize;
             _optEstimate = estimate;
             _optOverscan = overscan;
@@ -161,13 +240,24 @@ public sealed partial class ItemsRepeater : Control
             {
                 ItemSize = optItemSize,
                 EstimatedItemSize = estimate,
+                EstimateSize = perItemEstimate ? _estimateAt ??= EstimateAt : null,
                 Overscan = overscan,
                 Lanes = lanes,
                 Gap = gap,
                 Horizontal = horizontal,
             });
         }
-        int count = source?.Count ?? 0;
+        count = source?.Count ?? 0;
+        host.Virtualizer.SetCount(count);
+        return host;
+    }
+
+    protected override Node Build()
+    {
+        var source = ItemsSource;
+        var host = EnsureVirtualizerConfigured(
+            out bool horizontal, out bool fixedSize, out double size, out _,
+            out _, out int lanes, out int count);
         var items = host.Begin(count);
 
         UseEffect(() =>
@@ -316,7 +406,7 @@ public sealed partial class ItemsRepeater : Control
         }
 
         bool hasAuthorStyling = !Class.IsEmpty || !Style.IsEmpty;
-        return Apply(new Div
+        var root = Apply(new Div
         {
             Role = Role.List,
             TabIndex = 0,
@@ -326,6 +416,9 @@ public sealed partial class ItemsRepeater : Control
                 : (hasAuthorStyling ? "overflow-x:hidden;overflow-y:auto;isolation:isolate;" : "overflow-x:hidden;overflow-y:auto;max-height:240px;isolation:isolate;"),
             Children = [rows],
         }, "aw-items-repeater");
+        if (Plain && root.Attributes["data-aw-repeater"] is null)
+            root.Attributes["data-aw-repeater"] = "plain";
+        return root;
     }
 
     /// <summary>

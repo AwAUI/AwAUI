@@ -123,6 +123,94 @@ public class ItemsRepeaterTests
     }
 
     [Fact]
+    public void Dragging_the_scrollbar_thumb_over_unmeasured_rows_keeps_it_under_the_pointer()
+    {
+        var items = Enumerable.Range(0, 200).ToList();
+        var controller = new ScrollController();
+        var h = new UIHarness(() => new ItemsRepeater
+        {
+            ItemsSource = items,
+            ItemHeight = null,
+            EstimatedItemHeight = 20,
+            Overscan = 1,
+            ScrollController = controller,
+            Style = "width:300px; height:400px",
+            ItemTemplate = value => new Div { Style = "height:" + (60 + (int)value! % 5 * 60) + "px" },
+        }, height: 600);
+        // 停在已测量的末尾
+        for (int i = 0; i < 20; i++)
+        {
+            controller.JumpTo(0, controller.MaxOffset.Y);
+            h.Frame();
+        }
+
+        var box = h.FindAll(e => e.Role == Role.List).Single().GetBoundingClientRect();
+        var grab = new Point(box.Right - 4, box.Bottom - 5);
+        double startMax = controller.MaxOffset.Y;
+        h.PointerDown(grab);
+        Assert.True(controller.IsScrolling);
+        for (int moved = 4; moved <= 320; moved += 4)
+        {
+            h.PointerMove(new Point(grab.X, grab.Y - moved));
+            h.Frame();
+            double max = controller.MaxOffset.Y;
+            double free = 400 - Math.Max(20, 400.0 * 400 / (max + 400));
+            Assert.True(Math.Abs(controller.OffsetY / max - (1 - moved / free)) < 0.01,
+                $"moved {moved}: thumb at {controller.OffsetY / max:0.000}, pointer at {1 - moved / free:0.000}");
+        }
+
+        h.PointerUp(new Point(grab.X, grab.Y - 320));
+        Assert.True(controller.MaxOffset.Y > startMax * 1.5, "rows should have been measured during the drag");
+    }
+
+    [Fact]
+    public void Per_item_estimates_keep_the_extent_stable_while_rows_are_measured()
+    {
+        var items = Enumerable.Range(0, 200).ToList();
+        var h = new UIHarness(() => new ItemsRepeater
+        {
+            ItemsSource = items,
+            ItemHeight = null,
+            EstimatedItemHeight = 20,
+            EstimateItemSize = value => (int)value! == 0 ? double.NaN : RowHeight((int)value!),
+            Overscan = 1,
+            ItemTemplate = value => new Div { Style = "height:" + RowHeight((int)value!) + "px" },
+        }, height: 600);
+
+        float Extent() => h.FindAll(e => e.GetAttribute("part") == "extent").Single().GetBoundingClientRect().Height;
+        // 第 0 项给出无效估计：退回统一估计值，测量后修正
+        int expected = items.Sum(RowHeight);
+        Assert.Equal(expected, Extent(), 1);
+        var center = h.FindAll(e => e.Role == Role.List).Single().GetBoundingClientRect().Center;
+        for (int i = 0; i < 10; i++)
+        {
+            h.Wheel(center, -400);
+            Assert.Equal(expected, Extent(), 1);
+        }
+    }
+
+    [Fact]
+    public void Per_item_estimates_survive_a_shrinking_source_and_an_estimate_change()
+    {
+        var source = new State<List<int>>(Enumerable.Range(0, 100).ToList());
+        var fallback = new State<int>(20);
+        var h = new UIHarness(() => new ItemsRepeater
+        {
+            ItemsSource = source.Value,
+            ItemHeight = null,
+            EstimatedItemHeight = fallback.Value,
+            EstimateItemSize = value => RowHeight((int)value!),
+            ItemTemplate = value => new Div { Style = "height:" + RowHeight((int)value!) + "px" },
+        }, height: 600);
+
+        source.Value = Enumerable.Range(0, 5).ToList();
+        fallback.Value = 30;
+        h.Frame();
+        Assert.Equal(5, Rows(h).Count);
+        Assert.Equal(source.Value.Sum(RowHeight), h.FindAll(e => e.GetAttribute("part") == "extent").Single().GetBoundingClientRect().Height, 1);
+    }
+
+    [Fact]
     public void Fixed_height_rows_keep_their_configured_height()
     {
         var items = Enumerable.Range(0, 50).ToList();
@@ -347,5 +435,44 @@ public class ItemsRepeaterTests
             Assert.True(list.ScrollController!.Offset.Y > 0,
                 $"lanes={lanes} count={count} offset={list.ScrollController!.Offset.Y}");
         }
+    }
+
+    [Fact]
+    public void Public_scroll_to_index_and_jump_to_index_work_before_and_after_mount()
+    {
+        var items = Enumerable.Range(0, 200).ToList();
+        var controller = new ScrollController();
+        var listRef = new Ref<Element>();
+
+        // Before first paint: pre-seed offset synchronously using JumpToIndex
+        var repeater = new ItemsRepeater
+        {
+            Ref = listRef,
+            ItemsSource = items,
+            ItemHeight = 30,
+            Overscan = 1,
+            ScrollController = controller,
+            Style = "height:150px",
+            ItemTemplate = v => new Div { Children = [$"Item {v}"] },
+        };
+        Assert.Equal(50 * 30, repeater.GetOffsetForIndex(50, ScrollAlignment.Start), 1);
+        repeater.JumpToIndex(50, ScrollAlignment.Start);
+
+        var h = new UIHarness(() => repeater, height: 600);
+        var mounted = Assert.IsType<ItemsRepeater>(listRef.Current!.Owner);
+        Assert.Equal(50 * 30, controller.OffsetY, 1);
+        Assert.Contains(Rows(h), r => r.GetAttribute("aria-posinset") == "51");
+
+        // After mount: ScrollToIndex (instant) and JumpToIndex navigate to arbitrary items
+        var task = mounted.ScrollToIndex(120, ScrollAlignment.Start, ScrollAnimation.Instant);
+        Assert.True(task.IsCompletedSuccessfully);
+        h.Frame();
+        Assert.Equal(120 * 30, controller.OffsetY, 1);
+        Assert.Contains(Rows(h), r => r.GetAttribute("aria-posinset") == "121");
+
+        mounted.JumpToIndex(10, ScrollAlignment.Start);
+        h.Frame();
+        Assert.Equal(10 * 30, controller.OffsetY, 1);
+        Assert.Contains(Rows(h), r => r.GetAttribute("aria-posinset") == "11");
     }
 }

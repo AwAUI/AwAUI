@@ -158,6 +158,39 @@ public class SidebarTests
     }
 
     [Fact]
+    public void Collapsed_icon_sidebar_hides_label_children_inside_menu_button()
+    {
+        var h = Harness(() => new SidebarProvider
+        {
+            DefaultOpen = false,
+            Children =
+            [
+                new Sidebar
+                {
+                    Collapsible = SidebarCollapsible.Icon,
+                    Children =
+                    [
+                        MenuContents(
+                            new SidebarMenuButton
+                            {
+                                Children =
+                                [
+                                    new Div { Id = "nav-icon", Style = "width:14px;height:14px" },
+                                    new UIText("Overview") { Id = "nav-label" },
+                                ],
+                            }),
+                    ],
+                },
+            ],
+        });
+
+        var icon = h.ById("nav-icon");
+        var label = h.ById("nav-label");
+        Assert.NotEqual(AwAUI.Css.Values.CssDisplay.None, icon.ComputedStyle!.Display);
+        Assert.Equal(AwAUI.Css.Values.CssDisplay.None, label.ComputedStyle!.Display);
+    }
+
+    [Fact]
     public void Menu_button_reports_active_state_size_and_activates()
     {
         int clicks = 0;

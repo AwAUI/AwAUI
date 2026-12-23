@@ -102,4 +102,24 @@ public class AwAppBuilderDefaultsTests
         Assert.False(AppLaunchOptions.HasArgument("--awaui-test-not-passed"));
         Assert.Throws<ArgumentNullException>(() => AppLaunchOptions.HasArgument(null!));
     }
+
+    [Fact]
+    public void UseClientSideWindowDecorations_toggles_wayland_ssd_preference()
+    {
+        bool previous = DesktopPlatform.PreferWaylandWithoutServerDecorations;
+        try
+        {
+            DesktopPlatform.PreferWaylandWithoutServerDecorations = false;
+            using var builder = AwAppBuilder.Create().UsePlatform(new HeadlessPlatform());
+            Assert.Same(builder, builder.UseClientSideWindowDecorations());
+            Assert.True(DesktopPlatform.PreferWaylandWithoutServerDecorations);
+
+            builder.UseClientSideWindowDecorations(false);
+            Assert.False(DesktopPlatform.PreferWaylandWithoutServerDecorations);
+        }
+        finally
+        {
+            DesktopPlatform.PreferWaylandWithoutServerDecorations = previous;
+        }
+    }
 }

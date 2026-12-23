@@ -24,23 +24,36 @@ public class GlesRenderBackendTests
     [Fact]
     public void Lazy_backend_falls_back_to_software_when_the_surface_has_no_egl_native_window()
     {
-        using var backend = new GlesRenderBackend();
-        Assert.False(backend.IsSoftwareFallback);
-        Assert.Null(backend.Device);   // 设备在第一次 CreateRenderTarget 之前不创建
+        // 在有 EGL 的 Linux/Mesa 环境下，CreateRenderTarget 会对 EGL_DEFAULT_DISPLAY 做一次初始化并在失败时 Terminate；
+        // 必须序列化到共享 GL 线程并重置共享后端，避免与并行测试类竞态导致其他测试的 EGLDisplay 被意外终止。
+        GlesTestSupport.Run(() =>
+        {
+            GlesTestSupport.ResetBackend();
+            try
+            {
+                using var backend = new GlesRenderBackend();
+                Assert.False(backend.IsSoftwareFallback);
+                Assert.Null(backend.Device);   // 设备在第一次 CreateRenderTarget 之前不创建
 
-        var surface = new FakeSurface(new PixelSize(8, 8));
-        using var target = backend.CreateRenderTarget(surface);
+                var surface = new FakeSurface(new PixelSize(8, 8));
+                using var target = backend.CreateRenderTarget(surface);
 
-        Assert.True(backend.IsSoftwareFallback);
-        Assert.Equal(GlesRenderBackend.InitializationFailedCode, backend.FallbackCode);
-        Assert.False(string.IsNullOrEmpty(backend.FallbackReason));
-        Assert.False(backend.Capabilities.HasFlag(BackendCapabilities.Gpu));
-        Assert.Equal(new PixelSize(8, 8), target.PixelSize);
+                Assert.True(backend.IsSoftwareFallback);
+                Assert.Equal(GlesRenderBackend.InitializationFailedCode, backend.FallbackCode);
+                Assert.False(string.IsNullOrEmpty(backend.FallbackReason));
+                Assert.False(backend.Capabilities.HasFlag(BackendCapabilities.Gpu));
+                Assert.Equal(new PixelSize(8, 8), target.PixelSize);
 
-        // 回退后的目标就是软件目标：可以正常渲染（这里只验证不抛异常）。
-        target.Render(DisplayList.Empty, new RenderOptions(new Color(1f, 0f, 0f)));
-        Assert.False(backend.CapturePresentedFrames);
-        Assert.Null(backend.ReadPresentedFrame());
+                // 回退后的目标就是软件目标：可以正常渲染（这里只验证不抛异常）。
+                target.Render(DisplayList.Empty, new RenderOptions(new Color(1f, 0f, 0f)));
+                Assert.False(backend.CapturePresentedFrames);
+                Assert.Null(backend.ReadPresentedFrame());
+            }
+            finally
+            {
+                GlesTestSupport.ResetBackend();
+            }
+        });
     }
 
     sealed class FakeSurface : NativeSurface, IFramebufferSurface
@@ -161,6 +174,7 @@ public class GlesRenderBackendTests
     {
         GlesTestSupport.Run(() =>
         {
+            GlesTestSupport.ResetBackend();
             IntPtr display = X11TestInterop.XOpenDisplay(null);
             Assert.True(display != IntPtr.Zero, "XOpenDisplay failed");
             try
@@ -206,6 +220,7 @@ public class GlesRenderBackendTests
             finally
             {
                 X11TestInterop.XCloseDisplay(display);
+                GlesTestSupport.ResetBackend();
             }
         });
     }

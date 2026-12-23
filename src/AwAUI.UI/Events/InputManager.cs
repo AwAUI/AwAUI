@@ -240,6 +240,9 @@ public sealed partial class InputManager
             switch (raw.Type)
             {
                 case RawPointerEventType.Enter:
+                    if (raw.Device != PointerType.Touch || raw.Buttons != PointerButtons.None) UpdateHover(target, raw);
+                    break;
+
                 case RawPointerEventType.Move:
                     if (raw.Device != PointerType.Touch || raw.Buttons != PointerButtons.None) UpdateHover(target, raw);
                     if (target is not null) DispatchPointerEvent(target, "pointermove", EventKind.PointerMove, EventKind.PointerMoveCapture, raw);

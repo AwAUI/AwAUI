@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+### 新特性
+
+- **`ItemsRepeater.EstimateItemSize`**：变尺寸模式下可按数据项给出估计尺寸，未测量的长短不一的项滚入视口时，总高度与滚动条不再大幅跳动；未设置时仍使用 `EstimatedItemHeight` / `EstimatedItemWidth`。
+- **`ItemsRepeater` 按索引滚动公开 API（#154）**：新增 `GetOffsetForIndex`、`JumpToIndex`、`ScrollToIndex` 与 `Virtualizer`，支持挂载前同步定位首帧以及挂载后平滑/立即滚动到任意未实现索引。
+- **`ItemsRepeater.Plain` 与 Fluent 无框 opt-out（#164）**：设置 `Plain = true`（输出 `data-aw-repeater="plain"`）或类名 `.aw-items-repeater--plain` 时，Fluent 主题不再为 `ItemsRepeater` 添加外框、焦点外框及 `[part="item"]` 内边距与底部分隔线。
+- **Linux 自绘标题栏优先保留原生 Wayland（#162）**：新增 `AwAppBuilder.UseClientSideWindowDecorations()`（对应 `DesktopPlatform.PreferWaylandWithoutServerDecorations`），在 GNOME / Mutter 等无服务端装饰协议的 Wayland 合成器下不再强制回退 X11，同时保留 `AWAUI_LINUX_BACKEND` 环境变量的最高优先级。
+
+### 修复与改进
+
+- **修复拖动滚动条滑块时内容尺寸变化导致滑块跳动**：拖动经过未测量的变高列表项时，起始偏移现在按比例换算到新的滚动范围，滑块始终跟随指针。虚拟化列表测量后的锚定校正改用新增的 `ScrollController.AdjustForContentChange`，拖动滑块期间不会把滑块从指针下移开。
+- **修复指针进入客户区重复派发 `pointermove`（#165）**：拆分 `InputManager` 中 `RawPointerEventType.Enter` 与 `RawPointerEventType.Move`，进入窗口时只更新 `:hover` 并触发 `pointerenter`，不再重复派发一次 `pointermove`。
+- **修复预匹配样式共享（`StyleSharing`）忽略带属性选择器的结构伪类导致 `ToggleGroup` 尾项圆角与边框错乱（#156）**：`SelectorIndex.IsSharingBreaker` 现正确覆盖带属性选择器的 `:first-child` / `:last-child` / 兄弟组合器等规则，且属性桶按属性名位图记录破坏者，不影响无属性元素的样式共享。
+- **修复 `AwAUI.Shadcn` `Sidebar` 收起为图标态时文字未隐藏干净（#157）**：`[data-collapsible=icon]` 下的 `SidebarMenuButton` 现隐藏除首个图标/头像外的文字子节点并居中图标，避免小尺寸图标或 `Size="Lg"` 下文字边缘露出。
+- **修复 `AwAUI.Shadcn` `Tooltip` 箭头偏移约 2px（#155）**：将 `TooltipContent` 中旋转 45° 菱形箭头的边缘偏移由 `3px` 调整为 `5px`，使箭头与气泡边缘无缝齐平。
+- **将实验性的 `WorkspaceApp.NetWasm` 移出默认解决方案 `AwAUI.slnx`（#152）**：与 `ShadcnGallery.NetWasm` 保持一致，避免默认整解构建耗时过长或因部分 Windows 环境下 `NetWasm.Runtime.Pack` 校验失败阻塞全解决方案编译。
+
 ## [0.3.9] - 2026-12-22
 
 `0.3` 系列的第 9 个补丁版，修复 Android 应用使用背景模糊后整体退回软件渲染的问题，大幅降低切换大块界面显隐时的样式重算开销，并为 `awaui debug` 新增无窗口托管、交互命令与内置 MCP 服务。

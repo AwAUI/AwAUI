@@ -56,6 +56,7 @@ internal sealed class VirtualizerHost
             || current.ScrollPaddingEnd != options.ScrollPaddingEnd || current.ScrollMargin != options.ScrollMargin
             || current.MaxRenderedItems != options.MaxRenderedItems
             || current.RecyclingMode != options.RecyclingMode
+            || !Equals(current.EstimateSize, options.EstimateSize)
             || !ReferenceEquals(current.StickyIndices, options.StickyIndices))
             _virtualizer.SetOptions(options);
     }
@@ -121,9 +122,12 @@ internal sealed class VirtualizerHost
     {
         bool horizontal = _virtualizer.Options.Horizontal;
         double along = horizontal ? Controller.OffsetX : Controller.OffsetY;
-        double limit = horizontal ? Controller.MaxOffset.X : Controller.MaxOffset.Y;
+        double viewport = horizontal ? Controller.ViewportSize.Width : Controller.ViewportSize.Height;
+        double limit = viewport > 0
+            ? (horizontal ? Controller.MaxOffset.X : Controller.MaxOffset.Y)
+            : _virtualizer.MaxScrollOffset;
         _virtualizer.ScrollOffset = Math.Max(0, Math.Min(along, limit));
-        _virtualizer.ViewportSize = horizontal ? Controller.ViewportSize.Width : Controller.ViewportSize.Height;
+        _virtualizer.ViewportSize = viewport;
     }
 
     void OnLayoutCompleted(UIRoot root)

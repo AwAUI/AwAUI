@@ -284,7 +284,7 @@ public sealed partial class TooltipContent : Component
                     [
                         new Div
                         {
-                            Class = ArrowClass + " absolute group-data-[side=bottom]/tooltip-arrow:top-[3px] group-data-[side=top]/tooltip-arrow:bottom-[3px] group-data-[side=right]/tooltip-arrow:left-[3px] group-data-[side=left]/tooltip-arrow:right-[3px]",
+                            Class = ArrowClass + " absolute group-data-[side=bottom]/tooltip-arrow:top-[5px] group-data-[side=top]/tooltip-arrow:bottom-[5px] group-data-[side=right]/tooltip-arrow:left-[5px] group-data-[side=left]/tooltip-arrow:right-[5px]",
                         },
                     ],
                 },
