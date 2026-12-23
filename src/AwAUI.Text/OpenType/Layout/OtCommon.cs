@@ -161,11 +161,11 @@ internal struct GlyphDigest
         (_m0 & (1UL << (g & 63))) != 0 && (_m1 & (1UL << ((g >> 4) & 63))) != 0 && (_m2 & (1UL << ((g >> 9) & 63))) != 0;
 }
 
-/// <summary>'GDEF' 表：字形类别、标记附着类、标记过滤集。</summary>
+/// <summary>'GDEF' 表：字形类别、标记附着类、标记过滤集、连字内的插入点位置。</summary>
 internal sealed class GdefTable
 {
     readonly ReadOnlyMemory<byte> _data;
-    readonly int _glyphClassDef, _markAttachClassDef, _markGlyphSets;
+    readonly int _glyphClassDef, _markAttachClassDef, _markGlyphSets, _ligCaretList;
 
     GdefTable(ReadOnlyMemory<byte> data)
     {
@@ -174,16 +174,50 @@ internal sealed class GdefTable
         int major = Be.U16(s, 0), minor = Be.U16(s, 2);
         if (major != 1) throw new InvalidFontException("Unsupported GDEF version.");
         _glyphClassDef = Be.U16(s, 4);
+        _ligCaretList = Be.U16(s, 8);
         _markAttachClassDef = Be.U16(s, 10);
         _markGlyphSets = minor >= 2 && s.Length >= 14 ? Be.U16(s, 12) : 0;
         if (_glyphClassDef >= s.Length) _glyphClassDef = 0;
         if (_markAttachClassDef >= s.Length) _markAttachClassDef = 0;
+        if (_ligCaretList >= s.Length) _ligCaretList = 0;
         if (_markGlyphSets >= s.Length) _markGlyphSets = 0;
     }
 
     public static GdefTable Parse(ReadOnlyMemory<byte> data) => new(data);
 
     public bool HasGlyphClasses => _glyphClassDef != 0;
+
+    public bool HasLigatureCarets => _ligCaretList != 0;
+
+    /// <summary>
+    /// LigCaretList 中连字字形内部的插入点 x 坐标（字体单位，相对字形原点，按表中顺序即从左到右）。只有插入点个数恰好等于
+    /// <paramref name="carets"/> 的长度时才成功。格式 3 的设备表 / 变体增量被忽略；格式 2（轮廓点序号，几乎没有字体使用）不支持。
+    /// </summary>
+    public bool TryGetLigatureCarets(int glyph, Span<short> carets)
+    {
+        if (_ligCaretList == 0 || carets.IsEmpty) return false;
+        var s = _data.Span;
+        try
+        {
+            int coverage = Ot.Offset16(s, _ligCaretList, _ligCaretList);
+            if (coverage < 0) return false;
+            int index = Ot.Coverage(s, coverage, glyph);
+            if (index == Ot.NotCovered || index >= Be.U16(s, _ligCaretList + 2)) return false;
+            int lig = Ot.Offset16(s, _ligCaretList, _ligCaretList + 4 + index * 2);
+            if (lig < 0 || Be.U16(s, lig) != carets.Length) return false;
+            for (int i = 0; i < carets.Length; i++)
+            {
+                int value = Ot.Offset16(s, lig, lig + 2 + i * 2);
+                if (value < 0 || Be.U16(s, value) is not (1 or 3)) return false;
+                carets[i] = (short)Be.U16(s, value + 2);
+            }
+            return true;
+        }
+        catch (InvalidFontException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>HarfBuzz 的 glyph_props：Base → 0x02，Ligature → 0x04，Mark → 0x08 | 附着类 &lt;&lt; 8，其他 0。</summary>
     public ushort GetGlyphProps(int glyph)

@@ -633,7 +633,7 @@ public sealed partial class TextLayout
             }
             if (wrap && w + sw - hang > maxWidth + Epsilon)
             {
-                // 放不下：在上一个断点处断开；本行还没有可见内容时，按 overflow-wrap 在字素簇之间紧急断开，否则溢出
+                // 放不下：在上一个断点处断开；本行还没有可见内容时，按 overflow-wrap 在字素簇之间紧急断开（不切开连字），否则溢出
                 if (content) return committed;
                 if (emergency)
                 {
@@ -643,11 +643,13 @@ public sealed partial class TextLayout
                     int k = from;
                     while (k < limit)
                     {
+                        int e = GlyphGroupEnd(k, limit);
                         float a = Outer(k);
+                        for (int i = k + 1; i < e; i++) a += Outer(i);
                         if (any && acc + a > maxWidth + Epsilon) break;
                         acc += a;
-                        if ((_units[k].Flags & UnitFlags.Removed) == 0) any = true;
-                        k++;
+                        for (; k < e; k++)
+                            if ((_units[k].Flags & UnitFlags.Removed) == 0) any = true;
                     }
                     if (k < limit) return k;
                 }
@@ -703,7 +705,7 @@ public sealed partial class TextLayout
             float avail = maxWidth - ellipsisWidth;
             int k = hangStart;
             float w = width;
-            while (k > start && w > avail + Epsilon) w -= Outer(--k);
+            while (k > start && (w > avail + Epsilon || IsInsideGlyph(k))) w -= Outer(--k);
             while (k > start && (_units[k - 1].Flags & UnitFlags.Hang) != 0) k--;
             contentEnd = hangStart = k;
             width = SumOuter(start, k) + ellipsisWidth;

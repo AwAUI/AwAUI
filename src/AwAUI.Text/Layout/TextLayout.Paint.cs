@@ -44,8 +44,11 @@ public sealed partial class TextLayout
     readonly struct GlyphRunOp
     {
         public GlyphRunOp(GlyphRun run, float x, float y, Paint paint, int seg = 0,
-            int unitStart = -1, int unitEnd = -1, float localX = 0f, bool rtl = false)
+            int unitStart = -1, int unitEnd = -1, float localX = 0f, bool rtl = false,
+            float clipLeft = float.NegativeInfinity, float clipRight = float.PositiveInfinity)
         {
+            ClipLeft = clipLeft;
+            ClipRight = clipRight;
             Run = run;
             X = x;
             Y = y;
@@ -59,6 +62,31 @@ public sealed partial class TextLayout
 
         /// <summary>所在的绘制段（按断点切开时，见 <see cref="SegmentOf"/>；不切开时为 0）。</summary>
         public int Seg { get; }
+
+        /// <summary>绘制的水平范围（相对布局原点）：断点切开了连字时，每一段只画字形落在自己单元内的部分。通常不限（±∞）。</summary>
+        public float ClipLeft { get; }
+        public float ClipRight { get; }
+
+        public GlyphRunOp WithShadow(float dx, float dy, Paint paint) =>
+            new(Run, X + dx, Y + dy, paint, Seg, clipLeft: ClipLeft + dx, clipRight: ClipRight + dx);
+
+        public void Draw(DrawingContext dc, Point origin, Paint paint)
+        {
+            var at = new Point(origin.X + X, origin.Y + Y);
+            if (float.IsInfinity(ClipLeft) && float.IsInfinity(ClipRight))
+            {
+                dc.DrawGlyphRun(Run, at, paint);
+                return;
+            }
+            var bounds = Run.Bounds.Offset(at.X, at.Y);
+            float left = Math.Max(bounds.Left, origin.X + ClipLeft), right = Math.Min(bounds.Right, origin.X + ClipRight);
+            if (!(right > left)) return;
+            dc.Save();
+            // 不抗锯齿：相邻两段恰好划分像素，拼起来与整体绘制相同，没有接缝
+            dc.ClipRect(Rect.FromLTRB(left, bounds.Top, right, bounds.Bottom), antiAlias: false);
+            dc.DrawGlyphRun(Run, at, paint);
+            dc.Restore();
+        }
 
         public GlyphRun Run { get; }
         public float X { get; }
@@ -224,7 +252,7 @@ public sealed partial class TextLayout
     /// 再只绘制「所在段的标签 <c>labels[段号]</c> 等于 <paramref name="label"/>」的命令（段号 = 不大于命令起点的断点个数，
     /// 共 <c>breaks.Length + 1</c> 段）。各段的字形位置与整体绘制时完全相同，所以把各个标签分别绘制一次，结果与 <see cref="Paint(DrawingContext, Point, Paint?)"/>
     /// 只在命令的先后上不同（行内元素的 opacity / filter 等需要把属于它的文字单独成组绘制）。切开的结果按断点数组的引用缓存到下一次 <see cref="Layout"/>。
-    /// 断点落在字素簇内部时按字素簇的起点归段。
+    /// 断点落在字素簇内部时按字素簇的起点归段；断点切开连字时，连字在相关的每一段中各画一次，按各段单元的水平范围裁剪。
     /// </summary>
     public void Paint(DrawingContext dc, Point origin, int[] breaks, ReadOnlySpan<int> labels, int label, Paint? colorOverride = null)
     {
@@ -273,13 +301,13 @@ public sealed partial class TextLayout
         foreach (var sh in data.Shadows)
         {
             if (!all && labels[sh.Seg] != label) continue;
-            if (sh.IsRun) dc.DrawGlyphRun(sh.Run.Run, new Point(origin.X + sh.Run.X, origin.Y + sh.Run.Y), colorOverride ?? sh.Run.Paint);
+            if (sh.IsRun) sh.Run.Draw(dc, origin, colorOverride ?? sh.Run.Paint);
             else DrawDecoration(dc, origin, sh.Decoration);
         }
         foreach (var d in data.Under)
             if (all || labels[d.Seg] == label) DrawDecoration(dc, origin, d);
         foreach (var r in data.ActiveRuns)
-            if (all || labels[r.Seg] == label) dc.DrawGlyphRun(r.Run, new Point(origin.X + r.X, origin.Y + r.Y), colorOverride ?? r.Paint);
+            if (all || labels[r.Seg] == label) r.Draw(dc, origin, colorOverride ?? r.Paint);
         foreach (var d in data.Through)
             if (all || labels[d.Seg] == label) DrawDecoration(dc, origin, d);
         if (translate) dc.Restore();
@@ -375,7 +403,7 @@ public sealed partial class TextLayout
         }
         // 断点 [start, end] 把文本分成三段：区间内是第 1 段
         foreach (var r in data.ActiveRuns)
-            if (r.Seg == 1) dc.DrawGlyphRun(r.Run, new Point(origin.X + r.X, origin.Y + r.Y), paint);
+            if (r.Seg == 1) r.Draw(dc, origin, paint);
         if (translate) dc.Restore();
     }
 
@@ -680,6 +708,32 @@ public sealed partial class TextLayout
                             int u = rtl ? fr.UnitEnd - 1 - i : fr.UnitStart + i;
                             ref readonly var unit = ref _units[u];
                             int seg = SegmentOf(breaks, unit.Start);
+                            int shared = SharedGlyphUnits(fr, u, rtl);
+                            if (shared > 1 && seg != SegmentOf(breaks, _units[rtl ? u - shared + 1 : u + shared - 1].Start))
+                            {
+                                // 断点落在连字内部：每一段都画这个字形，裁剪到自己单元的范围（首尾两段的外侧不裁剪，保留字形的伸出部分）
+                                float glyphX = x;
+                                for (int j = 0; j < shared;)
+                                {
+                                    int part = SegmentOf(breaks, _units[rtl ? u - j : u + j].Start);
+                                    float left = x;
+                                    int from = j;
+                                    while (j < shared && SegmentOf(breaks, _units[rtl ? u - j : u + j].Start) == part)
+                                    {
+                                        x += UnitWidth(line, rtl ? u - j : u + j);
+                                        j++;
+                                    }
+                                    if (group.Seg >= 0) group.Flush(ref decorationBudget, ref shadowLayers);
+                                    group.Seg = part;
+                                    if (!fr.Hang) group.ExtendDecoration(groupX + left, groupX + x);
+                                    AppendGlyphs(_pieces[unit.Piece].Run!, unit.GlyphStart, unit.GlyphCount, glyphX, glyphs, positions);
+                                    group.Flush(ref decorationBudget, ref shadowLayers,
+                                        clipLeft: from == 0 ? float.NegativeInfinity : originX + left,
+                                        clipRight: j == shared ? float.PositiveInfinity : originX + x);
+                                }
+                                i += shared - 1;
+                                continue;
+                            }
                             if (seg != group.Seg)
                             {
                                 if (group.Seg >= 0) group.Flush(ref decorationBudget, ref shadowLayers);
@@ -788,7 +842,8 @@ public sealed partial class TextLayout
         }
 
         public void Flush(ref int budget, ref List<ShadowOp>[]? shadowLayers,
-            int unitStart = -1, int unitEnd = -1, float localX = 0f, bool rtl = false)
+            int unitStart = -1, int unitEnd = -1, float localX = 0f, bool rtl = false,
+            float clipLeft = float.NegativeInfinity, float clipRight = float.PositiveInfinity)
         {
             int runIndex = _runs.Count, underIndex = _under.Count, throughIndex = _through.Count;
             if (_glyphs.Count > 0 && _size > 0)
@@ -796,7 +851,7 @@ public sealed partial class TextLayout
                         System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_glyphs),
                         System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_positions),
                         _synthetic, _info.Style.Variation),
-                    _originX, _baseline, _info.Paint, Seg, unitStart, unitEnd, localX, rtl));
+                    _originX, _baseline, _info.Paint, Seg, unitStart, unitEnd, localX, rtl, clipLeft, clipRight));
             EmitDecorationsAndShadows(runIndex, underIndex, throughIndex, ref budget, ref shadowLayers);
             _glyphs.Clear();
             _positions.Clear();
@@ -827,6 +882,18 @@ public sealed partial class TextLayout
             if (_info.Style.Shadows is { Count: > 0 } shadows)
                 AddShadows(shadows, _runs, runIndex, _under, underIndex, _through, throughIndex, ref shadowLayers);
         }
+    }
+
+    /// <summary>片段 <paramref name="fr"/> 中从 <paramref name="u"/> 开始（按视觉顺序）共用单元 <paramref name="u"/> 的字形的单元数；普通单元为 1。</summary>
+    int SharedGlyphUnits(in Frag fr, int u, bool rtl)
+    {
+        if (_units[u].GlyphCount == 0) return 1;
+        int count = 1;
+        if (rtl)
+            while (u - count >= fr.UnitStart && IsInsideGlyph(u - count + 1)) count++;
+        else
+            while (u + count < fr.UnitEnd && IsInsideGlyph(u + count)) count++;
+        return count;
     }
 
     static GlyphRun? TryReuseGlyphRun(GlyphRunOp[]? prevRuns, ref int hint, int unitStart, int unitEnd, float localX, bool rtl)
@@ -871,10 +938,7 @@ public sealed partial class TextLayout
             var layer = layers[k] ??= new List<ShadowOp>();
             for (int i = underIndex; i < under.Count; i++) layer.Add(new ShadowOp(under[i].WithShadow(sh.OffsetX, sh.OffsetY, paint)));
             for (int i = runIndex; i < runs.Count; i++)
-            {
-                var r = runs[i];
-                layer.Add(new ShadowOp(new GlyphRunOp(r.Run, r.X + sh.OffsetX, r.Y + sh.OffsetY, paint, r.Seg)));
-            }
+                layer.Add(new ShadowOp(runs[i].WithShadow(sh.OffsetX, sh.OffsetY, paint)));
             for (int i = throughIndex; i < through.Count; i++) layer.Add(new ShadowOp(through[i].WithShadow(sh.OffsetX, sh.OffsetY, paint)));
         }
     }
