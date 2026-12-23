@@ -135,6 +135,27 @@ public partial class SvgElementTests
         Assert.Equal(off, Red());
     }
 
+    [Theory]
+    [InlineData(1.25f)]
+    [InlineData(1.5f)]
+    [InlineData(1.75f)]
+    public void Icon_view_box_lands_on_device_pixels_at_fractional_scales(float scale)
+    {
+        // viewBox 铺满的实心方块：对齐时只有全黑与全白像素
+        var doc = SvgDocument.Parse("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' fill='#000000'/></svg>");
+        foreach (float pad in new[] { 0f, 0.3f, 1f, 1.3f, 7.7f })
+        {
+            var h = new PipelineHarness(new Div { Style = $"display: flex; align-items: center; height: 41px; padding: {pad.ToString(System.Globalization.CultureInfo.InvariantCulture)}px", Children = [new Icon(doc) { Size = "25px" }] }, scale: scale);
+            using var bmp = h.Render();
+            for (int y = 0; y < 100; y++)
+                for (int x = 0; x < 100; x++)
+                {
+                    float r = bmp.GetPixel(x, y).R;
+                    Assert.True(r is < 0.001f or > 0.999f, $"padding {pad}: partial pixel {r} at ({x}, {y})");
+                }
+        }
+    }
+
     [Fact]
     public void Icon_rebuild_with_equal_props_is_skipped()
     {
