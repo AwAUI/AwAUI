@@ -64,11 +64,14 @@ internal static class Win32WindowChromeLogic
     public const uint TmeQuery = 0x40000000;
     public const uint HoverDefault = 0xFFFFFFFF;
 
-    /// <summary>按装饰模式与可缩放标志计算 Win32 顶层窗口基础样式。</summary>
+    /// <summary>
+    /// 按装饰模式与可缩放标志计算 Win32 顶层窗口基础样式。
+    /// 无边框窗口带 <c>WS_MINIMIZEBOX</c>：没有标题栏时它不绘制任何按钮，但缺了它，点击任务栏图标无法最小化前台窗口。
+    /// </summary>
     public static uint ComputeWindowStyle(WindowDecorations decorations, bool resizable)
     {
         uint baseStyle = decorations == WindowDecorations.None
-            ? WsPopup
+            ? WsPopup | WsMinimizeBox
             : resizable
                 ? WsOverlappedWindow
                 : WsOverlappedWindow & ~(WsThickFrame | WsMaximizeBox);

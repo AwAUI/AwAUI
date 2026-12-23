@@ -28,7 +28,8 @@ public class WindowBackdropAndChromeTests
         Assert.True((extResizable & WsThickFrame) != 0);
         Assert.True((extFixed & WsThickFrame) == 0);
         Assert.True((extFixed & WsMaximizeBox) == 0);
-        Assert.Equal(WsPopup | WsClipChildren, none);
+        // 无边框窗口保留最小化位，否则点击任务栏图标无法最小化
+        Assert.Equal(WsPopup | WsMinimizeBox | WsClipChildren, none);
     }
 
     [Theory]
