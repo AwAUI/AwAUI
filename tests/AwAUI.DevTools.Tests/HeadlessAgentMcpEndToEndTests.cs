@@ -21,6 +21,14 @@ using Xunit;
 
 namespace AwAUI.DevTools.Tests;
 
+/// <summary>
+/// 测试期间设置进程级的 AWAUI_AGENT_* 环境变量，此时创建的任何 <see cref="UIHost"/> 都会挂上调试会话
+/// （其他测试的 DevTools 选项因此被忽略，这里也会找到不止一个窗口），所以不能与其他测试并行。
+/// </summary>
+[CollectionDefinition(nameof(AgentEnvironmentCollection), DisableParallelization = true)]
+public sealed class AgentEnvironmentCollection;
+
+[Collection(nameof(AgentEnvironmentCollection))]
 public partial class HeadlessAgentMcpEndToEndTests
 {
     static readonly object s_envGate = new();
