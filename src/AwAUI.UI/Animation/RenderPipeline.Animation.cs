@@ -45,6 +45,9 @@ public sealed partial class RenderPipeline
     IDisposable? _animationWake;
     double _animationWakeAt = double.PositiveInfinity;
     bool _hasRunningAnimations;
+    // 本帧有到期的动画或过渡（AnimationTickPass 需要为它采样，或交给样式阶段）。记录仍在但已结束、
+    // 或还在延迟阶段的动画不算：它们本帧不产生任何样式变化。
+    bool _animationsDue;
 
     /// <summary>CSS 动画引擎（过渡与 <c>@keyframes</c> 动画）。</summary>
     public CssAnimator Animator => _animator ??= new CssAnimator(_engine);
@@ -67,6 +70,7 @@ public sealed partial class RenderPipeline
     {
         var clock = root.Clock;
         _animationTime = clock is null ? 0 : clock.Now.TotalSeconds;
+        _animationsDue = false;
         root.TickMotion(_animationTime);
         if (!CssAnimationFeatures.IsEnabled) return;
         var animator = Animator;
@@ -163,7 +167,9 @@ public sealed partial class RenderPipeline
                 _cssAnimations.Remove(e);
                 continue;
             }
-            if (entry.WakeAt > _animationTime || _fullRestyle) continue;
+            if (entry.WakeAt > _animationTime) continue;
+            _animationsDue = true;
+            if (_fullRestyle) continue;
             if (e.Render is not { TranslationBasis: { } basis } box) continue;
             if (AncestorOrSelfNeedsRestyle(e) || !IsParentRendered(e))
             {

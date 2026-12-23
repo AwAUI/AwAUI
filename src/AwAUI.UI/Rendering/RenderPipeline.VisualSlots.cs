@@ -212,9 +212,11 @@ public sealed partial class RenderPipeline
             || _scrollbarVisualChanged || _viewportRestyle || _fontMetricsRestyle
             || _engine.InputGeneration != _resolvedInputGeneration
             || root.HasPendingAfterLayout
-            || _cssAnimations.Count > 0)
+            // 只有本帧到期的 CSS 动画 / 过渡需要标准帧来采样。已结束（保持填充）或仍在延迟阶段的记录
+            // 本帧不产生样式变化；延迟结束时由唤醒定时器请求的那一帧会在这里被拒绝并正常采样。
+            || _animationsDue)
         {
-            LastPureCompositeRejectReason = $"flags: full={_fullRestyle},vp={_viewportChanged},force={_forceRepaint},scroll={_scrollRepaint},anim={_cssAnimations.Count},afterLayout={root.HasPendingAfterLayout}";
+            LastPureCompositeRejectReason = $"flags: full={_fullRestyle},vp={_viewportChanged},force={_forceRepaint},scroll={_scrollRepaint},animDue={_animationsDue},anim={_cssAnimations.Count},afterLayout={root.HasPendingAfterLayout}";
             return false;
         }
 
