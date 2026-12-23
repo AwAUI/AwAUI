@@ -45,6 +45,16 @@ public abstract class TextEngine
         return layout;
     }
 
+    /// <summary>便捷方法：为单一样式的一段文本创建逐行排版的 <see cref="TextFormatter"/>。</summary>
+    /// <exception cref="NotSupportedException">段落样式含格式化器不支持的项（见 <see cref="TextFormatter"/>）。</exception>
+    public TextFormatter CreateFormatter(string text, ParagraphStyle style)
+    {
+        if (text is null) throw new ArgumentNullException(nameof(text));
+        var b = new ParagraphBuilder(style, this);
+        b.AddText(text);
+        return b.BuildFormatter();
+    }
+
     /// <summary>词级整形缓存的统计。</summary>
     public ShapeCacheStatistics ShapeCacheStatistics => _cache.GetStatistics();
 

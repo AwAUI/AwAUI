@@ -153,7 +153,8 @@ public sealed partial class TextLayout
     {
         if (p.Affinity == TextAffinity.Downstream) return p;
         ref readonly var l = ref _lines[lineIndex];
-        if (p.Offset == l.EndOffset && !l.HardBreak && lineIndex + 1 < _lines.Count) return p;
+        // 后面还有行：下一行在本布局中，或本布局是只含一行的行视图（TextLine）。截断的最后一行两者都不成立
+        if (p.Offset == l.EndOffset && !l.HardBreak && (lineIndex + 1 < _lines.Count || !l.LastInParagraph && !_exceeded)) return p;
         var all = RentVisual(ref t_visualAll);
         CollectVisualUnits(lineIndex, all, UnitFilter.All);
         var down = new TextPosition(p.Offset);

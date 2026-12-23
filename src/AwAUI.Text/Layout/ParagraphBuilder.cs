@@ -183,6 +183,16 @@ public sealed class ParagraphBuilder
     public TextLayout Build() => Build(null);
 
     /// <summary>
+    /// 完成构建并返回逐行排版的 <see cref="TextFormatter"/>（分段与整形在此完成，之后构建器可继续使用，不影响返回的对象）。
+    /// </summary>
+    /// <exception cref="NotSupportedException">段落样式含格式化器不支持的项（见 <see cref="TextFormatter"/>）。</exception>
+    public TextFormatter BuildFormatter()
+    {
+        TextFormatter.ThrowIfUnsupported(_style);
+        return new TextFormatter(Build());
+    }
+
+    /// <summary>
     /// 完成构建。<paramref name="previous"/> 是同一段落上一次的布局：原文、占位盒位置、行内盒与片段边界都相同、样式只有绘制属性
     /// （颜色、前景、装饰、文字阴影）不同、占位盒只有尺寸与对齐不同时，复用它的整形结果，只换样式与占位尺寸
     /// （返回新实例，<paramref name="previous"/> 不变）。
