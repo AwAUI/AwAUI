@@ -200,7 +200,7 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
     // 延迟解析的表：null = 尚未解析，Absent = 不存在或损坏。结果不可变，并发时重复解析也无害
     static readonly object Absent = new();
     object? _cmap, _kern, _morx, _kerx, _glyf, _cff, _layout;
-    object? _fvar, _avar, _gvar, _cpal, _colr, _sbix, _cbdt;
+    object? _fvar, _avar, _gvar, _hvar, _cpal, _colr, _sbix, _cbdt;
 
     /// <summary>OpenType 布局数据与整形计划缓存（<see cref="OpenTypeShaper"/> 使用）。</summary>
     internal Layout.OtFaceData LayoutData
@@ -254,17 +254,24 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         : Publish(ref _fvar, TryParse(OpenTypeTag.Fvar,
             t => FvarTable.Parse(t, _directory.TryGetTable(OpenTypeTag.Name, out var n) ? n.Span : default)));
 
-    internal AvarTable? Avar => Volatile.Read(ref _avar) is { } v
-        ? v as AvarTable
-        : Publish(ref _avar, Fvar is { } fvar
-            ? TryParse(OpenTypeTag.Avar, t => AvarTable.Parse(t, fvar.Axes.Length))
-            : null);
+    internal AvarTable? Avar => Volatile.Read(ref _avar) is { } v ? v as AvarTable : LoadAvar();
 
-    internal GvarTable? Gvar => Volatile.Read(ref _gvar) is { } v
-        ? v as GvarTable
-        : Publish(ref _gvar, Fvar is { } fvar
-            ? TryParse(OpenTypeTag.Gvar, t => GvarTable.Parse(t, fvar.Axes.Length))
-            : null);
+    internal GvarTable? Gvar => Volatile.Read(ref _gvar) is { } v ? v as GvarTable : LoadGvar();
+
+    internal HvarTable? Hvar => Volatile.Read(ref _hvar) is { } v ? v as HvarTable : LoadHvar();
+
+    // 解析单独成方法：lambda 捕获的局部变量会让闭包在属性入口处分配，缓存命中的热路径也躲不掉
+    AvarTable? LoadAvar() => Publish(ref _avar, Fvar is { } fvar
+        ? TryParse(OpenTypeTag.Avar, t => AvarTable.Parse(t, fvar.Axes.Length))
+        : null);
+
+    GvarTable? LoadGvar() => Publish(ref _gvar, Fvar is { } fvar
+        ? TryParse(OpenTypeTag.Gvar, t => GvarTable.Parse(t, fvar.Axes.Length))
+        : null);
+
+    HvarTable? LoadHvar() => Publish(ref _hvar, Fvar is { } fvar
+        ? TryParse(OpenTypeTag.Make("HVAR"), t => HvarTable.Parse(t, fvar.Axes.Length))
+        : null);
 
     internal CpalTable? Cpal => Volatile.Read(ref _cpal) is { } v
         ? v as CpalTable
@@ -337,6 +344,79 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         {
             return 0;
         }
+    }
+
+    /// <summary>指定可变轴取值下的前进量（设计单位）：'HVAR'，没有时用 'gvar' 幻影点。</summary>
+    public int GetAdvance(ushort glyph, in FontVariation variation) => GetAdvance(glyph, GetInstance(variation));
+
+    internal int GetAdvance(ushort glyph, VariationInstance? instance)
+    {
+        int advance = GetAdvance(glyph);
+        if (instance is null || glyph >= _numGlyphs) return advance;
+        try
+        {
+            if (Hvar is { } hvar)
+            {
+                var scalars = instance.HvarScalars ??= hvar.Store.ComputeScalars(instance.Coords);
+                return RoundAdvance(advance + hvar.GetAdvanceDelta(glyph, scalars));
+            }
+            if (Glyf is { } glyf && Gvar is { } gvar)
+            {
+                var cache = instance.GvarAdvances ??= new int[_numGlyphs];
+                int cached = Volatile.Read(ref cache[glyph]);
+                if (cached != 0) return cached - 1;
+                int result = advance;
+                try
+                {
+                    glyf.GetPhantomDeltas(glyph, gvar, instance.Coords, out float left, out float right);
+                    result = RoundAdvance(advance + right - left);
+                }
+                catch (InvalidFontException)
+                {
+                    // 损坏的字形：缓存默认步进，不在每次整形时重复抛异常
+                }
+                Volatile.Write(ref cache[glyph], result + 1);
+                return result;
+            }
+        }
+        catch (InvalidFontException)
+        {
+        }
+        return advance;
+    }
+
+    static int RoundAdvance(float v) => v > 0 ? (int)MathF.Floor(Math.Min(v, 1 << 24) + 0.5f) : 0;
+
+    // ---------------------------------------------------------------- 可变实例
+
+    const int MaxInstances = 32;
+    Dictionary<FontVariation, VariationInstance>? _instances;
+    VariationInstance? _lastInstance;
+
+    /// <summary>
+    /// 轴取值对应的实例数据；默认实例、非可变字体与平台字形返回 null（走静态表的原有路径）。命中缓存时不分配。
+    /// </summary>
+    internal VariationInstance? GetInstance(in FontVariation variation)
+    {
+        if (variation.IsDefault || OutlineFormat == OutlineFormat.Platform || Fvar is not { } fvar || fvar.Axes.Length == 0) return null;
+        var instance = Volatile.Read(ref _lastInstance);
+        if (instance is null || !instance.Variation.Equals(variation))
+        {
+            var instances = _instances ?? Interlocked.CompareExchange(ref _instances, new(), null) ?? _instances;
+            lock (instances)
+            {
+                if (!instances.TryGetValue(variation, out instance))
+                {
+                    var coords = new float[fvar.Axes.Length];
+                    fvar.Normalize(variation, Avar, coords);
+                    // 轴动画每帧都是新取值：超出上限时整体清空
+                    if (instances.Count >= MaxInstances) instances.Clear();
+                    instances[variation] = instance = new VariationInstance(variation, coords);
+                }
+            }
+            Volatile.Write(ref _lastInstance, instance);
+        }
+        return instance.IsDefault ? null : instance;
     }
 
     public override int GetKerning(ushort left, ushort right)
@@ -428,18 +508,8 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         var outline = t_outline ??= new GlyphOutline();
         try
         {
-            if (!variation.IsDefault && Fvar is { } fvar && Gvar is { } gvar && fvar.Axes.Length > 0)
-            {
-                Span<float> coords = fvar.Axes.Length <= 32
-                    ? stackalloc float[fvar.Axes.Length]
-                    : new float[fvar.Axes.Length];
-                fvar.Normalize(variation, Avar, coords);
-                glyf.Decode(glyph, outline, gvar, coords);
-            }
-            else
-            {
-                glyf.Decode(glyph, outline);
-            }
+            if (GetInstance(variation) is { } instance && Gvar is { } gvar) glyf.Decode(glyph, outline, gvar, instance.Coords);
+            else glyf.Decode(glyph, outline);
         }
         catch (InvalidFontException)
         {
@@ -452,7 +522,7 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
     /// <summary>获取应用可变轴取值后的精确字形边界框（设计单位，y 向下）。</summary>
     public bool TryGetGlyphBounds(ushort glyph, in FontVariation variation, out Rect bounds)
     {
-        if (variation.IsDefault || Fvar is not { } fvar || Gvar is not { } gvar || OutlineFormat != OutlineFormat.TrueType)
+        if (GetInstance(variation) is not { } instance || Gvar is not { } gvar || OutlineFormat != OutlineFormat.TrueType)
             return TryGetGlyphBounds(glyph, out bounds);
         bounds = default;
         var glyf = Glyf;
@@ -460,11 +530,7 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         var outline = t_outline ??= new GlyphOutline();
         try
         {
-            Span<float> coords = fvar.Axes.Length <= 32
-                ? stackalloc float[fvar.Axes.Length]
-                : new float[fvar.Axes.Length];
-            fvar.Normalize(variation, Avar, coords);
-            glyf.Decode(glyph, outline, gvar, coords);
+            glyf.Decode(glyph, outline, gvar, instance.Coords);
         }
         catch (InvalidFontException)
         {

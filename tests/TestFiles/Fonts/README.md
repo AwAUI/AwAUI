@@ -54,3 +54,19 @@ cd tests/AwAUI.Text.UnitTests/Expected
 ```
 
 不要提交操作系统自带的字体。依赖 macOS 系统字体（`/System/Library/Fonts/Helvetica.ttc` 等）的测试在文件不存在时自动跳过。
+
+## 可变测试字体（AwATest-Var*）
+
+由同目录的 `build_variable_fonts.py`（fontTools 4.69 的 `FontBuilder` + `varLib`）生成，同样是简单几何形状，放弃全部权利（CC0 1.0）。
+轴：wght 100 / 400 / 900（带 avar，650 → 700）、wdth 75 / 100 / 125。
+
+| 文件 | 内容 |
+|---|---|
+| `AwATest-Var.ttf` | glyf + gvar、HVAR、MVAR |
+| `AwATest-VarCff2.otf` | CFF2（blend）、HVAR、MVAR |
+
+期望值写在 `VariableFontCrossCheckTests.cs` 中，取自 HarfBuzz 15.1（`hb-shape --font-funcs=ot --variations=…`）。重新生成：
+
+```sh
+/tmp/ft/bin/python -I build_variable_fonts.py .
+```

@@ -18,6 +18,8 @@ public sealed class BasicTextShaper : TextShaper
     public override ShapedRun Shape(in ShapeRequest request)
     {
         var face = request.Face;
+        var openType = OpenTypeShaper.ResolveFace(request, out var variation);
+        var instance = openType?.GetInstance(variation);
         var text = request.Text.Slice(0, request.Range.Max);   // 不读取 Range 之后的上下文，避免代理对跨越边界
         int start = request.Range.Min;
         int capacity = request.Range.Length;
@@ -45,7 +47,7 @@ public sealed class BasicTextShaper : TextShaper
             else
             {
                 face.TryGetGlyph(cp, out g);
-                advance = face.GetAdvance(g);
+                advance = instance is null ? face.GetAdvance(g) : openType!.GetAdvance(g, instance);
             }
             glyphs[n] = g;
             clusters[n] = i;

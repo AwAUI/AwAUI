@@ -30,7 +30,7 @@ internal sealed class VariedFontFace : FontFace
 
     public override ReadOnlyMemory<byte> GetTable(uint tag) => _inner.GetTable(tag);
     public override bool TryGetGlyph(int codePoint, out ushort glyph) => _inner.TryGetGlyph(codePoint, out glyph);
-    public override int GetAdvance(ushort glyph) => _inner.GetAdvance(glyph);
+    public override int GetAdvance(ushort glyph) => _inner.GetAdvance(glyph, _variation);
     public override int GetKerning(ushort left, ushort right) => _inner.GetKerning(left, right);
 
     public override bool TryGetGlyphBounds(ushort glyph, out Rect bounds) =>

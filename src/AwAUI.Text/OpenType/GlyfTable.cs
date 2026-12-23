@@ -202,6 +202,52 @@ internal sealed class GlyfTable
         outline.Clear();
         int components = 0;
         DecodeInto(glyph, outline, 0, ref components, gvar, normalizedCoords);
+        if (gvar is null || normalizedCoords.IsEmpty) return;
+        // 原点是左侧幻影点：它移动时轮廓整体反向平移，与步进保持一致
+        GetPhantomDeltas(glyph, gvar, normalizedCoords, out float left, out _);
+        if (left != 0f)
+            for (int i = 0; i < outline.PointCount; i++) outline.Points[i] -= new Vector2(left, 0);
+    }
+
+    /// <summary>左、右幻影点的水平增量；带 USE_MY_METRICS 的复合字形取对应组件的值。</summary>
+    public void GetPhantomDeltas(int glyph, GvarTable gvar, ReadOnlySpan<float> coords, out float left, out float right)
+    {
+        left = right = 0;
+        for (int depth = 0; depth < MaxCompositeDepth; depth++)
+        {
+            if ((uint)glyph >= (uint)_numGlyphs) return;
+            var g = GetGlyphData(glyph);
+            int points = 0, metricsGlyph = -1;
+            if (g.Length != 0)
+            {
+                int contours = Be.I16(g, 0);
+                if (contours > 0) points = Be.U16(g, 10 + (contours - 1) * 2) + 1;
+                else if (contours < 0)
+                {
+                    int pos = 10, flags;
+                    do
+                    {
+                        flags = Be.U16(g, pos);
+                        if ((flags & UseMyMetrics) != 0) metricsGlyph = Be.U16(g, pos + 2);
+                        pos += 4 + ((flags & Arg1And2AreWords) != 0 ? 4 : 2);
+                        if ((flags & WeHaveAScale) != 0) pos += 2;
+                        else if ((flags & WeHaveAnXAndYScale) != 0) pos += 4;
+                        else if ((flags & WeHaveATwoByTwo) != 0) pos += 8;
+                        points++;
+                    } while ((flags & MoreComponents) != 0 && points < MaxComponents);
+                }
+            }
+            if (metricsGlyph >= 0)
+            {
+                glyph = metricsGlyph;
+                continue;
+            }
+            var deltas = new Vector2[points + 4];
+            gvar.AccumulateDeltas(glyph, coords, points, default, default, deltas);
+            left = deltas[points].X;
+            right = deltas[points + 1].X;
+            return;
+        }
     }
 
     void DecodeInto(int glyph, GlyphOutline outline, int depth, ref int components, GvarTable? gvar, ReadOnlySpan<float> coords)
@@ -312,6 +358,7 @@ internal sealed class GlyfTable
     const int WeHaveATwoByTwo = 0x0080;
     const int ScaledComponentOffset = 0x0800;
     const int UnscaledComponentOffset = 0x1000;
+    const int UseMyMetrics = 0x0200;
 
     void DecodeComposite(int glyph, ReadOnlySpan<byte> g, GlyphOutline outline, int depth, ref int components, GvarTable? gvar, ReadOnlySpan<float> coords)
     {
