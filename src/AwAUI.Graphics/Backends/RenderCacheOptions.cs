@@ -31,8 +31,8 @@ public sealed class RenderCacheOptions
     /// 字形掩码是否用系统的原生光栅器生成（目前只有 Windows 10 1703 及以上的 DirectWrite；其他系统忽略）。null 保持后端默认值（开启）。
     /// 设为 false 时所有平台都用同一套轮廓光栅化，字重与高度跨平台一致，适合截图比对。应在第一帧之前设置。
     /// <para>
-    /// 开启时 DirectWrite 也只处理静态字形：非默认的可变字体轴值、合成粗体 / 斜体与关闭抗锯齿的文字总是走轮廓光栅化（没有网格对齐），
-    /// 与同一页面中 DirectWrite 绘制的静态字重相比，笔画粗细与横画位置会略有不同。需要页面内完全一致时关闭此项。
+    /// 开启时合成粗体与关闭抗锯齿的文字仍走轮廓光栅化（没有网格对齐），系统不支持按轴值创建实例时（较早的 Windows 10），
+    /// 可变字体的非默认实例也是如此；与同一页面中 DirectWrite 绘制的文字相比，笔画粗细与横画位置会略有不同。需要页面内完全一致时关闭此项。
     /// </para>
     /// </summary>
     public bool? UseNativeGlyphRasterization { get; set; }
