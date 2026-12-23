@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using System.Runtime.CompilerServices;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Text;
@@ -1555,11 +1556,12 @@ public sealed partial class TextLayout
             char c = s[i];
             if (c == '\t') s[i] = ' ';
             else if (c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == '\u2028' || c == '\u2029') s[i] = Zwsp;
-            else if ((LevelAt(i) & 1) != 0 && (flags[i] & CharFlags.Placeholder) == 0 && !char.IsSurrogate(c) && UnicodeData.IsBidiMirrored(c))
+            else if ((LevelAt(i) & 1) != 0 && (flags[i] & CharFlags.Placeholder) == 0)
             {
                 // UAX #9 L4：从右到左的镜像字符
-                int m = UnicodeData.GetBidiMirroringGlyph(c);
-                if (m < 0x10000 && !char.IsSurrogate((char)m)) s[i] = (char)m;
+                int m = MirrorAt(s, i, out int length);
+                if (m >= 0) new Rune(m).EncodeToUtf16(s.AsSpan(i));
+                i += length - 1;
             }
         }
         return s;
@@ -1569,9 +1571,16 @@ public sealed partial class TextLayout
     bool NeedsShapeReplacement(char c, int i, Span<CharFlags> flags)
     {
         if (c == '\t' || c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == '\u2028' || c == '\u2029') return true;
-        if ((LevelAt(i) & 1) == 0 || (flags[i] & CharFlags.Placeholder) != 0 || char.IsSurrogate(c) || !UnicodeData.IsBidiMirrored(c)) return false;
-        int m = UnicodeData.GetBidiMirroringGlyph(c);
-        return m < 0x10000 && !char.IsSurrogate((char)m) && (char)m != c;
+        return (LevelAt(i) & 1) != 0 && (flags[i] & CharFlags.Placeholder) == 0 && MirrorAt(TextSpanOf(_text), i, out _) >= 0;
+    }
+
+    /// <summary>
+    /// <paramref name="i"/> 处码点可以原位替换成的镜像码点；没有时返回 -1（见 <see cref="OpenTypeShaper.InPlaceMirror"/>）。
+    /// </summary>
+    static int MirrorAt(ReadOnlySpan<char> text, int i, out int length)
+    {
+        int cp = CodePoint.Decode(text, i, out length);
+        return OpenTypeShaper.InPlaceMirror(cp);
     }
 
     // ------------------------------------------------------------------ 分段
@@ -1985,30 +1994,9 @@ public sealed partial class TextLayout
                     }
                 }
 
-                // 字形 → 单元。簇值在逻辑顺序中单调（OpenType 整形器按单调字素簇合并）；遇到不单调的簇值（重排）时
-                // 并入前一个单元，保证每个单元的字形在整形结果中连续
                 if (piece.Run is { } run)
                 {
-                    var clusters = run.Clusters;
-                    var advances = run.Advances;
-                    bool rtl = run.RightToLeft;
-                    int prevUnit = -1;
-                    int populated = 0;
-                    for (int j = 0; j < clusters.Length; j++)
-                    {
-                        int c = p + clusters[j];
-                        if (c < p) c = p;
-                        else if (c >= q) c = q - 1;
-                        int ui = unitOfChar is null ? c : unitOfChar[c];
-                        if (prevUnit >= 0 && (rtl ? ui > prevUnit : ui < prevUnit)) ui = prevUnit;
-                        prevUnit = ui;
-                        ref var u = ref units[ui];
-                        if (u.GlyphCount == 0) { u.GlyphStart = j; populated++; }
-                        u.GlyphCount = (ushort)Math.Min(ushort.MaxValue, j - u.GlyphStart + 1);
-                        u.Advance += advances[j].X;
-                    }
-                    if (populated < unitCount - firstUnit)
-                        DistributeLigatures(units, firstUnit, unitCount, run);
+                    AssignGlyphs(units, firstUnit, unitCount, run, p, q);
                 }
 
                 for (int k = firstUnit; k < unitCount; k++)
@@ -2024,6 +2012,35 @@ public sealed partial class TextLayout
         }
         piecesOut = pieces.ToArray();
         unitsOut = units;
+    }
+
+    /// <summary>
+    /// 字形 → 单元：把 <paramref name="run"/>（整形范围 [<paramref name="p"/>, <paramref name="q"/>)）的字形与前进量分给单元
+    /// [<paramref name="firstUnit"/>, <paramref name="endUnit"/>)（它们的字形与前进量须为空）。簇值在逻辑顺序中单调（OpenType 整形器按单调字素簇合并）；
+    /// 遇到不单调的簇值（重排）时并入前一个单元，保证每个单元的字形在整形结果中连续。
+    /// </summary>
+    void AssignGlyphs(Unit[] units, int firstUnit, int endUnit, ShapedRun run, int p, int q)
+    {
+        var unitOfChar = _unitOfChar;
+        var clusters = run.Clusters;
+        var advances = run.Advances;
+        bool rtl = run.RightToLeft;
+        int prevUnit = -1;
+        int populated = 0;
+        for (int j = 0; j < clusters.Length; j++)
+        {
+            int c = p + clusters[j];
+            if (c < p) c = p;
+            else if (c >= q) c = q - 1;
+            int ui = unitOfChar is null ? c : unitOfChar[c];
+            if (prevUnit >= 0 && (rtl ? ui > prevUnit : ui < prevUnit)) ui = prevUnit;
+            prevUnit = ui;
+            ref var u = ref units[ui];
+            if (u.GlyphCount == 0) { u.GlyphStart = j; populated++; }
+            u.GlyphCount = (ushort)Math.Min(ushort.MaxValue, j - u.GlyphStart + 1);
+            u.Advance += advances[j].X;
+        }
+        if (populated < endUnit - firstUnit) DistributeLigatures(units, firstUnit, endUnit, run);
     }
 
     /// <summary>
@@ -2207,7 +2224,7 @@ public sealed partial class TextLayout
         if ((f & UnitFlags.Removed) != 0) f |= UnitFlags.Hang;
         else
         {
-            if (ws != WhiteSpace.Pre && ws != WhiteSpace.BreakSpaces && IsHangableSpace(cp)) f |= UnitFlags.Hang;
+            if (ws != WhiteSpace.Pre && ws != WhiteSpace.BreakSpaces && (IsHangableSpace(cp) || IsBidiControl(cp))) f |= UnitFlags.Hang;
             if (IsWordSeparator(cp)) f |= UnitFlags.Space;
             else
             {
@@ -2229,6 +2246,9 @@ public sealed partial class TextLayout
             if ((f & UnitFlags.Space) != 0) u.Advance += info.WordSpacing;
         }
     }
+
+    /// <summary>双向控制符（嵌入、覆盖与隔离）：不可见，不应让它挡住前面的空白在行尾悬挂。</summary>
+    static bool IsBidiControl(int cp) => cp is >= 0x202A and <= 0x202E or >= 0x2066 and <= 0x2069;
 
     /// <summary>行尾可悬挂的空白：制表符与非不换行的空格分隔符（CSS Text 3 §4.1.3）。</summary>
     static bool IsHangableSpace(int cp) =>

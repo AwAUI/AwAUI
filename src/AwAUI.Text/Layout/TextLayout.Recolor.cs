@@ -120,9 +120,9 @@ public sealed partial class TextLayout
         _strutBelow = source._strutBelow;
         _strutXHeight = source._strutXHeight;
         _items = source._items;
-        _pieces = source._pieces;
+        _pieces = source.PristinePieces;
         _directGlyphs = source._directGlyphs;
-        _units = source._units;
+        _units = source.PristineUnits;
         _unitCount = source._unitCount;
         _unitOfChar = source._unitOfChar;
         _segments = source._segments;

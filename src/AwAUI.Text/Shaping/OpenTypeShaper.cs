@@ -16,13 +16,19 @@ namespace AwAUI.Text;
 /// <list type="bullet">
 /// <item>GSUB 查找类型 1–8（单一、多重、替代、连字、上下文 1–3、链式上下文 1–3、扩展、反向链式），查找标志（忽略基字形 / 连字 / 标记、标记附着类、GDEF 标记过滤集）。</item>
 /// <item>GPOS 查找类型 1–9（单一、成对含类别字距、草书、标记到基字形、标记到连字、标记到标记、上下文、链式上下文、扩展）；设备表被忽略。</item>
-/// <item>默认特性：rvrn、ltra/ltrm 或 rtla、ccmp、locl、rlig、calt、clig、liga、rclt、curs、dist、kern、mark、mkmk、abvm、blwm；
+/// <item>默认特性：rvrn、ltra/ltrm 或 rtla/rtlm、ccmp、locl、rlig、calt、clig、liga、rclt、curs、dist、kern、mark、mkmk、abvm、blwm；
 /// GPOS 没有 'kern' 时使用旧式 'kern' 表。<see cref="ShapeRequest.Features"/> 可开关任意特性（值 0 关闭，1 开启，大于 1 选择替代字形），可限定范围。</item>
 /// <item>阿拉伯式连写（init / medi / fina / isol 状态机，含 ZWJ / ZWNJ 与透明标记；字体没有这些特性时用 Unicode 表现形式回退）；希伯来文的标记宽度在 GPOS 之前清零。</item>
 /// </list>
-/// 不处理：Indic / USE / 泰文 / 藏文等需要音节划分与重排的文字（按默认整形器处理：cmap + 默认特性，不重排，结果可能不正确）；
-/// Unicode 规范分解与组合（只做组合标记的规范排序：字体缺少预组合字形时不分解，有预组合字形时也不组合）；
-/// 没有 GPOS 时的回退标记定位只做水平居中（HarfBuzz 另按组合类调整竖直位置）；AAT（morx / kerx / trak）；
+/// <list type="bullet">
+/// <item>需要音节划分与重排的文字：印度系文字由 <see cref="IndicShaper"/> 处理，高棉、缅甸、藏文及其他 USE 文字由 <see cref="UseShaper"/> 处理，
+/// 泰文与老挝文做 Sara Am 分解与标记重排。</item>
+/// <item>字体没有 GSUB / GPOS 'kern' 时使用 AAT 的 morx / kerx。</item>
+/// </list>
+/// UAX #9 L4 的镜像由调用方完成：从右到左时传入的文本中，有 Bidi_Mirroring_Glyph 的字符应已换成镜像字符（段落布局会这样做），
+/// 其余字符在这里处理：镜像码位的 UTF-16 长度不同而不能原位替换的（∝）在查字形时替换，没有镜像码位或字形的（∑、√ 等）应用 'rtlm'。
+/// 不处理：Unicode 规范组合（字体缺少预组合字形时会分解，但不会把基字符与标记组合成预组合字形）；
+/// 没有 GPOS 时的回退标记定位只做水平居中（HarfBuzz 另按组合类调整竖直位置）；AAT trak；
 /// 可变字体的 FeatureVariations 与非默认实例；竖排。
 /// 簇值按 HarfBuzz 的默认级别（单调字素）：组合标记并入基字符的簇，连字取组件的最小簇值。
 /// 非 <see cref="OpenTypeFace"/> 的字型退回 <see cref="BasicTextShaper"/>。线程安全。
@@ -30,6 +36,16 @@ namespace AwAUI.Text;
 public sealed class OpenTypeShaper : TextShaper
 {
     public static OpenTypeShaper Instance { get; } = new();
+
+    /// <summary>
+    /// 从右到左的文本中，段落布局在整形之前把 <paramref name="cp"/> 原位替换成的镜像码点（UAX #9 L4）：Bidi_Mirroring_Glyph 与它的 UTF-16 长度相同。
+    /// 否则返回 -1，镜像留给整形器。
+    /// </summary>
+    internal static int InPlaceMirror(int cp)
+    {
+        int m = UnicodeData.GetBidiMirroringGlyph(cp);
+        return m != cp && m >= 0x10000 == cp >= 0x10000 ? m : -1;
+    }
 
     sealed class Scratch
     {
@@ -97,7 +113,14 @@ public sealed class OpenTypeShaper : TextShaper
         {
             int cp = CodePoint.Decode(text, i, out int len);
             if ((uint)(cp - 0xD800) <= 0x7FF) cp = CodePoint.ReplacementCharacter;
-            var info = new GlyphInfo { CodePoint = cp, Cluster = i, Mask = plan.GlobalMask };
+            uint mask = plan.GlobalMask;
+            if (rtl && InPlaceMirror(cp) < 0)
+            {
+                int mirror = UnicodeData.GetBidiMirroringGlyph(cp);
+                if (mirror != cp && face.TryGetGlyph(mirror, out _)) cp = mirror;
+                else mask |= plan.RtlmMask;
+            }
+            var info = new GlyphInfo { CodePoint = cp, Cluster = i, Mask = mask };
             UFlags fl = 0;
             if (BasicTextShaper.IsDefaultIgnorable(cp))
             {

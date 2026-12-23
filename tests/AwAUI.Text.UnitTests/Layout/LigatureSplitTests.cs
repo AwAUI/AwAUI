@@ -32,15 +32,7 @@ public class LigatureSplitTests
     /// <summary>在测试字体的 GDEF 末尾追加 LigCaretList（只覆盖 <paramref name="glyph"/>）。</summary>
     static OpenTypeFace WithCarets(ushort glyph, int format, params short[] carets)
     {
-        var tables = new Dictionary<string, byte[]>();
-        int n = BinaryPrimitives.ReadUInt16BigEndian(s_font.AsSpan(4));
-        for (int i = 0; i < n; i++)
-        {
-            var rec = s_font.AsSpan(12 + i * 16, 16);
-            string tag = System.Text.Encoding.ASCII.GetString(rec[..4]);
-            int offset = (int)BinaryPrimitives.ReadUInt32BigEndian(rec[8..]), length = (int)BinaryPrimitives.ReadUInt32BigEndian(rec[12..]);
-            tables[tag] = s_font.AsSpan(offset, length).ToArray();
-        }
+        var tables = SyntheticFont.ReadTables(s_font);
         var gdef = tables["GDEF"].ToList();
         if (gdef.Count % 2 != 0) gdef.Add(0);
         int list = gdef.Count;

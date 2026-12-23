@@ -159,13 +159,14 @@ public sealed partial class TextLayout
     /// 一组间距（单元 <paramref name="unit"/> 之前或之后）的行片段：层级按中性字符取两侧邻接单元（本行内的有效层级；行首 / 行尾外取段落层级）的较小者，
     /// 所以随所在的方向片段一起重排，处在不同方向的边界上时取外层（嵌入）方向。总宽为 0 时不生成。
     /// </summary>
-    void AddEdgeFrag(int unit, byte side, int lineStart, int contentEnd, int hangStart, byte paraLevel)
+    /// <param name="lineLevels">本行各字符经 L1 重置后的层级（下标从行首起；纯从左到右的段落为空）。</param>
+    void AddEdgeFrag(int unit, byte side, int lineStart, int contentEnd, int hangStart, byte paraLevel, ReadOnlySpan<byte> lineLevels)
     {
         float w = side == SideBefore ? _edgeBefore![unit] : _edgeAfter![unit];
         if (w == 0) return;
         int a = side == SideBefore ? unit - 1 : unit;
         int b = side == SideBefore ? unit : unit + 1;
-        byte level = Math.Min(EffectiveLevel(a), EffectiveLevel(b));
+        byte level = Math.Min(EdgeLevel(a, lineStart, contentEnd, hangStart, paraLevel, lineLevels), EdgeLevel(b, lineStart, contentEnd, hangStart, paraLevel, lineLevels));
         _frags.Add(new Frag
         {
             Item = unit < _unitCount ? _pieces[_units[unit].Piece].Item : TrailingEdgeItem,
@@ -175,10 +176,10 @@ public sealed partial class TextLayout
             Width = w,
             Edge = (byte)(side + 1),
         });
-
-        byte EffectiveLevel(int k) =>
-            k < lineStart || k >= contentEnd || k >= hangStart ? paraLevel : _items[_pieces[_units[k].Piece].Item].Level;
     }
+
+    byte EdgeLevel(int k, int lineStart, int contentEnd, int hangStart, byte paraLevel, ReadOnlySpan<byte> lineLevels) =>
+        k < lineStart || k >= contentEnd || k >= hangStart ? paraLevel : UnitLevel(k, lineStart, lineLevels);
 
     // ------------------------------------------------------------------ 占位尺寸更新
 
@@ -240,7 +241,7 @@ public sealed partial class TextLayout
             _rich = source._rich?.Clone() ?? new RichData();
         EnsureRich().Placeholders = placeholders;
         var units = new Unit[source._unitCount];
-        Array.Copy(source._units, units, source._unitCount);
+        Array.Copy(_units, units, source._unitCount);
         for (int i = 0; i < _items.Length; i++)
         {
             int p = _items[i].Placeholder;
