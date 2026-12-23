@@ -90,6 +90,16 @@ public sealed class GpuRenderBackend : RenderBackend
         device.DeviceLost += OnDeviceLost;
     }
 
+    /// <summary>
+    /// 默认使用可用的原生字形微调；跨平台逐像素比对时可关闭，统一使用轮廓光栅化（与 <see cref="SoftwareRenderBackend.UseNativeGlyphRasterization"/> 相同）。
+    /// 由工厂方法创建的后端用 <see cref="RenderCacheOptions.UseNativeGlyphRasterization"/> 设置。
+    /// </summary>
+    public bool UseNativeGlyphRasterization
+    {
+        get => _recorder.UseNativeGlyphRasterization;
+        init => _recorder.UseNativeGlyphRasterization = value;
+    }
+
     internal bool IsDisposed => _disposed;
     internal int DeviceGeneration => Volatile.Read(ref _deviceGeneration);
     internal bool IsCurrentGeneration(int generation) => !_disposed && Volatile.Read(ref _deviceGeneration) == generation;
@@ -249,6 +259,11 @@ public sealed class GpuRenderBackend : RenderBackend
         if (imageBudget is long img && img > 0) _images.SetBudgetBytes(img);
         if (layerBudget is long lyr && lyr > 0) _layerCache.SetBudgetBytes(lyr, _frame);
         if (options.MaxGlyphCacheBytes is long glyph && glyph > 0) _glyphs.SetMaxBytes(glyph);
+        if (options.UseNativeGlyphRasterization is bool native && native != _recorder.UseNativeGlyphRasterization)
+        {
+            _recorder.UseNativeGlyphRasterization = native;
+            _glyphs.Clear();   // 已缓存的掩码由另一种光栅器生成
+        }
     }
 
     /// <inheritdoc />

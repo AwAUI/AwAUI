@@ -116,7 +116,7 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
         return Self;
     }
 
-    /// <summary>配置渲染后端的 GPU / 光栅资源缓存预算（例如低显存设备上限制离屏图片与保留层显存占用）。</summary>
+    /// <summary>配置渲染后端的 GPU / 光栅资源缓存预算（例如低显存设备上限制离屏图片与保留层显存占用）与字形光栅器的选择。</summary>
     public TSelf UseRenderCacheOptions(RenderCacheOptions options)
     {
         ThrowIfDisposed();

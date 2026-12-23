@@ -1,5 +1,7 @@
 using AwAUI.Graphics;
 using AwAUI.Graphics.Text;
+using AwAUI.Render;
+using AwAUI.Render.Gpu;
 using AwAUI.Render.Gpu.Atlas;
 using AwAUI.Render.Gpu.Frame;
 using AwAUI.Render.Raster;
@@ -49,6 +51,47 @@ public sealed class DirectWriteGlyphTests
             Assert.Contains(native.Coverage!, value => value is > 0 and < 255);
         }
         else Assert.Null(native);
+    }
+
+    [Fact]
+    public void Native_rasterization_can_be_disabled_on_every_backend()
+    {
+        using var device = new RetainedLayerTests.StubGpuDevice();
+        using var byInit = new GpuRenderBackend(device, ownsDevice: false) { UseNativeGlyphRasterization = false };
+        Assert.False(byInit.UseNativeGlyphRasterization);
+
+        using var gpu = new GpuRenderBackend(device, ownsDevice: false);
+        Assert.True(gpu.UseNativeGlyphRasterization);
+        var off = new RenderCacheOptions { UseNativeGlyphRasterization = false }.Clone();
+        gpu.ConfigureCacheOptions(off);
+        Assert.False(gpu.UseNativeGlyphRasterization);
+        gpu.ConfigureCacheOptions(new RenderCacheOptions());   // 未设置：保持不变
+        Assert.False(gpu.UseNativeGlyphRasterization);
+
+        using var software = new SoftwareRenderBackend();
+        Assert.True(software.CreateContext().UseNativeGlyphRasterization);
+        software.ConfigureCacheOptions(off);
+        Assert.False(software.CreateContext().UseNativeGlyphRasterization);
+    }
+
+    [Fact]
+    public void Gpu_recorder_without_native_rasterization_uses_the_outline_mask()
+    {
+        var run = TextScenes.Run("H", 14);
+        var dc = new DrawingContext();
+        dc.DrawGlyphRun(run, new Point(8, 24), Color.Black);
+        var cache = new GlyphCache();
+        using var atlas = new MaskAtlas(null);
+        using var luts = new GradientLuts(null);
+        atlas.BeginFrame(1);
+        luts.BeginFrame(1);
+        var recorder = new FrameRecorder(atlas, luts, cache, new PathMaskCache(), null, new GpuCapabilities(4096, false)) { UseNativeGlyphRasterization = false };
+        var target = new PixelRect(0, 0, 96, 64);
+        recorder.Record(dc.Finish(), new FrameGraph(), target, target, 1, frame: 1, clear: null);
+        var key = new GlyphKey(run.Face, default, run.Glyphs[0], 14 * GlyphKey.SizeScale, 0, GlyphStyle.None);
+        Assert.True(cache.TryGet(key, out var mask));
+        var outline = new GlyphRasterizer(new Rasterizer()) { UseNativeGlyphRasterization = false }.Rasterize(key);
+        Assert.Equal(outline.Coverage, mask.Coverage);
     }
 
     [Fact]
