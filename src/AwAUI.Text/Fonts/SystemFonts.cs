@@ -183,6 +183,10 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
     {
         font = default;
         if (_native is null) return false;
+        // Windows 常用字体的零枚举直探保持优先，不为它们建立 DirectWrite 字体集合
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && !string.IsNullOrWhiteSpace(familyName)
+            && TryFindDirectWindowsFontFile(NormalizeFamilyKey(familyName), weight, style) is not null)
+            return false;
         try
         {
             return _native.TryMatchFont(familyName, weight, style, out font);

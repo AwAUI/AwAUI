@@ -9,6 +9,7 @@
   <Import Project="$(RepoRoot)build/Tests.props" />
   <ItemGroup>
     <Compile Include="../../src/Windows/AwAUI.Win32/Input/**/*.cs" Link="Platforms/Win32/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../../src/Windows/AwAUI.Win32/Win32SystemFontProvider.cs" Link="Platforms/Win32/Win32SystemFontProvider.cs" />
     <Compile Include="../../src/Shared/Platform/ShareRequestText.cs" Link="Platforms/Shared/ShareRequestText.cs" />
     <Compile Include="../../src/Shared/Platform/MessageBoxButtonLabels.cs" Link="Platforms/Shared/MessageBoxButtonLabels.cs" />
     <Compile Include="../../src/Linux/AwAUI.Linux.Gtk/Input/**/*.cs" Link="Platforms/Gtk/%(RecursiveDir)%(Filename)%(Extension)" />
