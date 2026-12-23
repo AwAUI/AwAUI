@@ -330,6 +330,13 @@ internal struct XErrorEvent
     public byte minor_code;     // 34
 }
 
+/// <summary>XWindowAttributes（136 字节）；只声明用到的字段。</summary>
+[StructLayout(LayoutKind.Explicit, Size = 136)]
+internal struct XWindowAttributes
+{
+    [FieldOffset(96)] public long all_event_masks; // 所有客户端在该窗口上选择的事件
+}
+
 /// <summary>XSetWindowAttributes（112 字节）。</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct XSetWindowAttributes

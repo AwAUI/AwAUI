@@ -10,6 +10,7 @@
 //
 // PROBE_TRAY_CONTEXT=1：托盘不设菜单，改为订阅 ContextRequested；每次 Clicked 在“有菜单 / 没有菜单”之间切换。
 //
+// --kiosk：全屏启动 → 恢复 → 再次全屏，在每次切换后记录实际呈现的窗口尺寸与焦点。
 // 所有可观察事件以 "PROBE " 前缀写到标准输出，断言在 Python 检查脚本里完成。
 // 用法：AwAUI.Linux.Runtime.Smoke [--timeout 秒]；AWAUI_LINUX_BACKEND=x11|wayland 选择后端，
 // AWAUI_LINUX_BACKEND=gtk 时用 UsePlatform(new GtkPlatform()) 选择 GTK 宿主后端（GDK 按 WAYLAND_DISPLAY / GDK_BACKEND 连 Wayland 或 X11）。
@@ -43,6 +44,7 @@ internal static class Program
     static int Main(string[] args)
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
+        bool kiosk = Array.IndexOf(args, "--kiosk") >= 0;
         int timeoutSeconds = 300;
         int index = Array.IndexOf(args, "--timeout");
         if (index >= 0 && index + 1 < args.Length)
@@ -54,9 +56,11 @@ internal static class Program
                 options.Title = "AwAUI runtime probe";
                 options.AppId = "awaui-runtime-probe";
                 options.Size = new Size(480, 320);
+                if (kiosk) options.State = WindowState.FullScreen;
             })
             .ConfigureHost((host, _) =>
             {
+                if (kiosk) ObserveKiosk(host);
                 Log("window-ready backend=" + host.BackendName
                     + " a11y=" + (host.Window.Accessibility is null ? "none" : host.Window.Accessibility.GetType().Name));
             });
@@ -84,6 +88,25 @@ internal static class Program
         s_tray?.Dispose();
         Log("exit " + exit.ToString(CultureInfo.InvariantCulture));
         return exit;
+    }
+
+    static void ObserveKiosk(UIHost host)
+    {
+        var window = host.Window;
+        var expected = new[] { WindowState.FullScreen, WindowState.Normal, WindowState.FullScreen };
+        int step = 0;
+        host.FrameCompleted += h =>
+        {
+            if (!h.LastFrame.Rendered || step == expected.Length || window.WindowState != expected[step]) return;
+            var size = window.ClientSize;
+            Log(FormattableString.Invariant($"kiosk step={step} state={window.WindowState} size={size.Width}x{size.Height} scale={window.RenderScale} active={window.IsActive}"));
+            int next = ++step;
+            h.Dispatcher!.Post(() =>
+            {
+                if (next == expected.Length) window.Close();
+                else window.SetWindowState(expected[next]);
+            });
+        };
     }
 
     internal static void Log(string message)

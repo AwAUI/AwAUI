@@ -46,6 +46,22 @@ public class X11WindowGeometryTests
         Assert.Equal(options.Position.Value, X11WindowGeometry.ResolveDesktopPosition(options, screens));
     }
 
+    [Theory]
+    [InlineData(100, 100, 0, 0, 2560, 1440)]     // 窗口在主显示器
+    [InlineData(1500, 100, 2560, 0, 1920, 1080)] // 大部分落在右侧显示器
+    [InlineData(5000, 5000, 0, 0, 2560, 1440)]   // 不与任何显示器重叠 → 主显示器
+    public void Full_screen_without_a_window_manager_covers_the_most_overlapped_output(
+        float x, float y, int left, int top, int width, int height)
+    {
+        var screens = new TestScreens(
+            new Screen("left", new Rect(0, 0, 1706.6666f, 960), new Rect(0, 0, 1706.6666f, 900), 1.5, true),
+            new Screen("right", new Rect(1706.6666f, 0, 1280, 720), new Rect(1706.6666f, 0, 1280, 720), 1.5, false));
+
+        // 目标是整个显示器（不是工作区），按缩放换回设备像素
+        Assert.Equal((left, top, width, height),
+            X11WindowGeometry.ResolveFullScreenBounds(screens, new Rect(x, y, 480, 320), 1.5));
+    }
+
     [Fact]
     public void Manual_position_is_used_as_is()
     {

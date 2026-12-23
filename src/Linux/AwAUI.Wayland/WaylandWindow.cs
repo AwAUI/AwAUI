@@ -74,6 +74,16 @@ internal static class WaylandGeometry
             : WindowState.Normal;
         return (ws, activated, resizing);
     }
+
+    /// <summary>
+    /// 按 configure 给出的尺寸决定客户区大小。某一维为 0 表示由客户端决定：回到 Normal 时恢复浮动尺寸
+    /// （否则退出全屏 / 最大化后仍保持铺满时的大小），其他状态沿用当前尺寸。
+    /// </summary>
+    public static Size ResolveConfigureSize(int width, int height, WindowState state, Size current, Size floating)
+    {
+        Size fallback = state == WindowState.Normal ? floating : current;
+        return new Size(width > 0 ? width : fallback.Width, height > 0 ? height : fallback.Height);
+    }
 }
 
 /// <summary>
@@ -455,6 +465,7 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
     WindowState _remapState;
     (int Width, int Height, WindowState State, bool Activated, bool Resizing)? _pendingConfigure;
     WindowState _windowState = WindowState.Normal;
+    Size _floatingSize; // 最近一次处于 Normal 状态时的尺寸
     bool _isActive = true;
     bool _frameRequested;
     int _postedFrame;
@@ -1313,6 +1324,7 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         if (_pendingConfigure is { } pending)
         {
             _pendingConfigure = null;
+            if (_windowState == WindowState.Normal) _floatingSize = _clientSize;
             if (pending.State != _windowState)
             {
                 _windowState = pending.State;
@@ -1324,9 +1336,8 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
                 (Events as IWindowLifecycleEvents)?.OnActivated(_isActive);
                 _accessibility?.OnWindowActivated(_isActive);
             }
-            var size = new Size(
-                pending.Width > 0 ? pending.Width : _clientSize.Width,
-                pending.Height > 0 ? pending.Height : _clientSize.Height);
+            var size = WaylandGeometry.ResolveConfigureSize(
+                pending.Width, pending.Height, pending.State, _clientSize, _floatingSize);
             if (pending.Resizing && size != _clientSize)
                 (Events as IWindowUserResizeEvents)?.OnUserResize();
             if (_closed || _remapping) return;

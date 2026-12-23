@@ -1,9 +1,22 @@
 using AwAUI.Graphics;
+using AwAUI.Platform;
 
 namespace AwAUI.Wayland.UnitTests;
 
 public class WaylandGeometryAndShmTests
 {
+    [Theory]
+    [InlineData(1280, 720, WindowState.FullScreen, 1280, 720)]
+    [InlineData(0, 0, WindowState.Normal, 480, 320)]     // 退出全屏后由客户端决定：恢复浮动尺寸
+    [InlineData(0, 0, WindowState.FullScreen, 800, 600)] // 其他状态沿用当前尺寸
+    [InlineData(640, 0, WindowState.Normal, 640, 320)]
+    public void Zero_configure_size_restores_the_floating_size_in_normal_state(
+        int width, int height, WindowState state, int expectedWidth, int expectedHeight)
+    {
+        var size = WaylandGeometry.ResolveConfigureSize(width, height, state, new Size(800, 600), new Size(480, 320));
+        Assert.Equal(new Size(expectedWidth, expectedHeight), size);
+    }
+
     [Theory]
     [InlineData(0u, 1.0)]
     [InlineData(120u, 1.0)]

@@ -67,6 +67,9 @@ internal static unsafe class Xlib
     public static extern int XSetInputFocus(IntPtr display, ulong focus, int revertTo, ulong time);
 
     [DllImport(Lib, ExactSpelling = true)]
+    public static extern int XGetWindowAttributes(IntPtr display, ulong window, XWindowAttributes* attributes);
+
+    [DllImport(Lib, ExactSpelling = true)]
     public static extern int XRaiseWindow(IntPtr display, ulong window);
     [DllImport(Lib, ExactSpelling = true)]
     public static extern int XLowerWindow(IntPtr display, ulong window);
@@ -237,6 +240,9 @@ internal static unsafe class Xlib
 
     // XGetVisualInfo 的模板掩码
     public const long VisualIDMask = 0x1, VisualScreenMask = 0x2;
+
+    // XSetInputFocus 的 revert_to
+    public const int RevertToPointerRoot = 1;
 
     // XSizeHints.flags
     public const long USPosition = 1L << 0, USSize = 1L << 1, PPosition = 1L << 2, PSize = 1L << 3,

@@ -115,6 +115,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
             NetWmStateMaximizedHorz = InternAtom(_display, "_NET_WM_STATE_MAXIMIZED_HORZ");
             NetWmStateAbove = InternAtom(_display, "_NET_WM_STATE_ABOVE");
             NetWmStateFullscreen = InternAtom(_display, "_NET_WM_STATE_FULLSCREEN");
+            NetSupported = InternAtom(_display, "_NET_SUPPORTED");
             NetWmStateHidden = InternAtom(_display, "_NET_WM_STATE_HIDDEN");
             NetWmStateSkipTaskbar = InternAtom(_display, "_NET_WM_STATE_SKIP_TASKBAR");
             NetWmStateSkipPager = InternAtom(_display, "_NET_WM_STATE_SKIP_PAGER");
@@ -214,6 +215,48 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     internal ulong NetWmStateMaximizedHorz { get; }
     internal ulong NetWmStateAbove { get; }
     internal ulong NetWmStateFullscreen { get; }
+    internal ulong NetSupported { get; }
+
+    /// <summary>
+    /// 根窗口上是否有客户端选择了 SubstructureRedirect，即是否有窗口管理器在运行。每次现查：
+    /// 极简会话里窗口管理器可能晚于应用启动，也可能根本没有。
+    /// </summary>
+    internal bool HasWindowManager
+    {
+        get
+        {
+            XWindowAttributes attributes;
+            return XGetWindowAttributes(_display, Root, &attributes) != 0
+                && (attributes.all_event_masks & SubstructureRedirectMask) != 0;
+        }
+    }
+
+    /// <summary>窗口管理器是否在 <c>_NET_SUPPORTED</c> 中声明支持 EWMH 全屏。</summary>
+    internal bool WindowManagerSupportsFullScreen
+    {
+        get
+        {
+            // WM 退出后根属性可能残留，先确认确实有 WM
+            if (!HasWindowManager) return false;
+            ulong actualType, nitems, bytesAfter;
+            int format;
+            byte* data = null;
+            int status = XGetWindowProperty(_display, Root, NetSupported, 0, 4096, 0, XA_ATOM,
+                &actualType, &format, &nitems, &bytesAfter, &data);
+            try
+            {
+                if (status != 0 || data == null || format != 32) return false;
+                long* atoms = (long*)data;
+                for (ulong i = 0; i < nitems; i++)
+                    if ((ulong)atoms[i] == NetWmStateFullscreen) return true;
+                return false;
+            }
+            finally
+            {
+                if (data != null) XFree(data);
+            }
+        }
+    }
     internal ulong NetWmStateHidden { get; }
     internal ulong NetWmStateSkipTaskbar { get; }
     internal ulong NetWmStateSkipPager { get; }
