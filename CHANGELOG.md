@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.3.14] - 2026-12-23
+
+`0.3` 系列的第 14 个补丁版，修复双向文本中的光标移动、组合字符与连字的编辑和显示、Emoji 字体回退等文本问题，以及 Windows 上扩展标题栏的原生按钮重影和托盘图标无法更新，并支持 OpenType `rtlm` 与关闭系统原生字形光栅化。
+
 ### 新特性
 
 - **可关闭系统原生字形光栅化（#175）**：`RenderCacheOptions.UseNativeGlyphRasterization = false`（经 `UseRenderCacheOptions` 设置）对软件与 GPU 后端都生效，Windows 也改用与其他平台相同的轮廓光栅化，适合跨平台截图比对；`GpuRenderBackend` 增加同名属性。
