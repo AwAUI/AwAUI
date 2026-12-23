@@ -304,7 +304,7 @@ public class TextInputCompositionTests
         Assert.Equal("ab😀", f.Input().Value);
         Assert.Equal("•••", f.Ime.Client.GetText(new TextInputRange(0, 4)));
         f.Frame();
-        // 掩码按码点：插入点在第 3 个圆点之后
+        // 掩码按字素簇：插入点在第 3 个圆点之后
         Assert.Equal(f.CharX(3), f.Ime.LastCaretRect!.Value.X, 0.5f);
     }
 
@@ -699,7 +699,7 @@ public class TextEditingTests
     [Theory]
     [InlineData("hello  world", 0, 5)]
     [InlineData("hello  world", 5, 12)]
-    [InlineData("a.b", 0, 1)]
+    [InlineData("a-b", 0, 1)]
     [InlineData("你好世界", 0, 1)]
     public void Next_word_end(string s, int from, int expected) => Assert.Equal(expected, TextEditing.NextWordEnd(s, from));
 
@@ -722,12 +722,55 @@ public class TextEditingTests
     }
 
     [Fact]
-    public void Previous_grapheme_is_bounded_on_pathological_input()
+    public void Previous_grapheme_keeps_a_long_combining_sequence_whole()
     {
-        // 上万个组合记号：一次退格的回溯步数有上限
+        // 上万个组合记号仍是一个字素簇，与 TextLayout 一致
         var s = "a" + new string('́', 20000);
         int p = TextEditing.PreviousGrapheme(s, s.Length);
-        Assert.True(p > 0 && p < s.Length);
-        Assert.True(s.Length - p <= 66);
+        Assert.Equal(0, p);
+        Assert.Equal(s.Length, TextEditing.NextGrapheme(s, 0));
+    }
+
+    [Theory]
+    [InlineData("\u0915\u094D\u0937x", 3)]      // GB9c：天城文合字 क्ष
+    [InlineData("a\u200Db", 2)]                   // GB11：非 emoji 不跨 ZWJ 合并
+    [InlineData("\u1112\u1161\u11ABx", 3)]      // GB6–GB8：谚文字母
+    [InlineData("\u0600\u0661x", 2)]             // GB9b：Prepend
+    public void Grapheme_rules_match_the_layout_engine(string s, int expected)
+    {
+        Assert.Equal(expected, TextEditing.NextGrapheme(s, 0));
+        Assert.Equal(0, TextEditing.PreviousGrapheme(s, expected));
+    }
+
+    [Fact]
+    public void Long_regional_indicator_runs_keep_their_pairing()
+    {
+        var s = string.Concat(Enumerable.Repeat("🇩🇪", 50)) + "🇫";
+        Assert.Equal(s.Length - 2, TextEditing.PreviousGrapheme(s, s.Length));
+        Assert.Equal(s.Length - 6, TextEditing.PreviousGrapheme(s, s.Length - 2));
+    }
+
+    [Fact]
+    public void Word_boundaries_follow_uax29()
+    {
+        Assert.Equal((0, 5), TextEditing.WordAt("don't stop", 1));
+        Assert.Equal((0, 4), TextEditing.WordAt("3.14 x", 2));
+        Assert.Equal((0, 4), TextEditing.WordAt("カタカナ語", 1));
+        Assert.Equal((1, 4), TextEditing.WordAt("a...b", 2));
+        Assert.Equal((4, 7), TextEditing.WordAt("foo\nbar", 5));
+        Assert.Equal(7, TextEditing.NextWordEnd("foo\nbar", 3));
+        Assert.Equal(0, TextEditing.PreviousWordStart("foo \n \n", 7));
+    }
+
+    [Fact]
+    public void Password_mask_counts_grapheme_clusters()
+    {
+        const string s = "e\u0301👨‍👩‍👧x";   // é、家庭、x
+        Assert.Equal("•••", TextEditing.Mask(s));
+        Assert.Equal(1, TextEditing.ToDisplay(s, 2, password: true));
+        Assert.Equal(2, TextEditing.ToDisplay(s, 10, password: true));
+        Assert.Equal(2, TextEditing.FromDisplay(s, 1, password: true));
+        Assert.Equal(10, TextEditing.FromDisplay(s, 2, password: true));
+        Assert.Equal(s.Length, TextEditing.FromDisplay(s, 9, password: true));
     }
 }
