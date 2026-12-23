@@ -254,6 +254,9 @@ public sealed class Svg : ElementNode
     /// <summary>固有高度提示。</summary>
     public float? Height { get; set; }
 
+    /// <summary>路径抗锯齿边缘的覆盖度补偿，默认不补偿。见 <see cref="AwAUI.Graphics.EdgeCompensation"/>。</summary>
+    public AwAUI.Graphics.EdgeCompensation EdgeCompensation { get; set; }
+
     protected internal override Element CreateElement() => new SvgElement();
 
     protected internal override void Diff(ElementNode? oldNode, Element element)
@@ -263,6 +266,7 @@ public sealed class Svg : ElementNode
         var e = (SvgElement)element;
         if (old is null || !ReferenceEquals(old.Document, Document)) e.SetDocument(Document);
         if (old is null || old.Width != Width || old.Height != Height) e.SetSizeHints(Width, Height);
+        e.SetEdgeCompensation(EdgeCompensation);
     }
 }
 

@@ -1,4 +1,5 @@
 using System;
+using AwAUI.Graphics;
 using AwAUI.Svg;
 
 namespace AwAUI.UI;
@@ -29,6 +30,12 @@ public sealed class Icon : Component
     /// <summary>附加的 class（与 <c>aw-icon</c> 合并）。</summary>
     public ClassValue Class { get; set; }
 
+    /// <summary>
+    /// 小尺寸、细描边图标的抗锯齿边缘补偿，默认 <see cref="AwAUI.Graphics.EdgeCompensation.None"/>。
+    /// 一般用 <see cref="AwAUI.Graphics.EdgeCompensation.Auto"/>，按图标的文字颜色决定方向。
+    /// </summary>
+    public EdgeCompensation EdgeCompensation { get; set; }
+
     protected override Node Build()
     {
         var svg = new Svg(Document)
@@ -36,6 +43,7 @@ public sealed class Icon : Component
             Class = Class.IsEmpty ? (ClassValue)"aw-icon" : (ClassValue)("aw-icon " + Class),
             Role = Label is null ? Role.None : Role.Image,
             AriaLabel = Label,
+            EdgeCompensation = EdgeCompensation,
         };
         if (Size is { Length: > 0 } size && IsSafeLength(size)) svg.Style = "width:" + size + ";height:" + size;
         if (Label is null) svg.Attributes["aria-hidden"] = "true";
@@ -54,7 +62,8 @@ public sealed class Icon : Component
 
     protected override bool PropsEqual(Component other) =>
         other is Icon o && ReferenceEquals(o.Document, Document) && string.Equals(o.Size, Size, StringComparison.Ordinal)
-        && string.Equals(o.Label, Label, StringComparison.Ordinal) && o.Class == Class;
+        && string.Equals(o.Label, Label, StringComparison.Ordinal) && o.Class == Class
+        && o.EdgeCompensation == EdgeCompensation;
 
     protected override void AdoptProps(Component other)
     {
@@ -63,5 +72,6 @@ public sealed class Icon : Component
         Size = o.Size;
         Label = o.Label;
         Class = o.Class;
+        EdgeCompensation = o.EdgeCompensation;
     }
 }

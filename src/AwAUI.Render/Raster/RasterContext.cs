@@ -25,6 +25,7 @@ internal sealed partial class RasterContext
     readonly PathBuilder _pathScratch = new();
     readonly FillSink _fillSink = new();
     readonly MaskSink _roundSink = new();
+    readonly EdgeCoverageSink _edgeSink = new();
     // 单命令复用的着色器槽位（每条绘制命令同步执行完毕后不再被读取，避免逐命令分配 GradientShader / ImageShader / BitmapRowShader）
     readonly SolidShader _solidShader = new SolidShader(default);
     readonly GradientShader _gradientShader = new();
@@ -948,13 +949,15 @@ internal sealed partial class RasterContext
                 case DrawOp.FillPath:
                 {
                     var c = reader.Read<FillPathCmd>();
-                    FillPath(reader.GetResource<VectorPath>(c.PathRef), c.Paint, reader.GetBrush(c.Paint), aa);
+                    FillPath(reader.GetResource<VectorPath>(c.PathRef), c.Paint, reader.GetBrush(c.Paint), aa,
+                        EdgeCoverage.Exponent(reader.Flags));
                     break;
                 }
                 case DrawOp.StrokePath:
                 {
                     var c = reader.Read<StrokePathCmd>();
-                    StrokePath(reader.GetResource<VectorPath>(c.PathRef), c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa);
+                    StrokePath(reader.GetResource<VectorPath>(c.PathRef), c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa,
+                        EdgeCoverage.Exponent(reader.Flags));
                     break;
                 }
                 case DrawOp.DrawGlyphRun:
@@ -2168,23 +2171,23 @@ internal sealed partial class RasterContext
         foreach (var point in points) line.Add(point);
     }
 
-    void FillPath(VectorPath path, in PaintData paint, object? brush, bool aa)
+    void FillPath(VectorPath path, in PaintData paint, object? brush, bool aa, float edgeExponent = 1f)
     {
         if (_state.Clip.IsEmpty || path.IsEmpty || !IntersectsClip(path.Bounds)) return;
         var sink = PrepareSink(paint, brush);
         if (sink == null) return;
-        FillPath(path, aa, sink);
+        FillPath(path, aa, sink, edgeExponent);
     }
 
-    void FillPath(VectorPath path, bool aa, FillSink sink)
+    void FillPath(VectorPath path, bool aa, FillSink sink, float edgeExponent = 1f)
     {
         if (_state.Clip.IsEmpty || path.IsEmpty || !IntersectsClip(path.Bounds)) return;
         _poly.Clear();
         Flattener.FlattenToPolygons(path, _state.Ctm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(_window, 1));
-        _rasterizer.Fill(_poly, path.FillRule, aa, _state.Clip.Bounds, _window, sink);
+        _rasterizer.Fill(_poly, path.FillRule, aa, _state.Clip.Bounds, _window, _edgeSink.Reset(sink, edgeExponent));
     }
 
-    void StrokePath(VectorPath path, in PaintData paint, object? brush, Stroke stroke, bool aa)
+    void StrokePath(VectorPath path, in PaintData paint, object? brush, Stroke stroke, bool aa, float edgeExponent = 1f)
     {
         if (_state.Clip.IsEmpty || path.IsEmpty || !IntersectsClip(path.Bounds.Inflate(stroke.Outset))) return;
         // 在局部空间展平与描边（非均匀缩放下线宽随之变形），再变换到设备空间
@@ -2195,10 +2198,10 @@ internal sealed partial class RasterContext
         var cull = LocalCull(_window, _state.Ctm, stroke);
         // 虚线不能用弦代替范围外的曲线（会改变弧长与可见部分的虚线相位），只在生成虚线时裁剪
         Flattener.FlattenToPolylines(path, tol, stroke.Dashes is null ? cull : null, _polylines);
-        StrokePolylines(paint, brush, stroke, aa, tol, cull);
+        StrokePolylines(paint, brush, stroke, aa, tol, cull, edgeExponent);
     }
 
-    void StrokePolylines(in PaintData paint, object? brush, Stroke stroke, bool aa, float tol, CullRect? cull)
+    void StrokePolylines(in PaintData paint, object? brush, Stroke stroke, bool aa, float tol, CullRect? cull, float edgeExponent = 1f)
     {
         _poly.Clear();
         if (!Stroker.Stroke(_polylines, stroke, tol, _poly, stroke.Dashes is null ? null : cull, _strokePoints, _strokeDirections))
@@ -2206,7 +2209,7 @@ internal sealed partial class RasterContext
         _poly.Transform(_state.Ctm);
         var sink = PrepareSink(paint, brush);
         if (sink == null) return;
-        _rasterizer.Fill(_poly, FillRule.NonZero, aa, _state.Clip.Bounds, _window, sink);
+        _rasterizer.Fill(_poly, FillRule.NonZero, aa, _state.Clip.Bounds, _window, _edgeSink.Reset(sink, edgeExponent));
     }
 
     /// <summary>

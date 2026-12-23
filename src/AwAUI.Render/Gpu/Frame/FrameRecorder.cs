@@ -126,8 +126,11 @@ internal sealed partial class FrameRecorder
 
     readonly struct PendingPathJob
     {
-        public PendingPathJob(VectorPath path, Stroke? stroke, in Matrix3x2 ctm, PixelRect area, bool aa, AtlasSlot slot)
+        public float EdgeExponent { get; }
+
+        public PendingPathJob(VectorPath path, Stroke? stroke, in Matrix3x2 ctm, PixelRect area, bool aa, AtlasSlot slot, float edgeExponent)
         {
+            EdgeExponent = edgeExponent;
             Path = path;
             Stroke = stroke;
             Ctm = ctm;
@@ -880,13 +883,15 @@ internal sealed partial class FrameRecorder
                 case DrawOp.FillPath:
                 {
                     var c = reader.Read<FillPathCmd>();
-                    FillPath(reader.GetResource<VectorPath>(c.PathRef), c.Paint, reader.GetBrush(c.Paint), aa);
+                    FillPath(reader.GetResource<VectorPath>(c.PathRef), c.Paint, reader.GetBrush(c.Paint), aa,
+                        EdgeCoverage.Exponent(reader.Flags));
                     break;
                 }
                 case DrawOp.StrokePath:
                 {
                     var c = reader.Read<StrokePathCmd>();
-                    StrokePath(reader.GetResource<VectorPath>(c.PathRef), c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa);
+                    StrokePath(reader.GetResource<VectorPath>(c.PathRef), c.Paint, reader.GetBrush(c.Paint), reader.GetResource<Stroke>(c.StrokeRef), aa,
+                        EdgeCoverage.Exponent(reader.Flags));
                     break;
                 }
                 case DrawOp.DrawGlyphRun:
@@ -2582,7 +2587,7 @@ internal sealed partial class FrameRecorder
         StrokePath(builder.ToPathShared(), paint, brush, stroke, aa);
     }
 
-    void FillPath(VectorPath path, in PaintData paint, object? brush, bool aa)
+    void FillPath(VectorPath path, in PaintData paint, object? brush, bool aa, float edgeExponent = 1f)
     {
         var clip = _state.Clip;
         if (clip.IsEmpty || path.IsEmpty) return;
@@ -2593,7 +2598,7 @@ internal sealed partial class FrameRecorder
         var q = new GpuQuadInstance();
         if (!SetPaint(ref q, paint, brush, out var lut, out var mode)) return;
 
-        if (PathMask(path, null, ctm, area, aa, out var slot)) EmitMask(ref q, slot, area.X, area.Y, area, lut, mode);
+        if (PathMask(path, null, ctm, area, aa, out var slot, edgeExponent)) EmitMask(ref q, slot, area.X, area.Y, area, lut, mode);
     }
 
     /// <summary>
@@ -2968,28 +2973,29 @@ internal sealed partial class FrameRecorder
         }
     }
 
-    void StrokePath(VectorPath path, in PaintData paint, object? brush, Stroke stroke, bool aa)
+    void StrokePath(VectorPath path, in PaintData paint, object? brush, Stroke stroke, bool aa, float edgeExponent = 1f)
     {
         var clip = _state.Clip;
         if (clip.IsEmpty || path.IsEmpty) return;
         var ctm = _state.Ctm;
         if (ctm.MaxScale() <= 0) return;
-        if (TryEmitCapsuleStroke(path, paint, brush, stroke, aa)) return;
+        // 胶囊线段在着色器里解析覆盖度；要补偿的描边改走 CPU 掩码，与软件后端用同一条曲线
+        if (edgeExponent == 1f && TryEmitCapsuleStroke(path, paint, brush, stroke, aa)) return;
         var area = PixelRect.RoundOut(path.Bounds.Inflate(stroke.Outset).TransformBounds(ctm)).Intersect(clip.Bounds);
         if (area.IsEmpty) return;
         var q = new GpuQuadInstance();
         if (!SetPaint(ref q, paint, brush, out var lut, out var mode)) return;
 
-        if (PathMask(path, stroke, ctm, area, aa, out var slot)) EmitMask(ref q, slot, area.X, area.Y, area, lut, mode);
+        if (PathMask(path, stroke, ctm, area, aa, out var slot, edgeExponent)) EmitMask(ref q, slot, area.X, area.Y, area, lut, mode);
     }
 
     /// <summary>路径（或其描边）在 <paramref name="area"/> 内的 A8 覆盖率：先查跨帧缓存，未命中时用与软件后端相同的光栅器生成。</summary>
-    bool PathMask(VectorPath path, Stroke? stroke, in Matrix3x2 ctm, PixelRect area, bool aa, out AtlasSlot slot)
+    bool PathMask(VectorPath path, Stroke? stroke, in Matrix3x2 ctm, PixelRect area, bool aa, out AtlasSlot slot, float edgeExponent = 1f)
     {
         // 提取整数设备像素平移：滚动或平移同一路径时只改变整数平移量，归一化到 [0, 1) 子像素偏移后可跨帧 100% 命中缓存
         NormalizeMask(ctm, area, out var normCtm, out var normArea);
         bool cacheable = PathMaskKey.IsCacheable(path);
-        var key = cacheable ? new PathMaskKey(path, stroke, normCtm, normArea, aa) : default;
+        var key = cacheable ? new PathMaskKey(path, stroke, normCtm, normArea, aa, edgeExponent) : default;
         if (cacheable && _pathCache.TryGet(key, _frame, out slot)) return true;
         bool large = normArea.Width > _atlas.PageSize || normArea.Height > _atlas.PageSize;
         if (!(large && cacheable && _pathCache.RepeatsAcrossFrames(key, _frame) && _atlas.TryAllocateSpareLarge(normArea.Width, normArea.Height, out slot))
@@ -3003,12 +3009,12 @@ internal sealed partial class FrameRecorder
             if (path.IsShared)
             {
                 path = path.Snapshot();
-                key = new PathMaskKey(path, stroke, normCtm, normArea, aa);
+                key = new PathMaskKey(path, stroke, normCtm, normArea, aa, edgeExponent);
             }
             _pathCache.Add(key, slot, _frame);
         }
 
-        var job = new PendingPathJob(path, stroke, normCtm, normArea, aa, slot);
+        var job = new PendingPathJob(path, stroke, normCtm, normArea, aa, slot, edgeExponent);
         // Oversized/transient borrowed paths must finish before their scratch storage is reused.
         if (path.IsShared || RasterContext.WorkBudgetOverride is not null)
         {
@@ -3088,7 +3094,7 @@ internal sealed partial class FrameRecorder
         }
         job.Slot.Clear();
         rasterizer.Fill(poly, job.Stroke is null ? job.Path.FillRule : FillRule.NonZero, job.AntiAlias, job.Area,
-            sink.Reset(job.Slot.Page.Shadow, job.Slot.Offset, job.Slot.Page.Width, job.Area));
+            sink.Reset(job.Slot.Page.Shadow, job.Slot.Offset, job.Slot.Page.Width, job.Area, job.EdgeExponent));
         return dashDegraded;
     }
 

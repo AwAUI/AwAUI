@@ -8,7 +8,7 @@ namespace AwAUI.Render.Gpu.Atlas;
 
 /// <summary>
 /// 路径覆盖率掩码的跨帧缓存（design/03：「带缓存键（路径哈希 + 缩放）」）。
-/// 键按内容比较：路径的动词与点、填充规则、完整变换、抗锯齿、描边参数，以及掩码区域（裁剪会截掉掩码的一部分）。
+/// 键按内容比较：路径的动词与点、填充规则、完整变换、抗锯齿、边缘补偿曲线、描边参数，以及掩码区域（裁剪会截掉掩码的一部分）。
 /// 因此每帧重建的同形路径（例如每帧重新录制的 DisplayList）也能命中。
 /// 条目数有上限；超出时清掉最久未用的一半。页被淘汰后条目自动失效（<see cref="AtlasSlot.IsValid"/>）。
 /// </summary>
@@ -137,19 +137,21 @@ internal readonly struct PathMaskKey : IEquatable<PathMaskKey>
     readonly Matrix3x2 _matrix;
     readonly PixelRect _area;
     readonly bool _antiAlias;
+    readonly float _edgeExponent;
     readonly int _hash;
 
-    public PathMaskKey(VectorPath path, Stroke? stroke, in Matrix3x2 matrix, PixelRect area, bool antiAlias)
+    public PathMaskKey(VectorPath path, Stroke? stroke, in Matrix3x2 matrix, PixelRect area, bool antiAlias, float edgeExponent = 1f)
     {
         _path = path;
         _stroke = stroke;
         _matrix = matrix;
         _area = area;
         _antiAlias = antiAlias;
+        _edgeExponent = edgeExponent;
         int h = HashCodeCompat.Combine(KeyHash.Seed, (int)path.FillRule, area.GetHashCode(), antiAlias ? 1 : 0);
         h = HashCodeCompat.Combine(h, matrix.M11.GetHashCode(), matrix.M12.GetHashCode(), matrix.M21.GetHashCode());
         h = HashCodeCompat.Combine(h, matrix.M22.GetHashCode(), matrix.M31.GetHashCode(), matrix.M32.GetHashCode());
-        h = HashCodeCompat.Combine(h, path.GetGeometryHash());
+        h = HashCodeCompat.Combine(h, path.GetGeometryHash(), edgeExponent.GetHashCode());
         if (stroke is not null) h = HashCodeCompat.Combine(h, StrokeHash(stroke));
         _hash = h;
     }
@@ -181,7 +183,8 @@ internal readonly struct PathMaskKey : IEquatable<PathMaskKey>
 
     public bool Equals(PathMaskKey o)
     {
-        if (_hash != o._hash || _area != o._area || _antiAlias != o._antiAlias || !SameMatrix(_matrix, o._matrix)) return false;
+        if (_hash != o._hash || _area != o._area || _antiAlias != o._antiAlias || _edgeExponent != o._edgeExponent
+            || !SameMatrix(_matrix, o._matrix)) return false;
         if (!StrokeEquals(_stroke, o._stroke)) return false;
         if (ReferenceEquals(_path, o._path)) return true;
         if (_path.FillRule != o._path.FillRule) return false;

@@ -625,4 +625,23 @@ public class DocumentTests
         var list = dc.Finish();
         Assert.False(list.IsEmpty);
     }
+
+    [Fact]
+    public void Edge_compensation_reaches_fill_and_stroke_commands_only_when_asked()
+    {
+        var doc = SvgDocument.Parse("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><g opacity='.5'><path d='M1 1H9V9Z' fill='currentColor' stroke='#ffffff'/></g></svg>");
+        static List<DrawFlags> Flags(DisplayList list)
+        {
+            var result = new List<DrawFlags>();
+            var reader = list.GetReader();
+            while (reader.MoveNext())
+                if (reader.Op is DrawOp.FillPath or DrawOp.StrokePath) result.Add(reader.Flags);
+            return result;
+        }
+        var bounds = new Rect(0, 0, 10, 10);
+        Assert.Equal(new[] { DrawFlags.AntiAlias, DrawFlags.AntiAlias }, Flags(doc.ToDisplayList(bounds)));
+        // Auto 逐个画刷决定：黑色填充与白色描边方向相反
+        Assert.Equal(new[] { DrawFlags.AntiAlias | DrawFlags.DarkOnLightEdges, DrawFlags.AntiAlias | DrawFlags.LightOnDarkEdges },
+            Flags(doc.ToDisplayList(bounds, new SvgRenderOptions { EdgeCompensation = EdgeCompensation.Auto })));
+    }
 }

@@ -111,6 +111,52 @@ public partial class SvgElementTests
     }
 
     [Fact]
+    public void Icon_edge_compensation_is_off_by_default_and_rerecords_when_changed()
+    {
+        var doc = SvgDocument.Parse("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><circle cx='5' cy='5' r='4.3' fill='currentColor'/></svg>");
+        var edges = new State<EdgeCompensation>(EdgeCompensation.None);
+        var h = new PipelineHarness(new Lambda
+        {
+            Render = () => new Div { Style = "color: #000000", Children = [new Icon(doc) { EdgeCompensation = edges.Value }] },
+        });
+        var svg = (SvgElement)h.Root.RootElement.ByTag("svg");
+        Assert.Equal(EdgeCompensation.None, new Icon(doc).EdgeCompensation);
+        int Red() { using var bmp = h.Render(); int sum = 0; for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) sum += (int)(bmp.GetPixel(x, y).R * 255); return sum; }
+        int off = Red();
+
+        edges.Value = EdgeCompensation.Auto;
+        h.Frame();
+        Assert.Equal(EdgeCompensation.Auto, svg.EdgeCompensation);
+        Assert.Equal(2, svg.Recordings);
+        Assert.True(Red() > off, "dark ink: partially covered pixels get lighter");
+
+        edges.Value = EdgeCompensation.None;
+        h.Frame();
+        Assert.Equal(off, Red());
+    }
+
+    [Theory]
+    [InlineData(1.25f)]
+    [InlineData(1.5f)]
+    [InlineData(1.75f)]
+    public void Icon_view_box_lands_on_device_pixels_at_fractional_scales(float scale)
+    {
+        // viewBox 铺满的实心方块：对齐时只有全黑与全白像素
+        var doc = SvgDocument.Parse("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' fill='#000000'/></svg>");
+        foreach (float pad in new[] { 0f, 0.3f, 1f, 1.3f, 7.7f })
+        {
+            var h = new PipelineHarness(new Div { Style = $"display: flex; align-items: center; height: 41px; padding: {pad.ToString(System.Globalization.CultureInfo.InvariantCulture)}px", Children = [new Icon(doc) { Size = "25px" }] }, scale: scale);
+            using var bmp = h.Render();
+            for (int y = 0; y < 100; y++)
+                for (int x = 0; x < 100; x++)
+                {
+                    float r = bmp.GetPixel(x, y).R;
+                    Assert.True(r is < 0.001f or > 0.999f, $"padding {pad}: partial pixel {r} at ({x}, {y})");
+                }
+        }
+    }
+
+    [Fact]
     public void Icon_rebuild_with_equal_props_is_skipped()
     {
         var doc = SvgDocument.Parse(TintedIcon);

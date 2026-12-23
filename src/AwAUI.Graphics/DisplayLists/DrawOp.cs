@@ -65,4 +65,8 @@ public enum DrawFlags : byte
 {
     None = 0,
     AntiAlias = 1,
+    /// <summary>FillPath / StrokePath：按 <see cref="EdgeCompensation.DarkOnLight"/> 调整部分覆盖度。</summary>
+    DarkOnLightEdges = 2,
+    /// <summary>FillPath / StrokePath：按 <see cref="EdgeCompensation.LightOnDark"/> 调整部分覆盖度。</summary>
+    LightOnDarkEdges = 4,
 }

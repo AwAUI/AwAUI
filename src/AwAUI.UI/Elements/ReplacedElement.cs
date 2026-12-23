@@ -325,29 +325,31 @@ internal closed class ReplacedContent
         SvgDocument? _doc;
         float _w, _h;
         Color _color;
+        EdgeCompensation _edges;
 
         /// <summary>重新录制的次数（测试与诊断）。</summary>
         public int Recordings { get; private set; }
 
-        public DisplayList Get(SvgDocument doc, float width, float height, Color currentColor)
+        public DisplayList Get(SvgDocument doc, float width, float height, Color currentColor, EdgeCompensation edges = EdgeCompensation.None)
         {
             if (!ImageContent.IsSvgEnabled) return DisplayList.Empty;
             bool colorMatters = doc.UsesCurrentColor;
-            if (_list is not null && ReferenceEquals(_doc, doc) && _w == width && _h == height && (!colorMatters || _color.Equals(currentColor)))
+            if (_list is not null && ReferenceEquals(_doc, doc) && _w == width && _h == height && _edges == edges && (!colorMatters || _color.Equals(currentColor)))
                 return _list;
-            _list = doc.ToDisplayList(new Rect(0, 0, width, height), new SvgRenderOptions { CurrentColor = currentColor });
+            _list = doc.ToDisplayList(new Rect(0, 0, width, height), new SvgRenderOptions { CurrentColor = currentColor, EdgeCompensation = edges });
             _doc = doc;
             _w = width;
             _h = height;
             _color = currentColor;
+            _edges = edges;
             Recordings++;
             return _list;
         }
 
-        public void Draw(DrawingContext dc, SvgDocument doc, Rect destination, Color currentColor)
+        public void Draw(DrawingContext dc, SvgDocument doc, Rect destination, Color currentColor, EdgeCompensation edges = EdgeCompensation.None)
         {
             if (!(destination.Width > 0) || !(destination.Height > 0)) return;
-            var list = Get(doc, destination.Width, destination.Height, currentColor);
+            var list = Get(doc, destination.Width, destination.Height, currentColor, edges);
             if (list.IsEmpty) return;
             dc.Save();
             dc.Translate(destination.X, destination.Y);
@@ -698,6 +700,16 @@ public sealed class SvgElement : ReplacedElement
 
     internal void SetSizeHints(float? width, float? height) => SetHints(width, height);
 
+    /// <summary>抗锯齿边缘补偿（见 <see cref="Svg.EdgeCompensation"/>）。</summary>
+    public EdgeCompensation EdgeCompensation { get; private set; }
+
+    internal void SetEdgeCompensation(EdgeCompensation value)
+    {
+        if (EdgeCompensation == value) return;
+        EdgeCompensation = value;
+        PropertyChanged("edge-compensation", ElementDirtyFlags.Paint);
+    }
+
     internal override ReplacedContent? GetContent(RenderPipeline pipeline) => _view;
 
     sealed class SvgContentView : ReplacedContent
@@ -719,10 +731,25 @@ public sealed class SvgElement : ReplacedElement
             var natural = Owner?.Measure.NaturalSize ?? _doc.IntrinsicSize;
             var dst = ObjectFitting.Place(style.ObjectFit, style.ObjectPosition, natural, NaturalRatio, contentBox);
             if (!(dst.Width > 0) || !(dst.Height > 0)) return;
+            dst = SnapViewBoxOrigin(_doc, dst, scale);
             var color = style.ResolveColor(style.Color);
             bool saved = BeginContentClip(dc, contentBox, style, Owner, Overflows(dst, contentBox));
-            Picture.Draw(dc, _doc, dst, color);
+            Picture.Draw(dc, _doc, dst, color, Owner?.EdgeCompensation ?? default);
             if (saved) dc.Restore();
+        }
+
+        /// <summary>
+        /// 平移目标矩形，使 viewBox 原点落在整设备像素上（尺寸不变，移动不超过半个像素）。内容盒本身已对齐，但分数缩放下宽高可能差
+        /// 一个设备像素（25px 在 150% 下是 37×38），居中的 viewBox 就偏移半个像素，整个图标的横平竖直笔画都会发虚。
+        /// 只依赖尺寸与缩放，与元素位置无关。
+        /// </summary>
+        static Rect SnapViewBoxOrigin(SvgDocument doc, Rect dst, float scale)
+        {
+            if (!doc.HasViewBox || !(scale > 0) || float.IsInfinity(scale)) return dst;
+            var map = doc.PreserveAspectRatio.GetTransform(doc.ViewBox, dst);
+            var origin = System.Numerics.Vector2.Transform(new System.Numerics.Vector2(doc.ViewBox.X, doc.ViewBox.Y), map);
+            float Delta(float v) => (float)(Math.Floor(v * (double)scale + 0.5) / scale) - v;
+            return dst.Offset(Delta(origin.X), Delta(origin.Y));
         }
 
         /// <summary>所属元素（尺寸提示覆盖文档的固有尺寸）。</summary>
