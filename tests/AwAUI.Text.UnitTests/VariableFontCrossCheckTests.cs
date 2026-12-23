@@ -50,4 +50,60 @@ public class VariableFontCrossCheckTests
     [MemberData(nameof(Advances))]
     public void Gvar_phantom_points_match_hvar(float weight, float width, float[] expected) =>
         AssertAdvances(OpenTypeFace.Load(Without(TrueTypeVar, "HVAR")), weight, width, expected);
+
+    // 与 hb-info --list-metrics --variations=wght=… 一致
+    [Theory]
+    [InlineData(400, 800, -200, 0, 500, 700, -100, 50, 300, 50, 900, -250)]
+    [InlineData(900, 850, -220, 10, 520, 710, -120, 80, 315, 75, 960, -280)]
+    [InlineData(100, 770, -188, -6, 488, 694, -88, 32, 291, 35, 864, -232)]
+    public void Metrics_follow_mvar(float weight, int ascender, int descender, int lineGap, int xHeight, int capHeight,
+        int underlinePosition, int underlineThickness, int strikeoutPosition, int strikeoutThickness, int winAscender, int winDescender)
+    {
+        foreach (var file in new[] { TrueTypeVar, Cff2Var })
+        {
+            var face = TestFonts.Load(file);
+            var variation = Variation(weight, 100);
+            foreach (var m in new[] { face.GetMetrics(variation), face.WithVariations(variation).Metrics })
+            {
+                Assert.Equal((ascender, descender, lineGap), (m.Ascender, m.Descender, m.LineGap));
+                Assert.Equal((xHeight, capHeight), (m.XHeight, m.CapHeight));
+                Assert.Equal((underlinePosition, underlineThickness), (m.UnderlinePosition, m.UnderlineThickness));
+                Assert.Equal((strikeoutPosition, strikeoutThickness), (m.StrikeoutPosition, m.StrikeoutThickness));
+                Assert.Equal((winAscender, winDescender), (m.Win.Ascender, m.Win.Descender));
+            }
+            Assert.Equal(800, face.Metrics.Ascender);
+        }
+    }
+
+    [Fact]
+    public void Truncated_mvar_keeps_default_metrics()
+    {
+        var tables = SyntheticFont.ReadTables(TestFonts.Bytes(TrueTypeVar));
+        var mvar = tables["MVAR"];
+        for (int length = 0; length < mvar.Length; length++)
+        {
+            tables["MVAR"] = mvar.AsSpan(0, length).ToArray();
+            var m = OpenTypeFace.Load(SyntheticFont.Assemble(tables)).GetMetrics(Variation(900, 100));
+            Assert.InRange(m.Ascender, 800, 850);
+        }
+    }
+
+    [Fact]
+    public void Layout_uses_varied_metrics_and_advances_without_leaking_into_the_default_instance()
+    {
+        var face = TestFonts.Load(TrueTypeVar);
+        var fonts = new FontCollection();
+        fonts.Register(face);
+        var engine = new DefaultTextEngine(fonts, defaultFontFamilies: new[] { face.Descriptor.FamilyName });
+        (float Width, float Height) Measure(float weight)
+        {
+            var style = new TextStyle { FontSize = 1000, Variation = weight == 400 ? default : Variation(weight, 100) };
+            var layout = engine.CreateLayout("ABC", new ParagraphStyle { TextStyle = style }, float.PositiveInfinity);
+            return (layout.MaxIntrinsicWidth, layout.Height);
+        }
+        var normal = Measure(400);
+        Assert.Equal((1800f, 1000f), normal);
+        Assert.Equal((2160f, 1080f), Measure(900));
+        Assert.Equal(normal, Measure(400));
+    }
 }

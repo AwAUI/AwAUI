@@ -992,7 +992,7 @@ public sealed partial class TextLayout
             case PlaceholderAlignment.TextBottom:
             {
                 var info = _styles[_items[item].Style];
-                var m = info.Primary.Metrics;
+                var m = OpenType.OpenTypeFace.MetricsFor(info.Primary, info.Style.Variation);
                 float scale = m.GetScale(info.Size);
                 return p.Alignment == PlaceholderAlignment.TextTop ? m.Ascender * scale : p.Height + m.Descender * scale;
             }

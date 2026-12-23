@@ -26,6 +26,9 @@ internal sealed class VariationInstance
 
     public float[]? HvarScalars;
 
+    /// <summary>应用 'MVAR' 后的度量（装箱以便原子发布）。</summary>
+    public System.Runtime.CompilerServices.StrongBox<FontMetrics>? Metrics;
+
     /// <summary>没有 'HVAR' 时由 'gvar' 幻影点算出的前进量（惰性分配；0 表示尚未计算，否则为前进量 + 1）。</summary>
     public int[]? GvarAdvances;
 }

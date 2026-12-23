@@ -54,6 +54,8 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
     readonly FontMetrics _metrics;
     readonly FontDescriptor _descriptor;
     readonly PlatformGlyphSource? _platform;
+    readonly Os2Table? _os2;
+    readonly PostTable? _post;
 
     OpenTypeFace(SfntDirectory directory, int faceIndex)
     {
@@ -79,7 +81,9 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         else if (directory.Contains(OpenTypeTag.Cff2)) OutlineFormat = OutlineFormat.Cff2;
         else OutlineFormat = OutlineFormat.None;
 
-        _metrics = BuildMetrics(os2, post);
+        _os2 = os2;
+        _post = post;
+        _metrics = BuildMetrics(os2, post, null, null);
         _descriptor = BuildDescriptor(os2, post);
     }
 
@@ -93,6 +97,8 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         _hmtx = source._hmtx;
         _numGlyphs = source._numGlyphs;
         _metrics = source._metrics;
+        _os2 = source._os2;
+        _post = source._post;
         Names = source.Names;
         OutlineFormat = source.OutlineFormat == OutlineFormat.None ? OutlineFormat.Platform : source.OutlineFormat;
         var d = source._descriptor;
@@ -200,7 +206,7 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
     // 延迟解析的表：null = 尚未解析，Absent = 不存在或损坏。结果不可变，并发时重复解析也无害
     static readonly object Absent = new();
     object? _cmap, _kern, _morx, _kerx, _glyf, _cff, _layout;
-    object? _fvar, _avar, _gvar, _hvar, _cpal, _colr, _sbix, _cbdt;
+    object? _fvar, _avar, _gvar, _hvar, _mvar, _cpal, _colr, _sbix, _cbdt;
 
     /// <summary>OpenType 布局数据与整形计划缓存（<see cref="OpenTypeShaper"/> 使用）。</summary>
     internal Layout.OtFaceData LayoutData
@@ -260,6 +266,8 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
 
     internal HvarTable? Hvar => Volatile.Read(ref _hvar) is { } v ? v as HvarTable : LoadHvar();
 
+    internal MvarTable? Mvar => Volatile.Read(ref _mvar) is { } v ? v as MvarTable : LoadMvar();
+
     // 解析单独成方法：lambda 捕获的局部变量会让闭包在属性入口处分配，缓存命中的热路径也躲不掉
     AvarTable? LoadAvar() => Publish(ref _avar, Fvar is { } fvar
         ? TryParse(OpenTypeTag.Avar, t => AvarTable.Parse(t, fvar.Axes.Length))
@@ -271,6 +279,10 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
 
     HvarTable? LoadHvar() => Publish(ref _hvar, Fvar is { } fvar
         ? TryParse(OpenTypeTag.Make("HVAR"), t => HvarTable.Parse(t, fvar.Axes.Length))
+        : null);
+
+    MvarTable? LoadMvar() => Publish(ref _mvar, Fvar is { } fvar
+        ? TryParse(OpenTypeTag.Make("MVAR"), t => MvarTable.Parse(t, fvar.Axes.Length))
         : null);
 
     internal CpalTable? Cpal => Volatile.Read(ref _cpal) is { } v
@@ -614,39 +626,78 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
 
     // ---------------------------------------------------------------- 度量与描述符
 
-    FontMetrics BuildMetrics(Os2Table? os2, PostTable? post)
+    /// <summary>指定可变轴取值下的全局度量（'MVAR'）；默认实例、没有 'MVAR' 时与 <see cref="Metrics"/> 相同。</summary>
+    public FontMetrics GetMetrics(in FontVariation variation)
     {
+        if (GetInstance(variation) is not { } instance || Mvar is not { } mvar) return _metrics;
+        if (instance.Metrics is { } cached) return cached.Value;
+        FontMetrics result;
+        try
+        {
+            result = BuildMetrics(_os2, _post, mvar, mvar.Store.ComputeScalars(instance.Coords));
+        }
+        catch (InvalidFontException)
+        {
+            result = _metrics;
+        }
+        instance.Metrics = new(result);
+        return result;
+    }
+
+    /// <summary>字型在样式给定的轴取值下的度量；<paramref name="variation"/> 非默认时覆盖字型视图上绑定的取值（与轮廓一致）。</summary>
+    internal static FontMetrics MetricsFor(FontFace face, in FontVariation variation)
+    {
+        if (variation.IsDefault) return face.Metrics;
+        var openType = face as OpenTypeFace ?? (face as VariedFontFace)?.Inner;
+        return openType?.GetMetrics(variation) ?? face.Metrics;
+    }
+
+    /// <summary><paramref name="mvar"/> 为 null 时得到默认实例。度量来源的选择总是按默认实例的值，增量只改变数值。</summary>
+    FontMetrics BuildMetrics(Os2Table? os2, PostTable? post, MvarTable? mvar, float[]? scalars)
+    {
+        int D(string tag) => mvar is null ? 0 : mvar.GetDelta(OpenTypeTag.Make(tag), scalars!);
+        int ascDelta = D("hasc"), descDelta = D("hdsc"), gapDelta = D("hlgp");
+        int winAscDelta = D("hcla"), winDescDelta = D("hcld");
+        VerticalMetrics Line(VerticalMetrics m) => new(m.Ascender + ascDelta, m.Descender + descDelta, m.LineGap + gapDelta);
+
         var hhea = new VerticalMetrics(_hhea.Ascender, _hhea.Descender, _hhea.LineGap);
         var typo = os2 is { HasTypoMetrics: true } ? new VerticalMetrics(os2.TypoAscender, os2.TypoDescender, os2.TypoLineGap) : default;
         var win = os2 is { HasTypoMetrics: true } ? new VerticalMetrics(os2.WinAscent, -os2.WinDescent, 0) : default;
 
+        var variedHhea = Line(hhea);
+        var variedTypo = os2 is { HasTypoMetrics: true } ? Line(typo) : default;
+        var variedWin = os2 is { HasTypoMetrics: true } ? new VerticalMetrics(win.Ascender + winAscDelta, win.Descender - winDescDelta, 0) : default;
+
         // 与 HarfBuzz / 浏览器一致：设置 USE_TYPO_METRICS 时用 typo，否则用 hhea；两者都为 0 时依次退回 typo、win、bbox
         VerticalMetrics chosen;
-        if (os2 is { UseTypoMetrics: true } && (typo.Ascender != 0 || typo.Descender != 0)) chosen = typo;
-        else if (hhea.Ascender != 0 || hhea.Descender != 0) chosen = hhea;
-        else if (typo.Ascender != 0 || typo.Descender != 0) chosen = typo;
-        else if (win.Ascender != 0 || win.Descender != 0) chosen = win;
+        if (os2 is { UseTypoMetrics: true } && (typo.Ascender != 0 || typo.Descender != 0)) chosen = variedTypo;
+        else if (hhea.Ascender != 0 || hhea.Descender != 0) chosen = variedHhea;
+        else if (typo.Ascender != 0 || typo.Descender != 0) chosen = variedTypo;
+        else if (win.Ascender != 0 || win.Descender != 0) chosen = variedWin;
         else chosen = new VerticalMetrics(_head.YMax, _head.YMin, 0);
 
-        int xHeight = os2 is { XHeight: > 0 } ? os2.XHeight : GlyphTop('x');
-        int capHeight = os2 is { CapHeight: > 0 } ? os2.CapHeight : GlyphTop('H');
-
         int upem = _head.UnitsPerEm;
+        int upemThickness = upem / 14;
+        // 由字形轮廓推出的高度只在默认实例计算一次
+        int xHeight = os2 is { XHeight: > 0 } ? os2.XHeight + D("xhgt") : mvar is null ? GlyphTop('x') : _metrics.XHeight;
+        int capHeight = os2 is { CapHeight: > 0 } ? os2.CapHeight + D("cpht") : mvar is null ? GlyphTop('H') : _metrics.CapHeight;
+        int underlineThickness = post is { UnderlineThickness: > 0 } ? post.UnderlineThickness + D("unds") : upemThickness;
+
         return new FontMetrics
         {
             UnitsPerEm = upem,
             Ascender = chosen.Ascender,
             Descender = chosen.Descender,
             LineGap = chosen.LineGap,
-            Hhea = hhea,
-            Typo = typo,
-            Win = win,
+            Hhea = variedHhea,
+            Typo = variedTypo,
+            Win = variedWin,
             XHeight = xHeight,
             CapHeight = capHeight,
-            UnderlinePosition = post?.UnderlinePosition ?? -upem / 10,
-            UnderlineThickness = post is { UnderlineThickness: > 0 } ? post.UnderlineThickness : upem / 14,
-            StrikeoutPosition = os2 is { StrikeoutPosition: > 0 } ? os2.StrikeoutPosition : (xHeight > 0 ? xHeight / 2 : upem / 4),
-            StrikeoutThickness = os2 is { StrikeoutSize: > 0 } ? os2.StrikeoutSize : (post is { UnderlineThickness: > 0 } ? post.UnderlineThickness : upem / 14),
+            UnderlinePosition = post is null ? -upem / 10 : post.UnderlinePosition + D("undo"),
+            UnderlineThickness = underlineThickness,
+            StrikeoutPosition = os2 is { StrikeoutPosition: > 0 } ? os2.StrikeoutPosition + D("stro") : (xHeight > 0 ? xHeight / 2 : upem / 4),
+            StrikeoutThickness = os2 is { StrikeoutSize: > 0 } ? os2.StrikeoutSize + D("strs") : underlineThickness,
             ItalicAngle = post?.ItalicAngle ?? 0,
             IsFixedPitch = post?.IsFixedPitch ?? false,
             XMin = _head.XMin,

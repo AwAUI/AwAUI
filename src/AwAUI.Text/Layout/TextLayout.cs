@@ -335,7 +335,8 @@ public sealed partial class TextLayout
             }
 
             ComputeVerticalMetrics(_strutStyle, _strutStyle.Primary, out _strutAbove, out _strutBelow);
-            _strutXHeight = _strutStyle.Primary.Metrics.XHeight * _strutStyle.Primary.Metrics.GetScale(_strutStyle.Size);
+            var strutMetrics = OpenType.OpenTypeFace.MetricsFor(_strutStyle.Primary, _strutStyle.Style.Variation);
+            _strutXHeight = strutMetrics.XHeight * strutMetrics.GetScale(_strutStyle.Size);
 
             var flags = BuildScratch.Take(ref scratch.Flags, n);
             foreach (var p in placeholders) flags[p.Offset] |= CharFlags.Placeholder;
@@ -590,7 +591,7 @@ public sealed partial class TextLayout
     /// <summary>CSS 行内盒的竖直范围：上升 + 下降 + 行间距（normal），或指定行高，按半行距分配到上下。</summary>
     static void ComputeVerticalMetrics(StyleInfo style, FontFace face, out float above, out float below)
     {
-        var m = face.Metrics;
+        var m = OpenType.OpenTypeFace.MetricsFor(face, style.Style.Variation);
         float scale = m.GetScale(style.Size);
         float a = m.Ascender * scale, d = -m.Descender * scale, gap = Math.Max(0, m.LineGap) * scale;
         float lh = style.LineHeight.Resolve(style.Size, a + d + gap);

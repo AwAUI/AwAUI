@@ -23,7 +23,7 @@ internal sealed class VariedFontFace : FontFace
     public FontVariation Variation => _variation;
 
     public override FontDescriptor Descriptor => _descriptor;
-    public override FontMetrics Metrics => _inner.Metrics;
+    public override FontMetrics Metrics => _inner.GetMetrics(_variation);
     public override int GlyphCount => _inner.GlyphCount;
     public override OutlineFormat OutlineFormat => _inner.OutlineFormat;
     public override IReadOnlyList<VariationAxis> Axes => _inner.Axes;
