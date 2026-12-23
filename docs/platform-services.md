@@ -3,6 +3,8 @@
 AwAUI 把文件选择器、剪贴板、打开链接、通知、消息框等系统能力封装成平台无关的抽象类与接口（`AwAUI.Platform` 程序集），
 每个平台后端提供自己的实现。应用代码通过一个统一入口 `PlatformServices` 使用它们。
 
+Linux 全屏应用、专用会话与自动重启配置见 [Ubuntu kiosk 部署](linux-kiosk.md)。
+
 ## 统一入口 `Platform`
 
 | 位置 | 写法 | 对话框挂在 |
