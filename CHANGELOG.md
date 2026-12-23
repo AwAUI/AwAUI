@@ -4,12 +4,23 @@
 
 ## [Unreleased]
 
+## [0.3.15] - 2026-12-23
+
+`0.3` 系列的第 15 个补丁版，修复触摸拖动被父容器抢占、Linux 全屏窗口尺寸异常和 Windows 窗口显示问题，改进可变字体与小图标的渲染，并新增行级排版 API 和托盘图标右键事件。
+
 ### 新特性
 
+- **行级排版 API（#184）**：用 `TextEngine.CreateFormatter` 或 `ParagraphBuilder.BuildFormatter` 创建 `TextFormatter`，再调用 `FormatLine` 逐行指定宽度。返回的 `TextLine` 可独立绘制、命中测试并查询光标与选区矩形，适合图文绕排。首版使用完整文本输入，不支持省略号、两端对齐、最大行数与均衡换行。
+- **小图标边缘补偿（#57）**：为 `Icon` 和 SVG 提供可选的 `EdgeCompensation`。深色图标在浅底上显得过粗，或浅色图标在深底上显得过细时，可尝试 `EdgeCompensation.Auto`。软件与 GPU 后端均支持，默认关闭。
 - **托盘图标右键事件（#180）**：新增 `TrayIcon.ContextRequested`，在 `Menu` 为 `null` 时由右键（macOS 上还有 Control + 点击）触发，应用可以显示自绘的菜单或浮层；设置了 `Menu` 时行为不变。支持 Windows、macOS、X11 与 KDE Plasma 等面板；GNOME 的 AppIndicator 扩展不把右键通知给应用，在那里不会触发。`HeadlessTrayIcon` 增加对应的 `RaiseContextRequested()`。
 
 ### 修复与改进
 
+- **触摸滚动遵守 `touch-action`（#188）**：在 `touch-action: none` 的元素上拖动时，父容器不再接管滚动并触发 `pointercancel`。`pan-x` / `pan-y` 的方向限制同时适用于拖动和惯性滚动。
+- **改进 OpenType 可变字体排版（#176）**：水平步进与行度量随轴值变化（`HVAR`、`gvar`、`MVAR`），支持 CFF2 的 `blend` / `vsindex` 以及 GSUB / GPOS 的 `FeatureVariations`，包括条件覆盖默认轴值时的字形替换与字距调整。
+- **修复分数缩放下 SVG 图标发虚（#57）**：`Icon` 和 `<svg>` 在 125%、150% 等缩放比例下将 `viewBox` 原点对齐到设备像素。此项修复默认生效，与边缘补偿开关无关。
+- **改进 Linux 全屏窗口（#39）**：X11 在窗口管理器不支持全屏时自行铺满显示器，在无窗口管理器的会话中处理键盘焦点；Wayland 退出全屏或最大化时，若合成器未指定尺寸，则恢复原窗口大小。新增 [Ubuntu kiosk 部署说明](https://github.com/AwAUI/AwAUI/blob/v0.3.15/docs/linux-kiosk.md)。
+- **修复 iOS 源码构建（#174）**：补齐 Emoji 字体回退所需的 `AwAUI.Unicode` 项目引用。
 - **修复 Windows 无边框窗口无法点击任务栏图标最小化**：`WindowDecorations.None` 的窗口处于前台时，点击任务栏图标现在会最小化，与普通窗口一致。
 - **修复 Windows 透明或 Mica / Acrylic 窗口截图时出现白色背景（#189）**：这类窗口收到擦除消息时把客户区擦成透明；普通不透明窗口仍跳过擦除，缩放时不会闪烁。
 - **Windows 上合成斜体与可变字体改用 DirectWrite 绘制（#185）**：与普通文字使用同一光栅器，同一页面内混排时清晰度与笔画粗细保持一致；可变字体的非默认轴值需要较新的 Windows 10，系统不支持时仍走轮廓光栅化。合成粗体暂不变。
