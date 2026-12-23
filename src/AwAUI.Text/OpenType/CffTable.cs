@@ -6,7 +6,7 @@ namespace AwAUI.Text.OpenType;
 /// <summary>
 /// 'CFF ' 与 'CFF2' 表：字形的 Type 2 字符串轮廓（Adobe TN #5176、#5177 与 OpenType 'CFF2' 规范）。
 /// 支持名字键（非 CID）与 CID 键字体（FDArray + FDSelect 格式 0 / 3 / 4）、全局与局部子程序（含偏置）、
-/// endchar 的 seac 式重音组合（经 charset 与标准编码查找字形），以及 CFF2 的 blend / vsindex（只取默认实例，ItemVariationStore 只解析各数据块的区域数）。
+/// endchar 的 seac 式重音组合（经 charset 与标准编码查找字形），以及 CFF2 的 blend / vsindex。
 /// 字形前进量与边界不取自 CFF（使用 hmtx 与解码后的轮廓）。FontMatrix 被忽略：轮廓坐标按设计单位解释（与 head.unitsPerEm 一致的字体都如此）。
 /// 解析时检查全部偏移；任何越界或不一致的数据都抛出 <see cref="InvalidFontException"/>。
 /// 不可信输入：FDArray 中的许多字典（CFF2 最多 65535 个）可以指向同一个或彼此重叠的很大的 Private DICT；
@@ -107,7 +107,7 @@ internal sealed class CffTable
     internal Index GlobalSubrs { get; }
     internal FontDict[] FontDicts { get; }
 
-    CffTable(ReadOnlyMemory<byte> data, bool cff2, int numGlyphs)
+    CffTable(ReadOnlyMemory<byte> data, bool cff2, int numGlyphs, int axisCount)
     {
         _data = data;
         IsCff2 = cff2;
@@ -151,7 +151,19 @@ internal sealed class CffTable
         _numGlyphs = Math.Min(numGlyphs, CharStrings.Count);
 
         if (cff2 && top.TryGetValue(OpVarStore, out var vs) && vs.Length > 0)
-            _regionCounts = ReadRegionCounts(s, CheckedOffset(vs[0], s.Length));
+        {
+            int offset = CheckedOffset(vs[0], s.Length);
+            _regionCounts = ReadRegionCounts(s, offset);
+            // 区域数之外的内容只在非默认实例用到：损坏时仍可按默认实例绘制
+            if (axisCount > 0)
+                try
+                {
+                    VariationStore = ItemVariationStore.Parse(data, offset + 2, axisCount);
+                }
+                catch (InvalidFontException)
+                {
+                }
+        }
         IsCid = top.ContainsKey(OpRos) || (cff2 && top.ContainsKey(OpFdArray));
         if (top.TryGetValue(OpFdArray, out var fda) && fda.Length > 0 && (IsCid || cff2))
         {
@@ -182,7 +194,11 @@ internal sealed class CffTable
             _charsetOffset = top.TryGetValue(OpCharset, out var cso) && cso.Length > 0 ? CheckedOffset(cso[0], int.MaxValue) : 0;
     }
 
-    public static CffTable Parse(ReadOnlyMemory<byte> data, bool cff2, int numGlyphs) => new(data, cff2, numGlyphs);
+    /// <summary><paramref name="axisCount"/> 是 'fvar' 的轴数（非可变字体为 0）。</summary>
+    public static CffTable Parse(ReadOnlyMemory<byte> data, bool cff2, int numGlyphs, int axisCount = 0) => new(data, cff2, numGlyphs, axisCount);
+
+    /// <summary>CFF2 的 ItemVariationStore；没有、无法解析或与 'fvar' 不一致时为 null。</summary>
+    public ItemVariationStore? VariationStore { get; }
 
     public ReadOnlySpan<byte> Span => _data.Span;
     public int GlyphCount => _numGlyphs;

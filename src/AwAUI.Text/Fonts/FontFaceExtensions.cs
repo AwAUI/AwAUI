@@ -23,14 +23,14 @@ internal sealed class VariedFontFace : FontFace
     public FontVariation Variation => _variation;
 
     public override FontDescriptor Descriptor => _descriptor;
-    public override FontMetrics Metrics => _inner.Metrics;
+    public override FontMetrics Metrics => _inner.GetMetrics(_variation);
     public override int GlyphCount => _inner.GlyphCount;
     public override OutlineFormat OutlineFormat => _inner.OutlineFormat;
     public override IReadOnlyList<VariationAxis> Axes => _inner.Axes;
 
     public override ReadOnlyMemory<byte> GetTable(uint tag) => _inner.GetTable(tag);
     public override bool TryGetGlyph(int codePoint, out ushort glyph) => _inner.TryGetGlyph(codePoint, out glyph);
-    public override int GetAdvance(ushort glyph) => _inner.GetAdvance(glyph);
+    public override int GetAdvance(ushort glyph) => _inner.GetAdvance(glyph, _variation);
     public override int GetKerning(ushort left, ushort right) => _inner.GetKerning(left, right);
 
     public override bool TryGetGlyphBounds(ushort glyph, out Rect bounds) =>

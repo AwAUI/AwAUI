@@ -140,7 +140,7 @@ internal sealed class CffOutline
 /// <summary>
 /// Type 2 字符串解释器（Adobe TN #5177；CFF2 的差异见 OpenType 'CFF2' 规范）。
 /// 全部路径操作符；提示操作符只用于计数（hintmask / cntrmask 据此跳过掩码字节）；callsubr / callgsubr 带偏置；
-/// endchar 的四参数形式按 seac 组合基字形与重音；CFF2 的 blend 取默认实例、vsindex 选择区域数；已废弃的算术与存储操作符照常执行。
+/// endchar 的四参数形式按 seac 组合基字形与重音；CFF2 的 blend 按区域标量叠加增量（默认实例丢弃增量）、vsindex 选择区域集合；已废弃的算术与存储操作符照常执行。
 /// 防御不可信输入：操作数栈 48（CFF）/ 513（CFF2），子程序嵌套 10 层，每个字形的操作数与操作符总数有上限，点数有上限，所有读取都检查边界。
 /// </summary>
 internal sealed class CffInterpreter
@@ -172,8 +172,10 @@ internal sealed class CffInterpreter
     }
 
     /// <summary>解码字形轮廓；数据损坏或超出限制时抛出 <see cref="InvalidFontException"/>。</summary>
-    public void Decode(int glyph, CffOutline outline)
+    public void Decode(int glyph, CffOutline outline, float[]? regionScalars = null)
     {
+        _regionScalars = _cff.VariationStore is null ? null : regionScalars;
+        _blendIndex = -1;
         outline.Clear();
         _out = outline;
         _budget = MaxOperations;
@@ -200,6 +202,29 @@ internal sealed class CffInterpreter
     }
 
     bool _allowSeac;
+
+    float[]? _regionScalars;
+    float[]? _blend;
+    int _blendIndex, _blendCount;
+
+    /// <summary>把 blend 的区域增量按当前 vsindex 的标量叠加到它前面的 n 个默认值上。</summary>
+    void Blend(int first, int n, int k)
+    {
+        if (_blendIndex != _vsIndex)
+        {
+            var blend = _blend ??= new float[CffTable.MaxStackCff2];
+            _blendCount = _cff.VariationStore!.CopyRegionScalars(_vsIndex, _regionScalars!, blend);
+            _blendIndex = _vsIndex;
+        }
+        if (_blendCount != k) return;
+        int delta = first + n;
+        for (int i = 0; i < n; i++)
+        {
+            float v = _stack[first + i];
+            for (int j = 0; j < k; j++) v += _stack[delta++] * _blend![j];
+            _stack[first + i] = v;
+        }
+    }
 
     void ClosePath()
     {
@@ -521,7 +546,7 @@ internal sealed class CffInterpreter
                     _vsIndex = (int)_stack[--_sp];
                     _sp = 0;
                     break;
-                case 16:  // blend（CFF2）：默认实例保留 n 个默认值，丢弃 n × k 个增量
+                case 16:  // blend（CFF2）：n 个默认值后跟 n × k 个增量，结果为 n 个值
                 {
                     if (!cff2) throw new InvalidFontException("blend is only valid in CFF2.");
                     Need(1);
@@ -529,6 +554,8 @@ internal sealed class CffInterpreter
                     int k = _cff.GetRegionCount(_vsIndex);
                     long consumed = (long)n * (k + 1);
                     if (n < 0 || consumed > _sp) throw new InvalidFontException("CFF2 blend operand count is invalid.");
+                    // n ≥ 1 时 k 受操作数栈深度限制；n = 0 不需要取标量
+                    if (_regionScalars is not null && n > 0 && k > 0) Blend(_sp - (int)consumed, n, k);
                     _sp = _sp - (int)consumed + n;
                     break;
                 }

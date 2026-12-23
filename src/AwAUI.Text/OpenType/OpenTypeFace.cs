@@ -42,7 +42,7 @@ public sealed class FontNames
 /// OpenType / TrueType 字型（.ttf、.otf 或 .ttc 中的一个面），直接在字体字节上按需解析，只读取用到的表。
 /// 必需表（head、hhea、maxp）损坏时加载失败并抛出 <see cref="InvalidFontException"/>；
 /// 可选表（name、OS/2、post、kern、cmap、GSUB、GPOS、GDEF、CFF）损坏时视为不存在。
-/// 轮廓：TrueType 'glyf'、'CFF '（含 CID 键字体）与 'CFF2'（默认实例）；其他格式经 <see cref="PlatformGlyphSource"/> 由平台提供。
+/// 轮廓：TrueType 'glyf'、'CFF '（含 CID 键字体）与 'CFF2'；其他格式经 <see cref="PlatformGlyphSource"/> 由平台提供。
 /// </summary>
 public sealed class OpenTypeFace : FontFace, IFontFileSource
 {
@@ -54,6 +54,8 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
     readonly FontMetrics _metrics;
     readonly FontDescriptor _descriptor;
     readonly PlatformGlyphSource? _platform;
+    readonly Os2Table? _os2;
+    readonly PostTable? _post;
 
     OpenTypeFace(SfntDirectory directory, int faceIndex)
     {
@@ -79,7 +81,9 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         else if (directory.Contains(OpenTypeTag.Cff2)) OutlineFormat = OutlineFormat.Cff2;
         else OutlineFormat = OutlineFormat.None;
 
-        _metrics = BuildMetrics(os2, post);
+        _os2 = os2;
+        _post = post;
+        _metrics = BuildMetrics(os2, post, null, null);
         _descriptor = BuildDescriptor(os2, post);
     }
 
@@ -93,6 +97,8 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         _hmtx = source._hmtx;
         _numGlyphs = source._numGlyphs;
         _metrics = source._metrics;
+        _os2 = source._os2;
+        _post = source._post;
         Names = source.Names;
         OutlineFormat = source.OutlineFormat == OutlineFormat.None ? OutlineFormat.Platform : source.OutlineFormat;
         var d = source._descriptor;
@@ -200,7 +206,7 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
     // 延迟解析的表：null = 尚未解析，Absent = 不存在或损坏。结果不可变，并发时重复解析也无害
     static readonly object Absent = new();
     object? _cmap, _kern, _morx, _kerx, _glyf, _cff, _layout;
-    object? _fvar, _avar, _gvar, _cpal, _colr, _sbix, _cbdt;
+    object? _fvar, _avar, _gvar, _hvar, _mvar, _cpal, _colr, _sbix, _cbdt;
 
     /// <summary>OpenType 布局数据与整形计划缓存（<see cref="OpenTypeShaper"/> 使用）。</summary>
     internal Layout.OtFaceData LayoutData
@@ -246,7 +252,7 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         ? v as CffTable
         : Publish(ref _cff, OutlineFormat is OutlineFormat.Cff or OutlineFormat.Cff2
             ? TryParse(OutlineFormat == OutlineFormat.Cff2 ? OpenTypeTag.Cff2 : OpenTypeTag.Cff,
-                t => CffTable.Parse(t, OutlineFormat == OutlineFormat.Cff2, _numGlyphs))
+                t => CffTable.Parse(t, OutlineFormat == OutlineFormat.Cff2, _numGlyphs, Fvar?.Axes.Length ?? 0))
             : null);
 
     internal FvarTable? Fvar => Volatile.Read(ref _fvar) is { } v
@@ -254,17 +260,30 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         : Publish(ref _fvar, TryParse(OpenTypeTag.Fvar,
             t => FvarTable.Parse(t, _directory.TryGetTable(OpenTypeTag.Name, out var n) ? n.Span : default)));
 
-    internal AvarTable? Avar => Volatile.Read(ref _avar) is { } v
-        ? v as AvarTable
-        : Publish(ref _avar, Fvar is { } fvar
-            ? TryParse(OpenTypeTag.Avar, t => AvarTable.Parse(t, fvar.Axes.Length))
-            : null);
+    internal AvarTable? Avar => Volatile.Read(ref _avar) is { } v ? v as AvarTable : LoadAvar();
 
-    internal GvarTable? Gvar => Volatile.Read(ref _gvar) is { } v
-        ? v as GvarTable
-        : Publish(ref _gvar, Fvar is { } fvar
-            ? TryParse(OpenTypeTag.Gvar, t => GvarTable.Parse(t, fvar.Axes.Length))
-            : null);
+    internal GvarTable? Gvar => Volatile.Read(ref _gvar) is { } v ? v as GvarTable : LoadGvar();
+
+    internal HvarTable? Hvar => Volatile.Read(ref _hvar) is { } v ? v as HvarTable : LoadHvar();
+
+    internal MvarTable? Mvar => Volatile.Read(ref _mvar) is { } v ? v as MvarTable : LoadMvar();
+
+    // 解析单独成方法：lambda 捕获的局部变量会让闭包在属性入口处分配，缓存命中的热路径也躲不掉
+    AvarTable? LoadAvar() => Publish(ref _avar, Fvar is { } fvar
+        ? TryParse(OpenTypeTag.Avar, t => AvarTable.Parse(t, fvar.Axes.Length))
+        : null);
+
+    GvarTable? LoadGvar() => Publish(ref _gvar, Fvar is { } fvar
+        ? TryParse(OpenTypeTag.Gvar, t => GvarTable.Parse(t, fvar.Axes.Length))
+        : null);
+
+    HvarTable? LoadHvar() => Publish(ref _hvar, Fvar is { } fvar
+        ? TryParse(OpenTypeTag.Make("HVAR"), t => HvarTable.Parse(t, fvar.Axes.Length))
+        : null);
+
+    MvarTable? LoadMvar() => Publish(ref _mvar, Fvar is { } fvar
+        ? TryParse(OpenTypeTag.Make("MVAR"), t => MvarTable.Parse(t, fvar.Axes.Length))
+        : null);
 
     internal CpalTable? Cpal => Volatile.Read(ref _cpal) is { } v
         ? v as CpalTable
@@ -339,6 +358,79 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         }
     }
 
+    /// <summary>指定可变轴取值下的前进量（设计单位）：'HVAR'，没有时用 'gvar' 幻影点。</summary>
+    public int GetAdvance(ushort glyph, in FontVariation variation) => GetAdvance(glyph, GetInstance(variation));
+
+    internal int GetAdvance(ushort glyph, VariationInstance? instance)
+    {
+        int advance = GetAdvance(glyph);
+        if (instance is null || glyph >= _numGlyphs) return advance;
+        try
+        {
+            if (Hvar is { } hvar)
+            {
+                var scalars = instance.HvarScalars ??= hvar.Store.ComputeScalars(instance.Coords);
+                return RoundAdvance(advance + hvar.GetAdvanceDelta(glyph, scalars));
+            }
+            if (Glyf is { } glyf && Gvar is { } gvar)
+            {
+                var cache = instance.GvarAdvances ??= new int[_numGlyphs];
+                int cached = Volatile.Read(ref cache[glyph]);
+                if (cached != 0) return cached - 1;
+                int result = advance;
+                try
+                {
+                    glyf.GetPhantomDeltas(glyph, gvar, instance.Coords, out float left, out float right);
+                    result = RoundAdvance(advance + right - left);
+                }
+                catch (InvalidFontException)
+                {
+                    // 损坏的字形：缓存默认步进，不在每次整形时重复抛异常
+                }
+                Volatile.Write(ref cache[glyph], result + 1);
+                return result;
+            }
+        }
+        catch (InvalidFontException)
+        {
+        }
+        return advance;
+    }
+
+    static int RoundAdvance(float v) => v > 0 ? (int)MathF.Floor(Math.Min(v, 1 << 24) + 0.5f) : 0;
+
+    // ---------------------------------------------------------------- 可变实例
+
+    const int MaxInstances = 32;
+    Dictionary<FontVariation, VariationInstance>? _instances;
+    VariationInstance? _lastInstance;
+
+    /// <summary>
+    /// 轴取值对应的实例数据；默认实例、非可变字体与平台字形返回 null（走静态表的原有路径）。命中缓存时不分配。
+    /// </summary>
+    internal VariationInstance? GetInstance(in FontVariation variation)
+    {
+        if (variation.IsDefault || OutlineFormat == OutlineFormat.Platform || Fvar is not { } fvar || fvar.Axes.Length == 0) return null;
+        var instance = Volatile.Read(ref _lastInstance);
+        if (instance is null || !instance.Variation.Equals(variation))
+        {
+            var instances = _instances ?? Interlocked.CompareExchange(ref _instances, new(), null) ?? _instances;
+            lock (instances)
+            {
+                if (!instances.TryGetValue(variation, out instance))
+                {
+                    var coords = new float[fvar.Axes.Length];
+                    fvar.Normalize(variation, Avar, coords);
+                    // 轴动画每帧都是新取值：超出上限时整体清空
+                    if (instances.Count >= MaxInstances) instances.Clear();
+                    instances[variation] = instance = new VariationInstance(variation, coords);
+                }
+            }
+            Volatile.Write(ref _lastInstance, instance);
+        }
+        return instance.IsDefault ? null : instance;
+    }
+
     public override int GetKerning(ushort left, ushort right)
     {
         var kern = Kern;
@@ -357,14 +449,7 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
     {
         bounds = default;
         if (OutlineFormat == OutlineFormat.Platform) return glyph < _numGlyphs && _platform!.TryGetGlyphBounds(glyph, out bounds);
-        if (Cff is not null)
-        {
-            // CFF 没有逐字形的边界框：解码轮廓后计算（含曲线极值点）
-            var o = DecodeCff(glyph);
-            if (o is null || !o.TryGetBounds(out float x0, out float y0, out float x1, out float y1)) return false;
-            bounds = new Rect(x0, -y1, x1 - x0, y1 - y0);
-            return true;
-        }
+        if (Cff is not null) return TryGetCffBounds(glyph, null, out bounds);
         var glyf = Glyf;
         if (glyf is null) return false;
         try
@@ -380,12 +465,22 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         }
     }
 
+    /// <summary>CFF 没有逐字形的边界框：解码轮廓后计算（含曲线极值点）。</summary>
+    bool TryGetCffBounds(ushort glyph, VariationInstance? instance, out Rect bounds)
+    {
+        bounds = default;
+        var o = DecodeCff(glyph, instance);
+        if (o is null || !o.TryGetBounds(out float x0, out float y0, out float x1, out float y1)) return false;
+        bounds = new Rect(x0, -y1, x1 - x0, y1 - y0);
+        return true;
+    }
+
     [ThreadStatic] static CffInterpreter? t_cffInterpreter;
     [ThreadStatic] static CffTable? t_cffTable;
     [ThreadStatic] static CffOutline? t_cffOutline;
 
     /// <summary>解码 CFF 字形到线程内复用的缓冲；无效或损坏时返回 null。</summary>
-    CffOutline? DecodeCff(ushort glyph)
+    CffOutline? DecodeCff(ushort glyph, VariationInstance? instance)
     {
         var cff = Cff;
         if (cff is null || glyph >= _numGlyphs) return null;
@@ -397,7 +492,10 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         var outline = t_cffOutline ??= new CffOutline();
         try
         {
-            t_cffInterpreter!.Decode(glyph, outline);
+            float[]? scalars = null;
+            if (instance is not null && cff.VariationStore is { } store)
+                scalars = instance.CffScalars ??= store.ComputeScalars(instance.Coords);
+            t_cffInterpreter!.Decode(glyph, outline, scalars);
             if (cff.TryGetDesignFontMatrix(glyph, _head.UnitsPerEm, out var fm))
                 outline.ApplyMatrix(fm);
             return outline;
@@ -418,7 +516,7 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         if (OutlineFormat == OutlineFormat.Platform) return _platform!.GetOutline(glyph, sink, transform);
         if (OutlineFormat is OutlineFormat.Cff or OutlineFormat.Cff2)
         {
-            var cff = DecodeCff(glyph);
+            var cff = DecodeCff(glyph, GetInstance(variation));
             if (cff is null) return false;
             cff.Emit(sink, transform);
             return true;
@@ -428,18 +526,8 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         var outline = t_outline ??= new GlyphOutline();
         try
         {
-            if (!variation.IsDefault && Fvar is { } fvar && Gvar is { } gvar && fvar.Axes.Length > 0)
-            {
-                Span<float> coords = fvar.Axes.Length <= 32
-                    ? stackalloc float[fvar.Axes.Length]
-                    : new float[fvar.Axes.Length];
-                fvar.Normalize(variation, Avar, coords);
-                glyf.Decode(glyph, outline, gvar, coords);
-            }
-            else
-            {
-                glyf.Decode(glyph, outline);
-            }
+            if (GetInstance(variation) is { } instance && Gvar is { } gvar) glyf.Decode(glyph, outline, gvar, instance.Coords);
+            else glyf.Decode(glyph, outline);
         }
         catch (InvalidFontException)
         {
@@ -452,7 +540,9 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
     /// <summary>获取应用可变轴取值后的精确字形边界框（设计单位，y 向下）。</summary>
     public bool TryGetGlyphBounds(ushort glyph, in FontVariation variation, out Rect bounds)
     {
-        if (variation.IsDefault || Fvar is not { } fvar || Gvar is not { } gvar || OutlineFormat != OutlineFormat.TrueType)
+        var varied = GetInstance(variation);
+        if (varied is not null && OutlineFormat == OutlineFormat.Cff2) return TryGetCffBounds(glyph, varied, out bounds);
+        if (varied is not { } instance || Gvar is not { } gvar || OutlineFormat != OutlineFormat.TrueType)
             return TryGetGlyphBounds(glyph, out bounds);
         bounds = default;
         var glyf = Glyf;
@@ -460,11 +550,7 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         var outline = t_outline ??= new GlyphOutline();
         try
         {
-            Span<float> coords = fvar.Axes.Length <= 32
-                ? stackalloc float[fvar.Axes.Length]
-                : new float[fvar.Axes.Length];
-            fvar.Normalize(variation, Avar, coords);
-            glyf.Decode(glyph, outline, gvar, coords);
+            glyf.Decode(glyph, outline, gvar, instance.Coords);
         }
         catch (InvalidFontException)
         {
@@ -548,39 +634,78 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
 
     // ---------------------------------------------------------------- 度量与描述符
 
-    FontMetrics BuildMetrics(Os2Table? os2, PostTable? post)
+    /// <summary>指定可变轴取值下的全局度量（'MVAR'）；默认实例、没有 'MVAR' 时与 <see cref="Metrics"/> 相同。</summary>
+    public FontMetrics GetMetrics(in FontVariation variation)
     {
+        if (GetInstance(variation) is not { } instance || Mvar is not { } mvar) return _metrics;
+        if (instance.Metrics is { } cached) return cached.Value;
+        FontMetrics result;
+        try
+        {
+            result = BuildMetrics(_os2, _post, mvar, mvar.Store.ComputeScalars(instance.Coords));
+        }
+        catch (InvalidFontException)
+        {
+            result = _metrics;
+        }
+        instance.Metrics = new(result);
+        return result;
+    }
+
+    /// <summary>字型在样式给定的轴取值下的度量；<paramref name="variation"/> 非默认时覆盖字型视图上绑定的取值（与轮廓一致）。</summary>
+    internal static FontMetrics MetricsFor(FontFace face, in FontVariation variation)
+    {
+        if (variation.IsDefault) return face.Metrics;
+        var openType = face as OpenTypeFace ?? (face as VariedFontFace)?.Inner;
+        return openType?.GetMetrics(variation) ?? face.Metrics;
+    }
+
+    /// <summary><paramref name="mvar"/> 为 null 时得到默认实例。度量来源的选择总是按默认实例的值，增量只改变数值。</summary>
+    FontMetrics BuildMetrics(Os2Table? os2, PostTable? post, MvarTable? mvar, float[]? scalars)
+    {
+        int D(string tag) => mvar is null ? 0 : mvar.GetDelta(OpenTypeTag.Make(tag), scalars!);
+        int ascDelta = D("hasc"), descDelta = D("hdsc"), gapDelta = D("hlgp");
+        int winAscDelta = D("hcla"), winDescDelta = D("hcld");
+        VerticalMetrics Line(VerticalMetrics m) => new(m.Ascender + ascDelta, m.Descender + descDelta, m.LineGap + gapDelta);
+
         var hhea = new VerticalMetrics(_hhea.Ascender, _hhea.Descender, _hhea.LineGap);
         var typo = os2 is { HasTypoMetrics: true } ? new VerticalMetrics(os2.TypoAscender, os2.TypoDescender, os2.TypoLineGap) : default;
         var win = os2 is { HasTypoMetrics: true } ? new VerticalMetrics(os2.WinAscent, -os2.WinDescent, 0) : default;
 
+        var variedHhea = Line(hhea);
+        var variedTypo = os2 is { HasTypoMetrics: true } ? Line(typo) : default;
+        var variedWin = os2 is { HasTypoMetrics: true } ? new VerticalMetrics(win.Ascender + winAscDelta, win.Descender - winDescDelta, 0) : default;
+
         // 与 HarfBuzz / 浏览器一致：设置 USE_TYPO_METRICS 时用 typo，否则用 hhea；两者都为 0 时依次退回 typo、win、bbox
         VerticalMetrics chosen;
-        if (os2 is { UseTypoMetrics: true } && (typo.Ascender != 0 || typo.Descender != 0)) chosen = typo;
-        else if (hhea.Ascender != 0 || hhea.Descender != 0) chosen = hhea;
-        else if (typo.Ascender != 0 || typo.Descender != 0) chosen = typo;
-        else if (win.Ascender != 0 || win.Descender != 0) chosen = win;
+        if (os2 is { UseTypoMetrics: true } && (typo.Ascender != 0 || typo.Descender != 0)) chosen = variedTypo;
+        else if (hhea.Ascender != 0 || hhea.Descender != 0) chosen = variedHhea;
+        else if (typo.Ascender != 0 || typo.Descender != 0) chosen = variedTypo;
+        else if (win.Ascender != 0 || win.Descender != 0) chosen = variedWin;
         else chosen = new VerticalMetrics(_head.YMax, _head.YMin, 0);
 
-        int xHeight = os2 is { XHeight: > 0 } ? os2.XHeight : GlyphTop('x');
-        int capHeight = os2 is { CapHeight: > 0 } ? os2.CapHeight : GlyphTop('H');
-
         int upem = _head.UnitsPerEm;
+        int upemThickness = upem / 14;
+        // 由字形轮廓推出的高度只在默认实例计算一次
+        int xHeight = os2 is { XHeight: > 0 } ? os2.XHeight + D("xhgt") : mvar is null ? GlyphTop('x') : _metrics.XHeight;
+        int capHeight = os2 is { CapHeight: > 0 } ? os2.CapHeight + D("cpht") : mvar is null ? GlyphTop('H') : _metrics.CapHeight;
+        int underlineThickness = post is { UnderlineThickness: > 0 } ? post.UnderlineThickness + D("unds") : upemThickness;
+
         return new FontMetrics
         {
             UnitsPerEm = upem,
             Ascender = chosen.Ascender,
             Descender = chosen.Descender,
             LineGap = chosen.LineGap,
-            Hhea = hhea,
-            Typo = typo,
-            Win = win,
+            Hhea = variedHhea,
+            Typo = variedTypo,
+            Win = variedWin,
             XHeight = xHeight,
             CapHeight = capHeight,
-            UnderlinePosition = post?.UnderlinePosition ?? -upem / 10,
-            UnderlineThickness = post is { UnderlineThickness: > 0 } ? post.UnderlineThickness : upem / 14,
-            StrikeoutPosition = os2 is { StrikeoutPosition: > 0 } ? os2.StrikeoutPosition : (xHeight > 0 ? xHeight / 2 : upem / 4),
-            StrikeoutThickness = os2 is { StrikeoutSize: > 0 } ? os2.StrikeoutSize : (post is { UnderlineThickness: > 0 } ? post.UnderlineThickness : upem / 14),
+            UnderlinePosition = post is null ? -upem / 10 : post.UnderlinePosition + D("undo"),
+            UnderlineThickness = underlineThickness,
+            StrikeoutPosition = os2 is { StrikeoutPosition: > 0 } ? os2.StrikeoutPosition + D("stro") : (xHeight > 0 ? xHeight / 2 : upem / 4),
+            StrikeoutThickness = os2 is { StrikeoutSize: > 0 } ? os2.StrikeoutSize + D("strs") : underlineThickness,
             ItalicAngle = post?.ItalicAngle ?? 0,
             IsFixedPitch = post?.IsFixedPitch ?? false,
             XMin = _head.XMin,

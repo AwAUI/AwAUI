@@ -981,7 +981,7 @@ public sealed partial class TextLayout
         List<DecorationOp> under, List<DecorationOp> through, ref int budget)
     {
         var s = info.Style;
-        var m = face.Metrics;
+        var m = OpenType.OpenTypeFace.MetricsFor(face, s.Variation);
         float scale = m.GetScale(size);
         var paint = s.DecorationColor is { } c ? new Paint(c) : info.Paint;
         bool custom = s.DecorationThickness >= 0 && !float.IsInfinity(s.DecorationThickness);

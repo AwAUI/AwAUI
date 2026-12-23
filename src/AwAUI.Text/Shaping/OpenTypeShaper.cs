@@ -14,6 +14,8 @@ namespace AwAUI.Text;
 /// OpenType 整形器（design/19「整形器插件」中的通用整形引擎）：cmap 映射 → 文字整形器的掩码设置 → GSUB → 前进量（hmtx）→ GPOS → 附着偏移。
 /// 流程与默认特性与 HarfBuzz 的 hb-ot 整形一致：
 /// <list type="bullet">
+/// <item>可变字体：步进按 'HVAR'（没有时按 'gvar' 幻影点）随轴取值变化；非默认实例应用 GSUB / GPOS 的 FeatureVariations。
+/// GPOS 值与锚点的变化增量（VariationIndex）不应用。</item>
 /// <item>GSUB 查找类型 1–8（单一、多重、替代、连字、上下文 1–3、链式上下文 1–3、扩展、反向链式），查找标志（忽略基字形 / 连字 / 标记、标记附着类、GDEF 标记过滤集）。</item>
 /// <item>GPOS 查找类型 1–9（单一、成对含类别字距、草书、标记到基字形、标记到连字、标记到标记、上下文、链式上下文、扩展）；设备表被忽略。</item>
 /// <item>默认特性：rvrn、ltra/ltrm 或 rtla/rtlm、ccmp、locl、rlig、calt、clig、liga、rclt、curs、dist、kern、mark、mkmk、abvm、blwm；
@@ -29,7 +31,7 @@ namespace AwAUI.Text;
 /// 其余字符在这里处理：镜像码位的 UTF-16 长度不同而不能原位替换的（∝）在查字形时替换，没有镜像码位或字形的（∑、√ 等）应用 'rtlm'。
 /// 不处理：Unicode 规范组合（字体缺少预组合字形时会分解，但不会把基字符与标记组合成预组合字形）；
 /// 没有 GPOS 时的回退标记定位只做水平居中（HarfBuzz 另按组合类调整竖直位置）；AAT trak；
-/// 可变字体的 FeatureVariations 与非默认实例；竖排。
+/// 默认实例上的 FeatureVariations（坐标全为 0 时直接用默认特性表）；竖排。
 /// 簇值按 HarfBuzz 的默认级别（单调字素）：组合标记并入基字符的簇，连字取组件的最小簇值。
 /// 非 <see cref="OpenTypeFace"/> 的字型退回 <see cref="BasicTextShaper"/>。线程安全。
 /// </summary>
@@ -61,13 +63,14 @@ public sealed class OpenTypeShaper : TextShaper
 
     public override ShapedRun Shape(in ShapeRequest request)
     {
-        if (request.Face is not OpenTypeFace face) return BasicTextShaper.Instance.Shape(request);
+        if (ResolveFace(request, out var variation) is not { } face) return BasicTextShaper.Instance.Shape(request);
+        var instance = face.GetInstance(variation);
         var data = face.LayoutData;
         var scratch = t_scratch ??= new Scratch();
         t_scratch = null;   // 重入（例如自定义字型在回调中整形）时使用新的缓冲
         try
         {
-            return ShapeCore(request, face, data, scratch);
+            return ShapeCore(request, face, instance, data, scratch);
         }
         finally
         {
@@ -76,7 +79,19 @@ public sealed class OpenTypeShaper : TextShaper
         }
     }
 
-    ShapedRun ShapeCore(in ShapeRequest request, OpenTypeFace face, OtFaceData data, Scratch scratch)
+    /// <summary>
+    /// 请求对应的 <see cref="OpenTypeFace"/> 与生效的轴取值（绑定了取值的字型视图被请求中的非默认取值整体覆盖，与轮廓一致）；
+    /// 其他字型返回 null。
+    /// </summary>
+    internal static OpenTypeFace? ResolveFace(in ShapeRequest request, out FontVariation variation)
+    {
+        variation = request.Variation;
+        if (request.Face is not VariedFontFace varied) return request.Face as OpenTypeFace;
+        if (variation.IsDefault) variation = varied.Variation;
+        return varied.Inner;
+    }
+
+    ShapedRun ShapeCore(in ShapeRequest request, OpenTypeFace face, VariationInstance? instance, OtFaceData data, Scratch scratch)
     {
         var range = request.Range;
         var text = request.Text.Slice(0, range.Max);
@@ -94,7 +109,8 @@ public sealed class OpenTypeShaper : TextShaper
             userFeatures.Add((f.Tag, f.Value, global));
             if (!global) ranged.Add((f.Tag, f.Value, f.Start, f.End));
         }
-        var plan = data.GetPlan(request.Script, LanguageTags.ToOpenType(request.Language), rtl, CollectionsSpan(userFeatures));
+        var plan = data.GetPlan(request.Script, LanguageTags.ToOpenType(request.Language), rtl, CollectionsSpan(userFeatures),
+            data.GetFeatureVariations(instance));
 
         // ---- 码点 → 字形
         var b = scratch.Buffer;
@@ -248,7 +264,7 @@ public sealed class OpenTypeShaper : TextShaper
         // ---- 定位
         b.ClearPositions();
         var pos = b.Pos;
-        for (int i = 0; i < len2; i++) pos[i].XAdvance = face.GetAdvance(infos[i].Glyph);
+        for (int i = 0; i < len2; i++) pos[i].XAdvance = face.GetAdvance(infos[i].Glyph, instance);
 
         bool adjust = plan.AdjustMarkOffsetsWhenZeroing && !rtl;
         if (plan.Kind == ScriptShaperKind.Hebrew) ZeroMarkWidths(b, adjust);
@@ -261,7 +277,7 @@ public sealed class OpenTypeShaper : TextShaper
             for (int i = 0; i < len2 && !attachments; i++) attachments = pos[i].AttachChain != 0;
         }
         if (plan.Kind != ScriptShaperKind.Hebrew) ZeroMarkWidths(b, adjust);
-        if (!plan.ApplyGpos) FallbackMarkPositions(face, b, rtl);
+        if (!plan.ApplyGpos) FallbackMarkPositions(face, variation: instance?.Variation ?? default, b, rtl);
         // 默认可忽略字符：GPOS 之后才变为不可见的零宽字形（之前它们参与 ZWJ / ZWNJ 的匹配规则）
         ushort space = data.SpaceGlyph;
         for (int i = 0; i < len2; i++)
@@ -298,7 +314,7 @@ public sealed class OpenTypeShaper : TextShaper
             if (gf != 0)
                 (flags ??= new GlyphFlags[len2])[i] = gf;
         }
-        return new ShapedRun(face, request.Size, range, rtl, glyphs, clusters, advances, offsets, flags, owned: true);
+        return new ShapedRun(request.Face, request.Size, range, rtl, glyphs, clusters, advances, offsets, flags, owned: true);
     }
 
     static ReadOnlySpan<(uint Tag, uint Value, bool Global)> CollectionsSpan(List<(uint Tag, uint Value, bool Global)> list)
@@ -414,7 +430,7 @@ public sealed class OpenTypeShaper : TextShaper
     /// 没有 GPOS 的字体：标记水平居中到所属基字形的墨迹上方 / 下方（竖直位置保持字体的设计位置）。
     /// HarfBuzz 另外按组合类调整竖直位置；这里没有组合类数据，只做水平居中。
     /// </summary>
-    static void FallbackMarkPositions(OpenTypeFace face, GlyphBuffer b, bool rtl)
+    static void FallbackMarkPositions(OpenTypeFace face, FontVariation variation, GlyphBuffer b, bool rtl)
     {
         var infos = b.Info;
         var pos = b.Pos;
@@ -446,7 +462,7 @@ public sealed class OpenTypeShaper : TextShaper
                 continue;
             }
             if (baseIndex < 0 || infos[baseIndex].Cluster != infos[i].Cluster) continue;
-            if (!face.TryGetGlyphBounds(infos[baseIndex].Glyph, out var bb) || !face.TryGetGlyphBounds(infos[i].Glyph, out var mb)) continue;
+            if (!face.TryGetGlyphBounds(infos[baseIndex].Glyph, variation, out var bb) || !face.TryGetGlyphBounds(infos[i].Glyph, variation, out var mb)) continue;
             float baseCenter = x[baseIndex] + pos[baseIndex].XOffset + (bb.Left + bb.Right) / 2;
             float markCenter = x[i] + (mb.Left + mb.Right) / 2;
             pos[i].XOffset = (int)Math.Round(baseCenter - markCenter);
@@ -590,14 +606,15 @@ public sealed class OpenTypeShaper : TextShaper
     /// </summary>
     public override float GetBoundaryKerning(in ShapeRequest request, ushort first, ushort second)
     {
-        if (request.RightToLeft || request.Face is not OpenTypeFace face) return 0;
+        if (request.RightToLeft || ResolveFace(request, out var variation) is not { } face) return 0;
         var data = face.LayoutData;
         var scratch = t_scratch ??= new Scratch();
         var userFeatures = scratch.Features;
         userFeatures.Clear();
         foreach (var f in request.Features)
             if (f.Start <= 0 && f.End == int.MaxValue) userFeatures.Add((f.Tag, f.Value, true));
-        var plan = data.GetPlan(request.Script, LanguageTags.ToOpenType(request.Language), false, CollectionsSpan(userFeatures));
+        var plan = data.GetPlan(request.Script, LanguageTags.ToOpenType(request.Language), false, CollectionsSpan(userFeatures),
+            data.GetFeatureVariations(face.GetInstance(variation)));
         int total = 0;
         if (plan.PairKernLookups.Length > 0 && data.Gpos is { } gpos)
         {

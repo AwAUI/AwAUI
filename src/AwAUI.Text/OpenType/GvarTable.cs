@@ -65,7 +65,10 @@ internal sealed class GvarTable
         return new GvarTable(data, axisCount, sharedTupleCount, sharedTuplesOffset, glyphCount, longOffsets, glyphVarDataArrayOffset, offsetsPos);
     }
 
-    /// <summary>计算简单字形或复合组件（<paramref name="pointCount"/> 个点 + 4 个幻影点）的增量。</summary>
+    /// <summary>
+    /// 计算简单字形或复合组件（<paramref name="pointCount"/> 个点 + 4 个幻影点）的增量。
+    /// <paramref name="deltasOut"/> 长于 <paramref name="pointCount"/> 时同时输出幻影点的增量（左、右、上、下）。
+    /// </summary>
     public void AccumulateDeltas(int glyph, ReadOnlySpan<float> coords, int pointCount,
         ReadOnlySpan<Vector2> origPoints, ReadOnlySpan<int> contourEnds, Span<Vector2> deltasOut)
     {
@@ -163,7 +166,7 @@ internal sealed class GvarTable
 
             if (ptCount == 0)
             {
-                int copyLen = Math.Min(pointCount, deltasOut.Length);
+                int copyLen = Math.Min(totalPoints, deltasOut.Length);
                 for (int i = 0; i < copyLen; i++)
                     deltasOut[i] += new Vector2(dx[i] * scalar, dy[i] * scalar);
             }
@@ -189,7 +192,7 @@ internal sealed class GvarTable
                     InterpolateUnreferencedPoints(origPoints, contourEnds, referenced, tupleDx, tupleDy);
                 }
 
-                int copyLen = Math.Min(pointCount, deltasOut.Length);
+                int copyLen = Math.Min(totalPoints, deltasOut.Length);
                 for (int i = 0; i < copyLen; i++)
                     deltasOut[i] += new Vector2(tupleDx[i] * scalar, tupleDy[i] * scalar);
             }
