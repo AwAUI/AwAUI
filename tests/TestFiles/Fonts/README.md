@@ -65,8 +65,15 @@ cd tests/AwAUI.Text.UnitTests/Expected
 | `AwATest-Var.ttf` | glyf + gvar、HVAR、MVAR |
 | `AwATest-VarCff2.otf` | CFF2（blend）、HVAR、MVAR |
 
-期望值写在 `VariableFontCrossCheckTests.cs` 中，取自 HarfBuzz 15.1（`hb-shape --font-funcs=ot --variations=…`）。重新生成：
+步进与度量的期望值写在 `VariableFontCrossCheckTests.cs` 中，取自 HarfBuzz 15.1（`hb-shape --font-funcs=ot --variations=…`）。重新生成：
 
 ```sh
 /tmp/ft/bin/python -I build_variable_fonts.py .
+```
+
+CFF2 轮廓的期望边界（`AwATest-Cff2.otf` 与 `AwATest-VarCff2.otf`）在 `Expected/AwATest-variable-outlines.txt`，由同目录的
+`dump_variable_outlines.py` 用 fontTools 插值生成：
+
+```sh
+cd tests/AwAUI.Text.UnitTests/Expected && /tmp/ft/bin/python -I dump_variable_outlines.py ../../TestFiles/Fonts
 ```

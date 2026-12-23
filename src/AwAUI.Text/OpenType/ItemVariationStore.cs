@@ -118,6 +118,20 @@ internal sealed class ItemVariationStore
         return result;
     }
 
+    /// <summary>
+    /// 数据块 <paramref name="outer"/> 引用的各区域的标量（CFF2 blend 按此顺序排列增量），写入 <paramref name="destination"/>；
+    /// 返回区域数。块不存在或缓冲放不下时返回 0。
+    /// </summary>
+    public int CopyRegionScalars(int outer, float[] scalars, float[] destination)
+    {
+        if ((uint)outer >= (uint)_items.Length) return 0;
+        var item = _items[outer];
+        if (item.RegionCount > destination.Length) return 0;
+        var s = _data.Span;
+        for (int i = 0; i < item.RegionCount; i++) destination[i] = scalars[Be.U16(s, item.RegionsPos + i * 2)];
+        return item.RegionCount;
+    }
+
     /// <summary>增量值；索引超出范围（含“无变化”0xFFFF/0xFFFF）时为 0。<paramref name="scalars"/> 来自 <see cref="ComputeScalars"/>。</summary>
     public float GetDelta(int outer, int inner, float[] scalars)
     {

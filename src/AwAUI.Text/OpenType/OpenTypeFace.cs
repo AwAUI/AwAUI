@@ -42,7 +42,7 @@ public sealed class FontNames
 /// OpenType / TrueType 字型（.ttf、.otf 或 .ttc 中的一个面），直接在字体字节上按需解析，只读取用到的表。
 /// 必需表（head、hhea、maxp）损坏时加载失败并抛出 <see cref="InvalidFontException"/>；
 /// 可选表（name、OS/2、post、kern、cmap、GSUB、GPOS、GDEF、CFF）损坏时视为不存在。
-/// 轮廓：TrueType 'glyf'、'CFF '（含 CID 键字体）与 'CFF2'（默认实例）；其他格式经 <see cref="PlatformGlyphSource"/> 由平台提供。
+/// 轮廓：TrueType 'glyf'、'CFF '（含 CID 键字体）与 'CFF2'；其他格式经 <see cref="PlatformGlyphSource"/> 由平台提供。
 /// </summary>
 public sealed class OpenTypeFace : FontFace, IFontFileSource
 {
@@ -252,7 +252,7 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         ? v as CffTable
         : Publish(ref _cff, OutlineFormat is OutlineFormat.Cff or OutlineFormat.Cff2
             ? TryParse(OutlineFormat == OutlineFormat.Cff2 ? OpenTypeTag.Cff2 : OpenTypeTag.Cff,
-                t => CffTable.Parse(t, OutlineFormat == OutlineFormat.Cff2, _numGlyphs))
+                t => CffTable.Parse(t, OutlineFormat == OutlineFormat.Cff2, _numGlyphs, Fvar?.Axes.Length ?? 0))
             : null);
 
     internal FvarTable? Fvar => Volatile.Read(ref _fvar) is { } v
@@ -449,14 +449,7 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
     {
         bounds = default;
         if (OutlineFormat == OutlineFormat.Platform) return glyph < _numGlyphs && _platform!.TryGetGlyphBounds(glyph, out bounds);
-        if (Cff is not null)
-        {
-            // CFF 没有逐字形的边界框：解码轮廓后计算（含曲线极值点）
-            var o = DecodeCff(glyph);
-            if (o is null || !o.TryGetBounds(out float x0, out float y0, out float x1, out float y1)) return false;
-            bounds = new Rect(x0, -y1, x1 - x0, y1 - y0);
-            return true;
-        }
+        if (Cff is not null) return TryGetCffBounds(glyph, null, out bounds);
         var glyf = Glyf;
         if (glyf is null) return false;
         try
@@ -472,12 +465,22 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         }
     }
 
+    /// <summary>CFF 没有逐字形的边界框：解码轮廓后计算（含曲线极值点）。</summary>
+    bool TryGetCffBounds(ushort glyph, VariationInstance? instance, out Rect bounds)
+    {
+        bounds = default;
+        var o = DecodeCff(glyph, instance);
+        if (o is null || !o.TryGetBounds(out float x0, out float y0, out float x1, out float y1)) return false;
+        bounds = new Rect(x0, -y1, x1 - x0, y1 - y0);
+        return true;
+    }
+
     [ThreadStatic] static CffInterpreter? t_cffInterpreter;
     [ThreadStatic] static CffTable? t_cffTable;
     [ThreadStatic] static CffOutline? t_cffOutline;
 
     /// <summary>解码 CFF 字形到线程内复用的缓冲；无效或损坏时返回 null。</summary>
-    CffOutline? DecodeCff(ushort glyph)
+    CffOutline? DecodeCff(ushort glyph, VariationInstance? instance)
     {
         var cff = Cff;
         if (cff is null || glyph >= _numGlyphs) return null;
@@ -489,7 +492,10 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         var outline = t_cffOutline ??= new CffOutline();
         try
         {
-            t_cffInterpreter!.Decode(glyph, outline);
+            float[]? scalars = null;
+            if (instance is not null && cff.VariationStore is { } store)
+                scalars = instance.CffScalars ??= store.ComputeScalars(instance.Coords);
+            t_cffInterpreter!.Decode(glyph, outline, scalars);
             if (cff.TryGetDesignFontMatrix(glyph, _head.UnitsPerEm, out var fm))
                 outline.ApplyMatrix(fm);
             return outline;
@@ -510,7 +516,7 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
         if (OutlineFormat == OutlineFormat.Platform) return _platform!.GetOutline(glyph, sink, transform);
         if (OutlineFormat is OutlineFormat.Cff or OutlineFormat.Cff2)
         {
-            var cff = DecodeCff(glyph);
+            var cff = DecodeCff(glyph, GetInstance(variation));
             if (cff is null) return false;
             cff.Emit(sink, transform);
             return true;
@@ -534,7 +540,9 @@ public sealed class OpenTypeFace : FontFace, IFontFileSource
     /// <summary>获取应用可变轴取值后的精确字形边界框（设计单位，y 向下）。</summary>
     public bool TryGetGlyphBounds(ushort glyph, in FontVariation variation, out Rect bounds)
     {
-        if (GetInstance(variation) is not { } instance || Gvar is not { } gvar || OutlineFormat != OutlineFormat.TrueType)
+        var varied = GetInstance(variation);
+        if (varied is not null && OutlineFormat == OutlineFormat.Cff2) return TryGetCffBounds(glyph, varied, out bounds);
+        if (varied is not { } instance || Gvar is not { } gvar || OutlineFormat != OutlineFormat.TrueType)
             return TryGetGlyphBounds(glyph, out bounds);
         bounds = default;
         var glyf = Glyf;
