@@ -27,6 +27,16 @@ public sealed class RenderCacheOptions
     /// <summary>字形掩码 LRU 缓存字节上限（默认 8 MiB）。</summary>
     public long? MaxGlyphCacheBytes { get; set; }
 
+    /// <summary>
+    /// 字形掩码是否用系统的原生光栅器生成（目前只有 Windows 10 1703 及以上的 DirectWrite；其他系统忽略）。null 保持后端默认值（开启）。
+    /// 设为 false 时所有平台都用同一套轮廓光栅化，字重与高度跨平台一致，适合截图比对。应在第一帧之前设置。
+    /// <para>
+    /// 开启时 DirectWrite 也只处理静态字形：非默认的可变字体轴值、合成粗体 / 斜体与关闭抗锯齿的文字总是走轮廓光栅化（没有网格对齐），
+    /// 与同一页面中 DirectWrite 绘制的静态字重相比，笔画粗细与横画位置会略有不同。需要页面内完全一致时关闭此项。
+    /// </para>
+    /// </summary>
+    public bool? UseNativeGlyphRasterization { get; set; }
+
     /// <summary>复制当前配置快照。</summary>
     public RenderCacheOptions Clone() => new()
     {
@@ -35,6 +45,7 @@ public sealed class RenderCacheOptions
         MaxGpuLayerCacheBytes = MaxGpuLayerCacheBytes,
         MaxRasterImageCacheBytes = MaxRasterImageCacheBytes,
         MaxGlyphCacheBytes = MaxGlyphCacheBytes,
+        UseNativeGlyphRasterization = UseNativeGlyphRasterization,
     };
 }
 

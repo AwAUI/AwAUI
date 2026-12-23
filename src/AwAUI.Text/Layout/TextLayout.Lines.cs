@@ -52,6 +52,27 @@ public sealed partial class TextLayout
         public double[]? Prefix;
         public double[]? GlyphPrefix;
         public System.Collections.Generic.List<(int Line, ShapedRun Run, int Item)>? Ellipses;
+        /// <summary>省略号截断处重新整形之前的单元与词（见 <see cref="TryReshapeCut"/>）；没有重新整形时为 null。</summary>
+        public Unit[]? PristineUnits;
+        public Piece[]? PristinePieces;
+        public int PieceCount;
+    }
+
+    /// <summary>整形得到的单元与词，不含本次布局在截断处的改动（派生布局共享它们）。</summary>
+    Unit[] PristineUnits => _layoutExtras?.PristineUnits ?? _units;
+    Piece[] PristinePieces => _layoutExtras?.PristinePieces ?? _pieces;
+
+    /// <summary>撤销上一次布局在省略号截断处的重新整形（重新断行之前）。</summary>
+    void RestoreShaping()
+    {
+        if (_layoutExtras is not { PristineUnits: { } units } ex) return;
+        _units = units;
+        _pieces = ex.PristinePieces!;
+        ex.PristineUnits = null;
+        ex.PristinePieces = null;
+        // 字形串按单元区间复用，截断处的单元已不是同样的字形
+        ex.PrevPaintRuns = null;
+        _paintData = null;
     }
 
     LayoutExtras? _layoutExtras;
@@ -99,6 +120,7 @@ public sealed partial class TextLayout
         }
         _maxWidth = maxWidth;
         _laidOut = true;
+        RestoreShaping();
         if (TryLayoutSingleFastAsciiLine(maxWidth))
             return;
         if (TryLayoutSimpleLtrLines(maxWidth))
@@ -633,7 +655,7 @@ public sealed partial class TextLayout
             }
             if (wrap && w + sw - hang > maxWidth + Epsilon)
             {
-                // 放不下：在上一个断点处断开；本行还没有可见内容时，按 overflow-wrap 在字素簇之间紧急断开，否则溢出
+                // 放不下：在上一个断点处断开；本行还没有可见内容时，按 overflow-wrap 在字素簇之间紧急断开（不切开连字），否则溢出
                 if (content) return committed;
                 if (emergency)
                 {
@@ -643,11 +665,13 @@ public sealed partial class TextLayout
                     int k = from;
                     while (k < limit)
                     {
+                        int e = GlyphGroupEnd(k, limit);
                         float a = Outer(k);
+                        for (int i = k + 1; i < e; i++) a += Outer(i);
                         if (any && acc + a > maxWidth + Epsilon) break;
                         acc += a;
-                        if ((_units[k].Flags & UnitFlags.Removed) == 0) any = true;
-                        k++;
+                        for (; k < e; k++)
+                            if ((_units[k].Flags & UnitFlags.Removed) == 0) any = true;
                     }
                     if (k < limit) return k;
                 }
@@ -703,8 +727,13 @@ public sealed partial class TextLayout
             float avail = maxWidth - ellipsisWidth;
             int k = hangStart;
             float w = width;
-            while (k > start && w > avail + Epsilon) w -= Outer(--k);
-            while (k > start && (_units[k - 1].Flags & UnitFlags.Hang) != 0) k--;
+            while (true)
+            {
+                while (k > start && w > avail + Epsilon) w -= Outer(--k);
+                while (k > start && (_units[k - 1].Flags & UnitFlags.Hang) != 0) k--;
+                if (k == start || !CutNeedsReshaping(k) || TryReshapeCut(start, ref k, avail)) break;
+                w = SumOuter(start, k);
+            }
             contentEnd = hangStart = k;
             width = SumOuter(start, k) + ellipsisWidth;
             hangWidth = 0;
@@ -716,16 +745,27 @@ public sealed partial class TextLayout
         line.HangStart = hangStart;
         line.LastContentUnit = hangStart - 1;
 
-        // 片段：同一 run、同一层级的连续单元；行尾悬挂的空白按 L1 取段落层级。行内盒的起止间距在所胶合的单元前后各自成为片段
+        // UAX #9 L1：行尾（与制表符之前）的空白、隔离控制符等取段落层级
+        int levelCount = _levels is null || contentEnd <= start ? 0 : _units[contentEnd - 1].End - line.StartOffset;
+        Span<byte> lineLevels = levelCount <= 256 ? stackalloc byte[levelCount] : new byte[levelCount];
+        if (levelCount > 0)
+        {
+            _levels.AsSpan(line.StartOffset, levelCount).CopyTo(lineLevels);
+            BidiAlgorithm.ResetWhitespaceLevels(TextSpanOf(_text).Slice(line.StartOffset, levelCount), line.ParaLevel, lineLevels);
+        }
+
+        // 片段：同一 run、同一层级的连续单元；行尾悬挂的空白取段落层级。行内盒的起止间距在所胶合的单元前后各自成为片段
         line.FragStart = _frags.Count;
         bool edges = _edgeBefore is not null;
         for (int u = start; u < contentEnd;)
         {
-            if (edges) AddEdgeFrag(u, SideBefore, start, contentEnd, hangStart, line.ParaLevel);
+            if (edges) AddEdgeFrag(u, SideBefore, start, contentEnd, hangStart, line.ParaLevel, lineLevels);
             int item = _pieces[_units[u].Piece].Item;
             bool hang = u >= hangStart;
+            byte level = hang ? line.ParaLevel : UnitLevel(u, start, lineLevels);
             int v = u + 1;
             while (v < contentEnd && _pieces[_units[v].Piece].Item == item && (v >= hangStart) == hang
+                && (hang || levelCount == 0 || UnitLevel(v, start, lineLevels) == level)
                 && (!edges || (_edgeAfter![v - 1] == 0 && _edgeBefore![v] == 0)))
                 v++;
             _frags.Add(new Frag
@@ -733,14 +773,14 @@ public sealed partial class TextLayout
                 Item = item,
                 UnitStart = u,
                 UnitEnd = v,
-                Level = hang ? line.ParaLevel : _items[item].Level,
+                Level = level,
                 Hang = hang,
                 Width = SumAdvance(u, v),
             });
-            if (edges) AddEdgeFrag(v - 1, SideAfter, start, contentEnd, hangStart, line.ParaLevel);
+            if (edges) AddEdgeFrag(v - 1, SideAfter, start, contentEnd, hangStart, line.ParaLevel, lineLevels);
             u = v;
         }
-        if (edges && start == _unitCount) AddEdgeFrag(start, SideBefore, start, contentEnd, hangStart, line.ParaLevel);
+        if (edges && start == _unitCount) AddEdgeFrag(start, SideBefore, start, contentEnd, hangStart, line.ParaLevel, lineLevels);
         if (line.HasEllipsis)
             _frags.Add(new Frag { Item = -1, UnitStart = contentEnd, UnitEnd = contentEnd, Level = line.ParaLevel, Width = ellipsisWidth });
         line.FragCount = _frags.Count - line.FragStart;
@@ -816,6 +856,87 @@ public sealed partial class TextLayout
         line.Below = below;
         line.Height = above + below;
         _lines.Add(line);
+    }
+
+    /// <summary>单元 <paramref name="u"/> 的层级；<paramref name="lineLevels"/> 是从单元 <paramref name="lineStart"/> 起本行经 L1 重置的层级（可为空）。</summary>
+    byte UnitLevel(int u, int lineStart, ReadOnlySpan<byte> lineLevels) =>
+        lineLevels.IsEmpty ? _items[_pieces[_units[u].Piece].Item].Level : lineLevels[_units[u].Start - _units[lineStart].Start];
+
+    /// <summary>在单元 <paramref name="k"/> 之前截断（其后接省略号）是否会留下不完整的字形：切开了连字，或切在阿拉伯式连写的词中间。</summary>
+    bool CutNeedsReshaping(int k)
+    {
+        if (k <= 0 || k >= _unitCount) return false;
+        if (IsInsideGlyph(k)) return true;
+        ref readonly var item = ref _items[_pieces[_units[k - 1].Piece].Item];
+        return item.Placeholder < 0 && (_units[k].Flags & (UnitFlags.Hang | UnitFlags.Placeholder)) == 0
+            && Shaping.ShapePlan.KindOf(item.Script) == Shaping.ScriptShaperKind.Arabic;
+    }
+
+    /// <summary>
+    /// 把截断处所在的词在 <paramref name="k"/> 之前的部分单独整形（其后没有可连写的字符），使最后一个字母取尾部 / 独立形式，被切开的连字重新选择字形。
+    /// 新的字形可能更宽：放不进 <paramref name="avail"/>（从行首 <paramref name="start"/> 起算）时继续丢掉末尾的单元。
+    /// 整个词都放不下时返回 false，<paramref name="k"/> 停在词首。改动只写进本布局自己的副本，下次布局前由 <see cref="RestoreShaping"/> 撤销。
+    /// </summary>
+    bool TryReshapeCut(int start, ref int k, float avail)
+    {
+        const int MaxAttempts = 32;   // 尾部形式只比中间形式宽几个单位，通常一两次就放得下
+        int piece = _units[k - 1].Piece;
+        int first = k - 1;
+        while (first > start && _units[first - 1].Piece == piece) first--;
+        var ex = Extras;
+        if (ex.PristineUnits is null)
+        {
+            if (_style.OverflowWrap == OverflowWrap.Anywhere) _ = MinIntrinsicWidth;   // 惰性求值，取决于原来的单元
+            ex.PristineUnits = _units;
+            ex.PristinePieces = _pieces;
+            ex.PieceCount = _pieces.Length;
+            ex.PrevPaintRuns = null;   // 字形串按单元区间复用，截断处将不是同样的字形
+            _units = _units.AsSpan(0, _unitCount).ToArray();
+        }
+        if (ex.PieceCount == _pieces.Length) Array.Resize(ref _pieces, _pieces.Length + Math.Max(1, ex.PieceCount / 4));
+        int added = ex.PieceCount;
+        int itemIndex = _pieces[piece].Item;
+        ref readonly var item = ref _items[itemIndex];
+        var info = _styles[item.Style];
+        int p = _units[first].Start;
+        bool joining = Shaping.ShapePlan.KindOf(item.Script) == Shaping.ScriptShaperKind.Arabic;
+        avail -= SumOuter(start, first);
+        for (int attempt = 0; k > first && attempt < MaxAttempts; attempt++, k--)
+        {
+            int q = _units[k - 1].End;
+            var run = _engine.ShapeWord(TextMemoryOf(_shapeText).Slice(p, q - p), item.Face!, info.Size, (item.Level & 1) != 0,
+                item.Script, info.Style.Locale, info.Style.Variation, info.Features, joining ? ContextBefore(p) : default);
+            _pieces[added] = new Piece { Start = p, End = q, Item = itemIndex, Run = run };
+            for (int u = first; u < k; u++)
+            {
+                ref var unit = ref _units[u];
+                unit.Piece = added;
+                unit.GlyphStart = 0;
+                unit.GlyphCount = 0;
+                unit.Advance = 0;
+            }
+            AssignGlyphs(_units, first, k, run, p, q);
+            for (int u = first; u < k; u++)
+            {
+                var flags = _units[u].Flags;   // 断行标志不变
+                FinishUnit(ref _units[u], item, info);
+                _units[u].Flags = flags;
+            }
+            if (SumOuter(first, k) <= avail + Epsilon)
+            {
+                ex.PieceCount++;
+                return true;
+            }
+        }
+        // 放弃这个词：还原它的单元
+        int end = first;
+        while (end < _unitCount && _units[end].Piece == added)
+        {
+            _units[end] = ex.PristineUnits![end];
+            end++;
+        }
+        k = first;
+        return false;
     }
 
     bool IsJustificationOpportunity(int u, int lastContentUnit)

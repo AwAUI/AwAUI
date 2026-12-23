@@ -87,6 +87,8 @@ internal sealed class ShapePlan
     /// <summary>GPOS 中没有 'kern' 时使用 AAT 'kerx' 表。</summary>
     public bool ApplyKerxTable;
     public uint KernMask;
+    /// <summary>'rtlm'（从右到左镜像形式）的掩码；字体没有该特性时为 0。</summary>
+    public uint RtlmMask;
     /// <summary>GPOS 'kern' 特性中的成对定位查找（供词边界的字距补偿使用）。</summary>
     public OtLookup[] PairKernLookups = Array.Empty<OtLookup>();
     /// <summary>字体没有 GPOS 时按 HarfBuzz 的做法在清零标记宽度时保留其相对位置。</summary>
@@ -170,7 +172,11 @@ internal sealed class ShapePlan
             b.Enable(T("ltra"));
             b.Enable(T("ltrm"));
         }
-        else b.Enable(T("rtla"));
+        else
+        {
+            b.Enable(T("rtla"));
+            b.Add(T("rtlm"), FFlags.None);   // 只作用于没有 Unicode 镜像字符的字形（见 OpenTypeShaper）
+        }
         b.Add(T("frac"), FFlags.None);
         b.Add(T("numr"), FFlags.None);
         b.Add(T("dnom"), FFlags.None);
@@ -349,6 +355,7 @@ internal sealed class ShapePlan
         var fmaps = new FeatureMask[features.Count];
         for (int i = 0; i < fmaps.Length; i++) fmaps[i] = features[i].Map;
         plan.Features = fmaps;
+        if (plan.FindFeature(T("rtlm")) is { } rtlm) plan.RtlmMask = (1u << rtlm.Shift) & rtlm.Mask;
 
         // 查找：按阶段收集，每阶段内按查找序号排序并合并
         var lookups = new List<PlannedLookup>();

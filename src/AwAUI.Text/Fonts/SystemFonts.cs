@@ -233,7 +233,7 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
             Script.Thai or Script.Lao or Script.Khmer or Script.Myanmar => s_thaiFallbacks,
             Script.Armenian => s_armenianFallbacks,
             Script.Georgian => s_georgianFallbacks,
-            _ => codePoint >= 0x1F000 ? s_emojiFallbacks : Array.Empty<string>(),
+            _ => IsEmojiCandidate(codePoint) ? s_emojiFallbacks : Array.Empty<string>(),
         };
     }
 
@@ -467,6 +467,13 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
     }
 
     /// <summary>汉字标点、全角形式与竖排标点所在的区块（Script 为 Common，但通常只有 CJK 字体收录）。</summary>
+    /// <summary>
+    /// 应先查找 emoji 字体的码点：U+1F000 之后的符号区，以及分散在 BMP 中的 emoji（© ‼ ⌚ ☀ ❤ ⭐ 等）。
+    /// 数字、# 与 * 也有 Emoji 属性，但单独出现时是普通文本，不在此列。
+    /// </summary>
+    static bool IsEmojiCandidate(int codePoint) =>
+        codePoint >= 0x1F000 || codePoint >= 0x80 && (UnicodeData.IsEmoji(codePoint) || UnicodeData.IsExtendedPictographic(codePoint));
+
     static bool IsCjkPunctuation(int codePoint) =>
         codePoint is >= 0x2E80 and <= 0x2EFF      // CJK Radicals Supplement
             or >= 0x3000 and <= 0x303F            // CJK Symbols and Punctuation

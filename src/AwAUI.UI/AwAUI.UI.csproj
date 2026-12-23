@@ -22,6 +22,7 @@
     <ProjectReference Include="../AwAUI.Css/AwAUI.Css.csproj" />
     <ProjectReference Include="../AwAUI.Layout/AwAUI.Layout.csproj" />
     <ProjectReference Include="../AwAUI.Text/AwAUI.Text.csproj" />
+    <ProjectReference Include="../AwAUI.Unicode/AwAUI.Unicode.csproj" />
     <!-- 场景与合成器模型（design/18）：绘制阶段产出 LayerDescription 层树；不引用渲染后端（Render）。 -->
     <ProjectReference Include="../AwAUI.Scene/AwAUI.Scene.csproj" />
     <!--

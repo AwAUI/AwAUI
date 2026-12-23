@@ -276,6 +276,13 @@ internal sealed partial class FrameRecorder
 
     public Func<MaskAtlas>? GetLcdAtlas { get; init; }
 
+    /// <summary>字形掩码是否可用系统的原生光栅器生成（见 <see cref="RenderCacheOptions.UseNativeGlyphRasterization"/>）。</summary>
+    internal bool UseNativeGlyphRasterization
+    {
+        get => _glyphRasterizer.UseNativeGlyphRasterization;
+        set => _glyphRasterizer.UseNativeGlyphRasterization = value;
+    }
+
     public FrameRecorder(MaskAtlas atlas, GradientLuts luts, GlyphCache glyphCache, PathMaskCache pathCache, Action<string>? degraded, GpuCapabilities? capabilities = null)
     {
         _atlas = atlas;

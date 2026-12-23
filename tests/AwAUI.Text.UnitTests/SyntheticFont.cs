@@ -155,6 +155,21 @@ public sealed class SyntheticFont
         return Assemble(tables);
     }
 
+    /// <summary>按表目录拆出一个单字体文件的各表（修改其中的表后用 <see cref="Assemble"/> 重新组装）。</summary>
+    public static Dictionary<string, byte[]> ReadTables(byte[] font)
+    {
+        var tables = new Dictionary<string, byte[]>();
+        int n = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(font.AsSpan(4));
+        for (int i = 0; i < n; i++)
+        {
+            var rec = font.AsSpan(12 + i * 16, 16);
+            int offset = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(rec[8..]);
+            int length = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(rec[12..]);
+            tables[System.Text.Encoding.ASCII.GetString(rec[..4])] = font.AsSpan(offset, length).ToArray();
+        }
+        return tables;
+    }
+
     public static byte[] Assemble(IDictionary<string, byte[]> tables, uint version = 0x00010000)
     {
         var w = new BeWriter();

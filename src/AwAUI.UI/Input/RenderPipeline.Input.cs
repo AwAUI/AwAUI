@@ -117,7 +117,7 @@ public sealed partial class RenderPipeline
             selEndDoc = input.SelectionEnd;
         }
         int caret = hasText ? TextEditing.ToDisplay(doc, caretDoc, pw) : 0;
-        var caretRect = tl.GetCaretRect(new TextPosition(caret, TextAffinity.Upstream));
+        var caretRect = tl.GetCaretRect(new TextPosition(caret, input.IsComposing ? TextAffinity.Upstream : input.FocusAffinity));
 
         // 水平滚动：只在文本超出内容盒时出现，使插入点保持在可见范围内（滚动量只在需要时变化，重复计算结果不变）
         float contentW = b.ContentWidth;

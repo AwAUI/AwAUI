@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using AwAUI.Graphics;
+using AwAUI.Text;
 using AwAUI.Platform;
 
 namespace AwAUI.UI;
@@ -94,6 +95,12 @@ public sealed class InputElement : Element
 
     /// <summary>选区的焦点（插入点所在的一端）。</summary>
     public int SelectionFocus => _focus;
+
+    /// <summary>
+    /// 插入点的亲和性：软换行处与双向文本的方向边界上，同一下标有两个显示位置。编辑之后跟随刚键入的字符（上游），
+    /// 点击与光标移动之后取 <see cref="TextLayout"/> 给出的一侧。
+    /// </summary>
+    internal TextAffinity FocusAffinity { get; private set; } = TextAffinity.Upstream;
 
     /// <summary>选中的文本（密码框返回空串）。</summary>
     public string SelectedText => IsPassword ? "" : _value.Substring(SelectionStart, SelectionEnd - SelectionStart);
@@ -237,11 +244,20 @@ public sealed class InputElement : Element
         MarkDirty(ElementDirtyFlags.Paint);
     }
 
-    internal void SetSelectionCore(int anchor, int focus)
+    internal void SetSelectionCore(int anchor, int focus, TextAffinity affinity = TextAffinity.Upstream)
     {
         anchor = TextEditing.Snap(_value, anchor);
         focus = TextEditing.Snap(_value, focus);
-        if (anchor == _anchor && focus == _focus) return;
+        if (anchor == _anchor && focus == _focus)
+        {
+            if (affinity == FocusAffinity) return;
+            // 下标没变，只是插入点换到同一下标的另一个显示位置：重画，不算选区变化
+            FocusAffinity = affinity;
+            CaretBlinkVersion++;
+            MarkDirty(ElementDirtyFlags.Overlay);
+            return;
+        }
+        FocusAffinity = affinity;
         _anchor = anchor;
         _focus = focus;
         CaretBlinkVersion++;

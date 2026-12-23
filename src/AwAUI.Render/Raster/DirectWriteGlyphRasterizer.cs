@@ -21,7 +21,7 @@ internal static unsafe class DirectWriteGlyphRasterizer
             return null;
 
         // 多个光栅分带可能同时首次遇到同一字型，只建立一个原生字型。
-        var face = s_faces.GetValue(key.Face, static f => new Lazy<NativeFace>(() => new NativeFace((IFontFileSource)f))).Value;
+        var face = s_faces.GetValue(key.Face, static f => new Lazy<NativeFace>(() => new NativeFace(f))).Value;
         if (face.Pointer == 0) return null;
         nint analysis = 0;
         try
@@ -36,9 +36,9 @@ internal static unsafe class DirectWriteGlyphRasterizer
             // 吸附后 150% 缩放下 12px 及以上粗体中文的相邻横画挤进同一像素行而发灰粘连（#56）。
             // ClearType 保持 ENABLED（与 Skia 相同）：Chromium 以 ClearType + ENABLED 绘制的结果与灰度 + DEFAULT 一致。
             const int natural = 4, symmetric = 5, measureNatural = 0, gridFitDefault = 0, gridFitEnabled = 2, clearType = 0, grayscale = 1;
-            bool smooth = UseSymmetricRendering(key.Face.GetTable(GaspTag).Span, key.Face.GetTable(MaxpTag).Span, key.DeviceSize);
-            var analyze = (delegate* unmanaged[Stdcall]<nint, GlyphRun*, void*, int, int, int, int, float, float, nint*, int>)Slot(face.Factory, 30);
-            if (analyze(face.Factory, &run, null, smooth ? symmetric : natural, measureNatural,
+            bool smooth = UseSymmetricRendering(face.Gasp, face.Maxp, key.DeviceSize);
+            var analyze = (delegate* unmanaged[Stdcall]<nint, GlyphRun*, void*, int, int, int, int, float, float, nint*, int>)Slot(s_factory.Value, 30);
+            if (analyze(s_factory.Value, &run, null, smooth ? symmetric : natural, measureNatural,
                 lcd ? gridFitEnabled : gridFitDefault, lcd ? clearType : grayscale, key.SubpixelX / (float)GlyphKey.SubpixelSteps, 0, &analysis) < 0 || analysis == 0)
                 return null;
 
@@ -103,22 +103,39 @@ internal static unsafe class DirectWriteGlyphRasterizer
 
     const int SymmetricSmoothing = 0x0008;
 
-    // 内存加载器会保留已创建的文件。按字型注册，随弱键回收，避免进程级加载器永久留住字体。
+    /// <summary>
+    /// 全部字型共用的 IDWriteFactory5（可在任意线程使用），第一次用到时创建，存活到进程结束；创建失败时为 0，之后一直走轮廓路径。
+    /// </summary>
+    static readonly Lazy<nint> s_factory = new(static () =>
+    {
+        nint factory = 0;
+        var iid = new Guid("958DB99A-BE2A-4F09-AF7D-65189803D1D3"); // IDWriteFactory5
+        try
+        {
+            return DWriteCreateFactory(0, &iid, &factory) < 0 ? 0 : factory;
+        }
+        catch (DllNotFoundException) { return 0; }
+        catch (EntryPointNotFoundException) { return 0; }
+    });
+
+    // 工厂共用，内存加载器不共用：加载器会保留已创建的文件。按字型注册，随弱键回收，避免进程级加载器永久留住字体。
     sealed class NativeFace
     {
-        public readonly nint Factory, Pointer;
+        public readonly nint Pointer;
+        /// <summary>'gasp' 与 'maxp' 表的副本：每次缓存未命中都要用，不必重新查表；也不能引用字体数据（会推迟它的回收）。</summary>
+        public readonly byte[] Gasp = Array.Empty<byte>(), Maxp = Array.Empty<byte>();
         readonly nint _loader;
 
-        public NativeFace(IFontFileSource source)
+        public NativeFace(FontFace owner)
         {
+            var source = (IFontFileSource)owner;
             var data = source.FontFile;
             if (data.IsEmpty || source.FaceIndex < 0) return;
-            nint factory = 0, loader = 0, file = 0, face = 0;
+            nint factory = s_factory.Value, loader = 0, file = 0, face = 0;
             bool registered = false;
             try
             {
-                var iid = new Guid("958DB99A-BE2A-4F09-AF7D-65189803D1D3"); // IDWriteFactory5
-                if (DWriteCreateFactory(0, &iid, &factory) < 0 || factory == 0) return;
+                if (factory == 0) return;
                 var createLoader = (delegate* unmanaged[Stdcall]<nint, nint*, int>)Slot(factory, 44);
                 if (createLoader(factory, &loader) < 0 || loader == 0) return;
                 var register = (delegate* unmanaged[Stdcall]<nint, nint, int>)Slot(factory, 13);
@@ -131,12 +148,11 @@ internal static unsafe class DirectWriteGlyphRasterizer
                 if (analyze(file, &supported, &fileType, &faceType, &count) < 0 || supported == 0 || source.FaceIndex >= count) return;
                 var createFace = (delegate* unmanaged[Stdcall]<nint, int, uint, nint*, uint, int, nint*, int>)Slot(factory, 9);
                 if (createFace(factory, faceType, 1, &file, (uint)source.FaceIndex, 0, &face) < 0 || face == 0) return;
-                Factory = factory;
+                Gasp = owner.GetTable(GaspTag).ToArray();
+                Maxp = owner.GetTable(MaxpTag).ToArray();
                 _loader = loader;
                 Pointer = face;
             }
-            catch (DllNotFoundException) { }
-            catch (EntryPointNotFoundException) { }
             finally
             {
                 Release(file);
@@ -148,14 +164,13 @@ internal static unsafe class DirectWriteGlyphRasterizer
             }
         }
 
-        ~NativeFace() => Free(Factory, _loader, Pointer, _loader != 0);
+        ~NativeFace() => Free(s_factory.Value, _loader, Pointer, _loader != 0);
 
         static void Free(nint factory, nint loader, nint face, bool registered)
         {
             Release(face);
             if (registered) ((delegate* unmanaged[Stdcall]<nint, nint, int>)Slot(factory, 14))(factory, loader);
             Release(loader);
-            Release(factory);
         }
     }
 

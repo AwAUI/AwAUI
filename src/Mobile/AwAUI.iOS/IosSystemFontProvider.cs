@@ -100,7 +100,8 @@ public sealed class IosSystemFontProvider : SystemFontProvider
         if ((codePoint >= 0x1F000 && codePoint <= 0x1FFFF)
             || (codePoint >= 0x2300 && codePoint <= 0x23FF)
             || (codePoint >= 0x2600 && codePoint <= 0x27BF)
-            || (codePoint >= 0x2B00 && codePoint <= 0x2BFF))
+            || (codePoint >= 0x2B00 && codePoint <= 0x2BFF)
+            || (codePoint >= 0x80 && codePoint < 0x2E80 && AwAUI.Unicode.UnicodeData.IsEmoji(codePoint)))
             return s_emojiFallbacks;
 
         // CJK 标点与全角符号 / 注音符号 / 汉字

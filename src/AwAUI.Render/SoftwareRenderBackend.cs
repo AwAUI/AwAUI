@@ -31,12 +31,18 @@ public sealed class SoftwareRenderBackend : RenderBackend
 
     RenderCacheOptions? _cacheOptions;
 
-    /// <summary>默认使用可用的原生字形微调；跨平台逐像素比对时可关闭，统一使用轮廓光栅化。</summary>
+    /// <summary>
+    /// 默认使用可用的原生字形微调；跨平台逐像素比对时可关闭，统一使用轮廓光栅化。
+    /// <see cref="RenderCacheOptions.UseNativeGlyphRasterization"/>（说明了哪些文字总是走轮廓光栅化）设置时优先于此项。
+    /// </summary>
     public bool UseNativeGlyphRasterization { get; init; } = true;
 
     internal RasterContext CreateContext()
     {
-        var context = new RasterContext(ReportDegradation) { UseNativeGlyphRasterization = UseNativeGlyphRasterization };
+        var context = new RasterContext(ReportDegradation)
+        {
+            UseNativeGlyphRasterization = _cacheOptions?.UseNativeGlyphRasterization ?? UseNativeGlyphRasterization,
+        };
         if (_cacheOptions is not null) context.ApplyCacheOptions(_cacheOptions);
         return context;
     }

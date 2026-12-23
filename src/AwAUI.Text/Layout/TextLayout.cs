@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using System.Runtime.CompilerServices;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Text;
@@ -1555,11 +1556,12 @@ public sealed partial class TextLayout
             char c = s[i];
             if (c == '\t') s[i] = ' ';
             else if (c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == '\u2028' || c == '\u2029') s[i] = Zwsp;
-            else if ((LevelAt(i) & 1) != 0 && (flags[i] & CharFlags.Placeholder) == 0 && !char.IsSurrogate(c) && UnicodeData.IsBidiMirrored(c))
+            else if ((LevelAt(i) & 1) != 0 && (flags[i] & CharFlags.Placeholder) == 0)
             {
                 // UAX #9 L4：从右到左的镜像字符
-                int m = UnicodeData.GetBidiMirroringGlyph(c);
-                if (m < 0x10000 && !char.IsSurrogate((char)m)) s[i] = (char)m;
+                int m = MirrorAt(s, i, out int length);
+                if (m >= 0) new Rune(m).EncodeToUtf16(s.AsSpan(i));
+                i += length - 1;
             }
         }
         return s;
@@ -1569,9 +1571,16 @@ public sealed partial class TextLayout
     bool NeedsShapeReplacement(char c, int i, Span<CharFlags> flags)
     {
         if (c == '\t' || c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == '\u2028' || c == '\u2029') return true;
-        if ((LevelAt(i) & 1) == 0 || (flags[i] & CharFlags.Placeholder) != 0 || char.IsSurrogate(c) || !UnicodeData.IsBidiMirrored(c)) return false;
-        int m = UnicodeData.GetBidiMirroringGlyph(c);
-        return m < 0x10000 && !char.IsSurrogate((char)m) && (char)m != c;
+        return (LevelAt(i) & 1) != 0 && (flags[i] & CharFlags.Placeholder) == 0 && MirrorAt(TextSpanOf(_text), i, out _) >= 0;
+    }
+
+    /// <summary>
+    /// <paramref name="i"/> 处码点可以原位替换成的镜像码点；没有时返回 -1（见 <see cref="OpenTypeShaper.InPlaceMirror"/>）。
+    /// </summary>
+    static int MirrorAt(ReadOnlySpan<char> text, int i, out int length)
+    {
+        int cp = CodePoint.Decode(text, i, out length);
+        return OpenTypeShaper.InPlaceMirror(cp);
     }
 
     // ------------------------------------------------------------------ 分段
@@ -1745,12 +1754,16 @@ public sealed partial class TextLayout
 
     /// <summary>
     /// 为一个字素簇选择字型：主字型 → 前一个簇的（回退）字型 → <see cref="FontManager.Fallback"/>；整个簇使用同一个字型。
+    /// 带表现形式选择符（U+FE0F / U+FE0E）的 emoji 簇优先选用彩色 / 非彩色字型。
     /// 没有需要字形的码点（零宽、控制字符）时沿用前一个簇的字型，避免无谓地切分 run。
     /// </summary>
     FontFace ChooseFace(ReadOnlySpan<char> t, int s, int e, int style, StyleInfo info, FontFace? prev, CoverageMemo memo, ref Dictionary<long, FontFace?>? fallbacks)
     {
         var primary = info.Primary;
         int first = -1;
+        if (e - s > 1 && PresentationOf(t, s, e) is var presentation && presentation != 0
+            && ChoosePresentationFace(t, s, e, style, info, prev, memo, presentation > 0, ref fallbacks) is { } presented)
+            return presented;
         if (Covers(primary, t, s, e, ref first, memo)) return first < 0 && prev != null ? prev : primary;
         if (prev != null && !ReferenceEquals(prev, primary) && Covers(prev, t, s, e, ref first, memo)) return prev;
         // 回退结果按（样式、码点）记忆：缺字的长文本不必为每个簇都查询字体管理器
@@ -1759,6 +1772,31 @@ public sealed partial class TextLayout
         if (!fallbacks.TryGetValue(key, out var fallback))
             fallbacks[key] = fallback = _engine.Fonts.Fallback(first, info.Query, info.Style.Locale);
         return fallback ?? primary;
+    }
+
+    /// <summary>簇请求的表现形式（UTS #51）：基字符是 emoji 且带 U+FE0F 时为 1，带 U+FE0E 时为 −1，否则为 0。</summary>
+    static int PresentationOf(ReadOnlySpan<char> t, int s, int e)
+    {
+        int cp = CodePoint.Decode(t, s, out int len);
+        // 选择符紧跟在基字符之后；ZWJ 序列以第一个成员的选择符为准
+        if (s + len >= e) return 0;
+        char selector = t[s + len];
+        if (selector is not ('\uFE0F' or '\uFE0E') || !UnicodeData.IsEmoji(cp)) return 0;
+        return selector == '\uFE0F' ? 1 : -1;
+    }
+
+    /// <summary>表现形式相符且覆盖整个簇的字型：前一个簇的字型 → 主字型 → 按表现形式回退。没有时返回 null，按普通规则选择。</summary>
+    FontFace? ChoosePresentationFace(ReadOnlySpan<char> t, int s, int e, int style, StyleInfo info, FontFace? prev, CoverageMemo memo,
+        bool emoji, ref Dictionary<long, FontFace?>? fallbacks)
+    {
+        int first = -1;
+        if (Covers(info.Primary, t, s, e, ref first, memo) && FontCollection.IsColorFace(info.Primary) == emoji) return info.Primary;
+        if (prev != null && !ReferenceEquals(prev, info.Primary) && Covers(prev, t, s, e, ref first, memo) && FontCollection.IsColorFace(prev) == emoji) return prev;
+        long key = ((long)style << 21) | (uint)first | (emoji ? 1L << 61 : 1L << 60);
+        fallbacks ??= new Dictionary<long, FontFace?>();
+        if (!fallbacks.TryGetValue(key, out var face))
+            fallbacks[key] = face = _engine.Fonts.FallbackPresentation(first, info.Query, info.Style.Locale, emoji);
+        return face != null && Covers(face, t, s, e, ref first, memo) ? face : null;
     }
 
     static bool Covers(FontFace face, ReadOnlySpan<char> t, int s, int e, ref int firstSignificant, CoverageMemo? memo = null)
@@ -1956,30 +1994,9 @@ public sealed partial class TextLayout
                     }
                 }
 
-                // 字形 → 单元。簇值在逻辑顺序中单调（OpenType 整形器按单调字素簇合并）；遇到不单调的簇值（重排）时
-                // 并入前一个单元，保证每个单元的字形在整形结果中连续
                 if (piece.Run is { } run)
                 {
-                    var clusters = run.Clusters;
-                    var advances = run.Advances;
-                    bool rtl = run.RightToLeft;
-                    int prevUnit = -1;
-                    int populated = 0;
-                    for (int j = 0; j < clusters.Length; j++)
-                    {
-                        int c = p + clusters[j];
-                        if (c < p) c = p;
-                        else if (c >= q) c = q - 1;
-                        int ui = unitOfChar is null ? c : unitOfChar[c];
-                        if (prevUnit >= 0 && (rtl ? ui > prevUnit : ui < prevUnit)) ui = prevUnit;
-                        prevUnit = ui;
-                        ref var u = ref units[ui];
-                        if (u.GlyphCount == 0) { u.GlyphStart = j; populated++; }
-                        u.GlyphCount = (ushort)Math.Min(ushort.MaxValue, j - u.GlyphStart + 1);
-                        u.Advance += advances[j].X;
-                    }
-                    if (populated < unitCount - firstUnit)
-                        DistributeLigatures(units, firstUnit, unitCount, rtl);
+                    AssignGlyphs(units, firstUnit, unitCount, run, p, q);
                 }
 
                 for (int k = firstUnit; k < unitCount; k++)
@@ -1995,6 +2012,35 @@ public sealed partial class TextLayout
         }
         piecesOut = pieces.ToArray();
         unitsOut = units;
+    }
+
+    /// <summary>
+    /// 字形 → 单元：把 <paramref name="run"/>（整形范围 [<paramref name="p"/>, <paramref name="q"/>)）的字形与前进量分给单元
+    /// [<paramref name="firstUnit"/>, <paramref name="endUnit"/>)（它们的字形与前进量须为空）。簇值在逻辑顺序中单调（OpenType 整形器按单调字素簇合并）；
+    /// 遇到不单调的簇值（重排）时并入前一个单元，保证每个单元的字形在整形结果中连续。
+    /// </summary>
+    void AssignGlyphs(Unit[] units, int firstUnit, int endUnit, ShapedRun run, int p, int q)
+    {
+        var unitOfChar = _unitOfChar;
+        var clusters = run.Clusters;
+        var advances = run.Advances;
+        bool rtl = run.RightToLeft;
+        int prevUnit = -1;
+        int populated = 0;
+        for (int j = 0; j < clusters.Length; j++)
+        {
+            int c = p + clusters[j];
+            if (c < p) c = p;
+            else if (c >= q) c = q - 1;
+            int ui = unitOfChar is null ? c : unitOfChar[c];
+            if (prevUnit >= 0 && (rtl ? ui > prevUnit : ui < prevUnit)) ui = prevUnit;
+            prevUnit = ui;
+            ref var u = ref units[ui];
+            if (u.GlyphCount == 0) { u.GlyphStart = j; populated++; }
+            u.GlyphCount = (ushort)Math.Min(ushort.MaxValue, j - u.GlyphStart + 1);
+            u.Advance += advances[j].X;
+        }
+        if (populated < endUnit - firstUnit) DistributeLigatures(units, firstUnit, endUnit, run);
     }
 
     /// <summary>
@@ -2033,11 +2079,13 @@ public sealed partial class TextLayout
     bool IsReplacedChar(ReadOnlySpan<char> shapeSpan, int i) => shapeSpan[i] == Zwsp && SourceSpan[i] != Zwsp;
 
     /// <summary>
-    /// 一个字形覆盖多个字素单元（连字，如 "ffi"）时，把它的前进量平均分给这些单元，使连字内部也有光标位置与命中区域（与浏览器相同）。
+    /// 一个字形覆盖多个字素单元（连字，如 "ffi"）时，把它的前进量分给这些单元，使连字内部也有光标位置与命中区域：
+    /// 字体在 GDEF LigCaretList 中给出了相应个数的插入点时按它们划分，否则平均分（与浏览器相同）。
     /// 字形归属于组内视觉上最左的单元：从左到右时是第一个，从右到左时是逻辑上最后一个（绘制时单元从左向右排列）。
     /// </summary>
-    static void DistributeLigatures(Unit[] units, int first, int end, bool rtl)
+    static void DistributeLigatures(Unit[] units, int first, int end, ShapedRun run)
     {
+        bool rtl = run.RightToLeft;
         int k = first;
         while (k < end && units[k].GlyphCount == 0) k++;
         while (k < end)
@@ -2048,8 +2096,11 @@ public sealed partial class TextLayout
             if (g > 1)
             {
                 float total = units[k].Advance;
-                float each = total / g;
-                for (int i = k; i < m; i++) units[i].Advance = each;
+                if (!TryApplyLigatureCarets(units, k, m, total, run))
+                {
+                    float each = total / g;
+                    for (int i = k; i < m; i++) units[i].Advance = each;
+                }
                 if (rtl)
                 {
                     units[m - 1].GlyphStart = units[k].GlyphStart;
@@ -2059,6 +2110,61 @@ public sealed partial class TextLayout
             }
             k = m;
         }
+    }
+
+    /// <summary>
+    /// 按字体给出的连字插入点把 <paramref name="total"/> 分给单元 [<paramref name="first"/>, <paramref name="end"/>)；
+    /// 没有、个数不符或位置不严格递增（单元宽度会不为正）时返回 false。
+    /// </summary>
+    static bool TryApplyLigatureCarets(Unit[] units, int first, int end, float total, ShapedRun run)
+    {
+        int g = end - first;
+        if (g > 32 || run.Face is not OpenType.OpenTypeFace { LayoutData.Gdef: { HasLigatureCarets: true } gdef } face) return false;
+        Span<short> carets = stackalloc short[g - 1];
+        ref readonly var owner = ref units[first];
+        float scale = face.Metrics.GetScale(run.Size), origin = 0;
+        for (int j = owner.GlyphStart; j < owner.GlyphStart + owner.GlyphCount; j++)
+        {
+            if (!gdef.TryGetLigatureCarets(run.Glyphs[j], carets))
+            {
+                origin += run.Advances[j].X;
+                continue;
+            }
+            origin += run.Offsets[j].X;
+            float prev = 0;
+            for (int i = 0; i < g; i++)
+            {
+                float next = i < g - 1 ? origin + carets[i] * scale : total;
+                if (!(next > prev)) return false;
+                prev = next;
+            }
+            prev = 0;
+            for (int i = 0; i < g; i++)
+            {
+                float next = i < g - 1 ? origin + carets[i] * scale : total;
+                units[run.RightToLeft ? end - 1 - i : first + i].Advance = next - prev;
+                prev = next;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>单元 <paramref name="u"/> 之前的边界是否落在一个字形内部（连字等一个字形覆盖多个字素单元的情形）：在这里切开会使字形与宽度不符。</summary>
+    bool IsInsideGlyph(int u)
+    {
+        if (u <= 0 || u >= _unitCount) return false;
+        ref readonly var a = ref _units[u - 1];
+        ref readonly var b = ref _units[u];
+        return a.Piece == b.Piece && _pieces[a.Piece].Run is { } run && (run.RightToLeft ? a : b).GlyphCount == 0;
+    }
+
+    /// <summary>从 <paramref name="u"/> 开始、不切开字形的最小一组单元的末端（不超过 <paramref name="limit"/>）。</summary>
+    int GlyphGroupEnd(int u, int limit)
+    {
+        u++;
+        while (u < limit && IsInsideGlyph(u)) u++;
+        return u;
     }
 
     /// <summary>
@@ -2118,7 +2224,7 @@ public sealed partial class TextLayout
         if ((f & UnitFlags.Removed) != 0) f |= UnitFlags.Hang;
         else
         {
-            if (ws != WhiteSpace.Pre && ws != WhiteSpace.BreakSpaces && IsHangableSpace(cp)) f |= UnitFlags.Hang;
+            if (ws != WhiteSpace.Pre && ws != WhiteSpace.BreakSpaces && (IsHangableSpace(cp) || IsBidiControl(cp))) f |= UnitFlags.Hang;
             if (IsWordSeparator(cp)) f |= UnitFlags.Space;
             else
             {
@@ -2140,6 +2246,9 @@ public sealed partial class TextLayout
             if ((f & UnitFlags.Space) != 0) u.Advance += info.WordSpacing;
         }
     }
+
+    /// <summary>双向控制符（嵌入、覆盖与隔离）：不可见，不应让它挡住前面的空白在行尾悬挂。</summary>
+    static bool IsBidiControl(int cp) => cp is >= 0x202A and <= 0x202E or >= 0x2066 and <= 0x2069;
 
     /// <summary>行尾可悬挂的空白：制表符与非不换行的空格分隔符（CSS Text 3 §4.1.3）。</summary>
     static bool IsHangableSpace(int cp) =>
@@ -2242,12 +2351,22 @@ public sealed partial class TextLayout
                 {
                     if (_edgeBefore is null)
                     {
-                        for (int i = 0; i < _unitCount; i++)
-                            if ((_units[i].Flags & UnitFlags.Hang) == 0) m = Math.Max(m, _units[i].Advance);
+                        for (int i = 0; i < _unitCount;)
+                        {
+                            float w = 0;
+                            for (int e = GlyphGroupEnd(i, _unitCount); i < e; i++)
+                                if ((_units[i].Flags & UnitFlags.Hang) == 0) w += _units[i].Advance;
+                            m = Math.Max(m, w);
+                        }
                     }
                     else
-                        for (int i = 0; i < _unitCount; i++)
-                            m = Math.Max(m, (_units[i].Flags & UnitFlags.Hang) == 0 ? Outer(i) : EdgesOf(i));
+                        for (int i = 0; i < _unitCount;)
+                        {
+                            float w = 0;
+                            for (int e = GlyphGroupEnd(i, _unitCount); i < e; i++)
+                                w += (_units[i].Flags & UnitFlags.Hang) == 0 ? Outer(i) : EdgesOf(i);
+                            m = Math.Max(m, w);
+                        }
                 }
                 else
                 {

@@ -555,18 +555,25 @@ public sealed partial class InputManager
                 if ((mods & KeyModifiers.Control) != 0 && mac) return false; // macOS 的 Ctrl+方向键属于系统（调度中心）
                 var nav = EditingKey(raw.Key, logicalKey);
                 bool forward = nav is PhysicalKey.ArrowRight or PhysicalKey.End or PhysicalKey.ArrowDown;
+                bool horizontal = nav is PhysicalKey.ArrowLeft or PhysicalKey.ArrowRight;
+                var affinity = TextAffinity.Upstream;
                 int target;
-                if (input.IsMultiline && !line && nav is PhysicalKey.Home or PhysicalKey.End or PhysicalKey.ArrowUp or PhysicalKey.ArrowDown
-                    && TryGetFreshLayout(input, out var paragraph, out _, out _))
+                bool fresh = TryGetFreshLayout(input, out var paragraph, out _, out _);
+                // 左右键是屏幕上的方向：从右到左的段落中，按词移动与折叠选区的「向左」是向后
+                if (horizontal && !line && fresh && paragraph.IsRightToLeft) forward = !forward;
+                if (fresh && !line && (!horizontal || !word && (shift || s == e)))
                 {
-                    var move = nav switch
+                    var from = new TextPosition(TextEditing.ToDisplay(v, focus, input.IsPassword), input.FocusAffinity);
+                    var to = nav switch
                     {
-                        PhysicalKey.Home => CaretMove.LineStart,
-                        PhysicalKey.End => CaretMove.LineEnd,
-                        PhysicalKey.ArrowUp => CaretMove.Up,
-                        _ => CaretMove.Down,
+                        PhysicalKey.Home => paragraph.Move(from, CaretMove.LineStart),
+                        PhysicalKey.End => paragraph.Move(from, CaretMove.LineEnd),
+                        PhysicalKey.ArrowUp => paragraph.Move(from, CaretMove.Up),
+                        PhysicalKey.ArrowDown => paragraph.Move(from, CaretMove.Down),
+                        _ => MoveHorizontally(paragraph, from, nav == PhysicalKey.ArrowRight ? CaretMove.Right : CaretMove.Left),
                     };
-                    target = paragraph.Move(new TextPosition(focus), move).Offset;
+                    target = TextEditing.FromDisplay(v, to.Offset, input.IsPassword);
+                    affinity = to.Affinity;
                 }
                 else if (nav is PhysicalKey.Home or PhysicalKey.End or PhysicalKey.ArrowUp or PhysicalKey.ArrowDown || line)
                     target = forward ? v.Length : 0;
@@ -577,12 +584,23 @@ public sealed partial class InputManager
                 else
                     target = forward ? TextEditing.NextGrapheme(v, focus) : TextEditing.PreviousGrapheme(v, focus);
                 input.History.BreakCoalescing(); // 光标移动后新的编辑单独成组
-                if (shift) input.SetSelectionCore(anchor, target);
-                else input.SetSelectionCore(target, target);
+                input.SetSelectionCore(shift ? anchor : target, target, affinity);
                 return true;
             }
         }
         return false;
+    }
+
+    /// <summary>
+    /// 左右键按屏幕方向移动一个字素簇。软换行处同一下标有行尾、行首两个位置：移动不在两者之间多停一次，经过时停在下一行行首。
+    /// </summary>
+    static TextPosition MoveHorizontally(TextLayout layout, TextPosition from, CaretMove move)
+    {
+        var to = layout.Move(from, move);
+        if (to.Offset == from.Offset && layout.GetCaretRect(to).Y != layout.GetCaretRect(from).Y) to = layout.Move(to, move);
+        if (to.Affinity != TextAffinity.Upstream) return to;
+        var down = new TextPosition(to.Offset);
+        return layout.GetCaretRect(down).Y != layout.GetCaretRect(to).Y ? down : to;
     }
 
     /// <summary>
@@ -722,14 +740,13 @@ public sealed partial class InputManager
         _lastClickTime = raw.Timestamp;
         _lastClickPosition = raw.Position;
 
-        int offset = HitTestInput(input, raw.Position);
+        int offset = HitTestInput(input, raw.Position, out var affinity);
         if (offset < 0) offset = input.Value.Length;
         string v = input.Value;
         switch (_clickCount)
         {
             case 1:
-                if ((raw.Modifiers & KeyModifiers.Shift) != 0) input.SetSelectionCore(input.SelectionAnchor, offset);
-                else input.SetSelectionCore(offset, offset);
+                input.SetSelectionCore((raw.Modifiers & KeyModifiers.Shift) != 0 ? input.SelectionAnchor : offset, offset, affinity);
                 _dragAnchorStart = _dragAnchorEnd = input.SelectionAnchor;
                 break;
             case 2:
@@ -766,13 +783,13 @@ public sealed partial class InputManager
             _dragInput = null;
             return;
         }
-        int offset = HitTestInput(input, raw.Position);
+        int offset = HitTestInput(input, raw.Position, out var affinity);
         if (offset < 0) return;
         string v = input.Value;
         switch (_dragMode)
         {
             case 1:
-                input.SetSelectionCore(_dragAnchorStart, offset);
+                input.SetSelectionCore(_dragAnchorStart, offset, affinity);
                 break;
             case 2:
                 if (input.IsPassword) break;
@@ -788,8 +805,9 @@ public sealed partial class InputManager
     }
 
     /// <summary>窗口坐标 → 输入框值中的下标；段落还没有按当前内容绘制过时返回 -1。</summary>
-    internal int HitTestInput(InputElement input, Point position)
+    internal int HitTestInput(InputElement input, Point position, out TextAffinity affinity)
     {
+        affinity = TextAffinity.Upstream;
         if (input.Value.Length == 0 && !input.IsComposing) return 0;
         if (!TryGetFreshLayout(input, out var tl, out var box, out var doc)) return -1;
         Point mapped = position;
@@ -797,6 +815,7 @@ public sealed partial class InputManager
             return -1;
         var local = new Point(mapped.X - box.Border.X - input.TextOriginLocal.X, mapped.Y - box.Border.Y - input.TextOriginLocal.Y);
         var tp = tl.HitTest(local);
+        affinity = tp.Affinity;
         int docOffset = TextEditing.FromDisplay(doc, tp.Offset, input.IsPassword);
         return input.DocumentToValue(docOffset);
     }
@@ -829,7 +848,8 @@ public sealed partial class InputManager
             Rect r;
             if (ds >= de)
             {
-                r = tl.GetCaretRect(new TextPosition(ds, TextAffinity.Upstream));
+                bool atCaret = !input.IsComposing && range.Start == input.SelectionFocus;
+                r = tl.GetCaretRect(new TextPosition(ds, atCaret ? input.FocusAffinity : TextAffinity.Upstream));
                 r = new Rect(r.X, r.Y, Math.Max(1, r.Width), r.Height);
             }
             else

@@ -239,7 +239,7 @@ public class RetainedLayerTests
         Assert.Equal(0, pool.Count);
     }
 
-    sealed class StubGpuDevice : GpuDevice
+    internal sealed class StubGpuDevice : GpuDevice
     {
         public int WaitIdleCalls { get; private set; }
         public int TrimMemoryCalls { get; private set; }
