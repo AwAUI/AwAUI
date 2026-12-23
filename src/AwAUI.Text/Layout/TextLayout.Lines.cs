@@ -98,9 +98,7 @@ public sealed partial class TextLayout
     /// </summary>
     public void Layout(float maxWidth)
     {
-        // 接近 float.MaxValue 的宽度（有的布局引擎用它表示「不限」）会让居中、右对齐与两端对齐的坐标溢出为无穷大
-        if (float.IsNaN(maxWidth) || maxWidth > MaxFiniteWidth) maxWidth = float.PositiveInfinity;
-        else if (maxWidth < 0) maxWidth = 0;
+        maxWidth = NormalizeMaxWidth(maxWidth);
         if (_laidOut && maxWidth.Equals(_maxWidth)) return;
         // 单行未折行且无截断的左对齐（LTR Start/Left）文本在新旧可用宽度都足以容纳整行时，断行结果、片段位置、行高基线与 _paintData 完全不变。
         if (_laidOut && _lines.Count == 1 && !_exceeded && _style.TextIndentPercent == 0
@@ -140,6 +138,13 @@ public sealed partial class TextLayout
         }
         // 行片段常驻在段落上：增长之后容量远大于片段数时缩小到恰好
         _frags.TrimExcess();
+    }
+
+    internal static float NormalizeMaxWidth(float maxWidth)
+    {
+        // 接近 float.MaxValue 的宽度（有的布局引擎用它表示「不限」）会让居中、右对齐与两端对齐的坐标溢出为无穷大
+        if (float.IsNaN(maxWidth) || maxWidth > MaxFiniteWidth) return float.PositiveInfinity;
+        return maxWidth < 0 ? 0 : maxWidth;
     }
 
     bool TryLayoutSingleFastAsciiLine(float maxWidth)
