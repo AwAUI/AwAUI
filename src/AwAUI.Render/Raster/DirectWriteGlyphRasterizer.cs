@@ -12,15 +12,11 @@ internal static unsafe class DirectWriteGlyphRasterizer
 {
     static readonly ConditionalWeakTable<FontFace, Lazy<NativeFace>> s_faces = new();
 
-    /// <param name="simulateBold">
-    /// 合成粗体改用 DirectWrite 的加粗模拟。它的加宽量不由 <see cref="GlyphRun.GetSyntheticBoldExtent"/> 决定，
-    /// 目前只供效果对比；渲染路径不传，合成粗体返回 null（走轮廓路径）。
-    /// </param>
-    public static GlyphMask? TryRasterize(in GlyphKey key, byte[]? gamma, bool simulateBold = false)
+    public static GlyphMask? TryRasterize(in GlyphKey key, byte[]? gamma)
     {
-        bool bold = (key.Style & GlyphStyle.SyntheticBold) != 0;
+        // 合成粗体不用 DWRITE_FONT_SIMULATIONS_BOLD：小字号下加宽过多，中文笔画粘连，不如轮廓路径（#185 的 Windows 对比）。
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063)
-            || key.Face is not IFontFileSource || (bold && !simulateBold) || (key.Style & GlyphStyle.Aliased) != 0
+            || key.Face is not IFontFileSource || (key.Style & (GlyphStyle.SyntheticBold | GlyphStyle.Aliased)) != 0
             || key.Glyph >= key.Face.GlyphCount || key.DeviceSize is <= 0 or > GlyphRasterizer.MaxCachedGlyphSize)
             return null;
 
@@ -28,7 +24,7 @@ internal static unsafe class DirectWriteGlyphRasterizer
         var face = s_faces.GetValue(key.Face, static f => new Lazy<NativeFace>(() => new NativeFace(f))).Value;
         // 不能把自定义轴值静默替换成默认实例：建不出对应的实例时返回 null。
         if (face.Pointer == 0 || !TryResolveAxes(key.Face.Axes, key.Variation, out var axes)) return null;
-        nint instance = face.Acquire(axes, bold);
+        nint instance = face.Acquire(axes);
         if (instance == 0) return null;
         nint analysis = 0;
         try
@@ -181,21 +177,21 @@ internal static unsafe class DirectWriteGlyphRasterizer
         /// <summary>除默认实例外最多保留的原生实例数：轴动画每帧都是新取值，不能无限增长。</summary>
         const int MaxInstances = 16;
 
-        readonly record struct Instance(AxisValue[]? Axes, bool Bold, nint Pointer);
+        readonly record struct Instance(AxisValue[] Axes, nint Pointer);
 
         readonly nint _loader, _file;
-        readonly int _faceType, _faceIndex;
+        readonly int _faceIndex;
         readonly List<Instance> _instances = new(); // 最近使用的在末尾；也作锁
         nint _resource;
         bool _resourceCreated;
 
         /// <summary>
-        /// 取得指定轴坐标（null 为默认实例）与加粗模拟的 IDWriteFontFace，失败时为 0。
+        /// 取得指定轴坐标（null 为默认实例）的 IDWriteFontFace，失败时为 0。
         /// 调用方负责 Release：其他线程可能在使用期间把它挤出缓存。
         /// </summary>
-        public nint Acquire(AxisValue[]? axes, bool bold)
+        public nint Acquire(AxisValue[]? axes)
         {
-            if (axes is null && !bold)
+            if (axes is null)
             {
                 AddRef(Pointer);
                 return Pointer;
@@ -203,7 +199,7 @@ internal static unsafe class DirectWriteGlyphRasterizer
             lock (_instances)
             {
                 int i = _instances.Count - 1;
-                while (i >= 0 && !(_instances[i].Bold == bold && _instances[i].Axes.AsSpan().SequenceEqual(axes))) i--;
+                while (i >= 0 && !_instances[i].Axes.AsSpan().SequenceEqual(axes)) i--;
                 Instance found;
                 if (i >= 0)
                 {
@@ -217,7 +213,7 @@ internal static unsafe class DirectWriteGlyphRasterizer
                         Release(_instances[0].Pointer);
                         _instances.RemoveAt(0);
                     }
-                    found = new Instance(axes, bold, Create(axes, bold)); // 失败也记住，不逐字形重试
+                    found = new Instance(axes, Create(axes)); // 失败也记住，不逐字形重试
                 }
                 _instances.Add(found);
                 AddRef(found.Pointer);
@@ -225,21 +221,15 @@ internal static unsafe class DirectWriteGlyphRasterizer
             }
         }
 
-        nint Create(AxisValue[]? axes, bool bold)
+        nint Create(AxisValue[] axes)
         {
-            nint face = 0, file = _file;
-            int simulations = bold ? 1 : 0; // DWRITE_FONT_SIMULATIONS_BOLD
-            if (axes is null)
-            {
-                var createFace = (delegate* unmanaged[Stdcall]<nint, int, uint, nint*, uint, int, nint*, int>)Slot(s_factory.Value, 9);
-                return createFace(s_factory.Value, _faceType, 1, &file, (uint)_faceIndex, simulations, &face) < 0 ? 0 : face;
-            }
+            nint face = 0;
             if (!_resourceCreated)
             {
                 _resourceCreated = true;
                 nint factory = s_factory6.Value, resource = 0;
                 // IDWriteFactory6::CreateFontResource
-                if (factory != 0 && ((delegate* unmanaged[Stdcall]<nint, nint, uint, nint*, int>)Slot(factory, 49))(factory, file, (uint)_faceIndex, &resource) >= 0)
+                if (factory != 0 && ((delegate* unmanaged[Stdcall]<nint, nint, uint, nint*, int>)Slot(factory, 49))(factory, _file, (uint)_faceIndex, &resource) >= 0)
                     _resource = resource;
             }
             // IDWriteFontResource::HasVariations：系统不支持该字体的可变格式时不能拿默认实例顶替。
@@ -247,7 +237,7 @@ internal static unsafe class DirectWriteGlyphRasterizer
             fixed (AxisValue* values = axes)
             {
                 var createFace = (delegate* unmanaged[Stdcall]<nint, int, AxisValue*, uint, nint*, int>)Slot(_resource, 13);
-                return createFace(_resource, simulations, values, (uint)axes.Length, &face) < 0 ? 0 : face;
+                return createFace(_resource, 0, values, (uint)axes.Length, &face) < 0 ? 0 : face;
             }
         }
 
@@ -277,7 +267,6 @@ internal static unsafe class DirectWriteGlyphRasterizer
                 Maxp = owner.GetTable(MaxpTag).ToArray();
                 _loader = loader;
                 _file = file;
-                _faceType = faceType;
                 _faceIndex = source.FaceIndex;
                 Pointer = face;
             }

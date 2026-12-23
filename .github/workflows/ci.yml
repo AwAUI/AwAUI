@@ -24,21 +24,6 @@ jobs:
       - run: dotnet build AwAUI.slnx -c Release
       # 单个测试超过 20 分钟视为挂起：终止测试进程并报出测试名，而不是等满作业的 6 小时上限
       - run: dotnet test AwAUI.slnx -c Release --no-build --logger "console;verbosity=normal" --blame-hang-timeout 20m --blame-hang-dump-type none
-      # 临时：#185 的 DirectWrite 对比图，合并前删除
-      - name: DirectWrite comparison sheet (temporary)
-        if: always() && runner.os == 'Windows'
-        shell: pwsh
-        env:
-          AWAUI_DIRECTWRITE_SHEET: ${{ runner.temp }}/dw-sheet
-        run: |
-          Get-ChildItem C:/Windows/Fonts | Where-Object Name -match '^(segoeui|bahnschrift|SegUIVar|msyh|simsun|YuGoth)' | Select-Object Name, Length
-          dotnet test tests/AwAUI.RenderTests/AwAUI.RenderTests.csproj -c Release --no-build -f net10.0 --filter "FullyQualifiedName~DirectWriteGlyphTests" --logger "console;verbosity=normal"
-      - name: Upload DirectWrite comparison sheet (temporary)
-        if: always() && runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
-        with:
-          name: dw-sheet
-          path: ${{ runner.temp }}/dw-sheet
       - name: Smoke test the packaged awaui CLI
         shell: pwsh
         run: |
