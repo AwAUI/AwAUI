@@ -1191,6 +1191,16 @@ exit 0
             }
             Check(clicks == 1, "6.7 WM_AWAUI_TRAY / WM_LBUTTONUP routes to Clicked", $"clicks={clicks}");
 
+            int contextRequests = 0;
+            icon.ContextRequested += () => contextRequests++;
+            if (trayWindow != IntPtr.Zero)
+            {
+                User32.PostMessageW(trayWindow, WM_AWAUI_TRAY, new IntPtr(1), new IntPtr(unchecked((int)WM_RBUTTONUP)));
+                Pump(100);
+            }
+            Check(contextRequests == 1 && clicks == 1, "6.13 WM_AWAUI_TRAY / WM_RBUTTONUP without a menu routes to ContextRequested",
+                $"contextRequests={contextRequests} clicks={clicks}");
+
             IntPtr hIcon = Win32Window.CreateIcon(bitmap);
             Check(hIcon != IntPtr.Zero, "6.8 Bitmap converts to HICON", $"0x{hIcon:X}");
             if (hIcon != IntPtr.Zero) User32.DestroyIcon(hIcon);

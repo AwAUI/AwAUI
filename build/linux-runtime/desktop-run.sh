@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 容器内驱动（真实桌面宿主）：对每种会话启动真实桌面（desktop-session.sh），依次运行
 #   1. desktop_check.py tray            面板上的图标、Activate、面板绘制的菜单（经 xdotool 的真实输入）
+#      desktop_check.py tray-context    没有菜单的图标：右键 → ContextRequested，运行中切换菜单
 #   2. tray_check.py                    经真实 watcher 注册后的协议级检查（属性、GetLayout、Event、LayoutUpdated）
 #   3. desktop_check.py share           Email portal → Thunderbird
 #   4. desktop_check.py share --no-portal  xdg-email → Thunderbird
@@ -41,6 +42,7 @@ for s in "${sessions[@]}"; do
     if [ $first -eq 1 ]; then
       first=0
       run tray-host python3 -u desktop_check.py tray
+      run tray-context python3 -u desktop_check.py tray-context
 
       # 协议级检查：另起一个探针实例，tray_check.py 从真实 watcher 的 RegisteredStatusNotifierItems 找到它
       # gtk3：GTK 宿主后端，LD_LIBRARY_PATH 指向屏蔽 GTK 4 的目录（见 desktop-session.sh 的 AWAUI_GTK3_MASK）
