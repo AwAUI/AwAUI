@@ -1745,12 +1745,16 @@ public sealed partial class TextLayout
 
     /// <summary>
     /// 为一个字素簇选择字型：主字型 → 前一个簇的（回退）字型 → <see cref="FontManager.Fallback"/>；整个簇使用同一个字型。
+    /// 带表现形式选择符（U+FE0F / U+FE0E）的 emoji 簇优先选用彩色 / 非彩色字型。
     /// 没有需要字形的码点（零宽、控制字符）时沿用前一个簇的字型，避免无谓地切分 run。
     /// </summary>
     FontFace ChooseFace(ReadOnlySpan<char> t, int s, int e, int style, StyleInfo info, FontFace? prev, CoverageMemo memo, ref Dictionary<long, FontFace?>? fallbacks)
     {
         var primary = info.Primary;
         int first = -1;
+        if (e - s > 1 && PresentationOf(t, s, e) is var presentation && presentation != 0
+            && ChoosePresentationFace(t, s, e, style, info, prev, memo, presentation > 0, ref fallbacks) is { } presented)
+            return presented;
         if (Covers(primary, t, s, e, ref first, memo)) return first < 0 && prev != null ? prev : primary;
         if (prev != null && !ReferenceEquals(prev, primary) && Covers(prev, t, s, e, ref first, memo)) return prev;
         // 回退结果按（样式、码点）记忆：缺字的长文本不必为每个簇都查询字体管理器
@@ -1759,6 +1763,31 @@ public sealed partial class TextLayout
         if (!fallbacks.TryGetValue(key, out var fallback))
             fallbacks[key] = fallback = _engine.Fonts.Fallback(first, info.Query, info.Style.Locale);
         return fallback ?? primary;
+    }
+
+    /// <summary>簇请求的表现形式（UTS #51）：基字符是 emoji 且带 U+FE0F 时为 1，带 U+FE0E 时为 −1，否则为 0。</summary>
+    static int PresentationOf(ReadOnlySpan<char> t, int s, int e)
+    {
+        int cp = CodePoint.Decode(t, s, out int len);
+        // 选择符紧跟在基字符之后；ZWJ 序列以第一个成员的选择符为准
+        if (s + len >= e) return 0;
+        char selector = t[s + len];
+        if (selector is not ('\uFE0F' or '\uFE0E') || !UnicodeData.IsEmoji(cp)) return 0;
+        return selector == '\uFE0F' ? 1 : -1;
+    }
+
+    /// <summary>表现形式相符且覆盖整个簇的字型：前一个簇的字型 → 主字型 → 按表现形式回退。没有时返回 null，按普通规则选择。</summary>
+    FontFace? ChoosePresentationFace(ReadOnlySpan<char> t, int s, int e, int style, StyleInfo info, FontFace? prev, CoverageMemo memo,
+        bool emoji, ref Dictionary<long, FontFace?>? fallbacks)
+    {
+        int first = -1;
+        if (Covers(info.Primary, t, s, e, ref first, memo) && FontCollection.IsColorFace(info.Primary) == emoji) return info.Primary;
+        if (prev != null && !ReferenceEquals(prev, info.Primary) && Covers(prev, t, s, e, ref first, memo) && FontCollection.IsColorFace(prev) == emoji) return prev;
+        long key = ((long)style << 21) | (uint)first | (emoji ? 1L << 61 : 1L << 60);
+        fallbacks ??= new Dictionary<long, FontFace?>();
+        if (!fallbacks.TryGetValue(key, out var face))
+            fallbacks[key] = face = _engine.Fonts.FallbackPresentation(first, info.Query, info.Style.Locale, emoji);
+        return face != null && Covers(face, t, s, e, ref first, memo) ? face : null;
     }
 
     static bool Covers(FontFace face, ReadOnlySpan<char> t, int s, int e, ref int firstSignificant, CoverageMemo? memo = null)

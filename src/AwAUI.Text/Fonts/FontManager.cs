@@ -15,6 +15,12 @@ public abstract class FontManager
     public abstract FontFace? Fallback(int codePoint, in FontQuery baseQuery, string? locale);
 
     /// <summary>
+    /// 按表现形式（UTS #51）查找字型：<paramref name="emoji"/> 为 true（U+FE0F）时只返回彩色字型，为 false（U+FE0E）时只返回非彩色字型。
+    /// 找不到时返回 null 且不触发 <see cref="MissingGlyphs"/>，由调用方退回普通回退。
+    /// </summary>
+    internal virtual FontFace? FallbackPresentation(int codePoint, in FontQuery baseQuery, string? locale, bool emoji) => null;
+
+    /// <summary>
     /// 没有任何字型能显示某个码点（且回退链没有系统字体）时触发，供应用按需下载并注册字体（design/19「Web 平台没有系统字体」）。
     /// 每个（码点、语言环境、样式）组合只触发一次，直到再次注册字体或清空缓存。
     /// </summary>

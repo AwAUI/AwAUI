@@ -40,6 +40,11 @@ public sealed class FontCollection : FontManager
     readonly Dictionary<string, List<Entry>> _byFamily = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, string[]> _generic = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<FallbackKey, FontFace?> _fallbackCache = new();
+    // 表现形式回退与普通回退共用缓存：在码点之上加标志位区分
+    const int EmojiPresentationKey = 1 << 24, TextPresentationKey = 1 << 25;
+    const int EmojiProbe = 0x1F600;
+    static readonly string[] s_textSymbolFamilies =
+        { "Apple Symbols", "Zapf Dingbats", "Segoe UI Symbol", "Noto Sans Symbols", "Noto Sans Symbols 2", "Noto Sans Symbols2", "DejaVu Sans" };
     const int MaxFallbackCache = 4096;
     // 匹配结果缓存：按（族名列表、字重、风格、字宽）记忆。注册字体、通用族名映射或系统字体变化时清空。
     // 命中时只做一次哈希与字典查找，不再加迭代器、不再分配；条目数受样式数量限制。
@@ -304,6 +309,59 @@ public sealed class FontCollection : FontManager
         if (result is null) RaiseMissingGlyph(codePoint, locale);
         return result;
     }
+
+    /// <summary>顺序与 <see cref="Fallback"/> 相同，但只接受表现形式相符的字型；系统字体只查 emoji / 符号字体族，不做全量扫描。</summary>
+    internal override FontFace? FallbackPresentation(int codePoint, in FontQuery baseQuery, string? locale, bool emoji)
+    {
+        lock (_lock)
+        {
+            var key = new FallbackKey(codePoint | (emoji ? EmojiPresentationKey : TextPresentationKey), baseQuery, locale);
+            if (_fallbackCache.TryGetValue(key, out var cached)) return cached;
+
+            FontFace? result = null;
+            var scratch = new List<Entry>();
+            foreach (var family in ExpandFamilies(baseQuery.Families))
+            {
+                if (!_byFamily.TryGetValue(family, out var list)) continue;
+                result = BestWithPresentation(list, codePoint, baseQuery, scratch, emoji);
+                if (result is not null) break;
+            }
+            if (result is null)
+                foreach (var family in _familyNames)
+                {
+                    result = BestWithPresentation(_byFamily[family], codePoint, baseQuery, scratch, emoji);
+                    if (result is not null) break;
+                }
+            if (result is null && _systemFonts is { } provider && provider.FontFiles.Count > 0)
+            {
+                var families = emoji ? provider.GetFallbackFamilies(EmojiProbe, locale) : s_textSymbolFamilies;
+                for (int pass = 0; pass < 2 && result is null; pass++)
+                    foreach (var family in families)
+                        if (ResolveSystemFamily(family, baseQuery, allowFullIndex: pass == 1) is { } face
+                            && IsColorFace(face) == emoji && face.TryGetGlyph(codePoint, out _))
+                        {
+                            result = face;
+                            break;
+                        }
+            }
+
+            if (_fallbackCache.Count >= MaxFallbackCache) _fallbackCache.Clear();
+            _fallbackCache[key.Detach()] = result;
+            return result;
+        }
+    }
+
+    static FontFace? BestWithPresentation(List<Entry> family, int codePoint, in FontQuery query, List<Entry> scratch, bool emoji)
+    {
+        scratch.Clear();
+        foreach (var e in family)
+            if (e.Face.TryGetGlyph(codePoint, out _) && IsColorFace(e.Face) == emoji) scratch.Add(e);
+        return scratch.Count == 0 ? null : SelectBest(scratch, query)?.Face;
+    }
+
+    /// <summary>字型是否带有彩色字形表（COLR、sbix、CBDT）。</summary>
+    internal static bool IsColorFace(FontFace face) =>
+        !face.GetTable(OpenTypeTag.Colr).IsEmpty || !face.GetTable(OpenTypeTag.Sbix).IsEmpty || !face.GetTable(OpenTypeTag.Cbdt).IsEmpty;
 
     /// <summary>系统字体回退：语言环境 / 文字的回退族名 → 平台默认族 → 全量扫描。</summary>
     FontFace? SystemFallback(int codePoint, in FontQuery query, string? locale, HashSet<Entry> visited, List<Entry> candidates)
