@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using AwAUI.Linux.Shared;
+using AwAUI.Graphics.Text;
 using AwAUI.Platform;
 using AwAUI.Threading;
 using AwAUI.X11.Interop;
@@ -269,6 +270,8 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     /// <summary>系统通知服务（org.freedesktop.Notifications D-Bus）。</summary>
     public override NotificationService Notifications => _notifications ??= new LinuxDBusNotificationService(_dispatcher);
 
+    FontconfigSystemFontProvider? _systemFonts;
+
     /// <summary>
     /// 可选服务查询：剪贴板、显示器、文件选择器、启动器、系统通知、系统偏好、托盘图标、全局快捷键，
     /// 以及进程级的外部激活 / 首选项 / 安全存储（design/59，D94–D97）。
@@ -284,6 +287,8 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
             _trayProvider ??= new X11TrayIconProvider(this);
             return (T)(object)_trayProvider;
         }
+        if (typeof(T) == typeof(SystemFontProvider))
+            return (T)(object)(_systemFonts ??= new FontconfigSystemFontProvider());
         if (typeof(T) == typeof(NotificationService))
             return Notifications as T;
         if (typeof(T) == typeof(GlobalHotKeyService))

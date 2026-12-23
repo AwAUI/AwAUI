@@ -29,6 +29,7 @@
     <Compile Include="../Shared/LinuxDiagnosticsLog.cs" Link="Shared/LinuxDiagnosticsLog.cs" />
     <Compile Include="../Shared/LinuxLaunchRules.cs" Link="Shared/LinuxLaunchRules.cs" />
     <Compile Include="../Shared/LinuxLauncher.cs" Link="Shared/LinuxLauncher.cs" />
+    <Compile Include="../Shared/LinuxFontconfig.cs" Link="Shared/LinuxFontconfig.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />

@@ -30,6 +30,7 @@
     <Compile Include="../Shared/LinuxDiagnosticsLog.cs" Link="Shared/LinuxDiagnosticsLog.cs" />
     <Compile Include="../Shared/LinuxLaunchRules.cs" Link="Shared/LinuxLaunchRules.cs" />
     <Compile Include="../Shared/LinuxLauncher.cs" Link="Shared/LinuxLauncher.cs" />
+    <Compile Include="../Shared/LinuxFontconfig.cs" Link="Shared/LinuxFontconfig.cs" />
     <Compile Include="../Shared/LinuxPortalSettings.cs" Link="Shared/LinuxPortalSettings.cs" />
     <Compile Include="../Shared/LinuxSniTrayIcon.cs" Link="Shared/LinuxSniTrayIcon.cs" />
     <Compile Include="../Shared/LinuxDBusMenuModel.cs" Link="Shared/LinuxDBusMenuModel.cs" />
