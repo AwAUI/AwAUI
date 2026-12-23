@@ -407,9 +407,7 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         uint presentMode = SelectPresentMode(instApi, _swapInterval);
         uint compositeAlpha = SelectCompositeAlpha(caps.supportedCompositeAlpha);
 
-        uint imageCount = caps.minImageCount + 1;
-        if (caps.maxImageCount > 0 && imageCount > caps.maxImageCount)
-            imageCount = caps.maxImageCount;
+        uint imageCount = SelectImageCount(caps, _androidSurface is not null);
 
         bool canTransferSrc = (caps.supportedUsageFlags & VkConstants.VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
         bool canTransferDst = (caps.supportedUsageFlags & VkConstants.VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0;
@@ -497,6 +495,11 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
         _needsRecreate = false;
         // 交换链就绪后由 GPU 直接呈现，避免 WM_PAINT 再用 GDI 覆盖窗口。
         SetWin32GpuPresented(true);
+        if (VulkanDiagnostics.Enabled)
+        {
+            VulkanDiagnostics.Write(VulkanDiagnostics.DescribeSwapchain(scCount, imageCount, caps.minImageCount,
+                caps.maxImageCount, extent.width, extent.height, vkFormat, presentMode, _directRender));
+        }
         return true;
     }
 
@@ -556,6 +559,16 @@ public sealed unsafe class VulkanSwapchain : GpuSwapchain
     // 仍由窗口尺寸变化或 OUT_OF_DATE 触发重建。
     internal static bool ShouldRecreateOnSuboptimal(bool android, uint preTransform, uint currentTransform)
         => !android || preTransform == currentTransform;
+
+    // 每张整屏图像在高分屏手机上约 17 MiB，Android 因此不在 minImageCount 之上再加一张（下限 3）。
+    // 本类每条交换链同一时刻至多持有一张图像（取图、提交、呈现后才再取），取图时已持有 0 张，
+    // 不超过 imageCount − minImageCount，imageCount 等于 minImageCount 时仍可无限超时等待。
+    // maxImageCount 为 0 表示无上限。
+    internal static uint SelectImageCount(in VkSurfaceCapabilitiesKHR caps, bool android)
+    {
+        uint count = android ? Math.Max(3u, caps.minImageCount) : caps.minImageCount + 1;
+        return caps.maxImageCount > 0 ? Math.Min(count, caps.maxImageCount) : count;
+    }
 
     internal static VkExtent2D SelectImageExtent(in VkSurfaceCapabilitiesKHR caps, PixelSize size, bool android)
     {

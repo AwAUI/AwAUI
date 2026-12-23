@@ -298,6 +298,7 @@ public sealed unsafe class VulkanDevice : GpuDevice
         uint queueFamilyIndex;
         IntPtr queue;
         string deviceName;
+        string? diagnostics = null;
         GpuCapabilities caps;
         VkPhysicalDeviceMemoryProperties memProps;
         float timestampPeriod;
@@ -420,6 +421,11 @@ public sealed unsafe class VulkanDevice : GpuDevice
 
             deviceName = VulkanLoader.ReadAsciiZ(props.deviceName, (int)VkConstants.VK_MAX_PHYSICAL_DEVICE_NAME_SIZE);
             if (string.IsNullOrWhiteSpace(deviceName)) deviceName = "Vulkan Device";
+            if (VulkanDiagnostics.Enabled)
+            {
+                diagnostics = VulkanDiagnostics.DescribeDevice(
+                    deviceName, props.vendorID, props.deviceID, props.driverVersion, props.apiVersion);
+            }
 
             int maxTexSize = (int)Math.Min(props.limits.maxImageDimension2D, 16384u);
             if (maxTexSize < 2048) maxTexSize = (int)props.limits.maxImageDimension2D;
@@ -465,7 +471,7 @@ public sealed unsafe class VulkanDevice : GpuDevice
         }
 
         // 所有权移交给 VulkanDevice（其构造失败时会自行调用 Dispose() 清理 device 与 instance，杜绝双重释放）
-        return new VulkanDevice(
+        var created = new VulkanDevice(
             loader,
             instanceApi,
             deviceApi,
@@ -490,6 +496,8 @@ public sealed unsafe class VulkanDevice : GpuDevice
             deviceUuid,
             adapterLuid,
             pipelineCachePath);
+        if (diagnostics is not null) VulkanDiagnostics.Write(diagnostics);
+        return created;
     }
 
     static IntPtr CreateVkInstance(VulkanLoader loader, List<string> extensions, bool portabilityEnum)

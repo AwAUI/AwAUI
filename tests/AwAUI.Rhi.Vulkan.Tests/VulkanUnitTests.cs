@@ -141,6 +141,47 @@ public class VulkanUnitTests
         Assert.Equal(VkConstants.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VulkanSwapchain.SelectCompositeAlpha(VkConstants.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR));
     }
 
+    [Theory]
+    // Android：max(3, min)，再按 max 截断；max=0 表示无上限。
+    [InlineData(true, 1, 0, 3)]
+    [InlineData(true, 2, 0, 3)]
+    [InlineData(true, 3, 0, 3)]
+    [InlineData(true, 4, 0, 4)]
+    [InlineData(true, 4, 64, 4)]
+    [InlineData(true, 5, 5, 5)]
+    [InlineData(true, 1, 1, 1)]
+    [InlineData(true, 2, 2, 2)]
+    [InlineData(true, 2, 3, 3)]
+    // 其他平台：min + 1，再按 max 截断。
+    [InlineData(false, 1, 0, 2)]
+    [InlineData(false, 2, 0, 3)]
+    [InlineData(false, 3, 0, 4)]
+    [InlineData(false, 4, 0, 5)]
+    [InlineData(false, 3, 3, 3)]
+    [InlineData(false, 2, 8, 3)]
+    [InlineData(false, 1, 1, 1)]
+    public void Swapchain_image_count_follows_platform_policy_and_surface_limits(bool android, int min, int max, int expected)
+    {
+        var caps = new VkSurfaceCapabilitiesKHR { minImageCount = (uint)min, maxImageCount = (uint)max };
+        Assert.Equal((uint)expected, VulkanSwapchain.SelectImageCount(caps, android));
+    }
+
+    [Fact]
+    public void Diagnostics_report_adapter_versions_and_swapchain_layout()
+    {
+        uint driver = VkConstants.MakeApiVersion(0, 512, 800, 80);
+        string device = VulkanDiagnostics.DescribeDevice("Adreno", 0x5143, 1, driver, VkConstants.MakeApiVersion(0, 1, 3, 284));
+        Assert.Contains("adapter=\"Adreno\"", device);
+        Assert.Contains("vendor=0x5143", device);
+        Assert.Contains($"(0x{driver:X8})", device);
+        Assert.Contains("api=1.3.284", device);
+
+        string swapchain = VulkanDiagnostics.DescribeSwapchain(4, 4, 4, 64, 1440, 3168,
+            VkConstants.VK_FORMAT_R8G8B8A8_UNORM, VkConstants.VK_PRESENT_MODE_FIFO_KHR, directRender: true);
+        Assert.Equal("Vulkan swapchain: images=4 requested=4 min=4 max=64 size=1440x3168 " +
+            "format=R8G8B8A8_UNORM present=FIFO path=direct", swapchain);
+    }
+
     [Fact]
     public void Renderer_respects_software_preference_and_env_parsing()
     {
