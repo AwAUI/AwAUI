@@ -46,6 +46,25 @@ internal static class X11WindowGeometry
         return new Point(x, y);
     }
 
+    /// <summary>
+    /// 没有窗口管理器代为全屏时的目标矩形（设备像素）：与窗口重叠面积最大的显示器，不与任何显示器重叠时取主显示器。
+    /// </summary>
+    public static (int X, int Y, int Width, int Height) ResolveFullScreenBounds(Screens screens, Rect window, double scale)
+    {
+        Rect target = screens.Primary.Bounds;
+        float best = 0;
+        foreach (var screen in screens.All)
+        {
+            var overlap = screen.Bounds.Intersect(window);
+            float area = overlap.IsEmpty ? 0 : overlap.Width * overlap.Height;
+            if (area <= best) continue;
+            best = area;
+            target = screen.Bounds;
+        }
+        return (ToPixelCoordinate(target.X, scale), ToPixelCoordinate(target.Y, scale),
+            ToPixelExtent(target.Width, scale), ToPixelExtent(target.Height, scale));
+    }
+
     /// <summary>带所有者边界的重载：<see cref="WindowStartupLocation.CenterOwner"/> 以 <paramref name="ownerBounds"/> 为基准。</summary>
     public static Point ResolveStartupPosition(WindowOptions options, Screen? primary, Rect? ownerBounds)
     {

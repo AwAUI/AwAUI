@@ -92,6 +92,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     double? _maxWidth;
     double? _maxHeight;
     bool _startMinimized;                 // 首次映射后再发 WM_CHANGE_STATE IconicState
+    (Point Position, PixelSize Size)? _fullScreenRestore; // 非 null：没有 WM 代办全屏，本窗口自行铺满了显示器
     readonly HashSet<ulong> _preMapStates = new(); // 映射前写在 _NET_WM_STATE 属性里的状态（映射后改为 ClientMessage）
 
     // 键盘
@@ -231,6 +232,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
                 (byte*)hints, 5);
         }
 
+        platform.Screens.Changed += OnScreensChanged;
         _gc = XCreateGC(_display, _window, 0, null);
         _ic = platform.CreateInputContext(_window, out _icCallbacks, out _onTheSpot);
         _framebuffer = new X11Framebuffer(platform, _window, _gc, _visual);
@@ -256,7 +258,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     /// </summary>
     public override void SetClientSize(Size size)
     {
-        if (_closed) return;
+        if (_closed || IsFillingScreen) return;
         double scale = RenderScale;
         var px = new PixelSize(Math.Max(1, (int)Math.Round(size.Width * scale)), Math.Max(1, (int)Math.Round(size.Height * scale)));
         if (px == _clientPx) return;
@@ -367,7 +369,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 
     public override void SetPosition(Point position)
     {
-        if (_closed) return;
+        if (_closed || IsFillingScreen) return;
         int x = X11WindowGeometry.ToPixelCoordinate(position.X, RenderScale);
         int y = X11WindowGeometry.ToPixelCoordinate(position.Y, RenderScale);
         if (IsDesktopLayer && x == X11WindowGeometry.ToPixelCoordinate(_position.X, RenderScale)
@@ -402,6 +404,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
                     _preMapStates.Remove(_platform.NetWmStateMaximizedHorz);
                     WritePreMapStates();
                 }
+                LeaveFullScreenFallback();
                 UpdateState(WindowState.Normal);
                 if (wasFullScreen) ApplyRuntimeSizeHints(_normalClientPx);
                 break;
@@ -425,6 +428,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
                     _preMapStates.Add(_platform.NetWmStateMaximizedHorz);
                     WritePreMapStates();
                 }
+                LeaveFullScreenFallback();
                 UpdateState(WindowState.Maximized);
                 if (wasFullScreen) ApplyRuntimeSizeHints(_normalClientPx);
                 break;
@@ -438,6 +442,11 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
                 {
                     RequestMaximized(false);
                     RequestNetWmState(_platform.NetWmStateFullscreen, true);
+                    if (!_platform.WindowManagerSupportsFullScreen)
+                    {
+                        WriteFullScreenState(true);
+                        FillScreen();
+                    }
                 }
                 else
                 {
@@ -456,7 +465,69 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         if (_closed || !_canActivate) return;
         // EWMH：l0 = 来源（1 = 应用），l1 = 时间戳（选择协议要求真实时间，没有输入事件时为 0）
         SendRootClientMessage(_platform.NetActiveWindow, NetWmMoveresizeSourceApplication, (long)_platform.LastEventTime, 0, 0, 0);
+        FocusWithoutWindowManager();
         XFlush(_display);
+    }
+
+    /// <summary>
+    /// 没有窗口管理器时没人分配焦点：停留在 PointerRoot 上按键虽然能收到，但窗口永远不会激活，输入法也拿不到焦点。
+    /// </summary>
+    void FocusWithoutWindowManager()
+    {
+        // 只对可见窗口调用 XSetInputFocus（否则 BadMatch）
+        if (!_mapped || IsDesktopLayer || _platform.HasWindowManager) return;
+        XSetInputFocus(_display, _window, RevertToPointerRoot, CurrentTime);
+    }
+
+    // ------------------------------------------------------------ 无 WM 时的全屏
+
+    bool IsFillingScreen => _fullScreenRestore is not null && _windowState == WindowState.FullScreen;
+
+    /// <summary>
+    /// 没有支持 EWMH 全屏的窗口管理器（kiosk 常见的裸 X 会话）时 <c>_NET_WM_STATE</c> 无人处理，
+    /// 由本窗口直接铺满所在显示器。
+    /// </summary>
+    void FillScreen()
+    {
+        _fullScreenRestore ??= (_position, _normalClientPx);
+        var window = new Rect(_position.X, _position.Y, ClientSize.Width, ClientSize.Height);
+        var (x, y, width, height) = X11WindowGeometry.ResolveFullScreenBounds(_platform.Screens, window, RenderScale);
+        // 自行铺满与还原不是用户拖动，不能触发 OnUserResize 并停用 SizeToContent。
+        var size = new PixelSize(width, height);
+        if (_clientPx != size) _programmaticResizeTarget = size;
+        XMoveResizeWindow(_display, _window, x, y, (uint)width, (uint)height);
+        XRaiseWindow(_display, _window);
+        XFlush(_display);
+    }
+
+    void LeaveFullScreenFallback()
+    {
+        if (_fullScreenRestore is not { } restore) return;
+        _fullScreenRestore = null;
+        if (_mapped) WriteFullScreenState(false);
+        if (_clientPx != restore.Size) _programmaticResizeTarget = restore.Size;
+        XMoveResizeWindow(_display, _window,
+            X11WindowGeometry.ToPixelCoordinate(restore.Position.X, RenderScale),
+            X11WindowGeometry.ToPixelCoordinate(restore.Position.Y, RenderScale),
+            (uint)restore.Size.Width, (uint)restore.Size.Height);
+    }
+
+    /// <summary>没有 WM 处理 ClientMessage 时由客户端自己维护属性，之后启动的 WM 与状态回读都以它为准。</summary>
+    void WriteFullScreenState(bool fullScreen)
+    {
+        ulong atom = _platform.NetWmStateFullscreen;
+        if (fullScreen) _preMapStates.Add(atom);
+        else _preMapStates.Remove(atom);
+        var atoms = new List<ulong>(ReadAtomList(_platform.NetWmState));
+        atoms.Remove(atom);
+        if (fullScreen) atoms.Add(atom);
+        fixed (ulong* data = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(atoms))
+            XChangeProperty(_display, _window, _platform.NetWmState, XA_ATOM, 32, PropModeReplace, (byte*)data, atoms.Count);
+    }
+
+    void OnScreensChanged()
+    {
+        if (!_closed && IsFillingScreen) FillScreen();
     }
 
     void SetTopmost(bool value)
@@ -711,6 +782,8 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
             long userTimeZero = 0;
             XChangeProperty(_display, _window, _platform.NetWmUserTime, XA_CARDINAL, 32, PropModeReplace, (byte*)&userTimeZero, 1);
         }
+        if (_windowState == WindowState.FullScreen && !IsDesktopLayer && !_platform.WindowManagerSupportsFullScreen)
+            FillScreen(); // 映射前就铺满，首帧即全屏尺寸
         XMapWindow(_display, _window);
         if (IsDesktopLayer)
         {
@@ -1119,6 +1192,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
             case MapNotify:
                 _mapped = true;
                 RefreshStateFromProperties();
+                if (_showActivated) FocusWithoutWindowManager();
                 break;
             case UnmapNotify:
                 _mapped = false;
@@ -1705,6 +1779,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         // 先于 _closed = true 与 XDestroyWindow 摘除原生子视图，防止连带销毁 GTK3 reparent 的 XID 引发 BadWindow
         _nativeViewHost?.DisposeAll();
         _closed = true;
+        _platform.Screens.Changed -= OnScreensChanged;
         _storageProvider?.Dispose();
         Events?.OnClosed();
         _dragSource?.Dispose();
