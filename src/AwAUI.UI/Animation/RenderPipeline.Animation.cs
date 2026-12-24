@@ -253,6 +253,7 @@ public sealed partial class RenderPipeline
                 continue;
             }
             box.Style = next;
+            if (next.Display != CssDisplay.None) box.HiddenSettled = false;
             ComputedStyleChanged?.Invoke(e);
             var diff = ComputedStyle.Diff(old, next);
             ApplyStyleDifference(e, box, diff, old, next);

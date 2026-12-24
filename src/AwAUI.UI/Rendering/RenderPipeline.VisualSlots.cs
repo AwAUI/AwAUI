@@ -51,6 +51,8 @@ public sealed partial class RenderPipeline
         var props = box.Element.VisualOverride;
         ref var slot = ref _visualSlots.GetRef(slotId);
         props.WriteToSlot(ref slot, box.Border);
+        // 只有半透明的槽才开离屏图层；祖先的槽由 RecomputeInkUpward 经 FinishInk 走到这里，纯合成帧里也保持最新
+        slot.LayerBounds = (slot.Flags & VisualSlotFlags.HasOpacity) != 0 ? VisualSlotLayerBounds(box) : default;
         box.VisualOpacity = slot.Opacity;
         if ((slot.Flags & VisualSlotFlags.HasTransform) != 0)
         {
@@ -64,6 +66,14 @@ public sealed partial class RenderPipeline
             box.VisualInverseMatrix = Matrix3x2.Identity;
             box.HasVisualMatrix = false;
         }
+    }
+
+    /// <summary>元素在合成槽变换之内的全部墨迹（内容墨迹经滤镜与 CSS 变换）。要求效果与内容墨迹已是最新。</summary>
+    Rect VisualSlotLayerBounds(RenderBox box)
+    {
+        if (box.EffectsInvisible) return default;
+        var ink = EffectsInk(box, box.ContentInk);
+        return ink.IsFinite ? ink : Rect.FromLTRB(-1e7f, -1e7f, 1e7f, 1e7f);
     }
 
     void SyncVisualMatrixOnly(RenderBox box)
@@ -347,20 +357,28 @@ public sealed partial class RenderPipeline
                     return false;
                 }
 
-                // 6. 收集变化后的根空间墨迹作为新损伤
+                // 收集变化后的根空间墨迹作为新损伤
                 if (trackDamage)
                     AddDamage(newRootInk);
             }
         }
 
+        // 6. 祖先的离屏图层（opacity、滤镜、混合、mask、3D）按录制时的墨迹定界：内容移出该范围 -> 回退标准 PaintPass 按新墨迹重录。
+        // 重录时取新旧范围的并集，来回运动很快就全部落在范围内。旧墨迹已计入 _damage，由标准绘制继续累加。
+        bool fits = true;
         if (!multiParent)
         {
-            if (singleParent is not null) RecomputeInkUpward(singleParent);
+            if (singleParent is not null) fits = RecomputeInkUpward(singleParent, checkLayers: true);
         }
         else
         {
-            foreach (var cp in _compositeParents) RecomputeInkUpward(cp);
+            foreach (var cp in _compositeParents) fits &= RecomputeInkUpward(cp, checkLayers: true);
             _compositeParents.Clear();
+        }
+        if (!fits)
+        {
+            LastPureCompositeRejectReason = "layer-outgrown";
+            return false;
         }
 
         for (int i = 0; i < dirtyComposite.Count; i++)
@@ -388,7 +406,6 @@ public sealed partial class RenderPipeline
         _damageAll = false;
         _damage = Rect.Empty;
         _damageRects.Clear();
-        _damageRectsCollapsed = false;
 
         LastFramePureComposite = true;
         PureCompositeFrameCount++;

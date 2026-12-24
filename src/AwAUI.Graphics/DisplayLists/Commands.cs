@@ -208,6 +208,7 @@ public struct PushVisualSlotCmd
 {
     public uint SlotId;
     public uint Generation;
+    /// <summary>录制时的边框盒；槽没有给出 <see cref="VisualSlotData.LayerBounds"/> 时作为离屏图层的范围。</summary>
     public Rect LocalBounds;
     /// <summary>bit 0: 允许在 Opacity &lt; 1 时按需开启离屏隔离层。</summary>
     public byte Flags;

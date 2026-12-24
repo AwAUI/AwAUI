@@ -56,6 +56,7 @@ public sealed class GpuRenderBackend : RenderBackend
     BackendGpuInteropFeature? _interopFeature;
     int _deviceGeneration;
     long _frame;
+    long _retainSince = long.MaxValue;
     long _lastAtlasEvictions;
     long _lastLcdAtlasEvictions;
     long _retainedLayerHits;
@@ -102,6 +103,12 @@ public sealed class GpuRenderBackend : RenderBackend
 
     internal bool IsDisposed => _disposed;
     internal int DeviceGeneration => Volatile.Read(ref _deviceGeneration);
+    /// <summary>最近一帧的帧号（渲染一次递增一次）。</summary>
+    internal long FrameNumber => _frame;
+
+    /// <summary>窗口画面的常驻副本应当释放：设备资源作废，或显式的激进内存回收。</summary>
+    internal event Action? SurfaceCopiesReleased;
+
     internal bool IsCurrentGeneration(int generation) => !_disposed && Volatile.Read(ref _deviceGeneration) == generation;
 
     public override T? GetFeature<T>() where T : class
@@ -128,7 +135,7 @@ public sealed class GpuRenderBackend : RenderBackend
         {
             int pageSize = Math.Min(_atlas.PageSize, 512);
             _lcdAtlas = new MaskAtlas(_device, pageSize, maxPages: 2, format: GpuTextureFormat.Rgba8Unorm);
-            _lcdAtlas.BeginFrame(_frame);
+            _lcdAtlas.BeginFrame(_frame, _retainSince);
         }
         return _lcdAtlas;
     }
@@ -137,6 +144,7 @@ public sealed class GpuRenderBackend : RenderBackend
         BackendCapabilities.Gpu | BackendCapabilities.RetainedLayers | BackendCapabilities.BlurFilter |
         BackendCapabilities.BackdropFilter | BackendCapabilities.ColorGlyphs | BackendCapabilities.AdvancedBlendModes |
         (_device.Api == "Direct3D 11" ? BackendCapabilities.ScrollShift : BackendCapabilities.None) |
+        (_device.Api is "Direct3D 11" or "Metal" ? BackendCapabilities.SurfaceDamage : BackendCapabilities.None) |
         (_device.Capabilities.SupportsDualSourceBlend ? BackendCapabilities.SubpixelText : BackendCapabilities.None);
 
     public GpuDevice Device => _device;
@@ -182,6 +190,7 @@ public sealed class GpuRenderBackend : RenderBackend
         // 先通知再释放：处理器看到的导入纹理已失效、后端仍完整；释放过程中在已丢失的设备上抛出也不会漏掉通知。
         if (contextLost) _interopFeature?.NotifyContextLost();
         else _interopFeature?.NotifyResourcesInvalidated();
+        SurfaceCopiesReleased?.Invoke();
         _pendingConsumedFrames.Clear();
         _atlas.Clear();
         _lcdAtlas?.Clear();
@@ -209,7 +218,10 @@ public sealed class GpuRenderBackend : RenderBackend
     {
         if (_disposed) return;
         if (aggressive)
+        {
             _device.WaitIdle();
+            SurfaceCopiesReleased?.Invoke();
+        }
         _layerCache.Trim(_frame, aggressive);
         _pool.TrimAllIdle(includeRecent: aggressive);
         _encoder.TrimTransientTextures(includeRecent: aggressive);
@@ -327,34 +339,90 @@ public sealed class GpuRenderBackend : RenderBackend
         _lastLcdAtlasEvictions = lcdEvictions;
         _paths.PruneInvalid();
         _glyphs.ClearInvalidSlots();
-        _recorder.PruneShadowSlots(_frame);
+        _recorder.PruneShadowSlots(_frame, retainSince: _retainSince);
     }
 
-    /// <summary>录制并编码一帧到 <paramref name="texture"/>。<paramref name="area"/> 小于整个目标时只重画该区域（目标原有内容保留）。</summary>
-    internal GpuFrameStats RenderFrame(GpuCommandList commands, DisplayList list, GpuTexture texture, double scale, PixelRect area, Color clear, VisualSlotTable? visualSlots = null, bool append = false, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown)
+    /// <summary>新的一帧：推进帧号并让各缓存开始计龄。<paramref name="retainSince"/> 见 <see cref="MaskAtlas.BeginFrame"/>。</summary>
+    void BeginFrame(long retainSince = long.MaxValue)
     {
-        ThrowIfDisposed();
-        if (list is null) throw new ArgumentNullException(nameof(list));
-        if (!append)
-        {
-            _pendingConsumedFrames.Clear();
-            DiscardUnsubmittedRetained();
-        }
         _frame++;
-        long startTicks = Stopwatch.GetTimestamp();
-        _atlas.BeginFrame(_frame);
-        _lcdAtlas?.BeginFrame(_frame);
+        _retainSince = retainSince;
+        _atlas.BeginFrame(_frame, retainSince);
+        _lcdAtlas?.BeginFrame(_frame, retainSince);
         SyncAtlasEvictions();
         _glyphs.NextEpoch();
         _luts.BeginFrame(_frame);
-        _images.BeginFrame(_frame);
+        _images.BeginFrame(_frame, retainSince);
+    }
+
+    void EndFrame()
+    {
+        _atlas.EndFrame();
+        _lcdAtlas?.EndFrame();
+        SyncAtlasEvictions();
+        _recorder.PruneShadowSlots(_frame, 120, _retainSince);
+        _layerCache.EndFrame(_frame);
+        _pool.ReturnAll();
+        _pool.Trim(_frame, PooledTextureIdleFrames);
+    }
+
+    /// <summary>
+    /// 编码中途失败（例如显存不足时创建图层纹理）：图集与查找表的脏区已经录进了调用方将要丢弃的命令列表，
+    /// CPU 端却认为它们已在 GPU 上。丢弃这些缓存的设备内容，下一帧重新光栅化并上传（字形掩码保留 CPU 字节，随页代数失效后重传）。
+    /// </summary>
+    void DiscardFrame()
+    {
+        _pendingConsumedFrames.Clear();
+        _atlas.Clear();
+        _lcdAtlas?.Clear();
+        _luts.Clear();
+        _paths.Clear();
+        _glyphs.ClearInvalidSlots();
+        _recorder.ClearShadowSlots();
+        _images.Clear();
+        _lastAtlasEvictions = _atlas.Evictions;
+        _lastLcdAtlasEvictions = _lcdAtlas?.Evictions ?? 0;
+        _pool.ReturnAll();
+    }
+
+    GpuFrameStats CollectStats(TimeSpan record, TimeSpan encode) => new()
+    {
+        RecordTime = record,
+        EncodeTime = encode,
+        Instances = _graph.TotalInstanceCount,
+        Layers = _graph.Layers.Count,
+        DrawCalls = _encoder.DrawCalls,
+        RenderPasses = _encoder.RenderPasses,
+        DstCopies = _encoder.DstCopies,
+        UploadBytes = _encoder.UploadBytes,
+        PathMasksRasterized = _recorder.PathMasksRasterized,
+        GlyphsRasterized = _recorder.GlyphsRasterized,
+    };
+
+    /// <summary>录制并编码一帧到 <paramref name="texture"/>。<paramref name="area"/> 小于整个目标时只重画该区域（目标原有内容保留）。</summary>
+    internal GpuFrameStats RenderFrame(GpuCommandList commands, DisplayList list, GpuTexture texture, double scale, PixelRect area, Color clear, VisualSlotTable? visualSlots = null, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown)
+    {
+        ReadOnlySpan<PixelRect> areas = stackalloc PixelRect[] { area.Intersect(new PixelRect(0, 0, texture.Width, texture.Height)) };
+        return RenderFrame(commands, list, texture, scale, areas, clear, visualSlots, lcdGeometry);
+    }
+
+    /// <summary>
+    /// 录制并编码一帧到 <paramref name="texture"/>，只重画 <paramref name="areas"/>（在目标之内且互不相交；单个覆盖整个目标的区域即整帧重画）。
+    /// </summary>
+    internal GpuFrameStats RenderFrame(GpuCommandList commands, DisplayList list, GpuTexture texture, double scale, ReadOnlySpan<PixelRect> areas, Color clear, VisualSlotTable? visualSlots = null, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown)
+    {
+        ThrowIfDisposed();
+        if (list is null) throw new ArgumentNullException(nameof(list));
+        _pendingConsumedFrames.Clear();
+        DiscardUnsubmittedRetained();
+        long startTicks = Stopwatch.GetTimestamp();
+        BeginFrame();
         var full = new PixelRect(0, 0, texture.Width, texture.Height);
-        area = area.Intersect(full);
-        bool partial = area != full;
+        bool partial = areas.Length != 1 || areas[0] != full;
         TimeSpan record;
         try
         {
-            _recorder.Record(list, _graph, full, area, scale, _frame, partial ? clear : null, targetOpaque: !partial && clear.A >= 1f, visualSlots: visualSlots, lcdGeometry: lcdGeometry, background: clear);
+            _recorder.Record(list, _graph, full, areas, scale, _frame, partial ? clear : null, targetOpaque: !partial && clear.A >= 1f, visualSlots: visualSlots, lcdGeometry: lcdGeometry, background: clear);
             record = ElapsedSince(startTicks);
             _retainedUnsubmitted = true;
             _encoder.Encode(commands, _graph, texture, partial ? GpuLoadAction.Load : GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images, _lcdAtlas);
@@ -362,49 +430,22 @@ public sealed class GpuRenderBackend : RenderBackend
         }
         catch
         {
-            // 编码中途失败（例如显存不足时创建图层纹理）：图集与查找表的脏区已经录进了调用方将要丢弃的命令列表，
-            // CPU 端却认为它们已在 GPU 上。丢弃这些缓存的设备内容，下一帧重新光栅化并上传（字形掩码保留 CPU 字节，随页代数失效后重传）。
-            _pendingConsumedFrames.Clear();
-            _atlas.Clear();
-            _lcdAtlas?.Clear();
-            _luts.Clear();
-            _paths.Clear();
-            _glyphs.ClearInvalidSlots();
-            _recorder.ClearShadowSlots();
-            _images.Clear();
-            _lastAtlasEvictions = _atlas.Evictions;
-            _lastLcdAtlasEvictions = _lcdAtlas?.Evictions ?? 0;
-            _pool.ReturnAll();
+            DiscardFrame();
             throw;
         }
-        _atlas.EndFrame();
-        _lcdAtlas?.EndFrame();
-        SyncAtlasEvictions();
-        _recorder.PruneShadowSlots(_frame, 120);
-        _layerCache.EndFrame(_frame);
-        _pool.ReturnAll();
-        _pool.Trim(_frame, PooledTextureIdleFrames);
-        var total = ElapsedSince(startTicks);
-        return new GpuFrameStats
-        {
-            RecordTime = record,
-            EncodeTime = total - record,
-            Instances = _graph.TotalInstanceCount,
-            Layers = _graph.Layers.Count,
-            DrawCalls = _encoder.DrawCalls,
-            RenderPasses = _encoder.RenderPasses,
-            DstCopies = _encoder.DstCopies,
-            UploadBytes = _encoder.UploadBytes,
-            PathMasksRasterized = _recorder.PathMasksRasterized,
-            GlyphsRasterized = _recorder.GlyphsRasterized,
-        };
+        EndFrame();
+        return CollectStats(record, ElapsedSince(startTicks) - record);
     }
 
     /// <summary>
-    /// 延迟获取交换链纹理的整帧表面渲染：先在 CPU 上完成 <see cref="FrameRecorder.Record"/>，
+    /// 延迟获取交换链纹理的表面渲染：先在 CPU 上完成 <see cref="FrameRecorder.Record"/>，
     /// 再调用 <see cref="GpuSwapchain.AcquireNextTexture"/> 并编码提交。
     /// 这样 Metal 等交换链的 <c>nextDrawable</c> 不会在 CPU 录制期间过早持有可绘制纹理或阻塞主线程；
     /// 若交换链给出的纹理尺寸与预录尺寸不一致，自动按实际尺寸重录后再编码。
+    /// <para>
+    /// 给出 <paramref name="copy"/> 时画进窗口画面的常驻副本，再整块搬进交换链图像；尺寸不一致时本帧直接画进交换链图像，
+    /// <paramref name="copyReusable"/> 为 false，副本的内容不再与窗口一致。
+    /// </para>
     /// </summary>
     internal bool TryRenderSurfaceFrame(
         GpuSwapchain swapchain,
@@ -414,12 +455,15 @@ public sealed class GpuRenderBackend : RenderBackend
         VisualSlotTable? visualSlots,
         out GpuCommandList? commands,
         out GpuFrameStats stats,
-        LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown)
+        out bool copyReusable,
+        LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown,
+        SurfaceCopyUpdate copy = default)
     {
         ThrowIfDisposed();
         if (list is null) throw new ArgumentNullException(nameof(list));
         commands = null;
         stats = null!;
+        copyReusable = false;
 
         var expectedSize = swapchain.Size;
         if (expectedSize.IsEmpty)
@@ -430,7 +474,7 @@ public sealed class GpuRenderBackend : RenderBackend
             commands = _device.BeginCommands();
             try
             {
-                stats = RenderFrame(commands, list, immediateTexture, scale, new PixelRect(0, 0, immediateTexture.Width, immediateTexture.Height), clear, visualSlots, lcdGeometry: lcdGeometry);
+                stats = RenderFrame(commands, list, immediateTexture, scale, new PixelRect(0, 0, immediateTexture.Width, immediateTexture.Height), clear, visualSlots, lcdGeometry);
                 return true;
             }
             catch
@@ -443,21 +487,19 @@ public sealed class GpuRenderBackend : RenderBackend
 
         _pendingConsumedFrames.Clear();
         DiscardUnsubmittedRetained();
-        _frame++;
         long recordStart = Stopwatch.GetTimestamp();
-        _atlas.BeginFrame(_frame);
-        _lcdAtlas?.BeginFrame(_frame);
-        SyncAtlasEvictions();
-        _glyphs.NextEpoch();
-        _luts.BeginFrame(_frame);
-        _images.BeginFrame(_frame);
+        var target = copy.Texture;
+        bool partial = target is not null && !copy.Areas.IsEmpty;
+        BeginFrame(partial ? copy.RetainSince : long.MaxValue);
         var full = new PixelRect(0, 0, expectedSize.Width, expectedSize.Height);
         bool targetOpaque = clear.A >= 1f;
         TimeSpan record;
-        TimeSpan encode;
         try
         {
-            _recorder.Record(list, _graph, full, full, scale, _frame, null, targetOpaque: targetOpaque, visualSlots: visualSlots, lcdGeometry: lcdGeometry, background: clear);
+            if (partial)
+                _recorder.Record(list, _graph, full, copy.Areas, scale, _frame, clear, visualSlots: visualSlots, lcdGeometry: lcdGeometry, background: clear, retainSince: copy.RetainSince);
+            else
+                _recorder.Record(list, _graph, full, full, scale, _frame, null, targetOpaque: targetOpaque, visualSlots: visualSlots, lcdGeometry: lcdGeometry, background: clear);
             record = ElapsedSince(recordStart);
 
             var texture = swapchain.AcquireNextTexture();
@@ -465,13 +507,7 @@ public sealed class GpuRenderBackend : RenderBackend
             {
                 // 未取得可绘制纹理（窗口不可见或超时）：仅回收本帧临时专用页；
                 // 常规图集页 / 渐变 LUT / 图片缓存的脏区保留到下一次成功提交的帧一并上传。
-                _atlas.EndFrame();
-                _lcdAtlas?.EndFrame();
-                SyncAtlasEvictions();
-                _recorder.PruneShadowSlots(_frame, 120);
-                _layerCache.EndFrame(_frame);
-                _pool.ReturnAll();
-                _pool.Trim(_frame, PooledTextureIdleFrames);
+                EndFrame();
                 return false;
             }
 
@@ -481,6 +517,8 @@ public sealed class GpuRenderBackend : RenderBackend
                 _atlas.EndFrame();
                 _lcdAtlas?.EndFrame();
                 _pool.ReturnAll();
+                target = null;
+                partial = false;
                 long reRecordStart = Stopwatch.GetTimestamp();
                 var actualFull = new PixelRect(0, 0, texture.Width, texture.Height);
                 _recorder.Record(list, _graph, actualFull, actualFull, scale, _frame, null, targetOpaque: targetOpaque, visualSlots: visualSlots, lcdGeometry: lcdGeometry, background: clear);
@@ -489,49 +527,45 @@ public sealed class GpuRenderBackend : RenderBackend
 
             commands = _device.BeginCommands();
             long encodeStart = Stopwatch.GetTimestamp();
+            if (partial && copy.Shift is { } shift) ShiftPixels(commands, target!, shift, swapchain.SupportsCopy ? texture : null);
             _retainedUnsubmitted = true;
-            _encoder.Encode(commands, _graph, texture, GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images, _lcdAtlas);
+            _encoder.Encode(commands, _graph, target ?? texture, partial ? GpuLoadAction.Load : GpuLoadAction.Clear, clear, _atlas, _luts, _frame, _images, _lcdAtlas);
             CollectConsumedFrames();
-            encode = ElapsedSince(encodeStart);
+            if (target is not null)
+            {
+                if (swapchain.SupportsCopy) commands.CopyTexture(target, full, texture, 0, 0);
+                else _encoder.DrawTexture(commands, target, texture);
+                // 局部重画会改变文字的抗锯齿方式时，下一帧不从这份副本接着画
+                copyReusable = !_recorder.TextDependsOnWholeFrame;
+            }
+            stats = CollectStats(record, ElapsedSince(encodeStart));
         }
         catch
         {
             commands?.Dispose();
             commands = null;
-            _pendingConsumedFrames.Clear();
-            _atlas.Clear();
-            _lcdAtlas?.Clear();
-            _luts.Clear();
-            _paths.Clear();
-            _glyphs.ClearInvalidSlots();
-            _recorder.ClearShadowSlots();
-            _images.Clear();
-            _lastAtlasEvictions = _atlas.Evictions;
-            _lastLcdAtlasEvictions = _lcdAtlas?.Evictions ?? 0;
-            _pool.ReturnAll();
+            copyReusable = false;
+            DiscardFrame();
             throw;
         }
-        _atlas.EndFrame();
-        _lcdAtlas?.EndFrame();
-        SyncAtlasEvictions();
-        _recorder.PruneShadowSlots(_frame, 120);
-        _layerCache.EndFrame(_frame);
-        _pool.ReturnAll();
-        _pool.Trim(_frame, PooledTextureIdleFrames);
-        stats = new GpuFrameStats
-        {
-            RecordTime = record,
-            EncodeTime = encode,
-            Instances = _graph.TotalInstanceCount,
-            Layers = _graph.Layers.Count,
-            DrawCalls = _encoder.DrawCalls,
-            RenderPasses = _encoder.RenderPasses,
-            DstCopies = _encoder.DstCopies,
-            UploadBytes = _encoder.UploadBytes,
-            PathMasksRasterized = _recorder.PathMasksRasterized,
-            GlyphsRasterized = _recorder.GlyphsRasterized,
-        };
+        EndFrame();
         return true;
+    }
+
+    /// <summary>把纹理里的一块像素平移到新位置。同一资源内重叠的复制没有定义，经 <paramref name="scratch"/>（同尺寸，内容可覆盖）或离屏纹理中转。</summary>
+    void ShiftPixels(GpuCommandList commands, GpuTexture texture, in FramebufferShift shift, GpuTexture? scratch)
+    {
+        var source = shift.Source;
+        if (scratch is not null)
+        {
+            commands.CopyTexture(texture, source, scratch, source.X, source.Y);
+            commands.CopyTexture(scratch, source, texture, source.X + shift.Dx, source.Y + shift.Dy);
+            return;
+        }
+        var rented = _pool.Rent(source.Width, source.Height, texture.Format, _frame);
+        commands.CopyTexture(texture, source, rented, 0, 0);
+        commands.CopyTexture(rented, new PixelRect(0, 0, source.Width, source.Height), texture, source.X + shift.Dx, source.Y + shift.Dy);
+        _pool.Return(rented);
     }
 
     /// <summary>使用保留层缓存合成一帧 <see cref="SceneFrame"/> 到 <paramref name="texture"/>。</summary>
@@ -546,6 +580,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _pendingConsumedFrames.Clear();
         DiscardUnsubmittedRetained();
         _frame++;
+        _retainSince = long.MaxValue;
         long startTicks = Stopwatch.GetTimestamp();
         _atlas.BeginFrame(_frame);
         SyncAtlasEvictions();

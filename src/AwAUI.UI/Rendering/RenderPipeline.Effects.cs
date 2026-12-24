@@ -664,14 +664,20 @@ public sealed partial class RenderPipeline
             b.Ink = default;
             return;
         }
-        var r = contentInk;
-        if (b.Filter is { } f) r = InflateForFilter(f, r);
-        if (b.HasPerspectiveTransform && (r.Width > 0 || r.Height > 0)) r = ProjectBounds4x4(r, b.Transform3D);
-        else if (b.HasTransform && (r.Width > 0 || r.Height > 0)) r = r.TransformBounds(b.Transform);
+        var r = EffectsInk(b, contentInk);
         if (b.HasVisualMatrix && (r.Width > 0 || r.Height > 0)) r = r.TransformBounds(b.VisualMatrix);
         if (_inlineFilterAtomics.Count > 0) r = InflateForInlineGroups(b, r);
         if (!r.IsFinite) r = Rect.FromLTRB(-1e7f, -1e7f, 1e7f, 1e7f);
         b.Ink = r;
+    }
+
+    /// <summary>内容墨迹经元素自身的滤镜与 CSS 变换之后的范围（不含合成槽的变换）。</summary>
+    Rect EffectsInk(RenderBox b, Rect ink)
+    {
+        if (b.Filter is { } f) ink = InflateForFilter(f, ink);
+        if (ink.Width <= 0 && ink.Height <= 0) return ink;
+        if (b.HasPerspectiveTransform) return ProjectBounds4x4(ink, b.Transform3D);
+        return b.HasTransform ? ink.TransformBounds(b.Transform) : ink;
     }
 
     // ------------------------------------------------------------ clip-path
@@ -1084,7 +1090,7 @@ public sealed partial class RenderPipeline
             _transformDepth++;
             if (_suppress == 0 && s.Opacity > 0 && _dc is { } pdc)
             {
-                var contentBounds = ctx.ContentInk;
+                var contentBounds = RecordLayerInk(ctx);
                 if (contentBounds.Width <= 0 && contentBounds.Height <= 0) contentBounds = ctx.Border;
                 if (ctx.Filter is { } flt) contentBounds = InflateForFilter(flt, contentBounds);
                 var blend = ToBlendMode(s.MixBlendMode);
@@ -2214,7 +2220,7 @@ public sealed partial class RenderPipeline
         }
         else if (_suppress == 0 && _dc is { } dc)
         {
-            var bounds = b.ContentInk;
+            var bounds = RecordLayerInk(b);
             if (bounds.Width <= 0 && bounds.Height <= 0) bounds = b.Border;
             if (b.Filter is { } flt) bounds = InflateForFilter(flt, bounds);
             var blend = ToBlendMode(s.MixBlendMode);
@@ -2237,7 +2243,7 @@ public sealed partial class RenderPipeline
             }
             if (!hiddenOpacity && (b.Filter is not null || !s.MaskImage.IsNone))
             {
-                if (_suppress == 0) _dc?.PushLayer(new LayerOptions(1f, BlendMode.SrcOver, b.ContentInk, b.Filter));
+                if (_suppress == 0) _dc?.PushLayer(new LayerOptions(1f, BlendMode.SrcOver, LayerInkBounds(b), b.Filter));
                 pushedInnerGroup = true;
             }
             if (IsStackingContext(b)) PaintContextBody(b, isRoot: false, escape: false, group: false);
@@ -2254,7 +2260,7 @@ public sealed partial class RenderPipeline
                     float rootFontSize = _root?.RootElement.Render?.Style?.FontSize ?? s.FontSize;
                     var lengths = new LengthContext(s.FontSize, rootFontSize, _engine.Environment);
                     BoxPainter.PaintCssMask(dcEnd, s, BoxPainter.OuterShape(s, b.Border), BoxPainter.GetBorderWidths(s, _scale),
-                        _scale, bg, b.ContentInk, lengths);
+                        _scale, bg, LayerInkBounds(b), lengths);
                 }
                 dcEnd.PopLayer();
             }

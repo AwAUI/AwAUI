@@ -28,9 +28,8 @@ internal sealed partial class FrameRecorder
     Color _recordBackground;
     int _backdropOrdinal;
 
-    void BeginRetained(PixelRect area, Color background)
+    void BeginRetained(Color background)
     {
-        _recordArea = area;
         _recordBackground = background;
         _backdropOrdinal = 0;
         RetainedBackdrops?.BeginRecord(_frame);

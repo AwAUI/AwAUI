@@ -26,6 +26,8 @@ public enum BackendCapabilities
     AdvancedBlendModes = 1 << 7,
     /// <summary>可在窗口纯滚动时使用上一帧及精确受损矩形。</summary>
     ScrollShift = 1 << 8,
+    /// <summary>窗口表面保留上一帧的画面：<see cref="RenderOptions.Damage"/> 之外的像素不必重画。</summary>
+    SurfaceDamage = 1 << 9,
 }
 
 /// <summary>
@@ -341,7 +343,7 @@ public abstract class RenderTarget : IDisposable
     /// <para>
     /// 契约：每次 <see cref="Render"/> 返回时更新（抛出异常时不更新）；第一次渲染之前为 true。为 false 时调用方应在下一次机会
     /// （下一个节拍 / vsync，不要立即循环重试：取纹理本身可能已阻塞了一段时间）重新渲染，并把这一帧的损伤区域并入下一帧
-    /// （交换链目标总是整帧重画，损伤区域被忽略）。丢帧不是错误，不经 <see cref="RenderBackend.Degraded"/> 上报。
+    /// （交换链图像每帧写满；损伤区域只用来决定保留的窗口副本里要重画的部分）。丢帧不是错误，不经 <see cref="RenderBackend.Degraded"/> 上报。
     /// </para>
     /// 默认实现恒为 true：软件目标同步写入帧缓冲或位图，不会丢帧；离屏目标同样如此。
     /// </summary>

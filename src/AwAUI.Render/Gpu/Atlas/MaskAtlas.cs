@@ -47,6 +47,7 @@ internal sealed class MaskAtlas : IDisposable
     long _cachedLargeBytes;
     long _transientPoolBytes;
     long _frame;
+    long _retainSince = long.MaxValue;
 
     /// <param name="device">为 null 时不创建纹理（单元测试只检验装箱与淘汰逻辑）。</param>
     public MaskAtlas(GpuDevice? device, int pageSize = DefaultPageSize, int maxPages = DefaultMaxPages, long frameOverflowBudget = DefaultFrameOverflowBudget, GpuTextureFormat format = GpuTextureFormat.R8Unorm)
@@ -81,15 +82,21 @@ internal sealed class MaskAtlas : IDisposable
     /// <summary>累计被清空的页数（诊断用）。</summary>
     public long Evictions { get; private set; }
 
-    public void BeginFrame(long frame)
+    /// <param name="retainSince">
+    /// 上一次整帧的帧号：之后都是只重放受损区域的局部帧，从那一帧起用过的页仍对应画面上的内容，不能因为局部帧没有碰到就回收。
+    /// 默认每帧都是整帧。
+    /// </param>
+    public void BeginFrame(long frame, long retainSince = long.MaxValue)
     {
         _frame = frame;
+        _retainSince = retainSince;
         FrameOverflowBytes = 0;
+        foreach (var page in _pages) page.RetainSince = retainSince;
         // 回收超过 N 帧未再命中的超大缓存专用页，避免窗口尺寸变化后遗留旧尺寸纹理
         for (int i = _cachedLarge.Count - 1; i >= 0; i--)
         {
             var page = _cachedLarge[i];
-            if (frame - page.LastUsed > CachedLargeEvictFrames)
+            if (page.LastUsed < retainSince && frame - page.LastUsed > CachedLargeEvictFrames)
             {
                 _cachedLargeBytes -= (long)page.Width * page.Height * page.BytesPerPixel;
                 page.Invalidate();
@@ -174,8 +181,8 @@ internal sealed class MaskAtlas : IDisposable
         foreach (var p in _pages)
         {
             if (p.LastUsed >= _frame) continue;
-            // 上一帧没有用到的页，存活量视为 0
-            long live = p.LastUsed == _frame - 1 ? p.LiveBytes : 0;
+            // 上一帧（局部帧则为上一次整帧以来）没有用到的页，存活量视为 0
+            long live = p.LastUsed == _frame - 1 || p.LastUsed >= _retainSince ? p.LiveBytes : 0;
             if (best is null || live < bestLive || live == bestLive && p.LastUsed < best.LastUsed)
             {
                 best = p;
@@ -187,7 +194,7 @@ internal sealed class MaskAtlas : IDisposable
 
     AtlasPage AddPage()
     {
-        var page = new AtlasPage(_device, PageSize, PageSize, _pages.Count, transient: false, _format);
+        var page = new AtlasPage(_device, PageSize, PageSize, _pages.Count, transient: false, _format) { RetainSince = _retainSince };
         _pages.Add(page);
         return page;
     }
@@ -368,7 +375,7 @@ internal sealed class MaskAtlas : IDisposable
         for (int i = _cachedLarge.Count - 1; i >= 0; i--)
         {
             var page = _cachedLarge[i];
-            if (_frame - page.LastUsed > CachedLargeEvictFrames)
+            if (page.LastUsed < _retainSince && _frame - page.LastUsed > CachedLargeEvictFrames)
             {
                 _cachedLargeBytes -= (long)page.Width * page.Height * page.BytesPerPixel;
                 page.Invalidate();
@@ -472,15 +479,23 @@ internal sealed class AtlasPage : IDisposable
     public long LastUsed { get; private set; } = -1;
 
     long _touchedBytes;
+    long _retainedBytes;
 
-    /// <summary>最近一次被使用的那一帧里，本页被用到的字节数（同一区域重复使用会重复计数，只作为淘汰的启发值）。</summary>
-    public long LiveBytes => _touchedBytes;
+    /// <summary>见 <see cref="MaskAtlas.BeginFrame"/>。</summary>
+    internal long RetainSince { get; set; } = long.MaxValue;
+
+    /// <summary>
+    /// 最近一次被使用的那一帧里，本页被用到的字节数（同一区域重复使用会重复计数，只作为淘汰的启发值）。
+    /// 局部帧只碰到页里的一小部分，此时取上一次整帧以来用量最大的一帧。
+    /// </summary>
+    public long LiveBytes => Math.Max(_touchedBytes, _retainedBytes);
 
     /// <summary>记录本页在 <paramref name="frame"/> 被使用了 <paramref name="bytes"/> 字节。</summary>
     public void Touch(long frame, long bytes)
     {
         if (LastUsed != frame)
         {
+            _retainedBytes = LastUsed >= RetainSince ? LiveBytes : 0;
             LastUsed = frame;
             _touchedBytes = 0;
         }

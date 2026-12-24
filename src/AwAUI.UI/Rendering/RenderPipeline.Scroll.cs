@@ -862,9 +862,13 @@ public sealed partial class RenderPipeline
 
     static Point AppliedOf(Element e) => e._scroll is { } c ? new Point((float)c._appliedX, (float)c._appliedY) : default;
 
-    /// <summary>子树平移之后，容器自身与祖先的墨迹（后代墨迹之并）重新合并。</summary>
-    void RecomputeInkUpward(Element e)
+    /// <summary>
+    /// 子树平移之后，容器自身与祖先的墨迹（后代墨迹之并）重新合并。不重录的帧传 <paramref name="checkLayers"/>：返回 false 表示有祖先的离屏图层按较小的墨迹录制，
+    /// 新内容会被裁掉，本帧必须重录。
+    /// </summary>
+    bool RecomputeInkUpward(Element e, bool checkLayers = false)
     {
+        bool fits = true;
         for (var x = e; x is not null; x = x.Parent)
         {
             var b = x.Render;
@@ -872,7 +876,29 @@ public sealed partial class RenderPipeline
             if (b is { Kind: BoxKind.Inline }) continue;
             if (b is null || !b.HasBox || b.Kind != BoxKind.Container) break;
             FinishInk(b, UnionChildInk(x, b, OwnInk(b)));
+            if (!checkLayers) continue;
+            // 行内滤镜组的输入范围取自整个段落，没有逐盒记录：组内的原子盒一律重录
+            if (_inlineFilterAtomics.Count > 0 && _inlineFilterAtomics.ContainsKey(b)) fits = false;
+            if (b.LayerInk is { } recorded && b.Style is { } s)
+            {
+                // 淡入结束等情况下图层已经不在了，记录随之作废（样式变化必然重录过）
+                if (s.Opacity >= 1 && s.Filter.IsNone && s.MaskImage.IsNone && s.MixBlendMode == CssBlendMode.Normal
+                    && !b.HasPerspectiveTransform && !IsParentPreserve3D(b))
+                {
+                    b.LayerInk = null;
+                    b.LayerInkOutgrown = false;
+                    continue;
+                }
+                var ink = b.ContentInkLocal;
+                if ((ink.Width > 0 || ink.Height > 0) && !ContainsRect(recorded, ink))
+                {
+                    b.LayerInk = Union(recorded, ink);
+                    b.LayerInkOutgrown = true;
+                    fits = false;
+                }
+            }
         }
+        return fits;
     }
 
     // ------------------------------------------------------------ 滚动条

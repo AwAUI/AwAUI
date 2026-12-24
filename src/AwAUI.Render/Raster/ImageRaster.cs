@@ -237,14 +237,16 @@ internal sealed class ImageLruCache<T> where T : class
     /// <summary>构造过的条目数（诊断与测试）。</summary>
     public long Builds { get; private set; }
 
-    public void BeginFrame(long frame)
+    /// <param name="retainSince">上一次整帧的帧号：之后的局部帧只重放受损区域，从那一帧起用过的条目仍在画面上，不算闲置。</param>
+    public void BeginFrame(long frame, long retainSince = long.MaxValue)
     {
         _frame = frame;
         // 丢弃已释放的位图与被新版本取代的条目（动画图片每帧换版本）
         for (var e = _tail; e is not null;)
         {
             var prev = e.Prev;
-            if (e.Key.Bitmap.IsDisposed || e.Key.Bitmap.Version != e.Key.Version || frame - e.Frame > MaxIdleFrames) Remove(e);
+            bool idle = e.Frame < retainSince && frame - e.Frame > MaxIdleFrames;
+            if (e.Key.Bitmap.IsDisposed || e.Key.Bitmap.Version != e.Key.Version || idle) Remove(e);
             e = prev;
         }
         Shrink(BudgetBytes);
