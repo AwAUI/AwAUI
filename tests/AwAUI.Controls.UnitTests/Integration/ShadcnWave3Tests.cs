@@ -264,8 +264,8 @@ public class ShadcnWave3Tests
         var labels = new[] { "Jan", "Feb", "Mar", "Apr" };
         var series = new[]
         {
-            new ChartSeries("Desktop", new double[] { 120, 200, 150, 280 }),
-            new ChartSeries("Mobile", new double[] { 80, 110, 95, 160 }),
+            new ChartDataSeries("Desktop", new double[] { 120, 200, 150, 280 }),
+            new ChartDataSeries("Mobile", new double[] { 80, 110, 95, 160 }),
         };
 
         var h = Harness(() => new Div

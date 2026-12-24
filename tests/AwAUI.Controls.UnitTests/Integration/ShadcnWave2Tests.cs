@@ -405,8 +405,8 @@ public class ShadcnWave2Tests
     {
         var series = new[]
         {
-            new ChartSeries("Desktop", [186, 305, 237, 173, 209, 214]),
-            new ChartSeries("Mobile", [80, 200, 120, 190, 130, 140]),
+            new ChartDataSeries("Desktop", [186, 305, 237, 173, 209, 214]),
+            new ChartDataSeries("Mobile", [80, 200, 120, 190, 130, 140]),
         };
         var labels = new[] { "Jan", "Feb", "Mar", "Apr", "May", "Jun" };
         var h = Harness(() => new Chart

@@ -166,19 +166,19 @@
     static readonly string[] Labels30 = ["Wk 1", "Wk 2", "Wk 3", "Wk 4"];
     static readonly string[] Labels7 = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-    static readonly IReadOnlyList<ChartSeries> Series90 =
+    static readonly IReadOnlyList<ChartDataSeries> Series90 =
     [
         new("Desktop", [220, 290, 260, 340, 380, 420]),
         new("Mobile", [140, 180, 210, 230, 250, 290]),
     ];
 
-    static readonly IReadOnlyList<ChartSeries> Series30 =
+    static readonly IReadOnlyList<ChartDataSeries> Series30 =
     [
         new("Desktop", [310, 350, 325, 410]),
         new("Mobile", [195, 220, 240, 275]),
     ];
 
-    static readonly IReadOnlyList<ChartSeries> Series7 =
+    static readonly IReadOnlyList<ChartDataSeries> Series7 =
     [
         new("Desktop", [88, 102, 95, 118, 134, 92, 110]),
         new("Mobile", [60, 74, 68, 82, 95, 76, 84]),
@@ -230,7 +230,7 @@
         _ => Labels90,
     };
 
-    IReadOnlyList<ChartSeries> CurrentSeries => _range.Value switch
+    IReadOnlyList<ChartDataSeries> CurrentSeries => _range.Value switch
     {
         "30d" => Series30,
         "7d" => Series7,

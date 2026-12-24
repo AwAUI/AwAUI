@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 不兼容变更
+
+- **`AwAUI.Shadcn.ChartSeries` 改名为 `ChartDataSeries`（#209）**：它与 `AwAUI.Charts.ChartSeries` 同名但签名不同，在 `_Imports.awaui` 或同一文件中同时引入两个命名空间时，引用处会报 CS0104。构造参数与成员不变，`Chart` 组件的用法也不变；把代码里 Shadcn 的 `ChartSeries` 换成 `ChartDataSeries` 即可，省略类型名的写法（`Series="@([new("A", [1, 2])])"`）无需修改。`AwAUI.Charts.ChartSeries` 不受影响。
+
 ### 修复与改进
 
 - **修复 Linux 上 GPU 渲染的内容镜像、碎裂或消失（#193、#226、#227）**：OpenGL ES 后端直接渲染到窗口时，只要同一帧先画了离屏图层（如 `opacity`、滤镜、3D 变换），或窗口高度发生变化，Mesa 驱动上的内容就会上下错位。Wayland 与 X11 都受影响，0.3.4 起出现。着色器现在不再依赖驱动提供的窗口纵坐标。

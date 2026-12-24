@@ -322,7 +322,7 @@
     const string ToastErrDesc = "Check Diagnostics panel";
 
     static readonly string[] GoalLabels = ["M", "T", "W", "T", "F", "S", "S"];
-    static readonly IReadOnlyList<ChartSeries> GoalSeries =
+    static readonly IReadOnlyList<ChartDataSeries> GoalSeries =
     [
         new("Calories", [340, 280, 390, 310, 350, 290, 360]),
     ];
