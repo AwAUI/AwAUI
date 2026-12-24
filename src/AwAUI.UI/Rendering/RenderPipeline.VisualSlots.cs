@@ -51,6 +51,8 @@ public sealed partial class RenderPipeline
         var props = box.Element.VisualOverride;
         ref var slot = ref _visualSlots.GetRef(slotId);
         props.WriteToSlot(ref slot, box.Border);
+        // 只有半透明的槽才开离屏图层；祖先的槽由 RecomputeInkUpward 经 FinishInk 走到这里，纯合成帧里也保持最新
+        slot.LayerBounds = (slot.Flags & VisualSlotFlags.HasOpacity) != 0 ? VisualSlotLayerBounds(box) : default;
         box.VisualOpacity = slot.Opacity;
         if ((slot.Flags & VisualSlotFlags.HasTransform) != 0)
         {
@@ -64,6 +66,14 @@ public sealed partial class RenderPipeline
             box.VisualInverseMatrix = Matrix3x2.Identity;
             box.HasVisualMatrix = false;
         }
+    }
+
+    /// <summary>元素在合成槽变换之内的全部墨迹（内容墨迹经滤镜与 CSS 变换）。要求效果与内容墨迹已是最新。</summary>
+    Rect VisualSlotLayerBounds(RenderBox box)
+    {
+        if (box.EffectsInvisible) return default;
+        var ink = EffectsInk(box, box.ContentInk);
+        return ink.IsFinite ? ink : Rect.FromLTRB(-1e7f, -1e7f, 1e7f, 1e7f);
     }
 
     void SyncVisualMatrixOnly(RenderBox box)

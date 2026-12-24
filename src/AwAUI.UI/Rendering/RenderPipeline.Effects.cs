@@ -664,14 +664,20 @@ public sealed partial class RenderPipeline
             b.Ink = default;
             return;
         }
-        var r = contentInk;
-        if (b.Filter is { } f) r = InflateForFilter(f, r);
-        if (b.HasPerspectiveTransform && (r.Width > 0 || r.Height > 0)) r = ProjectBounds4x4(r, b.Transform3D);
-        else if (b.HasTransform && (r.Width > 0 || r.Height > 0)) r = r.TransformBounds(b.Transform);
+        var r = EffectsInk(b, contentInk);
         if (b.HasVisualMatrix && (r.Width > 0 || r.Height > 0)) r = r.TransformBounds(b.VisualMatrix);
         if (_inlineFilterAtomics.Count > 0) r = InflateForInlineGroups(b, r);
         if (!r.IsFinite) r = Rect.FromLTRB(-1e7f, -1e7f, 1e7f, 1e7f);
         b.Ink = r;
+    }
+
+    /// <summary>内容墨迹经元素自身的滤镜与 CSS 变换之后的范围（不含合成槽的变换）。</summary>
+    Rect EffectsInk(RenderBox b, Rect ink)
+    {
+        if (b.Filter is { } f) ink = InflateForFilter(f, ink);
+        if (ink.Width <= 0 && ink.Height <= 0) return ink;
+        if (b.HasPerspectiveTransform) return ProjectBounds4x4(ink, b.Transform3D);
+        return b.HasTransform ? ink.TransformBounds(b.Transform) : ink;
     }
 
     // ------------------------------------------------------------ clip-path

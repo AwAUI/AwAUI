@@ -1030,10 +1030,11 @@ internal sealed partial class FrameRecorder
                     _visualSlotStack.Push(0);
                     return true;
                 }
+                var bounds = s.LayerBounds.IsEmpty ? cmd.LocalBounds : s.LayerBounds;
                 var layerCmd = new PushLayerCmd
                 {
-                    Bounds = cmd.LocalBounds,
-                    HasBounds = !cmd.LocalBounds.IsEmpty ? (byte)1 : (byte)0,
+                    Bounds = bounds,
+                    HasBounds = !bounds.IsEmpty ? (byte)1 : (byte)0,
                     Opacity = s.Opacity,
                     BlendMode = BlendMode.SrcOver,
                 };

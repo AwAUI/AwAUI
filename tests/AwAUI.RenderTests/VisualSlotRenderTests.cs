@@ -295,6 +295,50 @@ public class VisualSlotRenderTests
     }
 
     [Fact]
+    public void Gpu_translucent_slot_layer_covers_the_bounds_in_the_slot()
+    {
+        using var device = new FakeDevice();
+        using var atlas = new MaskAtlas(device, 512, 4);
+        using var luts = new GradientLuts(device);
+        using var images = new ImageTextures(device);
+        var table = new VisualSlotTable();
+        uint slotId = table.Allocate(out uint gen);
+
+        // 录制时的边框盒只有 (60,60)-(100,100)，第二个图元画在盒外
+        var dc = new DrawingContext();
+        dc.PushVisualSlot(slotId, gen, new Rect(60, 60, 40, 40), canNeedLayer: true);
+        dc.FillRect(new Rect(60, 60, 40, 40), Color.Parse("#2563eb"));
+        dc.FillRect(new Rect(20, 30, 30, 20), Color.Parse("#f59e0b"));
+        dc.PopVisualSlot();
+        var list = dc.Finish();
+
+        var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null, device.Capabilities) { Images = images };
+        var graph = new FrameGraph();
+        var full = new PixelRect(0, 0, 400, 400);
+
+        ref var slot = ref table.GetRef(slotId);
+        slot.Opacity = 0.5f;
+        slot.Flags = VisualSlotFlags.HasOpacity | VisualSlotFlags.AffineOnly;
+        var border = LayerRect(1);
+        Assert.True(border.X > 50 && border.Y > 50, $"without bounds in the slot the recorded ones apply, got {border}");
+
+        slot.LayerBounds = new Rect(20, 30, 80, 70);
+        var ink = LayerRect(2);
+        Assert.True(ink.X <= 20 && ink.Y <= 30 && ink.Right >= 100 && ink.Bottom >= 100, $"got {ink}");
+        Assert.True(ink.Width < 120 && ink.Height < 120, $"the layer stays bounded, got {ink}");
+
+        PixelRect LayerRect(int frame)
+        {
+            graph.Reset(full);
+            atlas.BeginFrame(frame);
+            luts.BeginFrame(frame);
+            images.BeginFrame(frame);
+            recorder.Record(list, graph, full, full, scale: 1.0, frame: frame, clear: null, visualSlots: table);
+            return Assert.Single(graph.Layers).Rect;
+        }
+    }
+
+    [Fact]
     public void Gpu_FrameRecorder_VisualSlot_uses_zero_offscreen_layers_for_opaque_transform_and_skips_when_invisible()
     {
         using var device = new FakeDevice();
