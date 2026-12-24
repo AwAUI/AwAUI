@@ -192,10 +192,11 @@ jobs:
           name: aot-frame
           path: artifacts/aot/frame.png
       # 体积上限：用 README 里的体积预设发布 HelloWorld，防止改动无意中把用不到的代码重新链接进每个应用。
-      # 上限 = 实测 8,974,936 字节 + 2%（给 runner 上 SDK 与链接器的浮动）；确有必要的增长在同一个 PR 里调高。
+      # 上限 = 实测 9,157,480 字节（0.3.16，含 macOS 的 CoreText 系统字体，#177）+ 2%（给 runner 上 SDK 与链接器的浮动）；
+      # 确有必要的增长在同一个 PR 里调高。
       - name: NativeAOT size limit (HelloWorld)
         env:
-          LIMIT_BYTES: "9155000"
+          LIMIT_BYTES: "9341000"
         run: |
           dotnet publish samples/HelloWorld -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true -o artifacts/hello-aot
           size=$(stat -f %z artifacts/hello-aot/HelloWorld)
