@@ -8,6 +8,8 @@
 
 - **修复 Linux 上 GPU 渲染的内容镜像、碎裂或消失（#193、#226、#227）**：OpenGL ES 后端直接渲染到窗口时，只要同一帧先画了离屏图层（如 `opacity`、滤镜、3D 变换），或窗口高度发生变化，Mesa 驱动上的内容就会上下错位。Wayland 与 X11 都受影响，0.3.4 起出现。着色器现在不再依赖驱动提供的窗口纵坐标。
 - **`SizeOptimized` 发布版不再把本地时区变成 UTC（#210）**：预设不再默认设置 `InvariantTimezone=true`，`TimeZoneInfo.Local` 与 `DateTimeOffset.Now` 恢复使用系统时区；用到时区数据的应用体积约增加 100 KB。预设仍默认设置 `InvariantGlobalization=true` 与 `StackTraceSupport=false`，发布时会在输出中提示，影响与关闭方法见入门文档。已用 `awaui-cross` 模板创建的项目需要自行删除 `Directory.Build.props` 中的 `InvariantTimezone` 一行。
+- **饼图悬停不再出现重影（#224）**：`PieChart` 的 `HoverOffset` 大于 0（默认为 6）时，悬停的扇区移开后，原位置还留着一份未移动的扇区。现在只绘制移动后的扇区，为此悬停变化时会重画整个饼图；`HoverOffset` 为 0 时仍只更新高亮层。
+- **柱状图的 0 值不再画出 1 像素的柱子（#225）**：`BarChart` 中值为 0 的数据原先会在基线下方，或堆叠柱的顶端多出一条线。现在不再绘制，但数据点仍可通过键盘和读屏访问；`ComputeBars` 为 0 值返回高度为 0 的矩形，堆叠模式不再显示 0 值的数值标签。很小的正负值仍至少显示 1 像素，但不会越过基线。
 
 ## [0.3.17] - 2026-12-24
 
