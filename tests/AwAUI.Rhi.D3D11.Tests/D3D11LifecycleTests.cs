@@ -264,6 +264,137 @@ public sealed class D3D11LifecycleTests
         Assert.True(resizeIdx > flushIdx);
     }
 
+    /// <summary>#192：激进回收释放全部空闲临时资源，并在解绑与 Flush 之后请求驱动归还内存。</summary>
+    [Fact]
+    public void Aggressive_trim_releases_idle_resources_then_unbinds_flushes_and_trims_the_driver()
+    {
+        using var harness = new FakeD3D11ComHarness();
+        using var device = harness.CreateDevice();
+        using var target = CreateTarget(device);
+        SubmitFrame(device, target, readback: true);
+        Assert.Equal(1, device.InFlightCount);
+
+        harness.ClearEvents();
+        device.TrimMemory(aggressive: true);
+
+        Assert.Equal(0, device.InFlightCount);
+        Assert.Equal(0, device.UploadChunkCount);
+        Assert.Equal(0, device.UploadChunkBytes);
+        int clearStateIdx = harness.FindEventIndex("Context.ClearState");
+        int flushIdx = harness.FindEventIndex("Context.Flush");
+        int trimIdx = harness.FindEventIndex("DxgiDevice.Trim");
+        Assert.True(clearStateIdx >= 0 && flushIdx > clearStateIdx && trimIdx > flushIdx);
+        foreach (string idle in new[] { "Release:Buffer", "Release:Texture", "Release:QueryEvent", "Release:QueryTimestamp", "Release:QueryTimestampDisjoint" })
+        {
+            int idx = harness.FindEventIndex(idle);
+            Assert.True(idx >= 0 && idx < flushIdx, idle + " must happen before the flush.");
+        }
+        Assert.Equal(harness.Events.Count - 1, harness.FindEventIndex("Release:DxgiDevice"));
+
+        // 回收后可以继续渲染，临时资源按需重建。
+        SubmitFrame(device, target, readback: false);
+        Assert.Equal(1, device.UploadChunkCount);
+    }
+
+    /// <summary>#192：后端必须先释放缓存的图片纹理，再让设备回收，否则这些纹理的内存不会归还。</summary>
+    [Fact]
+    public void Backend_trim_releases_cached_textures_before_trimming_the_driver()
+    {
+        using var harness = new FakeD3D11ComHarness();
+        using var device = harness.CreateDevice();
+        using var backend = new GpuRenderBackend(device, ownsDevice: false);
+        using var target = backend.CreateOffscreenTarget(new PixelSize(64, 64), 1);
+        using var picture = new Bitmap(new PixelSize(64, 64), PixelFormat.Bgra8888);
+        var dc = new DrawingContext();
+        dc.DrawImage(picture, new Rect(0, 0, 64, 64), ImageSampling.Nearest, 1);
+        target.Render(dc.Finish(), new RenderOptions(Color.White));
+        Assert.True(backend.Statistics.ImageTextures > 0);
+
+        harness.ClearEvents();
+        backend.TrimMemory(aggressive: true);
+
+        Assert.Equal(0, backend.Statistics.ImageTextures);
+        int trimIdx = harness.FindEventIndex("DxgiDevice.Trim");
+        Assert.True(harness.FindEventIndex("Release:Texture") >= 0);
+        Assert.True(harness.Events.LastIndexOf("Release:Texture") < harness.FindEventIndex("Context.Flush"));
+        Assert.True(trimIdx > harness.FindEventIndex("Context.Flush"));
+    }
+
+    [Fact]
+    public void Non_aggressive_trim_recycles_completed_work_without_touching_the_driver()
+    {
+        using var harness = new FakeD3D11ComHarness();
+        using var device = harness.CreateDevice();
+        using var target = CreateTarget(device);
+        SubmitFrame(device, target, readback: false);
+
+        harness.ClearEvents();
+        device.TrimMemory();
+
+        Assert.Equal(0, device.InFlightCount);
+        Assert.Equal(1, device.UploadChunkCount);
+        Assert.Equal(-1, harness.FindEventIndex("Context.ClearState"));
+        Assert.Equal(-1, harness.FindEventIndex("Context.Flush"));
+        Assert.Equal(-1, harness.FindEventIndex("DxgiDevice.Trim"));
+    }
+
+    /// <summary>命令直接录制在立即上下文里：录制中途回收不得清掉管线绑定；弃置或提交后恢复完整回收。</summary>
+    [Fact]
+    public void Aggressive_trim_keeps_context_state_while_a_command_list_is_recording()
+    {
+        using var harness = new FakeD3D11ComHarness();
+        using var device = harness.CreateDevice();
+        using var target = CreateTarget(device);
+
+        using (var cl = device.BeginCommands())
+        {
+            var pass = cl.BeginRenderPass(new GpuRenderPassDesc(target, GpuLoadAction.Clear, Color.White));
+            harness.ClearEvents();
+            device.TrimMemory(aggressive: true);
+            Assert.Equal(-1, harness.FindEventIndex("Context.ClearState"));
+            Assert.Equal(-1, harness.FindEventIndex("DxgiDevice.Trim"));
+            pass.End();
+            cl.Submit();
+        }
+        device.TrimMemory(aggressive: true);
+        Assert.True(harness.FindEventIndex("DxgiDevice.Trim") >= 0);
+
+        device.BeginCommands().Dispose();
+        harness.ClearEvents();
+        device.TrimMemory(aggressive: true);
+        Assert.True(harness.FindEventIndex("DxgiDevice.Trim") >= 0);
+    }
+
+    /// <summary>Windows 8.1 之前没有 IDXGIDevice3：其余回收照常进行。</summary>
+    [Fact]
+    public void Aggressive_trim_works_without_IDXGIDevice3()
+    {
+        using var harness = new FakeD3D11ComHarness { SupportsDxgiDevice3 = false };
+        using var device = harness.CreateDevice();
+        using var target = CreateTarget(device);
+        SubmitFrame(device, target, readback: false);
+
+        harness.ClearEvents();
+        device.TrimMemory(aggressive: true);
+
+        Assert.Equal(0, device.UploadChunkCount);
+        Assert.True(harness.FindEventIndex("Context.Flush") >= 0);
+        Assert.Equal(-1, harness.FindEventIndex("DxgiDevice.Trim"));
+    }
+
+    static GpuTexture CreateTarget(D3D11Device device) =>
+        device.CreateTexture(new GpuTextureDesc(64, 64, GpuTextureFormat.Rgba8Unorm, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled));
+
+    static void SubmitFrame(D3D11Device device, GpuTexture target, bool readback)
+    {
+        using var cl = device.BeginCommands();
+        cl.Upload(new byte[64]);
+        cl.BeginRenderPass(new GpuRenderPassDesc(target, GpuLoadAction.Clear, Color.White)).End();
+        var pixels = readback ? cl.ReadTexture(target, new PixelRect(0, 0, 64, 64)) : null;
+        cl.Submit();
+        pixels?.Dispose();
+    }
+
     sealed class FakeWin32Surface : NativeSurface, IWin32WindowSurface
     {
         public FakeWin32Surface(PixelSize size) => CurrentSize = size;
@@ -295,6 +426,7 @@ public sealed class D3D11LifecycleTests
             QueryEvent = 12,
             QueryTimestamp = 13,
             QueryTimestampDisjoint = 14,
+            DxgiDevice = 15,
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -311,6 +443,7 @@ public sealed class D3D11LifecycleTests
         static readonly IntPtr s_contextVtable = AllocContextVtable();
         static readonly IntPtr s_factoryVtable = AllocFactoryVtable();
         static readonly IntPtr s_swapChainVtable = AllocSwapChainVtable();
+        static readonly IntPtr s_dxgiDeviceVtable = AllocDxgiDeviceVtable();
 
         readonly GCHandle _selfHandle;
         readonly List<IntPtr> _allocations = new();
@@ -334,6 +467,7 @@ public sealed class D3D11LifecycleTests
         public int LiveBackBufferRtvCount { get; private set; }
         public int PresentResult { get; set; } = D3D11Constants.S_OK;
         public int ResizeBuffersResult { get; set; } = D3D11Constants.S_OK;
+        public bool SupportsDxgiDevice3 { get; init; } = true;
         public Action? OnPresent { get; set; }
 
         public D3D11Device CreateDevice() =>
@@ -402,6 +536,13 @@ public sealed class D3D11LifecycleTests
             return (IntPtr)vt;
         }
 
+        static IntPtr AllocDxgiDeviceVtable()
+        {
+            var vt = (IntPtr*)AllocVtable(18);
+            vt[D3D11Vtables.DxgiDevice3.Trim] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, void>)&DxgiDevice_Trim;
+            return (IntPtr)vt;
+        }
+
         static IntPtr AllocContextVtable()
         {
             var vt = (IntPtr*)AllocVtable(115);
@@ -453,9 +594,19 @@ public sealed class D3D11LifecycleTests
         [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
         static int Unknown_QueryInterface(IntPtr self, Guid* iid, IntPtr* result)
         {
+            var h = FromObj(self);
+            if (KindOf(self) == ObjectKind.Device && *iid == D3D11Iids.IdxgiDevice3 && h.SupportsDxgiDevice3)
+            {
+                *result = h.CreateObject(s_dxgiDeviceVtable, ObjectKind.DxgiDevice);
+                return 0;
+            }
             *result = IntPtr.Zero;
             return unchecked((int)0x80004002); // E_NOINTERFACE
         }
+
+        [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+        static void DxgiDevice_Trim(IntPtr self) =>
+            FromObj(self).Events.Add("DxgiDevice.Trim");
 
         [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
         static uint Unknown_AddRef(IntPtr self) => (uint)++((ComObject*)self)->RefCount;
