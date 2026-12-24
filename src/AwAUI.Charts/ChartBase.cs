@@ -101,13 +101,24 @@ public abstract partial class ChartBase : Control
     /// <summary>Inner padding around the plot area in logical pixels.</summary>
     public ChartPadding Padding { get; set; } = new(44f, 20f, 16f, 32f);
 
-    /// <summary>Preferred chart width in logical pixels (used for fixed sizing and offscreen <see cref="RenderDisplayList"/>).</summary>
-    public float Width { get; set; } = 480f;
+    internal const float DefaultWidth = 480f;
 
-    /// <summary>Preferred chart height in logical pixels (used for fixed sizing and offscreen <see cref="RenderDisplayList"/>).</summary>
+    /// <summary>
+    /// Chart width in logical pixels, also used by offscreen <see cref="RenderDisplayList"/>. When <see cref="Responsive"/> is
+    /// <c>true</c>, a value other than the default 480 caps the width; the default does not limit it.
+    /// </summary>
+    public float Width { get; set; } = DefaultWidth;
+
+    /// <summary>
+    /// Plot height in logical pixels, also used by offscreen <see cref="RenderDisplayList"/>. The title and legend are laid out
+    /// above the plot and add to the total height unless <see cref="FitHeight"/> is <c>true</c>.
+    /// </summary>
     public float Height { get; set; } = 300f;
 
-    /// <summary>When <c>true</c>, the chart container stretches to 100% of its parent width.</summary>
+    /// <summary>When <c>true</c>, <see cref="Height"/> is the total height: the plot takes what the title and legend leave.</summary>
+    public bool FitHeight { get; set; }
+
+    /// <summary>When <c>true</c>, the chart stretches to 100% of its parent width. See <see cref="Width"/> for limiting it.</summary>
     public bool Responsive { get; set; } = true;
 
     /// <summary>Whether to show a hover tooltip when the pointer is over a data element.</summary>
@@ -298,9 +309,61 @@ public abstract partial class ChartBase : Control
     /// <summary>Returns the active layout size of the plot host (prefers measured responsive bounds when available).</summary>
     protected Size ResolvePlotSize()
     {
-        if (Responsive && _measuredPlotSize.Value is { Width: > 1f, Height: > 1f } measured)
+        if (StretchesPlot && _measuredPlotSize.Value is { Width: > 1f, Height: > 1f } measured)
             return measured;
         return new Size(Width, Height);
+    }
+
+    /// <summary>The plot size comes from layout rather than from <see cref="Width"/> and <see cref="Height"/>.</summary>
+    bool StretchesPlot => Responsive || FitHeight;
+
+    internal static string RootWidthStyle(bool responsive, float width) =>
+        !responsive ? $"width:{Fmt(width)}px;"
+        : width == DefaultWidth ? "width:100%;"
+        : $"width:100%;max-width:{Fmt(width)}px;";
+
+    /// <summary>
+    /// Adds evenly spaced X-axis labels, the first at <paramref name="firstLeft"/>. When they do not all fit, only every n-th
+    /// is kept, with the smallest n that avoids overlaps. Blank labels take no space.
+    /// </summary>
+    private protected static void AddXLabels(NodeList children, IReadOnlyList<string> labels, int count, float firstLeft, float spacing, float top, string style)
+    {
+        const float gap = 4f;
+        var shown = new List<(string Text, float Left, float Right)>(count);
+        for (int i = 0; i < count; i++)
+        {
+            string text = labels[i];
+            if (string.IsNullOrWhiteSpace(text)) continue;
+            float left = Math.Max(0f, firstLeft + i * spacing);
+            shown.Add((text, left, left + EstimateLabelWidth(text) + gap));
+        }
+
+        int step = 1;
+        while (step < shown.Count && Overlaps(step)) step++;
+        for (int i = 0; i < shown.Count; i += step)
+        {
+            var label = new Div { Style = style, Children = { new UIText(shown[i].Text) } };
+            label.Attributes["part"] = "x-tick";
+            children.Add(Canvas.SetPosition(label, left: shown[i].Left, top: top));
+        }
+
+        bool Overlaps(int every)
+        {
+            for (int i = every; i < shown.Count; i += every)
+                if (shown[i].Left < shown[i - every].Right) return true;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Approximate width at the 10px axis font size; wide scripts such as CJK take a full em.
+    /// Estimated because this package does not depend on the text layout layer.
+    /// </summary>
+    static float EstimateLabelWidth(string text)
+    {
+        float width = 0f;
+        foreach (char c in text) width += c >= 0x1100 ? 10f : char.IsUpper(c) ? 8f : 6f;
+        return width;
     }
 
     /// <inheritdoc />
@@ -323,9 +386,9 @@ public abstract partial class ChartBase : Control
             _dataVersion++;
         }
 
-        string sizeStyle = Responsive
-            ? $"width:100%;max-width:{Fmt(Width)}px;display:flex;flex-direction:column;gap:8px;position:relative;"
-            : $"width:{Fmt(Width)}px;display:flex;flex-direction:column;gap:8px;position:relative;";
+        bool stretch = StretchesPlot;
+        string sizeStyle = RootWidthStyle(Responsive, Width) + (FitHeight ? $"height:{Fmt(Height)}px;" : "")
+            + "display:flex;flex-direction:column;gap:8px;position:relative;";
 
         var root = Apply(new Div { Style = sizeStyle }, "aw-chart");
 
@@ -388,9 +451,9 @@ public abstract partial class ChartBase : Control
         var canvasChildren = new NodeList();
         var dataLayer = new DrawingSurface
         {
-            Width = Responsive ? null : plotW,
-            Height = Responsive ? null : plotH,
-            Style = Responsive
+            Width = stretch ? null : plotW,
+            Height = stretch ? null : plotH,
+            Style = stretch
                 ? "position:absolute;left:0;top:0;right:0;bottom:0;width:100%;height:100%;"
                 : $"position:absolute;left:0;top:0;width:{Fmt(plotW)}px;height:{Fmt(plotH)}px;",
             Draw = _drawDataLayer,
@@ -407,9 +470,9 @@ public abstract partial class ChartBase : Control
         {
             var overlayLayer = new DrawingSurface
             {
-                Width = Responsive ? null : plotW,
-                Height = Responsive ? null : plotH,
-                Style = Responsive
+                Width = stretch ? null : plotW,
+                Height = stretch ? null : plotH,
+                Style = stretch
                     ? "position:absolute;left:0;top:0;right:0;bottom:0;width:100%;height:100%;pointer-events:none;"
                     : $"position:absolute;left:0;top:0;width:{Fmt(plotW)}px;height:{Fmt(plotH)}px;pointer-events:none;",
                 Draw = _drawOverlayLayer,
@@ -433,9 +496,11 @@ public abstract partial class ChartBase : Control
             canvasChildren.Add(Canvas.SetPosition(BuildTooltipNode(highlighted), left: tx, top: ty));
         }
 
-        string canvasStyle = Responsive
-            ? $"width:100%;height:{Fmt(Height)}px;position:relative;overflow:hidden;"
-            : $"width:{Fmt(Width)}px;height:{Fmt(Height)}px;position:relative;overflow:hidden;";
+        string hostStyle = (Responsive ? "width:100%;" : $"width:{Fmt(Width)}px;")
+            + (FitHeight ? "flex:1 1 0;min-height:0;" : $"height:{Fmt(Height)}px;") + "position:relative;overflow:hidden;";
+        string canvasStyle = FitHeight
+            ? "position:absolute;left:0;top:0;right:0;bottom:0;width:100%;height:100%;overflow:hidden;"
+            : hostStyle;
 
         var canvas = new Canvas
         {
@@ -444,7 +509,7 @@ public abstract partial class ChartBase : Control
         };
         plotChildren.Add(canvas);
 
-        string plotStyle = canvasStyle + (_plotFocusVisible.Value ? "outline:2px solid var(--aw-accent, #2563eb);outline-offset:2px;" : "");
+        string plotStyle = hostStyle + (_plotFocusVisible.Value ? "outline:2px solid var(--aw-accent, #2563eb);outline-offset:2px;" : "");
         var plotHost = new Div
         {
             Ref = _plotRef,
@@ -571,7 +636,7 @@ public abstract partial class ChartBase : Control
 
     void OnDataContentBoxChanged(Rect contentBox, float _)
     {
-        if (!Responsive || contentBox.Width <= 1f || contentBox.Height <= 1f) return;
+        if (!StretchesPlot || contentBox.Width <= 1f || contentBox.Height <= 1f) return;
         var current = _measuredPlotSize.Peek();
         if (current is { } prev
             && MathF.Abs(prev.Width - contentBox.Width) < 0.5f

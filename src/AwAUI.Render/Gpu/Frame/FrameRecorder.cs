@@ -543,7 +543,17 @@ internal sealed partial class FrameRecorder
     /// 先在区域内用 Replace 写入清屏色（局部重画；整帧时由渲染通道的清屏完成）。<paramref name="background"/> 是渲染通道清屏的颜色，
     /// 只用于判断背景滤镜的输入是否变化。
     /// </summary>
-    public void Record(DisplayList list, FrameGraph graph, PixelRect target, PixelRect area, double scale, long frame, Color? clear, bool targetOpaque = false, VisualSlotTable? visualSlots = null, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown, Color background = default)
+    public void Record(DisplayList list, FrameGraph graph, PixelRect target, PixelRect area, double scale, long frame, Color? clear, bool targetOpaque = false, VisualSlotTable? visualSlots = null, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown, Color background = default, long retainSince = long.MaxValue)
+    {
+        ReadOnlySpan<PixelRect> areas = stackalloc PixelRect[] { area };
+        Record(list, graph, target, areas, scale, frame, clear, targetOpaque, visualSlots, lcdGeometry, background, retainSince);
+    }
+
+    /// <summary>
+    /// 录制一帧中若干互不相交的区域：它们共用同一份实例数据与同一个渲染通道，多块小损伤不必各自提交一次。
+    /// <paramref name="retainSince"/> 是上一次整帧的帧号：从那一帧起用过的缓存仍对应画面上的内容（局部帧没有重放它们），不按帧数淘汰。
+    /// </summary>
+    public void Record(DisplayList list, FrameGraph graph, PixelRect target, ReadOnlySpan<PixelRect> areas, double scale, long frame, Color? clear, bool targetOpaque = false, VisualSlotTable? visualSlots = null, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown, Color background = default, long retainSince = long.MaxValue)
     {
         _visualSlots = visualSlots;
         _visualSlotStack.Clear();
@@ -552,68 +562,45 @@ internal sealed partial class FrameRecorder
         _window = target;
         graph.Reset(target);
         _target = graph.Main;
-        _targetStartedOpaque = targetOpaque || (clear is { A: >= 1f } && area.Equals(target));
+        // 局部重画先用不透明的清屏色铺满各区域，区域内与整帧重画的起点相同
+        _targetStartedOpaque = targetOpaque || clear is { A: >= 1f };
         _nonOpaqueBounds = default;
         _lcdGeometry = _supportsDualSourceBlend && _targetStartedOpaque ? lcdGeometry : LcdPixelGeometry.Unknown;
-        _cachedBackdropFilter = null;
-        _cachedBackdropTarget = null;
-        _cachedBackdropTail = default;
-        _dirtySinceBackdrop = default;
-        BeginRetained(area, background);
-        _stack.Clear();
-        _layers.Clear();
-        _depth = 0;
-        _layerDepth = 0;
-        _commandBudget = MaxCommandsPerFrame;
+        BeginRetained(background);
         _workBudget = RasterContext.WorkBudgetOverride ?? MaxWorkPerFrame;
         _rasterizer.Work = 0;
         _instancePixels = 0;
         _budgetReported = false;
         _reportedThisFrame.Clear();
-        _dstOp = null;
         PathMasksRasterized = 0;
         _curveIndex = 0;
         GlyphsRasterized = 0;
         for (int i = _nestedRoundClips.Count - 1; i >= 0; i--)
         {
             var e = _nestedRoundClips[i];
-            if (!e.Slot.IsValid || frame - e.LastUsed > NestedClipEvictFrames)
+            if (!e.Slot.IsValid || IsStale(e.LastUsed, NestedClipEvictFrames))
                 _nestedRoundClips.RemoveAt(i);
         }
         for (int i = _nestedMaskRoundClips.Count - 1; i >= 0; i--)
         {
             var e = _nestedMaskRoundClips[i];
-            if (!e.Slot.IsValid || e.Key.OuterPage.Generation != e.Key.OuterGeneration || frame - e.LastUsed > NestedClipEvictFrames)
+            if (!e.Slot.IsValid || e.Key.OuterPage.Generation != e.Key.OuterGeneration || IsStale(e.LastUsed, NestedClipEvictFrames))
                 _nestedMaskRoundClips.RemoveAt(i);
         }
         for (int i = _backdropClips.Count - 1; i >= 0; i--)
         {
             var entry = _backdropClips[i];
-            if (frame - entry.LastUsed > BackdropClipEvictFrames || (entry.Slot.Page is not null && !entry.Slot.IsValid))
+            if (IsStale(entry.LastUsed, BackdropClipEvictFrames) || (entry.Slot.Page is not null && !entry.Slot.IsValid))
                 _backdropClips.RemoveAt(i);
         }
         for (int i = 0; i < _clipPoolUsed; i++) _clipPool[i].ClearReferences();
         _clipPoolUsed = 0;
-        _state = new State(Matrix3x2.CreateScale((float)scale), RentClip(area));
-
-        if (clear is { } c && !area.IsEmpty)
-        {
-            var q = new GpuQuadInstance
-            {
-                Bounds = Box(area),
-                Shape = Box(area),
-                Color = GradientLuts.Premultiply(c),
-                Kinds = new QuadKinds { Shape = QuadShape.Rect },
-            };
-            int index = graph.Add(q);
-            _target.Ops.Add(graph.RentDrawOp(index, 1, default, default, null, GpuBlendState.Replace, bounds: area));
-        }
         _pendingPaths.Clear();
         try
         {
-            if (!area.IsEmpty) Replay(list);
-            while (_visualSlotStack.Count > 0) PopVisualSlot();
-            while (_layers.Count > 0) PopLayer();
+            if (clear is { } c) FillAreas(areas, c);
+            foreach (var area in areas)
+                if (!area.IsEmpty) RecordArea(list, area, scale);
             FlushPendingPaths();
         }
         finally
@@ -636,6 +623,52 @@ internal sealed partial class FrameRecorder
         _lastGlyphBucket = null;
         _graph = null!;
         _target = null!;
+
+        bool IsStale(long lastUsed, int maxIdleFrames) => lastUsed < retainSince && frame - lastUsed > maxIdleFrames;
+    }
+
+    /// <summary>局部重画的清屏：各区域互不相交，先一次画完，后面区域的绘制仍能与前面的合批。</summary>
+    void FillAreas(ReadOnlySpan<PixelRect> areas, Color clear)
+    {
+        int first = -1, count = 0;
+        var bounds = default(PixelRect);
+        foreach (var area in areas)
+        {
+            if (area.IsEmpty) continue;
+            int index = _graph.Add(new GpuQuadInstance
+            {
+                Bounds = Box(area),
+                Shape = Box(area),
+                Color = GradientLuts.Premultiply(clear),
+                Kinds = new QuadKinds { Shape = QuadShape.Rect },
+            });
+            if (count++ == 0) (first, bounds) = (index, area);
+            else bounds = bounds.Union(area);
+        }
+        if (count == 0) return;
+        var op = _graph.RentDrawOp(first, 1, default, default, null, GpuBlendState.Replace, bounds: bounds);
+        if (count > 1) _graph.AppendContiguousRunToDrawOp(op, first + 1, count - 1, bounds);
+        _target.Ops.Add(op);
+    }
+
+    /// <summary>重放整个 DisplayList，只画 <paramref name="area"/> 内的部分。每个区域的起始状态都与单独录制它时相同。</summary>
+    void RecordArea(DisplayList list, PixelRect area, double scale)
+    {
+        _recordArea = area;
+        _cachedBackdropFilter = null;
+        _cachedBackdropTarget = null;
+        _cachedBackdropTail = default;
+        _dirtySinceBackdrop = default;
+        _stack.Clear();
+        _layers.Clear();
+        _depth = 0;
+        _layerDepth = 0;
+        _commandBudget = MaxCommandsPerFrame;
+        _dstOp = null;
+        _state = new State(Matrix3x2.CreateScale((float)scale), RentClip(area));
+        Replay(list);
+        while (_visualSlotStack.Count > 0) PopVisualSlot();
+        while (_layers.Count > 0) PopLayer();
     }
 
     static Vector4 Box(PixelRect r) => new(r.X, r.Y, r.Right, r.Bottom);
@@ -1460,12 +1493,13 @@ internal sealed partial class FrameRecorder
         for (int i = 0; i < _nestedRoundClips.Count; i++)
         {
             var entry = _nestedRoundClips[i];
-            if (entry.Key.Equals(key) && entry.Slot.IsValid)
+            // 蒙版只取决于几何；局部重画需要的是整块蒙版的一部分，直接引用已缓存的那一块
+            if (ContainsRect(entry.Key.Rect, rect) && entry.Slot.IsValid && entry.Key.Equals(key with { Rect = entry.Key.Rect }))
             {
                 entry.Slot.Touch(_frame);
                 entry.LastUsed = _frame;
                 _nestedRoundClips[i] = entry;
-                var hit = RentClip(rect, mask: null, maskRect: rect);
+                var hit = RentClip(rect, mask: null, maskRect: entry.Key.Rect);
                 hit.Slot = entry.Slot;
                 hit.SlotFrame = _frame;
                 _state = _state.With(hit);
@@ -1562,13 +1596,13 @@ internal sealed partial class FrameRecorder
         for (int i = 0; i < _nestedMaskRoundClips.Count; i++)
         {
             var entry = _nestedMaskRoundClips[i];
-            if (entry.Key.Equals(key) && entry.Slot.IsValid)
+            if (ContainsRect(entry.Key.Rect, rect) && entry.Slot.IsValid && entry.Key.Equals(key with { Rect = entry.Key.Rect }))
             {
                 outerSlot.Touch(_frame);
                 entry.Slot.Touch(_frame);
                 entry.LastUsed = _frame;
                 _nestedMaskRoundClips[i] = entry;
-                var hit = RentClip(rect, mask: null, maskRect: rect);
+                var hit = RentClip(rect, mask: null, maskRect: entry.Key.Rect);
                 hit.Slot = entry.Slot;
                 hit.SlotFrame = _frame;
                 _state = _state.With(hit);
@@ -1661,7 +1695,8 @@ internal sealed partial class FrameRecorder
     {
         var outer = _state.Clip;
         bool cacheable = !outer.HasMask && outer.ShapeIndex < 0;
-        var key = new BackdropClipKey(shape, _state.Ctm, outer.Bounds, aa);
+        // 只取外层与形状相交的部分：局部重画时外层是受损区域，它的其余部分不影响蒙版
+        var key = new BackdropClipKey(shape, _state.Ctm, PixelRect.RoundOut(shape.Rect.TransformBounds(_state.Ctm)).Intersect(outer.Bounds), aa);
         int found = -1;
         if (cacheable)
         {
@@ -1954,7 +1989,7 @@ internal sealed partial class FrameRecorder
         int index = _graph.Add(q);
         var last = ops.Count > 0 ? ops[ops.Count - 1] : null;
         var bounds = PixelRect.FromLTRB((int)q.Bounds.X, (int)q.Bounds.Y, (int)q.Bounds.Z, (int)q.Bounds.W);
-        if (readsDst && ReferenceEquals(_target, _graph.Main) && _targetStartedOpaque)
+        if (MayReduceAlpha(mode) && ReferenceEquals(_target, _graph.Main) && _targetStartedOpaque)
             MarkNonOpaque(bounds);
         if (ReferenceEquals(_target, _graph.Main) && _cachedBackdropTarget is not null)
             _dirtySinceBackdrop = _dirtySinceBackdrop.IsEmpty ? bounds : _dirtySinceBackdrop.Union(bounds);
@@ -2049,20 +2084,29 @@ internal sealed partial class FrameRecorder
     /// <summary>LCD 三通道子像素掩码实例：走 <see cref="GpuPipelineKind.QuadLcd"/> 与 <see cref="GpuBlendState.LcdDualSource"/>。</summary>
     void EmitLcdMask(ref GpuQuadInstance q, AtlasSlot slot, int left, int top, PixelRect bounds, bool bgr)
     {
+        var clip = _state.Clip;
+        AtlasPage? clipKey = null;
+        q.Clip = default;
+        if (clip.HasMask)
+        {
+            if (!ClipSlot(clip, out var clipSlot)) return;
+            q.Clip = new Vector4(clipSlot.X - clip.MaskRect.X, clipSlot.Y - clip.MaskRect.Y, 1, 0);
+            clipKey = clipSlot.Page;
+        }
+        if (clip.ShapeIndex >= 0) q.Clip.W = clip.ShapeIndex + 1;
         slot.Touch(_frame);
         q.Bounds = Box(bounds);
         q.Kinds.Shape = QuadShape.Mask;
         q.Kinds.Blend = 0;
         q.Texture = new Vector4(slot.X - left, slot.Y - top, 0, bgr ? 1f : 0f);
-        q.Clip = _state.Clip.ShapeIndex >= 0 ? new Vector4(0, 0, 0, _state.Clip.ShapeIndex + 1) : default;
         var ops = _target.Ops;
         int index = _graph.Add(q);
         if (ReferenceEquals(_target, _graph.Main) && _cachedBackdropTarget is not null)
             _dirtySinceBackdrop = _dirtySinceBackdrop.IsEmpty ? bounds : _dirtySinceBackdrop.Union(bounds);
         _instancePixels += (long)bounds.Width * bounds.Height;
-        if (TryMergeLookback(ops, index, bounds, slot.Page, default, null, GpuBlendState.LcdDualSource, GpuPipelineKind.QuadLcd))
+        if (TryMergeLookback(ops, index, bounds, slot.Page, default, clipKey, GpuBlendState.LcdDualSource, GpuPipelineKind.QuadLcd))
             return;
-        ops.Add(_graph.RentDrawOp(index, 1, slot.Page, default, null, GpuBlendState.LcdDualSource, null, GpuPipelineKind.QuadLcd, bounds));
+        ops.Add(_graph.RentDrawOp(index, 1, slot.Page, default, clipKey, GpuBlendState.LcdDualSource, null, GpuPipelineKind.QuadLcd, bounds));
     }
 
     // ---------------------------------------------------------------- 填充与描边
@@ -3312,12 +3356,12 @@ internal sealed partial class FrameRecorder
     }
 
     /// <summary>清除已失效或长期未用的阴影图集槽位，避免在图集淘汰或阴影缓存驱逐后继续保活旧 <see cref="AtlasPage"/> 与 <c>float[]</c>。</summary>
-    internal void PruneShadowSlots(long currentFrame, long maxIdleFrames = 120)
+    internal void PruneShadowSlots(long currentFrame, long maxIdleFrames = 120, long retainSince = long.MaxValue)
     {
         for (int i = _shadowSlots.Count - 1; i >= 0; i--)
         {
             var e = _shadowSlots[i];
-            if (!e.Slot.IsValid || currentFrame - e.LastUsed > maxIdleFrames)
+            if (!e.Slot.IsValid || (e.LastUsed < retainSince && currentFrame - e.LastUsed > maxIdleFrames))
                 _shadowSlots.RemoveAt(i);
         }
         PruneSeenShadows(currentFrame);
@@ -3640,7 +3684,7 @@ internal sealed partial class FrameRecorder
             _graph.AddPerspective(in quads[i]);
 
         _instancePixels += (long)drawBounds.Width * drawBounds.Height;
-        if (readsDst && ReferenceEquals(_target, _graph.Main) && _targetStartedOpaque)
+        if (MayReduceAlpha(mode) && ReferenceEquals(_target, _graph.Main) && _targetStartedOpaque)
             MarkNonOpaque(drawBounds);
         if (ReferenceEquals(_target, _graph.Main) && _cachedBackdropTarget is not null)
             _dirtySinceBackdrop = _dirtySinceBackdrop.IsEmpty ? drawBounds : _dirtySinceBackdrop.Union(drawBounds);
@@ -4095,7 +4139,7 @@ internal sealed partial class FrameRecorder
         // 主目标全不透明、滤镜支撑完整落在目标内且未触及先前可能降低 alpha 的区域、滤镜本身保不透明 alpha 时，
         // result.a 恒为 1，SrcOver 与 Src 逐位等价，可省去 DstCopy
         bool opaqueBackdrop = ReferenceEquals(_target, _graph.Main) && _targetStartedOpaque
-            && copyRect.Equals(unclippedInput)
+            && copyRect.Equals(unclippedInput) && ContainsRect(_recordArea, copyRect)
             && (_nonOpaqueBounds.IsEmpty || copyRect.Intersect(_nonOpaqueBounds).IsEmpty)
             && FilterPlan.PreservesOpaqueAlpha(filter);
         if (opaqueBackdrop)
@@ -4138,6 +4182,19 @@ internal sealed partial class FrameRecorder
 
     static bool ContainsRect(PixelRect outer, PixelRect inner) =>
         inner.X >= outer.X && inner.Y >= outer.Y && inner.Right <= outer.Right && inner.Bottom <= outer.Bottom;
+
+    /// <summary>
+    /// 画在全不透明的目标上时，结果可能变透明的混合模式。其余模式（包括 CSS 的全部 <c>mix-blend-mode</c>）保持不透明，
+    /// 不应让它们包围盒里的文字退回灰度：那样同一行字用哪种抗锯齿会取决于本帧重画了哪些区域。
+    /// </summary>
+    static bool MayReduceAlpha(BlendMode mode) => mode is BlendMode.Src or BlendMode.Clear or BlendMode.DstIn or BlendMode.DstOut
+        or BlendMode.SrcIn or BlendMode.SrcOut or BlendMode.DstAtop or BlendMode.Xor;
+
+    /// <summary>
+    /// 刚录制的内容里，文字的抗锯齿方式取决于整帧的绘制顺序（LCD 文字，且主目标上有可能变透明的区域）：
+    /// 只重画其中一部分会得到不同的结果。
+    /// </summary>
+    internal bool TextDependsOnWholeFrame => _lcdGeometry != LcdPixelGeometry.Unknown && !_nonOpaqueBounds.IsEmpty;
 
     void MarkNonOpaque(PixelRect r)
     {

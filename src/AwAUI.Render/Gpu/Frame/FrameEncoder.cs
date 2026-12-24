@@ -130,6 +130,43 @@ internal sealed class FrameEncoder : IDisposable
     }
 
     /// <summary>
+    /// 用一个渲染通道把 <paramref name="source"/> 逐像素铺满同尺寸的 <paramref name="destination"/>：
+    /// 给不能作为 <see cref="GpuCommandList.CopyTexture"/> 目标的交换链图像用。
+    /// </summary>
+    public void DrawTexture(GpuCommandList commands, GpuTexture source, GpuTexture destination)
+    {
+        _commands = commands;
+        try
+        {
+            var placeholder = Placeholder();
+            var quad = new GpuQuadInstance
+            {
+                Bounds = new Vector4(0, 0, destination.Width, destination.Height),
+                Color = new Vector4(1, 0, 0, 0),
+                Kinds = new QuadKinds { Shape = QuadShape.Layer },
+            };
+            var instance = commands.Upload(MemoryMarshal.AsBytes(new ReadOnlySpan<GpuQuadInstance>(in quad)));
+            var pass = commands.BeginRenderPass(new GpuRenderPassDesc(destination, GpuLoadAction.DontCare, default));
+            RenderPasses++;
+            pass.SetBuffer(GpuQuadUniforms.InstanceSlot, instance);
+            pass.SetBuffer(GpuQuadUniforms.ClipShapeSlot, instance);
+            pass.SetPipeline(GpuPipelineKind.Quad, GpuBlendState.Replace);
+            pass.SetTexture(GpuQuadUniforms.CoverageTextureSlot, source);
+            pass.SetTexture(GpuQuadUniforms.GradientTextureSlot, placeholder);
+            pass.SetTexture(GpuQuadUniforms.ClipTextureSlot, placeholder);
+            pass.SetTexture(GpuQuadUniforms.DstTextureSlot, placeholder);
+            SetUniforms(pass, new GpuQuadUniforms { Target = new Vector4(0, 0, 2f / destination.Width, 2f / destination.Height) });
+            pass.DrawInstanced(GpuQuadUniforms.VertexCount, 1, 0);
+            DrawCalls++;
+            pass.End();
+        }
+        finally
+        {
+            _commands = null!;
+        }
+    }
+
+    /// <summary>
     /// 统计每个离屏目标被多少个绘制操作读取（槽位 0 与 1）：最后一次读取编码之后纹理归还给纹理池。
     /// 普通图层只被它的合成读取一次；滤镜的中间图像可能被读取两次（投影的原图）。
     /// </summary>

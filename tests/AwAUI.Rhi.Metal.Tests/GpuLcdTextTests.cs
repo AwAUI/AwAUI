@@ -6,6 +6,7 @@ using AwAUI.Render;
 using AwAUI.Render.Gpu;
 using AwAUI.Render.Raster;
 using AwAUI.RenderTests;
+using AwAUI.Rhi.Metal.Interop;
 
 namespace AwAUI.Rhi.Metal.Tests;
 
@@ -91,6 +92,46 @@ public sealed class GpuLcdTextTests
         Assert.Equal(255, gpuClippedRgb[3]);
     }
 
+    [MetalTheory]
+    [InlineData("bold")]
+    [InlineData("rounded")]
+    [InlineData("nested")]
+    [InlineData("path")]
+    public void Gpu_lcd_bold_and_clipped_text_match_software(string scenario)
+    {
+        var textColor = Color.FromRgb(22, 64, 158);
+        var list = Record(dc =>
+        {
+            var run = s_run;
+            switch (scenario)
+            {
+                case "bold": run = TextScenes.Run("Hamburg 0123", 13, GlyphRunFlags.SyntheticBold); break;
+                case "rounded": dc.ClipRoundRect(new RoundRect(new Rect(7, 12, 80, 15), 7)); break;
+                case "nested":
+                    dc.ClipRoundRect(new RoundRect(new Rect(7, 12, 90, 15), 7));
+                    dc.ClipRoundRect(new RoundRect(new Rect(12, 10, 72, 16), 7));
+                    break;
+                default:
+                    var path = new PathBuilder();
+                    path.MoveTo(new Point(8, 26));
+                    path.LineTo(new Point(40, 8));
+                    path.LineTo(new Point(96, 27));
+                    path.Close();
+                    dc.ClipPath(path.ToPath());
+                    break;
+            }
+            dc.DrawGlyphRun(run, s_origin, textColor);
+        });
+        foreach (var geometry in new[] { LcdPixelGeometry.Rgb, LcdPixelGeometry.Bgr })
+        {
+            var gray = RenderGpu(list, LcdPixelGeometry.Unknown, Color.White);
+            var gpu = RenderGpu(list, geometry, Color.White);
+            Assert.NotEqual(gray, gpu);
+            // 解析圆角用 SDF，软件用面积覆盖率，圆角边缘像素允许有差异；蒙版裁剪两边数据相同。
+            AssertWithinTolerance(RenderSoftware(list, geometry, Color.White), gpu, maxChannelDiff: scenario == "rounded" ? 24 : 2);
+        }
+    }
+
     [MetalFact]
     public void Gpu_lcd_transparent_clear_and_opacity_layer_fall_back_to_grayscale()
     {
@@ -168,6 +209,110 @@ public sealed class GpuLcdTextTests
             var after = RenderGpuLocked(backend, list, LcdPixelGeometry.Rgb, Color.White, out _);
             Assert.Equal(before, after);
         }
+    }
+
+    [MetalTheory]
+    [InlineData(LcdPixelGeometry.Rgb)]
+    [InlineData(LcdPixelGeometry.Bgr)]
+    public void Window_target_uses_the_lcd_geometry_of_its_surface(LcdPixelGeometry geometry)
+    {
+        using var backend = MetalRenderer.TryCreate()!;
+        IntPtr layer;
+        using (AutoreleasePool.Push())
+            layer = ObjC.Retain(ObjC.Send(ObjC.Class("CAMetalLayer"), ObjC.Sel("layer")));
+        try
+        {
+            var surface = new LcdLayerSurface(layer) { LcdPixelGeometry = geometry };
+            backend.CapturePresentedFrames = true;
+            using var target = backend.CreateRenderTarget(surface);
+            var list = Record(dc => dc.DrawGlyphRun(s_run, s_origin, Color.Black));
+
+            // 呈现到窗口的像素与截图回读都要跟随表面报告的子像素排列。
+            target.Render(list, new RenderOptions(Color.White));
+            var expected = RenderSoftware(list, geometry, Color.White);
+            Assert.True(HasColorFringes(expected));
+            AssertWithinTolerance(expected, Presented(backend), maxChannelDiff: 1);
+            AssertWithinTolerance(expected, ReadBack(target), maxChannelDiff: 1);
+
+            // 窗口移到不适合 LCD 的显示器后，同一个目标改回灰度。
+            surface.LcdPixelGeometry = LcdPixelGeometry.Unknown;
+            target.Render(list, new RenderOptions(Color.White));
+            Assert.False(HasColorFringes(Presented(backend)));
+            Assert.False(HasColorFringes(ReadBack(target)));
+        }
+        finally
+        {
+            ObjC.Release(layer);
+        }
+    }
+
+    [MetalFact]
+    public void Gpu_lcd_partial_redraw_matches_a_full_redraw()
+    {
+        // D3D11 滚动时只重画新露出的条带：条带里的文字必须与搬移过来的旧像素一样使用 LCD。
+        lock (MetalTestSupport.Lock)
+        {
+            var backend = MetalTestSupport.Backend;
+            var list = Record(dc => dc.DrawGlyphRun(s_run, s_origin, Color.Black));
+            var expected = RenderGpuLocked(backend, list, LcdPixelGeometry.Rgb, Color.White, out _);
+            Assert.True(HasColorFringes(expected));
+
+            using var target = (GpuOffscreenRenderTarget)backend.CreateOffscreenTarget(s_size, 1);
+            target.LcdPixelGeometry = LcdPixelGeometry.Rgb;
+            target.Render(DisplayList.Empty, new RenderOptions(Color.White));
+            target.Render(list, new RenderOptions(Color.White, damage: new PixelRect(0, 0, 80, s_size.Height)));
+            target.Render(list, new RenderOptions(Color.White, damage: new PixelRect(80, 0, 80, s_size.Height)));
+            Assert.Equal(expected, ReadBack(target));
+        }
+    }
+
+    [MetalFact]
+    public void Gpu_lcd_partial_redraw_keeps_nonopaque_regions_grayscale()
+    {
+        lock (MetalTestSupport.Lock)
+        {
+            var backend = MetalTestSupport.Backend;
+            var list = Record(dc =>
+            {
+                dc.FillRect(new Rect(0, 0, s_size.Width, s_size.Height), new Paint(Color.Transparent, BlendMode.Src));
+                dc.DrawGlyphRun(s_run, s_origin, Color.Black);
+            });
+            var area = new PixelRect(0, 0, 80, s_size.Height);
+
+            byte[] Partial(LcdPixelGeometry geometry, Color clear)
+            {
+                using var target = (GpuOffscreenRenderTarget)backend.CreateOffscreenTarget(s_size, 1);
+                target.LcdPixelGeometry = geometry;
+                target.Render(DisplayList.Empty, new RenderOptions(Color.White));
+                target.Render(list, new RenderOptions(clear, damage: area));
+                return ReadBack(target);
+            }
+
+            Assert.Equal(Partial(LcdPixelGeometry.Unknown, Color.White), Partial(LcdPixelGeometry.Rgb, Color.White));
+            Assert.Equal(Partial(LcdPixelGeometry.Unknown, Color.Transparent), Partial(LcdPixelGeometry.Rgb, Color.Transparent));
+        }
+    }
+
+    sealed class LcdLayerSurface(IntPtr layer) : NativeSurface, IMetalLayerSurface, ISoftwareLcdTextSurface
+    {
+        public IntPtr MetalLayer => layer;
+        public LcdPixelGeometry LcdPixelGeometry { get; set; }
+        public override PixelSize Size => s_size;
+        public override double Scale => 1;
+    }
+
+    static byte[] Presented(MetalRenderBackend backend)
+    {
+        using var frame = backend.ReadPresentedFrame();
+        Assert.NotNull(frame);
+        return frame!.ToRgbaUnpremultiplied();
+    }
+
+    static byte[] ReadBack(RenderTarget target)
+    {
+        var pixels = new byte[s_size.Width * s_size.Height * 4];
+        target.ReadPixels(new PixelRect(0, 0, s_size.Width, s_size.Height), pixels, PixelFormat.Rgba8888);
+        return pixels;
     }
 
     static DisplayList Record(Action<DrawingContext> draw)

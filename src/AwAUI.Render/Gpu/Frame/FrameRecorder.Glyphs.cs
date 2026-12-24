@@ -22,8 +22,8 @@ internal sealed partial class FrameRecorder
         && _targetStartedOpaque
         && ReferenceEquals(_target, _graph.Main)
         && aa && paint.IsSolid && paint.Color.IsOpaque && paint.BlendMode == BlendMode.SrcOver
-        && (style & (GlyphStyle.SyntheticBold | GlyphStyle.SyntheticOblique)) == 0
-        && _state.Opacity == 1f && !_state.Clip.HasMask && _layers.Count == 0;
+        && (style & GlyphStyle.SyntheticOblique) == 0
+        && _state.Opacity == 1f && _layers.Count == 0;
 
     void DrawGlyphRunInline(FontFace face, float size, GlyphRunFlags runFlags, ReadOnlySpan<ushort> glyphs, ReadOnlySpan<float> xs, Point origin, in PaintData paint, object? brush, bool aa)
     {

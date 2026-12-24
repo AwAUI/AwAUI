@@ -153,11 +153,9 @@ public sealed partial class BarChart : ChartBase
                     if (double.IsNaN(value) || double.IsInfinity(value)) continue;
 
                     float vy = ChartScale.MapY(value, yRange.Min, yRange.Max, plotArea);
-                    float top = Math.Min(baselineY, vy);
-                    float height = Math.Max(1f, Math.Abs(vy - baselineY));
                     float left = catLeft + vi * (barWidth + singleGap);
                     var color = series.Color ?? ResolveColor(si);
-                    segments.Add(new BarSegment(si, c, value, new Rect(left, top, barWidth, height), color));
+                    segments.Add(new BarSegment(si, c, value, BarRect(left, barWidth, value, baselineY, vy), color));
                 }
             }
         }
@@ -193,15 +191,25 @@ public sealed partial class BarChart : ChartBase
 
                     float y0 = ChartScale.MapY(startVal, yRange.Min, yRange.Max, plotArea);
                     float y1 = ChartScale.MapY(endVal, yRange.Min, yRange.Max, plotArea);
-                    float top = Math.Min(y0, y1);
-                    float height = Math.Max(1f, Math.Abs(y1 - y0));
                     var color = series.Color ?? ResolveColor(si);
-                    segments.Add(new BarSegment(si, c, value, new Rect(left, top, catWidth, height), color));
+                    segments.Add(new BarSegment(si, c, value, BarRect(left, catWidth, value, y0, y1), color));
                 }
             }
         }
 
         return segments;
+    }
+
+    /// <summary>
+    /// Anchors the bar at <paramref name="startY"/> and grows it up for positive and down for negative values, at least 1px tall.
+    /// A zero value keeps its segment for data points and labels, but has no height and is not painted.
+    /// </summary>
+    static Rect BarRect(float left, float width, double value, float startY, float endY)
+    {
+        if (value == 0) return new Rect(left, startY, width, 0f);
+        if (value < 0) return new Rect(left, startY, width, Math.Max(1f, endY - startY));
+        float height = Math.Max(1f, startY - endY);
+        return new Rect(left, startY - height, width, height);
     }
 
     protected override void RenderPlot(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)
@@ -217,6 +225,7 @@ public sealed partial class BarChart : ChartBase
         for (int i = 0; i < bars.Count;)
         {
             var bar = bars[i++];
+            if (bar.Rect.Height <= 0) continue;
             if (i == bars.Count || bars[i].Color != bar.Color)
             {
                 if (radius > 0) dc.FillRoundRect(new RoundRect(bar.Rect, radius), bar.Color);
@@ -225,8 +234,8 @@ public sealed partial class BarChart : ChartBase
             }
             run[0] = bar.Rect;
             int count = 1;
-            while (count < run.Length && i < bars.Count && bars[i].Color == bar.Color)
-                run[count++] = bars[i++].Rect;
+            for (; count < run.Length && i < bars.Count && bars[i].Color == bar.Color; i++)
+                if (bars[i].Rect.Height > 0) run[count++] = bars[i].Rect;
             if (radius > 0) dc.FillRoundRects(run[..count], radius, bar.Color);
             else dc.FillRects(run[..count], bar.Color);
         }
@@ -275,6 +284,7 @@ public sealed partial class BarChart : ChartBase
             var bar = bars[i];
             if (bar.SeriesIndex == hovered.SeriesIndex && bar.CategoryIndex == hovered.PointIndex)
             {
+                if (bar.Rect.Height <= 0) break;
                 if (CornerRadius > 0)
                     dc.StrokeRoundRect(new RoundRect(bar.Rect, CornerRadius), Color.White.WithAlpha(0.85f), s_highlightStroke);
                 else
@@ -295,7 +305,7 @@ public sealed partial class BarChart : ChartBase
         for (int i = bars.Count - 1; i >= 0; i--)
         {
             var bar = bars[i];
-            if (point.X >= bar.Rect.Left && point.X <= bar.Rect.Right
+            if (bar.Rect.Height > 0 && point.X >= bar.Rect.Left && point.X <= bar.Rect.Right
                 && point.Y >= bar.Rect.Top && point.Y <= bar.Rect.Bottom)
             {
                 string seriesName = bar.SeriesIndex < Series.Count ? Series[bar.SeriesIndex].Name : string.Empty;
@@ -366,7 +376,8 @@ public sealed partial class BarChart : ChartBase
         var bars = GetBars(plotArea, yRange);
         foreach (var bar in bars)
         {
-            if (ShowValueLabels)
+            // A stacked zero has no height, so its label would cover the label of the segment below.
+            if (ShowValueLabels && (bar.Value != 0 || Mode == BarChartMode.Grouped))
             {
                 var valLabel = new Div
                 {
@@ -382,17 +393,8 @@ public sealed partial class BarChart : ChartBase
         if (categoryCount > 0 && Categories.Count > 0)
         {
             float catSlot = plotArea.Width / categoryCount;
-            for (int c = 0; c < Math.Min(categoryCount, Categories.Count); c++)
-            {
-                float cx = plotArea.Left + c * catSlot + catSlot * 0.5f;
-                var catLabel = new Div
-                {
-                    Style = "font-size:10px;color:#64748b;text-align:center;",
-                    Children = { new UIText(Categories[c]) },
-                };
-                catLabel.Attributes["part"] = "x-tick";
-                children.Add(Canvas.SetPosition(catLabel, left: Math.Max(0f, cx - 16f), top: plotArea.Bottom + 6f));
-            }
+            AddXLabels(children, Categories, Math.Min(categoryCount, Categories.Count), plotArea.Left + catSlot * 0.5f - 16f, catSlot,
+                plotArea.Bottom + 6f, "font-size:10px;color:#64748b;text-align:center;");
         }
     }
 

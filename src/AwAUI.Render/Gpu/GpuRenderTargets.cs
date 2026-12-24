@@ -55,22 +55,11 @@ public closed class GpuRenderTarget : RenderTarget
         Backend.NotifyPendingConsumedFrames();
     }
 
-    // 交换链后备缓冲不保留上一帧。第一次滚动建立快照；中断、场景切换和尺寸变化时失效。
-    GpuTexture? _history;
-    bool _validHistory;
-    private protected void InvalidateScrollHistory(bool release = false)
-    {
-        _validHistory = false;
-        if (!release) return;
-        _history?.Dispose();
-        _history = null;
-    }
-
     private protected bool CanUseScrollShift(DisplayList content, in RenderOptions options, PixelRect full)
     {
         if (options.Shift is not { IsEmpty: false } shift || options.Damage is null || content.HasBackdrop
             || (Backend.Capabilities & BackendCapabilities.ScrollShift) == 0
-            || options.DamageRects is not { Count: > 0 and <= 4 } rects
+            || options.DamageRects is not { Count: > 0 and <= MaxAreas } rects
             || shift.Source.Intersect(full) != shift.Source
             || (long)shift.Source.X + shift.Dx < 0 || (long)shift.Source.Y + shift.Dy < 0
             || (long)shift.Source.Right + shift.Dx > full.Right || (long)shift.Source.Bottom + shift.Dy > full.Bottom)
@@ -83,59 +72,40 @@ public closed class GpuRenderTarget : RenderTarget
         return true;
     }
 
-    private protected GpuFrameStats DrawFrame(GpuCommandList commands, DisplayList content, GpuTexture texture,
-        in RenderOptions options, bool surface, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown)
-    {
-        var full = new PixelRect(0, 0, texture.Width, texture.Height);
-        bool valid = _validHistory;
-        _validHistory = false;
-        if (!CanUseScrollShift(content, options, full))
-        {
-            // 传入位移但无法搬移时，仅重绘 damage 会留下旧像素。
-            var area = !surface && options.Shift is null && options.Damage is { } damage ? damage.Intersect(full) : full;
-            return Backend.RenderFrame(commands, content, texture, Scale, area, options.ClearColor, options.VisualSlots, lcdGeometry: lcdGeometry);
-        }
-        var shift = options.Shift!.Value;
-        var rects = options.DamageRects!;
+    /// <summary>一帧里分别重画的区域上限；分解得更细时按包围盒重画。</summary>
+    private protected const int MaxAreas = 8;
 
-        if (_history is null || _history.Size != texture.Size || _history.Format != texture.Format)
+    /// <summary>
+    /// 本帧要重画的区域，写入 <paramref name="areas"/>（在 <paramref name="full"/> 之内、互不相交）并返回数量。
+    /// 整帧重画时返回 0。
+    /// </summary>
+    private protected static int CollectAreas(in RenderOptions options, PixelRect full, bool shifted, Span<PixelRect> areas)
+    {
+        // 传入位移但无法搬移时，仅重绘 damage 会留下旧像素。
+        if (options.Damage is not { } damage || (options.Shift is not null && !shifted)) return 0;
+        int count = 0;
+        if (options.DamageRects is { Count: > 0 and <= MaxAreas } rects)
         {
-            InvalidateScrollHistory(release: true);
-            _history = Backend.Device.CreateTexture(new GpuTextureDesc(full.Width, full.Height, texture.Format,
-                GpuTextureUsage.Sampled, "AwAUI scroll history"));
-            valid = false;
+            for (int i = 0; i < rects.Count; i++)
+                if (rects[i].Intersect(full) is { IsEmpty: false } rect) areas[count++] = rect;
         }
-        GpuFrameStats stats;
-        if (surface && !valid)
-            stats = Backend.RenderFrame(commands, content, texture, Scale, full, options.ClearColor, options.VisualSlots, lcdGeometry: lcdGeometry);
-        else
+        else if (damage.Intersect(full) is { IsEmpty: false } rect)
         {
-            // 离屏目标自身保存上帧；借助独立纹理避免同一资源上重叠复制。
-            if (surface) commands.CopyTexture(_history, full, texture, 0, 0);
-            else commands.CopyTexture(texture, shift.Source, _history, shift.Source.X, shift.Source.Y);
-            commands.CopyTexture(_history, shift.Source, texture, shift.Source.X + shift.Dx, shift.Source.Y + shift.Dy);
-            stats = Backend.RenderFrame(commands, content, texture, Scale, rects[0], options.ClearColor, options.VisualSlots, lcdGeometry: lcdGeometry);
-            for (int i = 1; i < rects.Count; i++)
+            areas[count++] = rect;
+        }
+        // 向外取整后相邻的矩形可能重叠：重叠处会画两遍，半透明内容因此变深
+        for (int i = 0; i < count; i++)
+        {
+            for (int j = i + 1; j < count; j++)
             {
-                var more = Backend.RenderFrame(commands, content, texture, Scale, rects[i], options.ClearColor, options.VisualSlots, append: true, lcdGeometry: lcdGeometry);
-                stats.RecordTime += more.RecordTime;
-                stats.EncodeTime += more.EncodeTime;
-                stats.Instances += more.Instances;
-                stats.Layers += more.Layers;
-                stats.DrawCalls += more.DrawCalls;
-                stats.RenderPasses += more.RenderPasses;
-                stats.DstCopies += more.DstCopies;
-                stats.UploadBytes += more.UploadBytes;
-                stats.PathMasksRasterized += more.PathMasksRasterized;
-                stats.GlyphsRasterized += more.GlyphsRasterized;
+                if (areas[i].Intersect(areas[j]).IsEmpty) continue;
+                areas[i] = areas[i].Union(areas[j]);
+                areas[j] = areas[--count];
+                i = -1;
+                break;
             }
         }
-        if (surface)
-        {
-            commands.CopyTexture(texture, full, _history, 0, 0);
-            _validHistory = true;
-        }
-        return stats;
+        return count;
     }
 
     private protected static void ReadBack(GpuDevice device, GpuTexture texture, PixelRect rect, Span<byte> destination, PixelFormat format)
@@ -166,6 +136,7 @@ public closed class GpuRenderTarget : RenderTarget
 public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
 {
     GpuTexture _texture;
+    GpuTexture? _shiftScratch;
     double _scale;
 
     internal GpuOffscreenRenderTarget(GpuRenderBackend backend, PixelSize size, double scale) : base(backend)
@@ -182,7 +153,7 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
     /// <summary>目标纹理（给合成器把它作为图层贴到其他目标上）。</summary>
     public GpuTexture Texture => _texture;
 
-    /// <summary>内部测试用：在 GPU 离屏目标上指定逻辑子像素排列以检验双源混合 LCD 路径。</summary>
+    /// <summary>离屏目标的逻辑子像素排列：窗口截图回读沿用窗口最近一帧的排列，测试用它检验双源混合 LCD 路径。</summary>
     internal LcdPixelGeometry LcdPixelGeometry { get; set; }
 
     public override PixelSize PixelSize => _texture.Size;
@@ -191,7 +162,7 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
     public override void Resize(PixelSize size, double scale)
     {
         if (size.IsEmpty) throw new ArgumentOutOfRangeException(nameof(size));
-        InvalidateScrollHistory(release: true);
+        ReleaseShiftScratch();
         _scale = scale;
         if (size == _texture.Size) return;
         _texture.Dispose();
@@ -203,21 +174,38 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
         var full = new PixelRect(0, 0, _texture.Width, _texture.Height);
         var area = options.Damage is { } d ? d.Intersect(full) : full;
         if (area.IsEmpty) return;
+        bool shifted = CanUseScrollShift(content, options, full);
+        Span<PixelRect> areas = stackalloc PixelRect[MaxAreas];
+        int count = CollectAreas(options, full, shifted, areas);
+        if (count == 0) (areas[0], count) = (full, 1);
         var commands = Backend.Device.BeginCommands();
         try
         {
-            var stats = DrawFrame(commands, content, _texture, options, surface: false, lcdGeometry: options.ClearColor.A >= 1f ? LcdPixelGeometry : LcdPixelGeometry.Unknown);
+            if (shifted) ShiftPixels(commands, options.Shift!.Value);
+            var stats = Backend.RenderFrame(commands, content, _texture, _scale, areas[..count], options.ClearColor, options.VisualSlots,
+                options.ClearColor.A >= 1f ? LcdPixelGeometry : LcdPixelGeometry.Unknown);
             Submit(commands, stats);
-        }
-        catch
-        {
-            InvalidateScrollHistory();
-            throw;
         }
         finally
         {
             commands.Dispose();
         }
+    }
+
+    // 目标自身保存上一帧；借助独立纹理避免同一资源上重叠复制
+    void ShiftPixels(GpuCommandList commands, in FramebufferShift shift)
+    {
+        _shiftScratch ??= Backend.Device.CreateTexture(new GpuTextureDesc(_texture.Width, _texture.Height, _texture.Format,
+            GpuTextureUsage.Sampled, "AwAUI scroll scratch"));
+        var source = shift.Source;
+        commands.CopyTexture(_texture, source, _shiftScratch, source.X, source.Y);
+        commands.CopyTexture(_shiftScratch, source, _texture, source.X + shift.Dx, source.Y + shift.Dy);
+    }
+
+    void ReleaseShiftScratch()
+    {
+        _shiftScratch?.Dispose();
+        _shiftScratch = null;
     }
 
     internal override void RenderScene(SceneFrame frame, in RenderOptions options)
@@ -231,11 +219,6 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
             var stats = Backend.RenderSceneFrame(commands, frame, _texture, area, options.ClearColor);
             Submit(commands, stats);
         }
-        catch
-        {
-            InvalidateScrollHistory();
-            throw;
-        }
         finally
         {
             commands.Dispose();
@@ -247,19 +230,49 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
 
     public override void Dispose()
     {
-        InvalidateScrollHistory(release: true);
+        ReleaseShiftScratch();
         _texture.Dispose();
     }
 }
 
 internal union RenderedFrame(DisplayList, SceneFrame);
 
+/// <summary>本帧如何更新窗口画面的常驻副本（见 <see cref="GpuSurfaceRenderTarget"/>）。</summary>
+internal readonly ref struct SurfaceCopyUpdate
+{
+    /// <summary>常驻副本；为 null 时直接画进交换链图像。</summary>
+    public GpuTexture? Texture { get; init; }
+
+    /// <summary>只重画这些区域（互不相交）；为空时整帧重画。</summary>
+    public ReadOnlySpan<PixelRect> Areas { get; init; }
+
+    /// <summary>重画之前先平移副本里已有的像素（滚动）。</summary>
+    public FramebufferShift? Shift { get; init; }
+
+    /// <summary>副本上一次整帧重画的帧号，见 <see cref="Atlas.MaskAtlas.BeginFrame"/>。</summary>
+    public long RetainSince { get; init; }
+}
+
 /// <summary>
-/// 渲染到窗口交换链的目标。交换链图像每帧轮换且内容未定义，因此受损区域被忽略、总是整帧重画。
+/// 渲染到窗口交换链的目标。交换链图像每帧轮换且内容未定义，所以窗口的画面另存一份常驻副本：
+/// 受损区域较小时（光标、悬停、加载动画、流式文字）只在副本里重画这些区域，再整块搬进交换链图像；
+/// 受损区域接近整个窗口时副本没有收益，直接画进交换链图像。
 /// <see cref="ReadPixels"/> 把最近一帧的内容重画到离屏纹理后回读（截图与测试用）。
 /// </summary>
 internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
 {
+    /// <summary>尺寸稳定这么多帧之后才建立副本：拖动窗口边缘时尺寸逐帧变化，为每个尺寸新建一张整窗纹理不划算。</summary>
+    const int SteadyFrames = 3;
+
+    /// <summary>出现过小范围重画之后的这么多帧里，整帧重画也画进副本：其后的小范围重画不必再为重建它多画一次整帧。</summary>
+    const int CopyCreditFrames = 45;
+
+    /// <summary>连续这么多帧直接画进交换链图像（例如全窗口视频）后释放副本。</summary>
+    const int CopyIdleFrames = 240;
+
+    /// <summary>画面不能分区域重画（见 <see cref="Frame.FrameRecorder.TextDependsOnWholeFrame"/>）时，这么多帧之后再尝试使用副本。</summary>
+    const int CopyRetryFrames = 60;
+
     readonly GpuSwapchain _swapchain;
     readonly ISoftwareLcdTextSurface? _lcdSurface;
     LcdPixelGeometry _lastLcdGeometry;
@@ -271,11 +284,20 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
     bool _disposed;
     (PixelSize Size, double Scale)? _pendingResize;
 
+    GpuTexture? _copy;
+    bool _copyValid;
+    long _copyFullFrame;
+    int _copyCredit;
+    int _copyIdle;
+    int _copyRetry;
+    int _steadyFrames;
+
     public GpuSurfaceRenderTarget(GpuRenderBackend backend, GpuSwapchain swapchain, double scale, ISoftwareLcdTextSurface? lcdSurface = null) : base(backend)
     {
         _swapchain = swapchain;
         _lcdSurface = lcdSurface;
         _scale = scale;
+        backend.SurfaceCopiesReleased += ReleaseCopy;
     }
 
     public override PixelSize PixelSize => _swapchain.Size;
@@ -298,9 +320,56 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
     {
         _pendingResize = null;
         _scale = scale;
-        InvalidateScrollHistory(release: false);
+        _copyValid = false;
+        _copyCredit = 0;
+        _steadyFrames = 0;
+        // 先让交换链等待在途帧执行完，再释放它们读取的副本
         _swapchain.Resize(size);
-        InvalidateScrollHistory(release: true);
+        if (_copy is not null && _copy.Size != size) ReleaseCopy();
+    }
+
+    void ReleaseCopy()
+    {
+        _copyValid = false;
+        _copy?.Dispose();
+        _copy = null;
+    }
+
+    /// <summary>
+    /// 决定本帧画进哪里。返回的 <see cref="SurfaceCopyUpdate.Texture"/> 为 null 表示直接画进交换链图像；
+    /// <paramref name="areas"/> 提供本帧要重画的区域的存储。
+    /// </summary>
+    SurfaceCopyUpdate PlanCopy(DisplayList content, in RenderOptions options, PixelRect full, Span<PixelRect> areas)
+    {
+        if (full.IsEmpty || (Backend.Capabilities & BackendCapabilities.SurfaceDamage) == 0) return default;
+        bool shifted = CanUseScrollShift(content, options, full);
+        int count = CollectAreas(options, full, shifted, areas);
+        long pixels = 0, fullPixels = (long)full.Width * full.Height;
+        for (int i = 0; i < count; i++) pixels += (long)areas[i].Width * areas[i].Height;
+        bool small = count > 0 && pixels <= fullPixels / 2;
+        if (small) _copyCredit = CopyCreditFrames;
+        if (_steadyFrames < SteadyFrames) _steadyFrames++;
+
+        if (_copyValid && count > 0 && pixels < fullPixels - fullPixels / 8)
+        {
+            return new SurfaceCopyUpdate
+            {
+                Texture = _copy,
+                Areas = areas[..count],
+                Shift = shifted ? options.Shift : null,
+                RetainSince = _copyFullFrame,
+            };
+        }
+        if (_copyRetry > 0)
+        {
+            _copyRetry--;
+            return default;
+        }
+        if (_copyCredit == 0 || (_copy is null && (!small || _steadyFrames < SteadyFrames))) return default;
+        if (!small) _copyCredit--;
+        _copy ??= Backend.Device.CreateTexture(new GpuTextureDesc(full.Width, full.Height, _swapchain.Format,
+            GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled, "AwAUI window contents"));
+        return new SurfaceCopyUpdate { Texture = _copy };
     }
 
     /// <summary>见 <see cref="RenderTarget.LastFramePresented"/>：交换链没有给出可绘制纹理时这一帧被丢弃，返回 false。</summary>
@@ -325,44 +394,42 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
             if (lcdGeometry != _lastLcdGeometry)
             {
                 _lastLcdGeometry = lcdGeometry;
-                InvalidateScrollHistory();
+                _copyValid = false;
             }
 
             var swapSize = _swapchain.Size;
-            bool needsFramebufferRead = content.HasBackdrop || !Backend.Device.Capabilities.SupportsFramebufferFetch;
+            Span<PixelRect> areas = stackalloc PixelRect[MaxAreas];
+            var update = PlanCopy(content, options, new PixelRect(0, 0, swapSize.Width, swapSize.Height), areas);
+            // 提交成功之前副本的内容不确定：丢帧或异常时下一帧从头画
+            _copyValid = false;
+            // 画进副本时读目标的绘制读的是副本，交换链图像只写
+            bool needsFramebufferRead = update.Texture is null && (content.HasBackdrop || !Backend.Device.Capabilities.SupportsFramebufferFetch);
             _swapchain.PrepareForFrame(needsFramebufferRead);
-            if (!swapSize.IsEmpty && !CanUseScrollShift(content, options, new PixelRect(0, 0, swapSize.Width, swapSize.Height)))
+            if (!Backend.TryRenderSurfaceFrame(_swapchain, content, Scale, options.ClearColor, options.VisualSlots, out commands, out var stats,
+                    out bool copyReusable, lcdGeometry, update))
             {
-                InvalidateScrollHistory();
-                if (!Backend.TryRenderSurfaceFrame(_swapchain, content, Scale, options.ClearColor, options.VisualSlots, out commands, out var deferredStats, lcdGeometry: lcdGeometry))
-                {
-                    _presented = false;
-                    return;
-                }
-                commands!.Present(_swapchain);
-                Submit(commands, deferredStats);
-                _presented = true;
-                return;
-            }
-
-            var texture = _swapchain.AcquireNextTexture();
-            if (texture is null)
-            {
-                // 取不到可绘制纹理（窗口不可见或超时）：丢帧，由调用方在下一次机会重画
-                InvalidateScrollHistory();
                 _presented = false;
                 return;
             }
-            commands = Backend.Device.BeginCommands();
-            var stats = DrawFrame(commands, content, texture, options, surface: true, lcdGeometry: lcdGeometry);
-            commands.Present(_swapchain);
+            commands!.Present(_swapchain);
             Submit(commands, stats);
             _presented = true;
+            if (copyReusable)
+            {
+                _copyValid = true;
+                _copyIdle = 0;
+                if (update.Areas.IsEmpty) _copyFullFrame = Backend.FrameNumber;
+            }
+            else
+            {
+                if (update.Texture is not null) _copyRetry = CopyRetryFrames;
+                if (_copy is not null && ++_copyIdle > CopyIdleFrames) ReleaseCopy();
+            }
         }
         catch
         {
             failed = true;
-            InvalidateScrollHistory();
+            _copyValid = false;
             throw;
         }
         finally
@@ -379,7 +446,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
     internal override void RenderScene(SceneFrame frame, in RenderOptions options)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(GpuSurfaceRenderTarget));
-        InvalidateScrollHistory();
+        _copyValid = false;
         _lastFrame = frame;
         _lastClear = options.ClearColor;
         bool failed = false;
@@ -390,7 +457,6 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
             var texture = _swapchain.AcquireNextTexture();
             if (texture is null)
             {
-                InvalidateScrollHistory();
                 _presented = false;
                 return;
             }
@@ -403,7 +469,6 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         catch
         {
             failed = true;
-            InvalidateScrollHistory();
             throw;
         }
         finally
@@ -422,6 +487,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         var size = _swapchain.Size;
         if (_lastFrame.Value is null || size.IsEmpty) return;
         using var offscreen = (GpuOffscreenRenderTarget)Backend.CreateOffscreenTarget(size, _scale);
+        offscreen.LcdPixelGeometry = _lastLcdGeometry;
         switch (_lastFrame)
         {
             case SceneFrame scene:
@@ -439,8 +505,8 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         if (_disposed) return;
         _disposed = true;
         _pendingResize = null;
-        InvalidateScrollHistory(release: false);
+        Backend.SurfaceCopiesReleased -= ReleaseCopy;
         _swapchain.Dispose();
-        InvalidateScrollHistory(release: true);
+        ReleaseCopy();
     }
 }

@@ -27,7 +27,7 @@ public enum ChartKind
 public enum ChartTooltipIndicator { Dot, Line, Dashed }
 
 /// <summary>One named data series. <see cref="Values"/> align with the chart's labels.</summary>
-public sealed record ChartSeries(string Name, IReadOnlyList<double> Values, string? Color = null);
+public sealed record ChartDataSeries(string Name, IReadOnlyList<double> Values, string? Color = null);
 
 /// <summary>One series or slice entry in a <see cref="ChartTooltipPayload"/>.</summary>
 public sealed record ChartTooltipItem(string Name, string Label, double Value, string FormattedValue, string Color);
@@ -88,7 +88,7 @@ public sealed partial class Chart : Component
     /// <summary>Category labels. Missing entries are numbered automatically.</summary>
     public IReadOnlyList<string> Labels { get; set; } = Array.Empty<string>();
 
-    public IReadOnlyList<ChartSeries> Series { get; set; } = Array.Empty<ChartSeries>();
+    public IReadOnlyList<ChartDataSeries> Series { get; set; } = Array.Empty<ChartDataSeries>();
 
     /// <summary>Optional per-series (or per-category, for pie) label and color overrides.</summary>
     public IReadOnlyDictionary<string, ChartConfig>? Config { get; set; }
@@ -149,7 +149,7 @@ public sealed partial class Chart : Component
         var config = Config;
         if (config is null && TryUse<ChartConfigContext>(out var provided)) config = provided.Config;
 
-        var allSeries = Series ?? Array.Empty<ChartSeries>();
+        var allSeries = Series ?? Array.Empty<ChartDataSeries>();
         float height = ChartParts.SafeHeight(Height);
         var labels = ChartParts.NormalizeLabels(Labels, allSeries, Kind);
         var entries = ChartParts.LegendEntries(Kind, allSeries, labels, config);
@@ -158,7 +158,7 @@ public sealed partial class Chart : Component
         _ = _hiddenVersion.Value;
 
         bool isRadial = Kind is ChartKind.Pie or ChartKind.Donut;
-        IReadOnlyList<ChartSeries> activeSeries = FilterVisibleSeries(allSeries, labels, config, isRadial);
+        IReadOnlyList<ChartDataSeries> activeSeries = FilterVisibleSeries(allSeries, labels, config, isRadial);
 
         var svgWrap = new Div { Class = SvgWrapClass };
         svgWrap.Attributes["data-slot"] = "chart-svg";
@@ -252,7 +252,7 @@ public sealed partial class Chart : Component
         _hiddenVersion.Value = _hiddenVersion.Peek() + 1;
     }
 
-    IReadOnlyList<ChartSeries> FilterVisibleSeries(IReadOnlyList<ChartSeries> allSeries, IReadOnlyList<string> labels,
+    IReadOnlyList<ChartDataSeries> FilterVisibleSeries(IReadOnlyList<ChartDataSeries> allSeries, IReadOnlyList<string> labels,
         IReadOnlyDictionary<string, ChartConfig>? config, bool isRadial)
     {
         if (_hiddenKeys.Count == 0) return allSeries;
@@ -265,21 +265,21 @@ public sealed partial class Chart : Component
                 string key = i < labels.Count ? labels[i] : (i + 1).ToString(CultureInfo.InvariantCulture);
                 filtered[i] = _hiddenKeys.Contains(key) ? 0d : vals[i];
             }
-            return [new ChartSeries(allSeries[0].Name, filtered, allSeries[0].Color)];
+            return [new ChartDataSeries(allSeries[0].Name, filtered, allSeries[0].Color)];
         }
 
-        var visible = new List<ChartSeries>(allSeries.Count);
+        var visible = new List<ChartDataSeries>(allSeries.Count);
         for (int i = 0; i < allSeries.Count; i++)
         {
             var s = allSeries[i];
             if (_hiddenKeys.Contains(s.Name)) continue;
             // Pin resolved color so hiding an earlier series does not shift later series' palette colors.
-            visible.Add(new ChartSeries(s.Name, s.Values, ChartParts.SeriesColor(s, i, config)));
+            visible.Add(new ChartDataSeries(s.Name, s.Values, ChartParts.SeriesColor(s, i, config)));
         }
         return visible;
     }
 
-    List<UISvg> GetOrBuildLayers(ChartKind kind, IReadOnlyList<ChartSeries> series, IReadOnlyList<string> labels,
+    List<UISvg> GetOrBuildLayers(ChartKind kind, IReadOnlyList<ChartDataSeries> series, IReadOnlyList<string> labels,
         IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, bool stacked, bool curved, double innerRadiusRatio,
         float height, string? preserveAspectRatio)
     {
@@ -299,7 +299,7 @@ public sealed partial class Chart : Component
         return built;
     }
 
-    bool MatchesLayerCache(ChartKind kind, IReadOnlyList<ChartSeries> series, IReadOnlyList<string> labels,
+    bool MatchesLayerCache(ChartKind kind, IReadOnlyList<ChartDataSeries> series, IReadOnlyList<string> labels,
         IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, bool stacked, bool curved, double innerRadiusRatio,
         float height, string? preserveAspectRatio)
     {
@@ -338,7 +338,7 @@ public sealed partial class Chart : Component
         return true;
     }
 
-    void StoreLayerCache(List<(SvgDocument Doc, string Color)> specs, ChartKind kind, IReadOnlyList<ChartSeries> series,
+    void StoreLayerCache(List<(SvgDocument Doc, string Color)> specs, ChartKind kind, IReadOnlyList<ChartDataSeries> series,
         IReadOnlyList<string> labels, IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, bool stacked,
         bool curved, double innerRadiusRatio, float height, string? preserveAspectRatio)
     {
@@ -394,7 +394,7 @@ public sealed partial class Chart : Component
         plot.OnPointerLeave = e => SetHovered(null);
     }
 
-    void AddActiveDots(Div plot, IReadOnlyList<ChartSeries> series, int activeIndex, int labelCount, float height,
+    void AddActiveDots(Div plot, IReadOnlyList<ChartDataSeries> series, int activeIndex, int labelCount, float height,
         double xPct, IReadOnlyDictionary<string, ChartConfig>? config)
     {
         if (series.Count == 0 || labelCount == 0) return;
@@ -553,7 +553,7 @@ public sealed partial class Chart : Component
         return tooltip;
     }
 
-    Div BuildTooltip(int index, IReadOnlyList<string> labels, IReadOnlyList<ChartSeries> series,
+    Div BuildTooltip(int index, IReadOnlyList<string> labels, IReadOnlyList<ChartDataSeries> series,
         IReadOnlyDictionary<string, ChartConfig>? config)
     {
         int count = Math.Max(1, labels.Count);
@@ -806,7 +806,7 @@ internal static class ChartParts
         return value.ToString("0.###", CultureInfo.InvariantCulture);
     }
 
-    internal static IReadOnlyList<string> NormalizeLabels(IReadOnlyList<string>? labels, IReadOnlyList<ChartSeries> series,
+    internal static IReadOnlyList<string> NormalizeLabels(IReadOnlyList<string>? labels, IReadOnlyList<ChartDataSeries> series,
         ChartKind kind)
     {
         int dataCount = 0;
@@ -831,7 +831,7 @@ internal static class ChartParts
         return result;
     }
 
-    internal static string SeriesColor(ChartSeries series, int index, IReadOnlyDictionary<string, ChartConfig>? config)
+    internal static string SeriesColor(ChartDataSeries series, int index, IReadOnlyDictionary<string, ChartConfig>? config)
     {
         if (!string.IsNullOrEmpty(series.Color)) return series.Color!;
         if (config is not null && config.TryGetValue(series.Name, out var entry) && !string.IsNullOrEmpty(entry.Color))
@@ -846,7 +846,7 @@ internal static class ChartParts
         return Palette[index % Palette.Length];
     }
 
-    internal static List<LegendEntry> LegendEntries(ChartKind kind, IReadOnlyList<ChartSeries> series,
+    internal static List<LegendEntry> LegendEntries(ChartKind kind, IReadOnlyList<ChartDataSeries> series,
         IReadOnlyList<string> labels, IReadOnlyDictionary<string, ChartConfig>? config)
     {
         var entries = new List<LegendEntry>();
@@ -910,7 +910,7 @@ internal static class ChartParts
         return swatch;
     }
 
-    internal static List<(SvgDocument Doc, string Color)> BuildLayerSpecs(ChartKind kind, IReadOnlyList<ChartSeries> series,
+    internal static List<(SvgDocument Doc, string Color)> BuildLayerSpecs(ChartKind kind, IReadOnlyList<ChartDataSeries> series,
         IReadOnlyList<string> labels, IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, bool stacked,
         bool curved, double innerRadiusRatio, float height, string? preserveAspectRatio)
     {
@@ -986,7 +986,7 @@ internal static class ChartParts
         return Root(sb.ToString(), height, preserveAspectRatio);
     }
 
-    internal static void Domain(IReadOnlyList<ChartSeries> series, ChartKind kind, bool stacked, out double min, out double max)
+    internal static void Domain(IReadOnlyList<ChartDataSeries> series, ChartKind kind, bool stacked, out double min, out double max)
     {
         min = double.PositiveInfinity;
         max = double.NegativeInfinity;
@@ -1079,7 +1079,7 @@ internal static class ChartParts
         return sb.ToString();
     }
 
-    static string LineMarkup(ChartSeries series, int count, double min, double max, float height, bool curved,
+    static string LineMarkup(ChartDataSeries series, int count, double min, double max, float height, bool curved,
         string? preserveAspectRatio)
     {
         var values = series.Values;
@@ -1107,7 +1107,7 @@ internal static class ChartParts
         return Root(sb.ToString(), height, preserveAspectRatio);
     }
 
-    static string StackedBarMarkup(ChartSeries series, double[] baseline, int count, double min, double max,
+    static string StackedBarMarkup(ChartDataSeries series, double[] baseline, int count, double min, double max,
         float height, string? preserveAspectRatio)
     {
         var values = series.Values;
@@ -1134,7 +1134,7 @@ internal static class ChartParts
         return Root(sb.ToString(), height, preserveAspectRatio);
     }
 
-    static string BarMarkup(ChartSeries series, int seriesCount, int seriesIndex, int count, double min, double max,
+    static string BarMarkup(ChartDataSeries series, int seriesCount, int seriesIndex, int count, double min, double max,
         float height, string? preserveAspectRatio)
     {
         var values = series.Values;
@@ -1161,7 +1161,7 @@ internal static class ChartParts
         return Root(sb.ToString(), height, preserveAspectRatio);
     }
 
-    static string StackedAreaMarkup(ChartSeries series, double[] baseline, int count, double min, double max,
+    static string StackedAreaMarkup(ChartDataSeries series, double[] baseline, int count, double min, double max,
         float height, bool curved, string? preserveAspectRatio)
     {
         var values = series.Values;
@@ -1213,7 +1213,7 @@ internal static class ChartParts
         return Root(sb.ToString(), height, preserveAspectRatio);
     }
 
-    static string AreaMarkup(ChartSeries series, int count, double min, double max, float height, bool curved,
+    static string AreaMarkup(ChartDataSeries series, int count, double min, double max, float height, bool curved,
         string? preserveAspectRatio)
     {
         var values = series.Values;
@@ -1248,7 +1248,7 @@ internal static class ChartParts
     }
 
     /// <summary>Values used by a pie/donut (the first series only, matching Recharts' pie data shape).</summary>
-    internal static IReadOnlyList<double> PieValues(IReadOnlyList<ChartSeries> series)
+    internal static IReadOnlyList<double> PieValues(IReadOnlyList<ChartDataSeries> series)
     {
         if (series.Count == 0 || series[0].Values is not { } first) return Array.Empty<double>();
         var values = new double[first.Count];
@@ -1419,7 +1419,7 @@ internal static class ChartParts
         return (geometry.Cx, geometry.Cy);
     }
 
-    static void BuildPieSpecs(IReadOnlyList<ChartSeries> series, IReadOnlyList<string> labels,
+    static void BuildPieSpecs(IReadOnlyList<ChartDataSeries> series, IReadOnlyList<string> labels,
         IReadOnlyDictionary<string, ChartConfig>? config, float height, string? preserveAspectRatio,
         List<(SvgDocument Doc, string Color)> layers, double innerRatio = 0)
     {
@@ -1488,7 +1488,7 @@ internal static class ChartParts
         }
     }
 
-    static void BuildRadarSpecs(IReadOnlyList<ChartSeries> series, IReadOnlyList<string> labels,
+    static void BuildRadarSpecs(IReadOnlyList<ChartDataSeries> series, IReadOnlyList<string> labels,
         IReadOnlyDictionary<string, ChartConfig>? config, bool showGrid, float height, string? preserveAspectRatio,
         List<(SvgDocument Doc, string Color)> layers)
     {

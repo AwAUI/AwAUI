@@ -298,7 +298,7 @@ internal sealed class GlyphRasterizer
 
         var rect = PixelRect.RoundOut(Rect.FromLTRB(l, t, r, b));
         if (rect.IsEmpty) return new GlyphMask(key, null, 0, 0, 0, 0);
-        if ((key.Style & GlyphStyle.Lcd) != 0) return RasterizeLcd(key, path, rect);
+        if ((key.Style & GlyphStyle.Lcd) != 0) return RasterizeLcd(key, path, rect, boldWidth);
         int n = rect.Width * rect.Height;
         if (_coverage.Length < n) _coverage = new float[Math.Max(n, _coverage.Length * 2)];
         Array.Clear(_coverage, 0, n);
@@ -351,7 +351,7 @@ internal sealed class GlyphRasterizer
 
     // 横向每设备像素取三份覆盖率；对相邻子像素用对称五抽头滤波压低彩边。
     // 写入范围和 A8 相同，避免字形在局部重绘时越过现有的损伤边界。
-    GlyphMask RasterizeLcd(in GlyphKey key, VectorPath path, PixelRect rect)
+    GlyphMask RasterizeLcd(in GlyphKey key, VectorPath path, PixelRect rect, float boldWidth)
     {
         const int radius = 2;
         int width = rect.Width * 3, stride = width + radius * 2;
@@ -362,6 +362,18 @@ internal sealed class GlyphRasterizer
         _poly.Clear();
         Flattener.FlattenToPolygons(path, Matrix3x2.CreateScale(3f, 1f), Flattener.DefaultTolerance, _poly);
         _rasterizer.Fill(_poly, FillRule.NonZero, true, samples, _maskSink.Reset(_coverage, samples));
+        if (boldWidth > 0f)
+        {
+            // 合成加粗与 A8 路径相同（平移副本取 max），横向平移量同样放大三倍；取 max 在滤波之前，子像素边缘不会叠加。
+            _scratch.Clear();
+            _scratch.AppendFrom(_poly);
+            foreach (var o in BoldOffsets)
+            {
+                _poly.Clear();
+                _poly.AppendFrom(_scratch, new Vector2(o.X * 3f, o.Y) * boldWidth);
+                _rasterizer.Fill(_poly, FillRule.NonZero, true, samples, _maxMaskSink.Reset(_coverage, samples));
+            }
+        }
 
         var gamma = GetGammaLut(key);
         var coverage = new byte[width * rect.Height];

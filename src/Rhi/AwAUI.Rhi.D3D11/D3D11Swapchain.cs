@@ -75,6 +75,7 @@ public sealed class D3D11Swapchain : GpuSwapchain
 
     public override PixelSize Size => _size;
     public override GpuTextureFormat Format => GpuTextureFormat.Bgra8Unorm;
+    public override bool SupportsCopy => true;
 
     /// <summary>计算交换链期望的 DXGI AlphaMode（DirectComposition 合成走 PREMULTIPLIED，HWND 翻转走 IGNORE）。</summary>
     internal static int ResolveAlphaMode(bool useComposition) =>
