@@ -92,6 +92,46 @@ public sealed class GpuLcdTextTests
         Assert.Equal(255, gpuClippedRgb[3]);
     }
 
+    [MetalTheory]
+    [InlineData("bold")]
+    [InlineData("rounded")]
+    [InlineData("nested")]
+    [InlineData("path")]
+    public void Gpu_lcd_bold_and_clipped_text_match_software(string scenario)
+    {
+        var textColor = Color.FromRgb(22, 64, 158);
+        var list = Record(dc =>
+        {
+            var run = s_run;
+            switch (scenario)
+            {
+                case "bold": run = TextScenes.Run("Hamburg 0123", 13, GlyphRunFlags.SyntheticBold); break;
+                case "rounded": dc.ClipRoundRect(new RoundRect(new Rect(7, 12, 80, 15), 7)); break;
+                case "nested":
+                    dc.ClipRoundRect(new RoundRect(new Rect(7, 12, 90, 15), 7));
+                    dc.ClipRoundRect(new RoundRect(new Rect(12, 10, 72, 16), 7));
+                    break;
+                default:
+                    var path = new PathBuilder();
+                    path.MoveTo(new Point(8, 26));
+                    path.LineTo(new Point(40, 8));
+                    path.LineTo(new Point(96, 27));
+                    path.Close();
+                    dc.ClipPath(path.ToPath());
+                    break;
+            }
+            dc.DrawGlyphRun(run, s_origin, textColor);
+        });
+        foreach (var geometry in new[] { LcdPixelGeometry.Rgb, LcdPixelGeometry.Bgr })
+        {
+            var gray = RenderGpu(list, LcdPixelGeometry.Unknown, Color.White);
+            var gpu = RenderGpu(list, geometry, Color.White);
+            Assert.NotEqual(gray, gpu);
+            // 解析圆角用 SDF，软件用面积覆盖率，圆角边缘像素允许有差异；蒙版裁剪两边数据相同。
+            AssertWithinTolerance(RenderSoftware(list, geometry, Color.White), gpu, maxChannelDiff: scenario == "rounded" ? 24 : 2);
+        }
+    }
+
     [MetalFact]
     public void Gpu_lcd_transparent_clear_and_opacity_layer_fall_back_to_grayscale()
     {
