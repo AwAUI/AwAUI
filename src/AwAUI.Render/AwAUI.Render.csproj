@@ -21,6 +21,7 @@
   </ItemGroup>
   <ItemGroup>
     <!-- GPU 后端的平台无关单元测试（图集、合批、帧录制）与 Metal 一致性测试在同一个测试项目里 -->
+    <InternalsVisibleTo Include="AwAUI.Rhi.Gles.Tests" />
     <InternalsVisibleTo Include="AwAUI.Rhi.Metal.Tests" />
   </ItemGroup>
 </Project>

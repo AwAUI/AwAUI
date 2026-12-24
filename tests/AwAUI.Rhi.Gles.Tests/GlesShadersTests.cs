@@ -265,6 +265,20 @@ public class GlesShadersTests
     }
 
     [Fact]
+    public void Fragment_shaders_never_read_the_window_space_y()
+    {
+        // Mesa 在切换 FBO / 窗口帧缓冲后，gl_FragCoord.y 仍按上一个目标翻转（#193、#226、#227）
+        foreach (GpuPipelineKind kind in GlesShaders.PipelineKinds)
+        {
+            Assert.True(GlesShaders.TryGet(kind, out var vertex, out var fragment));
+            string varying = kind == GpuPipelineKind.PerspectiveQuad ? "float vLogicalYw;" : "float vLogicalY;";
+            Assert.Contains("out " + varying, vertex);
+            Assert.Contains("in " + varying, fragment);
+            Assert.DoesNotMatch(@"gl_FragCoord(?!\.[xw]\b)", System.Text.RegularExpressions.Regex.Replace(fragment, "//.*", ""));
+        }
+    }
+
+    [Fact]
     public void Shaders_do_not_use_metal_only_syntax()
     {
         Assert.True(GlesShaders.TryGet(GpuPipelineKind.Quad, out var vertex, out var fragment));

@@ -29,7 +29,7 @@ internal readonly struct GlBlitRect
 /// 因此：
 /// </para>
 /// <list type="bullet">
-/// <item>片元着色器里 <c>p = gl_FragCoord.xy + target.xy</c>（gl_FragCoord.y 从 FBO 底部起算，正好与逻辑 y 同向）。</item>
+/// <item>片元着色器里的 y 由顶点着色器插值传入，不读 <c>gl_FragCoord.y</c>（原因见 <see cref="GlesShaders"/>），因此离屏与直出共用同一公式。</item>
 /// <item><c>glScissor</c> 直接使用逻辑矩形（FBO 坐标与逻辑行号一致），<b>不需要</b> y 翻转。</item>
 /// <item><c>glReadPixels</c> 从逻辑 y 开始向上读，返回的行序就是逻辑上的从上到下，<b>不需要</b>翻行。</item>
 /// <item>只有上屏（把交换链纹理画进窗口的默认帧缓冲）需要翻转：默认帧缓冲第 0 行是窗口底部，
@@ -81,9 +81,6 @@ internal static class GlesCoordinates
         if (firstInstance < 0) throw new ArgumentOutOfRangeException(nameof(firstInstance));
         return checked(rangeOffset + firstInstance * stride);
     }
-
-    /// <summary>片元着色器里逻辑设备像素中心 y：<c>gl_FragCoord.y + target.xy.y</c>（见类型注释）。</summary>
-    public static float LogicalPixelY(float fragmentCoordY, float targetY) => fragmentCoordY + targetY;
 
     /// <summary>设置 <c>glViewport</c> / 视口尺寸：整个附件，原点 (0, 0)。</summary>
     public static PixelRect Viewport(PixelSize target) => new(0, 0, target.Width, target.Height);
