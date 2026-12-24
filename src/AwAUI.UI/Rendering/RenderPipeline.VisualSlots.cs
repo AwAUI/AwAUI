@@ -391,6 +391,11 @@ public sealed partial class RenderPipeline
         _visualSlots.TouchVersion();
         _frameVersion++;
 
+        if (trackDamage && _backdrops.Count != 0)
+        {
+            RemapBackdrops();
+            ExpandBackdropDamage();
+        }
         if (_damageAll || !trackDamage)
         {
             _lastDamage = null;

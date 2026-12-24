@@ -126,6 +126,47 @@ public class VisualSlotLayerBoundsTests
         }
     }
 
+    /// <summary>背景滤镜读取下面已画好的像素：纯合成帧的损伤触及读取范围时也要整片重画，磨砂元素随槽移动后按新位置算。</summary>
+    [Theory]
+    [InlineData("icon")]
+    [InlineData("panel")]
+    [InlineData("panel then icon")]
+    public void Backdrop_filter_is_redrawn_whole_on_composite_only_frames(string moving)
+    {
+        const string Css = """
+            div { display: block; position: absolute }
+            #host { width: 200px; height: 160px; background-image: linear-gradient(90deg, #dc2626, #facc15 30%, #2563eb 60%, #16a34a) }
+            #slide { left: 20px; top: 60px; width: 130px; height: 60px }
+            #panel { inset: 0; backdrop-filter: blur(6px); background-color: #ffffff40 }
+            #icon { left: 40px; top: 70px; width: 24px; height: 24px; background-color: #111827 }
+            """;
+        var h = new PipelineHarness(new Div { Id = "host", Children = { new Div { Id = "slide", Children = { new Div { Id = "panel" } } }, new Div { Id = "icon" } } },
+            Css, 200, 160, defaultSheet: false);
+        h.Pipeline.BuildLayerTree = false;
+        h.Frame();
+        h.El("slide").SetVisualOverride(new VisualProps { TranslateX = 1 });
+        h.El("icon").SetVisualOverride(new VisualProps { TranslateX = 1 });
+        h.Frame();
+        using var target = new IncrementalTarget(h);
+
+        long before = h.Pipeline.PureCompositeFrameCount;
+        int frames = 0;
+        if (moving.Contains("panel"))
+            foreach (int y in (int[])[-8, -25, -45]) Step("slide", 10, y);
+        if (moving.Contains("icon"))
+            foreach (int x in (int[])[6, 14, 60, 90]) Step("icon", x, -x / 2);
+        Assert.Equal(before + frames, h.Pipeline.PureCompositeFrameCount);
+
+        void Step(string id, int x, int y)
+        {
+            h.El(id).SetVisualOverride(new VisualProps { TranslateX = x, TranslateY = y });
+            h.Frame();
+            frames++;
+            using var full = h.Render();
+            AssertSame(full, target.Update(), $"{id} at {x},{y}");
+        }
+    }
+
     [Fact]
     public void Slot_leaving_a_parent_that_finished_fading_in_stays_on_composite_only_frames()
     {

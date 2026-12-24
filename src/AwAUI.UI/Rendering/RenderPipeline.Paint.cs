@@ -3402,7 +3402,7 @@ public sealed partial class RenderPipeline
         {
             // 自定义 DrawingSurface 内部调用了 DrawBackdrop：登记背板脏区，确保背景动画能触发重采样
             var read = rect.Offset(b.Border.X, b.Border.Y).Inflate(72f);
-            _backdrops.Add(MapDamageToRoot(b.Element, read));
+            AddBackdrop(b.Element, read);
         }
     }
 
