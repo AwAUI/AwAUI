@@ -16,7 +16,6 @@
     <DebugType Condition="'$(DebugType)' == ''">None</DebugType>
     <DebugSymbols Condition="'$(DebugSymbols)' == ''">false</DebugSymbols>
     <InvariantGlobalization Condition="'$(InvariantGlobalization)' == ''">true</InvariantGlobalization>
-    <InvariantTimezone Condition="'$(InvariantTimezone)' == ''">true</InvariantTimezone>
     <OptimizationPreference Condition="'$(OptimizationPreference)' == ''">Speed</OptimizationPreference>
     <StackTraceSupport Condition="'$(StackTraceSupport)' == ''">false</StackTraceSupport>
     <UseSystemResourceKeys Condition="'$(UseSystemResourceKeys)' == ''">true</UseSystemResourceKeys>
