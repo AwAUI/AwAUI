@@ -11,9 +11,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, windows-latest, macos-latest ]
-    # macOS 用自有 runner。它在维护者的个人账号下运行，因此外部 fork 的 PR 仍用 GitHub 托管的机器，不在上面执行外部代码。
-    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64"]') || matrix.os }}
+        include:
+          - os: ubuntu-latest
+            runs-on: ubuntu-latest
+          - os: windows-latest
+            runs-on: windows-latest
+          - os: macos-arm64
+            runs-on: [self-hosted, macOS, ARM64]
+    # 自有 macOS runner 在维护者的个人账号下运行：外部 fork 的 PR 改用 GitHub 托管的机器，不在上面执行外部代码。
+    runs-on: ${{ matrix.os == 'macos-arm64' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'macos-latest' || matrix.runs-on }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -179,8 +185,8 @@ jobs:
 
   aot-smoke:
     name: NativeAOT smoke (macOS)
-    # 与 test 作业相同：自有 runner，外部 fork 的 PR 除外
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64"]') || 'macos-latest' }}
+    # 外部 fork 的 PR 用托管机器，原因见 test 作业
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
