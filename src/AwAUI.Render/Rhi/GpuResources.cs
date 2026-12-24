@@ -166,7 +166,7 @@ public readonly struct GpuBufferRange
 
 /// <summary>
 /// 交换链：窗口表面的一组可轮换的图像。每帧 <see cref="AcquireNextTexture"/> → 渲染 → <see cref="GpuCommandList.Present"/> → 提交。
-/// 取得的纹理只在本帧有效，内容在取得时未定义（每帧都要完整重画）。
+/// 取得的纹理只在本帧有效，内容在取得时未定义（每帧都要写满整个目标：直接重画，或只重画保留的窗口副本再整张复制过来）。
 /// </summary>
 public abstract class GpuSwapchain : GpuResource
 {
@@ -185,4 +185,10 @@ public abstract class GpuSwapchain : GpuResource
     /// 以启用 Apple TBDR 无损帧缓冲压缩与片上 Tile 内存优化。
     /// </summary>
     public virtual void PrepareForFrame(bool needsFramebufferRead) { }
+
+    /// <summary>
+    /// 取得的图像能否作为 <see cref="GpuCommandList.CopyTexture"/> 的源与目标。不能时（例如 <c>framebufferOnly</c> 的 Metal
+    /// 可绘制纹理）整块搬入画面要经过一个渲染通道。
+    /// </summary>
+    public virtual bool SupportsCopy => false;
 }

@@ -115,6 +115,7 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     const uint FlagMarkerStale = 1u << 7;
     const uint FlagCompositeQueued = 1u << 20;
     const uint FlagDeferredChildMaps = 1u << 21;
+    const uint FlagHiddenSettled = 1u << 22;
 
     /// <summary>本元素是否已排入 <see cref="UIRoot"/> 的纯合成脏队列（O(1) 去重）。</summary>
     public bool CompositeQueued
@@ -284,7 +285,17 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     public float ContentX, ContentY, ContentWidth, ContentHeight;
 
     /// <summary>本帧是否生成了盒（祖先与自身都不是 display:none）。</summary>
-    public bool HasBox { get => (_flags & FlagHasBox) != 0; set => _flags = value ? _flags | FlagHasBox : _flags & ~FlagHasBox; }
+    public bool HasBox
+    {
+        get => (_flags & FlagHasBox) != 0;
+        set => _flags = value ? (_flags | FlagHasBox) & ~FlagHiddenSettled : _flags & ~FlagHasBox;
+    }
+
+    /// <summary>
+    /// display:none 的根：它的整棵子树已经收起（没有盒、几何清零、缓存作废），之后也没有插入过带着旧盒的子树。
+    /// 几何遍历据此不再每次重走保活的隐藏子树。重新得到盒，或有子树插入其中时清除。
+    /// </summary>
+    public bool HiddenSettled { get => (_flags & FlagHiddenSettled) != 0; set => _flags = value ? _flags | FlagHiddenSettled : _flags & ~FlagHiddenSettled; }
 
     /// <summary><see cref="MonotonicChildAxis"/> 的取值：0 无，1 纵向单调，2 横向单调。</summary>
     internal const byte MonotonicNone = 0, MonotonicVertical = 1, MonotonicHorizontal = 2;

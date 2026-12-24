@@ -60,9 +60,9 @@ internal sealed class ImageTextures : IDisposable
 
     public int MaxTextureSize => _device.Capabilities.MaxTextureSize;
 
-    public void BeginFrame(long frame)
+    public void BeginFrame(long frame, long retainSince = long.MaxValue)
     {
-        _cache.BeginFrame(frame);
+        _cache.BeginFrame(frame, retainSince);
         _uploadedThisFrame = 0;
     }
 

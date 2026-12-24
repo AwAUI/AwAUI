@@ -388,7 +388,6 @@ public sealed partial class RenderPipeline
         _damageAll = false;
         _damage = Rect.Empty;
         _damageRects.Clear();
-        _damageRectsCollapsed = false;
 
         LastFramePureComposite = true;
         PureCompositeFrameCount++;

@@ -527,6 +527,12 @@ public sealed partial class RenderPipeline : FramePipeline
         root.ProcessDirtyVisualBindings();
         var dirty = root.RootElement.DirtyFlags | root.RootElement.DescendantDirtyFlags;
         bool repaint = geometryChanged || _forceRepaint || _scrollRepaint || dirty != ElementDirtyFlags.None;
+        // 只有 display:none 之内有变化（保活的隐藏页签里还在转的状态指示器）：画面、墨迹与命中测试都不变，不重录也不出新帧
+        if (repaint && !geometryChanged && !_forceRepaint && !_scrollRepaint && OnlyHiddenChanges(root.RootElement))
+        {
+            repaint = false;
+            ApplyCompositeChanges();
+        }
         // 纯滚动帧：只有滚动偏移变化，没有样式 / 布局 / 绘制变化，滚动条外观也没变。绘制之后若能证明安全，
         // PaintPass 会把损伤缩小到新露出的条带并提供帧缓冲位块搬移（design/18）。
         _allowScrollShift = ScrollShiftOptimization && !SuppressScrollShift && !geometryChanged && !_forceRepaint && !_scrollInkFull
@@ -784,6 +790,7 @@ public sealed partial class RenderPipeline : FramePipeline
                     {
                         changed = true;
                         box.Style = next;
+                        if (next.Display != CssDisplay.None) box.HiddenSettled = false;
                         if (next.Position == CssPosition.Sticky) _stickyElements.Add(e);
                         else if (old?.Position == CssPosition.Sticky) _stickyElements.Remove(e);
                         ComputedStyleChanged?.Invoke(e);
@@ -1184,6 +1191,7 @@ public sealed partial class RenderPipeline : FramePipeline
             _p.ForgetVariableChildren(parent);
             _p.ForgetVariableChildren(parent.Parent);
             _p.OnCounterStructureChanged(child, inserted: true);
+            UnsettleHidden(parent);
             // 新子树还没有样式：是否影响层叠结构由样式阶段对每个新元素判断（AffectsLayering(null, 新样式)）
             Structure(parent);
             if (Inv.Has.UsesHas) Inv.InvalidateHas(child, inclusive: false);

@@ -871,6 +871,9 @@ public sealed partial class RenderPipeline
     /// <summary>最近一次完整几何遍历访问的元素数。跳过了干净子树时它远小于元素总数；用于性能回归测试。</summary>
     internal int LastGeometryWalkCount { get; private set; }
 
+    /// <summary>最近一次完整几何遍历中为收起 display:none 子树访问的元素数（已收起的子树不再重走）；用于性能回归测试。</summary>
+    internal int LastHideWalkCount { get; private set; }
+
     /// <summary>布局失败（栈深度）时对齐结果与绝对几何可能不同步：下一次遍历退回全量。</summary>
     bool _geometryStale;
 
@@ -892,6 +895,7 @@ public sealed partial class RenderPipeline
         _walkAllGeometry = _geometryStale || ForceFullGeometryWalk;
         _geometryStale = false;
         LastGeometryWalkCount = 0;
+        LastHideWalkCount = 0;
         var stack = _geometryStack;
         stack.Clear();
         stack.Push(new GeomWork(rootEl, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
@@ -1157,20 +1161,29 @@ public sealed partial class RenderPipeline
         return new PaintGeometry(abs.Width, abs.Height, cx, cy, content.Width, content.Height, cr, cb, input ? content.Y : 0);
     }
 
+    /// <summary>
+    /// 收起 display:none 的子树：旧墨迹计入损伤，盒、几何与墨迹清零，录制缓存作废（重新显示时整棵重录，隐藏期间的绘制失效因此不必再记）。
+    /// 收起之后的子树每次几何遍历仍会到达这里（<see cref="NeedsGeometry"/>），由 <see cref="RenderBox.HiddenSettled"/> 立即返回：
+    /// 保活的页签、折叠的面板可以有成千上万个元素。
+    /// </summary>
     void HideSubtree(Element e)
     {
+        if (e.Render is { HiddenSettled: true, HasBox: false } && !_walkAllGeometry) return;
         var stack = _hideStack;
         stack.Clear();
         stack.Push(e);
         while (stack.Count > 0)
         {
             var x = stack.Pop();
+            LastHideWalkCount++;
             if (x.Render is { } b)
             {
                 if (b.HasBox) DamageBox(b);
                 b.HasBox = false;
                 b.MonotonicChildAxis = RenderBox.MonotonicNone;
                 b.Geometry = default;
+                b.Ink = b.ContentInkLocal = default;
+                b.DirtySerial = _paintSerial;
             }
             x.BoundingRect = default;
             var ch = x.Children;
@@ -1183,6 +1196,14 @@ public sealed partial class RenderPipeline
             if (after is not null) stack.Push(after);
             if (GetMarker(x) is { } marker) stack.Push(marker);
         }
+        if (e.Render is { } top) top.HiddenSettled = true;
+    }
+
+    /// <summary>有子树插入到 <paramref name="parent"/> 之下：它可能带着在别处显示时的盒，所在的已收起子树要重新收起。</summary>
+    static void UnsettleHidden(Element parent)
+    {
+        for (Element? x = parent; x is not null; x = x.Parent)
+            if (x.Render is { HiddenSettled: true } b) b.HiddenSettled = false;
     }
 
     void SetInlineBounds(Element paragraph, Rect rect)

@@ -253,12 +253,13 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     /// <summary>
     /// 是否只光栅化相对上一帧变化的区域（<see cref="RenderPipeline.LastDamage"/> → <see cref="RenderOptions.Damage"/>）。
-    /// 默认对软件后端和支持滚动复用的 GPU 后端开启。默认值每帧按后端当前的
+    /// 默认对软件后端，以及能跨帧保留窗口画面的 GPU 后端开启。默认值每帧按后端当前的
     /// <see cref="RenderBackend.Capabilities"/> 判断，GPU 后端运行中回退到软件后随之开启；显式赋值后固定为该值。
     /// </summary>
     public bool PartialRaster
     {
-        get => _partialRaster ?? (_backend.Capabilities & (BackendCapabilities.Gpu | BackendCapabilities.ScrollShift)) != BackendCapabilities.Gpu;
+        get => _partialRaster ?? (_backend.Capabilities is var c && ((c & BackendCapabilities.Gpu) == 0
+            || (c & (BackendCapabilities.ScrollShift | BackendCapabilities.SurfaceDamage)) != 0));
         set => _partialRaster = value;
     }
 
@@ -865,9 +866,11 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             {
                 _suppressFrameRequest = false;
             }
-            // GPU 后端整帧重绘不消费像素搬移与脏矩形，跳过 RenderPipeline 里的滚动搬移安全遍历与损伤收集/分解
+            // 整帧重绘的后端不消费像素搬移与脏矩形，跳过 RenderPipeline 里的滚动搬移安全遍历与损伤收集/分解
             bool fullRaster = !PartialRaster;
-            Pipeline.SuppressScrollShift = fullRaster;
+            // 只会按受损区域重画、不会搬移像素的 GPU 后端：滚动帧的损伤必须是整个滚动区域，不能只有新露出的条带
+            Pipeline.SuppressScrollShift = fullRaster
+                || (_backend.Capabilities & (BackendCapabilities.Gpu | BackendCapabilities.ScrollShift)) == BackendCapabilities.Gpu;
             Pipeline.SuppressDamageTracking = fullRaster;
             _frameRequestSuppressed = false;
             ranRootFrame = true;

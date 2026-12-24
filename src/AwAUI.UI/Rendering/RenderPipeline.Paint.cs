@@ -367,14 +367,11 @@ public sealed partial class RenderPipeline
         return _effectsSeen ? MapDamageToRoot(b.Element.Parent, suffix) : suffix;
     }
 
-    /// <summary>损伤分解的最大矩形数；再多就退回单个包围盒（宿主与后端逐矩形重放的成本随矩形数线性增长）。</summary>
+    /// <summary>损伤分解的最大矩形数；再多就合并浪费最小的一对（宿主与后端逐矩形重放的成本随矩形数线性增长）。</summary>
     const int MaxDamageRects = 4;
 
     /// <summary>损伤区域的互不相连分解（逻辑像素，至多 <see cref="MaxDamageRects"/> 个）。</summary>
     readonly List<Rect> _damageRects = new(MaxDamageRects);
-
-    /// <summary>分解数量超过上限：本帧只按包围盒重画。</summary>
-    bool _damageRectsCollapsed;
 
     Rect? _lastDamage;
     Rect[]? _lastDamageRects;
@@ -389,7 +386,7 @@ public sealed partial class RenderPipeline
 
     /// <summary>
     /// 最近一次重录相对上一帧的损伤分解（逻辑像素，已与视口求交、互不重叠）：宿主应让支持多矩形的后端按这些矩形分别重画，
-    /// 而不是按 <see cref="LastDamage"/> 的包围盒重画。为 null 表示按包围盒重画（整帧、单个矩形、分解超限，
+    /// 而不是按 <see cref="LastDamage"/> 的包围盒重画。为 null 表示按包围盒重画（整帧、单个矩形，
     /// 或存在背景滤镜——背景滤镜读取目标上已有的像素，分解出的空洞会读到上一帧的内容）。只在 <see cref="LastDamage"/>
     /// 同样可用时有效。
     /// </summary>
@@ -582,7 +579,6 @@ public sealed partial class RenderPipeline
         _textTailDamage?.Clear();
         _paintedSelectionVersion = root.Selection.SelectionVersion;
         _damageRects.Clear();
-        _damageRectsCollapsed = false;
         _paintSerial++;
     }
 
@@ -864,11 +860,11 @@ public sealed partial class RenderPipeline
 
     /// <summary>
     /// 把矩形并入损伤分解：与已有矩形相交或并集浪费很小时合并（选中行 / 悬停行这类两小块损伤保持为两个矩形，
-    /// 不会膨胀成两者之间的整块包围盒），数量超过 <see cref="MaxDamageRects"/> 后退回包围盒。
+    /// 不会膨胀成两者之间的整块包围盒）。数量超过 <see cref="MaxDamageRects"/> 时合并浪费最小的一对：
+    /// 几处互不相干的小动画同时进行（侧栏、页签、时间线、输入框）时，仍只重画各自附近，而不是把整个窗口圈进包围盒。
     /// </summary>
     void AddDamageRect(Rect r)
     {
-        if (_damageRectsCollapsed) return;
         int count = _damageRects.Count;
         if (count == 0)
         {
@@ -900,9 +896,21 @@ public sealed partial class RenderPipeline
         }
         if (count >= MaxDamageRects)
         {
-            // 数量已满：分解不再划算，本帧退回包围盒
-            _damageRectsCollapsed = true;
-            _damageRects.Clear();
+            // 数量已满：新矩形并入最近的一个，或者先合并已有矩形里浪费更小的一对、给它腾出位置
+            int a = -1, b = -1;
+            for (int i = 0; i < count; i++)
+                for (int j = i + 1; j < count; j++)
+                {
+                    float waste = DamageMergeWaste(_damageRects[i], _damageRects[j]);
+                    if (waste < bestWaste) { bestWaste = waste; a = i; b = j; }
+                }
+            if (a < 0) _damageRects[best] = _damageRects[best].Union(r);
+            else
+            {
+                _damageRects[a] = _damageRects[a].Union(_damageRects[b]);
+                _damageRects[b] = r;
+            }
+            MergeIntersectingDamageRects();
             return;
         }
         _damageRects.Add(r);
@@ -933,16 +941,16 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>
-    /// 把本轮的损伤分解转换成宿主可分别重画的矩形。以下情况退回包围盒（返回 null）：分解已退化、只剩一个矩形、
+    /// 把本轮的损伤分解转换成宿主可分别重画的矩形。以下情况退回包围盒（返回 null）：只剩一个矩形、
     /// 与视口求交后不覆盖包围盒（例如背景滤镜直接扩大了 <see cref="_damage"/>），或存在背景滤镜。
     /// </summary>
     Rect[]? DecomposeDamage(Rect bbox)
     {
-        if (_damageRectsCollapsed || _damageRects.Count <= 1) return null;
+        if (_damageRects.Count <= 1) return null;
         // 背景滤镜读取目标上已有的像素：分解出的空洞没有重画，会读到上一帧的内容，只在整体重画时安全
         if (_backdrops.Count != 0) return null;
         if (bbox.Width <= 0 || bbox.Height <= 0) return null;
-        var rects = new Rect[_damageRects.Count];
+        Span<Rect> rects = stackalloc Rect[MaxDamageRects];
         int count = 0;
         var cover = Rect.Empty;
         for (int i = 0; i < _damageRects.Count; i++)
@@ -954,9 +962,16 @@ public sealed partial class RenderPipeline
         }
         // 分解必须覆盖包围盒；否则包围盒里有些像素只在 _damage 中（直接扩容的路径），按分解重画会漏掉它们
         if (count <= 1 || cover != bbox) return null;
-        if (count != rects.Length) Array.Resize(ref rects, count);
-        return rects;
+        // 两组数组轮换：上一帧的结果在本帧仍可读，逐帧动画不为分解分配
+        _damageRectToggle = !_damageRectToggle;
+        ref var buffer = ref _damageRectBuffers[count * 2 + (_damageRectToggle ? 1 : 0)];
+        buffer ??= new Rect[count];
+        rects.Slice(0, count).CopyTo(buffer);
+        return buffer;
     }
+
+    readonly Rect[]?[] _damageRectBuffers = new Rect[]?[(MaxDamageRects + 1) * 2];
+    bool _damageRectToggle;
 
     /// <summary>几何变化或自身绘制变化：旧墨迹现在计入损伤，新墨迹在本轮墨迹重算后计入。</summary>
     void DamageBox(RenderBox b, bool allowRecolor = false)
@@ -1018,6 +1033,35 @@ public sealed partial class RenderPipeline
             for (int i = 0; i < ch.Count; i++)
                 if (((ch[i].DirtyFlags | ch[i].DescendantDirtyFlags) & DirtyMasks.Repaint) != 0) stack.Push(ch[i]);
         }
+    }
+
+    /// <summary>
+    /// 本帧的脏元素是否全部位于 display:none 的子树里。只沿脏路径走，遇到第一个在画面里的脏元素就返回 false，所以普通帧几乎没有开销。
+    /// 这些元素的录制缓存在收起时已经作废（<see cref="HideSubtree"/>），隐藏期间插入的元素没有缓存：重新显示时画的是最新内容。
+    /// </summary>
+    bool OnlyHiddenChanges(Element rootEl)
+    {
+        var stack = _layoutStack;
+        stack.Clear();
+        stack.Push(rootEl);
+        while (stack.Count > 0)
+        {
+            var e = stack.Pop();
+            if (e.Render is { HasBox: false, Style.Display: CssDisplay.None }) continue;
+            if (e.DirtyFlags != ElementDirtyFlags.None)
+            {
+                stack.Clear();
+                return false;
+            }
+            var ch = e.DirtyBranches ?? e.Children;
+            for (int i = 0; i < ch.Count; i++)
+                if ((ch[i].DirtyFlags | ch[i].DescendantDirtyFlags) != ElementDirtyFlags.None) stack.Push(ch[i]);
+            // 行内格式化上下文的匿名段落不在元素子节点中，标记直接打在它们自己身上
+            if (e.Render?.Flow is { } flow)
+                foreach (var a in flow.Anonymous)
+                    if (a.DirtyFlags != ElementDirtyFlags.None) stack.Push(a);
+        }
+        return true;
     }
 
     /// <summary>行内元素的后代中各自成盒的元素：记录它们的旧墨迹（盒的墨迹已覆盖其子树，不再深入）。</summary>
