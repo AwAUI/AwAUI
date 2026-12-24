@@ -204,7 +204,6 @@ public sealed class GpuRenderBackend : RenderBackend
         if (_disposed) return;
         if (aggressive)
             _device.WaitIdle();
-        _device.TrimMemory(aggressive);
         _layerCache.Trim(_frame, aggressive);
         _pool.TrimAllIdle(includeRecent: aggressive);
         _encoder.TrimTransientTextures(includeRecent: aggressive);
@@ -220,6 +219,8 @@ public sealed class GpuRenderBackend : RenderBackend
             FrameRecorder.ClearPathWorkers();
         }
         SyncAtlasEvictions();
+        // 必须在上面的缓存释放纹理之后：设备要把这些纹理占用的内存一并归还给系统。
+        _device.TrimMemory(aggressive);
     }
 
     /// <summary>诊断：图集页数、缓存条目数等。</summary>

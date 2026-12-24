@@ -116,6 +116,7 @@ internal static class D3D11Constants
 internal static class D3D11Iids
 {
     public static readonly Guid IdxgiDevice = new Guid("54ec77fa-1377-44e6-8c32-88fd5f44c84c");
+    public static readonly Guid IdxgiDevice3 = new Guid("6007896c-3244-4afd-bf18-a6d3beda5023");
     public static readonly Guid IdxgiFactory2 = new Guid("50c83a1c-e072-4c48-87b0-3630fa36a6d0");
     public static readonly Guid IdxgiKeyedMutex = new Guid("9d8e1289-d7b3-465f-8126-250e349af85d");
     public static readonly Guid Id3D11Device1 = new Guid("a04bfb29-08ef-43d6-a49c-a9bdbdcbe686");

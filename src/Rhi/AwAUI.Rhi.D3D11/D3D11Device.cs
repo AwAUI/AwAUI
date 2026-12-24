@@ -556,6 +556,65 @@ public sealed unsafe class D3D11Device : GpuDevice
         while (_inFlight.Count > 0) Recycle(block: true);
     }
 
+    /// <summary>
+    /// 见 <see cref="GpuDevice.TrimMemory"/>。<paramref name="aggressive"/> 时还会请求驱动归还它为后续分配保留的内存
+    /// （<c>IDXGIDevice3::Trim</c>）：仅 Release 纹理时，用户态驱动会继续持有这部分内存，进程占用不会下降。
+    /// 因此应在释放纹理之后调用。
+    /// </summary>
+    public override void TrimMemory(bool aggressive = false)
+    {
+        if (_disposed || _lostNotified) return;
+        if (!aggressive)
+        {
+            Recycle(block: false);
+            return;
+        }
+
+        WaitIdle();
+        // 等待期间可能发现设备丢失，订阅方会按丢失处理。
+        if (_disposed || _lostNotified) return;
+        ReleaseIdleResources();
+
+        // 命令直接录制在立即上下文里，录制中途 ClearState 会清掉后续绘制依赖的绑定。
+        if (RecordingCommandLists > 0) return;
+        // 上下文仍绑定着上一帧的资源，解绑并 Flush 后它们才会真正销毁，Trim 才能归还其内存。
+        UnbindContextState();
+        FlushContext();
+        TrimDriverMemory();
+    }
+
+    /// <summary>尚未提交或弃置的命令列表数。</summary>
+    internal int RecordingCommandLists { get; set; }
+
+    /// <summary>调用 <c>IDXGIDevice3::Trim</c>；Windows 8.1 之前没有该接口，直接跳过。</summary>
+    void TrimDriverMemory()
+    {
+        Guid iid = D3D11Iids.IdxgiDevice3;
+        if (Com.QueryInterface(_device, ref iid, out IntPtr dxgiDevice) < 0 || dxgiDevice == IntPtr.Zero) return;
+        Com.DxgiTrim(dxgiDevice);
+        Com.Release(dxgiDevice);
+    }
+
+    /// <summary>释放复用池中的上传块、回读纹理与查询。</summary>
+    void ReleaseIdleResources()
+    {
+        foreach (var chunk in _freeChunks) ReleaseChunk(chunk);
+        _freeChunks.Clear();
+        _freeChunkBytes = 0;
+        for (int i = 0; i < _freeStagingTextures.Count; i++)
+            Com.Release(_freeStagingTextures[i].Texture);
+        _freeStagingTextures.Clear();
+        _freeStagingBytes = 0;
+        while (_freeEventQueries.Count > 0) Com.Release(_freeEventQueries.Pop());
+        while (_freeTimestampQueries.Count > 0)
+        {
+            var q = _freeTimestampQueries.Pop();
+            Com.Release(q.Disjoint);
+            Com.Release(q.Start);
+            Com.Release(q.End);
+        }
+    }
+
     /// <summary>回收已完成提交的上传块；<paramref name="block"/> 时至少等待最早的一个完成。</summary>
     void Recycle(bool block)
     {
@@ -990,21 +1049,7 @@ public sealed unsafe class D3D11Device : GpuDevice
         WaitIdle();
         UnbindContextState();
         _disposed = true;
-        foreach (var chunk in _freeChunks) ReleaseChunk(chunk);
-        _freeChunks.Clear();
-        _freeChunkBytes = 0;
-        for (int i = 0; i < _freeStagingTextures.Count; i++)
-            Com.Release(_freeStagingTextures[i].Texture);
-        _freeStagingTextures.Clear();
-        _freeStagingBytes = 0;
-        while (_freeEventQueries.Count > 0) Com.Release(_freeEventQueries.Pop());
-        while (_freeTimestampQueries.Count > 0)
-        {
-            var q = _freeTimestampQueries.Pop();
-            Com.Release(q.Disjoint);
-            Com.Release(q.Start);
-            Com.Release(q.End);
-        }
+        ReleaseIdleResources();
         _reusablePass = null;
         ReleaseState();
         if (_context != IntPtr.Zero) Com.Flush(_context);

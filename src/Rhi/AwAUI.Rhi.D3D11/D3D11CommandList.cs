@@ -44,6 +44,7 @@ internal sealed class D3D11CommandList : GpuCommandList
                 Com.End(_context, _timestampStart);
             }
         }
+        device.RecordingCommandLists++;
     }
 
     internal D3D11Submission? Submission { get; private set; }
@@ -313,6 +314,7 @@ internal sealed class D3D11CommandList : GpuCommandList
         if (deviceLost) submission.MarkDeviceLost();
 
         _done = true;
+        _device.RecordingCommandLists--;
         _chunks.Clear();
         Submission = submission;
         _device.Track(submission);
@@ -355,6 +357,7 @@ internal sealed class D3D11CommandList : GpuCommandList
     {
         if (_done) return;
         _done = true;
+        _device.RecordingCommandLists--;
         _pass?.Abandon();
         _pass = null;
         UnmapActiveChunk();

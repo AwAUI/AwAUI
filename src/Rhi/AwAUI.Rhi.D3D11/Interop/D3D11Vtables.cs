@@ -174,6 +174,12 @@ internal static class D3D11Vtables
         public const int GetGPUThreadPriority = 11;
     }
 
+    /// <summary>IDXGIDevice3（dxgi1_3.h，Windows 8.1+）：12..13 为 IDXGIDevice1、14..16 为 IDXGIDevice2 的方法。</summary>
+    internal static class DxgiDevice3
+    {
+        public const int Trim = 17;
+    }
+
     /// <summary>IDXGIAdapter（继承 IDXGIObject）。</summary>
     internal static class DxgiAdapter
     {

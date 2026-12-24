@@ -268,6 +268,11 @@ internal static class Com
         return hr;
     }
 
+    public static void DxgiTrim(IntPtr dxgiDevice3)
+    {
+        unsafe { ((delegate* unmanaged[Stdcall]<IntPtr, void>)Slot(dxgiDevice3, D3D11Vtables.DxgiDevice3.Trim))(dxgiDevice3); }
+    }
+
     public static unsafe int DxgiAdapterGetDesc(IntPtr adapter, DxgiAdapterDesc* desc) =>
         ((delegate* unmanaged[Stdcall]<IntPtr, DxgiAdapterDesc*, int>)Slot(adapter, D3D11Vtables.DxgiAdapter.GetDesc))(adapter, desc);
 
