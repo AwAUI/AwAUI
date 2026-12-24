@@ -76,6 +76,53 @@ public sealed class D3D11LifecycleTests
         Assert.Equal(0, harness.LiveBackBufferRtvCount);
     }
 
+    // 首次画模糊时才创建滤镜着色器，会让随后的 Present 等驱动编译约 30 ms：首帧之后就在后台建好，且只建一次。
+    [Fact]
+    public void First_present_prepares_the_filter_shader_once_in_the_background()
+    {
+        using var harness = new FakeD3D11ComHarness();
+        using var device = harness.CreateDevice();
+        var background = new List<Action>();
+        device.RunInBackground = background.Add;
+        using var swapchain = (D3D11Swapchain)device.CreateSwapchain(new FakeWin32Surface(new PixelSize(400, 300)));
+
+        Assert.Empty(background);
+        PresentOnce(device, swapchain);
+        PresentOnce(device, swapchain);
+
+        Assert.Single(background);
+        Assert.False(device.HasFilterShader);
+        background[0]();
+        Assert.True(device.HasFilterShader);
+    }
+
+    [Fact]
+    public void Background_filter_shader_work_does_not_touch_a_disposed_device()
+    {
+        using var harness = new FakeD3D11ComHarness();
+        var device = harness.CreateDevice();
+        var background = new List<Action>();
+        device.RunInBackground = background.Add;
+        using (var swapchain = (D3D11Swapchain)device.CreateSwapchain(new FakeWin32Surface(new PixelSize(400, 300))))
+            PresentOnce(device, swapchain);
+        device.Dispose();
+
+        int events = harness.Events.Count;
+        Assert.Single(background)();
+
+        Assert.False(device.HasFilterShader);
+        Assert.Equal(events, harness.Events.Count);
+    }
+
+    static void PresentOnce(D3D11Device device, D3D11Swapchain swapchain)
+    {
+        var target = swapchain.AcquireNextTexture()!;
+        using var cl = device.BeginCommands();
+        cl.BeginRenderPass(new GpuRenderPassDesc(target, GpuLoadAction.Clear, Color.White)).End();
+        cl.Present(swapchain);
+        cl.Submit();
+    }
+
     [Fact]
     public void Swapchain_dispose_unbinds_releases_backbuffer_and_flushes_before_releasing_swapchain()
     {
@@ -471,7 +518,10 @@ public sealed class D3D11LifecycleTests
         public Action? OnPresent { get; set; }
 
         public D3D11Device CreateDevice() =>
-            new D3D11Device(_devicePtr, _contextPtr, _factoryPtr, "Fake D3D11", new byte[8]);
+            new D3D11Device(_devicePtr, _contextPtr, _factoryPtr, "Fake D3D11", new byte[8])
+            {
+                RunInBackground = static _ => { }, // 伪 COM 对象与事件记录不是线程安全的
+            };
 
         public void ClearEvents() => Events.Clear();
 

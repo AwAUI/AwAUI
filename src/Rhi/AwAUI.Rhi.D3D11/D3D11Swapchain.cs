@@ -397,7 +397,11 @@ public sealed class D3D11Swapchain : GpuSwapchain
         uint syncInterval = (_firstPresent || (isFlipModel && !_syncToVBlank)) ? 0u : 1u;
         _firstPresent = false;
         int hr = Com.Present(_swapChain, syncInterval, 0);
-        if (hr >= 0) _surface?.NotifyGpuFramePresented();
+        if (hr >= 0)
+        {
+            _surface?.NotifyGpuFramePresented();
+            _device.PrepareFilterShader();
+        }
         if (hr < 0)
         {
             ReleaseBackBufferForResize(waitIdle: false);
