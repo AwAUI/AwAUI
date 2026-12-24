@@ -969,7 +969,7 @@ internal sealed partial class FrameRecorder
                 {
                     var child = reader.GetResource<DisplayList>(reader.Read<DrawDisplayListCmd>().DisplayListRef);
                     if (child.IsEmpty) break;
-                    if (!child.HasBackdrop && !IntersectsChildBounds(child.Bounds)) break;
+                    if (!child.HasBackdrop && !child.HasVisualSlot && !IntersectsChildBounds(child.Bounds)) break;
                     // 同 RasterContext：除深度上限外也检查剩余栈空间，避免未优化构建或小栈线程上栈溢出崩溃
                     if (_depth >= MaxNestingDepth || !System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
                     {

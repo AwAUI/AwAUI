@@ -34,6 +34,7 @@ public sealed partial class DrawingContext : IDisposable
     State _state = new(Matrix3x2.Identity, null, 0);
     Rect _bounds = Rect.Empty;
     bool _hasBackdrop;
+    bool _hasVisualSlot;
     int _backdropCount;
     bool _finished;
 
@@ -560,6 +561,7 @@ public sealed partial class DrawingContext : IDisposable
     {
         _stack.Push(_state);
         _state = new State(_state.Ctm, _state.Clip, StateFlagVisualSlot);
+        _hasVisualSlot = true;
         Write(DrawOp.PushVisualSlot, DrawFlags.None, new PushVisualSlotCmd
         {
             SlotId = slotId,
@@ -634,6 +636,7 @@ public sealed partial class DrawingContext : IDisposable
         if (child.IsEmpty) return;
         Include(child.Bounds);
         _hasBackdrop |= child.HasBackdrop;
+        _hasVisualSlot |= child.HasVisualSlot;
         Write(DrawOp.DrawDisplayList, DrawFlags.None, new DrawDisplayListCmd { DisplayListRef = AddResource(child.SnapshotCommands()) });
     }
 
@@ -716,8 +719,8 @@ public sealed partial class DrawingContext : IDisposable
             }
             Buffer.BlockCopy(_buffer, 0, reusableBytes, 0, _length);
         }
-        var list = previous is not null && previous.RefreshBorrowed(reusableBytes, _length, _bounds, _commandCount, _hasBackdrop, _resources)
-            ? previous : new DisplayList(reusableBytes, _length, _resources.ToArray(), _bounds, _commandCount, _hasBackdrop, borrowedCommands: true);
+        var list = previous is not null && previous.RefreshBorrowed(reusableBytes, _length, _bounds, _commandCount, _hasBackdrop, _hasVisualSlot, _resources)
+            ? previous : new DisplayList(reusableBytes, _length, _resources.ToArray(), _bounds, _commandCount, _hasBackdrop, borrowedCommands: true, hasVisualSlot: _hasVisualSlot);
         ReturnBuffer();
         return list;
     }
@@ -747,7 +750,7 @@ public sealed partial class DrawingContext : IDisposable
             // 只有独占存储可移交。帧和池缓冲都必须快照；突发缩容时不要长期持有大数组。
             var bytes = _storage == Storage.Retained && _length >= _buffer.Length / 2
                 ? _buffer : _buffer.AsSpan(0, _length).ToArray();
-            result = new DisplayList(bytes, _length, _resources.ToArray(), _bounds, _commandCount, _hasBackdrop);
+            result = new DisplayList(bytes, _length, _resources.ToArray(), _bounds, _commandCount, _hasBackdrop, hasVisualSlot: _hasVisualSlot);
         }
         if (_storage != Storage.Pooled || _buffer.Length > maxRetainBytes) ReturnBuffer();
         return result;
@@ -765,6 +768,7 @@ public sealed partial class DrawingContext : IDisposable
         _state = new State(Matrix3x2.Identity, null, 0);
         _bounds = Rect.Empty;
         _hasBackdrop = false;
+        _hasVisualSlot = false;
         _backdropCount = 0;
         _length = 0;
         _commandCount = 0;
@@ -787,6 +791,7 @@ public sealed partial class DrawingContext : IDisposable
         _state = new State(Matrix3x2.Identity, null, 0);
         _bounds = Rect.Empty;
         _hasBackdrop = false;
+        _hasVisualSlot = false;
         _backdropCount = 0;
         _length = 0;
         _commandCount = 0;

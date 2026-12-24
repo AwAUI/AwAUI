@@ -28,7 +28,7 @@ public sealed class DisplayList
     }
 
     internal DisplayList(byte[] commands, int commandLength, object[] resources, Rect bounds, int commandCount,
-        bool hasBackdrop = false, bool borrowedCommands = false)
+        bool hasBackdrop = false, bool borrowedCommands = false, bool hasVisualSlot = false)
     {
         _commands = commands;
         _borrowedCommands = borrowedCommands;
@@ -37,6 +37,7 @@ public sealed class DisplayList
         Bounds = bounds;
         CommandCount = commandCount;
         HasBackdrop = hasBackdrop;
+        HasVisualSlot = hasVisualSlot;
         long[]? versions = null;
         for (int i = 0; i < resources.Length; i++)
         {
@@ -60,13 +61,14 @@ public sealed class DisplayList
         Bounds = bounds;
         CommandCount = count;
         HasBackdrop = hasBackdrop;
+        HasVisualSlot = source.HasVisualSlot;
     }
 
     /// <summary>借用的帧命令被重写时递增。按对象身份缓存解析结果的后端须同时比较此版本。</summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public uint CommandRevision { get; private set; }
 
-    internal bool RefreshBorrowed(byte[] commands, int length, Rect bounds, int count, bool hasBackdrop, List<object> resources)
+    internal bool RefreshBorrowed(byte[] commands, int length, Rect bounds, int count, bool hasBackdrop, bool hasVisualSlot, List<object> resources)
     {
         if (!_borrowedCommands || !ReferenceEquals(commands, _commands) || HasBackdrop != hasBackdrop
             || _resources.Length != resources.Count || _bitmapVersions is not null) return false;
@@ -76,6 +78,7 @@ public sealed class DisplayList
         _commandLength = length;
         Bounds = bounds;
         CommandCount = count;
+        HasVisualSlot = hasVisualSlot;
         _contentHashComputed = false;
         CommandRevision = unchecked(CommandRevision + 1);
         return true;
@@ -101,6 +104,13 @@ public sealed class DisplayList
     /// 背景滤镜读取绘制范围之外已经画好的像素，后端据此判断能否把一帧切成互不依赖的区域并行光栅。
     /// </summary>
     public bool HasBackdrop { get; }
+
+    /// <summary>
+    /// 列表（含嵌套的 DisplayList）中是否有间接合成槽（<see cref="DrawingContext.PushVisualSlot"/>）；切片沿用原列表的值。
+    /// 槽的变换在回放时才读取，内容可以移到录制时的 <see cref="Bounds"/> 之外，后端不能据此跳过整个列表。
+    /// </summary>
+    public bool HasVisualSlot { get; private set; }
+
     public bool IsEmpty => CommandCount == 0;
 
     /// <summary>

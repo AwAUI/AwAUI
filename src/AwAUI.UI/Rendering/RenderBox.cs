@@ -425,6 +425,8 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
 
     sealed class BoxRare
     {
+        public Rect? LayerInk;
+        public bool LayerInkOutgrown;
         public string? InlineOverride;
         public InlineFlow? Flow;
         public byte AtomicAlign;
@@ -585,6 +587,23 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     {
         get => _rare is { } r && r.AutoGutterY;
         set { if (_rare is not null || value) Rare.AutoGutterY = value; }
+    }
+
+    /// <summary>
+    /// 最近一次按内容墨迹给离屏图层定界时的 <see cref="ContentInkLocal"/>；没有录制过这样的图层时为 null。
+    /// 纯合成帧不重录图层，内容墨迹超出它时必须回退到标准绘制（见 RenderPipeline.RecomputeInkUpward）。
+    /// </summary>
+    internal Rect? LayerInk
+    {
+        get => _rare?.LayerInk;
+        set { if (_rare is not null || value is not null) Rare.LayerInk = value; }
+    }
+
+    /// <summary>纯合成帧发现内容超出了 <see cref="LayerInk"/>（它已并入新墨迹）：下一次录制沿用并集，来回运动不会每个来回都重录。</summary>
+    internal bool LayerInkOutgrown
+    {
+        get => _rare is { LayerInkOutgrown: true };
+        set { if (_rare is not null || value) Rare.LayerInkOutgrown = value; }
     }
 
     // ---------------- 几何与视觉效果（transform、filter、backdrop-filter、clip-path，见 RenderPipeline.Effects.cs）

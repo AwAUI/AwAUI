@@ -2479,7 +2479,7 @@ public sealed partial class RenderPipeline
             if (filter is not null || mask)
             {
                 if (_suppress == 0)
-                    _dc?.PushLayer(new LayerOptions(1f, BlendMode.SrcOver, ctx.ContentInk, filter));
+                    _dc?.PushLayer(new LayerOptions(1f, BlendMode.SrcOver, LayerInkBounds(ctx), filter));
                 _absoluteContentSerial++;
                 return true;
             }
@@ -2489,17 +2489,33 @@ public sealed partial class RenderPipeline
         {
             // 非根元素的组墨迹完全由 ContentInk 界定（与 SceneFlattener 的 EffectLayer.Bounds 一致），
             // 避免 opacity < 1 或混合模式退化为分配整屏尺寸的离屏表面
-            Rect? bounds = filter is not null || mask || (ctx.Element.Parent is not null && (opacity < 1 || blend != BlendMode.SrcOver))
-                ? ctx.ContentInk
-                : null;
-            if (_suppress == 0)
-                _dc?.PushLayer(new LayerOptions(Math.Min(1, opacity), blend, bounds, filter));
+            bool bounded = filter is not null || mask || (ctx.Element.Parent is not null && (opacity < 1 || blend != BlendMode.SrcOver));
+            if (_suppress == 0 && _dc is { } dc)
+            {
+                if (!bounded) ctx.LayerInk = null;
+                dc.PushLayer(new LayerOptions(Math.Min(1, opacity), blend, bounded ? RecordLayerInk(ctx) : null, filter));
+            }
             // 带输入范围的图层以绝对坐标墨迹定界
-            if (bounds is not null) _absoluteContentSerial++;
+            if (bounded) _absoluteContentSerial++;
             return true;
         }
         return false;
     }
+
+    /// <summary>
+    /// 即将录制按内容墨迹定界的离屏图层：记下并返回它的范围（绝对坐标）。纯合成帧不重录，靠这份记录判断后代移动后是否仍在范围内
+    /// （<see cref="RecomputeInkUpward"/>）。同一元素的内层组与 mask 用 <see cref="LayerInkBounds"/> 取同一范围。
+    /// </summary>
+    static Rect RecordLayerInk(RenderBox b)
+    {
+        b.LayerInk = b is { LayerInkOutgrown: true, LayerInk: { } grown } ? Union(grown, b.ContentInkLocal) : b.ContentInkLocal;
+        b.LayerInkOutgrown = false;
+        return LayerInkBounds(b);
+    }
+
+    static Rect LayerInkBounds(RenderBox b) =>
+        b.LayerInk is not { } ink ? b.ContentInk
+        : ink.Width <= 0 && ink.Height <= 0 ? default : ink.Offset(b.Border.X, b.Border.Y);
 
     void EndGroup(RenderBox ctx, bool layer)
     {
@@ -2516,7 +2532,7 @@ public sealed partial class RenderPipeline
                 float rootFontSize = _root?.RootElement.Render?.Style?.FontSize ?? s.FontSize;
                 var lengths = new LengthContext(s.FontSize, rootFontSize, _engine.Environment);
                 BoxPainter.PaintCssMask(dc, s, BoxPainter.OuterShape(s, ctx.Border), BoxPainter.GetBorderWidths(s, _scale),
-                    _scale, bg, ctx.ContentInk, lengths);
+                    _scale, bg, LayerInkBounds(ctx), lengths);
             }
             dc.PopLayer();
         }
