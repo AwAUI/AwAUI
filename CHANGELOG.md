@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.3.19] - 2026-12-24
+
+`0.3` 系列的第 19 个补丁版，代码与 0.3.18 相同，用于补发 NuGet 包。0.3.17 与 0.3.18 因 iOS 打包没有分到构建机器，没有发布到 nuget.org；从 0.3.16 或更早版本升级时，请同时阅读这两个版本的说明，其中 0.3.18 含有不兼容变更（`AwAUI.Shadcn.ChartSeries` 改名为 `ChartDataSeries`）。
+
+### 修复与改进
+
+- **iOS 包单独发布**：其他平台的包打好后立即推送到 nuget.org，不再等待 iOS 打包；`AwAUI.iOS`、`AwAUI.iOS.App`、`AwAUI.Media.iOS` 与 `AwAUI.WebView.iOS` 可能稍晚才能下载到新版本。
+
 ## [0.3.18] - 2026-12-24
 
 `0.3` 系列的第 18 个补丁版，修复 Linux 上 GPU 渲染的内容错位、Windows 上 GPU 渲染时 ClearType 不生效，以及图表和合成层的多处显示问题；Windows 与 macOS 的 GPU 窗口改为只重画变化的部分。`AwAUI.Shadcn.ChartSeries` 改名为 `ChartDataSeries`，升级时需要修改引用处。
