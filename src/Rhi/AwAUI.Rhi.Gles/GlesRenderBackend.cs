@@ -195,7 +195,7 @@ public sealed class GlesRenderBackend : RenderBackend
             swapchain = (GlesSwapchain)_gpu!.Device.CreateSwapchain(surface);
             try
             {
-                gpuTarget = _gpu.CreateRenderTarget(swapchain, surface.Scale);
+                gpuTarget = _gpu.CreateRenderTarget(swapchain, surface.Scale, surface.GetFeature<ISoftwareLcdTextSurface>());
             }
             catch
             {

@@ -1251,6 +1251,7 @@ LcdOut quad_lcd_fragment(VOut input) {
         QuadInstance q = loadInstance(input.instance);
         cov = coverageTex.Load(int3(ip + (int2)q.tex.xy, 0)).rgb;
         if (q.tex.w > 0.5) cov = cov.bgr;
+        if (q.clip.z != 0.0) cov *= clipTex.Load(int3(ip + (int2)q.clip.xy, 0)).r;
         if (q.clip.w != 0.0) {
             ClipShape c = loadClip((uint)q.clip.w - 1u);
             float cc = roundRectCoverage(c.rect, c.radiiX, c.radiiY, p);

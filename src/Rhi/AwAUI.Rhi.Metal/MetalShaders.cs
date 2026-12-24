@@ -1328,6 +1328,7 @@ fragment LcdOut quad_fragment_lcd(VOut in [[stage_in]],
         QuadInstance q = instances[in.instance];
         cov = coverageTex.read(uint2(ip + int2(q.tex.xy))).rgb;
         if (q.tex.w > 0.5) cov = cov.bgr;
+        if (q.clip.z != 0.0) cov *= clipTex.read(uint2(ip + int2(q.clip.xy))).r;
         if (q.clip.w != 0.0) {
             ClipShape c = clips[uint(q.clip.w) - 1u];
             float cc = roundRectCoverage(c.rect, c.radiiX, c.radiiY, p);

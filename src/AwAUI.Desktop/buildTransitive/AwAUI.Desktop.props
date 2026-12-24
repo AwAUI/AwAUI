@@ -80,13 +80,14 @@
     dotnet publish -p:NativeAot=true -p:SizeOptimized=true。
     默认保持 OptimizationPreference=Speed，避免牺牲 SIMD 光栅与动画吞吐；
     极端体积需求可显式传 -p:OptimizationPreference=Size。
+    不设置 InvariantTimezone：它会让 TimeZoneInfo.Local 在发布版中变成 UTC，最多只省约 100 KB（#210）。
+    InvariantGlobalization 与 StackTraceSupport 会改变运行时行为，发布时由 AwAUIReportSizeOptimizedPreset 提示。
   -->
   <PropertyGroup Condition="'$(PublishAot)' == 'true' and '$(SizeOptimized)' == 'true'">
     <StripSymbols Condition="'$(StripSymbols)' == ''">true</StripSymbols>
     <DebugType Condition="'$(DebugType)' == ''">None</DebugType>
     <DebugSymbols Condition="'$(DebugSymbols)' == ''">false</DebugSymbols>
     <InvariantGlobalization Condition="'$(InvariantGlobalization)' == ''">true</InvariantGlobalization>
-    <InvariantTimezone Condition="'$(InvariantTimezone)' == ''">true</InvariantTimezone>
     <OptimizationPreference Condition="'$(OptimizationPreference)' == ''">Speed</OptimizationPreference>
     <StackTraceSupport Condition="'$(StackTraceSupport)' == ''">false</StackTraceSupport>
     <UseSystemResourceKeys Condition="'$(UseSystemResourceKeys)' == ''">true</UseSystemResourceKeys>
@@ -129,4 +130,13 @@
                                     Trim="true"
                                     Condition="'$(AwAUIHeadless)' != 'true' and !('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Desktop.Headless.Enabled')))" />
   </ItemGroup>
+
+  <!-- 预设让发布版与 Debug 的行为不同，发布时说明一次；应用在项目文件里改回后不再提示。 -->
+  <Target Name="AwAUIReportSizeOptimizedPreset" BeforeTargets="PrepareForPublish"
+          Condition="'$(PublishAot)' == 'true' and '$(SizeOptimized)' == 'true'">
+    <Message Importance="high" Condition="'$(InvariantGlobalization)' == 'true'"
+             Text="AwAUI SizeOptimized: InvariantGlobalization=true, culture-specific formatting and sorting are disabled. Set InvariantGlobalization=false in the project file to keep them." />
+    <Message Importance="high" Condition="'$(StackTraceSupport)' == 'false'"
+             Text="AwAUI SizeOptimized: StackTraceSupport=false, exception stack traces have no method names. Set StackTraceSupport=true in the project file to keep them." />
+  </Target>
 </Project>
