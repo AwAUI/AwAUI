@@ -172,8 +172,7 @@ public class M1ReviewTests
         var (weak, layout) = Probe(h);
         show.Value = false;
         h.Frame();
-        Assert.True(layout.TryGetTarget(out var node) && node.Parent is null);
-        node = null;
+        AssertDetachedAndRelease(layout);
         Assert.Equal("host", h.Pipeline.HitTest(new Point(5, 5))?.Id);
         Assert.Equal("host", h.Root.Input.HoveredElement?.Id);
         for (int i = 0; i < 3 && weak.IsAlive; i++)
@@ -185,11 +184,20 @@ public class M1ReviewTests
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static (WeakReference, WeakReference<Layout.LayoutNode>) Probe(PipelineHarness h)
+    static (WeakReference, Layout.LayoutNode?[]) Probe(PipelineHarness h)
     {
         var child = h.El("child");
         Assert.Same(child, h.Root.Input.HoveredElement);
-        return (new WeakReference(child), new WeakReference<Layout.LayoutNode>(child.Render!.Layout!));
+        // 强引用布局节点：只用弱引用时，检查 Parent 之前发生的垃圾回收会先把它收走
+        return (new WeakReference(child), [child.Render!.Layout!]);
+    }
+
+    /// <summary>确认布局节点已脱离父节点并放开强引用；独立成方法，避免测试方法的栈上残留引用。</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void AssertDetachedAndRelease(Layout.LayoutNode?[] layout)
+    {
+        Assert.Null(layout[0]!.Parent);
+        layout[0] = null;
     }
 
     [Fact]
