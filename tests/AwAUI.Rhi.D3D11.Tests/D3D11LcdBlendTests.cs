@@ -39,4 +39,32 @@ public sealed class D3D11LcdBlendTests
         using var backend = new GpuRenderBackend(device, ownsDevice: false);
         Assert.True((backend.Capabilities & BackendCapabilities.SubpixelText) != 0);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Window_target_reads_the_lcd_geometry_of_its_surface(bool deferred)
+    {
+        // 真实像素由 D3D11RendererRuntimeTests 在 Windows 上比对；这里在任何系统上确认两条创建路径都接上了表面特性。
+        using var harness = new D3D11LifecycleTests.FakeD3D11ComHarness();
+        var device = harness.CreateDevice();
+        var init = new TaskCompletionSource<(D3D11Device?, GpuRenderBackend?, string?)>();
+        using var backend = deferred ? new D3D11RenderBackend(init.Task) : new D3D11RenderBackend(device);
+        var surface = new LcdSurface();
+        using var target = backend.CreateRenderTarget(surface);
+        if (deferred) init.SetResult((device, new GpuRenderBackend(device, ownsDevice: true), null));
+
+        target.Render(DisplayList.Empty, new RenderOptions(Color.White));
+        Assert.False(backend.IsSoftwareFallback, backend.FallbackReason);
+        Assert.Equal(1, surface.GeometryQueries);
+    }
+
+    sealed class LcdSurface : NativeSurface, IWin32WindowSurface, ISoftwareLcdTextSurface
+    {
+        public int GeometryQueries { get; private set; }
+        public LcdPixelGeometry LcdPixelGeometry { get { GeometryQueries++; return LcdPixelGeometry.Rgb; } }
+        public IntPtr Hwnd => 0x1234;
+        public override PixelSize Size => new(64, 48);
+        public override double Scale => 1;
+    }
 }

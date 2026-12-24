@@ -19,7 +19,7 @@ internal sealed partial class FrameRecorder
     bool CanDrawLcd(GlyphStyle style, in PaintData paint, bool aa) =>
         _lcdGeometry is LcdPixelGeometry.Rgb or LcdPixelGeometry.Bgr
         && _supportsDualSourceBlend
-        && _targetStartedOpaque
+        && _areaStartedOpaque
         && ReferenceEquals(_target, _graph.Main)
         && aa && paint.IsSolid && paint.Color.IsOpaque && paint.BlendMode == BlendMode.SrcOver
         && (style & (GlyphStyle.SyntheticBold | GlyphStyle.SyntheticOblique)) == 0

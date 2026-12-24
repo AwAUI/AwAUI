@@ -149,10 +149,16 @@ public sealed class GpuRenderBackend : RenderBackend
     }
 
     /// <summary>直接用已创建的交换链创建渲染目标（平台窗口尚未提供本设备能识别的 <see cref="NativeSurface"/> 特性时使用）。</summary>
-    public GpuRenderTarget CreateRenderTarget(GpuSwapchain swapchain, double scale)
+    public GpuRenderTarget CreateRenderTarget(GpuSwapchain swapchain, double scale) => CreateRenderTarget(swapchain, scale, lcdSurface: null);
+
+    /// <summary>
+    /// 直接用已创建的交换链创建渲染目标，并按 <paramref name="lcdSurface"/> 报告的子像素排列绘制 LCD 文字。
+    /// 自行创建交换链的平台后端应传入 <c>surface.GetFeature&lt;ISoftwareLcdTextSurface&gt;()</c>，否则窗口文字始终是灰度抗锯齿。
+    /// </summary>
+    public GpuRenderTarget CreateRenderTarget(GpuSwapchain swapchain, double scale, ISoftwareLcdTextSurface? lcdSurface)
     {
         ThrowIfDisposed();
-        return new GpuSurfaceRenderTarget(this, swapchain, scale);
+        return new GpuSurfaceRenderTarget(this, swapchain, scale, lcdSurface);
     }
 
     public override RenderTarget CreateOffscreenTarget(PixelSize size, double scale)
