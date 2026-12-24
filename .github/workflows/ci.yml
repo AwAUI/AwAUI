@@ -120,7 +120,9 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p artifacts
-          xvfb-run -a -s "-screen 0 1280x1024x24" \
+          # -noreset：默认情况下 Xvfb 会在最后一个客户端断开后重置，期间 eglInitialize 可能以 0x3001 失败。
+          # 这组测试会反复打开和关闭 X 连接，所以不能让服务器重置。
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" \
             dotnet test tests/AwAUI.Rhi.Gles.Tests/AwAUI.Rhi.Gles.Tests.csproj -c Release --no-build \
               --logger "console;verbosity=normal" | tee artifacts/gles-tests.log
           # 有 EGL 时全部测试都应执行（含视觉 / 配置不匹配的分类用例）；出现任何 Skip 说明驱动/环境没装好，视为失败。
