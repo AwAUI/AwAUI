@@ -8,6 +8,7 @@
 
 - **修复 Linux 上 GPU 渲染的内容镜像、碎裂或消失（#193、#226、#227）**：OpenGL ES 后端直接渲染到窗口时，只要同一帧先画了离屏图层（如 `opacity`、滤镜、3D 变换），或窗口高度发生变化，Mesa 驱动上的内容就会上下错位。Wayland 与 X11 都受影响，0.3.4 起出现。着色器现在不再依赖驱动提供的窗口纵坐标。
 - **修复 Windows 上 GPU 渲染时 ClearType 不生效（#228）**：窗口设置 `TextAntialiasing = TextAntialiasingMode.Auto` 后，Direct3D 11 后端没有读取系统的子像素排列，文字始终是灰度抗锯齿；现在与软件渲染一致。同时修复滚动时新露出的文字退回灰度的问题，窗口截图也会包含 LCD 文字。默认值仍为灰度，合成粗体与合成斜体仍使用灰度。
+- **`SizeOptimized` 发布版不再把本地时区变成 UTC（#210）**：预设不再默认设置 `InvariantTimezone=true`，`TimeZoneInfo.Local` 与 `DateTimeOffset.Now` 恢复使用系统时区；用到时区数据的应用体积约增加 100 KB。预设仍默认设置 `InvariantGlobalization=true` 与 `StackTraceSupport=false`，发布时会在输出中提示，影响与关闭方法见入门文档。已用 `awaui-cross` 模板创建的项目需要自行删除 `Directory.Build.props` 中的 `InvariantTimezone` 一行。
 
 ## [0.3.17] - 2026-12-24
 
