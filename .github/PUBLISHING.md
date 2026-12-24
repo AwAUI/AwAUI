@@ -39,7 +39,7 @@ gh variable set NUGET_USER --repo AwAUI/AwAUI --body "<你的 nuget.org 用户�
 3. `Publish NuGet` 工作流会打包并推送到 nuget.org。
 
 推送分两步：普通包打好后立即推送；4 个 iOS 包在普通包推送成功、`Pack iOS` 完成后单独推送。
-GitHub 分不到 macOS runner 时只有 iOS 包会缺，在该次运行里选 **Re-run failed jobs** 补发即可，不需要重建 Release。
+`Pack iOS` 在自有 macOS runner（`self-hosted, macOS, ARM64`）上运行；runner 离线时只有 iOS 包会缺，恢复后在该次运行里选 **Re-run failed jobs** 补发即可，不需要重建 Release。
 
 也可以手动触发：
 
@@ -74,7 +74,7 @@ GitHub 分不到 macOS runner 时只有 iOS 包会缺，在该次运行里选 **
 - Android（`net10.0-android`）：`AwAUI.Android`、入口包 `AwAUI.Android.App`、`AwAUI.Media.Android`、`AwAUI.WebView.Android`，
   在 ubuntu 打包作业中安装 android workload 后随其余包一起构建；
 - iOS（`net10.0-ios`）：`AwAUI.iOS`、入口包 `AwAUI.iOS.App`、`AwAUI.Media.iOS`、`AwAUI.WebView.iOS`，
-  只能在 macOS + Xcode 上构建，由独立的 `pack-ios` 作业（macOS runner + ios workload）打包。
+  只能在 macOS + Xcode 上构建，由独立的 `pack-ios` 作业（自有 macOS runner + ios workload）打包。
 
 这些项目**故意不加入 `AwAUI.slnx`**：否则全解决方案还原会强制所有开发机与 CI 安装移动 workload，
 且 `net10.0-ios` 在 Linux/Windows 上连还原都无法完成。发布工作流在枚举 slnx 之外显式追加这些项目。
