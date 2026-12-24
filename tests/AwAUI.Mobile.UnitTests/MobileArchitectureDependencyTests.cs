@@ -33,9 +33,11 @@ public class MobileArchitectureDependencyTests
             .Select(v => Path.GetFileNameWithoutExtension(v!.Replace('\\', '/')))
             .ToArray();
 
-        Assert.NotEmpty(projectRefs);
-        var illegal = projectRefs.Where(r => !AllowedMobileReferences.Contains(r)).ToArray();
-        Assert.True(illegal.Length == 0, $"{relCsproj} must only reference Foundation/Graphics/Platform, found: {string.Join(", ", illegal)}");
+        // 只有 iOS 的 Emoji 回退依赖 UnicodeData。也要检查漏引：常规 CI 不编译 iOS 后端。
+        var expectedRefs = expectedTfm == "net10.0-ios"
+            ? AllowedMobileReferences.Append("AwAUI.Unicode")
+            : AllowedMobileReferences;
+        Assert.Equal(expectedRefs.Order(StringComparer.Ordinal), projectRefs.Order(StringComparer.Ordinal));
 
         var packageRefs = doc.Descendants("PackageReference").ToArray();
         Assert.Empty(packageRefs);
