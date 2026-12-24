@@ -4,9 +4,21 @@
 
 ## [Unreleased]
 
+## [0.3.16] - 2026-12-24
+
+`0.3` 系列的第 16 个补丁版，系统字体和字符回退改由各平台原生接口解析，修复 Windows 上 `TrimMemory(aggressive: true)` 不归还纹理内存的问题，并减少 Android 上 Vulkan 交换链占用的图像数。
+
+### 新特性
+
+- **系统字体与字符回退使用平台原生接口（#177）**：`SystemFontProvider` 新增 `TryMatchFont` / `TryMatchFallbackFont`，由各平台后端提供原生实现；原生接口没有结果或调用失败时，仍回退到原来的目录扫描。
+  - macOS 使用 CoreText：界面字体为 San Francisco，serif 与 monospace 分别对应 New York 与 SF Mono，缺字时按语言做字符回退；可变系统字体由 CoreText 按字重实例化，轮廓与字宽保持一致。
+  - Windows 使用 DirectWrite 解析字体族与字符回退。
+  - Linux 使用 fontconfig 解析系统字体与按语言本地化的回退字体。
+
 ### 修复与改进
 
 - **修复 Windows 上 `TrimMemory(aggressive: true)` 不归还纹理内存（#192）**：Direct3D 11 后端现在会释放空闲的上传缓冲、回读纹理与查询，并通过 `IDXGIDevice3::Trim`（Windows 8.1 及以上）请求驱动归还已释放纹理占用的内存，适合常驻托盘的应用。核显上体现为进程内存下降，独立显卡上主要体现为显存下降。所有 GPU 后端都改为先释放缓存纹理再回收设备资源。
+- **Android 上 Vulkan 请求更少的交换链图像（#183）**：由请求 `minImageCount + 1` 张改为请求 `max(3, minImageCount)` 张，并以 `maxImageCount` 为上限；每个交换链最多同时持有一张已获取的图像，因此无限期的获取超时在 `minImageCount` 张时依然成立。其他平台不变。创建设备与创建、重建交换链时，会把适配器、驱动与 API 版本、图像数量、尺寸、格式和呈现模式写入 logcat，自行创建后端的宿主同样适用。此改动尚未在 Android 真机上验证。
 
 ## [0.3.15] - 2026-12-23
 
