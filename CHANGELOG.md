@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 修复与改进
+
+- **Windows 上的 WebView 不再声明支持透明背景（#199）**：WebView2 的宿主窗口不透明，`DefaultBackgroundColor` 设为透明时，透出的是系统底色而不是 AwAUI 内容，因此 `WebViewController.Capabilities` 不再包含 `TransparentBackground`。实际显示效果不变，其他平台不受影响；真正的透明合成仍在 #199 跟踪。
+
 ## [0.3.16] - 2026-12-24
 
 `0.3` 系列的第 16 个补丁版，系统字体和字符回退改由各平台原生接口解析，修复 Windows 上 `TrimMemory(aggressive: true)` 不归还纹理内存的问题，并减少 Android 上 Vulkan 交换链占用的图像数。

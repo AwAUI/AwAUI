@@ -132,6 +132,13 @@ public sealed class DesktopWebViewTests
     }
 
     [Fact]
+    public void WebView2_does_not_claim_transparent_background()
+    {
+        // #199：宿主 STATIC 窗口不透明，透明网页无法透出 AwAUI 内容
+        Assert.False(new Win32WebViewBackend().Capabilities.HasFlag(WebViewCapabilities.TransparentBackground));
+    }
+
+    [Fact]
     public async Task WebView2_environment_cache_shares_creation_for_the_same_profile()
     {
         int addRefCount = 0;
