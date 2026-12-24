@@ -460,6 +460,7 @@ public sealed partial class RenderPipeline
         _hitClipShape = default;
         _hitSpace = null;
         _transformDepth = 0;
+        _slotDepth = 0;
         _backdrops.Clear();
         _suppress = 0;
         _unitDepth = 0;
@@ -1408,8 +1409,11 @@ public sealed partial class RenderPipeline
         var savedHitClip = _hitClip;
         var savedHitClipShape = _hitClipShape;
         var savedIncremental = _incremental;
+        var savedSnapshot = _recordingSnapshot;
+        var savedSlotDepth = _slotDepth;
         try
         {
+            _recordingSnapshot = true;
             using var dc = new DrawingContext(256);
             _dc = dc;
             _cull = s_noClip;
@@ -1438,6 +1442,8 @@ public sealed partial class RenderPipeline
             _hitClip = savedHitClip;
             _hitClipShape = savedHitClipShape;
             _incremental = savedIncremental;
+            _recordingSnapshot = savedSnapshot;
+            _slotDepth = savedSlotDepth;
         }
     }
 
@@ -3446,7 +3452,7 @@ public sealed partial class RenderPipeline
         {
             // 自定义 DrawingSurface 内部调用了 DrawBackdrop：登记背板脏区，确保背景动画能触发重采样
             var read = rect.Offset(b.Border.X, b.Border.Y).Inflate(72f);
-            _backdrops.Add(MapDamageToRoot(b.Element, read));
+            AddBackdrop(b.Element, read);
         }
     }
 

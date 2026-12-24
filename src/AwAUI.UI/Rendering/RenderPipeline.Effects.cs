@@ -140,8 +140,22 @@ public sealed partial class RenderPipeline
     /// <summary>沿祖先链映射损伤 / 几何时的步数上限；超出时整帧重画（极深的树）。</summary>
     const int MaxMapSteps = 100_000;
 
-    /// <summary>本轮绘制中的背景滤镜：根空间中的读取范围（形状外扩滤镜范围）。用于把损伤扩大到整个读取范围。</summary>
-    readonly List<Rect> _backdrops = new();
+    /// <summary>
+    /// 最近一轮绘制中的背景滤镜：元素、元素空间中的读取范围（形状外扩滤镜范围）及其根空间映射。用于把损伤扩大到整个读取范围。
+    /// </summary>
+    readonly List<(Element Element, Rect Read, Rect Root)> _backdrops = new();
+
+    void AddBackdrop(Element e, Rect read) => _backdrops.Add((e, read, MapDamageToRoot(e, read)));
+
+    /// <summary>纯合成帧没有重新绘制：背景滤镜可能随自身或祖先的槽移动了，按当前位置重新映射读取范围。</summary>
+    void RemapBackdrops()
+    {
+        for (int i = 0; i < _backdrops.Count; i++)
+        {
+            var (e, read, _) = _backdrops[i];
+            _backdrops[i] = (e, read, MapDamageToRoot(e, read));
+        }
+    }
 
     // ------------------------------------------------------------ 样式判定
 
@@ -1053,6 +1067,7 @@ public sealed partial class RenderPipeline
         {
             RecordTranslation(ctx);
             visualSlotPushed = true;
+            _slotDepth++;
         }
         else if (hasVisualSlot)
         {
@@ -1060,6 +1075,8 @@ public sealed partial class RenderPipeline
             _dc?.PushVisualSlot(slotId, slotGen, ctx.Border, canNeedLayer: true);
             ctx.VisualRecordedPaintSerial = _visualPaintSerial;
             visualSlotPushed = true;
+            // 槽之后可以不重录就移动：四周多录一个视口，常见的滑入不必中途重录。嵌套的槽共用最外层的余量
+            if (_slotDepth++ == 0) _cull = _cull.Inflate(_cull.Width, _cull.Height);
             if (ctx.HasVisualMatrix)
             {
                 var vc = _cull.TransformBounds(ctx.VisualInverseMatrix);
@@ -1083,7 +1100,7 @@ public sealed partial class RenderPipeline
                     bdc.DrawBackdrop(new RoundRect(projectedBounds, 0f), perspBackdrop, Math.Min(1f, s.Opacity));
                     bdc.Restore();
                     var read = InflateForFilter(perspBackdrop, projectedBounds);
-                    _backdrops.Add(MapDamageToRoot(ctx.Element, read));
+                    AddBackdrop(ctx.Element, read);
                     perspectiveBackdropPainted = true;
                 }
             }
@@ -1119,6 +1136,7 @@ public sealed partial class RenderPipeline
         {
             scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: false, transformed: false, perspectiveLayerPushed: false, visualSlotPushed: true);
         }
+        if (hasVisualSlot && !translation) RecordSlotCull(ctx);
         fxStart = _dc?.CommandByteLength ?? 0;
         if (ctx.ClipPath is { } clip) _dc?.ClipPath(clip);
         if (ctx.HasPerspectiveTransform)
@@ -1153,7 +1171,7 @@ public sealed partial class RenderPipeline
             // 读取范围（根空间）：损伤一旦触及就扩大到整个范围（见 ExpandBackdropDamage）
             var read = InflateForFilter(backdrop, shape.Rect);
             if (ctx.ClipPath is { } cp) read = read.Intersect(InflateForFilter(backdrop, cp.Bounds));
-            _backdrops.Add(MapDamageToRoot(ctx.Element, read));
+            AddBackdrop(ctx.Element, read);
         }
         fxEnd = _dc?.CommandByteLength ?? 0;
         return true;
@@ -1228,7 +1246,11 @@ public sealed partial class RenderPipeline
     void LeaveEffects(in EffectsScope scope)
     {
         if (scope.PerspectiveLayerPushed) _dc?.PopLayer();
-        if (scope.VisualSlotPushed) _dc?.PopVisualSlot();
+        if (scope.VisualSlotPushed)
+        {
+            _dc?.PopVisualSlot();
+            _slotDepth--;
+        }
         _cull = scope.Cull;
         if (scope.Transformed) _transformDepth--;
         if (!scope.Entered) return;
@@ -1282,7 +1304,7 @@ public sealed partial class RenderPipeline
         for (int round = 0; round <= _backdrops.Count; round++)
         {
             bool changed = false;
-            foreach (var r in _backdrops)
+            foreach (var (_, _, r) in _backdrops)
             {
                 if (_damage.Width <= 0 && _damage.Height <= 0) return;
                 if (!r.Intersects(_damage) || ContainsRect(_damage, r)) continue;
@@ -2239,7 +2261,7 @@ public sealed partial class RenderPipeline
                 _dc?.DrawBackdrop(shape, backdrop, Math.Min(1, s.Opacity));
                 var read = InflateForFilter(backdrop, shape.Rect);
                 if (b.ClipPath is { } cp2) read = read.Intersect(InflateForFilter(backdrop, cp2.Bounds));
-                _backdrops.Add(MapDamageToRoot(b.Element, read));
+                AddBackdrop(b.Element, read);
             }
             if (!hiddenOpacity && (b.Filter is not null || !s.MaskImage.IsNone))
             {

@@ -101,9 +101,74 @@ public sealed partial class RenderPipeline
         }
     }
 
+    int _slotDepth;
+    bool _recordingSnapshot;
+
+    /// <summary>录制时有内容落在剔除范围之外的槽（<see cref="RenderBox.SlotCull"/>）。通常为空。</summary>
+    readonly List<RenderBox> _culledSlots = new();
+    readonly List<RenderBox> _cullPath = new();
+
+    /// <summary>
+    /// 进入槽之后（<see cref="_cull"/> 已换算到元素自己的空间）记下剔除范围：范围之外的后代没有录制，
+    /// 之后的纯合成帧若让它们露出来就必须重录（<see cref="RevealsCulledContent"/>）。
+    /// </summary>
+    void RecordSlotCull(RenderBox box)
+    {
+        // 子树快照不剔除，也不影响屏幕上那一帧的录制
+        if (_recordingSnapshot) return;
+        var cull = _cull.Offset(-box.Border.X, -box.Border.Y);
+        // 复用缓存的单元时只遍历、不录制：命中表按现在的范围登记，命令仍是原来的范围，两者都要满足
+        if (_dc is null && box.SlotCull is { } recorded) cull = cull.Intersect(recorded);
+        bool complete = ContainsRect(cull, box.ContentInkLocal);
+        bool listed = box.SlotCull is not null;
+        box.SlotCull = complete ? null : cull;
+        if (!complete && !listed) _culledSlots.Add(box);
+        else if (complete && listed) _culledSlots.Remove(box);
+    }
+
+    /// <summary>本帧移动槽之后，是否有录制时被剔除的内容进入了视口。</summary>
+    bool RevealsCulledContent(Rect viewport)
+    {
+        for (int i = _culledSlots.Count - 1; i >= 0; i--)
+        {
+            var box = _culledSlots[i];
+            if (box.SlotCull is not { } recorded || !box.Element.IsAttached || !ReferenceEquals(box.Element.Render, box))
+            {
+                _culledSlots.RemoveAt(i);
+                continue;
+            }
+            var visible = box.ContentInk.Intersect(VisibleIn(box, viewport));
+            if (visible.Width > 0 && visible.Height > 0 && !ContainsRect(recorded, visible.Offset(-box.Border.X, -box.Border.Y))) return true;
+        }
+        return false;
+    }
+
+    /// <summary>视口换算到元素自己的（未变换的）空间，与 <see cref="EnterEffects(RenderBox, ref EffectsScope)"/> 对剔除矩形的换算一致。</summary>
+    Rect VisibleIn(RenderBox box, Rect viewport)
+    {
+        _cullPath.Clear();
+        for (var x = box.Element; x is not null; x = x.Parent)
+            if (x.Render is { } b && (b.HasEffects || b.HasVisualMatrix)) _cullPath.Add(b);
+        var r = viewport;
+        for (int i = _cullPath.Count - 1; i >= 0; i--)
+        {
+            var b = _cullPath[i];
+            if (b.HasPerspectiveTransform || UsedPreserve3D(b) || IsParentPreserve3D(b)) return s_noClip;
+            if (b.HasVisualMatrix) r = r.TransformBounds(b.VisualInverseMatrix);
+            if (b.HasTransform) r = r.TransformBounds(b.InverseTransform);
+            if (!r.IsFinite) return s_noClip;
+        }
+        return r;
+    }
+
     void ReleaseVisualSlot(Element e)
     {
         if (e.Render is not { } box) return;
+        if (box.SlotCull is not null)
+        {
+            box.SlotCull = null;
+            _culledSlots.Remove(box);
+        }
         ReleaseTranslationSlot(box);
         uint id = box.VisualSlotId;
         if (id != 0)
@@ -381,6 +446,13 @@ public sealed partial class RenderPipeline
             return false;
         }
 
+        // 7. 槽内录制时在视口外被剔除的后代，随槽移动露出来了 -> 回退标准 PaintPass 录制它们。
+        if (_culledSlots.Count != 0 && RevealsCulledContent(cull))
+        {
+            LastPureCompositeRejectReason = "culled-content-entered";
+            return false;
+        }
+
         for (int i = 0; i < dirtyComposite.Count; i++)
         {
             var e = dirtyComposite[i];
@@ -391,6 +463,11 @@ public sealed partial class RenderPipeline
         _visualSlots.TouchVersion();
         _frameVersion++;
 
+        if (trackDamage && _backdrops.Count != 0)
+        {
+            RemapBackdrops();
+            ExpandBackdropDamage();
+        }
         if (_damageAll || !trackDamage)
         {
             _lastDamage = null;
