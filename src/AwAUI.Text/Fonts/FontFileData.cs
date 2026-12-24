@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Buffers.Binary;
 using System.IO;
 using System.IO.MemoryMappedFiles;
 
@@ -75,6 +76,50 @@ internal sealed unsafe class FontFileData : MemoryManager<byte>
     }
 
     const long MinMappedBytes = 64 * 1024;
+
+    /// <summary>
+    /// 打开字体文件，并在内存中把指定字型的轮廓表（glyf / CFF / CFF2）改名，使引擎视其为没有轮廓。
+    /// 用写时复制映射：只有被改写的目录页成为私有内存，文件本身不变。
+    /// </summary>
+    /// <exception cref="IOException">文件不存在或无法读取。</exception>
+    /// <exception cref="UnauthorizedAccessException">没有读取权限。</exception>
+    public static ReadOnlyMemory<byte> OpenWithoutOutlines(string path, int faceIndex)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        long length = stream.Length;
+        if (length is < MinMappedBytes or > int.MaxValue)
+        {
+            var bytes = File.ReadAllBytes(path);
+            HideOutlineTables(bytes, faceIndex);
+            return bytes;
+        }
+        var file = MemoryMappedFile.CreateFromFile(stream, null, 0, MemoryMappedFileAccess.Read, HandleInheritability.None, leaveOpen: true);
+        var view = file.CreateViewAccessor(0, length, MemoryMappedFileAccess.CopyOnWrite);
+        var data = new FontFileData(file, view, (int)length);
+        HideOutlineTables(data.GetSpan(), faceIndex);
+        return data.Memory;
+    }
+
+    /// <summary>把表目录中轮廓表标记的末字节改为小写 'x'（目录仍按标记有序）。数据不是有效的 sfnt 时不改写。</summary>
+    internal static void HideOutlineTables(Span<byte> data, int faceIndex)
+    {
+        uint offset = 0;
+        if (data.Length >= 12 && data.Slice(0, 4).SequenceEqual("ttcf"u8))
+        {
+            uint count = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(8));
+            if ((uint)faceIndex >= count || 16L + faceIndex * 4L > data.Length) return;
+            offset = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(12 + faceIndex * 4));
+        }
+        if (offset + 12L > data.Length) return;
+        int tables = BinaryPrimitives.ReadUInt16BigEndian(data.Slice((int)offset + 4));
+        for (int i = 0; i < tables; i++)
+        {
+            long record = offset + 12L + i * 16L;
+            if (record + 16 > data.Length) return;
+            var tag = data.Slice((int)record, 4);
+            if (tag.SequenceEqual("glyf"u8) || tag.SequenceEqual("CFF "u8) || tag.SequenceEqual("CFF2"u8)) tag[3] = (byte)'x';
+        }
+    }
 
     public override Span<byte> GetSpan()
     {

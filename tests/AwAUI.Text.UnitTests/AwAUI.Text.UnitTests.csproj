@@ -2,6 +2,7 @@
   <Import Project="$(RepoRoot)build/Tests.props" />
   <ItemGroup>
     <ProjectReference Include="../../src/AwAUI.Text/AwAUI.Text.csproj" />
+    <ProjectReference Include="../../src/MacOS/AwAUI.MacOS/AwAUI.MacOS.csproj" />
     <!-- 黄金图像：用软件后端光栅化字形轮廓，PNG 编解码比对 -->
     <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
     <ProjectReference Include="../../src/AwAUI.Imaging/AwAUI.Imaging.csproj" />

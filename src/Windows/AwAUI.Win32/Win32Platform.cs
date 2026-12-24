@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using AwAUI.Graphics.Text;
 using AwAUI.Platform;
 using AwAUI.Threading;
 using AwAUI.Win32.Interop;
@@ -169,6 +170,8 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
     /// <summary>系统通知服务（WinRT Toast，无有效 AUMID 时降级为托盘气泡通知）。</summary>
     public override NotificationService Notifications => _notifications ??= new Win32NotificationService(this);
 
+    Win32SystemFontProvider? _systemFonts;
+
     public override T? GetService<T>() where T : class
     {
         // 与 macOS / Headless 一致：具体类型（Win32Screens、Win32Clipboard……）也能取到，
@@ -186,6 +189,8 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
             return (T)(object)(_dialogs ??= new Win32DialogService(this));
         if (typeof(T) == typeof(IShareService))
             return (T)(object)(_share ??= new Win32ShareService(this));
+        if (typeof(T) == typeof(SystemFontProvider))
+            return (T)(object)(_systemFonts ??= new Win32SystemFontProvider());
         // 激活 / 首选项 / 安全存储是进程级单例（design/59，D94–D97）
         if (DesktopServices.GetService<T>(this, static appId => new Win32SecureStorage(appId)) is { } desktop)
             return desktop;

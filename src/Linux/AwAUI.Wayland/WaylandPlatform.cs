@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using AwAUI.Linux.Shared;
+using AwAUI.Graphics.Text;
 using AwAUI.Platform;
 using AwAUI.Threading;
 using static AwAUI.Wayland.WaylandNative;
@@ -299,6 +300,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     ILinuxFileChooserParent? FindShareParent() =>
         _keyboardFocus is { IsVisible: true } focused ? focused : LinuxPortalParent.PickWindow(_windows);
 
+    FontconfigSystemFontProvider? _systemFonts;
+
     public override T? GetService<T>() where T : class
     {
         if (this is T self) return self;
@@ -311,6 +314,8 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
         }
         if (typeof(T) == typeof(StorageProvider))
             return StorageProvider as T;
+        if (typeof(T) == typeof(SystemFontProvider))
+            return (T)(object)(_systemFonts ??= new FontconfigSystemFontProvider());
         if (typeof(T) == typeof(NotificationService))
             return Notifications as T;
         // Wayland 不开放传统全局键盘抓取：经 xdg-desktop-portal GlobalShortcuts 申请（design/59 D95）

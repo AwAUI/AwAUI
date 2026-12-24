@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using AwAUI.Css;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Text;
 using AwAUI.Platform;
 using AwAUI.Text;
 using AwAUI.Themes.Fluent;
@@ -210,10 +211,12 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
     }
 
     /// <summary>
-    /// 默认字体集合：系统字体（<see cref="SystemFonts.CreateCollection"/>）。没有系统字体可枚举的平台（浏览器）重写它注册内置字体，
-    /// 平台自带字体来源的（iOS）从 <paramref name="platform"/> 取。
+    /// 默认字体集合：系统字体，平台经 <c>GetService&lt;SystemFontProvider&gt;</c> 提供原生字体服务时接入
+    /// （<see cref="SystemFonts.CreateProvider"/>）。没有系统字体可枚举的平台（浏览器）重写它注册内置字体，
+    /// 字体来源完全由平台决定的（iOS）同样重写它。
     /// </summary>
-    protected virtual FontCollection CreateFontCollection(PlatformBackend? platform) => SystemFonts.CreateCollection();
+    protected virtual FontCollection CreateFontCollection(PlatformBackend? platform) =>
+        new() { SystemFonts = SystemFonts.CreateProvider(platform?.GetService<SystemFontProvider>()) };
 
     // ---- 宿主 ----
 

@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="AwAUI.Platform.UnitTests" />
+    <InternalsVisibleTo Include="AwAUI.Text.UnitTests" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="$(RepoRoot)src/Shared/Platform/MessageBoxButtonLabels.cs" Link="Shared/Platform/MessageBoxButtonLabels.cs" />
