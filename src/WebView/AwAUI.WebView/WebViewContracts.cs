@@ -24,6 +24,9 @@ public enum WebViewCapabilities
     SnapshotCapture = 1 << 3,
     IncognitoProfile = 1 << 4,
     CookieManagement = 1 << 5,
+    /// <summary>
+    /// 底色透明时，网页的透明区域会透出下方的 AwAUI 内容。Windows（WebView2）后端目前不支持，因此不声明此能力。
+    /// </summary>
     TransparentBackground = 1 << 6,
     ProcessCrashRecovery = 1 << 7,
 }
@@ -205,7 +208,11 @@ public sealed class WebViewCreationOptions
     public bool AllowJavaScript { get; set; } = true;
     public WebViewAutoplayPolicy AutoplayPolicy { get; set; } = WebViewAutoplayPolicy.UserGestureRequired;
 
-    /// <summary>默认底色；为 null 时自动跟随当前窗口浅色/深色偏好，避免加载瞬间白屏闪烁。</summary>
+    /// <summary>
+    /// 默认底色；为 null 时自动跟随当前窗口浅色/深色偏好，避免加载瞬间白屏闪烁。
+    /// 透明底色只有在后端声明 <see cref="WebViewCapabilities.TransparentBackground"/> 时才会透出 AwAUI 内容；
+    /// Windows 上透明区域显示为不透明的系统底色，请改用与周围界面一致的不透明颜色。
+    /// </summary>
     public Color? DefaultBackgroundColor { get; set; }
 
     public WebViewDetachPolicy DetachPolicy { get; set; } = WebViewDetachPolicy.DisposeOnDetach;

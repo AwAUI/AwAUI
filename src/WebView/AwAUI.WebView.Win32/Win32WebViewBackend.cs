@@ -28,13 +28,14 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
 
     public override string Name => "Windows WebView2 (COM vtable)";
 
+    // 不声明 TransparentBackground（#199）：窗口化 WebView2 位于两层 STATIC 子窗口（实例宿主与裁剪容器）之内，
+    // 它们会绘制不透明的系统底色，透明网页透出的是该底色而不是 AwAUI 内容。
     public override WebViewCapabilities Capabilities =>
         WebViewCapabilities.CustomSchemes
         | WebViewCapabilities.PreloadScripts
         | WebViewCapabilities.DevTools
         | WebViewCapabilities.SnapshotCapture
         | WebViewCapabilities.IncognitoProfile
-        | WebViewCapabilities.TransparentBackground
         | WebViewCapabilities.ProcessCrashRecovery;
 
     public override async Task<WebViewInstance> CreateInstanceAsync(
