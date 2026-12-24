@@ -54,14 +54,21 @@ public class AnimationValuesTests
         for (int f = 1; f <= 120; f++) Advance(f);
         var saved = samples[^1];
         var transform = saved.GetTransformMatrix(202, 129);
-        iterations = 0;
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (int f = 121; f <= 240; f++) Advance(f);
-        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        // 其他线程触发 GC 时，本线程分配块中未用完的部分（不足 8 KB）会一次性计入本线程的分配量。
+        // 这种误差不会在下一轮重复，而每帧都有的分配每一轮都会出现，因此只要求其中一轮为 0。
+        int frame = 120;
+        long bytes = long.MaxValue;
+        for (int round = 0; round < 3 && bytes != 0; round++)
+        {
+            iterations = 0;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 120; i++) Advance(++frame);
+            bytes = Math.Min(bytes, GC.GetAllocatedBytesForCurrentThread() - before);
+            Assert.Equal(count * 2, iterations);
+        }
         Assert.Equal(0, bytes);
-        Assert.Equal(count * 2, iterations);
         Assert.True(sum > 0);
-        Advance(250);
+        Advance(frame + 10);
         Assert.Equal(transform, saved.GetTransformMatrix(202, 129));
         Assert.NotEqual(transform, samples[^1].GetTransformMatrix(202, 129));
     }

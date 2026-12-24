@@ -741,6 +741,29 @@ public partial class ExtremeHighFrequencyPipelineTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>
+    /// 逐帧测量，返回每帧耗时的中位数与每帧分配。中位数不受个别帧被抢占、GC 或 JIT 打断的影响。
+    /// 其他线程触发 GC 时，本线程分配块的剩余部分（不足 8 KB）会一次性计入分配量，因此分配取两轮中较小的一轮。
+    /// </summary>
+    static (double MsPerFrame, long BytesPerFrame) MeasureFrames(int frames, Action<int> runFrame)
+    {
+        var ticks = new long[frames * 2];
+        long bytes = long.MaxValue;
+        for (int round = 0; round < 2; round++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 1; i <= frames; i++)
+            {
+                long start = Stopwatch.GetTimestamp();
+                runFrame(i);
+                ticks[round * frames + i - 1] = Stopwatch.GetTimestamp() - start;
+            }
+            bytes = Math.Min(bytes, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+        Array.Sort(ticks);
+        return (ticks[frames] * 1000.0 / Stopwatch.Frequency, bytes / frames);
+    }
+
     [Fact]
     public void Benchmark_1000_element_tree_60Hz_PureComposite_vs_StyleOverride_and_StateRebuild()
     {
@@ -773,15 +796,11 @@ public partial class ExtremeHighFrequencyPipelineTests(ITestOutputHelper output)
         // Warmup
         for (int i = 0; i < 5; i++) { stateX.Value = i; baseline.Root.RunFrame(); }
 
-        long allocBase0 = GC.GetAllocatedBytesForCurrentThread();
-        long swBase = Stopwatch.GetTimestamp();
-        for (int i = 1; i <= frames; i++)
+        var (baseMsPerFrame, baseBytesPerFrame) = MeasureFrames(frames, i =>
         {
             stateX.Value = i * 3.5f;
             baseline.Root.RunFrame();
-        }
-        double baseMsPerFrame = Stopwatch.GetElapsedTime(swBase).TotalMilliseconds / frames;
-        long baseBytesPerFrame = (GC.GetAllocatedBytesForCurrentThread() - allocBase0) / frames;
+        });
 
         // 2. Old best practice: SetStyleOverride("transform", ...)
         var ovList = new NodeList();
@@ -798,15 +817,11 @@ public partial class ExtremeHighFrequencyPipelineTests(ITestOutputHelper output)
         var ovTarget = styleOv.El("target");
         for (int i = 0; i < 5; i++) { ovTarget.SetStyleOverride("transform", $"translate3d({i}px, 0px, 0px)"); styleOv.Root.RunFrame(); }
 
-        long allocOv0 = GC.GetAllocatedBytesForCurrentThread();
-        long swOv = Stopwatch.GetTimestamp();
-        for (int i = 1; i <= frames; i++)
+        var (ovMsPerFrame, ovBytesPerFrame) = MeasureFrames(frames, i =>
         {
             ovTarget.SetStyleOverride("transform", $"translate3d({(i * 3.5f).ToString("0.##", CultureInfo.InvariantCulture)}px, 0px, 0px)");
             styleOv.Root.RunFrame();
-        }
-        double ovMsPerFrame = Stopwatch.GetElapsedTime(swOv).TotalMilliseconds / frames;
-        long ovBytesPerFrame = (GC.GetAllocatedBytesForCurrentThread() - allocOv0) / frames;
+        });
 
         // 3. New Extreme Pipeline: [Motion] + BindVisual + VisualSlot Pure-Composite Fast Path
         var clock = new ManualUIClock();
@@ -824,17 +839,13 @@ public partial class ExtremeHighFrequencyPipelineTests(ITestOutputHelper output)
         }
 
         var pinnedDisplayList = fast.Pipeline.Frame;
-        long allocFast0 = GC.GetAllocatedBytesForCurrentThread();
-        long swFast = Stopwatch.GetTimestamp();
-        for (int i = 1; i <= frames; i++)
+        var (fastMsPerFrame, fastBytesPerFrame) = MeasureFrames(frames, i =>
         {
             comp.SlideX = 10f + i * 3.5f;
             fast.Root.RunFrame();
             Assert.True(fast.Pipeline.LastFramePureComposite);
             Assert.Same(pinnedDisplayList, fast.Pipeline.Frame);
-        }
-        double fastMsPerFrame = Stopwatch.GetElapsedTime(swFast).TotalMilliseconds / frames;
-        long fastBytesPerFrame = (GC.GetAllocatedBytesForCurrentThread() - allocFast0) / frames;
+        });
 
         output.WriteLine($"[1000-node 60Hz Benchmark]");
         output.WriteLine($"  Baseline State<T> rebuild : {baseMsPerFrame:F3} ms/frame | {baseBytesPerFrame:N0} B/frame");
