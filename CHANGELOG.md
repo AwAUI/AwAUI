@@ -10,6 +10,8 @@
 - **修复 Windows 上 GPU 渲染时 ClearType 不生效（#228）**：窗口设置 `TextAntialiasing = TextAntialiasingMode.Auto` 后，Direct3D 11 后端没有读取系统的子像素排列，文字始终是灰度抗锯齿；现在与软件渲染一致。同时修复滚动时新露出的文字退回灰度的问题，窗口截图也会包含 LCD 文字。默认值仍为灰度，合成斜体仍使用灰度。
 - **合成粗体与圆角容器内的文字支持 ClearType（#228）**：开启 LCD 文字后，没有粗体字重的字体所用的合成粗体不再退回灰度。软件渲染下圆角裁剪（`border-radius` 加 `overflow: hidden`）内的文字，以及 GPU 渲染下嵌套圆角与路径裁剪内的文字，也保持 LCD，包括被圆角切到的字形。
 - **`SizeOptimized` 发布版不再把本地时区变成 UTC（#210）**：预设不再默认设置 `InvariantTimezone=true`，`TimeZoneInfo.Local` 与 `DateTimeOffset.Now` 恢复使用系统时区；用到时区数据的应用体积约增加 100 KB。预设仍默认设置 `InvariantGlobalization=true` 与 `StackTraceSupport=false`，发布时会在输出中提示，影响与关闭方法见入门文档。已用 `awaui-cross` 模板创建的项目需要自行删除 `Directory.Build.props` 中的 `InvariantTimezone` 一行。
+- **饼图悬停不再出现重影（#224）**：`PieChart` 的 `HoverOffset` 大于 0（默认为 6）时，悬停的扇区移开后，原位置还留着一份未移动的扇区。现在只绘制移动后的扇区，为此悬停变化时会重画整个饼图；`HoverOffset` 为 0 时仍只更新高亮层。
+- **柱状图的 0 值不再画出 1 像素的柱子（#225）**：`BarChart` 中值为 0 的数据原先会在基线下方，或堆叠柱的顶端多出一条线。现在不再绘制，但数据点仍可通过键盘和读屏访问；`ComputeBars` 为 0 值返回高度为 0 的矩形，堆叠模式不再显示 0 值的数值标签。很小的正负值仍至少显示 1 像素，但不会越过基线。
 
 ## [0.3.17] - 2026-12-24
 

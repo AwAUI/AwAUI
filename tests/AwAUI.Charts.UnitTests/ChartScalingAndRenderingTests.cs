@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AwAUI.Css.Values;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Commands;
 using AwAUI.Platform;
@@ -299,6 +300,190 @@ public sealed class ChartScalingAndRenderingTests
 
         Assert.True(CountSolidFillPaths(pipeline.Frame, first) > 0, "first pie slice fill should reach the live frame DisplayList");
         Assert.True(CountSolidFillPaths(pipeline.Frame, second) > 0, "second pie slice fill should reach the live frame DisplayList");
+    }
+
+    [Theory]
+    [InlineData(0f, 0f)]
+    [InlineData(5f, 0f)]
+    [InlineData(5f, 0.62f)]
+    public void PieChart_Hover_MovesTheSliceWithoutLeavingACopyBehind(float hoverOffset, float innerRadiusRatio)
+    {
+        var first = Color.FromRgb(34, 197, 94);
+        var second = Color.FromRgb(156, 163, 175);
+        var chart = new PieChart
+        {
+            Width = 320,
+            Height = 240,
+            HoverOffset = hoverOffset,
+            InnerRadiusRatio = innerRadiusRatio,
+            Slices = new[] { new PieSlice("Proxy", 60, first), new PieSlice("Direct", 40, second) },
+        };
+        var bounds = new Rect(0, 0, chart.Width, chart.Height);
+        var slice = chart.ComputeSlices(chart.ComputePlotArea(bounds))[0];
+        float mid = slice.StartRadians + slice.SweepRadians * 0.5f;
+        Point At(float radius) => new(slice.Center.X + MathF.Cos(mid) * radius, slice.Center.Y + MathF.Sin(mid) * radius);
+        var hovered = chart.HitTest(At((slice.InnerRadius + slice.OuterRadius) * 0.5f), bounds);
+        Assert.Equal(0, hovered!.PointIndex);
+
+        using var idle = RenderChart(chart, null);
+        using var hover = RenderChart(chart, hovered);
+        if (hoverOffset > 0)
+        {
+            // 扇区沿半径方向移开后，原位置靠近圆心的一段必须露出背景，而不是留着没移动的那一份。
+            var vacated = At(slice.InnerRadius + 2f);
+            Assert.Equal(first, PixelAt(idle, vacated));
+            Assert.Equal(Color.White, PixelAt(hover, vacated));
+        }
+        // 移动后的扇区保持原色（不透明），并带白色描边；另一个扇区不受影响。
+        Assert.Equal(first, PixelAt(hover, At((slice.InnerRadius + slice.OuterRadius) * 0.5f + hoverOffset)));
+        Assert.Equal(1, CountStrokes(chart.RenderDisplayList(hovered: hovered)));
+        Assert.Equal(1, CountSolidFillPaths(chart.RenderDisplayList(hovered: hovered), second));
+    }
+
+    [Fact]
+    public void PieChart_LiveHover_RepaintsTheDataLayerAndRestoresItOnLeave()
+    {
+        var first = Color.FromRgb(34, 197, 94);
+        var chart = new PieChart
+        {
+            Width = 320,
+            Height = 240,
+            HoverOffset = 5f,
+            Slices = new[] { new PieSlice("Proxy", 60, first), new PieSlice("Direct", 40) },
+        };
+        var (root, pipeline) = Mount(chart);
+        Assert.Equal(1, CountSolidFillPaths(pipeline.Frame, first));
+        int strokes = CountStrokes(pipeline.Frame);
+        CssVisibility RingVisibility() => CollectElements(root.RootElement).Single(e => e.GetAttribute("part") == "pie-ring").ComputedStyle!.Visibility;
+        Assert.Equal(CssVisibility.Visible, RingVisibility());
+
+        var plot = CollectElements(root.RootElement).Single(e => e.GetAttribute("part") == "plot").GetBoundingClientRect();
+        var slice = chart.ComputeSlices(chart.ComputePlotArea(new Rect(0, 0, 320, 240)))[0];
+        float mid = slice.StartRadians + slice.SweepRadians * 0.5f;
+        MovePointer(root, new Point(plot.X + slice.Center.X + MathF.Cos(mid) * 40f, plot.Y + slice.Center.Y + MathF.Sin(mid) * 40f));
+        Assert.Equal(1, CountSolidFillPaths(pipeline.Frame, first));
+        Assert.Equal(strokes + 1, CountStrokes(pipeline.Frame));
+        Assert.Equal(CssVisibility.Hidden, RingVisibility());
+
+        MovePointer(root, new Point(plot.X + 1f, plot.Y + 1f));
+        Assert.Equal(1, CountSolidFillPaths(pipeline.Frame, first));
+        Assert.Equal(strokes, CountStrokes(pipeline.Frame));
+        Assert.Equal(CssVisibility.Visible, RingVisibility());
+    }
+
+    [Theory]
+    [InlineData(BarChartMode.Grouped, 0f)]
+    [InlineData(BarChartMode.Grouped, 2f)]
+    [InlineData(BarChartMode.Stacked, 0f)]
+    [InlineData(BarChartMode.Stacked, 2f)]
+    public void BarChart_ZeroValues_DrawNothingButKeepTheirDataPoints(BarChartMode mode, float cornerRadius)
+    {
+        var upper = Color.FromRgb(156, 163, 175);
+        BarChart Chart(double empty) => new()
+        {
+            Width = 400,
+            Height = 240,
+            Mode = mode,
+            CornerRadius = cornerRadius,
+            Categories = new[] { "18:00", "22:00", "00:00" },
+            Series = new[]
+            {
+                new ChartSeries("Proxy", new[] { empty, 15.0, 12.0 }, Color.FromRgb(34, 197, 94)),
+                new ChartSeries("Direct", new[] { empty, empty, 1.5 }, upper),
+            },
+        };
+        var chart = Chart(0.0);
+        var bounds = new Rect(0, 0, chart.Width, chart.Height);
+        var bars = chart.ComputeBars(chart.ComputePlotArea(bounds), chart.ComputeYRange());
+        Assert.Equal(6, bars.Count);
+        Assert.All(bars.Where(b => b.Value == 0), b => Assert.Equal(0f, b.Rect.Height));
+
+        // 0 与缺失值（NaN）画出的像素相同，悬停 0 值也不画高亮框。
+        using var zero = RenderChart(chart, null);
+        using var missing = RenderChart(Chart(double.NaN), null);
+        var bar = bars.First(b => b.Value == 0);
+        using var highlighted = RenderChart(chart, new ChartHitTestResult(bar.SeriesIndex, bar.CategoryIndex, "", "", 0, default, bar.Color));
+        for (int y = 0; y < zero.Height; y++)
+        {
+            Assert.True(zero.GetRow(y).SequenceEqual(missing.GetRow(y)), $"row {y}");
+            Assert.True(zero.GetRow(y).SequenceEqual(highlighted.GetRow(y)), $"highlighted row {y}");
+        }
+
+        // 堆叠时 0 值不能抢走下层柱子顶边的命中；数据点仍可用键盘访问。
+        var lower = bars.Single(b => b.SeriesIndex == 0 && b.CategoryIndex == 1);
+        Assert.Equal(15.0, chart.HitTest(new Point(lower.Rect.X + 1f, lower.Rect.Top), bounds)!.Value);
+        var (root, _) = Mount(chart);
+        Assert.Equal(6, CollectElements(root.RootElement).Count(e => e.GetAttribute("part") == "data-point"));
+        Assert.Equal(mode == BarChartMode.Stacked ? 3 : 6, CollectElements(root.RootElement).Count(e => e.GetAttribute("part") == "value-label"));
+    }
+
+    [Theory]
+    [InlineData(BarChartMode.Grouped)]
+    [InlineData(BarChartMode.Stacked)]
+    public void BarChart_TinyValues_StayOnTheirSideOfTheBaseline(BarChartMode mode)
+    {
+        var chart = new BarChart
+        {
+            Width = 400,
+            Height = 240,
+            Mode = mode,
+            YMin = -100,
+            YMax = 100,
+            Series = new[] { new ChartSeries("S", new[] { 0.001, -0.001, 50, -50 }) },
+        };
+        var plot = chart.ComputePlotArea(new Rect(0, 0, chart.Width, chart.Height));
+        var range = chart.ComputeYRange();
+        float baseline = ChartScale.MapY(0, range.Min, range.Max, plot);
+        var bars = chart.ComputeBars(plot, range);
+
+        Assert.Equal(1f, bars[0].Rect.Height, 3);
+        Assert.Equal(1f, bars[1].Rect.Height, 3);
+        Assert.Equal(baseline, bars[0].Rect.Bottom, 3);
+        Assert.Equal(baseline, bars[1].Rect.Top, 3);
+        Assert.Equal(baseline, bars[2].Rect.Bottom, 3);
+        Assert.Equal(baseline, bars[3].Rect.Top, 3);
+    }
+
+    static Bitmap RenderChart(ChartBase chart, ChartHitTestResult? hovered)
+    {
+        var bitmap = new Bitmap(new PixelSize((int)chart.Width, (int)chart.Height), PixelFormat.Rgba8888);
+        using var backend = new SoftwareRenderBackend();
+        using var target = backend.CreateOffscreenTarget(bitmap.Size, 1);
+        target.Render(chart.RenderDisplayList(hovered: hovered), new RenderOptions(Color.White));
+        unsafe
+        {
+            target.ReadPixels(new PixelRect(0, 0, bitmap.Width, bitmap.Height),
+                new Span<byte>((void*)bitmap.Address, bitmap.RowBytes * bitmap.Height), PixelFormat.Rgba8888);
+        }
+        return bitmap;
+    }
+
+    static Color PixelAt(Bitmap bitmap, Point point)
+    {
+        var pixel = bitmap.GetRow((int)point.Y).Slice((int)point.X * 4, 4);
+        return Color.FromRgba(pixel[0], pixel[1], pixel[2], pixel[3]);
+    }
+
+    static int CountStrokes(DisplayList list, int depth = 0)
+    {
+        if (depth > 64) return 0;
+        int count = 0;
+        var reader = list.GetReader();
+        while (reader.MoveNext())
+        {
+            if (reader.Op == DrawOp.StrokePath) count++;
+            else if (reader.Op == DrawOp.DrawDisplayList)
+                count += CountStrokes(reader.GetResource<DisplayList>(reader.Read<DrawDisplayListCmd>().DisplayListRef), depth + 1);
+        }
+        return count;
+    }
+
+    static void MovePointer(UIRoot root, Point position)
+    {
+        root.Input.DispatchPointer(new RawPointerEvent(
+            RawPointerEventType.Move, PointerType.Mouse, 1, position,
+            PointerButtons.None, PointerButtons.None, KeyModifiers.None, TimeSpan.Zero));
+        RunSettled(root);
     }
 
     [Fact]
