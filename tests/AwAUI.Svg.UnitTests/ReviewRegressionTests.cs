@@ -17,6 +17,32 @@ public class ReviewRegressionTests
 
     static void Bounded(string text, double maxSeconds, long maxBytes)
     {
+        // 并行测试抢占 CPU 时，单次墙钟时间可能是平时的数十倍；超时后重测一次，真正的超线性开销两次都会超时。
+        var first = Measure(text, maxBytes);
+        if (first.TotalSeconds < maxSeconds) return;
+        var second = Measure(text, maxBytes);
+        Assert.True(second.TotalSeconds < maxSeconds, $"took {first}, then {second}");
+    }
+
+    /// <summary>
+    /// 与同一台机器上刚测得的参考文档比较耗时，结果不依赖机器快慢。个别测量可能被并行测试打断，
+    /// 因此最多测三次，任意一次在限度内即通过；真正的超线性开销每次都会超出。
+    /// </summary>
+    static void BoundedRelativeTo(string text, string reference, double maxRatio, long maxBytes)
+    {
+        var attempts = new List<string>();
+        for (int i = 0; i < 3; i++)
+        {
+            var expected = Measure(reference, maxBytes);
+            var actual = Measure(text, maxBytes);
+            if (actual.TotalSeconds < expected.TotalSeconds * maxRatio) return;
+            attempts.Add($"{actual.TotalSeconds:F2} s vs {expected.TotalSeconds:F2} s");
+        }
+        Assert.Fail($"took more than {maxRatio}x the reference: {string.Join("; ", attempts)}");
+    }
+
+    static TimeSpan Measure(string text, long maxBytes)
+    {
         long before = GC.GetAllocatedBytesForCurrentThread();
         var sw = Stopwatch.StartNew();
         var doc = SvgDocument.Parse(text);
@@ -24,8 +50,8 @@ public class ReviewRegressionTests
         using (SvgGolden.Render(list, 32, 32)) { }
         sw.Stop();
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        Assert.True(sw.Elapsed.TotalSeconds < maxSeconds, $"took {sw.Elapsed}");
         Assert.True(allocated < maxBytes, $"allocated {allocated / (1 << 20)} MiB");
+        return sw.Elapsed;
     }
 
     [Fact]
@@ -42,12 +68,17 @@ public class ReviewRegressionTests
     [Fact]
     public void Gradient_with_many_children_referenced_many_times_is_bounded()
     {
-        var sb = new StringBuilder($"<svg {Ns} viewBox=\"0 0 10 10\"><defs><linearGradient id=\"g\">");
-        for (int i = 0; i < 90_000; i++) sb.Append("<desc/>");
-        sb.Append("<stop stop-color=\"red\"/><stop offset=\"1\" stop-color=\"blue\"/></linearGradient></defs>");
-        for (int i = 0; i < 90_000; i++) sb.Append("<rect width=\"1\" height=\"1\" fill=\"url(#g)\"/>");
-        sb.Append("</svg>");
-        Bounded(sb.ToString(), 20, 2L << 30);
+        // 每次引用都重新扫描子元素时，耗时约为没有多余子元素时的 20 倍以上；只扫描一次时两者相近
+        BoundedRelativeTo(Svg(90_000), Svg(0), 8, 2L << 30);
+
+        static string Svg(int children)
+        {
+            var sb = new StringBuilder($"<svg {Ns} viewBox=\"0 0 10 10\"><defs><linearGradient id=\"g\">");
+            for (int i = 0; i < children; i++) sb.Append("<desc/>");
+            sb.Append("<stop stop-color=\"red\"/><stop offset=\"1\" stop-color=\"blue\"/></linearGradient></defs>");
+            for (int i = 0; i < 90_000; i++) sb.Append("<rect width=\"1\" height=\"1\" fill=\"url(#g)\"/>");
+            return sb.Append("</svg>").ToString();
+        }
     }
 
     [Fact]
