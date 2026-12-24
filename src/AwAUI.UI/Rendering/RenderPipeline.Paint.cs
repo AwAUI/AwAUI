@@ -463,6 +463,7 @@ public sealed partial class RenderPipeline
         _hitClipShape = default;
         _hitSpace = null;
         _transformDepth = 0;
+        _slotDepth = 0;
         _backdrops.Clear();
         _suppress = 0;
         _unitDepth = 0;
@@ -1364,8 +1365,11 @@ public sealed partial class RenderPipeline
         var savedHitClip = _hitClip;
         var savedHitClipShape = _hitClipShape;
         var savedIncremental = _incremental;
+        var savedSnapshot = _recordingSnapshot;
+        var savedSlotDepth = _slotDepth;
         try
         {
+            _recordingSnapshot = true;
             using var dc = new DrawingContext(256);
             _dc = dc;
             _cull = s_noClip;
@@ -1394,6 +1398,8 @@ public sealed partial class RenderPipeline
             _hitClip = savedHitClip;
             _hitClipShape = savedHitClipShape;
             _incremental = savedIncremental;
+            _recordingSnapshot = savedSnapshot;
+            _slotDepth = savedSlotDepth;
         }
     }
 

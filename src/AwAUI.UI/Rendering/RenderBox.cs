@@ -427,6 +427,7 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     {
         public Rect? LayerInk;
         public bool LayerInkOutgrown;
+        public Rect? SlotCull;
         public string? InlineOverride;
         public InlineFlow? Flow;
         public byte AtomicAlign;
@@ -604,6 +605,16 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     {
         get => _rare is { LayerInkOutgrown: true };
         set { if (_rare is not null || value) Rare.LayerInkOutgrown = value; }
+    }
+
+    /// <summary>
+    /// 合成槽的内容录制（及登记命中表）时的剔除范围，相对边框盒原点；内容全部在范围内时为 null。
+    /// 见 RenderPipeline.RecordSlotCull。
+    /// </summary>
+    internal Rect? SlotCull
+    {
+        get => _rare?.SlotCull;
+        set { if (_rare is not null || value is not null) Rare.SlotCull = value; }
     }
 
     // ---------------- 几何与视觉效果（transform、filter、backdrop-filter、clip-path，见 RenderPipeline.Effects.cs）

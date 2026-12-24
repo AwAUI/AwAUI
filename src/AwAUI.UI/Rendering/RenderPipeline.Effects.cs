@@ -1067,6 +1067,7 @@ public sealed partial class RenderPipeline
         {
             RecordTranslation(ctx);
             visualSlotPushed = true;
+            _slotDepth++;
         }
         else if (hasVisualSlot)
         {
@@ -1074,6 +1075,8 @@ public sealed partial class RenderPipeline
             _dc?.PushVisualSlot(slotId, slotGen, ctx.Border, canNeedLayer: true);
             ctx.VisualRecordedPaintSerial = _visualPaintSerial;
             visualSlotPushed = true;
+            // 槽之后可以不重录就移动：四周多录一个视口，常见的滑入不必中途重录。嵌套的槽共用最外层的余量
+            if (_slotDepth++ == 0) _cull = _cull.Inflate(_cull.Width, _cull.Height);
             if (ctx.HasVisualMatrix)
             {
                 var vc = _cull.TransformBounds(ctx.VisualInverseMatrix);
@@ -1133,6 +1136,7 @@ public sealed partial class RenderPipeline
         {
             scope = new EffectsScope(scope.Space, scope.Cull, scope.HitClip, scope.HitClipShape, entered: false, transformed: false, perspectiveLayerPushed: false, visualSlotPushed: true);
         }
+        if (hasVisualSlot && !translation) RecordSlotCull(ctx);
         fxStart = _dc?.CommandByteLength ?? 0;
         if (ctx.ClipPath is { } clip) _dc?.ClipPath(clip);
         if (ctx.HasPerspectiveTransform)
@@ -1242,7 +1246,11 @@ public sealed partial class RenderPipeline
     void LeaveEffects(in EffectsScope scope)
     {
         if (scope.PerspectiveLayerPushed) _dc?.PopLayer();
-        if (scope.VisualSlotPushed) _dc?.PopVisualSlot();
+        if (scope.VisualSlotPushed)
+        {
+            _dc?.PopVisualSlot();
+            _slotDepth--;
+        }
         _cull = scope.Cull;
         if (scope.Transformed) _transformDepth--;
         if (!scope.Entered) return;
