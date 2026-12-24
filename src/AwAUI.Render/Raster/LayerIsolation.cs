@@ -73,18 +73,19 @@ internal static class LayerIsolation
 
     static Summary Scan(DisplayList list, int depth)
     {
-        var needs = new System.Collections.Generic.List<bool>();
-        // 打开的图层在 needs 中的下标；栈空表示顶层
-        var open = new System.Collections.Generic.Stack<int>();
+        // 绝大多数列表没有图层（每个重录的绘制单元都要扫描一次），遇到第一个图层才分配
+        System.Collections.Generic.List<bool>? needs = null;
+        // 打开的图层在 needs 中的下标；空表示顶层
+        System.Collections.Generic.Stack<int>? open = null;
         bool topLevel = false;
         var reader = list.GetReader();
 
         void Mark()
         {
-            if (open.Count > 0)
+            if (open is { Count: > 0 })
             {
                 int idx = open.Peek();
-                if (idx >= 0) needs[idx] = true;
+                if (idx >= 0) needs![idx] = true;
             }
             else topLevel = true;
         }
@@ -98,7 +99,8 @@ internal static class LayerIsolation
                 {
                     var c = reader.Read<PushLayerCmd>();
                     if (ReadsDestination(c.BlendMode)) Mark();
-                    open.Push(needs.Count);
+                    needs ??= new();
+                    (open ??= new()).Push(needs.Count);
                     needs.Add(false);
                     continue;
                 }
@@ -107,11 +109,11 @@ internal static class LayerIsolation
                     var c = reader.Read<PushPerspectiveLayerCmd>();
                     if (ReadsDestination(c.BlendMode)) Mark();
                     // 透视图层本身总是离屏隔离，不参与 PushLayer 的 needs 索引，压入哨兵 -1 与 PopLayer 配对
-                    open.Push(-1);
+                    (open ??= new()).Push(-1);
                     continue;
                 }
                 case DrawOp.PopLayer:
-                    if (open.Count > 0) open.Pop();
+                    if (open is { Count: > 0 }) open.Pop();
                     continue;
                 case DrawOp.DrawDisplayList:
                 {
@@ -147,6 +149,6 @@ internal static class LayerIsolation
             }
             if (ReadsDestination(mode)) Mark();
         }
-        return new Summary(needs.ToArray(), topLevel) { Revision = list.CommandRevision };
+        return new Summary(needs?.ToArray() ?? System.Array.Empty<bool>(), topLevel) { Revision = list.CommandRevision };
     }
 }
