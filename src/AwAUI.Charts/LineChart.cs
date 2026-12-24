@@ -418,19 +418,9 @@ public sealed partial class LineChart : ChartBase
 
         if (XLabels is { Count: > 0 })
         {
-            for (int i = 0; i < XLabels.Count; i++)
-            {
-                float x = XLabels.Count == 1
-                    ? plotArea.Left + plotArea.Width * 0.5f
-                    : plotArea.Left + (float)i / (XLabels.Count - 1) * plotArea.Width;
-                var xLabel = new Div
-                {
-                    Style = "font-size:10px;color:#64748b;",
-                    Children = { new UIText(XLabels[i]) },
-                };
-                xLabel.Attributes["part"] = "x-tick";
-                children.Add(Canvas.SetPosition(xLabel, left: Math.Max(0f, x - 12f), top: plotArea.Bottom + 6f));
-            }
+            float first = XLabels.Count == 1 ? plotArea.Left + plotArea.Width * 0.5f : plotArea.Left;
+            float spacing = XLabels.Count == 1 ? 0f : plotArea.Width / (XLabels.Count - 1);
+            AddXLabels(children, XLabels, XLabels.Count, first - 12f, spacing, plotArea.Bottom + 6f, "font-size:10px;color:#64748b;");
         }
     }
 

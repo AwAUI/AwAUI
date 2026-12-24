@@ -18,6 +18,12 @@ sealed partial class ChartTestHost : Component
     protected override Node Build() => Render();
 }
 
+sealed partial class SampleVectorAdapter : VectorChartAdapter
+{
+    protected override void RenderVectorChart(DrawingSurfacePaintContext context) { }
+    protected override ChartHitTestResult? HitTestData(Point localPoint, Size logicalSize) => null;
+}
+
 public sealed class ChartScalingAndRenderingTests
 {
     [Fact]
@@ -534,6 +540,103 @@ public sealed class ChartScalingAndRenderingTests
         Assert.NotNull(junHit);
         Assert.Equal("Jun", junHit!.Label);
         Assert.True(junHit.Anchor.X <= plotRect.Width, $"Jun anchor X ({junHit.Anchor.X}) must fit inside responsive width ({plotRect.Width})");
+    }
+
+    [Theory]
+    [InlineData(480f, 620f)] // default Width: fill the parent
+    [InlineData(420f, 420f)] // any other Width stays a cap
+    [InlineData(900f, 620f)]
+    public void ResponsiveCharts_FillTheParentUnlessWidthCapsThem(float width, float expected)
+    {
+        var chart = new LineChart { Width = width, Series = [new ChartSeries("S", [1, 2, 3])] };
+        var adapter = new SampleVectorAdapter { Width = width };
+        foreach (var (node, part) in new (Component, string)[] { (chart, "aw-chart"), (adapter, "aw-chart-adapter") })
+        {
+            var root = MountIn(new Div { Style = "width:620px;", Children = { node } });
+            var element = CollectElements(root.RootElement).Single(e => e.Classes.Contains(part));
+            Assert.Equal(expected, element.GetBoundingClientRect().Width, 1);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FitHeight_KeepsTitleAndLegendInsideHeight(bool responsive)
+    {
+        BarChart Chart(bool fitHeight) => new()
+        {
+            Title = "Traffic",
+            Width = 400,
+            Height = 220,
+            Responsive = responsive,
+            FitHeight = fitHeight,
+            Categories = ["A", "B"],
+            Series = [new ChartSeries("Proxy", [10, 20])],
+        };
+        Rect Part(UIRoot root, string part) => CollectElements(root.RootElement).First(e => e.GetAttribute("part") == part).GetBoundingClientRect();
+        Rect Chrome(UIRoot root) => CollectElements(root.RootElement).Single(e => e.Classes.Contains("aw-chart")).GetBoundingClientRect();
+
+        // 默认：Height 只是绘图区的高度，标题和图例另算。
+        var (outside, _) = Mount(Chart(fitHeight: false));
+        Assert.Equal(220f, Part(outside, "plot").Height, 1);
+        Assert.True(Chrome(outside).Height > 240f);
+
+        var chart = Chart(fitHeight: true);
+        var (inside, _) = Mount(chart);
+        var plot = Part(inside, "plot");
+        Assert.Equal(220f, Chrome(inside).Height, 1);
+        Assert.Equal(Chrome(inside).Bottom, plot.Bottom, 1);
+        Assert.True(plot.Height is > 100f and < 200f, plot.ToString());
+        Assert.Equal(plot, Part(inside, "vector"));
+        Assert.Equal(plot, Part(inside, "overlay"));
+
+        // 刻度与命中测试使用实际的绘图区高度。
+        Assert.True(Part(inside, "x-tick").Bottom <= plot.Bottom + 1f);
+        var bar = chart.ComputeBars(chart.ComputePlotArea(new Rect(0, 0, plot.Width, plot.Height)), chart.ComputeYRange())[1].Rect;
+        MovePointer(inside, new Point(plot.X + bar.X + 2f, plot.Y + bar.Y + 2f));
+        Assert.Contains(CollectElements(inside.RootElement), e => e.GetAttribute("part") == "tooltip");
+    }
+
+    [Theory]
+    [InlineData("bar")]
+    [InlineData("line")]
+    public void DenseXAxisLabels_AreThinnedToFitTheWidth(string kind)
+    {
+        string[] hours = Enumerable.Range(0, 24).Select(h => $"{h:00}:00").ToArray();
+        string[] Labels(string[] labels, float width)
+        {
+            var series = new[] { new ChartSeries("S", labels.Select((_, i) => (double)i + 1).ToArray()) };
+            ChartBase chart = kind == "bar"
+                ? new BarChart { Width = width, Categories = labels, Series = series, ShowValueLabels = false }
+                : new LineChart { Width = width, XLabels = labels, Series = series };
+            var (root, _) = Mount(chart);
+            var ticks = CollectElements(root.RootElement).Where(e => e.GetAttribute("part") == "x-tick")
+                .OrderBy(e => e.GetBoundingClientRect().X).ToArray();
+            // 测试引擎每个字符宽 1em，这里按 10px 字号的常见字宽（约 6px）检查间距。
+            for (int i = 1; i < ticks.Length; i++)
+                Assert.True(ticks[i].GetBoundingClientRect().X - ticks[i - 1].GetBoundingClientRect().X >= ticks[i - 1].TextContent.Length * 6f, "labels overlap");
+            return ticks.Select(t => t.TextContent).ToArray();
+        }
+
+        // 放得下时全部保留；放不下时等间隔抽取，并保留第一个。
+        Assert.Equal(["Q1", "Q2", "Q3"], Labels(["Q1", "Q2", "Q3"], 400));
+        string[] thinned = Labels(hours, 400);
+        Assert.InRange(thinned.Length, 4, 12);
+        int step = Array.IndexOf(hours, thinned[1]);
+        Assert.Equal(hours.Where((_, i) => i % step == 0), thinned);
+        Assert.True(Labels(hours, 600).Length > thinned.Length);
+        // 应用自己留空的标签不参与计算，手动抽稀的结果保持不变。
+        Assert.Equal(["03:00", "11:00", "19:00"], Labels(hours.Select((h, i) => i % 8 == 3 ? h : "").ToArray(), 400));
+    }
+
+    static UIRoot MountIn(Node node)
+    {
+        var pipeline = new RenderPipeline(new TestTextEngine());
+        pipeline.SetViewport(new Size(1000, 480), 1f);
+        var root = new UIRoot { Pipeline = pipeline };
+        root.Mount(new ChartTestHost { Render = () => node });
+        RunSettled(root);
+        return root;
     }
 
     [Fact]
