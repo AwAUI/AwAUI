@@ -393,17 +393,8 @@ public sealed partial class BarChart : ChartBase
         if (categoryCount > 0 && Categories.Count > 0)
         {
             float catSlot = plotArea.Width / categoryCount;
-            for (int c = 0; c < Math.Min(categoryCount, Categories.Count); c++)
-            {
-                float cx = plotArea.Left + c * catSlot + catSlot * 0.5f;
-                var catLabel = new Div
-                {
-                    Style = "font-size:10px;color:#64748b;text-align:center;",
-                    Children = { new UIText(Categories[c]) },
-                };
-                catLabel.Attributes["part"] = "x-tick";
-                children.Add(Canvas.SetPosition(catLabel, left: Math.Max(0f, cx - 16f), top: plotArea.Bottom + 6f));
-            }
+            AddXLabels(children, Categories, Math.Min(categoryCount, Categories.Count), plotArea.Left + catSlot * 0.5f - 16f, catSlot,
+                plotArea.Bottom + 6f, "font-size:10px;color:#64748b;text-align:center;");
         }
     }
 

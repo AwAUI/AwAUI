@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 不兼容变更
+
+- **`AwAUI.Shadcn.ChartSeries` 改名为 `ChartDataSeries`（#209）**：它与 `AwAUI.Charts.ChartSeries` 同名但签名不同，在 `_Imports.awaui` 或同一文件中同时引入两个命名空间时，引用处会报 CS0104。构造参数与成员不变，`Chart` 组件的用法也不变；把代码里 Shadcn 的 `ChartSeries` 换成 `ChartDataSeries` 即可，省略类型名的写法（`Series="@([new("A", [1, 2])])"`）无需修改。`AwAUI.Charts.ChartSeries` 不受影响。
+
 ### 修复与改进
 
 - **修复 Linux 上 GPU 渲染的内容镜像、碎裂或消失（#193、#226、#227）**：OpenGL ES 后端直接渲染到窗口时，只要同一帧先画了离屏图层（如 `opacity`、滤镜、3D 变换），或窗口高度发生变化，Mesa 驱动上的内容就会上下错位。Wayland 与 X11 都受影响，0.3.4 起出现。着色器现在不再依赖驱动提供的窗口纵坐标。
@@ -15,6 +19,10 @@
 - **GPU 渲染的窗口只重画变化的部分**：Windows（Direct3D 11）与 macOS（Metal）的窗口会保留上一帧的画面，每帧只重画受损区域，降低局部更新（流式输出、光标闪烁、小动画）时的 GPU 与界面线程开销；为此每个窗口多占一份画面大小的显存。`display: none` 子树内的变化不再触发窗口重绘。
 - **合成层透明度不再裁掉元素的阴影**：通过 `SetVisualOverride` 或 `BindVisual` 把 `Opacity` 设为小于 1 时，画在边框盒之外的内容（`box-shadow`、`outline`、`drop-shadow` 与溢出的子元素）会消失，回到 1 时又突然出现。现在离屏图层按元素实际绘制的范围分配，与 CSS `opacity` 的结果一致；子元素在纯合成帧中移动时，范围也会随之更新。
 - **合成层子元素移出原位置后不再被裁掉或漏画**：子元素用 `SetVisualOverride` 或 `BindVisual` 移动时，如果祖先设置了 `opacity`、`filter`、`mix-blend-mode`、`mask` 或 3D 变换，移出祖先原先绘制范围的部分会被裁掉。现在超出范围的那一帧会按新范围重新录制，之后仍走纯合成帧。另外，只重画局部时，整个移出原范围的子元素会漏画，现已修复；`DisplayList` 为此新增 `HasVisualSlot`。
+- **图表的响应式宽度、高度与横轴标签（#208）**：
+  - `Responsive` 图表不再被默认的 `Width`（480）限制宽度，会铺满父容器；把 `Width` 设为其他值时仍作为最大宽度。`ChartAdapterControl` 相同。依赖默认 480 上限的页面请设置 `Style="max-width:480px"`。
+  - 新增 `FitHeight`：设为 `true` 时 `Height` 包含标题和图例，绘图区使用剩余高度，适合放进固定高度的容器。默认仍为 `false`，`Height` 只表示绘图区高度。
+  - `BarChart` 与 `LineChart` 的横轴标签放不下时自动等间隔抽取，不再互相重叠；留空的标签不参与计算。
 
 ## [0.3.17] - 2026-12-24
 

@@ -95,7 +95,11 @@ public abstract partial class ChartAdapterControl : Control
     }
 
     public string? Title { get; set; }
-    public float Width { get; set; } = 480f;
+    /// <summary>
+    /// Chart width in logical pixels. When <see cref="Responsive"/> is <c>true</c>, a value other than the default 480 caps the
+    /// width; the default does not limit it.
+    /// </summary>
+    public float Width { get; set; } = ChartBase.DefaultWidth;
     public float Height { get; set; } = 300f;
     public bool Responsive { get; set; } = true;
     public bool EnableZoomPan { get; set; } = true;
@@ -223,9 +227,7 @@ public abstract partial class ChartAdapterControl : Control
             _overlayVersion++;
         }
 
-        string rootStyle = Responsive
-            ? $"width:100%;max-width:{Fmt(Width)}px;display:flex;flex-direction:column;gap:6px;position:relative;"
-            : $"width:{Fmt(Width)}px;display:flex;flex-direction:column;gap:6px;position:relative;";
+        string rootStyle = ChartBase.RootWidthStyle(Responsive, Width) + "display:flex;flex-direction:column;gap:6px;position:relative;";
         var root = Apply(new Div { Style = rootStyle }, "aw-chart-adapter");
 
         if (!string.IsNullOrWhiteSpace(Title))

@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/AwAUI.Charts/AwAUI.Charts.csproj" />
     <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Shadcn/AwAUI.Shadcn.csproj" />
     <ProjectReference Include="../../src/tools/AwAUI.Generators/AwAUI.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>
