@@ -120,20 +120,18 @@ public sealed partial class PieChart : ChartBase
         var geometries = ComputeSlices(plotArea);
         foreach (var g in geometries)
         {
-            bool isHovered = hovered is not null && hovered.PointIndex == g.Index;
-            Point c = g.Center;
-            if (isHovered && HoverOffset > 0)
-            {
-                float mid = g.StartRadians + g.SweepRadians * 0.5f;
-                c = new Point(c.X + (float)Math.Cos(mid) * HoverOffset, c.Y + (float)Math.Sin(mid) * HoverOffset);
-            }
-
-            var path = BuildSlicePath(c, g.OuterRadius, g.InnerRadius, g.StartRadians, g.SweepRadians);
-            dc.FillPath(path, isHovered ? g.Color.WithAlpha(0.85f) : g.Color);
+            if (hovered is not null && hovered.PointIndex == g.Index) continue;
+            dc.FillPath(BuildSlicePath(g.Center, g.OuterRadius, g.InnerRadius, g.StartRadians, g.SweepRadians), g.Color);
         }
+        // Last, so neighboring slices do not cover its outline.
+        DrawHoveredSlice(dc, geometries, hovered);
     }
 
-    protected override bool SupportsSplitOverlay => true;
+    /// <summary>
+    /// An offset slice leaves its original position, which an overlay cannot erase from the cached data layer,
+    /// so the plot is redrawn on hover unless the highlight stays in place.
+    /// </summary>
+    protected override bool SupportsSplitOverlay => !(HoverOffset > 0);
 
     protected override int ComputeDataSignature()
     {
@@ -155,8 +153,12 @@ public sealed partial class PieChart : ChartBase
 
     protected override void RenderOverlay(DrawingContext dc, Rect plotArea, ChartHitTestResult? hovered)
     {
+        if (hovered is not null) DrawHoveredSlice(dc, ComputeSlices(plotArea), hovered);
+    }
+
+    void DrawHoveredSlice(DrawingContext dc, IReadOnlyList<SliceGeometry> geometries, ChartHitTestResult? hovered)
+    {
         if (hovered is null) return;
-        var geometries = ComputeSlices(plotArea);
         for (int i = 0; i < geometries.Count; i++)
         {
             var g = geometries[i];
@@ -244,9 +246,11 @@ public sealed partial class PieChart : ChartBase
         if (geometries.Count == 0) return;
 
         var first = geometries[0];
+        // The outline would cut through a slice that has moved away from it.
+        string visibility = hovered is not null && HoverOffset > 0 ? "visibility:hidden;" : "";
         var ring = new Div
         {
-            Style = $"width:{Fmt(first.OuterRadius * 2f)}px;height:{Fmt(first.OuterRadius * 2f)}px;border-radius:9999px;border:1px solid {ToCssHex(AxisColor)};pointer-events:none;",
+            Style = $"width:{Fmt(first.OuterRadius * 2f)}px;height:{Fmt(first.OuterRadius * 2f)}px;border-radius:9999px;border:1px solid {ToCssHex(AxisColor)};pointer-events:none;{visibility}",
         };
         ring.Attributes["part"] = "pie-ring";
         children.Add(Canvas.SetPosition(ring, left: first.Center.X - first.OuterRadius, top: first.Center.Y - first.OuterRadius));
