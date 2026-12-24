@@ -18,7 +18,8 @@ jobs:
             runs-on: windows-latest
           - os: macos-arm64
             runs-on: [self-hosted, macOS, ARM64]
-    runs-on: ${{ matrix.runs-on }}
+    # 自有 macOS runner 在维护者的个人账号下运行：外部 fork 的 PR 改用 GitHub 托管的机器，不在上面执行外部代码。
+    runs-on: ${{ matrix.os == 'macos-arm64' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'macos-latest' || matrix.runs-on }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -184,7 +185,8 @@ jobs:
 
   aot-smoke:
     name: NativeAOT smoke (macOS)
-    runs-on: [self-hosted, macOS, ARM64]
+    # 外部 fork 的 PR 用托管机器，原因见 test 作业
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4

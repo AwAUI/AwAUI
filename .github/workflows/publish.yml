@@ -213,7 +213,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # 不等 pack-ios：GitHub 分不到 macOS runner 时，其余平台的包照常发布。
+  # 不等 pack-ios：自有 macOS runner 离线或忙时，其余平台的包照常发布。
   publish:
     name: Publish to nuget.org
     needs: pack
@@ -273,7 +273,7 @@ jobs:
           done
 
   # iOS 包依赖 publish 推送的同版本包，因此在它之后单独推送。
-  # pack-ios 失败或分不到 runner 时，在该次运行里选 Re-run failed jobs 即可补发。
+  # pack-ios 失败或等不到 runner 时，在该次运行里选 Re-run failed jobs 即可补发。
   publish-ios:
     name: Publish iOS to nuget.org
     needs: [publish, pack-ios]
