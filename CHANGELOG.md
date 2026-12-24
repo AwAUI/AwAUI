@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **`aria-hidden` 与 `aria-disabled` 的强类型属性（#205）**：所有元素新增 `AriaHidden` 与 `AriaDisabled`（`bool?`），与 `Attributes["aria-hidden"]`、`Attributes["aria-disabled"]` 是同一个值，原有写法不受影响。`AriaDisabled` 只影响辅助技术读到的状态，不阻止点击与键盘输入。`Attributes` 的 API 注释同时列出无障碍树会读取的全部 `aria-*` 属性。
+
 ### 修复与改进
 
 - **Windows 上的 WebView 不再声明支持透明背景（#199）**：WebView2 的宿主窗口不透明，`DefaultBackgroundColor` 设为透明时，透出的是系统底色而不是 AwAUI 内容，因此 `WebViewController.Capabilities` 不再包含 `TransparentBackground`。实际显示效果不变，其他平台不受影响；真正的透明合成仍在 #199 跟踪。

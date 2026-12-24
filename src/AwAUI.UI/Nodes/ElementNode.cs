@@ -125,7 +125,50 @@ public abstract class ElementNode : Node
         set { if (_extras is not null || value.HasValue) Extras.TabIndex = value; }
     }
 
-    /// <summary>自定义属性（<c>data-*</c>、<c>aria-*</c> ...），供 CSS 属性选择器使用。</summary>
+    /// <summary>
+    /// <c>aria-hidden</c>：为 true 时本元素与整棵子树从无障碍树中剔除，显示与交互不变（不要用在仍可聚焦的元素上）。null 表示不设置。
+    /// 与 <c>Attributes["aria-hidden"]</c> 是同一个值，后写入的生效。
+    /// </summary>
+    public bool? AriaHidden
+    {
+        get => AttributesOrNull?["aria-hidden"] is { } text ? string.Equals(text.Trim(), "true", StringComparison.OrdinalIgnoreCase) : null;
+        set => SetAriaFlag("aria-hidden", value);
+    }
+
+    /// <summary>
+    /// <c>aria-disabled</c>：为 true 时辅助技术把本元素报告为已禁用。<b>不阻止</b>用户点击、键盘输入与聚焦（只有辅助技术发起的激活会被拒绝）；
+    /// 需要真正禁用时用元素自己的 <c>Disabled</c>。null 表示不设置。
+    /// 与 <c>Attributes["aria-disabled"]</c> 是同一个值，后写入的生效。
+    /// </summary>
+    public bool? AriaDisabled
+    {
+        // 与无障碍树一致：除 "false" 以外的值（含空串）都视为禁用
+        get => AttributesOrNull?["aria-disabled"] is { } text ? AttributeFlag(text) : null;
+        set => SetAriaFlag("aria-disabled", value);
+    }
+
+    void SetAriaFlag(string name, bool? value)
+    {
+        if (value is { } flag) Attributes[name] = flag ? "true" : "false";
+        else if (AttributesOrNull is { } map) map[name] = null;
+    }
+
+    /// <summary>
+    /// 自定义属性（<c>data-*</c>、<c>aria-*</c> ...），供 CSS 属性选择器与无障碍树使用。
+    /// <para>
+    /// 常用的无障碍属性有强类型成员：<see cref="Role"/>、<see cref="AriaLabel"/>、<see cref="AriaHidden"/>、<see cref="AriaDisabled"/>、<see cref="TabIndex"/>。
+    /// 无障碍树还会读取下列属性，经本表设置；不在其中的 <c>aria-*</c> 只能用于 CSS 选择器，不会传给辅助技术：
+    /// </para>
+    /// <list type="bullet">
+    /// <item>名称与关系：<c>aria-labelledby</c>、<c>aria-describedby</c>、<c>aria-description</c>、<c>aria-controls</c>、<c>aria-activedescendant</c>。</item>
+    /// <item>状态：<c>aria-checked</c>、<c>aria-pressed</c>、<c>aria-selected</c>、<c>aria-expanded</c>、<c>aria-current</c>、<c>aria-busy</c>、
+    /// <c>aria-invalid</c>、<c>aria-required</c>、<c>aria-readonly</c>。</item>
+    /// <item>结构：<c>aria-haspopup</c>、<c>aria-modal</c>、<c>aria-multiselectable</c>、<c>aria-orientation</c>、<c>aria-level</c>、<c>aria-posinset</c>、<c>aria-setsize</c>。</item>
+    /// <item>数值：<c>aria-valuenow</c>、<c>aria-valuetext</c>、<c>aria-valuemin</c>、<c>aria-valuemax</c>。</item>
+    /// <item>实时区域：<c>aria-live</c>、<c>aria-atomic</c>、<c>aria-relevant</c>。</item>
+    /// <item>快捷键：<c>aria-keyshortcuts</c>。</item>
+    /// </list>
+    /// </summary>
     public AttributeMap Attributes => Extras.Attributes ??= new AttributeMap();
 
     internal AttributeMap? AttributesOrNull => _extras?.Attributes;
