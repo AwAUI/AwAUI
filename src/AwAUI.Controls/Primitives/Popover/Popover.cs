@@ -5,26 +5,24 @@ using UIPortal = AwAUI.UI.Portal;
 
 namespace AwAUI.Controls.Primitives;
 
-/// <summary>Popover / Dialog 等可打开的复合原语在部件之间共享的可变状态（触发器、内容的组件引用与 id）。</summary>
+/// <summary>Popover / Dialog 等可打开的复合原语在部件之间共享的可变状态（触发器、内容的组件引用与 id）。
+/// id 在第一次用到时才生成：屏幕上绝大多数浮层从未打开。</summary>
 public sealed class OpenableShared
 {
-    internal OpenableShared(string prefix)
-    {
-        ContentId = PrimitiveIds.Next(prefix + "-content");
-        TitleId = PrimitiveIds.Next(prefix + "-title");
-        DescriptionId = PrimitiveIds.Next(prefix + "-description");
-    }
+    readonly string _prefix;
+
+    internal OpenableShared(string prefix) => _prefix = prefix;
 
     internal ControllableState<bool> State { get; } = new();
 
     /// <summary>内容元素的 id（触发器的 <c>aria-controls</c>）。</summary>
-    public string ContentId { get; }
+    public string ContentId => field ??= PrimitiveIds.Next(_prefix + "-content");
 
     /// <summary>标题的 id（内容的 <c>aria-labelledby</c>）。</summary>
-    public string TitleId { get; }
+    public string TitleId => field ??= PrimitiveIds.Next(_prefix + "-title");
 
     /// <summary>描述的 id（内容的 <c>aria-describedby</c>）。</summary>
-    public string DescriptionId { get; }
+    public string DescriptionId => field ??= PrimitiveIds.Next(_prefix + "-description");
 
     /// <summary>触发器组件（关闭后焦点回到它；非模态时在它上面按下不算外部）。</summary>
     public Component? Trigger { get; internal set; }

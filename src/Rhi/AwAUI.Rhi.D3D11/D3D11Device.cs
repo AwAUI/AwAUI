@@ -40,6 +40,11 @@ public sealed unsafe class D3D11Device : GpuDevice
     readonly IntPtr _pixelShader;
     readonly IntPtr _pixelFastShader;
     IntPtr _pixelFilterShader;
+    // 滤镜着色器可能同时被后台预建与渲染线程请求；释放设备也在此锁内进行
+    readonly object _filterShaderLock = new();
+    bool _filterShaderPrepared;
+    /// <summary>运行后台工作的方式（测试替换为手动执行）。</summary>
+    internal Action<Action> RunInBackground = static work => System.Threading.Tasks.Task.Run(work);
     IntPtr _pixelGlassShader;
     IntPtr _pixelLcdShader;
     IntPtr _perspectiveVertexShader;
@@ -341,10 +346,39 @@ public sealed unsafe class D3D11Device : GpuDevice
     {
         get
         {
-            if (_pixelFilterShader == IntPtr.Zero)
-                _pixelFilterShader = CreateShaderFromBytecode(_device, D3D11Shaders.QuadFilterFragmentBytecode, D3D11Shaders.FragmentProfile, vertex: false);
-            return _pixelFilterShader;
+            lock (_filterShaderLock)
+            {
+                if (_pixelFilterShader == IntPtr.Zero)
+                    _pixelFilterShader = CreateShaderFromBytecode(_device, D3D11Shaders.QuadFilterFragmentBytecode, D3D11Shaders.FragmentProfile, vertex: false);
+                return _pixelFilterShader;
+            }
         }
+    }
+
+    /// <summary>滤镜着色器是否已经创建（测试用）。</summary>
+    internal bool HasFilterShader
+    {
+        get { lock (_filterShaderLock) return _pixelFilterShader != IntPtr.Zero; }
+    }
+
+    /// <summary>
+    /// 首帧呈现之后在后台创建滤镜着色器。驱动在创建时才开始编译 ISA：若等到第一次画模糊才创建，
+    /// 随后的 Present 会一直等到编译结束（NVIDIA 上约 30 ms），界面线程因此卡住一次。
+    /// 放在首帧之后，不与冷启动争用驱动的编译线程。ID3D11Device 的创建方法可在任意线程调用。
+    /// </summary>
+    internal void PrepareFilterShader()
+    {
+        if (_filterShaderPrepared) return;
+        _filterShaderPrepared = true;
+        RunInBackground(() =>
+        {
+            lock (_filterShaderLock)
+            {
+                if (_disposed || _lostNotified) return;
+                try { _ = PixelFilterShader; }
+                catch (GpuException) { } // 真正用到时会再试，并按原有路径报告
+            }
+        });
     }
     internal IntPtr PixelGlassShader
     {
@@ -1048,7 +1082,8 @@ public sealed unsafe class D3D11Device : GpuDevice
         if (_disposed) return;
         WaitIdle();
         UnbindContextState();
-        _disposed = true;
+        // 等后台预建结束；此后它看到 _disposed 就不再使用设备
+        lock (_filterShaderLock) _disposed = true;
         ReleaseIdleResources();
         _reusablePass = null;
         ReleaseState();
