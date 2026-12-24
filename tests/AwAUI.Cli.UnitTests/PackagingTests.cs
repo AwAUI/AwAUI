@@ -246,6 +246,52 @@ public class PackagingTests
         }
     }
 
+    [Theory]
+    [InlineData("src/AwAUI.Desktop/buildTransitive/AwAUI.Desktop.props")]
+    [InlineData("templates/awaui-cross/Directory.Build.props")]
+    public void Size_optimized_preset_keeps_the_local_time_zone(string props)
+    {
+        // InvariantTimezone=true 会让发布版的 TimeZoneInfo.Local 变成 UTC，而 Debug 一切正常（#210）。
+        using var temp = new TempDirectory();
+        string project = temp.WriteFile("Preset.proj", """<Project><Import Project="$(PresetProps)" /></Project>""");
+        DotnetResult result = DotnetProcess.Run(TestRepository.Root, "msbuild", project, "--nologo",
+            "-getProperty:InvariantTimezone,InvariantGlobalization,StackTraceSupport",
+            "-p:PresetProps=" + Path.Combine(TestRepository.Root, props), "-p:NativeAot=true", "-p:SizeOptimized=true");
+
+        Assert.True(result.ExitCode == 0, result.Describe());
+        using var json = JsonDocument.Parse(result.Output);
+        JsonElement properties = json.RootElement.GetProperty("Properties");
+        Assert.Equal("", properties.GetProperty("InvariantTimezone").GetString());
+        Assert.Equal("true", properties.GetProperty("InvariantGlobalization").GetString());
+        Assert.Equal("false", properties.GetProperty("StackTraceSupport").GetString());
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    public void Size_optimized_publish_reports_settings_that_change_runtime_behavior(bool sizeOptimized, bool optOut, bool reported)
+    {
+        using var temp = new TempDirectory();
+        string project = temp.WriteFile("Preset.proj", """
+            <Project>
+              <Import Project="$(PresetProps)" />
+              <PropertyGroup Condition="'$(OptOut)' == 'True'">
+                <InvariantGlobalization>false</InvariantGlobalization>
+                <StackTraceSupport>true</StackTraceSupport>
+              </PropertyGroup>
+              <Target Name="PrepareForPublish" />
+            </Project>
+            """);
+        DotnetResult result = DotnetProcess.Run(TestRepository.Root, "msbuild", project, "--nologo", "-t:PrepareForPublish",
+            "-p:PresetProps=" + Path.Combine(TestRepository.Root, "src", "AwAUI.Desktop", "buildTransitive", "AwAUI.Desktop.props"),
+            "-p:NativeAot=true", "-p:SizeOptimized=" + (sizeOptimized ? "true" : "false"), "-p:OptOut=" + optOut);
+
+        Assert.True(result.ExitCode == 0, result.Describe());
+        Assert.Equal(reported, result.Output.Contains("InvariantGlobalization=true", StringComparison.Ordinal));
+        Assert.Equal(reported, result.Output.Contains("StackTraceSupport=false", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Desktop_platform_packages_contain_startup_bootstrap_assets()
     {

@@ -284,6 +284,15 @@ dotnet publish -c Release -r osx-arm64 -p:NativeAot=true
 dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true -p:AwAUIGpuRenderer=false
 ```
 
+`SizeOptimized` 只在 NativeAOT 发布时生效，下面两项会让发布版的行为与 Debug 不同，发布时也会在输出里提示：
+
+| 预设值 | 影响 | 需要保留时在项目文件中设置 |
+|---|---|---|
+| `InvariantGlobalization=true` | 日期、数字格式和排序不再按系统语言处理，例如中文不按拼音排序 | `<InvariantGlobalization>false</InvariantGlobalization>`；HelloWorld（osx-arm64）约增加 100 KB，Linux 目标机器还需要安装 ICU（`libicu`） |
+| `StackTraceSupport=false` | 异常堆栈里没有方法名 | `<StackTraceSupport>true</StackTraceSupport>` |
+
+本地时区不受影响，`TimeZoneInfo.Local` 与 `DateTimeOffset.Now` 使用系统时区。0.3.17 及之前的版本会变成 UTC，需要自行设置 `<InvariantTimezone>false</InvariantTimezone>`。
+
 Windows 用 `win-x64` / `win-arm64`，Linux 用 `linux-x64` / `linux-arm64`。
 
 指定 RID 时，`AwAUI.Desktop.App` 默认只保留该平台的后端程序集（例如 `-r linux-x64` 不会带 macOS 的 Metal 与 Cocoa 后端）。不带 RID 构建时按构建机 OS 选择。要发布一份在三个平台都能运行的框架依赖版本，加 `-p:AwAUIDesktopTargetOS=All` 保留全部后端。
