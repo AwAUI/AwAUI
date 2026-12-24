@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.3.18] - 2026-12-24
+
+`0.3` 系列的第 18 个补丁版，修复 Linux 上 GPU 渲染的内容错位、Windows 上 GPU 渲染时 ClearType 不生效，以及图表和合成层的多处显示问题；Windows 与 macOS 的 GPU 窗口改为只重画变化的部分。`AwAUI.Shadcn.ChartSeries` 改名为 `ChartDataSeries`，升级时需要修改引用处。
+
 ### 不兼容变更
 
 - **`AwAUI.Shadcn.ChartSeries` 改名为 `ChartDataSeries`（#209）**：它与 `AwAUI.Charts.ChartSeries` 同名但签名不同，在 `_Imports.awaui` 或同一文件中同时引入两个命名空间时，引用处会报 CS0104。构造参数与成员不变，`Chart` 组件的用法也不变；把代码里 Shadcn 的 `ChartSeries` 换成 `ChartDataSeries` 即可，省略类型名的写法（`Series="@([new("A", [1, 2])])"`）无需修改。`AwAUI.Charts.ChartSeries` 不受影响。
