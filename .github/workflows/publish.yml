@@ -213,9 +213,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # 不等 pack-ios：GitHub 分不到 macOS runner 时，其余平台的包照常发布。
   publish:
     name: Publish to nuget.org
-    needs: [pack, pack-ios]
+    needs: pack
     if: ${{ github.event_name == 'release' || inputs.dry_run == false }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -228,6 +229,61 @@ jobs:
           name: nuget-packages
           path: artifacts/packages
 
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Require NUGET_USER
+        shell: bash
+        env:
+          NUGET_USER: ${{ vars.NUGET_USER }}
+        run: |
+          if [ -z "$NUGET_USER" ]; then
+            echo "::error::Set the repository variable NUGET_USER to your nuget.org username."
+            exit 1
+          fi
+
+      # 用 OIDC token 换取 1 小时有效的临时 API key（不会保存到仓库）
+      - name: NuGet login (OIDC -> temporary API key)
+        id: login
+        uses: NuGet/login@v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      - name: Push packages
+        shell: bash
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(artifacts/packages/*.nupkg)
+          if [ ${#packages[@]} -eq 0 ]; then
+            echo "::error::No .nupkg files found"
+            exit 1
+          fi
+          for package in "${packages[@]}"; do
+            echo "Pushing $(basename "$package")"
+            dotnet nuget push "$package" \
+              --api-key "$NUGET_API_KEY" \
+              --source https://api.nuget.org/v3/index.json \
+              --symbol-api-key "$NUGET_API_KEY" \
+              --symbol-source https://api.nuget.org/v3/index.json \
+              --skip-duplicate
+          done
+
+  # iOS 包依赖 publish 推送的同版本包，因此在它之后单独推送。
+  # pack-ios 失败或分不到 runner 时，在该次运行里选 Re-run failed jobs 即可补发。
+  publish-ios:
+    name: Publish iOS to nuget.org
+    needs: [publish, pack-ios]
+    if: ${{ github.event_name == 'release' || inputs.dry_run == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write   # GitHub OIDC token，供 NuGet/login 换取短期 API key
+    steps:
       - uses: actions/download-artifact@v8
         with:
           name: nuget-packages-ios
