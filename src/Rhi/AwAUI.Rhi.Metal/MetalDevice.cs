@@ -631,6 +631,9 @@ public sealed class MetalDevice : GpuDevice
             if ((desc.Usage & GpuTextureUsage.RenderTarget) != 0) usage |= Mtl.TextureUsageRenderTarget;
             SendVoid(d, Sel("setUsage:"), usage);
             SendVoid(d, Sel("setStorageMode:"), Mtl.StorageModePrivate);
+            // 只采样的纹理由 CPU 逐块上传（遮罩图集、图片、渐变表）。默认的 GPU 压缩布局下，同一命令缓冲里先拷贝再采样，
+            // 偶尔会读到个别压缩块（至多 16×16 像素）的旧内容（M5 上实测约 400 帧一次），图形因此缺一小块；关闭后没有再出现。
+            if ((desc.Usage & GpuTextureUsage.RenderTarget) == 0) SendVoid(d, Sel("setAllowGPUOptimizedContents:"), (byte)0);
             texture = Send(_device, Sel("newTextureWithDescriptor:"), d);
         }
         if (texture == IntPtr.Zero) throw new GpuException($"Could not create a {desc.Width}x{desc.Height} {desc.Format} texture.");

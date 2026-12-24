@@ -1,6 +1,7 @@
 using AwAUI.Graphics;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.Metal;
+using AwAUI.Rhi.Metal.Interop;
 
 namespace AwAUI.Rhi.Metal.Tests;
 
@@ -55,6 +56,23 @@ public class MetalDeviceTests
             Assert.Equal(0, px[2]);
             Near(128, px[3]);
         }
+    }
+
+    /// <summary>
+    /// CPU 上传的纹理不能用 GPU 压缩布局：上传后立即采样偶尔读到旧的压缩块。该现象取决于时序，这里检查纹理的属性而不是等它复现。
+    /// </summary>
+    [MetalFact]
+    public void Uploaded_textures_opt_out_of_gpu_optimized_contents()
+    {
+        lock (MetalTestSupport.Lock)
+        {
+            using var sampled = Device.CreateTexture(new GpuTextureDesc(64, 64, GpuTextureFormat.R8Unorm, GpuTextureUsage.Sampled));
+            using var target = Device.CreateTexture(new GpuTextureDesc(64, 64, GpuTextureFormat.Rgba8Unorm, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled));
+            Assert.False(Optimized(sampled));
+            Assert.True(Optimized(target));
+        }
+
+        static bool Optimized(GpuTexture t) => ObjC.SendByte(((MetalTexture)t).Handle, ObjC.Sel("allowGPUOptimizedContents")) != 0;
     }
 
     [MetalFact]
