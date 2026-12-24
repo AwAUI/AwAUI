@@ -19,7 +19,7 @@ public enum VisualSlotFlags : uint
 }
 
 /// <summary>
-/// 单个间接合成槽的当前帧参数（56 字节 blittable 值类型，紧凑连续存放，L1 Cache 友好）。
+/// 单个间接合成槽的当前帧参数（72 字节 blittable 值类型，紧凑连续存放，L1 Cache 友好）。
 /// 由 UI 管线原地更新，渲染后端在回放 <see cref="DrawOp.PushVisualSlot"/> 时按槽位下标 O(1) 读取。
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
@@ -31,6 +31,11 @@ public struct VisualSlotData
     public uint Generation;
     public VisualSlotFlags Flags;
     public int LayerHint;
+    /// <summary>
+    /// 半透明时离屏图层的范围（槽变换之内的局部坐标）：须含阴影、轮廓与溢出内容，由 UI 管线随墨迹更新。
+    /// 放在槽里而不是录制的命令里，因为后代的槽可以在不重录的帧里移动。为空时使用 <see cref="PushVisualSlotCmd.LocalBounds"/>。
+    /// </summary>
+    public Rect LayerBounds;
 
     public static VisualSlotData Identity(uint generation = 0) => new()
     {
@@ -40,6 +45,7 @@ public struct VisualSlotData
         Generation = generation,
         Flags = VisualSlotFlags.AffineOnly,
         LayerHint = 0,
+        LayerBounds = default,
     };
 }
 

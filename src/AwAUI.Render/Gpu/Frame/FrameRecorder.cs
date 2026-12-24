@@ -1002,7 +1002,7 @@ internal sealed partial class FrameRecorder
                 {
                     var child = reader.GetResource<DisplayList>(reader.Read<DrawDisplayListCmd>().DisplayListRef);
                     if (child.IsEmpty) break;
-                    if (!child.HasBackdrop && !IntersectsChildBounds(child.Bounds)) break;
+                    if (!child.HasBackdrop && !child.HasVisualSlot && !IntersectsChildBounds(child.Bounds)) break;
                     // 同 RasterContext：除深度上限外也检查剩余栈空间，避免未优化构建或小栈线程上栈溢出崩溃
                     if (_depth >= MaxNestingDepth || !System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
                     {
@@ -1063,10 +1063,11 @@ internal sealed partial class FrameRecorder
                     _visualSlotStack.Push(0);
                     return true;
                 }
+                var bounds = s.LayerBounds.IsEmpty ? cmd.LocalBounds : s.LayerBounds;
                 var layerCmd = new PushLayerCmd
                 {
-                    Bounds = cmd.LocalBounds,
-                    HasBounds = !cmd.LocalBounds.IsEmpty ? (byte)1 : (byte)0,
+                    Bounds = bounds,
+                    HasBounds = !bounds.IsEmpty ? (byte)1 : (byte)0,
                     Opacity = s.Opacity,
                     BlendMode = BlendMode.SrcOver,
                 };
