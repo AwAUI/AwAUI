@@ -8,12 +8,41 @@ namespace AwAUI.Render.Raster;
 
 internal sealed partial class RasterContext
 {
-    // TryPlan 已排除旋转、非均匀缩放等情况。原型只接管普通纯色字形，不修改 A8、彩色字形和复杂裁剪路径。
+    // TryPlan 已排除旋转、非均匀缩放等情况。这里只接管纯色字形，不修改 A8 与彩色字形路径；裁剪蒙版在合成时乘到子像素覆盖率上。
     bool CanDrawLcd(GlyphStyle style, in PaintData paint, bool aa) =>
         _lcdGeometry is LcdPixelGeometry.Rgb or LcdPixelGeometry.Bgr
         && aa && paint.IsSolid && paint.Color.IsOpaque && paint.BlendMode == BlendMode.SrcOver
-        && (style & (GlyphStyle.SyntheticBold | GlyphStyle.SyntheticOblique)) == 0
-        && _state.Opacity == 1f && !_state.Clip.HasMask && _layers.Count == 0 && ReferenceEquals(_surface, _rootSurface);
+        && (style & GlyphStyle.SyntheticOblique) == 0
+        && _state.Opacity == 1f && _layers.Count == 0 && ReferenceEquals(_surface, _rootSurface);
+
+    float[] _lcdClipRow = Array.Empty<float>();
+    byte[] _lcdClippedRow = Array.Empty<byte>();
+
+    /// <summary>
+    /// 把裁剪蒙版乘到一行 LCD 覆盖率上（三个子像素乘同一个值）。整行都在裁剪内部时原样返回，与未裁剪逐字节一致。
+    /// </summary>
+    ReadOnlySpan<byte> ApplyLcdClip(ClipState clip, int y, int x, ReadOnlySpan<byte> src)
+    {
+        int width = src.Length / 3;
+        if (_lcdClipRow.Length < width)
+        {
+            _lcdClipRow = new float[Math.Max(width, 64)];
+            _lcdClippedRow = new byte[_lcdClipRow.Length * 3];
+        }
+        var cover = _lcdClipRow.AsSpan(0, width);
+        cover.Fill(1f);
+        clip.Apply(y, x, cover);
+        if (cover.IndexOfAnyExcept(1f) < 0) return src;
+        var dst = _lcdClippedRow.AsSpan(0, src.Length);
+        for (int i = 0, s = 0; i < width; i++, s += 3)
+        {
+            float c = cover[i];
+            dst[s] = (byte)(src[s] * c + 0.5f);
+            dst[s + 1] = (byte)(src[s + 1] * c + 0.5f);
+            dst[s + 2] = (byte)(src[s + 2] * c + 0.5f);
+        }
+        return dst;
+    }
 
     readonly record struct LcdPaint(int First, byte C0, byte C1, byte C2);
 
@@ -37,12 +66,15 @@ internal sealed partial class RasterContext
         int grayLeft = 0, grayTop = 0;
         PixelRect grayArea = default;
         int first = lcd.First, last = 2 - first;
+        var clip = _state.Clip;
+        bool clipMask = clip.HasMask;
         _fillSink.Pixels += 3L * area.Width * area.Height;
         _fillSink.RasterPixels += (long)area.Width * area.Height;
         for (int y = area.Y; y < area.Bottom; y++)
         {
             var dst = target.GetRow(y).Slice(area.X * 4, area.Width * 4);
-            var src = coverage.AsSpan(((y - top) * mask.Width + (area.X - left)) * 3, area.Width * 3);
+            ReadOnlySpan<byte> src = coverage.AsSpan(((y - top) * mask.Width + (area.X - left)) * 3, area.Width * 3);
+            if (clipMask && clip.HasMaskAt(y)) src = ApplyLcdClip(clip, y, area.X, src);
             // 两个跨度已按同一宽度裁剪；x 每前进一个 BGRA/RGBA 像素，i 就前进一个 RGB 样本。
             ref byte dst0 = ref MemoryMarshal.GetReference(dst);
             ref byte src0 = ref MemoryMarshal.GetReference(src);

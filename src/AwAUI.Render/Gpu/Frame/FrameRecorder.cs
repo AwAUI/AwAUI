@@ -2051,20 +2051,29 @@ internal sealed partial class FrameRecorder
     /// <summary>LCD 三通道子像素掩码实例：走 <see cref="GpuPipelineKind.QuadLcd"/> 与 <see cref="GpuBlendState.LcdDualSource"/>。</summary>
     void EmitLcdMask(ref GpuQuadInstance q, AtlasSlot slot, int left, int top, PixelRect bounds, bool bgr)
     {
+        var clip = _state.Clip;
+        AtlasPage? clipKey = null;
+        q.Clip = default;
+        if (clip.HasMask)
+        {
+            if (!ClipSlot(clip, out var clipSlot)) return;
+            q.Clip = new Vector4(clipSlot.X - clip.MaskRect.X, clipSlot.Y - clip.MaskRect.Y, 1, 0);
+            clipKey = clipSlot.Page;
+        }
+        if (clip.ShapeIndex >= 0) q.Clip.W = clip.ShapeIndex + 1;
         slot.Touch(_frame);
         q.Bounds = Box(bounds);
         q.Kinds.Shape = QuadShape.Mask;
         q.Kinds.Blend = 0;
         q.Texture = new Vector4(slot.X - left, slot.Y - top, 0, bgr ? 1f : 0f);
-        q.Clip = _state.Clip.ShapeIndex >= 0 ? new Vector4(0, 0, 0, _state.Clip.ShapeIndex + 1) : default;
         var ops = _target.Ops;
         int index = _graph.Add(q);
         if (ReferenceEquals(_target, _graph.Main) && _cachedBackdropTarget is not null)
             _dirtySinceBackdrop = _dirtySinceBackdrop.IsEmpty ? bounds : _dirtySinceBackdrop.Union(bounds);
         _instancePixels += (long)bounds.Width * bounds.Height;
-        if (TryMergeLookback(ops, index, bounds, slot.Page, default, null, GpuBlendState.LcdDualSource, GpuPipelineKind.QuadLcd))
+        if (TryMergeLookback(ops, index, bounds, slot.Page, default, clipKey, GpuBlendState.LcdDualSource, GpuPipelineKind.QuadLcd))
             return;
-        ops.Add(_graph.RentDrawOp(index, 1, slot.Page, default, null, GpuBlendState.LcdDualSource, null, GpuPipelineKind.QuadLcd, bounds));
+        ops.Add(_graph.RentDrawOp(index, 1, slot.Page, default, clipKey, GpuBlendState.LcdDualSource, null, GpuPipelineKind.QuadLcd, bounds));
     }
 
     // ---------------------------------------------------------------- 填充与描边

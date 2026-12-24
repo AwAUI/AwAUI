@@ -146,7 +146,6 @@ public sealed class LcdTextTests
     [Theory]
     [InlineData("rotation")]
     [InlineData("non-uniform scale")]
-    [InlineData("clip mask")]
     [InlineData("opacity layer")]
     [InlineData("filter layer")]
     [InlineData("backdrop")]
@@ -154,7 +153,7 @@ public sealed class LcdTextTests
     [InlineData("gradient")]
     [InlineData("blend mode")]
     [InlineData("aliased paint")]
-    [InlineData("synthetic bold")]
+    [InlineData("synthetic oblique")]
     public void Unsupported_draws_match_grayscale_bit_for_bit(string scenario)
     {
         var list = Record(dc =>
@@ -166,7 +165,6 @@ public sealed class LcdTextTests
             {
                 case "rotation": dc.Transform(Matrix3x2.CreateRotation(0.1f)); break;
                 case "non-uniform scale": dc.Transform(Matrix3x2.CreateScale(1.2f, 1)); break;
-                case "clip mask": dc.ClipRoundRect(new RoundRect(new Rect(0, 0, 100, 34), 10)); break;
                 case "opacity layer": dc.PushLayer(new LayerOptions(0.6f)); break;
                 case "filter layer": dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, null, blur)); break;
                 case "translucent paint": paint = new Color(0, 0, 0, 0.6f); break;
@@ -176,7 +174,7 @@ public sealed class LcdTextTests
                     break;
                 case "blend mode": paint = new Paint(Color.Black, BlendMode.Multiply); break;
                 case "aliased paint": paint = new Paint(Color.Black, antiAlias: false); break;
-                case "synthetic bold": run = TextScenes.Run("Hamburg 0123", 13, GlyphRunFlags.SyntheticBold); break;
+                case "synthetic oblique": run = TextScenes.Run("Hamburg 0123", 13, GlyphRunFlags.SyntheticOblique); break;
             }
             dc.DrawGlyphRun(run, s_origin, paint);
             if (scenario is "opacity layer" or "filter layer") dc.PopLayer();
@@ -185,6 +183,87 @@ public sealed class LcdTextTests
         var gray = Render(list, LcdPixelGeometry.Unknown, Color.White);
         Assert.Contains(gray, b => b < 255); // 验证测试确实画出了字。
         Assert.Equal(gray, Render(list, LcdPixelGeometry.Rgb, Color.White));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Synthetic_bold_uses_lcd_and_covers_at_least_the_regular_strokes(bool light)
+    {
+        // #228：没有粗体字重的字体用合成粗体，它也要走 LCD，且每个子像素都不比常规字重更细。
+        var (text, back) = light ? (Color.White, Color.Black) : (Color.Black, Color.White);
+        var boldRun = TextScenes.Run("Hamburg 0123", 13, GlyphRunFlags.SyntheticBold);
+        var regular = Render(Record(dc => dc.DrawGlyphRun(s_run, s_origin, text)), LcdPixelGeometry.Rgb, back);
+        var list = Record(dc => dc.DrawGlyphRun(boldRun, s_origin, text));
+        var bold = Render(list, LcdPixelGeometry.Rgb, back);
+        var bgr = Render(list, LcdPixelGeometry.Bgr, back);
+        Assert.True(HasColorFringes(bold));
+        long boldInk = 0, grayInk = 0;
+        var gray = Render(list, LcdPixelGeometry.Unknown, back);
+        for (int i = 0; i < bold.Length; i += 4)
+        {
+            for (int c = 0; c < 3; c++)
+            {
+                int ink = light ? bold[i + c] : 255 - bold[i + c];
+                if (!OperatingSystem.IsWindows()) // Windows 的常规字重由 DirectWrite 做网格对齐，轮廓不同。
+                    Assert.True(ink >= (light ? regular[i + c] : 255 - regular[i + c]) - 1);
+                boldInk += ink;
+                grayInk += light ? gray[i + c] : 255 - gray[i + c];
+                Assert.Equal(bold[i + c], bgr[i + 2 - c]);
+            }
+            Assert.Equal(255, bold[i + 3]);
+        }
+        // 与灰度粗体的字重一致：只是换了抗锯齿方式，不能变得更粗或更细。
+        Assert.InRange(boldInk / (double)grayInk, 0.95, 1.05);
+    }
+
+    [Theory]
+    [InlineData("rounded")]
+    [InlineData("nested")]
+    [InlineData("path")]
+    public void Mask_clips_scale_lcd_coverage_instead_of_disabling_it(string clip)
+    {
+        // #228：圆角容器（border-radius + overflow: hidden）里的文字，包括被圆角切到的字形，都保持 LCD。
+        var text = Color.FromRgb(22, 64, 158);
+        var plain = Render(Record(dc => dc.DrawGlyphRun(s_run, s_origin, text)), LcdPixelGeometry.Rgb, Color.White);
+        var clipped = Render(Record(dc => { Clip(dc, clip); dc.DrawGlyphRun(s_run, s_origin, text); }), LcdPixelGeometry.Rgb, Color.White);
+        // 同一裁剪画实心黑色，得到每个像素的裁剪覆盖率。
+        var mask = Render(Record(dc => { Clip(dc, clip); dc.FillRect(new Rect(0, 0, s_size.Width, s_size.Height), Color.Black); }), LcdPixelGeometry.Unknown, Color.White);
+        bool cut = false;
+        for (int i = 0; i < plain.Length; i += 4)
+        {
+            float cover = (255 - mask[i]) / 255f;
+            for (int c = 0; c < 3; c++)
+            {
+                float expected = 255 - (255 - plain[i + c]) * cover;
+                Assert.InRange(clipped[i + c], expected - 1.5f, expected + 1.5f);
+            }
+            if (cover == 1f) Assert.True(plain.AsSpan(i, 4).SequenceEqual(clipped.AsSpan(i, 4)));
+            if (cover is > 0f and < 1f && plain[i] != plain[i + 2]) cut = true;
+            Assert.Equal(255, clipped[i + 3]);
+        }
+        Assert.True(HasColorFringes(clipped));
+        Assert.True(cut); // 裁剪边缘确实切到了带彩边的字形。
+    }
+
+    static void Clip(DrawingContext dc, string clip)
+    {
+        switch (clip)
+        {
+            case "rounded": dc.ClipRoundRect(new RoundRect(new Rect(7, 12, 80, 15), 7)); break;
+            case "nested":
+                dc.ClipRoundRect(new RoundRect(new Rect(7, 12, 90, 15), 7));
+                dc.ClipRoundRect(new RoundRect(new Rect(12, 10, 72, 16), 7));
+                break;
+            default:
+                var path = new PathBuilder();
+                path.MoveTo(new Point(8, 26));
+                path.LineTo(new Point(40, 8));
+                path.LineTo(new Point(96, 27));
+                path.Close();
+                dc.ClipPath(path.ToPath());
+                break;
+        }
     }
 
     [Fact]
