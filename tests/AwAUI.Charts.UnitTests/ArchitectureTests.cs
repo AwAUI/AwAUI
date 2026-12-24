@@ -49,4 +49,19 @@ public sealed class ArchitectureTests
             .ToArray();
         Assert.True(interfaces.Length == 0, "Public interfaces found: " + string.Join(", ", interfaces));
     }
+
+    [Fact]
+    public void Public_type_names_do_not_collide_with_Shadcn()
+    {
+        // 应用常在 _Imports.awaui 中同时 @using 两个包；根命名空间出现同名公开类型，引用处就会报 CS0104（#209）
+        var shadcn = typeof(AwAUI.Shadcn.ChartDataSeries).Assembly.GetExportedTypes()
+            .Where(t => t.Namespace == "AwAUI.Shadcn" && !t.IsNested)
+            .Select(t => t.Name);
+        var shared = Charts.GetExportedTypes()
+            .Where(t => t.Namespace == "AwAUI.Charts" && !t.IsNested)
+            .Select(t => t.Name)
+            .Intersect(shadcn)
+            .ToArray();
+        Assert.True(shared.Length == 0, "Public in both AwAUI.Charts and AwAUI.Shadcn: " + string.Join(", ", shared));
+    }
 }

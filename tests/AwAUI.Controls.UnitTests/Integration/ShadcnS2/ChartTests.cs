@@ -37,8 +37,8 @@ public class ChartTests
         Labels = ["Jan", "Feb", "Mar", "Apr"],
         Series =
         [
-            new ChartSeries("Desktop", new[] { 120.0, 90.0, 150.0, 80.0 }),
-            new ChartSeries("Mobile", new[] { 80.0, 110.0, 70.0, 140.0 }),
+            new ChartDataSeries("Desktop", new[] { 120.0, 90.0, 150.0, 80.0 }),
+            new ChartDataSeries("Mobile", new[] { 80.0, 110.0, 70.0, 140.0 }),
         ],
     };
 
@@ -102,7 +102,7 @@ public class ChartTests
             Kind = ChartKind.Pie,
             Height = 240,
             Labels = ["Chrome", "Safari", "Other"],
-            Series = [new ChartSeries("share", new[] { 60.0, 30.0, 10.0 })],
+            Series = [new ChartDataSeries("share", new[] { 60.0, 30.0, 10.0 })],
             Config = config,
             ShowAxis = false,
         });
@@ -161,8 +161,8 @@ public class ChartTests
             Labels = ["Q1", "Q2", "Q3"],
             Series =
             [
-                new ChartSeries("Revenue", new[] { 10.0, 14.0, 18.0 }, "#123456"),
-                new ChartSeries("Churn", new[] { 4.0, 3.0, 2.0 }),
+                new ChartDataSeries("Revenue", new[] { 10.0, 14.0, 18.0 }, "#123456"),
+                new ChartDataSeries("Churn", new[] { 4.0, 3.0, 2.0 }),
             ],
             Config = config,
         });
@@ -223,7 +223,7 @@ public class ChartTests
                     Kind = ChartKind.Line,
                     Height = 240,
                     Labels = ["Jan", "Feb"],
-                    Series = [new ChartSeries("Desktop", new[] { 1.0, 2.0 })],
+                    Series = [new ChartDataSeries("Desktop", new[] { 1.0, 2.0 })],
                 },
                 new ChartLegend { Items = ["Desktop"] },
             ],
@@ -242,7 +242,7 @@ public class ChartTests
             Kind = ChartKind.Line,
             Height = 240,
             Labels = ["Jan", "Feb"],
-            Series = [new ChartSeries("Desktop", new[] { 1.0, 2.0 })],
+            Series = [new ChartDataSeries("Desktop", new[] { 1.0, 2.0 })],
             ShowAxis = false,
             ShowLegend = false,
             ShowGrid = false,
@@ -293,7 +293,7 @@ public class ChartTests
         Kind = ChartKind.Pie,
         Height = 240,
         Labels = ["Chrome", "Safari", "Other"],
-        Series = [new ChartSeries("share", new[] { 60.0, 30.0, 10.0 })],
+        Series = [new ChartDataSeries("share", new[] { 60.0, 30.0, 10.0 })],
         ShowAxis = false,
         ShowLegend = false,
     };
@@ -367,7 +367,7 @@ public class ChartTests
             Kind = ChartKind.Pie,
             Height = 240,
             Labels = ["Chrome", "Safari", "Other"],
-            Series = [new ChartSeries("share", new[] { 60.0, 30.0, 10.0 })],
+            Series = [new ChartDataSeries("share", new[] { 60.0, 30.0, 10.0 })],
             ShowLegend = true,
         });
 
@@ -392,7 +392,7 @@ public class ChartTests
             Kind = ChartKind.Pie,
             Height = 240,
             Labels = ["Chrome", "Safari", "Other"],
-            Series = [new ChartSeries("share", new[] { 60.0, 30.0, 10.0 })],
+            Series = [new ChartDataSeries("share", new[] { 60.0, 30.0, 10.0 })],
             Config = config,
             ShowLegend = false,
         });

@@ -148,14 +148,14 @@
         """;
 
     static readonly string[] Months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"];
-    static readonly IReadOnlyList<ChartSeries> TrafficSeries =
+    static readonly IReadOnlyList<ChartDataSeries> TrafficSeries =
     [
         new("Desktop", [186, 305, 237, 273, 209, 314]),
         new("Mobile", [80, 200, 120, 190, 130, 165]),
     ];
 
     static readonly string[] BrowserLabels = ["Chrome", "Safari", "Firefox", "Edge", "Other"];
-    static readonly IReadOnlyList<ChartSeries> BrowserSeries =
+    static readonly IReadOnlyList<ChartDataSeries> BrowserSeries =
     [
         new("Visitors", [275, 200, 187, 173, 90]),
     ];

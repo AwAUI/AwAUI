@@ -48,7 +48,7 @@
 
 @code {
     static readonly string[] Days = ["Mon", "Tue", "Wed", "Thu", "Fri"];
-    static readonly IReadOnlyList<ChartSeries> Series =
+    static readonly IReadOnlyList<ChartDataSeries> Series =
     [
         new("Completed", [12, 19, 15, 24, 21]),
         new("Verified", [10, 17, 14, 22, 20]),
