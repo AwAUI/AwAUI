@@ -143,7 +143,7 @@ internal sealed class Win32AccessibilityDiff
             AddProperty(diff, seen, entry.Id, Win32UiaPropertyIds.HasKeyboardFocus,
                 StateChanged(before, after, "focused"));
             AddProperty(diff, seen, entry.Id, Win32UiaPropertyIds.IsOffscreen,
-                StateChanged(before, after, "hidden"));
+                before.IsOffscreen != after.IsOffscreen || StateChanged(before, after, "hidden"));
             AddProperty(diff, seen, entry.Id, Win32UiaPropertyIds.IsRequiredForForm,
                 StateChanged(before, after, "required"));
             AddProperty(diff, seen, entry.Id, Win32UiaPropertyIds.LiveSetting,

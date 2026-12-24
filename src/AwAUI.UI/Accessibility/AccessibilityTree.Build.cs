@@ -30,6 +30,7 @@ public sealed partial class AccessibilityTree
         _elementsById.Clear();
         _labelsByFor.Clear();
         _usedAccessKeys.Clear();
+        _skippedByStyle.Clear();
         _rootNode = null;
 
         var rootElement = _root.RootElement;
@@ -76,12 +77,22 @@ public sealed partial class AccessibilityTree
         if (!forceRoot)
         {
             if (IsAriaHidden(element)) return null; // 整棵子树被剔除
-            if (element.Render?.Style is { } style && style.Display == CssDisplay.None) return null;
+            if (IsDisplayNone(element))
+            {
+                _skippedByStyle.Add(element);
+                return null;
+            }
         }
 
         var explicitRole = GetExplicitRole(element);
         bool presentation = !forceRoot && (explicitRole == "presentation" || explicitRole == "none");
         bool semantic = forceRoot || (!presentation && IsSemantic(element, explicitRole));
+        // visibility 可被后代改回 visible：只略过元素自身，继续遍历子树
+        if (semantic && !forceRoot && IsVisibilityHidden(element))
+        {
+            _skippedByStyle.Add(element);
+            semantic = false;
+        }
 
         AccessibilityNode? node = null;
         if (semantic)
@@ -151,6 +162,7 @@ public sealed partial class AccessibilityTree
         node.Atomic = Truthy(element.GetAttribute("aria-atomic"));
         node.Relevant = Trimmed(element.GetAttribute("aria-relevant"));
         node.Bounds = element.GetBoundingClientRect();
+        node.IsOffscreen = ComputeIsOffscreen(element, node.Bounds);
         return node;
     }
 
@@ -783,6 +795,7 @@ public sealed partial class AccessibilityTree
                 States = StateNames(node.State),
                 Actions = ActionKinds(node.Actions),
                 Bounds = UIHost.ScaleRect(node.Bounds, boundsScale),
+                IsOffscreen = node.IsOffscreen,
                 ParentId = node.Parent?.Id,
                 ChildIds = childIds,
                 LabelledBy = node.LabelledBy,

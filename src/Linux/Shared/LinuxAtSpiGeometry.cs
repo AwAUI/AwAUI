@@ -94,7 +94,7 @@ internal static class LinuxAtSpiGeometry
         for (int i = 0; i < snapshot.Nodes.Count; i++)
         {
             var node = snapshot.Nodes[i];
-            if (LinuxAtSpiMapping.HasState(node, "hidden")) continue;
+            if (node.IsOffscreen || LinuxAtSpiMapping.HasState(node, "hidden")) continue;
             if (node.Bounds.IsEmpty) continue;
             Rect? parent = null;
             if (node.ParentId is string parentId)

@@ -18,7 +18,7 @@ public static class AccessibilityFeatures
 
 /// <summary>
 /// 语义树（design/10）：按需从 <see cref="UIRoot"/> 的元素树构建，过滤装饰性盒子与
-/// <c>aria-hidden</c> 子树，并把纯文本合并到最近的语义父节点。
+/// <c>aria-hidden</c>、<c>display: none</c> 子树以及 <c>visibility</c> 不为 visible 的元素，并把纯文本合并到最近的语义父节点。
 /// <para>
 /// 构建是惰性的：<see cref="UIRoot.Accessibility"/> 只创建对象；第一次读取 <see cref="Root"/> /
 /// <see cref="Nodes"/> / 查询或连接平台桥时才遍历元素树。没有辅助技术访问时零遍历开销。
@@ -280,8 +280,12 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
     bool BoundsChanged()
     {
         foreach (var node in _nodes)
-            if (node.Bounds != node.Element.GetBoundingClientRect()) return true;
-        return false;
+        {
+            var bounds = node.Element.GetBoundingClientRect();
+            // 祖先折叠或滚动范围变化时，元素自身的边界可能不变
+            if (node.Bounds != bounds || node.IsOffscreen != ComputeIsOffscreen(node.Element, bounds)) return true;
+        }
+        return StyleVisibilityChanged();
     }
 
     void EnsureBuilt()
