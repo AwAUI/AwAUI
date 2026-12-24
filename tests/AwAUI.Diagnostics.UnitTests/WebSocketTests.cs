@@ -427,8 +427,8 @@ public sealed class WebSocketServerTests : IAsyncLifetime
             _agent.Console.Log(LogLevel.Info, text);
             Assert.True(_server.QueuedSendBytes <= 256 * 1024 + 4096, $"queued {_server.QueuedSendBytes} bytes");
         }
-        await WaitUntilAsync(() => !_server.IsConnected);
-        Assert.Equal(1, Volatile.Read(ref _disconnects));
+        // IsConnected 先变为 false，Disconnected 随后才触发，只等前者可能读到 0 次
+        await WaitUntilAsync(() => Volatile.Read(ref _disconnects) == 1 && !_server.IsConnected);
         Assert.False(_session.IsAuthorized);
         Assert.Equal(0, _server.QueuedSendBytes);
     }
