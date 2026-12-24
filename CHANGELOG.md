@@ -7,6 +7,7 @@
 ### 修复与改进
 
 - **Windows 上的 WebView 不再声明支持透明背景（#199）**：WebView2 的宿主窗口不透明，`DefaultBackgroundColor` 设为透明时，透出的是系统底色而不是 AwAUI 内容，因此 `WebViewController.Capabilities` 不再包含 `TransparentBackground`。实际显示效果不变，其他平台不受影响；真正的透明合成仍在 #199 跟踪。
+- **隐藏的控件不再被读屏访问（#204）**：`visibility` 不为 `visible` 的元素不再进入无障碍语义树，其中改回 `visible` 的后代仍会保留。零尺寸、被折叠的容器裁掉或位于窗口之外、用户滚动也无法露出的节点仍在树中，但会通过新增的 `AccessibilityNodeSnapshot.IsOffscreen` 报告为不可见：Android 设置 `VisibleToUser = false`，Linux 去掉 `SHOWING` 状态，Windows 报告 `IsOffscreen`，iOS 不再把它们作为可聚焦的无障碍元素；触摸探索与命中测试也会跳过它们。仅仅滚出视口的列表内容不受影响。
 
 ## [0.3.16] - 2026-12-24
 

@@ -119,6 +119,12 @@ public sealed class AccessibilityNodeSnapshot
     /// <summary>屏幕（窗口客户区）坐标下的边界。</summary>
     public Rect Bounds { get; set; }
 
+    /// <summary>
+    /// 当前没有可见区域，并且用户滚动也无法让它露出（零尺寸、被折叠的祖先裁掉、位于窗口与滚动范围之外）。
+    /// 平台桥应把它报告为不可见；仅仅滚出视口的内容不算。
+    /// </summary>
+    public bool IsOffscreen { get; set; }
+
     /// <summary>父节点标识；根为 null。</summary>
     public string? ParentId { get; set; }
 

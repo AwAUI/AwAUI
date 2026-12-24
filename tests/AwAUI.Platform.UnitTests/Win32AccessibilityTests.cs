@@ -292,6 +292,23 @@ public class Win32AccessibilityTests
         Assert.True(core.GetProperty(core.Index!.EntryId("outside"), Win32UiaPropertyIds.IsOffscreen) is true);
     }
 
+    [Fact]
+    public void Nodes_reported_offscreen_by_the_tree_are_offscreen_and_not_hit()
+    {
+        var core = new Win32AccessibilityProviderCore { ClientBounds = new Rect(0, 0, 100, 100) };
+        var clipped = Node("clipped", "button", parent: "root", bounds: new Rect(1, 1, 10, 10));
+        var root = Node("root", "root", bounds: new Rect(0, 0, 100, 100), childIds: new[] { "clipped" });
+        core.TryUpdate(Snapshot(1, "root", root, clipped));
+        int id = core.Index!.EntryId("clipped");
+        var geometry = new Win32AccessibilityClientGeometry(1, 0, 0);
+        Assert.True(core.GetProperty(id, Win32UiaPropertyIds.IsOffscreen) is false);
+        Assert.Equal(id, core.Index!.HitTest(5, 5, geometry, -1));
+
+        clipped.IsOffscreen = true;
+        Assert.True(core.GetProperty(id, Win32UiaPropertyIds.IsOffscreen) is true);
+        Assert.NotEqual(id, core.Index!.HitTest(5, 5, geometry, -1));
+    }
+
     // ------------------------------------------------------------ 版本增量与 diff
 
     [Fact]

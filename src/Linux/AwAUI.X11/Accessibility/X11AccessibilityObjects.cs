@@ -199,7 +199,7 @@ internal sealed partial class X11AccessibilityBridge
                 int x = ArgInt(call, 0);
                 int y = ArgInt(call, 1);
                 uint coordType = ArgUInt(call, 2);
-                bool contains = node is not null && !LinuxAtSpiMapping.HasState(node, "hidden")
+                bool contains = node is not null && !node.IsOffscreen && !LinuxAtSpiMapping.HasState(node, "hidden")
                     && LinuxAtSpiGeometry.Contains(node.Bounds, ParentBounds(node), unchecked((int)coordType),
                         _window.Position, _window.RenderScale, x, y);
                 SafeReply(call, LinuxDBusValue.Boolean(contains));

@@ -457,7 +457,7 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
                 int px = IntArg(call, 0, 0);
                 int py = IntArg(call, 1, 0);
                 uint coordType = UIntArg(call, 2, LinuxAtSpiGeometry.CoordWindow);
-                bool inside = node is not null && !LinuxAtSpiMapping.HasState(node, "hidden")
+                bool inside = node is not null && !node.IsOffscreen && !LinuxAtSpiMapping.HasState(node, "hidden")
                     && LinuxAtSpiGeometry.Contains(node.Bounds, ParentBounds(node), unchecked((int)coordType),
                         LinuxAtSpiGeometry.WaylandWindowPosition, Scale(), px, py);
                 return ReturnBool(call, inside);

@@ -161,6 +161,7 @@ public sealed class AndroidAccessibilityBridge : AccessibilityBridge
         for (int i = 0; i < snapshot.Nodes.Count; i++)
         {
             var node = snapshot.Nodes[i];
+            if (node.IsOffscreen) continue;
             var b = node.Bounds;
             if (b.Width <= 0 || b.Height <= 0) continue;
             if (x < b.X || x > b.Right || y < b.Y || y > b.Bottom) continue;
@@ -266,7 +267,7 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
 
         info.PackageName = _host.Context?.PackageName;
         info.ClassName = MobileAccessibilityMapping.MapAndroidClassName(node.Role);
-        info.VisibleToUser = true;
+        info.VisibleToUser = !node.IsOffscreen;
 
         bool editable = MobileAccessibilityMapping.IsEditable(node);
         bool checkable = MobileAccessibilityMapping.IsCheckable(node);

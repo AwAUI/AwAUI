@@ -274,7 +274,7 @@ public sealed class IosAccessibilityBridge : AccessibilityBridge
             {
                 _initialized = true;
                 AccessibilityIdentifier = _nodeId;
-                IsAccessibilityElement = true;
+                IsAccessibilityElement = !node.IsOffscreen;
 
                 _lastLabel = label;
                 AccessibilityLabel = label;
@@ -297,6 +297,7 @@ public sealed class IosAccessibilityBridge : AccessibilityBridge
                 return;
             }
 
+            if (IsAccessibilityElement == node.IsOffscreen) IsAccessibilityElement = !node.IsOffscreen;
             if (!string.Equals(_lastLabel, label, StringComparison.Ordinal))
             {
                 _lastLabel = label;

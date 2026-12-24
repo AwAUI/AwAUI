@@ -375,7 +375,7 @@ internal static class Win32AccessibilityPropertyReader
     /// <summary>元素是否完全在客户区之外或标记为隐藏。</summary>
     public static bool IsOffscreen(AccessibilityNodeSnapshot node, Rect clientBounds)
     {
-        if (Win32AccessibilityMapping.HasState(node, "hidden")) return true;
+        if (node.IsOffscreen || Win32AccessibilityMapping.HasState(node, "hidden")) return true;
         return Win32AccessibilityGeometry.IsOffscreen(node.Bounds, clientBounds);
     }
 

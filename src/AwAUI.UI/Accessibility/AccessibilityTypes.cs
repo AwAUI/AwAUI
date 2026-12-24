@@ -256,6 +256,9 @@ public sealed class AccessibilityNode
     /// <summary>屏幕（窗口客户区）坐标下的边界，已计入滚动与 CSS 变换。</summary>
     public Rect Bounds { get; internal set; }
 
+    /// <summary>当前没有可见区域，并且用户滚动也无法让它露出（见 <see cref="AwAUI.Platform.AccessibilityNodeSnapshot.IsOffscreen"/>）。</summary>
+    public bool IsOffscreen { get; internal set; }
+
     /// <summary>父节点；根为 null。</summary>
     public AccessibilityNode? Parent { get; internal set; }
 

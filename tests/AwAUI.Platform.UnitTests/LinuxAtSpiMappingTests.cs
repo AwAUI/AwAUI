@@ -141,6 +141,17 @@ public class LinuxAtSpiMappingTests
     }
 
     [Fact]
+    public void Offscreen_nodes_are_visible_but_not_showing()
+    {
+        var node = Node("button", Array.Empty<string>());
+        Assert.True(LinuxAtSpiMapping.States(node).IsSet(LinuxAtSpiStates.Showing));
+        node.IsOffscreen = true;
+        var set = LinuxAtSpiMapping.States(node);
+        Assert.False(set.IsSet(LinuxAtSpiStates.Showing));
+        Assert.True(set.IsSet(LinuxAtSpiStates.Visible));
+    }
+
+    [Fact]
     public void State_bits_above_31_land_in_the_high_word()
     {
         var set = default(LinuxAtSpiStateSet);
