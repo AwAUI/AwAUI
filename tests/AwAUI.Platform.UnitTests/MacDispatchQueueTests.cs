@@ -58,7 +58,7 @@ public class MacDispatchQueueTests
         Assert.Equal(2, requests);
     }
 
-    [Fact(Skip = "偶发失败：CI 机器繁忙时，线程池可能 10 秒内都没有启动投递任务")]
+    [Fact]
     public async Task Concurrent_posts_are_all_delivered_even_when_some_throw()
     {
         const int producers = 4, perProducer = 5_000, total = producers * perProducer;
@@ -66,18 +66,23 @@ public class MacDispatchQueueTests
         using var requests = new SemaphoreSlim(0);
         var queue = new MacDispatchQueue(() => requests.Release());
         int ran = 0;
-        var posting = Task.Run(() => Parallel.For(0, producers, _ =>
+        // LongRunning：每个投递者用专用线程，CI 繁忙时不必排队等线程池
+        var posting = new Task[producers];
+        for (int p = 0; p < producers; p++)
         {
-            for (int i = 0; i < perProducer; i++)
-                queue.Post(() => { if (++ran % 50 == 0) throw new InvalidOperationException("boom"); });
-        }));
+            posting[p] = Task.Factory.StartNew(() =>
+            {
+                for (int i = 0; i < perProducer; i++)
+                    queue.Post(() => { if (++ran % 50 == 0) throw new InvalidOperationException("boom"); });
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
         while (ran < total)
         {
             Assert.True(requests.Wait(TimeSpan.FromSeconds(10)), $"Stalled after {ran} of {total} actions.");
             try { queue.Drain(); }
             catch (InvalidOperationException) { }
         }
-        await posting;
+        await Task.WhenAll(posting);
         Assert.Equal(total, ran);
     }
 }
