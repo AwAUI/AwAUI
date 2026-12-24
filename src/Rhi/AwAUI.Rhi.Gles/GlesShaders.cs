@@ -13,8 +13,9 @@ namespace AwAUI.Rhi.Gles;
 /// <item>实例数据走 11 个实例化顶点属性（location 0..10，divisor 1，stride 176），顶点着色器把 10 个字段以
 /// <c>flat</c> varying 传给片元着色器（GLES 3.0 的片元着色器不能读顶点缓冲）。</item>
 /// <item>常量走 std140 的 <c>QuadUniforms</c> UBO（绑定 0）。</item>
-/// <item>片元坐标：GL 原点在左下，顶点着色器的 y 映射也与 Metal 相反，结果 <c>gl_FragCoord.y</c> 与逻辑设备 y 同向，
-/// 因此 <c>p = gl_FragCoord.xy + target.xy</c>（详见 <see cref="GlesCoordinates"/>）。</item>
+/// <item>片元坐标：x 取 <c>gl_FragCoord.x + target.x</c>；y 由顶点着色器把逻辑设备坐标插值传入，取所在像素的中心。
+/// <b>不要读 <c>gl_FragCoord.y</c></b>：Mesa 上同一个着色器程序在离屏 FBO 与窗口默认帧缓冲之间切换、或窗口高度变化后，
+/// 它仍按上一个目标翻转，内容会镜像或消失（#193、#226、#227）。</item>
 /// <item>裁剪形状数组走 RGBA32F 纹理（每个形状 4 个纹素），没有 UBO 的 16 KB 上限。</item>
 /// <item>所有纹素读取都先做纹理边界检查，越界返回透明黑（与 Metal 的 <c>texture.read</c> 一致）。</item>
 /// </list>
@@ -72,6 +73,7 @@ flat out vec4 vTex;
 flat out vec4 vClip;
 flat out vec4 vExtra;
 flat out uvec4 vKinds;
+out float vLogicalY;
 
 void main()
 {
@@ -85,6 +87,7 @@ void main()
     gl_Position = vec4((x - u.target.x) * u.target.z - 1.0,
                        ndcY,
                        0.0, 1.0);
+    vLogicalY = y;
     vShape = aShape;
     vRadiiX = aRadiiX;
     vRadiiY = aRadiiY;
@@ -125,6 +128,7 @@ flat in vec4 vTex;
 flat in vec4 vClip;
 flat in vec4 vExtra;
 flat in uvec4 vKinds;
+in float vLogicalY;
 
 layout(location = 0) out vec4 fragColor;
 
@@ -827,10 +831,7 @@ void main()
     q.extra = vExtra;
     q.kinds = vKinds;
 
-    float py = u.target.w < 0.0
-        ? (round(-2.0 / u.target.w) - gl_FragCoord.y + u.target.y)
-        : (gl_FragCoord.y + u.target.y);
-    vec2 p = vec2(gl_FragCoord.x + u.target.x, py);
+    vec2 p = vec2(gl_FragCoord.x + u.target.x, floor(vLogicalY) + 0.5);
     ivec2 ip = ivec2(floor(p));
     uint shape = q.kinds.x;
     uint paintBits = q.kinds.y;
@@ -921,6 +922,7 @@ layout(location = 7) in vec4 aParams;
 
 out vec2 vUv;
 out vec2 vEdge;
+out float vLogicalYw;
 flat out vec4 vTexClamp;
 flat out vec4 vClip;
 flat out vec4 vParams;
@@ -960,6 +962,7 @@ void main()
         w);
     vUv = vec2(v.z, vv);
     vEdge = edge;
+    vLogicalYw = v.y;
     vTexClamp = aTexClamp;
     vClip = aClip;
     vParams = aParams;
@@ -984,6 +987,7 @@ uniform sampler2D clipShapesTex;
 
 in vec2 vUv;
 in vec2 vEdge;
+in float vLogicalYw;
 flat in vec4 vTexClamp;
 flat in vec4 vClip;
 flat in vec4 vParams;
@@ -1153,10 +1157,8 @@ vec4 blendModes(vec4 s, vec4 d, uint mode)
 
 void main()
 {
-    float py = u.target.w < 0.0
-        ? (round(-2.0 / u.target.w) - gl_FragCoord.y + u.target.y)
-        : (gl_FragCoord.y + u.target.y);
-    vec2 p = vec2(gl_FragCoord.x + u.target.x, py);
+    // gl_FragCoord.w = 1/w：把透视校正插值的 y·w 还原为屏幕空间的 y
+    vec2 p = vec2(gl_FragCoord.x + u.target.x, floor(vLogicalYw * gl_FragCoord.w) + 0.5);
     ivec2 ip = ivec2(floor(p));
 
     vec2 lo = vTexClamp.xy;
@@ -1243,6 +1245,7 @@ flat in vec4 vTex;
 flat in vec4 vClip;
 flat in vec4 vExtra;
 flat in uvec4 vKinds;
+in float vLogicalY;
 
 layout(location = 0) out vec4 fragColor;
 
@@ -1463,10 +1466,7 @@ vec4 sampleLayer(QuadInstance q, vec2 p, ivec2 ip, sampler2D layerTex)
 
 void main()
 {
-    float py = u.target.w < 0.0
-        ? (round(-2.0 / u.target.w) - gl_FragCoord.y + u.target.y)
-        : (gl_FragCoord.y + u.target.y);
-    vec2 p = vec2(gl_FragCoord.x + u.target.x, py);
+    vec2 p = vec2(gl_FragCoord.x + u.target.x, floor(vLogicalY) + 0.5);
 
     uint shape = vKinds.x;
     uint paintBits = vKinds.y;
@@ -1573,6 +1573,7 @@ flat in vec4 vTex;
 flat in vec4 vClip;
 flat in vec4 vExtra;
 flat in uvec4 vKinds;
+in float vLogicalY;
 
 layout(location = 0) out vec4 fragColor;
 
@@ -1586,10 +1587,7 @@ vec4 filterRead(sampler2D t, ivec2 c, vec4 valid)
 
 void main()
 {
-    float py = u.target.w < 0.0
-        ? (round(-2.0 / u.target.w) - gl_FragCoord.y + u.target.y)
-        : (gl_FragCoord.y + u.target.y);
-    vec2 p = vec2(gl_FragCoord.x + u.target.x, py);
+    vec2 p = vec2(gl_FragCoord.x + u.target.x, floor(vLogicalY) + 0.5);
     ivec2 ip = ivec2(floor(p));
     uint op = vKinds.z;
     ivec2 off = ivec2(vTex.xy);
@@ -1736,6 +1734,7 @@ flat in vec4 vTex;
 flat in vec4 vClip;
 flat in vec4 vExtra;
 flat in uvec4 vKinds;
+in float vLogicalY;
 
 layout(location = 0) out vec4 fragColor;
 
@@ -1817,10 +1816,7 @@ vec4 glassBilinear(sampler2D t, vec2 uv, ivec2 vmin, ivec2 vmax) {
 
 void main()
 {
-    float py = u.target.w < 0.0
-        ? (round(-2.0 / u.target.w) - gl_FragCoord.y + u.target.y)
-        : (gl_FragCoord.y + u.target.y);
-    vec2 p = vec2(gl_FragCoord.x + u.target.x, py);
+    vec2 p = vec2(gl_FragCoord.x + u.target.x, floor(vLogicalY) + 0.5);
     ivec2 ip = ivec2(floor(p));
     ivec2 off = ivec2(vTex.xy);
     ivec2 vmin = max(ivec2(vRadiiY.xy), ivec2(0));

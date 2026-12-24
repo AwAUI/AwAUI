@@ -58,14 +58,6 @@ public class GlesCoordinatesTests
     }
 
     [Fact]
-    public void Fragment_y_is_already_in_logical_device_pixels()
-    {
-        // 顶点着色器把逻辑 y=0 放在 FBO 第 0 行，所以 gl_FragCoord.y 与逻辑 y 同向，只需加上目标原点
-        Assert.Equal(10.5f, GlesCoordinates.LogicalPixelY(0.5f, 10f));
-        Assert.Equal(20.25f, GlesCoordinates.LogicalPixelY(0.25f, 20f));
-    }
-
-    [Fact]
     public void First_instance_offset_uses_the_instance_stride()
     {
         Assert.Equal(100, GlesCoordinates.FirstInstanceByteOffset(100, 0));

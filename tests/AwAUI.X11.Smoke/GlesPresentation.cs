@@ -177,6 +177,14 @@ internal static class GlesPresentation
                     : mismatches == 0
                         ? compared.ToString(System.Globalization.CultureInfo.InvariantCulture) + " pixels match"
                         : mismatches.ToString(System.Globalization.CultureInfo.InvariantCulture) + " mismatching pixel(s); first " + mismatchDetail);
+
+            // 同一帧先画离屏图层、再直出窗口；随后改变窗口高度。两种情况下内容都不能镜像或消失（#193、#226、#227）。
+            AssertLayeredFrame(window, swapchain, target, "2b.18 frame with an opacity layer");
+            var taller = new PixelSize(size.Width, size.Height + 80);
+            window.SetClientSize(new Size((float)(taller.Width / surface.Scale), (float)(taller.Height / surface.Scale)));
+            NativeSmoke.XSync(Scenario.Display, 0);
+            target.Resize(taller, surface.Scale);
+            AssertLayeredFrame(window, swapchain, target, "2b.19 same frame after the window height changed");
         }
         catch (Exception e)
         {
@@ -204,6 +212,47 @@ internal static class GlesPresentation
         dc.FillRect(new Rect(w * 0.25f, h * 0.25f, w * 0.5f, h * 0.5f), s_green);
         dc.FillRect(new Rect(w * 0.45f, h * 0.45f, w * 0.10f, h * 0.10f), s_red);
         return dc.Finish();
+    }
+
+    /// <summary>呈现一帧带不透明度图层的内容，检查图层内外的矩形都在原位，且上下镜像位置仍是底色。</summary>
+    static void AssertLayeredFrame(X11Window window, GlesSwapchain swapchain, GpuRenderTarget target, string name)
+    {
+        var size = target.PixelSize;
+        double scale = target.Scale;
+        float w = (float)(size.Width / scale), h = (float)(size.Height / scale);
+        DisplayList list;
+        using (var dc = new DrawingContext())
+        {
+            dc.FillRect(new Rect(w * 0.10f, h * 0.10f, w * 0.20f, h * 0.10f), s_marker);
+            dc.PushLayer(new LayerOptions(0.5f, BlendMode.SrcOver, new Rect(w * 0.5f, h * 0.10f, w * 0.4f, h * 0.2f)));
+            dc.FillRect(new Rect(w * 0.5f, h * 0.10f, w * 0.4f, h * 0.10f), s_red);
+            dc.FillRect(new Rect(w * 0.5f, h * 0.20f, w * 0.4f, h * 0.10f), s_green);
+            dc.PopLayer();
+            list = dc.Finish();
+        }
+        for (int i = 0; i < 2; i++) target.Render(list, new RenderOptions(s_clear));
+        target.WaitForGpu();
+
+        using var presented = swapchain.ReadPresentedFrame();
+        if (presented is null || presented.Size.Width != size.Width || presented.Size.Height != size.Height)
+        {
+            Program.Check(false, name, "no captured frame of the expected size");
+            return;
+        }
+        Color At(float x, float y) => presented.GetPixel((int)(size.Width * x), (int)(size.Height * y));
+        static Color Half(Color c) => new((c.R + s_clear.R) / 2, (c.G + s_clear.G) / 2, (c.B + s_clear.B) / 2);
+        var marker = At(0.20f, 0.15f);
+        var upper = At(0.70f, 0.15f);
+        var lower = At(0.70f, 0.25f);
+        var mirrored = At(0.20f, 0.85f);
+        var mirroredLayer = At(0.70f, 0.80f);
+        Program.Check(
+            IsNear(marker, s_marker) && IsNear(upper, Half(s_red)) && IsNear(lower, Half(s_green))
+            && IsNear(mirrored, s_clear) && IsNear(mirroredLayer, s_clear),
+            name, $"marker={Describe(marker)} layer={Describe(upper)}/{Describe(lower)} mirrored={Describe(mirrored)}/{Describe(mirroredLayer)}");
+
+        int compared = CompareCapturedWithServer(window, presented, out int mismatches, out string? detail);
+        Program.Check(compared > 0 && mismatches == 0, name + " reaches the X server unchanged", detail);
     }
 
     /// <summary>
