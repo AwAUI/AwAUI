@@ -232,7 +232,7 @@ public sealed class D3D11RenderBackend : RenderBackend
         {
             sc = (D3D11Swapchain)_device!.CreateSwapchain(surface);
             if (!size.IsEmpty && size != sc.Size) sc.Resize(size);
-            gpu = _gpu!.CreateRenderTarget(sc, scale > 0 ? scale : surface.Scale);
+            gpu = _gpu!.CreateRenderTarget(sc, scale > 0 ? scale : surface.Scale, surface.GetFeature<ISoftwareLcdTextSurface>());
             swapchain = sc;
             return true;
         }
@@ -322,7 +322,7 @@ public sealed class D3D11RenderBackend : RenderBackend
         GpuRenderTarget gpu;
         try
         {
-            gpu = _gpu!.CreateRenderTarget(swapchain, surface.Scale);
+            gpu = _gpu!.CreateRenderTarget(swapchain, surface.Scale, surface.GetFeature<ISoftwareLcdTextSurface>());
         }
         catch (GpuException e)
         {

@@ -263,6 +263,8 @@ internal sealed partial class FrameRecorder
     long _instancePixels;
     bool _budgetReported;
     bool _targetStartedOpaque;
+    /// <summary>本次绘制的区域（整个目标，或局部重画时先用不透明色清过的受损区域）一开始是否不透明；LCD 文字只需要这个条件。</summary>
+    bool _areaStartedOpaque;
     PixelRect _nonOpaqueBounds;
     LcdPixelGeometry _lcdGeometry;
     DrawFrameOp? _dstOp;
@@ -553,8 +555,9 @@ internal sealed partial class FrameRecorder
         graph.Reset(target);
         _target = graph.Main;
         _targetStartedOpaque = targetOpaque || (clear is { A: >= 1f } && area.Equals(target));
+        _areaStartedOpaque = targetOpaque || clear is { A: >= 1f };
         _nonOpaqueBounds = default;
-        _lcdGeometry = _supportsDualSourceBlend && _targetStartedOpaque ? lcdGeometry : LcdPixelGeometry.Unknown;
+        _lcdGeometry = _supportsDualSourceBlend && _areaStartedOpaque ? lcdGeometry : LcdPixelGeometry.Unknown;
         _cachedBackdropFilter = null;
         _cachedBackdropTarget = null;
         _cachedBackdropTail = default;
@@ -1953,7 +1956,7 @@ internal sealed partial class FrameRecorder
         int index = _graph.Add(q);
         var last = ops.Count > 0 ? ops[ops.Count - 1] : null;
         var bounds = PixelRect.FromLTRB((int)q.Bounds.X, (int)q.Bounds.Y, (int)q.Bounds.Z, (int)q.Bounds.W);
-        if (readsDst && ReferenceEquals(_target, _graph.Main) && _targetStartedOpaque)
+        if (readsDst && ReferenceEquals(_target, _graph.Main) && _areaStartedOpaque)
             MarkNonOpaque(bounds);
         if (ReferenceEquals(_target, _graph.Main) && _cachedBackdropTarget is not null)
             _dirtySinceBackdrop = _dirtySinceBackdrop.IsEmpty ? bounds : _dirtySinceBackdrop.Union(bounds);
@@ -3639,7 +3642,7 @@ internal sealed partial class FrameRecorder
             _graph.AddPerspective(in quads[i]);
 
         _instancePixels += (long)drawBounds.Width * drawBounds.Height;
-        if (readsDst && ReferenceEquals(_target, _graph.Main) && _targetStartedOpaque)
+        if (readsDst && ReferenceEquals(_target, _graph.Main) && _areaStartedOpaque)
             MarkNonOpaque(drawBounds);
         if (ReferenceEquals(_target, _graph.Main) && _cachedBackdropTarget is not null)
             _dirtySinceBackdrop = _dirtySinceBackdrop.IsEmpty ? drawBounds : _dirtySinceBackdrop.Union(drawBounds);

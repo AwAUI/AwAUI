@@ -182,7 +182,7 @@ public sealed class GpuOffscreenRenderTarget : GpuRenderTarget
     /// <summary>目标纹理（给合成器把它作为图层贴到其他目标上）。</summary>
     public GpuTexture Texture => _texture;
 
-    /// <summary>内部测试用：在 GPU 离屏目标上指定逻辑子像素排列以检验双源混合 LCD 路径。</summary>
+    /// <summary>离屏目标的逻辑子像素排列：窗口截图回读沿用窗口最近一帧的排列，测试用它检验双源混合 LCD 路径。</summary>
     internal LcdPixelGeometry LcdPixelGeometry { get; set; }
 
     public override PixelSize PixelSize => _texture.Size;
@@ -422,6 +422,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         var size = _swapchain.Size;
         if (_lastFrame.Value is null || size.IsEmpty) return;
         using var offscreen = (GpuOffscreenRenderTarget)Backend.CreateOffscreenTarget(size, _scale);
+        offscreen.LcdPixelGeometry = _lastLcdGeometry;
         switch (_lastFrame)
         {
             case SceneFrame scene:

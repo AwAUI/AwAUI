@@ -213,7 +213,7 @@ public sealed class MetalRenderBackend : RenderBackend
         GpuRenderTarget gpu;
         try
         {
-            gpu = _gpu.CreateRenderTarget(swapchain, surface.Scale);
+            gpu = _gpu.CreateRenderTarget(swapchain, surface.Scale, surface.GetFeature<ISoftwareLcdTextSurface>());
         }
         catch
         {

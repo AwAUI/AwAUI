@@ -142,6 +142,7 @@ protected override void Configure(AndroidAppBuilder builder) =>
 | 平台 | 按当前 OS 自动选择（由 `AwAUI.Desktop.App` 带的平台后端注册） | `UsePlatform(...)`（自定义平台、无窗口测试） |
 | 渲染 | GPU：Windows 用 Direct3D 11，macOS 用 Metal，Linux 用 OpenGL ES（`AWAUI_RENDERER=vulkan` 选 Vulkan）。设备不可用时自动回退软件渲染 | `--software` 参数、`AWAUI_RENDERER=software` 环境变量，或代码里 `UseSoftwareRenderer()` |
 | 文本 | 系统字体 + 默认整形器 | `ConfigureFonts(...)` 追加字体，`UseTextEngine(...)` 整体替换 |
+| 文字抗锯齿 | 灰度 | 在 `ConfigureMainWindow` 等处设置 `WindowOptions.TextAntialiasing = TextAntialiasingMode.Auto`。目前只在 Windows 上有效（Direct3D 11 与软件渲染）：系统启用了 ClearType 时使用 LCD 子像素抗锯齿；透明窗口、系统背景材质、半透明图层和合成粗体、斜体仍用灰度 |
 | 主题 | Fluent | `.UseShadcnTheme()` 换成 shadcn/ui；`AppTheme.Use(AppTheme.None)` 不要任何内置主题 |
 | 诊断 / DevTools | 只在 Debug 构建开启；Release 中整体裁剪 | `-p:AwAUIDiagnostics=true` 在 Release 中保留 |
 | 退出策略 | 最后一个窗口关闭时退出 | `UseShutdownMode(...)` |

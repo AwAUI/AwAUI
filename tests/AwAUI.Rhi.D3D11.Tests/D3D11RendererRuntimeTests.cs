@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using AwAUI.Graphics;
 using AwAUI.Render;
 using AwAUI.Render.Gpu;
+using AwAUI.Render.Raster;
 using AwAUI.Render.Rhi;
 using AwAUI.RenderTests;
 
@@ -243,6 +244,62 @@ public class D3D11RendererRuntimeTests
         }
     }
 
+    [D3D11Theory]
+    [InlineData(false, LcdPixelGeometry.Rgb)]
+    [InlineData(false, LcdPixelGeometry.Bgr)]
+    [InlineData(true, LcdPixelGeometry.Rgb)]
+    public void Window_target_uses_the_lcd_geometry_of_its_surface(bool deferred, LcdPixelGeometry geometry)
+    {
+        var size = new PixelSize(320, 96);
+        using var window = new TestWindow(size.Width, size.Height) { LcdPixelGeometry = geometry };
+        // 延迟初始化：创建渲染目标时设备尚未就绪，交换链到首次 Render 才创建，走的是另一处调用。
+        var init = new TaskCompletionSource<(D3D11Device?, GpuRenderBackend?, string?)>();
+        using var backend = deferred ? new D3D11RenderBackend(init.Task) : D3D11Renderer.TryCreate()!;
+        using var target = backend.CreateRenderTarget(window);
+        if (deferred)
+        {
+            var device = D3D11Device.Create();
+            init.SetResult((device, new GpuRenderBackend(device, ownsDevice: true), null));
+        }
+
+        var dc = new DrawingContext();
+        dc.DrawGlyphRun(TextScenes.Run("Hamburg 0123", 13), new Point(6.25f, 24), Color.Black);
+        var list = dc.Finish();
+        target.Render(list, new RenderOptions(Color.White));
+        if (backend.IsSoftwareFallback)
+        {
+            // SSH 会话没有交互式桌面：DXGI 无法为该 HWND 创建交换链，没有 GPU 窗口可测。
+            Assert.True(IsNoDesktopSwapchainError(new GpuException(backend.FallbackReason!)), backend.FallbackReason);
+            return;
+        }
+
+        using var expected = new Bitmap(size, PixelFormat.Rgba8888);
+        new RasterContext { MaxThreads = 1 }.Render(list, expected, 1, new RenderOptions(Color.White), geometry);
+        Assert.True(HasColorFringes(expected));
+        using (var lcd = Read(target))
+        {
+            Assert.True(HasColorFringes(lcd));
+            var diff = ImageDiff.Compare(expected, lcd);
+            Assert.True(diff.MaxDiff <= 1, diff.ToString());
+        }
+
+        window.LcdPixelGeometry = LcdPixelGeometry.Unknown;
+        target.Render(list, new RenderOptions(Color.White));
+        using var gray = Read(target);
+        Assert.False(HasColorFringes(gray));
+    }
+
+    static bool HasColorFringes(Bitmap bitmap)
+    {
+        for (int y = 0; y < bitmap.Height; y++)
+        {
+            var row = bitmap.GetRow(y);
+            for (int i = 0; i < bitmap.Width * 4; i += 4)
+                if (row[i] != row[i + 1] || row[i + 1] != row[i + 2]) return true;
+        }
+        return false;
+    }
+
     [D3D11Fact]
     public void Surface_without_an_hwnd_is_rendered_by_the_software_backend()
     {
@@ -260,7 +317,7 @@ public class D3D11RendererRuntimeTests
     }
 
     /// <summary>原始 Win32 顶层窗口（不显示：SSH 会话没有交互式桌面，DXGI 仍然可以创建交换链）。</summary>
-    sealed unsafe class TestWindow : NativeSurface, IWin32WindowSurface, IDisposable
+    sealed unsafe class TestWindow : NativeSurface, IWin32WindowSurface, ISoftwareLcdTextSurface, IDisposable
     {
         const uint WS_OVERLAPPEDWINDOW = 0x00CF0000;
         const int SW_SHOWNOACTIVATE = 4;
@@ -323,6 +380,8 @@ public class D3D11RendererRuntimeTests
         }
 
         public IntPtr Hwnd { get; private set; }
+
+        public LcdPixelGeometry LcdPixelGeometry { get; set; }
 
         /// <summary>交换链看到的后备缓冲尺寸（测试里模拟窗口大小变化）。</summary>
         public PixelSize CurrentSize { get; set; }
