@@ -97,6 +97,7 @@ internal static unsafe class WebKitObjC
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, IntPtr a, long b, byte c);
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, NSRect rect, IntPtr config);
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, byte* utf8);
+    [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern IntPtr SendAt(IntPtr self, IntPtr sel, nuint index);
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern IntPtr SendBytes(IntPtr self, IntPtr sel, byte* bytes, nuint length);
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern IntPtr SendHttpResponse(IntPtr self, IntPtr sel, IntPtr url, long statusCode, IntPtr httpVersion, IntPtr headers);
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern IntPtr SendBoolObj(IntPtr self, IntPtr sel, byte value);

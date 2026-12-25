@@ -99,6 +99,29 @@ public sealed class LinuxWebKitCustomSchemeTests
         {
             Assert.False(WebKitGtkNative.SupportsUriSchemes);
             Assert.False(WebKitGtkNative.SupportsUriSchemeResponses);
+            Assert.False(WebKitGtkNative.SupportsUriSchemeRequestHeaders);
         }
+    }
+
+    [Fact]
+    public void Request_headers_collect_case_insensitively_and_merge_duplicates()
+    {
+        var headers = new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        WebKitUriSchemeBridge.CollectRequestHeader(headers, "Range", "bytes=2-5");
+        WebKitUriSchemeBridge.CollectRequestHeader(headers, "If-None-Match", "\"abc\"");
+        WebKitUriSchemeBridge.CollectRequestHeader(headers, "X-Test", "one");
+        WebKitUriSchemeBridge.CollectRequestHeader(headers, "x-test", "two");
+        WebKitUriSchemeBridge.CollectRequestHeader(headers, "", "ignored");
+
+        var request = new WebResourceRequest(new Uri("app://demo/probe"), "GET", headers);
+        Assert.Equal(3, request.Headers.Count);
+        Assert.Equal("bytes=2-5", request.Headers["range"]);
+        Assert.Equal("\"abc\"", request.Headers["IF-NONE-MATCH"]);
+        Assert.Equal("one, two", request.Headers["X-Test"]);
+
+        // Passing a case-sensitive dictionary still yields case-insensitive lookup on WebResourceRequest.Headers.
+        var caseSensitive = new System.Collections.Generic.Dictionary<string, string> { ["Range"] = "bytes=0-1" };
+        var normalized = new WebResourceRequest(new Uri("app://demo/probe"), "GET", caseSensitive);
+        Assert.Equal("bytes=0-1", normalized.Headers["range"]);
     }
 }

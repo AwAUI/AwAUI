@@ -206,4 +206,149 @@ public sealed unsafe class Win32WebView2CustomSchemeTests
         }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public void Request_headers_are_read_through_ICoreWebView2HttpHeadersCollectionIterator()
+    {
+        Assert.True(new AwAUI.WebView.Win32.Win32WebViewBackend().Capabilities.HasFlag(WebViewCapabilities.CustomSchemeRequestHeaders));
+
+        using var fakeRequest = new FakeWebResourceRequest(
+            new[]
+            {
+                ("Range", "bytes=2-5"),
+                ("Content-Type", "application/json"),
+                ("X-Multi", "a"),
+                ("x-multi", "b"),
+            });
+
+        var headers = WebView2RequestHeaders.Read(fakeRequest.ComPointer);
+        Assert.NotNull(headers);
+        Assert.Equal("bytes=2-5", headers!["range"]);
+        Assert.Equal("application/json", headers["CONTENT-TYPE"]);
+        Assert.Equal("a, b", headers["X-Multi"]);
+        Assert.Equal(0, fakeRequest.HeadersRefCount);
+        Assert.Equal(0, fakeRequest.IteratorRefCount);
+
+        var req = new WebResourceRequest(new Uri("app://demo/archive.pmtiles"), "GET", headers);
+        Assert.Equal("bytes=2-5", req.Headers["RANGE"]);
+    }
+
+    sealed unsafe class FakeWebResourceRequest : IDisposable
+    {
+        readonly (string Name, string Value)[] _entries;
+        readonly IntPtr _reqVtable;
+        readonly IntPtr _reqObj;
+        readonly IntPtr _hdrVtable;
+        readonly IntPtr _hdrObj;
+        readonly IntPtr _iterVtable;
+        readonly IntPtr _iterObj;
+        readonly GCHandle _self;
+        int _index;
+        public int HeadersRefCount;
+        public int IteratorRefCount;
+
+        public IntPtr ComPointer => _reqObj;
+
+        public FakeWebResourceRequest((string Name, string Value)[] entries)
+        {
+            _entries = entries;
+            _self = GCHandle.Alloc(this);
+            IntPtr selfPtr = GCHandle.ToIntPtr(_self);
+
+            _reqVtable = Marshal.AllocHGlobal(IntPtr.Size * 10);
+            for (int i = 0; i < 10; i++) Marshal.WriteIntPtr(_reqVtable, i * IntPtr.Size, IntPtr.Zero);
+            Marshal.WriteIntPtr(_reqVtable, WebView2VtableSlots.WebResourceRequest_get_Headers * IntPtr.Size,
+                (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)&ReqGetHeaders);
+            _reqObj = Marshal.AllocHGlobal(IntPtr.Size * 2);
+            Marshal.WriteIntPtr(_reqObj, 0, _reqVtable);
+            Marshal.WriteIntPtr(_reqObj, IntPtr.Size, selfPtr);
+
+            _hdrVtable = Marshal.AllocHGlobal(IntPtr.Size * 9);
+            for (int i = 0; i < 9; i++) Marshal.WriteIntPtr(_hdrVtable, i * IntPtr.Size, IntPtr.Zero);
+            Marshal.WriteIntPtr(_hdrVtable, 2 * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint>)&HdrRelease);
+            Marshal.WriteIntPtr(_hdrVtable, WebView2VtableSlots.HttpRequestHeaders_GetIterator * IntPtr.Size,
+                (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)&HdrGetIterator);
+            _hdrObj = Marshal.AllocHGlobal(IntPtr.Size * 2);
+            Marshal.WriteIntPtr(_hdrObj, 0, _hdrVtable);
+            Marshal.WriteIntPtr(_hdrObj, IntPtr.Size, selfPtr);
+
+            _iterVtable = Marshal.AllocHGlobal(IntPtr.Size * 6);
+            for (int i = 0; i < 6; i++) Marshal.WriteIntPtr(_iterVtable, i * IntPtr.Size, IntPtr.Zero);
+            Marshal.WriteIntPtr(_iterVtable, 2 * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint>)&IterRelease);
+            Marshal.WriteIntPtr(_iterVtable, WebView2VtableSlots.HttpHeadersIterator_GetCurrentHeader * IntPtr.Size,
+                (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, IntPtr*, int>)&IterGetCurrent);
+            Marshal.WriteIntPtr(_iterVtable, WebView2VtableSlots.HttpHeadersIterator_get_HasCurrentHeader * IntPtr.Size,
+                (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, int*, int>)&IterHasCurrent);
+            Marshal.WriteIntPtr(_iterVtable, WebView2VtableSlots.HttpHeadersIterator_MoveNext * IntPtr.Size,
+                (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, int*, int>)&IterMoveNext);
+            _iterObj = Marshal.AllocHGlobal(IntPtr.Size * 2);
+            Marshal.WriteIntPtr(_iterObj, 0, _iterVtable);
+            Marshal.WriteIntPtr(_iterObj, IntPtr.Size, selfPtr);
+        }
+
+        static FakeWebResourceRequest Self(IntPtr obj) => (FakeWebResourceRequest)GCHandle.FromIntPtr(Marshal.ReadIntPtr(obj, IntPtr.Size)).Target!;
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvStdcall) })]
+        static int ReqGetHeaders(IntPtr self, IntPtr* outHeaders)
+        {
+            var s = Self(self);
+            s.HeadersRefCount++;
+            *outHeaders = s._hdrObj;
+            return 0;
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvStdcall) })]
+        static uint HdrRelease(IntPtr self) => (uint)Math.Max(0, --Self(self).HeadersRefCount);
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvStdcall) })]
+        static int HdrGetIterator(IntPtr self, IntPtr* outIter)
+        {
+            var s = Self(self);
+            s.IteratorRefCount++;
+            s._index = 0;
+            *outIter = s._iterObj;
+            return 0;
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvStdcall) })]
+        static uint IterRelease(IntPtr self) => (uint)Math.Max(0, --Self(self).IteratorRefCount);
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvStdcall) })]
+        static int IterHasCurrent(IntPtr self, int* hasCurrent)
+        {
+            var s = Self(self);
+            *hasCurrent = s._index < s._entries.Length ? 1 : 0;
+            return 0;
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvStdcall) })]
+        static int IterGetCurrent(IntPtr self, IntPtr* outName, IntPtr* outValue)
+        {
+            var s = Self(self);
+            var (name, value) = s._entries[s._index];
+            *outName = Marshal.StringToCoTaskMemUni(name);
+            *outValue = Marshal.StringToCoTaskMemUni(value);
+            return 0;
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvStdcall) })]
+        static int IterMoveNext(IntPtr self, int* hasNext)
+        {
+            var s = Self(self);
+            s._index++;
+            *hasNext = s._index < s._entries.Length ? 1 : 0;
+            return 0;
+        }
+
+        public void Dispose()
+        {
+            Marshal.FreeHGlobal(_iterObj);
+            Marshal.FreeHGlobal(_iterVtable);
+            Marshal.FreeHGlobal(_hdrObj);
+            Marshal.FreeHGlobal(_hdrVtable);
+            Marshal.FreeHGlobal(_reqObj);
+            Marshal.FreeHGlobal(_reqVtable);
+            if (_self.IsAllocated) _self.Free();
+        }
+    }
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -101,6 +102,11 @@ public static class WebView2VtableSlots
     public const int WebResourceRequestedArgs_get_ResourceContext = 7;
     public const int WebResourceRequest_get_Uri = 3;
     public const int WebResourceRequest_get_Method = 5;
+    public const int WebResourceRequest_get_Headers = 9;
+    public const int HttpRequestHeaders_GetIterator = 8;
+    public const int HttpHeadersIterator_GetCurrentHeader = 3;
+    public const int HttpHeadersIterator_get_HasCurrentHeader = 4;
+    public const int HttpHeadersIterator_MoveNext = 5;
     public const int Deferral_Complete = 3;
 
     // COREWEBVIEW2_WEB_RESOURCE_CONTEXT
@@ -249,7 +255,7 @@ internal static unsafe class WebView2Com
         }
         finally
         {
-            CoTaskMemFree(pwstr);
+            Marshal.FreeCoTaskMem(pwstr);
         }
     }
 
@@ -509,4 +515,68 @@ internal sealed unsafe class WebView2ComCallback : IDisposable
     }
 
     public void Dispose() => ReleaseManagedRef();
+}
+
+/// <summary>
+/// 读取 <c>ICoreWebView2WebResourceRequest::get_Headers</c> 并遍历 <c>ICoreWebView2HttpHeadersCollectionIterator</c>，
+/// 在原生回调有效期内把请求头复制为大小写不敏感字典（#251）。
+/// </summary>
+internal static unsafe class WebView2RequestHeaders
+{
+    public static Dictionary<string, string>? Read(IntPtr request)
+    {
+        if (request == IntPtr.Zero) return null;
+        IntPtr headersPtr = IntPtr.Zero;
+        var getHeaders = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)
+            WebView2Com.GetVtableSlot(request, WebView2VtableSlots.WebResourceRequest_get_Headers);
+        if (getHeaders(request, &headersPtr) < 0 || headersPtr == IntPtr.Zero) return null;
+        try
+        {
+            IntPtr iteratorPtr = IntPtr.Zero;
+            var getIterator = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)
+                WebView2Com.GetVtableSlot(headersPtr, WebView2VtableSlots.HttpRequestHeaders_GetIterator);
+            if (getIterator(headersPtr, &iteratorPtr) < 0 || iteratorPtr == IntPtr.Zero) return null;
+            try
+            {
+                var getHasCurrent = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)
+                    WebView2Com.GetVtableSlot(iteratorPtr, WebView2VtableSlots.HttpHeadersIterator_get_HasCurrentHeader);
+                var getCurrent = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, IntPtr*, int>)
+                    WebView2Com.GetVtableSlot(iteratorPtr, WebView2VtableSlots.HttpHeadersIterator_GetCurrentHeader);
+                var moveNext = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)
+                    WebView2Com.GetVtableSlot(iteratorPtr, WebView2VtableSlots.HttpHeadersIterator_MoveNext);
+
+                int hasCurrent = 0;
+                if (getHasCurrent(iteratorPtr, &hasCurrent) < 0 || hasCurrent == 0) return null;
+
+                var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                while (hasCurrent != 0)
+                {
+                    IntPtr namePtr = IntPtr.Zero, valuePtr = IntPtr.Zero;
+                    if (getCurrent(iteratorPtr, &namePtr, &valuePtr) >= 0)
+                    {
+                        string name = WebView2Com.TakeCoTaskMemString(namePtr);
+                        string value = WebView2Com.TakeCoTaskMemString(valuePtr);
+                        if (name.Length > 0)
+                        {
+                            result[name] = result.TryGetValue(name, out var existing) && existing.Length > 0
+                                ? string.Concat(existing, ", ", value)
+                                : value;
+                        }
+                    }
+                    int hasNext = 0;
+                    if (moveNext(iteratorPtr, &hasNext) < 0 || hasNext == 0) break;
+                    hasCurrent = hasNext;
+                }
+                return result.Count > 0 ? result : null;
+            }
+            finally
+            {
+                WebView2Com.Release(iteratorPtr);
+            }
+        }
+        finally
+        {
+            WebView2Com.Release(headersPtr);
+        }
+    }
 }

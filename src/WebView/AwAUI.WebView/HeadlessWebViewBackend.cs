@@ -28,7 +28,8 @@ public sealed class HeadlessWebViewBackend : WebViewBackend
         | WebViewCapabilities.IncognitoProfile
         | WebViewCapabilities.CookieManagement
         | WebViewCapabilities.TransparentBackground
-        | WebViewCapabilities.ProcessCrashRecovery;
+        | WebViewCapabilities.ProcessCrashRecovery
+        | WebViewCapabilities.CustomSchemeRequestHeaders;
 
     /// <summary>所有创建过的无头实例。</summary>
     public IReadOnlyList<HeadlessWebViewInstance> Instances => _instances;

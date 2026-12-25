@@ -29,6 +29,8 @@ public enum WebViewCapabilities
     /// </summary>
     TransparentBackground = 1 << 6,
     ProcessCrashRecovery = 1 << 7,
+    /// <summary>自定义协议请求拦截回调中会填充原生请求头（<see cref="WebResourceRequest.Headers"/>，如 <c>Range</c>、<c>If-None-Match</c>）。</summary>
+    CustomSchemeRequestHeaders = 1 << 8,
 }
 
 /// <summary>WebView 生命周期状态机（design/31 §3.3）。</summary>

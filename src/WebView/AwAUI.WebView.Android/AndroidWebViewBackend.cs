@@ -35,7 +35,8 @@ public sealed class AndroidWebViewBackend : WebViewBackend
         | WebViewCapabilities.SnapshotCapture
         | WebViewCapabilities.CookieManagement
         | WebViewCapabilities.TransparentBackground
-        | WebViewCapabilities.ProcessCrashRecovery;
+        | WebViewCapabilities.ProcessCrashRecovery
+        | WebViewCapabilities.CustomSchemeRequestHeaders;
 
     public override Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
@@ -518,7 +519,18 @@ internal sealed class AndroidWebViewInstance : WebViewInstance
                 if (url is null || !Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null;
                 if (!_owner._resourceHandlers.TryGetValue(uri.Scheme, out var handler)) return null;
 
-                var req = new WebResourceRequest(uri, request?.Method ?? "GET", null, request?.IsForMainFrame ?? false);
+                Dictionary<string, string>? reqHeaders = null;
+                if (request?.RequestHeaders is { Count: > 0 } nativeHeaders)
+                {
+                    reqHeaders = new Dictionary<string, string>(nativeHeaders.Count, StringComparer.OrdinalIgnoreCase);
+                    foreach (var kv in nativeHeaders)
+                    {
+                        if (string.IsNullOrEmpty(kv.Key)) continue;
+                        reqHeaders[kv.Key] = kv.Value ?? string.Empty;
+                    }
+                }
+
+                var req = new WebResourceRequest(uri, request?.Method ?? "GET", reqHeaders, request?.IsForMainFrame ?? false);
                 response = handler.HandleAsync(req, CancellationToken.None).GetAwaiter().GetResult();
                 if (response is null) return null;
 

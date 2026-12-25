@@ -54,7 +54,8 @@ public sealed class LinuxWebViewBackend : WebViewBackend
         | (WebKitGtkNative.IsWpe ? WebViewCapabilities.IncognitoProfile : WebViewCapabilities.DevTools)
         | WebViewCapabilities.SnapshotCapture
         | WebViewCapabilities.TransparentBackground
-        | WebViewCapabilities.ProcessCrashRecovery;
+        | WebViewCapabilities.ProcessCrashRecovery
+        | (WebKitGtkNative.SupportsUriSchemeRequestHeaders ? WebViewCapabilities.CustomSchemeRequestHeaders : WebViewCapabilities.None);
 
     public override Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,

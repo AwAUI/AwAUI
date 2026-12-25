@@ -31,11 +31,25 @@ public sealed class WebResourceRequest
             throw new ArgumentException($"Request URI exceeds maximum allowed length of {MaxUriLength} characters.", nameof(uri));
         Uri = uri;
         Method = string.IsNullOrWhiteSpace(method) ? "GET" : method;
-        Headers = headers ?? EmptyHeaders;
+        Headers = NormalizeHeaders(headers);
         IsMainFrame = isMainFrame;
     }
 
     static readonly IReadOnlyDictionary<string, string> EmptyHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    static IReadOnlyDictionary<string, string> NormalizeHeaders(IReadOnlyDictionary<string, string>? headers)
+    {
+        if (headers is null || headers.Count == 0) return EmptyHeaders;
+        if (headers is Dictionary<string, string> dict && ReferenceEquals(dict.Comparer, StringComparer.OrdinalIgnoreCase))
+            return dict;
+        var copy = new Dictionary<string, string>(headers.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in headers)
+        {
+            if (string.IsNullOrEmpty(kv.Key)) continue;
+            copy[kv.Key] = kv.Value ?? string.Empty;
+        }
+        return copy.Count > 0 ? copy : EmptyHeaders;
+    }
 
     public Uri Uri { get; }
     public string Method { get; }

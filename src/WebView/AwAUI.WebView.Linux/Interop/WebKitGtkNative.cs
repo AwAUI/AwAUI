@@ -94,6 +94,7 @@ internal static unsafe class WebKitGtkNative
     public static delegate* unmanaged[Cdecl]<IntPtr, byte*> webkit_uri_scheme_request_get_uri;
     public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> webkit_uri_scheme_request_get_web_view;
     public static delegate* unmanaged[Cdecl]<IntPtr, byte*> webkit_uri_scheme_request_get_http_method;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> webkit_uri_scheme_request_get_http_headers;
     // void (WebKitURISchemeRequest*, GInputStream*, gint64 stream_length, const gchar* content_type)
     public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, long, byte*, void> webkit_uri_scheme_request_finish;
     public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> webkit_uri_scheme_request_finish_error;
@@ -106,6 +107,8 @@ internal static unsafe class WebKitGtkNative
     // libsoup (2.4 for WebKit2GTK 4.0, 3.0 otherwise), resolved through WebKit's own dependencies.
     public static delegate* unmanaged[Cdecl]<int, IntPtr> soup_message_headers_new;
     public static delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, void> soup_message_headers_append;
+    // void (SoupMessageHeaders*, SoupMessageHeadersForeachFunc, gpointer user_data)
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void> soup_message_headers_foreach;
 
     /// <summary>The minimum needed to serve a custom scheme: registration plus a body stream and a way to finish.</summary>
     public static bool SupportsUriSchemes =>
@@ -123,6 +126,11 @@ internal static unsafe class WebKitGtkNative
         && webkit_uri_scheme_response_new != null
         && webkit_uri_scheme_response_set_status != null
         && webkit_uri_scheme_response_set_content_type != null;
+
+    /// <summary>WebKitGTK 2.36+: request headers exposed as <c>SoupMessageHeaders</c>.</summary>
+    public static bool SupportsUriSchemeRequestHeaders =>
+        webkit_uri_scheme_request_get_http_headers != null
+        && soup_message_headers_foreach != null;
 
     // GTK3 X11 嵌入辅助（仅 X11 路径）
     public static delegate* unmanaged[Cdecl]<byte*, void> gdk_set_allowed_backends;
@@ -360,6 +368,7 @@ internal static unsafe class WebKitGtkNative
         webkit_uri_scheme_request_get_uri = (delegate* unmanaged[Cdecl]<IntPtr, byte*>)Sym(s_wkLib, "webkit_uri_scheme_request_get_uri");
         webkit_uri_scheme_request_get_web_view = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_wkLib, "webkit_uri_scheme_request_get_web_view");
         webkit_uri_scheme_request_get_http_method = (delegate* unmanaged[Cdecl]<IntPtr, byte*>)Sym(s_wkLib, "webkit_uri_scheme_request_get_http_method");
+        webkit_uri_scheme_request_get_http_headers = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_wkLib, "webkit_uri_scheme_request_get_http_headers");
         webkit_uri_scheme_request_finish = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, long, byte*, void>)Sym(s_wkLib, "webkit_uri_scheme_request_finish");
         webkit_uri_scheme_request_finish_error = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)Sym(s_wkLib, "webkit_uri_scheme_request_finish_error");
         webkit_uri_scheme_request_finish_with_response = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)Sym(s_wkLib, "webkit_uri_scheme_request_finish_with_response");
@@ -370,6 +379,7 @@ internal static unsafe class WebKitGtkNative
         // dlsym on a dlopen handle also searches that library's dependencies, which include the libsoup WebKit links.
         soup_message_headers_new = (delegate* unmanaged[Cdecl]<int, IntPtr>)Sym(s_wkLib, "soup_message_headers_new");
         soup_message_headers_append = (delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, void>)Sym(s_wkLib, "soup_message_headers_append");
+        soup_message_headers_foreach = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)Sym(s_wkLib, "soup_message_headers_foreach");
 
         webkit_settings_set_enable_javascript = (delegate* unmanaged[Cdecl]<IntPtr, int, void>)Sym(s_wkLib, "webkit_settings_set_enable_javascript");
         webkit_settings_set_enable_developer_extras = (delegate* unmanaged[Cdecl]<IntPtr, int, void>)Sym(s_wkLib, "webkit_settings_set_enable_developer_extras");

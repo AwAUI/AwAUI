@@ -89,8 +89,9 @@ internal static unsafe class WebKitUriSchemeBridge
         Task<WebResourceResponse?> pending;
         try
         {
+            var headers = ReadRequestHeaders(request);
             // While a main-frame load is in flight the view's URI already points at it.
-            var resourceRequest = new WebResourceRequest(uri, method, isMainFrame: string.Equals(currentUri, url, StringComparison.Ordinal));
+            var resourceRequest = new WebResourceRequest(uri, method, headers, isMainFrame: string.Equals(currentUri, url, StringComparison.Ordinal));
             pending = handler.HandleAsync(resourceRequest, CancellationToken.None);
         }
         catch (ArgumentException)
@@ -252,5 +253,47 @@ internal static unsafe class WebKitUriSchemeBridge
         if (error == IntPtr.Zero) return;
         WebKitGtkNative.webkit_uri_scheme_request_finish_error(request, error);
         if (WebKitGtkNative.g_error_free != null) WebKitGtkNative.g_error_free(error);
+    }
+
+    static Dictionary<string, string>? ReadRequestHeaders(IntPtr request)
+    {
+        if (request == IntPtr.Zero || !WebKitGtkNative.SupportsUriSchemeRequestHeaders) return null;
+        IntPtr soupHeaders = WebKitGtkNative.webkit_uri_scheme_request_get_http_headers(request);
+        if (soupHeaders == IntPtr.Zero) return null;
+
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var handle = GCHandle.Alloc(headers);
+        try
+        {
+            delegate* unmanaged[Cdecl]<byte*, byte*, IntPtr, void> cb = &OnRequestHeader;
+            WebKitGtkNative.soup_message_headers_foreach(soupHeaders, (IntPtr)cb, GCHandle.ToIntPtr(handle));
+        }
+        finally
+        {
+            handle.Free();
+        }
+        return headers.Count > 0 ? headers : null;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static void OnRequestHeader(byte* namePtr, byte* valuePtr, IntPtr userData)
+    {
+        if (namePtr == null || userData == IntPtr.Zero) return;
+        try
+        {
+            if (GCHandle.FromIntPtr(userData).Target is not Dictionary<string, string> headers) return;
+            string name = WebKitGtkNative.ReadUtf8(namePtr);
+            string value = valuePtr != null ? WebKitGtkNative.ReadUtf8(valuePtr) : string.Empty;
+            CollectRequestHeader(headers, name, value);
+        }
+        catch { }
+    }
+
+    internal static void CollectRequestHeader(Dictionary<string, string> headers, string name, string value)
+    {
+        if (string.IsNullOrEmpty(name)) return;
+        headers[name] = headers.TryGetValue(name, out var existing) && existing.Length > 0
+            ? string.Concat(existing, ", ", value)
+            : value;
     }
 }

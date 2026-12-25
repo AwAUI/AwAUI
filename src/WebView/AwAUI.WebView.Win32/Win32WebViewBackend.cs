@@ -36,7 +36,8 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
         | WebViewCapabilities.DevTools
         | WebViewCapabilities.SnapshotCapture
         | WebViewCapabilities.IncognitoProfile
-        | WebViewCapabilities.ProcessCrashRecovery;
+        | WebViewCapabilities.ProcessCrashRecovery
+        | WebViewCapabilities.CustomSchemeRequestHeaders;
 
     public override async Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
@@ -606,6 +607,7 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.WebResourceRequestedArgs_get_Request);
         if (getRequest(argsPtr, &request) < 0 || request == IntPtr.Zero) return;
         string url, method;
+        Dictionary<string, string>? headers;
         try
         {
             IntPtr uriPtr = IntPtr.Zero, methodPtr = IntPtr.Zero;
@@ -616,6 +618,7 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             var getMethod = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)
                 WebView2Com.GetVtableSlot(request, WebView2VtableSlots.WebResourceRequest_get_Method);
             method = getMethod(request, &methodPtr) >= 0 ? WebView2Com.TakeCoTaskMemString(methodPtr) : "GET";
+            headers = WebView2RequestHeaders.Read(request);
         }
         finally
         {
@@ -634,7 +637,7 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
         try
         {
             // DOCUMENT also covers iframes; it is the closest WebView2 gives to "main frame" here.
-            var resourceRequest = new WebResourceRequest(uri, method, isMainFrame: context == WebView2VtableSlots.WebResourceContext_Document);
+            var resourceRequest = new WebResourceRequest(uri, method, headers, isMainFrame: context == WebView2VtableSlots.WebResourceContext_Document);
             pending = handler.HandleAsync(resourceRequest, CancellationToken.None);
         }
         catch (ArgumentException)

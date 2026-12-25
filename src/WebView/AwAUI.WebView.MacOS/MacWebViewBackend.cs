@@ -29,7 +29,8 @@ public sealed class MacWebViewBackend : WebViewBackend
         | WebViewCapabilities.SnapshotCapture
         | WebViewCapabilities.IncognitoProfile
         | WebViewCapabilities.TransparentBackground
-        | WebViewCapabilities.ProcessCrashRecovery;
+        | WebViewCapabilities.ProcessCrashRecovery
+        | WebViewCapabilities.CustomSchemeRequestHeaders;
 
     public override Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
@@ -704,7 +705,7 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
             }
 
             WebResourceRequest resourceRequest;
-            try { resourceRequest = new WebResourceRequest(uri, method); }
+            try { resourceRequest = new WebResourceRequest(uri, method, ReadRequestHeaders(req)); }
             catch
             {
                 FailSchemeTask(urlSchemeTask, -1000);
@@ -720,6 +721,33 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
         {
             try { FailSchemeTask(urlSchemeTask, -1); } catch { }
         }
+    }
+
+    static Dictionary<string, string>? ReadRequestHeaders(IntPtr req)
+    {
+        if (req == IntPtr.Zero) return null;
+        IntPtr dict = Send(req, Sel("allHTTPHeaderFields"));
+        if (dict == IntPtr.Zero) return null;
+        IntPtr keys = Send(dict, Sel("allKeys"));
+        if (keys == IntPtr.Zero) return null;
+        nuint count = SendNUInt(keys, Sel("count"));
+        if (count == 0) return null;
+        var headers = new Dictionary<string, string>((int)Math.Min(count, 256), StringComparer.OrdinalIgnoreCase);
+        IntPtr objectAtIndex = Sel("objectAtIndex:");
+        IntPtr objectForKey = Sel("objectForKey:");
+        for (nuint i = 0; i < count; i++)
+        {
+            IntPtr keyObj = SendAt(keys, objectAtIndex, i);
+            if (keyObj == IntPtr.Zero) continue;
+            string name = FromNSString(keyObj);
+            if (name.Length == 0) continue;
+            IntPtr valObj = Send(dict, objectForKey, keyObj);
+            string value = valObj != IntPtr.Zero ? FromNSString(valObj) : string.Empty;
+            headers[name] = headers.TryGetValue(name, out var existing) && existing.Length > 0
+                ? string.Concat(existing, ", ", value)
+                : value;
+        }
+        return headers.Count > 0 ? headers : null;
     }
 
     static void FailSchemeTask(IntPtr urlSchemeTask, long errorCode)

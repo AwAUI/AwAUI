@@ -29,7 +29,8 @@ public sealed class IosWebViewBackend : WebViewBackend
         | WebViewCapabilities.SnapshotCapture
         | WebViewCapabilities.IncognitoProfile
         | WebViewCapabilities.TransparentBackground
-        | WebViewCapabilities.ProcessCrashRecovery;
+        | WebViewCapabilities.ProcessCrashRecovery
+        | WebViewCapabilities.CustomSchemeRequestHeaders;
 
     public override Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
@@ -397,8 +398,23 @@ internal sealed class IosWebViewInstance : WebViewInstance
                 return;
             }
 
+            Dictionary<string, string>? headers = null;
+            if (urlSchemeTask.Request?.Headers is { Count: > 0 } nsHeaders)
+            {
+                headers = new Dictionary<string, string>((int)nsHeaders.Count, StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in nsHeaders)
+                {
+                    string name = kv.Key?.ToString() ?? string.Empty;
+                    if (name.Length == 0) continue;
+                    string value = kv.Value?.ToString() ?? string.Empty;
+                    headers[name] = headers.TryGetValue(name, out var existing) && existing.Length > 0
+                        ? string.Concat(existing, ", ", value)
+                        : value;
+                }
+            }
+
             WebResourceRequest req;
-            try { req = new WebResourceRequest(uri, urlSchemeTask.Request?.HttpMethod ?? "GET"); }
+            try { req = new WebResourceRequest(uri, urlSchemeTask.Request?.HttpMethod ?? "GET", headers); }
             catch
             {
                 using var err = new NSError(NSError.NSUrlErrorDomain, -1000);
