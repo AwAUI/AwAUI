@@ -144,4 +144,42 @@ public class AwAppBuilderDefaultsTests
         Assert.NotNull(matched);
         Assert.Equal("Abel", matched!.Descriptor.FamilyName);
     }
+
+    [Fact]
+    public void UseSynchronizationContext_is_opt_in_and_installs_dispatcher_context_on_host()
+    {
+        AppTheme.Use(null);
+        var previous = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(null);
+
+            // 默认不启用
+            using (var defaultBuilder = AwAppBuilder.Create().UsePlatform(new HeadlessPlatform()))
+            using (var defaultHost = defaultBuilder.CreateHost(new TextNode("default")))
+            {
+                Assert.Null(defaultHost.SynchronizationContext);
+                Assert.Null(SynchronizationContext.Current);
+            }
+
+            // 显式启用 UseSynchronizationContext()
+            var platform = new HeadlessPlatform();
+            using (var builder = AwAppBuilder.Create()
+                .UsePlatform(platform)
+                .UseSynchronizationContext())
+            using (var host = builder.CreateHost(new TextNode("sync")))
+            {
+                Assert.NotNull(host.SynchronizationContext);
+                Assert.Same(host.SynchronizationContext, SynchronizationContext.Current);
+                Assert.Same(platform.Dispatcher, host.SynchronizationContext!.Dispatcher);
+            }
+
+            // 宿主释放后恢复之前的上下文
+            Assert.Null(SynchronizationContext.Current);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+    }
 }

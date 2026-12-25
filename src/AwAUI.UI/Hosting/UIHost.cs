@@ -79,6 +79,8 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     PixelSize? _pendingTargetSize;
     bool _reentrantFrameRequested;
     readonly IDispatcher? _dispatcher;
+    SyncContextLease? _syncContextLease;
+    int _syncContextThreadId;
     readonly long _startTimestamp = Stopwatch.GetTimestamp();
     UIDevTools? _devTools;
     AgentSession? _agentSession;
@@ -198,6 +200,101 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     /// <summary>UI 线程调度器；无窗口单线程构造时可能为 null。</summary>
     public IDispatcher? Dispatcher => _dispatcher;
+
+    /// <summary>本宿主已启用的 UI 线程 <see cref="DispatcherSynchronizationContext"/>；未启用时为 null。</summary>
+    public DispatcherSynchronizationContext? SynchronizationContext => _syncContextLease?.Context;
+
+    /// <summary>
+    /// 在当前 UI 线程上启用基于 <see cref="Dispatcher"/> 的 <see cref="DispatcherSynchronizationContext"/>（opt-in，默认不启用）。
+    /// 启用后，UI 事件处理器中的 <c>async</c>/<c>await</c> 续延会自动恢复回本宿主的 UI 线程；同一 UI 线程上的多个宿主共享引用计数，
+    /// 最后一个宿主释放（或调用 <see cref="DisableSynchronizationContext"/>）时恢复安装前的上下文。
+    /// </summary>
+    public DispatcherSynchronizationContext EnableSynchronizationContext()
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(UIHost));
+        if (_dispatcher is null)
+            throw new InvalidOperationException("UIHost does not have an IDispatcher; cannot enable SynchronizationContext.");
+        _dispatcher.VerifyAccess();
+        if (_syncContextLease is { } existing)
+        {
+            if (System.Threading.SynchronizationContext.Current is null)
+                System.Threading.SynchronizationContext.SetSynchronizationContext(existing.Context);
+            return existing.Context;
+        }
+
+        for (var node = t_syncContextLease; node is not null; node = node.Next)
+        {
+            if (ReferenceEquals(node.Dispatcher, _dispatcher))
+            {
+                node.RefCount++;
+                _syncContextLease = node;
+                _syncContextThreadId = Environment.CurrentManagedThreadId;
+                if (System.Threading.SynchronizationContext.Current is null)
+                    System.Threading.SynchronizationContext.SetSynchronizationContext(node.Context);
+                return node.Context;
+            }
+        }
+
+        var context = new DispatcherSynchronizationContext(_dispatcher);
+        var previous = System.Threading.SynchronizationContext.Current;
+        var lease = new SyncContextLease(_dispatcher, context, previous, t_syncContextLease);
+        t_syncContextLease = lease;
+        System.Threading.SynchronizationContext.SetSynchronizationContext(context);
+        _syncContextLease = lease;
+        _syncContextThreadId = Environment.CurrentManagedThreadId;
+        return context;
+    }
+
+    /// <summary>取消本宿主对 UI 线程 <see cref="DispatcherSynchronizationContext"/> 的启用（若为该线程最后一个持有者则恢复原上下文）。</summary>
+    public void DisableSynchronizationContext()
+    {
+        var lease = _syncContextLease;
+        if (lease is null) return;
+        _syncContextLease = null;
+        if (Environment.CurrentManagedThreadId != _syncContextThreadId) return;
+        if (--lease.RefCount > 0) return;
+
+        // 从当前线程链表中摘除
+        if (ReferenceEquals(t_syncContextLease, lease))
+        {
+            t_syncContextLease = lease.Next;
+        }
+        else
+        {
+            for (var prev = t_syncContextLease; prev is not null; prev = prev.Next)
+            {
+                if (ReferenceEquals(prev.Next, lease))
+                {
+                    prev.Next = lease.Next;
+                    break;
+                }
+            }
+        }
+
+        if (ReferenceEquals(System.Threading.SynchronizationContext.Current, lease.Context))
+            System.Threading.SynchronizationContext.SetSynchronizationContext(lease.Previous);
+    }
+
+    [ThreadStatic]
+    static SyncContextLease? t_syncContextLease;
+
+    sealed class SyncContextLease
+    {
+        public readonly IDispatcher Dispatcher;
+        public readonly DispatcherSynchronizationContext Context;
+        public readonly System.Threading.SynchronizationContext? Previous;
+        public SyncContextLease? Next;
+        public int RefCount;
+
+        public SyncContextLease(IDispatcher dispatcher, DispatcherSynchronizationContext context, System.Threading.SynchronizationContext? previous, SyncContextLease? next)
+        {
+            Dispatcher = dispatcher;
+            Context = context;
+            Previous = previous;
+            Next = next;
+            RefCount = 1;
+        }
+    }
 
     /// <summary>系统外观与输入设置；平台不提供时为 null。</summary>
     public PlatformSettings? PlatformSettings => _settings;
@@ -1662,6 +1759,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     {
         if (_disposed) return;
         _disposed = true;
+        DisableSynchronizationContext();
         _scrollRehoverTimer?.Dispose();
         _scrollRehoverTimer = null;
         if (Root.RootNode is not null && (_dispatcher is null || _dispatcher.CheckAccess()))
