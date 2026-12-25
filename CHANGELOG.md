@@ -4,6 +4,28 @@
 
 ## [Unreleased]
 
+## [0.3.23] - 2026-12-25
+
+`0.3` 系列的第 23 个补丁版，新增跨平台开机自启服务、`Window.Icon`、启动期字体注册、图表自定义格式化与点击事件、WebView 自定义协议请求头和 100 个常用 Lucide 图标，修复韩文输入法吞字符、混合 BiDi 光标死循环与 Windows 裸 Emoji 单色回退问题，并带来一批 GPU、软件光栅与局部呈现性能优化。
+
+### 新特性
+
+- **跨平台开机自启服务 `Platform.AutoStart`（#215）**：新增 `AutoStartService`、`AutoStartOptions` 与 `DesktopAutoStartService`（NativeAOT 安全、零外部依赖），支持 Windows `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 注册表、macOS `~/Library/LaunchAgents/<appId>.plist` 与 Linux `$XDG_CONFIG_HOME/autostart/<appId>.desktop`；`HeadlessPlatform.AutoStart` 提供基于 `MemoryAutoStartService` 的测试替身，非桌面平台返回 `IsSupported == false` 的占位实现。
+- **窗口与任务栏图标属性 `Window.Icon`（#230）**：在 `AwAUI.UI.Window` 暴露 `Icon` 属性，并在 `WindowImpl` 新增运行期 `SetIcon(Bitmap?)`（传 `null` 恢复平台默认），覆盖 Win32（`WM_SETICON`）、macOS（`setMiniwindowImage:` / `setApplicationIconImage:`）、X11（`_NET_WM_ICON`）、Wayland（`xdg_toplevel_icon_v1`）与 Headless，显示前后均可设置与更新。
+- **首帧前自定义字体注册与单参 `Register` 重载（#217）**：`AppBuilder<TSelf>` 新增 `UseFont(FontSource, setAsDefaultSans)`、`UseFontFile(path, setAsDefaultSans)` 与 `UseEmbeddedFont(assembly, resourceName, setAsDefaultSans)`，`setAsDefaultSans: true` 时在首帧布局前将其映射为默认 `sans-serif` / `system-ui` 族且保留系统字体回退；`FontManager` 补齐单参重载 `Register(FontSource)`。
+- **图表自定义格式化与点击事件（#214）**：`AwAUI.Charts.ChartBase` 新增 `YAxisLabelFormatter`、`TooltipFormatter` 与 `ItemClicked`，覆盖柱状图、折线图、饼图、散点图、流式折线图与 K 线图，支持动态单位格式化及指针点击 / 键盘回车与空格下钻交互。
+- **WebView 自定义协议请求头（#251 第一阶段）**：Win32（WebView2）、Linux（WebKitGTK 2.36+ / WebKit 6.0 / WPE）、macOS / iOS（WKWebView）与 Android 在自定义协议拦截时将原生请求头填充到 `WebResourceRequest.Headers`（统一大小写不敏感，便于处理 `Range`、`If-None-Match` 等），并新增 `WebViewCapabilities.CustomSchemeRequestHeaders` 能力位。
+- **扩充 `AwAUI.Icons.Lucide` 内置图标集（#212）**：从官方 Lucide `1.56.0` 新增 100 个高频桌面与仪表盘图标，扩展至 133 个独立图标 + 8 个常用别名（共 141 个静态属性，含 `ArrowUp`、`Download`、`Upload`、`Trash`/`Trash2`、`Globe`、`Shield`、`FileText`、`SlidersHorizontal`/`Sliders`、`ExternalLink`、`Activity`、`Funnel`/`Filter`、`Save`、`CircleQuestionMark`/`HelpCircle` 等），并在包 `README.md` 列出完整清单。
+
+### 修复与改进
+
+- **修复 Windows 上韩文输入法组合期间输入 ASCII 字符被吞（#246）**：用按结果串逐码元匹配的 `ImeCharFilter` 替换原先覆盖到 `WM_KEYUP` 的全局 `_ignoreWmChar` 标记，不再丢弃在韩文组合期间按下数字、反引号、引号等触发提交的字符，同时继续抑制 IMM32 可能重复投递的同名 `WM_CHAR`。
+- **修复混合 BiDi 文本行尾按右键死循环（#247，PR #249）**：`TextLayout.MoveVisual` 在到达行视觉边缘且无相邻行时改为停在当前视觉边缘，跨行时落到目标行的对应视觉边缘，并修正软换行接 RTL 行时的上游亲和性折叠。
+- **修复 Windows DirectWrite 回退下 `< U+1F000` 的裸 `Emoji_Presentation=Yes` 渲染成单色（#248，PR #250）**：按 UTS #51 对裸默认彩色 Emoji（如 ⭐ `U+2B50`、⭕ `U+2B55`）与肤色修饰序列默认选用彩色字体，在原生回退返回单色字体（如 `Segoe UI Symbol`）时改走彩色 Emoji 族，显式 `U+FE0E` 仍强制单色。
+- **消除 `State<T>(null)` 构造歧义与 `.awaui` 重复 `using` 警告（#211）**：为 `State<T>(T)` 构造函数添加 `[OverloadResolutionPriority(1)]` 解决 `CS0121`；`CSharpEmitter` 与 `MarkupSourceGenerator` 将 `DefaultUsings` 预填进去重集合，避免 `_Imports.awaui` 或组件内 `@using` 与默认导入重叠时触发 `CS0105`。
+- **同步文档与调试诊断改进（#213）**：补充 `ShadcnTheme.SetDark(Root, dark)` 对 Portal 浮层生效、`IAppearancePreference.PrefersDarkChanged` 与 `DesktopApplicationLifetime.Shutdown` 文档；`UseSingleInstance` 副实例转发参数退出时向 `stderr` 输出一行提示；`UIHost.CurrentDebugTheme`（`awaui debug metrics` 的 `theme` 字段）优先反映根元素 `data-aw-theme` 覆写。
+- **GPU、软件光栅与窗口局部呈现性能优化**：GPU（Metal / D3D11 / `FrameRecorder`）新增解析平头/方头线帽（`SupportsSegmentCapQuad`）与紧凑胶囊线段实例流（`SupportsCapsuleRuns`）；NativeAOT x64 默认启用 `IlcInstructionSet=x86-64-v3` 释放 256-bit SIMD 光栅吞吐，并优化软件光栅、滤镜、文字/图片光栅化、`DisplayList`、UI 绘制热路径及 macOS / Win32 局部呈现路径。
+
 ## [0.3.22] - 2026-12-25
 
 `0.3` 系列的第 22 个补丁版，修复 Windows 10 上扩展标题栏的窗口多出一条原生标题栏的问题。
