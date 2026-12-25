@@ -30,10 +30,23 @@ def main():
             f"    public static SvgDocument {name} => {name}Cache.Document;",
             "",
         ])
+    aliases = [
+        ("Filter", "Funnel", "filter"),
+        ("HelpCircle", "CircleQuestionMark", "help-circle"),
+        ("Home", "House", "home"),
+        ("MoreHorizontal", "Ellipsis", "more-horizontal"),
+        ("MoreVertical", "EllipsisVertical", "more-vertical"),
+        ("Sliders", "SlidersHorizontal", "sliders"),
+        ("Trash2", "Trash", "trash-2"),
+        ("Unlock", "LockOpen", "unlock"),
+    ]
+    for alias, target, lucide_alias in aliases:
+        lines.extend([
+            f'    /// <summary>Gets the <see cref="{target}"/> icon (Lucide alias <c>{lucide_alias}</c>).</summary>',
+            f"    public static SvgDocument {alias} => {target};",
+            "",
+        ])
     lines.extend([
-        '    /// <summary>Gets the <see cref="Ellipsis"/> icon (Lucide alias <c>more-horizontal</c>).</summary>',
-        "    public static SvgDocument MoreHorizontal => Ellipsis;",
-        "",
         "    // Explicit static constructors give each icon independent, thread-safe initialization.",
     ])
     for svg, name in icons:

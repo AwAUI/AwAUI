@@ -8,6 +8,15 @@ namespace AwAUI.Icons.Lucide;
 /// <remarks>Each document is parsed on first access and shared by subsequent callers.</remarks>
 public static class LucideIcons
 {
+    /// <summary>Gets the Lucide <c>activity</c> icon.</summary>
+    public static SvgDocument Activity => ActivityCache.Document;
+
+    /// <summary>Gets the Lucide <c>archive</c> icon.</summary>
+    public static SvgDocument Archive => ArchiveCache.Document;
+
+    /// <summary>Gets the Lucide <c>arrow-down-wide-narrow</c> icon.</summary>
+    public static SvgDocument ArrowDownWideNarrow => ArrowDownWideNarrowCache.Document;
+
     /// <summary>Gets the Lucide <c>arrow-down</c> icon.</summary>
     public static SvgDocument ArrowDown => ArrowDownCache.Document;
 
@@ -17,11 +26,44 @@ public static class LucideIcons
     /// <summary>Gets the Lucide <c>arrow-right</c> icon.</summary>
     public static SvgDocument ArrowRight => ArrowRightCache.Document;
 
+    /// <summary>Gets the Lucide <c>arrow-up-down</c> icon.</summary>
+    public static SvgDocument ArrowUpDown => ArrowUpDownCache.Document;
+
+    /// <summary>Gets the Lucide <c>arrow-up-narrow-wide</c> icon.</summary>
+    public static SvgDocument ArrowUpNarrowWide => ArrowUpNarrowWideCache.Document;
+
+    /// <summary>Gets the Lucide <c>arrow-up-right</c> icon.</summary>
+    public static SvgDocument ArrowUpRight => ArrowUpRightCache.Document;
+
+    /// <summary>Gets the Lucide <c>arrow-up</c> icon.</summary>
+    public static SvgDocument ArrowUp => ArrowUpCache.Document;
+
+    /// <summary>Gets the Lucide <c>ban</c> icon.</summary>
+    public static SvgDocument Ban => BanCache.Document;
+
+    /// <summary>Gets the Lucide <c>bell-off</c> icon.</summary>
+    public static SvgDocument BellOff => BellOffCache.Document;
+
     /// <summary>Gets the Lucide <c>bell</c> icon.</summary>
     public static SvgDocument Bell => BellCache.Document;
 
+    /// <summary>Gets the Lucide <c>bookmark</c> icon.</summary>
+    public static SvgDocument Bookmark => BookmarkCache.Document;
+
+    /// <summary>Gets the Lucide <c>bug</c> icon.</summary>
+    public static SvgDocument Bug => BugCache.Document;
+
     /// <summary>Gets the Lucide <c>calendar</c> icon.</summary>
     public static SvgDocument Calendar => CalendarCache.Document;
+
+    /// <summary>Gets the Lucide <c>chart-bar</c> icon.</summary>
+    public static SvgDocument ChartBar => ChartBarCache.Document;
+
+    /// <summary>Gets the Lucide <c>chart-line</c> icon.</summary>
+    public static SvgDocument ChartLine => ChartLineCache.Document;
+
+    /// <summary>Gets the Lucide <c>chart-pie</c> icon.</summary>
+    public static SvgDocument ChartPie => ChartPieCache.Document;
 
     /// <summary>Gets the Lucide <c>check</c> icon.</summary>
     public static SvgDocument Check => CheckCache.Document;
@@ -38,35 +80,173 @@ public static class LucideIcons
     /// <summary>Gets the Lucide <c>chevron-up</c> icon.</summary>
     public static SvgDocument ChevronUp => ChevronUpCache.Document;
 
+    /// <summary>Gets the Lucide <c>chevrons-left</c> icon.</summary>
+    public static SvgDocument ChevronsLeft => ChevronsLeftCache.Document;
+
+    /// <summary>Gets the Lucide <c>chevrons-right</c> icon.</summary>
+    public static SvgDocument ChevronsRight => ChevronsRightCache.Document;
+
     /// <summary>Gets the Lucide <c>chevrons-up-down</c> icon.</summary>
     public static SvgDocument ChevronsUpDown => ChevronsUpDownCache.Document;
+
+    /// <summary>Gets the Lucide <c>circle-alert</c> icon.</summary>
+    public static SvgDocument CircleAlert => CircleAlertCache.Document;
 
     /// <summary>Gets the Lucide <c>circle-check</c> icon.</summary>
     public static SvgDocument CircleCheck => CircleCheckCache.Document;
 
+    /// <summary>Gets the Lucide <c>circle-plus</c> icon.</summary>
+    public static SvgDocument CirclePlus => CirclePlusCache.Document;
+
+    /// <summary>Gets the Lucide <c>circle-question-mark</c> icon.</summary>
+    public static SvgDocument CircleQuestionMark => CircleQuestionMarkCache.Document;
+
+    /// <summary>Gets the Lucide <c>circle-x</c> icon.</summary>
+    public static SvgDocument CircleX => CircleXCache.Document;
+
     /// <summary>Gets the Lucide <c>circle</c> icon.</summary>
     public static SvgDocument Circle => CircleCache.Document;
+
+    /// <summary>Gets the Lucide <c>clipboard-check</c> icon.</summary>
+    public static SvgDocument ClipboardCheck => ClipboardCheckCache.Document;
+
+    /// <summary>Gets the Lucide <c>clipboard</c> icon.</summary>
+    public static SvgDocument Clipboard => ClipboardCache.Document;
+
+    /// <summary>Gets the Lucide <c>clock</c> icon.</summary>
+    public static SvgDocument Clock => ClockCache.Document;
+
+    /// <summary>Gets the Lucide <c>cloud</c> icon.</summary>
+    public static SvgDocument Cloud => CloudCache.Document;
+
+    /// <summary>Gets the Lucide <c>code</c> icon.</summary>
+    public static SvgDocument Code => CodeCache.Document;
 
     /// <summary>Gets the Lucide <c>copy</c> icon.</summary>
     public static SvgDocument Copy => CopyCache.Document;
 
+    /// <summary>Gets the Lucide <c>cpu</c> icon.</summary>
+    public static SvgDocument Cpu => CpuCache.Document;
+
+    /// <summary>Gets the Lucide <c>database</c> icon.</summary>
+    public static SvgDocument Database => DatabaseCache.Document;
+
+    /// <summary>Gets the Lucide <c>download</c> icon.</summary>
+    public static SvgDocument Download => DownloadCache.Document;
+
+    /// <summary>Gets the Lucide <c>ellipsis-vertical</c> icon.</summary>
+    public static SvgDocument EllipsisVertical => EllipsisVerticalCache.Document;
+
     /// <summary>Gets the Lucide <c>ellipsis</c> icon.</summary>
     public static SvgDocument Ellipsis => EllipsisCache.Document;
+
+    /// <summary>Gets the Lucide <c>external-link</c> icon.</summary>
+    public static SvgDocument ExternalLink => ExternalLinkCache.Document;
+
+    /// <summary>Gets the Lucide <c>eye-off</c> icon.</summary>
+    public static SvgDocument EyeOff => EyeOffCache.Document;
+
+    /// <summary>Gets the Lucide <c>eye</c> icon.</summary>
+    public static SvgDocument Eye => EyeCache.Document;
+
+    /// <summary>Gets the Lucide <c>file-code</c> icon.</summary>
+    public static SvgDocument FileCode => FileCodeCache.Document;
+
+    /// <summary>Gets the Lucide <c>file-plus</c> icon.</summary>
+    public static SvgDocument FilePlus => FilePlusCache.Document;
+
+    /// <summary>Gets the Lucide <c>file-text</c> icon.</summary>
+    public static SvgDocument FileText => FileTextCache.Document;
+
+    /// <summary>Gets the Lucide <c>file</c> icon.</summary>
+    public static SvgDocument File => FileCache.Document;
+
+    /// <summary>Gets the Lucide <c>flag</c> icon.</summary>
+    public static SvgDocument Flag => FlagCache.Document;
+
+    /// <summary>Gets the Lucide <c>folder-open</c> icon.</summary>
+    public static SvgDocument FolderOpen => FolderOpenCache.Document;
+
+    /// <summary>Gets the Lucide <c>folder-plus</c> icon.</summary>
+    public static SvgDocument FolderPlus => FolderPlusCache.Document;
 
     /// <summary>Gets the Lucide <c>folder</c> icon.</summary>
     public static SvgDocument Folder => FolderCache.Document;
 
+    /// <summary>Gets the Lucide <c>funnel</c> icon.</summary>
+    public static SvgDocument Funnel => FunnelCache.Document;
+
+    /// <summary>Gets the Lucide <c>gauge</c> icon.</summary>
+    public static SvgDocument Gauge => GaugeCache.Document;
+
+    /// <summary>Gets the Lucide <c>globe</c> icon.</summary>
+    public static SvgDocument Globe => GlobeCache.Document;
+
     /// <summary>Gets the Lucide <c>grip-vertical</c> icon.</summary>
     public static SvgDocument GripVertical => GripVerticalCache.Document;
+
+    /// <summary>Gets the Lucide <c>hard-drive</c> icon.</summary>
+    public static SvgDocument HardDrive => HardDriveCache.Document;
+
+    /// <summary>Gets the Lucide <c>heart</c> icon.</summary>
+    public static SvgDocument Heart => HeartCache.Document;
+
+    /// <summary>Gets the Lucide <c>house</c> icon.</summary>
+    public static SvgDocument House => HouseCache.Document;
+
+    /// <summary>Gets the Lucide <c>image</c> icon.</summary>
+    public static SvgDocument Image => ImageCache.Document;
 
     /// <summary>Gets the Lucide <c>info</c> icon.</summary>
     public static SvgDocument Info => InfoCache.Document;
 
+    /// <summary>Gets the Lucide <c>key</c> icon.</summary>
+    public static SvgDocument Key => KeyCache.Document;
+
+    /// <summary>Gets the Lucide <c>layers</c> icon.</summary>
+    public static SvgDocument Layers => LayersCache.Document;
+
     /// <summary>Gets the Lucide <c>layout-dashboard</c> icon.</summary>
     public static SvgDocument LayoutDashboard => LayoutDashboardCache.Document;
 
+    /// <summary>Gets the Lucide <c>layout-grid</c> icon.</summary>
+    public static SvgDocument LayoutGrid => LayoutGridCache.Document;
+
+    /// <summary>Gets the Lucide <c>link</c> icon.</summary>
+    public static SvgDocument Link => LinkCache.Document;
+
+    /// <summary>Gets the Lucide <c>list</c> icon.</summary>
+    public static SvgDocument List => ListCache.Document;
+
     /// <summary>Gets the Lucide <c>loader-circle</c> icon.</summary>
     public static SvgDocument LoaderCircle => LoaderCircleCache.Document;
+
+    /// <summary>Gets the Lucide <c>lock-open</c> icon.</summary>
+    public static SvgDocument LockOpen => LockOpenCache.Document;
+
+    /// <summary>Gets the Lucide <c>lock</c> icon.</summary>
+    public static SvgDocument Lock => LockCache.Document;
+
+    /// <summary>Gets the Lucide <c>log-in</c> icon.</summary>
+    public static SvgDocument LogIn => LogInCache.Document;
+
+    /// <summary>Gets the Lucide <c>log-out</c> icon.</summary>
+    public static SvgDocument LogOut => LogOutCache.Document;
+
+    /// <summary>Gets the Lucide <c>mail</c> icon.</summary>
+    public static SvgDocument Mail => MailCache.Document;
+
+    /// <summary>Gets the Lucide <c>maximize-2</c> icon.</summary>
+    public static SvgDocument Maximize2 => Maximize2Cache.Document;
+
+    /// <summary>Gets the Lucide <c>menu</c> icon.</summary>
+    public static SvgDocument Menu => MenuCache.Document;
+
+    /// <summary>Gets the Lucide <c>message-square</c> icon.</summary>
+    public static SvgDocument MessageSquare => MessageSquareCache.Document;
+
+    /// <summary>Gets the Lucide <c>minimize-2</c> icon.</summary>
+    public static SvgDocument Minimize2 => Minimize2Cache.Document;
 
     /// <summary>Gets the Lucide <c>minus</c> icon.</summary>
     public static SvgDocument Minus => MinusCache.Document;
@@ -77,23 +257,104 @@ public static class LucideIcons
     /// <summary>Gets the Lucide <c>octagon-x</c> icon.</summary>
     public static SvgDocument OctagonX => OctagonXCache.Document;
 
+    /// <summary>Gets the Lucide <c>package</c> icon.</summary>
+    public static SvgDocument Package => PackageCache.Document;
+
+    /// <summary>Gets the Lucide <c>palette</c> icon.</summary>
+    public static SvgDocument Palette => PaletteCache.Document;
+
     /// <summary>Gets the Lucide <c>panel-left</c> icon.</summary>
     public static SvgDocument PanelLeft => PanelLeftCache.Document;
+
+    /// <summary>Gets the Lucide <c>panel-right</c> icon.</summary>
+    public static SvgDocument PanelRight => PanelRightCache.Document;
+
+    /// <summary>Gets the Lucide <c>paperclip</c> icon.</summary>
+    public static SvgDocument Paperclip => PaperclipCache.Document;
+
+    /// <summary>Gets the Lucide <c>pause</c> icon.</summary>
+    public static SvgDocument Pause => PauseCache.Document;
+
+    /// <summary>Gets the Lucide <c>pencil</c> icon.</summary>
+    public static SvgDocument Pencil => PencilCache.Document;
+
+    /// <summary>Gets the Lucide <c>pin</c> icon.</summary>
+    public static SvgDocument Pin => PinCache.Document;
+
+    /// <summary>Gets the Lucide <c>play</c> icon.</summary>
+    public static SvgDocument Play => PlayCache.Document;
 
     /// <summary>Gets the Lucide <c>plus</c> icon.</summary>
     public static SvgDocument Plus => PlusCache.Document;
 
+    /// <summary>Gets the Lucide <c>power</c> icon.</summary>
+    public static SvgDocument Power => PowerCache.Document;
+
+    /// <summary>Gets the Lucide <c>printer</c> icon.</summary>
+    public static SvgDocument Printer => PrinterCache.Document;
+
+    /// <summary>Gets the Lucide <c>redo-2</c> icon.</summary>
+    public static SvgDocument Redo2 => Redo2Cache.Document;
+
     /// <summary>Gets the Lucide <c>refresh-cw</c> icon.</summary>
     public static SvgDocument RefreshCw => RefreshCwCache.Document;
+
+    /// <summary>Gets the Lucide <c>rotate-ccw</c> icon.</summary>
+    public static SvgDocument RotateCcw => RotateCcwCache.Document;
+
+    /// <summary>Gets the Lucide <c>rotate-cw</c> icon.</summary>
+    public static SvgDocument RotateCw => RotateCwCache.Document;
+
+    /// <summary>Gets the Lucide <c>save</c> icon.</summary>
+    public static SvgDocument Save => SaveCache.Document;
 
     /// <summary>Gets the Lucide <c>search</c> icon.</summary>
     public static SvgDocument Search => SearchCache.Document;
 
+    /// <summary>Gets the Lucide <c>send</c> icon.</summary>
+    public static SvgDocument Send => SendCache.Document;
+
+    /// <summary>Gets the Lucide <c>server</c> icon.</summary>
+    public static SvgDocument Server => ServerCache.Document;
+
     /// <summary>Gets the Lucide <c>settings</c> icon.</summary>
     public static SvgDocument Settings => SettingsCache.Document;
 
+    /// <summary>Gets the Lucide <c>share-2</c> icon.</summary>
+    public static SvgDocument Share2 => Share2Cache.Document;
+
+    /// <summary>Gets the Lucide <c>shield-alert</c> icon.</summary>
+    public static SvgDocument ShieldAlert => ShieldAlertCache.Document;
+
+    /// <summary>Gets the Lucide <c>shield-check</c> icon.</summary>
+    public static SvgDocument ShieldCheck => ShieldCheckCache.Document;
+
+    /// <summary>Gets the Lucide <c>shield</c> icon.</summary>
+    public static SvgDocument Shield => ShieldCache.Document;
+
+    /// <summary>Gets the Lucide <c>sliders-horizontal</c> icon.</summary>
+    public static SvgDocument SlidersHorizontal => SlidersHorizontalCache.Document;
+
+    /// <summary>Gets the Lucide <c>sparkles</c> icon.</summary>
+    public static SvgDocument Sparkles => SparklesCache.Document;
+
+    /// <summary>Gets the Lucide <c>square-pen</c> icon.</summary>
+    public static SvgDocument SquarePen => SquarePenCache.Document;
+
+    /// <summary>Gets the Lucide <c>square</c> icon.</summary>
+    public static SvgDocument Square => SquareCache.Document;
+
+    /// <summary>Gets the Lucide <c>star</c> icon.</summary>
+    public static SvgDocument Star => StarCache.Document;
+
     /// <summary>Gets the Lucide <c>sun</c> icon.</summary>
     public static SvgDocument Sun => SunCache.Document;
+
+    /// <summary>Gets the Lucide <c>tag</c> icon.</summary>
+    public static SvgDocument Tag => TagCache.Document;
+
+    /// <summary>Gets the Lucide <c>terminal</c> icon.</summary>
+    public static SvgDocument Terminal => TerminalCache.Document;
 
     /// <summary>Gets the Lucide <c>thumbs-down</c> icon.</summary>
     public static SvgDocument ThumbsDown => ThumbsDownCache.Document;
@@ -101,16 +362,145 @@ public static class LucideIcons
     /// <summary>Gets the Lucide <c>thumbs-up</c> icon.</summary>
     public static SvgDocument ThumbsUp => ThumbsUpCache.Document;
 
+    /// <summary>Gets the Lucide <c>trash</c> icon.</summary>
+    public static SvgDocument Trash => TrashCache.Document;
+
+    /// <summary>Gets the Lucide <c>trending-down</c> icon.</summary>
+    public static SvgDocument TrendingDown => TrendingDownCache.Document;
+
+    /// <summary>Gets the Lucide <c>trending-up</c> icon.</summary>
+    public static SvgDocument TrendingUp => TrendingUpCache.Document;
+
     /// <summary>Gets the Lucide <c>triangle-alert</c> icon.</summary>
     public static SvgDocument TriangleAlert => TriangleAlertCache.Document;
+
+    /// <summary>Gets the Lucide <c>undo-2</c> icon.</summary>
+    public static SvgDocument Undo2 => Undo2Cache.Document;
+
+    /// <summary>Gets the Lucide <c>upload</c> icon.</summary>
+    public static SvgDocument Upload => UploadCache.Document;
+
+    /// <summary>Gets the Lucide <c>user</c> icon.</summary>
+    public static SvgDocument User => UserCache.Document;
+
+    /// <summary>Gets the Lucide <c>users</c> icon.</summary>
+    public static SvgDocument Users => UsersCache.Document;
+
+    /// <summary>Gets the Lucide <c>volume-2</c> icon.</summary>
+    public static SvgDocument Volume2 => Volume2Cache.Document;
+
+    /// <summary>Gets the Lucide <c>volume-x</c> icon.</summary>
+    public static SvgDocument VolumeX => VolumeXCache.Document;
+
+    /// <summary>Gets the Lucide <c>wifi-off</c> icon.</summary>
+    public static SvgDocument WifiOff => WifiOffCache.Document;
+
+    /// <summary>Gets the Lucide <c>wifi</c> icon.</summary>
+    public static SvgDocument Wifi => WifiCache.Document;
+
+    /// <summary>Gets the Lucide <c>wrench</c> icon.</summary>
+    public static SvgDocument Wrench => WrenchCache.Document;
 
     /// <summary>Gets the Lucide <c>x</c> icon.</summary>
     public static SvgDocument X => XCache.Document;
 
+    /// <summary>Gets the Lucide <c>zap</c> icon.</summary>
+    public static SvgDocument Zap => ZapCache.Document;
+
+    /// <summary>Gets the <see cref="Funnel"/> icon (Lucide alias <c>filter</c>).</summary>
+    public static SvgDocument Filter => Funnel;
+
+    /// <summary>Gets the <see cref="CircleQuestionMark"/> icon (Lucide alias <c>help-circle</c>).</summary>
+    public static SvgDocument HelpCircle => CircleQuestionMark;
+
+    /// <summary>Gets the <see cref="House"/> icon (Lucide alias <c>home</c>).</summary>
+    public static SvgDocument Home => House;
+
     /// <summary>Gets the <see cref="Ellipsis"/> icon (Lucide alias <c>more-horizontal</c>).</summary>
     public static SvgDocument MoreHorizontal => Ellipsis;
 
+    /// <summary>Gets the <see cref="EllipsisVertical"/> icon (Lucide alias <c>more-vertical</c>).</summary>
+    public static SvgDocument MoreVertical => EllipsisVertical;
+
+    /// <summary>Gets the <see cref="SlidersHorizontal"/> icon (Lucide alias <c>sliders</c>).</summary>
+    public static SvgDocument Sliders => SlidersHorizontal;
+
+    /// <summary>Gets the <see cref="Trash"/> icon (Lucide alias <c>trash-2</c>).</summary>
+    public static SvgDocument Trash2 => Trash;
+
+    /// <summary>Gets the <see cref="LockOpen"/> icon (Lucide alias <c>unlock</c>).</summary>
+    public static SvgDocument Unlock => LockOpen;
+
     // Explicit static constructors give each icon independent, thread-safe initialization.
+    static class ActivityCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ActivityCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" />
+            </svg>
+            """);
+    }
+
+    static class ArchiveCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ArchiveCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect width="20" height="5" x="2" y="3" rx="1" />
+              <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
+              <path d="M10 12h4" />
+            </svg>
+            """);
+    }
+
+    static class ArrowDownWideNarrowCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ArrowDownWideNarrowCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m3 16 4 4 4-4" />
+              <path d="M7 20V4" />
+              <path d="M11 4h10" />
+              <path d="M11 8h7" />
+              <path d="M11 12h4" />
+            </svg>
+            """);
+    }
+
     static class ArrowDownCache
     {
         internal static readonly SvgDocument Document;
@@ -177,6 +567,145 @@ public static class LucideIcons
             """);
     }
 
+    static class ArrowUpDownCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ArrowUpDownCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m21 16-4 4-4-4" />
+              <path d="M17 20V4" />
+              <path d="m3 8 4-4 4 4" />
+              <path d="M7 4v16" />
+            </svg>
+            """);
+    }
+
+    static class ArrowUpNarrowWideCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ArrowUpNarrowWideCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m3 8 4-4 4 4" />
+              <path d="M7 4v16" />
+              <path d="M11 12h4" />
+              <path d="M11 16h7" />
+              <path d="M11 20h10" />
+            </svg>
+            """);
+    }
+
+    static class ArrowUpRightCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ArrowUpRightCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M7 7h10v10" />
+              <path d="M7 17 17 7" />
+            </svg>
+            """);
+    }
+
+    static class ArrowUpCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ArrowUpCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m5 12 7-7 7 7" />
+              <path d="M12 19V5" />
+            </svg>
+            """);
+    }
+
+    static class BanCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static BanCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <path d="M4.929 4.929 19.07 19.071" />
+            </svg>
+            """);
+    }
+
+    static class BellOffCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static BellOffCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M10.268 21a2 2 0 0 0 3.464 0" />
+              <path d="M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742" />
+              <path d="m2 2 20 20" />
+              <path d="M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05" />
+            </svg>
+            """);
+    }
+
     static class BellCache
     {
         internal static readonly SvgDocument Document;
@@ -195,6 +724,58 @@ public static class LucideIcons
             >
               <path d="M10.268 21a2 2 0 0 0 3.464 0" />
               <path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326" />
+            </svg>
+            """);
+    }
+
+    static class BookmarkCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static BookmarkCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z" />
+            </svg>
+            """);
+    }
+
+    static class BugCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static BugCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 20v-9" />
+              <path d="M14 7a4 4 0 0 1 4 4v3a6 6 0 0 1-12 0v-3a4 4 0 0 1 4-4z" />
+              <path d="M14.12 3.88 16 2" />
+              <path d="M21 21a4 4 0 0 0-3.81-4" />
+              <path d="M21 5a4 4 0 0 1-3.55 3.97" />
+              <path d="M22 13h-4" />
+              <path d="M3 21a4 4 0 0 1 3.81-4" />
+              <path d="M3 5a4 4 0 0 0 3.55 3.97" />
+              <path d="M6 13H2" />
+              <path d="m8 2 1.88 1.88" />
+              <path d="M9 7.13V6a3 3 0 1 1 6 0v1.13" />
             </svg>
             """);
     }
@@ -219,6 +800,74 @@ public static class LucideIcons
               <path d="M16 2v3" />
               <rect x="3" y="3" width="18" height="18" rx="2" />
               <path d="M3 9h18" />
+            </svg>
+            """);
+    }
+
+    static class ChartBarCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ChartBarCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M3 3v16a2 2 0 0 0 2 2h16" />
+              <path d="M7 16h8" />
+              <path d="M7 11h12" />
+              <path d="M7 6h3" />
+            </svg>
+            """);
+    }
+
+    static class ChartLineCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ChartLineCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M3 3v16a2 2 0 0 0 2 2h16" />
+              <path d="m19 9-5 5-4-4-3 3" />
+            </svg>
+            """);
+    }
+
+    static class ChartPieCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ChartPieCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z" />
+              <path d="M21.21 15.89A10 10 0 1 1 8 2.83" />
             </svg>
             """);
     }
@@ -328,6 +977,50 @@ public static class LucideIcons
             """);
     }
 
+    static class ChevronsLeftCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ChevronsLeftCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m11 17-5-5 5-5" />
+              <path d="m18 17-5-5 5-5" />
+            </svg>
+            """);
+    }
+
+    static class ChevronsRightCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ChevronsRightCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m6 17 5-5-5-5" />
+              <path d="m13 17 5-5-5-5" />
+            </svg>
+            """);
+    }
+
     static class ChevronsUpDownCache
     {
         internal static readonly SvgDocument Document;
@@ -346,6 +1039,29 @@ public static class LucideIcons
             >
               <path d="m7 15 5 5 5-5" />
               <path d="m7 9 5-5 5 5" />
+            </svg>
+            """);
+    }
+
+    static class CircleAlertCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static CircleAlertCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" x2="12" y1="8" y2="12" />
+              <line x1="12" x2="12.01" y1="16" y2="16" />
             </svg>
             """);
     }
@@ -372,6 +1088,75 @@ public static class LucideIcons
             """);
     }
 
+    static class CirclePlusCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static CirclePlusCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <path d="M8 12h8" />
+              <path d="M12 8v8" />
+            </svg>
+            """);
+    }
+
+    static class CircleQuestionMarkCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static CircleQuestionMarkCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+              <path d="M12 17h.01" />
+            </svg>
+            """);
+    }
+
+    static class CircleXCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static CircleXCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <path d="m15 9-6 6" />
+              <path d="m9 9 6 6" />
+            </svg>
+            """);
+    }
+
     static class CircleCache
     {
         internal static readonly SvgDocument Document;
@@ -389,6 +1174,116 @@ public static class LucideIcons
               stroke-linejoin="round"
             >
               <circle cx="12" cy="12" r="10" />
+            </svg>
+            """);
+    }
+
+    static class ClipboardCheckCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ClipboardCheckCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect width="8" height="4" x="8" y="2" rx="1" ry="1" />
+              <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+              <path d="m9 14 2 2 4-4" />
+            </svg>
+            """);
+    }
+
+    static class ClipboardCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ClipboardCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect width="8" height="4" x="8" y="2" rx="1" ry="1" />
+              <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+            </svg>
+            """);
+    }
+
+    static class ClockCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ClockCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <path d="M12 6v6l4 2" />
+            </svg>
+            """);
+    }
+
+    static class CloudCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static CloudCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+            </svg>
+            """);
+    }
+
+    static class CodeCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static CodeCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m16 18 6-6-6-6" />
+              <path d="m8 6-6 6 6 6" />
             </svg>
             """);
     }
@@ -411,6 +1306,109 @@ public static class LucideIcons
             >
               <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
               <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+            </svg>
+            """);
+    }
+
+    static class CpuCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static CpuCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 20v2" />
+              <path d="M12 2v2" />
+              <path d="M17 20v2" />
+              <path d="M17 2v2" />
+              <path d="M2 12h2" />
+              <path d="M2 17h2" />
+              <path d="M2 7h2" />
+              <path d="M20 12h2" />
+              <path d="M20 17h2" />
+              <path d="M20 7h2" />
+              <path d="M7 20v2" />
+              <path d="M7 2v2" />
+              <rect x="4" y="4" width="16" height="16" rx="2" />
+              <rect x="8" y="8" width="8" height="8" rx="1" />
+            </svg>
+            """);
+    }
+
+    static class DatabaseCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static DatabaseCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <ellipse cx="12" cy="5" rx="9" ry="3" />
+              <path d="M3 5V19A9 3 0 0 0 21 19V5" />
+              <path d="M3 12A9 3 0 0 0 21 12" />
+            </svg>
+            """);
+    }
+
+    static class DownloadCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static DownloadCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 15V3" />
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <path d="m7 10 5 5 5-5" />
+            </svg>
+            """);
+    }
+
+    static class EllipsisVerticalCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static EllipsisVerticalCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <circle cx="12" cy="12" r="1" />
+              <circle cx="12" cy="5" r="1" />
+              <circle cx="12" cy="19" r="1" />
             </svg>
             """);
     }
@@ -438,6 +1436,235 @@ public static class LucideIcons
             """);
     }
 
+    static class ExternalLinkCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ExternalLinkCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M15 3h6v6" />
+              <path d="M10 14 21 3" />
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            </svg>
+            """);
+    }
+
+    static class EyeOffCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static EyeOffCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
+              <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
+              <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
+              <path d="m2 2 20 20" />
+            </svg>
+            """);
+    }
+
+    static class EyeCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static EyeCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            """);
+    }
+
+    static class FileCodeCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static FileCodeCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
+              <path d="M14 2v5a1 1 0 0 0 1 1h5" />
+              <path d="M10 12.5 8 15l2 2.5" />
+              <path d="m14 12.5 2 2.5-2 2.5" />
+            </svg>
+            """);
+    }
+
+    static class FilePlusCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static FilePlusCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
+              <path d="M14 2v5a1 1 0 0 0 1 1h5" />
+              <path d="M9 15h6" />
+              <path d="M12 18v-6" />
+            </svg>
+            """);
+    }
+
+    static class FileTextCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static FileTextCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
+              <path d="M14 2v5a1 1 0 0 0 1 1h5" />
+              <path d="M10 9H8" />
+              <path d="M16 13H8" />
+              <path d="M16 17H8" />
+            </svg>
+            """);
+    }
+
+    static class FileCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static FileCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
+              <path d="M14 2v5a1 1 0 0 0 1 1h5" />
+            </svg>
+            """);
+    }
+
+    static class FlagCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static FlagCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528" />
+            </svg>
+            """);
+    }
+
+    static class FolderOpenCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static FolderOpenCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
+            </svg>
+            """);
+    }
+
+    static class FolderPlusCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static FolderPlusCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 10v6" />
+              <path d="M9 13h6" />
+              <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+            </svg>
+            """);
+    }
+
     static class FolderCache
     {
         internal static readonly SvgDocument Document;
@@ -455,6 +1682,72 @@ public static class LucideIcons
               stroke-linejoin="round"
             >
               <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+            </svg>
+            """);
+    }
+
+    static class FunnelCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static FunnelCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z" />
+            </svg>
+            """);
+    }
+
+    static class GaugeCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static GaugeCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m12 14 4-4" />
+              <path d="M3.34 19a10 10 0 1 1 17.32 0" />
+            </svg>
+            """);
+    }
+
+    static class GlobeCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static GlobeCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+              <path d="M2 12h20" />
             </svg>
             """);
     }
@@ -485,6 +1778,96 @@ public static class LucideIcons
             """);
     }
 
+    static class HardDriveCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static HardDriveCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M10 16h.01" />
+              <path d="M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+              <path d="M21.946 12.013H2.054" />
+              <path d="M6 16h.01" />
+            </svg>
+            """);
+    }
+
+    static class HeartCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static HeartCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5" />
+            </svg>
+            """);
+    }
+
+    static class HouseCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static HouseCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" />
+              <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            </svg>
+            """);
+    }
+
+    static class ImageCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ImageCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+              <circle cx="9" cy="9" r="2" />
+              <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+            </svg>
+            """);
+    }
+
     static class InfoCache
     {
         internal static readonly SvgDocument Document;
@@ -504,6 +1887,52 @@ public static class LucideIcons
               <circle cx="12" cy="12" r="10" />
               <path d="M12 16v-4" />
               <path d="M12 8h.01" />
+            </svg>
+            """);
+    }
+
+    static class KeyCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static KeyCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m2 21 9.6-9.6" />
+              <path d="m7.5 15.5 2.3 2.3a1 1 0 0 1 0 1.4l-2.1 2.1a1 1 0 0 1-1.4 0L4 19" />
+              <circle cx="15.5" cy="7.5" r="5.5" />
+            </svg>
+            """);
+    }
+
+    static class LayersCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static LayersCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z" />
+              <path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12" />
+              <path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17" />
             </svg>
             """);
     }
@@ -532,6 +1961,78 @@ public static class LucideIcons
             """);
     }
 
+    static class LayoutGridCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static LayoutGridCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect width="7" height="7" x="3" y="3" rx="1" />
+              <rect width="7" height="7" x="14" y="3" rx="1" />
+              <rect width="7" height="7" x="14" y="14" rx="1" />
+              <rect width="7" height="7" x="3" y="14" rx="1" />
+            </svg>
+            """);
+    }
+
+    static class LinkCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static LinkCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+            </svg>
+            """);
+    }
+
+    static class ListCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ListCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M3 5h.01" />
+              <path d="M3 12h.01" />
+              <path d="M3 19h.01" />
+              <path d="M8 5h13" />
+              <path d="M8 12h13" />
+              <path d="M8 19h13" />
+            </svg>
+            """);
+    }
+
     static class LoaderCircleCache
     {
         internal static readonly SvgDocument Document;
@@ -549,6 +2050,210 @@ public static class LucideIcons
               stroke-linejoin="round"
             >
               <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+            </svg>
+            """);
+    }
+
+    static class LockOpenCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static LockOpenCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0 1 9.9-1" />
+            </svg>
+            """);
+    }
+
+    static class LockCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static LockCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+            """);
+    }
+
+    static class LogInCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static LogInCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m10 17 5-5-5-5" />
+              <path d="M15 12H3" />
+              <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+            </svg>
+            """);
+    }
+
+    static class LogOutCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static LogOutCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m16 17 5-5-5-5" />
+              <path d="M21 12H9" />
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+            </svg>
+            """);
+    }
+
+    static class MailCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static MailCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7" />
+              <rect x="2" y="4" width="20" height="16" rx="2" />
+            </svg>
+            """);
+    }
+
+    static class Maximize2Cache
+    {
+        internal static readonly SvgDocument Document;
+
+        static Maximize2Cache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M15 3h6v6" />
+              <path d="m21 3-7 7" />
+              <path d="m3 21 7-7" />
+              <path d="M9 21H3v-6" />
+            </svg>
+            """);
+    }
+
+    static class MenuCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static MenuCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M4 5h16" />
+              <path d="M4 12h16" />
+              <path d="M4 19h16" />
+            </svg>
+            """);
+    }
+
+    static class MessageSquareCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static MessageSquareCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" />
+            </svg>
+            """);
+    }
+
+    static class Minimize2Cache
+    {
+        internal static readonly SvgDocument Document;
+
+        static Minimize2Cache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m14 10 7-7" />
+              <path d="M20 10h-6V4" />
+              <path d="m3 21 7-7" />
+              <path d="M4 14h6v6" />
             </svg>
             """);
     }
@@ -618,6 +2323,55 @@ public static class LucideIcons
             """);
     }
 
+    static class PackageCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static PackageCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z" />
+              <path d="M12 22V12" />
+              <polyline points="3.29 7 12 12 20.71 7" />
+              <path d="m7.5 4.27 9 5.15" />
+            </svg>
+            """);
+    }
+
+    static class PaletteCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static PaletteCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z" />
+              <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
+              <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
+              <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
+              <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" />
+            </svg>
+            """);
+    }
+
     static class PanelLeftCache
     {
         internal static readonly SvgDocument Document;
@@ -640,6 +2394,136 @@ public static class LucideIcons
             """);
     }
 
+    static class PanelRightCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static PanelRightCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect width="18" height="18" x="3" y="3" rx="2" />
+              <path d="M15 3v18" />
+            </svg>
+            """);
+    }
+
+    static class PaperclipCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static PaperclipCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551" />
+            </svg>
+            """);
+    }
+
+    static class PauseCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static PauseCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect x="14" y="3" width="5" height="18" rx="1" />
+              <rect x="5" y="3" width="5" height="18" rx="1" />
+            </svg>
+            """);
+    }
+
+    static class PencilCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static PencilCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
+              <path d="m15 5 4 4" />
+            </svg>
+            """);
+    }
+
+    static class PinCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static PinCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 17v5" />
+              <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+            </svg>
+            """);
+    }
+
+    static class PlayCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static PlayCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" />
+            </svg>
+            """);
+    }
+
     static class PlusCache
     {
         internal static readonly SvgDocument Document;
@@ -658,6 +2542,73 @@ public static class LucideIcons
             >
               <path d="M5 12h14" />
               <path d="M12 5v14" />
+            </svg>
+            """);
+    }
+
+    static class PowerCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static PowerCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 2v10" />
+              <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
+            </svg>
+            """);
+    }
+
+    static class PrinterCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static PrinterCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+              <path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6" />
+              <rect x="6" y="14" width="12" height="8" rx="1" />
+            </svg>
+            """);
+    }
+
+    static class Redo2Cache
+    {
+        internal static readonly SvgDocument Document;
+
+        static Redo2Cache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m15 14 5-5-5-5" />
+              <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13" />
             </svg>
             """);
     }
@@ -686,6 +2637,73 @@ public static class LucideIcons
             """);
     }
 
+    static class RotateCcwCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static RotateCcwCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+              <path d="M3 3v5h5" />
+            </svg>
+            """);
+    }
+
+    static class RotateCwCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static RotateCwCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+              <path d="M21 3v5h-5" />
+            </svg>
+            """);
+    }
+
+    static class SaveCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static SaveCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
+              <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
+              <path d="M7 3v4a1 1 0 0 0 1 1h7" />
+            </svg>
+            """);
+    }
+
     static class SearchCache
     {
         internal static readonly SvgDocument Document;
@@ -708,6 +2726,52 @@ public static class LucideIcons
             """);
     }
 
+    static class SendCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static SendCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z" />
+              <path d="m21.854 2.147-10.94 10.939" />
+            </svg>
+            """);
+    }
+
+    static class ServerCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ServerCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect width="20" height="8" x="2" y="2" rx="2" ry="2" />
+              <rect width="20" height="8" x="2" y="14" rx="2" ry="2" />
+              <line x1="6" x2="6.01" y1="6" y2="6" />
+              <line x1="6" x2="6.01" y1="18" y2="18" />
+            </svg>
+            """);
+    }
+
     static class SettingsCache
     {
         internal static readonly SvgDocument Document;
@@ -726,6 +2790,214 @@ public static class LucideIcons
             >
               <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" />
               <circle cx="12" cy="12" r="3" />
+            </svg>
+            """);
+    }
+
+    static class Share2Cache
+    {
+        internal static readonly SvgDocument Document;
+
+        static Share2Cache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <circle cx="18" cy="5" r="3" />
+              <circle cx="6" cy="12" r="3" />
+              <circle cx="18" cy="19" r="3" />
+              <line x1="8.59" x2="15.42" y1="13.51" y2="17.49" />
+              <line x1="15.41" x2="8.59" y1="6.51" y2="10.49" />
+            </svg>
+            """);
+    }
+
+    static class ShieldAlertCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ShieldAlertCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+              <path d="M12 8v4" />
+              <path d="M12 16h.01" />
+            </svg>
+            """);
+    }
+
+    static class ShieldCheckCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ShieldCheckCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+              <path d="m9 12 2 2 4-4" />
+            </svg>
+            """);
+    }
+
+    static class ShieldCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ShieldCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+            </svg>
+            """);
+    }
+
+    static class SlidersHorizontalCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static SlidersHorizontalCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M10 5H3" />
+              <path d="M12 19H3" />
+              <path d="M14 3v4" />
+              <path d="M16 17v4" />
+              <path d="M21 12h-9" />
+              <path d="M21 19h-5" />
+              <path d="M21 5h-7" />
+              <path d="M8 10v4" />
+              <path d="M8 12H3" />
+            </svg>
+            """);
+    }
+
+    static class SparklesCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static SparklesCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z" />
+              <path d="M20 2v4" />
+              <path d="M22 4h-4" />
+              <circle cx="4" cy="20" r="2" />
+            </svg>
+            """);
+    }
+
+    static class SquarePenCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static SquarePenCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+              <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z" />
+            </svg>
+            """);
+    }
+
+    static class SquareCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static SquareCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect width="18" height="18" x="3" y="3" rx="2" />
+            </svg>
+            """);
+    }
+
+    static class StarCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static StarCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" />
             </svg>
             """);
     }
@@ -755,6 +3027,50 @@ public static class LucideIcons
               <path d="M20 12h2" />
               <path d="m6.34 17.66-1.41 1.41" />
               <path d="m19.07 4.93-1.41 1.41" />
+            </svg>
+            """);
+    }
+
+    static class TagCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static TagCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" />
+              <circle cx="7.5" cy="7.5" r=".5" fill="currentColor" />
+            </svg>
+            """);
+    }
+
+    static class TerminalCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static TerminalCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 19h8" />
+              <path d="m4 17 6-6-6-6" />
             </svg>
             """);
     }
@@ -803,6 +3119,75 @@ public static class LucideIcons
             """);
     }
 
+    static class TrashCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static TrashCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M10 11v6" />
+              <path d="M14 11v6" />
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+              <path d="M3 6h18" />
+              <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+            </svg>
+            """);
+    }
+
+    static class TrendingDownCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static TrendingDownCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M16 17h6v-6" />
+              <path d="m22 17-8.5-8.5-5 5L2 7" />
+            </svg>
+            """);
+    }
+
+    static class TrendingUpCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static TrendingUpCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M16 7h6v6" />
+              <path d="m22 7-8.5 8.5-5-5L2 17" />
+            </svg>
+            """);
+    }
+
     static class TriangleAlertCache
     {
         internal static readonly SvgDocument Document;
@@ -826,6 +3211,215 @@ public static class LucideIcons
             """);
     }
 
+    static class Undo2Cache
+    {
+        internal static readonly SvgDocument Document;
+
+        static Undo2Cache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M9 14 4 9l5-5" />
+              <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />
+            </svg>
+            """);
+    }
+
+    static class UploadCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static UploadCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 3v12" />
+              <path d="m17 8-5-5-5 5" />
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            </svg>
+            """);
+    }
+
+    static class UserCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static UserCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+              <circle cx="12" cy="7" r="4" />
+            </svg>
+            """);
+    }
+
+    static class UsersCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static UsersCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+              <path d="M16 3.128a4 4 0 0 1 0 7.744" />
+              <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+              <circle cx="9" cy="7" r="4" />
+            </svg>
+            """);
+    }
+
+    static class Volume2Cache
+    {
+        internal static readonly SvgDocument Document;
+
+        static Volume2Cache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" />
+              <path d="M16 9a5 5 0 0 1 0 6" />
+              <path d="M19.364 18.364a9 9 0 0 0 0-12.728" />
+            </svg>
+            """);
+    }
+
+    static class VolumeXCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static VolumeXCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M11 4.702a.7.7 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.7.7 0 0 0 11 19.298z" />
+              <path d="m16.5 14.5 5-5" />
+              <path d="m16.5 9.5 5 5" />
+            </svg>
+            """);
+    }
+
+    static class WifiOffCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static WifiOffCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 20h.01" />
+              <path d="M8.5 16.429a5 5 0 0 1 7 0" />
+              <path d="M5 12.859a10 10 0 0 1 5.17-2.69" />
+              <path d="M19 12.859a10 10 0 0 0-2.007-1.523" />
+              <path d="M2 8.82a15 15 0 0 1 4.177-2.643" />
+              <path d="M22 8.82a15 15 0 0 0-11.288-3.764" />
+              <path d="m2 2 20 20" />
+            </svg>
+            """);
+    }
+
+    static class WifiCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static WifiCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 20h.01" />
+              <path d="M2 8.82a15 15 0 0 1 20 0" />
+              <path d="M5 12.859a10 10 0 0 1 14 0" />
+              <path d="M8.5 16.429a5 5 0 0 1 7 0" />
+            </svg>
+            """);
+    }
+
+    static class WrenchCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static WrenchCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z" />
+            </svg>
+            """);
+    }
+
     static class XCache
     {
         internal static readonly SvgDocument Document;
@@ -844,6 +3438,27 @@ public static class LucideIcons
             >
               <path d="M18 6 6 18" />
               <path d="m6 6 12 12" />
+            </svg>
+            """);
+    }
+
+    static class ZapCache
+    {
+        internal static readonly SvgDocument Document;
+
+        static ZapCache() => Document = SvgDocument.Parse("""
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M15.914 4a1.5 1.5 0 00-2.474-1.561l-9 9A1.5 1.5 0 005.5 14h4.002a.5.5 0 01.471.666L8.086 20a1.5 1.5 0 002.475 1.56l9-9A1.5 1.5 0 0018.5 10h-3.997a.5.5 0 01-.472-.667z" />
             </svg>
             """);
     }

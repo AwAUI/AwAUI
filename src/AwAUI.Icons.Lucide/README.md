@@ -10,14 +10,28 @@ var check = new Icon(LucideIcons.Check);
 var search = new Icon(LucideIcons.Search) { Size = "16px", Label = "Search" };
 ```
 
-`LucideIcons` exposes static, get-only `AwAUI.Svg.SvgDocument` properties:
+`LucideIcons` exposes **141** static, get-only `AwAUI.Svg.SvgDocument` properties (133 unique icons + 8 Lucide aliases):
 
-- `Check`, `Minus`, `Plus`, `X`, `Circle`
-- `ChevronDown`, `ChevronLeft`, `ChevronRight`, `ChevronUp`, `ChevronsUpDown`
-- `Ellipsis`, `MoreHorizontal`, `LoaderCircle`, `PanelLeft`, `Search`, `Sun`, `Moon`
-- `Bell`, `Settings`, `Folder`, `LayoutDashboard`, `Copy`, `RefreshCw`, `ThumbsUp`, `ThumbsDown`
+- `Activity`, `Archive`, `ArrowDown`, `ArrowDownWideNarrow`, `ArrowLeft`, `ArrowRight`, `ArrowUp`, `ArrowUpDown`
+- `ArrowUpNarrowWide`, `ArrowUpRight`, `Ban`, `Bell`, `BellOff`, `Bookmark`, `Bug`, `Calendar`
+- `ChartBar`, `ChartLine`, `ChartPie`, `Check`, `ChevronDown`, `ChevronLeft`, `ChevronRight`, `ChevronUp`
+- `ChevronsLeft`, `ChevronsRight`, `ChevronsUpDown`, `Circle`, `CircleAlert`, `CircleCheck`, `CirclePlus`, `CircleQuestionMark`
+- `CircleX`, `Clipboard`, `ClipboardCheck`, `Clock`, `Cloud`, `Code`, `Copy`, `Cpu`
+- `Database`, `Download`, `Ellipsis`, `EllipsisVertical`, `ExternalLink`, `Eye`, `EyeOff`, `File`
+- `FileCode`, `FilePlus`, `FileText`, `Filter`, `Flag`, `Folder`, `FolderOpen`, `FolderPlus`
+- `Funnel`, `Gauge`, `Globe`, `GripVertical`, `HardDrive`, `Heart`, `HelpCircle`, `Home`
+- `House`, `Image`, `Info`, `Key`, `Layers`, `LayoutDashboard`, `LayoutGrid`, `Link`
+- `List`, `LoaderCircle`, `Lock`, `LockOpen`, `LogIn`, `LogOut`, `Mail`, `Maximize2`
+- `Menu`, `MessageSquare`, `Minimize2`, `Minus`, `Moon`, `MoreHorizontal`, `MoreVertical`, `OctagonX`
+- `Package`, `Palette`, `PanelLeft`, `PanelRight`, `Paperclip`, `Pause`, `Pencil`, `Pin`
+- `Play`, `Plus`, `Power`, `Printer`, `Redo2`, `RefreshCw`, `RotateCcw`, `RotateCw`
+- `Save`, `Search`, `Send`, `Server`, `Settings`, `Share2`, `Shield`, `ShieldAlert`
+- `ShieldCheck`, `Sliders`, `SlidersHorizontal`, `Sparkles`, `Square`, `SquarePen`, `Star`, `Sun`
+- `Tag`, `Terminal`, `ThumbsDown`, `ThumbsUp`, `Trash`, `Trash2`, `TrendingDown`, `TrendingUp`
+- `TriangleAlert`, `Undo2`, `Unlock`, `Upload`, `User`, `Users`, `Volume2`, `VolumeX`
+- `Wifi`, `WifiOff`, `Wrench`, `X`, `Zap`
 
-Each document is parsed on first access and cached. `MoreHorizontal` is an alias for `Ellipsis` and returns the same document. The SVGs retain Lucide's `24 × 24` view box and `currentColor` strokes. `Icon` uses the surrounding text color and defaults to `1em`; omit `Label` for decorative icons. `LoaderCircle` is static artwork; animate it at the call site if needed.
+Each document is parsed on first access and cached. Aliases (`Filter` → `Funnel`, `HelpCircle` → `CircleQuestionMark`, `Home` → `House`, `MoreHorizontal` → `Ellipsis`, `MoreVertical` → `EllipsisVertical`, `Sliders` → `SlidersHorizontal`, `Trash2` → `Trash`, `Unlock` → `LockOpen`) return the same cached document as their canonical property. The SVGs retain Lucide's `24 × 24` view box and `currentColor` strokes. `Icon` uses the surrounding text color and defaults to `1em`; omit `Label` for decorative icons. `LoaderCircle` is static artwork; animate it at the call site if needed.
 
 ## Source and license
 

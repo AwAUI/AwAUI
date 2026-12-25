@@ -28,6 +28,33 @@ public class LucideIconsTests
     public void GripVertical_parses_as_cached_24x24_document() =>
         AssertIcon(LucideIcons.GripVertical, () => LucideIcons.GripVertical);
 
+    [Fact]
+    public void Every_builtin_icon_parses_cleanly_as_cached_24x24_document()
+    {
+        var props = typeof(LucideIcons).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+        Assert.True(props.Length >= 130, $"Expected expanded catalog, found {props.Length}");
+        foreach (var prop in props)
+        {
+            var first = Assert.IsType<SvgDocument>(prop.GetValue(null));
+            AssertIcon(first, () => (SvgDocument)prop.GetValue(null)!);
+        }
+
+        // Verify #212 requested icons and aliases resolve to shared cached documents.
+        Assert.NotNull(LucideIcons.ArrowUp);
+        Assert.NotNull(LucideIcons.Download);
+        Assert.NotNull(LucideIcons.Upload);
+        Assert.NotNull(LucideIcons.Globe);
+        Assert.NotNull(LucideIcons.Shield);
+        Assert.NotNull(LucideIcons.FileText);
+        Assert.NotNull(LucideIcons.ExternalLink);
+        Assert.NotNull(LucideIcons.Activity);
+        Assert.NotNull(LucideIcons.Save);
+        Assert.Same(LucideIcons.Trash, LucideIcons.Trash2);
+        Assert.Same(LucideIcons.Funnel, LucideIcons.Filter);
+        Assert.Same(LucideIcons.SlidersHorizontal, LucideIcons.Sliders);
+        Assert.Same(LucideIcons.CircleQuestionMark, LucideIcons.HelpCircle);
+    }
+
     static void AssertIcon(SvgDocument icon, Func<SvgDocument> access)
     {
         // The property is backed by a static cache, so every access returns the same parsed document.
