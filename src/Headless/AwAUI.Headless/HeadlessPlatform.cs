@@ -663,6 +663,7 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     }
 
     public override void SetTitle(string title) => Title = title;
+    public override void SetIcon(Bitmap? icon) => Options.Icon = icon;
     public override void SetCursor(CursorShape cursor) => Cursor = cursor;
     public override void RequestFrame()
     {

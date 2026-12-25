@@ -575,4 +575,43 @@ public class WindowBackdropAndChromeUiTests
         Assert.False(h.Pipeline.NeedsPseudoUpdateOnAnimationTick(el, box, style, style, AwAUI.Css.Values.StyleDifference.Paint));
         Assert.True(h.Pipeline.NeedsPseudoUpdateOnAnimationTick(el, box, style, style, AwAUI.Css.Values.StyleDifference.CustomProperties));
     }
+
+    [Fact]
+    public void Window_icon_syncs_before_and_after_show()
+    {
+        var platform = new HeadlessPlatform();
+        using var backend = new SoftwareRenderBackend();
+        var text = new TestTextEngine();
+        var lifetime = new DesktopApplicationLifetime(platform, backend, text)
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown,
+        };
+        UIHost? capturedHost = null;
+        lifetime.HostConfigured += h => capturedHost = h;
+        var app = new Application { Lifetime = lifetime };
+        Application.SetCurrent(app);
+        try
+        {
+            using var icon1 = new Bitmap(new PixelSize(16, 16));
+            using var icon2 = new Bitmap(new PixelSize(32, 32));
+            var window = new Window { Icon = icon1, Content = new Div() };
+            Assert.Same(icon1, window.Options.Icon);
+
+            window.Show();
+            Assert.NotNull(capturedHost);
+            var headless = (HeadlessWindow)capturedHost!.Window;
+            Assert.Same(icon1, headless.Icon);
+
+            window.Icon = icon2;
+            Assert.Same(icon2, headless.Icon);
+
+            window.Icon = null;
+            Assert.Null(headless.Icon);
+            window.Close();
+        }
+        finally
+        {
+            Application.ClearCurrent(app);
+        }
+    }
 }

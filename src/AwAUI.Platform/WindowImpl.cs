@@ -30,6 +30,10 @@ public abstract class WindowImpl : IDisposable
 
     public abstract void Close();
     public abstract void SetTitle(string title);
+
+    /// <summary>设置窗口 / 任务栏图标；传 <c>null</c> 恢复平台默认图标。不支持的平台忽略。</summary>
+    public virtual void SetIcon(Bitmap? icon) { }
+
     public virtual void SetCursor(CursorShape cursor) { }
 
     /// <summary>请求在下一次垂直同步时收到 <see cref="IWindowEvents.OnFrame"/>。</summary>

@@ -719,9 +719,16 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         XChangeProperty(_display, _window, _platform.NetWmState, XA_ATOM, 32, PropModeReplace, (byte*)data, i);
     }
 
-    /// <summary>把位图转为 <c>_NET_WM_ICON</c>（ARGB 像素，32 位 CARDINAL）。超过约 1M 像素时跳过，避免属性过大。</summary>
-    void SetIcon(Bitmap icon)
+    /// <summary>把位图转为 <c>_NET_WM_ICON</c>（ARGB 像素，32 位 CARDINAL）；传 <c>null</c> 删除自定义图标属性。超过约 1M 像素时跳过。</summary>
+    public override void SetIcon(Bitmap? icon)
     {
+        if (_closed || _window == 0) return;
+        if (icon is null)
+        {
+            XDeleteProperty(_display, _window, _platform.NetWmIcon);
+            XFlush(_display);
+            return;
+        }
         int width = icon.Width, height = icon.Height;
         if (width <= 0 || height <= 0 || (long)width * height > 1 << 20) return;
         byte[] rgba = icon.ToRgbaUnpremultiplied();
@@ -733,6 +740,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
             data[i + 2] = ((long)rgba[o + 3] << 24) | ((long)rgba[o] << 16) | ((long)rgba[o + 1] << 8) | rgba[o + 2];
         fixed (long* p = data)
             XChangeProperty(_display, _window, _platform.NetWmIcon, XA_CARDINAL, 32, PropModeReplace, (byte*)p, data.Length);
+        XFlush(_display);
     }
 
     /// <summary>X 窗口 ID（XID）。</summary>

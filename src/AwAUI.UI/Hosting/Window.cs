@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Css;
+using AwAUI.Graphics;
 using AwAUI.Platform;
 
 namespace AwAUI.UI;
@@ -132,6 +133,17 @@ public sealed class Window
         {
             Options.Title = value ?? "";
             _host?.Window.SetTitle(Options.Title);
+        }
+    }
+
+    /// <summary>窗口 / 任务栏图标（显示前写入 <see cref="WindowOptions.Icon"/>，显示后动态转发给平台窗口；传 <c>null</c> 恢复平台默认图标）。</summary>
+    public Bitmap? Icon
+    {
+        get => Options.Icon;
+        set
+        {
+            Options.Icon = value;
+            _host?.Window.SetIcon(value);
         }
     }
 

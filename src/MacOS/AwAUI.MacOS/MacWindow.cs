@@ -1068,6 +1068,23 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         });
     }
 
+    public override void SetIcon(Bitmap? icon)
+    {
+        if (_closed || _window == IntPtr.Zero) return;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetIcon(icon));
+            return;
+        }
+        if (icon is null)
+        {
+            Send(_window, Sel("setMiniwindowImage:"), IntPtr.Zero);
+            Send(_platform.Application, Sel("setApplicationIconImage:"), IntPtr.Zero);
+            return;
+        }
+        ApplyIcon(icon);
+    }
+
     public override void SetTitle(string title)
     {
         var s = NewString(title);

@@ -1206,6 +1206,24 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         User32.FlashWindowEx(&info);
     }
 
+    public override void SetIcon(Bitmap? icon)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return;
+        if (!_platform.Dispatcher.CheckAccess()) { _platform.Dispatcher.Post(() => SetIcon(icon)); return; }
+        if (icon is null)
+        {
+            var oldBig = _windowIconBig;
+            var oldSmall = _windowIconSmall;
+            _windowIconBig = IntPtr.Zero;
+            _windowIconSmall = IntPtr.Zero;
+            User32.SendMessageW(_hwnd, WM_SETICON, new IntPtr(ICON_BIG), IntPtr.Zero);
+            User32.SendMessageW(_hwnd, WM_SETICON, new IntPtr(ICON_SMALL), IntPtr.Zero);
+            DestroyIcons(oldBig, oldSmall);
+            return;
+        }
+        ApplyIcon(icon);
+    }
+
     public override void SetTitle(string title)
     {
         if (_closed || _hwnd == IntPtr.Zero) return;

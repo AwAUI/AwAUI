@@ -831,6 +831,26 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
         _platform.SetCursor(this, cursor);
     }
 
+    public override void SetIcon(Bitmap? icon)
+    {
+        if (_closed || _xdgToplevel == IntPtr.Zero) return;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetIcon(icon));
+            return;
+        }
+        if (icon is null)
+        {
+            if (_platform.ToplevelIconManager != IntPtr.Zero)
+                MarshalVoid(_platform.ToplevelIconManager, XDG_TOPLEVEL_ICON_MANAGER_V1_SET_ICON,
+                    WlArgument.FromPointer(_xdgToplevel), WlArgument.FromPointer(IntPtr.Zero));
+            if (_toplevelIcon != IntPtr.Zero) { MarshalDestroy(_toplevelIcon, XDG_TOPLEVEL_ICON_V1_DESTROY); _toplevelIcon = IntPtr.Zero; }
+            if (_iconShmBuffer != IntPtr.Zero) { MarshalDestroy(_iconShmBuffer, WL_BUFFER_DESTROY); _iconShmBuffer = IntPtr.Zero; }
+            return;
+        }
+        ApplyToplevelIcon(icon);
+    }
+
     public override void SetTitle(string title)
     {
         if (_closed || _xdgToplevel == IntPtr.Zero) return;
