@@ -416,6 +416,93 @@ public class DesktopOsServicesTests
         Assert.Equal(WindowState.Maximized, huge.State);
     }
 
+    // ------------------------------------------------------------ 开机自启（#215）
+
+    [Fact]
+    public async Task Headless_auto_start_records_state_and_options_through_PlatformServices()
+    {
+        var platform = new HeadlessPlatform();
+        var services = new PlatformServices(platform);
+        Assert.Same(platform.AutoStart, services.AutoStart);
+        Assert.Same(platform.AutoStart, services.Get<AutoStartService>());
+        Assert.True(services.AutoStart.IsSupported);
+        Assert.False(await services.AutoStart.IsEnabledAsync());
+
+        var opts = new AutoStartOptions { DisplayName = "My Tray App", Arguments = ["--minimized", "--tray"] };
+        Assert.True(await services.AutoStart.SetEnabledAsync(true, opts));
+        Assert.True(await services.AutoStart.IsEnabledAsync());
+        Assert.Equal("My Tray App", platform.AutoStart.LastOptions?.DisplayName);
+        Assert.Equal(["--minimized", "--tray"], platform.AutoStart.LastOptions?.Arguments);
+
+        Assert.True(await services.AutoStart.SetEnabledAsync(false));
+        Assert.False(await services.AutoStart.IsEnabledAsync());
+        Assert.Null(platform.AutoStart.LastOptions);
+    }
+
+    [Fact]
+    public void Desktop_auto_start_formats_windows_macos_and_linux_entries_safely()
+    {
+        Assert.Equal("com.example.my_app", DesktopAutoStartService.SanitizeEntryName("com.example.my/app"));
+
+        string winCmd = DesktopAutoStartService.FormatWindowsCommandLine(
+            @"C:\Program Files\My App\app.exe",
+            ["--minimized", "--title", "hello \"world\"", @"C:\data\"]);
+        Assert.Equal("\"C:\\Program Files\\My App\\app.exe\" --minimized --title \"hello \\\"world\\\"\" C:\\data\\", winCmd);
+
+        string plist = DesktopAutoStartService.BuildMacLaunchAgentPlist(
+            "com.example.app",
+            "/Applications/My & App.app/Contents/MacOS/MyApp",
+            ["--tray"]);
+        Assert.Contains("<string>com.example.app</string>", plist);
+        Assert.Contains("<string>/Applications/My &amp; App.app/Contents/MacOS/MyApp</string>", plist);
+        Assert.Contains("<string>--tray</string>", plist);
+        Assert.Contains("<key>RunAtLoad</key>\n  <true/>", plist);
+
+        string desktop = DesktopAutoStartService.BuildLinuxDesktopEntry(
+            "My App",
+            "/opt/My App/my-app",
+            ["--minimized", "100%"]);
+        Assert.Contains("Name=My App\n", desktop);
+        Assert.Contains("Exec=\"/opt/My App/my-app\" --minimized 100%%\n", desktop);
+        Assert.Contains("X-GNOME-Autostart-enabled=true\n", desktop);
+    }
+
+    [Fact]
+    public async Task Desktop_auto_start_roundtrips_macos_plist_and_linux_desktop_files()
+    {
+        string tempDir = Directory.CreateTempSubdirectory("awaui-autostart-").FullName;
+        try
+        {
+            var mac = new DesktopAutoStartService("com.example.demo", DesktopAutoStartService.AutoStartBackendKind.MacOS, tempDir);
+            Assert.True(mac.IsSupported);
+            Assert.False(await mac.IsEnabledAsync());
+            Assert.True(await mac.SetEnabledAsync(true, new AutoStartOptions { ExecutablePath = "/usr/local/bin/demo", Arguments = ["--tray"] }));
+            Assert.True(await mac.IsEnabledAsync());
+            string plistPath = DesktopAutoStartService.GetMacPlistPath("com.example.demo", tempDir);
+            Assert.True(File.Exists(plistPath));
+            Assert.Contains("<string>--tray</string>", File.ReadAllText(plistPath));
+            Assert.True(await mac.SetEnabledAsync(false));
+            Assert.False(await mac.IsEnabledAsync());
+            Assert.False(File.Exists(plistPath));
+
+            var linux = new DesktopAutoStartService("com.example.demo", DesktopAutoStartService.AutoStartBackendKind.Linux, tempDir);
+            Assert.True(linux.IsSupported);
+            Assert.False(await linux.IsEnabledAsync());
+            Assert.True(await linux.SetEnabledAsync(true, new AutoStartOptions { DisplayName = "Demo", ExecutablePath = "/usr/bin/demo", Arguments = ["--minimized"] }));
+            Assert.True(await linux.IsEnabledAsync());
+            string desktopPath = DesktopAutoStartService.GetLinuxDesktopFilePath("com.example.demo", tempDir);
+            Assert.True(File.Exists(desktopPath));
+            Assert.Contains("Exec=/usr/bin/demo --minimized", File.ReadAllText(desktopPath));
+            Assert.True(await linux.SetEnabledAsync(false));
+            Assert.False(await linux.IsEnabledAsync());
+            Assert.False(File.Exists(desktopPath));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     sealed class FixedScreens(params Screen[] screens) : Screens
     {
         public override IReadOnlyList<Screen> All { get; } = screens;

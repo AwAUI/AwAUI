@@ -21,6 +21,7 @@ public static class DesktopServices
     static DesktopAppActivationService? s_activation;
     static PreferencesStore? s_preferences;
     static SecureStorage? s_secureStorage;
+    static AutoStartService? s_autoStart;
 
     /// <summary>
     /// 应用标识（推荐反向 DNS，例如 <c>com.example.app</c>）：决定首选项目录、钥匙串服务名、凭据管理器前缀与单实例通道。
@@ -79,6 +80,21 @@ public static class DesktopServices
     }
 
     /// <summary>
+    /// 显式替换的开机自启服务；为 null 时默认使用 <see cref="DesktopAutoStartService"/>。
+    /// </summary>
+    public static AutoStartService? AutoStart
+    {
+        get
+        {
+            lock (Gate) return s_autoStart;
+        }
+        set
+        {
+            lock (Gate) s_autoStart = value;
+        }
+    }
+
+    /// <summary>
     /// 供桌面后端在 <see cref="PlatformBackend.GetService{T}"/> 中调用：命中激活 / 首选项 / 安全存储时返回进程级实例。
     /// </summary>
     /// <param name="platform">发起查询的后端；首个后端的调度器会被用作激活事件的派发线程。</param>
@@ -103,6 +119,14 @@ public static class DesktopServices
                 return s_secureStorage as T;
             }
         }
+        if (typeof(T) == typeof(AutoStartService))
+        {
+            lock (Gate)
+            {
+                s_autoStart ??= new DesktopAutoStartService(AppIdLocked());
+                return s_autoStart as T;
+            }
+        }
         return null;
     }
 
@@ -115,6 +139,7 @@ public static class DesktopServices
             s_activation = null;
             s_preferences = null;
             s_secureStorage = null;
+            s_autoStart = null;
         }
     }
 

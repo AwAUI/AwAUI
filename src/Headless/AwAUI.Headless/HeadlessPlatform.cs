@@ -31,6 +31,7 @@ public sealed class HeadlessPlatform : PlatformBackend
     readonly HeadlessGlobalHotKeyService _hotKeys = new();
     readonly MemoryPreferencesStore _preferences = new();
     readonly MemorySecureStorage _secureStorage = new();
+    readonly MemoryAutoStartService _autoStart = new();
     readonly DesktopAppActivationService _activation;
     bool _exit;
     TimeSpan _time;
@@ -113,6 +114,9 @@ public sealed class HeadlessPlatform : PlatformBackend
     /// <summary>内存安全存储（design/59 D96）。</summary>
     public MemorySecureStorage SecureStorage => _secureStorage;
 
+    /// <summary>内存开机自启服务替身（不修改操作系统配置，#215）。</summary>
+    public MemoryAutoStartService AutoStart => _autoStart;
+
     /// <summary>外部激活服务：测试用 <see cref="DesktopAppActivationService.NotifyUri"/> / <c>NotifyFiles</c> 模拟 Deep Link 与文件关联。</summary>
     public DesktopAppActivationService Activation => _activation;
 
@@ -135,6 +139,7 @@ public sealed class HeadlessPlatform : PlatformBackend
         if (_hotKeys is T hotKeys) return hotKeys;
         if (_preferences is T preferences) return preferences;
         if (_secureStorage is T secureStorage) return secureStorage;
+        if (_autoStart is T autoStart) return autoStart;
         if (_activation is T activation) return activation;
         return null;
     }

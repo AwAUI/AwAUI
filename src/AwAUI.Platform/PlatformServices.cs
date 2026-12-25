@@ -88,6 +88,9 @@ public sealed class PlatformServices
     /// <summary>安全存储（钥匙串 / 凭据管理器 / Keystore）。</summary>
     public SecureStorage SecureStorage => Resolve<SecureStorage>() ?? UnsupportedServices.SecureStorage;
 
+    /// <summary>开机自启（登录时自动启动）服务。</summary>
+    public AutoStartService AutoStart => Resolve<AutoStartService>() ?? UnsupportedServices.AutoStart;
+
     /// <summary>系统分享面板。</summary>
     public IShareService Share => Resolve<IShareService>() ?? UnsupportedServices.Share;
 
@@ -270,6 +273,7 @@ static class UnsupportedServices
     public static readonly NativeMenuBar MenuBar = new UnsupportedMenuBar();
     public static readonly PreferencesStore Preferences = new UnsupportedPreferences();
     public static readonly SecureStorage SecureStorage = new UnsupportedSecureStorage();
+    public static readonly AutoStartService AutoStart = new UnsupportedAutoStart();
     public static readonly IShareService Share = new UnsupportedShare();
     public static readonly IHapticsService Haptics = new UnsupportedHaptics();
     public static readonly DialogService Dialogs = new UnsupportedDialogs();
@@ -351,6 +355,13 @@ static class UnsupportedServices
             Task.FromException(new PlatformNotSupportedException("This platform has no secure storage. Check PlatformServices.SecureStorage.IsSupported first."));
         public override Task<bool> RemoveAsync(string key, CancellationToken cancellationToken = default) => Task.FromResult(false);
         public override Task ClearAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+
+    sealed class UnsupportedAutoStart : AutoStartService
+    {
+        public override bool IsSupported => false;
+        public override Task<bool> IsEnabledAsync(CancellationToken cancellationToken = default) => Task.FromResult(false);
+        public override Task<bool> SetEnabledAsync(bool enabled, AutoStartOptions? options = null, CancellationToken cancellationToken = default) => Task.FromResult(false);
     }
 
     sealed class UnsupportedShare : IShareService

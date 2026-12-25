@@ -50,6 +50,7 @@ Linux 全屏应用、专用会话与自动重启配置见 [Ubuntu kiosk 部署](
 | `MenuBar` | `NativeMenuBar` | 原生菜单栏 |
 | `Preferences` | `PreferencesStore` | 键值首选项（无平台实现时退回进程内存，不持久化） |
 | `SecureStorage` | `SecureStorage` | 钥匙串 / 凭据管理器 |
+| `AutoStart` | `AutoStartService` | 开机自启（Win32 Run 注册表、macOS LaunchAgent、Linux XDG autostart） |
 | `Share` | `IShareService` | 系统分享面板 |
 | `Haptics` | `IHapticsService` | 触觉反馈（移动端） |
 | `Settings` | `PlatformSettings?` | 系统外观与输入设置快照（唯一可为 `null` 的属性） |
