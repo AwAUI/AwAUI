@@ -191,6 +191,7 @@ internal sealed class CodeMembers
         bool hasStateAttr = HasAttr(attrs, "State", out string? stateArgs);
         bool hasMotionAttr = HasAttr(attrs, "Motion", out string? motionArgs);
         bool hasComputedAttr = HasAttr(attrs, "Computed", out string? computedArgs);
+        bool hasPropIgnoreAttr = HasAttr(attrs, "PropIgnore", out _);
 
         // 头部去掉修饰符后为「类型 名称」
         string rest = s.Substring(typeStart, headerEnd - typeStart).Trim();
@@ -270,7 +271,7 @@ internal sealed class CodeMembers
         AccessorInfo(s, i0 + 1, close, out bool publicGet, out bool publicSet, out bool publicInit);
         if (!publicGet || !(publicSet || publicInit)) return;
         if (!propNames.Add(memberName)) return;
-        Props.Add(new ComponentPropDeclaration(memberName, type, isInitOnly: publicInit && !publicSet));
+        Props.Add(new ComponentPropDeclaration(memberName, type, isInitOnly: publicInit && !publicSet, ignoreInEquals: hasPropIgnoreAttr));
     }
 
     /// <summary>成员头部的修饰符（含特性之后的部分）；<paramref name="typeStart"/> 为第一个非修饰符的位置。</summary>

@@ -6,11 +6,12 @@ namespace AwAUI.Markup.Compiler.CodeGen;
 /// <summary>组件的一个 Prop 声明（用于生成 Props 胶水）。值相等。</summary>
 public sealed class ComponentPropDeclaration : IEquatable<ComponentPropDeclaration>
 {
-    public ComponentPropDeclaration(string name, string typeName, bool isInitOnly = false)
+    public ComponentPropDeclaration(string name, string typeName, bool isInitOnly = false, bool ignoreInEquals = false)
     {
         Name = name ?? throw new ArgumentNullException(nameof(name));
         TypeName = typeName ?? throw new ArgumentNullException(nameof(typeName));
         IsInitOnly = isInitOnly;
+        IgnoreInEquals = ignoreInEquals;
     }
 
     /// <summary>属性名（不含 <c>@</c> 转义）。</summary>
@@ -22,12 +23,15 @@ public sealed class ComponentPropDeclaration : IEquatable<ComponentPropDeclarati
     /// <summary>只有 <c>init</c> 访问器：实例上无法更新，变化时组件重新挂载。</summary>
     public bool IsInitOnly { get; }
 
+    /// <summary>标记了 <c>[PropIgnore]</c>：在生成的 <c>PropsEqual</c> 中忽略比较，但 <c>AdoptProps</c> 仍照常拷贝。</summary>
+    public bool IgnoreInEquals { get; }
+
     public bool Equals(ComponentPropDeclaration? other) =>
-        other is not null && Name == other.Name && TypeName == other.TypeName && IsInitOnly == other.IsInitOnly;
+        other is not null && Name == other.Name && TypeName == other.TypeName && IsInitOnly == other.IsInitOnly && IgnoreInEquals == other.IgnoreInEquals;
 
     public override bool Equals(object? obj) => Equals(obj as ComponentPropDeclaration);
 
-    public override int GetHashCode() => (Name.GetHashCode() * 31 + TypeName.GetHashCode()) * 31 + (IsInitOnly ? 1 : 0);
+    public override int GetHashCode() => ((Name.GetHashCode() * 31 + TypeName.GetHashCode()) * 31 + (IsInitOnly ? 1 : 0)) * 31 + (IgnoreInEquals ? 1 : 0);
 
     public override string ToString() => TypeName + " " + Name + (IsInitOnly ? " { init; }" : "");
 }
@@ -45,7 +49,8 @@ public sealed class ComponentClassInfo : IEquatable<ComponentClassInfo>
         bool declaresAdoptProps = false,
         bool declaresCanAdoptProps = false,
         IReadOnlyList<string>? stateBindTargets = null,
-        IReadOnlyList<string>? reactiveMembers = null)
+        IReadOnlyList<string>? reactiveMembers = null,
+        bool alwaysRebuild = false)
     {
         Props = props ?? throw new ArgumentNullException(nameof(props));
         BaseHasGlue = baseHasGlue;
@@ -54,6 +59,7 @@ public sealed class ComponentClassInfo : IEquatable<ComponentClassInfo>
         DeclaresCanAdoptProps = declaresCanAdoptProps;
         StateBindTargets = stateBindTargets ?? Array.Empty<string>();
         ReactiveMembers = reactiveMembers ?? Array.Empty<string>();
+        AlwaysRebuild = alwaysRebuild;
     }
 
     /// <summary>
@@ -75,6 +81,9 @@ public sealed class ComponentClassInfo : IEquatable<ComponentClassInfo>
 
     public bool DeclaresCanAdoptProps { get; }
 
+    /// <summary>组件类标记了 <c>[AlwaysRebuild]</c>：生成的 <c>PropsEqual</c> 始终返回 <c>false</c>。</summary>
+    public bool AlwaysRebuild { get; }
+
     /// <summary>
     /// <c>@bind</c> / <c>@bind-X</c> 的目标表达式中类型为 <c>State&lt;T&gt;</c> 的那些（去掉首尾空白后的原文）：
     /// 它们展开为 <c>Binding.Get / Binding.Set</c>，其余目标按可赋值表达式展开（<c>x = value</c>）。
@@ -85,7 +94,8 @@ public sealed class ComponentClassInfo : IEquatable<ComponentClassInfo>
     {
         if (other is null) return false;
         if (BaseHasGlue != other.BaseHasGlue || DeclaresPropsEqual != other.DeclaresPropsEqual
-            || DeclaresAdoptProps != other.DeclaresAdoptProps || DeclaresCanAdoptProps != other.DeclaresCanAdoptProps) return false;
+            || DeclaresAdoptProps != other.DeclaresAdoptProps || DeclaresCanAdoptProps != other.DeclaresCanAdoptProps
+            || AlwaysRebuild != other.AlwaysRebuild) return false;
         if (Props.Count != other.Props.Count || StateBindTargets.Count != other.StateBindTargets.Count
             || ReactiveMembers.Count != other.ReactiveMembers.Count) return false;
         for (int i = 0; i < Props.Count; i++)
@@ -99,5 +109,5 @@ public sealed class ComponentClassInfo : IEquatable<ComponentClassInfo>
 
     public override bool Equals(object? obj) => Equals(obj as ComponentClassInfo);
 
-    public override int GetHashCode() => (Props.Count * 31 + StateBindTargets.Count) * 31 + ReactiveMembers.Count;
+    public override int GetHashCode() => ((Props.Count * 31 + StateBindTargets.Count) * 31 + ReactiveMembers.Count) * 31 + (AlwaysRebuild ? 1 : 0);
 }

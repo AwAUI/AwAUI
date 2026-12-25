@@ -254,6 +254,7 @@ internal static class ComponentResolver
 
         var props = new List<ComponentPropDeclaration>();
         var names = new HashSet<string>(StringComparer.Ordinal);
+        bool alwaysRebuild = AwAUI.CodeGen.IComponentSymbolContract.HasAlwaysRebuildAttribute(symbol);
         AddProps(symbol, props, names);
         bool baseHasGlue = false;
         for (var b = symbol.BaseType; b is not null && !SymbolEqualityComparer.Default.Equals(b.OriginalDefinition, known.Component); b = b.BaseType)
@@ -263,6 +264,7 @@ internal static class ComponentResolver
                 baseHasGlue = true;
                 break;
             }
+            if (AwAUI.CodeGen.IComponentSymbolContract.HasAlwaysRebuildAttribute(b)) alwaysRebuild = true;
             AddProps(b, props, names);
         }
         var declared = DeclaredGlue(symbol);
@@ -288,7 +290,7 @@ internal static class ComponentResolver
         }
 
         return new ComponentClassInfo(props, baseHasGlue,
-            (declared & 1) != 0, (declared & 2) != 0, (declared & 4) != 0, stateTargets, ReactiveMembers(symbol, known));
+            (declared & 1) != 0, (declared & 2) != 0, (declared & 4) != 0, stateTargets, ReactiveMembers(symbol, known), alwaysRebuild);
     }
 
     /// <summary>本类及其组件基类链上类型为 State&lt;T&gt; / Computed&lt;T&gt; 的实例字段与属性（按名称排序，保证增量生成的缓存稳定）。</summary>
@@ -325,7 +327,7 @@ internal static class ComponentResolver
         {
             if (!AwAUI.CodeGen.IComponentSymbolContract.TryGetComponentProp(m, out var p, out bool isInitOnly)) continue;
             if (!names.Add(p.Name)) continue;
-            props.Add(new ComponentPropDeclaration(p.Name, p.Type.ToDisplayString(TypeFormat), isInitOnly));
+            props.Add(new ComponentPropDeclaration(p.Name, p.Type.ToDisplayString(TypeFormat), isInitOnly, AwAUI.CodeGen.IComponentSymbolContract.HasPropIgnoreAttribute(p)));
         }
     }
 

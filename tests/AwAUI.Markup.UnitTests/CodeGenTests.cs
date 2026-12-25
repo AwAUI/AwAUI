@@ -431,4 +431,24 @@ public class CodeGenTests
         Assert.Contains("Binding.Set(this.draft, __e.Value)", cs);
         Assert.Contains("OnInput = __e => plain = __e.Value;", cs);
     }
+
+    [Fact]
+    public void Code_block_PropIgnore_excludes_prop_from_PropsEqual_but_keeps_AdoptProps()
+    {
+        var c = MarkupCompiler.Compile("""
+            <div>@Title</div>
+            @code {
+                public string Title { get; set; } = "";
+                [PropIgnore] public Action? OnTap { get; set; }
+            }
+            """, "Card.awaui", new CSharpEmitOptions { EmitLineDirectives = false });
+        string cs = c.GeneratedCode;
+        int propsStart = cs.IndexOf("PropsEqual(", StringComparison.Ordinal);
+        int adoptStart = cs.IndexOf("AdoptProps(", StringComparison.Ordinal);
+        Assert.True(propsStart > 0 && adoptStart > propsStart);
+        string propsEqualBody = cs.Substring(propsStart, adoptStart - propsStart);
+        Assert.Contains("this.Title", propsEqualBody);
+        Assert.DoesNotContain("OnTap", propsEqualBody);
+        Assert.Contains("this.OnTap = __o.OnTap;", cs);
+    }
 }

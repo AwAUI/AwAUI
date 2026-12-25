@@ -149,6 +149,7 @@ public sealed class ComponentGlueGenerator : IIncrementalGenerator
         // 收集 Props：本类，以及没有胶水的基类组件
         var props = new List<GlueProp>();
         var names = new HashSet<string>(StringComparer.Ordinal);
+        bool alwaysRebuild = IComponentSymbolContract.HasAlwaysRebuildAttribute(symbol);
         AddProps(symbol, props, names);
         bool baseHasGlue = false;
         for (var b = symbol.BaseType; b is not null && !IsComponent(b); b = b.BaseType)
@@ -158,6 +159,7 @@ public sealed class ComponentGlueGenerator : IIncrementalGenerator
                 baseHasGlue = true;
                 break;
             }
+            if (IComponentSymbolContract.HasAlwaysRebuildAttribute(b)) alwaysRebuild = true;
             AddProps(b, props, names);
         }
 
@@ -188,7 +190,7 @@ public sealed class ComponentGlueGenerator : IIncrementalGenerator
         }
 
         string? ns = symbol.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() : null;
-        var glue = new ComponentGlueModel(ns, containers, symbol.Name, TypeParameterList(symbol), props, baseHasGlue, members);
+        var glue = new ComponentGlueModel(ns, containers, symbol.Name, TypeParameterList(symbol), props, baseHasGlue, members, alwaysRebuild);
         return new GlueEmitUnit(glue, HintName(symbol), diagnostics.ToImmutableArray());
     }
 
@@ -228,7 +230,7 @@ public sealed class ComponentGlueGenerator : IIncrementalGenerator
         {
             if (!IComponentSymbolContract.TryGetComponentProp(m, out var p, out bool isInitOnly)) continue;
             if (!names.Add(p.Name)) continue; // 重写的属性只处理一次
-            props.Add(new GlueProp(p.Name, p.Type.ToDisplayString(TypeFormat), isInitOnly));
+            props.Add(new GlueProp(p.Name, p.Type.ToDisplayString(TypeFormat), isInitOnly, IComponentSymbolContract.HasPropIgnoreAttribute(p)));
         }
     }
 

@@ -696,7 +696,7 @@ public static class CSharpEmitter
             var props = new List<GlueProp>(info.Props.Count);
             foreach (var p in info.Props)
             {
-                props.Add(new GlueProp(p.Name, p.TypeName, p.IsInitOnly));
+                props.Add(new GlueProp(p.Name, p.TypeName, p.IsInitOnly, p.IgnoreInEquals));
                 if (p.IsInitOnly) needed |= GlueMembers.CanAdoptProps;
             }
             var declared = GlueMembers.None;
@@ -705,7 +705,7 @@ public static class CSharpEmitter
             if (info.DeclaresCanAdoptProps) declared |= GlueMembers.CanAdoptProps;
             var members = needed & ~declared;
             if (members == GlueMembers.None) return null;
-            return new ComponentGlueModel(null, Array.Empty<GlueContainingType>(), className, typeParams, props, info.BaseHasGlue, members);
+            return new ComponentGlueModel(null, Array.Empty<GlueContainingType>(), className, typeParams, props, info.BaseHasGlue, members, info.AlwaysRebuild);
         }
 
         // ------------------------------------------------------------ 节点
