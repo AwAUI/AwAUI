@@ -26,6 +26,26 @@ public class DesktopBackendBootstrapTests
             Environment.SetEnvironmentVariable(variable, previous);
         }
     }
+
+    [Theory]
+    [InlineData("framebuffer")]
+    [InlineData("fbdev")]
+    public void Linux_framebuffer_backend_forces_software_renderer(string backend)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        const string variable = "AWAUI_LINUX_BACKEND";
+        string? previous = Environment.GetEnvironmentVariable(variable);
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, backend);
+            using var instance = DesktopPlatform.CreateRenderer(preferGpu: true);
+            Assert.IsType<Render.SoftwareRenderBackend>(instance);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, previous);
+        }
+    }
 #endif
 
     [Fact]

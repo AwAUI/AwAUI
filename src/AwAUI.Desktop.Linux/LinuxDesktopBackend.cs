@@ -6,13 +6,13 @@ using AwAUI.Render;
 
 namespace AwAUI.Desktop.Linux;
 
-/// <summary>Linux（Wayland / X11 自动探测 + OpenGL ES 3 / Vulkan）桌面后端注册入口。</summary>
+/// <summary>Linux（Framebuffer / Wayland / X11 自动探测 + OpenGL ES 3 / Vulkan）桌面后端注册入口。</summary>
 public static class LinuxDesktopBackend
 {
     /// <summary>
     /// 在 Linux 进程中注册桌面窗口与渲染后端到 <see cref="DesktopPlatform"/>；其他操作系统上为空操作。
     /// <para>
-    /// 可通过环境变量 <c>AWAUI_LINUX_BACKEND=wayland|x11</c> 显式指定；未指定时在 Wayland 可用时优先使用 Wayland，
+    /// 可通过环境变量 <c>AWAUI_LINUX_BACKEND=framebuffer|fbdev|wayland|x11</c> 显式指定；未指定时在 Wayland 可用时优先使用 Wayland，
     /// 否则自动回退至 X11。
     /// </para>
     /// <para>设置 <c>AWAUI_RENDERER=vulkan</c> 可选用 Vulkan；关闭 GPU 或指定 <c>software</c> 时使用软件渲染。</para>
@@ -24,13 +24,14 @@ public static class LinuxDesktopBackend
         bool preferWayland = ShouldPreferWayland();
         DesktopPlatform.Register(
             "Linux",
-            preferWayland ? "AwAUI.Wayland" : "AwAUI.X11",
+            IsFramebufferRequested() ? "AwAUI.Framebuffer" : preferWayland ? "AwAUI.Wayland" : "AwAUI.X11",
             static () => CreateLinuxPlatform(),
             static preferGpu => CreateRenderBackend(DesktopPlatform.IsGpuRendererEnabled && preferGpu));
     }
 
     static RenderBackend CreateRenderBackend(bool useGpu)
     {
+        if (IsFramebufferRequested()) useGpu = false;
         RenderBackend backend = !useGpu
             ? new SoftwareRenderBackend()
             : string.Equals(Environment.GetEnvironmentVariable(Rhi.Vulkan.VulkanRenderer.EnvironmentVariable)?.Trim(), "vulkan", StringComparison.OrdinalIgnoreCase)
@@ -63,6 +64,7 @@ public static class LinuxDesktopBackend
     internal static bool ShouldPreferWayland()
     {
         string? explicitBackend = Environment.GetEnvironmentVariable("AWAUI_LINUX_BACKEND");
+        if (IsFramebufferRequested()) return false;
         if (string.Equals(explicitBackend, "x11", StringComparison.OrdinalIgnoreCase))
             return false;
         if (string.Equals(explicitBackend, "wayland", StringComparison.OrdinalIgnoreCase))
@@ -80,6 +82,8 @@ public static class LinuxDesktopBackend
     {
         LinuxDiagnosticsLog.Write("AwAUI.Desktop.Linux", "session: " + LinuxDiagnosticsLog.DescribeSession());
         string? explicitBackend = Environment.GetEnvironmentVariable("AWAUI_LINUX_BACKEND");
+        if (IsFramebufferRequested())
+            return Chosen(new AwAUI.Framebuffer.FramebufferPlatform(), "AWAUI_LINUX_BACKEND=framebuffer/fbdev");
         if (string.Equals(explicitBackend, "x11", StringComparison.OrdinalIgnoreCase))
             return Chosen(new AwAUI.X11.X11Platform(), "AWAUI_LINUX_BACKEND=x11");
 
@@ -134,5 +138,12 @@ public static class LinuxDesktopBackend
     {
         LinuxDiagnosticsLog.Write("AwAUI.Desktop.Linux", "backend: " + backend.Name + " (" + reason + ")");
         return backend;
+    }
+
+    static bool IsFramebufferRequested()
+    {
+        string? value = Environment.GetEnvironmentVariable("AWAUI_LINUX_BACKEND");
+        return string.Equals(value, "framebuffer", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "fbdev", StringComparison.OrdinalIgnoreCase);
     }
 }
