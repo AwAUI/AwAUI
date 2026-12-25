@@ -614,4 +614,25 @@ public class WindowBackdropAndChromeUiTests
             Application.ClearCurrent(app);
         }
     }
+
+    [Fact]
+    public void CurrentDebugTheme_reflects_root_data_aw_theme_override()
+    {
+        var platform = new HeadlessPlatform();
+        using var backend = new SoftwareRenderBackend();
+        using var win = platform.CreateWindow(new WindowOptions { Size = new Size(100, 80) });
+        using var host = new UIHost(win, backend, new TestTextEngine(), platform.Dispatcher);
+
+        Assert.Equal("light", host.CurrentDebugTheme);
+
+        // 模拟 ShadcnTheme.SetDark(Root, true) / FluentTheme.SetVariant(Root, Dark)
+        host.Root.RootElement.SetAttributeOverride("data-aw-theme", "dark");
+        Assert.Equal("dark", host.CurrentDebugTheme);
+
+        host.Root.RootElement.SetAttributeOverride("data-aw-theme", "light");
+        Assert.Equal("light", host.CurrentDebugTheme);
+
+        host.Root.RootElement.SetAttributeOverride("data-aw-theme", null);
+        Assert.Equal("light", host.CurrentDebugTheme);
+    }
 }

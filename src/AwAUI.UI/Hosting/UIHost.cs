@@ -789,7 +789,17 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         RunFrame();
     }
 
-    internal string CurrentDebugTheme => Pipeline.IsPrefersDark ? "dark" : "light";
+    internal string CurrentDebugTheme
+    {
+        get
+        {
+            // 优先反映应用在根元素上设置的显式主题（ShadcnTheme.SetDark / FluentTheme.SetVariant），再回落到系统深浅色偏好（#213）
+            string? rootTheme = Root.RootElement.GetAttributeOverride("data-aw-theme");
+            if (string.Equals(rootTheme, "dark", StringComparison.OrdinalIgnoreCase)) return "dark";
+            if (string.Equals(rootTheme, "light", StringComparison.OrdinalIgnoreCase)) return "light";
+            return Pipeline.IsPrefersDark ? "dark" : "light";
+        }
+    }
 
     internal void ResizeForDebug(Size size, double? scale)
     {

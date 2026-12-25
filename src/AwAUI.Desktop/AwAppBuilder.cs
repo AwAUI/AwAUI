@@ -240,6 +240,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
         // 先于窗口与渲染器创建判定：副实例只转发参数，不初始化任何 UI
         if (singleInstance is not null && !singleInstance.TryEnter(arguments))
         {
+            Console.Error.WriteLine($"[AwAUI] Single-instance lock held for '{singleInstance.EffectiveAppId}': forwarded startup arguments to the running instance and exiting.");
             singleInstance.Dispose();
             Dispose();
             return 0;
@@ -295,6 +296,9 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
     /// <summary>单实例会话的裁剪接缝（见 <see cref="_singleInstance"/>）。</summary>
     interface ISingleInstanceSession : IDisposable
     {
+        /// <summary>实际使用的单实例通道标识。</summary>
+        string EffectiveAppId { get; }
+
         /// <summary>成为主实例时返回 true；已有主实例时把参数转发给它并返回 false。</summary>
         bool TryEnter(string[] arguments);
 
@@ -314,9 +318,11 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
         DesktopAppActivationService? _activation;
         Func<Window?>? _mainWindow;
 
+        public string EffectiveAppId => appId ?? DesktopServices.AppId;
+
         public bool TryEnter(string[] arguments)
         {
-            _guard = SingleInstanceGuard.TryAcquire(appId ?? DesktopServices.AppId, arguments, Receive);
+            _guard = SingleInstanceGuard.TryAcquire(EffectiveAppId, arguments, Receive);
             return _guard.IsPrimaryInstance;
         }
 

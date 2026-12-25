@@ -22,6 +22,19 @@ Linux 全屏应用、专用会话与自动重启配置见 [Ubuntu kiosk 部署](
 - **解析顺序固定**：窗口级实现 → 平台后端 → 进程级桌面服务。macOS 的应用级菜单栏、移动端的通知这类「只在后端提供」的服务从窗口也能拿到。
 - **owner 自动绑定**：从窗口或组件取得的 `Files` / `Dialogs` 会把发起调用的窗口填入 `FilePickerOptions.Owner` / `MessageBoxOptions.Owner`（已显式指定时不覆盖）。
 - **扩展点**：`Platform.Get<T>()` 按同样的顺序解析任意可选服务或窗口特性（例如 `IAppearancePreference`、`IAppActivationService`），取代过去的 `GetService` / `GetFeature` 两条通道。
+  - 读取并订阅系统深浅色偏好：
+    ```csharp
+    if (Platform.Get<IAppearancePreference>() is { } appearance)
+    {
+        bool isDark = appearance.PrefersDark;
+        appearance.PrefersDarkChanged += dark => { /* 响应系统切换深浅色 */ };
+    }
+    ```
+  - 需要主动退出桌面应用（如托盘菜单的「退出」按钮）时，通过生命周期触发：
+    ```csharp
+    ((DesktopApplicationLifetime)Application.Current!.Lifetime!).Shutdown(0);
+    // 或允许窗口 Closing 事件取消：TryShutdown(0)
+    ```
 
 | 属性 | 类型 | 说明 |
 |---|---|---|

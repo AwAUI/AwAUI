@@ -145,7 +145,7 @@ protected override void Configure(AndroidAppBuilder builder) =>
 | 文字抗锯齿 | 灰度 | 在 `ConfigureMainWindow` 等处设置 `WindowOptions.TextAntialiasing = TextAntialiasingMode.Auto`。目前只在 Windows 上有效（Direct3D 11 与软件渲染）：系统启用了 ClearType 时使用 LCD 子像素抗锯齿；透明窗口、系统背景材质、半透明图层和合成斜体仍用灰度 |
 | 主题 | Fluent | `.UseShadcnTheme()` 换成 shadcn/ui；`AppTheme.Use(AppTheme.None)` 不要任何内置主题 |
 | 诊断 / DevTools | 只在 Debug 构建开启；Release 中整体裁剪 | `-p:AwAUIDiagnostics=true` 在 Release 中保留 |
-| 退出策略 | 最后一个窗口关闭时退出 | `UseShutdownMode(...)` |
+| 退出策略 | 最后一个窗口关闭时退出 | `UseShutdownMode(...)`；代码中主动退出调用 `((DesktopApplicationLifetime)Application.Current!.Lifetime!).Shutdown(0)`（或 `TryShutdown(0)`） |
 
 显式指定平台（`UsePlatform`，例如无头测试）时，默认渲染是软件渲染，因为自定义平台没有对应的 GPU 表面。
 
@@ -270,6 +270,8 @@ AwAppBuilder.Create()
 AwAppBuilder.Create().UseShadcnTheme().Run<MainPage>(args);
 ```
 
+切换 shadcn/ui 深色模式时，请调用 `ShadcnTheme.SetDark(Root, true)`（而不是只在根 `<div>` 上加 `.dark` 类）：`.dark` 类仅影响当前子树，不会传播到挂在 Portal 层的浮层组件（`Dialog`、`Select`、`DropdownMenu`）；`ShadcnTheme.SetDark` 会把 `data-aw-theme="dark"` 设置在 `Root.RootElement` 上，整窗与全部 Portal 同步生效。
+
 已有 `Application` 子类时，在 `Initialize` 里调用 `ShadcnTheme.Register()` 效果相同。其他自带外观的组件库在注册时调用 `AppTheme.Use("<名称>")` 达到同样效果。
 
 ## 8. 发布
@@ -307,7 +309,7 @@ Windows 用 `win-x64` / `win-arm64`，Linux 用 `linux-x64` / `linux-arm64`。
 | 旧写法 | 改为 |
 |---|---|
 | `UsePlatformDetect()` | 删除调用，平台检测是默认行为 |
-| `UseDefaultTextEngine()` | 删除调用；追加字体用 `ConfigureFonts(...)` |
+| `UseDefaultTextEngine()` | 删除调用；追加字体用 `UseFont(...)` / `UseEmbeddedFont(...)` / `ConfigureFonts(...)` |
 | `AwAppBuilder.Run(Node root)` | `Run<TRoot>(args)`，或 `Run(args, context => root)` |
 | `UIHost.Run(...)` | `AwAppBuilder.Create().Run<TRoot>(args)`（或其他平台的构建器）；不需要消息循环时用 `UIHost.CreateHost(...)` |
 | `Window.StorageProvider` / `Launcher` / `Notifications` / `MenuBar`、`UIRoot.StorageProvider` / `Launcher` | `Platform.Files` / `Platform.Launcher` / `Platform.Notifications` / `Platform.MenuBar`（见[平台服务参考](platform-services.md)） |
