@@ -73,17 +73,24 @@ internal static class TemplateProcessor
     /// </summary>
     internal const string VersionToken = "__AWAUI_VERSION__";
 
-    internal static (List<TemplateSymbol> Symbols, List<TemplateSourceModifier> Modifiers, string? Description) ReadMetadata(string configPath)
+    internal static (List<TemplateSymbol> Symbols, List<TemplateSourceModifier> Modifiers, string? Description, string TemplateType) ReadMetadata(string configPath)
     {
         var symbols = new List<TemplateSymbol>();
         var modifiers = new List<TemplateSourceModifier>();
         string? description = null;
+        string templateType = "project";
 
         using JsonDocument doc = JsonDocument.Parse(File.ReadAllBytes(configPath));
         JsonElement root = doc.RootElement;
 
         if (root.TryGetProperty("description", out JsonElement descEl) && descEl.ValueKind == JsonValueKind.String)
             description = descEl.GetString();
+
+        if (root.TryGetProperty("tags", out JsonElement tagsEl) && tagsEl.ValueKind == JsonValueKind.Object)
+        {
+            if (GetString(tagsEl, "type") is { Length: > 0 } parsedType)
+                templateType = parsedType;
+        }
 
         if (root.TryGetProperty("symbols", out JsonElement symbolsEl) && symbolsEl.ValueKind == JsonValueKind.Object)
         {
@@ -163,7 +170,7 @@ internal static class TemplateProcessor
             }
         }
 
-        return (symbols, modifiers, description);
+        return (symbols, modifiers, description, templateType);
     }
 
     internal static Dictionary<string, string> ResolveSymbols(

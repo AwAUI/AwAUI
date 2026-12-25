@@ -430,7 +430,7 @@ jobs:
           $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $outVsix))
           try {
             $entries = $zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') }
-            foreach ($req in @('AwAUI.VisualStudio.dll', 'icon.png', 'Grammars/awaui.tmLanguage.json', 'Grammars/awaui.tmLanguage.tmTheme', 'language-configuration.json', 'server/awaui-lsp.dll', 'server/awaui-preview.dll', 'server/AwAUI.HotReload.Agent.dll')) {
+            foreach ($req in @('AwAUI.VisualStudio.dll', 'icon.png', 'Grammars/awaui.tmLanguage.json', 'Grammars/awaui.tmLanguage.tmTheme', 'language-configuration.json', 'ItemTemplates/CSharp/AwAUI/AwAuiComponent.zip', 'ItemTemplates/CSharp/AwAUI/AwAuiPage.zip', 'ItemTemplates/CSharp/AwAUI/AwAuiCSharpComponent.zip', 'server/awaui-lsp.dll', 'server/awaui-preview.dll', 'server/AwAUI.HotReload.Agent.dll')) {
               if (-not ($entries -contains $req)) {
                 throw "Missing required entry '$req' inside $outVsix!"
               }

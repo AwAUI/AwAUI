@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<VSTemplate Version="3.0.0" xmlns="http://schemas.microsoft.com/developer/vstemplate/2005" Type="Item">
+  <TemplateData>
+    <DefaultName>NewComponent.awaui</DefaultName>
+    <Name>AwAUI Component</Name>
+    <Description>A reusable AwAUI single-file component (.awaui) with scoped CSS and typed props.</Description>
+    <ProjectType>CSharp</ProjectType>
+    <SortOrder>10</SortOrder>
+    <NumberOfParentCategoriesToRollUp>1</NumberOfParentCategoriesToRollUp>
+  </TemplateData>
+  <TemplateContent>
+    <ProjectItem SubType="Code" TargetFileName="$fileinputname$.awaui" ReplaceParameters="true">Component.awaui</ProjectItem>
+  </TemplateContent>
+</VSTemplate>

@@ -55,7 +55,8 @@ public sealed class ProjectTemplate
         IReadOnlyList<string> shortNames,
         string? description = null,
         IReadOnlyList<TemplateSymbol>? symbols = null,
-        IReadOnlyList<TemplateSourceModifier>? modifiers = null)
+        IReadOnlyList<TemplateSourceModifier>? modifiers = null,
+        string templateType = "project")
     {
         DirectoryPath = directoryPath;
         Identity = identity;
@@ -65,6 +66,7 @@ public sealed class ProjectTemplate
         Description = description;
         Symbols = symbols ?? Array.Empty<TemplateSymbol>();
         Modifiers = modifiers ?? Array.Empty<TemplateSourceModifier>();
+        TemplateType = string.IsNullOrWhiteSpace(templateType) ? "project" : templateType;
     }
 
     /// <summary>模板目录的绝对路径。</summary>
@@ -84,6 +86,12 @@ public sealed class ProjectTemplate
 
     /// <summary><c>shortName</c>，可多个。</summary>
     public IReadOnlyList<string> ShortNames { get; }
+
+    /// <summary>模板类型（<c>tags.type</c>，通常为 <c>project</c> 或 <c>item</c>）。</summary>
+    public string TemplateType { get; }
+
+    /// <summary>是否为项模板（<c>tags.type == "item"</c>）。</summary>
+    public bool IsItemTemplate => string.Equals(TemplateType, "item", StringComparison.OrdinalIgnoreCase);
 
     /// <summary><c>template.json</c> 中的参数、计算和生成符号。</summary>
     public IReadOnlyList<TemplateSymbol> Symbols { get; }
@@ -252,8 +260,8 @@ public static class TemplateCatalog
         if (shortNames.Count == 0)
             throw new TemplateException("模板配置的 shortName 为空: " + configPath);
 
-        var (symbols, modifiers, description) = TemplateProcessor.ReadMetadata(configPath);
-        return new ProjectTemplate(directory, identity, name, sourceName, shortNames, description, symbols, modifiers);
+        var (symbols, modifiers, description, templateType) = TemplateProcessor.ReadMetadata(configPath);
+        return new ProjectTemplate(directory, identity, name, sourceName, shortNames, description, symbols, modifiers, templateType);
     }
 
     static List<string> ParseShortNames(ShortNameSpec spec, string configPath) => spec switch

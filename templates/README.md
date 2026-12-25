@@ -19,6 +19,22 @@
 | `awaui-android-app` | `awaui-android` | Android 原生应用（`net10.0-android` / `net11.0-android` + `AwAUI.Android.App`：`AwAUIActivity`、OpenGL ES） |
 | `awaui-harmony-app` | `awaui-harmony` | HarmonyOS NEXT 原生应用（NativeAOT `.so` + `AwAUI.HarmonyOS.App`：`OhosAppBuilder` + ArkTS `XComponent` 宿主壳，经 `OhosHostCallbacks` 提供消息框、剪贴板、分享等宿主服务） |
 
+### 项模板（Item Templates / IDE 添加新项）
+
+安装 `AwAUI.Templates` 后，除 `dotnet new` 命令行外，Visual Studio / JetBrains Rider 的“添加新项”也会自动识别以下项模板（Visual Studio 插件 VSIX 亦内置对应 `.vstemplate`）：
+
+| shortName | 别名 | 说明 |
+|---|---|---|
+| `awaui-component` | `awaui-control` | `.awaui` 自定义组件 / 控件（含 `<style>` 作用域样式与强类型属性） |
+| `awaui-page` | — | `.awaui` 页面模板（含 `[State]` 响应式状态、布局骨架与作用域样式） |
+| `awaui-cscomponent` | `awaui-cs-component` | 纯 C# `Component` 组件（继承 `Component`、重写 `Build()`，并内置 `[AwAuiPreview]` 支持 IDE 实时预览） |
+
+```bash
+dotnet new awaui-component -n StatusBadge
+dotnet new awaui-page -n SettingsPage
+dotnet new awaui-cscomponent -n MetricCard --namespace MyApp.Components
+```
+
 ## DevTools 只进 Debug 构建
 
 `awaui-app`、`awaui-browser-app`、`awaui-ios-app`、`awaui-android-app`、`awaui-harmony-app` 用 `--devtools`（`awaui new`）或 `--IncludeDevTools true`（`dotnet new`）加入 DevTools，`awaui-shadcn` 与 `awaui-cross` 默认加入（`--no-devtools` 或 `--IncludeDevTools false` 去掉）。生成的项目只在 Debug 引用 `AwAUI.DevTools`，入口用 `#if DEBUG` 包住 `UseDevToolsPanel()`，Release 构建与 `dotnet publish` 输出里没有 DevTools 程序集：

@@ -80,6 +80,66 @@ public class TemplateConfigTests
         Assert.Contains("awaui-android", shortNames);
         Assert.Contains("awaui-harmony-app", shortNames);
         Assert.Contains("awaui-harmony", shortNames);
+        Assert.Contains("awaui-component", shortNames);
+        Assert.Contains("awaui-control", shortNames);
+        Assert.Contains("awaui-page", shortNames);
+        Assert.Contains("awaui-cscomponent", shortNames);
+        Assert.Contains("awaui-cs-component", shortNames);
+    }
+
+    public static IEnumerable<object[]> ItemTemplates => new[]
+    {
+        new object[] { "awaui-component", "NewComponent", "awaui-component", "StatusBadge", "StatusBadge.awaui" },
+        new object[] { "awaui-page", "NewPage", "awaui-page", "SettingsPage", "SettingsPage.awaui" },
+        new object[] { "awaui-cscomponent", "NewComponent", "awaui-cscomponent", "MetricCard", "MetricCard.cs" },
+    };
+
+    [Theory]
+    [MemberData(nameof(ItemTemplates))]
+    public void Item_template_config_and_generation_work(
+        string directoryName,
+        string sourceName,
+        string shortName,
+        string itemName,
+        string expectedFileName)
+    {
+        string path = Path.Combine(TestRepository.TemplatesRoot, directoryName, ".template.config", "template.json");
+        Assert.True(File.Exists(path), "missing " + path);
+
+        using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
+        JsonElement root = document.RootElement;
+        Assert.Equal("item", root.GetProperty("tags").GetProperty("type").GetString());
+        Assert.False(root.GetProperty("preferNameDirectory").GetBoolean());
+        Assert.Equal(sourceName, root.GetProperty("sourceName").GetString());
+
+        IReadOnlyList<ProjectTemplate> templates = TemplateCatalog.Load(TestRepository.TemplatesRoot);
+        ProjectTemplate? template = TemplateCatalog.Find(templates, shortName);
+        Assert.NotNull(template);
+        Assert.True(template!.IsItemTemplate);
+
+        using var temp = new TempDirectory();
+        var cmd = new NewProjectCommand();
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        int exit = cmd.Execute(
+            new NewProjectOptions(
+                itemName,
+                temp.Path,
+                shortName,
+                TestRepository.TemplatesRoot,
+                force: false,
+                parameters: new Dictionary<string, string> { ["namespace"] = "Contoso.Components" }),
+            stdout,
+            stderr);
+
+        Assert.True(exit == 0, stderr.ToString());
+        string generatedPath = Path.Combine(temp.Path, expectedFileName);
+        Assert.True(File.Exists(generatedPath), "missing generated item: " + generatedPath);
+
+        string content = File.ReadAllText(generatedPath);
+        Assert.Contains(itemName, content);
+        Assert.Contains("Contoso.Components", content);
+        Assert.DoesNotContain("__AWAUI_NAMESPACE__", content);
     }
 
     static List<string> ReadShortNames(JsonElement root)

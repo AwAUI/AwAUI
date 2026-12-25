@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<VSTemplate Version="3.0.0" xmlns="http://schemas.microsoft.com/developer/vstemplate/2005" Type="Item">
+  <TemplateData>
+    <DefaultName>NewPage.awaui</DefaultName>
+    <Name>AwAUI Page</Name>
+    <Description>An AwAUI page (.awaui) with reactive [State], header layout, and scoped CSS.</Description>
+    <ProjectType>CSharp</ProjectType>
+    <SortOrder>20</SortOrder>
+    <NumberOfParentCategoriesToRollUp>1</NumberOfParentCategoriesToRollUp>
+  </TemplateData>
+  <TemplateContent>
+    <ProjectItem SubType="Code" TargetFileName="$fileinputname$.awaui" ReplaceParameters="true">Page.awaui</ProjectItem>
+  </TemplateContent>
+</VSTemplate>

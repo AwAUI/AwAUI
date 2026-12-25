@@ -103,6 +103,12 @@ public class PackagingTests
         Assert.Contains("content/awaui-csharp/MainView.cs", entries);
         Assert.Contains("content/awaui-lib/.template.config/template.json", entries);
         Assert.Contains("content/awaui-lib/StatCard.awaui", entries);
+        Assert.Contains("content/awaui-component/.template.config/template.json", entries);
+        Assert.Contains("content/awaui-component/NewComponent.awaui", entries);
+        Assert.Contains("content/awaui-page/.template.config/template.json", entries);
+        Assert.Contains("content/awaui-page/NewPage.awaui", entries);
+        Assert.Contains("content/awaui-cscomponent/.template.config/template.json", entries);
+        Assert.Contains("content/awaui-cscomponent/NewComponent.cs", entries);
     }
 
     [Fact]

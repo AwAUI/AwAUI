@@ -1,0 +1,80 @@
+@namespace $rootnamespace$
+
+<div class="page-root">
+    <div class="page-card">
+        <text class="page-title">$safeitemname$</text>
+        <text class="page-description">Edit $safeitemname$.awaui to build your page UI with live preview.</text>
+        <div class="page-actions">
+            <Button Class="primary-btn" @onclick="Increment">Clicked @Count times</Button>
+            <Button Class="secondary-btn" @onclick="Reset">Reset</Button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [State] int _count;
+
+    void Increment() => Count++;
+    void Reset() => Count = 0;
+}
+
+<style>
+    .page-root {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        height: 100%;
+        padding: 32px;
+        background-color: var(--aw-bg, #f8fafc);
+        color: var(--aw-text, #0f172a);
+    }
+
+    .page-card {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        width: 100%;
+        max-width: 560px;
+        padding: 28px;
+        border-radius: 16px;
+        border: 1px solid var(--aw-border, #e2e8f0);
+        background-color: var(--aw-surface, #ffffff);
+    }
+
+    .page-title {
+        font-size: 24px;
+        font-weight: 700;
+    }
+
+    .page-description {
+        font-size: 14px;
+        color: var(--aw-text-muted, #64748b);
+    }
+
+    .page-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+
+    .primary-btn {
+        height: 36px;
+        padding: 0 16px;
+        border-radius: 8px;
+        font-size: 14px;
+        font-weight: 600;
+        color: #ffffff;
+        background-color: #2563eb;
+        cursor: pointer;
+    }
+
+    .secondary-btn {
+        height: 36px;
+        padding: 0 14px;
+        border-radius: 8px;
+        font-size: 14px;
+        border: 1px solid var(--aw-border, #cbd5e1);
+        cursor: pointer;
+    }
+</style>

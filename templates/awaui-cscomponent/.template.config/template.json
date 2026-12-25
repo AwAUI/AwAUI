@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "AwAUI",
+  "classifications": [ "AwAUI", "UI", "Component", "Code" ],
+  "identity": "AwAUI.Templates.Item.CSharpComponent",
+  "name": "AwAUI C# Component",
+  "description": "A pure C# AwAUI Component class with [AwAuiPreview] live preview support and Build() override.",
+  "shortName": [ "awaui-cscomponent", "awaui-cs-component" ],
+  "sourceName": "NewComponent",
+  "defaultName": "NewComponent",
+  "preferNameDirectory": false,
+  "tags": {
+    "language": "C#",
+    "type": "item"
+  },
+  "symbols": {
+    "namespace": {
+      "type": "parameter",
+      "datatype": "string",
+      "defaultValue": "MyApp",
+      "replaces": "MyApp",
+      "description": "Namespace for the generated C# component (automatically provided by IDE Add New Item)."
+    }
+  }
+}

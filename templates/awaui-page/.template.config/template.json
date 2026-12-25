@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "AwAUI",
+  "classifications": [ "AwAUI", "UI", "Page" ],
+  "identity": "AwAUI.Templates.Item.Page",
+  "name": "AwAUI Page",
+  "description": "An AwAUI page (.awaui) with reactive [State], header layout, and scoped CSS.",
+  "shortName": "awaui-page",
+  "sourceName": "NewPage",
+  "defaultName": "NewPage",
+  "preferNameDirectory": false,
+  "tags": {
+    "language": "C#",
+    "type": "item"
+  },
+  "symbols": {
+    "namespace": {
+      "type": "parameter",
+      "datatype": "string",
+      "defaultValue": "",
+      "replaces": "__AWAUI_NAMESPACE__",
+      "description": "Optional explicit C# namespace (@namespace). Leave empty to infer automatically from project folder."
+    },
+    "HasNamespace": {
+      "type": "computed",
+      "value": "(namespace != '')"
+    }
+  },
+  "specialCustomOperations": {
+    "**/*.awaui": {
+      "operations": [
+        {
+          "type": "conditional",
+          "configuration": {
+            "if": [ "//#if" ],
+            "elseif": [ "//#elseif" ],
+            "else": [ "//#else" ],
+            "endif": [ "//#endif" ],
+            "evaluator": "C++",
+            "wholeLine": true,
+            "trim": true
+          }
+        }
+      ]
+    }
+  }
+}

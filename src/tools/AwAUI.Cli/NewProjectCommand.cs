@@ -99,8 +99,10 @@ public sealed class NewProjectCommand
             return CliApplication.ExitFailure;
         }
 
-        string destination = Path.GetFullPath(Path.Combine(options.OutputDirectory, options.Name));
-        if (Directory.Exists(destination) && HasEntries(destination) && !options.Force)
+        string destination = template.IsItemTemplate
+            ? Path.GetFullPath(options.OutputDirectory)
+            : Path.GetFullPath(Path.Combine(options.OutputDirectory, options.Name));
+        if (!template.IsItemTemplate && Directory.Exists(destination) && HasEntries(destination) && !options.Force)
         {
             error.WriteLine("awaui: 目标目录非空 '" + destination + "'；使用 --force 覆盖同名文件。");
             return CliApplication.ExitFailure;
@@ -116,7 +118,7 @@ public sealed class NewProjectCommand
             return CliApplication.ExitFailure;
         }
 
-        output.WriteLine("已创建项目: " + destination);
+        output.WriteLine((template.IsItemTemplate ? "已创建项: " : "已创建项目: ") + destination);
         return CliApplication.ExitSuccess;
     }
 
@@ -143,6 +145,21 @@ public sealed class NewProjectCommand
         output.WriteLine("可用 AwAUI 模板:");
         foreach (ProjectTemplate t in templates)
         {
+            if (t.IsItemTemplate) continue;
+            string aliases = string.Join(", ", t.ShortNames);
+            output.WriteLine($"  {aliases,-26} {t.Name}" + (string.IsNullOrWhiteSpace(t.Description) ? "" : " — " + t.Description));
+        }
+
+        bool hasItemTemplates = false;
+        foreach (ProjectTemplate t in templates)
+        {
+            if (!t.IsItemTemplate) continue;
+            if (!hasItemTemplates)
+            {
+                output.WriteLine();
+                output.WriteLine("可用 AwAUI 项模板（添加新项）:");
+                hasItemTemplates = true;
+            }
             string aliases = string.Join(", ", t.ShortNames);
             output.WriteLine($"  {aliases,-26} {t.Name}" + (string.IsNullOrWhiteSpace(t.Description) ? "" : " — " + t.Description));
         }

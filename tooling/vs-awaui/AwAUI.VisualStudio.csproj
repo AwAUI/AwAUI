@@ -26,6 +26,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Item template source files contain Visual Studio $rootnamespace$/$safeitemname$ tokens and must not be compiled directly. -->
+    <Compile Remove="ItemTemplates\**\*.cs" />
+    <None Include="ItemTemplates\**\*" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.12.40392" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.VisualStudio.LanguageServer.Client" Version="17.12.48" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="17.14.2142" PrivateAssets="all" />
@@ -84,6 +90,36 @@
       <ResourceName>Menus.ctmenu</ResourceName>
     </VSCTCompile>
   </ItemGroup>
+
+  <!-- Package Visual Studio "Add New Item" templates (.vstemplate) into VSIX under ItemTemplates/CSharp/AwAUI/*.zip -->
+  <PropertyGroup>
+    <_AwAuiItemTemplateOutDir>$(IntermediateOutputPath)ItemTemplates\CSharp\AwAUI</_AwAuiItemTemplateOutDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="$(_AwAuiItemTemplateOutDir)\AwAuiComponent.zip">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <IncludeInVSIX>true</IncludeInVSIX>
+      <VSIXSubPath>ItemTemplates\CSharp\AwAUI</VSIXSubPath>
+    </Content>
+    <Content Include="$(_AwAuiItemTemplateOutDir)\AwAuiPage.zip">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <IncludeInVSIX>true</IncludeInVSIX>
+      <VSIXSubPath>ItemTemplates\CSharp\AwAUI</VSIXSubPath>
+    </Content>
+    <Content Include="$(_AwAuiItemTemplateOutDir)\AwAuiCSharpComponent.zip">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <IncludeInVSIX>true</IncludeInVSIX>
+      <VSIXSubPath>ItemTemplates\CSharp\AwAUI</VSIXSubPath>
+    </Content>
+  </ItemGroup>
+
+  <Target Name="PackageAwAuiItemTemplates" BeforeTargets="AssignTargetPaths;GetVsixSourceItems;CopyFilesToOutputDirectory">
+    <MakeDir Directories="$(_AwAuiItemTemplateOutDir)" />
+    <ZipDirectory SourceDirectory="ItemTemplates\CSharp\AwAUI\AwAuiComponent" DestinationFile="$(_AwAuiItemTemplateOutDir)\AwAuiComponent.zip" Overwrite="true" />
+    <ZipDirectory SourceDirectory="ItemTemplates\CSharp\AwAUI\AwAuiPage" DestinationFile="$(_AwAuiItemTemplateOutDir)\AwAuiPage.zip" Overwrite="true" />
+    <ZipDirectory SourceDirectory="ItemTemplates\CSharp\AwAUI\AwAuiCSharpComponent" DestinationFile="$(_AwAuiItemTemplateOutDir)\AwAuiCSharpComponent.zip" Overwrite="true" />
+  </Target>
 
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
   <Import Project="$(VSToolsPath)\VSSDK\Microsoft.VsSDK.targets" Condition="Exists('$(VSToolsPath)\VSSDK\Microsoft.VsSDK.targets')" />

@@ -1,0 +1,38 @@
+@namespace $rootnamespace$
+
+<div class="component-root @Class">
+    <text class="component-title">@Title</text>
+    @if (!string.IsNullOrEmpty(Subtitle))
+    {
+        <text class="component-subtitle">@Subtitle</text>
+    }
+</div>
+
+@code {
+    public string Title { get; set; } = "$safeitemname$";
+    public string? Subtitle { get; set; }
+    public string? Class { get; set; }
+}
+
+<style>
+    .component-root {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 16px 20px;
+        border-radius: 12px;
+        border: 1px solid var(--aw-border, #e2e8f0);
+        background-color: var(--aw-surface, #ffffff);
+        color: var(--aw-text, #0f172a);
+    }
+
+    .component-title {
+        font-size: 16px;
+        font-weight: 600;
+    }
+
+    .component-subtitle {
+        font-size: 13px;
+        color: var(--aw-text-muted, #64748b);
+    }
+</style>
