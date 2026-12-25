@@ -16,8 +16,8 @@ namespace AwAUI.Win32;
 /// <c>WM_IME_COMPOSITION</c> / <c>WM_IME_ENDCOMPOSITION</c> 不交给 DefWindowProc；组合字符串（GCS_COMPSTR、GCS_CURSORPOS、
 /// GCS_COMPATTR 的转换文节）→ <see cref="ITextInputClient.SetComposition"/>，结果字符串（GCS_RESULTSTR）→ <see cref="ITextInputClient.Commit"/>。
 /// 候选窗仍由输入法显示。</item>
-/// <item>结果串只在 GCS_RESULTSTR 提交一次；IMM32 随后重复投递的 WM_CHAR 与组合期间的 WM_CHAR 由窗口抑制（见
-/// <see cref="Win32Window.IgnoreNextChar"/>）。<c>WM_IME_ENDCOMPOSITION</c> 没有结果串时把当前组合提交为文本。</item>
+/// <item>结果串只在 GCS_RESULTSTR 提交一次；IMM32 随后重复投递的同名 WM_CHAR 与组合期间的 WM_CHAR 由窗口抑制（见
+/// <see cref="Win32Window.IgnoreImeResultChars"/>）。<c>WM_IME_ENDCOMPOSITION</c> 没有结果串时把当前组合提交为文本。</item>
 /// <item>候选窗位置：<see cref="NotifyStateChanged"/> 以客户端的插入点矩形调用 <c>ImmSetCompositionWindow(CFS_POINT)</c> 与
 /// <c>ImmSetCandidateWindow(CFS_EXCLUDE)</c>（设备像素）。</item>
 /// <item><see cref="ResetComposition"/>：<c>ImmNotifyIME(NI_COMPOSITIONSTR, CPS_CANCEL)</c>。</item>
@@ -262,8 +262,9 @@ public sealed unsafe class Win32TextInput : TextInputMethod
             if ((flags & GCS_RESULTSTR) != 0)
             {
                 result = ReadString(himc, GCS_RESULTSTR, Clipboard.MaxTextLength);
-                // 在回调之前置位：客户端重入消息循环时，IMM32 重复投递的 WM_CHAR 同样会被抑制
-                _window.IgnoreNextChar();
+                // 在回调之前登记结果串：客户端重入消息循环时，IMM32 重复投递的同名 WM_CHAR 同样会被抑制，
+                // 而触发提交的普通按键（如韩文组合后紧跟的数字/标点）不会被误吞（#246）
+                _window.IgnoreImeResultChars(result);
             }
             if ((flags & GCS_COMPSTR) != 0)
             {

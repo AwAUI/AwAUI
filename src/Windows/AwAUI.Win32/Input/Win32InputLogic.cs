@@ -168,6 +168,59 @@ internal static class ImeComposition
     public static int CharCount(int bytes) => bytes <= 0 ? 0 : Math.Min(bytes / 2, MaxLength);
 }
 
+/// <summary>
+/// 抑制 IMM32 在 <c>WM_IME_COMPOSITION</c>（<c>GCS_RESULTSTR</c>）之后重复投递的 <c>WM_CHAR</c>：
+/// 仅匹配与刚刚提交的结果串逐码元一致的字符，不误伤触发提交的普通按键字符（例如韩文输入法在组合 <c>한</c> 时按下 <c>1</c>、
+/// <c>`</c> 或 <c>"</c>，系统先提交 <c>한</c>，随后在 <c>WM_KEYUP</c> 前投递该 ASCII 字符的 <c>WM_CHAR</c>）。
+/// </summary>
+internal struct ImeCharFilter
+{
+    string? _expected;
+    int _index;
+
+    /// <summary>记录刚刚由 <c>GCS_RESULTSTR</c> 提交的结果串；空串清空等待状态。</summary>
+    public void ExpectResult(string? result)
+    {
+        if (string.IsNullOrEmpty(result))
+        {
+            _expected = null;
+            _index = 0;
+            return;
+        }
+        _expected = result;
+        _index = 0;
+    }
+
+    /// <summary>
+    /// 判断随后的 <c>WM_CHAR</c> 码元是否属于结果串的重复投递。
+    /// 命中当前预期码元时前进一位并返回 true；否则立即清空等待状态并返回 false，让真实字符正常进入文本流。
+    /// </summary>
+    public bool ShouldIgnore(char codeUnit)
+    {
+        if (_expected is null) return false;
+        if (_index < _expected.Length && _expected[_index] == codeUnit)
+        {
+            _index++;
+            if (_index >= _expected.Length)
+            {
+                _expected = null;
+                _index = 0;
+            }
+            return true;
+        }
+        _expected = null;
+        _index = 0;
+        return false;
+    }
+
+    /// <summary>按键起落、失焦或切换输入语言时清除等待状态。</summary>
+    public void Reset()
+    {
+        _expected = null;
+        _index = 0;
+    }
+}
+
 /// <summary>CF_UNICODETEXT 的转换。</summary>
 internal static class Win32ClipboardText
 {

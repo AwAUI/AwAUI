@@ -126,4 +126,40 @@ public class Win32InputTests
         Assert.Equal("a\r\nb\r\nc", Win32ClipboardText.ToCrLf("a\nb\r\nc"));
         Assert.Equal("x", Win32ClipboardText.ToCrLf("x"));
     }
+
+    [Fact]
+    public void Ime_char_filter_suppresses_duplicates_without_dropping_following_ascii()
+    {
+        var filter = new ImeCharFilter();
+
+        // 韩文输入法在组合 "한" 时按下 '1' / '`' / '"'：先提交 "한"，紧接着投递 ASCII WM_CHAR（#246）
+        filter.ExpectResult("한");
+        Assert.False(filter.ShouldIgnore('1'));
+        Assert.False(filter.ShouldIgnore('한')); // 不匹配时已清空等待状态
+
+        filter.ExpectResult("글");
+        Assert.False(filter.ShouldIgnore('`'));
+
+        filter.ExpectResult("글");
+        Assert.False(filter.ShouldIgnore('"'));
+
+        // 若 IMM32 重复投递结果串本身（含多字符与代理对），按码元顺序精准抑制
+        filter.ExpectResult("你好");
+        Assert.True(filter.ShouldIgnore('你'));
+        Assert.True(filter.ShouldIgnore('好'));
+        Assert.False(filter.ShouldIgnore('!'));
+
+        const string emoji = "😀";
+        filter.ExpectResult(emoji);
+        Assert.True(filter.ShouldIgnore(emoji[0]));
+        Assert.True(filter.ShouldIgnore(emoji[1]));
+        Assert.False(filter.ShouldIgnore('x'));
+
+        // 空串与 Reset 不误伤后续输入
+        filter.ExpectResult("");
+        Assert.False(filter.ShouldIgnore('a'));
+        filter.ExpectResult("한");
+        filter.Reset();
+        Assert.False(filter.ShouldIgnore('한'));
+    }
 }

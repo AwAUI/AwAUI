@@ -112,8 +112,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     long _lastNonMousePointerTicks;
     static readonly long SyntheticMouseSuppressWindowTicks = System.Diagnostics.Stopwatch.Frequency / 2;
     Utf16Assembler _chars;
-    /// <summary>刚由输入法提交结果串：随后投递的 WM_CHAR 是同一结果，丢弃（下一次 WM_KEYUP 清除）。</summary>
-    bool _ignoreWmChar;
+    /// <summary>刚由输入法提交结果串：仅抑制随后重复投递的同一结果串 WM_CHAR，不误伤触发提交的 ASCII 字符（#246）。</summary>
+    ImeCharFilter _imeCharFilter;
     Win32TextInput? _textInput;
     IntPtr _cursor;
     Win32AccessibilityBridge? _accessibility;
@@ -2343,7 +2343,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             case WM_KEYUP:
             case WM_SYSKEYDOWN:
             case WM_SYSKEYUP:
-                if (msg == WM_KEYUP) _ignoreWmChar = false; // 上一次输入法提交之后的那一个 WM_CHAR 已经过去
+                if (msg == WM_KEYDOWN || msg == WM_KEYUP) _imeCharFilter.Reset();
                 OnKey(msg, wParam, lParam);
                 // WM_SYS* 交给系统处理 Alt+F4、Alt+空格 等
                 if (msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) break;
@@ -2351,7 +2351,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
             case WM_CHAR:
                 // 组合中的 WM_CHAR（拼音等）与结果串的重复投递不交给客户端
-                if (!ShouldIgnoreChar()) OnChar(wParam, lParam);
+                if (!ShouldIgnoreChar((char)((long)wParam & 0xFFFF))) OnChar(wParam, lParam);
                 return IntPtr.Zero;
 
             case WM_IME_CHAR:
@@ -2383,7 +2383,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
             case WM_KILLFOCUS:
                 _chars.Reset();
-                _ignoreWmChar = false;
+                _imeCharFilter.Reset();
                 _directManipulation?.OnFocusLost();
                 Events?.OnFocusChanged(false);
                 _accessibility?.OnWindowFocusChanged(false);
@@ -2952,17 +2952,18 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         logical ??= KeyValues.FromPhysicalKey(physical, mods);
     }
 
-    /// <summary>输入法刚提交了结果串：抑制随后由 IMM32 重复投递的 WM_CHAR（下一次 WM_KEYUP 清除）。</summary>
-    internal void IgnoreNextChar() => _ignoreWmChar = true;
+    /// <summary>输入法刚提交了结果串：仅抑制随后由 IMM32 重复投递的同一结果串 WM_CHAR。</summary>
+    internal void IgnoreImeResultChars(string? result) => _imeCharFilter.ExpectResult(result);
 
     /// <summary>组合期间的 WM_CHAR（组合中的拼音、结果串的重复投递）不交给客户端。</summary>
-    bool ShouldIgnoreChar() => _ignoreWmChar || _textInput?.Client?.Composition is not null;
+    bool ShouldIgnoreChar(char codeUnit) =>
+        _textInput?.Client?.Composition is not null || _imeCharFilter.ShouldIgnore(codeUnit);
 
     /// <summary>切换输入语言后丢弃陈旧的输入状态：半个代理对、待丢弃的 WM_CHAR，以及旧布局残留的死键。</summary>
     void ResetInputState()
     {
         _chars.Reset();
-        _ignoreWmChar = false;
+        _imeCharFilter.Reset();
         FlushDeadKey();
     }
 
