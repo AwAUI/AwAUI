@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+## [0.3.24] - 2026-12-26
+
+`0.3` 系列的第 24 个补丁版，完成 WebView 自定义协议第二阶段（多值头、请求正文与有限长度流式响应），新增纯 C# `[AwAuiPreview]` 跨 IDE 实时预览、`dotnet new` / Visual Studio 添加新项模板，以及可选 UI 线程 `SynchronizationContext`、`[AlwaysRebuild]`/`[PropIgnore]` 等一批生产 DX 特性；同时修复 `DrawingSurface` 越界绘制局部重绘拖影、Android 无障碍视口外零尺寸节点、`overflow: hidden` 焦点误滚动及 iOS 文本输入同步与长按误触发问题。
+
+### 新特性
+
+- **WebView 自定义协议多值头、请求正文与有限长度流式响应（#251 第二阶段）**：`WebResourceRequest` 新增 `GetHeaderValues(string)`（大小写不敏感且保留同名多值顺序）、`Content`（`Stream?`）与 `ContentLength`（`long?`）；`WebResourceResponse` 新增 `AppendHeader(string, string)`、`ContentLength` 与 `FromStream(Stream, long, ...)`，并新增 `WebViewCapabilities.CustomSchemeRequestBody` 与 `CustomSchemeStreamingResponse` 能力位。覆盖 Win32（WebView2 `get_Content` 与托管 COM `IStream` 按需流式读取）、macOS / iOS（`HTTPBody`/`HTTPBodyStream` 与背压分块转发）、Linux（WebKitGTK `GInputStream` 与动态符号检测）、Android / HarmonyOS / Headless，并完善请求取消与迟到响应自动单次释放。
+- **纯 C# `[AwAuiPreview]` 跨 IDE 实时预览（#202）**：在 `AwAUI.LanguageServer`、VS Code、Visual Studio 与 JetBrains Rider 中全面支持纯 `.cs` 文件里标注 `[AwAuiPreview]` 的组件与静态工厂方法实时可视化预览与热更新。
+- **`dotnet new` 与 Visual Studio「添加新项」模板（#201）**：新增 `awaui-component`、`awaui-page`、`awaui-cscomponent` 三类项模板，同时集成到 `AwAUI.Templates`（`dotnet new` / `awaui new`）与 Visual Studio 扩展「添加新项」对话框。
+- **可选 UI 线程 `SynchronizationContext`（#237）**：在 `AwAUI.Foundation` 新增 `DispatcherSynchronizationContext`，并在 `UIHost` 与 `AppBuilder` 提供按需启用开关，使事件处理器与 MVVM 中的 `async`/`await` 可安全恢复到 UI 线程执行，默认行为保持不变。
+- **`AwAUI.Generators` 的 `[AlwaysRebuild]` 与 `[PropIgnore]` 特性（#237）**：支持在组件类或属性/字段上标注 `[AlwaysRebuild]` 与 `[PropIgnore]`，由源码生成器与 `.awaui` 编译器生成对应的 `PropsEqual` 逻辑，避免可变 ViewModel 属性被引用相等比较跳过重建。
+- **内容哈希 `ImageSource.FromBytes(ReadOnlySpan<byte>)` 与 `HeadlessWindow` Classic 滚动条预设（#237）**：新增自动按内容哈希生成缓存键的 `ImageSource.FromBytes(ReadOnlySpan<byte>)` 重载，以及 `HeadlessWindowOptions` 的 Windows Classic（8px 滚动条槽）预设，便于在无头测试中捕获桌面布局回归。
+
+### 修复与改进
+
+- **修复 `DrawingSurface(ClipToBounds = false)` 越界绘制在 `PartialRaster` 下的残影并修正 CSS `box-shadow` 脏区外扩（#254）**：将 `RenderPipeline.OwnInk` 与 `InlineDecorations` 中外阴影的模糊外扩半径对齐 `ShadowRasterizer` 的 `ceil(1.5 * blur) + 1`；新增 `DrawingSurface.PaintOverflow`（`Thickness`）显式溢出边距声明，以及零分配 `DrawingContext.BeginBoundsCapture()`/`EndBoundsCapture()` 自动包围盒捕获，使未裁剪自绘表面的越界投影与绘制内容在局部重绘移动或隐藏时不再残留拖影，且不影响 `ClipToBounds = true` 的缓存路径。
+- **修复 Android 及跨平台无障碍树中视口外/折叠节点保持可聚焦与可点击（#204）**：`AccessibilityTree.Visibility` 在单次遍历中同时计算裁剪后 `VisibleBounds` 与可达性 `IsOffscreen`（未布局新元素按离屏处理）；`AccessibilityTree.Build` 剥离不可达/离屏节点的交互动作，同时为可滚动溢出容器暴露 `ScrollForward` / `ScrollBackward` 动作；Android / iOS / HarmonyOS / Win32 / Linux 无障碍桥接据此对折叠/零尺寸及视口外节点报告 `VisibleToUser = false`、`Focusable = false`、`Clickable = false`（消除 Android `[0,0][0,0]` 可聚焦/可点击项）并保留 `ActionShowOnScreen`。
+- **修复 `FocusManager.RevealFocused` 误滚动 `overflow: hidden` 容器（#237）**：焦点自动揭示（`ScrollManager.ProcessReveals`）改为仅滚动具备 `UserScrollX` / `UserScrollY` 的轴，聚焦 `overflow: hidden` 表格单元格内按钮不再触发意外横向偏移；显式调用 `ScrollController.ScrollIntoView` / `ScrollTo` 仍保留 CSS 可编程滚动语义。
+- **改进 iOS / Mobile 文本输入同步、IME 退格、单行回车提交与长按命中过滤**：存在活动 IME 组合时退格直接缩短预编辑文本而不强行提交；单行输入框软键盘回车/搜索/发送先提交活动组合再派发 `Enter` 触发 `OnSubmit`；修正 `positionFromPosition:offset:` 的 UTF-16 码元逆运算，按状态指纹去重 `UITextInputDelegate` 通知，并过滤远离当前聚焦输入框的长按选词误触发。
+
 ## [0.3.23] - 2026-12-25
 
 `0.3` 系列的第 23 个补丁版，新增跨平台开机自启服务、`Window.Icon`、启动期字体注册、图表自定义格式化与点击事件、WebView 自定义协议请求头和 100 个常用 Lucide 图标，修复韩文输入法吞字符、混合 BiDi 光标死循环与 Windows 裸 Emoji 单色回退问题，并带来一批 GPU、软件光栅与局部呈现性能优化。
