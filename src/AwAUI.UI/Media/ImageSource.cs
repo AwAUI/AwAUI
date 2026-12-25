@@ -1,5 +1,7 @@
 using System;
+using System.Buffers.Binary;
 using System.IO;
+using System.Security.Cryptography;
 using AwAUI.Graphics;
 using AwAUI.Imaging;
 using AwAUI.Svg;
@@ -56,6 +58,17 @@ public abstract class ImageSource : IEquatable<ImageSource>
     /// <summary>编码的图片数据（PNG、JPEG、GIF、WebP、BMP、ICO 或 SVG 文本）。<paramref name="key"/> 为 null 时以数组对象本身为键；数组之后不得修改。</summary>
     public static ImageSource FromBytes(byte[] data, string? key = null) =>
         new BytesImageSource(data ?? throw new ArgumentNullException(nameof(data)), key);
+
+    /// <summary>
+    /// 编码的图片数据（PNG、JPEG、GIF、WebP、BMP、ICO 或 SVG 文本）。
+    /// 立即拷贝字节并以内容的 SHA-256 哈希派生稳定缓存键：相同内容共享一份解码缓存，不同内容自动区分缓存项（避免手动传固定 key 导致的陈旧图问题），
+    /// 且调用方随后可安全复用或修改原缓冲区。
+    /// </summary>
+    public static ImageSource FromBytes(ReadOnlySpan<byte> data)
+    {
+        var copy = data.ToArray();
+        return new BytesImageSource(copy, ContentHashKey.Compute(copy));
+    }
 
     /// <summary>
     /// 从流读取编码数据：第一次加载时（可能在解码线程上）读完并释放流。不超过 <see cref="MaxRetainedStreamBytes"/> 的数据由来源保留，
@@ -123,15 +136,15 @@ public abstract class ImageSource : IEquatable<ImageSource>
     sealed class BytesImageSource : ImageSource
     {
         readonly byte[] _data;
-        readonly string? _key;
+        readonly object? _key;
 
-        public BytesImageSource(byte[] data, string? key)
+        public BytesImageSource(byte[] data, object? key)
         {
             _data = data;
             _key = key;
         }
 
-        public override object Key => (object?)_key ?? _data;
+        public override object Key => _key ?? _data;
 
         public override bool PreferAsync => _data.Length >= ImageLoadContext.AsyncThresholdBytes;
 
@@ -141,7 +154,58 @@ public abstract class ImageSource : IEquatable<ImageSource>
             return ImageContent.Decode(_data, context);
         }
 
-        public override string ToString() => _key ?? ("bytes[" + _data.Length + "]");
+        public override string ToString() => _key is string s ? s : _key?.ToString() ?? ("bytes[" + _data.Length + "]");
+    }
+
+    sealed class ContentHashKey : IEquatable<ContentHashKey>
+    {
+        readonly ulong _h0, _h1, _h2, _h3;
+        readonly int _length;
+        readonly int _hashCode;
+
+        ContentHashKey(ulong h0, ulong h1, ulong h2, ulong h3, int length)
+        {
+            _h0 = h0;
+            _h1 = h1;
+            _h2 = h2;
+            _h3 = h3;
+            _length = length;
+            _hashCode = HashCode.Combine(h0, h1, h2, h3, length);
+        }
+
+        public static ContentHashKey Compute(ReadOnlySpan<byte> data)
+        {
+            Span<byte> digest = stackalloc byte[32];
+            SHA256.HashData(data, digest);
+            return new ContentHashKey(
+                BinaryPrimitives.ReadUInt64LittleEndian(digest.Slice(0, 8)),
+                BinaryPrimitives.ReadUInt64LittleEndian(digest.Slice(8, 8)),
+                BinaryPrimitives.ReadUInt64LittleEndian(digest.Slice(16, 8)),
+                BinaryPrimitives.ReadUInt64LittleEndian(digest.Slice(24, 8)),
+                data.Length);
+        }
+
+        public bool Equals(ContentHashKey? other) =>
+            other is not null
+            && _length == other._length
+            && _h0 == other._h0
+            && _h1 == other._h1
+            && _h2 == other._h2
+            && _h3 == other._h3;
+
+        public override bool Equals(object? obj) => Equals(obj as ContentHashKey);
+
+        public override int GetHashCode() => _hashCode;
+
+        public override string ToString()
+        {
+            Span<byte> digest = stackalloc byte[32];
+            BinaryPrimitives.WriteUInt64LittleEndian(digest.Slice(0, 8), _h0);
+            BinaryPrimitives.WriteUInt64LittleEndian(digest.Slice(8, 8), _h1);
+            BinaryPrimitives.WriteUInt64LittleEndian(digest.Slice(16, 8), _h2);
+            BinaryPrimitives.WriteUInt64LittleEndian(digest.Slice(24, 8), _h3);
+            return "sha256:" + Convert.ToHexStringLower(digest.Slice(0, 8)) + "…[" + _length + "]";
+        }
     }
 
     /// <summary>

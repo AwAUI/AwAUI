@@ -279,4 +279,64 @@ public class HeadlessWindowTests
         platform.RunFrame();
         Assert.True(host.LastFrame.TotalMs >= 0);
     }
+
+    [Fact]
+    public void Classic_scrollbar_presets_reproduce_Windows_classic_gutter_layout()
+    {
+        // 1. HeadlessPlatform.CreateClassic() 预设（匹配 Win32Window 偏好）
+        var classicPlatform = HeadlessPlatform.CreateClassic(scale: 1.5);
+        Assert.Equal(1.5, classicPlatform.DefaultScale);
+        Assert.Equal(ScrollbarStyle.Classic, classicPlatform.DefaultScrollbarStyle);
+        Assert.True(classicPlatform.DefaultTrackpadBounce);
+        Assert.True(classicPlatform.DefaultInterpolatePreciseWheel);
+
+        using var backend = new SoftwareRenderBackend();
+        using var classicHost = AwApp.CreateHost(
+            classicPlatform,
+            new WindowOptions { Size = new Size(200, 120) },
+            backend,
+            new TestTextEngine(),
+            new Div
+            {
+                Children =
+                [
+                    new Div
+                    {
+                        Id = "thin-scroll",
+                        Style = "width:100px; height:40px; overflow-y:scroll; scrollbar-width:thin",
+                        Children = [new Div { Id = "thin-child", Style = "height:80px" }],
+                    },
+                    new Div
+                    {
+                        Id = "auto-scroll",
+                        Style = "width:100px; height:40px; overflow-y:scroll",
+                        Children = [new Div { Id = "auto-child", Style = "height:80px" }],
+                    },
+                ],
+            });
+        Assert.Equal(ScrollbarStyle.Classic, classicHost.Pipeline.ScrollbarStyle);
+        Assert.True(classicHost.Pipeline.TrackpadBounceEnabled);
+        Assert.True(classicHost.Pipeline.InterpolatePreciseWheel);
+        classicPlatform.RunFrame();
+        // Classic 经典滚动条：thin 占 8px 槽，auto 占 12px 槽
+        Assert.Equal(92f, classicHost.Root.RootElement.ById("thin-child").BoundingRect.Width, 0.5f);
+        Assert.Equal(88f, classicHost.Root.RootElement.ById("auto-child").BoundingRect.Width, 0.5f);
+
+        // 2. 在默认 Overlay 平台上经 HeadlessWindowOptions.Classic() 按窗口启用 Classic 预设
+        var overlayPlatform = new HeadlessPlatform();
+        var classicWindow = overlayPlatform.CreateWindow(HeadlessWindowOptions.Classic(new WindowOptions { Size = new Size(200, 120) }));
+        Assert.Equal(ScrollbarStyle.Classic, classicWindow.PreferredScrollbarStyle);
+        Assert.True(classicWindow.SupportsTrackpadBounce);
+        Assert.True(classicWindow.InterpolatePreciseWheel);
+
+        using var windowHost = new UIHost(classicWindow, backend, new TestTextEngine(), overlayPlatform.Dispatcher);
+        windowHost.Mount(new Div
+        {
+            Style = "width:100px; height:40px; overflow-y:scroll; scrollbar-width:thin",
+            Children = [new Div { Id = "w-thin-child", Style = "height:80px" }],
+        });
+        windowHost.RunFrame();
+        Assert.Equal(ScrollbarStyle.Classic, windowHost.Pipeline.ScrollbarStyle);
+        Assert.Equal(92f, windowHost.Root.RootElement.ById("w-thin-child").BoundingRect.Width, 0.5f);
+    }
 }
