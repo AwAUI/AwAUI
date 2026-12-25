@@ -1,8 +1,11 @@
 using System;
+using System.IO;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Text;
 using AwAUI.Headless;
 using AwAUI.Platform;
 using AwAUI.Render;
+using AwAUI.Text;
 using AwAUI.Themes.Fluent;
 using AwAUI.UI;
 
@@ -121,5 +124,24 @@ public class AwAppBuilderDefaultsTests
         {
             DesktopPlatform.PreferWaylandWithoutServerDecorations = previous;
         }
+    }
+
+    [Fact]
+    public void UseFontFile_registers_font_and_maps_default_sans_before_first_frame()
+    {
+        AppTheme.Use(null);
+        string fontPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "TestFiles", "Fonts", "Abel-Regular.ttf"));
+        Assert.True(File.Exists(fontPath), $"Missing test font at {fontPath}");
+
+        using var builder = AwAppBuilder.Create()
+            .UsePlatform(new HeadlessPlatform())
+            .UseFontFile(fontPath, setAsDefaultSans: true);
+        using var host = builder.CreateHost(new TextNode("hello"));
+
+        var fonts = Assert.IsAssignableFrom<FontCollection>(host.Root.TextEngine!.Fonts);
+        Assert.Contains("Abel", fonts.FamilyNames);
+        var matched = fonts.Match(new FontQuery(new[] { "sans-serif" }));
+        Assert.NotNull(matched);
+        Assert.Equal("Abel", matched!.Descriptor.FamilyName);
     }
 }

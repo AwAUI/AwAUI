@@ -30,6 +30,13 @@ public abstract class FontManager
     protected void RaiseMissingGlyph(int codePoint, string? locale) =>
         MissingGlyphs?.Invoke(this, new MissingGlyphEventArgs(codePoint, locale));
 
+    /// <summary>按字体自身描述符注册应用自带字体。</summary>
+    public FontRegistration Register(FontSource source)
+    {
+        FontDescriptor? noOverride = null;
+        return Register(source, in noOverride);
+    }
+
     /// <summary>注册应用自带或 <c>@font-face</c> 声明的字体。<paramref name="overrideDescriptor"/> 覆盖字体自身的描述符。</summary>
     public abstract FontRegistration Register(FontSource source, in FontDescriptor? overrideDescriptor = null);
 

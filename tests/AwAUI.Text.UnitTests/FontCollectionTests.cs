@@ -134,4 +134,13 @@ public class FontCollectionTests
         var single = new FontCollection().Register(FontSource.FromFile(TestFonts.Menlo, 1));
         Assert.Single(single.Faces);
     }
+
+    [Fact]
+    public void FontManager_single_parameter_register_overload_works()
+    {
+        FontManager manager = new FontCollection();
+        var reg = manager.Register(FontSource.FromMemory(TestFonts.Bytes(TestFonts.Abel)));
+        Assert.Single(reg.Faces);
+        Assert.Contains("Abel", manager.FamilyNames);
+    }
 }

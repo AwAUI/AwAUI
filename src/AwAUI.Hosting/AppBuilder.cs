@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using AwAUI.Css;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Text;
@@ -28,6 +29,7 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
     RenderCacheOptions? _cacheOptions;
     TextEngine? _textEngine;
     Action<FontCollection>? _configureFonts;
+    List<string>? _defaultSansFamilies;
     // DevTools 用延迟委托保存：未调用 UseDevTools 时，对 EnableDevTools 的引用在裁剪阶段不可达，
     // 整个 Diagnostics / 协议栈不会进入 NativeAOT 产物。
     Action<UIHost>? _devToolsConfigure;
@@ -182,6 +184,65 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
         return Self;
     }
 
+    /// <summary>
+    /// 在首帧布局前注册自定义字体（<see cref="FontSource"/>）；可多次调用。
+    /// <paramref name="setAsDefaultSans"/> 为 true 时把该字体的族名加入默认 <c>sans-serif</c> / <c>system-ui</c> / <c>ui-sans-serif</c> 映射（按注册顺序优先，未覆盖的字符仍自动回退到系统字体）。
+    /// </summary>
+    public TSelf UseFont(FontSource source, bool setAsDefaultSans = false)
+    {
+        ThrowIfDisposed();
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        return ConfigureFonts(fonts => RegisterBuilderFont(fonts, source, setAsDefaultSans));
+    }
+
+    /// <summary>在首帧布局前从文件路径注册自定义字体（.ttf / .otf / .ttc）。</summary>
+    public TSelf UseFontFile(string path, bool setAsDefaultSans = false)
+    {
+        ThrowIfDisposed();
+        if (string.IsNullOrEmpty(path)) throw new ArgumentException("Font file path cannot be null or empty.", nameof(path));
+        return UseFont(FontSource.FromFile(path), setAsDefaultSans);
+    }
+
+    /// <summary>在首帧布局前从程序集嵌入资源注册自定义字体（NativeAOT 安全）。</summary>
+    public TSelf UseEmbeddedFont(Assembly assembly, string resourceName, bool setAsDefaultSans = false)
+    {
+        ThrowIfDisposed();
+        if (assembly is null) throw new ArgumentNullException(nameof(assembly));
+        if (string.IsNullOrEmpty(resourceName)) throw new ArgumentException("Resource name cannot be null or empty.", nameof(resourceName));
+        return ConfigureFonts(fonts =>
+        {
+            using var stream = assembly.GetManifestResourceStream(resourceName)
+                ?? throw new FileNotFoundException($"Embedded font resource '{resourceName}' was not found in assembly '{assembly.GetName().Name}'.", resourceName);
+            using var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            RegisterBuilderFont(fonts, FontSource.FromMemory(ms.ToArray()), setAsDefaultSans);
+        });
+    }
+
+    void RegisterBuilderFont(FontCollection fonts, FontSource source, bool setAsDefaultSans)
+    {
+        var registration = fonts.Register(source);
+        if (!setAsDefaultSans) return;
+        _defaultSansFamilies ??= new List<string>();
+        bool added = false;
+        foreach (var descriptor in registration.Descriptors)
+        {
+            if (string.IsNullOrEmpty(descriptor.FamilyName)) continue;
+            if (!_defaultSansFamilies.Exists(f => string.Equals(f, descriptor.FamilyName, StringComparison.OrdinalIgnoreCase)))
+            {
+                _defaultSansFamilies.Add(descriptor.FamilyName);
+                added = true;
+            }
+        }
+        if (added)
+        {
+            var families = _defaultSansFamilies.ToArray();
+            fonts.SetGenericFamily("sans-serif", families);
+            fonts.SetGenericFamily("system-ui", families);
+            fonts.SetGenericFamily("ui-sans-serif", families);
+        }
+    }
+
     /// <summary>使用调用方提供的文本引擎。</summary>
     public TSelf UseTextEngine(TextEngine textEngine)
     {
@@ -206,6 +267,7 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
     TextEngine CreateDefaultTextEngine(PlatformBackend? platform)
     {
         var fonts = CreateFontCollection(platform);
+        _defaultSansFamilies?.Clear();
         _configureFonts?.Invoke(fonts);
         return new DefaultTextEngine(fonts);
     }
