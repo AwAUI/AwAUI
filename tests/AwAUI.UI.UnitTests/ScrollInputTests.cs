@@ -837,4 +837,118 @@ public class ScrollInputTests
         // Geometry MUST actually move on this exact frame (not get dropped by UpdateGeometry pruning sidebar-wrap!)
         Assert.Equal(initialTop - 80f, item0.BoundingRect.Top, 1);
     }
+
+    [Fact]
+    public void Focus_reveal_does_not_scroll_overflow_hidden_container()
+    {
+        // 复现表格单元格 / 裁剪容器（overflow: hidden）内聚焦按钮时，不应触发用户无法滚回的意外偏移（Issue #237）
+        var app = new Lambda
+        {
+            Render = () => new Div
+            {
+                Id = "cell",
+                Style = "width:100px; height:40px; overflow:hidden",
+                Children =
+                [
+                    new Button
+                    {
+                        Id = "btn",
+                        Style = "margin-left:70px; margin-top:20px; width:80px; height:36px",
+                        Children = { "Action" },
+                    },
+                ],
+            },
+        };
+        var (host, _, _) = Create(app, smooth: false);
+        var root = host.Root.RootElement;
+        var cell = root.ById("cell");
+        var btn = root.ById("btn");
+        var beforeBtn = btn.BoundingRect;
+
+        btn.Focus();
+        host.RunFrame();
+
+        Assert.Same(btn, host.Root.FocusManager.FocusedElement);
+        Assert.Equal(0, cell.ScrollController.Offset.X);
+        Assert.Equal(0, cell.ScrollController.Offset.Y);
+        Assert.Equal(beforeBtn, btn.BoundingRect);
+    }
+
+    [Fact]
+    public void Focus_reveal_respects_per_axis_overflow_hidden_and_still_scrolls_outer_auto_container()
+    {
+        // 外层 overflow-x: hidden; overflow-y: auto，内层表格单元格 overflow: hidden，聚焦底部的溢出按钮：
+        // 内层 overflow: hidden 两轴都不动；外层只滚动用户可滚动的 Y 轴，不滚动 overflow-x: hidden 的 X 轴。
+        var rows = new NodeList();
+        for (int i = 0; i < 8; i++)
+        {
+            rows.Add(new Div
+            {
+                Id = "cell-" + i,
+                Style = "width:120px; height:40px; overflow:hidden",
+                Children =
+                [
+                    new Button
+                    {
+                        Id = "btn-" + i,
+                        Style = "margin-left:80px; width:100px; height:32px",
+                        Children = { "Row " + i },
+                    },
+                ],
+            });
+        }
+
+        var app = new Lambda
+        {
+            Render = () => new Div
+            {
+                Id = "scroller",
+                Style = "width:160px; height:120px; overflow-x:hidden; overflow-y:auto",
+                Children = [new Div { Style = "width:260px", Children = rows }],
+            },
+        };
+        var (host, _, _) = Create(app, smooth: false);
+        var root = host.Root.RootElement;
+        var scroller = root.ById("scroller");
+        var cell7 = root.ById("cell-7");
+        var btn7 = root.ById("btn-7");
+
+        btn7.Focus();
+        host.RunFrame();
+
+        Assert.Equal(0, cell7.ScrollController.Offset.X);
+        Assert.Equal(0, cell7.ScrollController.Offset.Y);
+        Assert.Equal(0, scroller.ScrollController.Offset.X);
+        Assert.True(scroller.ScrollController.Offset.Y > 0, $"Expected outer auto Y axis to scroll, got {scroller.ScrollController.Offset.Y}");
+        var vp = scroller.BoundingRect;
+        Assert.True(btn7.BoundingRect.Bottom <= vp.Bottom + 0.5f);
+    }
+
+    [Fact]
+    public void Programmatic_ScrollIntoView_still_scrolls_overflow_hidden_container()
+    {
+        // 显式编程 ScrollIntoView 仍遵循 CSS Overflow 语义（overflow: hidden 是可程序滚动容器）
+        var ctl = new ScrollController();
+        var app = new Lambda
+        {
+            Render = () => new Div
+            {
+                Id = "hidden-box",
+                Style = "width:100px; height:80px; overflow:hidden",
+                ScrollController = ctl,
+                Children =
+                [
+                    new Div { Style = "height:120px" },
+                    new Div { Id = "target", Style = "height:40px" },
+                ],
+            },
+        };
+        var (host, _, clock) = Create(app, smooth: false);
+        var root = host.Root.RootElement;
+        var task = ctl.ScrollIntoView(root.ById("target"));
+        Settle(host, clock);
+
+        Assert.True(task.IsCompleted);
+        Assert.Equal(80, ctl.Offset.Y, 0.5f);
+    }
 }

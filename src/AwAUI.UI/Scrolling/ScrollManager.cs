@@ -1178,14 +1178,16 @@ internal sealed class ScrollManager
                 c.StartScrollTo(target.X, target.Y, ScrollCss.DefaultAnimation(c), r.Task ?? new TaskCompletionSource<bool>());
                 continue;
             }
-            // 焦点揭示：从内到外，每层用最小的滚动量，立即生效
+            // 焦点揭示：从内到外，每层用最小的滚动量，立即生效；仅滚动用户可滚动轴（overflow: auto / scroll），
+            // 不滚动 overflow: hidden / clip 等非用户可滚动轴（例如表格单元格或裁剪卡片），避免触发用户无法滚回的意外偏移。
             var rect = ScrollCss.WithScrollMargin(el, el.BoundingRect);
             for (var e = el.Parent; e is not null; e = e.Parent)
             {
-                if (RenderPipeline.ScrollAxes(e) == 0 || e.Render is not { HasBox: true }) continue;
+                int axes = RenderPipeline.ScrollAxes(e);
+                if ((axes & (RenderPipeline.UserScrollX | RenderPipeline.UserScrollY)) == 0 || e.Render is not { HasBox: true }) continue;
                 var sc = e.ScrollController;
                 if (!sc._hasMetrics) continue;
-                var t = TargetFor(sc, e, rect, ScrollAlignment.Nearest, respectSafeArea: true);
+                var t = TargetFor(sc, e, rect, ScrollAlignment.Nearest, respectSafeArea: true, userScrollOnly: true);
                 double ox = sc._appliedX, oy = sc._appliedY;
                 if (t.X == sc._x && t.Y == sc._y) continue;
                 sc.Stop();
@@ -1197,7 +1199,7 @@ internal sealed class ScrollManager
     }
 
     /// <summary>使 <paramref name="rect"/>（绝对坐标，按当前已施加的偏移）在容器视口中按对齐方式可见的目标偏移。</summary>
-    (double X, double Y) TargetFor(ScrollController c, Element scroller, Rect rect, ScrollAlignment alignment, bool respectSafeArea = false)
+    (double X, double Y) TargetFor(ScrollController c, Element scroller, Rect rect, ScrollAlignment alignment, bool respectSafeArea = false, bool userScrollOnly = false)
     {
         // scroll-padding：视口中用于对齐的区域内缩
         var vp = ScrollCss.WithScrollPadding(scroller, _p.ScrollViewportRect(scroller));
@@ -1214,10 +1216,12 @@ internal sealed class ScrollManager
         double x = c._appliedX + Delta(rect.Left, rect.Right, vp.Left, vp.Right, alignment);
         double y = c._appliedY + Delta(rect.Top, rect.Bottom, vp.Top, vp.Bottom, alignment);
         var axes = RenderPipeline.ScrollAxes(scroller);
+        int maskX = userScrollOnly ? RenderPipeline.UserScrollX : RenderPipeline.ScrollContainerX;
+        int maskY = userScrollOnly ? RenderPipeline.UserScrollY : RenderPipeline.ScrollContainerY;
         // 横向 delta 是物理平移量；RTL 下换算回从右边缘量起的逻辑偏移
-        if ((axes & RenderPipeline.ScrollContainerX) == 0) x = c._x;
+        if ((axes & maskX) == 0) x = c._x;
         else if (c._rtl) x = -x;
-        if ((axes & RenderPipeline.ScrollContainerY) == 0) y = c._y;
+        if ((axes & maskY) == 0) y = c._y;
         return (c.Clamp(x, 0), c.Clamp(y, 1));
     }
 
