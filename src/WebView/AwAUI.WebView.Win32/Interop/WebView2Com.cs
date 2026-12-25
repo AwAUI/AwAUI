@@ -102,12 +102,26 @@ public static class WebView2VtableSlots
     public const int WebResourceRequestedArgs_get_ResourceContext = 7;
     public const int WebResourceRequest_get_Uri = 3;
     public const int WebResourceRequest_get_Method = 5;
+    public const int WebResourceRequest_get_Content = 7;
     public const int WebResourceRequest_get_Headers = 9;
     public const int HttpRequestHeaders_GetIterator = 8;
     public const int HttpHeadersIterator_GetCurrentHeader = 3;
     public const int HttpHeadersIterator_get_HasCurrentHeader = 4;
     public const int HttpHeadersIterator_MoveNext = 5;
     public const int Deferral_Complete = 3;
+
+    // ISequentialStream / IStream (objidl.h)
+    public const int IStream_Read = 3;
+    public const int IStream_Write = 4;
+    public const int IStream_Seek = 5;
+    public const int IStream_SetSize = 6;
+    public const int IStream_CopyTo = 7;
+    public const int IStream_Commit = 8;
+    public const int IStream_Revert = 9;
+    public const int IStream_LockRegion = 10;
+    public const int IStream_UnlockRegion = 11;
+    public const int IStream_Stat = 12;
+    public const int IStream_Clone = 13;
 
     // COREWEBVIEW2_WEB_RESOURCE_CONTEXT
     public const int WebResourceContext_All = 0;
@@ -117,6 +131,9 @@ public static class WebView2VtableSlots
 internal static class WebView2Guids
 {
     public static readonly Guid IUnknown = new("00000000-0000-0000-C000-000000000046");
+    public static readonly Guid ISequentialStream = new("0C733A30-2A1C-11CE-ADE5-00AA0044773D");
+    public static readonly Guid IStream = new("0000000C-0000-0000-C000-000000000046");
+    public static readonly Guid IAgileObject = new("94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90");
     public static readonly Guid ICoreWebView2Controller2 = new("C979903E-D4CA-4228-92EB-47EE3FA96EAB");
     public static readonly Guid ICoreWebView2Environment10 = new("EE0EB9DF-6F12-46CE-B53F-3F47B9C928E0");
     public static readonly Guid ICoreWebView2Settings2 = new("EE9A0F68-F46C-4E32-AC23-EF8CAC224D2A");
@@ -147,12 +164,34 @@ internal struct COREWEBVIEW2_COLOR { public byte A, R, G, B; }
 [StructLayout(LayoutKind.Sequential)]
 internal struct EventRegistrationToken { public long Value; }
 
+[StructLayout(LayoutKind.Sequential)]
+internal struct STATSTG
+{
+    public IntPtr pwcsName;
+    public uint type;
+    public ulong cbSize;
+    public ulong mtime;
+    public ulong ctime;
+    public ulong atime;
+    public uint grfMode;
+    public uint grfLocksSupported;
+    public Guid clsid;
+    public uint grfStateBits;
+    public uint reserved;
+}
+
 /// <summary>纯 blittable Win32/COM 基础辅助（无运行时 COM 封送，支持 netstandard2.0 与 NativeAOT）。</summary>
 internal static unsafe class WebView2Com
 {
     public const int S_OK = 0;
+    public const int S_FALSE = 1;
+    public const int E_NOTIMPL = unchecked((int)0x80004001);
     public const int E_NOINTERFACE = unchecked((int)0x80004002);
+    public const int E_ABORT = unchecked((int)0x80004004);
     public const int E_FAIL = unchecked((int)0x80004005);
+    public const int STG_E_INVALIDFUNCTION = unchecked((int)0x80030001);
+    public const int STG_E_INVALIDPOINTER = unchecked((int)0x80030003);
+    public const int STG_E_READFAULT = unchecked((int)0x8003001E);
 
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     public static extern IntPtr LoadLibraryW(char* lpLibFileName);
@@ -519,11 +558,11 @@ internal sealed unsafe class WebView2ComCallback : IDisposable
 
 /// <summary>
 /// 读取 <c>ICoreWebView2WebResourceRequest::get_Headers</c> 并遍历 <c>ICoreWebView2HttpHeadersCollectionIterator</c>，
-/// 在原生回调有效期内把请求头复制为大小写不敏感字典（#251）。
+/// 在原生回调有效期内把请求头复制为保留顺序的多值列表（#251）。
 /// </summary>
 internal static unsafe class WebView2RequestHeaders
 {
-    public static Dictionary<string, string>? Read(IntPtr request)
+    public static List<KeyValuePair<string, string>>? ReadEntries(IntPtr request)
     {
         if (request == IntPtr.Zero) return null;
         IntPtr headersPtr = IntPtr.Zero;
@@ -548,7 +587,7 @@ internal static unsafe class WebView2RequestHeaders
                 int hasCurrent = 0;
                 if (getHasCurrent(iteratorPtr, &hasCurrent) < 0 || hasCurrent == 0) return null;
 
-                var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var entries = new List<KeyValuePair<string, string>>();
                 while (hasCurrent != 0)
                 {
                     IntPtr namePtr = IntPtr.Zero, valuePtr = IntPtr.Zero;
@@ -557,17 +596,13 @@ internal static unsafe class WebView2RequestHeaders
                         string name = WebView2Com.TakeCoTaskMemString(namePtr);
                         string value = WebView2Com.TakeCoTaskMemString(valuePtr);
                         if (name.Length > 0)
-                        {
-                            result[name] = result.TryGetValue(name, out var existing) && existing.Length > 0
-                                ? string.Concat(existing, ", ", value)
-                                : value;
-                        }
+                            entries.Add(new KeyValuePair<string, string>(name, value));
                     }
                     int hasNext = 0;
                     if (moveNext(iteratorPtr, &hasNext) < 0 || hasNext == 0) break;
                     hasCurrent = hasNext;
                 }
-                return result.Count > 0 ? result : null;
+                return entries.Count > 0 ? entries : null;
             }
             finally
             {
@@ -578,5 +613,385 @@ internal static unsafe class WebView2RequestHeaders
         {
             WebView2Com.Release(headersPtr);
         }
+    }
+
+    public static Dictionary<string, string>? Read(IntPtr request)
+    {
+        var entries = ReadEntries(request);
+        if (entries is null || entries.Count == 0) return null;
+        var result = new Dictionary<string, string>(entries.Count, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < entries.Count; i++)
+        {
+            string name = entries[i].Key;
+            string value = entries[i].Value;
+            result[name] = result.TryGetValue(name, out var existing) && existing.Length > 0
+                ? string.Concat(existing, ", ", value)
+                : value;
+        }
+        return result;
+    }
+}
+
+/// <summary>
+/// 读取 <c>ICoreWebView2WebResourceRequest::get_Content</c> 返回的 COM <c>IStream</c> 请求正文（#251）。
+/// 在回调有效期内完整复制为托管只读 <see cref="System.IO.MemoryStream"/>，避免跨线程/STA 生命周期隐患。
+/// </summary>
+internal static unsafe class WebView2RequestBody
+{
+    const int ChunkBytes = 64 * 1024;
+
+    public static (System.IO.Stream? Content, long? ContentLength) Read(IntPtr request)
+    {
+        if (request == IntPtr.Zero) return (null, null);
+        IntPtr streamPtr = IntPtr.Zero;
+        var getContent = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)
+            WebView2Com.GetVtableSlot(request, WebView2VtableSlots.WebResourceRequest_get_Content);
+        int hr = getContent(request, &streamPtr);
+        if (hr < 0) return (null, null);
+        if (streamPtr == IntPtr.Zero) return (System.IO.Stream.Null, 0);
+
+        try
+        {
+            var readFn = (delegate* unmanaged[Stdcall]<IntPtr, byte*, uint, uint*, int>)
+                WebView2Com.GetVtableSlot(streamPtr, WebView2VtableSlots.IStream_Read);
+            using var bufferStream = new System.IO.MemoryStream();
+            var chunk = new byte[ChunkBytes];
+            fixed (byte* pChunk = chunk)
+            {
+                while (true)
+                {
+                    uint bytesRead = 0;
+                    int readHr = readFn(streamPtr, pChunk, (uint)chunk.Length, &bytesRead);
+                    if (readHr < 0) return (null, null);
+                    if (bytesRead == 0) break;
+                    bufferStream.Write(chunk, 0, (int)bytesRead);
+                }
+            }
+            if (bufferStream.Length == 0) return (System.IO.Stream.Null, 0);
+            var bytes = bufferStream.ToArray();
+            return (new System.IO.MemoryStream(bytes, 0, bytes.Length, writable: false, publiclyVisible: true), bytes.Length);
+        }
+        finally
+        {
+            WebView2Com.Release(streamPtr);
+        }
+    }
+}
+
+/// <summary>
+/// 面向 <c>ICoreWebView2Environment::CreateWebResourceResponse</c> 的托管 COM <c>IStream</c> 包装（#251）：
+/// 支持按需流式读取、严格遵守 <see cref="WebResourceResponse.ContentLength"/> 边界（提前 EOF 返回错误）、
+/// 取消感知（<c>E_ABORT</c>），以及在 COM 引用归零时可靠释放底层 <see cref="WebResourceResponse"/> 一次。
+/// </summary>
+internal sealed unsafe class WebView2ManagedIStream
+{
+    const uint STGTY_STREAM = 2;
+    const uint STREAM_SEEK_SET = 0;
+    const uint STREAM_SEEK_CUR = 1;
+    const uint STREAM_SEEK_END = 2;
+
+    static readonly IntPtr s_vtbl = AllocVtable();
+
+    readonly object _gate = new();
+    readonly WebResourceResponse _response;
+    readonly System.IO.Stream _stream;
+    readonly long? _contentLength;
+    readonly long _startOffset;
+    readonly System.Threading.CancellationToken _ct;
+    GCHandle _selfHandle;
+    IntPtr _comBlock;
+    long _position;
+    long _remaining;
+    bool _faulted;
+    int _refCount;
+
+    public WebView2ManagedIStream(WebResourceResponse response, System.Threading.CancellationToken ct = default)
+    {
+        _response = response ?? throw new ArgumentNullException(nameof(response));
+        _stream = response.Content;
+        _contentLength = response.ContentLength;
+        _remaining = _contentLength ?? 0;
+        _startOffset = TryGetPosition(_stream);
+        _ct = ct;
+        _refCount = 1;
+        _selfHandle = GCHandle.Alloc(this, GCHandleType.Normal);
+        _comBlock = Marshal.AllocHGlobal(IntPtr.Size * 2);
+        Marshal.WriteIntPtr(_comBlock, 0, s_vtbl);
+        Marshal.WriteIntPtr(_comBlock, IntPtr.Size, GCHandle.ToIntPtr(_selfHandle));
+    }
+
+    public IntPtr ComPointer => _comBlock;
+    internal int RefCount => System.Threading.Volatile.Read(ref _refCount);
+
+    public uint Release() => ReleaseCore();
+
+    uint ReleaseCore()
+    {
+        int remaining = System.Threading.Interlocked.Decrement(ref _refCount);
+        if (remaining <= 0)
+        {
+            FreeNative();
+            return 0;
+        }
+        return (uint)remaining;
+    }
+
+    static long TryGetPosition(System.IO.Stream stream)
+    {
+        try { return stream.CanSeek ? stream.Position : 0; }
+        catch { return 0; }
+    }
+
+    static long? TryGetSeekableLength(System.IO.Stream stream, long startOffset)
+    {
+        try
+        {
+            if (stream.CanSeek) return Math.Max(0, stream.Length - startOffset);
+        }
+        catch { }
+        return null;
+    }
+
+    static IntPtr AllocVtable()
+    {
+        IntPtr vtbl = Marshal.AllocHGlobal(IntPtr.Size * 14);
+        Marshal.WriteIntPtr(vtbl, 0 * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, Guid*, IntPtr*, int>)&OnQueryInterface);
+        Marshal.WriteIntPtr(vtbl, 1 * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint>)&OnAddRef);
+        Marshal.WriteIntPtr(vtbl, 2 * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint>)&OnRelease);
+        Marshal.WriteIntPtr(vtbl, WebView2VtableSlots.IStream_Read * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, byte*, uint, uint*, int>)&OnRead);
+        Marshal.WriteIntPtr(vtbl, WebView2VtableSlots.IStream_Write * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, byte*, uint, uint*, int>)&OnWrite);
+        Marshal.WriteIntPtr(vtbl, WebView2VtableSlots.IStream_Seek * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, long, uint, ulong*, int>)&OnSeek);
+        Marshal.WriteIntPtr(vtbl, WebView2VtableSlots.IStream_SetSize * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, ulong, int>)&OnSetSize);
+        Marshal.WriteIntPtr(vtbl, WebView2VtableSlots.IStream_CopyTo * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, IntPtr, ulong, ulong*, ulong*, int>)&OnCopyTo);
+        Marshal.WriteIntPtr(vtbl, WebView2VtableSlots.IStream_Commit * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint, int>)&OnCommit);
+        Marshal.WriteIntPtr(vtbl, WebView2VtableSlots.IStream_Revert * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, int>)&OnRevert);
+        Marshal.WriteIntPtr(vtbl, WebView2VtableSlots.IStream_LockRegion * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, ulong, ulong, uint, int>)&OnLockRegion);
+        Marshal.WriteIntPtr(vtbl, WebView2VtableSlots.IStream_UnlockRegion * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, ulong, ulong, uint, int>)&OnUnlockRegion);
+        Marshal.WriteIntPtr(vtbl, WebView2VtableSlots.IStream_Stat * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, STATSTG*, uint, int>)&OnStat);
+        Marshal.WriteIntPtr(vtbl, WebView2VtableSlots.IStream_Clone * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)&OnClone);
+        return vtbl;
+    }
+
+    static WebView2ManagedIStream FromSelf(IntPtr self) =>
+        (WebView2ManagedIStream)GCHandle.FromIntPtr(Marshal.ReadIntPtr(self, IntPtr.Size)).Target!;
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    static int OnQueryInterface(IntPtr self, Guid* iid, IntPtr* ppv)
+    {
+        if (ppv is null) return WebView2Com.STG_E_INVALIDPOINTER;
+        try
+        {
+            Guid g = *iid;
+            if (g == WebView2Guids.IUnknown
+                || g == WebView2Guids.ISequentialStream
+                || g == WebView2Guids.IStream
+                || g == WebView2Guids.IAgileObject)
+            {
+                var obj = FromSelf(self);
+                System.Threading.Interlocked.Increment(ref obj._refCount);
+                *ppv = self;
+                return WebView2Com.S_OK;
+            }
+        }
+        catch { }
+        *ppv = IntPtr.Zero;
+        return WebView2Com.E_NOINTERFACE;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    static uint OnAddRef(IntPtr self)
+    {
+        try { return (uint)System.Threading.Interlocked.Increment(ref FromSelf(self)._refCount); }
+        catch { return 0; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    static uint OnRelease(IntPtr self)
+    {
+        if (self == IntPtr.Zero) return 0;
+        try { return FromSelf(self).ReleaseCore(); }
+        catch { return 0; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    static int OnRead(IntPtr self, byte* pv, uint cb, uint* pcbRead)
+    {
+        if (pv is null) return WebView2Com.STG_E_INVALIDPOINTER;
+        if (pcbRead is not null) *pcbRead = 0;
+        if (cb == 0) return WebView2Com.S_OK;
+        try
+        {
+            var obj = FromSelf(self);
+            if (obj._ct.IsCancellationRequested) return WebView2Com.E_ABORT;
+
+            lock (obj._gate)
+            {
+                if (obj._faulted) return WebView2Com.STG_E_READFAULT;
+                if (obj._ct.IsCancellationRequested) return WebView2Com.E_ABORT;
+
+                int requested = (int)Math.Min(cb, int.MaxValue);
+                int total = 0;
+
+                if (obj._contentLength.HasValue)
+                {
+                    if (obj._remaining == 0) return WebView2Com.S_FALSE;
+                    int target = (int)Math.Min(requested, obj._remaining);
+                    while (total < target)
+                    {
+                        if (obj._ct.IsCancellationRequested) return WebView2Com.E_ABORT;
+                        int n = obj._stream.Read(new Span<byte>(pv + total, target - total));
+                        if (n <= 0)
+                        {
+                            // 提前到达 EOF 视为读取失败
+                            obj._faulted = true;
+                            if (pcbRead is not null) *pcbRead = 0;
+                            return WebView2Com.STG_E_READFAULT;
+                        }
+                        total += n;
+                        obj._remaining -= n;
+                        obj._position += n;
+                    }
+                }
+                else
+                {
+                    while (total < requested)
+                    {
+                        if (obj._ct.IsCancellationRequested) return WebView2Com.E_ABORT;
+                        int n = obj._stream.Read(new Span<byte>(pv + total, requested - total));
+                        if (n <= 0) break;
+                        total += n;
+                        obj._position += n;
+                    }
+                }
+
+                if (pcbRead is not null) *pcbRead = (uint)total;
+                return total < cb ? WebView2Com.S_FALSE : WebView2Com.S_OK;
+            }
+        }
+        catch
+        {
+            try { FromSelf(self)._faulted = true; } catch { }
+            return WebView2Com.STG_E_READFAULT;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    static int OnWrite(IntPtr self, byte* pv, uint cb, uint* pcbWritten)
+    {
+        if (pcbWritten is not null) *pcbWritten = 0;
+        return WebView2Com.E_NOTIMPL;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    static int OnSeek(IntPtr self, long dlibMove, uint dwOrigin, ulong* plibNewPosition)
+    {
+        try
+        {
+            var obj = FromSelf(self);
+            lock (obj._gate)
+            {
+                if (dwOrigin == STREAM_SEEK_CUR && dlibMove == 0)
+                {
+                    if (plibNewPosition is not null) *plibNewPosition = (ulong)obj._position;
+                    return WebView2Com.S_OK;
+                }
+                if (dwOrigin == STREAM_SEEK_SET && dlibMove == obj._position)
+                {
+                    if (plibNewPosition is not null) *plibNewPosition = (ulong)obj._position;
+                    return WebView2Com.S_OK;
+                }
+                if (!obj._stream.CanSeek)
+                    return WebView2Com.STG_E_INVALIDFUNCTION;
+
+                long? totalLen = obj._contentLength ?? TryGetSeekableLength(obj._stream, obj._startOffset);
+                if (!totalLen.HasValue)
+                    return WebView2Com.STG_E_INVALIDFUNCTION;
+
+                long target = dwOrigin switch
+                {
+                    STREAM_SEEK_SET => dlibMove,
+                    STREAM_SEEK_CUR => checked(obj._position + dlibMove),
+                    STREAM_SEEK_END => checked(totalLen.Value + dlibMove),
+                    _ => -1,
+                };
+                if (target < 0 || target > totalLen.Value)
+                    return WebView2Com.STG_E_INVALIDFUNCTION;
+
+                obj._stream.Seek(obj._startOffset + target, System.IO.SeekOrigin.Begin);
+                obj._position = target;
+                if (obj._contentLength.HasValue)
+                    obj._remaining = obj._contentLength.Value - target;
+                if (plibNewPosition is not null) *plibNewPosition = (ulong)target;
+                return WebView2Com.S_OK;
+            }
+        }
+        catch
+        {
+            return WebView2Com.STG_E_INVALIDFUNCTION;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    static int OnSetSize(IntPtr self, ulong libNewSize) => WebView2Com.E_NOTIMPL;
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    static int OnCopyTo(IntPtr self, IntPtr pstm, ulong cb, ulong* pcbRead, ulong* pcbWritten)
+    {
+        if (pcbRead is not null) *pcbRead = 0;
+        if (pcbWritten is not null) *pcbWritten = 0;
+        return WebView2Com.E_NOTIMPL;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    static int OnCommit(IntPtr self, uint grfCommitFlags) => WebView2Com.S_OK;
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    static int OnRevert(IntPtr self) => WebView2Com.E_NOTIMPL;
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    static int OnLockRegion(IntPtr self, ulong libOffset, ulong cb, uint dwLockType) => WebView2Com.E_NOTIMPL;
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    static int OnUnlockRegion(IntPtr self, ulong libOffset, ulong cb, uint dwLockType) => WebView2Com.E_NOTIMPL;
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    static int OnStat(IntPtr self, STATSTG* pstatstg, uint grfStatFlag)
+    {
+        if (pstatstg is null) return WebView2Com.STG_E_INVALIDPOINTER;
+        try
+        {
+            var obj = FromSelf(self);
+            lock (obj._gate)
+            {
+                long? knownSize = obj._contentLength ?? TryGetSeekableLength(obj._stream, obj._startOffset);
+                if (!knownSize.HasValue) return WebView2Com.E_NOTIMPL;
+                *pstatstg = default;
+                pstatstg->type = STGTY_STREAM;
+                pstatstg->cbSize = (ulong)knownSize.Value;
+                return WebView2Com.S_OK;
+            }
+        }
+        catch
+        {
+            return WebView2Com.E_FAIL;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    static int OnClone(IntPtr self, IntPtr* ppstm)
+    {
+        if (ppstm is not null) *ppstm = IntPtr.Zero;
+        return WebView2Com.E_NOTIMPL;
+    }
+
+    void FreeNative()
+    {
+        IntPtr block = System.Threading.Interlocked.Exchange(ref _comBlock, IntPtr.Zero);
+        if (block == IntPtr.Zero) return;
+        try { _response.Dispose(); } catch { }
+        Marshal.FreeHGlobal(block);
+        var h = _selfHandle;
+        _selfHandle = default;
+        if (h.IsAllocated) h.Free();
     }
 }

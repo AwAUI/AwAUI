@@ -31,6 +31,10 @@ public enum WebViewCapabilities
     ProcessCrashRecovery = 1 << 7,
     /// <summary>自定义协议请求拦截回调中会填充原生请求头（<see cref="WebResourceRequest.Headers"/>，如 <c>Range</c>、<c>If-None-Match</c>）。</summary>
     CustomSchemeRequestHeaders = 1 << 8,
+    /// <summary>自定义协议请求拦截回调中会提供原生请求正文（<see cref="WebResourceRequest.Content"/>）。</summary>
+    CustomSchemeRequestBody = 1 << 9,
+    /// <summary>自定义协议响应支持按需流式读取与有限长度边界校验（<see cref="WebResourceResponse.FromStream"/>）。</summary>
+    CustomSchemeStreamingResponse = 1 << 10,
 }
 
 /// <summary>WebView 生命周期状态机（design/31 §3.3）。</summary>

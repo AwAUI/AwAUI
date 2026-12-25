@@ -100,6 +100,8 @@ public sealed class LinuxWebKitCustomSchemeTests
             Assert.False(WebKitGtkNative.SupportsUriSchemes);
             Assert.False(WebKitGtkNative.SupportsUriSchemeResponses);
             Assert.False(WebKitGtkNative.SupportsUriSchemeRequestHeaders);
+            Assert.False(WebKitGtkNative.SupportsUriSchemeRequestBody);
+            Assert.False(WebKitGtkNative.SupportsUriSchemeStreamingResponse);
         }
     }
 
@@ -123,5 +125,128 @@ public sealed class LinuxWebKitCustomSchemeTests
         var caseSensitive = new System.Collections.Generic.Dictionary<string, string> { ["Range"] = "bytes=0-1" };
         var normalized = new WebResourceRequest(new Uri("app://demo/probe"), "GET", caseSensitive);
         Assert.Equal("bytes=0-1", normalized.Headers["range"]);
+    }
+
+    [Fact]
+    public void Request_and_response_multi_value_headers_preserve_order_for_libsoup()
+    {
+        var reqEntries = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, string>>();
+        WebKitUriSchemeBridge.CollectRequestHeaderEntry(reqEntries, "Accept", "text/html, application/json");
+        WebKitUriSchemeBridge.CollectRequestHeaderEntry(reqEntries, "X-Multi", "a, b");
+        WebKitUriSchemeBridge.CollectRequestHeaderEntry(reqEntries, "x-multi", "c");
+        WebKitUriSchemeBridge.CollectRequestHeaderEntry(reqEntries, "", "ignored");
+
+        var req = new WebResourceRequest(new Uri("app://demo/probe"), "GET", reqEntries);
+        Assert.Equal(new[] { "text/html, application/json" }, req.GetHeaderValues("accept"));
+        Assert.Equal(new[] { "a, b", "c" }, req.GetHeaderValues("X-Multi"));
+
+        using var resp = WebResourceResponse.FromText("ok", "text/html; charset=utf-8");
+        resp.AppendHeader("Set-Cookie", "a=1; Path=/");
+        resp.AppendHeader("Set-Cookie", "b=2; HttpOnly");
+        resp.Headers["Cache-Control"] = "no-store";
+        resp.AppendHeader("X-Inject", "bad\r\nEvil: 1");
+
+        var filtered = WebKitSchemeResponse.FilterHeaders(resp);
+        Assert.Equal(3, filtered.Count);
+        Assert.Equal("Set-Cookie", filtered[0].Key);
+        Assert.Equal("a=1; Path=/", filtered[0].Value);
+        Assert.Equal("Set-Cookie", filtered[1].Key);
+        Assert.Equal("b=2; HttpOnly", filtered[1].Value);
+        Assert.Equal("Cache-Control", filtered[2].Key);
+        Assert.Equal("no-store", filtered[2].Value);
+    }
+
+    [Fact]
+    public void Buffered_scheme_response_enforces_FromStream_length_and_premature_eof()
+    {
+        var mid = new WebResourceHandlerPhase2Tests.TrackingStream(Encoding.ASCII.GetBytes("0123456789")) { Position = 3 };
+        var ok = WebKitSchemeResponse.From(WebResourceResponse.FromStream(mid, 4, "text/plain"));
+        Assert.Equal(200, ok.StatusCode);
+        Assert.Equal("3456", Encoding.ASCII.GetString(ok.Body));
+        Assert.Equal(7, mid.Position);
+        Assert.Equal(1, mid.DisposeCount);
+
+        var shortStream = new WebResourceHandlerPhase2Tests.TrackingStream(Encoding.ASCII.GetBytes("ab"));
+        var fail = WebKitSchemeResponse.From(WebResourceResponse.FromStream(shortStream, 10, "text/plain"));
+        Assert.Equal(500, fail.StatusCode);
+        Assert.Equal(1, shortStream.DisposeCount);
+    }
+
+    [Fact]
+    public void Managed_GInputStream_state_enforces_exact_length_premature_eof_cancellation_and_single_dispose()
+    {
+        // 1. Exact bounded streaming read from mid-stream
+        var tracking = new WebResourceHandlerPhase2Tests.TrackingStream(Encoding.ASCII.GetBytes("XXabcdefYY")) { Position = 2 };
+        var state = new WebKitManagedInputStreamState(WebResourceResponse.FromStream(tracking, 6));
+        Assert.Equal(6, state.WebKitStreamLength);
+
+        var dst = new byte[4];
+        Assert.Equal((nint)4, state.Read(dst, nativeCancelled: false, out var err1));
+        Assert.Null(err1);
+        Assert.Equal("abcd", Encoding.ASCII.GetString(dst, 0, 4));
+
+        Assert.Equal((nint)2, state.Read(dst, nativeCancelled: false, out var err2));
+        Assert.Null(err2);
+        Assert.Equal("ef", Encoding.ASCII.GetString(dst, 0, 2));
+
+        Assert.Equal((nint)0, state.Read(dst, nativeCancelled: false, out var err3));
+        Assert.Null(err3);
+        Assert.Equal(8, tracking.Position);
+
+        state.Close();
+        state.Dispose();
+        Assert.Equal(1, tracking.DisposeCount);
+
+        // 2. Premature EOF reports error and disposes once
+        var shortStream = new WebResourceHandlerPhase2Tests.TrackingStream([1, 2]);
+        using (var shortState = new WebKitManagedInputStreamState(WebResourceResponse.FromStream(shortStream, 5)))
+        {
+            Assert.Equal((nint)2, shortState.Read(dst, nativeCancelled: false, out _));
+            Assert.Equal((nint)(-1), shortState.Read(dst, nativeCancelled: false, out var eofErr));
+            Assert.NotNull(eofErr);
+        }
+        Assert.Equal(1, shortStream.DisposeCount);
+
+        // 3. Managed and native cancellation
+        using var cts = new CancellationTokenSource();
+        var cancelStream = new WebResourceHandlerPhase2Tests.TrackingStream([1, 2, 3, 4]);
+        using (var cancelState = new WebKitManagedInputStreamState(WebResourceResponse.FromStream(cancelStream, 4), cts.Token))
+        {
+            Assert.Equal((nint)(-1), cancelState.Read(dst, nativeCancelled: true, out var nativeErr));
+            Assert.NotNull(nativeErr);
+            cts.Cancel();
+            Assert.Equal((nint)(-1), cancelState.Read(dst, nativeCancelled: false, out var managedErr));
+            Assert.NotNull(managedErr);
+        }
+        Assert.Equal(1, cancelStream.DisposeCount);
+
+        // 4. Unknown non-seekable stream reports -1 length to WebKit
+        var unknown = new WebResourceHandlerPhase2Tests.NonSeekableStream([7, 8]);
+        using (var unknownState = new WebKitManagedInputStreamState(new WebResourceResponse(unknown)))
+        {
+            Assert.Equal(-1, unknownState.WebKitStreamLength);
+            Assert.Equal((nint)2, unknownState.Read(dst, nativeCancelled: false, out _));
+            Assert.Equal((nint)0, unknownState.Read(dst, nativeCancelled: false, out _));
+        }
+        Assert.Equal(1, unknown.DisposeCount);
+    }
+
+    [Fact]
+    public async Task Linux_async_resolution_auto_disposes_late_response_when_cancelled()
+    {
+        var tcs = new TaskCompletionSource<WebResourceResponse?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cts = new CancellationTokenSource();
+
+        var pending = WebKitUriSchemeBridge.ResolvePendingAsync(IntPtr.Zero, tcs.Task, cts.Token, useStreamingOverride: true);
+        cts.Cancel();
+
+        var lateStream = new WebResourceHandlerPhase2Tests.TrackingStream(Encoding.UTF8.GetBytes("late-linux"));
+        tcs.SetResult(WebResourceResponse.FromStream(lateStream, 10));
+
+        var finish = await pending;
+        Assert.True(finish.IsCancelled);
+        Assert.Null(finish.StreamingResponse);
+        Assert.Null(finish.BufferedResponse);
+        Assert.Equal(1, lateStream.DisposeCount);
     }
 }

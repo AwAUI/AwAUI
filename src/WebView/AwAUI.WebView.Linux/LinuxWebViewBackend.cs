@@ -55,7 +55,9 @@ public sealed class LinuxWebViewBackend : WebViewBackend
         | WebViewCapabilities.SnapshotCapture
         | WebViewCapabilities.TransparentBackground
         | WebViewCapabilities.ProcessCrashRecovery
-        | (WebKitGtkNative.SupportsUriSchemeRequestHeaders ? WebViewCapabilities.CustomSchemeRequestHeaders : WebViewCapabilities.None);
+        | (WebKitGtkNative.SupportsUriSchemeRequestHeaders ? WebViewCapabilities.CustomSchemeRequestHeaders : WebViewCapabilities.None)
+        | (WebKitGtkNative.SupportsUriSchemeRequestBody ? WebViewCapabilities.CustomSchemeRequestBody : WebViewCapabilities.None)
+        | (WebKitGtkNative.SupportsUriSchemeStreamingResponse ? WebViewCapabilities.CustomSchemeStreamingResponse : WebViewCapabilities.None);
 
     public override Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
@@ -257,6 +259,7 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     IntPtr _cancellable;
     readonly Dictionary<string, WebKitSchemeRegistration> _schemeRegistrations = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, WebResourceHandler> _resourceHandlers = new(StringComparer.OrdinalIgnoreCase);
+    readonly CancellationTokenSource _disposeCts = new();
     bool _lastLoadFailed;
     bool _disposed;
 
@@ -385,14 +388,24 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     }
 
     /// <summary>Finds the handler a view registered for <paramref name="scheme"/>. Main loop thread only.</summary>
-    internal static bool TryGetResourceHandler(IntPtr webView, string scheme, out WebResourceHandler handler, out string currentUri)
+    internal static bool TryGetResourceHandler(
+        IntPtr webView,
+        string scheme,
+        out WebResourceHandler handler,
+        out string currentUri,
+        out CancellationToken instanceToken,
+        out IntPtr cancellable)
     {
         handler = null!;
         currentUri = string.Empty;
+        instanceToken = CancellationToken.None;
+        cancellable = IntPtr.Zero;
         if (webView == IntPtr.Zero || !s_byWidget.TryGetValue(webView, out var inst) || inst._disposed
             || !inst._resourceHandlers.TryGetValue(scheme, out var found))
             return false;
         handler = found;
+        instanceToken = inst._disposeCts.Token;
+        cancellable = inst.EnsureCancellable();
         if (WebKitGtkNative.webkit_web_view_get_uri != null)
             currentUri = WebKitGtkNative.ReadUtf8(WebKitGtkNative.webkit_web_view_get_uri(webView));
         return true;
@@ -589,6 +602,7 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     {
         if (_disposed) return;
         _disposed = true;
+        try { _disposeCts.Cancel(); } catch { }
         CancelPendingOperations();
         _x11GlibPump?.Dispose();
         _x11GlibPump = null;

@@ -351,4 +351,312 @@ public sealed unsafe class Win32WebView2CustomSchemeTests
             if (_self.IsAllocated) _self.Free();
         }
     }
+
+    [Fact]
+    public void Win32_backend_advertises_phase2_capabilities_and_vtable_slots()
+    {
+        var caps = new AwAUI.WebView.Win32.Win32WebViewBackend().Capabilities;
+        Assert.True(caps.HasFlag(WebViewCapabilities.CustomSchemeRequestHeaders));
+        Assert.True(caps.HasFlag(WebViewCapabilities.CustomSchemeRequestBody));
+        Assert.True(caps.HasFlag(WebViewCapabilities.CustomSchemeStreamingResponse));
+        Assert.Equal(7, WebView2VtableSlots.WebResourceRequest_get_Content);
+        Assert.Equal(3, WebView2VtableSlots.IStream_Read);
+        Assert.Equal(5, WebView2VtableSlots.IStream_Seek);
+        Assert.Equal(12, WebView2VtableSlots.IStream_Stat);
+    }
+
+    [Fact]
+    public void Request_headers_ReadEntries_preserves_multi_value_headers_and_commas()
+    {
+        using var fakeRequest = new FakeWebResourceRequest(
+            new[]
+            {
+                ("Accept", "text/html, application/xhtml+xml"),
+                ("X-Multi", "a, b"),
+                ("x-multi", "c"),
+            });
+
+        var entries = WebView2RequestHeaders.ReadEntries(fakeRequest.ComPointer);
+        Assert.NotNull(entries);
+        var req = new WebResourceRequest(new Uri("app://demo/test"), "GET", entries);
+        Assert.Equal(new[] { "text/html, application/xhtml+xml" }, req.GetHeaderValues("accept"));
+        Assert.Equal(new[] { "a, b", "c" }, req.GetHeaderValues("X-MULTI"));
+        Assert.Equal("a, b, c", req.Headers["X-Multi"]);
+        Assert.Equal(0, fakeRequest.HeadersRefCount);
+        Assert.Equal(0, fakeRequest.IteratorRefCount);
+    }
+
+    [Fact]
+    public void Resource_response_BuildHeaders_emits_separate_lines_for_AppendHeader()
+    {
+        using var resp = WebResourceResponse.FromText("ok", "application/json");
+        resp.AppendHeader("Set-Cookie", "a=1; Path=/");
+        resp.AppendHeader("Set-Cookie", "b=2; HttpOnly");
+        resp.Headers["Cache-Control"] = "no-cache";
+        resp.AppendHeader("X-Bad", "evil\r\nInjected: 1");
+
+        string headerBlock = WebView2ResourceResponse.BuildHeaders(resp);
+        Assert.Equal(
+            "Content-Type: application/json\r\nSet-Cookie: a=1; Path=/\r\nSet-Cookie: b=2; HttpOnly\r\nCache-Control: no-cache",
+            headerBlock);
+    }
+
+    [Fact]
+    public void Request_body_reads_json_binary_with_nul_empty_and_error_from_COM_IStream()
+    {
+        // 1. JSON body
+        byte[] json = Encoding.UTF8.GetBytes("{\"op\":\"save\",\"text\":\"你好\"}");
+        using (var fakeJson = new FakeBodyWebResourceRequest(json, chunkLimit: 7))
+        {
+            var (content, length) = WebView2RequestBody.Read(fakeJson.ComPointer);
+            Assert.NotNull(content);
+            Assert.Equal(json.Length, length);
+            using var ms = new MemoryStream();
+            content!.CopyTo(ms);
+            Assert.Equal(json, ms.ToArray());
+            Assert.Equal(0, fakeJson.StreamRefCount);
+        }
+
+        // 2. Binary body with embedded zero bytes across multiple chunks
+        byte[] binary = [0x00, 0xDE, 0xAD, 0x00, 0x00, 0xBE, 0xEF, 0x00];
+        using (var fakeBin = new FakeBodyWebResourceRequest(binary, chunkLimit: 3))
+        {
+            var (content, length) = WebView2RequestBody.Read(fakeBin.ComPointer);
+            Assert.NotNull(content);
+            Assert.Equal(binary.Length, length);
+            using var ms = new MemoryStream();
+            content!.CopyTo(ms);
+            Assert.Equal(binary, ms.ToArray());
+            Assert.Equal(0, fakeBin.StreamRefCount);
+        }
+
+        // 3. Null IStream* -> known empty body (Stream.Null, 0)
+        using (var fakeEmpty = new FakeBodyWebResourceRequest(null, hr: 0))
+        {
+            var (content, length) = WebView2RequestBody.Read(fakeEmpty.ComPointer);
+            Assert.Same(Stream.Null, content);
+            Assert.Equal(0, length);
+        }
+
+        // 4. Failed get_Content HRESULT -> unavailable (null, null)
+        using (var fakeFail = new FakeBodyWebResourceRequest(null, hr: WebView2Com.E_FAIL))
+        {
+            var (content, length) = WebView2RequestBody.Read(fakeFail.ComPointer);
+            Assert.Null(content);
+            Assert.Null(length);
+        }
+    }
+
+    [Fact]
+    public void Managed_IStream_enforces_exact_length_premature_eof_cancellation_and_single_dispose()
+    {
+        // 1. Exact bounded read from mid-stream without reading past contentLength
+        byte[] full = Encoding.ASCII.GetBytes("AA0123456789BB");
+        var tracking = new WebResourceHandlerPhase2Tests.TrackingStream(full) { Position = 2 };
+        var resp = WebResourceResponse.FromStream(tracking, 10);
+        var comStream = new WebView2ManagedIStream(resp);
+        IntPtr ptr = comStream.ComPointer;
+
+        // QI supports IUnknown, ISequentialStream, IStream, IAgileObject and rejects unknown IID
+        Assert.Equal(WebView2Com.S_OK, QueryInterface(ptr, WebView2Guids.IStream, out IntPtr qiStream));
+        Assert.Equal(ptr, qiStream);
+        Release(qiStream);
+        Assert.Equal(WebView2Com.S_OK, QueryInterface(ptr, WebView2Guids.ISequentialStream, out IntPtr qiSeq));
+        Release(qiSeq);
+        Assert.Equal(WebView2Com.S_OK, QueryInterface(ptr, WebView2Guids.IAgileObject, out IntPtr qiAgile));
+        Release(qiAgile);
+        Assert.Equal(WebView2Com.E_NOINTERFACE, QueryInterface(ptr, Guid.NewGuid(), out _));
+
+        // Stat reports exact bounded length
+        STATSTG stat = default;
+        var statFn = (delegate* unmanaged[Stdcall]<IntPtr, STATSTG*, uint, int>)WebView2Com.GetVtableSlot(ptr, WebView2VtableSlots.IStream_Stat);
+        Assert.Equal(WebView2Com.S_OK, statFn(ptr, &stat, 1));
+        Assert.Equal(2u, stat.type);
+        Assert.Equal(10UL, stat.cbSize);
+
+        // Read in chunks of 4 bytes -> 4, 4, 2 (S_FALSE), 0 (S_FALSE)
+        var readFn = (delegate* unmanaged[Stdcall]<IntPtr, byte*, uint, uint*, int>)WebView2Com.GetVtableSlot(ptr, WebView2VtableSlots.IStream_Read);
+        var collected = new MemoryStream();
+        var chunk = new byte[4];
+        fixed (byte* pChunk = chunk)
+        {
+            uint cbRead = 0;
+            Assert.Equal(WebView2Com.S_OK, readFn(ptr, pChunk, 4, &cbRead));
+            Assert.Equal(4u, cbRead);
+            collected.Write(chunk, 0, (int)cbRead);
+
+            Assert.Equal(WebView2Com.S_OK, readFn(ptr, pChunk, 4, &cbRead));
+            Assert.Equal(4u, cbRead);
+            collected.Write(chunk, 0, (int)cbRead);
+
+            Assert.Equal(WebView2Com.S_FALSE, readFn(ptr, pChunk, 4, &cbRead));
+            Assert.Equal(2u, cbRead);
+            collected.Write(chunk, 0, (int)cbRead);
+
+            Assert.Equal(WebView2Com.S_FALSE, readFn(ptr, pChunk, 4, &cbRead));
+            Assert.Equal(0u, cbRead);
+        }
+        Assert.Equal("0123456789", Encoding.ASCII.GetString(collected.ToArray()));
+        Assert.Equal(12, tracking.Position);
+        Assert.Equal(0, tracking.DisposeCount);
+
+        // Release to 0 disposes underlying stream exactly once
+        Assert.Equal(0u, Release(ptr));
+        Assert.Equal(1, tracking.DisposeCount);
+        resp.Dispose();
+        Assert.Equal(1, tracking.DisposeCount);
+
+        // 2. Premature EOF returns STG_E_READFAULT and disposes once on Release
+        var shortStream = new WebResourceHandlerPhase2Tests.TrackingStream([1, 2, 3]);
+        var shortResp = WebResourceResponse.FromStream(shortStream, 10);
+        var shortCom = new WebView2ManagedIStream(shortResp);
+        fixed (byte* pChunk = chunk)
+        {
+            uint cbRead = 99;
+            int hr = readFn(shortCom.ComPointer, pChunk, 4, &cbRead);
+            Assert.Equal(WebView2Com.STG_E_READFAULT, hr);
+            Assert.Equal(0u, cbRead);
+        }
+        Assert.Equal(0u, Release(shortCom.ComPointer));
+        Assert.Equal(1, shortStream.DisposeCount);
+
+        // 3. Cancellation returns E_ABORT and disposes once on Release
+        using var cts = new CancellationTokenSource();
+        var cancelStream = new WebResourceHandlerPhase2Tests.TrackingStream([1, 2, 3, 4, 5]);
+        var cancelResp = WebResourceResponse.FromStream(cancelStream, 5);
+        var cancelCom = new WebView2ManagedIStream(cancelResp, cts.Token);
+        cts.Cancel();
+        fixed (byte* pChunk = chunk)
+        {
+            uint cbRead = 0;
+            Assert.Equal(WebView2Com.E_ABORT, readFn(cancelCom.ComPointer, pChunk, 4, &cbRead));
+        }
+        Assert.Equal(0u, Release(cancelCom.ComPointer));
+        Assert.Equal(1, cancelStream.DisposeCount);
+
+        // 4. Unknown-length non-seekable stream: Stat returns E_NOTIMPL, reads to EOF, disposes once
+        var unknownStream = new WebResourceHandlerPhase2Tests.NonSeekableStream(Encoding.ASCII.GetBytes("abc"));
+        var unknownResp = new WebResourceResponse(unknownStream);
+        var unknownCom = new WebView2ManagedIStream(unknownResp);
+        Assert.Equal(WebView2Com.E_NOTIMPL, statFn(unknownCom.ComPointer, &stat, 1));
+        fixed (byte* pChunk = chunk)
+        {
+            uint cbRead = 0;
+            Assert.Equal(WebView2Com.S_FALSE, readFn(unknownCom.ComPointer, pChunk, 4, &cbRead));
+            Assert.Equal(3u, cbRead);
+            Assert.Equal("abc", Encoding.ASCII.GetString(chunk, 0, 3));
+        }
+        Assert.Equal(0u, Release(unknownCom.ComPointer));
+        Assert.Equal(1, unknownStream.DisposeCount);
+    }
+
+    [Fact]
+    public async Task Deferred_streaming_resolution_auto_disposes_late_response_when_cancelled()
+    {
+        var tcs = new TaskCompletionSource<WebResourceResponse?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cts = new CancellationTokenSource();
+
+        var resolveTask = WebView2ResourceResponse.ResolveForStreamingAsync(tcs.Task, cts.Token);
+        cts.Cancel();
+
+        var lateStream = new WebResourceHandlerPhase2Tests.TrackingStream(Encoding.UTF8.GetBytes("late-win32"));
+        tcs.SetResult(WebResourceResponse.FromStream(lateStream, 10));
+
+        var resolved = await resolveTask;
+        Assert.True(resolved.IsCancelled);
+        Assert.Null(resolved.Response);
+        Assert.Equal(1, lateStream.DisposeCount);
+    }
+
+    sealed unsafe class FakeBodyWebResourceRequest : IDisposable
+    {
+        readonly byte[]? _body;
+        readonly int _hr;
+        readonly int _chunkLimit;
+        readonly IntPtr _reqVtable;
+        readonly IntPtr _reqObj;
+        readonly IntPtr _stmVtable;
+        readonly IntPtr _stmObj;
+        readonly GCHandle _self;
+        int _offset;
+        public int StreamRefCount;
+
+        public IntPtr ComPointer => _reqObj;
+
+        public FakeBodyWebResourceRequest(byte[]? body, int hr = 0, int chunkLimit = 64 * 1024)
+        {
+            _body = body;
+            _hr = hr;
+            _chunkLimit = chunkLimit;
+            _self = GCHandle.Alloc(this);
+            IntPtr selfPtr = GCHandle.ToIntPtr(_self);
+
+            _reqVtable = Marshal.AllocHGlobal(IntPtr.Size * 10);
+            for (int i = 0; i < 10; i++) Marshal.WriteIntPtr(_reqVtable, i * IntPtr.Size, IntPtr.Zero);
+            Marshal.WriteIntPtr(_reqVtable, WebView2VtableSlots.WebResourceRequest_get_Content * IntPtr.Size,
+                (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)&ReqGetContent);
+            _reqObj = Marshal.AllocHGlobal(IntPtr.Size * 2);
+            Marshal.WriteIntPtr(_reqObj, 0, _reqVtable);
+            Marshal.WriteIntPtr(_reqObj, IntPtr.Size, selfPtr);
+
+            _stmVtable = Marshal.AllocHGlobal(IntPtr.Size * 4);
+            for (int i = 0; i < 4; i++) Marshal.WriteIntPtr(_stmVtable, i * IntPtr.Size, IntPtr.Zero);
+            Marshal.WriteIntPtr(_stmVtable, 2 * IntPtr.Size, (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint>)&StmRelease);
+            Marshal.WriteIntPtr(_stmVtable, WebView2VtableSlots.IStream_Read * IntPtr.Size,
+                (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, byte*, uint, uint*, int>)&StmRead);
+            _stmObj = Marshal.AllocHGlobal(IntPtr.Size * 2);
+            Marshal.WriteIntPtr(_stmObj, 0, _stmVtable);
+            Marshal.WriteIntPtr(_stmObj, IntPtr.Size, selfPtr);
+        }
+
+        static FakeBodyWebResourceRequest Self(IntPtr obj) =>
+            (FakeBodyWebResourceRequest)GCHandle.FromIntPtr(Marshal.ReadIntPtr(obj, IntPtr.Size)).Target!;
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvStdcall) })]
+        static int ReqGetContent(IntPtr self, IntPtr* outStream)
+        {
+            var s = Self(self);
+            if (s._hr < 0)
+            {
+                *outStream = IntPtr.Zero;
+                return s._hr;
+            }
+            if (s._body is null)
+            {
+                *outStream = IntPtr.Zero;
+                return 0;
+            }
+            s.StreamRefCount++;
+            s._offset = 0;
+            *outStream = s._stmObj;
+            return 0;
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvStdcall) })]
+        static uint StmRelease(IntPtr self) => (uint)Math.Max(0, --Self(self).StreamRefCount);
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvStdcall) })]
+        static int StmRead(IntPtr self, byte* pv, uint cb, uint* pcbRead)
+        {
+            var s = Self(self);
+            int remaining = s._body!.Length - s._offset;
+            int toCopy = (int)Math.Min(Math.Min(remaining, s._chunkLimit), cb);
+            if (toCopy > 0)
+            {
+                Marshal.Copy(s._body, s._offset, (IntPtr)pv, toCopy);
+                s._offset += toCopy;
+            }
+            if (pcbRead is not null) *pcbRead = (uint)toCopy;
+            return toCopy < cb ? WebView2Com.S_FALSE : WebView2Com.S_OK;
+        }
+
+        public void Dispose()
+        {
+            Marshal.FreeHGlobal(_stmObj);
+            Marshal.FreeHGlobal(_stmVtable);
+            Marshal.FreeHGlobal(_reqObj);
+            Marshal.FreeHGlobal(_reqVtable);
+            if (_self.IsAllocated) _self.Free();
+        }
+    }
 }

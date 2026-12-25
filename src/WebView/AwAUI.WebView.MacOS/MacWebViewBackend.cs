@@ -30,7 +30,9 @@ public sealed class MacWebViewBackend : WebViewBackend
         | WebViewCapabilities.IncognitoProfile
         | WebViewCapabilities.TransparentBackground
         | WebViewCapabilities.ProcessCrashRecovery
-        | WebViewCapabilities.CustomSchemeRequestHeaders;
+        | WebViewCapabilities.CustomSchemeRequestHeaders
+        | WebViewCapabilities.CustomSchemeRequestBody
+        | WebViewCapabilities.CustomSchemeStreamingResponse;
 
     public override Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
@@ -98,7 +100,8 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
 
     readonly IWebViewEvents _events;
     readonly ConcurrentDictionary<string, WebResourceHandler> _resourceHandlers = new(StringComparer.OrdinalIgnoreCase);
-    readonly ConcurrentDictionary<IntPtr, byte> _activeSchemeTasks = new();
+    readonly ConcurrentDictionary<IntPtr, CancellationTokenSource> _activeSchemeTasks = new();
+    readonly CancellationTokenSource _disposeCts = new();
     IntPtr _webView;
     IntPtr _userContentController;
     IntPtr _navDelegate;
@@ -439,7 +442,14 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
     {
         if (_disposed) return;
         _disposed = true;
-        _activeSchemeTasks.Clear();
+        try { _disposeCts.Cancel(); } catch { }
+        foreach (var kv in _activeSchemeTasks)
+        {
+            if (_activeSchemeTasks.TryRemove(kv.Key, out var cts))
+            {
+                try { cts.Cancel(); } catch { }
+            }
+        }
         IntPtr pool = objc_autoreleasePoolPush();
         try
         {
@@ -704,18 +714,32 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
                 return;
             }
 
-            WebResourceRequest resourceRequest;
-            try { resourceRequest = new WebResourceRequest(uri, method, ReadRequestHeaders(req)); }
-            catch
+            if (uri.OriginalString.Length > WebResourceRequest.MaxUriLength)
             {
                 FailSchemeTask(urlSchemeTask, -1000);
                 return;
             }
 
-            inst._activeSchemeTasks[urlSchemeTask] = 1;
+            var headers = ReadRequestHeaders(req);
+            TryExtractRequestBodySync(req, headers, out Stream? syncBody, out long? syncContentLength, out IntPtr retainedBodyStream);
+
+            var taskCts = CancellationTokenSource.CreateLinkedTokenSource(inst._disposeCts.Token);
+            inst._activeSchemeTasks[urlSchemeTask] = taskCts;
+            if (inst._disposed)
+            {
+                if (inst._activeSchemeTasks.TryRemove(urlSchemeTask, out _))
+                {
+                    try { taskCts.Cancel(); } catch { }
+                }
+                taskCts.Dispose();
+                if (retainedBodyStream != IntPtr.Zero) Release(retainedBodyStream);
+                FailSchemeTask(urlSchemeTask, -999);
+                return;
+            }
+
             IntPtr retainedTask = Retain(urlSchemeTask);
             IntPtr retainedUrl = Retain(nsUrl);
-            _ = HandleSchemeTaskAsync(inst, handler, resourceRequest, retainedTask, retainedUrl);
+            _ = HandleSchemeTaskAsync(inst, handler, uri, method, headers, syncBody, syncContentLength, retainedBodyStream, retainedTask, retainedUrl, taskCts);
         }
         catch
         {
@@ -723,7 +747,7 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
         }
     }
 
-    static Dictionary<string, string>? ReadRequestHeaders(IntPtr req)
+    internal static List<KeyValuePair<string, string>>? ReadRequestHeaders(IntPtr req)
     {
         if (req == IntPtr.Zero) return null;
         IntPtr dict = Send(req, Sel("allHTTPHeaderFields"));
@@ -732,7 +756,7 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
         if (keys == IntPtr.Zero) return null;
         nuint count = SendNUInt(keys, Sel("count"));
         if (count == 0) return null;
-        var headers = new Dictionary<string, string>((int)Math.Min(count, 256), StringComparer.OrdinalIgnoreCase);
+        var headers = new List<KeyValuePair<string, string>>((int)Math.Min(count, 256));
         IntPtr objectAtIndex = Sel("objectAtIndex:");
         IntPtr objectForKey = Sel("objectForKey:");
         for (nuint i = 0; i < count; i++)
@@ -743,11 +767,126 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
             if (name.Length == 0) continue;
             IntPtr valObj = Send(dict, objectForKey, keyObj);
             string value = valObj != IntPtr.Zero ? FromNSString(valObj) : string.Empty;
-            headers[name] = headers.TryGetValue(name, out var existing) && existing.Length > 0
-                ? string.Concat(existing, ", ", value)
-                : value;
+            headers.Add(new KeyValuePair<string, string>(name, value));
         }
         return headers.Count > 0 ? headers : null;
+    }
+
+    /// <summary>
+    /// 在主线程回调内提取 <c>NSURLRequest</c> 请求体：
+    /// 若存在内存 <c>HTTPBody</c> 则直接复制；若为 <c>HTTPBodyStream</c> 则 retain 留待线程池读取；
+    /// 两者皆空时结合 <c>Content-Length</c> 区分“已知无正文（Stream.Null）”与“无法提供（null）”。
+    /// </summary>
+    internal static bool TryExtractRequestBodySync(
+        IntPtr req,
+        IReadOnlyList<KeyValuePair<string, string>>? headers,
+        out Stream? content,
+        out long? contentLength,
+        out IntPtr retainedBodyStream)
+    {
+        retainedBodyStream = IntPtr.Zero;
+        if (req == IntPtr.Zero)
+        {
+            content = null;
+            contentLength = null;
+            return true;
+        }
+
+        IntPtr bodyData = Send(req, Sel("HTTPBody"));
+        if (bodyData != IntPtr.Zero)
+        {
+            nuint len = SendNUInt(bodyData, Sel("length"));
+            if (len == 0)
+            {
+                content = Stream.Null;
+                contentLength = 0;
+                return true;
+            }
+            if (len > int.MaxValue)
+            {
+                content = null;
+                contentLength = null;
+                return true;
+            }
+            IntPtr bytesPtr = Send(bodyData, Sel("bytes"));
+            if (bytesPtr == IntPtr.Zero)
+            {
+                content = Stream.Null;
+                contentLength = 0;
+                return true;
+            }
+            var copy = new byte[(int)len];
+            Marshal.Copy(bytesPtr, copy, 0, copy.Length);
+            content = new MemoryStream(copy, 0, copy.Length, writable: false, publiclyVisible: true);
+            contentLength = copy.Length;
+            return true;
+        }
+
+        IntPtr bodyStream = Send(req, Sel("HTTPBodyStream"));
+        if (bodyStream != IntPtr.Zero)
+        {
+            retainedBodyStream = Retain(bodyStream);
+            content = null;
+            contentLength = WebResourceContentHelper.TryParseContentLength(headers);
+            return false;
+        }
+
+        // 两者都为 nil：若请求头声明了正数 Content-Length 说明底层未能给出正文（返回 null），否则明确为空正文（Stream.Null）
+        long? headerLen = WebResourceContentHelper.TryParseContentLength(headers);
+        if (headerLen is > 0)
+        {
+            content = null;
+            contentLength = null;
+            return true;
+        }
+
+        content = Stream.Null;
+        contentLength = 0;
+        return true;
+    }
+
+    internal static (Stream? Content, long? ContentLength) ReadRetainedNSInputStream(IntPtr bodyStream, CancellationToken ct)
+    {
+        if (bodyStream == IntPtr.Zero) return (Stream.Null, 0);
+        const nuint NSStreamStatusNotOpen = 0;
+        IntPtr pool = objc_autoreleasePoolPush();
+        try
+        {
+            if (SendNUInt(bodyStream, Sel("streamStatus")) == NSStreamStatusNotOpen)
+                SendVoid(bodyStream, Sel("open"));
+
+            using var ms = new MemoryStream();
+            var chunk = s_schemeBufferPool.Rent(64 * 1024);
+            try
+            {
+                IntPtr readSel = Sel("read:maxLength:");
+                fixed (byte* pChunk = chunk)
+                {
+                    while (true)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        nint n = SendRead(bodyStream, readSel, pChunk, (nuint)chunk.Length);
+                        if (n < 0) return (null, null);
+                        if (n == 0) break;
+                        ms.Write(chunk, 0, (int)n);
+                    }
+                }
+            }
+            finally
+            {
+                s_schemeBufferPool.Return(chunk);
+            }
+
+            if (ms.Length == 0) return (Stream.Null, 0);
+            var bytes = ms.ToArray();
+            return (new MemoryStream(bytes, 0, bytes.Length, writable: false, publiclyVisible: true), bytes.Length);
+        }
+        finally
+        {
+            try { SendVoid(bodyStream, Sel("close")); } catch { }
+            Release(bodyStream);
+            objc_autoreleasePoolPop(pool);
+        }
     }
 
     static void FailSchemeTask(IntPtr urlSchemeTask, long errorCode)
@@ -774,33 +913,58 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
     /// <list type="bullet">
     /// <item>公开缓冲的 MemoryStream（<see cref="WebResourceResponse.FromBytes"/> / <see cref="WebResourceResponse.FromText"/>）直接按块切片，零托管拷贝；</item>
     /// <item>其他流（文件、内嵌资源、网络）用 <see cref="ArrayPool{T}"/> 单块缓冲循环读取，零托管分配；</item>
-    /// <item>可寻址流补发 Content-Length，WebKit 可提前分配并渐进解析；</item>
+    /// <item>声明 <see cref="WebResourceResponse.ContentLength"/> 时严格只读恰好该字节数，提前 EOF 视为失败；</item>
     /// <item>每块在主队列上送达后才读取下一块（背压），且第一块与响应头、最后一块与 didFinish 合并在同一次往返，小资源仍只需一次主线程跳转。</item>
     /// </list>
     /// </summary>
     static async Task HandleSchemeTaskAsync(
         MacWebViewInstance inst,
         WebResourceHandler handler,
-        WebResourceRequest request,
+        Uri uri,
+        string method,
+        List<KeyValuePair<string, string>>? requestHeaders,
+        Stream? syncBody,
+        long? syncContentLength,
+        IntPtr retainedBodyStream,
         IntPtr task,
-        IntPtr nsUrl)
+        IntPtr nsUrl,
+        CancellationTokenSource taskCts)
     {
+        CancellationToken ct = taskCts.Token;
         WebResourceResponse? response = null;
         byte[]? rented = null;
         bool headersSent = false;
+        IntPtr bodyStreamToRelease = retainedBodyStream;
         try
         {
             int status;
             string contentType;
-            long? contentLength;
-            List<KeyValuePair<string, string>>? extraHeaders = null;
+            long? headerContentLength;
+            long? explicitLength = null;
+            IReadOnlyList<KeyValuePair<string, string>>? extraHeaders = null;
             bool handlerFailed = false;
             // 立即让出到线程池：处理器自身的文件探测/打开（StaticFolderResourceHandler 每次请求要做存在性检查与逐级符号链接校验）
-            // 以及后续读流、NSData 拷贝全部离开 UI 线程。处理器本就须线程无关（Android 后端在 Chromium IO 线程上调用）。
+            // 以及请求正文流读取、响应读流、NSData 拷贝全部离开 UI 线程。处理器本就须线程无关（Android 后端在 Chromium IO 线程上调用）。
             await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            if (ct.IsCancellationRequested || inst._disposed) return;
+
+            Stream? bodyContent = syncBody;
+            long? bodyLength = syncContentLength;
+            if (bodyStreamToRelease != IntPtr.Zero)
+            {
+                IntPtr streamPtr = bodyStreamToRelease;
+                bodyStreamToRelease = IntPtr.Zero;
+                (bodyContent, bodyLength) = ReadRetainedNSInputStream(streamPtr, ct);
+            }
+
+            var request = new WebResourceRequest(uri, method, requestHeaders, isMainFrame: false, content: bodyContent, contentLength: bodyLength);
             try
             {
-                response = await handler.HandleAsync(request, CancellationToken.None).ConfigureAwait(false);
+                response = await handler.HandleAsync(request, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
             }
             catch
             {
@@ -808,22 +972,23 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
                 handlerFailed = true;
             }
 
+            if (ct.IsCancellationRequested || inst._disposed) return;
+
             if (response is not null)
             {
                 status = response.StatusCode;
                 contentType = response.ContentType;
-                contentLength = TryGetRemainingLength(response.Content);
-                if (response.Headers.Count > 0)
-                {
-                    extraHeaders = new List<KeyValuePair<string, string>>(response.Headers.Count);
-                    foreach (var kv in response.Headers) extraHeaders.Add(kv);
-                }
+                explicitLength = response.ContentLength;
+                headerContentLength = explicitLength ?? TryGetRemainingLength(response.Content);
+                var allHeaders = response.GetAllHeaderEntries();
+                if (allHeaders.Count > 0) extraHeaders = allHeaders;
             }
             else
             {
                 status = handlerFailed ? 500 : 404;
                 contentType = handlerFailed ? "text/plain; charset=utf-8" : "application/octet-stream";
-                contentLength = 0;
+                explicitLength = 0;
+                headerContentLength = 0;
             }
 
             var content = response?.Content;
@@ -834,46 +999,78 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
             {
                 var ms2 = (MemoryStream)content!;
                 visibleOffset = (int)Math.Min(ms2.Position, visible.Count);
+                if (explicitLength is long reqLen && visible.Count - visibleOffset < reqLen)
+                    throw new EndOfStreamException($"Response stream ended prematurely before reading {reqLen} bytes.");
             }
             // 缓冲按实际长度裁剪：2 KB 资源只租 2 KB，不再为每个小请求占用整块
-            int chunkSize = contentLength is long known
+            int chunkSize = headerContentLength is long known
                 ? (int)Math.Clamp(known, 1, SchemeChunkBytes)
                 : SchemeUnknownLengthChunkBytes;
+            long remaining = explicitLength ?? 0;
             long totalRead = 0;
-            if (!zeroCopy && content is not null)
+            if (!zeroCopy && content is not null && (!explicitLength.HasValue || remaining > 0))
             {
                 rented = s_schemeBufferPool.Rent(chunkSize);
             }
 
             while (true)
             {
+                if (ct.IsCancellationRequested || inst._disposed) return;
+
                 ArraySegment<byte> chunk;
                 bool eof;
-                if (content is null)
+                if (content is null || (explicitLength.HasValue && remaining == 0))
                 {
                     chunk = default;
                     eof = true;
                 }
                 else if (zeroCopy)
                 {
-                    int count = Math.Min(SchemeChunkBytes, visible.Count - visibleOffset);
+                    int available = visible.Count - visibleOffset;
+                    int count = explicitLength.HasValue
+                        ? (int)Math.Min(SchemeChunkBytes, remaining)
+                        : Math.Min(SchemeChunkBytes, available);
                     chunk = new ArraySegment<byte>(visible.Array!, visible.Offset + visibleOffset, count);
                     visibleOffset += count;
-                    eof = visibleOffset >= visible.Count;
+                    if (explicitLength.HasValue)
+                    {
+                        remaining -= count;
+                        eof = remaining == 0;
+                    }
+                    else
+                    {
+                        eof = visibleOffset >= visible.Count;
+                    }
+                }
+                else if (explicitLength.HasValue)
+                {
+                    int want = (int)Math.Min(chunkSize, remaining);
+                    int filled = 0;
+                    while (filled < want)
+                    {
+                        int n = await content.ReadAsync(rented.AsMemory(filled, want - filled), ct).ConfigureAwait(false);
+                        if (n <= 0)
+                            throw new EndOfStreamException($"Response stream ended prematurely after {totalRead + filled} of {explicitLength.Value} bytes.");
+                        filled += n;
+                    }
+                    chunk = new ArraySegment<byte>(rented!, 0, filled);
+                    totalRead += filled;
+                    remaining -= filled;
+                    eof = remaining == 0;
                 }
                 else
                 {
                     int filled = 0;
                     while (filled < chunkSize)
                     {
-                        int n = await content.ReadAsync(rented.AsMemory(filled, chunkSize - filled)).ConfigureAwait(false);
+                        int n = await content.ReadAsync(rented.AsMemory(filled, chunkSize - filled), ct).ConfigureAwait(false);
                         if (n <= 0) break;
                         filled += n;
                     }
                     chunk = new ArraySegment<byte>(rented!, 0, filled);
                     totalRead += filled;
                     // 已知长度时读满即结束，省掉一次只为确认 EOF 的空读与主线程往返（小资源保持单次往返）
-                    eof = filled < chunkSize || (contentLength is long expected && totalRead >= expected);
+                    eof = filled < chunkSize || (headerContentLength is long expected && totalRead >= expected);
                 }
 
                 bool sendHeaders = !headersSent;
@@ -881,12 +1078,12 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
                 IntPtr data = chunk.Count > 0 ? CreateRetainedNSData(chunk.AsSpan()) : IntPtr.Zero;
                 bool delivered = await RunOnMainAsync(() =>
                 {
-                    if (inst._disposed || !inst._activeSchemeTasks.ContainsKey(task))
+                    if (inst._disposed || ct.IsCancellationRequested || !inst._activeSchemeTasks.ContainsKey(task))
                     {
                         Release(data);
                         return false;
                     }
-                    if (sendHeaders && !SendSchemeResponseHeaders(task, nsUrl, status, contentType, contentLength, extraHeaders))
+                    if (sendHeaders && !SendSchemeResponseHeaders(task, nsUrl, status, contentType, headerContentLength, extraHeaders))
                     {
                         Release(data);
                         inst._activeSchemeTasks.TryRemove(task, out _);
@@ -911,20 +1108,30 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
                 if (!delivered || eof) break;
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // 已取消或实例已释放：不向失效 WKURLSchemeTask 写入
+        }
         catch
         {
-            // 读流中途失败：响应头可能已发出，统一以失败结束任务，避免 WebKit 一直等待
-            await RunOnMainAsync(() =>
+            // 读流中途失败（含提前 EOF）：响应头可能已发出，统一以失败结束任务，避免 WebKit 一直等待
+            if (!ct.IsCancellationRequested && !inst._disposed)
             {
-                if (!inst._disposed && inst._activeSchemeTasks.TryRemove(task, out _))
-                    FailSchemeTask(task, headersSent ? -1005 : -1011);
-                return true;
-            }).ConfigureAwait(false);
+                await RunOnMainAsync(() =>
+                {
+                    if (!inst._disposed && !ct.IsCancellationRequested && inst._activeSchemeTasks.TryRemove(task, out _))
+                        FailSchemeTask(task, headersSent ? -1005 : -1011);
+                    return true;
+                }).ConfigureAwait(false);
+            }
         }
         finally
         {
             try { response?.Dispose(); } catch { }
             if (rented is not null) s_schemeBufferPool.Return(rented);
+            if (bodyStreamToRelease != IntPtr.Zero) Release(bodyStreamToRelease);
+            inst._activeSchemeTasks.TryRemove(task, out _);
+            taskCts.Dispose();
             DispatchMainAsync(() =>
             {
                 Release(nsUrl);
@@ -949,17 +1156,26 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
         return null;
     }
 
-    static bool SendSchemeResponseHeaders(IntPtr task, IntPtr nsUrl, int status, string contentType, long? contentLength, List<KeyValuePair<string, string>>? extraHeaders)
+    internal static Dictionary<string, string> BuildSchemeResponseHeaders(
+        string contentType,
+        long? contentLength,
+        IReadOnlyList<KeyValuePair<string, string>>? extraHeaders)
     {
-        IntPtr headers = Send(Class("NSMutableDictionary"), Sel("dictionary"));
-        SendVoid(headers, Sel("setObject:forKey:"), ToNSString(contentType), ToNSString("Content-Type"));
+        var result = extraHeaders is not null
+            ? WebResourceContentHelper.FoldSafeResponseHeaders(extraHeaders, skipContentType: true)
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        result["Content-Type"] = WebResourceContentHelper.IsHeaderSafe(contentType) ? contentType : "application/octet-stream";
         if (contentLength is long len)
-            SendVoid(headers, Sel("setObject:forKey:"), ToNSString(len.ToString(System.Globalization.CultureInfo.InvariantCulture)), ToNSString("Content-Length"));
-        if (extraHeaders is not null)
-        {
-            for (int i = 0; i < extraHeaders.Count; i++)
-                SendVoid(headers, Sel("setObject:forKey:"), ToNSString(extraHeaders[i].Value), ToNSString(extraHeaders[i].Key));
-        }
+            result["Content-Length"] = len.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return result;
+    }
+
+    static bool SendSchemeResponseHeaders(IntPtr task, IntPtr nsUrl, int status, string contentType, long? contentLength, IReadOnlyList<KeyValuePair<string, string>>? extraHeaders)
+    {
+        var merged = BuildSchemeResponseHeaders(contentType, contentLength, extraHeaders);
+        IntPtr headers = Send(Class("NSMutableDictionary"), Sel("dictionary"));
+        foreach (var kv in merged)
+            SendVoid(headers, Sel("setObject:forKey:"), ToNSString(kv.Value), ToNSString(kv.Key));
 
         IntPtr httpResp = SendHttpResponse(
             Send(Class("NSHTTPURLResponse"), Sel("alloc")),
@@ -1019,8 +1235,11 @@ internal sealed unsafe class MacWebViewInstance : WebViewInstance
     {
         try
         {
-            if (s_bySchemeHandler.TryGetValue(self, out var inst))
-                inst._activeSchemeTasks.TryRemove(urlSchemeTask, out _);
+            if (s_bySchemeHandler.TryGetValue(self, out var inst)
+                && inst._activeSchemeTasks.TryRemove(urlSchemeTask, out var taskCts))
+            {
+                try { taskCts.Cancel(); } catch { }
+            }
         }
         catch { }
     }

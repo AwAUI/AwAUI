@@ -35,7 +35,8 @@ public sealed class OhosWebViewBackend : WebViewBackend
         | WebViewCapabilities.DevTools
         | WebViewCapabilities.IncognitoProfile
         | WebViewCapabilities.TransparentBackground
-        | WebViewCapabilities.ProcessCrashRecovery;
+        | WebViewCapabilities.ProcessCrashRecovery
+        | WebViewCapabilities.CustomSchemeStreamingResponse;
 
     /// <summary>
     /// 启动早期向 <c>libohweb.so</c> 注册全部自定义协议（必须在任何 ArkUI <c>Web</c> 实例创建之前调用）。

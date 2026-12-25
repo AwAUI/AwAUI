@@ -1,6 +1,8 @@
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -30,7 +32,9 @@ public sealed class IosWebViewBackend : WebViewBackend
         | WebViewCapabilities.IncognitoProfile
         | WebViewCapabilities.TransparentBackground
         | WebViewCapabilities.ProcessCrashRecovery
-        | WebViewCapabilities.CustomSchemeRequestHeaders;
+        | WebViewCapabilities.CustomSchemeRequestHeaders
+        | WebViewCapabilities.CustomSchemeRequestBody
+        | WebViewCapabilities.CustomSchemeStreamingResponse;
 
     public override Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
@@ -371,26 +375,32 @@ internal sealed class IosWebViewInstance : WebViewInstance
 
     sealed class SchemeHandler : NSObject, IWKUrlSchemeHandler
     {
+        const int SchemeChunkBytes = 256 * 1024;
+        const int SchemeUnknownLengthChunkBytes = 128 * 1024;
+
         readonly WeakReference<IosWebViewInstance> _ownerRef;
-        readonly Dictionary<IntPtr, CancellationTokenSource> _activeTasks = new();
+        readonly ConcurrentDictionary<IntPtr, CancellationTokenSource> _activeTasks = new();
 
         public SchemeHandler(IosWebViewInstance owner) => _ownerRef = new WeakReference<IosWebViewInstance>(owner);
 
         public void CancelAllTasks()
         {
-            foreach (var cts in _activeTasks.Values)
+            foreach (var kv in _activeTasks)
             {
-                try { cts.Cancel(); } catch { }
-                cts.Dispose();
+                if (_activeTasks.TryRemove(kv.Key, out var cts))
+                {
+                    try { cts.Cancel(); } catch { }
+                }
             }
-            _activeTasks.Clear();
         }
 
         public void StartUrlSchemeTask(WKWebView webView, IWKUrlSchemeTask urlSchemeTask)
         {
-            string? urlStr = urlSchemeTask.Request?.Url?.AbsoluteString;
+            var nativeReq = urlSchemeTask.Request;
+            string? urlStr = nativeReq?.Url?.AbsoluteString;
             if (!_ownerRef.TryGetTarget(out var owner) || owner._disposed
                 || urlStr is null || !Uri.TryCreate(urlStr, UriKind.Absolute, out var uri)
+                || uri.OriginalString.Length > WebResourceRequest.MaxUriLength
                 || !owner._resourceHandlers.TryGetValue(uri.Scheme, out var handler))
             {
                 using var err = new NSError(NSError.NSUrlErrorDomain, -1002);
@@ -398,122 +408,327 @@ internal sealed class IosWebViewInstance : WebViewInstance
                 return;
             }
 
-            Dictionary<string, string>? headers = null;
-            if (urlSchemeTask.Request?.Headers is { Count: > 0 } nsHeaders)
+            List<KeyValuePair<string, string>>? headers = null;
+            if (nativeReq?.Headers is { Count: > 0 } nsHeaders)
             {
-                headers = new Dictionary<string, string>((int)nsHeaders.Count, StringComparer.OrdinalIgnoreCase);
+                headers = new List<KeyValuePair<string, string>>((int)nsHeaders.Count);
                 foreach (var kv in nsHeaders)
                 {
                     string name = kv.Key?.ToString() ?? string.Empty;
                     if (name.Length == 0) continue;
-                    string value = kv.Value?.ToString() ?? string.Empty;
-                    headers[name] = headers.TryGetValue(name, out var existing) && existing.Length > 0
-                        ? string.Concat(existing, ", ", value)
-                        : value;
+                    headers.Add(new KeyValuePair<string, string>(name, kv.Value?.ToString() ?? string.Empty));
                 }
             }
 
-            WebResourceRequest req;
-            try { req = new WebResourceRequest(uri, urlSchemeTask.Request?.HttpMethod ?? "GET", headers); }
-            catch
+            Stream? syncBody = null;
+            long? syncBodyLen = null;
+            NSInputStream? bodyStream = null;
+            if (nativeReq?.Body is { } bodyData)
             {
-                using var err = new NSError(NSError.NSUrlErrorDomain, -1000);
-                urlSchemeTask.DidFailWithError(err);
-                return;
+                if (bodyData.Length == 0)
+                {
+                    syncBody = Stream.Null;
+                    syncBodyLen = 0;
+                }
+                else
+                {
+                    var bytes = bodyData.ToArray();
+                    syncBody = new MemoryStream(bytes, 0, bytes.Length, writable: false, publiclyVisible: true);
+                    syncBodyLen = bytes.Length;
+                }
+            }
+            else if (nativeReq?.BodyStream is { } nsStream)
+            {
+                bodyStream = nsStream;
+                syncBodyLen = WebResourceContentHelper.TryParseContentLength(headers);
+            }
+            else
+            {
+                long? headerLen = WebResourceContentHelper.TryParseContentLength(headers);
+                if (headerLen is > 0)
+                {
+                    syncBody = null;
+                    syncBodyLen = null;
+                }
+                else
+                {
+                    syncBody = Stream.Null;
+                    syncBodyLen = 0;
+                }
             }
 
             var cts = new CancellationTokenSource();
             IntPtr taskHandle = urlSchemeTask.Handle.Handle;
             _activeTasks[taskHandle] = cts;
-            _ = CompleteAsync(this, handler, req, urlSchemeTask, taskHandle, urlSchemeTask.Request!.Url!, cts.Token);
+            _ = CompleteAsync(
+                this,
+                handler,
+                uri,
+                nativeReq?.HttpMethod ?? "GET",
+                headers,
+                syncBody,
+                syncBodyLen,
+                bodyStream,
+                urlSchemeTask,
+                taskHandle,
+                nativeReq!.Url!,
+                cts);
+        }
+
+        static (Stream? Content, long? ContentLength) ReadNSInputStream(NSInputStream stream, CancellationToken ct)
+        {
+            try
+            {
+                if (stream.Status == NSStreamStatus.NotOpen)
+                    stream.Open();
+
+                using var ms = new MemoryStream();
+                var chunk = ArrayPool<byte>.Shared.Rent(64 * 1024);
+                try
+                {
+                    while (true)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        nint n = stream.Read(chunk, (nuint)chunk.Length);
+                        if (n < 0) return (null, null);
+                        if (n == 0) break;
+                        ms.Write(chunk, 0, (int)n);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(chunk);
+                }
+
+                if (ms.Length == 0) return (Stream.Null, 0);
+                var bytes = ms.ToArray();
+                return (new MemoryStream(bytes, 0, bytes.Length, writable: false, publiclyVisible: true), bytes.Length);
+            }
+            finally
+            {
+                try { stream.Close(); } catch { }
+            }
+        }
+
+        static long? TryGetRemainingLength(Stream stream)
+        {
+            try
+            {
+                if (stream.CanSeek) return Math.Max(0, stream.Length - stream.Position);
+            }
+            catch { }
+            return null;
+        }
+
+        static Task<bool> RunOnMainAsync(Func<bool> work)
+        {
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            NSRunLoop.Main.BeginInvokeOnMainThread(() =>
+            {
+                try { tcs.TrySetResult(work()); }
+                catch { tcs.TrySetResult(false); }
+            });
+            return tcs.Task;
         }
 
         static async Task CompleteAsync(
             SchemeHandler self,
             WebResourceHandler handler,
-            WebResourceRequest request,
+            Uri uri,
+            string method,
+            List<KeyValuePair<string, string>>? requestHeaders,
+            Stream? syncBody,
+            long? syncBodyLen,
+            NSInputStream? bodyStream,
             IWKUrlSchemeTask task,
             IntPtr taskHandle,
             NSUrl nsUrl,
-            CancellationToken ct)
+            CancellationTokenSource cts)
         {
-            int status = 404;
-            string contentType = "application/octet-stream";
-            byte[] bytes = Array.Empty<byte>();
-            List<KeyValuePair<string, string>>? extraHeaders = null;
-            bool failed = false;
+            CancellationToken ct = cts.Token;
+            WebResourceResponse? response = null;
+            byte[]? rented = null;
+            bool headersSent = false;
 
             try
             {
-                using var response = await handler.HandleAsync(request, ct).ConfigureAwait(false);
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                if (ct.IsCancellationRequested) return;
+
+                Stream? reqContent = syncBody;
+                long? reqContentLength = syncBodyLen;
+                if (bodyStream is not null)
+                    (reqContent, reqContentLength) = ReadNSInputStream(bodyStream, ct);
+
+                var request = new WebResourceRequest(uri, method, requestHeaders, isMainFrame: false, content: reqContent, contentLength: reqContentLength);
+
+                bool handlerFailed = false;
+                try
+                {
+                    response = await handler.HandleAsync(request, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch
+                {
+                    response = null;
+                    handlerFailed = true;
+                }
+
+                if (ct.IsCancellationRequested) return;
+
+                int status;
+                string contentType;
+                long? explicitLength;
+                long? headerContentLength;
+                IReadOnlyList<KeyValuePair<string, string>>? extraHeaders = null;
+
                 if (response is not null)
                 {
                     status = response.StatusCode;
                     contentType = response.ContentType;
-                    using var ms = new MemoryStream();
-                    await response.Content.CopyToAsync(ms, ct).ConfigureAwait(false);
-                    bytes = ms.ToArray();
-                    if (response.Headers.Count > 0)
+                    explicitLength = response.ContentLength;
+                    headerContentLength = explicitLength ?? TryGetRemainingLength(response.Content);
+                    var entries = response.GetAllHeaderEntries();
+                    if (entries.Count > 0) extraHeaders = entries;
+                }
+                else
+                {
+                    status = handlerFailed ? 500 : 404;
+                    contentType = handlerFailed ? "text/plain; charset=utf-8" : "application/octet-stream";
+                    explicitLength = 0;
+                    headerContentLength = 0;
+                }
+
+                var content = response?.Content;
+                long remaining = explicitLength ?? 0;
+                long totalRead = 0;
+                int chunkSize = headerContentLength is long known
+                    ? (int)Math.Clamp(known, 1, SchemeChunkBytes)
+                    : SchemeUnknownLengthChunkBytes;
+
+                if (content is not null && (!explicitLength.HasValue || remaining > 0))
+                    rented = ArrayPool<byte>.Shared.Rent(chunkSize);
+
+                while (true)
+                {
+                    if (ct.IsCancellationRequested) return;
+
+                    int filled = 0;
+                    bool eof;
+                    if (content is null || (explicitLength.HasValue && remaining == 0))
                     {
-                        extraHeaders = new List<KeyValuePair<string, string>>(response.Headers.Count);
-                        foreach (var kv in response.Headers) extraHeaders.Add(kv);
+                        eof = true;
                     }
+                    else if (explicitLength.HasValue)
+                    {
+                        int want = (int)Math.Min(chunkSize, remaining);
+                        while (filled < want)
+                        {
+                            int n = await content.ReadAsync(rented.AsMemory(filled, want - filled), ct).ConfigureAwait(false);
+                            if (n <= 0)
+                                throw new EndOfStreamException($"Response stream ended prematurely after {totalRead + filled} of {explicitLength.Value} bytes.");
+                            filled += n;
+                        }
+                        totalRead += filled;
+                        remaining -= filled;
+                        eof = remaining == 0;
+                    }
+                    else
+                    {
+                        while (filled < chunkSize)
+                        {
+                            int n = await content.ReadAsync(rented.AsMemory(filled, chunkSize - filled), ct).ConfigureAwait(false);
+                            if (n <= 0) break;
+                            filled += n;
+                        }
+                        totalRead += filled;
+                        eof = filled < chunkSize || (headerContentLength is long expected && totalRead >= expected);
+                    }
+
+                    bool sendHeaders = !headersSent;
+                    NSData? nsData = filled > 0 ? NSData.FromArray(rented!.AsSpan(0, filled).ToArray()) : null;
+                    bool delivered = await RunOnMainAsync(() =>
+                    {
+                        using (nsData)
+                        {
+                            if (ct.IsCancellationRequested || !self._activeTasks.ContainsKey(taskHandle)
+                                || !self._ownerRef.TryGetTarget(out var owner) || owner._disposed)
+                                return false;
+
+                            if (sendHeaders)
+                            {
+                                var folded = extraHeaders is not null
+                                    ? WebResourceContentHelper.FoldSafeResponseHeaders(extraHeaders, skipContentType: true)
+                                    : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                                folded["Content-Type"] = WebResourceContentHelper.IsHeaderSafe(contentType) ? contentType : "application/octet-stream";
+                                if (headerContentLength is long len)
+                                    folded["Content-Length"] = len.ToString(CultureInfo.InvariantCulture);
+
+                                using var headerDict = new NSMutableDictionary<NSString, NSString>();
+                                foreach (var kv in folded)
+                                {
+                                    using var k = new NSString(kv.Key);
+                                    using var v = new NSString(kv.Value);
+                                    headerDict[k] = v;
+                                }
+                                using var httpResp = new NSHttpUrlResponse(nsUrl, status, "HTTP/1.1", headerDict);
+                                task.DidReceiveResponse(httpResp);
+                            }
+
+                            if (nsData is not null)
+                                task.DidReceiveData(nsData);
+
+                            if (eof)
+                            {
+                                self._activeTasks.TryRemove(taskHandle, out _);
+                                task.DidFinish();
+                            }
+                            return true;
+                        }
+                    }).ConfigureAwait(false);
+
+                    headersSent = true;
+                    if (!delivered || eof) break;
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                return;
+                // Stopped or disposed; never write to a stopped WKURLSchemeTask.
             }
             catch
             {
-                failed = true;
-            }
-
-            // WKURLSchemeTask 的回调严格要求在主线程执行，且必须检查是否已被 StopUrlSchemeTask 终止
-            NSRunLoop.Main.BeginInvokeOnMainThread(() =>
-            {
-                if (!self._activeTasks.Remove(taskHandle, out var cts)) return;
-                cts.Dispose();
-                if (!self._ownerRef.TryGetTarget(out var owner) || owner._disposed) return;
-                if (failed)
+                if (!ct.IsCancellationRequested)
                 {
-                    using var err = new NSError(NSError.NSUrlErrorDomain, -1011);
-                    task.DidFailWithError(err);
-                    return;
-                }
-
-                using var headerDict = new NSMutableDictionary<NSString, NSString>();
-                using var ctKey = new NSString("Content-Type");
-                using var ctVal = new NSString(contentType);
-                using var clKey = new NSString("Content-Length");
-                using var clVal = new NSString(bytes.Length.ToString());
-                headerDict[ctKey] = ctVal;
-                headerDict[clKey] = clVal;
-                if (extraHeaders is not null)
-                {
-                    for (int i = 0; i < extraHeaders.Count; i++)
+                    await RunOnMainAsync(() =>
                     {
-                        using var k = new NSString(extraHeaders[i].Key);
-                        using var v = new NSString(extraHeaders[i].Value);
-                        headerDict[k] = v;
-                    }
+                        if (!ct.IsCancellationRequested && self._activeTasks.TryRemove(taskHandle, out _)
+                            && self._ownerRef.TryGetTarget(out var owner) && !owner._disposed)
+                        {
+                            using var err = new NSError(NSError.NSUrlErrorDomain, headersSent ? -1005 : -1011);
+                            task.DidFailWithError(err);
+                        }
+                        return true;
+                    }).ConfigureAwait(false);
                 }
-
-                using var httpResp = new NSHttpUrlResponse(nsUrl, status, "HTTP/1.1", headerDict);
-                using var data = NSData.FromArray(bytes);
-                task.DidReceiveResponse(httpResp);
-                task.DidReceiveData(data);
-                task.DidFinish();
-            });
+            }
+            finally
+            {
+                try { response?.Dispose(); } catch { }
+                if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
+                self._activeTasks.TryRemove(taskHandle, out _);
+                cts.Dispose();
+            }
         }
 
         public void StopUrlSchemeTask(WKWebView webView, IWKUrlSchemeTask urlSchemeTask)
         {
             IntPtr taskHandle = urlSchemeTask.Handle.Handle;
-            if (_activeTasks.Remove(taskHandle, out var cts))
+            if (_activeTasks.TryRemove(taskHandle, out var cts))
             {
                 try { cts.Cancel(); } catch { }
-                cts.Dispose();
             }
         }
     }

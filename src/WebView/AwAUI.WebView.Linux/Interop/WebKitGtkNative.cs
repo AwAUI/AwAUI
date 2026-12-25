@@ -26,6 +26,15 @@ public static class WebKitGtkLibraryResolver
     };
 }
 
+[StructLayout(LayoutKind.Sequential)]
+internal struct GTypeQuery
+{
+    public nuint Type;
+    public IntPtr TypeName;
+    public uint ClassSize;
+    public uint InstanceSize;
+}
+
 /// <summary>Linux WebKit GLib API 与 GTK 宿主的动态互操作表。同一进程只加载一种 WebKit 端口。</summary>
 internal static unsafe class WebKitGtkNative
 {
@@ -79,9 +88,21 @@ internal static unsafe class WebKitGtkNative
     public static delegate* unmanaged[Cdecl]<byte*, uint> g_quark_from_string;
     // GError* g_error_new_literal(GQuark domain, gint code, const gchar* message)
     public static delegate* unmanaged[Cdecl]<uint, int, byte*, IntPtr> g_error_new_literal;
-    // GCancellable* g_cancellable_new(void) / void g_cancellable_cancel(GCancellable*)
+    // GCancellable* g_cancellable_new(void) / void g_cancellable_cancel(GCancellable*) / gboolean g_cancellable_is_cancelled(GCancellable*)
     public static delegate* unmanaged[Cdecl]<IntPtr> g_cancellable_new;
     public static delegate* unmanaged[Cdecl]<IntPtr, void> g_cancellable_cancel;
+    public static delegate* unmanaged[Cdecl]<IntPtr, int> g_cancellable_is_cancelled;
+    // GIO GInputStream & GObject dynamic subclassing for bounded streaming responses
+    public static delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, IntPtr, IntPtr*, nint> g_input_stream_read;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr*, int> g_input_stream_close;
+    public static delegate* unmanaged[Cdecl]<nuint> g_input_stream_get_type;
+    public static delegate* unmanaged[Cdecl]<nuint, nuint> g_type_parent;
+    public static delegate* unmanaged[Cdecl]<nuint, GTypeQuery*, void> g_type_query;
+    public static delegate* unmanaged[Cdecl]<nuint, byte*, uint, IntPtr, uint, IntPtr, int, nuint> g_type_register_static_simple;
+    public static delegate* unmanaged[Cdecl]<nuint, uint, IntPtr, IntPtr, IntPtr> g_object_new_with_properties;
+    public static delegate* unmanaged[Cdecl]<nuint, uint, IntPtr, IntPtr> g_object_newv;
+    public static delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr, IntPtr, void> g_object_set_qdata_full;
+    public static delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr> g_object_get_qdata;
 
     // Custom URI schemes (WebKitWebContext / WebKitSecurityManager / WebKitURISchemeRequest / WebKitURISchemeResponse)
     public static delegate* unmanaged[Cdecl]<IntPtr> webkit_web_context_get_default;
@@ -95,6 +116,8 @@ internal static unsafe class WebKitGtkNative
     public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> webkit_uri_scheme_request_get_web_view;
     public static delegate* unmanaged[Cdecl]<IntPtr, byte*> webkit_uri_scheme_request_get_http_method;
     public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> webkit_uri_scheme_request_get_http_headers;
+    // GInputStream* (WebKitURISchemeRequest*) — WebKitGTK 2.40+ / 6.0 / WPE 2.0 (transfer none)
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> webkit_uri_scheme_request_get_http_body;
     // void (WebKitURISchemeRequest*, GInputStream*, gint64 stream_length, const gchar* content_type)
     public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, long, byte*, void> webkit_uri_scheme_request_finish;
     public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> webkit_uri_scheme_request_finish_error;
@@ -131,6 +154,25 @@ internal static unsafe class WebKitGtkNative
     public static bool SupportsUriSchemeRequestHeaders =>
         webkit_uri_scheme_request_get_http_headers != null
         && soup_message_headers_foreach != null;
+
+    /// <summary>WebKitGTK 2.40+: request body exposed as <c>GInputStream</c>.</summary>
+    public static bool SupportsUriSchemeRequestBody =>
+        webkit_uri_scheme_request_get_http_body != null
+        && g_input_stream_read != null
+        && g_object_ref != null
+        && g_object_unref != null;
+
+    /// <summary>On-demand bounded streaming responses via a dynamic <c>GInputStream</c> subclass.</summary>
+    public static bool SupportsUriSchemeStreamingResponse =>
+        SupportsUriSchemes
+        && g_input_stream_get_type != null
+        && g_type_parent != null
+        && g_type_query != null
+        && g_type_register_static_simple != null
+        && (g_object_new_with_properties != null || g_object_newv != null)
+        && g_object_set_qdata_full != null
+        && g_object_get_qdata != null
+        && g_quark_from_string != null;
 
     // GTK3 X11 嵌入辅助（仅 X11 路径）
     public static delegate* unmanaged[Cdecl]<byte*, void> gdk_set_allowed_backends;
@@ -305,7 +347,18 @@ internal static unsafe class WebKitGtkNative
         g_error_new_literal = (delegate* unmanaged[Cdecl]<uint, int, byte*, IntPtr>)Sym(s_glibLib, "g_error_new_literal");
         g_cancellable_new = (delegate* unmanaged[Cdecl]<IntPtr>)Sym(s_gioLib, "g_cancellable_new");
         g_cancellable_cancel = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_gioLib, "g_cancellable_cancel");
+        g_cancellable_is_cancelled = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_gioLib, "g_cancellable_is_cancelled");
         g_memory_input_stream_new_from_bytes = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_gioLib, "g_memory_input_stream_new_from_bytes");
+        g_input_stream_read = (delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, IntPtr, IntPtr*, nint>)Sym(s_gioLib, "g_input_stream_read");
+        g_input_stream_close = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr*, int>)Sym(s_gioLib, "g_input_stream_close");
+        g_input_stream_get_type = (delegate* unmanaged[Cdecl]<nuint>)Sym(s_gioLib, "g_input_stream_get_type");
+        g_type_parent = (delegate* unmanaged[Cdecl]<nuint, nuint>)Sym(s_gobjLib, "g_type_parent");
+        g_type_query = (delegate* unmanaged[Cdecl]<nuint, GTypeQuery*, void>)Sym(s_gobjLib, "g_type_query");
+        g_type_register_static_simple = (delegate* unmanaged[Cdecl]<nuint, byte*, uint, IntPtr, uint, IntPtr, int, nuint>)Sym(s_gobjLib, "g_type_register_static_simple");
+        g_object_new_with_properties = (delegate* unmanaged[Cdecl]<nuint, uint, IntPtr, IntPtr, IntPtr>)Sym(s_gobjLib, "g_object_new_with_properties");
+        g_object_newv = (delegate* unmanaged[Cdecl]<nuint, uint, IntPtr, IntPtr>)Sym(s_gobjLib, "g_object_newv");
+        g_object_set_qdata_full = (delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr, IntPtr, void>)Sym(s_gobjLib, "g_object_set_qdata_full");
+        g_object_get_qdata = (delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr>)Sym(s_gobjLib, "g_object_get_qdata");
 
         if (s_gtk3Lib != IntPtr.Zero)
         {
@@ -369,6 +422,7 @@ internal static unsafe class WebKitGtkNative
         webkit_uri_scheme_request_get_web_view = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_wkLib, "webkit_uri_scheme_request_get_web_view");
         webkit_uri_scheme_request_get_http_method = (delegate* unmanaged[Cdecl]<IntPtr, byte*>)Sym(s_wkLib, "webkit_uri_scheme_request_get_http_method");
         webkit_uri_scheme_request_get_http_headers = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_wkLib, "webkit_uri_scheme_request_get_http_headers");
+        webkit_uri_scheme_request_get_http_body = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_wkLib, "webkit_uri_scheme_request_get_http_body");
         webkit_uri_scheme_request_finish = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, long, byte*, void>)Sym(s_wkLib, "webkit_uri_scheme_request_finish");
         webkit_uri_scheme_request_finish_error = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)Sym(s_wkLib, "webkit_uri_scheme_request_finish_error");
         webkit_uri_scheme_request_finish_with_response = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)Sym(s_wkLib, "webkit_uri_scheme_request_finish_with_response");

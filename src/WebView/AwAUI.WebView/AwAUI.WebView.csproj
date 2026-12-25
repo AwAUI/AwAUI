@@ -6,6 +6,13 @@
     <RootNamespace>AwAUI.WebView</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="AwAUI.WebView.Win32" />
+    <InternalsVisibleTo Include="AwAUI.WebView.MacOS" />
+    <InternalsVisibleTo Include="AwAUI.WebView.Linux" />
+    <InternalsVisibleTo Include="AwAUI.WebView.Android" />
+    <InternalsVisibleTo Include="AwAUI.WebView.iOS" />
+    <InternalsVisibleTo Include="AwAUI.WebView.HarmonyOS" />
+    <InternalsVisibleTo Include="AwAUI.WebView.UnitTests" />
     <ProjectReference Include="../../AwAUI.Foundation/AwAUI.Foundation.csproj" />
     <ProjectReference Include="../../AwAUI.Graphics/AwAUI.Graphics.csproj" />
     <ProjectReference Include="../../AwAUI.Platform/AwAUI.Platform.csproj" />

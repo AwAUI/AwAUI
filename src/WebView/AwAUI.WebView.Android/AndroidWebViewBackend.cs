@@ -36,7 +36,8 @@ public sealed class AndroidWebViewBackend : WebViewBackend
         | WebViewCapabilities.CookieManagement
         | WebViewCapabilities.TransparentBackground
         | WebViewCapabilities.ProcessCrashRecovery
-        | WebViewCapabilities.CustomSchemeRequestHeaders;
+        | WebViewCapabilities.CustomSchemeRequestHeaders
+        | WebViewCapabilities.CustomSchemeStreamingResponse;
 
     public override Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
@@ -93,6 +94,7 @@ internal sealed class AndroidWebViewInstance : WebViewInstance
     readonly ConcurrentDictionary<string, WebResourceHandler> _resourceHandlers = new(StringComparer.OrdinalIgnoreCase);
     readonly ConcurrentDictionary<int, TaskCompletionSource<WebScriptResult>> _pendingScripts = new();
     readonly AndroidWebViewCookieManager _cookieManager = new();
+    readonly CancellationTokenSource _disposeCts = new();
     int _scriptSeq;
     WebMessagePort? _nativePort;
     PortCallback? _portCallback;
@@ -364,6 +366,7 @@ internal sealed class AndroidWebViewInstance : WebViewInstance
     {
         if (_disposed) return;
         _disposed = true;
+        try { _disposeCts.Cancel(); } catch { }
         FailAllPendingScripts("Android WebView has been disposed.");
         CloseNativePort();
         AndroidNativeViewRegistry.Unregister(NativeHandle);
@@ -515,32 +518,50 @@ internal sealed class AndroidWebViewInstance : WebViewInstance
             WebResourceResponse? response = null;
             try
             {
+                if (_owner._disposed) return null;
                 string? url = request?.Url?.ToString();
                 if (url is null || !Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null;
                 if (!_owner._resourceHandlers.TryGetValue(uri.Scheme, out var handler)) return null;
 
-                Dictionary<string, string>? reqHeaders = null;
+                List<KeyValuePair<string, string>>? reqHeaders = null;
                 if (request?.RequestHeaders is { Count: > 0 } nativeHeaders)
                 {
-                    reqHeaders = new Dictionary<string, string>(nativeHeaders.Count, StringComparer.OrdinalIgnoreCase);
+                    reqHeaders = new List<KeyValuePair<string, string>>(nativeHeaders.Count);
                     foreach (var kv in nativeHeaders)
                     {
                         if (string.IsNullOrEmpty(kv.Key)) continue;
-                        reqHeaders[kv.Key] = kv.Value ?? string.Empty;
+                        reqHeaders.Add(new KeyValuePair<string, string>(kv.Key, kv.Value ?? string.Empty));
                     }
                 }
 
-                var req = new WebResourceRequest(uri, request?.Method ?? "GET", reqHeaders, request?.IsForMainFrame ?? false);
-                response = handler.HandleAsync(req, CancellationToken.None).GetAwaiter().GetResult();
+                CancellationToken ct = _owner._disposeCts.Token;
+                var req = new WebResourceRequest(
+                    uri,
+                    request?.Method ?? "GET",
+                    reqHeaders,
+                    request?.IsForMainFrame ?? false,
+                    content: null,
+                    contentLength: null);
+                response = handler.HandleAsync(req, ct).GetAwaiter().GetResult();
                 if (response is null) return null;
+                if (_owner._disposed || ct.IsCancellationRequested)
+                {
+                    response.Dispose();
+                    response = null;
+                    return null;
+                }
 
                 ParseMimeAndCharset(response.ContentType, out string pureMime, out string? encoding);
-                var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var kv in response.Headers) headers[kv.Key] = kv.Value;
+                var headers = WebResourceContentHelper.FoldSafeResponseHeaders(response.GetAllHeaderEntries(), skipContentType: true);
+                if (response.ContentLength is long contentLength && !headers.ContainsKey("Content-Length"))
+                    headers["Content-Length"] = contentLength.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
                 int status = response.StatusCode is >= 100 and <= 599 ? response.StatusCode : 200;
                 string reason = string.IsNullOrWhiteSpace(response.ReasonPhrase) ? "OK" : response.ReasonPhrase;
-                var result = new AndroidWebResourceResponse(pureMime, encoding, status, reason, headers, response.Content);
+                Stream responseStream = response.ContentLength is long boundedLen
+                    ? new BoundedResponseStream(response, boundedLen)
+                    : response.Content;
+                var result = new AndroidWebResourceResponse(pureMime, encoding, status, reason, headers, responseStream);
                 response = null; // 所有权已转移给 AndroidWebResourceResponse
                 return result;
             }

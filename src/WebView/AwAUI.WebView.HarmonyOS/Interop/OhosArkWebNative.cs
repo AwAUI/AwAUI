@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -214,11 +215,13 @@ public sealed unsafe class NativeOhosArkWebApi : OhosArkWebApi
 
     sealed class SchemeBinding
     {
-        public SchemeBinding(IntPtr nativeHandler, WebResourceHandler managedHandler)
+        public SchemeBinding(string webTag, IntPtr nativeHandler, WebResourceHandler managedHandler)
         {
+            WebTag = webTag;
             NativeHandler = nativeHandler;
             ManagedHandler = managedHandler;
         }
+        public string WebTag { get; }
         public IntPtr NativeHandler { get; }
         public WebResourceHandler ManagedHandler { get; }
     }
@@ -227,14 +230,16 @@ public sealed unsafe class NativeOhosArkWebApi : OhosArkWebApi
     {
         public readonly object Gate = new();
         public readonly CancellationTokenSource Cts = new();
+        public readonly string WebTag;
         public IntPtr ResourceRequest;
         public IntPtr ResourceHandler;
         public bool Stopped;
         public bool WorkerCompleted;
         public bool NativeDestroyed;
 
-        public SchemeRequestState(IntPtr resourceRequest, IntPtr resourceHandler)
+        public SchemeRequestState(string webTag, IntPtr resourceRequest, IntPtr resourceHandler)
         {
+            WebTag = webTag;
             ResourceRequest = resourceRequest;
             ResourceHandler = resourceHandler;
         }
@@ -351,7 +356,7 @@ public sealed unsafe class NativeOhosArkWebApi : OhosArkWebApi
         if (nativeHandler == IntPtr.Zero)
             return false;
 
-        s_schemeByNativePtr[nativeHandler] = new SchemeBinding(nativeHandler, handler);
+        s_schemeByNativePtr[nativeHandler] = new SchemeBinding(webTag, nativeHandler, handler);
         LibOhWeb.OH_ArkWebSchemeHandler_SetOnRequestStart(nativeHandler, (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, byte*, void>)&OnNativeSchemeRequestStart);
         LibOhWeb.OH_ArkWebSchemeHandler_SetOnRequestStop(nativeHandler, (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&OnNativeSchemeRequestStop);
 
@@ -376,6 +381,18 @@ public sealed unsafe class NativeOhosArkWebApi : OhosArkWebApi
 
     public override void RemoveSchemeHandlers(string webTag)
     {
+        // Cancel all in-flight scheme requests belonging to this WebView instance before destroying handlers.
+        foreach (var kv in s_activeRequests)
+        {
+            if (string.Equals(kv.Value.WebTag, webTag, StringComparison.Ordinal))
+            {
+                lock (kv.Value.Gate)
+                {
+                    try { kv.Value.Cts.Cancel(); } catch { }
+                }
+            }
+        }
+
         if (!_schemePtrsByTag.TryRemove(webTag, out var list)) return;
         // 必须先向 ArkWeb 解绑该 webTag 下的全部 SchemeHandler，再销毁原生对象，防止 IO 线程 UAF
         var tagBytes = Encoding.UTF8.GetBytes(webTag + "\0");
@@ -549,7 +566,7 @@ public sealed unsafe class NativeOhosArkWebApi : OhosArkWebApi
                 return;
             }
 
-            var state = new SchemeRequestState(resourceRequest, resourceHandler);
+            var state = new SchemeRequestState(binding.WebTag, resourceRequest, resourceHandler);
             s_activeRequests[resourceRequest] = state;
             if (intercept is not null) *intercept = 1;
             _ = CompleteSchemeRequestAsync(binding.ManagedHandler, req, state);
@@ -560,23 +577,20 @@ public sealed unsafe class NativeOhosArkWebApi : OhosArkWebApi
         }
     }
 
+    const int SchemeChunkBytes = 128 * 1024;
+
     static async Task CompleteSchemeRequestAsync(WebResourceHandler handler, WebResourceRequest request, SchemeRequestState state)
     {
         bool sentResponse = false;
+        byte[]? rented = null;
         try
         {
             using var response = await handler.HandleAsync(request, state.Cts.Token).ConfigureAwait(false);
-            byte[] bodyBytes = Array.Empty<byte>();
-            if (response is not null)
-            {
-                using var ms = new MemoryStream();
-                await response.Content.CopyToAsync(ms, state.Cts.Token).ConfigureAwait(false);
-                bodyBytes = ms.ToArray();
-            }
+            if (state.Stopped || state.Cts.IsCancellationRequested) return;
 
             lock (state.Gate)
             {
-                if (state.Stopped || state.ResourceHandler == IntPtr.Zero) return;
+                if (state.Stopped || state.Cts.IsCancellationRequested || state.ResourceHandler == IntPtr.Zero) return;
                 LibOhWeb.OH_ArkWeb_CreateResponse(out IntPtr nativeResp);
                 try
                 {
@@ -597,34 +611,79 @@ public sealed unsafe class NativeOhosArkWebApi : OhosArkWebApi
 
                     if (response is not null)
                     {
-                        foreach (var kv in response.Headers)
+                        var entries = response.GetAllHeaderEntries();
+                        for (int i = 0; i < entries.Count; i++)
                         {
+                            var kv = entries[i];
+                            if (kv.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)
+                                || kv.Key.Length == 0 || kv.Key.IndexOf(':') >= 0
+                                || !WebResourceContentHelper.IsHeaderSafe(kv.Key)
+                                || !WebResourceContentHelper.IsHeaderSafe(kv.Value))
+                                continue;
                             fixed (byte* pName = Encoding.UTF8.GetBytes(kv.Key + "\0"))
                             fixed (byte* pVal = Encoding.UTF8.GetBytes(kv.Value + "\0"))
-                                LibOhWeb.OH_ArkWebResponse_SetHeaderByName(nativeResp, pName, pVal, 1);
+                                LibOhWeb.OH_ArkWebResponse_SetHeaderByName(nativeResp, pName, pVal, overwrite: 0);
                         }
                     }
 
                     LibOhWeb.OH_ArkWebResourceHandler_DidReceiveResponse(state.ResourceHandler, nativeResp);
                     sentResponse = true;
-                    if (bodyBytes.Length > 0)
-                    {
-                        fixed (byte* pBuf = bodyBytes)
-                            LibOhWeb.OH_ArkWebResourceHandler_DidReceiveData(state.ResourceHandler, pBuf, bodyBytes.Length);
-                    }
-                    LibOhWeb.OH_ArkWebResourceHandler_DidFinish(state.ResourceHandler);
                 }
                 finally
                 {
                     if (nativeResp != IntPtr.Zero) LibOhWeb.OH_ArkWeb_DestroyResponse(nativeResp);
                 }
             }
+
+            if (response is not null)
+            {
+                long? explicitLength = response.ContentLength;
+                long remaining = explicitLength ?? 0;
+                long totalRead = 0;
+                int chunkSize = explicitLength is long known
+                    ? (int)Math.Clamp(known, 1, SchemeChunkBytes)
+                    : SchemeChunkBytes;
+                if (!explicitLength.HasValue || remaining > 0)
+                    rented = ArrayPool<byte>.Shared.Rent(chunkSize);
+
+                while (!explicitLength.HasValue || remaining > 0)
+                {
+                    if (state.Stopped || state.Cts.IsCancellationRequested) return;
+                    int want = explicitLength.HasValue ? (int)Math.Min(chunkSize, remaining) : chunkSize;
+                    int n = await response.Content.ReadAsync(rented.AsMemory(0, want), state.Cts.Token).ConfigureAwait(false);
+                    if (n <= 0)
+                    {
+                        if (explicitLength.HasValue)
+                            throw new EndOfStreamException($"Response stream ended prematurely after {totalRead} of {explicitLength.Value} bytes.");
+                        break;
+                    }
+                    totalRead += n;
+                    if (explicitLength.HasValue) remaining -= n;
+
+                    lock (state.Gate)
+                    {
+                        if (state.Stopped || state.Cts.IsCancellationRequested || state.ResourceHandler == IntPtr.Zero) return;
+                        fixed (byte* pBuf = rented)
+                            LibOhWeb.OH_ArkWebResourceHandler_DidReceiveData(state.ResourceHandler, pBuf, n);
+                    }
+                }
+            }
+
+            lock (state.Gate)
+            {
+                if (!state.Stopped && !state.Cts.IsCancellationRequested && state.ResourceHandler != IntPtr.Zero)
+                    LibOhWeb.OH_ArkWebResourceHandler_DidFinish(state.ResourceHandler);
+            }
+        }
+        catch (OperationCanceledException) when (state.Stopped || state.Cts.IsCancellationRequested)
+        {
+            // Cancelled; do not write into stopped native handler.
         }
         catch
         {
             lock (state.Gate)
             {
-                if (!state.Stopped && state.ResourceHandler != IntPtr.Zero)
+                if (!state.Stopped && !state.Cts.IsCancellationRequested && state.ResourceHandler != IntPtr.Zero)
                 {
                     if (!sentResponse)
                     {
@@ -648,6 +707,7 @@ public sealed unsafe class NativeOhosArkWebApi : OhosArkWebApi
         }
         finally
         {
+            if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
             lock (state.Gate)
             {
                 state.WorkerCompleted = true;

@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace AwAUI.WebView.Linux.Interop;
@@ -41,25 +45,33 @@ internal sealed class WebKitSchemeResponse
         using (response)
         {
             ArraySegment<byte> body;
-            try { body = ReadAll(response.Content); }
+            try { body = WebResourceContentHelper.ReadBody(response); }
             catch { return Error(500); }
-            var headers = new List<KeyValuePair<string, string>>(response.Headers.Count);
-            foreach (var header in response.Headers)
-            {
-                // Content-Type is set through its own API; CR/LF or NUL would corrupt the header block.
-                if (header.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)
-                    || header.Key.Length == 0 || header.Key.IndexOf(':') >= 0
-                    || !IsHeaderSafe(header.Key) || !IsHeaderSafe(header.Value))
-                    continue;
-                headers.Add(header);
-            }
             return new WebKitSchemeResponse(
                 body,
                 response.StatusCode,
                 ReasonFor(response.StatusCode, response.ReasonPhrase),
                 IsHeaderSafe(response.ContentType) ? response.ContentType : "application/octet-stream",
-                headers);
+                FilterHeaders(response));
         }
+    }
+
+    internal static IReadOnlyList<KeyValuePair<string, string>> FilterHeaders(WebResourceResponse response)
+    {
+        var entries = response.GetAllHeaderEntries();
+        if (entries.Count == 0) return [];
+        var headers = new List<KeyValuePair<string, string>>(entries.Count);
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var header = entries[i];
+            // Content-Type is set through its own API; CR/LF or NUL would corrupt the header block.
+            if (header.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)
+                || header.Key.Length == 0 || header.Key.IndexOf(':') >= 0
+                || !IsHeaderSafe(header.Key) || !IsHeaderSafe(header.Value))
+                continue;
+            headers.Add(header);
+        }
+        return headers;
     }
 
     public static WebKitSchemeResponse Error(int statusCode) =>
@@ -82,21 +94,255 @@ internal sealed class WebKitSchemeResponse
         };
     }
 
-    static bool IsHeaderSafe(string value) => value.IndexOfAny(['\r', '\n', '\0']) < 0;
+    static bool IsHeaderSafe(string value) => WebResourceContentHelper.IsHeaderSafe(value);
 
     /// <summary>Reads the rest of the body. Public MemoryStream buffers are used in place without a copy.</summary>
-    internal static ArraySegment<byte> ReadAll(Stream content)
+    internal static ArraySegment<byte> ReadAll(Stream content) => WebResourceContentHelper.ReadToEnd(content);
+}
+
+/// <summary>
+/// 纯托管流式读取状态机（驱动 Linux 自定义 <c>GInputStream</c> 子类的 <c>read_fn</c>/<c>close_fn</c>，跨平台可测）：
+/// 严格执行 <see cref="WebResourceResponse.ContentLength"/> 边界、提前 EOF 报错、取消感知与单次释放。
+/// </summary>
+internal sealed class WebKitManagedInputStreamState : IDisposable
+{
+    readonly object _gate = new();
+    readonly WebResourceResponse _response;
+    readonly Stream _stream;
+    readonly long? _contentLength;
+    readonly CancellationToken _ct;
+    long _position;
+    long _remaining;
+    bool _faulted;
+    bool _closed;
+
+    public WebKitManagedInputStreamState(WebResourceResponse response, CancellationToken ct = default)
     {
-        if (content is MemoryStream memory && memory.TryGetBuffer(out var visible))
+        _response = response ?? throw new ArgumentNullException(nameof(response));
+        _stream = response.Content;
+        _contentLength = response.ContentLength;
+        _remaining = _contentLength ?? 0;
+        _ct = ct;
+    }
+
+    /// <summary>传给 WebKit 的 <c>stream_length</c>（未知长度返回 -1）。</summary>
+    public long WebKitStreamLength
+    {
+        get
         {
-            int start = (int)Math.Min(memory.Position, visible.Count);
-            return visible.Slice(start);
+            if (_contentLength.HasValue) return _contentLength.Value;
+            try
+            {
+                if (_stream.CanSeek) return Math.Max(0, _stream.Length - _stream.Position);
+            }
+            catch { }
+            return -1;
         }
-        long remaining = content.CanSeek ? Math.Max(0, content.Length - content.Position) : -1;
-        if (remaining > int.MaxValue) throw new IOException("Web resource is too large.");
-        using var copy = remaining >= 0 ? new MemoryStream((int)remaining) : new MemoryStream();
-        content.CopyTo(copy);
-        return new ArraySegment<byte>(copy.GetBuffer(), 0, (int)copy.Length);
+    }
+
+    public nint Read(Span<byte> destination, bool nativeCancelled, out string? errorMessage)
+    {
+        errorMessage = null;
+        if (nativeCancelled || _ct.IsCancellationRequested)
+        {
+            errorMessage = "Resource response stream was cancelled.";
+            return -1;
+        }
+        if (destination.Length == 0) return 0;
+
+        lock (_gate)
+        {
+            if (_closed || _faulted)
+            {
+                errorMessage = "Resource response stream is closed or faulted.";
+                return -1;
+            }
+            if (_ct.IsCancellationRequested)
+            {
+                errorMessage = "Resource response stream was cancelled.";
+                return -1;
+            }
+
+            try
+            {
+                if (_contentLength.HasValue)
+                {
+                    if (_remaining == 0) return 0;
+                    int want = (int)Math.Min(destination.Length, _remaining);
+                    int n = _stream.Read(destination.Slice(0, want));
+                    if (n <= 0)
+                    {
+                        _faulted = true;
+                        errorMessage = $"Response stream ended prematurely after {_position} of {_contentLength.Value} bytes.";
+                        return -1;
+                    }
+                    _remaining -= n;
+                    _position += n;
+                    return n;
+                }
+                else
+                {
+                    int n = _stream.Read(destination);
+                    if (n > 0) _position += n;
+                    return n;
+                }
+            }
+            catch (Exception ex)
+            {
+                _faulted = true;
+                errorMessage = ex.Message;
+                return -1;
+            }
+        }
+    }
+
+    public void Close()
+    {
+        lock (_gate)
+        {
+            if (_closed) return;
+            _closed = true;
+        }
+        _response.Dispose();
+    }
+
+    public void Dispose() => Close();
+}
+
+/// <summary>
+/// 动态注册的 GIO <c>GInputStream</c> 子类，将 <see cref="WebResourceResponse"/> 按需流式喂给 WebKitGTK，
+/// 由 GIO 内置线程池调用 <c>read_fn</c>/<c>close_fn</c> 而不阻塞 GLib 主循环。
+/// </summary>
+internal static unsafe class WebKitManagedInputStream
+{
+    static readonly object s_typeGate = new();
+    static nuint s_managedStreamType;
+    static uint s_stateQuark;
+    static uint s_errorDomain;
+    static uint s_gobjectClassSize;
+
+    public static IntPtr Create(WebResourceResponse response, CancellationToken ct, out long streamLength)
+    {
+        streamLength = -1;
+        if (!WebKitGtkNative.SupportsUriSchemeStreamingResponse) return IntPtr.Zero;
+        nuint type = EnsureRegistered();
+        if (type == 0) return IntPtr.Zero;
+
+        IntPtr instance = WebKitGtkNative.g_object_new_with_properties != null
+            ? WebKitGtkNative.g_object_new_with_properties(type, 0, IntPtr.Zero, IntPtr.Zero)
+            : WebKitGtkNative.g_object_newv(type, 0, IntPtr.Zero);
+        if (instance == IntPtr.Zero) return IntPtr.Zero;
+
+        var state = new WebKitManagedInputStreamState(response, ct);
+        streamLength = state.WebKitStreamLength;
+        var handle = GCHandle.Alloc(state, GCHandleType.Normal);
+        WebKitGtkNative.g_object_set_qdata_full(
+            instance,
+            s_stateQuark,
+            GCHandle.ToIntPtr(handle),
+            (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, void>)&OnDestroyState);
+        return instance;
+    }
+
+    static nuint EnsureRegistered()
+    {
+        if (s_managedStreamType != 0) return s_managedStreamType;
+        lock (s_typeGate)
+        {
+            if (s_managedStreamType != 0) return s_managedStreamType;
+            nuint parentType = WebKitGtkNative.g_input_stream_get_type();
+            if (parentType == 0) return 0;
+            nuint gobjectType = WebKitGtkNative.g_type_parent(parentType);
+            if (gobjectType == 0) return 0;
+
+            GTypeQuery objQuery = default;
+            WebKitGtkNative.g_type_query(gobjectType, &objQuery);
+            GTypeQuery streamQuery = default;
+            WebKitGtkNative.g_type_query(parentType, &streamQuery);
+            if (objQuery.ClassSize == 0 || streamQuery.ClassSize < objQuery.ClassSize + (uint)(3 * IntPtr.Size) || streamQuery.InstanceSize == 0)
+                return 0;
+
+            s_gobjectClassSize = objQuery.ClassSize;
+            fixed (byte* qName = "awaui-managed-input-stream-state\0"u8)
+                s_stateQuark = WebKitGtkNative.g_quark_from_string(qName);
+            fixed (byte* dName = "awaui-managed-input-stream-error\0"u8)
+                s_errorDomain = WebKitGtkNative.g_quark_from_string(dName);
+
+            fixed (byte* typeName = "AwAUIManagedInputStream\0"u8)
+            {
+                s_managedStreamType = WebKitGtkNative.g_type_register_static_simple(
+                    parentType,
+                    typeName,
+                    streamQuery.ClassSize,
+                    (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&OnClassInit,
+                    streamQuery.InstanceSize,
+                    IntPtr.Zero,
+                    0);
+            }
+            return s_managedStreamType;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static void OnClassInit(IntPtr gClass, IntPtr classData)
+    {
+        // GInputStreamClass layout: { GObjectClass parent_class; read_fn; skip; close_fn; ... }
+        byte* p = (byte*)gClass + s_gobjectClassSize;
+        *(IntPtr*)(p + 0 * IntPtr.Size) = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, IntPtr, IntPtr*, nint>)&OnRead;
+        *(IntPtr*)(p + 2 * IntPtr.Size) = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr*, int>)&OnClose;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static nint OnRead(IntPtr stream, byte* buffer, nuint count, IntPtr cancellable, IntPtr* error)
+    {
+        try
+        {
+            IntPtr data = WebKitGtkNative.g_object_get_qdata(stream, s_stateQuark);
+            if (data == IntPtr.Zero || GCHandle.FromIntPtr(data).Target is not WebKitManagedInputStreamState state)
+                return 0;
+            bool nativeCancelled = cancellable != IntPtr.Zero
+                && WebKitGtkNative.g_cancellable_is_cancelled != null
+                && WebKitGtkNative.g_cancellable_is_cancelled(cancellable) != 0;
+            int maxRead = (int)Math.Min(count, int.MaxValue);
+            nint result = state.Read(new Span<byte>(buffer, maxRead), nativeCancelled, out string? errorMessage);
+            if (result < 0 && error != null && WebKitGtkNative.g_error_new_literal != null)
+            {
+                fixed (byte* msg = Encoding.UTF8.GetBytes((errorMessage ?? "Stream read failed.") + "\0"))
+                    *error = WebKitGtkNative.g_error_new_literal(s_errorDomain, 1, msg);
+            }
+            return result;
+        }
+        catch
+        {
+            return -1;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static int OnClose(IntPtr stream, IntPtr cancellable, IntPtr* error)
+    {
+        try
+        {
+            IntPtr data = WebKitGtkNative.g_object_get_qdata(stream, s_stateQuark);
+            if (data != IntPtr.Zero && GCHandle.FromIntPtr(data).Target is WebKitManagedInputStreamState state)
+                state.Close();
+        }
+        catch { }
+        return 1;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static void OnDestroyState(IntPtr data)
+    {
+        if (data == IntPtr.Zero) return;
+        try
+        {
+            var handle = GCHandle.FromIntPtr(data);
+            if (handle.Target is WebKitManagedInputStreamState state)
+                state.Dispose();
+            handle.Free();
+        }
+        catch { }
     }
 }
 

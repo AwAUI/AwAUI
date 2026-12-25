@@ -37,7 +37,9 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
         | WebViewCapabilities.SnapshotCapture
         | WebViewCapabilities.IncognitoProfile
         | WebViewCapabilities.ProcessCrashRecovery
-        | WebViewCapabilities.CustomSchemeRequestHeaders;
+        | WebViewCapabilities.CustomSchemeRequestHeaders
+        | WebViewCapabilities.CustomSchemeRequestBody
+        | WebViewCapabilities.CustomSchemeStreamingResponse;
 
     public override async Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
@@ -147,6 +149,7 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
     readonly Dictionary<string, WebResourceHandler> _resourceHandlers = new(StringComparer.OrdinalIgnoreCase);
     readonly HashSet<string> _filteredSchemes = new(StringComparer.OrdinalIgnoreCase);
     readonly System.Collections.Concurrent.ConcurrentQueue<Action> _uiQueue = new();
+    readonly CancellationTokenSource _disposeCts = new();
 
     internal Win32WebViewInstance(WebViewCreationOptions options, IWebViewEvents events)
     {
@@ -607,7 +610,9 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.WebResourceRequestedArgs_get_Request);
         if (getRequest(argsPtr, &request) < 0 || request == IntPtr.Zero) return;
         string url, method;
-        Dictionary<string, string>? headers;
+        List<KeyValuePair<string, string>>? headers;
+        System.IO.Stream? content;
+        long? contentLength;
         try
         {
             IntPtr uriPtr = IntPtr.Zero, methodPtr = IntPtr.Zero;
@@ -618,7 +623,8 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             var getMethod = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)
                 WebView2Com.GetVtableSlot(request, WebView2VtableSlots.WebResourceRequest_get_Method);
             method = getMethod(request, &methodPtr) >= 0 ? WebView2Com.TakeCoTaskMemString(methodPtr) : "GET";
-            headers = WebView2RequestHeaders.Read(request);
+            headers = WebView2RequestHeaders.ReadEntries(request);
+            (content, contentLength) = WebView2RequestBody.Read(request);
         }
         finally
         {
@@ -633,27 +639,39 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.WebResourceRequestedArgs_get_ResourceContext);
         getContext(argsPtr, &context);
 
+        CancellationToken ct = _disposeCts.Token;
         Task<WebResourceResponse?> pending;
         try
         {
             // DOCUMENT also covers iframes; it is the closest WebView2 gives to "main frame" here.
-            var resourceRequest = new WebResourceRequest(uri, method, headers, isMainFrame: context == WebView2VtableSlots.WebResourceContext_Document);
-            pending = handler.HandleAsync(resourceRequest, CancellationToken.None);
+            var resourceRequest = new WebResourceRequest(
+                uri,
+                method,
+                headers,
+                isMainFrame: context == WebView2VtableSlots.WebResourceContext_Document,
+                content: content,
+                contentLength: contentLength);
+            pending = handler.HandleAsync(resourceRequest, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
         }
         catch (ArgumentException)
         {
-            RespondToResourceRequest(argsPtr, WebView2ResourceResponse.Error(400));
+            RespondToResourceRequest(argsPtr, WebView2ResourceResponse.StreamingResolution.Error(400), ct);
             return;
         }
         catch
         {
-            RespondToResourceRequest(argsPtr, WebView2ResourceResponse.Error(500));
+            RespondToResourceRequest(argsPtr, WebView2ResourceResponse.StreamingResolution.Error(500), ct);
             return;
         }
 
         if (pending.IsCompleted)
         {
-            RespondToResourceRequest(argsPtr, WebView2ResourceResponse.FromCompletedTask(pending));
+            var resolved = WebView2ResourceResponse.ResolveCompletedForStreaming(pending, ct);
+            RespondToResourceRequest(argsPtr, resolved, ct);
             return;
         }
 
@@ -663,41 +681,45 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.WebResourceRequestedArgs_GetDeferral);
         if (getDeferral(argsPtr, &deferral) < 0 || deferral == IntPtr.Zero)
         {
-            RespondToResourceRequest(argsPtr, WebView2ResourceResponse.Error(500));
+            // If we cannot take a deferral, ensure any late response from the still-running task is disposed.
+            _ = DisposeLateResponseAsync(pending);
+            RespondToResourceRequest(argsPtr, WebView2ResourceResponse.StreamingResolution.Error(500), ct);
             return;
         }
         WebView2Com.AddRef(argsPtr);
-        _ = CompleteDeferredResourceAsync(pending, argsPtr, deferral);
+        _ = CompleteDeferredResourceAsync(pending, argsPtr, deferral, ct);
     }
 
-    async Task CompleteDeferredResourceAsync(Task<WebResourceResponse?> pending, IntPtr argsPtr, IntPtr deferral)
+    static async Task DisposeLateResponseAsync(Task<WebResourceResponse?> pending)
     {
-        WebView2ResourceResponse response;
         try
         {
-            // Body reads are synchronous, so keep them on the thread pool.
-            response = await Task.Run(async () =>
-            {
-                try { await pending.ConfigureAwait(false); } catch { }
-                return WebView2ResourceResponse.FromCompletedTask(pending);
-            }).ConfigureAwait(false);
+            var late = await pending.ConfigureAwait(false);
+            late?.Dispose();
         }
-        catch
-        {
-            response = WebView2ResourceResponse.Error(500);
-        }
+        catch { }
+    }
+
+    async Task CompleteDeferredResourceAsync(Task<WebResourceResponse?> pending, IntPtr argsPtr, IntPtr deferral, CancellationToken ct)
+    {
+        var resolved = await WebView2ResourceResponse.ResolveForStreamingAsync(pending, ct).ConfigureAwait(false);
 
         PostToUi(() =>
         {
             try
             {
-                if (!_disposed && Environment.CurrentManagedThreadId == _uiThreadId)
-                    RespondToResourceRequest(argsPtr, response);
+                if (!resolved.IsCancelled && !_disposed && !ct.IsCancellationRequested && Environment.CurrentManagedThreadId == _uiThreadId)
+                    RespondToResourceRequest(argsPtr, resolved, ct);
+                else
+                    resolved.DisposeResponse();
                 var complete = (delegate* unmanaged[Stdcall]<IntPtr, int>)
                     WebView2Com.GetVtableSlot(deferral, WebView2VtableSlots.Deferral_Complete);
                 complete(deferral);
             }
-            catch { }
+            catch
+            {
+                resolved.DisposeResponse();
+            }
             finally
             {
                 WebView2Com.Release(deferral);
@@ -706,13 +728,25 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
         });
     }
 
-    void RespondToResourceRequest(IntPtr argsPtr, in WebView2ResourceResponse response)
+    void RespondToResourceRequest(IntPtr argsPtr, in WebView2ResourceResponse.StreamingResolution resolution, CancellationToken ct)
     {
-        if (_disposed || _environment == IntPtr.Zero) return;
+        if (resolution.IsCancelled || _disposed || ct.IsCancellationRequested || _environment == IntPtr.Zero)
+        {
+            resolution.DisposeResponse();
+            return;
+        }
+
         IntPtr stream;
-        var body = response.Body;
-        fixed (byte* bytes = body.Array)
-            stream = WebView2Com.SHCreateMemStream(body.Count == 0 ? null : bytes + body.Offset, (uint)body.Count);
+        if (resolution.Response is { } response)
+        {
+            // Managed COM IStream takes ownership of `response` and disposes it once when COM refcount reaches 0.
+            var managedStream = new WebView2ManagedIStream(response, ct);
+            stream = managedStream.ComPointer;
+        }
+        else
+        {
+            stream = WebView2Com.SHCreateMemStream(null, 0);
+        }
         if (stream == IntPtr.Zero) return;
 
         IntPtr webResponse = IntPtr.Zero;
@@ -721,9 +755,9 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             var create = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int, char*, char*, IntPtr*, int>)
                 WebView2Com.GetVtableSlot(_environment, WebView2VtableSlots.Env_CreateWebResourceResponse);
             int hr;
-            fixed (char* reason = response.ReasonPhrase)
-            fixed (char* headers = response.Headers)
-                hr = create(_environment, stream, response.StatusCode, reason, headers, &webResponse);
+            fixed (char* reason = resolution.ReasonPhrase)
+            fixed (char* headers = resolution.Headers)
+                hr = create(_environment, stream, resolution.StatusCode, reason, headers, &webResponse);
             if (hr < 0 || webResponse == IntPtr.Zero) return;
             var putResponse = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)
                 WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.WebResourceRequestedArgs_put_Response);
@@ -994,6 +1028,7 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
     {
         if (_disposed) return;
         _disposed = true;
+        try { _disposeCts.Cancel(); } catch { }
         // 先调用 remove_* 摘除全部事件回调，再安全释放托管侧引用计数（绝不在 COM 仍持有引用时强制 free）
         for (int i = 0; i < _eventHandlers.Count; i++)
         {

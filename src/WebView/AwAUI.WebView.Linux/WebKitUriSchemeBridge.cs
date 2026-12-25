@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -17,6 +18,7 @@ namespace AwAUI.WebView.Linux;
 internal static unsafe class WebKitUriSchemeBridge
 {
     const int SOUP_MESSAGE_HEADERS_RESPONSE = 1;
+    const int RequestBodyChunkBytes = 64 * 1024;
 
     static readonly IntPtr s_onRequestPtr = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&OnRequest;
     static readonly IntPtr s_onIdleFinishPtr = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, int>)&OnIdleFinish;
@@ -66,7 +68,7 @@ internal static unsafe class WebKitUriSchemeBridge
         catch
         {
             // Every request must be finished exactly once; Dispatch only throws before it finishes.
-            try { Finish(request, WebKitSchemeResponse.Error(500)); } catch { }
+            try { FinishBuffered(request, WebKitSchemeResponse.Error(500)); } catch { }
         }
     }
 
@@ -80,68 +82,287 @@ internal static unsafe class WebKitUriSchemeBridge
         IntPtr webView = WebKitGtkNative.webkit_uri_scheme_request_get_web_view(request);
 
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
-            || !LinuxWebViewInstance.TryGetResourceHandler(webView, uri.Scheme, out var handler, out string currentUri))
+            || !LinuxWebViewInstance.TryGetResourceHandler(webView, uri.Scheme, out var handler, out string currentUri, out CancellationToken ct, out IntPtr cancellable))
         {
-            Finish(request, WebKitSchemeResponse.Error(404));
+            FinishBuffered(request, WebKitSchemeResponse.Error(404));
+            return;
+        }
+
+        if (uri.OriginalString.Length > WebResourceRequest.MaxUriLength)
+        {
+            FinishBuffered(request, WebKitSchemeResponse.Error(400));
+            return;
+        }
+
+        var headers = ReadRequestHeaderEntries(request);
+        bool isMainFrame = string.Equals(currentUri, url, StringComparison.Ordinal);
+
+        // Request body: if WebKitGTK 2.40+ exposes a GInputStream, ref it and read off the main loop before invoking the handler.
+        IntPtr nativeBodyStream = IntPtr.Zero;
+        Stream? syncBody = null;
+        long? syncBodyLength = null;
+        if (WebKitGtkNative.SupportsUriSchemeRequestBody)
+        {
+            nativeBodyStream = WebKitGtkNative.webkit_uri_scheme_request_get_http_body(request);
+            if (nativeBodyStream != IntPtr.Zero)
+            {
+                WebKitGtkNative.g_object_ref(nativeBodyStream);
+            }
+            else
+            {
+                long? headerLen = WebResourceContentHelper.TryParseContentLength(headers);
+                if (headerLen is > 0)
+                {
+                    syncBody = null;
+                    syncBodyLength = null;
+                }
+                else
+                {
+                    syncBody = Stream.Null;
+                    syncBodyLength = 0;
+                }
+            }
+        }
+
+        if (nativeBodyStream != IntPtr.Zero)
+        {
+            WebKitGtkNative.g_object_ref(request);
+            IntPtr refCancellable = cancellable != IntPtr.Zero ? WebKitGtkNative.g_object_ref(cancellable) : IntPtr.Zero;
+            _ = RunWithNativeBodyAsync(request, handler, uri, method, headers, isMainFrame, nativeBodyStream, refCancellable, ct);
             return;
         }
 
         Task<WebResourceResponse?> pending;
         try
         {
-            var headers = ReadRequestHeaders(request);
-            // While a main-frame load is in flight the view's URI already points at it.
-            var resourceRequest = new WebResourceRequest(uri, method, headers, isMainFrame: string.Equals(currentUri, url, StringComparison.Ordinal));
-            pending = handler.HandleAsync(resourceRequest, CancellationToken.None);
+            var resourceRequest = new WebResourceRequest(uri, method, headers, isMainFrame, syncBody, syncBodyLength);
+            pending = handler.HandleAsync(resourceRequest, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return;
         }
         catch (ArgumentException)
         {
-            Finish(request, WebKitSchemeResponse.Error(400));
+            FinishBuffered(request, WebKitSchemeResponse.Error(400));
             return;
         }
         catch
         {
-            Finish(request, WebKitSchemeResponse.Error(500));
+            FinishBuffered(request, WebKitSchemeResponse.Error(500));
             return;
         }
 
         if (pending.IsCompleted)
         {
-            Finish(request, WebKitSchemeResponse.FromCompletedTask(pending));
+            CompleteSynchronously(request, pending, ct);
             return;
         }
 
         // Keep the request alive until the handler is done, then finish it back on the main loop.
         WebKitGtkNative.g_object_ref(request);
-        _ = CompleteLaterAsync(request, pending);
+        _ = CompleteLaterAsync(request, pending, ct);
     }
 
-    static async Task CompleteLaterAsync(IntPtr request, Task<WebResourceResponse?> pending)
+    static void CompleteSynchronously(IntPtr request, Task<WebResourceResponse?> pending, CancellationToken ct)
     {
-        WebKitSchemeResponse response;
+        if (WebKitGtkNative.SupportsUriSchemeStreamingResponse)
+        {
+            WebResourceResponse? response;
+            try { response = pending.GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch { FinishBuffered(request, WebKitSchemeResponse.Error(500)); return; }
+
+            if (ct.IsCancellationRequested)
+            {
+                try { response?.Dispose(); } catch { }
+                return;
+            }
+            if (response is null)
+            {
+                FinishBuffered(request, WebKitSchemeResponse.Error(404));
+                return;
+            }
+            FinishStreaming(request, response, ct);
+            return;
+        }
+
+        if (ct.IsCancellationRequested)
+        {
+            DisposeCompletedTaskResponse(pending);
+            return;
+        }
+        FinishBuffered(request, WebKitSchemeResponse.FromCompletedTask(pending));
+    }
+
+    static async Task RunWithNativeBodyAsync(
+        IntPtr request,
+        WebResourceHandler handler,
+        Uri uri,
+        string method,
+        List<KeyValuePair<string, string>>? headers,
+        bool isMainFrame,
+        IntPtr nativeBodyStream,
+        IntPtr refCancellable,
+        CancellationToken ct)
+    {
+        PendingFinish? finish = null;
         try
         {
-            // Body reads are synchronous, so keep them on the thread pool.
-            response = await Task.Run(async () =>
+            var (bodyContent, bodyLength) = await Task.Run(() => ReadGInputStream(nativeBodyStream, refCancellable, ct)).ConfigureAwait(false);
+            if (ct.IsCancellationRequested)
             {
-                try { await pending.ConfigureAwait(false); } catch { }
-                return WebKitSchemeResponse.FromCompletedTask(pending);
-            }).ConfigureAwait(false);
+                finish = PendingFinish.Cancelled(request);
+                return;
+            }
+
+            var resourceRequest = new WebResourceRequest(uri, method, headers, isMainFrame, bodyContent, bodyLength);
+            var pending = handler.HandleAsync(resourceRequest, ct);
+            finish = await ResolvePendingAsync(request, pending, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            finish = PendingFinish.Cancelled(request);
         }
         catch
         {
-            response = WebKitSchemeResponse.Error(500);
+            finish = ct.IsCancellationRequested
+                ? PendingFinish.Cancelled(request)
+                : PendingFinish.Buffered(request, WebKitSchemeResponse.Error(500));
+        }
+        finally
+        {
+            WebKitGtkNative.g_object_unref(nativeBodyStream);
+            if (refCancellable != IntPtr.Zero) WebKitGtkNative.g_object_unref(refCancellable);
+            PostIdleFinish(finish ?? PendingFinish.Cancelled(request));
+        }
+    }
+
+    static (Stream? Content, long? ContentLength) ReadGInputStream(IntPtr stream, IntPtr cancellable, CancellationToken ct)
+    {
+        using var ms = new MemoryStream();
+        var chunk = new byte[RequestBodyChunkBytes];
+        fixed (byte* pChunk = chunk)
+        {
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                IntPtr error = IntPtr.Zero;
+                nint n = WebKitGtkNative.g_input_stream_read(stream, pChunk, (nuint)chunk.Length, cancellable, &error);
+                if (error != IntPtr.Zero)
+                {
+                    if (WebKitGtkNative.g_error_free != null) WebKitGtkNative.g_error_free(error);
+                    return (null, null);
+                }
+                if (n < 0) return (null, null);
+                if (n == 0) break;
+                ms.Write(chunk, 0, (int)n);
+            }
+        }
+        if (ms.Length == 0) return (Stream.Null, 0);
+        var bytes = ms.ToArray();
+        return (new MemoryStream(bytes, 0, bytes.Length, writable: false, publiclyVisible: true), bytes.Length);
+    }
+
+    static async Task CompleteLaterAsync(IntPtr request, Task<WebResourceResponse?> pending, CancellationToken ct)
+    {
+        var finish = await ResolvePendingAsync(request, pending, ct).ConfigureAwait(false);
+        PostIdleFinish(finish);
+    }
+
+    internal static async Task<PendingFinish> ResolvePendingAsync(
+        IntPtr request,
+        Task<WebResourceResponse?> pending,
+        CancellationToken ct,
+        bool? useStreamingOverride = null)
+    {
+        bool useStreaming = useStreamingOverride ?? WebKitGtkNative.SupportsUriSchemeStreamingResponse;
+        WebResourceResponse? response;
+        try
+        {
+            response = await pending.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return PendingFinish.Cancelled(request);
+        }
+        catch
+        {
+            return ct.IsCancellationRequested
+                ? PendingFinish.Cancelled(request)
+                : PendingFinish.Buffered(request, WebKitSchemeResponse.Error(500));
         }
 
-        var state = GCHandle.Alloc(new PendingFinish(request, response));
+        if (ct.IsCancellationRequested)
+        {
+            try { response?.Dispose(); } catch { }
+            return PendingFinish.Cancelled(request);
+        }
+
+        if (response is null)
+            return PendingFinish.Buffered(request, WebKitSchemeResponse.Error(404));
+
+        if (useStreaming)
+            return PendingFinish.Streaming(request, response, ct);
+
+        try
+        {
+            var buffered = await Task.Run(() => WebKitSchemeResponse.From(response)).ConfigureAwait(false);
+            return ct.IsCancellationRequested
+                ? PendingFinish.Cancelled(request)
+                : PendingFinish.Buffered(request, buffered);
+        }
+        catch
+        {
+            try { response.Dispose(); } catch { }
+            return ct.IsCancellationRequested
+                ? PendingFinish.Cancelled(request)
+                : PendingFinish.Buffered(request, WebKitSchemeResponse.Error(500));
+        }
+    }
+
+    static void PostIdleFinish(PendingFinish finish)
+    {
+        var state = GCHandle.Alloc(finish);
         if (WebKitGtkNative.g_idle_add(s_onIdleFinishPtr, GCHandle.ToIntPtr(state)) == 0)
         {
-            // No main loop source could be added; the request (and its reference) cannot be finished safely.
+            finish.DisposeStreamingResponse();
             state.Free();
         }
     }
 
-    sealed record PendingFinish(IntPtr Request, WebKitSchemeResponse Response);
+    static void DisposeCompletedTaskResponse(Task<WebResourceResponse?> task)
+    {
+        if (task.Status != TaskStatus.RanToCompletion) return;
+        try { task.Result?.Dispose(); } catch { }
+    }
+
+    internal sealed class PendingFinish
+    {
+        PendingFinish(IntPtr request, bool isCancelled, WebKitSchemeResponse? bufferedResponse, WebResourceResponse? streamingResponse, CancellationToken ct)
+        {
+            Request = request;
+            IsCancelled = isCancelled;
+            BufferedResponse = bufferedResponse;
+            StreamingResponse = streamingResponse;
+            CancellationToken = ct;
+        }
+
+        public IntPtr Request { get; }
+        public bool IsCancelled { get; }
+        public WebKitSchemeResponse? BufferedResponse { get; }
+        public WebResourceResponse? StreamingResponse { get; }
+        public CancellationToken CancellationToken { get; }
+
+        public static PendingFinish Cancelled(IntPtr request) => new(request, true, null, null, CancellationToken.None);
+        public static PendingFinish Buffered(IntPtr request, WebKitSchemeResponse response) => new(request, false, response, null, CancellationToken.None);
+        public static PendingFinish Streaming(IntPtr request, WebResourceResponse response, CancellationToken ct) => new(request, false, null, response, ct);
+
+        public void DisposeStreamingResponse()
+        {
+            try { StreamingResponse?.Dispose(); } catch { }
+        }
+    }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     static int OnIdleFinish(IntPtr data)
@@ -151,15 +372,103 @@ internal static unsafe class WebKitUriSchemeBridge
             var handle = GCHandle.FromIntPtr(data);
             var pending = (PendingFinish)handle.Target!;
             handle.Free();
-            try { Finish(pending.Request, pending.Response); }
-            finally { WebKitGtkNative.g_object_unref(pending.Request); }
+            try
+            {
+                if (pending.IsCancelled || pending.CancellationToken.IsCancellationRequested)
+                {
+                    pending.DisposeStreamingResponse();
+                }
+                else if (pending.StreamingResponse is { } streaming)
+                {
+                    FinishStreaming(pending.Request, streaming, pending.CancellationToken);
+                }
+                else if (pending.BufferedResponse is { } buffered)
+                {
+                    FinishBuffered(pending.Request, buffered);
+                }
+            }
+            finally
+            {
+                WebKitGtkNative.g_object_unref(pending.Request);
+            }
         }
         catch { }
         return 0; // G_SOURCE_REMOVE
     }
 
-    /// <summary>Answers one request. Must run on the main loop thread.</summary>
-    static void Finish(IntPtr request, WebKitSchemeResponse response)
+    /// <summary>Answers one request with an on-demand bounded <c>GInputStream</c>. Must run on the main loop thread.</summary>
+    static void FinishStreaming(IntPtr request, WebResourceResponse response, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested)
+        {
+            response.Dispose();
+            return;
+        }
+
+        bool isSuccess = response.StatusCode is >= 200 and < 300;
+        if (!isSuccess && !WebKitGtkNative.SupportsUriSchemeResponses)
+        {
+            var err = WebKitSchemeResponse.Error(response.StatusCode);
+            response.Dispose();
+            FinishError(request, err);
+            return;
+        }
+
+        IntPtr stream = WebKitManagedInputStream.Create(response, ct, out long streamLength);
+        if (stream == IntPtr.Zero)
+        {
+            // Fallback to bounded buffered delivery if custom GInputStream registration failed.
+            FinishBuffered(request, WebKitSchemeResponse.From(response));
+            return;
+        }
+
+        // Ownership of `response` now belongs to `stream` (disposed once on close/finalize).
+        string contentType = WebResourceContentHelper.IsHeaderSafe(response.ContentType)
+            ? response.ContentType
+            : "application/octet-stream";
+        string reasonPhrase = WebKitSchemeResponse.ReasonFor(response.StatusCode, response.ReasonPhrase);
+        var headers = WebKitSchemeResponse.FilterHeaders(response);
+        int statusCode = response.StatusCode;
+
+        try
+        {
+            fixed (byte* ctBytes = Encoding.UTF8.GetBytes(contentType + "\0"))
+            {
+                if (!WebKitGtkNative.SupportsUriSchemeResponses)
+                {
+                    WebKitGtkNative.webkit_uri_scheme_request_finish(request, stream, streamLength, ctBytes);
+                    return;
+                }
+
+                IntPtr schemeResponse = WebKitGtkNative.webkit_uri_scheme_response_new(stream, streamLength);
+                if (schemeResponse == IntPtr.Zero)
+                {
+                    FinishError(request, WebKitSchemeResponse.Error(500));
+                    return;
+                }
+                try
+                {
+                    fixed (byte* reason = Encoding.UTF8.GetBytes(reasonPhrase + "\0"))
+                        WebKitGtkNative.webkit_uri_scheme_response_set_status(schemeResponse, (uint)statusCode, reason);
+                    WebKitGtkNative.webkit_uri_scheme_response_set_content_type(schemeResponse, ctBytes);
+                    SetHeaders(schemeResponse, headers);
+                    WebKitGtkNative.webkit_uri_scheme_request_finish_with_response(request, schemeResponse);
+                }
+                finally
+                {
+                    WebKitGtkNative.g_object_unref(schemeResponse);
+                }
+            }
+        }
+        finally
+        {
+            // The request/response took their own reference to the stream.
+            WebKitGtkNative.g_object_unref(stream);
+        }
+    }
+
+    /// <summary>Answers one request using a buffered memory stream. Must run on the main loop thread.</summary>
+    static void FinishBuffered(IntPtr request, WebKitSchemeResponse response)
     {
         if (!response.IsSuccess && !WebKitGtkNative.SupportsUriSchemeResponses)
         {
@@ -255,14 +564,14 @@ internal static unsafe class WebKitUriSchemeBridge
         if (WebKitGtkNative.g_error_free != null) WebKitGtkNative.g_error_free(error);
     }
 
-    static Dictionary<string, string>? ReadRequestHeaders(IntPtr request)
+    static List<KeyValuePair<string, string>>? ReadRequestHeaderEntries(IntPtr request)
     {
         if (request == IntPtr.Zero || !WebKitGtkNative.SupportsUriSchemeRequestHeaders) return null;
         IntPtr soupHeaders = WebKitGtkNative.webkit_uri_scheme_request_get_http_headers(request);
         if (soupHeaders == IntPtr.Zero) return null;
 
-        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var handle = GCHandle.Alloc(headers);
+        var entries = new List<KeyValuePair<string, string>>();
+        var handle = GCHandle.Alloc(entries);
         try
         {
             delegate* unmanaged[Cdecl]<byte*, byte*, IntPtr, void> cb = &OnRequestHeader;
@@ -272,7 +581,7 @@ internal static unsafe class WebKitUriSchemeBridge
         {
             handle.Free();
         }
-        return headers.Count > 0 ? headers : null;
+        return entries.Count > 0 ? entries : null;
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -281,12 +590,18 @@ internal static unsafe class WebKitUriSchemeBridge
         if (namePtr == null || userData == IntPtr.Zero) return;
         try
         {
-            if (GCHandle.FromIntPtr(userData).Target is not Dictionary<string, string> headers) return;
+            if (GCHandle.FromIntPtr(userData).Target is not List<KeyValuePair<string, string>> entries) return;
             string name = WebKitGtkNative.ReadUtf8(namePtr);
             string value = valuePtr != null ? WebKitGtkNative.ReadUtf8(valuePtr) : string.Empty;
-            CollectRequestHeader(headers, name, value);
+            CollectRequestHeaderEntry(entries, name, value);
         }
         catch { }
+    }
+
+    internal static void CollectRequestHeaderEntry(List<KeyValuePair<string, string>> entries, string name, string value)
+    {
+        if (string.IsNullOrEmpty(name)) return;
+        entries.Add(new KeyValuePair<string, string>(name, value));
     }
 
     internal static void CollectRequestHeader(Dictionary<string, string> headers, string name, string value)

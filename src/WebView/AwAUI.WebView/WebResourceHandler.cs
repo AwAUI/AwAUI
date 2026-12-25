@@ -18,61 +18,175 @@ public sealed class WebResourceRequest
     /// <summary>不可信输入上限：单条请求 URI 最大长度（design/31 §6）。</summary>
     public const int MaxUriLength = 64 * 1024;
 
+    static readonly IReadOnlyDictionary<string, string> EmptyHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> EmptyHeaderValues = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+
+    readonly IReadOnlyDictionary<string, IReadOnlyList<string>> _headerValues;
+
     public WebResourceRequest(
         Uri uri,
         string method = "GET",
         IReadOnlyDictionary<string, string>? headers = null,
         bool isMainFrame = false)
+        : this(uri, method, (IEnumerable<KeyValuePair<string, string>>?)headers, isMainFrame, content: null, contentLength: null)
+    {
+    }
+
+    public WebResourceRequest(
+        Uri uri,
+        string method,
+        IEnumerable<KeyValuePair<string, string>>? headers,
+        bool isMainFrame = false,
+        Stream? content = null,
+        long? contentLength = null)
     {
         if (uri is null) throw new ArgumentNullException(nameof(uri));
         if (!uri.IsAbsoluteUri)
             throw new ArgumentException("Request URI must be an absolute URI.", nameof(uri));
         if (uri.OriginalString.Length > MaxUriLength)
             throw new ArgumentException($"Request URI exceeds maximum allowed length of {MaxUriLength} characters.", nameof(uri));
+        if (contentLength is < 0)
+            throw new ArgumentOutOfRangeException(nameof(contentLength), "Content length cannot be negative.");
+
         Uri = uri;
         Method = string.IsNullOrWhiteSpace(method) ? "GET" : method;
-        Headers = NormalizeHeaders(headers);
+        NormalizeHeaders(headers, out var normalized, out var multiValues);
+        Headers = normalized;
+        _headerValues = multiValues;
         IsMainFrame = isMainFrame;
+        Content = content;
+        ContentLength = contentLength;
     }
 
-    static readonly IReadOnlyDictionary<string, string> EmptyHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-    static IReadOnlyDictionary<string, string> NormalizeHeaders(IReadOnlyDictionary<string, string>? headers)
+    static void NormalizeHeaders(
+        IEnumerable<KeyValuePair<string, string>>? headers,
+        out IReadOnlyDictionary<string, string> singleMap,
+        out IReadOnlyDictionary<string, IReadOnlyList<string>> multiMap)
     {
-        if (headers is null || headers.Count == 0) return EmptyHeaders;
-        if (headers is Dictionary<string, string> dict && ReferenceEquals(dict.Comparer, StringComparer.OrdinalIgnoreCase))
-            return dict;
-        var copy = new Dictionary<string, string>(headers.Count, StringComparer.OrdinalIgnoreCase);
+        if (headers is null)
+        {
+            singleMap = EmptyHeaders;
+            multiMap = EmptyHeaderValues;
+            return;
+        }
+
+        Dictionary<string, List<string>>? grouped = null;
         foreach (var kv in headers)
         {
             if (string.IsNullOrEmpty(kv.Key)) continue;
-            copy[kv.Key] = kv.Value ?? string.Empty;
+            grouped ??= new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            if (!grouped.TryGetValue(kv.Key, out var list))
+            {
+                list = new List<string>(1);
+                grouped[kv.Key] = list;
+            }
+            list.Add(kv.Value ?? string.Empty);
         }
-        return copy.Count > 0 ? copy : EmptyHeaders;
+
+        if (grouped is null || grouped.Count == 0)
+        {
+            singleMap = EmptyHeaders;
+            multiMap = EmptyHeaderValues;
+            return;
+        }
+
+        var singles = new Dictionary<string, string>(grouped.Count, StringComparer.OrdinalIgnoreCase);
+        var multis = new Dictionary<string, IReadOnlyList<string>>(grouped.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in grouped)
+        {
+            var list = kv.Value;
+            multis[kv.Key] = Array.AsReadOnly(list.ToArray());
+            if (list.Count == 1)
+            {
+                singles[kv.Key] = list[0];
+            }
+            else
+            {
+                string joined = list[0];
+                for (int i = 1; i < list.Count; i++)
+                    joined = joined.Length > 0 ? string.Concat(joined, ", ", list[i]) : list[i];
+                singles[kv.Key] = joined;
+            }
+        }
+        singleMap = singles;
+        multiMap = multis;
     }
 
     public Uri Uri { get; }
     public string Method { get; }
     public IReadOnlyDictionary<string, string> Headers { get; }
     public bool IsMainFrame { get; }
+
+    /// <summary>
+    /// 请求正文流：<see langword="null"/> 表示当前平台后端无法提供请求正文，
+    /// <see cref="Stream.Null"/> 表示已知请求无正文。
+    /// </summary>
+    public Stream? Content { get; }
+
+    /// <summary>请求正文长度（字节）；长度未知或后端无法提供正文时为 <see langword="null"/>。</summary>
+    public long? ContentLength { get; }
+
+    /// <summary>
+    /// 按大小写不敏感的名称返回全部同名请求头值（保留原始顺序，不按逗号拆分）。
+    /// 不存在时返回空列表。
+    /// </summary>
+    public IReadOnlyList<string> GetHeaderValues(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return Array.Empty<string>();
+        return _headerValues.TryGetValue(name, out var values) ? values : Array.Empty<string>();
+    }
 }
 
 /// <summary>自定义协议/资源拦截响应。</summary>
 public sealed class WebResourceResponse : IDisposable
 {
+    readonly WebResourceHeaderDictionary _headers = new();
+    int _disposed;
+
     public WebResourceResponse(Stream content, string contentType = "application/octet-stream", int statusCode = 200, string reasonPhrase = "OK")
+        : this(content, contentType, statusCode, reasonPhrase, contentLength: null)
+    {
+    }
+
+    WebResourceResponse(Stream content, string contentType, int statusCode, string reasonPhrase, long? contentLength)
     {
         Content = content ?? throw new ArgumentNullException(nameof(content));
         ContentType = string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType;
         StatusCode = statusCode;
         ReasonPhrase = string.IsNullOrWhiteSpace(reasonPhrase) ? "OK" : reasonPhrase;
+        ContentLength = contentLength;
     }
 
     public int StatusCode { get; }
     public string ReasonPhrase { get; }
     public string ContentType { get; }
-    public IDictionary<string, string> Headers { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 已知响应体字节长度；非 <see langword="null"/> 时后端须严格从 <see cref="Content"/> 当前位置读取恰好该字节数，
+    /// 提前 EOF 视为读取失败。
+    /// </summary>
+    public long? ContentLength { get; }
+
+    /// <summary>
+    /// 响应头集合（大小写不敏感）。通过索引器写入 <c>Headers[name] = value</c> 会替换该名称的全部已有值；
+    /// 如需发送多条同名响应头（如多个 <c>Set-Cookie</c>），请调用 <see cref="AppendHeader"/>。
+    /// </summary>
+    public IDictionary<string, string> Headers => _headers;
     public Stream Content { get; }
+
+    /// <summary>追加一条响应头（保留已有的同名头，例如多个 <c>Set-Cookie</c>）。</summary>
+    public void AppendHeader(string name, string value)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            throw new ArgumentException("Header name cannot be null or whitespace.", nameof(name));
+        _headers.Append(name, value ?? string.Empty);
+    }
+
+    /// <summary>按大小写不敏感的名称返回全部同名响应头值（保留追加顺序，不按逗号拆分）。</summary>
+    public IReadOnlyList<string> GetHeaderValues(string name) => _headers.GetValues(name);
+
+    /// <summary>全部响应头条目快照（保留同名多值与顺序，供各平台后端输出）。</summary>
+    internal IReadOnlyList<KeyValuePair<string, string>> GetAllHeaderEntries() => _headers.Entries;
 
     public static WebResourceResponse FromText(string text, string contentType = "text/plain; charset=utf-8", int statusCode = 200) =>
         FromBytes(Encoding.UTF8.GetBytes(text ?? string.Empty), contentType, statusCode);
@@ -84,13 +198,399 @@ public sealed class WebResourceResponse : IDisposable
     public static WebResourceResponse FromBytes(byte[] bytes, string contentType = "application/octet-stream", int statusCode = 200)
     {
         bytes ??= Array.Empty<byte>();
-        return new(new MemoryStream(bytes, 0, bytes.Length, writable: false, publiclyVisible: true), contentType, statusCode);
+        return new(new MemoryStream(bytes, 0, bytes.Length, writable: false, publiclyVisible: true), contentType, statusCode, "OK", bytes.Length);
+    }
+
+    /// <summary>
+    /// 以有限长度流构造响应。后端严格从 <paramref name="content"/> 当前位置读取恰好 <paramref name="contentLength"/> 字节，
+    /// 提前到达流末尾视为读取失败，并在完成、失败或取消时可靠释放 <paramref name="content"/> 一次。
+    /// </summary>
+    public static WebResourceResponse FromStream(
+        Stream content,
+        long contentLength,
+        string contentType = "application/octet-stream",
+        int statusCode = 200,
+        string reasonPhrase = "OK")
+    {
+        if (content is null) throw new ArgumentNullException(nameof(content));
+        if (!content.CanRead) throw new ArgumentException("Response content stream must be readable.", nameof(content));
+        if (contentLength < 0) throw new ArgumentOutOfRangeException(nameof(contentLength), "Content length cannot be negative.");
+        return new(content, contentType, statusCode, reasonPhrase, contentLength);
     }
 
     public static WebResourceResponse NotFound(string message = "Not Found") =>
         FromText(message, "text/plain; charset=utf-8", 404);
 
-    public void Dispose() => Content.Dispose();
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            Content.Dispose();
+    }
+}
+
+/// <summary>
+/// 支持同名多值追加（<see cref="Append"/>）同时维持 <see cref="IDictionary{TKey, TValue}"/> 替换语义的响应头集合。
+/// </summary>
+internal sealed class WebResourceHeaderDictionary : IDictionary<string, string>
+{
+    readonly List<KeyValuePair<string, string>> _entries = new();
+
+    public IReadOnlyList<KeyValuePair<string, string>> Entries => _entries;
+
+    public void Append(string name, string value) => _entries.Add(new KeyValuePair<string, string>(name, value));
+
+    public IReadOnlyList<string> GetValues(string name)
+    {
+        if (string.IsNullOrEmpty(name) || _entries.Count == 0) return Array.Empty<string>();
+        List<string>? matched = null;
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            if (string.Equals(_entries[i].Key, name, StringComparison.OrdinalIgnoreCase))
+            {
+                matched ??= new List<string>(1);
+                matched.Add(_entries[i].Value);
+            }
+        }
+        return matched is null ? Array.Empty<string>() : Array.AsReadOnly(matched.ToArray());
+    }
+
+    public string this[string key]
+    {
+        get
+        {
+            if (key is null) throw new ArgumentNullException(nameof(key));
+            if (TryGetValue(key, out var value)) return value;
+            throw new KeyNotFoundException($"Header '{key}' was not found.");
+        }
+        set
+        {
+            if (key is null) throw new ArgumentNullException(nameof(key));
+            string normalized = value ?? string.Empty;
+            int firstIndex = -1;
+            for (int i = 0; i < _entries.Count; i++)
+            {
+                if (string.Equals(_entries[i].Key, key, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (firstIndex < 0)
+                    {
+                        firstIndex = i;
+                        _entries[i] = new KeyValuePair<string, string>(key, normalized);
+                    }
+                    else
+                    {
+                        _entries.RemoveAt(i);
+                        i--;
+                    }
+                }
+            }
+            if (firstIndex < 0)
+                _entries.Add(new KeyValuePair<string, string>(key, normalized));
+        }
+    }
+
+    public ICollection<string> Keys
+    {
+        get
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var keys = new List<string>();
+            for (int i = 0; i < _entries.Count; i++)
+            {
+                if (seen.Add(_entries[i].Key)) keys.Add(_entries[i].Key);
+            }
+            return keys;
+        }
+    }
+
+    public ICollection<string> Values
+    {
+        get
+        {
+            var keys = Keys;
+            var values = new List<string>(keys.Count);
+            foreach (var k in keys) values.Add(this[k]);
+            return values;
+        }
+    }
+
+    public int Count
+    {
+        get
+        {
+            if (_entries.Count <= 1) return _entries.Count;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < _entries.Count; i++) seen.Add(_entries[i].Key);
+            return seen.Count;
+        }
+    }
+
+    public bool IsReadOnly => false;
+
+    public void Add(string key, string value)
+    {
+        if (key is null) throw new ArgumentNullException(nameof(key));
+        if (ContainsKey(key)) throw new ArgumentException($"Header '{key}' already exists.", nameof(key));
+        _entries.Add(new KeyValuePair<string, string>(key, value ?? string.Empty));
+    }
+
+    public void Add(KeyValuePair<string, string> item) => Add(item.Key, item.Value);
+
+    public void Clear() => _entries.Clear();
+
+    public bool Contains(KeyValuePair<string, string> item) =>
+        item.Key is not null && TryGetValue(item.Key, out var value) && string.Equals(value, item.Value, StringComparison.Ordinal);
+
+    public bool ContainsKey(string key)
+    {
+        if (key is null) throw new ArgumentNullException(nameof(key));
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            if (string.Equals(_entries[i].Key, key, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    public void CopyTo(KeyValuePair<string, string>[] array, int arrayIndex)
+    {
+        if (array is null) throw new ArgumentNullException(nameof(array));
+        int idx = arrayIndex;
+        foreach (var kv in this) array[idx++] = kv;
+    }
+
+    public bool Remove(string key)
+    {
+        if (key is null) throw new ArgumentNullException(nameof(key));
+        bool removed = false;
+        for (int i = _entries.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(_entries[i].Key, key, StringComparison.OrdinalIgnoreCase))
+            {
+                _entries.RemoveAt(i);
+                removed = true;
+            }
+        }
+        return removed;
+    }
+
+    public bool Remove(KeyValuePair<string, string> item) =>
+        Contains(item) && Remove(item.Key);
+
+    public bool TryGetValue(string key, out string value)
+    {
+        if (key is null) throw new ArgumentNullException(nameof(key));
+        bool found = false;
+        string acc = string.Empty;
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            if (!string.Equals(_entries[i].Key, key, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!found)
+            {
+                found = true;
+                acc = _entries[i].Value;
+            }
+            else
+            {
+                acc = acc.Length > 0 ? string.Concat(acc, ", ", _entries[i].Value) : _entries[i].Value;
+            }
+        }
+        value = found ? acc : null!;
+        return found;
+    }
+
+    public IEnumerator<KeyValuePair<string, string>> GetEnumerator()
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var distinct = new List<KeyValuePair<string, string>>();
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            string k = _entries[i].Key;
+            if (seen.Add(k))
+                distinct.Add(new KeyValuePair<string, string>(k, this[k]));
+        }
+        return distinct.GetEnumerator();
+    }
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+}
+
+/// <summary>
+/// 受限响应流包装：严格从底层流当前位置读取恰好 <see cref="TotalLength"/> 字节，提前 EOF 抛出 <see cref="EndOfStreamException"/>，
+/// 并在释放时确保底层 <see cref="WebResourceResponse"/> 仅释放一次。
+/// </summary>
+internal sealed class BoundedResponseStream : Stream
+{
+    readonly WebResourceResponse _response;
+    readonly Stream _inner;
+    long _remaining;
+    long _position;
+
+    public BoundedResponseStream(WebResourceResponse response, long contentLength)
+    {
+        _response = response ?? throw new ArgumentNullException(nameof(response));
+        _inner = response.Content;
+        if (contentLength < 0) throw new ArgumentOutOfRangeException(nameof(contentLength));
+        TotalLength = contentLength;
+        _remaining = contentLength;
+    }
+
+    public long TotalLength { get; }
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => TotalLength;
+    public override long Position { get => _position; set => throw new NotSupportedException(); }
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        if (buffer is null) throw new ArgumentNullException(nameof(buffer));
+        if (offset < 0 || count < 0 || offset + count > buffer.Length) throw new ArgumentOutOfRangeException(nameof(count));
+        if (_remaining == 0 || count == 0) return 0;
+        int toRead = (int)Math.Min(count, _remaining);
+        int n = _inner.Read(buffer, offset, toRead);
+        if (n <= 0)
+            throw new EndOfStreamException($"Response stream ended prematurely after {_position} of {TotalLength} bytes.");
+        _remaining -= n;
+        _position += n;
+        return n;
+    }
+
+    public override int Read(Span<byte> buffer)
+    {
+        if (_remaining == 0 || buffer.Length == 0) return 0;
+        int toRead = (int)Math.Min(buffer.Length, _remaining);
+        int n = _inner.Read(buffer.Slice(0, toRead));
+        if (n <= 0)
+            throw new EndOfStreamException($"Response stream ended prematurely after {_position} of {TotalLength} bytes.");
+        _remaining -= n;
+        _position += n;
+        return n;
+    }
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        if (_remaining == 0 || buffer.Length == 0) return 0;
+        int toRead = (int)Math.Min(buffer.Length, _remaining);
+        int n = await _inner.ReadAsync(buffer.Slice(0, toRead), cancellationToken).ConfigureAwait(false);
+        if (n <= 0)
+            throw new EndOfStreamException($"Response stream ended prematurely after {_position} of {TotalLength} bytes.");
+        _remaining -= n;
+        _position += n;
+        return n;
+    }
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+    public override void Flush() { }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _response.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>跨后端共享的响应流有界读取与响应头校验辅助。</summary>
+internal static class WebResourceContentHelper
+{
+    public static bool IsHeaderSafe(string value) => value.IndexOfAny(['\r', '\n', '\0']) < 0;
+
+    /// <summary>
+    /// 同步读取响应体：若 <see cref="WebResourceResponse.ContentLength"/> 非空，则严格从当前位置读取恰好该字节数，
+    /// 提前 EOF 抛出 <see cref="EndOfStreamException"/>。
+    /// </summary>
+    public static ArraySegment<byte> ReadBody(WebResourceResponse response)
+    {
+        var content = response.Content;
+        if (response.ContentLength is long expected)
+            return ReadExact(content, expected);
+        return ReadToEnd(content);
+    }
+
+    /// <summary>从 <paramref name="content"/> 当前位置严格读取恰好 <paramref name="expectedLength"/> 字节。</summary>
+    public static ArraySegment<byte> ReadExact(Stream content, long expectedLength)
+    {
+        if (expectedLength < 0) throw new ArgumentOutOfRangeException(nameof(expectedLength));
+        if (expectedLength > int.MaxValue) throw new IOException("Web resource is too large.");
+        int len = (int)expectedLength;
+        if (len == 0) return ArraySegment<byte>.Empty;
+
+        if (content is MemoryStream memory && memory.TryGetBuffer(out var visible))
+        {
+            long pos = memory.Position;
+            if (pos < 0 || pos > visible.Count || visible.Count - pos < len)
+                throw new EndOfStreamException($"Response stream ended prematurely before reading {len} bytes.");
+            memory.Position = pos + len;
+            return visible.Slice((int)pos, len);
+        }
+
+        var buffer = new byte[len];
+        int total = 0;
+        while (total < len)
+        {
+            int n = content.Read(buffer, total, len - total);
+            if (n <= 0)
+                throw new EndOfStreamException($"Response stream ended prematurely after {total} of {len} bytes.");
+            total += n;
+        }
+        return new ArraySegment<byte>(buffer, 0, len);
+    }
+
+    /// <summary>读取底层流剩余全部字节（用于未指定 <see cref="WebResourceResponse.ContentLength"/> 的响应）。</summary>
+    public static ArraySegment<byte> ReadToEnd(Stream content)
+    {
+        if (content is MemoryStream memory && memory.TryGetBuffer(out var visible))
+        {
+            int start = (int)Math.Min(memory.Position, visible.Count);
+            return visible.Slice(start);
+        }
+        long remaining = content.CanSeek ? Math.Max(0, content.Length - content.Position) : -1;
+        if (remaining > int.MaxValue) throw new IOException("Web resource is too large.");
+        using var copy = remaining >= 0 ? new MemoryStream((int)remaining) : new MemoryStream();
+        content.CopyTo(copy);
+        return new ArraySegment<byte>(copy.GetBuffer(), 0, (int)copy.Length);
+    }
+
+    /// <summary>
+    /// 供原生接口只接受键值字典的后端（如 Apple <c>NSHTTPURLResponse</c>、Android <c>WebResourceResponse</c>）使用：
+    /// 保留同名多值头（以 <c>", "</c> 折叠而非覆盖），同时过滤不安全的 CR/LF/NUL 字符与重复的 <c>Content-Type</c>。
+    /// </summary>
+    public static Dictionary<string, string> FoldSafeResponseHeaders(IReadOnlyList<KeyValuePair<string, string>> entries, bool skipContentType = true)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < entries.Count; i++)
+        {
+            string name = entries[i].Key;
+            string value = entries[i].Value;
+            if (name.Length == 0 || name.IndexOf(':') >= 0 || !IsHeaderSafe(name) || !IsHeaderSafe(value))
+                continue;
+            if (skipContentType && name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                continue;
+            result[name] = result.TryGetValue(name, out var existing) && existing.Length > 0
+                ? string.Concat(existing, ", ", value)
+                : value;
+        }
+        return result;
+    }
+
+    /// <summary>尝试从请求头中解析非负 <c>Content-Length</c>。</summary>
+    public static long? TryParseContentLength(IReadOnlyList<KeyValuePair<string, string>>? headers)
+    {
+        if (headers is null) return null;
+        for (int i = 0; i < headers.Count; i++)
+        {
+            if (headers[i].Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)
+                && long.TryParse(headers[i].Value.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long len)
+                && len >= 0)
+            {
+                return len;
+            }
+        }
+        return null;
+    }
 }
 
 /// <summary>

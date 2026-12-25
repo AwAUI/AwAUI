@@ -29,7 +29,9 @@ public sealed class HeadlessWebViewBackend : WebViewBackend
         | WebViewCapabilities.CookieManagement
         | WebViewCapabilities.TransparentBackground
         | WebViewCapabilities.ProcessCrashRecovery
-        | WebViewCapabilities.CustomSchemeRequestHeaders;
+        | WebViewCapabilities.CustomSchemeRequestHeaders
+        | WebViewCapabilities.CustomSchemeRequestBody
+        | WebViewCapabilities.CustomSchemeStreamingResponse;
 
     /// <summary>所有创建过的无头实例。</summary>
     public IReadOnlyList<HeadlessWebViewInstance> Instances => _instances;
@@ -126,6 +128,7 @@ public sealed class HeadlessWebViewInstance : WebViewInstance
     readonly Dictionary<string, WebResourceHandler> _resourceHandlers = new(StringComparer.OrdinalIgnoreCase);
     readonly List<Uri> _history = new();
     readonly HeadlessWebViewCookieManager _cookies = new();
+    readonly CancellationTokenSource _disposeCts = new();
     int _historyIndex = -1;
 
     internal HeadlessWebViewInstance(
@@ -297,16 +300,38 @@ public sealed class HeadlessWebViewInstance : WebViewInstance
     public void SimulateProcessTerminated(WebProcessTerminationKind kind) =>
         _events.OnProcessTerminated(kind);
 
-    public Task<WebResourceResponse?> SimulateResourceRequestAsync(WebResourceRequest request, CancellationToken ct = default)
+    public async Task<WebResourceResponse?> SimulateResourceRequestAsync(WebResourceRequest request, CancellationToken ct = default)
     {
-        if (_resourceHandlers.TryGetValue(request.Uri.Scheme, out var handler))
-            return handler.HandleAsync(request, ct);
-        return Task.FromResult<WebResourceResponse?>(null);
+        if (IsDisposed) return null;
+        if (!_resourceHandlers.TryGetValue(request.Uri.Scheme, out var handler))
+            return null;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token, ct);
+        WebResourceResponse? response = null;
+        try
+        {
+            response = await handler.HandleAsync(request, linked.Token).ConfigureAwait(false);
+            if (IsDisposed || linked.IsCancellationRequested)
+            {
+                response?.Dispose();
+                return null;
+            }
+            return response;
+        }
+        catch (OperationCanceledException)
+        {
+            response?.Dispose();
+            return null;
+        }
     }
 
     void NotifyHistory() => _events.OnHistoryStateChanged(_historyIndex > 0, _historyIndex + 1 < _history.Count);
 
-    public override void Dispose() => IsDisposed = true;
+    public override void Dispose()
+    {
+        if (IsDisposed) return;
+        IsDisposed = true;
+        try { _disposeCts.Cancel(); } catch { }
+    }
 }
 
 /// <summary>内存 Cookie 管理器（供无头测试使用）。</summary>
