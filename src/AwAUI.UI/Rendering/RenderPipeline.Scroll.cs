@@ -870,7 +870,7 @@ public sealed partial class RenderPipeline
     /// 子树平移之后，容器自身与祖先的墨迹（后代墨迹之并）重新合并。不重录的帧传 <paramref name="checkLayers"/>：返回 false 表示有祖先的离屏图层按较小的墨迹录制，
     /// 新内容会被裁掉，本帧必须重录。
     /// </summary>
-    bool RecomputeInkUpward(Element e, bool checkLayers = false)
+    bool RecomputeInkUpward(Element e, bool checkLayers = false, List<RenderBox>? outgrown = null)
     {
         bool fits = true;
         for (var x = e; x is not null; x = x.Parent)
@@ -898,6 +898,7 @@ public sealed partial class RenderPipeline
                 {
                     b.LayerInk = Union(recorded, ink);
                     b.LayerInkOutgrown = true;
+                    outgrown?.Add(b);
                     fits = false;
                 }
             }

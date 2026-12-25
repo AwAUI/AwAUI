@@ -113,6 +113,13 @@ public sealed class DrawingSurface : ElementNode
     /// <summary>是否自动裁剪到内容盒（默认 true）。</summary>
     public bool ClipToBounds { get; set; } = true;
 
+    /// <summary>
+    /// 声明绘制内容相对内容盒四边的溢出边距（逻辑像素，仅在 <see cref="ClipToBounds"/> 为 false 时生效）。
+    /// 用于提前声明向内容盒外绘制的阴影、聚焦环或装饰范围，确保局部光栅化脏区、视口剔除与离屏图层边界准确无延迟；
+    /// 即使未显式声明（或声明偏小），管线也会在录制期间自动追踪实际越界绘制范围并同步到墨迹与脏区。
+    /// </summary>
+    public Thickness PaintOverflow { get; set; }
+
     /// <summary>可选自定义文本输入客户端（IME），挂载到对应的 <see cref="Element.CustomTextInputClient"/>。</summary>
     public ITextInputClient? TextInputClient { get; set; }
 
@@ -132,9 +139,10 @@ public sealed class DrawingSurface : ElementNode
             || old.LayoutVersion != LayoutVersion || old.Width != Width || old.Height != Height;
         bool drawChanged = first || AlwaysRepaint || !ReferenceEquals(old!.Draw, Draw)
             || old.PaintVersion != PaintVersion || old.ClipToBounds != ClipToBounds
+            || old.PaintOverflow != PaintOverflow
             || !ReferenceEquals(old.DrawTile, DrawTile) || old.TileSize != TileSize;
 
-        e.Configure(Measure, Baseline, Draw, DrawTile, TileSize, Width, Height, ClipToBounds, OnContentBoxChanged, measureChanged, drawChanged);
+        e.Configure(Measure, Baseline, Draw, DrawTile, TileSize, Width, Height, ClipToBounds, PaintOverflow, OnContentBoxChanged, measureChanged, drawChanged);
         if (first || !ReferenceEquals(old!.TextInputClient, TextInputClient))
             e.CustomTextInputClient = TextInputClient;
     }
@@ -170,6 +178,9 @@ public sealed partial class DrawingSurfaceElement : ReplacedElement
 
     /// <summary>所属根管线的文本引擎（未挂接时为 null）。</summary>
     public TextEngine? TextEngine => Root?.TextEngine;
+
+    /// <summary>声明的绘制溢出边距（逻辑像素）。</summary>
+    public Thickness PaintOverflow => _content.DeclaredOverflow;
 
     /// <summary>直接标脏本图层重绘（不触发布局，不重建组件）。</summary>
     public void InvalidatePaint()
@@ -225,6 +236,7 @@ public sealed partial class DrawingSurfaceElement : ReplacedElement
         float? width,
         float? height,
         bool clipToBounds,
+        Thickness paintOverflow,
         Action<Rect, float>? onContentBoxChanged,
         bool measureChanged,
         bool drawChanged)
@@ -246,6 +258,8 @@ public sealed partial class DrawingSurfaceElement : ReplacedElement
             if (measureChanged || drawChanged) tiles.InvalidateAll();
         }
         _content.ClipToBounds = clipToBounds;
+        _content.SetDeclaredOverflow(paintOverflow);
+        if (clipToBounds || drawTile is not null) _content.ClearObservedOverflow();
         _content.Natural = new Size(Clean(width ?? 0f), Clean(height ?? 0f));
 
         if (measureChanged || hadMeasure != (measure is not null) || oldUseReplaced != UseReplacedLayout)
@@ -261,6 +275,9 @@ public sealed partial class DrawingSurfaceElement : ReplacedElement
 
     static float Clean(float value) =>
         value > 0 && !float.IsNaN(value) && !float.IsInfinity(value) ? Math.Min(value, 1e7f) : 0f;
+
+    static float CleanOverflow(double value) =>
+        value > 0 && double.IsFinite(value) ? (float)Math.Min(value, 1e6) : 0f;
 
     internal override ReplacedContent? GetContent(RenderPipeline pipeline)
     {
@@ -300,10 +317,60 @@ public sealed partial class DrawingSurfaceElement : ReplacedElement
         public Action<DrawingSurfacePaintContext>? Draw;
         public TileCache? Tiles;
         public bool ClipToBounds = true;
+        public Thickness DeclaredOverflow;
+        float _declaredL, _declaredT, _declaredR, _declaredB;
+        float _observedL, _observedT, _observedR, _observedB;
         public Size Natural;
         public Rect LastContentBox;
 
         public SurfaceContent(DrawingSurfaceElement owner) => _owner = owner;
+
+        public void SetDeclaredOverflow(Thickness value)
+        {
+            DeclaredOverflow = value;
+            _declaredL = CleanOverflow(value.Left);
+            _declaredT = CleanOverflow(value.Top);
+            _declaredR = CleanOverflow(value.Right);
+            _declaredB = CleanOverflow(value.Bottom);
+        }
+
+        public void ClearObservedOverflow() => _observedL = _observedT = _observedR = _observedB = 0f;
+
+        internal override bool TracksOverflow => !ClipToBounds && Tiles is null;
+
+        internal override bool TryGetPaintOverflow(out float left, out float top, out float right, out float bottom)
+        {
+            if (ClipToBounds || Tiles is not null)
+            {
+                left = top = right = bottom = 0f;
+                return false;
+            }
+            left = MathF.Max(_declaredL, _observedL);
+            top = MathF.Max(_declaredT, _observedT);
+            right = MathF.Max(_declaredR, _observedR);
+            bottom = MathF.Max(_declaredB, _observedB);
+            return left > 0f || top > 0f || right > 0f || bottom > 0f;
+        }
+
+        internal override bool UpdateObservedOverflow(float left, float top, float right, float bottom)
+        {
+            float oldL = MathF.Max(_declaredL, _observedL);
+            float oldT = MathF.Max(_declaredT, _observedT);
+            float oldR = MathF.Max(_declaredR, _observedR);
+            float oldB = MathF.Max(_declaredB, _observedB);
+
+            _observedL = CleanOverflow(left);
+            _observedT = CleanOverflow(top);
+            _observedR = CleanOverflow(right);
+            _observedB = CleanOverflow(bottom);
+
+            float newL = MathF.Max(_declaredL, _observedL);
+            float newT = MathF.Max(_declaredT, _observedT);
+            float newR = MathF.Max(_declaredR, _observedR);
+            float newB = MathF.Max(_declaredB, _observedB);
+
+            return newL != oldL || newT != oldT || newR != oldR || newB != oldB;
+        }
 
         public override Size NaturalSize => Natural;
 

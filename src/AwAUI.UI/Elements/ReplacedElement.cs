@@ -249,6 +249,19 @@ internal closed class ReplacedContent
     /// <summary>本轮绘制中是否具有仅在遍历时才会触发的副作用（例如动画图片需要推进可见性节拍）。为 false 时不打断单元命中表缓存。</summary>
     internal virtual bool HasPaintSideEffect => false;
 
+    /// <summary>绘制内容是否可能超出内容盒（如 <see cref="DrawingSurface.ClipToBounds"/> 为 false）：为 true 时管线在录制期间追踪实际包围盒并反馈给墨迹与脏区。</summary>
+    internal virtual bool TracksOverflow => false;
+
+    /// <summary>查询内容相对内容盒四边的有效绘制溢出边距（逻辑像素，非负）；无溢出时返回 false。</summary>
+    internal virtual bool TryGetPaintOverflow(out float left, out float top, out float right, out float bottom)
+    {
+        left = top = right = bottom = 0f;
+        return false;
+    }
+
+    /// <summary>录制后回报本次实际绘制相对内容盒四边的溢出边距（逻辑像素）；有效溢出边距发生变化时返回 true。</summary>
+    internal virtual bool UpdateObservedOverflow(float left, float top, float right, float bottom) => false;
+
     /// <summary>本轮绘制中可见（录制或只遍历都会调用）。</summary>
     public virtual void NotePainted() { }
 

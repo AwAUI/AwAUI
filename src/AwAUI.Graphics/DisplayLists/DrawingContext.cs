@@ -88,6 +88,30 @@ public sealed partial class DrawingContext : IDisposable
     /// <summary>当前已录制的 <see cref="DrawOp.DrawBackdrop"/> 命令数（用于增量绘制登记背景滤镜脏区）。</summary>
     public int BackdropCommandCount => _backdropCount;
 
+    /// <summary>
+    /// 开始一段子作用域的绘制包围盒追踪（供框架追踪未裁剪自绘表面的越界墨迹使用）：
+    /// 保存外层已累计的包围盒并将当前包围盒清空，需与 <see cref="EndBoundsCapture"/> 配对调用。
+    /// </summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public Rect BeginBoundsCapture()
+    {
+        var saved = _bounds;
+        _bounds = Rect.Empty;
+        return saved;
+    }
+
+    /// <summary>
+    /// 结束与 <see cref="BeginBoundsCapture"/> 配对的包围盒追踪：将本次子作用域绘制的包围盒并回外层包围盒，
+    /// 并返回子作用域内绘制命令在当前录制根坐标系下的保守包围盒。
+    /// </summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public Rect EndBoundsCapture(Rect savedOuterBounds)
+    {
+        var captured = _bounds;
+        _bounds = savedOuterBounds.Union(captured);
+        return captured;
+    }
+
     // ---------------------------------------------------------------- 状态
 
     public void Save()

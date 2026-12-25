@@ -325,6 +325,7 @@ public sealed partial class RenderPipeline
     Rect _damage;
     bool _damageAll = true;
     readonly List<RenderBox> _damageBoxes = new();
+    List<RenderBox>? _outgrownLayerBoxes;
 
     // A text-only update still records a complete list. Narrow only the raster damage,
     // in the box's own coordinate space, before mapping through ancestor effects.
@@ -477,6 +478,7 @@ public sealed partial class RenderPipeline
         // 墨迹只取决于布局几何与（会标记绘制脏的）样式变化：没有布局几何变化时（例如 InvalidateAll /
         // 滚动条样式变化触发的整帧重绘）只沿绘制脏路径重算，不再遍历整棵树。合成属性的变化已由
         // ApplyCompositeChanges 就地更新。调用方在 _scrollInkFull 时把 geometryChanged 置为 true。
+        _outgrownLayerBoxes?.Clear();
         ComputeInk(rootEl, dirtyOnly: !geometryChanged);
         CollectNewDamage();
         try
@@ -484,30 +486,62 @@ public sealed partial class RenderPipeline
             var rootBox = rootEl.Render;
             if (rootBox?.Style is { } rs && rootBox.HasBox)
             {
-                if (_buildLayerTree)
+                RecordRoot(rootEl, rootBox, rs, dc);
+                // 极少数场景：未声明足够 PaintOverflow 的 DrawingSurface(ClipToBounds = false) 位于离屏效果图层内，
+                // 录制期间观测到的越界墨迹超出了外层 PushLayer 的既有范围；此处已更新其 Ink 与 LayerInk，
+                // 仅作废受影响的图层缓存并重录一次即可在当帧得到完整无裁剪的结果。
+                if (_outgrownLayerBoxes is { Count: > 0 } outgrown)
                 {
-                    PushLayerFrame(
-                        rootEl.UniqueId,
-                        LayerId.FromElementId(rootEl.UniqueId),
-                        LayerFrameKind.Content,
-                        rootBox.Border,
-                        CompositorProps.Identity,
-                        clip: null,
-                        LayerReasons.Root,
-                        dc,
-                        dc.CommandByteLength,
-                        attachToParent: false);
+                    for (int i = 0; i < outgrown.Count; i++)
+                    {
+                        for (var x = outgrown[i]; x is not null; x = x.Element.Parent?.Render)
+                        {
+                            x.Cache = null;
+                            x.HitCache = null;
+                            x.LayerCache = null;
+                        }
+                    }
+                    outgrown.Clear();
+                    while (_layerStack.Count > 0) PopLayerFrame(resumeParent: false);
+                    if (directFrame)
+                    {
+                        if (!_rootFrameBufToggle)
+                        {
+                            _ = dc.FinishReusing(ref _rootFrameBufA);
+                            dc.ResetForFrame(ref _rootFrameBufA);
+                        }
+                        else
+                        {
+                            _ = dc.FinishReusing(ref _rootFrameBufB);
+                            dc.ResetForFrame(ref _rootFrameBufB);
+                        }
+                    }
+                    else
+                    {
+                        dc.Reset(4096);
+                    }
+                    _hits.Clear();
+                    _hitClips.Clear();
+                    _hitRadii.Clear();
+                    _next3DContextId = 0;
+                    _has3DHits = false;
+                    _hitMonotonicRanges.Clear();
+                    _hitRuns.Clear();
+                    _recordedElements.Clear();
+                    _hitClip = s_noClip;
+                    _hitClipShape = default;
+                    _hitSpace = null;
+                    _transformDepth = 0;
+                    _slotDepth = 0;
+                    _backdrops.Clear();
+                    _suppress = 0;
+                    _unitDepth = 0;
+                    _recordedUnits = _reusedUnits = 0;
+                    _clipScope = rootEl;
+                    _shiftCandidateHitIndex = -1;
+                    RecordRoot(rootEl, rootBox, rs, dc);
+                    outgrown.Clear();
                 }
-                // 根元素的背景铺满画布（CSS 的画布背景传播）；若根元素使用了 background-blend-mode，则由根的 PaintBackground 在隔离组内绘制画布背景色以便参与混合
-                bool rootBlendsCanvasBg = rs.Visibility == CssVisibility.Visible && rs.Display != CssDisplay.Contents
-                    && rs.Opacity > 0 && !rootBox.EffectsInvisible && BoxPainter.HasBackgroundBlendMode(rs);
-                if (!rootBlendsCanvasBg)
-                {
-                    var bg = rs.ResolveColor(rs.BackgroundColor);
-                    if (!bg.IsTransparent) dc.FillRect(new Rect(0, 0, _viewport.Width, _viewport.Height), bg);
-                }
-                PaintStackingContext(rootBox, isRoot: true);
-                PaintTouchSelectionHandles(dc);
             }
         }
         finally
@@ -539,6 +573,34 @@ public sealed partial class RenderPipeline
         if (_activeVisualSlotCount != 0) _visualSlots.TouchVersion();
         FinishFrameDamage(root);
         _root?.ImagesOrNull?.AfterPaint();
+    }
+
+    void RecordRoot(Element rootEl, RenderBox rootBox, ComputedStyle rs, DrawingContext dc)
+    {
+        if (_buildLayerTree)
+        {
+            PushLayerFrame(
+                rootEl.UniqueId,
+                LayerId.FromElementId(rootEl.UniqueId),
+                LayerFrameKind.Content,
+                rootBox.Border,
+                CompositorProps.Identity,
+                clip: null,
+                LayerReasons.Root,
+                dc,
+                dc.CommandByteLength,
+                attachToParent: false);
+        }
+        // 根元素的背景铺满画布（CSS 的画布背景传播）；若根元素使用了 background-blend-mode，则由根的 PaintBackground 在隔离组内绘制画布背景色以便参与混合
+        bool rootBlendsCanvasBg = rs.Visibility == CssVisibility.Visible && rs.Display != CssDisplay.Contents
+            && rs.Opacity > 0 && !rootBox.EffectsInvisible && BoxPainter.HasBackgroundBlendMode(rs);
+        if (!rootBlendsCanvasBg)
+        {
+            var bg = rs.ResolveColor(rs.BackgroundColor);
+            if (!bg.IsTransparent) dc.FillRect(new Rect(0, 0, _viewport.Width, _viewport.Height), bg);
+        }
+        PaintStackingContext(rootBox, isRoot: true);
+        PaintTouchSelectionHandles(dc);
     }
 
     void CollectNewDamage()
@@ -793,6 +855,15 @@ public sealed partial class RenderPipeline
     /// <summary>字形向行内方向悬垂的估计上限（斜体、负侧边距），按字号计。</summary>
     const float GlyphOverhangEm = 0.3f;
 
+    /// <summary>外阴影模糊与扩展伸出盒边缘的保守距离（逻辑像素），与 <c>ShadowRasterizer</c> 的 <c>ceil(3σ) + 1</c> 对齐。</summary>
+    internal static float BoxShadowReach(in Shadow sh, float scale)
+    {
+        float blur = MathF.Max(0f, sh.Blur);
+        float spread = MathF.Max(0f, sh.Spread);
+        float pad = MathF.Max(1f, 2f / MathF.Max(0.25f, scale));
+        return MathF.Abs(sh.OffsetX) + MathF.Abs(sh.OffsetY) + MathF.Ceiling(blur * 1.5f) + spread + pad;
+    }
+
     Rect OwnInk(RenderBox b)
     {
         var r = b.Border;
@@ -803,7 +874,7 @@ public sealed partial class RenderPipeline
         {
             foreach (var sh in s.BoxShadow.Shadows)
                 if (!sh.Inset && !s.ResolveColor(sh.Color).IsTransparent)
-                    grow = Math.Max(grow, Math.Abs(sh.OffsetX) + Math.Abs(sh.OffsetY) + sh.Blur + Math.Max(0, sh.Spread));
+                    grow = Math.Max(grow, BoxShadowReach(in sh, _scale));
         }
         if (s.OutlineStyle is not (CssLineStyle.None or CssLineStyle.Hidden))
             grow = Math.Max(grow, Math.Abs(s.OutlineOffset.Resolve(0)) + s.OutlineWidth);
@@ -813,6 +884,20 @@ public sealed partial class RenderPipeline
         if (_tableLayout && b.Kind == BoxKind.Container) grow = Math.Max(grow, CollapsedBorderReach(b));
         if (!(grow >= 0) || float.IsInfinity(grow)) grow = 1e6f;
         if (grow > 0) r = r.Inflate(grow + 1);
+        if (b.Kind == BoxKind.Replaced && b.Replaced is { } replaced
+            && replaced.TryGetPaintOverflow(out float ol, out float ot, out float or, out float ob))
+        {
+            var content = LocalContentRect(b);
+            if (content.Width > 0 && content.Height > 0)
+            {
+                float pad = MathF.Max(1f, 2f / MathF.Max(0.25f, _scale));
+                float cl = b.Border.X + content.Left - (ol > 0f ? ol + pad : 0f);
+                float ct = b.Border.Y + content.Top - (ot > 0f ? ot + pad : 0f);
+                float cr = b.Border.X + content.Right + (or > 0f ? or + pad : 0f);
+                float cb = b.Border.Y + content.Bottom + (ob > 0f ? ob + pad : 0f);
+                r = Union(r, Rect.FromLTRB(cl, ct, cr, cb));
+            }
+        }
         if (b.Paragraph is { IsEmpty: false } para)
         {
             // 段落文本可能溢出内容盒（nowrap、不可断的长词）
@@ -3449,14 +3534,83 @@ public sealed partial class RenderPipeline
         int backdropBefore = dc.BackdropCommandCount;
         dc.Save();
         dc.Translate(b.Border.X + rect.X + shiftX, b.Border.Y + rect.Y + shiftY);
-        content.Paint(dc, new Rect(0, 0, rect.Width, rect.Height), style, _scale);
-        dc.Restore();
+        var contentBox = new Rect(0, 0, rect.Width, rect.Height);
+        if (content.TracksOverflow)
+        {
+            var startCtm = dc.CurrentTransform;
+            var savedBounds = dc.BeginBoundsCapture();
+            Rect captured;
+            try
+            {
+                content.Paint(dc, contentBox, style, _scale);
+            }
+            finally
+            {
+                captured = dc.EndBoundsCapture(savedBounds);
+                dc.Restore();
+            }
+            UpdateReplacedOverflow(b, content, contentBox, captured, in startCtm);
+        }
+        else
+        {
+            content.Paint(dc, contentBox, style, _scale);
+            dc.Restore();
+        }
         if (dc.BackdropCommandCount > backdropBefore)
         {
             // 自定义 DrawingSurface 内部调用了 DrawBackdrop：登记背板脏区，确保背景动画能触发重采样
             var read = rect.Offset(b.Border.X, b.Border.Y).Inflate(72f);
             AddBackdrop(b.Element, read);
         }
+    }
+
+    void UpdateReplacedOverflow(RenderBox b, ReplacedContent content, Rect contentBox, Rect captured, in Matrix3x2 startCtm)
+    {
+        if (_recordingSnapshot) return;
+        float ol = 0f, ot = 0f, or = 0f, ob = 0f;
+        if (!captured.IsEmpty && captured.IsFinite)
+        {
+            Rect local;
+            if (startCtm.M12 == 0f && startCtm.M21 == 0f && startCtm.M11 == 1f && startCtm.M22 == 1f)
+            {
+                local = captured.Offset(-startCtm.M31, -startCtm.M32);
+            }
+            else if (Matrix3x2.Invert(startCtm, out var inv) && IsFinite(in inv))
+            {
+                local = captured.TransformBounds(inv);
+            }
+            else
+            {
+                return;
+            }
+            if (local.IsFinite)
+            {
+                ol = MathF.Max(0f, contentBox.Left - local.Left);
+                ot = MathF.Max(0f, contentBox.Top - local.Top);
+                or = MathF.Max(0f, local.Right - contentBox.Right);
+                ob = MathF.Max(0f, local.Bottom - contentBox.Bottom);
+            }
+        }
+        if (!content.UpdateObservedOverflow(ol, ot, or, ob)) return;
+
+        var oldInk = b.Ink;
+        FinishInk(b, OwnInk(b));
+        if (b.Ink.Equals(oldInk)) return;
+
+        if (b.LayerInk is { } rec && b.Style is { } bs
+            && (bs.Opacity < 1f || !bs.Filter.IsNone || !bs.MaskImage.IsNone || bs.MixBlendMode != CssBlendMode.Normal
+                || b.HasPerspectiveTransform || IsParentPreserve3D(b))
+            && !ContainsRect(rec, b.ContentInkLocal))
+        {
+            b.LayerInk = Union(rec, b.ContentInkLocal);
+            b.LayerInkOutgrown = true;
+            (_outgrownLayerBoxes ??= new()).Add(b);
+        }
+        if (b.Element.Parent is { } parent)
+            RecomputeInkUpward(parent, checkLayers: true, outgrown: _outgrownLayerBoxes ??= new());
+
+        if (!_damageAll && !ContainsRect(oldInk, b.Ink))
+            AddDamage(InkInRoot(b));
     }
 
     float Snap(float v) => (float)Math.Floor(v * _scale + 0.5f) / _scale;

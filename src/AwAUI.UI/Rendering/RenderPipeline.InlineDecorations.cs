@@ -468,12 +468,13 @@ public sealed partial class RenderPipeline
     static bool PaintsInlineOutline(ComputedStyle s) => s.OutlineStyle is not (CssLineStyle.None or CssLineStyle.Hidden) && s.OutlineWidth > 0;
 
     /// <summary>外阴影伸出边框盒的最大距离。</summary>
-    static float ShadowReach(ComputedStyle s)
+    float ShadowReach(ComputedStyle s)
     {
         float grow = 0;
         if (!s.BoxShadow.IsNone)
             foreach (var sh in s.BoxShadow.Shadows)
-                if (!sh.Inset) grow = Math.Max(grow, Math.Abs(sh.OffsetX) + Math.Abs(sh.OffsetY) + sh.Blur + Math.Max(0, sh.Spread));
+                if (!sh.Inset && !s.ResolveColor(sh.Color).IsTransparent)
+                    grow = Math.Max(grow, BoxShadowReach(in sh, _scale));
         return !(grow >= 0) || float.IsInfinity(grow) ? 1e6f : grow;
     }
 
