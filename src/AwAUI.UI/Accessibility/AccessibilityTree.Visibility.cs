@@ -25,21 +25,61 @@ public sealed partial class AccessibilityTree
     }
 
     /// <summary>
-    /// 元素当前没有可见区域，并且用户滚动也无法让它露出：零尺寸、被折叠的祖先裁掉，或位于窗口与滚动范围之外。
-    /// 仅仅滚出视口的内容返回 false，辅助技术仍可到达它。获得焦点的元素始终返回 false；还没有布局时保守地返回 false。
+    /// 一次遍历同时计算两个可见性结果：
+    /// <list type="bullet">
+    /// <item><paramref name="isOffscreen"/>：当前没有可见区域，并且用户滚动也无法让它露出（零尺寸、被折叠的祖先裁掉、位于窗口与滚动范围之外、或树已布局但本元素未参与布局）。仅仅滚出视口的内容返回 false，获得焦点的元素始终返回 false。</item>
+    /// <item><paramref name="visibleBounds"/>：严格按窗口与全部裁剪/滚动祖先当前视口求交后的可见矩形；完全被裁出当前视口（含滚动容器视口下方）时为 <see cref="Rect.Empty"/>；尚未布局时为 null。</item>
+    /// </list>
     /// </summary>
-    static bool ComputeIsOffscreen(Element element, in Rect bounds)
+    static void ComputeVisibility(Element element, in Rect bounds, out bool isOffscreen, out Rect? visibleBounds)
     {
-        if (element.Parent is null || element.IsFocused) return false;
-        if (element.Root?.Pipeline is not RenderPipeline pipeline || element.Render?.Style is null) return false;
-        if (!(bounds.Width > 0 && bounds.Height > 0)) return true;
-
-        // 沿包含块链逐层求交（规则同 Element.GetClippingRect）；滚动容器按可滚动的范围放宽
-        var region = bounds;
-        var current = element;
-        while (current.Render?.Style is { } style)
+        if (element.Root?.Pipeline is not RenderPipeline pipeline || element.Root.RootElement.Render?.Style is null)
         {
-            if (style.Position == CssPosition.Fixed) return !IntersectsViewport(region, pipeline);
+            isOffscreen = false;
+            visibleBounds = null;
+            return;
+        }
+
+        var viewport = new Rect(0, 0, pipeline.Viewport.Width, pipeline.Viewport.Height);
+        if (element.Parent is null)
+        {
+            isOffscreen = false;
+            visibleBounds = viewport.Width > 0 && viewport.Height > 0 ? viewport : bounds;
+            return;
+        }
+
+        if (element.Render?.Style is null || !(bounds.Width > 0 && bounds.Height > 0))
+        {
+            isOffscreen = !element.IsFocused;
+            visibleBounds = Rect.Empty;
+            return;
+        }
+
+        // 沿包含块链逐层求交（规则同 Element.GetClippingRect）：
+        // - visible：严格按祖先当前视口裁剪
+        // - reachable：用户可滚动祖先按剩余滚动范围放宽
+        var visible = bounds;
+        var reachable = bounds;
+        bool hasVisible = true;
+        bool hasReachable = true;
+        var current = element;
+        int guard = 0;
+        while (current.Render?.Style is { } style && guard++ < 100_000)
+        {
+            if (style.Position == CssPosition.Fixed)
+            {
+                if (hasVisible)
+                {
+                    visible = IntersectRect(visible, viewport);
+                    hasVisible = visible.Width > 0 && visible.Height > 0;
+                }
+                if (hasReachable)
+                {
+                    reachable = IntersectRect(reachable, viewport);
+                    hasReachable = reachable.Width > 0 && reachable.Height > 0;
+                }
+                break;
+            }
             var next = current.Parent;
             if (style.Position == CssPosition.Absolute)
             {
@@ -47,31 +87,55 @@ public sealed partial class AccessibilityTree
                     next = next.Parent;
             }
             if (next is null) break;
-            if (!ClipToReachable(next, pipeline, ref region)) return true;
+            ClipToAncestor(next, pipeline, ref visible, ref hasVisible, ref reachable, ref hasReachable);
+            if (!hasReachable)
+            {
+                hasVisible = false;
+                visible = Rect.Empty;
+                break;
+            }
             if (next.Parent is null) break;
             current = next;
         }
-        return false;
+
+        isOffscreen = !element.IsFocused && !hasReachable;
+        visibleBounds = hasVisible ? visible : Rect.Empty;
     }
 
-    static bool IntersectsViewport(in Rect region, RenderPipeline pipeline) =>
-        region.Right > 0 && region.Bottom > 0 && region.Left < pipeline.Viewport.Width && region.Top < pipeline.Viewport.Height;
+    static Rect IntersectRect(in Rect a, in Rect b)
+    {
+        float l = Math.Max(a.Left, b.Left), t = Math.Max(a.Top, b.Top);
+        float r = Math.Min(a.Right, b.Right), btm = Math.Min(a.Bottom, b.Bottom);
+        return r > l && btm > t ? Rect.FromLTRB(l, t, r, btm) : Rect.Empty;
+    }
 
-    /// <summary>把区域限制到祖先裁剪盒内用户能看到的部分；没有剩余时返回 false。</summary>
-    static bool ClipToReachable(Element ancestor, RenderPipeline pipeline, ref Rect region)
+    /// <summary>按祖先裁剪盒同时更新当前可见区域（<paramref name="visible"/>）与可滚动到达区域（<paramref name="reachable"/>）。</summary>
+    static void ClipToAncestor(Element ancestor, RenderPipeline pipeline,
+        ref Rect visible, ref bool hasVisible, ref Rect reachable, ref bool hasReachable)
     {
         bool isRoot = ancestor.Parent is null;
+        bool clipX = true, clipY = true;
         if (!isRoot)
         {
-            if (ancestor.Render is not { HasBox: true, Style: { } style } || style.Display == CssDisplay.Contents) return true;
-            if (style.OverflowX == CssOverflow.Visible && style.OverflowY == CssOverflow.Visible) return true;
+            if (ancestor.Render is not { HasBox: true, Style: { } style } || style.Display == CssDisplay.Contents) return;
+            clipX = style.OverflowX != CssOverflow.Visible;
+            clipY = style.OverflowY != CssOverflow.Visible;
+            if (!clipX && !clipY) return;
         }
 
         var port = pipeline.ScrollViewportRect(ancestor);
-        if (!(port.Width > 0 && port.Height > 0)) return false;
+        if ((clipX && !(port.Width > 0)) || (clipY && !(port.Height > 0)))
+        {
+            hasVisible = false;
+            visible = Rect.Empty;
+            hasReachable = false;
+            reachable = Rect.Empty;
+            return;
+        }
 
         int axes = RenderPipeline.ScrollAxes(ancestor);
-        bool scrollX = (axes & RenderPipeline.UserScrollX) != 0, scrollY = (axes & RenderPipeline.UserScrollY) != 0;
+        bool scrollX = clipX && (axes & RenderPipeline.UserScrollX) != 0;
+        bool scrollY = clipY && (axes & RenderPipeline.UserScrollY) != 0;
         var reach = port;
         if ((scrollX || scrollY) && ancestor._scroll is { } c)
         {
@@ -91,17 +155,37 @@ public sealed partial class AccessibilityTree
             {
                 port = port.TransformBounds(transform);
                 reach = reach.TransformBounds(transform);
+                if (transform.M12 != 0 || transform.M21 != 0) clipX = clipY = true;
             }
         }
 
-        float l = Math.Max(region.Left, reach.Left), t = Math.Max(region.Top, reach.Top);
-        float r = Math.Min(region.Right, reach.Right), b = Math.Min(region.Bottom, reach.Bottom);
-        if (!(r > l && b > t)) return false;
+        if (hasVisible)
+        {
+            float vl = clipX ? Math.Max(visible.Left, port.Left) : visible.Left;
+            float vt = clipY ? Math.Max(visible.Top, port.Top) : visible.Top;
+            float vr = clipX ? Math.Min(visible.Right, port.Right) : visible.Right;
+            float vb = clipY ? Math.Min(visible.Bottom, port.Bottom) : visible.Bottom;
+            if (vr > vl && vb > vt) visible = Rect.FromLTRB(vl, vt, vr, vb);
+            else { hasVisible = false; visible = Rect.Empty; }
+        }
 
-        // 还能滚动的轴上，内容可以停在视口内的任意位置：对外层祖先按整个视口计算
-        if (reach.Left < port.Left || reach.Right > port.Right) (l, r) = (port.Left, port.Right);
-        if (reach.Top < port.Top || reach.Bottom > port.Bottom) (t, b) = (port.Top, port.Bottom);
-        region = Rect.FromLTRB(l, t, r, b);
-        return true;
+        if (hasReachable)
+        {
+            float rl = clipX ? Math.Max(reachable.Left, reach.Left) : reachable.Left;
+            float rt = clipY ? Math.Max(reachable.Top, reach.Top) : reachable.Top;
+            float rr = clipX ? Math.Min(reachable.Right, reach.Right) : reachable.Right;
+            float rb = clipY ? Math.Min(reachable.Bottom, reach.Bottom) : reachable.Bottom;
+            if (!(rr > rl && rb > rt))
+            {
+                hasReachable = false;
+                reachable = Rect.Empty;
+                return;
+            }
+
+            // 还能滚动的轴上，内容可以停在视口内的任意位置：对外层祖先按整个视口计算
+            if (clipX && (reach.Left < port.Left || reach.Right > port.Right)) (rl, rr) = (port.Left, port.Right);
+            if (clipY && (reach.Top < port.Top || reach.Bottom > port.Bottom)) (rt, rb) = (port.Top, port.Bottom);
+            reachable = Rect.FromLTRB(rl, rt, rr, rb);
+        }
     }
 }

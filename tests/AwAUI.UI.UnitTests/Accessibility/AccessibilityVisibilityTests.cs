@@ -134,6 +134,127 @@ public class AccessibilityVisibilityTests
         }
     }
 
+    [Fact]
+    public void Offscreen_collapsed_and_hidden_nodes_strip_interactive_actions()
+    {
+        var f = new TextInputFixture(_ => Box("",
+            B("shown"),
+            Box("height:0;overflow:hidden", B("collapsed")),
+            B("zero", "width:0;height:0;padding:0;border:0;min-width:0;min-height:0"),
+            Box("position:absolute;left:-5000px;top:0", B("left")),
+            new Button { Id = "attr-hidden", Attributes = { ["hidden"] = "" }, Children = { "attr-hidden" } }), "");
+        var tree = f.Host.Root.Accessibility;
+
+        var shown = tree.FindById("shown")!;
+        Assert.False(shown.IsOffscreen);
+        Assert.True(shown.VisibleBounds is { Width: > 0, Height: > 0 });
+        Assert.True(shown.Actions.HasFlag(AccessibilityAction.Invoke));
+        Assert.True(shown.Actions.HasFlag(AccessibilityAction.Focus));
+
+        foreach (var id in new[] { "collapsed", "zero", "left", "attr-hidden" })
+        {
+            var node = tree.FindById(id)!;
+            Assert.Equal(AccessibilityAction.None, node.Actions);
+            Assert.False(tree.PerformAction(id, AccessibilityAction.Invoke), id);
+            Assert.False(tree.PerformAction(id, AccessibilityAction.Focus), id);
+        }
+    }
+
+    [Fact]
+    public void Below_the_fold_items_have_empty_visible_bounds_and_scroll_forward_reveals_them()
+    {
+        var f = new TextInputFixture(_ => new Div
+        {
+            Id = "scroller",
+            Style = "height:120px;overflow-y:auto",
+            Children =
+            {
+                B("top-item", "display:block;height:40px"),
+                Box("height:260px"),
+                B("below-fold", "display:block;height:40px"),
+            },
+        }, "");
+        var tree = f.Host.Root.Accessibility;
+
+        var scroller = tree.FindById("scroller");
+        Assert.NotNull(scroller);
+        Assert.True(scroller!.Actions.HasFlag(AccessibilityAction.ScrollForward));
+        Assert.False(scroller.Actions.HasFlag(AccessibilityAction.ScrollBackward));
+
+        var topItem = tree.FindById("top-item")!;
+        Assert.False(topItem.IsOffscreen);
+        Assert.True(topItem.VisibleBounds is { Width: > 0, Height: > 0 });
+
+        var below = tree.FindById("below-fold")!;
+        Assert.False(below.IsOffscreen);
+        Assert.True(below.Bounds.Height > 0);
+        Assert.True(below.VisibleBounds is { IsEmpty: true });
+        Assert.True(below.Actions.HasFlag(AccessibilityAction.ScrollIntoView));
+
+        // 连续调用 ScrollForward 翻页滚动，确保 TalkBack 可把下方项滚入可见区
+        var scrollerEl = f.Host.Root.RootElement.ById("scroller");
+        for (int step = 0; step < 4 && (tree.FindById("below-fold")!.VisibleBounds?.IsEmpty ?? true); step++)
+        {
+            Assert.True(tree.PerformAction("scroller", AccessibilityAction.ScrollForward));
+            scrollerEl.ScrollController.JumpTo(0, Math.Min(scrollerEl.ScrollController.MaxOffset.Y, scrollerEl.ScrollController.OffsetY + 100));
+            f.Frame();
+        }
+
+        var revealed = tree.FindById("below-fold")!;
+        Assert.True(revealed.VisibleBounds is { Width: > 0, Height: > 0 });
+        Assert.True(tree.FindById("scroller")!.Actions.HasFlag(AccessibilityAction.ScrollBackward));
+        Assert.True(tree.FindById("top-item")!.VisibleBounds is { IsEmpty: true });
+    }
+
+    [Fact]
+    public void Scroll_container_clips_visible_bounds_against_its_own_viewport()
+    {
+        var s = Snapshot(
+            Box("height:100px;overflow-y:auto",
+                Box("height:80px"),
+                B("partial", "display:block;height:40px"),
+                B("behind-bar", "display:block;height:40px")),
+            Box("height:60px", B("bottom-bar")));
+
+        var partial = s.Find("partial")!;
+        Assert.False(partial.IsOffscreen);
+        Assert.NotNull(partial.VisibleBounds);
+        Assert.True(partial.VisibleBounds!.Value.Height > 0 && partial.VisibleBounds.Value.Height <= 21f);
+        Assert.True(partial.VisibleBounds.Value.Bottom <= 101f);
+
+        // behind-bar 落在窗口视口内（y≈120..160），但已被 100px 滚动容器裁掉
+        var behind = s.Find("behind-bar")!;
+        Assert.False(behind.IsOffscreen);
+        Assert.True(behind.Bounds.Height > 0);
+        Assert.True(behind.VisibleBounds is { IsEmpty: true });
+    }
+
+    [Fact]
+    public void Unlaid_out_element_inserted_after_layout_is_offscreen_until_next_frame()
+    {
+        var f = new TextInputFixture(_ => new Div { Id = "host", Children = { B("existing") } }, "");
+        var tree = f.Host.Root.Accessibility;
+        Assert.False(tree.FindById("existing")!.IsOffscreen);
+
+        // 树已布局后直接挂入尚未经过 RenderPipeline 布局的新元素：边界为空，必须判为离屏且无交互动作
+        var inserted = new ButtonElement();
+        inserted.SetId("pending");
+        inserted.InsertChildDirect(new TextNodeElement("pending"));
+        f.Host.Root.RootElement.ById("host").InsertChildDirect(inserted);
+
+        var beforeFrame = tree.FindById("pending")!;
+        Assert.True(beforeFrame.IsOffscreen);
+        Assert.True(beforeFrame.VisibleBounds is { IsEmpty: true });
+        Assert.Equal(AccessibilityAction.None, beforeFrame.Actions);
+
+        f.Frame();
+        var afterFrame = tree.FindById("pending")!;
+        Assert.False(afterFrame.IsOffscreen);
+        Assert.True(afterFrame.VisibleBounds is { Width: > 0, Height: > 0 });
+        Assert.True(afterFrame.Actions.HasFlag(AccessibilityAction.Invoke));
+        Assert.True(afterFrame.Actions.HasFlag(AccessibilityAction.Focus));
+    }
+
     sealed class RecordingBridge : AccessibilityBridge
     {
         public AccessibilitySnapshot? Last;

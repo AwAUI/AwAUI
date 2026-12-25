@@ -95,15 +95,16 @@ internal static class LinuxAtSpiGeometry
         {
             var node = snapshot.Nodes[i];
             if (node.IsOffscreen || LinuxAtSpiMapping.HasState(node, "hidden")) continue;
-            if (node.Bounds.IsEmpty) continue;
+            var effective = node.VisibleBounds ?? node.Bounds;
+            if (!effective.IsFinite || effective.IsEmpty) continue;
             Rect? parent = null;
             if (node.ParentId is string parentId)
             {
                 var parentNode = snapshot.Find(parentId);
                 if (parentNode is not null) parent = parentNode.Bounds;
             }
-            if (!Contains(node.Bounds, parent, coordType, windowPosition, scale, px, py)) continue;
-            double area = (double)node.Bounds.Width * node.Bounds.Height;
+            if (!Contains(effective, parent, coordType, windowPosition, scale, px, py)) continue;
+            double area = (double)effective.Width * effective.Height;
             if (area < bestArea)
             {
                 bestArea = area;

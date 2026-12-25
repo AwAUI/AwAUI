@@ -376,7 +376,8 @@ internal static class Win32AccessibilityPropertyReader
     public static bool IsOffscreen(AccessibilityNodeSnapshot node, Rect clientBounds)
     {
         if (node.IsOffscreen || Win32AccessibilityMapping.HasState(node, "hidden")) return true;
-        return Win32AccessibilityGeometry.IsOffscreen(node.Bounds, clientBounds);
+        var effective = node.VisibleBounds ?? node.Bounds;
+        return Win32AccessibilityGeometry.IsOffscreen(effective, clientBounds);
     }
 
     /// <summary>UIA RangeValue 的默认范围：快照没有 min/max，使用 0..100、步长 1/10。</summary>

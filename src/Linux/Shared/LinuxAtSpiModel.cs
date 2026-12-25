@@ -482,9 +482,11 @@ internal static class LinuxAtSpiMapping
         bool focused = HasState(node, "focused");
         bool readOnly = HasState(node, "readonly");
 
+        bool showing = !hidden && !node.IsOffscreen
+            && (node.VisibleBounds is not { } visibleBounds || (visibleBounds.IsFinite && visibleBounds.Width > 0 && visibleBounds.Height > 0));
         set.Set(LinuxAtSpiStates.Enabled, !disabled);
         set.Set(LinuxAtSpiStates.Sensitive, !disabled);
-        set.Set(LinuxAtSpiStates.Showing, !hidden && !node.IsOffscreen);
+        set.Set(LinuxAtSpiStates.Showing, showing);
         set.Set(LinuxAtSpiStates.Visible, !hidden);
         set.Set(LinuxAtSpiStates.Active, !hidden && (focused || HasState(node, "active")));
         set.Set(LinuxAtSpiStates.Armed, HasState(node, "armed"));

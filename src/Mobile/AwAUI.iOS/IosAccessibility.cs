@@ -263,10 +263,12 @@ public sealed class IosAccessibilityBridge : AccessibilityBridge
             _preferToggle = MobileAccessibilityMapping.IsCheckable(node)
                 && MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.Toggle);
 
+            bool visible = MobileAccessibilityMapping.IsVisibleToUser(node);
             string? label = node.Name ?? node.Description;
             string? hint = !string.IsNullOrEmpty(node.Name) ? node.Description : null;
             string? value = FormatValue(node);
-            var frame = new CGRect(node.Bounds.X, node.Bounds.Y, node.Bounds.Width, node.Bounds.Height);
+            var b = visible && node.VisibleBounds is { IsFinite: true, Width: > 0, Height: > 0 } vb ? vb : node.Bounds;
+            var frame = new CGRect(b.X, b.Y, b.Width, b.Height);
             ulong traits = (ulong)MapTraits(node);
             CustomActionFlags actionFlags = ComputeCustomActionFlags(node);
 
@@ -274,7 +276,7 @@ public sealed class IosAccessibilityBridge : AccessibilityBridge
             {
                 _initialized = true;
                 AccessibilityIdentifier = _nodeId;
-                IsAccessibilityElement = !node.IsOffscreen;
+                IsAccessibilityElement = visible;
 
                 _lastLabel = label;
                 AccessibilityLabel = label;
@@ -297,7 +299,7 @@ public sealed class IosAccessibilityBridge : AccessibilityBridge
                 return;
             }
 
-            if (IsAccessibilityElement == node.IsOffscreen) IsAccessibilityElement = !node.IsOffscreen;
+            if (IsAccessibilityElement != visible) IsAccessibilityElement = visible;
             if (!string.Equals(_lastLabel, label, StringComparison.Ordinal))
             {
                 _lastLabel = label;
@@ -343,7 +345,13 @@ public sealed class IosAccessibilityBridge : AccessibilityBridge
             _bridge.RaiseAction(_nodeId, AccessibilityActionKind.Decrement);
 
         [Export("accessibilityScroll:")]
-        public bool PerformAccessibilityScroll(UIAccessibilityScrollDirection direction) =>
-            _bridge.RaiseAction(_nodeId, AccessibilityActionKind.ScrollIntoView);
+        public bool PerformAccessibilityScroll(UIAccessibilityScrollDirection direction)
+        {
+            var action = direction is UIAccessibilityScrollDirection.Down or UIAccessibilityScrollDirection.Right or UIAccessibilityScrollDirection.Next
+                ? AccessibilityActionKind.ScrollForward
+                : AccessibilityActionKind.ScrollBackward;
+            return _bridge.RaiseAction(_nodeId, action)
+                || _bridge.RaiseAction(_nodeId, AccessibilityActionKind.ScrollIntoView);
+        }
     }
 }

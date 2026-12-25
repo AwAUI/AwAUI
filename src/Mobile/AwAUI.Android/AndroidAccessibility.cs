@@ -19,6 +19,7 @@ public sealed class AndroidAccessibilityBridge : AccessibilityBridge
 {
     readonly Dictionary<string, int> _idToVirtual = new(StringComparer.Ordinal);
     readonly Dictionary<int, string> _virtualToId = new();
+    readonly Dictionary<string, AccessibilityNodeSnapshot> _nodesById = new(StringComparer.Ordinal);
     readonly Dictionary<string, string> _lastLiveAnnouncements = new(StringComparer.Ordinal);
     readonly HashSet<string> _seenIds = new(StringComparer.Ordinal);
     readonly List<string> _staleIds = new();
@@ -31,7 +32,19 @@ public sealed class AndroidAccessibilityBridge : AccessibilityBridge
     AccessibilityManager? _manager;
 
     internal AccessibilitySnapshot? Snapshot => _snapshot;
+    internal IReadOnlyDictionary<string, AccessibilityNodeSnapshot> NodesById => _nodesById;
     internal int AccessibilityFocusedVirtualId => _accessibilityFocusedVirtualId;
+
+    internal AccessibilitySnapshot? EnsureSnapshot()
+    {
+        if (_snapshot is not null) return _snapshot;
+        var built = SnapshotFactory?.Invoke();
+        if (built is not null) Update(built);
+        return _snapshot;
+    }
+
+    internal bool TryFindNode(string nodeId, out AccessibilityNodeSnapshot? node) =>
+        _nodesById.TryGetValue(nodeId, out node);
 
     internal void AttachHost(View host)
     {
@@ -49,10 +62,13 @@ public sealed class AndroidAccessibilityBridge : AccessibilityBridge
         _lastVersion = snapshot.Version;
 
         _seenIds.Clear();
+        _nodesById.Clear();
         for (int i = 0; i < snapshot.Nodes.Count; i++)
         {
             var node = snapshot.Nodes[i];
             _seenIds.Add(node.Id);
+            if (!_nodesById.ContainsKey(node.Id))
+                _nodesById.Add(node.Id, node);
             GetOrCreateVirtualId(node.Id);
             CheckLiveRegionAnnouncement(node);
         }
@@ -133,7 +149,7 @@ public sealed class AndroidAccessibilityBridge : AccessibilityBridge
         if (_manager is null || !_manager.IsEnabled || !_manager.IsTouchExplorationEnabled)
             return false;
 
-        var snapshot = _snapshot ?? SnapshotFactory?.Invoke();
+        var snapshot = EnsureSnapshot();
         if (snapshot is null) return false;
 
         int action = (int)e.ActionMasked;
@@ -161,9 +177,9 @@ public sealed class AndroidAccessibilityBridge : AccessibilityBridge
         for (int i = 0; i < snapshot.Nodes.Count; i++)
         {
             var node = snapshot.Nodes[i];
-            if (node.IsOffscreen) continue;
-            var b = node.Bounds;
-            if (b.Width <= 0 || b.Height <= 0) continue;
+            if (!MobileAccessibilityMapping.IsVisibleToUser(node)) continue;
+            var b = node.VisibleBounds ?? node.Bounds;
+            if (!b.IsFinite || b.Width <= 0 || b.Height <= 0) continue;
             if (x < b.X || x > b.Right || y < b.Y || y > b.Bottom) continue;
             float area = b.Width * b.Height;
             if (area <= bestArea)
@@ -240,7 +256,7 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
 
     public override AccessibilityNodeInfo? CreateAccessibilityNodeInfo(int virtualViewId)
     {
-        var snapshot = _bridge.Snapshot ?? _bridge.SnapshotFactory?.Invoke();
+        var snapshot = _bridge.EnsureSnapshot();
         if (snapshot is null) return null;
 
         if (virtualViewId == HostViewId)
@@ -257,27 +273,34 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
 
         if (!_bridge.TryGetNodeId(virtualViewId, out var nodeId) || nodeId is null)
             return null;
-        var node = snapshot.Find(nodeId);
-        if (node is null) return null;
+        if (!_bridge.TryFindNode(nodeId, out var node) || node is null)
+            return null;
 
 #pragma warning disable CA1422
         var info = AccessibilityNodeInfo.Obtain(_host, virtualViewId);
 #pragma warning restore CA1422
         if (info is null) return null;
 
+        double scale = AndroidInputMapping.NormalizeScale(_getRenderScale());
+        var hostClientBounds = _host.Width > 0 && _host.Height > 0
+            ? new Rect(0, 0, (float)(_host.Width / scale), (float)(_host.Height / scale))
+            : default;
+        bool visibleToUser = MobileAccessibilityMapping.TryResolveVisibleBounds(
+            _bridge.NodesById, node, hostClientBounds, out var resolvedBounds, out bool selfVisible);
+
         info.PackageName = _host.Context?.PackageName;
         info.ClassName = MobileAccessibilityMapping.MapAndroidClassName(node.Role);
-        info.VisibleToUser = !node.IsOffscreen;
+        info.VisibleToUser = visibleToUser;
 
         bool editable = MobileAccessibilityMapping.IsEditable(node);
         bool checkable = MobileAccessibilityMapping.IsCheckable(node);
-        bool clickable = MobileAccessibilityMapping.IsClickable(node);
-        bool scrollable = MobileAccessibilityMapping.IsScrollable(node);
-        bool focusable = MobileAccessibilityMapping.IsFocusable(node);
+        bool clickable = selfVisible && MobileAccessibilityMapping.IsClickable(node);
+        bool scrollable = selfVisible && MobileAccessibilityMapping.IsScrollable(node);
+        bool focusable = selfVisible && MobileAccessibilityMapping.IsFocusable(node);
         bool disabled = MobileAccessibilityMapping.HasState(node, "disabled");
         bool checkedState = MobileAccessibilityMapping.HasState(node, "checked");
         bool selected = MobileAccessibilityMapping.HasState(node, "selected");
-        bool focused = MobileAccessibilityMapping.HasState(node, "focused");
+        bool focused = selfVisible && MobileAccessibilityMapping.HasState(node, "focused");
         bool password = MobileAccessibilityMapping.HasState(node, "password");
         bool multiline = MobileAccessibilityMapping.HasState(node, "multiline");
         bool expanded = MobileAccessibilityMapping.HasState(node, "expanded");
@@ -292,7 +315,7 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
         info.Selected = selected;
         info.Focusable = focusable;
         info.Focused = focused;
-        info.Editable = editable && !disabled && !MobileAccessibilityMapping.HasState(node, "readonly");
+        info.Editable = selfVisible && editable && !disabled && !MobileAccessibilityMapping.HasState(node, "readonly");
         info.Scrollable = scrollable;
         info.Password = password;
         info.MultiLine = multiline;
@@ -333,11 +356,11 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
                 info.SetCollectionItemInfo(itemInfo);
         }
 
-        double scale = AndroidInputMapping.NormalizeScale(_getRenderScale());
-        int left = (int)Math.Floor(node.Bounds.X * scale);
-        int top = (int)Math.Floor(node.Bounds.Y * scale);
-        int right = (int)Math.Ceiling(node.Bounds.Right * scale);
-        int bottom = (int)Math.Ceiling(node.Bounds.Bottom * scale);
+        var bounds = visibleToUser ? resolvedBounds : (node.Bounds.IsFinite ? node.Bounds : Rect.Empty);
+        int left = (int)Math.Floor(bounds.X * scale);
+        int top = (int)Math.Floor(bounds.Y * scale);
+        int right = (int)Math.Ceiling(bounds.Right * scale);
+        int bottom = (int)Math.Ceiling(bounds.Bottom * scale);
         using var boundsInParent = new AndroidRect(left, top, right, bottom);
 #pragma warning disable CA1422
         info.SetBoundsInParent(boundsInParent);
@@ -359,13 +382,13 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
         for (int i = 0; i < node.ChildIds.Count; i++)
             info.AddChild(_host, _bridge.GetOrCreateVirtualId(node.ChildIds[i]));
 
-        AddActions(info, node, clickable, focusable, focused, editable, scrollable, expanded, collapsed);
+        AddActions(info, node, selfVisible, clickable, focusable, focused, editable, expanded, collapsed);
         return info;
     }
 
     public override AccessibilityNodeInfo? FindFocus(NodeFocus focus)
     {
-        var snapshot = _bridge.Snapshot ?? _bridge.SnapshotFactory?.Invoke();
+        var snapshot = _bridge.EnsureSnapshot();
         if (snapshot is null) return null;
 
         if (focus == NodeFocus.Accessibility)
@@ -394,11 +417,21 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
         if (!_bridge.TryGetNodeId(virtualViewId, out var nodeId) || nodeId is null)
             return false;
 
-        var node = _bridge.Snapshot?.Find(nodeId);
+        _bridge.EnsureSnapshot();
+        _bridge.TryFindNode(nodeId, out var node);
 
         switch (action)
         {
             case AccessibilityAction.AccessibilityFocus:
+                if (node is null || node.IsOffscreen || MobileAccessibilityMapping.HasState(node, "hidden"))
+                    return false;
+                if (!MobileAccessibilityMapping.IsVisibleToUser(node))
+                {
+                    if (MobileAccessibilityMapping.CanShowOnScreen(node))
+                        _bridge.RaiseAction(nodeId, AccessibilityActionKind.ScrollIntoView);
+                    else
+                        return false;
+                }
                 _bridge.SetAccessibilityFocus(virtualViewId, true);
                 _bridge.RaiseAction(nodeId, AccessibilityActionKind.Focus);
                 return true;
@@ -407,24 +440,34 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
                 return _bridge.SetAccessibilityFocus(virtualViewId, false);
 
             case AccessibilityAction.Click:
-                if (node is not null && MobileAccessibilityMapping.IsCheckable(node)
+                if (node is null || !MobileAccessibilityMapping.IsVisibleToUser(node))
+                    return false;
+                if (MobileAccessibilityMapping.IsCheckable(node)
                     && MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.Toggle))
                     return _bridge.RaiseAction(nodeId, AccessibilityActionKind.Toggle);
                 return _bridge.RaiseAction(nodeId, AccessibilityActionKind.Invoke);
 
             case AccessibilityAction.Focus:
+                if (node is null || !MobileAccessibilityMapping.IsVisibleToUser(node))
+                    return false;
                 return _bridge.RaiseAction(nodeId, AccessibilityActionKind.Focus);
 
             case AccessibilityAction.SetText:
             {
+                if (node is null || !MobileAccessibilityMapping.IsVisibleToUser(node))
+                    return false;
                 string? newText = arguments?.GetCharSequence(AccessibilityNodeInfo.ActionArgumentSetTextCharsequence)?.ToString() ?? string.Empty;
                 return _bridge.RaiseAction(nodeId, AccessibilityActionKind.SetValue, newText);
             }
 
             case AccessibilityAction.ScrollForward:
+                if (node is not null && MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.ScrollForward))
+                    return _bridge.RaiseAction(nodeId, AccessibilityActionKind.ScrollForward);
                 return _bridge.RaiseAction(nodeId, AccessibilityActionKind.Increment);
 
             case AccessibilityAction.ScrollBackward:
+                if (node is not null && MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.ScrollBackward))
+                    return _bridge.RaiseAction(nodeId, AccessibilityActionKind.ScrollBackward);
                 return _bridge.RaiseAction(nodeId, AccessibilityActionKind.Decrement);
 
             case AccessibilityAction.Expand:
@@ -444,17 +487,17 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
     static void AddActions(
         AccessibilityNodeInfo info,
         AccessibilityNodeSnapshot node,
+        bool selfVisible,
         bool clickable,
         bool focusable,
         bool focused,
         bool editable,
-        bool scrollable,
         bool expanded,
         bool collapsed)
     {
         if (info.AccessibilityFocused)
             info.AddAction(AccessibilityNodeInfo.AccessibilityAction.ActionClearAccessibilityFocus);
-        else
+        else if (selfVisible)
             info.AddAction(AccessibilityNodeInfo.AccessibilityAction.ActionAccessibilityFocus);
 
         if (clickable)
@@ -467,15 +510,17 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
         }
         if (editable && info.Editable)
             info.AddAction(AccessibilityNodeInfo.AccessibilityAction.ActionSetText);
-        if (scrollable || MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.Increment))
+        if (selfVisible && (MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.ScrollForward)
+            || MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.Increment)))
             info.AddAction(AccessibilityNodeInfo.AccessibilityAction.ActionScrollForward);
-        if (scrollable || MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.Decrement))
+        if (selfVisible && (MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.ScrollBackward)
+            || MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.Decrement)))
             info.AddAction(AccessibilityNodeInfo.AccessibilityAction.ActionScrollBackward);
-        if (collapsed || MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.Expand))
+        if (selfVisible && (collapsed || MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.Expand)))
             info.AddAction(AccessibilityNodeInfo.AccessibilityAction.ActionExpand);
-        if (expanded || MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.Collapse))
+        if (selfVisible && (expanded || MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.Collapse)))
             info.AddAction(AccessibilityNodeInfo.AccessibilityAction.ActionCollapse);
-        if (MobileAccessibilityMapping.HasAction(node, AccessibilityActionKind.ScrollIntoView))
+        if (MobileAccessibilityMapping.CanShowOnScreen(node))
             info.AddAction(AccessibilityNodeInfo.AccessibilityAction.ActionShowOnScreen);
     }
 }

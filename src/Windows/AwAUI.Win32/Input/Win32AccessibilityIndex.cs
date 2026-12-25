@@ -257,8 +257,9 @@ internal sealed class Win32AccessibilityIndex
         int bestOrder = -1;
         foreach (var entry in _entries.Values)
         {
-            if (entry.Node.IsOffscreen || entry.Node.Bounds.IsEmpty) continue;
-            var rect = Win32AccessibilityGeometry.ToScreenRect(entry.Node.Bounds, geometry);
+            var effective = entry.Node.VisibleBounds ?? entry.Node.Bounds;
+            if (entry.Node.IsOffscreen || effective.IsEmpty) continue;
+            var rect = Win32AccessibilityGeometry.ToScreenRect(effective, geometry);
             if (!rect.Contains(screenX, screenY)) continue;
             if (entry.Depth > bestDepth || (entry.Depth == bestDepth && entry.Order > bestOrder))
             {

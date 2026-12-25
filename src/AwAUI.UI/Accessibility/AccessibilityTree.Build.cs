@@ -135,8 +135,12 @@ public sealed partial class AccessibilityTree
         node.Name = ComputeName(node, out var mnemonic);
         node.Description = ComputeDescription(node);
         node.Value = ComputeValue(element);
+        node.Bounds = element.GetBoundingClientRect();
+        ComputeVisibility(element, node.Bounds, out bool isOffscreen, out var visibleBounds);
+        node.IsOffscreen = isOffscreen;
+        node.VisibleBounds = visibleBounds;
         node.State = ComputeState(element, role, node.LiveRegion);
-        node.Actions = ComputeActions(element, role, node.State);
+        node.Actions = ComputeActions(element, role, node.State, isOffscreen);
         node.HeadingLevel = ComputeHeadingLevel(element, role);
         node.PosInSet = ParseInt(element.GetAttribute("aria-posinset"));
         node.SetSize = ParseInt(element.GetAttribute("aria-setsize"));
@@ -161,8 +165,6 @@ public sealed partial class AccessibilityTree
         node.Invalid = ComputeInvalid(element);
         node.Atomic = Truthy(element.GetAttribute("aria-atomic"));
         node.Relevant = Trimmed(element.GetAttribute("aria-relevant"));
-        node.Bounds = element.GetBoundingClientRect();
-        node.IsOffscreen = ComputeIsOffscreen(element, node.Bounds);
         return node;
     }
 
@@ -189,7 +191,18 @@ public sealed partial class AccessibilityTree
         if (element.IsFocusable) return true;
         if (HasClickHandler(element)) return true;
         if (HasExplicitName(element)) return true;
+        if (IsUserScrollableContainer(element)) return true;
         return HasRelationshipOrStateAttributes(element);
+    }
+
+    static bool IsUserScrollableContainer(Element element)
+    {
+        int axes = RenderPipeline.ScrollAxes(element);
+        bool userX = (axes & RenderPipeline.UserScrollX) != 0;
+        bool userY = (axes & RenderPipeline.UserScrollY) != 0;
+        if (!userX && !userY) return false;
+        if (element._scroll is not { _hasMetrics: true } c) return false;
+        return (userY && c.MaxOffsetY > 0.5) || (userX && c.MaxOffsetX > 0.5);
     }
 
     static bool HasClickHandler(Element element) => element.GetHandler(EventKind.Click) is not null;
@@ -700,8 +713,12 @@ public sealed partial class AccessibilityTree
         return state;
     }
 
-    static AccessibilityAction ComputeActions(Element element, string role, AccessibilityState state)
+    static AccessibilityAction ComputeActions(Element element, string role, AccessibilityState state, bool isOffscreen)
     {
+        // 不可达离屏（零尺寸、折叠裁切、滚动范围外）或隐藏节点不暴露任何交互动作。
+        if (isOffscreen || (state & AccessibilityState.Hidden) != 0)
+            return AccessibilityAction.None;
+
         var actions = AccessibilityAction.None;
         bool disabled = (state & AccessibilityState.Disabled) != 0;
 
@@ -714,8 +731,28 @@ public sealed partial class AccessibilityTree
         if (!disabled && (role is "slider" or "spinbutton"))
             actions |= AccessibilityAction.Increment | AccessibilityAction.Decrement;
         if (HasScrollAncestor(element)) actions |= AccessibilityAction.ScrollIntoView;
+        actions |= ComputeScrollPageActions(element);
         if (element.GetAttribute("aria-expanded") is not null)
             actions |= AccessibilityAction.Expand | AccessibilityAction.Collapse;
+        return actions;
+    }
+
+    static AccessibilityAction ComputeScrollPageActions(Element element)
+    {
+        int axes = RenderPipeline.ScrollAxes(element);
+        bool userX = (axes & RenderPipeline.UserScrollX) != 0;
+        bool userY = (axes & RenderPipeline.UserScrollY) != 0;
+        if ((!userX && !userY) || element._scroll is not { _hasMetrics: true } c)
+            return AccessibilityAction.None;
+
+        const double eps = 0.5;
+        var actions = AccessibilityAction.None;
+        bool canForward = (userY && c.MaxOffsetY > eps && c.OffsetY < c.MaxOffsetY - eps)
+            || (userX && c.MaxOffsetX > eps && c.OffsetX < c.MaxOffsetX - eps);
+        bool canBackward = (userY && c.MaxOffsetY > eps && c.OffsetY > eps)
+            || (userX && c.MaxOffsetX > eps && c.OffsetX > eps);
+        if (canForward) actions |= AccessibilityAction.ScrollForward;
+        if (canBackward) actions |= AccessibilityAction.ScrollBackward;
         return actions;
     }
 
@@ -795,6 +832,7 @@ public sealed partial class AccessibilityTree
                 States = StateNames(node.State),
                 Actions = ActionKinds(node.Actions),
                 Bounds = UIHost.ScaleRect(node.Bounds, boundsScale),
+                VisibleBounds = node.VisibleBounds is { } vb ? UIHost.ScaleRect(vb, boundsScale) : null,
                 IsOffscreen = node.IsOffscreen,
                 ParentId = node.Parent?.Id,
                 ChildIds = childIds,
@@ -850,6 +888,8 @@ public sealed partial class AccessibilityTree
         if ((actions & AccessibilityAction.ScrollIntoView) != 0) list.Add(AccessibilityActionKind.ScrollIntoView);
         if ((actions & AccessibilityAction.Expand) != 0) list.Add(AccessibilityActionKind.Expand);
         if ((actions & AccessibilityAction.Collapse) != 0) list.Add(AccessibilityActionKind.Collapse);
+        if ((actions & AccessibilityAction.ScrollForward) != 0) list.Add(AccessibilityActionKind.ScrollForward);
+        if ((actions & AccessibilityAction.ScrollBackward) != 0) list.Add(AccessibilityActionKind.ScrollBackward);
         return list;
     }
 
@@ -886,6 +926,8 @@ public sealed partial class AccessibilityTree
         AccessibilityActionKind.ScrollIntoView => AccessibilityAction.ScrollIntoView,
         AccessibilityActionKind.Expand => AccessibilityAction.Expand,
         AccessibilityActionKind.Collapse => AccessibilityAction.Collapse,
+        AccessibilityActionKind.ScrollForward => AccessibilityAction.ScrollForward,
+        AccessibilityActionKind.ScrollBackward => AccessibilityAction.ScrollBackward,
         _ => AccessibilityAction.None,
     };
 

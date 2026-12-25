@@ -334,6 +334,183 @@ public static class MobileAccessibilityMapping
         _ => "android.view.View",
     };
 
+    /// <summary>
+    /// 节点当前是否对移动端用户可见：非不可达离屏、非隐藏，且在已提供可见裁剪边界时具有非空面积。
+    /// 滚动容器内视口下方（below-the-fold）的节点虽然 <see cref="AccessibilityNodeSnapshot.IsOffscreen"/> 为 false，
+    /// 但其 <see cref="AccessibilityNodeSnapshot.VisibleBounds"/> 为空，因此返回 false。
+    /// </summary>
+    public static bool IsVisibleToUser(AccessibilityNodeSnapshot node)
+    {
+        if (node is null || node.IsOffscreen || HasState(node, "hidden")) return false;
+        if (node.VisibleBounds is { } visible)
+            return visible.IsFinite && visible.Width > 0 && visible.Height > 0;
+        return true;
+    }
+
+    /// <summary>
+    /// 结合宿主视口（窗口客户区逻辑坐标）判断节点当前是否对用户可见：
+    /// 除了 <see cref="IsVisibleToUser(AccessibilityNodeSnapshot)"/> 外，还要求有效边界非空且与宿主视口相交，
+    /// 避免视口外节点被 Android 裁成 <c>[0,0][0,0]</c> 却仍以 <c>visible-to-user=true</c> 暴露。
+    /// </summary>
+    public static bool IsVisibleToUser(AccessibilityNodeSnapshot node, Rect hostClientBounds)
+    {
+        if (!IsVisibleToUser(node)) return false;
+        var effective = node.VisibleBounds ?? node.Bounds;
+        if (!effective.IsFinite || effective.Width <= 0 || effective.Height <= 0) return false;
+        if (hostClientBounds.IsFinite && hostClientBounds.Width > 0 && hostClientBounds.Height > 0)
+            return effective.Intersects(hostClientBounds);
+        return true;
+    }
+
+    /// <summary>节点是否支持滚动到可见（未处于不可达离屏或隐藏状态且包含 <see cref="AccessibilityActionKind.ScrollIntoView"/>）。</summary>
+    public static bool CanShowOnScreen(AccessibilityNodeSnapshot node) =>
+        node is not null
+        && !node.IsOffscreen
+        && !HasState(node, "hidden")
+        && HasAction(node, AccessibilityActionKind.ScrollIntoView);
+
+    /// <summary>
+    /// 解析节点提供给移动端无障碍树的可见性与有效边界（窗口客户区逻辑坐标）：
+    /// <list type="bullet">
+    /// <item>节点自身在视口内可见时，返回裁剪到宿主视口的有效边界，<paramref name="selfVisible"/> 为 true。</item>
+    /// <item>根节点或仅起分组作用的零尺寸容器（如 <c>display: contents</c>）若自身不可见但存在可见后代，
+    /// 则返回可见后代的并集以保持树连通，同时 <paramref name="selfVisible"/> 为 false（容器自身不暴露为可点击/可聚焦）。</item>
+    /// <item>不可达离屏、隐藏、折叠或整棵子树都在视口外的节点返回 false，且 <paramref name="selfVisible"/> 为 false。</item>
+    /// </list>
+    /// </summary>
+    public static bool TryResolveVisibleBounds(
+        AccessibilitySnapshot snapshot,
+        AccessibilityNodeSnapshot node,
+        Rect hostClientBounds,
+        out Rect resolvedBounds,
+        out bool selfVisible)
+    {
+        Dictionary<string, AccessibilityNodeSnapshot>? index = null;
+        if (snapshot is not null && node is not null && node.ChildIds.Count > 0)
+        {
+            index = new Dictionary<string, AccessibilityNodeSnapshot>(snapshot.Nodes.Count, StringComparer.Ordinal);
+            for (int i = 0; i < snapshot.Nodes.Count; i++)
+            {
+                var item = snapshot.Nodes[i];
+                if (!index.ContainsKey(item.Id)) index.Add(item.Id, item);
+            }
+        }
+        return TryResolveVisibleBounds(index, node, hostClientBounds, out resolvedBounds, out selfVisible);
+    }
+
+    /// <summary>使用预先索引的节点表执行 <see cref="TryResolveVisibleBounds(AccessibilitySnapshot, AccessibilityNodeSnapshot, Rect, out Rect, out bool)"/>（O(1) 查找）。</summary>
+    public static bool TryResolveVisibleBounds(
+        IReadOnlyDictionary<string, AccessibilityNodeSnapshot>? nodesById,
+        AccessibilityNodeSnapshot? node,
+        Rect hostClientBounds,
+        out Rect resolvedBounds,
+        out bool selfVisible)
+    {
+        if (node is null)
+        {
+            selfVisible = false;
+            resolvedBounds = Rect.Empty;
+            return false;
+        }
+
+        selfVisible = IsVisibleToUser(node, hostClientBounds);
+        if (selfVisible)
+        {
+            var bounds = node.VisibleBounds ?? node.Bounds;
+            if (hostClientBounds.IsFinite && hostClientBounds.Width > 0 && hostClientBounds.Height > 0)
+                bounds = IntersectRect(bounds, hostClientBounds);
+            if (bounds.IsFinite && bounds.Width > 0 && bounds.Height > 0)
+            {
+                resolvedBounds = bounds;
+                return true;
+            }
+            selfVisible = false;
+        }
+
+        // 根节点保持可见以维持无障碍树连通（即使根自身内容高为 0）。
+        if (node.ParentId is null && !HasState(node, "hidden"))
+        {
+            if (hostClientBounds.IsFinite && hostClientBounds.Width > 0 && hostClientBounds.Height > 0)
+            {
+                resolvedBounds = hostClientBounds;
+                return true;
+            }
+            if (node.Bounds.IsFinite && node.Bounds.Width > 0 && node.Bounds.Height > 0)
+            {
+                resolvedBounds = node.Bounds;
+                return true;
+            }
+        }
+
+        // 非隐藏容器自身无有效面积（例如 display: contents 或 overflow: visible 包装盒）但包含可见后代时，
+        // 保持树路径可达并取可见后代并集作为容器边界；selfVisible 仍为 false，容器自身不会成为可点击/可聚焦节点。
+        if (!HasState(node, "hidden") && node.ChildIds.Count > 0 && nodesById is not null
+            && TryComputeVisibleDescendantsBounds(nodesById, node, hostClientBounds, out var union))
+        {
+            resolvedBounds = union;
+            return true;
+        }
+
+        resolvedBounds = Rect.Empty;
+        return false;
+    }
+
+    static bool TryComputeVisibleDescendantsBounds(
+        IReadOnlyDictionary<string, AccessibilityNodeSnapshot> nodesById,
+        AccessibilityNodeSnapshot root,
+        Rect hostClientBounds,
+        out Rect union)
+    {
+        bool any = false;
+        float minL = 0, minT = 0, maxR = 0, maxB = 0;
+        var visited = new HashSet<string>(StringComparer.Ordinal) { root.Id };
+        var stack = new Stack<AccessibilityNodeSnapshot>();
+        for (int i = root.ChildIds.Count - 1; i >= 0; i--)
+            if (nodesById.TryGetValue(root.ChildIds[i], out var child)) stack.Push(child);
+
+        while (stack.Count > 0)
+        {
+            var current = stack.Pop();
+            if (!visited.Add(current.Id) || HasState(current, "hidden")) continue;
+
+            if (IsVisibleToUser(current, hostClientBounds))
+            {
+                var bounds = current.VisibleBounds ?? current.Bounds;
+                if (hostClientBounds.IsFinite && hostClientBounds.Width > 0 && hostClientBounds.Height > 0)
+                    bounds = IntersectRect(bounds, hostClientBounds);
+                if (bounds.IsFinite && bounds.Width > 0 && bounds.Height > 0)
+                {
+                    if (!any)
+                    {
+                        minL = bounds.Left; minT = bounds.Top; maxR = bounds.Right; maxB = bounds.Bottom;
+                        any = true;
+                    }
+                    else
+                    {
+                        if (bounds.Left < minL) minL = bounds.Left;
+                        if (bounds.Top < minT) minT = bounds.Top;
+                        if (bounds.Right > maxR) maxR = bounds.Right;
+                        if (bounds.Bottom > maxB) maxB = bounds.Bottom;
+                    }
+                    continue;
+                }
+            }
+
+            for (int i = current.ChildIds.Count - 1; i >= 0; i--)
+                if (nodesById.TryGetValue(current.ChildIds[i], out var child)) stack.Push(child);
+        }
+
+        union = any ? Rect.FromLTRB(minL, minT, maxR, maxB) : Rect.Empty;
+        return any;
+    }
+
+    static Rect IntersectRect(in Rect a, in Rect b)
+    {
+        float l = Math.Max(a.Left, b.Left), t = Math.Max(a.Top, b.Top);
+        float r = Math.Min(a.Right, b.Right), btm = Math.Min(a.Bottom, b.Bottom);
+        return r > l && btm > t ? Rect.FromLTRB(l, t, r, btm) : Rect.Empty;
+    }
+
     public static bool IsCheckable(AccessibilityNodeSnapshot node)
     {
         if (node is null) return false;
@@ -345,7 +522,7 @@ public static class MobileAccessibilityMapping
 
     public static bool IsClickable(AccessibilityNodeSnapshot node)
     {
-        if (node is null || HasState(node, "disabled")) return false;
+        if (node is null || !IsVisibleToUser(node) || HasState(node, "disabled")) return false;
         if (HasAction(node, AccessibilityActionKind.Invoke) || HasAction(node, AccessibilityActionKind.Toggle))
             return true;
         return (node.Role ?? string.Empty).ToLowerInvariant() is
@@ -361,8 +538,11 @@ public static class MobileAccessibilityMapping
 
     public static bool IsScrollable(AccessibilityNodeSnapshot node)
     {
-        if (node is null) return false;
-        if (HasAction(node, AccessibilityActionKind.ScrollIntoView) || HasAction(node, AccessibilityActionKind.Increment) || HasAction(node, AccessibilityActionKind.Decrement))
+        if (node is null || !IsVisibleToUser(node)) return false;
+        if (HasAction(node, AccessibilityActionKind.ScrollForward)
+            || HasAction(node, AccessibilityActionKind.ScrollBackward)
+            || HasAction(node, AccessibilityActionKind.Increment)
+            || HasAction(node, AccessibilityActionKind.Decrement))
             return true;
         return (node.Role ?? string.Empty).ToLowerInvariant() is "list" or "listbox" or "grid" or "table" or "tree" or "scrollbar";
     }
@@ -372,7 +552,7 @@ public static class MobileAccessibilityMapping
 
     public static bool IsFocusable(AccessibilityNodeSnapshot node)
     {
-        if (node is null || HasState(node, "disabled")) return false;
+        if (node is null || !IsVisibleToUser(node) || HasState(node, "disabled")) return false;
         return HasState(node, "focused")
             || HasAction(node, AccessibilityActionKind.Focus)
             || IsClickable(node)

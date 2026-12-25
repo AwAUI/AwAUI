@@ -216,9 +216,13 @@ public sealed class OhosAccessibilityBridge : AccessibilityBridge
             childIds.Add(GetOrCreateElementId(node.ChildIds[i]));
 
         string role = node.Role ?? string.Empty;
+        bool isHidden = HasState(node.States, "hidden");
+        bool isVisible = !node.IsOffscreen && !isHidden
+            && (node.VisibleBounds is not { } vb || (vb.IsFinite && vb.Width > 0 && vb.Height > 0));
         bool isDisabled = HasState(node.States, "disabled");
-        bool isFocusable = HasState(node.States, "focusable") || HasState(node.States, "focused");
-        bool isFocused = HasState(node.States, "focused") || _accessibilityFocusedElementId == elementId;
+        bool isFocusable = isVisible && !isDisabled && (HasState(node.States, "focusable") || HasState(node.States, "focused")
+            || HasAction(node.Actions, AccessibilityActionKind.Focus));
+        bool isFocused = isVisible && (HasState(node.States, "focused") || _accessibilityFocusedElementId == elementId);
         bool isChecked = HasState(node.States, "checked") || HasState(node.States, "mixed");
         bool isSelected = HasState(node.States, "selected");
         bool isPassword = HasState(node.States, "password");
@@ -226,21 +230,25 @@ public sealed class OhosAccessibilityBridge : AccessibilityBridge
             || role.Equals("checkbox", StringComparison.OrdinalIgnoreCase)
             || role.Equals("radio", StringComparison.OrdinalIgnoreCase)
             || role.Equals("switch", StringComparison.OrdinalIgnoreCase);
-        bool isEditable = node.Text is not null
+        bool isEditable = isVisible && !isDisabled && (node.Text is not null
             || role.Equals("textbox", StringComparison.OrdinalIgnoreCase)
             || role.Equals("searchbox", StringComparison.OrdinalIgnoreCase)
-            || role.Equals("spinbutton", StringComparison.OrdinalIgnoreCase);
-        bool isClickable = HasAction(node.Actions, AccessibilityActionKind.Invoke)
+            || role.Equals("spinbutton", StringComparison.OrdinalIgnoreCase));
+        bool isClickable = isVisible && !isDisabled && (HasAction(node.Actions, AccessibilityActionKind.Invoke)
             || HasAction(node.Actions, AccessibilityActionKind.Toggle)
             || role.Equals("button", StringComparison.OrdinalIgnoreCase)
             || role.Equals("link", StringComparison.OrdinalIgnoreCase)
             || role.Equals("tab", StringComparison.OrdinalIgnoreCase)
-            || isCheckable;
-        bool isScrollable = HasAction(node.Actions, AccessibilityActionKind.ScrollIntoView)
+            || isCheckable);
+        bool isScrollable = isVisible && (HasAction(node.Actions, AccessibilityActionKind.ScrollForward)
+            || HasAction(node.Actions, AccessibilityActionKind.ScrollBackward)
             || role.Equals("list", StringComparison.OrdinalIgnoreCase)
             || role.Equals("listbox", StringComparison.OrdinalIgnoreCase)
-            || role.Equals("scrollview", StringComparison.OrdinalIgnoreCase);
+            || role.Equals("scrollview", StringComparison.OrdinalIgnoreCase));
         bool isHeading = node.HeadingLevel.HasValue || role.Equals("heading", StringComparison.OrdinalIgnoreCase);
+        var bounds = isVisible && node.VisibleBounds is { IsFinite: true, Width: > 0, Height: > 0 } visBounds
+            ? visBounds
+            : node.Bounds;
 
         return new OhosAccessibilityNodeInfo(
             elementId,
@@ -250,7 +258,7 @@ public sealed class OhosAccessibilityBridge : AccessibilityBridge
             node.Name,
             node.Value,
             node.Description,
-            node.Bounds,
+            bounds,
             isEnabled: !isDisabled,
             isFocusable: isFocusable,
             isFocused: isFocused,
@@ -276,9 +284,9 @@ public sealed class OhosAccessibilityBridge : AccessibilityBridge
         for (int i = 0; i < snapshot.Nodes.Count; i++)
         {
             var node = snapshot.Nodes[i];
-            if (node.IsOffscreen) continue;
-            var b = node.Bounds;
-            if (b.Width <= 0 || b.Height <= 0) continue;
+            if (node.IsOffscreen || HasState(node.States, "hidden")) continue;
+            var b = node.VisibleBounds ?? node.Bounds;
+            if (!b.IsFinite || b.Width <= 0 || b.Height <= 0) continue;
             if (logicalX < b.X || logicalX > b.Right || logicalY < b.Y || logicalY > b.Bottom) continue;
             float area = b.Width * b.Height;
             if (area <= bestArea)

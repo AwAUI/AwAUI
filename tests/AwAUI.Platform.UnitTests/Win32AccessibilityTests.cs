@@ -307,6 +307,12 @@ public class Win32AccessibilityTests
         clipped.IsOffscreen = true;
         Assert.True(core.GetProperty(id, Win32UiaPropertyIds.IsOffscreen) is true);
         Assert.NotEqual(id, core.Index!.HitTest(5, 5, geometry, -1));
+
+        // 即使节点仍在窗口客户区内且可滚动到达（IsOffscreen=false），若被内层滚动容器完全裁掉（VisibleBounds=Empty）也应报为离屏且不可命中
+        clipped.IsOffscreen = false;
+        clipped.VisibleBounds = Rect.Empty;
+        Assert.True(core.GetProperty(id, Win32UiaPropertyIds.IsOffscreen) is true);
+        Assert.NotEqual(id, core.Index!.HitTest(5, 5, geometry, -1));
     }
 
     // ------------------------------------------------------------ 版本增量与 diff

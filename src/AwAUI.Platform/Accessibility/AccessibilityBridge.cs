@@ -35,6 +35,12 @@ public enum AccessibilityActionKind
 
     /// <summary>折叠。</summary>
     Collapse,
+
+    /// <summary>向内容末尾方向滚动一页（滚动容器）。</summary>
+    ScrollForward,
+
+    /// <summary>向内容起点方向滚动一页（滚动容器）。</summary>
+    ScrollBackward,
 }
 
 /// <summary>实时区域的播报优先级（ARIA <c>aria-live</c>）。</summary>
@@ -118,6 +124,12 @@ public sealed class AccessibilityNodeSnapshot
 
     /// <summary>屏幕（窗口客户区）坐标下的边界。</summary>
     public Rect Bounds { get; set; }
+
+    /// <summary>
+    /// 元素当前在窗口与全部裁剪/滚动祖先视口内的可见边界（窗口客户区坐标）。
+    /// 尚未布局时为 null；完全被裁出当前视口（包括滚动容器视口下方、折叠容器或零尺寸）时为空矩形（宽高为 0）。
+    /// </summary>
+    public Rect? VisibleBounds { get; set; }
 
     /// <summary>
     /// 当前没有可见区域，并且用户滚动也无法让它露出（零尺寸、被折叠的祖先裁掉、位于窗口与滚动范围之外）。

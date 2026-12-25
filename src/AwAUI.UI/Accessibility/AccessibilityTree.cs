@@ -279,11 +279,17 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
 
     bool BoundsChanged()
     {
+        const AccessibilityAction scrollPageMask = AccessibilityAction.ScrollForward | AccessibilityAction.ScrollBackward;
         foreach (var node in _nodes)
         {
             var bounds = node.Element.GetBoundingClientRect();
-            // 祖先折叠或滚动范围变化时，元素自身的边界可能不变
-            if (node.Bounds != bounds || node.IsOffscreen != ComputeIsOffscreen(node.Element, bounds)) return true;
+            // 祖先折叠、滚动范围或当前可见裁剪区域变化时，元素自身的边界可能不变
+            ComputeVisibility(node.Element, bounds, out bool isOffscreen, out var visibleBounds);
+            if (node.Bounds != bounds || node.IsOffscreen != isOffscreen || node.VisibleBounds != visibleBounds) return true;
+            var expectedScroll = isOffscreen || (node.State & AccessibilityState.Hidden) != 0
+                ? AccessibilityAction.None
+                : ComputeScrollPageActions(node.Element);
+            if ((node.Actions & scrollPageMask) != expectedScroll) return true;
         }
         return StyleVisibilityChanged();
     }
@@ -346,6 +352,46 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
 
             case AccessibilityAction.ScrollIntoView:
                 return ScrollIntoView(element);
+
+            case AccessibilityAction.ScrollForward:
+                return ScrollPage(element, forward: true);
+
+            case AccessibilityAction.ScrollBackward:
+                return ScrollPage(element, forward: false);
+        }
+        return false;
+    }
+
+    static bool ScrollPage(Element element, bool forward)
+    {
+        int axes = RenderPipeline.ScrollAxes(element);
+        bool userX = (axes & RenderPipeline.UserScrollX) != 0;
+        bool userY = (axes & RenderPipeline.UserScrollY) != 0;
+        if ((!userX && !userY) || element._scroll is not { _hasMetrics: true } c) return false;
+
+        const double pageRatio = 0.85;
+        const double eps = 0.5;
+        double x = c.OffsetX, y = c.OffsetY;
+
+        if (userY && c.MaxOffsetY > eps)
+        {
+            double step = Math.Max(1.0, c._viewportH * pageRatio);
+            double ny = forward ? Math.Min(c.MaxOffsetY, y + step) : Math.Max(0.0, y - step);
+            if (Math.Abs(ny - y) > eps)
+            {
+                c.ScrollTo(x, ny);
+                return true;
+            }
+        }
+        if (userX && c.MaxOffsetX > eps)
+        {
+            double step = Math.Max(1.0, c._viewportW * pageRatio);
+            double nx = forward ? Math.Min(c.MaxOffsetX, x + step) : Math.Max(0.0, x - step);
+            if (Math.Abs(nx - x) > eps)
+            {
+                c.ScrollTo(nx, y);
+                return true;
+            }
         }
         return false;
     }

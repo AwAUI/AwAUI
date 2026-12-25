@@ -149,6 +149,11 @@ public class LinuxAtSpiMappingTests
         var set = LinuxAtSpiMapping.States(node);
         Assert.False(set.IsSet(LinuxAtSpiStates.Showing));
         Assert.True(set.IsSet(LinuxAtSpiStates.Visible));
+
+        // 可滚动到达但当前被裁出视口（VisibleBounds=Empty）时，Showing 也必须为 false
+        node.IsOffscreen = false;
+        node.VisibleBounds = Rect.Empty;
+        Assert.False(LinuxAtSpiMapping.States(node).IsSet(LinuxAtSpiStates.Showing));
     }
 
     [Fact]
