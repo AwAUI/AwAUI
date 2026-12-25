@@ -279,10 +279,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         {
             int originalTop = rect->Top;
             Win32Platform.AdjustWindowRect(rect, _style, _exStyle, dpi);
-            int topInset = Win32WindowChromeLogic.ComputeNormalTopBorderInset(
-                IsWindows11, isMaximized: false, isFullScreen: false, _backdrop);
             var (l, t, r, b) = Win32WindowChromeLogic.AdjustExtendedWindowRect(
-                originalTop, rect->Left, rect->Top, rect->Right, rect->Bottom, topInset);
+                originalTop, rect->Left, rect->Right, rect->Bottom);
             *rect = new RECT(l, t, r, b);
         }
     }
@@ -1981,8 +1979,6 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                     IntPtr defResult = User32.DefWindowProcW(hwnd, msg, wParam, lParam);
                     if (defResult != IntPtr.Zero) return defResult;
                     bool maximized = User32.IsZoomed(hwnd) != 0;
-                    int normalTop = Win32WindowChromeLogic.ComputeNormalTopBorderInset(
-                        IsWindows11, isMaximized: false, isFullScreen: false, _backdrop);
                     var (l, t, r, b) = Win32WindowChromeLogic.ComputeExtendedClientRect(
                         originalTop,
                         calc->rgrc0.Left,
@@ -1990,8 +1986,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                         calc->rgrc0.Right,
                         calc->rgrc0.Bottom,
                         maximized,
-                        GetMaximizedFrameInsetY(),
-                        normalTop);
+                        GetMaximizedFrameInsetY());
                     calc->rgrc0 = new RECT(l, t, r, b);
                     return IntPtr.Zero;
                 }

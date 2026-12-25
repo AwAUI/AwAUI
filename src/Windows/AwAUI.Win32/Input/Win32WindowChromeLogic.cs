@@ -268,7 +268,8 @@ internal static class Win32WindowChromeLogic
     /// <summary>
     /// 计算扩展客户区在 <c>WM_NCCALCSIZE</c>（<c>wParam != 0</c>）中的客户区矩形：
     /// 先由 <c>DefWindowProcW</c> 扣除左右与底部的原生缩放框架厚度（保证贴靠与外缘缩放与原生窗口一致），
-    /// 再将顶部恢复为 <paramref name="originalTop"/> 加上最大化或普通态所需的顶部留白（去除系统标题栏）。
+    /// 再将顶部恢复为 <paramref name="originalTop"/>（去除系统标题栏），最大化时加上外扩的帧厚度。
+    /// 普通态的顶部留白必须为 0：Windows 10 上只要留出 1px，DWM 就会在窗口矩形上方绘制一整条点不到的原生标题栏（#206）。
     /// </summary>
     public static (int Left, int Top, int Right, int Bottom) ComputeExtendedClientRect(
         int originalTop,
@@ -277,10 +278,9 @@ internal static class Win32WindowChromeLogic
         int defaultRight,
         int defaultBottom,
         bool isMaximized,
-        int maximizedTopInset,
-        int normalTopInset)
+        int maximizedTopInset)
     {
-        int topInset = isMaximized ? Math.Max(0, maximizedTopInset) : Math.Max(0, normalTopInset);
+        int topInset = isMaximized ? Math.Max(0, maximizedTopInset) : 0;
         int top = originalTop + topInset;
         int left = defaultLeft;
         int right = defaultRight;
@@ -292,27 +292,14 @@ internal static class Win32WindowChromeLogic
 
     /// <summary>
     /// 把 <c>AdjustWindowRectExForDpi</c> 计算出的外框矩形修正为扩展客户区所需尺寸：
-    /// 保留左右与底部的原生缩放框架厚度，移除顶部系统标题栏高度（仅保留 <paramref name="normalTopInset"/>）。
+    /// 保留左右与底部的原生缩放框架厚度，移除顶部系统标题栏高度。
     /// </summary>
     public static (int Left, int Top, int Right, int Bottom) AdjustExtendedWindowRect(
         int originalTop,
         int adjustedLeft,
-        int adjustedTop,
         int adjustedRight,
-        int adjustedBottom,
-        int normalTopInset)
-    {
-        int topInset = Math.Max(0, normalTopInset);
-        return (adjustedLeft, originalTop - topInset, adjustedRight, adjustedBottom);
-    }
-
-    /// <summary>
-    /// 计算扩展客户区在非最大化/非全屏态下的顶部可见边框留白（物理像素，参考 WinUI 3 <c>topBorderVisibleHeight</c>）：
-    /// Windows 10（Build &lt; 22000）无系统材质时保留 1px 供 DWM 绘制顶部焦点/强调色边线；
-    /// Windows 11（DWM 合成器自动在圆角外框绘制 1px 边）、最大化、全屏或启用系统材质时返回 0。
-    /// </summary>
-    public static int ComputeNormalTopBorderInset(bool isWindows11, bool isMaximized, bool isFullScreen, WindowBackdrop backdrop) =>
-        (!isWindows11 && !isMaximized && !isFullScreen && backdrop == WindowBackdrop.None) ? 1 : 0;
+        int adjustedBottom) =>
+        (adjustedLeft, originalTop, adjustedRight, adjustedBottom);
 
     /// <summary>
     /// 扩展客户区窗口最大化时修正 <c>WM_NCCALCSIZE</c> 矩形：向内扣除 Windows 最大化外扩的系统帧厚度，

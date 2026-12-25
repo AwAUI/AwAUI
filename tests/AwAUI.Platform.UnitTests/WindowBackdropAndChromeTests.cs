@@ -231,16 +231,6 @@ public class WindowBackdropAndChromeTests
     }
 
     [Fact]
-    public void Win32_normal_top_border_inset_applies_1px_only_on_win10_normal_without_backdrop()
-    {
-        Assert.Equal(1, ComputeNormalTopBorderInset(isWindows11: false, isMaximized: false, isFullScreen: false, WindowBackdrop.None));
-        Assert.Equal(0, ComputeNormalTopBorderInset(isWindows11: true, isMaximized: false, isFullScreen: false, WindowBackdrop.None));
-        Assert.Equal(0, ComputeNormalTopBorderInset(isWindows11: false, isMaximized: true, isFullScreen: false, WindowBackdrop.None));
-        Assert.Equal(0, ComputeNormalTopBorderInset(isWindows11: false, isMaximized: false, isFullScreen: true, WindowBackdrop.None));
-        Assert.Equal(0, ComputeNormalTopBorderInset(isWindows11: false, isMaximized: false, isFullScreen: false, WindowBackdrop.Mica));
-    }
-
-    [Fact]
     public void Win32_resize_border_hit_covers_all_edges_and_corners()
     {
         Assert.Equal(HtTopLeft, ComputeResizeBorderHit(101, 51, 100, 50, 900, 650, 8, 8, 5));
@@ -350,79 +340,53 @@ public class WindowBackdropAndChromeTests
     [Fact]
     public void Win32_extended_nccalcsize_preserves_side_and_bottom_resize_borders_while_removing_caption()
     {
-        // Win11 普通窗口：DefWindowProcW 扣除左右/底部 8px 与顶部 31px 标题栏，恢复顶部为 originalTop（0px 留白）
-        var win11Normal = ComputeExtendedClientRect(
+        // 普通窗口：DefWindowProcW 扣除左右/底部 8px 与顶部 31px 标题栏，顶部必须恢复为 originalTop；
+        // 留出哪怕 1px，Windows 10 的 DWM 就会在窗口上方画出整条原生标题栏（#206）
+        var normal = ComputeExtendedClientRect(
             originalTop: 100,
             defaultLeft: 108,
             defaultTop: 131,
             defaultRight: 828,
             defaultBottom: 440,
             isMaximized: false,
-            maximizedTopInset: 8,
-            normalTopInset: 0);
-        Assert.Equal((108, 100, 828, 440), win11Normal);
+            maximizedTopInset: 8);
+        Assert.Equal((108, 100, 828, 440), normal);
 
-        // Win10 普通无材质窗口：保留顶部 1px 焦点边线
-        var win10Normal = ComputeExtendedClientRect(
-            originalTop: 100,
-            defaultLeft: 108,
-            defaultTop: 131,
-            defaultRight: 828,
-            defaultBottom: 440,
-            isMaximized: false,
-            maximizedTopInset: 8,
-            normalTopInset: 1);
-        Assert.Equal((108, 101, 828, 440), win10Normal);
-
-        // Win11 最大化：proposed = (-8, -8, 1928, 1048)，DefWindowProcW 得 (0, 23, 1920, 1040)，顶部加 8px 与工作区齐平
-        var win11Maximized = ComputeExtendedClientRect(
+        // 最大化：proposed = (-8, -8, 1928, 1048)，DefWindowProcW 得 (0, 23, 1920, 1040)，顶部加 8px 与工作区齐平
+        var maximized = ComputeExtendedClientRect(
             originalTop: -8,
             defaultLeft: 0,
             defaultTop: 23,
             defaultRight: 1920,
             defaultBottom: 1040,
             isMaximized: true,
-            maximizedTopInset: 8,
-            normalTopInset: 0);
-        Assert.Equal((0, 0, 1920, 1040), win11Maximized);
+            maximizedTopInset: 8);
+        Assert.Equal((0, 0, 1920, 1040), maximized);
 
-        // Win11 左半屏贴靠：proposed = (-8, 0, 968, 1048)，DefWindowProcW 得 (0, 31, 960, 1040)，客户区像素级对齐屏幕边缘不裁切
-        var win11Snapped = ComputeExtendedClientRect(
+        // 左半屏贴靠：proposed = (-8, 0, 968, 1048)，DefWindowProcW 得 (0, 31, 960, 1040)，客户区像素级对齐屏幕边缘不裁切
+        var snapped = ComputeExtendedClientRect(
             originalTop: 0,
             defaultLeft: 0,
             defaultTop: 31,
             defaultRight: 960,
             defaultBottom: 1040,
             isMaximized: false,
-            maximizedTopInset: 8,
-            normalTopInset: 0);
-        Assert.Equal((0, 0, 960, 1040), win11Snapped);
+            maximizedTopInset: 8);
+        Assert.Equal((0, 0, 960, 1040), snapped);
     }
 
     [Fact]
     public void Win32_adjust_extended_window_rect_strips_system_caption_while_keeping_side_and_bottom_borders()
     {
         // 请求 720×340 客户区，AdjustWindowRectExForDpi 扩成 (-8, -31, 728, 348)
-        var win11 = AdjustExtendedWindowRect(
+        var adjusted = AdjustExtendedWindowRect(
             originalTop: 0,
             adjustedLeft: -8,
-            adjustedTop: -31,
             adjustedRight: 728,
-            adjustedBottom: 348,
-            normalTopInset: 0);
-        Assert.Equal((-8, 0, 728, 348), win11);
-        Assert.Equal(736, win11.Right - win11.Left);
-        Assert.Equal(348, win11.Bottom - win11.Top);
-
-        var win10 = AdjustExtendedWindowRect(
-            originalTop: 0,
-            adjustedLeft: -8,
-            adjustedTop: -31,
-            adjustedRight: 728,
-            adjustedBottom: 348,
-            normalTopInset: 1);
-        Assert.Equal((-8, -1, 728, 348), win10);
-        Assert.Equal(349, win10.Bottom - win10.Top);
+            adjustedBottom: 348);
+        Assert.Equal((-8, 0, 728, 348), adjusted);
+        Assert.Equal(736, adjusted.Right - adjusted.Left);
+        Assert.Equal(348, adjusted.Bottom - adjusted.Top);
     }
 
     [Fact]
