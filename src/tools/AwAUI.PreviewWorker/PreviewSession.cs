@@ -195,7 +195,7 @@ public sealed class PreviewSession : IDisposable
                 newComponentType = newAssembly.GetType(componentTypeName, throwOnError: false)
                     ?? SafeGetTypes(newAssembly).FirstOrDefault(t =>
                         string.Equals(t.Name, componentTypeName, StringComparison.Ordinal)
-                        && typeof(Component).IsAssignableFrom(t));
+                        && IsPreviewableType(t));
 
                 if (newComponentType is null)
                     throw new InvalidOperationException($"Component type '{componentTypeName}' was not found in '{Path.GetFileName(fullPath)}'.");
@@ -225,7 +225,7 @@ public sealed class PreviewSession : IDisposable
             _componentType = _userAssembly!.GetType(componentTypeName, throwOnError: false)
                 ?? SafeGetTypes(_userAssembly).FirstOrDefault(t =>
                     string.Equals(t.Name, componentTypeName, StringComparison.Ordinal)
-                    && typeof(Component).IsAssignableFrom(t));
+                    && IsPreviewableType(t));
 
             if (_componentType is null)
                 throw new InvalidOperationException($"Component type '{componentTypeName}' was not found in '{Path.GetFileName(fullPath)}'.");
@@ -264,6 +264,7 @@ public sealed class PreviewSession : IDisposable
                 : newAlc.LoadFromStream(dllMs);
 
             newComponentType = newAssembly.GetType(componentTypeName, throwOnError: false)
+                ?? SafeGetTypes(newAssembly).FirstOrDefault(HasPreviewAttributeOnTypeOrMethod)
                 ?? SafeGetTypes(newAssembly).FirstOrDefault(t =>
                     typeof(Component).IsAssignableFrom(t) && !t.IsAbstract);
 
@@ -291,6 +292,30 @@ public sealed class PreviewSession : IDisposable
 
         _componentType = newComponentType;
         return MountComponentType(_componentType, variantId);
+    }
+
+    static bool IsPreviewableType(Type t) =>
+        (typeof(Component).IsAssignableFrom(t) && !t.IsAbstract) || HasPreviewAttributeOnTypeOrMethod(t);
+
+    static bool HasPreviewAttributeOnTypeOrMethod(Type t)
+    {
+        try
+        {
+            if (t.GetCustomAttributes<AwAuiPreviewAttribute>(inherit: false).Any())
+                return true;
+
+            foreach (MethodInfo m in t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+            {
+                if (m.GetParameters().Length == 0
+                    && typeof(Node).IsAssignableFrom(m.ReturnType)
+                    && m.GetCustomAttributes<AwAuiPreviewAttribute>(inherit: false).Any())
+                {
+                    return true;
+                }
+            }
+        }
+        catch { }
+        return false;
     }
 
     /// <summary>Mounts an already-loaded <see cref="Component"/> type directly (also great for in-process tests).</summary>

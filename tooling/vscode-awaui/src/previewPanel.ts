@@ -4,8 +4,24 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { AwAuiLspClient, normalizeUri } from './lspClient';
 
+const AWAUI_PREVIEW_ATTR_REGEX = /\[\s*(?:[\w.:]+\.)?AwAuiPreview(?:Attribute)?\b/;
+
+export function isCSharpDocument(doc: vscode.TextDocument): boolean {
+    return doc.languageId === 'csharp' || doc.fileName.toLowerCase().endsWith('.cs');
+}
+
+export function isCSharpPreviewDocument(doc: vscode.TextDocument): boolean {
+    if (!isCSharpDocument(doc)) { return false; }
+    const text = doc.getText();
+    return text.includes('AwAuiPreview') && AWAUI_PREVIEW_ATTR_REGEX.test(text);
+}
+
+export function isPreviewableDocument(doc: vscode.TextDocument): boolean {
+    return doc.languageId === 'awaui' || isCSharpPreviewDocument(doc);
+}
+
 /**
- * Interactive Side-by-Side Live Preview Webview Panel for `.awaui` components (Phase 3).
+ * Interactive Side-by-Side Live Preview Webview Panel for `.awaui` and pure C# (`[AwAuiPreview]`) components (Phase 3).
  * Renders PNG frames streamed from `AwAUI.PreviewWorker` via `awaui-lsp`, forwards pointer/wheel/
  * keyboard/text/IME/paste input, syncs CSS cursors, toggles Dark/HC/ReducedMotion/RTL/SafeMode/Pin/Viewport,
  * supports Inspect box-model & click-to-source, Live Props editing, PNG screenshot export, and live updates.
@@ -77,7 +93,7 @@ export class AwAuiPreviewPanel implements vscode.Disposable {
     public static onActiveEditorChanged(editor: vscode.TextEditor | undefined): void {
         const current = AwAuiPreviewPanel.current;
         if (!current || current.disposed || current.pinned) { return; }
-        if (!editor || editor.document.languageId !== 'awaui') { return; }
+        if (!editor || !isPreviewableDocument(editor.document)) { return; }
         const uri = normalizeUri(editor.document.uri);
         if (uri !== current.activeDocumentUri) {
             void current.openDocument(editor.document);
@@ -94,8 +110,10 @@ export class AwAuiPreviewPanel implements vscode.Disposable {
 
         const doc = event.document;
         const isCss = doc.fileName.toLowerCase().endsWith('.css');
-        const isActiveAwaui = doc.languageId === 'awaui' && normalizeUri(doc.uri) === current.activeDocumentUri;
-        if (!isCss && !isActiveAwaui) { return; }
+        const isActivePreviewDoc =
+            (doc.languageId === 'awaui' || isCSharpDocument(doc))
+            && normalizeUri(doc.uri) === current.activeDocumentUri;
+        if (!isCss && !isActivePreviewDoc) { return; }
 
         current.scheduleLiveUpdate(doc);
     }

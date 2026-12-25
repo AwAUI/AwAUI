@@ -92,6 +92,15 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
                 break;
             }
 
+            case "awaui/preview/check":
+            {
+                string uri = @params.ValueKind == JsonValueKind.Object && @params.TryGetProperty("uri", out var u) && u.ValueKind == JsonValueKind.String ? (u.GetString() ?? string.Empty) : string.Empty;
+                string? text = @params.ValueKind == JsonValueKind.Object && @params.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+                string responseJson = await CheckPreviewableAsync(uri, text, cancellationToken).ConfigureAwait(false);
+                if (hasId) await WriteRawJsonResultAsync(transport, idElement, responseJson, cancellationToken).ConfigureAwait(false);
+                break;
+            }
+
             case "awaui/preview/close":
             {
                 bool hasExplicitSession = @params.ValueKind == JsonValueKind.Object
@@ -136,6 +145,34 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
         }
     }
 
+    public async Task<string> CheckPreviewableAsync(string uri, string? textOverride, CancellationToken ct)
+    {
+        string? filePath = AwAuiLanguageService.TryGetLocalPath(uri) ?? (File.Exists(uri) ? uri : null);
+        if (string.IsNullOrEmpty(filePath))
+            return JsonSerializer.Serialize(new { previewable = false, hasPreviewAttribute = false, componentType = (string?)null });
+
+        if (filePath!.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase))
+        {
+            ProjectContext? project = _languageService.Workspace.GetOrLoadProjectForFile(filePath);
+            string? typeName = project?.ResolveComponentFullTypeName(filePath, textOverride);
+            return JsonSerializer.Serialize(new { previewable = true, hasPreviewAttribute = false, componentType = typeName });
+        }
+
+        if (filePath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+        {
+            string content = textOverride ?? (File.Exists(filePath) ? await File.ReadAllTextAsync(filePath, ct).ConfigureAwait(false) : string.Empty);
+            CSharpPreviewCandidate? candidate = CSharpPreviewDiscovery.FindPreviewType(content, filePath);
+            return JsonSerializer.Serialize(new
+            {
+                previewable = candidate is not null,
+                hasPreviewAttribute = candidate?.HasPreviewAttribute == true,
+                componentType = candidate?.FullTypeName,
+            });
+        }
+
+        return JsonSerializer.Serialize(new { previewable = false, hasPreviewAttribute = false, componentType = (string?)null });
+    }
+
     public async Task<string> OpenPreviewAsync(
         string uri,
         string? variantId,
@@ -149,6 +186,7 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
             return JsonSerializer.Serialize(new { type = "error", error = "Invalid document URI for preview." });
 
         ProjectContext? project = _languageService.Workspace.GetOrLoadProjectForFile(filePath);
+        bool isCSharp = filePath!.EndsWith(".cs", StringComparison.OrdinalIgnoreCase);
         bool hasBuiltTarget = !disableProjectCode
             && project is not null
             && !string.IsNullOrEmpty(project.TargetPath)
@@ -160,6 +198,11 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
         }
 
         string id = Guid.NewGuid().ToString("N");
+
+        if (isCSharp)
+        {
+            return await OpenCSharpPreviewAsync(uri, filePath, project, hasBuiltTarget, variantId, textOverride, sessionId, id, ct).ConfigureAwait(false);
+        }
 
         if (hasBuiltTarget)
         {
@@ -258,6 +301,129 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
         return await SendWorkerRequestAsync(id, mountBytesCmd, ct).ConfigureAwait(false);
     }
 
+    async Task<string> OpenCSharpPreviewAsync(
+        string uri,
+        string filePath,
+        ProjectContext? project,
+        bool hasBuiltTarget,
+        string? variantId,
+        string? textOverride,
+        string sessionId,
+        string id,
+        CancellationToken ct)
+    {
+        string content = textOverride ?? (File.Exists(filePath) ? await File.ReadAllTextAsync(filePath, ct).ConfigureAwait(false) : string.Empty);
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            return JsonSerializer.Serialize(new
+            {
+                type = "error",
+                error = "C# file content is empty. Add a Component class or [AwAuiPreview] method to preview.",
+            });
+        }
+
+        CSharpPreviewCandidate? candidate = CSharpPreviewDiscovery.FindPreviewType(content, filePath);
+        if (candidate is null)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                type = "error",
+                error = "No Component subclass or [AwAuiPreview] attribute found in this C# file.",
+            });
+        }
+
+        bool hasUnsavedEdits = false;
+        if (!string.IsNullOrEmpty(textOverride) && File.Exists(filePath))
+        {
+            try
+            {
+                string onDisk = await File.ReadAllTextAsync(filePath, ct).ConfigureAwait(false);
+                hasUnsavedEdits = !string.Equals(onDisk, textOverride, StringComparison.Ordinal);
+            }
+            catch { }
+        }
+
+        // 1. When built assembly exists and there are no unsaved edits, mount from the built assembly first
+        //    so partial classes, internal project members, and project DI hosts work seamlessly.
+        if (hasBuiltTarget && !hasUnsavedEdits)
+        {
+            _sessions[sessionId] = new SessionRecord
+            {
+                Uri = uri,
+                ComponentType = candidate.FullTypeName,
+                IsStandalone = false,
+                DisableProjectCode = false,
+            };
+
+            string mountCmd = JsonSerializer.Serialize(new
+            {
+                id,
+                sessionId,
+                cmd = "mount",
+                assemblyPath = project!.TargetPath,
+                componentType = candidate.FullTypeName,
+                variantId,
+                referencePaths = project.RuntimeReferencePaths,
+            });
+
+            string mountReply = await SendWorkerRequestAsync(id, mountCmd, ct).ConfigureAwait(false);
+            if (!mountReply.Contains("\"type\":\"error\"", StringComparison.Ordinal))
+            {
+                return mountReply;
+            }
+            // Fall through to standalone compilation if the new C# type hasn't been compiled into TargetPath yet.
+        }
+
+        // 2. Compile in-memory standalone C# preview assembly (works for unbuilt projects & live unsaved edits).
+        HotPatchCompileResult standalone = HotPatchCompiler.CompileStandaloneCSharpPreview(content, filePath, project);
+        if (!standalone.Ok || standalone.DllBytes is null || standalone.TargetTypeName is null)
+        {
+            // If unsaved edits failed standalone compile only due to partial/internal project types, try built assembly as fallback.
+            if (hasBuiltTarget && hasUnsavedEdits)
+            {
+                return JsonSerializer.Serialize(new { type = "compileError", error = standalone.Error });
+            }
+
+            string hint = hasBuiltTarget
+                ? $"C# preview compile error: {standalone.Error}"
+                : $"Project not built yet (and standalone C# preview could not resolve all project types): {standalone.Error}";
+            return JsonSerializer.Serialize(new { type = "error", error = hint, needsBuild = !hasBuiltTarget });
+        }
+
+        _sessions[sessionId] = new SessionRecord
+        {
+            Uri = uri,
+            ComponentType = standalone.TargetTypeName,
+            IsStandalone = true,
+            DisableProjectCode = false,
+        };
+
+        if (!string.IsNullOrEmpty(standalone.TailwindCss) && !string.IsNullOrEmpty(standalone.TailwindKey))
+        {
+            await SendStylePatchToSessionAsync(sessionId, id + "_tw", standalone.TailwindKey!, standalone.TailwindCss!, isApp: true, ct).ConfigureAwait(false);
+        }
+
+        string? probeDir = !string.IsNullOrEmpty(project?.TargetPath)
+            ? Path.GetDirectoryName(project!.TargetPath)
+            : Path.GetDirectoryName(filePath);
+
+        string mountId = Guid.NewGuid().ToString("N");
+        string mountBytesCmd = JsonSerializer.Serialize(new
+        {
+            id = mountId,
+            sessionId,
+            cmd = "mountBytes",
+            dllBase64 = Convert.ToBase64String(standalone.DllBytes),
+            pdbBase64 = standalone.PdbBytes is { Length: > 0 } ? Convert.ToBase64String(standalone.PdbBytes) : null,
+            componentType = standalone.TargetTypeName,
+            variantId,
+            probeDirectory = probeDir,
+            referencePaths = project?.RuntimeReferencePaths,
+        });
+
+        return await SendWorkerRequestAsync(mountId, mountBytesCmd, ct).ConfigureAwait(false);
+    }
+
     public async Task<string> ForwardCommandAsync(string commandJson, CancellationToken ct, string sessionId = "default")
     {
         if (_workerSession is null || !_workerSession.IsOpen)
@@ -326,6 +492,61 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
                 return await SendWorkerRequestAsync(id, sidecarCmd, ct).ConfigureAwait(false);
             }
             return await SendStylePatchToSessionAsync(sessionId, id, $"preview:{Path.GetFileName(filePath)}", content, isApp: false, ct).ConfigureAwait(false);
+        }
+
+        // Pure C# live preview update (in-memory Roslyn recompile -> fresh collectible ALC mountBytes)
+        if (filePath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+        {
+            HotPatchCompileResult csCompiled = HotPatchCompiler.CompileStandaloneCSharpPreview(content, filePath, project);
+            if (!csCompiled.Ok || csCompiled.DllBytes is null || csCompiled.TargetTypeName is null)
+            {
+                bool hasBuiltTarget = project is not null
+                    && !string.IsNullOrEmpty(project.TargetPath)
+                    && File.Exists(project.TargetPath);
+                if (hasBuiltTarget && File.Exists(filePath))
+                {
+                    try
+                    {
+                        string onDisk = await File.ReadAllTextAsync(filePath, ct).ConfigureAwait(false);
+                        if (string.Equals(onDisk, content, StringComparison.Ordinal))
+                        {
+                            return await OpenPreviewAsync(uri, variantId: null, ct, sessionId, content, disableProjectCode: false).ConfigureAwait(false);
+                        }
+                    }
+                    catch { }
+                }
+                return JsonSerializer.Serialize(new { type = "compileError", error = csCompiled.Error });
+            }
+
+            _sessions[sessionId] = new SessionRecord
+            {
+                Uri = uri,
+                ComponentType = csCompiled.TargetTypeName,
+                IsStandalone = true,
+                DisableProjectCode = false,
+            };
+
+            if (!string.IsNullOrEmpty(csCompiled.TailwindCss) && !string.IsNullOrEmpty(csCompiled.TailwindKey))
+            {
+                await SendStylePatchToSessionAsync(sessionId, id + "_tw", csCompiled.TailwindKey!, csCompiled.TailwindCss!, isApp: true, ct).ConfigureAwait(false);
+            }
+
+            string? probeDir = !string.IsNullOrEmpty(project?.TargetPath)
+                ? Path.GetDirectoryName(project!.TargetPath)
+                : Path.GetDirectoryName(filePath);
+
+            string mountBytesCmd = JsonSerializer.Serialize(new
+            {
+                id,
+                sessionId,
+                cmd = "mountBytes",
+                dllBase64 = Convert.ToBase64String(csCompiled.DllBytes),
+                pdbBase64 = csCompiled.PdbBytes is { Length: > 0 } ? Convert.ToBase64String(csCompiled.PdbBytes) : null,
+                componentType = csCompiled.TargetTypeName,
+                probeDirectory = probeDir,
+                referencePaths = project?.RuntimeReferencePaths,
+            });
+            return await SendWorkerRequestAsync(id, mountBytesCmd, ct).ConfigureAwait(false);
         }
 
         // If this session was never mounted (e.g. initial open had a compile/load error) or was mounted

@@ -338,4 +338,183 @@ public class PreviewEndToEndTests
         string hrReply = System.Text.Encoding.UTF8.GetString(outHotReload.ToArray());
         Assert.Contains("\"ok\":false", hrReply);
     }
+
+    [Fact]
+    public void CSharpPreviewDiscovery_DetectsClassAndStaticFactoryAttributes()
+    {
+        const string componentSource = """
+            using AwAUI.UI;
+
+            namespace Demo.Components;
+
+            [AwAuiPreview("Default", Width = 360, Height = 200)]
+            public sealed class ProfileBadge : Component
+            {
+                protected override Node Build() => new Div { Children = [new Text("Hi")] };
+            }
+            """;
+
+        Assert.True(AwAUI.LanguageServer.Preview.CSharpPreviewDiscovery.HasPreviewAttribute(componentSource));
+        var compCandidate = AwAUI.LanguageServer.Preview.CSharpPreviewDiscovery.FindPreviewType(componentSource, "ProfileBadge.cs");
+        Assert.NotNull(compCandidate);
+        Assert.True(compCandidate!.HasPreviewAttribute);
+        Assert.Equal("Demo.Components.ProfileBadge", compCandidate.FullTypeName);
+
+        const string staticFactorySource = """
+            using AwAUI.UI;
+
+            namespace Demo
+            {
+                namespace Previews
+                {
+                    public static class BannerPreviews
+                    {
+                        [AwAUI.UI.AwAuiPreviewAttribute("Hero", Width = 480, Height = 180)]
+                        public static Node Hero() => new Div { Children = [new Text("Hero")] };
+                    }
+                }
+            }
+            """;
+
+        Assert.True(AwAUI.LanguageServer.Preview.CSharpPreviewDiscovery.HasPreviewAttribute(staticFactorySource));
+        var factoryCandidate = AwAUI.LanguageServer.Preview.CSharpPreviewDiscovery.FindPreviewType(staticFactorySource, "BannerPreviews.cs");
+        Assert.NotNull(factoryCandidate);
+        Assert.True(factoryCandidate!.HasPreviewAttribute);
+        Assert.Equal("Demo.Previews.BannerPreviews", factoryCandidate.FullTypeName);
+
+        const string plainHelper = """
+            namespace Demo;
+            public static class MathHelper { public static int Add(int a, int b) => a + b; }
+            """;
+        Assert.False(AwAUI.LanguageServer.Preview.CSharpPreviewDiscovery.HasPreviewAttribute(plainHelper));
+        Assert.Null(AwAUI.LanguageServer.Preview.CSharpPreviewDiscovery.FindPreviewType(plainHelper, "Other.cs"));
+    }
+
+    [Fact]
+    public void StandaloneCSharpPreview_CompilesAndRendersPureCSharpComponentAndStaticFactory()
+    {
+        const string csharpComponent = """
+            using AwAUI.UI;
+
+            namespace PureCSharpDemo;
+
+            [AwAuiPreview("Light Card", Width = 340, Height = 160, Dark = false)]
+            [AwAuiPreview("Dark Card", Width = 420, Height = 220, Dark = true)]
+            public sealed class PureCSharpCard : Component
+            {
+                public string Title { get; set; } = "Hello Pure C#";
+
+                protected override Node Build() => new Div
+                {
+                    Id = "cs-card-root",
+                    Style = "width: 100%; height: 100%; padding: 14px; background-color: #1d4ed8;",
+                    Children = new NodeList
+                    {
+                        new Text(Title),
+                    },
+                };
+            }
+            """;
+
+        string compPath = Path.Combine(Path.GetTempPath(), "PureCSharpCard.cs");
+        HotPatchCompileResult compiledComp = HotPatchCompiler.CompileStandaloneCSharpPreview(csharpComponent, compPath, project: null);
+        Assert.True(compiledComp.Ok, $"Pure C# component compile failed: {compiledComp.Error}");
+        Assert.Equal("PureCSharpDemo.PureCSharpCard", compiledComp.TargetTypeName);
+        Assert.NotNull(compiledComp.DllBytes);
+
+        using (var session = new PreviewSession(320, 180, useTestTextEngine: true))
+        {
+            IReadOnlyList<PreviewVariantDescriptor> variants = session.LoadStandaloneBytesAndMount(
+                compiledComp.DllBytes!,
+                compiledComp.PdbBytes,
+                compiledComp.TargetTypeName!);
+
+            Assert.Equal(2, variants.Count);
+            Assert.Contains(variants, v => v.Name == "Light Card" && !v.Dark);
+            Assert.Contains(variants, v => v.Name == "Dark Card" && v.Dark);
+
+            PreviewFrameOutput frame = session.RenderFrame();
+            Assert.Null(frame.Error);
+            Assert.Equal(340, frame.Width);
+            Assert.Equal(160, frame.Height);
+            Assert.True(frame.PngBytes.Length > 64);
+
+            PreviewInspectResult found = session.HighlightElement("div", id: "cs-card-root", className: null);
+            Assert.True(found.Found);
+            Assert.Equal("cs-card-root", found.Id);
+        }
+
+        // Also test a pure C# static preview host class (does not inherit Component) with a static [AwAuiPreview] factory method.
+        const string staticPreviewHost = """
+            using AwAUI.UI;
+
+            namespace PureCSharpDemo;
+
+            public static class StaticBadgePreviews
+            {
+                [AwAuiPreview("Pill", Width = 280, Height = 120)]
+                public static Node Pill() => new Div
+                {
+                    Id = "static-pill",
+                    Style = "padding: 8px 16px; background-color: #059669; border-radius: 999px;",
+                    Children = new NodeList { new Text("Static Factory Preview") },
+                };
+            }
+            """;
+
+        string hostPath = Path.Combine(Path.GetTempPath(), "StaticBadgePreviews.cs");
+        HotPatchCompileResult compiledHost = HotPatchCompiler.CompileStandaloneCSharpPreview(staticPreviewHost, hostPath, project: null);
+        Assert.True(compiledHost.Ok, $"Static preview host compile failed: {compiledHost.Error}");
+        Assert.Equal("PureCSharpDemo.StaticBadgePreviews", compiledHost.TargetTypeName);
+
+        using (var session = new PreviewSession(320, 180, useTestTextEngine: true))
+        {
+            IReadOnlyList<PreviewVariantDescriptor> variants = session.LoadStandaloneBytesAndMount(
+                compiledHost.DllBytes!,
+                compiledHost.PdbBytes,
+                compiledHost.TargetTypeName!);
+
+            Assert.Single(variants);
+            Assert.Equal("Pill", variants[0].Name);
+
+            PreviewFrameOutput frame = session.RenderFrame();
+            Assert.Null(frame.Error);
+            Assert.Equal(280, frame.Width);
+            Assert.Equal(120, frame.Height);
+            Assert.True(frame.PngBytes.Length > 64);
+
+            PreviewInspectResult found = session.HighlightElement("div", id: "static-pill", className: null);
+            Assert.True(found.Found);
+            Assert.Equal("static-pill", found.Id);
+        }
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task PreviewOrchestrator_CheckPreviewable_DetectsCSharpPreviewFiles()
+    {
+        var service = new AwAUI.LanguageServer.AwAuiLanguageService();
+        using var orchestrator = new AwAUI.LanguageServer.Preview.PreviewOrchestrator(service);
+
+        string csUri = new Uri(Path.Combine(Path.GetTempPath(), "PreviewCheckSample.cs")).AbsoluteUri;
+        string withAttrJson = await orchestrator.CheckPreviewableAsync(
+            csUri,
+            "using AwAUI.UI; namespace Demo; [AwAuiPreview] public sealed class PreviewCheckSample : Component { protected override Node Build() => new Div(); }",
+            default);
+        using (var doc = JsonDocument.Parse(withAttrJson))
+        {
+            Assert.True(doc.RootElement.GetProperty("previewable").GetBoolean());
+            Assert.True(doc.RootElement.GetProperty("hasPreviewAttribute").GetBoolean());
+            Assert.Equal("Demo.PreviewCheckSample", doc.RootElement.GetProperty("componentType").GetString());
+        }
+
+        string plainJson = await orchestrator.CheckPreviewableAsync(
+            csUri,
+            "namespace Demo; public static class Helper { }",
+            default);
+        using (var doc = JsonDocument.Parse(plainJson))
+        {
+            Assert.False(doc.RootElement.GetProperty("previewable").GetBoolean());
+            Assert.False(doc.RootElement.GetProperty("hasPreviewAttribute").GetBoolean());
+        }
+    }
 }

@@ -412,21 +412,30 @@ public sealed class ProjectContext
 
         if (!string.IsNullOrEmpty(text))
         {
-            try
+            if (full.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
             {
-                MarkupAnalysis analysis = MarkupCompiler.Analyze(text, full);
-                foreach (MarkupSyntaxNode node in analysis.Tree.Root.Items)
+                Preview.CSharpPreviewCandidate? candidate = Preview.CSharpPreviewDiscovery.FindPreviewType(text, full);
+                if (candidate is not null && !string.IsNullOrWhiteSpace(candidate.FullTypeName))
+                    return candidate.FullTypeName;
+            }
+            else
+            {
+                try
                 {
-                    if (node is DirectiveSyntax d
-                        && string.Equals(d.Name, "namespace", StringComparison.Ordinal)
-                        && !string.IsNullOrWhiteSpace(d.Value))
+                    MarkupAnalysis analysis = MarkupCompiler.Analyze(text, full);
+                    foreach (MarkupSyntaxNode node in analysis.Tree.Root.Items)
                     {
-                        ns = d.Value.Trim();
-                        break;
+                        if (node is DirectiveSyntax d
+                            && string.Equals(d.Name, "namespace", StringComparison.Ordinal)
+                            && !string.IsNullOrWhiteSpace(d.Value))
+                        {
+                            ns = d.Value.Trim();
+                            break;
+                        }
                     }
                 }
+                catch { }
             }
-            catch { }
         }
 
         return string.IsNullOrEmpty(ns) ? className : $"{ns}.{className}";

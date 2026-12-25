@@ -36,6 +36,7 @@
   ],
   "activationEvents": [
     "onLanguage:awaui",
+    "onLanguage:csharp",
     "workspaceContains:**/*.awaui",
     "onCommand:awaui.openPreview",
     "onDebugResolve:coreclr",
@@ -106,7 +107,7 @@
     "menus": {
       "editor/title": [
         {
-          "when": "resourceLangId == awaui",
+          "when": "resourceLangId == awaui || (resourceLangId == csharp && awaui.activeFileHasPreview)",
           "command": "awaui.openPreview",
           "group": "navigation"
         },
@@ -122,7 +123,7 @@
         "command": "awaui.openPreview",
         "key": "ctrl+k v",
         "mac": "cmd+k v",
-        "when": "editorLangId == awaui"
+        "when": "editorLangId == awaui || (editorLangId == csharp && awaui.activeFileHasPreview)"
       },
       {
         "command": "awaui.hotReloadApply",

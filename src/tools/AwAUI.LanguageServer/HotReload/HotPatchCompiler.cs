@@ -431,6 +431,177 @@ public static class HotPatchCompiler
         }
     }
 
+    /// <summary>
+    /// Compiles a pure C# (<c>.cs</c>) component or <c>[AwAuiPreview]</c> factory file into a standalone
+    /// in-memory preview assembly (DLL + Portable PDB) for live preview — works for unbuilt projects,
+    /// single-file pure C# components, and unsaved editor edits without rebuilding the whole project.
+    /// </summary>
+    public static HotPatchCompileResult CompileStandaloneCSharpPreview(
+        string csharpText,
+        string filePath,
+        ProjectContext? project,
+        IReadOnlyList<MetadataReference>? extraReferences = null)
+    {
+        string patchId = $"standalone_cs_{Environment.TickCount64:x}_{System.Threading.Interlocked.Increment(ref s_patchCounter)}";
+        try
+        {
+            Preview.CSharpPreviewCandidate? candidate = Preview.CSharpPreviewDiscovery.FindPreviewType(csharpText, filePath);
+            if (candidate is null || string.IsNullOrWhiteSpace(candidate.FullTypeName))
+            {
+                return Failure(patchId, "No previewable Component or [AwAuiPreview] type found in this C# file.");
+            }
+
+            string targetFullName = candidate.FullTypeName;
+
+            var refs = new List<MetadataReference>();
+            var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void AddRefIfNew(string dllPath)
+            {
+                if (string.IsNullOrEmpty(dllPath) || !File.Exists(dllPath)) return;
+                string name = Path.GetFileNameWithoutExtension(dllPath);
+                if (seenNames.Add(name) && MetadataReferenceCache.TryGet(dllPath) is MetadataReference mr)
+                    refs.Add(mr);
+            }
+
+            if (extraReferences is not null)
+                refs.AddRange(extraReferences);
+
+            if (project is not null)
+            {
+                foreach (string rp in project.ReferencePaths) AddRefIfNew(rp);
+                if (!string.IsNullOrEmpty(project.TargetPath) && File.Exists(project.TargetPath))
+                    AddRefIfNew(project.TargetPath!);
+            }
+
+            bool hasProjectBcl = seenNames.Contains("System.Runtime") || seenNames.Contains("System.Private.CoreLib") || seenNames.Contains("netstandard");
+            bool hasAwauiUi = seenNames.Contains("AwAUI.UI");
+
+            if (!hasAwauiUi)
+            {
+                string baseDir = AppContext.BaseDirectory;
+                if (Directory.Exists(baseDir))
+                {
+                    foreach (string awauiDll in Directory.GetFiles(baseDir, "AwAUI*.dll"))
+                        AddRefIfNew(awauiDll);
+                }
+                string? previewWorkerPath = Preview.PreviewOrchestrator.ResolvePreviewWorkerPath();
+                string? previewDir = previewWorkerPath is not null ? Path.GetDirectoryName(previewWorkerPath) : null;
+                if (!string.IsNullOrEmpty(previewDir) && Directory.Exists(previewDir))
+                {
+                    foreach (string awauiDll in Directory.GetFiles(previewDir!, "AwAUI*.dll"))
+                        AddRefIfNew(awauiDll);
+                }
+            }
+
+            if (!hasProjectBcl)
+            {
+                foreach (MetadataReference tpa in MetadataReferenceCache.GetDefaultTrustedReferences())
+                {
+                    if (tpa is PortableExecutableReference pe && !string.IsNullOrEmpty(pe.FilePath))
+                    {
+                        if (seenNames.Add(Path.GetFileNameWithoutExtension(pe.FilePath!)))
+                            refs.Add(tpa);
+                    }
+                    else
+                    {
+                        refs.Add(tpa);
+                    }
+                }
+            }
+
+            var parseOpts = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+            const string implicitUsingsCode =
+                "global using System;\n" +
+                "global using System.Collections.Generic;\n" +
+                "global using System.IO;\n" +
+                "global using System.Linq;\n" +
+                "global using System.Net.Http;\n" +
+                "global using System.Threading;\n" +
+                "global using System.Threading.Tasks;\n";
+
+            var trees = new List<SyntaxTree>
+            {
+                CSharpSyntaxTree.ParseText(implicitUsingsCode, parseOpts, path: "ImplicitUsings.g.cs", encoding: Encoding.UTF8),
+                CSharpSyntaxTree.ParseText(csharpText, parseOpts, path: filePath, encoding: Encoding.UTF8),
+            };
+
+            if (project is not null && !string.IsNullOrWhiteSpace(project.ProjectDir))
+            {
+                string globalUsingsFile = Path.Combine(project.ProjectDir, "GlobalUsings.cs");
+                if (File.Exists(globalUsingsFile)
+                    && !string.Equals(Path.GetFullPath(globalUsingsFile), Path.GetFullPath(filePath), StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        trees.Add(CSharpSyntaxTree.ParseText(
+                            File.ReadAllText(globalUsingsFile),
+                            parseOpts,
+                            path: globalUsingsFile,
+                            encoding: Encoding.UTF8));
+                    }
+                    catch { }
+                }
+            }
+
+            var standaloneComp = CSharpCompilation.Create(
+                $"AwAUI.StandaloneCSharpPreview.{patchId}",
+                syntaxTrees: trees,
+                references: refs,
+                options: new CSharpCompilationOptions(
+                    OutputKind.DynamicallyLinkedLibrary,
+                    optimizationLevel: OptimizationLevel.Debug,
+                    nullableContextOptions: NullableContextOptions.Enable,
+                    allowUnsafe: true));
+
+            using var dllMs = new MemoryStream();
+            using var pdbMs = new MemoryStream();
+            EmitResult emitResult = standaloneComp.Emit(dllMs, pdbMs, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb));
+            if (!emitResult.Success)
+            {
+                string errs = string.Join("\n", emitResult.Diagnostics
+                    .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
+                    .Select(d => $"{d.Id}: {d.GetMessage()}"));
+                return Failure(patchId, errs, csharpText);
+            }
+
+            string? twCss = null;
+            string? twKey = null;
+            if (project is not null && project.TailwindStylesheets.Count > 0)
+            {
+                try
+                {
+                    TailwindCompiler tw = project.GetTailwindCompiler();
+                    var candidates = CandidateScanner.Extract(csharpText);
+                    if (candidates.Count > 0)
+                    {
+                        twCss = tw.Build(candidates);
+                        twKey = $"tailwind-hotreload:{project.AssemblyName}:{targetFullName}";
+                    }
+                }
+                catch { }
+            }
+
+            return new HotPatchCompileResult(
+                Ok: true,
+                TargetTypeName: targetFullName,
+                PatchId: patchId,
+                DllBytes: dllMs.ToArray(),
+                PdbBytes: pdbMs.ToArray(),
+                ScopedCss: null,
+                GlobalCss: null,
+                OverrideStyles: false,
+                TailwindCss: twCss,
+                TailwindKey: twKey,
+                Error: null,
+                GeneratedPatchSource: csharpText);
+        }
+        catch (Exception ex)
+        {
+            return Failure(patchId, ex.Message);
+        }
+    }
+
     static string StripCodeBlocks(string text)
     {
         if (string.IsNullOrEmpty(text)) return text;

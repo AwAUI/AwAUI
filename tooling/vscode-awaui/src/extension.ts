@@ -10,7 +10,7 @@ import {
     mapLspRange,
     mapLspWorkspaceEdit,
 } from './lspClient';
-import { AwAuiPreviewPanel } from './previewPanel';
+import { AwAuiPreviewPanel, isCSharpDocument, isCSharpPreviewDocument } from './previewPanel';
 import { AwAuiDebugHotReloadManager } from './debugHotReload';
 
 const AWAUI_SELECTOR: vscode.DocumentSelector = [
@@ -101,8 +101,25 @@ export function activate(context: vscode.ExtensionContext): void {
         })
     );
 
+    const updatePreviewContext = (editor: vscode.TextEditor | undefined): void => {
+        const hasPreview = Boolean(editor && isCSharpPreviewDocument(editor.document));
+        void vscode.commands.executeCommand('setContext', 'awaui.activeFileHasPreview', hasPreview);
+        if (hasPreview) {
+            void client.ensureStarted();
+        }
+    };
+
     void ensureAwauiFileNestingConfigured();
-    void client.ensureStarted();
+    updatePreviewContext(vscode.window.activeTextEditor);
+    if (vscode.workspace.textDocuments.some((d) => d.languageId === 'awaui' || isCSharpPreviewDocument(d))) {
+        void client.ensureStarted();
+    } else {
+        void vscode.workspace.findFiles('**/*.awaui', '**/node_modules/**', 1).then((found) => {
+            if (found.length > 0) {
+                void client.ensureStarted();
+            }
+        });
+    }
 
     // Document lifecycle sync (incremental didChange + didSave + file watcher with real FileChangeType)
     const watcher = vscode.workspace.createFileSystemWatcher('**/*.{awaui,cs,css,csproj}');
@@ -113,10 +130,16 @@ export function activate(context: vscode.ExtensionContext): void {
         watcher.onDidDelete((uri) => client.didChangeWatchedFiles([{ uri, type: LspFileChangeType.Deleted }])),
         vscode.workspace.onDidOpenTextDocument((doc) => {
             if (doc.languageId === 'awaui') { client.didOpen(doc); }
+            if (vscode.window.activeTextEditor?.document === doc) {
+                updatePreviewContext(vscode.window.activeTextEditor);
+            }
         }),
         vscode.workspace.onDidChangeTextDocument((event) => {
             if (event.document.languageId === 'awaui') {
                 client.didChange(event);
+            }
+            if (vscode.window.activeTextEditor?.document === event.document && isCSharpDocument(event.document)) {
+                updatePreviewContext(vscode.window.activeTextEditor);
             }
             AwAuiPreviewPanel.onDocumentChanged(event);
         }),
@@ -127,6 +150,7 @@ export function activate(context: vscode.ExtensionContext): void {
             if (doc.languageId === 'awaui') { client.didClose(doc); }
         }),
         vscode.window.onDidChangeActiveTextEditor((editor) => {
+            updatePreviewContext(editor);
             AwAuiPreviewPanel.onActiveEditorChanged(editor);
         })
     );
@@ -382,10 +406,11 @@ export function activate(context: vscode.ExtensionContext): void {
     context.subscriptions.push(
         vscode.commands.registerCommand('awaui.openPreview', () => {
             const editor = vscode.window.activeTextEditor;
-            if (!editor || editor.document.languageId !== 'awaui') {
-                void vscode.window.showInformationMessage('Open an .awaui file to launch AwAUI Live Preview.');
+            if (!editor || (editor.document.languageId !== 'awaui' && !isCSharpDocument(editor.document))) {
+                void vscode.window.showInformationMessage('Open an .awaui file or a C# file containing a Component / [AwAuiPreview] to launch AwAUI Live Preview.');
                 return;
             }
+            void client.ensureStarted();
             AwAuiPreviewPanel.show(client, editor.document);
         }),
         vscode.commands.registerCommand('awaui.hotReloadApply', () => {

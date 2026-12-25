@@ -19,6 +19,64 @@ using Microsoft.VisualStudio.Utilities;
 
 namespace AwAUI.VisualStudio.Designer
 {
+    internal static class AwAuiPreviewFileHelper
+    {
+        static readonly Regex s_previewAttrRegex = new Regex(
+            @"\[\s*(?:[\w.:]+\.)?AwAuiPreview(?:Attribute)?\b",
+            RegexOptions.Compiled);
+
+        public static bool IsAwAuiFile(string? filePath) =>
+            !string.IsNullOrWhiteSpace(filePath) && filePath!.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase);
+
+        public static bool IsCSharpFile(string? filePath) =>
+            !string.IsNullOrWhiteSpace(filePath) && filePath!.EndsWith(".cs", StringComparison.OrdinalIgnoreCase);
+
+        public static bool HasPreviewAttribute(string? text) =>
+            !string.IsNullOrEmpty(text)
+            && text!.IndexOf("AwAuiPreview", StringComparison.Ordinal) >= 0
+            && s_previewAttrRegex.IsMatch(text);
+
+        public static bool IsPreviewableFile(string? filePath, string? textOverride = null, bool allowAnyCSharp = false)
+        {
+            if (IsAwAuiFile(filePath)) return true;
+            if (!IsCSharpFile(filePath)) return false;
+            if (allowAnyCSharp) return true;
+
+            string? text = textOverride;
+            if (text is null && !string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath))
+            {
+                try
+                {
+                    var fi = new FileInfo(filePath);
+                    if (fi.Length <= 512 * 1024)
+                        text = File.ReadAllText(filePath);
+                }
+                catch { }
+            }
+            return HasPreviewAttribute(text);
+        }
+
+        public static string? TryResolveDocumentPath(
+            IWpfTextViewHost wpfTextViewHost,
+            ITextDocumentFactoryService? docFactory,
+            out ITextBuffer buffer)
+        {
+            buffer = wpfTextViewHost.TextView.TextDataModel.DocumentBuffer;
+            if (docFactory is null) return null;
+            if (docFactory.TryGetTextDocument(wpfTextViewHost.TextView.TextDataModel.DocumentBuffer, out ITextDocument doc))
+            {
+                buffer = wpfTextViewHost.TextView.TextDataModel.DocumentBuffer;
+                return doc.FilePath;
+            }
+            if (docFactory.TryGetTextDocument(wpfTextViewHost.TextView.TextBuffer, out ITextDocument fallbackDoc))
+            {
+                buffer = wpfTextViewHost.TextView.TextBuffer;
+                return fallbackDoc.FilePath;
+            }
+            return null;
+        }
+    }
+
     internal sealed class AwAuiEditorPreviewController
     {
         public static readonly object PropertyKey = new object();
@@ -58,12 +116,21 @@ namespace AwAUI.VisualStudio.Designer
     [Order(Before = PredefinedMarginNames.HorizontalScrollBar)]
     [MarginContainer(PredefinedMarginNames.Top)]
     [ContentType(AwAuiContentType.Name)]
+    [ContentType("CSharp")]
     [TextViewRole(PredefinedTextViewRoles.Document)]
     internal sealed class AwAuiTopModeBarMarginProvider : IWpfTextViewMarginProvider
     {
+        [Import(AllowDefault = true)]
+        internal ITextDocumentFactoryService? TextDocumentFactoryService { get; set; }
+
         public IWpfTextViewMargin? CreateMargin(IWpfTextViewHost wpfTextViewHost, IWpfTextViewMargin marginContainer)
         {
-            bool startWithPreview = AwAuiEditorPreviewController.GetInitialPreviewVisible();
+            string? filePath = AwAuiPreviewFileHelper.TryResolveDocumentPath(wpfTextViewHost, TextDocumentFactoryService, out ITextBuffer buffer);
+            bool isCSharp = AwAuiPreviewFileHelper.IsCSharpFile(filePath);
+            if (isCSharp && !AwAuiPreviewFileHelper.HasPreviewAttribute(buffer.CurrentSnapshot.GetText()))
+                return null;
+
+            bool startWithPreview = !isCSharp && AwAuiEditorPreviewController.GetInitialPreviewVisible();
             var controller = wpfTextViewHost.TextView.Properties.GetOrCreateSingletonProperty(
                 AwAuiEditorPreviewController.PropertyKey,
                 () => new AwAuiEditorPreviewController(startWithPreview));
@@ -221,6 +288,7 @@ namespace AwAUI.VisualStudio.Designer
     [Order(After = PredefinedMarginNames.RightControl)]
     [MarginContainer(PredefinedMarginNames.Right)]
     [ContentType(AwAuiContentType.Name)]
+    [ContentType("CSharp")]
     [TextViewRole(PredefinedTextViewRoles.Document)]
     internal sealed class AwAuiRightPreviewMarginProvider : IWpfTextViewMarginProvider
     {
@@ -232,26 +300,15 @@ namespace AwAUI.VisualStudio.Designer
 
         public IWpfTextViewMargin? CreateMargin(IWpfTextViewHost wpfTextViewHost, IWpfTextViewMargin marginContainer)
         {
-            string? filePath = null;
-            ITextBuffer buffer = wpfTextViewHost.TextView.TextDataModel.DocumentBuffer;
-            if (TextDocumentFactoryService is not null)
-            {
-                if (TextDocumentFactoryService.TryGetTextDocument(wpfTextViewHost.TextView.TextDataModel.DocumentBuffer, out ITextDocument doc))
-                {
-                    filePath = doc.FilePath;
-                    buffer = wpfTextViewHost.TextView.TextDataModel.DocumentBuffer;
-                }
-                else if (TextDocumentFactoryService.TryGetTextDocument(wpfTextViewHost.TextView.TextBuffer, out ITextDocument fallbackDoc))
-                {
-                    filePath = fallbackDoc.FilePath;
-                    buffer = wpfTextViewHost.TextView.TextBuffer;
-                }
-            }
-
+            string? filePath = AwAuiPreviewFileHelper.TryResolveDocumentPath(wpfTextViewHost, TextDocumentFactoryService, out ITextBuffer buffer);
             if (string.IsNullOrWhiteSpace(filePath))
                 return null;
 
-            bool startWithPreview = AwAuiEditorPreviewController.GetInitialPreviewVisible();
+            bool isCSharp = AwAuiPreviewFileHelper.IsCSharpFile(filePath);
+            if (isCSharp && !AwAuiPreviewFileHelper.HasPreviewAttribute(buffer.CurrentSnapshot.GetText()))
+                return null;
+
+            bool startWithPreview = !isCSharp && AwAuiEditorPreviewController.GetInitialPreviewVisible();
             var controller = wpfTextViewHost.TextView.Properties.GetOrCreateSingletonProperty(
                 AwAuiEditorPreviewController.PropertyKey,
                 () => new AwAuiEditorPreviewController(startWithPreview));

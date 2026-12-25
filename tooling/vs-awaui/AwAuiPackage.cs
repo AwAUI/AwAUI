@@ -98,10 +98,10 @@ namespace AwAUI.VisualStudio
                     if (sender is OleMenuCommand cmd)
                     {
                         string? activePath = dte?.ActiveDocument?.FullName;
-                        bool isAwAui = !string.IsNullOrEmpty(activePath)
-                            && activePath!.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase);
-                        cmd.Visible = isAwAui;
-                        cmd.Enabled = isAwAui;
+                        string? liveText = string.IsNullOrEmpty(activePath) ? null : AwAuiBuildSyncService.TryGetOpenBufferText(activePath!);
+                        bool isPreviewable = AwAuiPreviewFileHelper.IsPreviewableFile(activePath, liveText);
+                        cmd.Visible = isPreviewable;
+                        cmd.Enabled = isPreviewable;
                     }
                 };
                 mcs.AddCommand(openFromEditorCmd);
@@ -124,7 +124,8 @@ namespace AwAUI.VisualStudio
             {
                 var dte = await GetServiceAsync(typeof(DTE)) as DTE;
                 string? activePath = dte?.ActiveDocument?.FullName;
-                if (!string.IsNullOrEmpty(activePath) && activePath!.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase))
+                string? liveText = string.IsNullOrEmpty(activePath) ? null : AwAuiBuildSyncService.TryGetOpenBufferText(activePath!);
+                if (!string.IsNullOrEmpty(activePath) && AwAuiPreviewFileHelper.IsPreviewableFile(activePath, liveText, allowAnyCSharp: true))
                 {
                     previewWin.LoadDocument(activePath!);
                 }

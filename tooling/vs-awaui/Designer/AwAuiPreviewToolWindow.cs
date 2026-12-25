@@ -64,11 +64,11 @@ namespace AwAUI.VisualStudio.Designer
             string? docPath = gotFocus?.Document?.FullName;
             if (string.IsNullOrEmpty(docPath)) return;
 
-            bool isAwAui = docPath!.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase);
-            bool isCss = docPath.EndsWith(".css", StringComparison.OrdinalIgnoreCase);
-            if (!isAwAui && !isCss) return;
+            bool isCss = docPath!.EndsWith(".css", StringComparison.OrdinalIgnoreCase);
+            bool isPreviewDoc = AwAuiPreviewFileHelper.IsPreviewableFile(docPath, AwAuiBuildSyncService.TryGetOpenBufferText(docPath));
+            if (!isPreviewDoc && !isCss) return;
 
-            if (isAwAui && !_surface.IsPinned)
+            if (isPreviewDoc && !_surface.IsPinned)
             {
                 string currentNorm = AwAuiBuildSyncService.NormalizePath(_surface.CurrentFilePath ?? string.Empty);
                 string nextNorm = AwAuiBuildSyncService.NormalizePath(docPath);
@@ -79,7 +79,7 @@ namespace AwAUI.VisualStudio.Designer
                 }
             }
 
-            // Track live buffer changes for both the active .awaui and any edited child .awaui/.css while pinned.
+            // Track live buffer changes for both the active .awaui/[AwAuiPreview] .cs and any edited child .awaui/.css while pinned.
             AttachActiveBufferIfMatching(docPath);
         }
 

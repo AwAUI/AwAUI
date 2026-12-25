@@ -13,6 +13,7 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
 import java.awt.*
 import java.awt.event.*
@@ -30,21 +31,50 @@ import javax.imageio.ImageIO
 import javax.swing.*
 
 /**
- * Native Split Editor (`Code | Split | Preview`) for `.awaui` files in JetBrains Rider,
- * backed by the exact same `AwAUI.PreviewWorker` headless pure-C# SIMD renderer.
+ * Native Split Editor (`Code | Split | Preview`) for `.awaui` files and pure C# (`.cs`) files
+ * decorated with `[AwAuiPreview]` in JetBrains Rider, backed by the exact same `AwAUI.PreviewWorker`
+ * headless pure-C# SIMD renderer.
  */
 class AwAuiSplitEditorProvider : FileEditorProvider, DumbAware {
+    companion object {
+        private const val MAX_CSHARP_SCAN_BYTES = 512L * 1024L
+        private val PREVIEW_ATTR_REGEX = Regex("""\[\s*(?:[\w.:]+\.)?AwAuiPreview(?:Attribute)?\b""")
+
+        fun isAwAuiFile(file: VirtualFile): Boolean =
+            file.fileType == AwAuiFileType.INSTANCE || file.extension.equals("awaui", ignoreCase = true)
+
+        fun isPreviewableCSharpFile(file: VirtualFile): Boolean {
+            if (!file.extension.equals("cs", ignoreCase = true) || file.isDirectory || !file.isValid) {
+                return false
+            }
+            if (file.length > MAX_CSHARP_SCAN_BYTES) {
+                return false
+            }
+            val text = runCatching {
+                FileDocumentManager.getInstance().getCachedDocument(file)?.text
+                    ?: VfsUtilCore.loadText(file)
+            }.getOrNull() ?: return false
+            return text.contains("AwAuiPreview") && PREVIEW_ATTR_REGEX.containsMatchIn(text)
+        }
+    }
+
     override fun accept(project: Project, file: VirtualFile): Boolean =
-        file.fileType == AwAuiFileType.INSTANCE || file.extension.equals("awaui", ignoreCase = true)
+        isAwAuiFile(file) || isPreviewableCSharpFile(file)
 
     override fun createEditor(project: Project, file: VirtualFile): FileEditor {
         val textEditor = TextEditorProvider.getInstance().createEditor(project, file) as TextEditor
         val previewEditor = AwAuiPreviewFileEditor(project, file)
+        val initialLayout = if (isAwAuiFile(file)) {
+            TextEditorWithPreview.Layout.SHOW_EDITOR_AND_PREVIEW
+        } else {
+            // For pure C# [AwAuiPreview] files, open in Code mode by default with Code | Split | Preview switcher in the toolbar.
+            TextEditorWithPreview.Layout.SHOW_EDITOR
+        }
         return TextEditorWithPreview(
             textEditor,
             previewEditor,
             "AwAUI Editor",
-            TextEditorWithPreview.Layout.SHOW_EDITOR_AND_PREVIEW
+            initialLayout
         )
     }
 
