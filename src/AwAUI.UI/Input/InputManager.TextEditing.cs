@@ -600,7 +600,7 @@ public sealed partial class InputManager
         if (to.Offset == from.Offset && layout.GetCaretRect(to).Y != layout.GetCaretRect(from).Y) to = layout.Move(to, move);
         if (to.Affinity != TextAffinity.Upstream) return to;
         var down = new TextPosition(to.Offset);
-        return layout.GetCaretRect(down).Y != layout.GetCaretRect(to).Y ? down : to;
+        return layout.GetCaretRect(down).Y != layout.GetCaretRect(to).Y && layout.Move(to, move).Equals(down) ? down : to;
     }
 
     /// <summary>

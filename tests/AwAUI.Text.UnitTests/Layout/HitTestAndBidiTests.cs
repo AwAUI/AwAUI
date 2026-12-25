@@ -290,4 +290,99 @@ public class HitTestAndBidiTests
         var trailing = Lay("ab\n", P(WhiteSpace.Pre));
         Assert.Equal(new Rect(0, 10, 0, 10), trailing.GetCaretRect(new TextPosition(3)));
     }
+
+    [Fact]
+    public void Visual_moves_stay_at_visual_edges_in_mixed_bidi_lines()
+    {
+        // LTR 段落以 RTL 视觉结尾（#247）："abc العربية 123" 的视觉右端是 'ا' 前缘而非逻辑末尾
+        var ltrRtlEnd = Lay("abc العربية 123");
+        var pos = new TextPosition(0);
+        float x = ltrRtlEnd.GetCaretRect(pos).X;
+        for (int i = 0; i < 15; i++)
+        {
+            pos = ltrRtlEnd.Move(pos, CaretMove.Right);
+            float nx = ltrRtlEnd.GetCaretRect(pos).X;
+            Assert.True(nx > x, $"step {i}: {pos} at {nx} not right of {x}");
+            x = nx;
+        }
+        Assert.Equal(150, x);
+        var rightEdge = pos;
+        for (int i = 0; i < 5; i++)
+        {
+            pos = ltrRtlEnd.Move(pos, CaretMove.Right);
+            Assert.Equal(rightEdge, pos);
+            Assert.Equal(150, ltrRtlEnd.GetCaretRect(pos).X);
+        }
+
+        // LTR 段落以 RTL 视觉开头："العربية abc" 的视觉左端是 'ة' 后缘而非逻辑起点
+        var ltrRtlStart = Lay("العربية abc");
+        pos = new TextPosition(11);
+        x = ltrRtlStart.GetCaretRect(pos).X;
+        for (int i = 0; i < 11; i++)
+        {
+            pos = ltrRtlStart.Move(pos, CaretMove.Left);
+            float nx = ltrRtlStart.GetCaretRect(pos).X;
+            Assert.True(nx < x, $"step {i}: {pos} at {nx} not left of {x}");
+            x = nx;
+        }
+        Assert.Equal(0, x);
+        var leftEdge = pos;
+        for (int i = 0; i < 5; i++)
+        {
+            pos = ltrRtlStart.Move(pos, CaretMove.Left);
+            Assert.Equal(leftEdge, pos);
+            Assert.Equal(0, ltrRtlStart.GetCaretRect(pos).X);
+        }
+
+        // RTL 段落中以 LTR 视觉开头或结尾：左右两端边界都不回跳
+        foreach (var text in new[] { "abc العربية", "العربية abc" })
+        {
+            var rtl = Lay(text, P(dir: ParagraphDirection.RightToLeft), 200);
+            var line = rtl.GetLine(0);
+            var p = rtl.HitTest(new Point(-10, 5));
+            Assert.Equal(line.Left, rtl.GetCaretRect(p).X);
+            for (int i = 0; i < 3; i++)
+            {
+                var next = rtl.Move(p, CaretMove.Left);
+                Assert.Equal(line.Left, rtl.GetCaretRect(next).X);
+                p = next;
+            }
+            p = rtl.HitTest(new Point(500, 5));
+            Assert.Equal(line.Left + line.Width, rtl.GetCaretRect(p).X);
+            for (int i = 0; i < 3; i++)
+            {
+                var next = rtl.Move(p, CaretMove.Right);
+                Assert.Equal(line.Left + line.Width, rtl.GetCaretRect(next).X);
+                p = next;
+            }
+        }
+
+        // LTR 段落以 RTL 结尾且后跟被移除的控制字符：视觉左端按 Left 不得跳到右端
+        var ctrl = Lay("العربية\u0001");
+        var ctrlLeft = ctrl.HitTest(new Point(-10, 5));
+        Assert.Equal(0, ctrl.GetCaretRect(ctrlLeft).X);
+        Assert.Equal(0, ctrl.GetCaretRect(ctrl.Move(ctrlLeft, CaretMove.Left)).X);
+    }
+
+    [Fact]
+    public void Visual_moves_enter_adjacent_mixed_bidi_lines_at_visual_edge()
+    {
+        var ltr = Lay("abc العربية 123\nالعربية abc", P(WhiteSpace.Pre));
+        var line0Right = ltr.HitTest(new Point(500, 5));
+        Assert.Equal(new Rect(150, 0, 0, 10), ltr.GetCaretRect(line0Right));
+        var enteredLine1 = ltr.Move(line0Right, CaretMove.Right);
+        Assert.Equal(new Rect(0, 10, 0, 10), ltr.GetCaretRect(enteredLine1));
+        var backToLine0 = ltr.Move(enteredLine1, CaretMove.Left);
+        Assert.Equal(new Rect(150, 0, 0, 10), ltr.GetCaretRect(backToLine0));
+
+        var rtl = Lay("العربية abc\nabc العربية", P(WhiteSpace.Pre, dir: ParagraphDirection.RightToLeft), 200);
+        var l0 = rtl.GetLine(0);
+        var l1 = rtl.GetLine(1);
+        var rtlLine0Left = rtl.HitTest(new Point(-10, 5));
+        Assert.Equal(new Rect(l0.Left, 0, 0, 10), rtl.GetCaretRect(rtlLine0Left));
+        var rtlEnteredLine1 = rtl.Move(rtlLine0Left, CaretMove.Left);
+        Assert.Equal(new Rect(l1.Left + l1.Width, 10, 0, 10), rtl.GetCaretRect(rtlEnteredLine1));
+        var rtlBackToLine0 = rtl.Move(rtlEnteredLine1, CaretMove.Right);
+        Assert.Equal(new Rect(l0.Left, 0, 0, 10), rtl.GetCaretRect(rtlBackToLine0));
+    }
 }

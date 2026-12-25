@@ -149,6 +149,50 @@ public class BidiCaretTests
     }
 
     [Fact]
+    public void Arrow_right_stops_at_visual_end_of_mixed_arabic_and_digits()
+    {
+        var f = Create("abc العربية 123");
+        f.Input().SetSelectionRange(0, 0);
+        for (int column = 1; column <= 15; column++)
+        {
+            f.Key(PhysicalKey.ArrowRight);
+            Assert.Equal((column, 0), Caret(f));
+        }
+        int endFocus = f.Input().SelectionFocus;
+        for (int i = 0; i < 6; i++)
+        {
+            f.Key(PhysicalKey.ArrowRight);
+            Assert.Equal((15, 0), Caret(f));
+            Assert.Equal(endFocus, f.Input().SelectionFocus);
+        }
+    }
+
+    [Fact]
+    public void Arrow_keys_cross_soft_wrap_into_and_out_of_rtl_line()
+    {
+        // 内容盒宽 5 个字符："aaaa العربية" 软换行为 "aaaa "（第 0 行）与 "العربية"（第 1 行）
+        var f = Create("aaaa العربية", multiline: true,
+            css: "textarea { width: 100px; min-width: 0; height: 80px; padding: 0; border: 0; box-sizing: content-box }");
+        f.Input().SetSelectionRange(0, 0);
+        f.Frame();
+        // 连续按右键走完两行，不跳过第 1 行并在末尾稳定停留
+        var visitedRow1Cols = new List<int>();
+        for (int i = 0; i < 20; i++)
+        {
+            f.Key(PhysicalKey.ArrowRight);
+            var c = Caret(f);
+            if (c.Row == 1) visitedRow1Cols.Add(c.Column);
+        }
+        Assert.Contains(0, visitedRow1Cols);
+        Assert.Equal((7, 1), Caret(f));
+
+        // 连续按左键从第 1 行最右端退回第 0 行最左端，不得被困在第 1 行死循环
+        for (int i = 0; i < 20; i++)
+            f.Key(PhysicalKey.ArrowLeft);
+        Assert.Equal((0, 0), Caret(f));
+    }
+
+    [Fact]
     public void Typing_after_a_click_keeps_the_caret_next_to_the_typed_text()
     {
         var f = Create(Mixed);

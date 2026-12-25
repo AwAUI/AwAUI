@@ -411,18 +411,46 @@ public sealed partial class TextLayout
             if (right)
             {
                 if (slot < list.Count) return Normalize(li, RightEdge(list[slot]));
-                // 越过行的右端：从左到右的段落进入下一行行首，从右到左的段落进入上一行行尾
-                if (!rtlPara) return li + 1 < _lines.Count ? new TextPosition(_lines[li + 1].StartOffset) : LineEndPosition(li);
-                return li > 0 ? LineEndPosition(li - 1) : new TextPosition(_lines[li].StartOffset);
+                // 越过行的右端：从左到右的段落进入下一行视觉左端，从右到左的段落进入上一行视觉左端；无相邻行时停在本行视觉右端
+                int target = rtlPara ? li - 1 : li + 1;
+                if ((uint)target >= (uint)_lines.Count) return VisualEdge(li, list, right: true);
+                CollectVisualUnits(target, list, UnitFilter.Navigable);
+                return VisualEdge(target, list, right: false);
             }
             if (slot > 0) return Normalize(li, LeftEdge(list[slot - 1]));
-            if (!rtlPara) return li > 0 ? LineEndPosition(li - 1) : new TextPosition(_lines[li].StartOffset);
-            return li + 1 < _lines.Count ? new TextPosition(_lines[li + 1].StartOffset) : LineEndPosition(li);
+            int prevTarget = rtlPara ? li + 1 : li - 1;
+            if ((uint)prevTarget >= (uint)_lines.Count) return VisualEdge(li, list, right: false);
+            CollectVisualUnits(prevTarget, list, UnitFilter.Navigable);
+            return VisualEdge(prevTarget, list, right: true);
         }
         finally
         {
             ReturnVisual(ref t_visual, list);
         }
+    }
+
+    /// <summary>行的视觉左端或右端插入点（复用已收集的 <see cref="UnitFilter.Navigable"/> 列表）。</summary>
+    TextPosition VisualEdge(int li, List<VisualUnit> list, bool right)
+    {
+        ref readonly var l = ref _lines[li];
+        bool rtlPara = (l.ParaLevel & 1) != 0;
+        if (list.Count == 0)
+            return right == !rtlPara ? LineEndPosition(li) : new TextPosition(l.StartOffset);
+        var vu = right ? list[list.Count - 1] : list[0];
+        if (right == !rtlPara && right == !vu.Rtl && HasOnlyRemovedAfter(vu.Unit, l))
+            return LineEndPosition(li);
+        return Normalize(li, right ? RightEdge(vu) : LeftEdge(vu));
+    }
+
+    /// <summary>行内 <paramref name="unit"/> 之后直到 <see cref="LineInfo.EndNoBreak"/> 是否没有可导航单元。</summary>
+    bool HasOnlyRemovedAfter(int unit, in LineInfo l)
+    {
+        for (int u = unit + 1; u < l.UnitEnd; u++)
+        {
+            if (_units[u].Start >= l.EndNoBreak) break;
+            if ((_units[u].Flags & UnitFlags.Removed) == 0) return false;
+        }
+        return true;
     }
 
     /// <summary>插入点在视觉单元序列中的槽位（0..Count，槽 k 位于第 k 个单元的左边缘）。</summary>
