@@ -120,10 +120,15 @@ public sealed partial class RenderPipeline
     }
 
     readonly ConditionalWeakTable<Element, TableBoxes> _tableBoxes = new();
+    bool _hasTableBoxes;
     readonly List<LayoutNode> _tableOut = new();
     readonly List<LayoutNode> _tableRun = new();
 
-    TableBoxes GetTableBoxes(Element e) => _tableBoxes.GetValue(e, static _ => new TableBoxes());
+    TableBoxes GetTableBoxes(Element e)
+    {
+        _hasTableBoxes = true;
+        return _tableBoxes.GetValue(e, static _ => new TableBoxes());
+    }
 
     static LayoutNode NewAnonymousNode() => new() { Owner = s_anonymousTableBox };
 

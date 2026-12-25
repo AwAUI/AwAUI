@@ -1513,7 +1513,7 @@ public class Element
     public ElementDirtyFlags DescendantDirtyFlags => _descendantDirty;
 
     // 宽容器只登记少量脏分支。无索引或索引溢出时仍按原来的脏标记遍历全部子节点。
-    internal IReadOnlyList<Element>? DirtyBranches =>
+    internal List<Element>? DirtyBranches =>
         _descendantDirty != ElementDirtyFlags.None && (_dirty & ElementDirtyFlags.Children) == 0
         && _rare?.DirtyBranches is { Count: > 0 } branches ? branches : null;
 

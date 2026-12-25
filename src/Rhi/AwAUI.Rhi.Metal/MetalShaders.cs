@@ -11,6 +11,8 @@ internal static partial class MetalShaders
 {
     public const string CircleVertex = "circle_vertex";
     public const string CircleFragment = "circle_fragment";
+    public const string CapsuleVertex = "capsule_vertex";
+    public const string CapsuleFragment = "capsule_fragment";
     public const string VertexFunction = "quad_vertex";
     public const string FragmentFunction = "quad_fragment";
     public const string FragmentFastFunction = "quad_fragment_fast";
@@ -195,6 +197,28 @@ static float halfPlaneCoverage(float2 n, float s)
     return s > 0.0 ? 1.0 - corner : corner;
 }
 
+static float segmentCoverage(float4 seg, float r, float capKind, float2 p)
+{
+    if (capKind < 0.5) return capsuleCoverage(seg, r, p);
+    float2 a = seg.xy;
+    float2 b = seg.zw;
+    float2 ab = b - a;
+    float len = length(ab);
+    if (len <= 1e-5) {
+        if (capKind < 1.5) return 0.0;
+        return rectCoverage(float4(a.x - r, a.y - r, a.x + r, a.y + r), p);
+    }
+    float2 dir = ab / len;
+    float2 n = float2(-dir.y, dir.x);
+    float2 rel = p - 0.5 * (a + b);
+    float hl = 0.5 * len + (capKind > 1.5 ? r : 0.0);
+    float du = abs(dot(rel, dir));
+    float dv = abs(dot(rel, n));
+    float covU = clamp(halfPlaneCoverage(dir, hl - du) + halfPlaneCoverage(dir, hl + du) - 1.0, 0.0, 1.0);
+    float covV = clamp(halfPlaneCoverage(n, r - dv) + halfPlaneCoverage(n, r + dv) - 1.0, 0.0, 1.0);
+    return covU * covV;
+}
+
 static float2 cornerRadius(float4 r, float4 rx, float4 ry, float2 p, thread bool& left, thread bool& top)
 {
     left = p.x < (r.x + r.z) * 0.5;
@@ -252,6 +276,48 @@ fragment float4 circle_fragment(CircleOut in [[stage_in]], constant QuadUniforms
 {
     float2 p = in.position.xy + u.target.xy;
     return in.color * roundRectCoverage(in.shape, float4(in.radius.x), float4(in.radius.y), p);
+}
+
+// One float4 (ax, ay, bx, by) per segment; base_instance points just past the 3-float4 batch header.
+struct CapsuleOut {
+    float4 position [[position]];
+    float4 seg [[flat]];
+    float4 color [[flat]];
+    float4 clip [[flat]];
+    float2 params [[flat]];
+};
+
+vertex CapsuleOut capsule_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], uint first [[base_instance]],
+                                 const device float4* stream [[buffer(0)]], constant QuadUniforms& u [[buffer(1)]])
+{
+    float4 clip = stream[first - 3];
+    float4 color = stream[first - 2];
+    float4 prm = stream[first - 1];
+    float4 seg = stream[iid];
+    float2 a = seg.xy;
+    float2 b2 = seg.zw;
+    float r = prm.x + 1.0;
+    float2 dir = b2 - a;
+    float len = length(dir);
+    float2 ux = len > 1e-5 ? dir / len : float2(1.0, 0.0);
+    float2 nx = float2(-ux.y, ux.x);
+    float2 endPt = (vid & 1u) ? (b2 + ux * r) : (a - ux * r);
+    float side = (vid & 2u) ? 1.0 : -1.0;
+    float2 p = endPt + nx * (side * r);
+    CapsuleOut o;
+    o.position = float4((p.x - u.target.x) * u.target.z - 1.0, 1.0 - (p.y - u.target.y) * u.target.w, 0.0, 1.0);
+    o.seg = seg;
+    o.color = color;
+    o.clip = clip;
+    o.params = prm.xy;
+    return o;
+}
+
+fragment float4 capsule_fragment(CapsuleOut in [[stage_in]], constant QuadUniforms& u [[buffer(1)]])
+{
+    float2 p = in.position.xy + u.target.xy;
+    if (p.x < in.clip.x || p.x > in.clip.z || p.y < in.clip.y || p.y > in.clip.w) return float4(0.0);
+    return in.color * segmentCoverage(in.seg, in.params.x, in.params.y, p);
 }
 
 static float applyAliasing(float cov, uint paintBits)
@@ -962,7 +1028,7 @@ fragment float4 quad_fragment_fast(VOut in [[stage_in]],
         return in.color * roundRectCoverage(in.data0, rx, ry, p);
     }
     if (in.fastKind == 2u) return in.color * rectCoverage(in.data0, p);
-    if (in.fastKind == 5u) return in.color * capsuleCoverage(in.data0, in.data1.x, p);
+    if (in.fastKind == 5u) return in.color * segmentCoverage(in.data0, in.data1.x, in.data1.z, p);
     if (in.fastKind == 6u) {
         bool inX = p.x >= in.data2.x && p.x <= in.data2.z;
         bool inY = p.y >= in.data2.y && p.y <= in.data2.w;
@@ -1001,7 +1067,7 @@ fragment float4 quad_fragment_fast(VOut in [[stage_in]],
             cov = coverageTex.read(uint2(tc)).r;
         } else if (shape == 8u) {
             if (p.x < q.bounds.x || p.x > q.bounds.z || p.y < q.bounds.y || p.y > q.bounds.w) cov = 0.0;
-            else cov = applyAliasing(capsuleCoverage(q.shape, q.extra.x, p), paintBits);
+            else cov = applyAliasing(segmentCoverage(q.shape, q.extra.x, q.extra.z, p), paintBits);
         } else {
             // 清晰内阴影（sigma < 0.3，例如 Apple Glass 1px 高光边）：无需 blurredRoundRect 解析积分
             float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);
@@ -1042,7 +1108,7 @@ fragment float4 quad_fragment(VOut in [[stage_in]],
         return in.color * roundRectCoverage(in.data0, rx, ry, p);
     }
     if (in.fastKind == 2u) return in.color * rectCoverage(in.data0, p);
-    if (in.fastKind == 5u) return in.color * capsuleCoverage(in.data0, in.data1.x, p);
+    if (in.fastKind == 5u) return in.color * segmentCoverage(in.data0, in.data1.x, in.data1.z, p);
     if (in.fastKind == 6u) {
         bool inX = p.x >= in.data2.x && p.x <= in.data2.z;
         bool inY = p.y >= in.data2.y && p.y <= in.data2.w;
@@ -1096,7 +1162,7 @@ fragment float4 quad_fragment(VOut in [[stage_in]],
             }
             case 8u: {
                 if (p.x < q.bounds.x || p.x > q.bounds.z || p.y < q.bounds.y || p.y > q.bounds.w) cov = 0.0;
-                else cov = applyAliasing(capsuleCoverage(q.shape, q.extra.x, p), paintBits);
+                else cov = applyAliasing(segmentCoverage(q.shape, q.extra.x, q.extra.z, p), paintBits);
                 break;
             }
             default: {
@@ -1276,7 +1342,7 @@ fragment float4 quad_fragment_fbfetch(VOut in [[stage_in]],
             }
             case 8u: {
                 if (p.x < q.bounds.x || p.x > q.bounds.z || p.y < q.bounds.y || p.y > q.bounds.w) cov = 0.0;
-                else cov = applyAliasing(capsuleCoverage(q.shape, q.extra.x, p), paintBits);
+                else cov = applyAliasing(segmentCoverage(q.shape, q.extra.x, q.extra.z, p), paintBits);
                 break;
             }
             default: {

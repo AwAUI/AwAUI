@@ -204,7 +204,8 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>元素在盒树中的子节点：行内格式化上下文的根取 <see cref="RenderBox.Flow"/>，其余为元素子节点。</summary>
-    internal static IReadOnlyList<Element> BoxChildrenOf(Element e) => e.Render?.Flow is { OwnBoxes: { } boxes } ? boxes : e.Children;
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal static List<Element> BoxChildrenOf(Element e) => e.Render?.Flow is { OwnBoxes: { } boxes } ? boxes : e._children;
 
     /// <summary>
     /// 计算后的 display 是否建立（或参与）行内格式化上下文的块容器：子节点中的行内内容组成匿名段落。flex / grid 容器（子元素已块级化，

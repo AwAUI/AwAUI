@@ -44,6 +44,8 @@ internal sealed unsafe partial class Rasterizer
     // 每行被写入过的单元块（SparseBlock 个单元一位）：输出时据此区分有边经过的块与恒定的块，不必读取单元内容
     ulong[] _blocks = Array.Empty<ulong>();
     int _blockWords;
+    // _acc 与 _blocks 在常规流程下保持“用完即稀疏清零”的零态不变式；仅当接收者抛异常中途退出时标记为脏，下次进入时做一次全清。
+    bool _buffersDirty;
 
     // 多条带大路径的按条带分桶边缓存（按需增长并跨帧复用，将 O(E×B) 降为 O(E + B + Σ边跨条带数) 且保持严格轮廓序逐位一致）
     struct BandEdge
@@ -102,6 +104,12 @@ internal sealed unsafe partial class Rasterizer
         EnsureBuffers(_stride * BandHeight, _width);
         _blockWords = (_stride + SparseBlock * 64 - 1) / (SparseBlock * 64);
         if (_blocks.Length < _blockWords * BandHeight) _blocks = new ulong[_blockWords * BandHeight];
+        if (_buffersDirty)
+        {
+            Array.Clear(_acc);
+            Array.Clear(_blocks);
+            _buffersDirty = false;
+        }
 
         bool nonZero = rule == FillRule.NonZero;
         // 跨 ≥ 6 个条带（≥ 192 设备像素）且点数 ≥ 32 时按条带分桶（O(E + B) 两遍计数排序），
@@ -216,9 +224,8 @@ internal sealed unsafe partial class Rasterizer
                     int bandBottom = Math.Min(bandTop + BandHeight, win.Bottom);
                     int rows = bandBottom - bandTop;
                     _bandTop = bandTop;
-                    new Span<float>(accPtr, _stride * rows).Clear();
                     for (int i = 0; i < rows; i++) { rowMinPtr[i] = int.MaxValue; rowMaxPtr[i] = int.MinValue; }
-                    new Span<ulong>(blocksPtr, _blockWords * rows).Clear();
+                    _buffersDirty = true;
 
                     for (int k = eStart; k < eEnd; k++)
                     {
@@ -237,6 +244,8 @@ internal sealed unsafe partial class Rasterizer
                         if (to <= outFrom || from >= to) continue;
                         EmitRow(y, i, i * _stride, from, to, outFrom, win.X, nonZero, antiAlias, sink, accPtr, rowPtr, blocksPtr, column - win.X, carry);
                     }
+                    ClearTouchedSparse(rows, accPtr, blocksPtr, rowMinPtr, rowMaxPtr);
+                    _buffersDirty = false;
                 }
             }
             return;
@@ -251,9 +260,8 @@ internal sealed unsafe partial class Rasterizer
                 int bandBottom = Math.Min(bandTop + BandHeight, win.Bottom);
                 int rows = bandBottom - bandTop;
                 _bandTop = bandTop;
-                new Span<float>(accPtr, _stride * rows).Clear();
                 for (int i = 0; i < rows; i++) { rowMinPtr[i] = int.MaxValue; rowMaxPtr[i] = int.MinValue; }
-                new Span<ulong>(blocksPtr, _blockWords * rows).Clear();
+                _buffersDirty = true;
 
                 if (index is not null)
                     AddIndexedEdges(index, poly.Points, win.X, bandTop, bandBottom, accPtr, rowMinPtr, rowMaxPtr, blocksPtr);
@@ -288,6 +296,8 @@ internal sealed unsafe partial class Rasterizer
                     if (to <= outFrom || from >= to) continue;
                     EmitRow(y, i, i * _stride, from, to, outFrom, win.X, nonZero, antiAlias, sink, accPtr, rowPtr, blocksPtr, column - win.X, carry);
                 }
+                ClearTouchedSparse(rows, accPtr, blocksPtr, rowMinPtr, rowMaxPtr);
+                _buffersDirty = false;
             }
         }
     }
@@ -318,6 +328,12 @@ internal sealed unsafe partial class Rasterizer
         _width = win.Width;
         _stride = _width + 2;
         EnsureBuffers(_stride * BandHeight, _width);
+        if (_buffersDirty)
+        {
+            Array.Clear(_acc);
+            if (_blocks.Length > 0) Array.Clear(_blocks);
+            _buffersDirty = false;
+        }
         bool nonZero = rule == FillRule.NonZero;
         int maskWidth = maskRect.Width;
 
@@ -329,8 +345,8 @@ internal sealed unsafe partial class Rasterizer
                 int bandBottom = Math.Min(bandTop + BandHeight, win.Bottom);
                 int rows = bandBottom - bandTop;
                 _bandTop = bandTop;
-                new Span<float>(accPtr, _stride * rows).Clear();
                 for (int i = 0; i < rows; i++) { rowMinPtr[i] = int.MaxValue; rowMaxPtr[i] = int.MinValue; }
+                _buffersDirty = true;
 
                 for (int c = 0; c < poly.ContourCount; c++)
                 {
@@ -365,7 +381,30 @@ internal sealed unsafe partial class Rasterizer
                     int start = Math.Max(from, outFrom);
                     row.Slice(start - from).CopyTo(mask.AsSpan(offset + (y - maskRect.Y) * maskWidth + (win.X + start - maskRect.X), to - start));
                 }
+                for (int i = 0; i < rows; i++)
+                {
+                    int rMin = rowMinPtr[i], rMax = rowMaxPtr[i];
+                    if (rMin > rMax) continue;
+                    new Span<float>(accPtr + i * _stride + rMin, rMax - rMin + 1).Clear();
+                }
+                _buffersDirty = false;
             }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    void ClearTouchedSparse(int rows, float* accPtr, ulong* blocksPtr, int* rowMinPtr, int* rowMaxPtr)
+    {
+        int stride = _stride;
+        int blockWords = _blockWords;
+        for (int i = 0; i < rows; i++)
+        {
+            int rMin = rowMinPtr[i], rMax = rowMaxPtr[i];
+            if (rMin > rMax) continue;
+            new Span<float>(accPtr + i * stride + rMin, rMax - rMin + 1).Clear();
+            int w0 = rMin >> 10, w1 = rMax >> 10;
+            ulong* rowBlocks = blocksPtr + i * blockWords;
+            for (int w = w0; w <= w1; w++) rowBlocks[w] = 0;
         }
     }
 

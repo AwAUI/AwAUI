@@ -70,8 +70,8 @@ internal sealed partial class FrameRecorder
 
     bool DescribeDraw(DrawFrameOp draw, PixelRect? region)
     {
-        // 圆批次与透视四边形使用单独的实例布局
-        if (draw.Pipeline is GpuPipelineKind.PerspectiveQuad or GpuPipelineKind.CircleRun) return false;
+        // 圆批次、胶囊批次与透视四边形使用单独的实例布局
+        if (draw.Pipeline is GpuPipelineKind.PerspectiveQuad or GpuPipelineKind.CircleRun or GpuPipelineKind.CapsuleRun) return false;
         var s = _signature;
         bool header = false;
         int index = draw.First;
@@ -92,6 +92,8 @@ internal sealed partial class FrameRecorder
             // 就地写入的实例（ReserveUninit）不清零着色器不读的字段，其中是上一帧的残留
             if (q.Kinds.Shape == QuadShape.Rect && q.Kinds.Paint == QuadPaint.Solid)
                 q.RadiiX = q.RadiiY = q.Paint0 = q.Paint1 = q.Texture = q.Extra = default;
+            else if (q.Kinds.Shape == QuadShape.Capsule && (q.Kinds.Paint & 0xFu) == QuadPaint.Solid)
+                q.RadiiX = q.RadiiY = q.Paint0 = q.Paint1 = q.Texture = default;
             else if (q.Kinds.Shape == QuadShape.Mask && q.Texture.Z == 0)
                 q.Shape = q.RadiiX = q.RadiiY = default;
             if (!s.Write(q)) return false;

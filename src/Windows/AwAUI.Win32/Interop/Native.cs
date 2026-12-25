@@ -105,6 +105,7 @@ internal static unsafe class User32
     [DllImport(Lib, ExactSpelling = true)] public static extern int EndPaint(IntPtr hwnd, PAINTSTRUCT* ps);
     [DllImport(Lib, ExactSpelling = true)] public static extern int UpdateWindow(IntPtr hwnd);
     [DllImport(Lib, ExactSpelling = true)] public static extern int InvalidateRect(IntPtr hwnd, RECT* rect, int erase);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int GetUpdateRect(IntPtr hwnd, RECT* rect, int erase);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr GetDC(IntPtr hwnd);
     [DllImport(Lib, ExactSpelling = true)] public static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
     [DllImport(Lib, ExactSpelling = true)] public static extern int FillRect(IntPtr hdc, RECT* rect, IntPtr brush);

@@ -371,7 +371,7 @@ internal sealed class FrameEncoder : IDisposable
                     int wantBuffer = draw.Pipeline switch
                     {
                         GpuPipelineKind.PerspectiveQuad => 2,
-                        GpuPipelineKind.CircleRun => 3,
+                        GpuPipelineKind.CircleRun or GpuPipelineKind.CapsuleRun => 3,
                         _ => 1,
                     };
                     if (st.BoundInstanceKind != wantBuffer)

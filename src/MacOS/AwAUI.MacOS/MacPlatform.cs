@@ -247,7 +247,7 @@ public sealed class MacPlatform : PlatformBackend
     {
         Callbacks.OnEvent = (self, sel, arg) => s_instance?.HandleEvent(self, sel, arg);
         Callbacks.OnEvent2 = (self, sel, a, b) => s_instance?.HandleAppDelegate(self, sel, b);
-        Callbacks.OnDrawRect = (self, rect) => s_instance?.Find(self)?.DrawRect();
+        Callbacks.OnDrawRect = (self, rect) => s_instance?.Find(self)?.DrawRect(rect);
         // acceptsFirstResponder / acceptsFirstMouse 为 YES；NSTextInputClient 的 hasMarkedText 按窗口状态；
         // canBecomeKeyWindow / canBecomeMainWindow 遵循 WindowOptions.CanActivate。
         Callbacks.OnQueryBool = (self, sel) =>

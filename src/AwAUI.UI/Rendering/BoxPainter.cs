@@ -354,11 +354,32 @@ internal static partial class BoxPainter
         static Size Shrink(Size s, float d) => s.Width > 0 ? new Size(s.Width - d, s.Height - d) : default;
         var mid = new RoundRect(r.Inflate(-hw), Shrink(outer.TopLeft, hw), Shrink(outer.TopRight, hw),
             Shrink(outer.BottomRight, hw), Shrink(outer.BottomLeft, hw));
-        dc.StrokeRoundRect(mid, color, new Stroke(width, StrokeCap.Butt, StrokeJoin.Miter, 4));
+        dc.StrokeRoundRect(mid, color, CachedSolidStroke(width));
         return true;
 
         static bool IsStrokeableCorner(Size s, float halfWidth) =>
             s.Width == s.Height && (s.Width == 0 || s.Width > halfWidth);
+    }
+
+    // 常用圆角实线边框的不可变 Stroke 缓存（0.5px 步进，覆盖 0.5..8px）：
+    // 消除每个圆角卡片/按钮/输入框录制时的 new Stroke 分配，并恢复 DrawingContext._resources 的引用去重。
+    static readonly Stroke[] s_solidStrokes = BuildSolidStrokes();
+
+    static Stroke[] BuildSolidStrokes()
+    {
+        var arr = new Stroke[16];
+        for (int i = 0; i < arr.Length; i++)
+            arr[i] = new Stroke((i + 1) * 0.5f, StrokeCap.Butt, StrokeJoin.Miter, 4);
+        return arr;
+    }
+
+    static Stroke CachedSolidStroke(float width)
+    {
+        float halfSteps = width * 2f;
+        int idx = (int)halfSteps - 1;
+        if ((uint)idx < (uint)s_solidStrokes.Length && (idx + 1) * 0.5f == width)
+            return s_solidStrokes[idx];
+        return new Stroke(width, StrokeCap.Butt, StrokeJoin.Miter, 4);
     }
 
     static void PaintSide(DrawingContext dc, VectorPath? ring, Color color, float width, Point a, Point b, Point c, Point d)
@@ -555,7 +576,7 @@ internal static partial class BoxPainter
                 float radius = g.Repeating ? lastPos - firstPos : Math.Max(rx, lastPos);
                 if (!(radius > 1e-4f)) return new SolidColorBrush(buf[count - 1].Color);
                 float origin = g.Repeating ? firstPos : 0;
-                var stops = new GradientStop[count];
+                Span<GradientStop> stops = count <= StackGradientStopLimit ? stackalloc GradientStop[count] : new GradientStop[count];
                 for (int i = 0; i < count; i++) stops[i] = new GradientStop(Math.Max(0, (buf[i].Pos - origin) / radius), buf[i].Color);
                 var transform = Matrix3x2.CreateScale(1, ry / rx) * Matrix3x2.CreateTranslation(cx, cy);
                 return new RadialGradientBrush(new Point(0, 0), radius, stops, g.Repeating ? SpreadMode.Repeat : SpreadMode.Pad, transform);

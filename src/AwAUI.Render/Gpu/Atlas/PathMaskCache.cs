@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AwAUI.Graphics;
 using AwAUI.Render.Raster;
 
@@ -20,6 +22,8 @@ internal sealed class PathMaskCache
     public const int MaxCachedPoints = 4096;
 
     readonly Dictionary<PathMaskKey, Entry> _map = new();
+    readonly List<long> _trimUsed = new();
+    readonly List<PathMaskKey> _trimRemove = new();
 
     public PathMaskCache(int maxEntries = DefaultMaxEntries) => MaxEntries = Math.Max(16, maxEntries);
 
@@ -30,7 +34,8 @@ internal sealed class PathMaskCache
 
     public bool TryGet(in PathMaskKey key, long frame, out AtlasSlot slot)
     {
-        if (_map.TryGetValue(key, out var e))
+        ref var e = ref CollectionsMarshal.GetValueRefOrNullRef(_map, key);
+        if (!Unsafe.IsNullRef(ref e))
         {
             if (e.Slot.IsValid)
             {
@@ -97,32 +102,37 @@ internal sealed class PathMaskCache
     public void PruneInvalid()
     {
         if (_map.Count == 0) return;
-        List<PathMaskKey>? remove = null;
+        _trimRemove.Clear();
         foreach (var kv in _map)
-            if (!kv.Value.Slot.IsValid) (remove ??= new()).Add(kv.Key);
-        if (remove is null) return;
-        foreach (var k in remove) _map.Remove(k);
+            if (!kv.Value.Slot.IsValid) _trimRemove.Add(kv.Key);
+        if (_trimRemove.Count == 0) return;
+        for (int i = 0; i < _trimRemove.Count; i++) _map.Remove(_trimRemove[i]);
+        _trimRemove.Clear();
     }
 
     void Trim(long frame)
     {
-        var used = new List<long>(_map.Count);
-        foreach (var e in _map.Values) used.Add(e.LastUsed);
-        used.Sort();
-        long cutoff = used[used.Count / 2];
-        var remove = new List<PathMaskKey>();
+        _trimUsed.Clear();
+        _trimRemove.Clear();
+        foreach (var e in _map.Values) _trimUsed.Add(e.LastUsed);
+        _trimUsed.Sort();
+        long cutoff = _trimUsed[_trimUsed.Count / 2];
         foreach (var kv in _map)
-            if (!kv.Value.Slot.IsValid || kv.Value.LastUsed <= cutoff && kv.Value.LastUsed < frame) remove.Add(kv.Key);
-        foreach (var k in remove) _map.Remove(k);
+            if (!kv.Value.Slot.IsValid || (kv.Value.LastUsed <= cutoff && kv.Value.LastUsed < frame)) _trimRemove.Add(kv.Key);
+        for (int i = 0; i < _trimRemove.Count; i++) _map.Remove(_trimRemove[i]);
+        _trimRemove.Clear();
+        _trimUsed.Clear();
     }
 
     public void Clear()
     {
         _map.Clear();
         _candidates.Clear();
+        _trimUsed.Clear();
+        _trimRemove.Clear();
     }
 
-    sealed class Entry
+    struct Entry
     {
         public AtlasSlot Slot;
         public long LastUsed;

@@ -402,8 +402,8 @@ internal sealed unsafe class ImageShader : Shader
         _level = null;
     }
 
-    /// <summary>可以用 <see cref="ShadeOver"/> 直接合成到目标行。</summary>
-    public bool CanShadeOver => _rows;
+    /// <summary>可以用 <see cref="ShadeOver"/> 直接合成到目标行（轴对齐按行缓存或任意仿射旋转直通）。</summary>
+    public bool CanShadeOver => _rows || (!_nearest && Vector128.IsHardwareAccelerated && Kernels.Active != SimdTier.Scalar);
 
     void PrepareColumns(PixelRect area)
     {
@@ -482,13 +482,174 @@ internal sealed unsafe class ImageShader : Shader
                 int sy = Math.Clamp(y + _shiftY, _y0, _y1);
                 CopyOver((uint*)(basePtr + (long)sy * rowBytes) + (x + _shiftX), (uint*)d, n, ToFloat * _opacity, swap);
             }
-            else
+            else if (_rows)
             {
                 float tv = PrepareRows(basePtr, rowBytes, y);
                 fixed (Vector4* pa = _rowA, pb = _rowB) Combine(pa + (x - _left), pb + (x - _left), tv, ToFloat * _opacity, (uint*)d, n, swap);
             }
+            else
+            {
+                ShadeOverGeneral(basePtr, rowBytes, x, y, (uint*)d, n, ToFloat * _opacity, swap);
+            }
         }
         GC.KeepAlive(_bitmap);
+    }
+
+    /// <summary>
+    /// 任意仿射变换（旋转/错切）双线性采样的直接 SrcOver 合成：省去中间 <see cref="Vector4"/> 缓冲与 <see cref="Blender.BlendRow"/>，
+    /// 并将扫描行切分为 [左钳制 | 内部无边界分支 | 右钳制]，内部 4 像素成组打包/混合，与 <see cref="ShadeGeneral"/> 逐字节一致。
+    /// </summary>
+    void ShadeOverGeneral(byte* basePtr, int rowBytes, int x, int y, uint* d, int n, float scale, bool swap)
+    {
+        float py = y + 0.5f;
+        float m11 = _map.M11, m12 = _map.M12;
+        // 保持与 ShadeGeneral 相同的浮点运算顺序：先 px * m11 + bu 再减 0.5f，保证与标量档逐位一致
+        float bu = py * _map.M21 + _map.M31;
+        float bv = py * _map.M22 + _map.M32;
+        var vScale = Vector128.Create(scale);
+        var order = SwapRedBlue;
+        int x0 = _x0, x1 = _x1, y0 = _y0, y1 = _y1;
+
+        // 求解安全内部区间 [inStart, inEnd)：区间内 floor(fu) ∈ [x0, x1 - 1] 且 floor(fv) ∈ [y0, y1 - 1]，
+        // 保证 xa、xa + 1 ∈ [x0, x1] 且 ya、ya + 1 ∈ [y0, y1] 严格在源图内，零 ClampIndex 分支。
+        int inStart = 0, inEnd = n;
+        if (x1 <= x0 || y1 <= y0 || !float.IsFinite(m11) || !float.IsFinite(m12) || !float.IsFinite(bu) || !float.IsFinite(bv))
+        {
+            inStart = n;
+        }
+        else
+        {
+            double baseX = x + 0.5;
+            double uAt0 = baseX * m11 + bu - 0.5;
+            double vAt0 = baseX * m12 + bv - 0.5;
+            if (!double.IsFinite(uAt0) || !double.IsFinite(vAt0))
+            {
+                inStart = n;
+            }
+            else
+            {
+                NarrowRange(uAt0, m11, x0, x1, ref inStart, ref inEnd);
+                NarrowRange(vAt0, m12, y0, y1, ref inStart, ref inEnd);
+                // 用 SampleBilinearInterior 完全相同的 float32 表达式校验端点（单调性保证区间内部严格不越界）
+                while (inStart < inEnd && !IsSafeInteriorPixel(x + inStart + 0.5f, m11, m12, bu, bv, x0, x1, y0, y1))
+                    inStart++;
+                while (inStart < inEnd && !IsSafeInteriorPixel(x + inEnd - 0.5f, m11, m12, bu, bv, x0, x1, y0, y1))
+                    inEnd--;
+                if (inStart >= inEnd) inStart = inEnd = 0;
+            }
+        }
+
+        int i = 0;
+        for (; i < inStart; i++)
+            OverPixel(SampleBilinearGeneral(basePtr, rowBytes, x + i + 0.5f, m11, m12, bu, bv, x0, x1, y0, y1) * vScale, d + i, swap);
+
+        // 安全内部区间：4 像素成组无分支双线性采样 + 直接打包/OverQuad
+        for (; i <= inEnd - 4; i += 4)
+        {
+            var q0 = SampleBilinearInterior(basePtr, rowBytes, x + i + 0.5f, m11, m12, bu, bv) * vScale;
+            var q1 = SampleBilinearInterior(basePtr, rowBytes, x + i + 1.5f, m11, m12, bu, bv) * vScale;
+            var q2 = SampleBilinearInterior(basePtr, rowBytes, x + i + 2.5f, m11, m12, bu, bv) * vScale;
+            var q3 = SampleBilinearInterior(basePtr, rowBytes, x + i + 3.5f, m11, m12, bu, bv) * vScale;
+            if (Vector128.Min(Vector128.Min(q0, q1), Vector128.Min(q2, q3)).GetElement(3) >= 1f)
+            {
+                var packed = Vector128.Narrow(Vector128.Narrow(ToByte(q0), ToByte(q1)), Vector128.Narrow(ToByte(q2), ToByte(q3)));
+                (swap ? Vector128.Shuffle(packed, order) : packed).Store((byte*)(d + i));
+                continue;
+            }
+            OverQuad(q0, q1, q2, q3, d + i, swap);
+        }
+        for (; i < inEnd; i++)
+            OverPixel(SampleBilinearInterior(basePtr, rowBytes, x + i + 0.5f, m11, m12, bu, bv) * vScale, d + i, swap);
+
+        for (; i < n; i++)
+            OverPixel(SampleBilinearGeneral(basePtr, rowBytes, x + i + 0.5f, m11, m12, bu, bv, x0, x1, y0, y1) * vScale, d + i, swap);
+    }
+
+    static void NarrowRange(double val0, double step, double lo, double hi, ref int start, ref int end)
+    {
+        if (start >= end) return;
+        if (step == 0.0)
+        {
+            if (!(val0 >= lo && val0 < hi)) start = end;
+            return;
+        }
+        double a = (lo - val0) / step;
+        double b = (hi - val0) / step;
+        if (step < 0.0) (a, b) = (b, a);
+        if (!double.IsFinite(a) || !double.IsFinite(b) || b < start || a >= end)
+        {
+            start = end;
+            return;
+        }
+        if (a > start)
+        {
+            double ca = Math.Ceiling(a);
+            start = ca >= end ? end : (int)ca;
+        }
+        if (b < end)
+        {
+            double fb = Math.Floor(b) + 1.0;
+            end = fb <= start ? start : (fb < end ? (int)fb : end);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static bool IsSafeInteriorPixel(float px, float m11, float m12, float bu, float bv, int x0, int x1, int y0, int y1)
+    {
+        float fu = (px * m11 + bu) - 0.5f;
+        float fv = (px * m12 + bv) - 0.5f;
+        if (!float.IsFinite(fu) || !float.IsFinite(fv)) return false;
+        float iu = MathF.Floor(fu), iv = MathF.Floor(fv);
+        float tu = fu - iu, tv = fv - iv;
+        return iu >= x0 && iu < x1 && iv >= y0 && iv < y1 && tu >= 0f && tu <= 1f && tv >= 0f && tv <= 1f;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector128<float> SampleBilinearInterior(byte* basePtr, int rowBytes, float px, float m11, float m12, float bu, float bv)
+    {
+        float fu = (px * m11 + bu) - 0.5f, fv = (px * m12 + bv) - 0.5f;
+        float iu = MathF.Floor(fu), iv = MathF.Floor(fv);
+        int xa = (int)iu, ya = (int)iv;
+        var t = Vector128.Create(fu - iu);
+        byte* p0 = basePtr + (long)ya * rowBytes + xa * 4;
+        var r0 = LoadPair(p0);
+        var r1 = LoadPair(p0 + rowBytes);
+        var a = Vector128.ConvertToSingle(Vector128.WidenLower(r0).AsInt32());
+        a += (Vector128.ConvertToSingle(Vector128.WidenUpper(r0).AsInt32()) - a) * t;
+        var b = Vector128.ConvertToSingle(Vector128.WidenLower(r1).AsInt32());
+        b += (Vector128.ConvertToSingle(Vector128.WidenUpper(r1).AsInt32()) - b) * t;
+        return a + (b - a) * Vector128.Create(fv - iv);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector128<float> SampleBilinearGeneral(byte* basePtr, int rowBytes, float px, float m11, float m12, float bu, float bv,
+        int x0, int x1, int y0, int y1)
+    {
+        float fu = (px * m11 + bu) - 0.5f, fv = (px * m12 + bv) - 0.5f;
+        float iu = MathF.Floor(fu), iv = MathF.Floor(fv);
+        float tu = fu - iu, tv = fv - iv;
+        if (!(tu >= 0 && tu <= 1)) tu = 0;
+        if (!(tv >= 0 && tv <= 1)) tv = 0;
+        int xa = ClampIndex(iu, x0, x1), xb = ClampIndex(iu + 1, x0, x1);
+        int ya = ClampIndex(iv, y0, y1), yb = ClampIndex(iv + 1, y0, y1);
+        if (xb == xa + 1)
+        {
+            var r0 = LoadPair(basePtr + (long)ya * rowBytes + xa * 4);
+            var r1 = LoadPair(basePtr + (long)yb * rowBytes + xa * 4);
+            var t = Vector128.Create(tu);
+            var a = Vector128.ConvertToSingle(Vector128.WidenLower(r0).AsInt32());
+            a += (Vector128.ConvertToSingle(Vector128.WidenUpper(r0).AsInt32()) - a) * t;
+            var b = Vector128.ConvertToSingle(Vector128.WidenLower(r1).AsInt32());
+            b += (Vector128.ConvertToSingle(Vector128.WidenUpper(r1).AsInt32()) - b) * t;
+            return a + (b - a) * Vector128.Create(tv);
+        }
+        var c00 = Load(basePtr + (long)ya * rowBytes + xa * 4);
+        var c10 = Load(basePtr + (long)ya * rowBytes + xb * 4);
+        var c01 = Load(basePtr + (long)yb * rowBytes + xa * 4);
+        var c11 = Load(basePtr + (long)yb * rowBytes + xb * 4);
+        var top = c00 + (c10 - c00) * Vector128.Create(tu);
+        var bottom = c01 + (c11 - c01) * Vector128.Create(tu);
+        return top + (bottom - top) * Vector128.Create(tv);
     }
 
     /// <summary>取设备行 y 的上下两个源行（水平插值后）到 _rowA / _rowB，返回垂直小数部分；为 0 时只准备 _rowA。</summary>

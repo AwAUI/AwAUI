@@ -25,8 +25,11 @@ public sealed unsafe class D3D11Device : GpuDevice
 
     const int UploadChunkSize = 512 << 10;
 
-    /// <summary>复用池中空闲上传块的总字节数上限；超出时释放最大的空闲块。</summary>
-    internal const long MaxFreeUploadBytes = 4L << 20;
+    /// <summary>复用池中空闲上传块的总字节数上限；超过稳态水位且长期空闲的大块会自动释放。</summary>
+    internal const long MaxFreeUploadBytes = 12L << 20;
+    const long IdleFreeUploadBytes = 4L << 20;
+    const long UploadChunkIdleFrames = 60;
+    long _uploadSeq;
 
     static readonly ExternalGpuHandleKind[] s_interopHandleKinds =
         { ExternalGpuHandleKind.DxgiNtHandle, ExternalGpuHandleKind.DxgiGlobalHandle };
@@ -809,11 +812,13 @@ public sealed unsafe class D3D11Device : GpuDevice
 
     internal UploadChunk RentChunk(int minSize)
     {
+        long seq = ++_uploadSeq;
         int best = -1;
+        int maxReuse = minSize <= UploadChunkSize ? UploadChunkSize * 2 : int.MaxValue;
         for (int i = 0; i < _freeChunks.Count; i++)
         {
             int size = _freeChunks[i].Size;
-            if (size >= minSize && (best < 0 || size < _freeChunks[best].Size)) best = i;
+            if (size >= minSize && size <= maxReuse && (best < 0 || size < _freeChunks[best].Size)) best = i;
         }
         if (best >= 0)
         {
@@ -821,6 +826,7 @@ public sealed unsafe class D3D11Device : GpuDevice
             _freeChunks[best] = _freeChunks[_freeChunks.Count - 1];
             _freeChunks.RemoveAt(_freeChunks.Count - 1);
             _freeChunkBytes -= chunk.Size;
+            chunk.LastUsedSeq = seq;
             return chunk;
         }
 
@@ -854,7 +860,7 @@ public sealed unsafe class D3D11Device : GpuDevice
 
         UploadChunkCount++;
         UploadChunkBytes += alloc;
-        return new UploadChunk(buffer, srv, alloc);
+        return new UploadChunk(buffer, srv, alloc) { LastUsedSeq = seq };
     }
 
     internal void ReturnChunkIfUnused(UploadChunk chunk) => ReturnChunk(chunk);
@@ -862,6 +868,7 @@ public sealed unsafe class D3D11Device : GpuDevice
     void ReturnChunk(UploadChunk chunk)
     {
         chunk.Used = 0;
+        chunk.LastUsedSeq = _uploadSeq;
         _freeChunks.Add(chunk);
         _freeChunkBytes += chunk.Size;
         while (_freeChunkBytes > MaxFreeUploadBytes && _freeChunks.Count > 0)
@@ -874,6 +881,21 @@ public sealed unsafe class D3D11Device : GpuDevice
             _freeChunks.RemoveAt(_freeChunks.Count - 1);
             _freeChunkBytes -= c.Size;
             ReleaseChunk(c);
+        }
+        if (_freeChunkBytes > IdleFreeUploadBytes)
+        {
+            long cutoff = _uploadSeq - UploadChunkIdleFrames;
+            for (int i = _freeChunks.Count - 1; i >= 0 && _freeChunkBytes > IdleFreeUploadBytes; i--)
+            {
+                if (_freeChunks[i].LastUsedSeq < cutoff)
+                {
+                    var c = _freeChunks[i];
+                    _freeChunks[i] = _freeChunks[_freeChunks.Count - 1];
+                    _freeChunks.RemoveAt(_freeChunks.Count - 1);
+                    _freeChunkBytes -= c.Size;
+                    ReleaseChunk(c);
+                }
+            }
         }
     }
 
@@ -1110,6 +1132,7 @@ internal sealed class UploadChunk
     public int Size { get; }
     public D3D11Buffer Wrapper { get; }
     public int Used;
+    public long LastUsedSeq;
 }
 
 /// <summary>上传块对应的 <see cref="GpuBuffer"/>；块由设备的复用池持有并在设备释放时释放。</summary>

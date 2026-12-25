@@ -28,6 +28,11 @@ public sealed partial class DrawingContext : IDisposable
     const byte StateFlagLayer = 1;
     const byte StateFlagVisualSlot = 2;
     const byte StateFlagHasLayerState = 4;
+    const byte StateCtmIdentity = 0;
+    const byte StateCtmTranslation = 1 << 3;
+    const byte StateCtmScaleTranslate = 2 << 3;
+    const byte StateCtmGeneral = 3 << 3;
+    const byte StateCtmMask = 3 << 3;
 
     readonly Stack<State> _stack = new();
     Stack<LayerState>? _layerStates;
@@ -88,7 +93,7 @@ public sealed partial class DrawingContext : IDisposable
     public void Save()
     {
         _stack.Push(_state);
-        _state = new State(_state.Ctm, _state.Clip, 0);
+        _state = new State(_state.Ctm, _state.Clip, (byte)(_state.Flags & StateCtmMask));
         WriteEmpty(DrawOp.Save);
     }
 
@@ -106,7 +111,20 @@ public sealed partial class DrawingContext : IDisposable
         if (dx == 0 && dy == 0) return;
         if (!IsFinite(dx) || !IsFinite(dy)) return;
         // 与回放端相同的累加方式（MatrixExtensions.PreTranslate），录制时跟踪的变换（剔除、边界）与光栅化一致
-        _state.Ctm = _state.Ctm.PreTranslate(dx, dy);
+        byte ctmKind = (byte)(_state.Flags & StateCtmMask);
+        if (ctmKind <= StateCtmTranslation)
+        {
+            float tx = MatrixExtensions.IsNearInteger(dx, out float sx) ? _state.Ctm.M31 + sx : dx + _state.Ctm.M31;
+            float ty = MatrixExtensions.IsNearInteger(dy, out float sy) ? _state.Ctm.M32 + sy : dy + _state.Ctm.M32;
+            _state.Ctm.M31 = tx;
+            _state.Ctm.M32 = ty;
+            byte nextKind = tx == 0f && ty == 0f ? StateCtmIdentity : StateCtmTranslation;
+            _state.Flags = (byte)((_state.Flags & ~StateCtmMask) | nextKind);
+        }
+        else
+        {
+            _state.Ctm = _state.Ctm.PreTranslate(dx, dy);
+        }
         Write(DrawOp.Translate, DrawFlags.None, new TranslateCmd { Dx = dx, Dy = dy });
     }
 
@@ -116,27 +134,28 @@ public sealed partial class DrawingContext : IDisposable
         if (matrix.IsIdentity) return;
         if (!IsFinite(matrix)) return;
         _state.Ctm = matrix * _state.Ctm;
+        _state.Flags = (byte)((_state.Flags & ~StateCtmMask) | ClassifyCtm(in _state.Ctm));
         Write(DrawOp.Transform, DrawFlags.None, new TransformCmd { Matrix = matrix });
     }
 
     public void ClipRect(Rect rect, bool antiAlias = true)
     {
         if (!rect.IsFinite) return;
-        IntersectClip(rect.TransformBounds(_state.Ctm));
+        IntersectClip(TransformBoundsFast(rect));
         Write(DrawOp.ClipRect, antiAlias ? DrawFlags.AntiAlias : DrawFlags.None, new ClipRectCmd { Rect = rect });
     }
 
     public void ClipRoundRect(in RoundRect shape, bool antiAlias = true)
     {
         if (!shape.Rect.IsFinite) return;
-        IntersectClip(shape.Rect.TransformBounds(_state.Ctm));
+        IntersectClip(TransformBoundsFast(shape.Rect));
         Write(DrawOp.ClipRoundRect, antiAlias ? DrawFlags.AntiAlias : DrawFlags.None, new ClipRoundRectCmd { Shape = shape });
     }
 
     public void ClipPath(VectorPath path, bool antiAlias = true)
     {
         if (path is null) throw new ArgumentNullException(nameof(path));
-        IntersectClip(path.Bounds.TransformBounds(_state.Ctm));
+        IntersectClip(TransformBoundsFast(path.Bounds));
         Write(DrawOp.ClipPath, antiAlias ? DrawFlags.AntiAlias : DrawFlags.None, new ClipPathCmd { PathRef = AddResource(path) });
     }
 
@@ -459,14 +478,15 @@ public sealed partial class DrawingContext : IDisposable
     public void PushLayer(in LayerOptions options)
     {
         _stack.Push(_state);
+        byte ctmKind = (byte)(_state.Flags & StateCtmMask);
         var filter = options.Filter;
         Rect? bounds = options.Bounds is { } ob && ob.IsFinite ? ob : null;
         if (filter is not null)
         {
             // 组内容的包围盒单独累计：外层裁剪不限制滤镜的输入
-            var clip = bounds is { } b ? b.TransformBounds(_state.Ctm) : (Rect?)null;
+            var clip = bounds is { } b ? TransformBoundsFast(b) : (Rect?)null;
             (_layerStates ??= new Stack<LayerState>()).Push(new LayerState(filter, _bounds, _state.Clip, null));
-            _state = new State(_state.Ctm, clip, StateFlagLayer | StateFlagHasLayerState);
+            _state = new State(_state.Ctm, clip, (byte)(StateFlagLayer | StateFlagHasLayerState | ctmKind));
             _bounds = Rect.Empty;
         }
         else
@@ -474,10 +494,10 @@ public sealed partial class DrawingContext : IDisposable
             var clip = _state.Clip;
             if (bounds is { } b)
             {
-                var dev = b.TransformBounds(_state.Ctm);
+                var dev = TransformBoundsFast(b);
                 clip = clip is { } c ? IntersectConservative(c, dev) : dev;
             }
-            _state = new State(_state.Ctm, clip, StateFlagLayer);
+            _state = new State(_state.Ctm, clip, (byte)(StateFlagLayer | ctmKind));
         }
         Write(DrawOp.PushLayer, DrawFlags.None, new PushLayerCmd
         {
@@ -560,7 +580,7 @@ public sealed partial class DrawingContext : IDisposable
     public void PushVisualSlot(uint slotId, uint generation, Rect localBounds, bool canNeedLayer = true)
     {
         _stack.Push(_state);
-        _state = new State(_state.Ctm, _state.Clip, StateFlagVisualSlot);
+        _state = new State(_state.Ctm, _state.Clip, (byte)(StateFlagVisualSlot | (_state.Flags & StateCtmMask)));
         _hasVisualSlot = true;
         Write(DrawOp.PushVisualSlot, DrawFlags.None, new PushVisualSlotCmd
         {
@@ -720,7 +740,7 @@ public sealed partial class DrawingContext : IDisposable
             Buffer.BlockCopy(_buffer, 0, reusableBytes, 0, _length);
         }
         var list = previous is not null && previous.RefreshBorrowed(reusableBytes, _length, _bounds, _commandCount, _hasBackdrop, _hasVisualSlot, _resources)
-            ? previous : new DisplayList(reusableBytes, _length, _resources.ToArray(), _bounds, _commandCount, _hasBackdrop, borrowedCommands: true, hasVisualSlot: _hasVisualSlot);
+            ? previous : new DisplayList(reusableBytes, _length, _resources.ToArray(), _bounds, _commandCount, _hasBackdrop, borrowedCommands: true, hasVisualSlot: _hasVisualSlot, hasBitmap: _hasBitmap);
         ReturnBuffer();
         return list;
     }
@@ -750,7 +770,7 @@ public sealed partial class DrawingContext : IDisposable
             // 只有独占存储可移交。帧和池缓冲都必须快照；突发缩容时不要长期持有大数组。
             var bytes = _storage == Storage.Retained && _length >= _buffer.Length / 2
                 ? _buffer : _buffer.AsSpan(0, _length).ToArray();
-            result = new DisplayList(bytes, _length, _resources.ToArray(), _bounds, _commandCount, _hasBackdrop, hasVisualSlot: _hasVisualSlot);
+            result = new DisplayList(bytes, _length, _resources.ToArray(), _bounds, _commandCount, _hasBackdrop, hasVisualSlot: _hasVisualSlot, hasBitmap: _hasBitmap);
         }
         if (_storage != Storage.Pooled || _buffer.Length > maxRetainBytes) ReturnBuffer();
         return result;
@@ -769,6 +789,7 @@ public sealed partial class DrawingContext : IDisposable
         _bounds = Rect.Empty;
         _hasBackdrop = false;
         _hasVisualSlot = false;
+        _hasBitmap = false;
         _backdropCount = 0;
         _length = 0;
         _commandCount = 0;
@@ -792,6 +813,7 @@ public sealed partial class DrawingContext : IDisposable
         _bounds = Rect.Empty;
         _hasBackdrop = false;
         _hasVisualSlot = false;
+        _hasBitmap = false;
         _backdropCount = 0;
         _length = 0;
         _commandCount = 0;
@@ -823,12 +845,36 @@ public sealed partial class DrawingContext : IDisposable
 
     // ---------------------------------------------------------------- 内部
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static byte ClassifyCtm(in Matrix3x2 m)
+    {
+        if (m.M12 != 0f || m.M21 != 0f) return StateCtmGeneral;
+        if (m.M11 == 1f && m.M22 == 1f)
+            return m.M31 == 0f && m.M32 == 0f ? StateCtmIdentity : StateCtmTranslation;
+        return StateCtmScaleTranslate;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    Rect TransformBoundsFast(Rect local)
+    {
+        byte kind = (byte)(_state.Flags & StateCtmMask);
+        if (kind == StateCtmIdentity) return local;
+        if (kind == StateCtmTranslation && local.Width >= 0f && local.Height >= 0f
+            && float.IsFinite(local.Right) && float.IsFinite(local.Bottom))
+        {
+            float tx = _state.Ctm.M31, ty = _state.Ctm.M32;
+            return Rect.FromLTRB(local.X + tx, local.Y + ty, local.Right + tx, local.Bottom + ty);
+        }
+        return local.TransformBounds(_state.Ctm);
+    }
+
     void IntersectClip(Rect deviceRect) =>
         _state.Clip = _state.Clip is { } c ? IntersectConservative(c, deviceRect) : deviceRect;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     void Include(Rect local)
     {
-        var dev = local.TransformBounds(_state.Ctm);
+        var dev = TransformBoundsFast(local);
         if (_state.Clip is { } c) dev = IntersectConservative(c, dev);
         _bounds = _bounds.Union(dev);
     }
@@ -874,8 +920,11 @@ public sealed partial class DrawingContext : IDisposable
         }
     }
 
+    bool _hasBitmap;
+
     int AddResource(object resource)
     {
+        if (resource is Bitmap) _hasBitmap = true;
         int count = _resources.Count;
         if (count <= 4)
         {
@@ -919,32 +968,34 @@ public sealed partial class DrawingContext : IDisposable
 
     static float Clamp01(float v) => v < 0 ? 0 : v > 1 ? 1 : v;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     void WriteEmpty(DrawOp op)
     {
         EnsureCapacity(4);
-        _buffer[_length] = (byte)op;
-        _buffer[_length + 1] = 0;
-        _buffer[_length + 2] = 1;
-        _buffer[_length + 3] = 0;
+        Unsafe.WriteUnaligned(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), _length),
+            new CommandHeader { Op = op, Flags = DrawFlags.None, Size4 = 1 });
         _length += 4;
         _commandCount++;
     }
 
-    void Write<T>(DrawOp op, DrawFlags flags, T payload) where T : unmanaged
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    void Write<T>(DrawOp op, DrawFlags flags, in T payload) where T : unmanaged
     {
-        if (_finished) throw new InvalidOperationException("DrawingContext has already been finished.");
+        if (_finished) ThrowFinished();
         int rawSize = Unsafe.SizeOf<T>();
         int size = 4 + ((rawSize + 3) & ~3);
         EnsureCapacity(size);
-        var slice = _buffer.AsSpan(_length, size);
+        ref byte dst = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), _length);
         if ((rawSize & 3) != 0)
-            slice.Slice(4 + rawSize).Clear();
-        ref byte dst = ref MemoryMarshal.GetReference(slice);
+            MemoryMarshal.CreateSpan(ref Unsafe.Add(ref dst, 4 + rawSize), size - 4 - rawSize).Clear();
         Unsafe.WriteUnaligned(ref dst, new CommandHeader { Op = op, Flags = flags, Size4 = (ushort)(size / 4) });
         Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, 4), payload);
         _length += size;
         _commandCount++;
     }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn, MethodImpl(MethodImplOptions.NoInlining)]
+    static void ThrowFinished() => throw new InvalidOperationException("DrawingContext has already been finished.");
 
     void EnsureCapacity(int extra)
     {

@@ -45,10 +45,14 @@ public sealed class MetalDevice : GpuDevice
     const int UploadChunkSize = 512 << 10;
 
     /// <summary>
-    /// 复用池中空闲上传块的总字节数上限。超出时释放最大的空闲块：一帧里的大上传（超大实例数组、比图集页还大的掩码）
-    /// 不会让池子永久占着峰值时的内存。
+    /// 复用池中空闲上传块的总字节数上限。12 MB 足以容纳连续动画帧里的大实例/大掩码上传（如 8 MB 曲线或 4.5 MB 图表）
+    /// 而不必每帧销毁重建触发缺页中断；超过 <see cref="IdleFreeUploadBytes"/> 且连续空闲超过 <see cref="UploadChunkIdleFrames"/>
+    /// 次回收的大块会自动缩容归还系统。
     /// </summary>
-    internal const long MaxFreeUploadBytes = 4L << 20;
+    internal const long MaxFreeUploadBytes = 12L << 20;
+    const long IdleFreeUploadBytes = 4L << 20;
+    const long UploadChunkIdleFrames = 60;
+    long _uploadSeq;
 
     static readonly ExternalGpuHandleKind[] s_interopHandleKinds = { ExternalGpuHandleKind.IOSurface };
     static readonly ExternalGpuSyncKind[] s_interopSyncKinds =
@@ -60,6 +64,7 @@ public sealed class MetalDevice : GpuDevice
     readonly IntPtr _library;
     readonly IntPtr _vertexFunction;
     readonly IntPtr _circleVertex, _circleFragment;
+    readonly IntPtr _capsuleVertex, _capsuleFragment;
     readonly IntPtr _fragmentFunction;
     readonly IntPtr _fragmentFastFunction;
     readonly IntPtr _fragmentFilterFunction;
@@ -139,6 +144,8 @@ public sealed class MetalDevice : GpuDevice
             }
             _circleVertex = TryNewFunction(MetalShaders.CircleVertex);
             _circleFragment = TryNewFunction(MetalShaders.CircleFragment);
+            _capsuleVertex = TryNewFunction(MetalShaders.CapsuleVertex);
+            _capsuleFragment = TryNewFunction(MetalShaders.CapsuleFragment);
             _fragmentFastFunction = TryNewFunction(MetalShaders.FragmentFastFunction);
             _fragmentFilterFunction = TryNewFunction(MetalShaders.FragmentFilterFunction);
             _fragmentGlassFunction = TryNewFunction(MetalShaders.FragmentGlassFunction);
@@ -161,6 +168,8 @@ public sealed class MetalDevice : GpuDevice
             supportsMaxBlend: true)
         {
             SupportsCircleRuns = _circleVertex != IntPtr.Zero && _circleFragment != IntPtr.Zero,
+            SupportsSegmentCapQuad = _capsuleVertex != IntPtr.Zero && _capsuleFragment != IntPtr.Zero,
+            SupportsCapsuleRuns = _capsuleVertex != IntPtr.Zero && _capsuleFragment != IntPtr.Zero,
             SupportsDualSourceBlend =
 #if NET8_0_OR_GREATER
                 !OperatingSystem.IsIOS() &&
@@ -758,11 +767,13 @@ public sealed class MetalDevice : GpuDevice
     /// </summary>
     internal UploadChunk RentChunk(int minSize)
     {
+        long seq = ++_uploadSeq;
         int best = -1;
+        int maxReuse = minSize <= UploadChunkSize ? UploadChunkSize * 2 : int.MaxValue;
         for (int i = 0; i < _freeChunks.Count; i++)
         {
             int size = _freeChunks[i].Size;
-            if (size >= minSize && (best < 0 || size < _freeChunks[best].Size)) best = i;
+            if (size >= minSize && size <= maxReuse && (best < 0 || size < _freeChunks[best].Size)) best = i;
         }
         if (best >= 0)
         {
@@ -770,6 +781,7 @@ public sealed class MetalDevice : GpuDevice
             _freeChunks[best] = _freeChunks[_freeChunks.Count - 1];
             _freeChunks.RemoveAt(_freeChunks.Count - 1);
             _freeChunkBytes -= c.Size;
+            c.LastUsedSeq = seq;
             return c;
         }
         int alloc = Math.Max(UploadChunkSize, AlignUp(minSize, 4096));
@@ -777,16 +789,17 @@ public sealed class MetalDevice : GpuDevice
         if (buffer == IntPtr.Zero) throw new GpuException($"Could not allocate a {alloc}-byte upload buffer.");
         UploadChunkCount++;
         UploadChunkBytes += alloc;
-        return new UploadChunk(buffer, alloc);
+        return new UploadChunk(buffer, alloc) { LastUsedSeq = seq };
     }
 
     /// <summary>归还没有被 GPU 使用过的上传块（命令列表未提交就被释放）。</summary>
     internal void ReturnChunkIfUnused(UploadChunk chunk) => ReturnChunk(chunk);
 
-    /// <summary>把 GPU 已不再使用的上传块放回复用池；池中空闲字节超过 <see cref="MaxFreeUploadBytes"/> 时释放最大的块。</summary>
+    /// <summary>把 GPU 已不再使用的上传块放回复用池；超出上限或大块长期空闲时释放最大的块。</summary>
     internal void ReturnChunk(UploadChunk chunk)
     {
         chunk.Used = 0;
+        chunk.LastUsedSeq = _uploadSeq;
         _freeChunks.Add(chunk);
         _freeChunkBytes += chunk.Size;
         while (_freeChunkBytes > MaxFreeUploadBytes && _freeChunks.Count > 0)
@@ -799,6 +812,22 @@ public sealed class MetalDevice : GpuDevice
             _freeChunks.RemoveAt(_freeChunks.Count - 1);
             _freeChunkBytes -= c.Size;
             ReleaseChunk(c);
+        }
+        // 空闲总字节高于稳态水位时，淘汰超过阈值未被复用的大块
+        if (_freeChunkBytes > IdleFreeUploadBytes)
+        {
+            long cutoff = _uploadSeq - UploadChunkIdleFrames;
+            for (int i = _freeChunks.Count - 1; i >= 0 && _freeChunkBytes > IdleFreeUploadBytes; i--)
+            {
+                if (_freeChunks[i].LastUsedSeq < cutoff)
+                {
+                    var c = _freeChunks[i];
+                    _freeChunks[i] = _freeChunks[_freeChunks.Count - 1];
+                    _freeChunks.RemoveAt(_freeChunks.Count - 1);
+                    _freeChunkBytes -= c.Size;
+                    ReleaseChunk(c);
+                }
+            }
         }
     }
 
@@ -877,11 +906,13 @@ public sealed class MetalDevice : GpuDevice
         {
             bool isPerspective = kind == GpuPipelineKind.PerspectiveQuad;
             SendVoid(desc, Sel("setVertexFunction:"), isPerspective ? _perspectiveVertexFunction
-                : kind == GpuPipelineKind.CircleRun ? _circleVertex : _vertexFunction);
+                : kind == GpuPipelineKind.CircleRun ? _circleVertex
+                : kind == GpuPipelineKind.CapsuleRun ? _capsuleVertex : _vertexFunction);
             var frag = kind switch
             {
                 GpuPipelineKind.PerspectiveQuad => _perspectiveFragmentFunction,
                 GpuPipelineKind.CircleRun => _circleFragment,
+                GpuPipelineKind.CapsuleRun => _capsuleFragment,
                 GpuPipelineKind.QuadFast when _fragmentFastFunction != IntPtr.Zero => _fragmentFastFunction,
                 GpuPipelineKind.QuadFilter when _fragmentFilterFunction != IntPtr.Zero => _fragmentFilterFunction,
                 GpuPipelineKind.QuadGlass => _fragmentGlassFunction,
@@ -1089,6 +1120,8 @@ public sealed class MetalDevice : GpuDevice
         Release(_vertexFunction);
         if (_circleVertex != IntPtr.Zero) Release(_circleVertex);
         if (_circleFragment != IntPtr.Zero) Release(_circleFragment);
+        if (_capsuleVertex != IntPtr.Zero) Release(_capsuleVertex);
+        if (_capsuleFragment != IntPtr.Zero) Release(_capsuleFragment);
         Release(_fragmentFunction);
         if (_perspectiveVertexFunction != IntPtr.Zero) Release(_perspectiveVertexFunction);
         if (_perspectiveFragmentFunction != IntPtr.Zero) Release(_perspectiveFragmentFunction);
@@ -1124,6 +1157,7 @@ internal sealed class UploadChunk
     public IntPtr Contents { get; }
     public MetalBuffer Wrapper { get; }
     public int Used;
+    public long LastUsedSeq;
 }
 
 internal sealed class MetalBuffer : GpuBuffer

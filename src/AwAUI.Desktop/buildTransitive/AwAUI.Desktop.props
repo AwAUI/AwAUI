@@ -29,6 +29,12 @@
     -->
     <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true'">true</PublishAot>
     <MetadataUpdaterSupport Condition="'$(PublishAot)' == 'true' and '$(MetadataUpdaterSupport)' == ''">false</MetadataUpdaterSupport>
+    <!--
+      NativeAOT x64 默认基线仅到 x86-64-v2（SSE4.2），会导致 Vector256Kernels 与 AVX2 分支被 ILC 编译期常量折叠裁剪。
+      2013 年后的主流桌面 x64 CPU（Haswell / Excavator 及以上）均支持 x86-64-v3（AVX2/FMA/BMI2），
+      默认启用可释放软件光栅 256-bit SIMD 吞吐；如需兼容更老硬件可显式传 -p:IlcInstructionSet=x86-64-v2。
+    -->
+    <IlcInstructionSet Condition="'$(PublishAot)' == 'true' and '$(IlcInstructionSet)' == '' and ($([System.String]::Copy('$(RuntimeIdentifier)').EndsWith('-x64')) or $([System.String]::Copy('$(RuntimeIdentifier)').Contains('-x64-')))">x86-64-v3</IlcInstructionSet>
   </PropertyGroup>
 
   <!--

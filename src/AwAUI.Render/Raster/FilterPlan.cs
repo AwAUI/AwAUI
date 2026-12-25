@@ -641,15 +641,19 @@ internal static class FilterPlan
     public static float[] Weights(float sigma, int radius, out float sum)
     {
         var w = new float[radius + 1];
+        FillWeights(sigma, radius, w, out sum);
+        return w;
+    }
+
+    /// <summary>零分配填充高斯核权重到调用方缓冲（长度至少为 <c>radius + 1</c>），求和顺序与 <see cref="Weights"/> 逐位一致。</summary>
+    public static void FillWeights(float sigma, int radius, Span<float> w, out float sum)
+    {
         float inv = 1 / (2 * sigma * sigma);
         sum = 0;
         for (int t = 0; t <= radius; t++)
-        {
             w[t] = MathF.Exp(-t * t * inv);
-        }
         // 先加外侧再加中心：与着色器的求和顺序一致
         for (int t = radius; t >= 1; t--) sum += 2 * w[t];
         sum += w[0];
-        return w;
     }
 }

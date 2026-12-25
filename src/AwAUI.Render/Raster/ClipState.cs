@@ -1,5 +1,8 @@
 using System;
 using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using AwAUI.Graphics;
 
 namespace AwAUI.Render.Raster;
@@ -364,7 +367,36 @@ internal sealed class ByteMaskSink : CoverageSink
     {
         int o = _offset + (y - _rect.Y) * _stride + (x - _rect.X);
         if (_exponent != 1f) EdgeCoverage.Apply(coverage, _exponent);
-        for (int i = 0; i < coverage.Length; i++) _data[o + i] = ScalarKernels.ToByte(coverage[i]);
+        int len = coverage.Length;
+        int i = 0;
+        var dst = _data.AsSpan(o, len);
+        if (Vector128.IsHardwareAccelerated && len >= 4)
+        {
+            var v255 = Vector128.Create(255f);
+            var vHalf = Vector128.Create(0.5f);
+            var vZero = Vector128<float>.Zero;
+            ref float srcRef = ref MemoryMarshal.GetReference(coverage);
+            ref byte dstRef = ref MemoryMarshal.GetReference(dst);
+            for (; i <= len - 4; i += 4)
+            {
+                var v = Vector128.LoadUnsafe(ref srcRef, (nuint)i);
+                v = Vector128.Min(Vector128.Max(v * v255 + vHalf, vZero), v255);
+                var iv = Vector128.ConvertToInt32(v).AsUInt32();
+                var n16 = Vector128.Narrow(iv, iv);
+                uint packed = Vector128.Narrow(n16, n16).AsUInt32().ToScalar();
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, i), packed);
+            }
+        }
+        for (; i < len; i++) dst[i] = ScalarKernels.ToByte(coverage[i]);
+    }
+
+    public override void Run(int y, int x, int length, float coverage)
+    {
+        if (length <= 0) return;
+        float c = _exponent != 1f ? EdgeCoverage.Map(coverage, _exponent) : coverage;
+        byte b = ScalarKernels.ToByte(c);
+        int o = _offset + (y - _rect.Y) * _stride + (x - _rect.X);
+        _data.AsSpan(o, length).Fill(b);
     }
 }
 

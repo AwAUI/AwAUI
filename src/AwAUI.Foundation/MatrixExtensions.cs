@@ -15,13 +15,21 @@ public static class MatrixExtensions
         /// 在 <paramref name="m"/> 之前施加平移，即 <c>CreateTranslation(dx, dy) * m</c>，但只有缩放与平移时把设备空间里的增量
         /// （<c>dx · M11</c>、<c>dy · M22</c>）在它与最近整数之差不超过浮点舍入误差时取为该整数。
         /// </summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         public Matrix3x2 PreTranslate(float dx, float dy)
         {
+            if (m.M12 == 0f && m.M21 == 0f && float.IsFinite(dx) && float.IsFinite(dy) && float.IsFinite(m.M11) && float.IsFinite(m.M22))
+            {
+                float ix = dx * m.M11, iy = dy * m.M22;
+                float tx = IsNearInteger(ix, out float sx) ? m.M31 + sx : ix + m.M31;
+                float ty = IsNearInteger(iy, out float sy) ? m.M32 + sy : iy + m.M32;
+                return new Matrix3x2(m.M11, 0f, 0f, m.M22, tx, ty);
+            }
             var r = Matrix3x2.CreateTranslation(dx, dy) * m;
             if (!m.IsScaleTranslate()) return r;
-            float ix = dx * m.M11, iy = dy * m.M22;
-            if (IsNearInteger(ix, out float sx)) r.M31 = m.M31 + sx;
-            if (IsNearInteger(iy, out float sy)) r.M32 = m.M32 + sy;
+            float fx = dx * m.M11, fy = dy * m.M22;
+            if (IsNearInteger(fx, out float rsx)) r.M31 = m.M31 + rsx;
+            if (IsNearInteger(fy, out float rsy)) r.M32 = m.M32 + rsy;
             return r;
         }
 

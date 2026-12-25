@@ -2,6 +2,7 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 
 namespace AwAUI.Render.Raster;
 
@@ -102,7 +103,15 @@ internal static unsafe class Vector128Kernels
                         ToByte(vac + Channel(u, 24) * kInv)).Store(pu + i);
                 }
             }
-            for (; i < n; i++) ScalarKernels.SrcOverPixel(pd + i * 4, r, g, b, a, coverage);
+            float kInvScalar = ToFloat * inv;
+            for (; i < n; i++)
+            {
+                byte* d = pd + i * 4;
+                d[0] = ScalarKernels.ToByte(rc + d[0] * kInvScalar);
+                d[1] = ScalarKernels.ToByte(gc + d[1] * kInvScalar);
+                d[2] = ScalarKernels.ToByte(bc + d[2] * kInvScalar);
+                d[3] = ScalarKernels.ToByte(ac + d[3] * kInvScalar);
+            }
         }
     }
 
@@ -142,7 +151,7 @@ internal static unsafe class Vector128Kernels
             {
                 var u0 = Vector128.Load(pu + i);
                 var u1 = Vector128.Load(pu + i + 4);
-                if (cached && u0 == input && u1 == input)
+                if (cached && ((u0 ^ input) | (u1 ^ input)) == Vector128<uint>.Zero)
                 {
                     output.Store(pu + i);
                     output.Store(pu + i + 4);
@@ -177,7 +186,15 @@ internal static unsafe class Vector128Kernels
                     ToByte(vbc + Channel(u, 16) * kInv),
                     ToByte(vac + Channel(u, 24) * kInv)).Store(pu + i);
             }
-            for (; i < n; i++) ScalarKernels.SrcOverPixel(pd + i * 4, r, g, b, a, coverage);
+            float kInvScalar = ToFloat * inv;
+            for (; i < n; i++)
+            {
+                byte* d = pd + i * 4;
+                d[0] = ScalarKernels.ToByte(rc + d[0] * kInvScalar);
+                d[1] = ScalarKernels.ToByte(gc + d[1] * kInvScalar);
+                d[2] = ScalarKernels.ToByte(bc + d[2] * kInvScalar);
+                d[3] = ScalarKernels.ToByte(ac + d[3] * kInvScalar);
+            }
         }
     }
 
@@ -185,34 +202,54 @@ internal static unsafe class Vector128Kernels
     {
         int count = source.Length / 4;
         int i = 0;
-        var coverage = Vector128.Create(opacity);
         var scale = Vector128.Create(ToFloat);
-        var fullAlpha = Vector128.Create(0xFF000000u);
+        var coverage = Vector128.Create(opacity);
+        var one = Vector128<float>.One;
         fixed (byte* target = destination)
         fixed (byte* pixels = source)
         {
             var destinationPixels = (uint*)target;
             var sourcePixels = (uint*)pixels;
-            for (; i <= count - 4; i += 4)
+            if (opacity == 1f)
             {
-                var src = Vector128.Load(sourcePixels + i);
-                if (src == Vector128<uint>.Zero) continue;
-                if (opacity == 1f && (src & fullAlpha) == fullAlpha)
+                var fullAlpha = Vector128.Create(0xFF000000u);
+                for (; i <= count - 4; i += 4)
                 {
-                    src.Store(destinationPixels + i);
-                    continue;
+                    var src = Vector128.Load(sourcePixels + i);
+                    if (src == Vector128<uint>.Zero) continue;
+                    if ((src & fullAlpha) == fullAlpha)
+                    {
+                        src.Store(destinationPixels + i);
+                        continue;
+                    }
+                    var dst = Vector128.Load(destinationPixels + i);
+                    var alpha = Channel(src, 24) * scale;
+                    var kInv = scale * (one - alpha);
+                    var r = Channel(src, 0) * scale + Channel(dst, 0) * kInv;
+                    var g = Channel(src, 8) * scale + Channel(dst, 8) * kInv;
+                    var b = Channel(src, 16) * scale + Channel(dst, 16) * kInv;
+                    var a = alpha + Channel(dst, 24) * kInv;
+                    Pack(ToByte(r), ToByte(g), ToByte(b), ToByte(a)).Store(destinationPixels + i);
                 }
-                var dst = Vector128.Load(destinationPixels + i);
-                var alpha = Channel(src, 24) * scale * coverage;
-                var kInv = scale * (Vector128<float>.One - alpha);
-                var r = Channel(src, 0) * scale * coverage + Channel(dst, 0) * kInv;
-                var g = Channel(src, 8) * scale * coverage + Channel(dst, 8) * kInv;
-                var b = Channel(src, 16) * scale * coverage + Channel(dst, 16) * kInv;
-                var a = alpha + Channel(dst, 24) * kInv;
-                Pack(ToByte(r), ToByte(g), ToByte(b), ToByte(a)).Store(destinationPixels + i);
+            }
+            else
+            {
+                for (; i <= count - 4; i += 4)
+                {
+                    var src = Vector128.Load(sourcePixels + i);
+                    if (src == Vector128<uint>.Zero) continue;
+                    var dst = Vector128.Load(destinationPixels + i);
+                    var alpha = Channel(src, 24) * scale * coverage;
+                    var kInv = scale * (one - alpha);
+                    var r = Channel(src, 0) * scale * coverage + Channel(dst, 0) * kInv;
+                    var g = Channel(src, 8) * scale * coverage + Channel(dst, 8) * kInv;
+                    var b = Channel(src, 16) * scale * coverage + Channel(dst, 16) * kInv;
+                    var a = alpha + Channel(dst, 24) * kInv;
+                    Pack(ToByte(r), ToByte(g), ToByte(b), ToByte(a)).Store(destinationPixels + i);
+                }
             }
         }
-        ScalarKernels.SrcOverBitmapRow(destination.Slice(i * 4), source.Slice(i * 4), opacity);
+        if (i < count) ScalarKernels.SrcOverBitmapRow(destination.Slice(i * 4), source.Slice(i * 4), opacity);
     }
 
     /// <summary>纯色 SrcOver。SoA：一次 4 个像素，每个通道一个向量。</summary>
@@ -326,8 +363,25 @@ internal static unsafe class Vector128Kernels
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static void Mix(uint* d, uint m, Vector128<ushort> s, Vector128<byte> spread)
     {
-        var mask = Vector128.Shuffle(Vector128.CreateScalar(m).AsByte(), spread);
+        // 用浮点位转换避免 Arm64 CreateScalar(uint) 生成带假依赖的 ins 指令
+        var mask = Vector128.Shuffle(Vector128.CreateScalarUnsafe(Unsafe.BitCast<uint, float>(m)).AsByte(), spread);
         var u = Vector128.Load((byte*)d);
+        if (AdvSimd.IsSupported)
+        {
+            var s8 = AdvSimd.ExtractNarrowingLower(s);
+            var ff = Vector128.Create((byte)255);
+            var invM = ff - mask;
+            var c128 = Vector128.Create((ushort)128);
+            var lo = AdvSimd.MultiplyWideningLowerAndAdd(
+                AdvSimd.MultiplyWideningLowerAndAdd(c128, s8, mask.GetLower()), u.GetLower(), invM.GetLower());
+            var hi = AdvSimd.MultiplyWideningUpperAndAdd(
+                AdvSimd.MultiplyWideningUpperAndAdd(c128, AdvSimd.DuplicateToVector128(s8.AsUInt32().ToScalar()).AsByte(), mask), u, invM);
+            lo = lo + AdvSimd.ShiftRightLogical(lo, 8);
+            hi = hi + AdvSimd.ShiftRightLogical(hi, 8);
+            var resLo = AdvSimd.ShiftRightLogicalNarrowingLower(lo, 8);
+            AdvSimd.ShiftRightLogicalNarrowingUpper(resLo, hi, 8).Store((byte*)d);
+            return;
+        }
         Vector128.Narrow(Mix(Vector128.WidenLower(u), Vector128.WidenLower(mask), s), Mix(Vector128.WidenUpper(u), Vector128.WidenUpper(mask), s)).Store((byte*)d);
     }
 
@@ -371,7 +425,7 @@ internal static unsafe class Vector128Kernels
                         solid.Store(pu + i);
                         continue;
                     }
-                    var c = Vector128.ConvertToSingle(Vector128.WidenLower(Vector128.WidenLower(Vector128.CreateScalarUnsafe(m).AsByte()))) * k;
+                    var c = Vector128.ConvertToSingle(Vector128.WidenLower(Vector128.WidenLower(Vector128.CreateScalarUnsafe(Unsafe.BitCast<uint, float>(m)).AsByte()))) * k;
                     var u = Vector128.Load(pu + i);
                     var kInv = k * (one - va * c);
                     var f0 = vr * c + Channel(u, 0) * kInv;
@@ -415,32 +469,42 @@ internal static unsafe class Vector128Kernels
             var one = Vector128<float>.One;
             var zero = Vector128<float>.Zero;
             var k = Vector128.Create(ToFloat);
+            var swapOrder = Vector128.Create((byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
             for (; i <= n - 4; i += 4)
             {
                 var c = Vector128.Load(pc + i);
                 if (Vector128.LessThanOrEqualAll(c, zero)) continue;
                 var s = ps + i;
+                var q0 = s[0].AsVector128();
+                var q1 = s[1].AsVector128();
+                var q2 = s[2].AsVector128();
+                var q3 = s[3].AsVector128();
                 if (Vector128.GreaterThanOrEqualAll(c, one) && s[0].W >= 1f && s[1].W >= 1f && s[2].W >= 1f && s[3].W >= 1f)
                 {
-                    // 全覆盖且源不透明（与标量的快速分支一致）：结果就是源颜色，不读目标
-                    var q0 = s[0].AsVector128();
-                    var q1 = s[1].AsVector128();
-                    var q2 = s[2].AsVector128();
-                    var q3 = s[3].AsVector128();
-                    if (bgra)
-                    {
-                        q0 = Vector128.Shuffle(q0, Vector128.Create(2, 1, 0, 3));
-                        q1 = Vector128.Shuffle(q1, Vector128.Create(2, 1, 0, 3));
-                        q2 = Vector128.Shuffle(q2, Vector128.Create(2, 1, 0, 3));
-                        q3 = Vector128.Shuffle(q3, Vector128.Create(2, 1, 0, 3));
-                    }
-                    Vector128.Narrow(Vector128.Narrow(ToByte(q0), ToByte(q1)), Vector128.Narrow(ToByte(q2), ToByte(q3))).Store(pd + i * 4);
+                    // 全覆盖且源不透明（与标量的快速分支一致）：窄化后再做一次字节重排即可，省去 3 次 float Shuffle
+                    var packed = Vector128.Narrow(Vector128.Narrow(ToByte(q0), ToByte(q1)), Vector128.Narrow(ToByte(q2), ToByte(q3)));
+                    (bgra ? Vector128.Shuffle(packed, swapOrder) : packed).Store(pd + i * 4);
                     continue;
                 }
-                var sx = Vector128.Create(s[0].X, s[1].X, s[2].X, s[3].X);
-                var sg = Vector128.Create(s[0].Y, s[1].Y, s[2].Y, s[3].Y);
-                var sz = Vector128.Create(s[0].Z, s[1].Z, s[2].Z, s[3].Z);
-                var sa = Vector128.Create(s[0].W, s[1].W, s[2].W, s[3].W);
+                Vector128<float> sx, sg, sz, sa;
+                if (AdvSimd.Arm64.IsSupported)
+                {
+                    var t0 = AdvSimd.Arm64.UnzipEven(q0, q1);
+                    var t1 = AdvSimd.Arm64.UnzipOdd(q0, q1);
+                    var t2 = AdvSimd.Arm64.UnzipEven(q2, q3);
+                    var t3 = AdvSimd.Arm64.UnzipOdd(q2, q3);
+                    sx = AdvSimd.Arm64.UnzipEven(t0, t2);
+                    sz = AdvSimd.Arm64.UnzipOdd(t0, t2);
+                    sg = AdvSimd.Arm64.UnzipEven(t1, t3);
+                    sa = AdvSimd.Arm64.UnzipOdd(t1, t3);
+                }
+                else
+                {
+                    sx = Vector128.Create(s[0].X, s[1].X, s[2].X, s[3].X);
+                    sg = Vector128.Create(s[0].Y, s[1].Y, s[2].Y, s[3].Y);
+                    sz = Vector128.Create(s[0].Z, s[1].Z, s[2].Z, s[3].Z);
+                    sa = Vector128.Create(s[0].W, s[1].W, s[2].W, s[3].W);
+                }
                 var sr = bgra ? sz : sx;
                 var sb = bgra ? sx : sz;
                 var u = Vector128.Load(pu + i);

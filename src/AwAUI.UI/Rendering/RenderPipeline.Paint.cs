@@ -596,8 +596,9 @@ public sealed partial class RenderPipeline
     bool _treeHasOverflowClip = true;
 
     // 行内格式化可能把 DOM 子节点映射到另一组匿名盒，不能直接使用元素的稀疏下标。
-    static IReadOnlyList<Element> DirtyBoxBranches(Element e) =>
-        e.Render?.Flow?.OwnBoxes ?? e.DirtyBranches ?? e.Children;
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    static List<Element> DirtyBoxBranches(Element e) =>
+        e.Render?.Flow?.OwnBoxes ?? e.DirtyBranches ?? e._children;
 
     void ComputeInk(Element rootEl, bool dirtyOnly)
     {
@@ -624,8 +625,8 @@ public sealed partial class RenderPipeline
                 stack.Push((e, true));
                 if (b.Kind == BoxKind.Container)
                 {
-                    var ch = dirtyOnly ? DirtyBoxBranches(e) : BoxChildrenOf(e);
-                    for (int i = 0; i < ch.Count; i++)
+                    var ch = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(dirtyOnly ? DirtyBoxBranches(e) : BoxChildrenOf(e));
+                    for (int i = 0; i < ch.Length; i++)
                     {
                         var c = ch[i];
                         if (dirtyOnly && ((c.DirtyFlags | c.DescendantDirtyFlags) & DirtyMasks.Repaint) == 0) continue;
@@ -701,9 +702,9 @@ public sealed partial class RenderPipeline
     /// <summary>普通子节点和生成的盒都参与父盒的墨迹，并影响剔除、滤镜输入范围和损伤；同时检测直接子盒墨迹是否沿主轴单调不减。</summary>
     Rect UnionChildInk(Element e, RenderBox box, Rect ink)
     {
-        var ch = BoxChildrenOf(e);
-        int count = ch.Count;
-        var (before, after) = GetGenerated(e);
+        var ch = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(BoxChildrenOf(e));
+        int count = ch.Length;
+        var (before, after) = _generated.Count > 0 ? GetGenerated(e) : default;
         var marker = _markers.Count > 0 ? GetMarker(e) : null;
 
         bool checkMono = count >= MinMonotonicChildren && box.Flow is not { HasInlineContent: true }
@@ -2860,7 +2861,9 @@ public sealed partial class RenderPipeline
         bool visible = s.Visibility == CssVisibility.Visible;
         // 极速直出快路径（覆盖绝大多数纯色矩形盒与无背景文本/容器节点）：
         // 跳过 BackgroundImagesFor / ScrollAxes / BackgroundContext / OuterShape / BoxPainter.PaintBox 全链路检查。
-        if (!isRoot && visible && _suppress == 0 && !_tableLayout && _dc is { } fastDc
+        if (!isRoot && visible && _suppress == 0
+            && (!_tableLayout || !IsTablePartDisplay(s.Display))
+            && _dc is { } fastDc
             && s.BackgroundImage.IsNone && s.BoxShadow.IsNone
             && s.BorderTopStyle is CssLineStyle.None or CssLineStyle.Hidden
             && s.BorderRightStyle is CssLineStyle.None or CssLineStyle.Hidden
@@ -3050,7 +3053,7 @@ public sealed partial class RenderPipeline
             byte monoAxis = MonotonicCullingEnabled ? b.MonotonicChildAxis : RenderBox.MonotonicNone;
             if (monoAxis != RenderBox.MonotonicNone)
             {
-                PaintMonotonicChildren(b.Element.Children, monoAxis);
+                PaintMonotonicChildren(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(b.Element._children), monoAxis);
             }
             else
             {
@@ -3141,9 +3144,9 @@ public sealed partial class RenderPipeline
     /// 横向（<see cref="RenderBox.MonotonicHorizontal"/>）同理。
     /// 根空间中同步记录子项命中区间供 <see cref="HitTestCore"/> 二分加速。
     /// </summary>
-    void PaintMonotonicChildren(IReadOnlyList<Element> ch, byte axis)
+    void PaintMonotonicChildren(ReadOnlySpan<Element> ch, byte axis)
     {
-        int count = ch.Count;
+        int count = ch.Length;
         int start;
         if (axis == RenderBox.MonotonicVertical)
         {

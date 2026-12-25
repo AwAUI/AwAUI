@@ -144,6 +144,12 @@ public sealed class GpuCapabilities
     /// <summary>支持按批次共享裁剪、颜色与半径的紧凑圆实例流。</summary>
     public bool SupportsCircleRuns { get; init; }
 
+    /// <summary>支持 <see cref="QuadShape.Capsule"/> 在 <c>Extra.Z</c> 编码平头/方头（Butt/Square）线帽解析覆盖率。</summary>
+    public bool SupportsSegmentCapQuad { get; init; }
+
+    /// <summary>支持按批次共享裁剪、颜色与半径的紧凑胶囊线段实例流（<see cref="GpuPipelineKind.CapsuleRun"/>）。</summary>
+    public bool SupportsCapsuleRuns { get; init; }
+
     /// <summary>是否支持双源混合（<see cref="GpuPipelineKind.QuadLcd"/> 与 <see cref="GpuBlendState.LcdDualSource"/>），用于 GPU LCD 子像素抗锯齿文字渲染。</summary>
     public bool SupportsDualSourceBlend { get; init; }
 }

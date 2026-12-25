@@ -1,4 +1,6 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AwAUI.Graphics.Commands;
 
@@ -37,30 +39,42 @@ public ref struct DisplayListReader
     /// <summary>当前命令的序号（从 0 开始）。</summary>
     public int Index { get; private set; }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool MoveNext()
     {
-        if (_pos + 4 > _data.Length) return false;
-        var h = MemoryMarshal.Read<CommandHeader>(_data.Slice(_pos));
+        int pos = _pos;
+        int len = _data.Length;
+        if ((uint)(len - pos) < 4u) return false;
+        var h = Unsafe.ReadUnaligned<CommandHeader>(ref Unsafe.Add(ref MemoryMarshal.GetReference(_data), pos));
         int size = h.Size4 * 4;
-        if (size < 4 || _pos + size > _data.Length)
-            throw new InvalidOperationException($"Corrupt display list at offset {_pos}.");
+        if (size < 4 || size > len - pos)
+            ThrowCorrupt(pos);
         Op = h.Op;
         Flags = h.Flags;
-        _payloadStart = _pos + 4;
+        _payloadStart = pos + 4;
         _payloadLength = size - 4;
-        _pos += size;
+        _pos = pos + size;
         Index++;
         return true;
     }
 
     public ReadOnlySpan<byte> Payload => _data.Slice(_payloadStart, _payloadLength);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T Read<T>() where T : unmanaged
     {
-        if (sizeof(T) > _payloadLength)
-            throw new InvalidOperationException($"Payload of {Op} is {_payloadLength} bytes, {typeof(T).Name} needs {sizeof(T)}.");
-        return MemoryMarshal.Read<T>(_data.Slice(_payloadStart, _payloadLength));
+        if (Unsafe.SizeOf<T>() > _payloadLength)
+            ThrowPayloadTooShort(Op, _payloadLength, typeof(T).Name, Unsafe.SizeOf<T>());
+        return Unsafe.ReadUnaligned<T>(ref Unsafe.Add(ref MemoryMarshal.GetReference(_data), _payloadStart));
     }
+
+    [DoesNotReturn, MethodImpl(MethodImplOptions.NoInlining)]
+    static void ThrowCorrupt(int pos) =>
+        throw new InvalidOperationException($"Corrupt display list at offset {pos}.");
+
+    [DoesNotReturn, MethodImpl(MethodImplOptions.NoInlining)]
+    static void ThrowPayloadTooShort(DrawOp op, int actual, string typeName, int needed) =>
+        throw new InvalidOperationException($"Payload of {op} is {actual} bytes, {typeName} needs {needed}.");
 
     /// <summary>当前批量命令的内联数据，生命周期与命令缓冲一致。</summary>
     public ReadOnlySpan<Rect> GetRects() => Op is DrawOp.FillRects or DrawOp.FillRoundRects

@@ -177,10 +177,22 @@ internal sealed partial class RasterContext
         if (!visible) return;
 
         float deviceSize = run.Size * plan.Scale;
-        FillSink? sink = null;
         var bounds = clip.Bounds;
-        var glyphs = run.Glyphs;
         bool hasColorTables = colorTables.HasOpenTypeColorTables;
+        var runBounds = run.Bounds;
+        // sbix / 自定义彩色位图字形可能超出字体 head 边界框，只在无彩色表时做整串 head 预剔除
+        if (!hasColorTables && runBounds.IsFinite && !runBounds.IsEmpty)
+        {
+            float pad = deviceSize + 2f;
+            float rx0 = (origin.X + runBounds.X) * plan.Scale + plan.TranslateX - pad;
+            float ry0 = (origin.Y + runBounds.Y) * plan.Scale + plan.TranslateY - pad;
+            float rx1 = (origin.X + runBounds.Right) * plan.Scale + plan.TranslateX + pad;
+            float ry1 = (origin.Y + runBounds.Bottom) * plan.Scale + plan.TranslateY + pad;
+            if (rx1 <= bounds.X || rx0 >= bounds.Right || ry1 <= bounds.Y || ry0 >= bounds.Bottom)
+                return;
+        }
+        FillSink? sink = null;
+        var glyphs = run.Glyphs;
         if (!hasColorTables)
         {
             // 非彩色字形快路径：复用 FaceFastBucket 直映表，跳过每字符 GlyphKey 构造与字典哈希探查
@@ -299,9 +311,14 @@ internal sealed partial class RasterContext
                     {
                         var pos = run.Positions[i];
                         var dst = new Rect(origin.X + pos.X + relDst.X, origin.Y + pos.Y + relDst.Y, relDst.Width, relDst.Height);
-                        var src = new Rect(0, 0, bmp.Width, bmp.Height);
-                        DrawImage(new DrawImageCmd(-1, src, dst, ImageSampling.Linear, opacity), bmp, aa);
-                        sink = null;
+                        // 直接按目标矩形做分带剔除（不依赖 sbix 字体可能偏小的 head 边界框），避开完整 DrawImage/mip 开销
+                        var devDst = dst.TransformBounds(_state.Ctm);
+                        if (!PixelRect.RoundOut(devDst).Intersect(bounds).IsEmpty)
+                        {
+                            var src = new Rect(0, 0, bmp.Width, bmp.Height);
+                            DrawImage(new DrawImageCmd(-1, src, dst, ImageSampling.Linear, opacity), bmp, aa);
+                            sink = null;
+                        }
                     }
                     continue;
                 }
@@ -348,17 +365,21 @@ internal sealed partial class RasterContext
     /// <summary>回退路径：把 [start, start + count) 的字形轮廓变换到局部坐标，合并为一条路径在当前变换下填充。</summary>
     void DrawGlyphsAsPath(GlyphRun run, Point origin, int start, int count, in PaintData paint, object? brush, bool aa)
     {
-        var pb = new PathBuilder();
+        var pb = _pathScratch;
+        pb.Clear();
+        pb.FillRule = FillRule.NonZero;
         GlyphRasterizer.AppendOutlines(run, origin, start, count, _state.Ctm, _window, pb);   // 按整个目标剔除，见 _window
-        var path = pb.ToPath();
+        var path = pb.ToPathShared();
         if (!path.IsEmpty) FillPath(path, paint, brush, aa);
     }
 
     void DrawSingleGlyphAsPath(GlyphRun run, Point origin, int index, ushort glyphId, in PaintData paint, object? brush, bool aa)
     {
-        var pb = new PathBuilder();
+        var pb = _pathScratch;
+        pb.Clear();
+        pb.FillRule = FillRule.NonZero;
         GlyphRasterizer.AppendSingleOutline(run, origin, index, glyphId, _state.Ctm, _window, pb);
-        var path = pb.ToPath();
+        var path = pb.ToPathShared();
         if (!path.IsEmpty) FillPath(path, paint, brush, aa);
     }
 

@@ -73,6 +73,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     bool _framePending;
     bool _frameScheduled;
     bool _frameTimerArmed;
+    bool _selfFrameInvalidate;
     int _reentrantPaintLogCount;
     string? _pendingTitle;
     bool _titleUpdatePosted;
@@ -571,6 +572,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (_inPaint) { _framePending = true; return; }
         if (copy.IsEmpty || !copy.IsFinite)
         {
+            _selfFrameInvalidate = false;
             User32.InvalidateRect(_hwnd, null, 0);
             return;
         }
@@ -578,6 +580,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         var rc = new RECT(
             ToPhysical(copy.Left, scale), ToPhysical(copy.Top, scale),
             ToPhysical(copy.Right, scale), ToPhysical(copy.Bottom, scale));
+        _selfFrameInvalidate = false;
         User32.InvalidateRect(_hwnd, &rc, 0);
     }
 
@@ -1360,13 +1363,30 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         }
     }
 
+    /// <summary>仅用于唤醒帧循环的 WM_PAINT：已有有效 DIB 时只标脏 1×1 像素，若系统已存在更新区则不扩大其包围盒。</summary>
+    void InvalidateForFrame()
+    {
+        if (_surface.HasRenderedBitmap && !_clientPx.IsEmpty)
+        {
+            if (User32.GetUpdateRect(_hwnd, null, 0) != 0) return;
+            var tiny = new RECT(0, 0, 1, 1);
+            _selfFrameInvalidate = true;
+            User32.InvalidateRect(_hwnd, &tiny, 0);
+        }
+        else
+        {
+            _selfFrameInvalidate = false;
+            User32.InvalidateRect(_hwnd, null, 0);
+        }
+    }
+
     /// <summary>由 <see cref="Win32Platform.Run"/> 在帧到期时直接驱动，绕开低优先级 WM_TIMER/WM_PAINT 被高频鼠标移动饿死。</summary>
     internal void FlushDueFrame()
     {
         if (!CanPumpScheduledFrame) return;
         _frameScheduled = false;
         DisarmFrameTimer();
-        User32.InvalidateRect(_hwnd, null, 0);
+        InvalidateForFrame();
         User32.UpdateWindow(_hwnd);
     }
 
@@ -1385,7 +1405,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             _frameScheduled = true;
             _nextFrameDueTicks = now;
             _lastFrameDueTicks = now;
-            User32.InvalidateRect(_hwnd, null, 0);
+            InvalidateForFrame();
             return;
         }
         ArmScheduledFrame(dueTicks, now);
@@ -1967,7 +1987,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                     else if (!_closed && _hwnd != IntPtr.Zero)
                     {
                         _frameScheduled = false;
-                        User32.InvalidateRect(_hwnd, null, 0);
+                        InvalidateForFrame();
                         if (_visible && User32.IsIconic(_hwnd) == 0)
                             User32.UpdateWindow(_hwnd);
                     }
@@ -1982,7 +2002,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 else
                 {
                     _frameScheduled = false;
-                    User32.InvalidateRect(_hwnd, null, 0);
+                    InvalidateForFrame();
                     if (_visible && User32.IsIconic(_hwnd) == 0)
                         User32.UpdateWindow(_hwnd);
                 }
@@ -2183,6 +2203,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                             // 在确认非重入后先清除节流定时器并标脏客户区，再经 UpdateWindow 同步直达 WM_PAINT -> Paint()，
                             // 让新尺寸布局与后备缓冲在 WM_SIZE 返回前立即呈现，同时复用 Paint() 的重入保护与 BeginPaint/EndPaint 契约。
                             DisarmFrameTimer();
+                            _selfFrameInvalidate = false;
                             User32.InvalidateRect(_hwnd, null, 0);
                             User32.UpdateWindow(_hwnd);
                         }
@@ -2483,6 +2504,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             }
         }
 
+        bool selfFrameInvalidate = _selfFrameInvalidate;
+        _selfFrameInvalidate = false;
         _surface.ResetFramePresented();
         _inPaint = true;
         bool presented = false;
@@ -2507,13 +2530,44 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             presented = _surface.ConsumeFramePresented();
             if (!_closed && _hwnd != IntPtr.Zero && !_surface.IsGpuPresented)
             {
+                _surface.ConsumePendingBlit(out bool fullBlit, out var surfaceDamage);
                 var hdc = User32.GetDC(_hwnd);
                 if (hdc != IntPtr.Zero)
                 {
-                    // 软件渲染：若本帧更新了帧缓冲，整帧 BitBlt 确保不遗漏任何动画/局部光栅区域；
-                    // 仅窗口暴露补画时按 BeginPaint 捕获的 rcPaint 拷贝。
-                    _surface.Blit(hdc, hasPaintRect && !presented ? &paintRect : null);
+                    // 软件渲染：按 LockForUpdate 累积的精确设备像素损伤与窗口真实暴露区域求并后 BitBlt；
+                    // 仅由本类 InvalidateForFrame 注入的 1×1 唤醒区不扩大损伤包围盒。
+                    bool selfTinyOnly = selfFrameInvalidate && hasPaintRect
+                        && paintRect.Left == 0 && paintRect.Top == 0 && paintRect.Right <= 1 && paintRect.Bottom <= 1;
+                    if (fullBlit || (!presented && !hasPaintRect))
+                    {
+                        _surface.Blit(hdc, null);
+                    }
+                    else
+                    {
+                        RECT rc = default;
+                        bool hasRc = false;
+                        if (hasPaintRect && !selfTinyOnly && paintRect.Right > paintRect.Left && paintRect.Bottom > paintRect.Top)
+                        {
+                            rc = paintRect;
+                            hasRc = true;
+                        }
+                        if (!surfaceDamage.IsEmpty)
+                        {
+                            var dr = new RECT(surfaceDamage.X, surfaceDamage.Y, surfaceDamage.Right, surfaceDamage.Bottom);
+                            rc = hasRc
+                                ? new RECT(Math.Min(rc.Left, dr.Left), Math.Min(rc.Top, dr.Top), Math.Max(rc.Right, dr.Right), Math.Max(rc.Bottom, dr.Bottom))
+                                : dr;
+                            hasRc = true;
+                        }
+                        if (hasRc) _surface.Blit(hdc, &rc);
+                        else if (!_surface.HasRenderedBitmap) _surface.Blit(hdc, hasPaintRect ? &paintRect : null);
+                        else _surface.ResetSoftwareTiming();
+                    }
                     User32.ReleaseDC(_hwnd, hdc);
+                }
+                else
+                {
+                    _surface.ResetSoftwareTiming();
                 }
             }
         }
@@ -2575,13 +2629,27 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     internal void PresentOutsidePaint()
     {
         if (_inPaint || _closed || _hwnd == IntPtr.Zero) return;
+        _surface.ConsumePendingBlit(out bool fullBlit, out var surfaceDamage);
+        if (!fullBlit && surfaceDamage.IsEmpty)
+        {
+            _surface.ResetSoftwareTiming();
+            return;
+        }
         var hdc = User32.GetDC(_hwnd);
         if (hdc == IntPtr.Zero)
         {
             _surface.ResetSoftwareTiming();
             return;
         }
-        _surface.Blit(hdc, null, SoftwareBlitOrigin.OutsidePaint);
+        if (fullBlit)
+        {
+            _surface.Blit(hdc, null, SoftwareBlitOrigin.OutsidePaint);
+        }
+        else
+        {
+            var rc = new RECT(surfaceDamage.X, surfaceDamage.Y, surfaceDamage.Right, surfaceDamage.Bottom);
+            _surface.Blit(hdc, &rc, SoftwareBlitOrigin.OutsidePaint);
+        }
         User32.ReleaseDC(_hwnd, hdc);
     }
 
@@ -3029,8 +3097,15 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         PixelSize _size;
         bool _gpuPresented;
         bool _framePresented;
+        bool _hasRenderedContent;
+        bool _needsFullBlit;
+        bool _pendingFullBlit;
+        PixelRect _pendingDamage;
+        Locked? _locked;
 
         public Win32Surface(Win32Window owner) => _owner = owner;
+
+        internal bool HasRenderedBitmap => _bitmap != IntPtr.Zero && _hasRenderedContent;
 
         /// <summary>HWND（D3D11 交换链据此创建 DXGI 交换链）；窗口销毁后为 <see cref="IntPtr.Zero"/>。</summary>
         public IntPtr Hwnd => _owner._hwnd;
@@ -3050,7 +3125,11 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
         internal bool IsGpuPresented => _gpuPresented;
 
-        public void SetGpuPresented(bool active) => _gpuPresented = active;
+        public void SetGpuPresented(bool active)
+        {
+            _gpuPresented = active;
+            if (active) _needsFullBlit = true;
+        }
 
         public void NotifyGpuFramePresented() => _framePresented = true;
 
@@ -3069,20 +3148,70 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             return v;
         }
 
+        internal void ConsumePendingBlit(out bool full, out PixelRect damage)
+        {
+            full = _pendingFullBlit;
+            damage = _pendingDamage;
+            _pendingFullBlit = false;
+            _pendingDamage = default;
+        }
+
         public override PixelSize Size => _owner._clientPx;
         public override double Scale => _owner.RenderScale;
 
-        public ILockedFramebuffer Lock()
+        public ILockedFramebuffer Lock() => LockForUpdate(null);
+
+        public ILockedFramebuffer LockForUpdate(PixelRect? damage)
         {
             if (_owner._closed) throw new ObjectDisposedException(nameof(Win32Window));
-            _gpuPresented = false;
-            _framePresented = true;
+            bool readOnly = damage is { IsEmpty: true };
             var size = _owner._clientPx;
             if (size.IsEmpty) size = new PixelSize(1, 1);
-            if (_bitmap == IntPtr.Zero || _size != size) Recreate(size);
-            // CPU 写入 DIB 前必须确保 GDI 已完成对它的所有批处理操作
-            Gdi32.GdiFlush();
-            return new Locked(this, _bits, _size);
+            bool recreated = _bitmap == IntPtr.Zero || _size != size;
+            if (recreated)
+            {
+                Recreate(size);
+                _hasRenderedContent = false;
+                _needsFullBlit = true;
+            }
+            if (!readOnly)
+            {
+                bool wasGpu = _gpuPresented;
+                _gpuPresented = false;
+                _framePresented = true;
+                _hasRenderedContent = true;
+                if (recreated || wasGpu || _needsFullBlit || damage is null)
+                {
+                    _pendingFullBlit = true;
+                    _pendingDamage = default;
+                    _needsFullBlit = false;
+                }
+                else if (!_pendingFullBlit)
+                {
+                    var clipped = damage.Value.Intersect(new PixelRect(0, 0, _size.Width, _size.Height));
+                    if (!clipped.IsEmpty)
+                        _pendingDamage = _pendingDamage.IsEmpty ? clipped : _pendingDamage.Union(clipped);
+                }
+                // CPU 写入 DIB 前必须确保 GDI 已完成对它的所有批处理操作
+                Gdi32.GdiFlush();
+            }
+            var cached = _locked;
+            Locked locked;
+            if (cached is null)
+            {
+                locked = _locked = new Locked(this);
+            }
+            else if (!cached.InUse)
+            {
+                locked = cached;
+            }
+            else
+            {
+                // 极少见的重入锁（如写锁期间调用 ReadPixels）：分配独立实例避免覆盖外层状态
+                locked = new Locked(this);
+            }
+            locked.Reset(_bits, _size, readOnly);
+            return locked;
         }
 
         void Recreate(PixelSize size)
@@ -3199,20 +3328,30 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         sealed class Locked : ILockedFramebuffer
         {
             readonly Win32Surface _surface;
-            public Locked(Win32Surface surface, IntPtr address, PixelSize size)
+            bool _readOnly;
+            internal bool InUse;
+            public Locked(Win32Surface surface) => _surface = surface;
+
+            public void Reset(IntPtr address, PixelSize size, bool readOnly)
             {
-                _surface = surface;
                 Address = address;
                 Size = size;
+                _readOnly = readOnly;
+                InUse = true;
             }
 
-            public IntPtr Address { get; }
-            public PixelSize Size { get; }
+            public IntPtr Address { get; private set; }
+            public PixelSize Size { get; private set; }
             public int RowBytes => Size.Width * 4; // 32 位 DIB 每行天然 4 字节对齐
             public PixelFormat Format => PixelFormat.Bgra8888;
 
-            // 在 WM_PAINT 之外绘制时立即呈现新内容（WM_PAINT 中由 Paint 统一 BitBlt）
-            public void Dispose() => _surface._owner.PresentOutsidePaint();
+            // 在 WM_PAINT 之外绘制时立即呈现新内容（WM_PAINT 中由 Paint 统一 BitBlt；只读锁与重复释放不触发呈现）
+            public void Dispose()
+            {
+                if (!InUse) return;
+                InUse = false;
+                if (!_readOnly) _surface._owner.PresentOutsidePaint();
+            }
         }
     }
 }

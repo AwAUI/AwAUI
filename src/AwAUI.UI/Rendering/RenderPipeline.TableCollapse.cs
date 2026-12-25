@@ -145,7 +145,8 @@ public sealed partial class RenderPipeline
         var node = b.Layout;
         if (node is null) return;
         var own = node.CollapsedBorders;
-        _tableBoxes.TryGetValue(b.Element, out var boxes);
+        TableBoxes? boxes = null;
+        if (_hasTableBoxes) _tableBoxes.TryGetValue(b.Element, out boxes);
         if (own is null && boxes is null) return;
         // 格线在元素的盒局部坐标中录制（与 BoxPainter 的装饰相同）：虚线 / 点线 / 色带的非整数几何不随盒的绝对位置舍入
         var dc = _dc!;
@@ -183,7 +184,7 @@ public sealed partial class RenderPipeline
     float CollapsedBorderReach(RenderBox b)
     {
         float reach = b.Layout?.CollapsedBorders?.MaxWidth ?? 0;
-        if (_tableBoxes.TryGetValue(b.Element, out var boxes))
+        if (_hasTableBoxes && _tableBoxes.TryGetValue(b.Element, out var boxes))
             for (int i = 0; i < boxes.Used && i < boxes.Pool.Count; i++)
                 if (boxes.Pool[i].CollapsedBorders is { } cb) reach = Math.Max(reach, cb.MaxWidth);
         return reach;

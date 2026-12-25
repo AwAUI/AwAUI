@@ -116,6 +116,7 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     const uint FlagCompositeQueued = 1u << 20;
     const uint FlagDeferredChildMaps = 1u << 21;
     const uint FlagHiddenSettled = 1u << 22;
+    const uint FlagPendingTranslation = 1u << 23;
 
     /// <summary>本元素是否已排入 <see cref="UIRoot"/> 的纯合成脏队列（O(1) 去重）。</summary>
     public bool CompositeQueued
@@ -130,18 +131,12 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     ComputedStyle? _style;
     public ComputedStyle? Style
     {
-        get
-        {
-            if (_effects?.PendingTranslation is { } transform)
-            {
-                _style = _style!.WithAnimatedTransform(transform);
-                _effects.PendingTranslation = null;
-            }
-            return _style;
-        }
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        get => (_flags & FlagPendingTranslation) != 0 ? MaterializePendingTranslation() : _style;
         set
         {
             _style = value;
+            _flags &= ~FlagPendingTranslation;
             if (_effects is { } fx)
             {
                 fx.PendingTranslation = null;
@@ -150,13 +145,26 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
         }
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    ComputedStyle? MaterializePendingTranslation()
+    {
+        _flags &= ~FlagPendingTranslation;
+        if (_effects?.PendingTranslation is { } transform)
+        {
+            _style = _style!.WithAnimatedTransform(transform);
+            _effects.PendingTranslation = null;
+        }
+        return _style;
+    }
+
     // 只有 transform 列表可被延迟。合成路径从这里读不变量，矩阵求值使用当前列表。
     internal ComputedStyle? TranslationBasis => _style;
-    internal AwAUI.Css.Values.CssTransformList? PendingTranslation => _effects?.PendingTranslation;
+    internal AwAUI.Css.Values.CssTransformList? PendingTranslation => (_flags & FlagPendingTranslation) != 0 ? _effects?.PendingTranslation : null;
     internal void DeferTranslation(AwAUI.Css.Values.CssTransformList transform)
     {
         Effects.PendingTranslation = transform;
         Effects.Style = null;
+        _flags |= FlagPendingTranslation;
     }
 
     // 仅更新已验证、几何未变的平移叶子。其余特效与参考盒沿用上一次完整绘制的结果。

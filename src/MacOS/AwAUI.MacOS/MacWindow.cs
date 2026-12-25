@@ -89,6 +89,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     bool _frameRequested;   // 框架请求了下一帧
     bool _occluded;         // 窗口不可见（被完全遮挡 / 最小化 / 未显示）
     bool _tickDraw;         // 当前 drawRect: 由节拍驱动
+    bool _inClockPresent;   // 节拍回调中正在同步出帧并紧接着 displayRect:
     bool _drawnInTick;      // 节拍内的 display 确实调用了 drawRect:
     double _tickTarget;     // 当前节拍的预计呈现时间（相对平台时间原点，秒）
     double _lastFrameTime = double.NegativeInfinity;
@@ -1117,6 +1118,34 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         SendBool(_view, Sel("setNeedsDisplay:"), 1);
     }
 
+    /// <summary>让 AppKit 在下一个显示周期仅重绘指定的设备像素区域（不触发 OnFrame）。</summary>
+    void InvalidateDeviceRect(PixelRect damage)
+    {
+        if (_closed || damage.IsEmpty) return;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            var copy = damage;
+            _platform.Dispatcher.Post(() => InvalidateDeviceRect(copy));
+            return;
+        }
+        var rect = DeviceToViewRect(damage);
+        if (rect.Size.Width > 0 && rect.Size.Height > 0)
+            Send(_view, Sel("setNeedsDisplayInRect:"), rect);
+    }
+
+    /// <summary>将自顶向下的设备像素损伤区映射为 AppKit 左下原点的逻辑视图矩形（向外取整到整数点）。</summary>
+    NSRect DeviceToViewRect(PixelRect damage)
+    {
+        var size = ClientSize;
+        double scale = RenderScale;
+        if (scale <= 0) scale = 1;
+        double x0 = Math.Max(0, Math.Floor(damage.X / scale));
+        double x1 = Math.Min(size.Width, Math.Ceiling(damage.Right / scale));
+        double y0 = Math.Max(0, Math.Floor(size.Height - damage.Bottom / scale));
+        double y1 = Math.Min(size.Height, Math.Ceiling(size.Height - damage.Y / scale));
+        return new NSRect(x0, y0, Math.Max(0, x1 - x0), Math.Max(0, y1 - y0));
+    }
+
     /// <summary>按「是否需要帧」与可见性启停节拍源。</summary>
     void UpdateClock()
     {
@@ -1176,14 +1205,37 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             DispatchFrame(tick: true);
             return;
         }
+        _inClockPresent = true;
+        try { DispatchFrame(tick: true); }
+        finally { _inClockPresent = false; }
+        if (_closed || _mode != MacPresentationMode.Framebuffer) return;
+
+        bool hasUpdate = _surface.ConsumePendingBlit(out bool fullBlit, out var surfaceDamage);
+        if (!hasUpdate) return; // 本节拍未改写帧缓冲：跳过 AppKit display
+
         _tickDraw = true;
         _drawnInTick = false;
-        try { Send(_view, Sel("display")); } // 同步调用 drawRect:
+        try
+        {
+            if (fullBlit)
+            {
+                Send(_view, Sel("display"));
+            }
+            else
+            {
+                var rect = DeviceToViewRect(surfaceDamage);
+                if (rect.Size.Width > 0 && rect.Size.Height > 0)
+                    Send(_view, Sel("displayRect:"), rect);
+                else
+                    _drawnInTick = true; // 损伤完全落在视口外
+            }
+        }
         finally { _tickDraw = false; }
 
         if (!_drawnInTick && !_closed)
         {
-            // 视图当前不能绘制（例如窗口尚未上屏）：停止空转，交给 AppKit 在可绘制时调用 drawRect:
+            // 视图当前不能绘制（例如窗口尚未上屏）：恢复全帧待呈现标记，停止空转，交给 AppKit 在可绘制时调用 drawRect:
+            _surface.MarkFullBlitPending();
             _clock.Stop();
             SendBool(_view, Sel("setNeedsDisplay:"), 1);
         }
@@ -1247,20 +1299,51 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
     internal bool ShouldClose() => Events?.OnCloseRequested() ?? true;
 
-    internal void DrawRect()
+    internal void DrawRect(NSRect dirtyRect)
     {
         _drawnInTick = _tickDraw;
         if (_mode != MacPresentationMode.Framebuffer) return; // GPU 模式下重绘策略为 Never，防御性检查
         _inDrawRect = true;
+        bool needExtraFull = false;
+        PixelRect extraDamage = default;
         try
         {
-            DispatchFrame(_tickDraw);
-            if (_closed || _mode != MacPresentationMode.Framebuffer) return;
-            BlitFramebuffer();
+            if (!_tickDraw)
+            {
+                DispatchFrame(tick: false);
+                if (_closed || _mode != MacPresentationMode.Framebuffer) return;
+                if (_surface.ConsumePendingBlit(out bool fullBlit, out var surfaceDamage))
+                {
+                    if (fullBlit)
+                    {
+                        var size = ClientSize;
+                        if (dirtyRect.Origin.X > 1e-3 || dirtyRect.Origin.Y > 1e-3
+                            || dirtyRect.Origin.X + dirtyRect.Size.Width < size.Width - 1e-3
+                            || dirtyRect.Origin.Y + dirtyRect.Size.Height < size.Height - 1e-3)
+                            needExtraFull = true;
+                    }
+                    else if (!surfaceDamage.IsEmpty)
+                    {
+                        var need = DeviceToViewRect(surfaceDamage);
+                        if (need.Origin.X < dirtyRect.Origin.X - 1e-3 || need.Origin.Y < dirtyRect.Origin.Y - 1e-3
+                            || need.Origin.X + need.Size.Width > dirtyRect.Origin.X + dirtyRect.Size.Width + 1e-3
+                            || need.Origin.Y + need.Size.Height > dirtyRect.Origin.Y + dirtyRect.Size.Height + 1e-3)
+                            extraDamage = surfaceDamage;
+                    }
+                }
+            }
+            BlitFramebuffer(dirtyRect);
         }
         finally
         {
             _inDrawRect = false;
+        }
+        // drawRect: 返回时 AppKit 会清空当前脏区标记，补刷必须投递到下一次消息循环
+        if (needExtraFull) _platform.Dispatcher.Post(Invalidate);
+        else if (!extraDamage.IsEmpty)
+        {
+            var copy = extraDamage;
+            _platform.Dispatcher.Post(() => InvalidateDeviceRect(copy));
         }
     }
 
@@ -1297,7 +1380,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             Events?.OnResized(size, scale);
         }
 
-        bool noContent = _mode == MacPresentationMode.MetalLayer ? !_metalHasFrame : _surface.Framebuffer == null;
+        bool noContent = _mode == MacPresentationMode.MetalLayer ? !_metalHasFrame : !_surface.HasRenderedContent;
         if (!(tick || _frameRequested || resized || noContent)) return;
         _frameRequested = false; // 先清除：OnFrame 内的请求留给下一个节拍
         double t = tick ? _tickTarget : HostTime.Now - _platform.Epoch;
@@ -1310,26 +1393,57 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         if (_mode == MacPresentationMode.MetalLayer) _metalHasFrame = true;
     }
 
-    /// <summary>软件模式：把帧缓冲画到视图上（在 drawRect: 中）。</summary>
-    void BlitFramebuffer()
+    /// <summary>软件模式：按 AppKit 传入的 <paramref name="dirtyRect"/> 只拷贝帧缓冲对应的设备像素子矩形。</summary>
+    void BlitFramebuffer(NSRect dirtyRect)
     {
         var size = ClientSize;
         double scale = RenderScale;
         var fb = _surface.Framebuffer;
-        if (fb == null) return;
+        if (fb == null || scale <= 0) return;
         var nsContext = Send(Class("NSGraphicsContext"), Sel("currentContext"));
         if (nsContext == IntPtr.Zero) return;
         var cg = Send(nsContext, Sel("CGContext"));
 
-        var provider = CG.CGDataProviderCreateWithData(IntPtr.Zero, fb.Address, (UIntPtr)(ulong)(fb.RowBytes * fb.Height), IntPtr.Zero);
-        var image = CG.CGImageCreate((UIntPtr)(uint)fb.Width, (UIntPtr)(uint)fb.Height, (UIntPtr)8u, (UIntPtr)32u,
+        int x0 = 0, y0 = 0, x1 = fb.Width, y1 = fb.Height;
+        if (dirtyRect.Size.Width > 0 && dirtyRect.Size.Height > 0)
+        {
+            x0 = Math.Max(0, (int)Math.Floor(dirtyRect.Origin.X * scale));
+            x1 = Math.Min(fb.Width, (int)Math.Ceiling((dirtyRect.Origin.X + dirtyRect.Size.Width) * scale));
+            y0 = Math.Max(0, (int)Math.Floor((size.Height - (dirtyRect.Origin.Y + dirtyRect.Size.Height)) * scale));
+            y1 = Math.Min(fb.Height, (int)Math.Ceiling((size.Height - dirtyRect.Origin.Y) * scale));
+        }
+        int subW = x1 - x0, subH = y1 - y0;
+        if (subW <= 0 || subH <= 0) return;
+
+        // 先对完整水平条带 [0, y0, fb.Width, subH) 建 CGDataProvider（长度精确为 subH * RowBytes，满足 CGImage 校验且不越界），
+        // 水平方向需裁剪时再经零拷贝 CGImageCreateWithImageInRect 切出 [x0, 0, subW, subH)。
+        IntPtr bandPtr = fb.Address + (nint)y0 * fb.RowBytes;
+        ulong bandLen = (ulong)subH * (ulong)fb.RowBytes;
+        var provider = CG.CGDataProviderCreateWithData(IntPtr.Zero, bandPtr, (UIntPtr)bandLen, IntPtr.Zero);
+        if (provider == IntPtr.Zero) return;
+        var bandImage = CG.CGImageCreate((UIntPtr)(uint)fb.Width, (UIntPtr)(uint)subH, (UIntPtr)8u, (UIntPtr)32u,
             (UIntPtr)(uint)fb.RowBytes, SrgbColorSpace, CG.AlphaPremultipliedLast, provider, IntPtr.Zero, 0, 0);
+        if (bandImage == IntPtr.Zero)
+        {
+            CG.CGDataProviderRelease(provider);
+            return;
+        }
+        IntPtr cropped = IntPtr.Zero;
+        IntPtr drawImage = bandImage;
+        if (x0 > 0 || subW < fb.Width)
+        {
+            cropped = CG.CGImageCreateWithImageInRect(bandImage, new NSRect(x0, 0, subW, subH));
+            if (cropped != IntPtr.Zero) drawImage = cropped;
+        }
         CG.CGContextSetInterpolationQuality(cg, 1); // 不插值：帧缓冲与设备像素一一对应
         CG.CGContextSetBlendMode(cg, CG.BlendModeCopy);
-        double w = fb.Width / scale, h = fb.Height / scale;
-        // 视图坐标原点在左下：让帧缓冲顶边与视图顶边对齐
-        CG.CGContextDrawImage(cg, new NSRect(0, size.Height - h, w, h), image);
-        CG.CGImageRelease(image);
+        // 视图坐标原点在左下：让帧缓冲子矩形与视图对应设备像素精确对齐
+        if (drawImage == bandImage && (x0 > 0 || subW < fb.Width))
+            CG.CGContextDrawImage(cg, new NSRect(0, size.Height - y1 / scale, fb.Width / scale, subH / scale), drawImage);
+        else
+            CG.CGContextDrawImage(cg, new NSRect(x0 / scale, size.Height - y1 / scale, subW / scale, subH / scale), drawImage);
+        if (cropped != IntPtr.Zero) CG.CGImageRelease(cropped);
+        CG.CGImageRelease(bandImage);
         CG.CGDataProviderRelease(provider);
     }
 
@@ -1976,8 +2090,15 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     {
         readonly MacWindow _owner;
         public Bitmap? Framebuffer;
+        bool _hasRenderedContent;
+        bool _needsFullBlit;
+        bool _pendingFullBlit;
+        PixelRect _pendingDamage;
+        Locked? _locked;
 
         public MacSurface(MacWindow owner) => _owner = owner;
+
+        internal bool HasRenderedContent => Framebuffer != null && _hasRenderedContent;
 
         public override PixelSize Size => PixelSize.FromSize(_owner.ClientSize, _owner.RenderScale);
         public override double Scale => _owner.RenderScale;
@@ -1991,39 +2112,117 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         /// <summary>读取即切换到 GPU 呈现（视图上加一个 CAMetalLayer 子层）。只能在主线程上调用。</summary>
         public IntPtr MetalLayer => _owner.EnterMetalLayerMode();
 
-        public ILockedFramebuffer Lock()
+        internal void MarkFullBlitPending()
+        {
+            _pendingFullBlit = true;
+            _pendingDamage = default;
+        }
+
+        internal bool ConsumePendingBlit(out bool full, out PixelRect damage)
+        {
+            full = _pendingFullBlit;
+            damage = _pendingDamage;
+            _pendingFullBlit = false;
+            _pendingDamage = default;
+            return full || !damage.IsEmpty;
+        }
+
+        public ILockedFramebuffer Lock() => LockForUpdate(null);
+
+        public ILockedFramebuffer LockForUpdate(PixelRect? damage)
         {
             _owner.EnterFramebufferMode();
+            bool readOnly = damage is { IsEmpty: true };
             var size = Size;
             if (size.IsEmpty) size = new PixelSize(1, 1);
-            if (Framebuffer == null || Framebuffer.Size != size)
+            bool recreated = Framebuffer == null || Framebuffer.Size != size;
+            if (recreated)
             {
                 Framebuffer?.Dispose();
                 Framebuffer = new Bitmap(size);
+                _hasRenderedContent = false;
+                _needsFullBlit = true;
             }
-            return new Locked(Framebuffer, _owner);
+            bool full = false;
+            PixelRect clipped = default;
+            if (!readOnly)
+            {
+                _hasRenderedContent = true;
+                if (recreated || _needsFullBlit || damage is null)
+                {
+                    _pendingFullBlit = true;
+                    _pendingDamage = default;
+                    _needsFullBlit = false;
+                    full = true;
+                }
+                else
+                {
+                    clipped = damage.Value.Intersect(new PixelRect(0, 0, Framebuffer!.Width, Framebuffer.Height));
+                    if (!_pendingFullBlit && !clipped.IsEmpty)
+                        _pendingDamage = _pendingDamage.IsEmpty ? clipped : _pendingDamage.Union(clipped);
+                    full = _pendingFullBlit;
+                }
+            }
+            var cached = _locked;
+            Locked locked;
+            if (cached is null)
+            {
+                locked = _locked = new Locked(_owner);
+            }
+            else if (!cached.InUse)
+            {
+                locked = cached;
+            }
+            else
+            {
+                locked = new Locked(_owner);
+            }
+            locked.Reset(Framebuffer!, readOnly, full, clipped);
+            return locked;
         }
 
         public void Dispose()
         {
             Framebuffer?.Dispose();
             Framebuffer = null;
+            _hasRenderedContent = false;
+            _needsFullBlit = false;
         }
 
         sealed class Locked : ILockedFramebuffer
         {
-            readonly Bitmap _bitmap;
             readonly MacWindow _owner;
-            public Locked(Bitmap bitmap, MacWindow owner) { _bitmap = bitmap; _owner = owner; }
-            public IntPtr Address => _bitmap.Address;
-            public PixelSize Size => _bitmap.Size;
-            public int RowBytes => _bitmap.RowBytes;
-            public PixelFormat Format => _bitmap.Format;
+            Bitmap? _bitmap;
+            bool _readOnly;
+            bool _full;
+            PixelRect _damage;
+            internal bool InUse;
 
-            // 在 drawRect: 之外绘制时（包括 GPU 回退到软件后从节拍里绘制），只需让 AppKit 在下一个显示周期呈现新内容（不再触发 OnFrame）
+            public Locked(MacWindow owner) => _owner = owner;
+
+            public void Reset(Bitmap bitmap, bool readOnly, bool full, PixelRect damage)
+            {
+                _bitmap = bitmap;
+                _readOnly = readOnly;
+                _full = full;
+                _damage = damage;
+                InUse = true;
+            }
+
+            public IntPtr Address => _bitmap!.Address;
+            public PixelSize Size => _bitmap!.Size;
+            public int RowBytes => _bitmap!.RowBytes;
+            public PixelFormat Format => _bitmap!.Format;
+
+            // 在 drawRect: / 节拍同步呈现之外绘制时（包括 GPU 回退到软件后绘制），只需让 AppKit 在下一个显示周期呈现脏区（只读锁与重复释放不触发）
             public void Dispose()
             {
-                if (!_owner._inDrawRect) _owner.Invalidate();
+                if (!InUse) return;
+                InUse = false;
+                _bitmap = null;
+                if (_readOnly || _owner._inDrawRect || _owner._inClockPresent) return;
+                if (_full) _owner.Invalidate();
+                else if (!_damage.IsEmpty) _owner.InvalidateDeviceRect(_damage);
             }
         }
     }

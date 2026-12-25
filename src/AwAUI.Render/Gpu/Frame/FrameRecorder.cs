@@ -272,7 +272,9 @@ internal sealed partial class FrameRecorder
     readonly bool _supportsSpecializedPipelines;
     readonly bool _supportsPerspectiveQuad;
     readonly bool _supportsCapsuleQuad;
+    readonly bool _supportsSegmentCapQuad;
     readonly bool _supportsCircleRuns;
+    readonly bool _supportsCapsuleRuns;
     readonly bool _supportsMaxBlend;
     readonly bool _supportsDualSourceBlend;
     readonly int _maxTextureSize;
@@ -303,7 +305,9 @@ internal sealed partial class FrameRecorder
         _supportsSpecializedPipelines = capabilities?.SupportsSpecializedPipelines ?? false;
         _supportsPerspectiveQuad = capabilities?.SupportsPerspectiveQuad ?? false;
         _supportsCapsuleQuad = capabilities?.SupportsCapsuleQuad ?? false;
+        _supportsSegmentCapQuad = capabilities?.SupportsSegmentCapQuad ?? false;
         _supportsCircleRuns = capabilities?.SupportsCircleRuns ?? false;
+        _supportsCapsuleRuns = capabilities?.SupportsCapsuleRuns ?? false;
         _supportsMaxBlend = capabilities?.SupportsMaxBlend ?? false;
         _supportsDualSourceBlend = capabilities?.SupportsDualSourceBlend ?? false;
         _maxTextureSize = capabilities?.MaxTextureSize > 0 ? capabilities.MaxTextureSize : 8192;
@@ -352,10 +356,42 @@ internal sealed partial class FrameRecorder
 
         /// <summary>解析裁剪形状在 <see cref="FrameGraph.ClipShapes"/> 中的下标；−1 表示没有。</summary>
         public int ShapeIndex = -1;
+        /// <summary>解析形状覆盖率恒为 1 的保守内接矩形（含 1px 抗锯齿余量），实例完全落入其中时可跳过片元裁剪计算。</summary>
+        public bool HasSafeCore;
+        public float SafeL, SafeT, SafeR, SafeB;
         /// <summary>解析形状几何（仅在需要嵌套非矩形裁剪、调用 <see cref="FrameRecorder.Materialize"/> 时才惰性构造成路径，避免热路径分配）。</summary>
         public RoundRect ShapeRoundRect;
         public Matrix3x2 ShapeCtm;
         public bool ShapeAntiAlias;
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        public bool IsInsideSafeCore(PixelRect bounds) =>
+            HasSafeCore && bounds.X >= SafeL && bounds.Y >= SafeT && bounds.Right <= SafeR && bounds.Bottom <= SafeB;
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        public bool IsInsideSafeCore(Vector4 bounds) =>
+            HasSafeCore && bounds.X >= SafeL && bounds.Y >= SafeT && bounds.Z <= SafeR && bounds.W <= SafeB;
+
+        public void SetSafeCore(in GpuClipShape shape)
+        {
+            float rxL = MathF.Max(shape.RadiiX.X, shape.RadiiX.W);
+            float rxR = MathF.Max(shape.RadiiX.Y, shape.RadiiX.Z);
+            float ryT = MathF.Max(shape.RadiiY.X, shape.RadiiY.Y);
+            float ryB = MathF.Max(shape.RadiiY.Z, shape.RadiiY.W);
+            float l = shape.Rect.X + rxL + 1f;
+            float t = shape.Rect.Y + ryT + 1f;
+            float r = shape.Rect.Z - rxR - 1f;
+            float b = shape.Rect.W - ryB - 1f;
+            if (l < r && t < b)
+            {
+                HasSafeCore = true;
+                SafeL = l; SafeT = t; SafeR = r; SafeB = b;
+            }
+            else
+            {
+                HasSafeCore = false;
+            }
+        }
 
         public bool IsEmpty => Bounds.IsEmpty;
         public bool HasMask => Mask is not null || (SlotFrame >= 0 && Slot.IsValid) || (MaskSource is { } src && src.HasMask);
@@ -371,6 +407,7 @@ internal sealed partial class FrameRecorder
             Slot = default;
             SlotFrame = -1;
             ShapeIndex = -1;
+            HasSafeCore = false;
             ShapeRoundRect = default;
             ShapeCtm = default;
             ShapeAntiAlias = false;
@@ -464,6 +501,8 @@ internal sealed partial class FrameRecorder
         next.Slot = clip.Slot;
         next.SlotFrame = clip.SlotFrame;
         next.ShapeIndex = clip.ShapeIndex;
+        next.HasSafeCore = clip.HasSafeCore;
+        next.SafeL = clip.SafeL; next.SafeT = clip.SafeT; next.SafeR = clip.SafeR; next.SafeB = clip.SafeB;
         next.ShapeRoundRect = clip.ShapeRoundRect;
         next.ShapeCtm = clip.ShapeCtm;
         next.ShapeAntiAlias = clip.ShapeAntiAlias;
@@ -1281,6 +1320,7 @@ internal sealed partial class FrameRecorder
                 int mergedIndex = _graph.AddClipShape(merged);
                 var mergedClip = RentClip(mergedBounds);
                 mergedClip.ShapeIndex = mergedIndex;
+                mergedClip.SetSafeCore(in merged);
                 mergedClip.ShapeRoundRect = new RoundRect(
                     mergedRect,
                     new Size(merged.RadiiX.X, merged.RadiiY.X),
@@ -1296,6 +1336,7 @@ internal sealed partial class FrameRecorder
         int index = _graph.AddClipShape(innerShape);
         var next = RentClip(bounds);
         next.ShapeIndex = index;
+        next.SetSafeCore(in innerShape);
         next.ShapeRoundRect = shape;
         next.ShapeCtm = ctm;
         next.ShapeAntiAlias = aa;
@@ -1982,7 +2023,7 @@ internal sealed partial class FrameRecorder
             q.Clip = new Vector4(slot.X - clip.MaskRect.X, slot.Y - clip.MaskRect.Y, 1, 0);
             clipKey = slot.Page;
         }
-        if (clip.ShapeIndex >= 0) q.Clip.W = clip.ShapeIndex + 1;
+        q.Clip.W = clip.ShapeIndex >= 0 && !clip.IsInsideSafeCore(q.Bounds) ? clip.ShapeIndex + 1 : 0;
         bool readsDst = mode != BlendMode.SrcOver;
         q.Kinds.Blend = readsDst ? (uint)mode + 1 : 0;
         var ops = _target.Ops;
@@ -2093,7 +2134,7 @@ internal sealed partial class FrameRecorder
             q.Clip = new Vector4(clipSlot.X - clip.MaskRect.X, clipSlot.Y - clip.MaskRect.Y, 1, 0);
             clipKey = clipSlot.Page;
         }
-        if (clip.ShapeIndex >= 0) q.Clip.W = clip.ShapeIndex + 1;
+        q.Clip.W = clip.ShapeIndex >= 0 && !clip.IsInsideSafeCore(bounds) ? clip.ShapeIndex + 1 : 0;
         slot.Touch(_frame);
         q.Bounds = Box(bounds);
         q.Kinds.Shape = QuadShape.Mask;
@@ -2625,11 +2666,34 @@ internal sealed partial class FrameRecorder
 
     void DrawSegment(LineSegment line, in PaintData paint, object? brush, Stroke stroke, bool aa)
     {
+        if (TryEmitBoxLine(line.P0, line.P1, paint, brush, stroke, aa)) return;
         if (TryEmitCapsuleLine(line.P0, line.P1, paint, brush, stroke, aa)) return;
         var builder = _polylineScratch ??= new PathBuilder();
         builder.Clear().MoveTo(line.P0).LineTo(line.P1);
         builder.FillRule = FillRule.NonZero;
         StrokePath(builder.ToPathShared(), paint, brush, stroke, aa);
+    }
+
+    /// <summary>轴对齐平头/方头直线段直接作为解析 <see cref="QuadShape.Rect"/> 发射，避免退回 CPU 路径光栅化与掩码分配。</summary>
+    bool TryEmitBoxLine(Point p0, Point p1, in PaintData paint, object? brush, Stroke stroke, bool aa)
+    {
+        if (!aa || stroke.Dashes is not null || stroke.Cap == StrokeCap.Round || !(stroke.Width > 0f)) return false;
+        bool horiz = p0.Y == p1.Y;
+        bool vert = p0.X == p1.X;
+        if (!horiz && !vert) return false;
+        if (horiz && vert)
+        {
+            if (stroke.Cap == StrokeCap.Butt) return true;
+        }
+        var ctm = _state.Ctm;
+        if (!IsPositiveScaleTranslate(ctm)) return false;
+        float half = stroke.Width * 0.5f;
+        float ext = stroke.Cap == StrokeCap.Square ? half : 0f;
+        Rect r = horiz
+            ? Rect.FromLTRB(MathF.Min(p0.X, p1.X) - ext, p0.Y - half, MathF.Max(p0.X, p1.X) + ext, p0.Y + half)
+            : Rect.FromLTRB(p0.X - half, MathF.Min(p0.Y, p1.Y) - ext, p0.X + half, MathF.Max(p0.Y, p1.Y) + ext);
+        FillRect(r, paint, brush, aa);
+        return true;
     }
 
     void FillPath(VectorPath path, in PaintData paint, object? brush, bool aa, float edgeExponent = 1f)
@@ -2702,8 +2766,16 @@ internal sealed partial class FrameRecorder
 
     bool TryEmitCapsuleLine(Point p0, Point p1, in PaintData paint, object? brush, Stroke stroke, bool aa)
     {
-        if (!_supportsCapsuleQuad || stroke.Dashes is not null || stroke.Cap != StrokeCap.Round || !(stroke.Width > 0f))
+        if (!_supportsCapsuleQuad || stroke.Dashes is not null || !(stroke.Width > 0f))
             return false;
+        float capKind = stroke.Cap switch
+        {
+            StrokeCap.Round => 0f,
+            StrokeCap.Butt when _supportsSegmentCapQuad => 1f,
+            StrokeCap.Square when _supportsSegmentCapQuad => 2f,
+            _ => -1f,
+        };
+        if (capKind < 0f) return false;
         var ctm = _state.Ctm;
         if (!IsPositiveScaleTranslate(ctm) || MathF.Abs(ctm.M11 - ctm.M22) > 1e-4f) return false;
         var clip = _state.Clip;
@@ -2713,7 +2785,8 @@ internal sealed partial class FrameRecorder
 
         float scale = ctm.M11;
         float radius = stroke.Width * 0.5f * scale;
-        float margin = radius + 1.5f;
+        // 方头端点在 45° 斜线处向两侧外扩 √2 · radius，按保守包围盒留足余量
+        float margin = (capKind > 1.5f ? radius * 1.4142136f : radius) + 1.5f;
         float ax = p0.X * scale + ctm.M31, ay = p0.Y * scale + ctm.M32;
         float bx = p1.X * scale + ctm.M31, by = p1.Y * scale + ctm.M32;
         var segRect = PixelRect.RoundOut(new Rect(
@@ -2724,7 +2797,7 @@ internal sealed partial class FrameRecorder
 
         q.Bounds = Box(clipped);
         q.Shape = new Vector4(ax, ay, bx, by);
-        q.Extra = new Vector4(radius, clipped == segRect ? 0f : 1f, 0f, 0f);
+        q.Extra = new Vector4(radius, clipped == segRect ? 0f : 1f, capKind, 0f);
         q.Kinds.Shape = QuadShape.Capsule;
         if (!aa) q.Kinds.Paint |= QuadPaint.Aliased;
         Emit(ref q, default, lut, mode, clip);
@@ -2791,10 +2864,110 @@ internal sealed partial class FrameRecorder
 
         if (isOpaqueSolid)
         {
+            bool allowFastBatch = !clip.HasMask && _cachedBackdropTarget is null && mode == BlendMode.SrcOver;
+            // 紧凑胶囊实例流（每段 16 B 替代 176 B）：适用于不透明纯色抗锯齿多段曲线描边，上传与写入均缩减 ~11×
+            if (_supportsCapsuleRuns && allowFastBatch && aa && (clip.ShapeIndex < 0 || clip.IsInsideSafeCore(area)))
+            {
+                int estSegs = 0;
+                if (cachedPolylines is not null)
+                {
+                    var runs = cachedPolylines.Runs;
+                    for (int ri = 0; ri < runs.Length; ri++)
+                    {
+                        int n = runs[ri].Count;
+                        if (n > 0) estSegs += n == 1 ? 1 : (runs[ri].Closed ? n : n - 1);
+                    }
+                }
+                else
+                {
+                    for (int pi = 0; pi < _polylinePool.Count; pi++)
+                    {
+                        int n = _polylinePool[pi].Points.Count;
+                        if (n > 0) estSegs += n == 1 ? 1 : (_polylinePool[pi].Closed ? n : n - 1);
+                    }
+                }
+                if (estSegs >= 16 && estSegs <= MaxInstancesPerFrame - _graph.TotalInstanceCount)
+                {
+                    var cb = clip.Bounds;
+                    var dst = _graph.BeginCapsules(estSegs, Box(cb), q.Color, new Vector4(radius, 0f, 0f, 0f));
+                    int written = 0;
+                    PixelRect runBounds = default;
+                    if (cachedPolylines is not null)
+                    {
+                        var allPts = cachedPolylines.Points;
+                        var runs = cachedPolylines.Runs;
+                        for (int ri = 0; ri < runs.Length; ri++)
+                        {
+                            var run = runs[ri];
+                            int n = run.Count;
+                            if (n == 0) continue;
+                            int start = run.Start;
+                            if (n == 1)
+                            {
+                                float ax = allPts[start].X * scale + tx, ay = allPts[start].Y * scale + ty;
+                                var clipped = CapsuleSegRect(ax, ay, ax, ay, margin).Intersect(cb);
+                                if (clipped.IsEmpty) continue;
+                                dst[written++] = new Vector4(ax, ay, ax, ay);
+                                runBounds = written == 1 ? clipped : runBounds.Union(clipped);
+                                _instancePixels += (long)clipped.Width * clipped.Height;
+                                continue;
+                            }
+                            int segCount = run.Closed ? n : n - 1;
+                            for (int i = 0; i < segCount; i++)
+                            {
+                                var p0 = allPts[start + i];
+                                var p1 = allPts[start + ((i + 1) % n)];
+                                float ax = p0.X * scale + tx, ay = p0.Y * scale + ty;
+                                float bx = p1.X * scale + tx, by = p1.Y * scale + ty;
+                                var clipped = CapsuleSegRect(ax, ay, bx, by, margin).Intersect(cb);
+                                if (clipped.IsEmpty) continue;
+                                dst[written++] = new Vector4(ax, ay, bx, by);
+                                runBounds = written == 1 ? clipped : runBounds.Union(clipped);
+                                _instancePixels += (long)clipped.Width * clipped.Height;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int pi = 0; pi < _polylinePool.Count; pi++)
+                        {
+                            var pts = _polylinePool[pi].Points;
+                            int n = pts.Count;
+                            if (n == 0) continue;
+                            if (n == 1)
+                            {
+                                float ax = pts[0].X * scale + tx, ay = pts[0].Y * scale + ty;
+                                var clipped = CapsuleSegRect(ax, ay, ax, ay, margin).Intersect(cb);
+                                if (clipped.IsEmpty) continue;
+                                dst[written++] = new Vector4(ax, ay, ax, ay);
+                                runBounds = written == 1 ? clipped : runBounds.Union(clipped);
+                                _instancePixels += (long)clipped.Width * clipped.Height;
+                                continue;
+                            }
+                            int segCount = _polylinePool[pi].Closed ? n : n - 1;
+                            for (int i = 0; i < segCount; i++)
+                            {
+                                var p0 = pts[i];
+                                var p1 = pts[(i + 1) % n];
+                                float ax = p0.X * scale + tx, ay = p0.Y * scale + ty;
+                                float bx = p1.X * scale + tx, by = p1.Y * scale + ty;
+                                var clipped = CapsuleSegRect(ax, ay, bx, by, margin).Intersect(cb);
+                                if (clipped.IsEmpty) continue;
+                                dst[written++] = new Vector4(ax, ay, bx, by);
+                                runBounds = written == 1 ? clipped : runBounds.Union(clipped);
+                                _instancePixels += (long)clipped.Width * clipped.Height;
+                            }
+                        }
+                    }
+                    if (written > 0)
+                        _target.Ops.Add(_graph.EndCapsules(written, runBounds));
+                    return true;
+                }
+            }
+
             q.Kinds.Shape = QuadShape.Capsule;
             if (!aa) q.Kinds.Paint |= QuadPaint.Aliased;
 
-            bool allowFastBatch = !clip.HasMask && _cachedBackdropTarget is null && mode == BlendMode.SrcOver;
             int clipShapeW = clip.ShapeIndex >= 0 ? clip.ShapeIndex + 1 : 0;
             if (allowFastBatch && clipShapeW != 0) q.Clip.W = clipShapeW;
             DrawFrameOp? batchOp = null;
@@ -2998,14 +3171,24 @@ internal sealed partial class FrameRecorder
 
         if (allowFastBatch && batchOp is not null)
         {
-            int idx = _graph.Add(in q);
+            ref var dst = ref _graph.ReserveUninit(out int idx);
+            dst.Bounds = Box(clipped);
+            dst.Shape = new Vector4(ax, ay, bx, by);
+            dst.Color = q.Color;
+            dst.Clip = clip.ShapeIndex >= 0 && !clip.IsInsideSafeCore(clipped) ? new Vector4(0f, 0f, 0f, clip.ShapeIndex + 1) : default;
+            dst.Extra = new Vector4(radius, clipped == segRect ? 0f : 1f, 0f, 0f);
+            dst.Kinds = q.Kinds;
             _graph.AppendContiguousToDrawOp(batchOp, idx, clipped);
             _instancePixels += (long)clipped.Width * clipped.Height;
         }
         else
         {
             Emit(ref q, default, lut, mode, clip);
+            var expectPipe = _supportsSpecializedPipelines ? GpuPipelineKind.QuadFast : GpuPipelineKind.Quad;
             if (allowFastBatch && ops.Count > 0 && ops[ops.Count - 1] is DrawFrameOp tail
+                && tail.Pipeline == expectPipe
+                && tail.CopyOp is null
+                && tail.Blend == GpuBlendState.PremultipliedOver
                 && tail.Last == _graph.InstanceCount - 1
                 && tail.Coverage.IsEmpty && tail.Lut.IsEmpty && tail.Clip is null)
             {
@@ -3082,12 +3265,12 @@ internal sealed partial class FrameRecorder
         int count = _pendingPaths.Count;
         if (count == 0) return;
         long totalArea = 0;
-        if (count < 4)
+        if (count < 16)
         {
             for (int i = 0; i < count; i++)
                 totalArea += (long)_pendingPaths[i].Area.Width * _pendingPaths[i].Area.Height;
         }
-        if (count == 1 || (count < 4 && totalArea < 16384))
+        if (count == 1 || (count < 16 && totalArea < 16384))
         {
             for (int i = 0; i < count; i++)
             {

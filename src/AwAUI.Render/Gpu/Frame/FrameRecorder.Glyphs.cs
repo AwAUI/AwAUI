@@ -167,7 +167,7 @@ internal sealed partial class FrameRecorder
                     dst.Paint1 = q.Paint1;
                     dst.Extra = q.Extra;
                     dst.Texture = new System.Numerics.Vector4(lcdSlot.X - left, lcdSlot.Y - top, 0, bgr ? 1f : 0f);
-                    dst.Clip = q.Clip;
+                    dst.Clip = clipShapeW != 0 && !clip.IsInsideSafeCore(rect) ? new System.Numerics.Vector4(0f, 0f, 0f, clipShapeW) : default;
                     dst.Kinds = q.Kinds;
                     _graph.AppendContiguousToDrawOp(batchOp, idx, rect);
                     _instancePixels += (long)rect.Width * rect.Height;
@@ -202,7 +202,7 @@ internal sealed partial class FrameRecorder
                 dst.Paint1 = q.Paint1;
                 dst.Extra = q.Extra;
                 dst.Texture = new System.Numerics.Vector4(slot.X - left, slot.Y - top, 0, 0);
-                dst.Clip = q.Clip;
+                dst.Clip = clipShapeW != 0 && !clip.IsInsideSafeCore(rect) ? new System.Numerics.Vector4(0f, 0f, 0f, clipShapeW) : default;
                 dst.Kinds = q.Kinds;
                 _graph.AppendContiguousToDrawOp(batchOp, idx, rect);
                 _instancePixels += (long)rect.Width * rect.Height;
@@ -387,7 +387,7 @@ internal sealed partial class FrameRecorder
                         dst.Paint1 = q.Paint1;
                         dst.Extra = q.Extra;
                         dst.Texture = new System.Numerics.Vector4(lcdSlot.X - left, lcdSlot.Y - top, 0, bgr ? 1f : 0f);
-                        dst.Clip = q.Clip;
+                        dst.Clip = clipShapeW != 0 && !clip.IsInsideSafeCore(rect) ? new System.Numerics.Vector4(0f, 0f, 0f, clipShapeW) : default;
                         dst.Kinds = q.Kinds;
                         _graph.AppendContiguousToDrawOp(batchOp, idx, rect);
                         _instancePixels += (long)rect.Width * rect.Height;
@@ -422,7 +422,7 @@ internal sealed partial class FrameRecorder
                     dst.Paint1 = q.Paint1;
                     dst.Extra = q.Extra;
                     dst.Texture = new System.Numerics.Vector4(slot.X - left, slot.Y - top, 0, 0);
-                    dst.Clip = q.Clip;
+                    dst.Clip = clipShapeW != 0 && !clip.IsInsideSafeCore(rect) ? new System.Numerics.Vector4(0f, 0f, 0f, clipShapeW) : default;
                     dst.Kinds = q.Kinds;
                     _graph.AppendContiguousToDrawOp(batchOp, idx, rect);
                     _instancePixels += (long)rect.Width * rect.Height;
@@ -604,17 +604,21 @@ internal sealed partial class FrameRecorder
 
     void DrawGlyphsAsPath(GlyphRun run, Point origin, int start, int count, in PaintData paint, object? brush, bool aa)
     {
-        var pb = new PathBuilder();
+        var pb = _polylineScratch ??= new PathBuilder();
+        pb.Clear();
+        pb.FillRule = FillRule.NonZero;
         GlyphRasterizer.AppendOutlines(run, origin, start, count, _state.Ctm, _state.Clip.Bounds, pb);
-        var path = pb.ToPath();
+        var path = pb.ToPathShared();
         if (!path.IsEmpty) FillPath(path, paint, brush, aa);
     }
 
     void DrawSingleGlyphAsPath(GlyphRun run, Point origin, int index, ushort glyphId, in PaintData paint, object? brush, bool aa)
     {
-        var pb = new PathBuilder();
+        var pb = _polylineScratch ??= new PathBuilder();
+        pb.Clear();
+        pb.FillRule = FillRule.NonZero;
         GlyphRasterizer.AppendSingleOutline(run, origin, index, glyphId, _state.Ctm, _state.Clip.Bounds, pb);
-        var path = pb.ToPath();
+        var path = pb.ToPathShared();
         if (!path.IsEmpty) FillPath(path, paint, brush, aa);
     }
 

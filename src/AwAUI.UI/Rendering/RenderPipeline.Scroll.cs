@@ -669,20 +669,24 @@ public sealed partial class RenderPipeline
     {
         var stack = _probeStack;
         stack.Clear();
-        var ch = root.Children;
-        for (int i = 0; i < ch.Count; i++) stack.Push(ch[i]);
+        bool hasGenerated = _generated.Count > 0;
+        var ch = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(root._children);
+        for (int i = 0; i < ch.Length; i++) stack.Push(ch[i]);
         while (stack.Count > 0)
         {
             var x = stack.Pop();
             var b = x.Render;
             if (b is null || !b.HasBox || b.Style is not { } s) continue;
             if (s.Position is CssPosition.Fixed or CssPosition.Sticky) return false;
-            if (b.ClipEscape || b.CacheFixedBackground || BoxPainter.HasFixedAttachment(s)) return false;
-            var gc = x.Children;
-            for (int i = 0; i < gc.Count; i++) stack.Push(gc[i]);
-            var (before, after) = GetGenerated(x);
-            if (before is not null) stack.Push(before);
-            if (after is not null) stack.Push(after);
+            if (b.ClipEscape || b.CacheFixedBackground || (!s.BackgroundImage.IsNone && BoxPainter.HasFixedAttachment(s))) return false;
+            var gc = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(x._children);
+            for (int i = 0; i < gc.Length; i++) stack.Push(gc[i]);
+            if (hasGenerated)
+            {
+                var (before, after) = GetGenerated(x);
+                if (before is not null) stack.Push(before);
+                if (after is not null) stack.Push(after);
+            }
         }
         return true;
     }
@@ -802,8 +806,8 @@ public sealed partial class RenderPipeline
         if (s.OutlineStyle is not (CssLineStyle.None or CssLineStyle.Hidden) && s.OutlineWidth > 0) return false;
         var (before, after) = GetGenerated(e);
         if (before is not null || after is not null || GetMarker(e) is not null) return false;
-        var ch = e.Children;
-        for (int i = 0; i < ch.Count; i++)
+        var ch = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(e._children);
+        for (int i = 0; i < ch.Length; i++)
             if (!IsVisuallyEmptySubtree(ch[i], ref budget)) return false;
         return true;
     }

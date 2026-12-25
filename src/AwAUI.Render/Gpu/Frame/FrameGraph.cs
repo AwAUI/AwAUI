@@ -72,6 +72,18 @@ internal sealed class FrameGraph
             null, GpuPipelineKind.CircleRun, bounds);
     }
 
+    public Span<Vector4> BeginCapsules(int capacity, Vector4 clip, Vector4 color, Vector4 radiusAndCap) =>
+        BeginCircles(capacity, clip, color, radiusAndCap);
+
+    public DrawFrameOp EndCapsules(int count, PixelRect bounds)
+    {
+        int first = _circleWords + 3;
+        _circleWords = first + count;
+        CircleCount += count;
+        return RentDrawOp(first, count, default, default, null, GpuBlendState.PremultipliedOver,
+            null, GpuPipelineKind.CapsuleRun, bounds);
+    }
+
     public int PerspectiveInstanceCount { get; private set; }
 
     public ReadOnlySpan<GpuPerspectiveQuadInstance> PerspectiveInstances => new(_perspectiveInstances, 0, PerspectiveInstanceCount);
@@ -373,7 +385,7 @@ internal sealed class FrameGraph
         var ops = target.Ops;
         for (int i = 0; i < ops.Count; i++)
         {
-            if (ops[i] is not DrawFrameOp draw || draw.Pipeline is GpuPipelineKind.PerspectiveQuad or GpuPipelineKind.CircleRun) continue;
+            if (ops[i] is not DrawFrameOp draw || draw.Pipeline is GpuPipelineKind.PerspectiveQuad or GpuPipelineKind.CircleRun or GpuPipelineKind.CapsuleRun) continue;
             int start = cursor;
             int idx = draw.First;
             int remaining = draw.Count;

@@ -416,6 +416,7 @@ internal static unsafe class CG
     [DllImport(Lib)]
     public static extern IntPtr CGImageCreate(UIntPtr width, UIntPtr height, UIntPtr bitsPerComponent, UIntPtr bitsPerPixel,
         UIntPtr bytesPerRow, IntPtr space, uint bitmapInfo, IntPtr provider, IntPtr decode, byte shouldInterpolate, int intent);
+    [DllImport(Lib)] public static extern IntPtr CGImageCreateWithImageInRect(IntPtr image, NSRect rect);
     [DllImport(Lib)] public static extern void CGImageRelease(IntPtr image);
     [DllImport(Lib)] public static extern void CGContextDrawImage(IntPtr ctx, NSRect rect, IntPtr image);
     [DllImport(Lib)] public static extern void CGContextSetInterpolationQuality(IntPtr ctx, int quality);

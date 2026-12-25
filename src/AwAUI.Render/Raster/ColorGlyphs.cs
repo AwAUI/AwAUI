@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -86,7 +87,27 @@ internal sealed class ColorGlyphTables
     readonly object _bitmapLock = new();
     readonly Dictionary<(ushort Glyph, int Ppem, BitmapGlyphKind Kind), Bitmap?> _bitmaps = new();
     readonly Queue<(ushort Glyph, int Ppem, BitmapGlyphKind Kind)> _bitmapOrder = new();
+    readonly ConcurrentDictionary<(ushort Glyph, int SizeBits), ResolvedBitmapGlyph> _resolvedBitmaps = new();
+    int _resolvedBitmapCount;
     const int MaxCachedBitmapsPerFace = 256;
+
+    readonly struct ResolvedBitmapGlyph
+    {
+        public readonly Bitmap? Bitmap;
+        public readonly float OriginX;
+        public readonly float TopStrikeY;
+        public readonly float Ppem;
+        public readonly bool Found;
+
+        public ResolvedBitmapGlyph(Bitmap? bitmap, float originX, float topStrikeY, float ppem, bool found)
+        {
+            Bitmap = bitmap;
+            OriginX = originX;
+            TopStrikeY = topStrikeY;
+            Ppem = ppem;
+            Found = found;
+        }
+    }
 
     ColorGlyphTables(FontFace face)
     {
@@ -275,26 +296,60 @@ internal sealed class ColorGlyphTables
             return true;
         }
 
-        // 2. 检查 sbix / CBDT
+        // 2. 无锁快路径：同字形 + 精确设备字号直接命中，跳过 sbix/CBDT strike 扫描与全局 _bitmapLock 争抢
+        if ((_sbix is null && _cbdt is null) || !float.IsFinite(deviceSize) || deviceSize <= 0f) return false;
+        var resolvedKey = (glyph, BitConverter.SingleToInt32Bits(deviceSize));
+        if (_resolvedBitmaps.TryGetValue(resolvedKey, out var cached))
+        {
+            if (!cached.Found) return false;
+            if (cached.Bitmap is not null && !cached.Bitmap.IsDisposed)
+            {
+                bitmap = cached.Bitmap;
+                float s = logicalSize / cached.Ppem;
+                logicalDstRelativeToOrigin = new Rect(
+                    cached.OriginX * s,
+                    cached.TopStrikeY * s,
+                    bitmap.Width * s,
+                    bitmap.Height * s);
+                return true;
+            }
+            if (_resolvedBitmaps.TryRemove(resolvedKey, out _))
+                System.Threading.Interlocked.Decrement(ref _resolvedBitmapCount);
+        }
+
+        // 3. 检查 sbix / CBDT
         BitmapGlyphData data = default;
         bool found = (_sbix is not null && _sbix.TryGetGlyph(glyph, deviceSize, out data))
                   || (_cbdt is not null && _cbdt.TryGetGlyph(glyph, deviceSize, out data));
-        if (!found) return false;
+        if (!found)
+        {
+            if (System.Threading.Volatile.Read(ref _resolvedBitmapCount) < MaxCachedBitmapsPerFace
+                && _resolvedBitmaps.TryAdd(resolvedKey, new ResolvedBitmapGlyph(null, 0, 0, 0, found: false)))
+                System.Threading.Interlocked.Increment(ref _resolvedBitmapCount);
+            return false;
+        }
 
         var key = (glyph, data.Ppem, data.Kind);
+        bool evicted = false;
         lock (_bitmapLock)
         {
-            if (!_bitmaps.TryGetValue(key, out bitmap))
+            if (!_bitmaps.TryGetValue(key, out bitmap) || (bitmap is not null && bitmap.IsDisposed))
             {
                 bitmap = DecodeBitmapGlyph(data);
-                if (_bitmaps.Count >= MaxCachedBitmapsPerFace && _bitmapOrder.Count > 0)
+                if (!_bitmaps.ContainsKey(key) && _bitmaps.Count >= MaxCachedBitmapsPerFace && _bitmapOrder.Count > 0)
                 {
                     var evict = _bitmapOrder.Dequeue();
                     _bitmaps.Remove(evict);
+                    evicted = true;
                 }
                 _bitmaps[key] = bitmap;
                 _bitmapOrder.Enqueue(key);
             }
+        }
+        if (evicted)
+        {
+            _resolvedBitmaps.Clear();
+            System.Threading.Volatile.Write(ref _resolvedBitmapCount, 0);
         }
         if (bitmap is null || bitmap.IsDisposed) return false;
 
@@ -302,6 +357,13 @@ internal sealed class ColorGlyphTables
             ? -(data.OriginY + bitmap.Height)
             : -data.OriginY;
         float ppem = data.Ppem > 0 ? data.Ppem : Math.Max(1, Math.Max(bitmap.Width, bitmap.Height));
+        if (System.Threading.Volatile.Read(ref _resolvedBitmapCount) >= MaxCachedBitmapsPerFace)
+        {
+            _resolvedBitmaps.Clear();
+            System.Threading.Volatile.Write(ref _resolvedBitmapCount, 0);
+        }
+        if (_resolvedBitmaps.TryAdd(resolvedKey, new ResolvedBitmapGlyph(bitmap, data.OriginX, topStrikeY, ppem, found: true)))
+            System.Threading.Interlocked.Increment(ref _resolvedBitmapCount);
         float scale = logicalSize / ppem;
         logicalDstRelativeToOrigin = new Rect(
             data.OriginX * scale,

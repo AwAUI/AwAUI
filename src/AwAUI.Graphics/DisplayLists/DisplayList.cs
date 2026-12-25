@@ -28,7 +28,7 @@ public sealed class DisplayList
     }
 
     internal DisplayList(byte[] commands, int commandLength, object[] resources, Rect bounds, int commandCount,
-        bool hasBackdrop = false, bool borrowedCommands = false, bool hasVisualSlot = false)
+        bool hasBackdrop = false, bool borrowedCommands = false, bool hasVisualSlot = false, bool hasBitmap = true)
     {
         _commands = commands;
         _borrowedCommands = borrowedCommands;
@@ -39,12 +39,15 @@ public sealed class DisplayList
         HasBackdrop = hasBackdrop;
         HasVisualSlot = hasVisualSlot;
         long[]? versions = null;
-        for (int i = 0; i < resources.Length; i++)
+        if (hasBitmap)
         {
-            if (resources[i] is Bitmap bitmap)
+            for (int i = 0; i < resources.Length; i++)
             {
-                versions ??= new long[resources.Length];
-                versions[i] = bitmap.Version;
+                if (resources[i] is Bitmap bitmap)
+                {
+                    versions ??= new long[resources.Length];
+                    versions[i] = bitmap.Version;
+                }
             }
         }
         _bitmapVersions = versions;

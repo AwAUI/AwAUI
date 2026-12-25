@@ -41,8 +41,17 @@ internal sealed partial class RasterContext
     readonly ShadowRasterizer _shadows;
     readonly GradientLutCache _luts = new();
     readonly GradientRowCache _gradientRows = new();
+    bool _inBandedReplay;
     FilterExecutor? _filters;
-    FilterExecutor Filters => _filters ??= new FilterExecutor();
+    FilterExecutor Filters
+    {
+        get
+        {
+            var f = _filters ??= new FilterExecutor();
+            f.MaxThreads = _inBandedReplay ? 1 : Math.Clamp(MaxThreads, 1, Environment.ProcessorCount);
+            return f;
+        }
+    }
 
     // 行颜色缓存对应的目标尺寸与缩放：变化时整批作废（旧的行颜色是为另一套设备像素算的）
     int _rowCacheWidth = -1, _rowCacheHeight = -1;
@@ -177,7 +186,7 @@ internal sealed partial class RasterContext
     // RenderArea is sequential within one context, even when this worker
     // drains several regions. Only nested clips need a frame-long pool lease.
     readonly ClipState _areaClip = new(default);
-    readonly Surface _rootSurface = new();
+    readonly Surface _rootSurface = new() { TrackContent = false };
 
     ClipState RentClip(PixelRect bounds, float[]? mask = null, PixelRect maskRect = default)
     {
@@ -292,6 +301,8 @@ internal sealed partial class RasterContext
         public int OffsetY { get; private set; }
         public int Width { get; private set; }
         public int Height { get; private set; }
+        /// <summary>是否追踪写入内容包围盒。根表面从不读取 <see cref="ContentBounds"/>，关闭后可省去每扫描行的矩形并集开销。</summary>
+        public bool TrackContent { get; init; } = true;
 
         /// <summary>位图内本帧被任何绘制路径写过的像素的包围盒（位图局部坐标）。盒外保证仍是初始的透明像素。</summary>
         public PixelRect ContentBounds { get; private set; }
@@ -308,9 +319,10 @@ internal sealed partial class RasterContext
 
         public void Clear() => Bitmap = null!;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void MarkContent(int x, int y, int width, int height)
         {
-            if (width <= 0 || height <= 0) return;
+            if (!TrackContent || width <= 0 || height <= 0) return;
             ContentBounds = ContentBounds.Union(new PixelRect(x, y, width, height));
         }
     }
@@ -1362,6 +1374,7 @@ internal sealed partial class RasterContext
         readonly int _w;
         readonly int _h;
         readonly bool _aa;
+        readonly int _hash;
 
         public RoundClipKey(in RoundRect shape, in Matrix3x2 ctm, int w, int h, bool aa, float strokeWidth = 0f)
         {
@@ -1371,13 +1384,14 @@ internal sealed partial class RasterContext
             _w = w;
             _h = h;
             _aa = aa;
+            _hash = shape.GetHashCode() ^ ctm.GetHashCode() ^ strokeWidth.GetHashCode() ^ (w * 397) ^ h ^ (aa ? 1 : 0);
         }
 
         public bool Equals(RoundClipKey o) =>
-            _aa == o._aa && _w == o._w && _h == o._h && _strokeWidth == o._strokeWidth && _shape.Equals(o._shape) && _ctm == o._ctm;
+            _hash == o._hash && _aa == o._aa && _w == o._w && _h == o._h && _strokeWidth == o._strokeWidth && _shape.Equals(o._shape) && _ctm == o._ctm;
 
         public override bool Equals(object? obj) => obj is RoundClipKey o && Equals(o);
-        public override int GetHashCode() => _shape.GetHashCode() ^ _ctm.GetHashCode() ^ _strokeWidth.GetHashCode() ^ (_w * 397) ^ _h ^ (_aa ? 1 : 0);
+        public override int GetHashCode() => _hash;
     }
 
     sealed class RoundClipEntry
@@ -1397,7 +1411,6 @@ internal sealed partial class RasterContext
         LocalFill[]? _frameFills;
         uint _leased;
         int _nextFill;
-        public void BeginFillFrame() => _leased = 0;
 
         // 调用方持有缓存锁直至发布，当前帧已经归属一个 key 的条带不可改写。
         public RoundRectMask? FindFill(in RoundClipKey key, out int free, out RoundRectMask? returned)
@@ -1432,6 +1445,16 @@ internal sealed partial class RasterContext
         readonly List<RoundClipEntry> _entries = new();
         long _clock;
         int _floats;
+        int _generation;
+        int _evictionsThisFrame;
+        public int Generation => System.Threading.Volatile.Read(ref _generation);
+        public bool IsThrashing => System.Threading.Volatile.Read(ref _evictionsThisFrame) >= 8;
+
+        public void BeginFillFrame()
+        {
+            _leased = 0;
+            System.Threading.Volatile.Write(ref _evictionsThisFrame, 0);
+        }
 
         public RoundRectMask? TryGet(in RoundClipKey key)
         {
@@ -1464,6 +1487,7 @@ internal sealed partial class RasterContext
                         return;
                     }
                 }
+                bool evicted = false;
                 while (_entries.Count > 0 && (_floats + floats > MaxRoundClipCacheFloats || _entries.Count >= MaxRoundClipCacheEntries))
                 {
                     int oldest = 0;
@@ -1471,7 +1495,10 @@ internal sealed partial class RasterContext
                         if (_entries[i].LastUsed < _entries[oldest].LastUsed) oldest = i;
                     _floats -= _entries[oldest].Mask.Floats;
                     _entries.RemoveAt(oldest);
+                    _evictionsThisFrame++;
+                    evicted = true;
                 }
+                if (evicted) System.Threading.Interlocked.Increment(ref _generation);
                 _entries.Add(new RoundClipEntry { Hash = hash, Key = key, Mask = mask, LastUsed = ++_clock });
                 _floats += floats;
             }
@@ -1486,6 +1513,7 @@ internal sealed partial class RasterContext
                 _leased = 0;
                 _nextFill = 0;
                 _floats = 0;
+                System.Threading.Interlocked.Increment(ref _generation);
             }
         }
     }
@@ -1495,14 +1523,35 @@ internal sealed partial class RasterContext
     // 分带线程只在本地缓存共享遮罩的只读引用。未命中仍查共享缓存，避免各带分别光栅化。
     const int SmallMaskFloats = 4096;
     const int LocalFillEntries = 8;
+    const int DirectRoundCacheSize = 64;
+    const int RoundAdmissionSize = 256;
     struct LocalFill
     {
         public RoundClipKey Key;
         public RoundRectMask? Mask;
     }
     LocalFill[]? _localFills;
+    LocalFill[]? _directRoundCache;
+    int _directRoundGeneration;
+    int[]? _roundSeenHashes;
+    readonly OffsetCoverageSink _offsetSink = new();
     int _nextFill;
     float[]? _roundScratch;
+
+    sealed class OffsetCoverageSink : CoverageSink
+    {
+        CoverageSink _inner = null!;
+        int _dx, _dy;
+
+        public OffsetCoverageSink Reset(CoverageSink inner, int dx, int dy)
+        {
+            _inner = inner; _dx = dx; _dy = dy;
+            return this;
+        }
+
+        public override void Row(int y, int x, Span<float> coverage) => _inner.Row(y + _dy, x + _dx, coverage);
+        public override void Run(int y, int x, int length, float coverage) => _inner.Run(y + _dy, x + _dx, length, coverage);
+    }
 
     RoundRectMask? FindLocalFill(in RoundClipKey key, out int replace)
     {
@@ -1772,13 +1821,65 @@ internal sealed partial class RasterContext
         bool local = (_insideSlotFill || _visualSlotStack.Count != 0) && !hasInner && strokeWidth == 0f
             && (long)devBounds.Width * (stripRows + 1) <= SmallMaskFloats;
         var cached = local ? FindLocalFill(in key, out replace) : null;
-        cached ??= _roundClips.TryGet(in key);
+        int keyHash = key.GetHashCode();
+        int directSlot = keyHash & (DirectRoundCacheSize - 1);
+        if (cached is null && !local)
+        {
+            int gen = _roundClips.Generation;
+            if (_directRoundCache is null || _directRoundGeneration != gen)
+            {
+                _directRoundCache = new LocalFill[DirectRoundCacheSize];
+                _directRoundGeneration = gen;
+            }
+            ref var dslot = ref _directRoundCache[directSlot];
+            if (dslot.Mask is not null && dslot.Key.Equals(key))
+                cached = dslot.Mask;
+        }
+        if (cached is null)
+        {
+            cached = _roundClips.TryGet(in key);
+            if (cached is not null && !local && _directRoundCache is not null)
+                _directRoundCache[directSlot] = new LocalFill { Key = key, Mask = cached };
+        }
 
         if (cached is null)
         {
+            // 2-hit 准入过滤 + 抖动熔断：大量尺寸/亚像素相位各不相同的圆与圆角矩形（如 5k 随机圆或动画缩放卡片）
+            // 首次未命中或本帧共享缓存已发生抖动淘汰时，在归一化坐标空间直接走零分配单遍光栅化，与 BuildRoundFill 逐位一致且 0 堆分配。
+            if (!local && !hasInner && strokeWidth == 0f)
+            {
+                bool skipCache = _roundClips.IsThrashing;
+                if (!skipCache)
+                {
+                    var seen = _roundSeenHashes ??= new int[RoundAdmissionSize];
+                    int seenIdx = keyHash & (RoundAdmissionSize - 1);
+                    int tag = keyHash == 0 ? 1 : keyHash;
+                    if (seen[seenIdx] != tag)
+                    {
+                        seen[seenIdx] = tag;
+                        skipCache = true;
+                    }
+                }
+                if (skipCache)
+                {
+                    var directSink = PrepareSink(paint, brush);
+                    if (directSink is null) return true;
+                    var normBounds = new PixelRect(0, 0, devBounds.Width, devBounds.Height);
+                    var normArea = new PixelRect(area.X - tx, area.Y - ty, area.Width, area.Height);
+                    _pathScratch.Clear();
+                    _pathScratch.FillRule = FillRule.NonZero;
+                    _pathScratch.AddRoundRect(normOuter);
+                    _poly.Clear();
+                    Flattener.FlattenToPolygons(_pathScratch.ToPathShared(), normCtm, Flattener.DefaultTolerance, _poly, CullRect.FromPixels(normBounds, 1));
+                    _rasterizer.Fill(_poly, FillRule.NonZero, aa, normArea, normBounds, _offsetSink.Reset(directSink, tx, ty));
+                    return true;
+                }
+            }
             cached = BuildRoundFill(key, normOuter, normCtm, devBounds.Width, devBounds.Height, topEnd, botStart,
                 aa, hasInner, inner, outer.Rect, local);
             if (cached is null) return true;
+            if (!local && _directRoundCache is not null)
+                _directRoundCache[directSlot] = new LocalFill { Key = key, Mask = cached };
         }
         if (replace >= 0)
         {
@@ -1942,6 +2043,20 @@ internal sealed partial class RasterContext
                 return;
             }
         }
+        // 亚像素纯色 SrcOver 无裁剪蒙版快路径：避免 RectCoverage 每扫描行 3 次虚调用 sink.Run / GetRow / MarkContent。
+        if (!_state.Clip.HasMask && brush is null && paint.BlendMode == BlendMode.SrcOver)
+        {
+            int innerL = Math.Max(area.X, (int)MathF.Ceiling(dev.Left));
+            int innerR = Math.Min(area.Right, (int)MathF.Floor(dev.Right));
+            if (innerR > innerL && (innerL - area.X <= 1) && (area.Right - innerR <= 1))
+            {
+                var p = Shader.Premultiply(paint.Color);
+                if (_state.Opacity < 1f) p *= _state.Opacity;
+                if (p.W <= 0f) return;
+                FillFractionalSolidRect(dev, area, innerL, innerR, p);
+                return;
+            }
+        }
         // 不透明渐变、像素对齐、无蒙版裁剪：逐行着色后把预乘字节直接写进帧缓冲，跳过覆盖率数组与逐像素混合。
         // 覆盖率恰为 1，且 Src / SrcOver 在全覆盖、alpha ≥ 1 时都直接写源颜色（A = 255），所以与通用路径逐字节相同。
         // 大面积渐变（背景铺满、整块色带）在软件后端是常见热点。
@@ -1973,6 +2088,95 @@ internal sealed partial class RasterContext
             return;
         }
         RectCoverage(dev, area, sink);
+    }
+
+    unsafe void FillFractionalSolidRect(Rect dev, PixelRect area, int innerL, int innerR, Vector4 color)
+    {
+        float leftCov = innerL > area.X ? Overlap(area.X, area.X + 1, dev.Left, dev.Right) : 0f;
+        float rightCov = innerR < area.Right ? Overlap(innerR, innerR + 1, dev.Left, dev.Right) : 0f;
+        int innerW = innerR - innerL;
+        bool hasLeft = innerL == area.X + 1 && leftCov > 0f;
+        bool hasRight = innerR + 1 == area.Right && rightCov > 0f;
+        var bmp = _surface.Bitmap;
+        bool bgra = bmp.Format == PixelFormat.Bgra8888;
+        float r = bgra ? color.Z : color.X, g = color.Y, b = bgra ? color.X : color.Z, a = color.W;
+        bool opaque = a >= 1f;
+        byte br = ToByte(r), bg = ToByte(g), bb = ToByte(b);
+        uint opaquePixel = ScalarKernels.Pack(br, bg, bb, 255);
+        int ox = _surface.OffsetX, oy = _surface.OffsetY;
+        int stride = bmp.RowBytes;
+        int leftOff = (area.X - ox) * 4;
+        int innerOff = (innerL - ox) * 4;
+        int innerBytes = innerW * 4;
+        int rightOff = (innerR - ox) * 4;
+
+        // 预计算中间满高行（vy == 1）左右 1px 抗锯齿边的混合系数
+        float lrc = r * leftCov, lgc = g * leftCov, lbc = b * leftCov, lac = a * leftCov, lkInv = ScalarKernels.ToFloat * (1f - lac);
+        float rrc = r * rightCov, rgc = g * rightCov, rbc = b * rightCov, rac = a * rightCov, rkInv = ScalarKernels.ToFloat * (1f - rac);
+
+        long totalPx = 0;
+        int rowPx = (hasLeft ? 1 : 0) + innerW + (hasRight ? 1 : 0);
+        fixed (byte* basePtr = &System.Runtime.InteropServices.MemoryMarshal.GetReference(bmp.GetRow(0)))
+        {
+            for (int y = area.Y; y < area.Bottom; y++)
+            {
+                float vy = Overlap(y, y + 1, dev.Top, dev.Bottom);
+                if (vy <= 0f) continue;
+                totalPx += rowPx;
+                byte* rowPtr = basePtr + (long)(y - oy) * stride;
+                if (vy >= 1f)
+                {
+                    if (hasLeft)
+                    {
+                        byte* d = rowPtr + leftOff;
+                        d[0] = ToByte(lrc + d[0] * lkInv);
+                        d[1] = ToByte(lgc + d[1] * lkInv);
+                        d[2] = ToByte(lbc + d[2] * lkInv);
+                        d[3] = ToByte(lac + d[3] * lkInv);
+                    }
+                    if (opaque)
+                    {
+                        if (innerW <= 32)
+                        {
+                            uint* u = (uint*)(rowPtr + innerOff);
+                            int i = 0;
+                            if (System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated && innerW >= 4)
+                            {
+                                var vp = System.Runtime.Intrinsics.Vector128.Create(opaquePixel);
+                                for (; i <= innerW - 4; i += 4) System.Runtime.Intrinsics.Vector128.Store(vp, u + i);
+                            }
+                            for (; i < innerW; i++) u[i] = opaquePixel;
+                        }
+                        else
+                        {
+                            Kernels.FillPixels(new Span<byte>(rowPtr + innerOff, innerBytes), br, bg, bb, 255);
+                        }
+                    }
+                    else
+                    {
+                        Kernels.SrcOverSolidConst(new Span<byte>(rowPtr + innerOff, innerBytes), bgra, color, 1f);
+                    }
+                    if (hasRight)
+                    {
+                        byte* d = rowPtr + rightOff;
+                        d[0] = ToByte(rrc + d[0] * rkInv);
+                        d[1] = ToByte(rgc + d[1] * rkInv);
+                        d[2] = ToByte(rbc + d[2] * rkInv);
+                        d[3] = ToByte(rac + d[3] * rkInv);
+                    }
+                }
+                else
+                {
+                    if (hasLeft) ScalarKernels.SrcOverPixel(rowPtr + leftOff, r, g, b, a, leftCov * vy);
+                    Kernels.SrcOverSolidConst(new Span<byte>(rowPtr + innerOff, innerBytes), bgra, color, vy);
+                    if (hasRight) ScalarKernels.SrcOverPixel(rowPtr + rightOff, r, g, b, a, rightCov * vy);
+                }
+            }
+        }
+        GC.KeepAlive(bmp);
+        _fillSink.Pixels += totalPx;
+        _fillSink.RasterPixels += totalPx;
+        _surface.MarkContent(area.X - ox, area.Y - oy, area.Width, area.Height);
     }
 
     // 不透明渐变快路径的行缓冲（预乘颜色，按需增长；一次绘制命令内有效）
@@ -2137,7 +2341,8 @@ internal sealed partial class RasterContext
         var points = _polylines.Rent().Points;
         points.Add(line.P0);
         points.Add(line.P1);
-        StrokePolylines(paint, brush, stroke, aa, Flattener.DefaultTolerance / scale, LocalCull(_window, _state.Ctm, stroke));
+        StrokePolylines(paint, brush, stroke, aa, Flattener.DefaultTolerance / scale,
+            stroke.Dashes is not null ? LocalCull(_window, _state.Ctm, stroke) : null);
     }
 
     // Already straight: feed the same pooled polyline the flattener would have produced,
@@ -2149,7 +2354,8 @@ internal sealed partial class RasterContext
         if (scale <= 0) return;
         if (!IntersectsClip(StrokeBounds(points, stroke))) return;
         LoadPolyline(points);
-        StrokePolylines(paint, brush, stroke, aa, Flattener.DefaultTolerance / scale, LocalCull(_window, _state.Ctm, stroke));
+        StrokePolylines(paint, brush, stroke, aa, Flattener.DefaultTolerance / scale,
+            stroke.Dashes is not null ? LocalCull(_window, _state.Ctm, stroke) : null);
     }
 
     static Rect StrokeBounds(scoped ReadOnlySpan<Point> points, Stroke stroke)
@@ -2717,6 +2923,8 @@ internal sealed partial class RasterContext
         _roundClips.Clear();
         _fillRun = null;
         _localFills = null;
+        _directRoundCache = null;
+        _roundSeenHashes = null;
         _roundScratch = null;
         _frameMasks.Clear();
         _frameMasksUsed = 0;
@@ -2724,6 +2932,8 @@ internal sealed partial class RasterContext
         _shadows.Cache.Clear();
         _glyphCache.Clear();
         _gradientRows.Clear();
+        _filters?.ClearPools();
+        _filters = null;
         ReleaseBandWorkers();
     }
 
@@ -2786,11 +2996,11 @@ internal sealed partial class RasterContext
         var layer = frame.Layer!;
         var layerRect = new PixelRect(layer.OffsetX, layer.OffsetY, layer.Width, layer.Height);
         long budget = _workBudget - (_rasterizer.Work + _fillSink.Pixels);
-        Bitmap? result;
+        byte[]? result;
         PixelRect rr;
         try
         {
-            result = Filters.Run(frame.Filter!, frame.Ctm, layer.Bitmap, layerRect, layerRect, frame.FilterLimit, _degraded, ref _filterWork, budget, out rr, _state.Clip.Bounds, frame.FilterShape);
+            result = Filters.RunToRgbaBuffer(frame.Filter!, frame.Ctm, layer.Bitmap, layerRect, layerRect, frame.FilterLimit, _degraded, ref _filterWork, budget, out rr, _state.Clip.Bounds, frame.FilterShape);
         }
         finally
         {
@@ -2809,8 +3019,27 @@ internal sealed partial class RasterContext
             var clip = _state.Clip;
             var area = rr.Intersect(clip.Bounds);
             if (area.IsEmpty) return;
-            _bitmapRowShader.Reset(result, rr.X, rr.Y);
-            _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, _bitmapRowShader, mode);
+            if (mode == BlendMode.SrcOver && !clip.HasMask && _surface.Bitmap.Format == PixelFormat.Rgba8888)
+            {
+                _fillSink.Pixels += (long)area.Width * area.Height;
+                if (frame.Opacity > 0f)
+                {
+                    int srcOffX = (area.X - rr.X) * 4;
+                    int srcStride = rr.Width * 4;
+                    int dstOffX = (area.X - _surface.OffsetX) * 4;
+                    int widthBytes = area.Width * 4;
+                    for (int y = area.Y; y < area.Bottom; y++)
+                    {
+                        var src = result.AsSpan((y - rr.Y) * srcStride + srcOffX, widthBytes);
+                        var dst = _surface.Bitmap.GetRow(y - _surface.OffsetY).Slice(dstOffX, widthBytes);
+                        Kernels.SrcOverBitmapRow(dst, src, frame.Opacity);
+                    }
+                    _surface.MarkContent(area.X - _surface.OffsetX, area.Y - _surface.OffsetY, area.Width, area.Height);
+                }
+                return;
+            }
+            _backdropShader.Reset(result, rr);
+            _fillSink.Reset(_surface, _surface.Bitmap, _surface.OffsetX, _surface.OffsetY, clip, _backdropShader, mode);
             // 行缓冲复用（FillSink 会立即把覆盖率复制走）
             var cov = RowScratch(ref _rowA, area.Width);
             for (int i = 0; i < cov.Length; i++) cov[i] = frame.Opacity;
@@ -2818,8 +3047,8 @@ internal sealed partial class RasterContext
         }
         finally
         {
-            _bitmapRowShader.Clear();
-            result.Dispose();
+            _backdropShader.Clear();
+            _filters?.ReturnBuffer(result);
         }
     }
 
@@ -2993,6 +3222,7 @@ internal sealed partial class RasterContext
         /// <summary>本帧实际着色的像素数：已按裁剪区域截断并去掉零覆盖的两端（测量用，不计工作量）。</summary>
         public long RasterPixels;
         bool _isSolid;
+        bool _hasMask;
         float[] _cov = Array.Empty<float>();
         GradientRowCache? _rows;
         bool _rowsEnabled;
@@ -3003,6 +3233,7 @@ internal sealed partial class RasterContext
         {
             _target = target; _surface = surface; _ox = ox; _oy = oy; _clip = clip; _shader = shader; _mode = mode;
             _isSolid = shader is SolidShader;
+            _hasMask = clip.HasMask;
             _solid = shader is SolidShader solid ? solid.Color : default;
             _rows = rows;
             _rowsEnabled = rowsEnabled;
@@ -3019,7 +3250,7 @@ internal sealed partial class RasterContext
             int n = end - start;
             // 没有裁剪蒙版时 Blend 只读覆盖率：直接用调用方的行（光栅器的行缓冲、阴影蒙版），省去逐行复制。
             // 有蒙版时 ClipState.Apply 要原地相乘，先复制到自己的缓冲（调用方的数据可能是共享的缓存）
-            if (!_clip.HasMaskAt(y))
+            if (!_hasMask || !_clip.HasMaskAt(y))
             {
                 Blend(y, start, coverage.Slice(start - x, n));
                 return;
@@ -3037,7 +3268,7 @@ internal sealed partial class RasterContext
             if (y < b.Y || y >= b.Bottom) return true;
             int start = Math.Max(x, b.X), end = Math.Min(x + length, b.Right);
             if (end <= start) return true;
-            if (_mode != BlendMode.Src || _clip.HasMaskAt(y) || _shader is not FilteredBackdropShader backdrop) return false;
+            if (_mode != BlendMode.Src || (_hasMask && _clip.HasMaskAt(y)) || _shader is not FilteredBackdropShader backdrop) return false;
             int n = end - start;
             var dst = _target.GetRow(y - _oy).Slice((start - _ox) * 4, n * 4);
             if (!backdrop.TryCopyRow(start, y, dst, _target.Format == PixelFormat.Bgra8888)) return false;
@@ -3053,7 +3284,7 @@ internal sealed partial class RasterContext
         /// </summary>
         public override void Run(int y, int x, int length, float coverage)
         {
-            if (coverage > 0f && _isSolid && _mode == BlendMode.SrcOver && !_clip.HasMaskAt(y))
+            if (coverage > 0f && _isSolid && _mode == BlendMode.SrcOver && (!_hasMask || !_clip.HasMaskAt(y)))
             {
                 var b = _clip.Bounds;
                 if (y < b.Y || y >= b.Bottom) return;
@@ -3076,13 +3307,13 @@ internal sealed partial class RasterContext
                 _surface.MarkContent(start - _ox, y - _oy, n, 1);
                 return;
             }
-            if (coverage >= 1f && _shader is ImageShader { CanShadeOver: true } image && _mode == BlendMode.SrcOver && !_clip.HasMaskAt(y))
+            if (coverage >= 1f && _shader is ImageShader { CanShadeOver: true } image && _mode == BlendMode.SrcOver && (!_hasMask || !_clip.HasMaskAt(y)))
             {
                 RunImage(image, y, x, length);
                 return;
             }
             if (coverage >= 1f && _fastPathEnabled && _shader is GradientShader grad && grad.CanShadeLinearOpaque
-                && _mode is BlendMode.Src or BlendMode.SrcOver && !_clip.HasMaskAt(y))
+                && _mode is BlendMode.Src or BlendMode.SrcOver && (!_hasMask || !_clip.HasMaskAt(y)))
             {
                 var b = _clip.Bounds;
                 if (y < b.Y || y >= b.Bottom) return;
@@ -3150,7 +3381,7 @@ internal sealed partial class RasterContext
             while (end > start && coverage[end - 1 - x] == 0) end--;
             if (end <= start) return;
             int n = end - start;
-            if (_isSolid && _mode == BlendMode.SrcOver && !_clip.HasMaskAt(y))
+            if (_isSolid && _mode == BlendMode.SrcOver && (!_hasMask || !_clip.HasMaskAt(y)))
             {
                 Pixels += n;
                 RasterPixels += n;
@@ -3172,7 +3403,7 @@ internal sealed partial class RasterContext
         /// </summary>
         public bool TryBlitMask(byte[] coverage, int width, int left, int top, int y0, int y1)
         {
-            if (!_isSolid || _mode != BlendMode.SrcOver || _clip.HasMaskIn(y0, y1)) return false;
+            if (!_isSolid || _mode != BlendMode.SrcOver || (_hasMask && _clip.HasMaskIn(y0, y1))) return false;
             var b = _clip.Bounds;
             int start = Math.Max(left, b.X), end = Math.Min(left + width, b.Right);
             if (end <= start) return true;
@@ -3194,7 +3425,7 @@ internal sealed partial class RasterContext
         {
             int n = cov.Length;
             Pixels += n;
-            if (_clip.HasMaskAt(y)) _clip.Apply(y, start, cov);
+            if (_hasMask && _clip.HasMaskAt(y)) _clip.Apply(y, start, cov);
 
             // 去掉两端的零覆盖，减少着色量
             int first = 0, last = n - 1;

@@ -447,26 +447,35 @@ internal sealed partial class RasterContext
         context._fillRun = _fillRun;
         context._activeCurve = _activeCurve;
         context._scheduledBatch = _scheduledBatch;
-        if (_trackPair) return DrainPair(context);
-        bool indexed = AutoSchedule && _scheduledBatch is { IndexedColumns: true };
-        bool measure = _measureDispatch && indexed;
-        long begin = measure ? Stopwatch.GetTimestamp() : 0, finished = 0;
-        bool guard = _guardColumnTail && !ReferenceEquals(context, this);
-        int i;
-        while ((i = guard ? ClaimBeforeTail(ref _nextBand, _bandCount) : Interlocked.Increment(ref _nextBand) - 1) < _bandCount)
+        bool prevBanded = context._inBandedReplay;
+        context._inBandedReplay = true;
+        try
         {
-            int job = indexed ? _pressure.Job(i, _bandCount) : i;
-            context._jobIndex = job;
-            context.RenderArea(_bandList, _bandTarget, _bandScale, _bands[job], _bandClear);
-            if (measure)
+            if (_trackPair) return DrainPair(context);
+            bool indexed = AutoSchedule && _scheduledBatch is { IndexedColumns: true };
+            bool measure = _measureDispatch && indexed;
+            long begin = measure ? Stopwatch.GetTimestamp() : 0, finished = 0;
+            bool guard = _guardColumnTail && !ReferenceEquals(context, this);
+            int i;
+            while ((i = guard ? ClaimBeforeTail(ref _nextBand, _bandCount) : Interlocked.Increment(ref _nextBand) - 1) < _bandCount)
             {
-                finished = Stopwatch.GetTimestamp();
-                _times[job] = new BandTime(finished - begin, finished);
-                begin = finished;
+                int job = indexed ? _pressure.Job(i, _bandCount) : i;
+                context._jobIndex = job;
+                context.RenderArea(_bandList, _bandTarget, _bandScale, _bands[job], _bandClear);
+                if (measure)
+                {
+                    finished = Stopwatch.GetTimestamp();
+                    _times[job] = new BandTime(finished - begin, finished);
+                    begin = finished;
+                }
+                if (firstOnly) break;
             }
-            if (firstOnly) break;
+            return finished;
         }
-        return finished;
+        finally
+        {
+            context._inBandedReplay = prevBanded;
+        }
     }
 
     /// <summary>区域应切成的条带数（未对齐前）；1 表示串行。</summary>
