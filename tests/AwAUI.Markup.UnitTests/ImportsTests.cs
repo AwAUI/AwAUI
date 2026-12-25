@@ -186,4 +186,34 @@ public class ImportsTests
         Assert.DoesNotContain(result.Run.GeneratedTrees, t => t.FilePath.Contains("_Imports"));
         Assert.Equal(2, result.Run.GeneratedTrees.Count());
     }
+
+    [Fact]
+    public void Duplicate_usings_overlapping_defaults_or_implicit_usings_emit_no_CS0105()
+    {
+        var result = new GeneratorHarness()
+            .CSharp("GlobalUsings.g.cs", """
+                global using global::System;
+                global using global::System.Collections.Generic;
+                global using global::System.Linq;
+                """)
+            .Awaui("_Imports.awaui", """
+                @using System
+                @using System.Collections.Generic
+                @using System.Linq
+                @using AwAUI.UI
+                @using global::System
+                """)
+            .Awaui("Home.awaui", """
+                @using System
+                @using AwAUI.UI
+                <div><text>hi</text></div>
+                """)
+            .Run();
+
+        result.AssertNoErrors();
+        Assert.DoesNotContain(result.AllDiagnostics, d => d.Id == "CS0105");
+        string home = result.Generated("Home");
+        Assert.DoesNotContain("using System;", home);
+        Assert.DoesNotContain("using AwAUI.UI;", home);
+    }
 }

@@ -162,6 +162,11 @@ public static class CSharpEmitter
     /// <summary>生成文件中默认导入的命名空间（与 Razor 的默认导入相当），使 <c>@code</c> 可以直接写 <c>State&lt;T&gt;</c>、<c>List&lt;T&gt;</c>。</summary>
     internal static readonly string[] DefaultUsings = { "System", "System.Collections.Generic", "System.Linq", "AwAUI.UI" };
 
+    internal static string StripGlobalPrefix(string usingDirective) =>
+        usingDirective.StartsWith("global::", StringComparison.Ordinal)
+            ? usingDirective.Substring("global::".Length)
+            : usingDirective;
+
     /// <summary>
     /// 框架内置组件的命名空间：不带点的标签先按这些命名空间解析（在文件的 <c>@using</c> 与 <c>_Imports.awaui</c> 之后、默认导入之前），
     /// 因此 <c>&lt;Button&gt;</c>、<c>&lt;NumericUpDown&gt;</c> 这样只写类名即可使用 <c>AwAUI.Controls</c> 中的控件，
@@ -411,18 +416,23 @@ public static class CSharpEmitter
             Line("namespace " + ns);
             Line("{");
             _indent++;
-            foreach (var u in DefaultUsings) Line("using global::" + u + ";");
             var emittedUsings = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var u in DefaultUsings)
+            {
+                emittedUsings.Add(u);
+                Line("using global::" + u + ";");
+            }
             foreach (var d in directives)
             {
                 if (d.DirectiveKind != DirectiveKind.Using) continue;
-                emittedUsings.Add(d.Value.Trim());
+                string normalized = StripGlobalPrefix(d.Value.Trim());
+                if (!emittedUsings.Add(normalized)) continue;
                 Mapped("using", d.Value, d.ValueSpan.Start, ";", record: false);
             }
             // _Imports.awaui：来自其他文件，没有可以映射的源位置
             if (_options.Imports != null)
                 foreach (var import in _options.Imports)
-                    if (emittedUsings.Add(import)) Line("using " + import + ";");
+                    if (emittedUsings.Add(StripGlobalPrefix(import.Trim()))) Line("using " + import + ";");
             string sourcePath = (_options.ComponentSourcePath ?? _file).Replace('\\', '/');
             Line($"[{UI}ComponentSource({Literal(sourcePath)})]");
             foreach (var a in attributes) Mapped("", a.Value, a.ValueSpan.Start, "", record: false);

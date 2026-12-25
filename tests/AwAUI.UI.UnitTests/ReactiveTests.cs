@@ -60,6 +60,16 @@ public class ReactiveTests
     }
 
     [Fact]
+    public void State_null_literal_resolves_to_value_constructor()
+    {
+        // #211: State<string?>(null) 不应与 State(Func<T>) 产生 CS0121 构造歧义
+        var s = new State<string?>(null);
+        Assert.Null(s.Value);
+        var withComparer = new State<string?>(null, StringComparer.OrdinalIgnoreCase);
+        Assert.Null(withComparer.Value);
+    }
+
+    [Fact]
     public void Update_on_the_owning_thread_does_not_allocate()
     {
         var s = new State<int>(0);

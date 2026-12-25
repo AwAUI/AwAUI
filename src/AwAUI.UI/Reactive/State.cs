@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using AwAUI.Threading;
 
@@ -23,8 +24,10 @@ public sealed class State<T> : ReactiveCell
     readonly IDispatcher? _dispatcher;
     readonly bool _pinDispatcher;
 
+    [OverloadResolutionPriority(1)]
     public State(T initial) : this(initial, null) { }
 
+    [OverloadResolutionPriority(1)]
     public State(T initial, IEqualityComparer<T>? comparer)
     {
         _value = initial;

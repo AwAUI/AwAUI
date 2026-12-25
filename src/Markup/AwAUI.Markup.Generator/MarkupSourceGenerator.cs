@@ -245,8 +245,15 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
 
         var sb = new StringBuilder();
         sb.Append("namespace ").Append(ns).Append("\n{\n");
-        foreach (var u in CSharpEmitter.DefaultUsings) sb.Append("using global::").Append(u).Append(";\n");
-        foreach (var u in usingLines) sb.Append("using ").Append(u).Append(";\n");
+        var emittedProbeUsings = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var u in CSharpEmitter.DefaultUsings)
+        {
+            emittedProbeUsings.Add(u);
+            sb.Append("using global::").Append(u).Append(";\n");
+        }
+        foreach (var u in usingLines)
+            if (emittedProbeUsings.Add(CSharpEmitter.StripGlobalPrefix(u.Trim())))
+                sb.Append("using ").Append(u).Append(";\n");
         sb.Append("public partial class ").Append(className);
         if (typeParams.Count > 0) sb.Append('<').Append(string.Join(", ", typeParams)).Append('>');
         sb.Append(" : ").Append(baseType);
