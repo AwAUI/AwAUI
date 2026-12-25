@@ -228,15 +228,18 @@ public sealed partial class StreamingLineChart : ChartBase
     {
         var plotArea = ComputePlotArea(bounds);
         var (_, _, yRange) = ComputeRanges();
+        float labelWidth = Math.Max(36f, plotArea.Left - 4f);
+        float labelLeft = Math.Max(0f, plotArea.Left - labelWidth - 4f);
         foreach (double tick in yRange.Ticks)
         {
             float y = ChartScale.MapY(tick, yRange.Min, yRange.Max, plotArea);
             var label = new Div
             {
-                Style = "font-size:10px;color:#64748b;text-align:right;width:36px;pointer-events:none;",
-                Children = { new UIText(tick.ToString("0.##", CultureInfo.InvariantCulture)) },
+                Style = $"font-size:10px;color:#64748b;text-align:right;width:{Fmt(labelWidth)}px;white-space:nowrap;pointer-events:none;",
+                Children = { new UIText(FormatYAxisLabel(tick)) },
             };
-            children.Add(Canvas.SetPosition(label, left: Math.Max(0f, plotArea.Left - 40f), top: y - 7f));
+            label.Attributes["part"] = "y-tick";
+            children.Add(Canvas.SetPosition(label, left: labelLeft, top: y - 7f));
         }
     }
 }

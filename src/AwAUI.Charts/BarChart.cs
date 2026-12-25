@@ -360,16 +360,18 @@ public sealed partial class BarChart : ChartBase
 
         if (ShowGridLines)
         {
+            float labelWidth = Math.Max(36f, plotArea.Left - 4f);
+            float labelLeft = Math.Max(0f, plotArea.Left - labelWidth - 4f);
             foreach (double tick in yRange.Ticks)
             {
                 float y = ChartScale.MapY(tick, yRange.Min, yRange.Max, plotArea);
                 var tickLabel = new Div
                 {
-                    Style = "font-size:10px;color:#64748b;text-align:right;width:36px;",
-                    Children = { new UIText(tick.ToString("0.##", CultureInfo.InvariantCulture)) },
+                    Style = $"font-size:10px;color:#64748b;text-align:right;width:{Fmt(labelWidth)}px;white-space:nowrap;",
+                    Children = { new UIText(FormatYAxisLabel(tick)) },
                 };
                 tickLabel.Attributes["part"] = "y-tick";
-                children.Add(Canvas.SetPosition(tickLabel, left: Math.Max(0f, plotArea.Left - 40f), top: y - 6f));
+                children.Add(Canvas.SetPosition(tickLabel, left: labelLeft, top: y - 6f));
             }
         }
 

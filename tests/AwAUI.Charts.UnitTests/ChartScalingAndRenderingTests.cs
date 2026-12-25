@@ -492,6 +492,17 @@ public sealed class ChartScalingAndRenderingTests
         RunSettled(root);
     }
 
+    static void ClickPointer(UIRoot root, Point position)
+    {
+        root.Input.DispatchPointer(new RawPointerEvent(
+            RawPointerEventType.Down, PointerType.Mouse, 1, position,
+            PointerButtons.Left, PointerButtons.Left, KeyModifiers.None, TimeSpan.Zero));
+        root.Input.DispatchPointer(new RawPointerEvent(
+            RawPointerEventType.Up, PointerType.Mouse, 1, position,
+            PointerButtons.Left, PointerButtons.None, KeyModifiers.None, TimeSpan.FromMilliseconds(10)));
+        RunSettled(root);
+    }
+
     [Fact]
     public void ResponsiveCharts_NarrowContainer_DataAndOverlaySurfacesMatchPlotHostWidth()
     {
@@ -595,6 +606,67 @@ public sealed class ChartScalingAndRenderingTests
         var bar = chart.ComputeBars(chart.ComputePlotArea(new Rect(0, 0, plot.Width, plot.Height)), chart.ComputeYRange())[1].Rect;
         MovePointer(inside, new Point(plot.X + bar.X + 2f, plot.Y + bar.Y + 2f));
         Assert.Contains(CollectElements(inside.RootElement), e => e.GetAttribute("part") == "tooltip");
+    }
+
+    [Fact]
+    public void Custom_formatters_and_item_clicked_work_on_bar_and_pie_charts()
+    {
+        ChartHitTestResult? clickedBar = null;
+        var barChart = new BarChart
+        {
+            Width = 400,
+            Height = 220,
+            Responsive = false,
+            Padding = new ChartPadding(64f, 20f, 16f, 32f),
+            Categories = ["A", "B"],
+            Series = [new ChartSeries("Traffic", [10, 20])],
+            YAxisLabelFormatter = v => $"{v:0} MiB",
+            TooltipFormatter = hit => $"{hit.Label} => {hit.Value:0} MiB",
+            ItemClicked = hit => clickedBar = hit,
+        };
+
+        var (barRoot, _) = Mount(barChart);
+        var yTicks = CollectElements(barRoot.RootElement)
+            .Where(e => e.GetAttribute("part") == "y-tick")
+            .Select(e => e.TextContent)
+            .ToList();
+        Assert.NotEmpty(yTicks);
+        Assert.All(yTicks, t => Assert.EndsWith(" MiB", t));
+
+        var plot = CollectElements(barRoot.RootElement).First(e => e.GetAttribute("part") == "plot");
+        var plotRect = plot.GetBoundingClientRect();
+        var secondBar = barChart.ComputeBars(barChart.ComputePlotArea(new Rect(0, 0, plotRect.Width, plotRect.Height)), barChart.ComputeYRange())[1].Rect;
+        var clickPt = new Point(plotRect.X + secondBar.X + secondBar.Width * 0.5f, plotRect.Y + secondBar.Y + secondBar.Height * 0.5f);
+
+        MovePointer(barRoot, clickPt);
+        var tooltip = CollectElements(barRoot.RootElement).First(e => e.GetAttribute("part") == "tooltip");
+        Assert.Equal("B => 20 MiB", tooltip.TextContent);
+
+        ClickPointer(barRoot, clickPt);
+
+        Assert.NotNull(clickedBar);
+        Assert.Equal("B", clickedBar!.Label);
+        Assert.Equal(20d, clickedBar.Value);
+
+        // PieChart 同样通过 ChartBase 支持 ItemClicked 与 TooltipFormatter
+        ChartHitTestResult? clickedSlice = null;
+        var pieChart = new PieChart
+        {
+            Width = 320,
+            Height = 240,
+            Responsive = false,
+            Slices = [new PieSlice("HTTP", 70), new PieSlice("DNS", 30)],
+            TooltipFormatter = hit => $"Slice:{hit.Label}",
+            ItemClicked = hit => clickedSlice = hit,
+        };
+        var (pieRoot, _) = Mount(pieChart);
+        var piePlot = CollectElements(pieRoot.RootElement).First(e => e.GetAttribute("part") == "plot");
+        var pieRect = piePlot.GetBoundingClientRect();
+        var slicePt = new Point(pieRect.X + pieRect.Width * 0.5f + 24f, pieRect.Y + pieRect.Height * 0.5f);
+        ClickPointer(pieRoot, slicePt);
+
+        Assert.NotNull(clickedSlice);
+        Assert.Equal("HTTP", clickedSlice!.Label);
     }
 
     [Theory]

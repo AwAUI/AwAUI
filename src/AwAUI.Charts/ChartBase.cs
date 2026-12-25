@@ -73,6 +73,7 @@ public abstract partial class ChartBase : Control
     readonly Action<Rect, float> _onContentBoxChanged;
 
     ChartHitTestResult? _renderedHighlight;
+    IReadOnlyList<ChartHitTestResult> _renderedDataPoints = Array.Empty<ChartHitTestResult>();
     double? _renderedCrosshairX;
     int _dataPointCount;
     int _lastDataSignature;
@@ -144,6 +145,15 @@ public abstract partial class ChartBase : Control
 
     /// <summary>Callback invoked when the hovered data element changes.</summary>
     public Action<ChartHitTestResult?>? HoveredChanged { get; set; }
+
+    /// <summary>Optional formatter for Y-axis tick labels. Defaults to <c>value.ToString("0.##", CultureInfo.InvariantCulture)</c>.</summary>
+    public Func<double, string>? YAxisLabelFormatter { get; set; }
+
+    /// <summary>Optional formatter for tooltip and data-point accessible text. Defaults to <see cref="ChartHitTestResult.TooltipText"/>.</summary>
+    public Func<ChartHitTestResult, string>? TooltipFormatter { get; set; }
+
+    /// <summary>Callback invoked when a bar, slice, or point is clicked (or activated with Enter/Space during keyboard navigation).</summary>
+    public Action<ChartHitTestResult>? ItemClicked { get; set; }
 
     /// <summary>Optional caller-managed version token; increment to force the data layer to re-record.</summary>
     public int DataPaintVersion { get; set; }
@@ -491,9 +501,10 @@ public abstract partial class ChartBase : Control
 
         if (ShowTooltip && highlighted is not null && !UsePortalTooltip)
         {
+            string tooltipText = FormatTooltip(highlighted);
             float tx = Math.Max(4f, Math.Min(plotW - 140f, highlighted.Anchor.X + 8f));
             float ty = Math.Max(4f, highlighted.Anchor.Y - 28f);
-            canvasChildren.Add(Canvas.SetPosition(BuildTooltipNode(highlighted), left: tx, top: ty));
+            canvasChildren.Add(Canvas.SetPosition(BuildTooltipNode(tooltipText), left: tx, top: ty));
         }
 
         string hostStyle = (Responsive ? "width:100%;" : $"width:{Fmt(Width)}px;")
@@ -541,6 +552,18 @@ public abstract partial class ChartBase : Control
                     SyncGroup?.SetCrosshair(null);
                 }
             },
+            OnClick = e =>
+            {
+                if (ItemClicked is null) return;
+                var rect = _dataSurfaceRef.Current?.GetBoundingClientRect()
+                    ?? (e.CurrentTarget as Element)?.GetBoundingClientRect()
+                    ?? plotBounds;
+                float bw = rect.Width > 0 ? rect.Width : plotW;
+                float bh = rect.Height > 0 ? rect.Height : plotH;
+                var local = new Point(e.Position.X - rect.X, e.Position.Y - rect.Y);
+                var hit = HitTest(local, new Rect(0, 0, bw, bh));
+                if (hit is not null) ItemClicked(hit);
+            },
             OnKeyDown = OnPlotKeyDown,
             OnFocus = e => _plotFocusVisible.Value = e.CurrentTarget is Element element && element.States.HasFlag(PseudoStates.FocusVisible),
             OnBlur = _ => _plotFocusVisible.Value = false,
@@ -563,9 +586,10 @@ public abstract partial class ChartBase : Control
 
         if (ShowTooltip && highlighted is not null && UsePortalTooltip)
         {
+            string tooltipText = FormatTooltip(highlighted);
             var plotRect = _plotRef.Current?.GetBoundingClientRect() ?? plotBounds;
             var anchor = new Rect(plotRect.X + highlighted.Anchor.X - 4f, plotRect.Y + highlighted.Anchor.Y - 4f, 8f, 8f);
-            float estWidth = Math.Clamp(highlighted.TooltipText.Length * 7f + 16f, 64f, 260f);
+            float estWidth = Math.Clamp(tooltipText.Length * 7f + 16f, 64f, 260f);
             var viewport = Root?.Pipeline is RenderPipeline pipe
                 ? new Rect(0, 0, pipe.Viewport.Width, pipe.Viewport.Height)
                 : new Rect(0, 0, Math.Max(plotRect.Right + 160f, 800f), Math.Max(plotRect.Bottom + 80f, 600f));
@@ -575,7 +599,7 @@ public abstract partial class ChartBase : Control
                 new PopperEnvironment(viewport),
                 Placement.Top,
                 TooltipMiddleware);
-            var tooltip = BuildTooltipNode(highlighted);
+            var tooltip = BuildTooltipNode(tooltipText);
             tooltip.Style = $"position:fixed;left:{Fmt(computed.X)}px;top:{Fmt(computed.Y)}px;background-color:var(--aw-tooltip-bg, #0f172a);color:var(--aw-tooltip-fg, #f8fafc);padding:4px 8px;border-radius:4px;font-size:11px;white-space:nowrap;pointer-events:none;";
             root.Children.Add(new Portal
             {
@@ -587,13 +611,19 @@ public abstract partial class ChartBase : Control
         return root;
     }
 
-    static Div BuildTooltipNode(ChartHitTestResult highlighted)
+    protected string FormatYAxisLabel(double value) =>
+        YAxisLabelFormatter?.Invoke(value) ?? value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    protected string FormatTooltip(ChartHitTestResult hit) =>
+        TooltipFormatter?.Invoke(hit) ?? hit.TooltipText;
+
+    static Div BuildTooltipNode(string text)
     {
         var tooltip = new Div
         {
             Role = Role.Tooltip,
             Style = "background-color:var(--aw-tooltip-bg, #0f172a);color:var(--aw-tooltip-fg, #f8fafc);padding:4px 8px;border-radius:4px;font-size:11px;white-space:nowrap;pointer-events:none;",
-            Children = { new UIText(highlighted.TooltipText) },
+            Children = { new UIText(text) },
         };
         tooltip.Attributes["part"] = "tooltip";
         tooltip.Attributes["aria-live"] = "polite";
@@ -647,6 +677,7 @@ public abstract partial class ChartBase : Control
 
     void AddDataPointFocusTargets(NodeList children, IReadOnlyList<ChartHitTestResult> dataPoints, int? activeIndex)
     {
+        _renderedDataPoints = dataPoints;
         for (int i = 0; i < dataPoints.Count; i++)
         {
             var hit = dataPoints[i];
@@ -658,7 +689,7 @@ public abstract partial class ChartBase : Control
                 Ref = _dataPointRefs[i],
                 Role = Role.ListItem,
                 TabIndex = -1,
-                AriaLabel = hit.TooltipText,
+                AriaLabel = FormatTooltip(hit),
                 Style = "width:16px;height:16px;border-radius:9999px;pointer-events:none;" + outline,
             };
             point.Attributes["part"] = "data-point";
@@ -689,6 +720,15 @@ public abstract partial class ChartBase : Control
         if (delta != 0)
         {
             if (MoveDataPointFocus(delta)) e.PreventDefault();
+            return;
+        }
+        if ((e.Key == "Enter" || e.Key == " ")
+            && ItemClicked is not null
+            && _activeDataPoint.Value is int activeIdx
+            && (uint)activeIdx < (uint)_renderedDataPoints.Count)
+        {
+            ItemClicked(_renderedDataPoints[activeIdx]);
+            e.PreventDefault();
             return;
         }
         if (e.Key == "Escape" && ClearDataHighlight(focusPlot: true))
