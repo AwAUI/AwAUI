@@ -407,4 +407,144 @@ public static class IosInputMapping
     /// <summary>判断该材质在 iOS 26+ 是否应优先启用 <c>UIGlassEffect</c>。</summary>
     public static bool PrefersLiquidGlass(WindowBackdrop backdrop) =>
         backdrop is WindowBackdrop.Glass or WindowBackdrop.Auto;
+
+    // ------------------------------------------------------------ UITextInput 状态同步与坐标换算
+
+    /// <summary>
+    /// 按 UTF-16 码元计算 <c>positionFromPosition:offset:</c> 的目标下标，与 <c>offsetFromPosition:toPosition:</c> 互为逆运算；
+    /// 超出文档范围 <c>[0, length]</c> 时返回 null（符合 UIKit 返回 nil 的约定）。
+    /// </summary>
+    public static int? OffsetUtf16Position(int position, int offset, int length)
+    {
+        int safeLength = Math.Max(0, length);
+        if (position < 0 || position > safeLength) return null;
+        long next = (long)position + offset;
+        if (next < 0 || next > safeLength) return null;
+        return (int)next;
+    }
+
+    /// <summary>比较上次与 UIKit 同步的状态和当前客户端状态，判断需要向 <c>UITextInputDelegate</c> 发送哪些变更通知。</summary>
+    public static IosTextInputDelegateNotification DiffTextInputSyncState(
+        IosTextInputSyncState? lastSynced,
+        IosTextInputSyncState current)
+    {
+        if (lastSynced is not { } prev)
+            return IosTextInputDelegateNotification.Text | IosTextInputDelegateNotification.Selection;
+
+        var flags = IosTextInputDelegateNotification.None;
+        if (prev.Length != current.Length
+            || prev.Composition != current.Composition
+            || prev.TextFingerprint != current.TextFingerprint)
+        {
+            flags |= IosTextInputDelegateNotification.Text;
+        }
+        if (prev.Selection != current.Selection || flags != IosTextInputDelegateNotification.None)
+            flags |= IosTextInputDelegateNotification.Selection;
+        return flags;
+    }
+
+    /// <summary>
+    /// 判断长按点是否落在当前聚焦输入框的有效区域附近（避免在聊天列表等其他区域长按时误触发输入框选词与编辑菜单）。
+    /// 客户端未提供有效布局矩形时返回 true（放行），否则对首尾字符与光标矩形并集加宽松边距判断。
+    /// </summary>
+    public static bool IsPointNearClientBounds(ITextInputClient client, Point point)
+    {
+        Rect union = default;
+        bool hasAny = false;
+
+        static void Include(ref Rect acc, ref bool any, Rect r)
+        {
+            if (!r.IsFinite || (r.Width <= 0 && r.Height <= 0)) return;
+            if (!any)
+            {
+                acc = r;
+                any = true;
+                return;
+            }
+            float left = Math.Min(acc.X, r.X);
+            float top = Math.Min(acc.Y, r.Y);
+            float right = Math.Max(acc.Right, r.Right);
+            float bottom = Math.Max(acc.Bottom, r.Bottom);
+            acc = new Rect(left, top, right - left, bottom - top);
+        }
+
+        Include(ref union, ref hasAny, client.GetCaretRect());
+        int length = Math.Max(0, client.Length);
+        Include(ref union, ref hasAny, client.GetTextBounds(TextInputRange.Caret(0)));
+        if (length > 0)
+            Include(ref union, ref hasAny, client.GetTextBounds(TextInputRange.Caret(length)));
+
+        if (!hasAny) return true;
+
+        // 多行输入框下方可能有大片留白，水平方向也可能很宽（输入内容只有几个字），给予宽松容差；
+        // 但明显远离输入框垂直范围（例如在上方消息列表长按）会被干净过滤。
+        const float topMargin = 48f;
+        float bottomMargin = client.Options.Multiline ? 180f : 48f;
+        return point.Y >= union.Y - topMargin && point.Y <= union.Bottom + bottomMargin;
+    }
+}
+
+/// <summary>需要发送给 <c>UITextInputDelegate</c> 的变更通知类型。</summary>
+[Flags]
+public enum IosTextInputDelegateNotification
+{
+    None = 0,
+    Selection = 1,
+    Text = 2,
+}
+
+/// <summary>iOS 文本输入同步快照：区分 UIKit 平台发起的编辑与应用程序外部变更。</summary>
+public readonly record struct IosTextInputSyncState(
+    int Length,
+    TextInputRange Selection,
+    TextInputRange? Composition,
+    ulong TextFingerprint)
+{
+    const ulong FnvOffsetBasis = 14695981039346656037UL;
+    const ulong FnvPrime = 1099511628211UL;
+
+    public static IosTextInputSyncState Capture(ITextInputClient client)
+    {
+        int length = Math.Max(0, client.Length);
+        var selection = client.Selection.Clamp(length);
+        var composition = client.Composition?.Clamp(length);
+        ulong fingerprint = ComputeFingerprint(client, length, selection, composition);
+        return new IosTextInputSyncState(length, selection, composition, fingerprint);
+    }
+
+    static ulong ComputeFingerprint(ITextInputClient client, int length, TextInputRange selection, TextInputRange? composition)
+    {
+        ulong hash = FnvOffsetBasis;
+        if (length == 0) return hash;
+
+        // 短文档（常见输入框）直接对全文算指纹；超长文档采样首尾 + 光标与组合窗口，兼顾 O(1) 性能与等长替换检测。
+        if (length <= 256)
+        {
+            HashString(ref hash, client.GetText(new TextInputRange(0, length)));
+            return hash;
+        }
+
+        HashString(ref hash, client.GetText(new TextInputRange(0, 64)));
+        HashString(ref hash, client.GetText(new TextInputRange(length - 64, length)));
+
+        int selStart = Math.Max(0, selection.Start - 32);
+        int selEnd = Math.Min(length, selection.End + 32);
+        HashString(ref hash, client.GetText(new TextInputRange(selStart, selEnd)));
+
+        if (composition is { } comp)
+            HashString(ref hash, client.GetText(comp));
+
+        return hash;
+    }
+
+    static void HashString(ref ulong hash, string text)
+    {
+        for (int i = 0; i < text.Length; i++)
+        {
+            hash ^= text[i];
+            hash *= FnvPrime;
+        }
+        hash ^= 0xFFFFUL;
+        hash *= FnvPrime;
+    }
 }

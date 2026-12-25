@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using AwAUI.Mobile;
 using AwAUI.Platform;
 using CoreGraphics;
@@ -16,6 +17,11 @@ internal sealed class AwAUITextPosition : UITextPosition, INSCopying
     public AwAUITextPosition(int index) => Index = Math.Max(0, index);
     public int Index { get; }
     public NSObject Copy(NSZone? zone) => new AwAUITextPosition(Index);
+
+    public override bool IsEqual(NSObject? anObject) =>
+        anObject is AwAUITextPosition other && other.Index == Index;
+
+    public override nuint GetNativeHash() => (nuint)Index;
 }
 
 /// <summary>AwAUI 文档中的 UTF-16 范围（UITextInput 的范围抽象）。</summary>
@@ -37,6 +43,11 @@ internal sealed class AwAUITextRange : UITextRange, INSCopying
     public override UITextPosition Start => _start ??= new AwAUITextPosition(StartIndex);
     public override UITextPosition End => _end ??= new AwAUITextPosition(EndIndex);
     public NSObject Copy(NSZone? zone) => new AwAUITextRange(StartIndex, EndIndex);
+
+    public override bool IsEqual(NSObject? anObject) =>
+        anObject is AwAUITextRange other && other.StartIndex == StartIndex && other.EndIndex == EndIndex;
+
+    public override nuint GetNativeHash() => unchecked(((nuint)StartIndex * 397u) ^ (nuint)EndIndex);
 }
 
 /// <summary>单行选区矩形。客户端几何接口只暴露范围第一行，因此当前只能向 UIKit 报告这一段。</summary>
@@ -78,6 +89,10 @@ internal sealed partial class AwAUIView : IUITextInput
     NSObject? _inputDelegate;
     NSDictionary? _markedTextStyle;
     UIEditMenuInteraction? _editMenuInteraction;
+    NSObject? _editMenuDelegate;
+    ITextInputClient? _lastSyncedClient;
+    IosTextInputSyncState? _lastSyncedState;
+    TextInputRange? _selectionBeforeTouch;
     int _platformEditDepth;
 
     [DllImport("/usr/lib/libobjc.dylib", EntryPoint = "objc_msgSend")]
@@ -97,8 +112,14 @@ internal sealed partial class AwAUIView : IUITextInput
 
     static int NsLocationToOffset(NSRange range, int fallback)
     {
-        if (range.Location == NSRange.NotFound || range.Location > int.MaxValue) return fallback;
-        return Math.Max(0, (int)range.Location);
+        if (range.Location < 0 || range.Location == NSRange.NotFound || range.Location > int.MaxValue) return fallback;
+        return (int)range.Location;
+    }
+
+    static int NsLengthToCount(NSRange range)
+    {
+        if (range.Length <= 0 || range.Length == NSRange.NotFound) return 0;
+        return range.Length > int.MaxValue ? int.MaxValue : (int)range.Length;
     }
 
     static int ClampNint(nint value)
@@ -120,13 +141,45 @@ internal sealed partial class AwAUIView : IUITextInput
         ObjcSend((IntPtr)_inputDelegate.Handle, selector, (IntPtr)Handle);
     }
 
-    /// <summary>平台发起的编辑：按 UITextInputDelegate 约定包住 will/did 通知，并抑制客户端状态变化造成的重入通知。</summary>
-    void PerformTextInputEdit(Action action)
+    void CaptureSyncedState()
+    {
+        var client = TextClient;
+        _lastSyncedClient = client;
+        _lastSyncedState = client is not null ? IosTextInputSyncState.Capture(client) : null;
+    }
+
+    internal void ResetTextInputSyncState() => CaptureSyncedState();
+
+    /// <summary>
+    /// UIKit 文本系统自身发起的编辑（<c>insertText:</c> / <c>deleteBackward</c> / <c>setMarkedText:</c> / <c>unmarkText</c> /
+    /// <c>replaceRange:withText:</c> / <c>setSelectedTextRange:</c>）：
+    /// 按 Apple <c>UITextInputDelegate</c> 约定不得向 <c>inputDelegate</c> 回发 will/did 通知，并在结束后快照状态，
+    /// 避免下一帧 <c>AfterFrame</c> 因插入点矩形刷新而补发冗余通知打断中文拼音等 IME 组合。
+    /// </summary>
+    void PerformPlatformTextInputEdit(Action action)
+    {
+        _platformEditDepth++;
+        try
+        {
+            action();
+        }
+        finally
+        {
+            _platformEditDepth--;
+            if (_platformEditDepth == 0)
+                CaptureSyncedState();
+        }
+    }
+
+    /// <summary>
+    /// 应用或编辑菜单发起的编辑（剪切、粘贴、全选、长按选词）：按 <c>UITextInputDelegate</c> 约定用 will/did 包住并更新同步快照。
+    /// </summary>
+    void PerformAppTextInputEdit(bool notifyText, Action action)
     {
         bool notify = _platformEditDepth == 0 && _inputDelegate is not null;
         if (notify)
         {
-            SendInputDelegate(TextWillChangeSelector);
+            if (notifyText) SendInputDelegate(TextWillChangeSelector);
             SendInputDelegate(SelectionWillChangeSelector);
         }
         _platformEditDepth++;
@@ -137,22 +190,46 @@ internal sealed partial class AwAUIView : IUITextInput
         finally
         {
             _platformEditDepth--;
+            if (_platformEditDepth == 0)
+                CaptureSyncedState();
             if (notify)
             {
-                SendInputDelegate(TextDidChangeSelector);
+                if (notifyText) SendInputDelegate(TextDidChangeSelector);
                 SendInputDelegate(SelectionDidChangeSelector);
             }
         }
     }
 
-    /// <summary>客户端自行改内容 / 选区后同步给 UIKit 文本系统。</summary>
-    internal void NotifyTextInputClientStateChanged()
+    /// <summary>客户端自行改内容 / 选区后同步给 UIKit 文本系统；仅在文本/组合/选区相对上次已知状态确实变化时通知。</summary>
+    internal void NotifyTextInputClientStateChanged(bool forceTextAndSelection = false)
     {
         if (_platformEditDepth != 0 || _inputDelegate is null) return;
-        SendInputDelegate(TextWillChangeSelector);
-        SendInputDelegate(TextDidChangeSelector);
-        SendInputDelegate(SelectionWillChangeSelector);
-        SendInputDelegate(SelectionDidChangeSelector);
+        if (TextClient is not { } client)
+        {
+            _lastSyncedClient = null;
+            _lastSyncedState = null;
+            return;
+        }
+
+        var current = IosTextInputSyncState.Capture(client);
+        var diff = forceTextAndSelection || !ReferenceEquals(_lastSyncedClient, client)
+            ? IosTextInputDelegateNotification.Text | IosTextInputDelegateNotification.Selection
+            : IosInputMapping.DiffTextInputSyncState(_lastSyncedState, current);
+
+        _lastSyncedClient = client;
+        _lastSyncedState = current;
+        if (diff == IosTextInputDelegateNotification.None) return;
+
+        if ((diff & IosTextInputDelegateNotification.Text) != 0)
+        {
+            SendInputDelegate(TextWillChangeSelector);
+            SendInputDelegate(TextDidChangeSelector);
+        }
+        if ((diff & IosTextInputDelegateNotification.Selection) != 0)
+        {
+            SendInputDelegate(SelectionWillChangeSelector);
+            SendInputDelegate(SelectionDidChangeSelector);
+        }
     }
 
     // UITextInputTraits：按客户端 TextInputOptions 配置软键盘。
@@ -286,9 +363,23 @@ internal sealed partial class AwAUIView : IUITextInput
     {
         if (OperatingSystem.IsIOSVersionAtLeast(16))
         {
-            _editMenuInteraction = new UIEditMenuInteraction(null);
+            var menuDelegate = new IosEditMenuInteractionDelegate(this);
+            _editMenuDelegate = menuDelegate;
+            _editMenuInteraction = new UIEditMenuInteraction(menuDelegate);
             AddInteraction(_editMenuInteraction);
         }
+    }
+
+    internal CGRect GetEditMenuTargetRect(CGPoint sourcePoint)
+    {
+        if (TextClient is not { } client)
+            return new CGRect(sourcePoint.X, sourcePoint.Y, 1, 1);
+
+        var sel = client.Selection.Clamp(client.Length);
+        var bounds = ToCGRect(sel.IsEmpty ? client.GetCaretRect() : client.GetTextBounds(sel));
+        if (!bounds.IsEmpty)
+            return bounds;
+        return new CGRect(sourcePoint.X, sourcePoint.Y, 1, 1);
     }
 
     public override bool CanPerform(Selector action, NSObject? withSender)
@@ -321,7 +412,7 @@ internal sealed partial class AwAUIView : IUITextInput
     {
         if (TextClient is not { } client) return;
         string cutText = string.Empty;
-        PerformTextInputEdit(() => MobileTextInputEditing.TryCutSelection(client, out cutText));
+        PerformAppTextInputEdit(notifyText: true, () => MobileTextInputEditing.TryCutSelection(client, out cutText));
         if (cutText.Length > 0)
             UIPasteboard.General.String = Clipboard.LimitLength(cutText);
         DismissTextEditMenu();
@@ -342,7 +433,7 @@ internal sealed partial class AwAUIView : IUITextInput
         if (TextClient is not { } client) return;
         string? text = UIPasteboard.General.String;
         if (string.IsNullOrEmpty(text)) return;
-        PerformTextInputEdit(() => MobileTextInputEditing.PasteText(client, text));
+        PerformAppTextInputEdit(notifyText: true, () => MobileTextInputEditing.PasteText(client, text));
         DismissTextEditMenu();
     }
 
@@ -350,22 +441,45 @@ internal sealed partial class AwAUIView : IUITextInput
     public void PerformSelectAll(NSObject? sender)
     {
         if (TextClient is not { } client) return;
-        PerformTextInputEdit(() => MobileTextInputEditing.SelectAll(client));
-        PresentTextEditMenu();
+        PerformAppTextInputEdit(notifyText: false, () => MobileTextInputEditing.SelectAll(client));
+        PresentTextEditMenuDeferred();
     }
 
     [Export("select:")]
     public void PerformSelectWord(NSObject? sender)
     {
         if (TextClient is not { } client || client.Options.IsPassword || client.Length == 0) return;
-        PerformTextInputEdit(() =>
+        PerformAppTextInputEdit(notifyText: false, () =>
         {
             var sel = client.Selection.Clamp(client.Length);
-            var word = MobileTextInputEditing.WordRangeAt(client, sel.Start);
+            var word = FindIosWordRange(client, sel.Start);
             if (!word.IsEmpty)
                 client.Selection = word;
         });
-        PresentTextEditMenu();
+        PresentTextEditMenuDeferred();
+    }
+
+    /// <summary>
+    /// 用 UIKit 的 <see cref="UITextInputStringTokenizer"/>（底层 CFStringTokenizer，支持中/日/韩词边界）求偏移所在词的范围，
+    /// 避免把整段无空格中文当成一个词导致无法点「全选」。
+    /// </summary>
+    TextInputRange FindIosWordRange(ITextInputClient client, int offset)
+    {
+        int length = Math.Max(0, client.Length);
+        if (length == 0) return new TextInputRange(0, 0);
+
+        int clamped = Math.Clamp(offset, 0, length);
+        var tokenizer = _tokenizer ??= new UITextInputStringTokenizer(this);
+        var position = new AwAUITextPosition(clamped);
+        var range = tokenizer.GetRangeEnclosingPosition(position, UITextGranularity.Word, UITextDirection.Backward)
+            ?? tokenizer.GetRangeEnclosingPosition(position, UITextGranularity.Word, UITextDirection.Forward);
+        if (range is not null && !range.IsEmpty)
+        {
+            var resolved = RangeIndex(range, length);
+            if (!resolved.IsEmpty) return resolved;
+        }
+
+        return MobileTextInputEditing.WordRangeAt(client, clamped);
     }
 
     internal void HandleTextLongPress(UILongPressGestureRecognizer recognizer)
@@ -374,21 +488,62 @@ internal sealed partial class AwAUIView : IUITextInput
         if (TextClient is not { } client) return;
 
         var pt = recognizer.LocationInView(this);
+        var logicalPoint = new Point((float)pt.X, (float)pt.Y);
+        if (!IosInputMapping.IsPointNearClientBounds(client, logicalPoint))
+            return;
+
         if (client.Length > 0 && !client.Options.IsPassword)
         {
             var sel = client.Selection.Clamp(client.Length);
             if (sel.IsEmpty)
             {
-                int index = MobileTextInputEditing.CharacterIndexAtPoint(client, new Point((float)pt.X, (float)pt.Y));
-                var word = MobileTextInputEditing.WordRangeAt(client, index);
-                if (!word.IsEmpty)
-                    PerformTextInputEdit(() => client.Selection = word);
+                int index = MobileTextInputEditing.CharacterIndexAtPoint(client, logicalPoint);
+                var endCaret = client.GetTextBounds(TextInputRange.Caret(client.Length));
+                bool pastTextEnd = index >= client.Length
+                    && endCaret.IsFinite
+                    && logicalPoint.X > endCaret.Right + 16f;
+                if (!pastTextEnd)
+                {
+                    var word = FindIosWordRange(client, index);
+                    if (!word.IsEmpty)
+                        PerformAppTextInputEdit(notifyText: false, () => client.Selection = word);
+                }
             }
         }
 
         if (!IsFirstResponder)
             BecomeFirstResponder();
         PresentTextEditMenu(pt);
+    }
+
+    internal void PresentTextEditMenuDeferred()
+    {
+        // iOS 16+ UIEditMenuInteraction 在 select:/selectAll: 返回后会自动收起当前菜单；
+        // 推迟到下一轮主线程 RunLoop 再弹出，避免新的「剪切/拷贝/粘贴」菜单被系统立即吞掉。
+        NSRunLoop.Main.BeginInvokeOnMainThread(() =>
+        {
+            if (TextClient is not null && IsFirstResponder)
+                PresentTextEditMenu();
+        });
+    }
+
+    internal void BeginTouchSelectionTracking()
+    {
+        _selectionBeforeTouch = TextClient is { } client
+            ? client.Selection.Clamp(client.Length)
+            : null;
+    }
+
+    internal void EndTouchSelectionTracking()
+    {
+        var before = _selectionBeforeTouch;
+        _selectionBeforeTouch = null;
+        if (before is null || TextClient is not { } client || client.IsPasswordOrEmpty())
+            return;
+
+        var after = client.Selection.Clamp(client.Length);
+        if (!after.IsEmpty && after != before.Value)
+            PresentTextEditMenuDeferred();
     }
 
     internal void PresentTextEditMenu(CGPoint? explicitPoint = null)
@@ -442,30 +597,30 @@ internal sealed partial class AwAUIView : IUITextInput
     // UITextInput：文本查询与替换。
     public string TextInRange(UITextRange range)
     {
-        if (TextClient is not { } client) return string.Empty;
+        if (TextClient is not { } client || range is null) return string.Empty;
         return client.GetText(RangeIndex(range, client.Length));
     }
 
     public void ReplaceText(UITextRange range, string text)
     {
-        if (TextClient is not { } client) return;
-        PerformTextInputEdit(() => client.ReplaceRange(RangeIndex(range, client.Length), text ?? string.Empty));
+        if (TextClient is not { } client || client.Options.IsReadOnly) return;
+        PerformPlatformTextInputEdit(() => client.ReplaceRange(RangeIndex(range, client.Length), text ?? string.Empty));
     }
 
     // marked text 生命周期：组合文本是客户端文档的一部分，范围直接来自 ITextInputClient.Composition。
     public void SetMarkedText(string markedText, NSRange selectedRange)
     {
-        if (TextClient is not { } client) return;
+        if (TextClient is not { } client || client.Options.IsReadOnly) return;
         string text = markedText ?? string.Empty;
-        PerformTextInputEdit(() =>
+        PerformPlatformTextInputEdit(() =>
         {
             // 密码框通过 secureTextEntry 关闭组合；若 IME 仍送来预编辑则忽略，最终候选会经 insertText 提交。
             // 不能把每次更新的预编辑直接 Commit，否则 "n" -> "ni" 会插入成 "nni"。
             if (client.Options.IsPassword) return;
             int location = NsLocationToOffset(selectedRange, text.Length);
-            int length = selectedRange.Length > int.MaxValue ? 0 : (int)selectedRange.Length;
+            int length = NsLengthToCount(selectedRange);
             location = Math.Min(location, text.Length);
-            var selection = new TextInputRange(location, Math.Min(text.Length, location + Math.Max(0, length)));
+            var selection = new TextInputRange(location, Math.Min(text.Length, location + length));
             client.SetComposition(text, selection);
         });
     }
@@ -473,7 +628,7 @@ internal sealed partial class AwAUIView : IUITextInput
     public void UnmarkText()
     {
         if (TextClient is not { } client || client.Composition is not { } composition) return;
-        PerformTextInputEdit(() => client.Commit(client.GetText(composition)));
+        PerformPlatformTextInputEdit(() => client.Commit(client.GetText(composition)));
     }
 
     public UITextRange? SelectedTextRange
@@ -486,8 +641,8 @@ internal sealed partial class AwAUIView : IUITextInput
         }
         set
         {
-            if (TextClient is not { } client) return;
-            PerformTextInputEdit(() => client.Selection = RangeIndex(value, client.Length));
+            if (TextClient is not { } client || value is null) return;
+            PerformPlatformTextInputEdit(() => client.Selection = RangeIndex(value, client.Length));
         }
     }
 
@@ -517,14 +672,17 @@ internal sealed partial class AwAUIView : IUITextInput
 
     public NSObject WeakTokenizer => _tokenizer ??= new UITextInputStringTokenizer(this);
 
-    // UITextInput：位置 / 范围换算。移动以字素簇为单位，不拆 UTF-16 代理对、组合字符与 emoji 序列。
-    public UITextRange GetTextRange(UITextPosition fromPosition, UITextPosition toPosition) =>
-        new AwAUITextRange(PositionIndex(fromPosition), PositionIndex(toPosition));
+    // UITextInput：位置 / 范围换算。positionFromPosition:offset: 按 UTF-16 码元计，与 offsetFromPosition:toPosition: 严格互逆。
+    public UITextRange GetTextRange(UITextPosition fromPosition, UITextPosition toPosition)
+    {
+        if (fromPosition is null || toPosition is null) return null!;
+        return new AwAUITextRange(PositionIndex(fromPosition), PositionIndex(toPosition));
+    }
 
     public UITextPosition GetPosition(UITextPosition fromPosition, nint offset)
     {
         if (TextClient is not { } client || fromPosition is not AwAUITextPosition position) return null!;
-        var moved = MobileTextInputEditing.MoveByGraphemes(client, position.Index, ClampNint(offset));
+        var moved = IosInputMapping.OffsetUtf16Position(position.Index, ClampNint(offset), client.Length);
         return moved is { } index ? new AwAUITextPosition(index) : null!;
     }
 
@@ -599,7 +757,7 @@ internal sealed partial class AwAUIView : IUITextInput
         if (TextClient is not { } client) return CGRect.Empty;
         int index = PositionIndex(position);
         var selection = client.Selection.Clamp(client.Length);
-        return ToCGRect(index == selection.End || index == selection.Start
+        return ToCGRect(selection.IsEmpty && index == selection.End
             ? client.GetCaretRect()
             : client.GetTextBounds(TextInputRange.Caret(index)));
     }
@@ -674,7 +832,30 @@ internal sealed partial class AwAUIView : IUITextInput
     }
 
     [Export("shouldChangeTextInRange:replacementText:")]
-    public bool ShouldChangeTextInRange(UITextRange range, string replacementText) => TextClient is not null;
+    public bool ShouldChangeTextInRange(UITextRange range, string replacementText) =>
+        TextClient is { Options.IsReadOnly: false };
+}
+
+[SupportedOSPlatform("ios16.0")]
+internal sealed class IosEditMenuInteractionDelegate : NSObject, IUIEditMenuInteractionDelegate
+{
+    readonly WeakReference<AwAUIView> _view;
+
+    public IosEditMenuInteractionDelegate(AwAUIView view) => _view = new WeakReference<AwAUIView>(view);
+
+    [Export("editMenuInteraction:targetRectForConfiguration:")]
+    public CGRect GetTargetRectForConfiguration(UIEditMenuInteraction interaction, UIEditMenuConfiguration configuration)
+    {
+        if (_view.TryGetTarget(out var view))
+            return view.GetEditMenuTargetRect(configuration.SourcePoint);
+        return new CGRect(configuration.SourcePoint.X, configuration.SourcePoint.Y, 1, 1);
+    }
+}
+
+internal static class IosTextInputClientExtensions
+{
+    public static bool IsPasswordOrEmpty(this ITextInputClient client) =>
+        client.Options.IsPassword || client.Length <= 0;
 }
 
 internal sealed partial class IosTextInput
@@ -686,7 +867,11 @@ internal sealed partial class IosTextInput
 
     public override void ResetComposition()
     {
-        if (_view is AwAUIView view) view.DismissTextEditMenu();
-        _view.ReloadInputViews();
+        if (_view is AwAUIView view)
+        {
+            view.DismissTextEditMenu();
+            // 通过 UITextInputDelegate 同步组合取消，而不是 ReloadInputViews() 重载软键盘。
+            view.NotifyTextInputClientStateChanged(forceTextAndSelection: true);
+        }
     }
 }

@@ -1,3 +1,4 @@
+using AwAUI.iOS;
 using AwAUI.Mobile;
 using AwAUI.Platform;
 
@@ -227,6 +228,93 @@ public class MobileTextInputEditingTests
         Assert.Equal(new TextInputRange(emojiStart, emojiEnd), MobileTextInputEditing.GraphemeRangeAt(client, emojiStart + 2));
         Assert.Equal(new TextInputRange(wordStart, wordStart + 5), MobileTextInputEditing.WordRangeAt(client, wordStart + 2));
         Assert.True(client.MaxGetTextLength < 512, $"Expected windowed reads, got {client.MaxGetTextLength}");
+    }
+
+    [Fact]
+    public void Delete_backward_edits_active_composition_without_forcing_commit()
+    {
+        var client = new FakeClient("hello") { Selection = TextInputRange.Caret(5) };
+        client.SetComposition("nih", TextInputRange.Caret(3));
+        Assert.Equal("hellonih", client.Text);
+        Assert.Equal(new TextInputRange(5, 8), client.Composition);
+
+        Assert.True(MobileTextInputEditing.DeleteBackward(client));
+        Assert.Equal("helloni", client.Text);
+        Assert.Equal(new TextInputRange(5, 7), client.Composition);
+        Assert.Equal(TextInputRange.Caret(7), client.Selection);
+        Assert.Equal(0, client.ReplaceCount);
+
+        Assert.True(MobileTextInputEditing.DeleteBackward(client));
+        Assert.Equal("hellon", client.Text);
+        Assert.Equal(new TextInputRange(5, 6), client.Composition);
+
+        Assert.True(MobileTextInputEditing.DeleteBackward(client));
+        Assert.Equal("hello", client.Text);
+        Assert.Null(client.Composition);
+        Assert.Equal(TextInputRange.Caret(5), client.Selection);
+        Assert.Equal(0, client.ReplaceCount);
+
+        // Once composition is cleared, subsequent backspace deletes normally via ReplaceRange.
+        Assert.True(MobileTextInputEditing.DeleteBackward(client));
+        Assert.Equal("hell", client.Text);
+        Assert.Equal(1, client.ReplaceCount);
+    }
+
+    [Fact]
+    public void Single_line_return_text_detection_distinguishes_multiline_and_single_line()
+    {
+        var single = new FakeClient("abc") { Options = new TextInputOptions(TextInputContentType.Text, multiline: false) };
+        var multi = new FakeClient("abc") { Options = new TextInputOptions(TextInputContentType.Text, multiline: true) };
+
+        Assert.True(MobileTextInputEditing.IsSingleLineReturnText(single, "\n"));
+        Assert.True(MobileTextInputEditing.IsSingleLineReturnText(single, "\r\n"));
+        Assert.False(MobileTextInputEditing.IsSingleLineReturnText(single, "a\n"));
+        Assert.False(MobileTextInputEditing.IsSingleLineReturnText(multi, "\n"));
+    }
+
+    [Fact]
+    public void Ios_utf16_position_offset_is_exact_inverse_across_surrogates_and_emoji()
+    {
+        const string text = "a👨‍👩‍👧‍👦b";
+        int len = text.Length; // 13 UTF-16 code units
+
+        Assert.Equal(12, IosInputMapping.OffsetUtf16Position(1, 11, len));
+        Assert.Equal(1, IosInputMapping.OffsetUtf16Position(12, -11, len));
+        Assert.Equal(len, IosInputMapping.OffsetUtf16Position(0, len, len));
+        Assert.Null(IosInputMapping.OffsetUtf16Position(0, len + 1, len));
+        Assert.Null(IosInputMapping.OffsetUtf16Position(0, -1, len));
+    }
+
+    [Fact]
+    public void Ios_sync_state_suppresses_redundant_delegate_notifications_and_detects_app_edits()
+    {
+        var client = new FakeClient("hello") { Selection = TextInputRange.Caret(5) };
+        client.SetComposition("ni", TextInputRange.Caret(2));
+
+        // After a UIKit-initiated SetMarkedText, capturing state suppresses a redundant AfterFrame notification.
+        var synced = IosTextInputSyncState.Capture(client);
+        Assert.Equal(IosTextInputDelegateNotification.None, IosInputMapping.DiffTextInputSyncState(synced, IosTextInputSyncState.Capture(client)));
+
+        // A pure selection change (e.g. touch tap) only triggers Selection notification.
+        client.Selection = new TextInputRange(5, 7);
+        var selDiff = IosInputMapping.DiffTextInputSyncState(synced, IosTextInputSyncState.Capture(client));
+        Assert.Equal(IosTextInputDelegateNotification.Selection, selDiff);
+
+        // A same-length programmatic text replacement triggers both Text and Selection notifications.
+        client.Commit("ni");
+        synced = IosTextInputSyncState.Capture(client);
+        client.ReplaceRange(new TextInputRange(0, 7), "goodbye");
+        var textDiff = IosInputMapping.DiffTextInputSyncState(synced, IosTextInputSyncState.Capture(client));
+        Assert.Equal(IosTextInputDelegateNotification.Text | IosTextInputDelegateNotification.Selection, textDiff);
+    }
+
+    [Fact]
+    public void Ios_long_press_point_filter_accepts_inside_field_and_rejects_far_points()
+    {
+        var client = new FakeClient("hello") { Options = new TextInputOptions(TextInputContentType.Text, multiline: false) };
+        Assert.True(IosInputMapping.IsPointNearClientBounds(client, new Point(20, 5)));
+        Assert.False(IosInputMapping.IsPointNearClientBounds(client, new Point(20, 200)));
+        Assert.False(IosInputMapping.IsPointNearClientBounds(client, new Point(20, -100)));
     }
 
     sealed class FakeClient : ITextInputClient

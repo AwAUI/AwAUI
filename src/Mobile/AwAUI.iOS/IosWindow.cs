@@ -734,10 +734,25 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
         _owner.OnTraitCollectionChanged(TraitCollection);
     }
 
-    public override void TouchesBegan(NSSet touches, UIEvent? evt) => IosInput.DispatchTouches(_owner, this, _touchState, touches, evt);
+    public override void TouchesBegan(NSSet touches, UIEvent? evt)
+    {
+        BeginTouchSelectionTracking();
+        IosInput.DispatchTouches(_owner, this, _touchState, touches, evt);
+    }
+
     public override void TouchesMoved(NSSet touches, UIEvent? evt) => IosInput.DispatchTouches(_owner, this, _touchState, touches, evt);
-    public override void TouchesEnded(NSSet touches, UIEvent? evt) => IosInput.DispatchTouches(_owner, this, _touchState, touches, evt);
-    public override void TouchesCancelled(NSSet touches, UIEvent? evt) => IosInput.DispatchTouches(_owner, this, _touchState, touches, evt);
+
+    public override void TouchesEnded(NSSet touches, UIEvent? evt)
+    {
+        IosInput.DispatchTouches(_owner, this, _touchState, touches, evt);
+        EndTouchSelectionTracking();
+    }
+
+    public override void TouchesCancelled(NSSet touches, UIEvent? evt)
+    {
+        _selectionBeforeTouch = null;
+        IosInput.DispatchTouches(_owner, this, _touchState, touches, evt);
+    }
 
     public override void PressesBegan(NSSet<UIPress> presses, UIPressesEvent evt)
     {
@@ -771,7 +786,18 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
         if (_owner.TextInput?.Client is { } client)
         {
             if (client.Options.IsReadOnly) return;
-            PerformTextInputEdit(() => client.Commit(text));
+            if (MobileTextInputEditing.IsSingleLineReturnText(client, text))
+            {
+                // 单行输入框软键盘回车/搜索/发送：先提交活动组合，再派发 Enter 触发 OnSubmit（与 Android 对齐）。
+                if (client.Composition is { } comp)
+                    PerformPlatformTextInputEdit(() => client.Commit(client.GetText(comp)));
+                DismissTextEditMenu();
+                var ts = TimeSpan.FromSeconds(NSProcessInfo.ProcessInfo.SystemUptime);
+                _owner.Events?.OnKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Enter, KeyModifiers.None, false, 0, ts, "Enter"));
+                _owner.Events?.OnKey(new RawKeyEvent(RawKeyEventType.Up, PhysicalKey.Enter, KeyModifiers.None, false, 0, ts, "Enter"));
+                return;
+            }
+            PerformPlatformTextInputEdit(() => client.Commit(text ?? string.Empty));
             DismissTextEditMenu();
         }
         else if (!string.IsNullOrEmpty(text))
@@ -785,12 +811,7 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
         if (_owner.TextInput?.Client is { } client)
         {
             if (client.Options.IsReadOnly) return;
-            PerformTextInputEdit(() =>
-            {
-                var range = MobileTextInputEditing.DeleteBackwardRange(client);
-                if (!range.IsEmpty)
-                    client.ReplaceRange(range, string.Empty);
-            });
+            PerformPlatformTextInputEdit(() => MobileTextInputEditing.DeleteBackward(client));
             DismissTextEditMenu();
         }
         else
@@ -920,7 +941,11 @@ internal sealed partial class IosTextInput : TextInputMethod
 
     protected override void OnClientChanged(ITextInputClient? oldClient, ITextInputClient? newClient)
     {
-        if (_view is AwAUIView view) view.DismissTextEditMenu();
+        if (_view is AwAUIView view)
+        {
+            view.DismissTextEditMenu();
+            view.ResetTextInputSyncState();
+        }
         if (newClient is not null) Show();
         else Hide();
         _view.ReloadInputViews();

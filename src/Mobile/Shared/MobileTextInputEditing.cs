@@ -186,6 +186,52 @@ internal static class MobileTextInputEditing
         return new TextInputRange(start, sel.Start);
     }
 
+    /// <summary>
+    /// 在客户端执行一次退格删除：若当前存在活动 IME 组合且选区位于组合内，直接缩短预编辑文本而不强行提交或重置输入法；
+    /// 否则删除选区或光标前一个字素簇。
+    /// </summary>
+    public static bool DeleteBackward(ITextInputClient client)
+    {
+        if (client is null || client.Options.IsReadOnly) return false;
+        int length = Math.Max(0, client.Length);
+        var sel = client.Selection.Clamp(length);
+
+        if (client.Composition is { } rawComp)
+        {
+            var comp = rawComp.Clamp(length);
+            if (!comp.IsEmpty && sel.Start >= comp.Start && sel.End <= comp.End)
+            {
+                string compText = client.GetText(comp);
+                int relStart = Math.Clamp(sel.Start - comp.Start, 0, compText.Length);
+                int relEnd = Math.Clamp(sel.End - comp.Start, relStart, compText.Length);
+                if (relStart != relEnd)
+                {
+                    string updated = string.Concat(compText.AsSpan(0, relStart), compText.AsSpan(relEnd));
+                    client.SetComposition(updated, TextInputRange.Caret(relStart));
+                    return true;
+                }
+                if (relStart > 0)
+                {
+                    int prev = PreviousGraphemeBoundary(compText, relStart);
+                    string updated = string.Concat(compText.AsSpan(0, prev), compText.AsSpan(relStart));
+                    client.SetComposition(updated, TextInputRange.Caret(prev));
+                    return true;
+                }
+            }
+        }
+
+        var range = DeleteBackwardRange(client);
+        if (range.IsEmpty) return false;
+        client.ReplaceRange(range, string.Empty);
+        return true;
+    }
+
+    /// <summary>判断单行输入框收到的文本是否为软键盘回车提交（<c>\n</c> / <c>\r</c> / <c>\r\n</c>）。</summary>
+    public static bool IsSingleLineReturnText(ITextInputClient client, string? text) =>
+        client is not null
+        && !client.Options.Multiline
+        && (text == "\n" || text == "\r" || text == "\r\n");
+
     /// <summary>直接从 <see cref="ITextInputClient"/> 局部窗口计算前向删除范围（大文档 O(1)，零全量拷贝）。</summary>
     public static TextInputRange DeleteForwardRange(ITextInputClient client)
     {
