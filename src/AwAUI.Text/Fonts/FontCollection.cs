@@ -337,17 +337,33 @@ public sealed class FontCollection : FontManager
                     result = BestWithPresentation(_byFamily[family], codePoint, baseQuery, scratch, emoji);
                     if (result is not null) break;
                 }
-            if (result is null && _systemFonts is { } provider && provider.FontFiles.Count > 0)
+            if (result is null && _systemFonts is { } provider)
             {
-                var families = emoji ? provider.GetFallbackFamilies(EmojiProbe, locale) : s_textSymbolFamilies;
-                for (int pass = 0; pass < 2 && result is null; pass++)
-                    foreach (var family in families)
-                        if (ResolveSystemFamily(family, baseQuery, allowFullIndex: pass == 1) is { } face
-                            && IsColorFace(face) == emoji && face.TryGetGlyph(codePoint, out _))
-                        {
-                            result = face;
-                            break;
-                        }
+                // 先问操作系统原生回退（零目录枚举，且兼容非默认命名的彩色表情字体）；
+                // 若原生接口返回的表现形式不符（例如 Windows DirectWrite 对裸 U+2B50 返回单色 Segoe UI Symbol），则丢弃并按 emoji / 符号族名继续查找。
+                if (provider.TryMatchFallbackFont(codePoint, locale, baseQuery.Weight.Value, baseQuery.Style, out var native)
+                    && !IsLastResortFile(native.Path)
+                    && FindNativeEntry(native, family: null, baseQuery) is { } matched
+                    && ToRenderableFace(matched, baseQuery) is { } nativeFace
+                    && IsColorFace(nativeFace) == emoji && nativeFace.TryGetGlyph(codePoint, out _))
+                {
+                    result = nativeFace;
+                }
+                else
+                {
+                    var families = emoji ? provider.GetFallbackFamilies(EmojiProbe, locale) : s_textSymbolFamilies;
+                    for (int pass = 0; pass < 2 && result is null; pass++)
+                    {
+                        if (pass == 1 && provider.FontFiles.Count == 0) break;
+                        foreach (var family in families)
+                            if (ResolveSystemFamily(family, baseQuery, allowFullIndex: pass == 1) is { } face
+                                && IsColorFace(face) == emoji && face.TryGetGlyph(codePoint, out _))
+                            {
+                                result = face;
+                                break;
+                            }
+                    }
+                }
             }
 
             if (_fallbackCache.Count >= MaxFallbackCache) _fallbackCache.Clear();

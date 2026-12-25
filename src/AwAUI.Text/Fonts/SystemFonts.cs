@@ -260,7 +260,14 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
     static readonly string[] s_thaiFallbacks = { "Thonburi", "Leelawadee UI", "Noto Sans Thai", "DejaVu Sans" };
     static readonly string[] s_armenianFallbacks = { "Mshtakan", "Segoe UI", "Noto Sans Armenian", "DejaVu Sans" };
     static readonly string[] s_georgianFallbacks = { "Sylfaen", "Noto Sans Georgian", "DejaVu Sans" };
-    static readonly string[] s_emojiFallbacks = { "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Noto Emoji" };
+    static readonly string[] s_emojiFallbacksApple = { "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Noto Emoji" };
+    static readonly string[] s_emojiFallbacksWindows = { "Segoe UI Emoji", "Noto Color Emoji", "Apple Color Emoji", "Noto Emoji" };
+    static readonly string[] s_emojiFallbacksOther = { "Noto Color Emoji", "Segoe UI Emoji", "Apple Color Emoji", "Noto Emoji" };
+
+    static string[] EmojiFallbacks() =>
+        SystemFonts.IsMacOsPlatform() || SystemFonts.IsIosPlatform() ? s_emojiFallbacksApple
+        : RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? s_emojiFallbacksWindows
+        : s_emojiFallbacksOther;
     static readonly string[] s_japaneseFallbacks = { "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Noto Sans JP", "Yu Gothic", "Meiryo", "MS Gothic" };
     static readonly string[] s_koreanFallbacks = { "Apple SD Gothic Neo", "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", "NanumGothic" };
     static readonly string[] s_hanSimplifiedApple = { "PingFang SC", "Hiragino Sans GB", "HarmonyOS Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "Heiti SC", "STHeiti" };
@@ -305,7 +312,7 @@ public sealed class DirectorySystemFontProvider : SystemFontProvider
             Script.Thai or Script.Lao or Script.Khmer or Script.Myanmar => s_thaiFallbacks,
             Script.Armenian => s_armenianFallbacks,
             Script.Georgian => s_georgianFallbacks,
-            _ => IsEmojiCandidate(codePoint) ? s_emojiFallbacks : Array.Empty<string>(),
+            _ => IsEmojiCandidate(codePoint) ? EmojiFallbacks() : Array.Empty<string>(),
         };
     }
 

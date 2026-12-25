@@ -1755,14 +1755,15 @@ public sealed partial class TextLayout
 
     /// <summary>
     /// 为一个字素簇选择字型：主字型 → 前一个簇的（回退）字型 → <see cref="FontManager.Fallback"/>；整个簇使用同一个字型。
-    /// 带表现形式选择符（U+FE0F / U+FE0E）的 emoji 簇优先选用彩色 / 非彩色字型。
+    /// 带表现形式选择符（U+FE0F / U+FE0E）、默认彩色表现（Emoji_Presentation=Yes）或肤色修饰序列的 emoji 簇优先选用对应字型。
     /// 没有需要字形的码点（零宽、控制字符）时沿用前一个簇的字型，避免无谓地切分 run。
     /// </summary>
     FontFace ChooseFace(ReadOnlySpan<char> t, int s, int e, int style, StyleInfo info, FontFace? prev, CoverageMemo memo, ref Dictionary<long, FontFace?>? fallbacks)
     {
         var primary = info.Primary;
         int first = -1;
-        if (e - s > 1 && PresentationOf(t, s, e) is var presentation && presentation != 0
+        // BMP 内 Emoji_Presentation=Yes 全部位于 U+231A..U+2B55（留余量至 U+3299，避开 ASCII / 拉丁 / 阿拉伯 / CJK 汉字热路径）
+        if ((e - s > 1 || (uint)(t[s] - 0x231A) <= (0x3299 - 0x231A)) && PresentationOf(t, s, e) is var presentation && presentation != 0
             && ChoosePresentationFace(t, s, e, style, info, prev, memo, presentation > 0, ref fallbacks) is { } presented)
             return presented;
         if (Covers(primary, t, s, e, ref first, memo)) return first < 0 && prev != null ? prev : primary;
@@ -1775,15 +1776,24 @@ public sealed partial class TextLayout
         return fallback ?? primary;
     }
 
-    /// <summary>簇请求的表现形式（UTS #51）：基字符是 emoji 且带 U+FE0F 时为 1，带 U+FE0E 时为 −1，否则为 0。</summary>
+    /// <summary>
+    /// 簇请求的表现形式（UTS #51）：基字符是 emoji 且带 U+FE0F 时为 1，带 U+FE0E 时为 −1；
+    /// 无显式选择符时，Emoji_Presentation=Yes 或带肤色修饰符的 emoji 默认为 1，其余为 0。
+    /// </summary>
     static int PresentationOf(ReadOnlySpan<char> t, int s, int e)
     {
         int cp = CodePoint.Decode(t, s, out int len);
-        // 选择符紧跟在基字符之后；ZWJ 序列以第一个成员的选择符为准
-        if (s + len >= e) return 0;
-        char selector = t[s + len];
-        if (selector is not ('\uFE0F' or '\uFE0E') || !UnicodeData.IsEmoji(cp)) return 0;
-        return selector == '\uFE0F' ? 1 : -1;
+        // 选择符或肤色修饰符紧跟在基字符之后；ZWJ 序列以第一个成员为准
+        int next = s + len;
+        if (next < e)
+        {
+            char selector = t[next];
+            if (selector is '\uFE0F' or '\uFE0E')
+                return UnicodeData.IsEmoji(cp) ? (selector == '\uFE0F' ? 1 : -1) : 0;
+            if (UnicodeData.IsEmojiModifierBase(cp) && UnicodeData.IsEmojiModifier(CodePoint.Decode(t, next, out _)))
+                return 1;
+        }
+        return UnicodeData.IsEmojiPresentation(cp) ? 1 : 0;
     }
 
     /// <summary>表现形式相符且覆盖整个簇的字型：前一个簇的字型 → 主字型 → 按表现形式回退。没有时返回 null，按普通规则选择。</summary>

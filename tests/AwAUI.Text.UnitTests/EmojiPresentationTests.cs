@@ -49,8 +49,8 @@ public class EmojiPresentationTests
     public void Ordinary_symbols_do_not_ask_for_emoji_families(int codePoint) =>
         Assert.Empty(s_provider.GetFallbackFamilies(codePoint, null));
 
-    static readonly StubFace s_text = new("Text", false, 'a', '1', 0x2764, 0x20E3);
-    static readonly StubFace s_color = new("Color", true, '1', 0x2764, 0x1F525, 0x20E3);
+    static readonly StubFace s_text = new("Text", false, 'a', '1', 0x261D, 0x2764, 0x2B50, 0x2B55, 0x20E3, 0x1F3FD);
+    static readonly StubFace s_color = new("Color", true, '1', 0x261D, 0x2764, 0x2B50, 0x2B55, 0x1F3FD, 0x1F525, 0x1F600, 0x20E3);
 
     static readonly string[] s_colorFirst = { "Color", "Text" };
 
@@ -86,5 +86,131 @@ public class EmojiPresentationTests
     {
         Assert.Equal(new[] { "Text" }, Families("\u2764\uFE0F", withColor: false));
         Assert.Equal(new[] { "Text" }, Families("a\uFE0F"));
+    }
+
+    [Fact]
+    public void Emoji_presentation_defaults_to_color_font_and_respects_text_selector()
+    {
+        // 裸 Emoji_Presentation=Yes（⭐ / ⭕ / 😀）即使主字体覆盖也优先选用彩色字体（#248）
+        Assert.Equal(new[] { "Text", "Color", "Text" }, Families("a\u2B50a"));
+        Assert.Equal(new[] { "Text", "Color", "Text" }, Families("a\u2B55a"));
+        Assert.Equal(new[] { "Text", "Color", "Text" }, Families("a\U0001F600a"));
+        // 肤色修饰序列（Emoji_Presentation=No 基字符 + 肤色修饰符，UTS #51 ED-13）默认彩色表现
+        Assert.Equal(new[] { "Text", "Color", "Text" }, Families("a\u261D\U0001F3FDa"));
+        // 显式 U+FE0E 仍强制选单色字体
+        Assert.Equal(new[] { "Text" }, Families("\u2B50\uFE0E", s_colorFirst));
+        Assert.Equal(new[] { "Text" }, Families("\u2B55\uFE0E", s_colorFirst));
+        // 无彩色字体时正常回退到单色字体不缺字
+        Assert.Equal(new[] { "Text" }, Families("a\u2B50\u2B55a", withColor: false));
+    }
+
+    sealed class MockNativeEmojiProvider(string monoPath, string colorPath) : SystemFontProvider
+    {
+        public int FontFilesAccessed { get; private set; }
+
+        public override IReadOnlyList<string> FontFiles
+        {
+            get
+            {
+                FontFilesAccessed++;
+                return Array.Empty<string>();
+            }
+        }
+
+        public override IReadOnlyList<string> GetFallbackFamilies(int codePoint, string? locale) =>
+            new[] { "Mock Color Emoji" };
+
+        public override bool TryMatchFont(string familyName, int weight, FontStyle style, out SystemFontFile font)
+        {
+            if (familyName == "Mock Color Emoji")
+            {
+                font = new SystemFontFile(colorPath);
+                return true;
+            }
+            font = default;
+            return false;
+        }
+
+        public override bool TryMatchFallbackFont(int codePoint, string? locale, int weight, FontStyle style, out SystemFontFile font)
+        {
+            // 复现 Windows DirectWrite：对裸 U+2B50 / U+2B55 返回单色符号字体，对 U+1F600 返回彩色表情字体
+            if (codePoint is 0x2B50 or 0x2B55 or 0x2764)
+            {
+                font = new SystemFontFile(monoPath);
+                return true;
+            }
+            if (codePoint == 0x1F600)
+            {
+                font = new SystemFontFile(colorPath);
+                return true;
+            }
+            font = default;
+            return false;
+        }
+    }
+
+    static byte[] BuildMinimalFont(string family, bool color, params int[] codePoints)
+    {
+        var sf = new SyntheticFont();
+        sf.AddGlyph(SyntheticFont.Simple(SyntheticFont.Square(0, 0, 100)), 500);
+        var entries = new List<(int Cp, int Gid)>(codePoints.Length);
+        foreach (int cp in codePoints.OrderBy(c => c))
+        {
+            int gid = sf.AddGlyph(SyntheticFont.Simple(SyntheticFont.Square(0, 0, 500)), 600);
+            entries.Add((cp, gid));
+        }
+        // cmap format 12（支持 BMP 与 U+1F600 等辅助平面码点）
+        var sub = new BeWriter();
+        sub.U16(12).U16(0).U32((uint)(16 + entries.Count * 12)).U32(0).U32((uint)entries.Count);
+        foreach (var (cp, gid) in entries) sub.U32((uint)cp).U32((uint)cp).U32((uint)gid);
+        sf.Cmap = SyntheticFont.CmapWith((3, 10, sub.ToArray()));
+        // name 表（nameID 1：族名，UTF-16BE）
+        var strBytes = System.Text.Encoding.BigEndianUnicode.GetBytes(family);
+        var name = new BeWriter();
+        name.U16(0).U16(1).U16(6 + 12)
+            .U16(3).U16(1).U16(0x0409).U16(1).U16(strBytes.Length).U16(0)
+            .Bytes(strBytes);
+        sf.ExtraTables["name"] = name.ToArray();
+        if (color) sf.ExtraTables["COLR"] = new byte[14];
+        return sf.Build();
+    }
+
+    [Fact]
+    public void Native_monochrome_fallback_is_rejected_for_bare_emoji_presentation()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "awaui-emoji-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string monoPath = Path.Combine(dir, "MockSymbol.ttf");
+            string colorPath = Path.Combine(dir, "MockColorEmoji.ttf");
+            File.WriteAllBytes(monoPath, BuildMinimalFont("Mock Symbol", color: false, 0x2764, 0x2B50, 0x2B55));
+            File.WriteAllBytes(colorPath, BuildMinimalFont("Mock Color Emoji", color: true, 0x2764, 0x2B50, 0x2B55, 0x1F600));
+
+            var provider = new MockNativeEmojiProvider(monoPath, colorPath);
+            var fonts = new FontCollection { SystemFonts = provider };
+            fonts.Register(new StubFace("Primary", false, 'a'));
+            var engine = new DefaultTextEngine(fonts, defaultFontFamilies: new[] { "Primary" });
+            var style = new ParagraphStyle { TextStyle = new TextStyle { FontFamilies = new[] { "Primary" }, FontSize = 10 } };
+
+            string[] RunFamilies(string text) =>
+                Kit.Record(engine.CreateLayout(text, style, float.PositiveInfinity))
+                    .Glyphs.Select(g => g.Run.Face.Descriptor.FamilyName).ToArray();
+
+            // 原生回退对 ⭐ / ⭕ 返回单色字体时被丢弃，改走彩色表情族
+            Assert.Equal(new[] { "Primary", "Mock Color Emoji" }, RunFamilies("a\u2B50"));
+            Assert.Equal(new[] { "Primary", "Mock Color Emoji" }, RunFamilies("a\u2B55"));
+            // 原生回退对 😀 直接返回彩色字体时直接命中，无需枚举字体目录
+            Assert.Equal(new[] { "Primary", "Mock Color Emoji" }, RunFamilies("a\U0001F600"));
+            // 显式 U+FE0E 接受单色原生回退
+            Assert.Equal(new[] { "Primary", "Mock Symbol" }, RunFamilies("a\u2B50\uFE0E"));
+            // 默认文本表现的裸 ❤ 沿用原有单色回退路径
+            Assert.Equal(new[] { "Primary", "Mock Symbol" }, RunFamilies("a\u2764"));
+            Assert.Equal(0, provider.FontFilesAccessed);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 }
