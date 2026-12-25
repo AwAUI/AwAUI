@@ -535,12 +535,13 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     void UpdateSystemMenuItems(IntPtr menu)
     {
         if (menu == IntPtr.Zero || _closed || _hwnd == IntPtr.Zero) return;
-        bool maximized = User32.IsZoomed(_hwnd) != 0;
-        _ = User32.EnableMenuItem(menu, SC_RESTORE, MF_BYCOMMAND | (maximized ? MF_ENABLED : MF_GRAYED));
-        _ = User32.EnableMenuItem(menu, SC_MOVE, MF_BYCOMMAND | (!maximized ? MF_ENABLED : MF_GRAYED));
-        _ = User32.EnableMenuItem(menu, SC_SIZE, MF_BYCOMMAND | (!maximized && _resizable ? MF_ENABLED : MF_GRAYED));
-        _ = User32.EnableMenuItem(menu, SC_MINIMIZE, MF_BYCOMMAND | MF_ENABLED);
-        _ = User32.EnableMenuItem(menu, SC_MAXIMIZE, MF_BYCOMMAND | (!maximized && _resizable ? MF_ENABLED : MF_GRAYED));
+        var items = Win32WindowChromeLogic.ResolveSystemMenuItems(
+            minimized: User32.IsIconic(_hwnd) != 0, maximized: User32.IsZoomed(_hwnd) != 0, _resizable);
+        _ = User32.EnableMenuItem(menu, SC_RESTORE, MF_BYCOMMAND | (items.Restore ? MF_ENABLED : MF_GRAYED));
+        _ = User32.EnableMenuItem(menu, SC_MOVE, MF_BYCOMMAND | (items.Move ? MF_ENABLED : MF_GRAYED));
+        _ = User32.EnableMenuItem(menu, SC_SIZE, MF_BYCOMMAND | (items.Size ? MF_ENABLED : MF_GRAYED));
+        _ = User32.EnableMenuItem(menu, SC_MINIMIZE, MF_BYCOMMAND | (items.Minimize ? MF_ENABLED : MF_GRAYED));
+        _ = User32.EnableMenuItem(menu, SC_MAXIMIZE, MF_BYCOMMAND | (items.Maximize ? MF_ENABLED : MF_GRAYED));
         _ = User32.EnableMenuItem(menu, SC_CLOSE, MF_BYCOMMAND | MF_ENABLED);
     }
 
@@ -2100,7 +2101,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 break;
 
             case WM_INITMENU:
-                if (_extendedClientArea && wParam != IntPtr.Zero && wParam == User32.GetSystemMenu(hwnd, 0))
+                if ((_extendedClientArea || _borderless) && wParam != IntPtr.Zero && wParam == User32.GetSystemMenu(hwnd, 0))
                     UpdateSystemMenuItems(wParam);
                 break;
 

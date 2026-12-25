@@ -66,12 +66,14 @@ internal static class Win32WindowChromeLogic
 
     /// <summary>
     /// 按装饰模式与可缩放标志计算 Win32 顶层窗口基础样式。
-    /// 无边框窗口带 <c>WS_MINIMIZEBOX</c>：没有标题栏时它不绘制任何按钮，但缺了它，点击任务栏图标无法最小化前台窗口。
+    /// 无边框窗口带 <c>WS_MINIMIZEBOX</c> 与 <c>WS_SYSMENU</c>：没有标题栏时它们不绘制任何按钮，但点击任务栏图标最小化前台窗口需要二者。
+    /// Windows 11 实测只看前者；据 AIDotNet/Octopus#265、#483 的反馈推断，Windows 10 还会从系统菜单读取「最小化」项，
+    /// 而没有 <c>WS_SYSMENU</c> 时 <c>GetSystemMenu</c> 返回空。
     /// </summary>
     public static uint ComputeWindowStyle(WindowDecorations decorations, bool resizable)
     {
         uint baseStyle = decorations == WindowDecorations.None
-            ? WsPopup | WsMinimizeBox
+            ? WsPopup | WsMinimizeBox | WsSysMenu
             : resizable
                 ? WsOverlappedWindow
                 : WsOverlappedWindow & ~(WsThickFrame | WsMaximizeBox);
@@ -191,6 +193,22 @@ internal static class Win32WindowChromeLogic
         return transparentBackground || backdrop != WindowBackdrop.None
             ? style & ~WsSysMenu
             : style | WsSysMenu;
+    }
+
+    /// <summary>
+    /// 计算系统菜单各项在当前窗口状态下是否可用。Windows 10 的任务栏按这些状态决定点击图标能否最小化或还原窗口，
+    /// 因此最小化时「还原」必须可用，未最小化时「最小化」必须可用。
+    /// </summary>
+    public static (bool Restore, bool Move, bool Size, bool Minimize, bool Maximize) ResolveSystemMenuItems(
+        bool minimized, bool maximized, bool resizable)
+    {
+        bool normal = !minimized && !maximized;
+        return (
+            Restore: !normal,
+            Move: normal,
+            Size: normal && resizable,
+            Minimize: !minimized,
+            Maximize: (minimized || !maximized) && resizable);
     }
 
     /// <summary>将 <see cref="WindowHitTestKind"/> 映射为 Win32 <c>WM_NCHITTEST</c> 返回码（<c>Default</c> 返回 0）。</summary>

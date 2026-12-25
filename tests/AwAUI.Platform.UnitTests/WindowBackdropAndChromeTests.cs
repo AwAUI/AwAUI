@@ -28,8 +28,23 @@ public class WindowBackdropAndChromeTests
         Assert.True((extResizable & WsThickFrame) != 0);
         Assert.True((extFixed & WsThickFrame) == 0);
         Assert.True((extFixed & WsMaximizeBox) == 0);
-        // 无边框窗口保留最小化位，否则点击任务栏图标无法最小化
-        Assert.Equal(WsPopup | WsMinimizeBox | WsClipChildren, none);
+        // 无边框窗口保留最小化位与系统菜单位，否则点击任务栏图标无法最小化（Windows 10 二者缺一不可）
+        Assert.Equal(WsPopup | WsMinimizeBox | WsSysMenu | WsClipChildren, none);
+    }
+
+    [Theory]
+    // 普通态：可最小化，不可还原
+    [InlineData(false, false, true, false, true, true, true, true)]
+    [InlineData(false, false, false, false, true, false, true, false)]
+    // 最大化：可最小化，可还原
+    [InlineData(false, true, true, true, false, false, true, false)]
+    // 最小化：必须可还原，否则 Windows 10 点击任务栏图标无法恢复窗口
+    [InlineData(true, false, true, true, false, false, false, true)]
+    [InlineData(true, false, false, true, false, false, false, false)]
+    public void Win32_system_menu_items_follow_window_state(
+        bool minimized, bool maximized, bool resizable, bool restore, bool move, bool size, bool minimize, bool maximize)
+    {
+        Assert.Equal((restore, move, size, minimize, maximize), ResolveSystemMenuItems(minimized, maximized, resizable));
     }
 
     [Theory]
