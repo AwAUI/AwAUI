@@ -263,6 +263,18 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     bool _lastLoadFailed;
     bool _disposed;
 
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<X11Platform, IDisposable> s_x11GlibPollRegistrations = new();
+
+    static void EnsureX11GlibPollRegistered(X11Platform platform, IntPtr glibCtx)
+    {
+        lock (s_x11GlibPollRegistrations)
+        {
+            if (s_x11GlibPollRegistrations.TryGetValue(platform, out _)) return;
+            // 同一个默认 GLib 上下文仅接入一次，且保留到 X11 宿主循环结束，确保最后一个视图销毁后在途异步操作仍可排空。
+            s_x11GlibPollRegistrations.Add(platform, platform.RegisterPollSource(new X11GlibPollSource(glibCtx)));
+        }
+    }
+
     internal LinuxWebViewInstance(WindowImpl hostWindow, WebViewCreationOptions options, IWebViewEvents events)
     {
         _events = events;
@@ -280,10 +292,17 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
                     throw new WebViewInitializationException(WebViewFailureReason.LibraryLoadFailed, "GTK3 initialization failed for X11 WebKitGTK embedding.");
 
                 IntPtr glibCtx = WebKitGtkNative.g_main_context_default();
-                _x11GlibPump = x11Window.HostPlatform.RegisterLoopPump(() =>
+                if (glibCtx != IntPtr.Zero && WebKitGtkNative.SupportsGlibMainContextPoll)
                 {
-                    for (int i = 0; i < 32 && WebKitGtkNative.g_main_context_iteration(glibCtx, 0) != 0; i++) { }
-                }, maxPollIntervalMs: 12);
+                    EnsureX11GlibPollRegistered(x11Window.HostPlatform, glibCtx);
+                }
+                else
+                {
+                    _x11GlibPump = x11Window.HostPlatform.RegisterLoopPump(() =>
+                    {
+                        for (int i = 0; i < 32 && WebKitGtkNative.g_main_context_iteration(glibCtx, 0) != 0; i++) { }
+                    }, maxPollIntervalMs: 12);
+                }
             }
 
             if (hostWindow is WaylandWindow wayland)

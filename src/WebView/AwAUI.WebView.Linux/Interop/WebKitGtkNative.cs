@@ -70,6 +70,21 @@ internal static unsafe class WebKitGtkNative
     // GLib / GObject
     public static delegate* unmanaged[Cdecl]<IntPtr> g_main_context_default;
     public static delegate* unmanaged[Cdecl]<IntPtr, int, int> g_main_context_iteration;
+    public static delegate* unmanaged[Cdecl]<IntPtr, int> g_main_context_acquire;
+    public static delegate* unmanaged[Cdecl]<IntPtr, void> g_main_context_release;
+    public static delegate* unmanaged[Cdecl]<IntPtr, int*, int> g_main_context_prepare;
+    public static delegate* unmanaged[Cdecl]<IntPtr, int, int*, void*, int, int> g_main_context_query;
+    public static delegate* unmanaged[Cdecl]<IntPtr, int, void*, int, int> g_main_context_check;
+    public static delegate* unmanaged[Cdecl]<IntPtr, void> g_main_context_dispatch;
+
+    public static bool SupportsGlibMainContextPoll =>
+        g_main_context_default != null
+        && g_main_context_acquire != null
+        && g_main_context_release != null
+        && g_main_context_prepare != null
+        && g_main_context_query != null
+        && g_main_context_check != null
+        && g_main_context_dispatch != null;
     public static delegate* unmanaged[Cdecl]<IntPtr, byte*, IntPtr, IntPtr, IntPtr, int, ulong> g_signal_connect_data;
     public static delegate* unmanaged[Cdecl]<IntPtr, ulong, void> g_signal_handler_disconnect;
     public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> g_object_ref_sink;
@@ -333,6 +348,12 @@ internal static unsafe class WebKitGtkNative
     {
         g_main_context_default = (delegate* unmanaged[Cdecl]<IntPtr>)Sym(s_glibLib, "g_main_context_default");
         g_main_context_iteration = (delegate* unmanaged[Cdecl]<IntPtr, int, int>)Sym(s_glibLib, "g_main_context_iteration");
+        g_main_context_acquire = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_glibLib, "g_main_context_acquire");
+        g_main_context_release = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_glibLib, "g_main_context_release");
+        g_main_context_prepare = (delegate* unmanaged[Cdecl]<IntPtr, int*, int>)Sym(s_glibLib, "g_main_context_prepare");
+        g_main_context_query = (delegate* unmanaged[Cdecl]<IntPtr, int, int*, void*, int, int>)Sym(s_glibLib, "g_main_context_query");
+        g_main_context_check = (delegate* unmanaged[Cdecl]<IntPtr, int, void*, int, int>)Sym(s_glibLib, "g_main_context_check");
+        g_main_context_dispatch = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_glibLib, "g_main_context_dispatch");
         g_free = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_glibLib, "g_free");
         g_error_free = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(s_glibLib, "g_error_free");
         g_signal_connect_data = (delegate* unmanaged[Cdecl]<IntPtr, byte*, IntPtr, IntPtr, IntPtr, int, ulong>)Sym(s_gobjLib, "g_signal_connect_data");

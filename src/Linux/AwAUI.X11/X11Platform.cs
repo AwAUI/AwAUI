@@ -52,6 +52,9 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     readonly List<X11TrayIcon> _trayIcons = new();
     readonly List<LoopPumpEntry> _loopPumps = new();
     LoopPumpEntry[]? _pumpSnapshot;
+    readonly List<PollSourceEntry> _pollSources = new();
+    IX11PollSource[]? _pollSourceSnapshot;
+    readonly X11PollCoordinator _pollCoordinator = new();
     ulong _lastRawTime;
     long _lastFrame;
     volatile bool _exit;
@@ -421,6 +424,65 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         }
     }
 
+    sealed class PollSourceEntry : IDisposable
+    {
+        readonly X11Platform _owner;
+        public readonly IX11PollSource Source;
+        bool _disposed;
+
+        public PollSourceEntry(X11Platform owner, IX11PollSource source)
+        {
+            _owner = owner;
+            Source = source;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            lock (_owner._pollSources)
+            {
+                _owner._pollSources.Remove(this);
+                _owner._pollSourceSnapshot = null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 向 X11 主循环注册可并入单次 <c>poll</c> 等待的外部事件源（例如 GLib 默认上下文）。
+    /// 注册后主循环按事件就绪情况立即唤醒，空闲时不再定时轮询。
+    /// </summary>
+    public IDisposable RegisterPollSource(IX11PollSource source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        var entry = new PollSourceEntry(this, source);
+        lock (_pollSources)
+        {
+            _pollSources.Add(entry);
+            _pollSourceSnapshot = null;
+        }
+        _dispatcher.Wake();
+        return entry;
+    }
+
+    IX11PollSource[] SnapshotPollSources()
+    {
+        lock (_pollSources)
+        {
+            if (_pollSourceSnapshot is { } cached) return cached;
+            if (_pollSources.Count == 0) return _pollSourceSnapshot = Array.Empty<IX11PollSource>();
+            var arr = new IX11PollSource[_pollSources.Count];
+            for (int i = 0; i < arr.Length; i++) arr[i] = _pollSources[i].Source;
+            return _pollSourceSnapshot = arr;
+        }
+    }
+
+    static int PollDescriptors(X11PollDescriptor[] descriptors, int count, int timeoutMs)
+    {
+        fixed (X11PollDescriptor* p = descriptors)
+            return LibC.poll((PollFd*)p, (ulong)count, timeoutMs);
+    }
+
     /// <summary>
     /// 向 X11 主循环注册外部事件泵（例如 WebKitGTK 的 <c>g_main_context_iteration(false)</c>，design/31 §4.3）。
     /// 未注册任何泵时主循环依然完全阻塞在 <c>poll</c> 上，空闲零功耗。
@@ -518,15 +580,32 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
                     timeout = timeout < 0 ? ms : Math.Min(timeout, ms);
                 }
 
-                // XPending 先冲刷输出缓冲（包括刚发出的 XPutImage），并读入已到达的事件；有事件就不睡眠
-                if (XPending(_display) > 0) continue;
-                if (timeout == 0) continue;
+                // XPending 先冲刷输出缓冲（包括刚发出的 XPutImage），并读入已到达的事件
+                bool hasImmediateHostWork = XPending(_display) > 0 || timeout == 0;
+                var pollSources = SnapshotPollSources();
+                if (pollSources.Length > 0)
+                {
+                    int n = _pollCoordinator.RunWait(
+                        _connectionFd,
+                        _dispatcher.WakeFd,
+                        LibC.POLLIN,
+                        timeout,
+                        hasImmediateHostWork,
+                        pollSources,
+                        PollDescriptors,
+                        out _,
+                        out short wakeRevents);
+                    if (n > 0 && (wakeRevents & LibC.POLLIN) != 0) _dispatcher.ClearWake();
+                    continue;
+                }
+
+                if (hasImmediateHostWork) continue;
 
                 fds[0] = new PollFd { fd = _connectionFd, events = LibC.POLLIN };
                 fds[1] = new PollFd { fd = _dispatcher.WakeFd, events = LibC.POLLIN };
-                int n = LibC.poll(fds, 2, timeout);
-                if (n > 0 && (fds[1].revents & LibC.POLLIN) != 0) _dispatcher.ClearWake();
-                // n < 0（EINTR 等）直接进入下一轮
+                int ready = LibC.poll(fds, 2, timeout);
+                if (ready > 0 && (fds[1].revents & LibC.POLLIN) != 0) _dispatcher.ClearWake();
+                // ready < 0（EINTR 等）直接进入下一轮
             }
         }
         finally
