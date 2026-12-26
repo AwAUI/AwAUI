@@ -719,7 +719,7 @@ function createProxyInput(w, signal) {
     input.setAttribute('autocorrect', 'off');
     input.setAttribute('autocapitalize', 'off');
     input.setAttribute('spellcheck', 'false');
-    input.setAttribute('aria-hidden', 'true');
+    input.setAttribute('aria-label', w.canvas.getAttribute('aria-label') || 'AwAUI input');
     input.setAttribute('inputmode', 'none'); // 软键盘只在可编辑元素获得焦点时弹出（BrowserTextInput.Show）
     input.tabIndex = -1;
     const s = input.style;
@@ -1055,6 +1055,14 @@ function createA11yNode(w, id) {
     }, { signal });
     el.addEventListener('keydown', (e) => {
         const key = e && e.key ? e.key : '';
+        if (key === 'Tab') {
+            if (typeof cb.OnKey === 'function'
+                && cb.OnKey(w.handle, true, e.code || 'Tab', 'Tab', 9, modifiers(e), !!e.repeat, false, e.timeStamp || 0)
+                && e && typeof e.preventDefault === 'function') {
+                e.preventDefault();
+            }
+            return;
+        }
         let codes;
         if (key === 'Enter') codes = [A11Y_ACTION_INVOKE, A11Y_ACTION_TOGGLE];
         else if (key === ' ' || key === 'Spacebar') codes = [A11Y_ACTION_TOGGLE, A11Y_ACTION_INVOKE];
@@ -1193,8 +1201,11 @@ function updateA11yNode(w, el, node) {
     setA11yAttr(el, 'aria-activedescendant',
         typeof node.ad === 'string' && node.ad.length > 0 ? a11yDomId(w.handle, node.ad) : null);
 
-    // contenteditable 自身可聚焦，必须显式 tabindex=-1 才不会进入 Tab 顺序（键盘输入仍由代理文本框接收）。
-    setA11yAttr(el, 'tabindex', (editable || actions.indexOf(A11Y_ACTION_FOCUS) >= 0) ? '-1' : null);
+    // 供 applyA11yModel 计算 roving tabindex（唯一 tab stop 为 tabindex="0"，其余可聚焦代理为 "-1"）并同步到 IME 代理。
+    el.__awauiFocusable = (editable || actions.indexOf(A11Y_ACTION_FOCUS) >= 0)
+        && !state.has('disabled') && !state.has('hidden');
+    el.__awauiName = name;
+    setA11yAttr(el, 'tabindex', el.__awauiFocusable ? '-1' : null);
 
     const bounds = Array.isArray(node.b) ? node.b : [0, 0, 0, 0];
     const bx = a11yNumber(bounds[0]), by = a11yNumber(bounds[1]), bw = a11yNumber(bounds[2], 0), bh = a11yNumber(bounds[3], 0);
@@ -1273,14 +1284,26 @@ function applyA11yModel(w, model) {
 
     // 焦点同步：框架焦点 → DOM 焦点只在 DOM 焦点已经位于影子树内时进行，避免抢走代理文本框 / 页面焦点。
     let focused = null;
+    let firstFocusable = null;
     for (const node of valid) {
-        if (Array.isArray(node.st) && node.st.indexOf('focused') >= 0) {
-            focused = a.nodes.get(node.i) || null;
-            break;
-        }
+        const el = a.nodes.get(node.i);
+        if (!el) continue;
+        if (!firstFocusable && el.__awauiFocusable) firstFocusable = el;
+        if (!focused && Array.isArray(node.st) && node.st.indexOf('focused') >= 0) focused = el;
+    }
+    const tabStop = (focused && focused.__awauiFocusable) ? focused : firstFocusable;
+    for (const node of valid) {
+        const el = a.nodes.get(node.i);
+        if (!el || !el.__awauiFocusable) continue;
+        setA11yAttr(el, 'tabindex', el === tabStop ? '0' : '-1');
     }
     a.focusedId = focused ? focused.__awauiId : null;
-    setA11yAttr(a.container, 'aria-activedescendant', focused ? focused.getAttribute('id') : null);
+    const focusedDomId = focused ? focused.getAttribute('id') : null;
+    setA11yAttr(a.container, 'aria-activedescendant', focusedDomId);
+    if (w.input) {
+        setA11yAttr(w.input, 'aria-activedescendant', focusedDomId);
+        setA11yAttr(w.input, 'aria-label', (focused && focused.__awauiName) || w.canvas.getAttribute('aria-label') || 'AwAUI input');
+    }
     if (focused && focused !== document.activeElement && (focusWasInside || a11yInside(a.container, document.activeElement))) {
         a.internalFocus = true;
         try { focused.focus({ preventScroll: true }); }

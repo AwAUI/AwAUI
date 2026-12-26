@@ -23,9 +23,11 @@ const { document, canvas } = shim;
 
 const actions = [];
 const focuses = [];
+const keys = [];
 const callbacks = {
     OnA11yAction(handle, nodeId, kind, value) { actions.push({ handle, nodeId, kind, value }); },
     OnA11yFocus(handle, nodeId) { focuses.push({ handle, nodeId }); },
+    OnKey(handle, down, code, key, keyCode) { keys.push({ handle, down, code, key, keyCode }); return true; },
     OnActivation() { }, OnLifecycle() { }, OnFullscreen() { },
 };
 globalThis.getDotnetRuntime = () => ({
@@ -76,7 +78,14 @@ const live = find(container, 'live');
 check('nodes created and linked', !!rootEl && !!btn && !!txt && !!slider && !!live && rootEl.children.length === 4,
     `root children=${rootEl?.children.length}`);
 check('root role mapped to application', rootEl.getAttribute('role') === 'application');
-check('button name and focusability', btn.getAttribute('role') === 'button' && btn.textContent === '关闭' && btn.getAttribute('tabindex') === '-1');
+check('button name and roving tabindex', btn.getAttribute('role') === 'button' && btn.textContent === '关闭' && btn.getAttribute('tabindex') === '0');
+check('non-focused focusable proxies keep tabindex=-1', txt.getAttribute('tabindex') === '-1' && slider.getAttribute('tabindex') === '-1');
+const proxyTextarea = document.querySelector('textarea');
+check('IME proxy textarea is not aria-hidden and tracks active descendant',
+    !!proxyTextarea && proxyTextarea.getAttribute('aria-hidden') === null &&
+    proxyTextarea.getAttribute('aria-activedescendant') === btn.getAttribute('id') &&
+    proxyTextarea.getAttribute('aria-label') === '关闭',
+    `aria-hidden=${proxyTextarea?.getAttribute('aria-hidden')} ad=${proxyTextarea?.getAttribute('aria-activedescendant')} label=${proxyTextarea?.getAttribute('aria-label')}`);
 check('bounds applied', btn.style.left === '10px' && btn.style.top === '20px' && btn.style.width === '80px' && btn.style.height === '30px',
     `${btn.style.left},${btn.style.top} ${btn.style.width}x${btn.style.height}`);
 check('textbox is editable and shows value',
@@ -118,6 +127,20 @@ check('live update', glue.a11yUpdate(1, JSON.stringify(model('已更新'))) === 
 check('live text cleared before rewrite', live.textContent === '', `"${live.textContent}"`);
 await tick();
 check('live text rewritten', live.textContent === '已更新', `"${live.textContent}"`);
+
+// Tab 在影子树代理上转发给框架 OnKey 并 preventDefault
+keys.length = 0;
+const tabEvent = btn.fire('keydown', { key: 'Tab', code: 'Tab' });
+check('Tab on proxy forwards to OnKey and prevents default',
+    keys.length === 1 && keys[0].key === 'Tab' && tabEvent.defaultPrevented,
+    JSON.stringify(keys));
+
+// 无聚焦节点时第一个可聚焦代理获得 roving tabindex="0"
+const unfocusedModel = model('已保存');
+unfocusedModel.n[1].st = [];
+check('unfocused update', glue.a11yUpdate(1, JSON.stringify(unfocusedModel)) === true);
+check('first focusable proxy receives tabindex=0 when nothing is focused',
+    btn.getAttribute('tabindex') === '0' && txt.getAttribute('tabindex') === '-1');
 
 // 复用节点 id：元素对象不变
 check('node element reused across updates', find(container, 'btn') === btn);
