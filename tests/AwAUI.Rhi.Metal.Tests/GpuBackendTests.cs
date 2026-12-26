@@ -564,4 +564,41 @@ public class GpuBackendTests
             }
         }
     }
+
+    /// <summary>
+    /// 回归 #257：不透明纯色圆头圆角折线在插入共线点或密集弯曲采样点时，相邻胶囊的抗锯齿边缘不得发生双重混合加粗。
+    /// </summary>
+    [MetalFact]
+    public void DrawPolyline_round_cap_and_join_has_no_aa_seam_thickening()
+    {
+        var pen = new Stroke(3, StrokeCap.Round, StrokeJoin.Round);
+        var dc = new DrawingContext();
+        // 第一条：仅首尾两点
+        dc.DrawPolyline([new Point(16, 16), new Point(112, 16)], Color.Black, pen);
+        // 第二条：每 4 DIP 插入共线点（25 点）
+        var collinear = Enumerable.Range(0, 25).Select(i => new Point(16 + 4 * i, 32)).ToArray();
+        dc.DrawPolyline(collinear, Color.Black, pen);
+        // 第三条：10 点微曲折线（< 16 段，走 R8Unorm QuadFast Max 路径）
+        var shortCurved = Enumerable.Range(0, 10).Select(i => new Point(16 + 10 * i, 48 + MathF.Sin(i * 0.6f) * 2.5f)).ToArray();
+        dc.DrawPolyline(shortCurved, Color.Black, pen);
+        // 第四条：25 点密集微曲折线（>= 16 段，走 R8Unorm CapsuleRun Max 紧凑流路径）
+        var longCurved = Enumerable.Range(0, 25).Select(i => new Point(16 + 4 * i, 64 + MathF.Sin(i * 0.25f) * 3f)).ToArray();
+        dc.DrawPolyline(longCurved, Color.Black, pen);
+        var list = dc.Finish();
+
+        using var expected = MetalTestSupport.RenderSoftware(list, 160, 80, 1, Color.Transparent);
+        using var actual = MetalTestSupport.RenderGpu(list, 160, 80, 1, Color.Transparent);
+
+        // 1. 两条水平折线（2 点 vs 25 共线点）在内部边缘像素（x = 24..39, y = 中心线 - 2）的 Alpha 必须完全一致
+        for (int x = 24; x < 40; x++)
+        {
+            float a1 = actual.GetPixel(x, 14).A;
+            float a2 = actual.GetPixel(x, 30).A;
+            Assert.Equal(a1, a2);
+        }
+
+        // 2. 包含短/长密集弯曲折线的整张图与软件渲染器高度一致（绝不出现 +54/255 级周期性抗锯齿接缝加粗）
+        var diff = ImageDiff.Compare(expected, actual);
+        Assert.True(diff.MaxDiff <= 24 && diff.Over24Percent == 0, $"DrawPolyline GPU vs Software diff too large: {diff}");
+    }
 }

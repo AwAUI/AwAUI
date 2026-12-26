@@ -75,12 +75,12 @@ internal sealed class FrameGraph
     public Span<Vector4> BeginCapsules(int capacity, Vector4 clip, Vector4 color, Vector4 radiusAndCap) =>
         BeginCircles(capacity, clip, color, radiusAndCap);
 
-    public DrawFrameOp EndCapsules(int count, PixelRect bounds)
+    public DrawFrameOp EndCapsules(int count, PixelRect bounds, GpuBlendState blend = GpuBlendState.PremultipliedOver)
     {
         int first = _circleWords + 3;
         _circleWords = first + count;
         CircleCount += count;
-        return RentDrawOp(first, count, default, default, null, GpuBlendState.PremultipliedOver,
+        return RentDrawOp(first, count, default, default, null, blend,
             null, GpuPipelineKind.CapsuleRun, bounds);
     }
 

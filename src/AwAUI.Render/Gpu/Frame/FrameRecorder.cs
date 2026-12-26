@@ -2819,7 +2819,11 @@ internal sealed partial class FrameRecorder
         var q = new GpuQuadInstance();
         if (!SetPaint(ref q, paint, brush, out var lut, out var mode)) return true;
 
-        bool isOpaqueSolid = (brush is null || brush is SolidColorBrush)
+        // 仅非抗锯齿的不透明纯色 SrcOver 描边可逐段直接绘制到目标而不产生边缘重叠变粗；
+        // 抗锯齿描边在相邻胶囊接头处存在半透明边缘覆盖，直接 SrcOver 会产生 2c - c² 周期性加粗（#257），
+        // 需要先折叠严格共线顶点（单段直画零离屏开销），多段时统一经 R8Unorm 硬件 Max 混合求无重叠覆盖率。
+        bool canDirectMultiSegment = !aa
+            && (brush is null || brush is SolidColorBrush)
             && mode == BlendMode.SrcOver
             && q.Color.W >= 1f;
 
@@ -2829,9 +2833,6 @@ internal sealed partial class FrameRecorder
         float margin = radius + 1.5f;
         var area = PixelRect.RoundOut((path?.Bounds ?? curveBounds).Inflate(stroke.Outset).TransformBounds(ctm)).Intersect(clip.Bounds);
         if (area.IsEmpty) return true;
-
-        if (!isOpaqueSolid && (!_supportsMaxBlend || _layerDepth >= MaxLayerDepth || !FitsTexture(area)))
-            return false;
 
         float tol = Flattener.DefaultTolerance / scale;
         CachedPolylines? cachedPolylines = null;
@@ -2847,6 +2848,7 @@ internal sealed partial class FrameRecorder
             {
                 float cacheTol = Flattener.DefaultTolerance / (scaleBucket / 64f);
                 Flattener.FlattenToPolylines(path, cacheTol, null, _polylinePool);
+                CollapseCollinearPolylines(_polylinePool);
                 cachedPolylines = TryCacheFlattenedPolylines(cacheKey, _polylinePool);
             }
         }
@@ -2854,15 +2856,17 @@ internal sealed partial class FrameRecorder
         {
             var cull = RasterContext.LocalCull(area, ctm, stroke);
             Flattener.FlattenToPolylines(path, tol, cull, _polylinePool);
+            CollapseCollinearPolylines(_polylinePool);
         }
         else
         {
             var cull = RasterContext.LocalCull(area, ctm, stroke);
             _polylinePool.Clear();
             Flattener.FlattenCurve(knots, tol, cull, _polylinePool.Rent().Points);
+            CollapseCollinearPolylines(_polylinePool);
         }
 
-        if (isOpaqueSolid)
+        if (canDirectMultiSegment)
         {
             bool allowFastBatch = !clip.HasMask && _cachedBackdropTarget is null && mode == BlendMode.SrcOver;
             // 紧凑胶囊实例流（每段 16 B 替代 176 B）：适用于不透明纯色抗锯齿多段曲线描边，上传与写入均缩减 ~11×
@@ -3080,43 +3084,83 @@ internal sealed partial class FrameRecorder
             return true;
         }
 
-        if (!FitsTexture(tightRect)) return false;
+        if (!_supportsMaxBlend || _layerDepth >= MaxLayerDepth || !FitsTexture(tightRect)) return false;
 
         var layer = _graph.RentTarget(tightRect);
         layer.Format = GpuTextureFormat.R8Unorm;
         _graph.Layers.Add(layer);
 
-        var cq = new GpuQuadInstance
+        if (_supportsCapsuleRuns && aa && totalSegs >= 16 && totalSegs <= MaxInstancesPerFrame - _graph.TotalInstanceCount)
         {
-            Color = Vector4.One,
-            Extra = new Vector4(radius, 0f, 0f, 0f),
-            Kinds = new QuadKinds
+            var dst = _graph.BeginCapsules(totalSegs, Box(tightRect), Vector4.One, new Vector4(radius, 0f, 0f, 0f));
+            int written = 0;
+            PixelRect runBounds = default;
+            for (int pi = 0; pi < _polylinePool.Count; pi++)
             {
-                Shape = QuadShape.Capsule,
-                Paint = aa ? QuadPaint.Solid : (QuadPaint.Solid | QuadPaint.Aliased),
-            },
-        };
-        var covPipeline = _supportsSpecializedPipelines ? GpuPipelineKind.QuadFast : GpuPipelineKind.Quad;
-        DrawFrameOp? covBatch = null;
-        for (int pi = 0; pi < _polylinePool.Count; pi++)
-        {
-            var pts = _polylinePool[pi].Points;
-            int n = pts.Count;
-            if (n == 0) continue;
-            if (n == 1)
-            {
-                float ax = pts[0].X * scale + tx, ay = pts[0].Y * scale + ty;
-                AppendCoverageCapsule(layer, ref cq, ax, ay, ax, ay, margin, tightRect, covPipeline, ref covBatch);
-                continue;
+                var pts = _polylinePool[pi].Points;
+                int n = pts.Count;
+                if (n == 0) continue;
+                if (n == 1)
+                {
+                    float ax = pts[0].X * scale + tx, ay = pts[0].Y * scale + ty;
+                    var clipped = CapsuleSegRect(ax, ay, ax, ay, margin).Intersect(tightRect);
+                    if (clipped.IsEmpty) continue;
+                    dst[written++] = new Vector4(ax, ay, ax, ay);
+                    runBounds = written == 1 ? clipped : runBounds.Union(clipped);
+                    _instancePixels += (long)clipped.Width * clipped.Height;
+                    continue;
+                }
+                int segCount = _polylinePool[pi].Closed ? n : n - 1;
+                for (int i = 0; i < segCount; i++)
+                {
+                    var p0 = pts[i];
+                    var p1 = pts[(i + 1) % n];
+                    float ax = p0.X * scale + tx, ay = p0.Y * scale + ty;
+                    float bx = p1.X * scale + tx, by = p1.Y * scale + ty;
+                    var clipped = CapsuleSegRect(ax, ay, bx, by, margin).Intersect(tightRect);
+                    if (clipped.IsEmpty) continue;
+                    dst[written++] = new Vector4(ax, ay, bx, by);
+                    runBounds = written == 1 ? clipped : runBounds.Union(clipped);
+                    _instancePixels += (long)clipped.Width * clipped.Height;
+                }
             }
-            int segCount = _polylinePool[pi].Closed ? n : n - 1;
-            for (int i = 0; i < segCount; i++)
+            if (written > 0)
+                layer.Ops.Add(_graph.EndCapsules(written, runBounds, GpuBlendState.Max));
+        }
+        else
+        {
+            var cq = new GpuQuadInstance
             {
-                var p0 = pts[i];
-                var p1 = pts[(i + 1) % n];
-                float ax = p0.X * scale + tx, ay = p0.Y * scale + ty;
-                float bx = p1.X * scale + tx, by = p1.Y * scale + ty;
-                AppendCoverageCapsule(layer, ref cq, ax, ay, bx, by, margin, tightRect, covPipeline, ref covBatch);
+                Color = Vector4.One,
+                Extra = new Vector4(radius, 0f, 0f, 0f),
+                Kinds = new QuadKinds
+                {
+                    Shape = QuadShape.Capsule,
+                    Paint = aa ? QuadPaint.Solid : (QuadPaint.Solid | QuadPaint.Aliased),
+                },
+            };
+            var covPipeline = _supportsSpecializedPipelines ? GpuPipelineKind.QuadFast : GpuPipelineKind.Quad;
+            DrawFrameOp? covBatch = null;
+            for (int pi = 0; pi < _polylinePool.Count; pi++)
+            {
+                var pts = _polylinePool[pi].Points;
+                int n = pts.Count;
+                if (n == 0) continue;
+                if (n == 1)
+                {
+                    float ax = pts[0].X * scale + tx, ay = pts[0].Y * scale + ty;
+                    AppendCoverageCapsule(layer, ref cq, ax, ay, ax, ay, margin, tightRect, covPipeline, ref covBatch);
+                    continue;
+                }
+                int segCount = _polylinePool[pi].Closed ? n : n - 1;
+                for (int i = 0; i < segCount; i++)
+                {
+                    var p0 = pts[i];
+                    var p1 = pts[(i + 1) % n];
+                    float ax = p0.X * scale + tx, ay = p0.Y * scale + ty;
+                    float bx = p1.X * scale + tx, by = p1.Y * scale + ty;
+                    AppendCoverageCapsule(layer, ref cq, ax, ay, bx, by, margin, tightRect, covPipeline, ref covBatch);
+                }
             }
         }
 
@@ -3128,6 +3172,44 @@ internal sealed partial class FrameRecorder
         q.Kinds.Shape = QuadShape.Mask;
         Emit(ref q, layer, lut, mode, clip);
         return true;
+    }
+
+    /// <summary>折叠折线中相邻重复点与严格同向共线的中间顶点，减少胶囊段数并避免冗余直线切分。</summary>
+    static void CollapseCollinearPolylines(PolylinePool pool)
+    {
+        for (int pi = 0; pi < pool.Count; pi++)
+        {
+            var pts = pool[pi].Points;
+            int n = pts.Count;
+            if (n <= 2) continue;
+            int write = 1;
+            for (int i = 1; i < n; i++)
+            {
+                var c = pts[i];
+                var b = pts[write - 1];
+                float bcx = c.X - b.X, bcy = c.Y - b.Y;
+                float bcLenSq = bcx * bcx + bcy * bcy;
+                if (bcLenSq <= 1e-10f) continue;
+                if (write >= 2)
+                {
+                    var a = pts[write - 2];
+                    float abx = b.X - a.X, aby = b.Y - a.Y;
+                    float abLenSq = abx * abx + aby * aby;
+                    float dot = abx * bcx + aby * bcy;
+                    if (dot > 0f)
+                    {
+                        float cross = abx * bcy - aby * bcx;
+                        if (cross * cross <= 1e-10f * abLenSq * bcLenSq)
+                        {
+                            pts[write - 1] = c;
+                            continue;
+                        }
+                    }
+                }
+                pts[write++] = c;
+            }
+            if (write < n) pts.RemoveRange(write, n - write);
+        }
     }
 
     static PixelRect CapsuleSegRect(float ax, float ay, float bx, float by, float margin) =>

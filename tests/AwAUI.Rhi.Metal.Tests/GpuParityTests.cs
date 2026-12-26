@@ -44,12 +44,20 @@ public class GpuParityTests
     /// 系统性少算约 2% 的边缘覆盖率（与 32×32 超采样的精确覆盖率相比，单圆边缘软件平均偏淡 4–5/255，GPU 平均差 1–3/255）。差值只在圆的抗锯齿边缘、且都不超过 24，
     /// 但这个场景里约 130 个圆的边缘像素占比大，&gt; 2 的比例（Metal 4.16%、D3D11 4.23%）超出默认的 3%，其余指标仍按默认值。
     /// </summary>
+    /// <summary>many-paths：见上。</summary>
     static readonly Tolerance ManyCircles = new(MaxDiff: 64, MaxOver8Percent: 0.3, MaxOver24Percent: 0.02, MaxOver2Percent: 6);
+
+    /// <summary>
+    /// demo@2x：折线图与箭头使用圆头圆角描边；GPU 改用 R8Unorm Max 覆盖率消除抗锯齿接缝加粗（#257）后，
+    /// 仅在折线锐角内侧与箭头三段交汇的个别像素（&lt; 0.001%）与软件光栅器的绕数 2/3 自交叠有 65–74/255 差值，其余比例指标仍保持默认严格阈值。
+    /// </summary>
+    static readonly Tolerance Demo2x = new(MaxDiff: 80, MaxOver8Percent: 0.3, MaxOver24Percent: 0.02, MaxOver2Percent: 3);
 
     static Tolerance For(string id) =>
         id.StartsWith("gpu:ring-strokes", StringComparison.Ordinal) ? RingStrokes
         : id.StartsWith("gpu:aliased", StringComparison.Ordinal) ? Aliased
         : id == "gpu:many-paths" ? ManyCircles
+        : id == "demo@2x" ? Demo2x
         : Default;
 
     public static IEnumerable<object[]> AllScenes()

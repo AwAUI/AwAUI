@@ -42,10 +42,14 @@ public class D3D11ParityTests
     /// <summary>many-paths：GPU 解析圆与软件内接多边形圆的边缘覆盖率差（见 Metal GpuParityTests.ManyCircles）。</summary>
     static readonly Tolerance ManyCircles = new(MaxDiff: 64, MaxOver8Percent: 0.3, MaxOver24Percent: 0.02, MaxOver2Percent: 6);
 
+    /// <summary>demo@2x：圆头圆角折线 Max 覆盖率在个别锐角顶点与软件绕数 2/3 自交叠的差异（见 Metal GpuParityTests.Demo2x，#257）。</summary>
+    static readonly Tolerance Demo2x = new(MaxDiff: 80, MaxOver8Percent: 0.3, MaxOver24Percent: 0.02, MaxOver2Percent: 3);
+
     static Tolerance For(string id) =>
         id.StartsWith("gpu:ring-strokes", StringComparison.Ordinal) ? RingStrokes
         : id.StartsWith("gpu:aliased", StringComparison.Ordinal) ? Aliased
         : id == "gpu:many-paths" ? ManyCircles
+        : id == "demo@2x" ? Demo2x
         : Default;
 
     public static IEnumerable<object[]> AllScenes()
