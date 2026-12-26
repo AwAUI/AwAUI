@@ -11,7 +11,7 @@ using UiText = AwAUI.UI.Text;
 namespace AwAUI.Samples.MobileServices;
 
 /// <summary>
-/// 移动端平台服务验收页：原生消息框、分享面板、剪贴板、触觉反馈与打开链接。
+/// 移动端平台服务验收页：原生消息框、分享面板、剪贴板、安全存储、触觉反馈与打开链接。
 /// 每个场景的结果以 <c>[AWAUI_SERVICES]</c> 前缀写入日志（iOS 标准输出 / Android logcat），
 /// 启动时指定场景名（iOS 环境变量 <c>AWAUI_SERVICES_SCENARIO</c>、Android Intent extra <c>scenario</c>）会在首帧后自动执行。
 /// </summary>
@@ -78,6 +78,8 @@ public sealed class ServicesPage : Component
             ("share-files", "分享多个文件 + 文本", ShareFiles),
             ("share-outside", "分享应用目录外的文件", ShareOutsideFile),
             ("clipboard", "剪贴板往返", ClipboardRoundTrip),
+            ("secure-write", "写入安全存储测试项", WriteSecureItems),
+            ("secure-verify", "验证并清空本示例的安全存储", VerifySecureItems),
             ("haptics", "触觉反馈（Success）", () =>
             {
                 var haptics = Platform.Haptics;
@@ -164,6 +166,33 @@ public sealed class ServicesPage : Component
         _log($"{LogPrefix} {name} -> {result}");
         _lastResult = name + " → " + result;
         Invalidate();
+    }
+
+    // 可在两次启动间保留测试项。日志只报告结果，不输出键或值。
+    const string FirstKey = "demo/凭据";
+    const string SecondKey = "demo/空值";
+
+    async Task<string> WriteSecureItems()
+    {
+        var storage = Platform.SecureStorage;
+        if (!storage.IsSupported) return "unsupported-service";
+        await storage.SetAsync(FirstKey, "old");
+        await storage.SetAsync(FirstKey, "更新后的值");
+        await storage.SetAsync(SecondKey, string.Empty);
+        return "written";
+    }
+
+    async Task<string> VerifySecureItems()
+    {
+        var storage = Platform.SecureStorage;
+        if (!storage.IsSupported) return "unsupported-service";
+        if (await storage.GetAsync(FirstKey) != "更新后的值" || await storage.GetAsync(SecondKey) != string.Empty)
+            return "read failed";
+        if (!await storage.RemoveAsync(FirstKey) || await storage.RemoveAsync(FirstKey)
+            || await storage.GetAsync(FirstKey) is not null || await storage.GetAsync(SecondKey) != string.Empty)
+            return "remove failed";
+        await storage.ClearAsync();
+        return await storage.GetAsync(SecondKey) is null ? "verified" : "clear failed";
     }
 
     async Task<string> Dialog(MessageBoxOptions options)
