@@ -28,6 +28,7 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
     readonly AndroidScreens _screens;
     readonly AndroidClipboard _clipboard;
     readonly AndroidStorageProvider _storageProvider;
+    readonly AndroidSecureStorage _secureStorage;
     readonly AndroidLauncher _launcher;
     readonly AndroidBackButtonService _backButton;
     readonly AndroidHapticsService _haptics;
@@ -49,6 +50,7 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
         _screens = new AndroidScreens(activity);
         _clipboard = new AndroidClipboard(activity);
         _storageProvider = new AndroidStorageProvider(activity, _dispatcher);
+        _secureStorage = new AndroidSecureStorage(activity.ApplicationContext ?? activity);
         _launcher = new AndroidLauncher(activity, _dispatcher);
         _backButton = new AndroidBackButtonService();
         _haptics = new AndroidHapticsService(this, activity);
@@ -81,6 +83,7 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
         if (typeof(T) == typeof(Clipboard)) return _clipboard as T;
         if (typeof(T) == typeof(Screens)) return _screens as T;
         if (typeof(T) == typeof(StorageProvider)) return _storageProvider as T;
+        if (typeof(T) == typeof(SecureStorage)) return _secureStorage as T;
         if (typeof(T) == typeof(Launcher)) return _launcher as T;
         if (typeof(T) == typeof(IBackButtonService)) return _backButton as T;
         if (typeof(T) == typeof(IHapticsService)) return _haptics as T;

@@ -17,8 +17,8 @@ Linux 全屏应用、专用会话与自动重启配置见 [Ubuntu kiosk 部署](
 
 规则：
 
-- **属性永不为 `null`。** 平台没有实现时返回占位实现，`IsSupported` 为 `false`，调用返回 `false` / `null` /
-  `PickerStatus.Unsupported` / `MessageBoxResult.Unsupported`，不抛异常。
+- **属性永不为 `null`。** 平台没有实现时返回占位实现，`IsSupported` 为 `false`，通常返回 `false` / `null` /
+  `PickerStatus.Unsupported` / `MessageBoxResult.Unsupported`。不支持安全存储时，`SecureStorage.SetAsync` 会抛出 `PlatformNotSupportedException`。
 - **解析顺序固定**：窗口级实现 → 平台后端 → 进程级桌面服务。macOS 的应用级菜单栏、移动端的通知这类「只在后端提供」的服务从窗口也能拿到。
 - **owner 自动绑定**：从窗口或组件取得的 `Files` / `Dialogs` 会把发起调用的窗口填入 `FilePickerOptions.Owner` / `MessageBoxOptions.Owner`（已显式指定时不覆盖）。
 - **扩展点**：`Platform.Get<T>()` 按同样的顺序解析任意可选服务或窗口特性（例如 `IAppearancePreference`、`IAppActivationService`），取代过去的 `GetService` / `GetFeature` 两条通道。
@@ -49,7 +49,7 @@ Linux 全屏应用、专用会话与自动重启配置见 [Ubuntu kiosk 部署](
 | `Tray` | `TrayIconProvider` | 托盘图标 |
 | `MenuBar` | `NativeMenuBar` | 原生菜单栏 |
 | `Preferences` | `PreferencesStore` | 键值首选项（无平台实现时退回进程内存，不持久化） |
-| `SecureStorage` | `SecureStorage` | 钥匙串 / 凭据管理器 |
+| `SecureStorage` | `SecureStorage` | 按应用隔离的凭据存储 |
 | `AutoStart` | `AutoStartService` | 开机自启（Win32 Run 注册表、macOS LaunchAgent、Linux XDG autostart） |
 | `Share` | `IShareService` | 系统分享面板 |
 | `Haptics` | `IHapticsService` | 触觉反馈（移动端） |
@@ -57,6 +57,28 @@ Linux 全屏应用、专用会话与自动重启配置见 [Ubuntu kiosk 部署](
 
 `Window.StorageProvider`、`Window.Launcher`、`Window.Notifications`、`Window.MenuBar`、`UIRoot.StorageProvider`、`UIRoot.Launcher`
 已标记为 `[Obsolete]`，转发到 `Platform`：`StorageProvider` 改用 `Platform.Files`，其余改用 `Platform` 上的同名属性。`PlatformBackend` / `WindowImpl` 上的同名成员是后端 SPI，保留不变。
+
+## 移动端安全存储 `Platform.SecureStorage`
+
+Android 和 iOS 可直接通过 `Platform.SecureStorage` 读写少量字符串凭据，无需额外注册。先检查 `IsSupported`，再用 `await` 调用。
+
+```csharp
+var storage = Platform.SecureStorage;
+if (storage.IsSupported)
+{
+    await storage.SetAsync("session", token, cancellationToken);
+    string? saved = await storage.GetAsync("session", cancellationToken);
+    // 退出登录时只删除对应的键
+    await storage.RemoveAsync("session", cancellationToken);
+}
+```
+
+- **Android** 使用 Android Keystore 管理 AES 密钥。每次写入使用新的随机 IV，用 AES-GCM 加密并绑定条目标识，密文保存在应用的免备份目录。
+- **iOS / iPadOS** 使用 Keychain 通用密码项，服务名按 Bundle ID 隔离。条目仅在当前设备解锁时可读，不迁移到其他设备。
+- 键不能为 `null` 或空字符串。值可以为空字符串。键不存在时，读取返回 `null`，删除返回 `false`。`ClearAsync` 清除当前应用通过该服务写入的全部条目，包括之前启动时保存的条目。
+- 设备锁定、密钥不可用或密文损坏可能导致操作失败。调用方应区分异常和键不存在，避免在暂时无法读取时覆盖或清空原数据。取消令牌可取消排队中的操作，不能撤销已经开始的系统写入。
+
+验证跨进程持久化时，在 [MobileServices](../samples/MobileServices) 中先运行 `secure-write`，完全终止应用，保留数据重新启动，再运行 `secure-verify`。后者检查覆盖写入、空值、删除和清空，成功时输出 `verified`。
 
 ## 文件选择器 `Platform.Files`
 
@@ -149,7 +171,7 @@ if (notifications.IsSupported && await notifications.RequestPermissionAsync() ==
 
 ## 各平台支持情况
 
-✅ 已实现；— 未实现，属性返回 `IsSupported == false` 的占位服务（调用返回 `null` / `false` / `Unsupported`，不抛异常）。
+✅ 表示已实现。— 表示未实现，属性返回 `IsSupported == false` 的占位服务。
 
 | 服务 | Windows | macOS | Linux X11 | Linux Wayland | Linux GTK 宿主 | Browser | iOS / Android / HarmonyOS |
 |---|---|---|---|---|---|---|---|
@@ -158,6 +180,7 @@ if (notifications.IsSupported && await notifications.RequestPermissionAsync() ==
 | `Clipboard` 文件 | ✅ | ✅ | ✅ | — | — | — | — |
 | `Clipboard` 自定义格式 | ✅ | ✅ | ✅ | ✅ | — | — | — |
 | `StorageProvider` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ iOS / Android；HarmonyOS 选择结果尚不回传，返回空结果 |
+| `SecureStorage` | ✅ 凭据管理器 | ✅ 钥匙串 | ✅ 用户独占文件 | ✅ 用户独占文件 | ✅ 用户独占文件 | — | ✅ iOS Keychain / Android Keystore，HarmonyOS — |
 | `Launcher` | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
 | `Launcher.RevealAsync` | ✅ 资源管理器选中 | ✅ Finder 选中 | ✅ FileManager1，退回打开父目录 | ✅（同左） | — | — | — |
 | `DialogService` | ✅ MessageBox | ✅ NSAlert（有窗口时为 sheet） | ✅ zenity / kdialog | ✅（同左） | ✅（同左） | ✅ alert / confirm | ✅ iOS UIAlertController、Android AlertDialog、HarmonyOS showDialog |

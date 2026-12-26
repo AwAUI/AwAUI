@@ -22,6 +22,7 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
     readonly IosScreens _screens;
     readonly IosClipboard _clipboard;
     readonly IosStorageProvider _storageProvider;
+    readonly IosSecureStorage? _secureStorage;
     readonly IosLauncher _launcher;
     readonly IosSystemFontProvider _systemFonts;
     readonly IosHapticsService _haptics;
@@ -45,6 +46,8 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
         _screens = new IosScreens(windowScene);
         _clipboard = new IosClipboard(_dispatcher);
         _storageProvider = new IosStorageProvider(this, _dispatcher);
+        if (NSBundle.MainBundle.BundleIdentifier is { Length: > 0 } bundleId)
+            _secureStorage = new IosSecureStorage(bundleId);
         _launcher = new IosLauncher(this, _dispatcher);
         _systemFonts = new IosSystemFontProvider();
         _haptics = new IosHapticsService(this, _dispatcher);
@@ -77,6 +80,7 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
         if (typeof(T) == typeof(Clipboard)) return _clipboard as T;
         if (typeof(T) == typeof(Screens)) return _screens as T;
         if (typeof(T) == typeof(StorageProvider)) return _storageProvider as T;
+        if (typeof(T) == typeof(SecureStorage)) return _secureStorage as T;
         if (typeof(T) == typeof(Launcher)) return _launcher as T;
         if (typeof(T) == typeof(SystemFontProvider)) return _systemFonts as T;
         if (typeof(T) == typeof(IHapticsService)) return _haptics as T;
