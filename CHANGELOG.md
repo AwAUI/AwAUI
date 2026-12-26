@@ -4,6 +4,30 @@
 
 ## [Unreleased]
 
+## [0.3.25] - 2026-12-27
+
+`0.3` 系列的第 25 个补丁版，新增 Linux 无桌面环境 `fbdev` 全屏后端与窗口显示后动态切换 `Window.Content` 能力，带来 Metal 统一内存采样纹理直写、X11 主循环 GLib 单次 `poll` 合并与 Win32 / Linux `PostWebMessage` 零分配直投三项性能优化；同时修复密码框跨平台无障碍脱敏、`DataGrid` NativeAOT 裁剪警告、GPU 折线抗锯齿接头变粗、Browser 键盘无障碍聚焦、Linux WebKitGTK 自定义协议流生命周期以及 Win32 裸 Alt 触发隐藏菜单循环等问题。
+
+### 新特性
+
+- **Linux 无桌面环境 `fbdev` 全屏后端（#221，PR #256）**：新增 `AwAUI.Framebuffer` 后端，设置 `AWAUI_LINUX_BACKEND=fbdev` 或 `framebuffer` 后无需 X11 / Wayland 即可通过 `/dev/fb*` 软件渲染全屏显示；支持 32bpp `BGRA8888` / `XRGB8888` `Buffer.MemoryCopy` 直拷快路径与 `RGB565` 等像素布局、可选 VSync 等待、evdev 相对鼠标与软光标、Legacy / Type B 单指触摸、`SYN_DROPPED` 重同步与热插拔重探测，默认桌面后端选择保持不变。
+- **支持 `Window.Show()` / `Hide()` 后切换 `Window.Content` 与 `UIHost.Unmount()`（#237）**：允许窗口在显示或隐藏后重新赋值 `Window.Content`（含赋 `null` 卸载），新增 `UIHost.Unmount()` 并将帧内挂载 / 卸载操作延迟到当前帧结束后执行，避免渲染期间同步销毁活动节点树。
+
+### 性能优化
+
+- **Metal 统一内存采样纹理直写上传（PR #260）**：在 Apple Silicon 等统一内存设备上为 `MaskAtlas`、`GradientLuts`、`ImageTextures` 等采样纹理启用 `MTLStorageModeShared` 与 `GpuCommandList.UploadTextureImmediate`，绕过临时 staging buffer 与 blit 拷贝；内置命令列表内 `_gpuUsedTextures` 冒险回退、单调提交序号在途追踪、`MaskAtlas` 在途纹理退休机制及 `AWAUI_METAL_SHARED_UPLOAD=0` 回退开关。
+- **X11 主循环合并 GLib 默认主上下文单次 `poll`（#258）**：在 `AwAUI.X11` 新增 `X11PollSource` 抽象基类与 `X11PollCoordinator`，将 Linux WebKitGTK 的 GLib 主上下文文件描述符与超时合并进 X11 主循环单次 `poll`，替代原先 12ms 定时轮询，消除空闲唤醒与交互延迟。
+- **Win32 / Linux `PostWebMessage` 零分配无回调直投（#259）**：`WebViewBridgeProtocol` 新增单趟转义写入 `TryWriteDispatchCall` / `WriteDispatchCall`，Win32（WebView2 `ExecuteScript(..., IntPtr.Zero)`）与 Linux（WebKitGTK `callback = NULL`）单向消息直接投递脚本，消除每条消息的 `TaskCompletionSource`、回调追踪字典与托管字符串分配。
+
+### 修复与改进
+
+- **跨平台密码框无障碍值脱敏与密码状态暴露（#264）**：`AccessibilityTree` 对密码输入框脱敏为等长掩码圆点并暴露 `"password"` 状态；同步适配 Win32（`IsPassword`）、macOS（`AXSecureTextField`）、Linux AT-SPI2（`PasswordText`）、Android / HarmonyOS 与 Browser 无障碍代理（密码代理不再开启 `contenteditable`，避免掩码回写覆盖密码）。
+- **消除 `AwAUI.Controls.DataGrid` 的 NativeAOT 裁剪警告（#263）**：将反射绑定隔离至 `ReflectionBindingAccessor` 并显式标注 `[RequiresUnreferencedCode]`，改为手动 `AdoptProps` 并修复受控 `SelectedItem` 重建保留，重新启用 `IsAotCompatible` 与 `IsTrimmable`，纯委托列在 NativeAOT 发布下零裁剪警告。
+- **修复 GPU `DrawPolyline` 抗锯齿圆帽接头叠色与变粗（#257）**：`FrameRecorder` 对折线先做共线点折叠，并将抗锯齿多段圆帽折线改为通过 `R8Unorm` 掩码配合 `GpuBlendState.Max`（含 Metal `CapsuleRun` 路径）合并覆盖度后再整体着色，消除线段接头半透明过曝与变粗。
+- **修复 Browser 宿主无障碍键盘聚焦与 IME 代理暴露（#261）**：Browser 无障碍代理改为 roving `tabindex="0"` 管理、`Tab` 键转发回 `OnKey`，并移除隐藏 IME `<textarea>` 的 `aria-hidden="true"`。
+- **修复 Linux WebKitGTK 自定义协议请求正文引用泄漏与取消流式响应竞态（#251）**：移除对 `webkit_uri_scheme_request_get_http_body` 的多余 `g_object_ref`，在构造期缓存流长度并通过 `CancellationToken.UnsafeRegister` 解耦取消时的托管流释放，补齐读取重入保护与异常兜底。
+- **修复 Win32 无原生菜单栏时单按 Alt 触发 `SC_KEYMENU` 阻塞（#262）**：在无原生菜单栏的窗口上拦截 `WM_SYSCOMMAND` 中裸 Alt 触发的 `SC_KEYMENU`（`lParam == 0`），避免窗口进入隐藏系统菜单循环导致后续按键失焦。
+
 ## [0.3.24] - 2026-12-26
 
 `0.3` 系列的第 24 个补丁版，完成 WebView 自定义协议第二阶段（多值头、请求正文与有限长度流式响应），新增纯 C# `[AwAuiPreview]` 跨 IDE 实时预览、`dotnet new` / Visual Studio 添加新项模板，以及可选 UI 线程 `SynchronizationContext`、`[AlwaysRebuild]`/`[PropIgnore]` 等一批生产 DX 特性；同时修复 `DrawingSurface` 越界绘制局部重绘拖影、Android 无障碍视口外零尺寸节点、`overflow: hidden` 焦点误滚动及 iOS 文本输入同步与长按误触发问题。
