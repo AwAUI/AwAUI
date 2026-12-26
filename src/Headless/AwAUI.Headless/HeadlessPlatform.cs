@@ -484,6 +484,11 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
 
     public override bool SupportsTrackpadBounce => SimulatedTrackpadBounce;
 
+    /// <summary>模拟触控板手指停住但平台仍能确认滚动接触的情形。</summary>
+    public bool SimulatedTrackpadScrollContact { get; set; }
+
+    public override bool HasTrackpadScrollContact => SimulatedTrackpadScrollContact;
+
     /// <summary>模拟平台是否对低频精确滚轮样本做帧间插值（如 Win32 DirectManipulation）。</summary>
     public bool SimulatedInterpolatePreciseWheel { get; set; }
 

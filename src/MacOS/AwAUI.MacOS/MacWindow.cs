@@ -223,6 +223,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
     /// <summary>macOS 触控板支持带相位的越界橡皮筋回弹。</summary>
     public override bool SupportsTrackpadBounce => true;
+    public override ScrollEdgeEffect PreferredScrollEdgeEffect => ScrollEdgeEffect.Elastic;
 
     /// <summary>
     /// 平台无障碍桥（design/10）：第一次读取时惰性创建 NSAccessibility 桥并给内容视图补上

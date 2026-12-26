@@ -488,6 +488,7 @@ public sealed unsafe partial class GtkWindow : WindowImpl
     public override NativeSurface Surface => _surface;
     public override Size ClientSize => _clientSize;
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Classic;
+    public override bool SupportsTrackpadBounce => true;
     LinuxStorageProvider? _storageProvider;
     public override StorageProvider StorageProvider => _storageProvider ??= new LinuxStorageProvider(owner: this);
     public override NotificationService? Notifications => _platform.Notifications;

@@ -18,9 +18,10 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     /// <summary>Windows 桌面使用常驻的经典滚动条。</summary>
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Classic;
 
-    /// <summary>DirectManipulation 的低频变换增量需要帧间插值；边缘使用与触控板一致的橡皮筋回弹。</summary>
+    /// <summary>DirectManipulation 的低频变换增量需要帧间插值；触屏和触控板共用边缘平移回弹。</summary>
     public override bool SupportsTrackpadBounce => true;
     public override bool InterpolatePreciseWheel => true;
+    public override bool HasTrackpadScrollContact => _directManipulation?.HasScrollContact == true;
 
     readonly Win32Platform _platform;
     readonly Win32Surface _surface;

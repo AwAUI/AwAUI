@@ -124,6 +124,7 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
     public override Thickness SafeAreaInsets => _safeAreaInsets;
     public override bool IsActive => _isActive;
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Overlay;
+    public override ScrollEdgeEffect PreferredScrollEdgeEffect => ScrollEdgeEffect.Elastic;
 
     public override WindowCapabilities Capabilities =>
         WindowCapabilities.WindowThemeOverride

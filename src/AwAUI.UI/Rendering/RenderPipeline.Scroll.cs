@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using AwAUI.Css;
 using AwAUI.Css.Values;
 using AwAUI.Graphics;
@@ -65,20 +66,37 @@ public sealed partial class RenderPipeline
 
     internal ScrollManager Scroll => _scrollManager ??= new ScrollManager(this);
 
-    /// <summary>默认的滚动物理（控制器没有指定 <see cref="ScrollController.Physics"/> 时）。默认为 <see cref="DesktopPhysics"/>。</summary>
-    public ScrollPhysics DefaultScrollPhysics { get; set; } = new DesktopPhysics();
+    /// <summary>当前窗口的默认滚动物理，初始值来自平台。容器上的 <see cref="ScrollController.Physics"/> 优先。</summary>
+    public ScrollPhysics DefaultScrollPhysics { get; set; } = ScrollPhysics.None;
 
-    /// <summary>触摸拖动所用的物理；为 null 时用 <see cref="DefaultScrollPhysics"/>。移动平台可设为 <see cref="BouncingPhysics"/> / <see cref="ClampingPhysics"/>。</summary>
+    /// <summary>单独指定触摸拖动的物理。null 表示跟随 <see cref="DefaultScrollPhysics"/>。</summary>
     public ScrollPhysics? TouchScrollPhysics { get; set; }
+
+    /// <summary>单独指定精确触控板的物理。null 表示跟随 <see cref="DefaultScrollPhysics"/>。</summary>
+    public ScrollPhysics? TrackpadScrollPhysics { get; set; }
 
     /// <summary>滚轮与键盘滚动是否做平滑动画（默认开启）；关闭时立即跳到目标。</summary>
     public bool SmoothScrolling { get; set; } = true;
 
+    bool? _trackpadBounceEnabled;
+
     /// <summary>
-    /// 带手势/惯性相位的精确触控板滚动是否启用越界橡皮筋回弹（<see cref="UIHost"/> 按 <see cref="WindowImpl.SupportsTrackpadBounce"/> 设置，macOS 默认开启）。
-    /// 不影响普通鼠标滚轮；容器仍可通过 CSS <c>overscroll-behavior: none</c> 或显式 <see cref="ScrollController.Physics"/> 覆盖。
+    /// 精确触控板的越界反馈开关。未显式设置时跟随窗口默认物理，不影响普通鼠标滚轮。
+    /// 容器和触控板专用物理优先，CSS <c>overscroll-behavior: none</c> 始终禁止越界。
     /// </summary>
-    public bool TrackpadBounceEnabled { get; set; }
+    public bool TrackpadBounceEnabled
+    {
+        get => EdgeMotion.Enabled(EffectiveTrackpadPhysics);
+        set => _trackpadBounceEnabled = value;
+    }
+
+    // 兼容只指定触控板回弹开关的宿主。没有平台偏好且显式开启时使用越界平移。
+    internal ScrollPhysics EffectiveTrackpadPhysics => TrackpadScrollPhysics ?? (_trackpadBounceEnabled switch
+    {
+        false => ScrollPhysics.None,
+        true when !EdgeMotion.Enabled(DefaultScrollPhysics) => ScrollPhysics.Overpan,
+        _ => DefaultScrollPhysics,
+    });
 
     /// <summary>
     /// 精确设备（触控板、DirectManipulation）是否在离散输入样本之间做帧间插值。
@@ -228,7 +246,7 @@ public sealed partial class RenderPipeline
         // 滑块的长度与位置随内容 / 视口尺寸变化：可见的滚动条所在的条带计入损伤
         if (metricsChanged && (EffectiveScrollbarStyle == ScrollbarStyle.Classic || c._scrollbarOpacity > 0)) DamageScrollbarStrips(e);
         // 拖动与惯性 / 回弹期间由物理决定（可以越界）；平滑滚动的动画不越界，同样钳制（Advance 在后续帧里继续钳制）
-        bool free = c._dragging || (c._animationIsFling && (c._simX is not null || c._simY is not null));
+        bool free = c._dragging || (c._gesture && !metricsChanged) || (c._animationIsFling && (c._simX is not null || c._simY is not null));
         if (free)
         {
             if (metricsChanged) c.NotifyReactiveOffset();
@@ -283,7 +301,19 @@ public sealed partial class RenderPipeline
         if (axes == 0) return;
         double nx = (axes & ScrollContainerX) != 0 ? SnapOffset(c.TranslationX(c._x)) : 0;
         double ny = (axes & ScrollContainerY) != 0 ? SnapOffset(c._y) : 0;
-        if (nx == c._appliedX && ny == c._appliedY) return;
+        bool stretchChanged = c._stretchDirty;
+        c._stretchDirty = false;
+        if (stretchChanged || c.HasStretch)
+        {
+            // 伸缩帧不能用前一帧的位块平移。仅拉伸时无需遍历或重新布局后代。
+            _shiftCandidate = null;
+            _shiftMultiple = true;
+        }
+        if (nx == c._appliedX && ny == c._appliedY)
+        {
+            if (stretchChanged) RepaintScrollViewport(e, box);
+            return;
+        }
         double oldX = c._appliedX, oldY = c._appliedY;
         c._appliedX = nx;
         c._appliedY = ny;
@@ -315,11 +345,41 @@ public sealed partial class RenderPipeline
             stack.Push(new GeomWork(marker, box.Border.X, box.Border.Y, ux, uy, shift.X, shift.Y, csx, csy, acs.X, acs.Y));
         WalkGeometry(scrollOnly: true);
         RecomputeInkUpward(e);
+        RepaintScrollViewport(e, box);
+    }
+
+    void RepaintScrollViewport(Element e, RenderBox box)
+    {
         InvalidateCache(box);
         // 视口在容器自己的（未变换）空间：经容器与祖先的变换映射到根空间
         AddDamageIn(e, ScrollViewportRect(e).Inflate(1));
         _scrollRepaint = true;
         LastFrameScrolled = true;
+    }
+
+    // 每个内容片段有自己的父裁剪和命中空间，跨帧复用，首次拉伸前不分配。
+    List<HitSpace>? _stretchSpaces;
+    int _stretchSpaceCount;
+
+    Matrix3x2 StretchContent(ScrollController c, Rect viewport)
+    {
+        float sx = 1 + (float)Math.Min(EdgeMotion.MaxStretchFraction, Math.Abs(c._stretchX) / Math.Max(1, viewport.Width));
+        float sy = 1 + (float)Math.Min(EdgeMotion.MaxStretchFraction, Math.Abs(c._stretchY) / Math.Max(1, viewport.Height));
+        var origin = new Vector2(c.TranslationX(c._stretchX) < 0 ? viewport.Left : viewport.Right,
+            c._stretchY < 0 ? viewport.Top : viewport.Bottom);
+        var transform = Matrix3x2.CreateScale(sx, sy, origin);
+        var inverse = Matrix3x2.CreateScale(1 / sx, 1 / sy, origin);
+        _dc?.Transform(transform);
+        var pool = _stretchSpaces ??= new();
+        if (_stretchSpaceCount == pool.Count)
+            pool.Add(new HitSpace(_hitSpace, in inverse, true, _hitClip, in _hitClipShape, null));
+        else
+            pool[_stretchSpaceCount].Reset2D(_hitSpace, in inverse, true, _hitClip, in _hitClipShape, null);
+        _hitSpace = pool[_stretchSpaceCount++];
+        _hitClip = s_noClip;
+        _hitClipShape = default;
+        _cull = _cull.TransformBounds(inverse);
+        return transform;
     }
 
     // ------------------------------------------------------------ 滚动锚定
@@ -423,12 +483,7 @@ public sealed partial class RenderPipeline
     // ------------------------------------------------------------ 纯滚动帧的像素复用
 
     /// <summary>本帧唯一变化的滚动容器（偏移按设备像素对齐）。</summary>
-    sealed class ScrollShiftCandidate
-    {
-        public ScrollController Controller = null!;
-        public Element Element = null!;
-        public double OldX, OldY, NewX, NewY;
-    }
+    readonly record struct ScrollShiftCandidate(ScrollController Controller, Element Element, double OldX, double OldY, double NewX, double NewY);
 
     ScrollShiftCandidate? _shiftCandidate;
     bool _shiftMultiple;
@@ -469,12 +524,12 @@ public sealed partial class RenderPipeline
     void NoteScrollShiftCandidate(ScrollController c, Element e, double oldX, double oldY, double newX, double newY)
     {
         if (_shiftMultiple) return;
-        if (_shiftCandidate is null)
+        if (_shiftCandidate is not { } current)
         {
-            _shiftCandidate = new ScrollShiftCandidate { Controller = c, Element = e, OldX = oldX, OldY = oldY, NewX = newX, NewY = newY };
+            _shiftCandidate = new(c, e, oldX, oldY, newX, newY);
             return;
         }
-        if (ReferenceEquals(_shiftCandidate.Element, e)) return;
+        if (ReferenceEquals(current.Element, e)) return;
         // 同一帧有两个滚动容器的偏移变化：损伤是多个不相连的区域，且一个容器的像素可能落在另一个的搬移区域里
         _shiftMultiple = true;
         _shiftCandidate = null;
@@ -502,7 +557,7 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>把安全条件逐项验证后算出源矩形、位移与需要重画的条带（设备像素）。</summary>
-    bool TryComputeScrollShift(ScrollShiftCandidate cand, out FramebufferShift shift, out PixelRect[] damageRects)
+    bool TryComputeScrollShift(in ScrollShiftCandidate cand, out FramebufferShift shift, out PixelRect[] damageRects)
     {
         shift = default;
         damageRects = Array.Empty<PixelRect>();
@@ -930,7 +985,9 @@ public sealed partial class RenderPipeline
         if (showY)
         {
             trackY = new Rect(vp.Right - t, vp.Top, t, vp.Height - (showX ? t : 0));
-            thumbY = Thumb(trackY.Top, trackY.Height, (float)c._viewportH, (float)c._contentH, (float)c._appliedY, c.MaxOffset.Y, out float pos, out float len)
+            // Windows 的滑块停在端点，内容单独平移。其余回弹保留滑块收缩反馈。
+            double offsetY = c._motionPhysics is OverpanPhysics ? c.Clamp(c._appliedY, 1) : c._appliedY;
+            thumbY = Thumb(trackY.Top, trackY.Height, (float)c._viewportH, (float)c._contentH, (float)offsetY, c.MaxOffset.Y, out float pos, out float len)
                 ? new Rect(trackY.X, pos, t, len) : default;
         }
         if (showX)
@@ -938,6 +995,7 @@ public sealed partial class RenderPipeline
             trackX = new Rect(vp.Left, vp.Bottom - t, vp.Width - (showY ? t : 0), t);
             // RTL 的滑块从右端开始：物理位置取「从内容左边缘量起的偏移」
             double offsetX = c._rtl ? c.MaxOffsetX - c._x : c._appliedX;
+            if (c._motionPhysics is OverpanPhysics) offsetX = c.Clamp(offsetX, 0);
             thumbX = Thumb(trackX.Left, trackX.Width, (float)c._viewportW, (float)c._contentW, (float)offsetX, c.MaxOffset.X, out float pos, out float len)
                 ? new Rect(pos, trackX.Y, len, t) : default;
         }
@@ -1052,14 +1110,12 @@ public sealed partial class RenderPipeline
             if (p._scroll is not { } c || c._scrollbarDeferSerial != _layeringSerial
                 || c._scrollbarDeferPhase != phase || c._scrollbarDeferIndex != index) continue;
             if (p.Render is not { HasBox: true, Style: not null } pb || Culled(pb)) continue;
-            var savedClip = _hitClip;
-            var savedShape = _hitClipShape;
+            var savedClip = (_hitClip, _hitClipShape, _hitSpace, _cull);
             _dc?.Save();
             ApplyClipChain(pb);
             PaintScrollbarsNow(pb, c);
             _dc?.Restore();
-            _hitClip = savedClip;
-            _hitClipShape = savedShape;
+            (_hitClip, _hitClipShape, _hitSpace, _cull) = savedClip;
         }
     }
 

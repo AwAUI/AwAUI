@@ -35,6 +35,19 @@ public enum ScrollPhase : byte
     Cancelled,
 }
 
+/// <summary>窗口建议的触屏与触控板边缘效果，与滚动条样式及输入采样频率无关。</summary>
+public enum ScrollEdgeEffect : byte
+{
+    /// <summary>停在边界。</summary>
+    None,
+    /// <summary>内容越界平移，滑块停在边界。</summary>
+    Overpan,
+    /// <summary>渐进阻尼的橡皮筋回弹。</summary>
+    Elastic,
+    /// <summary>在边缘拉伸内容。</summary>
+    Stretch,
+}
+
 /// <summary>滚动条样式（design/21「滚动条」）：平台偏好，框架按它与指针类型选择。</summary>
 public enum ScrollbarStyle : byte
 {

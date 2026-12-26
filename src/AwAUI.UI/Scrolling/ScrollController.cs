@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using System.Threading.Tasks;
 
 namespace AwAUI.UI;
@@ -22,6 +23,14 @@ public sealed class ScrollController
 
     // 逻辑偏移（越界回弹期间可能超出范围）；用 double 累积，超过 2^24 或亚像素增量时不丢精度
     internal double _x, _y;
+
+    // 拉伸是单独的视觉位移。列表虚拟化、锚定、滚动条和 Scrolled 始终只看到逻辑偏移。
+    internal double _stretchX, _stretchY;
+    internal bool _stretchDirty;
+    internal ScrollPhysics? _motionPhysics;
+    internal double MotionX => _x + _stretchX;
+    internal double MotionY => _y + _stretchY;
+    internal bool HasStretch => _stretchX != 0 || _stretchY != 0;
 
     // 最近一次施加到几何上的偏移（按设备像素对齐）；横向是物理平移量（RTL 时为 MaxOffsetX - _x）
     internal double _appliedX, _appliedY;
@@ -63,7 +72,17 @@ public sealed class ScrollController
     internal bool _preciseWheelOverscroll;
     internal bool _preciseBounceActive;
     internal double _preciseBounceAt = double.NaN;
-    internal double _preciseTargetX, _preciseTargetY;
+    // 高频精确输入的线性插值段按值覆盖，不在每个输入样本上创建 Simulation 对象。
+    internal readonly record struct WheelSegment(double From, double Target, double Duration)
+    {
+        public double Position(double elapsed) => elapsed >= Duration
+            ? Target : From + (Target - From) * Math.Max(0, elapsed / Duration);
+    }
+
+    internal WheelSegment _wheelSegmentX, _wheelSegmentY;
+    internal bool HasAnimation => _preciseWheelX || _preciseWheelY || _simX is not null || _simY is not null;
+    internal Vector2 _edgeVelocity;
+    internal double _edgeSampleAt = double.NegativeInfinity;
     internal double _lastPreciseWheelAt = double.NegativeInfinity;
 
     // 吸附（scroll-snap-*）：用户输入引起的一段运动（惯性、滚轮动画、拖动、触控板手势）结束后尝试一次吸附；
@@ -159,12 +178,15 @@ public sealed class ScrollController
     internal double MaxOffsetY => Math.Max(0, _contentH - _viewportH);
 
     /// <summary>是否正在滚动：拖动、动画、惯性、触控板手势或滚动条拖动进行中。</summary>
-    public bool IsScrolling => _dragging || _gesture || _simX is not null || _simY is not null || _scrollbarPressed != 0;
+    public bool IsScrolling => _dragging || _gesture || HasAnimation || _scrollbarPressed != 0;
 
     /// <summary>附着的元素（滚动容器）；还没有附着时为 null。</summary>
     public Element? Element => _element;
 
-    /// <summary>滚动物理；为 null 时用 <see cref="RenderPipeline.DefaultScrollPhysics"/>。触摸拖动与惯性按它进行。</summary>
+    /// <summary>
+    /// 单独指定此容器的触屏与触控板效果，例如 <see cref="ScrollPhysics.Elastic"/>。
+    /// null 表示跟随输入设备及窗口设置。修改后从下一次手势生效。
+    /// </summary>
     public ScrollPhysics? Physics { get; set; }
 
     /// <summary>
@@ -258,6 +280,8 @@ public sealed class ScrollController
         _preciseWheelOverscroll = false;
         _preciseBounceActive = false;
         _preciseBounceAt = double.NaN;
+        if (HasStretch) SetStretch(0, 0);
+        _motionPhysics = null;
         _explicitOffset = true;
         _anchorSuspended = true;
         double tx = Clamp(x, 0), ty = Clamp(y, 1);
@@ -297,17 +321,22 @@ public sealed class ScrollController
         return manager.RequestScrollIntoView(this, element, alignment);
     }
 
-    /// <summary>停止进行中的动画、惯性与回弹（越界时停在当前位置，下一帧钳制回范围内）。</summary>
-    public void Stop()
+    /// <summary>停止进行中的动画、惯性与回弹（越界时立即回到边界）。</summary>
+    public void Stop() => Stop(holdEdge: false);
+
+    internal void Stop(bool holdEdge)
     {
-        bool had = _simX is not null || _simY is not null;
         _simX = _simY = null;
         _preciseWheelX = _preciseWheelY = false;
         _preciseWheelOverscroll = false;
         _preciseBounceActive = false;
         _preciseBounceAt = double.NaN;
         CompleteAnimation();
-        if (had && (_x < 0 || _y < 0 || (_hasMetrics && (_x > MaxOffsetX || _y > MaxOffsetY))))
+        _edgeSampleAt = double.NegativeInfinity;
+        _edgeVelocity = default;
+        if (holdEdge) return;
+        _motionPhysics = null;
+        if (HasStretch || _x < 0 || _y < 0 || (_hasMetrics && (_x > MaxOffsetX || _y > MaxOffsetY)))
             SetOffset(Clamp(_x, 0), Clamp(_y, 1));
     }
 
@@ -332,7 +361,33 @@ public sealed class ScrollController
     /// </summary>
     internal double TranslationX(double x) => _rtl ? -x : x;
 
+    internal void SetMotion(double x, double y)
+    {
+        if (_motionPhysics?.Overscroll == OverscrollMode.Stretch && _hasMetrics)
+        {
+            double cx = Clamp(x, 0), cy = Clamp(y, 1);
+            SetStretch(double.IsFinite(x) ? x - cx : 0, double.IsFinite(y) ? y - cy : 0);
+            SetLogicalOffset(cx, cy);
+        }
+        else SetOffset(x, y);
+    }
+
+    void SetStretch(double x, double y)
+    {
+        if (_stretchX == x && _stretchY == y) return;
+        _stretchX = x;
+        _stretchY = y;
+        _stretchDirty = true;
+        Manager?.StretchChanged(this);
+    }
+
     internal void SetOffset(double x, double y)
+    {
+        if (HasStretch) SetStretch(0, 0);
+        SetLogicalOffset(x, y);
+    }
+
+    void SetLogicalOffset(double x, double y)
     {
         if (double.IsNaN(x) || double.IsInfinity(x)) x = _x;
         if (double.IsNaN(y) || double.IsInfinity(y)) y = _y;
@@ -345,13 +400,11 @@ public sealed class ScrollController
     }
 
     internal ScrollMetrics MetricsFor(int axis) => axis == 0
-        ? new ScrollMetrics(_x, 0, MaxOffsetX, _viewportW)
-        : new ScrollMetrics(_y, 0, MaxOffsetY, _viewportH);
+        ? new ScrollMetrics(MotionX, 0, MaxOffsetX, _viewportW)
+        : new ScrollMetrics(MotionY, 0, MaxOffsetY, _viewportH);
 
-    internal void RaiseScrolled(ScrollEvent e)
-    {
-        Scrolled?.Invoke(e);
-    }
+    internal void RaiseScrolled(Point offset, Point delta) =>
+        Scrolled?.Invoke(new ScrollEvent { Controller = this, Offset = offset, Delta = delta });
 
     internal void RaiseScrollEnd() => ScrollEnd?.Invoke();
 

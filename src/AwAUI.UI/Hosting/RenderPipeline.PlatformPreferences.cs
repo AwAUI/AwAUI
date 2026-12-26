@@ -11,6 +11,7 @@ public sealed partial class RenderPipeline
         var media = _engine.Environment.Media;
         if (media.PrefersReducedMotion == value) return false;
         media.PrefersReducedMotion = value;
+        if (value) _scrollManager?.CancelEdgeFeedback();
         if (!_engine.EnvironmentChanged()) return false;
         StyleSheetsChanged();
         return true;

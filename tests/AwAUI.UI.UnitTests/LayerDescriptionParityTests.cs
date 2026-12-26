@@ -1267,6 +1267,35 @@ public class LayerDescriptionParityTests
         AssertParity(h);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Stretched_scroll_content_matches_the_flat_display_list(bool bottom, bool positioned)
+    {
+        var h = new PipelineHarness(new Div
+        {
+            Id = "scroll",
+            Style = "width: 160px; height: 100px; overflow: auto; scrollbar-width: none; border: 3px solid #999999; border-radius: 12px;",
+            Children =
+            [
+                new Div { Style = "height: 42px; background-color: #ee5500;" },
+                new Div { Style = "height: 60px; background-color: #0088ff;" + (positioned ? "position: relative; z-index: 1;" : "") },
+                new Div { Style = "height: 55px; background-color: #66aa33;" },
+            ],
+        }, ":root { background-color: #ffffff; }", width: 240, height: 180);
+        h.Frame();
+        var c = h.El("scroll").ScrollController;
+        c._motionPhysics = ScrollPhysics.Stretch;
+        c._dragging = true;
+        c.SetMotion(0, bottom ? c.MaxOffsetY + 12 : -12);
+        h.Frame();
+
+        Assert.True(c.HasStretch);
+        AssertParity(h);
+    }
+
     [Fact]
     public void Scroll_container_with_negative_z_and_overlapping_sibling_matches_commands_and_pixels()
     {

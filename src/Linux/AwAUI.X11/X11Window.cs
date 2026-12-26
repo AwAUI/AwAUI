@@ -22,6 +22,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
 {
     /// <summary>Linux 桌面使用常驻的经典滚动条。</summary>
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Classic;
+    public override bool SupportsTrackpadBounce => true;
 
     readonly X11Platform _platform;
     readonly IntPtr _display;
@@ -1554,7 +1555,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         dy = UpdateInput2Scroll(e, device.VerticalScrollNumber, device.VerticalScrollIncrement, deviceId, sourceId, horizontal: false);
         if (dx == 0 && dy == 0) return;
         Events?.OnPointer(RawPointerEvent.CreateWheel(pos, dx, dy, WheelDeltaMode.Pixel, precise: true,
-            ScrollPhase.None, ScrollPhase.None, _buttons, mods, time));
+            ScrollPhase.None, ScrollPhase.None, _buttons, mods, time, device.IsTouchpad ? PointerType.Touch : PointerType.Mouse));
     }
 
     float UpdateInput2Scroll(byte* e, int number, double increment, int deviceId, int sourceId, bool horizontal)

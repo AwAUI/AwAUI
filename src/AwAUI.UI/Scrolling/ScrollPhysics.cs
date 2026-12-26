@@ -42,10 +42,10 @@ public enum OverscrollMode : byte
     /// <summary>不越界。</summary>
     None,
 
-    /// <summary>内容整体越界再弹回（iOS）。</summary>
+    /// <summary>内容整体越界再弹回（Windows、iOS）。</summary>
     Bounce,
 
-    /// <summary>边缘拉伸（Android 12+）。目前只作为声明，绘制层未实现拉伸效果。</summary>
+    /// <summary>边缘拉伸（Android 12+）：逻辑偏移停在边界，只缩放内容。</summary>
     Stretch,
 
     /// <summary>边缘辉光（旧版 Android）。目前只作为声明，绘制层未实现。</summary>
@@ -59,6 +59,18 @@ public enum OverscrollMode : byte
 /// </summary>
 public abstract class ScrollPhysics
 {
+    /// <summary>保持在边界内，仍允许正常滚动和惯性。</summary>
+    public static ScrollPhysics None { get; } = new DesktopPhysics();
+
+    /// <summary>Windows 和 Linux 默认的越界平移，最大位移为该轴视口尺寸的 10%。</summary>
+    public static ScrollPhysics Overpan { get; } = new OverpanPhysics();
+
+    /// <summary>macOS 和 iOS 默认的橡皮筋效果，松手或惯性撞到边界时弹回。</summary>
+    public static ScrollPhysics Elastic { get; } = new BouncingPhysics();
+
+    /// <summary>Android 默认的内容拉伸，逻辑偏移保持在范围内，惯性沿用 Android 样条。</summary>
+    public static ScrollPhysics Stretch { get; } = new ClampingPhysics();
+
     /// <summary>拖动中：把手指位移 <paramref name="delta"/>（换算成偏移的增量）换算成实际施加的增量（越界时加阻尼，不允许越界时截断）。</summary>
     public abstract double ApplyDrag(in ScrollMetrics m, double delta);
 
@@ -95,69 +107,92 @@ public abstract class ScrollPhysics
 }
 
 /// <summary>
-/// iOS 风格：拖动越界时橡皮筋阻尼（位移随越界距离递减），惯性按 UIScrollView 的减速率指数衰减，到边界后转为弹簧回弹
-/// （参数与 Flutter 的 <c>BouncingScrollPhysics</c> 一致）。
+/// Windows 风格的边缘平移。按普通 ScrollViewer（未启用缩放）的视口比例限制越界，
+/// 触摸和精密触控板共用一条曲线，抬手与惯性撞边使用相同的回位节奏。
+/// </summary>
+internal sealed class OverpanPhysics : ScrollPhysics
+{
+    // 回位从静止开始，100/200ms 约剩 35%/5%。在位移和速度进入容差时直接落在边界。
+    static readonly SpringDescription s_spring = SpringDescription.WithDampingRatio(0.5f, 220.5f, 0.92f);
+    const double Fraction = 0.1;
+
+    public override OverscrollMode Overscroll => OverscrollMode.Bounce;
+
+    public override double ApplyDrag(in ScrollMetrics m, double delta)
+    {
+        if (!double.IsFinite(delta) || delta == 0) return 0;
+        double target = m.Pixels + delta;
+        if (!m.OutOfRange && target >= m.MinScrollExtent && target <= m.MaxScrollExtent) return delta;
+
+        double viewport = m.ViewportDimension;
+        if (!(viewport > 0) || !double.IsFinite(viewport)) return ClampDrag(m, delta);
+        double limit = viewport * Fraction;
+        if (m.OutOfRange)
+        {
+            // 先还原手指累计距离，反向时可在一个输入包内消掉越界再继续正常滚动。
+            // 撞边或视口缩小后位移可以接近极限，反函数的入参不能到达 ±1。
+            double edge = Math.Clamp(m.Pixels, m.MinScrollExtent, m.MaxScrollExtent);
+            double ratio = Math.Clamp((m.Pixels - edge) / limit, -0.999999, 0.999999);
+            target = edge + viewport * 0.5 * Math.Atanh(ratio) + delta;
+            if (target >= m.MinScrollExtent && target <= m.MaxScrollExtent) return target - m.Pixels;
+        }
+        double bound = Math.Clamp(target, m.MinScrollExtent, m.MaxScrollExtent);
+        return bound - m.Pixels + limit * Math.Tanh(2 * (target - bound) / viewport);
+    }
+
+    public override Simulation? CreateFling(in ScrollMetrics m, double velocity)
+    {
+        velocity = ClampVelocity(velocity);
+        double limit = m.ViewportDimension > 0 && double.IsFinite(m.ViewportDimension) ? m.ViewportDimension * Fraction : 0;
+        if (m.OutOfRange) return EdgeMotion.Return(m, velocity, s_spring, limit);
+        if (velocity == 0) return null;
+
+        // 这组弹簧从边界以单位初速度出发，峰值约为 0.0185。限制碰撞速度而非逐帧截断位置。
+        double maxImpact = limit * 53;
+        // 已在边界上向外甩时，直接进入回弹，省去持续时间为零的摩擦段和组合模拟。
+        if (m.Pixels == (velocity > 0 ? m.MaxScrollExtent : m.MinScrollExtent))
+            return new SpringSimulation(s_spring, m.Pixels, m.Pixels, Math.Clamp(velocity, -maxImpact, maxImpact));
+        return new BouncingScrollSimulation(m.Pixels, velocity, m.MinScrollExtent, m.MaxScrollExtent,
+            s_spring, BouncingPhysics.Drag, maxImpact);
+    }
+}
+
+/// <summary>
+/// iOS 风格：拖动越界时施加渐进阻尼；惯性按指数衰减，到边界后转为弹簧回弹。
 /// </summary>
 public sealed class BouncingPhysics : ScrollPhysics
 {
     /// <summary>每秒速度保留的比例（UIScrollView 的 0.998 每毫秒 → 0.135 每秒）。</summary>
     public const float Drag = 0.135f;
 
-    /// <summary>越界回弹弹簧：质量 0.5、刚度 100、阻尼比 1.1（过阻尼，不来回振荡）。</summary>
-    public static readonly SpringDescription Spring = SpringDescription.WithDampingRatio(0.5f, 100f, 1.1f);
+    /// <summary>临界阻尼回弹，静止松手不越过目标。</summary>
+    public static readonly SpringDescription Spring = SpringDescription.WithDampingRatio(0.5f, 200f, 1f);
 
     /// <summary>撞到边界时转交给弹簧的最大速度。</summary>
     public const float MaxSpringTransferVelocity = 5000f;
 
     public override OverscrollMode Overscroll => OverscrollMode.Bounce;
 
-    public override double ApplyDrag(in ScrollMetrics m, double delta)
-    {
-        if (delta == 0 || double.IsNaN(delta) || double.IsInfinity(delta)) return 0;
-        if (!m.OutOfRange) return delta;
-        double pastStart = Math.Max(m.MinScrollExtent - m.Pixels, 0);
-        double pastEnd = Math.Max(m.Pixels - m.MaxScrollExtent, 0);
-        double past = Math.Max(pastStart, pastEnd);
-        // 向范围内回拉：按回拉后的越界量计算摩擦
-        bool easing = (pastStart > 0 && delta > 0) || (pastEnd > 0 && delta < 0);
-        double viewport = Math.Max(1, m.ViewportDimension);
-        double friction = easing ? FrictionFactor((past - Math.Abs(delta)) / viewport) : FrictionFactor(past / viewport);
-        double abs = Math.Abs(delta);
-        double applied = easing ? ApplyFriction(past, abs, friction) : abs * friction;
-        return Math.Sign(delta) * applied;
-    }
+    static double Limit(double viewport) => Math.Max(1, viewport * 0.5);
 
-    static double FrictionFactor(double overscrollFraction)
-    {
-        double f = 1 - Math.Max(0, Math.Min(1, overscrollFraction));
-        return 0.52 * f * f;
-    }
-
-    static double ApplyFriction(double extentOutside, double absDelta, double gamma)
-    {
-        if (gamma <= 0) return absDelta;
-        double total = 0;
-        if (extentOutside > 0)
-        {
-            double deltaToLimit = extentOutside / gamma;
-            if (absDelta < deltaToLimit) return absDelta * gamma;
-            total += extentOutside;
-            absDelta -= deltaToLimit;
-        }
-        return total + absDelta;
-    }
+    public override double ApplyDrag(in ScrollMetrics m, double delta) =>
+        EdgeMotion.Drag(m, delta, Limit(m.ViewportDimension), 0.60);
 
     public override Simulation? CreateFling(in ScrollMetrics m, double velocity)
     {
         velocity = ClampVelocity(velocity);
         if (velocity == 0 && !m.OutOfRange) return null;
-        return new BouncingScrollSimulation(m.Pixels, velocity, m.MinScrollExtent, m.MaxScrollExtent, Spring, Drag, MaxSpringTransferVelocity);
+        double limit = Limit(m.ViewportDimension);
+        if (m.OutOfRange)
+            return EdgeMotion.Return(m, velocity, Spring, limit);
+        return new BouncingScrollSimulation(m.Pixels, velocity, m.MinScrollExtent, m.MaxScrollExtent,
+            Spring, Drag, Math.Min(MaxSpringTransferVelocity, limit * 12));
     }
 }
 
 /// <summary>
 /// Android 风格：不越界，惯性用 Android <c>OverScroller</c> 的样条减速曲线（Flutter <c>ClampingScrollSimulation</c> 的拟合），到边界即停。
-/// 越界呈现声明为 <see cref="OverscrollMode.Stretch"/>（拉伸效果的绘制尚未实现）。
+/// 触摸或触控板越界时由滚动容器单独绘制 <see cref="OverscrollMode.Stretch"/>，不改变逻辑偏移。
 /// </summary>
 public sealed class ClampingPhysics : ScrollPhysics
 {
