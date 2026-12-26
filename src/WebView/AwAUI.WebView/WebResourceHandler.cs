@@ -872,6 +872,49 @@ public static class WebViewBridgeProtocol
     public static string BuildDispatchCall(string message) =>
         EncodeJsStringLiteralCore(message ?? string.Empty, DispatchCallPrefix, DispatchCallSuffix);
 
+    /// <summary>
+    /// 计算 <see cref="BuildDispatchCall"/> 编码结果所需的 UTF-16 字符数（不含 NUL 终止符），
+    /// 供平台后端配合栈上缓冲或 <see cref="System.Buffers.ArrayPool{T}"/> 实现零托管分配的单向投递（#259）。
+    /// </summary>
+    public static int GetDispatchCallLength(string message)
+    {
+        string value = message ?? string.Empty;
+        long extra = CountEscapeExtra(value);
+        long total = (long)DispatchCallPrefix.Length + value.Length + extra + DispatchCallSuffix.Length + 2;
+        if (total > int.MaxValue) throw new OutOfMemoryException("Encoded JavaScript string literal is too large.");
+        return (int)total;
+    }
+
+    /// <summary>
+    /// 将与 <see cref="BuildDispatchCall"/> 完全一致的 JS 调用片段直接写入 <paramref name="destination"/>，返回写入字符数。
+    /// </summary>
+    public static int WriteDispatchCall(string message, Span<char> destination)
+    {
+        string value = message ?? string.Empty;
+        long extra = CountEscapeExtra(value);
+        long total = (long)DispatchCallPrefix.Length + value.Length + extra + DispatchCallSuffix.Length + 2;
+        if (total > int.MaxValue) throw new OutOfMemoryException("Encoded JavaScript string literal is too large.");
+        int required = (int)total;
+        if (destination.Length < required)
+            throw new ArgumentException($"Destination span too small: need {required} chars, got {destination.Length}.", nameof(destination));
+
+        DispatchCallPrefix.AsSpan().CopyTo(destination);
+        int pos = DispatchCallPrefix.Length;
+        destination[pos++] = '"';
+        if (extra == 0)
+        {
+            value.AsSpan().CopyTo(destination.Slice(pos));
+            pos += value.Length;
+        }
+        else
+        {
+            pos += WriteEscaped(value, destination.Slice(pos));
+        }
+        destination[pos++] = '"';
+        DispatchCallSuffix.AsSpan().CopyTo(destination.Slice(pos));
+        return required;
+    }
+
     /// <summary>将任意字符串编码为安全双引号 JS 字符串字面量。</summary>
     public static string EncodeJsStringLiteral(string value) =>
         EncodeJsStringLiteralCore(value ?? throw new ArgumentNullException(nameof(value)), string.Empty, string.Empty);

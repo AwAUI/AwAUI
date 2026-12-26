@@ -588,7 +588,43 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
     public override void PostWebMessage(string message)
     {
         if (_disposed || _webView == IntPtr.Zero) return;
-        _ = EvaluateScriptAsync(WebViewBridgeProtocol.BuildDispatchCall(message), CancellationToken.None);
+        bool useEvaluateApi = WebKitGtkNative.webkit_web_view_evaluate_javascript != null;
+        if (!useEvaluateApi && WebKitGtkNative.webkit_web_view_run_javascript == null) return;
+
+        // 单向通知直接提交脚本且不传异步完成回调（callback = NULL），省去 TaskCompletionSource、EvalCall、
+        // 字典追踪与整串脚本托管分配，同时保持完整字符串语义与跨版本稳定性（#259）。
+        IntPtr cancellable = EnsureCancellable();
+        int charLen = WebViewBridgeProtocol.GetDispatchCallLength(message);
+        char[]? rentedChars = null;
+        byte[]? rentedBytes = null;
+        try
+        {
+            Span<char> chars = charLen <= 512
+                ? stackalloc char[512]
+                : (rentedChars = System.Buffers.ArrayPool<char>.Shared.Rent(charLen));
+            int writtenChars = WebViewBridgeProtocol.WriteDispatchCall(message, chars);
+            ReadOnlySpan<char> scriptSpan = chars.Slice(0, writtenChars);
+
+            int maxBytes = Encoding.UTF8.GetMaxByteCount(writtenChars);
+            Span<byte> utf8 = maxBytes < 1024
+                ? stackalloc byte[1024]
+                : (rentedBytes = System.Buffers.ArrayPool<byte>.Shared.Rent(maxBytes + 1));
+            int writtenBytes = Encoding.UTF8.GetBytes(scriptSpan, utf8);
+            utf8[writtenBytes] = 0;
+
+            fixed (byte* p = utf8)
+            {
+                if (useEvaluateApi)
+                    WebKitGtkNative.webkit_web_view_evaluate_javascript(_webView, p, writtenBytes, null, null, cancellable, IntPtr.Zero, IntPtr.Zero);
+                else
+                    WebKitGtkNative.webkit_web_view_run_javascript(_webView, p, cancellable, IntPtr.Zero, IntPtr.Zero);
+            }
+        }
+        finally
+        {
+            if (rentedBytes is not null) System.Buffers.ArrayPool<byte>.Shared.Return(rentedBytes);
+            if (rentedChars is not null) System.Buffers.ArrayPool<char>.Shared.Return(rentedChars);
+        }
     }
 
     public override void OpenDevTools()

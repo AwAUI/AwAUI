@@ -42,6 +42,62 @@ public sealed class WebResourceHandlerPhase2Tests
     }
 
     [Fact]
+    public void WriteDispatchCall_matches_BuildDispatchCall_for_edge_cases_and_is_zero_allocation()
+    {
+        string[] cases =
+        [
+            "",
+            "plain-ascii-32-bytes-0123456789!",
+            "{\"ok\":1,\"text\":\"a\\\"b\\\\c</script>\"}",
+            "中文与🚀emoji\r\nline2\u2028sep\u2029end\0nul\u0001ctrl",
+            new string('x', 4096) + "\"\n\0" + new string('y', 128),
+        ];
+
+        foreach (string msg in cases)
+        {
+            string expected = WebViewBridgeProtocol.BuildDispatchCall(msg);
+            int len = WebViewBridgeProtocol.GetDispatchCallLength(msg);
+            Assert.Equal(expected.Length, len);
+
+            char[] buf = new char[len + 1];
+            int written = WebViewBridgeProtocol.WriteDispatchCall(msg, buf);
+            Assert.Equal(len, written);
+            Assert.Equal(expected, new string(buf, 0, written));
+        }
+
+        // Warmup then measure managed heap allocations for both small (stack) and 4 KiB (ArrayPool) messages.
+        string smallMsg = "00000001{\"ok\":1}{\"ok\":1}{\"ok\":1}";
+        string largeMsg = new string('a', 4096);
+        Span<char> stackBuf = stackalloc char[512];
+
+        for (int i = 0; i < 16; i++)
+        {
+            _ = WebViewBridgeProtocol.WriteDispatchCall(smallMsg, stackBuf);
+            int bigLen = WebViewBridgeProtocol.GetDispatchCallLength(largeMsg);
+            char[] rented = System.Buffers.ArrayPool<char>.Shared.Rent(bigLen + 1);
+            _ = WebViewBridgeProtocol.WriteDispatchCall(largeMsg, rented);
+            System.Buffers.ArrayPool<char>.Shared.Return(rented);
+        }
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 256; i++)
+        {
+            int n = WebViewBridgeProtocol.WriteDispatchCall(smallMsg, stackBuf);
+            stackBuf[n] = '\0';
+        }
+        for (int i = 0; i < 64; i++)
+        {
+            int bigLen = WebViewBridgeProtocol.GetDispatchCallLength(largeMsg);
+            char[] rented = System.Buffers.ArrayPool<char>.Shared.Rent(bigLen + 1);
+            int n = WebViewBridgeProtocol.WriteDispatchCall(largeMsg, rented);
+            rented[n] = '\0';
+            System.Buffers.ArrayPool<char>.Shared.Return(rented);
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
     public void Request_legacy_dictionary_constructor_keeps_backward_compatibility_and_no_comma_split()
     {
         var dict = new Dictionary<string, string>

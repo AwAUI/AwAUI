@@ -946,8 +946,31 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
     public override void PostWebMessage(string message)
     {
         if (_disposed || _webView == IntPtr.Zero) return;
-        // 通过内置 __awaui_dispatch 投递，确保与全平台 window.awaui.addEventListener 语义一致
-        _ = EvaluateScriptAsync(WebViewBridgeProtocol.BuildDispatchCall(message), CancellationToken.None);
+        // 单向通知直接提交给 ICoreWebView2::ExecuteScript 且不注册完成回调（handler = null），
+        // 避免每条消息分配 TaskCompletionSource、COM 回调对象与托管脚本字符串，同时完全保持页面消息边界（#259）。
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, char*, IntPtr, int>)
+            WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_ExecuteScript);
+        int len = WebViewBridgeProtocol.GetDispatchCallLength(message);
+        if (len < 512)
+        {
+            Span<char> stack = stackalloc char[512];
+            int written = WebViewBridgeProtocol.WriteDispatchCall(message, stack);
+            stack[written] = '\0';
+            fixed (char* p = stack) _ = fn(_webView, p, IntPtr.Zero);
+            return;
+        }
+
+        char[] rented = System.Buffers.ArrayPool<char>.Shared.Rent(len + 1);
+        try
+        {
+            int written = WebViewBridgeProtocol.WriteDispatchCall(message, rented);
+            rented[written] = '\0';
+            fixed (char* p = rented) _ = fn(_webView, p, IntPtr.Zero);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<char>.Shared.Return(rented);
+        }
     }
 
     public override Task<Bitmap?> CaptureSnapshotAsync(CancellationToken ct)
