@@ -20,6 +20,12 @@ public sealed class HeadlessWebViewBackend : WebViewBackend
 
     public override string Name => "HeadlessWebView";
 
+    // 仅报告模拟后端的状态。查询不会消费下一次创建要使用的模拟错误。
+    protected override WebViewAvailability CheckAvailabilityCore(WindowImpl? hostWindow) =>
+        SimulatedFailure == WebViewFailureReason.None
+            ? WebViewAvailability.Available
+            : WebViewAvailability.Unavailable(SimulatedFailure);
+
     public override WebViewCapabilities Capabilities =>
         WebViewCapabilities.CustomSchemes
         | WebViewCapabilities.PreloadScripts

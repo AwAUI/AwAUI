@@ -105,6 +105,30 @@ byte[]? data = await Platform.Clipboard.GetDataAsync("application/x-myapp-node")
 
 `SupportedFormats` 声明支持的格式。HTML、图片、文件与自定义格式在不支持的平台上返回 `null` / `false`。
 
+## 创建前检查 WebView
+
+使用可选包 `AwAUI.WebView` 时，可以在组件挂载后、显示网页入口前，在 UI 线程检查目标窗口。检查顺序与控件一致，依次使用显式指定的后端、窗口提供的后端、进程默认后端。找到后端后会检查窗口的 `NativeViewHostManager` 与后端的运行条件。
+
+```csharp
+using AwAUI.WebView;
+
+var result = WebViewRegistry.CheckAvailability(Platform.Owner);
+if (result.IsKnown && !result.IsAvailable)
+{
+    // 例如 BackendNotRegistered、NativeHostUnsupported 或 RuntimeNotFound
+    Console.WriteLine(result.FailureReason);
+    return; // 在这里向用户提供其他操作方式
+}
+// 检查通过或暂时无法确认时，可以尝试创建 WebView，并处理 InitializationFailed。
+```
+
+省略窗口时只检查默认后端及其运行条件。也可以调用 `backend.CheckAvailability(window)` 检查尚未注册的后端。检查不会创建 WebView、导航或下载运行时。部分平台会加载系统库，结果只代表检查时的环境。后端声明的 `Capabilities` 描述预载脚本等具体功能，页面能否成功加载仍要看导航结果。
+
+- Windows 定位 WebView2 Runtime，传入窗口时还会检查当前线程是否为 STA。macOS 检查 WebKit，iOS 检查 WKWebView。
+- Android 8.0 及以上查询当前 WebView 提供程序。Android 7.x 仅能排除缺少系统特性的设备。
+- Linux 根据窗口选择 WebKitGTK 或 WPE。同一进程只能绑定一种 WebKit 端口，请传入实际目标窗口。没有窗口或还需应用异步准备 WPE 时，结果为未知。
+- 浏览器的 JS 模块尚未加载、ArkWeb 仍需等待宿主回调或自定义后端未实现检查时，`IsKnown` 为 `false`。无头后端只报告模拟状态。
+
 ## 打开链接与文件 `Platform.Launcher`
 
 ```csharp

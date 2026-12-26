@@ -63,6 +63,33 @@ public enum WebViewFailureReason
     ThreadingModelUnsupported,
 }
 
+/// <summary>
+/// 创建 WebView 前的检查结果。<see cref="Unknown"/> 表示尚不能确认，调用方仍可尝试创建。
+/// 即使检查通过，初始化与页面加载仍可能失败。
+/// </summary>
+public readonly record struct WebViewAvailability
+{
+    WebViewAvailability(bool available, WebViewFailureReason reason)
+    {
+        IsAvailable = available;
+        FailureReason = reason;
+    }
+
+    /// <summary>已确认可用或已有明确的失败原因。</summary>
+    public bool IsKnown => IsAvailable || FailureReason != WebViewFailureReason.None;
+
+    /// <summary>当前可以检查的前置条件均已满足。</summary>
+    public bool IsAvailable { get; }
+
+    /// <summary>确定不可用时的原因。可用或未知时为 <see cref="WebViewFailureReason.None"/>。</summary>
+    public WebViewFailureReason FailureReason { get; }
+
+    public static WebViewAvailability Unknown => default;
+    public static WebViewAvailability Available => new(true, WebViewFailureReason.None);
+    public static WebViewAvailability Unavailable(WebViewFailureReason reason) =>
+        reason == WebViewFailureReason.None ? throw new ArgumentOutOfRangeException(nameof(reason)) : new(false, reason);
+}
+
 /// <summary>元素从视觉树卸载时的处理策略。</summary>
 public enum WebViewDetachPolicy
 {

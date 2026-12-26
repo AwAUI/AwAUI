@@ -51,6 +51,16 @@ public sealed class BrowserWebViewBackend : WebViewBackend
 
     public override string Name => "Browser iframe";
 
+    protected override WebViewAvailability CheckAvailabilityCore(WindowImpl? hostWindow)
+    {
+        if (!OperatingSystem.IsBrowser())
+            return WebViewAvailability.Unavailable(WebViewFailureReason.LibraryLoadFailed);
+        if (hostWindow is not null and not BrowserWindow)
+            return WebViewAvailability.Unavailable(WebViewFailureReason.NativeHostUnsupported);
+        // 查询不触发 JS 模块导入，也不创建 iframe。
+        return BrowserWebViewModule.IsLoaded ? WebViewAvailability.Available : WebViewAvailability.Unknown;
+    }
+
     /// <summary>只声明 <see cref="WebViewCapabilities.TransparentBackground"/>，其余能力在浏览器中无法保证，见 <see cref="BrowserWebViewCapabilityInfo.Declared"/>。</summary>
     public override WebViewCapabilities Capabilities => BrowserWebViewCapabilityInfo.Declared;
 
@@ -103,6 +113,8 @@ public sealed class BrowserWebViewBackend : WebViewBackend
 internal static class BrowserWebViewModule
 {
     static Task? s_load;
+
+    public static bool IsLoaded => s_load?.IsCompletedSuccessfully == true;
 
     /// <summary>宿主页面的 Origin（模块加载后可用）。</summary>
     public static string HostOrigin { get; private set; } = string.Empty;

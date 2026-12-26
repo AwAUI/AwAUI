@@ -28,6 +28,18 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
 
     public override string Name => "Windows WebView2 (COM vtable)";
 
+    protected override WebViewAvailability CheckAvailabilityCore(WindowImpl? hostWindow)
+    {
+        if (!OperatingSystem.IsWindows())
+            return WebViewAvailability.Unavailable(WebViewFailureReason.LibraryLoadFailed);
+        if (hostWindow is not null) EnsureSta(Thread.CurrentThread.GetApartmentState());
+
+        // 仅定位运行时，检查时不创建 COM 环境或控制器。
+        return s_createEnvInternal != IntPtr.Zero || WebView2RuntimeLocator.TryLocate(out _, out _)
+            ? WebViewAvailability.Available
+            : WebViewAvailability.Unavailable(WebViewFailureReason.RuntimeNotFound);
+    }
+
     // 不声明 TransparentBackground（#199）：窗口化 WebView2 位于两层 STATIC 子窗口（实例宿主与裁剪容器）之内，
     // 它们会绘制不透明的系统底色，透明网页透出的是该底色而不是 AwAUI 内容。
     public override WebViewCapabilities Capabilities =>

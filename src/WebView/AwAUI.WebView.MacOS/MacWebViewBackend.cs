@@ -22,6 +22,11 @@ public sealed class MacWebViewBackend : WebViewBackend
 {
     public override string Name => "macOS WKWebView";
 
+    protected override WebViewAvailability CheckAvailabilityCore(WindowImpl? hostWindow) =>
+        OperatingSystem.IsMacOS() && EnsureWebKitLoaded()
+            ? WebViewAvailability.Available
+            : WebViewAvailability.Unavailable(WebViewFailureReason.LibraryLoadFailed);
+
     public override WebViewCapabilities Capabilities =>
         WebViewCapabilities.CustomSchemes
         | WebViewCapabilities.PreloadScripts

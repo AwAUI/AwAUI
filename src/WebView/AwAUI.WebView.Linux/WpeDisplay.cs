@@ -16,7 +16,7 @@ internal static unsafe partial class WpeDisplay
 {
     static readonly Dictionary<IntPtr, WpeView> s_views = new();
     static readonly object s_gate = new();
-    static int s_thread;
+    static volatile int s_thread;
     static uint s_parentSize;
     static nuint s_viewType;
     static nuint s_inputMethodType;
@@ -24,7 +24,7 @@ internal static unsafe partial class WpeDisplay
     // GType 注册不可撤销。初始化中断后保留原始失败，避免下一个标签页重复注册同名类型。
     static readonly Lazy<IntPtr> s_display = new(CreateDisplay);
 
-    internal static void Initialize(WaylandWindow window)
+    internal static void ValidateHost(WaylandWindow window)
     {
         if (!window.HostPlatform.Dispatcher.CheckAccess() || window.IsClosed)
             throw new WebViewInitializationException(WebViewFailureReason.NativeHostUnsupported,
@@ -33,12 +33,17 @@ internal static unsafe partial class WpeDisplay
             throw new WebViewInitializationException(WebViewFailureReason.NativeHostUnsupported,
                 "WPE embedding requires wl_subcompositor.");
 
+        // WebKit 的默认上下文、GType 与设备都具有进程生命周期，不能从第二条 UI 线程访问。
+        if (s_thread != 0 && s_thread != Environment.CurrentManagedThreadId)
+            throw new WebViewInitializationException(WebViewFailureReason.NativeHostUnsupported,
+                "WPE WebKit views must share the WebKit UI thread.");
+    }
+
+    internal static void Initialize(WaylandWindow window)
+    {
         lock (s_gate)
         {
-            // WebKit 的默认上下文、GType 与设备都具有进程生命周期，不能从第二条 UI 线程访问。
-            if (s_thread != 0 && s_thread != Environment.CurrentManagedThreadId)
-                throw new WebViewInitializationException(WebViewFailureReason.NativeHostUnsupported,
-                    "WPE WebKit views must share the WebKit UI thread.");
+            ValidateHost(window);
             s_thread = Environment.CurrentManagedThreadId;
             window.HostPlatform.EnableGlibDispatch();
             _ = s_display.Value;

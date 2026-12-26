@@ -29,6 +29,14 @@ public sealed class OhosWebViewBackend : WebViewBackend
 
     public override string Name => "HarmonyOS ArkWeb (NDK libohweb + ArkTS)";
 
+    protected override WebViewAvailability CheckAvailabilityCore(WindowImpl? hostWindow)
+    {
+        if (hostWindow is not null and not OhosWindow || _hostBridge is DefaultOhosWebViewHostBridge)
+            return WebViewAvailability.Unavailable(WebViewFailureReason.NativeHostUnsupported);
+        // 宿主桥是否能完成挂载要等 ArkTS 的 onControllerAttached 回调。
+        return WebViewAvailability.Unknown;
+    }
+
     public override WebViewCapabilities Capabilities =>
         WebViewCapabilities.CustomSchemes
         | WebViewCapabilities.PreloadScripts
