@@ -142,8 +142,30 @@ check('unfocused update', glue.a11yUpdate(1, JSON.stringify(unfocusedModel)) ===
 check('first focusable proxy receives tabindex=0 when nothing is focused',
     btn.getAttribute('tabindex') === '0' && txt.getAttribute('tabindex') === '-1');
 
-// 复用节点 id：元素对象不变
-check('node element reused across updates', find(container, 'btn') === btn);
+// 密码框代理：不设 contenteditable（避免掩码圆点经 input 回写覆盖真密码），但仍可 roving 聚焦并标 aria-roledescription=password
+const pwdModel = {
+    v: 1, sv: 3, r: 'root',
+    n: [
+        { i: 'root', r: 'application', b: [0, 0, 640, 440], c: ['pwd'] },
+        { i: 'pwd', r: 'textbox', nm: '密码', v: '••••••', st: ['password'], a: [1, 3], b: [10, 20, 120, 24] },
+    ],
+};
+check('password model update', glue.a11yUpdate(1, JSON.stringify(pwdModel)) === true);
+const pwdEl = find(container, 'pwd');
+actions.length = 0;
+pwdEl.textContent = '••••••a';
+pwdEl.fire('input');
+check('password proxy is not contenteditable, has roledescription, keeps roving tabindex, and ignores input',
+    pwdEl.getAttribute('contenteditable') === null &&
+    pwdEl.getAttribute('aria-roledescription') === 'password' &&
+    pwdEl.getAttribute('tabindex') === '0' &&
+    actions.length === 0,
+    `ce=${pwdEl.getAttribute('contenteditable')} rd=${pwdEl.getAttribute('aria-roledescription')} ti=${pwdEl.getAttribute('tabindex')} actions=${actions.length}`);
+
+// 恢复常规模型验证元素复用
+check('restore standard model', glue.a11yUpdate(1, JSON.stringify(model('已更新'))) === true);
+const btn2 = find(container, 'btn');
+check('node element reused across updates', glue.a11yUpdate(1, JSON.stringify(model('已更新'))) === true && find(container, 'btn') === btn2);
 
 // 移除节点
 const smaller = { v: 1, sv: 2, r: 'root', n: [{ i: 'root', r: 'application', b: [0, 0, 640, 440], c: [] }] };

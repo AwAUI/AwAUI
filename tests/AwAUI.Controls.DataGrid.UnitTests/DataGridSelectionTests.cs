@@ -237,4 +237,44 @@ public class DataGridSelectionTests
 
         Assert.True(grid.SelectedIndex >= 4, "selected " + grid.SelectedIndex);
     }
+
+    [Fact]
+    public void Controlled_SelectedItem_survives_parent_rebuild_AdoptProps()
+    {
+        var rows = new[] { new Row { Name = "A" }, new Row { Name = "B" }, new Row { Name = "C" } };
+        var columns = new List<DataGridColumn>
+        {
+            new DataGridTextColumn { Header = "Name", Binding = nameof(Row.Name) },
+        };
+        var selected = new State<Row>(rows[1]);
+        var tick = new State<int>(0);
+        DataGrid? liveGrid = null;
+
+        var host = new UIHarness(() =>
+        {
+            _ = tick.Value;
+            var grid = new DataGrid
+            {
+                Style = "height:300px;width:300px;",
+                ItemsSource = rows,
+                Columns = columns,
+                IsSelectionControlled = true,
+                SelectedItem = selected.Value,
+            };
+            liveGrid ??= grid;
+            return grid;
+        });
+
+        Assert.NotNull(liveGrid);
+        Assert.Equal(1, liveGrid!.SelectedIndex);
+        Assert.Same(rows[1], liveGrid.SelectedItem);
+
+        // Trigger parent rebuild -> DataGrid.AdoptProps runs with SelectedItem = rows[2] (SelectedIndex left at default -1)
+        selected.Value = rows[2];
+        tick.Value = 1;
+        host.Frame();
+
+        Assert.Equal(2, liveGrid.SelectedIndex);
+        Assert.Same(rows[2], liveGrid.SelectedItem);
+    }
 }

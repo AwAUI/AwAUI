@@ -594,20 +594,27 @@ internal sealed unsafe class LinuxWebViewInstance : WebViewInstance
         // 单向通知直接提交脚本且不传异步完成回调（callback = NULL），省去 TaskCompletionSource、EvalCall、
         // 字典追踪与整串脚本托管分配，同时保持完整字符串语义与跨版本稳定性（#259）。
         IntPtr cancellable = EnsureCancellable();
-        int charLen = WebViewBridgeProtocol.GetDispatchCallLength(message);
+        Span<char> stackChars = stackalloc char[512];
+        Span<byte> stackUtf8 = stackalloc byte[1024];
         char[]? rentedChars = null;
         byte[]? rentedBytes = null;
         try
         {
-            Span<char> chars = charLen <= 512
-                ? stackalloc char[512]
-                : (rentedChars = System.Buffers.ArrayPool<char>.Shared.Rent(charLen));
-            int writtenChars = WebViewBridgeProtocol.WriteDispatchCall(message, chars);
-            ReadOnlySpan<char> scriptSpan = chars.Slice(0, writtenChars);
+            ReadOnlySpan<char> scriptSpan = stackChars;
+            if (WebViewBridgeProtocol.TryWriteDispatchCall(message, stackChars, out int requiredChars))
+            {
+                scriptSpan = stackChars.Slice(0, requiredChars);
+            }
+            else
+            {
+                rentedChars = System.Buffers.ArrayPool<char>.Shared.Rent(requiredChars);
+                int writtenChars = WebViewBridgeProtocol.WriteDispatchCall(message, requiredChars, rentedChars);
+                scriptSpan = rentedChars.AsSpan(0, writtenChars);
+            }
 
-            int maxBytes = Encoding.UTF8.GetMaxByteCount(writtenChars);
-            Span<byte> utf8 = maxBytes < 1024
-                ? stackalloc byte[1024]
+            int maxBytes = Encoding.UTF8.GetMaxByteCount(scriptSpan.Length);
+            Span<byte> utf8 = maxBytes < stackUtf8.Length
+                ? stackUtf8
                 : (rentedBytes = System.Buffers.ArrayPool<byte>.Shared.Rent(maxBytes + 1));
             int writtenBytes = Encoding.UTF8.GetBytes(scriptSpan, utf8);
             utf8[writtenBytes] = 0;

@@ -285,6 +285,34 @@ public sealed class LinuxWebKitCustomSchemeTests
         Assert.Equal(1, slowStream.DisposeCount);
     }
 
+    [Fact]
+    public void Managed_input_stream_handles_pre_cancelled_token_and_swallows_dispose_exceptions()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var throwingStream = new ThrowingDisposeStream([1, 2, 3, 4, 5]);
+        using var state = new WebKitManagedInputStreamState(new WebResourceResponse(throwingStream), cts.Token);
+        Assert.Equal(5, state.WebKitStreamLength);
+        Assert.Equal(1, throwingStream.DisposeCount);
+        Assert.Equal((nint)(-1), state.Read(new byte[8], nativeCancelled: false, out _));
+        state.Close();
+        Assert.Equal(1, throwingStream.DisposeCount);
+    }
+
+    sealed class ThrowingDisposeStream : MemoryStream
+    {
+        int _disposeCount;
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
+        public ThrowingDisposeStream(byte[] buffer) : base(buffer) { }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) Interlocked.Increment(ref _disposeCount);
+            base.Dispose(disposing);
+            throw new IOException("dispose boom");
+        }
+    }
+
     sealed class BlockingReadStream : Stream
     {
         readonly ManualResetEventSlim _entered;

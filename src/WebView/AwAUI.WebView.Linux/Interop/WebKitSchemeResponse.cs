@@ -110,6 +110,7 @@ internal sealed class WebKitManagedInputStreamState : IDisposable
     readonly WebResourceResponse _response;
     readonly Stream _stream;
     readonly long? _contentLength;
+    readonly long _initialStreamLength;
     readonly CancellationToken _ct;
     readonly CancellationTokenRegistration _cancelRegistration;
     long _position;
@@ -126,6 +127,7 @@ internal sealed class WebKitManagedInputStreamState : IDisposable
         _stream = response.Content;
         _contentLength = response.ContentLength;
         _remaining = _contentLength ?? 0;
+        _initialStreamLength = ComputeInitialStreamLength(_stream, _contentLength);
         _ct = ct;
         if (ct.CanBeCanceled)
         {
@@ -133,20 +135,19 @@ internal sealed class WebKitManagedInputStreamState : IDisposable
         }
     }
 
-    /// <summary>传给 WebKit 的 <c>stream_length</c>（未知长度返回 -1）。</summary>
-    public long WebKitStreamLength
+    static long ComputeInitialStreamLength(Stream stream, long? contentLength)
     {
-        get
+        if (contentLength.HasValue) return contentLength.Value;
+        try
         {
-            if (_contentLength.HasValue) return _contentLength.Value;
-            try
-            {
-                if (_stream.CanSeek) return Math.Max(0, _stream.Length - _stream.Position);
-            }
-            catch { }
-            return -1;
+            if (stream.CanSeek) return Math.Max(0, stream.Length - stream.Position);
         }
+        catch { }
+        return -1;
     }
+
+    /// <summary>传给 WebKit 的 <c>stream_length</c>（未知长度返回 -1）。</summary>
+    public long WebKitStreamLength => _initialStreamLength;
 
     public nint Read(Span<byte> destination, bool nativeCancelled, out string? errorMessage)
     {
@@ -172,6 +173,11 @@ internal sealed class WebKitManagedInputStreamState : IDisposable
                 errorMessage = _faulted ? "Resource response stream is closed or faulted." : "Resource response stream was cancelled.";
                 return -1;
             }
+            if (_reading)
+            {
+                errorMessage = "Concurrent read on response stream is not supported.";
+                return -1;
+            }
             if (_contentLength.HasValue && _remaining == 0) return 0;
             want = _contentLength.HasValue
                 ? (int)Math.Min(destination.Length, _remaining)
@@ -187,20 +193,28 @@ internal sealed class WebKitManagedInputStreamState : IDisposable
             {
                 if (n <= 0)
                 {
+                    long pos;
                     lock (_gate)
                     {
                         _faulted = true;
+                        pos = _position;
                     }
-                    errorMessage = $"Response stream ended prematurely after {_position} of {_contentLength.Value} bytes.";
+                    errorMessage = $"Response stream ended prematurely after {pos} of {_contentLength.Value} bytes.";
                     return -1;
                 }
-                _remaining -= n;
-                _position += n;
+                lock (_gate)
+                {
+                    _remaining -= n;
+                    _position += n;
+                }
                 return n;
             }
             else
             {
-                if (n > 0) _position += n;
+                if (n > 0)
+                {
+                    lock (_gate) _position += n;
+                }
                 return n;
             }
         }
@@ -263,7 +277,7 @@ internal sealed class WebKitManagedInputStreamState : IDisposable
     void DisposeResponseOnce()
     {
         _cancelRegistration.Unregister();
-        _response.Dispose();
+        try { _response.Dispose(); } catch { }
     }
 
     public void Dispose() => Close();

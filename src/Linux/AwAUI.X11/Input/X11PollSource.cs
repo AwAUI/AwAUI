@@ -90,23 +90,31 @@ internal sealed class X11PollCoordinator
                     continue;
                 }
 
+                // Prepare 返回 true 说明已取得外部上下文所有权：第一时间登记，确保即使后续校验或扩容抛异常也能在 finally 释放。
+                int slot = preparedCount++;
+                _prepared[slot] = new PreparedSlice
+                {
+                    Source = source,
+                    Offset = 0,
+                    Count = 0,
+                };
+
                 if (srcCount < 0) srcCount = 0;
+                if (srcCount > 0 && (srcFds is null || srcCount > srcFds.Length))
+                    throw new ArgumentOutOfRangeException(nameof(sources), "IX11PollSource.Prepare returned a descriptor count exceeding its buffer length.");
+
                 int offset = totalFds;
                 EnsureFdCapacity(offset + srcCount);
                 for (int j = 0; j < srcCount; j++)
                 {
-                    var d = srcFds[j];
+                    var d = srcFds![j];
                     d.Revents = 0;
                     _fds[offset + j] = d;
                 }
                 totalFds = offset + srcCount;
 
-                _prepared[preparedCount++] = new PreparedSlice
-                {
-                    Source = source,
-                    Offset = offset,
-                    Count = srcCount,
-                };
+                _prepared[slot].Offset = offset;
+                _prepared[slot].Count = srcCount;
 
                 if (srcTimeout >= 0 && (effectiveTimeout < 0 || srcTimeout < effectiveTimeout))
                     effectiveTimeout = srcTimeout;

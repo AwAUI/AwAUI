@@ -886,22 +886,54 @@ public static class WebViewBridgeProtocol
     }
 
     /// <summary>
-    /// 将与 <see cref="BuildDispatchCall"/> 完全一致的 JS 调用片段直接写入 <paramref name="destination"/>，返回写入字符数。
+    /// 尝试单遍将与 <see cref="BuildDispatchCall"/> 完全一致的 JS 调用片段直接写入 <paramref name="destination"/>。
+    /// 若空间充足则写入并返回 <c>true</c>（<paramref name="written"/> 为写入字符数）；
+    /// 若空间不足则不写入并返回 <c>false</c>（<paramref name="written"/> 为所需精确字符数，调用方可直接据此租借缓冲并调用
+    /// <see cref="WriteDispatchCall(string, int, Span{char})"/>，无需再次扫描转义长度）。
     /// </summary>
-    public static int WriteDispatchCall(string message, Span<char> destination)
+    public static bool TryWriteDispatchCall(string message, Span<char> destination, out int written)
     {
         string value = message ?? string.Empty;
         long extra = CountEscapeExtra(value);
         long total = (long)DispatchCallPrefix.Length + value.Length + extra + DispatchCallSuffix.Length + 2;
         if (total > int.MaxValue) throw new OutOfMemoryException("Encoded JavaScript string literal is too large.");
         int required = (int)total;
-        if (destination.Length < required)
-            throw new ArgumentException($"Destination span too small: need {required} chars, got {destination.Length}.", nameof(destination));
+        written = required;
+        if (destination.Length < required) return false;
+        WriteDispatchCallCore(value, extra == 0, destination);
+        return true;
+    }
 
+    /// <summary>
+    /// 使用已知精确长度（来自 <see cref="GetDispatchCallLength"/> 或 <see cref="TryWriteDispatchCall"/>）写入 JS 调用片段，
+    /// 避免对大消息重复扫描转义字符。
+    /// </summary>
+    public static int WriteDispatchCall(string message, int expectedLength, Span<char> destination)
+    {
+        string value = message ?? string.Empty;
+        if (expectedLength < 0 || destination.Length < expectedLength)
+            throw new ArgumentException($"Destination span too small: need {expectedLength} chars, got {destination.Length}.", nameof(destination));
+        int unescapedTotal = DispatchCallPrefix.Length + value.Length + DispatchCallSuffix.Length + 2;
+        WriteDispatchCallCore(value, clean: expectedLength == unescapedTotal, destination);
+        return expectedLength;
+    }
+
+    /// <summary>
+    /// 将与 <see cref="BuildDispatchCall"/> 完全一致的 JS 调用片段直接写入 <paramref name="destination"/>，返回写入字符数。
+    /// </summary>
+    public static int WriteDispatchCall(string message, Span<char> destination)
+    {
+        if (!TryWriteDispatchCall(message, destination, out int required))
+            throw new ArgumentException($"Destination span too small: need {required} chars, got {destination.Length}.", nameof(destination));
+        return required;
+    }
+
+    static void WriteDispatchCallCore(string value, bool clean, Span<char> destination)
+    {
         DispatchCallPrefix.AsSpan().CopyTo(destination);
         int pos = DispatchCallPrefix.Length;
         destination[pos++] = '"';
-        if (extra == 0)
+        if (clean)
         {
             value.AsSpan().CopyTo(destination.Slice(pos));
             pos += value.Length;
@@ -912,7 +944,6 @@ public static class WebViewBridgeProtocol
         }
         destination[pos++] = '"';
         DispatchCallSuffix.AsSpan().CopyTo(destination.Slice(pos));
-        return required;
     }
 
     /// <summary>将任意字符串编码为安全双引号 JS 字符串字面量。</summary>

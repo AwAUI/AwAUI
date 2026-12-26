@@ -181,6 +181,42 @@ public sealed class X11PollCoordinatorTests
         Assert.False(bigSource.LastPolled);
     }
 
+    [Fact]
+    public void Invalid_descriptor_count_still_releases_acquired_source_context()
+    {
+        var coordinator = new X11PollCoordinator();
+        var broken = new OversizedCountSource();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            coordinator.RunWait(3, 4, 1, hostTimeoutMs: -1, hasImmediateHostWork: false,
+                sources: new IX11PollSource[] { broken },
+                pollFunc: (_, _, _) => 0,
+                out _, out _));
+
+        Assert.Equal(1, broken.CompleteCalls);
+        Assert.False(broken.LastPolled);
+    }
+
+    sealed class OversizedCountSource : IX11PollSource
+    {
+        public int CompleteCalls { get; private set; }
+        public bool LastPolled { get; private set; } = true;
+
+        public bool Prepare(out X11PollDescriptor[] fds, out int count, out int timeoutMs)
+        {
+            fds = new X11PollDescriptor[1];
+            count = 5; // intentionally exceeds buffer length
+            timeoutMs = -1;
+            return true;
+        }
+
+        public void Complete(ReadOnlySpan<X11PollDescriptor> polledFds, bool polled)
+        {
+            CompleteCalls++;
+            LastPolled = polled;
+        }
+    }
+
     sealed class FakePollSource : IX11PollSource
     {
         readonly X11PollDescriptor[] _fds;

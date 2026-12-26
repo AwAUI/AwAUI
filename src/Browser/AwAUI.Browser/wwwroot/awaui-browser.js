@@ -1128,10 +1128,13 @@ function updateA11yNode(w, el, node) {
     }
     setA11yAttr(el, 'role', role);
 
-    const editable = (role === 'textbox' || role === 'searchbox' || role === 'spinbutton')
+    const isPassword = state.has('password');
+    const editable = !isPassword
+        && (role === 'textbox' || role === 'searchbox' || role === 'spinbutton')
         && actions.indexOf(A11Y_ACTION_SET_VALUE) >= 0;
     setA11yAttr(el, 'contenteditable', editable ? 'true' : null);
     setA11yAttr(el, 'spellcheck', editable ? 'false' : null);
+    setA11yAttr(el, 'aria-roledescription', isPassword ? 'password' : null);
 
     setA11yAttr(el, 'aria-label', name);
     setA11yAttr(el, 'aria-description', description);
@@ -1202,7 +1205,7 @@ function updateA11yNode(w, el, node) {
         typeof node.ad === 'string' && node.ad.length > 0 ? a11yDomId(w.handle, node.ad) : null);
 
     // 供 applyA11yModel 计算 roving tabindex（唯一 tab stop 为 tabindex="0"，其余可聚焦代理为 "-1"）并同步到 IME 代理。
-    el.__awauiFocusable = (editable || actions.indexOf(A11Y_ACTION_FOCUS) >= 0)
+    el.__awauiFocusable = (editable || isPassword || actions.indexOf(A11Y_ACTION_FOCUS) >= 0)
         && !state.has('disabled') && !state.has('hidden');
     el.__awauiName = name;
     setA11yAttr(el, 'tabindex', el.__awauiFocusable ? '-1' : null);

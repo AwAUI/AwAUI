@@ -60,9 +60,15 @@ public sealed class WebResourceHandlerPhase2Tests
             Assert.Equal(expected.Length, len);
 
             char[] buf = new char[len + 1];
-            int written = WebViewBridgeProtocol.WriteDispatchCall(msg, buf);
-            Assert.Equal(len, written);
-            Assert.Equal(expected, new string(buf, 0, written));
+            Assert.False(WebViewBridgeProtocol.TryWriteDispatchCall(msg, buf.AsSpan(0, Math.Max(0, len - 1)), out int required));
+            Assert.Equal(len, required);
+            Assert.True(WebViewBridgeProtocol.TryWriteDispatchCall(msg, buf, out int tryWritten));
+            Assert.Equal(len, tryWritten);
+            Assert.Equal(expected, new string(buf, 0, tryWritten));
+
+            int fastWritten = WebViewBridgeProtocol.WriteDispatchCall(msg, required, buf);
+            Assert.Equal(len, fastWritten);
+            Assert.Equal(expected, new string(buf, 0, fastWritten));
         }
 
         // Warmup then measure managed heap allocations for both small (stack) and 4 KiB (ArrayPool) messages.
@@ -72,24 +78,24 @@ public sealed class WebResourceHandlerPhase2Tests
 
         for (int i = 0; i < 16; i++)
         {
-            _ = WebViewBridgeProtocol.WriteDispatchCall(smallMsg, stackBuf);
-            int bigLen = WebViewBridgeProtocol.GetDispatchCallLength(largeMsg);
+            Assert.True(WebViewBridgeProtocol.TryWriteDispatchCall(smallMsg, stackBuf.Slice(0, 511), out _));
+            Assert.False(WebViewBridgeProtocol.TryWriteDispatchCall(largeMsg, stackBuf.Slice(0, 511), out int bigLen));
             char[] rented = System.Buffers.ArrayPool<char>.Shared.Rent(bigLen + 1);
-            _ = WebViewBridgeProtocol.WriteDispatchCall(largeMsg, rented);
+            _ = WebViewBridgeProtocol.WriteDispatchCall(largeMsg, bigLen, rented);
             System.Buffers.ArrayPool<char>.Shared.Return(rented);
         }
 
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 256; i++)
         {
-            int n = WebViewBridgeProtocol.WriteDispatchCall(smallMsg, stackBuf);
+            Assert.True(WebViewBridgeProtocol.TryWriteDispatchCall(smallMsg, stackBuf.Slice(0, 511), out int n));
             stackBuf[n] = '\0';
         }
         for (int i = 0; i < 64; i++)
         {
-            int bigLen = WebViewBridgeProtocol.GetDispatchCallLength(largeMsg);
+            Assert.False(WebViewBridgeProtocol.TryWriteDispatchCall(largeMsg, stackBuf.Slice(0, 511), out int bigLen));
             char[] rented = System.Buffers.ArrayPool<char>.Shared.Rent(bigLen + 1);
-            int n = WebViewBridgeProtocol.WriteDispatchCall(largeMsg, rented);
+            int n = WebViewBridgeProtocol.WriteDispatchCall(largeMsg, bigLen, rented);
             rented[n] = '\0';
             System.Buffers.ArrayPool<char>.Shared.Return(rented);
         }

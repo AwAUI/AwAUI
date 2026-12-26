@@ -169,8 +169,9 @@ public sealed partial class DataGrid : Control
         Overscan = o.Overscan;
         RowKey = o.RowKey;
         IsSelectionControlled = o.IsSelectionControlled;
-        SelectedItem = o.SelectedItem;
-        SelectedIndex = o.SelectedIndex;
+        if (o._hasRequestedSelectionItem) SelectedItem = o._requestedSelectionItem;
+        else if (o._hasRequestedSelectionIndex) SelectedIndex = o._requestedSelectionIndex;
+        else if (IsSelectionControlled) SelectedIndex = -1;
         SelectedIndexChanged = o.SelectedIndexChanged;
         SelectionChanged = o.SelectionChanged;
     }
