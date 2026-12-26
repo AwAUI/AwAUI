@@ -75,19 +75,19 @@ public sealed class Window
     /// </summary>
     public PlatformHandle? TryGetPlatformHandle() => _closed ? null : _host?.Window.TryGetPlatformHandle();
 
-    /// <summary>窗口内容；<see cref="Show()"/> 显示完成之后不能再改（换根请另开窗口）。在宿主配置回调中替换内容会自动同步挂载。</summary>
+    /// <summary>窗口内容；可在显示前或显示/隐藏后动态替换或置空（关闭后不可修改）。</summary>
     public Node? Content
     {
         get => _content;
         set
         {
-            if (_shown) throw new InvalidOperationException("Content cannot be changed after the window is shown.");
+            if (_closed) throw new InvalidOperationException("Content cannot be changed after the window is closed.");
             if (ReferenceEquals(_content, value)) return;
             _content = value;
-            if (_host is { } host && host.Root.RootNode is not null)
+            if (_host is { } host && (_shown || host.Root.RootNode is not null || host.Root.PendingRoot is not null))
             {
                 if (value is not null) host.Mount(value);
-                else host.Root.Unmount();
+                else host.Unmount();
             }
         }
     }
@@ -814,6 +814,7 @@ public sealed class Window
 
         var host = provider.CreateHost(this);
         _host = host;
+        host.RootNodeChanged = node => _content = node;
         if (_nonClientHitTest is not null) host.NonClientHitTest = _nonClientHitTest;
         host.CloseRequested = RequestCloseFromPlatform;
         host.ModalInteractionAttempted = () => ModalStackCoordinator.ActivateTopmostModal(this);

@@ -294,8 +294,8 @@ public partial class ApplicationLifetimeTests
                 Assert.Same(replacement, capturedHost!.Root.RootNode);
                 Assert.Equal(0, oldMounts);
                 Assert.Equal(1, newMounts);
-                Assert.Throws<InvalidOperationException>(() => w.Content = new Blank());
                 w.Close();
+                Assert.Throws<InvalidOperationException>(() => w.Content = new Blank());
             };
 
             lifetime.Start();
@@ -331,6 +331,90 @@ public partial class ApplicationLifetimeTests
                 Assert.Same(second, w.Content);
                 Assert.Same(second, capturedHost!.Root.RootNode);
                 w.Close();
+            };
+
+            lifetime.Start();
+        }
+        finally
+        {
+            Application.ClearCurrent(app);
+        }
+    }
+
+    [Fact]
+    public void Post_show_window_content_reassignment_unmount_and_in_frame_remount_present_cleanly()
+    {
+        var lifetime = NewLifetime(out var platform);
+        var app = new Application { Lifetime = lifetime };
+        Application.SetCurrent(app);
+        try
+        {
+            var window = new Window(new WindowOptions
+            {
+                Title = "OverlayRepro",
+                Size = new AwAUI.Size(200, 120),
+                Decorations = WindowDecorations.None,
+            })
+            {
+                Content = new Div { Id = "first", Style = "background: #ef4444; width: 80px; height: 40px;" },
+            };
+            lifetime.MainWindow = window;
+            window.Opened += w =>
+            {
+                var host = w.Host!;
+                var hw = (HeadlessWindow)host.Window;
+                platform.RunFrame();
+                var red = hw.Framebuffer!.GetPixel(20, 20);
+                Assert.Equal(AwAUI.Color.Parse("#ef4444"), red);
+
+                // [A] Hide() 后替换 Window.Content 不再抛异常，重新显示后呈现新内容
+                w.Hide();
+                w.Content = new Div { Id = "second", Style = "background: #10b981; width: 80px; height: 40px;" };
+                w.Show();
+                platform.RunFrame();
+                Assert.Equal(AwAUI.Color.Parse("#10b981"), hw.Framebuffer!.GetPixel(20, 20));
+
+                // [B1] Window.Content = null 经由 host.Unmount() 清屏，不残留旧像素
+                w.Content = null;
+                platform.RunFrame();
+                Assert.Null(host.Root.RootNode);
+                Assert.Empty(host.Root.RootElement.Children);
+                Assert.NotEqual(AwAUI.Color.Parse("#10b981"), hw.Framebuffer!.GetPixel(20, 20));
+
+                // [B2] 直接调用 host.Root.Mount / host.Root.Unmount 也触发呈现，不残留旧像素
+                host.Root.Mount(new Div { Id = "purple", Style = "background: #8b5cf6; width: 80px; height: 40px;" });
+                platform.RunFrame();
+                Assert.Equal(AwAUI.Color.Parse("#8b5cf6"), hw.Framebuffer!.GetPixel(20, 20));
+                Assert.Same(host.Root.RootNode, w.Content);
+
+                host.Root.Unmount();
+                platform.RunFrame();
+                Assert.Null(w.Content);
+                Assert.NotEqual(AwAUI.Color.Parse("#8b5cf6"), hw.Framebuffer!.GetPixel(20, 20));
+
+                // [D1] host.Mount 与 Window.Content 保持同步
+                var blueNode = new Div { Id = "blue", Style = "background: #3b82f6; width: 80px; height: 40px;" };
+                host.Mount(blueNode);
+                platform.RunFrame();
+                Assert.Same(blueNode, w.Content);
+                Assert.Equal(AwAUI.Color.Parse("#3b82f6"), hw.Framebuffer!.GetPixel(20, 20));
+
+                // [D2] 在 LayoutCompleted 帧回调内调用 host.Mount 不抛重入异常，并在下一帧生效
+                bool fired = false;
+                host.Root.LayoutCompleted += _ =>
+                {
+                    if (fired) return;
+                    fired = true;
+                    host.Mount(new Div { Id = "amber", Style = "background: #f59e0b; width: 80px; height: 40px;" });
+                };
+                host.Root.RootElement.MarkDirty(ElementDirtyFlags.Layout);
+                host.RequestFrame();
+                platform.RunFrame(); // 触发 LayoutCompleted，延迟登记新根
+                platform.RunFrame(); // 下一帧完成挂载并呈现
+                Assert.Equal(AwAUI.Color.Parse("#f59e0b"), hw.Framebuffer!.GetPixel(20, 20));
+
+                w.Close();
+                Assert.Throws<InvalidOperationException>(() => w.Content = new Div());
             };
 
             lifetime.Start();
