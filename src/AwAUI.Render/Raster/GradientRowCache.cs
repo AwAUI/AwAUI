@@ -252,6 +252,25 @@ internal sealed class GradientRowCache
     readonly Dictionary<GradientRowKey, Entry> _map = new();
     Entry? _head, _tail;
     long _pixels, _bytes;
+    long _maxBytes = MaxBytes;
+
+    /// <summary>当前渐变行缓存预算。</summary>
+    public long MaxBytesBudget => _maxBytes;
+
+    /// <summary>调整预算并立即淘汰超出部分。低内存设备可在首帧前设置较小值。</summary>
+    public void SetMaxBytes(long maxBytes)
+    {
+        if (maxBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        _maxBytes = Math.Min(MaxBytes, maxBytes);
+        while (_bytes > _maxBytes && _tail is { } oldest)
+        {
+            Unlink(oldest);
+            _map.Remove(oldest.Key);
+            _pixels -= oldest.Packed.Length >> 2;
+            _bytes -= oldest.Packed.Length;
+            Evictions++;
+        }
+    }
 
     /// <summary>命中的行数（诊断与测试）。</summary>
     public long Hits { get; private set; }
@@ -293,7 +312,7 @@ internal sealed class GradientRowCache
     public bool CanStore(in GradientRowKey key, int count)
     {
         if (count < MinSpan || count > MaxPixels) return false;
-        if (_pixels + count <= MaxPixels && _bytes + count * 4L <= MaxBytes) return true;
+        if (_pixels + count <= MaxPixels && _bytes + count * 4L <= _maxBytes) return true;
         return _tail is { } tail && !tail.Key.SameStreamExceptRow(key);
     }
 
@@ -314,7 +333,7 @@ internal sealed class GradientRowCache
 
         // 预算已满时优先原地复用队尾同长度的 Entry 与 byte[] 缓冲，彻底消除动态渐变场景下每帧 MB 级的数组分配与 GC
         Entry? recycled = null;
-        while ((_pixels + count > MaxPixels || _bytes + packed.Length > MaxBytes) && _tail is { } oldest)
+        while ((_pixels + count > MaxPixels || _bytes + packed.Length > _maxBytes) && _tail is { } oldest)
         {
             if (oldest.Key.SameStreamExceptRow(key)) return;
             Unlink(oldest);
@@ -361,7 +380,7 @@ internal sealed class GradientRowCache
             MoveToFront(existing);
             return;
         }
-        while ((_pixels + count > MaxPixels || _bytes + packed.Length > MaxBytes) && _tail is { } oldest)
+        while ((_pixels + count > MaxPixels || _bytes + packed.Length > _maxBytes) && _tail is { } oldest)
         {
             if (oldest.Key.SameStreamExceptRow(key)) return;
             Unlink(oldest);

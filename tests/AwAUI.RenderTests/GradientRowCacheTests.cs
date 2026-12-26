@@ -91,6 +91,17 @@ public class GradientRowCacheTests
     }
 
     [Fact]
+    public void Low_memory_budget_is_applied_to_gradient_rows()
+    {
+        var context = new RasterContext();
+        context.GradientRows.SetMaxBytes(8 * 1024);
+        using var target = new Bitmap(new PixelSize(440, 220));
+        context.Render(Scene(), target, 2, new RenderOptions(Color.White));
+        Assert.Equal(8 * 1024, context.GradientRows.MaxBytesBudget);
+        Assert.InRange(context.GradientRows.CachedBytes, 0, 8 * 1024);
+    }
+
+    [Fact]
     public void Oversized_single_gradient_does_not_thrash_the_cache()
     {
         var context = new RasterContext();

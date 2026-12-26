@@ -36,7 +36,7 @@ internal sealed unsafe class FramebufferSurface : NativeSurface, IFramebufferSur
             Validate(variable, fixedInfo, path);
             int shadowBytes = checked((int)variable.XRes * 4 * (int)variable.YRes);
 
-            nuint mappedLength = checked((nuint)((ulong)fixedInfo.LineLength * variable.YResVirtual));
+            nuint mappedLength = ComputeMappedLength(fixedInfo, variable);
             if (fixedInfo.SmemLen != 0 && mappedLength > fixedInfo.SmemLen)
                 throw new InvalidOperationException("The framebuffer mapping exceeds the device memory length.");
             _mappedLength = mappedLength;
@@ -112,6 +112,17 @@ internal sealed unsafe class FramebufferSurface : NativeSurface, IFramebufferSur
         ulong minimumStride = ((ulong)variable.XOffset + variable.XRes) * ((variable.BitsPerPixel + 7) / 8);
         if (fixedInfo.LineLength < minimumStride)
             throw new InvalidOperationException($"Framebuffer '{path}' returned a stride smaller than one row.");
+    }
+
+    /// <summary>
+    /// 计算当前可见页所需的映射长度。此后端不调用 FBIOPAN_DISPLAY，因而不需要把未使用的
+    /// 虚拟页映射进进程。保留 YOffset 以兼容驱动把可见页放在虚拟缓冲中部的情况。
+    /// </summary>
+    internal static nuint ComputeMappedLength(FramebufferNative.FbFixScreenInfo fixedInfo,
+        FramebufferNative.FbVarScreenInfo variable)
+    {
+        ulong mappedRows = checked((ulong)variable.YOffset + variable.YRes);
+        return checked((nuint)((ulong)fixedInfo.LineLength * mappedRows));
     }
 
     static void ValidateField(FramebufferNative.FbBitField field, uint bits, string name, bool allowEmpty = false)

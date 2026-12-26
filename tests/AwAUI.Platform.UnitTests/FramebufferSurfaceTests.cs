@@ -45,6 +45,16 @@ public class FramebufferSurfaceTests
     }
 
     [Fact]
+    public void Maps_only_the_visible_rows_when_the_backend_does_not_pan()
+    {
+        var info = FixedInfo with { LineLength = 4096 };
+        var variable = Bgra with { YResVirtual = 4, YOffset = 0 };
+        Assert.Equal((nuint)(4096 * 2), FramebufferSurface.ComputeMappedLength(info, variable));
+        Assert.Equal((nuint)(4096 * 4), FramebufferSurface.ComputeMappedLength(info,
+            variable with { YOffset = 2 }));
+    }
+
+    [Fact]
     public unsafe void Hide_blanks_only_the_visible_rectangle_and_show_restores_the_latest_shadow()
     {
         FramebufferSurface.Validate(Bgra, FixedInfo, "test");

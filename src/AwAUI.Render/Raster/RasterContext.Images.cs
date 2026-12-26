@@ -47,6 +47,8 @@ internal sealed partial class RasterContext
             _images.SetBudgetBytes(img);
         if (options.MaxGlyphCacheBytes is long glyph && glyph > 0)
             _glyphCache.SetMaxBytes(glyph);
+        if (options.MaxGradientRowCacheBytes is long gradient && gradient > 0)
+            _gradientRows.SetMaxBytes(gradient);
     }
 
     void DrawImage(in DrawImageCmd c, Bitmap image, bool aa)

@@ -27,6 +27,12 @@ public sealed class RenderCacheOptions
     /// <summary>字形掩码 LRU 缓存字节上限（默认 8 MiB）。</summary>
     public long? MaxGlyphCacheBytes { get; set; }
 
+    /// <summary>软件光栅化渐变行缓存字节上限（默认 16 MiB）。</summary>
+    public long? MaxGradientRowCacheBytes { get; set; }
+
+    /// <summary>软件光栅化线程数。null 或 0 使用后端自动值，1 适合内存受限的嵌入式设备。</summary>
+    public int? RasterThreads { get; set; }
+
     /// <summary>
     /// 字形掩码是否用系统的原生光栅器生成（目前只有 Windows 10 1703 及以上的 DirectWrite；其他系统忽略）。null 保持后端默认值（开启）。
     /// 设为 false 时所有平台都用同一套轮廓光栅化，字重与高度跨平台一致，适合截图比对。应在第一帧之前设置。
@@ -45,6 +51,8 @@ public sealed class RenderCacheOptions
         MaxGpuLayerCacheBytes = MaxGpuLayerCacheBytes,
         MaxRasterImageCacheBytes = MaxRasterImageCacheBytes,
         MaxGlyphCacheBytes = MaxGlyphCacheBytes,
+        MaxGradientRowCacheBytes = MaxGradientRowCacheBytes,
+        RasterThreads = RasterThreads,
         UseNativeGlyphRasterization = UseNativeGlyphRasterization,
     };
 }
