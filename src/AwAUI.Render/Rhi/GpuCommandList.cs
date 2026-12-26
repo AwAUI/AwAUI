@@ -21,6 +21,15 @@ public abstract class GpuCommandList : IDisposable
     /// </summary>
     public abstract void UploadTexture(GpuTexture texture, PixelRect region, ReadOnlySpan<byte> data, int rowBytes);
 
+    /// <summary>
+    /// 用后端最快的方式更新纹理的一个区域；数据在返回前复制完毕。与 <see cref="UploadTexture"/> 不同，本方法可以在任何
+    /// 已录制绘制（包括尚未提交的同一命令列表里的绘制）执行前生效，不保证这些绘制看到旧内容。调用方只能写这些 texels：
+    /// 先前画面不会读取的新区域、字节完全相同的区域，或 <see cref="GpuDevice.IsTextureInUse"/> 确认不再被在途提交读取的区域。
+    /// 默认实现退化为保序的 <see cref="UploadTexture"/>。
+    /// </summary>
+    public virtual void UploadTextureImmediate(GpuTexture texture, PixelRect region, ReadOnlySpan<byte> data, int rowBytes) =>
+        UploadTexture(texture, region, data, rowBytes);
+
     /// <summary>纹理之间的像素拷贝。两者格式必须相同；不能在渲染通道打开时调用。</summary>
     public abstract void CopyTexture(GpuTexture source, PixelRect sourceRect, GpuTexture destination, int destinationX, int destinationY);
 

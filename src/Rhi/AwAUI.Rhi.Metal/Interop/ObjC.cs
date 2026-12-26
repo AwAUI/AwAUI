@@ -25,6 +25,18 @@ internal struct MTLOrigin
 }
 
 [StructLayout(LayoutKind.Sequential)]
+internal struct MTLRegion
+{
+    public MTLOrigin Origin;
+    public MTLSize Size;
+    public MTLRegion(int x, int y, int width, int height)
+    {
+        Origin = new MTLOrigin(x, y);
+        Size = new MTLSize(width, height);
+    }
+}
+
+[StructLayout(LayoutKind.Sequential)]
 internal struct MTLClearColor { public double Red, Green, Blue, Alpha; }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -95,6 +107,10 @@ internal static unsafe class ObjC
     [DllImport(Lib, EntryPoint = "objc_msgSend")]
     public static extern void SendCopyTextureToBuffer(IntPtr self, IntPtr sel, IntPtr source, ulong slice, ulong level, MTLOrigin origin,
         MTLSize size, IntPtr buffer, ulong offset, ulong bytesPerRow, ulong bytesPerImage);
+
+    // replaceRegion:mipmapLevel:withBytes:bytesPerRow:
+    [DllImport(Lib, EntryPoint = "objc_msgSend")]
+    public static extern void SendReplaceRegion(IntPtr self, IntPtr sel, MTLRegion region, ulong level, void* bytes, ulong bytesPerRow);
 
     const int MaxReferenceCacheEntries = 2048;
     static readonly Dictionary<string, IntPtr> Selectors = new(StringComparer.Ordinal);

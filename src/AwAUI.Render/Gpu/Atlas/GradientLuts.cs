@@ -21,13 +21,19 @@ internal sealed class GradientLuts : IDisposable
     public const int MaxPages = 64;
 
     readonly GpuDevice? _device;
+    readonly int _maxPages;
     readonly List<LutPage> _pages = new();
     readonly Dictionary<StopsKey, LutRow> _rows = new();
     // 已分配的行按最近使用排成双向链表（头部最新），淘汰取尾部：O(1)
     LutRow? _head, _tail;
     long _frame;
 
-    public GradientLuts(GpuDevice? device) => _device = device;
+    public GradientLuts(GpuDevice? device, int maxPages = MaxPages)
+    {
+        if (maxPages < 1) throw new ArgumentOutOfRangeException(nameof(maxPages));
+        _device = device;
+        _maxPages = maxPages;
+    }
 
     public int PageCount => _pages.Count;
     public int CachedCount => _rows.Count;
@@ -63,19 +69,33 @@ internal sealed class GradientLuts : IDisposable
     LutRow? AllocateRow(StopsKey key)
     {
         if (_pages.Count > 0 && _pages[_pages.Count - 1].Free > 0) return _pages[_pages.Count - 1].Take(key);
-        // LRU：链表尾部是最久未用的行，本帧没用到才能复用
+        // LRU：链表尾部是最久未用的行，本帧没用到才能复用。共享纹理的直接 CPU 写不经过命令队列，
+        // 设备仍报告纹理在途时，页数未满先开新页，满了才在这类罕见压力下排空 GPU。
         if (_tail is { } oldest && oldest.LastUsed < _frame)
         {
-            _rows.Remove(oldest.Key);
-            Unlink(oldest);
-            var reused = new LutRow(oldest.Page, oldest.Index, key);
-            oldest.Page.Owner[oldest.Index] = reused;
-            return reused;
+            if (CanOverwriteRowInPlace(oldest)) return ReuseOldestRow(oldest, key);
+            if (_pages.Count >= _maxPages)
+            {
+                _device?.WaitIdle();
+                return ReuseOldestRow(oldest, key);
+            }
         }
-        if (_pages.Count >= MaxPages) return null;
+        if (_pages.Count >= _maxPages) return null;
         var page = new LutPage(_device);
         _pages.Add(page);
         return page.Take(key);
+    }
+
+    bool CanOverwriteRowInPlace(LutRow row) =>
+        _device is null || !row.Page.HasTexture || !_device.IsTextureInUse(row.Page.Texture!);
+
+    LutRow ReuseOldestRow(LutRow oldest, StopsKey key)
+    {
+        _rows.Remove(oldest.Key);
+        Unlink(oldest);
+        var reused = new LutRow(oldest.Page, oldest.Index, key);
+        oldest.Page.Owner[oldest.Index] = reused;
+        return reused;
     }
 
     void MoveToFront(LutRow r)
@@ -155,6 +175,8 @@ internal sealed class GradientLuts : IDisposable
         public readonly LutRow?[] Owner = new LutRow?[RowsPerPage];
         public int Free = RowsPerPage;
 
+        internal bool HasTexture => _texture is not null;
+
         public GpuTexture? Texture => _device is null ? null
             : _texture ??= _device.CreateTexture(new GpuTextureDesc(LutSize, RowsPerPage, GpuTextureFormat.Rgba8Unorm, GpuTextureUsage.Sampled, "AwAUI gradient LUT"));
 
@@ -177,7 +199,7 @@ internal sealed class GradientLuts : IDisposable
         {
             if (_dirtyMax < _dirtyMin || Texture is null) return;
             var rect = new PixelRect(0, _dirtyMin, LutSize, _dirtyMax - _dirtyMin + 1);
-            commands.UploadTexture(Texture, rect, new ReadOnlySpan<byte>(Shadow, _dirtyMin * LutSize * 4, rect.Height * LutSize * 4), LutSize * 4);
+            commands.UploadTextureImmediate(Texture, rect, new ReadOnlySpan<byte>(Shadow, _dirtyMin * LutSize * 4, rect.Height * LutSize * 4), LutSize * 4);
             uploadedBytes += rect.Height * LutSize * 4;
             _dirtyMin = int.MaxValue;
             _dirtyMax = -1;

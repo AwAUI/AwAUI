@@ -151,6 +151,7 @@ internal sealed class MaskAtlas : IDisposable
         {
             page = oldest;
             page.Invalidate();
+            if (!page.CanOverwriteTextureInPlace()) page.RetireTextureForOverwrite();
             Evictions++;
         }
         else
@@ -227,7 +228,7 @@ internal sealed class MaskAtlas : IDisposable
         for (int i = 0; i < _transientPool.Count; i++)
         {
             var candidate = _transientPool[i];
-            if (candidate.Width == w && candidate.Height == h)
+            if (candidate.Width == w && candidate.Height == h && candidate.CanOverwriteTextureInPlace())
             {
                 _transientPool.RemoveAt(i);
                 _transientPoolBytes -= bytes;
@@ -508,6 +509,17 @@ internal sealed class AtlasPage : IDisposable
         Format == GpuTextureFormat.Rgba8Unorm ? "AwAUI LCD mask atlas" : "AwAUI mask atlas"))
                                              ?? throw new InvalidOperationException("The atlas has no device.");
 
+    /// <summary>共享纹理的 CPU 写不经过命令队列；设备确认没有仍在读取它的在途提交时才允许原地覆盖。</summary>
+    internal bool CanOverwriteTextureInPlace() =>
+        _texture is null || _device is null || !_device.IsTextureInUse(_texture);
+
+    /// <summary>页内容要整体重置但旧纹理仍可能被在途帧采样时，改为懒创建一张新纹理；旧纹理由原命令缓冲保活到完成。</summary>
+    internal void RetireTextureForOverwrite()
+    {
+        _texture?.Dispose();
+        _texture = null;
+    }
+
     public void MarkDirty(PixelRect r)
     {
         if (r.IsEmpty) return;
@@ -569,7 +581,7 @@ internal sealed class AtlasPage : IDisposable
             var d = _dirtyRects.Count == 1 ? _dirtyRects[0] : _dirty;
             _dirty = default;
             _dirtyRects.Clear();
-            commands.UploadTexture(tex, d, new ReadOnlySpan<byte>(Shadow, d.Y * rowBytes + d.X * bpp, (d.Height - 1) * rowBytes + d.Width * bpp), rowBytes);
+            commands.UploadTextureImmediate(tex, d, new ReadOnlySpan<byte>(Shadow, d.Y * rowBytes + d.X * bpp, (d.Height - 1) * rowBytes + d.Width * bpp), rowBytes);
             uploadedBytes += (long)d.Width * d.Height * bpp;
             return;
         }
@@ -577,7 +589,7 @@ internal sealed class AtlasPage : IDisposable
         {
             var d = _dirtyRects[i];
             if (d.IsEmpty) continue;
-            commands.UploadTexture(tex, d, new ReadOnlySpan<byte>(Shadow, d.Y * rowBytes + d.X * bpp, (d.Height - 1) * rowBytes + d.Width * bpp), rowBytes);
+            commands.UploadTextureImmediate(tex, d, new ReadOnlySpan<byte>(Shadow, d.Y * rowBytes + d.X * bpp, (d.Height - 1) * rowBytes + d.Width * bpp), rowBytes);
             uploadedBytes += (long)d.Width * d.Height * bpp;
         }
         _dirty = default;

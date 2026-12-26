@@ -13,7 +13,7 @@ namespace AwAUI.Render.Gpu.Atlas;
 /// <para>
 /// 界限：缓存按字节预算 LRU（本帧用到的纹理不淘汰）；单张纹理不超过设备的 <see cref="GpuCapabilities.MaxTextureSize"/> 与
 /// <see cref="MaxTextureBytes"/>，否则改用更高的级别（缩小，上报降级）；每帧新上传的字节不超过 <see cref="MaxUploadBytesPerFrame"/>，
-/// 超出的图片跳过并上报。纹理在录制时创建、像素在编码开始时上传（与图集相同，按命令顺序生效）。
+/// 超出的图片跳过并上报。纹理在录制时创建、像素在编码开始时上传；键含位图版本，所以这里的写入总是进入没有先前读者的新纹理。
 /// </para>
 /// </summary>
 internal sealed class ImageTextures : IDisposable
@@ -123,7 +123,7 @@ internal sealed class ImageTextures : IDisposable
             var region = new PixelRect(0, 0, t.Width, t.Height);
             if (e.PendingPixels is { } pixels)
             {
-                commands.UploadTexture(t, region, pixels, t.Width * 4);
+                commands.UploadTextureImmediate(t, region, pixels, t.Width * 4);
                 uploadedBytes += pixels.Length;
             }
             else if (e.PendingBitmap is { IsDisposed: false } bmp)
@@ -131,7 +131,7 @@ internal sealed class ImageTextures : IDisposable
                 var r = e.PendingRegion;
                 byte* start = (byte*)bmp.Address + (long)r.Y * bmp.RowBytes + (long)r.X * 4;
                 long length = (long)bmp.RowBytes * (r.Height - 1) + (long)r.Width * 4;
-                commands.UploadTexture(t, region, new ReadOnlySpan<byte>(start, checked((int)length)), bmp.RowBytes);
+                commands.UploadTextureImmediate(t, region, new ReadOnlySpan<byte>(start, checked((int)length)), bmp.RowBytes);
                 uploadedBytes += (long)r.Width * r.Height * 4;
                 GC.KeepAlive(bmp);
             }

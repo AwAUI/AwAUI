@@ -23,6 +23,7 @@ public sealed class MetalDevice : GpuDevice
 
     public const string RuntimeShaderCompilationSwitchName = "AwAUI.Rhi.Metal.RuntimeShaderCompilation.Enabled";
     public const string GenericMetallibSwitchName = "AwAUI.Rhi.Metal.GenericMetallib.Enabled";
+    public const string SharedTextureUploadEnvironmentVariable = "AWAUI_METAL_SHARED_UPLOAD";
 
     /// <summary>
     /// 运行时 MSL 源码编译回退开关（默认 <c>true</c>）。
@@ -75,6 +76,7 @@ public sealed class MetalDevice : GpuDevice
     readonly IntPtr _perspectiveVertexFunction;
     readonly IntPtr _perspectiveFragmentFunction;
     readonly bool _hasUnifiedMemory;
+    readonly bool _useSharedTextureUploads;
     readonly IntPtr _binaryArchive;
     readonly IntPtr _binaryArchiveArray;
     readonly string? _binaryArchivePath;
@@ -85,6 +87,8 @@ public sealed class MetalDevice : GpuDevice
     readonly Dictionary<(GpuPipelineKind, GpuBlendState, GpuTextureFormat), IntPtr> _pipelines = new();
     readonly IntPtr[] _pipelineCache = new IntPtr[128];
     readonly Queue<MetalSubmission> _inFlight = new();
+    ulong _nextSubmissionSerial = 1;
+    ulong _completedSubmissionSerial;
     readonly List<UploadChunk> _freeChunks = new();
     readonly List<MetalCommandList> _freeCommandLists = new();
     const int MaxFreeCommandLists = 4;
@@ -105,6 +109,8 @@ public sealed class MetalDevice : GpuDevice
             && SendByte(device, Sel("supportsFamily:"), 1004UL) != 0;
         _hasUnifiedMemory = SendByte(device, Sel("respondsToSelector:"), (ulong)Sel("hasUnifiedMemory")) != 0
             && SendByte(device, Sel("hasUnifiedMemory")) != 0;
+        _useSharedTextureUploads = _hasUnifiedMemory
+            && ResolveSharedTextureUploadEnabled(Environment.GetEnvironmentVariable(SharedTextureUploadEnvironmentVariable));
 
         using (AutoreleasePool.Push())
         {
@@ -625,6 +631,33 @@ public sealed class MetalDevice : GpuDevice
             ownedIoSurface: desc.OwnsHandle ? (IntPtr)desc.Handle : IntPtr.Zero);
     }
 
+    internal static bool ResolveSharedTextureUploadEnabled(string? value)
+    {
+        if (value is null) return true;
+        string trimmed = value.Trim();
+        return !string.Equals(trimmed, "0", StringComparison.Ordinal)
+            && !string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal bool UseSharedTextureUploads => _useSharedTextureUploads;
+
+    internal ulong NextSubmissionSerial() => _nextSubmissionSerial++;
+
+    public override bool IsTextureInUse(GpuTexture texture) => texture is MetalTexture metalTexture && IsTextureInUse(metalTexture);
+
+    internal bool IsTextureInUse(MetalTexture texture)
+    {
+        if (texture.LastGpuUseSerial == 0 || texture.LastGpuUseSerial <= _completedSubmissionSerial) return false;
+        DrainCompletedFrames(waitForAll: false);
+        return texture.LastGpuUseSerial > _completedSubmissionSerial;
+    }
+
+    internal void WaitForTextureIdle(MetalTexture texture)
+    {
+        while (!_disposed && texture.LastGpuUseSerial > _completedSubmissionSerial && _inFlight.Count > 0)
+            Recycle(block: true);
+    }
+
     public override GpuTexture CreateTexture(in GpuTextureDesc desc)
     {
         ThrowIfDisposed();
@@ -632,6 +665,7 @@ public sealed class MetalDevice : GpuDevice
         if (desc.Width > max || desc.Height > max)
             throw new ArgumentOutOfRangeException(nameof(desc), $"Texture size {desc.Width}x{desc.Height} exceeds the device limit {max}.");
         IntPtr texture;
+        bool directCpuUpload = _useSharedTextureUploads && desc.Usage == GpuTextureUsage.Sampled;
         using (AutoreleasePool.Push())
         {
             var d = Send(Class("MTLTextureDescriptor"), Sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"),
@@ -639,7 +673,7 @@ public sealed class MetalDevice : GpuDevice
             ulong usage = Mtl.TextureUsageShaderRead;
             if ((desc.Usage & GpuTextureUsage.RenderTarget) != 0) usage |= Mtl.TextureUsageRenderTarget;
             SendVoid(d, Sel("setUsage:"), usage);
-            SendVoid(d, Sel("setStorageMode:"), Mtl.StorageModePrivate);
+            SendVoid(d, Sel("setStorageMode:"), directCpuUpload ? Mtl.StorageModeShared : Mtl.StorageModePrivate);
             // 只采样的纹理由 CPU 逐块上传（遮罩图集、图片、渐变表）。默认的 GPU 压缩布局下，同一命令缓冲里先拷贝再采样，
             // 偶尔会读到个别压缩块（至多 16×16 像素）的旧内容（M5 上实测约 400 帧一次），图形因此缺一小块；关闭后没有再出现。
             if ((desc.Usage & GpuTextureUsage.RenderTarget) == 0) SendVoid(d, Sel("setAllowGPUOptimizedContents:"), (byte)0);
@@ -647,7 +681,7 @@ public sealed class MetalDevice : GpuDevice
         }
         if (texture == IntPtr.Zero) throw new GpuException($"Could not create a {desc.Width}x{desc.Height} {desc.Format} texture.");
         SetLabel(texture, desc.Label);
-        return new MetalTexture(texture, desc.Width, desc.Height, desc.Format, desc.Usage, owned: true);
+        return new MetalTexture(texture, desc.Width, desc.Height, desc.Format, desc.Usage, owned: true, directCpuUpload: directCpuUpload);
     }
 
     public override GpuSwapchain CreateSwapchain(NativeSurface surface)
@@ -742,6 +776,7 @@ public sealed class MetalDevice : GpuDevice
                 block = false;
             }
             _inFlight.Dequeue();
+            if (s.Serial > _completedSubmissionSerial) _completedSubmissionSerial = s.Serial;
             s.ReturnChunksTo(this);
             if (s.Failed) OnDeviceLostIfNeeded(s);
         }
@@ -1174,15 +1209,21 @@ internal sealed class MetalTexture : GpuTexture
     readonly bool _owned;
     readonly IntPtr _ownedIoSurface;
 
-    public MetalTexture(IntPtr handle, int width, int height, GpuTextureFormat format, GpuTextureUsage usage, bool owned, IntPtr ownedIoSurface = default)
+    public MetalTexture(IntPtr handle, int width, int height, GpuTextureFormat format, GpuTextureUsage usage, bool owned, IntPtr ownedIoSurface = default, bool directCpuUpload = false)
         : base(width, height, format, usage)
     {
         Handle = handle;
         _owned = owned;
         _ownedIoSurface = ownedIoSurface;
+        DirectCpuUpload = directCpuUpload;
     }
 
     public IntPtr Handle { get; }
+
+    /// <summary>统一内存上用共享存储、由 replaceRegion 立即从 CPU 写入。</summary>
+    public bool DirectCpuUpload { get; }
+
+    internal ulong LastGpuUseSerial;
 
     protected override void Release()
     {

@@ -36,6 +36,7 @@ internal static class MetalSelectors
     public static readonly IntPtr CopyFromBufferToTexture = ObjC.Sel("copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:");
     public static readonly IntPtr CopyFromTextureToTexture = ObjC.Sel("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:");
     public static readonly IntPtr CopyFromTextureToBuffer = ObjC.Sel("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:");
+    public static readonly IntPtr ReplaceRegion = ObjC.Sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:");
 
     public static readonly IntPtr SetRenderPipelineState = ObjC.Sel("setRenderPipelineState:");
     public static readonly IntPtr SetScissorRect = ObjC.Sel("setScissorRect:");
