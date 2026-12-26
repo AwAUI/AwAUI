@@ -244,7 +244,7 @@ public sealed partial class RenderPipeline
         public int PrefixEndByte = -1;
         public DisplayList? PrefixList;
         public bool IsClipWrapper;
-        public readonly List<RoundRect> WrapperClips = new();
+        public readonly List<(RoundRect? Clip, Matrix3x2 Transform)> WrapperClips = new();
 
         public readonly List<LayerItem> Items = new();
         public int RunIndex;
@@ -493,10 +493,11 @@ public sealed partial class RenderPipeline
                     LayerDescription wrapped = null!;
                     for (int i = frame.WrapperClips.Count - 1; i >= 0; i--)
                     {
-                        var c = frame.WrapperClips[i];
+                        var (clip, transform) = frame.WrapperClips[i];
                         var id = i == 0 ? frame.Id : SyntheticId(frame.ElementId, SyntheticClip, i);
-                        var reasons = !c.IsRect ? LayerReasons.ClipWithRadius : LayerReasons.None;
-                        wrapped = LayerDescription.CreateContent(id, frame.Bounds, content: null, CompositorProps.Identity, c, reasons, childrenList);
+                        var reasons = clip is { IsRect: false } ? LayerReasons.ClipWithRadius : LayerReasons.None;
+                        wrapped = LayerDescription.CreateContent(id, frame.Bounds, content: null,
+                            CompositorProps.Identity.WithTransform(transform), clip, reasons, childrenList);
                         if (i > 0)
                         {
                             childrenList.Clear();
@@ -733,7 +734,7 @@ public sealed partial class RenderPipeline
         return new RoundRect(inner.Rect.Offset(shiftX, shiftY), inner.TopLeft, inner.TopRight, inner.BottomRight, inner.BottomLeft);
     }
 
-    static void ExtractClipsFromSlice(DisplayList slice, List<RoundRect> output)
+    static void ExtractClipsFromSlice(DisplayList slice, List<(RoundRect? Clip, Matrix3x2 Transform)> output)
     {
         float tx = 0, ty = 0;
         var r = slice.GetReader();
@@ -742,25 +743,24 @@ public sealed partial class RenderPipeline
             switch (r.Op)
             {
                 case DrawOp.Translate:
-                {
-                    var t = r.Read<Graphics.Commands.TranslateCmd>();
-                    tx += t.Dx;
-                    ty += t.Dy;
+                    var translation = r.Read<Graphics.Commands.TranslateCmd>();
+                    tx += translation.Dx;
+                    ty += translation.Dy;
                     break;
-                }
+                case DrawOp.Transform:
+                    // 在本层裁剪后施加拉伸。后代裁剪继续使用累加平移后的坐标。
+                    var transform = r.Read<Graphics.Commands.TransformCmd>().Matrix;
+                    output.Add((null, Matrix3x2.CreateTranslation(-tx, -ty) * transform * Matrix3x2.CreateTranslation(tx, ty)));
+                    break;
                 case DrawOp.ClipRect:
-                {
-                    var c = r.Read<Graphics.Commands.ClipRectCmd>();
-                    output.Add(new RoundRect(c.Rect.Offset(tx, ty), 0));
+                    var rect = r.Read<Graphics.Commands.ClipRectCmd>().Rect;
+                    output.Add((new RoundRect(rect.Offset(tx, ty), 0), Matrix3x2.Identity));
                     break;
-                }
                 case DrawOp.ClipRoundRect:
-                {
-                    var c = r.Read<Graphics.Commands.ClipRoundRectCmd>();
-                    var rr = c.Shape;
-                    output.Add(new RoundRect(rr.Rect.Offset(tx, ty), rr.TopLeft, rr.TopRight, rr.BottomRight, rr.BottomLeft));
+                    var rr = r.Read<Graphics.Commands.ClipRoundRectCmd>().Shape;
+                    var clip = new RoundRect(rr.Rect.Offset(tx, ty), rr.TopLeft, rr.TopRight, rr.BottomRight, rr.BottomLeft);
+                    output.Add((clip, Matrix3x2.Identity));
                     break;
-                }
             }
         }
     }

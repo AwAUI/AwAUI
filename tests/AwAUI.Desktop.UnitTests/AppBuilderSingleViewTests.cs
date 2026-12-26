@@ -69,6 +69,18 @@ public class AppBuilderSingleViewTests
     }
 
     [Fact]
+    public void Single_view_hosts_observe_the_same_application_scroll_physics()
+    {
+        var platform = new HeadlessPlatform();
+        using var renderer = new SoftwareRenderBackend();
+        using var builder = new TestSingleViewBuilder().UseScrollPhysics(ScrollPhysics.Elastic);
+        using var session = builder.Attach<Page>(platform, renderer);
+
+        var app = Assert.IsType<SingleViewApplicationLifetime>(Application.Current!.Lifetime);
+        Assert.Same(ScrollPhysics.Elastic, app.Host!.Pipeline.DefaultScrollPhysics);
+    }
+
+    [Fact]
     public void Use_window_options_reach_applications_that_create_their_main_view()
     {
         AppTheme.Use(null);

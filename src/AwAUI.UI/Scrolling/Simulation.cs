@@ -17,6 +17,14 @@ public abstract class Simulation
     public abstract double Position(double seconds);
     public abstract double Velocity(double seconds);
     public abstract bool IsDone(double seconds);
+
+    // 帧时钟需要同时知道位置和是否结束；弹簧只求一次位移，收敛帧精确落在目标上。
+    internal virtual double Sample(double seconds, out bool done)
+    {
+        double position = Position(seconds);
+        done = IsDone(seconds);
+        return position;
+    }
 }
 
 /// <summary>弹簧参数（质量、刚度、阻尼系数）。</summary>
@@ -135,6 +143,14 @@ public sealed class SpringSimulation : Simulation
             : 0,
     };
 
+    internal override double Sample(double seconds, out bool done)
+    {
+        double t = Math.Max(0, seconds);
+        double x = X(t);
+        done = Math.Abs(x) < DistanceTolerance && Math.Abs(Dx(t)) < VelocityTolerance;
+        return done ? _end : _end + x;
+    }
+
     public override double Position(double seconds) => _end + X(Math.Max(0, seconds));
 
     public override double Velocity(double seconds) => Dx(Math.Max(0, seconds));
@@ -185,9 +201,16 @@ public sealed class FrictionSimulation : Simulation
 /// <summary>iOS 式惯性：范围内按摩擦衰减，越过边界的时刻转为弹簧回到边界；起始就越界时直接用弹簧。</summary>
 public sealed class BouncingScrollSimulation : Simulation
 {
-    readonly FrictionSimulation? _friction;
+    readonly Simulation? _friction;
     readonly SpringSimulation? _spring;
     readonly double _springTime;
+
+    internal BouncingScrollSimulation(Simulation friction, double springTime, SpringSimulation spring)
+    {
+        _friction = friction;
+        _springTime = springTime;
+        _spring = spring;
+    }
 
     public BouncingScrollSimulation(double position, double velocity, double leadingExtent, double trailingExtent, SpringDescription spring,
         double drag = BouncingPhysics.Drag, double maxSpringTransferVelocity = BouncingPhysics.MaxSpringTransferVelocity)
@@ -205,19 +228,20 @@ public sealed class BouncingScrollSimulation : Simulation
         }
         else
         {
-            _friction = new FrictionSimulation(drag, position, velocity);
-            double fin = _friction.FinalPosition;
+            var friction = new FrictionSimulation(drag, position, velocity);
+            _friction = friction;
+            double fin = friction.FinalPosition;
             if (velocity > 0 && fin > trailingExtent)
             {
-                _springTime = _friction.TimeAt(trailingExtent);
+                _springTime = friction.TimeAt(trailingExtent);
                 _spring = new SpringSimulation(spring, trailingExtent, trailingExtent,
-                    Math.Min(_friction.Velocity(_springTime), maxSpringTransferVelocity));
+                    Math.Min(friction.Velocity(_springTime), maxSpringTransferVelocity));
             }
             else if (velocity < 0 && fin < leadingExtent)
             {
-                _springTime = _friction.TimeAt(leadingExtent);
+                _springTime = friction.TimeAt(leadingExtent);
                 _spring = new SpringSimulation(spring, leadingExtent, leadingExtent,
-                    Math.Max(_friction.Velocity(_springTime), -maxSpringTransferVelocity));
+                    Math.Max(friction.Velocity(_springTime), -maxSpringTransferVelocity));
             }
             else
             {
@@ -225,6 +249,9 @@ public sealed class BouncingScrollSimulation : Simulation
             }
         }
     }
+
+    internal override double Sample(double seconds, out bool done) =>
+        seconds < _springTime ? _friction!.Sample(seconds, out done) : _spring!.Sample(seconds - Math.Max(0, _springTime), out done);
 
     public override double Position(double seconds) =>
         seconds < _springTime ? _friction!.Position(seconds) : _spring!.Position(seconds - Math.Max(0, _springTime));

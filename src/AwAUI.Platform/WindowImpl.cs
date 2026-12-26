@@ -225,10 +225,17 @@ public abstract class WindowImpl : IDisposable
     public virtual ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Overlay;
 
     /// <summary>
-    /// 平台是否启用触控板越界橡皮筋回弹（macOS 为 true，Windows / Linux 等默认 false）。
-    /// 只对带手势/惯性相位的精确触控板滚动生效，不影响普通鼠标滚轮。
+    /// 平台是否启用触控板越界反馈（macOS、Windows、Linux 默认开启）。
+    /// 只对有手势相位或已确认来自触控板的精确滚动生效，不影响普通鼠标滚轮。
     /// </summary>
     public virtual bool SupportsTrackpadBounce => false;
+
+    /// <summary>默认的触屏和触控板边缘效果。支持回弹的桌面后端默认使用平移。</summary>
+    public virtual ScrollEdgeEffect PreferredScrollEdgeEffect =>
+        SupportsTrackpadBounce ? ScrollEdgeEffect.Overpan : ScrollEdgeEffect.None;
+
+    /// <summary>平台能确认触控板滚动中的手指仍未抬起。未知或已进入系统惯性时为 false。</summary>
+    public virtual bool HasTrackpadScrollContact => false;
 
     /// <summary>
     /// 精确触控板事件是否需要在离散样本之间做帧间插值。DirectManipulation 等低频输入源由平台实现开启；

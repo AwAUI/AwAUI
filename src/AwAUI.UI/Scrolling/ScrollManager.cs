@@ -36,7 +36,7 @@ internal sealed class ScrollManager
     /// <summary>
     /// 有相位的触控板手势在最后一个滚轮事件之后多久仍没有 Ended / Cancelled 就强制结束（秒）：窗口在手势中途失去焦点、
     /// 平台丢了结束事件时，控制器不会一直处于 <see cref="ScrollController.IsScrolling"/>（覆盖式滚动条不淡出、ScrollEnd 不触发）。
-    /// 手指停在触控板上不动时平台也不发事件，所以之后继续滑动会开始一段新的「滚动中」（仍锁定在同一个容器上）。
+    /// 手指停在触控板上时可能没有新事件。平台能确认手指仍在接触时延续该手势。
     /// 由时钟定时器唤醒；没有时钟时随帧推进的时间判定，不为它单独请求帧。
     /// </summary>
     public const double GestureTimeoutSeconds = 0.3;
@@ -73,6 +73,23 @@ internal sealed class ScrollManager
         Activate(c);
     }
 
+    /// <summary>切换到减少动态效果时立即收回正在显示或排队的越界反馈。</summary>
+    internal void CancelEdgeFeedback()
+    {
+        for (int i = _active.Count - 1; i >= 0; i--)
+        {
+            var c = _active[i];
+            if (IsOutOfRange(c) || c._preciseWheelOverscroll) c.Stop();
+        }
+    }
+
+    /// <summary>仅绘制变换改变；不报告逻辑滚动。</summary>
+    internal void StretchChanged(ScrollController c)
+    {
+        if (!_geometryDirty.Contains(c)) _geometryDirty.Add(c);
+        Activate(c);
+    }
+
     /// <summary>布局后内容变小、偏移被钳制：报告 scroll（几何已在本次遍历中施加）。</summary>
     internal void NoteClamped(ScrollController c)
     {
@@ -101,7 +118,7 @@ internal sealed class ScrollManager
             bool clock = _root?.Clock is not null;
             foreach (var c in _active)
             {
-                if (c._simX is not null || c._simY is not null) return true;
+                if (c.HasAnimation) return true;
                 if (!double.IsNaN(c._preciseBounceAt)) return true;
                 if (c._gesture && !double.IsNaN(c._gestureEndDeadline)) return true;
                 if (overlay && c._scrollbarOpacity > 0 && !c.IsScrolling && c._scrollbarHover == 0 && c._scrollbarPressed == 0)
@@ -132,13 +149,14 @@ internal sealed class ScrollManager
                 c._simX = c._simY = null;
                 c.CompleteAnimation();
                 c._gesture = c._dragging = false;
+                c._preciseWheelX = c._preciseWheelY = false;
                 c._scrollbarPressed = 0;
                 _active.RemoveAt(i);
                 continue;
             }
             Advance(c, now);
             UpdateScrollbarOpacity(c, now);
-            if (c._simX is null && c._simY is null && !c._gesture && !c._dragging && c._scrollbarPressed == 0
+            if (!c.HasAnimation && !c._gesture && !c._dragging && c._scrollbarPressed == 0
                 && c._scrollbarOpacity <= 0 && c._scrollbarHover == 0)
                 _active.RemoveAt(i);
         }
@@ -146,42 +164,49 @@ internal sealed class ScrollManager
 
     void Advance(ScrollController c, double now)
     {
-        double x = c._x, y = c._y;
         if (!double.IsNaN(c._preciseBounceAt) && now >= c._preciseBounceAt && !c._preciseBounceActive)
         {
             c._preciseBounceAt = double.NaN;
             if (c._preciseWheelOverscroll) StartPreciseBounceBack(c, now);
         }
-        bool hadSimulation = c._simX is not null || c._simY is not null;
-        if (c._simX is { } sx)
+        double x = c.MotionX, y = c.MotionY;
+        bool hadSimulation = c.HasAnimation;
+        if (c._preciseWheelX)
         {
             double t = now - c._simStartX;
-            x = sx.Position(t);
-            if (sx.IsDone(t) || t > MaxSimulationSeconds)
-            {
-                c._simX = null;
-                // 插值结束后清掉标记：否则后续 scroll-snap 或程序滚动会被 ScrollByPrecise
-                // 当成上一次精确滚轮而把增量叠加到旧 target 上。
-                c._preciseWheelX = false;
-            }
+            x = c._wheelSegmentX.Position(t);
+            c._preciseWheelX = t < c._wheelSegmentX.Duration;
         }
-        if (c._simY is { } sy)
+        else if (c._simX is { } sx)
+        {
+            double t = now - c._simStartX;
+            x = sx.Sample(t, out bool done);
+            if (done || t > MaxSimulationSeconds) c._simX = null;
+        }
+        if (c._preciseWheelY)
         {
             double t = now - c._simStartY;
-            y = sy.Position(t);
-            if (sy.IsDone(t) || t > MaxSimulationSeconds)
-            {
-                c._simY = null;
-                c._preciseWheelY = false;
-            }
+            y = c._wheelSegmentY.Position(t);
+            c._preciseWheelY = t < c._wheelSegmentY.Duration;
+        }
+        else if (c._simY is { } sy)
+        {
+            double t = now - c._simStartY;
+            y = sy.Sample(t, out bool done);
+            if (done || t > MaxSimulationSeconds) c._simY = null;
         }
         // 平滑滚动（滚轮、键盘、程序滚动）不越界：内容在动画中变小时立即钳制到新的范围（惯性 / 回弹的越界由物理决定）
-        if (hadSimulation && !c._animationIsFling && !c._preciseWheelOverscroll && c._hasMetrics && !c._dragging)
+        if (hadSimulation && ((!c._animationIsFling && !c._preciseWheelOverscroll) || ReduceMotion) && c._hasMetrics && !c._dragging)
         {
-            x = Math.Max(0, Math.Min(c.MaxOffsetX, x));
-            y = Math.Max(0, Math.Min(c.MaxOffsetY, y));
+            double clampedX = Math.Clamp(x, 0, c.MaxOffsetX);
+            double clampedY = Math.Clamp(y, 0, c.MaxOffsetY);
+            // 减少动态效果时，惯性撞边的轴应当停下，避免设置切回后又露出仍在运行的回弹。
+            if (c._animationIsFling && clampedX != x) c._simX = null;
+            if (c._animationIsFling && clampedY != y) c._simY = null;
+            x = clampedX;
+            y = clampedY;
         }
-        if (hadSimulation && c._simX is null && c._simY is null)
+        if (hadSimulation && !c.HasAnimation)
         {
             // 模拟结束：越界的残余（回弹的容差）钳制回范围内；精确触控板的越界保留到抬手后统一回弹
             if (c._hasMetrics && !c._dragging && !c._preciseWheelOverscroll)
@@ -203,6 +228,8 @@ internal sealed class ScrollManager
         else if (c._gesture && double.IsNaN(c._gestureEndDeadline))
         {
             // 手势没有收到结束相位：超时兜底（定时器在最早的到期时刻唤醒一次，此后的事件推迟了到期时刻时在这里重新预约）
+            if (now >= c._gestureStaleAt && HasTrackpadContact(c))
+                c._gestureStaleAt = now + GestureTimeoutSeconds;
             if (now >= c._gestureStaleAt)
             {
                 c._gesture = false;
@@ -211,17 +238,16 @@ internal sealed class ScrollManager
             }
             else ScheduleWakeup(c._gestureStaleAt);
         }
-        c.SetOffset(x, y);
+        c.SetMotion(x, y);
         // 触控板手势结束或精确滚动动画停下后，越界内容统一启动弹簧回弹。
-        if (!c._gesture && !c._dragging && c._simX is null && c._simY is null
+        if (!c._gesture && !c._dragging && !c.HasAnimation
             && (gestureEnded || c._preciseWheelOverscroll))
         {
-            bool preciseOverscroll = c._preciseWheelOverscroll;
-            StartBounceBackIfOutOfRange(c, now, preciseOverscroll ? s_preciseBounceSpring : null);
+            StartBounceBackIfOutOfRange(c, now);
             c._preciseWheelOverscroll = false;
         }
         // 一次用户输入结束（惯性 / 滚轮动画 / 触控板手势）：尝试吸附到最近的吸附点
-        if (c._snapEligible && !c._dragging && !c._gesture && c._simX is null && c._simY is null
+        if (c._snapEligible && !c._dragging && !c._gesture && !c.HasAnimation
             && (gestureEnded || hadSimulation))
         {
             c._snapEligible = false;
@@ -264,12 +290,16 @@ internal sealed class ScrollManager
     }
 
     readonly List<ScrollController> _pendingEnd = new();
+    List<ScrollController>? _reportScratch;
 
     /// <summary>帧末（绘制之后）：每个偏移变化的控制器报告一次 scroll，停下来的报告 ScrollEnd。</summary>
     public void EndFrame()
     {
         if (_changed.Count == 0 && _pendingEnd.Count == 0) return;
-        var list = new List<ScrollController>(_changed);
+        // 回调可再入；派发期间借走暂存表，避免每个滚动帧分配列表及其后备数组。
+        var list = _reportScratch ?? new List<ScrollController>();
+        _reportScratch = null;
+        list.AddRange(_changed);
         foreach (var c in _pendingEnd)
             if (!list.Contains(c)) list.Add(c);
         _changed.Clear();
@@ -278,15 +308,11 @@ internal sealed class ScrollManager
         {
             if (c._x != c._reportedX || c._y != c._reportedY)
             {
-                var e = new ScrollEvent
-                {
-                    Offset = new Point((float)c._x, (float)c._y),
-                    Delta = new Point((float)(c._x - c._reportedX), (float)(c._y - c._reportedY)),
-                    Controller = c,
-                };
+                var offset = new Point((float)c._x, (float)c._y);
+                var delta = new Point((float)(c._x - c._reportedX), (float)(c._y - c._reportedY));
                 c._reportedX = c._x;
                 c._reportedY = c._y;
-                Raise(c, e);
+                Raise(c, offset, delta);
             }
             if (c.IsScrolling && c._element is { IsAttached: true })
             {
@@ -306,21 +332,24 @@ internal sealed class ScrollManager
                 }
             }
         }
+        list.Clear();
+        _reportScratch = list;
     }
 
-    void Raise(ScrollController c, ScrollEvent e)
+    void Raise(ScrollController c, Point offset, Point delta)
     {
         try
         {
-            c.RaiseScrolled(e);
+            c.RaiseScrolled(offset, delta);
         }
         catch (Exception ex)
         {
             _root?.ReportError(ex, c._element?.Owner, ErrorPhase.EventHandler);
         }
-        if (c._element is { IsAttached: true } el && _root is not null)
+        // scroll 不冒泡。处理器可能保留事件对象，仅在实际订阅时各自构造一个。
+        if (c._element is { IsAttached: true } el && _root is not null && el.GetHandler(EventKind.Scroll) is not null)
         {
-            var fresh = new ScrollEvent { Offset = e.Offset, Delta = e.Delta, Controller = c };
+            var fresh = new ScrollEvent { Offset = offset, Delta = delta, Controller = c };
             _root.Input.Dispatch(el, fresh, EventKind.Scroll, null);
         }
     }
@@ -334,6 +363,8 @@ internal sealed class ScrollManager
     /// </summary>
     void ScrollBy(ScrollController c, double dx, double dy, bool smooth, double durationMs, ScrollSource source = ScrollSource.Programmatic)
     {
+        if (c.HasStretch) c.Stop();
+        c._motionPhysics = null;
         c._preciseWheelX = c._preciseWheelY = false;
         c._preciseWheelOverscroll = false;
         c._preciseBounceActive = false;
@@ -419,8 +450,10 @@ internal sealed class ScrollManager
     /// </summary>
     static double SimulatedOffset(ScrollController c, int axis, double now)
     {
+        if (axis == 0 && c._preciseWheelX) return c._wheelSegmentX.Position(now - c._simStartX);
+        if (axis == 1 && c._preciseWheelY) return c._wheelSegmentY.Position(now - c._simStartY);
         var simulation = axis == 0 ? c._simX : c._simY;
-        if (simulation is null) return axis == 0 ? c._x : c._y;
+        if (simulation is null) return axis == 0 ? c.MotionX : c.MotionY;
         double start = axis == 0 ? c._simStartX : c._simStartY;
         return simulation.Position(Math.Max(0, now - start));
     }
@@ -441,9 +474,9 @@ internal sealed class ScrollManager
     /// 精确设备（Windows 精密触控板、高分辨率滚轮）做帧间插值。与普通滚轮的区别：
     /// 增量叠加到旧 target 上；起点取事件时间点旧模拟应到达的位置，而不是上一帧已经渲染的位置；
     /// 时长跟随输入事件间隔，平均速度等于手指速度，不会产生固定几百毫秒的拖尾。
-    /// 启用触控板越界回弹的平台保留直接跟随路径，由平台提供系统惯性；其余精确设备由本方法按帧追赶 target。
+    /// 没有阶段信号的精确设备和 Windows 的精密触控板按帧追赶 target，其余带阶段的手势直接跟随。
     /// </summary>
-    void ScrollByPrecise(ScrollController c, double dx, double dy, double now, bool bounceX, bool bounceY, bool isMomentum)
+    void ScrollByPrecise(ScrollController c, double dx, double dy, double now, bool bounceX, bool bounceY, bool isMomentum, bool interpolate)
     {
         bool hooks = c.NestedConnection is not null;
         var available = new Vector2((float)dx, (float)dy);
@@ -458,14 +491,9 @@ internal sealed class ScrollManager
             if (hooks) PostScroll(c, default, available, ScrollSource.Wheel);
             // 空增量（典型是手指停顿到插值结束后抬手的 Ended / Cancelled）同样要唤醒帧循环：
             // 调用方紧接着设置 _gestureEndDeadline，若帧循环已休眠，ScrollEnd 与覆盖滚动条淡出会被
-            // 延后到兜底超时。Cancelled 且未越界时顺带停掉残余模拟。
-            if (c._simX is null && c._simY is null)
-            {
-                c._preciseWheelX = c._preciseWheelY = false;
-            }
+            // 延后到兜底超时。
             c._lastActivity = now;
             Activate(c);
-            RequestFrame();
             return;
         }
 
@@ -473,64 +501,50 @@ internal sealed class ScrollManager
         double fromY = SimulatedOffset(c, 1, now);
         // 触控板可能把对角线拆成先横后纵的事件。没有新增量的轴不能被另一轴的事件打断，
         // 否则已经排队的几十像素会在半路被冻结。
-        bool keepX = dx == 0 && c._preciseWheelX && c._simX is SmoothScrollSimulation;
-        bool keepY = dy == 0 && c._preciseWheelY && c._simY is SmoothScrollSimulation;
-        double baseX = dx != 0 && c._preciseWheelX && c._simX is SmoothScrollSimulation sx ? sx.Target : fromX;
-        double baseY = dy != 0 && c._preciseWheelY && c._simY is SmoothScrollSimulation sy ? sy.Target : fromY;
-
-        // 用户输入接管程序滚动或旧滚轮动画；没有新输入的精确滚轮轴保留原来的短动画。
-        c._animationIsFling = false;
+        double baseX = c._preciseWheelX ? c._wheelSegmentX.Target : fromX;
+        double baseY = c._preciseWheelY ? c._wheelSegmentY.Target : fromY;
         c.CompleteAnimation();
-        if (!keepX) c._simX = null;
-        if (!keepY) c._simY = null;
-
-        double durationMs = PreciseWheelDurationMs(c, now);
-        // 反向输入立即接管：不要先耗尽上一方向尚未追完的 target，否则会出现继续前冲或拉回。
+        double duration = PreciseWheelDurationMs(c, now) / 1000;
         double inputBaseX = (baseX - fromX) * dx < 0 ? fromX : baseX;
         double inputBaseY = (baseY - fromY) * dy < 0 ? fromY : baseY;
+        // 系统惯性只交接一次。一个轴撞边后，另一个轴仍可以继续接收 DirectManipulation 增量。
+        bool overpan = isMomentum && c._motionPhysics is OverpanPhysics;
+        bool hitX = overpan && bounceX && (_momentumHitX || StartOverpan(c, 0, now, fromX, inputBaseX + dx, duration));
+        bool hitY = overpan && bounceY && (_momentumHitY || StartOverpan(c, 1, now, fromY, inputBaseY + dy, duration));
+        if (hitX) { _momentumHitX = true; c._preciseWheelX = false; dx = 0; }
+        else c._simX = null;
+        if (hitY) { _momentumHitY = true; c._preciseWheelY = false; dy = 0; }
+        else c._simY = null;
+        c._animationIsFling = hitX || hitY;
         double targetX = dx != 0
             ? bounceX
                 ? inputBaseX + ApplyTrackpadAxisDelta(c, 0, dx, isMomentum, inputBaseX)
                 : c.Clamp(inputBaseX + dx, 0)
-            : keepX && c._simX is SmoothScrollSimulation px ? px.Target : fromX;
+            : baseX;
         double targetY = dy != 0
             ? bounceY
                 ? inputBaseY + ApplyTrackpadAxisDelta(c, 1, dy, isMomentum, inputBaseY)
                 : c.Clamp(inputBaseY + dy, 1)
-            : keepY && c._simY is SmoothScrollSimulation py ? py.Target : fromY;
-        // 浏览器边缘反馈只有几个像素；限制越界幅度，避免变成甩动/大弹簧。
-        // 容器显式指定了滚动物理（例如应用自己要的 BouncingPhysics）时尊重它的回弹幅度，
-        // 不用合成边缘反馈的 4–10px 限制去压缩。
-        bool subtleOverscroll = c.Physics is null;
-        if (bounceX && dx != 0 && subtleOverscroll)
-        {
-            double limitX = SubtleOverscrollLimit(c, 0);
-            targetX = Math.Clamp(targetX, -limitX, c.MaxOffsetX + limitX);
-        }
-        if (bounceY && dy != 0 && subtleOverscroll)
-        {
-            double limitY = SubtleOverscrollLimit(c, 1);
-            targetY = Math.Clamp(targetY, -limitY, c.MaxOffsetY + limitY);
-        }
-        c._preciseWheelX = keepX || dx != 0;
-        c._preciseWheelY = keepY || dy != 0;
-        c._preciseTargetX = targetX;
-        c._preciseTargetY = targetY;
+            : baseY;
+        // 记录已施加阻尼的位移，释放时与手指最后一段运动衔接。
+        if (bounceX || bounceY)
+            EdgeSample(c, now, dx == 0 ? 0 : targetX - inputBaseX, dy == 0 ? 0 : targetY - inputBaseY, isMomentum);
         c._preciseBounceActive = false;
-        c._preciseWheelOverscroll = c._hasMetrics && (targetX < -0.01 || targetX > c.MaxOffsetX + 0.01 ||
-            targetY < -0.01 || targetY > c.MaxOffsetY + 0.01);
-        if (dx != 0)
+        c._preciseWheelOverscroll = c._hasMetrics && (
+            !hitX && (targetX < -0.01 || targetX > c.MaxOffsetX + 0.01) ||
+            !hitY && (targetY < -0.01 || targetY > c.MaxOffsetY + 0.01));
+        if (!interpolate)
+            c.SetMotion(hitX ? c.MotionX : targetX, hitY ? c.MotionY : targetY);
+        if (interpolate && dx != 0)
         {
-            c._simX = targetX != fromX
-                ? new SmoothScrollSimulation(fromX, targetX, TimeSpan.FromMilliseconds(durationMs), ScrollEasing.Linear)
-                : null;
+            c._wheelSegmentX = new(fromX, targetX, duration);
+            c._preciseWheelX = targetX != fromX;
             c._simStartX = now;
         }
-        if (dy != 0)
+        if (interpolate && dy != 0)
         {
-            c._simY = targetY != fromY
-                ? new SmoothScrollSimulation(fromY, targetY, TimeSpan.FromMilliseconds(durationMs), ScrollEasing.Linear)
-                : null;
+            c._wheelSegmentY = new(fromY, targetY, duration);
+            c._preciseWheelY = targetY != fromY;
             c._simStartY = now;
         }
         double consumedX = dx != 0 ? targetX - fromX : 0;
@@ -542,11 +556,23 @@ internal sealed class ScrollManager
         c._snapEligible = true;
     }
 
+    // 从当前显示位置出发，用本次增量和待插值的距离估算碰撞速度。
+    // 穿过边界的时刻由物理模拟求解，后续惯性尾包不能再次将同一轴推出去。
+    static bool StartOverpan(ScrollController c, int axis, double now, double from, double target, double duration)
+    {
+        if (target >= 0 && target <= (axis == 0 ? c.MaxOffsetX : c.MaxOffsetY)) return false;
+        var metrics = c.MetricsFor(axis).WithPixels(from);
+        var simulation = ScrollPhysics.Overpan.CreateFling(metrics, (target - from) / duration);
+        if (simulation is null) return false;
+        if (axis == 0) { c._simX = simulation; c._simStartX = now; }
+        else { c._simY = simulation; c._simStartY = now; }
+        return true;
+    }
+
     /// <summary>滚动容器在 <paramref name="axis"/> 方向上还能否按 <paramref name="delta"/> 的符号滚动（用户滚动）。</summary>
-    bool CanScroll(Element e, ScrollController c, int axis, double delta)
+    static bool CanScroll(int axes, ScrollController c, int axis, double delta)
     {
         if (delta == 0 || !c._hasMetrics) return false;
-        int axes = RenderPipeline.ScrollAxes(e);
         if ((axes & (axis == 0 ? RenderPipeline.UserScrollX : RenderPipeline.UserScrollY)) == 0) return false;
         double max = axis == 0 ? c.MaxOffsetX : c.MaxOffsetY;
         if (max <= 0) return false;
@@ -557,6 +583,8 @@ internal sealed class ScrollManager
     /// <summary>平滑动画进行中时以其目标为准（连续的滚轮格数叠加时，判断「还能不能滚」看的是目标）。</summary>
     static double PendingTarget(ScrollController c, int axis)
     {
+        if (axis == 0 && c._preciseWheelX) return c._wheelSegmentX.Target;
+        if (axis == 1 && c._preciseWheelY) return c._wheelSegmentY.Target;
         var sim = axis == 0 ? c._simX : c._simY;
         if (sim is SmoothScrollSimulation s) return s.Target;
         return axis == 0 ? c._x : c._y;
@@ -696,28 +724,38 @@ internal sealed class ScrollManager
     }
 
     /// <summary>
-    /// 从 <paramref name="start"/> 向上找第一个能按增量滚动的滚动容器（滚动链）。某个容器自己滚不动但其 overscroll-behavior
-    /// 为 contain / none 时链在它这里截断（返回 null，且 <paramref name="blocked"/> 为 true）。
+    /// 沿滚动链优先选择能消耗增量的容器。同时记下允许回弹的最内层容器，
+    /// 只有整条链都到达边界时才使用它。普通滚轮与键盘不提供 <paramref name="edgeSource"/>。
     /// </summary>
-    ScrollController? FindScroller(Element? start, double dx, double dy, out bool blocked, bool physicalX = false)
+    ScrollController? FindScroller(Element? start, double dx, double dy, out bool blocked, ScrollSource? edgeSource = null)
     {
         blocked = false;
         int dominant = Math.Abs(dx) > Math.Abs(dy) ? 0 : 1;
+        int userAxis = dominant == 0 ? RenderPipeline.UserScrollX : RenderPipeline.UserScrollY;
+        ScrollController? edge = null;
         for (var e = start; e is not null; e = e.Parent)
         {
-            if (RenderPipeline.ScrollAxes(e) == 0 || e.Render is not { HasBox: true }) continue;
+            int axes = RenderPipeline.ScrollAxes(e);
+            if (axes == 0 || e.Render is not { HasBox: true }) continue;
             var c = e.ScrollController;
-            // 键盘 / 触摸给的是物理方向；RTL 容器的行内偏移方向相反
-            double cx = physicalX && c._rtl ? -dx : dx;
-            if (CanScroll(e, c, 0, cx) || CanScroll(e, c, 1, dy)) return c;
-            // 只有在该方向上真的有可滚动溢出的容器才截断滚动链（CSS：overscroll-behavior 作用于滚动容器）
-            if (BehaviorFor(c, dominant) != OverscrollBehavior.Auto && HasOverflow(c, dominant))
+            // 输入给的是物理方向，RTL 容器的行内偏移方向相反。
+            if (CanScroll(axes, c, 0, c._rtl ? -dx : dx) || CanScroll(axes, c, 1, dy)) return c;
+            if (!HasOverflow(c, dominant)) continue;
+
+            var behavior = BehaviorFor(c, dominant);
+            if (edge is null && edgeSource is { } source && (axes & userAxis) != 0 && behavior != OverscrollBehavior.None)
+            {
+                var physics = source == ScrollSource.Touch ? TouchPhysics(c) : TrackpadPhysics(c);
+                if (EdgeMotion.Enabled(physics)) edge = c;
+            }
+            // contain 允许本层回弹，none 连本层回弹也禁用。两者均阻止继续向上传递。
+            if (behavior != OverscrollBehavior.Auto)
             {
                 blocked = true;
-                return null;
+                break;
             }
         }
-        return null;
+        return edge;
     }
 
     static bool HasOverflow(ScrollController c, int axis) => (axis == 0 ? c.MaxOffsetX : c.MaxOffsetY) > 0;
@@ -725,47 +763,28 @@ internal sealed class ScrollManager
     // ------------------------------------------------------------ 滚轮与触控板
 
     ScrollController? _latched;
+    // 手势和随后的系统惯性共用同一组物理参数，切换预设不应把正在越界的内容突然钳回边界。
+    ScrollPhysics? _latchedPhysics;
+    bool _momentumHitX, _momentumHitY;
     double _latchedEndedAt = double.PositiveInfinity;
     const double MomentumHandoffSeconds = 0.15;
     /// <summary>越界状态下没有新输入多久就视为抬手（兜底丢失 Ended / momentum Ended 的平台事件）。</summary>
     const double PreciseBounceInactivitySeconds = 0.05;
-    static readonly BouncingPhysics s_trackpadBouncing = new();
-    // 精确触控板边缘反馈：4–10px 的极轻越界，临界阻尼约 80ms 收敛，接近浏览器合成层的淡回弹。
-    static readonly SpringDescription s_preciseBounceSpring = SpringDescription.WithDampingRatio(0.5f, 1200f, 1.0f);
+    const double InferredGestureSeconds = 0.085;
+    double _lastContactWheel = double.NegativeInfinity;
+    bool ReduceMotion => _p.StyleEngine.Environment.Media.PrefersReducedMotion;
 
-    static double SubtleOverscrollLimit(ScrollController c, int axis) =>
-        Math.Clamp((axis == 0 ? c._viewportW : c._viewportH) * 0.01, 4, 10);
+    bool HasTrackpadContact(ScrollController c) =>
+        c == _latched && _root?.Host?.Window.HasTrackpadScrollContact == true;
+
+    ScrollPhysics TrackpadPhysics(ScrollController c) => c.Physics ?? _p.EffectiveTrackpadPhysics;
 
     void ClearLatch()
     {
         _latched = null;
+        _latchedPhysics = null;
+        _momentumHitX = _momentumHitY = false;
         _latchedEndedAt = double.PositiveInfinity;
-    }
-
-    bool AllowsTrackpadBounce(ScrollController c, int axis)
-    {
-        if (c._element is not { IsAttached: true } el) return false;
-        int axes = RenderPipeline.ScrollAxes(el);
-        if ((axes & (axis == 0 ? RenderPipeline.UserScrollX : RenderPipeline.UserScrollY)) == 0) return false;
-        if (!HasOverflow(c, axis)) return false;
-        if (BehaviorFor(c, axis) == OverscrollBehavior.None) return false;
-        if (c.Physics is { } custom) return custom.Overscroll == OverscrollMode.Bounce;
-        return _p.TrackpadBounceEnabled || _p.DefaultScrollPhysics.Overscroll == OverscrollMode.Bounce;
-    }
-
-    ScrollController? FindTrackpadBouncingScroller(Element? start, double dx, double dy)
-    {
-        int axis = Math.Abs(dx) > Math.Abs(dy) ? 0 : 1;
-        for (var e = start; e is not null; e = e.Parent)
-        {
-            int axes = RenderPipeline.ScrollAxes(e);
-            if ((axes & (axis == 0 ? RenderPipeline.UserScrollX : RenderPipeline.UserScrollY)) == 0 || e.Render is not { HasBox: true }) continue;
-            var c = e.ScrollController;
-            if (!HasOverflow(c, axis)) continue;
-            if (AllowsTrackpadBounce(c, axis)) return c;
-            if (BehaviorFor(c, axis) != OverscrollBehavior.Auto) return null;
-        }
-        return null;
     }
 
     static double ApplyTrackpadAxisDelta(ScrollController c, int axis, double delta, bool isMomentum, double? at = null)
@@ -773,8 +792,7 @@ internal sealed class ScrollManager
         if (delta == 0) return 0;
         var m = c.MetricsFor(axis);
         if (at is { } position) m = m.WithPixels(position);
-        ScrollPhysics physics = c.Physics is { Overscroll: OverscrollMode.Bounce } custom ? custom : s_trackpadBouncing;
-        double applied = physics.ApplyDrag(m, delta);
+        double applied = EdgeMotion.Apply(c._motionPhysics!, m, delta);
         if (isMomentum)
         {
             // 系统惯性冲过边界时加重阻尼并限制最大越界量，避免惯性把内容甩得过远
@@ -801,53 +819,72 @@ internal sealed class ScrollManager
     bool StartPreciseBounceBack(ScrollController c, double now)
     {
         if (!c._hasMetrics) return false;
-        double x = c._x < 0 || c._x > c.MaxOffsetX ? c._x
-            : c._preciseTargetX < 0 || c._preciseTargetX > c.MaxOffsetX ? c._preciseTargetX : c._x;
-        double y = c._y < 0 || c._y > c.MaxOffsetY ? c._y
-            : c._preciseTargetY < 0 || c._preciseTargetY > c.MaxOffsetY ? c._preciseTargetY : c._y;
+        double x = c.MotionX < 0 || c.MotionX > c.MaxOffsetX ? c.MotionX
+            : c._preciseWheelX && (c._wheelSegmentX.Target < 0 || c._wheelSegmentX.Target > c.MaxOffsetX) ? c._wheelSegmentX.Target : c.MotionX;
+        double y = c.MotionY < 0 || c.MotionY > c.MaxOffsetY ? c.MotionY
+            : c._preciseWheelY && (c._wheelSegmentY.Target < 0 || c._wheelSegmentY.Target > c.MaxOffsetY) ? c._wheelSegmentY.Target : c.MotionY;
         if (!(x < 0 || x > c.MaxOffsetX || y < 0 || y > c.MaxOffsetY)) return false;
 
         c._simX = c._simY = null;
         c.CompleteAnimation();
-        c.SetOffset(x, y);
+        c._preciseWheelX = c._preciseWheelY = false;
+        c.SetMotion(x, y);
         c._preciseWheelOverscroll = false;
         c._preciseBounceActive = true;
         c._preciseBounceAt = double.NaN;
         c._gesture = false;
         c._gestureEndDeadline = double.NaN;
         c._gestureStaleAt = double.PositiveInfinity;
-        if (StartBounceBackIfOutOfRange(c, now, s_preciseBounceSpring)) return true;
+        if (StartBounceBackIfOutOfRange(c, now)) return true;
         c._preciseBounceActive = false;
         return false;
     }
 
-    bool StartBounceBackIfOutOfRange(ScrollController c, double now, SpringDescription? spring = null)
+    bool StartBounceBackIfOutOfRange(ScrollController c, double now)
     {
-        if (!c._hasMetrics) return false;
-        var description = spring ?? BouncingPhysics.Spring;
+        if (!IsOutOfRange(c)) return false;
+        if (ReduceMotion)
+        {
+            c.Stop();
+            return false;
+        }
+        var physics = c._motionPhysics ?? ScrollPhysics.Elastic;
+        var velocity = now - c._edgeSampleAt < 0.045 ? c._edgeVelocity : default;
         bool started = false;
-        if (c._simX is null && (c._x < 0 || c._x > c.MaxOffsetX))
+        if (c._simX is null && c.MetricsFor(0) is { OutOfRange: true } mx)
         {
-            double targetX = c._x < 0 ? 0 : c.MaxOffsetX;
-            c._simX = new SpringSimulation(description, c._x, targetX, 0);
+            c._simX = EdgeMotion.Release(physics, mx, velocity.X) ?? EdgeMotion.Return(mx, 0, BouncingPhysics.Spring, 0);
             c._simStartX = now;
-            c._animationIsFling = true;
             started = true;
         }
-        if (c._simY is null && (c._y < 0 || c._y > c.MaxOffsetY))
+        if (c._simY is null && c.MetricsFor(1) is { OutOfRange: true } my)
         {
-            double targetY = c._y < 0 ? 0 : c.MaxOffsetY;
-            c._simY = new SpringSimulation(description, c._y, targetY, 0);
+            c._simY = EdgeMotion.Release(physics, my, velocity.Y) ?? EdgeMotion.Return(my, 0, BouncingPhysics.Spring, 0);
             c._simStartY = now;
-            c._animationIsFling = true;
             started = true;
         }
-        if (started) Activate(c);
+        if (started)
+        {
+            c._animationIsFling = true;
+            c._preciseBounceActive = true;
+            c._edgeVelocity = default;
+            Activate(c);
+        }
         return started;
     }
 
+    // 只传递最近的实际位移速度，不给带系统惯性的触控板叠加第二段惯性。
+    static void EdgeSample(ScrollController c, double now, double dx, double dy, bool momentum)
+    {
+        double dt = now - c._edgeSampleAt;
+        c._edgeSampleAt = now;
+        c._edgeVelocity = !momentum && dt is > 0.001 and < 0.065
+            ? new Vector2((float)(dx / dt), (float)(dy / dt)) * 0.45f
+            : default;
+    }
+
     static bool IsOutOfRange(ScrollController c) =>
-        c._hasMetrics && (c._x < 0 || c._x > c.MaxOffsetX || c._y < 0 || c._y > c.MaxOffsetY);
+        c._hasMetrics && (c.HasStretch || c._x < 0 || c._x > c.MaxOffsetX || c._y < 0 || c._y > c.MaxOffsetY);
 
     /// <summary>
     /// 滚轮：先向指针下的元素派发 <c>wheel</c>（可取消），再滚动最内层能在该方向滚动的容器（不能滚时沿滚动链交给祖先）。
@@ -864,7 +901,7 @@ internal sealed class ScrollManager
             dx = dy;
             dy = 0;
         }
-        if (target is not null && _root is not null)
+        if (target is not null && _root is not null && InputManager.HasHandlerOnPath(target, EventKind.Wheel))
         {
             var we = new WheelEvent
             {
@@ -890,7 +927,7 @@ internal sealed class ScrollManager
             for (var e = target; e is not null; e = e.Parent)
             {
                 if (e._scroll is not { } sc) continue;
-                if (sc._simX is not null || sc._simY is not null) sc.Stop();
+                if (sc.HasAnimation) sc.Stop(holdEdge: true);
                 if (IsOutOfRange(sc))
                 {
                     sc._gesture = true;
@@ -901,9 +938,20 @@ internal sealed class ScrollManager
             }
             return;
         }
-        bool hasPhase = phase != ScrollPhase.None || momentum != ScrollPhase.None;
-        bool trackpadBounce = precise && hasPhase && raw.WheelDeltaMode != WheelDeltaMode.Page;
         double now = Now;
+        // XI2、旧版 GDK 和 WM_POINTERWHEEL 可识别来源，却没有完整相位。
+        // 只补全已确认来自触控板的像素事件，高精度鼠标滚轮继续走无相位路径。
+        bool inferred = precise && raw.Device == PointerType.Touch && raw.WheelDeltaMode == WheelDeltaMode.Pixel
+            && phase == ScrollPhase.None && momentum == ScrollPhase.None;
+        if (inferred)
+        {
+            phase = _latched is not null && now - _lastContactWheel < InferredGestureSeconds
+                ? ScrollPhase.Changed : ScrollPhase.Began;
+            _lastContactWheel = now;
+        }
+        else _lastContactWheel = double.NegativeInfinity;
+        bool hasPhase = phase != ScrollPhase.None || momentum != ScrollPhase.None;
+        bool trackpadBounce = precise && hasPhase && raw.WheelDeltaMode != WheelDeltaMode.Page && !ReduceMotion;
         // 越界抬手已经启动回弹：忽略这次手势随后到达的 momentum，直到真正开始下一次手指手势。
         if (_latched is { _preciseBounceActive: true } returning)
         {
@@ -949,12 +997,20 @@ internal sealed class ScrollManager
         else
         {
             double probeX = dx, probeY = dy;
-            c = FindScroller(target ?? _root?.RootElement, probeX, probeY, out _, physicalX: true);
-            if (c is null && trackpadBounce && (probeX != 0 || probeY != 0))
-                c = FindTrackpadBouncingScroller(target ?? _root?.RootElement, probeX, probeY);
+            if (precise && hasPhase && dx != 0 && dy != 0)
+            {
+                // 选择嵌套容器时忽略次轴上的微小位移，避免横向列表到边时被外层纵向列表抢走。
+                // 命中双轴容器后仍使用原始增量，保留斜向平移。
+                float ratio = GestureSettings.Default.AxisLockRatio;
+                if (Math.Abs(dx) > ratio * Math.Abs(dy)) probeY = 0;
+                else if (Math.Abs(dy) > ratio * Math.Abs(dx)) probeX = 0;
+            }
+            bool allowEdge = trackpadBounce && (probeX != 0 || probeY != 0);
+            c = FindScroller(target ?? _root?.RootElement, probeX, probeY, out _, allowEdge ? ScrollSource.Wheel : null);
             if (hasPhase)
             {
                 _latched = c;
+                _latchedPhysics = trackpadBounce && c is not null ? TrackpadPhysics(c) : null;
                 _latchedEndedAt = double.PositiveInfinity;
             }
         }
@@ -979,29 +1035,38 @@ internal sealed class ScrollManager
             }
             // 只在本容器能滚（或允许触控板橡皮筋越界）的轴上滚（另一轴的增量不传给别的容器，与浏览器一致）
             var el = c._element!;
-            bool bounceX = trackpadBounce && AllowsTrackpadBounce(c, 0);
-            bool bounceY = trackpadBounce && AllowsTrackpadBounce(c, 1);
-            if (!bounceX && !CanScroll(el, c, 0, dx)) dx = 0;
-            if (!bounceY && !CanScroll(el, c, 1, dy)) dy = 0;
-            // 只在平台显式要求插值时进入插值分支：Win32 DirectManipulation 输出频率低，需要帧间追赶；
-            // 而 Linux / Headless 等平台没开 InterpolatePreciseWheel，必须保持原来的直接跟随行为。
-            // 没有相位的精确滚轮（老式高分辨率滚轮）仍走插值，避免一次事件跳一整格。
-            if (precise && _p.SmoothScrolling && (_p.InterpolatePreciseWheel || !hasPhase))
+            var physics = trackpadBounce ? _latchedPhysics : null;
+            int axes = RenderPipeline.ScrollAxes(el);
+            bool bounce = physics is not null && EdgeMotion.Enabled(physics);
+            bool bounceX = bounce && (axes & RenderPipeline.UserScrollX) != 0 && HasOverflow(c, 0) && BehaviorFor(c, 0) != OverscrollBehavior.None;
+            bool bounceY = bounce && (axes & RenderPipeline.UserScrollY) != 0 && HasOverflow(c, 1) && BehaviorFor(c, 1) != OverscrollBehavior.None;
+            if (phase == ScrollPhase.Began) c._edgeSampleAt = double.NegativeInfinity;
+            if (phase == ScrollPhase.Cancelled || momentum != ScrollPhase.None) c._edgeVelocity = default;
+            c._motionPhysics = bounceX || bounceY ? physics : null;
+            if (!bounceX && !CanScroll(axes, c, 0, dx)) dx = 0;
+            if (!bounceY && !CanScroll(axes, c, 1, dy)) dy = 0;
+            // 低频的 DirectManipulation 与无相位样本需要插值。结束包没有增量，也要完成已排队的插值。
+            bool interpolate = precise && _p.SmoothScrolling && (_p.InterpolatePreciseWheel || !hasPhase || inferred
+                || c._preciseWheelX || c._preciseWheelY || c._preciseWheelOverscroll);
+            bool overpanMomentum = momentum != ScrollPhase.None && c._motionPhysics is OverpanPhysics;
+            if (overpanMomentum && momentum == ScrollPhase.Changed && (_momentumHitX || _momentumHitY)
+                && (dx == 0 || _momentumHitX) && (dy == 0 || _momentumHitY)) return;
+            if (interpolate || overpanMomentum)
             {
                 c._gesture = true;
                 bool ended = (phase is ScrollPhase.Ended or ScrollPhase.Cancelled && momentum == ScrollPhase.None)
                              || momentum is ScrollPhase.Ended or ScrollPhase.Cancelled || !hasPhase;
                 // 新手势重置 target；Changed / 系统惯性继续在同一个 target 上叠加。
                 if (phase == ScrollPhase.Began) c._preciseWheelX = c._preciseWheelY = false;
-                ScrollByPrecise(c, dx, dy, now, bounceX, bounceY, momentum != ScrollPhase.None);
+                ScrollByPrecise(c, dx, dy, now, bounceX, bounceY, momentum != ScrollPhase.None, interpolate);
                 if (ended && c._preciseWheelOverscroll && StartPreciseBounceBack(c, now))
                 {
                     // 越界抬手：已经在当前事件里启动快回弹，后续 momentum 会被忽略。
                 }
                 else
                 {
-                    // 越界但结束事件丢失时，50ms 无输入后由 Advance 强制启动回弹。
-                    c._preciseBounceAt = c._preciseWheelOverscroll
+                    // DirectManipulation 双指停住时不再发送增量。只有无法确认接触时才用 50ms 兜底。
+                    c._preciseBounceAt = c._preciseWheelOverscroll && !HasTrackpadContact(c)
                         ? now + PreciseBounceInactivitySeconds
                         : double.NaN;
                     if (ended)
@@ -1012,7 +1077,7 @@ internal sealed class ScrollManager
                     else
                     {
                         c._gestureEndDeadline = double.NaN;
-                        c._gestureStaleAt = now + GestureTimeoutSeconds;
+                        c._gestureStaleAt = now + (inferred ? InferredGestureSeconds : GestureTimeoutSeconds);
                         ScheduleWakeup(c._gestureStaleAt);
                     }
                 }
@@ -1037,13 +1102,15 @@ internal sealed class ScrollManager
                              || momentum is ScrollPhase.Ended or ScrollPhase.Cancelled || !hasPhase;
                 // 手势结束后惯性可能紧接着开始：留一小段时间再判定结束
                 c._gestureEndDeadline = ended ? now + GestureEndDelaySeconds : double.NaN;
-                c._gestureStaleAt = ended ? double.PositiveInfinity : now + GestureTimeoutSeconds;
+                c._gestureStaleAt = ended ? double.PositiveInfinity : now + (inferred ? InferredGestureSeconds : GestureTimeoutSeconds);
                 if (!ended) ScheduleWakeup(c._gestureStaleAt);
                 double beforeX = c._x, beforeY = c._y;
                 bool isMomentum = momentum != ScrollPhase.None;
-                double nextX = bounceX ? c._x + ApplyTrackpadAxisDelta(c, 0, dx, isMomentum) : c.Clamp(c._x + dx, 0);
-                double nextY = bounceY ? c._y + ApplyTrackpadAxisDelta(c, 1, dy, isMomentum) : c.Clamp(c._y + dy, 1);
-                c.SetOffset(nextX, nextY);
+                double nextX = bounceX ? c.MotionX + ApplyTrackpadAxisDelta(c, 0, dx, isMomentum) : c.Clamp(c._x + dx, 0);
+                double nextY = bounceY ? c.MotionY + ApplyTrackpadAxisDelta(c, 1, dy, isMomentum) : c.Clamp(c._y + dy, 1);
+                if ((bounceX || bounceY) && (dx != 0 || dy != 0))
+                    EdgeSample(c, now, nextX - c.MotionX, nextY - c.MotionY, isMomentum);
+                c.SetMotion(nextX, nextY);
                 c._lastActivity = now;
                 Activate(c);
                 if (c.NestedConnection is not null)
@@ -1106,7 +1173,7 @@ internal sealed class ScrollManager
         }
         Element? start = target;
         if (_root is not null && ReferenceEquals(target, _root.RootElement) && _lastPointerScope is { IsAttached: true } scope) start = scope;
-        var c = FindScroller(start, dx, dy, out bool blocked, physicalX: true);
+        var c = FindScroller(start, dx, dy, out bool blocked);
         if (c is null) return blocked;
         // 方向键表达的是物理方向：RTL 容器中 ArrowLeft 向行内末尾滚动
         if (c._rtl) dx = -dx;
@@ -1298,32 +1365,12 @@ internal sealed class ScrollManager
         switch (raw.Type)
         {
             case RawPointerEventType.Down:
-            {
                 ClearLatch();
                 _lastPointerScope = hit;
                 if (raw.Device == PointerType.Touch) _p.LastPointerWasTouch = true;
                 else if (raw.Device == PointerType.Mouse) _p.LastPointerWasTouch = false;
                 if ((raw.Device != PointerType.Mouse || raw.ChangedButton == PointerButtons.Left) && TryScrollbarDown(raw, hit)) return true;
-                if (raw.Device != PointerType.Mouse && _touch is null)
-                {
-                    // 按下时停止惯性（点按停止）
-                    for (var e = hit; e is not null; e = e.Parent)
-                        if (e._scroll is { } sc && sc._animationIsFling && (sc._simX is not null || sc._simY is not null)) sc.Stop();
-                    var action = hit is null ? CssTouchAction.Auto : _p.GetEffectiveTouchAction(hit);
-                    bool allowX = action == CssTouchAction.Auto || (action & CssTouchAction.PanX) != 0;
-                    bool allowY = action == CssTouchAction.Auto || (action & CssTouchAction.PanY) != 0;
-                    // 两个轴都不允许平移：不跟踪，这次手势照常派发给元素
-                    if (!allowX && !allowY) return false;
-                    var t = new TouchTrack
-                    {
-                        PointerId = raw.PointerId, Start = raw.Position, Last = raw.Position, Hit = hit,
-                        AllowX = allowX, AllowY = allowY,
-                    };
-                    t.Tracker.AddSample(raw.Timestamp, raw.Position);
-                    _touch = t;
-                }
-                return false;
-            }
+                return raw.Device != PointerType.Mouse && _touch is null && BeginTouch(raw, hit);
             case RawPointerEventType.Move:
             {
                 if (_touch is { } t && raw.PointerId == t.PointerId) return TouchMove(t, raw);
@@ -1352,6 +1399,44 @@ internal sealed class ScrollManager
         return false;
     }
 
+    bool BeginTouch(in RawPointerEvent raw, Element? hit)
+    {
+        var action = hit is null ? CssTouchAction.Auto : _p.GetEffectiveTouchAction(hit);
+        bool allowX = action == CssTouchAction.Auto || (action & CssTouchAction.PanX) != 0;
+        bool allowY = action == CssTouchAction.Auto || (action & CssTouchAction.PanY) != 0;
+        ScrollController? caught = null;
+        for (var e = hit; e is not null; e = e.Parent)
+        {
+            if (e._scroll is not { _animationIsFling: true } c || (c._simX is null && c._simY is null)) continue;
+            if (caught is null && ((allowX && c.MetricsFor(0).OutOfRange) || (allowY && c.MetricsFor(1).OutOfRange)))
+                caught = c;
+            else c.Stop();
+        }
+        if (!allowX && !allowY) return false;
+        var t = new TouchTrack
+        {
+            PointerId = raw.PointerId,
+            Start = raw.Position,
+            Last = raw.Position,
+            Hit = hit,
+            AllowX = allowX,
+            AllowY = allowY,
+        };
+        t.Tracker.AddSample(raw.Timestamp, raw.Position);
+        _touch = t;
+        if (caught is null) return false;
+
+        // 接住正在回弹的内容时保留当前位移。即使没有 Move，松手也会继续回弹。
+        t.Controller = caught;
+        t.LockX = !allowX;
+        t.LockY = !allowY;
+        t.Physics = caught._motionPhysics ?? TouchPhysics(caught);
+        caught.Stop(holdEdge: true);
+        caught._gesture = false;
+        caught._dragging = true;
+        return true;
+    }
+
     bool TouchMove(TouchTrack t, in RawPointerEvent raw)
     {
         t.Tracker.AddSample(raw.Timestamp, raw.Position);
@@ -1373,9 +1458,7 @@ internal sealed class ScrollManager
             lockX |= !t.AllowX;
             lockY |= !t.AllowY;
             float probeX = lockX ? 0 : -mx, probeY = lockY ? 0 : -my;
-            var c = FindScroller(t.Hit, probeX, probeY, out bool blocked, physicalX: true);
-            // 允许越界的物理（回弹）：在边缘也可以拖动（橡皮筋），选最内层在该方向上有可滚动溢出的容器
-            if (c is null && !blocked) c = FindBouncingScroller(t.Hit, probeX, probeY);
+            var c = FindScroller(t.Hit, probeX, probeY, out _, ReduceMotion ? null : ScrollSource.Touch);
             if (c is null)
             {
                 // 没有能滚的容器：不再跟踪，事件照常派发
@@ -1385,9 +1468,11 @@ internal sealed class ScrollManager
             t.Controller = c;
             t.LockX = lockX;
             t.LockY = lockY;
-            t.Physics = c.Physics ?? _p.TouchScrollPhysics ?? _p.DefaultScrollPhysics;
+            t.Physics = TouchPhysics(c);
             t.Last = raw.Position;
             c.Stop();
+            c._motionPhysics = t.Physics;
+            c._gesture = false;
             c._dragging = true;
             Activate(c);
             // 按下变成了滚动：取消这次按下（pointercancel，之后不再有 click）
@@ -1406,6 +1491,7 @@ internal sealed class ScrollManager
         if (ctl._rtl) dx = -dx;
         t.Last = raw.Position;
         var physics = t.Physics!;
+        ctl._motionPhysics = physics;
         var available = new Vector2(dx, dy);
         if (ctl.NestedConnection is not null)
         {
@@ -1415,27 +1501,13 @@ internal sealed class ScrollManager
         }
         double ax = AxisDrag(ctl, 0, dx, physics);
         double ay = AxisDrag(ctl, 1, dy, physics);
-        ctl.SetOffset(ctl._x + ax, ctl._y + ay);
+        ctl.SetMotion(ctl.MotionX + ax, ctl.MotionY + ay);
         if (ctl.NestedConnection is not null)
             PostScroll(ctl, new Vector2((float)ax, (float)ay), available, ScrollSource.Touch);
         return true;
     }
 
-    ScrollController? FindBouncingScroller(Element? start, float dx, float dy)
-    {
-        int axis = Math.Abs(dx) > Math.Abs(dy) ? 0 : 1;
-        for (var e = start; e is not null; e = e.Parent)
-        {
-            int axes = RenderPipeline.ScrollAxes(e);
-            if ((axes & (axis == 0 ? RenderPipeline.UserScrollX : RenderPipeline.UserScrollY)) == 0 || e.Render is not { HasBox: true }) continue;
-            var c = e.ScrollController;
-            if (!HasOverflow(c, axis)) continue;
-            var physics = c.Physics ?? _p.TouchScrollPhysics ?? _p.DefaultScrollPhysics;
-            if (physics.Overscroll == OverscrollMode.Bounce && BehaviorFor(c, axis) != OverscrollBehavior.None) return c;
-            return null;
-        }
-        return null;
-    }
+    ScrollPhysics TouchPhysics(ScrollController c) => c.Physics ?? _p.TouchScrollPhysics ?? _p.DefaultScrollPhysics;
 
     double AxisDrag(ScrollController c, int axis, double delta, ScrollPhysics physics)
     {
@@ -1444,14 +1516,27 @@ internal sealed class ScrollManager
         int axes = RenderPipeline.ScrollAxes(el);
         if ((axes & (axis == 0 ? RenderPipeline.UserScrollX : RenderPipeline.UserScrollY)) == 0) return 0;
         var m = c.MetricsFor(axis);
-        if (BehaviorFor(c, axis) == OverscrollBehavior.None || physics.Overscroll == OverscrollMode.None || physics.Overscroll != OverscrollMode.Bounce)
+        if (!HasOverflow(c, axis)) return 0;
+        if (BehaviorFor(c, axis) == OverscrollBehavior.None || ReduceMotion || !EdgeMotion.Enabled(physics))
         {
-            // 不越界：截断（拉伸 / 辉光效果尚未绘制，按截断处理）
+            // 禁用边缘反馈时，仅允许在容器范围内移动。
             double applied = physics.ApplyDrag(m, delta);
             double target = Math.Max(Math.Min(m.Pixels, 0), Math.Min(Math.Max(m.Pixels, m.MaxScrollExtent), m.Pixels + applied));
             return target - m.Pixels;
         }
-        return physics.ApplyDrag(m, delta);
+        return EdgeMotion.Apply(physics, m, delta);
+    }
+
+    Simulation? TouchFling(ScrollController c, int axis, bool locked, ScrollPhysics physics, double velocity)
+    {
+        var metrics = c.MetricsFor(axis);
+        if (!HasOverflow(c, axis) || (locked && !metrics.OutOfRange)) return null;
+        if (ReduceMotion || BehaviorFor(c, axis) == OverscrollBehavior.None)
+        {
+            var clamped = physics.CreateFling(metrics, velocity);
+            return clamped is null ? null : new ClampedSimulation(clamped, 0, metrics.MaxScrollExtent);
+        }
+        return EdgeMotion.Release(physics, metrics, locked ? 0 : velocity);
     }
 
     void EndDrag(TouchTrack t, ScrollController c, bool cancelled)
@@ -1475,8 +1560,10 @@ internal sealed class ScrollManager
             velocityX -= pre.X;
             velocityY -= pre.Y;
         }
-        var fx = t.LockX ? null : physics.CreateFling(c.MetricsFor(0), velocityX);
-        var fy = t.LockY ? null : physics.CreateFling(c.MetricsFor(1), velocityY);
+        // overflow: hidden 仍有可编程偏移，但不能因斜向松手而在该轴产生惯性。
+        int axes = RenderPipeline.ScrollAxes(c._element);
+        var fx = TouchFling(c, 0, t.LockX || (axes & RenderPipeline.UserScrollX) == 0, physics, velocityX);
+        var fy = TouchFling(c, 1, t.LockY || (axes & RenderPipeline.UserScrollY) == 0, physics, velocityY);
         // scroll-snap-stop: always —— 惯性不能越过第一个 always 吸附点
         if (fx is not null && ScrollSnap.Enabled(c, 0, out _))
         {
@@ -1490,8 +1577,6 @@ internal sealed class ScrollManager
             if (ScrollSnap.FirstAlwaysStop(_snapPoints, c._y, velocityY) is { } cap)
                 fy = new SnapStopSimulation(fy, cap, velocityY > 0);
         }
-        if (BehaviorFor(c, 0) == OverscrollBehavior.None && fx is not null) fx = new ClampedSimulation(fx, 0, c.MaxOffsetX);
-        if (BehaviorFor(c, 1) == OverscrollBehavior.None && fy is not null) fy = new ClampedSimulation(fy, 0, c.MaxOffsetY);
         c._simX = fx;
         c._simY = fy;
         c._simStartX = c._simStartY = now;
@@ -1502,7 +1587,7 @@ internal sealed class ScrollManager
             PostFling(c, consumedVelocity, availableVelocity);
         }
         // 没有惯性但越界（拖动松手在橡皮筋里）：交给下一帧钳制
-        if (!c._animationIsFling && (c._x < 0 || c._y < 0 || c._x > c.MaxOffsetX || c._y > c.MaxOffsetY))
+        if (!c._animationIsFling && IsOutOfRange(c))
             c.SetOffset(c.Clamp(c._x, 0), c.Clamp(c._y, 1));
         Activate(c);
         // 没有惯性（停住松手 / 取消）：直接进入吸附
@@ -1657,7 +1742,15 @@ internal sealed class ScrollManager
 
     internal void OnSubtreeRemoved(Element removed)
     {
-        if (_touch?.Hit is { } h && removed.IsInclusiveAncestorOf(h)) _touch = null;
+        if (_touch?.Hit is { } h && removed.IsInclusiveAncestorOf(h))
+        {
+            if (_touch.Controller is { } dragging)
+            {
+                dragging._dragging = false;
+                dragging.Stop();
+            }
+            _touch = null;
+        }
         if (_thumbDrag?._element is { } te && removed.IsInclusiveAncestorOf(te)) _thumbDrag = null;
         if (_latched?._element is { } le && removed.IsInclusiveAncestorOf(le)) ClearLatch();
         if (_hovered?._element is { } he && removed.IsInclusiveAncestorOf(he)) _hovered = null;
