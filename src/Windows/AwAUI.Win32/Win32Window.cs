@@ -2364,6 +2364,13 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 if (HiWord(wParam) == 0 && _menuBar is not null && _menuBar.HandleCommand(LoWord(wParam))) return IntPtr.Zero;
                 break;
 
+            case WM_SYSCOMMAND:
+                // 无原生菜单栏时拦截单按 Alt（SC_KEYMENU, lParam == 0），避免进入不可见的系统菜单循环导致输入框丢失首个字符（#262）；
+                // 保留 Alt+Space（lParam == ' '）、Alt+F4（SC_CLOSE）、原生菜单栏以及任务栏最小化/还原。
+                if (Win32WindowChromeLogic.ShouldSuppressSysCommandKeyMenu((uint)(long)wParam, lParam, _menuBar is { HasMenu: true }))
+                    return IntPtr.Zero;
+                break;
+
             case WM_THEMECHANGED:
                 _platform.RefreshPreferences();
                 ApplyDwmDarkMode(refreshFrame: _theme == WindowTheme.System);

@@ -653,4 +653,23 @@ public class WindowBackdropAndChromeTests
         Assert.Equal(WindowTheme.Light, window.Theme);
         Assert.Equal(Color.Transparent, window.BorderColor);
     }
+
+    [Fact]
+    public void Win32_suppresses_bare_Alt_SC_KEYMENU_only_when_no_native_menu_bar_is_present()
+    {
+        // Bare Alt release without native menu bar: suppress so invisible menu loop doesn't eat next key (#262).
+        Assert.True(Win32WindowChromeLogic.ShouldSuppressSysCommandKeyMenu(Win32WindowChromeLogic.ScKeyMenu, IntPtr.Zero, hasNativeMenuBar: false));
+        // Low 4 bits of wParam are reserved by Windows and masked out with 0xFFF0.
+        Assert.True(Win32WindowChromeLogic.ShouldSuppressSysCommandKeyMenu(Win32WindowChromeLogic.ScKeyMenu | 0x0004u, IntPtr.Zero, hasNativeMenuBar: false));
+
+        // Alt+Space (lParam == ' ') must remain allowed for system menu.
+        Assert.False(Win32WindowChromeLogic.ShouldSuppressSysCommandKeyMenu(Win32WindowChromeLogic.ScKeyMenu, new IntPtr(' '), hasNativeMenuBar: false));
+
+        // Native menu bar present: allow Alt menu activation and mnemonics.
+        Assert.False(Win32WindowChromeLogic.ShouldSuppressSysCommandKeyMenu(Win32WindowChromeLogic.ScKeyMenu, IntPtr.Zero, hasNativeMenuBar: true));
+
+        // Other WM_SYSCOMMAND values (Alt+F4 SC_CLOSE = 0xF060, SC_MINIMIZE = 0xF020) are never suppressed.
+        Assert.False(Win32WindowChromeLogic.ShouldSuppressSysCommandKeyMenu(0xF060u, IntPtr.Zero, hasNativeMenuBar: false));
+        Assert.False(Win32WindowChromeLogic.ShouldSuppressSysCommandKeyMenu(0xF020u, IntPtr.Zero, hasNativeMenuBar: false));
+    }
 }

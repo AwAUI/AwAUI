@@ -57,6 +57,17 @@ internal static class Win32WindowChromeLogic
     public const uint WmNcLButtonDblClk = 0x00A3;
     public const uint WmNcMouseHover = 0x02A0;
     public const uint WmNcMouseLeave = 0x02A2;
+    public const uint ScKeyMenu = 0xF100;
+
+    /// <summary>
+    /// 判断是否应拦截 <c>WM_SYSCOMMAND</c> 中的 <c>SC_KEYMENU</c>：
+    /// 无原生 Win32 菜单栏时，单按并松开 Alt（<c>lParam == 0</c>）会在带有 <c>WS_SYSMENU</c> 的窗口上
+    /// 静默进入系统菜单循环（<c>WM_ENTERMENULOOP</c>）并吞掉输入框接下来的首个字符（#262）。
+    /// 拦截 <c>lParam == 0</c> 可杜绝该问题，同时保留 <c>Alt+Space</c>（<c>lParam == ' '</c>）、
+    /// <c>Alt+F4</c>（<c>SC_CLOSE</c>）、原生菜单栏助记键与任务栏最小化/还原。
+    /// </summary>
+    public static bool ShouldSuppressSysCommandKeyMenu(uint wParam, IntPtr lParam, bool hasNativeMenuBar) =>
+        !hasNativeMenuBar && (wParam & 0xFFF0u) == ScKeyMenu && lParam == IntPtr.Zero;
 
     public const uint TmeHover = 0x00000001;
     public const uint TmeLeave = 0x00000002;

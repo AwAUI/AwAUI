@@ -610,6 +610,7 @@ internal static class Const
     public const uint SC_MINIMIZE = 0xF020;
     public const uint SC_MAXIMIZE = 0xF030;
     public const uint SC_CLOSE = 0xF060;
+    public const uint SC_KEYMENU = 0xF100;
     public const uint SC_RESTORE = 0xF120;
 
     // 托盘（shellapi.h）
