@@ -86,16 +86,16 @@ internal sealed partial class X11AccessibilityBridge
                 SafeReply(call, LinuxDBusValue.Int32(IndexInParent(node)));
                 break;
             case "GetRole":
-                SafeReply(call, LinuxDBusValue.UInt32(unchecked((uint)LinuxAtSpiMapping.Role(RoleOf(node, isRoot)))));
+                SafeReply(call, LinuxDBusValue.UInt32(unchecked((uint)LinuxAtSpiMapping.Role(node, isRoot))));
                 break;
             case "GetRoleName":
                 SafeReply(call, LinuxDBusValue.String(
-                    LinuxAtSpiRoles.Name(LinuxAtSpiMapping.Role(RoleOf(node, isRoot)))));
+                    LinuxAtSpiRoles.Name(LinuxAtSpiMapping.Role(node, isRoot))));
                 break;
             case "GetLocalizedRoleName":
                 // 角色名在本桥中不随语言变化；本地化名与规范名相同。
                 SafeReply(call, LinuxDBusValue.String(
-                    LinuxAtSpiRoles.Name(LinuxAtSpiMapping.Role(RoleOf(node, isRoot)))));
+                    LinuxAtSpiRoles.Name(LinuxAtSpiMapping.Role(node, isRoot))));
                 break;
             case "GetState":
             {

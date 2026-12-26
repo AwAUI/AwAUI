@@ -250,8 +250,13 @@ internal static class MacAccessibility
     }
 
     /// <summary>ARIA 角色 → NSAccessibility 子角色；没有合适的子角色时返回 null。</summary>
-    public static string? Subrole(string? ariaRole)
+    public static string? Subrole(string? ariaRole) => Subrole(ariaRole, null);
+
+    /// <summary>ARIA 角色与状态 → NSAccessibility 子角色（密码输入框返回 <c>AXSecureTextField</c>）。</summary>
+    public static string? Subrole(string? ariaRole, IReadOnlyList<string>? states)
     {
+        if (ContainsState(states, "password") && Role(ariaRole) == "AXTextField")
+            return "AXSecureTextField";
         switch (Normalize(ariaRole))
         {
             case "dialog":

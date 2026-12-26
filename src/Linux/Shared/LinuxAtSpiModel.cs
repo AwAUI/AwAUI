@@ -246,6 +246,7 @@ internal static class LinuxAtSpiRoles
     public const int PageTab = 37;
     public const int PageTabList = 38;
     public const int Panel = 39;
+    public const int PasswordText = 40;
     public const int ProgressBar = 42;
     public const int PushButton = 43;
     public const int RadioButton = 44;
@@ -439,7 +440,14 @@ internal static class LinuxAtSpiMapping
         }
     }
 
-    public static string RoleName(AccessibilityNodeSnapshot node) => LinuxAtSpiRoles.Name(Role(node.Role));
+    public static int Role(AccessibilityNodeSnapshot? node, bool isRoot = false)
+    {
+        if (isRoot) return LinuxAtSpiRoles.Frame;
+        if (HasState(node, "password")) return LinuxAtSpiRoles.PasswordText;
+        return Role(node?.Role);
+    }
+
+    public static string RoleName(AccessibilityNodeSnapshot node) => LinuxAtSpiRoles.Name(Role(node));
 
     public static bool HasState(AccessibilityNodeSnapshot? node, string state)
     {

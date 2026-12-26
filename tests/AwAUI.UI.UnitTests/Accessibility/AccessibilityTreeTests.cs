@@ -339,6 +339,46 @@ public class AccessibilityTreeTests
         Assert.Equal(tree.FindById("save")!.Bounds, node.Bounds);
     }
 
+    [Fact]
+    public void Password_input_masks_value_and_reports_password_state_without_leaking_plaintext()
+    {
+        const string secret = "made-up-secret";
+        var root = Mount(new Input { Id = "pwd", InputType = "password", Value = secret });
+        var input = (InputElement)root.RootElement.ById("pwd");
+        input.SetSelectionRange(1, 5);
+        input.SetCompositionState("secret-ime", 0, 0, 10);
+
+        var tree = Tree(root);
+        var node = tree.FindById("pwd")!;
+        Assert.True((node.State & AccessibilityState.Password) != 0);
+        Assert.NotNull(node.Value);
+        Assert.DoesNotContain(secret, node.Value, StringComparison.Ordinal);
+        Assert.Equal(new string('•', secret.Length), node.Value);
+        Assert.NotNull(node.Text);
+        Assert.Equal(new string('•', secret.Length), node.Text!.Value);
+        Assert.Equal("", node.Text.SelectedText);
+        Assert.False(node.Text.IsComposing);
+        Assert.Equal("", node.Text.CompositionText);
+        Assert.Equal(1, node.Text.SelectionStart);
+        Assert.Equal(5, node.Text.SelectionEnd);
+
+        var snapshot = tree.CreateSnapshot();
+        var snapNode = snapshot.Find("pwd")!;
+        Assert.Contains("password", snapNode.States);
+        Assert.Equal(new string('•', secret.Length), snapNode.Value);
+        Assert.NotNull(snapNode.Text);
+        Assert.Equal(new string('•', secret.Length), snapNode.Text!.Value);
+        Assert.Equal("", snapNode.Text.SelectedText);
+        Assert.Equal("", snapNode.Text.CompositionText);
+        // Password managers / assistive technology can still fill via SetValue.
+        Assert.Contains(AwAUI.Platform.AccessibilityActionKind.SetValue, snapNode.Actions);
+        Assert.True(node.Perform(AccessibilityAction.SetValue, "next-secret"));
+        Assert.Equal("next-secret", input.Value);
+        var updatedSnap = tree.CreateSnapshot().Find("pwd")!;
+        Assert.Equal(new string('•', "next-secret".Length), updatedSnap.Value);
+        Assert.DoesNotContain("next-secret", updatedSnap.Value!, StringComparison.Ordinal);
+    }
+
     sealed class RawTagNode : ElementNode
     {
         public RawTagNode(string tag) => TagName = tag;

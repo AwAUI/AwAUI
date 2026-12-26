@@ -54,6 +54,9 @@ public enum AccessibilityState
 
     /// <summary>实时区域。</summary>
     LiveRegion = 1 << 13,
+
+    /// <summary>密码输入（值会被掩码隐藏）。</summary>
+    Password = 1 << 14,
 }
 
 /// <summary>
@@ -171,6 +174,22 @@ public sealed class AccessibilityTextInfo
 {
     internal AccessibilityTextInfo(InputElement input)
     {
+        if (input.IsPassword)
+        {
+            Value = TextEditing.Mask(input.Value);
+            SelectionStart = TextEditing.ToDisplay(input.Value, input.SelectionStart, password: true);
+            SelectionEnd = TextEditing.ToDisplay(input.Value, input.SelectionEnd, password: true);
+            SelectionAnchor = TextEditing.ToDisplay(input.Value, input.SelectionAnchor, password: true);
+            SelectionFocus = TextEditing.ToDisplay(input.Value, input.SelectionFocus, password: true);
+            SelectedText = "";
+            IsComposing = false;
+            CompositionText = "";
+            CompositionStart = 0;
+            CompositionSelectionStart = 0;
+            CompositionSelectionEnd = 0;
+            return;
+        }
+
         Value = input.Value;
         SelectionStart = input.SelectionStart;
         SelectionEnd = input.SelectionEnd;

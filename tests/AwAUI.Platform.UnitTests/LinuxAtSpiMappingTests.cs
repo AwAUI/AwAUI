@@ -424,4 +424,15 @@ public class LinuxAtSpiMappingTests
             LinuxDBusValue.Variant(LinuxDBusValue.String("x")), out _, out error, out _));
         Assert.Equal("org.freedesktop.DBus.Error.PropertyReadOnly", error);
     }
+
+    [Fact]
+    public void Password_textbox_maps_to_atspi_password_text_role()
+    {
+        var password = Node("textbox", states: new[] { "password" });
+        var plain = Node("textbox");
+        Assert.Equal(LinuxAtSpiRoles.PasswordText, LinuxAtSpiMapping.Role(password));
+        Assert.Equal("password text", LinuxAtSpiMapping.RoleName(password));
+        Assert.Equal(LinuxAtSpiRoles.Text, LinuxAtSpiMapping.Role(plain));
+        Assert.Equal("text", LinuxAtSpiMapping.RoleName(plain));
+    }
 }

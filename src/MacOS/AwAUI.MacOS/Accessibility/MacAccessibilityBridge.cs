@@ -338,7 +338,7 @@ internal sealed class MacAccessibilityBridge : AccessibilityBridge, IDisposable
         var states = src.States ?? Array.Empty<string>();
         node.Role = src.Role ?? "";
         node.AxRole = MacAccessibility.Role(node.Role);
-        node.AxSubrole = MacAccessibility.Subrole(node.Role);
+        node.AxSubrole = MacAccessibility.Subrole(node.Role, states);
         node.Name = src.Name;
         node.Description = src.Description;
         node.ValueText = src.Value;

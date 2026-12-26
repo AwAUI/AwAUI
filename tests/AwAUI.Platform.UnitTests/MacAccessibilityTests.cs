@@ -294,4 +294,12 @@ public class MacAccessibilityTests
         Assert.False(MacAccessibility.ContainsState(states, "selected"));
         Assert.False(MacAccessibility.ContainsState(null, "focused"));
     }
+
+    [Fact]
+    public void Maps_password_textbox_to_AXSecureTextField_subrole()
+    {
+        Assert.Equal("AXSecureTextField", MacAccessibility.Subrole("textbox", new[] { "password" }));
+        Assert.Null(MacAccessibility.Subrole("textbox", new[] { "focused" }));
+        Assert.Null(MacAccessibility.Subrole("button", new[] { "password" }));
+    }
 }

@@ -424,6 +424,26 @@ public class Win32AccessibilityTests
         Assert.False(core.RequestAction(999, AccessibilityActionKind.Invoke));
     }
 
+    [Fact]
+    public void Password_node_reports_IsPassword_true_and_never_exposes_plaintext()
+    {
+        var core = new Win32AccessibilityProviderCore();
+        core.TryUpdate(Snapshot(1, "root",
+            Node("root", "root", childIds: new[] { "pwd", "plain" }),
+            Node("pwd", "textbox", parent: "root", value: "••••••", states: new[] { "password" },
+                actions: new[] { AccessibilityActionKind.SetValue },
+                text: new AccessibilityTextSnapshot { Value = "••••••" }),
+            Node("plain", "textbox", parent: "root", value: "hello",
+                actions: new[] { AccessibilityActionKind.SetValue },
+                text: new AccessibilityTextSnapshot { Value = "hello" })));
+
+        int pwdId = core.Index!.EntryId("pwd");
+        int plainId = core.Index!.EntryId("plain");
+        Assert.True(core.GetProperty(pwdId, Win32UiaPropertyIds.IsPassword) is true);
+        Assert.True(core.GetProperty(plainId, Win32UiaPropertyIds.IsPassword) is false);
+        Assert.Equal("••••••", core.GetProperty(pwdId, Win32UiaPropertyIds.ValueValue));
+    }
+
     // ------------------------------------------------------------ 辅助构造
 
     static AccessibilityNodeSnapshot Node(

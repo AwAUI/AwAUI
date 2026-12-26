@@ -358,7 +358,7 @@ internal sealed class WaylandAccessibilityBridge : AccessibilityBridge, IDisposa
         {
             case "GetRole":
                 return Return(call,
-                    LinuxDBusValue.UInt32((uint)(node is null ? LinuxAtSpiRoles.Frame : LinuxAtSpiMapping.Role(node.Role))));
+                    LinuxDBusValue.UInt32((uint)(node is null ? LinuxAtSpiRoles.Frame : LinuxAtSpiMapping.Role(node))));
             case "GetRoleName":
             case "GetLocalizedRoleName":
                 return Return(call, LinuxDBusValue.String(node is null ? "frame" : LinuxAtSpiMapping.RoleName(node)));

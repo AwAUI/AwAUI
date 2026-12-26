@@ -145,7 +145,7 @@ internal static class Win32AccessibilityMapping
 
     public static bool IsControlElement(AccessibilityNodeSnapshot node) => node is not null;
 
-    public static bool IsPassword(AccessibilityNodeSnapshot node) => false;
+    public static bool IsPassword(AccessibilityNodeSnapshot node) => HasState(node, "password");
 
     /// <summary>UIA ToggleState。</summary>
     public static int ToggleState(AccessibilityNodeSnapshot node)

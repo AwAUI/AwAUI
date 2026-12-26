@@ -507,6 +507,8 @@ public sealed partial class AccessibilityTree
 
     static string? ComputeValue(Element element)
     {
+        if (element is InputElement passwordInput && passwordInput.IsPassword)
+            return TextEditing.Mask(passwordInput.Value);
         return Trimmed(element.GetAttribute("aria-valuetext")) ?? Trimmed(element.GetAttribute("aria-valuenow"))
             ?? (element as InputElement)?.Value;
     }
@@ -707,6 +709,7 @@ public sealed partial class AccessibilityTree
         if ((element is InputElement input && input.ReadOnly) || Truthy(element.GetAttribute("aria-readonly"))
             || Truthy(element.GetAttribute("readonly")))
             state |= AccessibilityState.ReadOnly;
+        if (element is InputElement pwd && pwd.IsPassword) state |= AccessibilityState.Password;
         if (Truthy(element.GetAttribute("aria-multiselectable"))) state |= AccessibilityState.MultiSelectable;
         if (live != AccessibilityLiveRegion.Off) state |= AccessibilityState.LiveRegion;
         if (IsStaticTextRole(role) || role == "heading") state |= AccessibilityState.ReadOnly;
@@ -871,6 +874,7 @@ public sealed partial class AccessibilityTree
         if ((state & AccessibilityState.ReadOnly) != 0) names.Add("readonly");
         if ((state & AccessibilityState.MultiSelectable) != 0) names.Add("multiselectable");
         if ((state & AccessibilityState.LiveRegion) != 0) names.Add("live");
+        if ((state & AccessibilityState.Password) != 0) names.Add("password");
         return names;
     }
 
