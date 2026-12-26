@@ -226,6 +226,7 @@ internal sealed class FramebufferWindow : WindowImpl
     public override WindowState WindowState => WindowState.FullScreen;
     public override WindowCapabilities Capabilities => WindowCapabilities.HideWithoutDestroy;
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Overlay;
+    public override ScrollEdgeEffect PreferredScrollEdgeEffect => ScrollEdgeEffect.Overpan;
     internal bool FrameRequested => _visible && Volatile.Read(ref _frameRequested) != 0;
 
     public override void Show()

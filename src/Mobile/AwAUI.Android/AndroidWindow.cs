@@ -127,6 +127,7 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     public override WindowState WindowState => _windowState;
     public override bool IsActive => _isActive;
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Overlay;
+    public override ScrollEdgeEffect PreferredScrollEdgeEffect => ScrollEdgeEffect.Stretch;
 
     public override WindowCapabilities Capabilities =>
         WindowCapabilities.WindowThemeOverride

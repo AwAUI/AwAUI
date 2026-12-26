@@ -6,6 +6,26 @@ namespace AwAUI.Platform.UnitTests;
 public class GtkInputTests
 {
     [Theory]
+    [InlineData(false, 6, true)]
+    [InlineData(true, 4, true)]
+    [InlineData(true, 6, false)]
+    [InlineData(false, 4, false)]
+    [InlineData(true, 0, false)]
+    public void Smooth_scroll_only_marks_a_touchpad_for_the_matching_gdk_version(bool gtk4, int source, bool touchpad)
+    {
+        var input = new GtkInput();
+        bool identified = GtkInput.IsTouchpad(gtk4, source);
+        Assert.Equal(touchpad, identified);
+        var scroll = input.Wheel(null, 0, 1, pixels: true, KeyModifiers.None, default, identified);
+        Assert.Equal(touchpad ? PointerType.Touch : PointerType.Mouse, scroll.Device);
+        Assert.Equal(ScrollPhase.None, scroll.ScrollPhase);
+        Assert.Equal(-1f, scroll.WheelDeltaY);
+        var stop = input.Wheel(null, 0, 0, pixels: false, KeyModifiers.None, default, identified, stop: true);
+        Assert.Equal(touchpad ? ScrollPhase.Ended : ScrollPhase.None, stop.ScrollPhase);
+        Assert.Equal(touchpad, stop.PreciseWheel);
+    }
+
+    [Theory]
     [InlineData(1, PointerButtons.Left)]
     [InlineData(2, PointerButtons.Middle)]
     [InlineData(3, PointerButtons.Right)]

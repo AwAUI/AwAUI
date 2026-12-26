@@ -6,6 +6,9 @@ namespace AwAUI.X11;
 
 internal static class X11Input2Logic
 {
+    internal static bool HasTouchpadProperty(ReadOnlySpan<ulong> properties, ulong tapping, ulong synaptics) =>
+        (tapping != 0 && properties.Contains(tapping)) || (synaptics != 0 && properties.Contains(synaptics));
+
     // XI2.h event type numbers (duplicated from Interop/Xi.cs so this file stays compilable into the unit tests)
     const int XI_ButtonPress = 4, XI_ButtonRelease = 5, XI_Motion = 6, XI_TouchBegin = 18, XI_TouchUpdate = 19, XI_TouchEnd = 20;
 

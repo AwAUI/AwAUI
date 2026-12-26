@@ -10,6 +10,7 @@ internal sealed unsafe class X11Input2Devices
 {
     public struct DeviceInfo
     {
+        public bool IsTouchpad;
         public bool HasPressure;
         public int PressureNumber;
         public double PressureMin;
@@ -42,6 +43,8 @@ internal sealed unsafe class X11Input2Devices
 
         ulong absPressure = InternAtom(display, "Abs Pressure");
         ulong absMtPressure = InternAtom(display, "Abs MT Pressure");
+        ulong tapping = InternAtom(display, "libinput Tapping Enabled");
+        ulong synaptics = InternAtom(display, "Synaptics Capabilities");
         try
         {
             byte* basePtr = (byte*)devices;
@@ -72,6 +75,11 @@ internal sealed unsafe class X11Input2Devices
                             info.PressureMax = *(double*)(cls + 32);
                         }
                     }
+                    else if (type == Xi.XITouchClass)
+                    {
+                        // XITouchClassInfo.mode 与 XIValuatorClassInfo.number 均位于偏移 8。
+                        info.IsTouchpad = number == Xi.XIDependentTouch;
+                    }
                     else if (type == Xi.XIScrollClass)
                     {
                         int scrollType = *(int*)(cls + 12);
@@ -90,7 +98,22 @@ internal sealed unsafe class X11Input2Devices
                 }
                 // Master devices merge classes of their slaves and can be useful fallback, but floating/slave
                 // pointers carry the authoritative valuator classes. Keep all devices; lookup prefers sourceid.
-                _ = use;
+                // libinput 没有暴露触点时用触控板专有属性识别。仅在枚举设备时查询，绝不在 Motion 上往返 X Server。
+                if (use is not (Xi.XISlavePointer or Xi.XIFloatingSlave)) info.IsTouchpad = false;
+                else if (!info.IsTouchpad && (info.VerticalScrollNumber >= 0 || info.HorizontalScrollNumber >= 0))
+                {
+                    int propertyCount = 0;
+                    ulong* properties = Xi.XIListProperties(display, deviceId, &propertyCount);
+                    if (properties != null)
+                    {
+                        try
+                        {
+                            info.IsTouchpad = propertyCount > 0 && X11Input2Logic.HasTouchpadProperty(
+                                new ReadOnlySpan<ulong>(properties, propertyCount), tapping, synaptics);
+                        }
+                        finally { XFree(properties); }
+                    }
+                }
                 result._devices[deviceId] = info;
             }
         }

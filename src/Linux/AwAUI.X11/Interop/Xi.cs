@@ -19,6 +19,8 @@ internal static unsafe class Xi
 
     public const int XIValuatorClass = 2;
     public const int XIScrollClass = 3;
+    public const int XITouchClass = 8;
+    public const int XIDependentTouch = 2;
 
     public const int XIScrollTypeVertical = 1;
     public const int XIScrollTypeHorizontal = 2;
@@ -44,6 +46,9 @@ internal static unsafe class Xi
 
     [DllImport(LibXi, ExactSpelling = true)]
     public static extern void XIFreeDeviceInfo(IntPtr devices);
+
+    [DllImport(LibXi, ExactSpelling = true)]
+    public static extern ulong* XIListProperties(IntPtr display, int deviceid, int* num_props_return);
 
     /// <summary>
     /// <c>int XISelectEvents(Display*, Window, XIEventMask*, int)</c>. The return value only reports client-side failures

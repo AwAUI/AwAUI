@@ -5,6 +5,15 @@ namespace AwAUI.Platform.UnitTests;
 public unsafe class X11Input2Tests
 {
     [Fact]
+    public void Touchpad_detection_uses_device_properties_instead_of_scroll_resolution()
+    {
+        Assert.True(X11Input2Logic.HasTouchpadProperty([5, 9, 18], 9, 10));
+        Assert.True(X11Input2Logic.HasTouchpadProperty([5, 9, 18], 10, 18));
+        Assert.False(X11Input2Logic.HasTouchpadProperty([5, 9, 18], 12, 10));
+        Assert.False(X11Input2Logic.HasTouchpadProperty([0], 0, 0));
+    }
+
+    [Fact]
     public void Valuator_masks_use_one_bit_per_valuator_number()
     {
         byte* mask = stackalloc byte[3];
