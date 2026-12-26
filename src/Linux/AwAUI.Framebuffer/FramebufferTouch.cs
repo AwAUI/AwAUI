@@ -1,143 +1,140 @@
 using System;
 using AwAUI.Platform;
+using static AwAUI.Framebuffer.FramebufferNative;
 
 namespace AwAUI.Framebuffer;
 
-/// <summary>把 Linux evdev 触摸事件转换为 AwAUI 的单指触摸事件。</summary>
+internal enum FramebufferTouchMode { Legacy, TypeB }
+
+/// <summary>按设备探测时选定的轴和量程解码单指触摸。Type B 只跟踪 slot 0。</summary>
 internal sealed class FramebufferTouchDecoder
 {
     readonly int _width;
     readonly int _height;
-    readonly int _minimumX;
-    readonly int _maximumX;
-    readonly int _minimumY;
-    readonly int _maximumY;
-    readonly int _minimumPressure;
-    readonly int _maximumPressure;
+    readonly FbInputAbsInfo _axisX, _axisY, _axisPressure;
+    readonly ushort _touchKey;
     int _slot;
-    bool _hasTrackingId;
     int _trackingId = -1;
-    long _activeTrackingId = -1;
-    bool _touchButton;
-    bool _active;
+    long _activePointerId;
+    Point _lastPosition;
+    bool _dropped;
     bool _changed;
     int _x;
     int _y;
-    int _pressure;
-    bool _hasPressure;
+    int? _pressure;
 
-    public FramebufferTouchDecoder(int width, int height, FramebufferNative.FbInputAbsInfo x,
-        FramebufferNative.FbInputAbsInfo y, FramebufferNative.FbInputAbsInfo pressure)
+    public FramebufferTouchMode Mode { get; }
+
+    public FramebufferTouchDecoder(int width, int height, FramebufferTouchMode mode,
+        FbInputAbsInfo x, FbInputAbsInfo y, FbInputAbsInfo pressure, ushort touchKey = BTN_TOUCH)
     {
         _width = Math.Max(1, width);
         _height = Math.Max(1, height);
-        _minimumX = x.Minimum;
-        _maximumX = x.Maximum > x.Minimum ? x.Maximum : x.Minimum + 1;
-        _minimumY = y.Minimum;
-        _maximumY = y.Maximum > y.Minimum ? y.Maximum : y.Minimum + 1;
-        _minimumPressure = pressure.Minimum;
-        _maximumPressure = pressure.Maximum > pressure.Minimum ? pressure.Maximum : pressure.Minimum + 1;
+        Mode = mode;
+        _touchKey = touchKey;
+        _axisX = x;
+        _axisY = y;
+        _axisPressure = pressure;
+        _x = x.Value;
+        _y = y.Value;
     }
 
-    public void Process(in FramebufferInputEvent input, Action<RawPointerEvent> sink)
+    /// <returns>丢包后的第一个 SYN_REPORT 返回 true，调用方需从设备重新读取轴状态。</returns>
+    public bool Process(in FramebufferInputEvent input, Action<RawPointerEvent> sink)
     {
-        switch (input.Type)
+        if (input.Type == EV_SYN && input.Code == SYN_DROPPED)
         {
-            case FramebufferNative.EV_ABS:
-                ProcessAbsolute(input.Code, input.Value);
-                break;
-            case FramebufferNative.EV_KEY:
-                if (input.Code is FramebufferNative.BTN_TOUCH or FramebufferNative.BTN_TOOL_FINGER)
-                {
-                    _touchButton = input.Value != 0;
-                    _changed = true;
-                }
-                break;
-            case FramebufferNative.EV_SYN when input.Code == FramebufferNative.SYN_REPORT:
-                Flush(sink);
-                break;
+            _dropped = true;
+            Cancel(sink);
+            return false;
         }
+        if (_dropped) return input.Type == EV_SYN && input.Code == SYN_REPORT;
+
+        if (input.Type == EV_SYN && input.Code == SYN_REPORT)
+        {
+            if (_changed) Flush(sink);
+        }
+        else if (Mode == FramebufferTouchMode.TypeB)
+        {
+            if (input.Type != EV_ABS) return false;
+            if (input.Code == ABS_MT_SLOT) _slot = input.Value;
+            else if (_slot == 0)
+            {
+                switch (input.Code)
+                {
+                    case ABS_MT_TRACKING_ID: _trackingId = input.Value; break;
+                    case ABS_MT_POSITION_X: _x = input.Value; break;
+                    case ABS_MT_POSITION_Y: _y = input.Value; break;
+                    case ABS_MT_PRESSURE: _pressure = input.Value; break;
+                    default: return false;
+                }
+                _changed = true;
+            }
+        }
+        else
+        {
+            switch (input.Type, input.Code)
+            {
+                case (EV_KEY, var key) when key == _touchKey && input.Value is 0 or 1:
+                    _trackingId = input.Value == 1 ? 0 : -1;
+                    break;
+                case (EV_ABS, ABS_X): _x = input.Value; break;
+                case (EV_ABS, ABS_Y): _y = input.Value; break;
+                case (EV_ABS, ABS_PRESSURE): _pressure = input.Value; break;
+                default: return false;
+            }
+            _changed = true;
+        }
+        return false;
     }
 
-    void ProcessAbsolute(ushort code, int value)
+    public void Cancel(Action<RawPointerEvent> sink)
     {
-        switch (code)
-        {
-            case FramebufferNative.ABS_MT_SLOT:
-                _slot = value;
-                break;
-            case FramebufferNative.ABS_MT_TRACKING_ID:
-                if (_slot == 0)
-                {
-                    _hasTrackingId = true;
-                    _trackingId = value;
-                    _changed = true;
-                }
-                break;
-            case FramebufferNative.ABS_MT_POSITION_X when _slot == 0:
-            case FramebufferNative.ABS_X:
-                _x = value;
-                _changed = true;
-                break;
-            case FramebufferNative.ABS_MT_POSITION_Y when _slot == 0:
-            case FramebufferNative.ABS_Y:
-                _y = value;
-                _changed = true;
-                break;
-            case FramebufferNative.ABS_PRESSURE:
-                _pressure = value;
-                _hasPressure = true;
-                _changed = true;
-                break;
-        }
+        _trackingId = -1;
+        _pressure = null;
+        _changed = false;
+        if (_activePointerId == 0) return;
+        long id = _activePointerId;
+        _activePointerId = 0;
+        sink(new RawPointerEvent(RawPointerEventType.Cancel, PointerType.Touch, id, _lastPosition,
+            PointerButtons.None, PointerButtons.None, KeyModifiers.None, FramebufferClock.MonotonicTime(), 0f));
+    }
+
+    // evdev 只发送变化的轴。恢复坐标和当前 slot，但必须等新的按下或 tracking ID 才开始手势。
+    public void Resynchronize(int slot, int x, int y)
+    {
+        _slot = slot;
+        _x = x;
+        _y = y;
+        _dropped = false;
     }
 
     void Flush(Action<RawPointerEvent> sink)
     {
-        bool down = _hasTrackingId ? _trackingId >= 0 : _touchButton;
-        long nextId = _hasTrackingId && _trackingId >= 0 ? _trackingId + 1L : 1L;
-        var position = new Point(Map(_x, _minimumX, _maximumX, _width), Map(_y, _minimumY, _maximumY, _height));
-        float pressure = _hasPressure && _maximumPressure > _minimumPressure
-            ? Math.Clamp((_pressure - _minimumPressure) / (float)(_maximumPressure - _minimumPressure), 0f, 1f)
-            : down ? 0.5f : 0f;
-        TimeSpan timestamp = FramebufferClock.MonotonicTime();
-
-        if (!down)
-        {
-            if (_active)
-            {
-                sink(new RawPointerEvent(RawPointerEventType.Up, PointerType.Touch, _activeTrackingId,
-                    position, PointerButtons.Left, PointerButtons.None, KeyModifiers.None, timestamp, 0f));
-                _active = false;
-            }
-        }
-        else if (!_active)
-        {
-            _active = true;
-            _activeTrackingId = nextId;
-            sink(new RawPointerEvent(RawPointerEventType.Down, PointerType.Touch, _activeTrackingId,
-                position, PointerButtons.Left, PointerButtons.Left, KeyModifiers.None, timestamp, pressure));
-        }
-        else if (_activeTrackingId != nextId)
-        {
-            sink(new RawPointerEvent(RawPointerEventType.Up, PointerType.Touch, _activeTrackingId,
-                position, PointerButtons.Left, PointerButtons.None, KeyModifiers.None, timestamp, 0f));
-            _activeTrackingId = nextId;
-            sink(new RawPointerEvent(RawPointerEventType.Down, PointerType.Touch, _activeTrackingId,
-                position, PointerButtons.Left, PointerButtons.Left, KeyModifiers.None, timestamp, pressure));
-        }
-        else if (_changed)
-        {
-            sink(new RawPointerEvent(RawPointerEventType.Move, PointerType.Touch, _activeTrackingId,
-                position, PointerButtons.None, PointerButtons.Left, KeyModifiers.None, timestamp, pressure));
-        }
-
         _changed = false;
+        long nextId = _trackingId + 1L;
+        if (nextId <= 0 && _activePointerId == 0) return;
+        var position = new Point(Normalize(_x, _axisX) * (_width - 1), Normalize(_y, _axisY) * (_height - 1));
+        var timestamp = FramebufferClock.MonotonicTime();
+        if (_activePointerId != 0 && _activePointerId != nextId)
+        {
+            long id = _activePointerId;
+            _activePointerId = 0;
+            sink(new RawPointerEvent(RawPointerEventType.Up, PointerType.Touch, id,
+                nextId > 0 ? _lastPosition : position, PointerButtons.Left, PointerButtons.None,
+                KeyModifiers.None, timestamp, 0f));
+        }
+        if (nextId <= 0) return;
+
+        bool down = _activePointerId == 0;
+        _activePointerId = nextId;
+        _lastPosition = position;
+        float pressure = _pressure is int value ? Normalize(value, _axisPressure) : 0.5f;
+        sink(new RawPointerEvent(down ? RawPointerEventType.Down : RawPointerEventType.Move,
+            PointerType.Touch, nextId, position, down ? PointerButtons.Left : PointerButtons.None,
+            PointerButtons.Left, KeyModifiers.None, timestamp, pressure));
     }
 
-    static float Map(int value, int minimum, int maximum, int size)
-    {
-        float normalized = Math.Clamp((value - minimum) / (float)(maximum - minimum), 0f, 1f);
-        return normalized * Math.Max(0, size - 1);
-    }
+    static float Normalize(int value, FbInputAbsInfo axis) =>
+        Math.Clamp(((long)value - axis.Minimum) / (float)Math.Max(1L, (long)axis.Maximum - axis.Minimum), 0f, 1f);
 }

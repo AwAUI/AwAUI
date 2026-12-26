@@ -99,7 +99,15 @@ public class FramebufferMouseTests
         keys[BTN_LEFT / 8] = 1;
         Assert.False(FramebufferInputDevice.IsMouse([0x40], keys));
         Assert.True(FramebufferInputDevice.IsMouse([0x43, 1], keys));
-        Assert.Equal(IntPtr.Size == 4 ? 16 : 24, Marshal.SizeOf<FramebufferInputDevice.InputEvent>());
+    }
+
+    [Fact]
+    public void Evdev_layout_uses_two_native_words_even_with_64_bit_libc_time()
+    {
+        int timestamp = IntPtr.Size == 4 ? 8 : 16;
+        Assert.Equal(timestamp, Marshal.OffsetOf<FramebufferInputDevice.InputEvent>(nameof(FramebufferInputDevice.InputEvent.Type)).ToInt32());
+        Assert.Equal(timestamp + 4, Marshal.OffsetOf<FramebufferInputDevice.InputEvent>(nameof(FramebufferInputDevice.InputEvent.Value)).ToInt32());
+        Assert.Equal(timestamp + 8, Marshal.SizeOf<FramebufferInputDevice.InputEvent>());
     }
 
     [Theory]

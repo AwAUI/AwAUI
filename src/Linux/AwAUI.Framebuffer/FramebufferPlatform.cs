@@ -5,15 +5,21 @@ using System.Threading;
 using AwAUI.Graphics;
 using AwAUI.Platform;
 using AwAUI.Threading;
+using static AwAUI.Framebuffer.FramebufferNative;
 
 namespace AwAUI.Framebuffer;
 
 /// <summary>无 X11 / Wayland 的 Linux fbdev 平台，面向单屏全屏嵌入式设备。</summary>
+/// <remarks>
+/// 本后端不接管或切换 VT。若显示器同时由 fbcon 使用，启动器应在运行期间将活动 VT 托管为
+/// KD_GRAPHICS 并在退出后恢复原模式，或在系统侧关闭控制台光标并将日志重定向到其他终端，
+/// 避免文本控制台覆盖应用画面。
+/// </remarks>
 public sealed class FramebufferPlatform : PlatformBackend
 {
     readonly FramebufferDispatcher _dispatcher = new();
     readonly List<FramebufferWindow> _windows = new();
-    bool _exit;
+    volatile bool _exit;
 
     public override string Name => "Linux Framebuffer";
     public override IDispatcher Dispatcher => _dispatcher;
@@ -29,30 +35,48 @@ public sealed class FramebufferPlatform : PlatformBackend
     }
 
     internal void Remove(FramebufferWindow window) => _windows.Remove(window);
-    internal void Wake() { }
+    internal void Wake() => _dispatcher.Wake();
 
     public override void Run()
     {
         _exit = false;
+        long interval = Stopwatch.Frequency / 60;
         long nextFrame = 0;
-        while (!_exit && (!ExitOnLastWindowClose || _windows.Count != 0))
+        _dispatcher.BeginRun();
+        try
         {
-            _dispatcher.Drain();
-            if (_windows.Count == 0) break;
-            FramebufferWindow window = _windows[0];
-            long now = Stopwatch.GetTimestamp();
-            if (window.FrameRequested && now >= nextFrame)
+            while (!_exit && (!ExitOnLastWindowClose || _windows.Count != 0))
             {
-                window.DeliverFrame(FramebufferClock.MonotonicTime());
-                nextFrame = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 60;
-            }
+                _dispatcher.Drain();
+                if (_exit) break;
+                if (_windows.Count == 0)
+                {
+                    if (ExitOnLastWindowClose) break;
+                    _dispatcher.Poll(500);
+                    continue;
+                }
 
-            int timeout = window.FrameRequested
-                ? Math.Clamp((int)((nextFrame - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency), 0, 16)
-                : 16;
-            if (!_exit) window.PollInput(timeout);
+                FramebufferWindow window = _windows[0];
+                long now = Stopwatch.GetTimestamp();
+                if (window.FrameRequested && now >= nextFrame)
+                {
+                    nextFrame = NextFrameDeadline(nextFrame, now, interval);
+                    window.DeliverFrame(FramebufferClock.MonotonicTime());
+                }
+
+                // 同步渲染已消耗的时间从本帧预算中扣除。向上取整，避免最后不足 1ms 时忙等。
+                int timeout = window.FrameRequested
+                    ? (int)Math.Max(0, Math.Ceiling((nextFrame - Stopwatch.GetTimestamp()) * 1000.0 / Stopwatch.Frequency))
+                    : 500;
+                if (!_exit) window.PollInput(_dispatcher, timeout);
+            }
         }
+        finally { _dispatcher.EndRun(); }
     }
+
+    // 与 X11 一致，轻微迟到时保持原节拍，空闲或落后一整帧时从本帧开始重新计时。
+    internal static long NextFrameDeadline(long due, long now, long interval) =>
+        (due == 0 || now - due >= interval ? now : due) + interval;
 
     public override void Exit()
     {
@@ -61,21 +85,80 @@ public sealed class FramebufferPlatform : PlatformBackend
     }
 }
 
-internal sealed class FramebufferDispatcher : IDispatcher
+internal sealed unsafe class FramebufferDispatcher : IDispatcher
 {
     readonly Queue<Action> _queue = new();
     readonly object _gate = new();
     readonly int _threadId = Environment.CurrentManagedThreadId;
+    int _wakeFd = -1;
 
     public bool CheckAccess() => Environment.CurrentManagedThreadId == _threadId;
 
     public void Post(Action action)
     {
         if (action is null) throw new ArgumentNullException(nameof(action));
-        lock (_gate) _queue.Enqueue(action);
+        lock (_gate)
+        {
+            _queue.Enqueue(action);
+            if (_queue.Count == 1) Signal();
+        }
     }
 
-    public void Wake() { }
+    // 描述符仅在 Run 时存在。关闭和跨线程写入共用同一把锁，避免误写已复用的 fd。
+    public void BeginRun()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        lock (_gate) _wakeFd = eventfd(0, O_NONBLOCK | O_CLOEXEC);
+    }
+
+    public void EndRun()
+    {
+        lock (_gate)
+        {
+            if (_wakeFd >= 0) close(_wakeFd);
+            _wakeFd = -1;
+        }
+    }
+
+    public void Wake()
+    {
+        lock (_gate) Signal();
+    }
+
+    void Signal()
+    {
+        if (_wakeFd >= 0) _ = eventfd_write(_wakeFd, 1);
+    }
+
+    public (short Touch, short Mouse) Poll(int timeout, int touchFd = -1, int mouseFd = -1)
+    {
+        lock (_gate)
+        {
+            if (_queue.Count != 0) timeout = 0; // Drain 达到批次上限
+        }
+        // eventfd 不可用时保留短轮询，避免长时间阻塞后台投递。
+        if (_wakeFd < 0)
+        {
+            timeout = Math.Min(timeout, 16);
+            if (touchFd < 0 && mouseFd < 0)
+            {
+                if (timeout > 0) Thread.Sleep(timeout);
+                return default;
+            }
+        }
+        var fds = stackalloc PollFd[3];
+        fds[0] = new() { Fd = _wakeFd, Events = POLLIN };
+        fds[1] = new() { Fd = touchFd, Events = POLLIN };
+        fds[2] = new() { Fd = mouseFd, Events = POLLIN };
+        int ready = poll(fds, 3, timeout);
+        if (ready <= 0)
+        {
+            if (ready < 0) Thread.Sleep(5);
+            return default;
+        }
+        if ((fds[0].Revents & POLLIN) != 0) _ = eventfd_read(_wakeFd, out _);
+        return (fds[1].Revents, fds[2].Revents);
+    }
 
     public void Drain()
     {
@@ -99,13 +182,14 @@ internal sealed class FramebufferWindow : WindowImpl
     FramebufferInputDevice? _touch;
     FramebufferInputDevice? _mouse;
     readonly Action<RawPointerEvent> _dispatch;
+    long _nextTouchProbe;
     long _nextMouseProbe;
     CursorShape _shape = CursorShape.Arrow;
     bool _mouseVisible;
     readonly Size _clientSize;
-    bool _closed;
+    volatile bool _closed;
     bool _visible;
-    bool _frameRequested;
+    int _frameRequested;
     string _title;
 
     public FramebufferWindow(FramebufferPlatform platform, WindowOptions options)
@@ -122,8 +206,7 @@ internal sealed class FramebufferWindow : WindowImpl
         _dispatch = DispatchPointer;
         try
         {
-            _touch = FramebufferInputDevice.TryOpen(_surface.Size, mouse: false);
-            ProbeMouse();
+            ProbeInputs();
         }
         catch
         {
@@ -141,21 +224,28 @@ internal sealed class FramebufferWindow : WindowImpl
     public override WindowState WindowState => WindowState.FullScreen;
     public override WindowCapabilities Capabilities => WindowCapabilities.HideWithoutDestroy;
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Overlay;
-    internal bool FrameRequested => _visible && _frameRequested;
+    internal bool FrameRequested => _visible && Volatile.Read(ref _frameRequested) != 0;
 
     public override void Show()
     {
         if (_closed) return;
         _visible = true;
         UpdatePointer();
+        _surface.SetVisible(true);
         RequestFrame();
     }
 
     public override void Hide()
     {
-        if (_closed) return;
+        if (_closed || !_visible) return;
         _visible = false;
+        _surface.SetVisible(false);
         UpdatePointer();
+        // 隐藏后抬起和断开事件不再派发，先结束框架持有的手势和指针捕获。
+        _touch?.Touch?.Cancel(CancelPointer);
+        if (_mouse?.Mouse is { Buttons: not PointerButtons.None } mouse) mouse.Cancel(CancelPointer);
+
+        void CancelPointer(RawPointerEvent e) => Events?.OnPointer(e);
     }
 
     public override void SetCursor(CursorShape cursor)
@@ -169,23 +259,31 @@ internal sealed class FramebufferWindow : WindowImpl
     public override void RequestFrame()
     {
         if (_closed) return;
-        _frameRequested = true;
-        _platform.Wake();
+        if (Interlocked.Exchange(ref _frameRequested, 1) == 0 && !_platform.Dispatcher.CheckAccess())
+            _platform.Wake();
     }
 
     internal void DeliverFrame(TimeSpan timestamp)
     {
-        if (_closed || !_visible || !_frameRequested) return;
-        _frameRequested = false;
+        if (_closed || !_visible || Interlocked.Exchange(ref _frameRequested, 0) == 0) return;
         Events?.OnFrame(timestamp);
     }
 
-    void ProbeMouse()
+    void ProbeInputs()
     {
-        _nextMouseProbe = Environment.TickCount64 + 1500;
-        _mouse = FramebufferInputDevice.TryOpen(_surface.Size, mouse: true);
-        _mouseVisible = _mouse != null;
-        UpdatePointer();
+        long now = Environment.TickCount64;
+        if (_touch is null && now >= _nextTouchProbe)
+        {
+            _nextTouchProbe = now + 1500;
+            _touch = FramebufferInputDevice.TryOpen(_surface.Size, mouse: false);
+        }
+        if (_mouse is null && now >= _nextMouseProbe)
+        {
+            _nextMouseProbe = now + 1500;
+            _mouse = FramebufferInputDevice.TryOpen(_surface.Size, mouse: true);
+            _mouseVisible = _mouse != null;
+            UpdatePointer();
+        }
     }
 
     void DispatchPointer(RawPointerEvent e)
@@ -203,39 +301,23 @@ internal sealed class FramebufferWindow : WindowImpl
             _surface.SetPointer(default, CursorShape.None, false);
     }
 
-    internal unsafe void PollInput(int timeout)
+    internal void PollInput(FramebufferDispatcher dispatcher, int timeout)
     {
         if (_closed) return;
-        if (_mouse is null && Environment.TickCount64 >= _nextMouseProbe) ProbeMouse();
-        var fds = stackalloc FramebufferNative.PollFd[2];
-        int count = 0;
-        if (_touch is { } touch)
-            fds[count++] = new() { Fd = touch.Descriptor, Events = FramebufferNative.POLLIN };
-        if (_mouse is { } mouse)
-            fds[count++] = new() { Fd = mouse.Descriptor, Events = FramebufferNative.POLLIN };
-        if (count == 0)
+        ProbeInputs();
+        var (touchEvents, mouseEvents) = dispatcher.Poll(timeout, _touch?.Descriptor ?? -1, _mouse?.Descriptor ?? -1);
+        if (touchEvents == 0 && mouseEvents == 0) return;
+        if (_touch is { } touch && !touch.Process(touchEvents, _dispatch))
         {
-            if (timeout > 0) Thread.Sleep(timeout);
-            return;
-        }
-        int ready = FramebufferNative.poll(fds, (nuint)count, timeout);
-        if (ready <= 0)
-        {
-            if (ready < 0) Thread.Sleep(5);
-            return;
-        }
-        if (_touch != null && !_touch.Process(fds[0].Revents, _dispatch))
-        {
-            _touch.Dispose();
             _touch = null;
+            _nextTouchProbe = Environment.TickCount64 + 500;
+            touch.Disconnect(_dispatch);
         }
-        if (!_closed && _mouse != null && !_mouse.Process(fds[count - 1].Revents, _dispatch))
+        if (!_closed && _mouse is { } mouse && !mouse.Process(mouseEvents, _dispatch))
         {
-            var removed = _mouse;
             _mouse = null;
-            removed.Dispose();
-            removed.Mouse?.Disconnect(_dispatch);
             _nextMouseProbe = Environment.TickCount64 + 500;
+            mouse.Disconnect(_dispatch);
         }
         // 高频鼠标一次读取可能包含多个报告，统一更新一次可见页。
         UpdatePointer();

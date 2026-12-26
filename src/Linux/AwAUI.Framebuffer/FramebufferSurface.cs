@@ -13,11 +13,8 @@ internal sealed unsafe class FramebufferSurface : NativeSurface, IFramebufferSur
     readonly IntPtr _mappedAddress;
     readonly nuint _mappedLength;
     readonly IntPtr _shadowAddress;
-    readonly int _shadowStride;
-    readonly FramebufferNative.FbFixScreenInfo _fixed;
-    readonly FramebufferNative.FbVarScreenInfo _variable;
+    readonly FramebufferPage _page;
     readonly bool _waitForVsync;
-    readonly int _bytesPerPixel;
     bool _disposed;
 
     public FramebufferSurface(string path, bool waitForVsync)
@@ -37,10 +34,7 @@ internal sealed unsafe class FramebufferSurface : NativeSurface, IFramebufferSur
                 $"FBIOGET_VSCREENINFO on '{path}'");
 
             Validate(variable, fixedInfo, path);
-            _fixed = fixedInfo;
-            _variable = variable;
-            _bytesPerPixel = checked((int)((variable.BitsPerPixel + 7) / 8));
-            _shadowStride = checked((int)variable.XRes * 4);
+            int shadowBytes = checked((int)variable.XRes * 4 * (int)variable.YRes);
 
             nuint mappedLength = checked((nuint)((ulong)fixedInfo.LineLength * variable.YResVirtual));
             if (fixedInfo.SmemLen != 0 && mappedLength > fixedInfo.SmemLen)
@@ -52,129 +46,64 @@ internal sealed unsafe class FramebufferSurface : NativeSurface, IFramebufferSur
             if (FramebufferNative.IsMapFailed(_mappedAddress))
                 throw LastError($"Cannot map framebuffer '{path}'.");
 
-            nuint shadowBytes = checked((nuint)((ulong)_shadowStride * variable.YRes));
-            _shadowAddress = Marshal.AllocHGlobal(checked((nint)shadowBytes));
-            new Span<byte>((void*)_shadowAddress, checked((int)shadowBytes)).Clear();
+            _shadowAddress = Marshal.AllocHGlobal(shadowBytes);
+            new Span<byte>((void*)_shadowAddress, shadowBytes).Clear();
+            _page = new FramebufferPage(variable, fixedInfo, _mappedAddress, _shadowAddress);
         }
         catch
         {
-            if (_mappedAddress != IntPtr.Zero && !FramebufferNative.IsMapFailed(_mappedAddress))
-                FramebufferNative.munmap(_mappedAddress, _mappedLength);
-            FramebufferNative.close(_descriptor);
+            Dispose();
             throw;
         }
     }
 
-    public override PixelSize Size => new(checked((int)_variable.XRes), checked((int)_variable.YRes));
+    public override PixelSize Size => _page.Size;
     public override double Scale => 1;
     public int Descriptor => _descriptor;
-    public int RowBytes => _shadowStride;
-    public uint BitsPerPixel => _variable.BitsPerPixel;
-
-    PixelRect Screen => new(0, 0, Size.Width, Size.Height);
-    bool _presented;
-    Point _cursor;
-    CursorShape _cursorShape = CursorShape.None;
-    bool _pressed;
+    public int RowBytes => _page.ShadowStride;
+    public uint BitsPerPixel => _page.BitsPerPixel;
 
     public ILockedFramebuffer Lock() => LockForUpdate(null);
 
     public ILockedFramebuffer LockForUpdate(PixelRect? damage)
     {
         ThrowIfDisposed();
-        return new Locked(this, _shadowAddress, Size, _shadowStride, PixelFormat.Bgra8888,
-            damage?.Intersect(Screen) ?? Screen);
+        return new Locked(this, _shadowAddress, Size, RowBytes, PixelFormat.Bgra8888,
+            damage?.Intersect(_page.Screen) ?? _page.Screen);
     }
 
-    byte* VisiblePage => (byte*)_mappedAddress
-        + (nuint)_variable.YOffset * _fixed.LineLength
-        + (nuint)_variable.XOffset * (nuint)_bytesPerPixel;
+    internal void SetVisible(bool visible)
+    {
+        ThrowIfDisposed();
+        _page.SetVisible(visible);
+    }
+
+    internal void SetPointer(Point position, CursorShape shape, bool pressed)
+    {
+        if (!_disposed) _page.SetPointer(position, shape, pressed);
+    }
 
     void Present(PixelRect damage)
     {
         ThrowIfDisposed();
-        if (damage.IsEmpty) return; // ReadPixels 使用空损伤只读锁
-        Blit(_presented ? damage : Screen);
-        _presented = true;
-        DrawCursor();
-        if (_waitForVsync)
+        if (_page.Present(damage) && _waitForVsync)
         {
             int zero = 0;
             _ = FramebufferNative.ioctl(_descriptor, FramebufferNative.FBIO_WAITFORVSYNC, ref zero);
         }
     }
 
-    // 影子缓冲只保存应用画面，光标单独写到可见页。移动时只需从影子缓冲恢复旧矩形。
-    internal void SetPointer(Point position, CursorShape shape, bool pressed)
-    {
-        if (_disposed || (_cursor == position && shape == _cursorShape && pressed == _pressed)) return;
-        if (_presented && _cursorShape != CursorShape.None)
-            Blit(FramebufferCursor.Bounds(_cursor, _cursorShape).Intersect(Screen));
-        _cursor = position;
-        _cursorShape = shape;
-        _pressed = pressed;
-        if (_presented) DrawCursor();
-    }
-
-    void DrawCursor()
-    {
-        if (_cursorShape == CursorShape.None) return;
-        var rows = FramebufferCursor.Pixels(_cursorShape);
-        var bounds = FramebufferCursor.Bounds(_cursor, _cursorShape);
-        var clip = bounds.Intersect(Screen);
-        uint ink = Encode(12, 23, 37, 255);
-        uint fill = _pressed ? Encode(84, 239, 207, 255) : Encode(255, 255, 255, 255);
-        for (int y = clip.Y; y < clip.Bottom; y++)
-        {
-            byte* row = VisiblePage + (nuint)y * _fixed.LineLength;
-            string mask = rows[y - bounds.Y];
-            for (int x = clip.X; x < clip.Right && x - bounds.X < mask.Length; x++)
-            {
-                char pixel = mask[x - bounds.X];
-                if (pixel != '.') Store(row + x * _bytesPerPixel, pixel == '#' ? ink : fill);
-            }
-        }
-    }
-
-    uint Encode(byte r, byte g, byte b, byte a) => PackChannel(r, _variable.Red)
-        | PackChannel(g, _variable.Green) | PackChannel(b, _variable.Blue) | PackChannel(a, _variable.Transparent);
-
-    void Store(byte* destination, uint pixel)
-    {
-        for (int i = 0; i < _bytesPerPixel; i++) destination[i] = (byte)(pixel >> (8 * i));
-    }
-
-    void Blit(PixelRect rect)
-    {
-        if (rect.IsEmpty) return;
-        bool bgra = _variable.BitsPerPixel == 32
-            && _variable.Red is { Offset: 16, Length: 8, MsbRight: 0 }
-            && _variable.Green is { Offset: 8, Length: 8, MsbRight: 0 }
-            && _variable.Blue is { Offset: 0, Length: 8, MsbRight: 0 }
-            && _variable.Transparent is { Offset: 24, Length: 8, MsbRight: 0 };
-        for (int y = rect.Y; y < rect.Bottom; y++)
-        {
-            byte* source = (byte*)_shadowAddress + (nuint)y * (nuint)_shadowStride + rect.X * 4;
-            byte* destination = VisiblePage + (nuint)y * _fixed.LineLength + rect.X * _bytesPerPixel;
-            if (bgra)
-            {
-                int length = rect.Width * 4;
-                Buffer.MemoryCopy(source, destination, length, length);
-                continue;
-            }
-            for (int x = 0; x < rect.Width; x++, source += 4, destination += _bytesPerPixel)
-                Store(destination, Encode(source[2], source[1], source[0], source[3]));
-        }
-    }
-
-    static void Validate(FramebufferNative.FbVarScreenInfo variable,
+    internal static void Validate(FramebufferNative.FbVarScreenInfo variable,
         FramebufferNative.FbFixScreenInfo fixedInfo, string path)
     {
         if (variable.XRes == 0 || variable.YRes == 0 || variable.XResVirtual < variable.XRes
             || variable.YResVirtual < variable.YRes || variable.XOffset > variable.XResVirtual - variable.XRes
             || variable.YOffset > variable.YResVirtual - variable.YRes)
             throw new InvalidOperationException($"Framebuffer '{path}' returned invalid dimensions.");
-        if (variable.BitsPerPixel is 0 or > 32 || fixedInfo.LineLength == 0)
+        if (fixedInfo.Type != FramebufferNative.FB_TYPE_PACKED_PIXELS ||
+            fixedInfo.Visual != FramebufferNative.FB_VISUAL_TRUECOLOR ||
+            variable.Grayscale != 0 || variable.NonStandard != 0 ||
+            variable.BitsPerPixel is 0 or > 32 || fixedInfo.LineLength == 0)
             throw new InvalidOperationException($"Framebuffer '{path}' returned an unsupported pixel layout.");
         ValidateField(variable.Red, variable.BitsPerPixel, "red");
         ValidateField(variable.Green, variable.BitsPerPixel, "green");
@@ -187,19 +116,11 @@ internal sealed unsafe class FramebufferSurface : NativeSurface, IFramebufferSur
 
     static void ValidateField(FramebufferNative.FbBitField field, uint bits, string name, bool allowEmpty = false)
     {
+        if (field.MsbRight != 0)
+            throw new InvalidOperationException($"Framebuffer returned a bit-reversed {name} channel.");
         if (allowEmpty && field.Length == 0) return;
         if (field.Length == 0 || field.Offset > bits || field.Length > bits - field.Offset)
             throw new InvalidOperationException($"Framebuffer returned an invalid {name} channel.");
-    }
-
-    static uint PackChannel(byte value, FramebufferNative.FbBitField field)
-    {
-        if (field.Length == 0) return 0;
-        ulong mask = field.Length >= 32 ? uint.MaxValue : (1UL << (int)field.Length) - 1;
-        ulong packed = field.Length >= 8
-            ? (ulong)value << (int)(field.Length - 8)
-            : (ulong)value >> (int)(8 - field.Length);
-        return (uint)((packed & mask) << (int)field.Offset);
     }
 
     static void CheckIoctl(int result, string operation)
@@ -252,5 +173,132 @@ internal sealed unsafe class FramebufferSurface : NativeSurface, IFramebufferSur
             _disposed = true;
             _owner.Present(_damage);
         }
+    }
+}
+
+/// <summary>操作映射的可见页和 BGRA 影子缓冲，内存由 FramebufferSurface 持有。</summary>
+internal sealed unsafe class FramebufferPage(FramebufferNative.FbVarScreenInfo variable,
+    FramebufferNative.FbFixScreenInfo fixedInfo, IntPtr mappedAddress, IntPtr shadowAddress)
+{
+    readonly int _bytesPerPixel = (int)((variable.BitsPerPixel + 7) / 8);
+    internal PixelSize Size { get; } = new((int)variable.XRes, (int)variable.YRes);
+    internal int ShadowStride { get; } = (int)variable.XRes * 4;
+    internal uint BitsPerPixel => variable.BitsPerPixel;
+    internal PixelRect Screen => new(0, 0, Size.Width, Size.Height);
+    bool _visible;
+    bool _presented;
+    Point _cursor;
+    CursorShape _cursorShape = CursorShape.None;
+    bool _pressed;
+
+    byte* VisiblePage => (byte*)mappedAddress
+        + (nuint)variable.YOffset * fixedInfo.LineLength
+        + (nuint)variable.XOffset * (nuint)_bytesPerPixel;
+
+    internal void SetVisible(bool visible)
+    {
+        if (_visible == visible) return;
+        _visible = visible;
+        if (visible)
+        {
+            if (_presented) Present(Screen);
+            return;
+        }
+
+        // 只清可见区域，保留行填充、虚拟页和影子缓冲。有 alpha 通道时必须写不透明黑色。
+        uint black = Encode(0, 0, 0, 255);
+        for (int y = 0; y < Size.Height; y++)
+        {
+            byte* row = VisiblePage + (nuint)y * fixedInfo.LineLength;
+            if (black == 0) new Span<byte>(row, Size.Width * _bytesPerPixel).Clear();
+            else
+            {
+                for (int x = 0; x < Size.Width; x++) Store(row + x * _bytesPerPixel, black);
+            }
+        }
+    }
+
+    internal bool Present(PixelRect damage)
+    {
+        if (damage.IsEmpty) return false; // ReadPixels 使用空损伤只读锁
+        if (!_presented) damage = Screen;
+        _presented = true;
+        if (!_visible) return false;
+        Blit(damage);
+        DrawCursor();
+        return true;
+    }
+
+    // 影子缓冲只保存应用画面，光标单独写到可见页。移动时只需从影子缓冲恢复旧矩形。
+    internal void SetPointer(Point position, CursorShape shape, bool pressed)
+    {
+        if (_cursor == position && shape == _cursorShape && pressed == _pressed) return;
+        if (_visible && _presented && _cursorShape != CursorShape.None)
+            Blit(FramebufferCursor.Bounds(_cursor, _cursorShape).Intersect(Screen));
+        _cursor = position;
+        _cursorShape = shape;
+        _pressed = pressed;
+        if (_visible && _presented) DrawCursor();
+    }
+
+    void DrawCursor()
+    {
+        if (_cursorShape == CursorShape.None) return;
+        var rows = FramebufferCursor.Pixels(_cursorShape);
+        var bounds = FramebufferCursor.Bounds(_cursor, _cursorShape);
+        var clip = bounds.Intersect(Screen);
+        uint ink = Encode(12, 23, 37, 255);
+        uint fill = _pressed ? Encode(84, 239, 207, 255) : Encode(255, 255, 255, 255);
+        for (int y = clip.Y; y < clip.Bottom; y++)
+        {
+            byte* row = VisiblePage + (nuint)y * fixedInfo.LineLength;
+            string mask = rows[y - bounds.Y];
+            for (int x = clip.X; x < clip.Right && x - bounds.X < mask.Length; x++)
+            {
+                char pixel = mask[x - bounds.X];
+                if (pixel != '.') Store(row + x * _bytesPerPixel, pixel == '#' ? ink : fill);
+            }
+        }
+    }
+
+    uint Encode(byte r, byte g, byte b, byte a) => PackChannel(r, variable.Red)
+        | PackChannel(g, variable.Green) | PackChannel(b, variable.Blue) | PackChannel(a, variable.Transparent);
+
+    void Store(byte* destination, uint pixel)
+    {
+        for (int i = 0; i < _bytesPerPixel; i++) destination[i] = (byte)(pixel >> (8 * i));
+    }
+
+    void Blit(PixelRect rect)
+    {
+        if (rect.IsEmpty) return;
+        bool bgra = variable.BitsPerPixel == 32
+            && variable.Red is { Offset: 16, Length: 8 }
+            && variable.Green is { Offset: 8, Length: 8 }
+            && variable.Blue is { Offset: 0, Length: 8 }
+            && variable.Transparent is { Offset: 24, Length: 8 };
+        for (int y = rect.Y; y < rect.Bottom; y++)
+        {
+            byte* source = (byte*)shadowAddress + (nuint)y * (nuint)ShadowStride + rect.X * 4;
+            byte* destination = VisiblePage + (nuint)y * fixedInfo.LineLength + rect.X * _bytesPerPixel;
+            if (bgra)
+            {
+                int length = rect.Width * 4;
+                Buffer.MemoryCopy(source, destination, length, length);
+                continue;
+            }
+            for (int x = 0; x < rect.Width; x++, source += 4, destination += _bytesPerPixel)
+                Store(destination, Encode(source[2], source[1], source[0], source[3]));
+        }
+    }
+
+    static uint PackChannel(byte value, FramebufferNative.FbBitField field)
+    {
+        if (field.Length == 0) return 0;
+        ulong mask = field.Length >= 32 ? uint.MaxValue : (1UL << (int)field.Length) - 1;
+        ulong packed = field.Length >= 8
+            ? (ulong)value << (int)(field.Length - 8)
+            : (ulong)value >> (int)(8 - field.Length);
+        return (uint)((packed & mask) << (int)field.Offset);
     }
 }

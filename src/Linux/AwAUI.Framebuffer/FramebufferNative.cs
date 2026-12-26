@@ -40,6 +40,15 @@ internal static unsafe class FramebufferNative
     internal static extern int poll(PollFd* fds, nuint count, int timeout);
 
     [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    internal static extern int eventfd(uint initialValue, int flags);
+
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    internal static extern int eventfd_write(int descriptor, ulong value);
+
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
+    internal static extern int eventfd_read(int descriptor, out ulong value);
+
+    [DllImport(LibC, ExactSpelling = true, SetLastError = true)]
     internal static extern IntPtr read(int descriptor, byte* buffer, nuint count);
 
     internal const int O_RDONLY = 0;
@@ -49,7 +58,6 @@ internal static unsafe class FramebufferNative
     internal const int PROT_READ = 0x1;
     internal const int PROT_WRITE = 0x2;
     internal const int MAP_SHARED = 0x01;
-    internal const int CLOCK_MONOTONIC = 1;
     internal const short POLLIN = 0x1;
     internal const short POLLERR = 0x8;
     internal const short POLLHUP = 0x10;
@@ -58,6 +66,8 @@ internal static unsafe class FramebufferNative
     internal const nuint FBIOGET_VSCREENINFO = 0x4600;
     internal const nuint FBIOGET_FSCREENINFO = 0x4602;
     internal const nuint FBIO_WAITFORVSYNC = 0x40044620;
+    internal const uint FB_TYPE_PACKED_PIXELS = 0;
+    internal const uint FB_VISUAL_TRUECOLOR = 2;
 
     internal const ushort EV_SYN = 0x00;
     internal const ushort EV_KEY = 0x01;
@@ -83,10 +93,11 @@ internal static unsafe class FramebufferNative
     internal const ushort ABS_MT_TRACKING_ID = 0x39;
     internal const ushort ABS_MT_POSITION_X = 0x35;
     internal const ushort ABS_MT_POSITION_Y = 0x36;
+    internal const ushort ABS_MT_PRESSURE = 0x3a;
 
     internal static nuint EvIoCGBit(int eventType, int length) => Ioc(2, (byte)'E', (nuint)(0x20 + eventType), (nuint)length);
     internal static nuint EvIoCGAbs(int axis) => Ioc(2, (byte)'E', (nuint)(0x40 + axis), (nuint)Marshal.SizeOf<FbInputAbsInfo>());
-    internal static nuint EvIoCGrab => Ioc(1, (byte)'E', 0x90, (nuint)sizeof(int));
+    internal static nuint EvIoCGMtSlots(int length) => Ioc(2, (byte)'E', 0x0a, (nuint)length);
 
     static nuint Ioc(nuint direction, nuint type, nuint number, nuint size) =>
         (direction << 30) | (size << 16) | (type << 8) | number;
