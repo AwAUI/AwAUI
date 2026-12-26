@@ -28,6 +28,30 @@ public sealed class AndroidWebViewBackend : WebViewBackend
 {
     public override string Name => "Android WebView";
 
+    protected override WebViewAvailability CheckAvailabilityCore(WindowImpl? hostWindow)
+    {
+        if (hostWindow is not null and not AndroidWindow)
+            return WebViewAvailability.Unavailable(WebViewFailureReason.NativeHostUnsupported);
+        try
+        {
+            // API 26 起可直接查询系统选择的 WebView 提供程序，不需要构造 WebView。
+            if (OperatingSystem.IsAndroidVersionAtLeast(26))
+                return AndroidWebView.CurrentWebViewPackage is not null
+                    ? WebViewAvailability.Available
+                    : WebViewAvailability.Unavailable(WebViewFailureReason.RuntimeNotFound);
+
+            // API 24–25 的系统特性只能排除不支持 WebView 的设备，无法确认提供程序是否启用。
+            var manager = global::Android.App.Application.Context.PackageManager;
+            return manager?.HasSystemFeature(global::Android.Content.PM.PackageManager.FeatureWebview) == false
+                ? WebViewAvailability.Unavailable(WebViewFailureReason.RuntimeNotFound)
+                : WebViewAvailability.Unknown;
+        }
+        catch (Java.Lang.RuntimeException)
+        {
+            return WebViewAvailability.Unknown;
+        }
+    }
+
     public override WebViewCapabilities Capabilities =>
         WebViewCapabilities.CustomSchemes
         | WebViewCapabilities.PreloadScripts

@@ -24,6 +24,15 @@ public sealed class IosWebViewBackend : WebViewBackend
 {
     public override string Name => "iOS WKWebView";
 
+    protected override WebViewAvailability CheckAvailabilityCore(WindowImpl? hostWindow)
+    {
+        if (hostWindow is not null and not IosWindow)
+            return WebViewAvailability.Unavailable(WebViewFailureReason.NativeHostUnsupported);
+        return ObjCRuntime.Class.GetHandle("WKWebView") != IntPtr.Zero
+            ? WebViewAvailability.Available
+            : WebViewAvailability.Unavailable(WebViewFailureReason.LibraryLoadFailed);
+    }
+
     public override WebViewCapabilities Capabilities =>
         WebViewCapabilities.CustomSchemes
         | WebViewCapabilities.PreloadScripts

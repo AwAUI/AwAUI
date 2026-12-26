@@ -59,6 +59,28 @@ public sealed class LinuxWebViewBackend : WebViewBackend
         | (WebKitGtkNative.SupportsUriSchemeRequestBody ? WebViewCapabilities.CustomSchemeRequestBody : WebViewCapabilities.None)
         | (WebKitGtkNative.SupportsUriSchemeStreamingResponse ? WebViewCapabilities.CustomSchemeStreamingResponse : WebViewCapabilities.None);
 
+    protected override WebViewAvailability CheckAvailabilityCore(WindowImpl? hostWindow)
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            return WebViewAvailability.Unavailable(WebViewFailureReason.LibraryLoadFailed);
+        // 同一进程只能加载一种 WebKit 端口。未知窗口类型时不能猜测 GTK 版本或抢先绑定 WPE。
+        if (hostWindow is null) return WebViewAvailability.Unknown;
+        if (hostWindow is WaylandWindow wayland) WpeDisplay.ValidateHost(wayland);
+        if (TryLoadRuntime(hostWindow)) return WebViewAvailability.Available;
+        if (hostWindow is WaylandWindow && WebKitGtkNative.LoadedLibraryName is null && PrepareWpeRuntimeAsync is not null)
+            return WebViewAvailability.Unknown;
+        return WebViewAvailability.Unavailable(WebViewFailureReason.LibraryLoadFailed);
+    }
+
+    static bool TryLoadRuntime(WindowImpl hostWindow) => hostWindow switch
+    {
+        WaylandWindow => WebKitGtkNative.EnsureWpeLoaded(),
+        GtkWindow gw => WebKitGtkNative.EnsureLoaded(gw.ApiVersion),
+        X11Window => WebKitGtkNative.EnsureLoaded(GtkApiVersion.Gtk3),
+        _ => throw new WebViewInitializationException(WebViewFailureReason.NativeHostUnsupported,
+            $"LinuxWebViewBackend requires a WaylandWindow, GtkWindow or X11Window host, got '{hostWindow.GetType().Name}'."),
+    };
+
     public override Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
         WebViewCreationOptions options,
@@ -73,28 +95,17 @@ public sealed class LinuxWebViewBackend : WebViewBackend
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
             throw new WebViewInitializationException(WebViewFailureReason.LibraryLoadFailed, "LinuxWebViewBackend can only run on Linux.");
 
-        if (hostWindow is WaylandWindow waylandWindow)
+        if (!TryLoadRuntime(hostWindow))
         {
-            if (!WebKitGtkNative.EnsureWpeLoaded())
+            if (hostWindow is WaylandWindow waylandWindow)
             {
                 if (WebKitGtkNative.LoadedLibraryName is null && PrepareWpeRuntimeAsync is { } prepare)
                     return PrepareAndCreateAsync(waylandWindow, options, events, prepare, ct);
                 throw MissingWpe();
             }
-            return Task.FromResult<WebViewInstance>(new LinuxWebViewInstance(hostWindow, options, events));
-        }
-
-        GtkApiVersion hostGtk = hostWindow switch
-        {
-            GtkWindow gw => gw.ApiVersion,
-            X11Window => GtkApiVersion.Gtk3,
-            _ => throw new WebViewInitializationException(WebViewFailureReason.NativeHostUnsupported,
-                $"LinuxWebViewBackend requires a WaylandWindow, GtkWindow or X11Window host, got '{hostWindow.GetType().Name}'."),
-        };
-
-        if (!WebKitGtkNative.EnsureLoaded(hostGtk))
             throw new WebViewInitializationException(WebViewFailureReason.LibraryLoadFailed,
                 "Failed to load WebKitGTK (install libwebkitgtk-6.0-4 for GTK4/Wayland or libwebkit2gtk-4.1-0 for GTK3/X11).");
+        }
 
         var instance = new LinuxWebViewInstance(hostWindow, options, events);
         return Task.FromResult<WebViewInstance>(instance);

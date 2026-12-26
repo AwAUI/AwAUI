@@ -118,6 +118,31 @@ public abstract class WebViewBackend
     public virtual WebViewPresentationMode PresentationMode => WebViewPresentationMode.NativeOverlay;
 
     /// <summary>
+    /// 在 UI 线程检查当前后端，不创建 WebView。传入目标窗口时同时检查原生宿主。
+    /// 部分后端可能加载系统库。结果仅反映检查时的环境。
+    /// </summary>
+    public WebViewAvailability CheckAvailability(WindowImpl? hostWindow = null)
+    {
+        try
+        {
+            if (hostWindow is not null && hostWindow.GetFeature<NativeViewHostManager>() is null)
+                return WebViewAvailability.Unavailable(WebViewFailureReason.NativeHostUnsupported);
+            return CheckAvailabilityCore(hostWindow);
+        }
+        catch (WebViewInitializationException ex) when (ex.Reason != WebViewFailureReason.None)
+        {
+            return WebViewAvailability.Unavailable(ex.Reason);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            return WebViewAvailability.Unavailable(WebViewFailureReason.LibraryLoadFailed);
+        }
+    }
+
+    /// <summary>检查后端自身的前置条件。无法在创建前判断的后端可沿用默认的未知结果。</summary>
+    protected virtual WebViewAvailability CheckAvailabilityCore(WindowImpl? hostWindow) => WebViewAvailability.Unknown;
+
+    /// <summary>
     /// 进程级早期初始化钩子（例如鸿蒙必须在创建首个 ArkUI <c>Web</c> 前调用 <c>OH_ArkWeb_RegisterCustomSchemes</c>）。
     /// 允许重复调用（实现应保证幂等）。
     /// </summary>
@@ -147,6 +172,14 @@ public static class WebViewRegistry
     {
         get { lock (s_gate) return s_defaultBackend; }
     }
+
+    /// <summary>
+    /// 在 UI 线程按控件挂载时的顺序检查显式后端、窗口特性与进程默认后端。
+    /// 省略窗口时只检查后端及运行时，无法检查当前窗口的原生宿主。不会创建控件或导航。
+    /// </summary>
+    public static WebViewAvailability CheckAvailability(WindowImpl? window = null, WebViewBackend? explicitBackend = null) =>
+        Resolve(window, explicitBackend)?.CheckAvailability(window)
+        ?? WebViewAvailability.Unavailable(WebViewFailureReason.BackendNotRegistered);
 
     /// <summary>已登记的全局自定义协议列表。</summary>
     public static IReadOnlyList<CustomSchemeRegistration> GlobalSchemes
