@@ -249,4 +249,78 @@ public sealed class LinuxWebKitCustomSchemeTests
         Assert.Null(finish.BufferedResponse);
         Assert.Equal(1, lateStream.DisposeCount);
     }
+
+    [Fact]
+    public async Task Managed_input_stream_disposes_once_after_in_flight_read_when_cancelled_without_glib_close()
+    {
+        using var cts = new CancellationTokenSource();
+        using var readEntered = new ManualResetEventSlim(false);
+        using var allowReadToExit = new ManualResetEventSlim(false);
+        var slowStream = new BlockingReadStream(readEntered, allowReadToExit);
+        var state = new WebKitManagedInputStreamState(WebResourceResponse.FromStream(slowStream, 1024), cts.Token);
+
+        var readTask = Task.Run(() =>
+        {
+            var buf = new byte[64];
+            return state.Read(buf, nativeCancelled: false, out _);
+        });
+
+        Assert.True(readEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        // Cancel on caller thread while Read is in-flight: must not block and must not dispose before Read exits.
+        cts.Cancel();
+        Assert.Equal(0, slowStream.DisposeCount);
+
+        // Subsequent reads after cancel must be rejected immediately without touching the underlying stream.
+        Assert.Equal((nint)(-1), state.Read(new byte[16], nativeCancelled: false, out _));
+
+        // Let the in-flight Read finish: response must be disposed immediately (without waiting for GLib OnClose/OnDestroyState).
+        allowReadToExit.Set();
+        Assert.Equal((nint)8, await readTask);
+        Assert.Equal(1, slowStream.DisposeCount);
+
+        // Later native Close/Dispose must be idempotent and never double-dispose.
+        state.Close();
+        state.Dispose();
+        Assert.Equal(1, slowStream.DisposeCount);
+    }
+
+    sealed class BlockingReadStream : Stream
+    {
+        readonly ManualResetEventSlim _entered;
+        readonly ManualResetEventSlim _release;
+        int _disposeCount;
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
+
+        public BlockingReadStream(ManualResetEventSlim entered, ManualResetEventSlim release)
+        {
+            _entered = entered;
+            _release = release;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            _entered.Set();
+            _release.Wait(TimeSpan.FromSeconds(5));
+            int n = Math.Min(8, count);
+            for (int i = 0; i < n; i++) buffer[offset + i] = (byte)(i + 1);
+            return n;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) Interlocked.Increment(ref _disposeCount);
+            base.Dispose(disposing);
+        }
+    }
 }

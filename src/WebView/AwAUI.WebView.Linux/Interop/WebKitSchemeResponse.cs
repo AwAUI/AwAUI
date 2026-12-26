@@ -111,10 +111,14 @@ internal sealed class WebKitManagedInputStreamState : IDisposable
     readonly Stream _stream;
     readonly long? _contentLength;
     readonly CancellationToken _ct;
+    readonly CancellationTokenRegistration _cancelRegistration;
     long _position;
     long _remaining;
     bool _faulted;
     bool _closed;
+    bool _reading;
+    bool _cancelRequested;
+    bool _disposed;
 
     public WebKitManagedInputStreamState(WebResourceResponse response, CancellationToken ct = default)
     {
@@ -123,6 +127,10 @@ internal sealed class WebKitManagedInputStreamState : IDisposable
         _contentLength = response.ContentLength;
         _remaining = _contentLength ?? 0;
         _ct = ct;
+        if (ct.CanBeCanceled)
+        {
+            _cancelRegistration = ct.UnsafeRegister(static state => ((WebKitManagedInputStreamState)state!).OnCancelled(), this);
+        }
     }
 
     /// <summary>传给 WebKit 的 <c>stream_length</c>（未知长度返回 -1）。</summary>
@@ -143,66 +151,118 @@ internal sealed class WebKitManagedInputStreamState : IDisposable
     public nint Read(Span<byte> destination, bool nativeCancelled, out string? errorMessage)
     {
         errorMessage = null;
-        if (nativeCancelled || _ct.IsCancellationRequested)
+        if (destination.Length == 0)
         {
-            errorMessage = "Resource response stream was cancelled.";
-            return -1;
+            lock (_gate)
+            {
+                if (_closed || _faulted || _cancelRequested || nativeCancelled || _ct.IsCancellationRequested)
+                {
+                    errorMessage = "Resource response stream was cancelled.";
+                    return -1;
+                }
+            }
+            return 0;
         }
-        if (destination.Length == 0) return 0;
 
+        int want;
         lock (_gate)
         {
-            if (_closed || _faulted)
+            if (_closed || _faulted || _cancelRequested || nativeCancelled || _ct.IsCancellationRequested)
             {
-                errorMessage = "Resource response stream is closed or faulted.";
+                errorMessage = _faulted ? "Resource response stream is closed or faulted." : "Resource response stream was cancelled.";
                 return -1;
             }
-            if (_ct.IsCancellationRequested)
-            {
-                errorMessage = "Resource response stream was cancelled.";
-                return -1;
-            }
+            if (_contentLength.HasValue && _remaining == 0) return 0;
+            want = _contentLength.HasValue
+                ? (int)Math.Min(destination.Length, _remaining)
+                : destination.Length;
+            _reading = true;
+        }
 
-            try
+        bool disposeNow = false;
+        try
+        {
+            int n = _stream.Read(destination.Slice(0, want));
+            if (_contentLength.HasValue)
             {
-                if (_contentLength.HasValue)
+                if (n <= 0)
                 {
-                    if (_remaining == 0) return 0;
-                    int want = (int)Math.Min(destination.Length, _remaining);
-                    int n = _stream.Read(destination.Slice(0, want));
-                    if (n <= 0)
+                    lock (_gate)
                     {
                         _faulted = true;
-                        errorMessage = $"Response stream ended prematurely after {_position} of {_contentLength.Value} bytes.";
-                        return -1;
                     }
-                    _remaining -= n;
-                    _position += n;
-                    return n;
+                    errorMessage = $"Response stream ended prematurely after {_position} of {_contentLength.Value} bytes.";
+                    return -1;
                 }
-                else
-                {
-                    int n = _stream.Read(destination);
-                    if (n > 0) _position += n;
-                    return n;
-                }
+                _remaining -= n;
+                _position += n;
+                return n;
             }
-            catch (Exception ex)
+            else
             {
-                _faulted = true;
-                errorMessage = ex.Message;
-                return -1;
+                if (n > 0) _position += n;
+                return n;
             }
         }
+        catch (Exception ex)
+        {
+            lock (_gate)
+            {
+                _faulted = true;
+            }
+            errorMessage = ex.Message;
+            return -1;
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _reading = false;
+                if ((_closed || _cancelRequested) && !_disposed)
+                {
+                    _closed = true;
+                    _disposed = true;
+                    disposeNow = true;
+                }
+            }
+            if (disposeNow) DisposeResponseOnce();
+        }
+    }
+
+    void OnCancelled()
+    {
+        bool disposeNow = false;
+        lock (_gate)
+        {
+            _cancelRequested = true;
+            _closed = true;
+            if (!_reading && !_disposed)
+            {
+                _disposed = true;
+                disposeNow = true;
+            }
+        }
+        if (disposeNow) DisposeResponseOnce();
     }
 
     public void Close()
     {
+        bool disposeNow = false;
         lock (_gate)
         {
-            if (_closed) return;
             _closed = true;
+            if (!_reading && !_disposed)
+            {
+                _disposed = true;
+                disposeNow = true;
+            }
         }
+        if (disposeNow) DisposeResponseOnce();
+    }
+
+    void DisposeResponseOnce()
+    {
+        _cancelRegistration.Unregister();
         _response.Dispose();
     }
 

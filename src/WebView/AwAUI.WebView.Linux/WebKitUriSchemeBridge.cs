@@ -97,18 +97,15 @@ internal static unsafe class WebKitUriSchemeBridge
         var headers = ReadRequestHeaderEntries(request);
         bool isMainFrame = string.Equals(currentUri, url, StringComparison.Ordinal);
 
-        // Request body: if WebKitGTK 2.40+ exposes a GInputStream, ref it and read off the main loop before invoking the handler.
+        // Request body: webkit_uri_scheme_request_get_http_body (WebKitGTK 2.40+) returns transfer-full ownership
+        // of the GInputStream, so pass that owned reference directly to the background reader (unref'd once in finally).
         IntPtr nativeBodyStream = IntPtr.Zero;
         Stream? syncBody = null;
         long? syncBodyLength = null;
         if (WebKitGtkNative.SupportsUriSchemeRequestBody)
         {
             nativeBodyStream = WebKitGtkNative.webkit_uri_scheme_request_get_http_body(request);
-            if (nativeBodyStream != IntPtr.Zero)
-            {
-                WebKitGtkNative.g_object_ref(nativeBodyStream);
-            }
-            else
+            if (nativeBodyStream == IntPtr.Zero)
             {
                 long? headerLen = WebResourceContentHelper.TryParseContentLength(headers);
                 if (headerLen is > 0)
