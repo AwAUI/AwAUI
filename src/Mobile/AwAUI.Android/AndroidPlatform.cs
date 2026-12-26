@@ -23,6 +23,8 @@ namespace AwAUI.Android;
 /// </summary>
 public sealed class AndroidPlatform : PlatformBackend, IDisposable
 {
+    static readonly MobilePreferences s_preferences = new(static () => Application.Context.FilesDir?.AbsolutePath);
+
     readonly Activity _activity;
     readonly AndroidDispatcher _dispatcher;
     readonly AndroidScreens _screens;
@@ -92,6 +94,7 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
         if (typeof(T) == typeof(IAppearancePreference)) return _appearance as T;
         if (typeof(T) == typeof(IReducedMotionPreference)) return _reducedMotion as T;
         if (typeof(T) == typeof(NotificationService)) return _notifications as T;
+        if (typeof(T) == typeof(PreferencesStore)) return s_preferences.GetStore() as T;
         return null;
     }
 

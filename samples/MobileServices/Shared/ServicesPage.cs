@@ -86,6 +86,8 @@ public sealed class ServicesPage : Component
             }),
             ("open-url", "打开链接", async () =>
                 "launched=" + await Platform.Launcher.LaunchUriAsync(new Uri("https://example.com/"))),
+            ("preferences-write", "保存示例首选项", () => Task.FromResult(WritePreferences())),
+            ("preferences-verify", "重启后验证并删除示例首选项", () => Task.FromResult(VerifyPreferences())),
         };
     }
 
@@ -233,6 +235,34 @@ public sealed class ServicesPage : Component
         bool set = await clipboard.SetTextAsync(text);
         string? read = await clipboard.GetTextAsync();
         return $"set={set} roundtrip={string.Equals(read, text, StringComparison.Ordinal)}";
+    }
+
+    const string ThemeKey = "MobileServices.theme";
+    const string SizeKey = "MobileServices.fontSize";
+    const string SerifKey = "MobileServices.serif";
+
+    string WritePreferences()
+    {
+        var preferences = Platform.Preferences;
+        if (!preferences.IsSupported) return "unsupported-service";
+        preferences.SetString(ThemeKey, "dark");
+        preferences.SetInt(SizeKey, 18);
+        preferences.SetBool(SerifKey, true);
+        preferences.Flush();
+        return "written";
+    }
+
+    string VerifyPreferences()
+    {
+        var preferences = Platform.Preferences;
+        if (!preferences.IsSupported) return "unsupported-service";
+        if (!preferences.ContainsKey(ThemeKey) && !preferences.ContainsKey(SizeKey) && !preferences.ContainsKey(SerifKey))
+            return "missing";
+        if (preferences.GetString(ThemeKey) != "dark" || preferences.GetInt(SizeKey) != 18 || !preferences.GetBool(SerifKey))
+            return "mismatch";
+        if (!preferences.Remove(ThemeKey) || !preferences.Remove(SizeKey) || !preferences.Remove(SerifKey))
+            return "remove-failed";
+        return "verified";
     }
 
     protected override Node Build()

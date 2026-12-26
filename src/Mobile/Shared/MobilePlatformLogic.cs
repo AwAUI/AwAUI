@@ -1,8 +1,30 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using AwAUI.Platform;
 
 namespace AwAUI.Mobile;
+
+/// <summary>
+/// 同一进程内的 Activity / Scene 共用一份首选项，避免多个 JSON 缓存互相覆盖。
+/// 仅第一次使用时解析应用目录。目录暂不可用时保留平台的内存回退，后续访问可重试。
+/// </summary>
+internal sealed class MobilePreferences(Func<string?> getDataDirectory)
+{
+    readonly object _gate = new();
+    PreferencesStore? _store;
+
+    public PreferencesStore? GetStore()
+    {
+        lock (_gate)
+        {
+            if (_store is not null) return _store;
+            string? directory = getDataDirectory();
+            if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathFullyQualified(directory)) return null;
+            return _store = new JsonFilePreferencesStore(Path.Combine(directory, "AwAUI", "preferences.json"));
+        }
+    }
+}
 
 /// <summary>
 /// 移动端 Launcher 的 URI 安全校验（Android / iOS 共用，纯逻辑、可直接在 net10.0 单元测试）。

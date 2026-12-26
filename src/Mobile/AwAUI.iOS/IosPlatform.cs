@@ -17,6 +17,12 @@ namespace AwAUI.iOS;
 /// </summary>
 public sealed class IosPlatform : PlatformBackend, IDisposable
 {
+    static readonly MobilePreferences s_preferences = new(static () =>
+    {
+        var urls = NSFileManager.DefaultManager.GetUrls(NSSearchPathDirectory.ApplicationSupportDirectory, NSSearchPathDomain.User);
+        return urls is { Length: > 0 } ? urls[0].Path : null;
+    });
+
     readonly UIWindowScene? _windowScene;
     readonly IosDispatcher _dispatcher;
     readonly IosScreens _screens;
@@ -88,6 +94,7 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
         if (typeof(T) == typeof(IAppearancePreference)) return _appearance as T;
         if (typeof(T) == typeof(IReducedMotionPreference)) return _reducedMotion as T;
         if (typeof(T) == typeof(NotificationService)) return _notifications as T;
+        if (typeof(T) == typeof(PreferencesStore)) return s_preferences.GetStore() as T;
         return null;
     }
 

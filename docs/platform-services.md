@@ -122,12 +122,25 @@ await Platform.Dialogs.ShowMessageAsync("导出完成", kind: MessageBoxKind.Inf
 
 需要更多控制时用 `ShowAsync(new MessageBoxOptions { Buttons = MessageBoxButtons.YesNoCancel, ... })`，结果为 `MessageBoxResult`。
 
+## 首选项 `Platform.Preferences`
+
+用首选项保存主题、字号等少量非敏感设置。没有持久化支持时，`IsSupported` 为 `false`，写入的值仅在当前进程中有效。
+
+```csharp
+int ReadFontSize() => Platform.Preferences.GetInt("reader.size", 16);
+void SaveFontSize(int size) => Platform.Preferences.SetInt("reader.size", size);
+```
+
+在 Android 和 iOS 上，同一应用进程的各个窗口共用一份 `JsonFilePreferencesStore`。每次修改都会同步写入临时文件并替换原文件，无需等待应用退出。Android 使用 `Context.FilesDir`，iOS 使用沙盒的 `Library/Application Support`，文件均为该目录下的 `AwAUI/preferences.json`。文件内容为明文，请勿存放密码或令牌。
+
+可以在 [MobileServices](../samples/MobileServices) 中运行 `preferences-write`，看到 `written` 后终止应用进程并保留应用数据。重新启动并运行 `preferences-verify`，应输出 `verified` 并删除三个示例键。再次重启并运行验证，应输出 `missing`。
+
 ## 应用目录 `Platform.Paths`
 
 ```csharp
 string data = Platform.Paths.AppData;   // %APPDATA%\id、~/Library/Application Support/id、$XDG_DATA_HOME/id
 string cache = Platform.Paths.Cache;
-string config = Platform.Paths.Config;  // 默认首选项文件所在目录
+string config = Platform.Paths.Config;  // 桌面端默认首选项文件所在目录
 ```
 
 目录名来自 `DesktopServices.AppId`（默认是入口程序集名），首次访问时创建。
@@ -167,6 +180,7 @@ if (notifications.IsSupported && await notifications.RequestPermissionAsync() ==
 | `TrayIconProvider` | ✅ | ✅ | ✅ | ✅ | ✅ | — | HarmonyOS PC / 2-in-1 ✅（托盘状态交给 ArkTS 页面渲染）；iOS / Android — |
 | `GlobalHotKeyService` | ✅ | ✅ | ✅ XGrabKey | ✅ portal GlobalShortcuts | ✅ portal GlobalShortcuts | — | — |
 | `AppPaths` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅（虚拟文件系统） | ✅ |
+| `PreferencesStore` | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ iOS / Android，HarmonyOS — |
 | `IShareService`（`Platform.Share`） | ✅ DataTransferManager（文本、链接） | ✅ NSSharingServicePicker | ✅ portal Email，退回 xdg-email | ✅（同左） | ✅（同左） | ✅ Web Share（文本、链接） | ✅ |
 | `IHapticsService`（`Platform.Haptics`） | — | — | — | — | — | — | ✅ |
 
