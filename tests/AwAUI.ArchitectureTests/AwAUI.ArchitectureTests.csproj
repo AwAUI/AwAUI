@@ -11,6 +11,7 @@
     <ProjectReference Include="../../src/MacOS/AwAUI.MacOS/AwAUI.MacOS.csproj" />
     <ProjectReference Include="../../src/Windows/AwAUI.Win32/AwAUI.Win32.csproj" />
     <ProjectReference Include="../../src/Linux/AwAUI.X11/AwAUI.X11.csproj" />
+    <ProjectReference Include="../../src/Linux/AwAUI.Framebuffer/AwAUI.Framebuffer.csproj" />
     <ProjectReference Include="../../src/Linux/AwAUI.Linux.Gtk/AwAUI.Linux.Gtk.csproj" />
     <ProjectReference Include="../../src/AwAUI.Diagnostics/AwAUI.Diagnostics.csproj" />
     <ProjectReference Include="../../src/AwAUI.Unicode/AwAUI.Unicode.csproj" />

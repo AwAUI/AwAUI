@@ -15,7 +15,7 @@
                                    Condition="'$(AwAUIDesktopTargetOS)' != 'Windows'" />
       <_AwAUIDesktopForeignPackage Include="AwAUI.Desktop.macOS;AwAUI.MacOS;AwAUI.Rhi.Metal"
                                    Condition="'$(AwAUIDesktopTargetOS)' != 'macOS'" />
-      <_AwAUIDesktopForeignPackage Include="AwAUI.Desktop.Linux;AwAUI.X11;AwAUI.Wayland;AwAUI.Rhi.Gles;AwAUI.Rhi.Vulkan"
+      <_AwAUIDesktopForeignPackage Include="AwAUI.Desktop.Linux;AwAUI.Framebuffer;AwAUI.X11;AwAUI.Wayland;AwAUI.Rhi.Gles;AwAUI.Rhi.Vulkan"
                                    Condition="'$(AwAUIDesktopTargetOS)' != 'Linux'" />
       <!-- 保留应用显式引用的 RHI 包，例如在 Windows 上使用 Vulkan。 -->
       <_AwAUIDesktopForeignPackage Remove="@(PackageReference)"

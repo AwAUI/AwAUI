@@ -78,7 +78,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
     /// 声明应用自行负责窗口装饰（如 <see cref="WindowDecorations.ExtendClientArea"/> / <see cref="WindowDecorations.None"/>）：
     /// 在 Linux 上即使 Wayland 合成器不提供服务端装饰协议（如 GNOME / Mutter），也优先保留原生 Wayland，
     /// 不再为获取系统标题栏而回退到 XWayland / X11。Wayland 不可连接时仍按默认规则回退 X11，
-    /// 显式环境变量 <c>AWAUI_LINUX_BACKEND=x11|wayland</c> 仍始终优先；Windows 与 macOS 上为空操作。
+    /// 显式环境变量 <c>AWAUI_LINUX_BACKEND=framebuffer|fbdev|x11|wayland</c> 仍始终优先；Windows 与 macOS 上为空操作。
     /// </summary>
     public AwAppBuilder UseClientSideWindowDecorations(bool enable = true)
     {

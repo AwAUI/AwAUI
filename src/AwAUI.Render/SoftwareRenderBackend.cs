@@ -52,6 +52,8 @@ public sealed class SoftwareRenderBackend : RenderBackend
     {
         if (options is null) throw new ArgumentNullException(nameof(options));
         _cacheOptions = options.Clone();
+        if (options.RasterThreads is int threads && threads >= 0)
+            RasterThreads = threads;
     }
 
     /// <inheritdoc />

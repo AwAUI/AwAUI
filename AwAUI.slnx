@@ -51,6 +51,7 @@
     <Project Path="src/Headless/AwAUI.Headless/AwAUI.Headless.csproj" />
   </Folder>
   <Folder Name="/src/Linux/">
+    <Project Path="src/Linux/AwAUI.Framebuffer/AwAUI.Framebuffer.csproj" />
     <Project Path="src/Linux/AwAUI.Linux.Gtk/AwAUI.Linux.Gtk.csproj" />
     <Project Path="src/Linux/AwAUI.Wayland/AwAUI.Wayland.csproj" />
     <Project Path="src/Linux/AwAUI.X11/AwAUI.X11.csproj" />
