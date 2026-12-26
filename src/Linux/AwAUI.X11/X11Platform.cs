@@ -53,7 +53,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     readonly List<LoopPumpEntry> _loopPumps = new();
     LoopPumpEntry[]? _pumpSnapshot;
     readonly List<PollSourceEntry> _pollSources = new();
-    IX11PollSource[]? _pollSourceSnapshot;
+    X11PollSource[]? _pollSourceSnapshot;
     readonly X11PollCoordinator _pollCoordinator = new();
     ulong _lastRawTime;
     long _lastFrame;
@@ -427,10 +427,10 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     sealed class PollSourceEntry : IDisposable
     {
         readonly X11Platform _owner;
-        public readonly IX11PollSource Source;
+        public readonly X11PollSource Source;
         bool _disposed;
 
-        public PollSourceEntry(X11Platform owner, IX11PollSource source)
+        public PollSourceEntry(X11Platform owner, X11PollSource source)
         {
             _owner = owner;
             Source = source;
@@ -452,7 +452,7 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
     /// 向 X11 主循环注册可并入单次 <c>poll</c> 等待的外部事件源（例如 GLib 默认上下文）。
     /// 注册后主循环按事件就绪情况立即唤醒，空闲时不再定时轮询。
     /// </summary>
-    public IDisposable RegisterPollSource(IX11PollSource source)
+    public IDisposable RegisterPollSource(X11PollSource source)
     {
         if (source is null) throw new ArgumentNullException(nameof(source));
         var entry = new PollSourceEntry(this, source);
@@ -465,13 +465,13 @@ public sealed unsafe class X11Platform : PlatformBackend, IDisposable
         return entry;
     }
 
-    IX11PollSource[] SnapshotPollSources()
+    X11PollSource[] SnapshotPollSources()
     {
         lock (_pollSources)
         {
             if (_pollSourceSnapshot is { } cached) return cached;
-            if (_pollSources.Count == 0) return _pollSourceSnapshot = Array.Empty<IX11PollSource>();
-            var arr = new IX11PollSource[_pollSources.Count];
+            if (_pollSources.Count == 0) return _pollSourceSnapshot = Array.Empty<X11PollSource>();
+            var arr = new X11PollSource[_pollSources.Count];
             for (int i = 0; i < arr.Length; i++) arr[i] = _pollSources[i].Source;
             return _pollSourceSnapshot = arr;
         }

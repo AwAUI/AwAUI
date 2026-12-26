@@ -35,7 +35,7 @@ public sealed class X11PollCoordinatorTests
         int n = coordinator.RunWait(
             xFd: 3, wakeFd: 4, pollInFlag: 1,
             hostTimeoutMs: 500, hasImmediateHostWork: false,
-            sources: new IX11PollSource[] { srcA, srcB },
+            sources: new X11PollSource[] { srcA, srcB },
             pollFunc: (fds, count, timeout) =>
             {
                 observedCount = count;
@@ -78,7 +78,7 @@ public sealed class X11PollCoordinatorTests
         int observedTimeout = 999;
 
         coordinator.RunWait(3, 4, 1, hostTimeoutMs: -1, hasImmediateHostWork: false,
-            sources: new IX11PollSource[] { glib },
+            sources: new X11PollSource[] { glib },
             pollFunc: (_, _, timeout) => { observedTimeout = timeout; return 1; },
             out _, out _);
 
@@ -94,7 +94,7 @@ public sealed class X11PollCoordinatorTests
         int observedTimeout = 999;
 
         coordinator.RunWait(3, 4, 1, hostTimeoutMs: 16, hasImmediateHostWork: true,
-            sources: new IX11PollSource[] { glib },
+            sources: new X11PollSource[] { glib },
             pollFunc: (fds, _, timeout) =>
             {
                 observedTimeout = timeout;
@@ -116,14 +116,14 @@ public sealed class X11PollCoordinatorTests
         var timer = new FakePollSource([], timeoutMs: 25);
 
         coordinator.RunWait(3, 4, 1, hostTimeoutMs: -1, hasImmediateHostWork: false,
-            sources: new IX11PollSource[] { timer },
+            sources: new X11PollSource[] { timer },
             pollFunc: (_, _, _) => 0, // timeout expired (GLib timer ready with 0 fds)
             out _, out _);
         Assert.Equal(1, timer.CompleteCalls);
         Assert.True(timer.LastPolled);
 
         coordinator.RunWait(3, 4, 1, hostTimeoutMs: -1, hasImmediateHostWork: false,
-            sources: new IX11PollSource[] { timer },
+            sources: new X11PollSource[] { timer },
             pollFunc: (_, _, _) => -1, // EINTR
             out _, out _);
         Assert.Equal(2, timer.CompleteCalls);
@@ -138,7 +138,7 @@ public sealed class X11PollCoordinatorTests
         int observedTimeout = -1;
 
         coordinator.RunWait(3, 4, 1, hostTimeoutMs: -1, hasImmediateHostWork: false,
-            sources: new IX11PollSource[] { busy },
+            sources: new X11PollSource[] { busy },
             pollFunc: (_, _, timeout) => { observedTimeout = timeout; return 0; },
             out _, out _);
 
@@ -157,7 +157,7 @@ public sealed class X11PollCoordinatorTests
 
         int observedCount = 0;
         coordinator.RunWait(3, 4, 1, hostTimeoutMs: -1, hasImmediateHostWork: false,
-            sources: new IX11PollSource[] { bigSource },
+            sources: new X11PollSource[] { bigSource },
             pollFunc: (fds, count, _) =>
             {
                 observedCount = count;
@@ -173,7 +173,7 @@ public sealed class X11PollCoordinatorTests
         // Exception during poll must still release context ownership with polled == false.
         Assert.Throws<InvalidOperationException>(() =>
             coordinator.RunWait(3, 4, 1, hostTimeoutMs: -1, hasImmediateHostWork: false,
-                sources: new IX11PollSource[] { bigSource },
+                sources: new X11PollSource[] { bigSource },
                 pollFunc: (_, _, _) => throw new InvalidOperationException("boom"),
                 out _, out _));
 
@@ -189,7 +189,7 @@ public sealed class X11PollCoordinatorTests
 
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             coordinator.RunWait(3, 4, 1, hostTimeoutMs: -1, hasImmediateHostWork: false,
-                sources: new IX11PollSource[] { broken },
+                sources: new X11PollSource[] { broken },
                 pollFunc: (_, _, _) => 0,
                 out _, out _));
 
@@ -197,12 +197,12 @@ public sealed class X11PollCoordinatorTests
         Assert.False(broken.LastPolled);
     }
 
-    sealed class OversizedCountSource : IX11PollSource
+    sealed class OversizedCountSource : X11PollSource
     {
         public int CompleteCalls { get; private set; }
         public bool LastPolled { get; private set; } = true;
 
-        public bool Prepare(out X11PollDescriptor[] fds, out int count, out int timeoutMs)
+        public override bool Prepare(out X11PollDescriptor[] fds, out int count, out int timeoutMs)
         {
             fds = new X11PollDescriptor[1];
             count = 5; // intentionally exceeds buffer length
@@ -210,14 +210,14 @@ public sealed class X11PollCoordinatorTests
             return true;
         }
 
-        public void Complete(ReadOnlySpan<X11PollDescriptor> polledFds, bool polled)
+        public override void Complete(ReadOnlySpan<X11PollDescriptor> polledFds, bool polled)
         {
             CompleteCalls++;
             LastPolled = polled;
         }
     }
 
-    sealed class FakePollSource : IX11PollSource
+    sealed class FakePollSource : X11PollSource
     {
         readonly X11PollDescriptor[] _fds;
         readonly int _timeoutMs;
@@ -233,7 +233,7 @@ public sealed class X11PollCoordinatorTests
         public bool LastPolled { get; private set; }
         public short[]? LastRevents { get; private set; }
 
-        public bool Prepare(out X11PollDescriptor[] fds, out int count, out int timeoutMs)
+        public override bool Prepare(out X11PollDescriptor[] fds, out int count, out int timeoutMs)
         {
             if (!AcquireSucceeds)
             {
@@ -248,7 +248,7 @@ public sealed class X11PollCoordinatorTests
             return true;
         }
 
-        public void Complete(ReadOnlySpan<X11PollDescriptor> polledFds, bool polled)
+        public override void Complete(ReadOnlySpan<X11PollDescriptor> polledFds, bool polled)
         {
             CompleteCalls++;
             LastPolled = polled;

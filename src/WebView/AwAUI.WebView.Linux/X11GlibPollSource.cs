@@ -9,7 +9,7 @@ namespace AwAUI.WebView.Linux;
 /// 与 <c>WaylandGlibPoll</c> 一致，仅依赖 <see cref="WebKitGtkNative"/> 动态解析的 GLib 符号，
 /// 避免 12ms 固定轮询带来的空闲唤醒与交互延迟。
 /// </summary>
-internal sealed unsafe class X11GlibPollSource : IX11PollSource
+internal sealed unsafe class X11GlibPollSource : X11PollSource
 {
     readonly IntPtr _context;
     X11PollDescriptor[] _fds = new X11PollDescriptor[16];
@@ -21,7 +21,7 @@ internal sealed unsafe class X11GlibPollSource : IX11PollSource
         _context = context;
     }
 
-    public bool Prepare(out X11PollDescriptor[] fds, out int count, out int timeoutMs)
+    public override bool Prepare(out X11PollDescriptor[] fds, out int count, out int timeoutMs)
     {
         fds = _fds;
         count = 0;
@@ -58,7 +58,7 @@ internal sealed unsafe class X11GlibPollSource : IX11PollSource
         }
     }
 
-    public void Complete(ReadOnlySpan<X11PollDescriptor> polledFds, bool polled)
+    public override void Complete(ReadOnlySpan<X11PollDescriptor> polledFds, bool polled)
     {
         try
         {
