@@ -103,8 +103,7 @@ public sealed partial class DataGrid
         bool parsed;
         if (column is DataGridCheckBoxColumn)
         {
-            parsed = DataGridBinding.TryConvert(_editBoolDraft ? "true" : "false",
-                DataGridBinding.GetValueType(item, column.Binding) ?? typeof(bool), out value, out error);
+            parsed = column.TryParseDraft(item, _editBoolDraft ? "true" : "false", out value, out error);
         }
         else
         {

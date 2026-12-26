@@ -1,17 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     数据表格（design/23「数据」）：与 Avalonia 相同的拆分，独立程序集，只依赖基础控件与 UI。
-    反射式 Binding 与 AutoGenerateColumns 本质上是动态的，不做裁剪/AOT 分析（同 Avalonia DataGrid 的取舍）。
+    委托列（DataGridTextColumn.Create / DataGridCheckBoxColumn.Create / DataGridTemplateColumn）完全兼容裁剪与 NativeAOT；
+    仅字符串 Binding / SortMemberPath / AutoGenerateColumns 在调用点标记 [RequiresUnreferencedCode]。
   -->
   <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
   <Import Project="$(RepoRoot)build/Polyfills.props" />
   <PropertyGroup>
     <Description>Data grid with sorting, selection, editing, and fixed-height row virtualization.</Description>
     <RootNamespace>AwAUI.Controls.DataGrid</RootNamespace>
-    <IsAotCompatible>false</IsAotCompatible>
-    <IsTrimmable>false</IsTrimmable>
-    <EnableAotAnalyzer>false</EnableAotAnalyzer>
-    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../AwAUI.Foundation/AwAUI.Foundation.csproj" />

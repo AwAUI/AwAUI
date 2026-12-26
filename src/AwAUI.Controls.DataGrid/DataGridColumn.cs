@@ -28,6 +28,8 @@ public closed class DataGridColumn
 
     string? _binding;
     string? _sortMemberPath;
+    ReflectionBindingAccessor? _bindingAccessor;
+    Func<object?, object?>? _sortPathGetter;
 
     /// <summary>
     /// Property path used to read and write the cell value (for example <c>"Name"</c> or <c>"Address.City"</c>).
@@ -42,11 +44,16 @@ public closed class DataGridColumn
         {
             if (_binding == value) return;
             _binding = value;
+            _bindingAccessor = string.IsNullOrEmpty(value) ? null : ReflectionBindingAccessor.Create(value!);
             Owner?.OnColumnContentChanged(this);
         }
     }
 
-    internal void SetAutoBinding(string path) => _binding = path;
+    internal void SetAutoBinding(string path, ReflectionBindingAccessor accessor)
+    {
+        _binding = path;
+        _bindingAccessor = accessor;
+    }
 
     /// <summary>
     /// The property path used for sorting; defaults to <see cref="Binding"/> when null.
@@ -60,6 +67,7 @@ public closed class DataGridColumn
         {
             if (_sortMemberPath == value) return;
             _sortMemberPath = value;
+            _sortPathGetter = string.IsNullOrEmpty(value) ? null : item => DataGridBinding.Get(item, value);
             Owner?.OnColumnLayoutChanged();
         }
     }
@@ -180,7 +188,7 @@ public closed class DataGridColumn
             if (ValueGetter is not null)
                 targetType = ValueGetter(item)?.GetType() ?? typeof(string);
             else
-                targetType = DataGridBinding.GetValueType(item, _binding);
+                targetType = _bindingAccessor?.GetValueType(item);
         }
         return DataGridBinding.TryConvert(draft, targetType, out value, out error);
     }
@@ -193,7 +201,13 @@ public closed class DataGridColumn
             value = item is null ? null : ValueGetter(item);
             return value is not null;
         }
-        return DataGridBinding.TryGet(item, _binding, out value);
+        if (_bindingAccessor is not null)
+        {
+            value = _bindingAccessor.Get(item);
+            return value is not null;
+        }
+        value = null;
+        return false;
     }
 
     /// <summary>Reads this column's value, or null when it cannot be read.</summary>
@@ -201,7 +215,7 @@ public closed class DataGridColumn
     {
         if (ValueGetter is not null)
             return item is null ? null : ValueGetter(item);
-        return DataGridBinding.Get(item, _binding);
+        return _bindingAccessor?.Get(item);
     }
 
     /// <summary>Writes this column's value back to the row through its setter or property path.</summary>
@@ -231,7 +245,10 @@ public closed class DataGridColumn
             error = "The column is read-only.";
             return false;
         }
-        return DataGridBinding.TrySet(item, _binding, value, out error);
+        if (_bindingAccessor is not null)
+            return _bindingAccessor.TrySet(item, value, out error);
+        error = item is null ? "The row is null." : "The column has no binding.";
+        return false;
     }
 
     /// <summary>The value used for sorting (<see cref="SortValueGetter"/> / <see cref="SortMemberPath"/> when supplied).</summary>
@@ -239,12 +256,14 @@ public closed class DataGridColumn
     {
         if (SortValueGetter is not null)
             return item is null ? null : SortValueGetter(item);
-        if (!string.IsNullOrEmpty(_sortMemberPath))
-            return DataGridBinding.Get(item, _sortMemberPath);
+        if (_sortPathGetter is not null)
+            return _sortPathGetter(item);
         if (ValueGetter is not null)
             return item is null ? null : ValueGetter(item);
-        return DataGridBinding.Get(item, _binding);
+        return _bindingAccessor?.Get(item);
     }
+
+    internal Type? GetBindingValueType(object? item) => _bindingAccessor?.GetValueType(item);
 
     /// <summary>The text used by <see cref="DataGridLengthUnitType.Auto"/> width estimation.</summary>
     internal virtual string GetCellText(object? item)
@@ -388,7 +407,7 @@ public sealed class DataGridCheckBoxColumn : DataGridColumn
         cell.Grid.BuildCheckBox(cell, cell.Grid.EditBoolDraft, editable: true);
 
     internal override bool TryParseDraft(object? item, string? draft, out object? value, out string? error) =>
-        DataGridBinding.TryConvert(draft, ValueType ?? (ValueGetter is not null ? typeof(bool) : DataGridBinding.GetValueType(item, Binding)) ?? typeof(bool), out value, out error);
+        DataGridBinding.TryConvert(draft, ValueType ?? (ValueGetter is not null ? typeof(bool) : GetBindingValueType(item)) ?? typeof(bool), out value, out error);
 
     internal override string GetCellText(object? item) => IsChecked(item) ? "true" : "false";
 }
@@ -404,4 +423,25 @@ public sealed class DataGridTemplateColumn : DataGridColumn
 
     internal override Node BuildDisplay(DataGridCell cell) =>
         CellTemplate?.Invoke(cell.Item) ?? Node.From(cell.Item) ?? new UIText("");
+}
+
+/// <summary>
+/// Captures reflection-based binding delegates behind a <see cref="RequiresUnreferencedCodeAttribute"/> factory so
+/// callers that only use typed delegates never reach <see cref="DataGridBinding"/> reflection helpers during trimming.
+/// </summary>
+internal sealed class ReflectionBindingAccessor
+{
+    public delegate bool TrySetDelegate(object? item, object? value, out string? error);
+
+    public required Func<object?, object?> Get { get; init; }
+    public required Func<object?, Type?> GetValueType { get; init; }
+    public required TrySetDelegate TrySet { get; init; }
+
+    [RequiresUnreferencedCode(DataGridTrimMessages.ReflectionBinding)]
+    public static ReflectionBindingAccessor Create(string path) => new()
+    {
+        Get = item => DataGridBinding.Get(item, path),
+        GetValueType = item => DataGridBinding.GetValueType(item, path),
+        TrySet = (object? item, object? value, out string? error) => DataGridBinding.TrySet(item, path, value, out error),
+    };
 }
