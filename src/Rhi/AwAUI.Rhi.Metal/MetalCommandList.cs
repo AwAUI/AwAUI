@@ -8,13 +8,15 @@ using static AwAUI.Rhi.Metal.Interop.ObjC;
 namespace AwAUI.Rhi.Metal;
 
 /// <summary>
-/// 一个 MTLCommandBuffer。上传数据写入设备上传环的共享缓冲块，纹理更新编码为 blit（按命令顺序生效）。
+/// 一个 MTLCommandBuffer。上传数据写入设备上传环的共享缓冲块；保序纹理更新编码为 blit，
+/// 显式 <see cref="GpuCommandList.UploadTextureImmediate"/> 在统一内存的共享纹理上改用 replaceRegion。
 /// 同一时间最多一个打开的编码器：blit 编码器在连续的上传 / 拷贝之间复用，开始渲染通道或提交时结束。
 /// </summary>
 internal sealed unsafe class MetalCommandList : GpuCommandList
 {
     readonly MetalDevice _device;
     readonly List<UploadChunk> _chunks = new();
+    readonly HashSet<MetalTexture> _gpuUsedTextures = new();
     List<(IntPtr Event, ulong Value)>? _pendingSignalEvents;
     IntPtr _commandBuffer;
     IntPtr _blit;
@@ -46,6 +48,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
 
     internal void ResetForReuse()
     {
+        _gpuUsedTextures.Clear();
         _present = null;
         _done = false;
         _hasReadback = false;
@@ -64,6 +67,8 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
     {
         ReleaseRenderPassDesc();
     }
+
+    internal void RecordGpuTextureUse(MetalTexture texture) => _gpuUsedTextures.Add(texture);
 
     public override GpuBufferRange Upload(ReadOnlySpan<byte> data, int alignment = 256)
     {
@@ -98,14 +103,48 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         ThrowIfInPass();
         var t = (MetalTexture)texture;
         if (region.IsEmpty) return;
-        if (region.X < 0 || region.Y < 0 || region.Right > t.Width || region.Bottom > t.Height)
+        ValidateTextureUpload(t, region, data, rowBytes, out int bpp, out int tight);
+        UploadTextureStaged(t, region, data, rowBytes, bpp, tight);
+    }
+
+    public override void UploadTextureImmediate(GpuTexture texture, PixelRect region, ReadOnlySpan<byte> data, int rowBytes)
+    {
+        ThrowIfDone();
+        ThrowIfInPass();
+        var t = (MetalTexture)texture;
+        if (region.IsEmpty) return;
+        ValidateTextureUpload(t, region, data, rowBytes, out int bpp, out int tight);
+
+        // replaceRegion 返回前已在 CPU 端复制完毕，但不与 GPU 读自动同步：同一命令列表已有使用时退化为保序 blit，
+        // 跨提交的在途使用必须先等待；行距不是像素大小的倍数时同样退化为保序 blit。
+        if (t.DirectCpuUpload && rowBytes % bpp == 0 && rowBytes < 32767L * bpp
+            && !_gpuUsedTextures.Contains(t))
+        {
+            if (_device.IsTextureInUse(t)) _device.WaitForTextureIdle(t);
+            fixed (byte* source = data)
+                SendReplaceRegion(t.Handle, MetalSelectors.ReplaceRegion,
+                    new MTLRegion(region.X, region.Y, region.Width, region.Height), 0, source, (ulong)rowBytes);
+            return;
+        }
+        UploadTextureStaged(t, region, data, rowBytes, bpp, tight);
+    }
+
+    static void ValidateTextureUpload(MetalTexture texture, PixelRect region, ReadOnlySpan<byte> data, int rowBytes, out int bpp, out int tight)
+    {
+        if (region.X < 0 || region.Y < 0
+            || (long)region.X + region.Width > texture.Width
+            || (long)region.Y + region.Height > texture.Height)
             throw new ArgumentOutOfRangeException(nameof(region));
-        int bpp = GpuTexture.BytesPerPixel(t.Format);
-        int tight = region.Width * bpp;
+        bpp = GpuTexture.BytesPerPixel(texture.Format);
+        tight = region.Width * bpp;
         if (rowBytes < tight) throw new ArgumentOutOfRangeException(nameof(rowBytes));
         long needed = (long)rowBytes * (region.Height - 1) + tight;
         if (data.Length < needed) throw new ArgumentException("Not enough pixel data for the region.", nameof(data));
+    }
 
+    void UploadTextureStaged(MetalTexture texture, PixelRect region, ReadOnlySpan<byte> data, int rowBytes, int bpp, int tight)
+    {
+        RecordGpuTextureUse(texture);
         // 按紧密行距复制进上传环（行距对齐到 4 字节）
         int pitch = MetalDevice.AlignUp(tight, 4);
         var (chunk, offset) = Allocate(pitch * region.Height, 256);
@@ -124,7 +163,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         var blit = Blit();
         SendCopyBufferToTexture(blit, MetalSelectors.CopyFromBufferToTexture,
             chunk.Buffer, (ulong)offset, (ulong)pitch, (ulong)(pitch * region.Height),
-            new MTLSize(region.Width, region.Height), t.Handle, 0, 0, new MTLOrigin(region.X, region.Y));
+            new MTLSize(region.Width, region.Height), texture.Handle, 0, 0, new MTLOrigin(region.X, region.Y));
     }
 
     public override void CopyTexture(GpuTexture source, PixelRect sourceRect, GpuTexture destination, int destinationX, int destinationY)
@@ -138,6 +177,8 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         if (sourceRect.X < 0 || sourceRect.Y < 0 || sourceRect.Right > s.Width || sourceRect.Bottom > s.Height
             || destinationX < 0 || destinationY < 0 || destinationX + sourceRect.Width > d.Width || destinationY + sourceRect.Height > d.Height)
             throw new ArgumentOutOfRangeException(nameof(sourceRect));
+        RecordGpuTextureUse(s);
+        RecordGpuTextureUse(d);
         var blit = Blit();
         SendCopyTextureToTexture(blit, MetalSelectors.CopyFromTextureToTexture,
             s.Handle, 0, 0, new MTLOrigin(sourceRect.X, sourceRect.Y), new MTLSize(sourceRect.Width, sourceRect.Height),
@@ -152,6 +193,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         rect = rect.Intersect(new PixelRect(0, 0, t.Width, t.Height));
         var readback = new MetalReadback(_device, rect.Size, t.Format);
         if (rect.IsEmpty) return readback;
+        RecordGpuTextureUse(t);
         var blit = Blit();
         SendCopyTextureToBuffer(blit, MetalSelectors.CopyFromTextureToBuffer,
             t.Handle, 0, 0, new MTLOrigin(rect.X, rect.Y), new MTLSize(rect.Width, rect.Height),
@@ -170,6 +212,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         EndBlit();
         var target = (MetalTexture)desc.Target;
         if ((target.Usage & GpuTextureUsage.RenderTarget) == 0) throw new ArgumentException("The texture is not a render target.", nameof(desc));
+        RecordGpuTextureUse(target);
         IntPtr encoder;
         using (AutoreleasePool.Push())
         {
@@ -305,11 +348,15 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
         // 解除描述符对上一帧可绘制纹理的引用；保留描述符本体供复用池在下一帧免分配复用
         if (_renderPassColor0 != IntPtr.Zero)
             SendVoid(_renderPassColor0, MetalSelectors.SetTexture, IntPtr.Zero);
+        ulong serial = _device.NextSubmissionSerial();
+        foreach (var used in _gpuUsedTextures)
+            used.LastGpuUseSerial = serial;
+        _gpuUsedTextures.Clear();
         MetalSubmission submission = _chunks.Count switch
         {
-            0 => new MetalSubmission(_commandBuffer, null, null),
-            1 => new MetalSubmission(_commandBuffer, _chunks[0], null),
-            _ => new MetalSubmission(_commandBuffer, null, _chunks.ToArray()),
+            0 => new MetalSubmission(_commandBuffer, serial, null, null),
+            1 => new MetalSubmission(_commandBuffer, serial, _chunks[0], null),
+            _ => new MetalSubmission(_commandBuffer, serial, null, _chunks.ToArray()),
         };
         _commandBuffer = IntPtr.Zero;
         _present = null;
@@ -381,6 +428,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
             Release(_commandBuffer);
             _commandBuffer = IntPtr.Zero;
             _present = null;
+            _gpuUsedTextures.Clear();
             for (int i = 0; i < _chunks.Count; i++) { _chunks[i].Used = 0; _device.ReturnChunkIfUnused(_chunks[i]); }
             _chunks.Clear();
         }
@@ -440,6 +488,7 @@ internal sealed unsafe class MetalRenderPass : GpuRenderPass
     {
         // 所有 Metal 着色器均使用 constexpr sampler（无 [[sampler(N)]] 绑定），省去多余的 ObjC 采样器分发调用
         var t = (MetalTexture)texture;
+        _owner.RecordGpuTextureUse(t);
         SendVoid(Encoder, MetalSelectors.SetFragmentTextureAtIndex, t.Handle, (ulong)slot);
     }
 
@@ -491,12 +540,15 @@ internal sealed class MetalSubmission : GpuSubmission
     UploadChunk[]? _extraChunks;
     TimeSpan? _gpuTime;
 
-    public MetalSubmission(IntPtr commandBuffer, UploadChunk? singleChunk, UploadChunk[]? extraChunks)
+    public MetalSubmission(IntPtr commandBuffer, ulong serial, UploadChunk? singleChunk, UploadChunk[]? extraChunks)
     {
         _commandBuffer = commandBuffer;
+        Serial = serial;
         _singleChunk = singleChunk;
         _extraChunks = extraChunks;
     }
+
+    public ulong Serial { get; }
 
     public string? ErrorMessage { get; private set; }
     public bool Failed => ErrorMessage is not null;

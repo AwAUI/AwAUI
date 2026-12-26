@@ -52,7 +52,7 @@ internal sealed class FrameEncoder : IDisposable
         _placeholder = _device.CreateTexture(new GpuTextureDesc(1, 1, GpuTextureFormat.Rgba8Unorm, GpuTextureUsage.Sampled, "AwAUI placeholder"));
         Span<byte> zero = stackalloc byte[4];
         zero.Clear();
-        _commands.UploadTexture(_placeholder, new PixelRect(0, 0, 1, 1), zero, 4);
+        _commands.UploadTextureImmediate(_placeholder, new PixelRect(0, 0, 1, 1), zero, 4);
         return _placeholder;
     }
 

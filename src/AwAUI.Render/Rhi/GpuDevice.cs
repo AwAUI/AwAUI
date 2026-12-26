@@ -30,6 +30,12 @@ public abstract class GpuDevice : IDisposable
     /// </summary>
     public virtual int TextureUploadCallCost => 2048;
 
+    /// <summary>
+    /// 纹理是否仍可能被在途 GPU 提交读取。返回 true 时，<see cref="GpuCommandList.UploadTextureImmediate"/> 的 CPU 立即写必须等待或避免覆盖；
+    /// 上传按命令队列排序的后端永远返回 false。
+    /// </summary>
+    public virtual bool IsTextureInUse(GpuTexture texture) => false;
+
     /// <summary>创建纹理。内容未定义，渲染目标在第一次以 <see cref="GpuLoadAction.Clear"/> 开始的通道里初始化。</summary>
     public abstract GpuTexture CreateTexture(in GpuTextureDesc desc);
 
