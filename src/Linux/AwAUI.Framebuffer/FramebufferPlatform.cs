@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Threading;
 using AwAUI.Graphics;
 using AwAUI.Platform;
@@ -153,7 +154,7 @@ internal sealed unsafe class FramebufferDispatcher : IDispatcher
         int ready = poll(fds, 3, timeout);
         if (ready <= 0)
         {
-            if (ready < 0) Thread.Sleep(5);
+            if (ready < 0 && Marshal.GetLastPInvokeError() != 4) Thread.Sleep(5); // EINTR 立即重试，其他错误短退避
             return default;
         }
         if ((fds[0].Revents & POLLIN) != 0) _ = eventfd_read(_wakeFd, out _);
@@ -211,6 +212,7 @@ internal sealed class FramebufferWindow : WindowImpl
         catch
         {
             _touch?.Dispose();
+            _mouse?.Dispose();
             _surface.Dispose();
             throw;
         }

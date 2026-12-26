@@ -68,9 +68,17 @@ public class DesktopBackendBootstrapTests
         {
             expectedTargetOS = "Linux";
             string? requested = Environment.GetEnvironmentVariable("AWAUI_LINUX_BACKEND");
-            bool wayland = string.Equals(requested, "wayland", StringComparison.OrdinalIgnoreCase)
-                || (!string.Equals(requested, "x11", StringComparison.OrdinalIgnoreCase) && Wayland.WaylandPlatform.IsAvailable());
-            expectedBackend = wayland ? "AwAUI.Wayland" : "AwAUI.X11";
+            if (string.Equals(requested, "framebuffer", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(requested, "fbdev", StringComparison.OrdinalIgnoreCase))
+            {
+                expectedBackend = "AwAUI.Framebuffer";
+            }
+            else
+            {
+                bool wayland = string.Equals(requested, "wayland", StringComparison.OrdinalIgnoreCase)
+                    || (!string.Equals(requested, "x11", StringComparison.OrdinalIgnoreCase) && Wayland.WaylandPlatform.IsAvailable());
+                expectedBackend = wayland ? "AwAUI.Wayland" : "AwAUI.X11";
+            }
         }
 #endif
         else

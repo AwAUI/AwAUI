@@ -287,7 +287,7 @@ internal sealed unsafe class FramebufferPage(FramebufferNative.FbVarScreenInfo v
             && variable.Red is { Offset: 16, Length: 8 }
             && variable.Green is { Offset: 8, Length: 8 }
             && variable.Blue is { Offset: 0, Length: 8 }
-            && variable.Transparent is { Offset: 24, Length: 8 };
+            && (variable.Transparent.Length == 0 || variable.Transparent is { Offset: 24, Length: 8 });
         for (int y = rect.Y; y < rect.Bottom; y++)
         {
             byte* source = (byte*)shadowAddress + (nuint)y * (nuint)ShadowStride + rect.X * 4;

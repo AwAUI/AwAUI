@@ -113,4 +113,25 @@ public class FramebufferSurfaceTests
                 new[] { pixels[5], pixels[6], pixels[9], pixels[10] });
         }
     }
+
+    [Fact]
+    public unsafe void Xrgb8888_uses_direct_copy_and_blanks_visible_rectangle()
+    {
+        var variable = Bgra with { Transparent = default };
+        FramebufferSurface.Validate(variable, FixedInfo, "test");
+        const uint padding = 0x12345678;
+        uint[] pixels = Enumerable.Repeat(padding, 16).ToArray();
+        uint[] shadow = [0xff112233, 0xff445566, 0xff778899, 0xffaabbcc];
+        fixed (uint* mapped = pixels, source = shadow)
+        {
+            var page = new FramebufferPage(variable, FixedInfo, (nint)mapped, (nint)source);
+            page.SetVisible(true);
+            Assert.True(page.Present(page.Screen));
+            Assert.Equal(shadow, new[] { pixels[5], pixels[6], pixels[9], pixels[10] });
+            page.SetVisible(false);
+            Assert.Equal(new uint[] { padding, 0, 0, padding, padding, 0, 0, padding }, pixels[4..12]);
+            page.SetVisible(true);
+            Assert.Equal(shadow, new[] { pixels[5], pixels[6], pixels[9], pixels[10] });
+        }
+    }
 }
