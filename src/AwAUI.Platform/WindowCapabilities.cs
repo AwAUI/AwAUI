@@ -74,6 +74,9 @@ public enum WindowCapabilities
     /// <summary>窗口由桌面合成器的独立层承载。</summary>
     DesktopLayer = 1 << 20,
 
+    /// <summary>支持将窗口从系统屏幕录制与截屏中排除（<see cref="WindowOptions.ExcludeFromCapture"/> / <see cref="WindowImpl.SetExcludeFromCapture"/>，如 Win10 2004+ <c>WDA_EXCLUDEFROMCAPTURE</c> 与 macOS <c>NSWindow.sharingType</c>）。</summary>
+    ExcludeFromCapture = 1 << 21,
+
     /// <summary>常规桌面窗口的常见能力集合（不含透明背景、不抢焦点、系统材质等按平台/合成器决定的项）。</summary>
     StandardDesktop = MultipleWindows | ClientPositioning | ClientResizing | WindowStates
         | Topmost | CustomChrome | InteractiveResize | WindowOwnership | SystemModal | HideWithoutDestroy | UserAttention,

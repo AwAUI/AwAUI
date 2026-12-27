@@ -98,6 +98,17 @@ public abstract class WindowImpl : IDisposable
         set { }
     }
 
+    /// <summary>
+    /// 当前窗口是否已从操作系统级屏幕录制与截屏中排除；不支持的平台始终返回 <c>false</c>。
+    /// </summary>
+    public virtual bool ExcludeFromCapture => false;
+
+    /// <summary>
+    /// 运行时切换是否将窗口从操作系统级屏幕录制与截屏中排除（Win10 2004+ <c>WDA_EXCLUDEFROMCAPTURE</c> / <c>WDA_NONE</c>、
+    /// macOS <c>NSWindow.sharingType</c>）。平台或系统版本不支持时返回 <c>false</c>。
+    /// </summary>
+    public virtual bool SetExcludeFromCapture(bool exclude) => false;
+
     /// <summary>窗口是否处于激活状态。</summary>
     public virtual bool IsActive => true;
 

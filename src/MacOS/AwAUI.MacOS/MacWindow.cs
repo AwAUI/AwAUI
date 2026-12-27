@@ -66,6 +66,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     WindowState _lastState;
     WindowState _pendingState;   // 显示后要应用的状态（全屏等需要窗口已上屏）
     bool _topmost;
+    bool _excludeFromCapture;
     bool _active;
     bool _transparentBackground;
     readonly WindowDecorations _decorations;
@@ -425,6 +426,28 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         }
     }
 
+    public override bool ExcludeFromCapture => _excludeFromCapture;
+
+    public override bool SetExcludeFromCapture(bool exclude)
+    {
+        if (_closed) return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetExcludeFromCapture(exclude));
+            return true;
+        }
+        return ApplyExcludeFromCapture(exclude);
+    }
+
+    bool ApplyExcludeFromCapture(bool exclude)
+    {
+        if (_closed) return false;
+        if (_excludeFromCapture == exclude) return true;
+        _excludeFromCapture = exclude;
+        SendVoidULong(_window, Sel("setSharingType:"), MacWindowChromeLogic.ResolveSharingType(exclude));
+        return true;
+    }
+
     public override bool IsActive
     {
         get
@@ -511,6 +534,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             _topmost = true;
             Send(_window, Sel("setLevel:"), FloatingWindowLevel);
         }
+        if (options.ExcludeFromCapture) ApplyExcludeFromCapture(true);
         if (!options.ShowInTaskbar)
         {
             // macOS 没有逐窗口的任务栏：近似为不进入「窗口」菜单（程序坞图标仍属于整个应用）
@@ -1002,6 +1026,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         | WindowCapabilities.ExtendedClientArea
         | WindowCapabilities.WindowThemeOverride
         | WindowCapabilities.WindowFrameCustomization
+        | WindowCapabilities.ExcludeFromCapture
         | (MacWindowChromeLogic.SupportsCornerPreference(_decorations, _glassEffectView != IntPtr.Zero)
             ? WindowCapabilities.WindowCornerPreference
             : WindowCapabilities.None);

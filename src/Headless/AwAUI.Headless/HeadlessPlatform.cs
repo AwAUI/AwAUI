@@ -307,6 +307,7 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     Thickness _frameShadowInsets;
     bool _simulatedUsesCsd;
     bool _topmost;
+    bool _excludeFromCapture;
     bool _active = true;
     Thickness _safeArea;
     int _invalidateCount;
@@ -331,6 +332,7 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         _position = ResolvePosition(Options, platform, _size);
         _state = Options.State;
         _topmost = Options.Topmost;
+        _excludeFromCapture = Options.ExcludeFromCapture;
         _active = Options.ShowActivated && Options.CanActivate;
         Decorations = Options.Decorations;
         _surface = new HeadlessSurface(this);
@@ -371,7 +373,8 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         | WindowCapabilities.ExtendedClientArea
         | WindowCapabilities.WindowCornerPreference
         | WindowCapabilities.WindowFrameCustomization
-        | WindowCapabilities.WindowThemeOverride;
+        | WindowCapabilities.WindowThemeOverride
+        | WindowCapabilities.ExcludeFromCapture;
 
     public override WindowCapabilities Capabilities => SimulatedCapabilities;
 
@@ -426,6 +429,15 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
     {
         if (!SimulatedCapabilities.HasFlag(WindowCapabilities.WindowFrameCustomization)) return false;
         _titleBarTextColor = color;
+        return true;
+    }
+
+    public override bool ExcludeFromCapture => _excludeFromCapture;
+
+    public override bool SetExcludeFromCapture(bool exclude)
+    {
+        if (!SimulatedCapabilities.HasFlag(WindowCapabilities.ExcludeFromCapture)) return false;
+        _excludeFromCapture = exclude;
         return true;
     }
 

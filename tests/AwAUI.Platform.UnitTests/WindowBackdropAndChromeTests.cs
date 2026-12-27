@@ -672,4 +672,89 @@ public class WindowBackdropAndChromeTests
         Assert.False(Win32WindowChromeLogic.ShouldSuppressSysCommandKeyMenu(0xF060u, IntPtr.Zero, hasNativeMenuBar: false));
         Assert.False(Win32WindowChromeLogic.ShouldSuppressSysCommandKeyMenu(0xF020u, IntPtr.Zero, hasNativeMenuBar: false));
     }
+
+    // ------------------------------------------------------------ ExcludeFromCapture
+
+    [Fact]
+    public void Window_capabilities_exclude_from_capture_uses_bit_21_and_is_opt_in()
+    {
+        Assert.Equal(1 << 21, (int)WindowCapabilities.ExcludeFromCapture);
+        Assert.False(WindowCapabilities.StandardDesktop.HasFlag(WindowCapabilities.ExcludeFromCapture));
+    }
+
+    [Fact]
+    public void Window_options_exclude_from_capture_defaults_to_false_and_clones_independently()
+    {
+        var defaults = new WindowOptions();
+        Assert.False(defaults.ExcludeFromCapture);
+
+        var options = new WindowOptions { ExcludeFromCapture = true };
+        var clone = options.Clone();
+        Assert.True(clone.ExcludeFromCapture);
+
+        clone.ExcludeFromCapture = false;
+        Assert.True(options.ExcludeFromCapture);
+    }
+
+    [Fact]
+    public void Win32_display_affinity_maps_exclude_from_capture_flag()
+    {
+        Assert.Equal(0x00000000u, Win32WindowChromeLogic.WdaNone);
+        Assert.Equal(0x00000011u, Win32WindowChromeLogic.WdaExcludeFromCapture);
+        Assert.Equal(Win32WindowChromeLogic.WdaNone, Win32WindowChromeLogic.ResolveDisplayAffinity(false));
+        Assert.Equal(Win32WindowChromeLogic.WdaExcludeFromCapture, Win32WindowChromeLogic.ResolveDisplayAffinity(true));
+    }
+
+    [Fact]
+    public void Mac_sharing_type_maps_exclude_from_capture_flag()
+    {
+        Assert.Equal(0UL, MacWindowChromeLogic.SharingNone);
+        Assert.Equal(1UL, MacWindowChromeLogic.SharingReadOnly);
+        Assert.Equal(MacWindowChromeLogic.SharingReadOnly, MacWindowChromeLogic.ResolveSharingType(false));
+        Assert.Equal(MacWindowChromeLogic.SharingNone, MacWindowChromeLogic.ResolveSharingType(true));
+    }
+
+    [Fact]
+    public void Headless_window_tracks_exclude_from_capture_and_capability_guard()
+    {
+        var platform = new HeadlessPlatform();
+        using var defaultWindow = (HeadlessWindow)platform.CreateWindow(new WindowOptions());
+        Assert.True(defaultWindow.Capabilities.HasFlag(WindowCapabilities.ExcludeFromCapture));
+        Assert.False(defaultWindow.ExcludeFromCapture);
+        Assert.True(defaultWindow.SetExcludeFromCapture(true));
+        Assert.True(defaultWindow.ExcludeFromCapture);
+        Assert.True(defaultWindow.SetExcludeFromCapture(false));
+        Assert.False(defaultWindow.ExcludeFromCapture);
+
+        using var excludedWindow = (HeadlessWindow)platform.CreateWindow(new WindowOptions { ExcludeFromCapture = true });
+        Assert.True(excludedWindow.ExcludeFromCapture);
+
+        // 模拟不支持 ExcludeFromCapture 的平台（如 Linux X11 / Wayland / 旧版 Windows 10）
+        excludedWindow.SimulatedCapabilities &= ~WindowCapabilities.ExcludeFromCapture;
+        Assert.False(excludedWindow.Capabilities.HasFlag(WindowCapabilities.ExcludeFromCapture));
+        Assert.False(excludedWindow.SetExcludeFromCapture(false));
+        Assert.True(excludedWindow.ExcludeFromCapture);
+    }
+
+    [Fact]
+    public void Base_window_impl_defaults_exclude_from_capture_to_unsupported()
+    {
+        using var minimal = new MinimalWindowImpl();
+        Assert.False(minimal.Capabilities.HasFlag(WindowCapabilities.ExcludeFromCapture));
+        Assert.False(minimal.ExcludeFromCapture);
+        Assert.False(minimal.SetExcludeFromCapture(true));
+        Assert.False(minimal.SetExcludeFromCapture(false));
+        Assert.False(minimal.ExcludeFromCapture);
+    }
+
+    sealed class MinimalWindowImpl : WindowImpl
+    {
+        public override AwAUI.Graphics.NativeSurface Surface => throw new NotSupportedException();
+        public override Size ClientSize => new(100, 100);
+        public override double RenderScale => 1.0;
+        public override void Show() { }
+        public override void Close() { }
+        public override void SetTitle(string title) { }
+        public override void RequestFrame() { }
+    }
 }

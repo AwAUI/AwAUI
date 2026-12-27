@@ -78,6 +78,13 @@ public sealed class WindowOptions
     /// <summary>是否置顶。</summary>
     public bool Topmost { get; set; }
 
+    /// <summary>
+    /// 是否将窗口从操作系统级屏幕录制与截屏中排除（如 Win10 2004+ <c>SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)</c>、
+    /// macOS <c>NSWindow.sharingType = NSWindowSharingNone</c>）。
+    /// 默认为 <c>false</c>；不支持的平台或旧版本系统静默忽略，可通过 <see cref="WindowCapabilities.ExcludeFromCapture"/> 探测能力。
+    /// </summary>
+    public bool ExcludeFromCapture { get; set; }
+
     /// <summary>窗口最小宽度（逻辑像素）；null 表示平台默认。</summary>
     public double? MinWidth { get; set; }
 
