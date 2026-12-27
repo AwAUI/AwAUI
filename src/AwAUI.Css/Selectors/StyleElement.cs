@@ -59,22 +59,32 @@ public abstract class StyleElement
     public virtual ulong AttributeNameFilter => ulong.MaxValue;
 
     /// <summary>
+    /// 属性名（按 ASCII 大小写不敏感）在 <see cref="AttributeNameFilter"/> 中对应的位号（<c>0..63</c>）。
+    /// 含非 ASCII 字符的名称返回 <c>-1</c>（不参与位图过滤）。
+    /// </summary>
+    internal static int AttributeNameBitIndex(string name)
+    {
+        uint h = 2166136261u;
+        for (int i = 0; i < name.Length; i++)
+        {
+            char c = name[i];
+            if (c >= 0x80) return -1;
+            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+            h = unchecked((h ^ c) * 16777619u);
+        }
+        h ^= h >> 15;
+        return (int)(h & 63);
+    }
+
+    /// <summary>
     /// 属性名（按 ASCII 大小写不敏感）在 <see cref="AttributeNameFilter"/> 中对应的位。含非 ASCII 字符的名称返回全 1：
     /// 宿主可能按 Unicode 规则折叠大小写（如 <c>ſ</c> 与 <c>s</c>），这样的名称不参与过滤。
     /// </summary>
     public static ulong AttributeNameBit(string name)
     {
         if (name is null) throw new ArgumentNullException(nameof(name));
-        uint h = 2166136261u;
-        for (int i = 0; i < name.Length; i++)
-        {
-            char c = name[i];
-            if (c >= 0x80) return ulong.MaxValue;
-            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
-            h = unchecked((h ^ c) * 16777619u);
-        }
-        h ^= h >> 15;
-        return 1UL << (int)(h & 63);
+        int idx = AttributeNameBitIndex(name);
+        return idx < 0 ? ulong.MaxValue : 1UL << idx;
     }
 
     /// <summary>父元素；根元素为 null。</summary>

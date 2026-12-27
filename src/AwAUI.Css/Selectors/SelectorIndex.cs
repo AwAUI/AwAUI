@@ -30,7 +30,8 @@ public sealed class SelectorIndex<T>
     public sealed class Entry
     {
         internal Entry(ComplexSelector selector, T value, int order, PseudoStates requiredStates, PseudoElementKind targetPseudo,
-            bool exactBucketMatch, bool requiresRoot, bool requiresNonClassAttr)
+            bool exactBucketMatch, bool requiresRoot, bool requiresNonClassAttr,
+            sbyte requiredAttrBitIndex = -1, sbyte requiredAncestorAttrBitIndex = -1)
         {
             Selector = selector;
             Value = value;
@@ -41,6 +42,8 @@ public sealed class SelectorIndex<T>
             ExactBucketMatch = exactBucketMatch;
             RequiresRoot = requiresRoot;
             RequiresNonClassAttr = requiresNonClassAttr;
+            RequiredAttrBitIndex = requiredAttrBitIndex;
+            RequiredAncestorAttrBitIndex = requiredAncestorAttrBitIndex;
             ContainsHas = selector.ContainsHas;
         }
 
@@ -76,6 +79,12 @@ public sealed class SelectorIndex<T>
 
         /// <summary>主体要求非 <c>class</c> 的属性选择器（如 <c>[hidden]</c>、<c>[data-*]</c>）：普通无属性元素单指令拒绝。</summary>
         internal readonly bool RequiresNonClassAttr;
+
+        /// <summary>主体直接要求的某个 ASCII 属性名在 <see cref="StyleElement.AttributeNameFilter"/> 中的位号（<c>-1</c> 表示无）。</summary>
+        internal readonly sbyte RequiredAttrBitIndex;
+
+        /// <summary>严格祖先无条件要求的某个 ASCII 属性名在 <see cref="StyleElement.AttributeNameFilter"/> 中的位号（<c>-1</c> 表示无）。</summary>
+        internal readonly sbyte RequiredAncestorAttrBitIndex;
     }
 
     enum BucketKind { Id, Class, Tag, Part, ParentClass, Attribute, Universal }
@@ -156,6 +165,7 @@ public sealed class SelectorIndex<T>
         AttributeBucket[]? _frozenAttributeBreakers;
         ulong _attributeBreakerBits;
         bool _universalBreaker;
+        ulong _universalParentBreakerBits;
 
         // 按 class 数组实例缓存合并后的候选（见 StyleElement.HasStableClasses）：同一份多 class 文本的元素共用一个数组实例，
         // 每个元素只需一次按引用的查找，不再逐个 class 查字典。256 组 × 2 路组相联消除生日悖论冲突；单 class 直接查冻结字典，不分配缓存表。
@@ -247,7 +257,7 @@ public sealed class SelectorIndex<T>
             _classBreakerCache = _parentClassBreakerCache = null;
         }
 
-        public void Add(BucketKind kind, string? key, Entry entry, bool isSharingBreaker)
+        public void Add(BucketKind kind, string? key, Entry entry, bool isSharingBreaker, ulong directParentAttrBit = 0)
         {
             if (_frozen) Unfreeze();
             switch (kind)
@@ -268,7 +278,12 @@ public sealed class SelectorIndex<T>
                     break;
                 default:
                     Universal.Add(entry);
-                    if (isSharingBreaker) _universalBreaker = true;
+                    if (isSharingBreaker)
+                    {
+                        // 只可能命中「直系父元素带某 ASCII 属性」的元素：按父级属性指纹局部阻断，不再全局关闭样式共享
+                        if (directParentAttrBit != 0) _universalParentBreakerBits |= directParentAttrBit;
+                        else _universalBreaker = true;
+                    }
                     break;
             }
         }
@@ -317,6 +332,8 @@ public sealed class SelectorIndex<T>
         public bool CanShareStyle(StyleElement element)
         {
             if (_universalBreaker) return false;
+            if (_universalParentBreakerBits != 0 && element.Parent is { } breakerParent
+                && (breakerParent.AttributeNameFilter & _universalParentBreakerBits) != 0) return false;
             if (_frozen)
             {
                 if (_frozenTagBreakers is not null && _frozenTagBreakers.Contains(element.Tag)) return false;
@@ -512,10 +529,12 @@ public sealed class SelectorIndex<T>
             PseudoStates states = element.States;
             bool isRoot = element.IsRoot;
             bool isPlain = element.IsPlainForStyleSharing;
+            ulong attrNames = element.AttributeNameFilter;
+            ulong ancestorAttrNames = ancestorBloom is not null ? ancestorBloom.AncestorAttributeMask : ulong.MaxValue;
             if (_frozen)
             {
                 if (_frozenIds is not null && element.Id is { } id && _frozenIds.TryGetValue(id, out var byId))
-                    MatchSpan(byId, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                    MatchSpan(byId, element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 if (_frozenClasses is not null)
                 {
                     var classes = element.Classes;
@@ -526,7 +545,7 @@ public sealed class SelectorIndex<T>
                         {
                             var c = span[i];
                             if (_frozenClasses.TryGetValue(c, out var byClass) && (i == 0 || !IsDuplicateSpan(span, i)))
-                                MatchSpan(byClass, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                                MatchSpan(byClass, element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                     }
                     else if (classes is string[] stableArr && element.HasStableClasses)
@@ -534,13 +553,13 @@ public sealed class SelectorIndex<T>
                         if (stableArr.Length == 1)
                         {
                             if (_frozenClasses.TryGetValue(stableArr[0], out var byClass))
-                                MatchSpan(byClass, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                                MatchSpan(byClass, element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                         else if (stableArr.Length > 1)
                         {
                             var merged = CachedCandidates(ref _classCache, _frozenClasses, stableArr);
                             if (merged.Length != 0)
-                                MatchSpan(merged, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                                MatchSpan(merged, element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                     }
                     else if (classes is string[] clsArr)
@@ -550,7 +569,7 @@ public sealed class SelectorIndex<T>
                         {
                             var c = span[i];
                             if (_frozenClasses.TryGetValue(c, out var byClass) && (i == 0 || !IsDuplicateSpan(span, i)))
-                                MatchSpan(byClass, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                                MatchSpan(byClass, element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                     }
                     else
@@ -560,12 +579,12 @@ public sealed class SelectorIndex<T>
                         {
                             var c = classes[i];
                             if (_frozenClasses.TryGetValue(c, out var byClass) && (i == 0 || !IsDuplicate(classes, i)))
-                                MatchSpan(byClass, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                                MatchSpan(byClass, element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                     }
                 }
                 if (_frozenTags is not null && _frozenTags.TryGetValue(element.Tag, out var byTag))
-                    MatchSpan(byTag, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                    MatchSpan(byTag, element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 if (_frozenParts is not null)
                 {
                     var parts = element.Parts;
@@ -573,7 +592,7 @@ public sealed class SelectorIndex<T>
                     for (int i = 0; i < partCount; i++)
                     {
                         if (_frozenParts.TryGetValue(parts[i], out var byPart) && (i == 0 || !IsDuplicate(parts, i)))
-                            MatchSpan(byPart, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                            MatchSpan(byPart, element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                     }
                 }
                 if (_frozenParentClasses is not null && element.Parent is { } parentEl)
@@ -584,13 +603,13 @@ public sealed class SelectorIndex<T>
                         if (pStable.Length == 1)
                         {
                             if (_frozenParentClasses.TryGetValue(pStable[0], out var byParent))
-                                MatchSpan(byParent, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                                MatchSpan(byParent, element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                         else if (pStable.Length > 1)
                         {
                             var byParent = CachedCandidates(ref _parentClassCache, _frozenParentClasses, pStable);
                             if (byParent.Length != 0)
-                                MatchSpan(byParent, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                                MatchSpan(byParent, element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                     }
                     else if (pClasses is string[] pArr)
@@ -599,7 +618,7 @@ public sealed class SelectorIndex<T>
                         for (int i = 0; i < span.Length; i++)
                         {
                             if (_frozenParentClasses.TryGetValue(span[i], out var byParent) && (i == 0 || !IsDuplicateSpan(span, i)))
-                                MatchSpan(byParent, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                                MatchSpan(byParent, element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                     }
                     else
@@ -608,19 +627,19 @@ public sealed class SelectorIndex<T>
                         for (int i = 0; i < pCount; i++)
                         {
                             if (_frozenParentClasses.TryGetValue(pClasses[i], out var byParent) && (i == 0 || !IsDuplicate(pClasses, i)))
-                                MatchSpan(byParent, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                                MatchSpan(byParent, element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                     }
                 }
                 if (Attributes.Count > 0 && !isPlain)
-                    MatchAttributes(element, states, pseudoElement, isRoot, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                    MatchAttributes(element, states, pseudoElement, isRoot, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 if (_frozenUniversal is { Length: > 0 } univ)
-                    MatchSpan(univ, element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                    MatchSpan(univ, element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 return;
             }
 
             if (Ids.Count > 0 && element.Id is { } id2 && Ids.TryGetValue(id2, out var byId2))
-                MatchSpan(CollectionsMarshal.AsSpan(byId2), element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                MatchSpan(CollectionsMarshal.AsSpan(byId2), element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
             if (Classes.Count > 0)
             {
                 var classes = element.Classes;
@@ -629,11 +648,11 @@ public sealed class SelectorIndex<T>
                 {
                     var c = classes[i];
                     if (Classes.TryGetValue(c, out var byClass) && (i == 0 || !IsDuplicate(classes, i)))
-                        MatchSpan(CollectionsMarshal.AsSpan(byClass), element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        MatchSpan(CollectionsMarshal.AsSpan(byClass), element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 }
             }
             if (Tags.Count > 0 && Tags.TryGetValue(element.Tag, out var byTag2))
-                MatchSpan(CollectionsMarshal.AsSpan(byTag2), element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                MatchSpan(CollectionsMarshal.AsSpan(byTag2), element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
             if (Parts.Count > 0)
             {
                 var parts = element.Parts;
@@ -641,7 +660,7 @@ public sealed class SelectorIndex<T>
                 for (int i = 0; i < partCount; i++)
                 {
                     if (Parts.TryGetValue(parts[i], out var byPart) && (i == 0 || !IsDuplicate(parts, i)))
-                        MatchSpan(CollectionsMarshal.AsSpan(byPart), element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        MatchSpan(CollectionsMarshal.AsSpan(byPart), element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 }
             }
             if (ParentClasses.Count > 0 && element.Parent is { } parentEl2)
@@ -651,21 +670,20 @@ public sealed class SelectorIndex<T>
                 for (int i = 0; i < pCount; i++)
                 {
                     if (ParentClasses.TryGetValue(pClasses[i], out var byParent) && (i == 0 || !IsDuplicate(pClasses, i)))
-                        MatchSpan(CollectionsMarshal.AsSpan(byParent), element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        MatchSpan(CollectionsMarshal.AsSpan(byParent), element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 }
             }
             if (Attributes.Count > 0 && !isPlain)
-                MatchAttributes(element, states, pseudoElement, isRoot, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                MatchAttributes(element, states, pseudoElement, isRoot, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
             if (Universal.Count > 0)
-                MatchSpan(CollectionsMarshal.AsSpan(Universal), element, states, pseudoElement, isRoot, isPlain, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                MatchSpan(CollectionsMarshal.AsSpan(Universal), element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
         }
 
-        void MatchAttributes<TFilter>(StyleElement element, PseudoStates states, PseudoElementKind pseudoElement, bool isRoot, List<Entry> result,
+        void MatchAttributes<TFilter>(StyleElement element, PseudoStates states, PseudoElementKind pseudoElement, bool isRoot,
+            ulong names, ulong ancestorAttrNames, List<Entry> result,
             ref HasMatchCache? hasCache, AncestorBloomFilter? ancestorBloom, ref TFilter filter, ref bool evaluatedHas)
             where TFilter : struct, IEntryFilter<T>
         {
-            // 元素的属性名指纹（无假阴性）：不含该桶属性名的位时不必查询属性
-            ulong names = element.AttributeNameFilter;
             if (_frozenAttributes is { } frozen)
             {
                 if ((names & _allAttributeBits) == 0) return;
@@ -675,9 +693,9 @@ public sealed class SelectorIndex<T>
                     if ((names & b.NameBit) == 0) continue;
                     if (element.GetAttribute(b.Name) is not { } value) continue;
                     if (b.FrozenAny!.Length > 0)
-                        MatchSpan(b.FrozenAny, element, states, pseudoElement, isRoot, false, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        MatchSpan(b.FrozenAny, element, states, pseudoElement, isRoot, false, names, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                     if (b.FrozenValues is not null && b.FrozenValues.TryGetValue(value, out var byValue))
-                        MatchSpan(byValue, element, states, pseudoElement, isRoot, false, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                        MatchSpan(byValue, element, states, pseudoElement, isRoot, false, names, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 }
                 return;
             }
@@ -686,15 +704,16 @@ public sealed class SelectorIndex<T>
                 if ((names & b.NameBit) == 0) continue;
                 if (element.GetAttribute(b.Name) is not { } value) continue;
                 if (b.Any.Count > 0)
-                    MatchSpan(CollectionsMarshal.AsSpan(b.Any), element, states, pseudoElement, isRoot, false, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                    MatchSpan(CollectionsMarshal.AsSpan(b.Any), element, states, pseudoElement, isRoot, false, names, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                 if (b.Values.Count > 0 && b.Values.TryGetValue(value, out var byValue))
-                    MatchSpan(CollectionsMarshal.AsSpan(byValue), element, states, pseudoElement, isRoot, false, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
+                    MatchSpan(CollectionsMarshal.AsSpan(byValue), element, states, pseudoElement, isRoot, false, names, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
             }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static void MatchSpan<TFilter>(ReadOnlySpan<Entry> entries, StyleElement element, PseudoStates states, PseudoElementKind pseudoElement,
-            bool isRoot, bool isPlain, List<Entry> result, ref HasMatchCache? hasCache, AncestorBloomFilter? ancestorBloom, ref TFilter filter, ref bool evaluatedHas)
+            bool isRoot, bool isPlain, ulong attrNames, ulong ancestorAttrNames, List<Entry> result,
+            ref HasMatchCache? hasCache, AncestorBloomFilter? ancestorBloom, ref TFilter filter, ref bool evaluatedHas)
             where TFilter : struct, IEntryFilter<T>
         {
             for (int i = 0; i < entries.Length; i++)
@@ -705,6 +724,8 @@ public sealed class SelectorIndex<T>
                 if (e.TargetPseudo != pseudoElement) continue;
                 if (e.RequiresRoot && !isRoot) continue;
                 if (e.RequiresNonClassAttr && isPlain) continue;
+                if (e.RequiredAttrBitIndex >= 0 && ((attrNames >> e.RequiredAttrBitIndex) & 1UL) == 0) continue;
+                if (e.RequiredAncestorAttrBitIndex >= 0 && ((ancestorAttrNames >> e.RequiredAncestorAttrBitIndex) & 1UL) == 0) continue;
                 if (!filter.Accept(e.Value)) continue;
                 if (e.ExactBucketMatch)
                 {
@@ -762,8 +783,9 @@ public sealed class SelectorIndex<T>
         var pe = selector.PseudoElement?.PseudoElement ?? PseudoElementKind.None;
         var targetPseudo = pe == PseudoElementKind.Part ? PseudoElementKind.None : pe;
         ExtractSubjectFastPath(selector, kind, key, targetPseudo, out var requiredStates, out bool exactBucketMatch, out bool requiresRoot, out bool requiresNonClassAttr);
-        var entry = new Entry(selector, value, Count++, requiredStates, targetPseudo, exactBucketMatch, requiresRoot, requiresNonClassAttr);
-        if (entry.AncestorHashes.H0 != 0) HasAncestorHashes = true;
+        ExtractRequiredAttributeBits(selector, out sbyte attrBitIndex, out sbyte ancestorAttrBitIndex, out ulong directParentAttrBit);
+        var entry = new Entry(selector, value, Count++, requiredStates, targetPseudo, exactBucketMatch, requiresRoot, requiresNonClassAttr, attrBitIndex, ancestorAttrBitIndex);
+        if (entry.AncestorHashes.H0 != 0 || ancestorAttrBitIndex >= 0) HasAncestorHashes = true;
         bool targetsPseudo = TargetsPseudoElement(selector);
         bool breaker = !targetsPseudo && IsSharingBreaker(selector);
         var buckets = targetsPseudo ? _pseudo : _normal;
@@ -773,8 +795,130 @@ public sealed class SelectorIndex<T>
             && AttributeKeyOf(selector.Subject, out var attribute, out var values)
             && (kind == BucketKind.Universal || values is not null))
             buckets.AddAttribute(attribute!, values, entry, breaker);
-        else buckets.Add(kind, key, entry, breaker);
+        else buckets.Add(kind, key, entry, breaker, directParentAttrBit);
         return entry;
+    }
+
+    /// <summary>
+    /// 提取主体与严格祖先各自无条件要求的一个 ASCII 属性名位号（<c>-1</c> 表示无或非 ASCII），
+    /// 以及通配主体经子组合器相连的直系父级属性位（供局部共享阻断使用）。
+    /// 遵循与 <see cref="AncestorFilterHashes.Extract"/> 相同的零假阴性不变量。
+    /// </summary>
+    static void ExtractRequiredAttributeBits(ComplexSelector selector, out sbyte subjectBitIndex, out sbyte ancestorBitIndex, out ulong directParentAttrBit)
+    {
+        subjectBitIndex = -1;
+        ancestorBitIndex = -1;
+        directParentAttrBit = 0;
+
+        var subject = selector.Subject;
+        if (subject.PseudoElement is { PseudoElement: PseudoElementKind.Part }) return;
+
+        var subjectSimples = subject.Selectors;
+        int subjectCount = subjectSimples.Count;
+        int fallbackClass = -1;
+        bool subjectHasNested = false;
+        for (int i = 0; i < subjectCount; i++)
+        {
+            var s = subjectSimples[i];
+            if (s is AttributeSelector a)
+            {
+                if (subjectBitIndex >= 0) continue;
+                int idx = StyleElement.AttributeNameBitIndex(a.Name);
+                if (idx < 0) continue;
+                if (AsciiCase.EqualsIgnoreCase(a.Name, "class")) { if (fallbackClass < 0) fallbackClass = idx; }
+                else subjectBitIndex = (sbyte)idx;
+            }
+            else if (s is LogicalSelector or NestingSelector)
+            {
+                subjectHasNested = true;
+            }
+        }
+        if (subjectBitIndex < 0 && fallbackClass >= 0) subjectBitIndex = (sbyte)fallbackClass;
+
+        int n = selector.Compounds.Count;
+        if (n == 1 && !subjectHasNested) return;
+
+        if (n >= 2 && selector.Combinators[n - 2] == Combinator.Child && selector.Compounds[n - 2].PseudoElement is null)
+        {
+            var parentSimples = selector.Compounds[n - 2].Selectors;
+            int parentCount = parentSimples.Count;
+            int parentFallback = -1;
+            for (int i = 0; i < parentCount; i++)
+            {
+                if (parentSimples[i] is AttributeSelector a)
+                {
+                    int idx = StyleElement.AttributeNameBitIndex(a.Name);
+                    if (idx < 0) continue;
+                    if (AsciiCase.EqualsIgnoreCase(a.Name, "class")) { if (parentFallback < 0) parentFallback = idx; }
+                    else { directParentAttrBit = 1UL << idx; break; }
+                }
+            }
+            if (directParentAttrBit == 0 && parentFallback >= 0) directParentAttrBit = 1UL << parentFallback;
+        }
+
+        int budget = 32;
+        int ancestorFallback = -1;
+        int foundAncestor = ExtractAncestorAttributeBitIndex(selector, alreadyOnAncestor: false, depth: 0, ref budget, ref ancestorFallback);
+        if (foundAncestor >= 0) ancestorBitIndex = (sbyte)foundAncestor;
+        else if (ancestorFallback >= 0) ancestorBitIndex = (sbyte)ancestorFallback;
+    }
+
+    static int ExtractAncestorAttributeBitIndex(ComplexSelector selector, bool alreadyOnAncestor, int depth, ref int budget, ref int fallbackClass)
+    {
+        var compounds = selector.Compounds;
+        var combinators = selector.Combinators;
+        int last = compounds.Count - 1;
+        // 含 ::part() 时祖先沿 PartHost 而非 Parent，直接放弃提取
+        for (int i = 0; i <= last; i++)
+            if (compounds[i].PseudoElement is { PseudoElement: PseudoElementKind.Part }) return -1;
+
+        // 自左向右优先提取最外层祖先属性（如 :root[data-aw-reduced-motion] / [data-collapsible="icon"]），区分度最高
+        for (int i = 0; i <= last; i++)
+        {
+            bool isAncestor = i == last
+                ? alreadyOnAncestor
+                : combinators[i] is Combinator.Descendant or Combinator.Child;
+            var simples = compounds[i].Selectors;
+            for (int j = 0; j < simples.Count; j++)
+            {
+                var simple = simples[j];
+                switch (simple)
+                {
+                    case AttributeSelector a when isAncestor:
+                    {
+                        int idx = StyleElement.AttributeNameBitIndex(a.Name);
+                        if (idx < 0) break;
+                        if (AsciiCase.EqualsIgnoreCase(a.Name, "class")) { if (fallbackClass < 0) fallbackClass = idx; }
+                        else return idx;
+                        break;
+                    }
+                    case LogicalSelector { LogicalKind: LogicalKind.Is or LogicalKind.Where, Arguments.Selectors.Count: 1 } logical
+                        when depth < 8 && budget > 0:
+                    {
+                        var inner = logical.Arguments.Selectors[0];
+                        if (inner.PseudoElement is null)
+                        {
+                            budget--;
+                            int sub = ExtractAncestorAttributeBitIndex(inner, isAncestor, depth + 1, ref budget, ref fallbackClass);
+                            if (sub >= 0) return sub;
+                        }
+                        break;
+                    }
+                    case NestingSelector { Parent: { Count: 1 } parent } when depth < 8 && budget > 0:
+                    {
+                        var inner = parent[0];
+                        if (inner.PseudoElement is null)
+                        {
+                            budget--;
+                            int sub = ExtractAncestorAttributeBitIndex(inner, isAncestor, depth + 1, ref budget, ref fallbackClass);
+                            if (sub >= 0) return sub;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        return -1;
     }
 
     /// <summary>

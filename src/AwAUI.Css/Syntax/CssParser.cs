@@ -49,10 +49,26 @@ internal sealed class CssParser
     }
 
     public CssParser(CssSourceText source, List<CssDiagnostic> diagnostics)
+        : this(source, diagnostics, tokenizeFromOriginalOffset: 0, minDiagnosticOffset: 0)
+    {
+    }
+
+    internal CssParser(CssSourceText source, List<CssDiagnostic> diagnostics, int tokenizeFromOriginalOffset, int minDiagnosticOffset)
     {
         _src = source;
         _d = diagnostics;
-        _t = new CssTokenizer(source, diagnostics).ReadAll();
+        int startPos = tokenizeFromOriginalOffset > 0 ? source.FromOriginalOffset(tokenizeFromOriginalOffset) : 0;
+        if (minDiagnosticOffset > tokenizeFromOriginalOffset)
+        {
+            var tokDiags = new List<CssDiagnostic>();
+            _t = new CssTokenizer(source, tokDiags, startPos).ReadAll();
+            for (int i = 0; i < tokDiags.Count; i++)
+                if (tokDiags[i].Range.Start.Offset >= minDiagnosticOffset) diagnostics.Add(tokDiags[i]);
+        }
+        else
+        {
+            _t = new CssTokenizer(source, diagnostics, startPos).ReadAll();
+        }
     }
 
     CssToken Peek => _t[_i];

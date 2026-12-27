@@ -90,6 +90,25 @@ internal sealed class CssSourceText
         return p + _bom + before;
     }
 
+    /// <summary>原始文本偏移映射回预处理文本中对应的起始下标（满足 <see cref="ToOriginalOffset"/> &gt;= <paramref name="originalOffset"/> 的最小下标）。</summary>
+    public int FromOriginalOffset(int originalOffset)
+    {
+        if (originalOffset <= _bom) return 0;
+        if (_removedCr is null)
+        {
+            int p = originalOffset - _bom;
+            return p > Text.Length ? Text.Length : p;
+        }
+        int lo = 0, hi = Text.Length;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (ToOriginalOffset(mid) < originalOffset) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
     /// <summary>预处理文本中的下标对应的源位置。对单调递增的查询是摊还 O(1)。</summary>
     public SourcePosition GetPosition(int p)
     {

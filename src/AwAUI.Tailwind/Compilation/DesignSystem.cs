@@ -47,6 +47,12 @@ internal sealed class DesignSystem
     Dictionary<Variant, int>? _variantOrder;
     int _variantOrderCount = -1;
 
+    /// <summary>已解析变体数（用于判断 <see cref="GetVariantOrder"/> 排名是否可能变化）。</summary>
+    internal int VariantCacheCount => _variantCache.Count;
+
+    /// <summary>缓存清空代次：每次 <see cref="TrimCaches"/> 实际清空时递增。</summary>
+    internal int CacheEpoch { get; private set; }
+
     public DesignSystem(Theme theme)
     {
         Theme = theme;
@@ -87,6 +93,7 @@ internal sealed class DesignSystem
         _astCache[1].Clear();
         _variantOrder = null;
         _variantOrderCount = -1;
+        CacheEpoch++;
         _trackedVariables.Clear();
         if (InvalidCandidates.Count >= MaxCacheEntries) InvalidCandidates.Clear();
         // 注意：只在一次公开操作开始时调用（见 TailwindCompiler），避免同一次编译中新旧变体对象混用
