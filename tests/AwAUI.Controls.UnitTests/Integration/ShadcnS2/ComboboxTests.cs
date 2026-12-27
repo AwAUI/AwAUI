@@ -476,4 +476,177 @@ public class ComboboxTests
         Assert.Equal("Apple", Assert.IsType<InputElement>(input).Value);
         Assert.Equal("false", A(input, "aria-expanded"));
     }
+
+    [Fact]
+    public void Combobox_parent_rerender_while_open_preserves_items_separators_active_and_enter()
+    {
+        var round = new State<int>(0);
+        string? selected = null;
+        string? committed = null;
+
+        var h = Harness(() =>
+        {
+            int r = round.Value;
+            return new Combobox
+            {
+                ValueChanged = v => committed = v,
+                Children =
+                [
+                    new ComboboxGroup
+                    {
+                        Label = "Fruits",
+                        Children =
+                        [
+                            new ComboboxItem { Key = "apple", Value = "apple", Children = [new UIText("Apple")], OnSelect = _ => selected = $"apple:{r}" },
+                            new ComboboxItem { Value = "banana", Children = [new UIText("Banana")], OnSelect = _ => selected = $"banana:{r}" },
+                        ],
+                    },
+                    new ComboboxSeparator(),
+                    new ComboboxGroup
+                    {
+                        Label = "Vegetables",
+                        Children =
+                        [
+                            new ComboboxItem { Id = "cb-carrot", Value = "carrot", Children = [new UIText("Carrot")], OnSelect = _ => selected = $"carrot:{r}" },
+                        ],
+                    },
+                ],
+            };
+        });
+
+        var input = Input(h);
+        h.Tab();
+        Assert.Equal(3, Options(h).Count);
+        Assert.Single(h.FindAll(e => e.Role == Role.Separator && e.IsVisible));
+
+        h.Key(PhysicalKey.ArrowDown, "ArrowDown");
+        var options = Options(h);
+        Assert.Equal("true", A(options[1], "data-selected"));
+        Assert.Equal(options[1].Id, A(input, "aria-activedescendant"));
+
+        // Parent re-renders while the popup is open.
+        round.Value = 1;
+        h.Frame();
+
+        options = Options(h);
+        Assert.Equal(3, options.Count);
+        Assert.Single(h.FindAll(e => e.Role == Role.Separator && e.IsVisible));
+        Assert.Equal("cb-carrot", options[2].Id);
+        Assert.Equal("true", A(options[1], "data-selected"));
+        Assert.Equal(options[1].Id, A(input, "aria-activedescendant"));
+
+        h.Key(PhysicalKey.ArrowDown, "ArrowDown");
+        Assert.Equal("true", A(options[2], "data-selected"));
+        Assert.Equal("cb-carrot", A(input, "aria-activedescendant"));
+
+        h.Key(PhysicalKey.ArrowUp, "ArrowUp");
+        Assert.Equal("true", A(options[1], "data-selected"));
+
+        h.Key(PhysicalKey.Enter, "Enter");
+        Assert.Equal("banana:1", selected);
+        Assert.Equal("banana", committed);
+        Assert.Equal("Banana", Assert.IsType<InputElement>(input).Value);
+    }
+
+    [Fact]
+    public void Combobox_with_CommandItem_children_survives_parent_rerender()
+    {
+        var round = new State<int>(0);
+        string? selected = null;
+        string? committed = null;
+
+        var h = Harness(() =>
+        {
+            int r = round.Value;
+            return new Combobox
+            {
+                ValueChanged = v => committed = v,
+                Children =
+                [
+                    new CommandGroup
+                    {
+                        Heading = "Group 1",
+                        Children =
+                        [
+                            new CommandItem { Key = "one", Value = "one", Children = [new UIText("One")], OnSelect = _ => selected = $"one:{r}" },
+                            new CommandItem { Value = "two", Children = [new UIText("Two")], OnSelect = _ => selected = $"two:{r}" },
+                        ],
+                    },
+                    new CommandSeparator(),
+                    new CommandGroup
+                    {
+                        Heading = "Group 2",
+                        Children =
+                        [
+                            new CommandItem { Id = "cmd-three", Value = "three", Children = [new UIText("Three")], OnSelect = _ => selected = $"three:{r}" },
+                        ],
+                    },
+                ],
+            };
+        });
+
+        var input = Input(h);
+        h.Tab();
+        h.Key(PhysicalKey.ArrowDown, "ArrowDown");
+        var options = Options(h);
+        Assert.Equal("true", A(options[1], "data-selected"));
+        Assert.Single(h.FindAll(e => e.Role == Role.Separator && e.IsVisible));
+
+        round.Value = 1;
+        h.Frame();
+
+        options = Options(h);
+        Assert.Equal(3, options.Count);
+        Assert.Single(h.FindAll(e => e.Role == Role.Separator && e.IsVisible));
+        Assert.Equal("cmd-three", options[2].Id);
+        Assert.Equal("true", A(options[1], "data-selected"));
+        Assert.Equal(options[1].Id, A(input, "aria-activedescendant"));
+
+        h.Key(PhysicalKey.ArrowDown, "ArrowDown");
+        Assert.Equal("true", A(options[2], "data-selected"));
+        h.Key(PhysicalKey.Enter, "Enter");
+        Assert.Equal("three:1", selected);
+        Assert.Equal("three", committed);
+        Assert.Equal("Three", Assert.IsType<InputElement>(input).Value);
+    }
+
+    [Fact]
+    public void Combobox_parent_rerender_removing_active_item_falls_back_to_first_navigable()
+    {
+        var hideBanana = new State<bool>(false);
+        string? committed = null;
+
+        var h = Harness(() =>
+        {
+            var items = new NodeList
+            {
+                new ComboboxItem { Key = "apple", Value = "apple", Children = [new UIText("Apple")] },
+            };
+            if (!hideBanana.Value)
+                items.Add(new ComboboxItem { Key = "banana", Value = "banana", Children = [new UIText("Banana")] });
+            items.Add(new ComboboxItem { Key = "cherry", Value = "cherry", Children = [new UIText("Cherry")] });
+
+            return new Combobox
+            {
+                ValueChanged = v => committed = v,
+                Children = items,
+            };
+        });
+
+        var input = Input(h);
+        h.Tab();
+        h.Key(PhysicalKey.ArrowDown, "ArrowDown");
+        Assert.Equal("true", A(Options(h)[1], "data-selected"));
+
+        hideBanana.Value = true;
+        h.Frame();
+
+        var options = Options(h);
+        Assert.Equal(2, options.Count);
+        Assert.Equal("true", A(options[0], "data-selected"));
+        Assert.Equal(options[0].Id, A(input, "aria-activedescendant"));
+
+        h.Key(PhysicalKey.Enter, "Enter");
+        Assert.Equal("apple", committed);
+    }
 }

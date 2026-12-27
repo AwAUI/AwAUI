@@ -773,4 +773,36 @@ public class TextEditingTests
         Assert.Equal(10, TextEditing.FromDisplay(s, 2, password: true));
         Assert.Equal(s.Length, TextEditing.FromDisplay(s, 9, password: true));
     }
+
+    [Fact]
+    public void WindowEvents_OnKeyHandled_reports_prevented_option_key_without_affecting_standard_inputs()
+    {
+        var optionA = new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.KeyA, KeyModifiers.Alt, false, 0, TimeSpan.Zero, "å");
+
+        // 1. 终端等自定义控件在 KeyDown 调用 PreventDefault()：OnKeyHandled 返回 true（macOS 后端不再交付 "å"）
+        bool terminalSawOptionA = false;
+        var terminalFixture = new TextInputFixture(_ => new Div
+        {
+            Id = "term",
+            TabIndex = 0,
+            OnKeyDown = e =>
+            {
+                if ((e.Modifiers & KeyModifiers.Alt) != 0 && e.PhysicalKey == PhysicalKey.KeyA)
+                {
+                    terminalSawOptionA = true;
+                    e.PreventDefault();
+                }
+            },
+        });
+        terminalFixture.Focus("term");
+        Assert.True(((IWindowEvents)terminalFixture.Host).OnKeyHandled(optionA));
+        Assert.True(terminalSawOptionA);
+
+        // 2. 标准输入框未调用 PreventDefault()：OnKeyHandled 返回 false，允许 macOS 继续把 Option+A 的 "å" 作为文本提交
+        var inputFixture = TextInputFixture.Simple();
+        inputFixture.Focus("in");
+        Assert.False(((IWindowEvents)inputFixture.Host).OnKeyHandled(optionA));
+        inputFixture.Window.TypeText("å");
+        Assert.Equal("å", inputFixture.Input().Value);
+    }
 }

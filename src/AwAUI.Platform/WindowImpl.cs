@@ -98,6 +98,17 @@ public abstract class WindowImpl : IDisposable
         set { }
     }
 
+    /// <summary>
+    /// 当前窗口是否已从操作系统级屏幕录制与截屏中排除；不支持的平台始终返回 <c>false</c>。
+    /// </summary>
+    public virtual bool ExcludeFromCapture => false;
+
+    /// <summary>
+    /// 运行时切换是否将窗口从操作系统级屏幕录制与截屏中排除（Win10 2004+ <c>WDA_EXCLUDEFROMCAPTURE</c> / <c>WDA_NONE</c>、
+    /// macOS <c>NSWindow.sharingType</c>）。平台或系统版本不支持时返回 <c>false</c>。
+    /// </summary>
+    public virtual bool SetExcludeFromCapture(bool exclude) => false;
+
     /// <summary>窗口是否处于激活状态。</summary>
     public virtual bool IsActive => true;
 
@@ -285,6 +296,18 @@ public interface IWindowEvents
     void OnResized(Size clientSize, double scale);
     void OnPointer(in RawPointerEvent e);
     void OnKey(in RawKeyEvent e);
+
+    /// <summary>
+    /// 派发按键并回报是否已被框架消费（调用了 <c>PreventDefault</c>、被模态或 DevTools 截获等）。
+    /// 返回 <c>true</c> 时平台不再把本次按键产生的字符作为文本提交（例如 macOS 上终端消费了 Option+A 后不再注入 "å"）。
+    /// 默认转发给 <see cref="OnKey(in RawKeyEvent)"/> 并返回 <c>false</c>，保持既有实现兼容。
+    /// </summary>
+    bool OnKeyHandled(in RawKeyEvent e)
+    {
+        OnKey(e);
+        return false;
+    }
+
     void OnTextInput(string text);
     void OnFocusChanged(bool focused);
 

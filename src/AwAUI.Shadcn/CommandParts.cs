@@ -176,6 +176,7 @@ public sealed partial class CommandEmpty : Component
     protected override Node Build()
     {
         var scope = Use<CommandScope>();
+        _ = Use<CommandTreeRevision>();
         if (scope.Visible.Count != 0) return new Fragment();
         return TabsParts.Style(new Div { Role = Role.Presentation, Children = Children ?? new NodeList() },
             "command-empty", EmptyClass, Class, Rest);
@@ -239,6 +240,7 @@ public sealed partial class CommandGroup : Component
     protected override Node Build()
     {
         var scope = Use<CommandScope>();
+        _ = Use<CommandTreeRevision>();
         string query = scope.Query.Value;
         var items = CommandTree.CollectItems(Children);
         if (!ForceMount && items.Count > 0)
@@ -281,6 +283,7 @@ public sealed partial class CommandSeparator : Component
     protected override Node Build()
     {
         var scope = Use<CommandScope>();
+        _ = Use<CommandTreeRevision>();
         if (!scope.SeparatorVisible(this)) return new Fragment();
         return TabsParts.Style(new Div { Role = Role.Separator }, "command-separator", "-mx-1 h-px bg-border", Class, Rest);
     }
@@ -295,7 +298,9 @@ public sealed partial class CommandItem : Component
         "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 " +
         "[&_svg:not([class*='text-'])]:text-muted-foreground";
 
-    readonly string _generatedId = TabsParts.NextId("command-item");
+    string? _fallbackId;
+    CommandScope? _registeredScope;
+    string? _registeredId;
     readonly Ref<Element> _itemRef = new();
 
     /// <summary>Filter value used instead of the visible text. Also the value committed by a combobox.</summary>
@@ -316,16 +321,31 @@ public sealed partial class CommandItem : Component
 
     internal int Order { get; set; }
 
-    internal string ElementId => Id ?? _generatedId;
+    internal string? ResolvedId { get; set; }
+
+    internal string FallbackId => _fallbackId ??= TabsParts.NextId("command-item");
+
+    internal string ElementId => !string.IsNullOrEmpty(Id) ? Id! : (ResolvedId ?? FallbackId);
 
     internal string SelectionValue => string.IsNullOrEmpty(Value) ? CommandTree.Text(this) : Value!;
 
     protected override Node Build()
     {
         var scope = Use<CommandScope>();
+        _ = Use<CommandTreeRevision>();
+        string elementId = scope.ItemId(this);
+        if (!ReferenceEquals(_registeredScope, scope) || !string.Equals(_registeredId, elementId, StringComparison.Ordinal))
+        {
+            if (_registeredScope is not null && _registeredId is not null)
+                _registeredScope.UnregisterLiveItem(_registeredId, this);
+            _registeredScope = scope;
+            _registeredId = elementId;
+            scope.RegisterLiveItem(elementId, this);
+        }
+
         string query = scope.Query.Value;
         bool matches = scope.Matches(this, query);
-        bool active = string.Equals(scope.ActiveId, ElementId, StringComparison.Ordinal);
+        bool active = string.Equals(scope.ActiveId, elementId, StringComparison.Ordinal);
 
         UseEffect(() =>
         {
@@ -338,7 +358,7 @@ public sealed partial class CommandItem : Component
 
         var button = TabsParts.Style(new Div
         {
-            Id = ElementId,
+            Id = elementId,
             Ref = _itemRef,
             Role = Role.Option,
             Children = Children ?? new NodeList(),
@@ -358,9 +378,9 @@ public sealed partial class CommandItem : Component
         button.OnPointerMove = EventComposition.Chain(button.OnPointerMove, e =>
         {
             if (!e.DefaultPrevented && !Disabled && e.PointerType == PointerType.Mouse
-                && !active && !string.Equals(scope.Active.Peek(), ElementId, StringComparison.Ordinal))
+                && !active && !string.Equals(scope.Active.Peek(), elementId, StringComparison.Ordinal))
             {
-                scope.SetActive(ElementId, fromKeyboard: false);
+                scope.SetActive(elementId, fromKeyboard: false);
             }
         });
         button.OnClick = EventComposition.Chain(button.OnClick, e =>
@@ -369,6 +389,14 @@ public sealed partial class CommandItem : Component
             Activate(e);
         });
         return button;
+    }
+
+    protected override void OnUnmount()
+    {
+        if (_registeredScope is not null && _registeredId is not null)
+            _registeredScope.UnregisterLiveItem(_registeredId, this);
+        _registeredScope = null;
+        _registeredId = null;
     }
 
     internal bool Activate(PointerEvent? pointer = null)

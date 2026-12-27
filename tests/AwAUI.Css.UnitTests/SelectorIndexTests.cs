@@ -234,4 +234,156 @@ public class SelectorIndexTests
         index.CollectMatches(el, m, PseudoElementKind.Before);
         Assert.Equal(new[] { 1 }, m.Select(e => e.Value));
     }
+
+    sealed class ExactAttrEl : StyleElement
+    {
+        readonly string _tag;
+        readonly string[] _classes;
+        readonly Dictionary<string, string> _attrs = new(StringComparer.OrdinalIgnoreCase);
+        readonly List<ExactAttrEl> _children = new();
+        StyleElement? _parent;
+        ulong _filter;
+        readonly bool _unknownFilter;
+
+        public ExactAttrEl(string tag, string? classes = null, bool unknownFilter = false)
+        {
+            _tag = tag;
+            _classes = classes is null ? Array.Empty<string>() : classes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            _unknownFilter = unknownFilter;
+            if (_classes.Length > 0) _filter |= AttributeNameBit("class");
+        }
+
+        public ExactAttrEl Attr(string name, string value)
+        {
+            _attrs[name] = value;
+            _filter |= AttributeNameBit(name);
+            return this;
+        }
+
+        public ExactAttrEl Add(params ExactAttrEl[] children)
+        {
+            foreach (var c in children)
+            {
+                c._parent = this;
+                _children.Add(c);
+            }
+            return this;
+        }
+
+        public override string Tag => _tag;
+        public override string? Id => null;
+        public override IReadOnlyList<string> Classes => _classes;
+        public override string? GetAttribute(string name) => _attrs.TryGetValue(name, out var v) ? v : null;
+        public override ulong AttributeNameFilter => _unknownFilter ? ulong.MaxValue : _filter;
+        public override StyleElement? Parent => _parent;
+        public override StyleElement? PreviousSibling => null;
+        public override StyleElement? NextSibling => null;
+        public override PseudoStates States => PseudoStates.None;
+        public override bool IsEmpty => _children.Count == 0;
+    }
+
+    [Fact]
+    public void Subject_and_ancestor_attribute_prefilters_match_exact_matcher_and_handle_non_ascii_and_unknown_filters()
+    {
+        var index = Index(
+            ".btn[aria-invalid=\"true\"] { } "
+            + ".btn[data-ñ=\"1\"] { } "
+            + "[data-collapsible=\"icon\"] [data-slot=\"sidebar-menu-button\"] > :not(:first-child) { } "
+            + ":root[data-aw-reduced-motion=\"true\"] :is([data-slot=\"button\"], [data-slot=\"input\"]) { }");
+        index.Freeze();
+        Assert.True(index.HasAncestorHashes);
+
+        // 1. 主体属性过滤：有/无 aria-invalid，以及非 ASCII 属性名（不可误拒）
+        var plainBtn = new ExactAttrEl("button", "btn");
+        var invalidBtn = new ExactAttrEl("button", "btn").Attr("aria-invalid", "true");
+        var nonAsciiBtn = new ExactAttrEl("button", "btn").Attr("data-ñ", "1");
+
+        // 2. 祖先属性过滤：无属性祖先、带属性祖先、以及未知指纹（ulong.MaxValue）祖先
+        var normalRoot = new ExactAttrEl("div");
+        var normalChild = new ExactAttrEl("button", "btn").Attr("data-slot", "button");
+        normalRoot.Add(normalChild);
+
+        var reducedRoot = new ExactAttrEl("div").Attr("data-aw-reduced-motion", "true");
+        var reducedChild = new ExactAttrEl("button", "btn").Attr("data-slot", "button");
+        reducedRoot.Add(reducedChild);
+
+        var unknownRoot = new ExactAttrEl("div", unknownFilter: true).Attr("data-aw-reduced-motion", "true");
+        var unknownChild = new ExactAttrEl("button", "btn").Attr("data-slot", "button");
+        unknownRoot.Add(unknownChild);
+
+        var sidebar = new ExactAttrEl("div").Attr("data-collapsible", "icon");
+        var menuBtn = new ExactAttrEl("div").Attr("data-slot", "sidebar-menu-button");
+        var firstItem = new ExactAttrEl("span");
+        var secondItem = new ExactAttrEl("span");
+        sidebar.Add(menuBtn.Add(firstItem, secondItem));
+
+        var bloom = new AncestorBloomFilter();
+        var got = new List<SelectorIndex<string>.Entry>();
+        StyleElement[] cases = [plainBtn, invalidBtn, nonAsciiBtn, normalChild, reducedChild, unknownChild, firstItem, secondItem];
+
+        foreach (var el in cases)
+        {
+            // 带 bloom filter 的路径
+            bloom.SyncToParentOf(el);
+            got.Clear();
+            index.CollectMatches(el, got, PseudoElementKind.None, null, bloom, out _);
+            var withBloom = got.Select(e => e.Value).ToArray();
+
+            // 不带 bloom filter 的路径（ancestorBloom == null 时绝不可误拒）
+            got.Clear();
+            index.CollectMatches(el, got, PseudoElementKind.None, null, null, out _);
+            var withoutBloom = got.Select(e => e.Value).ToArray();
+
+            Assert.Equal(withoutBloom, withBloom);
+        }
+
+        // 明确验证关键命中
+        bloom.SyncToParentOf(nonAsciiBtn);
+        got.Clear();
+        index.CollectMatches(nonAsciiBtn, got, PseudoElementKind.None, null, bloom, out _);
+        Assert.Contains(".btn[data-ñ=\"1\"]", got.Select(e => e.Value));
+
+        bloom.SyncToParentOf(reducedChild);
+        got.Clear();
+        index.CollectMatches(reducedChild, got, PseudoElementKind.None, null, bloom, out _);
+        Assert.Contains(":root[data-aw-reduced-motion=\"true\"] :is([data-slot=\"button\"], [data-slot=\"input\"])", got.Select(e => e.Value));
+
+        bloom.SyncToParentOf(unknownChild);
+        got.Clear();
+        index.CollectMatches(unknownChild, got, PseudoElementKind.None, null, bloom, out _);
+        Assert.Contains(":root[data-aw-reduced-motion=\"true\"] :is([data-slot=\"button\"], [data-slot=\"input\"])", got.Select(e => e.Value));
+
+        // 测试 bloom.Reset() 与 Pop 后属性掩码完整归零
+        bloom.Reset();
+        Assert.Equal(0UL, bloom.AncestorAttributeMask);
+        bloom.Push(unknownRoot);
+        Assert.Equal(ulong.MaxValue, bloom.AncestorAttributeMask);
+        bloom.Pop(unknownRoot);
+        Assert.Equal(0UL, bloom.AncestorAttributeMask);
+    }
+
+    [Fact]
+    public void Universal_direct_parent_attribute_breaker_only_blocks_children_of_matching_parent()
+    {
+        var index = Index("[data-collapsible=\"icon\"] [data-slot=\"sidebar-menu-button\"] > :not(:first-child) { }");
+        index.Freeze();
+
+        var plainParent = new ExactAttrEl("div");
+        var plainChild = new ExactAttrEl("span");
+        plainParent.Add(plainChild);
+
+        var slotParent = new ExactAttrEl("div").Attr("data-slot", "sidebar-menu-button");
+        var slotChild = new ExactAttrEl("span");
+        slotParent.Add(slotChild);
+
+        var unknownParent = new ExactAttrEl("div", unknownFilter: true);
+        var unknownChild = new ExactAttrEl("span");
+        unknownParent.Add(unknownChild);
+
+        // 根元素与普通父级下的元素仍可共享样式；带对应属性或未知指纹的父级下保守禁止共享
+        Assert.True(index.CanShareStyle(plainParent));
+        Assert.True(index.CanShareStyle(plainChild));
+        Assert.False(index.CanShareStyle(slotChild));
+        Assert.False(index.CanShareStyle(unknownChild));
+    }
 }

@@ -66,6 +66,41 @@ public sealed class BrowserWebViewBackend : WebViewBackend
     /// <summary>浏览器无法拦截 iframe 的网络请求，自定义协议不生效；保留为空操作。</summary>
     public override void InitializeProcess(System.Collections.Generic.IReadOnlyList<CustomSchemeRegistration> globalSchemes) { }
 
+    public override WebViewAvailabilityResult CheckAvailability(WindowImpl hostWindow)
+    {
+        if (hostWindow is null) throw new ArgumentNullException(nameof(hostWindow));
+        if (!OperatingSystem.IsBrowser())
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.LibraryLoadFailed,
+                "BrowserWebViewBackend requires the browser-wasm runtime.",
+                this);
+        }
+
+        if (hostWindow.GetFeature<NativeViewHostManager>() is null)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"Window '{hostWindow.GetType().Name}' does not provide a NativeViewHostManager feature.",
+                this);
+        }
+
+        if (hostWindow is not BrowserWindow)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"BrowserWebViewBackend requires a BrowserWindow host, got '{hostWindow.GetType().Name}'.",
+                this);
+        }
+
+        if (BrowserWebViewModule.IsLoaded)
+            return WebViewAvailabilityResult.Available(this);
+
+        return WebViewAvailabilityResult.Indeterminate(
+            "Browser WebView JS module has not been loaded yet; availability will be confirmed during initialization.",
+            this);
+    }
+
     public override async Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
         WebViewCreationOptions options,
@@ -106,6 +141,9 @@ internal static class BrowserWebViewModule
 
     /// <summary>宿主页面的 Origin（模块加载后可用）。</summary>
     public static string HostOrigin { get; private set; } = string.Empty;
+
+    /// <summary>JS 模块是否已成功加载完成。</summary>
+    public static bool IsLoaded => s_load is { IsCompletedSuccessfully: true };
 
     public static Task EnsureLoadedAsync(string? moduleUrl)
     {

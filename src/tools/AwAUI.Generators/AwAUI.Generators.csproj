@@ -10,9 +10,13 @@
     <RootNamespace>AwAUI.Generators</RootNamespace>
     <IsRoslynComponent>true</IsRoslynComponent>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
-    <!-- NuGet 分析器包：只含 analyzers/dotnet/cs 程序集，没有供引用的 lib -->
+    <!--
+      独立 NuGet 分析器包：只含 analyzers/dotnet/cs 程序集，没有供引用的 lib。
+      注意：AwAUI.UI 现已随包捆绑 AwAUI.Generators.dll（并通过 buildTransitive 自动去重），
+      保留本包以兼容已有显式引用或单独引用分析器的项目。
+    -->
     <PackageId>AwAUI.Generators</PackageId>
-    <Description>Roslyn source generators and analyzers for AwAUI C# components (PropsEqual/AdoptProps glue and [State]/[Motion]/[Computed] reactive members).</Description>
+    <Description>Standalone Roslyn source generators and analyzers for AwAUI C# components (already bundled with AwAUI.UI / AwAUI / AwAUI.Desktop.App).</Description>
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <!-- 分析器包没有 lib 产物，单独的 .snupkg 会被判为空包（NU5017） -->
     <IncludeSymbols>false</IncludeSymbols>

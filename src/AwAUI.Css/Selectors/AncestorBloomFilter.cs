@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -194,12 +195,17 @@ public sealed class AncestorBloomFilter
 
     readonly byte[] _counts = new byte[SlotCount];
     readonly ulong[] _bits = new ulong[WordCount];
+    readonly byte[] _attrCounts = new byte[64];
+    ulong _attrBits;
+    int _unknownAttrDepth;
     readonly List<StyleElement> _stack = new();
     readonly List<int> _hashOffsets = new();
     readonly List<uint> _pushedHashes = new();
+    readonly List<ulong> _pushedAttrMasks = new();
     readonly List<StyleElement> _pending = new();
     bool _dirty;
     bool _hasSaturated;
+    bool _hasSaturatedAttr;
 
     // 按稳定 class 数组实例与标签字符串引用缓存预计算哈希（不持有 StyleElement 引用）
     const int ClassHashCacheSize = 256;
@@ -221,6 +227,9 @@ public sealed class AncestorBloomFilter
     /// <summary>当前过滤器中包含的祖先层数。</summary>
     public int Depth => _stack.Count;
 
+    /// <summary>当前所有严格祖先的 <see cref="StyleElement.AttributeNameFilter"/> 的并集（任一祖先未知时为全 1）。</summary>
+    internal ulong AncestorAttributeMask => _unknownAttrDepth > 0 ? ulong.MaxValue : _attrBits;
+
     /// <summary>累计通过本过滤器检验的有祖先约束的候选次数（诊断与测试）。</summary>
     internal long BloomChecks { get; private set; }
 
@@ -241,33 +250,38 @@ public sealed class AncestorBloomFilter
         if (_dirty)
         {
             // 非批处理/浅层树快速归零：直接按已保存的哈希槽位逆向递减，完全免去二次字符串哈希与 1152 字节清零
-            if (!_hasSaturated && _pushedHashes.Count > 0 && _pushedHashes.Count <= 96)
+            if (!_hasSaturated && !_hasSaturatedAttr && _pushedHashes.Count <= 96 && _pushedAttrMasks.Count <= 32)
             {
                 var hashes = CollectionsMarshal.AsSpan(_pushedHashes);
                 for (int i = hashes.Length - 1; i >= 0; i--)
                     RemoveHash(hashes[i]);
+                var attrMasks = CollectionsMarshal.AsSpan(_pushedAttrMasks);
+                for (int i = attrMasks.Length - 1; i >= 0; i--)
+                    RemoveAttrMask(attrMasks[i]);
                 _pushedHashes.Clear();
+                _pushedAttrMasks.Clear();
                 _hashOffsets.Clear();
                 _stack.Clear();
                 _dirty = false;
                 return;
             }
-            Array.Clear(_counts, 0, SlotCount);
-            Array.Clear(_bits, 0, WordCount);
-            _dirty = false;
-            _hasSaturated = false;
+            ClearBuffers();
         }
         if (count > 0) _stack.Clear();
         if (_hashOffsets.Count > 0) _hashOffsets.Clear();
         if (_pushedHashes.Count > 0) _pushedHashes.Clear();
+        if (_pushedAttrMasks.Count > 0) _pushedAttrMasks.Clear();
     }
 
-    /// <summary>将一个祖先元素压入过滤器（加入其 Tag、Id 与所有 Class）。</summary>
+    /// <summary>将一个祖先元素压入过滤器（加入其 Tag、Id、所有 Class 与属性名指纹）。</summary>
     public void Push(StyleElement element)
     {
         if (element is null) throw new ArgumentNullException(nameof(element));
         _stack.Add(element);
         _hashOffsets.Add(_pushedHashes.Count);
+        ulong attrMask = element.AttributeNameFilter;
+        _pushedAttrMasks.Add(attrMask);
+        AddAttrMask(attrMask);
         AddElement(element);
     }
 
@@ -279,11 +293,14 @@ public sealed class AncestorBloomFilter
         _stack.RemoveAt(last);
         int start = _hashOffsets[last];
         _hashOffsets.RemoveAt(last);
+        ulong attrMask = _pushedAttrMasks[last];
+        _pushedAttrMasks.RemoveAt(last);
+        RemoveAttrMask(attrMask);
         var hashes = CollectionsMarshal.AsSpan(_pushedHashes);
         for (int i = hashes.Length - 1; i >= start; i--)
             RemoveHash(hashes[i]);
         _pushedHashes.RemoveRange(start, hashes.Length - start);
-        if (last == 0 && _hasSaturated) ClearBuffers();
+        if (last == 0 && (_hasSaturated || _hasSaturatedAttr)) ClearBuffers();
     }
 
     /// <summary>从过滤器中移除指定祖先元素（若它位于栈顶则同步出栈）。</summary>
@@ -296,8 +313,9 @@ public sealed class AncestorBloomFilter
             Pop();
             return;
         }
+        RemoveAttrMask(element.AttributeNameFilter);
         RemoveElement(element);
-        if (_stack.Count == 0 && _hasSaturated) ClearBuffers();
+        if (_stack.Count == 0 && (_hasSaturated || _hasSaturatedAttr)) ClearBuffers();
     }
 
     /// <summary>重置并从 <paramref name="element"/> 的严格祖先链（根到 <see cref="StyleElement.Parent"/>）重建过滤器。</summary>
@@ -341,7 +359,7 @@ public sealed class AncestorBloomFilter
         {
             if (count > 0)
             {
-                if (count <= 4 && !_hasSaturated)
+                if (count <= 4 && !_hasSaturated && !_hasSaturatedAttr)
                 {
                     while (_stack.Count > 0) Pop();
                 }
@@ -665,11 +683,67 @@ public sealed class AncestorBloomFilter
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    void AddAttrMask(ulong mask)
+    {
+        if (mask == 0) return;
+        _dirty = true;
+        if (mask == ulong.MaxValue)
+        {
+            _unknownAttrDepth++;
+            return;
+        }
+        while (mask != 0)
+        {
+            int bit = BitOperations.TrailingZeroCount(mask);
+            mask &= mask - 1;
+            byte c = _attrCounts[bit];
+            if (c == 0)
+            {
+                _attrCounts[bit] = 1;
+                _attrBits |= 1UL << bit;
+            }
+            else if (c < byte.MaxValue)
+            {
+                _attrCounts[bit] = (byte)(c + 1);
+                if (c == byte.MaxValue - 1) _hasSaturatedAttr = true;
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    void RemoveAttrMask(ulong mask)
+    {
+        if (mask == 0) return;
+        if (mask == ulong.MaxValue)
+        {
+            if (_unknownAttrDepth > 0) _unknownAttrDepth--;
+            return;
+        }
+        while (mask != 0)
+        {
+            int bit = BitOperations.TrailingZeroCount(mask);
+            mask &= mask - 1;
+            byte c = _attrCounts[bit];
+            if (c == byte.MaxValue) continue;
+            if (c > 1) _attrCounts[bit] = (byte)(c - 1);
+            else if (c == 1)
+            {
+                _attrCounts[bit] = 0;
+                _attrBits &= ~(1UL << bit);
+            }
+        }
+    }
+
     void ClearBuffers()
     {
         Array.Clear(_counts, 0, SlotCount);
         Array.Clear(_bits, 0, WordCount);
+        Array.Clear(_attrCounts, 0, 64);
+        _attrBits = 0;
+        _unknownAttrDepth = 0;
         _dirty = false;
         _hasSaturated = false;
+        _hasSaturatedAttr = false;
     }
 }

@@ -109,6 +109,26 @@ internal static class XdndProtocol
         return 0;
     }
 
+    /// <summary>
+    /// 按当前修饰键解析拖动源在 <c>XdndPosition</c> 中请求的动作：
+    /// Ctrl+Shift / Alt 请求 Link，Ctrl 请求 Copy，Shift 请求 Move（仅在 <paramref name="allowedEffects"/> 允许时生效）；
+    /// 否则退回默认动作 <see cref="ToAction"/>。
+    /// </summary>
+    public static ulong ResolveRequestedAction(DragDropEffects allowedEffects, KeyModifiers modifiers, XdndAtoms atoms)
+    {
+        if (allowedEffects == DragDropEffects.None) return 0;
+        bool ctrl = (modifiers & KeyModifiers.Control) != 0;
+        bool shift = (modifiers & KeyModifiers.Shift) != 0;
+        bool alt = (modifiers & KeyModifiers.Alt) != 0;
+        if (((ctrl && shift) || alt) && (allowedEffects & DragDropEffects.Link) != 0 && atoms.ActionLink != 0)
+            return atoms.ActionLink;
+        if (ctrl && (allowedEffects & DragDropEffects.Copy) != 0 && atoms.ActionCopy != 0)
+            return atoms.ActionCopy;
+        if (shift && (allowedEffects & DragDropEffects.Move) != 0 && atoms.ActionMove != 0)
+            return atoms.ActionMove;
+        return ToAction(allowedEffects, atoms);
+    }
+
     /// <summary>把源的 XdndActionList 合并为允许的效果集合；包含 Ask 时表示三种皆可。</summary>
     public static DragDropEffects AllowedEffects(IReadOnlyList<ulong>? actionList, XdndAtoms atoms)
     {

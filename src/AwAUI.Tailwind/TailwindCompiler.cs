@@ -96,6 +96,10 @@ public sealed class TailwindCompiler
     readonly HashSet<string> _emittedProperties = new(StringComparer.Ordinal);
     readonly HashSet<string> _emittedThemeVariables = new(StringComparer.Ordinal);
     readonly HashSet<string> _emittedKeyframes = new(StringComparer.Ordinal);
+    // AddCandidates 增量维护的已排序规则列表：变体集未变化时仅编译并二分插入新候选，避免每次全量 O(N log N) 重排
+    List<SortedCandidateEntry>? _sortedEntries;
+    int _sortedVariantCount = -1;
+    int _sortedCacheEpoch = -1;
 
     TailwindCompiler(CompiledStylesheet sheet, TailwindOptions options)
     {
@@ -153,6 +157,7 @@ public sealed class TailwindCompiler
         lock (_gate)
         {
             _sheet.DesignSystem.TrimCaches();
+            _sortedEntries = null;
             foreach (var c in candidates) AddCandidate(c);
             var ds = _sheet.DesignSystem;
             var compiled = CandidateCompiler.CompileCandidates(_candidates, ds, c => ds.InvalidCandidates.Add(c));
@@ -207,36 +212,77 @@ public sealed class TailwindCompiler
                 return new TailwindDelta(Array.Empty<TailwindGeneratedRule>(), onlyTheme, "");
             }
 
-            var freshSet = new HashSet<string>(fresh, StringComparer.Ordinal);
-            var all = CandidateCompiler.CompileCandidates(_candidates, ds);
             var rules = new List<TailwindGeneratedRule>();
             var globals = new List<AstNode>();
             // animation 声明里直接写出的 keyframes 名（@theme inline 的 --animate-* 被内联时不会标记主题变量为已用）
             var animationNames = new HashSet<string>(StringComparer.Ordinal);
-            for (int i = 0; i < all.AstNodes.Count; i++)
+
+            if (_sortedEntries != null && _sortedCacheEpoch == ds.CacheEpoch && _sortedVariantCount == ds.VariantCacheCount)
             {
-                var node = all.AstNodes[i];
-                string candidate = all.Sorting[node].Candidate;
-                if (!freshSet.Contains(candidate)) continue;
-                var optimized = Optimizer.Optimize(new List<AstNode> { node }, ds, Polyfills.None);
-                var ruleNodes = new List<AstNode>();
-                AstNode.Walk(optimized, (n, _) =>
+                // 快路径：未引入新变体且缓存未重置，已有条目的变体位图与相对顺序全部有效，只需编译新候选并稳定插入
+                var variantOrder = ds.GetVariantOrder();
+                var freshEntries = CandidateCompiler.CompileEntries(fresh, ds, variantOrder);
+                if (freshEntries.Count > 1)
+                    Sorting.StableSort(freshEntries, (a, z) => CandidateCompiler.Compare(a.Sorting, z.Sorting));
+
+                if (freshEntries.Count <= 64)
                 {
-                    if (n.Kind == AstKind.Declaration && n.Property == "animation" && n.Value != null)
+                    var insertedIndices = new int[freshEntries.Count];
+                    for (int f = 0; f < freshEntries.Count; f++)
                     {
-                        foreach (var name in n.Value.Split(s_keyframeSeparators, StringSplitOptions.RemoveEmptyEntries)) animationNames.Add(name);
+                        var entry = freshEntries[f];
+                        int pos = UpperBound(_sortedEntries, entry.Sorting);
+                        _sortedEntries.Insert(pos, entry);
+                        insertedIndices[f] = pos;
                     }
-                    return WalkAction<AstNode>.Continue;
-                });
-                foreach (var n in optimized)
-                {
-                    if (n.Kind == AstKind.AtRule && n.Name == "@property")
+                    for (int f = 0; f < freshEntries.Count; f++)
                     {
-                        if (_emittedProperties.Add(n.Params)) globals.Add(n);
+                        EmitGeneratedRule(freshEntries[f].Node, freshEntries[f].Sorting.Candidate, insertedIndices[f], ds, rules, globals, animationNames);
                     }
-                    else ruleNodes.Add(n);
                 }
-                rules.Add(new TailwindGeneratedRule(candidate, CssPrinter.Print(ruleNodes, _options.Minify), i));
+                else
+                {
+                    // 批量增量：线性双指针归并（稳定，同序时已有条目在前、新条目在后）
+                    var merged = new List<SortedCandidateEntry>(_sortedEntries.Count + freshEntries.Count);
+                    var insertedIndices = new int[freshEntries.Count];
+                    int a = 0, b = 0;
+                    while (a < _sortedEntries.Count && b < freshEntries.Count)
+                    {
+                        if (CandidateCompiler.Compare(_sortedEntries[a].Sorting, freshEntries[b].Sorting) <= 0)
+                            merged.Add(_sortedEntries[a++]);
+                        else
+                        {
+                            insertedIndices[b] = merged.Count;
+                            merged.Add(freshEntries[b++]);
+                        }
+                    }
+                    while (a < _sortedEntries.Count) merged.Add(_sortedEntries[a++]);
+                    while (b < freshEntries.Count)
+                    {
+                        insertedIndices[b] = merged.Count;
+                        merged.Add(freshEntries[b++]);
+                    }
+                    _sortedEntries = merged;
+                    for (int f = 0; f < freshEntries.Count; f++)
+                    {
+                        EmitGeneratedRule(freshEntries[f].Node, freshEntries[f].Sorting.Candidate, insertedIndices[f], ds, rules, globals, animationNames);
+                    }
+                }
+            }
+            else
+            {
+                // 首次调用、引入了新变体或缓存被清空：全量编译并建立排序列表，供后续增量调用走快路径
+                var all = CandidateCompiler.CompileSortedEntries(_candidates, ds);
+                _sortedEntries = all;
+                _sortedVariantCount = ds.VariantCacheCount;
+                _sortedCacheEpoch = ds.CacheEpoch;
+                var freshSet = new HashSet<string>(fresh, StringComparer.Ordinal);
+                for (int i = 0; i < all.Count; i++)
+                {
+                    var entry = all[i];
+                    if (!freshSet.Contains(entry.Sorting.Candidate)) continue;
+                    EmitGeneratedRule(entry.Node, entry.Sorting.Candidate, i, ds, rules, globals, animationNames);
+                }
             }
             string themeCss = CollectNewThemeVariables(ds);
             foreach (var kf in ds.Theme.GetKeyframes())
@@ -313,6 +359,42 @@ public sealed class TailwindCompiler
         {
             if ((e.Options & (ThemeOptions.Used | ThemeOptions.Static)) != 0 && (e.Options & ThemeOptions.Reference) == 0) _emittedThemeVariables.Add(e.Key);
         }
+    }
+
+    static int UpperBound(List<SortedCandidateEntry> list, NodeSorting target)
+    {
+        int lo = 0, hi = list.Count;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (CandidateCompiler.Compare(list[mid].Sorting, target) <= 0) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    void EmitGeneratedRule(AstNode node, string candidate, int index, DesignSystem ds,
+        List<TailwindGeneratedRule> rules, List<AstNode> globals, HashSet<string> animationNames)
+    {
+        var optimized = Optimizer.Optimize(new List<AstNode> { node }, ds, Polyfills.None);
+        var ruleNodes = new List<AstNode>();
+        AstNode.Walk(optimized, (n, _) =>
+        {
+            if (n.Kind == AstKind.Declaration && n.Property == "animation" && n.Value != null)
+            {
+                foreach (var name in n.Value.Split(s_keyframeSeparators, StringSplitOptions.RemoveEmptyEntries)) animationNames.Add(name);
+            }
+            return WalkAction<AstNode>.Continue;
+        });
+        foreach (var n in optimized)
+        {
+            if (n.Kind == AstKind.AtRule && n.Name == "@property")
+            {
+                if (_emittedProperties.Add(n.Params)) globals.Add(n);
+            }
+            else ruleNodes.Add(n);
+        }
+        rules.Add(new TailwindGeneratedRule(candidate, CssPrinter.Print(ruleNodes, _options.Minify), index));
     }
 
     static readonly char[] s_keyframeSeparators = { ' ', '\t', '\n', '\r', '\f', ',' };

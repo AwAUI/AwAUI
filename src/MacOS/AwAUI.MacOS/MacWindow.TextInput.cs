@@ -52,9 +52,9 @@ public sealed partial class MacWindow
         var context = InputContext;
         if (!down || client is null || !Ime.UsesInputMethod || context == IntPtr.Zero)
         {
-            // 不经输入法：按键事件，然后按键的字符作为文本（Ctrl / ⌘ 组合是快捷键，不产生文本）
-            events.OnKey(raw);
-            if (!down || _closed || (mods & (KeyModifiers.Meta | KeyModifiers.Control)) != 0) return;
+            // 不经输入法：按键事件，然后按键的字符作为文本（Ctrl / ⌘ 组合是快捷键，被框架消费的按键也不再产生文本）
+            bool consumed = events.OnKeyHandled(raw);
+            if (!MacInputLogic.ShouldDeliverKeyText(down, _closed, consumed, mods)) return;
             var text = GetString(Send(e, Sel("characters")), Clipboard.MaxTextLength);
             if (!string.IsNullOrEmpty(text) && IsPrintable(text!)) DeliverText(text!);
             return;
@@ -78,9 +78,12 @@ public sealed partial class MacWindow
         // 输入法处理的按键不交给框架（与浏览器的 isComposing 一致）。组合在这一键结束时才结束的
         // 提交 / 换行命令不再算「输入法处理的按键」，照常交给框架；取消与组合内移动已由命令处理。
         if (_commandHandled || _imeChanged || (composingBefore && Ime.Client?.Composition is not null)) return;
-        events.OnKey(raw);
-        if (_closed || _keyText.Length == 0) return;
-        if ((mods & (KeyModifiers.Meta | KeyModifiers.Control)) != 0) return;
+        bool keyHandled = events.OnKeyHandled(raw);
+        if (!MacInputLogic.ShouldDeliverKeyText(down: true, _closed, keyHandled, mods) || _keyText.Length == 0)
+        {
+            _keyText.Clear();
+            return;
+        }
         var typed = _keyText.ToString();
         _keyText.Clear();
         if (IsPrintable(typed)) DeliverText(typed);

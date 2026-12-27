@@ -62,11 +62,13 @@ public sealed class StyleSheet
         // 与解析器一致：只有 @import、@layer 语句与被忽略的未知 at 规则不禁止后续 @import。
         // 前缀里没有这样的规则（或根本没有规则）时，尾部仍可合法地以 @import 开头。
         bool importAllowed = true;
+        int tokenizeFrom = 0;
         foreach (var rule in previous.Rules)
         {
             if (rule.Range.End.Offset <= changedAt)
             {
                 rules.Add(rule);
+                tokenizeFrom = rule.Range.End.Offset;
                 if (rule is not CssImportRule
                     && rule is not CssLayerStatementRule
                     && rule is not CssUnknownAtRule { IsKnownUnsupported: false })
@@ -75,6 +77,8 @@ public sealed class StyleSheet
             }
             // 变化落在一条顶层规则内部：无法从规则中间继续，退回整段解析
             if (rule.Range.Start.Offset < changedAt) return Parse(text, sourceName);
+            // 变化正好落在下一条顶层规则起点：该位置在旧文本中已位于规则边界，绝不处于注释或记号内部，可直接从此处分词
+            if (rule.Range.Start.Offset == changedAt) tokenizeFrom = changedAt;
             break;
         }
 
@@ -86,7 +90,7 @@ public sealed class StyleSheet
             else if (d.Range.Start.Offset < changedAt) return Parse(text, sourceName);
         }
 
-        var parser = new CssParser(new CssSourceText(text), diagnostics);
+        var parser = new CssParser(new CssSourceText(text), diagnostics, tokenizeFrom, changedAt);
         rules.AddRange(parser.ParseStyleSheet(changedAt, importAllowed));
         return new StyleSheet(text, sourceName, rules, diagnostics);
     }

@@ -67,6 +67,7 @@ internal static unsafe class User32
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr DeferWindowPos(IntPtr winPosInfo, IntPtr hwnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
     [DllImport(Lib, ExactSpelling = true)] public static extern int EndDeferWindowPos(IntPtr winPosInfo);
     [DllImport(Lib, ExactSpelling = true)] public static extern int SetWindowRgn(IntPtr hwnd, IntPtr hrgn, int redraw);
+    [DllImport(Lib, ExactSpelling = true, SetLastError = true)] public static extern int SetWindowDisplayAffinity(IntPtr hwnd, uint dwAffinity);
     [DllImport(Lib, ExactSpelling = true)] public static extern uint GetDoubleClickTime();
     [DllImport(Lib, ExactSpelling = true)] public static extern int GetCursorPos(POINT* point);
 

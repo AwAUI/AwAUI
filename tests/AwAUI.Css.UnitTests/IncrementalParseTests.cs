@@ -196,4 +196,24 @@ public class IncrementalParseTests
         Assert.Throws<ArgumentOutOfRangeException>(() => StyleSheet.ParseIncremental(".a { }", null, previous, -1));
         Assert.Throws<ArgumentOutOfRangeException>(() => StyleSheet.ParseIncremental(".a { }", null, previous, 7));
     }
+
+    [Fact]
+    public void Offset_tokenization_handles_crlf_bom_and_comment_spanning_changed_offset()
+    {
+        // BOM + CRLF：验证 FromOriginalOffset 反向映射与行列区间完全一致
+        const string beforeCrlf = "\uFEFF.a {\r\n  color: red;\r\n}\r\n.b {\r\n  color: blue;\r\n}\r\n";
+        var prevCrlf = StyleSheet.Parse(beforeCrlf);
+        int atB = beforeCrlf.IndexOf(".b", StringComparison.Ordinal);
+        string afterCrlf = beforeCrlf.Substring(0, atB) + ".b {\r\n  color: green;\r\n}\r\n.c {\r\n  margin: 4px;\r\n}\r\n";
+        var nextCrlf = StyleSheet.ParseIncremental(afterCrlf, null, prevCrlf, atB);
+        AssertSameAsFullParse(afterCrlf, nextCrlf);
+
+        // 变化点落在两条规则之间的注释内部：起点回退到前一条已复用规则末尾，不会把注释尾误判为记号
+        const string beforeComment = ".a { color: red; } /* keep me */ .b { color: blue; }";
+        var prevComment = StyleSheet.Parse(beforeComment);
+        int insideComment = beforeComment.IndexOf("me", StringComparison.Ordinal);
+        string afterComment = beforeComment.Substring(0, insideComment) + "me edited */ .c { color: green; }";
+        var nextComment = StyleSheet.ParseIncremental(afterComment, null, prevComment, insideComment);
+        AssertSameAsFullParse(afterComment, nextComment);
+    }
 }

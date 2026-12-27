@@ -43,6 +43,10 @@ internal static class MacWindowChromeLogic
     // NSWindowButton
     public const long StandardButtonZoom = 2;
 
+    // NSWindowSharingType（AppKit/NSWindow.h）
+    public const ulong SharingNone = 0;
+    public const ulong SharingReadOnly = 1;
+
     /// <summary>按装饰模式、可缩放标志与可激活标志计算 <c>NSWindow.styleMask</c>。</summary>
     public static ulong ComputeStyleMask(WindowDecorations decorations, bool resizable, bool canActivate)
     {
@@ -56,6 +60,10 @@ internal static class MacWindowChromeLogic
         if (!canActivate) mask |= StyleMaskNonactivatingPanel;
         return mask;
     }
+
+    /// <summary>将跨平台录屏排除开关映射为 AppKit <c>NSWindowSharingType</c>（<c>NSWindowSharingNone</c> / <c>NSWindowSharingReadOnly</c>）。</summary>
+    public static ulong ResolveSharingType(bool excludeFromCapture) =>
+        excludeFromCapture ? SharingNone : SharingReadOnly;
 
     /// <summary>将跨平台 <see cref="WindowBackdrop"/> 映射为 <c>NSVisualEffectMaterial</c> 枚举值；<see cref="WindowBackdrop.None"/> 返回 -1。</summary>
     public static long ResolveVisualEffectMaterial(WindowBackdrop backdrop) => backdrop switch

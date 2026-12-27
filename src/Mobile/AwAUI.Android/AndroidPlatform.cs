@@ -39,6 +39,8 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
     readonly AndroidAppearancePreference _appearance;
     readonly AndroidReducedMotionPreference _reducedMotion;
     readonly AndroidNotificationService _notifications;
+    readonly AndroidPreferencesStore _preferences;
+    readonly AndroidSecureStorage _secureStorage;
     AndroidWindow? _window;
     bool _disposed;
 
@@ -60,6 +62,8 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
         _appearance = new AndroidAppearancePreference(activity);
         _reducedMotion = new AndroidReducedMotionPreference(activity);
         _notifications = new AndroidNotificationService(activity, _dispatcher);
+        _preferences = AndroidPreferencesStore.GetShared(activity);
+        _secureStorage = AndroidSecureStorage.GetShared(activity);
     }
 
     /// <summary>关联的宿主 <see cref="Activity"/>。</summary>
@@ -92,6 +96,8 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
         if (typeof(T) == typeof(IAppearancePreference)) return _appearance as T;
         if (typeof(T) == typeof(IReducedMotionPreference)) return _reducedMotion as T;
         if (typeof(T) == typeof(NotificationService)) return _notifications as T;
+        if (typeof(T) == typeof(PreferencesStore)) return _preferences as T;
+        if (typeof(T) == typeof(SecureStorage)) return _secureStorage as T;
         return null;
     }
 

@@ -182,6 +182,9 @@ public abstract class OhosArkWebApi
         return opt;
     }
 
+    /// <summary>非侵入式探测底层 <c>libohweb.so</c> 运行时是否可用；无法提前判断时返回 <see langword="null"/>。</summary>
+    public virtual bool? IsRuntimeAvailable() => null;
+
     public abstract bool RegisterCustomScheme(CustomSchemeRegistration scheme);
 
     public abstract void RegisterComponentCallbacks(
@@ -278,6 +281,20 @@ public sealed unsafe class NativeOhosArkWebApi : OhosArkWebApi
 
     static IntPtr ReadApiMember(IntPtr apiPtr, nuint memberOffset) =>
         HasApiMember(apiPtr, memberOffset) ? *(IntPtr*)((byte*)apiPtr + memberOffset) : IntPtr.Zero;
+
+    public override bool? IsRuntimeAvailable()
+    {
+        if (!NativeLibrary.TryLoad("libohweb.so", out IntPtr handle))
+            return false;
+        try
+        {
+            return NativeLibrary.TryGetExport(handle, nameof(LibOhWeb.OH_ArkWeb_GetNativeAPI), out _);
+        }
+        finally
+        {
+            NativeLibrary.Free(handle);
+        }
+    }
 
     public override bool RegisterCustomScheme(CustomSchemeRegistration scheme)
     {

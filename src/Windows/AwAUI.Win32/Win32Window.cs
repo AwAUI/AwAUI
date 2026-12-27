@@ -40,6 +40,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     Color? _titleBarColor;
     Color? _titleBarTextColor;
     bool _resizable;
+    volatile bool _excludeFromCapture;
     bool _inBorderlessResize;
     int _lastCornerPreference = -1;
     int _lastDarkMode = -1;
@@ -219,6 +220,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             _ = ApplyTitleBarColorCore(titleBarColor);
         if (options.TitleBarTextColor is { } titleBarTextColor)
             _ = ApplyTitleBarTextColorCore(titleBarTextColor);
+        if (options.ExcludeFromCapture && SupportsExcludeFromCapture)
+            _ = ApplyExcludeFromCaptureCore(true);
         if (options.Backdrop != WindowBackdrop.None)
             _ = ApplyBackdropCore(options.Backdrop);
         else
@@ -367,6 +370,32 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         }
     }
 
+    public override bool ExcludeFromCapture => _excludeFromCapture;
+
+    public override bool SetExcludeFromCapture(bool exclude)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        if (!SupportsExcludeFromCapture)
+            return false;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetExcludeFromCapture(exclude));
+            return true;
+        }
+        if (_excludeFromCapture == exclude) return true;
+        return ApplyExcludeFromCaptureCore(exclude);
+    }
+
+    bool ApplyExcludeFromCaptureCore(bool exclude)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return false;
+        uint affinity = Win32WindowChromeLogic.ResolveDisplayAffinity(exclude);
+        if (User32.SetWindowDisplayAffinity(_hwnd, affinity) == 0)
+            return false;
+        _excludeFromCapture = exclude;
+        return true;
+    }
+
     public override bool IsActive => !_closed && _hwnd != IntPtr.Zero && User32.GetForegroundWindow() == _hwnd;
 
     public override void Activate()
@@ -506,6 +535,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     static bool SupportsLegacyMica => IsWindows11 && !SupportsSystemBackdropType;
     static bool SupportsSystemBackdrop => IsWindows11;
     static bool SupportsImmersiveDarkMode => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 18362);
+    static bool SupportsExcludeFromCapture => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041);
     static bool SupportsDirectComposition => OperatingSystem.IsWindowsVersionAtLeast(10, 0);
 
     public override bool ShowSystemMenu(Point? clientPosition = null)
@@ -1101,7 +1131,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         | (SupportsDirectComposition ? WindowCapabilities.TransparentBackground : WindowCapabilities.None)
         | (SupportsSystemBackdrop ? WindowCapabilities.SystemBackdrop : WindowCapabilities.None)
         | (IsWindows11 ? WindowCapabilities.WindowCornerPreference | WindowCapabilities.WindowFrameCustomization : WindowCapabilities.None)
-        | (SupportsImmersiveDarkMode ? WindowCapabilities.WindowThemeOverride : WindowCapabilities.None);
+        | (SupportsImmersiveDarkMode ? WindowCapabilities.WindowThemeOverride : WindowCapabilities.None)
+        | (SupportsExcludeFromCapture ? WindowCapabilities.ExcludeFromCapture : WindowCapabilities.None);
 
     public override void SetModalBlocked(bool blocked)
     {

@@ -1,0 +1,29 @@
+<Project>
+  <!--
+    AwAUI.UI 随包分发 AwAUI.Generators.dll（analyzers/dotnet/cs）：
+    1. 若消费项目同时显式安装了 AwAUI.Generators 包（或仓库内以 Analyzer 方式 ProjectReference 了它），
+       在 CoreCompile 前移除 AwAUI.UI 自带的这一份副本，避免 Roslyn 重复执行同一源生成器（CS8785 / 重复 hint name）。
+    2. 若消费项目经带 exclude="Analyzers" 的中间库包（例如直接引用 AwAUI.Controls / AwAUI.Desktop 而未引 AwAUI 元包）
+       间接依赖 AwAUI.UI，buildTransitive 仍会补上 bundled 的 AwAUI.Generators.dll，防止手写 C# Component 静默冻结。
+    3. 消费项目可通过 <AwAUIEnableGenerators>false</AwAUIEnableGenerators> 显式关闭随包提供的源生成器。
+  -->
+  <Target Name="_AwAUIEnsureComponentGenerators"
+          BeforeTargets="CoreCompile;CollectAnalyzersDesignTime"
+          Condition="'$(Language)' == 'C#'">
+    <PropertyGroup>
+      <_AwAUIBundledGeneratorPath>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../analyzers/dotnet/cs/AwAUI.Generators.dll'))</_AwAUIBundledGeneratorPath>
+    </PropertyGroup>
+    <ItemGroup>
+      <_AwAUIAllComponentGenerators Include="@(Analyzer)"
+                                    Condition="'%(Analyzer.Filename)%(Analyzer.Extension)' == 'AwAUI.Generators.dll'" />
+      <_AwAUIBundledComponentGenerators Include="@(_AwAUIAllComponentGenerators)"
+                                        Condition="'%(FullPath)' == '$(_AwAUIBundledGeneratorPath)'" />
+      <_AwAUIOtherComponentGenerators Include="@(_AwAUIAllComponentGenerators)"
+                                      Condition="'%(FullPath)' != '$(_AwAUIBundledGeneratorPath)'" />
+      <Analyzer Remove="@(_AwAUIBundledComponentGenerators)"
+                Condition="'@(_AwAUIOtherComponentGenerators)' != '' or '$(AwAUIEnableGenerators)' == 'false'" />
+      <Analyzer Include="$(_AwAUIBundledGeneratorPath)"
+                Condition="'@(_AwAUIAllComponentGenerators)' == '' and '$(AwAUIEnableGenerators)' != 'false' and Exists('$(_AwAUIBundledGeneratorPath)')" />
+    </ItemGroup>
+  </Target>
+</Project>

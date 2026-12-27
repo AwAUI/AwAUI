@@ -33,6 +33,10 @@ internal static class Win32WindowChromeLogic
     public const uint DwmColorNone = 0xFFFFFFFE;
     public const uint DwmColorDefault = 0xFFFFFFFF;
 
+    // SetWindowDisplayAffinity（winuser.h；WDA_EXCLUDEFROMCAPTURE 需 Windows 10 2004 / Build 19041+）
+    public const uint WdaNone = 0x00000000;
+    public const uint WdaExcludeFromCapture = 0x00000011;
+
     public const int HtNowhere = 0;
     public const int HtClient = 1;
     public const int HtCaption = 2;
@@ -90,6 +94,10 @@ internal static class Win32WindowChromeLogic
                 : WsOverlappedWindow & ~(WsThickFrame | WsMaximizeBox);
         return baseStyle | WsClipChildren;
     }
+
+    /// <summary>将跨平台录屏排除开关映射为 Win32 <c>SetWindowDisplayAffinity</c> 亲和性常量。</summary>
+    public static uint ResolveDisplayAffinity(bool excludeFromCapture) =>
+        excludeFromCapture ? WdaExcludeFromCapture : WdaNone;
 
     /// <summary>将跨平台 <see cref="WindowBackdrop"/> 映射到 Windows 11 <c>DWMWA_SYSTEMBACKDROP_TYPE</c> 值。</summary>
     public static int ResolveSystemBackdropType(WindowBackdrop backdrop) => backdrop switch

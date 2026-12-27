@@ -79,4 +79,12 @@ internal static class MacInputLogic
         float dy = point.Y < caret.Y ? caret.Y - point.Y : point.Y > caret.Bottom ? point.Y - caret.Bottom : 0f;
         return dx + dy;
     }
+
+    /// <summary>
+    /// 按键事件交给框架后，决定是否继续把本次按键产生的字符作为文本提交：
+    /// 仅在按下、窗口未关闭、框架未消费该按键（未调用 <c>PreventDefault</c>）且不含 Control / Meta 修饰键时提交。
+    /// 由此 macOS 上标准输入框的 Option+A 仍输入 "å"，而终端等消费了 Option+A 的控件不会再收到 "å"。
+    /// </summary>
+    internal static bool ShouldDeliverKeyText(bool down, bool closed, bool keyHandled, KeyModifiers mods) =>
+        down && !closed && !keyHandled && (mods & (KeyModifiers.Meta | KeyModifiers.Control)) == 0;
 }

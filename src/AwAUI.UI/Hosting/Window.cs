@@ -471,6 +471,28 @@ public sealed class Window
         }
     }
 
+    /// <summary>
+    /// 是否将窗口从操作系统级屏幕录制与截屏中排除（如 Win10 2004+ <c>WDA_EXCLUDEFROMCAPTURE</c>、
+    /// macOS <c>NSWindow.sharingType = NSWindowSharingNone</c>）。
+    /// 显示前写入 <see cref="WindowOptions.ExcludeFromCapture"/>，显示后动态转发给平台窗口；
+    /// 平台支持情况见 <see cref="WindowCapabilities.ExcludeFromCapture"/>。
+    /// </summary>
+    public bool ExcludeFromCapture
+    {
+        get => _host?.Window.ExcludeFromCapture ?? Options.ExcludeFromCapture;
+        set
+        {
+            if (_closed) return;
+            if (_host is { } host)
+            {
+                if (host.Window.SetExcludeFromCapture(value))
+                    Options.ExcludeFromCapture = value;
+                return;
+            }
+            Options.ExcludeFromCapture = value;
+        }
+    }
+
     /// <summary>安全区（刘海、圆角、软键盘占位），逻辑像素。</summary>
     public Thickness SafeAreaInsets => _host?.Window.SafeAreaInsets ?? Thickness.Zero;
 
@@ -1073,6 +1095,8 @@ public sealed class Window
             _owner._ownedWindows.Remove(this);
 
         var host = _host;
+        if (host is not null)
+            Options.ExcludeFromCapture = host.Window.ExcludeFromCapture;
         _host = null;
         if (host is not null)
         {

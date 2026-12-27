@@ -24,6 +24,11 @@ internal static unsafe partial class WpeDisplay
     // GType 注册不可撤销。初始化中断后保留原始失败，避免下一个标签页重复注册同名类型。
     static readonly Lazy<IntPtr> s_display = new(CreateDisplay);
 
+    internal static bool IsBoundToOtherThread()
+    {
+        lock (s_gate) return s_thread != 0 && s_thread != Environment.CurrentManagedThreadId;
+    }
+
     internal static void Initialize(WaylandWindow window)
     {
         if (!window.HostPlatform.Dispatcher.CheckAccess() || window.IsClosed)

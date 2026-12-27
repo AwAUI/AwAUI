@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace AwAUI.Tailwind;
 
@@ -19,6 +20,43 @@ public static class CandidateScanner
 
     const int MaxNesting = 64;
 
+    const byte FlagStart = 1 << 0;
+    const byte FlagChar = 1 << 1;
+    const byte FlagSpace = 1 << 2;
+    const byte FlagTrim = 1 << 3;
+
+    // 128 字节 ASCII 字符分类查找表（全 TFM 含 netstandard2.0 通用，替代热循环中的多分支区间比较）
+    static readonly byte[] s_ascii = BuildAsciiTable();
+
+    static byte[] BuildAsciiTable()
+    {
+        var t = new byte[128];
+        for (int c = 'a'; c <= 'z'; c++) t[c] |= FlagStart | FlagChar;
+        for (int c = 'A'; c <= 'Z'; c++) t[c] |= FlagStart | FlagChar;
+        for (int c = '0'; c <= '9'; c++) t[c] |= FlagStart | FlagChar;
+        t['-'] |= FlagStart | FlagChar;
+        t['!'] |= FlagStart | FlagChar;
+        t['['] |= FlagStart;
+        t['*'] |= FlagStart | FlagChar;
+        t['@'] |= FlagStart | FlagChar;
+        t['_'] |= FlagStart | FlagChar;
+        t[':'] |= FlagChar | FlagTrim;
+        t['/'] |= FlagChar | FlagTrim;
+        t['.'] |= FlagChar | FlagTrim;
+        t['%'] |= FlagChar;
+        t['#'] |= FlagChar;
+        t['&'] |= FlagChar;
+        t[','] |= FlagTrim;
+        t['\\'] |= FlagTrim;
+        t[' '] |= FlagSpace;
+        t['\t'] |= FlagSpace;
+        t['\n'] |= FlagSpace;
+        t['\r'] |= FlagSpace;
+        t['\f'] |= FlagSpace;
+        t['\v'] |= FlagSpace;
+        return t;
+    }
+
     /// <summary>提取并去重（保持首次出现的顺序）。</summary>
     public static List<string> Extract(string content)
     {
@@ -34,12 +72,23 @@ public static class CandidateScanner
         if (content == null) throw new ArgumentNullException(nameof(content));
         if (seen == null) throw new ArgumentNullException(nameof(seen));
         int len = content.Length;
-        int i = 0;
+        if (len == 0) return;
+
+        var ascii = s_ascii;
         var stack = new char[MaxNesting];
+#if NET9_0_OR_GREATER
+        bool useAlt = seen.TryGetAlternateLookup<ReadOnlySpan<char>>(out var altLookup);
+#else
+        // netstandard2.0（Roslyn 源生成器）没有 AlternateLookup：对较长输入用直映缓存跳过重复子串的 Substring 分配
+        const int CacheMask = 4095;
+        string?[]? seenCache = len >= 1024 && Equals(seen.Comparer, StringComparer.Ordinal) ? new string?[CacheMask + 1] : null;
+#endif
+
+        int i = 0;
         while (i < len)
         {
             char c = content[i];
-            if (!CanStart(c))
+            if ((uint)c >= 128u || (ascii[c] & FlagStart) == 0)
             {
                 i++;
                 continue;
@@ -53,12 +102,12 @@ public static class CandidateScanner
                 char ch = content[j];
                 if (depth > 0)
                 {
-                    if (IsWhitespace(ch)) break;
+                    if ((uint)ch < 128u && (ascii[ch] & FlagSpace) != 0) break;
                     if (ch == '\'' || ch == '"' || ch == '`')
                     {
                         // 任意值内的字符串：必须在同一行、遇到空白前闭合
                         int k = j + 1;
-                        while (k < len && content[k] != ch && !IsWhitespace(content[k]) && k - start < MaxCandidateLength)
+                        while (k < len && content[k] != ch && !IsWhitespace(ascii, content[k]) && k - start < MaxCandidateLength)
                         {
                             if (content[k] == '\\') k++;
                             k++;
@@ -107,7 +156,7 @@ public static class CandidateScanner
                         stack[depth++] = ')';
                         j++;
                     }
-                    else if (IsCandidateChar(ch)) j++;
+                    else if ((uint)ch < 128u && (ascii[ch] & FlagChar) != 0) j++;
                     else break;
                 }
                 if (j - start > MaxCandidateLength)
@@ -117,36 +166,91 @@ public static class CandidateScanner
                 }
             }
             if (depth > 0) valid = false;
-            if (valid) Emit(content, start, j, seen, ordered);
+            if (valid)
+            {
+                int end = j;
+                // 去掉不可能出现在类名末尾的字符（句号、冒号、逗号等）
+                while (end > start)
+                {
+                    char last = content[end - 1];
+                    if ((uint)last < 128u && (ascii[last] & FlagTrim) != 0) end--;
+                    else break;
+                }
+                if (end > start)
+                {
+#if NET9_0_OR_GREATER
+                    if (useAlt)
+                    {
+                        var span = content.AsSpan(start, end - start);
+                        if (ordered is null)
+                        {
+                            altLookup.Add(span);
+                        }
+                        else if (!altLookup.Contains(span))
+                        {
+                            string candidate = span.ToString();
+                            if (seen.Add(candidate)) ordered.Add(candidate);
+                        }
+                    }
+                    else
+                    {
+                        string candidate = content.Substring(start, end - start);
+                        if (seen.Add(candidate)) ordered?.Add(candidate);
+                    }
+#else
+                    if (seenCache != null)
+                    {
+                        int sliceLen = end - start;
+                        int slot = (int)(HashSlice(content, start, sliceLen) & CacheMask);
+                        string? cached = seenCache[slot];
+                        if (cached == null || !SliceEquals(cached, content, start, sliceLen))
+                        {
+                            string candidate = content.Substring(start, sliceLen);
+                            seenCache[slot] = candidate;
+                            if (seen.Add(candidate)) ordered?.Add(candidate);
+                        }
+                    }
+                    else
+                    {
+                        string candidate = content.Substring(start, end - start);
+                        if (seen.Add(candidate)) ordered?.Add(candidate);
+                    }
+#endif
+                }
+            }
             // 丢弃的长候选：跳到下一个边界，避免从其内部重新开始（保持线性）
             if (!valid)
             {
-                while (j < len && !IsWhitespace(content[j]) && content[j] != '"' && content[j] != '\'' && content[j] != '`') j++;
+                while (j < len && !IsWhitespace(ascii, content[j]) && content[j] != '"' && content[j] != '\'' && content[j] != '`') j++;
             }
             i = j > start ? j : start + 1;
         }
     }
 
-    static void Emit(string content, int start, int end, HashSet<string> seen, List<string>? ordered)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static bool IsWhitespace(byte[] ascii, char c) => (uint)c < 128u && (ascii[c] & FlagSpace) != 0;
+
+#if !NET9_0_OR_GREATER
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static uint HashSlice(string s, int start, int length)
     {
-        // 去掉不可能出现在类名末尾的字符（句号、冒号、逗号等）
-        while (end > start)
+        unchecked
         {
-            char last = content[end - 1];
-            if (last == ':' || last == '.' || last == ',' || last == '/' || last == '\\') end--;
-            else break;
+            uint h = 2166136261u;
+            int end = start + length;
+            for (int i = start; i < end; i++)
+                h = (h ^ s[i]) * 16777619u;
+            return h ^ (h >> 16);
         }
-        if (end <= start) return;
-        string candidate = content.Substring(start, end - start);
-        if (seen.Add(candidate)) ordered?.Add(candidate);
     }
 
-    static bool IsWhitespace(char c) => c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
-
-    static bool CanStart(char c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '!' || c == '[' || c == '*' || c == '@' || c == '_';
-
-    /// <summary>方括号外允许出现在类名中的字符。</summary>
-    static bool IsCandidateChar(char c) =>
-        (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-        c == '-' || c == '_' || c == ':' || c == '/' || c == '.' || c == '!' || c == '%' || c == '@' || c == '*' || c == '#' || c == '&';
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static bool SliceEquals(string a, string b, int bStart, int length)
+    {
+        if (a.Length != length) return false;
+        for (int i = 0; i < length; i++)
+            if (a[i] != b[bStart + i]) return false;
+        return true;
+    }
+#endif
 }

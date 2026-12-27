@@ -21,6 +21,19 @@ internal sealed class NodeSorting
     public string Candidate = "";
 }
 
+/// <summary>排序后的规则节点与其排序键（供 <see cref="TailwindCompiler.AddCandidates"/> 增量维护）。</summary>
+internal readonly struct SortedCandidateEntry
+{
+    public readonly AstNode Node;
+    public readonly NodeSorting Sorting;
+
+    public SortedCandidateEntry(AstNode node, NodeSorting sorting)
+    {
+        Node = node;
+        Sorting = sorting;
+    }
+}
+
 /// <summary>候选 → CSS 规则（移植自 Tailwind <c>compile.ts</c>）。</summary>
 internal static class CandidateCompiler
 {
@@ -49,6 +62,8 @@ internal static class CandidateCompiler
 
         int flags = respectImportant ? 1 : 0;
         Dictionary<Variant, int>? variantOrder = matches.Count > 1 ? ds.GetVariantOrder() : null;
+        result.AstNodes = new List<AstNode>(matches.Count);
+        result.Sorting = new Dictionary<AstNode, NodeSorting>(matches.Count, ReferenceEqualityComparer<AstNode>.Instance);
 
         foreach (var kv in matches)
         {
@@ -78,6 +93,54 @@ internal static class CandidateCompiler
         var sorting = result.Sorting;
         Sorting.StableSort(result.AstNodes, (a, z) => Compare(sorting[a], sorting[z]));
         return result;
+    }
+
+    /// <summary>编译一组已去重的候选为带排序键的条目列表（不排序；调用方按需排序或合并）。</summary>
+    public static List<SortedCandidateEntry> CompileEntries(IReadOnlyList<string> rawCandidates, DesignSystem ds, Dictionary<Variant, int> variantOrder, bool respectImportant = true)
+    {
+        int flags = respectImportant ? 1 : 0;
+        var entries = new List<SortedCandidateEntry>(rawCandidates.Count);
+        for (int i = 0; i < rawCandidates.Count; i++)
+        {
+            string raw = rawCandidates[i];
+            if (ds.InvalidCandidates.Contains(raw)) continue;
+            var parsed = ds.ParseCandidate(raw);
+            for (int j = 0; j < parsed.Count; j++)
+            {
+                var candidate = parsed[j];
+                var compiled = ds.CompileAstNodes(candidate, flags);
+                if (compiled.Count == 0) continue;
+                for (int k = 0; k < compiled.Count; k++)
+                {
+                    var c = compiled[k];
+                    var bits = new BitSet();
+                    foreach (var v in candidate.Variants)
+                    {
+                        if (variantOrder.TryGetValue(v, out int idx)) bits.Set(idx);
+                    }
+                    entries.Add(new SortedCandidateEntry(c.Node, new NodeSorting { Properties = c.Sort, Variants = bits, Candidate = raw }));
+                }
+            }
+        }
+        return entries;
+    }
+
+    /// <summary>全量编译并稳定排序全部候选，返回可供后续增量插入复用的排序列表。</summary>
+    public static List<SortedCandidateEntry> CompileSortedEntries(IReadOnlyList<string> rawCandidates, DesignSystem ds, bool respectImportant = true)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var unique = new List<string>(rawCandidates.Count);
+        for (int i = 0; i < rawCandidates.Count; i++)
+        {
+            string raw = rawCandidates[i];
+            if (!seen.Add(raw) || ds.InvalidCandidates.Contains(raw)) continue;
+            if (ds.ParseCandidate(raw).Count == 0) continue;
+            unique.Add(raw);
+        }
+        var variantOrder = ds.GetVariantOrder();
+        var entries = CompileEntries(unique, ds, variantOrder, respectImportant);
+        if (entries.Count > 1) Sorting.StableSort(entries, (a, z) => Compare(a.Sorting, z.Sorting));
+        return entries;
     }
 
     public static int Compare(NodeSorting a, NodeSorting z)

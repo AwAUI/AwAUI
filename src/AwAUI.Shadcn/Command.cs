@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using AwAUI.UI;
 
@@ -51,7 +52,7 @@ public sealed partial class Command : Component
             if (current is null || !_scope.HasNavigable(current))
                 _scope.SetActive(_scope.FirstNavigableId(), fromKeyboard: false);
             return null;
-        }, firstId, activeValid);
+        }, firstId, currentActive, activeValid);
         return node;
     }
 }
@@ -137,6 +138,7 @@ internal sealed class CommandScope
     internal readonly State<string> Query = new(string.Empty);
     internal readonly State<string?> Active = new((string?)null);
     internal readonly string ListId = TabsParts.NextId("command-list");
+    internal readonly string ItemIdPrefix = TabsParts.NextId("command-item");
 
     internal bool ShouldFilter = true;
     internal Func<string, string, double>? Filter;
@@ -148,12 +150,17 @@ internal sealed class CommandScope
     List<CommandItem> _items = new();
     List<(object Node, object Group)> _entries = new();
     readonly Dictionary<CommandItem, object> _groupOf = new(ReferenceEqualityComparer.Instance);
+    readonly Dictionary<object, string?> _itemIds = new();
+    readonly Dictionary<object, int> _separatorIndices = new();
+    readonly Dictionary<string, CommandItem> _liveItems = new(StringComparer.Ordinal);
     int _itemsVersion;
     string? _visibleQuery;
     int _visibleVersion = -1;
     bool _visibleShouldFilter = true;
     Func<string, string, double>? _visibleFilter;
     List<CommandItem>? _visible;
+
+    internal int TreeVersion => _itemsVersion;
 
     /// <summary>Items in source order, refreshed by the command root before its children build.</summary>
     internal IReadOnlyList<CommandItem> Items => _items;
@@ -169,26 +176,78 @@ internal sealed class CommandScope
         _items = items;
         _entries = entries;
         _groupOf.Clear();
-        foreach (var (node, group) in entries)
-            if (node is CommandItem entryItem) _groupOf[entryItem] = group;
+        _separatorIndices.Clear();
+        var usedSepKeys = new HashSet<object>();
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].Node is CommandSeparator sep && sep.Key is not null)
+                usedSepKeys.Add(sep.Key);
+        }
+        int sepIndex = 0;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var (node, group) = entries[i];
+            if (node is CommandItem entryItem)
+            {
+                _groupOf[entryItem] = group;
+            }
+            else if (node is CommandSeparator separator)
+            {
+                if (separator.Key is null)
+                {
+                    string candidate = "cmd-sep:#" + sepIndex;
+                    while (!usedSepKeys.Add(candidate))
+                        candidate = "cmd-sep:#" + (++sepIndex);
+                    separator.Key = candidate;
+                }
+                sepIndex++;
+                if (!_separatorIndices.ContainsKey(separator.Key))
+                    _separatorIndices[separator.Key] = i;
+            }
+        }
         var usedKeys = new HashSet<object>();
+        var usedIds = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < _items.Count; i++)
+        {
+            var item = _items[i];
+            if (item.Key is not null) usedKeys.Add(item.Key);
+            if (!string.IsNullOrEmpty(item.Id)) usedIds.Add(item.Id!);
+        }
+        _itemIds.Clear();
         for (int i = 0; i < _items.Count; i++)
         {
             var item = _items[i];
             item.Order = i;
             if (item.Key is null)
             {
-                string baseKey = item.Id ?? (string.IsNullOrEmpty(item.Value) ? CommandTree.Text(item) : item.Value!);
+                string baseKey = !string.IsNullOrEmpty(item.Id) ? item.Id!
+                    : (string.IsNullOrEmpty(item.Value) ? CommandTree.Text(item) : item.Value!);
                 string candidate = baseKey.Length > 0 ? "cmd:" + baseKey : "cmd:#" + i;
                 int suffix = 1;
                 while (!usedKeys.Add(candidate))
                     candidate = "cmd:" + baseKey + "#" + suffix++;
                 item.Key = candidate;
             }
+
+            string resolvedId;
+            if (!string.IsNullOrEmpty(item.Id))
+            {
+                resolvedId = item.Id!;
+            }
             else
             {
-                usedKeys.Add(item.Key);
+                string keyStr = Convert.ToString(item.Key, CultureInfo.InvariantCulture) ?? ("#" + i);
+                string candidateId = TabsParts.ValueId(ItemIdPrefix, keyStr);
+                int suffix = 1;
+                while (!usedIds.Add(candidateId))
+                    candidateId = TabsParts.ValueId(ItemIdPrefix, keyStr + "#" + suffix++);
+                resolvedId = candidateId;
             }
+            item.ResolvedId = resolvedId;
+            if (_itemIds.ContainsKey(item.Key!))
+                _itemIds[item.Key!] = null;
+            else
+                _itemIds[item.Key!] = resolvedId;
         }
         _itemsVersion++;
     }
@@ -236,6 +295,8 @@ internal sealed class CommandScope
                 break;
             }
         }
+        if (index < 0 && separator.Key is not null && _separatorIndices.TryGetValue(separator.Key, out int keyedIndex))
+            index = keyedIndex;
         if (index < 0) return true;
 
         bool hasBefore = false;
@@ -270,6 +331,23 @@ internal sealed class CommandScope
         }
     }
 
+    internal string ItemId(CommandItem item)
+    {
+        if (!string.IsNullOrEmpty(item.Id)) return item.Id!;
+        if (item.Key is not null && _itemIds.TryGetValue(item.Key, out var mapped) && mapped is not null)
+            return mapped;
+        if (item.ResolvedId is { Length: > 0 } resolved) return resolved;
+        return item.FallbackId;
+    }
+
+    internal void RegisterLiveItem(string id, CommandItem item) => _liveItems[id] = item;
+
+    internal void UnregisterLiveItem(string id, CommandItem item)
+    {
+        if (_liveItems.TryGetValue(id, out var current) && ReferenceEquals(current, item))
+            _liveItems.Remove(id);
+    }
+
     internal string? ActiveId => Active.Value;
 
     internal CommandItem? ActiveItem
@@ -279,7 +357,7 @@ internal sealed class CommandScope
             string? id = Active.Value;
             if (id is null) return null;
             foreach (var item in Navigable)
-                if (string.Equals(item.ElementId, id, StringComparison.Ordinal)) return item;
+                if (string.Equals(ItemId(item), id, StringComparison.Ordinal)) return item;
             return null;
         }
     }
@@ -287,7 +365,7 @@ internal sealed class CommandScope
     internal bool HasNavigable(string id)
     {
         foreach (var item in Navigable)
-            if (string.Equals(item.ElementId, id, StringComparison.Ordinal)) return true;
+            if (string.Equals(ItemId(item), id, StringComparison.Ordinal)) return true;
         return false;
     }
 
@@ -295,9 +373,9 @@ internal sealed class CommandScope
     {
         var navigable = Navigable;
         if (navigable.Count == 0) return null;
-        if (!ShouldFilter) return navigable[0].ElementId;
+        if (!ShouldFilter) return ItemId(navigable[0]);
         string search = Query.Value.Trim();
-        if (search.Length == 0) return navigable[0].ElementId;
+        if (search.Length == 0) return ItemId(navigable[0]);
         CommandItem best = navigable[0];
         double bestScore = CommandTree.ScoreItem(best, search, Filter);
         for (int i = 1; i < navigable.Count; i++)
@@ -309,7 +387,7 @@ internal sealed class CommandScope
                 bestScore = score;
             }
         }
-        return best.ElementId;
+        return ItemId(best);
     }
 
     /// <summary>Replaces the query and highlights the best-ranked remaining item.</summary>
@@ -350,7 +428,7 @@ internal sealed class CommandScope
                 : raw < 0 ? 0 : raw > navigable.Count - 1 ? navigable.Count - 1 : raw;
         }
         LastActiveFromKeyboard = true;
-        Active.Value = navigable[next].ElementId;
+        Active.Value = ItemId(navigable[next]);
     }
 
     internal void MoveToEdge(bool last)
@@ -363,7 +441,7 @@ internal sealed class CommandScope
             return;
         }
         LastActiveFromKeyboard = true;
-        Active.Value = navigable[last ? navigable.Count - 1 : 0].ElementId;
+        Active.Value = ItemId(navigable[last ? navigable.Count - 1 : 0]);
     }
 
     /// <summary>
@@ -390,7 +468,7 @@ internal sealed class CommandScope
         // Walking backwards lands on the target group's last item; its first item is what cmdk selects.
         while (step < 0 && i > 0 && ReferenceEquals(_groupOf.GetValueOrDefault(navigable[i - 1]), target)) i--;
         LastActiveFromKeyboard = true;
-        Active.Value = navigable[i].ElementId;
+        Active.Value = ItemId(navigable[i]);
     }
 
     internal void SetActive(string? id, bool fromKeyboard = false)
@@ -400,17 +478,27 @@ internal sealed class CommandScope
     }
 
     /// <summary>Invokes the active item. Returns false when nothing is active.</summary>
-    internal bool ActivateActive() => ActiveItem?.Activate() == true;
+    internal bool ActivateActive()
+    {
+        var item = ActiveItem;
+        if (item is null) return false;
+        string id = ItemId(item);
+        if (_liveItems.TryGetValue(id, out var live))
+            return live.Activate();
+        return item.Activate();
+    }
 
     int IndexOf(IReadOnlyList<CommandItem> items)
     {
         string? id = Active.Value;
         if (id is null) return -1;
         for (int i = 0; i < items.Count; i++)
-            if (string.Equals(items[i].ElementId, id, StringComparison.Ordinal)) return i;
+            if (string.Equals(ItemId(items[i]), id, StringComparison.Ordinal)) return i;
         return -1;
     }
 }
+
+internal sealed record CommandTreeRevision(int Version);
 
 internal static class CommandParts
 {
@@ -420,7 +508,7 @@ internal static class CommandParts
         scope.SuppressListRole = suppressListRole;
         scope.SetTree(children);
         var node = TabsParts.Style(new Div { Children = children ?? new NodeList() }, "command", rootClass, classes, rest);
-        return Context.Provide(scope, node);
+        return Context.Provide(scope, Context.Provide(new CommandTreeRevision(scope.TreeVersion), node));
     }
 }
 

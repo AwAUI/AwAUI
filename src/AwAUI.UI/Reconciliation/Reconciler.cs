@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace AwAUI.UI;
@@ -28,6 +29,7 @@ internal sealed class Reconciler
     readonly Stack<Dictionary<MatchKey, Fiber>> _keyedPool = new();
     readonly Stack<Dictionary<Type, int>> _ordinalPool = new();
     readonly HashSet<MatchKey> _mountSeenKeys = new();
+    HashSet<Type>? _reportedMissingGlue;
 
     public Reconciler(UIRoot root) => _root = root;
 
@@ -569,10 +571,15 @@ internal sealed class Reconciler
     void UpdateComponent(Component live, Component carrier)
     {
         bool rebuild = false;
-        if (!ReferenceEquals(live, carrier) && !live.InvokePropsEqual(carrier))
+        if (!ReferenceEquals(live, carrier))
         {
-            live.InvokeAdoptProps(carrier);
-            rebuild = true;
+            if (UIDevToolsOptions.IsDiagnosticsEnabled && RuntimeFeature.IsDynamicCodeSupported)
+                MissingPropsGlueDetector.ReportIfMissing(_root, live, ref _reportedMissingGlue);
+            if (!live.InvokePropsEqual(carrier))
+            {
+                live.InvokeAdoptProps(carrier);
+                rebuild = true;
+            }
         }
         if (!rebuild)
         {

@@ -36,6 +36,36 @@ public sealed class IosWebViewBackend : WebViewBackend
         | WebViewCapabilities.CustomSchemeRequestBody
         | WebViewCapabilities.CustomSchemeStreamingResponse;
 
+    public override WebViewAvailabilityResult CheckAvailability(WindowImpl hostWindow)
+    {
+        if (hostWindow is null) throw new ArgumentNullException(nameof(hostWindow));
+        if (!OperatingSystem.IsIOS() && !OperatingSystem.IsMacCatalyst())
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.LibraryLoadFailed,
+                "IosWebViewBackend can only run on iOS.",
+                this);
+        }
+
+        if (hostWindow.GetFeature<NativeViewHostManager>() is null)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"Window '{hostWindow.GetType().Name}' does not provide a NativeViewHostManager feature.",
+                this);
+        }
+
+        if (hostWindow is not IosWindow)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"IosWebViewBackend requires an IosWindow host, got '{hostWindow.GetType().Name}'.",
+                this);
+        }
+
+        return WebViewAvailabilityResult.Available(this);
+    }
+
     public override Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
         WebViewCreationOptions options,

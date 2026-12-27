@@ -4,6 +4,28 @@
 
 ## [Unreleased]
 
+## [0.3.26] - 2026-12-27
+
+`0.3` 系列的第 26 个补丁版，新增 Android / iOS 原生持久化 `Platform.Preferences` 与 `Platform.SecureStorage`、WebView 创建前窗口与运行时可用性预检、可配置的滚轮平滑滚动时长与缓动、跨平台窗口防录屏能力 `ExcludeFromCapture` 以及 CSS / Tailwind 扫描与索引性能优化；同时修复 `AwAUI.UI` 未随包分发 `AwAUI.Generators` 导致手写 C# 组件子树冻结、Shadcn `Command` / `Combobox` 父级重渲染丢失活动项、Linux X11 开启 XInput2 时拖拽启动即返回 `None`，以及 macOS 上被消费按键仍投递字符等问题。
+
+### 新特性
+
+- **Android 与 iOS 原生持久化 `Platform.Preferences` 与 `Platform.SecureStorage`（#267、#265）**：为 `AndroidPlatform`（`SharedPreferences` + Android KeyStore AES-256-GCM 加密存储，密钥永久失效时自动重建密钥重试恢复）与 `IosPlatform`（`NSUserDefaults` + Keychain `SecRecord` 并发安全存取）注册原生实现，不再回退到进程内存实现或未支持占位实现，并统一键校验与严格 UTF-8 编码约束。
+- **WebView 创建前窗口与运行时可用性预检（#269）**：新增 `WebViewRegistry.CheckAvailability` 与 `WebViewController.CheckAvailability`（支持 `WindowImpl`、`Window`、`UIHost`、`UIRoot`）及三态结果 `WebViewAvailabilityResult`（`Available` / `Unavailable` 附结构化 `WebViewFailureReason` / `Indeterminate`）；沿用显式后端 → 窗口特性 → 默认后端解析顺序，在不创建实例、不发起导航、不触发运行时下载的前提下探测目标窗口与系统浏览器运行时，覆盖 Win32、macOS、Linux、Android、iOS、Browser、HarmonyOS 与 Headless。
+- **可配置的滚轮平滑滚动时长与缓动（#273）**：解封 `DesktopPhysics` 并在 `ScrollPhysics` 暴露 `GetWheelAnimation` / `GetPreciseWheelAnimation` 虚方法与 `ScrollAnimation.DefaultWheel`；在 `ScrollController` 与 `RenderPipeline` 新增 `WheelAnimation` / `PreciseWheelAnimation` 配置（容器级优先于窗口级），`SmoothScrolling == false` 与带相位触控板滚动行为保持不变。
+- **窗口防录屏 / 截屏能力 `ExcludeFromCapture`（#274）**：新增 `WindowCapabilities.ExcludeFromCapture`、`WindowOptions.ExcludeFromCapture`、`WindowImpl.ExcludeFromCapture` / `SetExcludeFromCapture(bool)` 与 `Window.ExcludeFromCapture`，支持显示前配置及运行期动态切换，覆盖 Win32（Win10 2004+ `WDA_EXCLUDEFROMCAPTURE`）、macOS（`NSWindow.sharingType`）与 Headless。
+
+### 性能优化
+
+- **CSS 祖先属性布隆过滤与 CSS / Tailwind 扫描索引优化**：为 `AncestorBloomFilter` 增加祖先属性哈希过滤与 `SelectorIndex` 候选剪枝，并优化 `CssParser`、`CssTokenizer`、`CandidateScanner`、`CandidateCompiler` 与 `TailwindCompiler` 的扫描与索引热路径。
+
+### 修复与改进
+
+- **`AwAUI.UI` 随包分发 `AwAUI.Generators` 并新增 `AW1016` 诊断（#275）**：`AwAUI.UI` 随包内置 `AwAUI.Generators` 分析器及 `buildTransitive/AwAUI.UI.targets`（支持去重、含空格/括号路径、IDE 设计时发现与 `AwAUIEnableGenerators` 开关），确保仅引用 `AwAUI.Desktop.App` / `AwAUI.UI` 时手写 C# `partial class : Component` 自动生成 `PropsEqual` / `AdoptProps` 胶水；新增开发期 AOT/裁剪安全的运行时防线 `MissingPropsGlueDetector`，当组件漏写 props 胶水时向诊断管道发出 `AW1016` 警告。
+- **修复 Shadcn `Command` / `Combobox` 父级重渲染后丢失活动项与回车失效（#271）**：稳定 `CommandItem` / `ComboboxItem` 与分隔线标识以跨父级重渲染保持活动项与 `↑/↓`、`Enter` 交互；引入上下文树版本（`CommandTreeRevision` / `ComboboxTreeRevision`）保证 `Query` 不变时动态增删条目或切换 `ShouldFilter` 仍能及时刷新空态与分隔线，关闭态不再额外订阅 `Query`。
+- **修复 Linux X11 开启 XInput2 时 `StartDragAsync` 抓取失败直接返回 `None`（#276）**：启用 XI2 时 `X11DragSource` / `X11DragSourceSession` 改用 `XIGrabDevice` / `XIUngrabDevice` 沿用按下时的主指针抓取（保留 `AWAUI_X11_XI2=0` 核心路径），并完善 `XIGrabInvalidTime` 重试、`Esc` 取消消费、窗口隐藏/销毁与 XI2 设备热插拔清理。
+- **修复 macOS 上被消费按键仍投递字符的问题**：`IWindowEvents` 新增带默认实现的 `OnKeyHandled(in RawKeyEvent)`，`MacWindow` 在按键已被框架消费（如调用 `PreventDefault` 或被模态/DevTools 截获）时不再继续把该键产生的字符作为文本提交（例如终端消费 `Option+A` 后不再注入 `å`）。
+
 ## [0.3.25] - 2026-12-27
 
 `0.3` 系列的第 25 个补丁版，新增 Linux 无桌面环境 `fbdev` 全屏后端与窗口显示后动态切换 `Window.Content` 能力，带来 Metal 统一内存采样纹理直写、X11 主循环 GLib 单次 `poll` 合并与 Win32 / Linux `PostWebMessage` 零分配直投三项性能优化；同时修复密码框跨平台无障碍脱敏、`DataGrid` NativeAOT 裁剪警告、GPU 折线抗锯齿接头变粗、Browser 键盘无障碍聚焦、Linux WebKitGTK 自定义协议流生命周期以及 Win32 裸 Alt 触发隐藏菜单循环等问题。

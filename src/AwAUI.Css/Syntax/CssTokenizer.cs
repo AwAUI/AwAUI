@@ -36,11 +36,12 @@ public sealed class CssTokenizer
     {
     }
 
-    internal CssTokenizer(CssSourceText source, List<CssDiagnostic>? diagnostics)
+    internal CssTokenizer(CssSourceText source, List<CssDiagnostic>? diagnostics, int startPos = 0)
     {
         _src = source;
         _s = source.Text;
         _diags = diagnostics;
+        _pos = startPos > _s.Length ? _s.Length : (startPos < 0 ? 0 : startPos);
     }
 
     /// <summary>把整个文本切分为记号列表，最后一个记号总是 <see cref="CssTokenType.EndOfFile"/>。</summary>
@@ -49,7 +50,7 @@ public sealed class CssTokenizer
 
     internal List<CssToken> ReadAll()
     {
-        var list = new List<CssToken>(Math.Max(16, _s.Length / 4));
+        var list = new List<CssToken>(Math.Max(16, (_s.Length - _pos) / 4));
         while (true)
         {
             var t = Next();

@@ -474,6 +474,7 @@ public class WindowBackdropAndChromeUiTests
             BorderColor = Color.Parse("#3b82f6"),
             TitleBarColor = Color.Parse("#181825"),
             TitleBarTextColor = Color.Parse("#cdd6f4"),
+            ExcludeFromCapture = true,
         };
 
         var cloned = DesktopApplicationLifetime.CloneWindowOptions(src);
@@ -485,6 +486,7 @@ public class WindowBackdropAndChromeUiTests
         Assert.Equal(src.TitleBarTextColor, cloned.TitleBarTextColor);
         Assert.Equal(src.Backdrop, cloned.Backdrop);
         Assert.Equal(src.Decorations, cloned.Decorations);
+        Assert.True(cloned.ExcludeFromCapture);
     }
 
     [Fact]
@@ -634,5 +636,66 @@ public class WindowBackdropAndChromeUiTests
 
         host.Root.RootElement.SetAttributeOverride("data-aw-theme", null);
         Assert.Equal("light", host.CurrentDebugTheme);
+    }
+
+    [Fact]
+    public void Window_exclude_from_capture_syncs_before_and_after_show_and_respects_capability()
+    {
+        var platform = new HeadlessPlatform();
+        using var backend = new SoftwareRenderBackend();
+        var text = new TestTextEngine();
+        var lifetime = new DesktopApplicationLifetime(platform, backend, text)
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown,
+        };
+        UIHost? capturedHost = null;
+        lifetime.HostConfigured += h => capturedHost = h;
+        var app = new Application { Lifetime = lifetime };
+        Application.SetCurrent(app);
+        try
+        {
+            var window = new Window { Content = new Div() };
+            Assert.False(window.ExcludeFromCapture);
+            Assert.False(window.Options.ExcludeFromCapture);
+
+            window.ExcludeFromCapture = true;
+            Assert.True(window.ExcludeFromCapture);
+            Assert.True(window.Options.ExcludeFromCapture);
+
+            lifetime.MainWindow = window;
+            window.Show();
+
+            Assert.NotNull(capturedHost);
+            var headless = (HeadlessWindow)capturedHost!.Window;
+            Assert.True(window.Capabilities.HasFlag(WindowCapabilities.ExcludeFromCapture));
+            Assert.True(headless.ExcludeFromCapture);
+            Assert.True(window.ExcludeFromCapture);
+
+            // 显示后动态切换
+            window.ExcludeFromCapture = false;
+            Assert.False(headless.ExcludeFromCapture);
+            Assert.False(window.ExcludeFromCapture);
+
+            window.ExcludeFromCapture = true;
+            Assert.True(headless.ExcludeFromCapture);
+            Assert.True(window.ExcludeFromCapture);
+
+            // 模拟不支持能力的平台：写入不会改变平台窗口状态，Options 与 getter 均保持真实平台状态
+            headless.SimulatedCapabilities &= ~WindowCapabilities.ExcludeFromCapture;
+            window.ExcludeFromCapture = false;
+            Assert.True(headless.ExcludeFromCapture);
+            Assert.True(window.ExcludeFromCapture);
+            Assert.True(window.Options.ExcludeFromCapture);
+
+            window.Close();
+            // 关闭后读取保持关闭前真实状态，且写入被忽略
+            Assert.True(window.ExcludeFromCapture);
+            window.ExcludeFromCapture = false;
+            Assert.True(window.ExcludeFromCapture);
+        }
+        finally
+        {
+            Application.ClearCurrent(app);
+        }
     }
 }

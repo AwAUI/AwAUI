@@ -148,6 +148,19 @@ public sealed partial class Combobox : Component
             return null;
         }, open);
 
+        // Keep the active option across parent re-renders when it is still navigable; otherwise fall back to the first.
+        string? firstNavigableId = open ? _scope.FirstNavigableId() : null;
+        string? currentActive = _scope.Active.Peek();
+        bool activeValid = open && currentActive is not null && _scope.HasNavigable(currentActive);
+        UseEffect(() =>
+        {
+            if (!open) return null;
+            var current = _scope.Active.Peek();
+            if (current is null || !_scope.HasNavigable(current))
+                _scope.SelectFirst();
+            return null;
+        }, open, firstNavigableId, currentActive, activeValid);
+
         // Keep the active option scrolled into view during keyboard navigation.
         string? activeId = open ? _scope.ActiveId : null;
         UseEffect(() =>
@@ -297,7 +310,7 @@ public sealed partial class Combobox : Component
         {
             Open = open,
             OnOpenChange = next => { if (!next || !Disabled) _open.Set(next); },
-            Children = [Context.Provide(_scope, new Fragment { Children = [triggerNode, popup] })],
+            Children = [Context.Provide(_scope, Context.Provide(new ComboboxTreeRevision(_scope.TreeVersion), new Fragment { Children = [triggerNode, popup] }))],
         };
     }
 
@@ -370,6 +383,7 @@ internal sealed class ComboboxScope
     internal readonly Ref<Element> InputRef = new();
     internal readonly ScrollController ScrollController = new();
     internal readonly string InputId = TabsParts.NextId("combobox-input");
+    internal readonly string ItemIdPrefix = TabsParts.NextId("combobox-item");
 
     internal Ref<Element>? ActiveInputRef;
     internal Func<string, string, bool>? Filter;
@@ -379,11 +393,27 @@ internal sealed class ComboboxScope
 
     List<ComboboxRecord> _records = new();
     Dictionary<string, ComboboxRecord> _byId = new(StringComparer.Ordinal);
+    readonly Dictionary<object, string?> _itemIds = new();
     readonly Dictionary<string, Ref<Element>> _itemRefs = new(StringComparer.Ordinal);
 
     internal string? ActiveId => Active.Value;
 
     internal void RegisterItemRef(string id, Ref<Element> itemRef) => _itemRefs[id] = itemRef;
+
+    internal void UnregisterItemRef(string id, Ref<Element> itemRef)
+    {
+        if (_itemRefs.TryGetValue(id, out var current) && ReferenceEquals(current, itemRef))
+            _itemRefs.Remove(id);
+    }
+
+    internal string ResolveItemId(ComboboxItem item)
+    {
+        if (!string.IsNullOrEmpty(item.Id)) return item.Id!;
+        if (item.Key is not null && _itemIds.TryGetValue(item.Key, out var mapped) && mapped is not null)
+            return mapped;
+        if (item.ResolvedId is { Length: > 0 } resolved) return resolved;
+        return item.FallbackId;
+    }
 
     internal bool TryGetItemElement(string id, out Element element)
     {
@@ -412,17 +442,34 @@ internal sealed class ComboboxScope
             && string.Equals(currentValue, selectionValue, StringComparison.Ordinal);
     }
 
+    int _treeVersion;
+    internal int TreeVersion => _treeVersion;
+
     /// <summary>Re-collects the composition into ordered item and separator records. Does not touch selection.</summary>
     internal void SetChildren(NodeList? children)
     {
         var records = new List<ComboboxRecord>();
-        Collect(children, records);
+        var state = new CollectState(ItemIdPrefix);
+        PrecollectExplicitIdentities(children, state);
+        Collect(children, records, state);
         _records = records;
+        _itemIds.Clear();
         var byId = new Dictionary<string, ComboboxRecord>(StringComparer.Ordinal);
         foreach (var record in records)
-            if (!record.IsSeparator && record.Id.Length > 0 && !byId.ContainsKey(record.Id))
+        {
+            if (record.IsSeparator) continue;
+            if (record.Id.Length > 0 && !byId.ContainsKey(record.Id))
                 byId[record.Id] = record;
+            if (record.ItemKey is not null)
+            {
+                if (_itemIds.ContainsKey(record.ItemKey))
+                    _itemIds[record.ItemKey] = null;
+                else
+                    _itemIds[record.ItemKey] = record.Id;
+            }
+        }
         _byId = byId;
+        _treeVersion++;
     }
 
     internal ComboboxRecord? GetRecord(string id) => _byId.TryGetValue(id, out var record) ? record : null;
@@ -473,6 +520,14 @@ internal sealed class ComboboxScope
                     return record;
             return null;
         }
+    }
+
+    internal bool HasNavigable(string id)
+    {
+        foreach (var record in Navigable)
+            if (string.Equals(record.Id, id, StringComparison.Ordinal))
+                return true;
+        return false;
     }
 
     internal string? FirstNavigableId()
@@ -649,26 +704,38 @@ internal sealed class ComboboxScope
     /// A separator renders only when visible items exist on both sides of it. Adjacent separators that collapse
     /// onto the same pair of neighbours render once, so hiding a group never leaves a stray rule.
     /// </summary>
-    internal bool SeparatorVisible(object source)
+    internal bool SeparatorVisible(ComboboxSeparator separator)
     {
-        ComboboxRecord? separator = null;
+        object source = separator.Source ?? separator;
+        ComboboxRecord? found = null;
         foreach (var record in _records)
         {
             if (!record.IsSeparator || !ReferenceEquals(record.Source, source)) continue;
-            separator = record;
+            found = record;
             break;
         }
-        if (separator is null) return false;
+        if (found is null && separator.Key is not null)
+        {
+            foreach (var record in _records)
+            {
+                if (record.IsSeparator && Equals(record.SeparatorKey, separator.Key))
+                {
+                    found = record;
+                    break;
+                }
+            }
+        }
+        if (found is null) return false;
 
         string query = Query.Value;
         ComboboxRecord? previous = null;
         foreach (var record in _records)
-            if (!record.IsSeparator && record.Order < separator.Order && Matches(record, query))
+            if (!record.IsSeparator && record.Order < found.Order && Matches(record, query))
                 previous = record;
 
         ComboboxRecord? next = null;
         foreach (var record in _records)
-            if (!record.IsSeparator && record.Order > separator.Order && Matches(record, query))
+            if (!record.IsSeparator && record.Order > found.Order && Matches(record, query))
             {
                 next = record;
                 break;
@@ -678,7 +745,7 @@ internal sealed class ComboboxScope
 
         // Collapse duplicate separators that end up between the same two visible neighbours.
         foreach (var record in _records)
-            if (record.IsSeparator && record.Order > previous.Order && record.Order < next.Order && record.Order < separator.Order)
+            if (record.IsSeparator && record.Order > previous.Order && record.Order < next.Order && record.Order < found.Order)
                 return false;
 
         return true;
@@ -688,7 +755,7 @@ internal sealed class ComboboxScope
     internal (bool HasItems, bool AnyVisible) Inspect(NodeList? children, string query)
     {
         var records = new List<ComboboxRecord>();
-        Collect(children, records);
+        Collect(children, records, state: null);
         bool hasItems = false;
         foreach (var record in records)
         {
@@ -709,57 +776,170 @@ internal sealed class ComboboxScope
         return -1;
     }
 
-    void Collect(NodeList? children, List<ComboboxRecord> list)
+    void Collect(NodeList? children, List<ComboboxRecord> list, CollectState? state)
     {
         if (children is null) return;
-        foreach (var node in children) CollectNode(node, list);
+        foreach (var node in children) CollectNode(node, list, state);
     }
 
-    void CollectNode(Node? node, List<ComboboxRecord> list)
+    void CollectNode(Node? node, List<ComboboxRecord> list, CollectState? state)
     {
         switch (node)
         {
             case null:
                 return;
             case ComboboxGroup comboboxGroup:
-                Collect(comboboxGroup.Children, list);
+                Collect(comboboxGroup.Children, list, state);
                 return;
             case CommandGroup commandGroup:
-                Collect(commandGroup.Children, list);
+                Collect(commandGroup.Children, list, state);
                 return;
             case ComboboxItem item:
-                AddItem(list, item.ElementId, ComboboxTree.Text(item.Children), item.Value, item.Keywords,
-                    item.Disabled, item.OnSelect);
+            {
+                string label = ComboboxTree.Text(item.Children);
+                string id;
+                if (state is not null)
+                {
+                    id = AssignIdentity(item, item.Id, item.Value, label, state);
+                    item.ResolvedId = id;
+                }
+                else
+                {
+                    id = item.ElementId;
+                }
+                AddItem(list, id, item.Key, label, item.Value, item.Keywords, item.Disabled, item.OnSelect);
                 return;
+            }
             case CommandItem commandItem:
-                AddItem(list, commandItem.ElementId, CommandTree.Text(commandItem), commandItem.Value,
-                    commandItem.Keywords, commandItem.Disabled, commandItem.OnSelect);
+            {
+                string label = CommandTree.Text(commandItem);
+                string id;
+                if (state is not null)
+                {
+                    id = AssignIdentity(commandItem, commandItem.Id, commandItem.Value, label, state);
+                    commandItem.ResolvedId = id;
+                }
+                else
+                {
+                    id = commandItem.ElementId;
+                }
+                AddItem(list, id, commandItem.Key, label, commandItem.Value, commandItem.Keywords,
+                    commandItem.Disabled, commandItem.OnSelect);
                 return;
+            }
             case ComboboxSeparator separator:
-                list.Add(new ComboboxRecord { IsSeparator = true, Source = separator, Order = list.Count });
+            {
+                object? sepKey = state is not null ? AssignSeparatorKey(separator, state) : separator.Key;
+                list.Add(new ComboboxRecord { IsSeparator = true, Source = separator, SeparatorKey = sepKey, Order = list.Count });
                 return;
+            }
             case CommandSeparator commandSeparator:
-                list.Add(new ComboboxRecord { IsSeparator = true, Source = commandSeparator, Order = list.Count });
+            {
+                object? sepKey = state is not null ? AssignSeparatorKey(commandSeparator, state) : commandSeparator.Key;
+                list.Add(new ComboboxRecord { IsSeparator = true, Source = commandSeparator, SeparatorKey = sepKey, Order = list.Count });
                 return;
+            }
             case CommandList commandList:
-                Collect(commandList.Children, list);
+                Collect(commandList.Children, list, state);
                 return;
             case Fragment fragment:
-                Collect(fragment.Children, list);
+                Collect(fragment.Children, list, state);
                 return;
             case ElementNode element:
-                Collect(element.Children, list);
+                Collect(element.Children, list, state);
                 return;
         }
     }
 
-    static void AddItem(List<ComboboxRecord> list, string id, string label, string? value, string? keywords,
+    static void PrecollectExplicitIdentities(NodeList? children, CollectState state)
+    {
+        if (children is null) return;
+        foreach (var node in children)
+        {
+            switch (node)
+            {
+                case null:
+                    break;
+                case ComboboxGroup comboboxGroup:
+                    PrecollectExplicitIdentities(comboboxGroup.Children, state);
+                    break;
+                case CommandGroup commandGroup:
+                    PrecollectExplicitIdentities(commandGroup.Children, state);
+                    break;
+                case ComboboxItem item:
+                    if (item.Key is not null) state.UsedKeys.Add(item.Key);
+                    if (!string.IsNullOrEmpty(item.Id)) state.UsedIds.Add(item.Id!);
+                    break;
+                case CommandItem commandItem:
+                    if (commandItem.Key is not null) state.UsedKeys.Add(commandItem.Key);
+                    if (!string.IsNullOrEmpty(commandItem.Id)) state.UsedIds.Add(commandItem.Id!);
+                    break;
+                case ComboboxSeparator separator:
+                    if (separator.Key is not null) state.UsedSeparatorKeys.Add(separator.Key);
+                    break;
+                case CommandSeparator commandSeparator:
+                    if (commandSeparator.Key is not null) state.UsedSeparatorKeys.Add(commandSeparator.Key);
+                    break;
+                case CommandList commandList:
+                    PrecollectExplicitIdentities(commandList.Children, state);
+                    break;
+                case Fragment fragment:
+                    PrecollectExplicitIdentities(fragment.Children, state);
+                    break;
+                case ElementNode element:
+                    PrecollectExplicitIdentities(element.Children, state);
+                    break;
+            }
+        }
+    }
+
+    static string AssignIdentity(Node node, string? explicitId, string? value, string label, CollectState state)
+    {
+        int index = state.ItemIndex++;
+        if (node.Key is null)
+        {
+            string baseKey = !string.IsNullOrEmpty(explicitId) ? explicitId!
+                : (!string.IsNullOrEmpty(value) ? value! : label);
+            string candidate = baseKey.Length > 0 ? "cb:" + baseKey : "cb:#" + index;
+            int suffix = 1;
+            while (!state.UsedKeys.Add(candidate))
+                candidate = "cb:" + baseKey + "#" + suffix++;
+            node.Key = candidate;
+        }
+
+        if (!string.IsNullOrEmpty(explicitId))
+            return explicitId!;
+
+        string keyStr = Convert.ToString(node.Key, CultureInfo.InvariantCulture) ?? ("#" + index);
+        string candidateId = TabsParts.ValueId(state.IdPrefix, keyStr);
+        int idSuffix = 1;
+        while (!state.UsedIds.Add(candidateId))
+            candidateId = TabsParts.ValueId(state.IdPrefix, keyStr + "#" + idSuffix++);
+        return candidateId;
+    }
+
+    static object AssignSeparatorKey(Node node, CollectState state)
+    {
+        int index = state.SeparatorIndex;
+        if (node.Key is null)
+        {
+            string candidate = "cb-sep:#" + index;
+            while (!state.UsedSeparatorKeys.Add(candidate))
+                candidate = "cb-sep:#" + (++index);
+            node.Key = candidate;
+        }
+        state.SeparatorIndex = index + 1;
+        return node.Key;
+    }
+
+    static void AddItem(List<ComboboxRecord> list, string id, object? itemKey, string label, string? value, string? keywords,
         bool disabled, Action<PointerEvent>? onSelect)
     {
         string search = string.IsNullOrWhiteSpace(keywords) ? label : label + " " + keywords;
         list.Add(new ComboboxRecord
         {
             Id = id,
+            ItemKey = itemKey,
             Label = label,
             Search = search,
             SelectionValue = string.IsNullOrEmpty(value) ? label : value!,
@@ -767,6 +947,16 @@ internal sealed class ComboboxScope
             OnSelect = onSelect,
             Order = list.Count,
         });
+    }
+
+    sealed class CollectState(string idPrefix)
+    {
+        internal readonly string IdPrefix = idPrefix;
+        internal readonly HashSet<object> UsedKeys = new();
+        internal readonly HashSet<string> UsedIds = new(StringComparer.Ordinal);
+        internal readonly HashSet<object> UsedSeparatorKeys = new();
+        internal int ItemIndex;
+        internal int SeparatorIndex;
     }
 
     sealed class ValuesComparer : IEqualityComparer<IReadOnlyList<string>>
@@ -800,6 +990,8 @@ internal sealed class ComboboxRecord
 {
     internal bool IsSeparator;
     internal string Id = "";
+    internal object? ItemKey;
+    internal object? SeparatorKey;
     internal string Label = "";
     internal string Search = "";
     internal string SelectionValue = "";
@@ -898,6 +1090,7 @@ public sealed partial class ComboboxGroup : Component
     protected override Node Build()
     {
         var scope = Use<ComboboxScope>();
+        _ = Use<ComboboxTreeRevision>();
         string query = scope.Query.Value;
         var (hasItems, anyVisible) = scope.Inspect(Children, query);
         if (hasItems && !anyVisible) return new Fragment();
@@ -928,7 +1121,9 @@ public sealed partial class ComboboxItem : Component
         "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 " +
         "[&_svg:not([class*='text-'])]:text-muted-foreground";
 
-    readonly string _generatedId = TabsParts.NextId("combobox-item");
+    string? _fallbackId;
+    ComboboxScope? _registeredScope;
+    string? _registeredId;
     readonly Ref<Element> _elementRef = new();
 
     /// <summary>Value committed to the combobox. Defaults to the item's visible text.</summary>
@@ -944,19 +1139,32 @@ public sealed partial class ComboboxItem : Component
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
-    internal string ElementId => Id ?? _generatedId;
+    internal string? ResolvedId { get; set; }
+
+    internal string FallbackId => _fallbackId ??= TabsParts.NextId("combobox-item");
+
+    internal string ElementId => !string.IsNullOrEmpty(Id) ? Id! : (ResolvedId ?? FallbackId);
 
     protected override Node Build()
     {
         var scope = Use<ComboboxScope>();
-        var record = scope.GetRecord(ElementId);
+        _ = Use<ComboboxTreeRevision>();
+        string elementId = scope.ResolveItemId(this);
+        var record = scope.GetRecord(elementId);
         if (record is null) return new Fragment();
         string query = scope.Query.Value;
         if (!scope.Matches(record, query)) return new Fragment();
 
-        scope.RegisterItemRef(ElementId, _elementRef);
+        if (!ReferenceEquals(_registeredScope, scope) || !string.Equals(_registeredId, elementId, StringComparison.Ordinal))
+        {
+            if (_registeredScope is not null && _registeredId is not null)
+                _registeredScope.UnregisterItemRef(_registeredId, _elementRef);
+            _registeredScope = scope;
+            _registeredId = elementId;
+            scope.RegisterItemRef(elementId, _elementRef);
+        }
 
-        bool active = string.Equals(scope.ActiveId, ElementId, StringComparison.Ordinal);
+        bool active = string.Equals(scope.ActiveId, elementId, StringComparison.Ordinal);
         bool isCommitted = scope.IsSelected(record.SelectionValue);
 
         var children = new NodeList(Children);
@@ -965,7 +1173,7 @@ public sealed partial class ComboboxItem : Component
 
         var item = TabsParts.Style(new Div
         {
-            Id = ElementId,
+            Id = elementId,
             Ref = _elementRef,
             Role = Role.Option,
             Children = children,
@@ -986,14 +1194,23 @@ public sealed partial class ComboboxItem : Component
         item.OnPointerMove = EventComposition.Chain(item.OnPointerMove, e =>
         {
             if (!e.DefaultPrevented && !Disabled && e.PointerType == PointerType.Mouse)
-                scope.SetActive(ElementId);
+                scope.SetActive(elementId);
         });
         item.OnClick = EventComposition.Chain(item.OnClick, e =>
         {
             if (e.DefaultPrevented) return;
-            scope.Activate(record, e);
+            if (scope.GetRecord(elementId) is { } current)
+                scope.Activate(current, e);
         });
         return item;
+    }
+
+    protected override void OnUnmount()
+    {
+        if (_registeredScope is not null && _registeredId is not null)
+            _registeredScope.UnregisterItemRef(_registeredId, _elementRef);
+        _registeredScope = null;
+        _registeredId = null;
     }
 }
 
@@ -1009,7 +1226,8 @@ public sealed partial class ComboboxSeparator : Component
     protected override Node Build()
     {
         var scope = Use<ComboboxScope>();
-        if (!scope.SeparatorVisible(Source ?? this)) return new Fragment();
+        _ = Use<ComboboxTreeRevision>();
+        if (!scope.SeparatorVisible(this)) return new Fragment();
         return TabsParts.Style(new Div { Role = Role.Separator },
             "combobox-separator", "-mx-1 h-px bg-border", Class, Rest);
     }
@@ -1029,6 +1247,7 @@ public sealed partial class ComboboxEmpty : Component
     protected override Node Build()
     {
         var scope = Use<ComboboxScope>();
+        _ = Use<ComboboxTreeRevision>();
         if (scope.VisibleCount != 0) return new Fragment();
 
         var children = new NodeList();
@@ -1039,6 +1258,8 @@ public sealed partial class ComboboxEmpty : Component
             "combobox-empty", EmptyClass, Class, Rest);
     }
 }
+
+internal sealed record ComboboxTreeRevision(int Version);
 
 /// <summary>Composition helpers shared by the combobox parts.</summary>
 internal static class ComboboxTree
@@ -1061,7 +1282,8 @@ internal static class ComboboxTree
     {
         CommandItem item => new ComboboxItem
         {
-            Id = item.ElementId,
+            Key = item.Key,
+            Id = item.Id,
             Value = item.Value,
             Keywords = item.Keywords,
             Disabled = item.Disabled,
@@ -1069,9 +1291,11 @@ internal static class ComboboxTree
             OnSelect = item.OnSelect,
             Children = item.Children,
             Rest = item.Rest,
+            ResolvedId = item.ResolvedId,
         },
         CommandGroup group => new ComboboxGroup
         {
+            Key = group.Key,
             Label = group.Heading,
             Class = group.Class,
             Children = NormalizeList(group.Children),
@@ -1079,18 +1303,20 @@ internal static class ComboboxTree
         },
         CommandSeparator separator => new ComboboxSeparator
         {
+            Key = separator.Key,
             Source = separator,
             Class = separator.Class,
             Rest = separator.Rest,
         },
         CommandEmpty empty => new ComboboxEmpty
         {
+            Key = empty.Key,
             Children = empty.Children,
             Class = empty.Class,
             Rest = empty.Rest,
         },
-        CommandList list => new Fragment { Children = NormalizeList(list.Children) },
-        Fragment fragment => new Fragment { Children = NormalizeList(fragment.Children) },
+        CommandList list => new Fragment { Key = list.Key, Children = NormalizeList(list.Children) },
+        Fragment fragment => new Fragment { Key = fragment.Key, Children = NormalizeList(fragment.Children) },
         _ => node,
     };
 

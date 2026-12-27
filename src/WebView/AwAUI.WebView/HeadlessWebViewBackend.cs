@@ -50,8 +50,33 @@ public sealed class HeadlessWebViewBackend : WebViewBackend
     /// <summary>自定义脚本求值器（默认返回 JSON 字符串 <c>"ok"</c>）。</summary>
     public Func<string, WebScriptResult>? ScriptEvaluator { get; set; }
 
+    /// <summary>可选覆盖 <see cref="CheckAvailability"/> 的探测结果（供测试模拟 Available / Unavailable / Indeterminate）。</summary>
+    public Func<WindowImpl, WebViewAvailabilityResult>? AvailabilityChecker { get; set; }
+
     /// <summary>挂起中等待完成的初始化请求数。</summary>
     public int PendingInitializationCount => _pendingCreations.Count;
+
+    public override WebViewAvailabilityResult CheckAvailability(WindowImpl hostWindow)
+    {
+        if (hostWindow is null) throw new ArgumentNullException(nameof(hostWindow));
+        if (hostWindow.GetFeature<NativeViewHostManager>() is null)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"Window '{hostWindow.GetType().Name}' does not provide a NativeViewHostManager feature.",
+                this);
+        }
+
+        if (AvailabilityChecker is { } checker)
+        {
+            var custom = checker(hostWindow);
+            return custom is null
+                ? WebViewAvailabilityResult.Indeterminate(backend: this)
+                : custom.WithBackend(this);
+        }
+
+        return WebViewAvailabilityResult.Available(this);
+    }
 
     public override void InitializeProcess(IReadOnlyList<CustomSchemeRegistration> globalSchemes)
     {

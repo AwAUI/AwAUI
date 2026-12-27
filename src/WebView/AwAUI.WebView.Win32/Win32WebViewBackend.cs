@@ -10,6 +10,7 @@ using AwAUI.Imaging;
 using AwAUI.Platform;
 using AwAUI.WebView;
 using AwAUI.WebView.Win32.Interop;
+using AwAUI.Win32;
 
 namespace AwAUI.WebView.Win32;
 
@@ -40,6 +41,83 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
         | WebViewCapabilities.CustomSchemeRequestHeaders
         | WebViewCapabilities.CustomSchemeRequestBody
         | WebViewCapabilities.CustomSchemeStreamingResponse;
+
+    public override WebViewAvailabilityResult CheckAvailability(WindowImpl hostWindow)
+    {
+        if (hostWindow is null) throw new ArgumentNullException(nameof(hostWindow));
+        return EvaluateAvailability(
+            isWindows: RuntimeInformation.IsOSPlatform(OSPlatform.Windows),
+            hasNativeHost: hostWindow.GetFeature<NativeViewHostManager>() is not null,
+            isWin32Window: hostWindow is Win32Window,
+            hasWindowHandle: hostWindow.TryGetPlatformHandle() is not null,
+            windowTypeName: hostWindow.GetType().Name,
+            apartmentState: Thread.CurrentThread.GetApartmentState(),
+            isRuntimeLoaded: Volatile.Read(ref s_createEnvInternal) != IntPtr.Zero,
+            locateRuntime: static () => WebView2RuntimeLocator.TryLocate(out _, out _),
+            backend: this);
+    }
+
+    internal static WebViewAvailabilityResult EvaluateAvailability(
+        bool isWindows,
+        bool hasNativeHost,
+        bool isWin32Window,
+        bool hasWindowHandle,
+        string windowTypeName,
+        ApartmentState apartmentState,
+        bool isRuntimeLoaded,
+        Func<bool> locateRuntime,
+        WebViewBackend backend)
+    {
+        if (!isWindows)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.LibraryLoadFailed,
+                "Win32WebViewBackend can only run on Windows.",
+                backend);
+        }
+
+        if (!hasNativeHost)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"Window '{windowTypeName}' does not provide a NativeViewHostManager feature.",
+                backend);
+        }
+
+        if (!isWin32Window)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"Win32WebViewBackend requires a Win32Window host, got '{windowTypeName}'.",
+                backend);
+        }
+
+        if (!hasWindowHandle)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                "The target Win32Window is closed or has no native HWND handle.",
+                backend);
+        }
+
+        if (apartmentState != ApartmentState.STA)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.ThreadingModelUnsupported,
+                $"WebView2 must be initialized on a single-threaded apartment (STA) UI thread. Current thread apartment state: {apartmentState}.",
+                backend);
+        }
+
+        if (!isRuntimeLoaded && !locateRuntime())
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.RuntimeNotFound,
+                "Microsoft Edge WebView2 Runtime was not found on this machine.",
+                backend);
+        }
+
+        return WebViewAvailabilityResult.Available(backend);
+    }
 
     public override async Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
@@ -81,10 +159,12 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
 
     static IntPtr EnsureEmbeddedRuntimeLoaded()
     {
-        if (s_createEnvInternal != IntPtr.Zero) return s_createEnvInternal;
+        IntPtr cached = Volatile.Read(ref s_createEnvInternal);
+        if (cached != IntPtr.Zero) return cached;
         lock (s_loadGate)
         {
-            if (s_createEnvInternal != IntPtr.Zero) return s_createEnvInternal;
+            cached = Volatile.Read(ref s_createEnvInternal);
+            if (cached != IntPtr.Zero) return cached;
             if (!WebView2RuntimeLocator.TryLocate(out string dllPath, out _))
                 throw new WebViewInitializationException(WebViewFailureReason.RuntimeNotFound,
                     "Microsoft Edge WebView2 Runtime was not found on this machine.");
@@ -105,7 +185,7 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
                     "EmbeddedBrowserWebView.dll does not export CreateWebViewEnvironmentWithOptionsInternal.");
 
             s_embeddedModule = module;
-            s_createEnvInternal = proc;
+            Volatile.Write(ref s_createEnvInternal, proc);
             return proc;
         }
     }

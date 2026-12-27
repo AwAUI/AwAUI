@@ -72,11 +72,21 @@ public sealed class ScrollController
     internal bool _preciseWheelOverscroll;
     internal bool _preciseBounceActive;
     internal double _preciseBounceAt = double.NaN;
-    // 高频精确输入的线性插值段按值覆盖，不在每个输入样本上创建 Simulation 对象。
-    internal readonly record struct WheelSegment(double From, double Target, double Duration)
+    // 高频精确输入的插值段按值覆盖，不在每个输入样本上创建 Simulation 对象。
+    internal readonly record struct WheelSegment(double From, double Target, double Duration, ScrollEasing Easing = ScrollEasing.Linear)
     {
-        public double Position(double elapsed) => elapsed >= Duration
-            ? Target : From + (Target - From) * Math.Max(0, elapsed / Duration);
+        public double Position(double elapsed)
+        {
+            if (Duration <= 0 || elapsed >= Duration) return Target;
+            double s = Math.Max(0, elapsed / Duration);
+            double eased = Easing switch
+            {
+                ScrollEasing.Linear => s,
+                ScrollEasing.EaseInOut => s < 0.5 ? 4 * s * s * s : 1 - Math.Pow(-2 * s + 2, 3) / 2,
+                _ => 1 - Math.Pow(1 - s, 3),
+            };
+            return From + (Target - From) * eased;
+        }
     }
 
     internal WheelSegment _wheelSegmentX, _wheelSegmentY;
@@ -184,10 +194,27 @@ public sealed class ScrollController
     public Element? Element => _element;
 
     /// <summary>
-    /// 单独指定此容器的触屏与触控板效果，例如 <see cref="ScrollPhysics.Elastic"/>。
-    /// null 表示跟随输入设备及窗口设置。修改后从下一次手势生效。
+    /// 单独指定此容器的滚动物理（触屏、触控板越界效果及默认滚轮动画），例如 <see cref="ScrollPhysics.Elastic"/>。
+    /// null 表示跟随输入设备及窗口设置。未显式设置 <see cref="WheelAnimation"/> / <see cref="PreciseWheelAnimation"/>
+    /// 且管线也未覆写时，滚轮平滑动画同样由它提供（<see cref="ScrollPhysics.GetWheelAnimation"/> /
+    /// <see cref="ScrollPhysics.GetPreciseWheelAnimation"/>）。修改后从下一次手势生效。
     /// </summary>
     public ScrollPhysics? Physics { get; set; }
+
+    /// <summary>
+    /// 普通鼠标滚轮（按格滚动）的平滑动画参数；为 null 时依次回退到 <see cref="RenderPipeline.WheelAnimation"/> 与当前
+    /// <see cref="ScrollPhysics.GetWheelAnimation"/>（默认 140 ms、三次缓出）。
+    /// 当 <see cref="RenderPipeline.SmoothScrolling"/> 为 false 时不生效；不影响带相位的触控板滚动。
+    /// </summary>
+    public ScrollAnimation? WheelAnimation { get; set; }
+
+    /// <summary>
+    /// 无相位精确滚轮（高分辨率滚轮、远程桌面等）的平滑动画参数；为 null 时依次回退到
+    /// <see cref="RenderPipeline.PreciseWheelAnimation"/> 与当前 <see cref="ScrollPhysics.GetPreciseWheelAnimation"/>
+    /// （默认按事件间隔在 8–50 ms 间线性插值，首事件 16 ms）。
+    /// 当 <see cref="RenderPipeline.SmoothScrolling"/> 为 false 时不生效；不影响带相位的触控板滚动。
+    /// </summary>
+    public ScrollAnimation? PreciseWheelAnimation { get; set; }
 
     /// <summary>
     /// 滚动锚定（默认开启）：内容在视口内锚点上方插入 / 删除、而偏移没有被用户输入或

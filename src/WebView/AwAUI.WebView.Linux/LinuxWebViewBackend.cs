@@ -59,6 +59,222 @@ public sealed class LinuxWebViewBackend : WebViewBackend
         | (WebKitGtkNative.SupportsUriSchemeRequestBody ? WebViewCapabilities.CustomSchemeRequestBody : WebViewCapabilities.None)
         | (WebKitGtkNative.SupportsUriSchemeStreamingResponse ? WebViewCapabilities.CustomSchemeStreamingResponse : WebViewCapabilities.None);
 
+    internal enum LinuxHostKind
+    {
+        Unsupported,
+        Wayland,
+        Gtk,
+        X11,
+    }
+
+    public override WebViewAvailabilityResult CheckAvailability(WindowImpl hostWindow)
+    {
+        if (hostWindow is null) throw new ArgumentNullException(nameof(hostWindow));
+
+        LinuxHostKind hostKind;
+        GtkApiVersion gtkVersion = default;
+        bool isWindowClosed = false;
+        bool hasWindowHandle = hostWindow.TryGetPlatformHandle() is not null;
+        bool waylandHasSubcompositor = true;
+        bool waylandOnOwningThread = true;
+
+        switch (hostWindow)
+        {
+            case WaylandWindow waylandWindow:
+                hostKind = LinuxHostKind.Wayland;
+                isWindowClosed = waylandWindow.IsClosed;
+                waylandHasSubcompositor = waylandWindow.HostPlatform.Subcompositor != IntPtr.Zero;
+                waylandOnOwningThread = waylandWindow.HostPlatform.Dispatcher.CheckAccess() && !WpeDisplay.IsBoundToOtherThread();
+                break;
+            case GtkWindow gtkWindow:
+                hostKind = LinuxHostKind.Gtk;
+                gtkVersion = gtkWindow.ApiVersion;
+                break;
+            case X11Window:
+                hostKind = LinuxHostKind.X11;
+                gtkVersion = GtkApiVersion.Gtk3;
+                break;
+            default:
+                hostKind = LinuxHostKind.Unsupported;
+                break;
+        }
+
+        return EvaluateAvailability(
+            isLinux: RuntimeInformation.IsOSPlatform(OSPlatform.Linux),
+            hasNativeHost: hostWindow.GetFeature<NativeViewHostManager>() is not null,
+            hostKind: hostKind,
+            gtkVersion: gtkVersion,
+            isWindowClosed: isWindowClosed,
+            hasWindowHandle: hasWindowHandle,
+            windowTypeName: hostWindow.GetType().Name,
+            waylandHasSubcompositor: waylandHasSubcompositor,
+            waylandOnOwningThread: waylandOnOwningThread,
+            hasWpePreparer: PrepareWpeRuntimeAsync is not null,
+            hasConflictingPort: static v => WebKitGtkNative.HasConflictingPort(v),
+            ensureWpeLoaded: static () => WebKitGtkNative.EnsureWpeLoaded(),
+            ensureGtkLoaded: static v => WebKitGtkNative.EnsureLoaded(v),
+            hasX11Gtk3Symbols: static () => WebKitGtkNative.HasX11Gtk3Symbols,
+            getWpeLoadError: static () => WebKitGtkNative.WpeLoadError,
+            backend: this,
+            isWpeLibraryUnlatched: static () => WebKitGtkNative.LoadedLibraryName is null);
+    }
+
+    internal static WebViewAvailabilityResult EvaluateAvailability(
+        bool isLinux,
+        bool hasNativeHost,
+        LinuxHostKind hostKind,
+        GtkApiVersion gtkVersion,
+        bool isWindowClosed,
+        bool hasWindowHandle,
+        string windowTypeName,
+        bool waylandHasSubcompositor,
+        bool waylandOnOwningThread,
+        bool hasWpePreparer,
+        Func<GtkApiVersion?, bool> hasConflictingPort,
+        Func<bool> ensureWpeLoaded,
+        Func<GtkApiVersion, bool> ensureGtkLoaded,
+        Func<bool> hasX11Gtk3Symbols,
+        Func<string?> getWpeLoadError,
+        WebViewBackend backend,
+        Func<bool>? isWpeLibraryUnlatched = null)
+    {
+        if (!isLinux)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.LibraryLoadFailed,
+                "LinuxWebViewBackend can only run on Linux.",
+                backend);
+        }
+
+        if (!hasNativeHost)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"Window '{windowTypeName}' does not provide a NativeViewHostManager feature.",
+                backend);
+        }
+
+        switch (hostKind)
+        {
+            case LinuxHostKind.Wayland:
+            {
+                if (isWindowClosed || !hasWindowHandle)
+                {
+                    return WebViewAvailabilityResult.Unavailable(
+                        WebViewFailureReason.NativeHostUnsupported,
+                        "The target WaylandWindow is closed or has no native wl_surface handle.",
+                        backend);
+                }
+
+                if (!waylandOnOwningThread)
+                {
+                    return WebViewAvailabilityResult.Unavailable(
+                        WebViewFailureReason.NativeHostUnsupported,
+                        "WPE WebKit views must be accessed on the owning Wayland window UI thread.",
+                        backend);
+                }
+
+                if (!waylandHasSubcompositor)
+                {
+                    return WebViewAvailabilityResult.Unavailable(
+                        WebViewFailureReason.NativeHostUnsupported,
+                        "WPE embedding requires wl_subcompositor.",
+                        backend);
+                }
+
+                if (hasConflictingPort(null))
+                {
+                    return WebViewAvailabilityResult.Unavailable(
+                        WebViewFailureReason.LibraryLoadFailed,
+                        "A different WebKit port is already loaded in this process; native Wayland requires WPE WebKit 2.0.",
+                        backend);
+                }
+
+                if (ensureWpeLoaded())
+                    return WebViewAvailabilityResult.Available(backend);
+
+                if (hasWpePreparer && (isWpeLibraryUnlatched is null || isWpeLibraryUnlatched()))
+                {
+                    return WebViewAvailabilityResult.Indeterminate(
+                        "System WPE WebKit 2.0 runtime was not found, but PrepareWpeRuntimeAsync is configured and may provide a runtime during initialization.",
+                        backend);
+                }
+
+                string detail = getWpeLoadError() ?? "WPE WebKit 2.0 runtime could not be loaded.";
+                return WebViewAvailabilityResult.Unavailable(
+                    WebViewFailureReason.LibraryLoadFailed,
+                    $"Native Wayland requires WPE WebKit 2.0 ({WpeNative.Library}, WPEPlatform with headless support and its helper processes). "
+                    + "Install the distribution's WPE runtime or select the GTK host before startup. "
+                    + detail,
+                    backend);
+            }
+
+            case LinuxHostKind.Gtk:
+            {
+                if (isWindowClosed || !hasWindowHandle)
+                {
+                    return WebViewAvailabilityResult.Unavailable(
+                        WebViewFailureReason.NativeHostUnsupported,
+                        "The target GtkWindow is closed or has no native handle.",
+                        backend);
+                }
+
+                if (hasConflictingPort(gtkVersion))
+                {
+                    return WebViewAvailabilityResult.Unavailable(
+                        WebViewFailureReason.LibraryLoadFailed,
+                        $"A conflicting WebKit port is already loaded in this process and cannot be used with {gtkVersion}.",
+                        backend);
+                }
+
+                if (!ensureGtkLoaded(gtkVersion))
+                {
+                    return WebViewAvailabilityResult.Unavailable(
+                        WebViewFailureReason.LibraryLoadFailed,
+                        "Failed to load WebKitGTK (install libwebkitgtk-6.0-4 for GTK4/Wayland or libwebkit2gtk-4.1-0 for GTK3/X11).",
+                        backend);
+                }
+
+                return WebViewAvailabilityResult.Available(backend);
+            }
+
+            case LinuxHostKind.X11:
+            {
+                if (isWindowClosed || !hasWindowHandle)
+                {
+                    return WebViewAvailabilityResult.Unavailable(
+                        WebViewFailureReason.NativeHostUnsupported,
+                        "The target X11Window is closed or has no native XID handle.",
+                        backend);
+                }
+
+                if (hasConflictingPort(GtkApiVersion.Gtk3))
+                {
+                    return WebViewAvailabilityResult.Unavailable(
+                        WebViewFailureReason.LibraryLoadFailed,
+                        "A conflicting WebKit port is already loaded in this process; X11 embedding requires GTK3 WebKit2GTK.",
+                        backend);
+                }
+
+                if (!ensureGtkLoaded(GtkApiVersion.Gtk3) || !hasX11Gtk3Symbols())
+                {
+                    return WebViewAvailabilityResult.Unavailable(
+                        WebViewFailureReason.LibraryLoadFailed,
+                        "Failed to load WebKitGTK/GTK3 for X11 embedding (install libwebkit2gtk-4.1-0 and libgtk-3-0).",
+                        backend);
+                }
+
+                return WebViewAvailabilityResult.Available(backend);
+            }
+
+            default:
+                return WebViewAvailabilityResult.Unavailable(
+                    WebViewFailureReason.NativeHostUnsupported,
+                    $"LinuxWebViewBackend requires a WaylandWindow, GtkWindow or X11Window host, got '{windowTypeName}'.",
+                    backend);
+        }
+    }
+
     public override Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
         WebViewCreationOptions options,

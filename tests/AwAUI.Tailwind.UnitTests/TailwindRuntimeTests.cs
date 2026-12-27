@@ -421,6 +421,60 @@ public class TailwindRuntimeTests
     }
 
     [Fact]
+    public void Incremental_add_candidates_matches_fresh_order_across_same_new_and_batch_variants()
+    {
+        using var _ = RuntimeEnabled();
+        var initial = new[] { "p-4", "m-2", "hover:bg-blue-500", "text-sm", "flex" };
+        // 第一轮：快路径（无新变体）
+        var step1 = new[] { "p-2", "mt-[17px]", "hover:text-white", "m-4" };
+        // 第二轮：引入全新变体（触发 variantOrder 重算回退）
+        var step2 = new[] { "focus:ring-2", "md:p-6", "sm:p-3", "lg:hover:opacity-50" };
+        // 第三轮：大批量（>64 条，走线性双指针归并路径）
+        var step3 = Enumerable.Range(1, 80).Select(i => $"mt-[{i + 100}px]").ToArray();
+
+        var incremental = new TailwindRuntime(Entry, initial, Options());
+        Assert.True(incremental.AddCandidates(step1));
+        Assert.True(incremental.AddCandidates(step2));
+        Assert.True(incremental.AddCandidates(step3));
+
+        var all = initial.Concat(step1).Concat(step2).Concat(step3).ToArray();
+        var fresh = new TailwindRuntime(Entry, all, Options());
+
+        // 增量追加的新主题变量会落在后续 @layer theme 块，而 @layer utilities 块内的规则顺序必须与全量构建逐字一致
+        static string ExtractUtilities(string css)
+        {
+            int start = css.IndexOf("@layer utilities {\n", StringComparison.Ordinal);
+            Assert.True(start >= 0);
+            int end = css.IndexOf("\n}\n", start, StringComparison.Ordinal);
+            Assert.True(end > start);
+            return css.Substring(start, end - start + 3);
+        }
+        Assert.Equal(ExtractUtilities(fresh.Css), ExtractUtilities(incremental.Css));
+        Assert.Contains("--color-white: #fff", incremental.Css);
+        Assert.Contains("--spacing: 0.25rem", incremental.Css);
+    }
+
+    [Fact]
+    public void CandidateScanner_handles_duplicates_non_ascii_and_custom_comparer()
+    {
+        string text = "class=\"p-4 m-2 p-4 中文 hover:bg-red-500 p-4 m-2 [color:red] foo.\"";
+        var extracted = CandidateScanner.Extract(text);
+        Assert.Contains("p-4", extracted);
+        Assert.Contains("m-2", extracted);
+        Assert.Contains("hover:bg-red-500", extracted);
+        Assert.Contains("[color:red]", extracted);
+        Assert.Contains("foo", extracted);
+        Assert.Equal(extracted.Count, new HashSet<string>(extracted, StringComparer.Ordinal).Count);
+
+        // 非 Ordinal 比较器与 ordered == null 路径
+        var ciSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CandidateScanner.Extract("P-4 p-4 m-2", ciSeen, ordered: null);
+        Assert.Equal(2, ciSeen.Count);
+        Assert.Contains("p-4", ciSeen);
+        Assert.Contains("m-2", ciSeen);
+    }
+
+    [Fact]
     public void Changed_fires_only_when_the_stylesheet_changes()
     {
         using var _ = RuntimeEnabled();
