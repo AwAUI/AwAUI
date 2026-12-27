@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
@@ -20,20 +19,23 @@ namespace AwAUI.UI;
 /// </summary>
 internal static class MissingPropsGlueDetector
 {
+    static readonly object s_cleanSentinel = new();
     static readonly Type[] s_componentParamTypes = [typeof(Component)];
-    static readonly ConcurrentDictionary<Type, string?> s_cache = new();
+    static readonly ConditionalWeakTable<Type, object> s_cache = new();
 
-    public static string? GetWarningMessage(Type componentType) =>
-        s_cache.GetOrAdd(componentType, static t => InspectType(t));
+    public static string? GetWarningMessage(Type componentType)
+    {
+        var cached = s_cache.GetValue(componentType, static t => (object?)InspectType(t) ?? s_cleanSentinel);
+        return ReferenceEquals(cached, s_cleanSentinel) ? null : (string)cached;
+    }
 
     [UnconditionalSuppressMessage("Trimming", "IL2070",
         Justification = "Only invoked when UIDevToolsOptions.IsDiagnosticsEnabled and RuntimeFeature.IsDynamicCodeSupported are both true; trimmed out in Release and NativeAOT builds.")]
     static string? InspectType(Type type)
     {
-        const BindingFlags methodFlags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
-        var propsEqualDecl = type.GetMethod("PropsEqual", methodFlags, binder: null, types: s_componentParamTypes, modifiers: null)?.DeclaringType;
-        var adoptPropsDecl = type.GetMethod("AdoptProps", methodFlags, binder: null, types: s_componentParamTypes, modifiers: null)?.DeclaringType;
-        var canAdoptPropsDecl = type.GetMethod("CanAdoptProps", methodFlags, binder: null, types: s_componentParamTypes, modifiers: null)?.DeclaringType;
+        var propsEqualDecl = FindComponentOverrideDeclaringType(type, "PropsEqual");
+        var adoptPropsDecl = FindComponentOverrideDeclaringType(type, "AdoptProps");
+        var canAdoptPropsDecl = FindComponentOverrideDeclaringType(type, "CanAdoptProps");
 
         List<string>? uncoveredProps = null;
         bool missingPropsEqual = false;
@@ -63,7 +65,7 @@ internal static class MissingPropsGlueDetector
                 continue;
 
             bool isInitOnly = IsInitOnly(setter);
-            bool ignoreInEquals = prop.IsDefined(typeof(PropIgnoreAttribute), inherit: false);
+            bool ignoreInEquals = prop.IsDefined(typeof(PropIgnoreAttribute), inherit: true);
 
             bool coveredPropsEqual = IsCoveredBy(propsEqualDecl, declType);
             bool coveredAdoptProps = IsCoveredBy(adoptPropsDecl, declType);
@@ -72,12 +74,11 @@ internal static class MissingPropsGlueDetector
             bool propUncovered = false;
             if (isInitOnly)
             {
-                // init-only Prop 可以通过 CanAdoptProps（触发重新挂载）或 PropsEqual 覆盖
-                if (!coveredCanAdoptProps && !coveredPropsEqual)
+                // init-only Prop 无法经 AdoptProps 赋值，必须由 CanAdoptProps 触发重新挂载
+                if (!coveredCanAdoptProps)
                 {
                     propUncovered = true;
                     missingCanAdoptProps = true;
-                    if (!ignoreInEquals) missingPropsEqual = true;
                 }
             }
             else
@@ -119,7 +120,7 @@ internal static class MissingPropsGlueDetector
         var missingMethods = new List<string>(3);
         if (missingPropsEqual) missingMethods.Add("PropsEqual");
         if (missingAdoptProps) missingMethods.Add("AdoptProps");
-        if (missingCanAdoptProps && !missingPropsEqual && !missingAdoptProps) missingMethods.Add("CanAdoptProps");
+        if (missingCanAdoptProps) missingMethods.Add("CanAdoptProps");
         string methodList = string.Join("/", missingMethods);
 
         if (uncoveredProps is not null)
@@ -128,12 +129,28 @@ internal static class MissingPropsGlueDetector
             return "组件 '" + type.Name + "' 声明了 Prop（" + propList + "），但未重写 " + methodList
                 + "：父组件重建时该组件及其子树会静默保持旧值。请确认组件声明为 partial 且项目已启用 AwAUI.Generators"
                 + "（随 AwAUI.UI / AwAUI.Desktop.App 自动提供；仓库内源码引用需作为 Analyzer 引用 AwAUI.Generators），"
-                + "或手动重写 PropsEqual 与 AdoptProps。";
+                + "或手动重写 " + methodList + "。";
         }
 
         return "组件 '" + type.Name + "' 标注了 [AlwaysRebuild]，但未重写 PropsEqual"
             + "：父组件重建时该组件会被默认 PropsEqual => true 跳过。请确认组件声明为 partial 且项目已启用 AwAUI.Generators，"
             + "或手动重写 PropsEqual。";
+    }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2070",
+        Justification = "Only invoked when UIDevToolsOptions.IsDiagnosticsEnabled and RuntimeFeature.IsDynamicCodeSupported are both true; trimmed out in Release and NativeAOT builds.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2075",
+        Justification = "Only invoked when UIDevToolsOptions.IsDiagnosticsEnabled and RuntimeFeature.IsDynamicCodeSupported are both true; trimmed out in Release and NativeAOT builds.")]
+    static Type? FindComponentOverrideDeclaringType(Type type, string methodName)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly;
+        for (var t = type; t is not null && t != typeof(Component); t = t.BaseType)
+        {
+            var m = t.GetMethod(methodName, flags, binder: null, types: s_componentParamTypes, modifiers: null);
+            if (m is not null && m.IsVirtual && m.GetBaseDefinition().DeclaringType == typeof(Component))
+                return t;
+        }
+        return null;
     }
 
     static bool IsCoveredBy(Type? overrideDeclaringType, Type propDeclaringType)

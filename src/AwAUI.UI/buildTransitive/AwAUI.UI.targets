@@ -8,7 +8,7 @@
     3. 消费项目可通过 <AwAUIEnableGenerators>false</AwAUIEnableGenerators> 显式关闭随包提供的源生成器。
   -->
   <Target Name="_AwAUIEnsureComponentGenerators"
-          BeforeTargets="CoreCompile"
+          BeforeTargets="CoreCompile;CollectAnalyzersDesignTime"
           Condition="'$(Language)' == 'C#'">
     <PropertyGroup>
       <_AwAUIBundledGeneratorPath>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../analyzers/dotnet/cs/AwAUI.Generators.dll'))</_AwAUIBundledGeneratorPath>
@@ -17,9 +17,9 @@
       <_AwAUIAllComponentGenerators Include="@(Analyzer)"
                                     Condition="'%(Analyzer.Filename)%(Analyzer.Extension)' == 'AwAUI.Generators.dll'" />
       <_AwAUIBundledComponentGenerators Include="@(_AwAUIAllComponentGenerators)"
-                                        Condition="$([System.String]::Copy('%(FullPath)').ToLowerInvariant()) == $([System.String]::Copy('$(_AwAUIBundledGeneratorPath)').ToLowerInvariant())" />
+                                        Condition="'%(FullPath)' == '$(_AwAUIBundledGeneratorPath)'" />
       <_AwAUIOtherComponentGenerators Include="@(_AwAUIAllComponentGenerators)"
-                                      Condition="$([System.String]::Copy('%(FullPath)').ToLowerInvariant()) != $([System.String]::Copy('$(_AwAUIBundledGeneratorPath)').ToLowerInvariant())" />
+                                      Condition="'%(FullPath)' != '$(_AwAUIBundledGeneratorPath)'" />
       <Analyzer Remove="@(_AwAUIBundledComponentGenerators)"
                 Condition="'@(_AwAUIOtherComponentGenerators)' != '' or '$(AwAUIEnableGenerators)' == 'false'" />
       <Analyzer Include="$(_AwAUIBundledGeneratorPath)"

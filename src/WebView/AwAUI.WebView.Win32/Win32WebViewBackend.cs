@@ -52,7 +52,7 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
             hasWindowHandle: hostWindow.TryGetPlatformHandle() is not null,
             windowTypeName: hostWindow.GetType().Name,
             apartmentState: Thread.CurrentThread.GetApartmentState(),
-            isRuntimeLoaded: s_createEnvInternal != IntPtr.Zero,
+            isRuntimeLoaded: Volatile.Read(ref s_createEnvInternal) != IntPtr.Zero,
             locateRuntime: static () => WebView2RuntimeLocator.TryLocate(out _, out _),
             backend: this);
     }
@@ -159,10 +159,12 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
 
     static IntPtr EnsureEmbeddedRuntimeLoaded()
     {
-        if (s_createEnvInternal != IntPtr.Zero) return s_createEnvInternal;
+        IntPtr cached = Volatile.Read(ref s_createEnvInternal);
+        if (cached != IntPtr.Zero) return cached;
         lock (s_loadGate)
         {
-            if (s_createEnvInternal != IntPtr.Zero) return s_createEnvInternal;
+            cached = Volatile.Read(ref s_createEnvInternal);
+            if (cached != IntPtr.Zero) return cached;
             if (!WebView2RuntimeLocator.TryLocate(out string dllPath, out _))
                 throw new WebViewInitializationException(WebViewFailureReason.RuntimeNotFound,
                     "Microsoft Edge WebView2 Runtime was not found on this machine.");
@@ -183,7 +185,7 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
                     "EmbeddedBrowserWebView.dll does not export CreateWebViewEnvironmentWithOptionsInternal.");
 
             s_embeddedModule = module;
-            s_createEnvInternal = proc;
+            Volatile.Write(ref s_createEnvInternal, proc);
             return proc;
         }
     }

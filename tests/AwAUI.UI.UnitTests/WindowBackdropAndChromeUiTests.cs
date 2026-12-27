@@ -680,13 +680,18 @@ public class WindowBackdropAndChromeUiTests
             Assert.True(headless.ExcludeFromCapture);
             Assert.True(window.ExcludeFromCapture);
 
-            // 模拟不支持能力的平台：写入不会改变平台窗口状态，getter 反映真实平台状态
+            // 模拟不支持能力的平台：写入不会改变平台窗口状态，Options 与 getter 均保持真实平台状态
             headless.SimulatedCapabilities &= ~WindowCapabilities.ExcludeFromCapture;
             window.ExcludeFromCapture = false;
             Assert.True(headless.ExcludeFromCapture);
             Assert.True(window.ExcludeFromCapture);
+            Assert.True(window.Options.ExcludeFromCapture);
 
             window.Close();
+            // 关闭后读取保持关闭前真实状态，且写入被忽略
+            Assert.True(window.ExcludeFromCapture);
+            window.ExcludeFromCapture = false;
+            Assert.True(window.ExcludeFromCapture);
         }
         finally
         {

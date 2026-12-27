@@ -101,6 +101,9 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     readonly bool _useInput2;
     readonly Dictionary<long, X11ScrollValuatorState> _input2Scroll = new();
     readonly Dictionary<long, float> _input2Pressure = new();
+    readonly HashSet<int> _activeTouches = new();
+
+    internal bool HasTouchOnlyPointerState => _activeTouches.Count > 0 && _buttons == PointerButtons.None;
 
     internal X11Window(X11Platform platform, WindowOptions options)
     {
@@ -820,6 +823,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     public override void Hide()
     {
         if (_closed || _window == 0) return;
+        _dragSource?.Cancel();
         _mapped = false;
         XUnmapWindow(_display, _window);
         XFlush(_display);
@@ -1224,6 +1228,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
                 if (_showActivated) FocusWithoutWindowManager();
                 break;
             case UnmapNotify:
+                _dragSource?.Cancel();
                 _mapped = false;
                 RefreshStateFromProperties();
                 break;
@@ -1353,9 +1358,9 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         if (down) text = LookupText(e, out keysym);
         else keysym = LookupKeysym(e);
 
-        // 平台拖动期间 Escape 取消：向当前目标发 XdndLeave，结果按 None 结束。
-        if (down && keysym == X11Keysyms.XK_Escape && _dragSource is { IsActive: true } dragSource)
-            dragSource.Cancel();
+        // 平台拖动期间 Escape 取消：向当前目标发 XdndLeave，结果按 None 结束，并消费本次按键避免同时关闭弹窗。
+        if (down && keysym == X11Keysyms.XK_Escape && _dragSource is { IsActive: true } dragSource && dragSource.Cancel())
+            return;
 
         // 输入法提交文本时会合成 keycode 为 0 的 KeyPress：只有文本，没有物理键
         if (code != 0 && code < 256)
@@ -1512,11 +1517,12 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     {
         _input2Scroll.Clear();
         _input2Pressure.Clear();
+        _activeTouches.Clear();
         if (_platform.Input2Devices is { HasKnownDevices: true } devices)
         {
-            if (_input2PointerDevice > 0 && !devices.HasDevice(_input2PointerDevice))
+            if (_input2PointerDevice > 0 && !devices.HasMasterPointer(_input2PointerDevice))
                 _input2PointerDevice = 0;
-            _dragSource?.OnInput2HierarchyChanged(devices.HasDevice);
+            _dragSource?.OnInput2HierarchyChanged(devices.HasMasterPointer);
         }
     }
 
@@ -1536,7 +1542,19 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
     void OnInput2Touch(int evtype, byte* e)
     {
         int id = Input2Detail(e);
+        if (evtype == Xi.XITouchBegin) _activeTouches.Add(id);
+        else if (evtype == Xi.XITouchEnd) _activeTouches.Remove(id);
+
+        _lastRootX = (int)Math.Round(Input2RootX(e));
+        _lastRootY = (int)Math.Round(Input2RootY(e));
         var pos = Input2Position(e);
+        ulong rawTime = Input2Time(e);
+        var time = _platform.ServerTime(rawTime);
+        _lastPointerPos = pos;
+        _lastPointerTime = time;
+        var mods = KeyMap.Modifiers(Input2ModifierState(e));
+        _lastModifiers = mods;
+
         var devices = _platform.Input2Devices;
         var device = new X11Input2Devices.DeviceInfo();
         devices?.TryGet(Input2Device(e), Input2Source(e), out device);
@@ -1549,7 +1567,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         var (changed, buttons) = X11Input2Logic.TouchButtons(eventType);
         Events?.OnPointer(new RawPointerEvent(
             eventType, PointerType.Touch, id + 1L, pos, changed, buttons,
-            KeyMap.Modifiers(Input2ModifierState(e)), _platform.ServerTime(Input2Time(e)), pressure));
+            mods, time, pressure));
     }
 
     void OnInput2Motion(byte* e)
@@ -1617,7 +1635,7 @@ public sealed unsafe class X11Window : WindowImpl, IWindowChrome
         var mods = KeyMap.Modifiers(Input2ModifierState(e));
         _lastModifiers = mods;
         int deviceId = Input2Device(e), sourceId = Input2Source(e);
-        if (down && X11Input2Logic.IsSpecificDeviceId(deviceId))
+        if (down && !X11Wheel.IsWheelButton(button) && X11Input2Logic.IsSpecificDeviceId(deviceId))
             _input2PointerDevice = deviceId; // master pointer (selection is XIAllMasterDevices)
         var device = new X11Input2Devices.DeviceInfo();
         bool hasDevice = _platform.Input2Devices is not null && _platform.Input2Devices.TryGet(deviceId, sourceId, out device);

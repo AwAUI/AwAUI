@@ -440,6 +440,56 @@ public class CommandTests
     }
 
     [Fact]
+    public void Command_empty_and_filter_mode_update_across_parent_rerenders_with_unchanged_query()
+    {
+        var showItems = new State<bool>(true);
+        var shouldFilter = new State<bool>(true);
+        var h = Harness(() =>
+        {
+            var listChildren = new NodeList { new CommandEmpty { Children = [new UIText("No results")] } };
+            if (showItems.Value)
+            {
+                listChildren.Add(new CommandItem { Key = "a", Value = "alpha", Children = [new UIText("Alpha")] });
+                listChildren.Add(new CommandItem { Key = "b", Value = "beta", Children = [new UIText("Beta")] });
+            }
+
+            return new Command
+            {
+                ShouldFilter = shouldFilter.Value,
+                Children =
+                [
+                    new CommandInput(),
+                    new CommandList { Children = listChildren },
+                ],
+            };
+        });
+
+        Assert.Equal(2, Options(h).Count);
+        Assert.Empty(h.FindAll(e => A(e, "data-slot") == "command-empty"));
+
+        // Parent removes all items while Query stays empty -> CommandEmpty must appear
+        showItems.Value = false;
+        h.Frame();
+        Assert.Empty(Options(h));
+        Assert.Single(h.FindAll(e => A(e, "data-slot") == "command-empty"));
+
+        // Parent restores items -> CommandEmpty disappears
+        showItems.Value = true;
+        h.Frame();
+        Assert.Equal(2, Options(h).Count);
+        Assert.Empty(h.FindAll(e => A(e, "data-slot") == "command-empty"));
+
+        // Filter query to match only "alpha", then toggle ShouldFilter = false without changing Query
+        h.Tab();
+        h.TypeText("alp");
+        Assert.Single(Options(h));
+
+        shouldFilter.Value = false;
+        h.Frame();
+        Assert.Equal(2, Options(h).Count);
+    }
+
+    [Fact]
     public void Shadcn_components_declare_generated_props_glue()
     {
         var bindingFlags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;

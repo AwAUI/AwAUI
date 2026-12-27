@@ -115,7 +115,8 @@ public sealed class LinuxWebViewBackend : WebViewBackend
             ensureGtkLoaded: static v => WebKitGtkNative.EnsureLoaded(v),
             hasX11Gtk3Symbols: static () => WebKitGtkNative.HasX11Gtk3Symbols,
             getWpeLoadError: static () => WebKitGtkNative.WpeLoadError,
-            backend: this);
+            backend: this,
+            isWpeLibraryUnlatched: static () => WebKitGtkNative.LoadedLibraryName is null);
     }
 
     internal static WebViewAvailabilityResult EvaluateAvailability(
@@ -134,7 +135,8 @@ public sealed class LinuxWebViewBackend : WebViewBackend
         Func<GtkApiVersion, bool> ensureGtkLoaded,
         Func<bool> hasX11Gtk3Symbols,
         Func<string?> getWpeLoadError,
-        WebViewBackend backend)
+        WebViewBackend backend,
+        Func<bool>? isWpeLibraryUnlatched = null)
     {
         if (!isLinux)
         {
@@ -191,7 +193,7 @@ public sealed class LinuxWebViewBackend : WebViewBackend
                 if (ensureWpeLoaded())
                     return WebViewAvailabilityResult.Available(backend);
 
-                if (hasWpePreparer)
+                if (hasWpePreparer && (isWpeLibraryUnlatched is null || isWpeLibraryUnlatched()))
                 {
                     return WebViewAvailabilityResult.Indeterminate(
                         "System WPE WebKit 2.0 runtime was not found, but PrepareWpeRuntimeAsync is configured and may provide a runtime during initialization.",

@@ -63,6 +63,21 @@ public partial class MissingPropsGlueDetectorTests
                     protected override Node Build() => new Div { Children = { Mode.ToString() } };
                 }
 
+                public sealed class InitOnlyWithOnlyPropsEqual : Component
+                {
+                    public int Mode { get; init; }
+                    protected override bool PropsEqual(Component other) => Mode == ((InitOnlyWithOnlyPropsEqual)other).Mode;
+                    protected override Node Build() => new Div { Children = { Mode.ToString() } };
+                }
+
+                public sealed class NewHidingMethodNotOverride : Component
+                {
+                    public string Label { get; set; } = "";
+                    new bool PropsEqual(Component other) => true;
+                    new void AdoptProps(Component other) { }
+                    protected override Node Build() => new Div { Children = { Label } };
+                }
+
                 public sealed class PropIgnoreWithAdoptProps : Component
                 {
                     [PropIgnore] public Action? OnTap { get; set; }
@@ -188,6 +203,8 @@ public partial class MissingPropsGlueDetectorTests
                     CreateUngenerated("OnlyAdoptPropsOverride", o => SetProp(o, "Label", "b" + tick.Value)),
                     CreateUngenerated("DerivedMissingGlue", o => { SetProp(o, "Title", "t"); SetProp(o, "Subtitle", "s" + tick.Value); }),
                     CreateUngenerated("AlwaysRebuildMissingGlue"),
+                    CreateUngenerated("InitOnlyWithOnlyPropsEqual", o => SetProp(o, "Mode", tick.Value)),
+                    CreateUngenerated("NewHidingMethodNotOverride", o => SetProp(o, "Label", "n" + tick.Value)),
                 ],
             },
         });
@@ -196,11 +213,13 @@ public partial class MissingPropsGlueDetectorTests
         root.RunFrame();
 
         var aw1016 = diags.Where(d => d.Code == "AW1016").ToArray();
-        Assert.Equal(4, aw1016.Length);
+        Assert.Equal(6, aw1016.Length);
         Assert.Contains(aw1016, d => d.Component?.GetType().Name == "OnlyPropsEqualOverride" && d.Message.Contains("AdoptProps"));
         Assert.Contains(aw1016, d => d.Component?.GetType().Name == "OnlyAdoptPropsOverride" && d.Message.Contains("PropsEqual"));
         Assert.Contains(aw1016, d => d.Component?.GetType().Name == "DerivedMissingGlue" && d.Message.Contains("Subtitle"));
         Assert.Contains(aw1016, d => d.Component?.GetType().Name == "AlwaysRebuildMissingGlue" && d.Message.Contains("[AlwaysRebuild]"));
+        Assert.Contains(aw1016, d => d.Component?.GetType().Name == "InitOnlyWithOnlyPropsEqual" && d.Message.Contains("CanAdoptProps"));
+        Assert.Contains(aw1016, d => d.Component?.GetType().Name == "NewHidingMethodNotOverride" && d.Message.Contains("PropsEqual/AdoptProps"));
     }
 
     [Fact]

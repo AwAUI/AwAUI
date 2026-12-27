@@ -287,13 +287,17 @@ internal sealed class X11DragSourceSession
     }
 
     /// <summary>
-    /// 取消拖动（Escape）。已发出 XdndDrop 后不再取消：目标正在取数据，
-    /// 此时释放选择所有权会破坏这次放下。
+    /// 取消拖动（Escape / 隐藏窗口）。已发出 XdndDrop 后不再取消：目标正在取数据，
+    /// 此时释放选择所有权会破坏这次放下。返回是否实际取消了正在进行的拖动。
     /// </summary>
-    public void Cancel()
+    public bool Cancel()
     {
         if (_phase is DraggingState)
+        {
             Finish(DragDropEffects.None, notifyCancel: true);
+            return true;
+        }
+        return false;
     }
 
     /// <summary>XI2 设备拓扑变化：如果正在抓取的主指针设备被移除，避免拖动悬挂或向失效设备发 XIUngrabDevice。</summary>
@@ -301,8 +305,8 @@ internal sealed class X11DragSourceSession
     {
         if (_phase is not DraggingState || _grab.Kind != X11DragGrabKind.Input2) return;
         if (deviceStillExists(_grab.DeviceId)) return;
-        _grab = default; // 服务器在移除设备时已结束其抓取，不再发 XIUngrabDevice
-        Finish(DragDropEffects.None, notifyCancel: true);
+        // 服务器在移除设备时已结束其抓取，不再发 XIUngrabDevice，但仍需通知窗口清理按下状态
+        Finish(DragDropEffects.None, notifyCancel: true, releaseGrab: false);
     }
 
     public void Dispose()
@@ -382,7 +386,7 @@ internal sealed class X11DragSourceSession
         _io.SendPosition(target, rootX, rootY, time, drag.RequestedAction);
     }
 
-    void Finish(DragDropEffects effect, bool notifyCancel)
+    void Finish(DragDropEffects effect, bool notifyCancel, bool releaseGrab = true)
     {
         if (_phase.Value is null) return;
         var phase = _phase;
@@ -403,7 +407,8 @@ internal sealed class X11DragSourceSession
                 return;
         }
         bool hadGrab = _grab.IsActive;
-        ReleaseGrab();
+        if (releaseGrab) ReleaseGrab();
+        else _grab = default;
         ReleaseOwnership();
         if (leaveTarget != 0 && !(leaveTarget == _io.WindowHandle && _io.IsWindowClosed))
             _io.SendLeave(leaveTarget);

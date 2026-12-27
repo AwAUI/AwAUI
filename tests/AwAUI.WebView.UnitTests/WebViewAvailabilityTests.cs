@@ -623,9 +623,22 @@ public sealed class WebViewAvailabilityTests
             gtkVersion: default, isWindowClosed: false, hasWindowHandle: true,
             windowTypeName: "WaylandWindow", waylandHasSubcompositor: true, waylandOnOwningThread: true,
             hasWpePreparer: true, hasConflictingPort: _ => false, ensureWpeLoaded: () => false,
-            ensureGtkLoaded: _ => false, hasX11Gtk3Symbols: () => false, getWpeLoadError: () => null, backend: backend);
+            ensureGtkLoaded: _ => false, hasX11Gtk3Symbols: () => false, getWpeLoadError: () => null, backend: backend,
+            isWpeLibraryUnlatched: () => true);
         Assert.Equal(WebViewAvailabilityStatus.Indeterminate, preparableWpe.Status);
         Assert.True(preparableWpe.CanAttemptInitialization);
+
+        // Wayland incompatible system WPE already latched LoadedLibraryName -> Unavailable even with preparer
+        var latchedIncompatibleWpe = LinuxWebViewBackend.EvaluateAvailability(
+            isLinux: true, hasNativeHost: true, hostKind: LinuxWebViewBackend.LinuxHostKind.Wayland,
+            gtkVersion: default, isWindowClosed: false, hasWindowHandle: true,
+            windowTypeName: "WaylandWindow", waylandHasSubcompositor: true, waylandOnOwningThread: true,
+            hasWpePreparer: true, hasConflictingPort: _ => false, ensureWpeLoaded: () => false,
+            ensureGtkLoaded: _ => false, hasX11Gtk3Symbols: () => false, getWpeLoadError: () => "missing headless symbols", backend: backend,
+            isWpeLibraryUnlatched: () => false);
+        Assert.Equal(WebViewAvailabilityStatus.Unavailable, latchedIncompatibleWpe.Status);
+        Assert.Equal(WebViewFailureReason.LibraryLoadFailed, latchedIncompatibleWpe.Reason);
+        Assert.Contains("missing headless symbols", latchedIncompatibleWpe.Message!);
 
         // Wayland conflicting WebKit port (even with preparer) -> Unavailable
         var wpeConflict = LinuxWebViewBackend.EvaluateAvailability(

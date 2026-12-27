@@ -241,7 +241,7 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
         if (typeof(T) == typeof(IAppActivationService)) return _platform.ActivationService as T;
         if (typeof(T) == typeof(ISystemBarsService)) return _platform.SystemBarsService as T;
         if (typeof(T) == typeof(DragSource)) return _dragSource as T;
-        if (typeof(T) == typeof(NativeViewHostManager)) return _nativeViewHost as T;
+        if (typeof(T) == typeof(NativeViewHostManager)) return _disposed ? null : _nativeViewHost as T;
         return base.GetFeature<T>();
     }
 

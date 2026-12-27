@@ -1067,7 +1067,7 @@ internal sealed class ScrollManager
             }
             else
             {
-                var animation = ResolveWheelAnimation(c);
+                var animation = _p.SmoothScrolling ? ResolveWheelAnimation(c) : ScrollAnimation.Instant;
                 ScrollBy(c, dx, dy, smooth: true, animation.Duration, animation.Easing, ScrollSource.Wheel);
             }
         }

@@ -212,7 +212,7 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         if (typeof(T) == typeof(ISystemBarsService)) return _platform.SystemBarsService as T;
         if (typeof(T) == typeof(DragSource)) return OhosDragSource as T;
         if (typeof(T) == typeof(NativeMenuBar)) return OhosMenuBar as T;
-        if (typeof(T) == typeof(NativeViewHostManager)) return _nativeViewHost as T;
+        if (typeof(T) == typeof(NativeViewHostManager)) return _disposed ? null : _nativeViewHost as T;
         return base.GetFeature<T>();
     }
 

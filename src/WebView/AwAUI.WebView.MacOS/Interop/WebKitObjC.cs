@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using AwAUI.Graphics;
 
 namespace AwAUI.WebView.MacOS.Interop;
@@ -53,6 +54,7 @@ internal static unsafe class WebKitObjC
     static readonly ConcurrentDictionary<string, IntPtr> s_sels = new(StringComparer.Ordinal);
     static readonly List<Delegate> s_pinnedDelegates = new();
     static readonly object s_initGate = new();
+    static int s_webKitLoaded;
     static IntPtr s_webKitHandle;
     static IntPtr s_nsConcreteGlobalBlock;
     static IntPtr s_dispatchMainQueue;
@@ -122,27 +124,43 @@ internal static unsafe class WebKitObjC
 
     public static bool EnsureWebKitLoaded()
     {
-        if (s_webKitHandle != IntPtr.Zero) return true;
+        if (Volatile.Read(ref s_webKitLoaded) != 0) return true;
         lock (s_initGate)
         {
-            if (s_webKitHandle != IntPtr.Zero) return true;
-            var path = Encoding.UTF8.GetBytes("/System/Library/Frameworks/WebKit.framework/WebKit\0");
-            fixed (byte* p = path)
-                s_webKitHandle = DlOpen(p, RTLD_LAZY | RTLD_GLOBAL);
-            if (s_webKitHandle == IntPtr.Zero) return false;
+            if (Volatile.Read(ref s_webKitLoaded) != 0) return true;
+            IntPtr handle = s_webKitHandle;
+            if (handle == IntPtr.Zero)
+            {
+                var path = Encoding.UTF8.GetBytes("/System/Library/Frameworks/WebKit.framework/WebKit\0");
+                fixed (byte* p = path)
+                    handle = DlOpen(p, RTLD_LAZY | RTLD_GLOBAL);
+                if (handle == IntPtr.Zero) return false;
+                s_webKitHandle = handle;
+            }
 
-            var sym = Encoding.UTF8.GetBytes("_NSConcreteGlobalBlock\0");
-            fixed (byte* p = sym)
-                s_nsConcreteGlobalBlock = DlSym(s_rtldDefault, p);
-            var qSym = Encoding.UTF8.GetBytes("_dispatch_main_q\0");
-            fixed (byte* p = qSym)
-                s_dispatchMainQueue = DlSym(s_rtldDefault, p);
+            if (s_nsConcreteGlobalBlock == IntPtr.Zero)
+            {
+                var sym = Encoding.UTF8.GetBytes("_NSConcreteGlobalBlock\0");
+                fixed (byte* p = sym)
+                    s_nsConcreteGlobalBlock = DlSym(s_rtldDefault, p);
+            }
+            if (s_dispatchMainQueue == IntPtr.Zero)
+            {
+                var qSym = Encoding.UTF8.GetBytes("_dispatch_main_q\0");
+                fixed (byte* p = qSym)
+                    s_dispatchMainQueue = DlSym(s_rtldDefault, p);
+            }
+            if (s_dispatchTrampolinePtr == IntPtr.Zero)
+            {
 #if NET8_0_OR_GREATER
-            s_dispatchTrampolinePtr = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, void>)&OnDispatchMain;
+                s_dispatchTrampolinePtr = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, void>)&OnDispatchMain;
 #else
-            s_dispatchTrampolinePtr = Marshal.GetFunctionPointerForDelegate(s_dispatchTrampoline);
+                s_dispatchTrampolinePtr = Marshal.GetFunctionPointerForDelegate(s_dispatchTrampoline);
 #endif
-            return Class("WKWebView") != IntPtr.Zero;
+            }
+            if (Class("WKWebView") == IntPtr.Zero) return false;
+            Volatile.Write(ref s_webKitLoaded, 1);
+            return true;
         }
     }
 

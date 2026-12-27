@@ -482,8 +482,14 @@ public sealed class Window
         get => _host?.Window.ExcludeFromCapture ?? Options.ExcludeFromCapture;
         set
         {
+            if (_closed) return;
+            if (_host is { } host)
+            {
+                if (host.Window.SetExcludeFromCapture(value))
+                    Options.ExcludeFromCapture = value;
+                return;
+            }
             Options.ExcludeFromCapture = value;
-            _host?.Window.SetExcludeFromCapture(value);
         }
     }
 
@@ -1089,6 +1095,8 @@ public sealed class Window
             _owner._ownedWindows.Remove(this);
 
         var host = _host;
+        if (host is not null)
+            Options.ExcludeFromCapture = host.Window.ExcludeFromCapture;
         _host = null;
         if (host is not null)
         {

@@ -22,15 +22,20 @@ internal sealed unsafe class X11Input2Devices
 
     readonly Dictionary<int, DeviceInfo> _devices = new();
     readonly HashSet<int> _knownDevices = new();
+    readonly HashSet<int> _enabledMasterPointers = new();
 
     public int Count => _devices.Count;
 
     public bool HasKnownDevices => _knownDevices.Count > 0;
 
+    public bool HasMasterPointers => _enabledMasterPointers.Count > 0;
+
     /// <summary>First enabled master pointer device ID discovered by <c>XIQueryDevice</c> (fallback when no press was recorded yet).</summary>
     public int DefaultMasterPointerId { get; private set; }
 
     public bool HasDevice(int deviceId) => _knownDevices.Contains(deviceId);
+
+    public bool HasMasterPointer(int deviceId) => _enabledMasterPointers.Contains(deviceId);
 
     public bool TryGet(int deviceId, int sourceId, out DeviceInfo info)
     {
@@ -64,8 +69,12 @@ internal sealed unsafe class X11Input2Devices
                 if (X11Input2Logic.IsSpecificDeviceId(deviceId))
                 {
                     result._knownDevices.Add(deviceId);
-                    if (use == Xi.XIMasterPointer && enabled != 0 && result.DefaultMasterPointerId == 0)
-                        result.DefaultMasterPointerId = deviceId;
+                    if (use == Xi.XIMasterPointer && enabled != 0)
+                    {
+                        result._enabledMasterPointers.Add(deviceId);
+                        if (result.DefaultMasterPointerId == 0)
+                            result.DefaultMasterPointerId = deviceId;
+                    }
                 }
                 if (classes == null || numClasses <= 0 || numClasses > 256) continue;
 

@@ -66,7 +66,15 @@ internal sealed unsafe class X11DragSource : DragSource
         var tcs = new TaskCompletionSource<DragDropEffects>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Start()
         {
-            try { _session.Start(data, allowedEffects, tcs); }
+            try
+            {
+                if (_window.HasTouchOnlyPointerState)
+                {
+                    tcs.TrySetResult(DragDropEffects.None);
+                    return;
+                }
+                _session.Start(data, allowedEffects, tcs);
+            }
             catch (Exception e)
             {
                 try { Console.Error.WriteLine("[AwAUI.X11] drag start failed: " + e.Message); } catch { }
@@ -152,10 +160,10 @@ internal sealed unsafe class X11DragSource : DragSource
     public void CheckTimeout(long now) => _session.CheckTimeout(now);
 
     /// <summary>
-    /// 取消拖动（Escape）。已发出 XdndDrop 后不再取消：目标正在取数据，
-    /// 此时释放选择所有权会破坏这次放下。
+    /// 取消拖动（Escape / 隐藏窗口）。已发出 XdndDrop 后不再取消：目标正在取数据，
+    /// 此时释放选择所有权会破坏这次放下。返回是否实际取消了正在进行的拖动。
     /// </summary>
-    public void Cancel() => _session.Cancel();
+    public bool Cancel() => _session.Cancel();
 
     public void Dispose()
     {
@@ -191,8 +199,22 @@ internal sealed unsafe class X11DragSource : DragSource
 
     bool GrabCorePointerCore(ulong time)
     {
-        int grab = -1;
-        int error;
+        const int GrabInvalidTime = 2;
+        if (TryGrabCorePointer(time, out int grab, out int error)) return true;
+        if (error == 0 && grab == GrabInvalidTime && time != CurrentTime &&
+            TryGrabCorePointer(CurrentTime, out grab, out error))
+            return true;
+        if (LinuxDiagnosticsLog.IsEnabled)
+        {
+            LinuxDiagnosticsLog.Write("AwAUI.X11", string.Create(CultureInfo.InvariantCulture,
+                $"drag core XGrabPointer failed: status={grab} xerror={error}"));
+        }
+        return false;
+    }
+
+    bool TryGrabCorePointer(ulong time, out int grab, out int error)
+    {
+        grab = -1;
         XErrors.Trap();
         try
         {
@@ -203,13 +225,7 @@ internal sealed unsafe class X11DragSource : DragSource
         {
             error = XErrors.Untrap();
         }
-        if (error == 0 && grab == GrabSuccess) return true;
-        if (LinuxDiagnosticsLog.IsEnabled)
-        {
-            LinuxDiagnosticsLog.Write("AwAUI.X11", string.Create(CultureInfo.InvariantCulture,
-                $"drag core XGrabPointer failed: status={grab} xerror={error}"));
-        }
-        return false;
+        return error == 0 && grab == GrabSuccess;
     }
 
     void UngrabCorePointerCore() => XUngrabPointer(_display, CurrentTime);
@@ -239,29 +255,44 @@ internal sealed unsafe class X11DragSource : DragSource
         byte* mask = stackalloc byte[4];
         int length = X11Input2Logic.BuildDragGrabEventMask(new Span<byte>(mask, 4));
         var eventMask = new Xi.XIEventMask { deviceid = deviceId, mask_len = length, mask = mask };
-        int grab = -1;
-        int error;
-        XErrors.Trap();
-        try
-        {
-            // paired_device_mode = XIGrabModeAsync 保持配对主键盘异步派发，使 Escape 取消与 Ctrl/Shift/Alt 修饰键照常到达。
-            // owner_events = 0 使拖动期间跨窗口移动与抬起都投递到 _window.Handle。
-            grab = Xi.XIGrabDevice(_display, deviceId, _window.Handle, time, 0,
-                Xi.XIGrabModeAsync, Xi.XIGrabModeAsync, 0, &eventMask);
-        }
-        catch (DllNotFoundException) { return false; }
-        catch (EntryPointNotFoundException) { return false; }
-        finally
-        {
-            error = XErrors.Untrap();
-        }
-        if (error == 0 && grab == Xi.XIGrabSuccess) return true;
+        if (TryGrabInput2Device(deviceId, time, &eventMask, out int grab, out int error)) return true;
+        if (error == 0 && grab == Xi.XIGrabInvalidTime && time != CurrentTime &&
+            TryGrabInput2Device(deviceId, CurrentTime, &eventMask, out grab, out error))
+            return true;
         if (LinuxDiagnosticsLog.IsEnabled)
         {
             LinuxDiagnosticsLog.Write("AwAUI.X11", string.Create(CultureInfo.InvariantCulture,
                 $"drag XI2 XIGrabDevice(device={deviceId}) failed: status={grab} xerror={error}"));
         }
         return false;
+    }
+
+    bool TryGrabInput2Device(int deviceId, ulong time, Xi.XIEventMask* eventMask, out int grab, out int error)
+    {
+        grab = -1;
+        XErrors.Trap();
+        try
+        {
+            // paired_device_mode = XIGrabModeAsync 保持配对主键盘异步派发，使 Escape 取消与 Ctrl/Shift/Alt 修饰键照常到达。
+            // owner_events = 0 使拖动期间跨窗口移动与抬起都投递到 _window.Handle。
+            grab = Xi.XIGrabDevice(_display, deviceId, _window.Handle, time, 0,
+                Xi.XIGrabModeAsync, Xi.XIGrabModeAsync, 0, eventMask);
+        }
+        catch (DllNotFoundException)
+        {
+            error = -1;
+            return false;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            error = -1;
+            return false;
+        }
+        finally
+        {
+            error = XErrors.Untrap();
+        }
+        return error == 0 && grab == Xi.XIGrabSuccess;
     }
 
     void UngrabInput2DeviceCore(int deviceId)

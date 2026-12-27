@@ -176,6 +176,7 @@ public sealed partial class CommandEmpty : Component
     protected override Node Build()
     {
         var scope = Use<CommandScope>();
+        _ = Use<CommandTreeRevision>();
         if (scope.Visible.Count != 0) return new Fragment();
         return TabsParts.Style(new Div { Role = Role.Presentation, Children = Children ?? new NodeList() },
             "command-empty", EmptyClass, Class, Rest);
@@ -239,6 +240,7 @@ public sealed partial class CommandGroup : Component
     protected override Node Build()
     {
         var scope = Use<CommandScope>();
+        _ = Use<CommandTreeRevision>();
         string query = scope.Query.Value;
         var items = CommandTree.CollectItems(Children);
         if (!ForceMount && items.Count > 0)
@@ -281,6 +283,7 @@ public sealed partial class CommandSeparator : Component
     protected override Node Build()
     {
         var scope = Use<CommandScope>();
+        _ = Use<CommandTreeRevision>();
         if (!scope.SeparatorVisible(this)) return new Fragment();
         return TabsParts.Style(new Div { Role = Role.Separator }, "command-separator", "-mx-1 h-px bg-border", Class, Rest);
     }
@@ -329,6 +332,7 @@ public sealed partial class CommandItem : Component
     protected override Node Build()
     {
         var scope = Use<CommandScope>();
+        _ = Use<CommandTreeRevision>();
         string elementId = scope.ItemId(this);
         if (!ReferenceEquals(_registeredScope, scope) || !string.Equals(_registeredId, elementId, StringComparison.Ordinal))
         {

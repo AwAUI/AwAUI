@@ -160,6 +160,8 @@ internal sealed class CommandScope
     Func<string, string, double>? _visibleFilter;
     List<CommandItem>? _visible;
 
+    internal int TreeVersion => _itemsVersion;
+
     /// <summary>Items in source order, refreshed by the command root before its children build.</summary>
     internal IReadOnlyList<CommandItem> Items => _items;
 
@@ -176,6 +178,11 @@ internal sealed class CommandScope
         _groupOf.Clear();
         _separatorIndices.Clear();
         var usedSepKeys = new HashSet<object>();
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].Node is CommandSeparator sep && sep.Key is not null)
+                usedSepKeys.Add(sep.Key);
+        }
         int sepIndex = 0;
         for (int i = 0; i < entries.Count; i++)
         {
@@ -193,10 +200,6 @@ internal sealed class CommandScope
                         candidate = "cmd-sep:#" + (++sepIndex);
                     separator.Key = candidate;
                 }
-                else
-                {
-                    usedSepKeys.Add(separator.Key);
-                }
                 sepIndex++;
                 if (!_separatorIndices.ContainsKey(separator.Key))
                     _separatorIndices[separator.Key] = i;
@@ -204,6 +207,12 @@ internal sealed class CommandScope
         }
         var usedKeys = new HashSet<object>();
         var usedIds = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < _items.Count; i++)
+        {
+            var item = _items[i];
+            if (item.Key is not null) usedKeys.Add(item.Key);
+            if (!string.IsNullOrEmpty(item.Id)) usedIds.Add(item.Id!);
+        }
         _itemIds.Clear();
         for (int i = 0; i < _items.Count; i++)
         {
@@ -219,16 +228,11 @@ internal sealed class CommandScope
                     candidate = "cmd:" + baseKey + "#" + suffix++;
                 item.Key = candidate;
             }
-            else
-            {
-                usedKeys.Add(item.Key);
-            }
 
             string resolvedId;
             if (!string.IsNullOrEmpty(item.Id))
             {
                 resolvedId = item.Id!;
-                usedIds.Add(resolvedId);
             }
             else
             {
@@ -494,6 +498,8 @@ internal sealed class CommandScope
     }
 }
 
+internal sealed record CommandTreeRevision(int Version);
+
 internal static class CommandParts
 {
     internal static Node Shell(CommandScope scope, NodeList? children, string rootClass, string? classes,
@@ -502,7 +508,7 @@ internal static class CommandParts
         scope.SuppressListRole = suppressListRole;
         scope.SetTree(children);
         var node = TabsParts.Style(new Div { Children = children ?? new NodeList() }, "command", rootClass, classes, rest);
-        return Context.Provide(scope, node);
+        return Context.Provide(scope, Context.Provide(new CommandTreeRevision(scope.TreeVersion), node));
     }
 }
 

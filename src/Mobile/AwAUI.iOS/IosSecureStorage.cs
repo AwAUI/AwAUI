@@ -20,9 +20,10 @@ namespace AwAUI.iOS;
 public sealed class IosSecureStorage : SecureStorage
 {
     static readonly object s_sharedGate = new();
+    static readonly object s_keychainGate = new();
+    static readonly UTF8Encoding s_strictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     static IosSecureStorage? s_shared;
 
-    readonly object _gate = new();
     readonly string _serviceName;
 
     public IosSecureStorage(string? serviceName = null)
@@ -45,10 +46,13 @@ public sealed class IosSecureStorage : SecureStorage
     {
         if (string.IsNullOrEmpty(key))
             throw new ArgumentException("Key must not be null or empty.", nameof(key));
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<string?>(cancellationToken);
 
-        lock (_gate)
+        lock (s_keychainGate)
         {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<string?>(cancellationToken);
             using var query = new SecRecord(SecKind.GenericPassword)
             {
                 Service = _serviceName,
@@ -76,11 +80,14 @@ public sealed class IosSecureStorage : SecureStorage
             throw new ArgumentException("Key must not be null or empty.", nameof(key));
         if (value is null)
             throw new ArgumentNullException(nameof(value));
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled(cancellationToken);
 
-        byte[] bytes = Encoding.UTF8.GetBytes(value);
-        lock (_gate)
+        byte[] bytes = s_strictUtf8.GetBytes(value);
+        lock (s_keychainGate)
         {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
             using var valueData = NSData.FromArray(bytes);
             using var record = new SecRecord(SecKind.GenericPassword)
             {
@@ -104,6 +111,8 @@ public sealed class IosSecureStorage : SecureStorage
                     Accessible = SecAccessible.AfterFirstUnlockThisDeviceOnly,
                 };
                 status = SecKeyChain.Update(query, update);
+                if (status == SecStatusCode.ItemNotFound)
+                    status = SecKeyChain.Add(record);
             }
 
             IosKeychainStatus.EnsureWriteSucceeded((int)status);
@@ -116,10 +125,13 @@ public sealed class IosSecureStorage : SecureStorage
     {
         if (string.IsNullOrEmpty(key))
             throw new ArgumentException("Key must not be null or empty.", nameof(key));
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<bool>(cancellationToken);
 
-        lock (_gate)
+        lock (s_keychainGate)
         {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<bool>(cancellationToken);
             using var query = new SecRecord(SecKind.GenericPassword)
             {
                 Service = _serviceName,
@@ -132,9 +144,12 @@ public sealed class IosSecureStorage : SecureStorage
 
     public override Task ClearAsync(CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        lock (_gate)
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled(cancellationToken);
+        lock (s_keychainGate)
         {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
             using var query = new SecRecord(SecKind.GenericPassword)
             {
                 Service = _serviceName,

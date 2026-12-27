@@ -25,6 +25,7 @@ public sealed class AndroidSecureStorage : SecureStorage
     const string CipherTransformation = "AES/GCM/NoPadding";
 
     static readonly object s_sharedGate = new();
+    static readonly object s_keyStoreGate = new();
     static AndroidSecureStorage? s_shared;
 
     readonly object _gate = new();
@@ -59,11 +60,14 @@ public sealed class AndroidSecureStorage : SecureStorage
     {
         if (string.IsNullOrEmpty(key))
             throw new ArgumentException("Key must not be null or empty.", nameof(key));
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<string?>(cancellationToken);
 
         string storageKey = MobileStorageNaming.ComputeAndroidSecureStorageKey(key);
         lock (_gate)
         {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<string?>(cancellationToken);
             if (!_preferences.Contains(storageKey))
                 return Task.FromResult<string?>(null);
 
@@ -82,7 +86,7 @@ public sealed class AndroidSecureStorage : SecureStorage
 
             try
             {
-                ISecretKey secretKey = GetExistingSecretKeyLocked();
+                using ISecretKey secretKey = GetExistingSecretKey();
                 using var cipher = Cipher.GetInstance(CipherTransformation)
                     ?? throw new InvalidOperationException("Android AES/GCM cipher is unavailable.");
                 using var gcmSpec = new GCMParameterSpec(MobileSecureEnvelope.GcmTagLengthBits, iv);
@@ -110,7 +114,8 @@ public sealed class AndroidSecureStorage : SecureStorage
             throw new ArgumentException("Key must not be null or empty.", nameof(key));
         if (value is null)
             throw new ArgumentNullException(nameof(value));
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled(cancellationToken);
 
         string storageKey = MobileStorageNaming.ComputeAndroidSecureStorageKey(key);
         byte[] plaintext = MobileSecureEnvelope.EncodePlaintext(value);
@@ -118,19 +123,13 @@ public sealed class AndroidSecureStorage : SecureStorage
 
         lock (_gate)
         {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+
             string encoded;
             try
             {
-                ISecretKey secretKey = GetOrCreateSecretKeyLocked();
-                using var cipher = Cipher.GetInstance(CipherTransformation)
-                    ?? throw new InvalidOperationException("Android AES/GCM cipher is unavailable.");
-                cipher.Init(CipherMode.EncryptMode, secretKey);
-                cipher.UpdateAAD(aad);
-                byte[]? ciphertextWithTag = cipher.DoFinal(plaintext);
-                byte[]? iv = cipher.GetIV();
-                if (iv is null || ciphertextWithTag is null)
-                    throw new InvalidOperationException("Android secure storage encryption produced empty output.");
-                encoded = MobileSecureEnvelope.PackEncryptedPayload(iv, ciphertextWithTag);
+                encoded = EncryptWithKeyRecoveryLocked(plaintext, aad);
             }
             catch (InvalidOperationException)
             {
@@ -155,11 +154,14 @@ public sealed class AndroidSecureStorage : SecureStorage
     {
         if (string.IsNullOrEmpty(key))
             throw new ArgumentException("Key must not be null or empty.", nameof(key));
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<bool>(cancellationToken);
 
         string storageKey = MobileStorageNaming.ComputeAndroidSecureStorageKey(key);
         lock (_gate)
         {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<bool>(cancellationToken);
             if (!_preferences.Contains(storageKey))
                 return Task.FromResult(false);
 
@@ -174,9 +176,12 @@ public sealed class AndroidSecureStorage : SecureStorage
 
     public override Task ClearAsync(CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled(cancellationToken);
         lock (_gate)
         {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
             using var editor = _preferences.Edit()
                 ?? throw new InvalidOperationException("Android SharedPreferences editor is unavailable.");
             editor.Clear();
@@ -186,26 +191,77 @@ public sealed class AndroidSecureStorage : SecureStorage
         return Task.CompletedTask;
     }
 
-    ISecretKey GetExistingSecretKeyLocked()
+    string EncryptWithKeyRecoveryLocked(byte[] plaintext, byte[] aad)
     {
-        using var keyStore = LoadKeyStoreLocked();
-        if (!keyStore.ContainsAlias(_keyAlias))
-            throw new InvalidOperationException($"Android KeyStore key '{_keyAlias}' is missing.");
-        var key = keyStore.GetKey(_keyAlias, null) as ISecretKey;
-        return key ?? throw new InvalidOperationException($"Android KeyStore entry '{_keyAlias}' is not a valid secret key.");
+        try
+        {
+            return EncryptOnce(plaintext, aad, recreateKey: false);
+        }
+        catch (KeyPermanentlyInvalidatedException)
+        {
+            return EncryptOnce(plaintext, aad, recreateKey: true);
+        }
+        catch (UnrecoverableKeyException)
+        {
+            return EncryptOnce(plaintext, aad, recreateKey: true);
+        }
     }
 
-    ISecretKey GetOrCreateSecretKeyLocked()
+    string EncryptOnce(byte[] plaintext, byte[] aad, bool recreateKey)
     {
-        using var keyStore = LoadKeyStoreLocked();
-        if (keyStore.ContainsAlias(_keyAlias))
-        {
-            var existing = keyStore.GetKey(_keyAlias, null) as ISecretKey;
-            if (existing is not null)
-                return existing;
-            throw new InvalidOperationException($"Android KeyStore entry '{_keyAlias}' is not a valid secret key.");
-        }
+        using ISecretKey secretKey = recreateKey ? RecreateSecretKey() : GetOrCreateSecretKey();
+        using var cipher = Cipher.GetInstance(CipherTransformation)
+            ?? throw new InvalidOperationException("Android AES/GCM cipher is unavailable.");
+        cipher.Init(CipherMode.EncryptMode, secretKey);
+        cipher.UpdateAAD(aad);
+        byte[]? ciphertextWithTag = cipher.DoFinal(plaintext);
+        byte[]? iv = cipher.GetIV();
+        if (iv is null || ciphertextWithTag is null)
+            throw new InvalidOperationException("Android secure storage encryption produced empty output.");
+        return MobileSecureEnvelope.PackEncryptedPayload(iv, ciphertextWithTag);
+    }
 
+    ISecretKey GetExistingSecretKey()
+    {
+        lock (s_keyStoreGate)
+        {
+            using var keyStore = LoadKeyStoreLocked();
+            if (!keyStore.ContainsAlias(_keyAlias))
+                throw new InvalidOperationException($"Android KeyStore key '{_keyAlias}' is missing.");
+            var key = keyStore.GetKey(_keyAlias, null) as ISecretKey;
+            return key ?? throw new InvalidOperationException($"Android KeyStore entry '{_keyAlias}' is not a valid secret key.");
+        }
+    }
+
+    ISecretKey GetOrCreateSecretKey()
+    {
+        lock (s_keyStoreGate)
+        {
+            using var keyStore = LoadKeyStoreLocked();
+            if (keyStore.ContainsAlias(_keyAlias))
+            {
+                var existing = keyStore.GetKey(_keyAlias, null) as ISecretKey;
+                if (existing is not null)
+                    return existing;
+                throw new InvalidOperationException($"Android KeyStore entry '{_keyAlias}' is not a valid secret key.");
+            }
+            return GenerateSecretKeyLocked();
+        }
+    }
+
+    ISecretKey RecreateSecretKey()
+    {
+        lock (s_keyStoreGate)
+        {
+            using var keyStore = LoadKeyStoreLocked();
+            if (keyStore.ContainsAlias(_keyAlias))
+                keyStore.DeleteEntry(_keyAlias);
+            return GenerateSecretKeyLocked();
+        }
+    }
+
+    ISecretKey GenerateSecretKeyLocked()
+    {
         using var keyGenerator = KeyGenerator.GetInstance(KeyProperties.KeyAlgorithmAes, AndroidKeyStoreProvider)
             ?? throw new InvalidOperationException("Android KeyStore AES key generator is unavailable.");
         using var specBuilder = new KeyGenParameterSpec.Builder(

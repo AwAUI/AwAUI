@@ -524,11 +524,12 @@ public class X11DesktopXdndTests
         session.OnInput2HierarchyChanged(id => id == 2);
         Assert.True(session.IsActive);
 
-        // 正在抓取的 device 2 被移除时自动结束拖动，且不再向已移除设备调用 XIUngrabDevice
+        // 正在抓取的 device 2 被移除时自动结束拖动，不再向已移除设备调用 XIUngrabDevice，但仍需通知窗口清理按下状态
         session.OnInput2HierarchyChanged(_ => false);
         Assert.False(session.IsActive);
         Assert.Equal(DragDropEffects.None, await tcs.Task);
         Assert.Empty(io.Input2Ungrabs);
+        Assert.Equal(1, io.CancelNotifications);
         Assert.Equal(1, io.SelectionReleases);
     }
 

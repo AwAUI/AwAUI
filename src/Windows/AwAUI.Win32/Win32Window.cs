@@ -39,7 +39,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     Color? _titleBarColor;
     Color? _titleBarTextColor;
     bool _resizable;
-    bool _excludeFromCapture;
+    volatile bool _excludeFromCapture;
     bool _inBorderlessResize;
     int _lastCornerPreference = -1;
     int _lastDarkMode = -1;
@@ -375,7 +375,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     {
         if (_closed || _hwnd == IntPtr.Zero) return false;
         if (!SupportsExcludeFromCapture)
-            return !exclude;
+            return false;
         if (!_platform.Dispatcher.CheckAccess())
         {
             _platform.Dispatcher.Post(() => SetExcludeFromCapture(exclude));
@@ -387,7 +387,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     bool ApplyExcludeFromCaptureCore(bool exclude)
     {
-        if (_hwnd == IntPtr.Zero) return false;
+        if (_closed || _hwnd == IntPtr.Zero) return false;
         uint affinity = Win32WindowChromeLogic.ResolveDisplayAffinity(exclude);
         if (User32.SetWindowDisplayAffinity(_hwnd, affinity) == 0)
             return false;

@@ -66,7 +66,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     WindowState _lastState;
     WindowState _pendingState;   // 显示后要应用的状态（全屏等需要窗口已上屏）
     bool _topmost;
-    bool _excludeFromCapture;
+    volatile bool _excludeFromCapture;
     bool _active;
     bool _transparentBackground;
     readonly WindowDecorations _decorations;
