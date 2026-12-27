@@ -969,17 +969,15 @@ public sealed unsafe class WaylandPlatform : PlatformBackend, IDisposable
     {
         if (!_axisTracker.HasEvents || _pointerFocus is not { } win)
         {
-            _axisTracker.EndFrame(MonotonicTime());
+            _axisTracker.EndCombinedFrame(MonotonicTime());
             return;
         }
 
         uint? source = _axisTracker.Source;
-        foreach (var axisEvent in _axisTracker.EndFrame(MonotonicTime()))
+        if (_axisTracker.EndCombinedFrame(MonotonicTime()) is { } combined)
         {
-            win.DispatchPointer(WaylandInput.MapAxisWheel(
-                _pointerPos, axisEvent.Axis, axisEvent.Value,
-                source, axisEvent.DiscreteSteps, axisEvent.Value120, _pointerButtons, _xkb.Modifiers,
-                axisEvent.Timestamp, axisEvent.Phase));
+            win.DispatchPointer(WaylandInput.MapCombinedAxisWheel(
+                _pointerPos, combined, source, _pointerButtons, _xkb.Modifiers));
         }
     }
 

@@ -12,21 +12,33 @@ internal static class EdgeMotion
 
     public static double Drag(in ScrollMetrics m, double delta, double limit, double response)
     {
-        if (!double.IsFinite(delta) || delta == 0) return 0;
+        if (!double.IsFinite(delta) || delta == 0 || !double.IsFinite(limit) || limit <= 0 || !double.IsFinite(response) || response <= 0)
+            return 0;
         double target = m.Pixels + delta;
         if (!m.OutOfRange && target >= m.MinScrollExtent && target <= m.MaxScrollExtent) return delta;
 
-        // 先反解已显示的位移，再按累计拖动距离求值。只阻尼越界部分；分包、合并和反向输入走同一曲线。
         double edge = Math.Clamp(m.Pixels, m.MinScrollExtent, m.MaxScrollExtent);
         double past = m.Pixels - edge;
-        double pull = past / (response * Math.Max(1e-8, 1 - Math.Abs(past) / limit));
+        // 视口缩小等情况可能使已显示的越界量不小于上限：外拉不再增加，回拉直接向边界收拢，避免在渐近线附近锁死。
+        if (Math.Abs(past) >= limit)
+        {
+            if (delta * past > 0) return 0;
+            if ((target - edge) * past > 0) return delta;
+            double inBound = Math.Clamp(target, m.MinScrollExtent, m.MaxScrollExtent);
+            double excess = (target - inBound) * response;
+            return inBound - m.Pixels + excess / (1 + Math.Abs(excess) / limit);
+        }
+
+        // 先反解已显示的位移，再按累计拖动距离求值。只阻尼越界部分；分包、合并和反向输入走同一曲线。
+        double pull = past / (response * (1 - Math.Abs(past) / limit));
         target = edge + pull + delta;
         double bound = Math.Clamp(target, m.MinScrollExtent, m.MaxScrollExtent);
         double outside = (target - bound) * response;
         return bound - m.Pixels + outside / (1 + Math.Abs(outside) / limit);
     }
 
-    static double StretchLimit(double viewport) => Math.Max(1, viewport * MaxStretchFraction);
+    static double StretchLimit(double viewport) =>
+        double.IsFinite(viewport) && viewport > 0 ? Math.Max(1, viewport * MaxStretchFraction) : 1;
 
     // 仅内置 ClampingPhysics 需要补上视觉拉伸。自定义物理自行决定拖动阻尼和释放轨迹。
     public static double Apply(ScrollPhysics physics, in ScrollMetrics m, double delta) =>

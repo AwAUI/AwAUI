@@ -56,8 +56,8 @@ internal sealed unsafe class X11Input2Devices
 
         ulong absPressure = InternAtom(display, "Abs Pressure");
         ulong absMtPressure = InternAtom(display, "Abs MT Pressure");
-        ulong tapping = InternAtom(display, "libinput Tapping Enabled");
-        ulong synaptics = InternAtom(display, "Synaptics Capabilities");
+        ulong tapping = InternExistingAtom(display, "libinput Tapping Enabled");
+        ulong synaptics = InternExistingAtom(display, "Synaptics Capabilities");
         try
         {
             byte* basePtr = (byte*)devices;
@@ -102,7 +102,7 @@ internal sealed unsafe class X11Input2Devices
                     else if (type == Xi.XITouchClass)
                     {
                         // XITouchClassInfo.mode 与 XIValuatorClassInfo.number 均位于偏移 8。
-                        info.IsTouchpad = number == Xi.XIDependentTouch;
+                        if (number == Xi.XIDependentTouch) info.IsTouchpad = true;
                     }
                     else if (type == Xi.XIScrollClass)
                     {
@@ -124,10 +124,23 @@ internal sealed unsafe class X11Input2Devices
                 // pointers carry the authoritative valuator classes. Keep all devices; lookup prefers sourceid.
                 // libinput 没有暴露触点时用触控板专有属性识别。仅在枚举设备时查询，绝不在 Motion 上往返 X Server。
                 if (use is not (Xi.XISlavePointer or Xi.XIFloatingSlave)) info.IsTouchpad = false;
-                else if (!info.IsTouchpad && (info.VerticalScrollNumber >= 0 || info.HorizontalScrollNumber >= 0))
+                else if (!info.IsTouchpad && (tapping | synaptics) != 0 && (info.VerticalScrollNumber >= 0 || info.HorizontalScrollNumber >= 0))
                 {
                     int propertyCount = 0;
-                    ulong* properties = Xi.XIListProperties(display, deviceId, &propertyCount);
+                    ulong* properties = null;
+                    XErrors.Trap();
+                    try
+                    {
+                        properties = Xi.XIListProperties(display, deviceId, &propertyCount);
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        properties = null;
+                    }
+                    finally
+                    {
+                        XErrors.Untrap();
+                    }
                     if (properties != null)
                     {
                         try
@@ -146,5 +159,11 @@ internal sealed unsafe class X11Input2Devices
             Xi.XIFreeDeviceInfo(devices);
         }
         return result;
+    }
+
+    static ulong InternExistingAtom(IntPtr display, string name)
+    {
+        var bytes = System.Text.Encoding.ASCII.GetBytes(name + '\0');
+        fixed (byte* p = bytes) return XInternAtom(display, p, 1);
     }
 }

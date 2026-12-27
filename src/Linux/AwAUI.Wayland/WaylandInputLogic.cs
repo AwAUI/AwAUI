@@ -141,6 +141,39 @@ internal readonly struct WaylandAxisFrameEvent
     public TimeSpan Timestamp { get; }
 }
 
+/// <summary>One combined frame of vertical and horizontal <c>wl_pointer.axis*</c> events.</summary>
+internal readonly struct WaylandCombinedAxisEvent
+{
+    public WaylandCombinedAxisEvent(
+        double verticalValue,
+        int? verticalDiscrete,
+        int? verticalValue120,
+        double horizontalValue,
+        int? horizontalDiscrete,
+        int? horizontalValue120,
+        ScrollPhase phase,
+        TimeSpan timestamp)
+    {
+        VerticalValue = verticalValue;
+        VerticalDiscrete = verticalDiscrete;
+        VerticalValue120 = verticalValue120;
+        HorizontalValue = horizontalValue;
+        HorizontalDiscrete = horizontalDiscrete;
+        HorizontalValue120 = horizontalValue120;
+        Phase = phase;
+        Timestamp = timestamp;
+    }
+
+    public double VerticalValue { get; }
+    public int? VerticalDiscrete { get; }
+    public int? VerticalValue120 { get; }
+    public double HorizontalValue { get; }
+    public int? HorizontalDiscrete { get; }
+    public int? HorizontalValue120 { get; }
+    public ScrollPhase Phase { get; }
+    public TimeSpan Timestamp { get; }
+}
+
 /// <summary>
 /// Accumulates the double-buffered <c>wl_pointer.axis*</c> events of one frame and synthesizes
 /// AwAUI scroll phases for finger sources. Wayland has no explicit begin event: the first non-zero
@@ -217,6 +250,63 @@ internal sealed class WaylandAxisTracker
         s.Stop = true;
         s.StopTime = time;
         _hasEvents = true;
+    }
+
+    /// <summary>
+    /// Combines both axes of the current <c>wl_pointer.frame</c> into a single scroll event with a unified
+    /// finger gesture <see cref="ScrollPhase"/> (preserving diagonal axis lock and avoiding premature <see cref="ScrollPhase.Ended"/>
+    /// when one axis stops before the other).
+    /// </summary>
+    public WaylandCombinedAxisEvent? EndCombinedFrame(TimeSpan fallbackTimestamp)
+    {
+        WaylandCombinedAxisEvent? result = null;
+        if (_hasEvents)
+        {
+            bool vMotion = _vertical.Value != 0 || _vertical.Discrete is not null || _vertical.Value120 is not null;
+            bool hMotion = _horizontal.Value != 0 || _horizontal.Discrete is not null || _horizontal.Value120 is not null;
+            bool hasMotion = vMotion || hMotion;
+            bool finger = _hasSource && _source == WaylandNative.WL_POINTER_AXIS_SOURCE_FINGER;
+            uint time = _vertical.EventTime ?? _horizontal.EventTime ?? _vertical.StopTime ?? _horizontal.StopTime ?? 0;
+            TimeSpan timestamp = time != 0 ? TimeSpan.FromMilliseconds(time) : fallbackTimestamp;
+
+            if (!finger)
+            {
+                _vertical.Active = _horizontal.Active = false;
+                if (hasMotion)
+                {
+                    result = new WaylandCombinedAxisEvent(
+                        _vertical.Value, _vertical.Discrete, _vertical.Value120,
+                        _horizontal.Value, _horizontal.Discrete, _horizontal.Value120,
+                        ScrollPhase.None, timestamp);
+                }
+            }
+            else
+            {
+                bool anyWasActive = _vertical.Active || _horizontal.Active;
+                if (vMotion) _vertical.Active = !_vertical.Stop;
+                else if (_vertical.Stop) _vertical.Active = false;
+                if (hMotion) _horizontal.Active = !_horizontal.Stop;
+                else if (_horizontal.Stop) _horizontal.Active = false;
+                bool anyNowActive = _vertical.Active || _horizontal.Active;
+
+                if (hasMotion)
+                {
+                    ScrollPhase phase = !anyNowActive
+                        ? ScrollPhase.Ended
+                        : anyWasActive ? ScrollPhase.Changed : ScrollPhase.Began;
+                    result = new WaylandCombinedAxisEvent(
+                        _vertical.Value, _vertical.Discrete, _vertical.Value120,
+                        _horizontal.Value, _horizontal.Discrete, _horizontal.Value120,
+                        phase, timestamp);
+                }
+                else if ((_vertical.Stop || _horizontal.Stop) && anyWasActive && !anyNowActive)
+                {
+                    result = new WaylandCombinedAxisEvent(0, null, null, 0, null, null, ScrollPhase.Ended, timestamp);
+                }
+            }
+        }
+        Reset();
+        return result;
     }
 
     public List<WaylandAxisFrameEvent> EndFrame(TimeSpan fallbackTimestamp)

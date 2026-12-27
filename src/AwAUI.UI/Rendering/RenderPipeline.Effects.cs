@@ -860,6 +860,12 @@ public sealed partial class RenderPipeline
                 hasAcc3D = false;
                 acc3D = Matrix4x4.Identity;
             }
+            // 祖先处于越界拉伸态时，内容坐标在自身 CSS 变换之前先经过拉伸变换（且被裁剪在视口内）。
+            if (x._scroll is { HasStretch: true } xs && (r.Width > 0 || r.Height > 0))
+            {
+                var vp = ScrollViewportRect(x);
+                if (!vp.IsEmpty) r = r.TransformBounds(StretchMatrix(xs, vp)).Intersect(vp.Inflate(1));
+            }
             if (!xb.HasEffects && !xb.HasVisualMatrix) continue;
             if (xb.Filter is { } f) r = InflateForFilter(f, r);
             if (xb.HasPerspectiveTransform && (r.Width > 0 || r.Height > 0)) r = ProjectBounds4x4(r, xb.Transform3D);
@@ -874,14 +880,14 @@ public sealed partial class RenderPipeline
     void AddDamageIn(Element? space, Rect r)
     {
         if (r.Width <= 0 || r.Height <= 0) return;
-        if (_effectsSeen && space is not null) r = MapDamageToRoot(space, r);
+        if ((_effectsSeen || _stretchSpaceCount > 0) && space is not null) r = MapDamageToRoot(space, r);
         AddDamage(r);
     }
 
     /// <summary>盒的墨迹（位于其父元素的空间）映射到根空间。</summary>
     Rect InkInRoot(RenderBox b)
     {
-        if (!_effectsSeen) return b.Ink;
+        if (!_effectsSeen && _stretchSpaceCount == 0) return b.Ink;
         if (IsParentPreserve3D(b) && b.Style is { } s)
         {
             // preserve-3d 上下文内的子平面带有自身 3D 变换（含 translateZ）：先以完整 4×4 累积至 3D 根再一次性投影

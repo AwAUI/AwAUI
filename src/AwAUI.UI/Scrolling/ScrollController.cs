@@ -399,13 +399,20 @@ public sealed class ScrollController
         else SetOffset(x, y);
     }
 
-    void SetStretch(double x, double y)
+    internal void SetStretch(double x, double y)
     {
         if (_stretchX == x && _stretchY == y) return;
         _stretchX = x;
         _stretchY = y;
         _stretchDirty = true;
         Manager?.StretchChanged(this);
+    }
+
+    internal void ClearStretchWithoutSchedule()
+    {
+        _stretchX = 0;
+        _stretchY = 0;
+        _stretchDirty = false;
     }
 
     internal void SetOffset(double x, double y)

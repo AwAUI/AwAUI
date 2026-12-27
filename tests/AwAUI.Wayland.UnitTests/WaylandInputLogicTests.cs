@@ -119,6 +119,45 @@ public class WaylandInputLogicTests
     }
 
     [Fact]
+    public void AxisTracker_combined_frame_merges_diagonal_motion_and_waits_for_all_axes_to_stop()
+    {
+        var tracker = new WaylandAxisTracker();
+        tracker.OnAxisSource(WaylandNative.WL_POINTER_AXIS_SOURCE_FINGER);
+        tracker.OnAxis(10, WaylandNative.WL_POINTER_AXIS_VERTICAL_SCROLL, 8);
+        tracker.OnAxis(10, WaylandNative.WL_POINTER_AXIS_HORIZONTAL_SCROLL, -4);
+        var f1 = tracker.EndCombinedFrame(TimeSpan.Zero);
+        Assert.NotNull(f1);
+        Assert.Equal(ScrollPhase.Began, f1!.Value.Phase);
+        Assert.Equal(8, f1.Value.VerticalValue);
+        Assert.Equal(-4, f1.Value.HorizontalValue);
+
+        var raw = WaylandInput.MapCombinedAxisWheel(
+            new Point(20, 30), f1.Value, WaylandNative.WL_POINTER_AXIS_SOURCE_FINGER, PointerButtons.None, KeyModifiers.None);
+        Assert.Equal(PointerType.Touch, raw.Device);
+        Assert.Equal(WheelDeltaMode.Pixel, raw.WheelDeltaMode);
+        Assert.True(raw.PreciseWheel);
+        Assert.Equal(4f, raw.WheelDeltaX);
+        Assert.Equal(-8f, raw.WheelDeltaY);
+
+        // One axis stops while the other still moves -> stays Changed, does not emit premature Ended.
+        tracker.OnAxisSource(WaylandNative.WL_POINTER_AXIS_SOURCE_FINGER);
+        tracker.OnAxisStop(20, WaylandNative.WL_POINTER_AXIS_HORIZONTAL_SCROLL);
+        tracker.OnAxis(20, WaylandNative.WL_POINTER_AXIS_VERTICAL_SCROLL, 6);
+        var f2 = tracker.EndCombinedFrame(TimeSpan.Zero);
+        Assert.NotNull(f2);
+        Assert.Equal(ScrollPhase.Changed, f2!.Value.Phase);
+
+        // Remaining active axis stops -> emits unified Ended.
+        tracker.OnAxisSource(WaylandNative.WL_POINTER_AXIS_SOURCE_FINGER);
+        tracker.OnAxisStop(30, WaylandNative.WL_POINTER_AXIS_VERTICAL_SCROLL);
+        var f3 = tracker.EndCombinedFrame(TimeSpan.Zero);
+        Assert.NotNull(f3);
+        Assert.Equal(ScrollPhase.Ended, f3!.Value.Phase);
+        Assert.Equal(0, f3.Value.VerticalValue);
+        Assert.Equal(0, f3.Value.HorizontalValue);
+    }
+
+    [Fact]
     public void Touch_mapping_uses_primary_button_during_contact()
     {
         Assert.Equal((PointerButtons.Left, PointerButtons.Left), WaylandTouchMapping.ButtonsFor(RawPointerEventType.Down));

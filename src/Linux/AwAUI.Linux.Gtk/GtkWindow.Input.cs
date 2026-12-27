@@ -310,9 +310,13 @@ public sealed unsafe partial class GtkWindow
             case GDK_SCROLL_RIGHT: dx = 1; break;
         }
         var device = scroll_event_device != null ? scroll_event_device(evt) : IntPtr.Zero;
-        bool touchpad = direction == GDK_SCROLL_SMOOTH && device != IntPtr.Zero && gdk_device_get_source != null
+        bool isStopEvent = scroll_event_is_stop != null && scroll_event_is_stop(evt) != 0;
+        bool smoothOrPixels = ApiVersion == GtkApiVersion.Gtk4 && gdk_scroll_event_get_unit != null
+            ? (pixels || isStopEvent)
+            : direction == GDK_SCROLL_SMOOTH;
+        bool touchpad = smoothOrPixels && device != IntPtr.Zero && gdk_device_get_source != null
             && GtkInput.IsTouchpad(ApiVersion == GtkApiVersion.Gtk4, gdk_device_get_source(device));
-        bool stop = touchpad && scroll_event_is_stop != null && scroll_event_is_stop(evt) != 0;
+        bool stop = touchpad && isStopEvent;
         Events?.OnPointer(_input.Wheel(position, dx, dy, pixels, mods, time, touchpad, stop));
     }
 }

@@ -267,6 +267,23 @@ public sealed partial class RenderPipeline
             if (metricsChanged) c.NotifyReactiveOffset();
             return;
         }
+        if (c.HasStretch)
+        {
+            c.SetStretch(0, 0);
+            if (e.Parent is null) _escapeDirty = true;
+        }
+        if (metricsChanged)
+        {
+            if (c._preciseWheelX && (c._wheelSegmentX.Target < 0 || c._wheelSegmentX.Target > c.MaxOffsetX))
+                c._preciseWheelX = false;
+            if (c._preciseWheelY && (c._wheelSegmentY.Target < 0 || c._wheelSegmentY.Target > c.MaxOffsetY))
+                c._preciseWheelY = false;
+            if (!c._preciseWheelX && !c._preciseWheelY)
+            {
+                c._preciseWheelOverscroll = false;
+                c._preciseBounceAt = double.NaN;
+            }
+        }
         double nx = c.Clamp(c._x, 0), ny = c.Clamp(c._y, 1);
         if (nx == c._x && ny == c._y)
         {
@@ -313,11 +330,22 @@ public sealed partial class RenderPipeline
         var box = e.Render;
         if (box is null || !box.HasBox || box.Layout is not { } node || box.Kind != BoxKind.Container) return;
         int axes = ScrollAxes(e);
-        if (axes == 0) return;
+        if (axes == 0)
+        {
+            bool hadStretch = c.HasStretch || c._stretchDirty;
+            c.ClearStretchWithoutSchedule();
+            if (hadStretch)
+            {
+                if (e.Parent is null) _escapeDirty = true;
+                RepaintScrollViewport(e, box);
+            }
+            return;
+        }
         double nx = (axes & ScrollContainerX) != 0 ? SnapOffset(c.TranslationX(c._x)) : 0;
         double ny = (axes & ScrollContainerY) != 0 ? SnapOffset(c._y) : 0;
         bool stretchChanged = c._stretchDirty;
         c._stretchDirty = false;
+        if (stretchChanged && e.Parent is null) _escapeDirty = true;
         if (stretchChanged || c.HasStretch)
         {
             // 伸缩帧不能用前一帧的位块平移。仅拉伸时无需遍历或重新布局后代。
@@ -375,6 +403,15 @@ public sealed partial class RenderPipeline
     // 每个内容片段有自己的父裁剪和命中空间，跨帧复用，首次拉伸前不分配。
     List<HitSpace>? _stretchSpaces;
     int _stretchSpaceCount;
+
+    static Matrix3x2 StretchMatrix(ScrollController c, Rect viewport)
+    {
+        float sx = 1 + (float)Math.Min(EdgeMotion.MaxStretchFraction, Math.Abs(c._stretchX) / Math.Max(1, viewport.Width));
+        float sy = 1 + (float)Math.Min(EdgeMotion.MaxStretchFraction, Math.Abs(c._stretchY) / Math.Max(1, viewport.Height));
+        var origin = new Vector2(c.TranslationX(c._stretchX) < 0 ? viewport.Left : viewport.Right,
+            c._stretchY < 0 ? viewport.Top : viewport.Bottom);
+        return Matrix3x2.CreateScale(sx, sy, origin);
+    }
 
     Matrix3x2 StretchContent(ScrollController c, Rect viewport)
     {
@@ -438,8 +475,8 @@ public sealed partial class RenderPipeline
             anchor.Clear();
             return;
         }
-        // 拖动、惯性 / 平滑动画、滚动条拖动期间不校正；只更新采样，之后的内容变化从滚定后的位置量起
-        bool suppressed = c._dragging || c._gesture || c._simX is not null || c._simY is not null || c._scrollbarPressed != 0;
+        // 拖动、惯性 / 平滑动画、精确滚轮插值、滚动条拖动期间不校正；只更新采样，之后的内容变化从滚定后的位置量起
+        bool suppressed = c.IsScrolling;
         if (!anchor.Usable(e))
         {
             if (requested || suppressed) anchor.Clear();
@@ -577,7 +614,7 @@ public sealed partial class RenderPipeline
         shift = default;
         damageRects = Array.Empty<PixelRect>();
         var e = cand.Element;
-        if (e.Parent is null) return false;
+        if (e.Parent is null || cand.Controller.HasStretch) return false;
         var b = e.Render;
         if (b is null || !b.HasBox || b.Kind != BoxKind.Container || b.Style is not { } s) return false;
         if (b.ClipEscape || b.HasEffects) return false;
@@ -606,9 +643,10 @@ public sealed partial class RenderPipeline
         if (dx != 0 && dy != 0) return false;
         var region = vp.Intersect(_cull);
         if (region.IsEmpty) return false;
-        // 祖先：不能有变换 / 滤镜 / 不透明度组（那些像素不是内容的纯平移），裁剪必须是轴对齐矩形并与视口求交
+        // 祖先：不能有变换 / 滤镜 / 不透明度组 / 越界拉伸（那些像素不是内容的纯平移），裁剪必须是轴对齐矩形并与视口求交
         for (var x = e.Parent; x is not null; x = x.Parent)
         {
+            if (x._scroll is { HasStretch: true }) return false;
             var xb = x.Render;
             if (xb is null) continue;
             if (xb.HasEffects) return false;

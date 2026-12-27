@@ -347,4 +347,116 @@ public class EdgeMotionTests
         Pointer(w, type, Inside + new Point(0, dy), PointerType.Touch, 7,
             type is RawPointerEventType.Down or RawPointerEventType.Up ? PointerButtons.Left : PointerButtons.None,
             type is RawPointerEventType.Down or RawPointerEventType.Move ? PointerButtons.Left : PointerButtons.None, ms);
+
+    [Fact]
+    public void Drag_past_limit_recovers_on_inward_reversal_without_sticking()
+    {
+        // 模拟拖动越界期间视口缩小，使当前越界量 |past| >= limit。
+        var shrunk = new ScrollMetrics(-55, 0, 400, 300);
+        Assert.Equal(0, EdgeMotion.Drag(shrunk, -20, limit: 50, response: 0.6));
+        double step1 = EdgeMotion.Drag(shrunk, 15, limit: 50, response: 0.6);
+        Assert.Equal(15, step1, 6);
+        double after1 = shrunk.Pixels + step1;
+        Assert.Equal(-40, after1, 6);
+        // 回到 (-limit, limit) 内后可以继续顺畅回拉到边界 0。
+        double step2 = EdgeMotion.Drag(shrunk.WithPixels(after1), 500, limit: 50, response: 0.6);
+        Assert.True(after1 + step2 > 0);
+        // 非有限视口 / 上限不产生 NaN。
+        Assert.Equal(0, EdgeMotion.Drag(shrunk, 10, limit: double.NaN, response: 0.6));
+        Assert.Equal(0, EdgeMotion.Drag(shrunk, 10, limit: 0, response: 0.6));
+    }
+
+    [Fact]
+    public void Nested_scroll_inside_stretched_ancestor_disables_scroll_shift_and_matches_full_raster()
+    {
+        var outer = new ScrollController { Physics = ScrollPhysics.Stretch };
+        var (host, window, clock) = Create(new ListApp { Controller = outer, Nested = true });
+        using var _ = host;
+        host.Pipeline.ScrollShiftOptimization = true;
+        // 按住拉动外层容器进入拉伸状态（指针位于 .scroller 内、.inner 下方）
+        window.TrackpadScroll(new Point(110, 150), -60, 0, ScrollPhase.Began, device: PointerType.Touch);
+        Step(host, clock);
+        Assert.True(outer.HasStretch);
+
+        // 在外层保持拉伸的情况下滚动内层容器：必须禁用位块搬移并与全量重绘逐像素一致
+        var inner = host.Root.RootElement.ById("inner").ScrollController;
+        inner.JumpTo(0, 40);
+        host.RunFrame();
+        Assert.Null(host.Pipeline.LastScrollShift);
+        Assert.Equal(FullRaster(host), Pixels(window));
+    }
+
+    sealed class StoppingConnection(ScrollController controller) : NestedScrollConnection
+    {
+        public override System.Numerics.Vector2 OnPreScroll(System.Numerics.Vector2 available, ScrollSource source)
+        {
+            controller.Stop();
+            return default;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PreScroll_calling_Stop_during_trackpad_overscroll_does_not_throw(bool interpolate)
+    {
+        var c = new ScrollController { Physics = ScrollPhysics.Stretch };
+        c.NestedConnection = new StoppingConnection(c);
+        var (host, window, clock) = Create(new ListApp { Controller = c });
+        using var _ = host;
+        host.Pipeline.InterpolatePreciseWheel = interpolate;
+        window.TrackpadScroll(Inside, -40, 0, ScrollPhase.Began, device: PointerType.Touch);
+        Step(host, clock);
+        window.TrackpadScroll(Inside, 0, 0, ScrollPhase.Ended, device: PointerType.Touch);
+        Settle(host, clock);
+        Assert.False(c.HasStretch);
+        Assert.Equal(0, c.OffsetY);
+    }
+
+    [Fact]
+    public void Stretch_clears_when_metrics_change_during_gesture()
+    {
+        var c = new ScrollController { Physics = ScrollPhysics.Stretch };
+        var rows = new State<int>(20);
+        var app = new Lambda { Render = () => new ListApp { Rows = rows.Value, Controller = c } };
+        var (host, window, clock) = Create(app);
+        using var _ = host;
+        window.TrackpadScroll(Inside, -50, 0, ScrollPhase.Began, device: PointerType.Touch);
+        Step(host, clock);
+        Assert.True(c.HasStretch);
+
+        // 手势期间内容收缩导致度量变化：拉伸状态应被清理，不残留变形
+        rows.Value = 1;
+        host.RunFrame();
+        Assert.False(c.HasStretch);
+    }
+
+    [Fact]
+    public void Detached_stretched_controller_clears_stretch_and_bounce_state()
+    {
+        var c = new ScrollController { Physics = ScrollPhysics.Stretch };
+        var show = new State<bool>(true);
+        var app = new Lambda
+        {
+            Render = () => show.Value
+                ? new Div
+                {
+                    Id = "scroller",
+                    Class = "scroller",
+                    ScrollController = c,
+                    Children = [new Div { Style = "height: 600px;" }],
+                }
+                : new Div { Id = "empty" },
+        };
+        var (host, window, clock) = Create(app);
+        using var _ = host;
+        window.TrackpadScroll(Inside, -50, 0, ScrollPhase.Began, device: PointerType.Touch);
+        Step(host, clock);
+        Assert.True(c.HasStretch);
+
+        show.Value = false;
+        Step(host, clock);
+        Assert.False(c.HasStretch);
+        Assert.False(c.IsScrolling);
+    }
 }

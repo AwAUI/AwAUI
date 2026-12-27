@@ -1297,6 +1297,46 @@ public class LayerDescriptionParityTests
     }
 
     [Fact]
+    public void Root_viewport_stretch_with_nested_scroll_layer_and_fixed_child_matches_flat_display_list()
+    {
+        var h = new PipelineHarness(new Div
+        {
+            Id = "root",
+            Children =
+            [
+                new Div
+                {
+                    Id = "inner",
+                    Style = "width: 140px; height: 90px; overflow: auto; scrollbar-width: none; background-color: #eeeeee;",
+                    Children =
+                    [
+                        new Div { Style = "height: 50px; background-color: #ee5500;" },
+                        new Div { Style = "height: 80px; background-color: #0088ff;" },
+                    ],
+                },
+                new Div
+                {
+                    Style = "position: relative; z-index: 1; height: 60px; background-color: #66aa33;",
+                    Children =
+                    [
+                        new Div { Style = "position: fixed; left: 160px; top: 20px; width: 40px; height: 40px; background-color: #aa2288;" },
+                    ],
+                },
+                new Div { Style = "height: 220px; background-color: #dddddd;" },
+            ],
+        }, ":root { background-color: #ffffff; }", width: 240, height: 180);
+        h.Frame();
+        var rootScroll = h.Root.RootElement.ScrollController;
+        rootScroll._motionPhysics = ScrollPhysics.Stretch;
+        rootScroll._dragging = true;
+        rootScroll.SetMotion(0, -14);
+        h.Frame();
+
+        Assert.True(rootScroll.HasStretch);
+        AssertParity(h);
+    }
+
+    [Fact]
     public void Scroll_container_with_negative_z_and_overlapping_sibling_matches_commands_and_pixels()
     {
         // design/18 第一期已知缺口：滚动容器本身不建层叠上下文，其负 z 后代画在容器背景之下、正 z 后代与外部后随兄弟按外层上下文排序。

@@ -1444,7 +1444,7 @@ public sealed partial class RenderPipeline
                 if (mb is not { HasBox: true, Style: { } ms }) continue;
                 // 有变换 / clip-path / filter 的上下文是其全部后代的包含块与裁剪作用域，不逃逸（整体施加外部裁剪链）
                 if (clipAbove && mb.Element.Parent is not null && IsStackingContext(mb) && !HasGeometryEffects(ms)) mb.ClipEscape = true;
-                if (ClipsOverflow(ms) && ms.Display != CssDisplay.Contents) clipAbove = true;
+                if (ClipsScrollContent(path[i], ms)) clipAbove = true;
             }
         }
         positioned.Clear();
@@ -3029,76 +3029,95 @@ public sealed partial class RenderPipeline
     void PaintContent(RenderBox b)
     {
         var s = b.Style!;
-        bool clip = ClipsScrollContent(b.Element, s);
         // 跨越 visibility: collapse 的行 / 列的单元格：内容裁剪到单元格（CSS 2.1 §17.5.5）
-        if (!clip && _tableLayout && b.Layout is { TableCellClipped: true }) clip = true;
+        bool clip = ClipsScrollContent(b.Element, s) || (_tableLayout && b.Layout is { TableCellClipped: true });
+        if (clip)
+            PaintClippedContent(b, s);
+        else
+            PaintContentBody(b, s);
+        // 折叠边框模型的表格：所有单元格之后按格线画边框
+        if (_tableLayout && b.Kind == BoxKind.Container) PaintCollapsedTableBorders(b);
+    }
+
+    // 独立成非内联方法，避免深层非裁剪子树递归时在 PaintContent 栈帧上保留大量裁剪/图层局部变量。
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    void PaintClippedContent(RenderBox b, ComputedStyle s)
+    {
         var savedClip = (_hitClip, _hitClipShape, _hitSpace, _cull);
         LayerFrame? scrollOrClipFrame = null;
         LayerFrame? scrollInnerFrame = null;
         bool pausedParent = false;
-        if (clip)
+        if (_dc is { } dc)
         {
-            if (_dc is { } dc)
+            bool isRootStretch = _suppressLayerPush == 0 && b.Element.Parent is null && b.Element._scroll is { HasStretch: true };
+            bool isScroll = _suppressLayerPush == 0 && b.Element.Parent is not null && ScrollAxes(b.Element) != 0 && b.Element._scroll is not null;
+            bool isClipLayer = _suppressLayerPush == 0 && !isScroll && b.Element.Parent is not null && CreatesClipLayer(b.Element, b);
+            if ((isScroll || isClipLayer || isRootStretch) && CurrentLayer is { } cur)
             {
-                bool isScroll = _suppressLayerPush == 0 && b.Element.Parent is not null && ScrollAxes(b.Element) != 0 && b.Element._scroll is not null;
-                bool isClipLayer = _suppressLayerPush == 0 && !isScroll && b.Element.Parent is not null && CreatesClipLayer(b.Element, b);
-                if ((isScroll || isClipLayer) && CurrentLayer is { } cur)
+                PauseLayerSegment(cur);
+                pausedParent = true;
+                dc.Save();
+                var stretch = ClipToPaddingBox(b);
+                if (isRootStretch)
                 {
-                    PauseLayerSegment(cur);
-                    pausedParent = true;
-                    dc.Save();
-                    var stretch = ClipToPaddingBox(b);
+                    var viewport = ScrollViewportRect(b.Element);
+                    scrollOrClipFrame = PushLayerFrame(
+                        b.Element.UniqueId,
+                        SyntheticId(b.Element.UniqueId, SyntheticClip, 0),
+                        LayerFrameKind.Content,
+                        viewport,
+                        CompositorProps.Identity,
+                        new RoundRect(viewport, 0),
+                        LayerReasons.None,
+                        dc: null,
+                        startByte: -1,
+                        isLocalUnit: cur.IsLocalUnit,
+                        unitOrigin: cur.UnitOrigin);
+                    scrollInnerFrame = PushLayerFrame(
+                        b.Element.UniqueId,
+                        SyntheticId(b.Element.UniqueId, SyntheticGroupContent, 0),
+                        LayerFrameKind.Content,
+                        viewport,
+                        CompositorProps.Identity.WithTransform(stretch),
+                        clip: null,
+                        LayerReasons.None,
+                        dc,
+                        dc.CommandByteLength,
+                        isLocalUnit: cur.IsLocalUnit,
+                        unitOrigin: cur.UnitOrigin);
+                }
+                else if (isScroll)
+                {
                     var paddingClip = PaddingBox(b.Element, 0, 0);
                     var clipReasons = !paddingClip.IsRect ? LayerReasons.ClipWithRadius : LayerReasons.None;
-                    if (isScroll)
+                    var controller = b.Element._scroll!;
+                    float appliedX = (float)controller._appliedX;
+                    float appliedY = (float)controller._appliedY;
+                    bool inner = appliedX != 0 || appliedY != 0 || !stretch.IsIdentity;
+                    var contentSize = controller._hasMetrics ? controller.ContentSize : b.Border.Size;
+                    scrollOrClipFrame = PushLayerFrame(
+                        b.Element.UniqueId,
+                        SyntheticId(b.Element.UniqueId, SyntheticScroll, 0),
+                        LayerFrameKind.Scroll,
+                        b.Border,
+                        CompositorProps.Identity.WithScrollOffset(new Point(appliedX, appliedY)),
+                        paddingClip,
+                        LayerReasons.Scroll | clipReasons,
+                        dc: inner ? null : dc,
+                        startByte: inner ? -1 : dc.CommandByteLength,
+                        contentSize: contentSize,
+                        isLocalUnit: cur.IsLocalUnit,
+                        unitOrigin: cur.UnitOrigin);
+                    if (inner)
                     {
-                        var controller = b.Element._scroll!;
-                        float appliedX = (float)controller._appliedX;
-                        float appliedY = (float)controller._appliedY;
-                        bool inner = appliedX != 0 || appliedY != 0 || !stretch.IsIdentity;
-                        var contentSize = controller._hasMetrics ? controller.ContentSize : b.Border.Size;
-                        scrollOrClipFrame = PushLayerFrame(
+                        scrollInnerFrame = PushLayerFrame(
                             b.Element.UniqueId,
-                            SyntheticId(b.Element.UniqueId, SyntheticScroll, 0),
-                            LayerFrameKind.Scroll,
-                            b.Border,
-                            CompositorProps.Identity.WithScrollOffset(new Point(appliedX, appliedY)),
-                            paddingClip,
-                            LayerReasons.Scroll | clipReasons,
-                            dc: inner ? null : dc,
-                            startByte: inner ? -1 : dc.CommandByteLength,
-                            contentSize: contentSize,
-                            isLocalUnit: cur.IsLocalUnit,
-                            unitOrigin: cur.UnitOrigin);
-                        if (inner)
-                        {
-                            scrollInnerFrame = PushLayerFrame(
-                                b.Element.UniqueId,
-                                SyntheticId(b.Element.UniqueId, SyntheticGroupContent, 0),
-                                LayerFrameKind.Content,
-                                b.Border,
-                                CompositorProps.Identity.WithTransform(stretch * Matrix3x2.CreateTranslation(appliedX, appliedY)),
-                                clip: null,
-                                LayerReasons.None,
-                                dc,
-                                dc.CommandByteLength,
-                                isLocalUnit: cur.IsLocalUnit,
-                                unitOrigin: cur.UnitOrigin);
-                        }
-                    }
-                    else
-                    {
-                        var clipLayerId = IsStackingContext(b)
-                            ? SyntheticId(b.Element.UniqueId, SyntheticClip, 0)
-                            : LayerId.FromElementId(b.Element.UniqueId);
-                        scrollOrClipFrame = PushLayerFrame(
-                            b.Element.UniqueId,
-                            clipLayerId,
+                            SyntheticId(b.Element.UniqueId, SyntheticGroupContent, 0),
                             LayerFrameKind.Content,
                             b.Border,
-                            CompositorProps.Identity,
-                            paddingClip,
-                            clipReasons,
+                            CompositorProps.Identity.WithTransform(stretch * Matrix3x2.CreateTranslation(appliedX, appliedY)),
+                            clip: null,
+                            LayerReasons.None,
                             dc,
                             dc.CommandByteLength,
                             isLocalUnit: cur.IsLocalUnit,
@@ -3107,15 +3126,46 @@ public sealed partial class RenderPipeline
                 }
                 else
                 {
-                    dc.Save();
-                    ClipToPaddingBox(b);
+                    var paddingClip = PaddingBox(b.Element, 0, 0);
+                    var clipReasons = !paddingClip.IsRect ? LayerReasons.ClipWithRadius : LayerReasons.None;
+                    var clipLayerId = IsStackingContext(b)
+                        ? SyntheticId(b.Element.UniqueId, SyntheticClip, 0)
+                        : LayerId.FromElementId(b.Element.UniqueId);
+                    scrollOrClipFrame = PushLayerFrame(
+                        b.Element.UniqueId,
+                        clipLayerId,
+                        LayerFrameKind.Content,
+                        b.Border,
+                        CompositorProps.Identity,
+                        paddingClip,
+                        clipReasons,
+                        dc,
+                        dc.CommandByteLength,
+                        isLocalUnit: cur.IsLocalUnit,
+                        unitOrigin: cur.UnitOrigin);
                 }
             }
             else
             {
+                dc.Save();
                 ClipToPaddingBox(b);
             }
         }
+        else
+        {
+            ClipToPaddingBox(b);
+        }
+        PaintContentBody(b, s);
+        if (scrollInnerFrame is not null) PopLayerFrame();
+        if (scrollOrClipFrame is not null) PopLayerFrame();
+        _dc?.Restore();
+        if (pausedParent && _dc is { } dcEnd)
+            ResumeLayerSegment(CurrentLayer, dcEnd, CurrentLayer?.IsLocalUnit ?? false, CurrentLayer?.UnitOrigin ?? default);
+        (_hitClip, _hitClipShape, _hitSpace, _cull) = savedClip;
+    }
+
+    void PaintContentBody(RenderBox b, ComputedStyle s)
+    {
         if (b.Kind == BoxKind.Paragraph)
         {
             // 段落列表项的 outside 标记（容器列表项的标记经 LayoutMapper.PaintOrder 绘制）
@@ -3201,17 +3251,6 @@ public sealed partial class RenderPipeline
                 }
             }
         }
-        if (clip)
-        {
-            if (scrollInnerFrame is not null) PopLayerFrame();
-            if (scrollOrClipFrame is not null) PopLayerFrame();
-            _dc?.Restore();
-            if (pausedParent && _dc is { } dc)
-                ResumeLayerSegment(CurrentLayer, dc, CurrentLayer?.IsLocalUnit ?? false, CurrentLayer?.UnitOrigin ?? default);
-        }
-        // 折叠边框模型的表格：所有单元格之后按格线画边框
-        if (_tableLayout && b.Kind == BoxKind.Container) PaintCollapsedTableBorders(b);
-        (_hitClip, _hitClipShape, _hitSpace, _cull) = savedClip;
     }
 
     /// <summary>

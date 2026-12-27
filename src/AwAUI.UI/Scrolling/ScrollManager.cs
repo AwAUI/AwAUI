@@ -146,10 +146,8 @@ internal sealed class ScrollManager
             var c = _active[i];
             if (c._element is not { IsAttached: true })
             {
-                c._simX = c._simY = null;
-                c.CompleteAnimation();
+                c.Stop();
                 c._gesture = c._dragging = false;
-                c._preciseWheelX = c._preciseWheelY = false;
                 c._scrollbarPressed = 0;
                 _active.RemoveAt(i);
                 continue;
@@ -470,7 +468,7 @@ internal sealed class ScrollManager
     /// 没有阶段信号的精确设备和 Windows 的精密触控板按帧追赶 target，其余带阶段的手势直接跟随。
     /// 带相位的触控板输入始终使用内置的线性间隔插值，不受 <see cref="ScrollController.PreciseWheelAnimation"/> 等配置影响。
     /// </summary>
-    void ScrollByPrecise(ScrollController c, double dx, double dy, double now, bool bounceX, bool bounceY, bool isMomentum, bool interpolate, bool hasPhase)
+    void ScrollByPrecise(ScrollController c, double dx, double dy, double now, bool bounceX, bool bounceY, bool isMomentum, bool interpolate, bool hasPhase, ScrollPhysics? physics)
     {
         bool hooks = c.NestedConnection is not null;
         var available = new Vector2((float)dx, (float)dy);
@@ -505,27 +503,32 @@ internal sealed class ScrollManager
             ? ScrollPhysics.DefaultPreciseWheelAnimation(elapsedMs)
             : ResolvePreciseWheelAnimation(c, elapsedMs);
         double animDuration = Math.Max(0, animation.Duration.TotalSeconds);
-        double defaultDuration = ScrollPhysics.DefaultPreciseWheelAnimation(elapsedMs).Duration.TotalSeconds;
+        // 高刷新率触控板（120/240 Hz）下保留低至 1ms 的真实采样间隔，避免 8ms 下限削弱撞边速度。
+        double impactDuration = double.IsFinite(elapsedMs) && elapsedMs > 0 && elapsedMs <= 80
+            ? Math.Clamp(elapsedMs, 1, 50) / 1000
+            : 0.016;
         // 反向输入立即接管：不要先耗尽上一方向尚未追完的 target，否则会出现继续前冲或拉回。
         double inputBaseX = (baseX - fromX) * dx < 0 ? fromX : baseX;
         double inputBaseY = (baseY - fromY) * dy < 0 ? fromY : baseY;
         // 系统惯性只交接一次。一个轴撞边后，另一个轴仍可以继续接收 DirectManipulation 增量。
-        bool overpan = isMomentum && c._motionPhysics is OverpanPhysics;
-        bool hitX = overpan && bounceX && (_momentumHitX || StartOverpan(c, 0, now, fromX, inputBaseX + dx, defaultDuration));
-        bool hitY = overpan && bounceY && (_momentumHitY || StartOverpan(c, 1, now, fromY, inputBaseY + dy, defaultDuration));
+        var edgePhysics = physics ?? c._motionPhysics;
+        if (edgePhysics is not null && (bounceX || bounceY)) c._motionPhysics ??= edgePhysics;
+        bool overpan = isMomentum && edgePhysics is OverpanPhysics;
+        bool hitX = overpan && bounceX && (_momentumHitX || StartOverpan(c, 0, now, fromX, inputBaseX + dx, impactDuration));
+        bool hitY = overpan && bounceY && (_momentumHitY || StartOverpan(c, 1, now, fromY, inputBaseY + dy, impactDuration));
         if (hitX) { _momentumHitX = true; c._preciseWheelX = false; dx = 0; }
         else c._simX = null;
         if (hitY) { _momentumHitY = true; c._preciseWheelY = false; dy = 0; }
         else c._simY = null;
         c._animationIsFling = hitX || hitY;
         double targetX = dx != 0
-            ? bounceX
-                ? inputBaseX + ApplyTrackpadAxisDelta(c, 0, dx, isMomentum, inputBaseX)
+            ? bounceX && edgePhysics is not null
+                ? inputBaseX + ApplyTrackpadAxisDelta(c, edgePhysics, 0, dx, isMomentum, inputBaseX)
                 : c.Clamp(inputBaseX + dx, 0)
             : baseX;
         double targetY = dy != 0
-            ? bounceY
-                ? inputBaseY + ApplyTrackpadAxisDelta(c, 1, dy, isMomentum, inputBaseY)
+            ? bounceY && edgePhysics is not null
+                ? inputBaseY + ApplyTrackpadAxisDelta(c, edgePhysics, 1, dy, isMomentum, inputBaseY)
                 : c.Clamp(inputBaseY + dy, 1)
             : baseY;
         // 记录已施加阻尼的位移，释放时与手指最后一段运动衔接。
@@ -797,12 +800,12 @@ internal sealed class ScrollManager
         _latchedEndedAt = double.PositiveInfinity;
     }
 
-    static double ApplyTrackpadAxisDelta(ScrollController c, int axis, double delta, bool isMomentum, double? at = null)
+    static double ApplyTrackpadAxisDelta(ScrollController c, ScrollPhysics physics, int axis, double delta, bool isMomentum, double? at = null)
     {
         if (delta == 0) return 0;
         var m = c.MetricsFor(axis);
         if (at is { } position) m = m.WithPixels(position);
-        double applied = EdgeMotion.Apply(c._motionPhysics!, m, delta);
+        double applied = EdgeMotion.Apply(physics, m, delta);
         if (isMomentum)
         {
             // 系统惯性冲过边界时加重阻尼并限制最大越界量，避免惯性把内容甩得过远
@@ -1068,16 +1071,17 @@ internal sealed class ScrollManager
                              || momentum is ScrollPhase.Ended or ScrollPhase.Cancelled || !hasPhase;
                 // 新手势重置 target；Changed / 系统惯性继续在同一个 target 上叠加。
                 if (phase == ScrollPhase.Began) c._preciseWheelX = c._preciseWheelY = false;
-                ScrollByPrecise(c, dx, dy, now, bounceX, bounceY, momentum != ScrollPhase.None, interpolate, hasPhase);
+                ScrollByPrecise(c, dx, dy, now, bounceX, bounceY, momentum != ScrollPhase.None, interpolate, hasPhase, physics);
                 if (ended && c._preciseWheelOverscroll && StartPreciseBounceBack(c, now))
                 {
                     // 越界抬手：已经在当前事件里启动快回弹，后续 momentum 会被忽略。
                 }
                 else
                 {
-                    // DirectManipulation 双指停住时不再发送增量。只有无法确认接触时才用 50ms 兜底。
+                    // DirectManipulation 双指停住时不再发送增量。无法确认接触时回弹兜底时长与手势超时对齐，
+                    // 避免无相位推断触控板在 50ms 提前回弹、85ms 内下一包到达时发生抖动。
                     c._preciseBounceAt = c._preciseWheelOverscroll && !HasTrackpadContact(c)
-                        ? now + PreciseBounceInactivitySeconds
+                        ? now + (inferred ? InferredGestureSeconds : PreciseBounceInactivitySeconds)
                         : double.NaN;
                     if (ended)
                     {
@@ -1116,8 +1120,10 @@ internal sealed class ScrollManager
                 if (!ended) ScheduleWakeup(c._gestureStaleAt);
                 double beforeX = c._x, beforeY = c._y;
                 bool isMomentum = momentum != ScrollPhase.None;
-                double nextX = bounceX ? c.MotionX + ApplyTrackpadAxisDelta(c, 0, dx, isMomentum) : c.Clamp(c._x + dx, 0);
-                double nextY = bounceY ? c.MotionY + ApplyTrackpadAxisDelta(c, 1, dy, isMomentum) : c.Clamp(c._y + dy, 1);
+                var edgePhysics = physics ?? c._motionPhysics;
+                if (edgePhysics is not null && (bounceX || bounceY)) c._motionPhysics ??= edgePhysics;
+                double nextX = bounceX && edgePhysics is not null ? c.MotionX + ApplyTrackpadAxisDelta(c, edgePhysics, 0, dx, isMomentum) : c.Clamp(c._x + dx, 0);
+                double nextY = bounceY && edgePhysics is not null ? c.MotionY + ApplyTrackpadAxisDelta(c, edgePhysics, 1, dy, isMomentum) : c.Clamp(c._y + dy, 1);
                 if ((bounceX || bounceY) && (dx != 0 || dy != 0))
                     EdgeSample(c, now, nextX - c.MotionX, nextY - c.MotionY, isMomentum);
                 c.SetMotion(nextX, nextY);

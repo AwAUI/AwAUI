@@ -157,6 +157,7 @@ internal static unsafe class WaylandInput
 
         float dx = isHorizontal ? delta : 0f;
         float dy = isHorizontal ? 0f : delta;
+        PointerType device = axisSource == WaylandNative.WL_POINTER_AXIS_SOURCE_FINGER ? PointerType.Touch : PointerType.Mouse;
         return RawPointerEvent.CreateWheel(
             position,
             dx,
@@ -167,7 +168,50 @@ internal static unsafe class WaylandInput
             ScrollPhase.None,
             buttons,
             modifiers,
-            timestamp);
+            timestamp,
+            device);
+    }
+
+    /// <summary>Converts a combined vertical + horizontal Wayland <c>wl_pointer.frame</c> axis sample into a single wheel event.</summary>
+    internal static RawPointerEvent MapCombinedAxisWheel(
+        Point position,
+        in WaylandCombinedAxisEvent axisEvent,
+        uint? axisSource,
+        PointerButtons buttons,
+        KeyModifiers modifiers)
+    {
+        bool isWheel = axisSource is null or WaylandNative.WL_POINTER_AXIS_SOURCE_WHEEL or WaylandNative.WL_POINTER_AXIS_SOURCE_WHEEL_TILT;
+        WheelDeltaMode mode = isWheel ? WheelDeltaMode.Line : WheelDeltaMode.Pixel;
+        bool precise = !isWheel;
+        float dx = ComputeAxisDelta(axisEvent.HorizontalValue, axisEvent.HorizontalDiscrete, axisEvent.HorizontalValue120, isWheel);
+        float dy = ComputeAxisDelta(axisEvent.VerticalValue, axisEvent.VerticalDiscrete, axisEvent.VerticalValue120, isWheel);
+        PointerType device = axisSource == WaylandNative.WL_POINTER_AXIS_SOURCE_FINGER ? PointerType.Touch : PointerType.Mouse;
+        return RawPointerEvent.CreateWheel(
+            position,
+            dx,
+            dy,
+            mode,
+            precise,
+            axisEvent.Phase,
+            ScrollPhase.None,
+            buttons,
+            modifiers,
+            axisEvent.Timestamp,
+            device);
+    }
+
+    static float ComputeAxisDelta(double value, int? discreteSteps, int? value120, bool isWheel)
+    {
+        if (isWheel)
+        {
+            if (value120 is int v120 && v120 != 0)
+                return WheelDeltas.NotchesToPixels(-v120 / 120f, WheelDeltas.DefaultLinesPerNotch);
+            if (discreteSteps is int steps && steps != 0)
+                return WheelDeltas.NotchesToPixels(-steps, WheelDeltas.DefaultLinesPerNotch);
+            float notches = float.IsNaN((float)value) || float.IsInfinity((float)value) ? 0f : -(float)(value / 15.0);
+            return WheelDeltas.NotchesToPixels(notches, WheelDeltas.DefaultLinesPerNotch);
+        }
+        return float.IsNaN((float)value) || float.IsInfinity((float)value) ? 0f : WheelDeltas.Sanitize(-(float)value);
     }
 
     /// <summary>Maps an XKB keysym (and optional UTF-8 text) to a W3C <c>KeyboardEvent.key</c> string.</summary>
