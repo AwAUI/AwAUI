@@ -295,7 +295,9 @@ public sealed partial class CommandItem : Component
         "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 " +
         "[&_svg:not([class*='text-'])]:text-muted-foreground";
 
-    readonly string _generatedId = TabsParts.NextId("command-item");
+    string? _fallbackId;
+    CommandScope? _registeredScope;
+    string? _registeredId;
     readonly Ref<Element> _itemRef = new();
 
     /// <summary>Filter value used instead of the visible text. Also the value committed by a combobox.</summary>
@@ -316,16 +318,30 @@ public sealed partial class CommandItem : Component
 
     internal int Order { get; set; }
 
-    internal string ElementId => Id ?? _generatedId;
+    internal string? ResolvedId { get; set; }
+
+    internal string FallbackId => _fallbackId ??= TabsParts.NextId("command-item");
+
+    internal string ElementId => !string.IsNullOrEmpty(Id) ? Id! : (ResolvedId ?? FallbackId);
 
     internal string SelectionValue => string.IsNullOrEmpty(Value) ? CommandTree.Text(this) : Value!;
 
     protected override Node Build()
     {
         var scope = Use<CommandScope>();
+        string elementId = scope.ItemId(this);
+        if (!ReferenceEquals(_registeredScope, scope) || !string.Equals(_registeredId, elementId, StringComparison.Ordinal))
+        {
+            if (_registeredScope is not null && _registeredId is not null)
+                _registeredScope.UnregisterLiveItem(_registeredId, this);
+            _registeredScope = scope;
+            _registeredId = elementId;
+            scope.RegisterLiveItem(elementId, this);
+        }
+
         string query = scope.Query.Value;
         bool matches = scope.Matches(this, query);
-        bool active = string.Equals(scope.ActiveId, ElementId, StringComparison.Ordinal);
+        bool active = string.Equals(scope.ActiveId, elementId, StringComparison.Ordinal);
 
         UseEffect(() =>
         {
@@ -338,7 +354,7 @@ public sealed partial class CommandItem : Component
 
         var button = TabsParts.Style(new Div
         {
-            Id = ElementId,
+            Id = elementId,
             Ref = _itemRef,
             Role = Role.Option,
             Children = Children ?? new NodeList(),
@@ -358,9 +374,9 @@ public sealed partial class CommandItem : Component
         button.OnPointerMove = EventComposition.Chain(button.OnPointerMove, e =>
         {
             if (!e.DefaultPrevented && !Disabled && e.PointerType == PointerType.Mouse
-                && !active && !string.Equals(scope.Active.Peek(), ElementId, StringComparison.Ordinal))
+                && !active && !string.Equals(scope.Active.Peek(), elementId, StringComparison.Ordinal))
             {
-                scope.SetActive(ElementId, fromKeyboard: false);
+                scope.SetActive(elementId, fromKeyboard: false);
             }
         });
         button.OnClick = EventComposition.Chain(button.OnClick, e =>
@@ -369,6 +385,14 @@ public sealed partial class CommandItem : Component
             Activate(e);
         });
         return button;
+    }
+
+    protected override void OnUnmount()
+    {
+        if (_registeredScope is not null && _registeredId is not null)
+            _registeredScope.UnregisterLiveItem(_registeredId, this);
+        _registeredScope = null;
+        _registeredId = null;
     }
 
     internal bool Activate(PointerEvent? pointer = null)
