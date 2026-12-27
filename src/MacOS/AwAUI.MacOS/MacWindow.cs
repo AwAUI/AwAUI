@@ -40,9 +40,9 @@ public enum MacPresentationMode
 public sealed partial class MacWindow : WindowImpl, IWindowChrome
 {
     readonly MacPlatform _platform;
-    readonly IntPtr _window;
-    readonly IntPtr _view;
-    readonly IntPtr _delegate;
+    IntPtr _window;
+    IntPtr _view;
+    IntPtr _delegate;
     readonly MacSurface _surface;
     static IntPtr s_colorSpace;
 
@@ -181,12 +181,14 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     {
         get
         {
+            if (_closed || _view == IntPtr.Zero) return _lastSize;
             var b = SendRect(_view, Sel("bounds"));
             return new Size((float)b.Size.Width, (float)b.Size.Height);
         }
     }
 
-    public override double RenderScale => SendDouble(_window, Sel("backingScaleFactor"));
+    public override double RenderScale =>
+        _closed || _window == IntPtr.Zero ? (_lastScale > 0 ? _lastScale : 1.0) : SendDouble(_window, Sel("backingScaleFactor"));
 
     /// <summary>
     /// 程序性设置客户区（内容视图）尺寸（SizeToContent 等）。尺寸变化在下一帧节拍检测并经 OnResized 上报；
@@ -194,7 +196,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     /// </summary>
     public override void SetClientSize(Size size)
     {
-        if (_window == IntPtr.Zero) return;
+        if (_closed || _window == IntPtr.Zero) return;
         Send(_window, Sel("setContentSize:"), new NSSize(size.Width, size.Height));
     }
 
@@ -965,6 +967,12 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             _pendingState = WindowState.Normal;
             SetWindowStateCore(state);
         }
+        // 首帧快速呈现：GPU 模式下宿主在 Mount() 时已准备好首帧 DisplayList 并登记过 RequestFrame()；
+        // 窗口首次上屏后立即同步提交首帧到 CAMetalLayer，不必等 NSApplication.run 启动后多等 2–3 拍 CADisplayLink（~35–55 ms）。
+        if (_mode == MacPresentationMode.MetalLayer && !_metalHasFrame && _frameRequested && !_inFrame && Events is not null)
+        {
+            DispatchFrame(tick: false);
+        }
         // 遮挡状态在上屏后异步更新，这里不读取：以 windowDidChangeOcclusionState: 通知为准，初始视为可见
         UpdateClock();
     }
@@ -1114,6 +1122,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
 
     public override void SetTitle(string title)
     {
+        if (_closed || _window == IntPtr.Zero) return;
         var s = NewString(title);
         Send(_window, Sel("setTitle:"), s);
         Release(s);
@@ -2072,6 +2081,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     {
         if (_closed) return;
         _closed = true;
+        _visible = false;
         if (_ownerWindow is { } owner)
         {
             if (_ownerDisabled)
@@ -2092,9 +2102,39 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         _platform.Unregister(_delegate);
         Send(_window, Sel("setDelegate:"), IntPtr.Zero);
         Events?.OnClosed();
+        _nativeViewHost?.DisposeAll();
         _surface.Dispose();
-        Release(_metalLayer); // 交换链（若还在）持有自己的引用
+
+        // 先从视图后备层摘除 CAMetalLayer 再释放引用，确保交换链关闭后层及其 IOSurface 立即解除持有
+        var metalLayer = _metalLayer;
         _metalLayer = IntPtr.Zero;
+        if (metalLayer != IntPtr.Zero)
+        {
+            var tx = Class("CATransaction");
+            Send(tx, Sel("begin"));
+            SendBool(tx, Sel("setDisableActions:"), 1);
+            Send(metalLayer, Sel("removeFromSuperlayer"));
+            Send(tx, Sel("commit"));
+            Release(metalLayer);
+        }
+
+        // 断开第一响应者、拖放注册、材质宿主与窗口对 AwAUIView 的引用，避免关闭后视图仍挂在层级中
+        if (_window != IntPtr.Zero)
+            Send(_window, Sel("makeFirstResponder:"), IntPtr.Zero);
+        if (_view != IntPtr.Zero)
+        {
+            Send(_view, Sel("unregisterDraggedTypes"));
+            Send(_view, Sel("removeFromSuperview"));
+        }
+        if (_glassEffectView != IntPtr.Zero)
+        {
+            var contentSel = Sel("setContentView:");
+            if (SendByte(_glassEffectView, Sel("respondsToSelector:"), contentSel) != 0)
+                Send(_glassEffectView, contentSel, IntPtr.Zero);
+        }
+        if (_window != IntPtr.Zero)
+            Send(_window, Sel("setContentView:"), IntPtr.Zero);
+
         if (_visualEffectView != IntPtr.Zero)
         {
             Release(_visualEffectView);
@@ -2105,7 +2145,33 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
             Release(_glassEffectView);
             _glassEffectView = IntPtr.Zero;
         }
+
+        // 构造函数以 alloc/init 持有 _window / _view / _delegate 且关闭了 releasedWhenClosed。
+        // 当前仍处于 -[NSWindow close] -> windowWillClose: 回调栈内，将释放推迟到下一轮主线程事件循环，
+        // 避免在 AppKit 关闭收尾期间同步销毁窗口或当前 delegate。
+        MacWindowChromeLogic.ScheduleDeferredRelease(
+            ref _window,
+            ref _view,
+            ref _delegate,
+            _platform.Dispatcher.Post,
+            ReleaseClosedNativeObjects);
+
         _platform.OnWindowClosed(this);
+    }
+
+    static void ReleaseClosedNativeObjects(IntPtr window, IntPtr view, IntPtr windowDelegate)
+    {
+        var pool = objc_autoreleasePoolPush();
+        try
+        {
+            if (window != IntPtr.Zero) Release(window);
+            if (view != IntPtr.Zero) Release(view);
+            if (windowDelegate != IntPtr.Zero) Release(windowDelegate);
+        }
+        finally
+        {
+            objc_autoreleasePoolPop(pool);
+        }
     }
 
     /// <summary>

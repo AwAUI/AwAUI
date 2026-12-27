@@ -64,4 +64,41 @@ public class MacPlatformLogicTests
     [InlineData("/tmp/bad\nname", false)]
     public void Launcher_paths_must_be_absolute_and_free_of_control_characters(string path, bool expected) =>
         Assert.Equal(expected, MacLauncherValidation.IsSafePath(path));
+
+    [Fact]
+    public void Close_cleanup_clears_handles_immediately_and_releases_deferred_once()
+    {
+        IntPtr window = new(0x1001);
+        IntPtr view = new(0x2002);
+        IntPtr del = new(0x3003);
+        Action? posted = null;
+        var released = new List<(IntPtr Window, IntPtr View, IntPtr Delegate)>();
+
+        bool scheduled = MacWindowChromeLogic.ScheduleDeferredRelease(
+            ref window,
+            ref view,
+            ref del,
+            a => posted = a,
+            (w, v, d) => released.Add((w, v, d)));
+
+        Assert.True(scheduled);
+        Assert.Equal(IntPtr.Zero, window);
+        Assert.Equal(IntPtr.Zero, view);
+        Assert.Equal(IntPtr.Zero, del);
+        Assert.Empty(released);
+        Assert.NotNull(posted);
+
+        // 重复调用幂等：不再重复投递或重复释放
+        bool scheduledAgain = MacWindowChromeLogic.ScheduleDeferredRelease(
+            ref window,
+            ref view,
+            ref del,
+            _ => throw new InvalidOperationException("Should not post twice"),
+            (_, _, _) => throw new InvalidOperationException("Should not release twice"));
+        Assert.False(scheduledAgain);
+
+        posted!();
+        Assert.Single(released);
+        Assert.Equal((new IntPtr(0x1001), new IntPtr(0x2002), new IntPtr(0x3003)), released[0]);
+    }
 }

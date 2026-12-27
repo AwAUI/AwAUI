@@ -147,6 +147,29 @@ internal static class MacWindowChromeLogic
         if (span.Equals("None", StringComparison.OrdinalIgnoreCase)) return MacTitleBarDoubleClickAction.None;
         return MacTitleBarDoubleClickAction.Maximize;
     }
+
+    /// <summary>
+    /// 捕获并清空窗口持有的 <c>alloc/init</c> 原生句柄（<c>NSWindow</c>、<c>AwAUIView</c>、<c>AwAUIWindowDelegate</c>），
+    /// 并经 <paramref name="post"/> 推迟到下一轮主线程事件循环执行 <paramref name="release"/>，
+    /// 避免在 <c>windowWillClose:</c> 回调栈内同步销毁正在收尾的窗口或委托。重复调用幂等。
+    /// </summary>
+    public static bool ScheduleDeferredRelease(
+        ref IntPtr window,
+        ref IntPtr view,
+        ref IntPtr windowDelegate,
+        Action<Action> post,
+        Action<IntPtr, IntPtr, IntPtr> release)
+    {
+        var w = window;
+        var v = view;
+        var d = windowDelegate;
+        window = IntPtr.Zero;
+        view = IntPtr.Zero;
+        windowDelegate = IntPtr.Zero;
+        if (w == IntPtr.Zero && v == IntPtr.Zero && d == IntPtr.Zero) return false;
+        post(() => release(w, v, d));
+        return true;
+    }
 }
 
 /// <summary>macOS 双击标题栏对应的系统行为偏好。</summary>
