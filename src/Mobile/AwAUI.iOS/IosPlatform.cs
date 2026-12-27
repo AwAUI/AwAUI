@@ -33,6 +33,8 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
     readonly IosAppearancePreference _appearance;
     readonly IosReducedMotionPreference _reducedMotion;
     readonly IosNotificationService _notifications;
+    readonly IosPreferencesStore _preferences;
+    readonly IosSecureStorage _secureStorage;
     IosWindow? _window;
     bool _disposed;
 
@@ -56,6 +58,8 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
         _appearance = new IosAppearancePreference();
         _reducedMotion = new IosReducedMotionPreference();
         _notifications = new IosNotificationService(_dispatcher);
+        _preferences = IosPreferencesStore.Shared;
+        _secureStorage = IosSecureStorage.Shared;
     }
 
     /// <summary>关联的 <see cref="UIWindowScene"/>（传统 AppDelegate 模式下为 null）。</summary>
@@ -88,6 +92,8 @@ public sealed class IosPlatform : PlatformBackend, IDisposable
         if (typeof(T) == typeof(IAppearancePreference)) return _appearance as T;
         if (typeof(T) == typeof(IReducedMotionPreference)) return _reducedMotion as T;
         if (typeof(T) == typeof(NotificationService)) return _notifications as T;
+        if (typeof(T) == typeof(PreferencesStore)) return _preferences as T;
+        if (typeof(T) == typeof(SecureStorage)) return _secureStorage as T;
         return null;
     }
 
