@@ -96,6 +96,22 @@ jobs:
           name: golden-diffs-${{ matrix.os }}
           path: tests/TestFiles/Output/
 
+  framebuffer-arm32:
+    name: Buildroot ARM32 (NativeAOT, fbdev, evdev, 62212 KiB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - name: Build the glibc 2.28 armhf cross toolchain image
+        run: docker build -t awaui-armhf:buster build/linux-arm32
+      - name: Link device and QEMU binaries, replay touches and check memory protection
+        run: |
+          dotnet build tests/AwAUI.Framebuffer.Smoke -c Release -r linux-arm \
+            -t:BuildrootSmoke -p:BuildrootImage=awaui-armhf:buster
+
   # GLES 呈现的真实运行：托管 runner 没有 GPU，用 Mesa llvmpipe 软件渲染 + Xvfb 虚拟 X 服务器。
   # 独立作业，不影响上面的 matrix test。GLES RHI 测试要求 0 跳过；呈现冒烟必须真的把帧送到 X server。
   gles-smoke:
