@@ -145,8 +145,14 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         ApplyContentViewport();
         // 滚动条样式与触控板越界回弹随平台（design/21「滚动条」「滚动物理」）
         Pipeline.ScrollbarStyle = window.PreferredScrollbarStyle;
-        Pipeline.TrackpadBounceEnabled = window.SupportsTrackpadBounce;
         Pipeline.InterpolatePreciseWheel = window.InterpolatePreciseWheel;
+        Pipeline.DefaultScrollPhysics = window.PreferredScrollEdgeEffect switch
+        {
+            ScrollEdgeEffect.Overpan => ScrollPhysics.Overpan,
+            ScrollEdgeEffect.Elastic => ScrollPhysics.Elastic,
+            ScrollEdgeEffect.Stretch => ScrollPhysics.Stretch,
+            _ => ScrollPhysics.None,
+        };
         window.Events = this;
         if (window.NonClientHitTest is null && _defaultHitTestBridgeEnabled)
         {

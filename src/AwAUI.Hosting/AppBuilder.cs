@@ -27,6 +27,7 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
     RenderBackend? _renderer;
     bool _ownsRenderer;
     RenderCacheOptions? _cacheOptions;
+    ScrollPhysics? _scrollPhysics;
     TextEngine? _textEngine;
     Action<FontCollection>? _configureFonts;
     List<string>? _defaultSansFamilies;
@@ -117,6 +118,17 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
         if (_ownsRenderer) _renderer?.Dispose();
         _renderer = renderer;
         _ownsRenderer = false;
+        return Self;
+    }
+
+    /// <summary>
+    /// 设置应用所有窗口的触屏和触控板滚动物理。默认跟随平台，可用
+    /// <see cref="ScrollController.Physics"/> 单独覆盖某个滚动容器。
+    /// </summary>
+    public TSelf UseScrollPhysics(ScrollPhysics physics)
+    {
+        ThrowIfDisposed();
+        _scrollPhysics = physics ?? throw new ArgumentNullException(nameof(physics));
         return Self;
     }
 
@@ -453,6 +465,7 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
         if (context is null) throw new ArgumentNullException(nameof(context));
         if (_tableLayout) host.Pipeline.TableLayoutEnabled = true;
         if (_inlineFormatting) host.Pipeline.InlineFormattingEnabled = true;
+        if (_scrollPhysics is not null) host.Pipeline.DefaultScrollPhysics = _scrollPhysics;
         if (_useSynchronizationContext && host.Dispatcher is { } dispatcher && dispatcher.CheckAccess())
             host.EnableSynchronizationContext();
         ApplyDefaultTheme(host);

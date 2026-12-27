@@ -71,6 +71,9 @@ internal sealed class Win32DirectManipulationTracker
     /// <summary>视口当前是否处于需要每帧驱动 <c>IDirectManipulationUpdateManager::Update</c> 的活跃状态。</summary>
     public bool NeedsUpdate => _status is Win32DirectManipulationStatus.Running or Win32DirectManipulationStatus.Inertia;
 
+    /// <summary>双指停在原处时没有平移增量，但手指阶段仍未结束。捏合和惯性均不计入。</summary>
+    public bool HasScrollContact => _status == Win32DirectManipulationStatus.Running && _scrollBegan;
+
     /// <summary>当前是否正在跟踪一次触控板手势（平移、惯性或捏合）。</summary>
     public bool IsActive => _status is Win32DirectManipulationStatus.Running or Win32DirectManipulationStatus.Inertia || _mode != GestureMode.None;
 

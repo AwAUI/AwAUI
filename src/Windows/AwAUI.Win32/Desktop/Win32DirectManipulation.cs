@@ -85,6 +85,7 @@ internal sealed unsafe class Win32DirectManipulation : IDisposable
 
     public bool NeedsUpdate => !_disposed && _tracker.NeedsUpdate;
     public bool IsActive => !_disposed && _tracker.IsActive;
+    public bool HasScrollContact => !_disposed && _tracker.HasScrollContact;
 
     /// <summary>尝试为窗口初始化 DirectManipulation。COM 不可用或任意步骤失败时安静返回 null，退回 WM_POINTERWHEEL。</summary>
     public static Win32DirectManipulation? TryCreate(Win32Window window, IntPtr hwnd, int pixelWidth, int pixelHeight)

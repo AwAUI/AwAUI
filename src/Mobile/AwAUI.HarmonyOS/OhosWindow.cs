@@ -135,6 +135,7 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
     public override Thickness SafeAreaInsets => _safeAreaInsets;
     public override WindowState WindowState => _windowState;
     public override bool IsActive => _isActive;
+    public override ScrollEdgeEffect PreferredScrollEdgeEffect => ScrollEdgeEffect.Elastic;
     public override ScrollbarStyle PreferredScrollbarStyle =>
         _platform.DeviceType == OhosDeviceType.TwoInOne ? ScrollbarStyle.Classic : ScrollbarStyle.Overlay;
 

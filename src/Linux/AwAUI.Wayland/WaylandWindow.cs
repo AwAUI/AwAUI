@@ -675,6 +675,7 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
     bool _visible;
     public override bool IsVisible => _visible && !_closed;
     public override ScrollbarStyle PreferredScrollbarStyle => ScrollbarStyle.Classic;
+    public override bool SupportsTrackpadBounce => true;
     public override TextInputMethod TextInput => _textInput ??= new WaylandTextInput(this, _platform);
     public override AccessibilityBridge? Accessibility => _accessibility;
 

@@ -451,6 +451,7 @@ public sealed partial class RenderPipeline
         _dc = dc;
         _hits.Clear();
         _hitClips.Clear();
+        _stretchSpaceCount = 0;
         _hitRadii.Clear();
         _next3DContextId = 0;
         _has3DHits = false;
@@ -522,6 +523,7 @@ public sealed partial class RenderPipeline
                     }
                     _hits.Clear();
                     _hitClips.Clear();
+                    _stretchSpaceCount = 0;
                     _hitRadii.Clear();
                     _next3DContextId = 0;
                     _has3DHits = false;
@@ -2217,8 +2219,7 @@ public sealed partial class RenderPipeline
             }
             return;
         }
-        var savedClip = _hitClip;
-        var savedShape = _hitClipShape;
+        var savedClip = (_hitClip, _hitClipShape, _hitSpace, _cull);
         if (UsedPreserve3D(ctx))
         {
             if (_dc is { } pdc && _suppressLayerPush == 0)
@@ -2287,8 +2288,7 @@ public sealed partial class RenderPipeline
                 Paint3DRenderingContextBody(ctx, isRoot: false);
                 _dc?.Restore();
             }
-            _hitClip = savedClip;
-            _hitClipShape = savedShape;
+            (_hitClip, _hitClipShape, _hitSpace, _cull) = savedClip;
             return;
         }
         if (_dc is { } ndc && _suppressLayerPush == 0)
@@ -2512,8 +2512,7 @@ public sealed partial class RenderPipeline
             LeaveEffects(scope);
             if (needSave) _dc?.Restore();
         }
-        _hitClip = savedClip;
-        _hitClipShape = savedShape;
+        (_hitClip, _hitClipShape, _hitSpace, _cull) = savedClip;
     }
 
     /// <summary>
@@ -2763,8 +2762,7 @@ public sealed partial class RenderPipeline
     /// <summary>逃逸上下文自身的一块（0 背景边框、1 内容、2 轮廓），在自身的裁剪链下绘制。</summary>
     void PaintOwnPiece(RenderBox ctx, int piece, bool isRoot)
     {
-        var savedClip = _hitClip;
-        var savedShape = _hitClipShape;
+        var savedClip = (_hitClip, _hitClipShape, _hitSpace, _cull);
         _dc?.Save();
         ApplyClipChain(ctx);
         if (piece == 0) PaintDecorations(ctx, isRoot);
@@ -2775,8 +2773,7 @@ public sealed partial class RenderPipeline
             PaintOutline(ctx);
         }
         _dc?.Restore();
-        _hitClip = savedClip;
-        _hitClipShape = savedShape;
+        (_hitClip, _hitClipShape, _hitSpace, _cull) = savedClip;
     }
 
     /// <summary>层叠项按 <see cref="_layeringSerial"/> 缓存在上下文上；层叠结构变化后重新收集。</summary>
@@ -2866,14 +2863,12 @@ public sealed partial class RenderPipeline
     void PaintPositioned(RenderBox b)
     {
         if (Culled(b)) return;
-        var savedClip = _hitClip;
-        var savedShape = _hitClipShape;
+        var savedClip = (_hitClip, _hitClipShape, _hitSpace, _cull);
         _dc?.Save();
         ApplyClipChain(b);
         PaintElement(b);
         _dc?.Restore();
-        _hitClip = savedClip;
-        _hitClipShape = savedShape;
+        (_hitClip, _hitClipShape, _hitSpace, _cull) = savedClip;
     }
 
     void PaintPositionedBatch(List<RenderBox> zero, int start, int end)
@@ -2886,8 +2881,7 @@ public sealed partial class RenderPipeline
         }
         if (firstVisible < 0) return;
 
-        var savedClip = _hitClip;
-        var savedShape = _hitClipShape;
+        var savedClip = (_hitClip, _hitClipShape, _hitSpace, _cull);
         _dc?.Save();
         ApplyClipChain(zero[firstVisible]);
         for (int k = firstVisible; k <= end; k++)
@@ -2896,8 +2890,7 @@ public sealed partial class RenderPipeline
             if (!Culled(b)) PaintElement(b);
         }
         _dc?.Restore();
-        _hitClip = savedClip;
-        _hitClipShape = savedShape;
+        (_hitClip, _hitClipShape, _hitSpace, _cull) = savedClip;
     }
 
     // ------------------------------------------------------------ 元素
@@ -3036,11 +3029,10 @@ public sealed partial class RenderPipeline
     void PaintContent(RenderBox b)
     {
         var s = b.Style!;
-        bool clip = ClipsOverflow(s) && s.Display != CssDisplay.Contents;
+        bool clip = ClipsScrollContent(b.Element, s);
         // 跨越 visibility: collapse 的行 / 列的单元格：内容裁剪到单元格（CSS 2.1 §17.5.5）
         if (!clip && _tableLayout && b.Layout is { TableCellClipped: true }) clip = true;
-        var savedClip = _hitClip;
-        var savedShape = _hitClipShape;
+        var savedClip = (_hitClip, _hitClipShape, _hitSpace, _cull);
         LayerFrame? scrollOrClipFrame = null;
         LayerFrame? scrollInnerFrame = null;
         bool pausedParent = false;
@@ -3055,7 +3047,7 @@ public sealed partial class RenderPipeline
                     PauseLayerSegment(cur);
                     pausedParent = true;
                     dc.Save();
-                    ClipToPaddingBox(b);
+                    var stretch = ClipToPaddingBox(b);
                     var paddingClip = PaddingBox(b.Element, 0, 0);
                     var clipReasons = !paddingClip.IsRect ? LayerReasons.ClipWithRadius : LayerReasons.None;
                     if (isScroll)
@@ -3063,6 +3055,7 @@ public sealed partial class RenderPipeline
                         var controller = b.Element._scroll!;
                         float appliedX = (float)controller._appliedX;
                         float appliedY = (float)controller._appliedY;
+                        bool inner = appliedX != 0 || appliedY != 0 || !stretch.IsIdentity;
                         var contentSize = controller._hasMetrics ? controller.ContentSize : b.Border.Size;
                         scrollOrClipFrame = PushLayerFrame(
                             b.Element.UniqueId,
@@ -3072,19 +3065,19 @@ public sealed partial class RenderPipeline
                             CompositorProps.Identity.WithScrollOffset(new Point(appliedX, appliedY)),
                             paddingClip,
                             LayerReasons.Scroll | clipReasons,
-                            dc: (appliedX != 0 || appliedY != 0) ? null : dc,
-                            startByte: (appliedX != 0 || appliedY != 0) ? -1 : dc.CommandByteLength,
+                            dc: inner ? null : dc,
+                            startByte: inner ? -1 : dc.CommandByteLength,
                             contentSize: contentSize,
                             isLocalUnit: cur.IsLocalUnit,
                             unitOrigin: cur.UnitOrigin);
-                        if (appliedX != 0 || appliedY != 0)
+                        if (inner)
                         {
                             scrollInnerFrame = PushLayerFrame(
                                 b.Element.UniqueId,
                                 SyntheticId(b.Element.UniqueId, SyntheticGroupContent, 0),
                                 LayerFrameKind.Content,
                                 b.Border,
-                                CompositorProps.Identity.WithTransform(Matrix3x2.CreateTranslation(appliedX, appliedY)),
+                                CompositorProps.Identity.WithTransform(stretch * Matrix3x2.CreateTranslation(appliedX, appliedY)),
                                 clip: null,
                                 LayerReasons.None,
                                 dc,
@@ -3218,8 +3211,7 @@ public sealed partial class RenderPipeline
         }
         // 折叠边框模型的表格：所有单元格之后按格线画边框
         if (_tableLayout && b.Kind == BoxKind.Container) PaintCollapsedTableBorders(b);
-        _hitClip = savedClip;
-        _hitClipShape = savedShape;
+        (_hitClip, _hitClipShape, _hitSpace, _cull) = savedClip;
     }
 
     /// <summary>
@@ -3644,8 +3636,18 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>裁剪到内边距盒（溢出裁剪作用于内边距盒，圆角取内缘半径）。</summary>
-    void ClipToPaddingBox(RenderBox b)
+    static bool ClipsScrollContent(Element e, ComputedStyle style) =>
+        style.Display != CssDisplay.Contents && (ClipsOverflow(style) || (e.Parent is null && e._scroll is { HasStretch: true }));
+
+    Matrix3x2 ClipToPaddingBox(RenderBox b)
     {
+        if (b.Element.Parent is null && b.Element._scroll is { HasStretch: true } rootScroll)
+        {
+            var viewport = ScrollViewportRect(b.Element);
+            _dc?.ClipRect(viewport);
+            _hitClip = _hitClip.Intersect(viewport);
+            return StretchContent(rootScroll, viewport);
+        }
         var s = b.Style!;
         var outer = BoxPainter.OuterShape(s, b.Border);
         var inner = BoxPainter.InnerShape(outer, BoxPainter.GetBorderWidths(s, _scale));
@@ -3657,6 +3659,7 @@ public sealed partial class RenderPipeline
         _hitClip = _hitClip.Intersect(inner.Rect);
         if (_hitClip.IsEmpty) _hitClip = default;
         if (!inner.IsRect) _hitClipShape = inner;
+        return b.Element._scroll is { HasStretch: true } c ? StretchContent(c, inner.Rect) : Matrix3x2.Identity;
     }
 
     /// <summary>
@@ -3680,7 +3683,7 @@ public sealed partial class RenderPipeline
     /// </summary>
     bool HasClipChain(RenderBox item)
     {
-        if (!_treeHasOverflowClip) return false;
+        if (!_treeHasOverflowClip && _root?.RootElement._scroll is not { HasStretch: true }) return false;
         var scope = _clipScope;
         var cur = item.Element;
         while (true)
@@ -3697,7 +3700,7 @@ public sealed partial class RenderPipeline
                 }
             }
             if (next is null) return false;
-            if (next.Render is { HasBox: true, Style: { } nextStyle } && ClipsOverflow(nextStyle) && nextStyle.Display != CssDisplay.Contents)
+            if (next.Render is { HasBox: true, Style: { } nextStyle } && ClipsScrollContent(next, nextStyle))
                 return true;
             if (ReferenceEquals(next, scope)) return false;
             cur = next;
@@ -3728,7 +3731,7 @@ public sealed partial class RenderPipeline
                 }
             }
             if (next is null) break;
-            if (next.Render is { HasBox: true, Style: { } nextStyle } && ClipsOverflow(nextStyle) && nextStyle.Display != CssDisplay.Contents)
+            if (next.Render is { HasBox: true, Style: { } nextStyle } && ClipsScrollContent(next, nextStyle))
                 chain.Add(next);
             if (ReferenceEquals(next, scope)) break;
             cur = next;

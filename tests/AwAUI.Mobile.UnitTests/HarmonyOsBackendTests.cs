@@ -632,6 +632,7 @@ public class HarmonyOsBackendTests
         Assert.Equal(OhosDeviceType.Phone, platform.DeviceType);
         Assert.Equal(PointerCapability.Coarse, settings.PrimaryPointerCapability);
         Assert.Equal(ScrollbarStyle.Overlay, window.PreferredScrollbarStyle);
+        Assert.Equal(ScrollEdgeEffect.Elastic, window.PreferredScrollEdgeEffect);
 
         int settingsChanges = 0;
         OhosDeviceType? notifiedDevice = null;

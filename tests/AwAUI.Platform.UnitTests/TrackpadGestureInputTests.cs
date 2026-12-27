@@ -142,6 +142,7 @@ public class TrackpadGestureInputTests
         // 首帧建立基准矩阵
         tracker.OnContentUpdated(1f, 0f, 0f, renderScale: 2.0, pos, PointerButtons.None, KeyModifiers.None, TimeSpan.FromMilliseconds(12), outputs.Add);
         Assert.Empty(outputs);
+        Assert.False(tracker.HasScrollContact);
 
         // 两指滑动：物理像素 (20, -40) @ 2x DPI => 逻辑像素 (10, -20)
         tracker.OnContentUpdated(1f, 20f, -40f, renderScale: 2.0, pos, PointerButtons.None, KeyModifiers.None, TimeSpan.FromMilliseconds(20), outputs.Add);
@@ -156,10 +157,16 @@ public class TrackpadGestureInputTests
         Assert.Equal(ScrollPhase.Changed, outputs[1].PointerEvent.ScrollPhase);
         Assert.Equal(-20f, outputs[1].PointerEvent.WheelDeltaY, 3);
 
+        // 双指停住时没有多余的零位移事件，接触状态仍保持。
+        tracker.OnContentUpdated(1f, 20f, -80f, renderScale: 2.0, pos, PointerButtons.None, KeyModifiers.None, TimeSpan.FromMilliseconds(45), outputs.Add);
+        Assert.Equal(2, outputs.Count);
+        Assert.True(tracker.HasScrollContact);
+
         // Running -> Inertia：结束手指相位，随后进入系统惯性相位
         Assert.False(tracker.OnStatusChanged(Win32DirectManipulationStatus.Inertia, Win32DirectManipulationStatus.Running,
             pos, PointerButtons.None, KeyModifiers.None, TimeSpan.FromMilliseconds(50), outputs.Add));
         Assert.Equal(3, outputs.Count);
+        Assert.False(tracker.HasScrollContact);
         Assert.Equal(ScrollPhase.Ended, outputs[2].PointerEvent.ScrollPhase);
         Assert.Equal(ScrollPhase.None, outputs[2].PointerEvent.MomentumPhase);
 
@@ -194,6 +201,7 @@ public class TrackpadGestureInputTests
         tracker.OnContentUpdated(1.5f, 8f, -6f, renderScale: 1.5, pos, PointerButtons.None, KeyModifiers.Control, TimeSpan.FromMilliseconds(40), outputs.Add);
 
         Assert.Equal(2, outputs.Count);
+        Assert.False(tracker.HasScrollContact);
         Assert.True(outputs[0].IsGesture);
         Assert.Equal(RawGestureKind.Pinch, outputs[0].GestureEvent.Kind);
         Assert.Equal(RawGesturePhase.Began, outputs[0].GestureEvent.Phase);

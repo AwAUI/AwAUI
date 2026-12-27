@@ -76,14 +76,24 @@ internal sealed class GtkInput
             _buttons == PointerButtons.None ? 0 : 0.5f);
     }
 
-    public RawPointerEvent Wheel(Point? position, double dx, double dy, bool pixels, KeyModifiers mods, TimeSpan time)
+    // GdkInputSource 在 GTK3/4 中取值不同，不能用平滑滚动或像素单位推断触控板。
+    public static bool IsTouchpad(bool gtk4, int source)
+    {
+        const int Gtk3Touchpad = 6, Gtk4Touchpad = 4;
+        return source == (gtk4 ? Gtk4Touchpad : Gtk3Touchpad);
+    }
+
+    public RawPointerEvent Wheel(Point? position, double dx, double dy, bool pixels, KeyModifiers mods, TimeSpan time,
+        bool touchpad = false, bool stop = false)
     {
         // GTK4 的 GdkScrollEvent 不携带坐标，沿用当前指针所在的内容位置。
         if (position is { } point) Position = point;
         // GDK 正方向为右 / 下，AwAUI 为左 / 上。
         float scale = pixels ? -1 : -WheelDeltas.NotchesToPixels(1, WheelDeltas.DefaultLinesPerNotch);
+        bool precise = pixels || touchpad;
         return RawPointerEvent.CreateWheel(Position, (float)dx * scale, (float)dy * scale,
-            pixels ? WheelDeltaMode.Pixel : WheelDeltaMode.Line, pixels, ScrollPhase.None, ScrollPhase.None,
-            _buttons, mods, time);
+            precise ? WheelDeltaMode.Pixel : WheelDeltaMode.Line, precise,
+            touchpad && stop ? ScrollPhase.Ended : ScrollPhase.None, ScrollPhase.None,
+            _buttons, mods, time, touchpad ? PointerType.Touch : PointerType.Mouse);
     }
 }

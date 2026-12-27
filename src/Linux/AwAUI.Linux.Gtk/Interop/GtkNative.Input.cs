@@ -14,6 +14,9 @@ internal static unsafe partial class GtkNative
     public static delegate* unmanaged[Cdecl]<IntPtr, void> gtk_im_context_focus_out;
     public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> gtk_im_context_filter_keypress;
     public static delegate* unmanaged[Cdecl]<IntPtr, void> g_object_unref;
+    public static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> scroll_event_device;
+    public static delegate* unmanaged[Cdecl]<IntPtr, int> scroll_event_is_stop;
+    public static delegate* unmanaged[Cdecl]<IntPtr, int> gdk_device_get_source;
 
     // GTK4
     static delegate* unmanaged[Cdecl]<IntPtr, int> gtk_widget_grab_focus_v4;
@@ -60,6 +63,11 @@ internal static unsafe partial class GtkNative
 
     static bool BindInputSymbols()
     {
+        // GTK3 需要获取物理来源，GTK4 由事件设备直接提供。旧库缺少可选符号时保留原始滚轮路径。
+        bool gtk4 = Version == GtkApiVersion.Gtk4;
+        scroll_event_device = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(s_gtkLib, gtk4 ? "gdk_event_get_device" : "gdk_event_get_source_device");
+        scroll_event_is_stop = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_gtkLib, gtk4 ? "gdk_scroll_event_is_stop" : "gdk_event_is_scroll_stop_event");
+        gdk_device_get_source = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_gtkLib, "gdk_device_get_source");
         gdk_event_get_event_type = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_gtkLib, "gdk_event_get_event_type");
         gdk_keyval_to_unicode = (delegate* unmanaged[Cdecl]<uint, uint>)Sym(s_gtkLib, "gdk_keyval_to_unicode");
         gtk_widget_has_focus = (delegate* unmanaged[Cdecl]<IntPtr, int>)Sym(s_gtkLib, "gtk_widget_has_focus");

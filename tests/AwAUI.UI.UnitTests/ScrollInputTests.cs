@@ -307,8 +307,7 @@ public class ScrollInputTests
         Step(host, clock, 8);
         window.TrackpadScroll(Inside, 40, 0, ScrollPhase.Changed, device: PointerType.Touch);
         Step(host, clock, 8);
-        Assert.True(c.Offset.Y > max, $"expected subtle overscroll past {max}, got {c.Offset.Y}");
-        Assert.True(c.Offset.Y <= max + 10.1, $"overscroll must stay subtle, got {c.Offset.Y - max}");
+        Assert.InRange(c.Offset.Y - max, 8, 10);
         double overscroll = c.Offset.Y;
 
         window.TrackpadScroll(Inside, 0, 0, ScrollPhase.Ended, device: PointerType.Touch);
@@ -339,8 +338,7 @@ public class ScrollInputTests
         window.TrackpadScroll(Inside, 40, 0, ScrollPhase.Changed, device: PointerType.Touch);
         Step(host, clock, 8);
         double overscroll = c.Offset.Y;
-        Assert.True(overscroll > max);
-        Assert.True(overscroll <= max + 10.1, $"overscroll must stay subtle, got {overscroll - max}");
+        Assert.InRange(overscroll - max, 8, 10);
 
         // 没有 Ended：50ms 无输入后必须自动回弹。
         Step(host, clock, 60);

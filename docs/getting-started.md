@@ -144,10 +144,45 @@ protected override void Configure(AndroidAppBuilder builder) =>
 | 文本 | 系统字体 + 默认整形器 | `ConfigureFonts(...)` 追加字体，`UseTextEngine(...)` 整体替换 |
 | 文字抗锯齿 | 灰度 | 在 `ConfigureMainWindow` 等处设置 `WindowOptions.TextAntialiasing = TextAntialiasingMode.Auto`。目前只在 Windows 上有效（Direct3D 11 与软件渲染）：系统启用了 ClearType 时使用 LCD 子像素抗锯齿；透明窗口、系统背景材质、半透明图层和合成斜体仍用灰度 |
 | 主题 | Fluent | `.UseShadcnTheme()` 换成 shadcn/ui；`AppTheme.Use(AppTheme.None)` 不要任何内置主题 |
+| 触屏和触控板滚动 | 窗口提供的边缘效果 | `.UseScrollPhysics(...)` 设置应用默认值，`ScrollController.Physics` 单独指定某个容器 |
 | 诊断 / DevTools | 只在 Debug 构建开启；Release 中整体裁剪 | `-p:AwAUIDiagnostics=true` 在 Release 中保留 |
 | 退出策略 | 最后一个窗口关闭时退出 | `UseShutdownMode(...)`；代码中主动退出调用 `((DesktopApplicationLifetime)Application.Current!.Lifetime!).Shutdown(0)`（或 `TryShutdown(0)`） |
 
 显式指定平台（`UsePlatform`，例如无头测试）时，默认渲染是软件渲染，因为自定义平台没有对应的 GPU 表面。
+
+### 滚动到边界时的效果
+
+Windows 和 Linux 默认使用 `ScrollPhysics.Overpan`（平移后回位），macOS、iOS 和 HarmonyOS 使用 `ScrollPhysics.Elastic`（橡皮筋回弹），Android 使用 `ScrollPhysics.Stretch`（拉伸内容，逻辑偏移停在边界）。没有声明偏好的宿主默认使用 `ScrollPhysics.None`，仍能正常滚动和惯性滑行。
+
+在桌面入口为整个应用选择平移回弹。
+
+```csharp
+using AwAUI.Desktop;
+using AwAUI.UI;
+
+return AwAppBuilder.Create()
+    .UseScrollPhysics(ScrollPhysics.Overpan)
+    .Run<MainPage>(args);
+```
+
+在 `MainPage.awaui` 中为横向列表单独选择拉伸。其他列表继续沿用应用的设置。
+
+```razor
+@using AwAUI.Controls
+@using AwAUI.UI
+
+<ScrollViewer HorizontalScroll="true" VerticalScroll="false" ScrollController="@Albums">
+    <div style="width:1200px;flex-shrink:0;"><text>我的专辑</text></div>
+</ScrollViewer>
+
+@code {
+    public ScrollController Albums { get; } = new() { Physics = ScrollPhysics.Stretch };
+}
+```
+
+设为 `Albums.Physics = null` 可恢复继承，设为 `ScrollPhysics.None` 可关闭该列表的越界反馈。也可以在 `ConfigureHost` 中分别设置 `host.Pipeline.TouchScrollPhysics` 和 `host.Pipeline.TrackpadScrollPhysics`。容器的设置优先于输入设备设置，最后才使用窗口默认值。新的选择从下一次手势生效。
+
+横向和纵向使用相同的规则。普通鼠标滚轮和键盘不会触发回弹。`overscroll-behavior: contain` 阻止继续向外层滚动，但允许本层回弹。`overscroll-behavior: none` 同时关闭本层回弹。系统开启减少动态效果时也会关闭回弹。
 
 ## 5. 启动参数与环境变量
 

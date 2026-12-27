@@ -232,7 +232,8 @@ public sealed partial class InputManager
             {
                 // 指针被滚动系统接管：取消该指针上的手势竞技场与文本拖选/长按等待
                 _root.Selection.CancelDrag(raw.PointerId);
-                _gestures.PointerCancel(CreatePointerEvent("pointercancel", raw, bubbles: true));
+                if (_gestures.IsTracking(raw.PointerId))
+                    _gestures.PointerCancel(CreatePointerEvent("pointercancel", raw, bubbles: true));
                 return;
             }
             _captures.TryGetValue(raw.PointerId, out var captured);

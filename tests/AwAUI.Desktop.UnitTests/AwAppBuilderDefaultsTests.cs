@@ -70,6 +70,25 @@ public class AwAppBuilderDefaultsTests
     }
 
     [Fact]
+    public void Scroll_physics_is_applied_to_each_host_before_callbacks_and_is_scoped_to_its_builder()
+    {
+        using var builder = AwAppBuilder.Create()
+            .UsePlatform(HeadlessPlatform.CreateClassic())
+            .UseScrollPhysics(ScrollPhysics.Elastic)
+            .UseScrollPhysics(ScrollPhysics.Stretch)
+            .ConfigureHost(h => Assert.Same(ScrollPhysics.Stretch, h.Pipeline.DefaultScrollPhysics));
+        using var primary = builder.CreateHost(new Div());
+        using var secondary = builder.CreateHost(new Div());
+        primary.Pipeline.DefaultScrollPhysics = ScrollPhysics.None;
+        Assert.Same(ScrollPhysics.Stretch, secondary.Pipeline.DefaultScrollPhysics);
+
+        using var other = AwAppBuilder.Create().UsePlatform(HeadlessPlatform.CreateClassic());
+        using var host = other.CreateHost(new Div());
+        Assert.Same(ScrollPhysics.Overpan, host.Pipeline.DefaultScrollPhysics);
+        Assert.Throws<ArgumentNullException>(() => other.UseScrollPhysics(null!));
+    }
+
+    [Fact]
     public void Explicit_platform_defaults_to_the_software_renderer()
     {
         AppTheme.Use(null);

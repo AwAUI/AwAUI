@@ -40,7 +40,7 @@ public class ScrollPhysicsTests
             double numeric = (sim.Position(t + h) - sim.Position(t - h)) / (2 * h);
             Assert.Equal(numeric, sim.Velocity(t), 0);
         }
-        // 过阻尼（1.1，回弹物理所用）不越过目标
+        // 弹性回弹从静止松手时不越过目标
         var over = new SpringSimulation(BouncingPhysics.Spring, -80, 0, 0);
         for (double t = 0; t < 2; t += 0.01) Assert.True(over.Position(t) <= 0.001f);
     }
@@ -52,10 +52,11 @@ public class ScrollPhysicsTests
         Assert.Equal(OverscrollMode.Bounce, p.Overscroll);
         // 范围内：原样
         Assert.Equal(30, p.ApplyDrag(InRange, 30));
-        // 越过起点 100 像素后继续向外拖：位移被阻尼（摩擦系数 0.52·(1 − 100/600)² ≈ 0.361）
+        // 外推后沿原路回拉应回到原点，与输入采样次数无关。
         var outside = new ScrollMetrics(-100, 0, 2000, 600);
         double applied = p.ApplyDrag(outside, -20);
-        Assert.Equal(-20 * 0.52 * Math.Pow(1 - 100.0 / 600, 2), applied, 3);
+        Assert.InRange(applied, -19.99, -0.01);
+        Assert.Equal(-applied, p.ApplyDrag(outside.WithPixels(-100 + applied), 20), 8);
         // 向范围内拉回：越过边界的部分不再阻尼
         Assert.True(p.ApplyDrag(outside, 20) > applied * -1);
         // 越界松手：弹簧回到起点
