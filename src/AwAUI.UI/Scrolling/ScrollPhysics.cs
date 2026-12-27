@@ -74,6 +74,34 @@ public abstract class ScrollPhysics
     /// <summary>松手速度的上限（逻辑像素每秒）。</summary>
     public virtual float MaxFlingVelocity => 8000f;
 
+    static readonly ScrollAnimation s_defaultPreciseWheelAnimation =
+        new(TimeSpan.FromMilliseconds(DesktopPhysics.PreciseWheelDefaultMs), ScrollEasing.Linear);
+
+    /// <summary>
+    /// 返回普通鼠标滚轮（按格滚动）的平滑动画参数（时长与缓动曲线）。
+    /// 默认为 <see cref="ScrollAnimation.DefaultWheel"/>（140 ms，<see cref="ScrollEasing.EaseOut"/>）。
+    /// 返回的 <see cref="ScrollAnimation.Duration"/> ≤ 0 表示立即跳到目标。
+    /// </summary>
+    public virtual ScrollAnimation GetWheelAnimation() => ScrollAnimation.DefaultWheel;
+
+    /// <summary>
+    /// 返回无相位精确滚轮（高分辨率滚轮、远程桌面等）的帧间插值动画参数。
+    /// <paramref name="elapsedMs"/> 为距上一次精确滚轮事件的时间间隔（毫秒）；没有前序事件（首事件）时为
+    /// <see cref="double.PositiveInfinity"/>。默认在间隔处于 (0, 80] ms 时按间隔钳制到 [8, 50] ms 线性插值，
+    /// 否则取 16 ms 线性插值。返回的 <see cref="ScrollAnimation.Duration"/> ≤ 0 表示立即跳到目标。
+    /// </summary>
+    public virtual ScrollAnimation GetPreciseWheelAnimation(double elapsedMs) => DefaultPreciseWheelAnimation(elapsedMs);
+
+    internal static ScrollAnimation DefaultPreciseWheelAnimation(double elapsedMs)
+    {
+        if (!(elapsedMs > 0 && elapsedMs <= DesktopPhysics.PreciseWheelNewGestureMs))
+            return s_defaultPreciseWheelAnimation;
+        double ms = Math.Clamp(elapsedMs, DesktopPhysics.PreciseWheelMinMs, DesktopPhysics.PreciseWheelMaxMs);
+        return ms == DesktopPhysics.PreciseWheelDefaultMs
+            ? s_defaultPreciseWheelAnimation
+            : new ScrollAnimation(TimeSpan.FromMilliseconds(ms), ScrollEasing.Linear);
+    }
+
     /// <summary>把速度钳制到 [−<see cref="MaxFlingVelocity"/>, <see cref="MaxFlingVelocity"/>]，低于 <see cref="MinFlingVelocity"/> 时为 0。</summary>
     protected double ClampVelocity(double velocity)
     {
@@ -184,11 +212,19 @@ public sealed class ClampingPhysics : ScrollPhysics
 /// <summary>
 /// 桌面：不越界。滚轮的平滑动画与触控板跟随由滚动系统处理（触控板有系统惯性相位时不叠加自己的惯性）；
 /// 触摸屏拖动松手后的惯性沿用 <see cref="ClampingPhysics"/> 的样条曲线。
+/// 可派生本类并重写 <see cref="ScrollPhysics.GetWheelAnimation"/> / <see cref="ScrollPhysics.GetPreciseWheelAnimation"/>
+/// 以定制滚轮滚动的时长与缓动曲线。
 /// </summary>
-public sealed class DesktopPhysics : ScrollPhysics
+public class DesktopPhysics : ScrollPhysics
 {
-    /// <summary>单格滚轮平滑动画的时长（毫秒）；动画进行中的新增量叠加到目标上并重新计时。</summary>
+    /// <summary>单格滚轮平滑动画的默认时长（毫秒）；动画进行中的新增量叠加到目标上并重新计时。</summary>
     public const double WheelAnimationMs = 140;
+
+    /// <summary>无相位精确滚轮（高分辨率滚轮、远程桌面等）的默认、最短、最长帧间插值时长（毫秒）。</summary>
+    public const double PreciseWheelDefaultMs = 16, PreciseWheelMinMs = 8, PreciseWheelMaxMs = 50;
+
+    /// <summary>两次无相位精确滚轮事件间隔超过它（毫秒）时视为新手势，避免停顿后用一个很长的动画追赶。</summary>
+    public const double PreciseWheelNewGestureMs = 80;
 
     static readonly ClampingPhysics s_clamping = new();
 

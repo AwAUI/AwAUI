@@ -327,12 +327,24 @@ internal sealed class ScrollManager
 
     // ------------------------------------------------------------ 滚动命令（输入路由用）
 
+    ScrollAnimation ResolveWheelAnimation(ScrollController c) =>
+        c.WheelAnimation
+        ?? _p.WheelAnimation
+        ?? (c.Physics ?? _p.DefaultScrollPhysics)?.GetWheelAnimation()
+        ?? ScrollAnimation.DefaultWheel;
+
+    ScrollAnimation ResolvePreciseWheelAnimation(ScrollController c, double elapsedMs) =>
+        c.PreciseWheelAnimation
+        ?? _p.PreciseWheelAnimation
+        ?? (c.Physics ?? _p.DefaultScrollPhysics)?.GetPreciseWheelAnimation(elapsedMs)
+        ?? ScrollPhysics.DefaultPreciseWheelAnimation(elapsedMs);
+
     /// <summary>
     /// 按增量滚动：平滑时叠加到进行中的平滑动画的目标上（滚轮、键盘）。<paramref name="source"/> 不是
     /// <see cref="ScrollSource.Programmatic"/> 时调用 <see cref="NestedScrollConnection"/> 的 pre / post 钩子，并在结束后
     /// 允许一次吸附。
     /// </summary>
-    void ScrollBy(ScrollController c, double dx, double dy, bool smooth, double durationMs, ScrollSource source = ScrollSource.Programmatic)
+    void ScrollBy(ScrollController c, double dx, double dy, bool smooth, TimeSpan duration, ScrollEasing easing, ScrollSource source = ScrollSource.Programmatic)
     {
         c._preciseWheelX = c._preciseWheelY = false;
         c._preciseWheelOverscroll = false;
@@ -360,7 +372,7 @@ internal sealed class ScrollManager
         }
         c.CompleteAnimation();
         double consumedX = 0, consumedY = 0;
-        if (!smooth || !_p.SmoothScrolling)
+        if (!smooth || !_p.SmoothScrolling || duration <= TimeSpan.Zero)
         {
             c._simX = c._simY = null;
             double beforeX = c._x, beforeY = c._y;
@@ -371,13 +383,12 @@ internal sealed class ScrollManager
         else
         {
             double now = Now;
-            var duration = TimeSpan.FromMilliseconds(durationMs);
             if (dx != 0)
             {
                 double from = c._x;
                 double baseTarget = c._simX is SmoothScrollSimulation s ? s.Target : c._x;
                 double target = c.Clamp(baseTarget + dx, 0);
-                c._simX = target != from ? new SmoothScrollSimulation(from, target, duration, ScrollEasing.EaseOut) : null;
+                c._simX = target != from ? new SmoothScrollSimulation(from, target, duration, easing) : null;
                 c._simStartX = now;
                 consumedX = target - from;
             }
@@ -386,7 +397,7 @@ internal sealed class ScrollManager
                 double from = c._y;
                 double baseTarget = c._simY is SmoothScrollSimulation s ? s.Target : c._y;
                 double target = c.Clamp(baseTarget + dy, 1);
-                c._simY = target != from ? new SmoothScrollSimulation(from, target, duration, ScrollEasing.EaseOut) : null;
+                c._simY = target != from ? new SmoothScrollSimulation(from, target, duration, easing) : null;
                 c._simStartY = now;
                 consumedY = target - from;
             }
@@ -395,7 +406,7 @@ internal sealed class ScrollManager
         }
         if (hooks) PostScroll(c, new Vector2((float)consumedX, (float)consumedY), available, source);
         if (source == ScrollSource.Programmatic) return;
-        // 立即滚动（SmoothScrolling 关闭）没有模拟来触发结束回调，直接尝试吸附
+        // 立即滚动（SmoothScrolling 关闭或时长 ≤ 0）没有模拟来触发结束回调，直接尝试吸附
         if (c._simX is null && c._simY is null)
         {
             c._snapEligible = false;
@@ -406,12 +417,6 @@ internal sealed class ScrollManager
             c._snapEligible = true;
         }
     }
-
-    /// <summary>无相位精确滚轮事件的默认、最短、最长帧间插值时长（毫秒）。</summary>
-    const double PreciseWheelDefaultMs = 16, PreciseWheelMinMs = 8, PreciseWheelMaxMs = 50;
-
-    /// <summary>两次精确滚轮事件间隔超过它时视为新手势，避免停顿后用一个很长的动画追赶。</summary>
-    const double PreciseWheelNewGestureSeconds = 0.08;
 
     /// <summary>
     /// 当前帧时间点上模拟应到达的位置。输入可能在同一帧内到达多次；此时不能用上一帧的 Offset 作为下次动画的起点，
@@ -425,25 +430,14 @@ internal sealed class ScrollManager
         return simulation.Position(Math.Max(0, now - start));
     }
 
-    /// <summary>按事件间隔决定这一小段插值时长：与输入流同步时正好在下一个事件前到达 target。</summary>
-    static double PreciseWheelDurationMs(ScrollController c, double now)
-    {
-        double last = c._lastPreciseWheelAt;
-        c._lastPreciseWheelAt = now;
-        if (!double.IsFinite(last)) return PreciseWheelDefaultMs;
-        double gap = now - last;
-        return gap > 0 && gap <= PreciseWheelNewGestureSeconds
-            ? Math.Clamp(gap * 1000, PreciseWheelMinMs, PreciseWheelMaxMs)
-            : PreciseWheelDefaultMs;
-    }
-
     /// <summary>
     /// 精确设备（Windows 精密触控板、高分辨率滚轮）做帧间插值。与普通滚轮的区别：
     /// 增量叠加到旧 target 上；起点取事件时间点旧模拟应到达的位置，而不是上一帧已经渲染的位置；
-    /// 时长跟随输入事件间隔，平均速度等于手指速度，不会产生固定几百毫秒的拖尾。
+    /// 时长默认跟随输入事件间隔，平均速度等于手指速度，不会产生固定几百毫秒的拖尾。
     /// 启用触控板越界回弹的平台保留直接跟随路径，由平台提供系统惯性；其余精确设备由本方法按帧追赶 target。
+    /// 带相位的触控板输入始终使用内置的线性间隔插值，不受 <see cref="ScrollController.PreciseWheelAnimation"/> 等配置影响。
     /// </summary>
-    void ScrollByPrecise(ScrollController c, double dx, double dy, double now, bool bounceX, bool bounceY, bool isMomentum)
+    void ScrollByPrecise(ScrollController c, double dx, double dy, double now, bool bounceX, bool bounceY, bool isMomentum, bool hasPhase)
     {
         bool hooks = c.NestedConnection is not null;
         var available = new Vector2((float)dx, (float)dy);
@@ -484,7 +478,13 @@ internal sealed class ScrollManager
         if (!keepX) c._simX = null;
         if (!keepY) c._simY = null;
 
-        double durationMs = PreciseWheelDurationMs(c, now);
+        double last = c._lastPreciseWheelAt;
+        c._lastPreciseWheelAt = now;
+        double elapsedMs = double.IsFinite(last) ? (now - last) * 1000 : double.PositiveInfinity;
+        var animation = hasPhase
+            ? ScrollPhysics.DefaultPreciseWheelAnimation(elapsedMs)
+            : ResolvePreciseWheelAnimation(c, elapsedMs);
+
         // 反向输入立即接管：不要先耗尽上一方向尚未追完的 target，否则会出现继续前冲或拉回。
         double inputBaseX = (baseX - fromX) * dx < 0 ? fromX : baseX;
         double inputBaseY = (baseY - fromY) * dy < 0 ? fromY : baseY;
@@ -512,26 +512,34 @@ internal sealed class ScrollManager
             double limitY = SubtleOverscrollLimit(c, 1);
             targetY = Math.Clamp(targetY, -limitY, c.MaxOffsetY + limitY);
         }
-        c._preciseWheelX = keepX || dx != 0;
-        c._preciseWheelY = keepY || dy != 0;
+        bool instant = animation.Duration <= TimeSpan.Zero;
+        c._preciseWheelX = keepX || (!instant && dx != 0);
+        c._preciseWheelY = keepY || (!instant && dy != 0);
         c._preciseTargetX = targetX;
         c._preciseTargetY = targetY;
         c._preciseBounceActive = false;
         c._preciseWheelOverscroll = c._hasMetrics && (targetX < -0.01 || targetX > c.MaxOffsetX + 0.01 ||
             targetY < -0.01 || targetY > c.MaxOffsetY + 0.01);
-        if (dx != 0)
+        if (instant)
         {
-            c._simX = targetX != fromX
-                ? new SmoothScrollSimulation(fromX, targetX, TimeSpan.FromMilliseconds(durationMs), ScrollEasing.Linear)
-                : null;
-            c._simStartX = now;
+            c.SetOffset(dx != 0 ? targetX : c._x, dy != 0 ? targetY : c._y);
         }
-        if (dy != 0)
+        else
         {
-            c._simY = targetY != fromY
-                ? new SmoothScrollSimulation(fromY, targetY, TimeSpan.FromMilliseconds(durationMs), ScrollEasing.Linear)
-                : null;
-            c._simStartY = now;
+            if (dx != 0)
+            {
+                c._simX = targetX != fromX
+                    ? new SmoothScrollSimulation(fromX, targetX, animation.Duration, animation.Easing)
+                    : null;
+                c._simStartX = now;
+            }
+            if (dy != 0)
+            {
+                c._simY = targetY != fromY
+                    ? new SmoothScrollSimulation(fromY, targetY, animation.Duration, animation.Easing)
+                    : null;
+                c._simStartY = now;
+            }
         }
         double consumedX = dx != 0 ? targetX - fromX : 0;
         double consumedY = dy != 0 ? targetY - fromY : 0;
@@ -993,7 +1001,7 @@ internal sealed class ScrollManager
                              || momentum is ScrollPhase.Ended or ScrollPhase.Cancelled || !hasPhase;
                 // 新手势重置 target；Changed / 系统惯性继续在同一个 target 上叠加。
                 if (phase == ScrollPhase.Began) c._preciseWheelX = c._preciseWheelY = false;
-                ScrollByPrecise(c, dx, dy, now, bounceX, bounceY, momentum != ScrollPhase.None);
+                ScrollByPrecise(c, dx, dy, now, bounceX, bounceY, momentum != ScrollPhase.None, hasPhase);
                 if (ended && c._preciseWheelOverscroll && StartPreciseBounceBack(c, now))
                 {
                     // 越界抬手：已经在当前事件里启动快回弹，后续 momentum 会被忽略。
@@ -1059,7 +1067,8 @@ internal sealed class ScrollManager
             }
             else
             {
-                ScrollBy(c, dx, dy, smooth: true, DesktopPhysics.WheelAnimationMs, ScrollSource.Wheel);
+                var animation = ResolveWheelAnimation(c);
+                ScrollBy(c, dx, dy, smooth: true, animation.Duration, animation.Easing, ScrollSource.Wheel);
             }
         }
         if (momentum is ScrollPhase.Ended or ScrollPhase.Cancelled || (phase == ScrollPhase.Cancelled && momentum == ScrollPhase.None))
@@ -1113,7 +1122,7 @@ internal sealed class ScrollManager
         if (page) dy *= PageSize(c._viewportH);
         if (toStart) dy = -PendingTarget(c, 1);
         if (toEnd) dy = c.MaxOffsetY - PendingTarget(c, 1);
-        ScrollBy(c, dx, dy, smooth: true, page || toStart || toEnd ? 200 : DesktopPhysics.WheelAnimationMs, ScrollSource.Keyboard);
+        ScrollBy(c, dx, dy, smooth: true, TimeSpan.FromMilliseconds(page || toStart || toEnd ? 200 : DesktopPhysics.WheelAnimationMs), ScrollEasing.EaseOut, ScrollSource.Keyboard);
         return true;
     }
 
@@ -1555,8 +1564,8 @@ internal sealed class ScrollManager
         float dir = p < t0 ? -1 : 1;
         // RTL：滑块从右端开始，点轨道左侧是往行内末尾翻页
         if (axis == 0 && c._rtl) dir = -dir;
-        if (axis == 0) ScrollBy(c, dir * page, 0, smooth: true, 200, ScrollSource.Scrollbar);
-        else ScrollBy(c, 0, dir * page, smooth: true, 200, ScrollSource.Scrollbar);
+        if (axis == 0) ScrollBy(c, dir * page, 0, smooth: true, TimeSpan.FromMilliseconds(200), ScrollEasing.EaseOut, ScrollSource.Scrollbar);
+        else ScrollBy(c, 0, dir * page, smooth: true, TimeSpan.FromMilliseconds(200), ScrollEasing.EaseOut, ScrollSource.Scrollbar);
         return true;
     }
 

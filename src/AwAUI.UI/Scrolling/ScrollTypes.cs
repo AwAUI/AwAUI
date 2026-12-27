@@ -91,11 +91,22 @@ public enum ScrollbarWidth : byte
     None,
 }
 
-/// <summary>程序滚动的动画参数。</summary>
+/// <summary>平滑滚动（程序滚动与滚轮滚动）的动画参数。</summary>
 public sealed class ScrollAnimation
 {
-    /// <summary>默认的平滑滚动：300 ms，缓入缓出。</summary>
+    public ScrollAnimation() { }
+
+    public ScrollAnimation(TimeSpan duration, ScrollEasing easing)
+    {
+        Duration = duration;
+        Easing = easing;
+    }
+
+    /// <summary>默认的程序平滑滚动：300 ms，缓入缓出。</summary>
     public static readonly ScrollAnimation Default = new();
+
+    /// <summary>默认的普通鼠标滚轮平滑滚动：140 ms，三次缓出（与 <see cref="DesktopPhysics.WheelAnimationMs"/> 一致）。</summary>
+    public static readonly ScrollAnimation DefaultWheel = new(TimeSpan.FromMilliseconds(DesktopPhysics.WheelAnimationMs), ScrollEasing.EaseOut);
 
     /// <summary>不做动画（立即跳到目标，等价于 <see cref="ScrollController.JumpTo"/>，但仍返回任务）。</summary>
     public static readonly ScrollAnimation Instant = new() { Duration = TimeSpan.Zero };

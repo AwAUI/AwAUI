@@ -164,8 +164,27 @@ public sealed class ScrollController
     /// <summary>附着的元素（滚动容器）；还没有附着时为 null。</summary>
     public Element? Element => _element;
 
-    /// <summary>滚动物理；为 null 时用 <see cref="RenderPipeline.DefaultScrollPhysics"/>。触摸拖动与惯性按它进行。</summary>
+    /// <summary>
+    /// 滚动物理；为 null 时用 <see cref="RenderPipeline.DefaultScrollPhysics"/>。触摸拖动与惯性按它进行，
+    /// 未显式设置 <see cref="WheelAnimation"/> / <see cref="PreciseWheelAnimation"/> 且管线也未覆写时，
+    /// 滚轮平滑动画同样由它提供（<see cref="ScrollPhysics.GetWheelAnimation"/> / <see cref="ScrollPhysics.GetPreciseWheelAnimation"/>）。
+    /// </summary>
     public ScrollPhysics? Physics { get; set; }
+
+    /// <summary>
+    /// 普通鼠标滚轮（按格滚动）的平滑动画参数；为 null 时依次回退到 <see cref="RenderPipeline.WheelAnimation"/> 与当前
+    /// <see cref="ScrollPhysics.GetWheelAnimation"/>（默认 140 ms、三次缓出）。
+    /// 当 <see cref="RenderPipeline.SmoothScrolling"/> 为 false 时不生效；不影响带相位的触控板滚动。
+    /// </summary>
+    public ScrollAnimation? WheelAnimation { get; set; }
+
+    /// <summary>
+    /// 无相位精确滚轮（高分辨率滚轮、远程桌面等）的平滑动画参数；为 null 时依次回退到
+    /// <see cref="RenderPipeline.PreciseWheelAnimation"/> 与当前 <see cref="ScrollPhysics.GetPreciseWheelAnimation"/>
+    /// （默认按事件间隔在 8–50 ms 间线性插值，首事件 16 ms）。
+    /// 当 <see cref="RenderPipeline.SmoothScrolling"/> 为 false 时不生效；不影响带相位的触控板滚动。
+    /// </summary>
+    public ScrollAnimation? PreciseWheelAnimation { get; set; }
 
     /// <summary>
     /// 滚动锚定（默认开启）：内容在视口内锚点上方插入 / 删除、而偏移没有被用户输入或

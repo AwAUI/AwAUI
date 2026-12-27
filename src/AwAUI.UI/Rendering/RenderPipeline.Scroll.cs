@@ -75,6 +75,21 @@ public sealed partial class RenderPipeline
     public bool SmoothScrolling { get; set; } = true;
 
     /// <summary>
+    /// 普通鼠标滚轮（按格滚动）的窗口级默认平滑动画参数；为 null 时取当前 <see cref="ScrollPhysics.GetWheelAnimation"/>
+    /// （默认 140 ms、三次缓出）。容器的 <see cref="ScrollController.WheelAnimation"/> 优先于本设置。
+    /// 当 <see cref="SmoothScrolling"/> 为 false 时不生效；不影响带相位的触控板滚动。
+    /// </summary>
+    public ScrollAnimation? WheelAnimation { get; set; }
+
+    /// <summary>
+    /// 无相位精确滚轮（高分辨率滚轮、远程桌面等）的窗口级默认平滑动画参数；为 null 时取当前
+    /// <see cref="ScrollPhysics.GetPreciseWheelAnimation"/>（默认按事件间隔在 8–50 ms 间线性插值，首事件 16 ms）。
+    /// 容器的 <see cref="ScrollController.PreciseWheelAnimation"/> 优先于本设置。
+    /// 当 <see cref="SmoothScrolling"/> 为 false 时不生效；不影响带相位的触控板滚动。
+    /// </summary>
+    public ScrollAnimation? PreciseWheelAnimation { get; set; }
+
+    /// <summary>
     /// 带手势/惯性相位的精确触控板滚动是否启用越界橡皮筋回弹（<see cref="UIHost"/> 按 <see cref="WindowImpl.SupportsTrackpadBounce"/> 设置，macOS 默认开启）。
     /// 不影响普通鼠标滚轮；容器仍可通过 CSS <c>overscroll-behavior: none</c> 或显式 <see cref="ScrollController.Physics"/> 覆盖。
     /// </summary>
