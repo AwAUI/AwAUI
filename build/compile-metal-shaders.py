@@ -65,8 +65,12 @@ def main() -> None:
     generic_src = extract_msl_const(cs, "Source")
     apple_src = generic_src + extract_msl_const(cs, "FbFetchExtension")
 
-    apple_bytes = compile_metallib(apple_src + "\n", "metal3.0", sdk="macosx")
-    generic_bytes = compile_metallib(generic_src + "\n", "macos-metal2.0", sdk="macosx")
+    apple_bytes = compile_metallib(
+        apple_src + "\n", "metal3.0", sdk="macosx", extra_args=["-mmacosx-version-min=13.0"]
+    )
+    generic_bytes = compile_metallib(
+        generic_src + "\n", "macos-metal2.0", sdk="macosx", extra_args=["-mmacosx-version-min=11.0"]
+    )
     ios_apple_bytes = compile_metallib(
         apple_src + "\n", "metal3.0", sdk="iphoneos", extra_args=["-mios-version-min=15.0"]
     )

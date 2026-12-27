@@ -654,11 +654,22 @@ public sealed partial class RenderPipeline
     /// 由内容墨迹（元素自己的未变换坐标）得到 <see cref="RenderBox.Ink"/>：按滤镜外扩、按变换（含 4×4 透视与 3D 渲染上下文）映射；
     /// 不可见（奇异变换 / 背面隐藏）时为空。
     /// </summary>
-    void FinishInk(RenderBox b, Rect contentInk)
+    void FinishInk(RenderBox b, Rect contentInk, bool visualSynced = false)
     {
         b.ContentInkLocal = contentInk.Width <= 0 && contentInk.Height <= 0 ? default : contentInk.Offset(-b.Border.X, -b.Border.Y);
+        if (visualSynced && !b.HasEffects && !Is3DContextRoot(b) && _inlineFilterAtomics.Count == 0)
+        {
+            if (!b.HasVisualMatrix)
+            {
+                b.Ink = contentInk;
+                return;
+            }
+            var rFast = contentInk.Width > 0 || contentInk.Height > 0 ? contentInk.TransformBounds(b.VisualMatrix) : contentInk;
+            b.Ink = rFast.IsFinite ? rFast : Rect.FromLTRB(-1e7f, -1e7f, 1e7f, 1e7f);
+            return;
+        }
         EnsureEffects(b);
-        if (b.Element.HasVisualSlotOrOverride) SyncVisualMatrixOnly(b);
+        if (!visualSynced && b.Element.HasVisualSlotOrOverride) SyncVisualMatrixOnly(b);
         if (Is3DContextRoot(b))
         {
             var r3d = Compute3DContextInk(b);

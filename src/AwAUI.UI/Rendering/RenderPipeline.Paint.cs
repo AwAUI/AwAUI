@@ -434,7 +434,7 @@ public sealed partial class RenderPipeline
     /// 直接把该单元录制时的命中表项拼回（<see cref="TryReplayHits"/>），连遍历也省掉。
     /// </para>
     /// </summary>
-    void PaintPass(UIRoot root, bool geometryChanged)
+    void PaintPass(UIRoot root, bool geometryChanged, bool fullInk = true)
     {
         _visualPaintSerial++;
         var rootEl = root.RootElement;
@@ -480,7 +480,7 @@ public sealed partial class RenderPipeline
         // 滚动条样式变化触发的整帧重绘）只沿绘制脏路径重算，不再遍历整棵树。合成属性的变化已由
         // ApplyCompositeChanges 就地更新。调用方在 _scrollInkFull 时把 geometryChanged 置为 true。
         _outgrownLayerBoxes?.Clear();
-        ComputeInk(rootEl, dirtyOnly: !geometryChanged);
+        ComputeInk(rootEl, dirtyOnly: !geometryChanged || !fullInk, allowMonotonicReuse: !geometryChanged);
         CollectNewDamage();
         try
         {
@@ -664,7 +664,7 @@ public sealed partial class RenderPipeline
     static List<Element> DirtyBoxBranches(Element e) =>
         e.Render?.Flow?.OwnBoxes ?? e.DirtyBranches ?? e._children;
 
-    void ComputeInk(Element rootEl, bool dirtyOnly)
+    void ComputeInk(Element rootEl, bool dirtyOnly, bool allowMonotonicReuse = true)
     {
         if (!dirtyOnly) _treeHasOverflowClip = false;
         var stack = _inkStack;
@@ -677,6 +677,7 @@ public sealed partial class RenderPipeline
             if (b is null) continue;
             if (!exit)
             {
+                b.InkDirty = false;
                 if (!b.HasBox || b.Kind == BoxKind.Inline)
                 {
                     b.Ink = b.ContentInkLocal = default;
@@ -685,15 +686,15 @@ public sealed partial class RenderPipeline
                 }
                 if (!_treeHasOverflowClip && b.Style is { } clipStyle && ClipsOverflow(clipStyle) && clipStyle.Display != CssDisplay.Contents)
                     _treeHasOverflowClip = true;
-                if (dirtyOnly && b.MonotonicChildAxis != RenderBox.MonotonicNone && TryKeepContainerInk(e, b)) continue;
+                if (dirtyOnly && allowMonotonicReuse && b.MonotonicChildAxis != RenderBox.MonotonicNone && TryKeepContainerInk(e, b)) continue;
                 stack.Push((e, true));
                 if (b.Kind == BoxKind.Container)
                 {
-                    var ch = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(dirtyOnly ? DirtyBoxBranches(e) : BoxChildrenOf(e));
+                    var ch = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(dirtyOnly && allowMonotonicReuse ? DirtyBoxBranches(e) : BoxChildrenOf(e));
                     for (int i = 0; i < ch.Length; i++)
                     {
                         var c = ch[i];
-                        if (dirtyOnly && ((c.DirtyFlags | c.DescendantDirtyFlags) & DirtyMasks.Repaint) == 0) continue;
+                        if (dirtyOnly && ((c.DirtyFlags | c.DescendantDirtyFlags) & DirtyMasks.Repaint) == 0 && c.Render is not { InkDirty: true }) continue;
                         stack.Push((c, false));
                     }
                     // 伪元素的布局与绘制变化由原始元素的脏标记表示。
@@ -1206,6 +1207,16 @@ public sealed partial class RenderPipeline
         if (!self || SizeChangeRepaintsSelf(b)) DamageBox(b);
         var target = self ? b : b.Element.Parent?.Render;
         if (target is not null) InvalidateCache(target);
+        MarkInkDirty(b);
+    }
+
+    static void MarkInkDirty(RenderBox b)
+    {
+        for (RenderBox? x = b; x is not null; x = x.Element.Parent?.Render)
+        {
+            if (x.InkDirty) break;
+            x.InkDirty = true;
+        }
     }
 
     /// <summary>
@@ -3385,6 +3396,40 @@ public sealed partial class RenderPipeline
             if (para.FirstLine is not null) PaintFirstLineBackground(para, tl, origin);
             if (para.Decorations is not null) PaintInlineBoxes(b, para, origin, fx?.DecoLabels, -1);
             bool hasHighlights = TryGetParagraphHighlights(b.Element, out var hlFirst, out var hlSecond);
+            bool hasSelection = _root?.Selection is { } activeSel && activeSel.TryGetRange(b.Element, out _, out _);
+            if (fx is null
+                && !hasHighlights
+                && !hasSelection
+                && markerImage is null
+                && !para.HasRareState
+                && b.Element is TextElement liveTe
+                && liveTe.HasTextBinding
+                && liveTe.Children.Count == 0
+                && _incremental
+                && ReuseRootDisplayListBuffer
+                && !_buildLayerTree
+                && !_recordingSnapshot
+                && _transformDepth == 0)
+            {
+                if (para.LiveTextSlotId == 0)
+                    para.LiveTextSlotId = _visualSlots.AllocateTextSlot(out para.LiveTextSlotGeneration);
+                var liveSlot = _visualSlots.GetTextSlot(para.LiveTextSlotId);
+                if (tl.TryWriteLiveTextSlot(origin, liveSlot))
+                {
+                    para.LiveTextOrigin = origin;
+                    _dc.DrawLiveTextSlot(para.LiveTextSlotId, para.LiveTextSlotGeneration, liveSlot.LocalBounds.Offset(liveSlot.Origin.X, liveSlot.Origin.Y));
+                    return;
+                }
+                _visualSlots.FreeTextSlot(para.LiveTextSlotId);
+                para.LiveTextSlotId = 0;
+                para.LiveTextSlotGeneration = 0;
+            }
+            else if (para.LiveTextSlotId != 0)
+            {
+                _visualSlots.FreeTextSlot(para.LiveTextSlotId);
+                para.LiveTextSlotId = 0;
+                para.LiveTextSlotGeneration = 0;
+            }
             if (hasHighlights) PaintTextHighlightsBackground(tl, origin, hlFirst, hlSecond);
             PaintTextSelection(b, tl, origin);
             // 带 opacity / filter / mix-blend-mode 的行内元素的文字在各自的图层中（RenderPipeline.InlineEffects.cs）

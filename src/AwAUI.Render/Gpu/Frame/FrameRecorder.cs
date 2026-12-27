@@ -155,16 +155,21 @@ internal sealed partial class FrameRecorder
     }
     readonly GlyphRasterizer _glyphRasterizer;
     readonly ShadowRasterizer _shadows;
-    // 单项 MRU 缓存：帧内连续字形串通常共享同一字体与字号，跳过每串 ConditionalWeakTable 与字典哈希查询
+    // 4 槽 MRU 缓存：卡片/表格/电平表等交替出现 2–4 种字号/字重的界面直接 O(1) 命中，跳过每串字典查询与可变轴哈希
+    struct GlyphBucketMru
+    {
+        public AwAUI.Graphics.Text.FontFace? Face;
+        public AwAUI.Graphics.Text.FontVariation Variation;
+        public int SizeBucket;
+        public GlyphStyle Style;
+        public int BoldBucket;
+        public GlyphCache.FaceFastBucket? Bucket;
+    }
     AwAUI.Graphics.Text.FontFace? _lastColorFace;
     ColorGlyphTables? _lastColorTables;
-    AwAUI.Graphics.Text.FontFace? _lastGlyphFace;
-    AwAUI.Graphics.Text.FontVariation _lastGlyphVariation;
-    int _lastGlyphSizeBucket;
-    GlyphStyle _lastGlyphStyle;
-    int _lastGlyphBoldBucket;
-    GlyphCache.FaceFastBucket? _lastGlyphBucket;
-    long _lastGlyphBucketGeneration;
+    readonly GlyphBucketMru[] _glyphBucketMru = new GlyphBucketMru[4];
+    long _glyphBucketMruGeneration = -1;
+    int _glyphBucketMruNext;
     readonly Stack<State> _stack = new();
     readonly Stack<LayerFrame> _layers = new();
     readonly Stack<LayerFrame> _freeLayerFrames = new();
@@ -635,16 +640,43 @@ internal sealed partial class FrameRecorder
         for (int i = 0; i < _clipPoolUsed; i++) _clipPool[i].ClearReferences();
         _clipPoolUsed = 0;
         _pendingPaths.Clear();
-        try
+        bool templateEligible = CanUseTemplateForCall(list, target, areas, clear, visualSlots);
+        bool replayedTemplate = false;
+        if (templateEligible && MatchesBakedTemplate(list, target, areas[0], clear, scale))
         {
-            if (clear is { } c) FillAreas(areas, c);
-            foreach (var area in areas)
-                if (!area.IsEmpty) RecordArea(list, area, scale);
-            FlushPendingPaths();
+            if (TryReplayTemplate(visualSlots!))
+            {
+                replayedTemplate = true;
+            }
+            else
+            {
+                _tplValid = false;
+                graph.Reset(target);
+                _instancePixels = 0;
+                _nonOpaqueBounds = default;
+            }
         }
-        finally
+        if (!replayedTemplate)
         {
-            _pendingPaths.Clear();
+            bool bake = templateEligible && ReferenceEquals(list, _lastFullList);
+            if (bake) BeginTemplateBake();
+            try
+            {
+                if (clear is { } c) FillAreas(areas, c);
+                foreach (var area in areas)
+                    if (!area.IsEmpty) RecordArea(list, area, scale);
+                FlushPendingPaths();
+            }
+            finally
+            {
+                if (bake)
+                {
+                    if (!_budgetReported) FinishTemplateBake(list, target, areas[0], clear, scale);
+                    else _bakingTemplate = false;
+                }
+                _pendingPaths.Clear();
+            }
+            _lastFullList = templateEligible ? list : null;
         }
         _visualSlots = null;
         _graph.FinalizeOrder();
@@ -658,8 +690,9 @@ internal sealed partial class FrameRecorder
         }
         _lastColorFace = null;
         _lastColorTables = null;
-        _lastGlyphFace = null;
-        _lastGlyphBucket = null;
+        Array.Clear(_glyphBucketMru, 0, _glyphBucketMru.Length);
+        _glyphBucketMruGeneration = -1;
+        _glyphBucketMruNext = 0;
         _graph = null!;
         _target = null!;
 
@@ -801,14 +834,18 @@ internal sealed partial class FrameRecorder
                 case DrawOp.FillRect:
                 {
                     var c = reader.Read<FillRectCmd>();
-                    if (c.Paint.BrushRef < 0 && c.Paint.BlendMode == BlendMode.SrcOver
+                    if (!_bakeInVisualSlot && c.Paint.BrushRef < 0 && c.Paint.BlendMode == BlendMode.SrcOver
                         && _state.Ctm.M12 == 0f && _state.Ctm.M21 == 0f && _state.Ctm.M11 > 0f && _state.Ctm.M22 > 0f
                         && !_state.Clip.IsEmpty && !_state.Clip.HasMask && _cachedBackdropTarget is null)
                     {
                         FillSolidRectRun(ref reader, c, aa);
                         break;
                     }
-                    FillRect(c.Rect, c.Paint, reader.GetBrush(c.Paint), aa);
+                    int instBefore = _bakeInVisualSlot ? _graph.InstanceCount : 0;
+                    var brush = reader.GetBrush(c.Paint);
+                    FillRect(c.Rect, c.Paint, brush, aa);
+                    if (_bakeInVisualSlot)
+                        BakeNoteVisualPrimitive(new RoundRect(c.Rect, 0f), isRoundRect: false, in c.Paint, brush, aa, instBefore, _graph.InstanceCount);
                     break;
                 }
                 case DrawOp.FillEllipse:
@@ -918,7 +955,11 @@ internal sealed partial class FrameRecorder
                 case DrawOp.FillRoundRect:
                 {
                     var c = reader.Read<FillRoundRectCmd>();
-                    FillRoundRect(c.Shape, c.Paint, reader.GetBrush(c.Paint), aa);
+                    int instBefore = _bakeInVisualSlot ? _graph.InstanceCount : 0;
+                    var brush = reader.GetBrush(c.Paint);
+                    FillRoundRect(c.Shape, c.Paint, brush, aa);
+                    if (_bakeInVisualSlot)
+                        BakeNoteVisualPrimitive(in c.Shape, isRoundRect: true, in c.Paint, brush, aa, instBefore, _graph.InstanceCount);
                     break;
                 }
                 case DrawOp.StrokeRect:
@@ -975,8 +1016,17 @@ internal sealed partial class FrameRecorder
                 case DrawOp.DrawGlyphRunInline:
                 {
                     var c = reader.Read<DrawGlyphRunInlineCmd>();
-                    var face = reader.GetInlineGlyphRun(in c, out var xs, out var glyphs);
-                    DrawGlyphRunInline(face, c.Size, c.RunFlags, glyphs, xs, c.Origin, c.Paint, reader.GetBrush(c.Paint), aa);
+                    var face = reader.GetInlineGlyphRun(in c, out var xs, out var glyphs, out var variation);
+                    DrawGlyphRunInline(face, c.Size, c.RunFlags, glyphs, xs, c.Origin, c.Paint, reader.GetBrush(c.Paint), aa, variation);
+                    break;
+                }
+                case DrawOp.DrawLiveTextSlot:
+                {
+                    var c = reader.Read<DrawLiveTextSlotCmd>();
+                    if (_bakingTemplate) BakeBeforeLiveTextSlot(in c, aa);
+                    if (_visualSlots is { } slots && slots.TryGetTextSlot(c.SlotId, c.Generation, out var lt) && lt.Face is { } face)
+                        DrawGlyphRunInline(face, lt.Size, lt.RunFlags, lt.Glyphs.AsSpan(0, lt.Count), lt.Xs.AsSpan(0, lt.Count), lt.Origin, in lt.Paint, null, aa, lt.Variation);
+                    if (_bakingTemplate) BakeAfterLiveTextSlot();
                     break;
                 }
                 case DrawOp.DrawBoxShadow:
@@ -1017,8 +1067,11 @@ internal sealed partial class FrameRecorder
                 case DrawOp.PushVisualSlot:
                 {
                     var c = reader.Read<PushVisualSlotCmd>();
+                    var parentCtm = _state.Ctm;
+                    var parentClip = _state.Clip;
                     if (!PushVisualSlot(in c, in reader))
                     {
+                        if (_bakingTemplate) _bakeAborted = true;
                         int skip = 1;
                         while (skip > 0 && reader.MoveNext())
                         {
@@ -1026,9 +1079,14 @@ internal sealed partial class FrameRecorder
                             else if (reader.Op == DrawOp.PopVisualSlot) skip--;
                         }
                     }
+                    else if (_bakingTemplate)
+                    {
+                        BakeEnterVisualSlot(in c, in parentCtm, parentClip);
+                    }
                     break;
                 }
                 case DrawOp.PopVisualSlot:
+                    if (_bakingTemplate) BakeExitVisualSlot();
                     PopVisualSlot();
                     break;
                 case DrawOp.DrawBackdrop:
@@ -1042,8 +1100,8 @@ internal sealed partial class FrameRecorder
                     var child = reader.GetResource<DisplayList>(reader.Read<DrawDisplayListCmd>().DisplayListRef);
                     if (child.IsEmpty) break;
                     if (!child.HasBackdrop && !child.HasVisualSlot && !IntersectsChildBounds(child.Bounds)) break;
-                    // 同 RasterContext：除深度上限外也检查剩余栈空间，避免未优化构建或小栈线程上栈溢出崩溃
-                    if (_depth >= MaxNestingDepth || !System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
+                    // 同 RasterContext：除深度上限外也检查剩余栈空间，避免未优化构建或小栈线程上栈溢出崩溃（浅层嵌套直接放行，免每条 DrawDisplayList 调运行时栈探测）
+                    if (_depth >= MaxNestingDepth || (_depth >= 16 && !System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack()))
                     {
                         Degrade($"DisplayList nesting deeper than {MaxNestingDepth} (or than the remaining stack allows) ignored.");
                         break;
@@ -3598,6 +3656,7 @@ internal sealed partial class FrameRecorder
         _backdropClips.Clear();
         _capsulePolylineCache.Clear();
         _shadows.ClearCache();
+        InvalidateTemplate();
         _curveMasks = null;
         s_clipMaskPool.Clear();
         _lastClipMaskRentFrame = -1;

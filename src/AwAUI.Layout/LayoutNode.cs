@@ -241,6 +241,33 @@ public sealed class LayoutNode
         MarkDirty();
     }
 
+    /// <summary>
+    /// 仅用于独占布局树的帧管线：原地更新动态内联样式修改的尺寸与 <c>Inset</c>（首帧分离一次 ~600 B <see cref="LayoutStyle"/> 副本，
+    /// 后续帧零分配原地覆写）。返回值指示实际值是否发生变化；调用方可在 <paramref name="markDirty"/> 为 false 时配合
+    /// <see cref="LayoutEngine.TryRelayoutCleanAbsoluteLeaf"/> 局部重排，失败再补调 <see cref="MarkDirty"/>。
+    /// </summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public bool SetDynamicBox(
+        ref LayoutStyle? owned,
+        Dimension width, Dimension height,
+        Dimension minWidth, Dimension minHeight,
+        Dimension maxWidth, Dimension maxHeight,
+        Edges<LengthPercentageAuto> inset,
+        bool markDirty = true)
+    {
+        if (_style.Width.Equals(width) && _style.Height.Equals(height)
+            && _style.MinWidth.Equals(minWidth) && _style.MinHeight.Equals(minHeight)
+            && _style.MaxWidth.Equals(maxWidth) && _style.MaxHeight.Equals(maxHeight)
+            && _style.Inset.Equals(inset))
+            return false;
+        if (!ReferenceEquals(owned, _style)) owned = _style = _style with { };
+        _style.SetDynamicBox(width, height, minWidth, minHeight, maxWidth, maxHeight, inset);
+        _basisFlags = ComputeBasisFlags(_style);
+        _hasOwnSize = ComputeHasOwnSize(_style);
+        if (markDirty) MarkDirty();
+        return true;
+    }
+
     /// <summary>叶子测量。非 null 时节点按叶子处理，子节点被忽略（布局结果为零）。</summary>
     public LayoutMeasure? Measure
     {

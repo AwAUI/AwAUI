@@ -26,12 +26,25 @@ public sealed record LayoutStyle
 
     // 只允许布局节点在自己的动画副本上更新；所有共享样式仍然是不可变的。
     internal void SetAnimatedSize(Dimension width, Dimension height) => (_width, _height) = (width, height);
+
+    internal void SetDynamicBox(Dimension width, Dimension height, Dimension minWidth, Dimension minHeight, Dimension maxWidth, Dimension maxHeight, Edges<LengthPercentageAuto> inset)
+    {
+        _width = width;
+        _height = height;
+        _minWidth = minWidth;
+        _minHeight = minHeight;
+        _maxWidth = maxWidth;
+        _maxHeight = maxHeight;
+        _inset = inset;
+    }
+
+    Dimension _minWidth, _minHeight, _maxWidth, _maxHeight;
     /// <summary><see cref="Dimension.Auto"/> 表示自动最小尺寸（flex 项目为基于内容的最小尺寸，其他情况为 0）。</summary>
-    public Dimension MinWidth { get; init; }
-    public Dimension MinHeight { get; init; }
+    public Dimension MinWidth { get => _minWidth; init => _minWidth = value; }
+    public Dimension MinHeight { get => _minHeight; init => _minHeight = value; }
     /// <summary><see cref="Dimension.None"/>（即 Auto）表示不限制。</summary>
-    public Dimension MaxWidth { get; init; }
-    public Dimension MaxHeight { get; init; }
+    public Dimension MaxWidth { get => _maxWidth; init => _maxWidth = value; }
+    public Dimension MaxHeight { get => _maxHeight; init => _maxHeight = value; }
 
     /// <summary><c>aspect-ratio</c>（宽 / 高）；null 表示 auto。作用于 <see cref="BoxSizing"/> 指定的盒。</summary>
     public float? AspectRatio { get; init; }
@@ -42,8 +55,9 @@ public sealed record LayoutStyle
     public Edges<LengthPercentage> Padding { get; init; }
     /// <summary>边框宽度（px）。</summary>
     public Edges<float> Border { get; init; }
+    Edges<LengthPercentageAuto> _inset = new(LengthPercentageAuto.Auto);
     /// <summary><c>top/right/bottom/left</c>，默认全部 auto。</summary>
-    public Edges<LengthPercentageAuto> Inset { get; init; } = new(LengthPercentageAuto.Auto);
+    public Edges<LengthPercentageAuto> Inset { get => _inset; init => _inset = value; }
 
     public FlexDirection FlexDirection { get; init; } = FlexDirection.Row;
     public FlexWrap FlexWrap { get; init; } = FlexWrap.NoWrap;

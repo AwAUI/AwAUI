@@ -117,6 +117,29 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     const uint FlagDeferredChildMaps = 1u << 21;
     const uint FlagHiddenSettled = 1u << 22;
     const uint FlagPendingTranslation = 1u << 23;
+    const uint FlagLiveTextQueued = 1u << 24;
+    const uint FlagInlineStyleOnlyDirty = 1u << 25;
+    const uint FlagInkDirty = 1u << 26;
+
+    /// <summary>几何更新导致本盒或后代墨迹需在局部重排后的 <c>ComputeInk</c> 中刷新（不作废录制缓存）。</summary>
+    internal bool InkDirty
+    {
+        get => (_flags & FlagInkDirty) != 0;
+        set => _flags = value ? _flags | FlagInkDirty : _flags & ~FlagInkDirty;
+    }
+
+    /// <summary>本元素的 Style 脏标记仅由内联样式文本变化引起（选择器输入与结构均未变）。</summary>
+    internal bool InlineStyleOnlyDirty
+    {
+        get => (_flags & FlagInlineStyleOnlyDirty) != 0;
+        set => _flags = value ? _flags | FlagInlineStyleOnlyDirty : _flags & ~FlagInlineStyleOnlyDirty;
+    }
+
+    /// <summary>不含内联样式的基础计算样式缓存（仅用于动态内联样式增量直用快路径）。</summary>
+    internal ComputedStyle? BaseStyleNoInline;
+    internal ComputedStyle? BaseStyleParent;
+    internal long BaseStyleGen;
+    internal LayoutStyle? OwnedDynamicLayoutStyle;
 
     /// <summary>本元素是否已排入 <see cref="UIRoot"/> 的纯合成脏队列（O(1) 去重）。</summary>
     public bool CompositeQueued
@@ -124,6 +147,16 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
         get => (_flags & FlagCompositeQueued) != 0;
         set => _flags = value ? _flags | FlagCompositeQueued : _flags & ~FlagCompositeQueued;
     }
+
+    /// <summary>本元素是否已排入 <see cref="UIRoot"/> 的动态文本脏队列（O(1) 去重）。</summary>
+    public bool LiveTextQueued
+    {
+        get => (_flags & FlagLiveTextQueued) != 0;
+        set => _flags = value ? _flags | FlagLiveTextQueued : _flags & ~FlagLiveTextQueued;
+    }
+
+    /// <summary>本元素当前是否绑定了可原位更新的动态文本字形槽。</summary>
+    internal bool HasLiveTextSlot => Paragraph is { LiveTextSlotId: > 0 };
 
     // ---------------- 样式
 

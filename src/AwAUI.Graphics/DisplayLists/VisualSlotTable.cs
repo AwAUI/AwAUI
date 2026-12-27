@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using AwAUI.Graphics.Commands;
+using AwAUI.Graphics.Text;
 
 namespace AwAUI.Graphics;
 
@@ -50,6 +52,49 @@ public struct VisualSlotData
 }
 
 /// <summary>
+/// 单个间接动态文本字形槽的当前帧参数：复用字形 ID 与 X 偏移数组，高频文本变更时零堆分配原地覆写，
+/// 渲染后端回放 <see cref="DrawOp.DrawLiveTextSlot"/> 时 O(1) 直读。
+/// </summary>
+public sealed class LiveTextSlotData
+{
+    public FontFace? Face;
+    public FontVariation Variation;
+    public float Size;
+    public GlyphRunFlags RunFlags;
+    public Point Origin;
+    public Rect LocalBounds;
+    public PaintData Paint;
+    public ushort[] Glyphs = Array.Empty<ushort>();
+    public float[] Xs = Array.Empty<float>();
+    public int Count;
+    public uint Generation;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void EnsureCapacity(int count)
+    {
+        if (Glyphs.Length < count)
+        {
+            int cap = Math.Max(count, 32);
+            Glyphs = new ushort[cap];
+            Xs = new float[cap];
+        }
+    }
+
+    public void Reset(uint generation)
+    {
+        Face = null;
+        Variation = default;
+        Size = 0f;
+        RunFlags = GlyphRunFlags.None;
+        Origin = default;
+        LocalBounds = default;
+        Paint = default;
+        Count = 0;
+        Generation = generation;
+    }
+}
+
+/// <summary>
 /// 归属单个 <c>RenderPipeline</c> / <c>UIRoot</c> 的紧凑间接合成槽表（design/39 D82）。
 /// 单线程无锁写入；槽位释放时递增 <see cref="VisualSlotData.Generation"/> 防止旧 <see cref="DisplayList"/> 快照的 ABA 误读。
 /// </summary>
@@ -59,6 +104,10 @@ public sealed class VisualSlotTable
     int _count;
     long _version;
     readonly Stack<uint> _free = new();
+
+    LiveTextSlotData[]? _textSlots;
+    int _textCount;
+    Stack<uint>? _freeText;
 
     public VisualSlotTable(int initialCapacity = 32)
     {
@@ -137,4 +186,63 @@ public sealed class VisualSlotTable
     /// <summary>标记本帧表内至少有一个槽位发生变化。</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void TouchVersion() => _version++;
+
+    /// <summary>分配一个新的动态文本字形槽并返回其下标与代数。</summary>
+    public uint AllocateTextSlot(out uint generation)
+    {
+        if (_textSlots is null)
+        {
+            _textSlots = new LiveTextSlotData[32];
+            _textCount = 1; // 0 号保留为哨兵
+        }
+        if (_freeText is { Count: > 0 })
+        {
+            uint id = _freeText.Pop();
+            var slot = _textSlots[id];
+            generation = slot.Generation + 1;
+            if (generation == 0) generation = 1;
+            slot.Reset(generation);
+            return id;
+        }
+        if (_textCount == _textSlots.Length)
+            Array.Resize(ref _textSlots, _textSlots.Length * 2);
+        uint newId = (uint)_textCount++;
+        generation = 1;
+        var created = new LiveTextSlotData { Generation = generation };
+        _textSlots[newId] = created;
+        return newId;
+    }
+
+    /// <summary>释放动态文本字形槽并递增代数，使旧快照安全忽略。</summary>
+    public void FreeTextSlot(uint slotId)
+    {
+        if (_textSlots is null || slotId == 0 || slotId >= (uint)_textCount) return;
+        var slot = _textSlots[slotId];
+        uint nextGen = slot.Generation + 1;
+        if (nextGen == 0) nextGen = 1;
+        slot.Reset(nextGen);
+        (_freeText ??= new Stack<uint>()).Push(slotId);
+    }
+
+    /// <summary>取得动态文本槽的可写对象。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public LiveTextSlotData GetTextSlot(uint slotId) => _textSlots![slotId];
+
+    /// <summary>按下标与录制代数安全读取动态文本槽。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetTextSlot(uint slotId, uint generation, out LiveTextSlotData slot)
+    {
+        var slots = _textSlots;
+        if (slots is not null && slotId != 0 && slotId < (uint)_textCount)
+        {
+            var s = slots[slotId];
+            if (s is not null && s.Generation == generation && s.Face is not null && s.Count > 0)
+            {
+                slot = s;
+                return true;
+            }
+        }
+        slot = null!;
+        return false;
+    }
 }

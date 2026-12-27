@@ -516,16 +516,50 @@ public sealed partial class RenderPipeline
         if (box.MappedStyle is null || box.LayoutStyleDirty || !scaleSame || !LayoutMapper.LayoutGroupsSame(box.MappedStyle, s)
             || (!ReferenceEquals(box.MappedStyle.BehaviorGroup, s.BehaviorGroup) && GutterStale(box.Element, box)))
         {
-            var mapped = MapShared(s);
-            // 经典滚动条占据的槽（RenderPipeline.Gutter.cs）
-            if (box.Kind == BoxKind.Container) mapped = ApplyGutter(box.Element, box, s, mapped);
-            // 表格：colspan / rowspan 表现提示、外层属性移到包装盒（RenderPipeline.Tables.cs）
-            if (_tableLayout) mapped = MapTableParts(box, mapped);
-            // 替换元素：标记 IsReplaced（块级的 auto 宽度是固有宽度、不撑满包含块，CSS 2.1 §10.3.4；绝对定位不拉伸；
-            // 网格 normal 对齐按 start），宽高比用测量合成的使用值
-            if (box.Kind == BoxKind.Replaced && box.Element is ReplacedElement re && re.UseReplacedLayout)
-                mapped = LayoutMapper.ForReplaced(mapped, re.Measure.AspectRatio);
-            node.Style = mapped;
+            if (box.MappedStyle is { } prevStyle && scaleSame && box.Kind == BoxKind.Container
+                && box.Element.IsDynamicInlineStyle && !box.Element.HasStyleOverrides
+                && !(_tableLayout && IsTablePartDisplay(s.Display))
+                && LayoutMapper.OnlyBoxSizeOrInsetChanged(prevStyle, s))
+            {
+                LayoutMapper.MapBoxSizeAndInset(s, out var w, out var h, out var minW, out var minH, out var maxW, out var maxH, out var inset);
+                bool canLeafFast = node.ChildCount == 0 && node.Measure is null
+                    && !node.IsDirty && node.Parent is not null && ReferenceEquals(node.Parent, box.Element.Parent?.Render?.Layout);
+                if (canLeafFast && s.Position == CssPosition.Absolute)
+                {
+                    if (node.SetDynamicBox(ref box.OwnedDynamicLayoutStyle, w, h, minW, minH, maxW, maxH, inset, markDirty: false))
+                    {
+                        bool parentClips = box.Element.Parent?.Render?.Style is { OverflowX: CssOverflow.Hidden, OverflowY: CssOverflow.Hidden };
+                        if (!_layoutEngine.TryRelayoutCleanAbsoluteLeaf(node, parentClipsOverflow: parentClips))
+                            node.MarkDirty();
+                    }
+                }
+                else if (canLeafFast && s.Position is CssPosition.Static or CssPosition.Relative)
+                {
+                    if (node.SetDynamicBox(ref box.OwnedDynamicLayoutStyle, w, h, minW, minH, maxW, maxH, inset, markDirty: false))
+                    {
+                        bool parentClips = box.Element.Parent?.Render?.Style is { OverflowX: CssOverflow.Hidden, OverflowY: CssOverflow.Hidden };
+                        if (!_layoutEngine.TryRelayoutCleanParent(node, parentClipsOverflow: parentClips))
+                            node.MarkDirty();
+                    }
+                }
+                else
+                {
+                    node.SetDynamicBox(ref box.OwnedDynamicLayoutStyle, w, h, minW, minH, maxW, maxH, inset, markDirty: true);
+                }
+            }
+            else
+            {
+                var mapped = MapShared(s);
+                // 经典滚动条占据的槽（RenderPipeline.Gutter.cs）
+                if (box.Kind == BoxKind.Container) mapped = ApplyGutter(box.Element, box, s, mapped);
+                // 表格：colspan / rowspan 表现提示、外层属性移到包装盒（RenderPipeline.Tables.cs）
+                if (_tableLayout) mapped = MapTableParts(box, mapped);
+                // 替换元素：标记 IsReplaced（块级的 auto 宽度是固有宽度、不撑满包含块，CSS 2.1 §10.3.4；绝对定位不拉伸；
+                // 网格 normal 对齐按 start），宽高比用测量合成的使用值
+                if (box.Kind == BoxKind.Replaced && box.Element is ReplacedElement re && re.UseReplacedLayout)
+                    mapped = LayoutMapper.ForReplaced(mapped, re.Measure.AspectRatio);
+                node.Style = mapped;
+            }
         }
         box.MappedStyle = s;
         box.MappedScale = _scale;
@@ -890,9 +924,12 @@ public sealed partial class RenderPipeline
     /// 滚动容器的偏移（按设备像素对齐）作为平移施加在其内容上：常规流后代随父元素平移，绝对定位后代随其包含块平移，
     /// fixed 不受任何滚动影响（与 CSS 一致：包含块在滚动容器之外的绝对定位元素不随它滚动，也不被它裁剪）。
     /// </summary>
+    bool _lastGeometryFullWalk;
+
     void UpdateGeometry(Element rootEl)
     {
         _walkAllGeometry = _geometryStale || ForceFullGeometryWalk;
+        _lastGeometryFullWalk = _walkAllGeometry;
         _geometryStale = false;
         LastGeometryWalkCount = 0;
         LastHideWalkCount = 0;
@@ -1028,6 +1065,8 @@ public sealed partial class RenderPipeline
             }
             var prevElemBounds = e.BoundingRect;
             e.BoundingRect = abs;
+            if (!scrollOnly && !abs.Equals(prevElemBounds))
+                MarkInkDirty(box);
             // 纯滚动只平移已布局的盒。局部绘制几何不依赖绝对位置，尺寸未变时保留上次布局的结果。
             if (!scrollOnly || abs.Width != prevElemBounds.Width || abs.Height != prevElemBounds.Height)
             {

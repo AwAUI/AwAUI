@@ -82,6 +82,8 @@ public sealed class UIRoot
     List<VisualBindingObserver> _dirtyVisualBindingsSpare = new();
     List<Element> _dirtyComposite = new();
     List<Element> _dirtyCompositeSpare = new();
+    List<Element> _dirtyLiveText = new();
+    List<Element> _dirtyLiveTextSpare = new();
     readonly List<Component> _deferred = new();
     readonly List<Component> _commit = new();
     readonly List<ElementTreeObserver> _observers = new();
@@ -371,7 +373,7 @@ public sealed class UIRoot
     /// 以外的宿主也经 <see cref="FrameRequested"/> 得到这些帧。
     /// </summary>
     public bool NeedsFrame =>
-        _rootDirty || _dirty.Count > 0 || _dirtyBindings.Count > 0 || _dirtyVisualBindings.Count > 0 || _dirtyComposite.Count > 0
+        _rootDirty || _dirty.Count > 0 || _dirtyBindings.Count > 0 || _dirtyVisualBindings.Count > 0 || _dirtyComposite.Count > 0 || _dirtyLiveText.Count > 0
         || HasActiveMotion
         || (Pipeline is not null && (RootElement.DirtyFlags != ElementDirtyFlags.None || RootElement.DescendantDirtyFlags != ElementDirtyFlags.None))
         || (Pipeline is RenderPipeline p && (p.NeedsAnimationFrame || p.HasPendingRuleChange))
@@ -702,7 +704,7 @@ public sealed class UIRoot
     public int RunUntilIdle(int maxFrames = 100)
     {
         int n = 0;
-        while ((_rootDirty || _dirty.Count > 0 || _dirtyBindings.Count > 0 || _dirtyVisualBindings.Count > 0 || _dirtyComposite.Count > 0) && n < maxFrames)
+        while ((_rootDirty || _dirty.Count > 0 || _dirtyBindings.Count > 0 || _dirtyVisualBindings.Count > 0 || _dirtyComposite.Count > 0 || _dirtyLiveText.Count > 0) && n < maxFrames)
         {
             RunFrame();
             n++;
@@ -745,6 +747,17 @@ public sealed class UIRoot
         _dirtyComposite = _dirtyCompositeSpare;
         _dirtyCompositeSpare = list;
         _dirtyComposite.Clear();
+        return list;
+    }
+
+    internal bool HasDirtyLiveText => _dirtyLiveText.Count > 0;
+
+    internal List<Element> SwapDirtyLiveText()
+    {
+        var list = _dirtyLiveText;
+        _dirtyLiveText = _dirtyLiveTextSpare;
+        _dirtyLiveTextSpare = list;
+        _dirtyLiveText.Clear();
         return list;
     }
 
@@ -982,6 +995,24 @@ public sealed class UIRoot
         else
         {
             _dirtyComposite.Add(e);
+        }
+        RequestFrame();
+    }
+
+    internal void ScheduleLiveText(Element e)
+    {
+        if (!e.IsAttached || !ReferenceEquals(e.Root, this)) return;
+        if (e.Render is { } box)
+        {
+            if (!box.LiveTextQueued)
+            {
+                box.LiveTextQueued = true;
+                _dirtyLiveText.Add(e);
+            }
+        }
+        else
+        {
+            _dirtyLiveText.Add(e);
         }
         RequestFrame();
     }

@@ -185,6 +185,13 @@ public sealed class MetalDevice : GpuDevice
                 IsRuntimeShaderCompilationEnabled,
         };
         // PerspectiveQuad 管线按需延迟构建（Pipeline() 首次访问时创建并写入归档），避免常规 2D 窗口冷启动编译 4 个 3D PSO。
+        // 非阻塞后台预热常规 2D 首帧主路径管线（QuadFast / Quad），与 CreateWindow / 首帧构建重叠且不阻塞 MetalDevice 返回。
+        var primaryKind = hasSpecialized ? GpuPipelineKind.QuadFast : GpuPipelineKind.Quad;
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            try { _ = Pipeline(primaryKind, GpuBlendState.PremultipliedOver, GpuTextureFormat.Bgra8Unorm); }
+            catch { }
+        });
     }
 
     /// <summary>本设备是否直接加载了预编译的 <c>.metallib</c>（跳过启动期 MSL 源码编译）。</summary>
@@ -928,91 +935,95 @@ public sealed class MetalDevice : GpuDevice
         int cacheIndex = TryGetPipelineCacheIndex(kind, blend, format);
         if ((uint)cacheIndex < (uint)_pipelineCache.Length)
         {
-            var cached = _pipelineCache[cacheIndex];
+            var cached = Volatile.Read(ref _pipelineCache[cacheIndex]);
             if (cached != IntPtr.Zero) return cached;
         }
-        if (_pipelines.TryGetValue((kind, blend, format), out var p))
+        lock (_pipelines)
         {
-            if ((uint)cacheIndex < (uint)_pipelineCache.Length) _pipelineCache[cacheIndex] = p;
+            if (_disposed) return IntPtr.Zero;
+            if (_pipelines.TryGetValue((kind, blend, format), out var p))
+            {
+                if ((uint)cacheIndex < (uint)_pipelineCache.Length) Volatile.Write(ref _pipelineCache[cacheIndex], p);
+                return p;
+            }
+            var desc = New("MTLRenderPipelineDescriptor");
+            try
+            {
+                bool isPerspective = kind == GpuPipelineKind.PerspectiveQuad;
+                SendVoid(desc, Sel("setVertexFunction:"), isPerspective ? _perspectiveVertexFunction
+                    : kind == GpuPipelineKind.CircleRun ? _circleVertex
+                    : kind == GpuPipelineKind.CapsuleRun ? _capsuleVertex : _vertexFunction);
+                var frag = kind switch
+                {
+                    GpuPipelineKind.PerspectiveQuad => _perspectiveFragmentFunction,
+                    GpuPipelineKind.CircleRun => _circleFragment,
+                    GpuPipelineKind.CapsuleRun => _capsuleFragment,
+                    GpuPipelineKind.QuadFast when _fragmentFastFunction != IntPtr.Zero => _fragmentFastFunction,
+                    GpuPipelineKind.QuadFilter when _fragmentFilterFunction != IntPtr.Zero => _fragmentFilterFunction,
+                    GpuPipelineKind.QuadGlass => _fragmentGlassFunction,
+                    GpuPipelineKind.QuadLcd => EnsureFragmentLcdFunction(),
+                    GpuPipelineKind.QuadFramebufferFetch when _fragmentFbFetchFunction != IntPtr.Zero => _fragmentFbFetchFunction,
+                    _ => _fragmentFunction,
+                };
+                SendVoid(desc, Sel("setFragmentFunction:"), frag);
+                var attachments = Send(desc, Sel("colorAttachments"));
+                var a0 = Send(attachments, Sel("objectAtIndexedSubscript:"), 0UL);
+                SendVoid(a0, Sel("setPixelFormat:"), Mtl.PixelFormat(format));
+                if (blend == GpuBlendState.PremultipliedOver)
+                {
+                    SendBool(a0, Sel("setBlendingEnabled:"), 1);
+                    SendVoid(a0, Sel("setSourceRGBBlendFactor:"), Mtl.BlendFactorOne);
+                    SendVoid(a0, Sel("setSourceAlphaBlendFactor:"), Mtl.BlendFactorOne);
+                    SendVoid(a0, Sel("setDestinationRGBBlendFactor:"), Mtl.BlendFactorOneMinusSourceAlpha);
+                    SendVoid(a0, Sel("setDestinationAlphaBlendFactor:"), Mtl.BlendFactorOneMinusSourceAlpha);
+                }
+                else if (blend == GpuBlendState.Max)
+                {
+                    SendBool(a0, Sel("setBlendingEnabled:"), 1);
+                    SendVoid(a0, Sel("setRgbBlendOperation:"), Mtl.BlendOperationMax);
+                    SendVoid(a0, Sel("setAlphaBlendOperation:"), Mtl.BlendOperationMax);
+                    SendVoid(a0, Sel("setSourceRGBBlendFactor:"), Mtl.BlendFactorOne);
+                    SendVoid(a0, Sel("setSourceAlphaBlendFactor:"), Mtl.BlendFactorOne);
+                    SendVoid(a0, Sel("setDestinationRGBBlendFactor:"), Mtl.BlendFactorOne);
+                    SendVoid(a0, Sel("setDestinationAlphaBlendFactor:"), Mtl.BlendFactorOne);
+                }
+                else if (blend == GpuBlendState.LcdDualSource)
+                {
+                    SendBool(a0, Sel("setBlendingEnabled:"), 1);
+                    SendVoid(a0, Sel("setSourceRGBBlendFactor:"), Mtl.BlendFactorOne);
+                    SendVoid(a0, Sel("setSourceAlphaBlendFactor:"), Mtl.BlendFactorOne);
+                    SendVoid(a0, Sel("setDestinationRGBBlendFactor:"), Mtl.BlendFactorOneMinusSource1Color);
+                    SendVoid(a0, Sel("setDestinationAlphaBlendFactor:"), Mtl.BlendFactorOneMinusSource1Alpha);
+                }
+                IntPtr error = IntPtr.Zero;
+                using (AutoreleasePool.Push())
+                {
+                    if (_binaryArchiveArray != IntPtr.Zero)
+                        SendVoid(desc, Sel("setBinaryArchives:"), _binaryArchiveArray);
+                    p = Send(_device, Sel("newRenderPipelineStateWithDescriptor:error:"), desc, (IntPtr)(&error));
+                    if (p == IntPtr.Zero && _binaryArchiveArray != IntPtr.Zero)
+                    {
+                        // 归档与驱动版本不兼容时回退无归档编译
+                        SendVoid(desc, Sel("setBinaryArchives:"), IntPtr.Zero);
+                        error = IntPtr.Zero;
+                        p = Send(_device, Sel("newRenderPipelineStateWithDescriptor:error:"), desc, (IntPtr)(&error));
+                    }
+                    if (p == IntPtr.Zero)
+                        throw new GpuException($"Could not create the {kind} pipeline: " + (ErrorDescription(error) ?? "unknown error"));
+                    if (_binaryArchive != IntPtr.Zero && _binaryArchivePath is not null && !_binaryArchiveLoadedFromDisk)
+                    {
+                        TryPersistPipelineToArchive(desc);
+                    }
+                }
+            }
+            finally
+            {
+                Release(desc);
+            }
+            _pipelines[(kind, blend, format)] = p;
+            if ((uint)cacheIndex < (uint)_pipelineCache.Length) Volatile.Write(ref _pipelineCache[cacheIndex], p);
             return p;
         }
-        var desc = New("MTLRenderPipelineDescriptor");
-        try
-        {
-            bool isPerspective = kind == GpuPipelineKind.PerspectiveQuad;
-            SendVoid(desc, Sel("setVertexFunction:"), isPerspective ? _perspectiveVertexFunction
-                : kind == GpuPipelineKind.CircleRun ? _circleVertex
-                : kind == GpuPipelineKind.CapsuleRun ? _capsuleVertex : _vertexFunction);
-            var frag = kind switch
-            {
-                GpuPipelineKind.PerspectiveQuad => _perspectiveFragmentFunction,
-                GpuPipelineKind.CircleRun => _circleFragment,
-                GpuPipelineKind.CapsuleRun => _capsuleFragment,
-                GpuPipelineKind.QuadFast when _fragmentFastFunction != IntPtr.Zero => _fragmentFastFunction,
-                GpuPipelineKind.QuadFilter when _fragmentFilterFunction != IntPtr.Zero => _fragmentFilterFunction,
-                GpuPipelineKind.QuadGlass => _fragmentGlassFunction,
-                GpuPipelineKind.QuadLcd => EnsureFragmentLcdFunction(),
-                GpuPipelineKind.QuadFramebufferFetch when _fragmentFbFetchFunction != IntPtr.Zero => _fragmentFbFetchFunction,
-                _ => _fragmentFunction,
-            };
-            SendVoid(desc, Sel("setFragmentFunction:"), frag);
-            var attachments = Send(desc, Sel("colorAttachments"));
-            var a0 = Send(attachments, Sel("objectAtIndexedSubscript:"), 0UL);
-            SendVoid(a0, Sel("setPixelFormat:"), Mtl.PixelFormat(format));
-            if (blend == GpuBlendState.PremultipliedOver)
-            {
-                SendBool(a0, Sel("setBlendingEnabled:"), 1);
-                SendVoid(a0, Sel("setSourceRGBBlendFactor:"), Mtl.BlendFactorOne);
-                SendVoid(a0, Sel("setSourceAlphaBlendFactor:"), Mtl.BlendFactorOne);
-                SendVoid(a0, Sel("setDestinationRGBBlendFactor:"), Mtl.BlendFactorOneMinusSourceAlpha);
-                SendVoid(a0, Sel("setDestinationAlphaBlendFactor:"), Mtl.BlendFactorOneMinusSourceAlpha);
-            }
-            else if (blend == GpuBlendState.Max)
-            {
-                SendBool(a0, Sel("setBlendingEnabled:"), 1);
-                SendVoid(a0, Sel("setRgbBlendOperation:"), Mtl.BlendOperationMax);
-                SendVoid(a0, Sel("setAlphaBlendOperation:"), Mtl.BlendOperationMax);
-                SendVoid(a0, Sel("setSourceRGBBlendFactor:"), Mtl.BlendFactorOne);
-                SendVoid(a0, Sel("setSourceAlphaBlendFactor:"), Mtl.BlendFactorOne);
-                SendVoid(a0, Sel("setDestinationRGBBlendFactor:"), Mtl.BlendFactorOne);
-                SendVoid(a0, Sel("setDestinationAlphaBlendFactor:"), Mtl.BlendFactorOne);
-            }
-            else if (blend == GpuBlendState.LcdDualSource)
-            {
-                SendBool(a0, Sel("setBlendingEnabled:"), 1);
-                SendVoid(a0, Sel("setSourceRGBBlendFactor:"), Mtl.BlendFactorOne);
-                SendVoid(a0, Sel("setSourceAlphaBlendFactor:"), Mtl.BlendFactorOne);
-                SendVoid(a0, Sel("setDestinationRGBBlendFactor:"), Mtl.BlendFactorOneMinusSource1Color);
-                SendVoid(a0, Sel("setDestinationAlphaBlendFactor:"), Mtl.BlendFactorOneMinusSource1Alpha);
-            }
-            IntPtr error = IntPtr.Zero;
-            using (AutoreleasePool.Push())
-            {
-                if (_binaryArchiveArray != IntPtr.Zero)
-                    SendVoid(desc, Sel("setBinaryArchives:"), _binaryArchiveArray);
-                p = Send(_device, Sel("newRenderPipelineStateWithDescriptor:error:"), desc, (IntPtr)(&error));
-                if (p == IntPtr.Zero && _binaryArchiveArray != IntPtr.Zero)
-                {
-                    // 归档与驱动版本不兼容时回退无归档编译
-                    SendVoid(desc, Sel("setBinaryArchives:"), IntPtr.Zero);
-                    error = IntPtr.Zero;
-                    p = Send(_device, Sel("newRenderPipelineStateWithDescriptor:error:"), desc, (IntPtr)(&error));
-                }
-                if (p == IntPtr.Zero)
-                    throw new GpuException($"Could not create the {kind} pipeline: " + (ErrorDescription(error) ?? "unknown error"));
-                if (_binaryArchive != IntPtr.Zero && _binaryArchivePath is not null && !_binaryArchiveLoadedFromDisk)
-                {
-                    TryPersistPipelineToArchive(desc);
-                }
-            }
-        }
-        finally
-        {
-            Release(desc);
-        }
-        _pipelines[(kind, blend, format)] = p;
-        if ((uint)cacheIndex < (uint)_pipelineCache.Length) _pipelineCache[cacheIndex] = p;
-        return p;
     }
 
     void TryPersistPipelineToArchive(IntPtr desc)
@@ -1140,12 +1151,15 @@ public sealed class MetalDevice : GpuDevice
 
     public override void Dispose()
     {
-        if (_disposed) return;
-        WaitIdle();
-        _disposed = true;
-        foreach (var p in _pipelines.Values) Release(p);
-        _pipelines.Clear();
-        Array.Clear(_pipelineCache, 0, _pipelineCache.Length);
+        lock (_pipelines)
+        {
+            if (_disposed) return;
+            WaitIdle();
+            _disposed = true;
+            foreach (var p in _pipelines.Values) Release(p);
+            _pipelines.Clear();
+            Array.Clear(_pipelineCache, 0, _pipelineCache.Length);
+        }
         for (int i = 0; i < _freeCommandLists.Count; i++) _freeCommandLists[i].ReleasePooledResources();
         _freeCommandLists.Clear();
         foreach (var c in _freeChunks) ReleaseChunk(c);

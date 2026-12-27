@@ -117,6 +117,7 @@ public sealed partial class TextLayout
     Piece[] _pieces;
     ushort[]? _directGlyphs;                   // 纯安全单样式可打印 ASCII 快路径：1:1 字形表（省去词级 ShapedRun 与 Piece[] 分配）
     bool _directGlyphsShared;                  // 若 _directGlyphs 已被不可变 GlyphRun 直接引用则置 true，避免后续原地改写破坏已录制 DisplayList
+    bool _directGlyphsHasSkipped;              // _directGlyphs 对应的 _units 中是否存在空白折叠产生的 GlyphCount == 0 单元
     Unit[] _units;
     int _unitCount;
     readonly int[]? _unitOfChar;               // 单 UTF-16 码元成簇（ASCII / 拉丁 / CJK BMP）时保持 null，恒等映射 c => c
@@ -934,22 +935,37 @@ public sealed partial class TextLayout
     /// </summary>
     public bool TryUpdateTextOnlyFastAscii(string text)
     {
-        if (string.IsNullOrEmpty(text) || _isShared || _directGlyphs is null || _rich is not null)
+        if (string.IsNullOrEmpty(text) || _isShared || _rich is not null)
             return false;
         if (_items.Length != 1 || _styles.Length != 1)
             return false;
         var info0 = _styles[0];
-        if (info0.Primary is not OpenType.OpenTypeFace otFace)
-            return false;
 
         Item[]? itemsBuf = _items;
         Unit[]? unitsBuf = _units;
         Segment[]? segsBuf = _segments;
         ushort[]? directGlyphsBuf = _directGlyphs;
-        if (!TryPopulateFastSingleAscii(_style, text.AsSpan(), otFace, info0, _strutStyle,
-                ref itemsBuf, ref unitsBuf, out int fastUnitCount, ref segsBuf, out int fastSegCount,
-                ref directGlyphsBuf, canReuseDirectGlyphs: !_directGlyphsShared, out float fastAbove, out float fastBelow, out float fastXHeight))
+        int fastUnitCount, fastSegCount;
+        float fastAbove = _strutAbove, fastBelow = _strutBelow, fastXHeight = _strutXHeight;
+
+        if (_directGlyphs is not null && info0.Primary is OpenType.OpenTypeFace otFace
+            && TryPopulateFastSingleAscii(_style, text.AsSpan(), otFace, info0, _strutStyle,
+                ref itemsBuf, ref unitsBuf, out fastUnitCount, ref segsBuf, out fastSegCount,
+                ref directGlyphsBuf, canReuseDirectGlyphs: !_directGlyphsShared, out fastAbove, out fastBelow, out fastXHeight))
+        {
+            _directGlyphsHasSkipped = false;
+        }
+        else if (TryPopulateFastShapedAscii(text.AsSpan(),
+                ref itemsBuf, ref unitsBuf, out fastUnitCount, ref segsBuf, out fastSegCount,
+                ref directGlyphsBuf, canReuseDirectGlyphs: !_directGlyphsShared, out bool hasSkipped))
+        {
+            _pieces = s_singleDirectPiece;
+            _directGlyphsHasSkipped = hasSkipped;
+        }
+        else
+        {
             return false;
+        }
         if (!ReferenceEquals(directGlyphsBuf, _directGlyphs)) _directGlyphsShared = false;
 
         _source = text;
@@ -966,22 +982,37 @@ public sealed partial class TextLayout
     /// </summary>
     public bool TryUpdateTextOnlyFastAscii(ReadOnlySpan<char> text)
     {
-        if (text.IsEmpty || _isShared || _directGlyphs is null || _rich is not null)
+        if (text.IsEmpty || _isShared || _rich is not null)
             return false;
         if (_items.Length != 1 || _styles.Length != 1)
             return false;
         var info0 = _styles[0];
-        if (info0.Primary is not OpenType.OpenTypeFace otFace)
-            return false;
 
         Item[]? itemsBuf = _items;
         Unit[]? unitsBuf = _units;
         Segment[]? segsBuf = _segments;
         ushort[]? directGlyphsBuf = _directGlyphs;
-        if (!TryPopulateFastSingleAscii(_style, text, otFace, info0, _strutStyle,
-                ref itemsBuf, ref unitsBuf, out int fastUnitCount, ref segsBuf, out int fastSegCount,
-                ref directGlyphsBuf, canReuseDirectGlyphs: !_directGlyphsShared, out float fastAbove, out float fastBelow, out float fastXHeight))
+        int fastUnitCount, fastSegCount;
+        float fastAbove = _strutAbove, fastBelow = _strutBelow, fastXHeight = _strutXHeight;
+
+        if (_directGlyphs is not null && info0.Primary is OpenType.OpenTypeFace otFace
+            && TryPopulateFastSingleAscii(_style, text, otFace, info0, _strutStyle,
+                ref itemsBuf, ref unitsBuf, out fastUnitCount, ref segsBuf, out fastSegCount,
+                ref directGlyphsBuf, canReuseDirectGlyphs: !_directGlyphsShared, out fastAbove, out fastBelow, out fastXHeight))
+        {
+            _directGlyphsHasSkipped = false;
+        }
+        else if (TryPopulateFastShapedAscii(text,
+                ref itemsBuf, ref unitsBuf, out fastUnitCount, ref segsBuf, out fastSegCount,
+                ref directGlyphsBuf, canReuseDirectGlyphs: !_directGlyphsShared, out bool hasSkipped))
+        {
+            _pieces = s_singleDirectPiece;
+            _directGlyphsHasSkipped = hasSkipped;
+        }
+        else
+        {
             return false;
+        }
         if (!ReferenceEquals(directGlyphsBuf, _directGlyphs)) _directGlyphsShared = false;
 
         if (_fastTextChars is null || _fastTextChars.Length < text.Length)

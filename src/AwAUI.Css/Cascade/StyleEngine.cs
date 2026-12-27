@@ -626,6 +626,57 @@ public sealed partial class StyleEngine
         return list.Count > 0;
     }
 
+    internal bool TryApplySimpleInlineFast(ComputedStyle baseStyle, string inlineText, out ComputedStyle result)
+        => CssInlineStyle.TryApplySimpleFast(baseStyle, inlineText, _inlineDeltaBuilder, out result);
+
+    readonly StyleBuilder _inlineDeltaBuilder = new();
+
+    /// <summary>
+    /// 忽略元素内联样式解析基础计算样式（供高频动态内联样式的增量直用快路径缓存）。
+    /// 仅当不含高于内联层级的 <c>!important</c> 规则、无容器查询/元素属性依赖/变量计划且非动画采样时返回有效结果，否则返回 null 回退完整级联。
+    /// </summary>
+    internal ComputedStyle? ResolveBaseWithoutInline(StyleElement element, ComputedStyle? parentStyle)
+    {
+        if (element is null) throw new ArgumentNullException(nameof(element));
+        EnsureCompiled();
+        bool isRoot = parentStyle is null;
+        var parent = parentStyle ?? ComputedStyle.Initial;
+        try
+        {
+            CollectBlocks(element, parentStyle, PseudoElementKind.None, record: null, startingStyle: false, skipInline: true);
+            if (_usedContainer || (_blockCount > 0 && _blockBuf[_blockOrder[0]].Level > LevelInline))
+                return null;
+            _previous = null;
+            sbyte dirHint = -1;
+            int slot = MatchedCacheSlot(element, parent, isRoot, out dirHint);
+            if (slot >= 0 && MatchedCacheLookup(slot, parent, isRoot, (byte)dirHint) is { } cached)
+            {
+                if (_lastHit is { Plan: not null }
+                    || cached.IsAnimatedSample
+                    || (cached.Flags & (ComputedStyleFlags.DependsOnContainer | ComputedStyleFlags.DependsOnHas)) != 0)
+                    return null;
+                if (isRoot) SetRootFont(cached.FontFamily, cached.FontWeight, cached.FontStyle);
+                return cached;
+            }
+            RunCascade(null, parent, element, PseudoElementKind.None);
+            _early = null;
+            var result = Compute(element, PseudoElementKind.None, parent, isRoot, null, dirHint);
+            var plan = TrackVariablePlans ? CaptureVariablePlan(result, parent, isRoot) : null;
+            if (slot >= 0) MatchedCacheStore(slot, parent, isRoot, (byte)dirHint, result);
+            if (plan is not null || _computer.UsedElement || result.IsAnimatedSample
+                || (result.Flags & (ComputedStyleFlags.DependsOnContainer | ComputedStyleFlags.DependsOnHas)) != 0)
+                return null;
+            return result;
+        }
+        finally
+        {
+            _previous = null;
+            _containerSource.End();
+            if (_batchDepth == 0) _ancestorBloom.Reset();
+            ResetSlots();
+        }
+    }
+
     /// <summary>
     /// 动画引擎用：解析基础样式（不含动画），并在 <paramref name="levels"/> 中报告胜出声明层级高于动画 / 过渡槽的属性；
     /// <paramref name="early"/> 非空时把其中的动画值（font-size、line-height、自定义属性）在级联中替换，使依赖它们的值（em、lh、var()）随之变化。
@@ -696,7 +747,7 @@ public sealed partial class StyleEngine
     bool _evaluatedHas;
     bool _blocksHaveLogicalInline;
 
-    void CollectBlocks(StyleElement element, ComputedStyle? parentStyle, PseudoElementKind pseudo, StyleMatchRecord? record, bool startingStyle)
+    void CollectBlocks(StyleElement element, ComputedStyle? parentStyle, PseudoElementKind pseudo, StyleMatchRecord? record, bool startingStyle, bool skipInline = false)
     {
         MatchPasses++;
         _entries.Clear();
@@ -777,7 +828,7 @@ public sealed partial class StyleEngine
             }
         }
 
-        if (pseudo == PseudoElementKind.None && element.InlineStyle is { } inline)
+        if (!skipInline && pseudo == PseudoElementKind.None && element.InlineStyle is { } inline)
         {
             var block = inline.Block;
             if (!block.IsEmpty || (record is not null && block.Rejected.Length > 0))

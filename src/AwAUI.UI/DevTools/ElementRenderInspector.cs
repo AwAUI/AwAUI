@@ -196,6 +196,11 @@ internal sealed class ElementRenderInspector : RenderInspector, IDisposable
                 float minX = xs[0], maxX = xs[xs.Length - 1];
                 return AwAUI.Graphics.Text.GlyphRun.ComputeHorizontalBounds(face, c.Size, c.RunFlags, minX, maxX).Offset(c.Origin.X, c.Origin.Y);
             }
+            case DrawOp.DrawLiveTextSlot:
+            {
+                _ = reader.Read<DrawLiveTextSlotCmd>();
+                return null;
+            }
             case DrawOp.FillPath: return reader.GetResource<VectorPath>(reader.Read<FillPathCmd>().PathRef).Bounds;
             case DrawOp.StrokePath: return reader.GetResource<VectorPath>(reader.Read<StrokePathCmd>().PathRef).Bounds;
             default: return null;

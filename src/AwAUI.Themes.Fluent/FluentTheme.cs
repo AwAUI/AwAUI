@@ -58,7 +58,9 @@ public static class FluentTheme
         using var stream = typeof(FluentTheme).Assembly.GetManifestResourceStream(ResourceName)
             ?? throw new InvalidOperationException("Missing embedded Fluent stylesheet: " + ResourceName);
         using var reader = new StreamReader(stream);
-        return StyleSheet.Parse(reader.ReadToEnd(), "AwAUI.Themes.Fluent/Styles/fluent.css");
+        var sheet = StyleSheet.Parse(reader.ReadToEnd(), "AwAUI.Themes.Fluent/Styles/fluent.css");
+        sheet.PreparseDeclarations();
+        return sheet;
     }
 }
 

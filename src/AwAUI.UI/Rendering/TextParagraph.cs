@@ -43,6 +43,11 @@ internal sealed class TextParagraph : InlineContentMeasure
     /// <summary>上次完整构建段落时的计算样式（用于纯文本内容更新直通快路径；祖先装饰变化时清空）。</summary>
     internal ComputedStyle? LastBuiltStyle;
 
+    // 间接动态文本字形槽（用于高频 BindFormatted / BindContent 文本零重录快路径）
+    internal uint LiveTextSlotId;
+    internal uint LiveTextSlotGeneration;
+    internal Point LiveTextOrigin;
+
     sealed class TextParagraphRare
     {
         public FirstLineStyler? FirstLine;

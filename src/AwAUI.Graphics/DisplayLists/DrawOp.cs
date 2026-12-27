@@ -54,6 +54,7 @@ public enum DrawOp : byte
     PushVisualSlot = 53,        // PushVisualSlotCmd，间接合成槽（变换 + 透明度 + 局部裁剪，design/39 D82）
     PopVisualSlot = 54,         // 与 PushVisualSlot 配对弹出（design/39 D82）
     DrawGlyphRunInline = 55,    // DrawGlyphRunInlineCmd + 内联水平 X 偏移与字形 ID，零堆分配高频文本直出快路径
+    DrawLiveTextSlot = 56,      // DrawLiveTextSlotCmd，间接动态文本字形槽（允许高频文本变更零重录复用 DisplayList）
 
     // 元数据
     Annotation = 64,

@@ -169,6 +169,14 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
         _ownsRenderer = true;
     }
 
+    /// <summary>清除当前已选定的渲染后端（释放自有后端），以便延迟到运行时按新配置重新创建。</summary>
+    protected void ClearOwnedRenderer()
+    {
+        if (_ownsRenderer) _renderer?.Dispose();
+        _renderer = null;
+        _ownsRenderer = false;
+    }
+
     /// <summary>把缓存预算应用到渲染后端（未配置时什么也不做）。</summary>
     protected void ApplyCacheOptions(RenderBackend renderer)
     {

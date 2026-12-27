@@ -350,7 +350,7 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         if (small) _copyCredit = CopyCreditFrames;
         if (_steadyFrames < SteadyFrames) _steadyFrames++;
 
-        if (_copyValid && count > 0 && pixels < fullPixels - fullPixels / 8)
+        if (_copyValid && small)
         {
             return new SurfaceCopyUpdate
             {

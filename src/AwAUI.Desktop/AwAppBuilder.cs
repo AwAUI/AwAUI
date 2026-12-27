@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using AwAUI.Css;
 using AwAUI.Graphics;
 using AwAUI.Platform;
@@ -41,6 +43,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
     Func<PlatformBackend>? _independentPlatformFactory;
     bool _explicitPlatform;
     bool _ownsPlatform;
+    bool? _preferGpu;
     // 实现只在 UseSingleInstance() 里构造，其余代码只经接口调用：没有启用单实例的应用里不存在任何实现，
     // NativeAOT 才能裁掉 SingleInstanceGuard 以及它依赖的套接字与命名管道
     ISingleInstanceSession? _singleInstance;
@@ -105,7 +108,8 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
     public AwAppBuilder UseSoftwareRenderer()
     {
         ThrowIfDisposed();
-        ReplaceOwnedRenderer(new SoftwareRenderBackend());
+        _preferGpu = false;
+        ClearOwnedRenderer();
         return this;
     }
 
@@ -121,7 +125,8 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
     public AwAppBuilder UseGpuRenderer()
     {
         ThrowIfDisposed();
-        ReplaceOwnedRenderer(DesktopPlatform.CreateRenderer(preferGpu: true));
+        _preferGpu = true;
+        ClearOwnedRenderer();
         return this;
     }
 
@@ -246,11 +251,31 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
             return 0;
         }
 
+        // 启动期并行预热：macOS Metal 设备与核心 2D PSO 初始化、默认样式表解析、Fluent 样式表解析均不依赖 AppKit 主线程，
+        // 拆成独立后台任务并行执行，与 MacPlatform / CreateWindow 重叠，最大限度缩短冷启动到首帧耗时。
+        bool isMac = RuntimeInformation.IsOSPlatform(OSPlatform.OSX);
+        Task<RenderBackend>? parallelRenderer = null;
+        if (Renderer is null && !_explicitPlatform && (_preferGpu ?? true) && isMac)
+            parallelRenderer = Task.Run(static () => DesktopPlatform.CreateRenderer(preferGpu: true));
+        bool warmFluent = AppTheme.Current is null;
+        _ = Task.Run(static () => { _ = DefaultStyleSheet.Sheet; });
+        if (warmFluent)
+            _ = Task.Run(static () => { _ = FluentTheme.StyleSheet; });
+
         var platform = EnsurePlatform();
+        var textEngine = EnsureTextEngine(platform);
+        // 后台预热系统 UI 字体（CoreText + OpenType 表解析），此时 MacPlatform 已在主线程完成 AppKit/UIFoundation 初始化。
+        if (isMac && !_explicitPlatform)
+        {
+            var fonts = textEngine.Fonts;
+            _ = Task.Run(() => { _ = fonts.Match(new FontQuery("system-ui")); });
+        }
+        if (parallelRenderer is not null)
+            ReplaceOwnedRenderer(parallelRenderer.GetAwaiter().GetResult());
         var renderer = EnsureRenderer();
         var activation = platform.GetService<DesktopAppActivationService>();
         activation?.SetInitialArguments(arguments);
-        var lifetime = new DesktopApplicationLifetime(platform, renderer, EnsureTextEngine(platform))
+        var lifetime = new DesktopApplicationLifetime(platform, renderer, textEngine)
         {
             Args = args ?? Array.Empty<string>(),
             ShutdownMode = _shutdownMode,
@@ -398,9 +423,10 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
     {
         if (Renderer is null)
         {
-            ReplaceOwnedRenderer(_explicitPlatform
-                ? new SoftwareRenderBackend()
-                : DesktopPlatform.CreateRenderer(preferGpu: true));
+            bool wantGpu = !_explicitPlatform && (_preferGpu ?? true);
+            ReplaceOwnedRenderer(wantGpu
+                ? DesktopPlatform.CreateRenderer(preferGpu: true)
+                : new SoftwareRenderBackend());
         }
         ApplyCacheOptions(Renderer!);
         return Renderer!;

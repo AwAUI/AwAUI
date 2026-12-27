@@ -105,6 +105,36 @@ public sealed class StyleSheet
         return parser.ParseDeclarationList();
     }
 
+    /// <summary>
+    /// 预先将本样式表全部无诊断规则的声明值解析并缓存到规则自身的 <c>CachedBlock</c>（可在启动期后台线程执行，
+    /// 使主线程 <c>StyleEngine.AddStyleSheet</c> 跳过数百条规则的值解析与词法扫描）。
+    /// </summary>
+    public void PreparseDeclarations()
+    {
+        var diagnostics = new List<CssDiagnostic>();
+        foreach (var rule in EnumerateRules())
+        {
+            if (rule is CssStyleRule s)
+            {
+                if (s.CachedBlock is not null) continue;
+                var decls = s.Declarations;
+                if (decls.Count == 0) continue;
+                diagnostics.Clear();
+                var block = Values.PropertyDeclarationBlock.ParseCore(decls, diagnostics, releaseParsedTokens: true);
+                if (diagnostics.Count == 0) s.CachedBlock = block;
+            }
+            else if (rule is CssNestedDeclarationsRule n)
+            {
+                if (n.CachedBlock is not null) continue;
+                var decls = n.Declarations;
+                if (decls.Count == 0) continue;
+                diagnostics.Clear();
+                var block = Values.PropertyDeclarationBlock.ParseCore(decls, diagnostics, releaseParsedTokens: true);
+                if (diagnostics.Count == 0) n.CachedBlock = block;
+            }
+        }
+    }
+
     /// <summary>先序遍历全部规则（含嵌套规则、分组规则内的规则与关键帧）。</summary>
     public IEnumerable<CssRule> EnumerateRules()
     {

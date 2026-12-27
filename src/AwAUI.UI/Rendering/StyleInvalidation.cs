@@ -90,6 +90,9 @@ internal sealed class StyleInvalidation
     /// <summary>样式表中有 <c>::first-line</c> 规则（开启行内格式化时，块容器的首行按它排版，RenderPipeline.FirstLine.cs）。</summary>
     public bool UsesFirstLine { get; private set; }
 
+    /// <summary>样式表中存在引用 <c>style</c> 属性的属性选择器（如 <c>[style*="color"]</c>）。</summary>
+    public bool UsesStyleAttribute { get; private set; }
+
     /// <summary>样式表中有 <c>::first-letter</c> 规则。</summary>
     public bool UsesFirstLetter { get; private set; }
 
@@ -144,6 +147,7 @@ internal sealed class StyleInvalidation
 
     public void Rebuild(StyleEngine engine)
     {
+        UsesStyleAttribute = false;
         _deepClasses.Clear();
         _deepIds.Clear();
         _deepAttributes.Clear();
@@ -696,6 +700,7 @@ internal sealed class StyleInvalidation
                 if (deep) _deepIds.Add(id.Id);
                 break;
             case AttributeSelector a:
+                if (a.Name.Equals("style", StringComparison.OrdinalIgnoreCase)) UsesStyleAttribute = true;
                 if (deep) _deepAttributes.Add(a.Name.ToLowerInvariant());
                 break;
             case PseudoClassSelector pc:

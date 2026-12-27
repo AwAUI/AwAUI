@@ -251,6 +251,50 @@ internal static class LayoutMapper
         return style;
     }
 
+    /// <summary>两个计算样式的布局属性是否仅在尺寸（width/height/min/max）或定位偏移（top/right/bottom/left）上不同。</summary>
+    internal static bool OnlyBoxSizeOrInsetChanged(ComputedStyle a, ComputedStyle b)
+    {
+        if (!ReferenceEquals(a.FlexGroup, b.FlexGroup)
+            || !ReferenceEquals(a.BorderGroup, b.BorderGroup)
+            || !ReferenceEquals(a.BehaviorGroup, b.BehaviorGroup)
+            || a.Direction != b.Direction
+            || a.Position != b.Position)
+            return false;
+        if (!ReferenceEquals(a.BoxGroup, b.BoxGroup))
+        {
+            var ba = a.BoxGroup;
+            var bb = b.BoxGroup;
+            if (ba.Display != bb.Display || ba.BoxSizing != bb.BoxSizing
+                || !ba.MarginTop.Equals(bb.MarginTop) || !ba.MarginRight.Equals(bb.MarginRight)
+                || !ba.MarginBottom.Equals(bb.MarginBottom) || !ba.MarginLeft.Equals(bb.MarginLeft)
+                || !ba.PaddingTop.Equals(bb.PaddingTop) || !ba.PaddingRight.Equals(bb.PaddingRight)
+                || !ba.PaddingBottom.Equals(bb.PaddingBottom) || !ba.PaddingLeft.Equals(bb.PaddingLeft)
+                || ba.OverflowX != bb.OverflowX || ba.OverflowY != bb.OverflowY
+                || !ba.AspectRatio.Equals(bb.AspectRatio) || !ba.VerticalAlign.Equals(bb.VerticalAlign)
+                || ba.FieldSizing != bb.FieldSizing || ba.ContainerType != bb.ContainerType
+                || ba.TableLayout != bb.TableLayout || ba.Resize != bb.Resize || ba.Contain != bb.Contain)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>仅映射动态内联样式常用的尺寸与定位偏移，避免重新分配整个 <see cref="LayoutStyle"/>。</summary>
+    internal static void MapBoxSizeAndInset(
+        ComputedStyle s,
+        out Dimension width, out Dimension height,
+        out Dimension minWidth, out Dimension minHeight,
+        out Dimension maxWidth, out Dimension maxHeight,
+        out Edges<LengthPercentageAuto> inset)
+    {
+        width = ToDimension(s.Width);
+        height = ToDimension(s.Height);
+        minWidth = ToDimension(s.MinWidth);
+        minHeight = ToDimension(s.MinHeight);
+        maxWidth = ToDimension(s.MaxWidth);
+        maxHeight = ToDimension(s.MaxHeight);
+        inset = new Edges<LengthPercentageAuto>(ToAuto(s.Top), ToAuto(s.Right), ToAuto(s.Bottom), ToAuto(s.Left));
+    }
+
     /// <summary>
     /// 子元素的绘制顺序（CSS Display 3「order-modified document order」）：flex / grid 容器的子元素按 (<c>order</c>, 文档顺序) 稳定排序，
     /// 与布局引擎排列项目的顺序一致；其他容器、或所有子元素的 order 都是 0 时直接返回 <see cref="Element.Children"/>（不分配）。

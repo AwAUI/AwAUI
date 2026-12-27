@@ -63,7 +63,13 @@ public enum ElementDirtyFlags : byte
     /// </summary>
     Composite = 1 << 6,
 
-    All = Style | Layout | Paint | Semantics | Overlay | Children | Composite,
+    /// <summary>
+    /// 仅动态文本字形槽（<see cref="TextElement"/> 直绑文本）发生变化：尝试与纯合成旁路合并，
+    /// O(K) 原地更新 <see cref="Graphics.LiveTextSlotData"/> 而跳过布局与 DisplayList 重录。
+    /// </summary>
+    LiveText = 1 << 7,
+
+    All = Style | Layout | Paint | Semantics | Overlay | Children | Composite | LiveText,
 }
 
 /// <summary>脏标记的组合。</summary>
@@ -114,7 +120,8 @@ public class Element
     // bit 0: IndicesValid, bit 1: IsTextNode, bit 2: HasTextChildren, bit 3: ShareablePlainType, bit 4: IsButtonType, bit 5: InlineStyle, bit 6: MayHavePresentationalHint
     byte _elemFlags = ElemFlagIndicesValid;
     const byte ElemFlagIndicesValid = 1, ElemFlagIsTextNode = 2, ElemFlagHasTextChildren = 4,
-        ElemFlagShareablePlainType = 8, ElemFlagIsButtonType = 16, ElemFlagMayHavePresentationalHint = 64;
+        ElemFlagShareablePlainType = 8, ElemFlagIsButtonType = 16, ElemFlagMayHavePresentationalHint = 64,
+        ElemFlagDynamicInlineStyle = 128;
 
     bool _indicesValid
     {
@@ -272,6 +279,9 @@ public class Element
 
     /// <summary>当前是否存在运行时样式覆盖（<see cref="SetStyleOverride"/>）；供管线将动态覆写与全局静态内联样式缓存隔离（design/39 P0）。</summary>
     internal bool HasStyleOverrides => _rare?.StyleOverrides is { Count: > 0 };
+
+    /// <summary>本元素的内联样式是否曾动态改写（动画/进度条/电平表等）；为 true 时不写入全局 2048 槽静态缓存，避免字典抖动与跨代晋升。</summary>
+    internal bool IsDynamicInlineStyle => (_elemFlags & ElemFlagDynamicInlineStyle) != 0 || HasStyleOverrides;
 
     internal bool TryGetCachedDynamicInlineStyle(string text, out AwAUI.Css.CssInlineStyle? style)
     {
@@ -1560,6 +1570,18 @@ public class Element
     void MarkDirty(ElementDirtyFlags flags, Element source, string? property)
     {
         if (flags == ElementDirtyFlags.None) return;
+        if ((flags & ElementDirtyFlags.Style) != 0 && Render is { } rb)
+        {
+            if (ReferenceEquals(source, this) && string.Equals(property, "style", StringComparison.Ordinal))
+            {
+                if ((_dirty & ElementDirtyFlags.Style) == 0) rb.InlineStyleOnlyDirty = true;
+            }
+            else
+            {
+                rb.InlineStyleOnlyDirty = false;
+                rb.BaseStyleNoInline = null;
+            }
+        }
         _dirty |= flags;
         if (_root is { TrackInvalidation: true })
         {
@@ -1589,6 +1611,11 @@ public class Element
     internal void MarkDirtyQuiet(ElementDirtyFlags flags)
     {
         if (flags == ElementDirtyFlags.None) return;
+        if ((flags & ElementDirtyFlags.Style) != 0 && Render is { } rb)
+        {
+            rb.InlineStyleOnlyDirty = false;
+            rb.BaseStyleNoInline = null;
+        }
         _dirty |= flags;
         PropagateDirty(flags);
     }
@@ -1698,7 +1725,10 @@ public class Element
 
     internal void SetInlineStyle(string? text)
     {
-        if (string.Equals(BaseInlineStyle, text, StringComparison.Ordinal)) return;
+        var prev = BaseInlineStyle;
+        if (string.Equals(prev, text, StringComparison.Ordinal)) return;
+        if (prev is not null && text is not null)
+            _elemFlags |= ElemFlagDynamicInlineStyle;
         if (_data.Value is null || (_elemFlags & ElemFlagInlineStyle) != 0)
         {
             if (text is null)
@@ -1863,6 +1893,17 @@ public class Element
         var obs = new ElementBindingObserver(this, target, getter) { _next = r.Bindings };
         r.Bindings = obs;
         obs.EvaluateAndApply();
+    }
+
+    /// <summary>本元素是否挂接了文本内容直绑（<see cref="Text.BindContent"/> / <see cref="Text.BindFormatted{T}"/>）。</summary>
+    internal bool HasTextBinding
+    {
+        get
+        {
+            for (var cur = _rare?.Bindings; cur is not null; cur = cur._next)
+                if (cur.Target == ElementBindingTarget.TextContent) return true;
+            return false;
+        }
     }
 
     /// <summary>配置或移除零字符串分配的格式化文本直绑（<see cref="Text.BindFormatted{T}"/>）。</summary>
@@ -2118,6 +2159,13 @@ public sealed class TextElement : Element
         _hasFormattedChars = false;
         _formattedLength = 0;
         _content = content;
+        if (Render is { HasLiveTextSlot: true } && Children.Count == 0 && Root is { } liveRoot)
+        {
+            MarkDirty(ElementDirtyFlags.LiveText);
+            liveRoot.ScheduleLiveText(this);
+            liveRoot.NotifyTextChanged(this);
+            return;
+        }
         MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
         Root?.NotifyTextChanged(this);
     }
@@ -2135,6 +2183,13 @@ public sealed class TextElement : Element
         _formattedLength = chars.Length;
         _hasFormattedChars = true;
         _content = null;
+        if (Render is { HasLiveTextSlot: true } && Children.Count == 0 && Root is { } liveRoot)
+        {
+            MarkDirty(ElementDirtyFlags.LiveText);
+            liveRoot.ScheduleLiveText(this);
+            liveRoot.NotifyTextChanged(this);
+            return;
+        }
         MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
         Root?.NotifyTextChanged(this);
     }

@@ -192,10 +192,11 @@ internal sealed class NumericValue : CssValue
     readonly float _preScalar;
     // 0 = 动态（依赖字体/视口/容器），1 = 预计算 LengthPercentage（_preScalar 存非负 px），2 = 预计算 Number（_preScalar 存数值）
     readonly byte _preKind;
+    CalcNode? _node;
 
     public NumericValue(CalcNode node)
     {
-        Node = node;
+        _node = node;
         if (!node.IsContextDependent && !node.UsesViewport)
         {
             var r = node.Compute(CalcLeaf.StaticContext);
@@ -213,7 +214,24 @@ internal sealed class NumericValue : CssValue
         }
     }
 
-    public CalcNode Node { get; }
+    /// <summary>快速预计算构造（px / %）：跳过 CalcNode 分配，仅在外部访问 <see cref="Node"/> 时惰性构造。</summary>
+    public NumericValue(LengthPercentage lp)
+    {
+        _preLp = lp;
+        _preScalar = lp.IsFixed ? Math.Max(0f, CalcMath.Finite(lp.Length)) : 0f;
+        _preKind = 1;
+    }
+
+    /// <summary>快速预计算构造（纯数值，如 opacity）：跳过 CalcNode 分配。</summary>
+    public NumericValue(float number)
+    {
+        _preScalar = CalcMath.Finite(number);
+        _preKind = 2;
+    }
+
+    public CalcNode Node => _node ??= _preKind == 2
+        ? CalcLeaf.Number(_preScalar)
+        : (_preLp.IsFixed ? CalcLeaf.Length(CssLength.Px(_preLp.Length)) : CalcLeaf.Percent(_preLp.Percentage));
 
     public bool TryGetPrecomputedLengthPercentage(bool nonNegative, out LengthPercentage value)
     {
@@ -314,6 +332,17 @@ internal sealed class SizeSpecifiedValue : CssValue
             Precomputed = SizeValue.From(lp);
         }
     }
+
+    SizeSpecifiedValue(LengthPercentage precomputed, bool nonNegative)
+    {
+        Kind = SizeKind.LengthPercentage;
+        NonNegative = nonNegative;
+        HasPrecomputed = true;
+        Precomputed = SizeValue.From(precomputed);
+    }
+
+    public static SizeSpecifiedValue FromPrecomputed(LengthPercentage precomputed, bool nonNegative = false)
+        => new(precomputed, nonNegative);
 
     public bool HasPrecomputed { get; }
 

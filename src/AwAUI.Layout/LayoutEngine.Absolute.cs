@@ -230,6 +230,50 @@ public sealed partial class LayoutEngine
             cur._subtreeNeedsRound = true;
     }
 
+    /// <summary>
+    /// 绝对定位叶子节点原地局部重排：当绝对定位叶子（无子节点、无测量函数）仅尺寸或 <c>Inset</c> 变化，
+    /// 其直接父节点为干净的已定位包含块（非根、非 <c>display: contents</c>、非网格定位区域），
+    /// 且变化不会影响父容器可滚动溢出范围时，仅按包含块内边距盒就地重算该叶子几何，
+    /// 只沿祖先链标记 <c>_subtreeNeedsRound</c>，跳过整树布局计算。返回 false 时调用方需回退 <see cref="LayoutNode.MarkDirty"/>。
+    /// </summary>
+    public bool TryRelayoutCleanAbsoluteLeaf(LayoutNode leaf, bool parentClipsOverflow = false)
+    {
+        if (leaf is null || leaf.ChildCount != 0 || leaf.Measure is not null || leaf._isDirty || !leaf._hasFinal
+            || leaf.Style.Position != Position.Absolute || leaf._gridCbOwner is not null)
+            return false;
+        var parent = leaf.Parent;
+        if (parent is null || parent.Parent is null || parent._isDirty || !parent._hasFinal
+            || parent.Style.Position == Position.Static || parent.Style.Display == Display.Contents)
+            return false;
+
+        if (!parentClipsOverflow)
+        {
+            float oldR = leaf._x + leaf._w + Math.Max(0f, leaf._margin.Right);
+            float oldB = leaf._y + leaf._h + Math.Max(0f, leaf._margin.Bottom);
+            if (oldR >= parent._scrollW - 0.01f || oldB >= parent._scrollH - 0.01f)
+                return false;
+        }
+
+        leaf._cacheCount = 0;
+        leaf._cacheNext = 0;
+        LayoutAbsolute(parent, leaf, 0f, 0f);
+
+        if (!parentClipsOverflow)
+        {
+            float newR = leaf._x + leaf._w + Math.Max(0f, leaf._margin.Right);
+            float newB = leaf._y + leaf._h + Math.Max(0f, leaf._margin.Bottom);
+            if (newR > parent._scrollW + 0.001f || newB > parent._scrollH + 0.001f)
+                return false;
+        }
+
+        for (var a = parent; a is not null; a = a.Parent)
+        {
+            if (a._subtreeNeedsRound) break;
+            a._subtreeNeedsRound = true;
+        }
+        return true;
+    }
+
     /// <summary>外边距盒在静态位置矩形 [start, start+extent] 中按对齐方式放置，返回边框盒起点。</summary>
     static float StaticPosition(float start, float extent, byte align, float size, float marginStart, float marginEnd) => align switch
     {

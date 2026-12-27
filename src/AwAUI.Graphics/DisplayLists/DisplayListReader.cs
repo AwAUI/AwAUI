@@ -110,6 +110,10 @@ public ref struct DisplayListReader
 
     /// <summary>读取 <see cref="DrawOp.DrawGlyphRunInline"/> 命令引用的字型与紧随命令体后的内联 X 偏移/字形 ID 切片（零分配）。</summary>
     public Text.FontFace GetInlineGlyphRun(in DrawGlyphRunInlineCmd command, out ReadOnlySpan<float> xs, out ReadOnlySpan<ushort> glyphs)
+        => GetInlineGlyphRun(in command, out xs, out glyphs, out _);
+
+    /// <summary>读取 <see cref="DrawOp.DrawGlyphRunInline"/> 命令引用的字型、可变字体轴与紧随命令体后的内联 X 偏移/字形 ID 切片（零分配）。</summary>
+    public Text.FontFace GetInlineGlyphRun(in DrawGlyphRunInlineCmd command, out ReadOnlySpan<float> xs, out ReadOnlySpan<ushort> glyphs, out Text.FontVariation variation)
     {
         int count = command.GlyphCount;
         int headerBytes = System.Runtime.CompilerServices.Unsafe.SizeOf<DrawGlyphRunInlineCmd>();
@@ -120,6 +124,9 @@ public ref struct DisplayListReader
         var payload = _data.Slice(_payloadStart, _payloadLength);
         xs = MemoryMarshal.Cast<byte, float>(payload.Slice(headerBytes, xsBytes));
         glyphs = MemoryMarshal.Cast<byte, ushort>(payload.Slice(headerBytes + xsBytes, glyphsBytes));
+        variation = command.VariationRef >= 0
+            ? Text.FontVariation.FromRaw((Text.VariationSetting[])_resources[command.VariationRef])
+            : default;
         return (Text.FontFace)_resources[command.FaceRef];
     }
 

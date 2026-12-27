@@ -56,9 +56,26 @@ public sealed partial class RenderPipeline
         box.VisualOpacity = slot.Opacity;
         if ((slot.Flags & VisualSlotFlags.HasTransform) != 0)
         {
-            box.VisualMatrix = slot.Transform;
+            var m = slot.Transform;
+            box.VisualMatrix = m;
             box.HasVisualMatrix = true;
-            box.VisualInverseMatrix = Matrix3x2.Invert(slot.Transform, out var inv) ? inv : Matrix3x2.Identity;
+            if (m.M12 == 0f && m.M21 == 0f)
+            {
+                if (m.M11 != 0f && m.M22 != 0f)
+                {
+                    float invX = 1f / m.M11;
+                    float invY = 1f / m.M22;
+                    box.VisualInverseMatrix = new Matrix3x2(invX, 0f, 0f, invY, -m.M31 * invX, -m.M32 * invY);
+                }
+                else
+                {
+                    box.VisualInverseMatrix = Matrix3x2.Identity;
+                }
+            }
+            else
+            {
+                box.VisualInverseMatrix = Matrix3x2.Invert(m, out var inv) ? inv : Matrix3x2.Identity;
+            }
         }
         else
         {
@@ -170,6 +187,13 @@ public sealed partial class RenderPipeline
             _culledSlots.Remove(box);
         }
         ReleaseTranslationSlot(box);
+        if (box.Paragraph is { LiveTextSlotId: > 0 } livePara)
+        {
+            _visualSlots.FreeTextSlot(livePara.LiveTextSlotId);
+            livePara.LiveTextSlotId = 0;
+            livePara.LiveTextSlotGeneration = 0;
+            box.LiveTextQueued = false;
+        }
         uint id = box.VisualSlotId;
         if (id != 0)
         {
@@ -269,19 +293,21 @@ public sealed partial class RenderPipeline
     }
 
     /// <summary>
-    /// 纯合成旁路快路径（design/39 D83）：当一帧有且仅有合成槽变化（无结构/样式/布局/自绘/滚动/视口变化）时，
-    /// 跳过 StylePass、LayoutPass、PaintPass 重录与整页命中表重建，以 O(K) 原地更新 <see cref="VisualSlots"/>、
-    /// <c>HitSpace.Inverse</c>、墨迹与损伤区域，直接复用上一帧 <see cref="Frame"/>。
-    /// 若检测到曾被视口剔除的元素移入视口，立即回退到标准绘制路径保证不错画。
+    /// 纯合成 + 动态文本联合旁路快路径（design/39 D83）：当一帧有且仅有合成槽（<see cref="VisualProps"/>）
+    /// 和/或单行定宽动态文本槽（<see cref="LiveTextSlotData"/>）发生变化时，跳过 StylePass、LayoutPass、
+    /// PaintPass 重录与整页命中表重建，以 O(K) 原地更新槽表与损伤区域，直接复用上一帧 <see cref="Frame"/>。
+    /// 若任一动态文本换行/溢出/改变布局尺寸，或曾被视口剔除的合成槽元素移入视口，立即回退标准管线保证像素一致。
     /// </summary>
-    bool TryRunPureCompositePass(UIRoot root, List<Element> dirtyComposite, long frameStartTicks)
+    bool TryRunPureCompositePass(UIRoot root, List<Element>? dirtyComposite, List<Element>? dirtyLiveText, long frameStartTicks)
     {
         LastPureCompositeRejectReason = null;
-        if (dirtyComposite.Count == 0) { LastPureCompositeRejectReason = "empty-dirty"; return false; }
+        bool hasComposite = dirtyComposite is { Count: > 0 };
+        bool hasLiveText = dirtyLiveText is { Count: > 0 };
+        if (!hasComposite && !hasLiveText) { LastPureCompositeRejectReason = "empty-dirty"; return false; }
         if (_frame.IsEmpty || _visualPaintSerial == 0) { LastPureCompositeRejectReason = "empty-frame"; return false; }
 
         var rootEl = root.RootElement;
-        var nonCompositeDirty = (rootEl.DirtyFlags | rootEl.DescendantDirtyFlags) & ~ElementDirtyFlags.Composite;
+        var nonCompositeDirty = (rootEl.DirtyFlags | rootEl.DescendantDirtyFlags) & ~(ElementDirtyFlags.Composite | ElementDirtyFlags.LiveText);
         if (nonCompositeDirty != ElementDirtyFlags.None) { LastPureCompositeRejectReason = $"dirty={nonCompositeDirty}"; return false; }
         if (_fullRestyle || _viewportChanged || _forceRepaint || _scrollRepaint || _scrollInkFull
             || _scrollbarVisualChanged || _viewportRestyle || _fontMetricsRestyle
@@ -295,47 +321,129 @@ public sealed partial class RenderPipeline
             return false;
         }
 
-        // 预检：所有待更新的存活元素必须已拥有合法 VisualSlotId 与 2D HitSpace，且无 3D 透视/背景滤镜复杂度
+        // 预检 1：所有待更新的存活合成槽元素必须已拥有合法 VisualSlotId 与 2D HitSpace，且无 3D 透视/背景滤镜复杂度
         int validCount = 0;
-        for (int i = 0; i < dirtyComposite.Count; i++)
+        if (hasComposite)
         {
-            var e = dirtyComposite[i];
-            if (!e.IsAttached || !ReferenceEquals(e.Root, root)) continue;
-            if (e.Render is not { HasBox: true, HasVisualSlot: true, Style: not null } box)
-            {
-                LastPureCompositeRejectReason = $"no-slot(hasBox={e.Render?.HasBox},slot={e.Render?.VisualSlotId})";
-                return false;
-            }
-            if (box.HasPerspectiveTransform || box.BackdropFilter is not null)
-            {
-                LastPureCompositeRejectReason = "3d-or-backdrop";
-                return false;
-            }
-            if (box.VisualRecordedPaintSerial == _visualPaintSerial && box.Cached2DHitSpace is null)
-            {
-                LastPureCompositeRejectReason = "no-hitspace";
-                return false;
-            }
-            validCount++;
-        }
-
-        if (validCount == 0)
-        {
-            for (int i = 0; i < dirtyComposite.Count; i++)
+            for (int i = 0; i < dirtyComposite!.Count; i++)
             {
                 var e = dirtyComposite[i];
-                e.ClearDirty(ElementDirtyFlags.Composite);
-                if (e.Render is { } b) b.CompositeQueued = false;
+                if (!e.IsAttached || !ReferenceEquals(e.Root, root)) continue;
+                if (e.Render is not { HasBox: true, HasVisualSlot: true, Style: not null } box)
+                {
+                    LastPureCompositeRejectReason = $"no-slot(hasBox={e.Render?.HasBox},slot={e.Render?.VisualSlotId})";
+                    return false;
+                }
+                if (box.HasPerspectiveTransform || box.BackdropFilter is not null)
+                {
+                    LastPureCompositeRejectReason = "3d-or-backdrop";
+                    return false;
+                }
+                if (box.VisualRecordedPaintSerial == _visualPaintSerial && box.Cached2DHitSpace is null)
+                {
+                    LastPureCompositeRejectReason = "no-hitspace";
+                    return false;
+                }
+                validCount++;
+            }
+        }
+
+        // 预检 2：所有待更新的存活动态文本必须已拥有合法 LiveTextSlotId，无标记/选区/生成内容干扰
+        int validLiveTextCount = 0;
+        if (hasLiveText)
+        {
+            if (_markers.Count != 0 || _generated.Count != 0 || (_root?.Selection is { HasSelection: true }))
+            {
+                LastPureCompositeRejectReason = "live-text-env";
+                return false;
+            }
+            for (int i = 0; i < dirtyLiveText!.Count; i++)
+            {
+                var e = dirtyLiveText[i];
+                if (!e.IsAttached || !ReferenceEquals(e.Root, root)) continue;
+                if (e is not TextElement te || te.Children.Count != 0 || te.ContentSpan.IsEmpty)
+                {
+                    LastPureCompositeRejectReason = "live-text-invalid";
+                    return false;
+                }
+                if (te.Render is not { HasBox: true, Paragraph: { LiveTextSlotId: > 0, HasRareState: false, FixedInlineSize: false, IsEmpty: false } para, Style: { } style } box
+                    || !ReferenceEquals(para.LastBuiltStyle, style)
+                    || box.HasPerspectiveTransform
+                    || box.BackdropFilter is not null)
+                {
+                    LastPureCompositeRejectReason = "live-text-no-slot";
+                    return false;
+                }
+                validLiveTextCount++;
+            }
+        }
+
+        if (validCount == 0 && validLiveTextCount == 0)
+        {
+            if (hasComposite)
+            {
+                for (int i = 0; i < dirtyComposite!.Count; i++)
+                {
+                    var e = dirtyComposite[i];
+                    e.ClearDirty(ElementDirtyFlags.Composite);
+                    if (e.Render is { } b) b.CompositeQueued = false;
+                }
+            }
+            if (hasLiveText)
+            {
+                for (int i = 0; i < dirtyLiveText!.Count; i++)
+                {
+                    var e = dirtyLiveText[i];
+                    e.ClearDirty(ElementDirtyFlags.LiveText);
+                    if (e.Render is { } b) b.LiveTextQueued = false;
+                }
             }
             LastFramePureComposite = true;
             return true;
         }
 
         bool trackDamage = _incremental && !SuppressDamageTracking && !_damageAll;
+        bool decomposeDamage = trackDamage && (validCount + validLiveTextCount) <= MaxDamageRects * 2;
         if (trackDamage)
         {
             _damage = Rect.Empty;
             _damageRects.Clear();
+        }
+
+        // 先执行动态文本槽原位更新：若任一文本换行或需要重新排版，立即回退到标准 Layout + Paint 管线。
+        if (validLiveTextCount > 0)
+        {
+            for (int i = 0; i < dirtyLiveText!.Count; i++)
+            {
+                if (dirtyLiveText[i] is not TextElement te || !te.IsAttached || !ReferenceEquals(te.Root, root)) continue;
+                var box = te.Render!;
+                var para = box.Paragraph!;
+                var style = box.Style!;
+                bool sizeContained = (style.Contain & (CssContain.Layout | CssContain.Size)) == (CssContain.Layout | CssContain.Size);
+                var slot = _visualSlots.GetTextSlot(para.LiveTextSlotId);
+                if (!para.Layout.TryUpdateLiveTextSlotFast(
+                        te.ContentSpan,
+                        box.ContentWidth,
+                        box.ContentWidth + TextParagraph.WidthSlack,
+                        para.LiveTextOrigin,
+                        slot,
+                        out bool widthChanged))
+                {
+                    LastPureCompositeRejectReason = "live-text-fast-miss";
+                    return false;
+                }
+                if (widthChanged && !sizeContained)
+                {
+                    LastPureCompositeRejectReason = "live-text-width-changed";
+                    return false;
+                }
+                if (trackDamage)
+                {
+                    var r = InkInRoot(box);
+                    if (decomposeDamage) AddDamage(r);
+                    else if (r.Width > 0 && r.Height > 0) _damage = Union(_damage, r);
+                }
+            }
         }
 
         var cull = new Rect(0, 0, Math.Max(1, _viewport.Width), Math.Max(1, _viewport.Height));
@@ -343,20 +451,19 @@ public sealed partial class RenderPipeline
         Element? singleParent = null;
         bool multiParent = false;
 
-        for (int i = 0; i < dirtyComposite.Count; i++)
+        if (validCount > 0)
+        for (int i = 0; i < dirtyComposite!.Count; i++)
         {
             var e = dirtyComposite[i];
             if (!e.IsAttached || !ReferenceEquals(e.Root, root)) continue;
             var box = e.Render!;
+            var oldInk = box.Ink;
+            bool needCullCheck = box.VisualRecordedPaintSerial != _visualPaintSerial;
 
-            // 1. 收集变化前的根空间墨迹作为旧损伤
-            if (trackDamage && box.VisualRecordedPaintSerial == _visualPaintSerial)
-                AddDamage(InkInRoot(box));
-
-            // 2. 更新 VisualSlotTable 与 RenderBox 矩阵缓存
+            // 1. 更新 VisualSlotTable 与 RenderBox 矩阵缓存
             WriteVisualSlot(box, box.VisualSlotId);
 
-            // 3. 原地更新 2D HitSpace 逆矩阵（零分配、不重建 _hits）
+            // 2. 原地更新 2D HitSpace 逆矩阵（零分配、不重建 _hits）
             if (box.Cached2DHitSpace is { } hitSpace)
             {
                 Matrix3x2 combinedInv;
@@ -384,26 +491,50 @@ public sealed partial class RenderPipeline
                 hitSpace.UpdateInverse2D(in combinedInv, hasInv);
             }
 
-            // 4. 更新元素墨迹（含新 VisualMatrix）并记录需向上合并墨迹的父节点
-            FinishInk(box, box.ContentInk);
-            if (e.Parent is { } p)
+            // 3. 更新元素墨迹（已同步 VisualMatrix，跳过重复 EnsureEffects 与 WriteVisualSlot）
+            FinishInk(box, box.ContentInk, visualSynced: true);
+            var newInk = box.Ink;
+
+            // 若新旧墨迹完全落在非单调父容器边框盒内，父及祖先墨迹数学上严格不变，跳过 RecomputeInkUpward。
+            var parent = e.Parent;
+            bool parentInvariant = parent?.Render is { HasBox: true, Kind: BoxKind.Container, Style: { Display: not CssDisplay.Contents } } pbox
+                && pbox.MonotonicChildAxis == RenderBox.MonotonicNone
+                && _inlineFilterAtomics.Count == 0
+                && ContainsRect(pbox.Border, oldInk)
+                && ContainsRect(pbox.Border, newInk);
+
+            if (!parentInvariant && parent is not null)
             {
                 if (!multiParent)
                 {
-                    if (singleParent is null) singleParent = p;
-                    else if (!ReferenceEquals(singleParent, p))
+                    if (singleParent is null) singleParent = parent;
+                    else if (!ReferenceEquals(singleParent, parent))
                     {
                         multiParent = true;
                         _compositeParents.Add(singleParent);
-                        _compositeParents.Add(p);
+                        _compositeParents.Add(parent);
                     }
                 }
-                else _compositeParents.Add(p);
+                else _compositeParents.Add(parent);
             }
 
-            bool needCullCheck = box.VisualRecordedPaintSerial != _visualPaintSerial;
-            if (trackDamage || needCullCheck)
+            // 4. 收集损伤与视口剔除守卫
+            if (trackDamage && !decomposeDamage && !needCullCheck && parentInvariant)
             {
+                var pr = InkInRoot(parent!.Render!);
+                if (pr.Width > 0 && pr.Height > 0) _damage = Union(_damage, pr);
+            }
+            else if (trackDamage || needCullCheck)
+            {
+                if (trackDamage && !needCullCheck)
+                {
+                    // 用 oldInk 映射到根空间（无需在修改前额外调用一次 InkInRoot）
+                    var rOld = !_effectsSeen && _stretchSpaceCount == 0 ? oldInk
+                        : IsParentPreserve3D(box) ? InkInRoot(box) : MapDamageToRoot(parent, oldInk);
+                    if (decomposeDamage) AddDamage(rOld);
+                    else if (rOld.Width > 0 && rOld.Height > 0) _damage = Union(_damage, rOld);
+                }
+
                 var newRootInk = InkInRoot(box);
                 // 5. 剔除安全守卫：上一轮绘制时在视口外被剔除、但本帧平移进了视口 -> 回退标准 PaintPass 纳入 DisplayList
                 if (needCullCheck && newRootInk.Intersects(cull))
@@ -424,7 +555,10 @@ public sealed partial class RenderPipeline
 
                 // 收集变化后的根空间墨迹作为新损伤
                 if (trackDamage)
-                    AddDamage(newRootInk);
+                {
+                    if (decomposeDamage) AddDamage(newRootInk);
+                    else if (newRootInk.Width > 0 && newRootInk.Height > 0) _damage = Union(_damage, newRootInk);
+                }
             }
         }
 
@@ -453,11 +587,23 @@ public sealed partial class RenderPipeline
             return false;
         }
 
-        for (int i = 0; i < dirtyComposite.Count; i++)
+        if (hasComposite)
         {
-            var e = dirtyComposite[i];
-            e.ClearDirty(ElementDirtyFlags.Composite);
-            if (e.Render is { } b) b.CompositeQueued = false;
+            for (int i = 0; i < dirtyComposite!.Count; i++)
+            {
+                var e = dirtyComposite[i];
+                e.ClearDirty(ElementDirtyFlags.Composite);
+                if (e.Render is { } b) b.CompositeQueued = false;
+            }
+        }
+        if (hasLiveText)
+        {
+            for (int i = 0; i < dirtyLiveText!.Count; i++)
+            {
+                var e = dirtyLiveText[i];
+                e.ClearDirty(ElementDirtyFlags.LiveText);
+                if (e.Render is { } b) b.LiveTextQueued = false;
+            }
         }
 
         _visualSlots.TouchVersion();
@@ -511,6 +657,29 @@ public sealed partial class RenderPipeline
             var e = dirtyComposite[i];
             e.ClearDirty(ElementDirtyFlags.Composite);
             if (e.Render is { } b) b.CompositeQueued = false;
+        }
+    }
+
+    /// <summary>动态文本旁路回退到标准管线时，标脏 Layout | Paint 确保正常重新排版与绘制。</summary>
+    static void FallbackDirtyLiveTextToLayoutPaint(List<Element> dirtyLiveText)
+    {
+        for (int i = 0; i < dirtyLiveText.Count; i++)
+        {
+            var e = dirtyLiveText[i];
+            e.ClearDirty(ElementDirtyFlags.LiveText);
+            if (e.Render is { } b) b.LiveTextQueued = false;
+            if (e.IsAttached) e.MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
+        }
+    }
+
+    /// <summary>标准绘制帧结束时清理残留的动态文本脏标志。</summary>
+    static void ClearLiveTextQueueFlags(List<Element> dirtyLiveText)
+    {
+        for (int i = 0; i < dirtyLiveText.Count; i++)
+        {
+            var e = dirtyLiveText[i];
+            e.ClearDirty(ElementDirtyFlags.LiveText);
+            if (e.Render is { } b) b.LiveTextQueued = false;
         }
     }
 }

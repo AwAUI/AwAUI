@@ -981,8 +981,15 @@ internal sealed partial class RasterContext
                 case DrawOp.DrawGlyphRunInline:
                 {
                     var c = reader.Read<DrawGlyphRunInlineCmd>();
-                    var face = reader.GetInlineGlyphRun(in c, out var xs, out var glyphs);
-                    DrawGlyphRunInline(face, c.Size, c.RunFlags, glyphs, xs, c.Origin, c.Paint, reader.GetBrush(c.Paint), aa);
+                    var face = reader.GetInlineGlyphRun(in c, out var xs, out var glyphs, out var variation);
+                    DrawGlyphRunInline(face, c.Size, c.RunFlags, glyphs, xs, c.Origin, c.Paint, reader.GetBrush(c.Paint), aa, variation);
+                    break;
+                }
+                case DrawOp.DrawLiveTextSlot:
+                {
+                    var c = reader.Read<DrawLiveTextSlotCmd>();
+                    if (_visualSlots is { } slots && slots.TryGetTextSlot(c.SlotId, c.Generation, out var lt) && lt.Face is { } face)
+                        DrawGlyphRunInline(face, lt.Size, lt.RunFlags, lt.Glyphs.AsSpan(0, lt.Count), lt.Xs.AsSpan(0, lt.Count), lt.Origin, in lt.Paint, null, aa, lt.Variation);
                     break;
                 }
                 case DrawOp.DrawBoxShadow:

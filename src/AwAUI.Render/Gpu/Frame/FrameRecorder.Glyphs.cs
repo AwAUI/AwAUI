@@ -25,7 +25,7 @@ internal sealed partial class FrameRecorder
         && (style & GlyphStyle.SyntheticOblique) == 0
         && _state.Opacity == 1f && _layers.Count == 0;
 
-    void DrawGlyphRunInline(FontFace face, float size, GlyphRunFlags runFlags, ReadOnlySpan<ushort> glyphs, ReadOnlySpan<float> xs, Point origin, in PaintData paint, object? brush, bool aa)
+    void DrawGlyphRunInline(FontFace face, float size, GlyphRunFlags runFlags, ReadOnlySpan<ushort> glyphs, ReadOnlySpan<float> xs, Point origin, in PaintData paint, object? brush, bool aa, FontVariation variation = default)
     {
         var clip = _state.Clip;
         int count = glyphs.Length;
@@ -44,7 +44,7 @@ internal sealed partial class FrameRecorder
         }
         if (colorTables.HasOpenTypeColorTables || !GlyphRasterizer.TryPlan(face, size, runFlags, _state.Ctm, aa, in paint, out var plan, out bool visible))
         {
-            DrawGlyphRun(MaterializeInlineGlyphRun(face, size, runFlags, glyphs, xs), origin, in paint, brush, aa);
+            DrawGlyphRun(MaterializeInlineGlyphRun(face, size, runFlags, glyphs, xs, variation), origin, in paint, brush, aa);
             return;
         }
         if (!visible) return;
@@ -53,28 +53,7 @@ internal sealed partial class FrameRecorder
         var style = lcd ? plan.Style | GlyphStyle.Lcd : plan.Style;
         bool bgr = _lcdGeometry == LcdPixelGeometry.Bgr;
 
-        GlyphCache.FaceFastBucket bucket;
-        if (ReferenceEquals(_lastGlyphFace, face)
-            && _lastGlyphSizeBucket == plan.SizeBucket
-            && _lastGlyphStyle == style
-            && _lastGlyphBoldBucket == plan.BoldBucket
-            && _lastGlyphVariation.IsDefault
-            && _lastGlyphBucket is not null
-            && _lastGlyphBucketGeneration == _glyphCache.BucketGeneration)
-        {
-            bucket = _lastGlyphBucket;
-        }
-        else
-        {
-            bucket = _glyphCache.GetOrCreateBucket(face, default, plan.SizeBucket, style, plan.BoldBucket);
-            _lastGlyphFace = face;
-            _lastGlyphVariation = default;
-            _lastGlyphSizeBucket = plan.SizeBucket;
-            _lastGlyphStyle = style;
-            _lastGlyphBoldBucket = plan.BoldBucket;
-            _lastGlyphBucket = bucket;
-            _lastGlyphBucketGeneration = _glyphCache.BucketGeneration;
-        }
+        var bucket = LookupGlyphBucket(face, variation, plan.SizeBucket, style, plan.BoldBucket);
 
         var fastMasks = bucket.Masks;
         var bounds = clip.Bounds;
@@ -111,7 +90,7 @@ internal sealed partial class FrameRecorder
             }
             else
             {
-                var key = new GlyphKey(face, default, gid, plan.SizeBucket, (byte)sub, style, plan.BoldBucket);
+                var key = new GlyphKey(face, variation, gid, plan.SizeBucket, (byte)sub, style, plan.BoldBucket);
                 if (_glyphCache.TryGet(key, out mask))
                 {
                     bucket.Store(mask);
@@ -128,7 +107,7 @@ internal sealed partial class FrameRecorder
             {
                 batchOp = null;
                 batchPage = null;
-                DrawGlyphsAsPath(MaterializeInlineGlyphRun(face, size, runFlags, glyphs.Slice(i, 1), xs.Slice(i, 1)), origin, 0, 1, paint, brush, aa);
+                DrawGlyphsAsPath(MaterializeInlineGlyphRun(face, size, runFlags, glyphs.Slice(i, 1), xs.Slice(i, 1), variation), origin, 0, 1, paint, brush, aa);
                 continue;
             }
             if (mask.IsEmpty) continue;
@@ -227,12 +206,52 @@ internal sealed partial class FrameRecorder
         }
     }
 
-    static GlyphRun MaterializeInlineGlyphRun(FontFace face, float size, GlyphRunFlags flags, ReadOnlySpan<ushort> glyphs, ReadOnlySpan<float> xs)
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    GlyphCache.FaceFastBucket LookupGlyphBucket(FontFace face, FontVariation variation, int sizeBucket, GlyphStyle style, int boldBucket)
+    {
+        long gen = _glyphCache.BucketGeneration;
+        var mru = _glyphBucketMru;
+        if (_glyphBucketMruGeneration == gen)
+        {
+            for (int i = 0; i < mru.Length; i++)
+            {
+                ref readonly var e = ref mru[i];
+                if (ReferenceEquals(e.Face, face)
+                    && e.SizeBucket == sizeBucket
+                    && e.Style == style
+                    && e.BoldBucket == boldBucket
+                    && e.Variation.Equals(variation)
+                    && e.Bucket is not null)
+                    return e.Bucket;
+            }
+        }
+        else
+        {
+            Array.Clear(mru, 0, mru.Length);
+            _glyphBucketMruGeneration = gen;
+            _glyphBucketMruNext = 0;
+        }
+        var bucket = _glyphCache.GetOrCreateBucket(face, variation, sizeBucket, style, boldBucket);
+        int slot = _glyphBucketMruNext;
+        _glyphBucketMruNext = (slot + 1) & 3;
+        mru[slot] = new GlyphBucketMru
+        {
+            Face = face,
+            Variation = variation,
+            SizeBucket = sizeBucket,
+            Style = style,
+            BoldBucket = boldBucket,
+            Bucket = bucket,
+        };
+        return bucket;
+    }
+
+    static GlyphRun MaterializeInlineGlyphRun(FontFace face, float size, GlyphRunFlags flags, ReadOnlySpan<ushort> glyphs, ReadOnlySpan<float> xs, FontVariation variation = default)
     {
         var g = glyphs.ToArray();
         var p = new Point[g.Length];
         for (int i = 0; i < g.Length; i++) p[i] = new Point(xs[i], 0f);
-        return GlyphRun.CreateOwned(face, size, g, p, flags);
+        return GlyphRun.CreateOwned(face, size, g, p, flags, variation);
     }
 
     void DrawGlyphRun(GlyphRun run, Point origin, in PaintData paint, object? brush, bool aa)
@@ -279,28 +298,7 @@ internal sealed partial class FrameRecorder
             var style = lcd ? plan.Style | GlyphStyle.Lcd : plan.Style;
             bool bgr = _lcdGeometry == LcdPixelGeometry.Bgr;
 
-            GlyphCache.FaceFastBucket bucket;
-            if (ReferenceEquals(_lastGlyphFace, run.Face)
-                && _lastGlyphSizeBucket == plan.SizeBucket
-                && _lastGlyphStyle == style
-                && _lastGlyphBoldBucket == plan.BoldBucket
-                && _lastGlyphVariation.Equals(run.Variation)
-                && _lastGlyphBucket is not null
-                && _lastGlyphBucketGeneration == _glyphCache.BucketGeneration)
-            {
-                bucket = _lastGlyphBucket;
-            }
-            else
-            {
-                bucket = _glyphCache.GetOrCreateBucket(run.Face, run.Variation, plan.SizeBucket, style, plan.BoldBucket);
-                _lastGlyphFace = run.Face;
-                _lastGlyphVariation = run.Variation;
-                _lastGlyphSizeBucket = plan.SizeBucket;
-                _lastGlyphStyle = style;
-                _lastGlyphBoldBucket = plan.BoldBucket;
-                _lastGlyphBucket = bucket;
-                _lastGlyphBucketGeneration = _glyphCache.BucketGeneration;
-            }
+            var bucket = LookupGlyphBucket(run.Face, run.Variation, plan.SizeBucket, style, plan.BoldBucket);
             var fastMasks = bucket.Masks;
             var positions = run.Positions;
             float scale = plan.Scale;

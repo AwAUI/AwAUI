@@ -484,17 +484,19 @@ public sealed partial class RenderPipeline : FramePipeline
         BeginAnimationFrame(root);
         // 驱动 VSync 连续数组 MotionEngine（在 Build 之后、样式/合成之前推进高频动画轨道）
         root.ProcessDirtyVisualBindings();
-        if (root.HasDirtyComposite)
+        if (root.HasDirtyComposite || root.HasDirtyLiveText)
         {
-            var dirtyComposite = root.SwapDirtyComposite();
-            if (TryRunPureCompositePass(root, dirtyComposite, sw))
+            var dirtyComposite = root.HasDirtyComposite ? root.SwapDirtyComposite() : null;
+            var dirtyLiveText = root.HasDirtyLiveText ? root.SwapDirtyLiveText() : null;
+            if (TryRunPureCompositePass(root, dirtyComposite, dirtyLiveText, sw))
             {
                 root.MarkLayoutCompletedHandled();
                 EndAnimationFrame(root);
                 _scrollManager?.EndFrame();
                 return;
             }
-            FallbackDirtyCompositeToPaint(dirtyComposite);
+            if (dirtyComposite is not null) FallbackDirtyCompositeToPaint(dirtyComposite);
+            if (dirtyLiveText is not null) FallbackDirtyLiveTextToLayoutPaint(dirtyLiveText);
         }
         int styled = StylePass(root);
         double styleMs = FrameClock.ElapsedMs(sw);
@@ -551,7 +553,7 @@ public sealed partial class RenderPipeline : FramePipeline
             CollectNewDamage();
             FinishFrameDamage(root);
         }
-        else if (repaint) PaintPass(root, geometryChanged || _scrollInkFull);
+        else if (repaint) PaintPass(root, geometryChanged || _scrollInkFull, fullInk: layoutRan || _scrollInkFull || _lastGeometryFullWalk);
         else
         {
             _recordedUnits = _reusedUnits = 0;
@@ -560,6 +562,7 @@ public sealed partial class RenderPipeline : FramePipeline
         _unchangedTextInk = null;
         _textColorDamage?.Clear();
         if (root.HasDirtyComposite) ClearCompositeQueueFlags(root.SwapDirtyComposite());
+        if (root.HasDirtyLiveText) ClearLiveTextQueueFlags(root.SwapDirtyLiveText());
         _scrollRepaint = _scrollInkFull = false;
         _scrollbarVisualChanged = false;
         ClearAllFlags(root.RootElement);
@@ -759,11 +762,32 @@ public sealed partial class RenderPipeline : FramePipeline
                 {
                     var old = box.MaterializeLeaf();
                     bool repeatPaint = false;
+                    bool inlineFastUsed = false;
+                    bool inlineOnlyDirty = box.InlineStyleOnlyDirty;
+                    box.InlineStyleOnlyDirty = false;
+                    if (w.Mode != 0 || box.RestyleSubtree || full)
+                        box.BaseStyleNoInline = null;
                     ComputedStyle next;
                     try
                     {
                         if (w.Mode == 3 && old is not null && box.VariablePlan is null)
                             next = old.WithInheritedMap(w.Parent!.CustomProperties);
+                        else if ((inlineOnlyDirty || e.IsDynamicInlineStyle) && w.Mode == 0 && !box.RestyleSubtree && !full
+                            && old is not null && w.Parent is not null
+                            && box.InlineOverride is null && !e.HasStyleOverrides
+                            && !_invalidation.UsesStyleAttribute
+                            && _cssAnimations.Count == 0 && ComputedStyleChanged is null
+                            && box.VariablePlan is null
+                            && box.Before is null && box.After is null
+                            && !_invalidation.MayGenerateContent(e)
+                            && !HasCounterOps(old)
+                            && e.InlineStyle is { Length: > 0 } rawInline
+                            && TryResolveSimpleInlineOnly(e, box, w.Parent, rawInline, out var inlineNext))
+                        {
+                            count++;
+                            next = ComputedStyle.ValueEquals(old, inlineNext) ? old : inlineNext;
+                            inlineFastUsed = true;
+                        }
                         else
                         {
                             count++;
@@ -812,10 +836,13 @@ public sealed partial class RenderPipeline : FramePipeline
                         if (old is not null && (DecorationChanged(old, next) || (_inlineFormatting && (DecorationColorChanged(old, next) || DecorationBarrierChanged(old, next)))))
                             MarkDecoratedText(e);
                     }
-                    // 伪元素（::before / ::after / ::marker / ::placeholder / ::selection）随原始元素一起重算（RenderPipeline.Pseudo.cs）
-                    UpdatePseudoElements(e, box);
-                    // 计数器：元素是否参与、参与的输入是否变化（RenderPipeline.Counters.cs）
-                    UpdateCounterMembership(e, box, old);
+                    if (!inlineFastUsed)
+                    {
+                        // 伪元素（::before / ::after / ::marker / ::placeholder / ::selection）随原始元素一起重算（RenderPipeline.Pseudo.cs）
+                        UpdatePseudoElements(e, box);
+                        // 计数器：元素是否参与、参与的输入是否变化（RenderPipeline.Counters.cs）
+                        UpdateCounterMembership(e, box, old);
+                    }
                     if (repeatPaint && w.Parent is not null)
                     {
                         int consumed = ApplySiblingPaintStyles(box, w.Parent, old!, next, w.NextSibling);
@@ -876,6 +903,33 @@ public sealed partial class RenderPipeline : FramePipeline
     }
 
     internal long BatchedPaintLeaves { get; private set; }
+
+    /// <summary>
+    /// 仅内联样式变化时的增量直用快路径：首次命中动态内联样式元素时缓存其不含内联样式的基础 <see cref="ComputedStyle"/>
+    /// （同类元素通过 <see cref="StyleEngine"/> 匹配缓存共享同一实例），后续帧直接将简单定位/尺寸/不透明度内联声明
+    /// 写时复制叠加到基础样式，跳过选择器索引匹配、级联与完整计算值求值。
+    /// </summary>
+    bool TryResolveSimpleInlineOnly(Element e, RenderBox box, ComputedStyle parent, string rawInline, out ComputedStyle result)
+    {
+        result = null!;
+        if (!e.IsDynamicInlineStyle) return false;
+        var baseStyle = box.BaseStyleNoInline;
+        if (baseStyle is null || !ReferenceEquals(box.BaseStyleParent, parent) || box.BaseStyleGen != _resolvedInputGeneration)
+        {
+            baseStyle = _engine.ResolveBaseWithoutInline(box.GetView(this), parent);
+            if (baseStyle is null
+                || Css.Animation.CssAnimator.HasAnimationDeclarations(baseStyle)
+                || HasCounterOps(baseStyle))
+            {
+                box.BaseStyleNoInline = null;
+                return false;
+            }
+            box.BaseStyleNoInline = baseStyle;
+            box.BaseStyleParent = parent;
+            box.BaseStyleGen = _resolvedInputGeneration;
+        }
+        return _engine.TryApplySimpleInlineFast(baseStyle, rawInline, out result);
+    }
 
     void PushNextSibling(StyleWork work)
     {

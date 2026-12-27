@@ -202,8 +202,7 @@ public sealed partial class TextLayout
             if (f0.Item == 0 && f0.Edge == 0 && (f0.Level & 1) == 0 && l0.JustifyExtra == 0)
             {
                 var info0 = _styles[0];
-                if (info0.Style.Variation.IsDefault
-                    && info0.Style.Decoration == TextDecorationLine.None
+                if (info0.Style.Decoration == TextDecorationLine.None
                     && (info0.Style.Shadows is null || info0.Style.Shadows.Count == 0))
                 {
                     int uStart = f0.UnitStart;
@@ -212,13 +211,35 @@ public sealed partial class TextLayout
                     if (count > 0 && count <= 256 && info0.Size > 0 && _items[0].Face is { } face)
                     {
                         Span<float> xs = stackalloc float[count];
+                        Span<ushort> packedGlyphs = _directGlyphsHasSkipped ? stackalloc ushort[count] : default;
                         float px = 0f;
                         float lastX = 0f;
-                        for (int i = 0; i < count; i++)
+                        int emitted = 0;
+                        if (!_directGlyphsHasSkipped)
                         {
-                            lastX = px;
-                            xs[i] = px;
-                            px += _units[uStart + i].Advance;
+                            for (int i = 0; i < count; i++)
+                            {
+                                lastX = px;
+                                xs[i] = px;
+                                px += _units[uStart + i].Advance;
+                            }
+                            emitted = count;
+                        }
+                        else
+                        {
+                            for (int i = 0; i < count; i++)
+                            {
+                                ref readonly var u = ref _units[uStart + i];
+                                if (u.GlyphCount > 0)
+                                {
+                                    packedGlyphs[emitted] = dg[uStart + i];
+                                    lastX = px;
+                                    xs[emitted] = px;
+                                    emitted++;
+                                }
+                                px += u.Advance;
+                            }
+                            if (emitted == 0) return;
                         }
                         var synth = _items[0].Synthetic;
                         var localBounds = GlyphRun.ComputeHorizontalBounds(face, info0.Size, synth, 0f, lastX);
@@ -226,12 +247,13 @@ public sealed partial class TextLayout
                         dc.DrawHorizontalGlyphRun(
                             face,
                             info0.Size,
-                            dg.AsSpan(uStart, count),
-                            xs,
+                            _directGlyphsHasSkipped ? packedGlyphs.Slice(0, emitted) : dg.AsSpan(uStart, count),
+                            xs.Slice(0, emitted),
                             localBounds,
                             new Point(origin.X + l0.X + f0.X, origin.Y + baseY),
                             colorOverride ?? info0.Paint,
-                            synth);
+                            synth,
+                            info0.Style.Variation);
                         return;
                     }
                 }
@@ -483,23 +505,48 @@ public sealed partial class TextLayout
                         else
                         {
                             ushort[] runGlyphs;
-                            if (uStart == 0 && count == dg.Length)
+                            Point[] runPos;
+                            float px = 0f;
+                            float lastX = 0f;
+                            if (!_directGlyphsHasSkipped)
                             {
-                                runGlyphs = dg;
-                                _directGlyphsShared = true;
+                                if (uStart == 0 && count == dg.Length)
+                                {
+                                    runGlyphs = dg;
+                                    _directGlyphsShared = true;
+                                }
+                                else
+                                {
+                                    runGlyphs = dg.AsSpan(uStart, count).ToArray();
+                                }
+                                runPos = new Point[count];
+                                for (int i = 0; i < count; i++)
+                                {
+                                    lastX = px;
+                                    runPos[i] = new Point(px, 0f);
+                                    px += _units[uStart + i].Advance;
+                                }
                             }
                             else
                             {
-                                runGlyphs = dg.AsSpan(uStart, count).ToArray();
-                            }
-                            var runPos = new Point[count];
-                            float px = 0f;
-                            float lastX = 0f;
-                            for (int i = 0; i < count; i++)
-                            {
-                                lastX = px;
-                                runPos[i] = new Point(px, 0f);
-                                px += _units[uStart + i].Advance;
+                                int active = 0;
+                                for (int i = 0; i < count; i++)
+                                    if (_units[uStart + i].GlyphCount > 0) active++;
+                                runGlyphs = new ushort[active];
+                                runPos = new Point[active];
+                                int k = 0;
+                                for (int i = 0; i < count; i++)
+                                {
+                                    ref readonly var u = ref _units[uStart + i];
+                                    if (u.GlyphCount > 0)
+                                    {
+                                        runGlyphs[k] = dg[uStart + i];
+                                        lastX = px;
+                                        runPos[k] = new Point(px, 0f);
+                                        k++;
+                                    }
+                                    px += u.Advance;
+                                }
                             }
                             gr = GlyphRun.CreateHorizontalOwned(_items[0].Face!, info0.Size, runGlyphs, runPos, 0f, lastX, _items[0].Synthetic, info0.Style.Variation);
                         }

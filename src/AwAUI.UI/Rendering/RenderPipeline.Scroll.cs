@@ -991,7 +991,12 @@ public sealed partial class RenderPipeline
             // 行内元素（开启行内格式化时）没有自己的盒：块中行内的块级后代的墨迹归入最近的有盒的祖先
             if (b is { Kind: BoxKind.Inline }) continue;
             if (b is null || !b.HasBox || b.Kind != BoxKind.Container) break;
+            var prevInk = b.Ink;
+            var prevLocal = b.ContentInkLocal;
             FinishInk(b, UnionChildInk(x, b, OwnInk(b)));
+            // 墨迹未发生变化（例如 overflow: hidden 裁切容器）时，其任意祖先的墨迹与图层边界均不可能变化，立即早退。
+            if (b.Ink == prevInk && b.ContentInkLocal == prevLocal && (!checkLayers || _inlineFilterAtomics.Count == 0))
+                break;
             if (!checkLayers) continue;
             // 行内滤镜组的输入范围取自整个段落，没有逐盒记录：组内的原子盒一律重录
             if (_inlineFilterAtomics.Count > 0 && _inlineFilterAtomics.ContainsKey(b)) fits = false;

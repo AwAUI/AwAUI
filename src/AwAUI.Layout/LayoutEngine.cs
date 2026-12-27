@@ -148,13 +148,14 @@ public sealed partial class LayoutEngine
     }
 
     /// <summary>
-    /// 当叶子节点自身尺寸变化，但其父容器为定宽定高的重排边界（definite px <c>Width</c>/<c>Height</c>、无宽高比、无基线请求、无脱离常规流后代）时，
+    /// 当叶子节点（文本叶子或空容器叶子如进度条填充）自身内容或尺寸变化，但其父容器为定宽定高的重排边界
+    /// （definite px/百分比/已知约束 <c>Width</c>/<c>Height</c>、无宽高比、无基线请求、无脱离常规流后代）时，
     /// 仅在父容器局部重排并核对父容器对外的全部缓存查询与最终输出及滚动尺寸是否逐位不变；
     /// 若完全不变，仅沿祖先链标记 <c>_subtreeNeedsRound</c> 供像素对齐按脏分支局部更新，省去整树布局遍历。
     /// </summary>
-    public bool TryRelayoutCleanParent(LayoutNode leaf)
+    public bool TryRelayoutCleanParent(LayoutNode leaf, bool parentClipsOverflow = false)
     {
-        if (leaf is null || leaf.Measure is null || leaf.ChildCount != 0 || IsInlineContent(leaf))
+        if (leaf is null || leaf.ChildCount != 0 || IsInlineContent(leaf))
             return false;
         if (leaf.Style.Position is Position.Absolute or Position.Fixed)
             return false;
@@ -167,9 +168,17 @@ public sealed partial class LayoutEngine
         var ps = parent.Style;
         if (ps.Display is not (Display.Flex or Display.InlineFlex or Display.Block))
             return false;
-        if (ps.Width.Kind != DimensionKind.Length || ps.Height.Kind != DimensionKind.Length || ps.AspectRatio is not null)
+        if (ps.AspectRatio is not null)
             return false;
         if (parent._finalInput.Sizing != SizingMode.Inherent || parent._finalInput.RequestBaseline || parent._finalInput.RequestLastBaseline)
+            return false;
+        bool defW = ps.Width.Kind == DimensionKind.Length
+            || (ps.Width.Kind == DimensionKind.Percent && IsDef(parent._finalInput.ParentWidth))
+            || IsDef(parent._finalInput.KnownWidth);
+        bool defH = ps.Height.Kind == DimensionKind.Length
+            || (ps.Height.Kind == DimensionKind.Percent && IsDef(parent._finalInput.ParentHeight))
+            || IsDef(parent._finalInput.KnownHeight);
+        if (!defW || !defH)
             return false;
 
         int pCount = parent._cacheCount;
@@ -180,7 +189,7 @@ public sealed partial class LayoutEngine
         for (int i = 0; i < pCount; i++)
         {
             ref readonly var cin = ref pCache![i].Input;
-            if (cin.Sizing != SizingMode.Inherent || cin.RequestBaseline || cin.RequestLastBaseline)
+            if (cin.RequestBaseline || cin.RequestLastBaseline)
                 return false;
         }
 
@@ -223,8 +232,7 @@ public sealed partial class LayoutEngine
 
         var outFinal = ComputeNode(parent, prevFinalIn);
         if (!SameOutput(prevFinalOut, outFinal)
-            || !SameFloat(prevSW, parent._scrollW)
-            || !SameFloat(prevSH, parent._scrollH))
+            || (!parentClipsOverflow && (!SameFloat(prevSW, parent._scrollW) || !SameFloat(prevSH, parent._scrollH))))
         {
             return false;
         }

@@ -380,7 +380,8 @@ public sealed partial class DrawingContext : IDisposable
         Rect localBounds,
         Point origin,
         Paint paint,
-        GlyphRunFlags flags = GlyphRunFlags.None)
+        GlyphRunFlags flags = GlyphRunFlags.None,
+        FontVariation variation = default)
     {
         if (_finished) throw new InvalidOperationException("DrawingContext has already been finished.");
         if (face is null) throw new ArgumentNullException(nameof(face));
@@ -393,6 +394,7 @@ public sealed partial class DrawingContext : IDisposable
         var cmd = new DrawGlyphRunInlineCmd
         {
             FaceRef = AddResource(face),
+            VariationRef = variation.IsDefault ? -1 : AddResource(variation.RawSettings!),
             Size = size,
             Origin = origin,
             Paint = Encode(paint),
@@ -622,6 +624,21 @@ public sealed partial class DrawingContext : IDisposable
             throw new InvalidOperationException("PopVisualSlot without matching PushVisualSlot.");
         _state = _stack.Pop();
         WriteEmpty(DrawOp.PopVisualSlot);
+    }
+
+    /// <summary>
+    /// 录制间接动态文本字形槽（操作码 56）：渲染后端按 <paramref name="slotId"/> 与 <paramref name="generation"/>
+    /// 从 <see cref="VisualSlotTable"/> 读取本帧最新的字形 ID、水平偏移与颜色。
+    /// </summary>
+    public void DrawLiveTextSlot(uint slotId, uint generation, Rect bounds, bool antiAlias = true)
+    {
+        _hasVisualSlot = true;
+        if (bounds.IsFinite && !bounds.IsEmpty) Include(bounds);
+        Write(DrawOp.DrawLiveTextSlot, antiAlias ? DrawFlags.AntiAlias : DrawFlags.None, new DrawLiveTextSlotCmd
+        {
+            SlotId = slotId,
+            Generation = generation,
+        });
     }
 
     static Rect ProjectBounds4x4(Rect r, in Matrix4x4 m4, in Matrix3x2 ctm)

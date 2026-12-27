@@ -91,6 +91,7 @@ public struct DrawGlyphRunCmd { public int GlyphRunRef; public Point Origin; pub
 public struct DrawGlyphRunInlineCmd
 {
     public int FaceRef;
+    public int VariationRef;
     public float Size;
     public Point Origin;
     public PaintData Paint;
@@ -213,6 +214,17 @@ public struct PushVisualSlotCmd
     /// <summary>bit 0: 允许在 Opacity &lt; 1 时按需开启离屏隔离层。</summary>
     public byte Flags;
     private byte _pad0, _pad1, _pad2;
+}
+
+/// <summary>
+/// 间接动态文本字形槽命令载荷（操作码 56）：渲染后端按 <see cref="SlotId"/> 与 <see cref="Generation"/>
+/// 从 <see cref="VisualSlotTable"/> O(1) 读取本帧最新的字形 ID、水平偏移与颜色，允许高频数字/遥测文本在不变布局时零重录复用 <see cref="DisplayList"/>。
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DrawLiveTextSlotCmd
+{
+    public uint SlotId;
+    public uint Generation;
 }
 
 [StructLayout(LayoutKind.Sequential)]

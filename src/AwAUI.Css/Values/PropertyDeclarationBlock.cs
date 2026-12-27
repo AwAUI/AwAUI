@@ -79,6 +79,9 @@ public sealed class PropertyDeclarationBlock
 
     internal static readonly PropertyDeclarationBlock Empty = new(NoDeclarations, NoDeclarations, Array.Empty<RejectedDeclaration>());
 
+    internal static PropertyDeclarationBlock CreateSimple(ParsedDeclaration[] normal)
+        => normal.Length == 0 ? Empty : new PropertyDeclarationBlock(normal, NoDeclarations, Array.Empty<RejectedDeclaration>());
+
     PropertyDeclarationBlock(ParsedDeclaration[] normal, ParsedDeclaration[] important, RejectedDeclaration[] rejected)
     {
         Normal = normal;

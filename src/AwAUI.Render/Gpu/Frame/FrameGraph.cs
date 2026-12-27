@@ -100,6 +100,27 @@ internal sealed class FrameGraph
         return ClipShapeCount++;
     }
 
+    /// <summary>整块拷贝预烘焙的裁剪形状数组（编译帧模板快路径）。</summary>
+    public void CopyClipShapes(ReadOnlySpan<GpuClipShape> source)
+    {
+        int n = source.Length;
+        if (n == 0) return;
+        int required = ClipShapeCount + n;
+        if (required > _clips.Length) Array.Resize(ref _clips, Math.Max(required, _clips.Length * 2));
+        source.CopyTo(_clips.AsSpan(ClipShapeCount, n));
+        ClipShapeCount = required;
+    }
+
+    /// <summary>直接整块拷贝静态实例段到末尾（仅用于单批无乱序的编译帧模板快路径）。</summary>
+    public void AppendStaticInstancesContiguous(ReadOnlySpan<GpuQuadInstance> source)
+    {
+        int n = source.Length;
+        if (n == 0) return;
+        var dst = GetInstanceSpan(n);
+        source.CopyTo(dst);
+        InstanceCount += n;
+    }
+
     public int AddPerspective(in GpuPerspectiveQuadInstance instance)
     {
         if (PerspectiveInstanceCount == _perspectiveInstances.Length)

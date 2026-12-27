@@ -26,6 +26,12 @@ public readonly struct FontVariation : IEquatable<FontVariation>
 
     public FontVariation(params VariationSetting[] settings) => _settings = settings is { Length: > 0 } ? (VariationSetting[])settings.Clone() : null;
 
+    FontVariation(VariationSetting[]? rawSettings, bool _) => _settings = rawSettings;
+
+    internal VariationSetting[]? RawSettings => _settings;
+
+    internal static FontVariation FromRaw(VariationSetting[]? rawSettings) => new(rawSettings, true);
+
     public static FontVariation Default => default;
 
     public bool IsDefault => _settings is null;
