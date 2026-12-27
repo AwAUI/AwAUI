@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+## [0.3.27] - 2026-12-27
+
+`0.3` 系列的第 27 个补丁版，新增触屏与触控板横纵双向越界回弹（含平台原生风格默认策略与按容器覆盖），带来稳态帧编译模板、动态文本槽零重录快路径、高频内联样式零词法器解析以及 macOS 冷启动并行预热四项性能优化；同时修复 macOS 关闭窗口后原生窗口与 Metal IOSurface 泄漏，以及 CSS 变换祖先内滚动条点击翻页与拖动偏移问题。
+
+### 新特性
+
+- **触屏与触控板横纵双向越界回弹、平台默认策略与按容器覆盖（PR #272）**：新增应用级 `AppBuilder<TSelf>.UseScrollPhysics(...)`、容器级 `ScrollController.Physics`（支持 `Overpan` / `Elastic` / `Stretch` / `None` 及 `null` 恢复继承）与按设备配置（`RenderPipeline.TouchScrollPhysics` / `TrackpadScrollPhysics`）；为各平台提供原生风格默认策略（Windows / Linux X11、Wayland、GTK、fbdev 默认 `Overpan`，macOS / iOS / HarmonyOS 默认 `Elastic`，Android 默认 `Stretch`），区分 Win32 DirectManipulation 接触与惯性、XInput2 / GTK 触控板识别及 Wayland `wl_pointer.frame` 横纵合并相位，并同步加固视口缩放渐近线、拉伸层合成/损伤映射、解绑状态清理与 X11/GTK 边界防护。
+
+### 性能优化
+
+- **稳态帧编译模板（`FrameRecorder.Template`）**：同一份不可变根 `DisplayList` 连续多帧仅合成槽矩阵与动态文本字形发生变化时，首帧录制静态实例段与动态槽位步骤，后续帧以单次内存拷贝复用静态 GPU 实例并原地刷新动态槽位与字形，跳过 `DisplayList` 递归解释与样式/裁剪重复求值，任意条件变化时无损回退标准路径。
+- **动态文本槽零重录快路径（`DrawLiveTextSlot` / `LiveTextSlotData` / `TextLayout.LiveText`）**：在 `RenderPipeline.VisualSlots` 纯合成旁路快路径中纳入单行定宽动态文本槽，高频更新文本时跳过 Style / Layout / Paint 重录与整页命中表重建，按 O(K) 原地更新字形与损伤区域；文本换行、溢出或尺寸变化时自动回退标准管线。
+- **内联 CSS 零词法器快路径与样式/布局热路径优化**：`CssInlineStyle.Parse` 对 1–4 条常见定位/尺寸/不透明度声明直接从 `ReadOnlySpan<char>` 解析，跳过 `CssTokenizer` 与临时容器分配；同步优化 `StyleEngine`、`LayoutEngine` 与 `RenderPipeline` 热路径。
+- **macOS 冷启动并行预热与 Metal 着色器部署目标**：`AwAppBuilder` 在启动期将 macOS Metal 设备与核心 2D PSO 预热、`DefaultStyleSheet` / `FluentTheme` 样式表解析以及系统 UI 字体匹配拆分为后台并行任务与窗口创建重叠，缩短冷启动至首帧耗时；`build/compile-metal-shaders.py` 为 macOS Metal 3.0 / 2.0 预编译字节码显式指定 `-mmacosx-version-min` 部署目标。
+
+### 修复与改进
+
+- **修复 macOS 关闭窗口后泄漏 `NSWindow`、`AwAUIView`、delegate 及 `CAMetalLayer` / IOSurface（#277）**：在 `MacWindow.OnWillClose()` 中捕获原生句柄并经主线程 dispatcher（`MacWindowChromeLogic.ScheduleDeferredRelease` + autorelease pool）推迟到下一轮事件循环释放；补齐 `_nativeViewHost?.DisposeAll()`，在禁动画 `CATransaction` 内摘除 `_metalLayer` 并解除 `firstResponder`、拖拽注册、子视图及 `glassEffectView` / `window` 内容视图引用，同时为 `ClientSize`、`RenderScale`、`SetClientSize`、`SetTitle` 补齐关闭后访问守卫。
+- **修复 CSS 变换祖先内滚动条点击翻页锁死与拖动偏移（#279）**：`HitsEntry` 与 `ScrollbarHit.LocalPoint` 透出经 `PassesSpaces` 逆变换后的元素未变换局部坐标，`TryScrollbarDown`（含覆盖式滚动条回退）、`DragThumb` 与 `UpdateHover` 统一在元素布局坐标系中完成翻页方向判断、滑块命中与拖动换算，并补齐空轨道与空滑块尺寸守卫。
+
 ## [0.3.26] - 2026-12-27
 
 `0.3` 系列的第 26 个补丁版，新增 Android / iOS 原生持久化 `Platform.Preferences` 与 `Platform.SecureStorage`、WebView 创建前窗口与运行时可用性预检、可配置的滚轮平滑滚动时长与缓动、跨平台窗口防录屏能力 `ExcludeFromCapture` 以及 CSS / Tailwind 扫描与索引性能优化；同时修复 `AwAUI.UI` 未随包分发 `AwAUI.Generators` 导致手写 C# 组件子树冻结、Shadcn `Command` / `Combobox` 父级重渲染丢失活动项、Linux X11 开启 XInput2 时拖拽启动即返回 `None`，以及 macOS 上被消费按键仍投递字符等问题。
