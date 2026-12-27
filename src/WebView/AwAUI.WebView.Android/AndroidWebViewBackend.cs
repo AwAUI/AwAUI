@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Android.Content.PM;
 using Android.OS;
 using Android.Views;
 using Android.Webkit;
@@ -38,6 +39,71 @@ public sealed class AndroidWebViewBackend : WebViewBackend
         | WebViewCapabilities.ProcessCrashRecovery
         | WebViewCapabilities.CustomSchemeRequestHeaders
         | WebViewCapabilities.CustomSchemeStreamingResponse;
+
+    public override WebViewAvailabilityResult CheckAvailability(WindowImpl hostWindow)
+    {
+        if (hostWindow is null) throw new ArgumentNullException(nameof(hostWindow));
+        if (hostWindow.GetFeature<NativeViewHostManager>() is null)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"Window '{hostWindow.GetType().Name}' does not provide a NativeViewHostManager feature.",
+                this);
+        }
+
+        if (hostWindow is not AndroidWindow androidWindow)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"AndroidWebViewBackend requires an AndroidWindow host, got '{hostWindow.GetType().Name}'.",
+                this);
+        }
+
+        var activity = androidWindow.Activity;
+        if (activity.IsFinishing || activity.IsDestroyed)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                "The target Android Activity is finishing or destroyed.",
+                this);
+        }
+
+        try
+        {
+            var packageManager = activity.PackageManager;
+            if (packageManager is not null && !packageManager.HasSystemFeature(PackageManager.FeatureWebview))
+            {
+                return WebViewAvailabilityResult.Unavailable(
+                    WebViewFailureReason.RuntimeNotFound,
+                    "This Android device does not declare the android.software.webview system feature.",
+                    this);
+            }
+
+            if (OperatingSystem.IsAndroidVersionAtLeast(26))
+            {
+                var webViewPackage = AndroidWebView.CurrentWebViewPackage;
+                if (webViewPackage is null)
+                {
+                    return WebViewAvailabilityResult.Unavailable(
+                        WebViewFailureReason.RuntimeNotFound,
+                        "No enabled Android System WebView provider package is available on this device.",
+                        this);
+                }
+                return WebViewAvailabilityResult.Available(this);
+            }
+
+            return WebViewAvailabilityResult.Indeterminate(
+                "Android API levels below 26 cannot verify the active WebView provider package without creating a WebView.",
+                this);
+        }
+        catch (Exception ex)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.RuntimeNotFound,
+                $"Failed to query the Android WebView provider package: {ex.Message}",
+                this);
+        }
+    }
 
     public override Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,

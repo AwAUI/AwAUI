@@ -4,6 +4,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Graphics;
 using AwAUI.Platform;
+using AwAUI.Threading;
+using AwAUI.UI;
 
 namespace AwAUI.WebView;
 
@@ -123,6 +125,27 @@ public abstract class WebViewBackend
     /// </summary>
     public virtual void InitializeProcess(IReadOnlyList<CustomSchemeRegistration> globalSchemes) { }
 
+    /// <summary>
+    /// 在不创建 WebView 实例、不发起导航、不触发运行时下载的前提下，探测目标窗口与系统浏览器运行时是否可用。
+    /// 应在 UI 线程调用。默认实现检查 <see cref="NativeViewHostManager"/>，通过后返回
+    /// <see cref="WebViewAvailabilityStatus.Indeterminate"/>；具体平台后端可重写以提供更精确的运行时探测。
+    /// </summary>
+    public virtual WebViewAvailabilityResult CheckAvailability(WindowImpl hostWindow)
+    {
+        if (hostWindow is null) throw new ArgumentNullException(nameof(hostWindow));
+        if (hostWindow.GetFeature<NativeViewHostManager>() is null)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"Window '{hostWindow.GetType().Name}' does not provide a NativeViewHostManager feature.",
+                this);
+        }
+
+        return WebViewAvailabilityResult.Indeterminate(
+            $"Backend '{Name}' cannot confirm runtime availability ahead of initialization.",
+            this);
+    }
+
     /// <summary>在目标平台窗口上异步创建一个 WebView 实例。</summary>
     public abstract Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
@@ -201,6 +224,85 @@ public static class WebViewRegistry
             s_globalSchemes.Clear();
             s_globalHandlers.Clear();
         }
+    }
+
+    /// <summary>
+    /// 按与 <see cref="WebViewController"/> 相同的解析顺序（显式后端 → 窗口特性 → <see cref="DefaultBackend"/>）
+    /// 解析后端，并在不创建 WebView、不导航、不触发运行时下载的前提下检查目标窗口与系统运行时是否可用。
+    /// 应在 UI 线程调用。
+    /// </summary>
+    public static WebViewAvailabilityResult CheckAvailability(WindowImpl hostWindow, WebViewBackend? explicitBackend = null)
+    {
+        if (hostWindow is null) throw new ArgumentNullException(nameof(hostWindow));
+
+        var backend = Resolve(hostWindow, explicitBackend);
+        if (backend is null)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.BackendNotRegistered,
+                "No WebViewBackend has been registered.");
+        }
+
+        if (hostWindow.GetFeature<NativeViewHostManager>() is null)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"Window '{hostWindow.GetType().Name}' does not provide a NativeViewHostManager feature.",
+                backend);
+        }
+
+        var result = backend.CheckAvailability(hostWindow);
+        if (result is null)
+        {
+            return WebViewAvailabilityResult.Indeterminate(
+                $"Backend '{backend.Name}' returned no availability result.",
+                backend);
+        }
+
+        return result.WithBackend(backend);
+    }
+
+    /// <summary>检查顶层 <see cref="Window"/> 及其当前平台宿主是否可用（必须在窗口 UI 线程调用）。</summary>
+    public static WebViewAvailabilityResult CheckAvailability(Window window, WebViewBackend? explicitBackend = null)
+    {
+        if (window is null) throw new ArgumentNullException(nameof(window));
+        if (window.IsClosed)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                "Window has been closed.");
+        }
+
+        if (window.Host is not { } host)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                "Window is not attached to a UIHost yet.");
+        }
+
+        return CheckAvailability(host, explicitBackend);
+    }
+
+    /// <summary>检查 <see cref="UIHost"/> 所在窗口与 WebView 运行时是否可用（必须在宿主 UI 线程调用）。</summary>
+    public static WebViewAvailabilityResult CheckAvailability(UIHost host, WebViewBackend? explicitBackend = null)
+    {
+        if (host is null) throw new ArgumentNullException(nameof(host));
+        host.Dispatcher?.VerifyAccess();
+        return CheckAvailability(host.Window, explicitBackend);
+    }
+
+    /// <summary>检查 <see cref="UIRoot"/> 关联的窗口宿主与 WebView 运行时是否可用（必须在宿主 UI 线程调用）。</summary>
+    public static WebViewAvailabilityResult CheckAvailability(UIRoot root, WebViewBackend? explicitBackend = null)
+    {
+        if (root is null) throw new ArgumentNullException(nameof(root));
+        if (root.Host is not { } host)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                "UIRoot is not attached to a UIHost.");
+        }
+
+        return CheckAvailability(host, explicitBackend);
     }
 
     internal static WebViewBackend? Resolve(WindowImpl? window, WebViewBackend? explicitBackend)

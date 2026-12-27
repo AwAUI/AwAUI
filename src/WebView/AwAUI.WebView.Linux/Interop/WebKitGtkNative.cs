@@ -270,6 +270,20 @@ internal static unsafe class WebKitGtkNative
     public static bool EnsureLoaded(GtkApiVersion hostGtkVersion) =>
         EnsureLoaded(hostGtkVersion, WebKitGtkLibraryResolver.GetCandidateLibraries(hostGtkVersion));
 
+    internal static bool HasConflictingPort(GtkApiVersion? hostGtkVersion)
+    {
+        lock (s_gate)
+        {
+            if (s_wkLib == IntPtr.Zero) return false;
+            if (IsWpe != (hostGtkVersion is null)) return true;
+            if (hostGtkVersion == GtkApiVersion.Gtk4 && !IsWebKit6) return true;
+            if (hostGtkVersion == GtkApiVersion.Gtk3 && IsWebKit6) return true;
+            return false;
+        }
+    }
+
+    internal static bool HasX11Gtk3Symbols => gtk_init_check != null && gdk_x11_window_get_xid != null;
+
     public static bool EnsureWpeLoaded(string? libraryPath = null)
     {
         if (libraryPath is not null && (!Path.IsPathFullyQualified(libraryPath) || libraryPath.Contains('\0')))

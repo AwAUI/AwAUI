@@ -55,6 +55,25 @@ public sealed class WebViewController : IWebViewEvents, IDisposable
         _backgroundColor = _options.DefaultBackgroundColor;
     }
 
+    /// <summary>
+    /// 在创建或挂载 WebView 之前，非侵入式地检查目标平台窗口与系统浏览器运行时是否可用。
+    /// 等价于 <see cref="WebViewRegistry.CheckAvailability(WindowImpl, WebViewBackend?)"/>。
+    /// </summary>
+    public static WebViewAvailabilityResult CheckAvailability(WindowImpl hostWindow, WebViewBackend? explicitBackend = null) =>
+        WebViewRegistry.CheckAvailability(hostWindow, explicitBackend);
+
+    /// <inheritdoc cref="WebViewRegistry.CheckAvailability(Window, WebViewBackend?)"/>
+    public static WebViewAvailabilityResult CheckAvailability(Window window, WebViewBackend? explicitBackend = null) =>
+        WebViewRegistry.CheckAvailability(window, explicitBackend);
+
+    /// <inheritdoc cref="WebViewRegistry.CheckAvailability(UIHost, WebViewBackend?)"/>
+    public static WebViewAvailabilityResult CheckAvailability(UIHost host, WebViewBackend? explicitBackend = null) =>
+        WebViewRegistry.CheckAvailability(host, explicitBackend);
+
+    /// <inheritdoc cref="WebViewRegistry.CheckAvailability(UIRoot, WebViewBackend?)"/>
+    public static WebViewAvailabilityResult CheckAvailability(UIRoot root, WebViewBackend? explicitBackend = null) =>
+        WebViewRegistry.CheckAvailability(root, explicitBackend);
+
     public WebViewState State => _state;
     public WebViewFailureReason FailureReason => _failureReason;
     /// <summary>Detailed message for the most recent initialization failure, or null when no failure has occurred.</summary>

@@ -63,6 +63,41 @@ public sealed class OhosWebViewBackend : WebViewBackend
         || string.Equals(scheme, "about", StringComparison.OrdinalIgnoreCase)
         || string.Equals(scheme, "data", StringComparison.OrdinalIgnoreCase);
 
+    public override WebViewAvailabilityResult CheckAvailability(WindowImpl hostWindow)
+    {
+        if (hostWindow is null) throw new ArgumentNullException(nameof(hostWindow));
+        if (hostWindow.GetFeature<NativeViewHostManager>() is null)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"Window '{hostWindow.GetType().Name}' does not provide a NativeViewHostManager feature.",
+                this);
+        }
+
+        if (hostWindow is not OhosWindow)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"OhosWebViewBackend requires an OhosWindow host, got '{hostWindow.GetType().Name}'.",
+                this);
+        }
+
+        bool? runtimeAvailable = _nativeApi.IsRuntimeAvailable();
+        if (runtimeAvailable == true)
+            return WebViewAvailabilityResult.Available(this);
+        if (runtimeAvailable == false)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.LibraryLoadFailed,
+                "HarmonyOS ArkWeb native library (libohweb.so) could not be loaded or is missing required exports.",
+                this);
+        }
+
+        return WebViewAvailabilityResult.Indeterminate(
+            "HarmonyOS ArkWeb runtime availability could not be confirmed ahead of initialization.",
+            this);
+    }
+
     public override async Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,
         WebViewCreationOptions options,

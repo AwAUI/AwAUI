@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Graphics;
+using AwAUI.MacOS;
 using AwAUI.Platform;
 using AwAUI.WebView.MacOS.Interop;
 using static AwAUI.WebView.MacOS.Interop.WebKitObjC;
@@ -33,6 +34,71 @@ public sealed class MacWebViewBackend : WebViewBackend
         | WebViewCapabilities.CustomSchemeRequestHeaders
         | WebViewCapabilities.CustomSchemeRequestBody
         | WebViewCapabilities.CustomSchemeStreamingResponse;
+
+    public override WebViewAvailabilityResult CheckAvailability(WindowImpl hostWindow)
+    {
+        if (hostWindow is null) throw new ArgumentNullException(nameof(hostWindow));
+        return EvaluateAvailability(
+            isMacOs: RuntimeInformation.IsOSPlatform(OSPlatform.OSX),
+            hasNativeHost: hostWindow.GetFeature<NativeViewHostManager>() is not null,
+            isMacWindow: hostWindow is MacWindow,
+            hasWindowHandle: hostWindow.TryGetPlatformHandle() is not null,
+            windowTypeName: hostWindow.GetType().Name,
+            loadWebKit: EnsureWebKitLoaded,
+            backend: this);
+    }
+
+    internal static WebViewAvailabilityResult EvaluateAvailability(
+        bool isMacOs,
+        bool hasNativeHost,
+        bool isMacWindow,
+        bool hasWindowHandle,
+        string windowTypeName,
+        Func<bool> loadWebKit,
+        WebViewBackend backend)
+    {
+        if (!isMacOs)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.LibraryLoadFailed,
+                "MacWebViewBackend can only run on macOS.",
+                backend);
+        }
+
+        if (!hasNativeHost)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"Window '{windowTypeName}' does not provide a NativeViewHostManager feature.",
+                backend);
+        }
+
+        if (!isMacWindow)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"MacWebViewBackend requires a MacWindow host, got '{windowTypeName}'.",
+                backend);
+        }
+
+        if (!hasWindowHandle)
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.NativeHostUnsupported,
+                "The target MacWindow is closed or has no native NSWindow handle.",
+                backend);
+        }
+
+        if (!loadWebKit())
+        {
+            return WebViewAvailabilityResult.Unavailable(
+                WebViewFailureReason.LibraryLoadFailed,
+                "Failed to load /System/Library/Frameworks/WebKit.framework/WebKit.",
+                backend);
+        }
+
+        return WebViewAvailabilityResult.Available(backend);
+    }
 
     public override Task<WebViewInstance> CreateInstanceAsync(
         WindowImpl hostWindow,

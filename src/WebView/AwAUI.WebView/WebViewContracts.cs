@@ -63,6 +63,88 @@ public enum WebViewFailureReason
     ThreadingModelUnsupported,
 }
 
+/// <summary>WebView 创建前可用性探测的状态。</summary>
+public enum WebViewAvailabilityStatus
+{
+    /// <summary>当前窗口与系统浏览器运行时均已通过探测，可尝试创建 WebView。</summary>
+    Available,
+
+    /// <summary>已确定当前窗口或系统浏览器运行时不可用（详见 <see cref="WebViewAvailabilityResult.Reason"/> 与 <see cref="WebViewAvailabilityResult.Message"/>）。</summary>
+    Unavailable,
+
+    /// <summary>无法在不实际创建实例或下载运行时的前提下提前确认可用性；调用方仍可尝试初始化并按需降级。</summary>
+    Indeterminate,
+}
+
+/// <summary>
+/// 创建 WebView 前对目标窗口与系统浏览器运行时执行非侵入式探测的结果。
+/// </summary>
+public sealed class WebViewAvailabilityResult
+{
+    WebViewAvailabilityResult(
+        WebViewAvailabilityStatus status,
+        WebViewFailureReason reason,
+        string? message,
+        WebViewBackend? backend)
+    {
+        Status = status;
+        Reason = reason;
+        Message = message;
+        Backend = backend;
+    }
+
+    /// <summary>三态可用性结论（可用 / 不可用 / 无法提前确定）。</summary>
+    public WebViewAvailabilityStatus Status { get; }
+
+    /// <summary>是否已确认可用。</summary>
+    public bool IsAvailable => Status == WebViewAvailabilityStatus.Available;
+
+    /// <summary>是否已确定不可用。</summary>
+    public bool IsUnavailable => Status == WebViewAvailabilityStatus.Unavailable;
+
+    /// <summary>是否无法提前确认（仍允许尝试初始化）。</summary>
+    public bool IsIndeterminate => Status == WebViewAvailabilityStatus.Indeterminate;
+
+    /// <summary>是否允许尝试初始化（<see cref="WebViewAvailabilityStatus.Available"/> 或 <see cref="WebViewAvailabilityStatus.Indeterminate"/> 时为 true）。</summary>
+    public bool CanAttemptInitialization => Status != WebViewAvailabilityStatus.Unavailable;
+
+    /// <summary>当 <see cref="Status"/> 为 <see cref="WebViewAvailabilityStatus.Unavailable"/> 时的结构化不可用原因；其它状态为 <see cref="WebViewFailureReason.None"/>。</summary>
+    public WebViewFailureReason Reason { get; }
+
+    /// <summary>可选的人类可读诊断说明（不可用时总是提供非空信息，便于展示提示或记录日志）。</summary>
+    public string? Message { get; }
+
+    /// <summary>本次探测解析到的后端；未注册后端或窗口尚未绑定宿主时可能为 null。</summary>
+    public WebViewBackend? Backend { get; }
+
+    /// <summary>解析到的后端声明的能力位；未解析到后端时为 <see cref="WebViewCapabilities.None"/>。</summary>
+    public WebViewCapabilities Capabilities => Backend?.Capabilities ?? WebViewCapabilities.None;
+
+    public static WebViewAvailabilityResult Available(WebViewBackend? backend = null, string? message = null) =>
+        new(WebViewAvailabilityStatus.Available, WebViewFailureReason.None, message, backend);
+
+    public static WebViewAvailabilityResult Unavailable(
+        WebViewFailureReason reason,
+        string message,
+        WebViewBackend? backend = null)
+    {
+        if (reason == WebViewFailureReason.None)
+            throw new ArgumentException("Unavailable result must specify a non-None WebViewFailureReason.", nameof(reason));
+        string normalizedMessage = string.IsNullOrWhiteSpace(message) ? reason.ToString() : message;
+        return new(WebViewAvailabilityStatus.Unavailable, reason, normalizedMessage, backend);
+    }
+
+    public static WebViewAvailabilityResult Indeterminate(string? message = null, WebViewBackend? backend = null) =>
+        new(WebViewAvailabilityStatus.Indeterminate, WebViewFailureReason.None, message, backend);
+
+    internal WebViewAvailabilityResult WithBackend(WebViewBackend backend)
+    {
+        if (backend is null) throw new ArgumentNullException(nameof(backend));
+        if (ReferenceEquals(Backend, backend) || Backend is not null) return this;
+        return new WebViewAvailabilityResult(Status, Reason, Message, backend);
+    }
+}
+
 /// <summary>元素从视觉树卸载时的处理策略。</summary>
 public enum WebViewDetachPolicy
 {
