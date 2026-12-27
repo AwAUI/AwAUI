@@ -35,4 +35,17 @@
     <!-- DevTools 的检查接缝（design/01 允许 UI → Diagnostics）；Diagnostics 只依赖 Foundation -->
     <ProjectReference Include="../AwAUI.Diagnostics/AwAUI.Diagnostics.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!--
+      NuGet 打包时携带组件胶水与诊断源生成器（Issue #275）：
+      AwAUI.UI 是 Component 基类所在的核心运行时包，把 AwAUI.Generators.dll 打入 analyzers/dotnet/cs 后，
+      直接引用 AwAUI.UI 或经 AwAUI / AwAUI.Desktop.App 等入口包间接引用时都会自动运行组件胶水源生成器；
+      buildTransitive/AwAUI.UI.targets 负责在同时显式引用 AwAUI.Generators 包时去重，并在经中间库包间接引用时兜底注入。
+      ReferenceOutputAssembly="false" + PrivateAssets="all" 确保 AwAUI.UI 运行时不引用生成器程序集，也不写进 nuspec 依赖。
+    -->
+    <ProjectReference Include="../tools/AwAUI.Generators/AwAUI.Generators.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <None Include="../tools/AwAUI.Generators/bin/$(Configuration)/netstandard2.0/AwAUI.Generators.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <None Remove="buildTransitive\**" />
+    <None Include="buildTransitive\**" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
 </Project>
