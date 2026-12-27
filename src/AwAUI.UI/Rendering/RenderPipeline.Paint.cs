@@ -3938,9 +3938,11 @@ public sealed partial class RenderPipeline
     /// 点（根空间）是否命中表项：先经表项所在空间链的逆变换与各层裁剪（含 clip-path），再在表项空间中检查形状与裁剪。
     /// 调用前 <see cref="_hitQuery"/> 要为本次查询递增（空间按它缓存变换后的点）。
     /// </summary>
-    bool HitsEntry(in HitEntry h, Point p)
+    bool HitsEntry(in HitEntry h, Point p) => HitsEntry(in h, p, out _);
+
+    bool HitsEntry(in HitEntry h, Point p, out Point local)
     {
-        var local = p;
+        local = p;
         if (h.Space is { } space && !PassesSpaces(space, p, out local)) return false;
         if (!h.ShapeRect.Contains(local)) return false;
         ref readonly var clip = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitClips)[h.ClipIndex];

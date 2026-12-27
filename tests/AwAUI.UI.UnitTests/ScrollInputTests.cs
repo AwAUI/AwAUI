@@ -949,4 +949,197 @@ public class ScrollInputTests
         Assert.True(task.IsCompleted);
         Assert.Equal(80, ctl.Offset.Y, 0.5f);
     }
+
+    [Fact]
+    public void Scrollbar_track_click_and_thumb_drag_work_inside_translated_ancestor()
+    {
+        // 复现 Issue #279：DialogContent 携带 translate(-50%, -50%) 时，点击滑块上/下轨道与拖动滑块都必须按同一坐标系计算
+        var app = new Lambda
+        {
+            Render = () => new Div
+            {
+                Style = "position:relative; width:400px; height:400px",
+                Children =
+                [
+                    new Div
+                    {
+                        Id = "dialog",
+                        Style = "position:absolute; left:200px; top:200px; width:200px; height:200px; transform:translate(-50%, -50%)",
+                        Children =
+                        [
+                            new Div
+                            {
+                                Id = "scroller",
+                                Style = "width:200px; height:200px; overflow-y:scroll",
+                                Children = [new Div { Style = "height:2000px" }],
+                            },
+                        ],
+                    },
+                ],
+            },
+        };
+        var (host, window, clock) = Create(app, w: 400, h: 400, smooth: false);
+        host.Pipeline.ScrollbarStyle = ScrollbarStyle.Classic;
+        host.RunFrame();
+
+        var scroller = host.Root.RootElement.ById("scroller");
+        var c = scroller.ScrollController;
+        c.JumpTo(0, 900);
+        host.RunFrame();
+
+        var geo = host.Pipeline.ScrollbarGeometryFor(scroller);
+        var transform = host.Pipeline.GetElementTransform(scroller);
+        Assert.False(transform.IsIdentity);
+        Assert.False(geo.ThumbY.IsEmpty);
+
+        // 把布局空间的轨道/滑块坐标映射到窗口坐标（即用户真实点击的位置）
+        static Point ToWindow(Point local, System.Numerics.Matrix3x2 m) =>
+            new(local.X * m.M11 + local.Y * m.M21 + m.M31, local.X * m.M12 + local.Y * m.M22 + m.M32);
+
+        float trackMidX = (geo.TrackY.Left + geo.TrackY.Right) * 0.5f;
+        var aboveThumb = ToWindow(new Point(trackMidX, (geo.TrackY.Top + geo.ThumbY.Top) * 0.5f), transform);
+        var belowThumb = ToWindow(new Point(trackMidX, (geo.ThumbY.Bottom + geo.TrackY.Bottom) * 0.5f), transform);
+
+        // 点击滑块上方轨道 → 向上翻一页
+        double beforeUp = c.Offset.Y;
+        Pointer(window, RawPointerEventType.Down, aboveThumb, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+        Pointer(window, RawPointerEventType.Up, aboveThumb, changed: PointerButtons.Left);
+        Settle(host, clock);
+        Assert.True(c.Offset.Y < beforeUp - 50, $"Expected page up from {beforeUp}, got {c.Offset.Y}");
+
+        // 回到中间，点击滑块下方轨道 → 向下翻一页
+        c.JumpTo(0, 900);
+        host.RunFrame();
+        double beforeDown = c.Offset.Y;
+        Pointer(window, RawPointerEventType.Down, belowThumb, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+        Pointer(window, RawPointerEventType.Up, belowThumb, changed: PointerButtons.Left);
+        Settle(host, clock);
+        Assert.True(c.Offset.Y > beforeDown + 50, $"Expected page down from {beforeDown}, got {c.Offset.Y}");
+
+        // 回到中间，直接按住滑块并向下拖动 → 滑块跟随指针移动
+        c.JumpTo(0, 900);
+        host.RunFrame();
+        geo = host.Pipeline.ScrollbarGeometryFor(scroller);
+        var thumbCenter = ToWindow(geo.ThumbY.Center, transform);
+        Pointer(window, RawPointerEventType.Down, thumbCenter, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+        Pointer(window, RawPointerEventType.Move, thumbCenter + new Point(0, 30), buttons: PointerButtons.Left);
+        host.RunFrame();
+        double afterDragDown = c.Offset.Y;
+        Assert.True(afterDragDown > 900 + 100, $"Expected thumb drag down to increase offset beyond 1000, got {afterDragDown}");
+        Pointer(window, RawPointerEventType.Move, thumbCenter + new Point(0, -30), buttons: PointerButtons.Left);
+        host.RunFrame();
+        Assert.True(c.Offset.Y < 900 - 100, $"Expected thumb drag up to decrease offset below 800, got {c.Offset.Y}");
+        Pointer(window, RawPointerEventType.Up, thumbCenter + new Point(0, -30), changed: PointerButtons.Left);
+    }
+
+    [Fact]
+    public void Scrollbar_thumb_drag_and_overlay_hover_respect_ancestor_scale_and_translate()
+    {
+        // 祖先同时有 translate + scale(0.5) 时，拖动滑块 20 窗口像素应等价于 40 布局像素，
+        // 且淡出隐藏的覆盖式滚动条在悬停或点击轨道时也能正确命中与翻页。
+        var app = new Lambda
+        {
+            Render = () => new Div
+            {
+                Style = "position:relative; width:400px; height:400px",
+                Children =
+                [
+                    new Div
+                    {
+                        Id = "panel",
+                        Style = "position:absolute; left:200px; top:200px; width:200px; height:200px; transform:translate(-50%, -50%) scale(0.5)",
+                        Children =
+                        [
+                            new Div
+                            {
+                                Id = "scroller",
+                                Style = "width:200px; height:200px; overflow-y:auto",
+                                Children = [new Div { Style = "height:2000px" }],
+                            },
+                        ],
+                    },
+                ],
+            },
+        };
+        var (host, window, clock) = Create(app, w: 400, h: 400, smooth: false);
+        host.Pipeline.ScrollbarStyle = ScrollbarStyle.Overlay;
+        host.RunFrame();
+
+        var scroller = host.Root.RootElement.ById("scroller");
+        var c = scroller.ScrollController;
+        c.JumpTo(0, 900);
+        host.RunFrame();
+
+        // 让覆盖式滚动条淡出，测试几何回退分支（UpdateHover + TryScrollbarDown）
+        Step(host, clock, 2000);
+        Step(host, clock, 500);
+
+        var geo = host.Pipeline.ScrollbarGeometryFor(scroller);
+        var transform = host.Pipeline.GetElementTransform(scroller);
+        static Point ToWindow(Point local, System.Numerics.Matrix3x2 m) =>
+            new(local.X * m.M11 + local.Y * m.M21 + m.M31, local.X * m.M12 + local.Y * m.M22 + m.M32);
+
+        float trackMidX = (geo.TrackY.Left + geo.TrackY.Right) * 0.5f;
+        var belowThumb = ToWindow(new Point(trackMidX, (geo.ThumbY.Bottom + geo.TrackY.Bottom) * 0.5f), transform);
+
+        // 悬停到淡出的覆盖式滚动条轨道上（带 translate + scale）→ 触发悬停并显示
+        Pointer(window, RawPointerEventType.Move, belowThumb);
+        host.RunFrame();
+        Assert.Equal(2, c._scrollbarHover);
+
+        // 点击滑块下方轨道 → 向下翻页
+        double before = c.Offset.Y;
+        Pointer(window, RawPointerEventType.Down, belowThumb, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+        Pointer(window, RawPointerEventType.Up, belowThumb, changed: PointerButtons.Left);
+        Settle(host, clock);
+        Assert.True(c.Offset.Y > before + 50, $"Expected overlay page down from {before}, got {c.Offset.Y}");
+
+        // 拖动滑块 20 窗口像素（scale=0.5 → 40 布局像素）
+        c.JumpTo(0, 900);
+        host.RunFrame();
+        geo = host.Pipeline.ScrollbarGeometryFor(scroller);
+        double free = geo.TrackY.Height - geo.ThumbY.Height;
+        double expectedDelta = 40.0 * c.MaxOffsetY / free;
+        var thumbCenter = ToWindow(geo.ThumbY.Center, transform);
+        Pointer(window, RawPointerEventType.Down, thumbCenter, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+        Pointer(window, RawPointerEventType.Move, thumbCenter + new Point(0, 20), buttons: PointerButtons.Left);
+        host.RunFrame();
+        Assert.Equal(900 + expectedDelta, c.Offset.Y, 2.0);
+        Pointer(window, RawPointerEventType.Up, thumbCenter + new Point(0, 20), changed: PointerButtons.Left);
+    }
+
+    [Fact]
+    public void Scrollbar_track_click_with_empty_thumb_does_not_scroll_or_leak_click()
+    {
+        // Classic 样式下 overflow-y: scroll 且内容不溢出时，轨道存在但 thumb 为空（Rect.Empty），点击轨道不应触发翻页
+        bool contentClicked = false;
+        var app = new Lambda
+        {
+            Render = () => new Div
+            {
+                Id = "scroller",
+                Style = "width:200px; height:200px; overflow-y:scroll",
+                OnClick = _ => contentClicked = true,
+                Children = [new Div { Style = "height:80px" }],
+            },
+        };
+        var (host, window, clock) = Create(app, w: 400, h: 400, smooth: false);
+        host.Pipeline.ScrollbarStyle = ScrollbarStyle.Classic;
+        host.RunFrame();
+
+        var scroller = host.Root.RootElement.ById("scroller");
+        var c = scroller.ScrollController;
+        var geo = host.Pipeline.ScrollbarGeometryFor(scroller);
+        Assert.False(geo.TrackY.IsEmpty);
+        Assert.True(geo.ThumbY.IsEmpty);
+
+        var trackPoint = geo.TrackY.Center;
+        Pointer(window, RawPointerEventType.Down, trackPoint, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+        Pointer(window, RawPointerEventType.Up, trackPoint, changed: PointerButtons.Left);
+        Settle(host, clock);
+
+        Assert.Equal(0, c.Offset.Y);
+        Assert.False(c.IsScrolling);
+        Assert.False(contentClicked);
+    }
 }

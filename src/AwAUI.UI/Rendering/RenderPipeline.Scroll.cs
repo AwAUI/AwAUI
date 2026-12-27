@@ -12,11 +12,12 @@ namespace AwAUI.UI;
 /// <summary>命中滚动条的结果。</summary>
 internal readonly struct ScrollbarHit
 {
-    public ScrollbarHit(ScrollController controller, int axis, in ScrollbarGeometry geometry)
+    public ScrollbarHit(ScrollController controller, int axis, in ScrollbarGeometry geometry, Point localPoint)
     {
         Controller = controller;
         Axis = axis;
         Geometry = geometry;
+        LocalPoint = localPoint;
     }
 
     public ScrollController? Controller { get; }
@@ -25,6 +26,9 @@ internal readonly struct ScrollbarHit
     public int Axis { get; }
 
     public ScrollbarGeometry Geometry { get; }
+
+    /// <summary>指针在滚动容器未变换布局坐标系中的位置（与 <see cref="Geometry"/> 同一坐标系）。</summary>
+    public Point LocalPoint { get; }
 }
 
 /// <summary>一个滚动容器的滚动条几何（绝对坐标；不显示的部分为空矩形）。</summary>
@@ -1265,10 +1269,10 @@ public sealed partial class RenderPipeline
         {
             ref readonly var h = ref hits[i];
             if (h.PointerEventsNone) continue;
-            if (!HitsEntry(in h, p)) continue;
+            if (!HitsEntry(in h, p, out var local)) continue;
             if (!h.Element.IsAttached || !ReferenceEquals(h.Element.Root, _root)) continue;
             if (h.ScrollbarAxis == 0 || h.Element._scroll is not { } c) return default;
-            return new ScrollbarHit(c, h.ScrollbarAxis - 1, ScrollbarGeometryFor(h.Element));
+            return new ScrollbarHit(c, h.ScrollbarAxis - 1, ScrollbarGeometryFor(h.Element), local);
         }
         return default;
     }

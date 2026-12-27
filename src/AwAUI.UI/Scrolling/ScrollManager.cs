@@ -1626,23 +1626,32 @@ internal sealed class ScrollManager
             {
                 if (e._scroll is not { _hasMetrics: true } sc || RenderPipeline.ScrollAxes(e) == 0) continue;
                 var fallbackGeo = _p.ScrollbarGeometryFor(e);
-                if (!fallbackGeo.TrackY.IsEmpty && fallbackGeo.TrackY.Contains(raw.Position)) { sb = new ScrollbarHit(sc, 1, fallbackGeo); break; }
-                if (!fallbackGeo.TrackX.IsEmpty && fallbackGeo.TrackX.Contains(raw.Position)) { sb = new ScrollbarHit(sc, 0, fallbackGeo); break; }
+                if (fallbackGeo.IsEmpty) continue;
+                if (!_p.TryMapToElement(e, raw.Position, out var fallbackLocal)) continue;
+                if (!fallbackGeo.TrackY.IsEmpty && fallbackGeo.TrackY.Contains(fallbackLocal)) { sb = new ScrollbarHit(sc, 1, fallbackGeo, fallbackLocal); break; }
+                if (!fallbackGeo.TrackX.IsEmpty && fallbackGeo.TrackX.Contains(fallbackLocal)) { sb = new ScrollbarHit(sc, 0, fallbackGeo, fallbackLocal); break; }
             }
         }
         if (sb.Controller is not { } c) return false;
         var geo = sb.Geometry;
         int axis = sb.Axis;
+        var track = axis == 0 ? geo.TrackX : geo.TrackY;
         var thumb = axis == 0 ? geo.ThumbX : geo.ThumbY;
-        float p = axis == 0 ? raw.Position.X : raw.Position.Y;
+        if (track.IsEmpty) return false;
+        if (thumb.Width <= 0 || thumb.Height <= 0) return true;
+        float p = axis == 0 ? sb.LocalPoint.X : sb.LocalPoint.Y;
+        if (float.IsNaN(p) || float.IsInfinity(p)) return false;
         float t0 = axis == 0 ? thumb.Left : thumb.Top, t1 = axis == 0 ? thumb.Right : thumb.Bottom;
-        if (thumb.Width > 0 && thumb.Height > 0 && p >= t0 && p < t1)
+        if (p >= t0 && p < t1)
         {
             c.Stop();
             _thumbDrag = c;
             _thumbPointer = raw.PointerId;
             _thumbAxis = axis;
-            _thumbStartPointer = p;
+            float dragStart = p;
+            if (c._element is { IsAttached: true } el && _p.TryMapToElement(el, raw.Position, out var mappedStart))
+                dragStart = axis == 0 ? mappedStart.X : mappedStart.Y;
+            _thumbStartPointer = dragStart;
             _thumbPosition = raw.Position;
             _thumbStartOffset = axis == 0 ? c._x : c._y;
             _thumbStartMax = axis == 0 ? c.MaxOffsetX : c.MaxOffsetY;
@@ -1677,7 +1686,8 @@ internal sealed class ScrollManager
         double max = _thumbAxis == 0 ? c.MaxOffsetX : c.MaxOffsetY;
         double free = trackLen - thumbLen;
         if (free <= 0 || max <= 0) return;
-        float p = _thumbAxis == 0 ? position.X : position.Y;
+        if (!_p.TryMapToElement(el, position, out var local)) return;
+        float p = _thumbAxis == 0 ? local.X : local.Y;
         if (float.IsNaN(p) || float.IsInfinity(p)) return;
         double delta = (p - _thumbStartPointer) * max / free;
         // RTL 的滑块从右端开始：向左拖动增大行内偏移
@@ -1733,8 +1743,10 @@ internal sealed class ScrollManager
                 {
                     if (e._scroll is not { } sc || RenderPipeline.ScrollAxes(e) == 0) continue;
                     var geo = _p.ScrollbarGeometryFor(e);
-                    if (geo.TrackY.Contains(position)) { next = sc; part = 2; break; }
-                    if (geo.TrackX.Contains(position)) { next = sc; part = 1; break; }
+                    if (geo.IsEmpty) continue;
+                    if (!_p.TryMapToElement(e, position, out var local)) continue;
+                    if (!geo.TrackY.IsEmpty && geo.TrackY.Contains(local)) { next = sc; part = 2; break; }
+                    if (!geo.TrackX.IsEmpty && geo.TrackX.Contains(local)) { next = sc; part = 1; break; }
                 }
             }
         }
