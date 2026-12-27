@@ -289,6 +289,18 @@ public interface IWindowEvents
     void OnResized(Size clientSize, double scale);
     void OnPointer(in RawPointerEvent e);
     void OnKey(in RawKeyEvent e);
+
+    /// <summary>
+    /// 派发按键并回报是否已被框架消费（调用了 <c>PreventDefault</c>、被模态或 DevTools 截获等）。
+    /// 返回 <c>true</c> 时平台不再把本次按键产生的字符作为文本提交（例如 macOS 上终端消费了 Option+A 后不再注入 "å"）。
+    /// 默认转发给 <see cref="OnKey(in RawKeyEvent)"/> 并返回 <c>false</c>，保持既有实现兼容。
+    /// </summary>
+    bool OnKeyHandled(in RawKeyEvent e)
+    {
+        OnKey(e);
+        return false;
+    }
+
     void OnTextInput(string text);
     void OnFocusChanged(bool focused);
 

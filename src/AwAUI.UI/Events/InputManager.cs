@@ -735,6 +735,8 @@ public sealed partial class InputManager
     /// </summary>
     public void DispatchKey(in RawKeyEvent raw, string? text = null) => DispatchKeyCore(raw, text, nativeTarget: null);
 
+    internal bool DispatchKeyHandled(in RawKeyEvent raw, string? text = null) => DispatchKeyCore(raw, text, nativeTarget: null);
+
     internal bool DispatchNativeKey(NativeViewHostElement target, in RawKeyEvent raw) =>
         DispatchKeyCore(raw, null, target);
 

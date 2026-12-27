@@ -75,4 +75,41 @@ public class MacInputLogicTests
     {
         Assert.Equal(0, MacInputLogic.CharacterIndex(new FakeClient(0), new Point(50, 5)));
     }
+
+    [Theory]
+    [InlineData(true, false, false, KeyModifiers.None, true)]       // 普通按键：交付文本
+    [InlineData(true, false, false, KeyModifiers.Alt, true)]        // Option+A 未被消费（标准输入框）：交付 "å"
+    [InlineData(true, false, true, KeyModifiers.Alt, false)]        // Option+A 被消费（终端 PreventDefault）：不交付 "å"
+    [InlineData(true, false, true, KeyModifiers.None, false)]       // 普通按键被 PreventDefault：不交付文本
+    [InlineData(true, false, false, KeyModifiers.Control, false)]   // Control 快捷键：不交付文本
+    [InlineData(true, false, false, KeyModifiers.Meta, false)]      // Command 快捷键：不交付文本
+    [InlineData(false, false, false, KeyModifiers.None, false)]     // 抬起事件：不交付文本
+    [InlineData(true, true, false, KeyModifiers.None, false)]       // 窗口已关闭：不交付文本
+    public void ShouldDeliverKeyText_suppresses_text_when_key_was_handled(
+        bool down, bool closed, bool keyHandled, KeyModifiers mods, bool expected)
+    {
+        Assert.Equal(expected, MacInputLogic.ShouldDeliverKeyText(down, closed, keyHandled, mods));
+    }
+
+    sealed class LegacyWindowEvents : IWindowEvents
+    {
+        public int KeyCount { get; private set; }
+        public void OnFrame(TimeSpan timestamp) { }
+        public void OnResized(Size clientSize, double scale) { }
+        public void OnPointer(in RawPointerEvent e) { }
+        public void OnKey(in RawKeyEvent e) => KeyCount++;
+        public void OnTextInput(string text) { }
+        public void OnFocusChanged(bool focused) { }
+        public bool OnCloseRequested() => true;
+        public void OnClosed() { }
+    }
+
+    [Fact]
+    public void WindowEvents_OnKeyHandled_defaults_to_forwarding_OnKey_and_returning_false()
+    {
+        IWindowEvents events = new LegacyWindowEvents();
+        var raw = new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.KeyA, KeyModifiers.Alt, false, 0, TimeSpan.Zero, "å");
+        Assert.False(events.OnKeyHandled(raw));
+        Assert.Equal(1, ((LegacyWindowEvents)events).KeyCount);
+    }
 }

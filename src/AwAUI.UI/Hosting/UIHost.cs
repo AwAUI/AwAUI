@@ -1626,11 +1626,13 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         UpdateCursor();
     }
 
-    void IWindowEvents.OnKey(in RawKeyEvent e)
+    void IWindowEvents.OnKey(in RawKeyEvent e) => ((IWindowEvents)this).OnKeyHandled(e);
+
+    bool IWindowEvents.OnKeyHandled(in RawKeyEvent e)
     {
-        if (IsModalBlocked) return;
-        if (_devTools is { } dt && dt.HandleKey(e)) return;
-        Root.Input.DispatchKey(e);
+        if (IsModalBlocked) return true;
+        if (_devTools is { } dt && dt.HandleKey(e)) return true;
+        return Root.Input.DispatchKeyHandled(e);
     }
 
     void IWindowEvents.OnTextInput(string text)
