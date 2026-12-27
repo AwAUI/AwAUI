@@ -6,7 +6,8 @@ namespace AwAUI.X11;
 
 internal static class X11Input2Logic
 {
-    // XI2.h event type numbers (duplicated from Interop/Xi.cs so this file stays compilable into the unit tests)
+    // XI2.h event type numbers and wildcard IDs (duplicated from Interop/Xi.cs so this file stays compilable into the unit tests)
+    const int XI_AllMasterDevices = 1;
     const int XI_ButtonPress = 4, XI_ButtonRelease = 5, XI_Motion = 6, XI_TouchBegin = 18, XI_TouchUpdate = 19, XI_TouchEnd = 20;
 
     /// <summary>XI2.h <c>XIMaskLen(event)</c>: bytes needed for a mask that contains <paramref name="lastEvent"/>.</summary>
@@ -35,6 +36,38 @@ internal static class X11Input2Logic
             SetMask(mask, XI_TouchEnd);
         }
         return length;
+    }
+
+    /// <summary>
+    /// Fills the active drag grab mask (<c>XI_ButtonRelease | XI_Motion</c>) for <c>XIGrabDevice</c> and returns
+    /// <c>XIEventMask.mask_len</c>. <paramref name="mask"/> is cleared first.
+    /// </summary>
+    public static int BuildDragGrabEventMask(System.Span<byte> mask)
+    {
+        int length = MaskLength(XI_Motion);
+        if (mask.Length < length) throw new System.ArgumentException("Mask buffer is too small.", nameof(mask));
+        mask.Clear();
+        SetMask(mask, XI_ButtonRelease);
+        SetMask(mask, XI_Motion);
+        return length;
+    }
+
+    /// <summary>
+    /// Returns true when <paramref name="deviceId"/> is a concrete XI2 device ID (not <c>XIAllDevices</c> = 0
+    /// or <c>XIAllMasterDevices</c> = 1, which <c>XIGrabDevice</c> rejects with <c>BadDevice</c>).
+    /// </summary>
+    public static bool IsSpecificDeviceId(int deviceId) => deviceId > XI_AllMasterDevices;
+
+    /// <summary>
+    /// Picks the master pointer device ID to grab for an XI2 drag: prefers the device that initiated the press/motion,
+    /// then the window's ClientPointer, then the first enabled master pointer from <c>XIQueryDevice</c>. Returns 0 if none is valid.
+    /// </summary>
+    public static int ResolvePointerGrabDeviceId(int initiatingDeviceId, int clientPointerDeviceId, int defaultMasterPointerDeviceId)
+    {
+        if (IsSpecificDeviceId(initiatingDeviceId)) return initiatingDeviceId;
+        if (IsSpecificDeviceId(clientPointerDeviceId)) return clientPointerDeviceId;
+        if (IsSpecificDeviceId(defaultMasterPointerDeviceId)) return defaultMasterPointerDeviceId;
+        return 0;
     }
 
     /// <summary>Touch contacts use the framework's primary-button convention, matching Android/iOS.</summary>

@@ -36,6 +36,17 @@ internal static unsafe class Xi
     public const int XIPointerEmulated = 1 << 16;
     public const int XITouchEmulatingPointer = 1 << 17;
 
+    // Grab modes (XI2.h)
+    public const int XIGrabModeSync = 0;
+    public const int XIGrabModeAsync = 1;
+
+    // Grab reply status codes (XI2.h / X.h)
+    public const int XIGrabSuccess = 0;
+    public const int XIAlreadyGrabbed = 1;
+    public const int XIGrabInvalidTime = 2;
+    public const int XIGrabNotViewable = 3;
+    public const int XIGrabFrozen = 4;
+
     [DllImport(LibXi, ExactSpelling = true)]
     public static extern int XIQueryVersion(IntPtr display, int* major, int* minor);
 
@@ -53,9 +64,24 @@ internal static unsafe class Xi
     [DllImport(LibXi, ExactSpelling = true)]
     public static extern int XISelectEvents(IntPtr display, ulong window, XIEventMask* masks, int num_masks);
 
+    /// <summary>
+    /// <c>Status XIGrabDevice(Display*, int deviceid, Window grab_window, Time time, Cursor cursor,
+    /// int grab_mode, int paired_device_mode, Bool owner_events, XIEventMask* mask)</c>.
+    /// <paramref name="deviceid"/> must be a specific device ID (not <see cref="XIAllDevices"/> or <see cref="XIAllMasterDevices"/>).
+    /// Returns <see cref="XIGrabSuccess"/> (0) on success; callers must also check <see cref="XErrors.Trap"/> because libXi
+    /// sets <c>reply.status = GrabSuccess</c> when <c>_XReply</c> fails due to an X protocol error.
+    /// </summary>
+    [DllImport(LibXi, ExactSpelling = true)]
+    public static extern int XIGrabDevice(IntPtr display, int deviceid, ulong grab_window, ulong time, ulong cursor,
+        int grab_mode, int paired_device_mode, int owner_events, XIEventMask* mask);
+
     /// <summary><c>Status XIUngrabDevice(Display*, int deviceid, Time)</c>: releases an active (including implicit) grab of this client on the device.</summary>
     [DllImport(LibXi, ExactSpelling = true)]
     public static extern int XIUngrabDevice(IntPtr display, int deviceid, ulong time);
+
+    /// <summary><c>Bool XIGetClientPointer(Display*, Window win, int* deviceid)</c>.</summary>
+    [DllImport(LibXi, ExactSpelling = true)]
+    public static extern int XIGetClientPointer(IntPtr display, ulong window, int* deviceid);
 
     /// <summary>
     /// XInput2.h: <c>typedef struct { int deviceid; int mask_len; unsigned char* mask; } XIEventMask;</c> (16 bytes on LP64).
