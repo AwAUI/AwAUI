@@ -2,7 +2,7 @@
 FROM debian:buster-slim
 RUN printf '%s\n' \
        'deb http://archive.debian.org/debian buster main' \
-       'deb http://archive.debian.org/debian buster/updates main' \
+       'deb http://archive.debian.org/debian-security buster/updates main' \
        > /etc/apt/sources.list \
     && printf '%s\n' \
        'Acquire::Check-Valid-Until "false";' \
