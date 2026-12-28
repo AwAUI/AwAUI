@@ -75,9 +75,25 @@ internal static unsafe class OhosNativeInterop
         public int Format;
         public ulong Usage;
         public IntPtr VirAddr;
+        public int Key;
         public ulong PhyAddr;
         public uint ReserveFds;
         public uint ReserveInts;
+    }
+
+    public const short POLLIN = 0x0001;
+    public const short POLLERR = 0x0008;
+    public const short POLLHUP = 0x0010;
+    public const short POLLNVAL = 0x0020;
+    public const int EINTR = 4;
+
+    /// <summary>POSIX <c>struct pollfd</c>（用于等待 NativeWindow release fence 就绪）。</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct OhPollFd
+    {
+        public int Fd;
+        public short Events;
+        public short Revents;
     }
 
     /// <summary>OpenHarmony <c>Region::Rect</c>。</summary>
@@ -148,6 +164,9 @@ internal static unsafe class OhosNativeInterop
 
     [DllImport(LibC, EntryPoint = "close", CallingConvention = CallingConvention.Cdecl)]
     public static extern int CloseFd(int fd);
+
+    [DllImport(LibC, EntryPoint = "poll", CallingConvention = CallingConvention.Cdecl, SetLastError = true)]
+    public static extern int Poll(OhPollFd* fds, nuint nfds, int timeoutMs);
 
     public static void LogInfo(string tag, string message)
     {

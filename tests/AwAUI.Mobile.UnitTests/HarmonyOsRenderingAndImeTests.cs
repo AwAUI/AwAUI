@@ -515,4 +515,159 @@ public class HarmonyOsRenderingAndImeTests
             OhosNativeHost.Detach(platform);
         }
     }
+
+    // ---------- 6. NativeWindow BufferHandle ABI Layout (#299) & Release Fence Sync (#298) ----------
+
+    [Fact]
+    public void OhBufferHandle_matches_openharmony_64bit_native_layout()
+    {
+        // Issue #299: OpenHarmony native_window/buffer_handle.h 在 virAddr 与 phyAddr 之间包含 int32_t key 字段
+        if (IntPtr.Size != 8) return;
+
+        Assert.Equal(64, Marshal.SizeOf<OhosNativeInterop.OhBufferHandle>());
+        Assert.Equal(0, (int)Marshal.OffsetOf<OhosNativeInterop.OhBufferHandle>(nameof(OhosNativeInterop.OhBufferHandle.Fd)));
+        Assert.Equal(4, (int)Marshal.OffsetOf<OhosNativeInterop.OhBufferHandle>(nameof(OhosNativeInterop.OhBufferHandle.Width)));
+        Assert.Equal(8, (int)Marshal.OffsetOf<OhosNativeInterop.OhBufferHandle>(nameof(OhosNativeInterop.OhBufferHandle.Stride)));
+        Assert.Equal(12, (int)Marshal.OffsetOf<OhosNativeInterop.OhBufferHandle>(nameof(OhosNativeInterop.OhBufferHandle.Height)));
+        Assert.Equal(16, (int)Marshal.OffsetOf<OhosNativeInterop.OhBufferHandle>(nameof(OhosNativeInterop.OhBufferHandle.Size)));
+        Assert.Equal(20, (int)Marshal.OffsetOf<OhosNativeInterop.OhBufferHandle>(nameof(OhosNativeInterop.OhBufferHandle.Format)));
+        Assert.Equal(24, (int)Marshal.OffsetOf<OhosNativeInterop.OhBufferHandle>(nameof(OhosNativeInterop.OhBufferHandle.Usage)));
+        Assert.Equal(32, (int)Marshal.OffsetOf<OhosNativeInterop.OhBufferHandle>(nameof(OhosNativeInterop.OhBufferHandle.VirAddr)));
+        Assert.Equal(40, (int)Marshal.OffsetOf<OhosNativeInterop.OhBufferHandle>(nameof(OhosNativeInterop.OhBufferHandle.Key)));
+        Assert.Equal(48, (int)Marshal.OffsetOf<OhosNativeInterop.OhBufferHandle>(nameof(OhosNativeInterop.OhBufferHandle.PhyAddr)));
+        Assert.Equal(56, (int)Marshal.OffsetOf<OhosNativeInterop.OhBufferHandle>(nameof(OhosNativeInterop.OhBufferHandle.ReserveFds)));
+        Assert.Equal(60, (int)Marshal.OffsetOf<OhosNativeInterop.OhBufferHandle>(nameof(OhosNativeInterop.OhBufferHandle.ReserveInts)));
+    }
+
+    [Theory]
+    [InlineData(-1, 0, true, 0, 0, true, 1, 0)]    // 无 fence：直接写入并提交
+    [InlineData(42, 0, true, 1, 1, true, 1, 0)]    // fence 已就绪：poll 一次、关闭一次、写入并提交
+    [InlineData(43, 1, true, 2, 1, true, 1, 0)]    // fence 首次遇 EINTR 后就绪：重试 poll、关闭一次、写入并提交
+    [InlineData(44, 0, false, 1, 1, false, 0, 1)]  // fence 超时/未就绪：关闭 fd、放弃缓冲区、不写入不提交
+    public unsafe void BlitShadowToNativeWindow_waits_for_release_fence_before_writing_pixels(
+        int returnedFenceFd,
+        int eintrCount,
+        bool fenceReady,
+        int expectedPolls,
+        int expectedCloses,
+        bool expectedPixelWritten,
+        int expectedFlushes,
+        int expectedAborts)
+    {
+        // Issue #298: 软件渲染路径必须在写入像素前等待有效 release fence 就绪，失败时安全放弃缓冲区并关闭 fd
+        byte[] shadow = { 0x11, 0x22, 0x33, 0xFF, 0x44, 0x55, 0x66, 0xFF };
+        byte[] nativePixels = new byte[shadow.Length];
+        int pollCalls = 0;
+        int closeCalls = 0;
+        int flushCalls = 0;
+        int abortCalls = 0;
+        int remainingEintr = eintrCount;
+
+        fixed (byte* pDst = nativePixels)
+        {
+            var handle = new OhosNativeInterop.OhBufferHandle
+            {
+                Fd = -1,
+                Width = 2,
+                Height = 1,
+                Stride = 8,
+                Size = 8,
+                Format = OhosNativeInterop.NATIVEBUFFER_PIXEL_FMT_BGRA_8888,
+                VirAddr = (IntPtr)pDst,
+            };
+            OhosNativeInterop.OhBufferHandle* pHandle = &handle;
+
+            var ops = new OhosSurface.NativeWindowBlitOps
+            {
+                RequestBuffer = (IntPtr _, out IntPtr buf, out int fd) =>
+                {
+                    buf = new IntPtr(0x1234);
+                    fd = returnedFenceFd;
+                    return 0;
+                },
+                PollFence = (ref OhosNativeInterop.OhPollFd pfd, int _, out int err) =>
+                {
+                    pollCalls++;
+                    Assert.Equal(returnedFenceFd, pfd.Fd);
+                    Assert.Equal(OhosNativeInterop.POLLIN, pfd.Events);
+                    // 断言进入 poll 时像素尚未被写入
+                    Assert.All(nativePixels, b => Assert.Equal((byte)0, b));
+                    if (remainingEintr > 0)
+                    {
+                        remainingEintr--;
+                        err = OhosNativeInterop.EINTR;
+                        return -1;
+                    }
+                    err = 0;
+                    if (fenceReady)
+                    {
+                        pfd.Revents = OhosNativeInterop.POLLIN;
+                        return 1;
+                    }
+                    return 0;
+                },
+                CloseFd = fd =>
+                {
+                    Assert.Equal(returnedFenceFd, fd);
+                    closeCalls++;
+                    return 0;
+                },
+                GetBufferHandle = _ => pHandle,
+                Mmap = (_, _, _, _, _, _) => IntPtr.Zero,
+                Munmap = (_, _) => 0,
+                FlushBuffer = (_, _, flushFence, _) =>
+                {
+                    Assert.Equal(-1, flushFence);
+                    flushCalls++;
+                    return 0;
+                },
+                AbortBuffer = (_, _) =>
+                {
+                    abortCalls++;
+                    return 0;
+                },
+            };
+
+            bool ok = OhosSurface.BlitShadowToNativeWindowCore(
+                new IntPtr(0x5678), shadow, 2, 1, 8, in ops, fenceTimeoutMs: 500);
+
+            Assert.Equal(expectedPixelWritten, ok);
+            Assert.Equal(expectedPolls, pollCalls);
+            Assert.Equal(expectedCloses, closeCalls);
+            Assert.Equal(expectedFlushes, flushCalls);
+            Assert.Equal(expectedAborts, abortCalls);
+            if (expectedPixelWritten)
+                Assert.Equal(shadow, nativePixels);
+            else
+                Assert.All(nativePixels, b => Assert.Equal((byte)0, b));
+        }
+    }
+
+    [Fact]
+    public unsafe void BlitShadowToNativeWindow_closes_fence_fd_if_request_buffer_fails()
+    {
+        int closedFd = -1;
+        int pollCalls = 0;
+        var ops = new OhosSurface.NativeWindowBlitOps
+        {
+            RequestBuffer = (IntPtr _, out IntPtr buf, out int fd) =>
+            {
+                buf = IntPtr.Zero;
+                fd = 77;
+                return -1;
+            },
+            PollFence = (ref OhosNativeInterop.OhPollFd _, int _, out int err) => { pollCalls++; err = 0; return 1; },
+            CloseFd = fd => { closedFd = fd; return 0; },
+            GetBufferHandle = _ => null,
+            Mmap = (_, _, _, _, _, _) => IntPtr.Zero,
+            Munmap = (_, _) => 0,
+            FlushBuffer = (_, _, _, _) => 0,
+            AbortBuffer = (_, _) => 0,
+        };
+
+        bool ok = OhosSurface.BlitShadowToNativeWindowCore(new IntPtr(1), new byte[4], 1, 1, 4, in ops);
+        Assert.False(ok);
+        Assert.Equal(0, pollCalls);
+        Assert.Equal(77, closedFd);
+    }
 }

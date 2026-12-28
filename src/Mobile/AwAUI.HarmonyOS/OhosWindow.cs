@@ -932,24 +932,133 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
         }
     }
 
+    internal const int ReleaseFenceWaitTimeoutMs = 3000;
+
+    internal unsafe delegate int NativeRequestBufferDelegate(IntPtr window, out IntPtr buffer, out int fenceFd);
+    internal unsafe delegate int NativePollFenceDelegate(ref OhosNativeInterop.OhPollFd pfd, int timeoutMs, out int errorCode);
+    internal unsafe delegate int NativeCloseFdDelegate(int fd);
+    internal unsafe delegate OhosNativeInterop.OhBufferHandle* NativeGetBufferHandleDelegate(IntPtr buffer);
+    internal unsafe delegate IntPtr NativeMmapDelegate(IntPtr addr, nuint length, int prot, int flags, int fd, nint offset);
+    internal unsafe delegate int NativeMunmapDelegate(IntPtr addr, nuint length);
+    internal unsafe delegate int NativeFlushBufferDelegate(IntPtr window, IntPtr buffer, int fenceFd, OhosNativeInterop.OhRegion region);
+    internal unsafe delegate int NativeAbortBufferDelegate(IntPtr window, IntPtr buffer);
+
+    internal readonly struct NativeWindowBlitOps
+    {
+        public required NativeRequestBufferDelegate RequestBuffer { get; init; }
+        public required NativePollFenceDelegate PollFence { get; init; }
+        public required NativeCloseFdDelegate CloseFd { get; init; }
+        public required NativeGetBufferHandleDelegate GetBufferHandle { get; init; }
+        public required NativeMmapDelegate Mmap { get; init; }
+        public required NativeMunmapDelegate Munmap { get; init; }
+        public required NativeFlushBufferDelegate FlushBuffer { get; init; }
+        public required NativeAbortBufferDelegate AbortBuffer { get; init; }
+
+        public static unsafe NativeWindowBlitOps Default { get; } = new()
+        {
+            RequestBuffer = OhosNativeInterop.RequestBuffer,
+            PollFence = PollReleaseFenceNative,
+            CloseFd = OhosNativeInterop.CloseFd,
+            GetBufferHandle = OhosNativeInterop.GetBufferHandleFromNative,
+            Mmap = OhosNativeInterop.Mmap,
+            Munmap = OhosNativeInterop.Munmap,
+            FlushBuffer = OhosNativeInterop.FlushBuffer,
+            AbortBuffer = OhosNativeInterop.AbortBuffer,
+        };
+    }
+
+    static unsafe int PollReleaseFenceNative(ref OhosNativeInterop.OhPollFd pfd, int timeoutMs, out int errorCode)
+    {
+        fixed (OhosNativeInterop.OhPollFd* ptr = &pfd)
+        {
+            int ret = OhosNativeInterop.Poll(ptr, 1, timeoutMs);
+            errorCode = ret < 0 ? Marshal.GetLastPInvokeError() : 0;
+            return ret;
+        }
+    }
+
+    /// <summary>
+    /// 等待 OpenHarmony NativeWindow 返回的 release fence 就绪并在退出前关闭文件描述符（#298）。
+    /// <paramref name="fenceFd"/> 小于 0 表示无需等待，直接返回 <c>true</c>。
+    /// </summary>
+    internal static bool WaitAndCloseReleaseFence(
+        int fenceFd,
+        NativePollFenceDelegate pollFence,
+        NativeCloseFdDelegate closeFd,
+        int timeoutMs = ReleaseFenceWaitTimeoutMs)
+    {
+        if (fenceFd < 0)
+            return true;
+
+        try
+        {
+            long deadline = timeoutMs >= 0 ? Environment.TickCount64 + timeoutMs : long.MaxValue;
+            while (true)
+            {
+                int remaining = timeoutMs < 0
+                    ? -1
+                    : (int)Math.Max(0, deadline - Environment.TickCount64);
+                var pfd = new OhosNativeInterop.OhPollFd
+                {
+                    Fd = fenceFd,
+                    Events = OhosNativeInterop.POLLIN,
+                    Revents = 0,
+                };
+                int ret = pollFence(ref pfd, remaining, out int err);
+                if (ret > 0)
+                {
+                    return (pfd.Revents & OhosNativeInterop.POLLIN) != 0
+                        && (pfd.Revents & (OhosNativeInterop.POLLERR | OhosNativeInterop.POLLNVAL)) == 0;
+                }
+                if (ret == 0)
+                    return false;
+                if (err != OhosNativeInterop.EINTR)
+                    return false;
+                if (timeoutMs >= 0 && Environment.TickCount64 >= deadline)
+                    return false;
+            }
+        }
+        finally
+        {
+            _ = closeFd(fenceFd);
+        }
+    }
+
     static unsafe void BlitShadowToNativeWindow(
         IntPtr window,
         byte[] shadowBuffer,
         int width,
         int height,
-        int shadowStride)
+        int shadowStride) =>
+        _ = BlitShadowToNativeWindowCore(window, shadowBuffer, width, height, shadowStride, NativeWindowBlitOps.Default);
+
+    internal static unsafe bool BlitShadowToNativeWindowCore(
+        IntPtr window,
+        byte[] shadowBuffer,
+        int width,
+        int height,
+        int shadowStride,
+        in NativeWindowBlitOps ops,
+        int fenceTimeoutMs = ReleaseFenceWaitTimeoutMs)
     {
-        if (OhosNativeInterop.RequestBuffer(window, out IntPtr nativeBuffer, out int fenceFd) != 0 || nativeBuffer == IntPtr.Zero)
-            return;
+        if (ops.RequestBuffer(window, out IntPtr nativeBuffer, out int fenceFd) != 0 || nativeBuffer == IntPtr.Zero)
+        {
+            if (fenceFd >= 0)
+                _ = ops.CloseFd(fenceFd);
+            return false;
+        }
 
-        if (fenceFd >= 0)
-            _ = OhosNativeInterop.CloseFd(fenceFd);
+        if (!WaitAndCloseReleaseFence(fenceFd, ops.PollFence, ops.CloseFd, fenceTimeoutMs))
+        {
+            _ = ops.AbortBuffer(window, nativeBuffer);
+            return false;
+        }
 
-        OhosNativeInterop.OhBufferHandle* handle = OhosNativeInterop.GetBufferHandleFromNative(nativeBuffer);
+        OhosNativeInterop.OhBufferHandle* handle = ops.GetBufferHandle(nativeBuffer);
         if (handle == null || handle->Width <= 0 || handle->Height <= 0 || handle->Stride <= 0)
         {
-            _ = OhosNativeInterop.AbortBuffer(window, nativeBuffer);
-            return;
+            _ = ops.AbortBuffer(window, nativeBuffer);
+            return false;
         }
 
         IntPtr mapped = handle->VirAddr;
@@ -957,7 +1066,7 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
         nuint mapSize = (nuint)Math.Max(handle->Size, handle->Stride * handle->Height);
         if (mapped == IntPtr.Zero && handle->Fd >= 0)
         {
-            mapped = OhosNativeInterop.Mmap(
+            mapped = ops.Mmap(
                 IntPtr.Zero,
                 mapSize,
                 OhosNativeInterop.PROT_READ | OhosNativeInterop.PROT_WRITE,
@@ -966,16 +1075,16 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
                 0);
             if (mapped == IntPtr.Zero || mapped == new IntPtr(-1))
             {
-                _ = OhosNativeInterop.AbortBuffer(window, nativeBuffer);
-                return;
+                _ = ops.AbortBuffer(window, nativeBuffer);
+                return false;
             }
             needsMunmap = true;
         }
 
         if (mapped == IntPtr.Zero)
         {
-            _ = OhosNativeInterop.AbortBuffer(window, nativeBuffer);
-            return;
+            _ = ops.AbortBuffer(window, nativeBuffer);
+            return false;
         }
 
         try
@@ -1011,7 +1120,7 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
         finally
         {
             if (needsMunmap)
-                _ = OhosNativeInterop.Munmap(mapped, mapSize);
+                _ = ops.Munmap(mapped, mapSize);
         }
 
         var rect = new OhosNativeInterop.OhRegionRect
@@ -1026,7 +1135,7 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
             Rects = &rect,
             RectNumber = 1,
         };
-        _ = OhosNativeInterop.FlushBuffer(window, nativeBuffer, -1, region);
+        return ops.FlushBuffer(window, nativeBuffer, -1, region) == 0;
     }
 
     void ReleaseNativeWindowLocked()
