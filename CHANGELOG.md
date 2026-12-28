@@ -2,6 +2,17 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.3.32] - 2026-12-29
+
+`0.3` 系列的第 32 个补丁版，新增基于 `UseRemoteDevTools()` 通道的 Android / 移动端及远程设备热重载支持，无需 `DOTNET_STARTUP_HOOKS` 即可在非 AOT CoreCLR Debug 构建上热替换 `.awaui`、`.css` 与纯 C# 组件并保留组件状态。
+
+### 新特性
+
+- **Android / 移动端及远程设备热重载（#306）**：
+  - **DevTools `HotReload` 协议域与 UI 运行时桥接**：在 `AwAUI.Diagnostics` 新增 `HotReloadInspector` 与 `HotReloadDevToolsDomain`（`HotReload.getStatus`、`applyStylePatch`、`applyComponentPatch`、`notifyMetadataUpdate`），在 `AwAUI.UI` 实现 `ElementHotReloadInspector`（基于可回收 `AssemblyLoadContext` 加载纯 IL + Portable PDB 补丁，受 `RuntimeFeature.IsDynamicCodeSupported` 保护，Release / NativeAOT 下零开销裁剪）；`UseRemoteDevTools()` 默认开启 `UIDevToolsOptions.EnableHotReload`，在非 AOT Debug 进程内自动激活 `HotReloadFeature` 并挂接当前 `UIRoot`。
+  - **宿主机远程热重载客户端与独立终端监视模式**：在 `AwAUI.LanguageServer` 新增 `RemoteDevToolsHotReloadClient`（支持 `App.hello` 配对令牌与单连接瞬态 `503` 重试）、`awaui/hotReload/connectRemote` / `disconnectRemote` LSP 能力以及 `awaui-lsp --hot-reload --project <路径> --remote <WS_URL>` 独立文件监视模式。
+  - **CLI 与 VS Code 扩展集成**：`awaui dev` 新增 `--remote <WS_URL>` / `--pairing-token <令牌>` 选项并在直接对 Android 项目运行 `awaui dev` 时输出 `adb forward` 引导提示；VS Code 扩展新增 `AwAUI: Connect Remote Hot Reload (Android / Mobile)` 与 `Disconnect Remote Hot Reload` 命令，连接后无需桌面 F5 会话即可在保存 `.awaui` / `.css` / `.cs` 时自动热更新设备界面。
+
 ## [0.3.31] - 2026-12-29
 
 `0.3` 系列的第 31 个补丁版，修复无头平台 `HeadlessPlatform` 下 CSS 过渡、动画与定时回调未跟随 `RunFrame()` 虚拟时间推进的问题。
