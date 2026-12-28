@@ -358,4 +358,161 @@ public class LanguageServerTests
         IReadOnlyList<LspCompletionItem> completions = service.GetCompletions("file:///Draft.awaui", new LspPosition(0, 3));
         Assert.Contains(completions, c => c.Label == "@inject");
     }
+
+    [Fact]
+    public void ProjectWorkspace_ResolvesNuGetMvvmFromProjectAssetsInFallback_AndAvoidsCS1503AndCS0628()
+    {
+        // Issue #303:
+        // 1. 当项目仅通过 obj/project.assets.json（例如 NativeAOT / bin 未拷贝完整或 MSBuild 降级）引用外部 MVVM 包时，
+        //    语言服务应从 project.assets.json 补齐编译期引用，识别 ObservableObject : INotifyPropertyChanged，不误报 CS1503。
+        // 2. sealed partial 组件中使用 @inject 不触发 CS0628。
+        string tempRoot = Path.Combine(Path.GetTempPath(), "awaui_lsp_303_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string pkgRoot = Path.Combine(tempRoot, "packages");
+            string mvvmLibDir = Path.Combine(pkgRoot, "test.mvvm", "1.0.0", "lib", "net11.0");
+            Directory.CreateDirectory(mvvmLibDir);
+            string mvvmDll = Path.Combine(mvvmLibDir, "Test.Mvvm.dll");
+
+            // 编译一个独立的外部程序集，提供 ObservableObject : INotifyPropertyChanged
+            var tpaRefs = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "")
+                .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                .Where(File.Exists)
+                .Select(p => Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(p))
+                .ToList();
+            var mvvmComp = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
+                "Test.Mvvm",
+                new[]
+                {
+                    Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText("""
+                        using System.ComponentModel;
+                        namespace Test.Mvvm;
+                        public class ObservableObject : INotifyPropertyChanged
+                        {
+                            public event PropertyChangedEventHandler? PropertyChanged;
+                            protected void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+                        }
+                        """),
+                },
+                tpaRefs,
+                new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+            using (FileStream fs = File.Create(mvvmDll))
+            {
+                var emit = mvvmComp.Emit(fs);
+                Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
+            }
+
+            // 定位仓库内已编译的 AwAUI.UI.dll，放入临时 NuGet 包缓存以启用 Roslyn 语义诊断
+            string repoUiDll = Directory.EnumerateFiles(
+                    Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "AwAUI.UI", "bin")),
+                    "AwAUI.UI.dll",
+                    SearchOption.AllDirectories)
+                .First();
+            string uiLibDir = Path.Combine(pkgRoot, "awaui.ui", "1.0.0", "lib", "net11.0");
+            Directory.CreateDirectory(uiLibDir);
+            File.Copy(repoUiDll, Path.Combine(uiLibDir, "AwAUI.UI.dll"), overwrite: true);
+
+            // 构造不含 bin/ 的项目目录 + obj/project.assets.json，并让 ResolveReferences 失败以走 EvaluateFallback 路径
+            string projDir = Path.Combine(tempRoot, "App");
+            string objDir = Path.Combine(projDir, "obj");
+            Directory.CreateDirectory(objDir);
+            string csprojPath = Path.Combine(projDir, "App.csproj");
+            File.WriteAllText(csprojPath, """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net11.0</TargetFramework>
+                    <ImplicitUsings>disable</ImplicitUsings>
+                  </PropertyGroup>
+                  <Target Name="ResolveReferences">
+                    <Error Text="Simulated ResolveReferences failure for fallback test" />
+                  </Target>
+                </Project>
+                """);
+
+            string escapedPkgRoot = JsonEncodedText.Encode(pkgRoot + Path.DirectorySeparatorChar).ToString();
+            File.WriteAllText(Path.Combine(objDir, "project.assets.json"), $$"""
+                {
+                  "version": 3,
+                  "targets": {
+                    "net11.0": {
+                      "Test.Mvvm/1.0.0": {
+                        "type": "package",
+                        "compile": {
+                          "lib/net11.0/Test.Mvvm.dll": {}
+                        }
+                      },
+                      "AwAUI.UI/1.0.0": {
+                        "type": "package",
+                        "compile": {
+                          "lib/net11.0/AwAUI.UI.dll": {}
+                        }
+                      }
+                    }
+                  },
+                  "libraries": {
+                    "Test.Mvvm/1.0.0": {
+                      "type": "package",
+                      "path": "test.mvvm/1.0.0"
+                    },
+                    "AwAUI.UI/1.0.0": {
+                      "type": "package",
+                      "path": "awaui.ui/1.0.0"
+                    }
+                  },
+                  "packageFolders": {
+                    "{{escapedPkgRoot}}": {}
+                  }
+                }
+                """);
+
+            string bridgePath = Path.Combine(projDir, "Bridge.cs");
+            string codeBehindPath = Path.Combine(projDir, "Test.awaui.cs");
+            string awauiPath = Path.Combine(projDir, "Test.awaui");
+
+            File.WriteAllText(bridgePath, """
+                using System.ComponentModel;
+                using Test.Mvvm;
+                namespace Demo;
+                public static class Bridge
+                {
+                    public static bool Bind(INotifyPropertyChanged source, string name) => source is not null && name.Length > 0;
+                }
+                public sealed class Vm : ObservableObject
+                {
+                    public bool Flag { get; set; }
+                }
+                """);
+            File.WriteAllText(codeBehindPath, """
+                namespace Demo;
+                public sealed partial class Test { }
+                """);
+            string awauiSource = """
+                @namespace Demo
+                @inject Vm ViewModel
+                @code {
+                    bool Bound => Bridge.Bind(ViewModel, nameof(Vm.Flag));
+                }
+                <div>@Bound</div>
+                """;
+            File.WriteAllText(awauiPath, awauiSource);
+
+            var service = new AwAuiLanguageService();
+            service.SetWorkspaceRoot(projDir);
+            string uri = new Uri(awauiPath).AbsoluteUri;
+            IReadOnlyList<LspDiagnostic> diags = service.OpenDocument(uri, awauiSource);
+
+            Assert.DoesNotContain(diags, d => d.Code == "CS1503");
+            Assert.DoesNotContain(diags, d => d.Code == "CS0628");
+            Assert.Empty(diags);
+
+            // 反向校验：确保 Roslyn 语义诊断确实在工作（传错类型应报 CS1503）
+            string invalidSource = awauiSource.Replace("Bridge.Bind(ViewModel,", "Bridge.Bind(123,");
+            IReadOnlyList<LspDiagnostic> invalidDiags = service.UpdateDocument(uri, invalidSource);
+            Assert.Contains(invalidDiags, d => d.Code == "CS1503" && d.Source == "awaui-csharp");
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
 }

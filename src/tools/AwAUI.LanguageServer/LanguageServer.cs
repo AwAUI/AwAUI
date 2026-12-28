@@ -289,7 +289,16 @@ public sealed class LanguageServer
             w.WriteString("method", "workspace/didChangeWatchedFiles");
             w.WriteStartObject("registerOptions");
             w.WriteStartArray("watchers");
-            foreach (string glob in new[] { "**/*.awaui", "**/*.cs", "**/*.css", "**/*.csproj" })
+            foreach (string glob in new[]
+            {
+                "**/*.awaui",
+                "**/*.cs",
+                "**/*.css",
+                "**/*.csproj",
+                "**/Directory.Build.props",
+                "**/Directory.Packages.props",
+                "**/obj/project.assets.json",
+            })
             {
                 w.WriteStartObject();
                 w.WriteString("globPattern", glob);
