@@ -12,6 +12,6 @@
     Debug, AwAUIGpuRenderer) comes from the AwAUI.Desktop package's buildTransitive props.
   -->
   <PropertyGroup>
-    <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true'">true</PublishAot>
+    <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true' and '$([MSBuild]::NormalizeDirectory($(MSBuildProjectDirectory)))' == '$([MSBuild]::NormalizeDirectory($(MSBuildThisFileDirectory)))'">true</PublishAot>
   </PropertyGroup>
 </Project>

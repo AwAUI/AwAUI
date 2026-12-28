@@ -18,7 +18,7 @@
     <!-- 桌面示例收敛 GC 提交堆水线，避免大内存宿主机上托管堆膨胀至存活对象的 3 倍 -->
     <GarbageCollectionAdaptationMode>1</GarbageCollectionAdaptationMode>
     <!-- NativeAOT 发布开关：dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -->
-    <PublishAot Condition="'$(NativeAot)' == 'true'">true</PublishAot>
+    <PublishAot Condition="'$(NativeAot)' == 'true' and !$([System.String]::Copy('$(MSBuildProjectName)').EndsWith('.Browser')) and !$([System.String]::Copy('$(MSBuildProjectName)').EndsWith('.Android')) and !$([System.String]::Copy('$(MSBuildProjectName)').EndsWith('.iOS')) and !$([System.String]::Copy('$(MSBuildProjectName)').EndsWith('.HarmonyOS'))">true</PublishAot>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' != 'net10.0-browser'">

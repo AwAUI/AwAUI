@@ -7,7 +7,12 @@
     source-generator projects and fails with NETSDK1207.
   -->
   <PropertyGroup>
-    <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true'">true</PublishAot>
+    <!--
+      Only activate PublishAot for desktop head projects (*.Desktop) so solution-wide restore/publish
+      with -p:NativeAot=true does not leak PublishAot into Browser (WASM), Android, iOS, shared library,
+      test, or netstandard2.0 analyzer projects (NETSDK1207).
+    -->
+    <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true' and $([System.String]::Copy('$(MSBuildProjectName)').EndsWith('.Desktop'))">true</PublishAot>
   </PropertyGroup>
 
   <!-- Size-optimized NativeAOT preset. -->

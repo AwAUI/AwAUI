@@ -6,6 +6,7 @@
     <RootNamespace>AwAUICrossApp.Desktop</RootNamespace>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
+    <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true'">true</PublishAot>
   </PropertyGroup>
 
   <ItemGroup>

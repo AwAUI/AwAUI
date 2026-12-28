@@ -322,6 +322,8 @@ dotnet publish -c Release -r osx-arm64 -p:NativeAot=true
 dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true -p:AwAUIGpuRenderer=false
 ```
 
+> **提示**：命令行发布请使用 `-p:NativeAot=true`（或 `awaui package --aot`），**不要直接传全局 `-p:PublishAot=true`**。全局 `PublishAot=true` 会在 `restore` 阶段传播给引用图里的 `netstandard2.0` 源生成器或跨端非桌面项目（如 Browser / Android），触发 `NETSDK1207` 错误。
+
 `SizeOptimized` 只在 NativeAOT 发布时生效，下面两项会让发布版的行为与 Debug 不同，发布时也会在输出里提示：
 
 | 预设值 | 影响 | 需要保留时在项目文件中设置 |
