@@ -66,6 +66,12 @@ public class PackagingTests
         Assert.Contains("content/awaui-app/Program.cs", entries);
         Assert.DoesNotContain("content/awaui-app/PlatformFactory.cs", entries);
         Assert.Contains("content/awaui-app/MainPage.awaui", entries);
+        Assert.Contains("content/awaui-arc/.template.config/template.json", entries);
+        Assert.Contains("content/awaui-arc/Directory.Build.props", entries);
+        Assert.Contains("content/awaui-arc/AwAUIArcApp.csproj", entries);
+        Assert.Contains("content/awaui-arc/Program.cs", entries);
+        Assert.Contains("content/awaui-arc/MainPage.awaui", entries);
+        Assert.Contains("content/awaui-arc/Styles/app.css", entries);
         Assert.Contains("content/awaui-browser-app/.template.config/template.json", entries);
         Assert.Contains("content/awaui-browser-app/AwAUIBrowserApp.csproj", entries);
         Assert.Contains("content/awaui-browser-app/wwwroot/index.html", entries);
@@ -109,6 +115,21 @@ public class PackagingTests
         Assert.Contains("content/awaui-page/NewPage.awaui", entries);
         Assert.Contains("content/awaui-cscomponent/.template.config/template.json", entries);
         Assert.Contains("content/awaui-cscomponent/NewComponent.cs", entries);
+
+        foreach (string csprojEntry in new[]
+        {
+            "content/awaui-app/AwAUIApp.csproj",
+            "content/awaui-arc/AwAUIArcApp.csproj",
+            "content/awaui-cross/src/AwAUICrossApp/AwAUICrossApp.csproj",
+            "content/awaui-cross/src/AwAUICrossApp.Desktop/AwAUICrossApp.Desktop.csproj",
+        })
+        {
+            using var reader = new StreamReader(archive.GetEntry(csprojEntry)!.Open());
+            string csprojText = reader.ReadToEnd();
+            Assert.DoesNotContain("__AWAUI_VERSION__", csprojText, StringComparison.Ordinal);
+            Assert.DoesNotContain("__AWAUI_ARC_VERSION__", csprojText, StringComparison.Ordinal);
+            Assert.Contains("Include=\"AwAUI.Arc\" Version=\"" + CliApplication.ArcPackageVersion + "\"", csprojText, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

@@ -41,7 +41,7 @@
       "type": "parameter",
       "datatype": "string",
       "defaultValue": "26",
-      "replaces": "26",
+      "replaces": "__AWAUI_ANDROID_MIN_SDK__",
       "description": "Minimum supported Android API level (SupportedOSPlatformVersion)."
     }
   }

@@ -1,6 +1,18 @@
 # AwAUICrossApp
 
 跨平台多端 AwAUI 解决方案：所有界面与状态逻辑位于共享核心库 `src/AwAUICrossApp/`，只包含你选择的目标平台头项目。
+<!--#if (UseArc)-->
+
+当前 UI 组件栈为推荐组件库 **AwA.Arc**（`AwAUI.Arc` + `AwAUI.Tailwind` v4）。
+<!--#endif-->
+<!--#if (UseShadcn)-->
+
+当前 UI 组件栈为 `AwAUI.Shadcn`（New York v4）+ `AwAUI.Tailwind` v4 + `AwAUI.Icons.Lucide`。
+<!--#endif-->
+<!--#if (UseFluent)-->
+
+当前 UI 组件栈为 `AwAUI.Controls` + Fluent 主题。
+<!--#endif-->
 
 ## 目录结构
 

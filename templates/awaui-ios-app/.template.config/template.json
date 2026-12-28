@@ -48,7 +48,7 @@
       "type": "parameter",
       "datatype": "string",
       "defaultValue": "15.0",
-      "replaces": "15.0",
+      "replaces": "__AWAUI_IOS_MIN_VER__",
       "description": "Minimum supported iOS version (SupportedOSPlatformVersion)."
     },
     "HasCustomIosTargetVersion": {

@@ -13,9 +13,11 @@ public sealed class CrossPlatformTemplatesTests
     static string TemplatesRoot => TestRepository.TemplatesRoot;
 
     [Theory]
+    [InlineData("awaui-app/MainPage.awaui", "Count Dark")]
+    [InlineData("awaui-arc/MainPage.awaui", "Dark Draft Items")]
     [InlineData("awaui-browser-app/MainPage.awaui", "Count")]
     [InlineData("awaui-shadcn/MainPage.awaui", "Dark Draft Items")]
-    [InlineData("awaui-cross/src/AwAUICrossApp/Pages/MainPage.awaui", "Count Draft Items")]
+    [InlineData("awaui-cross/src/AwAUICrossApp/Pages/MainPage.awaui", "Count Dark Draft Items")]
     public void ReactiveSamplesUseGeneratedProperties(string path, string properties)
     {
         string page = File.ReadAllText(Path.Combine(TemplatesRoot, path));
@@ -38,7 +40,10 @@ public sealed class CrossPlatformTemplatesTests
             Assert.DoesNotContain("__AWAUI_TFM__", text, StringComparison.Ordinal);
             Assert.DoesNotContain("__AWAUI_DEFAULT_IOS_VER__", text, StringComparison.Ordinal);
             Assert.DoesNotContain("__AWAUI_CUSTOM_IOS_VER__", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("__AWAUI_IOS_MIN_VER__", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("__AWAUI_ANDROID_MIN_SDK__", text, StringComparison.Ordinal);
             Assert.DoesNotContain("__AWAUI_VERSION__", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("__AWAUI_ARC_VERSION__", text, StringComparison.Ordinal);
             Assert.DoesNotContain("//#if", text, StringComparison.Ordinal);
             Assert.DoesNotContain("//#endif", text, StringComparison.Ordinal);
             Assert.DoesNotContain("<!--#if", text, StringComparison.Ordinal);
@@ -49,13 +54,13 @@ public sealed class CrossPlatformTemplatesTests
     }
 
     [Fact]
-    public void New_list_displays_all_10_templates()
+    public void New_list_displays_all_11_templates()
     {
         CliRun run = CliHarness.Run("new", "--list", "--templates", TemplatesRoot);
         Assert.Equal(0, run.ExitCode);
         foreach (string name in new[]
         {
-            "awaui-cross", "awaui-app", "awaui-shadcn", "awaui-mvvm", "awaui-csharp",
+            "awaui-cross", "awaui-app", "awaui-arc", "awaui-shadcn", "awaui-mvvm", "awaui-csharp",
             "awaui-lib", "awaui-browser-app", "awaui-ios-app", "awaui-android-app", "awaui-harmony-app",
         })
         {
@@ -64,7 +69,7 @@ public sealed class CrossPlatformTemplatesTests
     }
 
     [Fact]
-    public void Cross_template_default_includes_desktop_and_browser_with_shadcn_and_tests_only()
+    public void Cross_template_default_includes_desktop_and_browser_with_arc_and_tests_only()
     {
         using var temp = new TempDirectory();
         CliRun run = CliHarness.Run("new", "AcmePortal", "-t", "awaui-cross", "-o", temp.Path, "--templates", TemplatesRoot);
@@ -74,7 +79,7 @@ public sealed class CrossPlatformTemplatesTests
         Assert.True(File.Exists(Path.Combine(root, "AcmePortal.slnx")));
         Assert.True(File.Exists(Path.Combine(root, "AGENTS.md")));
         Assert.True(File.Exists(Path.Combine(root, "src", "AcmePortal", "AcmePortal.csproj")));
-        Assert.True(File.Exists(Path.Combine(root, "src", "AcmePortal", "awaui.json")));
+        Assert.False(File.Exists(Path.Combine(root, "src", "AcmePortal", "awaui.json")));
         Assert.True(File.Exists(Path.Combine(root, "src", "AcmePortal", "Styles", "app.css")));
         Assert.True(File.Exists(Path.Combine(root, "src", "AcmePortal.Desktop", "AcmePortal.Desktop.csproj")));
         Assert.True(File.Exists(Path.Combine(root, "src", "AcmePortal.Browser", "AcmePortal.Browser.csproj")));
@@ -95,8 +100,13 @@ public sealed class CrossPlatformTemplatesTests
 
         string coreCsproj = File.ReadAllText(Path.Combine(root, "src", "AcmePortal", "AcmePortal.csproj"));
         Assert.Contains("<TargetFramework>net10.0</TargetFramework>", coreCsproj);
-        Assert.Contains("AwAUI.Shadcn", coreCsproj);
-        Assert.Contains("Include=\"AwAUI.Shadcn\" Version=\"" + CliApplication.PackageVersion + "\"", coreCsproj);
+        Assert.Contains("Include=\"AwAUI.Arc\" Version=\"" + CliApplication.ArcPackageVersion + "\"", coreCsproj);
+        Assert.Contains("Include=\"AwAUI.Tailwind\" Version=\"" + CliApplication.PackageVersion + "\"", coreCsproj);
+        Assert.DoesNotContain("AwAUI.Shadcn", coreCsproj);
+
+        string appCs = File.ReadAllText(Path.Combine(root, "src", "AcmePortal", "App.cs"));
+        Assert.Contains("ArcControls.Register();", appCs);
+        Assert.Contains("ArcTheme.Register();", appCs);
 
         string browserCsproj = File.ReadAllText(Path.Combine(root, "src", "AcmePortal.Browser", "AcmePortal.Browser.csproj"));
         Assert.Contains("<TargetFramework>net10.0-browser</TargetFramework>", browserCsproj);
@@ -206,7 +216,7 @@ public sealed class CrossPlatformTemplatesTests
     }
 
     [Fact]
-    public void Cross_and_desktop_templates_support_arc_ui_stack()
+    public void Cross_and_desktop_templates_support_all_ui_stacks()
     {
         using var temp = new TempDirectory();
         CliRun crossRun = CliHarness.Run(
@@ -220,7 +230,7 @@ public sealed class CrossPlatformTemplatesTests
 
         string crossRoot = Path.Combine(temp.Path, "ArcPortal");
         string crossCoreCsproj = File.ReadAllText(Path.Combine(crossRoot, "src", "ArcPortal", "ArcPortal.csproj"));
-        Assert.Contains("AwAUI.Arc", crossCoreCsproj);
+        Assert.Contains("Include=\"AwAUI.Arc\" Version=\"" + CliApplication.ArcPackageVersion + "\"", crossCoreCsproj);
         Assert.Contains("AwAUI.Tailwind", crossCoreCsproj);
         Assert.DoesNotContain("AwAUI.Shadcn", crossCoreCsproj);
         Assert.True(File.Exists(Path.Combine(crossRoot, "src", "ArcPortal", "Styles", "app.css")));
@@ -235,10 +245,21 @@ public sealed class CrossPlatformTemplatesTests
         Assert.Contains("ObservableStateAdapter.For(", crossPage);
         AssertNoTemplateArtifacts(crossRoot, "AwAUICrossApp");
 
+        CliRun crossShadcn = CliHarness.Run(
+            "new", "ShadcnPortal",
+            "-t", "awaui-cross",
+            "--ui", "shadcn",
+            "-o", temp.Path,
+            "--templates", TemplatesRoot);
+        Assert.Equal(0, crossShadcn.ExitCode);
+        string crossShadcnRoot = Path.Combine(temp.Path, "ShadcnPortal");
+        Assert.True(File.Exists(Path.Combine(crossShadcnRoot, "src", "ShadcnPortal", "awaui.json")));
+        Assert.Contains("AwAUI.Shadcn", File.ReadAllText(Path.Combine(crossShadcnRoot, "src", "ShadcnPortal", "ShadcnPortal.csproj")));
+        AssertNoTemplateArtifacts(crossShadcnRoot, "AwAUICrossApp");
+
         CliRun desktopRun = CliHarness.Run(
             "new", "ArcDesktop",
             "-t", "awaui-app",
-            "--ui", "arc",
             "--framework", "net11.0",
             "-o", temp.Path,
             "--templates", TemplatesRoot);
@@ -247,10 +268,54 @@ public sealed class CrossPlatformTemplatesTests
         string desktopRoot = Path.Combine(temp.Path, "ArcDesktop");
         string desktopCsproj = File.ReadAllText(Path.Combine(desktopRoot, "ArcDesktop.csproj"));
         Assert.Contains("<TargetFramework>net11.0</TargetFramework>", desktopCsproj);
-        Assert.Contains("AwAUI.Arc", desktopCsproj);
+        Assert.Contains("Include=\"AwAUI.Arc\" Version=\"" + CliApplication.ArcPackageVersion + "\"", desktopCsproj);
         Assert.True(File.Exists(Path.Combine(desktopRoot, "Styles", "app.css")));
         Assert.False(File.Exists(Path.Combine(desktopRoot, "awaui.json")));
         AssertNoTemplateArtifacts(desktopRoot, "AwAUIApp");
+
+        CliRun desktopFluent = CliHarness.Run(
+            "new", "FluentDesktop",
+            "-t", "awaui-app",
+            "--ui", "fluent",
+            "-o", temp.Path,
+            "--templates", TemplatesRoot);
+        Assert.Equal(0, desktopFluent.ExitCode);
+        string desktopFluentRoot = Path.Combine(temp.Path, "FluentDesktop");
+        string desktopFluentCsproj = File.ReadAllText(Path.Combine(desktopFluentRoot, "FluentDesktop.csproj"));
+        Assert.DoesNotContain("AwAUI.Arc", desktopFluentCsproj);
+        Assert.DoesNotContain("AwAUI.Shadcn", desktopFluentCsproj);
+        Assert.False(Directory.Exists(Path.Combine(desktopFluentRoot, "Styles")));
+        AssertNoTemplateArtifacts(desktopFluentRoot, "AwAUIApp");
+    }
+
+    [Fact]
+    public void Standalone_arc_template_uses_arc_theme_and_devtools_by_default()
+    {
+        using var temp = new TempDirectory();
+        CliRun run = CliHarness.Run("new", "MyArcStudio", "-t", "awaui-arc", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, run.ExitCode);
+
+        string root = Path.Combine(temp.Path, "MyArcStudio");
+        string csproj = File.ReadAllText(Path.Combine(root, "MyArcStudio.csproj"));
+        Assert.Contains("Include=\"AwAUI.Arc\" Version=\"" + CliApplication.ArcPackageVersion + "\"", csproj);
+        Assert.Contains("Include=\"AwAUI.Tailwind\" Version=\"" + CliApplication.PackageVersion + "\"", csproj);
+        Assert.Contains("Include=\"AwAUI.DevTools\" Version=\"" + CliApplication.PackageVersion + "\"", csproj);
+
+        string program = File.ReadAllText(Path.Combine(root, "Program.cs"));
+        Assert.Contains("ArcControls.Register();", program);
+        Assert.Contains(".UseArcTheme()", program);
+        Assert.Contains(".UseDevToolsPanel()", program);
+
+        Assert.True(File.Exists(Path.Combine(root, "Styles", "app.css")));
+        Assert.True(File.Exists(Path.Combine(root, "Directory.Build.props")));
+        AssertNoTemplateArtifacts(root, "AwAUIArcApp");
+
+        CliRun noDevTools = CliHarness.Run("new", "MyArcRelease", "-t", "awaui-arc-app", "--no-devtools", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, noDevTools.ExitCode);
+        string noDtRoot = Path.Combine(temp.Path, "MyArcRelease");
+        Assert.DoesNotContain("AwAUI.DevTools", File.ReadAllText(Path.Combine(noDtRoot, "MyArcRelease.csproj")));
+        Assert.DoesNotContain("UseDevToolsPanel", File.ReadAllText(Path.Combine(noDtRoot, "Program.cs")));
+        AssertNoTemplateArtifacts(noDtRoot, "AwAUIArcApp");
     }
 
     [Fact]
@@ -285,6 +350,7 @@ public sealed class CrossPlatformTemplatesTests
     }
 
     [Theory]
+    [InlineData("awaui-arc", "AwAUIArcApp", "DemoArc.csproj")]
     [InlineData("awaui-shadcn", "AwAUIShadcnApp", "DemoShadcn.csproj")]
     [InlineData("awaui-mvvm", "AwAUIMvvmApp", "DemoMvvm.csproj")]
     [InlineData("awaui-csharp", "AwAUICSharpApp", "DemoCSharp.csproj")]

@@ -5,7 +5,7 @@
 纯 C# 实现的跨平台自绘 UI 引擎：声明式组件（`.awaui`）+ 标准 CSS + 自研渲染器 + 内建 F12 调试。
 目标平台：Windows、macOS、Linux、Android、iOS、HarmonyOS、WebAssembly；运行时：.NET 10–11。
 
-内置 Fluent 标准控件、DataGrid、Shadcn 组件与 Tailwind CSS v4、图表、MVVM、文件路由、本地化、原生媒体、WebView 以及 CLI / IDE 语言服务器。
+内置 Fluent 标准控件、DataGrid、Shadcn 组件与 Tailwind CSS v4、图表、MVVM、文件路由、本地化、原生媒体、WebView 以及 CLI / IDE 语言服务器，默认项目模板推荐使用 [**AwA.Arc**](https://github.com/AwAUI/AwA.Arc)（`AwAUI.Arc`）组件库。
 
 ## 界面预览
 
@@ -23,12 +23,13 @@
 
 ```sh
 dotnet new install AwAUI.Templates
-dotnet new awaui-app -n MyApp
+dotnet new awaui-app -n MyApp          # 默认使用推荐组件库 AwA.Arc
+# 或：dotnet new awaui-arc -n MyApp    # 独立 AwA.Arc 模板（默认带 Debug DevTools）
 cd MyApp
 dotnet run
 ```
 
-桌面应用只引用一个包 `AwAUI.Desktop.App`（用 `.awaui` 标记时再加 `AwAUI.Markup`）。它带有 Windows、macOS、Linux 三个后端，每次构建只保留目标平台（`-r` 指定的 RID，没有时为构建机 OS）。
+默认模板（`awaui-app`、`awaui-arc` 与 `awaui-cross`）均默认采用 [**AwA.Arc**](https://github.com/AwAUI/AwA.Arc)（`AwAUI.Arc`）+ Tailwind CSS v4 作为推荐组件库（也可通过 `--UiStack shadcn` / `fluent` 切换）。最小桌面应用只引用 `AwAUI.Desktop.App`（用 `.awaui` 标记时再加 `AwAUI.Markup`），它带有 Windows、macOS、Linux 三个后端，每次构建只保留目标平台（`-r` 指定的 RID，没有时为构建机 OS）。
 
 组合根只有一行。平台、GPU 渲染（不可用时自动回退软件渲染）、文本引擎和 Fluent 主题都是默认值，只有想改的时候才调用对应的 `Use*` 方法：
 
@@ -70,7 +71,7 @@ if (Platform.Share.IsSupported)
 
 ### DevTools
 
-带 DevTools 生成的模板项目（`awaui new … --devtools`，或 `dotnet new` 加 `--IncludeDevTools true`；`awaui-shadcn` 与 `awaui-cross` 默认开启）只在 Debug 构建引用 `AwAUI.DevTools`，Release 构建与 `dotnet publish` 的输出里没有 DevTools 程序集：
+带 DevTools 生成的模板项目（`awaui new … --devtools`，或 `dotnet new` 加 `--IncludeDevTools true`；`awaui-arc`、`awaui-shadcn` 与 `awaui-cross` 默认开启）只在 Debug 构建引用 `AwAUI.DevTools`，Release 构建与 `dotnet publish` 的输出里没有 DevTools 程序集：
 
 ```csharp
 return AwAppBuilder.Create()

@@ -41,9 +41,15 @@
     <div class="flex items-center justify-between gap-4">
         <div class="flex flex-col gap-1">
             <text class="text-2xl font-semibold">AwAUICrossApp</text>
-            <text class="text-sm text-muted">Single C# + .awaui core shared across your selected target platforms.</text>
+            <text class="text-sm text-muted">Single C# + .awaui core powered by AwA.Arc across your selected target platforms.</text>
         </div>
-        <Badge Variant="BadgeVariant.Secondary">@PlatformLabel</Badge>
+        <div class="flex items-center gap-2">
+            <Badge Variant="BadgeVariant.Secondary">@PlatformLabel</Badge>
+            <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" @onclick="ToggleTheme">
+                <Icon Document="@(Dark ? ArcIcons.Sun : ArcIcons.Moon)" Size="16px" />
+                @(Dark ? "Light" : "Dark")
+            </Button>
+        </div>
     </div>
 
     <Card Class="max-w-xl">
@@ -54,13 +60,15 @@
         <CardContent Class="flex flex-col gap-4">
             <div class="flex items-center gap-2">
                 <Input Value="@Draft" ValueChanged="OnDraftChanged" Placeholder="Add an item..." Class="flex-1" />
-                <Button Variant="ButtonVariant.Primary" @onclick="AddItem">Add</Button>
+                <Button Variant="ButtonVariant.Primary" @onclick="AddItem">
+                    <Icon Document="@ArcIcons.Plus" Size="16px" /> Add
+                </Button>
                 <Button Variant="ButtonVariant.Secondary" @onclick="Increment">+1 (@Count)</Button>
             </div>
             <div class="flex flex-col gap-2">
                 @foreach (var item in Items)
                 {
-                    <div @key="item.Id" class="flex items-center justify-between rounded-control border border-border px-3 py-2">
+                    <div @key="item.Id" class="flex items-center justify-between rounded-control border border-border bg-surface px-3 py-2">
                         <text class="text-sm">@item.Title</text>
                         <Badge Variant="BadgeVariant.Outline">#@item.Id</Badge>
                     </div>
@@ -108,6 +116,9 @@
     sealed record WorkItem(int Id, string Title);
 
     [State] int _count;
+//#if (UseArc)
+    [State] bool _dark;
+//#endif
     [State] string _draft = string.Empty;
     [State] IReadOnlyList<WorkItem> _items =
     [
@@ -141,6 +152,15 @@
 //#endif
 
     [Computed] string Summary => $"Items: {Items.Count} · Counter: {Count}";
+//#if (UseArc)
+
+    void ToggleTheme()
+    {
+        bool next = !Reactive.Untrack(() => Dark);
+        Dark = next;
+        if (Root is { } root) ArcTheme.SetDark(root, next);
+    }
+//#endif
 
     void OnDraftChanged(string? value) => Draft = value ?? string.Empty;
 

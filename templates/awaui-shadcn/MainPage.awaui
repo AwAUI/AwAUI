@@ -1,5 +1,5 @@
 @* Shadcn New York v4 + Tailwind v4 + 虚拟化列表最佳实践示例 *@
-<div class="@(Dark ? "dark" : "") flex h-full flex-col gap-6 bg-background p-8 text-foreground">
+<div class="flex h-full flex-col gap-6 bg-background p-8 text-foreground">
     <div class="flex items-center justify-between">
         <div class="flex flex-col gap-1">
             <text class="text-2xl font-semibold">AwAUIShadcnApp</text>
@@ -52,7 +52,12 @@
     ];
     int _nextId = 4;
 
-    void ToggleTheme() => Dark = !Dark;
+    void ToggleTheme()
+    {
+        bool next = !Reactive.Untrack(() => Dark);
+        Dark = next;
+        if (Root is { } root) ShadcnTheme.SetDark(root, next);
+    }
 
     void OnDraftChanged(string? value) => Draft = value ?? string.Empty;
 

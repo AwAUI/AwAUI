@@ -8,6 +8,8 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
     <Version>0.3.28</Version>
+    <!-- 模板中默认引用的推荐组件库 AwA.Arc（NuGet 包 AwAUI.Arc）版本，独立于 AwAUI 版本线 -->
+    <AwAUIArcVersion>0.3.11</AwAUIArcVersion>
     <Authors>AwAUI</Authors>
     <!-- 仓库内统一的分析级别 -->
     <AnalysisLevel>latest</AnalysisLevel>

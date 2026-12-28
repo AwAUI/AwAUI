@@ -73,6 +73,13 @@ internal static class TemplateProcessor
     /// </summary>
     internal const string VersionToken = "__AWAUI_VERSION__";
 
+    /// <summary>
+    /// 模板中推荐组件库 AwA.Arc（<c>AwAUI.Arc</c>）版本的占位符。<c>awaui new</c> 替换为
+    /// <see cref="CliApplication.ArcPackageVersion"/>；<c>dotnet new</c> 模板包在打包时由 <c>AwAUI.Templates.csproj</c>
+    /// 替换为根目录 <c>Directory.Build.props</c> 中的 <c>$(AwAUIArcVersion)</c>。
+    /// </summary>
+    internal const string ArcVersionToken = "__AWAUI_ARC_VERSION__";
+
     internal static (List<TemplateSymbol> Symbols, List<TemplateSourceModifier> Modifiers, string? Description, string TemplateType) ReadMetadata(string configPath)
     {
         var symbols = new List<TemplateSymbol>();
@@ -260,6 +267,7 @@ internal static class TemplateProcessor
         }
         list.Add((template.SourceName, projectName));
         list.Add((VersionToken, CliApplication.PackageVersion));
+        list.Add((ArcVersionToken, CliApplication.ArcPackageVersion));
         list.Sort((a, b) => b.Token.Length.CompareTo(a.Token.Length));
         return list;
     }

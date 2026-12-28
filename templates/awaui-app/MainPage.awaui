@@ -30,7 +30,13 @@
 <div class="flex h-full items-center justify-center bg-background p-8 text-foreground">
     <Card Class="w-full max-w-2xl">
         <CardHeader>
-            <Badge Variant="BadgeVariant.Secondary" Class="w-fit">AwAUI __AWAUI_VERSION__ · Arc</Badge>
+            <div class="flex items-center justify-between gap-2">
+                <Badge Variant="BadgeVariant.Secondary" Class="w-fit">AwAUI __AWAUI_VERSION__ · AwA.Arc</Badge>
+                <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" @onclick="ToggleTheme">
+                    <Icon Document="@(Dark ? ArcIcons.Sun : ArcIcons.Moon)" Size="16px" />
+                    @(Dark ? "Light" : "Dark")
+                </Button>
+            </div>
             <CardTitle Class="text-2xl">Welcome to AwAUIApp</CardTitle>
             <CardDescription>编辑 MainPage.awaui 保存即可实时预览；支持 Windows、macOS、Linux、Web、iOS、Android 与 HarmonyOS。</CardDescription>
         </CardHeader>
@@ -43,7 +49,7 @@
             <div class="flex flex-col gap-2">
                 @foreach (var tip in _tips)
                 {
-                    <div @key="tip.Id" class="flex items-center gap-2.5 rounded-control border border-border px-3 py-2">
+                    <div @key="tip.Id" class="flex items-center gap-2.5 rounded-control border border-border bg-surface px-3 py-2">
                         <Badge Variant="BadgeVariant.Outline">@tip.Tag</Badge>
                         <text class="text-sm">@tip.Text</text>
                     </div>
@@ -85,6 +91,9 @@
     sealed record TipItem(int Id, string Tag, string Text);
 
     [State] int _count;
+//#if (UseArc)
+    [State] bool _dark;
+//#endif
     readonly IReadOnlyList<TipItem> _tips =
     [
         new(1, "State", "优先使用 [State] / [Computed] / [Motion] 声明响应式状态，零额外分配。"),
@@ -98,6 +107,13 @@
     protected override void OnMount()
     {
         if (Root is { } root) ArcTheme.Attach(root);
+    }
+
+    void ToggleTheme()
+    {
+        bool next = !Reactive.Untrack(() => Dark);
+        Dark = next;
+        if (Root is { } root) ArcTheme.SetDark(root, next);
     }
 //#endif
 

@@ -5,7 +5,7 @@
 A pure C# cross-platform, self-drawn UI engine featuring declarative components (`.awaui`), standard CSS, a custom rendering pipeline, and built-in F12 DevTools.
 Target platforms: Windows, macOS, Linux, Android, iOS, HarmonyOS, and WebAssembly; runtime: .NET 10–11.
 
-Includes standard Fluent controls, DataGrid, Shadcn UI + Tailwind CSS v4, Charts, MVVM, file-based routing, localization, native Media, WebView, and a CLI / IDE language server.
+Includes standard Fluent controls, DataGrid, Shadcn UI + Tailwind CSS v4, Charts, MVVM, file-based routing, localization, native Media, WebView, and a CLI / IDE language server — with [**AwA.Arc**](https://github.com/AwAUI/AwA.Arc) (`AwAUI.Arc`) as the recommended component library in the default project templates.
 
 ## Showcase
 
@@ -23,12 +23,13 @@ All screenshots below are rendered directly by AwAUI's pure C# engine (`samples/
 
 ```sh
 dotnet new install AwAUI.Templates
-dotnet new awaui-app -n MyApp
+dotnet new awaui-app -n MyApp          # defaults to AwA.Arc (recommended component library)
+# or: dotnet new awaui-arc -n MyApp    # standalone AwA.Arc starter with Debug DevTools
 cd MyApp
 dotnet run
 ```
 
-A desktop app references one package, `AwAUI.Desktop.App` (plus `AwAUI.Markup` for `.awaui` files). It carries the Windows, macOS and Linux backends; each build keeps only the target platform (the `-r` runtime identifier, or the build machine's OS).
+The default templates (`awaui-app`, `awaui-arc`, and `awaui-cross`) use [**AwA.Arc**](https://github.com/AwAUI/AwA.Arc) (`AwAUI.Arc`) + Tailwind CSS v4 as the recommended component library (you can also pass `--UiStack shadcn` or `--UiStack fluent`). A minimal desktop app references `AwAUI.Desktop.App` (plus `AwAUI.Markup` for `.awaui` files). It carries the Windows, macOS and Linux backends; each build keeps only the target platform (the `-r` runtime identifier, or the build machine's OS).
 
 The whole composition root is one line. The platform, GPU rendering (with automatic software fallback), the text engine and the Fluent theme are all defaults; you only call a `Use*` method when you want something different:
 
@@ -70,7 +71,7 @@ The same object provides the clipboard, notifications, message boxes, app paths,
 
 ### DevTools
 
-Templates generated with DevTools (`awaui new … --devtools`, or `--IncludeDevTools true` with `dotnet new`; on by default for `awaui-shadcn` and `awaui-cross`) reference `AwAUI.DevTools` in Debug builds only, so Release builds and `dotnet publish` output contain no DevTools assemblies:
+Templates generated with DevTools (`awaui new … --devtools`, or `--IncludeDevTools true` with `dotnet new`; on by default for `awaui-arc`, `awaui-shadcn`, and `awaui-cross`) reference `AwAUI.DevTools` in Debug builds only, so Release builds and `dotnet publish` output contain no DevTools assemblies:
 
 ```csharp
 return AwAppBuilder.Create()

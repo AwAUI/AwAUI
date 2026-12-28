@@ -4,7 +4,7 @@
   "classifications": [ "AwAUI", "Cross-Platform", "Multi-Platform", "Desktop", "WebAssembly", "iOS", "Android", "HarmonyOS" ],
   "identity": "AwAUI.Templates.Cross",
   "name": "AwAUI Cross-Platform Multi-Head App",
-  "description": "Shared AwAUI core UI library with selectable platform heads (Desktop, Browser/WASM, iOS, Android, HarmonyOS), Shadcn, Arc, or Fluent UI stack, optional MVVM and Headless tests.",
+  "description": "Shared AwAUI core UI library with selectable platform heads (Desktop, Browser/WASM, iOS, Android, HarmonyOS), AwA.Arc by default (recommended; optional Shadcn or Fluent), optional MVVM and Headless tests.",
   "shortName": [ "awaui-cross", "awaui-multi", "awaui-cross-platform" ],
   "sourceName": "AwAUICrossApp",
   "preferNameDirectory": true,
@@ -46,11 +46,11 @@
     "UiStack": {
       "type": "parameter",
       "datatype": "choice",
-      "defaultValue": "shadcn",
-      "description": "Primary UI component stack: shadcn (AwAUI.Shadcn + Tailwind v4), arc (AwAUI.Arc + Tailwind v4), or fluent (AwAUI.Controls + Fluent).",
+      "defaultValue": "arc",
+      "description": "Primary UI component stack: arc (Recommended — AwA.Arc + Tailwind v4), shadcn (AwAUI.Shadcn + Tailwind v4), or fluent (AwAUI.Controls + Fluent).",
       "choices": [
-        { "choice": "shadcn", "description": "AwAUI.Shadcn + Tailwind v4 + Lucide Icons" },
-        { "choice": "arc", "description": "AwAUI.Arc + Tailwind v4 + OKLCH & Spring Motion" },
+        { "choice": "arc", "description": "AwA.Arc (Recommended) — OKLCH colors, spring motion & Tailwind v4" },
+        { "choice": "shadcn", "description": "AwAUI.Shadcn — New York v4 + Tailwind v4 + Lucide Icons" },
         { "choice": "fluent", "description": "AwAUI.Controls + Fluent Theme" }
       ]
     },
