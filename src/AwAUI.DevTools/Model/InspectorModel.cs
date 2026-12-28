@@ -39,19 +39,42 @@ internal sealed class SearchResult
     public readonly string Label;
 }
 
-/// <summary>事件日志的一条。</summary>
+/// <summary>事件日志的一条（延迟格式化 JSON 参数，避免未打开日志面板时的每事件序列化开销 / #291）。</summary>
 internal sealed class LogEntry
 {
+    readonly JsonObject? _rawParams;
+    string? _detail;
+
     public LogEntry(long seq, string method, string detail)
     {
         Seq = seq;
         Method = method;
-        Detail = detail;
+        _detail = detail;
+    }
+
+    public LogEntry(long seq, string method, JsonObject rawParams)
+    {
+        Seq = seq;
+        Method = method;
+        _rawParams = rawParams;
     }
 
     public readonly long Seq;
     public readonly string Method;
-    public readonly string Detail;
+
+    public string Detail
+    {
+        get
+        {
+            if (_detail is null)
+            {
+                string detail = _rawParams?.ToJsonString() ?? string.Empty;
+                if (detail.Length > 160) detail = detail.Substring(0, 157) + "…";
+                _detail = detail;
+            }
+            return _detail;
+        }
+    }
 }
 
 /// <summary>正在编辑的声明：哪一块（规则 id 或内联样式）的第几条，-1 表示新增一条。</summary>
@@ -113,6 +136,7 @@ internal sealed partial class InspectorModel : IDisposable
     bool _hasComponentsDomain;
     bool _componentsEnabled;
     bool _hasPerfDomain = true;
+    bool _cssEnabled;
     bool _perfEnabled;
     bool _perfEnabling;
     bool _perfLiveWanted = true;
@@ -120,6 +144,7 @@ internal sealed partial class InspectorModel : IDisposable
     bool _resourcesEnabled;
     bool _resourcesEnabling;
     readonly List<PerfFrameEntry> _perfHistory = new();
+    readonly double[] _perfSortScratch = new double[MaxPerfHistory];
     readonly List<Action> _perfReadyActions = new();
     readonly List<Action> _resourcesReadyActions = new();
     readonly List<TargetSummary> _targets = new();
@@ -128,7 +153,15 @@ internal sealed partial class InspectorModel : IDisposable
     bool _searchScheduled;
     bool _refreshQueued;
     bool _refreshAfterEdit;
+    long _lastPerfUiTimestampMs;
+    int _perfBurstFrames;
+    bool _perfUiDirty;
+    System.Threading.Timer? _perfUiTimer;
     bool _disposed;
+
+    /// <summary>高刷场景下性能面板 UI 刷新最小间隔（ms，约 15Hz，避免 144Hz 下每帧全量重建面板拖慢主窗口 / #291）。</summary>
+    internal long PerfUiThrottleIntervalMs { get; set; } = 66;
+    const int PerfThrottleWarmupFrames = 8;
 
     public InspectorModel(DevToolsClient client, IDispatcher dispatcher, string? targetId, string? pairingToken)
     {
@@ -414,8 +447,9 @@ internal sealed partial class InspectorModel : IDisposable
             _hasConsoleDomain = domains is null || HasDomain(domains, "Console");
             Call("App.enable", null, null);
             Call("Tree.enable", null, null);
-            Call("Css.enable", null, null);
             Call("Overlay.enable", null, null);
+            // Css 域按需懒启用（选中元素或强制伪状态时再启用），避免打开面板即挂上 RenderPipeline.ComputedStyleChanged 禁用全部 6 条增量快路径（#291）
+            SyncCssDomain();
             if (_hasComponentsDomain)
                 Call("Components.enable", null, ce => { if (!ce.IsError) _componentsEnabled = true; });
             LoadStyleSheets();
@@ -447,9 +481,10 @@ internal sealed partial class InspectorModel : IDisposable
         _hiddenNodes.Clear();
         ClearStyles();
         Loaded = false;
+        _cssEnabled = false;
         Call("Tree.enable", null, null);
-        Call("Css.enable", null, null);
         Call("Overlay.enable", null, null);
+        SyncCssDomain();
         if (_hasComponentsDomain)
             Call("Components.enable", null, ce => { if (!ce.IsError) _componentsEnabled = true; });
         LoadStyleSheets();
@@ -834,13 +869,16 @@ internal sealed partial class InspectorModel : IDisposable
                 }
                 int structure = Tree.StructureVersion;
                 if (!Tree.Apply(name, e.Params)) return;
+                bool selectionCleared = false;
                 if (Selected is { } sel && Tree.Get(sel.Id) != sel)
                 {
                     Selected = null;
+                    selectionCleared = true;
                     CancelAttributeEdit();
                     AttributesError = null;
                     ResetForcedPseudoStates(StyledId(sel), notify: true);
                     ClearStyles();
+                    SyncCssDomain();
                     SelectionChanged?.Invoke(null);
                 }
                 // 不在这里夹紧滚动位置：那要摊平整个行列表，一帧里几百条结构事件就是「事件数 × 行数」的工作量。
@@ -850,7 +888,8 @@ internal sealed partial class InspectorModel : IDisposable
                 // 结构或文本变化可能改变选中元素的盒；属性 / 伪状态变化另由 computedStyleInvalidated 报告
                 if (name is "childrenChanged" or "childMoved" or "textChanged") ScheduleRefresh();
                 if (name is "attributesChanged" or "pseudoStateChanged") BumpStyles();
-                ChromeRevision.Value++;
+                // 仅选中态变更时才刷新外框/面包屑，避免高频 Tree.* 事件每帧重建整个 DevTools Chrome（#291）
+                if (selectionCleared) ChromeRevision.Value++;
                 return;
             case "Overlay":
                 if (name == "nodePicked" && e.Params["nodeId"] is JsonNumber pn && pn.TryGetInt64(out long picked))
@@ -913,6 +952,7 @@ internal sealed partial class InspectorModel : IDisposable
         PerfRecording = false;
         _perfReadyActions.Clear();
         _resourcesReadyActions.Clear();
+        _cssEnabled = false;
         LinkEvents = false;
         ResetNetworkAndConsoleOnDisconnect();
         // 协议层在断开时已经撤销强制伪状态，面板只需复位开关
@@ -923,11 +963,22 @@ internal sealed partial class InspectorModel : IDisposable
         SetStatus("Disconnected");
     }
 
+    void SyncCssDomain()
+    {
+        if (!Connected)
+        {
+            _cssEnabled = false;
+            return;
+        }
+        bool want = (ActivePanel == PanelTab.Elements && Selected is not null) || _forcedPseudoStates.Count > 0;
+        if (want == _cssEnabled) return;
+        _cssEnabled = want;
+        Call(want ? "Css.enable" : "Css.disable", null, null);
+    }
+
     void AddLog(DevToolsEvent e)
     {
-        string detail = e.Params.ToJsonString();
-        if (detail.Length > 160) detail = detail.Substring(0, 157) + "…";
-        _log.AddLast(new LogEntry(++_logSeq, e.Method, detail));
+        _log.AddLast(new LogEntry(++_logSeq, e.Method, e.Params));
         while (_log.Count > MaxLogEntries) _log.RemoveFirst();
         LogRevision.Value++;
     }
@@ -1013,6 +1064,7 @@ internal sealed partial class InspectorModel : IDisposable
         var states = new JsonArray();
         foreach (var state in ForceablePseudoStates)
             if (_forcedPseudoStates.Contains(state)) states.Add(state);
+        SyncCssDomain();
         Call("Css.forcePseudoState", new JsonObject { ["nodeId"] = nodeId, ["states"] = states }, r =>
         {
             if (!r.IsError) return;
@@ -1386,6 +1438,7 @@ internal sealed partial class InspectorModel : IDisposable
         }
         else if (highlight && HoveredId == 0) Call("Overlay.hideHighlight", null, null);
         BumpTree();
+        SyncCssDomain();
         if (changed)
         {
             SideScrollTop = 0;
@@ -1536,6 +1589,7 @@ internal sealed partial class InspectorModel : IDisposable
             ActivateConsolePanel();
         else
             BumpStyles();
+        SyncCssDomain();
     }
 
     public void SetTab(SideTab tab)
@@ -1739,10 +1793,15 @@ internal sealed partial class InspectorModel : IDisposable
         ReviewingRecording = false;
         RecordedFrames = Array.Empty<PerfFrameEntry>();
         RecordingTruncated = false;
+        _lastPerfUiTimestampMs = 0;
+        _perfBurstFrames = 0;
+        _perfUiDirty = false;
         BumpPerf();
         if (Connected && _perfEnabled)
             Call("Perf.clearHistory", null, null);
     }
+
+    static long NowMonotonicMs() => System.Diagnostics.Stopwatch.GetTimestamp() * 1000L / System.Diagnostics.Stopwatch.Frequency;
 
     void OnPerfFrame(JsonObject parameters)
     {
@@ -1754,8 +1813,53 @@ internal sealed partial class InspectorModel : IDisposable
         PerfTotalFrames++;
         if (entry.Dropped) PerfDroppedFrames++;
         if (entry.CpuUsagePercent is { } cpu) PerfCpuUsagePercent = cpu;
+        if (ReviewingRecording) return;
+
+        long nowMs = NowMonotonicMs();
+        long throttleMs = PerfUiThrottleIntervalMs;
+        bool inWarmup = _perfBurstFrames < PerfThrottleWarmupFrames;
+        if (throttleMs <= 0 || _lastPerfUiTimestampMs == 0 || inWarmup || (nowMs - _lastPerfUiTimestampMs) >= throttleMs)
+        {
+            if (nowMs - _lastPerfUiTimestampMs < throttleMs) _perfBurstFrames++;
+            else _perfBurstFrames = 1;
+            _lastPerfUiTimestampMs = nowMs;
+            _perfUiDirty = false;
+            RecomputePerfWindow();
+            BumpPerf();
+        }
+        else
+        {
+            _perfUiDirty = true;
+            SchedulePerfUiFlush(throttleMs);
+        }
+    }
+
+    void SchedulePerfUiFlush(long delayMs)
+    {
+        if (_disposed) return;
+        if (_perfUiTimer is null)
+        {
+            _perfUiTimer = new System.Threading.Timer(static state =>
+            {
+                var self = (InspectorModel)state!;
+                if (self._disposed) return;
+                self._dispatcher.Post(self.FlushPendingPerfUi);
+            }, this, (int)Math.Max(1, delayMs), System.Threading.Timeout.Infinite);
+        }
+        else
+        {
+            try { _perfUiTimer.Change((int)Math.Max(1, delayMs), System.Threading.Timeout.Infinite); }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
+    void FlushPendingPerfUi()
+    {
+        if (_disposed || !_perfUiDirty || ReviewingRecording) return;
+        _perfUiDirty = false;
+        _lastPerfUiTimestampMs = NowMonotonicMs();
         RecomputePerfWindow();
-        if (!ReviewingRecording) BumpPerf();
+        BumpPerf();
     }
 
     void RecomputePerfWindow()
@@ -1770,7 +1874,7 @@ internal sealed partial class InspectorModel : IDisposable
             PerfWindowDroppedFrames = 0;
             return;
         }
-        var totals = new double[n];
+        double[] totals = n <= _perfSortScratch.Length ? _perfSortScratch : new double[n];
         double sum = 0;
         double max = 0;
         int dropped = 0;
@@ -1782,7 +1886,7 @@ internal sealed partial class InspectorModel : IDisposable
             if (ms > max) max = ms;
             if (_perfHistory[i].Dropped) dropped++;
         }
-        Array.Sort(totals);
+        Array.Sort(totals, 0, n);
         int p95Idx = Math.Clamp((int)Math.Ceiling(0.95 * n) - 1, 0, n - 1);
         PerfAvgFrameMs = sum / n;
         PerfP95FrameMs = totals[p95Idx];
@@ -2425,7 +2529,7 @@ internal sealed partial class InspectorModel : IDisposable
             if (Picking) _client.Call("Overlay.setInspectMode", new JsonObject { ["mode"] = "none" }, TargetId, null);
             _client.Call("Overlay.hideHighlight", null, TargetId, null);
             _client.Call("Overlay.disable", null, TargetId, null);
-            _client.Call("Css.disable", null, TargetId, null);
+            if (_cssEnabled) _client.Call("Css.disable", null, TargetId, null);
             _client.Call("Tree.disable", null, TargetId, null);
             if (_perfEnabled)
             {
@@ -2437,6 +2541,9 @@ internal sealed partial class InspectorModel : IDisposable
             DisposeNetworkAndConsole();
         }
         _disposed = true;
+        _cssEnabled = false;
+        _perfUiTimer?.Dispose();
+        _perfUiTimer = null;
         _client.EventReceived -= OnEvent;
         _client.Disconnected -= OnDisconnected;
         _client.Reconnected -= OnReconnected;
