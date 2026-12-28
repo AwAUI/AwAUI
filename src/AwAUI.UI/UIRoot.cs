@@ -575,9 +575,17 @@ public sealed class UIRoot
         StableSortByDepth(requested);
         try
         {
-            foreach (var component in requested)
-                if (component._mounted && !component._unmounting)
-                    _reconciler.RebuildStandalone(component);
+            _reconciler.BeginLayoutRebuildRound();
+            try
+            {
+                foreach (var component in requested)
+                    if (component._mounted && !component._unmounting && !_reconciler.WasBuiltInCurrentLayoutRound(component))
+                        _reconciler.RebuildStandalone(component);
+            }
+            finally
+            {
+                _reconciler.EndLayoutRebuildRound();
+            }
             Commit();
             if (_deferred.Count > 0) FinishDeferred();
             FocusManager.FlushRemovedFocus();
