@@ -7,8 +7,8 @@
     <StackTraceSupport>false</StackTraceSupport>
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <GarbageCollectionAdaptationMode>1</GarbageCollectionAdaptationMode>
-    <BuildrootImage Condition="'$(BuildrootImage)' == ''">elika-edge-armv7-build:2020.05</BuildrootImage>
-    <Arm32Tools>$(MSBuildThisFileDirectory)</Arm32Tools>
+    <BuildrootImage Condition="'$(BuildrootImage)' == ''">awaui-armhf:buster</BuildrootImage>
+    <Arm32Tools>$(MSBuildThisFileDirectory.TrimEnd('/\'))</Arm32Tools>
     <Arm32Output>$(RepoRoot)artifacts/buildroot-arm32</Arm32Output>
     <TouchCycles Condition="'$(TouchCycles)' == ''">64</TouchCycles>
     <MemoryKiB Condition="'$(MemoryKiB)' == ''">62212</MemoryKiB>
@@ -24,11 +24,14 @@
            Text="The host ILC and linux-arm NativeAOT runtime pack are required." />
     <MakeDir Directories="$(Arm32Output)" />
     <ItemGroup>
-      <_Arm32Arg Include="$(TargetPath)" />
-      <_Arm32Arg Include="-o:$(Arm32Output)/smoke.o" />
-      <_Arm32Arg Include="@(DefaultFrameworkAssemblies->'-r:%(FullPath)')" />
-      <_Arm32Reference Include="@(ReferenceCopyLocalPaths)" Condition="'%(ReferenceCopyLocalPaths.ReferenceSourceTarget)' == 'ProjectReference' and '%(ReferenceCopyLocalPaths.Extension)' == '.dll'" />
-      <_Arm32Arg Include="@(_Arm32Reference->'-r:%(FullPath)')" />
+      <_Arm32Arg Include="&quot;$(TargetPath)&quot;" />
+      <_Arm32Arg Include="-o:&quot;$(Arm32Output)/smoke.o&quot;" />
+      <_Arm32Reference Include="@(DefaultFrameworkAssemblies)" />
+      <_Arm32Reference Include="@(ReferenceCopyLocalPaths)" Exclude="@(DefaultFrameworkAssemblies)"
+                       Condition="'%(ReferenceCopyLocalPaths.Extension)' == '.dll' and
+                                  ('%(ReferenceCopyLocalPaths.ReferenceSourceTarget)' == 'ProjectReference' or
+                                   '%(ReferenceCopyLocalPaths.AssetType)' == 'runtime')" />
+      <_Arm32Arg Include="@(_Arm32Reference->'-r:&quot;%(FullPath)&quot;')" />
       <_Arm32Arg Include="--targetos:linux;--targetarch:arm;--dehydrate;-O;--Os;--parallelism:3;--scanreflection;--methodbodyfolding:all;--resilient" />
       <_Arm32Arg Include="@(AutoInitializedAssemblies->'--initassembly:%(Identity)')" />
       <_Arm32Arg Include="--generateunmanagedentrypoints:System.Private.CoreLib,HIDDEN" />
@@ -43,15 +46,23 @@
   </Target>
 
   <Target Name="BuildrootLink" DependsOnTargets="BuildrootObject">
+    <PropertyGroup>
+      <_Arm32Runtime>$(IlcFrameworkNativePath.TrimEnd('/\'))</_Arm32Runtime>
+    </PropertyGroup>
     <Exec Timeout="150000"
-          Command="docker run --rm --pull=never --network=none --cpus=2 --memory=768m --mount &quot;type=bind,source=$(Arm32Tools),target=/tools,readonly&quot; --mount &quot;type=bind,source=$(IlcFrameworkNativePath),target=/runtime,readonly&quot; --mount &quot;type=bind,source=$(Arm32Output),target=/out&quot; -w /out &quot;$(BuildrootImage)&quot; timeout -k 3 120 sh /tools/link.sh" />
+          Command="docker run --rm --pull=never --network=none --cpus=2 --memory=768m --mount &quot;type=bind,source=$(Arm32Tools),target=/tools,readonly&quot; --mount &quot;type=bind,source=$(_Arm32Runtime),target=/runtime,readonly&quot; --mount &quot;type=bind,source=$(Arm32Output),target=/out&quot; -w /out &quot;$(BuildrootImage)&quot; timeout -k 3 120 sh /tools/link.sh" />
   </Target>
 
-  <Target Name="BuildrootSmoke" DependsOnTargets="BuildrootLink;BuildrootReplay" />
+  <Target Name="BuildrootSmoke" DependsOnTargets="_ValidateBuildrootReplay;BuildrootLink;BuildrootReplay" />
 
-  <Target Name="BuildrootReplay">
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(MemoryKiB)', '^[0-9]{4,6}$')) or ! $([System.Text.RegularExpressions.Regex]::IsMatch('$(TouchCycles)', '^[0-9]{1,4}$'))"
-           Text="MemoryKiB and TouchCycles must be positive integers." />
+  <Target Name="_ValidateBuildrootReplay">
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(MemoryKiB)', '^[1-9][0-9]{3,5}$'))"
+           Text="MemoryKiB must be a positive integer with 4 to 6 digits." />
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(TouchCycles)', '^[1-9][0-9]{0,3}$')) or $(TouchCycles) &gt; 1024"
+           Text="TouchCycles must be an integer from 1 to 1024." />
+  </Target>
+
+  <Target Name="BuildrootReplay" DependsOnTargets="_ValidateBuildrootReplay">
     <Exec Timeout="160000"
           Command="docker run --rm --pull=never --network=none --read-only --tmpfs /tmp:size=8m --cpus=2 --ulimit core=0 --memory=$(MemoryKiB)k --memory-swap=$(MemoryKiB)k --mount &quot;type=bind,source=$(Arm32Tools),target=/tools,readonly&quot; --mount &quot;type=bind,source=$(Arm32Output),target=/out,readonly&quot; &quot;$(BuildrootImage)&quot; timeout -k 3 140 sh /tools/replay.sh $(TouchCycles) $(MemoryKiB)" />
   </Target>

@@ -49,7 +49,10 @@ int64_t __time64(int64_t *p) {
 }
 int __pthread_cond_timedwait64(pthread_cond_t *cond, pthread_mutex_t *mutex, const TS *until) {
     struct timespec t;
-    int err=narrow(&t,until);
+    /* Long runtime waits can use a deadline beyond the last time32 second. */
+    TS deadline=*until;
+    if (deadline.sec > INT32_MAX) deadline.sec=INT32_MAX;
+    int err=narrow(&t,&deadline);
     return err ? err : pthread_cond_timedwait(cond,mutex,&t);
 }
 int __clock_nanosleep_time64(clockid_t clock,int flags,const TS *req,TS *rem) {
@@ -77,7 +80,11 @@ STAT_ADAPTER(__lstat64_time64,const char *,lstat)
 int __futimens64(int fd,const TS *times) {
     struct timespec t[2];
     if(!times) return futimens(fd,NULL);
-    if (narrow(t,times) || narrow(t+1,times+1)) { errno=EOVERFLOW; return -1; }
+    for (int i=0; i<2; ++i) {
+        if (times[i].nsec == UTIME_NOW || times[i].nsec == UTIME_OMIT)
+            t[i]=(struct timespec){0,times[i].nsec};
+        else if (narrow(&t[i],&times[i])) { errno=EOVERFLOW; return -1; }
+    }
     return futimens(fd,t);
 }
 int __getrusage64(int who,Usage *out) {
@@ -91,7 +98,9 @@ int __getrusage64(int who,Usage *out) {
 }
 /* The demo uses no socket timestamps, timestamped ioctls or blocking lock deadlines.
  * Tail-call the corresponding glibc routine without touching variadic arguments. */
-#define FORWARD(a,b) __asm__(".text\n.arm\n.balign 4\n.global " #a "\n.type " #a ",%function\n" #a ":\n b " #b "\n")
+#define FORWARD(a,b) __asm__(".pushsection .text." #a ",\"ax\",%progbits\n" \
+    ".arm\n.balign 4\n.global " #a "\n.type " #a ",%function\n" \
+    #a ":\n b " #b "\n.size " #a ",.-" #a "\n.popsection\n")
 FORWARD(__ioctl_time64,ioctl);
 FORWARD(__fcntl_time64,fcntl64);
 FORWARD(__prctl_time64,prctl);

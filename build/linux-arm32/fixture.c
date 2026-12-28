@@ -3,9 +3,11 @@
 #define _FILE_OFFSET_BITS 64
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <poll.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +21,7 @@ _Static_assert(sizeof(struct fb_var_screeninfo) == 160, "fb_var_screeninfo");
 _Static_assert(sizeof(struct input_event) == 16, "armhf input_event");
 
 static int screen = -1, touch = -1, feed = -1, legacy;
+static unsigned int remaining;
 extern int __real_ioctl(int, unsigned long, ...);
 extern int __real_poll(struct pollfd *, nfds_t, int);
 
@@ -26,7 +29,12 @@ static void set_bit(uint8_t *bits, int code) {
     bits[code / 8] |= 1u << (code % 8);
 }
 
-int __wrap_ioctl(int fd, unsigned long request, void *arg) {
+int __wrap_ioctl(int fd, unsigned long request, ...) {
+    va_list args;
+    va_start(args, request);
+    void *arg = va_arg(args, void *);
+    va_end(args);
+
     struct stat st;
     if (request == FBIOGET_FSCREENINFO && !fstat(fd, &st) && S_ISREG(st.st_mode)) {
         screen = fd;
@@ -45,12 +53,19 @@ int __wrap_ioctl(int fd, unsigned long request, void *arg) {
         return 0;
     }
     if (request == EVIOCGBIT(EV_ABS, 64) && !fstat(fd, &st) && S_ISREG(st.st_mode)) {
+        const char *cycles = getenv("AWAUI_TOUCH_CYCLES");
+        char *end;
+        if (!cycles) _Exit(43);
+        unsigned long count = strtoul(cycles, &end, 10);
+        if (*end || count < 1 || count > 1024) _Exit(43);
+        remaining = (unsigned int)count;
         int pipes[2];
-        if (pipe2(pipes, O_NONBLOCK | O_CLOEXEC) || dup2(pipes[0], fd) != fd) _Exit(42);
+        if (pipe2(pipes, O_NONBLOCK | O_CLOEXEC) || dup3(pipes[0], fd, O_CLOEXEC) != fd) _Exit(42);
         close(pipes[0]);
         touch = fd;
         feed = pipes[1];
         legacy = getenv("LEGACY_TOUCH") != NULL;
+        memset(arg, 0, 64);
         set_bit(arg, ABS_X);
         set_bit(arg, ABS_Y);
         if (!legacy) {
@@ -63,6 +78,7 @@ int __wrap_ioctl(int fd, unsigned long request, void *arg) {
     }
     if (fd != touch) return __real_ioctl(fd, request, arg);
     if (request == EVIOCGBIT(EV_KEY, 64)) {
+        memset(arg, 0, 64);
         set_bit(arg, BTN_TOUCH);
         return 64;
     }
@@ -106,13 +122,22 @@ static const struct input_event single[] = {
     SINGLE(512,300), DROP, SINGLE(582,36), RELEASE
 };
 
+_Static_assert(sizeof type_b <= PIPE_BUF && sizeof single <= PIPE_BUF, "atomic pipe writes");
+
 int __wrap_poll(struct pollfd *fds, nfds_t count, int timeout) {
-    static unsigned int reports;
-    if (count == 3 && touch >= 0 && fds[1].fd == touch) {
-        if (fds[0].fd < 0 || ++reports > 1024) _Exit(43);
-        const void *events = legacy ? single : type_b;
-        size_t length = legacy ? sizeof single : sizeof type_b;
-        if (write(feed, events, length) != (ssize_t)length) _Exit(44);
+    if (remaining && count == 3 && touch >= 0 && fds[1].fd == touch) {
+        if (fds[0].fd < 0) _Exit(43);
+        /* A wakeup or EINTR can return to poll before the previous batch is drained. */
+        int pending;
+        if (__real_ioctl(touch, FIONREAD, &pending) < 0) return -1;
+        if (!pending) {
+            const void *events = legacy ? single : type_b;
+            size_t length = legacy ? sizeof single : sizeof type_b;
+            ssize_t written = write(feed, events, length);
+            if (written < 0 && (errno == EINTR || errno == EAGAIN)) return -1;
+            if (written != (ssize_t)length) _Exit(44);
+            --remaining;
+        }
     }
     return __real_poll(fds, count, timeout);
 }

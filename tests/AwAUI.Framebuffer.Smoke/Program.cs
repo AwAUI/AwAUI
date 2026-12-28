@@ -60,16 +60,17 @@ internal static class Program
 internal sealed class Probe(FramebufferPlatform platform, RenderTarget target, FileStream? screen, int cycles) : IWindowEvents
 {
     // 触摸序列由本机 C 夹具写入 evdev 管道。这里独立检查框架实际交付的指针事件。
-    static readonly (RawPointerEventType Type, int X, int Y)[] Expected =
+    // Type B 的指针 ID 为 slot 0 的 tracking ID + 1。第二指使用的 10 不应产生指针 11。
+    static readonly (RawPointerEventType Type, int X, int Y, int TypeBId)[] Expected =
     [
-        (Down, 582, 36), (Up, 582, 36), (Down, 451, 36), (Up, 451, 36),
-        (Down, 0, 0), (Move, 1023, 599), (Up, 1023, 599),
-        (Down, 512, 300), (Cancel, 512, 300), (Down, 582, 36), (Up, 582, 36),
+        (Down, 582, 36, 8), (Up, 582, 36, 8), (Down, 451, 36, 9), (Up, 451, 36, 9),
+        (Down, 0, 0, 10), (Move, 1023, 599, 10), (Up, 1023, 599, 10),
+        (Down, 512, 300, 12), (Cancel, 512, 300, 12), (Down, 582, 36, 13), (Up, 582, 36, 13),
     ];
 
     int _events, _samples;
     bool _guarded, _presented;
-    long _pointer;
+    readonly bool _legacy = Environment.GetEnvironmentVariable("LEGACY_TOUCH") != null;
     readonly Stopwatch _elapsed = Stopwatch.StartNew();
 
     public void OnFrame(TimeSpan timestamp)
@@ -113,13 +114,17 @@ internal sealed class Probe(FramebufferPlatform platform, RenderTarget target, F
     {
         if (e.Device != PointerType.Touch) throw new InvalidOperationException("Expected touch input.");
         int x = (int)MathF.Round(e.Position.X), y = (int)MathF.Round(e.Position.Y);
-        if (e.Type == Down) _pointer = e.PointerId;
         if (screen != null)
         {
-            var expected = Expected[_events % Expected.Length];
-            if ((e.Type, x, y) != expected || e.PointerId != _pointer ||
-                e.Buttons != (e.Type is Down or Move ? PointerButtons.Left : PointerButtons.None))
-                throw new InvalidOperationException($"Touch {_events}: {e.Type} ({x},{y}), expected {expected}.");
+            var (type, px, py, typeBId) = Expected[_events % Expected.Length];
+            int id = _legacy ? 1 : typeBId;
+            var changed = type is Down or Up ? PointerButtons.Left : PointerButtons.None;
+            var buttons = type is Down or Move ? PointerButtons.Left : PointerButtons.None;
+            if ((e.Type, x, y) != (type, px, py) || e.PointerId != id ||
+                e.ChangedButton != changed || e.Buttons != buttons)
+                throw new InvalidOperationException(
+                    $"Touch {_events}: {e.Type} ({x},{y}) id={e.PointerId} changed={e.ChangedButton} buttons={e.Buttons}, " +
+                    $"expected {type} ({px},{py}) id={id} changed={changed} buttons={buttons}.");
         }
         _events++;
         if (!_guarded) Paint(x, y, e.Type is Down or Move ? Color.White : Color.Black);

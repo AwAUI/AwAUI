@@ -15,6 +15,12 @@ link() {
         /runtime/libSystem.Security.Cryptography.Native.OpenSsl.a /runtime/libz.a \
         /runtime/libbrotlienc.a /runtime/libbrotlidec.a /runtime/libbrotlicommon.a /runtime/libzstd.a \
         -Wl,--end-group -pthread -ldl -lrt -lm
+
+    # Compare numeric version components, including patch levels such as GLIBC_2.2.5.
+    versions=$(LC_ALL=C arm-linux-gnueabihf-readelf --wide --version-info "$output")
+    required=$(printf '%s\n' "$versions" | sed -n 's/.*Name: GLIBC_\([^ ]*\).*/\1/p' | sort -V | tail -n 1)
+    echo "$output requires GLIBC_$required (target GLIBC_2.28)"
+    test -n "$required" && test "$(printf '%s\n' 2.28 "$required" | sort -V | tail -n 1)" = 2.28 || exit 1
 }
 
 # Keep the kernel fixture out of the device executable.
