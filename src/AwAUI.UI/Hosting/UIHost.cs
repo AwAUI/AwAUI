@@ -1734,6 +1734,12 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         RequestFrame();
     }
 
+    void IWindowLifecycleEvents.OnPresentationInvalidated()
+    {
+        _needsPresent = true;
+        RequestFrame();
+    }
+
     void IWindowLifecycleEvents.OnActivated(bool activated)
     {
         if (activated && IsModalBlocked)

@@ -58,6 +58,21 @@ public sealed unsafe class D3D11Device : GpuDevice
     readonly IntPtr _uniformBuffer;
     readonly IntPtr _bufferBasesBuffer;
     readonly Queue<D3D11Submission> _inFlight = new Queue<D3D11Submission>();
+    int _activeSwapchainCount;
+
+    /// <summary>
+    /// 当前设备生效的在途提交预算：单窗口为 <see cref="MaxFramesInFlight"/>（3），
+    /// 打开多个共享同一设备的窗口（例如主窗口 + 独立 DevTools 窗口）时按活跃交换链数扩展（上限 9），
+    /// 避免双窗口争抢 3 个槽位导致提前阻塞掉帧（#291）。
+    /// </summary>
+    internal int EffectiveMaxFramesInFlight => MaxFramesInFlight * Math.Clamp(_activeSwapchainCount, 1, 3);
+
+    internal void RegisterSwapchain() => _activeSwapchainCount++;
+
+    internal void UnregisterSwapchain()
+    {
+        if (_activeSwapchainCount > 0) _activeSwapchainCount--;
+    }
     readonly List<UploadChunk> _freeChunks = new List<UploadChunk>();
     readonly List<StagingEntry> _freeStagingTextures = new List<StagingEntry>();
     readonly Stack<IntPtr> _freeEventQueries = new Stack<IntPtr>(MaxFramesInFlight + 1);
@@ -584,7 +599,8 @@ public sealed unsafe class D3D11Device : GpuDevice
     {
         ThrowIfDisposed();
         Recycle(block: false);
-        while (_inFlight.Count >= MaxFramesInFlight) Recycle(block: true);
+        int limit = EffectiveMaxFramesInFlight;
+        while (_inFlight.Count >= limit) Recycle(block: true);
         return new D3D11CommandList(this);
     }
 

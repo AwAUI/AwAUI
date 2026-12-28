@@ -339,6 +339,18 @@ internal struct NCCALCSIZE_PARAMS
     public IntPtr lppos;
 }
 
+/// <summary>APPBARDATA（shellapi.h）：SHAppBarMessage 查询自动隐藏任务栏所在边。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct APPBARDATA
+{
+    public uint cbSize;
+    public IntPtr hWnd;
+    public uint uCallbackMessage;
+    public uint uEdge;
+    public RECT rc;
+    public IntPtr lParam;
+}
+
 /// <summary>DEVMODEW（wingdi.h，显示模式查询布局）：固定 220 字节，用于经 EnumDisplaySettingsW 读取显示器刷新率。</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct DEVMODEW

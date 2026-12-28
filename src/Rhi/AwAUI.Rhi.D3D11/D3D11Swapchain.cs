@@ -30,6 +30,7 @@ public sealed class D3D11Swapchain : GpuSwapchain
     PixelSize _size;
     D3D11Texture? _texture;
     long _backBufferGeneration;
+    long _appliedResetGeneration;
     bool _firstPresent = true;
     bool _disposed;
 
@@ -40,7 +41,9 @@ public sealed class D3D11Swapchain : GpuSwapchain
         _hwnd = surface.Hwnd;
         _size = size;
         _syncToVBlank = ReadVSyncEnabled();
+        _appliedResetGeneration = surface.PresentationResetGeneration;
         CreateSwapchain(size);
+        _device.RegisterSwapchain();
         _surface.SetGpuPresented(true);
     }
 
@@ -347,10 +350,12 @@ public sealed class D3D11Swapchain : GpuSwapchain
     {
         if (_disposed) throw new ObjectDisposedException(nameof(D3D11Swapchain));
         if (_size.IsEmpty) return null;
+        long surfaceResetGen = _surface?.PresentationResetGeneration ?? 0;
         bool wantsComposition = _surface?.RequiresCompositionSwapChain == true && !_compositionUnavailable;
-        if (_swapChain != IntPtr.Zero && wantsComposition != _usingComposition)
+        if (_swapChain != IntPtr.Zero && (wantsComposition != _usingComposition || surfaceResetGen != _appliedResetGeneration))
         {
             ReleaseSwapchainResources();
+            _appliedResetGeneration = surfaceResetGen;
             CreateSwapchain(_size);
             _firstPresent = true;
         }
@@ -427,6 +432,7 @@ public sealed class D3D11Swapchain : GpuSwapchain
     {
         if (_disposed) return;
         _disposed = true;
+        _device.UnregisterSwapchain();
         _surface?.SetGpuPresented(false);
         ReleaseSwapchainResources();
         GC.KeepAlive(_device);

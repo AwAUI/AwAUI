@@ -97,6 +97,57 @@ public sealed class D3D11LifecycleTests
     }
 
     [Fact]
+    public void Presentation_reset_generation_recreates_swapchain_on_next_visible_acquire()
+    {
+        // #296：运行期切换 ExcludeFromCapture 递增 PresentationResetGeneration 时，
+        // 初始代次不重复重建；运行期递增后在下次可见 AcquireNextTexture 重建交换链；空尺寸期间延迟到恢复非空尺寸后重建。
+        using var harness = new FakeD3D11ComHarness();
+        using var device = harness.CreateDevice();
+        var surface = new FakeWin32Surface(new PixelSize(400, 300)) { ResetGeneration = 1 };
+        using var swapchain = (D3D11Swapchain)device.CreateSwapchain(surface);
+        IntPtr initialHandle = swapchain.Handle;
+
+        // 1. 构造时已同步初始代次：首次 Acquire 不触发重建
+        Assert.NotNull(swapchain.AcquireNextTexture());
+        Assert.Equal(initialHandle, swapchain.Handle);
+
+        // 2. 运行期递增代次：下一次 Acquire 释放旧交换链并创建新交换链
+        surface.ResetGeneration = 2;
+        Assert.NotNull(swapchain.AcquireNextTexture());
+        IntPtr rebuiltHandle = swapchain.Handle;
+        Assert.NotEqual(IntPtr.Zero, rebuiltHandle);
+        Assert.NotEqual(initialHandle, rebuiltHandle);
+
+        // 3. 最小化（空尺寸）期间递增代次：Acquire 返回 null，恢复非空尺寸后才重建
+        swapchain.Resize(default);
+        surface.ResetGeneration = 3;
+        Assert.Null(swapchain.AcquireNextTexture());
+
+        swapchain.Resize(new PixelSize(400, 300));
+        Assert.NotNull(swapchain.AcquireNextTexture());
+        Assert.NotEqual(rebuiltHandle, swapchain.Handle);
+    }
+
+    [Fact]
+    public void Multiple_swapchains_scale_in_flight_budget_and_restore_on_dispose()
+    {
+        // #291：主窗口 + DevTools 窗口共享同一 D3D11Device 时按活跃交换链数扩展在途帧预算，关闭后回落
+        using var harness = new FakeD3D11ComHarness();
+        using var device = harness.CreateDevice();
+        Assert.Equal(D3D11Device.MaxFramesInFlight, device.EffectiveMaxFramesInFlight);
+
+        using var s1 = (D3D11Swapchain)device.CreateSwapchain(new FakeWin32Surface(new PixelSize(400, 300)));
+        Assert.Equal(D3D11Device.MaxFramesInFlight, device.EffectiveMaxFramesInFlight);
+
+        using (var s2 = (D3D11Swapchain)device.CreateSwapchain(new FakeWin32Surface(new PixelSize(400, 300))))
+        {
+            Assert.Equal(D3D11Device.MaxFramesInFlight * 2, device.EffectiveMaxFramesInFlight);
+        }
+
+        Assert.Equal(D3D11Device.MaxFramesInFlight, device.EffectiveMaxFramesInFlight);
+    }
+
+    [Fact]
     public void Background_filter_shader_work_does_not_touch_a_disposed_device()
     {
         using var harness = new FakeD3D11ComHarness();
@@ -446,6 +497,8 @@ public sealed class D3D11LifecycleTests
     {
         public FakeWin32Surface(PixelSize size) => CurrentSize = size;
         public IntPtr Hwnd => new IntPtr(0x1234);
+        public long ResetGeneration { get; set; }
+        public long PresentationResetGeneration => ResetGeneration;
         public PixelSize CurrentSize { get; set; }
         public override PixelSize Size => CurrentSize;
         public override double Scale => 1.0;
