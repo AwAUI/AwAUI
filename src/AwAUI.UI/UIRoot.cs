@@ -267,7 +267,10 @@ public sealed class UIRoot
             if (!_clockSet)
             {
                 _clockSet = true;
-                if (_dispatcher is not null) _clock = new FrameUIClock(this, UIClock.CreateSystem(_dispatcher));
+                if (Host?.Window.GetFeature<IPlatformClock>() is { } platformClock)
+                    _clock = new FrameUIClock(this, UIClock.FromPlatform(platformClock));
+                else if (_dispatcher is not null)
+                    _clock = new FrameUIClock(this, UIClock.CreateSystem(_dispatcher));
             }
             return _clock;
         }

@@ -24,6 +24,7 @@ public sealed class HeadlessPlatform : PlatformBackend
     readonly HeadlessPlatformSettings _settings = new();
     readonly HeadlessAppearancePreference _appearance = new();
     readonly HeadlessReducedMotionPreference _reducedMotion = new();
+    readonly HeadlessClock _clock = new();
     readonly HeadlessMenuBar _appMenuBar = new();
     readonly HeadlessTrayIconProvider _trayIcons = new();
     readonly HeadlessDialogService _dialogs = new();
@@ -108,6 +109,9 @@ public sealed class HeadlessPlatform : PlatformBackend
     /// <summary>可脚本化的减少动态效果偏好；窗口经 <c>GetFeature&lt;IReducedMotionPreference&gt;()</c> 取得同一实例。</summary>
     public HeadlessReducedMotionPreference ReducedMotionPreference => _reducedMotion;
 
+    /// <summary>随 <see cref="RunFrame"/> 确定性推进的虚拟平台时钟；窗口经 <c>GetFeature&lt;IPlatformClock&gt;()</c> 取得同一实例。</summary>
+    public IPlatformClock Clock => _clock;
+
     /// <summary>应用级原生菜单栏（macOS 的全局菜单栏）；窗口级菜单栏见 <see cref="HeadlessWindow.MenuBar"/>。</summary>
     public HeadlessMenuBar AppMenuBar => _appMenuBar;
 
@@ -150,6 +154,7 @@ public sealed class HeadlessPlatform : PlatformBackend
         if (_settings is T settings) return settings;
         if (_appearance is T appearance) return appearance;
         if (_reducedMotion is T reducedMotion) return reducedMotion;
+        if (_clock is T clock) return clock;
         if (_appMenuBar is T menuBar) return menuBar;
         if (_trayIcons is T trayIconProvider) return trayIconProvider;
         if (_dialogs is T dialogs) return dialogs;
@@ -188,11 +193,13 @@ public sealed class HeadlessPlatform : PlatformBackend
 
     internal void Wake() => _dispatcher.Wake();
 
-    /// <summary>执行排队的操作，并为请求了帧的窗口推进一帧。</summary>
+    /// <summary>执行排队的操作，按 <see cref="FrameInterval"/> 推进平台虚拟时钟并触发到期定时回调，再为请求了帧的窗口推进一帧。</summary>
     public void RunFrame()
     {
         _dispatcher.Drain();
         _time += FrameInterval;
+        _clock.AdvanceTo(_time);
+        _dispatcher.Drain();
         foreach (var w in _windows.ToArray()) w.DeliverFrame(_time);
         _dispatcher.Drain();
     }
@@ -228,6 +235,80 @@ public sealed class HeadlessPlatform : PlatformBackend
     {
         _exit = true;
         _dispatcher.Wake();
+    }
+
+    sealed class HeadlessClock : IPlatformClock
+    {
+        const int MaxCallbacksPerAdvance = 100_000;
+
+        readonly object _gate = new();
+        readonly List<Entry> _pending = new();
+        TimeSpan _now;
+        long _seq;
+
+        public TimeSpan Now
+        {
+            get
+            {
+                lock (_gate) return _now;
+            }
+        }
+
+        public IDisposable Schedule(TimeSpan delay, Action callback)
+        {
+            if (callback is null) throw new ArgumentNullException(nameof(callback));
+            if (delay < TimeSpan.Zero) delay = TimeSpan.Zero;
+            lock (_gate)
+            {
+                var entry = new Entry(this, _now + delay, ++_seq, callback);
+                _pending.Add(entry);
+                return entry;
+            }
+        }
+
+        internal void AdvanceTo(TimeSpan target)
+        {
+            for (int n = 0; n < MaxCallbacksPerAdvance; n++)
+            {
+                Entry? next = null;
+                lock (_gate)
+                {
+                    if (target < _now) return;
+                    for (int i = 0; i < _pending.Count; i++)
+                    {
+                        var e = _pending[i];
+                        if (e.Due <= target && (next is null || e.Due < next.Due || (e.Due == next.Due && e.Seq < next.Seq)))
+                            next = e;
+                    }
+                    if (next is null)
+                    {
+                        _now = target;
+                        return;
+                    }
+                    _pending.Remove(next);
+                    if (next.Due > _now) _now = next.Due;
+                }
+                next.Callback();
+            }
+            lock (_gate)
+            {
+                if (target > _now) _now = target;
+            }
+        }
+
+        void Cancel(Entry entry)
+        {
+            lock (_gate) _pending.Remove(entry);
+        }
+
+        sealed class Entry(HeadlessClock owner, TimeSpan due, long seq, Action callback) : IDisposable
+        {
+            public TimeSpan Due { get; } = due;
+            public long Seq { get; } = seq;
+            public Action Callback { get; } = callback;
+
+            public void Dispose() => owner.Cancel(this);
+        }
     }
 }
 
@@ -536,7 +617,8 @@ public sealed class HeadlessWindow : WindowImpl, IWindowChrome
         ?? _dragSource as T
         ?? (_nativeViewHostManager.Enabled ? _nativeViewHostManager as T : null)
         ?? _platform.AppearancePreference as T
-        ?? _platform.ReducedMotionPreference as T;
+        ?? _platform.ReducedMotionPreference as T
+        ?? _platform.Clock as T;
 
     /// <summary>创建时应用后的选项快照（之后的修改不会反映到这里）。</summary>
     public WindowOptions Options { get; }

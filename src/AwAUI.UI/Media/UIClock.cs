@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
+using AwAUI.Platform;
 using AwAUI.Threading;
 
 namespace AwAUI.UI;
@@ -36,6 +37,16 @@ public abstract class UIClock
 
     /// <summary>基于单调时钟与线程池定时器的实现；回调经 <paramref name="dispatcher"/> 投递回 UI 线程。</summary>
     public static UIClock CreateSystem(IDispatcher dispatcher) => new SystemUIClock(dispatcher ?? throw new ArgumentNullException(nameof(dispatcher)));
+
+    /// <summary>包装平台提供的时钟实现（例如 <c>HeadlessPlatform</c> 的确定性虚拟时钟）。</summary>
+    public static UIClock FromPlatform(IPlatformClock clock) => new PlatformUIClock(clock ?? throw new ArgumentNullException(nameof(clock)));
+
+    sealed class PlatformUIClock(IPlatformClock clock) : UIClock
+    {
+        public override TimeSpan Now => clock.Now;
+
+        public override IDisposable Schedule(TimeSpan delay, Action callback) => clock.Schedule(delay, callback);
+    }
 
     sealed class SystemUIClock : UIClock
     {

@@ -8,7 +8,7 @@ namespace AwAUI.UI.UnitTests;
 
 /// <summary><see cref="UIClock.ScheduleFrame"/>：窗口根的逐帧回调与帧时钟对齐，手动时钟保持原来的 16 毫秒语义。</summary>
 [Collection("Application")]
-public class FrameClockTests
+public partial class FrameClockTests
 {
     static (HeadlessPlatform Platform, UIHost Host) Create()
     {
@@ -91,5 +91,73 @@ public class FrameClockTests
         Assert.Equal(0, ticks);
         clock.Advance(TimeSpan.FromMilliseconds(1));
         Assert.Equal(1, ticks);
+    }
+
+    sealed partial class TransitionBox : Component
+    {
+        public readonly State<bool> On = new(false);
+
+        protected override Node Build() => new Div
+        {
+            Style = "width:100px;height:100px;transition:background-color 500ms linear;background-color:"
+                + (On.Value ? "#ffffff" : "#000000"),
+        };
+    }
+
+    static Color RunHeadlessTransition(int frames, int wallClockStallMs)
+    {
+        var platform = new HeadlessPlatform();
+        platform.ReducedMotionPreference.PrefersReducedMotion = false;
+        var window = (HeadlessWindow)platform.CreateWindow(new WindowOptions { Size = new Size(100, 100) });
+        using var host = new UIHost(window, new SoftwareRenderBackend(), new TestTextEngine(), platform.Dispatcher);
+        var box = new TransitionBox();
+        host.Mount(box);
+        platform.RunFrame();
+        platform.RunFrame();
+
+        box.On.Value = true;
+        platform.RunFrame(); // 500ms transition starts here
+        if (wallClockStallMs > 0) Thread.Sleep(wallClockStallMs);
+        for (int i = 0; i < frames; i++) platform.RunFrame();
+        return window.Framebuffer!.GetPixel(50, 50);
+    }
+
+    [Fact]
+    public void Headless_css_transitions_follow_RunFrame_not_wall_clock()
+    {
+        // Issue #305: without setting ManualUIClock, HeadlessPlatform.RunFrame() advances UIRoot.Clock deterministically.
+        var mid = RunHeadlessTransition(frames: 15, wallClockStallMs: 0);
+        Assert.InRange(mid.R, 0.2f, 0.8f);
+
+        var done = RunHeadlessTransition(frames: 60, wallClockStallMs: 0);
+        Assert.Equal(Color.White, done);
+
+        // Even after a real-time stall exceeding the transition duration, 2 frames (~33ms) stay near the start.
+        var stalled = RunHeadlessTransition(frames: 2, wallClockStallMs: 550);
+        Assert.InRange(stalled.R, 0.001f, 0.15f);
+    }
+
+    [Fact]
+    public void Headless_scheduled_timers_fire_deterministically_on_RunFrame()
+    {
+        var platform = new HeadlessPlatform { FrameInterval = TimeSpan.FromMilliseconds(50) };
+        var window = (HeadlessWindow)platform.CreateWindow(new WindowOptions { Size = new Size(64, 64) });
+        using var host = new UIHost(window, new SoftwareRenderBackend(), new TestTextEngine(), platform.Dispatcher);
+        host.Mount(new Div());
+        platform.RunFrame();
+
+        var clock = host.Root.Clock!;
+        var log = new List<string>();
+        clock.Schedule(TimeSpan.FromMilliseconds(120), () => log.Add("fired"));
+        clock.Schedule(TimeSpan.FromMilliseconds(80), () => log.Add("cancelled")).Dispose();
+
+        // 2 frames = +100ms (< 120ms): should not have fired yet
+        platform.RunFrame();
+        platform.RunFrame();
+        Assert.Empty(log);
+
+        // 3rd frame = +150ms (>= 120ms): fires deterministically
+        platform.RunFrame();
+        Assert.Equal(["fired"], log);
     }
 }
