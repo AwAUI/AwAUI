@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using AwAUI.Graphics;
 using AwAUI.Platform;
 
 namespace AwAUI.UI.UnitTests;
@@ -355,6 +356,129 @@ public class DragDropTests
             Assert.Equal(DragDropEffects.None, await new Element("div").StartDragAsync(Payload()));
             Assert.Equal(DragDropEffects.None, await host.Root.RootElement.StartDragAsync(Payload()));
         }
+    }
+
+    [Fact]
+    public async Task StartDragAsync_with_visual_forwards_visual_to_platform_drag_source()
+    {
+        var source = new PlatformIntegrationSupport.FakeDragSource { Result = DragDropEffects.Copy };
+        var visual = new DragVisual
+        {
+            Image = new Bitmap(new PixelSize(32, 16)),
+            Anchor = new Point(10, 6),
+        };
+        Task<DragDropEffects>? task = null;
+        var host = PlatformIntegrationSupport.CreateHost(new Div
+        {
+            Children =
+            [
+                new Div
+                {
+                    Id = "a",
+                    OnPointerDown = e => task = e.CurrentTarget!.StartDragAsync(Payload(), DragDropEffects.Copy, visual),
+                },
+            ],
+        }, Css, dragSource: source);
+        using (host)
+        {
+            var window = (PlatformIntegrationSupport.TestWindow)host.Window;
+            window.SendPointer(Down(new Point(50, 50), TimeSpan.FromMilliseconds(100)));
+            Assert.Equal(1, source.Starts);
+            Assert.Same(visual, source.Visual);
+            Assert.Equal(DragDropEffects.Copy, await task!);
+        }
+    }
+
+    [Fact]
+    public async Task In_process_drag_mounts_updates_and_removes_drag_visual_overlay()
+    {
+        var visual = new DragVisual
+        {
+            Image = new Bitmap(new PixelSize(40, 20)),
+            Anchor = new Point(10, 5),
+        };
+        Task<DragDropEffects>? task = null;
+        var host = PlatformIntegrationSupport.CreateHost(new Div
+        {
+            Children =
+            [
+                new Div
+                {
+                    Id = "a",
+                    OnPointerDown = e => task = e.CurrentTarget!.StartDragAsync(Payload(), DragDropEffects.Copy, visual),
+                },
+                new Div
+                {
+                    Id = "b",
+                    OnDragOver = e => e.Effect = DragDropEffects.Copy,
+                    OnDrop = e => e.Effect = DragDropEffects.Copy,
+                },
+            ],
+        }, Css);
+        using (host)
+        {
+            var window = (PlatformIntegrationSupport.TestWindow)host.Window;
+            window.SendPointer(Down(new Point(50, 50), TimeSpan.FromMilliseconds(100)));
+
+            var img = FindDragVisualElement(host.Root.RootElement);
+            Assert.NotNull(img);
+            Assert.Contains("left:40px", img!.InlineStyle);
+            Assert.Contains("top:45px", img.InlineStyle);
+            Assert.Contains("width:40px", img.InlineStyle);
+            Assert.Contains("height:20px", img.InlineStyle);
+
+            window.SendPointer(Move(new Point(200, 60)));
+            Assert.Contains("left:190px", img.InlineStyle);
+            Assert.Contains("top:55px", img.InlineStyle);
+
+            window.SendPointer(Up(new Point(200, 60)));
+            Assert.Equal(DragDropEffects.Copy, await task!);
+            Assert.Null(FindDragVisualElement(host.Root.RootElement));
+        }
+    }
+
+    [Fact]
+    public async Task In_process_drag_cancel_removes_drag_visual_overlay()
+    {
+        var visual = new DragVisual
+        {
+            Image = new Bitmap(new PixelSize(24, 24)),
+            Anchor = new Point(12, 12),
+        };
+        Task<DragDropEffects>? task = null;
+        var host = PlatformIntegrationSupport.CreateHost(new Div
+        {
+            Children =
+            [
+                new Div
+                {
+                    Id = "a",
+                    OnPointerDown = e => task = e.CurrentTarget!.StartDragAsync(Payload(), DragDropEffects.Copy, visual),
+                },
+            ],
+        }, Css);
+        using (host)
+        {
+            var window = (PlatformIntegrationSupport.TestWindow)host.Window;
+            window.SendPointer(Down(new Point(50, 50), TimeSpan.FromMilliseconds(100)));
+            Assert.NotNull(FindDragVisualElement(host.Root.RootElement));
+
+            window.SendKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Escape, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(200)));
+            Assert.Equal(DragDropEffects.None, await task!);
+            Assert.Null(FindDragVisualElement(host.Root.RootElement));
+        }
+    }
+
+    static ImageElement? FindDragVisualElement(Element root)
+    {
+        if (root is ImageElement img && img.GetAttribute("data-drag-visual") == "true")
+            return img;
+        for (int i = 0; i < root.Children.Count; i++)
+        {
+            var found = FindDragVisualElement(root.Children[i]);
+            if (found is not null) return found;
+        }
+        return null;
     }
 
     static RawPointerEvent Down(Point position, TimeSpan timestamp) =>

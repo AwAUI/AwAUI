@@ -8,10 +8,11 @@ namespace AwAUI.Headless;
 /// <summary>一次由无窗口窗口发起的拖动（<see cref="HeadlessDragSource"/>）的参数快照。</summary>
 public sealed class HeadlessDragStarted
 {
-    internal HeadlessDragStarted(DataTransfer data, DragDropEffects allowedEffects)
+    internal HeadlessDragStarted(DataTransfer data, DragDropEffects allowedEffects, DragVisual? visual = null)
     {
         Data = data;
         AllowedEffects = allowedEffects;
+        Visual = visual;
     }
 
     /// <summary>拖动携带的数据（与调用方传入的是同一实例）。</summary>
@@ -19,6 +20,9 @@ public sealed class HeadlessDragStarted
 
     /// <summary>源允许的目标效果。</summary>
     public DragDropEffects AllowedEffects { get; }
+
+    /// <summary>可选的拖动预览图与锚点。</summary>
+    public DragVisual? Visual { get; }
 }
 
 /// <summary>
@@ -42,10 +46,13 @@ public sealed class HeadlessDragSource : DragSource
     /// <summary>发起过的拖动次数。</summary>
     public int StartCount => _starts.Count;
 
-    public override Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects)
+    public override Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects) =>
+        StartDragAsync(data, allowedEffects, visual: null);
+
+    public override Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects, DragVisual? visual)
     {
         if (data is null) throw new ArgumentNullException(nameof(data));
-        _starts.Add(new HeadlessDragStarted(data, allowedEffects));
+        _starts.Add(new HeadlessDragStarted(data, allowedEffects, visual));
         var chosen = Handler is null ? Result : Handler(data, allowedEffects);
         chosen &= allowedEffects & (DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link);
         return Task.FromResult(chosen);

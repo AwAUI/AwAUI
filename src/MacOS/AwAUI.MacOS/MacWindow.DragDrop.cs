@@ -78,12 +78,15 @@ internal sealed class MacDragSource : DragSource
 
     public MacDragSource(MacWindow window) => _window = window;
 
-    public override Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects)
+    public override Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects) =>
+        StartDragAsync(data, allowedEffects, visual: null);
+
+    public override Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects, DragVisual? visual)
     {
         if (data is null) throw new ArgumentNullException(nameof(data));
         if (data.IsEmpty || allowedEffects == DragDropEffects.None)
             return Task.FromResult(DragDropEffects.None);
-        return _window.BeginDrag(data, allowedEffects);
+        return _window.BeginDrag(data, allowedEffects, visual);
     }
 }
 
@@ -217,10 +220,11 @@ internal static unsafe class MacDragItems
     const string FileUrlType = "public.file-url";
 
     /// <summary>返回 +1 的 NSMutableArray；没有任何数据时返回 0。调用方负责 Release。</summary>
-    public static IntPtr Create(DataTransfer data, IntPtr view, IntPtr currentEvent)
+    public static IntPtr Create(DataTransfer data, IntPtr view, IntPtr currentEvent, DragVisual? visual = null)
     {
         var list = Send(Send(Class("NSMutableArray"), Sel("alloc")), Sel("init"));
         bool any = false;
+        DragVisual? pendingVisual = visual;
 
         foreach (var file in data.Files)
         {
@@ -235,7 +239,8 @@ internal static unsafe class MacDragItems
                 var absolute = GetString(Send(url, Sel("absoluteString")), MacStoragePaths.MaxPathLength);
                 if (absolute is not null) SetString(item, absolute, FileUrlType);
             }
-            AddDraggingItem(list, item, view, currentEvent);
+            AddDraggingItem(list, item, view, currentEvent, pendingVisual);
+            pendingVisual = null;
             Release(item);
             any = true;
         }
@@ -244,7 +249,8 @@ internal static unsafe class MacDragItems
         {
             var item = NewPasteboardItem();
             SetString(item, uri.AbsoluteUri, UrlType);
-            AddDraggingItem(list, item, view, currentEvent);
+            AddDraggingItem(list, item, view, currentEvent, pendingVisual);
+            pendingVisual = null;
             Release(item);
             any = true;
         }
@@ -258,7 +264,8 @@ internal static unsafe class MacDragItems
             {
                 if (pair.Value is { Length: > 0 }) SetData(item, pair.Value, pair.Key);
             }
-            AddDraggingItem(list, item, view, currentEvent);
+            AddDraggingItem(list, item, view, currentEvent, pendingVisual);
+            pendingVisual = null;
             Release(item);
             any = true;
         }
@@ -298,17 +305,37 @@ internal static unsafe class MacDragItems
         }
     }
 
-    static void AddDraggingItem(IntPtr list, IntPtr pasteboardItem, IntPtr view, IntPtr currentEvent)
+    static void AddDraggingItem(IntPtr list, IntPtr pasteboardItem, IntPtr view, IntPtr currentEvent, DragVisual? visual)
     {
         var draggingItem = Send(Send(Class("NSDraggingItem"), Sel("alloc")), Sel("initWithPasteboardWriter:"), pasteboardItem);
         if (draggingItem == IntPtr.Zero) return;
 
-        var image = SendSize(Send(Class("NSImage"), Sel("alloc")), Sel("initWithSize:"), new NSSize(1, 1));
+        IntPtr image = IntPtr.Zero;
+        double frameWidth = 1;
+        double frameHeight = 1;
+        double anchorX = 0;
+        double anchorY = 0;
+        if (visual?.Image is { Width: > 0, Height: > 0 } bmp)
+        {
+            image = MacImages.CreateNSImage(bmp);
+            if (image != IntPtr.Zero)
+            {
+                frameWidth = bmp.Width;
+                frameHeight = bmp.Height;
+                anchorX = visual.Anchor.X;
+                anchorY = visual.Anchor.Y;
+            }
+        }
+        if (image == IntPtr.Zero)
+            image = SendSize(Send(Class("NSImage"), Sel("alloc")), Sel("initWithSize:"), new NSSize(1, 1));
         try
         {
             var windowPoint = SendPoint(currentEvent, Sel("locationInWindow"));
             var local = SendPoint(view, Sel("convertPoint:fromView:"), windowPoint, IntPtr.Zero);
-            SendVoidRectObj(draggingItem, Sel("setDraggingFrame:contents:"), new NSRect(local.X, local.Y, 1, 1), image);
+            bool flipped = SendByte(view, Sel("isFlipped")) != 0;
+            double originX = local.X - anchorX;
+            double originY = flipped ? local.Y - anchorY : local.Y - (frameHeight - anchorY);
+            SendVoidRectObj(draggingItem, Sel("setDraggingFrame:contents:"), new NSRect(originX, originY, frameWidth, frameHeight), image);
             Send(list, Sel("addObject:"), draggingItem);
         }
         finally
@@ -344,7 +371,7 @@ public sealed partial class MacWindow
     }
 
     /// <summary>拖动源的窗口入口（GetFeature&lt;DragSource&gt;() 使用）。</summary>
-    internal Task<DragDropEffects> BeginDrag(DataTransfer data, DragDropEffects allowedEffects)
+    internal Task<DragDropEffects> BeginDrag(DataTransfer data, DragDropEffects allowedEffects, DragVisual? visual = null)
     {
         if (_closed || !_platform.Dispatcher.CheckAccess()) return Task.FromResult(DragDropEffects.None);
 
@@ -356,7 +383,7 @@ public sealed partial class MacWindow
         var pool = objc_autoreleasePoolPush();
         try
         {
-            var items = MacDragItems.Create(data, _view, current);
+            var items = MacDragItems.Create(data, _view, current, visual);
             if (items == IntPtr.Zero) return Task.FromResult(DragDropEffects.None);
 
             source = Send(Send(Class("AwAUIDragSource"), Sel("alloc")), Sel("init"));

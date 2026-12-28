@@ -13,6 +13,18 @@ internal struct POINT
     public int X, Y;
 }
 
+/// <summary>SHDRAGIMAGE（shobjidl_core.h）：供 IDragSourceHelper::InitializeFromBitmap 使用。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct SHDRAGIMAGE
+{
+    public int cx;
+    public int cy;
+    public int ptOffsetX;
+    public int ptOffsetY;
+    public IntPtr hbmpDragImage;
+    public uint crColorKey;
+}
+
 /// <summary>FLASHWINFO（winuser.h）：FlashWindowEx 参数，blittable。</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct FLASHWINFO

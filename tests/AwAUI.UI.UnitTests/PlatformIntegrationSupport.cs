@@ -30,13 +30,18 @@ static class PlatformIntegrationSupport
         public int Starts { get; private set; }
         public DataTransfer? Data { get; private set; }
         public DragDropEffects Allowed { get; private set; }
+        public DragVisual? Visual { get; private set; }
         public DragDropEffects Result { get; set; } = DragDropEffects.Copy;
 
-        public override Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects)
+        public override Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects) =>
+            StartDragAsync(data, allowedEffects, null);
+
+        public override Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects, DragVisual? visual)
         {
             Starts++;
             Data = data;
             Allowed = allowedEffects;
+            Visual = visual;
             return Task.FromResult(Result);
         }
     }

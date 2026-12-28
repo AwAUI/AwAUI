@@ -781,10 +781,17 @@ public class Element
     /// <param name="data">拖动的数据。</param>
     /// <param name="allowedEffects">源允许的效果；目标从中选择一个（通常是 <see cref="DragDropEffects.Copy"/>）。</param>
     /// <returns>目标最终执行的效果；取消或被拒绝时为 <see cref="DragDropEffects.None"/>。</returns>
-    public Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects = DragDropEffects.Copy)
+    public Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects = DragDropEffects.Copy) =>
+        StartDragAsync(data, allowedEffects, visual: null);
+
+    /// <summary>
+    /// 从本元素开始一次带可选拖动预览图（<see cref="DragVisual"/>）的拖动（#287）。
+    /// 平台支持时由原生拖动会话呈现预览图，应用内回退会话则在覆盖层随指针绘制预览图。
+    /// </summary>
+    public Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects, DragVisual? visual)
     {
         if (data is null) throw new ArgumentNullException(nameof(data));
-        return _root is null ? CompletedNone : _root.Input.StartDrag(this, data, allowedEffects);
+        return _root is null ? CompletedNone : _root.Input.StartDrag(this, data, allowedEffects, visual);
     }
 
     static readonly Task<DragDropEffects> CompletedNone = Task.FromResult(DragDropEffects.None);

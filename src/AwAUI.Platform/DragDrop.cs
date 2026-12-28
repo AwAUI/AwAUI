@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using AwAUI.Graphics;
 
 namespace AwAUI.Platform;
 
@@ -75,6 +76,18 @@ public interface IWindowDragDropEvents
 }
 
 /// <summary>
+/// Optional drag preview image and hotspot anchor displayed under the pointer during a drag session (#287).
+/// </summary>
+public sealed class DragVisual
+{
+    /// <summary>The bitmap displayed under the pointer while dragging.</summary>
+    public required Bitmap Image { get; init; }
+
+    /// <summary>The point inside <see cref="Image"/> kept under the pointer, in logical pixels.</summary>
+    public Point Anchor { get; init; }
+}
+
+/// <summary>
 /// 从窗口发起拖动（跨应用）。经 <c>WindowImpl.GetFeature&lt;DragSource&gt;()</c> 查询；平台不支持时为 null，
 /// 此时框架只做应用内拖放。必须在指针按下 / 移动事件的处理过程中调用。
 /// </summary>
@@ -82,4 +95,11 @@ public abstract class DragSource
 {
     /// <summary>开始一次拖动，返回目标最终执行的效果（取消或被拒绝时为 None）。</summary>
     public abstract Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects);
+
+    /// <summary>
+    /// 开始一次带可选拖动预览图的拖动，返回目标最终执行的效果（取消或被拒绝时为 None）。
+    /// 未覆写的平台实现默认忽略 <paramref name="visual"/> 并委托给两参重载。
+    /// </summary>
+    public virtual Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects, DragVisual? visual) =>
+        StartDragAsync(data, allowedEffects);
 }

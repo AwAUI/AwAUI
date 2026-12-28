@@ -429,7 +429,7 @@ public sealed partial class InputManager
     /// （用户取消或目标拒绝），不能把它当成「平台不可用」，因此不建立应用内会话。</item>
     /// </list>
     /// </remarks>
-    internal Task<DragDropEffects> StartDrag(Element source, DataTransfer data, DragDropEffects allowedEffects)
+    internal Task<DragDropEffects> StartDrag(Element source, DataTransfer data, DragDropEffects allowedEffects, DragVisual? visual = null)
     {
         if (data is null) throw new ArgumentNullException(nameof(data));
         if (source is null || !source.IsAttached || !ReferenceEquals(source.Root, _root))
@@ -440,23 +440,25 @@ public sealed partial class InputManager
             Task<DragDropEffects>? platformTask;
             try
             {
-                platformTask = dragSource.StartDragAsync(data, allowedEffects);
+                platformTask = visual is null
+                    ? dragSource.StartDragAsync(data, allowedEffects)
+                    : dragSource.StartDragAsync(data, allowedEffects, visual);
             }
             catch
             {
                 // 平台在调用中同步失败：退回应用内拖动
-                return StartInProcessDrag(source, data, allowedEffects);
+                return StartInProcessDrag(source, data, allowedEffects, visual);
             }
             if (platformTask is not null)
-                return AwaitPlatformDrag(platformTask, source, data, allowedEffects);
+                return AwaitPlatformDrag(platformTask, source, data, allowedEffects, visual);
             // 没有返回任务 = 平台没有开始拖动
         }
-        return StartInProcessDrag(source, data, allowedEffects);
+        return StartInProcessDrag(source, data, allowedEffects, visual);
     }
 
     /// <summary>等待平台拖动；任务出错时退回应用内会话，取消 / 正常完成由平台负责。</summary>
     async Task<DragDropEffects> AwaitPlatformDrag(Task<DragDropEffects> platformTask, Element source,
-        DataTransfer data, DragDropEffects allowedEffects)
+        DataTransfer data, DragDropEffects allowedEffects, DragVisual? visual)
     {
         try
         {
@@ -471,37 +473,73 @@ public sealed partial class InputManager
         {
             // 任务出错 = 平台未能开始 / 完成拖动：退回应用内会话（与同步抛出同一规则）；
             // 异步出错时续体可能在线程池上，应用内会话必须回到 UI 线程建立。
-            return await StartInProcessOnUiThread(source, data, allowedEffects).ConfigureAwait(true);
+            return await StartInProcessOnUiThread(source, data, allowedEffects, visual).ConfigureAwait(true);
         }
     }
 
     /// <summary>在 UI 线程建立应用内拖动会话（没有调度器或已在该线程时直接执行）。</summary>
-    Task<DragDropEffects> StartInProcessOnUiThread(Element source, DataTransfer data, DragDropEffects allowedEffects)
+    Task<DragDropEffects> StartInProcessOnUiThread(Element source, DataTransfer data, DragDropEffects allowedEffects, DragVisual? visual)
     {
         var dispatcher = _root.Dispatcher;
         if (dispatcher is null || dispatcher.CheckAccess())
-            return StartInProcessDrag(source, data, allowedEffects);
+            return StartInProcessDrag(source, data, allowedEffects, visual);
         var completion = new TaskCompletionSource<DragDropEffects>(TaskCreationOptions.RunContinuationsAsynchronously);
         dispatcher.Post(async () =>
         {
-            try { completion.TrySetResult(await StartInProcessDrag(source, data, allowedEffects).ConfigureAwait(true)); }
+            try { completion.TrySetResult(await StartInProcessDrag(source, data, allowedEffects, visual).ConfigureAwait(true)); }
             catch (Exception e) { completion.TrySetException(e); }
         });
         return completion.Task;
     }
 
     /// <summary>建立应用内拖动会话；指针已经抬起或没有活动指针时返回 None。</summary>
-    Task<DragDropEffects> StartInProcessDrag(Element source, DataTransfer data, DragDropEffects allowedEffects)
+    Task<DragDropEffects> StartInProcessDrag(Element source, DataTransfer data, DragDropEffects allowedEffects, DragVisual? visual)
     {
         CancelInProcessDrag();
         if (_lastPointerId == long.MinValue || _lastPointerButtons == PointerButtons.None)
             return Task.FromResult(DragDropEffects.None);
-        var session = new InProcessDrag(_lastPointerId, _lastPointerDevice, source, data, allowedEffects);
+        var session = new InProcessDrag(_lastPointerId, _lastPointerDevice, source, data, allowedEffects, visual);
+        AttachDragVisualOverlay(session, _lastPointerPosition);
         _dragSession = session;
         _root.DragDrop.Enter(data, _lastPointerPosition, allowedEffects, _lastPointerModifiers);
         // 指针未移动就放下时也要有 dragover 的机会（与 DOM 的 dragenter → dragover 顺序一致）
         _root.DragDrop.Over(data, _lastPointerPosition, allowedEffects, _lastPointerModifiers);
         return session.Completion.Task;
+    }
+
+    void AttachDragVisualOverlay(InProcessDrag session, Point pointer)
+    {
+        if (session.Visual?.Image is not { Width: > 0, Height: > 0 } bmp) return;
+        var layer = _root.Overlay.CreateLayer(int.MaxValue - 1, null);
+        layer.SetInlineStyle("position:fixed;inset:0;pointer-events:none;overflow:visible;");
+        var img = new ImageElement();
+        img.SetSource(ImageSource.FromBitmap(bmp));
+        img.SetAttributeOverride("data-drag-visual", "true");
+        layer.InsertChildDirect(img);
+        session.VisualLayer = layer;
+        session.VisualImage = img;
+        UpdateDragVisualPosition(session, pointer);
+    }
+
+    static void UpdateDragVisualPosition(InProcessDrag session, Point pointer)
+    {
+        if (session.VisualImage is not { } img || session.Visual is not { } visual) return;
+        double left = pointer.X - visual.Anchor.X;
+        double top = pointer.Y - visual.Anchor.Y;
+        img.SetInlineStyle(string.Format(
+            System.Globalization.CultureInfo.InvariantCulture,
+            "position:fixed;left:{0:0.###}px;top:{1:0.###}px;width:{2}px;height:{3}px;pointer-events:none;",
+            left, top, visual.Image.Width, visual.Image.Height));
+    }
+
+    void DetachDragVisualOverlay(InProcessDrag session)
+    {
+        if (session.VisualLayer is { } layer)
+        {
+            session.VisualLayer = null;
+            session.VisualImage = null;
+            _root.Overlay.RemoveLayer(layer);
+        }
     }
 
     /// <summary>是否有进行中的应用内拖动会话。</summary>
@@ -513,6 +551,7 @@ public sealed partial class InputManager
         var session = _dragSession;
         if (session is null) return;
         _dragSession = null;
+        DetachDragVisualOverlay(session);
         _root.DragDrop.Cancel();
         session.Completion.TrySetResult(DragDropEffects.None);
         _pressTargets.Remove(session.PointerId);
@@ -531,6 +570,7 @@ public sealed partial class InputManager
         {
             case RawPointerEventType.Enter:
             case RawPointerEventType.Move:
+                UpdateDragVisualPosition(session, raw.Position);
                 _root.DragDrop.Over(session.Data, raw.Position, session.Allowed, raw.Modifiers);
                 break;
             case RawPointerEventType.Up:
@@ -548,6 +588,7 @@ public sealed partial class InputManager
     {
         if (!ReferenceEquals(_dragSession, session)) return;
         _dragSession = null;
+        DetachDragVisualOverlay(session);
         var effect = _root.DragDrop.Drop(session.Data, raw.Position, session.Allowed, raw.Modifiers);
         session.Completion.TrySetResult(effect);
         if (raw.PointerId == _activePointer) ClearActive();
@@ -561,13 +602,14 @@ public sealed partial class InputManager
 
     sealed class InProcessDrag
     {
-        internal InProcessDrag(long pointerId, PointerType device, Element source, DataTransfer data, DragDropEffects allowedEffects)
+        internal InProcessDrag(long pointerId, PointerType device, Element source, DataTransfer data, DragDropEffects allowedEffects, DragVisual? visual)
         {
             PointerId = pointerId;
             Device = device;
             Source = source;
             Data = data;
             Allowed = allowedEffects;
+            Visual = visual;
         }
 
         internal long PointerId { get; }
@@ -575,6 +617,9 @@ public sealed partial class InputManager
         internal Element Source { get; }
         internal DataTransfer Data { get; }
         internal DragDropEffects Allowed { get; }
+        internal DragVisual? Visual { get; }
+        internal Element? VisualLayer { get; set; }
+        internal ImageElement? VisualImage { get; set; }
         internal TaskCompletionSource<DragDropEffects> Completion { get; } = new();
     }
 

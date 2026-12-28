@@ -14,6 +14,8 @@ namespace AwAUI.Win32;
 internal sealed unsafe class Win32DropTarget : Win32ComObject, IDisposable
 {
     static readonly Guid s_iidDropTarget = new("00000122-0000-0000-C000-000000000046");
+    static readonly Guid s_clsidDragDropHelper = new("4657278A-411B-11d2-839A-00C04FD918D0");
+    static readonly Guid s_iidDropTargetHelper = new("4657278B-411B-11d2-839A-00C04FD918D0");
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate int DragEnterCallback(IntPtr self, IntPtr dataObject, uint keyState, Win32PointL point, ref uint effect);
@@ -36,6 +38,8 @@ internal sealed unsafe class Win32DropTarget : Win32ComObject, IDisposable
     DataTransfer? _data;
     DragDropEffects _allowed = DragDropEffects.None;
     volatile bool _detached;
+    IntPtr _dropTargetHelper;
+    bool _helperProbed;
 
     internal Win32DropTarget(Win32Window window) => _window = window;
 
@@ -48,6 +52,89 @@ internal sealed unsafe class Win32DropTarget : Win32ComObject, IDisposable
         _data = null;
         _allowed = DragDropEffects.None;
         DisposeCom();
+    }
+
+    protected override void OnFinalRelease()
+    {
+        ReleaseHelper();
+    }
+
+    IntPtr EnsureHelper()
+    {
+        if (_dropTargetHelper != IntPtr.Zero || _helperProbed) return _dropTargetHelper;
+        _helperProbed = true;
+        Guid clsid = s_clsidDragDropHelper;
+        Guid iid = s_iidDropTargetHelper;
+        if (Ole32.CoCreateInstance(ref clsid, IntPtr.Zero, CLSCTX_INPROC_SERVER, ref iid, out IntPtr helper) >= 0)
+            _dropTargetHelper = helper;
+        return _dropTargetHelper;
+    }
+
+    void ReleaseHelper()
+    {
+        var helper = _dropTargetHelper;
+        if (helper == IntPtr.Zero) return;
+        _dropTargetHelper = IntPtr.Zero;
+        IntPtr vtable = Marshal.ReadIntPtr(helper);
+        IntPtr releasePtr = Marshal.ReadIntPtr(vtable, 2 * IntPtr.Size);
+        var release = (delegate* unmanaged[Stdcall]<IntPtr, uint>)releasePtr;
+        release(helper);
+    }
+
+    void NotifyHelperDragEnter(IntPtr dataObject, Win32PointL point, uint effect)
+    {
+        var helper = EnsureHelper();
+        if (helper == IntPtr.Zero) return;
+        try
+        {
+            IntPtr vtable = Marshal.ReadIntPtr(helper);
+            IntPtr fn = Marshal.ReadIntPtr(vtable, 3 * IntPtr.Size);
+            var call = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, Win32PointL*, uint, int>)fn;
+            call(helper, _window.Handle, dataObject, &point, effect);
+        }
+        catch { /* Shell drag image helper is best-effort */ }
+    }
+
+    void NotifyHelperDragLeave()
+    {
+        var helper = _dropTargetHelper;
+        if (helper == IntPtr.Zero) return;
+        try
+        {
+            IntPtr vtable = Marshal.ReadIntPtr(helper);
+            IntPtr fn = Marshal.ReadIntPtr(vtable, 4 * IntPtr.Size);
+            var call = (delegate* unmanaged[Stdcall]<IntPtr, int>)fn;
+            call(helper);
+        }
+        catch { }
+    }
+
+    void NotifyHelperDragOver(Win32PointL point, uint effect)
+    {
+        var helper = _dropTargetHelper;
+        if (helper == IntPtr.Zero) return;
+        try
+        {
+            IntPtr vtable = Marshal.ReadIntPtr(helper);
+            IntPtr fn = Marshal.ReadIntPtr(vtable, 5 * IntPtr.Size);
+            var call = (delegate* unmanaged[Stdcall]<IntPtr, Win32PointL*, uint, int>)fn;
+            call(helper, &point, effect);
+        }
+        catch { }
+    }
+
+    void NotifyHelperDrop(IntPtr dataObject, Win32PointL point, uint effect)
+    {
+        var helper = _dropTargetHelper;
+        if (helper == IntPtr.Zero) return;
+        try
+        {
+            IntPtr vtable = Marshal.ReadIntPtr(helper);
+            IntPtr fn = Marshal.ReadIntPtr(vtable, 6 * IntPtr.Size);
+            var call = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, Win32PointL*, uint, int>)fn;
+            call(helper, dataObject, &point, effect);
+        }
+        catch { }
     }
 
     static int DragEnter(IntPtr self, IntPtr dataObject, uint keyState, Win32PointL point, ref uint effect)
@@ -87,10 +174,12 @@ internal sealed unsafe class Win32DropTarget : Win32ComObject, IDisposable
         if (events is null)
         {
             effect = Win32OleConstants.DROPEFFECT_NONE;
+            NotifyHelperDragEnter(dataObject, point, effect);
             return Win32OleConstants.S_OK;
         }
         var result = events.OnDragEnter(CreateEvent(point, keyState, _allowed));
         effect = Win32DragDropLogic.ToOleEffects(result & _allowed);
+        NotifyHelperDragEnter(dataObject, point, effect);
         return Win32OleConstants.S_OK;
     }
 
@@ -105,6 +194,7 @@ internal sealed unsafe class Win32DropTarget : Win32ComObject, IDisposable
         if (events is null)
         {
             effect = Win32OleConstants.DROPEFFECT_NONE;
+            NotifyHelperDragOver(point, effect);
             return Win32OleConstants.S_OK;
         }
         // DragOver 的 effect 入参是目标上一次选择的效果；允许集合来自 DragEnter。
@@ -112,6 +202,7 @@ internal sealed unsafe class Win32DropTarget : Win32ComObject, IDisposable
         var data = _data ?? new DataTransfer();
         var result = events.OnDragOver(CreateEvent(point, keyState, allowed, data));
         effect = Win32DragDropLogic.ToOleEffects(result & allowed);
+        NotifyHelperDragOver(point, effect);
         return Win32OleConstants.S_OK;
     }
 
@@ -119,6 +210,7 @@ internal sealed unsafe class Win32DropTarget : Win32ComObject, IDisposable
     {
         _data = null;
         _allowed = DragDropEffects.None;
+        NotifyHelperDragLeave();
         if (_detached) return Win32OleConstants.S_OK;
         _window.DragDropEvents?.OnDragLeave();
         return Win32OleConstants.S_OK;
@@ -141,10 +233,12 @@ internal sealed unsafe class Win32DropTarget : Win32ComObject, IDisposable
         if (events is null)
         {
             effect = Win32OleConstants.DROPEFFECT_NONE;
+            NotifyHelperDrop(dataObject, point, effect);
             return Win32OleConstants.S_OK;
         }
         var result = events.OnDrop(CreateEvent(point, keyState, allowed, data));
         effect = Win32DragDropLogic.ToOleEffects(result & allowed);
+        NotifyHelperDrop(dataObject, point, effect);
         return Win32OleConstants.S_OK;
     }
 
