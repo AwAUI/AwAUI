@@ -1142,4 +1142,160 @@ public class ScrollInputTests
         Assert.False(c.IsScrolling);
         Assert.False(contentClicked);
     }
+
+    [Theory]
+    [InlineData(ScrollbarStyle.Classic)]
+    [InlineData(ScrollbarStyle.Overlay)]
+    public void Modal_scrollbar_thumb_drag_and_release_does_not_lock_subsequent_clicks(ScrollbarStyle style)
+    {
+        int clicks = 0;
+        var (host, window, _) = Create(new ListApp { OnRowClick = _ => clicks++ },
+            css: ScrollSupport.Css + ".row { width: 600px; }", smooth: false);
+        host.Pipeline.ScrollbarStyle = style;
+        host.RunFrame();
+
+        var el = host.Root.RootElement.ById("scroller");
+        using var modal = host.Root.DisableOutsidePointerEvents(el);
+        var c = el.ScrollController;
+        var geo = host.Pipeline.ScrollbarGeometryFor(el);
+        var thumb = geo.ThumbX.Center;
+        // 拖出滚动容器与模态区域外再松手，确认捕获者所属子树仍放行释放
+        var outside = new Point(el.BoundingRect.Right + 60, el.BoundingRect.Bottom + 40);
+
+        Pointer(window, RawPointerEventType.Down, thumb, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+        Assert.True(c.IsScrolling);
+        Pointer(window, RawPointerEventType.Move, outside, buttons: PointerButtons.Left);
+        Pointer(window, RawPointerEventType.Up, outside, changed: PointerButtons.Left);
+
+        Assert.False(c.IsScrolling);
+        Assert.True(c.OffsetX > 0, $"Expected horizontal thumb drag inside modal ({style}) to scroll, got {c.OffsetX}");
+        host.RunFrame();
+
+        Pointer(window, RawPointerEventType.Down, Inside, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+        Pointer(window, RawPointerEventType.Up, Inside, changed: PointerButtons.Left);
+        Assert.Equal(1, clicks);
+    }
+
+    [Fact]
+    public void Modal_touch_scroll_completes_and_subsequent_higher_modal_cancels_active_scroll_without_fling()
+    {
+        int clicks = 0;
+        var app = new Lambda
+        {
+            Render = () => new Div
+            {
+                Style = "width:260px; height:220px",
+                Children =
+                [
+                    new Div
+                    {
+                        Id = "scroller",
+                        Style = "width:200px; height:150px; overflow:auto; border:2px solid #000",
+                        Children =
+                        [
+                            .. Enumerable.Range(0, 40)
+                                .Select(i => (Node)new Div
+                                {
+                                    Class = "row",
+                                    Style = "height:30px",
+                                    OnClick = _ => clicks++,
+                                }),
+                        ],
+                    },
+                    new Div { Id = "other-modal", Style = "width:20px; height:20px" },
+                ],
+            },
+        };
+        var (host, window, clock) = Create(app, w: 260, h: 220, smooth: false);
+        var root = host.Root.RootElement;
+        var el = root.ById("scroller");
+        var otherScope = root.ById("other-modal");
+        var c = el.ScrollController;
+
+        // 1. 模态层内正常触摸拖动滚动并松手
+        using (host.Root.DisableOutsidePointerEvents(el))
+        {
+            Pointer(window, RawPointerEventType.Down, new Point(100, 120), PointerType.Touch, id: 7, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+            Step(host, clock, 16);
+            Pointer(window, RawPointerEventType.Move, new Point(100, 80), PointerType.Touch, id: 7, buttons: PointerButtons.Left);
+            Step(host, clock, 16);
+            Pointer(window, RawPointerEventType.Move, new Point(100, 40), PointerType.Touch, id: 7, buttons: PointerButtons.Left);
+            Step(host, clock, 16);
+            Pointer(window, RawPointerEventType.Up, new Point(100, 40), PointerType.Touch, id: 7, changed: PointerButtons.Left);
+            Settle(host, clock);
+
+            Assert.True(c.OffsetY > 0);
+            Assert.False(c.IsScrolling);
+        }
+
+        // 2. 滚动条滑块拖动中途弹出更高模态层：屏蔽移动，松手时结束跟踪且不锁死后续点击
+        host.Pipeline.ScrollbarStyle = ScrollbarStyle.Classic;
+        host.RunFrame();
+
+        var thumb = host.Pipeline.ScrollbarGeometryFor(el).ThumbY.Center;
+        double offsetBeforeHigherModal = c.OffsetY;
+        Pointer(window, RawPointerEventType.Down, thumb, id: 1, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+        Assert.True(c.IsScrolling);
+
+        using (host.Root.DisableOutsidePointerEvents(otherScope))
+        {
+            Pointer(window, RawPointerEventType.Move, thumb + new Point(0, 60), id: 1, buttons: PointerButtons.Left);
+            Assert.Equal(offsetBeforeHigherModal, c.OffsetY, 3);
+            Pointer(window, RawPointerEventType.Up, thumb + new Point(0, 60), id: 1, changed: PointerButtons.Left);
+            Assert.False(c.IsScrolling);
+        }
+
+        // 3. 触摸滚动中途弹出更高模态层：松手按取消处理，不启动惯性
+        Pointer(window, RawPointerEventType.Down, new Point(100, 120), PointerType.Touch, id: 9, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+        Step(host, clock, 16);
+        Pointer(window, RawPointerEventType.Move, new Point(100, 70), PointerType.Touch, id: 9, buttons: PointerButtons.Left);
+        Step(host, clock, 16);
+        double offsetBeforeTouchBlock = c.OffsetY;
+        using (host.Root.DisableOutsidePointerEvents(otherScope))
+        {
+            Pointer(window, RawPointerEventType.Move, new Point(100, 20), PointerType.Touch, id: 9, buttons: PointerButtons.Left);
+            Assert.Equal(offsetBeforeTouchBlock, c.OffsetY, 3);
+            Pointer(window, RawPointerEventType.Up, new Point(100, 20), PointerType.Touch, id: 9, changed: PointerButtons.Left);
+            Step(host, clock, 32);
+            Assert.Equal(offsetBeforeTouchBlock, c.OffsetY, 3);
+            Assert.False(c.IsScrolling);
+        }
+
+        // 后续鼠标点击恢复正常
+        Pointer(window, RawPointerEventType.Down, new Point(100, 80), id: 1, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+        Pointer(window, RawPointerEventType.Up, new Point(100, 80), id: 1, changed: PointerButtons.Left);
+        Assert.Equal(1, clicks);
+    }
+
+    [Fact]
+    public void Subtree_removal_during_thumb_drag_clears_pressed_state()
+    {
+        var show = new State<bool>(true);
+        var app = new Lambda
+        {
+            Render = () => show.Value
+                ? new Div
+                {
+                    Key = "scroller",
+                    Id = "scroller",
+                    Style = "width:200px; height:200px; overflow-y:scroll",
+                    Children = [new Div { Style = "height:1000px" }],
+                }
+                : new Div { Key = "empty", Id = "empty", Style = "width:200px; height:200px" },
+        };
+        var (host, window, _) = Create(app, w: 300, h: 300, smooth: false);
+        host.Pipeline.ScrollbarStyle = ScrollbarStyle.Classic;
+        host.RunFrame();
+
+        var el = host.Root.RootElement.ById("scroller");
+        var c = el.ScrollController;
+        var thumb = host.Pipeline.ScrollbarGeometryFor(el).ThumbY.Center;
+        Pointer(window, RawPointerEventType.Down, thumb, changed: PointerButtons.Left, buttons: PointerButtons.Left);
+        Assert.NotEqual(0, c._scrollbarPressed);
+
+        show.Value = false;
+        host.RunFrame();
+        Assert.False(el.IsAttached);
+        Assert.Equal(0, c._scrollbarPressed);
+    }
 }

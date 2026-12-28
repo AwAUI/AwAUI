@@ -114,14 +114,16 @@ public sealed class TextSelection
 
     sealed class HandleDragSession
     {
-        public HandleDragSession(long pointerId, bool moveStart, Point offsetToLineCenter)
+        public HandleDragSession(long pointerId, Element captureElement, bool moveStart, Point offsetToLineCenter)
         {
             PointerId = pointerId;
+            CaptureElement = captureElement;
             MoveStart = moveStart;
             OffsetToLineCenter = offsetToLineCenter;
         }
 
         public readonly long PointerId;
+        public readonly Element CaptureElement;
         public readonly bool MoveStart;
         public readonly Point OffsetToLineCenter;
     }
@@ -659,8 +661,12 @@ public sealed class TextSelection
 
         CancelTouchHold();
         EndDrag();
-        _handleDrag = new HandleDragSession(raw.PointerId, moveStart, offsetToLineCenter);
-        if (_root.RootElement.IsAttached) _root.Input.SetCapture(raw.PointerId, _root.RootElement);
+        var captureTarget = _anchorElement is { IsAttached: true } anchor ? anchor
+            : _focusElement is { IsAttached: true } focus ? focus
+            : _root.RootElement;
+        if (captureTarget.IsTextNode && captureTarget.Parent is { IsAttached: true } parent) captureTarget = parent;
+        _handleDrag = new HandleDragSession(raw.PointerId, captureTarget, moveStart, offsetToLineCenter);
+        if (captureTarget.IsAttached) _root.Input.SetCapture(raw.PointerId, captureTarget);
         return true;
     }
 
@@ -668,7 +674,7 @@ public sealed class TextSelection
     {
         if (_handleDrag is not { } drag) return;
         _handleDrag = null;
-        _root.Input.ReleaseCapture(drag.PointerId, _root.RootElement);
+        _root.Input.ReleaseCapture(drag.PointerId, drag.CaptureElement);
     }
 
     // ------------------------------------------------------------ 指针
