@@ -37,6 +37,12 @@ internal static class Com
         return hr;
     }
 
+    public static bool SetMultithreadProtected(IntPtr multithread, bool enable)
+    {
+        if (multithread == IntPtr.Zero) return false;
+        return unsafe(((delegate* unmanaged[Stdcall]<IntPtr, int, int>)Slot(multithread, D3D11Vtables.Multithread.SetMultithreadProtected))(multithread, enable ? 1 : 0)) != 0;
+    }
+
     // ---------------------------------------------------------------- ID3D11Device
 
     public static unsafe int CreateBuffer(IntPtr device, D3D11BufferDesc* desc, D3D11SubresourceData* initial, out IntPtr result)

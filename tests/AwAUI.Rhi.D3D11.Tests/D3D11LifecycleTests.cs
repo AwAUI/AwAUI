@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Render;
 using AwAUI.Render.Gpu;
 using AwAUI.Render.Rhi;
@@ -145,6 +146,62 @@ public sealed class D3D11LifecycleTests
         }
 
         Assert.Equal(D3D11Device.MaxFramesInFlight, device.EffectiveMaxFramesInFlight);
+    }
+
+    [Fact]
+    public void External_interop_enables_multithread_protection_once_and_uses_explicit_srv_desc_for_typeless_shared_textures()
+    {
+        // #290：外部 3D 渲染器请求 D3D11 互操作信息或导入 _TYPELESS 共享纹理时，
+        // 应按需启用 ID3D10Multithread 保护，并先传显式 Texture2D SRV 描述以免 _TYPELESS 纹理 E_INVALIDARG 失败。
+        using var harness = new FakeD3D11ComHarness { RejectNullSrvDesc = true };
+        using var device = harness.CreateDevice();
+
+        harness.ClearEvents();
+        var interop1 = device.GetInteropInfo();
+        var interop2 = device.GetInteropInfo();
+        Assert.NotNull(interop1);
+        Assert.NotNull(interop2);
+        Assert.Single(harness.Events, static e => e == "Multithread.SetProtected:True");
+        Assert.Contains("Release:Multithread", harness.Events);
+
+        using var imported = device.ImportExternalTexture(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.DxgiGlobalHandle,
+            Handle = new nint(0x4321),
+            Width = 640,
+            Height = 360,
+            Format = ExternalGpuPixelFormat.Bgra8Unorm,
+        });
+
+        Assert.NotNull(imported);
+        Assert.True(harness.LastSrvDesc.HasValue);
+        Assert.Equal(D3D11Constants.DxgiFormatB8G8R8A8Unorm, harness.LastSrvDesc.Value.Format);
+        Assert.Equal(D3D11Constants.SrvDimensionTexture2D, harness.LastSrvDesc.Value.ViewDimension);
+        Assert.Equal(0u, harness.LastSrvDesc.Value.MostDetailedMip);
+        Assert.Equal(uint.MaxValue, harness.LastSrvDesc.Value.MipLevels);
+        // GetInteropInfo 已启用过一次多线程保护，ImportExternalTexture 不应重复调用 SetMultithreadProtected
+        Assert.Single(harness.Events, static e => e == "Multithread.SetProtected:True");
+    }
+
+    [Fact]
+    public void Import_external_texture_falls_back_to_null_srv_desc_when_explicit_desc_is_rejected()
+    {
+        using var harness = new FakeD3D11ComHarness { RejectExplicitSrvDesc = true };
+        using var device = harness.CreateDevice();
+
+        using var imported = device.ImportExternalTexture(new ExternalGpuTextureDesc
+        {
+            HandleKind = ExternalGpuHandleKind.DxgiGlobalHandle,
+            Handle = new nint(0x5678),
+            Width = 320,
+            Height = 240,
+            Format = ExternalGpuPixelFormat.Rgba8Unorm,
+        });
+
+        Assert.NotNull(imported);
+        Assert.Equal(2, harness.CreateSrvCallCount);
+        Assert.Null(harness.LastSrvDesc);
+        Assert.Single(harness.Events, static e => e == "Multithread.SetProtected:True");
     }
 
     [Fact]
@@ -527,6 +584,7 @@ public sealed class D3D11LifecycleTests
             QueryTimestamp = 13,
             QueryTimestampDisjoint = 14,
             DxgiDevice = 15,
+            Multithread = 16,
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -544,6 +602,7 @@ public sealed class D3D11LifecycleTests
         static readonly IntPtr s_factoryVtable = AllocFactoryVtable();
         static readonly IntPtr s_swapChainVtable = AllocSwapChainVtable();
         static readonly IntPtr s_dxgiDeviceVtable = AllocDxgiDeviceVtable();
+        static readonly IntPtr s_multithreadVtable = AllocMultithreadVtable();
 
         readonly GCHandle _selfHandle;
         readonly List<IntPtr> _allocations = new();
@@ -568,6 +627,10 @@ public sealed class D3D11LifecycleTests
         public int PresentResult { get; set; } = D3D11Constants.S_OK;
         public int ResizeBuffersResult { get; set; } = D3D11Constants.S_OK;
         public bool SupportsDxgiDevice3 { get; init; } = true;
+        public bool RejectNullSrvDesc { get; init; }
+        public bool RejectExplicitSrvDesc { get; init; }
+        public int CreateSrvCallCount { get; private set; }
+        public D3D11ShaderResourceViewDesc? LastSrvDesc { get; private set; }
         public Action? OnPresent { get; set; }
 
         public D3D11Device CreateDevice() =>
@@ -635,6 +698,7 @@ public sealed class D3D11LifecycleTests
             vt[D3D11Vtables.Device.CreateRasterizerState] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, D3D11RasterizerDesc*, IntPtr*, int>)&Device_CreateRasterizerState;
             vt[D3D11Vtables.Device.CreateSamplerState] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, D3D11SamplerDesc*, IntPtr*, int>)&Device_CreateSamplerState;
             vt[D3D11Vtables.Device.CreateQuery] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, D3D11QueryDesc*, IntPtr*, int>)&Device_CreateQuery;
+            vt[D3D11Vtables.Device.OpenSharedResource] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, IntPtr, Guid*, IntPtr*, int>)&Device_OpenSharedResource;
             vt[D3D11Vtables.Device.GetDeviceRemovedReason] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, int>)&Device_GetDeviceRemovedReason;
             return (IntPtr)vt;
         }
@@ -643,6 +707,13 @@ public sealed class D3D11LifecycleTests
         {
             var vt = (IntPtr*)AllocVtable(18);
             vt[D3D11Vtables.DxgiDevice3.Trim] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, void>)&DxgiDevice_Trim;
+            return (IntPtr)vt;
+        }
+
+        static IntPtr AllocMultithreadVtable()
+        {
+            var vt = (IntPtr*)AllocVtable(7);
+            vt[D3D11Vtables.Multithread.SetMultithreadProtected] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, int, int>)&Multithread_SetProtected;
             return (IntPtr)vt;
         }
 
@@ -703,6 +774,11 @@ public sealed class D3D11LifecycleTests
                 *result = h.CreateObject(s_dxgiDeviceVtable, ObjectKind.DxgiDevice);
                 return 0;
             }
+            if (KindOf(self) == ObjectKind.Device && *iid == D3D11Iids.Id3D10Multithread)
+            {
+                *result = h.CreateObject(s_multithreadVtable, ObjectKind.Multithread);
+                return 0;
+            }
             *result = IntPtr.Zero;
             return unchecked((int)0x80004002); // E_NOINTERFACE
         }
@@ -710,6 +786,13 @@ public sealed class D3D11LifecycleTests
         [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
         static void DxgiDevice_Trim(IntPtr self) =>
             FromObj(self).Events.Add("DxgiDevice.Trim");
+
+        [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+        static int Multithread_SetProtected(IntPtr self, int enable)
+        {
+            FromObj(self).Events.Add("Multithread.SetProtected:" + (enable != 0));
+            return 0;
+        }
 
         [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
         static uint Unknown_AddRef(IntPtr self) => (uint)++((ComObject*)self)->RefCount;
@@ -749,7 +832,27 @@ public sealed class D3D11LifecycleTests
         [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
         static int Device_CreateSrv(IntPtr self, IntPtr resource, D3D11ShaderResourceViewDesc* desc, IntPtr* result)
         {
-            *result = FromObj(self).CreateObject(s_unknownVtable, ObjectKind.Srv);
+            var h = FromObj(self);
+            h.CreateSrvCallCount++;
+            h.LastSrvDesc = desc != null ? *desc : null;
+            if (desc == null && h.RejectNullSrvDesc)
+            {
+                *result = IntPtr.Zero;
+                return unchecked((int)0x80070057); // E_INVALIDARG
+            }
+            if (desc != null && h.RejectExplicitSrvDesc)
+            {
+                *result = IntPtr.Zero;
+                return unchecked((int)0x80070057); // E_INVALIDARG
+            }
+            *result = h.CreateObject(s_unknownVtable, ObjectKind.Srv);
+            return 0;
+        }
+
+        [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+        static int Device_OpenSharedResource(IntPtr self, IntPtr handle, Guid* iid, IntPtr* result)
+        {
+            *result = FromObj(self).CreateObject(s_unknownVtable, ObjectKind.Texture);
             return 0;
         }
 
