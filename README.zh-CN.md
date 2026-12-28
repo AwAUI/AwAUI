@@ -110,6 +110,8 @@ dotnet build AwAUI.slnx
 dotnet test AwAUI.slnx
 ```
 
+[Buildroot ARM32 冒烟测试](tests/AwAUI.Framebuffer.Smoke/README.md) 使用 NativeAOT 交叉编译 ARMv7 程序，在 62,212 KiB、无交换空间的环境中回放 evdev 触摸并回读 fbdev 像素。
+
 原生 Linux 分层窗口、输入区域、Vulkan 呈现与软件回退的验证步骤见 [Wayland 冒烟测试](tests/AwAUI.Wayland.Smoke/README.md)。
 
 Linux 无障碍（AT-SPI）与托盘（StatusNotifierItem + DBusMenu）的运行时检查在 Docker 中进行，macOS 与 Linux 上都能运行。脚本发布 `tests/AwAUI.Linux.Runtime.Smoke`，构建带 AT-SPI 注册表、Xvfb、无头 sway 与 Orca 的 Ubuntu 镜像，日志写到 `artifacts/linux-runtime/<后端>/`：

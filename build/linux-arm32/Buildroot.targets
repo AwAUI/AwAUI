@@ -1,0 +1,69 @@
+<Project>
+  <!-- 在宿主上只运行 ILC。最后的链接必须使用与目标 Buildroot 匹配的 armhf sysroot。 -->
+  <PropertyGroup>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EventSourceSupport>false</EventSourceSupport>
+    <StackTraceSupport>false</StackTraceSupport>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <GarbageCollectionAdaptationMode>1</GarbageCollectionAdaptationMode>
+    <BuildrootImage Condition="'$(BuildrootImage)' == ''">awaui-armhf:buster</BuildrootImage>
+    <Arm32Tools>$(MSBuildThisFileDirectory.TrimEnd('/\'))</Arm32Tools>
+    <Arm32Output>$(RepoRoot)artifacts/buildroot-arm32</Arm32Output>
+    <TouchCycles Condition="'$(TouchCycles)' == ''">64</TouchCycles>
+    <MemoryKiB Condition="'$(MemoryKiB)' == ''">62212</MemoryKiB>
+  </PropertyGroup>
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+  </ItemGroup>
+
+  <Target Name="BuildrootObject" DependsOnTargets="Build;SetupProperties">
+    <Error Condition="'$(Configuration)' != 'Release' or '$(RuntimeIdentifier)' != 'linux-arm'"
+           Text="Use -c Release -r linux-arm for the Buildroot smoke test." />
+    <Error Condition="!Exists('$(IlcFrameworkNativePath)libbootstrapper.o') or !Exists('$(IlcToolsPath)')"
+           Text="The host ILC and linux-arm NativeAOT runtime pack are required." />
+    <MakeDir Directories="$(Arm32Output)" />
+    <ItemGroup>
+      <_Arm32Arg Include="&quot;$(TargetPath)&quot;" />
+      <_Arm32Arg Include="-o:&quot;$(Arm32Output)/smoke.o&quot;" />
+      <_Arm32Reference Include="@(DefaultFrameworkAssemblies)" />
+      <_Arm32Reference Include="@(ReferenceCopyLocalPaths)" Exclude="@(DefaultFrameworkAssemblies)"
+                       Condition="'%(ReferenceCopyLocalPaths.Extension)' == '.dll' and
+                                  ('%(ReferenceCopyLocalPaths.ReferenceSourceTarget)' == 'ProjectReference' or
+                                   '%(ReferenceCopyLocalPaths.AssetType)' == 'runtime')" />
+      <_Arm32Arg Include="@(_Arm32Reference->'-r:&quot;%(FullPath)&quot;')" />
+      <_Arm32Arg Include="--targetos:linux;--targetarch:arm;--dehydrate;-O;--Os;--parallelism:3;--scanreflection;--methodbodyfolding:all;--resilient" />
+      <_Arm32Arg Include="@(AutoInitializedAssemblies->'--initassembly:%(Identity)')" />
+      <_Arm32Arg Include="--generateunmanagedentrypoints:System.Private.CoreLib,HIDDEN" />
+      <_Arm32Arg Include="--directpinvoke:System.Native;--directpinvoke:System.IO.Compression.Native;--directpinvoke:System.Net.Security.Native;--directpinvoke:System.Security.Cryptography.Native.OpenSsl;--directpinvoke:libc.so.6" />
+      <_Arm32Arg Include="--runtimeknob:RUNTIME_IDENTIFIER=linux-arm;--feature:System.Diagnostics.Debugger.IsSupported=false" />
+      <_Arm32Feature Include="@(RuntimeHostConfigurationOption)" Condition="'%(RuntimeHostConfigurationOption.Trim)' == 'true'" />
+      <_Arm32Arg Include="@(_Arm32Feature->'--feature:%(Identity)=%(Value)')" />
+      <_Arm32Arg Include="@(RuntimeHostConfigurationOption->'--runtimeknob:%(Identity)=%(Value)')" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(Arm32Output)/ilc.rsp" Lines="@(_Arm32Arg)" Overwrite="true" />
+    <Exec Command="&quot;$(IlcToolsPath)ilc&quot; @&quot;$(Arm32Output)/ilc.rsp&quot;" Timeout="180000" />
+  </Target>
+
+  <Target Name="BuildrootLink" DependsOnTargets="BuildrootObject">
+    <PropertyGroup>
+      <_Arm32Runtime>$(IlcFrameworkNativePath.TrimEnd('/\'))</_Arm32Runtime>
+    </PropertyGroup>
+    <Exec Timeout="150000"
+          Command="docker run --rm --pull=never --network=none --cpus=2 --memory=768m --mount &quot;type=bind,source=$(Arm32Tools),target=/tools,readonly&quot; --mount &quot;type=bind,source=$(_Arm32Runtime),target=/runtime,readonly&quot; --mount &quot;type=bind,source=$(Arm32Output),target=/out&quot; -w /out &quot;$(BuildrootImage)&quot; timeout -k 3 120 sh /tools/link.sh" />
+  </Target>
+
+  <Target Name="BuildrootSmoke" DependsOnTargets="_ValidateBuildrootReplay;BuildrootLink;BuildrootReplay" />
+
+  <Target Name="_ValidateBuildrootReplay">
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(MemoryKiB)', '^[1-9][0-9]{3,5}$'))"
+           Text="MemoryKiB must be a positive integer with 4 to 6 digits." />
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(TouchCycles)', '^[1-9][0-9]{0,3}$')) or $(TouchCycles) &gt; 1024"
+           Text="TouchCycles must be an integer from 1 to 1024." />
+  </Target>
+
+  <Target Name="BuildrootReplay" DependsOnTargets="_ValidateBuildrootReplay">
+    <Exec Timeout="160000"
+          Command="docker run --rm --pull=never --network=none --read-only --tmpfs /tmp:size=8m --cpus=2 --ulimit core=0 --memory=$(MemoryKiB)k --memory-swap=$(MemoryKiB)k --mount &quot;type=bind,source=$(Arm32Tools),target=/tools,readonly&quot; --mount &quot;type=bind,source=$(Arm32Output),target=/out,readonly&quot; &quot;$(BuildrootImage)&quot; timeout -k 3 140 sh /tools/replay.sh $(TouchCycles) $(MemoryKiB)" />
+  </Target>
+</Project>

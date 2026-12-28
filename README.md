@@ -110,6 +110,8 @@ dotnet build AwAUI.slnx
 dotnet test AwAUI.slnx
 ```
 
+The [Buildroot ARM32 smoke test](tests/AwAUI.Framebuffer.Smoke/README.md) builds an ARMv7 NativeAOT executable, replays evdev touches and checks fbdev pixels with 62,212 KiB of memory and no swap.
+
 See the [Wayland smoke test](tests/AwAUI.Wayland.Smoke/README.md) for native Linux window layers, input regions, Vulkan and software fallback.
 
 Linux accessibility (AT-SPI) and tray (StatusNotifierItem + DBusMenu) runtime checks run in Docker on macOS or Linux. The script publishes `tests/AwAUI.Linux.Runtime.Smoke`, builds an Ubuntu image with the AT-SPI registry, Xvfb, headless sway and Orca, and writes logs to `artifacts/linux-runtime/<backend>/`:
