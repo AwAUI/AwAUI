@@ -249,6 +249,47 @@ public class IncrementalAndDisplayTests
         Assert.False(float.IsNaN(root.Height));
     }
 
+    [Fact]
+    public void TryRelayoutCleanParent_propagates_subtree_needs_round_to_root_for_nested_flex_leaf()
+    {
+        // Issue #304: ProgressBar 位于 display: flex 容器内时，indicator (width: N%) 走 TryRelayoutCleanParent；
+        // ComputeNode(parent, prevFinalIn) 会提前置位 parent._subtreeNeedsRound，祖先链必须从 parent.Parent 继续标脏，
+        // 否则根节点 SubtreeNeedsRound 为 false，跳过 RoundToPixels / UpdateGeometry。
+        var indicator = N(Block with { Width = Dimension.Percent(25f), Height = Dimension.Percent(100f) });
+        var track = N(Block with { FlexGrow = 1f, FlexShrink = 1f, MinWidth = 0f, Height = 4f }, indicator);
+        var progressBar = N(Row with { MinWidth = 80f }, track);
+        var outer = N(Row with { Width = 400f, Height = 100f }, progressBar);
+        var root = N(Block with { Width = 400f, Height = 100f }, outer);
+
+        var e = Run(root, 400, 100);
+        LayoutEngine.RoundToPixels(root, 1f);
+        T.Eq(20f, indicator.SnappedBorderBox.Width);
+        Assert.False(root.SubtreeNeedsRound);
+
+        LayoutStyle? owned = null;
+        foreach (float pct in new[] { 75f, 40f, 90f })
+        {
+            bool changed = indicator.SetDynamicBox(
+                ref owned,
+                Dimension.Percent(pct),
+                Dimension.Percent(100f),
+                Dimension.Auto,
+                Dimension.Auto,
+                Dimension.Auto,
+                Dimension.Auto,
+                new Edges<LengthPercentageAuto>(LengthPercentageAuto.Auto),
+                markDirty: false);
+            Assert.True(changed);
+            Assert.True(e.TryRelayoutCleanParent(indicator, parentClipsOverflow: true));
+            Assert.True(root.SubtreeNeedsRound);
+
+            LayoutEngine.RoundToPixels(root, 1f);
+            Assert.True(root.GeometryDirty);
+            T.Eq(80f * pct / 100f, indicator.SnappedBorderBox.Width);
+            Assert.False(root.SubtreeNeedsRound);
+        }
+    }
+
     sealed class GarbageMeasure : LayoutMeasure
     {
         public override Size Measure(LayoutNode node, in MeasureConstraints constraints) => new(float.NaN, float.PositiveInfinity);
