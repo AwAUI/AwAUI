@@ -15,6 +15,7 @@ internal sealed class OtApplyContext
 
     GlyphBuffer _buffer;
     GdefTable? _gdef;
+    float[]? _gdefScalars;
     LayoutTable _table = null!;
     bool _isGpos;
     public uint LookupMask;
@@ -30,10 +31,11 @@ internal sealed class OtApplyContext
         _gdef = gdef;
     }
 
-    public void Reset(GlyphBuffer buffer, GdefTable? gdef)
+    public void Reset(GlyphBuffer buffer, GdefTable? gdef, float[]? gdefScalars = null)
     {
         _buffer = buffer;
         _gdef = gdef;
+        _gdefScalars = gdefScalars;
         _table = null!;
         _isGpos = false;
         LookupMask = 0;
@@ -49,6 +51,7 @@ internal sealed class OtApplyContext
     {
         _buffer = null!;
         _gdef = null;
+        _gdefScalars = null;
         _table = null!;
     }
 
@@ -776,7 +779,7 @@ internal sealed class OtApplyContext
                     rec = st + 8 + ci * ValueSize(vf);
                 }
                 else return false;
-                ApplyValue(s, vf, rec, ref b.Pos[b.Idx]);
+                ApplyValue(s, st, vf, rec, ref b.Pos[b.Idx], _gdef, _gdefScalars);
                 b.Idx++;
                 return true;
             }
@@ -817,8 +820,12 @@ internal sealed class OtApplyContext
 #endif
     }
 
-    /// <summary>水平文本的 ValueRecord：设备表被忽略，YAdvance 不作用于水平排版。</summary>
-    static bool ApplyValue(ReadOnlySpan<byte> s, int format, int p, ref GlyphPos pos)
+    /// <summary>
+    /// 水平文本的 ValueRecord：YAdvance 及普通提示设备表被忽略；非默认可变字体实例在存在 <c>GDEF</c> 1.3
+    /// <c>ItemVariationStore</c> 时解析 <c>VariationIndex</c>（<c>deltaFormat == 0x8000</c>）并叠加到偏移与水平步进。
+    /// </summary>
+    static bool ApplyValue(ReadOnlySpan<byte> s, int tableBase, int format, int p, ref GlyphPos pos,
+        GdefTable? gdef = null, float[]? scalars = null)
     {
         bool any = false;
         if ((format & 1) != 0)
@@ -840,6 +847,43 @@ internal sealed class OtApplyContext
             int v = Be.I16(s, p);
             pos.XAdvance += v;
             any |= v != 0;
+            p += 2;
+        }
+        if (scalars is null || gdef is null || (format & 0x70) == 0)
+            return any;
+
+        if ((format & 8) != 0) p += 2; // YAdvance（水平排版忽略，仅跳过字节）
+        if ((format & 0x10) != 0)
+        {
+            int dev = Be.U16(s, p);
+            if (dev != 0)
+            {
+                int d = gdef.GetVariationDelta(s, tableBase + dev, scalars);
+                pos.XOffset += d;
+                any |= d != 0;
+            }
+            p += 2;
+        }
+        if ((format & 0x20) != 0)
+        {
+            int dev = Be.U16(s, p);
+            if (dev != 0)
+            {
+                int d = gdef.GetVariationDelta(s, tableBase + dev, scalars);
+                pos.YOffset += d;
+                any |= d != 0;
+            }
+            p += 2;
+        }
+        if ((format & 0x40) != 0)
+        {
+            int dev = Be.U16(s, p);
+            if (dev != 0)
+            {
+                int d = gdef.GetVariationDelta(s, tableBase + dev, scalars);
+                pos.XAdvance += d;
+                any |= d != 0;
+            }
         }
         return any;
     }
@@ -888,8 +932,8 @@ internal sealed class OtApplyContext
             rec = st + 16 + (c1 * c2Count + c2) * (len1 + len2);
         }
         else return false;
-        bool a1 = ApplyValue(s, vf1, rec, ref b.Pos[b.Idx]);
-        bool a2 = ApplyValue(s, vf2, rec + len1, ref b.Pos[second]);
+        bool a1 = ApplyValue(s, st, vf1, rec, ref b.Pos[b.Idx], _gdef, _gdefScalars);
+        bool a2 = ApplyValue(s, st, vf2, rec + len1, ref b.Pos[second], _gdef, _gdefScalars);
         if (a1 || a2) b.Info[second].Flags |= UFlags.UnsafeToBreak;
         if (len2 != 0) second++;
         b.Idx = second;
@@ -902,6 +946,13 @@ internal sealed class OtApplyContext
         if (format < 1 || format > 3) throw new InvalidFontException("Invalid anchor format.");
         x = Be.I16(s, anchor + 2);
         y = Be.I16(s, anchor + 4);
+        if (format == 3 && _gdefScalars is not null && _gdef is not null)
+        {
+            int xDev = Be.U16(s, anchor + 6);
+            int yDev = Be.U16(s, anchor + 8);
+            if (xDev != 0) x += _gdef.GetVariationDelta(s, anchor + xDev, _gdefScalars);
+            if (yDev != 0) y += _gdef.GetVariationDelta(s, anchor + yDev, _gdefScalars);
+        }
     }
 
     bool ApplyCursive(ReadOnlySpan<byte> s, int st, int glyph)
@@ -1128,7 +1179,8 @@ internal sealed class OtApplyContext
     /// 只计算一对字形之间的成对调整（GPOS 类型 2，经扩展子表）：用于在独立整形的词之间补上字距。
     /// 返回第一个字形前进量的变化（设计单位）。
     /// </summary>
-    public static bool TryGetPairAdjustment(LayoutTable gpos, OtLookup lookup, int first, int second, out int firstAdvance)
+    public static bool TryGetPairAdjustment(LayoutTable gpos, OtLookup lookup, int first, int second, out int firstAdvance,
+        GdefTable? gdef = null, float[]? gdefScalars = null)
     {
         firstAdvance = 0;
         if (lookup.Type != 2 || !lookup.Digest.MayHave(first)) return false;
@@ -1185,7 +1237,7 @@ internal sealed class OtApplyContext
                 continue nextSubtable;
             }
             var pos = default(GlyphPos);
-            ApplyValue(s, vf1, rec, ref pos);
+            ApplyValue(s, st, vf1, rec, ref pos, gdef, gdefScalars);
             firstAdvance = pos.XAdvance;
             return true;
         }

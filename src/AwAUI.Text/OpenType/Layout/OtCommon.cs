@@ -166,8 +166,9 @@ internal sealed class GdefTable
 {
     readonly ReadOnlyMemory<byte> _data;
     readonly int _glyphClassDef, _markAttachClassDef, _markGlyphSets, _ligCaretList;
+    readonly ItemVariationStore? _variationStore;
 
-    GdefTable(ReadOnlyMemory<byte> data)
+    GdefTable(ReadOnlyMemory<byte> data, int axisCount)
     {
         _data = data;
         var s = data.Span;
@@ -181,9 +182,36 @@ internal sealed class GdefTable
         if (_markAttachClassDef >= s.Length) _markAttachClassDef = 0;
         if (_ligCaretList >= s.Length) _ligCaretList = 0;
         if (_markGlyphSets >= s.Length) _markGlyphSets = 0;
+
+        if (minor >= 3 && axisCount > 0 && s.Length >= 18)
+        {
+            int varStoreOffset = Be.Offset32(s, 14);
+            if (varStoreOffset > 0 && varStoreOffset < s.Length)
+            {
+                try { _variationStore = ItemVariationStore.Parse(data, varStoreOffset, axisCount); }
+                catch (InvalidFontException) { _variationStore = null; }
+            }
+        }
     }
 
-    public static GdefTable Parse(ReadOnlyMemory<byte> data) => new(data);
+    public static GdefTable Parse(ReadOnlyMemory<byte> data, int axisCount = 0) => new(data, axisCount);
+
+    public ItemVariationStore? VariationStore => _variationStore;
+
+    /// <summary>
+    /// 解析 OpenType <c>VariationIndex</c> 表（<c>deltaFormat == 0x8000</c>）并返回舍入后的变化增量（设计单位）。
+    /// 普通提示设备表（deltaFormat 1–3）或越界偏移返回 0。
+    /// </summary>
+    public int GetVariationDelta(ReadOnlySpan<byte> table, int deviceOffset, float[]? scalars)
+    {
+        if (scalars is null || _variationStore is null || deviceOffset <= 0 || deviceOffset + 6 > table.Length)
+            return 0;
+        if (Be.U16(table, deviceOffset + 4) != 0x8000)
+            return 0;
+        int outer = Be.U16(table, deviceOffset);
+        int inner = Be.U16(table, deviceOffset + 2);
+        return (int)MathF.Floor(_variationStore.GetDelta(outer, inner, scalars) + 0.5f);
+    }
 
     public bool HasGlyphClasses => _glyphClassDef != 0;
 
@@ -191,9 +219,10 @@ internal sealed class GdefTable
 
     /// <summary>
     /// LigCaretList 中连字字形内部的插入点 x 坐标（字体单位，相对字形原点，按表中顺序即从左到右）。只有插入点个数恰好等于
-    /// <paramref name="carets"/> 的长度时才成功。格式 3 的设备表 / 变体增量被忽略；格式 2（轮廓点序号，几乎没有字体使用）不支持。
+    /// <paramref name="carets"/> 的长度时才成功。格式 3 在提供 <paramref name="varScalars"/> 时应用 VariationIndex 增量；
+    /// 格式 2（轮廓点序号，几乎没有字体使用）不支持。
     /// </summary>
-    public bool TryGetLigatureCarets(int glyph, Span<short> carets)
+    public bool TryGetLigatureCarets(int glyph, Span<short> carets, float[]? varScalars = null)
     {
         if (_ligCaretList == 0 || carets.IsEmpty) return false;
         var s = _data.Span;
@@ -208,8 +237,16 @@ internal sealed class GdefTable
             for (int i = 0; i < carets.Length; i++)
             {
                 int value = Ot.Offset16(s, lig, lig + 2 + i * 2);
-                if (value < 0 || Be.U16(s, value) is not (1 or 3)) return false;
-                carets[i] = (short)Be.U16(s, value + 2);
+                if (value < 0) return false;
+                int fmt = Be.U16(s, value);
+                if (fmt is not (1 or 3)) return false;
+                int coord = Be.I16(s, value + 2);
+                if (fmt == 3 && varScalars is not null && _variationStore is not null)
+                {
+                    int devOff = Be.U16(s, value + 4);
+                    if (devOff != 0) coord += GetVariationDelta(s, value + devOff, varScalars);
+                }
+                carets[i] = (short)Math.Clamp(coord, short.MinValue, short.MaxValue);
             }
             return true;
         }

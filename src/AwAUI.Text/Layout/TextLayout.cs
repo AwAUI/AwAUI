@@ -2161,13 +2161,28 @@ public sealed partial class TextLayout
     static bool TryApplyLigatureCarets(Unit[] units, int first, int end, float total, ShapedRun run)
     {
         int g = end - first;
-        if (g > 32 || run.Face is not OpenType.OpenTypeFace { LayoutData.Gdef: { HasLigatureCarets: true } gdef } face) return false;
+        if (g > 32) return false;
+        OpenType.OpenTypeFace? face;
+        FontVariation variation;
+        if (run.Face is OpenType.OpenTypeFace ot)
+        {
+            face = ot;
+            variation = default;
+        }
+        else if (run.Face is VariedFontFace vf)
+        {
+            face = vf.Inner;
+            variation = vf.Variation;
+        }
+        else return false;
+        if (face.LayoutData.Gdef is not { HasLigatureCarets: true } gdef) return false;
+        float[]? varScalars = variation.IsDefault ? null : face.LayoutData.GetGdefVariationScalars(face.GetInstance(variation));
         Span<short> carets = stackalloc short[g - 1];
         ref readonly var owner = ref units[first];
         float scale = face.Metrics.GetScale(run.Size), origin = 0;
         for (int j = owner.GlyphStart; j < owner.GlyphStart + owner.GlyphCount; j++)
         {
-            if (!gdef.TryGetLigatureCarets(run.Glyphs[j], carets))
+            if (!gdef.TryGetLigatureCarets(run.Glyphs[j], carets, varScalars))
             {
                 origin += run.Advances[j].X;
                 continue;

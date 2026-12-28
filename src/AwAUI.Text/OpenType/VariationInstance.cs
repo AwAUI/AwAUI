@@ -26,6 +26,7 @@ internal sealed class VariationInstance
 
     public float[]? HvarScalars;
     public float[]? CffScalars;
+    public float[]? GdefScalars;
 
     /// <summary>命中的 FeatureVariations 记录（装箱以便原子发布）。</summary>
     public System.Runtime.CompilerServices.StrongBox<Layout.FeatureVariationIndices>? FeatureVariations;

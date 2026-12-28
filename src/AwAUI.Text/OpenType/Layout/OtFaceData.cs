@@ -19,7 +19,8 @@ internal sealed class OtFaceData
     public OtFaceData(OpenTypeFace face)
     {
         Face = face;
-        Gdef = TryParse(face, OpenTypeTag.Make("GDEF"), d => GdefTable.Parse(d));
+        int axisCount = face.Fvar?.Axes.Length ?? 0;
+        Gdef = TryParse(face, OpenTypeTag.Make("GDEF"), d => GdefTable.Parse(d, axisCount));
         Gsub = TryParse(face, OpenTypeTag.Make("GSUB"), d => LayoutTable.Parse(d, false));
         Gpos = TryParse(face, OpenTypeTag.Make("GPOS"), d => LayoutTable.Parse(d, true));
         // 默认实例也可能命中包含 0 的条件。FindFeatureVariation 将缺省坐标视为 0，无需分配轴数组。
@@ -85,6 +86,14 @@ internal sealed class OtFaceData
         var result = MatchVariations(instance.Coords);
         instance.FeatureVariations = new(result);
         return result;
+    }
+
+    /// <summary>GDEF 1.3 ItemVariationStore 在给定实例上的区域标量；默认实例或无 VarStore 时返回 null（零开销）。</summary>
+    public float[]? GetGdefVariationScalars(VariationInstance? instance)
+    {
+        if (instance is null || instance.IsDefault || Gdef?.VariationStore is not { } store)
+            return null;
+        return instance.GdefScalars ??= store.ComputeScalars(instance.Coords);
     }
 
     public ShapePlan GetPlan(Script script, uint langTag, bool rtl, ReadOnlySpan<(uint Tag, uint Value, bool Global)> features,

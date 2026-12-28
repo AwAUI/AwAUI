@@ -14,8 +14,8 @@ namespace AwAUI.Text;
 /// OpenType 整形器（design/19「整形器插件」中的通用整形引擎）：cmap 映射 → 文字整形器的掩码设置 → GSUB → 前进量（hmtx）→ GPOS → 附着偏移。
 /// 流程与默认特性与 HarfBuzz 的 hb-ot 整形一致：
 /// <list type="bullet">
-/// <item>可变字体：步进按 'HVAR'（没有时按 'gvar' 幻影点）随轴取值变化；非默认实例应用 GSUB / GPOS 的 FeatureVariations。
-/// GPOS 值与锚点的变化增量（VariationIndex）不应用。</item>
+/// <item>可变字体：步进按 'HVAR'（没有时按 'gvar' 幻影点）随轴取值变化；非默认实例应用 GSUB / GPOS 的 FeatureVariations
+/// 以及 GDEF 1.3 ItemVariationStore 驱动的 GPOS ValueRecord / Anchor Format 3 变化增量（VariationIndex）。</item>
 /// <item>GSUB 查找类型 1–8（单一、多重、替代、连字、上下文 1–3、链式上下文 1–3、扩展、反向链式），查找标志（忽略基字形 / 连字 / 标记、标记附着类、GDEF 标记过滤集）。</item>
 /// <item>GPOS 查找类型 1–9（单一、成对含类别字距、草书、标记到基字形、标记到连字、标记到标记、上下文、链式上下文、扩展）；设备表被忽略。</item>
 /// <item>默认特性：rvrn、ltra/ltrm 或 rtla/rtlm、ccmp、locl、rlig、calt、clig、liga、rclt、curs、dist、kern、mark、mkmk、abvm、blwm；
@@ -221,7 +221,7 @@ public sealed class OpenTypeShaper : TextShaper
 
         // ---- GSUB（缓冲的字形摘要与查找的覆盖摘要不相交时整条查找跳过；替换后重算摘要）
         var ctx = scratch.ApplyCtx;
-        ctx.Reset(b, gdef);
+        ctx.Reset(b, gdef, data.GetGdefVariationScalars(instance));
         var digest = BufferDigest(b);
         bool finalReordered = false;
         if (data.Gsub is { } gsub)
@@ -613,8 +613,10 @@ public sealed class OpenTypeShaper : TextShaper
         userFeatures.Clear();
         foreach (var f in request.Features)
             if (f.Start <= 0 && f.End == int.MaxValue) userFeatures.Add((f.Tag, f.Value, true));
+        var instance = face.GetInstance(variation);
         var plan = data.GetPlan(request.Script, LanguageTags.ToOpenType(request.Language), false, CollectionsSpan(userFeatures),
-            data.GetFeatureVariations(face.GetInstance(variation)));
+            data.GetFeatureVariations(instance));
+        var gdefScalars = data.GetGdefVariationScalars(instance);
         int total = 0;
         if (plan.PairKernLookups.Length > 0 && data.Gpos is { } gpos)
         {
@@ -623,7 +625,7 @@ public sealed class OpenTypeShaper : TextShaper
                 if (l.Broken) continue;
                 try
                 {
-                    if (OtApplyContext.TryGetPairAdjustment(gpos, l, first, second, out int adv)) total += adv;
+                    if (OtApplyContext.TryGetPairAdjustment(gpos, l, first, second, out int adv, data.Gdef, gdefScalars)) total += adv;
                 }
                 catch (InvalidFontException)
                 {
