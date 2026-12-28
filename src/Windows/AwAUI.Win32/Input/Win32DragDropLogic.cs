@@ -19,6 +19,9 @@ internal static class Win32OleConstants
     public const int E_INVALIDARG = unchecked((int)0x80070057);
     public const int E_FAIL = unchecked((int)0x80004005);
     public const int DV_E_FORMATETC = unchecked((int)0x80040064);
+    public const int DV_E_LINDEX = unchecked((int)0x80040068);
+    public const int DV_E_TYMED = unchecked((int)0x80040069);
+    public const int DV_E_DVASPECT = unchecked((int)0x8004006B);
     public const int OLE_E_ADVISENOTSUPPORTED = unchecked((int)0x80040003);
     public const int CO_E_NOTINITIALIZED = unchecked((int)0x800401F0);
     public const int DATA_S_SAMEFORMATETC = 0x00040130;
@@ -140,6 +143,15 @@ internal static class Win32DragDropLogic
 
     /// <summary>单个自定义格式写入 HGLOBAL 的字节上限（与读取侧一致）。</summary>
     public const int MaxCustomBytes = 16 * 1024 * 1024;
+
+    /// <summary>校验 IDataObject::GetData / QueryGetData 请求的 FORMATETC 是否与只提供 HGLOBAL 内容的拖动源兼容。</summary>
+    public static int ValidateHGlobalFormatEtc(in Win32FormatEtc format)
+    {
+        if (format.dwAspect != Win32OleConstants.DVASPECT_CONTENT) return Win32OleConstants.DV_E_DVASPECT;
+        if (format.lindex != -1) return Win32OleConstants.DV_E_LINDEX;
+        if ((format.tymed & Win32OleConstants.TYMED_HGLOBAL) == 0) return Win32OleConstants.DV_E_TYMED;
+        return Win32OleConstants.S_OK;
+    }
 
     /// <summary>OLE DROPEFFECT → <see cref="DragDropEffects"/>；未知位被丢弃。</summary>
     public static DragDropEffects ToEffects(uint oleEffects)

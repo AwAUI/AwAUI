@@ -262,6 +262,99 @@ public class Win32DesktopDragDropTests
         Assert.Empty(Win32DragDropLogic.EncodeWideStringZ(""));
     }
 
+    [Fact]
+    public void FormatEtc_validation_enforces_content_aspect_lindex_and_hglobal_tymed()
+    {
+        var valid = new Win32FormatEtc
+        {
+            cfFormat = (ushort)Win32OleConstants.CF_UNICODETEXT,
+            dwAspect = Win32OleConstants.DVASPECT_CONTENT,
+            lindex = -1,
+            tymed = Win32OleConstants.TYMED_HGLOBAL | 4u, // 允许请求位掩码包含 HGLOBAL
+        };
+        Assert.Equal(Win32OleConstants.S_OK, Win32DragDropLogic.ValidateHGlobalFormatEtc(valid));
+
+        var badAspect = valid;
+        badAspect.dwAspect = 2; // DVASPECT_THUMBNAIL
+        Assert.Equal(Win32OleConstants.DV_E_DVASPECT, Win32DragDropLogic.ValidateHGlobalFormatEtc(badAspect));
+
+        var badLindex = valid;
+        badLindex.lindex = 0;
+        Assert.Equal(Win32OleConstants.DV_E_LINDEX, Win32DragDropLogic.ValidateHGlobalFormatEtc(badLindex));
+
+        var badTymed = valid;
+        badTymed.tymed = 4; // TYMED_ISTREAM only
+        Assert.Equal(Win32OleConstants.DV_E_TYMED, Win32DragDropLogic.ValidateHGlobalFormatEtc(badTymed));
+    }
+
+    [Fact]
+    public void Com_object_stays_alive_after_host_dispose_until_external_com_refs_release()
+    {
+        // 模拟 #294：DoDragDrop 返回后宿主 using 立即 Dispose()，但 WebView2 / OLE 封送 stub 仍持有 AddRef 引用。
+        var dropSource = new Win32DropSource();
+        IntPtr ptr = dropSource.InterfacePointer;
+        Assert.NotEqual(IntPtr.Zero, ptr);
+        Assert.Equal(1, dropSource.ReferenceCount);
+        Assert.True(dropSource.IsNativeAlive);
+
+        // 外部 COM 客户端 AddRef
+        Assert.Equal(2u, dropSource.AddRefCore());
+
+        // 宿主 Dispose（幂等，重复调用不会多扣外部引用）
+        dropSource.Dispose();
+        dropSource.Dispose();
+        Assert.Equal(1, dropSource.ReferenceCount);
+        Assert.True(dropSource.IsNativeAlive);
+        Assert.Equal(ptr, dropSource.InterfacePointer);
+
+        // 宿主释放后外部 COM 持有者仍可 QueryInterface 与还原托管实例
+        Guid iidDropSource = new("00000121-0000-0000-C000-000000000046");
+        Assert.Equal(Win32OleConstants.S_OK, dropSource.QueryInterfaceCore(ref iidDropSource, out IntPtr qiPtr));
+        Assert.Equal(ptr, qiPtr);
+        Assert.Equal(2, dropSource.ReferenceCount);
+        Assert.Same(dropSource, Win32ComObject.FromPointer<Win32DropSource>(ptr));
+
+        // 释放 QI 引用与外部引用：降为 0 时释放原生块与 GCHandle
+        Assert.Equal(1u, dropSource.ReleaseCore());
+        Assert.True(dropSource.IsNativeAlive);
+        Assert.Equal(0u, dropSource.ReleaseCore());
+        Assert.False(dropSource.IsNativeAlive);
+        Assert.Equal(IntPtr.Zero, dropSource.InterfacePointer);
+
+        // 释放后 AddRef / QueryInterface 不会复活对象，多余 Release 不会下溢
+        Assert.Equal(0u, dropSource.AddRefCore());
+        Assert.Equal(0u, dropSource.ReleaseCore());
+        Assert.Equal(Win32OleConstants.E_NOINTERFACE, dropSource.QueryInterfaceCore(ref iidDropSource, out IntPtr deadPtr));
+        Assert.Equal(IntPtr.Zero, deadPtr);
+    }
+
+    [Fact]
+    public void Format_enumerator_releases_native_resources_when_last_com_ref_drops()
+    {
+        var formats = new[]
+        {
+            new Win32FormatEtc
+            {
+                cfFormat = (ushort)Win32OleConstants.CF_UNICODETEXT,
+                dwAspect = Win32OleConstants.DVASPECT_CONTENT,
+                lindex = -1,
+                tymed = Win32OleConstants.TYMED_HGLOBAL,
+            },
+        };
+        var enumerator = new Win32FormatEnumerator(formats);
+        IntPtr ptr = enumerator.InterfacePointer;
+        Assert.NotEqual(IntPtr.Zero, ptr);
+        Assert.Equal(1, enumerator.ReferenceCount);
+        Assert.True(enumerator.IsNativeAlive);
+
+        Assert.Equal(2u, enumerator.AddRefCore());
+        Assert.Equal(1u, enumerator.ReleaseCore());
+        Assert.True(enumerator.IsNativeAlive);
+        Assert.Equal(0u, enumerator.ReleaseCore());
+        Assert.False(enumerator.IsNativeAlive);
+        Assert.Equal(IntPtr.Zero, enumerator.InterfacePointer);
+    }
+
     sealed class TestFile : StorageFile
     {
         public TestFile(string path) => Path = path;

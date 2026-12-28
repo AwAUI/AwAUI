@@ -111,6 +111,8 @@ internal sealed unsafe class Win32DragDataObject : Win32ComObject, IDisposable
         *medium = default;
         int index = IndexOf(format->cfFormat);
         if (index < 0) return Win32OleConstants.DV_E_FORMATETC;
+        int validation = Win32DragDropLogic.ValidateHGlobalFormatEtc(*format);
+        if (validation != Win32OleConstants.S_OK) return validation;
 
         var handle = AllocateGlobal(_payloads[index]);
         if (handle == IntPtr.Zero) return unchecked((int)0x8007000E); // E_OUTOFMEMORY
@@ -127,9 +129,9 @@ internal sealed unsafe class Win32DragDataObject : Win32ComObject, IDisposable
         try
         {
             if (format is null) return Win32OleConstants.E_INVALIDARG;
-            return FromPointer<Win32DragDataObject>(self).IndexOf(format->cfFormat) >= 0
-                ? Win32OleConstants.S_OK
-                : Win32OleConstants.DV_E_FORMATETC;
+            var owner = FromPointer<Win32DragDataObject>(self);
+            if (owner.IndexOf(format->cfFormat) < 0) return Win32OleConstants.DV_E_FORMATETC;
+            return Win32DragDropLogic.ValidateHGlobalFormatEtc(*format);
         }
         catch { return Win32OleConstants.E_FAIL; }
     }
