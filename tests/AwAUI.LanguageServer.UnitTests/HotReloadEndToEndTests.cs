@@ -49,6 +49,27 @@ public sealed class HotReloadSampleCounter : Component
     }
 }
 
+/// <summary>
+/// Pure C# code-first component (no <c>.awaui</c> markup and no generated <c>EmitHotReloadHooks</c> inside <c>Build()</c>).
+/// Verifies issue #300: <see cref="Component.InvokeBuild"/> hooks all C# components transparently.
+/// </summary>
+public sealed class PureCSharpHotReloadCounter : Component
+{
+    private readonly State<int> _count = new(77);
+    public string Label { get; set; } = "PureCS";
+    public int CurrentCount => _count.Value;
+
+    protected override void OnMount() => base.OnMount();
+
+    protected override Node Build() => new Div
+    {
+        Children = new NodeList
+        {
+            new global::AwAUI.UI.Text { Content = $"{Label}: {_count.Value}" },
+        },
+    };
+}
+
 public class HotReloadEndToEndTests : IDisposable
 {
     public HotReloadEndToEndTests()
@@ -323,5 +344,175 @@ public class HotReloadEndToEndTests : IDisposable
 
         Assert.Contains(host.Root.ComponentStyleSheets, s => s.Text.Contains(".patched-scoped"));
         Assert.Contains(host.Root.ComponentStyleSheets, s => s.Text.Contains(".global-keep"));
+    }
+
+    [Fact]
+    public async Task PureCSharpComponent_HotReload_PreservesStateAndAppliesPatchOverWebSocket()
+    {
+        var uiQueue = new System.Collections.Concurrent.BlockingCollection<Action>();
+        var uiReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        HeadlessPlatform? platform = null;
+        UIHost? host = null;
+        PureCSharpHotReloadCounter? counter = null;
+
+        Task<T> OnUiThreadAsync<T>(Func<T> fn)
+        {
+            var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            uiQueue.Add(() =>
+            {
+                try { tcs.SetResult(fn()); }
+                catch (Exception ex) { tcs.SetException(ex); }
+            });
+            return tcs.Task;
+        }
+
+        string? lastError = null;
+        var uiThread = new System.Threading.Thread(() =>
+        {
+            platform = new HeadlessPlatform();
+            using var window = platform.CreateWindow(new WindowOptions { Size = new Size(400, 200) });
+            var renderer = new SoftwareRenderBackend();
+            var textEngine = new TestTextEngine();
+            using var h = new UIHost(window, renderer, textEngine, platform.Dispatcher);
+            h.Root.UnhandledError += e => lastError = e.Exception.ToString();
+            host = h;
+            counter = new PureCSharpHotReloadCounter { Label = "PureCS" };
+            h.Mount(counter);
+            window.Show();
+            platform.RunFrame();
+            uiReady.SetResult(true);
+
+            foreach (Action work in uiQueue.GetConsumingEnumerable())
+                work();
+        }) { IsBackground = true };
+        uiThread.Start();
+
+        try
+        {
+            await uiReady.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            string? initialText = await OnUiThreadAsync(() => FindFirstTextContent(host!.Root.RootElement));
+            Assert.Equal("PureCS: 77", initialText);
+
+            using var hub = new LoopbackWebSocketHub();
+            hub.Start();
+            var connectedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ackTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            hub.ClientConnected += _ => connectedTcs.TrySetResult(true);
+            hub.TextMessageReceived += (_, msg) =>
+            {
+                if (msg.Contains("\"patchAck\"", StringComparison.Ordinal))
+                    ackTcs.TrySetResult(msg);
+            };
+
+            using var agent = new HotReloadAgentClient(new Uri(hub.EndpointUrl));
+            agent.StartBackground();
+            await connectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            string editedCs = """
+                using AwAUI.UI;
+
+                namespace AwAUI.LanguageServer.UnitTests;
+
+                public sealed class PureCSharpHotReloadCounter : Component
+                {
+                    private readonly State<int> _count = new(0);
+                    private readonly State<string> _tag = new("NEW");
+                    private int _bonus = 3;
+                    public string Label { get; set; } = "PureCS";
+                    protected override string? ScopedStyleSheet => ".pure-cs-hot { padding: 6px; }";
+
+                    protected override void OnMount() => base.OnMount();
+
+                    private string Format() => $"{Label} [{_tag.Value}] = {this._count.Value + _bonus}";
+
+                    protected override Node Build() => new Div
+                    {
+                        Class = "pure-cs-hot",
+                        Children = new NodeList
+                        {
+                            new global::AwAUI.UI.Text { Content = Format() },
+                        },
+                    };
+                }
+                """;
+
+            var extraRefs = AppDomain.CurrentDomain.GetAssemblies()
+                .Where(a => !a.IsDynamic && !string.IsNullOrEmpty(a.Location) && File.Exists(a.Location))
+                .Select(a => (MetadataReference)MetadataReference.CreateFromFile(a.Location))
+                .ToList();
+
+            Assert.True(HotPatchCompiler.HasComponentBuildMethod(editedCs));
+
+            HotPatchCompileResult compiled = HotPatchCompiler.CompileCSharpPatch(
+                editedCs,
+                Path.Combine(Path.GetTempPath(), "PureCSharpHotReloadCounter.cs"),
+                project: null,
+                extraReferences: extraRefs);
+
+            Assert.True(compiled.Ok, $"Pure C# patch compile failed: {compiled.Error}\nSource:\n{compiled.GeneratedPatchSource}");
+            Assert.NotNull(compiled.DllBytes);
+            Assert.NotNull(compiled.PdbBytes);
+            Assert.True(compiled.PdbBytes!.Length > 0);
+            Assert.Contains("#line ", compiled.GeneratedPatchSource);
+
+            string payload = JsonSerializer.Serialize(new
+            {
+                type = "componentPatch",
+                patchId = compiled.PatchId,
+                targetTypeName = compiled.TargetTypeName,
+                dllBase64 = Convert.ToBase64String(compiled.DllBytes!),
+                pdbBase64 = Convert.ToBase64String(compiled.PdbBytes!),
+                scopedCss = compiled.ScopedCss,
+                globalCss = compiled.GlobalCss,
+                overrideStyles = compiled.OverrideStyles,
+            });
+
+            int sent = await hub.BroadcastTextAsync(payload);
+            Assert.Equal(1, sent);
+
+            string ackJson = await ackTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            using JsonDocument ackDoc = JsonDocument.Parse(ackJson);
+            Assert.True(ackDoc.RootElement.GetProperty("ok").GetBoolean(), ackJson);
+
+            var (afterText, countVal, hasStyle) = await OnUiThreadAsync(() =>
+            {
+                platform!.RunFrame();
+                return (
+                    FindFirstTextContent(host!.Root.RootElement),
+                    counter!.CurrentCount,
+                    host.Root.ComponentStyleSheets.Any(s => s.Text.Contains(".pure-cs-hot", StringComparison.Ordinal)));
+            });
+
+            Assert.True(lastError is null, $"UnhandledError: {lastError}\nPatch:\n{compiled.GeneratedPatchSource}");
+            Assert.Equal("PureCS [NEW] = 80", afterText);
+            Assert.Equal(77, countVal);
+            Assert.True(hasStyle);
+        }
+        finally
+        {
+            uiQueue.CompleteAdding();
+            uiThread.Join(TimeSpan.FromSeconds(2));
+        }
+    }
+
+    [Fact]
+    public void CompileCSharpPatch_NonComponentClassWithBuildMethod_ReturnsIsNotComponent()
+    {
+        const string nonComponentCs = """
+            namespace Demo;
+            public sealed class QueryBuilder
+            {
+                public string Build() => "SELECT 1";
+            }
+            """;
+
+        Assert.True(HotPatchCompiler.HasComponentBuildMethod(nonComponentCs));
+        HotPatchCompileResult result = HotPatchCompiler.CompileCSharpPatch(
+            nonComponentCs,
+            Path.Combine(Path.GetTempPath(), "QueryBuilder.cs"),
+            project: null);
+
+        Assert.False(result.Ok);
+        Assert.True(result.IsNotComponent);
     }
 }

@@ -1231,6 +1231,11 @@ public abstract class Component : Node
         live.EffectCursor = 0;
         try
         {
+            if (HotReload.HotReloadFeature.IsEnabled
+                && HotReload.HotReloadRegistry.TryGetBuildOverride(this, out var __awHrBuild))
+            {
+                return __awHrBuild!(this);
+            }
             return Build();
         }
         finally

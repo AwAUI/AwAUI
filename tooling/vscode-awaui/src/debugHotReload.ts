@@ -157,13 +157,21 @@ export class AwAuiDebugHotReloadManager implements vscode.Disposable {
             })
         );
 
-        // 3. Auto-push Hot Reload patches when saving `.awaui` / `.css` during F5 debugging
+        // 3. Auto-push Hot Reload patches when saving `.awaui` / `.css` / pure C# component `.cs` during F5 debugging
         this.disposables.push(
             vscode.workspace.onDidSaveTextDocument((doc) => {
                 if (this.activeDebugSessions === 0) { return; }
                 const onSave = vscode.workspace.getConfiguration('awaui').get<boolean>('hotReload.onSave', true);
                 if (!onSave) { return; }
-                if (doc.languageId === 'awaui' || doc.fileName.toLowerCase().endsWith('.css')) {
+                const lower = doc.fileName.toLowerCase();
+                if (doc.languageId === 'awaui' || lower.endsWith('.css')) {
+                    void this.applyDocument(doc);
+                    return;
+                }
+                if (lower.endsWith('.cs')
+                    && !lower.endsWith('.g.cs')
+                    && !lower.endsWith('.awaui.cs')
+                    && !/[\\/](obj|bin)[\\/]/i.test(doc.fileName)) {
                     void this.applyDocument(doc);
                 }
             })

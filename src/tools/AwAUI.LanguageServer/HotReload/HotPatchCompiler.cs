@@ -27,7 +27,8 @@ public sealed record HotPatchCompileResult(
     string? TailwindCss,
     string? TailwindKey,
     string? Error,
-    string? GeneratedPatchSource = null);
+    string? GeneratedPatchSource = null,
+    bool IsNotComponent = false);
 
 /// <summary>
 /// Compiles an edited <c>.awaui</c> component into a tiny standalone patch assembly (DLL + Portable PDB)
@@ -233,6 +234,330 @@ public static class HotPatchCompiler
         {
             return Failure(patchId, ex.Message);
         }
+    }
+
+    /// <summary>Fast syntactic pre-check for whether a C# file contains any class declaring a 0-arg <c>Build()</c> method.</summary>
+    public static bool HasComponentBuildMethod(string csharpText)
+    {
+        if (string.IsNullOrWhiteSpace(csharpText) || !csharpText.Contains("Build", StringComparison.Ordinal))
+            return false;
+
+        try
+        {
+            SyntaxTree tree = CSharpSyntaxTree.ParseText(csharpText, CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview));
+            CompilationUnitSyntax root = tree.GetCompilationUnitRoot();
+            return root.DescendantNodes().OfType<ClassDeclarationSyntax>().Any(c => FindBuildMethod(c) is not null);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Compiles an edited pure C# code-first <see cref="AwAUI.UI.Component"/> subclass (no <c>.awaui</c> markup)
+    /// into a collectible Hot-Swap patch assembly (DLL + Portable PDB) using the same <c>[UnsafeAccessor]</c>
+    /// and <c>HotReloadRegistry.GetOrAddBox</c> rewrite pipeline as <see cref="CompileAwauiPatch"/>.
+    /// </summary>
+    public static HotPatchCompileResult CompileCSharpPatch(
+        string csharpText,
+        string filePath,
+        ProjectContext? project,
+        IReadOnlyList<MetadataReference>? extraReferences = null,
+        string? explicitTargetTypeName = null)
+    {
+        string patchId = $"cs_{Environment.TickCount64:x}_{System.Threading.Interlocked.Increment(ref s_patchCounter)}";
+
+        try
+        {
+            var parseOpts = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+            SyntaxTree sourceTree = CSharpSyntaxTree.ParseText(csharpText, parseOpts, path: filePath, encoding: Encoding.UTF8);
+            CompilationUnitSyntax root = sourceTree.GetCompilationUnitRoot();
+
+            var syntaxErrors = sourceTree.GetDiagnostics()
+                .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
+                .ToList();
+            if (syntaxErrors.Count > 0)
+            {
+                return Failure(patchId, string.Join("; ", syntaxErrors.Select(d => $"{d.Id}: {d.GetMessage()}")));
+            }
+
+            var candidateClasses = root.DescendantNodes()
+                .OfType<ClassDeclarationSyntax>()
+                .Where(c => FindBuildMethod(c) is not null)
+                .ToList();
+
+            if (candidateClasses.Count == 0)
+            {
+                return NotComponent(patchId);
+            }
+
+            var refs = CollectMetadataReferences(project, extraReferences);
+
+            var probeComp = CSharpCompilation.Create(
+                $"AwAUI.HotPatchProbe.{patchId}",
+                syntaxTrees: Array.Empty<SyntaxTree>(),
+                references: refs,
+                options: new CSharpCompilationOptions(
+                    OutputKind.DynamicallyLinkedLibrary,
+                    allowUnsafe: true,
+                    metadataImportOptions: MetadataImportOptions.All));
+
+            ClassDeclarationSyntax? selectedClass = null;
+            INamedTypeSymbol? targetType = null;
+            string? unresolvedComponentName = null;
+
+            foreach (ClassDeclarationSyntax candidate in candidateClasses)
+            {
+                string candidateName = GetMetadataTypeName(candidate);
+                if (!string.IsNullOrEmpty(explicitTargetTypeName)
+                    && !string.Equals(candidateName, explicitTargetTypeName, StringComparison.Ordinal)
+                    && !string.Equals(candidate.Identifier.ValueText, explicitTargetTypeName, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                INamedTypeSymbol? sym = probeComp.GetTypeByMetadataName(candidateName);
+                if (sym is not null)
+                {
+                    if (DerivesFromAwauiComponent(sym))
+                    {
+                        selectedClass = candidate;
+                        targetType = sym;
+                        break;
+                    }
+                    continue;
+                }
+
+                // Syntactically looks like an override Node Build() Component, but not yet built into TargetPath
+                MethodDeclarationSyntax? buildM = FindBuildMethod(candidate);
+                if (buildM is not null && buildM.Modifiers.Any(m => m.IsKind(SyntaxKind.OverrideKeyword)))
+                {
+                    unresolvedComponentName ??= candidateName;
+                }
+            }
+
+            if (targetType is null || selectedClass is null)
+            {
+                if (!string.IsNullOrEmpty(unresolvedComponentName))
+                {
+                    return Failure(patchId, $"Target component type '{unresolvedComponentName}' not found in compiled assemblies. Build once before F5 hot reload.");
+                }
+                return NotComponent(patchId);
+            }
+
+            if (targetType.IsGenericType)
+            {
+                return Failure(patchId, $"Generic component '{targetType.ToDisplayString()}' hot-swap requires standard EnC or rebuild.");
+            }
+
+            string targetFullName = GetFullMetadataName(targetType);
+
+            IReadOnlyList<string> globalUsings = Array.Empty<string>();
+            if (project is not null)
+            {
+                try
+                {
+                    ProjectedDocument? projected = project.ProjectAwauiDocument(
+                        RoslynIntelliSensePathToUri(filePath),
+                        filePath,
+                        string.Empty);
+                    globalUsings = CollectProjectGlobalUsings(projected?.RoslynCompilation);
+                }
+                catch { }
+            }
+
+            string? scopedLiteral = TryExtractStringLiteralProperty(selectedClass, "ScopedStyleSheet");
+            string? globalLiteral = TryExtractStringLiteralProperty(selectedClass, "GlobalStyleSheet");
+            bool overrideStyles = scopedLiteral is not null || globalLiteral is not null;
+
+            string patchSource = TransformToPatchClass(
+                csharpText,
+                targetType,
+                patchId,
+                styleScope: null,
+                extraGlobalUsings: globalUsings,
+                targetClassSpanStart: selectedClass.SpanStart,
+                sourceLinePath: filePath);
+
+            SyntaxTree patchTree = CSharpSyntaxTree.ParseText(
+                patchSource,
+                parseOpts,
+                path: filePath + $".hotpatch.{patchId}.cs",
+                encoding: Encoding.UTF8);
+
+            var patchComp = CSharpCompilation.Create(
+                $"AwAUI.HotPatch.{patchId}",
+                syntaxTrees: new[] { patchTree },
+                references: refs,
+                options: new CSharpCompilationOptions(
+                    OutputKind.DynamicallyLinkedLibrary,
+                    optimizationLevel: OptimizationLevel.Debug,
+                    nullableContextOptions: NullableContextOptions.Disable,
+                    allowUnsafe: true));
+
+            using var dllMs = new MemoryStream();
+            using var pdbMs = new MemoryStream();
+            var emitOptions = new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb);
+            EmitResult emitResult = patchComp.Emit(dllMs, pdbMs, options: emitOptions);
+
+            if (!emitResult.Success)
+            {
+                string errs = string.Join("\n", emitResult.Diagnostics
+                    .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
+                    .Select(d => $"{d.Id}: {d.GetMessage()}"));
+                return Failure(patchId, errs, patchSource);
+            }
+
+            string? twCss = null;
+            string? twKey = null;
+            if (project is not null && project.TailwindStylesheets.Count > 0)
+            {
+                try
+                {
+                    TailwindCompiler tw = project.GetTailwindCompiler();
+                    var candidates = CandidateScanner.Extract(csharpText);
+                    if (candidates.Count > 0)
+                    {
+                        twCss = tw.Build(candidates);
+                        twKey = $"tailwind-hotreload:{project.AssemblyName}:{targetFullName}";
+                    }
+                }
+                catch { }
+            }
+
+            return new HotPatchCompileResult(
+                Ok: true,
+                TargetTypeName: targetFullName,
+                PatchId: patchId,
+                DllBytes: dllMs.ToArray(),
+                PdbBytes: pdbMs.ToArray(),
+                ScopedCss: scopedLiteral,
+                GlobalCss: globalLiteral,
+                OverrideStyles: overrideStyles,
+                TailwindCss: twCss,
+                TailwindKey: twKey,
+                Error: null,
+                GeneratedPatchSource: patchSource);
+        }
+        catch (Exception ex)
+        {
+            return Failure(patchId, ex.Message);
+        }
+    }
+
+    static List<MetadataReference> CollectMetadataReferences(
+        ProjectContext? project,
+        IReadOnlyList<MetadataReference>? extraReferences)
+    {
+        var refs = new List<MetadataReference>();
+        var seenRefPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (extraReferences is not null)
+            refs.AddRange(extraReferences);
+
+        if (project is not null)
+        {
+            foreach (string rp in project.ReferencePaths)
+            {
+                if (seenRefPaths.Add(rp) && MetadataReferenceCache.TryGet(rp) is MetadataReference mr)
+                    refs.Add(mr);
+            }
+            if (!string.IsNullOrEmpty(project.TargetPath) && File.Exists(project.TargetPath)
+                && seenRefPaths.Add(project.TargetPath!)
+                && MetadataReferenceCache.TryGet(project.TargetPath!) is MetadataReference targetRef)
+            {
+                refs.Add(targetRef);
+            }
+        }
+
+        if (refs.Count == 0 || project?.IsFallback == true)
+        {
+            var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string rp in seenRefPaths)
+                seenNames.Add(Path.GetFileNameWithoutExtension(rp));
+            foreach (MetadataReference tpa in MetadataReferenceCache.GetDefaultTrustedReferences())
+            {
+                if (tpa is PortableExecutableReference pe && !string.IsNullOrEmpty(pe.FilePath)
+                    && !seenNames.Add(Path.GetFileNameWithoutExtension(pe.FilePath)))
+                    continue;
+                refs.Add(tpa);
+            }
+        }
+
+        return refs;
+    }
+
+    static MethodDeclarationSyntax? FindBuildMethod(ClassDeclarationSyntax classDecl) =>
+        classDecl.Members
+            .OfType<MethodDeclarationSyntax>()
+            .FirstOrDefault(m =>
+                m.Identifier.ValueText == "Build"
+                && m.ParameterList.Parameters.Count == 0
+                && (m.Body is not null || m.ExpressionBody is not null));
+
+    static string GetMetadataTypeName(TypeDeclarationSyntax typeDecl)
+    {
+        var typeChain = new Stack<string>();
+        SyntaxNode? cur = typeDecl;
+        while (cur is TypeDeclarationSyntax td)
+        {
+            typeChain.Push(td.Identifier.ValueText);
+            cur = td.Parent;
+        }
+        var nsParts = new Stack<string>();
+        while (cur is not null)
+        {
+            if (cur is BaseNamespaceDeclarationSyntax nsDecl)
+                nsParts.Push(nsDecl.Name.ToString());
+            cur = cur.Parent;
+        }
+        string nestedName = string.Join("+", typeChain);
+        return nsParts.Count > 0 ? $"{string.Join(".", nsParts)}.{nestedName}" : nestedName;
+    }
+
+    static string GetFullMetadataName(INamedTypeSymbol type)
+    {
+        var typeChain = new Stack<string>();
+        for (INamedTypeSymbol? t = type; t is not null; t = t.ContainingType)
+            typeChain.Push(t.MetadataName);
+        string nestedName = string.Join("+", typeChain);
+        string ns = type.ContainingNamespace is { IsGlobalNamespace: false }
+            ? type.ContainingNamespace.ToDisplayString()
+            : string.Empty;
+        return string.IsNullOrEmpty(ns) ? nestedName : $"{ns}.{nestedName}";
+    }
+
+    static bool DerivesFromAwauiComponent(INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? cur = type.BaseType; cur is not null; cur = cur.BaseType)
+        {
+            if (cur.Name == "Component" && cur.ContainingNamespace?.ToDisplayString() == "AwAUI.UI")
+                return true;
+        }
+        return false;
+    }
+
+    static string? TryExtractStringLiteralProperty(ClassDeclarationSyntax classDecl, string propName)
+    {
+        PropertyDeclarationSyntax? prop = classDecl.Members
+            .OfType<PropertyDeclarationSyntax>()
+            .FirstOrDefault(p => p.Identifier.ValueText == propName);
+        if (prop is null) return null;
+
+        ExpressionSyntax? expr = prop.ExpressionBody?.Expression;
+        if (expr is null && prop.AccessorList is not null)
+        {
+            AccessorDeclarationSyntax? getter = prop.AccessorList.Accessors
+                .FirstOrDefault(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
+            expr = getter?.ExpressionBody?.Expression;
+            if (expr is null && getter?.Body is { Statements.Count: 1 } body && body.Statements[0] is ReturnStatementSyntax ret)
+                expr = ret.Expression;
+        }
+
+        if (expr is LiteralExpressionSyntax lit && lit.IsKind(SyntaxKind.StringLiteralExpression))
+            return lit.Token.ValueText;
+        return null;
     }
 
     /// <summary>
@@ -641,12 +966,16 @@ public static class HotPatchCompiler
         INamedTypeSymbol targetType,
         string patchId,
         string? styleScope,
-        IReadOnlyList<string>? extraGlobalUsings = null)
+        IReadOnlyList<string>? extraGlobalUsings = null,
+        int? targetClassSpanStart = null,
+        string? sourceLinePath = null)
     {
         SyntaxTree tree = CSharpSyntaxTree.ParseText(generatedCode, CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview));
         CompilationUnitSyntax root = tree.GetCompilationUnitRoot();
 
-        ClassDeclarationSyntax? classDecl = root.DescendantNodes().OfType<ClassDeclarationSyntax>().FirstOrDefault();
+        ClassDeclarationSyntax? classDecl = targetClassSpanStart.HasValue
+            ? root.DescendantNodes().OfType<ClassDeclarationSyntax>().FirstOrDefault(c => c.SpanStart == targetClassSpanStart.Value)
+            : root.DescendantNodes().OfType<ClassDeclarationSyntax>().FirstOrDefault();
         if (classDecl is null)
             throw new InvalidOperationException("No component class declaration found in generated C#.");
 
@@ -713,13 +1042,15 @@ public static class HotPatchCompiler
                     buildMethod = m;
                     break;
 
-                case MethodDeclarationSyntax m when m.Identifier.ValueText is not ("PropsEqual" or "AdoptProps" or "CanAdoptProps"):
+                case MethodDeclarationSyntax m when !m.Modifiers.Any(mod => mod.IsKind(SyntaxKind.OverrideKeyword))
+                    && m.Identifier.ValueText is not ("PropsEqual" or "AdoptProps" or "CanAdoptProps" or "OnMount" or "OnUnmount" or "OnNavigatedTo" or "OnNavigatedFrom" or "OnNavigatedBackTo" or "CanNavigateAway" or "Dispose"):
                     patchHelperMethods.Add(m);
                     patchHelperMethodMap[m.Identifier.ValueText] = m;
                     break;
 
-                case PropertyDeclarationSyntax p when p.Identifier.ValueText is not ("ScopedStyleSheet" or "GlobalStyleSheet" or "StyleSheetSource" or "GlobalStyleSheetSource"):
-                    // Handle computed / expression-bodied properties in @code (e.g. `private string Label => ...;`)
+                case PropertyDeclarationSyntax p when !p.Modifiers.Any(mod => mod.IsKind(SyntaxKind.OverrideKeyword))
+                    && p.Identifier.ValueText is not ("ScopedStyleSheet" or "GlobalStyleSheet" or "StyleSheetSource" or "GlobalStyleSheetSource"):
+                    // Handle computed / expression-bodied properties in @code / pure C# (e.g. `private string Label => ...;`)
                     if (p.ExpressionBody is not null || (p.AccessorList is not null && p.AccessorList.Accessors.Any(a => a.Body is not null || a.ExpressionBody is not null)))
                     {
                         patchHelperProps[p.Identifier.ValueText] = p;
@@ -780,8 +1111,15 @@ public static class HotPatchCompiler
             usedPrivatePropSetters,
             usedPrivateMethodAccessors);
 
-        // Rewrite Build() body, @code helper methods, and @code computed properties
-        var rewrittenBuildBody = (BlockSyntax)rewriter.Visit(buildMethod.Body!)!;
+        // Rewrite Build() body (block or expression-bodied), helper methods, and computed properties
+        BlockSyntax? rewrittenBuildBody = buildMethod.Body is not null
+            ? (BlockSyntax)rewriter.Visit(buildMethod.Body)!
+            : null;
+        ExpressionSyntax? rewrittenBuildExpr = buildMethod.Body is null && buildMethod.ExpressionBody is not null
+            ? (ExpressionSyntax)rewriter.Visit(buildMethod.ExpressionBody.Expression)!
+            : null;
+        if (rewrittenBuildBody is null && rewrittenBuildExpr is null)
+            throw new InvalidOperationException("Component Build() method has neither a body nor an expression body.");
         var rewrittenHelpers = new List<string>(patchHelperMethods.Count + patchHelperProps.Count);
         foreach (MethodDeclarationSyntax helper in patchHelperMethods)
         {
@@ -908,10 +1246,24 @@ public static class HotPatchCompiler
         sb.AppendLine($"        var __self = ({targetTypeGlobal})__rawSelf;");
         foreach (var ec in patchEventCacheLocals)
             sb.AppendLine($"        {ec.TypeName} {ec.Name} = default;");
-        foreach (StatementSyntax stmt in rewrittenBuildBody.Statements)
+        if (!string.IsNullOrEmpty(sourceLinePath))
         {
-            sb.AppendLine(stmt.ToFullString());
+            int startLine = (buildMethod.Body is not null
+                ? buildMethod.Body.OpenBraceToken.GetLocation()
+                : buildMethod.ExpressionBody!.ArrowToken.GetLocation()).GetLineSpan().StartLinePosition.Line + 1;
+            sb.Append("#line ").Append(startLine).Append(" \"").Append(sourceLinePath!.Replace("\\", "\\\\").Replace("\"", "\\\"")).AppendLine("\"");
         }
+        if (rewrittenBuildBody is not null)
+        {
+            foreach (StatementSyntax stmt in rewrittenBuildBody.Statements)
+                sb.AppendLine(stmt.ToFullString());
+        }
+        else
+        {
+            sb.Append("        return ").Append(rewrittenBuildExpr!.ToFullString()).AppendLine(";");
+        }
+        if (!string.IsNullOrEmpty(sourceLinePath))
+            sb.AppendLine("#line default");
         sb.AppendLine("    }");
 
         foreach (string helperCode in rewrittenHelpers)
@@ -982,7 +1334,10 @@ public static class HotPatchCompiler
     }
 
     static HotPatchCompileResult Failure(string patchId, string error, string? generatedSource = null) =>
-        new(false, null, patchId, null, null, null, null, false, null, null, error, generatedSource);
+        new(false, null, patchId, null, null, null, null, false, null, null, error, generatedSource, IsNotComponent: false);
+
+    static HotPatchCompileResult NotComponent(string patchId) =>
+        new(false, null, patchId, null, null, null, null, false, null, null, null, null, IsNotComponent: true);
 
     static string RoslynIntelliSensePathToUri(string path)
     {
@@ -1044,6 +1399,39 @@ public static class HotPatchCompiler
         public override SyntaxNode? VisitThisExpression(ThisExpressionSyntax node) =>
             SyntaxFactory.IdentifierName("__self").WithTriviaFrom(node);
 
+        public override SyntaxNode? VisitMemberAccessExpression(MemberAccessExpressionSyntax node)
+        {
+            // Rewrite `this.<member>` for private/protected fields, properties, new slots, and computed properties
+            if (node.Expression is ThisExpressionSyntax)
+            {
+                string name = node.Name.Identifier.ValueText;
+                if (_newSlotFields.TryGetValue(name, out var slot))
+                {
+                    return SyntaxFactory.ParseExpression(
+                        $"(global::AwAUI.UI.HotReload.HotReloadRegistry.GetOrAddBox<{slot.TypeName}>(__self, \"{name}\", static () => {slot.Initializer}).Value)")
+                        .WithTriviaFrom(node);
+                }
+                if (_patchHelperProps.ContainsKey(name))
+                {
+                    return SyntaxFactory.ParseExpression($"__hrPatchProp_{name}(__self)").WithTriviaFrom(node);
+                }
+                if (_existingFields.TryGetValue(name, out IFieldSymbol? field)
+                    && (field.DeclaredAccessibility != Accessibility.Public || field.IsStatic))
+                {
+                    _usedPrivateFields[name] = field;
+                    return SyntaxFactory.ParseExpression($"__hrField_{name}(__self)").WithTriviaFrom(node);
+                }
+                if (_existingProps.TryGetValue(name, out IPropertySymbol? prop)
+                    && (prop.DeclaredAccessibility != Accessibility.Public || prop.IsStatic)
+                    && prop.GetMethod is not null)
+                {
+                    _usedPrivatePropGetters[name] = prop;
+                    return SyntaxFactory.ParseExpression($"__hrGet_{name}(__self)").WithTriviaFrom(node);
+                }
+            }
+            return base.VisitMemberAccessExpression(node);
+        }
+
         public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node)
         {
             // Rewrite direct calls to edited `@code` helper methods: Foo(a, b) -> __hrPatch_Foo(__self, a, b)
@@ -1096,10 +1484,16 @@ public static class HotPatchCompiler
 
         public override SyntaxNode? VisitAssignmentExpression(AssignmentExpressionSyntax node)
         {
-            // Handle `privateProp = val` -> `__hrSet_privateProp(__self, val)`
+            // Handle `privateProp = val` and `this.privateProp = val` -> `__hrSet_privateProp(__self, val)`
+            string? propName = node.Left switch
+            {
+                IdentifierNameSyntax id => id.Identifier.ValueText,
+                MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } ma => ma.Name.Identifier.ValueText,
+                _ => null,
+            };
             if (node.IsKind(SyntaxKind.SimpleAssignmentExpression)
-                && node.Left is IdentifierNameSyntax id
-                && _existingProps.TryGetValue(id.Identifier.ValueText, out IPropertySymbol? prop)
+                && propName is not null
+                && _existingProps.TryGetValue(propName, out IPropertySymbol? prop)
                 && prop.SetMethod is not null
                 && prop.SetMethod.DeclaredAccessibility != Accessibility.Public)
             {

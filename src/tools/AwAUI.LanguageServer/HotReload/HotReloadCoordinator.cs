@@ -193,6 +193,17 @@ public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
             return await DispatchAwauiEditAsync(filePath, content, sw, ct).ConfigureAwait(false);
         }
 
+        // Channel 2b: Pure C# code-first component hot-swap (`.cs`, excluding generated `.awaui.cs` / `.g.cs`)
+        if (filePath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+            && !filePath.EndsWith(".awaui.cs", StringComparison.OrdinalIgnoreCase)
+            && !filePath.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase)
+            && HotPatchCompiler.HasComponentBuildMethod(content))
+        {
+            HotReloadDispatchResult? csResult = await TryDispatchCSharpComponentEditAsync(filePath, content, sw, ct).ConfigureAwait(false);
+            if (csResult is not null)
+                return csResult;
+        }
+
         // Channel 3: `.cs` edits -> broadcast metadataUpdate fallback (IDE native EnC handles IL)
         int notified = await _hub.BroadcastTextAsync(
             JsonSerializer.Serialize(new { type = "metadataUpdate", patchId = Guid.NewGuid().ToString("N") }),
@@ -259,6 +270,26 @@ public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
             return new HotReloadDispatchResult(false, "component-patch", sw.ElapsedMilliseconds, 0, compiled.Error);
         }
 
+        return await BroadcastComponentPatchAsync(compiled, sw, ct).ConfigureAwait(false);
+    }
+
+    async Task<HotReloadDispatchResult?> TryDispatchCSharpComponentEditAsync(string filePath, string csharpText, Stopwatch sw, CancellationToken ct)
+    {
+        ProjectContext? project = _languageService.Workspace.GetOrLoadProjectForFile(filePath);
+        HotPatchCompileResult compiled = HotPatchCompiler.CompileCSharpPatch(csharpText, filePath, project);
+        if (compiled.IsNotComponent)
+            return null;
+
+        if (!compiled.Ok || compiled.DllBytes is null || compiled.TargetTypeName is null)
+        {
+            return new HotReloadDispatchResult(false, "component-patch", sw.ElapsedMilliseconds, 0, compiled.Error);
+        }
+
+        return await BroadcastComponentPatchAsync(compiled, sw, ct).ConfigureAwait(false);
+    }
+
+    async Task<HotReloadDispatchResult> BroadcastComponentPatchAsync(HotPatchCompileResult compiled, Stopwatch sw, CancellationToken ct)
+    {
         // Push Tailwind delta first if any new classes were introduced
         if (!string.IsNullOrEmpty(compiled.TailwindCss) && !string.IsNullOrEmpty(compiled.TailwindKey))
         {
@@ -282,7 +313,7 @@ public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
             type = "componentPatch",
             patchId = compiled.PatchId,
             targetTypeName = compiled.TargetTypeName,
-            dllBase64 = Convert.ToBase64String(compiled.DllBytes),
+            dllBase64 = Convert.ToBase64String(compiled.DllBytes!),
             pdbBase64 = compiled.PdbBytes is { Length: > 0 } ? Convert.ToBase64String(compiled.PdbBytes) : null,
             scopedCss = compiled.ScopedCss,
             globalCss = compiled.GlobalCss,
