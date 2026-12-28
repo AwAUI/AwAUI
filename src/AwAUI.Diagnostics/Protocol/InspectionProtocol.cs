@@ -91,6 +91,12 @@ internal static class InspectionProtocol
         return t.Components ?? throw NotSupported(t, "a component inspector");
     }
 
+    public static HotReloadInspector RequireHotReload(DevToolsCallContext ctx)
+    {
+        var t = RequireTarget(ctx);
+        return t.HotReload ?? throw NotSupported(t, "a hot reload bridge");
+    }
+
     static DevToolsProtocolException NotSupported(DevToolsTarget t, string what) =>
         new(DevToolsErrorCodes.NotSupported, $"Target '{t.Id}' has no {what}.", new JsonObject { ["target"] = t.Id });
 

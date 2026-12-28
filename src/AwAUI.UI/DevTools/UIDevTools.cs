@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using AwAUI.Diagnostics;
 using AwAUI.Diagnostics.Inspection;
@@ -11,6 +12,7 @@ using AwAUI.Diagnostics.Transport;
 using AwAUI.Graphics;
 using AwAUI.Platform;
 using AwAUI.Threading;
+using AwAUI.UI.HotReload;
 
 namespace AwAUI.UI;
 
@@ -79,6 +81,14 @@ public sealed class UIDevToolsOptions
 
     /// <summary>App.getInfo 报告的应用名。</summary>
     public string? AppName { get; set; }
+
+    /// <summary>
+    /// 在非 AOT 调试运行时（<see cref="RuntimeFeature.IsDynamicCodeSupported"/> 为 true）上自动激活
+    /// <see cref="HotReloadFeature"/> 并把当前 <see cref="UIRoot"/> 挂入 <see cref="HotReloadManager"/>，
+    /// 使移动端（如 Android CoreCLR Debug）经 <c>UseRemoteDevTools()</c> 无需 <c>DOTNET_STARTUP_HOOKS</c>
+    /// 即可直接接收样式与组件热替换补丁。<see cref="AppBuilder{TSelf}.UseRemoteDevTools"/> 默认设为 true。
+    /// </summary>
+    public bool EnableHotReload { get; set; }
 }
 
 /// <summary>
@@ -155,6 +165,13 @@ public sealed class UIDevTools : IDisposable
         _resources = new ElementResourceInspector(host.Root, host.Pipeline, host.Pipeline.TextEngine, host.Backend);
         // Components 域：组件树与源码位置（ComponentSourceMap），id 与 Tree 域共用。
         Target.Components = new ElementComponentInspector(host.Root, _tree);
+        Target.HotReload = new ElementHotReloadInspector(host.Root);
+        if (options.EnableHotReload && RuntimeFeature.IsDynamicCodeSupported)
+        {
+            if (!HotReloadFeature.IsEnabled)
+                AppContext.SetSwitch(HotReloadFeature.SwitchName, true);
+            HotReloadManager.Attach(host.Root);
+        }
         if (options.ClassCandidates is not null || options.ClassCandidatesRemoved is not null)
             _classCandidates = new ClassCandidateObserver(host.Root, options.ClassCandidates, options.ClassCandidatesRemoved);
         if (_classCandidates is not null) host.Root.AddObserver(_classCandidates);
@@ -466,6 +483,7 @@ public sealed class UIDevTools : IDisposable
         Target.Perf = null;
         Target.Resources = null;
         Target.Components = null;
+        Target.HotReload = null;
         _overlay.Dispose();
         _styles.Dispose();
         _tree.Dispose();

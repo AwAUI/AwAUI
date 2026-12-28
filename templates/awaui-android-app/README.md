@@ -31,11 +31,14 @@ adb shell monkey -p com.example.awauiandroidapp -c android.intent.category.LAUNC
 ```
 
 <!--#if (IncludeDevTools)-->
-### DevTools（仅 Debug 构建）
+### DevTools 与远程热重载（仅 Debug 构建）
 
 - 应用内面板：停靠在应用视图里（竖屏在底部，横屏在右侧），点右下角按钮或三指同时轻触开关。
 - 远程检查：`UseRemoteDevTools()` 在设备回环地址监听端口 9230。电脑上运行 `adb forward tcp:9230 tcp:9230`，再连接 `ws://127.0.0.1:9230/devtools`。应用启动时会在 logcat 打印端点与转发命令。电脑端可以用 AwAUI 仓库中的 `samples/_tools/RemoteDevTools` 连接，自己的工具可调用 `RemoteDevToolsSession.ConnectAsync(...)`。
-- Release 构建与发布输出里没有 DevTools 程序集。
+- 远程热重载（非 AOT CoreCLR Debug 构建）：`UseRemoteDevTools()` 默认在非 AOT Debug 运行时上自动激活热重载通道（无需 `DOTNET_STARTUP_HOOKS`）。启动应用并执行 `adb forward tcp:9230 tcp:9230` 后，可通过以下任一方式在保存 `.awaui`、`.css` 或纯 C# 组件 `.cs` 时直接热更新设备界面并保留组件状态：
+  - **终端 CLI**：`awaui dev . --remote ws://127.0.0.1:9230/devtools`（或直接运行 `awaui-lsp --hot-reload --project . --remote ws://127.0.0.1:9230/devtools`）
+  - **VS Code**：命令面板执行 `AwAUI: Connect Remote Hot Reload (Android / Mobile)` 并输入 `ws://127.0.0.1:9230/devtools`
+- Release / NativeAOT 发布构建会自动裁剪掉 DevTools 与热重载代码，零运行时开销。
 
 <!--#endif-->
 ### 3. APK / AAB 发布签名

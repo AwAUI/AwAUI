@@ -74,6 +74,7 @@ export class AwAuiDebugHotReloadManager implements vscode.Disposable {
     private readonly output: vscode.OutputChannel;
     private readonly disposables: vscode.Disposable[] = [];
     private activeDebugSessions = 0;
+    private readonly remoteEndpoints = new Set<string>();
 
     constructor(client: AwAuiLspClient, output: vscode.OutputChannel) {
         this.client = client;
@@ -150,17 +151,21 @@ export class AwAuiDebugHotReloadManager implements vscode.Disposable {
                     const prev = this.activeDebugSessions;
                     this.activeDebugSessions = Math.max(0, this.activeDebugSessions - 1);
                     if (prev > 0 && this.activeDebugSessions === 0) {
-                        this.statusBar.hide();
-                        void this.client.stopHotReload();
+                        if (this.remoteEndpoints.size === 0) {
+                            this.statusBar.hide();
+                            void this.client.stopHotReload();
+                        } else {
+                            this.updateStatusBar(`$(flame) AwAUI Remote Hot Reload (${this.remoteEndpoints.size})`);
+                        }
                     }
                 }
             })
         );
 
-        // 3. Auto-push Hot Reload patches when saving `.awaui` / `.css` / pure C# component `.cs` during F5 debugging
+        // 3. Auto-push Hot Reload patches when saving `.awaui` / `.css` / pure C# component `.cs` during F5 or remote sessions
         this.disposables.push(
             vscode.workspace.onDidSaveTextDocument((doc) => {
-                if (this.activeDebugSessions === 0) { return; }
+                if (this.activeDebugSessions === 0 && this.remoteEndpoints.size === 0) { return; }
                 const onSave = vscode.workspace.getConfiguration('awaui').get<boolean>('hotReload.onSave', true);
                 if (!onSave) { return; }
                 const lower = doc.fileName.toLowerCase();
@@ -236,6 +241,66 @@ export class AwAuiDebugHotReloadManager implements vscode.Disposable {
         return false;
     }
 
+    public async connectRemote(): Promise<void> {
+        const endpoint = await vscode.window.showInputBox({
+            title: 'Connect AwAUI Remote Hot Reload (Android / Mobile)',
+            prompt: 'Enter the remote UseRemoteDevTools() WebSocket URL (run `adb forward tcp:9230 tcp:9230` for Android)',
+            value: 'ws://127.0.0.1:9230/devtools',
+            validateInput: (val) => {
+                const trimmed = val.trim();
+                return /^wss?:\/\/.+/i.test(trimmed) ? null : 'URL must start with ws:// or wss://';
+            },
+        });
+        if (!endpoint) { return; }
+
+        this.updateStatusBar('$(sync~spin) AwAUI Remote Hot Reload: Connecting...');
+        this.statusBar.show();
+
+        const res = await this.client.connectRemoteHotReload(endpoint.trim());
+        if (!res || !res.connected) {
+            const err = res?.error ?? 'Unable to connect to remote DevTools endpoint.';
+            this.output.appendLine(`[awaui-hotreload] Remote connect failed (${endpoint}): ${err}`);
+            if (this.activeDebugSessions === 0 && this.remoteEndpoints.size === 0) {
+                this.statusBar.hide();
+            } else {
+                this.restoreReadyStatusBar();
+            }
+            void vscode.window.showErrorMessage(`AwAUI Remote Hot Reload: ${err}`);
+            return;
+        }
+
+        this.remoteEndpoints.add(res.endpoint);
+        void vscode.commands.executeCommand('setContext', 'awaui.remoteHotReloadConnected', true);
+        const label = res.appName ? `${res.appName}` : res.endpoint;
+        this.output.appendLine(
+            `[awaui-hotreload] Connected remote target ${label} (${res.endpoint}), dynamicCode=${res.dynamicCodeSupported}, enabled=${res.enabled}, roots=${res.activeRoots}`
+        );
+        this.restoreReadyStatusBar();
+
+        if (!res.dynamicCodeSupported) {
+            void vscode.window.showWarningMessage(
+                `AwAUI Remote Hot Reload connected to ${label}, but the runtime reports DynamicCodeSupported=false (NativeAOT). CSS patches will work, while .awaui/.cs component hot-swap requires a non-AOT CoreCLR Debug build.`
+            );
+        } else {
+            void vscode.window.showInformationMessage(
+                `AwAUI Remote Hot Reload connected to ${label}. Save any .awaui, .css, or component .cs file to hot-reload on device.`
+            );
+        }
+    }
+
+    public async disconnectRemote(): Promise<void> {
+        await this.client.disconnectRemoteHotReload();
+        this.remoteEndpoints.clear();
+        void vscode.commands.executeCommand('setContext', 'awaui.remoteHotReloadConnected', false);
+        this.output.appendLine('[awaui-hotreload] Disconnected remote Hot Reload target(s).');
+        if (this.activeDebugSessions === 0) {
+            this.statusBar.hide();
+        } else {
+            this.restoreReadyStatusBar();
+        }
+        void vscode.window.showInformationMessage('AwAUI Remote Hot Reload disconnected.');
+    }
+
     public async applyActiveEditor(): Promise<void> {
         const editor = vscode.window.activeTextEditor;
         if (!editor) { return; }
@@ -284,7 +349,19 @@ export class AwAuiDebugHotReloadManager implements vscode.Disposable {
             finalStatus = '$(error) AwAUI Hot Reload: Error';
             this.output.appendLine(`[awaui-hotreload] Exception while applying ${name}: ${String(err)}`);
         } finally {
-            this.updateStatusBar(finalStatus ?? '$(flame) AwAUI Hot Reload: Ready');
+            if (finalStatus) {
+                this.updateStatusBar(finalStatus);
+            } else {
+                this.restoreReadyStatusBar();
+            }
+        }
+    }
+
+    private restoreReadyStatusBar(): void {
+        if (this.remoteEndpoints.size > 0) {
+            this.updateStatusBar(`$(flame) AwAUI Remote Hot Reload (${this.remoteEndpoints.size})`);
+        } else {
+            this.updateStatusBar('$(flame) AwAUI Hot Reload: Ready');
         }
     }
 

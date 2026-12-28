@@ -101,6 +101,7 @@ public sealed class DevToolsAgent : IDisposable
         Resources = new ResourcesDevToolsDomain();
         Components = new ComponentsDevToolsDomain();
         Network = new NetworkDevToolsDomain();
+        HotReload = new HotReloadDevToolsDomain();
         RegisterDomain(App);
         RegisterDomain(Console);
         RegisterDomain(Tree);
@@ -112,6 +113,7 @@ public sealed class DevToolsAgent : IDisposable
         RegisterDomain(Resources);
         RegisterDomain(Components);
         RegisterDomain(Network);
+        RegisterDomain(HotReload);
     }
 
     public DevToolsAgentOptions Options { get; }
@@ -139,6 +141,8 @@ public sealed class DevToolsAgent : IDisposable
     public ComponentsDevToolsDomain Components { get; }
     /// <summary>内建的 Network 域（.NET HTTP 请求懒拦截与查询，仅在启用期间采集）。</summary>
     public NetworkDevToolsDomain Network { get; }
+    /// <summary>内建的 HotReload 域（经远程 DevTools 通道应用样式与组件热替换补丁）。</summary>
+    public HotReloadDevToolsDomain HotReload { get; }
 
     /// <summary>已登记的 Domain（按登记顺序）。</summary>
     public IReadOnlyList<DevToolsDomain> Domains

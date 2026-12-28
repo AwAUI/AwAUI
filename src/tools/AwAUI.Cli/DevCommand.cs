@@ -42,6 +42,8 @@ public sealed class DevOptions
     public bool Agent { get; init; }
     public bool AllowInput { get; init; }
     public bool Headless { get; init; }
+    public string? RemoteEndpoint { get; init; }
+    public string? PairingToken { get; init; }
     public IReadOnlyList<string> ApplicationArguments { get; }
 }
 
@@ -94,6 +96,15 @@ public sealed class DevCommand
         {
             error.WriteLine("awaui: --agent requires hot reload; remove --no-hot-reload.");
             return CliApplication.ExitFailure;
+        }
+        if (!string.IsNullOrWhiteSpace(options.RemoteEndpoint))
+        {
+            return ExecuteRemoteHotReload(projectPath, projectDirectory, options, output, error);
+        }
+
+        if (IsAndroidTarget(projectPath, options.Framework))
+        {
+            output.WriteLine("[awaui] 提示：检测到 Android 目标框架。dotnet watch 会走重建与 adb 安装重启；如需热重载，请在 Debug 启用 UseRemoteDevTools()，运行 adb forward tcp:9230 tcp:9230，再使用 awaui dev --remote ws://127.0.0.1:9230/devtools（或 VS Code「AwAUI: Connect Remote Hot Reload」）。");
         }
         using var session = options.Agent ? new AgentLog() : null;
         var writeGate = new object();
@@ -304,6 +315,197 @@ public sealed class DevCommand
         foreach (string name in DotnetBuildEnvironment.InheritedVariables)
             launch.Environment[name] = null;
         return launch;
+    }
+
+    int ExecuteRemoteHotReload(string projectPath, string projectDirectory, DevOptions options, TextWriter output, TextWriter error)
+    {
+        if (options.NoHotReload)
+        {
+            error.WriteLine("awaui: --remote cannot be combined with --no-hot-reload.");
+            return CliApplication.ExitFailure;
+        }
+        if (options.Headless)
+        {
+            error.WriteLine("awaui: --remote cannot be combined with --headless.");
+            return CliApplication.ExitFailure;
+        }
+
+        string rawEndpoint = options.RemoteEndpoint!.Trim();
+        if (!Uri.TryCreate(rawEndpoint, UriKind.Absolute, out Uri? uri) || uri.Scheme is not ("ws" or "wss"))
+        {
+            error.WriteLine("awaui: --remote requires a valid ws:// or wss:// URL (e.g. ws://127.0.0.1:9230/devtools).");
+            return CliApplication.ExitFailure;
+        }
+
+        if (!TryCreateRemoteHotReloadLaunch(projectPath, projectDirectory, uri.AbsoluteUri, options.PairingToken, out DevProcessLaunch? launch, out string? resolveError))
+        {
+            error.WriteLine("awaui: " + resolveError);
+            return CliApplication.ExitFailure;
+        }
+
+        IDevProcessFactory factory = _processFactory ?? DotnetProcessFactory.Instance;
+        IDevProcess process;
+        try
+        {
+            process = factory.Create(launch!);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException || ex is System.ComponentModel.Win32Exception)
+        {
+            error.WriteLine("awaui: 无法启动远程热重载监视器: " + ex.Message);
+            return CliApplication.ExitFailure;
+        }
+
+        using (process)
+        {
+            var writeGate = new object();
+            process.OutputDataReceived += line => { lock (writeGate) output.WriteLine(line); };
+            process.ErrorDataReceived += line => { lock (writeGate) error.WriteLine(line); };
+
+            output.WriteLine("[awaui] 启动远程热重载监视: " + projectPath + " -> " + uri.AbsoluteUri);
+            bool started;
+            try
+            {
+                started = process.Start();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException || ex is System.ComponentModel.Win32Exception)
+            {
+                error.WriteLine("awaui: 无法启动远程热重载监视器: " + ex.Message);
+                return CliApplication.ExitFailure;
+            }
+
+            if (!started)
+            {
+                error.WriteLine("awaui: 无法启动远程热重载监视器。");
+                return CliApplication.ExitFailure;
+            }
+
+            process.WaitForExit();
+            return process.ExitCode == 0 ? CliApplication.ExitSuccess : CliApplication.ExitFailure;
+        }
+    }
+
+    internal static bool IsAndroidTarget(string projectPath, string? frameworkOption)
+    {
+        if (!string.IsNullOrWhiteSpace(frameworkOption)
+            && frameworkOption.Contains("-android", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        try
+        {
+            if (File.Exists(projectPath))
+            {
+                string xml = File.ReadAllText(projectPath);
+                return Regex.IsMatch(
+                    xml,
+                    @"<TargetFrameworks?>[^<]*-android[^<]*</TargetFrameworks?>",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            }
+        }
+        catch
+        {
+        }
+        return false;
+    }
+
+    internal static bool TryCreateRemoteHotReloadLaunch(
+        string projectPath,
+        string projectDirectory,
+        string remoteEndpoint,
+        string? pairingToken,
+        out DevProcessLaunch? launch,
+        out string? error)
+    {
+        launch = null;
+        error = null;
+
+        string? lspBinary = ResolveLanguageServerBinary(projectDirectory);
+        if (lspBinary is null)
+        {
+            error = "找不到 awaui-lsp（远程 .awaui/.cs 热重载编译器）。请设置环境变量 AWAUI_LSP_PATH 指向 awaui-lsp 可执行文件或 awaui-lsp.dll，或在 VS Code 中使用「AwAUI: Connect Remote Hot Reload (Android / Mobile)」。";
+            return false;
+        }
+
+        bool isDll = lspBinary.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+        launch = new DevProcessLaunch(isDll ? "dotnet" : lspBinary, projectDirectory);
+        if (isDll)
+            launch.Arguments.Add(lspBinary);
+        launch.Arguments.Add("--hot-reload");
+        launch.Arguments.Add("--project");
+        launch.Arguments.Add(projectPath);
+        launch.Arguments.Add("--remote");
+        launch.Arguments.Add(remoteEndpoint);
+        if (!string.IsNullOrEmpty(pairingToken))
+        {
+            launch.Arguments.Add("--pairing-token");
+            launch.Arguments.Add(pairingToken);
+        }
+
+        foreach (string name in DotnetBuildEnvironment.InheritedVariables)
+            launch.Environment[name] = null;
+        return true;
+    }
+
+    internal static string? ResolveLanguageServerBinary(string projectDirectory)
+    {
+        string? envPath = Environment.GetEnvironmentVariable("AWAUI_LSP_PATH");
+        if (!string.IsNullOrWhiteSpace(envPath) && File.Exists(envPath.Trim()))
+            return Path.GetFullPath(envPath.Trim());
+
+        string exeName = OperatingSystem.IsWindows() ? "awaui-lsp.exe" : "awaui-lsp";
+        string baseDir = AppContext.BaseDirectory;
+        string[] localCandidates =
+        {
+            Path.Combine(baseDir, exeName),
+            Path.Combine(baseDir, "awaui-lsp.dll"),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "AwAUI.LanguageServer", "bin", "Release", "net11.0", "awaui-lsp.dll")),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "AwAUI.LanguageServer", "bin", "Debug", "net11.0", "awaui-lsp.dll")),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "AwAUI.LanguageServer", "bin", "Release", "net10.0", "awaui-lsp.dll")),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "AwAUI.LanguageServer", "bin", "Debug", "net10.0", "awaui-lsp.dll")),
+        };
+        foreach (string candidate in localCandidates)
+        {
+            if (File.Exists(candidate))
+                return candidate;
+        }
+
+        // Check workspace/repo relative build output if invoked inside AwAUI checkout
+        string? dir = projectDirectory;
+        for (int depth = 0; depth < 5 && !string.IsNullOrEmpty(dir); depth++)
+        {
+            string[] repoCandidates =
+            {
+                Path.Combine(dir, "src", "tools", "AwAUI.LanguageServer", "bin", "Release", "net11.0", "awaui-lsp.dll"),
+                Path.Combine(dir, "src", "tools", "AwAUI.LanguageServer", "bin", "Debug", "net11.0", "awaui-lsp.dll"),
+                Path.Combine(dir, "src", "tools", "AwAUI.LanguageServer", "bin", "Release", "net10.0", "awaui-lsp.dll"),
+                Path.Combine(dir, "src", "tools", "AwAUI.LanguageServer", "bin", "Debug", "net10.0", "awaui-lsp.dll"),
+            };
+            foreach (string candidate in repoCandidates)
+            {
+                if (File.Exists(candidate))
+                    return candidate;
+            }
+            dir = Path.GetDirectoryName(dir);
+        }
+
+        // Check PATH
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrEmpty(pathEnv))
+        {
+            foreach (string segment in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                try
+                {
+                    string candidate = Path.Combine(segment.Trim(), exeName);
+                    if (File.Exists(candidate))
+                        return candidate;
+                }
+                catch { }
+            }
+        }
+
+        return null;
     }
 }
 

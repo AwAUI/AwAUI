@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
@@ -14,12 +15,14 @@ namespace AwAUI.LanguageServer.HotReload;
 /// Unified Debug Hot Reload Coordinator mounted as a custom handler on <see cref="LanguageServer"/>.
 /// Exposes <c>awaui/hotReload/*</c> LSP requests to VS Code and JetBrains Rider and broadcasts
 /// Style Patches (Channel 1) and Collectible Hot-Swap Patch Assemblies (Channel 2) over
-/// <see cref="LoopbackWebSocketHub"/> to running F5-debugged AwAUI applications.
+/// <see cref="LoopbackWebSocketHub"/> (desktop F5) and <see cref="RemoteDevToolsHotReloadClient"/>
+/// (Android / mobile / remote <c>UseRemoteDevTools()</c> targets).
 /// </summary>
 public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
 {
     readonly AwAuiLanguageService _languageService;
     readonly LoopbackWebSocketHub _hub = new();
+    readonly ConcurrentDictionary<string, RemoteDevToolsHotReloadClient> _remoteClients = new(StringComparer.OrdinalIgnoreCase);
     readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _pendingAcks = new(StringComparer.Ordinal);
     long _patchCount;
 
@@ -31,6 +34,67 @@ public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
 
     public LoopbackWebSocketHub Hub => _hub;
     public long PatchCount => Interlocked.Read(ref _patchCount);
+    public int RemoteClientCount => _remoteClients.Count;
+    public int TotalConnectedClients => _hub.ClientCount + CountConnectedRemotes();
+
+    int CountConnectedRemotes()
+    {
+        int count = 0;
+        foreach (var kv in _remoteClients)
+            if (kv.Value.IsConnected) count++;
+        return count;
+    }
+
+    public async Task<RemoteHotReloadStatus> ConnectRemoteAsync(string endpointUrl, string? pairingToken = null, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(endpointUrl)
+            || !Uri.TryCreate(endpointUrl.Trim(), UriKind.Absolute, out Uri? uri)
+            || uri.Scheme is not ("ws" or "wss"))
+        {
+            return new RemoteHotReloadStatus(false, endpointUrl ?? string.Empty, false, false,
+                Error: "Invalid remote DevTools WebSocket URL (expected ws://... or wss://...).");
+        }
+
+        var client = new RemoteDevToolsHotReloadClient(uri, pairingToken);
+        RemoteHotReloadStatus status = await client.ConnectAsync(ct).ConfigureAwait(false);
+        if (!status.Connected)
+        {
+            client.Dispose();
+            return status;
+        }
+
+        if (_remoteClients.TryGetValue(client.EndpointKey, out RemoteDevToolsHotReloadClient? previous))
+            previous.Dispose();
+        _remoteClients[client.EndpointKey] = client;
+        return status;
+    }
+
+    public int DisconnectRemote(string? endpointUrl = null)
+    {
+        if (!string.IsNullOrWhiteSpace(endpointUrl))
+        {
+            string key = Uri.TryCreate(endpointUrl.Trim(), UriKind.Absolute, out Uri? uri)
+                ? uri.AbsoluteUri
+                : endpointUrl.Trim();
+            if (_remoteClients.TryRemove(key, out RemoteDevToolsHotReloadClient? removed))
+            {
+                removed.Dispose();
+                return 1;
+            }
+            return 0;
+        }
+
+        int count = 0;
+        foreach (string key in _remoteClients.Keys)
+        {
+            if (_remoteClients.TryRemove(key, out RemoteDevToolsHotReloadClient? removed))
+            {
+                removed.Dispose();
+                count++;
+            }
+        }
+        return count;
+    }
 
     public string EnsureStarted()
     {
@@ -99,10 +163,77 @@ public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
                     await WriteResultAsync(transport, idElement, w =>
                     {
                         w.WriteStartObject();
-                        w.WriteBoolean("running", _hub.IsRunning);
+                        w.WriteBoolean("running", _hub.IsRunning || !_remoteClients.IsEmpty);
                         w.WriteString("endpoint", _hub.IsRunning ? _hub.EndpointUrl : string.Empty);
-                        w.WriteNumber("connectedClients", _hub.ClientCount);
+                        w.WriteNumber("connectedClients", TotalConnectedClients);
                         w.WriteNumber("patchCount", PatchCount);
+                        w.WritePropertyName("remoteEndpoints");
+                        w.WriteStartArray();
+                        foreach (var kv in _remoteClients)
+                        {
+                            w.WriteStartObject();
+                            w.WriteString("endpoint", kv.Key);
+                            w.WriteBoolean("connected", kv.Value.IsConnected);
+                            w.WriteBoolean("dynamicCodeSupported", kv.Value.DynamicCodeSupported);
+                            if (!string.IsNullOrEmpty(kv.Value.AppName))
+                                w.WriteString("appName", kv.Value.AppName);
+                            w.WriteEndObject();
+                        }
+                        w.WriteEndArray();
+                        w.WriteEndObject();
+                    }, cancellationToken).ConfigureAwait(false);
+                }
+                break;
+            }
+
+            case "awaui/hotReload/connectRemote":
+            {
+                string endpoint = @params.ValueKind == JsonValueKind.Object
+                    && @params.TryGetProperty("endpoint", out var ep) && ep.ValueKind == JsonValueKind.String
+                    ? (ep.GetString() ?? string.Empty)
+                    : "ws://127.0.0.1:9230/devtools";
+                string? pairingToken = @params.ValueKind == JsonValueKind.Object
+                    && @params.TryGetProperty("pairingToken", out var pt) && pt.ValueKind == JsonValueKind.String
+                    ? pt.GetString()
+                    : null;
+
+                RemoteHotReloadStatus status = await ConnectRemoteAsync(endpoint, pairingToken, cancellationToken).ConfigureAwait(false);
+                if (hasId)
+                {
+                    await WriteResultAsync(transport, idElement, w =>
+                    {
+                        w.WriteStartObject();
+                        w.WriteBoolean("connected", status.Connected);
+                        w.WriteString("endpoint", status.Endpoint);
+                        w.WriteBoolean("enabled", status.Enabled);
+                        w.WriteBoolean("dynamicCodeSupported", status.DynamicCodeSupported);
+                        if (!string.IsNullOrEmpty(status.AppName))
+                            w.WriteString("appName", status.AppName);
+                        w.WriteNumber("patchCount", status.PatchCount);
+                        w.WriteNumber("activeRoots", status.ActiveRoots);
+                        w.WriteNumber("connectedClients", TotalConnectedClients);
+                        if (!string.IsNullOrEmpty(status.Error))
+                            w.WriteString("error", status.Error);
+                        w.WriteEndObject();
+                    }, cancellationToken).ConfigureAwait(false);
+                }
+                break;
+            }
+
+            case "awaui/hotReload/disconnectRemote":
+            {
+                string? endpoint = @params.ValueKind == JsonValueKind.Object
+                    && @params.TryGetProperty("endpoint", out var ep) && ep.ValueKind == JsonValueKind.String
+                    ? ep.GetString()
+                    : null;
+                int disconnected = DisconnectRemote(endpoint);
+                if (hasId)
+                {
+                    await WriteResultAsync(transport, idElement, w =>
+                    {
+                        w.WriteStartObject();
+                        w.WriteNumber("disconnected", disconnected);
+                        w.WriteNumber("connectedClients", TotalConnectedClients);
                         w.WriteEndObject();
                     }, cancellationToken).ConfigureAwait(false);
                 }
@@ -208,7 +339,14 @@ public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
         int notified = await _hub.BroadcastTextAsync(
             JsonSerializer.Serialize(new { type = "metadataUpdate", patchId = Guid.NewGuid().ToString("N") }),
             ct).ConfigureAwait(false);
-        return new HotReloadDispatchResult(true, "enc-notify", sw.ElapsedMilliseconds, notified);
+        string? remoteError = null;
+        foreach (var remote in _remoteClients.Values)
+        {
+            RemoteHotReloadPatchReply reply = await remote.NotifyMetadataUpdateAsync(null, ct).ConfigureAwait(false);
+            if (reply.Ok) notified++;
+            else remoteError ??= reply.Error;
+        }
+        return new HotReloadDispatchResult(remoteError is null, "enc-notify", sw.ElapsedMilliseconds, notified, remoteError);
     }
 
     async Task<HotReloadDispatchResult> DispatchCssEditAsync(string filePath, string cssContent, Stopwatch sw, CancellationToken ct)
@@ -222,6 +360,10 @@ public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
             ? _languageService.Workspace.GetOrLoadProjectForFile(filePath)
             : null;
 
+        string key;
+        string finalCss;
+        string? componentTypeName = null;
+        bool isGlobalComponentStyle = false;
         string payload;
         if ((isSidecarScoped || isSidecarGlobal) && project is not null)
         {
@@ -229,36 +371,54 @@ public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
                 ? filePath.Substring(0, filePath.Length - 4)
                 : filePath.Substring(0, filePath.Length - 11);
             string fullType = project.ResolveComponentFullTypeName(awauiPath);
-            string finalCss = isSidecarScoped
+            key = fullType;
+            finalCss = isSidecarScoped
                 ? ScopedCss.Rewrite(cssContent, ScopedCss.ScopeAttributeFor(fullType))
                 : cssContent;
+            componentTypeName = fullType;
+            isGlobalComponentStyle = isSidecarGlobal;
 
             payload = JsonSerializer.Serialize(new
             {
                 type = "stylePatch",
                 patchId,
-                key = fullType,
+                key,
                 css = finalCss,
                 isAppStyleSheet = false,
-                componentTypeName = fullType,
-                isGlobalComponentStyle = isSidecarGlobal,
+                componentTypeName,
+                isGlobalComponentStyle,
             });
         }
         else
         {
+            key = $"hotreload:{Path.GetFileName(filePath)}";
+            finalCss = cssContent;
             payload = JsonSerializer.Serialize(new
             {
                 type = "stylePatch",
                 patchId,
-                key = $"hotreload:{Path.GetFileName(filePath)}",
-                css = cssContent,
+                key,
+                css = finalCss,
                 isAppStyleSheet = false,
             });
         }
 
         int count = await _hub.BroadcastTextAsync(payload, ct).ConfigureAwait(false);
+        string? remoteError = null;
+        foreach (var remote in _remoteClients.Values)
+        {
+            RemoteHotReloadPatchReply reply = await remote.ApplyStylePatchAsync(
+                key,
+                finalCss,
+                isAppStyleSheet: false,
+                componentTypeName: componentTypeName,
+                isGlobalComponentStyle: isGlobalComponentStyle,
+                ct: ct).ConfigureAwait(false);
+            if (reply.Ok) count++;
+            else remoteError ??= reply.Error;
+        }
         Interlocked.Increment(ref _patchCount);
-        return new HotReloadDispatchResult(true, "style-patch", sw.ElapsedMilliseconds, count);
+        return new HotReloadDispatchResult(remoteError is null, "style-patch", sw.ElapsedMilliseconds, count, remoteError);
     }
 
     async Task<HotReloadDispatchResult> DispatchAwauiEditAsync(string filePath, string awauiText, Stopwatch sw, CancellationToken ct)
@@ -302,29 +462,40 @@ public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
                 isAppStyleSheet = true,
             });
             await _hub.BroadcastTextAsync(twPayload, ct).ConfigureAwait(false);
+            foreach (var remote in _remoteClients.Values)
+            {
+                await remote.ApplyStylePatchAsync(
+                    compiled.TailwindKey!,
+                    compiled.TailwindCss!,
+                    isAppStyleSheet: true,
+                    ct: ct).ConfigureAwait(false);
+            }
         }
 
         // Push Component Hot-Swap Patch Assembly + Portable PDB
         var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pendingAcks[compiled.PatchId] = tcs;
 
+        string dllBase64 = Convert.ToBase64String(compiled.DllBytes!);
+        string? pdbBase64 = compiled.PdbBytes is { Length: > 0 } ? Convert.ToBase64String(compiled.PdbBytes) : null;
         string payload = JsonSerializer.Serialize(new
         {
             type = "componentPatch",
             patchId = compiled.PatchId,
             targetTypeName = compiled.TargetTypeName,
-            dllBase64 = Convert.ToBase64String(compiled.DllBytes!),
-            pdbBase64 = compiled.PdbBytes is { Length: > 0 } ? Convert.ToBase64String(compiled.PdbBytes) : null,
+            dllBase64,
+            pdbBase64,
             scopedCss = compiled.ScopedCss,
             globalCss = compiled.GlobalCss,
             overrideStyles = compiled.OverrideStyles,
         });
 
-        int count = await _hub.BroadcastTextAsync(payload, ct).ConfigureAwait(false);
+        int localCount = await _hub.BroadcastTextAsync(payload, ct).ConfigureAwait(false);
+        int totalCount = localCount;
         Interlocked.Increment(ref _patchCount);
 
         string? clientError = null;
-        if (count > 0)
+        if (localCount > 0)
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(3000);
@@ -341,7 +512,22 @@ public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
         }
         _pendingAcks.TryRemove(compiled.PatchId, out _);
 
-        return new HotReloadDispatchResult(clientError is null, "component-patch", sw.ElapsedMilliseconds, count, clientError);
+        foreach (var remote in _remoteClients.Values)
+        {
+            RemoteHotReloadPatchReply reply = await remote.ApplyComponentPatchAsync(
+                compiled.TargetTypeName!,
+                compiled.PatchId,
+                dllBase64,
+                pdbBase64,
+                compiled.ScopedCss,
+                compiled.GlobalCss,
+                compiled.OverrideStyles,
+                ct).ConfigureAwait(false);
+            if (reply.Ok) totalCount++;
+            else clientError ??= reply.Error;
+        }
+
+        return new HotReloadDispatchResult(clientError is null, "component-patch", sw.ElapsedMilliseconds, totalCount, clientError);
     }
 
     void OnClientMessage(WebSocketClientSession session, string message)
@@ -379,6 +565,7 @@ public sealed class HotReloadCoordinator : CustomLspHandler, IDisposable
 
     public void Dispose()
     {
+        DisconnectRemote();
         _hub.Dispose();
     }
 }

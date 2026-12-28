@@ -233,6 +233,81 @@ public class DevCommandTests
         Assert.False(change.Deleted);
     }
 
+    [Fact]
+    public void Dev_remote_validates_url_and_incompatible_flags()
+    {
+        using var temp = new TempDirectory();
+        string proj = temp.WriteFile("App.csproj", "<Project />");
+
+        CliRun badUrl = CliHarness.Run("dev", "--no-check", "--remote", "http://127.0.0.1:9230/devtools", proj);
+        Assert.Equal(CliApplication.ExitFailure, badUrl.ExitCode);
+        Assert.Contains("ws:// or wss://", badUrl.Error);
+
+        CliRun conflictHeadless = CliHarness.Run("dev", "--no-check", "--remote", "ws://127.0.0.1:9230/devtools", "--headless", proj);
+        Assert.Equal(CliApplication.ExitFailure, conflictHeadless.ExitCode);
+        Assert.Contains("--headless", conflictHeadless.Error);
+
+        CliRun conflictNoHr = CliHarness.Run("dev", "--no-check", "--remote", "ws://127.0.0.1:9230/devtools", "--no-hot-reload", proj);
+        Assert.Equal(CliApplication.ExitFailure, conflictNoHr.ExitCode);
+        Assert.Contains("--no-hot-reload", conflictNoHr.Error);
+    }
+
+    [Fact]
+    public void Dev_remote_launches_lsp_hot_reload_watcher_when_lsp_path_is_set()
+    {
+        using var temp = new TempDirectory();
+        string proj = temp.WriteFile("AndroidApp.csproj", "<Project><PropertyGroup><TargetFramework>net11.0-android</TargetFramework></PropertyGroup></Project>");
+        string fakeLsp = temp.WriteFile("awaui-lsp.dll", "");
+        string? prev = Environment.GetEnvironmentVariable("AWAUI_LSP_PATH");
+        Environment.SetEnvironmentVariable("AWAUI_LSP_PATH", fakeLsp);
+        try
+        {
+            var factory = new FakeDevProcessFactory("[awaui-hotreload] Connected");
+            var output = new StringWriter();
+            var error = new StringWriter();
+            var options = new DevOptions(proj, null, null, false, false, true, false, false, Array.Empty<string>())
+            {
+                RemoteEndpoint = "ws://127.0.0.1:9230/devtools",
+                PairingToken = "tok123",
+            };
+
+            int exit = new DevCommand(factory).Execute(options, output, error);
+            Assert.Equal(CliApplication.ExitSuccess, exit);
+            Assert.NotNull(factory.Launch);
+            Assert.Equal("dotnet", factory.Launch!.FileName);
+            Assert.Equal(new[]
+            {
+                fakeLsp,
+                "--hot-reload",
+                "--project", proj,
+                "--remote", "ws://127.0.0.1:9230/devtools",
+                "--pairing-token", "tok123",
+            }, factory.Launch.Arguments);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AWAUI_LSP_PATH", prev);
+        }
+    }
+
+    [Fact]
+    public void Dev_prints_android_remote_hot_reload_hint_for_android_csproj()
+    {
+        using var temp = new TempDirectory();
+        string proj = temp.WriteFile("AndroidApp.csproj", "<Project><PropertyGroup><TargetFramework>net11.0-android</TargetFramework></PropertyGroup></Project>");
+        Assert.True(DevCommand.IsAndroidTarget(proj, null));
+
+        var factory = new FakeDevProcessFactory();
+        var output = new StringWriter();
+        var error = new StringWriter();
+        var options = new DevOptions(proj, null, null, false, false, true, false, false, Array.Empty<string>());
+
+        int exit = new DevCommand(factory).Execute(options, output, error);
+        Assert.Equal(CliApplication.ExitSuccess, exit);
+        Assert.Contains("adb forward tcp:9230 tcp:9230", output.ToString());
+        Assert.Contains("awaui dev --remote", output.ToString());
+    }
+
     sealed class FakeDevProcessFactory : IDevProcessFactory
     {
         readonly string[] _lines;

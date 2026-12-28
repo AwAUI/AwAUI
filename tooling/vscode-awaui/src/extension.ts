@@ -417,6 +417,12 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.commands.registerCommand('awaui.hotReloadApply', () => {
             void hotReload.applyActiveEditor();
         }),
+        vscode.commands.registerCommand('awaui.hotReloadConnectRemote', () => {
+            void hotReload.connectRemote();
+        }),
+        vscode.commands.registerCommand('awaui.hotReloadDisconnectRemote', () => {
+            void hotReload.disconnectRemote();
+        }),
         vscode.commands.registerCommand('awaui.restartServer', async () => {
             const ok = await client.restart();
             void vscode.window.showInformationMessage(

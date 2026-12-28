@@ -20,6 +20,7 @@ public sealed class DevToolsTarget
     PerfInspector? _perf;
     ResourceInspector? _resources;
     ComponentInspector? _components;
+    HotReloadInspector? _hotReload;
 
     public DevToolsTarget(string id, string title, Size size, float scale = 1f)
     {
@@ -164,6 +165,23 @@ public sealed class DevToolsTarget
                 if (_components != null) _components.Owner = null;
                 if (value != null) value.Owner = this;
                 _components = value;
+            }
+        }
+    }
+
+    /// <summary>远程热重载接缝（样式与组件补丁应用）。一个接缝实例只能属于一个目标。</summary>
+    public HotReloadInspector? HotReload
+    {
+        get => _hotReload;
+        set
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_hotReload, value)) return;
+                if (value?.Owner != null) throw new InvalidOperationException("The hot reload inspector is already attached to a target.");
+                if (_hotReload != null) _hotReload.Owner = null;
+                if (value != null) value.Owner = this;
+                _hotReload = value;
             }
         }
     }

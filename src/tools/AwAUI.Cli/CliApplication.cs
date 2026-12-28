@@ -1022,6 +1022,8 @@ public static class CliApplication
         string? targetPath = null;
         string? configuration = null;
         string? framework = null;
+        string? remoteEndpoint = null;
+        string? pairingToken = null;
         bool noRestore = false;
         bool noHotReload = false;
         bool agent = false, agentInput = false, headless = false;
@@ -1088,6 +1090,22 @@ public static class CliApplication
                     case "--headless":
                         headless = true;
                         break;
+                    case "--remote":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 --remote 缺少 WebSocket 地址（如 ws://127.0.0.1:9230/devtools）。");
+                            return ExitFailure;
+                        }
+                        remoteEndpoint = args[i];
+                        break;
+                    case "--pairing-token":
+                        if (++i >= args.Count)
+                        {
+                            error.WriteLine("awaui: 选项 --pairing-token 缺少令牌值。");
+                            return ExitFailure;
+                        }
+                        pairingToken = args[i];
+                        break;
                     case "--non-interactive":
                         nonInteractive = true;
                         break;
@@ -1121,7 +1139,14 @@ public static class CliApplication
                 noCheck,
                 nonInteractive,
                 verbose,
-                applicationArguments) { Agent = agent, AllowInput = agentInput, Headless = headless },
+                applicationArguments)
+                {
+                    Agent = agent,
+                    AllowInput = agentInput,
+                    Headless = headless,
+                    RemoteEndpoint = remoteEndpoint,
+                    PairingToken = pairingToken,
+                },
             output, error);
     }
 
@@ -1307,11 +1332,14 @@ public static class CliApplication
         "      --agent                 允许本机当前用户通过 awaui debug 只读调试\n" +
         "      --allow-input           与 --agent 一起显式允许本地测试操作回放与交互\n" +
         "      --headless              以无窗口离屏 + 软件渲染运行（无需 X11/Wayland/桌面环境）\n" +
+        "      --remote <WS_URL>       连接远程 UseRemoteDevTools() 端点推送热重载补丁（如 Android + adb forward）\n" +
+        "      --pairing-token <令牌>  与 --remote 一起传入远程 DevTools 配对令牌\n" +
         "      --verbose               打开 dotnet watch 详细输出\n" +
         "  -h, --help                  显示帮助\n" +
         "\n" +
         "示例:\n" +
         "  awaui dev samples/TodoApp\n" +
-        "  awaui watch samples/HelloWorld -- --software\n";
+        "  awaui watch samples/HelloWorld -- --software\n" +
+        "  awaui dev MyAndroidApp --remote ws://127.0.0.1:9230/devtools\n";
 
 }

@@ -116,6 +116,29 @@ export interface HotReloadStatusResult {
     endpoint: string;
     connectedClients: number;
     patchCount: number;
+    remoteEndpoints?: Array<{
+        endpoint: string;
+        connected: boolean;
+        dynamicCodeSupported: boolean;
+        appName?: string;
+    }>;
+}
+
+export interface HotReloadRemoteConnectResult {
+    connected: boolean;
+    endpoint: string;
+    enabled: boolean;
+    dynamicCodeSupported: boolean;
+    appName?: string;
+    patchCount: number;
+    activeRoots: number;
+    connectedClients: number;
+    error?: string;
+}
+
+export interface HotReloadRemoteDisconnectResult {
+    disconnected: number;
+    connectedClients: number;
 }
 
 export interface HotReloadApplyResult {
@@ -928,6 +951,32 @@ export class AwAuiLspClient implements vscode.Disposable {
             undefined,
             15000
         );
+    }
+
+    public async connectRemoteHotReload(
+        endpoint: string,
+        pairingToken?: string
+    ): Promise<HotReloadRemoteConnectResult | null> {
+        const params: Record<string, unknown> = { endpoint };
+        if (pairingToken) { params.pairingToken = pairingToken; }
+        return this.safeRequest<HotReloadRemoteConnectResult | null>(
+            'awaui/hotReload/connectRemote',
+            params,
+            null,
+            undefined,
+            15000
+        );
+    }
+
+    public async disconnectRemoteHotReload(endpoint?: string): Promise<HotReloadRemoteDisconnectResult | null> {
+        if (!this.isReady) { return null; }
+        try {
+            const params: Record<string, unknown> = endpoint ? { endpoint } : {};
+            return await this.sendRequest<HotReloadRemoteDisconnectResult>('awaui/hotReload/disconnectRemote', params, 5000);
+        } catch (err) {
+            this.output.appendLine(`[awaui-lsp] disconnectRemoteHotReload failed: ${String(err)}`);
+            return null;
+        }
     }
 
     public async openPreview(

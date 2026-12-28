@@ -515,4 +515,192 @@ public class HotReloadEndToEndTests : IDisposable
         Assert.False(result.Ok);
         Assert.True(result.IsNotComponent);
     }
+
+    [Fact]
+    public async Task RemoteDevToolsHotReload_ConnectsOverWebSocket_AppliesStyleAndComponentPatchesAndPreservesState()
+    {
+        // Simulate an Android CoreCLR Debug process where DOTNET_MODIFIABLE_ASSEMBLIES / DOTNET_STARTUP_HOOKS
+        // are NOT set: EnableDevTools(EnableHotReload = true) activates HotReloadFeature automatically.
+        AppContext.SetSwitch(HotReloadFeature.SwitchName, false);
+
+        var uiQueue = new System.Collections.Concurrent.BlockingCollection<Action>();
+        var uiReady = new TaskCompletionSource<Uri>(TaskCreationOptions.RunContinuationsAsynchronously);
+        HeadlessPlatform? platform = null;
+        UIHost? host = null;
+        UIDevTools? devTools = null;
+        PureCSharpHotReloadCounter? counter = null;
+        string? lastError = null;
+
+        Task<T> OnUiThreadAsync<T>(Func<T> fn)
+        {
+            var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            uiQueue.Add(() =>
+            {
+                try { tcs.SetResult(fn()); }
+                catch (Exception ex) { tcs.SetException(ex); }
+            });
+            return tcs.Task;
+        }
+
+        var uiThread = new System.Threading.Thread(() =>
+        {
+            platform = new HeadlessPlatform();
+            using var window = platform.CreateWindow(new WindowOptions { Size = new Size(400, 200) });
+            var renderer = new SoftwareRenderBackend();
+            var textEngine = new TestTextEngine();
+            using var h = new UIHost(window, renderer, textEngine, platform.Dispatcher);
+            h.Root.UnhandledError += e => lastError = e.Exception.ToString();
+            host = h;
+            counter = new PureCSharpHotReloadCounter { Label = "Android" };
+            h.Mount(counter);
+            devTools = h.EnableDevTools(new UIDevToolsOptions
+            {
+                ListenWebSocket = true,
+                Port = 0,
+                EnableHotReload = true,
+                PairingToken = "android-token",
+                AppName = "AndroidDemo",
+            });
+            window.Show();
+            platform.RunFrame();
+            uiReady.SetResult(devTools.WebSocketEndpoint!);
+
+            // Pump platform.RunFrame() continuously (just like a real app / Android Looper) so
+            // DevTools requests dispatched onto platform.Dispatcher execute promptly.
+            while (!uiQueue.IsCompleted)
+            {
+                if (uiQueue.TryTake(out Action? work, millisecondsTimeout: 10))
+                    work();
+                platform.RunFrame();
+            }
+
+            devTools.Dispose();
+        }) { IsBackground = true };
+        uiThread.Start();
+
+        try
+        {
+            Uri endpoint = await uiReady.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            string? initialText = await OnUiThreadAsync(() => FindFirstTextContent(host!.Root.RootElement));
+            Assert.Equal("Android: 77", initialText);
+
+            var service = new AwAuiLanguageService();
+            using var coordinator = new HotReloadCoordinator(service);
+
+            // Wrong pairing token must fail cleanly.
+            RemoteHotReloadStatus badAuth = await coordinator.ConnectRemoteAsync(endpoint.AbsoluteUri, "wrong-token");
+            Assert.False(badAuth.Connected);
+            Assert.NotNull(badAuth.Error);
+
+            // Correct pairing token connects and reports HotReload capability.
+            RemoteHotReloadStatus connected = await coordinator.ConnectRemoteAsync(endpoint.AbsoluteUri, "android-token");
+            Assert.True(connected.Connected, connected.Error);
+            Assert.True(connected.Enabled);
+            Assert.True(connected.DynamicCodeSupported);
+            Assert.Equal("AndroidDemo", connected.AppName);
+            Assert.True(connected.ActiveRoots >= 1);
+            Assert.Equal(1, coordinator.RemoteClientCount);
+            Assert.Equal(1, coordinator.TotalConnectedClients);
+
+            // 1. Style patch through HotReloadCoordinator -> remote DevTools WebSocket.
+            string tempCss = Path.Combine(Path.GetTempPath(), $"remote_hr_{Guid.NewGuid():N}.css");
+            try
+            {
+                string cssContent = ".remote-mobile-style { color: #22c55e; }";
+                File.WriteAllText(tempCss, cssContent);
+                var cssDispatch = await coordinator.ApplyFileAsync(new Uri(tempCss).AbsoluteUri, cssContent);
+                Assert.True(cssDispatch.Ok, cssDispatch.Error);
+                Assert.Equal("style-patch", cssDispatch.Channel);
+                Assert.Equal(1, cssDispatch.ClientsNotified);
+            }
+            finally
+            {
+                if (File.Exists(tempCss)) File.Delete(tempCss);
+            }
+
+            // 2. Component IL patch over RemoteDevToolsHotReloadClient directly (same RPC as Coordinator).
+            string editedCs = """
+                using AwAUI.UI;
+
+                namespace AwAUI.LanguageServer.UnitTests;
+
+                public sealed class PureCSharpHotReloadCounter : Component
+                {
+                    private readonly State<int> _count = new(0);
+                    private readonly State<string> _tag = new("REMOTE");
+                    public string Label { get; set; } = "PureCS";
+                    protected override string? ScopedStyleSheet => ".remote-cs-hot { padding: 8px; }";
+
+                    protected override Node Build() => new Div
+                    {
+                        Children = new NodeList
+                        {
+                            new global::AwAUI.UI.Text { Content = $"{Label} [{_tag.Value}] = {_count.Value + 10}" },
+                        },
+                    };
+                }
+                """;
+
+            var extraRefs = new List<MetadataReference>
+            {
+                MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+                MetadataReference.CreateFromFile(typeof(System.Runtime.CompilerServices.UnsafeAccessorAttribute).Assembly.Location),
+                MetadataReference.CreateFromFile(typeof(Component).Assembly.Location),
+                MetadataReference.CreateFromFile(typeof(PureCSharpHotReloadCounter).Assembly.Location),
+            };
+            string? runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location);
+            if (!string.IsNullOrEmpty(runtimeDir))
+            {
+                foreach (string name in new[] { "System.Runtime.dll", "System.Collections.dll", "netstandard.dll" })
+                {
+                    string p = Path.Combine(runtimeDir, name);
+                    if (File.Exists(p)) extraRefs.Add(MetadataReference.CreateFromFile(p));
+                }
+            }
+
+            HotPatchCompileResult compiled = HotPatchCompiler.CompileCSharpPatch(
+                editedCs,
+                Path.Combine(Path.GetTempPath(), "PureCSharpHotReloadCounter.cs"),
+                project: null,
+                extraReferences: extraRefs);
+            Assert.True(compiled.Ok, compiled.Error);
+
+            // Disconnect coordinator first since WebSocketServerTransport hosts one active peer at a time.
+            Assert.Equal(1, coordinator.DisconnectRemote(endpoint.AbsoluteUri));
+            Assert.Equal(0, coordinator.RemoteClientCount);
+
+            using var remoteClient = new RemoteDevToolsHotReloadClient(endpoint, "android-token");
+            RemoteHotReloadStatus clientStatus = await remoteClient.ConnectAsync();
+            Assert.True(clientStatus.Connected, clientStatus.Error);
+
+            RemoteHotReloadPatchReply patchReply = await remoteClient.ApplyComponentPatchAsync(
+                compiled.TargetTypeName!,
+                compiled.PatchId,
+                Convert.ToBase64String(compiled.DllBytes!),
+                compiled.PdbBytes is { Length: > 0 } ? Convert.ToBase64String(compiled.PdbBytes) : null,
+                compiled.ScopedCss,
+                compiled.GlobalCss,
+                compiled.OverrideStyles);
+            Assert.True(patchReply.Ok, patchReply.Error);
+
+            var (afterText, countVal, hasScopedStyle) = await OnUiThreadAsync(() =>
+            {
+                platform!.RunFrame();
+                return (
+                    FindFirstTextContent(host!.Root.RootElement),
+                    counter!.CurrentCount,
+                    host.Root.ComponentStyleSheets.Any(s => s.Text.Contains(".remote-cs-hot", StringComparison.Ordinal)));
+            });
+
+            Assert.True(lastError is null, $"UnhandledError: {lastError}");
+            Assert.Equal("Android [REMOTE] = 87", afterText);
+            Assert.Equal(77, countVal);
+            Assert.True(hasScopedStyle);
+        }
+        finally
+        {
+            uiQueue.CompleteAdding();
+            uiThread.Join(TimeSpan.FromSeconds(2));
+        }
+    }
 }

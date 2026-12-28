@@ -374,6 +374,7 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
         {
             options.ListenWebSocket = true;
             options.Port = port;
+            options.EnableHotReload = true;
             configure?.Invoke(options);
         });
     }
