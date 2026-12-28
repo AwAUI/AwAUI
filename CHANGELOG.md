@@ -2,11 +2,30 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
-## [Unreleased]
+## [0.3.30] - 2026-12-29
+
+`0.3` 系列的第 30 个补丁版，新增纯 C# 代码优先组件热重载、拖拽自定义视觉图与锚点支持、OpenType `GPOS`/`GDEF` 变体增量支持、`DataGrid`/`TreeDataGrid`/`ItemsRepeater` 滚动行槽位复用与表头缓存，以及 VS Code `.awaui` 上下文感知注释切换；同时修复了 `ProgressBar` Flex 布局、首次挂载 `DataGrid` 星号列首帧错位、`sealed` 组件 `@inject` 与语言服务 NuGet 传递依赖解析、HarmonyOS `OhBufferHandle` 布局与 release fence 同步、macOS `NSAlert` sheet 生命周期以及文本拖选边缘自动滚动等多项问题。
+
+### 新特性
+
+- **纯 C# 代码优先组件热重载（#300）**：在 `Component.InvokeBuild()` 中接入 `HotReloadRegistry` 热路径钩子（Release / NativeAOT 下零开销裁剪）；`HotPatchCompiler.CompileCSharpPatch`、`HotReloadCoordinator` 与 VS Code 扩展支持对纯 `.cs` `Component` 子类（含块体与表达式体 `Build()`、`this.` 成员重写、`[UnsafeAccessor]` 状态保留、新增字段 `HotReloadBox<T>`、字面量样式覆写与 `#line` Portable PDB）自动编译并热替换，非组件 `.cs` 文件无缝回退 `enc-notify`。
+- **拖拽自定义视觉图与锚点 `DragVisual`（#287）**：在 `AwAUI.Platform` 新增 `DragVisual`（`Bitmap Image`、`Point Anchor`）与 3 参 `StartDragAsync` 重载，覆盖 `AwAUI.UI` 应用内覆盖层预览、`AwAUI.MacOS`（`NSImage` + `NSDraggingItem`）、`AwAUI.Win32`（`Win32DragDataObject.SetData`、`IDragSourceHelper::InitializeFromBitmap` 与 `IDropTargetHelper`）及 `AwAUI.Headless`。
+- **OpenType `GPOS` / `GDEF` 变体字体增量支持（#195）**：`GdefTable.Parse` 解析 GDEF 1.3 `ItemVariationStore` 并在 `VariationInstance` 缓存区域标量（默认实例零开销），在 `OtApply.ApplyValue`、`OtApply.ReadAnchor`、`TryGetPairAdjustment`、`GdefTable.TryGetLigatureCarets` 与 `TextLayout.TryApplyLigatureCarets` 中完整应用 `VariationIndex`（`deltaFormat == 0x8000`）增量。
+- **VS Code `.awaui` 上下文感知注释切换（#280）**：移除导致标记区误插 `//` 的 `lineComment` 配置，新增 `awaui.toggleComment`（`Ctrl+/` / macOS `Cmd+/`），按光标所在区块自动切换标记区 `@* ... *@`、`@code` 区 `// ` 与 `<style>` 区 `/* ... */`。
+- **Linux ARM32 Framebuffer Buildroot 冒烟测试与工作流（#281）**：新增 Buildroot ARM32 framebuffer 冒烟测试、回放边界加固与独立路径过滤 CI 工作流。
+
+### 性能优化
+
+- **`DataGrid` / `TreeDataGrid` / `ItemsRepeater` 滚动行槽位复用与表头缓存（#295）**：新增 `VirtualizerSlotPool` 支持带交互/焦点固定索引的 LIFO 槽位复用，为 `DataGrid` / `TreeDataGrid` 增加 `RecycleRows` 与纯纵向滚动表头子树缓存，为 `ItemsRepeater` 增加 `RecycleItems`，避免滚动时逐行新建 DOM 与单元格元素。
 
 ### 修复与改进
 
-- **拖选到边缘时自动滚动**：只读文本与输入框在按住指针拖到滚动容器边缘或容器外时，沿拖动方向滚动并继续扩展选区；指针停在边缘时持续滚动，抬起或取消拖选后停止。
+- **拖选到边缘时自动滚动与坐标/生命周期加固（#284）**：只读文本与输入框在按住指针拖到滚动容器边缘或容器外时，沿拖动方向滚动并继续扩展选区；指针停在边缘时持续滚动，抬起或取消拖选后停止，并加固横纵轴判定、变换坐标与会话清理。
+- **修复 `TryRelayoutCleanParent` 未向上传播 `_subtreeNeedsRound` 导致的 `ProgressBar` Flex 布局停滞（#304）**：修正祖先脏标循环起点，避免嵌套 Flex 子树在干净父级重排时漏标。
+- **修复布局驱动重建阶段 prop 更新子组件延迟一帧重建（#301）**：在 `UIRoot` 与 `Reconciler` 增加布局重建轮次追踪，确保新建 `DataGrid` 星号列宽度下发到 `DataGridRow` / `DataGridCell` 后在同一帧完成重绘。
+- **修复 `sealed` 组件 `@inject` 触发 `CS0628` 与 `.awaui` 语言服务缺失传递包引用（#303）**：`CSharpEmitter` 为 `sealed` 组件生成 `private` `@inject` 属性；`ProjectContext` 补充解析 `obj/project.assets.json` 与依赖变更自动重载，修复 `ObservableObject` 等 NuGet 传递基类接口无法识别的问题。
+- **修复 HarmonyOS `OhBufferHandle` 缺失 `Key` 字段与软件路径未等待 release fence（#299、#298）**：按原生 SDK 补齐 `OhBufferHandle.Key` 对齐 64 位内存布局，并在 `OhosSurface.BlitShadowToNativeWindowCore` 写入前通过 `poll` 等待 release fence 就绪。
+- **修复 macOS `NSAlert` sheet 回调块、窗口生命周期与取消竞态（#297）**：在 `MacDialogService` 延迟释放 `NSAlert` 与 completion block，并加固窗口关闭、取消与原生回调生命周期。
 
 ## [0.3.29] - 2026-12-28
 
