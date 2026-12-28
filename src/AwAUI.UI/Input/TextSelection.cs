@@ -131,13 +131,18 @@ public sealed class TextSelection
     DragSession? _drag;
     TouchHoldSession? _touchHold;
     HandleDragSession? _handleDrag;
+    readonly SelectionDragAutoScroll _autoScroll;
 
     Element? _lastClickElement;
     Point _lastClickPosition;
     TimeSpan _lastClickTime;
     int _clickCount;
 
-    internal TextSelection(UIRoot root) => _root = root;
+    internal TextSelection(UIRoot root)
+    {
+        _root = root;
+        _autoScroll = new SelectionDragAutoScroll(root, ExtendActiveDrag);
+    }
 
     /// <summary>是否有非空的文本选区。</summary>
     public bool HasSelection => _anchorElement is not null && _focusElement is not null
@@ -632,8 +637,13 @@ public sealed class TextSelection
             switch (raw.Type)
             {
                 case RawPointerEventType.Move:
-                    ExtendToPoint(raw.Position - active.OffsetToLineCenter, moveStart: active.MoveStart);
+                {
+                    var point = raw.Position - active.OffsetToLineCenter;
+                    ExtendToPoint(point, moveStart: active.MoveStart);
+                    if ((_focusElement ?? _anchorElement) is { } origin)
+                        _autoScroll.Update(origin, point);
                     return true;
+                }
                 case RawPointerEventType.Up:
                 case RawPointerEventType.Cancel:
                     EndHandleDrag();
@@ -672,6 +682,7 @@ public sealed class TextSelection
 
     void EndHandleDrag()
     {
+        _autoScroll.Stop();
         if (_handleDrag is not { } drag) return;
         _handleDrag = null;
         _root.Input.ReleaseCapture(drag.PointerId, drag.CaptureElement);
@@ -910,9 +921,29 @@ public sealed class TextSelection
             EndDrag();
             return;
         }
-        if (_root.Pipeline is not RenderPipeline pipeline || _anchorElement is null) return;
-        var hit = pipeline.HitTest(raw.Position);
-        if (!TryResolve(hit, raw.Position, forStart: false, out var fragment, out int offset)) return;
+        if (_anchorElement is null) return;
+        ExtendDrag(raw.Position, preferNearest: false);
+        if ((_anchorElement ?? drag.CaptureElement) is { } origin)
+            _autoScroll.Update(origin, raw.Position);
+    }
+
+    /// <summary>拖选进行中把焦点端移到视口坐标处。滚动后的跟随扩展用最近文本片段，避免命中表仍停在上一帧。</summary>
+    void ExtendActiveDrag(Point position)
+    {
+        if (_handleDrag is { } handle)
+        {
+            ExtendToPoint(position, moveStart: handle.MoveStart);
+            return;
+        }
+        if (_drag is null) return;
+        ExtendDrag(position, preferNearest: true);
+    }
+
+    void ExtendDrag(Point position, bool preferNearest)
+    {
+        if (_drag is not { } drag || _root.Pipeline is not RenderPipeline pipeline || _anchorElement is null) return;
+        var hit = preferNearest ? null : pipeline.HitTest(position);
+        if (!TryResolve(hit, position, forStart: false, out var fragment, out int offset)) return;
 
         int anchorOffset = _anchorOffset;
         int focusOffset = offset;
@@ -1043,6 +1074,7 @@ public sealed class TextSelection
 
     void EndDrag()
     {
+        _autoScroll.Stop();
         if (_drag is not { } drag) return;
         _drag = null;
         _root.Input.ReleaseCapture(drag.PointerId, drag.CaptureElement);
