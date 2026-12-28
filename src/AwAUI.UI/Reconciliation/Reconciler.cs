@@ -587,9 +587,9 @@ internal sealed class Reconciler
             rebuild = live._forceRebuild || (obs._status != CellStatus.Clean && ReactiveRuntime.ShouldRun(obs));
         }
         if (!rebuild) return;
-        if (live._builtFrame == _root.FrameNumber && !live._extraBuildAllowed)
+        if (live._builtFrame == _root.FrameNumber && !live._extraBuildAllowed && !_root.IsRebuildingFromLayout)
         {
-            // 每帧最多重建一次：推迟到下一帧
+            // 每帧最多重建一次：推迟到下一帧。布局驱动的重建除外（轮数有上限），否则本帧会画出过期的子组件
             live._forceRebuild = true;
             _root.ScheduleRebuild(live);
             return;

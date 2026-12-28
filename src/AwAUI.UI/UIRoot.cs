@@ -518,6 +518,9 @@ public sealed class UIRoot
     List<Component>? _layoutRebuilds;
     bool _collectLayoutRebuilds;
 
+    /// <summary>布局回调请求的重建正在执行：子组件即使本帧已构建过，也要立即用新测量结果重建。</summary>
+    internal bool IsRebuildingFromLayout { get; private set; }
+
     Action<UIRoot>? _layoutCompleted;
 
     /// <summary>
@@ -575,14 +578,20 @@ public sealed class UIRoot
         StableSortByDepth(requested);
         try
         {
+            IsRebuildingFromLayout = true;
             foreach (var component in requested)
                 if (component._mounted && !component._unmounting)
                     _reconciler.RebuildStandalone(component);
+            IsRebuildingFromLayout = false;
             Commit();
             if (_deferred.Count > 0) FinishDeferred();
             FocusManager.FlushRemovedFocus();
         }
-        finally { requested.Clear(); }
+        finally
+        {
+            IsRebuildingFromLayout = false;
+            requested.Clear();
+        }
         return true;
     }
 

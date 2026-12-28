@@ -1,4 +1,5 @@
 using AwAUI.Controls.UnitTests.Integration;
+using AwAUI.UI;
 
 namespace AwAUI.Controls.DataGrid.UnitTests;
 
@@ -108,5 +109,42 @@ public class DataGridColumnWidthTests
 
         Assert.True(large.Columns[0].ActualWidth > small.Columns[0].ActualWidth);
         Assert.True(large.Columns[0].ActualWidth <= 400);
+    }
+
+    sealed partial class Page : Component
+    {
+        readonly List<Item> _items = new() { new Item { Name = "x" } };
+
+        public bool ShowGrid { get; private set; }
+
+        public void Show()
+        {
+            ShowGrid = true;
+            Invalidate();
+        }
+
+        protected override Node Build()
+        {
+            if (!ShowGrid) return new Fragment();
+            var grid = new DataGrid { Style = "height:150px;width:400px;", ItemsSource = _items };
+            grid.Columns.Add(new DataGridTextColumn { Header = "A", Binding = "Name" });
+            grid.Columns.Add(new DataGridTextColumn { Header = "B", Binding = "Name" });
+            return grid;
+        }
+    }
+
+    [Fact]
+    public void Rows_match_the_header_in_the_first_frame_of_a_new_grid()
+    {
+        var page = new Page();
+        var h = new UIHarness(() => page);
+
+        page.Show();
+        h.Root.RunFrame(); // one frame only: what is painted when the grid first appears
+
+        var header = GridTest.HeaderCells(h).Select(e => e.GetBoundingClientRect().Width).ToList();
+        var cells = GridTest.RowCells(h, 0).Select(e => e.GetBoundingClientRect().Width).ToList();
+        Assert.Equal(new float[] { 200, 200 }, header);
+        Assert.Equal(header, cells);
     }
 }
