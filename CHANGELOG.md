@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [0.3.28] - 2026-12-28
+
+`0.3` 系列的第 28 个补丁版，修复非中文操作系统下中文字体回退顺序未尊重 CSS 显式字体列表以及系统回退语言缓存未随 `CultureInfo.CurrentUICulture` 动态更新导致的中文混排字号与字形不一致问题。
+
+### 修复与改进
+
+- **修复字体回退忽略 CSS 显式声明的系统字体家族问题**：`FontCollection.Fallback` 在进入平台默认回退（`SystemFallback`）之前，优先遍历调用方 `font-family` 列表中的非通用字体族并通过系统字体提供器按需解析与注册（如 `PingFang SC`、`Microsoft YaHei UI`、`Noto Sans CJK SC`），避免英文系统下中文字形越过显式 CJK 字体直接命中日文或杂项回退字体。
+- **修复 `TextParagraph` 静态缓存 `CurrentUICulture` 导致运行期切换语言不生效的问题**：`TextParagraph` 改为动态读取 `CultureInfo.CurrentUICulture` 以决定系统字体回退脚本提示，不再在类型首次初始化时永久锁定启动期区域设置。
+
 ## [0.3.27] - 2026-12-27
 
 `0.3` 系列的第 27 个补丁版，新增触屏与触控板横纵双向越界回弹（含平台原生风格默认策略与按容器覆盖），带来稳态帧编译模板、动态文本槽零重录快路径、高频内联样式零词法器解析以及 macOS 冷启动并行预热四项性能优化；同时修复 macOS 关闭窗口后原生窗口与 Metal IOSurface 泄漏，以及 CSS 变换祖先内滚动条点击翻页与拖动偏移问题。
