@@ -28,6 +28,7 @@ public sealed partial class InputManager
     long _dragPointer = long.MinValue;
     int _dragMode;
     int _dragAnchorStart, _dragAnchorEnd;
+    SelectionDragAutoScroll? _inputAutoScroll;
     InputElement? _lastClickInput;
     TimeSpan _lastClickTime;
     Point _lastClickPosition;
@@ -227,7 +228,11 @@ public sealed partial class InputManager
         // 与浏览器一致：失去焦点时按原样提交预编辑文本
         if (input.IsComposing) FinishComposition(input, commit: true, notifyPlatform: true);
         if (ReferenceEquals(_activeClient?.Element, input)) DetachClient();
-        if (ReferenceEquals(_dragInput, input)) _dragInput = null;
+        if (ReferenceEquals(_dragInput, input))
+        {
+            StopInputAutoScroll();
+            _dragInput = null;
+        }
     }
 
     void OnTextSubtreeRemoved(Element removed)
@@ -244,7 +249,11 @@ public sealed partial class InputManager
             DetachClient();
         }
         if (_activeCustomElement is { } ce && removed.IsInclusiveAncestorOf(ce)) DetachClient();
-        if (_dragInput is not null && removed.IsInclusiveAncestorOf(_dragInput)) _dragInput = null;
+        if (_dragInput is not null && removed.IsInclusiveAncestorOf(_dragInput))
+        {
+            StopInputAutoScroll();
+            _dragInput = null;
+        }
         if (_lastClickInput is not null && removed.IsInclusiveAncestorOf(_lastClickInput)) _lastClickInput = null;
     }
 
@@ -780,10 +789,17 @@ public sealed partial class InputManager
         if (input is null || raw.PointerId != _dragPointer) return;
         if (!input.IsAttached || !ReferenceEquals(_root.FocusManager.FocusedElement, input) || raw.Buttons == PointerButtons.None && raw.Device == PointerType.Mouse)
         {
+            StopInputAutoScroll();
             _dragInput = null;
             return;
         }
-        int offset = HitTestInput(input, raw.Position, out var affinity);
+        ExtendInputDrag(input, raw.Position);
+        InputAutoScroll.Update(input, raw.Position, input);
+    }
+
+    void ExtendInputDrag(InputElement input, Point position)
+    {
+        int offset = HitTestInput(input, position, out var affinity);
         if (offset < 0) return;
         string v = input.Value;
         switch (_dragMode)
@@ -799,9 +815,18 @@ public sealed partial class InputManager
         }
     }
 
+    SelectionDragAutoScroll InputAutoScroll => _inputAutoScroll ??= new SelectionDragAutoScroll(_root, position =>
+    {
+        if (_dragInput is { IsAttached: true } input) ExtendInputDrag(input, position);
+    });
+
+    void StopInputAutoScroll() => _inputAutoScroll?.Stop();
+
     void TextPointerUp(long pointerId)
     {
-        if (pointerId == _dragPointer) _dragInput = null;
+        if (pointerId != _dragPointer) return;
+        StopInputAutoScroll();
+        _dragInput = null;
     }
 
     /// <summary>窗口坐标 → 输入框值中的下标；段落还没有按当前内容绘制过时返回 -1。</summary>
