@@ -772,6 +772,7 @@ public sealed partial class InputManager
         }
         // 触摸单击仅定位插入点，不捕获指针拖拽选区，避免在可滚动表单里手指上下滑动误选文本、阻断页面滚动；
         // 触摸双击选词/三击全选，以及鼠标/触控笔单击，保持拖拽选区与指针捕获。
+        StopInputAutoScroll();
         if (raw.Device == PointerType.Touch && _clickCount == 1)
         {
             _dragInput = null;
@@ -820,7 +821,14 @@ public sealed partial class InputManager
         if (_dragInput is { IsAttached: true } input) ExtendInputDrag(input, position);
     });
 
-    void StopInputAutoScroll() => _inputAutoScroll?.Stop();
+    internal void StopInputAutoScroll() => _inputAutoScroll?.Stop();
+
+    internal void StopSelectionAutoScroll()
+    {
+        StopInputAutoScroll();
+        _dragInput = null;
+        _root.Selection.StopAutoScroll();
+    }
 
     void TextPointerUp(long pointerId)
     {

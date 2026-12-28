@@ -1653,8 +1653,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         if (!focused)
         {
             Root.Input.TextInputMethod?.ResetComposition();
-            // 应用内拖动在窗口失焦时取消（与 DOM 一致）
+            // 应用内拖动与选区自动滚动在窗口失焦时停止（与 DOM 一致）
             Root.Input.CancelInProcessDrag();
+            Root.Input.StopSelectionAutoScroll();
         }
     }
 
@@ -1909,6 +1910,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         _nonClientHitTestBridge = null;
         _accessibilityConnection?.Dispose();
         _accessibilityConnection = null;
+        Root.Input.StopSelectionAutoScroll();
         Root.Input.TextInputMethod = null;
         _agentSession?.Dispose();
         _devTools?.Dispose();

@@ -258,7 +258,10 @@ public sealed class TextSelection
     /// 将当前选区的起点（<paramref name="moveStart"/> = true）或终点（false）扩展到指定视口坐标对应的文本位置。
     /// 供自定义或内置触摸选择手柄拖拽时使用；当无活动选区或坐标无法解析到文本片段时返回 false。
     /// </summary>
-    public bool ExtendToPoint(Point viewportPoint, bool moveStart = false)
+    public bool ExtendToPoint(Point viewportPoint, bool moveStart = false) =>
+        ExtendToPointCore(viewportPoint, moveStart, preferNearest: false);
+
+    bool ExtendToPointCore(Point viewportPoint, bool moveStart, bool preferNearest)
     {
         if (!HasSelection || _root.Pipeline is not RenderPipeline pipeline) return false;
 
@@ -280,7 +283,7 @@ public sealed class TextSelection
         Element endEl = _fragments[fi].Element;
         int endOff = fo;
 
-        var hit = pipeline.HitTest(viewportPoint);
+        var hit = preferNearest ? null : pipeline.HitTest(viewportPoint);
         if (!TryResolve(hit, viewportPoint, forStart: false, out var targetFragment, out int targetOffset))
             return false;
 
@@ -923,16 +926,17 @@ public sealed class TextSelection
         }
         if (_anchorElement is null) return;
         ExtendDrag(raw.Position, preferNearest: false);
-        if ((_anchorElement ?? drag.CaptureElement) is { } origin)
-            _autoScroll.Update(origin, raw.Position);
+        _autoScroll.Update(_anchorElement, raw.Position);
     }
+
+    internal void StopAutoScroll() => _autoScroll.Stop();
 
     /// <summary>拖选进行中把焦点端移到视口坐标处。滚动后的跟随扩展用最近文本片段，避免命中表仍停在上一帧。</summary>
     void ExtendActiveDrag(Point position)
     {
         if (_handleDrag is { } handle)
         {
-            ExtendToPoint(position, moveStart: handle.MoveStart);
+            ExtendToPointCore(position, moveStart: handle.MoveStart, preferNearest: true);
             return;
         }
         if (_drag is null) return;
