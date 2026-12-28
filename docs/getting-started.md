@@ -19,11 +19,13 @@ dotnet run
 
 | 模板 | 用途 |
 |---|---|
-| `awaui-app` | `.awaui` 标记 + Fluent 主题（`--UiStack shadcn` / `arc` 切换组件库） |
+| `awaui-app` | 默认桌面应用：`.awaui` 标记 + **AwA.Arc（推荐组件库）** + Tailwind CSS v4（`--UiStack shadcn` / `fluent` 可切换组件库） |
+| `awaui-arc` | 独立 **AwA.Arc（推荐）** 桌面应用：OKLCH 色彩与强调色预设 + 弹簧动效 + Tailwind CSS v4 + 默认 Debug DevTools |
+| `awaui-cross` | 桌面、浏览器、iOS、Android、HarmonyOS 多端共享（默认 **AwA.Arc**，`--UiStack shadcn` / `fluent` 可切换） |
 | `awaui-shadcn` | `.awaui` + shadcn/ui + Tailwind CSS v4 |
 | `awaui-csharp` | 纯 C# 组件，不用标记 |
 | `awaui-mvvm` | MVVM（`AwAUI.Mvvm`） |
-| `awaui-cross` | 桌面、浏览器、iOS、Android、HarmonyOS 多端共享 |
+| `awaui-lib` | 跨端可复用组件库（`net10.0;net11.0`） |
 | `awaui-browser-app` / `awaui-ios-app` / `awaui-android-app` / `awaui-harmony-app` | 单个平台的应用（见[第 3 节](#3-其他平台)） |
 
 ### 手动引用
@@ -34,6 +36,9 @@ dotnet run
 <PackageReference Include="AwAUI.Desktop.App" Version="x.y.z" />
 <!-- 使用 .awaui 标记时再加 -->
 <PackageReference Include="AwAUI.Markup" Version="x.y.z" />
+<!-- 使用推荐组件库 AwA.Arc 时再加（AwAUI.Arc 独立发版） -->
+<PackageReference Include="AwAUI.Arc" Version="a.b.c" />
+<PackageReference Include="AwAUI.Tailwind" Version="x.y.z" />
 ```
 
 `AwAUI.Desktop.App` 包含 AwAUI 运行时、标准控件、Fluent 主题和 Windows / macOS / Linux 三个后端。构建时按目标平台只保留一个后端：有 `-r <RID>` 时按 RID，没有时按构建机的 OS。`AwAUI.Desktop.Windows / macOS / Linux` 仍然可以单独引用，只需要某个平台时用它们。
@@ -143,7 +148,7 @@ protected override void Configure(AndroidAppBuilder builder) =>
 | 渲染 | GPU：Windows 用 Direct3D 11，macOS 用 Metal，Linux 用 OpenGL ES（`AWAUI_RENDERER=vulkan` 选 Vulkan）。设备不可用时自动回退软件渲染 | `--software` 参数、`AWAUI_RENDERER=software` 环境变量，或代码里 `UseSoftwareRenderer()` |
 | 文本 | 系统字体 + 默认整形器 | `ConfigureFonts(...)` 追加字体，`UseTextEngine(...)` 整体替换 |
 | 文字抗锯齿 | 灰度 | 在 `ConfigureMainWindow` 等处设置 `WindowOptions.TextAntialiasing = TextAntialiasingMode.Auto`。目前只在 Windows 上有效（Direct3D 11 与软件渲染）：系统启用了 ClearType 时使用 LCD 子像素抗锯齿；透明窗口、系统背景材质、半透明图层和合成斜体仍用灰度 |
-| 主题 | Fluent | `.UseShadcnTheme()` 换成 shadcn/ui；`AppTheme.Use(AppTheme.None)` 不要任何内置主题 |
+| 主题 | Fluent（默认模板 `awaui-app` / `awaui-arc` / `awaui-cross` 使用推荐组件库 AwA.Arc） | `.UseArcTheme()` 启用 AwA.Arc，`.UseShadcnTheme()` 换成 shadcn/ui；`AppTheme.Use(AppTheme.None)` 不要任何内置主题 |
 | 触屏和触控板滚动 | 窗口提供的边缘效果 | `.UseScrollPhysics(...)` 设置应用默认值，`ScrollController.Physics` 单独指定某个容器 |
 | 诊断 / DevTools | 只在 Debug 构建开启；Release 中整体裁剪 | `-p:AwAUIDiagnostics=true` 在 Release 中保留 |
 | 退出策略 | 最后一个窗口关闭时退出 | `UseShutdownMode(...)`；代码中主动退出调用 `((DesktopApplicationLifetime)Application.Current!.Lifetime!).Shutdown(0)`（或 `TryShutdown(0)`） |
@@ -289,7 +294,19 @@ dotnet run --project samples/_tools/RemoteDevTools -- ws://127.0.0.1:9230/devtoo
 
 ## 7. 主题
 
-默认套用 Fluent。需要切换调色板时在 `ConfigureHost` 里调用，它在默认主题之后执行：
+引擎默认套用 Fluent；官方项目模板默认使用推荐组件库 **AwA.Arc**（`AwAUI.Arc`）。使用 AwA.Arc 时在构建器上调用 `UseArcTheme()`（`using AwA.Arc;`，各平台构建器都可用；同时在入口调用 `ArcControls.Register()` 确保控件样式注册），它会注册 Arc 样式、接管应用外观并在宿主挂载后自动绑定 `ArcTheme`：
+
+```csharp
+using AwA.Arc;
+using AwAUI.Desktop;
+
+ArcControls.Register();
+AwAppBuilder.Create().UseArcTheme().Run<MainPage>(args);
+```
+
+切换深浅色或 OKLCH 强调色调用 `ArcTheme.SetDark(Root, true)` 或 `ArcTheme.Apply(t => t.Dark().Accent(ArcAccentPreset.Violet))`。已有 `Application` 子类时，在 `Initialize` 里调用 `ArcControls.Register(); ArcTheme.Register();` 并在页面 `OnMount` 中调用 `ArcTheme.Attach(Root)` 即可。
+
+使用 Fluent 并需要切换调色板时在 `ConfigureHost` 里调用，它在默认主题之后执行：
 
 ```csharp
 using AwAUI.Themes.Fluent;
@@ -321,6 +338,8 @@ dotnet publish -c Release -r osx-arm64 -p:NativeAot=true
 # 体积优先：关闭全球化数据、堆栈信息等；只需要软件渲染时再加 AwAUIGpuRenderer=false 裁掉 GPU 后端
 dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true -p:AwAUIGpuRenderer=false
 ```
+
+> **提示**：命令行发布请使用 `-p:NativeAot=true`（或 `awaui package --aot`），**不要直接传全局 `-p:PublishAot=true`**。全局 `PublishAot=true` 会在 `restore` 阶段传播给引用图里的 `netstandard2.0` 源生成器或跨端非桌面项目（如 Browser / Android），触发 `NETSDK1207` 错误。
 
 `SizeOptimized` 只在 NativeAOT 发布时生效，下面两项会让发布版的行为与 Debug 不同，发布时也会在输出里提示：
 

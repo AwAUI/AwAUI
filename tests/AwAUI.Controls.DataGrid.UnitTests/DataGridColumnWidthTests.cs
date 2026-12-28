@@ -1,8 +1,9 @@
 using AwAUI.Controls.UnitTests.Integration;
+using AwAUI.UI;
 
 namespace AwAUI.Controls.DataGrid.UnitTests;
 
-public class DataGridColumnWidthTests
+public partial class DataGridColumnWidthTests
 {
     [Fact]
     public void Allocation_gives_fixed_and_auto_widths_then_splits_star_space()
@@ -94,6 +95,47 @@ public class DataGridColumnWidthTests
 
         Assert.Equal(80, grid.ColumnActualWidths[0], 3);
         Assert.Equal(80, grid.ColumnActualWidths[1], 3);
+    }
+
+    sealed partial class ToggleGridPage : Component
+    {
+        readonly List<Item> _items = new() { new Item { Name = "x" } };
+        bool _show;
+
+        public void Show()
+        {
+            _show = true;
+            Invalidate();
+        }
+
+        protected override Node Build()
+        {
+            if (!_show) return new Fragment();
+            var grid = new DataGrid { Style = "height:150px;width:400px;", ItemsSource = _items };
+            grid.Columns.Add(new DataGridTextColumn { Header = "A", Binding = "Name" });
+            grid.Columns.Add(new DataGridTextColumn { Header = "B", Binding = "Name" });
+            return grid;
+        }
+    }
+
+    [Fact]
+    public void Newly_shown_grid_renders_row_cells_at_measured_star_widths_on_first_frame()
+    {
+        // Issue #301: 首次出现的 DataGrid 在同一帧通过 InvalidateFromLayout() 重建时，
+        // 子组件 DataGridRow / DataGridCell 应在同一帧同步更新到实测列宽（200px），而非留在一帧的 120px。
+        var page = new ToggleGridPage();
+        var h = new UIHarness(() => page);
+        page.Show();
+        h.Root.RunFrame();
+
+        var headerCells = GridTest.HeaderCells(h);
+        var rowCells = GridTest.Cells(h);
+        Assert.Equal(2, headerCells.Count);
+        Assert.Equal(2, rowCells.Count);
+        foreach (var cell in headerCells)
+            Assert.Equal(200.0, cell.GetBoundingClientRect().Width, 1);
+        foreach (var cell in rowCells)
+            Assert.Equal(200.0, cell.GetBoundingClientRect().Width, 1);
     }
 
     [Fact]

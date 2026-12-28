@@ -99,6 +99,9 @@ public interface IWindowLifecycleEvents
 
     /// <summary>合成器的材质能力变化使实际生效的背景材质发生改变。</summary>
     void OnBackdropChanged(WindowBackdrop backdrop) { }
+
+    /// <summary>窗口原生呈现状态变化（例如 Win32 切换 <c>ExcludeFromCapture</c>），需要重新呈现一帧但不丢弃已缓存的 GPU 纹理/字形资源（#296）。</summary>
+    void OnPresentationInvalidated() { }
 }
 
 /// <summary>平台 → 框架的可选窗口状态回调；同样与 <see cref="IWindowEvents"/> 分开以保持兼容。</summary>

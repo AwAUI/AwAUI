@@ -31,4 +31,15 @@
     <None Include="$(RepoRoot)build/package-icon.png" Pack="true" PackagePath="/" Visible="false" Condition="Exists('$(RepoRoot)build/package-icon.png')" />
     <None Include="$(RepoRoot)README.md" Pack="true" PackagePath="/" Visible="false" Condition="'$(PackageReadmeFile)' == 'README.md' and !Exists('$(MSBuildProjectDirectory)/README.md')" />
   </ItemGroup>
+
+  <!--
+    命令行传全局 -p:PublishAot=true 时，MSBuild 在隐式 restore 阶段就会把 PublishAot=true 传播到
+    netstandard2.0 源生成器/分析器项目并触发 NETSDK1207（#288）。在 ProcessFrameworkReferences 之前给出明确指引。
+  -->
+  <Target Name="_AwAUIGuardGlobalPublishAot"
+          BeforeTargets="ProcessFrameworkReferences"
+          Condition="'$(TargetFramework)' == 'netstandard2.0' and '$(PublishAot)' == 'true'">
+    <Error Code="AWAUI001"
+           Text="不要在命令行全局传递 -p:PublishAot=true（它会传播到 netstandard2.0 源生成器项目 $(MSBuildProjectName) 并导致 NETSDK1207）。请改用 -p:NativeAot=true（例如：dotnet publish -c Release -r osx-arm64 -p:NativeAot=true）或使用 awaui package --aot。" />
+  </Target>
 </Project>

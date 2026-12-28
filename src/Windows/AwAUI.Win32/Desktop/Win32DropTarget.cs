@@ -35,13 +35,20 @@ internal sealed unsafe class Win32DropTarget : Win32ComObject, IDisposable
     readonly Win32Window _window;
     DataTransfer? _data;
     DragDropEffects _allowed = DragDropEffects.None;
+    volatile bool _detached;
 
     internal Win32DropTarget(Win32Window window) => _window = window;
 
     protected override Guid InterfaceId => s_iidDropTarget;
     protected override IntPtr Vtable => s_vtable;
 
-    public void Dispose() => DisposeCom();
+    public void Dispose()
+    {
+        _detached = true;
+        _data = null;
+        _allowed = DragDropEffects.None;
+        DisposeCom();
+    }
 
     static int DragEnter(IntPtr self, IntPtr dataObject, uint keyState, Win32PointL point, ref uint effect)
     {
@@ -69,6 +76,11 @@ internal sealed unsafe class Win32DropTarget : Win32ComObject, IDisposable
 
     int OnDragEnter(IntPtr dataObject, uint keyState, Win32PointL point, ref uint effect)
     {
+        if (_detached)
+        {
+            effect = Win32OleConstants.DROPEFFECT_NONE;
+            return Win32OleConstants.S_OK;
+        }
         _allowed = Win32DragDropLogic.ToEffects(effect);
         _data = Win32DataObjectReader.Read(dataObject);
         var events = _window.DragDropEvents;
@@ -84,6 +96,11 @@ internal sealed unsafe class Win32DropTarget : Win32ComObject, IDisposable
 
     int OnDragOver(uint keyState, Win32PointL point, ref uint effect)
     {
+        if (_detached)
+        {
+            effect = Win32OleConstants.DROPEFFECT_NONE;
+            return Win32OleConstants.S_OK;
+        }
         var events = _window.DragDropEvents;
         if (events is null)
         {
@@ -102,12 +119,20 @@ internal sealed unsafe class Win32DropTarget : Win32ComObject, IDisposable
     {
         _data = null;
         _allowed = DragDropEffects.None;
+        if (_detached) return Win32OleConstants.S_OK;
         _window.DragDropEvents?.OnDragLeave();
         return Win32OleConstants.S_OK;
     }
 
     int OnDrop(IntPtr dataObject, uint keyState, Win32PointL point, ref uint effect)
     {
+        if (_detached)
+        {
+            _data = null;
+            _allowed = DragDropEffects.None;
+            effect = Win32OleConstants.DROPEFFECT_NONE;
+            return Win32OleConstants.S_OK;
+        }
         var data = dataObject != IntPtr.Zero ? Win32DataObjectReader.Read(dataObject) : _data ?? new DataTransfer();
         _data = null;
         var allowed = _allowed != DragDropEffects.None ? _allowed : Win32DragDropLogic.ToEffects(effect);

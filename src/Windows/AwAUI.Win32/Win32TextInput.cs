@@ -94,11 +94,23 @@ public sealed unsafe class Win32TextInput : TextInputMethod
     }
 
     /// <summary>
-    /// 让窗口关联输入上下文。优先显式创建（<c>ImmCreateContext</c>）再关联（<c>ImmAssociateContext</c>）；从未有过上下文的窗口
-    /// 不会由 <c>ImmAssociateContextEx(IACE_DEFAULT)</c> 自动创建，所以后者只作失败时的后备。
+    /// 让窗口关联输入上下文（#285）：
+    /// 优先复用或恢复系统 TSF3/CUAS 管理的线程默认 HIMC（<c>ImmAssociateContextEx(IACE_DEFAULT)</c>），
+    /// 避免长期使用脱离系统默认链的自建 HIMC；仅在系统未提供默认上下文时才回退 <c>ImmCreateContext</c>。
     /// </summary>
     void Associate(IntPtr hwnd)
     {
+        if (HasContext(hwnd))
+        {
+            _associated = true;
+            return;
+        }
+        Imm32.ImmAssociateContextEx(hwnd, IntPtr.Zero, IACE_DEFAULT);
+        if (HasContext(hwnd))
+        {
+            _associated = true;
+            return;
+        }
         if (_himc == IntPtr.Zero) _himc = Imm32.ImmCreateContext();
         if (_himc != IntPtr.Zero)
         {
@@ -109,25 +121,53 @@ public sealed unsafe class Win32TextInput : TextInputMethod
                 _associated = true;
                 return;
             }
+            Imm32.ImmDestroyContext(_himc);
+            _himc = IntPtr.Zero;
         }
         _associated = false;
-        // 后备：让系统为窗口创建并关联默认输入上下文
-        if (Imm32.ImmAssociateContextEx(hwnd, IntPtr.Zero, IACE_DEFAULT) != 0 || HasContext(hwnd))
-            _associated = true;
+        int lastError = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+        IntPtr defaultImeWnd = Imm32.ImmGetDefaultIMEWnd(hwnd);
+        System.Diagnostics.Debug.WriteLine(
+            $"[AwAUI.Win32] Failed to associate IME context for hwnd=0x{hwnd.ToInt64():X}, defaultImeWnd=0x{defaultImeWnd.ToInt64():X}, lastError={lastError}");
     }
 
-    /// <summary>解除关联但保留自建的上下文，下一次有客户端时直接复用。</summary>
+    /// <summary>非输入区解除窗口的输入法关联（防止快捷键弹出候选窗），并保留后备自建上下文以供复用。</summary>
     void Disassociate(IntPtr hwnd)
     {
-        if (!_associated) return;
-        Imm32.ImmAssociateContext(hwnd, IntPtr.Zero);
+        if (!_associated && !HasContext(hwnd)) return;
+        Imm32.ImmAssociateContextEx(hwnd, IntPtr.Zero, 0);
         _associated = false;
+    }
+
+    /// <summary>
+    /// 窗口重新激活、重新获得焦点或输入语言切换时校验 HIMC 关联（#285）：
+    /// 若当前聚焦输入框但系统事件（如锁屏/解锁、UAC、TSF 重启）导致窗口丢失 HIMC，自动重新关联。
+    /// </summary>
+    internal void EnsureContextAssociated()
+    {
+        var hwnd = _window.Handle;
+        if (hwnd == IntPtr.Zero || Client is null || !UsesInputMethod) return;
+        if (_window.IsInPaint)
+        {
+            if (!_clientSyncPosted)
+            {
+                _clientSyncPosted = true;
+                _window.Platform.Dispatcher.Post(FlushDeferredClientChange);
+            }
+            return;
+        }
+        if (!HasContext(hwnd))
+        {
+            Associate(hwnd);
+            UpdateWindows();
+        }
     }
 
     /// <summary>窗口销毁前解除关联并销毁自建的输入上下文。</summary>
     internal void Release(IntPtr hwnd)
     {
-        if (_associated && hwnd != IntPtr.Zero) Imm32.ImmAssociateContext(hwnd, IntPtr.Zero);
+        if (hwnd != IntPtr.Zero && (_associated || HasContext(hwnd)))
+            Imm32.ImmAssociateContextEx(hwnd, IntPtr.Zero, 0);
         _associated = false;
         if (_himc != IntPtr.Zero)
         {
@@ -195,7 +235,12 @@ public sealed unsafe class Win32TextInput : TextInputMethod
         double scale = _window.RenderScale;
         int x = Px(caret.X * scale), y = Px(caret.Y * scale), bottom = Px((caret.Y + caret.Height) * scale), right = Px((caret.X + Math.Max(1, caret.Width)) * scale);
         var himc = Imm32.ImmGetContext(hwnd);
-        if (himc == IntPtr.Zero) return;
+        if (himc == IntPtr.Zero)
+        {
+            Associate(hwnd);
+            himc = Imm32.ImmGetContext(hwnd);
+            if (himc == IntPtr.Zero) return;
+        }
         try
         {
             var cf = new COMPOSITIONFORM { dwStyle = CFS_POINT, ptCurrentPos = new POINT { X = x, Y = y }, rcArea = new RECT(x, y, right, bottom) };

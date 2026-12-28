@@ -141,6 +141,9 @@ public sealed class ProjectContext
         IsFallback = isFallback;
         ImplicitUsingsEnabled = implicitUsingsEnabled;
         CreatedUtc = DateTime.UtcNow;
+        LastStaleCheckUtc = CreatedUtc;
+        ProjectFileTimestampUtc = SafeGetLastWriteTimeUtc(ProjectPath);
+        AssetsFileTimestampUtc = SafeGetLastWriteTimeUtc(Path.Combine(ProjectDir, "obj", "project.assets.json"));
 
         foreach (string f in compileFiles)
         {
@@ -169,6 +172,15 @@ public sealed class ProjectContext
     public bool IsFallback { get; }
     public bool ImplicitUsingsEnabled { get; }
     public DateTime CreatedUtc { get; }
+    public DateTime ProjectFileTimestampUtc { get; }
+    public DateTime AssetsFileTimestampUtc { get; }
+    internal DateTime LastStaleCheckUtc { get; set; }
+
+    internal static DateTime SafeGetLastWriteTimeUtc(string path)
+    {
+        try { return !string.IsNullOrEmpty(path) && File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue; }
+        catch { return DateTime.MinValue; }
+    }
     public string RootNamespace { get; }
     public string AssemblyName { get; }
     public string TargetFramework { get; }
@@ -939,7 +951,9 @@ public sealed class ProjectContext
             false,
             false,
             stateTargets,
-            reactiveMembers);
+            reactiveMembers,
+            alwaysRebuild: false,
+            isSealed: symbol.IsSealed);
     }
 
     IReadOnlyList<ComponentSymbolSummary> DiscoverComponentsLocked(CSharpCompilation comp)
@@ -1496,13 +1510,42 @@ public sealed class WorkspaceManager
         }
 
         ProjectContext ctx = _projects.GetOrAdd(projectPath, LoadProject);
-        if (ctx.IsFallback && (DateTime.UtcNow - ctx.CreatedUtc).TotalSeconds >= 5.0)
+        DateTime now = DateTime.UtcNow;
+        bool shouldReload = ctx.IsFallback && (now - ctx.CreatedUtc).TotalSeconds >= 5.0;
+        if (!shouldReload && (now - ctx.LastStaleCheckUtc).TotalSeconds >= 2.0)
+        {
+            ctx.LastStaleCheckUtc = now;
+            if (HasProjectMetadataChanged(ctx))
+                shouldReload = true;
+        }
+        if (shouldReload)
         {
             ProjectContext refreshed = LoadProject(projectPath);
             _projects[projectPath] = refreshed;
             return refreshed;
         }
         return ctx;
+    }
+
+    static bool HasProjectMetadataChanged(ProjectContext ctx)
+    {
+        DateTime csprojTs = ProjectContext.SafeGetLastWriteTimeUtc(ctx.ProjectPath);
+        if (csprojTs != ctx.ProjectFileTimestampUtc)
+            return true;
+        string assetsPath = Path.Combine(ctx.ProjectDir, "obj", "project.assets.json");
+        DateTime assetsTs = ProjectContext.SafeGetLastWriteTimeUtc(assetsPath);
+        return assetsTs != ctx.AssetsFileTimestampUtc;
+    }
+
+    public int ReloadAllLoadedProjects()
+    {
+        int reloaded = 0;
+        foreach (string projectPath in _projects.Keys.ToArray())
+        {
+            if (ReloadProject(projectPath) is not null)
+                reloaded++;
+        }
+        return reloaded;
     }
 
     public bool HasLoadedProject(string? projectPath)
@@ -1813,8 +1856,26 @@ public sealed class WorkspaceManager
             List<string> additionalFiles = GetItemPaths(root, "AdditionalFiles", projectDir);
             List<string> twSheets = GetItemPaths(root, "AwAUITailwindStylesheet", projectDir);
             List<string> globalSheets = GetItemPaths(root, "AwAUIGlobalStylesheet", projectDir);
-            List<string> refs = GetItemPaths(root, "ReferencePath", projectDir);
+            List<string> refs = GetReferenceItemPaths(root, "ReferencePath", projectDir);
             List<string> copyLocalRefs = GetItemPaths(root, "ReferenceCopyLocalPaths", projectDir);
+            // Supplement any NuGet compile assemblies missing from ReferencePath using obj/project.assets.json
+            // (e.g. partial/interrupted design-time evaluation or NativeAOT/RID configurations).
+            if (TryResolveReferencesFromAssetsFile(projectPath, string.IsNullOrWhiteSpace(tfm) ? targetFramework : tfm, out _, out List<string> assetsRefs)
+                && assetsRefs.Count > 0)
+            {
+                var seenRefNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string r in refs)
+                {
+                    if (File.Exists(r))
+                        seenRefNames.Add(Path.GetFileNameWithoutExtension(r));
+                }
+                foreach (string ar in assetsRefs)
+                {
+                    string simple = Path.GetFileNameWithoutExtension(ar);
+                    if (!string.IsNullOrEmpty(simple) && seenRefNames.Add(simple))
+                        refs.Add(ar);
+                }
+            }
             var runtimeRefs = new List<string>(copyLocalRefs.Count + refs.Count);
             var seenRuntimeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string p in ProjectContext.FilterRuntimeReferencePaths(copyLocalRefs))
@@ -1890,6 +1951,44 @@ public sealed class WorkspaceManager
 
         string? fallbackTargetPath = null;
         var fallbackRefs = new List<string>();
+        var seenFallbackNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        bool fallbackImplicitUsings = false;
+        string? declaredTfm = null;
+        try
+        {
+            var xdoc = XDocument.Load(projectPath);
+            string? iu = xdoc.Descendants()
+                .FirstOrDefault(e => string.Equals(e.Name.LocalName, "ImplicitUsings", StringComparison.OrdinalIgnoreCase))
+                ?.Value?.Trim();
+            fallbackImplicitUsings = string.Equals(iu, "enable", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(iu, "true", StringComparison.OrdinalIgnoreCase);
+            declaredTfm = xdoc.Descendants()
+                .FirstOrDefault(e => string.Equals(e.Name.LocalName, "TargetFramework", StringComparison.OrdinalIgnoreCase))
+                ?.Value?.Trim();
+            if (string.IsNullOrWhiteSpace(declaredTfm))
+            {
+                string? tfms = xdoc.Descendants()
+                    .FirstOrDefault(e => string.Equals(e.Name.LocalName, "TargetFrameworks", StringComparison.OrdinalIgnoreCase))
+                    ?.Value;
+                declaredTfm = SelectBestDesktopTfm(tfms);
+            }
+        }
+        catch { }
+
+        // Prefer NuGet compile references from obj/project.assets.json (works even for NativeAOT or uncopied bin/ outputs,
+        // ensuring packages such as AwAUI.Mvvm are always visible to the Roslyn semantic model).
+        string? resolvedAssetsTfm = null;
+        if (TryResolveReferencesFromAssetsFile(projectPath, declaredTfm, out resolvedAssetsTfm, out List<string> assetsCompileRefs))
+        {
+            foreach (string dll in assetsCompileRefs)
+            {
+                string simple = Path.GetFileNameWithoutExtension(dll);
+                if (!string.IsNullOrEmpty(simple) && seenFallbackNames.Add(simple))
+                    fallbackRefs.Add(dll);
+            }
+        }
+
         string binDir = Path.Combine(projectDir, "bin");
         if (Directory.Exists(binDir))
         {
@@ -1906,8 +2005,12 @@ public sealed class WorkspaceManager
                     {
                         foreach (string dll in Directory.EnumerateFiles(outDir, "*.dll", SearchOption.TopDirectoryOnly))
                         {
-                            if (!string.Equals(Path.GetFullPath(dll), Path.GetFullPath(fallbackTargetPath!), StringComparison.OrdinalIgnoreCase))
-                                fallbackRefs.Add(Path.GetFullPath(dll));
+                            string fullDll = Path.GetFullPath(dll);
+                            if (string.Equals(fullDll, Path.GetFullPath(fallbackTargetPath!), StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            string simple = Path.GetFileNameWithoutExtension(fullDll);
+                            if (!string.IsNullOrEmpty(simple) && seenFallbackNames.Add(simple))
+                                fallbackRefs.Add(fullDll);
                         }
                     }
                 }
@@ -1915,23 +2018,15 @@ public sealed class WorkspaceManager
             catch { }
         }
 
-        bool fallbackImplicitUsings = false;
-        try
-        {
-            var xdoc = XDocument.Load(projectPath);
-            string? iu = xdoc.Descendants()
-                .FirstOrDefault(e => string.Equals(e.Name.LocalName, "ImplicitUsings", StringComparison.OrdinalIgnoreCase))
-                ?.Value?.Trim();
-            fallbackImplicitUsings = string.Equals(iu, "enable", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(iu, "true", StringComparison.OrdinalIgnoreCase);
-        }
-        catch { }
+        string fallbackTfm = !string.IsNullOrWhiteSpace(resolvedAssetsTfm)
+            ? resolvedAssetsTfm!
+            : (!string.IsNullOrWhiteSpace(declaredTfm) ? declaredTfm! : "net11.0");
 
         return new ProjectContext(
             projectPath,
             name,
             name,
-            "net11.0",
+            fallbackTfm,
             fallbackTargetPath,
             Array.Empty<string>(),
             new[] { "AwAUI.Controls", "AwAUI.Controls.Primitives" },
@@ -1943,6 +2038,227 @@ public sealed class WorkspaceManager
             Array.Empty<string>(),
             isFallback: true,
             implicitUsingsEnabled: fallbackImplicitUsings);
+    }
+
+    internal static bool TryResolveReferencesFromAssetsFile(
+        string projectPath,
+        string? preferredTfm,
+        out string? resolvedTfm,
+        out List<string> compileRefs)
+    {
+        resolvedTfm = null;
+        compileRefs = new List<string>();
+        try
+        {
+            string? projectDir = Path.GetDirectoryName(Path.GetFullPath(projectPath));
+            if (string.IsNullOrEmpty(projectDir)) return false;
+            string assetsPath = Path.Combine(projectDir, "obj", "project.assets.json");
+            if (!File.Exists(assetsPath)) return false;
+
+            using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(assetsPath));
+            JsonElement root = doc.RootElement;
+            if (!root.TryGetProperty("targets", out JsonElement targets) || targets.ValueKind != JsonValueKind.Object)
+                return false;
+
+            var packageFolders = new List<string>();
+            if (root.TryGetProperty("packageFolders", out JsonElement pfObj) && pfObj.ValueKind == JsonValueKind.Object)
+            {
+                foreach (JsonProperty p in pfObj.EnumerateObject())
+                {
+                    if (!string.IsNullOrWhiteSpace(p.Name))
+                        packageFolders.Add(p.Name);
+                }
+            }
+            if (packageFolders.Count == 0) return false;
+
+            var libraryPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (root.TryGetProperty("libraries", out JsonElement libsObj) && libsObj.ValueKind == JsonValueKind.Object)
+            {
+                foreach (JsonProperty lib in libsObj.EnumerateObject())
+                {
+                    if (lib.Value.ValueKind != JsonValueKind.Object) continue;
+                    if (lib.Value.TryGetProperty("type", out JsonElement typeEl)
+                        && !string.Equals(typeEl.GetString(), "package", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    if (lib.Value.TryGetProperty("path", out JsonElement pathEl) && pathEl.ValueKind == JsonValueKind.String)
+                    {
+                        string? rel = pathEl.GetString();
+                        if (!string.IsNullOrWhiteSpace(rel))
+                            libraryPaths[lib.Name] = rel!;
+                    }
+                }
+            }
+
+            JsonProperty? selectedTarget = SelectAssetsTarget(targets, preferredTfm);
+            if (selectedTarget is null) return false;
+
+            string targetKey = selectedTarget.Value.Name;
+            int slash = targetKey.IndexOf('/');
+            resolvedTfm = slash > 0 ? targetKey.Substring(0, slash) : targetKey;
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (JsonProperty entry in selectedTarget.Value.Value.EnumerateObject())
+            {
+                if (entry.Value.ValueKind != JsonValueKind.Object) continue;
+                if (!libraryPaths.TryGetValue(entry.Name, out string? libRelPath)) continue;
+
+                bool addedCompile = CollectAssetDlls(entry.Value, "compile", libRelPath, packageFolders, seen, compileRefs);
+                if (!addedCompile)
+                    CollectAssetDlls(entry.Value, "runtime", libRelPath, packageFolders, seen, compileRefs);
+            }
+            return compileRefs.Count > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    static JsonProperty? SelectAssetsTarget(JsonElement targets, string? preferredTfm)
+    {
+        var all = new List<JsonProperty>();
+        foreach (JsonProperty prop in targets.EnumerateObject())
+        {
+            if (prop.Value.ValueKind == JsonValueKind.Object)
+                all.Add(prop);
+        }
+        if (all.Count == 0) return null;
+
+        if (!string.IsNullOrWhiteSpace(preferredTfm))
+        {
+            foreach (JsonProperty p in all)
+                if (string.Equals(p.Name, preferredTfm, StringComparison.OrdinalIgnoreCase))
+                    return p;
+            string prefix = preferredTfm + "/";
+            foreach (JsonProperty p in all)
+                if (p.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    return p;
+        }
+
+        // Prefer RID-agnostic desktop TFMs first, then RID-qualified desktop TFMs
+        foreach (string pref in new[] { "net11.0", "net10.0", "net9.0", "net8.0" })
+        {
+            foreach (JsonProperty p in all)
+                if (string.Equals(p.Name, pref, StringComparison.OrdinalIgnoreCase))
+                    return p;
+            foreach (JsonProperty p in all)
+                if (p.Name.StartsWith(pref + "/", StringComparison.OrdinalIgnoreCase))
+                    return p;
+        }
+
+        foreach (JsonProperty p in all)
+        {
+            if (!p.Name.Contains("browser", StringComparison.OrdinalIgnoreCase)
+                && !p.Name.Contains("android", StringComparison.OrdinalIgnoreCase)
+                && !p.Name.Contains("ios", StringComparison.OrdinalIgnoreCase))
+                return p;
+        }
+        return all[0];
+    }
+
+    static bool CollectAssetDlls(
+        JsonElement targetEntry,
+        string sectionName,
+        string libRelPath,
+        List<string> packageFolders,
+        HashSet<string> seen,
+        List<string> output)
+    {
+        if (!targetEntry.TryGetProperty(sectionName, out JsonElement sec) || sec.ValueKind != JsonValueKind.Object)
+            return false;
+
+        bool added = false;
+        foreach (JsonProperty asset in sec.EnumerateObject())
+        {
+            string relAsset = asset.Name;
+            if (!relAsset.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (relAsset.EndsWith("/_._", StringComparison.Ordinal) || relAsset.Equals("_._", StringComparison.Ordinal))
+                continue;
+
+            string normalizedLib = libRelPath.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+            string normalizedAsset = relAsset.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+
+            foreach (string folder in packageFolders)
+            {
+                string candidate = Path.GetFullPath(Path.Combine(folder, normalizedLib, normalizedAsset));
+                if (File.Exists(candidate))
+                {
+                    if (seen.Add(candidate))
+                        output.Add(candidate);
+                    added = true;
+                    break;
+                }
+            }
+        }
+        return added;
+    }
+
+    static List<string> GetReferenceItemPaths(JsonElement root, string itemName, string projectDir)
+    {
+        var list = new List<string>();
+        if (!root.TryGetProperty("Items", out JsonElement items)
+            || !items.TryGetProperty(itemName, out JsonElement arr)
+            || arr.ValueKind != JsonValueKind.Array)
+        {
+            return list;
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (JsonElement item in arr.EnumerateArray())
+        {
+            string? path = null;
+            if (item.TryGetProperty("FullPath", out JsonElement fp) && fp.ValueKind == JsonValueKind.String)
+                path = fp.GetString();
+            else if (item.TryGetProperty("Identity", out JsonElement id) && id.ValueKind == JsonValueKind.String)
+                path = id.GetString();
+
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            string full = Path.IsPathRooted(path) ? Path.GetFullPath(path) : Path.GetFullPath(Path.Combine(projectDir, path));
+
+            if (!File.Exists(full))
+            {
+                if (item.TryGetProperty("ReferenceAssembly", out JsonElement ra) && ra.ValueKind == JsonValueKind.String)
+                {
+                    string? raPath = ra.GetString();
+                    if (!string.IsNullOrWhiteSpace(raPath))
+                    {
+                        string raFull = Path.IsPathRooted(raPath) ? Path.GetFullPath(raPath) : Path.GetFullPath(Path.Combine(projectDir, raPath));
+                        if (File.Exists(raFull)) full = raFull;
+                    }
+                }
+                if (!File.Exists(full))
+                {
+                    string? alt = TrySwapBuildConfigurationPath(full);
+                    if (alt is not null) full = alt;
+                }
+            }
+
+            if (seen.Add(full)) list.Add(full);
+        }
+        return list;
+    }
+
+    static string? TrySwapBuildConfigurationPath(string path)
+    {
+        char sep = Path.DirectorySeparatorChar;
+        string debugSeg = $"{sep}bin{sep}Debug{sep}";
+        string releaseSeg = $"{sep}bin{sep}Release{sep}";
+        int idx = path.IndexOf(debugSeg, StringComparison.OrdinalIgnoreCase);
+        if (idx >= 0)
+        {
+            string candidate = path.Substring(0, idx) + releaseSeg + path.Substring(idx + debugSeg.Length);
+            if (File.Exists(candidate)) return candidate;
+        }
+        idx = path.IndexOf(releaseSeg, StringComparison.OrdinalIgnoreCase);
+        if (idx >= 0)
+        {
+            string candidate = path.Substring(0, idx) + debugSeg + path.Substring(idx + releaseSeg.Length);
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
     }
 
     static void ScanAwauiFiles(string projectDir, List<string> awauiFiles, List<string> importsFiles)

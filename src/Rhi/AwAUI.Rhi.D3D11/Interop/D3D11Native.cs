@@ -121,6 +121,7 @@ internal static class D3D11Iids
     public static readonly Guid IdxgiKeyedMutex = new Guid("9d8e1289-d7b3-465f-8126-250e349af85d");
     public static readonly Guid Id3D11Device1 = new Guid("a04bfb29-08ef-43d6-a49c-a9bdbdcbe686");
     public static readonly Guid Id3D11Texture2D = new Guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
+    public static readonly Guid Id3D10Multithread = new Guid("9b7e4e00-342c-4106-a19f-4f2704f689f0");
     public static readonly Guid IdCompositionDevice = new Guid("c37ea93a-e7aa-450d-b16f-9746cb0407f3");
     public static readonly Guid IdCompositionTarget = new Guid("eacdd04c-117e-4e17-88f4-d1b12b0e3d89");
     public static readonly Guid IdCompositionVisual = new Guid("4d93059d-097b-4651-9a60-f0f25116e2f3");
@@ -176,7 +177,7 @@ internal struct D3D11SubresourceData
 
 /// <summary>
 /// D3D11_SHADER_RESOURCE_VIEW_DESC。Format + ViewDimension 之后是 16 字节的联合体；
-/// 这里用显式布局只暴露 Buffer 成员（其余成员写 0 即可）。
+/// 这里用显式布局暴露 Buffer（FirstElement/NumElements）与 Texture2D（MostDetailedMip/MipLevels）成员。
 /// </summary>
 [StructLayout(LayoutKind.Explicit, Size = 24)]
 internal struct D3D11ShaderResourceViewDesc
@@ -185,6 +186,8 @@ internal struct D3D11ShaderResourceViewDesc
     [FieldOffset(4)] public safe int ViewDimension;
     [FieldOffset(8)] public safe uint FirstElement;
     [FieldOffset(12)] public safe uint NumElements;
+    [FieldOffset(8)] public safe uint MostDetailedMip;
+    [FieldOffset(12)] public safe uint MipLevels;
 }
 
 [StructLayout(LayoutKind.Sequential)]

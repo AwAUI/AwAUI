@@ -10,7 +10,7 @@
     <TargetFramework>__AWAUI_TFM__-ios__AWAUI_DEFAULT_IOS_VER__</TargetFramework>
     <!--#endif-->
     <OutputType>Exe</OutputType>
-    <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion>__AWAUI_IOS_MIN_VER__</SupportedOSPlatformVersion>
     <ApplicationId>com.example.awauiiosapp</ApplicationId>
     <ApplicationTitle>AwAUIIosApp</ApplicationTitle>
     <ApplicationVersion>1</ApplicationVersion>

@@ -222,6 +222,95 @@ public class OpenTypeShaperTests
         Assert.Equal(20, run.Width, 3);
     }
 
+    [Fact]
+    public void Substituted_zwj_ligature_stays_visible_and_blocks_gpos_skip_while_unsubstituted_zwj_stays_hidden()
+    {
+        // #283：ZWJ (U+200D) 作为连字首字形被 GSUB Type 4 替换为可见字形（如 Windows 家庭 emoji）时，
+        // 不应再被视为 DefaultIgnorable 而隐藏或被后续 GPOS PairPos 跳过；未替换的 ZWJ 仍应隐藏。
+        // 字形表：0=.notdef, 1=' '(300), 2='A'(500), 3='B'(600), 4='C'(500), 5=ZWJ(0), 6=B_joined(650)
+        var sf = new SyntheticFont();
+        sf.AddGlyph(SyntheticFont.Simple(SyntheticFont.Square(0, 0, 100)), 500);
+        int gSpace = sf.AddGlyph(SyntheticFont.Simple(SyntheticFont.Square(0, 0, 10)), 300);
+        int gA = sf.AddGlyph(SyntheticFont.Simple(SyntheticFont.Square(0, 0, 400)), 500);
+        int gB = sf.AddGlyph(SyntheticFont.Simple(SyntheticFont.Square(0, 0, 500)), 600);
+        int gC = sf.AddGlyph(SyntheticFont.Simple(SyntheticFont.Square(0, 0, 400)), 500);
+        int gZwj = sf.AddGlyph(SyntheticFont.Simple(SyntheticFont.Square(0, 0, 10)), 100);
+        int gBJoined = sf.AddGlyph(SyntheticFont.Simple(SyntheticFont.Square(0, 0, 550)), 650);
+
+        sf.Cmap = SyntheticFont.CmapFormat4(
+            (' ', gSpace), ('A', gA), ('B', gB), ('C', gC), (0x200D, gZwj));
+
+        // GSUB: rlig 连字 (ZWJ, B) -> gBJoined
+        sf.ExtraTables["GSUB"] = BuildSingleLigatureGsub("DFLT", "rlig", new[] { (ushort)gZwj, (ushort)gB }, (ushort)gBJoined);
+        // GPOS: kern PairPos (A, C) -> xAdvance -150；验证 gBJoined 不会被 MaySkip 跳过而误触发 (A, C) 字距
+        sf.ExtraTables["GPOS"] = BuildSinglePairPosGpos("DFLT", "kern", (ushort)gA, (ushort)gC, -150);
+
+        var face = OpenTypeFace.Load(sf.Build());
+
+        // 1. A + ZWJ + B -> [A, B_joined]，B_joined 保持可见且保留 650 前进量
+        var joined = Shape(face, "A\u200DB");
+        Assert.Equal(new ushort[] { (ushort)gA, (ushort)gBJoined }, joined.Glyphs.ToArray());
+        Assert.Equal(new[] { 500f, 650f }, joined.Advances.ToArray().Select(v => v.X).ToArray());
+
+        // 2. A + ZWJ + B + C -> [A, B_joined, C]，GPOS (A, C) 不应跳过可见的 B_joined
+        var withC = Shape(face, "A\u200DBC");
+        Assert.Equal(new ushort[] { (ushort)gA, (ushort)gBJoined, (ushort)gC }, withC.Glyphs.ToArray());
+        Assert.Equal(500f, withC.Advances[0].X);
+        Assert.Equal(650f, withC.Advances[1].X);
+        Assert.Equal(500f, withC.Advances[2].X);
+
+        // 3. 未替换的 ZWJ（A + ZWJ + C）：ZWJ 仍被隐藏为空格字形且零宽，且 GPOS (A, C) 可跨过未替换 ZWJ（或保持独立）
+        var plain = Shape(face, "A\u200DC");
+        Assert.Equal(3, plain.Count);
+        Assert.Equal((ushort)gA, plain.Glyphs[0]);
+        Assert.Equal((ushort)gSpace, plain.Glyphs[1]);
+        Assert.Equal(0f, plain.Advances[1].X);
+        Assert.Equal((ushort)gC, plain.Glyphs[2]);
+    }
+
+    static byte[] BuildSingleLigatureGsub(string scriptTag, string featureTag, ushort[] components, ushort ligGlyph)
+    {
+        var st = new BeWriter();
+        st.U16(1).U16(8).U16(1).U16(14);
+        st.U16(1).U16(1).U16(components[0]);
+        st.U16(1).U16(4);
+        st.U16(ligGlyph).U16(components.Length);
+        for (int i = 1; i < components.Length; i++) st.U16(components[i]);
+
+        var w = new BeWriter();
+        w.U32(0x00010000).U16(10).U16(30).U16(44);
+        w.U16(1).Tag(scriptTag).U16(8);
+        w.U16(4).U16(0);
+        w.U16(0).U16(0xFFFF).U16(1).U16(0);
+        w.U16(1).Tag(featureTag).U16(8).U16(0).U16(1).U16(0);
+        w.U16(1).U16(4);
+        w.U16(4).U16(0).U16(1).U16(8);
+        w.Bytes(st.ToArray());
+        return w.ToArray();
+    }
+
+    static byte[] BuildSinglePairPosGpos(string scriptTag, string featureTag, ushort first, ushort second, short xAdvanceDelta)
+    {
+        // PairPosFormat1: format(2), covOff(2), valueFormat1(2)=4(XAdvance), valueFormat2(2)=0, pairSetCount(2)=1, pairSetOff(2)=18
+        var st = new BeWriter();
+        st.U16(1).U16(12).U16(4).U16(0).U16(1).U16(18);
+        // Coverage Format 1 at 12 (6 bytes)
+        st.U16(1).U16(1).U16(first);
+        // PairSet at 18: pairValueCount=1, secondGlyph, value1.XAdvance
+        st.U16(1).U16(second).I16(xAdvanceDelta);
+
+        var w = new BeWriter();
+        w.U32(0x00010000).U16(10).U16(30).U16(44);
+        w.U16(1).Tag(scriptTag).U16(8);
+        w.U16(4).U16(0);
+        w.U16(0).U16(0xFFFF).U16(1).U16(0);
+        w.U16(1).Tag(featureTag).U16(8).U16(0).U16(1).U16(0);
+        w.U16(1).U16(4);
+        w.U16(2).U16(0).U16(1).U16(8); // LookupType 2 = PairPos
+        w.Bytes(st.ToArray());
+        return w.ToArray();
+    }
+
     // ------------------------------------------------------------------ 系统字体（macOS）
 
     const string SfArabic = "/System/Library/Fonts/SFArabic.ttf";

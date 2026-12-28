@@ -150,6 +150,7 @@
     <Project Path="tests/AwAUI.Desktop.UnitTests/AwAUI.Desktop.UnitTests.csproj" />
     <Project Path="tests/AwAUI.DevTools.Tests/AwAUI.DevTools.Tests.csproj" />
     <Project Path="tests/AwAUI.Diagnostics.UnitTests/AwAUI.Diagnostics.UnitTests.csproj" />
+    <Project Path="tests/AwAUI.Framebuffer.Smoke/AwAUI.Framebuffer.Smoke.csproj" />
     <Project Path="tests/AwAUI.Graphics.UnitTests/AwAUI.Graphics.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Imaging.UnitTests/AwAUI.Imaging.UnitTests.csproj" />
     <Project Path="tests/AwAUI.LanguageServer.UnitTests/AwAUI.LanguageServer.UnitTests.csproj" />

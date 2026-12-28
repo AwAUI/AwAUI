@@ -27,7 +27,7 @@
       awaui package 的 AOT 选项传入项目级 NativeAot=true，而不是全局 PublishAot=true。
       PublishAot 作为全局属性会传播给 netstandard2.0 源生成器并触发 NETSDK1207。
     -->
-    <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true'">true</PublishAot>
+    <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true' and ('$(TargetFramework)' == '' or (!$([System.String]::Copy('$(TargetFramework)').StartsWith('netstandard')) and !$([System.String]::Copy('$(TargetFramework)').Contains('-browser'))))">true</PublishAot>
     <MetadataUpdaterSupport Condition="'$(PublishAot)' == 'true' and '$(MetadataUpdaterSupport)' == ''">false</MetadataUpdaterSupport>
     <!--
       NativeAOT x64 默认基线仅到 x86-64-v2（SSE4.2），会导致 Vector256Kernels 与 AVX2 分支被 ILC 编译期常量折叠裁剪。

@@ -7,7 +7,7 @@ namespace AwAUI.Win32;
 /// 拖动源 <c>IDataObject</c> 的最小 <c>IEnumFORMATETC</c>（手写 vtable，design/11）：只枚举构造时给出的格式表。
 /// <para>
 /// 生命周期完全由 COM 客户端持有：<c>EnumFormatEtc</c> / <c>Clone</c> 返回的 +1 引用就是唯一引用，
-/// 因此最后一个 <c>Release</c> 在 <see cref="Win32ComObject.OnFinalRelease"/> 中释放 GCHandle 与接口块。
+/// 当引用计数归零时由基类 <see cref="Win32ComObject.ReleaseCore"/> 自动回收接口块与 GCHandle。
 /// </para>
 /// </summary>
 internal sealed unsafe class Win32FormatEnumerator : Win32ComObject
@@ -43,8 +43,6 @@ internal sealed unsafe class Win32FormatEnumerator : Win32ComObject
 
     protected override Guid InterfaceId => s_iidEnumFormatEtc;
     protected override IntPtr Vtable => s_vtable;
-
-    protected override void OnFinalRelease() => DisposeCom();
 
     static int Next(IntPtr self, uint count, Win32FormatEtc* formats, uint* fetched)
     {

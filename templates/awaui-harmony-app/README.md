@@ -4,7 +4,7 @@
 
 ## 目录结构
 
-- `Native/AwAUIHarmonyApp.csproj`：.NET 10 NativeAOT 共享库工程（输出 `libAwAUIApp.so`）。
+- `Native/AwAUIHarmonyApp.csproj`：NativeAOT 共享库工程（`__AWAUI_TFM__`，输出 `libAwAUIApp.so`）。
 - `Native/AppEntry.cs`：导出 `awaui_ohos_app_init` 入口，一行 `OhosAppBuilder.Create()…Init(…)` 挂载主页；OpenGL ES 渲染（自动回退软件渲染）、系统字体与 Fluent 主题都是默认值。
 - `Native/MainPage.cs`：响应式示例主页面（计数器、深浅色主题切换、HarmonyOS 设备形态信息）。
 - `App/`：DevEco Studio / Hvigor Stage 模型宿主工程（ArkTS `EntryAbility.ets`、`Index.ets` 与 C++ N-API 桥 `awaui_ohos_napi.cpp`）。

@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- AwAUI + AwA.Arc（推荐组件库）+ Tailwind v4 现代桌面应用 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>__AWAUI_TFM__</TargetFramework>
+    <RootNamespace>AwAUIArcApp</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AwAUIMarkupBuiltInNamespaces>none</AwAUIMarkupBuiltInNamespaces>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 桌面应用入口：AwAUI 运行时与 Windows / macOS / Linux 后端（构建时只保留目标平台） -->
+    <PackageReference Include="AwAUI.Desktop.App" Version="__AWAUI_VERSION__" />
+    <PackageReference Include="AwAUI.Markup" Version="__AWAUI_VERSION__" />
+    <!-- 推荐组件库：AwA.Arc（OKLCH 色彩系统、弹簧动效、内置 Lucide 图标与现代组件集） -->
+    <PackageReference Include="AwAUI.Arc" Version="__AWAUI_ARC_VERSION__" />
+    <PackageReference Include="AwAUI.Tailwind" Version="__AWAUI_VERSION__" />
+    <!--#if (IncludeDevTools)-->
+    <!-- 只在 Debug 引用：Release 构建与 dotnet publish（默认 Release）的输出里没有 DevTools 程序集；Program.cs 用 #if DEBUG 对应 -->
+    <PackageReference Include="AwAUI.DevTools" Version="__AWAUI_VERSION__" Condition="'$(Configuration)' == 'Debug'" />
+    <!--#endif-->
+  </ItemGroup>
+
+  <ItemGroup>
+    <AwAUITailwindStylesheet Include="Styles/app.css" />
+  </ItemGroup>
+</Project>

@@ -471,12 +471,13 @@ public static class CSharpEmitter
             if (injects.Count > 0)
             {
                 int injectCount = injects.Count;
+                string injectAccess = classInfo.IsSealed ? "private" : "protected";
                 for (int idx = 0; idx < injectCount; idx++)
                 {
                     var (d, coreType, isOptional) = injects[idx];
                     Line("");
                     if (isOptional && _options.EmitNullableRestore) Raw("#nullable enable");
-                    Mapped("protected", d.Value, d.ValueSpan.Start, "", kind: SourceMappingKind.CodeBlock);
+                    Mapped(injectAccess, d.Value, d.ValueSpan.Start, "", kind: SourceMappingKind.CodeBlock);
                     Hidden();
                     Line("{");
                     _indent++;

@@ -330,9 +330,70 @@ public static class MobileAccessibilityMapping
         "grid" or "table" => "android.widget.GridView",
         "tablist" => "android.widget.TabWidget",
         "tab" => "android.app.ActionBar$Tab",
-        "link" or "heading" or "text" or "status" or "alert" => "android.widget.TextView",
+        "link" or "heading" or "text" or "statictext" or "paragraph" or "status" or "alert" => "android.widget.TextView",
         _ => "android.view.View",
     };
+
+    /// <summary>
+    /// 节点自身是否应作为 Android 无障碍焦点与触摸浏览目标（<c>ImportantForAccessibility</c>）。
+    /// 虚拟根节点（<c>role="root"</c>）及既无文本/描述也不可交互的纯结构容器返回 false，
+    /// 避免 TalkBack 落到无名全屏容器或空包装节点上（#293、#292）。
+    /// </summary>
+    public static bool IsImportantForAndroidAccessibility(AccessibilityNodeSnapshot node, bool selfVisible)
+    {
+        if (node is null || !selfVisible) return false;
+        string role = (node.Role ?? string.Empty).ToLowerInvariant();
+        if (role == "root") return false;
+        if (IsClickable(node) || IsFocusable(node) || IsEditable(node) || IsCheckable(node) || IsScrollable(node))
+            return true;
+        if (IsHeading(node) || node.LiveRegion != AccessibilityPoliteness.Off)
+            return true;
+        return !string.IsNullOrWhiteSpace(node.Name)
+            || !string.IsNullOrWhiteSpace(node.Description)
+            || !string.IsNullOrWhiteSpace(node.Value)
+            || !string.IsNullOrWhiteSpace(node.Text?.Value);
+    }
+
+    /// <summary>
+    /// 解析 Android 节点的 <c>Text</c> 与 <c>ContentDescription</c>：
+    /// 文本与带标签的控件优先填充 <c>Text</c>（避免与 <c>ContentDescription</c> 混用或重复），
+    /// 图片/滑块/进度条及可编辑框则将名称放入 <c>ContentDescription</c>。
+    /// </summary>
+    public static void ResolveAndroidTextAndDescription(
+        AccessibilityNodeSnapshot node,
+        bool editable,
+        out string? text,
+        out string? contentDescription)
+    {
+        if (node is null)
+        {
+            text = null;
+            contentDescription = null;
+            return;
+        }
+        if (editable)
+        {
+            text = node.Text?.Value ?? node.Value;
+            contentDescription = node.Name;
+            return;
+        }
+        string role = (node.Role ?? string.Empty).ToLowerInvariant();
+        bool prefersText = role is "button" or "menuitem" or "checkbox" or "menuitemcheckbox"
+            or "radio" or "menuitemradio" or "switch" or "tab" or "link" or "heading"
+            or "text" or "statictext" or "paragraph" or "status" or "alert"
+            or "listitem" or "option" or "treeitem" or "cell" or "columnheader" or "rowheader";
+        if (prefersText && !string.IsNullOrEmpty(node.Name) && string.IsNullOrEmpty(node.Value))
+        {
+            text = node.Name;
+            contentDescription = !string.IsNullOrEmpty(node.Description)
+                && !string.Equals(node.Description, node.Name, StringComparison.Ordinal)
+                ? node.Description
+                : null;
+            return;
+        }
+        contentDescription = node.Name ?? node.Description;
+        text = node.Value;
+    }
 
     /// <summary>
     /// 节点当前是否对移动端用户可见：非不可达离屏、非隐藏，且在已提供可见裁剪边界时具有非空面积。

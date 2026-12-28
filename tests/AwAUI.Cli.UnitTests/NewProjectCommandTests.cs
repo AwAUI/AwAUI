@@ -9,6 +9,7 @@ public class NewProjectCommandTests
 
     [Theory]
     [InlineData("awaui-app", "Program.cs", "DevSample.csproj")]
+    [InlineData("awaui-arc", "Program.cs", "DevSample.csproj")]
     [InlineData("awaui-shadcn", "Program.cs", "DevSample.csproj")]
     [InlineData("awaui-browser-app", "Program.cs", "DevSample.csproj")]
     [InlineData("awaui-ios-app", "Program.cs", "DevSample.csproj")]
@@ -125,7 +126,11 @@ public class NewProjectCommandTests
         string csprojText = File.ReadAllText(csproj);
         Assert.Contains("<RootNamespace>SampleApp</RootNamespace>", csprojText);
         Assert.Contains("AwAUI.Markup", csprojText);
+        Assert.Contains("Include=\"AwAUI.Arc\" Version=\"" + CliApplication.ArcPackageVersion + "\"", csprojText);
+        Assert.Contains("Include=\"AwAUI.Tailwind\" Version=\"" + CliApplication.PackageVersion + "\"", csprojText);
         Assert.DoesNotContain("AwAUIApp", csprojText);
+        Assert.True(File.Exists(Path.Combine(project, "Styles", "app.css")));
+        Assert.False(File.Exists(Path.Combine(project, "awaui.json")));
         string buildPropsText = File.ReadAllText(buildProps);
         Assert.Contains("<PublishAot Condition=", buildPropsText, StringComparison.Ordinal);
         // SizeOptimized 预设与诊断开关来自 AwAUI.Desktop 包的 buildTransitive props，模板不再复制一份
@@ -134,6 +139,8 @@ public class NewProjectCommandTests
         string programText = File.ReadAllText(program);
         Assert.Contains("namespace SampleApp;", programText);
         Assert.Contains("AwAppBuilder.Create()", programText);
+        Assert.Contains("ArcControls.Register();", programText);
+        Assert.Contains("ArcTheme.Register();", programText);
         // 平台、渲染、文本引擎与主题都有默认值，模板不再写这些装配调用
         Assert.DoesNotContain("UsePlatformDetect()", programText);
         Assert.DoesNotContain("UseDefaultTextEngine()", programText);
@@ -150,11 +157,12 @@ public class NewProjectCommandTests
     [Fact]
     public void Template_AwAUI_package_versions_use_the_version_token()
     {
-        // 模板不写死 AwAUI 版本：打包 / awaui new 时统一替换 __AWAUI_VERSION__，避免发版后模板引用不存在的版本（#55）。
-        // AwAUI.Arc 独立发版，不在此列。
+        // 模板不写死包版本：AwAUI 包统一使用 __AWAUI_VERSION__，AwAUI.Arc* 统一使用 __AWAUI_ARC_VERSION__，
+        // 打包与 awaui new 时自动替换为根目录 Directory.Build.props 中的版本，避免版本漂移（#55）。
         var reference = new System.Text.RegularExpressions.Regex(
             "<PackageReference\\s+Include=\"(?<id>AwAUI(\\.[A-Za-z0-9]+)*)\"\\s+Version=\"(?<version>[^\"]*)\"");
         int checkedCount = 0;
+        int checkedArcCount = 0;
         foreach (string file in Directory.EnumerateFiles(TemplatesRoot, "*.csproj", SearchOption.AllDirectories))
         {
             string relative = Path.GetRelativePath(TemplatesRoot, file).Replace('\\', '/');
@@ -162,13 +170,18 @@ public class NewProjectCommandTests
                 continue;
             foreach (System.Text.RegularExpressions.Match match in reference.Matches(File.ReadAllText(file)))
             {
-                if (match.Groups["id"].Value == "AwAUI.Arc") continue;
-                Assert.True(match.Groups["version"].Value == "__AWAUI_VERSION__",
-                    relative + " 中 " + match.Groups["id"].Value + " 写死了版本 " + match.Groups["version"].Value + "，应使用 __AWAUI_VERSION__。");
-                checkedCount++;
+                string id = match.Groups["id"].Value;
+                string expectedToken = id == "AwAUI.Arc" || id.StartsWith("AwAUI.Arc.", System.StringComparison.Ordinal)
+                    ? "__AWAUI_ARC_VERSION__"
+                    : "__AWAUI_VERSION__";
+                Assert.True(match.Groups["version"].Value == expectedToken,
+                    relative + " 中 " + id + " 写死了版本 " + match.Groups["version"].Value + "，应使用 " + expectedToken + "。");
+                if (expectedToken == "__AWAUI_ARC_VERSION__") checkedArcCount++;
+                else checkedCount++;
             }
         }
         Assert.True(checkedCount > 0);
+        Assert.True(checkedArcCount >= 3);
     }
 
     [Fact]

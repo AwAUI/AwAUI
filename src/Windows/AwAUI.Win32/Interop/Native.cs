@@ -35,7 +35,9 @@ internal static unsafe class User32
     [DllImport(Lib, ExactSpelling = true)] public static extern int AdjustWindowRectEx(RECT* rect, uint style, int menu, uint exStyle);
     [DllImport(Lib, ExactSpelling = true)] public static extern int GetWindowRect(IntPtr hwnd, RECT* rect);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr MonitorFromRect(RECT* rect, uint flags);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr MonitorFromPoint(POINT point, uint flags);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int EnableNonClientDpiScaling(IntPtr hwnd);
     [DllImport(Lib, ExactSpelling = true)] public static extern int GetMonitorInfoW(IntPtr monitor, MONITORINFO* info);
     /// <summary>与 <see cref="GetMonitorInfoW(IntPtr, MONITORINFO*)"/> 相同，但返回带设备名的 MONITORINFOEXW。</summary>
     [DllImport(Lib, ExactSpelling = true, EntryPoint = "GetMonitorInfoW")]
@@ -216,7 +218,9 @@ internal static unsafe class Imm32
     [DllImport(Lib, ExactSpelling = true, SetLastError = true)] public static extern int ImmDestroyContext(IntPtr himc);
     /// <summary>关联输入上下文（<see cref="IntPtr.Zero"/> 表示解除关联）；返回之前关联的上下文。</summary>
     [DllImport(Lib, ExactSpelling = true, SetLastError = true)] public static extern IntPtr ImmAssociateContext(IntPtr hwnd, IntPtr himc);
-    [DllImport(Lib, ExactSpelling = true)] public static extern int ImmAssociateContextEx(IntPtr hwnd, IntPtr himc, uint flags);
+    [DllImport(Lib, ExactSpelling = true, SetLastError = true)] public static extern int ImmAssociateContextEx(IntPtr hwnd, IntPtr himc, uint flags);
+    /// <summary>返回窗口对应的默认 IME 窗口句柄（诊断上下文丢失用）。</summary>
+    [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr ImmGetDefaultIMEWnd(IntPtr hwnd);
 }
 
 /// <summary>shcore.dll：Windows 8.1+。旧系统上调用会抛出 DllNotFoundException / EntryPointNotFoundException。</summary>
@@ -243,6 +247,9 @@ internal static unsafe class Shell32
     /// <summary>托盘图标（NIM_ADD / NIM_MODIFY / NIM_DELETE）。返回 0 表示失败。</summary>
     [DllImport(Lib, ExactSpelling = true)]
     public static extern int Shell_NotifyIconW(uint message, NOTIFYICONDATAW* data);
+    /// <summary>任务栏应用栏查询（如 ABM_GETAUTOHIDEBAREX 检测自动隐藏任务栏所在边）。</summary>
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern UIntPtr SHAppBarMessage(uint dwMessage, APPBARDATA* pData);
 }
 
 /// <summary>comdlg32.dll：经典打开/保存文件对话框。</summary>
@@ -450,7 +457,13 @@ internal static class Const
     public const uint WM_NCLBUTTONUP = 0x00A2;
     public const uint WM_NCLBUTTONDBLCLK = 0x00A3;
     public const uint WM_NCRBUTTONUP = 0x00A5;
+    public const uint WM_NCCREATE = 0x0081;
     public const uint WM_NCCALCSIZE = 0x0083;
+    public const uint ABM_GETAUTOHIDEBAREX = 0x0000000B;
+    public const uint ABE_LEFT = 0;
+    public const uint ABE_TOP = 1;
+    public const uint ABE_RIGHT = 2;
+    public const uint ABE_BOTTOM = 3;
     public const uint WM_NCHITTEST = 0x0084;
     public const uint WM_NCMOUSEHOVER = 0x02A0;
     public const uint WM_NCMOUSELEAVE = 0x02A2;

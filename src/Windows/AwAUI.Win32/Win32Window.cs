@@ -194,6 +194,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (hwnd == IntPtr.Zero)
             throw new InvalidOperationException($"CreateWindowExW failed, error {Marshal.GetLastWin32Error()}.");
         _hwnd = hwnd;
+        // 尽早读取窗口所在显示器的 DPI，使后续 SWP_FRAMECHANGED 触发的 WM_NCCALCSIZE 不会读到默认 96 DPI（#229）
+        _dpi = Win32Platform.GetWindowDpi(hwnd);
         if (options.CornerPreference != WindowCornerPreference.Default && IsWindows11)
         {
             _cornerPreference = options.CornerPreference;
@@ -221,7 +223,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         if (options.TitleBarTextColor is { } titleBarTextColor)
             _ = ApplyTitleBarTextColorCore(titleBarTextColor);
         if (options.ExcludeFromCapture && SupportsExcludeFromCapture)
-            _ = ApplyExcludeFromCaptureCore(true);
+            _ = ApplyExcludeFromCaptureCore(true, notifyPresentationReset: false);
         if (options.Backdrop != WindowBackdrop.None)
             _ = ApplyBackdropCore(options.Backdrop);
         else
@@ -233,9 +235,10 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         }
         // 拖放目标注册推迟到首帧绘制之后，避免启动路径加载 ole32/combase 与 RegisterDragDrop COM 初始化。
 
-        // 窗口创建后才能知道它所在显示器的 DPI：据此把逻辑客户区尺寸换算为窗口尺寸，并按要求放置
+        // 窗口创建后按目标显示器的 DPI 把逻辑客户区尺寸换算为窗口尺寸，并按要求放置；放置后若跨屏则刷新 DPI（#229）
         _dpi = Win32Platform.GetWindowDpi(hwnd);
         SetInitialBounds(options);
+        _dpi = Win32Platform.GetWindowDpi(hwnd);
         UpdateClientSize();
         _lastSize = ClientSize;
         _lastScale = RenderScale;
@@ -383,16 +386,24 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             return true;
         }
         if (_excludeFromCapture == exclude) return true;
-        return ApplyExcludeFromCaptureCore(exclude);
+        return ApplyExcludeFromCaptureCore(exclude, notifyPresentationReset: true);
     }
 
-    bool ApplyExcludeFromCaptureCore(bool exclude)
+    bool ApplyExcludeFromCaptureCore(bool exclude, bool notifyPresentationReset)
     {
         if (_closed || _hwnd == IntPtr.Zero) return false;
         uint affinity = Win32WindowChromeLogic.ResolveDisplayAffinity(exclude);
         if (User32.SetWindowDisplayAffinity(_hwnd, affinity) == 0)
             return false;
         _excludeFromCapture = exclude;
+        if (notifyPresentationReset)
+        {
+            // #296：窗口已有 HWND Flip-Model 交换链时，SetWindowDisplayAffinity 会使 DWM 把现有交换链错位到窗口外框原点；
+            // 递增呈现重置代次让交换链在下次可见获取后备缓冲时重建，并通知 UIHost 在静止窗口下也重新呈现一帧。
+            _surface.RequestPresentationReset();
+            (Events as IWindowLifecycleEvents)?.OnPresentationInvalidated();
+            InvalidateForFrame();
+        }
         return true;
     }
 
@@ -1845,8 +1856,64 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         }
     }
 
-    int GetMaximizedFrameInsetY() =>
-        Math.Max(0, Win32Platform.GetSystemMetricsForDpi(SM_CYSIZEFRAME, _dpi) + Win32Platform.GetSystemMetricsForDpi(SM_CXPADDEDBORDER, _dpi));
+    static bool s_noEnableNonClientDpiScaling;
+
+    static void TryEnableNonClientDpiScaling(IntPtr hwnd)
+    {
+        if (s_noEnableNonClientDpiScaling || hwnd == IntPtr.Zero) return;
+        try { _ = User32.EnableNonClientDpiScaling(hwnd); }
+        catch (EntryPointNotFoundException) { s_noEnableNonClientDpiScaling = true; }
+        catch (DllNotFoundException) { s_noEnableNonClientDpiScaling = true; }
+    }
+
+    static bool TryGetMaximizedWorkArea(in RECT proposedRect, out RECT workArea, out int autoHideEdge)
+    {
+        workArea = default;
+        autoHideEdge = 0;
+        RECT queryRect = proposedRect;
+        IntPtr monitor = User32.MonitorFromRect(&queryRect, MONITOR_DEFAULTTONEAREST);
+        if (monitor == IntPtr.Zero) return false;
+        var mi = new MONITORINFO { cbSize = (uint)sizeof(MONITORINFO) };
+        if (User32.GetMonitorInfoW(monitor, &mi) == 0) return false;
+        workArea = mi.rcWork;
+        if (mi.rcWork.Left == mi.rcMonitor.Left && mi.rcWork.Top == mi.rcMonitor.Top
+            && mi.rcWork.Right == mi.rcMonitor.Right && mi.rcWork.Bottom == mi.rcMonitor.Bottom)
+        {
+            // 工作区与显示器完全重合时检测该显示器上的自动隐藏任务栏，避免最大化窗口完全盖住触发带
+            autoHideEdge = DetectAutoHideTaskbarEdge(mi.rcMonitor);
+        }
+        return true;
+    }
+
+    static int DetectAutoHideTaskbarEdge(in RECT monitorRect)
+    {
+        // 按常见顺序检测：下(4) → 上(2) → 左(1) → 右(3)
+        ReadOnlySpan<(uint Abe, int Code)> edges = stackalloc (uint, int)[]
+        {
+            (ABE_BOTTOM, 4),
+            (ABE_TOP, 2),
+            (ABE_LEFT, 1),
+            (ABE_RIGHT, 3),
+        };
+        for (int i = 0; i < edges.Length; i++)
+        {
+            var abd = new APPBARDATA
+            {
+                cbSize = (uint)sizeof(APPBARDATA),
+                uEdge = edges[i].Abe,
+                rc = monitorRect,
+            };
+            if (Shell32.SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &abd) != UIntPtr.Zero)
+                return edges[i].Code;
+        }
+        return 0;
+    }
+
+    int GetMaximizedFrameInsetY()
+    {
+        uint dpi = _hwnd != IntPtr.Zero ? Win32Platform.GetWindowDpi(_hwnd) : _dpi;
+        return Math.Max(0, Win32Platform.GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + Win32Platform.GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi));
+    }
 
     IntPtr HandleNcHitTest(IntPtr hwnd, IntPtr lParam)
     {
@@ -2007,6 +2074,10 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         }
         switch (msg)
         {
+            case WM_NCCREATE:
+                TryEnableNonClientDpiScaling(hwnd);
+                break;
+
             case WM_PAINT:
                 Paint();
                 return IntPtr.Zero;
@@ -2045,12 +2116,27 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 if (_extendedClientArea && !_fullScreen && wParam != IntPtr.Zero && User32.IsIconic(hwnd) == 0)
                 {
                     var calc = (NCCALCSIZE_PARAMS*)lParam.ToPointer();
-                    int originalTop = calc->rgrc0.Top;
+                    RECT originalRect = calc->rgrc0;
                     IntPtr defResult = User32.DefWindowProcW(hwnd, msg, wParam, lParam);
                     if (defResult != IntPtr.Zero) return defResult;
                     bool maximized = User32.IsZoomed(hwnd) != 0;
+                    if (maximized && TryGetMaximizedWorkArea(originalRect, out RECT workArea, out int autoHideEdge))
+                    {
+                        var (ml, mt, mr, mb) = Win32WindowChromeLogic.ComputeMaximizedExtendedClientRect(
+                            originalRect.Left,
+                            originalRect.Top,
+                            originalRect.Right,
+                            originalRect.Bottom,
+                            workArea.Left,
+                            workArea.Top,
+                            workArea.Right,
+                            workArea.Bottom,
+                            autoHideEdge);
+                        calc->rgrc0 = new RECT(ml, mt, mr, mb);
+                        return IntPtr.Zero;
+                    }
                     var (l, t, r, b) = Win32WindowChromeLogic.ComputeExtendedClientRect(
-                        originalTop,
+                        originalRect.Top,
                         calc->rgrc0.Left,
                         calc->rgrc0.Top,
                         calc->rgrc0.Right,
@@ -2273,6 +2359,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 bool active = LoWord(wParam) != WA_INACTIVE;
                 RaiseActivated(active);
                 (Events as IWindowLifecycleEvents)?.OnLifecycle(active ? AppLifecycle.Active : AppLifecycle.Inactive);
+                if (active) _textInput?.EnsureContextAssociated();
                 RaisePositionChangedIfNeeded();
                 break;
             }
@@ -2283,6 +2370,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 if (appActive) RefreshLcdText(refreshSettings: true);
                 RaiseActivated(appActive);
                 (Events as IWindowLifecycleEvents)?.OnLifecycle(appActive ? AppLifecycle.Foreground : AppLifecycle.Background);
+                if (appActive) _textInput?.EnsureContextAssociated();
                 break;
             }
 
@@ -2439,7 +2527,9 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             case WM_INPUTLANGCHANGE:
                 // 切换输入语言：丢弃半个代理对与待丢弃的 WM_CHAR，并清除旧布局残留的死键
                 ResetInputState();
-                return User32.DefWindowProcW(hwnd, msg, wParam, lParam);
+                var langResult = User32.DefWindowProcW(hwnd, msg, wParam, lParam);
+                _textInput?.EnsureContextAssociated();
+                return langResult;
 
             case WM_SYSCHAR:
                 // 去掉 WS_SYSMENU 后 DefWindowProc 不再响应 Alt+空格，需自行弹出系统菜单
@@ -2456,6 +2546,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
             case WM_SETFOCUS:
                 Events?.OnFocusChanged(true);
+                _textInput?.EnsureContextAssociated();
                 _accessibility?.OnWindowFocusChanged(true);
                 return IntPtr.Zero;
 
@@ -3140,6 +3231,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         bool _needsFullBlit;
         bool _pendingFullBlit;
         PixelRect _pendingDamage;
+        long _presentationResetGeneration;
         Locked? _locked;
 
         public Win32Surface(Win32Window owner) => _owner = owner;
@@ -3148,6 +3240,10 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
         /// <summary>HWND（D3D11 交换链据此创建 DXGI 交换链）；窗口销毁后为 <see cref="IntPtr.Zero"/>。</summary>
         public IntPtr Hwnd => _owner._hwnd;
+
+        public long PresentationResetGeneration => System.Threading.Volatile.Read(ref _presentationResetGeneration);
+
+        internal void RequestPresentationReset() => System.Threading.Interlocked.Increment(ref _presentationResetGeneration);
 
         public LcdPixelGeometry LcdPixelGeometry => _owner._lcdPixelGeometry;
 

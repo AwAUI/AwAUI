@@ -13,8 +13,18 @@ public sealed partial class AccessibilityTree
     [
         with(StringComparer.Ordinal),
         "button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "menuitemcheckbox",
-        "menuitemradio", "option", "treeitem", "heading", "cell", "columnheader", "rowheader",
-        "tooltip", "text", "statictext", "paragraph", "listitem",
+        "menuitemradio", "option", "heading", "tooltip", "text", "statictext", "paragraph",
+    ];
+
+    /// <summary>
+    /// WAI-ARIA 1.2 <c>childrenPresentational: true</c> 角色：其非交互后代（如按钮/单选框内的 Text、Icon、Image）
+    /// 仅作为表现内容参与父节点名称计算，不再单独暴露为无障碍子节点，避免屏幕阅读器重复朗读（#292）。
+    /// </summary>
+    static readonly HashSet<string> s_presentationalChildren =
+    [
+        with(StringComparer.Ordinal),
+        "button", "checkbox", "radio", "switch", "tab", "menuitem", "menuitemcheckbox",
+        "menuitemradio", "option", "progressbar", "scrollbar", "separator", "slider", "img",
     ];
 
     static readonly char[] s_whitespace = { ' ', '\t', '\n', '\r', '\f' };
@@ -35,7 +45,7 @@ public sealed partial class AccessibilityTree
 
         var rootElement = _root.RootElement;
         CollectElementIds(rootElement);
-        Visit(rootElement, null, forceRoot: true);
+        Visit(rootElement, null, forceRoot: true, inPresentationalChildren: false);
         if (_rootNode is null)
         {
             // 根被完全过滤时仍然暴露一个空的根节点，便于平台桥挂接。
@@ -72,7 +82,7 @@ public sealed partial class AccessibilityTree
         }
     }
 
-    AccessibilityNode? Visit(Element element, AccessibilityNode? parent, bool forceRoot)
+    AccessibilityNode? Visit(Element element, AccessibilityNode? parent, bool forceRoot, bool inPresentationalChildren)
     {
         if (!forceRoot)
         {
@@ -86,7 +96,9 @@ public sealed partial class AccessibilityTree
 
         var explicitRole = GetExplicitRole(element);
         bool presentation = !forceRoot && (explicitRole == "presentation" || explicitRole == "none");
-        bool semantic = forceRoot || (!presentation && IsSemantic(element, explicitRole));
+        bool suppressedByPresentationalParent = !forceRoot && inPresentationalChildren
+            && !IsInteractiveInPresentationalParent(element, explicitRole);
+        bool semantic = forceRoot || (!presentation && !suppressedByPresentationalParent && IsSemantic(element, explicitRole));
         // visibility 可被后代改回 visible：只略过元素自身，继续遍历子树
         if (semantic && !forceRoot && IsVisibilityHidden(element))
         {
@@ -107,14 +119,26 @@ public sealed partial class AccessibilityTree
         // 装饰性节点不产生语义节点，但它的子元素仍挂到最近的语义祖先下；文本不产生匿名节点。
         if (forceRoot && IsAriaHidden(element)) return node; // 根自身隐藏：保留（隐藏的）根，但不暴露其内容
         var effectiveParent = node ?? parent;
+        bool childPresentational = inPresentationalChildren || (node is not null && s_presentationalChildren.Contains(node.Role));
         var children = element.Children;
         for (int i = 0; i < children.Count; i++)
         {
             var child = children[i];
             if (child.IsTextNode) continue;
-            Visit(child, effectiveParent, forceRoot: false);
+            Visit(child, effectiveParent, forceRoot: false, inPresentationalChildren: childPresentational);
         }
         return node;
+    }
+
+    /// <summary>在 <c>childrenPresentational</c> 祖先内，仅保留真正可交互的子控件（例如 ListBox option 内的操作按钮）。</summary>
+    static bool IsInteractiveInPresentationalParent(Element element, string? explicitRole)
+    {
+        if (element is TextElement || element is ImageElement || element is SvgElement) return false;
+        if (element.IsFocusable || HasClickHandler(element)) return true;
+        var role = explicitRole ?? InferRole(element);
+        return role is "button" or "link" or "textbox" or "searchbox" or "checkbox" or "radio"
+            or "switch" or "combobox" or "slider" or "spinbutton" or "tab"
+            or "menuitem" or "menuitemcheckbox" or "menuitemradio";
     }
 
     AccessibilityNode CreateNode(Element element, string? explicitRoleName, bool forceRoot)
@@ -627,9 +651,19 @@ public sealed partial class AccessibilityTree
                 sb.Append(textNode.Text).Append(' ');
                 continue;
             }
+            if (Trimmed(element.GetAttribute("aria-label")) is { } ariaLabel)
+            {
+                sb.Append(ariaLabel).Append(' ');
+                continue;
+            }
             if (element is ImageElement image && !string.IsNullOrEmpty(image.Alt))
             {
                 sb.Append(image.Alt).Append(' ');
+                continue;
+            }
+            if (Trimmed(element.GetAttribute("alt")) is { } alt)
+            {
+                sb.Append(alt).Append(' ');
                 continue;
             }
             if (element is TextElement textElement && textElement.Content is { Length: > 0 } content)

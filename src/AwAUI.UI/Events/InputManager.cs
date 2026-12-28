@@ -179,10 +179,11 @@ public sealed partial class InputManager
         if (raw.Type is RawPointerEventType.Move or RawPointerEventType.Up or RawPointerEventType.Cancel
             && _dragSession is null)
         {
-            // 滚动条拖动或已锁定的触摸滚动会由 PreviewPointer 直接消费且不读取 hit，跳过冗余的整树命中测试
+            // 滚动条拖动或已锁定的触摸滚动会由 PreviewPointer 直接消费且不读取 hit，跳过冗余的整树命中测试；
+            // 仍传入捕获滚动的元素，使模态层按捕获者所属子树判断屏蔽范围，而非把 null 视为外部。
             if (Scrolling is not null && Scrolling.IsPointerCapturingScroll(raw.PointerId))
             {
-                DispatchPointer(raw, null);
+                DispatchPointer(raw, Scrolling.GetPointerCapturingElement(raw.PointerId));
                 return;
             }
             if (_captures.TryGetValue(raw.PointerId, out var captured)
@@ -223,6 +224,19 @@ public sealed partial class InputManager
             {
                 hit = _root.RootElement;
                 blocked = true;
+            }
+            // 拖动或触摸跟踪中途弹出更高模态层时，屏蔽移动但仍需在松手/取消时结束跟踪，防止捕获残留锁死后续输入
+            if (blocked && Scrolling is { } blockedScrolling
+                && raw.Type is RawPointerEventType.Up or RawPointerEventType.Cancel
+                && blockedScrolling.IsPointerActive(raw.PointerId))
+            {
+                if (blockedScrolling.CancelPointer(raw.PointerId))
+                {
+                    _root.Selection.CancelDrag(raw.PointerId);
+                    if (_gestures.IsTracking(raw.PointerId))
+                        _gestures.PointerCancel(CreatePointerEvent("pointercancel", raw, bubbles: true));
+                    return;
+                }
             }
             // 触摸选择手柄优先于滚动系统与常规派发，防止拖动手柄被滚动容器劫持
             if (!blocked && _root.Selection.PreviewTouchHandlePointer(raw))

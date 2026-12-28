@@ -6,7 +6,7 @@
   <PropertyGroup>
     <TargetFramework>__AWAUI_TFM__-android</TargetFramework>
     <OutputType>Exe</OutputType>
-    <SupportedOSPlatformVersion>26.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion>__AWAUI_ANDROID_MIN_SDK__.0</SupportedOSPlatformVersion>
     <ApplicationId>com.example.awauiandroidapp</ApplicationId>
     <ApplicationTitle>AwAUIAndroidApp</ApplicationTitle>
     <ApplicationVersion>1</ApplicationVersion>

@@ -1,0 +1,56 @@
+name: ARM32 framebuffer
+
+on:
+  push:
+    branches: [ main ]
+    paths: &arm32-paths
+      - '.github/workflows/framebuffer-arm32.yml'
+      - 'global.json'
+      - 'Directory.*'
+      - 'build/*.props'
+      - 'build/*.targets'
+      - 'build/linux-arm32/**'
+      - 'tests/AwAUI.Framebuffer.Smoke/**'
+      - 'src/Linux/AwAUI.Framebuffer/**'
+      - 'src/AwAUI.Foundation/**'
+      - 'src/AwAUI.Graphics/**'
+      - 'src/AwAUI.Platform/**'
+      - 'src/AwAUI.Render/**'
+      - 'src/AwAUI.Scene/**'
+      - 'src/Shared/OpenType/ColrTables.cs'
+      - 'src/Shared/Polyfills/**'
+  pull_request:
+    paths: *arm32-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  framebuffer-arm32:
+    name: Buildroot ARM32 (NativeAOT, fbdev, evdev, 62212 KiB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Keep spaces in the checkout path to exercise every ILC response-file path.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: arm32 smoke
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: arm32 smoke/global.json
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the glibc 2.28 armhf cross toolchain image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: arm32 smoke/build/linux-arm32
+          tags: awaui-armhf:buster
+          load: true
+          cache-from: type=gha,scope=awaui-armhf-buster
+          cache-to: type=gha,scope=awaui-armhf-buster,mode=max,ignore-error=true
+      - name: Link both binaries and replay both protocols at the default and maximum cycle counts
+        working-directory: arm32 smoke
+        run: |
+          dotnet build tests/AwAUI.Framebuffer.Smoke -c Release -r linux-arm -t:BuildrootSmoke
+          dotnet build tests/AwAUI.Framebuffer.Smoke -c Release -r linux-arm --no-restore \
+            -t:BuildrootReplay -p:TouchCycles=1024

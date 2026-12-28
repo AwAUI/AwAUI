@@ -278,7 +278,8 @@ public sealed class FontCollection : FontManager
     }
 
     /// <summary>
-    /// 回退顺序：查询中的族名 → 其余已注册的族（按注册顺序）→ 系统字体（按语言环境与文字选择的回退族名、平台默认族、全量扫描）。
+    /// 回退顺序：查询中的族名（已注册字体与系统字体快速解析）→ 其余已注册的族（按注册顺序）→ 系统字体回退
+    /// （操作系统原生回退、查询中的族名全量索引、按语言环境与文字选择的回退族名、平台默认族、全量扫描）。
     /// 每个族内只考虑含有该码点的字型，再按 CSS 算法选择风格最接近者。结果按（码点、语言环境、字重、风格、字宽、族名列表）缓存。
     /// 没有任何字型能显示该码点时触发 <see cref="FontManager.MissingGlyphs"/>。
     /// </summary>
@@ -295,9 +296,20 @@ public sealed class FontCollection : FontManager
             var candidates = new List<Entry>();
             foreach (var family in ExpandFamilies(baseQuery.Families))
             {
-                if (!_byFamily.TryGetValue(family, out var list)) continue;
-                result = BestWithGlyph(list, codePoint, baseQuery, candidates, visited)?.Face;
-                if (result is not null) break;
+                if (_byFamily.TryGetValue(family, out var list))
+                {
+                    result = BestWithGlyph(list, codePoint, baseQuery, candidates, visited)?.Face;
+                    if (result is not null) break;
+                    continue;
+                }
+                if (_systemFonts is not null
+                    && !IsGenericFamily(family)
+                    && ResolveSystemFamily(family, baseQuery, allowFullIndex: false) is { } systemFace
+                    && systemFace.TryGetGlyph(codePoint, out _))
+                {
+                    result = systemFace;
+                    break;
+                }
             }
             if (result is null)
                 foreach (var family in _familyNames)
@@ -327,9 +339,20 @@ public sealed class FontCollection : FontManager
             var scratch = new List<Entry>();
             foreach (var family in ExpandFamilies(baseQuery.Families))
             {
-                if (!_byFamily.TryGetValue(family, out var list)) continue;
-                result = BestWithPresentation(list, codePoint, baseQuery, scratch, emoji);
-                if (result is not null) break;
+                if (_byFamily.TryGetValue(family, out var list))
+                {
+                    result = BestWithPresentation(list, codePoint, baseQuery, scratch, emoji);
+                    if (result is not null) break;
+                    continue;
+                }
+                if (_systemFonts is not null
+                    && !IsGenericFamily(family)
+                    && ResolveSystemFamily(family, baseQuery, allowFullIndex: false) is { } systemFace
+                    && IsColorFace(systemFace) == emoji && systemFace.TryGetGlyph(codePoint, out _))
+                {
+                    result = systemFace;
+                    break;
+                }
             }
             if (result is null)
                 foreach (var family in _familyNames)
@@ -396,6 +419,12 @@ public sealed class FontCollection : FontManager
             && ToRenderableFace(matched, query) is { } nativeFace && Covers(nativeFace, codePoint))
             return nativeFace;
         if (provider.FontFiles.Count == 0) return null;
+        foreach (var family in ExpandFamilies(query.Families))
+        {
+            if (_byFamily.ContainsKey(family) || IsGenericFamily(family)) continue;
+            if (ResolveSystemFamily(family, query, allowFullIndex: true) is { } namedFace && Covers(namedFace, codePoint))
+                return namedFace;
+        }
         var fallbackFamilies = provider.GetFallbackFamilies(codePoint, locale);
         foreach (var family in fallbackFamilies)
             if (ResolveSystemFamily(family, query, allowFullIndex: false) is { } fast && Covers(fast, codePoint))

@@ -1,9 +1,10 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace AwAUI.Win32;
 
-// 手写 COM vtable（design/11：netstandard2.0 没有 ComWrappers）。这里给拖放用的小型 COM 对象提供
+// 手写 COM vtable（design/11：netstandard2.0 没有 ComWrappers）。这里给拖放与 DirectManipulation 用的小型 COM 对象提供
 // 引用计数与 { vtable, GCHandle } 接口块；回调经 GCHandle 取回托管对象，与 Accessibility/Win32UiaComProvider.cs 同一模式。
 
 /// <summary>手写 COM 对象的基类：接口块、引用计数与 QueryInterface。</summary>
@@ -11,11 +12,12 @@ internal closed unsafe class Win32ComObject
 {
     static readonly Guid s_iunknown = new("00000000-0000-0000-C000-000000000046");
 
-    readonly GCHandle _handle;
+    GCHandle _handle;
     readonly object _gate = new();
     IntPtr _block;
-    int _refCount = 1; // 托管宿主持有一枚引用
-    bool _disposed;
+    int _refCount = 1; // 初始 1 枚引用：由托管宿主或 COM 客户端持有
+    int _hostReleased;
+    bool _freed;
 
     protected Win32ComObject()
     {
@@ -28,14 +30,26 @@ internal closed unsafe class Win32ComObject
     /// <summary>静态 vtable（进程生命周期内不释放）。</summary>
     protected abstract IntPtr Vtable { get; }
 
-    /// <summary>COM 接口指针；销毁后返回 <see cref="IntPtr.Zero"/>。</summary>
+    /// <summary>当前 COM 引用计数（诊断与测试用）。</summary>
+    internal int ReferenceCount => Volatile.Read(ref _refCount);
+
+    /// <summary>原生接口块与 GCHandle 是否尚未释放（诊断与测试用）。</summary>
+    internal bool IsNativeAlive
+    {
+        get
+        {
+            lock (_gate) return !_freed;
+        }
+    }
+
+    /// <summary>COM 接口指针；引用计数归零释放后返回 <see cref="IntPtr.Zero"/>。</summary>
     internal IntPtr InterfacePointer
     {
         get
         {
             lock (_gate)
             {
-                if (_disposed) return IntPtr.Zero;
+                if (_freed || Volatile.Read(ref _refCount) <= 0) return IntPtr.Zero;
                 if (_block == IntPtr.Zero)
                 {
                     _block = Marshal.AllocHGlobal(IntPtr.Size * 2);
@@ -53,38 +67,80 @@ internal closed unsafe class Win32ComObject
         return (T)GCHandle.FromIntPtr(handle).Target!;
     }
 
-    internal uint AddRefCore() => (uint)System.Threading.Interlocked.Increment(ref _refCount);
+    bool TryAddRefCore(out uint newCount)
+    {
+        while (true)
+        {
+            int current = Volatile.Read(ref _refCount);
+            if (current <= 0)
+            {
+                newCount = 0;
+                return false;
+            }
+            int next = current + 1;
+            if (Interlocked.CompareExchange(ref _refCount, next, current) == current)
+            {
+                newCount = (uint)next;
+                return true;
+            }
+        }
+    }
+
+    internal uint AddRefCore() => TryAddRefCore(out uint count) ? count : 0u;
 
     internal uint ReleaseCore()
     {
-        int count = System.Threading.Interlocked.Decrement(ref _refCount);
-        if (count <= 0)
+        while (true)
         {
-            lock (_gate)
+            int current = Volatile.Read(ref _refCount);
+            if (current <= 0) return 0u;
+            int next = current - 1;
+            if (Interlocked.CompareExchange(ref _refCount, next, current) != current) continue;
+            if (next == 0)
             {
-                if (_block != IntPtr.Zero) { Marshal.FreeHGlobal(_block); _block = IntPtr.Zero; }
+                FreeNative();
+                OnFinalRelease();
             }
-            OnFinalRelease();
-            return 0;
+            return (uint)next;
         }
-        return (uint)count;
     }
 
-    /// <summary>
-    /// 最后一个 COM 引用释放后调用。宿主自己持有一枚引用的对象（用 using / <see cref="DisposeCom"/> 释放）无需处理；
-    /// 完全由 COM 持有生命周期的对象（例如 <see cref="Win32FormatEnumerator"/>）在这里释放 GCHandle。
-    /// </summary>
+    void FreeNative()
+    {
+        lock (_gate)
+        {
+            if (_freed) return;
+            _freed = true;
+            if (_block != IntPtr.Zero) { Marshal.FreeHGlobal(_block); _block = IntPtr.Zero; }
+            if (_handle.IsAllocated) _handle.Free();
+        }
+    }
+
+    /// <summary>最后一个 COM 引用释放并回收原生接口块与 GCHandle 之后调用。</summary>
     protected virtual void OnFinalRelease() { }
 
     internal int QueryInterfaceCore(ref Guid iid, out IntPtr interfacePointer)
     {
         lock (_gate)
         {
-            if (_disposed) { interfacePointer = IntPtr.Zero; return Win32OleConstants.E_NOINTERFACE; }
+            if (_freed || Volatile.Read(ref _refCount) <= 0)
+            {
+                interfacePointer = IntPtr.Zero;
+                return Win32OleConstants.E_NOINTERFACE;
+            }
             if (iid == InterfaceId || iid == s_iunknown)
             {
-                AddRefCore();
+                if (!TryAddRefCore(out _))
+                {
+                    interfacePointer = IntPtr.Zero;
+                    return Win32OleConstants.E_NOINTERFACE;
+                }
                 interfacePointer = InterfacePointer;
+                if (interfacePointer == IntPtr.Zero)
+                {
+                    ReleaseCore();
+                    return Win32OleConstants.E_NOINTERFACE;
+                }
                 return Win32OleConstants.S_OK;
             }
         }
@@ -92,16 +148,14 @@ internal closed unsafe class Win32ComObject
         return Win32OleConstants.E_NOINTERFACE;
     }
 
-    /// <summary>宿主放弃对象：释放接口块与 GCHandle。必须在原生侧（RegisterDragDrop / DoDragDrop）不再使用之后调用。</summary>
+    /// <summary>
+    /// 宿主释放自己持有的那一枚初始引用（幂等）。若外部 COM / OLE / WebView2 仍持有 AddRef 引用，
+    /// 原生接口块与 GCHandle 会继续保持有效，直到最后一个外部 Release 将引用计数降至 0 时才真正释放。
+    /// </summary>
     internal void DisposeCom()
     {
-        lock (_gate)
-        {
-            if (_disposed) return;
-            _disposed = true;
-            if (_block != IntPtr.Zero) { Marshal.FreeHGlobal(_block); _block = IntPtr.Zero; }
-        }
-        if (_handle.IsAllocated) _handle.Free();
+        if (Interlocked.Exchange(ref _hostReleased, 1) != 0) return;
+        ReleaseCore();
     }
 
     /// <summary>由各个 vtable 回调共用的静态回调：QueryInterface / AddRef / Release。</summary>

@@ -8,6 +8,41 @@
 
 - **拖选到边缘时自动滚动**：只读文本与输入框在按住指针拖到滚动容器边缘或容器外时，沿拖动方向滚动并继续扩展选区；指针停在边缘时持续滚动，抬起或取消拖选后停止。
 
+## [0.3.29] - 2026-12-28
+
+`0.3` 系列的第 29 个补丁版，整理默认项目模板并将 **AwA.Arc**（`AwAUI.Arc`）正式纳入默认模板且设为推荐组件库（新增独立 `awaui-arc` 模板并统一占位符版本管理），优化 DevTools 性能面板与 CSS 域开销，同时集中修复 Win32 / D3D11 窗口与互操作、Android 无障碍、文本 ZWJ 连字、滚动捕获与 NativeAOT `PublishAot` 传播等多项问题。
+
+### 新特性
+
+- **项目模板整理与默认推荐组件库 AwA.Arc（`AwAUI.Templates`、`AwAUI.Cli`）**：
+  - 新增独立桌面模板 `awaui-arc`（别名 `awaui-arc-app`），开箱集成 `AwAUI.Arc` + `AwAUI.Tailwind` v4、OKLCH 深浅色与强调色预设切换、`ArcIcons` 与仅 Debug 的 F12 DevTools；
+  - 默认桌面模板 `awaui-app` 与跨平台多端模板 `awaui-cross` 的默认组件栈切换为 `arc`（推荐，仍支持 `--ui shadcn` / `--ui fluent`）；
+  - 引入统一的 `__AWAUI_ARC_VERSION__` 占位符（由根目录 `Directory.Build.props` 的 `AwAUIArcVersion` 单点维护，打包与 `awaui new` 自动替换），消除模板内硬编码的旧版本；同步修复 `awaui-shadcn` 深色切换改用 `ShadcnTheme.SetDark` 以及 `awaui-android-app` / `awaui-ios-app` 最低版本参数替换冲突隐患。
+
+### 性能优化
+
+- **DevTools 性能面板与 CSS 域按需启用及零逐帧分配（#291）**：`InspectorModel` 延迟启用 `Css` 域，仅在样式检查需要时开启；对高频性能指标 UI 重建增加节流，并消除 `PerfDevToolsDomain` 与面板刷新中的逐帧托管分配。
+
+### 修复与改进
+
+- **修复 D3D11 共享纹理 `_TYPELESS` SRV 视图与跨线程互操作锁（#290）**：`D3D11Device` 为 `_TYPELESS` DXGI 格式的共享纹理自动映射兼容的着色器资源视图格式，并在外部纹理互操作路径启用 `ID3D10Multithread` 线程安全保护。
+- **修复 Win32 无边框窗口顶部缩放边缘覆盖标题栏按钮命中测试（#289）**：`Win32WindowChromeLogic` 在顶部调整大小热区优先保留最小化 / 最大化 / 关闭等标题栏按钮的命中测试，避免鼠标靠近顶边时无法点击窗口按钮。
+- **修复 Win32 / D3D11 最大化 DPI 缝隙、`ExcludeFromCapture` 交换链重建、IME 恢复与多窗口在途帧预算（#229、#296、#285、#291）**：修正无边框最大化窗口跨 DPI 时的边缘缝隙；切换 `ExcludeFromCapture` 后按需重建交换链避免残留；修复失焦 / 重聚焦后的 Win32 IME 恢复逻辑；为多窗口 D3D11 场景补齐在途帧预算与生命周期同步。
+- **对齐 `Win32ComObject` 原生生命周期与 COM 引用计数（#294）**：修正 Win32 拖放对象（`Win32DragDataObject`、`Win32DropTarget`、`Win32FormatEnumerator`）的 COM `AddRef`/`Release` 与托管 `GCHandle` 生命周期一致性，避免外部持有 COM 指针期间提前回收。
+- **修复 Android 宿主 `SurfaceView` 无障碍聚焦干扰与表现层子节点重复（#293、#292）**：隐藏宿主 `SurfaceView` 的默认无障碍焦点并修复 `AccessibilityTree` 中表现层（presentational）子节点的重复暴露。
+- **限定 NativeAOT `PublishAot` 开关作用范围并拦截全局 `PublishAot` 传播（#288）**：将模板与 `AwAUI.Desktop.props` 中的 `-p:NativeAot=true` → `PublishAot=true` 映射严格限定在桌面头项目内，防止传播到 Browser / 移动端 / `netstandard2.0` 源生成器项目触发 `NETSDK1207`。
+- **修复 OpenType 整形误隐藏或跳过已替换的默认可忽略 ZWJ 字形（#283）**：`OtApply` 与 `GlyphBuffer` 不再将已通过 GSUB 替换产出的 ZWJ 相关字形误判为可忽略空白而跳过。
+- **修复模态层拦截指针事件时丢失滚动捕获元素（#282）**：`InputManager`、`ScrollManager` 与 `TextSelection` 在模态指针拦截期间保留当前滚动捕获状态，避免关闭或经过模态层后滚动与文本选区状态异常。
+
+## [0.3.28] - 2026-12-28
+
+`0.3` 系列的第 28 个补丁版，修复非中文操作系统下中文字体回退顺序未尊重 CSS 显式字体列表以及系统回退语言缓存未随 `CultureInfo.CurrentUICulture` 动态更新导致的中文混排字号与字形不一致问题。
+
+### 修复与改进
+
+- **修复字体回退忽略 CSS 显式声明的系统字体家族问题**：`FontCollection.Fallback` 在进入平台默认回退（`SystemFallback`）之前，优先遍历调用方 `font-family` 列表中的非通用字体族并通过系统字体提供器按需解析与注册（如 `PingFang SC`、`Microsoft YaHei UI`、`Noto Sans CJK SC`），避免英文系统下中文字形越过显式 CJK 字体直接命中日文或杂项回退字体。
+- **修复 `TextParagraph` 静态缓存 `CurrentUICulture` 导致运行期切换语言不生效的问题**：`TextParagraph` 改为动态读取 `CultureInfo.CurrentUICulture` 以决定系统字体回退脚本提示，不再在类型首次初始化时永久锁定启动期区域设置。
+
 ## [0.3.27] - 2026-12-27
 
 `0.3` 系列的第 27 个补丁版，新增触屏与触控板横纵双向越界回弹（含平台原生风格默认策略与按容器覆盖），带来稳态帧编译模板、动态文本槽零重录快路径、高频内联样式零词法器解析以及 macOS 冷启动并行预热四项性能优化；同时修复 macOS 关闭窗口后原生窗口与 Metal IOSurface 泄漏，以及 CSS 变换祖先内滚动条点击翻页与拖动偏移问题。

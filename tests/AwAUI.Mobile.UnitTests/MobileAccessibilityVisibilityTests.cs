@@ -260,4 +260,46 @@ public class MobileAccessibilityVisibilityTests
         // 仅有一个可见可聚焦节点，向前循环仍在 shown，不落到 below 或 collapsed
         Assert.Equal(shownInfo.ElementId, bridge.FindNextFocusNode(shownInfo.ElementId, 1)?.ElementId);
     }
+
+    [Fact]
+    public void Android_mapping_marks_root_and_empty_containers_unimportant_and_maps_text_cleanly()
+    {
+        // #293 / #292：root 与无名非交互容器不参与 Android 无障碍焦点；statictext/paragraph 映射到 TextView
+        Assert.Equal("android.widget.TextView", MobileAccessibilityMapping.MapAndroidClassName("statictext"));
+        Assert.Equal("android.widget.TextView", MobileAccessibilityMapping.MapAndroidClassName("paragraph"));
+
+        var root = new AccessibilityNodeSnapshot
+        {
+            Id = "root", Role = "root", Bounds = PhoneViewport, VisibleBounds = PhoneViewport,
+        };
+        var unnamedContainer = new AccessibilityNodeSnapshot
+        {
+            Id = "group", Role = "listitem", Bounds = new Rect(0, 0, 400, 60), VisibleBounds = new Rect(0, 0, 400, 60),
+        };
+        var button = new AccessibilityNodeSnapshot
+        {
+            Id = "btn", Role = "button", Name = "Чтение", Description = "阅读模式",
+            Bounds = new Rect(0, 0, 120, 44), VisibleBounds = new Rect(0, 0, 120, 44),
+            Actions = new[] { AccessibilityActionKind.Invoke, AccessibilityActionKind.Focus },
+        };
+        var icon = new AccessibilityNodeSnapshot
+        {
+            Id = "img", Role = "img", Name = "Назад",
+            Bounds = new Rect(0, 0, 24, 24), VisibleBounds = new Rect(0, 0, 24, 24),
+        };
+
+        Assert.False(MobileAccessibilityMapping.IsImportantForAndroidAccessibility(root, selfVisible: true));
+        Assert.False(MobileAccessibilityMapping.IsImportantForAndroidAccessibility(unnamedContainer, selfVisible: true));
+        Assert.True(MobileAccessibilityMapping.IsImportantForAndroidAccessibility(button, selfVisible: true));
+        Assert.False(MobileAccessibilityMapping.IsImportantForAndroidAccessibility(button, selfVisible: false));
+        Assert.True(MobileAccessibilityMapping.IsImportantForAndroidAccessibility(icon, selfVisible: true));
+
+        MobileAccessibilityMapping.ResolveAndroidTextAndDescription(button, editable: false, out string? btnText, out string? btnDesc);
+        Assert.Equal("Чтение", btnText);
+        Assert.Equal("阅读模式", btnDesc);
+
+        MobileAccessibilityMapping.ResolveAndroidTextAndDescription(icon, editable: false, out string? imgText, out string? imgDesc);
+        Assert.Null(imgText);
+        Assert.Equal("Назад", imgDesc);
+    }
 }

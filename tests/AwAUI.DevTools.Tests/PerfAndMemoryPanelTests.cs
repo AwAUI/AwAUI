@@ -223,4 +223,42 @@ public partial class PerfAndMemoryPanelTests
             dock.Dispose();
         }
     }
+
+    [Fact]
+    public void DevTools_preserves_render_pipeline_fast_paths_and_throttles_high_rate_perf_rebuilds()
+    {
+        // #291：
+        // 1) 打开 DevTools 未选中节点或位于 Performance 面板时，不应启用 Css 域（从而保留 RenderPipeline.ComputedStyleChanged == null 的全部 6 条快路径）；
+        // 2) 高频帧流下性能面板 UI 重建应被节流，同时统计计数仍精确记录所有帧。
+        using var h = new Harness();
+        h.Open();
+        var model = h.Model;
+
+        // 刚打开尚未选中任何元素时，不启用 Css 域（保留主窗口 RenderPipeline 全部 6 条快路径）
+        var agent = h.App.DevTools!.Agent;
+        Assert.False(agent.Css.IsEnabled);
+
+        // 选中元素查看 Styles 时才按需启用 Css 域
+        var rootNode = model.Tree.Root!;
+        model.Select(rootNode);
+        h.Settle();
+        Assert.True(agent.Css.IsEnabled);
+
+        // 切到 Performance 面板时停用 Css 域，恢复主窗口全部渲染快路径
+        model.SetPanelTab(PanelTab.Performance);
+        h.Settle();
+        Assert.False(agent.Css.IsEnabled);
+
+        // 高频连续推 40 帧：全部帧都计入 PerfTotalFrames，但 PerfRevision 被节流，远低于 40 次重建
+        int revBefore = model.PerfRevision.Value;
+        long totalBefore = model.PerfTotalFrames;
+        for (int i = 0; i < 40; i++)
+        {
+            h.App.RequestFrame();
+            h.Frames(1);
+        }
+        Assert.True(model.PerfTotalFrames >= totalBefore + 40, $"Expected >= {totalBefore + 40} total frames, got {model.PerfTotalFrames}");
+        int revDelta = model.PerfRevision.Value - revBefore;
+        Assert.True(revDelta < 20, $"Expected throttled PerfRevision bumps (< 20 for 40 rapid frames), got {revDelta}");
+    }
 }

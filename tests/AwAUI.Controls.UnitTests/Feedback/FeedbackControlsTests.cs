@@ -43,7 +43,7 @@ public class ProgressMathTests
 }
 
 /// <summary>ProgressBar and ProgressRing ARIA semantics and value clamping.</summary>
-public class ProgressControlsTests
+public partial class ProgressControlsTests
 {
     static Element Progress(UIHarness h) => h.FindAll(e => e.Role == Role.ProgressBar).Single();
 
@@ -107,6 +107,46 @@ public class ProgressControlsTests
         Assert.Null(ring.GetAttribute("aria-valuenow"));
         Assert.Equal("true", ring.GetAttribute("aria-busy"));
         Assert.NotEmpty(h.FindAll(e => e.Tag == "svg"));
+    }
+
+    sealed partial class FlexProgressBarHost : Component
+    {
+        public string Display { get; set; } = "flex";
+        double _progress = 25;
+
+        public void SetProgress(double value)
+        {
+            _progress = value;
+            Invalidate();
+        }
+
+        protected override Node Build() => new Div
+        {
+            Style = $"display: {Display}; width: 400px; height: 100px;",
+            Children = { new ProgressBar { Value = _progress } },
+        };
+    }
+
+    [Theory]
+    [InlineData("block")]
+    [InlineData("flex")]
+    public void Progress_bar_updates_indicator_width_across_multiple_value_changes(string display)
+    {
+        // Issue #304: 多次连续更新 Value 触发动态内联样式与 TryRelayoutCleanParent 快路径后，
+        // indicator 的实际布局宽度在 block 与 flex 容器下均应持续跟随变化。
+        var host = new FlexProgressBarHost { Display = display };
+        var h = new UIHarness(() => host);
+
+        foreach (double value in new[] { 25.0, 75.0, 40.0, 90.0 })
+        {
+            host.SetProgress(value);
+            h.Frame();
+
+            double fill = h.FindAll(e => e.GetAttribute("part") == "indicator").Single().GetBoundingClientRect().Width;
+            double track = h.FindAll(e => e.GetAttribute("part") == "track").Single().GetBoundingClientRect().Width;
+            Assert.True(track > 0);
+            Assert.Equal(value, 100.0 * fill / track, precision: 0);
+        }
     }
 
     [Fact]

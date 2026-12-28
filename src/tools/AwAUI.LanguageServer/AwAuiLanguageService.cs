@@ -189,6 +189,19 @@ public sealed class AwAuiLanguageService
             return _workspace.ReloadProject(path) is not null;
         }
 
+        string fileName = Path.GetFileName(path);
+        if (string.Equals(fileName, "project.assets.json", StringComparison.OrdinalIgnoreCase))
+        {
+            ProjectContext? owner = _workspace.TryGetLoadedProjectForFile(path);
+            return owner is not null && _workspace.ReloadProject(owner.ProjectPath) is not null;
+        }
+
+        if (string.Equals(fileName, "Directory.Build.props", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, "Directory.Packages.props", StringComparison.OrdinalIgnoreCase))
+        {
+            return _workspace.ReloadAllLoadedProjects() > 0;
+        }
+
         if (!path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
             && !path.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase)
             && !path.EndsWith(".css", StringComparison.OrdinalIgnoreCase))

@@ -72,6 +72,15 @@ internal static class D3D11Vtables
         public const int OpenSharedResourceByName = 49;
     }
 
+    /// <summary>ID3D10Multithread（继承 IUnknown，d3d10.h）：外部渲染器共享同一 D3D11 设备时启用多线程保护。</summary>
+    internal static class Multithread
+    {
+        public const int Enter = 3;
+        public const int Leave = 4;
+        public const int SetMultithreadProtected = 5;
+        public const int GetMultithreadProtected = 6;
+    }
+
     /// <summary>ID3D11DeviceContext（继承 ID3D11DeviceChild，后者带 GetDevice/私有数据 4 个方法）。</summary>
     internal static class Context
     {

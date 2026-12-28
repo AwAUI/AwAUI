@@ -290,7 +290,7 @@ internal static class ComponentResolver
         }
 
         return new ComponentClassInfo(props, baseHasGlue,
-            (declared & 1) != 0, (declared & 2) != 0, (declared & 4) != 0, stateTargets, ReactiveMembers(symbol, known), alwaysRebuild);
+            (declared & 1) != 0, (declared & 2) != 0, (declared & 4) != 0, stateTargets, ReactiveMembers(symbol, known), alwaysRebuild, symbol.IsSealed);
     }
 
     /// <summary>本类及其组件基类链上类型为 State&lt;T&gt; / Computed&lt;T&gt; 的实例字段与属性（按名称排序，保证增量生成的缓存稳定）。</summary>

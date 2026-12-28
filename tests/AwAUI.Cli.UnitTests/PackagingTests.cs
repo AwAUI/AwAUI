@@ -66,6 +66,12 @@ public class PackagingTests
         Assert.Contains("content/awaui-app/Program.cs", entries);
         Assert.DoesNotContain("content/awaui-app/PlatformFactory.cs", entries);
         Assert.Contains("content/awaui-app/MainPage.awaui", entries);
+        Assert.Contains("content/awaui-arc/.template.config/template.json", entries);
+        Assert.Contains("content/awaui-arc/Directory.Build.props", entries);
+        Assert.Contains("content/awaui-arc/AwAUIArcApp.csproj", entries);
+        Assert.Contains("content/awaui-arc/Program.cs", entries);
+        Assert.Contains("content/awaui-arc/MainPage.awaui", entries);
+        Assert.Contains("content/awaui-arc/Styles/app.css", entries);
         Assert.Contains("content/awaui-browser-app/.template.config/template.json", entries);
         Assert.Contains("content/awaui-browser-app/AwAUIBrowserApp.csproj", entries);
         Assert.Contains("content/awaui-browser-app/wwwroot/index.html", entries);
@@ -109,6 +115,21 @@ public class PackagingTests
         Assert.Contains("content/awaui-page/NewPage.awaui", entries);
         Assert.Contains("content/awaui-cscomponent/.template.config/template.json", entries);
         Assert.Contains("content/awaui-cscomponent/NewComponent.cs", entries);
+
+        foreach (string csprojEntry in new[]
+        {
+            "content/awaui-app/AwAUIApp.csproj",
+            "content/awaui-arc/AwAUIArcApp.csproj",
+            "content/awaui-cross/src/AwAUICrossApp/AwAUICrossApp.csproj",
+            "content/awaui-cross/src/AwAUICrossApp.Desktop/AwAUICrossApp.Desktop.csproj",
+        })
+        {
+            using var reader = new StreamReader(archive.GetEntry(csprojEntry)!.Open());
+            string csprojText = reader.ReadToEnd();
+            Assert.DoesNotContain("__AWAUI_VERSION__", csprojText, StringComparison.Ordinal);
+            Assert.DoesNotContain("__AWAUI_ARC_VERSION__", csprojText, StringComparison.Ordinal);
+            Assert.Contains("Include=\"AwAUI.Arc\" Version=\"" + CliApplication.ArcPackageVersion + "\"", csprojText, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -259,7 +280,7 @@ public class PackagingTests
     {
         // InvariantTimezone=true 会让发布版的 TimeZoneInfo.Local 变成 UTC，而 Debug 一切正常（#210）。
         using var temp = new TempDirectory();
-        string project = temp.WriteFile("Preset.proj", """<Project><Import Project="$(PresetProps)" /></Project>""");
+        string project = temp.WriteFile("Preset.Desktop.proj", """<Project><Import Project="$(PresetProps)" /></Project>""");
         DotnetResult result = DotnetProcess.Run(TestRepository.Root, "msbuild", project, "--nologo",
             "-getProperty:InvariantTimezone,InvariantGlobalization,StackTraceSupport",
             "-p:PresetProps=" + Path.Combine(TestRepository.Root, props), "-p:NativeAot=true", "-p:SizeOptimized=true");
@@ -270,6 +291,47 @@ public class PackagingTests
         Assert.Equal("", properties.GetProperty("InvariantTimezone").GetString());
         Assert.Equal("true", properties.GetProperty("InvariantGlobalization").GetString());
         Assert.Equal("false", properties.GetProperty("StackTraceSupport").GetString());
+    }
+
+    [Fact]
+    public void Template_native_aot_switch_targets_only_desktop_head_projects()
+    {
+        // #288：-p:NativeAot=true 不能把 PublishAot=true 泄漏到 Browser / 共享库 / 子目录 netstandard2.0 分析器项目
+        using var temp = new TempDirectory();
+        string crossProps = Path.Combine(TestRepository.Root, "templates", "awaui-cross", "Directory.Build.props");
+        foreach ((string projectFile, string expected) in new[]
+        {
+            ("MyApp.Desktop.csproj", "true"),
+            ("MyApp.Browser.csproj", ""),
+            ("MyApp.csproj", ""),
+            ("MyApp.Analyzer.csproj", ""),
+        })
+        {
+            string proj = temp.WriteFile(Path.Combine("cross", projectFile), """<Project><Import Project="$(CrossProps)" /></Project>""");
+            DotnetResult result = DotnetProcess.Run(TestRepository.Root, "msbuild", proj, "--nologo",
+                "-getProperty:PublishAot", "-p:CrossProps=" + crossProps, "-p:NativeAot=true");
+            Assert.True(result.ExitCode == 0, result.Describe());
+            Assert.Equal(expected, result.Output.Trim());
+        }
+
+        // 单项目桌面模板的 Directory.Build.props 只作用于同目录主项目，不污染子目录新增的分析器/类库
+        string singleTemplateDir = temp.WriteFile(Path.Combine("single", "Directory.Build.props"),
+            File.ReadAllText(Path.Combine(TestRepository.Root, "templates", "awaui-app", "Directory.Build.props")));
+        _ = singleTemplateDir;
+        string rootProj = temp.WriteFile(Path.Combine("single", "App.csproj"),
+            """<Project><Import Project="Directory.Build.props" /></Project>""");
+        string subProj = temp.WriteFile(Path.Combine("single", "Analyzers", "Gen.csproj"),
+            """<Project><Import Project="../Directory.Build.props" /></Project>""");
+
+        DotnetResult rootRes = DotnetProcess.Run(TestRepository.Root, "msbuild", rootProj, "--nologo",
+            "-getProperty:PublishAot", "-p:NativeAot=true");
+        Assert.True(rootRes.ExitCode == 0, rootRes.Describe());
+        Assert.Equal("true", rootRes.Output.Trim());
+
+        DotnetResult subRes = DotnetProcess.Run(TestRepository.Root, "msbuild", subProj, "--nologo",
+            "-getProperty:PublishAot", "-p:NativeAot=true");
+        Assert.True(subRes.ExitCode == 0, subRes.Describe());
+        Assert.Equal("", subRes.Output.Trim());
     }
 
     [Theory]

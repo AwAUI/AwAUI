@@ -11,8 +11,8 @@
     <PackageId>AwAUI.Templates</PackageId>
     <PackageType>Template</PackageType>
     <IsPackable>true</IsPackable>
-    <Description>Project templates for AwAUI: selectable cross-platform multi-head solution (Desktop, WebAssembly, iOS, Android, HarmonyOS), Shadcn + Tailwind v4, Fluent MVVM, pure C# code-first, component library, and single-platform starters.</Description>
-    <PackageTags>awaui;templates;dotnet-new;cross-platform;multi-platform;shadcn;mvvm;ios;android;mobile;harmonyos;wasm</PackageTags>
+    <Description>Project templates for AwAUI featuring AwA.Arc (recommended component library): selectable cross-platform multi-head solution (Desktop, WebAssembly, iOS, Android, HarmonyOS), Arc desktop app, Shadcn + Tailwind v4, Fluent MVVM, pure C# code-first, component library, and single-platform starters.</Description>
+    <PackageTags>awaui;templates;dotnet-new;arc;awa-arc;cross-platform;multi-platform;shadcn;mvvm;ios;android;mobile;harmonyos;wasm</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <!-- 模板目录里没有需要编译的代码 -->
     <EnableDefaultItems>false</EnableDefaultItems>
@@ -26,11 +26,14 @@
   </ItemGroup>
 
   <!--
-    模板中的 AwAUI 包版本写作占位符 __AWAUI_VERSION__（awaui new 由 CLI 替换为自身版本，见 TemplateProcessor.VersionToken）。
-    这里在打包时把它替换为模板包自身的 $(Version)，保证模板包与同批发布的框架包版本一致，发版时无需手动同步模板。
+    模板中的包版本写作占位符：
+    - __AWAUI_VERSION__：AwAUI 框架包版本（打包时替换为 $(Version)，awaui new 替换为 CLI 自身版本）；
+    - __AWAUI_ARC_VERSION__：推荐组件库 AwA.Arc（AwAUI.Arc）版本（统一取根目录 Directory.Build.props 的 $(AwAUIArcVersion)）。
+    这样发版时只需在根目录维护一处版本，无需逐个模板手改。
   -->
   <PropertyGroup>
     <AwAUITemplateVersionToken>__AWAUI_VERSION__</AwAUITemplateVersionToken>
+    <AwAUITemplateArcVersionToken>__AWAUI_ARC_VERSION__</AwAUITemplateArcVersionToken>
     <BeforePack>$(BeforePack);StageAwAUITemplates</BeforePack>
   </PropertyGroup>
 
@@ -41,6 +44,8 @@
       <DestinationRoot ParameterType="System.String" Required="true" />
       <Token ParameterType="System.String" Required="true" />
       <Value ParameterType="System.String" Required="true" />
+      <ArcToken ParameterType="System.String" Required="true" />
+      <ArcValue ParameterType="System.String" Required="true" />
       <Staged ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
     </ParameterGroup>
     <Task>
@@ -68,10 +73,14 @@
             bool bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
             int offset = bom ? 3 : 0;
             string text = Encoding.UTF8.GetString(bytes, offset, bytes.Length - offset);
-            if (text.IndexOf(Token, StringComparison.Ordinal) >= 0)
+            bool hasToken = text.IndexOf(Token, StringComparison.Ordinal) >= 0;
+            bool hasArcToken = text.IndexOf(ArcToken, StringComparison.Ordinal) >= 0;
+            if (hasToken || hasArcToken)
             {
                 // 只改写含占位符的文本文件，并保留原有的 BOM；其余文件（含图片等二进制）原样复制。
-                File.WriteAllText(destination, text.Replace(Token, Value), new UTF8Encoding(bom));
+                if (hasToken) text = text.Replace(Token, Value);
+                if (hasArcToken) text = text.Replace(ArcToken, ArcValue);
+                File.WriteAllText(destination, text, new UTF8Encoding(bom));
                 replacedFiles++;
             }
             else
@@ -83,7 +92,7 @@
             item.SetMetadata("PackagePath", "content/" + relative.Replace('\\', '/'));
             staged.Add(item);
         }
-        Log.LogMessage(MessageImportance.High, "AwAUI.Templates: 暂存 " + staged.Count + " 个模板文件，其中 " + replacedFiles + " 个替换 " + Token + " -> " + Value);
+        Log.LogMessage(MessageImportance.High, "AwAUI.Templates: 暂存 " + staged.Count + " 个模板文件，其中 " + replacedFiles + " 个替换 " + Token + " -> " + Value + ", " + ArcToken + " -> " + ArcValue);
         Staged = staged.ToArray();
       ]]></Code>
     </Task>
@@ -94,10 +103,12 @@
       <_AwAUITemplateStageDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'template-content'))</_AwAUITemplateStageDir>
     </PropertyGroup>
     <Error Condition="'$(Version)' == ''" Text="AwAUI.Templates: 未设置 Version，无法替换模板中的 $(AwAUITemplateVersionToken)。" />
+    <Error Condition="'$(AwAUIArcVersion)' == ''" Text="AwAUI.Templates: 未设置 AwAUIArcVersion，无法替换模板中的 $(AwAUITemplateArcVersionToken)。" />
     <!-- 先清空暂存目录，避免已删除的模板文件残留进包里。 -->
     <RemoveDir Directories="$(_AwAUITemplateStageDir)" />
     <StageAwAUITemplateContent Files="@(AwAUITemplateSource)" SourceRoot="$(MSBuildProjectDirectory)" DestinationRoot="$(_AwAUITemplateStageDir)"
-                               Token="$(AwAUITemplateVersionToken)" Value="$(Version)">
+                               Token="$(AwAUITemplateVersionToken)" Value="$(Version)"
+                               ArcToken="$(AwAUITemplateArcVersionToken)" ArcValue="$(AwAUIArcVersion)">
       <Output TaskParameter="Staged" ItemName="_AwAUIStagedTemplateContent" />
     </StageAwAUITemplateContent>
     <ItemGroup>

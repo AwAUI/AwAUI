@@ -67,6 +67,12 @@ public class D3D11InteropTests
         Assert.Equal(48, D3D11Vtables.Device1.OpenSharedResource1);
         Assert.Equal(49, D3D11Vtables.Device1.OpenSharedResourceByName);
 
+        // ID3D10Multithread（继承 IUnknown，d3d10.h）
+        Assert.Equal(3, D3D11Vtables.Multithread.Enter);
+        Assert.Equal(4, D3D11Vtables.Multithread.Leave);
+        Assert.Equal(5, D3D11Vtables.Multithread.SetMultithreadProtected);
+        Assert.Equal(6, D3D11Vtables.Multithread.GetMultithreadProtected);
+
         // IDXGIKeyedMutex（继承 IDXGIDeviceSubObject，dxgi.h）
         Assert.Equal(7, D3D11Vtables.DxgiKeyedMutex.GetDevice);
         Assert.Equal(8, D3D11Vtables.DxgiKeyedMutex.AcquireSync);
@@ -334,6 +340,7 @@ public class D3D11InteropTests
         Assert.Equal(0x00000080, D3D11Constants.WaitAbandoned);
         Assert.Equal(new Guid("a04bfb29-08ef-43d6-a49c-a9bdbdcbe686"), D3D11Iids.Id3D11Device1);
         Assert.Equal(new Guid("9d8e1289-d7b3-465f-8126-250e349af85d"), D3D11Iids.IdxgiKeyedMutex);
+        Assert.Equal(new Guid("9b7e4e00-342c-4106-a19f-4f2704f689f0"), D3D11Iids.Id3D10Multithread);
         Assert.Equal(0x20u, D3D11Constants.DxgiUsageRenderTargetOutput);
         Assert.Equal(0, D3D11Constants.DxgiScalingStretch);
         Assert.Equal(1, D3D11Constants.DxgiScalingNone);

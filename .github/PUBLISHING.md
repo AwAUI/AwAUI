@@ -67,7 +67,7 @@ gh variable set NUGET_USER --repo AwAUI/AwAUI --body "<你的 nuget.org 用户�
   `AwAUI.Themes.Fluent`、`AwAUI.Shadcn`、`AwAUI.Icons.Lucide`、`AwAUI.Markup`、
   `AwAUI.Generators`
 - 开发工具：`AwAUI.DevTools`、`AwAUI.Cli`（.NET 10 / 11 全局工具，命令名 `awaui`）
-- 项目模板：`AwAUI.Templates`
+- 项目模板：`AwAUI.Templates`（打包时 `__AWAUI_VERSION__` 自动替换为当次发布 `Version`，推荐组件库 `__AWAUI_ARC_VERSION__` 取根目录 `Directory.Build.props` 中的 `AwAUIArcVersion`，`AwAUI.Cli` 同步写入程序集元数据；AwA.Arc 升级新版本时更新 `Directory.Build.props` 的 `AwAUIArcVersion` 即可）
 
 移动平台后端单独打包：
 

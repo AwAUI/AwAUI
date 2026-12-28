@@ -321,6 +321,42 @@ internal static class Win32WindowChromeLogic
         (adjustedLeft, originalTop, adjustedRight, adjustedBottom);
 
     /// <summary>
+    /// 扩展客户区窗口最大化时修正 <c>WM_NCCALCSIZE</c> 矩形（#229）：
+    /// 混合 DPI 下 Windows 传入的外扩窗口矩形可能按基准 DPI 外扩，而 <c>DefWindowProcW</c> / <c>GetSystemMetricsForDpi</c>
+    /// 按缩放后 DPI 内缩，导致左上角或边缘出现留白。
+    /// 这里以目标显示器的真实工作区为准，仅把外扩超出工作区的边钳位回工作区（保留 <c>MaxWidth</c>/<c>MaxHeight</c> 约束）；
+    /// 若该显示器启用了自动隐藏任务栏（<c>rcWork == rcMonitor</c>），通过 <paramref name="autoHideTaskbarEdge"/>
+    /// 为对应边留出 2px 触发带（0=无，1=左，2=上，3=右，4=下）。
+    /// </summary>
+    public static (int Left, int Top, int Right, int Bottom) ComputeMaximizedExtendedClientRect(
+        int originalLeft,
+        int originalTop,
+        int originalRight,
+        int originalBottom,
+        int workLeft,
+        int workTop,
+        int workRight,
+        int workBottom,
+        int autoHideTaskbarEdge = 0)
+    {
+        int left = Math.Max(originalLeft, workLeft);
+        int top = Math.Max(originalTop, workTop);
+        int right = Math.Min(originalRight, workRight);
+        int bottom = Math.Min(originalBottom, workBottom);
+        const int autoHideInset = 2;
+        switch (autoHideTaskbarEdge)
+        {
+            case 1: left = Math.Max(left, workLeft + autoHideInset); break;
+            case 2: top = Math.Max(top, workTop + autoHideInset); break;
+            case 3: right = Math.Min(right, workRight - autoHideInset); break;
+            case 4: bottom = Math.Min(bottom, workBottom - autoHideInset); break;
+        }
+        if (right < left) left = right = workLeft + (workRight - workLeft) / 2;
+        if (bottom < top) top = bottom = workTop + (workBottom - workTop) / 2;
+        return (left, top, right, bottom);
+    }
+
+    /// <summary>
     /// 扩展客户区窗口最大化时修正 <c>WM_NCCALCSIZE</c> 矩形：向内扣除 Windows 最大化外扩的系统帧厚度，
     /// 防止自绘标题栏四边被裁出显示器工作区。
     /// </summary>
@@ -405,11 +441,18 @@ internal static class Win32WindowChromeLogic
         if (userKind >= WindowHitTestKind.ResizeWest)
             return resizable && !isMaximized ? MapHitTestKind(userKind) : HtClient;
 
+        // 显式声明的标题栏系统按钮（最小化/最大化/关闭）不应被顶部 5 DIP 缩放条抢走命中，
+        // 避免悬停在自定义最大化按钮上缘时返回 HTTOP 导致无法触发 Win11 Snap Layouts（#289）；
+        // 窗口外缘左右/底边与四角及顶部非按钮区域仍保留原生缩放边框。
+        bool isCaptionButton = userKind is WindowHitTestKind.MinimizeButton
+            or WindowHitTestKind.MaximizeButton
+            or WindowHitTestKind.CloseButton;
+
         // 扩展客户区模式：未最大化且可缩放时，先识别窗口外缘原生缩放边框
         if (decorations == WindowDecorations.ExtendClientArea && resizable && !isMaximized)
         {
             int borderHit = ComputeResizeBorderHit(screenX, screenY, winLeft, winTop, winRight, winBottom, borderX, borderY, topBorderY);
-            if (borderHit != HtNowhere)
+            if (borderHit != HtNowhere && !(isCaptionButton && borderHit == HtTop))
                 return borderHit;
         }
 

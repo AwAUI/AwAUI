@@ -216,6 +216,12 @@ public interface IWin32WindowSurface
     /// 使透明像素透出底层桌面或 DWM 材质；不可用时自动回退标准 HWND 交换链。
     /// </summary>
     bool RequiresCompositionSwapChain => false;
+
+    /// <summary>
+    /// 呈现重置代次：当窗口原生属性变化导致现有 HWND 交换链需要重建时递增（例如运行期切换 <c>SetWindowDisplayAffinity</c> / #296）。
+    /// GPU 交换链在下次可见获取后备缓冲时检测到代次变化即重建交换链，确保 DWM 重新绑定客户区原点。
+    /// </summary>
+    long PresentationResetGeneration => 0;
 }
 
 /// <summary>

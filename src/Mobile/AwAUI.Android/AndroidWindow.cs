@@ -735,6 +735,9 @@ internal sealed class AwAUISurfaceView : SurfaceView, ISurfaceHolderCallback, Vi
     {
         _owner = owner;
         _accessibilityProvider = new AwAUIAccessibilityNodeProvider(this, owner.AccessibilityBridge, () => _owner.RenderScale);
+        // 保持 SurfaceView 自身参与无障碍树以承载虚拟子节点，同时保留键盘/IME 所需的 Focusable；
+        // 宿主节点本身的无障碍焦点与可读性由 AwAUIAccessibilityNodeProvider(HostViewId) 显式屏蔽（#293）。
+        ImportantForAccessibility = ImportantForAccessibility.Yes;
         Focusable = true;
         FocusableInTouchMode = true;
         Holder?.SetFormat(global::Android.Graphics.Format.Rgba8888);

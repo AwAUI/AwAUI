@@ -1,6 +1,18 @@
 # AwAUIApp
 
 AwAUI 桌面应用（Windows / macOS / Linux），默认开启 GPU 渲染并在不支持的环境中自动回退到软件渲染。
+<!--#if (UseArc)-->
+
+本项目使用推荐组件库 **AwA.Arc**（`AwAUI.Arc` + `AwAUI.Tailwind` v4），内置 OKLCH 色彩系统、弹簧动效与内置 Lucide 图标（`ArcIcons`）。
+<!--#endif-->
+<!--#if (UseShadcn)-->
+
+本项目使用 `AwAUI.Shadcn`（New York v4）+ `AwAUI.Tailwind` v4 + `AwAUI.Icons.Lucide`。
+<!--#endif-->
+<!--#if (UseFluent)-->
+
+本项目使用 `AwAUI.Controls` + Fluent 主题。
+<!--#endif-->
 
 ## 运行与热重载
 

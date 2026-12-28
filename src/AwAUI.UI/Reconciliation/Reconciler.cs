@@ -22,6 +22,8 @@ internal sealed class Reconciler
     readonly UIRoot _root;
     long _stamp;
     long _hostMutationSerial;
+    bool _inLayoutRebuild;
+    long _layoutRebuildRound;
     readonly Stack<List<Element>> _elementLists = new();
     readonly Stack<List<Fiber>> _fiberLists = new();
     // 哈希匹配用的两个字典按层租借：MatchHashed 期间不递归，但 MatchHashed 之外仍可能重入，
@@ -32,6 +34,17 @@ internal sealed class Reconciler
     HashSet<Type>? _reportedMissingGlue;
 
     public Reconciler(UIRoot root) => _root = root;
+
+    internal void BeginLayoutRebuildRound()
+    {
+        _inLayoutRebuild = true;
+        _layoutRebuildRound++;
+    }
+
+    internal void EndLayoutRebuildRound() => _inLayoutRebuild = false;
+
+    internal bool WasBuiltInCurrentLayoutRound(Component c) =>
+        _inLayoutRebuild && c._layoutBuiltRound == _layoutRebuildRound;
 
     // ------------------------------------------------------------ 子列表
 
@@ -587,7 +600,8 @@ internal sealed class Reconciler
             rebuild = live._forceRebuild || (obs._status != CellStatus.Clean && ReactiveRuntime.ShouldRun(obs));
         }
         if (!rebuild) return;
-        if (live._builtFrame == _root.FrameNumber && !live._extraBuildAllowed)
+        bool allowLayoutPassRebuild = _inLayoutRebuild && live._layoutBuiltRound != _layoutRebuildRound;
+        if (live._builtFrame == _root.FrameNumber && !live._extraBuildAllowed && !allowLayoutPassRebuild)
         {
             // 每帧最多重建一次：推迟到下一帧
             live._forceRebuild = true;
@@ -665,6 +679,7 @@ internal sealed class Reconciler
     public void Render(Component c, bool firstMount)
     {
         c._builtFrame = _root.FrameNumber;
+        if (_inLayoutRebuild) c._layoutBuiltRound = _layoutRebuildRound;
         c._forceRebuild = false;
         c._extraBuildAllowed = false;
         var obs = c._observer!;

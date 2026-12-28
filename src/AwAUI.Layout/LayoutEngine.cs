@@ -237,7 +237,11 @@ public sealed partial class LayoutEngine
             return false;
         }
 
-        for (var a = parent; a is not null; a = a.Parent)
+        // ComputeNode(parent, prevFinalIn) 已将 parent._subtreeNeedsRound 置位；
+        // 必须从 parent.Parent 开始向上传播，否则首轮即 break，导致根节点及中间祖先漏掉 _subtreeNeedsRound，
+        // 后续帧跳过 RoundToPixels / UpdateGeometry（#304）。
+        parent._subtreeNeedsRound = true;
+        for (var a = parent.Parent; a is not null; a = a.Parent)
         {
             if (a._subtreeNeedsRound) break;
             a._subtreeNeedsRound = true;

@@ -58,6 +58,22 @@ public sealed unsafe class D3D11Device : GpuDevice
     readonly IntPtr _uniformBuffer;
     readonly IntPtr _bufferBasesBuffer;
     readonly Queue<D3D11Submission> _inFlight = new Queue<D3D11Submission>();
+    int _activeSwapchainCount;
+    bool _multithreadProtected;
+
+    /// <summary>
+    /// 当前设备生效的在途提交预算：单窗口为 <see cref="MaxFramesInFlight"/>（3），
+    /// 打开多个共享同一设备的窗口（例如主窗口 + 独立 DevTools 窗口）时按活跃交换链数扩展（上限 9），
+    /// 避免双窗口争抢 3 个槽位导致提前阻塞掉帧（#291）。
+    /// </summary>
+    internal int EffectiveMaxFramesInFlight => MaxFramesInFlight * Math.Clamp(_activeSwapchainCount, 1, 3);
+
+    internal void RegisterSwapchain() => _activeSwapchainCount++;
+
+    internal void UnregisterSwapchain()
+    {
+        if (_activeSwapchainCount > 0) _activeSwapchainCount--;
+    }
     readonly List<UploadChunk> _freeChunks = new List<UploadChunk>();
     readonly List<StagingEntry> _freeStagingTextures = new List<StagingEntry>();
     readonly Stack<IntPtr> _freeEventQueries = new Stack<IntPtr>(MaxFramesInFlight + 1);
@@ -442,6 +458,7 @@ public sealed unsafe class D3D11Device : GpuDevice
     public override GpuDeviceInteropInfo? GetInteropInfo()
     {
         if (_disposed) return null;
+        EnsureMultithreadProtected();
         return new GpuDeviceInteropInfo(
             supportedHandleKinds: s_interopHandleKinds,
             supportedSyncKinds: s_interopSyncKinds,
@@ -449,9 +466,30 @@ public sealed unsafe class D3D11Device : GpuDevice
             nativeDeviceHandle: _device);
     }
 
+    /// <summary>
+    /// 当外部渲染器（如 3D 控件或视频解码器）请求本机 D3D11 设备句柄或导入共享纹理时，
+    /// 通过 <c>ID3D10Multithread::SetMultithreadProtected(TRUE)</c> 开启设备/上下文多线程保护（#290）。
+    /// </summary>
+    void EnsureMultithreadProtected()
+    {
+        if (_multithreadProtected || _disposed || _device == IntPtr.Zero) return;
+        _multithreadProtected = true;
+        Guid iidMultithread = D3D11Iids.Id3D10Multithread;
+        IntPtr mt = IntPtr.Zero;
+        int hr = Com.QueryInterface(_device, ref iidMultithread, out mt);
+        if ((hr < 0 || mt == IntPtr.Zero) && _context != IntPtr.Zero)
+            hr = Com.QueryInterface(_context, ref iidMultithread, out mt);
+        if (hr >= 0 && mt != IntPtr.Zero)
+        {
+            try { _ = Com.SetMultithreadProtected(mt, true); }
+            finally { Com.Release(mt); }
+        }
+    }
+
     public override GpuTexture ImportExternalTexture(in ExternalGpuTextureDesc desc)
     {
         ThrowIfDisposed();
+        EnsureMultithreadProtected();
         if (desc.HandleKind != ExternalGpuHandleKind.DxgiNtHandle
             && desc.HandleKind != ExternalGpuHandleKind.DxgiGlobalHandle)
         {
@@ -493,9 +531,21 @@ public sealed unsafe class D3D11Device : GpuDevice
 
         IntPtr srv = IntPtr.Zero;
         IntPtr keyedMutex = IntPtr.Zero;
+        int physicalFormat = D3D11Mappings.ToPhysicalDxgiFormat(format);
         try
         {
-            int srvHr = Com.CreateShaderResourceView(_device, texture, null, out srv);
+            // #290：外部 3D/媒体引擎常以 _TYPELESS DXGI 格式创建共享纹理（如 B8G8R8A8_TYPELESS），
+            // 传 pDesc=null 会以 E_INVALIDARG 失败迫使调用方降级软渲染；先用显式 Texture2D SRV 描述创建，失败再回退 null。
+            var srvDesc = new D3D11ShaderResourceViewDesc
+            {
+                Format = physicalFormat,
+                ViewDimension = D3D11Constants.SrvDimensionTexture2D,
+                MostDetailedMip = 0,
+                MipLevels = uint.MaxValue,
+            };
+            int srvHr = Com.CreateShaderResourceView(_device, texture, &srvDesc, out srv);
+            if (srvHr < 0 || srv == IntPtr.Zero)
+                srvHr = Com.CreateShaderResourceView(_device, texture, null, out srv);
             if (srvHr < 0 || srv == IntPtr.Zero)
                 throw new GpuInteropException($"Could not create a shader resource view for the imported shared texture (HRESULT 0x{srvHr:X8}).");
 
@@ -516,7 +566,7 @@ public sealed unsafe class D3D11Device : GpuDevice
             : IntPtr.Zero;
         return new D3D11Texture(
             texture, srv, IntPtr.Zero, desc.Width, desc.Height, format,
-            D3D11Mappings.ToPhysicalDxgiFormat(format), GpuTextureUsage.Sampled,
+            physicalFormat, GpuTextureUsage.Sampled,
             keyedMutex, ownedNtHandle);
     }
 
@@ -584,7 +634,8 @@ public sealed unsafe class D3D11Device : GpuDevice
     {
         ThrowIfDisposed();
         Recycle(block: false);
-        while (_inFlight.Count >= MaxFramesInFlight) Recycle(block: true);
+        int limit = EffectiveMaxFramesInFlight;
+        while (_inFlight.Count >= limit) Recycle(block: true);
         return new D3D11CommandList(this);
     }
 

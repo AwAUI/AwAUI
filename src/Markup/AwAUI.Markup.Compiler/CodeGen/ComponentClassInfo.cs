@@ -50,7 +50,8 @@ public sealed class ComponentClassInfo : IEquatable<ComponentClassInfo>
         bool declaresCanAdoptProps = false,
         IReadOnlyList<string>? stateBindTargets = null,
         IReadOnlyList<string>? reactiveMembers = null,
-        bool alwaysRebuild = false)
+        bool alwaysRebuild = false,
+        bool isSealed = false)
     {
         Props = props ?? throw new ArgumentNullException(nameof(props));
         BaseHasGlue = baseHasGlue;
@@ -60,6 +61,7 @@ public sealed class ComponentClassInfo : IEquatable<ComponentClassInfo>
         StateBindTargets = stateBindTargets ?? Array.Empty<string>();
         ReactiveMembers = reactiveMembers ?? Array.Empty<string>();
         AlwaysRebuild = alwaysRebuild;
+        IsSealed = isSealed;
     }
 
     /// <summary>
@@ -84,6 +86,9 @@ public sealed class ComponentClassInfo : IEquatable<ComponentClassInfo>
     /// <summary>组件类标记了 <c>[AlwaysRebuild]</c>：生成的 <c>PropsEqual</c> 始终返回 <c>false</c>。</summary>
     public bool AlwaysRebuild { get; }
 
+    /// <summary>组件类（通过代码后置 partial 声明）为 <c>sealed</c>：<c>@inject</c> 属性生成 <c>private</c> 以避免 CS0628。</summary>
+    public bool IsSealed { get; }
+
     /// <summary>
     /// <c>@bind</c> / <c>@bind-X</c> 的目标表达式中类型为 <c>State&lt;T&gt;</c> 的那些（去掉首尾空白后的原文）：
     /// 它们展开为 <c>Binding.Get / Binding.Set</c>，其余目标按可赋值表达式展开（<c>x = value</c>）。
@@ -95,7 +100,7 @@ public sealed class ComponentClassInfo : IEquatable<ComponentClassInfo>
         if (other is null) return false;
         if (BaseHasGlue != other.BaseHasGlue || DeclaresPropsEqual != other.DeclaresPropsEqual
             || DeclaresAdoptProps != other.DeclaresAdoptProps || DeclaresCanAdoptProps != other.DeclaresCanAdoptProps
-            || AlwaysRebuild != other.AlwaysRebuild) return false;
+            || AlwaysRebuild != other.AlwaysRebuild || IsSealed != other.IsSealed) return false;
         if (Props.Count != other.Props.Count || StateBindTargets.Count != other.StateBindTargets.Count
             || ReactiveMembers.Count != other.ReactiveMembers.Count) return false;
         for (int i = 0; i < Props.Count; i++)
@@ -109,5 +114,5 @@ public sealed class ComponentClassInfo : IEquatable<ComponentClassInfo>
 
     public override bool Equals(object? obj) => Equals(obj as ComponentClassInfo);
 
-    public override int GetHashCode() => ((Props.Count * 31 + StateBindTargets.Count) * 31 + ReactiveMembers.Count) * 31 + (AlwaysRebuild ? 1 : 0);
+    public override int GetHashCode() => (((Props.Count * 31 + StateBindTargets.Count) * 31 + ReactiveMembers.Count) * 31 + (AlwaysRebuild ? 1 : 0)) * 31 + (IsSealed ? 1 : 0);
 }

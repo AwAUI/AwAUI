@@ -26,7 +26,8 @@
     <PackageReference Include="AwAUI.Icons.Lucide" Version="__AWAUI_VERSION__" />
     <!--#endif-->
     <!--#if (UseArc)-->
-    <PackageReference Include="AwAUI.Arc" Version="0.3.3" />
+    <!-- 推荐组件库：AwA.Arc（OKLCH 色彩系统、弹簧动效与内置 Lucide 图标） -->
+    <PackageReference Include="AwAUI.Arc" Version="__AWAUI_ARC_VERSION__" />
     <PackageReference Include="AwAUI.Tailwind" Version="__AWAUI_VERSION__" />
     <!--#endif-->
     <!--#if (IncludeDevTools)-->

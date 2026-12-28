@@ -4,7 +4,7 @@
   "classifications": [ "AwAUI", "Desktop", "GUI" ],
   "identity": "AwAUI.Templates.App",
   "name": "AwAUI Desktop App",
-  "description": "A modern AwAUI desktop application (Windows/macOS/Linux) with .awaui markup, GPU rendering, selectable UI stack (Fluent, Shadcn, or Arc), and optional F12 DevTools.",
+  "description": "A modern AwAUI desktop application (Windows/macOS/Linux) with .awaui markup, GPU rendering, AwA.Arc by default (recommended; optional Shadcn or Fluent), and optional F12 DevTools.",
   "shortName": "awaui-app",
   "sourceName": "AwAUIApp",
   "preferNameDirectory": true,
@@ -27,12 +27,12 @@
     "UiStack": {
       "type": "parameter",
       "datatype": "choice",
-      "defaultValue": "fluent",
-      "description": "Primary UI component stack: fluent (AwAUI.Controls + Fluent), shadcn (AwAUI.Shadcn + Tailwind v4), or arc (AwAUI.Arc + Tailwind v4).",
+      "defaultValue": "arc",
+      "description": "Primary UI component stack: arc (Recommended — AwA.Arc + Tailwind v4), shadcn (AwAUI.Shadcn + Tailwind v4), or fluent (AwAUI.Controls + Fluent).",
       "choices": [
-        { "choice": "fluent", "description": "AwAUI.Controls + Fluent Theme" },
-        { "choice": "shadcn", "description": "AwAUI.Shadcn + Tailwind v4 + Lucide Icons" },
-        { "choice": "arc", "description": "AwAUI.Arc + Tailwind v4 + OKLCH & Spring Motion" }
+        { "choice": "arc", "description": "AwA.Arc (Recommended) — OKLCH colors, spring motion & Tailwind v4" },
+        { "choice": "shadcn", "description": "AwAUI.Shadcn — New York v4 + Tailwind v4 + Lucide Icons" },
+        { "choice": "fluent", "description": "AwAUI.Controls + Fluent Theme" }
       ]
     },
     "IncludeDevTools": {

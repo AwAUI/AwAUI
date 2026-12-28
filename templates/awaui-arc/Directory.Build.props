@@ -1,0 +1,17 @@
+<Project>
+  <!--
+    NativeAOT switch for AwAUI desktop templates.
+
+    The awaui package AOT option passes NativeAot=true as a project-level switch instead of
+    PublishAot=true, because global PublishAot propagates into netstandard2.0
+    source-generator projects and fails with NETSDK1207.
+
+    The mapping lives here rather than only in the AwAUI.Desktop package because restore must see
+    PublishAot=true to download the NativeAOT compiler, and package props are not imported yet
+    during the first restore. Everything else (the SizeOptimized preset, diagnostics off outside
+    Debug, AwAUIGpuRenderer) comes from the AwAUI.Desktop package's buildTransitive props.
+  -->
+  <PropertyGroup>
+    <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true' and '$([MSBuild]::NormalizeDirectory($(MSBuildProjectDirectory)))' == '$([MSBuild]::NormalizeDirectory($(MSBuildThisFileDirectory)))'">true</PublishAot>
+  </PropertyGroup>
+</Project>

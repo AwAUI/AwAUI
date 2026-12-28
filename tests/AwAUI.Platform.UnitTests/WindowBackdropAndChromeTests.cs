@@ -231,6 +231,35 @@ public class WindowBackdropAndChromeTests
     }
 
     [Fact]
+    public void Win32_maximized_extended_client_rect_clamps_to_work_area_across_dpi_mismatches_and_monitors()
+    {
+        // #229：混合 DPI 缩放主屏（150% 2560x1440，工作区 0..2560 x 0..1392），即便系统按 96 DPI 仅外扩 8px 或按 150% 外扩 12px，
+        // 钳位到工作区后左上与边缘均无留白、无溢出。
+        Assert.Equal((0, 0, 2560, 1392),
+            ComputeMaximizedExtendedClientRect(-8, -8, 2568, 1400, 0, 0, 2560, 1392));
+        Assert.Equal((0, 0, 2560, 1392),
+            ComputeMaximizedExtendedClientRect(-12, -12, 2572, 1404, 0, 0, 2560, 1392));
+
+        // 负坐标副屏（位于主屏左侧）
+        Assert.Equal((-1920, 0, 0, 1032),
+            ComputeMaximizedExtendedClientRect(-1928, -8, 8, 1040, -1920, 0, 0, 1032));
+
+        // 尊重 MaxWidth / MaxHeight（未超出工作区的边不被强行拉满）
+        Assert.Equal((0, 0, 1000, 1392),
+            ComputeMaximizedExtendedClientRect(-8, -8, 1000, 1400, 0, 0, 2560, 1392));
+
+        // 自动隐藏任务栏（左/上/右/下）仅对任务栏所在边保留 2px 触发带
+        Assert.Equal((2, 0, 2560, 1440),
+            ComputeMaximizedExtendedClientRect(-8, -8, 2568, 1448, 0, 0, 2560, 1440, autoHideTaskbarEdge: 1));
+        Assert.Equal((0, 2, 2560, 1440),
+            ComputeMaximizedExtendedClientRect(-8, -8, 2568, 1448, 0, 0, 2560, 1440, autoHideTaskbarEdge: 2));
+        Assert.Equal((0, 0, 2558, 1440),
+            ComputeMaximizedExtendedClientRect(-8, -8, 2568, 1448, 0, 0, 2560, 1440, autoHideTaskbarEdge: 3));
+        Assert.Equal((0, 0, 2560, 1438),
+            ComputeMaximizedExtendedClientRect(-8, -8, 2568, 1448, 0, 0, 2560, 1440, autoHideTaskbarEdge: 4));
+    }
+
+    [Fact]
     public void Win32_resize_border_hit_covers_all_edges_and_corners()
     {
         Assert.Equal(HtTopLeft, ComputeResizeBorderHit(101, 51, 100, 50, 900, 650, 8, 8, 5));
@@ -258,7 +287,14 @@ public class WindowBackdropAndChromeTests
             borderX: 8, borderY: 8, topBorderY: 5, Callback);
         Assert.Equal(HtMaxButton, maxHit);
 
-        // 顶部 2px 边缘在普通态优先缩放（HTTOP）
+        // #289：最大化按钮上缘（顶部 5px 内但未触及右角）优先返回 HTMAXBUTTON，不被 HTTOP 抢走
+        int maxTopEdgeHit = ResolveNonClientHitTest(
+            screenX: 920, screenY: 2, 0, 0, 1000, 700, new Point(920, 2),
+            WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,
+            borderX: 8, borderY: 8, topBorderY: 5, Callback);
+        Assert.Equal(HtMaxButton, maxTopEdgeHit);
+
+        // 顶部 2px 边缘在普通态（非按钮区）优先缩放（HTTOP）
         int topEdgeHit = ResolveNonClientHitTest(
             screenX: 500, screenY: 2, 0, 0, 1000, 700, new Point(500, 2),
             WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,

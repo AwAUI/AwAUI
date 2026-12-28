@@ -164,4 +164,42 @@ public class InjectDirectiveTests
         Assert.DoesNotContain("this.Analytics", propsSection);
         Assert.DoesNotContain("this.Store", propsSection);
     }
+
+    [Fact]
+    public void Sealed_component_inject_emits_private_property_without_cs0628()
+    {
+        // Issue #303: sealed 组件上的 @inject 生成 private 属性，避免 CS0628 告警
+        var direct = MarkupCompiler.Compile(
+            "@inject ILogger Logger\n<div>@Logger</div>",
+            "SealedDirect.awaui",
+            new CSharpEmitOptions
+            {
+                EmitLineDirectives = false,
+                ClassInfo = new ComponentClassInfo(Array.Empty<ComponentPropDeclaration>(), baseHasGlue: false, isSealed: true),
+            });
+        Assert.Empty(direct.Diagnostics);
+        Assert.Contains("private ILogger Logger", direct.GeneratedCode);
+        Assert.DoesNotContain("protected ILogger Logger", direct.GeneratedCode);
+
+        var result = new GeneratorHarness { RootNamespace = "App" }
+            .CSharp("SealedInjectPage.awaui.cs", """
+                namespace App;
+                public interface IMainViewModel { string Title { get; } }
+                public sealed partial class SealedInjectPage
+                {
+                    string ReadTitle() => VM.Title;
+                }
+                """)
+            .Awaui("SealedInjectPage.awaui", """
+                @inject IMainViewModel VM
+                <div><text>@ReadTitle()</text></div>
+                """)
+            .Run();
+
+        result.AssertNoErrors();
+        Assert.DoesNotContain(result.AllDiagnostics, d => d.Id == "CS0628");
+        string generated = result.Generated("SealedInjectPage.awaui");
+        Assert.Matches(@"private\s+(?:#line[^\n]*\n\s*)?IMainViewModel VM", generated);
+        Assert.DoesNotMatch(@"protected\s+(?:#line[^\n]*\n\s*)?IMainViewModel VM", generated);
+    }
 }

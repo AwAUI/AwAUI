@@ -11,10 +11,12 @@
   <ItemGroup Condition="'$(AwAUIUseMarkup)' == 'true'">
     <ProjectReference Include="$(RepoRoot)src/Markup/AwAUI.Markup.Generator/AwAUI.Markup.Generator.csproj"
                       OutputItemType="Analyzer"
-                      ReferenceOutputAssembly="false" />
+                      ReferenceOutputAssembly="false"
+                      GlobalPropertiesToRemove="PublishAot;SelfContained" />
     <ProjectReference Include="$(RepoRoot)src/tools/AwAUI.Generators/AwAUI.Generators.csproj"
                       OutputItemType="Analyzer"
-                      ReferenceOutputAssembly="false" />
+                      ReferenceOutputAssembly="false"
+                      GlobalPropertiesToRemove="PublishAot;SelfContained" />
   </ItemGroup>
   <Import Project="$(RepoRoot)src/Markup/AwAUI.Markup.Generator/buildTransitive/AwAUI.Markup.targets"
           Condition="'$(AwAUIUseMarkup)' == 'true'" />

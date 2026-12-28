@@ -33,7 +33,7 @@ public sealed class PerfDevToolsDomain : DevToolsDomain
 
     internal PerfDevToolsDomain() : base("Perf", DiagnosticCategory.Frame, DiagnosticCategory.Paint) { }
 
-    sealed class RingBuffer
+    sealed class RingBuffer : IReadOnlyList<PerfFrameSample>
     {
         readonly PerfFrameSample[] _buffer;
         int _head;
@@ -42,6 +42,15 @@ public sealed class PerfDevToolsDomain : DevToolsDomain
         public RingBuffer(int capacity) => _buffer = new PerfFrameSample[capacity];
 
         public int Count => _count;
+
+        public PerfFrameSample this[int index] => _buffer[(_head + index) % _buffer.Length];
+
+        public IEnumerator<PerfFrameSample> GetEnumerator()
+        {
+            for (int i = 0; i < _count; i++) yield return this[i];
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 
         public void Add(PerfFrameSample sample)
         {
@@ -356,7 +365,7 @@ public sealed class PerfDevToolsDomain : DevToolsDomain
                 state.RecordedCount++;
             }
             realtime = state.Realtime;
-            fps = realtime ? PerfMetricsCalculator.ComputeSlidingFps(state.RecentBuffer.ToArray()) : null;
+            fps = realtime ? PerfMetricsCalculator.ComputeSlidingFps(state.RecentBuffer) : null;
         }
         if (realtime) Emit("frame", PerfJson(sample, fps), target.Id);
     }

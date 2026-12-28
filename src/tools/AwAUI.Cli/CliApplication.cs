@@ -48,6 +48,23 @@ public static class CliApplication
         }
     }
 
+    /// <summary>
+    /// 模板中默认引用的推荐组件库 AwA.Arc（NuGet 包 <c>AwAUI.Arc</c>）版本，来自根目录 <c>Directory.Build.props</c> 的
+    /// <c>AwAUIArcVersion</c>。<c>awaui new</c> 用它替换模板中的 <c>__AWAUI_ARC_VERSION__</c>。
+    /// </summary>
+    public static string ArcPackageVersion
+    {
+        get
+        {
+            foreach (AssemblyMetadataAttribute attr in typeof(CliApplication).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>())
+            {
+                if (string.Equals(attr.Key, "AwAUIArcVersion", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(attr.Value))
+                    return attr.Value;
+            }
+            return "0.3.11";
+        }
+    }
+
     /// <summary>运行一条命令并返回进程退出码。</summary>
     public static int Run(string[] args, TextWriter output, TextWriter error)
     {
@@ -354,13 +371,13 @@ public static class CliApplication
                     case "--ui":
                         if (++i >= args.Count)
                         {
-                            error.WriteLine("awaui: 选项 --ui 缺少组件栈名称（shadcn | arc | fluent）。");
+                            error.WriteLine("awaui: 选项 --ui 缺少组件栈名称（arc | shadcn | fluent）。");
                             return ExitFailure;
                         }
                         string ui = args[i].Trim().ToLowerInvariant();
-                        if (ui is not ("shadcn" or "arc" or "fluent"))
+                        if (ui is not ("arc" or "shadcn" or "fluent"))
                         {
-                            error.WriteLine("awaui: --ui 只支持 shadcn、arc 或 fluent，实际为 '" + args[i] + "'。");
+                            error.WriteLine("awaui: --ui 只支持 arc、shadcn 或 fluent，实际为 '" + args[i] + "'。");
                             return ExitFailure;
                         }
                         parameters["UiStack"] = ui;
@@ -1169,12 +1186,12 @@ public static class CliApplication
     const string NewHelp =
         "用法: awaui new [选项] <项目名>\n" +
         "\n" +
-        "从模板创建项目。默认模板为 awaui-app（桌面）；跨端多端模板为 awaui-cross。\n" +
+        "从模板创建项目。默认模板为 awaui-app（桌面，默认使用推荐组件库 AwA.Arc）；跨端多端模板为 awaui-cross。\n" +
         "\n" +
         "选项:\n" +
         "  -l, --list                 列出所有可用模板\n" +
         "  -o, --output <目录>        输出目录（默认当前目录）\n" +
-        "  -t, --template <名称>      模板的 shortName（默认 awaui-app）\n" +
+        "  -t, --template <名称>      模板的 shortName（默认 awaui-app；也可用 awaui-arc / awaui-cross 等）\n" +
         "      --templates <目录>     模板根目录（默认从仓库结构自动查找）\n" +
         "      --platforms <列表>     多端模板目标平台，逗号分隔：desktop,browser,ios,android,harmony 或 all\n" +
         "      --desktop/--no-desktop 开关桌面端头项目\n" +
@@ -1182,7 +1199,7 @@ public static class CliApplication
         "      --ios/--no-ios         开关 iOS 端头项目\n" +
         "      --android/--no-android 开关 Android 端头项目\n" +
         "      --harmony/--no-harmony 开关 HarmonyOS NEXT 端头项目\n" +
-        "      --ui <shadcn|arc|fluent> 选择 UI 组件栈（默认按模板决定）\n" +
+        "      --ui <arc|shadcn|fluent> 选择 UI 组件栈（默认 arc，即推荐的 AwA.Arc）\n" +
         "      --mvvm/--no-mvvm       开关 AwAUI.Mvvm 视图模型脚手架\n" +
         "      --tests/--no-tests     开关 AwAUI.Headless 单元测试项目\n" +
         "      --devtools/--no-devtools 开关 DevTools（Debug 构建：桌面面板窗口，浏览器 / 移动端内嵌面板与远程检查）\n" +
