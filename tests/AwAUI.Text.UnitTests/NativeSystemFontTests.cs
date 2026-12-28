@@ -164,6 +164,26 @@ public class NativeSystemFontTests
     }
 
     [Fact]
+    public void Fallback_prefers_system_family_named_in_query_before_native_character_fallback()
+    {
+        // CSS font-family 显式列出的系统字体族（例如 "Geist", "PingFang SC", "Microsoft YaHei"）
+        // 在缺字回退时应优先于操作系统的无族名默认回退（避免英文系统对汉字混用日/中字体）。
+        var native = new StubNative
+        {
+            Family = name => name == "Preferred Fallback" ? new SystemFontFile(NotoPath) : null,
+            Character = _ => new SystemFontFile(AbelPath),
+        };
+        var fonts = Collection(native);
+        fonts.Register(TestFonts.Bytes(TestFonts.Abel));
+
+        var query = new FontQuery(new[] { "Abel", "Preferred Fallback" });
+        var face = fonts.Fallback('Ж', query, "en-US");
+        Assert.NotNull(face);
+        Assert.Equal("Noto Sans", face!.Descriptor.FamilyName);
+        Assert.Empty(native.Fallbacks);
+    }
+
+    [Fact]
     public void Hiding_outline_tables_keeps_the_rest_of_the_font()
     {
         var data = File.ReadAllBytes(NotoPath);

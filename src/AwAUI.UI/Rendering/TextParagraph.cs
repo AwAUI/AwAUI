@@ -623,11 +623,11 @@ internal sealed class TextStyleMapper
     const int CacheGenCapacity = MaxCacheEntries / 2;
 
     /// <summary>
-    /// 进程的语言环境（BCP 47）：解析 <c>locl</c> 特性、汉字变体与字体回退（design/19「字体回退」）。
+    /// 当前线程/进程的语言环境（BCP 47）：解析 <c>locl</c> 特性、汉字变体与字体回退（design/19「字体回退」）。
     /// 与 Avalonia 相同，内建控件没有独立的 <c>Language</c> 属性，默认取 <see cref="CultureInfo.CurrentUICulture"/>；
-    /// 元素上的 <c>lang</c> 目前只参与 <c>:lang()</c> 选择器。
+    /// 动态读取以便应用启动后设置或切换 UI 语言时生效。
     /// </summary>
-    static readonly string? s_locale = CultureInfo.CurrentUICulture.Name is { Length: > 0 } name ? name : null;
+    static string? CurrentLocale => CultureInfo.CurrentUICulture.Name is { Length: > 0 } name ? name : null;
 
     /// <summary>每个样式最多映射的 OpenType 特性数（font-feature-settings 与 font-variant-* 合计）。</summary>
     const int MaxFeatures = 64;
@@ -636,27 +636,30 @@ internal sealed class TextStyleMapper
     /// <param name="baselineShift">行内元素的 <c>vertical-align</c> 换算出的基线偏移（px，向上为正，见 <see cref="BaselineShiftOf"/>）。</param>
     public TextStyle Get(ComputedStyle s, float alphaFactor = 1f, DecorationInfo inherited = default, float baselineShift = 0)
     {
+        var locale = CurrentLocale;
         if (alphaFactor != 1f || s.IsAnimatedSample)
-            return Create(s, alphaFactor, DecorationInfo.Combine(DecorationInfo.Of(s), inherited), baselineShift);
-        // 前置的按引用共享表：样式相同的元素共享计算样式实例，同一（计算样式, 传播来的装饰, 基线偏移）直接得到同一个文本样式，
+            return Create(s, alphaFactor, DecorationInfo.Combine(DecorationInfo.Of(s), inherited), baselineShift, locale);
+        // 前置的按引用共享表：样式相同的元素共享计算样式实例，同一（计算样式, 传播来的装饰, 基线偏移, 语言环境）直接得到同一个文本样式，
         // 不必再取装饰、按分组内容求哈希查主表（列表的每行文字原来都要走一遍）。两路组相联，按最近使用排序
         int set = 2 * (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s) & (TextStyleSets - 1));
         var front = _textStyleFront;
         ref var first = ref front[set];
-        if (ReferenceEquals(first.Source, s) && first.Inherited.Equals(inherited) && first.Shift.Equals(baselineShift)) return first.Style!;
+        if (ReferenceEquals(first.Source, s) && first.Inherited.Equals(inherited) && first.Shift.Equals(baselineShift)
+            && string.Equals(first.Style!.Locale, locale, StringComparison.Ordinal)) return first.Style!;
         ref var second = ref front[set + 1];
         var hit = second;
-        if (!(ReferenceEquals(hit.Source, s) && hit.Inherited.Equals(inherited) && hit.Shift.Equals(baselineShift)))
-            hit = (s, inherited, baselineShift, GetShared(s, inherited, baselineShift));
+        if (!(ReferenceEquals(hit.Source, s) && hit.Inherited.Equals(inherited) && hit.Shift.Equals(baselineShift)
+            && string.Equals(hit.Style!.Locale, locale, StringComparison.Ordinal)))
+            hit = (s, inherited, baselineShift, GetShared(s, inherited, baselineShift, locale));
         second = first;
         first = hit;
         return hit.Style!;
     }
 
-    TextStyle GetShared(ComputedStyle s, in DecorationInfo inherited, float baselineShift)
+    TextStyle GetShared(ComputedStyle s, in DecorationInfo inherited, float baselineShift, string? locale)
     {
         var deco = DecorationInfo.Combine(DecorationInfo.Of(s), inherited);
-        var key = (s.FontGroup, s.TextGroup, deco, baselineShift, s_locale);
+        var key = (s.FontGroup, s.TextGroup, deco, baselineShift, locale);
         if (_cache.TryGetValue(key, out var ts)) return ts;
         if (_cachePrev.TryGetValue(key, out ts))
         {
@@ -664,7 +667,7 @@ internal sealed class TextStyleMapper
             _cache[key] = ts;
             return ts;
         }
-        ts = Create(s, 1f, deco, baselineShift);
+        ts = Create(s, 1f, deco, baselineShift, locale);
         if (_cache.Count >= CacheGenCapacity) RotateCache();
         _cache[key] = ts;
         return ts;
@@ -714,7 +717,7 @@ internal sealed class TextStyleMapper
         _ => 1.2f * s.FontSize,
     };
 
-    static TextStyle Create(ComputedStyle s, float alphaFactor, in DecorationInfo deco, float baselineShift)
+    static TextStyle Create(ComputedStyle s, float alphaFactor, in DecorationInfo deco, float baselineShift, string? locale)
     {
         // -webkit-text-fill-color 的初始值是 currentColor（即 color）
         var color = s.ResolveColor(s.WebkitTextFillColor);
@@ -751,7 +754,7 @@ internal sealed class TextStyleMapper
             Features = MapFeatures(s),
             Variation = MapVariation(s.FontVariationSettings),
             BaselineShift = baselineShift,
-            Locale = s_locale,
+            Locale = locale,
         };
     }
 
