@@ -123,6 +123,171 @@ public class NativeDialogLogicTests
     public void Shared_yes_no_table_keys_on_the_primary_language(string? language, string yes, string no) =>
         Assert.Equal((yes, no), MessageBoxButtonLabels.YesNo(language));
 
+    [Fact]
+    public void Mac_sheet_block_claims_context_once_and_keeps_deferred_alert_separate()
+    {
+        var context = (IntPtr)0x1234;
+        var alert = (IntPtr)0x5678;
+        var block = new MacDialogSheetBlock { Context = context };
+
+        Assert.True(block.TryClaimContext(out var claimed));
+        Assert.Equal(context, claimed);
+        Assert.Equal(IntPtr.Zero, block.Context);
+
+        block.ArmDeferredAlert(alert);
+        Assert.Equal(IntPtr.Zero, block.Context);
+        Assert.Equal(alert, block.DeferredAlert);
+
+        Assert.False(block.TryClaimContext(out var duplicate));
+        Assert.Equal(IntPtr.Zero, duplicate);
+        Assert.Equal(IntPtr.Zero, block.Context);
+        Assert.Equal(alert, block.DeferredAlert);
+
+        Assert.Equal(alert, block.TakeDeferredAlert());
+        Assert.Equal(IntPtr.Zero, block.DeferredAlert);
+        Assert.Equal(IntPtr.Zero, block.TakeDeferredAlert());
+    }
+
+    [Theory]
+    [InlineData(0, 0, 0, false)]
+    [InlineData(0, 1, 1, false)]
+    [InlineData(1, 0, 1, false)]
+    [InlineData(1, 1, 0, false)]
+    [InlineData(1, 1, 1, true)]
+    public void Mac_deferred_sheet_blocks_require_all_gcd_symbols(int globalBlock, int mainQueue, int dispatchAsync, bool expected) =>
+        Assert.Equal(expected, MacDialogSheetLifetime.CanUseDeferredSheetBlocks(
+            (IntPtr)globalBlock, (IntPtr)mainQueue, (IntPtr)dispatchAsync));
+
+    [Fact]
+    public void Mac_sheet_completion_defers_alert_and_block_cleanup_until_the_scheduled_turn()
+    {
+        var alert = (IntPtr)0x100;
+        var sheetWindow = (IntPtr)0x200;
+        var block = (IntPtr)0x300;
+        var lifetime = new MacDialogSheetLifetime(alert, sheetWindow,
+            new[] { MessageBoxResult.Ok, MessageBoxResult.Cancel }, MessageBoxResult.Cancel);
+        var events = new List<string>();
+        IntPtr scheduledAlert = IntPtr.Zero;
+        IntPtr scheduledBlock = IntPtr.Zero;
+        void RunDeferredCleanup()
+        {
+            events.Add("release:" + scheduledAlert);
+            events.Add("free:" + scheduledBlock);
+        }
+
+        bool completed = lifetime.Complete(MacDialogSheetLifetime.FirstButtonResponse, block,
+            result => events.Add("result:" + result),
+            (a, b) =>
+            {
+                scheduledAlert = a;
+                scheduledBlock = b;
+                events.Add("schedule");
+            });
+
+        Assert.True(completed);
+        Assert.Equal(alert, scheduledAlert);
+        Assert.Equal(block, scheduledBlock);
+        Assert.Equal(new[] { "result:Ok", "schedule" }, events);
+        RunDeferredCleanup();
+        Assert.Equal(new[] { "result:Ok", "schedule", "release:" + alert, "free:" + block }, events);
+    }
+
+    [Fact]
+    public void Mac_sheet_completion_disposes_cancellation_and_blocks_late_abort_from_touching_the_alert()
+    {
+        var lifetime = new MacDialogSheetLifetime((IntPtr)0x100, (IntPtr)0x200,
+            new[] { MessageBoxResult.Ok, MessageBoxResult.Cancel }, MessageBoxResult.Cancel);
+        using var cts = new CancellationTokenSource();
+        int tokenCallbacks = 0;
+        int endSheetCalls = 0;
+        int alertTouches = 0;
+        MessageBoxResult? completedResult = null;
+        lifetime.SetCancellation(cts.Token.Register(() => tokenCallbacks++));
+
+        bool completed = lifetime.Complete(MacDialogSheetLifetime.AbortResponse, (IntPtr)0x300,
+            result => completedResult = result, (_, _) => { });
+
+        Assert.True(completed);
+        Assert.Equal(MessageBoxResult.Cancel, completedResult);
+        cts.Cancel();
+        Assert.Equal(0, tokenCallbacks);
+        if (lifetime.TryBeginAbort())
+        {
+            alertTouches++;
+            endSheetCalls++;
+        }
+        Assert.Equal(0, alertTouches);
+        Assert.Equal(0, endSheetCalls);
+    }
+
+    [Fact]
+    public void Mac_sheet_abort_is_allowed_while_completion_is_pending()
+    {
+        var lifetime = new MacDialogSheetLifetime((IntPtr)0x100, (IntPtr)0x200,
+            new[] { MessageBoxResult.Ok, MessageBoxResult.Cancel }, MessageBoxResult.Cancel);
+        Assert.True(lifetime.TryBeginAbort());
+    }
+
+    [Fact]
+    public void Mac_sheet_completion_is_idempotent_for_duplicate_and_reentrant_callbacks()
+    {
+        var alert = (IntPtr)0x100;
+        var block = (IntPtr)0x300;
+        var lifetime = new MacDialogSheetLifetime(alert, (IntPtr)0x200,
+            new[] { MessageBoxResult.Ok, MessageBoxResult.Cancel }, MessageBoxResult.Cancel);
+        int resultCount = 0;
+        int releaseCount = 0;
+        int freeCount = 0;
+        var deferredCleanups = new List<Action>();
+
+        bool CompleteAgain() => lifetime.Complete(MacDialogSheetLifetime.FirstButtonResponse, block,
+            _ =>
+            {
+                resultCount++;
+                if (resultCount == 1) Assert.False(CompleteAgain());
+            },
+            (_, _) => deferredCleanups.Add(() =>
+            {
+                releaseCount++;
+                freeCount++;
+            }));
+
+        Assert.True(CompleteAgain());
+        Assert.False(lifetime.Complete(MacDialogSheetLifetime.FirstButtonResponse, block, _ => { },
+            (_, _) => deferredCleanups.Add(() =>
+            {
+                releaseCount++;
+                freeCount++;
+            })));
+        Assert.Equal(0, releaseCount);
+        Assert.Equal(0, freeCount);
+        foreach (var cleanup in deferredCleanups) cleanup();
+        Assert.Equal(1, resultCount);
+        Assert.Single(deferredCleanups);
+        Assert.Equal(1, releaseCount);
+        Assert.Equal(1, freeCount);
+    }
+
+    [Fact]
+    public void Mac_modal_completion_disposes_cancellation_and_cleans_up_after_run_modal_returned()
+    {
+        var lifetime = new MacDialogSheetLifetime((IntPtr)0x100, IntPtr.Zero,
+            new[] { MessageBoxResult.Ok }, MessageBoxResult.None);
+        using var cts = new CancellationTokenSource();
+        int tokenCallbacks = 0;
+        int releaseCount = 0;
+        lifetime.SetCancellation(cts.Token.Register(() => tokenCallbacks++));
+
+        Assert.False(lifetime.TryBeginAbort());
+        Assert.True(lifetime.Complete(MacDialogSheetLifetime.FirstButtonResponse, IntPtr.Zero,
+            _ => { }, (_, _) => releaseCount++));
+        cts.Cancel();
+
+        Assert.Equal(0, tokenCallbacks);
+        Assert.Equal(1, releaseCount);
+        Assert.False(lifetime.TryBeginAbort());
+    }
+
     // ------------------------------------------------------------ Windows 分享（WinRT DataTransferManager）
 
     /// <summary>WinRT 参数化接口 IID：UUID v5，命名空间 11f47ad5-7b73-42c0-abae-878b1e16adee，SHA-1 覆盖 UTF-8 签名。</summary>

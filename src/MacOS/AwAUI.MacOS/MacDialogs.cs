@@ -14,9 +14,6 @@ namespace AwAUI.MacOS;
 /// </summary>
 internal sealed unsafe class MacDialogService : DialogService
 {
-    const long FirstButton = 1000; // NSAlertFirstButtonReturn
-    const long AbortResponse = -1001; // NSModalResponseAbort
-
     [StructLayout(LayoutKind.Sequential)]
     struct BlockDescriptor
     {
@@ -24,30 +21,20 @@ internal sealed unsafe class MacDialogService : DialogService
         public UIntPtr Size;
     }
 
-    // 块字面量 + 尾随的上下文句柄（全局块不会被复制，invoke 通过块指针读到它）
-    [StructLayout(LayoutKind.Sequential)]
-    struct ContextBlock
-    {
-        public IntPtr Isa;
-        public int Flags;
-        public int Reserved;
-        public IntPtr Invoke;
-        public IntPtr Descriptor;
-        public IntPtr Context;
-    }
-
-    sealed class AlertRequest(TaskCompletionSource<MessageBoxResult> completion, IntPtr alert, MessageBoxResult[] buttons, MessageBoxResult dismissed)
+    sealed class AlertRequest(TaskCompletionSource<MessageBoxResult> completion, IntPtr alert,
+        MessageBoxResult[] buttons, MessageBoxResult dismissed, IntPtr sheetWindow)
     {
         public TaskCompletionSource<MessageBoxResult> Completion { get; } = completion;
         public IntPtr Alert { get; } = alert;
-        public MessageBoxResult[] Buttons { get; } = buttons;
-        public MessageBoxResult Dismissed { get; } = dismissed;
-        public IntPtr SheetWindow;
+        public IntPtr SheetWindow { get; } = sheetWindow;
+        public MacDialogSheetLifetime Lifetime { get; } = new(alert, sheetWindow, buttons, dismissed);
     }
 
     static readonly object s_gate = new();
     static IntPtr s_globalBlockIsa;
     static IntPtr s_descriptor;
+    static IntPtr s_dispatchMainQueue;
+    static IntPtr s_dispatchAsyncF;
     static bool s_initialized;
 
     readonly MacPlatform _platform;
@@ -109,7 +96,6 @@ internal sealed unsafe class MacDialogService : DialogService
                 }
             }
 
-            var request = new AlertRequest(tcs, alert, results, cancelIndex >= 0 ? results[cancelIndex] : MessageBoxResult.None);
             IntPtr window = (options.Owner as MacWindow)?.WindowHandle ?? IntPtr.Zero;
             if (window == IntPtr.Zero)
             {
@@ -118,33 +104,48 @@ internal sealed unsafe class MacDialogService : DialogService
                 if (window == IntPtr.Zero) window = Send(app, Sel("mainWindow"));
             }
 
+            var request = new AlertRequest(tcs, alert, results,
+                cancelIndex >= 0 ? results[cancelIndex] : MessageBoxResult.None, window);
             if (window != IntPtr.Zero && EnsureBlocks())
             {
-                var block = (ContextBlock*)NativeMemory.Alloc((nuint)sizeof(ContextBlock));
-                *block = new ContextBlock
+                MacDialogSheetBlock* block = null;
+                GCHandle contextHandle = default;
+                bool contextAllocated = false;
+                try
                 {
-                    Isa = s_globalBlockIsa,
-                    Flags = 1 << 28, // BLOCK_IS_GLOBAL：系统复制时返回同一指针，由回调负责释放
-                    Invoke = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, long, void>)&OnSheetEnd,
-                    Descriptor = s_descriptor,
-                    Context = GCHandle.ToIntPtr(GCHandle.Alloc(request)),
-                };
-                request.SheetWindow = window;
-                SendVoid(alert, Sel("beginSheetModalForWindow:completionHandler:"), window, (IntPtr)block);
-                if (cancellationToken.CanBeCanceled)
-                {
-                    cancellationToken.Register(() => _platform.Dispatcher.Post(() =>
+                    block = (MacDialogSheetBlock*)NativeMemory.Alloc((nuint)sizeof(MacDialogSheetBlock));
+                    contextHandle = GCHandle.Alloc(request);
+                    contextAllocated = true;
+                    *block = new MacDialogSheetBlock
                     {
-                        if (tcs.Task.IsCompleted) return;
-                        var sheet = Send(alert, Sel("window"));
-                        if (sheet != IntPtr.Zero) SendVoid(window, Sel("endSheet:returnCode:"), sheet, (IntPtr)AbortResponse);
-                    }));
+                        Isa = s_globalBlockIsa,
+                        Flags = 1 << 28, // BLOCK_IS_GLOBAL：系统复制时返回同一指针，完成后的下一个主队列轮次释放
+                        Invoke = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, long, void>)&OnSheetEnd,
+                        Descriptor = s_descriptor,
+                        Context = GCHandle.ToIntPtr(contextHandle),
+                    };
+                    if (cancellationToken.CanBeCanceled)
+                    {
+                        var registration = cancellationToken.Register(() => _platform.Dispatcher.Post(() => AbortSheet(request)));
+                        request.Lifetime.SetCancellation(registration);
+                    }
+                    SendVoid(alert, Sel("beginSheetModalForWindow:completionHandler:"), window, (IntPtr)block);
+                    return;
                 }
-                return;
+                catch
+                {
+                    // 这里的异常只能发生在进入 AppKit 之前（Objective-C 异常不会经 objc_msgSend 封送）：
+                    // sheet 尚未开始，托管侧仍拥有 block 与 alert 的 +1 引用，必须同步回收并使已排队的取消失效。
+                    request.Lifetime.Abandon();
+                    if (contextAllocated) contextHandle.Free();
+                    if (block != null) NativeMemory.Free(block);
+                    Release(alert);
+                    throw;
+                }
             }
 
             long response = (long)Send(alert, Sel("runModal"));
-            Complete(request, response);
+            Complete(request, response, IntPtr.Zero, static (a, _) => Release(a));
         }
         finally { objc_autoreleasePoolPop(pool); }
     }
@@ -173,41 +174,95 @@ internal sealed unsafe class MacDialogService : DialogService
         }, language);
     }
 
-    static void Complete(AlertRequest request, long response)
+    static void AbortSheet(AlertRequest request)
     {
-        long index = response - FirstButton;
-        var result = index >= 0 && index < request.Buttons.Length ? request.Buttons[index] : request.Dismissed;
-        request.Completion.TrySetResult(result);
-        Release(request.Alert);
+        if (!request.Lifetime.TryBeginAbort()) return;
+        var sheet = Send(request.Alert, Sel("window"));
+        if (sheet != IntPtr.Zero)
+            SendVoid(request.SheetWindow, Sel("endSheet:returnCode:"), sheet, (IntPtr)MacDialogSheetLifetime.AbortResponse);
     }
+
+    static void Complete(AlertRequest request, long response, IntPtr blockPtr, Action<IntPtr, IntPtr> scheduleRelease) =>
+        request.Lifetime.Complete(response, blockPtr,
+            result =>
+            {
+                request.Completion.TrySetResult(result);
+            }, scheduleRelease);
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     static void OnSheetEnd(IntPtr blockPtr, long response)
     {
-        var block = (ContextBlock*)blockPtr;
-        if (block == null || block->Context == IntPtr.Zero) return;
-        var handle = GCHandle.FromIntPtr(block->Context);
-        block->Context = IntPtr.Zero;
+        var block = (MacDialogSheetBlock*)blockPtr;
+        if (block == null || !block->TryClaimContext(out var handlePtr)) return;
+        var handle = GCHandle.FromIntPtr(handlePtr);
         var request = handle.Target as AlertRequest;
         handle.Free();
-        NativeMemory.Free(block);
-        if (request is not null) Complete(request, response);
+        if (request is null)
+        {
+            ScheduleDeferredSheetCleanup(IntPtr.Zero, blockPtr);
+            return;
+        }
+        Complete(request, response, blockPtr, ScheduleDeferredSheetCleanup);
+    }
+
+    /// <summary>
+    /// 把 NSAlert 与 completion block 的释放推迟到 GCD 主队列的下一轮。AppKit 在 block->Invoke 返回后还会
+    /// 读取 block flags 执行 Block_release，同步 free 是 use-after-free；MacDispatcher 的 Drain 会执行本回合新投递的操作，
+    /// 因此这里必须直接使用 <c>dispatch_async_f</c>。若系统符号不可用，宁可保留这块内存也不能冒险同步释放。
+    /// </summary>
+    static void ScheduleDeferredSheetCleanup(IntPtr alert, IntPtr blockPtr)
+    {
+        if (blockPtr == IntPtr.Zero)
+        {
+            Release(alert);
+            return;
+        }
+        var block = (MacDialogSheetBlock*)blockPtr;
+        block->ArmDeferredAlert(alert);
+        if (s_dispatchMainQueue == IntPtr.Zero || s_dispatchAsyncF == IntPtr.Zero) return;
+        var dispatchAsync = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)s_dispatchAsyncF;
+        dispatchAsync(s_dispatchMainQueue, blockPtr,
+            (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, void>)&OnDeferredSheetCleanup);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static void OnDeferredSheetCleanup(IntPtr context)
+    {
+        var pool = objc_autoreleasePoolPush();
+        try
+        {
+            var block = (MacDialogSheetBlock*)context;
+            if (block == null) return;
+            var alert = block->TakeDeferredAlert();
+            Release(alert);
+            NativeMemory.Free(block);
+        }
+        finally { objc_autoreleasePoolPop(pool); }
     }
 
     static bool EnsureBlocks()
     {
         lock (s_gate)
         {
-            if (s_initialized) return s_globalBlockIsa != IntPtr.Zero;
+            if (s_initialized)
+                return MacDialogSheetLifetime.CanUseDeferredSheetBlocks(s_globalBlockIsa, s_dispatchMainQueue, s_dispatchAsyncF);
             s_initialized = true;
-            if (NativeLibrary.TryLoad("/usr/lib/libSystem.B.dylib", out var lib)
-                && NativeLibrary.TryGetExport(lib, "_NSConcreteGlobalBlock", out var isa))
+            if (NativeLibrary.TryLoad("/usr/lib/libSystem.B.dylib", out var lib))
             {
-                s_globalBlockIsa = isa;
-                s_descriptor = (IntPtr)NativeMemory.Alloc((nuint)sizeof(BlockDescriptor));
-                *(BlockDescriptor*)s_descriptor = new BlockDescriptor { Size = (UIntPtr)sizeof(ContextBlock) };
+                NativeLibrary.TryGetExport(lib, "_NSConcreteGlobalBlock", out var isa);
+                NativeLibrary.TryGetExport(lib, "_dispatch_main_q", out var mainQueue);
+                NativeLibrary.TryGetExport(lib, "dispatch_async_f", out var dispatchAsync);
+                if (MacDialogSheetLifetime.CanUseDeferredSheetBlocks(isa, mainQueue, dispatchAsync))
+                {
+                    var descriptor = (IntPtr)NativeMemory.Alloc((nuint)sizeof(BlockDescriptor));
+                    *(BlockDescriptor*)descriptor = new BlockDescriptor { Size = (UIntPtr)sizeof(MacDialogSheetBlock) };
+                    s_globalBlockIsa = isa;
+                    s_dispatchMainQueue = mainQueue;
+                    s_dispatchAsyncF = dispatchAsync;
+                    s_descriptor = descriptor;
+                }
             }
-            return s_globalBlockIsa != IntPtr.Zero;
+            return MacDialogSheetLifetime.CanUseDeferredSheetBlocks(s_globalBlockIsa, s_dispatchMainQueue, s_dispatchAsyncF);
         }
     }
 }
