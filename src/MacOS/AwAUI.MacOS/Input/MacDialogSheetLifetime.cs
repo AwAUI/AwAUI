@@ -7,7 +7,8 @@ namespace AwAUI.MacOS;
 
 /// <summary>
 /// Objective-C completion block 的精确内存布局。<see cref="Context"/> 只在 sheet 完成前保存托管句柄；
-/// 完成后的待释放 alert 放在独立的 <see cref="DeferredAlert"/>，因此重复回调不可能把 alert 误读成句柄。
+/// 完成后的待释放 alert 与 sheet window 放在独立的 <see cref="DeferredAlert"/> / <see cref="DeferredWindow"/>，
+/// 因此重复回调不可能把原生对象误读成句柄。
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct MacDialogSheetBlock
@@ -19,6 +20,7 @@ internal struct MacDialogSheetBlock
     public IntPtr Descriptor;
     public IntPtr Context;
     public IntPtr DeferredAlert;
+    public IntPtr DeferredWindow;
 
     public bool TryClaimContext(out IntPtr context)
     {
@@ -26,9 +28,15 @@ internal struct MacDialogSheetBlock
         return context != IntPtr.Zero;
     }
 
-    public void ArmDeferredAlert(IntPtr alert) => DeferredAlert = alert;
+    public void ArmDeferredCleanup(IntPtr alert, IntPtr sheetWindow)
+    {
+        DeferredAlert = alert;
+        DeferredWindow = sheetWindow;
+    }
 
     public IntPtr TakeDeferredAlert() => Interlocked.Exchange(ref DeferredAlert, IntPtr.Zero);
+
+    public IntPtr TakeDeferredWindow() => Interlocked.Exchange(ref DeferredWindow, IntPtr.Zero);
 }
 
 /// <summary>
@@ -73,7 +81,8 @@ internal sealed class MacDialogSheetLifetime
                 return;
             }
         }
-        cancellation.Dispose();
+        // 使用非阻塞 Unregister 避免在 AppKit 回调栈上等待并发 cts.Cancel()
+        cancellation.Unregister();
     }
 
     /// <summary>只有 sheet 仍未完成且两个原生句柄都由未完成状态保活时，取消回调才能结束 sheet。</summary>
@@ -84,7 +93,8 @@ internal sealed class MacDialogSheetLifetime
     /// 完成 sheet 或 modal 对话框。返回 true 表示本次调用赢得了完成权；重复 / 重入调用不再设置结果，
     /// 也不再安排第二次释放。原生清理总是经 <paramref name="scheduleDeferredRelease"/> 离开当前回调栈。
     /// </summary>
-    public bool Complete(long response, IntPtr blockPtr, Action<MessageBoxResult> setResult, Action<IntPtr, IntPtr> scheduleDeferredRelease)
+    public bool Complete(long response, IntPtr blockPtr, Action<MessageBoxResult> setResult,
+        Action<IntPtr, IntPtr, IntPtr> scheduleDeferredRelease)
     {
         ArgumentNullException.ThrowIfNull(setResult);
         ArgumentNullException.ThrowIfNull(scheduleDeferredRelease);
@@ -96,7 +106,7 @@ internal sealed class MacDialogSheetLifetime
         }
         finally
         {
-            scheduleDeferredRelease(_alert, blockPtr);
+            scheduleDeferredRelease(_alert, _sheetWindow, blockPtr);
         }
         return true;
     }
@@ -115,7 +125,7 @@ internal sealed class MacDialogSheetLifetime
             cancellation = _cancellation;
             _cancellation = default;
         }
-        cancellation.Dispose();
+        cancellation.Unregister();
     }
 
     MessageBoxResult Map(long response)

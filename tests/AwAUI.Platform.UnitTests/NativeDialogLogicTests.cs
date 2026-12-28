@@ -124,28 +124,35 @@ public class NativeDialogLogicTests
         Assert.Equal((yes, no), MessageBoxButtonLabels.YesNo(language));
 
     [Fact]
-    public void Mac_sheet_block_claims_context_once_and_keeps_deferred_alert_separate()
+    public void Mac_sheet_block_claims_context_once_and_keeps_deferred_cleanup_separate()
     {
         var context = (IntPtr)0x1234;
         var alert = (IntPtr)0x5678;
+        var window = (IntPtr)0x9abc;
         var block = new MacDialogSheetBlock { Context = context };
 
         Assert.True(block.TryClaimContext(out var claimed));
         Assert.Equal(context, claimed);
         Assert.Equal(IntPtr.Zero, block.Context);
 
-        block.ArmDeferredAlert(alert);
+        block.ArmDeferredCleanup(alert, window);
         Assert.Equal(IntPtr.Zero, block.Context);
         Assert.Equal(alert, block.DeferredAlert);
+        Assert.Equal(window, block.DeferredWindow);
 
         Assert.False(block.TryClaimContext(out var duplicate));
         Assert.Equal(IntPtr.Zero, duplicate);
         Assert.Equal(IntPtr.Zero, block.Context);
         Assert.Equal(alert, block.DeferredAlert);
+        Assert.Equal(window, block.DeferredWindow);
 
         Assert.Equal(alert, block.TakeDeferredAlert());
         Assert.Equal(IntPtr.Zero, block.DeferredAlert);
         Assert.Equal(IntPtr.Zero, block.TakeDeferredAlert());
+
+        Assert.Equal(window, block.TakeDeferredWindow());
+        Assert.Equal(IntPtr.Zero, block.DeferredWindow);
+        Assert.Equal(IntPtr.Zero, block.TakeDeferredWindow());
     }
 
     [Theory]
@@ -159,7 +166,7 @@ public class NativeDialogLogicTests
             (IntPtr)globalBlock, (IntPtr)mainQueue, (IntPtr)dispatchAsync));
 
     [Fact]
-    public void Mac_sheet_completion_defers_alert_and_block_cleanup_until_the_scheduled_turn()
+    public void Mac_sheet_completion_defers_alert_window_and_block_cleanup_until_the_scheduled_turn()
     {
         var alert = (IntPtr)0x100;
         var sheetWindow = (IntPtr)0x200;
@@ -168,28 +175,32 @@ public class NativeDialogLogicTests
             new[] { MessageBoxResult.Ok, MessageBoxResult.Cancel }, MessageBoxResult.Cancel);
         var events = new List<string>();
         IntPtr scheduledAlert = IntPtr.Zero;
+        IntPtr scheduledWindow = IntPtr.Zero;
         IntPtr scheduledBlock = IntPtr.Zero;
         void RunDeferredCleanup()
         {
-            events.Add("release:" + scheduledAlert);
+            events.Add("releaseAlert:" + scheduledAlert);
+            events.Add("releaseWindow:" + scheduledWindow);
             events.Add("free:" + scheduledBlock);
         }
 
         bool completed = lifetime.Complete(MacDialogSheetLifetime.FirstButtonResponse, block,
             result => events.Add("result:" + result),
-            (a, b) =>
+            (a, w, b) =>
             {
                 scheduledAlert = a;
+                scheduledWindow = w;
                 scheduledBlock = b;
                 events.Add("schedule");
             });
 
         Assert.True(completed);
         Assert.Equal(alert, scheduledAlert);
+        Assert.Equal(sheetWindow, scheduledWindow);
         Assert.Equal(block, scheduledBlock);
         Assert.Equal(new[] { "result:Ok", "schedule" }, events);
         RunDeferredCleanup();
-        Assert.Equal(new[] { "result:Ok", "schedule", "release:" + alert, "free:" + block }, events);
+        Assert.Equal(new[] { "result:Ok", "schedule", "releaseAlert:" + alert, "releaseWindow:" + sheetWindow, "free:" + block }, events);
     }
 
     [Fact]
@@ -205,7 +216,7 @@ public class NativeDialogLogicTests
         lifetime.SetCancellation(cts.Token.Register(() => tokenCallbacks++));
 
         bool completed = lifetime.Complete(MacDialogSheetLifetime.AbortResponse, (IntPtr)0x300,
-            result => completedResult = result, (_, _) => { });
+            result => completedResult = result, (_, _, _) => { });
 
         Assert.True(completed);
         Assert.Equal(MessageBoxResult.Cancel, completedResult);
@@ -246,7 +257,7 @@ public class NativeDialogLogicTests
                 resultCount++;
                 if (resultCount == 1) Assert.False(CompleteAgain());
             },
-            (_, _) => deferredCleanups.Add(() =>
+            (_, _, _) => deferredCleanups.Add(() =>
             {
                 releaseCount++;
                 freeCount++;
@@ -254,7 +265,7 @@ public class NativeDialogLogicTests
 
         Assert.True(CompleteAgain());
         Assert.False(lifetime.Complete(MacDialogSheetLifetime.FirstButtonResponse, block, _ => { },
-            (_, _) => deferredCleanups.Add(() =>
+            (_, _, _) => deferredCleanups.Add(() =>
             {
                 releaseCount++;
                 freeCount++;
@@ -280,11 +291,80 @@ public class NativeDialogLogicTests
 
         Assert.False(lifetime.TryBeginAbort());
         Assert.True(lifetime.Complete(MacDialogSheetLifetime.FirstButtonResponse, IntPtr.Zero,
-            _ => { }, (_, _) => releaseCount++));
+            _ => { }, (_, _, _) => releaseCount++));
         cts.Cancel();
 
         Assert.Equal(0, tokenCallbacks);
         Assert.Equal(1, releaseCount);
+        Assert.False(lifetime.TryBeginAbort());
+    }
+
+    [Fact]
+    public void Mac_sheet_abandon_unregisters_cancellation_and_blocks_abort()
+    {
+        var lifetime = new MacDialogSheetLifetime((IntPtr)0x100, (IntPtr)0x200,
+            new[] { MessageBoxResult.Ok, MessageBoxResult.Cancel }, MessageBoxResult.Cancel);
+        using var cts = new CancellationTokenSource();
+        int tokenCallbacks = 0;
+        lifetime.SetCancellation(cts.Token.Register(() => tokenCallbacks++));
+
+        lifetime.Abandon();
+        Assert.False(lifetime.TryBeginAbort());
+        Assert.False(lifetime.Complete(MacDialogSheetLifetime.FirstButtonResponse, (IntPtr)0x300,
+            _ => throw new InvalidOperationException("Should not complete after abandon"),
+            (_, _, _) => throw new InvalidOperationException("Should not schedule cleanup after abandon")));
+
+        cts.Cancel();
+        Assert.Equal(0, tokenCallbacks);
+    }
+
+    [Fact]
+    public void Mac_sheet_set_cancellation_after_complete_or_abandon_unregisters_immediately()
+    {
+        using var cts1 = new CancellationTokenSource();
+        var completedLifetime = new MacDialogSheetLifetime((IntPtr)0x100, (IntPtr)0x200,
+            new[] { MessageBoxResult.Ok }, MessageBoxResult.None);
+        completedLifetime.Complete(MacDialogSheetLifetime.FirstButtonResponse, (IntPtr)0x300, _ => { }, (_, _, _) => { });
+        int callbacks1 = 0;
+        completedLifetime.SetCancellation(cts1.Token.Register(() => callbacks1++));
+        cts1.Cancel();
+        Assert.Equal(0, callbacks1);
+
+        using var cts2 = new CancellationTokenSource();
+        var abandonedLifetime = new MacDialogSheetLifetime((IntPtr)0x100, (IntPtr)0x200,
+            new[] { MessageBoxResult.Ok }, MessageBoxResult.None);
+        abandonedLifetime.Abandon();
+        int callbacks2 = 0;
+        abandonedLifetime.SetCancellation(cts2.Token.Register(() => callbacks2++));
+        cts2.Cancel();
+        Assert.Equal(0, callbacks2);
+    }
+
+    [Fact]
+    public void Mac_sheet_complete_still_schedules_deferred_release_when_set_result_throws()
+    {
+        var alert = (IntPtr)0x100;
+        var window = (IntPtr)0x200;
+        var block = (IntPtr)0x300;
+        var lifetime = new MacDialogSheetLifetime(alert, window,
+            new[] { MessageBoxResult.Ok }, MessageBoxResult.None);
+        IntPtr releasedAlert = IntPtr.Zero;
+        IntPtr releasedWindow = IntPtr.Zero;
+        IntPtr releasedBlock = IntPtr.Zero;
+
+        Assert.Throws<InvalidOperationException>(() =>
+            lifetime.Complete(MacDialogSheetLifetime.FirstButtonResponse, block,
+                _ => throw new InvalidOperationException("boom"),
+                (a, w, b) =>
+                {
+                    releasedAlert = a;
+                    releasedWindow = w;
+                    releasedBlock = b;
+                }));
+
+        Assert.Equal(alert, releasedAlert);
+        Assert.Equal(window, releasedWindow);
+        Assert.Equal(block, releasedBlock);
         Assert.False(lifetime.TryBeginAbort());
     }
 
