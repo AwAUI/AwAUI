@@ -172,7 +172,7 @@ internal sealed class OtApplyContext
     Skip MaySkip(in GlyphInfo info, uint props, bool ignoreZwnj, bool ignoreZwj)
     {
         if (!CheckGlyphProperty(info, props)) return Skip.Yes;
-        if ((info.Flags & (UFlags.DefaultIgnorable | UFlags.Hidden)) == UFlags.DefaultIgnorable
+        if (info.IsDefaultIgnorable && (info.Flags & UFlags.Hidden) == 0
             && (ignoreZwnj || !info.IsZwnj) && (ignoreZwj || !info.IsZwj))
             return Skip.Maybe;
         return Skip.No;

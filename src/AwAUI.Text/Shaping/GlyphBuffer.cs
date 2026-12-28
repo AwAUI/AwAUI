@@ -61,6 +61,7 @@ internal struct GlyphInfo
     public readonly bool IsBaseGlyph => (Props & GlyphProps.BaseGlyph) != 0;
     public readonly bool IsMultiplied => (Props & GlyphProps.Multiplied) != 0;
     public readonly bool IsLigated => (Props & GlyphProps.Ligated) != 0;
+    public readonly bool IsSubstituted => (Props & GlyphProps.Substituted) != 0;
 
     const byte IsLigBase = 0x10;
 
@@ -72,7 +73,7 @@ internal struct GlyphInfo
     public void SetLigPropsForMark(int ligId, int comp) => LigProps = (byte)((ligId << 5) | (comp & 0x0F));
     public void SetLigPropsForComponent(int comp) => SetLigPropsForMark(0, comp);
 
-    public readonly bool IsDefaultIgnorable => (Flags & UFlags.DefaultIgnorable) != 0;
+    public readonly bool IsDefaultIgnorable => (Flags & UFlags.DefaultIgnorable) != 0 && !IsSubstituted;
     public readonly bool IsZwj => (Flags & UFlags.Zwj) != 0;
     public readonly bool IsZwnj => (Flags & UFlags.Zwnj) != 0;
 }
