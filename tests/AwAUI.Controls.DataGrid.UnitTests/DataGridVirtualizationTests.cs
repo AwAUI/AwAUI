@@ -165,4 +165,43 @@ public class DataGridVirtualizationTests
         // 数据列从行头之后开始
         Assert.True(GridTest.RowCells(h, 0)[0].GetBoundingClientRect().Left > 0);
     }
+
+    [Fact]
+    public void RecycleRows_reuses_row_elements_and_caches_header_while_scrolling()
+    {
+        // Issue #295: 开启 RecycleRows 后，滚动进入视口的新行应复用离开视口行的 DOM 元素（0 个新行元素），
+        // 且纯纵向滚动时表头元素实例保持不变。
+        var grid = Grid(200, columns: 5);
+        grid.RowHeight = 32;
+        grid.Overscan = 0;
+        grid.RecycleRows = true;
+        var h = new UIHarness(() => grid);
+
+        var scroll = GridTest.GridRoot(h).ScrollController!;
+        scroll.JumpTo(new Point(0, 32 * 20));
+        h.Frame();
+
+        var headerBefore = h.FindAll(e => e.GetAttribute("part") == "header").Single();
+        var rowsBefore = new HashSet<Element>(GridTest.Rows(h), ReferenceEqualityComparer.Instance);
+        Assert.NotEmpty(rowsBefore);
+
+        for (int step = 1; step <= 5; step++)
+        {
+            scroll.JumpTo(new Point(0, 32 * (20 + step)));
+            h.Frame();
+        }
+
+        var headerAfter = h.FindAll(e => e.GetAttribute("part") == "header").Single();
+        var rowsAfter = GridTest.Rows(h);
+        Assert.Same(headerBefore, headerAfter);
+        Assert.Equal(rowsBefore.Count, rowsAfter.Count);
+        Assert.Equal(0, rowsAfter.Count(e => !rowsBefore.Contains(e)));
+
+        foreach (var row in rowsAfter)
+        {
+            int idx = GridTest.RowIndex(row);
+            Assert.True(idx >= 24);
+            Assert.Contains("row-" + idx, row.TextContent);
+        }
+    }
 }

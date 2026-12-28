@@ -70,6 +70,8 @@ public sealed partial class ItemsRepeater : Control
     double _prevColumnGap;
     string? _prevItemPrefix;
     string? _prevSetSize;
+    bool _prevRecycleItems;
+    readonly VirtualizerSlotPool _slotPool = new();
 
     /// <summary>Assign a new source or raise collection change notifications on the UI thread to refresh the list.</summary>
     public IList? ItemsSource { get; set; }
@@ -79,6 +81,12 @@ public sealed partial class ItemsRepeater : Control
 
     /// <summary>Optional unique, stable keys for keeping row identity across collection changes. The default key is the row index.</summary>
     public Func<object?, object>? ItemKey { get; set; }
+
+    /// <summary>
+    /// Opt-in element recycling for fixed-size virtualized scrolling when <see cref="ItemKey"/> is not set (#295).
+    /// Leaving items return their reconciler slot key to newly entering items so existing elements are updated in place.
+    /// </summary>
+    public bool RecycleItems { get; set; }
 
     /// <summary>
     /// Height of every row in logical pixels, or <c>null</c> to measure each row after layout (variable-height mode).
@@ -310,12 +318,15 @@ public sealed partial class ItemsRepeater : Control
             string? singleLaneSuffix = lanes == 1 ? (horizontal ? ";inset-block:0;" : ";inset-inline:0;") : null;
             var itemKey = ItemKey;
             var itemTemplate = ItemTemplate;
+            bool recycle = RecycleItems && itemKey is null && fixedSize;
+            if (!recycle && _prevRecycleItems) _slotPool.Reset();
             bool canReuseRows = _scrollTriggeredBuild
                 && fixedSize
                 && _realizedPrev is { Count: > 0 }
                 && ReferenceEquals(_prevSource, source)
                 && Equals(_prevItemTemplate, itemTemplate)
                 && Equals(_prevItemKey, itemKey)
+                && _prevRecycleItems == recycle
                 && _prevLanes == lanes
                 && _prevHorizontal == horizontal
                 && _prevRowGap.Equals(RowGap)
@@ -323,6 +334,13 @@ public sealed partial class ItemsRepeater : Control
                 && string.Equals(_prevItemPrefix, itemPrefix, StringComparison.Ordinal)
                 && string.Equals(_prevSetSize, setSize, StringComparison.Ordinal);
             _scrollTriggeredBuild = false;
+
+            if (recycle)
+            {
+                Span<int> visible = items.Count <= 128 ? stackalloc int[items.Count] : new int[items.Count];
+                for (int i = 0; i < items.Count; i++) visible[i] = items[i].Index;
+                _slotPool.Prepare(visible);
+            }
 
             List<CachedRealizedRow>? prevRows = canReuseRows ? _realizedPrev : null;
             int prevCount = prevRows?.Count ?? 0;
@@ -370,7 +388,7 @@ public sealed partial class ItemsRepeater : Control
                 var row = new Div
                 {
                     Ref = reference,
-                    Key = itemKey is not null ? itemKey(value) : Node.BoxKey(item.Index),
+                    Key = itemKey is not null ? itemKey(value) : Node.BoxKey(recycle ? _slotPool.GetSlot(item.Index) : item.Index),
                     Role = Role.ListItem,
                     Style = string.Concat(itemPrefix, Pixels(item.Start), suffix),
                     Children = [itemTemplate is not null ? itemTemplate(value) : Node.From(value)],
@@ -391,6 +409,7 @@ public sealed partial class ItemsRepeater : Control
                 _prevSource = source;
                 _prevItemTemplate = itemTemplate;
                 _prevItemKey = itemKey;
+                _prevRecycleItems = recycle;
                 _prevLanes = lanes;
                 _prevHorizontal = horizontal;
                 _prevRowGap = RowGap;
@@ -466,6 +485,8 @@ public sealed partial class ItemsRepeater : Control
         _prevSource = null;
         _prevItemTemplate = null;
         _prevItemKey = null;
+        _prevRecycleItems = false;
+        _slotPool.Reset();
         _host?.Unmount();
     }
 

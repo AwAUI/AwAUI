@@ -64,7 +64,12 @@ public sealed partial class DataGrid : Control
     bool _isReadOnly;
     bool _isEnabled = true;
     bool _isVirtualized = true;
+    bool _recycleRows;
     int _overscan = 2;
+    readonly VirtualizerSlotPool _rowSlotPool = new();
+    Div? _cachedHeader;
+    readonly List<double> _headerInputs = new(), _builtHeaderInputs = new();
+    readonly List<object?> _headerInputRefs = new(), _builtHeaderInputRefs = new();
 
     public DataGrid()
     {
@@ -166,6 +171,7 @@ public sealed partial class DataGrid : Control
         IsReadOnly = o.IsReadOnly;
         IsEnabled = o.IsEnabled;
         IsVirtualized = o.IsVirtualized;
+        RecycleRows = o.RecycleRows;
         Overscan = o.Overscan;
         RowKey = o.RowKey;
         IsSelectionControlled = o.IsSelectionControlled;
@@ -443,10 +449,33 @@ public sealed partial class DataGrid : Control
         extent.Attributes["part"] = "extent";
 
         if (ShowsColumnHeaders)
-            extent.Children.Add(BuildHeader(headerHeight, totalWidth, rowHeaderWidth));
+        {
+            bool headerChanged = HeaderInputsChanged(headerHeight, totalWidth, rowHeaderWidth);
+            if (_cachedHeader is null || headerChanged)
+                _cachedHeader = BuildHeader(headerHeight, totalWidth, rowHeaderWidth);
+            extent.Children.Add(_cachedHeader);
+        }
+        else
+        {
+            _cachedHeader = null;
+        }
 
         if (IsVirtualized)
         {
+            if (_recycleRows)
+            {
+                Span<int> visible = rows.Count <= 128 ? stackalloc int[rows.Count] : new int[rows.Count];
+                int visibleCount = 0;
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    int idx = rows[i].Index;
+                    if (idx >= 0 && idx < RowCount) visible[visibleCount++] = idx;
+                }
+                _rowSlotPool.Prepare(
+                    visible.Slice(0, visibleCount),
+                    pinnedIndex1: _isEditing ? _editRow : -1,
+                    pinnedIndex2: FindPinnedInteractionRowIndex());
+            }
             foreach (var item in rows)
             {
                 if (item.Index < 0 || item.Index >= RowCount) continue;
@@ -549,6 +578,92 @@ public sealed partial class DataGrid : Control
 
     bool ShowsRowHeaders => HeadersVisibility == DataGridHeadersVisibility.Row || HeadersVisibility == DataGridHeadersVisibility.All;
 
+    /// <summary>
+    /// Opt-in row recycling for virtualized scrolling (#295). When enabled, rows leaving the viewport hand their
+    /// reconciler slot key to newly entering rows so live <see cref="DataGridRow"/>, <see cref="DataGridCell"/>,
+    /// and DOM elements are reused in place instead of allocated per scroll step. The row currently being edited
+    /// or holding focus keeps its slot pinned.
+    /// </summary>
+    public bool RecycleRows
+    {
+        get => _recycleRows;
+        set
+        {
+            if (_recycleRows == value) return;
+            _recycleRows = value;
+            if (!value) _rowSlotPool.Reset();
+            Invalidate();
+        }
+    }
+
+    int FindPinnedInteractionRowIndex()
+    {
+        var focused = _root?.FocusManager.FocusedElement;
+        if (focused is not null)
+        {
+            int idx = FindRowIndexFromElement(focused);
+            if (idx >= 0) return idx;
+        }
+        return -1;
+    }
+
+    int FindRowIndexFromElement(Element start)
+    {
+        var rootEl = _scrollController.Element;
+        if (rootEl is null || !rootEl.IsInclusiveAncestorOf(start)) return -1;
+        for (Element? cur = start; cur is not null && !ReferenceEquals(cur, rootEl); cur = cur.Parent)
+        {
+            if (cur.GetAttribute("part") == "row"
+                && int.TryParse(cur.GetAttribute("aria-rowindex"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int ariaRow)
+                && ariaRow >= 2)
+            {
+                return ariaRow - 2;
+            }
+        }
+        return -1;
+    }
+
+    bool HeaderInputsChanged(double headerHeight, double totalWidth, double rowHeaderWidth)
+    {
+        _headerInputs.Clear();
+        _headerInputRefs.Clear();
+        _headerInputs.Add(headerHeight);
+        _headerInputs.Add(totalWidth);
+        _headerInputs.Add(rowHeaderWidth);
+        _headerInputs.Add(ShowsRowHeaders ? 1 : 0);
+        _headerInputs.Add(CanUserSortColumns ? 1 : 0);
+        _headerInputs.Add(IsEnabled ? 1 : 0);
+        _headerInputs.Add(_builtColumnStart);
+        _headerInputs.Add(_builtColumnEnd);
+        for (int i = Math.Max(0, _builtColumnStart); i <= _builtColumnEnd && i < _columns.Count; i++)
+        {
+            var col = _columns[i];
+            _headerInputRefs.Add(col);
+            _headerInputRefs.Add(col.Header);
+            _headerInputs.Add((int)col.SortDirection);
+            _headerInputs.Add(col.CanUserSort ? 1 : 0);
+            _headerInputs.Add(_columnOffsets[i]);
+            _headerInputs.Add(_columnWidths[i]);
+        }
+        bool changed = _headerInputs.Count != _builtHeaderInputs.Count || !SameRefs(_headerInputRefs, _builtHeaderInputRefs);
+        if (!changed)
+        {
+            for (int i = 0; i < _headerInputs.Count; i++)
+            {
+                if (!_headerInputs[i].Equals(_builtHeaderInputs[i]))
+                {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        _builtHeaderInputs.Clear();
+        _builtHeaderInputs.AddRange(_headerInputs);
+        _builtHeaderInputRefs.Clear();
+        _builtHeaderInputRefs.AddRange(_headerInputRefs);
+        return changed;
+    }
+
     /// <summary>Builds the realized row component created inside the grid build.</summary>
     internal DataGridRow BuildRowComponent(int index, double top) => new DataGridRow
     {
@@ -558,7 +673,7 @@ public sealed partial class DataGrid : Control
         Top = top,
         IsSelected = _selection.IsSelected(index),
         Revision = _revision,
-        Key = Node.BoxKey(index),
+        Key = _recycleRows && IsVirtualized ? Node.BoxKey(_rowSlotPool.GetSlot(index)) : Node.BoxKey(index),
     };
 
     /// <summary>Builds the row element; called from <see cref="DataGridRow.Build"/>.</summary>
@@ -568,7 +683,7 @@ public sealed partial class DataGrid : Control
         bool selected = row.RowIndex >= 0 && _selection.IsSelected(row.RowIndex);
         var div = new Div
         {
-            Key = Node.BoxKey(row.RowIndex),
+            Key = _recycleRows && IsVirtualized ? null : Node.BoxKey(row.RowIndex),
             Class = "aw-datagrid-row",
             Style = "position:absolute;left:0;top:" + Pixels(row.Top) + ";width:" + Pixels(TotalWidth)
                 + ";height:" + Pixels(rowHeight) + ";box-sizing:border-box;",
@@ -972,6 +1087,10 @@ public sealed partial class DataGrid : Control
         _sourceSnapshot = null;
         _orderDirty = true;
         _autoWidths.Clear();
+        _rowSlotPool.Reset();
+        _cachedHeader = null;
+        _builtHeaderInputs.Clear();
+        _builtHeaderInputRefs.Clear();
         ResetItemLookup();
         for (int i = 0; i < _columns.Count; i++)
         {

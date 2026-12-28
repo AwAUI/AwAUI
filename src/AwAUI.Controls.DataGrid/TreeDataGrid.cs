@@ -36,7 +36,12 @@ public sealed partial class TreeDataGrid : Control
     bool _canUserSortColumns = true;
     bool _isEnabled = true;
     bool _isVirtualized = true;
+    bool _recycleRows;
     int _overscan = 2;
+    readonly VirtualizerSlotPool _rowSlotPool = new();
+    Div? _cachedHeader;
+    readonly List<double> _headerInputs = new(), _builtHeaderInputs = new();
+    readonly List<object?> _headerInputRefs = new(), _builtHeaderInputRefs = new();
     bool _hasBuilt;
     double _builtViewportWidth = -1;
     double _builtViewportHeight = -1;
@@ -136,6 +141,20 @@ public sealed partial class TreeDataGrid : Control
         {
             if (_isVirtualized == value) return;
             _isVirtualized = value;
+            if (!value) _rowSlotPool.Reset();
+            Invalidate();
+        }
+    }
+
+    /// <summary>Opt-in row recycling for virtualized scrolling (#295).</summary>
+    public bool RecycleRows
+    {
+        get => _recycleRows;
+        set
+        {
+            if (_recycleRows == value) return;
+            _recycleRows = value;
+            if (!value) _rowSlotPool.Reset();
             Invalidate();
         }
     }
@@ -267,10 +286,29 @@ public sealed partial class TreeDataGrid : Control
         extent.Attributes["part"] = "extent";
 
         if (headerHeight > 0)
-            extent.Children.Add(BuildHeader(columns, headerHeight, totalWidth));
+        {
+            if (_cachedHeader is null || HeaderInputsChanged(columns, headerHeight, totalWidth))
+                _cachedHeader = BuildHeader(columns, headerHeight, totalWidth);
+            extent.Children.Add(_cachedHeader);
+        }
+        else
+        {
+            _cachedHeader = null;
+        }
 
         if (IsVirtualized)
         {
+            if (_recycleRows)
+            {
+                Span<int> visible = virtualItems.Count <= 128 ? stackalloc int[virtualItems.Count] : new int[virtualItems.Count];
+                int visibleCount = 0;
+                for (int i = 0; i < virtualItems.Count; i++)
+                {
+                    int idx = virtualItems[i].Index;
+                    if (idx >= 0 && idx < rowCount) visible[visibleCount++] = idx;
+                }
+                _rowSlotPool.Prepare(visible.Slice(0, visibleCount));
+            }
             foreach (var item in virtualItems)
             {
                 if (item.Index < 0 || item.Index >= rowCount) continue;
@@ -353,9 +391,44 @@ public sealed partial class TreeDataGrid : Control
         return header;
     }
 
+    bool HeaderInputsChanged(IList<TreeDataGridColumn> columns, double headerHeight, double totalWidth)
+    {
+        _headerInputs.Clear();
+        _headerInputRefs.Clear();
+        _headerInputs.Add(headerHeight);
+        _headerInputs.Add(totalWidth);
+        _headerInputs.Add(CanUserSortColumns ? 1 : 0);
+        _headerInputs.Add(IsEnabled ? 1 : 0);
+        for (int c = 0; c < columns.Count; c++)
+        {
+            var col = columns[c];
+            _headerInputRefs.Add(col);
+            _headerInputRefs.Add(col.Header);
+            _headerInputs.Add((int)col.SortDirection);
+            _headerInputs.Add(col.CanUserSort ? 1 : 0);
+            _headerInputs.Add(_columnWidths[c]);
+        }
+        bool changed = _headerInputs.Count != _builtHeaderInputs.Count || _headerInputRefs.Count != _builtHeaderInputRefs.Count;
+        if (!changed)
+        {
+            for (int i = 0; i < _headerInputs.Count; i++)
+                if (!_headerInputs[i].Equals(_builtHeaderInputs[i])) { changed = true; break; }
+        }
+        if (!changed)
+        {
+            for (int i = 0; i < _headerInputRefs.Count; i++)
+                if (!ReferenceEquals(_headerInputRefs[i], _builtHeaderInputRefs[i])) { changed = true; break; }
+        }
+        _builtHeaderInputs.Clear();
+        _builtHeaderInputs.AddRange(_headerInputs);
+        _builtHeaderInputRefs.Clear();
+        _builtHeaderInputRefs.AddRange(_headerInputRefs);
+        return changed;
+    }
+
     TreeDataGridRow BuildRowComponent(int rowIndex, double top, TreeDataGridRowModel model) => new()
     {
-        Key = Node.BoxKey(rowIndex),
+        Key = _recycleRows && IsVirtualized ? Node.BoxKey(_rowSlotPool.GetSlot(rowIndex)) : Node.BoxKey(rowIndex),
         Grid = this,
         RowIndex = rowIndex,
         Model = model,
