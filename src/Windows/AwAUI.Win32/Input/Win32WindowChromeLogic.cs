@@ -441,11 +441,18 @@ internal static class Win32WindowChromeLogic
         if (userKind >= WindowHitTestKind.ResizeWest)
             return resizable && !isMaximized ? MapHitTestKind(userKind) : HtClient;
 
+        // 显式声明的标题栏系统按钮（最小化/最大化/关闭）不应被顶部 5 DIP 缩放条抢走命中，
+        // 避免悬停在自定义最大化按钮上缘时返回 HTTOP 导致无法触发 Win11 Snap Layouts（#289）；
+        // 窗口外缘左右/底边与四角及顶部非按钮区域仍保留原生缩放边框。
+        bool isCaptionButton = userKind is WindowHitTestKind.MinimizeButton
+            or WindowHitTestKind.MaximizeButton
+            or WindowHitTestKind.CloseButton;
+
         // 扩展客户区模式：未最大化且可缩放时，先识别窗口外缘原生缩放边框
         if (decorations == WindowDecorations.ExtendClientArea && resizable && !isMaximized)
         {
             int borderHit = ComputeResizeBorderHit(screenX, screenY, winLeft, winTop, winRight, winBottom, borderX, borderY, topBorderY);
-            if (borderHit != HtNowhere)
+            if (borderHit != HtNowhere && !(isCaptionButton && borderHit == HtTop))
                 return borderHit;
         }
 

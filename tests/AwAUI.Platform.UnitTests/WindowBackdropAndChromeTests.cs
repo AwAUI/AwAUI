@@ -287,7 +287,14 @@ public class WindowBackdropAndChromeTests
             borderX: 8, borderY: 8, topBorderY: 5, Callback);
         Assert.Equal(HtMaxButton, maxHit);
 
-        // 顶部 2px 边缘在普通态优先缩放（HTTOP）
+        // #289：最大化按钮上缘（顶部 5px 内但未触及右角）优先返回 HTMAXBUTTON，不被 HTTOP 抢走
+        int maxTopEdgeHit = ResolveNonClientHitTest(
+            screenX: 920, screenY: 2, 0, 0, 1000, 700, new Point(920, 2),
+            WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,
+            borderX: 8, borderY: 8, topBorderY: 5, Callback);
+        Assert.Equal(HtMaxButton, maxTopEdgeHit);
+
+        // 顶部 2px 边缘在普通态（非按钮区）优先缩放（HTTOP）
         int topEdgeHit = ResolveNonClientHitTest(
             screenX: 500, screenY: 2, 0, 0, 1000, 700, new Point(500, 2),
             WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,
