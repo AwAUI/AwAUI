@@ -102,6 +102,10 @@
       {
         "command": "awaui.restartServer",
         "title": "AwAUI: Restart Language Server"
+      },
+      {
+        "command": "awaui.toggleComment",
+        "title": "AwAUI: Toggle Comment"
       }
     ],
     "menus": {
@@ -130,6 +134,12 @@
         "key": "alt+f10",
         "mac": "cmd+alt+r",
         "when": "inDebugMode && (editorLangId == awaui || editorLangId == css || editorLangId == csharp)"
+      },
+      {
+        "command": "awaui.toggleComment",
+        "key": "ctrl+/",
+        "mac": "cmd+/",
+        "when": "editorTextFocus && !editorReadonly && editorLangId == awaui"
       }
     ],
     "configuration": {

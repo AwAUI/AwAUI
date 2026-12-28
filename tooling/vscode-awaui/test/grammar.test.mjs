@@ -149,7 +149,7 @@ assert.ok(vscodeignore.includes('package-lock.json'), '.vscodeignore must ignore
 
 // 2. Validate language-configuration.json
 const langConfig = readJson('language-configuration.json');
-assert.equal(langConfig.comments?.lineComment, '//');
+assert.equal(langConfig.comments?.lineComment, undefined);
 assert.deepEqual(langConfig.comments?.blockComment, ['@*', '*@']);
 assert.ok(Array.isArray(langConfig.brackets) && langConfig.brackets.length >= 4);
 assert.ok(Array.isArray(langConfig.autoClosingPairs) && langConfig.autoClosingPairs.length >= 6);
@@ -264,6 +264,7 @@ assert.ok(!grammar.repository['control-flow'].patterns[0].begin.includes('catch'
 assert.ok(!grammar.repository['control-flow'].patterns[1].match.includes('@'));
 
 const tsFiles = [
+    'src/comments.ts',
     'src/lspClient.ts',
     'src/previewPanel.ts',
     'src/debugHotReload.ts',
@@ -307,6 +308,70 @@ try {
             });
         }
         console.log(`Validated ${tsFiles.length} TypeScript modules with Node --experimental-strip-types --check.`);
+    }
+}
+
+// 7. Verify Issue #280 comment configuration & context-aware comment toggling
+const commentLangConfig = readJson('language-configuration.json');
+assert.equal(commentLangConfig.comments?.lineComment, undefined, 'Markup language-configuration must not use // lineComment');
+assert.deepEqual(commentLangConfig.comments?.blockComment, ['@*', '*@'], 'Block comment must be @* ... *@');
+
+const commentPkgJson = readJson('package.json');
+assert.ok(commentPkgJson.contributes?.commands?.some((c) => c.command === 'awaui.toggleComment'), 'Missing awaui.toggleComment command');
+assert.ok(commentPkgJson.contributes?.keybindings?.some((k) => k.command === 'awaui.toggleComment'), 'Missing awaui.toggleComment keybinding');
+
+const { stripTypeScriptTypes: stripTs } = await import('node:module');
+if (typeof stripTs === 'function') {
+    const tmpComments = fs.mkdtempSync(path.join(os.tmpdir(), 'vscode-awaui-comments-'));
+    try {
+        const js = stripTs(fs.readFileSync(path.join(root, 'src/comments.ts'), 'utf8'), { mode: 'strip' });
+        const modPath = path.join(tmpComments, 'comments.mjs');
+        fs.writeFileSync(modPath, js);
+        const { detectAwAuiCommentContext, computeToggleCommentEdit } = await import(modPath);
+        const sample = [
+            '<div class="card">',
+            '    <text>Hello</text>',
+            '</div>',
+            '@code {',
+            '    int count = 0;',
+            '}',
+            '<style>',
+            '    .card { color: red; }',
+            '</style>',
+        ].join('\n');
+
+        assert.equal(detectAwAuiCommentContext(sample, 1), 'markup');
+        assert.equal(detectAwAuiCommentContext(sample, 4), 'code');
+        assert.equal(detectAwAuiCommentContext(sample, 7), 'style');
+
+        const markupComment = computeToggleCommentEdit(sample, 1, 1);
+        assert.equal(markupComment.replacement, '    @* <text>Hello</text> *@');
+        const markupUncomment = computeToggleCommentEdit(
+            sample.replace('    <text>Hello</text>', markupComment.replacement),
+            1,
+            1
+        );
+        assert.equal(markupUncomment.replacement, '    <text>Hello</text>');
+
+        const codeComment = computeToggleCommentEdit(sample, 4, 4);
+        assert.equal(codeComment.replacement, '    // int count = 0;');
+        const codeUncomment = computeToggleCommentEdit(
+            sample.replace('    int count = 0;', codeComment.replacement),
+            4,
+            4
+        );
+        assert.equal(codeUncomment.replacement, '    int count = 0;');
+
+        const styleComment = computeToggleCommentEdit(sample, 7, 7);
+        assert.equal(styleComment.replacement, '    /* .card { color: red; } */');
+        const styleUncomment = computeToggleCommentEdit(
+            sample.replace('    .card { color: red; }', styleComment.replacement),
+            7,
+            7
+        );
+        assert.equal(styleUncomment.replacement, '    .card { color: red; }');
+    } finally {
+        fs.rmSync(tmpComments, { recursive: true, force: true });
     }
 }
 

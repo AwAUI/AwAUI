@@ -12,6 +12,7 @@ import {
 } from './lspClient';
 import { AwAuiPreviewPanel, isCSharpDocument, isCSharpPreviewDocument } from './previewPanel';
 import { AwAuiDebugHotReloadManager } from './debugHotReload';
+import { computeToggleCommentEdit } from './comments';
 
 const AWAUI_SELECTOR: vscode.DocumentSelector = [
     { language: 'awaui', scheme: 'file' },
@@ -421,6 +422,35 @@ export function activate(context: vscode.ExtensionContext): void {
             void vscode.window.showInformationMessage(
                 ok ? 'AwAUI Language Server restarted.' : 'Failed to restart AwAUI Language Server. Check the AwAUI output panel.'
             );
+        }),
+        vscode.commands.registerCommand('awaui.toggleComment', async () => {
+            const editor = vscode.window.activeTextEditor;
+            if (!editor || editor.document.languageId !== 'awaui') {
+                return;
+            }
+            const doc = editor.document;
+            const fullText = doc.getText();
+            const edits = editor.selections
+                .map((sel) => {
+                    const startLine = sel.start.line;
+                    const endLine = sel.end.line > sel.start.line && sel.end.character === 0
+                        ? sel.end.line - 1
+                        : sel.end.line;
+                    return computeToggleCommentEdit(fullText, startLine, endLine);
+                })
+                .filter((e): e is NonNullable<typeof e> => e !== null);
+
+            if (edits.length === 0) {
+                return;
+            }
+
+            await editor.edit((builder) => {
+                for (const edit of edits) {
+                    const lastLineLen = doc.lineAt(edit.endLine).text.length;
+                    const range = new vscode.Range(edit.startLine, 0, edit.endLine, lastLineLen);
+                    builder.replace(range, edit.replacement);
+                }
+            });
         })
     );
 }
