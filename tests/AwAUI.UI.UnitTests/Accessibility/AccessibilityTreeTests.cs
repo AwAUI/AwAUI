@@ -379,6 +379,91 @@ public class AccessibilityTreeTests
         Assert.DoesNotContain("next-secret", updatedSnap.Value!, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Presentational_children_inside_controls_and_semantic_containers_do_not_duplicate_text()
+    {
+        // #292：Button/Radio 内的 Text/Image/Svg(aria-label) 与含 Button 的 listitem 不应重复暴露同名父子节点
+        var root = Mount(new Div
+        {
+            Children =
+            {
+                new Button
+                {
+                    Id = "chip-btn",
+                    Children = { new Text("Послание к Ефесянам 4") },
+                },
+                new Div
+                {
+                    Id = "tab-radio",
+                    Role = Role.Radio,
+                    TabIndex = 0,
+                    Children = { new Text("Чтение") },
+                },
+                new Button
+                {
+                    Id = "back-btn",
+                    Children = { new Image { Id = "back-img", Alt = "Назад" } },
+                },
+                new Button
+                {
+                    Id = "icon-btn",
+                    Children = { new Svg { Id = "search-svg", Attributes = { ["aria-label"] = "搜索" } } },
+                },
+                new Div
+                {
+                    Id = "verse-item",
+                    Role = Role.ListItem,
+                    Children =
+                    {
+                        new Button
+                        {
+                            Id = "verse-btn",
+                            Children = { new Text("1 Итак я, узник в Господе") },
+                        },
+                    },
+                },
+                new Div
+                {
+                    Id = "plain-item",
+                    Role = Role.ListItem,
+                    Children = { "纯文本列表项" },
+                },
+            },
+        });
+
+        var tree = Tree(root);
+
+        var chipBtn = tree.FindById("chip-btn")!;
+        Assert.Equal("Послание к Ефесянам 4", chipBtn.Name);
+        Assert.Empty(chipBtn.Children);
+
+        var tabRadio = tree.FindById("tab-radio")!;
+        Assert.Equal("Чтение", tabRadio.Name);
+        Assert.Empty(tabRadio.Children);
+
+        var backBtn = tree.FindById("back-btn")!;
+        Assert.Equal("Назад", backBtn.Name);
+        Assert.Empty(backBtn.Children);
+        Assert.Null(tree.FindById("back-img"));
+
+        var iconBtn = tree.FindById("icon-btn")!;
+        Assert.Equal("搜索", iconBtn.Name);
+        Assert.Empty(iconBtn.Children);
+        Assert.Null(tree.FindById("search-svg"));
+
+        var verseItem = tree.FindById("verse-item")!;
+        Assert.Null(verseItem.Name);
+        var verseBtn = Assert.Single(verseItem.Children);
+        Assert.Equal("verse-btn", verseBtn.Id);
+        Assert.Equal("1 Итак я, узник в Господе", verseBtn.Name);
+        Assert.Empty(verseBtn.Children);
+
+        // 纯文本 ListItem（无独立语义后代）仍保留名称
+        var plainItem = tree.FindById("plain-item")!;
+        Assert.Equal("纯文本列表项", plainItem.Name);
+        Assert.Empty(plainItem.Children);
+    }
+
     sealed class RawTagNode : ElementNode
     {
         public RawTagNode(string tag) => TagName = tag;

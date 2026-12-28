@@ -165,7 +165,8 @@ public sealed class AndroidAccessibilityBridge : AccessibilityBridge
             float y = (float)(e.GetY() / scale);
             int hitId = HitTestVirtualView(snapshot, x, y);
             UpdateHoveredVirtualView(hitId);
-            return hitId != AccessibilityNodeProvider.HostViewId;
+            // 触摸浏览开启时始终消费 hover，防止未命中任何应用控件时回退到宿主 SurfaceView 触发无名整屏播报（#293）
+            return true;
         }
         return false;
     }
@@ -178,6 +179,7 @@ public sealed class AndroidAccessibilityBridge : AccessibilityBridge
         {
             var node = snapshot.Nodes[i];
             if (!MobileAccessibilityMapping.IsVisibleToUser(node)) continue;
+            if (!MobileAccessibilityMapping.IsImportantForAndroidAccessibility(node, selfVisible: true)) continue;
             var b = node.VisibleBounds ?? node.Bounds;
             if (!b.IsFinite || b.Width <= 0 || b.Height <= 0) continue;
             if (x < b.X || x > b.Right || y < b.Y || y > b.Bottom) continue;
@@ -266,6 +268,22 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
 #pragma warning restore CA1422
             if (rootInfo is null) return null;
             _host.OnInitializeAccessibilityNodeInfo(rootInfo);
+            // SurfaceView 为硬件键盘与 IME 保留 View.Focusable=true，但作为无障碍宿主不应可聚焦或拦截 TalkBack 探索（#293）。
+            rootInfo.Focusable = false;
+            rootInfo.Focused = false;
+            rootInfo.Clickable = false;
+            rootInfo.LongClickable = false;
+            rootInfo.Checkable = false;
+            rootInfo.AccessibilityFocused = false;
+            rootInfo.ContentDescription = null;
+            if (OperatingSystem.IsAndroidVersionAtLeast(24))
+                rootInfo.ImportantForAccessibility = false;
+            if (OperatingSystem.IsAndroidVersionAtLeast(28))
+                rootInfo.ScreenReaderFocusable = false;
+            rootInfo.RemoveAction(AccessibilityNodeInfo.AccessibilityAction.ActionFocus);
+            rootInfo.RemoveAction(AccessibilityNodeInfo.AccessibilityAction.ActionClearFocus);
+            rootInfo.RemoveAction(AccessibilityNodeInfo.AccessibilityAction.ActionAccessibilityFocus);
+            rootInfo.RemoveAction(AccessibilityNodeInfo.AccessibilityAction.ActionClearAccessibilityFocus);
             if (snapshot.RootId is not null)
                 rootInfo.AddChild(_host, _bridge.GetOrCreateVirtualId(snapshot.RootId));
             return rootInfo;
@@ -297,6 +315,7 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
         bool clickable = selfVisible && MobileAccessibilityMapping.IsClickable(node);
         bool scrollable = selfVisible && MobileAccessibilityMapping.IsScrollable(node);
         bool focusable = selfVisible && MobileAccessibilityMapping.IsFocusable(node);
+        bool important = MobileAccessibilityMapping.IsImportantForAndroidAccessibility(node, selfVisible);
         bool disabled = MobileAccessibilityMapping.HasState(node, "disabled");
         bool checkedState = MobileAccessibilityMapping.HasState(node, "checked");
         bool selected = MobileAccessibilityMapping.HasState(node, "selected");
@@ -319,10 +338,15 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
         info.Scrollable = scrollable;
         info.Password = password;
         info.MultiLine = multiline;
-        info.AccessibilityFocused = _bridge.AccessibilityFocusedVirtualId == virtualViewId;
+        info.AccessibilityFocused = important && _bridge.AccessibilityFocusedVirtualId == virtualViewId;
 
+        if (OperatingSystem.IsAndroidVersionAtLeast(24))
+            info.ImportantForAccessibility = important;
         if (OperatingSystem.IsAndroidVersionAtLeast(28))
+        {
             info.Heading = MobileAccessibilityMapping.IsHeading(node);
+            if (!important) info.ScreenReaderFocusable = false;
+        }
 
         if (node.LiveRegion != AccessibilityPoliteness.Off)
         {
@@ -331,19 +355,15 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
                 : AccessibilityLiveRegion.Polite;
         }
 
+        MobileAccessibilityMapping.ResolveAndroidTextAndDescription(node, editable, out string? nodeText, out string? nodeDesc);
+        info.Text = nodeText;
+        info.ContentDescription = nodeDesc;
         if (editable)
         {
-            info.Text = node.Text?.Value ?? node.Value;
-            info.ContentDescription = node.Name;
             if (OperatingSystem.IsAndroidVersionAtLeast(26) && !string.IsNullOrEmpty(node.Description))
                 info.HintText = node.Description;
             if (node.Text is { } textSnap)
                 info.SetTextSelection(textSnap.SelectionStart, textSnap.SelectionEnd);
-        }
-        else
-        {
-            info.ContentDescription = node.Name ?? node.Description;
-            info.Text = node.Value;
         }
 
         if (node.PosInSet is { } posInSet && posInSet > 0)
@@ -382,7 +402,7 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
         for (int i = 0; i < node.ChildIds.Count; i++)
             info.AddChild(_host, _bridge.GetOrCreateVirtualId(node.ChildIds[i]));
 
-        AddActions(info, node, selfVisible, clickable, focusable, focused, editable, expanded, collapsed);
+        AddActions(info, node, selfVisible, important, clickable, focusable, focused, editable, expanded, collapsed);
         return info;
     }
 
@@ -412,7 +432,14 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
     public override bool PerformAction(int virtualViewId, AccessibilityAction action, Bundle? arguments)
     {
         if (virtualViewId == HostViewId)
+        {
+            if (action is AccessibilityAction.Focus
+                or AccessibilityAction.ClearFocus
+                or AccessibilityAction.AccessibilityFocus
+                or AccessibilityAction.ClearAccessibilityFocus)
+                return false;
             return _host.PerformAccessibilityAction(action, arguments);
+        }
 
         if (!_bridge.TryGetNodeId(virtualViewId, out var nodeId) || nodeId is null)
             return false;
@@ -424,6 +451,8 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
         {
             case AccessibilityAction.AccessibilityFocus:
                 if (node is null || node.IsOffscreen || MobileAccessibilityMapping.HasState(node, "hidden"))
+                    return false;
+                if (!MobileAccessibilityMapping.IsImportantForAndroidAccessibility(node, selfVisible: true))
                     return false;
                 if (!MobileAccessibilityMapping.IsVisibleToUser(node))
                 {
@@ -488,6 +517,7 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
         AccessibilityNodeInfo info,
         AccessibilityNodeSnapshot node,
         bool selfVisible,
+        bool important,
         bool clickable,
         bool focusable,
         bool focused,
@@ -497,7 +527,7 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
     {
         if (info.AccessibilityFocused)
             info.AddAction(AccessibilityNodeInfo.AccessibilityAction.ActionClearAccessibilityFocus);
-        else if (selfVisible)
+        else if (selfVisible && important)
             info.AddAction(AccessibilityNodeInfo.AccessibilityAction.ActionAccessibilityFocus);
 
         if (clickable)
