@@ -2,6 +2,14 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.3.31] - 2026-12-29
+
+`0.3` 系列的第 31 个补丁版，修复无头平台 `HeadlessPlatform` 下 CSS 过渡、动画与定时回调未跟随 `RunFrame()` 虚拟时间推进的问题。
+
+### 修复与改进
+
+- **让 `HeadlessPlatform.RunFrame()` 默认驱动 `UIRoot.Clock`（#305）**：新增平台时钟接口 `IPlatformClock` 与 `UIClock.FromPlatform`，在 `HeadlessPlatform` 实现随 `RunFrame()` 同步推进并按序触发到期回调的确定性时钟（通过 `HeadlessPlatform.Clock`、`GetService<IPlatformClock>()` 与 `HeadlessWindow.GetFeature<IPlatformClock>()` 暴露）；`UIRoot.Clock` 默认优先使用窗口的 `IPlatformClock`（套 `FrameUIClock` 对齐 `ScheduleFrame`），无需手动配置 `ManualUIClock` 即可消除 CSS 过渡与定时器受墙上时钟与机器卡顿影响导致的测试抖动。
+
 ## [0.3.30] - 2026-12-29
 
 `0.3` 系列的第 30 个补丁版，新增纯 C# 代码优先组件热重载、拖拽自定义视觉图与锚点支持、OpenType `GPOS`/`GDEF` 变体增量支持、`DataGrid`/`TreeDataGrid`/`ItemsRepeater` 滚动行槽位复用与表头缓存，以及 VS Code `.awaui` 上下文感知注释切换；同时修复了 `ProgressBar` Flex 布局、首次挂载 `DataGrid` 星号列首帧错位、`sealed` 组件 `@inject` 与语言服务 NuGet 传递依赖解析、HarmonyOS `OhBufferHandle` 布局与 release fence 同步、macOS `NSAlert` sheet 生命周期以及文本拖选边缘自动滚动等多项问题。
