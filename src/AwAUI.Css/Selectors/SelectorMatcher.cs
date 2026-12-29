@@ -125,7 +125,7 @@ public static class SelectorMatcher
         return result;
     }
 
-    static bool MatchSimple(IReadOnlyList<SimpleSelector> list, StyleElement e, ref MatchContext context)
+    internal static bool MatchSimple(IReadOnlyList<SimpleSelector> list, StyleElement e, ref MatchContext context)
     {
         // 先求值非 :has() 简单选择器，再求值 :has()：便宜条件失败时直接早退，既避免无谓子树扫描，也避免误标 DependsOnHas。
         int deferredHas = -1;
@@ -150,6 +150,33 @@ public static class SelectorMatcher
         return true;
     }
 
+    // A ~ B 的左边只有一个复合选择器。witness 本身或更早的位置匹配 A。
+    // 正序遇到上一个 B 先检查它自身，逆序只有在尚未越过 witness 时才能沿用旧结果。
+    static Result MatchSiblingPrefix(ComplexSelector s, StyleElement subject, SiblingWalk walks, ref MatchContext context)
+    {
+        var prior = walks.Find(s);
+        if (ReferenceEquals(subject, prior.Anchor))
+            return prior.Witness is not null ? Result.Matched : Result.RestartFromClosestDescendant;
+        StyleElement? witness = null, later = null;
+        int scanned = 0;
+        for (var x = subject.PreviousSibling; x is not null; x = x.PreviousSibling)
+        {
+            if (MatchSimple(s.Compounds[0].Selectors, x, ref context)) { witness = x; break; }
+            if (ReferenceEquals(x, prior.Anchor)) { witness = prior.Witness; scanned = 0; break; }
+            if (walks.TryGetPrefix(s, x, out bool hit)) { witness = hit ? x : null; break; }
+            // 先走正常的前序链，连续正序访问无需读取 NextSibling。
+            if (++scanned == 1 && prior.Anchor is not null && !ReferenceEquals(subject, prior.Witness))
+                later = subject.NextSibling;
+            if (later is null) continue;
+            if (ReferenceEquals(later, prior.Anchor)) { witness = prior.Witness; scanned = 0; break; }
+            later = ReferenceEquals(later, prior.Witness) ? null : later.NextSibling;
+        }
+        if (scanned != 0 && prior.Anchor is not null && ReferenceEquals(subject.Parent, prior.Anchor.Parent))
+            walks.RememberPrefix(s, subject, witness is not null, scanned);
+        walks.Store(new(s, null, subject, 0, witness));
+        return witness is not null ? Result.Matched : Result.RestartFromClosestDescendant;
+    }
+
     static Result MatchFrom(ComplexSelector s, int index, StyleElement element, ref MatchContext context)
     {
         var compound = s.Compounds[index];
@@ -172,8 +199,17 @@ public static class SelectorMatcher
         if (!MatchSimple(compound.Selectors, subject, ref context))
             return context.HasBudgetExceeded ? Result.NotMatchedGlobally : Result.RestartFromClosestLaterSibling;
         if (index == 0) return Result.Matched;
+        return MatchCombinator(s, index, subject, ref context);
+    }
 
+    // 简单选择器在上面即可返回。把组合器与兄弟回溯分开，让常用入口保持短小。
+    static Result MatchCombinator(ComplexSelector s, int index, StyleElement subject, ref MatchContext context)
+    {
         var combinator = s.Combinators[index - 1];
+        if (combinator == Combinator.SubsequentSibling && index == 1 && !context.InsideHas
+            && context.ScopeRoot is null && context.HasCache is { BatchActive: true } batch
+            && !s.ContainsHas && s.Compounds[0].PseudoElement is null)
+            return MatchSiblingPrefix(s, subject, batch.Siblings, ref context);
         bool sibling = combinator is Combinator.NextSibling or Combinator.SubsequentSibling;
         var candidateNotFound = sibling ? Result.RestartFromClosestDescendant : Result.NotMatchedGlobally;
         var next = subject;
@@ -323,7 +359,12 @@ public sealed class HasMatchCache
     /// </summary>
     public const int MaxVisitsPerBatch = 32_000_000;
 
-    readonly Dictionary<Key, bool> _results = new();
+    internal bool BatchActive;
+    SiblingWalk? _siblings;
+    internal SiblingWalk Siblings => _siblings ??= new();
+
+    // 大多数页面没有 :has()。只在第一个可缓存的结果出现时创建字典。
+    Dictionary<Key, bool>? _results;
     readonly int _maxVisitsPerResolve;
     readonly int _maxVisitsPerBatch;
     int _budget;
@@ -344,17 +385,22 @@ public sealed class HasMatchCache
     }
 
     /// <summary>缓存的结果数。</summary>
-    public int Count => _results.Count;
+    public int Count => _results?.Count ?? 0;
 
     /// <summary>因超出预算而按不匹配处理的次数（诊断用）。</summary>
     public int BudgetExceededCount { get; private set; }
 
-    internal bool TryGet(HasSelector selector, StyleElement element, out bool result) => _results.TryGetValue(new Key(selector, element), out result);
+    internal bool TryGet(HasSelector selector, StyleElement element, out bool result)
+    {
+        if (_results is not null) return _results.TryGetValue(new Key(selector, element), out result);
+        result = false;
+        return false;
+    }
 
     internal void Set(HasSelector selector, StyleElement element, bool result)
     {
         // 预算耗尽后的结果不可信，不缓存
-        if (_budget >= 0) _results[new Key(selector, element)] = result;
+        if (_budget >= 0) (_results ??= new())[new Key(selector, element)] = result;
     }
 
     internal bool Visit()
@@ -377,7 +423,8 @@ public sealed class HasMatchCache
     /// <summary>清空缓存（元素树或状态变化后），并重置全部预算。</summary>
     public void Clear()
     {
-        _results.Clear();
+        _siblings?.Clear();
+        _results?.Clear();
         _budget = _maxVisitsPerResolve;
         _batchBudget = _maxVisitsPerBatch;
     }

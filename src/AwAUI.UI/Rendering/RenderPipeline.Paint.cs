@@ -729,7 +729,7 @@ public sealed partial class RenderPipeline
     internal int DenseInkReuses { get; private set; }
     internal int UniformTextInkReuses { get; private set; }
 
-    // 原先单调的列表仅有普通文本叶子重绘时，逐个验证子墨迹不变即可保留父盒并集和剔除轴。
+    // 原先单调的列表仅有普通文本叶子或子盒未变的小容器重绘时，逐个验证子墨迹不变即可保留父盒并集和剔除轴。
     // 边界扩大或缩小、层叠变化或有额外盒时，原后序遍历负责重新合并。
     bool TryKeepContainerInk(Element e, RenderBox box)
     {
@@ -752,11 +752,30 @@ public sealed partial class RenderPipeline
         {
             var child = branches[i];
             if (((child.DirtyFlags | child.DescendantDirtyFlags) & DirtyMasks.Repaint) == 0) continue;
-            if (child.ChildCount != 0 || child.Render is not { Kind: BoxKind.Paragraph, HasBox: true, Style: { } s } row
+            if (child.Render is not { HasBox: true, Style: { } s } row
                 || s.Order != 0 || s.Display is CssDisplay.None or CssDisplay.Contents || IsLayered(row)
                 || row.HasEffects || child.HasVisualSlotOrOverride || (!_treeHasOverflowClip && ClipsOverflow(s))) return false;
+            bool small = row.Kind == BoxKind.Container;
+            if (small)
+            {
+                // 仅在稀疏、几何未改且后代无需重绘时，直接用已验证的子盒墨迹复算这一项。
+                // 行内匿名盒、表格、视觉槽、变换及大型子集合沿用完整路径。
+                if (sparse is null || _hasTableBoxes || row.InkDirty
+                    || row.Flow is { HasInlineContent: true } or { SplitPending: true } or { SplitElements: not null }
+                    || row.MonotonicChildAxis != RenderBox.MonotonicNone || child.ChildCount >= MinMonotonicChildren
+                    || (child.DescendantDirtyFlags & DirtyMasks.Repaint) != 0) return false;
+                for (int j = 0; j < child.ChildCount; j++)
+                {
+                    var item = child.Children[j];
+                    if (item.Render is not { HasBox: true, InkDirty: false } sub || sub.HasEffects
+                        || item.HasVisualSlotOrOverride || IsLayered(sub)
+                        || ((item.DirtyFlags | item.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0) return false;
+                }
+            }
+            else if (row.Kind != BoxKind.Paragraph || child.ChildCount != 0) return false;
             var previous = row.Ink;
-            FinishInk(row, OwnInk(row));
+            var own = OwnInk(row);
+            FinishInk(row, small && child.ChildCount != 0 ? UnionChildInk(child, row, own) : own);
             if (row.HasEffects || !row.Ink.Equals(previous)) return false;
         }
         if (sparse is null) DenseInkReuses++;

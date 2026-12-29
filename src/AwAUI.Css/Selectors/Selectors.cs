@@ -119,7 +119,11 @@ public sealed class ComplexSelector
         }
         Specificity = spec;
         MatchDepth = compounds.Count + inner;
+        HasLocalFollowingTest = implicitNesting && combinators.Count == 1
+            && combinators[0] == Combinator.SubsequentSibling && SiblingWalk.StaticTest(Subject);
     }
+
+    internal bool HasLocalFollowingTest { get; }
 
     /// <summary>匹配递归深度的上界，见 <see cref="SelectorList.MatchDepth"/>。</summary>
     internal int MatchDepth { get; }
@@ -655,7 +659,11 @@ public sealed class NthSelector : SimpleSelector
         A = a;
         B = b;
         Of = of;
+        if (of is not null)
+            foreach (var s in of.Selectors) if (s.ContainsHas) _filterHas = true;
     }
+
+    readonly bool _filterHas;
 
     public NthKind NthKind { get; }
 
@@ -715,6 +723,8 @@ public sealed class NthSelector : SimpleSelector
         if (!ofType && Of is null)
             return MatchesIndex(A, B, forward ? e.GetChildIndexFromEnd() : e.GetChildIndex());
         if (Of is not null && !SelectorMatcher.MatchesAny(Of, e, ref context)) return false;
+        if (!_filterHas && !context.InsideHas && context.ScopeRoot is null && context.HasCache is { BatchActive: true } batch)
+            return MatchesIndex(A, B, BatchRank(e, forward, ofType, batch.Siblings, ref context));
         int index = 1;
         for (var s = forward ? e.NextSibling : e.PreviousSibling; s is not null; s = forward ? s.NextSibling : s.PreviousSibling)
         {
@@ -723,6 +733,54 @@ public sealed class NthSelector : SimpleSelector
             if (context.HasBudgetExceeded) return false;
         }
         return MatchesIndex(A, B, index);
+    }
+
+    // 只有已经通过过滤的节点才写入。跳过的兄弟也要逐个检查，不能假定按连续顺序解析。
+    int BatchRank(StyleElement e, bool fromEnd, bool ofType, SiblingWalk walks, ref MatchContext context)
+    {
+        string? tag = ofType ? e.Tag : null;
+        var ranks = walks.RanksFor(this, e, tag);
+        if (ranks is not null && ranks.TryGetValue(e, out int indexed)) return indexed;
+        var prior = walks.Find(this, tag);
+        if (ReferenceEquals(prior.Anchor, e)) return prior.Rank;
+        int rank = 1;
+        var start = fromEnd ? null : e.PreviousSibling;
+        if (ranks is null && prior.Anchor is not null)
+        {
+            if (ReferenceEquals(start, prior.Anchor))
+            {
+                rank = prior.Rank + 1;
+                walks.Store(new(this, tag, e, rank, null));
+                return rank;
+            }
+            // 与计数方向相反时限距找近邻。正序求 nth-child 只需上方的单次读取。
+            int distance = 1;
+            var near = fromEnd ? e.PreviousSibling : e.NextSibling;
+            for (int i = 0; i < 16 && near is not null; i++, near = fromEnd ? near.PreviousSibling : near.NextSibling)
+            {
+                if (ReferenceEquals(near, prior.Anchor))
+                {
+                    rank = prior.Rank - distance;
+                    walks.Store(new(this, tag, e, rank, null));
+                    return rank;
+                }
+                if (ofType ? AsciiCase.EqualsIgnoreCase(near.Tag, tag) : SelectorMatcher.MatchesAny(Of!, near, ref context)) distance++;
+            }
+        }
+        if (fromEnd) start = e.NextSibling;
+        int visited = 0;
+        for (var x = start; x is not null; x = fromEnd ? x.NextSibling : x.PreviousSibling)
+        {
+            if (ReferenceEquals(x, prior.Anchor)) { rank += prior.Rank; visited = 0; break; }
+            if (ranks is not null && ranks.TryGetValue(x, out int known)) { rank += known; break; }
+            visited++;
+            if (ofType ? AsciiCase.EqualsIgnoreCase(x.Tag, tag) : SelectorMatcher.MatchesAny(Of!, x, ref context)) rank++;
+        }
+        // 顺序访问即使跳过很远，只要碰到上次锚点，仍然无需为整组建表。
+        if (ranks is null && visited > 32 && prior.Anchor is not null && ReferenceEquals(e.Parent, prior.Anchor.Parent))
+            walks.TryIndex(this, e, tag, rank, fromEnd, ref context);
+        walks.Store(new(this, tag, e, rank, null));
+        return rank;
     }
 
     internal static bool HasNoSameTypeSibling(StyleElement e, bool forward, ref MatchContext context)
@@ -911,10 +969,16 @@ public sealed class HasSelector : SimpleSelector
     {
         Arguments = arguments;
         var max = Specificity.Zero;
-        foreach (var s in arguments.Selectors) max = Specificity.Max(max, s.Specificity);
+        _allLocalFollowing = arguments.Count != 0;
+        foreach (var s in arguments.Selectors)
+        {
+            max = Specificity.Max(max, s.Specificity);
+            _allLocalFollowing &= s.HasLocalFollowingTest;
+        }
         _specificity = max;
     }
 
+    readonly bool _allLocalFollowing;
     readonly Specificity _specificity;
 
     /// <summary>相对选择器列表；每项的第一个复合选择器是隐式的锚点（<see cref="ComplexSelector.HasImplicitNesting"/> 为真）。</summary>
@@ -956,7 +1020,12 @@ public sealed class HasSelector : SimpleSelector
             {
                 var rel = sels[i];
                 context.HasRelative = rel;
-                if (MatchRelative(rel, anchor, ref context)) return true;
+                if (rel.HasLocalFollowingTest && context.ScopeRoot is null && context.HasCache is { BatchActive: true } batch)
+                {
+                    bool matched = MatchSimpleFollowing(rel, anchor, batch, ref context);
+                    if (matched || _allLocalFollowing) return matched;
+                }
+                else if (MatchRelative(rel, anchor, ref context)) return true;
                 if (context.HasBudgetExceeded) break;
             }
             return false;
@@ -967,6 +1036,59 @@ public sealed class HasSelector : SimpleSelector
             context.HasAnchorParent = savedParent;
             context.HasRelative = savedRelative;
         }
+    }
+
+    // :has(~ .x) 的候选已经是同一父节点下的后续兄弟，无需再沿前序链找回锚点。
+    // witness 是命中位置的保守下界。下一锚点还在它之前时可复用，越过它必须重新搜索。
+    bool MatchSimpleFollowing(ComplexSelector rel, StyleElement anchor, HasMatchCache batch, ref MatchContext context)
+    {
+        // 全是局部 ~ 时合并为一次搜索。混有 + 或后代时，整个 :has 的结果不能代表其中的 ~ 分支。
+        object key = _allLocalFollowing ? this : rel;
+        var walks = batch.Siblings;
+        var prior = walks.Find(key);
+        bool canReuseSuffix = _allLocalFollowing && batch.Count != 0;
+        int branches = _allLocalFollowing ? Arguments.Count : 1;
+        var tests = rel.Subject.Selectors;
+        StyleElement? witness = anchor;
+        // 同时向前找上次锚点、向后找候选。先碰到任一边即可停止，稀疏访问也无需猜测间距。
+        var previous = prior.Anchor is not null && !ReferenceEquals(anchor, prior.Witness) ? anchor.PreviousSibling : null;
+        while (true)
+        {
+            if (previous is not null)
+            {
+                if (!Visit(ref context)) return false;
+                if (ReferenceEquals(previous, prior.Anchor))
+                {
+                    witness = prior.Witness;
+                    break;
+                }
+                previous = ReferenceEquals(previous, prior.Witness) ? null : previous.PreviousSibling;
+            }
+            witness = witness.NextSibling;
+            if (witness is null) break;
+            if (!Visit(ref context)) return false;
+            bool hit = SelectorMatcher.MatchSimple(tests, witness, ref context);
+            for (int i = 1; !hit && i < branches; i++)
+            {
+                if (!Visit(ref context)) return false;
+                hit = SelectorMatcher.MatchSimple(Arguments[i].Subject.Selectors, witness, ref context);
+            }
+            if (context.HasBudgetExceeded) return false;
+            if (hit) break;
+            // 必须先检查节点本身。它作锚点时的结果只覆盖它之后的兄弟。
+            if (ReferenceEquals(witness, prior.Anchor))
+            {
+                witness = prior.Witness;
+                break;
+            }
+            if (canReuseSuffix && batch.TryGet(this, witness, out bool cached))
+            {
+                if (!cached) witness = null;
+                break;
+            }
+        }
+        walks.Store(new(key, null, anchor, 0, witness));
+        return witness is not null;
     }
 
     static bool MatchRelative(ComplexSelector rel, StyleElement anchor, ref MatchContext context)

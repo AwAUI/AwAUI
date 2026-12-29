@@ -8,6 +8,10 @@ using AwAUI.Css.Syntax;
 
 namespace AwAUI.UI;
 
+// 非主体键变化的传播范围，按包含关系排列。同一个键出现在多条规则时取最大范围。
+// NextSibling 包含本子树和下一个元素本身，Siblings 包含同级所有元素及其子树。
+internal enum RestyleScope : byte { Self, Subtree, NextSibling, Siblings }
+
 /// <summary>
 /// 样式失效的特征集（浏览器「invalidation set」的简化版）：扫描全部样式表的选择器，记录哪些 class / id / 属性 / 伪状态
 /// 出现在<b>非主体</b>的复合选择器里（祖先或兄弟位置）。某个元素的这些输入变化时，后代（或兄弟）的匹配结果才可能改变；
@@ -20,9 +24,9 @@ namespace AwAUI.UI;
 /// </summary>
 internal sealed class StyleInvalidation
 {
-    readonly HashSet<string> _deepClasses = new(StringComparer.Ordinal);
-    readonly HashSet<string> _deepIds = new(StringComparer.Ordinal);
-    readonly HashSet<string> _deepAttributes = new(StringComparer.Ordinal);
+    readonly Dictionary<string, RestyleScope> _deepClasses = new(StringComparer.Ordinal);
+    readonly Dictionary<string, RestyleScope> _deepIds = new(StringComparer.Ordinal);
+    readonly Dictionary<string, RestyleScope> _deepAttributes = new(StringComparer.Ordinal);
 
     /// <summary>出现在非主体位置的伪状态。</summary>
     public PseudoStates DeepStates { get; private set; }
@@ -30,11 +34,15 @@ internal sealed class StyleInvalidation
     /// <summary>样式表用到了兄弟组合器（<c>+</c> / <c>~</c>）。</summary>
     public bool HasSiblingCombinator { get; private set; }
 
+    // 仅顶层、末端的一个 + 可以只更新下一个元素。~、嵌套组合以及依赖过滤序号的规则保留整组失效。
+    internal bool OnlyAdjacentSibling { get; private set; }
+    internal bool HasRelationalNthFilter { get; private set; }
+
     /// <summary>样式表用到了依赖兄弟位置的伪类（<c>:first-child</c>、<c>:nth-*</c> ...）。</summary>
     public bool HasStructuralPseudo { get; private set; }
 
-    /// <summary>结构伪类出现在非主体位置（后代的匹配依赖祖先的兄弟位置）。</summary>
-    public bool HasDeepStructuralPseudo { get; private set; }
+    /// <summary>文本和子元素变化可能改变 :empty 及依赖它的其他元素。</summary>
+    internal RestyleScope EmptyScope { get; private set; }
 
     /// <summary>样式表用到了 <c>:empty</c>。</summary>
     public bool UsesEmpty { get; private set; }
@@ -42,11 +50,8 @@ internal sealed class StyleInvalidation
     /// <summary>样式表用到了表单 / 文档状态伪类（<c>:required :invalid :read-write :open</c> ...，见 <see cref="StatePseudoClasses"/>）。</summary>
     public bool UsesStatePseudoClasses { get; private set; }
 
-    /// <summary>状态伪类出现在非主体位置：相关属性变化时连带子树（或兄弟）。</summary>
-    public bool HasDeepStatePseudoClasses { get; private set; }
-
-    /// <summary>样式表用到了 <c>:dir()</c> / <c>:lang()</c>：<c>dir</c> / <c>lang</c> 属性变化影响整棵子树。</summary>
-    public bool UsesDirOrLang { get; private set; }
+    /// <summary>表单 / 文档状态伪类在非主体位置的最大传播范围。</summary>
+    internal RestyleScope StateScope { get; private set; }
 
     /// <summary><c>:has()</c> 的失效特征（来自 <see cref="StyleEngine.HasInvalidation"/>）。</summary>
     public HasInvalidationSet Has { get; private set; } = HasInvalidationSet.Empty;
@@ -96,11 +101,16 @@ internal sealed class StyleInvalidation
     /// <summary>样式表中有 <c>::first-letter</c> 规则。</summary>
     public bool UsesFirstLetter { get; private set; }
 
-    public bool IsDeepClass(string name) => _deepClasses.Contains(name);
+    internal RestyleScope ClassScope(string name) => _deepClasses.GetValueOrDefault(name);
 
-    public bool IsDeepId(string? id) => id is not null && _deepIds.Contains(id);
+    internal RestyleScope IdScope(string? id) => id is null ? RestyleScope.Self : _deepIds.GetValueOrDefault(id);
 
-    public bool IsDeepAttribute(string name) => _deepAttributes.Contains(name.ToLowerInvariant());
+    internal RestyleScope AttributeScope(string name) => _deepAttributes.GetValueOrDefault(name.ToLowerInvariant());
+
+    static void RecordScope(Dictionary<string, RestyleScope> keys, string key, RestyleScope scope)
+    {
+        if (scope != RestyleScope.Self && scope > keys.GetValueOrDefault(key)) keys[key] = scope;
+    }
 
     /// <summary>
     /// 声明中 <c>attr()</c> 引用的属性名（小写）：这些属性（含 <c>value</c> 等反射为属性的字段）变化时元素自身要重算样式。
@@ -164,8 +174,12 @@ internal sealed class StyleInvalidation
         if (_generatedClassCache is not null) Array.Clear(_generatedClassCache);
         _generatedUniversal = false;
         DeepStates = PseudoStates.None;
-        HasSiblingCombinator = HasStructuralPseudo = HasDeepStructuralPseudo = UsesEmpty = false;
-        UsesStatePseudoClasses = HasDeepStatePseudoClasses = UsesDirOrLang = UsesGeneratedContent = UsesPlaceholder = UsesSelection = UsesMarkerContent = UsesFirstLine = UsesFirstLetter = false;
+        HasSiblingCombinator = HasStructuralPseudo = UsesEmpty = HasRelationalNthFilter = false;
+        EmptyScope = StateScope = RestyleScope.Self;
+        OnlyAdjacentSibling = true;
+        UsesStatePseudoClasses = UsesGeneratedContent = UsesPlaceholder = UsesSelection = UsesMarkerContent = UsesFirstLine = UsesFirstLetter = false;
+        HasAmbiguousAnchor = false;
+        _outerHasRules?.Clear();
         _structureRules.Clear();
         _structureRuleSet.Clear();
         _unconstrainedStructureShallow = _unconstrainedStructureDeep = false;
@@ -177,7 +191,7 @@ internal sealed class StyleInvalidation
             {
                 if (rule is CssStyleRule style && style.Selectors is { } list)
                 {
-                    CollectList(list, forceDeep: false, depth: 0);
+                    CollectList(list, RestyleScope.Self, depth: 0);
                     CollectStructureRules(list, forceDeep: false, depth: 0);
                     CollectPseudoElements(list, DeclaresContent(style));
                     CollectStateKeys(list, forceDeep: false, forceSibling: false, depth: 0);
@@ -192,13 +206,13 @@ internal sealed class StyleInvalidation
                     // @scope 的 start / end 决定后代是否在作用域内：其中的 class / id / 属性 / 状态变化影响整棵子树
                     if (scope.Start is { } start)
                     {
-                        CollectList(start, forceDeep: true, depth: 0);
+                        CollectList(start, RestyleScope.Subtree, depth: 0);
                         CollectStructureRules(start, forceDeep: true, depth: 0);
                         CollectStateKeys(start, forceDeep: true, forceSibling: false, depth: 0);
                     }
                     if (scope.End is { } end)
                     {
-                        CollectList(end, forceDeep: true, depth: 0);
+                        CollectList(end, RestyleScope.Subtree, depth: 0);
                         CollectStructureRules(end, forceDeep: true, depth: 0);
                         CollectStateKeys(end, forceDeep: true, forceSibling: false, depth: 0);
                     }
@@ -390,7 +404,7 @@ internal sealed class StyleInvalidation
                             CollectStateKeys(logical.Arguments, descendantDeep, siblingDeep, depth + 1);
                             break;
                         case NthSelector { Of: { } of }:
-                            CollectStateKeys(of, descendantDeep, siblingDeep, depth + 1);
+                            CollectStateKeys(of, descendantDeep, forceSibling: true, depth + 1);
                             break;
                         case HasSelector has:
                             CollectStateKeys(has.Arguments, forceDeep: false, forceSibling: false, depth + 1);
@@ -643,15 +657,79 @@ internal sealed class StyleInvalidation
         {
             MarkHasAnchor(a, set);
             if (siblings && child is not null)
-                for (var s = child.PreviousElementSibling; s is not null; s = s.PreviousElementSibling) MarkHasAnchor(s, set);
+            {
+                for (var s = child.PreviousElementSibling; s is not null; s = s.PreviousElementSibling)
+                {
+                    MarkHasAnchor(s, set);
+                    if (set.OnlySimpleAdjacent) break;
+                }
+            }
         }
     }
 
-    static void MarkHasAnchor(Element e, HasInvalidationSet set)
+    // 当 :has 位于主体左侧，依赖位在实际匹配主体上，不能用锚点本身是否带位来排除。
+    // 保留锚点的必要键和离开它的第一个组合器。嵌套、作用域、过滤序号按保守路径处理。
+    internal bool HasAmbiguousAnchor { get; private set; }
+    enum AnchorEffect : byte { Subtree, NextSubtree, Siblings }
+    readonly record struct AnchorRule(CompoundFilter Key, AnchorEffect Effect);
+    List<AnchorRule>? _outerHasRules;
+
+    void RecordAnchor(ComplexSelector complex, int i, bool forceDeep, int depth)
     {
-        if (e.IsTextNode || e.Render?.Style is not { } style || (style.Flags & ComputedStyleFlags.DependsOnHas) == 0) return;
-        e.MarkDirty(ElementDirtyFlags.Style);
-        if (set.HasNonSubjectHas) RenderBox.Get(e).RestyleSubtree = true;
+        if (depth != 0 || forceDeep || i >= complex.Combinators.Count)
+        {
+            HasAmbiguousAnchor = true;
+            return;
+        }
+        var first = complex.Combinators[i];
+        var effect = first switch
+        {
+            Combinator.SubsequentSibling => AnchorEffect.Siblings,
+            Combinator.NextSibling => i + 1 < complex.Combinators.Count
+                && complex.Combinators[i + 1] is Combinator.NextSibling or Combinator.SubsequentSibling
+                ? AnchorEffect.Siblings : AnchorEffect.NextSubtree,
+            _ => AnchorEffect.Subtree
+        };
+        (_outerHasRules ??= new()).Add(new(AncestorKey(complex.Compounds[i]), effect));
+    }
+
+    static CompoundFilter AncestorKey(CompoundSelector compound)
+    {
+        var key = ExtractCompoundFilter(compound);
+        // 反射属性可能不在普通属性字典中。无法用类、ID 或标签排除时按任意节点处理。
+        return key.Kind is CompoundFilter.KindAttr or CompoundFilter.KindAttrEq ? default : key;
+    }
+
+    static void RestyleAnchorSubtree(Element anchor)
+    {
+        RenderBox.Get(anchor).RestyleSubtree = true;
+        anchor.MarkDirty(ElementDirtyFlags.Style);
+    }
+
+    void MarkHasAnchor(Element e, HasInvalidationSet set)
+    {
+        if (e.IsTextNode || e.Render?.Style is not { } style) return;
+        if ((style.Flags & ComputedStyleFlags.DependsOnHas) != 0)
+        {
+            e.MarkDirty(ElementDirtyFlags.Style);
+            if (set.HasNonSubjectHas) RenderBox.Get(e).RestyleSubtree = true;
+        }
+        if (_outerHasRules is not { Count: > 0 } rules) return;
+        foreach (var rule in rules)
+        {
+            if (!rule.Key.Matches(e)) continue;
+            if (rule.Effect == AnchorEffect.Subtree) RestyleAnchorSubtree(e);
+            else if (rule.Effect == AnchorEffect.NextSubtree)
+            {
+                if (e.NextElementSibling is { } next) RestyleAnchorSubtree(next);
+            }
+            else if (e.Parent is { } parent)
+            {
+                var box = RenderBox.Get(parent);
+                box.RestyleChildren = box.RestyleChildSubtrees = true;
+                parent.MarkDirty(ElementDirtyFlags.Style);
+            }
+        }
     }
 
     /// <summary>class 变化是否与 <c>:has()</c> 的参数有关。</summary>
@@ -667,75 +745,105 @@ internal sealed class StyleInvalidation
         return false;
     }
 
-    void CollectList(SelectorList list, bool forceDeep, int depth)
+    void CollectList(SelectorList list, RestyleScope outer, int depth)
     {
         // 选择器解析器把函数式伪类的嵌套限制在 32 层；这里再设一道上限以防万一
         if (depth > 64) return;
-        foreach (var complex in list.Selectors) Collect(complex, forceDeep, depth);
+        foreach (var complex in list.Selectors) Collect(complex, outer, depth);
     }
 
-    void Collect(ComplexSelector complex, bool forceDeep, int depth)
+    void Collect(ComplexSelector complex, RestyleScope outer, int depth)
     {
-        foreach (var c in complex.Combinators)
-            if (c is Combinator.NextSibling or Combinator.SubsequentSibling) HasSiblingCombinator = true;
         var compounds = complex.Compounds;
         for (int i = 0; i < compounds.Count; i++)
         {
             var compound = compounds[i];
-            // x::part(name) 中 x 匹配的是部件的宿主（祖先），所以整段按非主体处理
-            bool deep = forceDeep || i < compounds.Count - 1 || compound.PseudoElement?.PseudoElement == PseudoElementKind.Part;
-            foreach (var simple in compound.Selectors) Add(simple, deep, depth);
-            foreach (var simple in compound.PseudoElementStates) Add(simple, deep, depth);
+            var scope = outer;
+            if (i < complex.Combinators.Count)
+            {
+                var c = complex.Combinators[i];
+                if (c is Combinator.NextSibling or Combinator.SubsequentSibling)
+                {
+                    HasSiblingCombinator = true;
+                    bool adjacent = c == Combinator.NextSibling && i == complex.Combinators.Count - 1
+                        && outer == RestyleScope.Self && depth == 0 && complex.Subject.PseudoElement is null;
+                    if (!adjacent) OnlyAdjacentSibling = false;
+                    scope = adjacent ? RestyleScope.NextSibling : RestyleScope.Siblings;
+                }
+                else if (scope == RestyleScope.Self) scope = RestyleScope.Subtree;
+            }
+            // x::part(name) 中 x 匹配的是部件的宿主（祖先）。
+            if (compound.PseudoElement?.PseudoElement == PseudoElementKind.Part && scope == RestyleScope.Self)
+                scope = RestyleScope.Subtree;
+            foreach (var simple in compound.Selectors)
+            {
+                if (scope != RestyleScope.Self && simple is HasSelector)
+                    RecordAnchor(complex, i, outer != RestyleScope.Self, depth);
+                Add(simple, scope, depth);
+            }
+            foreach (var simple in compound.PseudoElementStates) Add(simple, scope, depth);
         }
     }
 
-    void Add(SimpleSelector simple, bool deep, int depth)
+    void Add(SimpleSelector simple, RestyleScope scope, int depth)
     {
         switch (simple)
         {
             case ClassSelector c:
-                if (deep) _deepClasses.Add(c.Name);
+                RecordScope(_deepClasses, c.Name, scope);
                 break;
             case IdSelector id:
-                if (deep) _deepIds.Add(id.Id);
+                RecordScope(_deepIds, id.Id, scope);
                 break;
             case AttributeSelector a:
                 if (a.Name.Equals("style", StringComparison.OrdinalIgnoreCase)) UsesStyleAttribute = true;
-                if (deep) _deepAttributes.Add(a.Name.ToLowerInvariant());
+                if (scope != RestyleScope.Self) RecordScope(_deepAttributes, a.Name.ToLowerInvariant(), scope);
                 break;
             case PseudoClassSelector pc:
                 var state = MapState(pc.PseudoClass);
                 if (state != PseudoStates.None)
                 {
-                    if (deep) DeepStates |= state;
+                    if (scope != RestyleScope.Self) DeepStates |= state;
                 }
                 else if (pc.IsHookedState)
                 {
                     // 表单 / 文档状态（:required :invalid :open ...）：由元素属性与值决定，不是结构伪类
                     UsesStatePseudoClasses = true;
-                    if (deep) HasDeepStatePseudoClasses = true;
+                    if (scope > StateScope) StateScope = scope;
                 }
                 else if (pc.PseudoClass is not (PseudoClass.Root or PseudoClass.Scope or PseudoClass.Host))
                 {
                     HasStructuralPseudo = true;
-                    if (deep) HasDeepStructuralPseudo = true;
-                    if (pc.PseudoClass == PseudoClass.Empty) UsesEmpty = true;
+                    if (pc.PseudoClass == PseudoClass.Empty)
+                    {
+                        UsesEmpty = true;
+                        if (scope > EmptyScope) EmptyScope = scope;
+                    }
                 }
                 break;
             case NthSelector nth:
                 HasStructuralPseudo = true;
-                if (deep) HasDeepStructuralPseudo = true;
-                if (nth.Of is { } of) CollectList(of, deep, depth + 1);
+                if (nth.Of is { } of)
+                {
+                    // of 的主体也决定其他兄弟的序号。收集它的 class、id 和属性供观察器标记整个兄弟组。
+                    foreach (var filter in of.Selectors)
+                        if (filter.ContainsHas) HasRelationalNthFilter = true;
+                    OnlyAdjacentSibling = false;
+                    CollectList(of, RestyleScope.Siblings, depth + 1);
+                }
                 break;
             case LogicalSelector logical:
-                CollectList(logical.Arguments, deep, depth + 1);
+                CollectList(logical.Arguments, scope, depth + 1);
                 break;
             case DirSelector or LangSelector:
-                UsesDirOrLang = true;
+                // 语言与方向由祖先继承，即使位于主体也影响它的子树。
+                RecordScope(_deepAttributes, simple is DirSelector ? "dir" : "lang",
+                    scope == RestyleScope.Self ? RestyleScope.Subtree : scope);
                 break;
             case NestingSelector nesting:
                 // & 代表父规则的选择器：它整体位于嵌套选择器的祖先/复合位置，保守地全部按非主体处理
-                if (nesting.Parent is { } parent) CollectList(parent, true, depth + 1);
+                if (nesting.Parent is { } parent)
+                    CollectList(parent, scope == RestyleScope.Self ? RestyleScope.Subtree : scope, depth + 1);
                 break;
         }
     }
@@ -824,103 +932,67 @@ internal sealed class StyleInvalidation
         if (_structureRuleSet.Add(r)) _structureRules.Add(r);
     }
 
-    void CollectStructureRules(SelectorList list, bool forceDeep, int depth)
+    // 由右向左区分两种结构依赖。函数参数与外层主体在同一兄弟组时，把依赖交回
+    // 外层复合选择器，用它的必要键筛选。越过子代或后代组合器后，结构变化发生在
+    // 另一组，例如 .cell:nth-child(1 of .row:first-child > .cell) 还要监听 .row 的换序。
+    bool CollectStructureRules(SelectorList list, bool forceDeep, int depth)
     {
-        if (depth > 64) return;
-        foreach (var complex in list.Selectors) CollectStructureComplex(complex, forceDeep, depth);
-    }
-
-    void CollectStructureComplex(ComplexSelector complex, bool forceDeep, int depth)
-    {
-        var compounds = complex.Compounds;
-        var combinators = complex.Combinators;
-        for (int i = 0; i < compounds.Count; i++)
+        if (depth > 64)
         {
-            var compound = compounds[i];
-            bool afterSibling = i > 0 && combinators[i - 1] is Combinator.NextSibling or Combinator.SubsequentSibling;
-            bool hasStruct = CompoundHasSiblingStructuralPseudo(compound, depth);
-            bool deepAfter = forceDeep || compound.PseudoElement?.PseudoElement == PseudoElementKind.Part;
-            if (!deepAfter)
+            AddStructureRule(default, default, true);
+            return true;
+        }
+        bool sameGroup = false;
+        foreach (var complex in list.Selectors)
+        {
+            var compounds = complex.Compounds;
+            var combinators = complex.Combinators;
+            bool ancestor = false;
+            for (int i = compounds.Count - 1; i >= 0; i--)
             {
-                for (int j = i; j < combinators.Count; j++)
+                if (i < combinators.Count && combinators[i] is Combinator.Child or Combinator.Descendant)
+                    ancestor = true;
+                var compound = compounds[i];
+                bool structural = i > 0 && combinators[i - 1] is Combinator.NextSibling or Combinator.SubsequentSibling;
+                foreach (var simple in compound.Selectors)
                 {
-                    if (combinators[j] is Combinator.Descendant or Combinator.Child)
+                    switch (simple)
                     {
-                        deepAfter = true;
-                        break;
+                        case PseudoClassSelector pc:
+                            structural |= MapState(pc.PseudoClass) == PseudoStates.None && !pc.IsHookedState
+                                && pc.PseudoClass is not (PseudoClass.Root or PseudoClass.Scope or PseudoClass.Host or PseudoClass.Empty);
+                            break;
+                        case NthSelector nth:
+                            structural = true;
+                            // 本组已有序号依赖，仍需递归登记过滤器中的其他祖先组。
+                            if (nth.Of is { } of) CollectStructureRules(of, forceDeep, depth + 1);
+                            break;
+                        case LogicalSelector logical:
+                            structural |= CollectStructureRules(logical.Arguments, forceDeep, depth + 1);
+                            break;
+                        case NestingSelector { Parent: { } parent }:
+                            // & 可引用整条父规则，保留原有保守范围。
+                            if (CollectStructureRules(parent, forceDeep: true, depth + 1))
+                                AddStructureRule(default, default, true);
+                            break;
                     }
                 }
-            }
-            if (afterSibling || hasStruct)
-            {
-                if (depth > 0)
+                if (!structural) continue;
+                if (depth > 0 && !ancestor)
                 {
-                    AddStructureRule(default, default, deepAfter);
+                    sameGroup = true;
+                    continue;
                 }
-                else
-                {
-                    var childFilter = ExtractCompoundFilter(compound);
-                    CompoundFilter parentFilter = default;
-                    int p = i - 1;
-                    while (p >= 0 && combinators[p] is Combinator.NextSibling or Combinator.SubsequentSibling) p--;
-                    if (p >= 0 && combinators[p] == Combinator.Child)
-                        parentFilter = ExtractCompoundFilter(compounds[p]);
-                    AddStructureRule(parentFilter, childFilter, deepAfter);
-                }
-            }
-            // 嵌套规则（&）或逻辑伪类里自带兄弟组合器时保守补齐（如 :is(.a + .b)）
-            foreach (var simple in compound.Selectors)
-            {
-                if (simple is NestingSelector { Parent: { } np })
-                    CollectStructureRules(np, forceDeep: true, depth + 1);
-                else if (simple is LogicalSelector ls && SelectorListHasSiblingCombinator(ls.Arguments, depth + 1))
-                    CollectStructureRules(ls.Arguments, forceDeep: deepAfter, depth + 1);
+                var childFilter = depth == 0 ? ExtractCompoundFilter(compound) : AncestorKey(compound);
+                CompoundFilter parentFilter = default;
+                int p = i - 1;
+                while (p >= 0 && combinators[p] is Combinator.NextSibling or Combinator.SubsequentSibling) p--;
+                if (p >= 0 && combinators[p] == Combinator.Child)
+                    parentFilter = depth == 0 ? ExtractCompoundFilter(compounds[p]) : AncestorKey(compounds[p]);
+                AddStructureRule(parentFilter, childFilter, forceDeep || ancestor || compound.PseudoElement?.PseudoElement == PseudoElementKind.Part);
             }
         }
-    }
-
-    static bool SelectorListHasSiblingCombinator(SelectorList list, int depth)
-    {
-        if (depth > 64) return true;
-        foreach (var c in list.Selectors)
-        {
-            foreach (var comb in c.Combinators)
-                if (comb is Combinator.NextSibling or Combinator.SubsequentSibling) return true;
-        }
-        return false;
-    }
-
-    static bool CompoundHasSiblingStructuralPseudo(CompoundSelector compound, int depth)
-    {
-        if (depth > 64) return false;
-        foreach (var simple in compound.Selectors)
-        {
-            if (SimpleHasSiblingStructuralPseudo(simple, depth)) return true;
-        }
-        return false;
-    }
-
-    static bool SimpleHasSiblingStructuralPseudo(SimpleSelector simple, int depth)
-    {
-        if (depth > 64) return false;
-        switch (simple)
-        {
-            case PseudoClassSelector pc:
-                return MapState(pc.PseudoClass) == PseudoStates.None
-                       && !pc.IsHookedState
-                       && pc.PseudoClass is not (PseudoClass.Root or PseudoClass.Scope or PseudoClass.Host or PseudoClass.Empty);
-            case NthSelector:
-                return true;
-            case LogicalSelector ls:
-                foreach (var c in ls.Arguments.Selectors)
-                {
-                    foreach (var comp in c.Compounds)
-                        if (CompoundHasSiblingStructuralPseudo(comp, depth + 1)) return true;
-                }
-                return false;
-            default:
-                return false;
-        }
+        return sameGroup;
     }
 
     static CompoundFilter ExtractCompoundFilter(CompoundSelector compound)

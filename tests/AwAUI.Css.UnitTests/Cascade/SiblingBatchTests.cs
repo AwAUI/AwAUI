@@ -1,0 +1,338 @@
+using AwAUI.Css.Cascade;
+using AwAUI.Css.Selectors;
+
+namespace AwAUI.Css.UnitTests.Cascade;
+
+public sealed class SiblingBatchTests
+{
+    [Theory]
+    [InlineData(".r:nth-of-type(3n+1)")]
+    [InlineData(".r:nth-last-of-type(-2n+15)")]
+    [InlineData(".r:nth-child(2n of .q)")]
+    [InlineData(".r:nth-last-child(3n+1 of .q)")]
+    [InlineData(".r:nth-child(odd of :is(.q,.z), :not(.r))")]
+    [InlineData(".r:nth-last-child(odd of :not([skip]))")]
+    [InlineData(".r:nth-child(3n of .q ~ .r)")]
+    [InlineData(".r:nth-child(odd of :has(.flag))")]
+    [InlineData(".r:nth-child(even of :not(:nth-of-type(3n)))")]
+    [InlineData(".q ~ .r")]
+    [InlineData(".r:nth-child(odd of .q) ~ .r")]
+    [InlineData(".r:not(:is(.q, [skip])) ~ .r")]
+    [InlineData(".q ~ .r + .z")]
+    [InlineData(".r:has(~ .r.q)")]
+    [InlineData(".r:has(~ :is(.q,.z))")]
+    [InlineData(".r:has(~ :not(.q,.z))")]
+    [InlineData(".r:has(~ .r:where([skip],.z):not(#x))")]
+    [InlineData(".r:has(~ :is(.q + .z))")]
+    [InlineData(".r:has(~ :is(:scope,.z))")]
+    [InlineData(".r:has(~ .q)")]
+    [InlineData(".r:has(~ .q, + .z)")]
+    [InlineData(".r:has(~ .none, ~ .q)")]
+    [InlineData(".r:has(~ #x)")]
+    [InlineData(".r:has(~ [skip])")]
+    [InlineData(".r:has(~ x)")]
+    [InlineData(".r:has(~ *)")]
+    [InlineData(".r:has(~ .q + .z)")]
+    [InlineData(".r:has(~ .q .flag)")]
+    [InlineData(".q:has(.flag) ~ .r")]
+    [InlineData(".r:not(:has(~ .q))")]
+    public void Batched_results_match_uncached_selector_in_both_directions(string selector)
+    {
+        var parsed = SelectorParser.Parse(selector)!;
+        Assert.NotNull(parsed);
+        var engine = CascadeTestHelper.Engine("* {color:#123} " + selector + " {color:#abc}");
+        var parents = new[] { new El("div"), new El("section") };
+        for (int k = 0; k < parents.Length; k++)
+        {
+            for (int i = 0; i < 47; i++)
+            {
+                var e = new El(i % 3 == 0 ? "X" : i % 3 == 1 ? "x" : "li", i == 32 ? "x" : null,
+                    (i % 7 != 3 ? "r" : "other") + (i % 5 == k ? " q" : "") + (i % 4 == 1 ? " z" : ""));
+                if (i % 11 == 0) e.Attr("skip", "");
+                if (i % 3 == 0) e.Add(new El("span", classes: "flag"));
+                parents[k].Add(e);
+            }
+        }
+        var all = parents.SelectMany(x => x.Children).ToArray();
+        int[] order = Enumerable.Range(0, all.Length).ToArray();
+        var random = new Random(512);
+        for (int pass = 0; pass < 4; pass++)
+        {
+            if (pass == 1) Array.Reverse(order);
+            if (pass == 2) random.Shuffle(order);
+            if (pass == 3) Array.Sort(order);
+            all[9].SetClasses(pass % 2 == 0 ? "r q z" : "other");
+            using var scope = engine.BeginRecalcBatch();
+            var styles = parents.Select(e => engine.Resolve(e, null)).ToArray();
+            foreach (int i in order)
+            {
+                var e = all[i];
+                using var nested = engine.BeginRecalcBatch();
+                bool expected = SelectorMatcher.Matches(parsed, e);
+                var s = engine.Resolve(e, styles[i / 47]);
+                Assert.Equal(Color.Parse(expected ? "#abc" : "#123"), s.ResolveColor(s.Color));
+            }
+        }
+    }
+
+    sealed class Row(Row? parent, Row[] rows, int index) : StyleElement
+    {
+        public int Reads;
+        public override string Tag => "div";
+        public override string? Id => null;
+        public override IReadOnlyList<string> Classes { get; } = index < 0 ? [] : index == 0 ? ["r", "eligible", "first"] :
+            index == rows.Length - 1 ? ["r", "eligible", "end"] :
+            index == rows.Length / 2 ? ["r", "eligible", "middle"] : ["r", "eligible"];
+        public override string? GetAttribute(string name) => null;
+        public override StyleElement? Parent => parent;
+        public override StyleElement? FirstChild => parent is null ? rows[0] : null;
+        public override StyleElement? PreviousSibling { get { Reads++; return index > 0 ? rows[index - 1] : null; } }
+        public override StyleElement? NextSibling { get { Reads++; return index >= 0 && index + 1 < rows.Length ? rows[index + 1] : null; } }
+        public override PseudoStates States => PseudoStates.None;
+        public override bool IsEmpty => parent is not null;
+    }
+
+    static Row[] CreateRows(int count, out Row root)
+    {
+        var rows = new Row[count];
+        root = new Row(null, rows, -1);
+        for (int i = 0; i < rows.Length; i++) rows[i] = new Row(root, rows, i);
+        return rows;
+    }
+
+    [Fact]
+    public void An_aborted_suffix_cannot_seed_another_anchor()
+    {
+        var rows = CreateRows(5, out _);
+        var parsed = SelectorParser.Parse(".r:has(~ .end)")![0];
+        var cache = new HasMatchCache(4, 12) { BatchActive = true };
+        Assert.True(cache.Visit());
+        Assert.True(cache.Visit());
+        Assert.False(SelectorMatcher.Matches(parsed, rows[0], PseudoElementKind.None, cache));
+        Assert.Equal(1, cache.BudgetExceededCount);
+        Assert.Equal(0, cache.Count);
+
+        cache.ResetBudget();
+        Assert.True(SelectorMatcher.Matches(parsed, rows[1], PseudoElementKind.None, cache));
+        Assert.Equal(1, cache.BudgetExceededCount);
+        Assert.Equal(1, cache.Count);
+    }
+
+    [Fact]
+    public void A_hit_in_another_relative_branch_cannot_prove_a_matching_suffix()
+    {
+        var rows = CreateRows(4, out _);
+        var parsed = SelectorParser.Parse(".r:has(~ .missing, + .end)")![0];
+        var cache = new HasMatchCache { BatchActive = true };
+        Assert.True(SelectorMatcher.Matches(parsed, rows[2], PseudoElementKind.None, cache));
+        Assert.False(SelectorMatcher.Matches(parsed, rows[3], PseudoElementKind.None, cache));
+        Assert.False(SelectorMatcher.Matches(parsed, rows[0], PseudoElementKind.None, cache));
+    }
+
+    [Theory]
+    [InlineData("div:nth-of-type(odd)", 4096)]
+    [InlineData("div:nth-last-of-type(odd)", 4096)]
+    [InlineData("div:nth-child(odd of .eligible)", 4096)]
+    [InlineData("div:nth-last-child(odd of .eligible)", 4096)]
+    [InlineData(".first ~ div", 8191)]
+    [InlineData("div:has(~ .end)", 8191)]
+    [InlineData("div:has(~ .r.end)", 8191)]
+    [InlineData("div:has(~ :is(.end))", 8191)]
+    [InlineData("div:has(~ :where(.end,.none):not(.first))", 8191)]
+    [InlineData("div:has(~ .missing)", 0)]
+    public void Wide_tree_does_not_rescan_the_same_prefix_or_suffix(string selector, int count)
+    {
+        var rows = CreateRows(8192, out var root);
+        var engine = CascadeTestHelper.Engine("* { color:#123 } " + selector + " { color:#abc }");
+        using var batch = engine.BeginRecalcBatch();
+        var style = engine.Resolve(root, null);
+        int matches = 0;
+        var ink = Color.Parse("#abc");
+        foreach (var row in rows)
+        {
+            var s = engine.Resolve(row, style);
+            if (s.ResolveColor(s.Color).Equals(ink)) matches++;
+        }
+        Assert.Equal(count, matches);
+        Assert.InRange(rows.Sum(x => x.Reads), 1, 3 * rows.Length);
+    }
+
+    [Theory]
+    [InlineData(".r:has(~ .end)", false, 8191)]
+    [InlineData(".r:has(~ .end)", true, 8191)]
+    [InlineData(".r:has(~ .missing, ~ .end)", true, 8191)]
+    [InlineData(".r:not(:has(~ .missing))", true, 8192)]
+    public void Following_sibling_queries_keep_their_budget_in_reverse_and_shuffled_order(string selector, bool shuffle, int expected)
+    {
+        var rows = CreateRows(8192, out var root);
+        var engine = CascadeTestHelper.Engine("* { color:#123 } " + selector + " { color:#abc }");
+        int[] order = Enumerable.Range(0, rows.Length).Reverse().ToArray();
+        if (shuffle) new Random(62).Shuffle(order);
+        using var batch = engine.BeginRecalcBatch();
+        var parent = engine.Resolve(root, null);
+        var ink = Color.Parse("#abc");
+        foreach (int i in order)
+        {
+            var style = engine.Resolve(rows[i], parent);
+            Assert.Equal(i < expected, style.ResolveColor(style.Color).Equals(ink));
+        }
+        Assert.InRange(rows.Sum(r => r.Reads), 1, 32 * rows.Length);
+    }
+
+    [Theory]
+    [InlineData("first", false)]
+    [InlineData("middle", false)]
+    [InlineData("missing", false)]
+    [InlineData("first", true)]
+    [InlineData("middle", true)]
+    [InlineData("missing", true)]
+    public void Sibling_prefix_is_reused_in_reverse_and_shuffled_order(string marker, bool shuffle)
+    {
+        var rows = CreateRows(4096, out var root);
+        int boundary = marker switch { "first" => 0, "middle" => rows.Length / 2, _ => rows.Length };
+        var engine = CascadeTestHelper.Engine("* {color:#123} ." + marker + " ~ .r {color:#abc}");
+        var order = Enumerable.Range(0, rows.Length).Reverse().ToArray();
+        if (shuffle) new Random(62).Shuffle(order);
+        using var batch = engine.BeginRecalcBatch();
+        var parent = engine.Resolve(root, null);
+        var ink = Color.Parse("#abc");
+        foreach (int i in order)
+        {
+            var s = engine.Resolve(rows[i], parent);
+            Assert.Equal(i > boundary, s.ResolveColor(s.Color).Equals(ink));
+        }
+        Assert.InRange(rows.Sum(r => r.Reads), 1, (shuffle ? 40 : 4) * rows.Length);
+    }
+
+    [Fact]
+    public void A_rank_index_can_replace_prefix_checkpoints_without_mixing_results()
+    {
+        var rows = CreateRows(512, out _);
+        var prefix = SelectorParser.Parse(".middle ~ .r")![0];
+        var nth = SelectorParser.Parse(".r:nth-child(odd of .eligible)")![0];
+        var cache = new HasMatchCache { BatchActive = true };
+        bool Match(ComplexSelector selector, int index) =>
+            SelectorMatcher.Matches(selector, rows[index], PseudoElementKind.None, cache);
+
+        // 两轮不连续、跨过标记的前缀请求后，再用相反方向的序号查询占用同一张表。
+        Assert.True(Match(prefix, 480));
+        Assert.False(Match(prefix, 160));
+        Assert.True(Match(nth, 480));
+        Assert.True(Match(nth, 160));
+        var order = Enumerable.Range(0, rows.Length).ToArray();
+        new Random(147).Shuffle(order);
+        foreach (int index in order)
+        {
+            Assert.Equal(index > rows.Length / 2, Match(prefix, index));
+            Assert.Equal(index % 2 == 0, Match(nth, index));
+        }
+    }
+
+    [Theory]
+    [InlineData(9)]
+    [InlineData(61)]
+    public void Sparse_anchors_do_not_restart_the_same_long_suffix(int stride)
+    {
+        var rows = CreateRows(8192, out var root);
+        var engine = CascadeTestHelper.Engine("* { color:#123 } .r:has(~ .end) { color:#abc }");
+        using var batch = engine.BeginRecalcBatch();
+        var parent = engine.Resolve(root, null);
+        var expected = Color.Parse("#abc");
+        for (int i = 0; i < rows.Length - 1; i += stride)
+        {
+            var style = engine.Resolve(rows[i], parent);
+            Assert.Equal(expected, style.ResolveColor(style.Color));
+        }
+        Assert.InRange(rows.Sum(r => r.Reads), 1, 3 * rows.Length);
+    }
+
+    [Theory]
+    [InlineData(9)]
+    [InlineData(64)]
+    [InlineData(65)]
+    public void A_cold_overflow_key_does_not_evict_the_whole_set(int keys)
+    {
+        var rows = CreateRows(256, out var root);
+        string rules = string.Concat(Enumerable.Range(0, keys)
+            .Select(i => $".r:nth-child(odd of .eligible):not(.never{i}) {{ color:#abc }}"));
+        var engine = CascadeTestHelper.Engine("* { color:#123 } " + rules);
+        using var batch = engine.BeginRecalcBatch();
+        var parent = engine.Resolve(root, null);
+        for (int i = 0; i < rows.Length; i++)
+        {
+            var s = engine.Resolve(rows[i], parent);
+            Assert.Equal(Color.Parse(i % 2 == 0 ? "#abc" : "#123"), s.ResolveColor(s.Color));
+        }
+        int n = rows.Length;
+        int limit = keys * n + Math.Max(0, keys - 64) * n * (n - 1) / 2;
+        Assert.InRange(rows.Sum(r => r.Reads), 1, limit);
+    }
+
+    [Theory]
+    [InlineData("div:nth-child(odd of :is(.q, .z))")]
+    [InlineData("div:nth-last-child(3n+1 of :not(.z))")]
+    [InlineData(".r:nth-last-of-type(2n)")]
+    [InlineData(".r:nth-of-type(3n+2)")]
+    public void Long_shuffled_queries_drop_ranks_between_batches(string selector)
+    {
+        var engine = CascadeTestHelper.Engine("* {color:#123} " + selector + " {color:#abc}");
+        var parsed = SelectorParser.Parse(selector)!;
+        var parent = new El("section");
+        for (int i = 0; i < 223; i++)
+            parent.Add(new El(i % 5 == 2 ? "span" : "div", classes: i % 3 == 0 ? "r q" : "r"));
+        var rows = parent.Children.Cast<El>().ToArray();
+        var order = Enumerable.Range(0, rows.Length).ToArray();
+        var rng = new Random(4127);
+        for (int pass = 0; pass < 3; pass++)
+        {
+            rows[90].SetClasses(pass % 2 == 0 ? "r z" : "r");
+            rows[121].SetClasses(pass % 2 == 0 ? "r q" : "r z");
+            rng.Shuffle(order);
+            using var batch = engine.BeginRecalcBatch();
+            var style = engine.Resolve(parent, null);
+            foreach (int i in order)
+            {
+                bool match = SelectorMatcher.Matches(parsed, rows[i]);
+                var s = engine.Resolve(rows[i], style);
+                Assert.Equal(Color.Parse(match ? "#abc" : "#123"), s.ResolveColor(s.Color));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(".r:nth-child(odd of .eligible)", false)]
+    [InlineData(".r:nth-last-child(odd of .eligible)", true)]
+    [InlineData(".r:nth-of-type(odd)", false)]
+    [InlineData(".r:nth-last-of-type(odd)", true)]
+    public void Shuffled_wide_rows_stop_at_verified_ranks(string selector, bool fromEnd)
+    {
+        var rows = CreateRows(8192, out var root);
+        var engine = CascadeTestHelper.Engine("* {color:#123} " + selector + " {color:#abc}");
+        var order = Enumerable.Range(0, rows.Length).ToArray();
+        new Random(61).Shuffle(order);
+        using var batch = engine.BeginRecalcBatch();
+        var parent = engine.Resolve(root, null);
+        foreach (int i in order)
+        {
+            var s = engine.Resolve(rows[i], parent);
+            int rank = fromEnd ? rows.Length - i : i + 1;
+            Assert.Equal(Color.Parse(rank % 2 != 0 ? "#abc" : "#123"), s.ResolveColor(s.Color));
+        }
+        Assert.InRange(rows.Sum(r => r.Reads), 1, 20 * rows.Length);
+    }
+
+    [Fact]
+    public void Two_sparse_forward_requests_do_not_scan_the_whole_tree()
+    {
+        var rows = CreateRows(4096, out var root);
+        var engine = CascadeTestHelper.Engine(".r:nth-child(odd of .eligible){color:#abc}");
+        using var batch = engine.BeginRecalcBatch();
+        var parent = engine.Resolve(root, null);
+        foreach (int i in new[] { 0, 64 })
+        {
+            var s = engine.Resolve(rows[i], parent);
+            Assert.Equal(Color.Parse("#abc"), s.ResolveColor(s.Color));
+        }
+        Assert.InRange(rows.Sum(r => r.Reads), 64, 90);
+    }
+}

@@ -376,6 +376,9 @@ public sealed class HasInvalidationSet
     /// <summary>有以 <c>+</c> / <c>~</c> 开头的相对选择器：变化也影响前面的兄弟。</summary>
     public bool HasSiblingRelative { get; }
 
+    // 全部以兄弟开头的参数都只有一个 + 和一个简单键时，变化只可能影响紧邻的前一个锚点。
+    internal bool OnlySimpleAdjacent { get; private init; }
+
     /// <summary><c>:has()</c> 出现在非主体位置（或 <c>&amp;</c> 引用的父选择器中）：锚点的后代也依赖它的结果。</summary>
     public bool HasNonSubjectHas { get; }
 
@@ -398,6 +401,7 @@ public sealed class HasInvalidationSet
     internal sealed class Builder
     {
         bool _uses, _sibling, _nonSubject, _structural, _hooked;
+        bool _onlyAdjacent = true;
         PseudoStates _states;
         readonly HashSet<string> _classes = new(StringComparer.Ordinal), _ids = new(StringComparer.Ordinal), _attributes = new(StringComparer.Ordinal);
 
@@ -428,7 +432,14 @@ public sealed class HasInvalidationSet
                     if (nonSubject) _nonSubject = true;
                     foreach (var rel in h.Arguments.Selectors)
                     {
-                        if (rel.Combinators.Count > 0 && rel.Combinators[0] is Combinator.NextSibling or Combinator.SubsequentSibling) _sibling = true;
+                        if (rel.Combinators.Count > 0 && rel.Combinators[0] is Combinator.NextSibling or Combinator.SubsequentSibling)
+                        {
+                            _sibling = true;
+                            if (rel.Combinators.Count != 1 || rel.Combinators[0] != Combinator.NextSibling
+                                || rel.Subject.PseudoElement is not null || rel.Subject.Selectors.Count != 1
+                                || rel.Subject.Selectors[0] is not (ClassSelector or IdSelector or TypeSelector or AttributeSelector or UniversalSelector))
+                                _onlyAdjacent = false;
+                        }
                         Walk(rel, nonSubject, inHas: true, depth + 1);
                     }
                     break;
@@ -442,6 +453,8 @@ public sealed class HasInvalidationSet
                 case NestingSelector { Parent: { } p }:
                     foreach (var c in p.Selectors) Walk(c, true, inHas, depth + 1);
                     break;
+                case LangSelector when inHas: _attributes.Add("lang"); break;
+                case DirSelector when inHas: _attributes.Add("dir"); break;
                 case ClassSelector c when inHas: _classes.Add(c.Name); break;
                 case IdSelector id when inHas: _ids.Add(id.Id); break;
                 case AttributeSelector a when inHas: _attributes.Add(Syntax.CssSerializer.ToAsciiLower(a.Name)); break;
@@ -470,7 +483,8 @@ public sealed class HasInvalidationSet
         }
 
         public HasInvalidationSet Build()
-            => !_uses ? Empty : new HasInvalidationSet(true, _sibling, _nonSubject, _structural, _classes, _ids, _attributes, _states, _hooked);
+            => !_uses ? Empty : new HasInvalidationSet(true, _sibling, _nonSubject, _structural, _classes, _ids, _attributes, _states, _hooked)
+                { OnlySimpleAdjacent = _onlyAdjacent };
     }
 }
 

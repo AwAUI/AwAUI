@@ -737,6 +737,9 @@ public sealed partial class RenderPipeline : FramePipeline
         stack.Clear();
         stack.Push(new StyleWork { Element = rootEl, Parent = null, Mode = full ? (byte)2 : (byte)0 });
         // 一次重算批次：:has() 的结果在批次内按 (选择器, 元素) 缓存
+        // 同构的中间容器只透传变量。相同旧样式与同一新映射得到同一个不可变副本。
+        // 只活到本轮样式遍历结束，不持有节点或跨帧的变量表。
+        ComputedStyle? mapSource = null, mapResult = null;
         var batch = _engine.BeginRecalcBatch();
         try
         {
@@ -771,7 +774,16 @@ public sealed partial class RenderPipeline : FramePipeline
                     try
                     {
                         if (w.Mode == 3 && old is not null && box.VariablePlan is null)
-                            next = old.WithInheritedMap(w.Parent!.CustomProperties);
+                        {
+                            var map = w.Parent!.CustomProperties;
+                            if (ReferenceEquals(mapSource, old) && mapResult is not null && ReferenceEquals(mapResult.CustomProperties, map))
+                                next = mapResult;
+                            else
+                            {
+                                next = mapResult = old.WithInheritedMap(map);
+                                mapSource = old;
+                            }
+                        }
                         else if ((inlineOnlyDirty || e.IsDynamicInlineStyle) && w.Mode == 0 && !box.RestyleSubtree && !full
                             && old is not null && w.Parent is not null
                             && box.InlineOverride is null && !e.HasStyleOverrides
@@ -1125,16 +1137,31 @@ public sealed partial class RenderPipeline : FramePipeline
 
         StyleInvalidation Inv => _p.EnsureInvalidation();
 
-        void Deep(Element e)
+        void InvalidateHas(StyleInvalidation inv, Element element, bool inclusive)
         {
-            if (e.Render is not { } box) return;
-            box.RestyleSubtree = true;
-            if (Inv.HasSiblingCombinator && e.Parent is { } parent)
+            // of :has(...) 的锚点未必是本次匹配的主体。只对可能影响 :has 的输入回退。
+            if (inv.HasRelationalNthFilter || inv.HasAmbiguousAnchor) _p._fullRestyle = true;
+            inv.InvalidateHas(element, inclusive);
+        }
+
+        static void Deep(Element e, RestyleScope scope)
+        {
+            if (scope == RestyleScope.Self) return;
+            if (e.Render is { } box) box.RestyleSubtree = true;
+            if (scope >= RestyleScope.NextSibling) RestyleSiblings(e, scope == RestyleScope.NextSibling);
+        }
+
+        static void RestyleSiblings(Element e, bool adjacent)
+        {
+            if (e.Parent is not { } parent) return;
+            if (adjacent)
             {
-                var pb = RenderBox.Get(parent);
-                pb.RestyleChildren = pb.RestyleChildSubtrees = true;
-                parent.MarkDirty(ElementDirtyFlags.Style);
+                e.NextElementSibling?.MarkDirty(ElementDirtyFlags.Style);
+                return;
             }
+            var pb = RenderBox.Get(parent);
+            pb.RestyleChildren = pb.RestyleChildSubtrees = true;
+            parent.MarkDirty(ElementDirtyFlags.Style);
         }
 
         public override void OnClassesChanged(Element element)
@@ -1143,58 +1170,83 @@ public sealed partial class RenderPipeline : FramePipeline
             var old = element.Render?.StyledClasses;
             var now = element.Classes;
             var inv = Inv;
-            if (inv.HasRelevantClassChange(old, now)) inv.InvalidateHas(element, inclusive: false);
+            if (inv.HasRelevantClassChange(old, now) || inv.Has.IsRelevantAttribute("class")) InvalidateHas(inv, element, inclusive: false);
             // ::before / ::after 的候选键可能变化：元素自身已标记样式失效，伪元素随之重算
             // 下标遍历：对 IReadOnlyList 用 foreach 会为每次 class 变化分配枚举器
+            // 一次可能同时移除和添加多个键。先合并它们的范围，避免第一个局部键掩盖后面的兄弟依赖。
+            var scope = inv.AttributeScope("class");
             if (old is not null)
             {
-                for (int i = 0; i < old.Count; i++)
-                    if (inv.IsDeepClass(old[i]) && !element.HasClass(old[i])) { Deep(element); return; }
+                for (int i = 0; i < old.Count && scope != RestyleScope.Siblings; i++)
+                {
+                    var effect = inv.ClassScope(old[i]);
+                    if (effect > scope && !element.HasClass(old[i])) scope = effect;
+                }
             }
             nextClass:
-            for (int n = 0; n < now.Count; n++)
+            for (int n = 0; n < now.Count && scope != RestyleScope.Siblings; n++)
             {
                 var c = now[n];
-                if (!inv.IsDeepClass(c)) continue;
+                var effect = inv.ClassScope(c);
+                if (effect <= scope) continue;
                 if (old is not null)
                     for (int i = 0; i < old.Count; i++)
                         if (string.Equals(old[i], c, StringComparison.Ordinal)) continue nextClass;
-                Deep(element);
-                return;
+                scope = effect;
             }
+            Deep(element, scope);
         }
 
         public override void OnIdChanged(Element element, string? oldId)
         {
             _p._ruleTargets?.Forget();
             var inv = Inv;
-            if (inv.IsDeepId(oldId) || inv.IsDeepId(element.Id)) Deep(element);
-            if (inv.Has.IsRelevantId(oldId) || inv.Has.IsRelevantId(element.Id)) inv.InvalidateHas(element, inclusive: false);
+            var scope = inv.AttributeScope("id");
+            var removed = inv.IdScope(oldId);
+            var added = inv.IdScope(element.Id);
+            if (removed > scope) scope = removed;
+            if (added > scope) scope = added;
+            Deep(element, scope);
+            if (inv.Has.IsRelevantId(oldId) || inv.Has.IsRelevantId(element.Id) || inv.Has.IsRelevantAttribute("id")) InvalidateHas(inv, element, inclusive: false);
         }
 
         public override void OnAttributeChanged(Element element, string name, string? oldValue) => AttributeOrProperty(element, name);
 
         public override void OnPropertyChanged(Element element, string name) => AttributeOrProperty(element, name);
 
+        public override void OnInlineStyleChanged(Element element)
+        {
+            // [style] 读取内联样式文本。普通动态样式更新不需要传播到其他元素。
+            var inv = Inv;
+            if (inv.UsesStyleAttribute) Deep(element, inv.AttributeScope("style"));
+            if (inv.Has.IsRelevantAttribute("style")) InvalidateHas(inv, element, inclusive: false);
+        }
+
         void AttributeOrProperty(Element element, string name)
         {
             var inv = Inv;
-            if (inv.IsDeepAttribute(name)) Deep(element);
+            var scope = inv.AttributeScope(name);
             // attr() 读取的属性：反射字段（输入框的 value 等）变化时元素本身也要重算（普通属性的变化已由元素标记）
-            if (inv.IsAttrFunctionName(name)) element.MarkDirty(ElementDirtyFlags.Style);
-            bool state = inv.UsesStatePseudoClasses && StyleInvalidation.IsStateAttribute(name);
+            if (scope != RestyleScope.Self || inv.IsAttrFunctionName(name)) element.MarkDirty(ElementDirtyFlags.Style);
+            // 状态伪类可能只出现在 :has() 参数中，和普通选择器的依赖分开收集。
+            bool state = (inv.UsesStatePseudoClasses || inv.Has.UsesStatePseudoClasses) && StyleInvalidation.IsStateAttribute(name);
             // 状态伪类（:invalid、:read-write ...）：属性或输入框的值变化后元素自身重算；用在非主体位置时连带子树
-            if (state)
+            if (state && inv.UsesStatePseudoClasses)
             {
                 element.MarkDirty(ElementDirtyFlags.Style);
-                if (inv.HasDeepStatePseudoClasses) Deep(element);
+                if (inv.StateScope > scope) scope = inv.StateScope;
             }
-            if ((name == "dir" || name == "lang") && inv.UsesDirOrLang && element.Render is { } box)
+            bool inHas = inv.Has.IsRelevantAttribute(name);
+            // 后代也继承 :lang() / :dir()，当前元素自身可能就是 :has() 的锚点。
+            bool inherited = inHas && (name.Equals("dir", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("lang", StringComparison.OrdinalIgnoreCase));
+            if (inherited && scope == RestyleScope.Self)
             {
-                box.RestyleSubtree = true;
                 element.MarkDirty(ElementDirtyFlags.Style);
+                scope = RestyleScope.Subtree;
             }
-            if (inv.Has.IsRelevantAttribute(name) || (state && inv.Has.UsesStatePseudoClasses)) inv.InvalidateHas(element, inclusive: false);
+            Deep(element, scope);
+            if (inHas || (state && inv.Has.UsesStatePseudoClasses)) InvalidateHas(inv, element, inclusive: inherited);
             // 表格的 colspan / rowspan / span 是布局样式的表现提示（RenderPipeline.Tables.cs）
             if (name is "colspan" or "rowspan" or "span") _p.OnTableSpanAttributeChanged(element);
             // 表格元素的 width / height 属性是表现提示（ElementStyleView.TableHintText）
@@ -1210,27 +1262,28 @@ public sealed partial class RenderPipeline : FramePipeline
                 box.RestyleSubtree = true;
                 element.MarkDirty(ElementDirtyFlags.Style);
             }
-            if (inv.StateChangeAffectsSibling(element, changed) && element.Parent is { } parent)
-            {
-                var pb = RenderBox.Get(parent);
-                pb.RestyleChildren = pb.RestyleChildSubtrees = true;
-                parent.MarkDirty(ElementDirtyFlags.Style);
-            }
-            if ((changed & (PseudoStates)(int)inv.Has.States) != 0) inv.InvalidateHas(element, inclusive: false); // 两个枚举的位定义相同
+            if (inv.StateChangeAffectsSibling(element, changed)) RestyleSiblings(element, inv.OnlyAdjacentSibling);
+            if ((changed & (PseudoStates)(int)inv.Has.States) != 0) InvalidateHas(inv, element, inclusive: false); // 两个枚举的位定义相同
             // 输入框的光标由绘制阶段按焦点画出：即使没有任何 :focus 规则（计算样式不变）也要重绘
             if (element is InputElement && (changed & PseudoStates.Focus) != 0) element.MarkDirty(ElementDirtyFlags.Overlay);
         }
 
         public override void OnTextChanged(Element element)
         {
-            if (Inv.Has.UsesStructural && (element.IsTextNode ? element.Parent : element) is { } host) Inv.InvalidateHas(host, inclusive: true);
+            if (Inv.Has.UsesStructural && (element.IsTextNode ? element.Parent : element) is { } host) InvalidateHas(Inv, host, inclusive: true);
             if (!Inv.UsesEmpty) return;
             var target = element.IsTextNode ? element.Parent : element;
             target?.MarkDirty(ElementDirtyFlags.Style);
+            if (target is not null) Deep(target, Inv.EmptyScope);
         }
 
         void Structure(Element parent)
         {
+            if (Inv.EmptyScope != RestyleScope.Self)
+            {
+                parent.MarkDirty(ElementDirtyFlags.Style);
+                Deep(parent, Inv.EmptyScope);
+            }
             if (ReferenceEquals(_p._structureBatchParent, parent))
             {
                 _p._structureBatchDirty = true;
@@ -1248,7 +1301,7 @@ public sealed partial class RenderPipeline : FramePipeline
             UnsettleHidden(parent);
             // 新子树还没有样式：是否影响层叠结构由样式阶段对每个新元素判断（AffectsLayering(null, 新样式)）
             Structure(parent);
-            if (Inv.Has.UsesHas) Inv.InvalidateHas(child, inclusive: false);
+            if (Inv.Has.UsesHas) InvalidateHas(Inv, child, inclusive: false);
         }
 
         public override void OnChildRemoved(Element parent, Element child)
@@ -1256,7 +1309,7 @@ public sealed partial class RenderPipeline : FramePipeline
             _p._ruleTargets?.Forget();
             _p.ForgetVariableChildren(parent);
             _p.ForgetVariableChildren(parent.Parent);
-            if (Inv.Has.UsesHas) Inv.InvalidateHas(parent, inclusive: true);
+            if (Inv.Has.UsesHas) InvalidateHas(Inv, parent, inclusive: true);
             _p.OnSubtreeRemoved(parent, child);
             // ::first-line / ::first-letter 的容器登记（_inlinePseudo）也在这里清理：页面可能只有这两种伪元素、没有 ::before / ::marker
             if (_p._generated.Count > 0 || _p._markers.Count > 0 || _p._inlinePseudo.Count > 0) _p._pruneGenerated = true;
@@ -1275,7 +1328,7 @@ public sealed partial class RenderPipeline : FramePipeline
             _p.OnChildMovedDamage(child);
             if (_p.SubtreeHasLayered(child)) _p.LayeringChanged();
             Structure(parent);
-            if (Inv.Has.HasSiblingRelative || Inv.Has.UsesStructural) Inv.InvalidateHas(parent, inclusive: true);
+            if (Inv.Has.HasSiblingRelative || Inv.Has.UsesStructural) InvalidateHas(Inv, parent, inclusive: true);
         }
     }
 

@@ -174,6 +174,7 @@ public sealed partial class StyleEngine
         if (_batchDepth++ == 0)
         {
             _replays?.Clear();
+            _hasCache.BatchActive = true;
             _hasCache.Clear();
             ClearScopeRoots();
             _ancestorBloom.Reset();
@@ -195,6 +196,7 @@ public sealed partial class StyleEngine
             _engine = null;
             if (--e._batchDepth == 0)
             {
+                e._hasCache.BatchActive = false;
                 e._hasCache.Clear();
                 e.ClearScopeRoots();
                 e._ancestorBloom.Reset();

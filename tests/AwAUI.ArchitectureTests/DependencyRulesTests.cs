@@ -141,6 +141,8 @@ public class DependencyRulesTests
             "AwAUI.Platform.IReducedMotionPreference",
             // design/04「平台偏好」：系统浅色 / 深色外观，同样经 GetFeature<T>() 查询
             "AwAUI.Platform.IAppearancePreference",
+            // #305：CSS 动画与定时器通过 GetFeature<T>() 查询的可选时钟，契约由下方测试限定。
+            "AwAUI.Platform.IPlatformClock",
             // design/04「窗口装饰」：自绘标题栏的窗口动作（拖动 / 最小化 / 最大化），经 GetFeature<T>() 查询
             "AwAUI.Platform.IWindowChrome",
             // design/04「生命周期」：平台 → 框架的可选回调，用 Events as 查询；不能改 IWindowEvents，
@@ -187,6 +189,23 @@ public class DependencyRulesTests
             .ToArray();
         Assert.True(unexpected.Length == 0,
             $"New public interfaces need review (prefer abstract classes): {string.Join(", ", unexpected)}");
+    }
+
+    [Fact]
+    public void Platform_clock_is_a_read_only_time_source_with_one_scheduling_method()
+    {
+        var clock = typeof(AwAUI.Platform.IPlatformClock);
+        Assert.True(clock.IsInterface);
+        Assert.Empty(clock.GetInterfaces());
+        var now = Assert.Single(clock.GetProperties());
+        Assert.Equal("Now", now.Name);
+        Assert.Equal(typeof(TimeSpan), now.PropertyType);
+        Assert.True(now.CanRead);
+        Assert.False(now.CanWrite);
+        var schedule = Assert.Single(clock.GetMethods(), m => m != now.GetMethod);
+        Assert.Equal("Schedule", schedule.Name);
+        Assert.Equal(typeof(IDisposable), schedule.ReturnType);
+        Assert.Equal(new[] { typeof(TimeSpan), typeof(Action) }, schedule.GetParameters().Select(p => p.ParameterType));
     }
 
     [Theory]
