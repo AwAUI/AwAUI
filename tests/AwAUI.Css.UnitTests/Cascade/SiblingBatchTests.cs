@@ -78,6 +78,7 @@ public sealed class SiblingBatchTests
     sealed class Row(Row? parent, Row[] rows, int index) : StyleElement
     {
         public int Reads;
+        public Row? Child;
         public override string Tag => "div";
         public override string? Id => null;
         public override IReadOnlyList<string> Classes { get; } = index < 0 ? [] : index == 0 ? ["r", "eligible", "first"] :
@@ -85,11 +86,11 @@ public sealed class SiblingBatchTests
             index == rows.Length / 2 ? ["r", "eligible", "middle"] : ["r", "eligible"];
         public override string? GetAttribute(string name) => null;
         public override StyleElement? Parent => parent;
-        public override StyleElement? FirstChild => parent is null ? rows[0] : null;
+        public override StyleElement? FirstChild => parent is null ? rows[0] : Child;
         public override StyleElement? PreviousSibling { get { Reads++; return index > 0 ? rows[index - 1] : null; } }
         public override StyleElement? NextSibling { get { Reads++; return index >= 0 && index + 1 < rows.Length ? rows[index + 1] : null; } }
         public override PseudoStates States => PseudoStates.None;
-        public override bool IsEmpty => parent is not null;
+        public override bool IsEmpty => parent is not null && Child is null;
     }
 
     static Row[] CreateRows(int count, out Row root)
@@ -155,6 +156,77 @@ public sealed class SiblingBatchTests
         }
         Assert.Equal(count, matches);
         Assert.InRange(rows.Sum(x => x.Reads), 1, 3 * rows.Length);
+    }
+
+    [Theory]
+    [InlineData(".r:has(~ .end)", 8192, 8191, false)]
+    [InlineData(".r:has(~ .missing, ~ .end)", 8192, 8191, false)]
+    [InlineData(".r:not(:has(~ .missing))", 8192, 8192, true)]
+    [InlineData(".first ~ .r", 1024, 1023, false)]
+    [InlineData(".r:nth-child(odd of .eligible)", 1024, 512, true)]
+    [InlineData(".r:nth-last-child(odd of .eligible)", 1024, 512, true)]
+    [InlineData(".r:nth-of-type(odd)", 1024, 512, true)]
+    public void Nested_rows_resume_the_outer_sibling_walk(string selector, int n, int outerHits, bool innerHit)
+    {
+        var rows = CreateRows(n, out var root);
+        foreach (var row in rows)
+        {
+            var inner = new Row[1];
+            row.Child = inner[0] = new Row(row, inner, 0);
+        }
+        var engine = CascadeTestHelper.Engine("* { color:#123 } " + selector + " { color:#abc }");
+        var ink = Color.Parse("#abc");
+        using var batch = engine.BeginRecalcBatch();
+        var parent = engine.Resolve(root, null);
+        int hits = 0;
+        foreach (var row in rows)
+        {
+            var style = engine.Resolve(row, parent);
+            if (style.ResolveColor(style.Color).Equals(ink)) hits++;
+            var child = engine.Resolve(row.Child!, style);
+            Assert.Equal(innerHit, child.ResolveColor(child.Color).Equals(ink));
+        }
+        Assert.Equal(outerHits, hits);
+        Assert.InRange(rows.Sum(r => r.Reads + r.Child!.Reads), 1, 4 * n);
+    }
+
+    [Fact]
+    public void Interleaved_parents_resume_only_their_own_witness()
+    {
+        var engine = CascadeTestHelper.Engine("* {color:#123} .r:has(~ .middle) {color:#abc}");
+        var groups = Enumerable.Range(0, 8).Select(i => CreateRows(1024 + i * 2, out _)).ToArray();
+        var ink = Color.Parse("#abc");
+        using var batch = engine.BeginRecalcBatch();
+        var parents = groups.Select(g => engine.Resolve(g[0].Parent!, null)).ToArray();
+        for (int step = 0; step < 1024; step++)
+            for (int i = 0; i < groups.Length; i++)
+            {
+                var rows = groups[i];
+                int j = i % 2 == 0 ? step : rows.Length - 1 - step;
+                var style = engine.Resolve(rows[j], parents[i]);
+                Assert.Equal(j < rows.Length / 2, style.ResolveColor(style.Color).Equals(ink));
+            }
+        Assert.InRange(groups.Sum(g => g.Sum(r => r.Reads)), 1, 4 * 1024 * groups.Length);
+    }
+
+    [Theory]
+    [InlineData(".r:has(~ .end)", 95)]
+    [InlineData(".r:has(~ .missing, ~ .middle)", 48)]
+    [InlineData(".r:has(~ .middle, ~ .end)", 95)]
+    [InlineData(".r:not(:has(~ .missing))", 96)]
+    public void Local_suffix_survives_more_interleaved_parents_than_saved_walks(string selector, int hits)
+    {
+        var parsed = SelectorParser.Parse(selector)![0];
+        var groups = Enumerable.Range(0, 24).Select(i => CreateRows(96, out _)).ToArray();
+        var cache = new HasMatchCache(256, 32000) { BatchActive = true };
+        for (int j = 0; j < 96; j++)
+            foreach (var rows in groups)
+            {
+                cache.ResetBudget();
+                Assert.Equal(j < hits, SelectorMatcher.Matches(parsed, rows[j], PseudoElementKind.None, cache));
+            }
+        Assert.Equal(0, cache.BudgetExceededCount);
+        Assert.InRange(groups.Sum(g => g.Sum(r => r.Reads)), 1, 6 * 96 * groups.Length);
     }
 
     [Theory]

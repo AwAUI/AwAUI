@@ -741,7 +741,7 @@ public sealed class NthSelector : SimpleSelector
         string? tag = ofType ? e.Tag : null;
         var ranks = walks.RanksFor(this, e, tag);
         if (ranks is not null && ranks.TryGetValue(e, out int indexed)) return indexed;
-        var prior = walks.Find(this, tag);
+        var prior = walks.Resume(this, e, tag);
         if (ReferenceEquals(prior.Anchor, e)) return prior.Rank;
         int rank = 1;
         var start = fromEnd ? null : e.PreviousSibling;
@@ -1045,10 +1045,22 @@ public sealed class HasSelector : SimpleSelector
         // 全是局部 ~ 时合并为一次搜索。混有 + 或后代时，整个 :has 的结果不能代表其中的 ~ 分支。
         object key = _allLocalFollowing ? this : rel;
         var walks = batch.Siblings;
-        var prior = walks.Find(key);
+        var prior = walks.Resume(key, anchor);
         bool canReuseSuffix = _allLocalFollowing && batch.Count != 0;
         int branches = _allLocalFollowing ? Arguments.Count : 1;
         var tests = rel.Subject.Selectors;
+        // 交错访问的兄弟组多于暂存位置时，仍可用紧邻前项的完整结果。
+        // 前项的后缀 = 本项命中任意局部分支，或本项的后缀命中。本项命中时必须继续找。
+        // 由布尔值推导的结果没有已知命中位置，只写入外层 :has 缓存。
+        if (prior.Anchor is null && canReuseSuffix && anchor.PreviousSibling is { } neighbor)
+        {
+            if (!Visit(ref context)) return false;
+            if (batch.TryGet(this, neighbor, out bool earlier))
+            {
+                if (!earlier) return false;
+                if (!MatchesLocalCandidate(tests, branches, anchor, ref context)) return !context.HasBudgetExceeded;
+            }
+        }
         StyleElement? witness = anchor;
         // 同时向前找上次锚点、向后找候选。先碰到任一边即可停止，稀疏访问也无需猜测间距。
         var previous = prior.Anchor is not null && !ReferenceEquals(anchor, prior.Witness) ? anchor.PreviousSibling : null;
@@ -1066,15 +1078,8 @@ public sealed class HasSelector : SimpleSelector
             }
             witness = witness.NextSibling;
             if (witness is null) break;
-            if (!Visit(ref context)) return false;
-            bool hit = SelectorMatcher.MatchSimple(tests, witness, ref context);
-            for (int i = 1; !hit && i < branches; i++)
-            {
-                if (!Visit(ref context)) return false;
-                hit = SelectorMatcher.MatchSimple(Arguments[i].Subject.Selectors, witness, ref context);
-            }
+            if (MatchesLocalCandidate(tests, branches, witness, ref context)) break;
             if (context.HasBudgetExceeded) return false;
-            if (hit) break;
             // 必须先检查节点本身。它作锚点时的结果只覆盖它之后的兄弟。
             if (ReferenceEquals(witness, prior.Anchor))
             {
@@ -1089,6 +1094,18 @@ public sealed class HasSelector : SimpleSelector
         }
         walks.Store(new(key, null, anchor, 0, witness));
         return witness is not null;
+    }
+
+    bool MatchesLocalCandidate(IReadOnlyList<SimpleSelector> first, int branches, StyleElement candidate, ref MatchContext context)
+    {
+        if (!Visit(ref context)) return false;
+        if (SelectorMatcher.MatchSimple(first, candidate, ref context)) return true;
+        for (int i = 1; i < branches; i++)
+        {
+            if (!Visit(ref context)) return false;
+            if (SelectorMatcher.MatchSimple(Arguments[i].Subject.Selectors, candidate, ref context)) return true;
+        }
+        return false;
     }
 
     static bool MatchRelative(ComplexSelector rel, StyleElement anchor, ref MatchContext context)

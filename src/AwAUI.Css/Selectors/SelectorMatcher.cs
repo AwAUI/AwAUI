@@ -154,7 +154,7 @@ public static class SelectorMatcher
     // 正序遇到上一个 B 先检查它自身，逆序只有在尚未越过 witness 时才能沿用旧结果。
     static Result MatchSiblingPrefix(ComplexSelector s, StyleElement subject, SiblingWalk walks, ref MatchContext context)
     {
-        var prior = walks.Find(s);
+        var prior = walks.Resume(s, subject);
         if (ReferenceEquals(subject, prior.Anchor))
             return prior.Witness is not null ? Result.Matched : Result.RestartFromClosestDescendant;
         StyleElement? witness = null, later = null;

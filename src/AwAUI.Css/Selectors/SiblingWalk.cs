@@ -4,15 +4,27 @@ using AwAUI.Css.Syntax;
 
 namespace AwAUI.Css.Selectors;
 
-// 只在树和状态冻结的重算批次内使用。每条查询仅记一个已完成的兄弟位置，
+// 只在树和状态冻结的重算批次内使用。每条查询记录一个已完成的兄弟位置，
 // 通过实际兄弟链上的引用相等证明可以复用。不依赖父节点指针或遍历顺序来断定相邻。
 internal sealed class SiblingWalk
 {
     const int MaxKeys = 64;
+    const int MaxSuspended = 16;
     const int MaxIndexedNodes = 32768;
     const int MinStride = 16;
     Entry[] _entries = new Entry[8];
     int _used;
+
+    // 深度优先重算时，子行也可能匹配外层行的选择器。只在切换兄弟组时暂存旧位置。
+    // 查询槽在批内不移动、不淘汰，因此槽号同时限定了选择器和标签。
+    struct Suspended
+    {
+        public int Slot;
+        public StyleElement? Parent;
+        public Entry Position;
+    }
+    Suspended[]? _suspended;
+    int _next;
 
     // 有历史锚点却仍需长距离扫描时才尝试建表。名次与前缀共用一张有界表，名次优先。
     object? _indexed;
@@ -26,17 +38,43 @@ internal sealed class SiblingWalk
     {
         Array.Clear(_entries, 0, _used);
         _used = 0;
+        if (_suspended is not null) Array.Clear(_suspended);
+        _next = 0;
         _indexed = null;
         _indexedTag = null;
         _indexedParent = null;
         _ranks?.Clear();
     }
 
-    internal Entry Find(object key, string? tag = null)
+    internal Entry Resume(object key, StyleElement row, string? tag = null)
     {
         for (int i = 0; i < _used; i++)
-            if (ReferenceEquals(_entries[i].Key, key) && AsciiCase.EqualsIgnoreCase(_entries[i].Tag, tag))
-                return _entries[i];
+        {
+            ref var entry = ref _entries[i];
+            if (!ReferenceEquals(entry.Key, key) || !AsciiCase.EqualsIgnoreCase(entry.Tag, tag)) continue;
+            var parent = row.Parent;
+            var previous = entry.Anchor!.Parent;
+            return ReferenceEquals(parent, previous) ? entry : SwitchGroup(i, previous, parent);
+        }
+        return default;
+    }
+
+    Entry SwitchGroup(int slot, StyleElement? previous, StyleElement? parent)
+    {
+        var history = _suspended ??= new Suspended[MaxSuspended];
+        var old = new Suspended { Slot = slot, Parent = previous, Position = _entries[slot] };
+        for (int i = 0; i < history.Length; i++)
+        {
+            ref var saved = ref history[i];
+            if (saved.Position.Anchor is null) break;
+            if (saved.Slot != slot || !ReferenceEquals(saved.Parent, parent)) continue;
+            _entries[slot] = saved.Position;
+            saved = old;
+            return _entries[slot];
+        }
+        // 超出容量后按环形顺序替换，找不到就重新扫描。新位置仍需等查询成功结束才写入。
+        history[_next] = old;
+        _next = (_next + 1) % MaxSuspended;
         return default;
     }
 
