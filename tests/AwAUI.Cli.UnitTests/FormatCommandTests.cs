@@ -75,10 +75,72 @@ public class FormatCommandTests
     }
 
     [Fact]
-    public void Format_without_paths_fails_with_usage()
+    public void Format_without_paths_defaults_to_current_directory()
     {
-        CliRun run = CliHarness.Run("format");
-        Assert.Equal(CliApplication.ExitFailure, run.ExitCode);
-        Assert.Contains("至少一个", run.Error);
+        using var temp = new TempDirectory();
+        string file = temp.WriteFile("Page.awaui", Unformatted);
+        string previousCwd = System.Environment.CurrentDirectory;
+        System.Environment.CurrentDirectory = temp.Path;
+        try
+        {
+            CliRun checkBefore = CliHarness.Run("format", "--check");
+            Assert.Equal(CliApplication.ExitNotFormatted, checkBefore.ExitCode);
+            Assert.Contains("Page.awaui", checkBefore.Output);
+
+            CliRun format = CliHarness.Run("format");
+            Assert.Equal(0, format.ExitCode);
+            Assert.Contains("    <text>Hello</text>", File.ReadAllText(file));
+
+            CliRun checkAfter = CliHarness.Run("format", "--check");
+            Assert.Equal(0, checkAfter.ExitCode);
+        }
+        finally
+        {
+            System.Environment.CurrentDirectory = previousCwd;
+        }
+    }
+
+    [Fact]
+    public void Format_ignores_build_and_vcs_directories()
+    {
+        using var temp = new TempDirectory();
+        string page = temp.WriteFile("Pages/Page.awaui", "<div>\n    <text>ok</text>\n</div>\n");
+        string inBin = temp.WriteFile("bin/Debug/Generated.awaui", Unformatted);
+        string inObj = temp.WriteFile("obj/Debug/Generated.awaui", Unformatted);
+        string inGit = temp.WriteFile(".git/hooks/Sample.awaui", Unformatted);
+        string inNodeModules = temp.WriteFile("node_modules/pkg/Sample.awaui", Unformatted);
+
+        CliRun check = CliHarness.Run("format", "--check", temp.Path);
+        Assert.Equal(0, check.ExitCode);
+        Assert.Equal(string.Empty, check.Output);
+
+        CliRun format = CliHarness.Run("format", temp.Path);
+        Assert.Equal(0, format.ExitCode);
+        Assert.Equal("<div>\n    <text>ok</text>\n</div>\n", File.ReadAllText(page));
+        Assert.Equal(Unformatted, File.ReadAllText(inBin));
+        Assert.Equal(Unformatted, File.ReadAllText(inObj));
+        Assert.Equal(Unformatted, File.ReadAllText(inGit));
+        Assert.Equal(Unformatted, File.ReadAllText(inNodeModules));
+    }
+
+    [Fact]
+    public void Format_supports_indent_size_and_use_tabs_options()
+    {
+        using var temp = new TempDirectory();
+        string file = temp.WriteFile("Page.awaui", Unformatted);
+
+        CliRun twoSpaces = CliHarness.Run("format", "--indent-size", "2", file);
+        Assert.Equal(0, twoSpaces.ExitCode);
+        Assert.Equal("<div>\n  <text>Hello</text>\n</div>\n", File.ReadAllText(file));
+        Assert.Equal(0, CliHarness.Run("format", "--check", "--indent-size", "2", file).ExitCode);
+
+        CliRun tabs = CliHarness.Run("format", "--use-tabs", file);
+        Assert.Equal(0, tabs.ExitCode);
+        Assert.Equal("<div>\n\t<text>Hello</text>\n</div>\n", File.ReadAllText(file));
+        Assert.Equal(0, CliHarness.Run("format", "--check", "--use-tabs", file).ExitCode);
+
+        CliRun badIndent = CliHarness.Run("format", "--indent-size", "0", file);
+        Assert.Equal(CliApplication.ExitFailure, badIndent.ExitCode);
+        Assert.Contains("正整数", badIndent.Error);
     }
 }

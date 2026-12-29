@@ -104,10 +104,23 @@ public class LanguageServerAdvancedTests
         string messy = "<div id=\"root\"><text>Hello</text></div>";
         service.OpenDocument("file:///Fmt.awaui", messy);
 
-        // Formatting via MarkupFormatter
+        // Formatting via MarkupFormatter (default 4 spaces, plus custom tabSize / tabs / CRLF)
         var edits = service.FormatDocument("file:///Fmt.awaui");
         Assert.NotEmpty(edits);
-        Assert.Contains("\n", edits[0].NewText);
+        Assert.Contains("\n    <text>Hello</text>\n", edits[0].NewText);
+
+        var twoSpaceEdits = service.FormatDocument("file:///Fmt.awaui", tabSize: 2, insertSpaces: true);
+        Assert.NotEmpty(twoSpaceEdits);
+        Assert.Contains("\n  <text>Hello</text>\n", twoSpaceEdits[0].NewText);
+
+        var tabEdits = service.FormatDocument("file:///Fmt.awaui", tabSize: 4, insertSpaces: false);
+        Assert.NotEmpty(tabEdits);
+        Assert.Contains("\n\t<text>Hello</text>\n", tabEdits[0].NewText);
+
+        service.OpenDocument("file:///FmtCrlf.awaui", "<div>\r\n<text>Hi</text>\r\n</div>\r\n");
+        var crlfEdits = service.FormatDocument("file:///FmtCrlf.awaui", tabSize: 2, insertSpaces: true);
+        Assert.NotEmpty(crlfEdits);
+        Assert.Equal("<div>\r\n  <text>Hi</text>\r\n</div>\r\n", crlfEdits[0].NewText);
 
         // Linked editing ranges on <div> and </div>
         LspLinkedEditingRanges? linked = service.GetLinkedEditingRanges("file:///Fmt.awaui", new LspPosition(0, 2));

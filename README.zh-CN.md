@@ -86,6 +86,19 @@ return AwAppBuilder.Create()
 - `UseRemoteDevTools()` 在设备回环地址（端口 9230）上开放检查，电脑经 `adb forward`、`hdc fport` 或 `iproxy` 转发后，用 [`samples/_tools/RemoteDevTools`](samples/_tools/RemoteDevTools) 连接。
 - Debug 以外的配置中，所有入口包的诊断开关 `AwAUI.Diagnostics.Enabled` 默认关闭，`UseDevToolsPanel()` 什么也不做；`-p:AwAUIDiagnostics=true` 保留诊断。
 
+### CLI 与 `.awaui` 格式化
+
+安装 `awaui` 命令行工具（`dotnet tool install -g AwAUI.Cli`）即可创建项目、运行热重载、检查诊断，并在 pre-commit 或 CI 中格式化 `.awaui` 文件：
+
+```sh
+awaui format                  # 格式化当前目录下的 *.awaui（自动跳过 bin/obj/.git/node_modules）
+awaui format --check src/     # 仅检查不改写（有未格式化文件时退出码为 2）
+awaui format --indent-size 2  # 自定义缩进空格数（或使用 --use-tabs）
+awaui check src/              # 检查 .awaui 编译诊断
+```
+
+VS Code、Rider 与 Visual Studio 插件均通过 `awaui-lsp`（`textDocument/formatting`）直接集成同一格式化器。
+
 ## 核心模块
 
 | 程序集 | 内容 |

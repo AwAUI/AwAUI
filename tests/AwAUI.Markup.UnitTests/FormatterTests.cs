@@ -209,4 +209,24 @@ public class FormatterTests
         string formatted = RoundTrip.Check(text);
         Assert.True(formatted.Length < 2000 * 2 * 300, $"output is {formatted.Length} chars");
     }
+
+    [Fact]
+    public void Format_options_support_custom_indent_tabs_and_crlf()
+    {
+        const string input = "<div>\n<text>Hello</text>\n</div>\n@code {\nint x;\n}\n";
+        var tree = MarkupSyntaxTree.Parse(input);
+
+        var twoSpaces = new MarkupFormatOptions(indentSize: 2);
+        string formatted2 = MarkupFormatter.Format(tree, twoSpaces);
+        Assert.Equal("<div>\n  <text>Hello</text>\n</div>\n\n@code {\n  int x;\n}\n", formatted2);
+        Assert.Equal(formatted2, MarkupFormatter.Format(MarkupSyntaxTree.Parse(formatted2), twoSpaces));
+
+        var tabsCrlf = new MarkupFormatOptions(indentSize: 4, useTabs: true, newLine: "\r\n");
+        string formattedTabs = MarkupFormatter.Format(tree, tabsCrlf);
+        Assert.Equal("<div>\r\n\t<text>Hello</text>\r\n</div>\r\n\r\n@code {\r\n\tint x;\r\n}\r\n", formattedTabs);
+        Assert.Equal(formattedTabs, MarkupFormatter.Format(MarkupSyntaxTree.Parse(formattedTabs), tabsCrlf));
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MarkupFormatOptions(indentSize: 0));
+        Assert.Throws<ArgumentException>(() => new MarkupFormatOptions(newLine: "\r"));
+    }
 }

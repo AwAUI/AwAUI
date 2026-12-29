@@ -189,10 +189,13 @@ public static class CliApplication
     {
         var paths = new List<string>();
         bool check = false;
+        int indentSize = 4;
+        bool useTabs = false;
         bool endOfOptions = false;
 
-        foreach (string arg in args)
+        for (int i = 0; i < args.Count; i++)
         {
+            string arg = args[i];
             if (!endOfOptions && arg == "--")
             {
                 endOfOptions = true;
@@ -209,6 +212,18 @@ public static class CliApplication
                     case "--check":
                         check = true;
                         break;
+                    case "--indent-size":
+                        if (!TryTakeValue(args, ref i, arg, "缩进空格数", error, out string rawIndent))
+                            return ExitFailure;
+                        if (!int.TryParse(rawIndent, out indentSize) || indentSize < 1)
+                        {
+                            error.WriteLine("awaui: --indent-size 需要正整数，实际为 '" + rawIndent + "'。");
+                            return ExitFailure;
+                        }
+                        break;
+                    case "--use-tabs":
+                        useTabs = true;
+                        break;
                     default:
                         error.WriteLine("awaui: 未知选项 '" + arg + "'。");
                         error.Write(FormatHelp);
@@ -220,13 +235,10 @@ public static class CliApplication
         }
 
         if (paths.Count == 0)
-        {
-            error.WriteLine("awaui: format 需要至少一个 .awaui 文件或目录。");
-            error.Write(FormatHelp);
-            return ExitFailure;
-        }
+            paths.Add(Environment.CurrentDirectory);
 
-        return new FormatCommand().Execute(new FormatOptions(paths, check), output, error);
+        var formatOptions = new AwAUI.Markup.Compiler.Formatting.MarkupFormatOptions(indentSize, useTabs);
+        return new FormatCommand().Execute(new FormatOptions(paths, check, formatOptions), output, error);
     }
 
     static int RunCheck(List<string> args, TextWriter output, TextWriter error)
@@ -1192,13 +1204,15 @@ public static class CliApplication
         "  -h, --help            显示帮助\n";
 
     const string FormatHelp =
-        "用法: awaui format [--check] <文件或目录...>\n" +
+        "用法: awaui format [选项] [文件或目录...]\n" +
         "\n" +
-        "按仓库的规范格式化 .awaui。语法错误时不改写文件。\n" +
+        "按规范格式化 .awaui（不传路径时默认格式化当前目录，自动跳过 bin / obj / .git / node_modules）。语法错误时不改写文件。\n" +
         "\n" +
         "选项:\n" +
-        "  --check   只检查：有文件未格式化时退出码为 2\n" +
-        "  -h, --help 显示帮助\n";
+        "  --check             只检查：有文件未格式化时退出码为 2\n" +
+        "  --indent-size <数>  每级缩进空格数（默认 4）\n" +
+        "  --use-tabs          使用制表符 \\t 缩进\n" +
+        "  -h, --help          显示帮助\n";
 
     const string CheckHelp =
         "用法: awaui check <文件或目录...>\n" +

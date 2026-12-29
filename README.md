@@ -86,6 +86,19 @@ return AwAppBuilder.Create()
 - `UseRemoteDevTools()` exposes inspection on the device's loopback address (port 9230) for `adb forward`, `hdc fport` or `iproxy`; [`samples/_tools/RemoteDevTools`](samples/_tools/RemoteDevTools) connects from the desktop.
 - Outside Debug, the diagnostics switch `AwAUI.Diagnostics.Enabled` is off for every entry package and `UseDevToolsPanel()` does nothing; `-p:AwAUIDiagnostics=true` keeps it on.
 
+### CLI & `.awaui` Formatting
+
+Install the `awaui` CLI (`dotnet tool install -g AwAUI.Cli`) to scaffold projects, check diagnostics, run hot reload, and format `.awaui` files in pre-commit hooks or CI:
+
+```sh
+awaui format                  # format *.awaui under the current directory (skips bin/obj/.git/node_modules)
+awaui format --check src/     # verify formatting without modifying files (exit code 2 if changes needed)
+awaui format --indent-size 2  # customize indentation (or --use-tabs)
+awaui check src/              # run .awaui compiler diagnostics
+```
+
+Editor formatting is also integrated via `awaui-lsp` (`textDocument/formatting`) in the VS Code, Rider, and Visual Studio extensions.
+
 ## Core Modules
 
 | Assembly | Description |

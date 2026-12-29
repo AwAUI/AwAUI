@@ -7,6 +7,36 @@ using AwAUI.Markup.Compiler.Transforms;
 namespace AwAUI.Markup.Compiler.Formatting;
 
 /// <summary>
+/// <see cref="MarkupFormatter"/> 的缩进与换行选项。
+/// </summary>
+public sealed class MarkupFormatOptions
+{
+    /// <summary>仓库默认规范：4 个空格缩进、LF 换行。</summary>
+    public static MarkupFormatOptions Default { get; } = new();
+
+    public MarkupFormatOptions(int indentSize = 4, bool useTabs = false, string newLine = "\n")
+    {
+        if (indentSize < 1) throw new System.ArgumentOutOfRangeException(nameof(indentSize), "IndentSize must be at least 1.");
+        if (newLine != "\n" && newLine != "\r\n") throw new System.ArgumentException("NewLine must be \"\\n\" or \"\\r\\n\".", nameof(newLine));
+        IndentSize = indentSize;
+        UseTabs = useTabs;
+        NewLine = newLine;
+        IndentUnit = useTabs ? "\t" : new string(' ', indentSize);
+    }
+
+    /// <summary>每级缩进的空格数（仅在 <see cref="UseTabs"/> 为 false 时生效，默认 4）。</summary>
+    public int IndentSize { get; }
+
+    /// <summary>为 true 时每级缩进输出单个制表符 <c>\t</c>（默认 false）。</summary>
+    public bool UseTabs { get; }
+
+    /// <summary>换行符：<c>"\n"</c>（默认）或 <c>"\r\n"</c>。</summary>
+    public string NewLine { get; }
+
+    internal string IndentUnit { get; }
+}
+
+/// <summary>
 /// <c>awaui format</c>：语法树 → 规范的 <c>.awaui</c> 文本。只格式化没有语法错误的输入，并保证格式化结果重新解析、
 /// 规范化空白之后与原树等价：
 /// <list type="bullet">
@@ -18,19 +48,26 @@ namespace AwAUI.Markup.Compiler.Formatting;
 /// </summary>
 public static class MarkupFormatter
 {
-    const string IndentUnit = "    ";
     const int MaxIndent = 64;
 
     /// <summary>
     /// 格式化一个文件。有语法错误时原样返回源文本：错误恢复得到的树不保留被跳过的内容
     /// （多余的结束标签、开始标签内的注释等），格式化会丢失或改写用户的文本。
     /// </summary>
-    public static string Format(MarkupSyntaxTree tree) => TryFormat(tree, out string formatted) ? formatted : tree.Source.Text;
+    public static string Format(MarkupSyntaxTree tree) => Format(tree, null);
+
+    /// <summary>使用指定选项格式化一个文件；有语法错误时原样返回源文本。</summary>
+    public static string Format(MarkupSyntaxTree tree, MarkupFormatOptions? options) =>
+        TryFormat(tree, options, out string formatted) ? formatted : tree.Source.Text;
 
     /// <summary>
     /// 格式化一个文件；有语法错误时返回 false，<paramref name="formatted"/> 为未改动的源文本。
     /// </summary>
-    public static bool TryFormat(MarkupSyntaxTree tree, out string formatted)
+    public static bool TryFormat(MarkupSyntaxTree tree, out string formatted) =>
+        TryFormat(tree, null, out formatted);
+
+    /// <summary>使用指定选项格式化一个文件；有语法错误时返回 false，<paramref name="formatted"/> 为未改动的源文本。</summary>
+    public static bool TryFormat(MarkupSyntaxTree tree, MarkupFormatOptions? options, out string formatted)
     {
         foreach (var d in tree.Diagnostics)
         {
@@ -40,15 +77,15 @@ public static class MarkupFormatter
                 return false;
             }
         }
-        formatted = Format(tree.Root);
+        formatted = Format(tree.Root, options);
         return true;
     }
 
     /// <summary>不检查诊断，直接格式化语法树（用于测试错误恢复得到的树也不会抛异常）。</summary>
-    internal static string Format(DocumentSyntax document)
+    internal static string Format(DocumentSyntax document, MarkupFormatOptions? options = null)
     {
         var normalized = WhitespaceNormalizer.Normalize(document);
-        var w = new Writer();
+        var w = new Writer(options ?? MarkupFormatOptions.Default);
         WriteTopLevel(w, normalized.Items);
         return w.ToString();
     }
@@ -568,7 +605,15 @@ public static class MarkupFormatter
     sealed class Writer
     {
         readonly StringBuilder _sb = new();
+        readonly string _indentUnit;
+        readonly string _newLine;
         bool _atLineStart = true;
+
+        public Writer(MarkupFormatOptions options)
+        {
+            _indentUnit = options.IndentUnit;
+            _newLine = options.NewLine;
+        }
 
         public int Indent { get; set; }
 
@@ -594,7 +639,7 @@ public static class MarkupFormatter
             {
                 // 缩进封顶：上万层花括号的合法 C# 也只产生线性大小的输出（行首空白不影响语义）
                 int levels = Indent < MaxIndent ? Indent : MaxIndent;
-                for (int i = 0; i < levels; i++) _sb.Append(IndentUnit);
+                for (int i = 0; i < levels; i++) _sb.Append(_indentUnit);
                 _atLineStart = false;
             }
             _sb.Append(s);
@@ -611,7 +656,7 @@ public static class MarkupFormatter
 
         public void NewLine()
         {
-            _sb.Append('\n');
+            _sb.Append(_newLine);
             _atLineStart = true;
             _endsWithImplicit = false;
         }

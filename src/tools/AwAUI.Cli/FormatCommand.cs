@@ -9,17 +9,21 @@ namespace AwAUI.Cli;
 /// <summary><c>format</c> 的选项。</summary>
 public sealed class FormatOptions
 {
-    public FormatOptions(IReadOnlyList<string> paths, bool check)
+    public FormatOptions(IReadOnlyList<string> paths, bool check, MarkupFormatOptions? formatOptions = null)
     {
         Paths = paths ?? throw new ArgumentNullException(nameof(paths));
         Check = check;
+        Format = formatOptions ?? MarkupFormatOptions.Default;
     }
 
-    /// <summary>输入文件或目录（目录递归查找 <c>*.awaui</c>）。</summary>
+    /// <summary>输入文件或目录（目录递归查找 <c>*.awaui</c>，自动跳过 <c>bin</c>/<c>obj</c>/<c>.git</c>/<c>node_modules</c>）。</summary>
     public IReadOnlyList<string> Paths { get; }
 
     /// <summary>只检查、不改写；有未格式化的文件时退出码为 2。</summary>
     public bool Check { get; }
+
+    /// <summary>缩进与换行选项。</summary>
+    public MarkupFormatOptions Format { get; }
 }
 
 /// <summary>
@@ -55,7 +59,7 @@ public sealed class FormatCommand
             }
 
             MarkupSyntaxTree tree = MarkupSyntaxTree.Parse(text, file);
-            if (!MarkupFormatter.TryFormat(tree, out string formatted))
+            if (!MarkupFormatter.TryFormat(tree, options.Format, out string formatted))
             {
                 // 错误恢复得到的树会丢内容，格式化器拒绝改写；把语法诊断报出来。
                 Diagnostics.Write(tree.Diagnostics, error);

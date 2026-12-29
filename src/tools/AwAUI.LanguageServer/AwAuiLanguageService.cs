@@ -638,12 +638,14 @@ public sealed class AwAuiLanguageService
         return RoslynIntelliSense.Rename(doc, offset, newName);
     }
 
-    public IReadOnlyList<LspTextEdit> FormatDocument(string uri, int tabSize = 2, bool insertSpaces = true)
+    public IReadOnlyList<LspTextEdit> FormatDocument(string uri, int tabSize = 4, bool insertSpaces = true)
     {
         if (!TryGetDocument(uri, out ProjectedDocument? doc) || doc is null)
             return Array.Empty<LspTextEdit>();
 
-        if (!MarkupFormatter.TryFormat(doc.Compilation.Analysis.Tree, out string formatted)
+        string newLine = doc.Text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var formatOptions = new MarkupFormatOptions(tabSize > 0 ? tabSize : 4, !insertSpaces, newLine);
+        if (!MarkupFormatter.TryFormat(doc.Compilation.Analysis.Tree, formatOptions, out string formatted)
             || string.Equals(formatted, doc.Text, StringComparison.Ordinal))
         {
             return Array.Empty<LspTextEdit>();

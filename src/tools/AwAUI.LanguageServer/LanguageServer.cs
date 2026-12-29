@@ -636,11 +636,11 @@ public sealed class LanguageServer
         IReadOnlyList<LspTextEdit> edits = Array.Empty<LspTextEdit>();
         if (TryGetTextDocumentUri(@params, out string? uri) && uri is not null)
         {
-            int tabSize = 2;
+            int tabSize = 4;
             bool insertSpaces = true;
             if (@params.TryGetProperty("options", out var opts) && opts.ValueKind == JsonValueKind.Object)
             {
-                if (opts.TryGetProperty("tabSize", out var ts) && ts.TryGetInt32(out int t)) tabSize = t;
+                if (opts.TryGetProperty("tabSize", out var ts) && ts.TryGetInt32(out int t) && t > 0) tabSize = t;
                 if (opts.TryGetProperty("insertSpaces", out var ins) && ins.ValueKind is JsonValueKind.True or JsonValueKind.False)
                     insertSpaces = ins.GetBoolean();
             }

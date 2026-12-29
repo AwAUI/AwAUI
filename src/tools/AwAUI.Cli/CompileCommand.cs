@@ -136,10 +136,23 @@ static class MarkupInputs
             {
                 // 目录枚举是惰性的：权限 / IO 错误在迭代过程中才抛出，必须在这里接住，
                 // 否则 compile / format / check 会以未处理异常退出（无 "awaui:" 消息，退出码也不是 1）。
+                // 跳过常见的构建产物与依赖目录（bin / obj / .git / node_modules），避免在项目根目录执行时误扫生成物。
                 try
                 {
-                    foreach (string file in Directory.EnumerateFiles(fullPath, "*.awaui", SearchOption.AllDirectories))
-                        Add(file);
+                    var pending = new Stack<string>();
+                    pending.Push(fullPath);
+                    while (pending.Count > 0)
+                    {
+                        string current = pending.Pop();
+                        foreach (string file in Directory.EnumerateFiles(current, "*.awaui", SearchOption.TopDirectoryOnly))
+                            Add(file);
+                        foreach (string subDir in Directory.EnumerateDirectories(current, "*", SearchOption.TopDirectoryOnly))
+                        {
+                            string name = Path.GetFileName(subDir);
+                            if (IsIgnoredDirectory(name)) continue;
+                            pending.Push(subDir);
+                        }
+                    }
                 }
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is System.Security.SecurityException)
                 {
@@ -167,6 +180,12 @@ static class MarkupInputs
             if (seen.Add(full)) files.Add(full);
         }
     }
+
+    static bool IsIgnoredDirectory(string name) =>
+        string.Equals(name, "bin", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, "obj", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, ".git", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, "node_modules", StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>诊断输出：每条按 MSBuild 风格写一行，返回错误数量。</summary>

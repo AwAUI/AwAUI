@@ -356,7 +356,28 @@ Windows 用 `win-x64` / `win-arm64`，Linux 用 `linux-x64` / `linux-arm64`。
 
 应用通过 `PackageReference` 显式引用的渲染后端会保留在输出中。例如在 Windows 上引用 `AwAUI.Rhi.Vulkan`，可以保留 Vulkan 后端，同时只注入 Windows 的启动钩子。
 
-## 9. 从旧写法迁移
+## 9. 命令行与 `.awaui` 格式化
+
+安装全局或本地 CLI 工具：
+
+```sh
+dotnet tool install -g AwAUI.Cli
+```
+
+`awaui format` 直接调用标记编译器内置的 `MarkupFormatter` 规范化 `.awaui` 文件（有语法错误时报告诊断且不改写原文件），适用于本地保存、pre-commit 钩子与 CI：
+
+```sh
+awaui format                        # 格式化当前目录下全部 *.awaui（自动跳过 bin / obj / .git / node_modules）
+awaui format Pages/MainPage.awaui   # 格式化指定文件或目录
+awaui format --check                # 仅检查不改写：全部规范返回 0，需格式化返回 2，语法或 IO 错误返回 1
+awaui format --indent-size 2        # 自定义每级缩进空格数（默认 4）
+awaui format --use-tabs             # 使用制表符缩进
+awaui check Pages/                  # 仅运行 .awaui 编译诊断（含 AW4012）
+```
+
+> **提示**：Roslyn 的 `dotnet format` 仅处理 C# / VB 源码文件，不会格式化作为 `AdditionalFiles` 的 `.awaui` 文件；CI 流水线可同时运行 `dotnet format --verify-no-changes` 与 `awaui format --check`。编辑器内（VS Code、Rider、Visual Studio）安装对应 AwAUI 插件后，`awaui-lsp` 会自动提供 `textDocument/formatting`（跟随编辑器的 `tabSize` 与 `insertSpaces` 设置）。
+
+## 10. 从旧写法迁移
 
 下列 API 已标记 `[Obsolete]`，仍能编译，但新代码请用右列：
 
