@@ -1,0 +1,11 @@
+<ToggleGroup Disabled Multiple>
+    <ToggleGroupItem Value="bold" aria-label="Toggle bold">
+        <Svg Document="@GalleryIcons.Bold" Class="size-4" />
+    </ToggleGroupItem>
+    <ToggleGroupItem Value="italic" aria-label="Toggle italic">
+        <Svg Document="@GalleryIcons.Italic" Class="size-4" />
+    </ToggleGroupItem>
+    <ToggleGroupItem Value="strikethrough" aria-label="Toggle strikethrough">
+        <Svg Document="@GalleryIcons.Underline" Class="size-4" />
+    </ToggleGroupItem>
+</ToggleGroup>

@@ -1,0 +1,24 @@
+<DropdownMenu>
+    <DropdownMenuTrigger AsChild>
+        <Button Variant="ButtonVariant.Outline">Actions</Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent>
+        <DropdownMenuGroup>
+            <DropdownMenuItem>
+                <Svg Document="@LucideIcons.Pencil" Class="size-4" />
+                Edit
+            </DropdownMenuItem>
+            <DropdownMenuItem>
+                <Svg Document="@GalleryIcons.Share" Class="size-4" />
+                Share
+            </DropdownMenuItem>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+            <DropdownMenuItem Destructive>
+                <Svg Document="@LucideIcons.Trash" Class="size-4" />
+                Delete
+            </DropdownMenuItem>
+        </DropdownMenuGroup>
+    </DropdownMenuContent>
+</DropdownMenu>

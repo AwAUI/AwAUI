@@ -1,0 +1,16 @@
+<div class="flex w-full max-w-sm flex-col gap-2 text-sm">
+    <div class="flex items-center justify-between">
+        <text>Item 1</text>
+        <text class="text-muted-foreground">Value 1</text>
+    </div>
+    <Separator />
+    <div class="flex items-center justify-between">
+        <text>Item 2</text>
+        <text class="text-muted-foreground">Value 2</text>
+    </div>
+    <Separator />
+    <div class="flex items-center justify-between">
+        <text>Item 3</text>
+        <text class="text-muted-foreground">Value 3</text>
+    </div>
+</div>

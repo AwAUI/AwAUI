@@ -1,0 +1,11 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    <CodeBlock FileName="Terminal" Code="@Sample" ShowLineNumbers="false" />
+    <CodeBlock FileName="Terminal" Code="@Sample" ShowLineNumbers="false" LinesClass="text-xs p-3" />
+</div>
+
+@code {
+    const string Sample = """
+        $ pnpm build
+        ✓ Compiled successfully in 4.2s
+        """;
+}

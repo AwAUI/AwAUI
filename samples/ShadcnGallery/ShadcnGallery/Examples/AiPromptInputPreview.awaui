@@ -1,0 +1,8 @@
+<div class="w-full max-w-lg py-6">
+    <AiComposer Value="@_text.Value" ValueChanged="v => _text.Value = v" ShowModel="true"
+                OnSend="@(_ => _text.Value = string.Empty)" />
+</div>
+
+@code {
+    readonly State<string> _text = new("");
+}

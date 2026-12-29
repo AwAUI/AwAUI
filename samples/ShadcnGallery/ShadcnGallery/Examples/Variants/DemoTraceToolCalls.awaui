@@ -1,0 +1,29 @@
+<Trace Class="w-full max-w-md">
+    <TraceCollapsible Status="TraceStatusKind.Complete">
+        <TraceCollapsibleTrigger>
+            <TraceStatus Status="TraceStatusKind.Complete" />
+            <TraceTitle>Ran node --version</TraceTitle>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <CodeBlock ShowLineNumbers="false" Code="v24.18.0" />
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+    <TraceCollapsible Status="TraceStatusKind.Complete">
+        <TraceCollapsibleTrigger>
+            <TraceStatus Status="TraceStatusKind.Complete" />
+            <TraceTitle>Ran pnpm --version</TraceTitle>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <CodeBlock ShowLineNumbers="false" Code="10.33.4" />
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+    <TraceCollapsible Status="TraceStatusKind.Error">
+        <TraceCollapsibleTrigger>
+            <TraceStatus Status="TraceStatusKind.Error" />
+            <TraceTitle>Failed to run pnpm dev</TraceTitle>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <CodeBlock ShowLineNumbers="false" Code="Error: Port 3000 is already in use" Class="text-destructive" />
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+</Trace>

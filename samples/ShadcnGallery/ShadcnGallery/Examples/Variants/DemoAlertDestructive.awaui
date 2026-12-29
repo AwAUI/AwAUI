@@ -1,0 +1,5 @@
+<Alert Variant="AlertVariant.Destructive" Class="max-w-md">
+    <Svg Document="@LucideIcons.CircleAlert" Class="size-4" />
+    <AlertTitle>Payment failed</AlertTitle>
+    <AlertDescription>Your payment could not be processed. Please check your payment method and try again.</AlertDescription>
+</Alert>

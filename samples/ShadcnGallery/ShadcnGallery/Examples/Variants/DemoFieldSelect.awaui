@@ -1,0 +1,21 @@
+<Field Class="w-full max-w-xs">
+    <FieldLabel>Department</FieldLabel>
+    <Select>
+        <SelectTrigger>
+            <SelectValue Placeholder="Choose department" />
+        </SelectTrigger>
+        <SelectContent>
+            <SelectGroup>
+                <SelectItem Value="engineering">Engineering</SelectItem>
+                <SelectItem Value="design">Design</SelectItem>
+                <SelectItem Value="marketing">Marketing</SelectItem>
+                <SelectItem Value="sales">Sales</SelectItem>
+                <SelectItem Value="support">Customer Support</SelectItem>
+                <SelectItem Value="hr">Human Resources</SelectItem>
+                <SelectItem Value="finance">Finance</SelectItem>
+                <SelectItem Value="operations">Operations</SelectItem>
+            </SelectGroup>
+        </SelectContent>
+    </Select>
+    <FieldDescription>Select your department or area of work.</FieldDescription>
+</Field>

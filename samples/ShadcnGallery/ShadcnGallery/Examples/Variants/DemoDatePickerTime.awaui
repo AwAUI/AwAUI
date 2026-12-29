@@ -1,0 +1,10 @@
+<div class="flex flex-wrap items-center gap-4">
+    <Field Class="w-48">
+        <FieldLabel>Date</FieldLabel>
+        <DatePicker Placeholder="Select date" Class="w-full" />
+    </Field>
+    <Field Class="w-32">
+        <FieldLabel For="picker-time">Time</FieldLabel>
+        <Input Id="picker-time" InputType="time" DefaultValue="10:30:00" />
+    </Field>
+</div>

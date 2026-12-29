@@ -1,0 +1,27 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Pagination>
+        <PaginationContent>
+            <PaginationItem>
+                <PaginationPrevious Disabled="@(_page.Value == 1)" OnClick="_ => _page.Value--">السابق</PaginationPrevious>
+            </PaginationItem>
+            @foreach (var n in Pages)
+            {
+                <PaginationItem @key="n">
+                    <PaginationLink IsActive="@(_page.Value == n)" OnClick="_ => _page.Value = n">@n</PaginationLink>
+                </PaginationItem>
+            }
+            @if (_page.Value < 4)
+            {
+                <PaginationItem><PaginationEllipsis /></PaginationItem>
+            }
+            <PaginationItem>
+                <PaginationNext Disabled="@(_page.Value == 5)" OnClick="_ => _page.Value++">التالي</PaginationNext>
+            </PaginationItem>
+        </PaginationContent>
+    </Pagination>
+</DirectionProvider>
+
+@code {
+    readonly State<int> _page = new(2);
+    int[] Pages => _page.Value < 3 ? [1, 2, 3] : _page.Value == 3 ? [2, 3, 4] : [3, 4, 5];
+}

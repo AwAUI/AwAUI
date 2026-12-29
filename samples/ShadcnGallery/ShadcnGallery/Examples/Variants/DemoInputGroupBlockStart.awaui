@@ -1,0 +1,27 @@
+<FieldGroup Class="max-w-sm">
+    <Field>
+        <FieldLabel For="block-start-input">Input</FieldLabel>
+        <InputGroup Class="h-auto">
+            <InputGroupInput Id="block-start-input" Placeholder="Enter your name" />
+            <InputGroupAddon Align="InputGroupAlign.BlockStart">
+                <InputGroupText>Full Name</InputGroupText>
+            </InputGroupAddon>
+        </InputGroup>
+        <FieldDescription>Header positioned above the input.</FieldDescription>
+    </Field>
+    <Field>
+        <FieldLabel For="block-start-textarea">Textarea</FieldLabel>
+        <InputGroup>
+            <InputGroupTextarea Id="block-start-textarea" Placeholder="console.log('Hello, world!');" Class="font-mono text-sm" />
+            <InputGroupAddon Align="InputGroupAlign.BlockStart">
+                <Svg Document="@LucideIcons.FileCode" Class="size-4" />
+                <InputGroupText Class="font-mono">script.js</InputGroupText>
+                <InputGroupButton Size="InputGroupButtonSize.IconXs" Class="ml-auto">
+                    <Svg Document="@LucideIcons.Copy" Class="size-4" />
+                    <span class="sr-only">Copy</span>
+                </InputGroupButton>
+            </InputGroupAddon>
+        </InputGroup>
+        <FieldDescription>Header positioned above the textarea.</FieldDescription>
+    </Field>
+</FieldGroup>

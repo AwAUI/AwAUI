@@ -1,0 +1,5 @@
+<Field>
+    <FieldLabel For="input-field-username">Username</FieldLabel>
+    <Input Id="input-field-username" InputType="text" Placeholder="Enter your username" />
+    <FieldDescription>Choose a unique username for your account.</FieldDescription>
+</Field>

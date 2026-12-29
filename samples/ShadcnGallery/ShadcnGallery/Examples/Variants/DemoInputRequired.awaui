@@ -1,0 +1,7 @@
+<Field>
+    <FieldLabel For="input-required">
+        Required Field <span class="text-destructive">*</span>
+    </FieldLabel>
+    <Input Id="input-required" Placeholder="This field is required" Required />
+    <FieldDescription>This field must be filled out.</FieldDescription>
+</Field>

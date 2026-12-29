@@ -1,0 +1,9 @@
+<Field Class="mx-auto w-64">
+    <FieldLabel>Date range</FieldLabel>
+    <DatePicker Mode="CalendarSelectionMode.Range" NumberOfMonths="2" Class="w-full"
+                DefaultDisplayDate="@Start" DefaultRangeStart="@Start" DefaultRangeEnd="@Start.AddDays(20)" />
+</Field>
+
+@code {
+    static readonly DateTime Start = new(DateTime.Today.Year, 1, 20);
+}

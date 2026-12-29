@@ -1,0 +1,33 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    <Trace Class="w-full max-w-md">
+        <TraceCollapsible>
+            <TraceCollapsibleTrigger>
+                <TraceStatus Status="@(_running.Value ? TraceStatusKind.Running : TraceStatusKind.Complete)" />
+                <TraceTitle>
+                    <Shimmer Text="@(_running.Value ? "Thinking" : "Thought for 5s")" Active="@_running.Value" />
+                </TraceTitle>
+            </TraceCollapsibleTrigger>
+            <TraceCollapsibleContent>
+                <text class="text-sm text-muted-foreground">Checked the installed package versions and compared the latest build logs.</text>
+            </TraceCollapsibleContent>
+        </TraceCollapsible>
+    </Trace>
+    <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" Class="self-start" Disabled="@_running.Value" @onclick="Start">
+        <Svg Document="@LucideIcons.RotateCcw" Class="size-4" />
+        Replay
+    </Button>
+</div>
+
+@code {
+    readonly State<bool> _running = new(false);
+    IDisposable? _timer;
+
+    void Start()
+    {
+        _running.Value = true;
+        _timer?.Dispose();
+        _timer = Root?.Clock?.Schedule(TimeSpan.FromSeconds(5), () => _running.Value = false);
+    }
+
+    protected override void OnUnmount() => _timer?.Dispose();
+}

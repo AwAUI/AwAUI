@@ -1,0 +1,6 @@
+<NativeSelect Disabled>
+    <NativeSelectOption Value="">Disabled</NativeSelectOption>
+    <NativeSelectOption Value="apple">Apple</NativeSelectOption>
+    <NativeSelectOption Value="banana">Banana</NativeSelectOption>
+    <NativeSelectOption Value="blueberry">Blueberry</NativeSelectOption>
+</NativeSelect>

@@ -1,0 +1,15 @@
+<AvatarGroup Class="grayscale">
+    <Avatar>
+        <AvatarImage Source="@GalleryImages.Shadcn" Alt="shadcn" />
+        <AvatarFallback>CN</AvatarFallback>
+    </Avatar>
+    <Avatar>
+        <AvatarImage Source="@GalleryImages.MaxLeiter" Alt="maxleiter" />
+        <AvatarFallback>LR</AvatarFallback>
+    </Avatar>
+    <Avatar>
+        <AvatarImage Source="@GalleryImages.EvilRabbit" Alt="evilrabbit" />
+        <AvatarFallback>ER</AvatarFallback>
+    </Avatar>
+    <AvatarGroupCount>+3</AvatarGroupCount>
+</AvatarGroup>

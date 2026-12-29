@@ -1,0 +1,33 @@
+<DirectionProvider Dir="Direction.Rtl">
+    @(new DataTable<Payment>
+    {
+        Rows = Payments,
+        Columns = Columns,
+        RowKey = row => row.Email,
+        ShowColumnVisibility = true,
+        FilterPlaceholder = "تصفية رسائل البريد الإلكتروني...",
+        PageSize = 5,
+        PageSizes = [5, 10, 20],
+    })
+</DirectionProvider>
+
+@code {
+    public sealed record Payment(string Status, string Email, string Amount);
+
+    static readonly Payment[] Payments =
+    [
+        new("ناجح", "ken99@example.com", "$316.00"),
+        new("ناجح", "abe45@example.com", "$242.00"),
+        new("قيد المعالجة", "monserrat44@example.com", "$837.00"),
+        new("ناجح", "silas22@example.com", "$874.00"),
+        new("فشل", "carmella@example.com", "$721.00"),
+        new("قيد الانتظار", "james@example.com", "$125.00"),
+    ];
+
+    static readonly DataTableColumn<Payment>[] Columns =
+    [
+        new() { Key = "status", Header = "الحالة", Value = row => row.Status },
+        new() { Key = "email", Header = "البريد الإلكتروني", Value = row => row.Email },
+        new() { Key = "amount", Header = "المبلغ", Value = row => row.Amount },
+    ];
+}

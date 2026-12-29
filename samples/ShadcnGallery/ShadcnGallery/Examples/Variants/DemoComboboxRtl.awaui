@@ -1,0 +1,12 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Combobox Placeholder="اختر إطار عمل" Class="w-[200px]">
+        <ComboboxEmpty Text="No framework found." />
+        <ComboboxGroup>
+            <ComboboxItem Value="next.js">Next.js</ComboboxItem>
+            <ComboboxItem Value="sveltekit">SvelteKit</ComboboxItem>
+            <ComboboxItem Value="nuxt">Nuxt</ComboboxItem>
+            <ComboboxItem Value="remix">Remix</ComboboxItem>
+            <ComboboxItem Value="astro">Astro</ComboboxItem>
+        </ComboboxGroup>
+    </Combobox>
+</DirectionProvider>

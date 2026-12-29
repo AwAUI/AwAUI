@@ -1,0 +1,33 @@
+<div class="w-full max-w-sm">
+    <Trace>
+        <TraceCollapsible DefaultOpen="true">
+            <TraceCollapsibleTrigger>
+                <TraceLine>
+                    <TraceIcon><Svg Document="@LucideIcons.Layers" Class="size-3.5" /></TraceIcon>
+                    <TraceTitle>Plan: add dark mode</TraceTitle>
+                    <TraceDescription>2 of 4</TraceDescription>
+                </TraceLine>
+            </TraceCollapsibleTrigger>
+            <TraceCollapsibleContent>
+                <Trace>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.CircleCheck" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>Add a dark variant to the theme tokens</TraceTitle>
+                    </TraceLine>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.CircleCheck" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>Read the theme from a cookie</TraceTitle>
+                    </TraceLine>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.Circle" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>Add a toggle to the settings page</TraceTitle>
+                    </TraceLine>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.Circle" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>Check contrast on the charts</TraceTitle>
+                    </TraceLine>
+                </Trace>
+            </TraceCollapsibleContent>
+        </TraceCollapsible>
+    </Trace>
+</div>

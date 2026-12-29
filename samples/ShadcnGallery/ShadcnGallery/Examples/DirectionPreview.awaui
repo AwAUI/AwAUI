@@ -1,0 +1,3 @@
+@using ShadcnGallery.Examples.Variants
+
+<DemoCardRtl />

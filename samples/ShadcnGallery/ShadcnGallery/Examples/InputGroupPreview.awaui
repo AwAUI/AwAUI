@@ -1,0 +1,30 @@
+<div class="flex w-full max-w-sm flex-col gap-6">
+    <InputGroup>
+        <InputGroupAddon Align="InputGroupAlign.InlineStart">
+            <Svg Document="@LucideIcons.Search" Class="size-4" />
+        </InputGroupAddon>
+        <InputGroupInput Placeholder="Search..." />
+        <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+            <InputGroupText>12 results</InputGroupText>
+        </InputGroupAddon>
+    </InputGroup>
+    <InputGroup>
+        <InputGroupAddon Align="InputGroupAlign.InlineStart">
+            <InputGroupText>https://</InputGroupText>
+        </InputGroupAddon>
+        <InputGroupInput Placeholder="example.com" />
+        <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+            <Tooltip>
+                <TooltipTrigger AsChild>
+                    <InputGroupButton Size="InputGroupButtonSize.Xs" aria-label="Information">
+                        <Svg Document="@LucideIcons.Info" Class="size-4" />
+                    </InputGroupButton>
+                </TooltipTrigger>
+                <TooltipContent>Enter your domain name.</TooltipContent>
+            </Tooltip>
+        </InputGroupAddon>
+    </InputGroup>
+    <InputGroup>
+        <InputGroupTextarea Placeholder="Ask, Search or Chat..." />
+    </InputGroup>
+</div>

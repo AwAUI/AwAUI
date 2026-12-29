@@ -1,0 +1,26 @@
+<FieldGroup Class="w-full max-w-xs">
+    <FieldSet>
+        <FieldLegend Variant="FieldLegendVariant.Label">Compute Environment</FieldLegend>
+        <FieldDescription>Select the compute environment for your cluster.</FieldDescription>
+        <RadioGroup DefaultValue="kubernetes">
+            <FieldLabel For="kubernetes-r2h">
+                <Field Orientation="FieldOrientation.Horizontal">
+                    <FieldContent>
+                        <FieldTitle>Kubernetes</FieldTitle>
+                        <FieldDescription>Run GPU workloads on a K8s cluster.</FieldDescription>
+                    </FieldContent>
+                    <RadioGroupItem Value="kubernetes" Id="kubernetes-r2h" />
+                </Field>
+            </FieldLabel>
+            <FieldLabel For="vm-z4k">
+                <Field Orientation="FieldOrientation.Horizontal">
+                    <FieldContent>
+                        <FieldTitle>Virtual Machine</FieldTitle>
+                        <FieldDescription>Access a cluster to run GPU workloads.</FieldDescription>
+                    </FieldContent>
+                    <RadioGroupItem Value="vm" Id="vm-z4k" />
+                </Field>
+            </FieldLabel>
+        </RadioGroup>
+    </FieldSet>
+</FieldGroup>

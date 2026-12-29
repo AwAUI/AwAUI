@@ -1,0 +1,23 @@
+<RadioGroup DefaultValue="comfortable" Class="w-fit">
+    <Field Orientation="FieldOrientation.Horizontal">
+        <RadioGroupItem Value="default" Id="desc-r1" />
+        <FieldContent>
+            <FieldLabel For="desc-r1">Default</FieldLabel>
+            <FieldDescription>Standard spacing for most use cases.</FieldDescription>
+        </FieldContent>
+    </Field>
+    <Field Orientation="FieldOrientation.Horizontal">
+        <RadioGroupItem Value="comfortable" Id="desc-r2" />
+        <FieldContent>
+            <FieldLabel For="desc-r2">Comfortable</FieldLabel>
+            <FieldDescription>More space between elements.</FieldDescription>
+        </FieldContent>
+    </Field>
+    <Field Orientation="FieldOrientation.Horizontal">
+        <RadioGroupItem Value="compact" Id="desc-r3" />
+        <FieldContent>
+            <FieldLabel For="desc-r3">Compact</FieldLabel>
+            <FieldDescription>Minimal spacing for dense layouts.</FieldDescription>
+        </FieldContent>
+    </Field>
+</RadioGroup>

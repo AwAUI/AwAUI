@@ -1,0 +1,20 @@
+<Carousel Orientation="Orientation.Vertical" SlidesPerView="2" Class="w-full max-w-xs my-10">
+    <CarouselContent Class="-mt-1 h-[270px]">
+        @foreach (var n in Slides)
+        {
+            <CarouselItem @key="n" Class="pt-1">
+                <Card Class="p-0">
+                    <CardContent Class="flex h-[125px] items-center justify-center p-6">
+                        <text class="text-4xl font-semibold">@n</text>
+                    </CardContent>
+                </Card>
+            </CarouselItem>
+        }
+    </CarouselContent>
+    <CarouselPrevious />
+    <CarouselNext />
+</Carousel>
+
+@code {
+    static readonly int[] Slides = [1, 2, 3, 4, 5];
+}

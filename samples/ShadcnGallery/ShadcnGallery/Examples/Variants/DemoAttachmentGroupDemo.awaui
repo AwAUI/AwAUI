@@ -1,0 +1,49 @@
+<div class="w-full max-w-sm py-12">
+    <AttachmentGroup Class="w-full" aria-label="File attachments">
+        @foreach (var file in Files)
+        {
+            @if (!_hidden.Value.Contains(file.Name))
+            {
+                <Attachment @key="file.Name" Class="w-64 shrink-0">
+                    @if (file.Name == "workspace.png")
+                    {
+                        <AttachmentMedia Variant="AttachmentMediaVariant.Image">
+                            @(new Image { Source = GalleryImages.Workspace, Alt = "Workspace", Class = "size-10 rounded-md object-cover" })
+                        </AttachmentMedia>
+                    }
+                    else
+                    {
+                        <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+                            <Svg Document="@(file.Name == "renderer.tsx" ? LucideIcons.FileCode : LucideIcons.FileText)" Class="size-4" />
+                        </AttachmentMedia>
+                    }
+                    <AttachmentContent>
+                        <AttachmentTitle>@file.Name</AttachmentTitle>
+                        <AttachmentDescription>@file.Info</AttachmentDescription>
+                    </AttachmentContent>
+                    <AttachmentActions>
+                        <AttachmentAction aria-label="@($"Remove {file.Name}")" OnClick="@(_ => Remove(file.Name))">
+                            <Svg Document="@LucideIcons.X" Class="size-3" />
+                        </AttachmentAction>
+                    </AttachmentActions>
+                </Attachment>
+            }
+        }
+        @if (_hidden.Value.Count > 0)
+        {
+            <Button Variant="ButtonVariant.Ghost" @onclick="() => _hidden.Value = new HashSet<string>()">Restore</Button>
+        }
+    </AttachmentGroup>
+</div>
+
+@code {
+    static readonly (string Name, string Info)[] Files =
+    [
+        ("briefing-notes.pdf", "PDF · 1.4 MB"),
+        ("workspace.png", "PNG · 820 KB"),
+        ("customers.csv", "CSV · 18 KB"),
+        ("renderer.tsx", "TSX · 12 KB"),
+    ];
+    readonly State<HashSet<string>> _hidden = new(new HashSet<string>());
+    void Remove(string file) => _hidden.Value = new HashSet<string>(_hidden.Value) { file };
+}

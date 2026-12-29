@@ -1,0 +1,7 @@
+<ButtonGroup>
+    <Button Variant="ButtonVariant.Secondary">Button</Button>
+    <ButtonGroupSeparator />
+    <Button Size="ButtonSize.Icon" Variant="ButtonVariant.Secondary">
+        <Svg Document="@LucideIcons.Plus" Class="size-4" />
+    </Button>
+</ButtonGroup>

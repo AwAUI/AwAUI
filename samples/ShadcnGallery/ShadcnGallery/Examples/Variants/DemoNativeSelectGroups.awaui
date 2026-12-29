@@ -1,0 +1,18 @@
+<NativeSelect>
+    <NativeSelectOption Value="">Select department</NativeSelectOption>
+    <NativeSelectOptGroup Label="Engineering">
+        <NativeSelectOption Value="frontend">Frontend</NativeSelectOption>
+        <NativeSelectOption Value="backend">Backend</NativeSelectOption>
+        <NativeSelectOption Value="devops">DevOps</NativeSelectOption>
+    </NativeSelectOptGroup>
+    <NativeSelectOptGroup Label="Sales">
+        <NativeSelectOption Value="sales-rep">Sales Rep</NativeSelectOption>
+        <NativeSelectOption Value="account-manager">Account Manager</NativeSelectOption>
+        <NativeSelectOption Value="sales-director">Sales Director</NativeSelectOption>
+    </NativeSelectOptGroup>
+    <NativeSelectOptGroup Label="Operations">
+        <NativeSelectOption Value="support">Customer Support</NativeSelectOption>
+        <NativeSelectOption Value="product-manager">Product Manager</NativeSelectOption>
+        <NativeSelectOption Value="ops-manager">Operations Manager</NativeSelectOption>
+    </NativeSelectOptGroup>
+</NativeSelect>

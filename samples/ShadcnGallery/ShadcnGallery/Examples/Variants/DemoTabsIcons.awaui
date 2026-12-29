@@ -1,0 +1,12 @@
+<Tabs DefaultValue="preview">
+    <TabsList>
+        <TabsTrigger Value="preview">
+            <Svg Document="@GalleryIcons.AppWindow" Class="size-4" />
+            Preview
+        </TabsTrigger>
+        <TabsTrigger Value="code">
+            <Svg Document="@LucideIcons.Code" Class="size-4" />
+            Code
+        </TabsTrigger>
+    </TabsList>
+</Tabs>

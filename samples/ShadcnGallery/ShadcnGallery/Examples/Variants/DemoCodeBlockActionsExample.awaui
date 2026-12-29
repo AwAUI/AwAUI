@@ -1,0 +1,73 @@
+<div class="flex w-full max-w-md flex-col gap-2">
+    <CodeBlock FileName="Terminal" Code="@Sample" ShowLineNumbers="false" LinesClass="leading-relaxed"
+               Wrap="@_wrap.Value" Actions="@Actions()" />
+    @if (_status.Value.Length > 0)
+    {
+        <text class="text-sm text-muted-foreground" role="status">@_status.Value</text>
+    }
+</div>
+
+@code {
+    const string Sample = """
+        $ pnpm lint
+        apps/web/components/message-list.tsx
+          18:22  error  'messages' is possibly 'undefined'. Add a guard before calling map  @typescript-eslint/no-unsafe-call
+          42:7   warning  React Hook React.useEffect has a missing dependency: 'scrollToBottom'  react-hooks/exhaustive-deps
+
+        ✖ 2 problems (1 error, 1 warning)
+        """;
+
+    readonly State<bool> _wrap = new(true);
+    readonly State<string> _status = new("");
+
+    NodeList Actions() =>
+    [
+        new AwAUI.Shadcn.Button
+        {
+            Id = "lint-toggle-wrap", Variant = ButtonVariant.Ghost, Size = ButtonSize.IconXs,
+            Rest = new AttributeDictionary
+            {
+                ["aria-label"] = "Wrap lines",
+                ["aria-pressed"] = _wrap.Value ? "true" : "false",
+            },
+            OnClick = _ => _wrap.Value = !_wrap.Value,
+            Children = [new AwAUI.UI.Svg(GalleryIcons.TextWrap) { Class = "size-4" }],
+        },
+        new AwAUI.Shadcn.Button
+        {
+            Id = "lint-download", Variant = ButtonVariant.Ghost, Size = ButtonSize.IconXs,
+            Rest = new AttributeDictionary { ["aria-label"] = "Download" },
+            OnClick = _ => Save(),
+            Children = [new AwAUI.UI.Svg(LucideIcons.Download) { Class = "size-4" }],
+        },
+    ];
+
+    async void Save()
+    {
+        if (Root is null) return;
+        _status.Value = "";
+        var result = await Root.Platform.Files.PickSaveFileAsync(new AwAUI.Platform.FilePickerOptions
+        {
+            SuggestedFileName = "lint.log",
+            Title = "Save code",
+        });
+        if (result.Value is not { } file)
+        {
+            if (result.Status != AwAUI.Platform.PickerStatus.Cancelled) _status.Value = "Save unavailable";
+            return;
+        }
+        try
+        {
+            await using (var stream = await file.OpenWriteAsync())
+            {
+                if (stream.CanSeek) stream.SetLength(0);
+                await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(Sample));
+            }
+            _status.Value = $"Saved {file.Name}";
+        }
+        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            _status.Value = "Could not save the file.";
+        }
+    }
+}

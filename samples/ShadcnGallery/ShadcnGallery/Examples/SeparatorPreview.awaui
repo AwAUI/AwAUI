@@ -1,0 +1,12 @@
+<div class="flex flex-col">
+    <TypographySmall>Radix Primitives</TypographySmall>
+    <text class="text-sm text-muted-foreground">An open-source UI component library.</text>
+    <Separator Class="my-4" />
+    <div class="flex h-5 items-center gap-4 text-sm">
+        <text>Blog</text>
+        <Separator Orientation="SeparatorOrientation.Vertical" />
+        <text>Docs</text>
+        <Separator Orientation="SeparatorOrientation.Vertical" />
+        <text>Source</text>
+    </div>
+</div>

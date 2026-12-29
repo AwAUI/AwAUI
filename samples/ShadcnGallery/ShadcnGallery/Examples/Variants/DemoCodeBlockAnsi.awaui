@@ -1,0 +1,13 @@
+<CodeBlock FileName="Terminal" Language="ansi" Class="w-full max-w-md" Wrap ShowLineNumbers="false" Code="@Sample" />
+
+@code {
+    const string Sample =
+        "$ pnpm test\n" +
+        "\u001b[32m✓\u001b[39m src/format.test.ts \u001b[2m(4 tests)\u001b[22m\n" +
+        "\u001b[32m✓\u001b[39m src/parse.test.ts \u001b[2m(7 tests)\u001b[22m\n" +
+        "\u001b[31m✗\u001b[39m src/stream.test.ts \u001b[2m(3 tests | 1 failed)\u001b[22m\n" +
+        "\n" +
+        "\u001b[31mAssertionError: expected 'hello' to be 'hello world'\u001b[39m\n" +
+        "\n" +
+        "Tests  \u001b[31m1 failed\u001b[39m | \u001b[32m13 passed\u001b[39m (14)";
+}

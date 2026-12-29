@@ -1,0 +1,5 @@
+<Avatar>
+    <AvatarImage Source="@GalleryImages.Shadcn" Alt="shadcn" />
+    <AvatarFallback>CN</AvatarFallback>
+    <AvatarBadge Class="bg-green-600 dark:bg-green-800" />
+</Avatar>

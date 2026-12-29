@@ -1,0 +1,67 @@
+<div class="flex w-full max-w-sm flex-col gap-6">
+    <InputGroup>
+        <InputGroupInput Placeholder="@Profile" ReadOnly />
+        <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+            <InputGroupButton Size="InputGroupButtonSize.IconXs" aria-label="Copy link" OnClick="@(_ => CopyLink())">
+                <Svg Document="@(_copied.Value ? LucideIcons.Check : LucideIcons.Copy)" Class="size-4" />
+            </InputGroupButton>
+        </InputGroupAddon>
+    </InputGroup>
+    <InputGroup Class="rounded-full">
+        <InputGroupAddon>
+            <Popover>
+                <PopoverTrigger AsChild>
+                    <InputGroupButton Variant="ButtonVariant.Secondary" Size="InputGroupButtonSize.IconXs" aria-label="Connection details">
+                        <Svg Document="@LucideIcons.Info" Class="size-4" />
+                    </InputGroupButton>
+                </PopoverTrigger>
+                <PopoverContent Align="PopperAlign.Start" Class="rounded-xl text-sm">
+                    <text class="font-medium">Your connection is not secure.</text>
+                    <text class="text-muted-foreground">You should not enter sensitive information on this site.</text>
+                </PopoverContent>
+            </Popover>
+            <InputGroupText>https://</InputGroupText>
+        </InputGroupAddon>
+        <InputGroupInput aria-label="Website" />
+        <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+            <InputGroupButton Size="InputGroupButtonSize.IconXs" aria-label="Favorite"
+                              aria-pressed="@(_favorite.Value ? "true" : "false")"
+                              OnClick="@(_ => _favorite.Value = !_favorite.Value)">
+                <Svg Document="@LucideIcons.Star" Class="@(_favorite.Value ? "size-4 text-blue-600" : "size-4")" />
+            </InputGroupButton>
+        </InputGroupAddon>
+    </InputGroup>
+    <InputGroup>
+        <InputGroupInput Placeholder="Type to search..." Value="@_query.Value" ValueChanged="@(query => _query.Value = query)" />
+        <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+            <InputGroupButton Variant="ButtonVariant.Secondary" OnClick="@(_ => Search())">Search</InputGroupButton>
+        </InputGroupAddon>
+    </InputGroup>
+    @if (_result.Value.Length > 0)
+    {
+        <text class="text-sm text-muted-foreground">@_result.Value</text>
+    }
+</div>
+
+@code {
+    const string Profile = "https://x.com/shadcn";
+    readonly State<bool> _favorite = new(false), _copied = new(false);
+    readonly State<string> _query = new(""), _result = new("");
+
+    async void CopyLink()
+    {
+        if (Root?.Input.Clipboard is { } clipboard)
+        {
+            _copied.Value = await clipboard.SetTextAsync(Profile);
+            await System.Threading.Tasks.Task.Delay(2000);
+            _copied.Value = false;
+        }
+    }
+
+    void Search()
+    {
+        string query = _query.Value.Trim();
+        _result.Value = query.Length == 0 ? "Enter a search term." :
+            Profile.Contains(query, StringComparison.OrdinalIgnoreCase) ? Profile : "No results found.";
+    }
+}

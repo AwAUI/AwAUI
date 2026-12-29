@@ -1,0 +1,17 @@
+<CodeBlock Class="w-full max-w-md" Code="@Sample" ShowLineNumbers="true" FileName="app/dashboard/page.tsx" Language="tsx" LinesClass="leading-relaxed" StartingLineNumber="995" ShowCopy="false" />
+
+@code {
+    const string Sample = """
+          if (!session) {
+            redirect("/login")
+          }
+
+          const projects = await db.project.findMany({
+            where: { ownerId: session.user.id },
+            orderBy: { updatedAt: "desc" },
+          })
+
+          return <ProjectList projects={projects} />
+        }
+        """;
+}

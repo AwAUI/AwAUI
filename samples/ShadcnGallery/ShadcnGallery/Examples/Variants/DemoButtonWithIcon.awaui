@@ -1,0 +1,4 @@
+<Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm">
+    <Svg Document="@GalleryIcons.GitBranch" Class="size-4" />
+    New Branch
+</Button>

@@ -1,0 +1,31 @@
+<DropdownMenu>
+    <DropdownMenuTrigger AsChild>
+        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Icon" Class="rounded-full">
+            <Avatar>
+                <AvatarImage Source="@GalleryImages.Shadcn" Alt="shadcn" />
+                <AvatarFallback>LR</AvatarFallback>
+            </Avatar>
+        </Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent Align="PopperAlign.End">
+        <DropdownMenuGroup>
+            <DropdownMenuItem>
+                <Svg Document="@GalleryIcons.BadgeCheck" Class="size-4" />
+                Account
+            </DropdownMenuItem>
+            <DropdownMenuItem>
+                <Svg Document="@GalleryIcons.CreditCard" Class="size-4" />
+                Billing
+            </DropdownMenuItem>
+            <DropdownMenuItem>
+                <Svg Document="@LucideIcons.Bell" Class="size-4" />
+                Notifications
+            </DropdownMenuItem>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem>
+            <Svg Document="@LucideIcons.LogOut" Class="size-4" />
+            Sign Out
+        </DropdownMenuItem>
+    </DropdownMenuContent>
+</DropdownMenu>

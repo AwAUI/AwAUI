@@ -1,0 +1,73 @@
+<AiReplay Question="Add Open Graph metadata to the home page." Steps="2" StepChanged="step => _step.Value = step"
+          Reply="Open Graph defaults are in app/layout.tsx. The home page supplies its own title, description and image.">
+    <Trace>
+        @if (_step.Value == 0)
+        {
+            <TraceLine Status="TraceStatusKind.Running">
+                <Spinner Class="size-3.5" />
+                <TraceTitle>Finding the project files</TraceTitle>
+            </TraceLine>
+        }
+        else if (_step.Value > 0)
+        {
+            <TraceCollapsible>
+                <TraceCollapsibleTrigger>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.CircleCheck" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>Found the project files</TraceTitle>
+                    </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                    <Trace>
+                        <TraceLine>
+                            <TraceIcon><Svg Document="@LucideIcons.FileCode" Class="size-3.5" /></TraceIcon>
+                            <TraceTitle>Searched for generateMetadata</TraceTitle>
+                        </TraceLine>
+                        <TraceLine>
+                            <TraceIcon><Svg Document="@LucideIcons.FileCode" Class="size-3.5" /></TraceIcon>
+                            <TraceTitle>Read app/layout.tsx</TraceTitle>
+                        </TraceLine>
+                        <TraceLine>
+                            <TraceIcon><Svg Document="@LucideIcons.FileCode" Class="size-3.5" /></TraceIcon>
+                            <TraceTitle>Read app/page.tsx</TraceTitle>
+                        </TraceLine>
+                    </Trace>
+                </TraceCollapsibleContent>
+            </TraceCollapsible>
+        }
+        @if (_step.Value == 1)
+        {
+            <TraceLine Status="TraceStatusKind.Running">
+                <Spinner Class="size-3.5" />
+                <TraceTitle>Updating the page metadata</TraceTitle>
+            </TraceLine>
+        }
+        else if (_step.Value > 1)
+        {
+            <TraceCollapsible DefaultOpen="true">
+                <TraceCollapsibleTrigger>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.CircleCheck" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>Updated the page metadata</TraceTitle>
+                    </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                    <Trace>
+                        <TraceLine>
+                            <TraceIcon><Svg Document="@LucideIcons.FileCode" Class="size-3.5" /></TraceIcon>
+                            <TraceTitle>Edited app/layout.tsx</TraceTitle>
+                        </TraceLine>
+                        <TraceLine>
+                            <TraceIcon><Svg Document="@LucideIcons.FileCode" Class="size-3.5" /></TraceIcon>
+                            <TraceTitle>Edited app/page.tsx</TraceTitle>
+                        </TraceLine>
+                    </Trace>
+                </TraceCollapsibleContent>
+            </TraceCollapsible>
+        }
+    </Trace>
+</AiReplay>
+
+@code {
+    readonly State<int> _step = new(2);
+}

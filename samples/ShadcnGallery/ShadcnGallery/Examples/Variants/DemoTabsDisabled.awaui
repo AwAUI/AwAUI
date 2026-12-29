@@ -1,0 +1,6 @@
+<Tabs DefaultValue="home">
+    <TabsList>
+        <TabsTrigger Value="home">Home</TabsTrigger>
+        <TabsTrigger Value="settings" Disabled>Disabled</TabsTrigger>
+    </TabsList>
+</Tabs>

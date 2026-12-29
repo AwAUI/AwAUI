@@ -1,0 +1,11 @@
+<div class="flex w-full max-w-sm flex-col gap-5">
+    <Marker Variant="MarkerVariant.Separator">
+        <MarkerContent>Today</MarkerContent>
+    </Marker>
+    <Marker Variant="MarkerVariant.Separator">
+        <MarkerContent>Worked for 42s</MarkerContent>
+    </Marker>
+    <Marker Variant="MarkerVariant.Separator">
+        <MarkerContent>Conversation compacted</MarkerContent>
+    </Marker>
+</div>

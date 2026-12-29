@@ -1,0 +1,15 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Field Class="mx-auto max-w-xs">
+        <FieldLabel For="input-otp-rtl">رمز التحقق</FieldLabel>
+        <InputOTP MaxLength="6" DefaultValue="123456" Id="input-otp-rtl">
+            <InputOTPGroup>
+                <InputOTPSlot Index="0" />
+                <InputOTPSlot Index="1" />
+                <InputOTPSlot Index="2" />
+                <InputOTPSlot Index="3" />
+                <InputOTPSlot Index="4" />
+                <InputOTPSlot Index="5" />
+            </InputOTPGroup>
+        </InputOTP>
+    </Field>
+</DirectionProvider>

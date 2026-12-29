@@ -1,0 +1,10 @@
+<FieldGroup Class="w-full max-w-[10rem]">
+    <Field Orientation="FieldOrientation.Horizontal">
+        <Switch Id="switch-size-sm" Size="SwitchSize.Sm" />
+        <FieldLabel For="switch-size-sm">Small</FieldLabel>
+    </Field>
+    <Field Orientation="FieldOrientation.Horizontal">
+        <Switch Id="switch-size-default" Size="SwitchSize.Default" />
+        <FieldLabel For="switch-size-default">Default</FieldLabel>
+    </Field>
+</FieldGroup>

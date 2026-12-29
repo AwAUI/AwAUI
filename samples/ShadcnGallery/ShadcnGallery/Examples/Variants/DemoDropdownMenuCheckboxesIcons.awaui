@@ -1,0 +1,28 @@
+<DropdownMenu>
+    <DropdownMenuTrigger AsChild>
+        <Button Variant="ButtonVariant.Outline">Notifications</Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent Class="w-48">
+        <DropdownMenuGroup>
+            <DropdownMenuLabel>Notification Preferences</DropdownMenuLabel>
+            <DropdownMenuCheckboxItem Checked="@_email.Value" CheckedChanged="v => _email.Value = v">
+                <Svg Document="@LucideIcons.Mail" Class="size-4" />
+                Email notifications
+            </DropdownMenuCheckboxItem>
+            <DropdownMenuCheckboxItem Checked="@_sms.Value" CheckedChanged="v => _sms.Value = v">
+                <Svg Document="@LucideIcons.MessageSquare" Class="size-4" />
+                SMS notifications
+            </DropdownMenuCheckboxItem>
+            <DropdownMenuCheckboxItem Checked="@_push.Value" CheckedChanged="v => _push.Value = v">
+                <Svg Document="@LucideIcons.Bell" Class="size-4" />
+                Push notifications
+            </DropdownMenuCheckboxItem>
+        </DropdownMenuGroup>
+    </DropdownMenuContent>
+</DropdownMenu>
+
+@code {
+    readonly State<bool> _email = new(true);
+    readonly State<bool> _sms = new(false);
+    readonly State<bool> _push = new(true);
+}

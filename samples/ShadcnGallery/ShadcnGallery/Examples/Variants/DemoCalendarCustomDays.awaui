@@ -1,0 +1,22 @@
+<Calendar SelectionMode="CalendarSelectionMode.Range" DefaultDisplayDate="@Start"
+          DefaultRangeStart="@Start" DefaultRangeEnd="@Start.AddDays(10)"
+          CaptionLayout="CalendarCaptionLayout.Dropdown" Class="rounded-lg border">
+    <CalendarNavigation />
+    <CalendarGrid CellClass="size-10 md:size-12" DayContent="@Day" />
+</Calendar>
+
+@code {
+    static readonly DateTime Start = new(DateTime.Today.Year, 12, 8);
+
+    static Node Day(DateTime date, bool inMonth)
+    {
+        var content = new Div { Class = "pointer-events-none flex flex-col items-center gap-0.5" };
+        content.Children.Add(new AwAUI.UI.Text(date.Day.ToString()));
+        if (inMonth)
+        {
+            var weekend = date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday;
+            content.Children.Add(new AwAUI.UI.Text(weekend ? "$120" : "$100") { Class = "text-[10px] opacity-70" });
+        }
+        return content;
+    }
+}

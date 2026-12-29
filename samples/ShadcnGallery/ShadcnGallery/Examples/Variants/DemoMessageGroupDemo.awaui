@@ -1,0 +1,22 @@
+<MessageGroup Class="w-full max-w-sm">
+    <Message Align="MessageAlign.End">
+        <MessageContent>
+            <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.End">
+                <BubbleContent>I checked the registry addresses.</BubbleContent>
+            </Bubble>
+        </MessageContent>
+    </Message>
+    <Message Align="MessageAlign.Start">
+        <MessageAvatar>
+            <Avatar>
+                <AvatarImage Source="@GalleryImages.Shadcn" Alt="CN" />
+                <AvatarFallback>CN</AvatarFallback>
+            </Avatar>
+        </MessageAvatar>
+        <MessageContent>
+            <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.Start">
+                <BubbleContent>The component and example JSON now live under the UI registry.</BubbleContent>
+            </Bubble>
+        </MessageContent>
+    </Message>
+</MessageGroup>

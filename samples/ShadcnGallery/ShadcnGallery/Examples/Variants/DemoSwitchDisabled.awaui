@@ -1,0 +1,4 @@
+<Field Orientation="FieldOrientation.Horizontal" Disabled Class="w-fit">
+    <Switch Id="switch-disabled-unchecked" Disabled />
+    <FieldLabel For="switch-disabled-unchecked">Disabled</FieldLabel>
+</Field>

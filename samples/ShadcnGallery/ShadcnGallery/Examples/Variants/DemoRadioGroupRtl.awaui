@@ -1,0 +1,16 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <RadioGroup DefaultValue="comfortable">
+        <div class="flex items-center gap-3">
+            <RadioGroupItem Value="default" Id="rtl-r1" />
+            <Label For="rtl-r1">افتراضي</Label>
+        </div>
+        <div class="flex items-center gap-3">
+            <RadioGroupItem Value="comfortable" Id="rtl-r2" />
+            <Label For="rtl-r2">مريح</Label>
+        </div>
+        <div class="flex items-center gap-3">
+            <RadioGroupItem Value="compact" Id="rtl-r3" />
+            <Label For="rtl-r3">مضغوط</Label>
+        </div>
+    </RadioGroup>
+</DirectionProvider>

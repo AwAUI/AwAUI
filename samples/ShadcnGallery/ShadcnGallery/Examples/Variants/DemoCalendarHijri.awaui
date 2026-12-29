@@ -1,0 +1,75 @@
+@using System.Linq
+
+<DirectionProvider Dir="Direction.Rtl">
+    <div class="flex w-fit flex-col gap-2 rounded-lg border bg-background p-3">
+        <div class="flex items-center justify-between">
+            <Button Id="persian-previous" Variant="ButtonVariant.Ghost" Size="ButtonSize.IconSm"
+                    aria-label="Previous month" @onclick="() => Move(-1)">
+                <Svg Document="@LucideIcons.ChevronRight" Class="size-4" />
+            </Button>
+            <text class="text-sm font-medium">@Caption</text>
+            <Button Id="persian-next" Variant="ButtonVariant.Ghost" Size="ButtonSize.IconSm"
+                    aria-label="Next month" @onclick="() => Move(1)">
+                <Svg Document="@LucideIcons.ChevronLeft" Class="size-4" />
+            </Button>
+        </div>
+        <div class="flex">
+            @foreach (var weekday in Weekdays)
+            {
+                <div @key="weekday" class="flex size-8 items-center justify-center text-sm text-muted-foreground">@weekday</div>
+            }
+        </div>
+        @foreach (var week in Weeks())
+        {
+            <div @key="week" class="flex">
+                @foreach (var date in Days(week))
+                {
+                    <Button @key="date" Size="ButtonSize.IconSm" Variant="@(date == _selected.Value ? ButtonVariant.Default : ButtonVariant.Ghost)"
+                            Class="@Cell(date)" aria-label="@(date.ToString("D", Persian))"
+                            aria-pressed="@(date == _selected.Value ? "true" : "false")" @onclick="() => Pick(date)">
+                        @Digits(CalendarSystem.GetDayOfMonth(date))
+                    </Button>
+                }
+            </div>
+        }
+    </div>
+</DirectionProvider>
+
+@code {
+    static readonly System.Globalization.CultureInfo Persian = new("fa-IR");
+    static readonly System.Globalization.PersianCalendar CalendarSystem = new();
+    static readonly string[] Weekdays = ["ش", "ی", "د", "س", "چ", "پ", "ج"];
+    static readonly DateTime Initial = new(2025, 6, 12);
+    readonly State<DateTime> _month = new(FirstDay(Initial));
+    readonly State<DateTime?> _selected = new(Initial);
+
+    string Caption => Persian.DateTimeFormat.GetMonthName(CalendarSystem.GetMonth(_month.Value))
+        + " " + Digits(CalendarSystem.GetYear(_month.Value));
+
+    static string Digits(int number) => string.Concat(number.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        .Select(digit => "۰۱۲۳۴۵۶۷۸۹"[digit - '0']));
+
+    static DateTime FirstDay(DateTime date) => date.AddDays(1 - CalendarSystem.GetDayOfMonth(date));
+    void Move(int step) => _month.Value = CalendarSystem.AddMonths(_month.Value, step);
+    void Pick(DateTime date)
+    {
+        _selected.Value = _selected.Value == date ? null : date;
+        _month.Value = FirstDay(date);
+    }
+
+    string Cell(DateTime date) => FirstDay(date) == _month.Value || date == _selected.Value
+        ? "font-normal" : "font-normal text-muted-foreground";
+
+    IEnumerable<DateTime> Weeks()
+    {
+        var first = _month.Value;
+        var start = first.AddDays(-(((int)first.DayOfWeek + 1) % 7));
+        var end = CalendarSystem.AddMonths(first, 1);
+        for (var week = start; week < end; week = week.AddDays(7)) yield return week;
+    }
+
+    static IEnumerable<DateTime> Days(DateTime week)
+    {
+        for (var i = 0; i < 7; i++) yield return week.AddDays(i);
+    }
+}

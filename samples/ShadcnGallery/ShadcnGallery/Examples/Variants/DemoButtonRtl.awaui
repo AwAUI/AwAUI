@@ -1,0 +1,17 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <div class="flex flex-wrap items-center gap-2 md:flex-row">
+        <Button Variant="ButtonVariant.Outline">زر</Button>
+        <Button Variant="ButtonVariant.Destructive">حذف</Button>
+        <Button Variant="ButtonVariant.Outline">
+            إرسال
+            <Svg Document="@LucideIcons.ArrowLeft" Class="size-4" />
+        </Button>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon" aria-label="Add">
+            <Svg Document="@LucideIcons.Plus" Class="size-4" />
+        </Button>
+        <Button Variant="ButtonVariant.Secondary" Disabled>
+            <Spinner />
+            جاري التحميل
+        </Button>
+    </div>
+</DirectionProvider>

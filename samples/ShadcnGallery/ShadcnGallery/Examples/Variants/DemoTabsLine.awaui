@@ -1,0 +1,7 @@
+<Tabs DefaultValue="overview">
+    <TabsList Variant="TabsListVariant.Line">
+        <TabsTrigger Value="overview">Overview</TabsTrigger>
+        <TabsTrigger Value="analytics">Analytics</TabsTrigger>
+        <TabsTrigger Value="reports">Reports</TabsTrigger>
+    </TabsList>
+</Tabs>

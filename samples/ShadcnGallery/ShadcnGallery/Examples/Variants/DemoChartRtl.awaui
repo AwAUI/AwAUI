@@ -1,0 +1,12 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Chart Kind="ChartKind.Bar" Labels="@Months" Series="@Traffic" Height="266" />
+</DirectionProvider>
+
+@code {
+    static readonly string[] Months = ["يون", "ماي", "أبر", "مار", "فبر", "ينا"];
+    static readonly IReadOnlyList<ChartDataSeries> Traffic =
+    [
+        new("سطح المكتب", [214, 209, 73, 237, 305, 186], "#2b7fff"),
+        new("الجوال", [140, 130, 190, 120, 200, 80], "#8ec5ff"),
+    ];
+}

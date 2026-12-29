@@ -1,0 +1,57 @@
+<Card Class="w-full max-w-md">
+    <CardContent Class="flex flex-col gap-3">
+        <Questionnaire Questions="@Questions" Step="@_step.Value" StepChanged="@(step => _step.Value = step)"
+                       Answered="@OnAnswer" Submitted="@Submit" />
+        @if (_result.Value.Length > 0)
+        {
+            <text class="@(_result.Value.StartsWith("Saved") ? "text-sm text-muted-foreground" : "text-sm text-destructive")" role="status">@_result.Value</text>
+        }
+    </CardContent>
+</Card>
+
+@code {
+    static readonly QuestionnaireQuestion[] Questions =
+    [
+        new()
+        {
+            Id = "detail",
+            Prompt = "How much detail should the answer include?",
+            Description = "Choose the response depth.",
+            Options =
+            [
+                new() { Value = "summary", Label = "Concise summary" },
+                new() { Value = "complete", Label = "Complete answer" },
+            ],
+        },
+        new()
+        {
+            Id = "audience",
+            Prompt = "Who will read the answer?",
+            Description = "Public answers require complete context.",
+            Options =
+            [
+                new() { Value = "team", Label = "My team" },
+                new() { Value = "public", Label = "Public audience" },
+            ],
+        },
+    ];
+
+    readonly State<int> _step = new(0);
+    readonly State<string> _result = new("");
+
+    void OnAnswer(QuestionnaireAnswer answer)
+    {
+        _result.Value = "";
+    }
+
+    void Submit(IReadOnlyDictionary<string, string> answers)
+    {
+        if (answers["detail"] == "summary" && answers["audience"] == "public")
+        {
+            _step.Value = 0;
+            _result.Value = "Public answers need enough context. Choose a complete answer.";
+            return;
+        }
+        _result.Value = "Saved " + string.Join(" · ", answers.Values);
+    }
+}

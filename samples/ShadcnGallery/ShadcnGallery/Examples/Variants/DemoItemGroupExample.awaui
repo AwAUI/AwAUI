@@ -1,0 +1,32 @@
+<ItemGroup Class="w-full max-w-sm">
+    @foreach (var user in Users)
+    {
+        <Item @key="user.Name">
+            <ItemMedia>
+                <Avatar><AvatarImage Source="@user.Photo" Alt="@user.Name" /></Avatar>
+            </ItemMedia>
+            <ItemContent>
+                <ItemTitle>@user.Name</ItemTitle>
+                <ItemDescription>@user.Email</ItemDescription>
+            </ItemContent>
+            <ItemActions>
+                <Toggle aria-label="@($"Follow {user.Name}")" Variant="ToggleVariant.Outline" Class="rounded-full">
+                    <Svg Document="@LucideIcons.Plus" Class="size-4" />
+                </Toggle>
+            </ItemActions>
+        </Item>
+        @if (user.Name != Users[^1].Name)
+        {
+            <ItemSeparator @key="user.Email" />
+        }
+    }
+</ItemGroup>
+
+@code {
+    static readonly (string Name, string Email, ImageSource Photo)[] Users =
+    [
+        ("shadcn", "shadcn@example.com", GalleryImages.Shadcn),
+        ("Max Leiter", "max@example.com", GalleryImages.MaxLeiter),
+        ("Evil Rabbit", "evilrabbit@example.com", GalleryImages.EvilRabbit),
+    ];
+}

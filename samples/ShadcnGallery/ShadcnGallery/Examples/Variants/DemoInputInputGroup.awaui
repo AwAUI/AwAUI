@@ -1,0 +1,12 @@
+<Field>
+    <FieldLabel For="input-group-url">Website URL</FieldLabel>
+    <InputGroup>
+        <InputGroupInput Id="input-group-url" Placeholder="example.com" />
+        <InputGroupAddon>
+            <InputGroupText>https://</InputGroupText>
+        </InputGroupAddon>
+        <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+            <Svg Document="@LucideIcons.Info" Class="size-4" />
+        </InputGroupAddon>
+    </InputGroup>
+</Field>

@@ -1,0 +1,10 @@
+<Field Class="max-w-sm">
+    <FieldLabel For="inline-start-input">Input</FieldLabel>
+    <InputGroup>
+        <InputGroupInput Id="inline-start-input" Placeholder="Search..." />
+        <InputGroupAddon Align="InputGroupAlign.InlineStart">
+            <Svg Document="@LucideIcons.Search" Class="size-4" />
+        </InputGroupAddon>
+    </InputGroup>
+    <FieldDescription>Icon positioned at the start.</FieldDescription>
+</Field>

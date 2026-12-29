@@ -1,0 +1,23 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    <text class="text-xl font-semibold">Stream a response</text>
+    <text class="text-sm">Create a route handler that calls streamText and returns the stream to the client.</text>
+    <CodeBlock Code="@Sample" Language="ts" FileName="app/api/chat/route.ts" Wrap />
+</div>
+
+@code {
+    const string Sample = """
+        import { streamText } from "ai"
+
+        export async function POST(request: Request) {
+          const { messages } = await request.json()
+
+          const result = streamText({
+            model: "anthropic/claude-sonnet-4.5",
+            system: "You are a helpful assistant. Answer in one short paragraph.",
+            messages,
+          })
+
+          return result.toUIMessageStreamResponse()
+        }
+        """;
+}

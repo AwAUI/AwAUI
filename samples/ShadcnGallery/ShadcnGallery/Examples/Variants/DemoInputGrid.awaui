@@ -1,0 +1,10 @@
+<FieldGroup Class="grid max-w-sm grid-cols-2">
+    <Field>
+        <FieldLabel For="first-name">First Name</FieldLabel>
+        <Input Id="first-name" Placeholder="Jordan" />
+    </Field>
+    <Field>
+        <FieldLabel For="last-name">Last Name</FieldLabel>
+        <Input Id="last-name" Placeholder="Lee" />
+    </Field>
+</FieldGroup>

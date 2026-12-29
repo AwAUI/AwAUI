@@ -1,0 +1,9 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <NativeSelect>
+        <NativeSelectOption Value="">اختر الحالة</NativeSelectOption>
+        <NativeSelectOption Value="todo">للتنفيذ</NativeSelectOption>
+        <NativeSelectOption Value="in-progress">قيد التنفيذ</NativeSelectOption>
+        <NativeSelectOption Value="done">تم</NativeSelectOption>
+        <NativeSelectOption Value="cancelled">ملغى</NativeSelectOption>
+    </NativeSelect>
+</DirectionProvider>

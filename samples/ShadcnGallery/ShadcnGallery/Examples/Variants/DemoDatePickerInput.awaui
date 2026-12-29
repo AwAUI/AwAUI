@@ -1,0 +1,24 @@
+<Field Class="w-full max-w-xs">
+    <FieldLabel For="date-input">Subscription date</FieldLabel>
+    <div class="flex items-center gap-2">
+        <Input Id="date-input" Placeholder="June 01, 2026" Value="@_input.Value" ValueChanged="Parse" />
+        <DatePicker SelectedDate="@_date.Value" SelectedDateChanged="Choose" Placeholder="Pick a date" Class="w-36" />
+    </div>
+</Field>
+
+@code {
+    readonly State<DateTime?> _date = new((DateTime?)null);
+    readonly State<string> _input = new("");
+
+    void Parse(string value)
+    {
+        _input.Value = value;
+        _date.Value = DateTime.TryParse(value, out var day) ? day.Date : null;
+    }
+
+    void Choose(DateTime? day)
+    {
+        _date.Value = day;
+        _input.Value = day?.ToString("MMMM dd, yyyy") ?? "";
+    }
+}

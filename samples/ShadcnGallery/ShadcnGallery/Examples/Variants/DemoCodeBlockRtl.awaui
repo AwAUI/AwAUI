@@ -1,0 +1,13 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <div class="flex w-full max-w-md flex-col gap-3 text-sm">
+        <text>ثبّت الحزم، ثم شغّل خادم التطوير.</text>
+        <CodeBlock Language="bash" FileName="❯_ الطرفية" Code="@Example" LinesClass="leading-relaxed" />
+    </div>
+</DirectionProvider>
+
+@code {
+    const string Example = """
+        pnpm add ai @ai-sdk/react zod
+        pnpm dev
+        """;
+}

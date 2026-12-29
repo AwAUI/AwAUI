@@ -1,0 +1,7 @@
+<Field Orientation="FieldOrientation.Horizontal" Class="max-w-sm">
+    <FieldContent>
+        <FieldLabel For="switch-focus-mode">Share across devices</FieldLabel>
+        <FieldDescription>Focus is shared across devices, and turns off when you leave the app.</FieldDescription>
+    </FieldContent>
+    <Switch Id="switch-focus-mode" />
+</Field>

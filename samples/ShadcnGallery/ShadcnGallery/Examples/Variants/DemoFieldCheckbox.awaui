@@ -1,0 +1,32 @@
+<FieldGroup Class="w-full max-w-xs">
+    <FieldSet>
+        <FieldLegend Variant="FieldLegendVariant.Label">Show these items on the desktop</FieldLegend>
+        <FieldDescription>Select the items you want to show on the desktop.</FieldDescription>
+        <FieldGroup Class="gap-3">
+            <Field Orientation="FieldOrientation.Horizontal">
+                <Checkbox Id="finder-pref-9k2-hard-disks-ljj" DefaultChecked />
+                <FieldLabel For="finder-pref-9k2-hard-disks-ljj" Class="font-normal">Hard disks</FieldLabel>
+            </Field>
+            <Field Orientation="FieldOrientation.Horizontal">
+                <Checkbox Id="finder-pref-9k2-external-disks-1yg" />
+                <FieldLabel For="finder-pref-9k2-external-disks-1yg" Class="font-normal">External disks</FieldLabel>
+            </Field>
+            <Field Orientation="FieldOrientation.Horizontal">
+                <Checkbox Id="finder-pref-9k2-cds-dvds-fzt" />
+                <FieldLabel For="finder-pref-9k2-cds-dvds-fzt" Class="font-normal">CDs, DVDs, and iPods</FieldLabel>
+            </Field>
+            <Field Orientation="FieldOrientation.Horizontal">
+                <Checkbox Id="finder-pref-9k2-connected-servers-6l2" />
+                <FieldLabel For="finder-pref-9k2-connected-servers-6l2" Class="font-normal">Connected servers</FieldLabel>
+            </Field>
+        </FieldGroup>
+    </FieldSet>
+    <FieldSeparator />
+    <Field Orientation="FieldOrientation.Horizontal">
+        <Checkbox Id="finder-pref-9k2-sync-folders-nep" DefaultChecked />
+        <FieldContent>
+            <FieldLabel For="finder-pref-9k2-sync-folders-nep">Sync Desktop & Documents folders</FieldLabel>
+            <FieldDescription>Your Desktop & Documents folders are being synced with iCloud Drive. You can access them from other devices.</FieldDescription>
+        </FieldContent>
+    </Field>
+</FieldGroup>

@@ -1,0 +1,11 @@
+<Button Variant="ButtonVariant.Outline" @onclick="ShowToast">Show Toast</Button>
+
+@code {
+    public ToastStore? Toasts { get; set; }
+
+    void ShowToast() => Toasts?.Show(new ToastOptions
+    {
+        Title = "Scheduled update",
+        Description = "Friday, February 10, 2023 at 5:57 PM",
+    });
+}

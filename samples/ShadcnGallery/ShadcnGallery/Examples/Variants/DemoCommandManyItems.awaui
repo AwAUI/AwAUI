@@ -1,0 +1,50 @@
+<Button Variant="ButtonVariant.Outline" @onclick="() => _open.Value = true">Open Menu</Button>
+<CommandDialog Open="@_open.Value" OnOpenChange="v => _open.Value = v">
+    <Command>
+        <CommandInput Placeholder="Type a command or search..." />
+        <CommandList>
+            <CommandEmpty>No results found.</CommandEmpty>
+            <CommandGroup Heading="Navigation">
+                <CommandItem OnSelect="_ => _open.Value = false">Home</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Inbox</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Documents</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Folders</CommandItem>
+            </CommandGroup>
+            <CommandSeparator />
+            <CommandGroup Heading="Actions">
+                <CommandItem OnSelect="_ => _open.Value = false">New File</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">New Folder</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Copy</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Cut</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Paste</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Delete</CommandItem>
+            </CommandGroup>
+            <CommandSeparator />
+            <CommandGroup Heading="View">
+                <CommandItem OnSelect="_ => _open.Value = false">Grid View</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">List View</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Zoom In</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Zoom Out</CommandItem>
+            </CommandGroup>
+            <CommandSeparator />
+            <CommandGroup Heading="Account">
+                <CommandItem OnSelect="_ => _open.Value = false">Profile</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Billing</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Settings</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Notifications</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Help & Support</CommandItem>
+            </CommandGroup>
+            <CommandSeparator />
+            <CommandGroup Heading="Tools">
+                <CommandItem OnSelect="_ => _open.Value = false">Calculator</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Calendar</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Image Editor</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Code Editor</CommandItem>
+            </CommandGroup>
+        </CommandList>
+    </Command>
+</CommandDialog>
+
+@code {
+    readonly State<bool> _open = new(false);
+}

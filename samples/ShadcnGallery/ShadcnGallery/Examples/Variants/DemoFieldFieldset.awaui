@@ -1,0 +1,20 @@
+<FieldSet Class="w-full max-w-sm">
+    <FieldLegend>Address Information</FieldLegend>
+    <FieldDescription>We need your address to deliver your order.</FieldDescription>
+    <FieldGroup>
+        <Field>
+            <FieldLabel For="street">Street Address</FieldLabel>
+            <Input Id="street" InputType="text" Placeholder="123 Main St" />
+        </Field>
+        <div class="grid grid-cols-2 gap-4">
+            <Field>
+                <FieldLabel For="city">City</FieldLabel>
+                <Input Id="city" InputType="text" Placeholder="New York" />
+            </Field>
+            <Field>
+                <FieldLabel For="zip">Postal Code</FieldLabel>
+                <Input Id="zip" InputType="text" Placeholder="90502" />
+            </Field>
+        </div>
+    </FieldGroup>
+</FieldSet>

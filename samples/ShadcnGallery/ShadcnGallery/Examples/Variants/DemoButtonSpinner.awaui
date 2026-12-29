@@ -1,0 +1,10 @@
+<div class="flex gap-2">
+    <Button Variant="ButtonVariant.Outline" Disabled>
+        <Spinner data-icon="inline-start" />
+        Generating
+    </Button>
+    <Button Variant="ButtonVariant.Secondary" Disabled>
+        Downloading
+        <Spinner data-icon="inline-start" />
+    </Button>
+</div>

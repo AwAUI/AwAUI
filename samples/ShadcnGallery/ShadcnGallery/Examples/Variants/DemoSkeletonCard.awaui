@@ -1,0 +1,9 @@
+<Card Class="w-full max-w-xs">
+    <CardHeader>
+        <Skeleton Class="h-4 w-2/3" />
+        <Skeleton Class="h-4 w-1/2" />
+    </CardHeader>
+    <CardContent>
+        <Skeleton Class="aspect-video w-full" />
+    </CardContent>
+</Card>

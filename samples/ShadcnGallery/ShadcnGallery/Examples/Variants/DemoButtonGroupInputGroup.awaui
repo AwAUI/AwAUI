@@ -1,0 +1,9 @@
+<ButtonGroup Class="w-full max-w-sm">
+    <InputGroup>
+        <InputGroupInput Placeholder="Search..." />
+        <InputGroupAddon>
+            <Svg Document="@LucideIcons.Search" Class="size-4" />
+        </InputGroupAddon>
+    </InputGroup>
+    <Button Variant="ButtonVariant.Outline">Search</Button>
+</ButtonGroup>

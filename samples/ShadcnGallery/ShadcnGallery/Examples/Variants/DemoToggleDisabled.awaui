@@ -1,0 +1,4 @@
+<div class="flex flex-wrap items-center gap-2">
+    <Toggle aria-label="Toggle disabled" Disabled>Disabled</Toggle>
+    <Toggle Variant="ToggleVariant.Outline" aria-label="Toggle Disabled outline" Disabled>Disabled</Toggle>
+</div>

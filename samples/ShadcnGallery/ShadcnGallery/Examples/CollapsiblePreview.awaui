@@ -1,0 +1,24 @@
+<Collapsible Class="flex w-[350px] max-w-full flex-col gap-2">
+    <div class="flex items-center justify-between gap-4 px-4">
+        <text class="text-sm font-semibold">Order #4189</text>
+        <CollapsibleTrigger AsChild>
+            <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconSm" aria-label="Toggle details">
+                <Svg Document="@LucideIcons.ChevronsUpDown" Class="size-4" />
+            </Button>
+        </CollapsibleTrigger>
+    </div>
+    <div class="flex items-center justify-between rounded-md border px-4 py-2 text-sm">
+        <text class="text-muted-foreground">Status</text>
+        <text class="font-medium">Shipped</text>
+    </div>
+    <CollapsibleContent Class="flex flex-col gap-2">
+        <div class="flex flex-col rounded-md border px-4 py-2 text-sm">
+            <text class="font-medium">Shipping address</text>
+            <text class="text-muted-foreground">100 Market St, San Francisco</text>
+        </div>
+        <div class="flex flex-col rounded-md border px-4 py-2 text-sm">
+            <text class="font-medium">Items</text>
+            <text class="text-muted-foreground">2x Studio Headphones</text>
+        </div>
+    </CollapsibleContent>
+</Collapsible>

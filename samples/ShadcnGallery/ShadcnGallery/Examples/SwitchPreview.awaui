@@ -1,0 +1,4 @@
+<div class="flex items-center gap-2">
+    <Switch Id="airplane-mode" />
+    <Label For="airplane-mode">Airplane Mode</Label>
+</div>

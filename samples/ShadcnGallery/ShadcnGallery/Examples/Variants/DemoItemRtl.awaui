@@ -1,0 +1,24 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <div class="flex w-full max-w-md flex-col gap-6">
+        <Item Variant="ItemVariant.Outline">
+            <ItemContent>
+                <ItemTitle>عنصر أساسي</ItemTitle>
+                <ItemDescription>عنصر بسيط يحتوي على عنوان ووصف.</ItemDescription>
+            </ItemContent>
+            <ItemActions>
+                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm">إجراء</Button>
+            </ItemActions>
+        </Item>
+        <Item Variant="ItemVariant.Outline" Size="ItemSize.Sm">
+            <ItemMedia>
+                <Svg Document="@GalleryIcons.BadgeCheck" Class="size-4" />
+            </ItemMedia>
+            <ItemContent>
+                <ItemTitle>تم التحقق من ملفك الشخصي.</ItemTitle>
+            </ItemContent>
+            <ItemActions>
+                <Svg Document="@LucideIcons.ChevronRight" Class="size-4" />
+            </ItemActions>
+        </Item>
+    </div>
+</DirectionProvider>

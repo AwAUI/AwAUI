@@ -1,0 +1,17 @@
+<Trace Class="w-full max-w-md">
+    <TraceLine Status="TraceStatusKind.Complete">
+        <TraceIcon><Svg Document="@LucideIcons.FileCode" Class="size-4" /></TraceIcon>
+        <TraceTitle>Edited components/settings/notification-preferences-form.tsx</TraceTitle>
+        <TraceDescription>+48 −12</TraceDescription>
+    </TraceLine>
+    <TraceLine Status="TraceStatusKind.Complete">
+        <TraceStatus Status="TraceStatusKind.Complete" />
+        <TraceTitle>Ran pnpm test</TraceTitle>
+        <TraceDescription>14s</TraceDescription>
+    </TraceLine>
+    <TraceLine Status="TraceStatusKind.Complete">
+        <TraceIcon><Svg Document="@LucideIcons.Search" Class="size-4" /></TraceIcon>
+        <TraceTitle>Searched the documentation</TraceTitle>
+        <TraceDescription>3 results</TraceDescription>
+    </TraceLine>
+</Trace>

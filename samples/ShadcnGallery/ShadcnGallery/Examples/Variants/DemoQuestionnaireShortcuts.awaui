@@ -1,0 +1,45 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    <ToggleGroup Value="@_mode.Value.ToString()" AllowEmpty="false" Variant="ToggleVariant.Outline"
+                 ValueChanged="@(mode => _mode.Value = Enum.Parse<QuestionnaireShortcutMode>(mode))">
+        <ToggleGroupItem Value="None">No shortcuts</ToggleGroupItem>
+        <ToggleGroupItem Value="Letters">Letters</ToggleGroupItem>
+        <ToggleGroupItem Value="Numbers">Numbers</ToggleGroupItem>
+    </ToggleGroup>
+    <Questionnaire Questions="@Questions" Shortcuts="@_mode.Value"
+                   Answered="@OnAnswer" Submitted="@Submit" />
+    @if (_result.Value.Length > 0)
+    {
+        <text class="text-sm text-muted-foreground" role="status">@_result.Value</text>
+    }
+</div>
+
+@code {
+    static readonly QuestionnaireQuestion[] Questions =
+    [
+        new()
+        {
+            Id = "action",
+            Prompt = "What should the agent do next?",
+            Description = "Use the displayed shortcut or navigate with the keyboard.",
+            Options =
+            [
+                new() { Value = "inspect", Label = "Inspect the implementation" },
+                new() { Value = "tests", Label = "Run the relevant tests" },
+                new() { Value = "patch", Label = "Prepare the patch" },
+            ],
+        },
+    ];
+
+    readonly State<QuestionnaireShortcutMode> _mode = new(QuestionnaireShortcutMode.Letters);
+    readonly State<string> _result = new("");
+
+    void OnAnswer(QuestionnaireAnswer answer)
+    {
+        _result.Value = "";
+    }
+
+    void Submit(IReadOnlyDictionary<string, string> answers)
+    {
+        _result.Value = "Saved " + string.Join(" · ", answers.Values);
+    }
+}

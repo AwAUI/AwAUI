@@ -1,0 +1,18 @@
+<Button Variant="ButtonVariant.Outline" @onclick="() => _open.Value = true">Open Menu</Button>
+<CommandDialog Open="@_open.Value" OnOpenChange="v => _open.Value = v">
+    <Command>
+        <CommandInput Placeholder="Type a command or search..." />
+        <CommandList>
+            <CommandEmpty>No results found.</CommandEmpty>
+            <CommandGroup Heading="Suggestions">
+                <CommandItem OnSelect="_ => _open.Value = false">Calendar</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Search Emoji</CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">Calculator</CommandItem>
+            </CommandGroup>
+        </CommandList>
+    </Command>
+</CommandDialog>
+
+@code {
+    readonly State<bool> _open = new(false);
+}

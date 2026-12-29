@@ -1,0 +1,38 @@
+<Command Class="rounded-lg border shadow-md w-full max-w-md">
+    <CommandInput Placeholder="Type a command or search..." />
+    <CommandList>
+        <CommandEmpty>No results found.</CommandEmpty>
+        <CommandGroup Heading="Suggestions">
+            <CommandItem>
+                <Svg Document="@LucideIcons.Calendar" Class="size-4" />
+                <span>Calendar</span>
+            </CommandItem>
+            <CommandItem>
+                <Svg Document="@GalleryIcons.Smile" Class="size-4" />
+                <span>Search Emoji</span>
+            </CommandItem>
+            <CommandItem Disabled>
+                <Svg Document="@GalleryIcons.Calculator" Class="size-4" />
+                <span>Calculator</span>
+            </CommandItem>
+        </CommandGroup>
+        <CommandSeparator />
+        <CommandGroup Heading="Settings">
+            <CommandItem>
+                <Svg Document="@LucideIcons.User" Class="size-4" />
+                <span>Profile</span>
+                <CommandShortcut>⌘P</CommandShortcut>
+            </CommandItem>
+            <CommandItem>
+                <Svg Document="@GalleryIcons.CreditCard" Class="size-4" />
+                <span>Billing</span>
+                <CommandShortcut>⌘B</CommandShortcut>
+            </CommandItem>
+            <CommandItem>
+                <Svg Document="@LucideIcons.Settings" Class="size-4" />
+                <span>Settings</span>
+                <CommandShortcut>⌘S</CommandShortcut>
+            </CommandItem>
+        </CommandGroup>
+    </CommandList>
+</Command>

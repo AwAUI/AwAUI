@@ -1,0 +1,391 @@
+.sg-demo {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    overflow: hidden;
+}
+
+.sg-code-peek {
+    position: relative;
+    height: 110px;
+    border-top: 1px solid var(--border);
+    background-color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+
+.sg-code-excerpt {
+    position: absolute;
+    pointer-events: none;
+    left: 18px;
+    top: 16px;
+    right: 18px;
+    font-size: 13px;
+    line-height: 1.6;
+    font-family: monospace;
+    white-space: pre;
+    color: var(--muted-foreground);
+    opacity: 0.48;
+}
+
+.sg-demo .sg-source {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding-bottom: 10px;
+    border-top: 1px solid var(--border);
+}
+
+.sg-preview {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 288px;
+    padding: 40px;
+    background-color: var(--background);
+}
+
+/* NavigationMenu owns an inline viewport rather than a portal. */
+.sg-demo-nav,
+.sg-demo-nav .sg-preview {
+    overflow: visible;
+}
+
+.sg-demo-nav .sg-preview {
+    position: relative;
+    z-index: 5;
+    border-radius: 16px 16px 0 0;
+}
+
+.sg-demo-nav .sg-code-peek {
+    border-radius: 0 0 16px 16px;
+}
+
+@media (max-width: 640px) {
+    .sg-preview { min-height: 280px; padding: 20px 12px; overflow-x: auto; }
+}
+
+/* Preview constraints from the Radix examples. Taller native content can still expand. */
+@media (min-width: 641px) {
+    .sg-preview[data-example="AccordionPreview"],
+    .sg-preview[data-example="DemoAccordionBasic"],
+    .sg-preview[data-example="DemoAccordionMultiple"],
+    .sg-preview[data-example="DemoAccordionDisabled"],
+    .sg-preview[data-example="DemoAccordionBorders"],
+    .sg-preview[data-example="DemoAccordionCard"],
+    .sg-preview[data-example="DemoAccordionRtl"],
+    .sg-preview[data-example="CollapsiblePreview"],
+    .sg-preview[data-example="DemoCollapsibleBasic"],
+    .sg-preview[data-example="DemoCollapsibleRtl"],
+    .sg-preview[data-example="DemoComboboxRtl"],
+    .sg-preview[data-example="CommandPreview"],
+    .sg-preview[data-example="DemoCommandRtl"],
+    .sg-preview[data-example="DataTablePreview"] { align-items: flex-start; }
+    .sg-preview[data-example="AttachmentPreview"],
+    .sg-preview[data-example="DemoAttachmentImage"],
+    .sg-preview[data-example="DemoAttachmentStates"],
+    .sg-preview[data-example="DemoAttachmentSizes"],
+    .sg-preview[data-example="DemoAttachmentGroupDemo"],
+    .sg-preview[data-example="DemoAttachmentTriggerDemo"],
+    .sg-preview[data-example="BubblePreview"],
+    .sg-preview[data-example="DemoBubbleVariantsDemo"],
+    .sg-preview[data-example="DemoBubbleAlignmentDemo"],
+    .sg-preview[data-example="DemoBubbleGroupDemo"],
+    .sg-preview[data-example="DemoBubbleLinkButtonDemo"],
+    .sg-preview[data-example="DemoBubbleReactionsDemo"],
+    .sg-preview[data-example="DemoBubbleCollapsible"],
+    .sg-preview[data-example="DemoBubbleTooltipDemo"],
+    .sg-preview[data-example="DemoBubblePopoverDemo"],
+    .sg-preview[data-example="CodeBlockPreview"],
+    .sg-preview[data-example="DemoCodeBlockBasic"],
+    .sg-preview[data-example="DemoCodeBlockHeaderExample"],
+    .sg-preview[data-example="DemoCodeBlockActionsExample"],
+    .sg-preview[data-example="DemoCodeBlockFloatingActions"],
+    .sg-preview[data-example="DemoCodeBlockLineNumbers"],
+    .sg-preview[data-example="DemoCodeBlockStartLine"],
+    .sg-preview[data-example="DemoCodeBlockWrap"],
+    .sg-preview[data-example="DemoCodeBlockHighlightedLines"],
+    .sg-preview[data-example="DemoCodeBlockDiff"],
+    .sg-preview[data-example="DemoCodeBlockHeight"],
+    .sg-preview[data-example="DemoCodeBlockShowMore"],
+    .sg-preview[data-example="DemoCodeBlockMaxHeight"],
+    .sg-preview[data-example="DemoCodeBlockSize"],
+    .sg-preview[data-example="DemoCodeBlockDestructive"],
+    .sg-preview[data-example="DemoCodeBlockTrace"],
+    .sg-preview[data-example="DemoCodeBlockTabs"],
+    .sg-preview[data-example="DemoCodeBlockChat"],
+    .sg-preview[data-example="DemoCodeBlockTypeset"],
+    .sg-preview[data-example="DemoCodeBlockHighlighting"],
+    .sg-preview[data-example="DemoCodeBlockLanguages"],
+    .sg-preview[data-example="DemoCodeBlockAnsi"],
+    .sg-preview[data-example="DemoCodeBlockStreaming"],
+    .sg-preview[data-example="DemoCodeBlockMarkdown"],
+    .sg-preview[data-example="DataTablePreview"],
+    .sg-preview[data-example="DemoDataTableRtl"],
+    .sg-preview[data-example="DirectionPreview"],
+    .sg-preview[data-example="DemoFieldRtl"],
+    .sg-preview[data-example="DemoInputGroupKbd"],
+    .sg-preview[data-example="MarkerPreview"],
+    .sg-preview[data-example="DemoMarkerVariantsDemo"],
+    .sg-preview[data-example="DemoMarkerStatusDemo"],
+    .sg-preview[data-example="DemoMarkerShimmerDemo"],
+    .sg-preview[data-example="DemoMarkerSeparatorDemo"],
+    .sg-preview[data-example="DemoMarkerBorderDemo"],
+    .sg-preview[data-example="DemoMarkerIconDemo"],
+    .sg-preview[data-example="DemoMarkerLinkButtonDemo"],
+    .sg-preview[data-example="MessagePreview"],
+    .sg-preview[data-example="DemoMessageAvatarDemo"],
+    .sg-preview[data-example="DemoMessageGroupDemo"],
+    .sg-preview[data-example="DemoMessageHeaderFooterDemo"],
+    .sg-preview[data-example="DemoMessageActionsDemo"],
+    .sg-preview[data-example="DemoMessageAttachmentDemo"],
+    .sg-preview[data-example="MessageScrollerPreview"],
+    .sg-preview[data-example="DemoMessageScrollerAnchoring"],
+    .sg-preview[data-example="DemoMessageScrollerGroupChat"],
+    .sg-preview[data-example="DemoMessageScrollerPreviousContext"],
+    .sg-preview[data-example="DemoMessageScrollerStreaming"],
+    .sg-preview[data-example="DemoMessageScrollerOpeningPosition"],
+    .sg-preview[data-example="DemoMessageScrollerLoadHistory"],
+    .sg-preview[data-example="DemoMessageScrollerAnimation"],
+    .sg-preview[data-example="DemoMessageScrollerCommands"],
+    .sg-preview[data-example="DemoMessageScrollerVisibility"],
+    .sg-preview[data-example="DemoMessageScrollerScrollable"],
+    .sg-preview[data-example="DemoScrollAreaRtl"],
+    .sg-preview[data-example="DemoTableRtl"],
+    .sg-preview[data-example="TracePreview"],
+    .sg-preview[data-example="DemoTraceStatic"],
+    .sg-preview[data-example="DemoTraceStatus"],
+    .sg-preview[data-example="DemoTraceDescriptionDemo"],
+    .sg-preview[data-example="DemoTraceCollapsibleDemo"],
+    .sg-preview[data-example="DemoTraceOpen"],
+    .sg-preview[data-example="DemoTraceLink"],
+    .sg-preview[data-example="DemoTraceDialog"],
+    .sg-preview[data-example="DemoTraceSheet"],
+    .sg-preview[data-example="DemoTraceGroupDemo"],
+    .sg-preview[data-example="DemoTraceSources"],
+    .sg-preview[data-example="DemoTraceSteps"],
+    .sg-preview[data-example="DemoTraceCommit"],
+    .sg-preview[data-example="DemoTraceTurn"],
+    .sg-preview[data-example="DemoTraceThinking"],
+    .sg-preview[data-example="DemoTraceToolCalls"],
+    .sg-preview[data-example="AiChainofThoughtPreview"],
+    .sg-preview[data-example="AiChatPreview"],
+    .sg-preview[data-example="AiCheckpointPreview"],
+    .sg-preview[data-example="AiConfirmationPreview"],
+    .sg-preview[data-example="AiContextPreview"],
+    .sg-preview[data-example="AiFileTreePreview"],
+    .sg-preview[data-example="AiInlineCitationPreview"],
+    .sg-preview[data-example="AiMessagePreview"],
+    .sg-preview[data-example="AiModelSelectorPreview"],
+    .sg-preview[data-example="AiPlanPreview"],
+    .sg-preview[data-example="DemoAiPlanDetails"],
+    .sg-preview[data-example="AiPromptInputPreview"],
+    .sg-preview[data-example="AiQueuePreview"],
+    .sg-preview[data-example="DemoAiQueueDescriptions"],
+    .sg-preview[data-example="AiReasoningPreview"],
+    .sg-preview[data-example="DemoAiReasoningDuration"],
+    .sg-preview[data-example="AiSourcesPreview"],
+    .sg-preview[data-example="AiStackTracePreview"],
+    .sg-preview[data-example="DemoAiStackTraceFrames"],
+    .sg-preview[data-example="AiSubagentPreview"],
+    .sg-preview[data-example="DemoAiSubagentRunning"],
+    .sg-preview[data-example="DemoAiSubagentDetails"],
+    .sg-preview[data-example="AiSuggestionPreview"],
+    .sg-preview[data-example="AiTaskPreview"],
+    .sg-preview[data-example="AiTerminalPreview"],
+    .sg-preview[data-example="DemoAiTerminalError"],
+    .sg-preview[data-example="AiTestResultsPreview"],
+    .sg-preview[data-example="DemoAiTestResultsSuites"],
+    .sg-preview[data-example="AiToolPreview"],
+    .sg-preview[data-example="DemoAiToolStates"],
+    .sg-preview[data-example="DemoAiToolSheet"],
+    .sg-preview[data-example="AiConfirmationPreview"] { min-height: 160px; }
+    .sg-preview[data-example="DemoInputGroupInlineStart"],
+    .sg-preview[data-example="DemoInputGroupInlineEnd"] { min-height: 192px; }
+    .sg-preview[data-example="AlertDialogPreview"],
+    .sg-preview[data-example="DemoAlertDialogBasic"],
+    .sg-preview[data-example="DemoAlertDialogSmall"],
+    .sg-preview[data-example="DemoAlertDialogWithMedia"],
+    .sg-preview[data-example="DemoAlertDialogSmallWithMedia"],
+    .sg-preview[data-example="DemoAlertDialogDestructive"],
+    .sg-preview[data-example="DemoAlertDialogRtl"],
+    .sg-preview[data-example="DemoInputGroupDropdown"],
+    .sg-preview[data-example="DemoInputGroupCustom"] { min-height: 224px; }
+    .sg-preview[data-example="AccordionPreview"],
+    .sg-preview[data-example="DemoAccordionBasic"],
+    .sg-preview[data-example="DemoAccordionDisabled"] { min-height: 300px; }
+    .sg-preview[data-example="DemoAccordionBorders"],
+    .sg-preview[data-example="DemoChartExample"],
+    .sg-preview[data-example="DemoChartBarDemoGrid"],
+    .sg-preview[data-example="DemoChartBarDemoAxis"],
+    .sg-preview[data-example="DemoChartBarDemoTooltip"],
+    .sg-preview[data-example="DemoChartBarDemoLegend"],
+    .sg-preview[data-example="CheckboxPreview"],
+    .sg-preview[data-example="DemoCheckboxRtl"],
+    .sg-preview[data-example="HoverCardPreview"],
+    .sg-preview[data-example="HoverCardPreview"],
+    .sg-preview[data-example="DemoHoverCardRtl"],
+    .sg-preview[data-example="DemoInputGroupIcon"],
+    .sg-preview[data-example="DemoInputGroupTextExample"],
+    .sg-preview[data-example="DemoInputGroupSpinner"],
+    .sg-preview[data-example="DemoQuestionnaireDialog"],
+    .sg-preview[data-example="ResizablePreview"],
+    .sg-preview[data-example="DemoSkeletonCard"] { min-height: 320px; }
+    .sg-preview[data-example="DemoHoverCardSides"] { min-height: 352px; }
+    .sg-preview[data-example="DemoChartRtl"] { min-height: 368px; }
+    .sg-preview[data-example="DemoAspectRatioPortrait"],
+    .sg-preview[data-example="DemoAspectRatioRtl"],
+    .sg-preview[data-example="CalendarPreview"],
+    .sg-preview[data-example="DemoCalendarBasic"],
+    .sg-preview[data-example="DemoCalendarRange"],
+    .sg-preview[data-example="DemoCalendarCaption"],
+    .sg-preview[data-example="DemoCalendarBookedDates"],
+    .sg-preview[data-example="DemoCalendarWeekNumbers"],
+    .sg-preview[data-example="DemoCalendarRtl"],
+    .sg-preview[data-example="DemoCardSmall"],
+    .sg-preview[data-example="DemoCardEdgeToEdge"],
+    .sg-preview[data-example="EmptyPreview"],
+    .sg-preview[data-example="DemoEmptyOutline"],
+    .sg-preview[data-example="DemoEmptyMuted"],
+    .sg-preview[data-example="DemoEmptyAvatar"],
+    .sg-preview[data-example="DemoEmptyAvatarGroup"],
+    .sg-preview[data-example="DemoEmptyInputGroup"],
+    .sg-preview[data-example="DemoFieldGroupExample"],
+    .sg-preview[data-example="DemoInputGroupBlockStart"],
+    .sg-preview[data-example="DemoInputGroupTextareaExample"],
+    .sg-preview[data-example="DemoItemVariant"],
+    .sg-preview[data-example="DemoItemSizeDemo"],
+    .sg-preview[data-example="DemoItemGroupExample"],
+    .sg-preview[data-example="DemoItemHeaderDemo"],
+    .sg-preview[data-example="NavigationMenuPreview"],
+    .sg-preview[data-example="DemoNavigationMenuRtl"],
+    .sg-preview[data-example="ScrollAreaPreview"],
+    .sg-preview[data-example="TabsPreview"] { min-height: 384px; }
+    .sg-preview[data-example="CommandPreview"],
+    .sg-preview[data-example="DemoCommandRtl"] { min-height: 392px; }
+    .sg-preview[data-example="DemoCalendarHijri"] { min-height: 400px; }
+    .sg-preview[data-example="InputGroupPreview"],
+    .sg-preview[data-example="DemoInputGroupBlockEnd"] { min-height: 416px; }
+    .sg-preview[data-example="DemoQuestionnaireMultiple"],
+    .sg-preview[data-example="DemoQuestionnaireFreeform"] { min-height: 420px; }
+    .sg-preview[data-example="DemoAccordionCard"] { min-height: 448px; }
+    .sg-preview[data-example="DemoAccordionMultiple"],
+    .sg-preview[data-example="CardPreview"],
+    .sg-preview[data-example="DemoCardRtl"],
+    .sg-preview[data-example="DemoInputGroupRtl"],
+    .sg-preview[data-example="DemoInputOTPForm"],
+    .sg-preview[data-example="DemoQuestionnaireShortcuts"],
+    .sg-preview[data-example="DemoQuestionnaireNavigationState"],
+    .sg-preview[data-example="TablePreview"] { min-height: 480px; }
+    .sg-preview[data-example="DemoFieldResponsive"] { min-height: 500px; }
+    .sg-preview[data-example="DemoCardImage"],
+    .sg-preview[data-example="CarouselPreview"],
+    .sg-preview[data-example="DemoCarouselOrientation"],
+    .sg-preview[data-example="DemoCarouselDApiDemo"],
+    .sg-preview[data-example="DemoCarouselPlugin"],
+    .sg-preview[data-example="DemoCarouselRtl"],
+    .sg-preview[data-example="DemoFieldCheckbox"],
+    .sg-preview[data-example="DemoInputForm"] { min-height: 512px; }
+    .sg-preview[data-example="DemoQuestionnaireSkipExample"],
+    .sg-preview[data-example="DemoQuestionnaireValidation"],
+    .sg-preview[data-example="DemoQuestionnaireControlled"],
+    .sg-preview[data-example="DemoQuestionnaireResume"],
+    .sg-preview[data-example="DemoQuestionnaireConditional"],
+    .sg-preview[data-example="DemoQuestionnaireProgressExample"],
+    .sg-preview[data-example="DemoQuestionnaireAnimated"] { min-height: 520px; }
+    .sg-preview[data-example="DemoCardSpacing"] { min-height: 544px; }
+    .sg-preview[data-example="DemoCalendarCustomDays"],
+    .sg-preview[data-example="QuestionnairePreview"],
+    .sg-preview[data-example="DemoQuestionnaireCard"] { min-height: 560px; }
+    .sg-preview[data-example="DemoCollapsibleFileTree"] { min-height: 576px; }
+    .sg-preview[data-example="DemoCalendarWithTime"] { min-height: 600px; }
+    .sg-preview[data-example="DemoCalendarWithPresets"] { min-height: 650px; }
+    .sg-preview[data-example="FieldPreview"] { min-height: 704px; }
+    .sg-preview[data-example="FieldPreview"] { min-height: 850px; }
+    .sg-preview[data-example="EmptyPreview"],
+    .sg-preview[data-example="DemoEmptyMuted"],
+    .sg-preview[data-example="DemoEmptyAvatar"],
+    .sg-preview[data-example="DemoEmptyAvatarGroup"],
+    .sg-preview[data-example="DemoEmptyInputGroup"],
+    .sg-preview[data-example="AiChatPreview"] { padding: 0px; }
+    .sg-preview[data-example="AlertPreview"],
+    .sg-preview[data-example="DemoAlertBasic"],
+    .sg-preview[data-example="DemoAlertDestructive"],
+    .sg-preview[data-example="DemoAlertActionExample"],
+    .sg-preview[data-example="DemoAlertColors"],
+    .sg-preview[data-example="DemoAlertRtl"],
+    .sg-preview[data-example="FieldPreview"],
+    .sg-preview[data-example="DemoFieldRtl"],
+    .sg-preview[data-example="DemoInputGrid"] { padding: 24px; }
+    .sg-preview[data-example="DemoCheckboxInTable"],
+    .sg-preview[data-example="QuestionnairePreview"],
+    .sg-preview[data-example="DemoQuestionnaireMultiple"],
+    .sg-preview[data-example="DemoQuestionnaireFreeform"],
+    .sg-preview[data-example="DemoQuestionnaireSkipExample"],
+    .sg-preview[data-example="DemoQuestionnaireShortcuts"],
+    .sg-preview[data-example="DemoQuestionnaireValidation"],
+    .sg-preview[data-example="DemoQuestionnaireControlled"],
+    .sg-preview[data-example="DemoQuestionnaireResume"],
+    .sg-preview[data-example="DemoQuestionnaireConditional"],
+    .sg-preview[data-example="DemoQuestionnaireNavigationState"],
+    .sg-preview[data-example="DemoQuestionnaireProgressExample"],
+    .sg-preview[data-example="DemoQuestionnaireAnimated"],
+    .sg-preview[data-example="DemoQuestionnaireCard"],
+    .sg-preview[data-example="DemoQuestionnaireDialog"] { padding: 32px; }
+    .sg-preview[data-example="DataTablePreview"],
+    .sg-preview[data-example="DemoDataTableRtl"] { padding: 40px 32px; }
+    .sg-preview[data-example="MessageScrollerPreview"],
+    .sg-preview[data-example="DemoMessageScrollerAnchoring"],
+    .sg-preview[data-example="DemoMessageScrollerGroupChat"],
+    .sg-preview[data-example="DemoMessageScrollerPreviousContext"],
+    .sg-preview[data-example="DemoMessageScrollerStreaming"],
+    .sg-preview[data-example="DemoMessageScrollerOpeningPosition"],
+    .sg-preview[data-example="DemoMessageScrollerLoadHistory"],
+    .sg-preview[data-example="DemoMessageScrollerAnimation"],
+    .sg-preview[data-example="DemoMessageScrollerCommands"],
+    .sg-preview[data-example="DemoMessageScrollerVisibility"],
+    .sg-preview[data-example="DemoMessageScrollerScrollable"] { padding: 64px 40px; }
+    .sg-preview[data-example="BreadcrumbPreview"],
+    .sg-preview[data-example="DemoBreadcrumbEllipsisDemo"],
+    .sg-preview[data-example="DemoBreadcrumbRtl"] { padding: 8px; }
+}
+
+.sg-preview[data-example="ChartPreview"] { padding: 0; }
+
+/* The conversation examples opt into the blue accent independently of the docs shell. */
+.sg-preview[data-example^="DemoBubble"],
+.sg-preview[data-example^="DemoMessage"],
+.sg-preview[data-example^="DemoAttachment"],
+.sg-preview[data-example^="DemoMarker"],
+.sg-preview[data-example="AiChatPreview"],
+.sg-preview[data-example="BubblePreview"],
+.sg-preview[data-example="AttachmentPreview"],
+.sg-preview[data-example="MessagePreview"],
+.sg-preview[data-example="MarkerPreview"],
+.sg-preview[data-example="MessageScrollerPreview"] {
+    --primary: #1447e6;
+    --primary-foreground: #ffffff;
+}
+
+.sg-preview[data-example="DemoScrollAreaHorizontalDemo"] {
+    height: 288px;
+    padding: 0 40px;
+    overflow: hidden;
+}
+
+.sg-preview[data-example^="DemoMessageScroller"],
+.sg-preview[data-example="MessageScrollerPreview"] {
+    background-color: color-mix(in oklch, var(--muted) 70%, var(--background));
+}
+
+.sg-preview[data-example="AttachmentPreview"],
+.sg-preview[data-example="DemoAttachmentImage"],
+.sg-preview[data-example="DemoAttachmentGroupDemo"] {
+    background-color: color-mix(in oklch, var(--muted) 70%, var(--background));
+}

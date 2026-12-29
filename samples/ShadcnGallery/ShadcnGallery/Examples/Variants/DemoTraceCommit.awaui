@@ -1,0 +1,24 @@
+<Trace Class="w-full max-w-md">
+    <TraceCollapsible DefaultOpen="true">
+        <TraceCollapsibleTrigger>
+            <TraceLine>
+                <TraceIcon><Svg Document="@LucideIcons.CircleCheck" /></TraceIcon>
+                <TraceTitle>Committed a1b2c3: Fix the login redirect</TraceTitle>
+            </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <Trace>
+                <TraceLine>
+                    <TraceIcon><Svg Document="@LucideIcons.FileCode" /></TraceIcon>
+                    <TraceTitle>Edited app/login/page.tsx</TraceTitle>
+                    <TraceDescription><text class="text-green-600">+2</text> <text class="text-red-600">−2</text></TraceDescription>
+                </TraceLine>
+                <TraceLine>
+                    <TraceIcon><Svg Document="@LucideIcons.FileCode" /></TraceIcon>
+                    <TraceTitle>Added lib/auth/redirect.ts</TraceTitle>
+                    <TraceDescription><text class="text-green-600">+7</text> <text class="text-red-600">−0</text></TraceDescription>
+                </TraceLine>
+            </Trace>
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+</Trace>

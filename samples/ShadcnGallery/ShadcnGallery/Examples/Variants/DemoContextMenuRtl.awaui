@@ -1,0 +1,68 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <ContextMenu>
+        <ContextMenuTrigger Class="flex h-[180px] w-full max-w-xs items-center justify-center rounded-xl border border-dashed text-sm">انقر بزر الماوس الأيمن هنا</ContextMenuTrigger>
+        <ContextMenuContent Class="w-48">
+            <ContextMenuGroup>
+                <ContextMenuSub>
+                    <ContextMenuSubTrigger>التنقل</ContextMenuSubTrigger>
+                    <ContextMenuSubContent Class="w-44">
+                        <ContextMenuGroup>
+                            <ContextMenuItem>
+                                <Svg Document="@LucideIcons.ArrowLeft" Class="size-4" />
+                                رجوع
+                                <ContextMenuShortcut>⌘[</ContextMenuShortcut>
+                            </ContextMenuItem>
+                            <ContextMenuItem Disabled>
+                                <Svg Document="@LucideIcons.ArrowRight" Class="size-4" />
+                                تقدم
+                                <ContextMenuShortcut>⌘]</ContextMenuShortcut>
+                            </ContextMenuItem>
+                            <ContextMenuItem>
+                                <Svg Document="@LucideIcons.RotateCw" Class="size-4" />
+                                إعادة تحميل
+                                <ContextMenuShortcut>⌘R</ContextMenuShortcut>
+                            </ContextMenuItem>
+                        </ContextMenuGroup>
+                    </ContextMenuSubContent>
+                </ContextMenuSub>
+                <ContextMenuSub>
+                    <ContextMenuSubTrigger>المزيد من الأدوات</ContextMenuSubTrigger>
+                    <ContextMenuSubContent Class="w-44">
+                        <ContextMenuGroup>
+                            <ContextMenuItem>حفظ الصفحة...</ContextMenuItem>
+                            <ContextMenuItem>إنشاء اختصار...</ContextMenuItem>
+                            <ContextMenuItem>تسمية النافذة...</ContextMenuItem>
+                        </ContextMenuGroup>
+                        <ContextMenuSeparator />
+                        <ContextMenuGroup>
+                            <ContextMenuItem>أدوات المطور</ContextMenuItem>
+                        </ContextMenuGroup>
+                        <ContextMenuSeparator />
+                        <ContextMenuGroup>
+                            <ContextMenuItem Destructive>حذف</ContextMenuItem>
+                        </ContextMenuGroup>
+                    </ContextMenuSubContent>
+                </ContextMenuSub>
+            </ContextMenuGroup>
+            <ContextMenuSeparator />
+            <ContextMenuGroup>
+                <ContextMenuCheckboxItem Checked="@_bookmarks.Value" CheckedChanged="v => _bookmarks.Value = v">إظهار الإشارات المرجعية</ContextMenuCheckboxItem>
+                <ContextMenuCheckboxItem Checked="@_fullUrls.Value" CheckedChanged="v => _fullUrls.Value = v">إظهار عناوين URL الكاملة</ContextMenuCheckboxItem>
+            </ContextMenuGroup>
+            <ContextMenuSeparator />
+            <ContextMenuGroup>
+                <ContextMenuRadioGroup Value="@_selection.Value" ValueChanged="v => _selection.Value = v">
+                    <ContextMenuLabel>الأشخاص</ContextMenuLabel>
+                    <ContextMenuRadioItem Value="pedro">Pedro Duarte</ContextMenuRadioItem>
+                    <ContextMenuRadioItem Value="colm">Colm Tuite</ContextMenuRadioItem>
+                </ContextMenuRadioGroup>
+            </ContextMenuGroup>
+        </ContextMenuContent>
+    </ContextMenu>
+</DirectionProvider>
+
+@code {
+    readonly State<bool> _bookmarks = new(true);
+    readonly State<bool> _fullUrls = new(false);
+    readonly State<string> _selection = new("pedro");
+}

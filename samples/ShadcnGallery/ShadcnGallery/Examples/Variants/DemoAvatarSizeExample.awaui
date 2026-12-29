@@ -1,0 +1,14 @@
+<div class="flex flex-wrap items-center gap-2 grayscale">
+    <Avatar Size="AvatarSize.Sm">
+        <AvatarImage Source="@GalleryImages.Shadcn" Alt="shadcn" />
+        <AvatarFallback>CN</AvatarFallback>
+    </Avatar>
+    <Avatar>
+        <AvatarImage Source="@GalleryImages.Shadcn" Alt="shadcn" />
+        <AvatarFallback>CN</AvatarFallback>
+    </Avatar>
+    <Avatar Size="AvatarSize.Lg">
+        <AvatarImage Source="@GalleryImages.Shadcn" Alt="shadcn" />
+        <AvatarFallback>CN</AvatarFallback>
+    </Avatar>
+</div>

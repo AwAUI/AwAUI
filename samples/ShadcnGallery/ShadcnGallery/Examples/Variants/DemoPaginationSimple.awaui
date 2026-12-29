@@ -1,0 +1,17 @@
+<Pagination>
+    <PaginationContent>
+        <PaginationItem>
+            <PaginationPrevious Disabled="@(_page.Value == 1)" OnClick="_ => _page.Value--" />
+        </PaginationItem>
+        <PaginationItem>
+            <text class="px-3 text-sm">@($"Page {_page.Value} of 5")</text>
+        </PaginationItem>
+        <PaginationItem>
+            <PaginationNext Disabled="@(_page.Value == 5)" OnClick="_ => _page.Value++" />
+        </PaginationItem>
+    </PaginationContent>
+</Pagination>
+
+@code {
+    readonly State<int> _page = new(2);
+}

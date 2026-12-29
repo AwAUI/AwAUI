@@ -1,0 +1,18 @@
+<Trace Class="w-full max-w-md">
+    <TraceLine Status="TraceStatusKind.Complete">
+        <TraceStatus Status="TraceStatusKind.Complete" />
+        <TraceTitle>Ran pnpm install</TraceTitle>
+    </TraceLine>
+    <TraceLine Status="TraceStatusKind.Error">
+        <TraceStatus Status="TraceStatusKind.Error" />
+        <TraceTitle>Failed to run pnpm lint</TraceTitle>
+    </TraceLine>
+    <TraceLine Status="TraceStatusKind.Running">
+        <TraceStatus Status="TraceStatusKind.Running" />
+        <TraceTitle>Running pnpm build</TraceTitle>
+    </TraceLine>
+    <TraceLine Status="TraceStatusKind.Pending">
+        <TraceStatus Status="TraceStatusKind.Pending" />
+        <TraceTitle>Run pnpm test</TraceTitle>
+    </TraceLine>
+</Trace>

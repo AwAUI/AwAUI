@@ -1,0 +1,19 @@
+<DropdownMenu>
+    <DropdownMenuTrigger AsChild>
+        <Button Id="sg-radio-menu" Variant="ButtonVariant.Outline">Open</Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent Class="w-32">
+        <DropdownMenuGroup>
+            <DropdownMenuLabel>Panel Position</DropdownMenuLabel>
+            <DropdownMenuRadioGroup Value="@_position.Value" ValueChanged="v => _position.Value = v">
+                <DropdownMenuRadioItem Value="top">Top</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem Value="bottom">Bottom</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem Value="right">Right</DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+    </DropdownMenuContent>
+</DropdownMenu>
+
+@code {
+    readonly State<string> _position = new("bottom");
+}

@@ -1,0 +1,113 @@
+<div class="flex w-full min-w-0 max-w-md flex-col gap-8 py-6 text-sm">
+    <Message Align="MessageAlign.End">
+        <MessageContent Class="gap-2">
+            @if (_editing.Value)
+            {
+                <PromptInput OnSubmit="Save">
+                    <PromptInputBody>
+                        <PromptInputTextarea Id="question-editor" Value="@_draft.Value" ValueChanged="v => _draft.Value = v" />
+                    </PromptInputBody>
+                    <PromptInputFooter>
+                        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm" @onclick="() => _editing.Value = false">Cancel</Button>
+                        <Button Size="ButtonSize.Sm" Disabled="@string.IsNullOrWhiteSpace(_draft.Value)" @onclick="Save">Save</Button>
+                    </PromptInputFooter>
+                </PromptInput>
+            }
+            else
+            {
+                <Bubble Align="BubbleAlign.End" Variant="BubbleVariant.Muted">
+                    <BubbleContent>@_question.Value</BubbleContent>
+                </Bubble>
+                <MessageFooter>
+                    <MessageAction Label="Copy" OnClick="_ => Copy(1)">
+                        <Svg Document="@(_copied.Value == 1 ? LucideIcons.Check : LucideIcons.Copy)" Class="size-4" />
+                    </MessageAction>
+                    <MessageAction Label="Edit" OnClick="_ => Edit()">
+                        <Svg Document="@LucideIcons.Pencil" Class="size-4" />
+                    </MessageAction>
+                </MessageFooter>
+            }
+        </MessageContent>
+    </Message>
+    <Message>
+        <MessageContent Class="w-full gap-3">
+            @if (_pending.Value)
+            {
+                <Shimmer Text="Thinking" Active="true" />
+            }
+            else
+            {
+                <text>@Intro</text>
+                <CodeBlock Language="bash" Code="@Install" />
+                <text>@Instructions</text>
+                <MessageFooter Class="px-0">
+                    <MessageAction Label="@(_copied.Value == 2 ? "Copied" : "Copy")" OnClick="_ => Copy(2)">
+                        <Svg Document="@(_copied.Value == 2 ? LucideIcons.Check : LucideIcons.Copy)" Class="size-4" />
+                    </MessageAction>
+                    <MessageAction Label="Good response" aria-pressed="@(_vote.Value == 1 ? "true" : "false")" OnClick="_ => Vote(1)">
+                        <Svg Document="@LucideIcons.ThumbsUp" Class="@(_vote.Value == 1 ? "size-4 fill-current" : "size-4")" />
+                    </MessageAction>
+                    <MessageAction Label="Bad response" aria-pressed="@(_vote.Value == -1 ? "true" : "false")" OnClick="_ => Vote(-1)">
+                        <Svg Document="@LucideIcons.ThumbsDown" Class="@(_vote.Value == -1 ? "size-4 fill-current" : "size-4")" />
+                    </MessageAction>
+                    <MessageAction Label="Retry" OnClick="_ => Retry()">
+                        <Svg Document="@LucideIcons.RefreshCw" Class="size-4" />
+                    </MessageAction>
+                </MessageFooter>
+            }
+        </MessageContent>
+    </Message>
+</div>
+
+@code {
+    const string Intro = "Install Dialog, then open it from the gear button in site-header.tsx.";
+    const string Install = "npx shadcn@latest add dialog";
+    const string Instructions = "Wrap the gear button in DialogTrigger and place the settings form inside DialogContent. The dialog receives focus when it opens. Press Esc to close it.";
+    readonly State<string> _question = new("How do I add a settings dialog? It should open from the gear icon in the header.");
+    readonly State<string> _draft = new("");
+    readonly State<bool> _editing = new(false);
+    readonly State<bool> _pending = new(false);
+    readonly State<int> _vote = new(0);
+    readonly State<int> _copied = new(0);
+    IDisposable? _responseTimer;
+    IDisposable? _copyTimer;
+
+    void Edit()
+    {
+        _draft.Value = _question.Value;
+        _editing.Value = true;
+    }
+
+    void Save()
+    {
+        if (string.IsNullOrWhiteSpace(_draft.Value)) return;
+        _question.Value = _draft.Value.Trim();
+        _editing.Value = false;
+        Retry();
+    }
+
+    void Retry()
+    {
+        _vote.Value = 0;
+        _pending.Value = true;
+        _responseTimer?.Dispose();
+        _responseTimer = Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(700), () => _pending.Value = false);
+    }
+
+    void Vote(int vote) => _vote.Value = _vote.Value == vote ? 0 : vote;
+
+    void Copy(int part)
+    {
+        if (Root?.Input.Clipboard is not { } clipboard) return;
+        _ = clipboard.SetTextAsync(part == 1 ? _question.Value : $"{Intro}\n\n{Install}\n\n{Instructions}");
+        _copied.Value = part;
+        _copyTimer?.Dispose();
+        _copyTimer = Root?.Clock?.Schedule(TimeSpan.FromSeconds(2), () => _copied.Value = 0);
+    }
+
+    protected override void OnUnmount()
+    {
+        _copyTimer?.Dispose();
+        _responseTimer?.Dispose();
+    }
+}

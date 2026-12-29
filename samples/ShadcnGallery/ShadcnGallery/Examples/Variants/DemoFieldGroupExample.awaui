@@ -1,0 +1,23 @@
+<FieldGroup Class="w-full max-w-sm">
+    <FieldSet>
+        <FieldLegend>Responses</FieldLegend>
+        <FieldDescription>Get notified when ChatGPT responds to requests that take time.</FieldDescription>
+        <Field Orientation="FieldOrientation.Horizontal">
+            <Checkbox Id="responses-push" DefaultChecked />
+            <FieldLabel For="responses-push">Push notifications</FieldLabel>
+        </Field>
+    </FieldSet>
+    <FieldSeparator />
+    <FieldSet>
+        <FieldLegend>Tasks</FieldLegend>
+        <FieldDescription>Get notified when tasks you created have updates.</FieldDescription>
+        <Field Orientation="FieldOrientation.Horizontal">
+            <Checkbox Id="tasks-push" DefaultChecked />
+            <FieldLabel For="tasks-push">Push notifications</FieldLabel>
+        </Field>
+        <Field Orientation="FieldOrientation.Horizontal">
+            <Checkbox Id="tasks-email" />
+            <FieldLabel For="tasks-email">Email notifications</FieldLabel>
+        </Field>
+    </FieldSet>
+</FieldGroup>

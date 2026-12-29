@@ -1,0 +1,171 @@
+@using System.Linq
+
+<div class="flex w-full min-w-0 flex-col gap-4">
+    <div class="flex items-center justify-between gap-2">
+        <Input Id="payment-filter" Class="min-w-0 max-w-sm flex-1" Placeholder="Filter emails..."
+               Value="@_table.GetColumnFilter("email")" ValueChanged="@(text => _table.SetColumnFilter("email", text))" />
+        <DropdownMenu>
+            <DropdownMenuTrigger AsChild>
+                <Button Id="payment-columns" Variant="ButtonVariant.Outline" Size="ButtonSize.Sm">
+                    Columns <Svg Document="@LucideIcons.ChevronDown" Class="size-4" />
+                </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent Align="PopperAlign.End">
+                @foreach (var column in _table.Columns)
+                {
+                    <DropdownMenuCheckboxItem @key="column.Key" Checked="@_table.GetColumnVisibility(column.Key)"
+                            CheckedChanged="@(show => _table.SetColumnVisibility(column.Key, show))">
+                        @column.Header
+                    </DropdownMenuCheckboxItem>
+                }
+            </DropdownMenuContent>
+        </DropdownMenu>
+    </div>
+
+    <div class="w-full overflow-hidden rounded-md border">
+        <Table>
+            <TableHeader>
+                <TableRow>
+                    <TableHead Class="w-10">
+                        <Checkbox Id="payment-select-all" aria-label="Select all" Checked="@_table.IsPageAllSelected"
+                                  Indeterminate="@_table.IsPageIndeterminate" CheckedChanged="@_table.SetPageSelected" />
+                    </TableHead>
+                    @if (_table.GetColumnVisibility("status"))
+                    {
+                        <TableHead>Status</TableHead>
+                    }
+                    @if (_table.GetColumnVisibility("email"))
+                    {
+                        <TableHead>
+                            <Button Id="payment-sort" Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm"
+                                    Class="-ml-2" @onclick="SortEmail">
+                                Email <Svg Document="@LucideIcons.ArrowUpDown" Class="size-4" />
+                            </Button>
+                        </TableHead>
+                    }
+                    @if (_table.GetColumnVisibility("amount"))
+                    {
+                        <TableHead Class="text-right">Amount</TableHead>
+                    }
+                    <TableHead Class="w-10" aria-label="Actions" />
+                </TableRow>
+            </TableHeader>
+            <TableBody>
+                @foreach (var row in _table.PageRows)
+                {
+                    <TableRow @key="row.Id" data-state="@(_table.IsSelected(row) ? "selected" : "")">
+                        <TableCell>
+                            <Checkbox Id="@($"payment-select-{row.Id}")" aria-label="@($"Select {row.Email}")"
+                                      Checked="@_table.IsSelected(row)" CheckedChanged="@(selected => _table.SetSelected(row, selected))" />
+                        </TableCell>
+                        @if (_table.GetColumnVisibility("status"))
+                        {
+                            <TableCell>@row.Status</TableCell>
+                        }
+                        @if (_table.GetColumnVisibility("email"))
+                        {
+                            <TableCell>@row.Email</TableCell>
+                        }
+                        @if (_table.GetColumnVisibility("amount"))
+                        {
+                            <TableCell Class="text-right font-medium">@row.Amount</TableCell>
+                        }
+                        <TableCell>
+                            <DropdownMenu>
+                                <DropdownMenuTrigger AsChild>
+                                    <Button Id="@($"payment-menu-{row.Id}")" Variant="ButtonVariant.Ghost"
+                                            Size="ButtonSize.IconXs" aria-label="Open menu">
+                                        <Svg Document="@LucideIcons.MoreHorizontal" Class="size-4" />
+                                    </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent Class="w-44" Align="PopperAlign.End">
+                                    <DropdownMenuGroup>
+                                        <DropdownMenuLabel>Actions</DropdownMenuLabel>
+                                        <DropdownMenuItem OnSelect="@(_ => Copy(row.Id))">Copy payment ID</DropdownMenuItem>
+                                    </DropdownMenuGroup>
+                                    <DropdownMenuGroup>
+                                        <DropdownMenuItem OnSelect="@(_ => Inspect(row, false))">View customer</DropdownMenuItem>
+                                        <DropdownMenuItem OnSelect="@(_ => Inspect(row, true))">View payment details</DropdownMenuItem>
+                                    </DropdownMenuGroup>
+                                </DropdownMenuContent>
+                            </DropdownMenu>
+                        </TableCell>
+                    </TableRow>
+                }
+                @if (_table.PageRows.Count == 0)
+                {
+                    <TableRow>
+                        <TableCell ColSpan="@(_table.VisibleColumns.Count + 2)" Class="h-24 text-center">No results.</TableCell>
+                    </TableRow>
+                }
+            </TableBody>
+        </Table>
+    </div>
+
+    <div class="flex flex-wrap items-center justify-end gap-2">
+        <text class="flex-1 text-sm text-muted-foreground">@Summary</text>
+        <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" Disabled="@(!_table.CanPrevious)" @onclick="() => _table.PreviousPage()">Previous</Button>
+        <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" Disabled="@(!_table.CanNext)" @onclick="() => _table.NextPage()">Next</Button>
+    </div>
+
+    <Dialog Open="@(_detail.Value != null)" OpenChanged="@(open => { if (!open) _detail.Value = null; })">
+        <DialogContent Class="max-w-sm">
+            @if (_detail.Value is { } payment)
+            {
+                <DialogHeader>
+                    <DialogTitle>@(_showPayment.Value ? "Payment details" : "Customer")</DialogTitle>
+                    <DialogDescription>@payment.Email</DialogDescription>
+                </DialogHeader>
+                @if (_showPayment.Value)
+                {
+                    <div class="flex items-center gap-3">
+                        <text class="font-mono text-sm">@payment.Id</text>
+                        <Badge Variant="BadgeVariant.Secondary">@payment.Status</Badge>
+                        <text class="ml-auto font-medium">@payment.Amount</text>
+                    </div>
+                }
+            }
+        </DialogContent>
+    </Dialog>
+</div>
+
+@code {
+    public sealed record Payment(string Id, string Status, string Email, string Amount);
+
+    readonly DataTableModel<Payment> _table = new(
+        [
+            new("m5gr84i9", "Success", "ken99@example.com", "$316.00"),
+            new("3u1reuv4", "Success", "abe45@example.com", "$242.00"),
+            new("derv1ws0", "Processing", "monserrat44@example.com", "$837.00"),
+            new("5kma53ae", "Success", "silas22@example.com", "$874.00"),
+            new("bhqecj4p", "Failed", "carmella@example.com", "$721.00"),
+        ],
+        [
+            new() { Key = "status", Header = "Status", Value = row => row.Status },
+            new() { Key = "email", Header = "Email", Value = row => row.Email, Sortable = true },
+            new() { Key = "amount", Header = "Amount", Value = row => row.Amount },
+        ],
+        row => row.Id, pageSize: 5);
+
+    readonly State<Payment?> _detail = new((Payment?)null);
+    readonly State<bool> _showPayment = new(false);
+
+    string Summary => $"{_table.FilteredRows.Count(row => _table.IsSelected(row))} of {_table.FilteredCount} row(s) selected.";
+
+    protected override void OnMount() => _table.Changed += Invalidate;
+    protected override void OnUnmount() => _table.Changed -= Invalidate;
+
+    void SortEmail() => _table.SetSort("email", _table.SortDirection == DataTableSortDirection.Ascending
+        ? DataTableSortDirection.Descending : DataTableSortDirection.Ascending);
+
+    void Copy(string id)
+    {
+        if (Root?.Input.Clipboard is { } clipboard) _ = clipboard.SetTextAsync(id);
+    }
+
+    void Inspect(Payment row, bool payment)
+    {
+        _showPayment.Value = payment;
+        _detail.Value = row;
+    }
+}

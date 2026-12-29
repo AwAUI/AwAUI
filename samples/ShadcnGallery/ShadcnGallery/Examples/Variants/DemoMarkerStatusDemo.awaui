@@ -1,0 +1,10 @@
+<div class="flex w-full max-w-sm flex-col gap-5">
+    <Marker Variant="MarkerVariant.Default" role="status">
+        <MarkerIcon><Spinner Class="size-4" /></MarkerIcon>
+        <MarkerContent>Compacting conversation</MarkerContent>
+    </Marker>
+    <Marker Variant="MarkerVariant.Default" role="status">
+        <MarkerIcon><Spinner Class="size-4" /></MarkerIcon>
+        <MarkerContent>Running tests</MarkerContent>
+    </Marker>
+</div>

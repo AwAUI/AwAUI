@@ -1,0 +1,18 @@
+<FieldSet Class="w-full max-w-xs">
+    <FieldLegend Variant="FieldLegendVariant.Label">Notification Preferences</FieldLegend>
+    <FieldDescription>Choose how you want to receive notifications.</FieldDescription>
+    <RadioGroup DefaultValue="email">
+        <Field Orientation="FieldOrientation.Horizontal" Invalid>
+            <RadioGroupItem Value="email" Id="invalid-email" aria-invalid="true" />
+            <FieldLabel For="invalid-email" Class="font-normal">Email only</FieldLabel>
+        </Field>
+        <Field Orientation="FieldOrientation.Horizontal" Invalid>
+            <RadioGroupItem Value="sms" Id="invalid-sms" aria-invalid="true" />
+            <FieldLabel For="invalid-sms" Class="font-normal">SMS only</FieldLabel>
+        </Field>
+        <Field Orientation="FieldOrientation.Horizontal" Invalid>
+            <RadioGroupItem Value="both" Id="invalid-both" aria-invalid="true" />
+            <FieldLabel For="invalid-both" Class="font-normal">Both Email & SMS</FieldLabel>
+        </Field>
+    </RadioGroup>
+</FieldSet>

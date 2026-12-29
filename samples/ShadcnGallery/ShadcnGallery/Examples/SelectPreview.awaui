@@ -1,0 +1,15 @@
+<Select>
+    <SelectTrigger Class="w-[180px]">
+        <SelectValue Placeholder="Select a fruit" />
+    </SelectTrigger>
+    <SelectContent>
+        <SelectGroup>
+            <SelectLabel>Fruits</SelectLabel>
+            <SelectItem Value="apple">Apple</SelectItem>
+            <SelectItem Value="banana">Banana</SelectItem>
+            <SelectItem Value="blueberry">Blueberry</SelectItem>
+            <SelectItem Value="grapes">Grapes</SelectItem>
+            <SelectItem Value="pineapple">Pineapple</SelectItem>
+        </SelectGroup>
+    </SelectContent>
+</Select>

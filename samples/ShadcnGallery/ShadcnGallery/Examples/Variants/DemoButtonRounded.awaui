@@ -1,0 +1,5 @@
+<div class="flex flex-col gap-8">
+    <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon" Class="rounded-full">
+        <Svg Document="@LucideIcons.ArrowUp" Class="size-4" />
+    </Button>
+</div>

@@ -1,0 +1,33 @@
+<ContextMenu>
+    <ContextMenuTrigger Class="flex h-[180px] w-full max-w-xs items-center justify-center rounded-xl border border-dashed text-sm">Right click here</ContextMenuTrigger>
+    <ContextMenuContent>
+        <ContextMenuGroup>
+            <ContextMenuItem>
+                Copy
+                <ContextMenuShortcut>⌘C</ContextMenuShortcut>
+            </ContextMenuItem>
+            <ContextMenuItem>
+                Cut
+                <ContextMenuShortcut>⌘X</ContextMenuShortcut>
+            </ContextMenuItem>
+        </ContextMenuGroup>
+        <ContextMenuSub>
+            <ContextMenuSubTrigger>More Tools</ContextMenuSubTrigger>
+            <ContextMenuSubContent>
+                <ContextMenuGroup>
+                    <ContextMenuItem>Save Page...</ContextMenuItem>
+                    <ContextMenuItem>Create Shortcut...</ContextMenuItem>
+                    <ContextMenuItem>Name Window...</ContextMenuItem>
+                </ContextMenuGroup>
+                <ContextMenuSeparator />
+                <ContextMenuGroup>
+                    <ContextMenuItem>Developer Tools</ContextMenuItem>
+                </ContextMenuGroup>
+                <ContextMenuSeparator />
+                <ContextMenuGroup>
+                    <ContextMenuItem Destructive>Delete</ContextMenuItem>
+                </ContextMenuGroup>
+            </ContextMenuSubContent>
+        </ContextMenuSub>
+    </ContextMenuContent>
+</ContextMenu>

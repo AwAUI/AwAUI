@@ -1,0 +1,34 @@
+<div class="flex flex-wrap gap-2">
+    <Button Variant="ButtonVariant.Outline" @onclick="ShowDefault">Default</Button>
+    <Button Variant="ButtonVariant.Outline" @onclick="ShowSuccess">Success</Button>
+    <Button Variant="ButtonVariant.Outline" @onclick="ShowInfo">Info</Button>
+    <Button Variant="ButtonVariant.Outline" @onclick="ShowWarning">Warning</Button>
+    <Button Variant="ButtonVariant.Outline" @onclick="ShowError">Error</Button>
+    <Button Variant="ButtonVariant.Outline" @onclick="ShowPromise">Promise</Button>
+</div>
+<Toaster Store="@_toasts" />
+
+@code {
+    readonly ToastStore _toasts = new();
+    IDisposable? _timer;
+
+    void ShowDefault() => _toasts.Show("Event has been created");
+    void ShowSuccess() => _toasts.Success("Event has been created");
+    void ShowInfo() => _toasts.Info("Be at the area 10 minutes before the event time");
+    void ShowWarning() => _toasts.Warning("Event start time cannot be earlier than 8am");
+    void ShowError() => _toasts.Error("Event has not been created");
+
+    void ShowPromise()
+    {
+        if (Root?.Clock is not { } clock) return;
+        _timer?.Dispose();
+        string id = _toasts.Show(new ToastOptions { Id = "event", Title = "Loading...", Variant = ToastVariant.Loading });
+        _timer = clock.Schedule(TimeSpan.FromSeconds(2), () =>
+        {
+            _toasts.Update(id, new ToastOptions { Title = "Event has been created", Variant = ToastVariant.Success });
+            _timer = null;
+        });
+    }
+
+    protected override void OnUnmount() => _timer?.Dispose();
+}

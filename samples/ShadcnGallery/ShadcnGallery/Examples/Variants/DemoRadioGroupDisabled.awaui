@@ -1,0 +1,14 @@
+<RadioGroup DefaultValue="option2" Class="w-fit">
+    <Field Orientation="FieldOrientation.Horizontal" Disabled>
+        <RadioGroupItem Value="option1" Id="disabled-1" Disabled />
+        <FieldLabel For="disabled-1" Class="font-normal">Disabled</FieldLabel>
+    </Field>
+    <Field Orientation="FieldOrientation.Horizontal">
+        <RadioGroupItem Value="option2" Id="disabled-2" />
+        <FieldLabel For="disabled-2" Class="font-normal">Option 2</FieldLabel>
+    </Field>
+    <Field Orientation="FieldOrientation.Horizontal">
+        <RadioGroupItem Value="option3" Id="disabled-3" />
+        <FieldLabel For="disabled-3" Class="font-normal">Option 3</FieldLabel>
+    </Field>
+</RadioGroup>

@@ -1,0 +1,40 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Command Class="rounded-lg border shadow-md w-full max-w-md">
+        <CommandInput Placeholder="اكتب أمرًا أو ابحث..." />
+        <CommandList>
+            <CommandEmpty>لم يتم العثور على نتائج.</CommandEmpty>
+            <CommandGroup Heading="اقتراحات">
+                <CommandItem>
+                    <Svg Document="@LucideIcons.Calendar" Class="size-4" />
+                    <span>التقويم</span>
+                </CommandItem>
+                <CommandItem>
+                    <Svg Document="@GalleryIcons.Smile" Class="size-4" />
+                    <span>بحث عن الرموز التعبيرية</span>
+                </CommandItem>
+                <CommandItem Disabled>
+                    <Svg Document="@GalleryIcons.Calculator" Class="size-4" />
+                    <span>الآلة الحاسبة</span>
+                </CommandItem>
+            </CommandGroup>
+            <CommandSeparator />
+            <CommandGroup Heading="الإعدادات">
+                <CommandItem>
+                    <Svg Document="@LucideIcons.User" Class="size-4" />
+                    <span>الملف الشخصي</span>
+                    <CommandShortcut>⌘P</CommandShortcut>
+                </CommandItem>
+                <CommandItem>
+                    <Svg Document="@GalleryIcons.CreditCard" Class="size-4" />
+                    <span>الفوترة</span>
+                    <CommandShortcut>⌘B</CommandShortcut>
+                </CommandItem>
+                <CommandItem>
+                    <Svg Document="@LucideIcons.Settings" Class="size-4" />
+                    <span>الإعدادات</span>
+                    <CommandShortcut>⌘S</CommandShortcut>
+                </CommandItem>
+            </CommandGroup>
+        </CommandList>
+    </Command>
+</DirectionProvider>

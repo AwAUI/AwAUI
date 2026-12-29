@@ -1,0 +1,23 @@
+<AiReplay Question="Why is the checkout deploy so slow?" StepChanged="step => _step.Value = step"
+          Reply="Image optimization is the bottleneck. Use the lockfile and image directory as the cache key so unchanged images can be reused.">
+    <Trace>
+        <TraceCollapsible DefaultOpen="true">
+            <TraceCollapsibleTrigger>
+                <TraceLine>
+                    <TraceTitle>@(_step.Value == 0 ? "Thinking" : "Thought for 5s")</TraceTitle>
+                </TraceLine>
+            </TraceCollapsibleTrigger>
+            <TraceCollapsibleContent Class="flex flex-col gap-2">
+                <text>Installation took 38 seconds. The build took another 52 seconds.</text>
+                @if (_step.Value > 0)
+                {
+                    <text>Image optimization took 3 minutes and 50 seconds. The cache key changed on every commit.</text>
+                }
+            </TraceCollapsibleContent>
+        </TraceCollapsible>
+    </Trace>
+</AiReplay>
+
+@code {
+    readonly State<int> _step = new(1);
+}

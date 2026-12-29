@@ -1,0 +1,11 @@
+<div class="flex w-full max-w-sm flex-col gap-5">
+    <Marker Variant="MarkerVariant.Default">
+        <MarkerContent>A default marker for inline notes.</MarkerContent>
+    </Marker>
+    <Marker Variant="MarkerVariant.Separator">
+        <MarkerContent>A separator marker</MarkerContent>
+    </Marker>
+    <Marker Variant="MarkerVariant.Border">
+        <MarkerContent>A border marker for row boundaries.</MarkerContent>
+    </Marker>
+</div>

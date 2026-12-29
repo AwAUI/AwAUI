@@ -1,0 +1,7 @@
+<Tabs DefaultValue="account" Orientation="Orientation.Vertical">
+    <TabsList>
+        <TabsTrigger Value="account">Account</TabsTrigger>
+        <TabsTrigger Value="password">Password</TabsTrigger>
+        <TabsTrigger Value="notifications">Notifications</TabsTrigger>
+    </TabsList>
+</Tabs>

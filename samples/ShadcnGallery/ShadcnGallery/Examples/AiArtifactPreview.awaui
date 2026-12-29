@@ -1,0 +1,29 @@
+<Artifact Class="h-52">
+    <ArtifactHeader>
+        <div class="flex min-w-0 flex-col gap-0.5">
+            <ArtifactTitle>theme-tokens.css</ArtifactTitle>
+            <ArtifactDescription>
+                <Shimmer Text="Generating Zinc + Blue preset..." Active="@_generating.Value" />
+            </ArtifactDescription>
+        </div>
+        <ArtifactActions>
+            <MessageAction Label="Toggle generating" OnClick="_ => _generating.Value = !_generating.Value">
+                <Svg Document="@(_generating.Value ? LucideIcons.LoaderCircle : LucideIcons.RefreshCw)" />
+            </MessageAction>
+            <MessageAction Label="Copy" OnClick="_ => CopyResponse()">
+                <Svg Document="@LucideIcons.Copy" />
+            </MessageAction>
+        </ArtifactActions>
+    </ArtifactHeader>
+    <ArtifactContent Class="font-mono text-xs leading-relaxed whitespace-pre">@ThemePreview</ArtifactContent>
+</Artifact>
+
+@code {
+    readonly State<bool> _generating = new(true);
+    static readonly string ThemePreview = ShadcnTheme.GenerateCss(ShadcnBaseColor.Zinc, ShadcnAccentColor.Blue);
+
+    void CopyResponse()
+    {
+        if (Root?.Input.Clipboard is { } clipboard) _ = clipboard.SetTextAsync(ThemePreview);
+    }
+}

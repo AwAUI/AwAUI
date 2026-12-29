@@ -1,0 +1,56 @@
+<ContextMenu>
+    <ContextMenuTrigger Class="flex h-[180px] w-full max-w-xs items-center justify-center rounded-xl border border-dashed text-sm">Right click here</ContextMenuTrigger>
+    <ContextMenuContent Class="w-48">
+        <ContextMenuGroup>
+            <ContextMenuItem>
+                Back
+                <ContextMenuShortcut>⌘[</ContextMenuShortcut>
+            </ContextMenuItem>
+            <ContextMenuItem Disabled>
+                Forward
+                <ContextMenuShortcut>⌘]</ContextMenuShortcut>
+            </ContextMenuItem>
+            <ContextMenuItem>
+                Reload
+                <ContextMenuShortcut>⌘R</ContextMenuShortcut>
+            </ContextMenuItem>
+            <ContextMenuSub>
+                <ContextMenuSubTrigger>More Tools</ContextMenuSubTrigger>
+                <ContextMenuSubContent Class="w-44">
+                    <ContextMenuGroup>
+                        <ContextMenuItem>Save Page...</ContextMenuItem>
+                        <ContextMenuItem>Create Shortcut...</ContextMenuItem>
+                        <ContextMenuItem>Name Window...</ContextMenuItem>
+                    </ContextMenuGroup>
+                    <ContextMenuSeparator />
+                    <ContextMenuGroup>
+                        <ContextMenuItem>Developer Tools</ContextMenuItem>
+                    </ContextMenuGroup>
+                    <ContextMenuSeparator />
+                    <ContextMenuGroup>
+                        <ContextMenuItem Destructive>Delete</ContextMenuItem>
+                    </ContextMenuGroup>
+                </ContextMenuSubContent>
+            </ContextMenuSub>
+        </ContextMenuGroup>
+        <ContextMenuSeparator />
+        <ContextMenuGroup>
+            <ContextMenuCheckboxItem Checked="@_bookmarks.Value" CheckedChanged="v => _bookmarks.Value = v">Show Bookmarks</ContextMenuCheckboxItem>
+            <ContextMenuCheckboxItem Checked="@_fullUrls.Value" CheckedChanged="v => _fullUrls.Value = v">Show Full URLs</ContextMenuCheckboxItem>
+        </ContextMenuGroup>
+        <ContextMenuSeparator />
+        <ContextMenuGroup>
+            <ContextMenuRadioGroup Value="@_profile.Value" ValueChanged="v => _profile.Value = v">
+                <ContextMenuLabel>People</ContextMenuLabel>
+                <ContextMenuRadioItem Value="pedro">Pedro Duarte</ContextMenuRadioItem>
+                <ContextMenuRadioItem Value="colm">Colm Tuite</ContextMenuRadioItem>
+            </ContextMenuRadioGroup>
+        </ContextMenuGroup>
+    </ContextMenuContent>
+</ContextMenu>
+
+@code {
+    readonly State<bool> _bookmarks = new(true);
+    readonly State<bool> _fullUrls = new(false);
+    readonly State<string> _profile = new("pedro");
+}

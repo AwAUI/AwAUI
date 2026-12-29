@@ -1,0 +1,11 @@
+<div class="flex w-full max-w-xs flex-col gap-4">
+    <div class="flex items-center justify-between">
+        <Label>Volume</Label>
+        <text class="text-sm text-muted-foreground tabular-nums">@_volume.Value</text>
+    </div>
+    <Slider Value="@_volume.Value" ValueChanged="v => _volume.Value = v" Max="100" Step="1" aria-label="Volume" />
+</div>
+
+@code {
+    readonly State<double> _volume = new(50);
+}

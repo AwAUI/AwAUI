@@ -1,0 +1,121 @@
+<Menubar Class="w-72">
+    <MenubarMenu>
+        <MenubarTrigger>File</MenubarTrigger>
+        <MenubarContent>
+            <MenubarGroup>
+                <MenubarItem>
+                    New Tab <MenubarShortcut>⌘T</MenubarShortcut>
+                </MenubarItem>
+                <MenubarItem>
+                    New Window <MenubarShortcut>⌘N</MenubarShortcut>
+                </MenubarItem>
+                <MenubarItem Disabled>New Incognito Window</MenubarItem>
+            </MenubarGroup>
+            <MenubarSeparator />
+            <MenubarGroup>
+                <MenubarSub>
+                    <MenubarSubTrigger>Share</MenubarSubTrigger>
+                    <MenubarSubContent>
+                        <MenubarGroup>
+                            <MenubarItem>Email link</MenubarItem>
+                            <MenubarItem>Messages</MenubarItem>
+                            <MenubarItem>Notes</MenubarItem>
+                        </MenubarGroup>
+                    </MenubarSubContent>
+                </MenubarSub>
+            </MenubarGroup>
+            <MenubarSeparator />
+            <MenubarGroup>
+                <MenubarItem>
+                    Print... <MenubarShortcut>⌘P</MenubarShortcut>
+                </MenubarItem>
+            </MenubarGroup>
+        </MenubarContent>
+    </MenubarMenu>
+    <MenubarMenu>
+        <MenubarTrigger>Edit</MenubarTrigger>
+        <MenubarContent>
+            <MenubarGroup>
+                <MenubarItem>
+                    Undo <MenubarShortcut>⌘Z</MenubarShortcut>
+                </MenubarItem>
+                <MenubarItem>
+                    Redo <MenubarShortcut>⇧⌘Z</MenubarShortcut>
+                </MenubarItem>
+            </MenubarGroup>
+            <MenubarSeparator />
+            <MenubarGroup>
+                <MenubarSub>
+                    <MenubarSubTrigger>Find</MenubarSubTrigger>
+                    <MenubarSubContent>
+                        <MenubarGroup>
+                            <MenubarItem>Search the web</MenubarItem>
+                        </MenubarGroup>
+                        <MenubarSeparator />
+                        <MenubarGroup>
+                            <MenubarItem>Find...</MenubarItem>
+                            <MenubarItem>Find Next</MenubarItem>
+                            <MenubarItem>Find Previous</MenubarItem>
+                        </MenubarGroup>
+                    </MenubarSubContent>
+                </MenubarSub>
+            </MenubarGroup>
+            <MenubarSeparator />
+            <MenubarGroup>
+                <MenubarItem>Cut</MenubarItem>
+                <MenubarItem>Copy</MenubarItem>
+                <MenubarItem>Paste</MenubarItem>
+            </MenubarGroup>
+        </MenubarContent>
+    </MenubarMenu>
+    <MenubarMenu>
+        <MenubarTrigger>View</MenubarTrigger>
+        <MenubarContent Class="w-44">
+            <MenubarGroup>
+                <MenubarCheckboxItem Checked="@_bookmarks.Value" CheckedChanged="v => _bookmarks.Value = v">Bookmarks Bar</MenubarCheckboxItem>
+                <MenubarCheckboxItem Checked="@_fullUrls.Value" CheckedChanged="v => _fullUrls.Value = v">Full URLs</MenubarCheckboxItem>
+            </MenubarGroup>
+            <MenubarSeparator />
+            <MenubarGroup>
+                <MenubarItem Inset>
+                    Reload <MenubarShortcut>⌘R</MenubarShortcut>
+                </MenubarItem>
+                <MenubarItem Disabled Inset>
+                    Force Reload <MenubarShortcut>⇧⌘R</MenubarShortcut>
+                </MenubarItem>
+            </MenubarGroup>
+            <MenubarSeparator />
+            <MenubarGroup>
+                <MenubarItem Inset>Toggle Fullscreen</MenubarItem>
+            </MenubarGroup>
+            <MenubarSeparator />
+            <MenubarGroup>
+                <MenubarItem Inset>Hide Sidebar</MenubarItem>
+            </MenubarGroup>
+        </MenubarContent>
+    </MenubarMenu>
+    <MenubarMenu>
+        <MenubarTrigger>Profiles</MenubarTrigger>
+        <MenubarContent>
+            <MenubarRadioGroup Value="@_profile.Value" ValueChanged="v => _profile.Value = v">
+                <MenubarRadioItem Value="andy">Andy</MenubarRadioItem>
+                <MenubarRadioItem Value="benoit">Benoit</MenubarRadioItem>
+                <MenubarRadioItem Value="Luis">Luis</MenubarRadioItem>
+            </MenubarRadioGroup>
+            <MenubarSeparator />
+            <MenubarGroup>
+                <MenubarItem Inset>Edit...</MenubarItem>
+            </MenubarGroup>
+            <MenubarSeparator />
+            <MenubarGroup>
+                <MenubarItem Inset>Add Profile...</MenubarItem>
+            </MenubarGroup>
+        </MenubarContent>
+    </MenubarMenu>
+</Menubar>
+
+@code {
+    readonly State<bool> _bookmarks = new(false);
+    readonly State<bool> _fullUrls = new(true);
+    readonly State<string> _profile = new("benoit");
+}

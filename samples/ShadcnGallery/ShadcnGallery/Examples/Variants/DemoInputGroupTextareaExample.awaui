@@ -1,0 +1,23 @@
+<div class="flex flex-col w-full max-w-md gap-4">
+    <InputGroup>
+        <InputGroupTextarea Id="textarea-code-32" Placeholder="console.log('Hello, world!');" Class="min-h-[200px]" />
+        <InputGroupAddon Align="InputGroupAlign.BlockEnd" Class="border-t">
+            <InputGroupText>Line 1, Column 1</InputGroupText>
+            <InputGroupButton Size="InputGroupButtonSize.Sm" Class="ml-auto" Variant="ButtonVariant.Default">
+                Run <Svg Document="@GalleryIcons.CornerDownLeft" Class="size-4" />
+            </InputGroupButton>
+        </InputGroupAddon>
+        <InputGroupAddon Align="InputGroupAlign.BlockStart" Class="border-b">
+            <InputGroupText Class="font-mono font-medium">
+                <Svg Document="@LucideIcons.FileCode" Class="size-4" />
+                script.js
+            </InputGroupText>
+            <InputGroupButton Class="ml-auto" Size="InputGroupButtonSize.IconXs">
+                <Svg Document="@LucideIcons.RefreshCw" Class="size-4" />
+            </InputGroupButton>
+            <InputGroupButton Variant="ButtonVariant.Ghost" Size="InputGroupButtonSize.IconXs">
+                <Svg Document="@LucideIcons.Copy" Class="size-4" />
+            </InputGroupButton>
+        </InputGroupAddon>
+    </InputGroup>
+</div>

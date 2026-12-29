@@ -1,0 +1,16 @@
+<Field Invalid Class="w-full max-w-48">
+    <FieldLabel>Fruit</FieldLabel>
+    <Select>
+        <SelectTrigger aria-invalid="true">
+            <SelectValue Placeholder="Select a fruit" />
+        </SelectTrigger>
+        <SelectContent>
+            <SelectGroup>
+                <SelectItem Value="apple">Apple</SelectItem>
+                <SelectItem Value="banana">Banana</SelectItem>
+                <SelectItem Value="blueberry">Blueberry</SelectItem>
+            </SelectGroup>
+        </SelectContent>
+    </Select>
+    <FieldError>Please select a fruit.</FieldError>
+</Field>

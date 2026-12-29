@@ -1,0 +1,42 @@
+@if (_removed.Value)
+{
+    <Button Variant="ButtonVariant.Outline" @onclick="() => _removed.Value = false">Restore file</Button>
+}
+else
+{
+    <Dialog>
+        <Attachment Class="w-full max-w-sm">
+            <AttachmentMedia><Svg Document="@LucideIcons.FileText" Class="size-4" /></AttachmentMedia>
+            <AttachmentContent>
+                <AttachmentTitle>research-summary.pdf</AttachmentTitle>
+                <AttachmentDescription>Open preview dialog</AttachmentDescription>
+            </AttachmentContent>
+            <AttachmentActions>
+                <AttachmentAction aria-label="Copy link" OnClick="@(_ => Copy())">
+                    <Svg Document="@(_copied.Value ? LucideIcons.Check : LucideIcons.Copy)" Class="size-4" />
+                </AttachmentAction>
+                <AttachmentAction aria-label="Remove research-summary.pdf" OnClick="@(_ => _removed.Value = true)">
+                    <Svg Document="@LucideIcons.X" Class="size-4" />
+                </AttachmentAction>
+            </AttachmentActions>
+            <DialogTrigger AsChild>
+                <AttachmentTrigger aria-label="Preview research-summary.pdf" />
+            </DialogTrigger>
+        </Attachment>
+        <DialogContent Class="max-w-md">
+            <DialogHeader>
+                <DialogTitle>research-summary.pdf</DialogTitle>
+                <DialogDescription>Use the actions on the card to copy the link or remove the attachment.</DialogDescription>
+            </DialogHeader>
+        </DialogContent>
+    </Dialog>
+}
+
+@code {
+    readonly State<bool> _removed = new(false), _copied = new(false);
+    async void Copy()
+    {
+        if (Root?.Input.Clipboard is { } clipboard)
+            _copied.Value = await clipboard.SetTextAsync("https://example.com/research-summary.pdf");
+    }
+}

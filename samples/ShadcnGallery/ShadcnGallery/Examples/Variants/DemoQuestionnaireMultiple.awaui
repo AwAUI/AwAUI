@@ -1,0 +1,40 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    <Questionnaire Questions="@Questions"
+                   Answered="@OnAnswer" Submitted="@Submit" />
+    @if (_result.Value.Length > 0)
+    {
+        <text class="text-sm text-muted-foreground" role="status">@_result.Value</text>
+    }
+</div>
+
+@code {
+    static readonly QuestionnaireQuestion[] Questions =
+    [
+        new()
+        {
+            Id = "context",
+            Prompt = "What context should the agent inspect?",
+            Description = "Select every source that may affect the implementation.",
+            Kind = QuestionnaireQuestionKind.MultipleChoice,
+            Options =
+            [
+                new() { Value = "source", Label = "Relevant source files" },
+                new() { Value = "tests", Label = "Existing tests" },
+                new() { Value = "docs", Label = "Architecture documentation" },
+                new() { Value = "history", Label = "Recent commit history" },
+            ],
+        },
+    ];
+
+    readonly State<string> _result = new("");
+
+    void OnAnswer(QuestionnaireAnswer answer)
+    {
+        _result.Value = "";
+    }
+
+    void Submit(IReadOnlyDictionary<string, string> answers)
+    {
+        _result.Value = "Saved " + string.Join(" · ", answers.Values);
+    }
+}

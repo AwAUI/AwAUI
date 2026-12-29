@@ -1,0 +1,10 @@
+<Tooltip>
+    <TooltipTrigger AsChild>
+        <span class="inline-block w-fit">
+            <Button Variant="ButtonVariant.Outline" Disabled>Disabled</Button>
+        </span>
+    </TooltipTrigger>
+    <TooltipContent>
+        <text>This feature is currently unavailable</text>
+    </TooltipContent>
+</Tooltip>

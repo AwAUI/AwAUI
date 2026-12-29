@@ -1,0 +1,53 @@
+<div class="@(Navigation ? "sg-demo sg-demo-nav" : "sg-demo")">
+    <div class="sg-preview" data-example="@System.IO.Path.GetFileNameWithoutExtension(SourceFile)" id="@ElementId("sg-preview")">
+        @Children
+    </div>
+    @if (IsExpanded)
+    {
+        <div class="sg-source" id="@ElementId("sg-source-panel")">
+            <CodeBlock FileName="@SourceFile" Language="awaui" MaxHeight="288px"
+                       Code="@GalleryCatalog.ReadSource(SourceFile)" />
+            <Button Id="@ElementId("sg-preview-tab")" Variant="ButtonVariant.Outline" Size="ButtonSize.Sm"
+                    Class="sg-view-code" @onclick="ToggleCode">Hide Code</Button>
+        </div>
+    }
+    else
+    {
+        <div class="sg-code-peek">
+            <text class="sg-code-excerpt">@CodeExcerpt</text>
+            <Button Id="@ElementId("sg-code-tab")" Variant="ButtonVariant.Outline" Size="ButtonSize.Sm"
+                    Class="sg-view-code" @onclick="ToggleCode">View Code</Button>
+        </div>
+    }
+</div>
+
+@code {
+    readonly State<bool> _expanded = new(false);
+
+    public string SourceFile { get; set; } = string.Empty;
+    public NodeList? Children { get; set; }
+    public bool Navigation { get; set; }
+    public bool? Expanded { get; set; }
+    public Action<bool>? ExpandedChanged { get; set; }
+
+    bool IsExpanded => Expanded ?? _expanded.Value;
+
+    string ElementId(string id) => Expanded is null ? id + "-" + System.IO.Path.GetFileNameWithoutExtension(SourceFile) : id;
+
+    void ToggleCode()
+    {
+        if (ExpandedChanged is { } change) change(!IsExpanded);
+        else _expanded.Value = !IsExpanded;
+    }
+
+    string CodeExcerpt
+    {
+        get
+        {
+            var source = GalleryCatalog.ReadSource(SourceFile);
+            int end = source.IndexOf('\n');
+            if (end >= 0) end = source.IndexOf('\n', end + 1);
+            return end < 0 ? source : source[..end];
+        }
+    }
+}

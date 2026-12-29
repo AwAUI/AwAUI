@@ -1,0 +1,18 @@
+<CodeBlock Class="w-full max-w-md" Code="@Sample" ShowLineNumbers="true" ShowCopy="false"
+           LinesClass="leading-relaxed" HighlightLines="@Highlighted" />
+
+@code {
+    const string Sample = """
+        export {
+          experimental: {
+            reactCompiler: true,
+            viewTransition: true,
+          },
+          images: {
+            remotePatterns: [{ hostname: "avatars.githubusercontent.com" }],
+          },
+        }
+        """;
+
+    readonly HashSet<int> Highlighted = [3, 4];
+}

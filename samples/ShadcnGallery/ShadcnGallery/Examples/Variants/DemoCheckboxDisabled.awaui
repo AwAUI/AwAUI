@@ -1,0 +1,6 @@
+<FieldGroup Class="mx-auto w-56">
+    <Field Orientation="FieldOrientation.Horizontal" Disabled>
+        <Checkbox Id="toggle-checkbox-disabled" Name="toggle-checkbox-disabled" Disabled />
+        <FieldLabel For="toggle-checkbox-disabled">Enable notifications</FieldLabel>
+    </Field>
+</FieldGroup>

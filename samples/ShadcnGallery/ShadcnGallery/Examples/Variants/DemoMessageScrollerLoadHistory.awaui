@@ -1,0 +1,84 @@
+@using System.Linq
+
+<div class="relative flex w-full max-w-sm flex-col gap-4">
+    <Card Class="w-full h-[560px] gap-0 overflow-hidden py-5">
+        <CardHeader Class="pb-5 gap-1">
+            <CardTitle>Load History</CardTitle>
+            <CardDescription>Prepended messages keep your place.</CardDescription>
+            <CardAction><Button Size="ButtonSize.IconSm" Class="rounded-full" Variant="ButtonVariant.Outline" Disabled="@(_first.Value == 6)" aria-label="Reset loaded messages" @onclick="Reset"><Svg Document="@LucideIcons.RotateCw" Class="size-4" /></Button></CardAction>
+        </CardHeader>
+        <MessageScrollerProvider AutoFollow="true">
+            <MessageScroller Class="flex-1 min-h-0 border-t">
+                <MessageScrollerViewport Ref="@_viewport" id="thread-history">
+                    <MessageScrollerContent Class="gap-8 p-5">
+                        @foreach (var entry in Thread.Skip(_first.Value))
+                        {
+                            <MessageScrollerItem Class="flex flex-col" @key="entry.Id">
+                                @if (entry.User)
+                                {
+                                    <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.End" Class="self-end rounded-3xl">
+                                        <BubbleContent Class="py-3">@entry.Text</BubbleContent>
+                                    </Bubble>
+                                }
+                                else
+                                {
+                                    <div class="flex w-full flex-col gap-2 text-sm leading-relaxed">
+                                        @foreach (var paragraph in entry.Text.Split("\n\n"))
+                                        {
+                                            <text @key="paragraph">@paragraph</text>
+                                        }
+                                    </div>
+                                }
+                            </MessageScrollerItem>
+                        }
+                    </MessageScrollerContent>
+                </MessageScrollerViewport>
+                <MessageScrollerButton />
+            </MessageScroller>
+        </MessageScrollerProvider>
+        <CardFooter Class="flex-col gap-2 pt-5 border-t">
+            <Button Id="thread-load-history" Class="rounded-full w-full" Variant="ButtonVariant.Secondary"
+                    Disabled="@(_first.Value == 0)" @onclick="LoadHistory">
+                @(_first.Value == 0 ? "History Loaded" : "Load History")
+            </Button>
+            <text class="text-xs text-muted-foreground">Restore earlier messages while keeping your place.</text>
+        </CardFooter>
+    </Card>
+
+    <text class="text-center text-xs text-muted-foreground">Click Load History to load the entire conversation</text>
+</div>
+
+@code {
+    readonly Ref<Element> _viewport = new();
+    readonly State<int> _first = new(6);
+
+    void LoadHistory()
+    {
+        if (_viewport.Current is not { } view || _first.Value == 0) return;
+        var scroll = view.ScrollController;
+        double position = scroll.Offset.Y;
+        double previous = scroll.ContentSize.Height;
+        _first.Value = 0;
+        Root?.RequestAfterLayout(() => scroll.JumpTo(0, position + scroll.ContentSize.Height - previous));
+    }
+
+    void Reset()
+    {
+        _first.Value = 6;
+        _viewport.Current?.ScrollController.JumpTo(0, 0);
+    }
+
+    static readonly (int Id, bool User, string Text)[] Thread =
+    [
+        (0, true, "Can you summarize the incident channel?"),
+        (1, false, "The first alert was a delayed export job. It started backing up around 09:42 UTC and triggered the warning once the retry queue crossed the threshold.\n\nNo customer-facing checkout paths were affected, but exports for larger workspaces were running about 12 minutes behind."),
+        (2, true, "Was checkout affected?"),
+        (3, false, "No checkout errors were reported. Payment authorization, order creation, and confirmation emails stayed inside their normal latency bands.\n\nThe only elevated metric was export queue depth, which maps to analytics downloads instead of checkout."),
+        (4, true, "What changed in the last deploy?"),
+        (5, false, "Only the export queue worker changed. The deploy moved large CSV jobs onto the shared retry policy, which made each failed attempt hold a worker slot longer than before.\n\nThe app deploy did not include checkout, pricing, or billing API changes."),
+        (6, true, "Do we need to roll back?"),
+        (7, false, "Not yet. Queue depth is recovering after we reduced retry concurrency, and the oldest pending job is now under five minutes old.\n\nKeep rollback ready if the queue starts climbing again, but the current trend points toward recovery."),
+        (8, true, "Keep watching for customer-visible issues."),
+        (9, false, "I will watch the queue and support tags for another 15 minutes. I am tracking export failures, delayed download requests, and any support thread that mentions missing reports.\n\nIf those stay quiet through the next batch window, we can close this as an internal degradation."),
+    ];
+}

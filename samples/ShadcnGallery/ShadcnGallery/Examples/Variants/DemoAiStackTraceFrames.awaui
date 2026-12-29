@@ -1,0 +1,35 @@
+<Trace Class="max-w-sm">
+    <TraceCollapsible DefaultOpen="true" Status="TraceStatusKind.Error">
+        <TraceCollapsibleTrigger>
+            <TraceLine Status="TraceStatusKind.Error">
+                <TraceIcon><Svg Document="@LucideIcons.CircleX" Class="size-3.5" /></TraceIcon>
+                <TraceTitle>Failed to run pnpm prisma db seed</TraceTitle>
+            </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <div class="flex min-w-0 flex-col gap-2">
+                <text class="text-destructive">TypeError: Cannot read properties of undefined (reading 'email')</text>
+                <Button Variant="ButtonVariant.Link" Size="ButtonSize.Sm" Class="self-start px-0" @onclick="() => _line.Value = 27">seedUsers · prisma/seed.ts:27:34</Button>
+                <Button Variant="ButtonVariant.Link" Size="ButtonSize.Sm" Class="self-start px-0" @onclick="() => _line.Value = 51">main · prisma/seed.ts:51:9</Button>
+                @if (_line.Value > 0)
+                {
+                    <CodeBlock Language="ts" FileName="prisma/seed.ts" StartingLineNumber="@_line.Value"
+                               Code="@(_line.Value == 27 ? "const email = profile.email" : "await seedUsers(fixtures)")" />
+                }
+                <Collapsible>
+                    <CollapsibleTrigger AsChild>
+                        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Xs">Show internal frames</Button>
+                    </CollapsibleTrigger>
+                    <CollapsibleContent>
+                        <text class="font-mono text-xs">Module._compile (node:internal/modules/cjs/loader:1554:14)</text>
+                        <text class="font-mono text-xs">Module.load (node:internal/modules/cjs/loader:1289:32)</text>
+                    </CollapsibleContent>
+                </Collapsible>
+            </div>
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+</Trace>
+
+@code {
+    readonly State<int> _line = new(0);
+}

@@ -1,0 +1,4 @@
+<ToggleGroup Variant="ToggleVariant.Outline" DefaultValue="all">
+    <ToggleGroupItem Value="all" aria-label="Toggle all">All</ToggleGroupItem>
+    <ToggleGroupItem Value="missed" aria-label="Toggle missed">Missed</ToggleGroupItem>
+</ToggleGroup>

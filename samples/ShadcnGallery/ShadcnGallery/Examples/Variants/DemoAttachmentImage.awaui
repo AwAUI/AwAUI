@@ -1,0 +1,52 @@
+<AttachmentGroup Class="max-w-sm w-full py-12">
+    @foreach (var file in Images)
+    {
+        @if (!_hidden.Value.Contains(file.Name))
+        {
+            <Dialog @key="file.Name">
+                <Attachment Orientation="AttachmentOrientation.Vertical">
+                    <AttachmentMedia Variant="AttachmentMediaVariant.Image" Class="h-[102px] w-full overflow-hidden rounded-lg">
+                        @(new Image { Source = file.Cover, Alt = file.Name, Class = "size-full object-cover" })
+                    </AttachmentMedia>
+                    <AttachmentContent>
+                        <AttachmentTitle>@file.Name</AttachmentTitle>
+                        <AttachmentDescription>@file.Info</AttachmentDescription>
+                    </AttachmentContent>
+                    <AttachmentActions>
+                        <AttachmentAction aria-label="@($"Remove {file.Name}")" OnClick="@(_ => Remove(file.Name))">
+                            <Svg Document="@LucideIcons.X" Class="size-3" />
+                        </AttachmentAction>
+                    </AttachmentActions>
+                    <DialogTrigger AsChild>
+                        <AttachmentTrigger aria-label="@($"Preview {file.Name}")" />
+                    </DialogTrigger>
+                </Attachment>
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>@file.Name</DialogTitle>
+                        <DialogDescription>@file.Info</DialogDescription>
+                    </DialogHeader>
+                    @(new Image { Source = file.Cover, Alt = file.Name, Class = "h-64 w-full rounded-lg object-cover" })
+                </DialogContent>
+            </Dialog>
+        }
+    }
+    @if (_hidden.Value.Count > 0)
+    {
+        <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Ghost" @onclick="() => _hidden.Value = new HashSet<string>()">
+            <Svg Document="@LucideIcons.RotateCcw" Class="size-4" /> Restore
+        </Button>
+    }
+</AttachmentGroup>
+
+@code {
+    static readonly (string Name, string Info, ImageSource Cover)[] Images =
+    [
+        ("workspace.png", "PNG · 820 KB", GalleryImages.Workspace),
+        ("desk-reference.jpg", "JPG · 1.1 MB", GalleryImages.Desk),
+        ("office-reference.jpg", "JPG · 940 KB", GalleryImages.Office),
+    ];
+    readonly State<HashSet<string>> _hidden = new(new HashSet<string>());
+
+    void Remove(string file) => _hidden.Value = new HashSet<string>(_hidden.Value) { file };
+}

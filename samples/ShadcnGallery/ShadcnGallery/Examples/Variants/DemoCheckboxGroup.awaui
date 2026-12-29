@@ -1,0 +1,22 @@
+<FieldSet>
+    <FieldLegend Variant="FieldLegendVariant.Label">Show these items on the desktop:</FieldLegend>
+    <FieldDescription>Select the items you want to show on the desktop.</FieldDescription>
+    <FieldGroup Class="gap-3">
+        <Field Orientation="FieldOrientation.Horizontal">
+            <Checkbox Id="finder-pref-9k2-hard-disks-ljj-checkbox" Name="finder-pref-9k2-hard-disks-ljj-checkbox" DefaultChecked />
+            <FieldLabel For="finder-pref-9k2-hard-disks-ljj-checkbox" Class="font-normal">Hard disks</FieldLabel>
+        </Field>
+        <Field Orientation="FieldOrientation.Horizontal">
+            <Checkbox Id="finder-pref-9k2-external-disks-1yg-checkbox" Name="finder-pref-9k2-external-disks-1yg-checkbox" DefaultChecked />
+            <FieldLabel For="finder-pref-9k2-external-disks-1yg-checkbox" Class="font-normal">External disks</FieldLabel>
+        </Field>
+        <Field Orientation="FieldOrientation.Horizontal">
+            <Checkbox Id="finder-pref-9k2-cds-dvds-fzt-checkbox" Name="finder-pref-9k2-cds-dvds-fzt-checkbox" />
+            <FieldLabel For="finder-pref-9k2-cds-dvds-fzt-checkbox" Class="font-normal">CDs, DVDs, and iPods</FieldLabel>
+        </Field>
+        <Field Orientation="FieldOrientation.Horizontal">
+            <Checkbox Id="finder-pref-9k2-connected-servers-6l2-checkbox" Name="finder-pref-9k2-connected-servers-6l2-checkbox" />
+            <FieldLabel For="finder-pref-9k2-connected-servers-6l2-checkbox" Class="font-normal">Connected servers</FieldLabel>
+        </Field>
+    </FieldGroup>
+</FieldSet>

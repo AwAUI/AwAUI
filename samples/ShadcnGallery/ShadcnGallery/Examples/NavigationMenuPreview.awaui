@@ -1,0 +1,61 @@
+<NavigationMenu>
+    <NavigationMenuList Class="flex-wrap">
+        <NavigationMenuItem Value="home">
+            <NavigationMenuTrigger>Getting started</NavigationMenuTrigger>
+            <NavigationMenuContent Class="sg-start-links">
+                <div class="flex flex-col">
+                    <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("introduction"))">
+                        <text class="text-sm font-medium">Introduction</text>
+                        <text class="text-sm text-muted-foreground">Reusable components for your apps.</text>
+                    </NavigationMenuLink>
+                    <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("installation"))">
+                        <text class="text-sm font-medium">Installation</text>
+                        <text class="text-sm text-muted-foreground">Install dependencies and structure your app.</text>
+                    </NavigationMenuLink>
+                    <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("typography"))">
+                        <text class="text-sm font-medium">Typography</text>
+                        <text class="text-sm text-muted-foreground">Styles for headings, paragraphs, and lists.</text>
+                    </NavigationMenuLink>
+                </div>
+            </NavigationMenuContent>
+        </NavigationMenuItem>
+        <NavigationMenuItem Value="components">
+            <NavigationMenuTrigger>Components</NavigationMenuTrigger>
+            <NavigationMenuContent Class="sg-component-links">
+                <div class="ex-grid-2 gap-2">
+                    <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("alert-dialog"))">
+                        <text class="text-sm font-medium">Alert Dialog</text>
+                        <text class="text-sm text-muted-foreground">A modal dialog that requires a response.</text>
+                    </NavigationMenuLink>
+                    <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("hover-card"))">
+                        <text class="text-sm font-medium">Hover Card</text>
+                        <text class="text-sm text-muted-foreground">Preview content behind a link.</text>
+                    </NavigationMenuLink>
+                    <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("progress"))">
+                        <text class="text-sm font-medium">Progress</text>
+                        <text class="text-sm text-muted-foreground">Show how far a task has progressed.</text>
+                    </NavigationMenuLink>
+                    <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("scroll-area"))">
+                        <text class="text-sm font-medium">Scroll Area</text>
+                        <text class="text-sm text-muted-foreground">Scroll through a bounded area.</text>
+                    </NavigationMenuLink>
+                    <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("tabs"))">
+                        <text class="text-sm font-medium">Tabs</text>
+                        <text class="text-sm text-muted-foreground">Switch between layers of content.</text>
+                    </NavigationMenuLink>
+                    <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("tooltip"))">
+                        <text class="text-sm font-medium">Tooltip</text>
+                        <text class="text-sm text-muted-foreground">Show a hint on hover or focus.</text>
+                    </NavigationMenuLink>
+                </div>
+            </NavigationMenuContent>
+        </NavigationMenuItem>
+        <NavigationMenuItem Value="docs">
+            <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("installation"))">Docs</NavigationMenuLink>
+        </NavigationMenuItem>
+    </NavigationMenuList>
+</NavigationMenu>
+
+@code {
+    public Action<string>? Navigate { get; set; }
+}

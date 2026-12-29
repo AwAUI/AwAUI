@@ -1,0 +1,3 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Slider DefaultValue="50" Max="100" Step="1" Class="w-[60%]" />
+</DirectionProvider>

@@ -1,0 +1,27 @@
+<div class="flex w-full max-w-sm flex-col gap-5">
+    <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.Start">
+        <BubbleContent>How can I help you today?</BubbleContent>
+    </Bubble>
+    @foreach (var option in Options)
+    {
+        <Bubble @key="option.Title" Align="BubbleAlign.End" Variant="BubbleVariant.Outline">
+            <BubbleContent AsChild>
+                <AwAUI.UI.Button @onclick="() => _reply.Value = option.Reply">@option.Title</AwAUI.UI.Button>
+            </BubbleContent>
+        </Bubble>
+    }
+    @if (_reply.Value.Length > 0)
+    {
+        <Bubble Variant="BubbleVariant.Muted"><BubbleContent>@_reply.Value</BubbleContent></Bubble>
+    }
+</div>
+
+@code {
+    static readonly (string Title, string Reply)[] Options =
+    [
+        ("I forgot my password", "Choose Forgot password on the sign-in screen."),
+        ("I need help with my subscription", "Open Settings and select Billing."),
+        ("Something else. Talk to a human.", "Choose Contact support in the Help menu."),
+    ];
+    readonly State<string> _reply = new("");
+}

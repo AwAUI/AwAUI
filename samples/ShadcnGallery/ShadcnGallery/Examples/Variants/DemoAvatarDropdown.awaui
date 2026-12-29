@@ -1,0 +1,21 @@
+<DropdownMenu>
+    <DropdownMenuTrigger AsChild>
+        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Icon" Class="rounded-full">
+            <Avatar>
+                <AvatarImage Source="@GalleryImages.Shadcn" Alt="shadcn" />
+                <AvatarFallback>CN</AvatarFallback>
+            </Avatar>
+        </Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent Class="w-32">
+        <DropdownMenuGroup>
+            <DropdownMenuItem>Profile</DropdownMenuItem>
+            <DropdownMenuItem>Billing</DropdownMenuItem>
+            <DropdownMenuItem>Settings</DropdownMenuItem>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+            <DropdownMenuItem Destructive>Log out</DropdownMenuItem>
+        </DropdownMenuGroup>
+    </DropdownMenuContent>
+</DropdownMenu>

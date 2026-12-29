@@ -244,7 +244,7 @@ public sealed partial class ContextMenuContent : Component
 public sealed partial class ContextMenuItem : Component
 {
     const string ItemClass =
-        "flex cursor-default items-center rounded-sm px-2 py-1.5 text-sm outline-hidden select-none " +
+        "flex cursor-default items-center rounded-md px-1.5 py-1 text-sm outline-hidden select-none " +
         "data-[inset]:pl-8 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 " +
         "data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 " +
         "[&_svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:*:[svg]:text-destructive!";
@@ -265,7 +265,7 @@ public sealed partial class ContextMenuItem : Component
 public sealed partial class ContextMenuCheckboxItem : Component
 {
     const string ItemClass =
-        "flex cursor-default items-center rounded-sm py-1.5 pr-2 pl-8 text-sm outline-hidden select-none " +
+        "flex cursor-default items-center rounded-md py-1 px-1.5 text-sm outline-hidden select-none " +
         "data-[disabled]:pointer-events-none data-[disabled]:opacity-50";
 
     readonly ControllableState<bool> _checked = new();
@@ -312,7 +312,7 @@ public sealed partial class ContextMenuRadioGroup : Component
 public sealed partial class ContextMenuRadioItem : Component
 {
     const string ItemClass =
-        "flex cursor-default items-center rounded-sm py-1.5 pr-2 pl-8 text-sm outline-hidden select-none " +
+        "flex cursor-default items-center rounded-md py-1 px-1.5 text-sm outline-hidden select-none " +
         "data-[disabled]:pointer-events-none data-[disabled]:opacity-50";
 
     public string Value { get; set; } = "";
@@ -327,7 +327,7 @@ public sealed partial class ContextMenuRadioItem : Component
         var radio = Use<ContextMenuRadioGroup.Selection>();
         return S2MenuParts.Item(Use<DropdownMenuParts.Scope>(), "context-menu-radio-item", Disabled, false, false,
             Tailwind.TailwindMerge.Cn(ItemClass, Class), Rest, Children, e => { radio.Set(Value); OnSelect?.Invoke(e); },
-            "menuitemradio", Value == radio.Value, radio: true);
+            "menuitemradio", Value == radio.Value);
     }
 }
 
@@ -342,7 +342,7 @@ public sealed partial class ContextMenuGroup : Component
 
 public sealed partial class ContextMenuLabel : Component
 {
-    const string LabelClass = "px-2 py-1.5 text-sm font-medium text-foreground data-[inset]:pl-8";
+    const string LabelClass = "px-1.5 py-1 text-xs font-medium text-muted-foreground data-[inset]:pl-8";
 
     public bool Inset { get; set; }
     public NodeList? Children { get; set; }
@@ -392,7 +392,7 @@ public sealed partial class ContextMenuSub : Component
 public sealed partial class ContextMenuSubTrigger : Component
 {
     const string TriggerClass =
-        "flex cursor-default items-center rounded-sm px-2 py-1.5 text-sm outline-hidden select-none " +
+        "flex cursor-default items-center rounded-md px-1.5 py-1 text-sm outline-hidden select-none " +
         "focus:bg-accent focus:text-accent-foreground data-[inset]:pl-8 data-[state=open]:bg-accent " +
         "data-[state=open]:text-accent-foreground [&_svg:not([class*='text-'])]:text-muted-foreground";
 

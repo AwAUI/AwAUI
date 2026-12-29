@@ -1,0 +1,18 @@
+<div class="flex w-full max-w-sm flex-col gap-8">
+    <Message Align="MessageAlign.Start">
+        <MessageContent>
+            <MessageHeader>Olivia</MessageHeader>
+            <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.Start">
+                <BubbleContent Class="py-3">I already checked the logs.</BubbleContent>
+            </Bubble>
+        </MessageContent>
+    </Message>
+    <Message Align="MessageAlign.End">
+        <MessageContent>
+            <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.End">
+                <BubbleContent Class="py-3">Send the report to the team. Ping @("@shadcn") if you need help.</BubbleContent>
+            </Bubble>
+            <MessageFooter>Read Yesterday</MessageFooter>
+        </MessageContent>
+    </Message>
+</div>

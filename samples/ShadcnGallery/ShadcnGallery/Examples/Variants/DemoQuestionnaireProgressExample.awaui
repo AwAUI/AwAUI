@@ -1,0 +1,73 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    <Progress Value="@((_step.Value + 1) * 100 / Questions.Length)" aria-label="Checkpoint" />
+    <text class="text-xs text-muted-foreground">@($"Checkpoint {_step.Value + 1} of {Questions.Length}")</text>
+    <Questionnaire Questions="@Questions" Step="@_step.Value" StepChanged="@(step => _step.Value = step)" ShowProgress="false"
+                   Answered="@OnAnswer" Submitted="@Submit" />
+    @if (_result.Value.Length > 0)
+    {
+        <text class="text-sm text-muted-foreground" role="status">@_result.Value</text>
+    }
+</div>
+
+@code {
+    static readonly QuestionnaireQuestion[] Questions =
+    [
+        new()
+        {
+            Id = "scope",
+            Prompt = "How large is the change?",
+            Options =
+            [
+                new() { Value = "small", Label = "Small patch" },
+                new() { Value = "medium", Label = "Feature-sized change" },
+                new() { Value = "large", Label = "Cross-package change" },
+            ],
+        },
+        new()
+        {
+            Id = "strategy",
+            Prompt = "How should commits be organized?",
+            Options =
+            [
+                new() { Value = "single", Label = "Single commit" },
+                new() { Value = "logical", Label = "Logical commits" },
+                new() { Value = "squash", Label = "Squash before review" },
+            ],
+        },
+        new()
+        {
+            Id = "tests",
+            Prompt = "Which tests should run?",
+            Options =
+            [
+                new() { Value = "targeted", Label = "Targeted tests" },
+                new() { Value = "package", Label = "Package suite" },
+                new() { Value = "workspace", Label = "Full workspace" },
+            ],
+        },
+        new()
+        {
+            Id = "delivery",
+            Prompt = "How should the work be delivered?",
+            Options =
+            [
+                new() { Value = "patch", Label = "Patch only" },
+                new() { Value = "commit", Label = "Committed locally" },
+                new() { Value = "branch", Label = "Push a review branch" },
+            ],
+        },
+    ];
+
+    readonly State<int> _step = new(0);
+    readonly State<string> _result = new("");
+
+    void OnAnswer(QuestionnaireAnswer answer)
+    {
+        _result.Value = "";
+    }
+
+    void Submit(IReadOnlyDictionary<string, string> answers)
+    {
+        _result.Value = "Saved " + string.Join(" · ", answers.Values);
+    }
+}

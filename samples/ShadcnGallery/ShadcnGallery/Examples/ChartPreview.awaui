@@ -1,0 +1,46 @@
+@using System.Linq
+
+<Card Class="w-full min-w-0 gap-0 overflow-hidden border-0 pt-0 pb-4 shadow-none">
+    <div class="flex w-full flex-wrap items-stretch border-b">
+        <div class="flex min-w-48 flex-1 flex-col justify-center gap-1 px-6 py-4">
+            <CardTitle>Bar Chart - Interactive</CardTitle>
+            <CardDescription>Showing total visitors for the last 3 months</CardDescription>
+        </div>
+        <div class="flex">
+            @foreach (var series in Traffic)
+            {
+                <Button @key="series.Name" Id="@($"chart-{series.Name}")" Variant="ButtonVariant.Ghost"
+                        Class="@(TabClass(series))" aria-pressed="@(_active.Value == series ? "true" : "false")"
+                        @onclick="() => _active.Value = series">
+                    <text class="text-xs font-normal text-muted-foreground">@series.Name</text>
+                    <text class="text-3xl font-bold leading-none">@(series.Values.Sum().ToString("N0", System.Globalization.CultureInfo.InvariantCulture))</text>
+                </Button>
+            }
+        </div>
+    </div>
+    <div class="flex w-full min-w-0 flex-col px-6 pt-16 pb-6">
+        <Chart Kind="ChartKind.Bar" Labels="@Days" Series="@(new[] { _active.Value })"
+               ShowAxis="false" ShowLegend="false" Height="210" />
+        <div class="flex justify-between px-3 text-xs text-muted-foreground">
+            @foreach (int day in Ticks)
+            {
+                <text @key="day">@($"Apr {day}")</text>
+            }
+        </div>
+    </div>
+</Card>
+
+@code {
+    static readonly string[] Days = Enumerable.Range(1, 30).Select(day => $"Apr {day}").ToArray();
+    static readonly int[] Ticks = [2, 6, 10, 14, 18, 22, 26, 30];
+    static readonly ChartDataSeries[] Traffic =
+    [
+        new("Desktop", [222, 97, 167, 242, 373, 301, 245, 409, 59, 261, 327, 292, 342, 137, 120, 138, 446, 364, 243, 89, 137, 224, 138, 387, 215, 75, 383, 122, 315, 454], "#2b7fff"),
+        new("Mobile", [150, 180, 120, 260, 290, 340, 180, 320, 110, 190, 350, 210, 380, 220, 170, 190, 360, 410, 180, 150, 200, 170, 230, 290, 250, 130, 420, 180, 240, 380], "#8ec5ff"),
+    ];
+
+    readonly State<ChartDataSeries> _active = new(Traffic[0]);
+    string TabClass(ChartDataSeries series) =>
+        "gallery-chart-tab flex-col items-start gap-1 rounded-none border-l text-left" +
+        (_active.Value == series ? " bg-muted/50" : "");
+}

@@ -1,0 +1,7 @@
+<Calendar SelectionMode="CalendarSelectionMode.Range" NumberOfMonths="2"
+          DefaultDisplayDate="@Start" DefaultRangeStart="@Start" DefaultRangeEnd="@Start.AddDays(30)"
+          Class="rounded-lg border" />
+
+@code {
+    static readonly DateTime Start = new(DateTime.Today.Year, 1, 12);
+}

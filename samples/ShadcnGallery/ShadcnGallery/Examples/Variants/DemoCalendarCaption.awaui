@@ -1,0 +1,1 @@
+<Calendar DefaultSelectedDate="@DateTime.Today" CaptionLayout="CalendarCaptionLayout.Dropdown" Class="rounded-lg border" />

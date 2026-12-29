@@ -1,0 +1,28 @@
+<div class="flex w-full max-w-sm flex-col gap-5">
+    <Marker AsChild>
+        <AwAUI.UI.Button @onclick="() => _open.Value = !_open.Value">
+            <MarkerIcon><Svg Document="@GalleryIcons.GitBranch" Class="size-4" /></MarkerIcon>
+            <MarkerContent>View the pull request</MarkerContent>
+        </AwAUI.UI.Button>
+    </Marker>
+    @if (_open.Value)
+    {
+        <Card Size="CardSize.Sm">
+            <CardHeader>
+                <CardTitle>Update navigation menu</CardTitle>
+                <CardDescription>@(_reverted.Value ? "Reverted" : "Merged")</CardDescription>
+            </CardHeader>
+        </Card>
+    }
+    <Marker AsChild>
+        <AwAUI.UI.Button @onclick="() => _reverted.Value = !_reverted.Value">
+            <MarkerIcon><Svg Document="@LucideIcons.RotateCcw" Class="size-4" /></MarkerIcon>
+            <MarkerContent>@(_reverted.Value ? "Restore this change" : "Revert this change")</MarkerContent>
+        </AwAUI.UI.Button>
+    </Marker>
+</div>
+
+@code {
+    readonly State<bool> _open = new(false);
+    readonly State<bool> _reverted = new(false);
+}

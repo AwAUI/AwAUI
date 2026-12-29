@@ -1,0 +1,85 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <DropdownMenu>
+        <DropdownMenuTrigger AsChild>
+            <Button Id="sg-rtl-menu" Variant="ButtonVariant.Outline">افتح القائمة</Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent Class="w-36">
+            <DropdownMenuGroup>
+                <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>الحساب</DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent>
+                        <DropdownMenuGroup>
+                            <DropdownMenuItem>
+                                <Svg Document="@LucideIcons.User" Class="size-4" />
+                                الملف الشخصي
+                            </DropdownMenuItem>
+                            <DropdownMenuItem>
+                                <Svg Document="@GalleryIcons.CreditCard" Class="size-4" />
+                                الفوترة
+                            </DropdownMenuItem>
+                            <DropdownMenuItem>
+                                <Svg Document="@LucideIcons.Settings" Class="size-4" />
+                                الإعدادات
+                            </DropdownMenuItem>
+                        </DropdownMenuGroup>
+                    </DropdownMenuSubContent>
+                </DropdownMenuSub>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+                <DropdownMenuLabel>الفريق</DropdownMenuLabel>
+                <DropdownMenuItem>الفريق</DropdownMenuItem>
+                <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>دعوة المستخدمين</DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent>
+                        <DropdownMenuItem>البريد الإلكتروني</DropdownMenuItem>
+                        <DropdownMenuItem>رسالة</DropdownMenuItem>
+                        <DropdownMenuSub>
+                            <DropdownMenuSubTrigger>المزيد</DropdownMenuSubTrigger>
+                            <DropdownMenuSubContent>
+                                <DropdownMenuItem>تقويم</DropdownMenuItem>
+                                <DropdownMenuItem>دردشة</DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem>خطاف ويب</DropdownMenuItem>
+                            </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem>متقدم...</DropdownMenuItem>
+                    </DropdownMenuSubContent>
+                </DropdownMenuSub>
+                <DropdownMenuItem>
+                    فريق جديد
+                    <DropdownMenuShortcut>⌘+T</DropdownMenuShortcut>
+                </DropdownMenuItem>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+                <DropdownMenuLabel>عرض</DropdownMenuLabel>
+                <DropdownMenuCheckboxItem Checked="@_statusBar.Value" CheckedChanged="v => _statusBar.Value = v">شريط الحالة</DropdownMenuCheckboxItem>
+                <DropdownMenuCheckboxItem Checked="@_activityBar.Value" CheckedChanged="v => _activityBar.Value = v">شريط النشاط</DropdownMenuCheckboxItem>
+                <DropdownMenuCheckboxItem Checked="@_panel.Value" CheckedChanged="v => _panel.Value = v">اللوحة</DropdownMenuCheckboxItem>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+                <DropdownMenuLabel>الموضع</DropdownMenuLabel>
+                <DropdownMenuRadioGroup Value="@_selection.Value" ValueChanged="v => _selection.Value = v">
+                    <DropdownMenuRadioItem Value="top">أعلى</DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem Value="bottom">أسفل</DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem Value="right">يمين</DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem Value="left">يسار</DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+                <DropdownMenuItem Destructive>تسجيل الخروج</DropdownMenuItem>
+            </DropdownMenuGroup>
+        </DropdownMenuContent>
+    </DropdownMenu>
+</DirectionProvider>
+
+@code {
+    readonly State<bool> _statusBar = new(true);
+    readonly State<bool> _activityBar = new(false);
+    readonly State<bool> _panel = new(false);
+    readonly State<string> _selection = new("bottom");
+}

@@ -1,0 +1,20 @@
+<Select>
+    <SelectTrigger Class="w-full max-w-48">
+        <SelectValue Placeholder="Select a fruit" />
+    </SelectTrigger>
+    <SelectContent>
+        <SelectGroup>
+            <SelectLabel>Fruits</SelectLabel>
+            <SelectItem Value="apple">Apple</SelectItem>
+            <SelectItem Value="banana">Banana</SelectItem>
+            <SelectItem Value="blueberry">Blueberry</SelectItem>
+        </SelectGroup>
+        <SelectSeparator />
+        <SelectGroup>
+            <SelectLabel>Vegetables</SelectLabel>
+            <SelectItem Value="carrot">Carrot</SelectItem>
+            <SelectItem Value="broccoli">Broccoli</SelectItem>
+            <SelectItem Value="spinach">Spinach</SelectItem>
+        </SelectGroup>
+    </SelectContent>
+</Select>

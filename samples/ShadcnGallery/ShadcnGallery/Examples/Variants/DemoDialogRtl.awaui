@@ -1,0 +1,33 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Dialog>
+        <DialogTrigger AsChild>
+            <Button Variant="ButtonVariant.Outline">فتح الحوار</Button>
+        </DialogTrigger>
+        <DialogContent Class="sm:max-w-[425px]">
+            <DialogHeader>
+                <DialogTitle>تعديل الملف الشخصي</DialogTitle>
+                <DialogDescription>قم بإجراء تغييرات على ملفك الشخصي هنا. انقر فوق حفظ عند الانتهاء.</DialogDescription>
+            </DialogHeader>
+            <div class="flex flex-col gap-4">
+                <div class="flex flex-col gap-3">
+                    <Label For="rtl-name-1">الاسم</Label>
+                    <Input Id="rtl-name-1" Name="name" DefaultValue="Pedro Duarte" />
+                </div>
+                <div class="flex flex-col gap-3">
+                    <Label For="rtl-username-1">اسم المستخدم</Label>
+                    <Input Id="rtl-username-1" Name="username" DefaultValue="@UserName" />
+                </div>
+            </div>
+            <DialogFooter>
+                <DialogClose AsChild>
+                    <Button Variant="ButtonVariant.Outline">إلغاء</Button>
+                </DialogClose>
+                <DialogClose AsChild><Button>حفظ التغييرات</Button></DialogClose>
+            </DialogFooter>
+        </DialogContent>
+    </Dialog>
+</DirectionProvider>
+
+@code {
+    const string UserName = "@peduarte";
+}

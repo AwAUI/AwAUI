@@ -1,0 +1,19 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    <CodeBlock FileName="Python" Language="python" Code="@Python" />
+    <CodeBlock FileName="SQL" Language="sql" Code="@Sql" Wrap />
+    <CodeBlock FileName="Shell" Language="shell" Code="@Shell" />
+</div>
+
+@code {
+    const string Python = """
+        def greet(name):
+            return f"Hello, {name}!"
+        """;
+    const string Sql = """
+        SELECT name, email FROM users WHERE active = TRUE ORDER BY name;
+        """;
+    const string Shell = """
+        pnpm install
+        pnpm dev
+        """;
+}

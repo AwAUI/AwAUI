@@ -1,0 +1,10 @@
+<HoverCard OpenDelay="10" CloseDelay="100">
+    <HoverCardTrigger AsChild>
+        <Button Variant="ButtonVariant.Link">Hover Here</Button>
+    </HoverCardTrigger>
+    <HoverCardContent Class="flex w-64 flex-col gap-0.5">
+        <text class="font-semibold">@@nextjs</text>
+        <text>The React Framework – created and maintained by @@vercel.</text>
+        <text class="mt-1 text-xs text-muted-foreground">Joined December 2021</text>
+    </HoverCardContent>
+</HoverCard>

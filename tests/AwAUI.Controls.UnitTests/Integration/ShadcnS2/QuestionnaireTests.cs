@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AwAUI.Controls.UnitTests.Integration;
+using AwAUI.Platform;
 using AwAUI.UI;
 using UIText = AwAUI.UI.Text;
 
@@ -54,6 +55,52 @@ public class QuestionnaireTests
         Kind = QuestionnaireQuestionKind.Freeform,
         Placeholder = placeholder,
     };
+
+    [Fact]
+    public void Questionnaire_restores_answers_and_validates_before_advancing()
+    {
+        var question = Multiple("tools", "Choose two", "code", "docs", "tests");
+        question.Validate = answer => answer.Values?.Count == 2 ? null : "Choose exactly two.";
+        var h = Harness(() => new Questionnaire
+        {
+            Questions = [question, Single("when", "When?", "now", "later")],
+            DefaultAnswers = [new("tools", null, ["code", "unavailable"]), new("when", "later", null)],
+        });
+        Assert.Equal("true", A(Option(h, "code"), "aria-checked"));
+        h.Click(ActionButton(h, "questionnaire-next"));
+        Assert.Equal("Choose exactly two.", Slots(h, "questionnaire-error").Single().TextContent);
+        h.Click(Option(h, "tests"));
+        Assert.Empty(Slots(h, "questionnaire-error"));
+        h.Click(ActionButton(h, "questionnaire-next"));
+        Assert.Equal("true", A(Option(h, "later"), "aria-checked"));
+    }
+
+    [Fact]
+    public void Questionnaire_shortcuts_and_custom_choice_replace_each_other()
+    {
+        string? submitted = null;
+        var question = Single("scope", "Scope?", "one", "two");
+        question.AllowFreeform = true;
+        var h = Harness(() => new Questionnaire
+        {
+            Questions = [question], Shortcuts = QuestionnaireShortcutMode.Letters,
+            Submitted = answers => submitted = answers["scope"],
+        });
+        var inputs = Slots(h, "questionnaire-choice-input");
+        Assert.Equal("B", A(inputs[1], "aria-keyshortcuts"));
+        inputs[0].Focus();
+        h.Key(PhysicalKey.KeyB, "b");
+        Assert.Equal("true", A(Option(h, "two"), "aria-checked"));
+        h.Click(Slots(h, "questionnaire-input").Single());
+        h.TypeText("custom");
+        Assert.Equal("false", A(Option(h, "two"), "aria-checked"));
+        h.Click(ActionButton(h, "questionnaire-submit"));
+        Assert.Equal("custom", submitted);
+        h.Click(Option(h, "one"));
+        Assert.Equal("", ((InputElement)Slots(h, "questionnaire-input").Single()).Value);
+        h.Click(ActionButton(h, "questionnaire-submit"));
+        Assert.Equal("one", submitted);
+    }
 
     [Fact]
     public void Questionnaire_navigates_steps_and_records_a_single_choice()

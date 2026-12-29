@@ -1,0 +1,18 @@
+<Card Class="mx-auto w-full max-w-sm gap-4 pt-4 pb-0">
+    <CardHeader Class="px-4 gap-1">
+        <CardTitle>Terms of Service</CardTitle>
+        <CardDescription>Review the terms before accepting the agreement.</CardDescription>
+    </CardHeader>
+    <CardContent Class="px-0 -mb-4">
+        <div class="max-h-48 space-y-4 overflow-y-scroll border-t bg-muted/50 px-4 py-4 text-sm leading-relaxed">
+            <text>These terms govern your use of the workspace, including access to shared documents, project files, and collaboration tools.</text>
+            <text>You are responsible for the content you upload and for ensuring that your team has the appropriate permissions to view or edit it.</text>
+            <text>We may update features or limits as the service evolves. When those changes materially affect your workflow, we will notify your workspace administrators.</text>
+            <text>By continuing, you agree to keep your account credentials secure and to follow your organization's acceptable use policies.</text>
+        </div>
+    </CardContent>
+    <CardFooter Class="justify-end gap-2 p-4 border-t bg-muted/30">
+        <Button Variant="ButtonVariant.Outline">Decline</Button>
+        <Button>Accept</Button>
+    </CardFooter>
+</Card>

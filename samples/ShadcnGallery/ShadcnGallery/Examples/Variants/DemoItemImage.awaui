@@ -1,0 +1,24 @@
+<ItemGroup Class="w-full max-w-md gap-2">
+    @foreach (var track in Tracks)
+    {
+        <Item @key="track.Name" Variant="ItemVariant.Outline">
+            <ItemMedia Variant="ItemMediaVariant.Image">
+                @(new Image { Source = track.Cover, Alt = track.Name, Class = "size-10 rounded-md object-cover" })
+            </ItemMedia>
+            <ItemContent>
+                <ItemTitle>@track.Name</ItemTitle>
+                <ItemDescription>@track.Album</ItemDescription>
+            </ItemContent>
+            <ItemActions><text class="text-sm text-muted-foreground">@track.Time</text></ItemActions>
+        </Item>
+    }
+</ItemGroup>
+
+@code {
+    static readonly (string Name, string Album, string Time, ImageSource Cover)[] Tracks =
+    [
+        ("Midnight City", "Hurry Up, We're Dreaming", "4:03", GalleryImages.Event),
+        ("The Less I Know the Better", "Currents", "3:36", GalleryImages.Malyavko),
+        ("Bad Habits", "Equals", "3:51", GalleryImages.Byrom),
+    ];
+}

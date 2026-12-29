@@ -1,0 +1,6 @@
+<FieldGroup Class="mx-auto w-56">
+    <Field Orientation="FieldOrientation.Horizontal">
+        <Checkbox Id="terms-checkbox-basic" Name="terms-checkbox-basic" />
+        <FieldLabel For="terms-checkbox-basic">Accept terms and conditions</FieldLabel>
+    </Field>
+</FieldGroup>

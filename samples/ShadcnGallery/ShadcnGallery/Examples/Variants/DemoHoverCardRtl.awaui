@@ -1,0 +1,30 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <div class="flex flex-wrap items-center justify-center gap-2">
+        @foreach (var side in Sides)
+        {
+            <HoverCard @key="side" OpenDelay="10" CloseDelay="100">
+                <HoverCardTrigger AsChild>
+                    <Button Variant="ButtonVariant.Outline">@SideName(side)</Button>
+                </HoverCardTrigger>
+                <HoverCardContent Side="@side">
+                    <div class="flex flex-col gap-1">
+                        <text class="font-semibold">سماعات لاسلكية</text>
+                        <text class="text-sm text-muted-foreground">٩٩٫٩٩ $</text>
+                    </div>
+                </HoverCardContent>
+            </HoverCard>
+        }
+    </div>
+</DirectionProvider>
+
+@code {
+    static string SideName(Side side) => side switch
+    {
+        Side.Left => "يسار",
+        Side.Right => "يمين",
+        Side.Top => "أعلى",
+        _ => "أسفل",
+    };
+
+    static readonly Side[] Sides = [Side.Top, Side.Right, Side.Bottom, Side.Left];
+}

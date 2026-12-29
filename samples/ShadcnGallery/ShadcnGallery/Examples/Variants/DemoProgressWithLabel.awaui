@@ -1,0 +1,7 @@
+<Field Class="w-full max-w-sm">
+    <FieldLabel>
+        <span>Upload progress</span>
+        <span class="ml-auto">66%</span>
+    </FieldLabel>
+    <Progress Value="66" aria-label="Upload progress" />
+</Field>

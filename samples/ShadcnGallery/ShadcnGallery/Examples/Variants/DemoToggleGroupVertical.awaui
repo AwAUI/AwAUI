@@ -1,0 +1,15 @@
+<ToggleGroup Multiple Orientation="Orientation.Vertical" Spacing="1" DefaultValues="@Selected">
+    <ToggleGroupItem Value="bold" aria-label="Toggle bold">
+        <Svg Document="@GalleryIcons.Bold" Class="size-4" />
+    </ToggleGroupItem>
+    <ToggleGroupItem Value="italic" aria-label="Toggle italic">
+        <Svg Document="@GalleryIcons.Italic" Class="size-4" />
+    </ToggleGroupItem>
+    <ToggleGroupItem Value="underline" aria-label="Toggle underline">
+        <Svg Document="@GalleryIcons.Underline" Class="size-4" />
+    </ToggleGroupItem>
+</ToggleGroup>
+
+@code {
+    static readonly string[] Selected = ["bold", "italic"];
+}

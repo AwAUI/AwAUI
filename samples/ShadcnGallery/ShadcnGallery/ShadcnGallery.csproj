@@ -22,6 +22,8 @@
   <ItemGroup>
     <AwAUITailwindStylesheet Include="Styles/playground.css" ClassName="PlaygroundTailwind" />
     <!-- 同源源码展示：将真正编译运行的示例 .awaui 原样打包为嵌入资源 -->
-    <EmbeddedResource Include="Examples/*.awaui" LogicalName="ShadcnGallery.Examples.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Assets/*.jpg;Assets/*.png" />
+    <EmbeddedResource Include="Examples/*.awaui;Examples/Variants/*.awaui" LogicalName="ShadcnGallery.Examples.%(Filename)%(Extension)" />
+    <None Update="THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

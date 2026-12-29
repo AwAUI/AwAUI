@@ -1,0 +1,61 @@
+<div class="flex w-full max-w-sm flex-col gap-5">
+    <Message Align="MessageAlign.End">
+        <MessageAvatar>
+            <Avatar>
+                <AvatarImage Source="@GalleryImages.Avatar10" Alt="ME" />
+                <AvatarFallback>ME</AvatarFallback>
+            </Avatar>
+        </MessageAvatar>
+        <MessageContent>
+            <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.End">
+                <BubbleContent>Deploying to prod real quick.</BubbleContent>
+            </Bubble>
+        </MessageContent>
+    </Message>
+    <Message Align="MessageAlign.Start">
+        <MessageAvatar>
+            <Avatar>
+                <AvatarImage Source="@GalleryImages.Avatar02" Alt="R" />
+                <AvatarFallback>R</AvatarFallback>
+            </Avatar>
+        </MessageAvatar>
+        <MessageContent>
+            <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.Start">
+                <BubbleContent>It's 4:55 PM. On a Friday.</BubbleContent>
+            </Bubble>
+        </MessageContent>
+    </Message>
+    <Message Align="MessageAlign.End">
+        <MessageAvatar>
+            <Avatar>
+                <AvatarImage Source="@GalleryImages.Avatar10" Alt="ME" />
+                <AvatarFallback>ME</AvatarFallback>
+            </Avatar>
+        </MessageAvatar>
+        <MessageContent>
+            <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.End">
+                <BubbleContent>It's a one-line change.</BubbleContent>
+            </Bubble>
+            <MessageFooter>Delivered</MessageFooter>
+        </MessageContent>
+    </Message>
+    <Message Align="MessageAlign.Start">
+        <MessageAvatar>
+            <Avatar>
+                <AvatarImage Source="@GalleryImages.Avatar02" Alt="R" />
+                <AvatarFallback>R</AvatarFallback>
+            </Avatar>
+        </MessageAvatar>
+        <MessageContent>
+            <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.Start">
+                <BubbleContent>It's always a one-line change 😭.</BubbleContent>
+            </Bubble>
+            <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.Start">
+                <BubbleContent>Alright, let me take a look.</BubbleContent>
+            </Bubble>
+        </MessageContent>
+    </Message>
+    <Marker Variant="MarkerVariant.Separator">
+        <MarkerContent>Today</MarkerContent>
+    </Marker>
+</div>

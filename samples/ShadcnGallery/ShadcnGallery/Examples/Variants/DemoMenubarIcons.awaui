@@ -1,0 +1,40 @@
+<Menubar Class="w-72">
+    <MenubarMenu>
+        <MenubarTrigger>File</MenubarTrigger>
+        <MenubarContent>
+            <MenubarItem>
+                <Svg Document="@LucideIcons.File" Class="size-4" />
+                New File <MenubarShortcut>⌘N</MenubarShortcut>
+            </MenubarItem>
+            <MenubarItem>
+                <Svg Document="@LucideIcons.Folder" Class="size-4" />
+                Open Folder
+            </MenubarItem>
+            <MenubarSeparator />
+            <MenubarItem>
+                <Svg Document="@LucideIcons.Save" Class="size-4" />
+                Save <MenubarShortcut>⌘S</MenubarShortcut>
+            </MenubarItem>
+        </MenubarContent>
+    </MenubarMenu>
+    <MenubarMenu>
+        <MenubarTrigger>More</MenubarTrigger>
+        <MenubarContent>
+            <MenubarGroup>
+                <MenubarItem>
+                    <Svg Document="@LucideIcons.Settings" Class="size-4" />
+                    Settings
+                </MenubarItem>
+                <MenubarItem>
+                    <Svg Document="@LucideIcons.HelpCircle" Class="size-4" />
+                    Help
+                </MenubarItem>
+                <MenubarSeparator />
+                <MenubarItem Destructive>
+                    <Svg Document="@LucideIcons.Trash" Class="size-4" />
+                    Delete
+                </MenubarItem>
+            </MenubarGroup>
+        </MenubarContent>
+    </MenubarMenu>
+</Menubar>

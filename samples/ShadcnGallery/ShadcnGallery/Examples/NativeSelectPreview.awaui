@@ -1,0 +1,7 @@
+<NativeSelect>
+    <NativeSelectOption Value="">Select status</NativeSelectOption>
+    <NativeSelectOption Value="todo">Todo</NativeSelectOption>
+    <NativeSelectOption Value="in-progress">In Progress</NativeSelectOption>
+    <NativeSelectOption Value="done">Done</NativeSelectOption>
+    <NativeSelectOption Value="cancelled">Cancelled</NativeSelectOption>
+</NativeSelect>

@@ -1,0 +1,44 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Table>
+        <TableCaption>قائمة بفواتيرك الأخيرة.</TableCaption>
+        <TableHeader>
+            <TableRow>
+                <TableHead Class="w-[100px]">الفاتورة</TableHead>
+                <TableHead>الحالة</TableHead>
+                <TableHead>الطريقة</TableHead>
+                <TableHead Class="text-right">المبلغ</TableHead>
+            </TableRow>
+        </TableHeader>
+        <TableBody>
+            @foreach (var row in Invoices)
+            {
+                <TableRow @key="row.Id">
+                    <TableCell Class="font-medium">@row.Id</TableCell>
+                    <TableCell>@row.Status</TableCell>
+                    <TableCell>@row.Method</TableCell>
+                    <TableCell Class="text-right">@row.Amount</TableCell>
+                </TableRow>
+            }
+        </TableBody>
+        <TableFooter>
+            <TableRow>
+                <TableCell ColSpan="3">الإجمالي</TableCell>
+                <TableCell Class="text-right">$2,500.00</TableCell>
+            </TableRow>
+        </TableFooter>
+    </Table>
+</DirectionProvider>
+
+@code {
+    public sealed record Invoice(string Id, string Status, string Method, string Amount);
+    static readonly Invoice[] Invoices =
+    [
+        new("INV001", "مدفوع", "بطاقة ائتمانية", "$250.00"),
+        new("INV002", "قيد الانتظار", "PayPal", "$150.00"),
+        new("INV003", "غير مدفوع", "تحويل بنكي", "$350.00"),
+        new("INV004", "مدفوع", "بطاقة ائتمانية", "$450.00"),
+        new("INV005", "مدفوع", "PayPal", "$550.00"),
+        new("INV006", "قيد الانتظار", "تحويل بنكي", "$200.00"),
+        new("INV007", "غير مدفوع", "بطاقة ائتمانية", "$550.00"),
+    ];
+}

@@ -1,0 +1,57 @@
+@using System.Linq
+
+<div class="w-full overflow-hidden rounded-md border">
+    <Table Columns="42px 1fr 1.6fr 64px">
+        <TableHeader>
+            <TableRow>
+                <TableHead>
+                    <Checkbox Id="people-select-all" aria-label="Select all"
+                              Checked="@(_selection.Value.Count == People.Length)"
+                              Indeterminate="@(_selection.Value.Count > 0 && _selection.Value.Count < People.Length)"
+                              CheckedChanged="@SelectAll" />
+                </TableHead>
+                <TableHead>Name</TableHead>
+                <TableHead>Email</TableHead>
+                <TableHead>Role</TableHead>
+            </TableRow>
+        </TableHeader>
+        <TableBody>
+            @foreach (var person in People)
+            {
+                <TableRow @key="person.Id" Class="@(_selection.Value.Contains(person.Id) ? "bg-muted" : "")">
+                    <TableCell>
+                        <Checkbox Id="@($"people-{person.Id}")" aria-label="@($"Select {person.Name}")"
+                                  Checked="@_selection.Value.Contains(person.Id)"
+                                  CheckedChanged="@(selected => SelectRow(person.Id, selected))" />
+                    </TableCell>
+                    <TableCell Class="font-medium">@person.Name</TableCell>
+                    <TableCell>@person.Email</TableCell>
+                    <TableCell>@person.Role</TableCell>
+                </TableRow>
+            }
+        </TableBody>
+    </Table>
+</div>
+
+@code {
+    public sealed record Person(int Id, string Name, string Email, string Role);
+    static readonly Person[] People =
+    [
+        new(1, "Sarah Chen", "sarah.chen@example.com", "Admin"),
+        new(2, "Marcus Rodriguez", "marcus.rodriguez@example.com", "User"),
+        new(3, "Priya Patel", "priya.patel@example.com", "User"),
+        new(4, "David Kim", "david.kim@example.com", "Editor"),
+    ];
+    readonly State<HashSet<int>> _selection = new(new HashSet<int> { 1 });
+
+    void SelectAll(bool selected) =>
+        _selection.Value = selected ? People.Select(person => person.Id).ToHashSet() : [];
+
+    void SelectRow(int id, bool selected)
+    {
+        var rows = new HashSet<int>(_selection.Value);
+        if (selected) rows.Add(id);
+        else rows.Remove(id);
+        _selection.Value = rows;
+    }
+}

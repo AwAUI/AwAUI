@@ -1,0 +1,66 @@
+<div class="flex w-full min-h-72 max-w-sm min-w-0 flex-col gap-4 py-6 text-sm">
+    <Message Align="MessageAlign.End">
+        <MessageContent>
+            <Bubble Align="BubbleAlign.End" Variant="BubbleVariant.Muted">
+                <BubbleContent>@Question</BubbleContent>
+            </Bubble>
+        </MessageContent>
+    </Message>
+    <Message>
+        <MessageContent Class="w-full min-w-0 gap-4">
+            <div @key="_run.Value" class="flex w-full min-w-0 flex-col gap-2">
+                @Children
+            </div>
+            @if (_length.Value > 0)
+            {
+                <text class="text-sm leading-relaxed">@(Reply[..Math.Min(Reply.Length, _length.Value)])</text>
+            }
+        </MessageContent>
+    </Message>
+    @if (!_busy.Value)
+    {
+        <Button Id="ai-replay" Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" Class="mt-auto self-start"
+                @onclick="Replay">Replay</Button>
+    }
+</div>
+
+@code {
+    public string Question { get; set; } = "";
+    public string Reply { get; set; } = "";
+    public int Steps { get; set; } = 1;
+    public Action<int>? StepChanged { get; set; }
+    public NodeList? Children { get; set; }
+
+    readonly State<int> _run = new(0);
+    readonly State<bool> _busy = new(false);
+    readonly State<int> _length = new(int.MaxValue);
+    int _step;
+    IDisposable? _timer;
+
+    void Replay()
+    {
+        if (_busy.Value) return;
+        _busy.Value = true;
+        _run.Value++;
+        _length.Value = 0;
+        _step = 0;
+        StepChanged?.Invoke(0);
+        _timer = Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(600), AdvanceStep);
+    }
+
+    void AdvanceStep()
+    {
+        StepChanged?.Invoke(++_step);
+        if (_step < Steps) _timer = Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(600), AdvanceStep);
+        else TypeReply();
+    }
+
+    void TypeReply()
+    {
+        _length.Value = Math.Min(_length.Value + 6, Reply.Length);
+        _busy.Value = _length.Value < Reply.Length;
+        if (_busy.Value) _timer = Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(50), TypeReply);
+    }
+
+    protected override void OnUnmount() => _timer?.Dispose();
+}

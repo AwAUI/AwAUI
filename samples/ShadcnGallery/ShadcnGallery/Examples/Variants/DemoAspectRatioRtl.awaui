@@ -1,0 +1,13 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <div class="flex w-full max-w-sm flex-col">
+        <AspectRatio Ratio="@(16d / 9)" Class="rounded-lg bg-muted">
+            @(new Image
+            {
+                Source = GalleryImages.Event,
+                Alt = "Photo",
+                Class = "h-full w-full rounded-lg object-cover grayscale dark:brightness-[0.2]",
+            })
+        </AspectRatio>
+        <text class="mt-2 text-center text-sm text-muted-foreground">منظر طبيعي جميل</text>
+    </div>
+</DirectionProvider>

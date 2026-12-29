@@ -1,0 +1,40 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    <Questionnaire Questions="@Questions"
+                   Answered="@OnAnswer" Submitted="@Submit" />
+    @if (_result.Value.Length > 0)
+    {
+        <text class="text-sm text-muted-foreground" role="status">@_result.Value</text>
+    }
+</div>
+
+@code {
+    static readonly QuestionnaireQuestion[] Questions =
+    [
+        new()
+        {
+            Id = "approach",
+            Prompt = "How should the agent approach this refactor?",
+            Description = "Choose a strategy or write a more specific instruction.",
+            AllowFreeform = true,
+            Placeholder = "Describe another approach…",
+            Options =
+            [
+                new() { Value = "incremental", Label = "Make the smallest safe change" },
+                new() { Value = "module", Label = "Refactor one module at a time" },
+                new() { Value = "rewrite", Label = "Replace the implementation completely" },
+            ],
+        },
+    ];
+
+    readonly State<string> _result = new("");
+
+    void OnAnswer(QuestionnaireAnswer answer)
+    {
+        _result.Value = "";
+    }
+
+    void Submit(IReadOnlyDictionary<string, string> answers)
+    {
+        _result.Value = "Saved " + string.Join(" · ", answers.Values);
+    }
+}

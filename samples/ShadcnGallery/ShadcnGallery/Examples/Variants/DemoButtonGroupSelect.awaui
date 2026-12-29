@@ -1,0 +1,19 @@
+<ButtonGroup>
+    <Select DefaultValue="USD">
+        <SelectTrigger Class="font-mono"><SelectValue /></SelectTrigger>
+        <SelectContent Class="min-w-24">
+            @foreach (var currency in Currencies)
+            {
+                <SelectItem @key="currency" Value="@currency">@currency</SelectItem>
+            }
+        </SelectContent>
+    </Select>
+    <Input Placeholder="10.00" Class="w-32" aria-label="Amount" />
+    <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon" aria-label="Send">
+        <Svg Document="@LucideIcons.ArrowRight" Class="size-4" />
+    </Button>
+</ButtonGroup>
+
+@code {
+    static readonly string[] Currencies = ["USD", "EUR", "GBP", "JPY", "CAD", "AUD", "CNY"];
+}

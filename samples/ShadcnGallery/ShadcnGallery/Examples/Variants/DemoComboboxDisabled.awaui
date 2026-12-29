@@ -1,0 +1,10 @@
+<Combobox Disabled Placeholder="Select a framework" Class="w-full max-w-xs">
+    <ComboboxEmpty Text="No items found." />
+    <ComboboxGroup>
+        <ComboboxItem Value="next.js">Next.js</ComboboxItem>
+        <ComboboxItem Value="sveltekit">SvelteKit</ComboboxItem>
+        <ComboboxItem Value="nuxt">Nuxt.js</ComboboxItem>
+        <ComboboxItem Value="remix">Remix</ComboboxItem>
+        <ComboboxItem Value="astro">Astro</ComboboxItem>
+    </ComboboxGroup>
+</Combobox>

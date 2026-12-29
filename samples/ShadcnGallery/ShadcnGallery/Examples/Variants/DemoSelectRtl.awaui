@@ -1,0 +1,17 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Select>
+        <SelectTrigger Class="w-[180px]">
+            <SelectValue Placeholder="اختر فاكهة" />
+        </SelectTrigger>
+        <SelectContent>
+            <SelectGroup>
+                <SelectLabel>الفواكه</SelectLabel>
+                <SelectItem Value="apple">تفاح</SelectItem>
+                <SelectItem Value="banana">موز</SelectItem>
+                <SelectItem Value="blueberry">توت أزرق</SelectItem>
+                <SelectItem Value="grapes">عنب</SelectItem>
+                <SelectItem Value="pineapple">أناناس</SelectItem>
+            </SelectGroup>
+        </SelectContent>
+    </Select>
+</DirectionProvider>

@@ -1,0 +1,10 @@
+<Tooltip>
+    <TooltipTrigger AsChild>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.IconSm">
+            <Svg Document="@LucideIcons.Save" Class="size-4" />
+        </Button>
+    </TooltipTrigger>
+    <TooltipContent>
+        Save Changes <Kbd>S</Kbd>
+    </TooltipContent>
+</Tooltip>

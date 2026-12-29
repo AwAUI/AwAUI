@@ -1,0 +1,28 @@
+<Trace Class="w-full max-w-md">
+    <TraceCollapsible Status="TraceStatusKind.Complete" DefaultOpen>
+        <TraceCollapsibleTrigger>
+            <TraceStatus Status="TraceStatusKind.Complete" />
+            <TraceTitle>Ran node --version</TraceTitle>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <CodeBlock Code="@Output" Language="shell" ShowLineNumbers="false" />
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+    <TraceCollapsible Status="TraceStatusKind.Complete" Open="@_open.Value" OpenChanged="@(open => _open.Value = open)">
+        <TraceCollapsibleTrigger>
+            <TraceStatus Status="TraceStatusKind.Complete" />
+            <TraceTitle>Ran pnpm --version</TraceTitle>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <CodeBlock ShowLineNumbers="false" Code="10.33.4" />
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+</Trace>
+<Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => _open.Value = !_open.Value">
+    @(_open.Value ? "Collapse" : "Expand")
+</Button>
+
+@code {
+    const string Output = "$ node --version\nv24.18.0";
+    readonly State<bool> _open = new(false);
+}

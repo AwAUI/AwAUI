@@ -1,0 +1,24 @@
+<div class="flex flex-wrap justify-center gap-2">
+    @foreach (var item in Positions)
+    {
+        <Fragment @key="item.Position">
+            <Button Variant="ButtonVariant.Outline"
+                    @onclick="() => item.Store.Show(EventTitle)">@item.Label</Button>
+            <Toaster Store="@item.Store" Position="@item.Position" />
+        </Fragment>
+    }
+</div>
+
+@code {
+    readonly (ToasterPosition Position, string Label, ToastStore Store)[] Positions =
+    [
+        (ToasterPosition.TopLeft, "Top Left", new()),
+        (ToasterPosition.TopCenter, "Top Center", new()),
+        (ToasterPosition.TopRight, "Top Right", new()),
+        (ToasterPosition.BottomLeft, "Bottom Left", new()),
+        (ToasterPosition.BottomCenter, "Bottom Center", new()),
+        (ToasterPosition.BottomRight, "Bottom Right", new()),
+    ];
+
+    const string EventTitle = "Event has been created";
+}

@@ -1,0 +1,14 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <div class="flex w-full max-w-md flex-col gap-4">
+        <Alert>
+            <Svg Document="@LucideIcons.CircleCheck" Class="size-4" />
+            <AlertTitle>تم الدفع بنجاح</AlertTitle>
+            <AlertDescription>تمت معالجة دفعتك البالغة 29.99 دولارًا. تم إرسال إيصال إلى عنوان بريدك الإلكتروني.</AlertDescription>
+        </Alert>
+        <Alert>
+            <Svg Document="@LucideIcons.Info" Class="size-4" />
+            <AlertTitle>ميزة جديدة متاحة</AlertTitle>
+            <AlertDescription>لقد أضفنا دعم الوضع الداكن. يمكنك تفعيله في إعدادات حسابك.</AlertDescription>
+        </Alert>
+    </div>
+</DirectionProvider>

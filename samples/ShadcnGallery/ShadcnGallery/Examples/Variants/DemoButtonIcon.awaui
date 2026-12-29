@@ -1,0 +1,3 @@
+<Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon">
+    <Svg Document="@GalleryIcons.CircleFadingArrowUp" Class="size-4" />
+</Button>

@@ -1,0 +1,18 @@
+<AlertDialog>
+    <AlertDialogTrigger AsChild>
+        <Button Variant="ButtonVariant.Outline">Show Dialog</Button>
+    </AlertDialogTrigger>
+    <AlertDialogContent Size="AlertDialogSize.Sm">
+        <AlertDialogHeader>
+            <AlertDialogMedia>
+                <Svg Document="@GalleryIcons.Bluetooth" Class="size-4" />
+            </AlertDialogMedia>
+            <AlertDialogTitle>Allow accessory to connect?</AlertDialogTitle>
+            <AlertDialogDescription>Do you want to allow the USB accessory to connect to this device?</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+            <AlertDialogCancel>Don't allow</AlertDialogCancel>
+            <AlertDialogAction>Allow</AlertDialogAction>
+        </AlertDialogFooter>
+    </AlertDialogContent>
+</AlertDialog>

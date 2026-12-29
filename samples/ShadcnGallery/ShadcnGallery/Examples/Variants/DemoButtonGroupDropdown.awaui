@@ -1,0 +1,45 @@
+<ButtonGroup>
+    <Button Variant="ButtonVariant.Outline">Follow</Button>
+    <DropdownMenu>
+        <DropdownMenuTrigger AsChild>
+            <Button Variant="ButtonVariant.Outline" Class="pl-2!">
+                <Svg Document="@LucideIcons.ChevronDown" Class="size-4" />
+            </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent Align="PopperAlign.End" Class="w-44">
+            <DropdownMenuGroup>
+                <DropdownMenuItem>
+                    <Svg Document="@GalleryIcons.VolumeOff" Class="size-4" />
+                    Mute Conversation
+                </DropdownMenuItem>
+                <DropdownMenuItem>
+                    <Svg Document="@LucideIcons.Check" Class="size-4" />
+                    Mark as Read
+                </DropdownMenuItem>
+                <DropdownMenuItem>
+                    <Svg Document="@LucideIcons.TriangleAlert" Class="size-4" />
+                    Report Conversation
+                </DropdownMenuItem>
+                <DropdownMenuItem>
+                    <Svg Document="@GalleryIcons.UserRoundX" Class="size-4" />
+                    Block User
+                </DropdownMenuItem>
+                <DropdownMenuItem>
+                    <Svg Document="@GalleryIcons.Share" Class="size-4" />
+                    Share Conversation
+                </DropdownMenuItem>
+                <DropdownMenuItem>
+                    <Svg Document="@LucideIcons.Copy" Class="size-4" />
+                    Copy Conversation
+                </DropdownMenuItem>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+                <DropdownMenuItem Destructive>
+                    <Svg Document="@LucideIcons.Trash" Class="size-4" />
+                    Delete Conversation
+                </DropdownMenuItem>
+            </DropdownMenuGroup>
+        </DropdownMenuContent>
+    </DropdownMenu>
+</ButtonGroup>

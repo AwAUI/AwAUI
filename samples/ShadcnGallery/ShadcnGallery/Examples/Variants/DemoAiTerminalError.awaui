@@ -1,0 +1,24 @@
+<Trace Class="max-w-sm">
+    <TraceCollapsible>
+        <TraceCollapsibleTrigger>
+            <TraceLine>
+                <TraceIcon><Svg Document="@LucideIcons.Terminal" Class="size-3.5" /></TraceIcon>
+                <TraceTitle>Ran pnpm install</TraceTitle>
+            </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <CodeBlock Code="Lockfile is up to date&#10;Done in 1.8s" Language="shell" ShowLineNumbers="false" Wrap="true" />
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+    <TraceCollapsible DefaultOpen="true" Status="TraceStatusKind.Error">
+        <TraceCollapsibleTrigger>
+            <TraceLine Status="TraceStatusKind.Error">
+                <TraceIcon><Svg Document="@LucideIcons.CircleX" Class="size-3.5" /></TraceIcon>
+                <TraceTitle>pnpm lint exited with code 1</TraceTitle>
+            </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <CodeBlock Code="app/page.tsx:12:8&#10;error  Unexpected any. Specify a different type." Language="shell" ShowLineNumbers="false" Wrap="true" />
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+</Trace>

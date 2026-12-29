@@ -1,0 +1,4 @@
+<Field Orientation="FieldOrientation.Horizontal">
+    <Input InputType="search" Placeholder="Search..." />
+    <Button>Search</Button>
+</Field>

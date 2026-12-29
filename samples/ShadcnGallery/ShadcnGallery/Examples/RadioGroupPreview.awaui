@@ -1,0 +1,14 @@
+<RadioGroup DefaultValue="comfortable">
+    <div class="flex items-center gap-3">
+        <RadioGroupItem Value="default" Id="r1" />
+        <Label For="r1">Default</Label>
+    </div>
+    <div class="flex items-center gap-3">
+        <RadioGroupItem Value="comfortable" Id="r2" />
+        <Label For="r2">Comfortable</Label>
+    </div>
+    <div class="flex items-center gap-3">
+        <RadioGroupItem Value="compact" Id="r3" />
+        <Label For="r3">Compact</Label>
+    </div>
+</RadioGroup>

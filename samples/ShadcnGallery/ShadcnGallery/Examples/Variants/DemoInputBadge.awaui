@@ -1,0 +1,7 @@
+<Field>
+    <FieldLabel For="input-badge">
+        Webhook URL
+        <Badge Variant="BadgeVariant.Secondary" Class="ml-auto">Beta</Badge>
+    </FieldLabel>
+    <Input Id="input-badge" InputType="url" Placeholder="https://api.example.com/webhook" />
+</Field>

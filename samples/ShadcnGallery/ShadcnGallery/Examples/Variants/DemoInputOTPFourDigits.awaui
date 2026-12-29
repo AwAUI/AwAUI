@@ -1,0 +1,8 @@
+<InputOTP MaxLength="4">
+    <InputOTPGroup>
+        <InputOTPSlot Index="0" />
+        <InputOTPSlot Index="1" />
+        <InputOTPSlot Index="2" />
+        <InputOTPSlot Index="3" />
+    </InputOTPGroup>
+</InputOTP>

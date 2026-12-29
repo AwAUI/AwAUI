@@ -1,0 +1,11 @@
+<Progress Value="@_progress.Value" Class="w-[60%]" />
+
+@code {
+    readonly State<double> _progress = new(13);
+    IDisposable? _timer;
+
+    protected override void OnMount() =>
+        _timer = Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(500), () => _progress.Value = 66);
+
+    protected override void OnUnmount() => _timer?.Dispose();
+}

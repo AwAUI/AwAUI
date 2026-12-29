@@ -1,0 +1,19 @@
+<Empty>
+    <EmptyHeader>
+        <EmptyMedia Variant="EmptyMediaVariant.Icon">
+            <Svg Document="@GalleryIcons.FolderCode" Class="size-6" />
+        </EmptyMedia>
+        <EmptyTitle>No Projects Yet</EmptyTitle>
+        <EmptyDescription>You haven't created any projects yet. Get started by creating your first project.</EmptyDescription>
+    </EmptyHeader>
+    <EmptyContent>
+        <div class="flex gap-2">
+            <Button>Create Project</Button>
+            <Button Variant="ButtonVariant.Outline">Import Project</Button>
+        </div>
+    </EmptyContent>
+    <Button Variant="ButtonVariant.Link" Class="text-muted-foreground" Size="ButtonSize.Sm">
+        Learn More
+        <Svg Document="@LucideIcons.ArrowUpRight" Class="size-4" />
+    </Button>
+</Empty>

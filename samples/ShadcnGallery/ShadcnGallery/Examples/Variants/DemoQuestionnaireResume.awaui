@@ -1,0 +1,64 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    <Questionnaire Questions="@Questions" DefaultStep="1" DefaultAnswers="@Saved"
+                   Answered="@OnAnswer" Submitted="@Submit" />
+    @if (_result.Value.Length > 0)
+    {
+        <text class="text-sm text-muted-foreground" role="status">@_result.Value</text>
+    }
+</div>
+
+@code {
+    static readonly QuestionnaireQuestion[] Questions =
+    [
+        new()
+        {
+            Id = "change",
+            Prompt = "What kind of migration is this?",
+            Description = "This answer was saved during the previous session.",
+            Options =
+            [
+                new() { Value = "incremental", Label = "Incremental migration" },
+                new() { Value = "cutover", Label = "Single cutover" },
+            ],
+        },
+        new()
+        {
+            Id = "verification",
+            Prompt = "How should the migration be verified?",
+            Description = "These checks were selected during the previous session.",
+            Kind = QuestionnaireQuestionKind.MultipleChoice,
+            Options =
+            [
+                new() { Value = "tests", Label = "Run migration tests" },
+                new() { Value = "typecheck", Label = "Run the typecheck" },
+                new() { Value = "manual", Label = "Perform a manual smoke test" },
+            ],
+        },
+        new()
+        {
+            Id = "notes",
+            Prompt = "Anything else the agent should remember?",
+            Description = "This note was saved with the draft.",
+            Skippable = true,
+            Kind = QuestionnaireQuestionKind.Freeform,
+        },
+    ];
+
+    static readonly QuestionnaireAnswer[] Saved =
+    [
+        new("change", "incremental", null),
+        new("verification", null, ["tests", "typecheck"]),
+        new("notes", "Keep the existing public API stable.", null),
+    ];
+    readonly State<string> _result = new("");
+
+    void OnAnswer(QuestionnaireAnswer answer)
+    {
+        _result.Value = "";
+    }
+
+    void Submit(IReadOnlyDictionary<string, string> answers)
+    {
+        _result.Value = "Saved " + string.Join(" · ", answers.Values);
+    }
+}

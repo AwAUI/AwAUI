@@ -1,0 +1,72 @@
+<AiReplay Question="Run the checks, then build the app." Steps="3" StepChanged="step => _step.Value = step"
+          Reply="The checks passed and the production build generated the static pages.">
+    <Trace>
+        @if (_step.Value == 0)
+        {
+            <TraceLine Status="TraceStatusKind.Running">
+                <Spinner Class="size-3.5" />
+                <TraceTitle>Running pnpm lint</TraceTitle>
+            </TraceLine>
+        }
+        else if (_step.Value > 0)
+        {
+            <TraceCollapsible>
+                <TraceCollapsibleTrigger>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.Terminal" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>Ran pnpm lint</TraceTitle>
+                    </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                    <CodeBlock Code="> eslint .&#10;No warnings or errors" Language="shell" ShowLineNumbers="false" Wrap="true" />
+                </TraceCollapsibleContent>
+            </TraceCollapsible>
+        }
+        @if (_step.Value == 1)
+        {
+            <TraceLine Status="TraceStatusKind.Running">
+                <Spinner Class="size-3.5" />
+                <TraceTitle>Running pnpm test</TraceTitle>
+            </TraceLine>
+        }
+        else if (_step.Value > 1)
+        {
+            <TraceCollapsible>
+                <TraceCollapsibleTrigger>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.Terminal" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>Ran pnpm test</TraceTitle>
+                    </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                    <CodeBlock Code="> vitest run&#10;✓ lib/ai.test.ts (6 tests)&#10;✓ components/chat.test.tsx (9 tests)&#10;15 tests passed" Language="shell" ShowLineNumbers="false" Wrap="true" />
+                </TraceCollapsibleContent>
+            </TraceCollapsible>
+        }
+        @if (_step.Value == 2)
+        {
+            <TraceLine Status="TraceStatusKind.Running">
+                <Spinner Class="size-3.5" />
+                <TraceTitle>Running pnpm build</TraceTitle>
+            </TraceLine>
+        }
+        else if (_step.Value > 2)
+        {
+            <TraceCollapsible DefaultOpen="true">
+                <TraceCollapsibleTrigger>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.Terminal" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>Ran pnpm build</TraceTitle>
+                    </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                    <CodeBlock Code="> next build&#10;Compiled successfully&#10;Generating static pages (12/12)" Language="shell" ShowLineNumbers="false" Wrap="true" />
+                </TraceCollapsibleContent>
+            </TraceCollapsible>
+        }
+    </Trace>
+</AiReplay>
+
+@code {
+    readonly State<int> _step = new(3);
+}

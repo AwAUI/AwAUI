@@ -83,12 +83,14 @@ internal sealed class SampleHarness : IDisposable
     public Element ById(string id) => Find(e => e.Id == id);
     public bool HasText(string text) => All(e => e.TextContent == text).Count > 0;
 
-    public void Click(Element element)
+    public void Click(Element element) => Click(element, PointerButtons.Left);
+
+    public void Click(Element element, PointerButtons button)
     {
         var p = element.GetBoundingClientRect().Center;
         SendPointer(RawPointerEventType.Move, p, PointerButtons.None, PointerButtons.None);
-        SendPointer(RawPointerEventType.Down, p, PointerButtons.Left, PointerButtons.Left);
-        SendPointer(RawPointerEventType.Up, p, PointerButtons.Left, PointerButtons.None);
+        SendPointer(RawPointerEventType.Down, p, button, button);
+        SendPointer(RawPointerEventType.Up, p, button, PointerButtons.None);
         Settle(4);
     }
 

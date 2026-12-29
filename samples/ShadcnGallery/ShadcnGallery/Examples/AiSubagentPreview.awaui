@@ -1,0 +1,85 @@
+<AiReplay Question="Why does image optimization rerun on every deploy?" Steps="3" StepChanged="step => _step.Value = step"
+          Reply="The cache key includes the commit SHA. Every deploy creates a new key for all 1,240 images.">
+    <Trace>
+        <TraceCollapsible DefaultOpen="true">
+            <TraceCollapsibleTrigger>
+                <TraceLine>
+                    <TraceIcon><Svg Document="@LucideIcons.Search" Class="size-3.5" /></TraceIcon>
+                    <TraceTitle>@(_step.Value < 3 ? "Running the research agent" : "Ran the research agent")</TraceTitle>
+                    <TraceDescription>@(_step.Value < 3 ? "…" : "48s")</TraceDescription>
+                </TraceLine>
+            </TraceCollapsibleTrigger>
+            <TraceCollapsibleContent>
+                <Trace>
+                    @if (_step.Value == 0)
+                    {
+                        <TraceLine Status="TraceStatusKind.Running">
+                            <Spinner Class="size-3.5" />
+                            <TraceTitle>Running grep -rn cacheKey scripts</TraceTitle>
+                        </TraceLine>
+                    }
+                    else if (_step.Value > 0)
+                    {
+                        <TraceCollapsible>
+                            <TraceCollapsibleTrigger>
+                                <TraceLine>
+                                    <TraceIcon><Svg Document="@LucideIcons.Terminal" Class="size-3.5" /></TraceIcon>
+                                    <TraceTitle>Ran grep -rn cacheKey scripts</TraceTitle>
+                                </TraceLine>
+                            </TraceCollapsibleTrigger>
+                            <TraceCollapsibleContent>
+                                <CodeBlock Code="scripts/optimize-images.ts:14: const cacheKey = process.env.COMMIT_SHA" Language="shell" ShowLineNumbers="false" Wrap="true" />
+                            </TraceCollapsibleContent>
+                        </TraceCollapsible>
+                    }
+                    @if (_step.Value == 1)
+                    {
+                        <TraceLine Status="TraceStatusKind.Running">
+                            <Spinner Class="size-3.5" />
+                            <TraceTitle>Running sed -n 13,15p scripts/optimize-images.ts</TraceTitle>
+                        </TraceLine>
+                    }
+                    else if (_step.Value > 1)
+                    {
+                        <TraceCollapsible>
+                            <TraceCollapsibleTrigger>
+                                <TraceLine>
+                                    <TraceIcon><Svg Document="@LucideIcons.Terminal" Class="size-3.5" /></TraceIcon>
+                                    <TraceTitle>Ran sed -n 13,15p scripts/optimize-images.ts</TraceTitle>
+                                </TraceLine>
+                            </TraceCollapsibleTrigger>
+                            <TraceCollapsibleContent>
+                                <CodeBlock Code="const cacheKey = process.env.COMMIT_SHA&#10;const cached = await restoreCache(cacheDir, cacheKey)" Language="shell" ShowLineNumbers="false" Wrap="true" />
+                            </TraceCollapsibleContent>
+                        </TraceCollapsible>
+                    }
+                    @if (_step.Value == 2)
+                    {
+                        <TraceLine Status="TraceStatusKind.Running">
+                            <Spinner Class="size-3.5" />
+                            <TraceTitle>Running ls public/images | wc -l</TraceTitle>
+                        </TraceLine>
+                    }
+                    else if (_step.Value > 2)
+                    {
+                        <TraceCollapsible>
+                            <TraceCollapsibleTrigger>
+                                <TraceLine>
+                                    <TraceIcon><Svg Document="@LucideIcons.Terminal" Class="size-3.5" /></TraceIcon>
+                                    <TraceTitle>Ran ls public/images | wc -l</TraceTitle>
+                                </TraceLine>
+                            </TraceCollapsibleTrigger>
+                            <TraceCollapsibleContent>
+                                <CodeBlock Code="1240" Language="shell" ShowLineNumbers="false" Wrap="true" />
+                            </TraceCollapsibleContent>
+                        </TraceCollapsible>
+                    }
+                </Trace>
+            </TraceCollapsibleContent>
+        </TraceCollapsible>
+    </Trace>
+</AiReplay>
+
+@code {
+    readonly State<int> _step = new(3);
+}

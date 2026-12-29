@@ -1,0 +1,28 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Breadcrumb>
+        <BreadcrumbList>
+            <BreadcrumbItem><BreadcrumbLink OnClick="@(_ => Navigate?.Invoke("introduction"))">الرئيسية</BreadcrumbLink></BreadcrumbItem>
+            <BreadcrumbSeparator />
+            <BreadcrumbItem>
+                <DropdownMenu>
+                    <DropdownMenuTrigger AsChild>
+                        <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs" aria-label="Toggle menu"><BreadcrumbEllipsis /></Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent Align="PopperAlign.Start">
+                        <DropdownMenuItem OnSelect="@(_ => Navigate?.Invoke("installation"))">التوثيق</DropdownMenuItem>
+                        <DropdownMenuItem OnSelect="@(_ => Navigate?.Invoke("blocks-dashboard"))">الكتل</DropdownMenuItem>
+                        <DropdownMenuItem OnSelect="@(_ => Navigate?.Invoke("charts-showcase"))">المخططات</DropdownMenuItem>
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            </BreadcrumbItem>
+            <BreadcrumbSeparator />
+            <BreadcrumbItem><BreadcrumbLink OnClick="@(_ => Navigate?.Invoke("components"))">المكونات</BreadcrumbLink></BreadcrumbItem>
+            <BreadcrumbSeparator />
+            <BreadcrumbItem><BreadcrumbPage>مسار التنقل</BreadcrumbPage></BreadcrumbItem>
+        </BreadcrumbList>
+    </Breadcrumb>
+</DirectionProvider>
+
+@code {
+    public Action<string>? Navigate { get; set; }
+}

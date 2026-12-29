@@ -1,0 +1,23 @@
+<div class="ex-grid-3 w-full min-w-0 gap-4">
+    @foreach (var model in Models)
+    {
+        <div @key="model.Name" class="flex min-w-0 flex-col gap-2 rounded-xl border p-3">
+            <div class="w-full aspect-square overflow-hidden rounded-md">
+                @(new Image { Source = model.Cover, Alt = model.Credit, Class = "w-full h-full object-cover rounded-md" })
+            </div>
+            <ItemContent>
+                <ItemTitle>@model.Name</ItemTitle>
+                <ItemDescription>@model.Description</ItemDescription>
+            </ItemContent>
+        </div>
+    }
+</div>
+
+@code {
+    static readonly (string Name, string Description, ImageSource Cover, string Credit)[] Models =
+    [
+        ("v0-1.5-sm", "Everyday tasks and UI generation.", GalleryImages.Reverdo, "Valeria Reverdo on Unsplash"),
+        ("v0-1.5-lg", "Advanced thinking or reasoning.", GalleryImages.Oeser, "Michael Oeser on Unsplash"),
+        ("v0-2.0-mini", "Open Source model for everyone.", GalleryImages.Laithang, "Cherry Laithang on Unsplash"),
+    ];
+}

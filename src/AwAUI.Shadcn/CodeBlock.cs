@@ -43,6 +43,12 @@ public sealed partial class CodeBlock : Component
     /// <summary>Optional CSS max-height for the code viewport (e.g. <c>"300px"</c> or <c>"24rem"</c>); enables vertical scrolling when exceeded.</summary>
     public string? MaxHeight { get; set; }
     public bool ShowCopy { get; set; } = true;
+    /// <summary>Extra controls inserted before the built-in copy action.</summary>
+    public NodeList? Actions { get; set; }
+    /// <summary>Overlay actions at the top of the code viewport instead of placing them in the header.</summary>
+    public bool FloatingActions { get; set; }
+    /// <summary>Controls typography and spacing of the scrollable code viewport.</summary>
+    public string? LinesClass { get; set; }
     public bool Wrap { get; set; }
     /// <summary>Enables built-in lightweight syntax highlighting when <see cref="Language"/> is recognized. Defaults to true.</summary>
     public bool SyntaxHighlight { get; set; } = true;
@@ -58,8 +64,11 @@ public sealed partial class CodeBlock : Component
     {
         bool copied = _copied.Value;
         var block = new Div();
-        if (FileName is not null || Language is not null || ShowCopy) block.Children.Add(BuildHeader(copied));
+        bool hasActions = ShowCopy || Actions is { Count: > 0 };
+        if (FileName is not null || Language is not null || (hasActions && !FloatingActions))
+            block.Children.Add(BuildHeader(copied));
         block.Children.Add(BuildLines());
+        if (hasActions && FloatingActions) block.Children.Add(BuildActions(copied));
         return StaticParts.Style(block, "code-block", BlockClass, Class, Rest);
     }
 
@@ -91,8 +100,22 @@ public sealed partial class CodeBlock : Component
             info.Children.Add(language);
         }
         header.Children.Add(info);
-        if (ShowCopy) header.Children.Add(BuildCopy(copied));
+        if (!FloatingActions && (ShowCopy || Actions is { Count: > 0 })) header.Children.Add(BuildActions(copied));
         return header;
+    }
+
+    Div BuildActions(bool copied)
+    {
+        var actions = new Div
+        {
+            Class = FloatingActions
+                ? "absolute top-2 right-2 z-10 flex items-center gap-1 rounded-md border bg-background p-1 text-xs"
+                : "flex shrink-0 items-center gap-1",
+        };
+        actions.Attributes["data-slot"] = "code-block-actions";
+        if (Actions is not null) actions.Children.AddRange(Actions);
+        if (ShowCopy) actions.Children.Add(BuildCopy(copied));
+        return actions;
     }
 
     UIButton BuildCopy(bool copied)
@@ -127,7 +150,7 @@ public sealed partial class CodeBlock : Component
         bool wrap = Wrap;
         var lines = new Div
         {
-            Class = wrap ? s_linesWrapClass : s_linesNoWrapClass,
+            Class = TailwindMerge.Cn(wrap ? s_linesWrapClass : s_linesNoWrapClass, LinesClass),
             Style = string.IsNullOrWhiteSpace(MaxHeight) ? null : "max-height: " + MaxHeight!.Trim() + "; overflow-y: auto",
         };
         lines.Attributes["data-slot"] = "code-block-lines";
@@ -150,6 +173,14 @@ public sealed partial class CodeBlock : Component
                     : "flex min-h-[1.25rem]",
             };
             line.Attributes["data-slot"] = "code-block-line";
+            if (lang == "diff" && tokenLines[index][0].Text is { Length: > 0 } change && change[0] is '+' or '-')
+            {
+                bool added = change[0] == '+';
+                line.Attributes["data-diff"] = added ? "added" : "removed";
+                line.Class = added
+                    ? "flex min-h-[1.25rem] -mx-4 bg-green-500/10 px-4 text-green-700 dark:text-green-400"
+                    : "flex min-h-[1.25rem] -mx-4 bg-red-500/10 px-4 text-red-700 dark:text-red-400";
+            }
             if (highlightedLine) line.Attributes["data-highlighted"] = "true";
             if (ShowLineNumbers)
             {
@@ -191,15 +222,17 @@ public sealed partial class CodeBlock : Component
         var result = new (string? Class, string Text)[source.Length][];
         var scratch = highlight ? new List<(string? Class, string Text)>(16) : null;
         bool inBlockComment = false;
+        AnsiStyle ansi = default;
         for (int i = 0; i < source.Length; i++)
         {
-            if (!highlight || source[i].Length == 0)
+            if (!highlight || source[i].Length == 0 || lang == "diff")
             {
                 result[i] = [(null, source[i])];
                 continue;
             }
             scratch!.Clear();
-            TokenizeLine(scratch, source[i], lang, ref inBlockComment);
+            if (lang == "ansi") ansi.Tokenize(source[i], scratch);
+            else TokenizeLine(scratch, source[i], lang, ref inBlockComment);
             result[i] = scratch.ToArray();
         }
         _cachedCode = rawCode;
@@ -431,6 +464,8 @@ public sealed partial class CodeBlock : Component
     void Copy()
     {
         string code = Code ?? "";
+        if (SyntaxHighlight && Language?.Trim().Equals("ansi", StringComparison.OrdinalIgnoreCase) == true)
+            code = AnsiStyle.PlainText(code);
         if (Root?.Input.Clipboard is { } clipboard) _ = clipboard.SetTextAsync(code);
         OnCopy?.Invoke(code);
         if (Root?.Clock is not { } clock) return;

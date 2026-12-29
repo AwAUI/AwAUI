@@ -1,0 +1,7 @@
+<ButtonGroup>
+    <Button Variant="ButtonVariant.Outline">Archive</Button>
+    <Button Variant="ButtonVariant.Outline">Report</Button>
+    <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon" aria-label="Snooze">
+        <Svg Document="@LucideIcons.Clock" Class="size-4" />
+    </Button>
+</ButtonGroup>

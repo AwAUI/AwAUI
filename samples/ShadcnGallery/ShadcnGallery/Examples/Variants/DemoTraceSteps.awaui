@@ -1,0 +1,27 @@
+<Trace Class="w-full max-w-md">
+    <TraceCollapsible Status="TraceStatusKind.Complete" DefaultOpen>
+        <TraceCollapsibleTrigger>
+            <TraceStatus Status="TraceStatusKind.Complete" />
+            <TraceTitle>Looking into the slow deploy</TraceTitle>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <Trace Class="w-full max-w-md">
+                <TraceLine Status="TraceStatusKind.Complete">
+                    <TraceIcon><Svg Document="@LucideIcons.Search" Class="size-4" /></TraceIcon>
+                    <TraceTitle>Searched for the checkout build log</TraceTitle>
+                    <TraceDescription>vercel.com</TraceDescription>
+                </TraceLine>
+                <TraceLine Status="TraceStatusKind.Complete">
+                    <TraceIcon><Svg Document="@LucideIcons.FileText" Class="size-4" /></TraceIcon>
+                    <TraceTitle>Read the last two pipeline runs</TraceTitle>
+                    <TraceDescription>github.com</TraceDescription>
+                </TraceLine>
+                <TraceLine Status="TraceStatusKind.Complete">
+                    <TraceStatus Status="TraceStatusKind.Complete" />
+                    <TraceTitle>Compared cache statistics</TraceTitle>
+                    <TraceDescription>2 runs</TraceDescription>
+                </TraceLine>
+            </Trace>
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+</Trace>

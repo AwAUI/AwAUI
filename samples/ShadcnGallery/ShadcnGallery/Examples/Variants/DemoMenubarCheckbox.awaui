@@ -1,0 +1,32 @@
+<Menubar Class="w-72">
+    <MenubarMenu>
+        <MenubarTrigger>View</MenubarTrigger>
+        <MenubarContent Class="w-64">
+            <MenubarCheckboxItem Checked="@_bookmarks.Value" CheckedChanged="v => _bookmarks.Value = v">Always Show Bookmarks Bar</MenubarCheckboxItem>
+            <MenubarCheckboxItem Checked="@_fullUrls.Value" CheckedChanged="v => _fullUrls.Value = v">Always Show Full URLs</MenubarCheckboxItem>
+            <MenubarSeparator />
+            <MenubarItem Inset>
+                Reload <MenubarShortcut>⌘R</MenubarShortcut>
+            </MenubarItem>
+            <MenubarItem Disabled Inset>
+                Force Reload <MenubarShortcut>⇧⌘R</MenubarShortcut>
+            </MenubarItem>
+        </MenubarContent>
+    </MenubarMenu>
+    <MenubarMenu>
+        <MenubarTrigger>Format</MenubarTrigger>
+        <MenubarContent>
+            <MenubarCheckboxItem Checked="@_strikethrough.Value" CheckedChanged="v => _strikethrough.Value = v">Strikethrough</MenubarCheckboxItem>
+            <MenubarCheckboxItem Checked="@_code.Value" CheckedChanged="v => _code.Value = v">Code</MenubarCheckboxItem>
+            <MenubarCheckboxItem Checked="@_superscript.Value" CheckedChanged="v => _superscript.Value = v">Superscript</MenubarCheckboxItem>
+        </MenubarContent>
+    </MenubarMenu>
+</Menubar>
+
+@code {
+    readonly State<bool> _bookmarks = new(false);
+    readonly State<bool> _fullUrls = new(true);
+    readonly State<bool> _strikethrough = new(true);
+    readonly State<bool> _code = new(false);
+    readonly State<bool> _superscript = new(false);
+}

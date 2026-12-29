@@ -1,0 +1,7 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Field Class="max-w-sm">
+        <FieldLabel For="input-rtl-api-key">مفتاح API</FieldLabel>
+        <Input Id="input-rtl-api-key" InputType="password" Placeholder="sk-..." />
+        <FieldDescription>استخدم مفتاحًا تجريبيًا فقط.</FieldDescription>
+    </Field>
+</DirectionProvider>

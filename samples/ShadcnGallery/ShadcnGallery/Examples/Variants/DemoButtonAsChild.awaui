@@ -1,0 +1,8 @@
+<Button AsChild>
+    <AwAUI.UI.Button role="link" @onclick="() => Navigate?.Invoke(Destination)">Login</AwAUI.UI.Button>
+</Button>
+
+@code {
+    const string Destination = "blocks-auth";
+    public Action<string>? Navigate { get; set; }
+}

@@ -1,0 +1,27 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <div class="flex flex-wrap items-center justify-center gap-2">
+        @foreach (var side in Sides)
+        {
+            <Tooltip @key="side">
+                <TooltipTrigger AsChild>
+                    <Button Variant="ButtonVariant.Outline">@SideName(side)</Button>
+                </TooltipTrigger>
+                <TooltipContent Side="@side">
+                    <text>إضافة إلى المكتبة</text>
+                </TooltipContent>
+            </Tooltip>
+        }
+    </div>
+</DirectionProvider>
+
+@code {
+    static string SideName(Side side) => side switch
+    {
+        Side.Left => "يسار",
+        Side.Right => "يمين",
+        Side.Top => "أعلى",
+        _ => "أسفل",
+    };
+
+    static readonly Side[] Sides = [Side.Top, Side.Right, Side.Bottom, Side.Left];
+}

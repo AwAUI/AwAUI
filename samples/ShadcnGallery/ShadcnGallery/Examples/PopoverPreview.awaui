@@ -1,0 +1,31 @@
+<Popover>
+    <PopoverTrigger AsChild>
+        <Button Variant="ButtonVariant.Outline">Open popover</Button>
+    </PopoverTrigger>
+    <PopoverContent Class="w-80">
+        <div class="ex-col gap-4">
+            <PopoverHeader>
+                <PopoverTitle>Dimensions</PopoverTitle>
+                <PopoverDescription>Set the dimensions for the layer.</PopoverDescription>
+            </PopoverHeader>
+            <div class="ex-col">
+                <div class="flex items-center gap-4">
+                    <Label For="pop-0" Class="w-24">Width</Label>
+                    <Input Id="pop-0" DefaultValue="100%" Class="h-8 flex-1" />
+                </div>
+                <div class="flex items-center gap-4">
+                    <Label For="pop-1" Class="w-24">Max. width</Label>
+                    <Input Id="pop-1" DefaultValue="300px" Class="h-8 flex-1" />
+                </div>
+                <div class="flex items-center gap-4">
+                    <Label For="pop-2" Class="w-24">Height</Label>
+                    <Input Id="pop-2" DefaultValue="25px" Class="h-8 flex-1" />
+                </div>
+                <div class="flex items-center gap-4">
+                    <Label For="pop-3" Class="w-24">Max. height</Label>
+                    <Input Id="pop-3" DefaultValue="none" Class="h-8 flex-1" />
+                </div>
+            </div>
+        </div>
+    </PopoverContent>
+</Popover>

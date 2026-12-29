@@ -1,0 +1,19 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <ScrollArea Class="h-72 w-48 rounded-md border" aria-label="Tags">
+        <div class="flex flex-col p-4">
+            <TypographySmall Class="mb-4">الوسوم</TypographySmall>
+            @foreach (var tag in Tags)
+            {
+                <div @key="tag" class="flex flex-col">
+                    <text class="text-sm">@tag</text>
+                    <Separator Class="my-2" />
+                </div>
+            }
+        </div>
+        <ScrollBar />
+    </ScrollArea>
+</DirectionProvider>
+
+@code {
+    static readonly string[] Tags = Array.ConvertAll(System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Range(1, 50)), i => $"v1.2.0-beta.{51 - i}");
+}

@@ -1,0 +1,10 @@
+<div class="flex flex-wrap items-center gap-2">
+    <Toggle Variant="ToggleVariant.Outline" aria-label="Toggle italic">
+        <Svg Document="@GalleryIcons.Italic" Class="size-4" />
+        Italic
+    </Toggle>
+    <Toggle Variant="ToggleVariant.Outline" aria-label="Toggle bold">
+        <Svg Document="@GalleryIcons.Bold" Class="size-4" />
+        Bold
+    </Toggle>
+</div>

@@ -17,7 +17,7 @@ namespace AwAUI.Shadcn;
 internal static class S2MenuParts
 {
     internal const string ItemClass =
-        "relative flex w-full cursor-default select-none items-center gap-2 rounded-sm border-0 bg-transparent px-2 py-1.5 text-left text-sm outline-hidden " +
+        "relative flex w-full cursor-default select-none items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 py-1 text-left text-sm outline-hidden " +
         "focus:bg-accent focus:text-accent-foreground disabled:pointer-events-none disabled:opacity-50 " +
         "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
 
@@ -46,22 +46,24 @@ internal static class S2MenuParts
 
     internal static Node Item(DropdownMenuParts.Scope scope, string slot, bool disabled, bool inset, bool destructive,
         string? classes, AttributeDictionary? rest, NodeList? children, Action<PointerEvent>? select,
-        string? role = null, bool? selected = null, bool radio = false, bool indeterminate = false)
+        string? role = null, bool? selected = null, bool indeterminate = false)
     {
         var button = ItemButton(slot, disabled, inset, destructive, classes, rest, children);
         if (role is not null) button.Attributes["role"] = role;
         if (selected is { } isSelected)
         {
+            bool leading = slot.StartsWith("menubar-", StringComparison.Ordinal);
+            button.Class = Tailwind.TailwindMerge.Cn(button.Class.Text, leading
+                ? "pl-8 rtl:pr-8 rtl:pl-1.5" : "pr-8 rtl:pl-8 rtl:pr-1.5");
             button.Attributes["aria-checked"] = indeterminate ? "mixed" : TabsParts.Bool(isSelected);
             button.Attributes["data-state"] = indeterminate ? "indeterminate" : isSelected ? "checked" : "unchecked";
             var glyph = indeterminate
                 ? SelectParts.Glyph(LucideIcons.Minus, slot + "-indicator", "size-3.5")
-                : radio
-                    ? SelectParts.Glyph(LucideIcons.Circle, slot + "-indicator", "size-2 fill-current")
-                    : SelectParts.Glyph(LucideIcons.Check, slot + "-indicator", "size-4");
+                : SelectParts.Glyph(LucideIcons.Check, slot + "-indicator", "size-4");
             button.Children.Add(new Span
             {
-                Class = "pointer-events-none absolute left-2 flex size-3.5 items-center justify-center",
+                Class = "pointer-events-none absolute flex size-3.5 items-center justify-center " +
+                    (leading ? "left-2 rtl:right-2 rtl:left-auto" : "right-2 rtl:left-2 rtl:right-auto"),
                 Children = indeterminate || isSelected ? [glyph] : [],
             });
         }

@@ -1,0 +1,79 @@
+<div class="relative h-[360px] w-full overflow-hidden rounded-lg border">
+    <SidebarProvider DefaultOpen="true" AutoDetectMobile="false" Width="210px" Class="relative min-h-0 h-full">
+        <Sidebar Variant="@_sidebarVariant.Value" Collapsible="@_sidebarCollapsible.Value" Class="absolute h-full">
+            <SidebarHeader>
+                <div class="ex-row px-1">
+                    <Svg Document="@LucideIcons.LayoutDashboard" Class="size-4 shrink-0" />
+                    <TypographySmall Class="truncate group-data-[collapsible=icon]:hidden">Acme App</TypographySmall>
+                </div>
+            </SidebarHeader>
+            <SidebarContent>
+                <SidebarGroup>
+                    <SidebarGroupLabel>Workspace</SidebarGroupLabel>
+                    <SidebarGroupContent>
+                        <SidebarMenu>
+                            <SidebarMenuItem>
+                                <SidebarMenuButton IsActive="@(_activeNav.Value == NavOverview)"
+                                                   Tooltip="@(new Text("Overview"))"
+                                                   @onclick="() => _activeNav.Value = NavOverview">
+                                    <Svg Document="@LucideIcons.LayoutDashboard" Class="size-4" />
+                                    <text>Overview</text>
+                                </SidebarMenuButton>
+                                <SidebarMenuBadge>4</SidebarMenuBadge>
+                            </SidebarMenuItem>
+                            <SidebarMenuItem>
+                                <SidebarMenuButton IsActive="@(_activeNav.Value == NavProjects)"
+                                                   Tooltip="@(new Text("Projects"))"
+                                                   @onclick="() => _activeNav.Value = NavProjects">
+                                    <Svg Document="@LucideIcons.Folder" Class="size-4" />
+                                    <text>Projects</text>
+                                </SidebarMenuButton>
+                                <SidebarMenuSub>
+                                    <SidebarMenuSubItem>
+                                        <SidebarMenuSubButton Size="SidebarMenuSubButtonSize.Sm"
+                                                              IsActive="@(_activeNav.Value == NavShadcn)"
+                                                              @onclick="() => _activeNav.Value = NavShadcn">
+                                            <text>AwAUI.Shadcn</text>
+                                        </SidebarMenuSubButton>
+                                    </SidebarMenuSubItem>
+                                </SidebarMenuSub>
+                            </SidebarMenuItem>
+                            <SidebarMenuItem>
+                                <SidebarMenuButton IsActive="@(_activeNav.Value == NavSettings)"
+                                                   Tooltip="@(new Text("Settings"))"
+                                                   @onclick="() => _activeNav.Value = NavSettings">
+                                    <Svg Document="@LucideIcons.Settings" Class="size-4" />
+                                    <text>Settings</text>
+                                </SidebarMenuButton>
+                            </SidebarMenuItem>
+                            <SidebarMenuItem>
+                                <SidebarMenuSkeleton ShowIcon="true" />
+                            </SidebarMenuItem>
+                        </SidebarMenu>
+                    </SidebarGroupContent>
+                </SidebarGroup>
+            </SidebarContent>
+            <SidebarFooter>
+                <text class="ex-muted text-xs truncate group-data-[collapsible=icon]:hidden">Ctrl+B to toggle</text>
+            </SidebarFooter>
+            <SidebarRail />
+        </Sidebar>
+        <SidebarInset Class="min-h-0 gap-2 p-4">
+            <div class="ex-row">
+                <SidebarTrigger />
+                <TypographySmall>Selected view: @_activeNav.Value</TypographySmall>
+            </div>
+            <text class="ex-muted">Click SidebarTrigger or SidebarRail to toggle between expanded and @_sidebarCollapsible.Value mode.</text>
+        </SidebarInset>
+    </SidebarProvider>
+</div>
+
+@code {
+    const string NavOverview = "Overview";
+    const string NavProjects = "Projects";
+    const string NavShadcn = "AwAUI.Shadcn";
+    const string NavSettings = "Settings";
+    readonly State<string> _activeNav = new(NavOverview);
+    readonly State<SidebarVariant> _sidebarVariant = new(SidebarVariant.Sidebar);
+    readonly State<SidebarCollapsible> _sidebarCollapsible = new(SidebarCollapsible.Icon);
+}

@@ -1,0 +1,6 @@
+<FieldGroup Class="mx-auto w-56">
+    <Field Orientation="FieldOrientation.Horizontal" Invalid>
+        <Checkbox Id="terms-checkbox-invalid" Name="terms-checkbox-invalid" aria-invalid="true" />
+        <FieldLabel For="terms-checkbox-invalid">Accept terms and conditions</FieldLabel>
+    </Field>
+</FieldGroup>

@@ -15,6 +15,9 @@ namespace AwAUI.Shadcn;
 /// <summary>How a question accepts its answer.</summary>
 public enum QuestionnaireQuestionKind { SingleChoice, MultipleChoice, Freeform }
 
+/// <summary>Shortcuts available while a choice has keyboard focus.</summary>
+public enum QuestionnaireShortcutMode { None, Letters, Numbers }
+
 /// <summary>One selectable option of a choice question.</summary>
 public sealed class QuestionnaireOption
 {
@@ -35,7 +38,11 @@ public sealed class QuestionnaireQuestion
     public QuestionnaireQuestionKind Kind { get; set; }
     public IReadOnlyList<QuestionnaireOption> Options { get; set; } = Array.Empty<QuestionnaireOption>();
     public bool Skippable { get; set; }
+    /// <summary>Allow a typed alternative alongside the listed single-choice options.</summary>
+    public bool AllowFreeform { get; set; }
     public string? Placeholder { get; set; }
+    /// <summary>Return a validation message to keep the user on this question, or null to accept it.</summary>
+    public Func<QuestionnaireAnswer, string?>? Validate { get; set; }
 }
 
 /// <summary>One answer reported by <see cref="Questionnaire.Answered"/>.</summary>
@@ -86,6 +93,8 @@ public sealed partial class Questionnaire : Component
 
     readonly ControllableState<int> _step = new();
     readonly State<int> _version = new(0);
+    readonly string _id = TabsParts.NextId("questionnaire");
+    bool _initialized;
 
     readonly Dictionary<string, string> _single = new(StringComparer.Ordinal);
     readonly Dictionary<string, List<string>> _multiple = new(StringComparer.Ordinal);
@@ -94,6 +103,11 @@ public sealed partial class Questionnaire : Component
     readonly Dictionary<string, Ref<Element>> _choiceRefs = new(StringComparer.Ordinal);
 
     public IReadOnlyList<QuestionnaireQuestion> Questions { get; set; } = Array.Empty<QuestionnaireQuestion>();
+    /// <summary>Values restored when the first non-empty set of questions mounts.</summary>
+    public IReadOnlyList<QuestionnaireAnswer>? DefaultAnswers { get; set; }
+    public QuestionnaireShortcutMode Shortcuts { get; set; }
+    public bool ShowProgress { get; set; } = true;
+    public bool Animate { get; set; }
     public int? Step { get; set; }
     public int DefaultStep { get; set; }
     public Action<int>? StepChanged { get; set; }
@@ -128,12 +142,17 @@ public sealed partial class Questionnaire : Component
             return StaticParts.Style(root, "questionnaire", "flex w-full min-w-0 flex-col gap-4", Class, Rest);
         }
 
+        if (!_initialized)
+        {
+            _initialized = true;
+            RestoreAnswers();
+        }
         if (step < 0) step = 0;
         if (step > count - 1) step = count - 1;
         var question = Questions[step];
 
-        root.Children.Add(BuildProgress(step, count));
-        root.Children.Add(BuildQuestion(question, !question.Skippable, step, count));
+        if (ShowProgress) root.Children.Add(BuildProgress(step, count));
+        root.Children.Add(BuildQuestion(question, step, count));
         root.Children.Add(BuildFooter(question, step, count));
         if (Children is not null) root.Children.AddRange(Children);
 
@@ -158,21 +177,24 @@ public sealed partial class Questionnaire : Component
         return progress;
     }
 
-    Node BuildQuestion(QuestionnaireQuestion question, bool required, int step, int count)
+    Node BuildQuestion(QuestionnaireQuestion question, int step, int count)
     {
-        string promptId = TabsParts.ValueId("questionnaire-title", question.Id);
-        bool invalid = required && _attempted.Contains(question.Id) && !HasAnswer(question);
+        string promptId = TabsParts.ValueId(_id + "-title", question.Id);
+        string? errorText = _attempted.Contains(question.Id) ? ErrorFor(question) : null;
+        bool invalid = !string.IsNullOrEmpty(errorText);
         string? descriptionId = string.IsNullOrEmpty(question.Description)
             ? null
-            : TabsParts.ValueId("questionnaire-description", question.Id);
-        string errorId = TabsParts.ValueId("questionnaire-error", question.Id);
+            : TabsParts.ValueId(_id + "-description", question.Id);
+        string errorId = TabsParts.ValueId(_id + "-error", question.Id);
         string? describedBy = invalid
             ? descriptionId is null ? errorId : descriptionId + " " + errorId
             : descriptionId;
 
         var container = new StaticParts.TagElement("fieldset")
         {
-            Class = "flex min-w-0 flex-col gap-4 border-0 p-0 outline-none",
+            Key = question.Id,
+            Class = "flex min-w-0 flex-col gap-4 border-0 p-0 outline-none" +
+                (Animate ? " motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 duration-200" : ""),
         };
         container.Attributes["data-slot"] = "questionnaire-item";
         container.Attributes["data-question-id"] = question.Id;
@@ -196,13 +218,12 @@ public sealed partial class Questionnaire : Component
             : BuildOptions(question, promptId, describedBy, invalid);
         field.Attributes["aria-describedby"] = describedBy;
         container.Children.Add(field);
+        if (question.Kind == QuestionnaireQuestionKind.SingleChoice && question.AllowFreeform)
+            container.Children.Add(BuildInput(question, promptId, describedBy, invalid, step, count));
 
         if (invalid)
         {
-            string errorText = question.Kind == QuestionnaireQuestionKind.Freeform
-                ? "Enter an answer to continue."
-                : "Choose an answer to continue.";
-            var error = new Span { Id = errorId, Children = [new UIText(errorText)] };
+            var error = new Span { Id = errorId, Children = [new UIText(errorText!)] };
             error.Class = "mt-2 text-sm text-destructive";
             error.Attributes["data-slot"] = "questionnaire-error";
             error.Attributes["role"] = "alert";
@@ -310,6 +331,14 @@ public sealed partial class Questionnaire : Component
             choice.Children.Add(input);
             choice.Children.Add(indicator);
             choice.Children.Add(label);
+            if (Shortcut(index) is { } key)
+            {
+                var shortcut = new Span(key) { Class = "rounded border px-1.5 font-mono text-xs text-muted-foreground" };
+                shortcut.Attributes["data-slot"] = "questionnaire-shortcut";
+                shortcut.Attributes["aria-hidden"] = "true";
+                choice.Children.Add(shortcut);
+                if (!option.Disabled) input.Attributes["aria-keyshortcuts"] = key;
+            }
             if (!option.Disabled) choice.OnClick = _ => Choose(question, option);
             group.Children.Add(choice);
         }
@@ -332,6 +361,7 @@ public sealed partial class Questionnaire : Component
         input.Attributes["aria-invalid"] = invalid ? "true" : null;
         input.OnInput = e =>
         {
+            if (question.Kind == QuestionnaireQuestionKind.SingleChoice) _single.Remove(question.Id);
             _freeform[question.Id] = e.Value;
             if (string.IsNullOrWhiteSpace(e.Value)) _attempted.Add(question.Id);
             _version.Value = _version.Peek() + 1;
@@ -346,7 +376,7 @@ public sealed partial class Questionnaire : Component
 
     void AdvanceOrSubmit(QuestionnaireQuestion question, int step, int count)
     {
-        if (HasAnswer(question) || question.Skippable)
+        if (string.IsNullOrEmpty(ErrorFor(question)))
         {
             if (step < count - 1) _step.Set(step + 1);
             else Submit();
@@ -357,6 +387,13 @@ public sealed partial class Questionnaire : Component
             _version.Value = _version.Peek() + 1;
         }
     }
+
+    string? Shortcut(int index) => Shortcuts switch
+    {
+        QuestionnaireShortcutMode.Letters when index < 26 => ((char)('A' + index)).ToString(),
+        QuestionnaireShortcutMode.Numbers when index < 9 => (index + 1).ToString(CultureInfo.InvariantCulture),
+        _ => null,
+    };
 
     Ref<Element> GetChoiceRef(string questionId, string optionValue)
     {
@@ -374,6 +411,19 @@ public sealed partial class Questionnaire : Component
         if (e.DefaultPrevented || option.Disabled) return;
         if ((e.Modifiers & (KeyModifiers.Control | KeyModifiers.Meta | KeyModifiers.Alt)) != 0) return;
 
+        if (Shortcuts != QuestionnaireShortcutMode.None && e.Key is { Length: 1 })
+        {
+            for (int i = 0; i < question.Options.Count; i++)
+            {
+                if (!string.Equals(e.Key, Shortcut(i), StringComparison.OrdinalIgnoreCase)) continue;
+                var target = question.Options[i];
+                if (target.Disabled) return;
+                e.PreventDefault();
+                Choose(question, target);
+                GetChoiceRef(question.Id, target.Value).Current?.Focus(new FocusOptions { Origin = FocusOrigin.Keyboard });
+                return;
+            }
+        }
         if (e.Key is " " or "Enter" || e.PhysicalKey == PhysicalKey.Space)
         {
             e.PreventDefault();
@@ -444,45 +494,22 @@ public sealed partial class Questionnaire : Component
             footer.Children.Add(ActionButton("questionnaire-skip", "Skip", ButtonVariant.Outline,
                 "col-start-2 row-start-1 min-h-11 justify-self-end sm:min-h-0",
                 false,
-                () => _step.Set(step + 1)));
+                () =>
+                {
+                    _single.Remove(question.Id);
+                    _multiple.Remove(question.Id);
+                    _freeform.Remove(question.Id);
+                    _attempted.Remove(question.Id);
+                    Answered?.Invoke(new QuestionnaireAnswer(question.Id, null, null));
+                    _step.Set(step + 1);
+                }));
         }
 
-        if (step < count - 1)
-        {
-            footer.Children.Add(ActionButton("questionnaire-next", "Next", ButtonVariant.Default,
-                "col-start-3 row-start-1 min-h-11 justify-self-end sm:min-h-0",
-                false,
-                () =>
-                {
-                    if (HasAnswer(question) || question.Skippable)
-                    {
-                        _step.Set(step + 1);
-                    }
-                    else
-                    {
-                        _attempted.Add(question.Id);
-                        _version.Value = _version.Peek() + 1;
-                    }
-                }));
-        }
-        else
-        {
-            footer.Children.Add(ActionButton("questionnaire-submit", "Submit", ButtonVariant.Default,
-                "col-start-3 row-start-1 min-h-11 justify-self-end sm:min-h-0",
-                false,
-                () =>
-                {
-                    if (HasAnswer(question) || question.Skippable)
-                    {
-                        Submit();
-                    }
-                    else
-                    {
-                        _attempted.Add(question.Id);
-                        _version.Value = _version.Peek() + 1;
-                    }
-                }));
-        }
+        bool final = step == count - 1;
+        footer.Children.Add(ActionButton(final ? "questionnaire-submit" : "questionnaire-next",
+            final ? "Submit" : "Next", ButtonVariant.Default,
+            "col-start-3 row-start-1 min-h-11 justify-self-end sm:min-h-0",
+            false, () => AdvanceOrSubmit(question, step, count)));
         return footer;
     }
 
@@ -519,9 +546,62 @@ public sealed partial class Questionnaire : Component
             return;
         }
 
+        _freeform.Remove(question.Id);
         _single[question.Id] = option.Value;
         _version.Value = _version.Peek() + 1;
         Answered?.Invoke(new QuestionnaireAnswer(question.Id, option.Value, null));
+    }
+
+    void RestoreAnswers()
+    {
+        if (DefaultAnswers is null) return;
+        foreach (var answer in DefaultAnswers)
+        foreach (var question in Questions)
+        {
+            if (question.Id != answer.QuestionId) continue;
+            if (question.Kind == QuestionnaireQuestionKind.Freeform)
+                _freeform[question.Id] = answer.Value ?? "";
+            else if (question.Kind == QuestionnaireQuestionKind.MultipleChoice && answer.Values is { } values)
+            {
+                var restored = new List<string>();
+                var wanted = new HashSet<string>(values, StringComparer.Ordinal);
+                foreach (var option in question.Options)
+                    if (!option.Disabled && wanted.Contains(option.Value)) restored.Add(option.Value);
+                _multiple[question.Id] = restored;
+            }
+            else if (question.Kind == QuestionnaireQuestionKind.SingleChoice)
+            {
+                bool matched = false;
+                foreach (var option in question.Options)
+                {
+                    if (option.Value != answer.Value) continue;
+                    matched = true;
+                    if (!option.Disabled) _single[question.Id] = option.Value;
+                    break;
+                }
+                if (!matched && question.AllowFreeform) _freeform[question.Id] = answer.Value ?? "";
+            }
+            break;
+        }
+    }
+
+    string? ErrorFor(QuestionnaireQuestion question)
+    {
+        if (!HasAnswer(question))
+        {
+            if (question.Skippable) return null;
+            return question.Kind == QuestionnaireQuestionKind.Freeform
+                ? "Enter an answer to continue."
+                : "Choose an answer to continue.";
+        }
+        if (question.Validate is null) return null;
+        var id = question.Id;
+        return question.Validate(question.Kind switch
+        {
+            QuestionnaireQuestionKind.Freeform => new(id, GetFreeform(id), null),
+            QuestionnaireQuestionKind.MultipleChoice => new(id, null, _multiple[id].ToArray()),
+            _ => new(id, SingleValue(question), null),
+        });
     }
 
     void Submit()
@@ -545,7 +625,7 @@ public sealed partial class Questionnaire : Component
                     if (!string.IsNullOrWhiteSpace(text)) answers[question.Id] = text;
                     break;
                 default:
-                    if (_single.TryGetValue(question.Id, out var value)) answers[question.Id] = value;
+                    if (SingleValue(question) is { } value) answers[question.Id] = value;
                     break;
             }
         }
@@ -557,8 +637,15 @@ public sealed partial class Questionnaire : Component
         QuestionnaireQuestionKind.MultipleChoice =>
             _multiple.TryGetValue(question.Id, out var values) && values.Count > 0,
         QuestionnaireQuestionKind.Freeform => !string.IsNullOrWhiteSpace(GetFreeform(question.Id)),
-        _ => _single.ContainsKey(question.Id),
+        _ => SingleValue(question) is not null,
     };
+
+    string? SingleValue(QuestionnaireQuestion question)
+    {
+        if (_single.TryGetValue(question.Id, out var value)) return value;
+        string text = GetFreeform(question.Id);
+        return question.AllowFreeform && !string.IsNullOrWhiteSpace(text) ? text : null;
+    }
 
     bool IsSelected(QuestionnaireQuestion question, string value) => question.Kind switch
     {

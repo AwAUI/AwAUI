@@ -1,0 +1,51 @@
+<Questionnaire Questions="@Questions" Class="w-full max-w-md"
+               Submitted="@(answers => Toasts?.Success("Preferences saved", string.Join(" · ", answers.Values)))" />
+
+@code {
+    public ToastStore? Toasts { get; set; }
+
+    readonly QuestionnaireQuestion[] Questions =
+    [
+        new()
+        {
+            Id = "direction",
+            Prompt = "What should the agent build next?",
+            Description = "Choose a direction or describe another task.",
+            AllowFreeform = true,
+            Placeholder = "Describe another feature…",
+            Options =
+            [
+                new() { Value = "tool-calls", Label = "Tool call timeline", Description = "Show what the agent ran and what came back." },
+                new() { Value = "approvals", Label = "Approval checkpoints", Description = "Ask before sensitive or destructive actions." },
+                new() { Value = "handoffs", Label = "Sub-agent handoffs", Description = "Make delegated work and results easier to follow." },
+            ],
+        },
+        new()
+        {
+            Id = "signals",
+            Prompt = "What should every progress update include?",
+            Description = "Select all that apply, or skip this question.",
+            Skippable = true,
+            Kind = QuestionnaireQuestionKind.MultipleChoice,
+            Options =
+            [
+                new() { Value = "progress", Label = "Progress" },
+                new() { Value = "decisions", Label = "Decisions" },
+                new() { Value = "risks", Label = "Risks" },
+                new() { Value = "next-step", Label = "Next step" },
+            ],
+        },
+        new()
+        {
+            Id = "timing",
+            Prompt = "When should work begin?",
+            Description = "Choose when the agent should begin the work.",
+            Options =
+            [
+                new() { Value = "now", Label = "Start now" },
+                new() { Value = "next-cycle", Label = "Next development cycle" },
+                new() { Value = "backlog", Label = "Add it to the backlog" },
+            ],
+        },
+    ];
+}

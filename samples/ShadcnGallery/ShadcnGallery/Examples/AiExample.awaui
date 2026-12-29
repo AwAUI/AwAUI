@@ -3,7 +3,7 @@
         <ChatHeader>
             <div class="ex-row">
                 <TypographySmall>AwAUI Assistant</TypographySmall>
-                <Badge Variant="BadgeVariant.Secondary">AI Elements</Badge>
+                <Badge Variant="BadgeVariant.Secondary">Local demo</Badge>
             </div>
             <ModelSelector Models="@AvailableModels"
                            Value="@_model.Value"
@@ -24,7 +24,7 @@
                                 <Message Align="MessageAlign.End">
                                     <MessageContent>
                                         <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.End">
-                                            <BubbleContent>Compare AwAUI.Shadcn 1:1 against official shadcn/ui v4 and upgrade animations &amp; themes.</BubbleContent>
+                                            <BubbleContent>How can I change the theme for every component on this page?</BubbleContent>
                                         </Bubble>
                                         <AttachmentGroup Class="mt-2">
                                             <Attachment Size="AttachmentSize.Sm" State="AttachmentState.Done">
@@ -66,14 +66,14 @@
                                         <Reasoning DefaultOpen="false">
                                             <ReasoningTrigger DurationSeconds="4" />
                                             <ReasoningContent>
-                                                Audited all 67 core components and 24 AI Elements against ui.shadcn.com v4. Added multi-theme OKLCH palettes, DisclosureMotion, and official Blocks.
+                                                The theme menu applies a shared set of color and radius variables to the gallery.
                                             </ReasoningContent>
                                         </Reasoning>
 
                                         <Bubble Variant="BubbleVariant.Secondary" Align="BubbleAlign.Start" Class="mb-3">
                                             <BubbleContent>
                                                 <InlineCitation>
-                                                    <text>Done — all 67 core components, 24 AI Elements, and multi-theme tokens now compile cleanly in AwAUI.Shadcn.</text>
+                                                    <text>@Response</text>
                                                     <InlineCitation Title="AwAUI.Shadcn Theme Tokens"
                                                                     Url="src/AwAUI.Shadcn/Styles/shadcn.css"
                                                                     Snippet="New York v4 OKLCH base palettes, accent overrides, radius presets, and reduced-motion rules.">
@@ -140,9 +140,9 @@
 
         <ChatFooter Class="ex-col">
             <Suggestions>
-                <Suggestion Text="Show all 67 components" OnSelect="s => _prompt.Value = s" />
-                <Suggestion Text="Switch to Zinc + Blue theme" OnSelect="s => _prompt.Value = s" />
-                <Suggestion Text="Run headless verification" OnSelect="s => _prompt.Value = s" />
+                <Suggestion Text="Where are the components?" OnSelect="s => _prompt.Value = s" />
+                <Suggestion Text="How do I use Zinc and Blue?" OnSelect="s => _prompt.Value = s" />
+                <Suggestion Text="How do I copy the CSS?" OnSelect="s => _prompt.Value = s" />
             </Suggestions>
 
             <PromptInput OnSubmit="SendPrompt">
@@ -180,7 +180,7 @@
                         <TraceDuration Duration="2.9 s" />
                     </TraceCollapsibleTrigger>
                     <TraceCollapsibleContent>
-                        <text class="ex-muted text-xs">67 core components + 24 AI Elements compiled with 0 warnings.</text>
+                        <text class="ex-muted text-xs">The sample app registered the theme, icons and stylesheets.</text>
                     </TraceCollapsibleContent>
                 </TraceCollapsible>
                 <TraceLine Status="TraceStatusKind.Running">
@@ -210,7 +210,7 @@
                         <MessageAction Label="Toggle generating" OnClick="_ => _generating.Value = !_generating.Value">
                             <Svg Document="@(_generating.Value ? LucideIcons.LoaderCircle : LucideIcons.RefreshCw)" />
                         </MessageAction>
-                        <MessageAction Label="Copy" OnClick="_ => CopyResponse()">
+                        <MessageAction Label="Copy" OnClick="_ => CopyTheme()">
                             <Svg Document="@LucideIcons.Copy" />
                         </MessageAction>
                     </ArtifactActions>
@@ -238,21 +238,36 @@
 
     static readonly string ThemePreview = ShadcnTheme.GenerateCss(ShadcnBaseColor.Zinc, ShadcnAccentColor.Blue);
 
-    void CopyResponse() => Toasts?.Info("Copied", "Response copied to clipboard.");
+    const string Response = "Choose Themes in the toolbar to change the base color, accent and corner radius for the entire gallery.";
+    void CopyResponse()
+    {
+        if (Root?.Input.Clipboard is { } clipboard) _ = clipboard.SetTextAsync(Response);
+    }
+    void CopyTheme()
+    {
+        if (Root?.Input.Clipboard is { } clipboard) _ = clipboard.SetTextAsync(ThemePreview);
+    }
     readonly State<string> _prompt = new("");
     readonly State<IReadOnlyList<LiveMsg>> _liveMessages = new(Array.Empty<LiveMsg>());
     int _nextMsgId = 1;
 
     void SendPrompt()
     {
-        string text = string.IsNullOrWhiteSpace(_prompt.Value) ? "Show theme tokens" : _prompt.Value.Trim();
+        string text = _prompt.Value.Trim();
+        if (text.Length == 0) return;
+        string answer = text switch
+        {
+            "Where are the components?" => "Open Components in the top bar, or press Ctrl+K to jump to a specific example.",
+            "How do I use Zinc and Blue?" => "Open Themes and select Zinc as the base color and Blue as the accent.",
+            "How do I copy the CSS?" => "Choose Copy CSS in the Themes menu.",
+            _ => Response,
+        };
         var updated = new List<LiveMsg>(_liveMessages.Value)
         {
             new(_nextMsgId++, true, text),
-            new(_nextMsgId++, false, $"[{_model.Value}] Processed \"{text}\" — open the Themes panel or Blocks pages to preview live."),
+            new(_nextMsgId++, false, answer),
         };
         _liveMessages.Value = updated;
-        Toasts?.Info($"Sent to {_model.Value}", text);
         _prompt.Value = string.Empty;
     }
 }

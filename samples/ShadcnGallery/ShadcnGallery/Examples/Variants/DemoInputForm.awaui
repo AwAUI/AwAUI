@@ -1,0 +1,69 @@
+<FieldGroup Class="w-full max-w-sm">
+    <Field Invalid="@(_submitted.Value && InvalidName)">
+        <FieldLabel For="form-name">Name</FieldLabel>
+        <Input Id="form-name" Placeholder="Evil Rabbit" Required Value="@_name.Value"
+               ValueChanged="@(name => _name.Value = name)" Invalid="@(_submitted.Value && InvalidName)" />
+        @if (_submitted.Value && InvalidName)
+        {
+            <FieldError>Please enter a name.</FieldError>
+        }
+    </Field>
+    <Field Invalid="@(_submitted.Value && InvalidEmail)">
+        <FieldLabel For="form-email">Email</FieldLabel>
+        <Input Id="form-email" InputType="email" Placeholder="john@example.com" Value="@_email.Value"
+               ValueChanged="@(email => _email.Value = email)" Invalid="@(_submitted.Value && InvalidEmail)" />
+        <FieldDescription>We'll never share your email with anyone.</FieldDescription>
+        @if (_submitted.Value && InvalidEmail)
+        {
+            <FieldError>Enter a valid email address.</FieldError>
+        }
+    </Field>
+    <div class="flex gap-4">
+        <Field Class="min-w-0 flex-1">
+            <FieldLabel For="form-phone">Phone</FieldLabel>
+            <Input Id="form-phone" InputType="tel" Placeholder="+1 (555) 123-4567" Value="@_phone.Value"
+                   ValueChanged="@(phone => _phone.Value = phone)" />
+        </Field>
+        <Field Class="min-w-0 flex-1">
+            <FieldLabel For="form-country">Country</FieldLabel>
+            <Select Value="@_country.Value" ValueChanged="@(country => _country.Value = country ?? "us")">
+                <SelectTrigger Id="form-country" Class="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                    <SelectItem Value="us">United States</SelectItem>
+                    <SelectItem Value="uk">United Kingdom</SelectItem>
+                    <SelectItem Value="ca">Canada</SelectItem>
+                </SelectContent>
+            </Select>
+        </Field>
+    </div>
+    <Field>
+        <FieldLabel For="form-address">Address</FieldLabel>
+        <Input Id="form-address" Placeholder="123 Main St" Value="@_address.Value"
+               ValueChanged="@(address => _address.Value = address)" OnSubmit="@(_ => Submit())" />
+    </Field>
+    <Field Orientation="FieldOrientation.Horizontal">
+        <Button Variant="ButtonVariant.Outline" @onclick="Reset">Cancel</Button>
+        <Button Id="input-form-submit" @onclick="Submit">Submit</Button>
+    </Field>
+    @if (_submitted.Value && !InvalidName && !InvalidEmail)
+    {
+        <FieldDescription>Form submitted.</FieldDescription>
+    }
+</FieldGroup>
+
+@code {
+    readonly State<string> _name = new(""), _email = new(""), _phone = new(""), _address = new("");
+    readonly State<string> _country = new("us");
+    readonly State<bool> _submitted = new(false);
+    bool InvalidName => string.IsNullOrWhiteSpace(_name.Value);
+    bool InvalidEmail => _email.Value.Length > 0 && !System.Net.Mail.MailAddress.TryCreate(_email.Value, out _);
+
+    void Submit() => _submitted.Value = true;
+
+    void Reset()
+    {
+        _submitted.Value = false;
+        _country.Value = "us";
+        _name.Value = _email.Value = _phone.Value = _address.Value = "";
+    }
+}

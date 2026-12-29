@@ -1,0 +1,29 @@
+<Card Class="w-full max-w-xs" Size="CardSize.Sm">
+    <CardHeader>
+        <CardTitle>Radius</CardTitle>
+        <CardDescription>Set the corner radius of the element.</CardDescription>
+    </CardHeader>
+    <CardContent>
+        <Collapsible Class="flex items-start gap-2" Open="@_open.Value" OpenChanged="@(open => _open.Value = open)">
+            <div class="flex min-w-0 flex-1 flex-col gap-2">
+                <div class="flex gap-2">
+                    <Input Class="flex-1" DefaultValue="0" InputType="number" aria-label="Top left radius" />
+                    <Input Class="flex-1" DefaultValue="0" InputType="number" aria-label="Top right radius" />
+                </div>
+                <CollapsibleContent Class="flex gap-2">
+                    <Input Class="flex-1" DefaultValue="0" InputType="number" aria-label="Bottom left radius" />
+                    <Input Class="flex-1" DefaultValue="0" InputType="number" aria-label="Bottom right radius" />
+                </CollapsibleContent>
+            </div>
+            <CollapsibleTrigger AsChild>
+                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon" aria-label="Toggle all corners">
+                    <Svg Document="@(_open.Value ? LucideIcons.ChevronUp : LucideIcons.ChevronDown)" Class="size-4" />
+                </Button>
+            </CollapsibleTrigger>
+        </Collapsible>
+    </CardContent>
+</Card>
+
+@code {
+    readonly State<bool> _open = new(false);
+}

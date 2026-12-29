@@ -1,0 +1,65 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    <div class="flex items-center justify-between gap-2">
+        <text class="text-sm text-muted-foreground">@($"Current checkpoint: {Questions[_step.Value].Id}")</text>
+        <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" @onclick="() => _step.Value = 0">Back to start</Button>
+    </div>
+    <Questionnaire Questions="@Questions" Step="@_step.Value" StepChanged="@(step => _step.Value = step)" ShowProgress="false"
+                   Answered="@OnAnswer" Submitted="@Submit" />
+    @if (_result.Value.Length > 0)
+    {
+        <text class="text-sm text-muted-foreground" role="status">@_result.Value</text>
+    }
+</div>
+
+@code {
+    static readonly QuestionnaireQuestion[] Questions =
+    [
+        new()
+        {
+            Id = "scope",
+            Prompt = "What may the agent change?",
+            Description = "The host stores the active checkpoint while Questionnaire navigates.",
+            Options =
+            [
+                new() { Value = "component", Label = "Only the target component" },
+                new() { Value = "tests", Label = "Component and related tests" },
+                new() { Value = "feature", Label = "The complete feature area" },
+            ],
+        },
+        new()
+        {
+            Id = "checks",
+            Prompt = "Which verification level should it use?",
+            Options =
+            [
+                new() { Value = "targeted", Label = "Targeted tests" },
+                new() { Value = "package", Label = "Package tests and typecheck" },
+                new() { Value = "full", Label = "Full workspace verification" },
+            ],
+        },
+        new()
+        {
+            Id = "output",
+            Prompt = "What should the agent return when finished?",
+            Options =
+            [
+                new() { Value = "summary", Label = "Concise summary" },
+                new() { Value = "diff", Label = "Summary with changed files" },
+                new() { Value = "handoff", Label = "Detailed implementation handoff" },
+            ],
+        },
+    ];
+
+    readonly State<int> _step = new(0);
+    readonly State<string> _result = new("");
+
+    void OnAnswer(QuestionnaireAnswer answer)
+    {
+        _result.Value = "";
+    }
+
+    void Submit(IReadOnlyDictionary<string, string> answers)
+    {
+        _result.Value = "Saved " + string.Join(" · ", answers.Values);
+    }
+}

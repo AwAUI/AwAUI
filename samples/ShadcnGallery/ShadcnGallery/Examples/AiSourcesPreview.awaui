@@ -1,0 +1,22 @@
+<AiReplay Question="How do I start an Astro project with pnpm?" Steps="1" StepChanged="step => _step.Value = step"
+          Reply="Run pnpm create astro@@latest, then follow the prompts to choose a project directory, template and dependencies.">
+    @if (_step.Value == 0)
+    {
+        <Shimmer Text="Looking up sources" Active="true" />
+    }
+    else
+    {
+        <Sources DefaultOpen="false">
+            <SourcesTrigger Count="3" />
+            <SourcesContent>
+                <Source Title="Install Astro" Href="https://docs.astro.build/en/install-and-setup/" />
+                <Source Title="create-astro" Href="https://www.npmjs.com/package/create-astro" />
+                <Source Title="pnpm create" Href="https://pnpm.io/cli/create" />
+            </SourcesContent>
+        </Sources>
+    }
+</AiReplay>
+
+@code {
+    readonly State<int> _step = new(1);
+}

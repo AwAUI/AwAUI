@@ -1,0 +1,40 @@
+<Field Class="w-full max-w-sm">
+    <FieldLabel For="picture">Picture</FieldLabel>
+    <Button Id="picture" Variant="ButtonVariant.Outline" Class="w-full justify-start gap-3"
+            Disabled="@_picking.Value" @onclick="() => _ = PickPictureAsync()">
+        <text class="font-medium">Choose File</text>
+        <text class="min-w-0 truncate font-normal">@_name.Value</text>
+    </Button>
+    <FieldDescription>Select a picture to upload.</FieldDescription>
+</Field>
+
+@code {
+    readonly State<string> _name = new("No file chosen");
+    readonly State<bool> _picking = new(false);
+
+    async System.Threading.Tasks.Task PickPictureAsync()
+    {
+        if (Root is null || _picking.Value) return;
+        _picking.Value = true;
+        try
+        {
+            var result = await Root.Platform.Files.PickFilesAsync(new AwAUI.Platform.FilePickerOptions
+            {
+                Title = "Choose a picture",
+                FileTypes =
+                {
+                    new AwAUI.Platform.FilePickerFileType("Pictures")
+                    {
+                        Patterns = { "*.jpg", "*.jpeg", "*.png", "*.gif", "*.webp" },
+                        MimeTypes = { "image/*" },
+                        AppleUniformTypeIdentifiers = { "public.image" },
+                    }
+                },
+            });
+            if (result.Value is { Count: > 0 } files) _name.Value = files[0].Name;
+            else if (result.Status is AwAUI.Platform.PickerStatus.Unsupported or AwAUI.Platform.PickerStatus.Failed)
+                _name.Value = "File picker unavailable";
+        }
+        finally { _picking.Value = false; }
+    }
+}

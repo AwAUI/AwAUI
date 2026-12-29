@@ -1,0 +1,30 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Card Class="w-full max-w-sm gap-4 pt-4 pb-0">
+        <CardHeader Class="px-4 gap-1">
+            <CardTitle>تسجيل الدخول إلى حسابك</CardTitle>
+            <CardDescription>أدخل بريدك الإلكتروني أدناه لتسجيل الدخول إلى حسابك</CardDescription>
+            <CardAction>
+                <Button Variant="ButtonVariant.Link">إنشاء حساب</Button>
+            </CardAction>
+        </CardHeader>
+        <CardContent Class="px-4">
+            <div class="flex flex-col gap-4">
+                <div class="flex flex-col gap-2">
+                    <Label For="rtl-email">البريد الإلكتروني</Label>
+                    <Input Id="rtl-email" InputType="email" Placeholder="m@example.com" Required />
+                </div>
+                <div class="flex flex-col gap-2">
+                    <div class="flex items-center">
+                        <Label For="rtl-password">كلمة المرور</Label>
+                        <Button Variant="ButtonVariant.Link" Class="mr-auto h-auto p-0">نسيت كلمة المرور؟</Button>
+                    </div>
+                    <Input Id="rtl-password" InputType="password" Required />
+                </div>
+            </div>
+        </CardContent>
+        <CardFooter Class="flex-col gap-2 border-t p-4 bg-muted/30">
+            <Button Type="submit" Class="w-full">تسجيل الدخول</Button>
+            <Button Variant="ButtonVariant.Outline" Class="w-full">تسجيل الدخول باستخدام Google</Button>
+        </CardFooter>
+    </Card>
+</DirectionProvider>

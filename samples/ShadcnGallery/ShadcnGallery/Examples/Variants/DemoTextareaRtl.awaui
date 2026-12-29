@@ -1,0 +1,7 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Field Class="w-full max-w-xs">
+        <FieldLabel For="feedback">التعليقات</FieldLabel>
+        <Textarea Id="feedback" Placeholder="تعليقاتك تساعدنا على التحسين..." Class="min-h-24" />
+        <FieldDescription>شاركنا أفكارك حول خدمتنا.</FieldDescription>
+    </Field>
+</DirectionProvider>

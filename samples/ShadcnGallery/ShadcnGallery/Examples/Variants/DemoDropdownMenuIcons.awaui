@@ -1,0 +1,24 @@
+<DropdownMenu>
+    <DropdownMenuTrigger AsChild>
+        <Button Variant="ButtonVariant.Outline">Open</Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent>
+        <DropdownMenuItem>
+            <Svg Document="@LucideIcons.User" Class="size-4" />
+            Profile
+        </DropdownMenuItem>
+        <DropdownMenuItem>
+            <Svg Document="@GalleryIcons.CreditCard" Class="size-4" />
+            Billing
+        </DropdownMenuItem>
+        <DropdownMenuItem>
+            <Svg Document="@LucideIcons.Settings" Class="size-4" />
+            Settings
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem Destructive>
+            <Svg Document="@LucideIcons.LogOut" Class="size-4" />
+            Log out
+        </DropdownMenuItem>
+    </DropdownMenuContent>
+</DropdownMenu>

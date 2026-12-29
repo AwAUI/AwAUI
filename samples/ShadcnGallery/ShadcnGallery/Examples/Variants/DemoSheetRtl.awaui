@@ -1,0 +1,33 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Sheet>
+        <SheetTrigger AsChild>
+            <Button Variant="ButtonVariant.Outline">فتح</Button>
+        </SheetTrigger>
+        <SheetContent Side="Side.Left">
+            <SheetHeader>
+                <SheetTitle>تعديل الملف الشخصي</SheetTitle>
+                <SheetDescription>قم بإجراء تغييرات على ملفك الشخصي هنا. انقر حفظ عند الانتهاء.</SheetDescription>
+            </SheetHeader>
+            <div class="flex flex-col flex-1 gap-6 px-4">
+                <div class="flex flex-col gap-3">
+                    <Label For="rtl-sheet-demo-name">الاسم</Label>
+                    <Input Id="rtl-sheet-demo-name" DefaultValue="Pedro Duarte" />
+                </div>
+                <div class="flex flex-col gap-3">
+                    <Label For="rtl-sheet-demo-username">اسم المستخدم</Label>
+                    <Input Id="rtl-sheet-demo-username" DefaultValue="@UserName" />
+                </div>
+            </div>
+            <SheetFooter>
+                <SheetClose AsChild><Button>حفظ التغييرات</Button></SheetClose>
+                <SheetClose AsChild>
+                    <Button Variant="ButtonVariant.Outline">إغلاق</Button>
+                </SheetClose>
+            </SheetFooter>
+        </SheetContent>
+    </Sheet>
+</DirectionProvider>
+
+@code {
+    const string UserName = "@peduarte";
+}

@@ -1,0 +1,10 @@
+<CodeBlock Class="w-full max-w-md border-destructive/30 bg-destructive/5 text-destructive"
+           FileName="Error" ShowLineNumbers="false" Wrap Code="@Sample" />
+
+@code {
+    const string Sample = """
+        TypeError: Cannot read properties of undefined (reading 'map')
+            at MessageList (components/message-list.tsx:18:22)
+            at renderWithHooks (react-dom.development.js:16305:18)
+        """;
+}

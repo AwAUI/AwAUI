@@ -1,0 +1,121 @@
+@using System.Linq
+
+<div class="relative flex w-full max-w-sm flex-col gap-4">
+    <Card Class="w-full h-[560px] gap-0 overflow-hidden py-5">
+        <CardHeader Class="pb-5 gap-1">
+            <CardTitle>Keeping Context Visible</CardTitle>
+            <CardDescription Class="max-w-64">New turns keep part of the previous reply in view.</CardDescription>
+            <CardAction><Button Size="ButtonSize.IconSm" Variant="ButtonVariant.Outline" aria-label="Reset" Class="rounded-full" @onclick="Reset"><Svg Document="@LucideIcons.RotateCw" Class="size-4" /></Button></CardAction>
+        </CardHeader>
+        <MessageScrollerProvider AutoFollow="false">
+            <MessageScroller Class="flex-1 min-h-0 border-t">
+                <MessageScrollerViewport Ref="@_viewport">
+                    <MessageScrollerContent Class="gap-8 p-5 pb-28">
+                        @foreach (var entry in Thread.Take(_count.Value))
+                        {
+                            <MessageScrollerItem Class="flex flex-col" @key="entry.Id">
+                                @if (entry.User)
+                                {
+                                    <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.End" Class="self-end rounded-3xl">
+                                        <BubbleContent Class="py-3">@entry.Text</BubbleContent>
+                                    </Bubble>
+                                }
+                                else
+                                {
+                                    <div class="flex w-full flex-col gap-2 text-sm leading-relaxed">
+                                        @foreach (var paragraph in entry.Text.Split("\n\n"))
+                                        {
+                                            <text @key="paragraph">@paragraph</text>
+                                        }
+                                    </div>
+                                }
+                            </MessageScrollerItem>
+                        }
+                    </MessageScrollerContent>
+                </MessageScrollerViewport>
+                <MessageScrollerButton />
+            </MessageScroller>
+        </MessageScrollerProvider>
+        <CardFooter Class="px-5">
+            <div class="flex w-full flex-wrap items-center justify-between rounded-3xl bg-muted gap-2 p-3">
+                <text class="w-full min-w-0 text-sm leading-5 h-10 overflow-hidden">@(_count.Value < Thread.Length ? Thread[_count.Value].Text : "No messages queued.")</text>
+                <div class="flex w-40 items-center gap-2">
+                    <DropdownMenu>
+                        <DropdownMenuTrigger AsChild>
+                            <Button Id="thread-add" Size="ButtonSize.IconSm" Variant="ButtonVariant.Outline" Class="rounded-full" aria-label="Add files">
+                                <Svg Document="@LucideIcons.Plus" Class="size-4" />
+                            </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent Side="Side.Top" Align="PopperAlign.Start" Class="w-44">
+                            <DropdownMenuItem><Svg Document="@LucideIcons.Paperclip" Class="size-4" />Add Photos &amp; Files</DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem><Svg Document="@LucideIcons.Image" Class="size-4" />Create Image</DropdownMenuItem>
+                            <DropdownMenuItem><Svg Document="@GalleryIcons.Telescope" Class="size-4" />Deep Research</DropdownMenuItem>
+                            <DropdownMenuItem><Svg Document="@LucideIcons.Globe" Class="size-4" />Web Search</DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                    <text class="text-xs text-muted-foreground">@($"{_peek.Value}px")</text>
+                    <Slider Class="flex-1" aria-label="Previous context peek" Min="64" Max="128" Step="1"
+                            Value="@_peek.Value" ValueChanged="SetPeek" />
+                </div>
+                <Button Size="ButtonSize.IconSm" Class="rounded-full" aria-label="Send message" Disabled="@(_count.Value >= Thread.Length)" @onclick="Send">
+                    <Svg Document="@LucideIcons.ArrowUp" Class="size-4" />
+                </Button>
+            </div>
+        </CardFooter>
+    </Card>
+
+    <text class="text-center text-xs text-muted-foreground">Adjust the slider and send. Observe the previous message peak</text>
+</div>
+
+@code {
+    readonly Ref<Element> _viewport = new();
+    readonly State<int> _count = new(2);
+
+    readonly State<double> _peek = new(64);
+
+    protected override void OnMount() => Root?.RequestAfterLayout(() => JumpTo(1, true));
+
+    void SetPeek(double value)
+    {
+        _peek.Value = value;
+        JumpTo(_count.Value - 1);
+    }
+
+    void Send()
+    {
+        if (_count.Value >= Thread.Length) return;
+        int index = _count.Value++;
+        Root?.RequestAfterLayout(() => JumpTo(index));
+    }
+
+    void Reset()
+    {
+        _peek.Value = 64;
+        _count.Value = 2;
+        Root?.RequestAfterLayout(() => JumpTo(1, true));
+    }
+
+    void JumpTo(int index, bool immediate = false)
+    {
+        if (_viewport.Current is not { } view || view.ElementChildren.Count == 0) return;
+        var rows = view.ElementChildren[0].ElementChildren;
+        if (index < 0 || index >= rows.Count) return;
+        var controller = view.ScrollController;
+        var top = rows[index].GetBoundingClientRect().Y - view.GetBoundingClientRect().Y;
+        double offset = controller.Offset.Y + top - _peek.Value - 32;
+        if (immediate) controller.JumpTo(0, offset);
+        else _ = controller.ScrollTo(0, offset);
+    }
+
+    static readonly (int Id, bool User, string Text)[] Thread =
+    [
+        (0, true, "I'm building a chat for our app and the scroll behavior is driving me nuts. Every time the AI streams a reply, the whole thread jumps around."),
+        (1, false, "That's the classic streaming scroll problem. Wrap your message list in `MessageScroller` and turn on `autoScroll` — the viewport pins to the bottom as tokens arrive, so users always see the latest text land in place.\n\nThe important part: it only auto-scrolls while the reader is already at the bottom. The moment they scroll up to read something earlier, auto-scroll backs off and their position is preserved. You get smooth streaming without fighting the user's intent."),
+        (2, true, "Okay, but when someone sends a new message the view still feels jarring — like the whole conversation reloads from the top."),
+        (3, false, "MessageScrollerItem fixes that with turn anchoring. Set `scrollAnchor` on the turn that should settle near the top instead of blindly snapping to the document bottom.\n\nIt also leaves a small peek of the previous exchange visible above the anchor, so context isn't lost. The reply starts in view without that disorienting jump you get from a plain overflow container."),
+        (4, true, "And if they've scrolled up to re-read an older answer? I don't want to yank them back down."),
+        (5, false, "You won't. Auto-scroll only runs when the viewport is already pinned to the bottom, so scrolling up is a deliberate opt-out — their place in the thread stays put even as new tokens keep arriving below.\n\nWhen there is content they haven't seen yet, `MessageScrollerButton` appears at the bottom of the viewport. One tap jumps them back to the newest message and re-engages auto-scroll. Same pattern as Slack or iMessage: quiet when you're caught up, helpful when you're not."),
+        (6, true, "Last one — does this work with assistive tech?"),
+    ];
+}

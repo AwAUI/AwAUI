@@ -1,0 +1,32 @@
+<Trace Class="max-w-sm">
+    <TraceCollapsible>
+        <TraceCollapsibleTrigger>
+            <TraceLine>
+                <TraceIcon><Svg Document="@LucideIcons.Terminal" Class="size-3.5" /></TraceIcon>
+                <TraceTitle>Ran git status --short</TraceTitle>
+            </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <CodeBlock Code=" M app/page.tsx" Language="shell" ShowLineNumbers="false" Wrap="true" />
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+    <TraceCollapsible DefaultOpen="true" Status="TraceStatusKind.Error">
+        <TraceCollapsibleTrigger>
+            <TraceLine Status="TraceStatusKind.Error">
+                <TraceIcon><Svg Document="@LucideIcons.CircleX" Class="size-3.5" /></TraceIcon>
+                <TraceTitle>Failed to run pnpm dev</TraceTitle>
+            </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <text>Command timed out after 120 seconds.</text>
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+    <TraceLine>
+        <TraceIcon><Svg Document="@LucideIcons.Minus" Class="size-3.5" /></TraceIcon>
+        <TraceTitle>Denied rm -rf dist</TraceTitle>
+    </TraceLine>
+    <TraceLine Status="TraceStatusKind.Running">
+        <Spinner Class="size-3.5" />
+        <TraceTitle>Running pnpm lint</TraceTitle>
+    </TraceLine>
+</Trace>

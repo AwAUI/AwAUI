@@ -1,0 +1,4 @@
+<Field Orientation="FieldOrientation.Horizontal" Class="w-fit">
+    <FieldLabel For="2fa">Multi-factor authentication</FieldLabel>
+    <Switch Id="2fa" />
+</Field>

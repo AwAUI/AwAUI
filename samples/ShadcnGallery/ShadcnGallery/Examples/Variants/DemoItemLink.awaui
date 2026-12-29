@@ -1,0 +1,14 @@
+<Item AsChild Variant="ItemVariant.Outline" Class="w-full max-w-md">
+    <AwAUI.UI.Button role="link" @onclick="() => Navigate?.Invoke(Destination)">
+        <ItemContent>
+            <ItemTitle>Visit the documentation</ItemTitle>
+            <ItemDescription>Learn how to get started with the components.</ItemDescription>
+        </ItemContent>
+        <ItemActions><Svg Document="@LucideIcons.ChevronRight" Class="size-4" /></ItemActions>
+    </AwAUI.UI.Button>
+</Item>
+
+@code {
+    const string Destination = "installation";
+    public Action<string>? Navigate { get; set; }
+}

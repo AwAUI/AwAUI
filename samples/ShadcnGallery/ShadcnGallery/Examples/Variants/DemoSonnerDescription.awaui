@@ -1,0 +1,8 @@
+<Button Variant="ButtonVariant.Outline" @onclick="Show">Show Toast</Button>
+<Toaster Store="@_toasts" />
+
+@code {
+    readonly ToastStore _toasts = new();
+
+    void Show() => _toasts.Show("Event has been created", "Monday, January 3rd at 6:00pm");
+}

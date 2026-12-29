@@ -1,0 +1,14 @@
+<div class="flex w-full max-w-sm flex-col gap-5">
+    <Marker Variant="MarkerVariant.Border">
+        <MarkerIcon><Svg Document="@GalleryIcons.GitBranch" Class="size-4" /></MarkerIcon>
+        <MarkerContent>Switched to release-candidate</MarkerContent>
+    </Marker>
+    <Marker Variant="MarkerVariant.Border">
+        <MarkerIcon><Svg Document="@LucideIcons.Search" Class="size-4" /></MarkerIcon>
+        <MarkerContent>Reviewed 8 related files</MarkerContent>
+    </Marker>
+    <Marker Variant="MarkerVariant.Border">
+        <MarkerIcon><Svg Document="@LucideIcons.FileText" Class="size-4" /></MarkerIcon>
+        <MarkerContent>Opened implementation notes</MarkerContent>
+    </Marker>
+</div>

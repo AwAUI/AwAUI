@@ -1,0 +1,24 @@
+<ButtonGroup>
+    <Button Variant="ButtonVariant.Outline">
+        <Svg Document="@GalleryIcons.Bot" Class="size-4" />
+        Copilot
+    </Button>
+    <Popover>
+        <PopoverTrigger AsChild>
+            <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon" aria-label="Open Popover">
+                <Svg Document="@LucideIcons.ChevronDown" Class="size-4" />
+            </Button>
+        </PopoverTrigger>
+        <PopoverContent Align="PopperAlign.End" Class="rounded-xl text-sm">
+            <PopoverHeader>
+                <PopoverTitle>Start a new task with Copilot</PopoverTitle>
+                <PopoverDescription>Describe your task in natural language.</PopoverDescription>
+            </PopoverHeader>
+            <Field>
+                <FieldLabel For="task" Class="sr-only">Task Description</FieldLabel>
+                <Textarea Id="task" Placeholder="I need to..." Class="resize-none" />
+                <FieldDescription>Copilot will open a pull request for review.</FieldDescription>
+            </Field>
+        </PopoverContent>
+    </Popover>
+</ButtonGroup>

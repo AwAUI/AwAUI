@@ -1,0 +1,19 @@
+<div class="ex-col">
+    <text>@Response</text>
+    <MessageActions>
+        <MessageAction Label="Copy" OnClick="_ => Copy()"><Svg Document="@LucideIcons.Copy" /></MessageAction>
+        <MessageAction Label="Good response" OnClick="_ => _rating.Value = 1"><Svg Document="@LucideIcons.ThumbsUp" /></MessageAction>
+        <MessageAction Label="Bad response" OnClick="_ => _rating.Value = -1"><Svg Document="@LucideIcons.ThumbsDown" /></MessageAction>
+    </MessageActions>
+    <text class="ex-muted">@(_rating.Value == 0 ? "" : _rating.Value > 0 ? "Helpful" : "Not helpful")</text>
+</div>
+
+@code {
+    const string Response = "Open the Themes panel to change the color palette.";
+    readonly State<int> _rating = new(0);
+
+    void Copy()
+    {
+        if (Root?.Input.Clipboard is { } clipboard) _ = clipboard.SetTextAsync(Response);
+    }
+}

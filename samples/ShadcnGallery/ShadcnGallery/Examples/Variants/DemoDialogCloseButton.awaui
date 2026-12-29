@@ -1,0 +1,17 @@
+<Dialog>
+    <DialogTrigger AsChild>
+        <Button Variant="ButtonVariant.Outline">Share</Button>
+    </DialogTrigger>
+    <DialogContent Class="sm:max-w-md">
+        <DialogHeader>
+            <DialogTitle>Share link</DialogTitle>
+            <DialogDescription>Anyone who has this link will be able to view this.</DialogDescription>
+        </DialogHeader>
+        <div class="flex items-center gap-2">
+            <Input DefaultValue="https://ui.shadcn.com/docs/installation" ReadOnly aria-label="Link" />
+        </div>
+        <DialogFooter>
+            <DialogClose AsChild><Button Variant="ButtonVariant.Secondary">Close</Button></DialogClose>
+        </DialogFooter>
+    </DialogContent>
+</Dialog>

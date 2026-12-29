@@ -1,0 +1,12 @@
+<Empty Class="border border-dashed">
+    <EmptyHeader>
+        <EmptyMedia Variant="EmptyMediaVariant.Icon">
+            <Svg Document="@LucideIcons.Cloud" Class="size-4" />
+        </EmptyMedia>
+        <EmptyTitle>Cloud Storage Empty</EmptyTitle>
+        <EmptyDescription>Upload files to your cloud storage to access them anywhere.</EmptyDescription>
+    </EmptyHeader>
+    <EmptyContent>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm">Upload Files</Button>
+    </EmptyContent>
+</Empty>

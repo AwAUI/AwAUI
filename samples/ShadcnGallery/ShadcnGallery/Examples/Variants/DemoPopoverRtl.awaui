@@ -1,0 +1,30 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <div class="flex flex-wrap items-center justify-center gap-2">
+        @foreach (var side in Sides)
+        {
+            <Popover @key="side">
+                <PopoverTrigger AsChild>
+                    <Button Variant="ButtonVariant.Outline">@SideName(side)</Button>
+                </PopoverTrigger>
+                <PopoverContent Side="@side">
+                    <PopoverHeader>
+                        <PopoverTitle>الأبعاد</PopoverTitle>
+                        <PopoverDescription>حدد أبعاد الطبقة.</PopoverDescription>
+                    </PopoverHeader>
+                </PopoverContent>
+            </Popover>
+        }
+    </div>
+</DirectionProvider>
+
+@code {
+    static string SideName(Side side) => side switch
+    {
+        Side.Left => "يسار",
+        Side.Right => "يمين",
+        Side.Top => "أعلى",
+        _ => "أسفل",
+    };
+
+    static readonly Side[] Sides = [Side.Top, Side.Right, Side.Bottom, Side.Left];
+}

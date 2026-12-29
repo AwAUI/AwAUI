@@ -1,0 +1,19 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    <InputGroup>
+        <InputGroupInput Placeholder="Send a message..." Disabled />
+        <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+            <Spinner />
+        </InputGroupAddon>
+    </InputGroup>
+    <InputGroup>
+        <InputGroupTextarea Placeholder="Send a message..." Disabled />
+        <InputGroupAddon Align="InputGroupAlign.BlockEnd">
+            <Spinner />
+            Validating...
+            <InputGroupButton Class="ml-auto" Variant="ButtonVariant.Default">
+                <Svg Document="@LucideIcons.ArrowUp" Class="size-4" />
+                <span class="sr-only">Send</span>
+            </InputGroupButton>
+        </InputGroupAddon>
+    </InputGroup>
+</div>

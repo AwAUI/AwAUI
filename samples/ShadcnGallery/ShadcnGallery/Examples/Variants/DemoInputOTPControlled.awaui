@@ -1,0 +1,20 @@
+<div class="flex flex-col items-center gap-4">
+    <InputOTP Value="@_pin.Value" ValueChanged="v => _pin.Value = v" MaxLength="6">
+        <InputOTPGroup>
+            <InputOTPSlot Index="0" />
+            <InputOTPSlot Index="1" />
+            <InputOTPSlot Index="2" />
+        </InputOTPGroup>
+        <InputOTPSeparator />
+        <InputOTPGroup>
+            <InputOTPSlot Index="3" />
+            <InputOTPSlot Index="4" />
+            <InputOTPSlot Index="5" />
+        </InputOTPGroup>
+    </InputOTP>
+    <text class="text-sm">@(_pin.Value.Length == 0 ? "Enter your one-time password." : $"You entered {_pin.Value}.")</text>
+</div>
+
+@code {
+    readonly State<string> _pin = new("");
+}

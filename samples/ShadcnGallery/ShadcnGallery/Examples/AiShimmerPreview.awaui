@@ -1,0 +1,10 @@
+<div class="flex items-center gap-4">
+    <Shimmer Text="Thinking..." Active="@_active.Value" />
+    <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => _active.Value = !_active.Value">
+        @(_active.Value ? "Pause" : "Resume")
+    </Button>
+</div>
+
+@code {
+    readonly State<bool> _active = new(true);
+}

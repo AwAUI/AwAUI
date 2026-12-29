@@ -1,0 +1,83 @@
+@using System.Linq
+
+<Card Class="w-full max-w-md gap-3">
+    <CardHeader>
+        <CardTitle>Anchoring Turns</CardTitle>
+        <CardDescription>Choose which role settles near the top edge.</CardDescription>
+        <CardAction><Button Size="ButtonSize.Sm" Variant="ButtonVariant.Ghost" @onclick="Reset">Reset</Button></CardAction>
+    </CardHeader>
+    <MessageScrollerProvider AutoFollow="false">
+        <MessageScroller Class="h-64 border-y">
+            <MessageScrollerViewport Ref="@_viewport">
+                <MessageScrollerContent Class="gap-4 p-4 pb-48">
+                    @if (_count.Value == 0)
+                    {
+                        <Empty Class="flex-1">
+                            <EmptyHeader>
+                                <EmptyTitle>No anchored messages yet</EmptyTitle>
+                                <EmptyDescription>Send the first message to see the selected role anchor.</EmptyDescription>
+                            </EmptyHeader>
+                        </Empty>
+                    }
+                    @foreach (var entry in Thread.Take(_count.Value))
+                    {
+                        <MessageScrollerItem @key="entry.Id" ScrollAnchor="@(entry.User == _user.Value)">
+                            <Message Align="@(entry.User ? MessageAlign.End : MessageAlign.Start)">
+                                <MessageContent>
+                                    <Bubble Variant="@(entry.User ? BubbleVariant.Default : BubbleVariant.Muted)"
+                                            Align="@(entry.User ? BubbleAlign.End : BubbleAlign.Start)">
+                                        <BubbleContent>@entry.Text</BubbleContent>
+                                    </Bubble>
+                                </MessageContent>
+                            </Message>
+                        </MessageScrollerItem>
+                    }
+                </MessageScrollerContent>
+            </MessageScrollerViewport>
+            <MessageScrollerButton />
+        </MessageScroller>
+    </MessageScrollerProvider>
+    <CardFooter Class="flex flex-wrap items-center justify-between gap-2">
+        <ToggleGroup AllowEmpty="false" Variant="ToggleVariant.Outline" Value="@(_user.Value ? "user" : "assistant")"
+                     ValueChanged="@(value => _user.Value = value == "user")">
+            <ToggleGroupItem Value="user">User</ToggleGroupItem>
+            <ToggleGroupItem Value="assistant">Assistant</ToggleGroupItem>
+        </ToggleGroup>
+        <Button Size="ButtonSize.Sm" Disabled="@(_count.Value >= Thread.Length)" @onclick="Send">Send</Button>
+    </CardFooter>
+</Card>
+
+@code {
+    readonly Ref<Element> _viewport = new();
+    readonly State<int> _count = new(0);
+    readonly State<bool> _user = new(true);
+
+    void Send()
+    {
+        if (_count.Value >= Thread.Length) return;
+        int index = _count.Value++;
+        if (Thread[index].User == _user.Value) Root?.RequestAfterLayout(() => JumpTo(index));
+    }
+
+    void Reset() => _count.Value = 0;
+
+    void JumpTo(int index)
+    {
+        if (_viewport.Current is not { } view || view.ElementChildren.Count == 0) return;
+        var rows = view.ElementChildren[0].ElementChildren;
+        if (index < 0 || index >= rows.Count) return;
+        var controller = view.ScrollController;
+        var top = rows[index].GetBoundingClientRect().Y - view.GetBoundingClientRect().Y;
+        _ = controller.ScrollTo(0, controller.Offset.Y + top - 16);
+    }
+
+    static readonly (int Id, bool User, string Text)[] Thread =
+    [
+        (0, true, "Can you show me how anchoring behaves when a new prompt starts the turn?"),
+        (1, false, "Append the user prompt first, then append the assistant response. With User selected, the prompt settles near the top and the assistant response fills in below it."),
+        (2, true, "What changes when assistant messages are the anchor?"),
+        (3, false, "Now each assistant response is the item `MessageScroller` keeps in view. This is useful when the reply is the moment you want readers to land on after each turn."),
+        (4, true, "Can I switch roles and keep adding turns?"),
+        (5, false, "Yes. The next appended message with the selected role becomes the anchor, so you can compare user and assistant anchoring without resetting the demo."),
+    ];
+}

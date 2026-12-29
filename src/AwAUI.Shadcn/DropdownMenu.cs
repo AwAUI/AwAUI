@@ -156,7 +156,7 @@ public sealed partial class DropdownMenuCheckboxItem : Component
     protected override Node Build()
     {
         bool selected = _checked.Sync(Checked, DefaultChecked, CheckedChanged);
-        return DropdownMenuParts.Item(Use<DropdownMenuParts.Scope>(), "dropdown-menu-checkbox-item", Disabled, true,
+        return DropdownMenuParts.Item(Use<DropdownMenuParts.Scope>(), "dropdown-menu-checkbox-item", Disabled, false,
             Class, Rest, Children, e => { _checked.Set(!_checked.Value); OnSelect?.Invoke(e); },
             "menuitemcheckbox", selected, indeterminate: Indeterminate);
     }
@@ -190,9 +190,8 @@ public sealed partial class DropdownMenuRadioItem : Component
     protected override Node Build()
     {
         var radio = Use<DropdownMenuRadioGroup.Selection>();
-        return DropdownMenuParts.Item(Use<DropdownMenuParts.Scope>(), "dropdown-menu-radio-item", Disabled, true,
-            Class, Rest, Children, e => { radio.Set(Value); OnSelect?.Invoke(e); }, "menuitemradio", Value == radio.Value,
-            radio: true);
+        return DropdownMenuParts.Item(Use<DropdownMenuParts.Scope>(), "dropdown-menu-radio-item", Disabled, false,
+            Class, Rest, Children, e => { radio.Set(Value); OnSelect?.Invoke(e); }, "menuitemradio", Value == radio.Value);
     }
 }
 
@@ -212,7 +211,7 @@ public sealed partial class DropdownMenuLabel : Component
     public string? Class { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
     protected override Node Build() => TabsParts.Style(new UI.Text { Children = Children ?? [] },
-            "dropdown-menu-label", "px-2 py-1.5 text-sm font-medium" + (Inset ? " pl-8" : ""), Class,
+            "dropdown-menu-label", "px-1.5 py-1 text-xs font-medium text-muted-foreground" + (Inset ? " pl-8" : ""), Class,
             Inset ? WithInset(Rest) : Rest);
 
     static AttributeDictionary WithInset(AttributeDictionary? rest)
@@ -394,7 +393,7 @@ internal static class DropdownMenuParts
     {
         var button = TabsParts.Style(new UIButton { Role = Role.MenuItem, TabIndex = -1, Disabled = disabled,
             Children = new NodeList(children) }, slot,
-            "relative flex w-full cursor-default items-center gap-2 rounded-sm border-0 bg-transparent px-2 py-1.5 text-left text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground disabled:pointer-events-none disabled:opacity-50 data-[disabled]:pointer-events-none data-[disabled]:opacity-50 " +
+            "relative flex w-full cursor-default items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 py-1 text-left text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground disabled:pointer-events-none disabled:opacity-50 data-[disabled]:pointer-events-none data-[disabled]:opacity-50 " +
             "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground " +
             "data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-[variant=destructive]:*:[svg]:text-destructive!" +
             (inset ? " data-[inset]:pl-8" : "") +
@@ -411,23 +410,22 @@ internal static class DropdownMenuParts
 
     internal static Node Item(Scope scope, string slot, bool disabled, bool inset, string? classes,
         AttributeDictionary? rest, NodeList? children, Action<PointerEvent>? select, string? role = null,
-        bool? selected = null, bool destructive = false, bool radio = false, bool indeterminate = false)
+        bool? selected = null, bool destructive = false, bool indeterminate = false)
     {
         var button = ItemButton(slot, disabled, inset, classes, rest, children, destructive);
         if (role is not null) button.Attributes["role"] = role;
         if (selected is { } isSelected)
         {
+            button.Class = Tailwind.TailwindMerge.Cn(button.Class.Text, "pr-8 rtl:pl-8 rtl:pr-1.5");
             button.Attributes["aria-checked"] = indeterminate ? "mixed" : TabsParts.Bool(isSelected);
             button.Attributes["data-state"] = indeterminate ? "indeterminate" : isSelected ? "checked" : "unchecked";
             button.Children.Add(new Span
             {
-                Class = "pointer-events-none absolute left-2 flex size-3.5 items-center justify-center",
+                Class = "pointer-events-none absolute right-2 rtl:left-2 rtl:right-auto flex size-3.5 items-center justify-center",
                 Children = indeterminate
                     ? [SelectParts.Glyph(LucideIcons.Minus, slot + "-indicator", "size-3.5")]
                     : isSelected
-                        ? [radio
-                            ? SelectParts.Glyph(LucideIcons.Circle, slot + "-indicator", "size-2 fill-current")
-                            : SelectParts.Glyph(LucideIcons.Check, slot + "-indicator", "size-4")]
+                        ? [SelectParts.Glyph(LucideIcons.Check, slot + "-indicator", "size-4")]
                         : [],
             });
         }

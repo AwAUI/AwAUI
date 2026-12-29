@@ -1,0 +1,9 @@
+<FieldSet Class="w-full max-w-xs">
+    <FieldGroup>
+        <Field>
+            <FieldLabel For="feedback">Feedback</FieldLabel>
+            <Textarea Id="feedback" Placeholder="Your feedback helps us improve..." Class="min-h-24" />
+            <FieldDescription>Share your thoughts about our service.</FieldDescription>
+        </Field>
+    </FieldGroup>
+</FieldSet>

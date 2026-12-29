@@ -1,0 +1,60 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    <div class="flex flex-wrap gap-2">
+        @foreach (var question in Questions)
+        {
+            <Badge @key="question.Id" Variant="@(Questions[_step.Value].Id == question.Id ? BadgeVariant.Default : BadgeVariant.Outline)">
+                @question.Id @(_completed.Value.Contains(question.Id) ? "✓" : "")
+            </Badge>
+        }
+    </div>
+    <Questionnaire Questions="@Questions" Step="@_step.Value" StepChanged="@(step => _step.Value = step)" ShowProgress="false"
+                   Answered="@OnAnswer" Submitted="@Submit" />
+    @if (_result.Value.Length > 0)
+    {
+        <text class="text-sm text-muted-foreground" role="status">@_result.Value</text>
+    }
+</div>
+
+@code {
+    static readonly QuestionnaireQuestion[] Questions =
+    [
+        new()
+        {
+            Id = "permission",
+            Prompt = "What may the agent modify?",
+            Description = "Next is intentionally disabled until an answer is selected.",
+            Options =
+            [
+                new() { Value = "files", Label = "Project files" },
+                new() { Value = "tests", Label = "Project files and tests" },
+                new() { Value = "config", Label = "Files, tests, and configuration" },
+            ],
+        },
+        new()
+        {
+            Id = "verification",
+            Prompt = "What must pass before completion?",
+            Options =
+            [
+                new() { Value = "tests", Label = "Tests" },
+                new() { Value = "types", Label = "Tests and types" },
+                new() { Value = "all", Label = "Tests, types, and visual QA" },
+            ],
+        },
+    ];
+
+    readonly State<int> _step = new(0);
+    readonly State<HashSet<string>> _completed = new(new HashSet<string>());
+    readonly State<string> _result = new("");
+
+    void OnAnswer(QuestionnaireAnswer answer)
+    {
+        _result.Value = "";
+        _completed.Value = new HashSet<string>(_completed.Value) { answer.QuestionId };
+    }
+
+    void Submit(IReadOnlyDictionary<string, string> answers)
+    {
+        _result.Value = "Saved " + string.Join(" · ", answers.Values);
+    }
+}

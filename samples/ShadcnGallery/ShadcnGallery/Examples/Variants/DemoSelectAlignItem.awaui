@@ -1,0 +1,31 @@
+<FieldGroup Class="w-full max-w-xs">
+    <Field Orientation="FieldOrientation.Horizontal">
+        <FieldContent>
+            <FieldLabel For="align-item">Align Item</FieldLabel>
+            <FieldDescription>Toggle to align the item with the trigger.</FieldDescription>
+        </FieldContent>
+        <Switch Id="align-item" Checked="@_align.Value" CheckedChanged="@(align => _align.Value = align)" />
+    </Field>
+    <Select Value="@_fruit.Value" ValueChanged="@(fruit => _fruit.Value = fruit)">
+        <SelectTrigger Id="align-fruit" Class="h-9 w-full">
+            <SelectValue />
+        </SelectTrigger>
+        <SelectContent SideOffset="@Offset">
+            <SelectGroup>
+                @foreach (var fruit in Fruits)
+                {
+                    <SelectItem @key="fruit" Value="@fruit" Class="h-8">@fruit</SelectItem>
+                }
+            </SelectGroup>
+        </SelectContent>
+    </Select>
+</FieldGroup>
+
+@code {
+    static readonly string[] Fruits = ["Apple", "Banana", "Blueberry", "Grapes", "Pineapple"];
+    readonly State<bool> _align = new(true);
+    readonly State<string> _fruit = new("Banana");
+
+    // Center the selected 32px option on the 36px trigger, allowing for the viewport padding and border.
+    float Offset => _align.Value ? -(18 + 5 + 16 + 32 * Array.IndexOf(Fruits, _fruit.Value)) : 4;
+}

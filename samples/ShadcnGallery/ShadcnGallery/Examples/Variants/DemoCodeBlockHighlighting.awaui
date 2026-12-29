@@ -1,0 +1,12 @@
+<CodeBlock Class="w-full max-w-md" Code="@Sample" ShowLineNumbers="false" Language="json" FileName="getWeather output" />
+
+@code {
+    const string Sample = """
+        {
+          "city": "San Francisco",
+          "temperature": 62,
+          "conditions": "Partly cloudy",
+          "isDaytime": true
+        }
+        """;
+}

@@ -1,0 +1,7 @@
+<Avatar Class="grayscale">
+    <AvatarImage Source="@GalleryImages.Shadcn" Alt="shadcn" />
+    <AvatarFallback>PP</AvatarFallback>
+    <AvatarBadge>
+        <Svg Document="@LucideIcons.Plus" Class="size-4" />
+    </AvatarBadge>
+</Avatar>

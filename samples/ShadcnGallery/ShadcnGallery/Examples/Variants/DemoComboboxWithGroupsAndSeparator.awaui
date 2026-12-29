@@ -1,0 +1,18 @@
+<Combobox Placeholder="Select a time zone" Class="w-full max-w-xs">
+    <ComboboxGroup Label="Americas">
+        <ComboboxItem Value="new-york">(GMT-5) New York</ComboboxItem>
+        <ComboboxItem Value="chicago">(GMT-6) Chicago</ComboboxItem>
+        <ComboboxItem Value="los-angeles">(GMT-8) Los Angeles</ComboboxItem>
+    </ComboboxGroup>
+    <ComboboxSeparator />
+    <ComboboxGroup Label="Europe">
+        <ComboboxItem Value="london">(GMT+0) London</ComboboxItem>
+        <ComboboxItem Value="paris">(GMT+1) Paris</ComboboxItem>
+        <ComboboxItem Value="berlin">(GMT+1) Berlin</ComboboxItem>
+    </ComboboxGroup>
+    <ComboboxSeparator />
+    <ComboboxGroup Label="Asia">
+        <ComboboxItem Value="shanghai">(GMT+8) Shanghai</ComboboxItem>
+        <ComboboxItem Value="tokyo">(GMT+9) Tokyo</ComboboxItem>
+    </ComboboxGroup>
+</Combobox>

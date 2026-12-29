@@ -1,0 +1,44 @@
+<div class="flex w-full max-w-sm flex-col gap-5">
+    <Message Align="MessageAlign.Start">
+        <MessageContent>
+            <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.Start">
+                <BubbleContent>@Reply</BubbleContent>
+            </Bubble>
+            <MessageActions>
+                <MessageAction Label="Copy" OnClick="@(_ => Copy())">
+                    <Svg Document="@(_copied.Value ? LucideIcons.Check : LucideIcons.Copy)" Class="size-4" />
+                </MessageAction>
+                <MessageAction Label="Helpful" OnClick="@(_ => _liked.Value = !_liked.Value)">
+                    <Svg Document="@LucideIcons.ThumbsUp" Class="@(_liked.Value ? "size-4 text-blue-600" : "size-4")" />
+                </MessageAction>
+            </MessageActions>
+        </MessageContent>
+    </Message>
+    <Message Align="MessageAlign.End">
+        <MessageContent>
+            <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.End">
+                <BubbleContent>Okay drop me a link. Taking a look...</BubbleContent>
+            </Bubble>
+            @if (!_sent.Value)
+            {
+                <MessageActions>
+                    <MessageAction Label="Retry" OnClick="@(_ => _sent.Value = true)">
+                        <Svg Document="@LucideIcons.RefreshCw" Class="size-4" />
+                    </MessageAction>
+                </MessageActions>
+            }
+            <MessageFooter>@(_sent.Value ? "Delivered" : "Failed to send")</MessageFooter>
+        </MessageContent>
+    </Message>
+</div>
+
+@code {
+    const string Reply = "The install failure is coming from the workspace package.";
+    readonly State<bool> _sent = new(false), _copied = new(false), _liked = new(false);
+
+    async void Copy()
+    {
+        if (Root?.Input.Clipboard is { } clipboard)
+            _copied.Value = await clipboard.SetTextAsync(Reply);
+    }
+}

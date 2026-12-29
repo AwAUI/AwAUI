@@ -1,0 +1,12 @@
+<Empty Class="w-full">
+    <EmptyHeader>
+        <EmptyMedia Variant="EmptyMediaVariant.Icon">
+            <Spinner />
+        </EmptyMedia>
+        <EmptyTitle>Processing your request</EmptyTitle>
+        <EmptyDescription>Please wait while we process your request. Do not refresh the page.</EmptyDescription>
+    </EmptyHeader>
+    <EmptyContent>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm">Cancel</Button>
+    </EmptyContent>
+</Empty>

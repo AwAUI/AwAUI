@@ -1,0 +1,24 @@
+<div class="flex w-full max-w-xs flex-col items-center gap-2">
+    <Carousel IndexChanged="i => _index.Value = i" Class="w-full max-w-xs">
+        <CarouselContent>
+            @foreach (var n in Slides)
+            {
+                <CarouselItem @key="n">
+                    <Card Class="p-0">
+                        <CardContent Class="flex aspect-square items-center justify-center p-6">
+                            <text class="text-4xl font-semibold">@n</text>
+                        </CardContent>
+                    </Card>
+                </CarouselItem>
+            }
+        </CarouselContent>
+        <CarouselPrevious />
+        <CarouselNext />
+    </Carousel>
+    <text class="text-sm text-muted-foreground">@($"Slide {_index.Value + 1} of {Slides.Length}")</text>
+</div>
+
+@code {
+    readonly State<int> _index = new(0);
+    static readonly int[] Slides = [1, 2, 3, 4, 5];
+}

@@ -1,0 +1,5 @@
+<Field Invalid>
+    <FieldLabel For="input-invalid">Invalid Input</FieldLabel>
+    <Input Id="input-invalid" Placeholder="Error" aria-invalid="true" />
+    <FieldDescription>This field contains validation errors.</FieldDescription>
+</Field>

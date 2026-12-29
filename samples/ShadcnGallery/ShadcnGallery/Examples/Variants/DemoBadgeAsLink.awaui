@@ -1,0 +1,10 @@
+<Badge AsChild>
+    <AwAUI.UI.Button role="link" class="inline-flex items-center gap-1" @onclick="() => Navigate?.Invoke(Destination)">
+        Open Link <Svg Document="@LucideIcons.ArrowUpRight" Class="size-3" />
+    </AwAUI.UI.Button>
+</Badge>
+
+@code {
+    const string Destination = "components";
+    public Action<string>? Navigate { get; set; }
+}

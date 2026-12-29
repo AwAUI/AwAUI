@@ -1,0 +1,21 @@
+<Trace Class="w-full max-w-md">
+    <TraceLine Status="TraceStatusKind.Complete">
+        <TraceIcon><Svg Document="@LucideIcons.FileCode" Class="size-4" /></TraceIcon>
+        <TraceTitle>Read apps/v4/lib/docs.ts</TraceTitle>
+    </TraceLine>
+    <TraceLine>
+        <TraceIcon><Svg Document="@LucideIcons.Link" Class="size-4" /></TraceIcon>
+        <Button Variant="ButtonVariant.Link" Class="h-auto p-0" @onclick="Open">
+            Install Astro | docs.astro.build
+            <Svg Document="@LucideIcons.ArrowUpRight" Class="size-4" />
+        </Button>
+    </TraceLine>
+</Trace>
+
+@code {
+    void Open()
+    {
+        if (Platform.Launcher is { IsSupported: true } launcher)
+            _ = launcher.LaunchUriAsync(new Uri("https://docs.astro.build/en/install-and-setup/"));
+    }
+}

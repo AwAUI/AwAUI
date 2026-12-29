@@ -1,0 +1,42 @@
+<Trace Class="w-full max-w-md">
+    <Dialog>
+        <DialogTrigger AsChild>
+            <Button Variant="ButtonVariant.Ghost" Class="justify-start">
+                <Svg Document="@LucideIcons.Search" Class="size-4" />
+                Searched the web for cache keys
+                <Svg Document="@LucideIcons.ChevronRight" Class="size-3.5" />
+            </Button>
+        </DialogTrigger>
+        <DialogContent>
+            <DialogHeader>
+                <DialogTitle>Searched the web for cache keys</DialogTitle>
+                <DialogDescription>Three results were used in the response.</DialogDescription>
+            </DialogHeader>
+            <div class="flex flex-col items-start gap-1">
+                @foreach (var source in Sources)
+                {
+                    <Button @key="source.Address" Variant="ButtonVariant.Link" Size="ButtonSize.Sm"
+                            @onclick="() => Open(source.Address)">
+                        @source.Label
+                        <Svg Document="@LucideIcons.ArrowUpRight" Class="size-3.5" />
+                    </Button>
+                }
+            </div>
+        </DialogContent>
+    </Dialog>
+</Trace>
+
+@code {
+    static readonly (string Label, string Address)[] Sources =
+    [
+        new("Caching build outputs", "https://nextjs.org/docs/app/guides/caching"),
+        new("Image optimization reference", "https://nextjs.org/docs/app/api-reference/components/image"),
+        new("Deploy hooks and cache keys", "https://vercel.com/docs/deploy-hooks"),
+    ];
+
+    void Open(string address)
+    {
+        if (Platform.Launcher is { IsSupported: true } launcher)
+            _ = launcher.LaunchUriAsync(new Uri(address));
+    }
+}

@@ -1,0 +1,32 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Drawer>
+        <DrawerTrigger AsChild>
+            <Button Variant="ButtonVariant.Outline">فتح الدرج</Button>
+        </DrawerTrigger>
+        <DrawerContent>
+            <DrawerHeader>
+                <DrawerTitle>هدف الحركة</DrawerTitle>
+                <DrawerDescription>حدد هدف نشاطك اليومي.</DrawerDescription>
+            </DrawerHeader>
+            <div class="flex items-center justify-center gap-4">
+                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon" Disabled="@(_goal.Value <= 200)"
+                        @onclick="() => _goal.Value -= 10" aria-label="تقليل الهدف">
+                    <Svg Document="@LucideIcons.Minus" Class="size-4" />
+                </Button>
+                <text class="text-5xl font-bold">@_goal.Value</text>
+                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon" Disabled="@(_goal.Value >= 400)"
+                        @onclick="() => _goal.Value += 10" aria-label="زيادة الهدف">
+                    <Svg Document="@LucideIcons.Plus" Class="size-4" />
+                </Button>
+            </div>
+            <DrawerFooter>
+                <DrawerClose AsChild><Button>إرسال</Button></DrawerClose>
+                <DrawerClose AsChild><Button Variant="ButtonVariant.Outline">إلغاء</Button></DrawerClose>
+            </DrawerFooter>
+        </DrawerContent>
+    </Drawer>
+</DirectionProvider>
+
+@code {
+    readonly State<int> _goal = new(350);
+}

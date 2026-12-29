@@ -1,0 +1,8 @@
+<ButtonGroup Orientation="ButtonGroupOrientation.Vertical" aria-label="Media controls" Class="h-fit">
+    <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon">
+        <Svg Document="@LucideIcons.Plus" Class="size-4" />
+    </Button>
+    <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon">
+        <Svg Document="@LucideIcons.Minus" Class="size-4" />
+    </Button>
+</ButtonGroup>

@@ -1,0 +1,15 @@
+<Empty>
+    <EmptyHeader>
+        <EmptyMedia Variant="EmptyMediaVariant.Default">
+            <Avatar Class="size-12">
+                <AvatarImage Source="@GalleryImages.MaxLeiter" Alt="maxleiter" />
+                <AvatarFallback>LR</AvatarFallback>
+            </Avatar>
+        </EmptyMedia>
+        <EmptyTitle>User Offline</EmptyTitle>
+        <EmptyDescription>This user is currently offline. You can leave a message to notify them or try again later.</EmptyDescription>
+    </EmptyHeader>
+    <EmptyContent>
+        <Button Size="ButtonSize.Sm">Leave Message</Button>
+    </EmptyContent>
+</Empty>

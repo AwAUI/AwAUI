@@ -1,0 +1,18 @@
+<div class="flex w-full max-w-sm flex-col gap-12">
+    <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.End">
+        <BubbleContent>I don't need tests, I know my code works.</BubbleContent>
+        <BubbleReactions Align="BubbleAlign.Start">👍 😮</BubbleReactions>
+    </Bubble>
+    <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.Start">
+        <BubbleContent>Bold. Fine I'll add some tests. I'll let you know when they're done.</BubbleContent>
+        <BubbleReactions>👀 🚀 +2</BubbleReactions>
+    </Bubble>
+    <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.End">
+        <BubbleContent>Tests passed on the first try. All 142 of them. Looking good!</BubbleContent>
+        <BubbleReactions Side="BubbleSide.Top" Align="BubbleAlign.Start">🎉 👏</BubbleReactions>
+    </Bubble>
+    <Bubble Variant="BubbleVariant.Destructive" Align="BubbleAlign.Start">
+        <BubbleContent>Are you sure I can run this command?</BubbleContent>
+        <BubbleReactions>Yes, run it</BubbleReactions>
+    </Bubble>
+</div>

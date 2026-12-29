@@ -1,0 +1,21 @@
+<Popover>
+    <PopoverTrigger AsChild>
+        <Button Variant="ButtonVariant.Outline">Open Popover</Button>
+    </PopoverTrigger>
+    <PopoverContent Class="w-64" Align="PopperAlign.Start">
+        <PopoverHeader>
+            <PopoverTitle>Dimensions</PopoverTitle>
+            <PopoverDescription>Set the dimensions for the layer.</PopoverDescription>
+        </PopoverHeader>
+        <FieldGroup Class="gap-4">
+            <Field Orientation="FieldOrientation.Horizontal">
+                <FieldLabel For="width" Class="w-1/2">Width</FieldLabel>
+                <Input Id="width" DefaultValue="100%" />
+            </Field>
+            <Field Orientation="FieldOrientation.Horizontal">
+                <FieldLabel For="height" Class="w-1/2">Height</FieldLabel>
+                <Input Id="height" DefaultValue="25px" />
+            </Field>
+        </FieldGroup>
+    </PopoverContent>
+</Popover>

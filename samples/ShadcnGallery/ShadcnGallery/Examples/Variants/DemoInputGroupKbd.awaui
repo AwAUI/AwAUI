@@ -1,0 +1,9 @@
+<InputGroup Class="max-w-sm">
+    <InputGroupInput Placeholder="Search..." />
+    <InputGroupAddon>
+        <Svg Document="@LucideIcons.Search" Class="size-4" />
+    </InputGroupAddon>
+    <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+        <Kbd>⌘K</Kbd>
+    </InputGroupAddon>
+</InputGroup>

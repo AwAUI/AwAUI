@@ -1,0 +1,20 @@
+<ButtonGroup>
+    <ButtonGroup>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon">
+            <Svg Document="@LucideIcons.Plus" Class="size-4" />
+        </Button>
+    </ButtonGroup>
+    <ButtonGroup>
+        <InputGroup>
+            <InputGroupInput Placeholder="Send a message..." />
+            <Tooltip>
+                <TooltipTrigger AsChild>
+                    <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+                        <Svg Document="@GalleryIcons.AudioLines" Class="size-4" />
+                    </InputGroupAddon>
+                </TooltipTrigger>
+                <TooltipContent>Voice Mode</TooltipContent>
+            </Tooltip>
+        </InputGroup>
+    </ButtonGroup>
+</ButtonGroup>

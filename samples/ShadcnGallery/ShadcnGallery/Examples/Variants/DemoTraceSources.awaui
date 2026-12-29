@@ -1,0 +1,35 @@
+<Trace Class="w-full max-w-md">
+    <TraceCollapsible Status="TraceStatusKind.Complete">
+        <TraceCollapsibleTrigger>
+            <TraceStatus Status="TraceStatusKind.Complete" />
+            <TraceTitle>Used 3 sources</TraceTitle>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <div class="flex flex-col items-start gap-1">
+                @foreach (var source in Sources)
+                {
+                    <Button @key="source.Address" Variant="ButtonVariant.Link" Size="ButtonSize.Sm"
+                            @onclick="() => Open(source.Address)">
+                        @source.Label
+                        <Svg Document="@LucideIcons.ArrowUpRight" Class="size-3.5" />
+                    </Button>
+                }
+            </div>
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+</Trace>
+
+@code {
+    static readonly (string Label, string Address)[] Sources =
+    [
+        new("Install Astro | docs.astro.build", "https://docs.astro.build/en/install-and-setup/"),
+        new("create-astro | npmjs.com", "https://www.npmjs.com/package/create-astro"),
+        new("Settings: minimumReleaseAge | pnpm.io", "https://pnpm.io/settings#minimumreleaseage"),
+    ];
+
+    void Open(string address)
+    {
+        if (Platform.Launcher is { IsSupported: true } launcher)
+            _ = launcher.LaunchUriAsync(new Uri(address));
+    }
+}

@@ -1,0 +1,72 @@
+@using System.Linq
+
+<Card Class="w-full max-w-md gap-3">
+    <CardHeader>
+        <CardTitle>Animation</CardTitle>
+        <CardDescription>Choose how new messages appear.</CardDescription>
+        <CardAction><Button Size="ButtonSize.Sm" Variant="ButtonVariant.Ghost" @onclick="Reset">Reset</Button></CardAction>
+    </CardHeader>
+    <MessageScrollerProvider AutoFollow="true">
+        <MessageScroller Class="h-64 border-y">
+            <MessageScrollerViewport>
+                <MessageScrollerContent Class="gap-4 p-4">
+                    @if (_count.Value == 0)
+                    {
+                        <Empty Class="flex-1">
+                            <EmptyHeader>
+                                <EmptyTitle>No Messages Yet</EmptyTitle>
+                                <EmptyDescription>Click the button below to send the first message.</EmptyDescription>
+                            </EmptyHeader>
+                        </Empty>
+                    }
+                    @foreach (var entry in Thread.Take(_count.Value))
+                    {
+                        <MessageScrollerItem @key="entry.Id">
+                            <Message Align="@(entry.User ? MessageAlign.End : MessageAlign.Start)" Class="@AnimationClass">
+                                <MessageContent>
+                                    <Bubble Variant="@(entry.User ? BubbleVariant.Default : BubbleVariant.Muted)"
+                                            Align="@(entry.User ? BubbleAlign.End : BubbleAlign.Start)">
+                                        <BubbleContent>@entry.Text</BubbleContent>
+                                    </Bubble>
+                                </MessageContent>
+                            </Message>
+                        </MessageScrollerItem>
+                    }
+                </MessageScrollerContent>
+            </MessageScrollerViewport>
+            <MessageScrollerButton />
+        </MessageScroller>
+    </MessageScrollerProvider>
+    <CardFooter Class="flex flex-wrap items-center justify-between gap-2">
+        <ToggleGroup AllowEmpty="false" Variant="ToggleVariant.Outline" Value="@_effect.Value" ValueChanged="@(v => _effect.Value = v)">
+            <ToggleGroupItem Value="none">None</ToggleGroupItem>
+            <ToggleGroupItem Value="fade">Fade</ToggleGroupItem>
+            <ToggleGroupItem Value="slide">Slide</ToggleGroupItem>
+        </ToggleGroup>
+        <Button Size="ButtonSize.Sm" Disabled="@(_count.Value >= Thread.Length)" @onclick="Send">Send</Button>
+    </CardFooter>
+</Card>
+
+@code {
+    readonly State<int> _count = new(0);
+    void Send() => _count.Value = Math.Min(Thread.Length, _count.Value + 1);
+    void Reset() => _count.Value = 0;
+
+    readonly State<string> _effect = new("slide");
+    string AnimationClass => _effect.Value switch
+    {
+        "fade" => "motion-safe:animate-in motion-safe:fade-in-0 duration-300",
+        "slide" => "motion-safe:animate-in motion-safe:slide-in-from-bottom-4 duration-300",
+        _ => "",
+    };
+
+    static readonly (int Id, bool User, string Text)[] Thread =
+    [
+        (0, true, "Can user messages pop in like iMessage without breaking anchoring?"),
+        (1, false, "Yes. Animate the user row with transform and opacity, and let the assistant response stream normally below it.\n\nThat keeps the row measurement predictable while still giving the newly sent bubble a more tactile entrance."),
+        (2, true, "What makes the animation feel more like iMessage?"),
+        (3, false, "Use a quick spring from the trailing edge: a little scale, a small upward move, and no layout animation.\n\nThe bubble feels tactile, but the measured row stays predictable, so anchoring and auto-scroll do not have to fight a changing layout."),
+        (4, true, "Can I switch between presets while testing the same thread?"),
+        (5, false, "Yes. Keep the conversation in place while you change the preset, then send the next message to compare the new entrance against the same context.\n\nThat makes it easier to judge the difference between a subtle fade, a snappy pop, and a more dramatic 3D tilt without rebuilding the scenario each time."),
+    ];
+}

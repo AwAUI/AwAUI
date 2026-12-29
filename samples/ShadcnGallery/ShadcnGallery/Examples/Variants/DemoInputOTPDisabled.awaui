@@ -1,0 +1,13 @@
+<InputOTP Id="disabled" MaxLength="6" Disabled Value="123456">
+    <InputOTPGroup>
+        <InputOTPSlot Index="0" />
+        <InputOTPSlot Index="1" />
+        <InputOTPSlot Index="2" />
+    </InputOTPGroup>
+    <InputOTPSeparator />
+    <InputOTPGroup>
+        <InputOTPSlot Index="3" />
+        <InputOTPSlot Index="4" />
+        <InputOTPSlot Index="5" />
+    </InputOTPGroup>
+</InputOTP>

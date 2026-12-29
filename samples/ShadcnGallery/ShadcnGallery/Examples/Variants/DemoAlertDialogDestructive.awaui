@@ -1,0 +1,20 @@
+<AlertDialog>
+    <AlertDialogTrigger AsChild>
+        <Button Variant="ButtonVariant.Destructive">Delete Chat</Button>
+    </AlertDialogTrigger>
+    <AlertDialogContent Size="AlertDialogSize.Sm">
+        <AlertDialogHeader>
+            <AlertDialogMedia Class="bg-destructive/10 text-destructive dark:bg-destructive/20 dark:text-destructive">
+                <Svg Document="@LucideIcons.Trash2" Class="size-4" />
+            </AlertDialogMedia>
+            <AlertDialogTitle>Delete chat?</AlertDialogTitle>
+            <AlertDialogDescription>
+                This will permanently delete this chat conversation. Review saved memories in Settings.
+            </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+            <AlertDialogCancel Variant="ButtonVariant.Outline">Cancel</AlertDialogCancel>
+            <AlertDialogAction Variant="ButtonVariant.Destructive">Delete</AlertDialogAction>
+        </AlertDialogFooter>
+    </AlertDialogContent>
+</AlertDialog>

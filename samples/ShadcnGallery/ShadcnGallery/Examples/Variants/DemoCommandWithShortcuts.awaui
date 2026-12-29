@@ -1,0 +1,30 @@
+<Button Variant="ButtonVariant.Outline" @onclick="() => _open.Value = true">Open Menu</Button>
+<CommandDialog Open="@_open.Value" OnOpenChange="v => _open.Value = v">
+    <Command>
+        <CommandInput Placeholder="Type a command or search..." />
+        <CommandList>
+            <CommandEmpty>No results found.</CommandEmpty>
+            <CommandGroup Heading="Settings">
+                <CommandItem OnSelect="_ => _open.Value = false">
+                    <Svg Document="@LucideIcons.User" Class="size-4" />
+                    <span>Profile</span>
+                    <CommandShortcut>⌘P</CommandShortcut>
+                </CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">
+                    <Svg Document="@GalleryIcons.CreditCard" Class="size-4" />
+                    <span>Billing</span>
+                    <CommandShortcut>⌘B</CommandShortcut>
+                </CommandItem>
+                <CommandItem OnSelect="_ => _open.Value = false">
+                    <Svg Document="@LucideIcons.Settings" Class="size-4" />
+                    <span>Settings</span>
+                    <CommandShortcut>⌘S</CommandShortcut>
+                </CommandItem>
+            </CommandGroup>
+        </CommandList>
+    </Command>
+</CommandDialog>
+
+@code {
+    readonly State<bool> _open = new(false);
+}

@@ -1,0 +1,10 @@
+<Field Class="max-w-sm">
+    <FieldLabel For="inline-end-input">Input</FieldLabel>
+    <InputGroup>
+        <InputGroupInput Id="inline-end-input" InputType="password" Placeholder="Enter password" />
+        <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+            <Svg Document="@LucideIcons.EyeOff" Class="size-4" />
+        </InputGroupAddon>
+    </InputGroup>
+    <FieldDescription>Icon positioned at the end.</FieldDescription>
+</Field>

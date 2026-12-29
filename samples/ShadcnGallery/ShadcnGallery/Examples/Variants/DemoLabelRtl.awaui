@@ -1,0 +1,6 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <div class="flex gap-2">
+        <Checkbox Id="terms-rtl" />
+        <Label For="terms-rtl">قبول الشروط والأحكام</Label>
+    </div>
+</DirectionProvider>

@@ -1,0 +1,39 @@
+<Card Class="w-full max-w-[338px] gap-4 pt-4 pb-0">
+    <CardHeader Class="px-4 gap-1">
+        <CardTitle>Verify your login</CardTitle>
+        <CardDescription>Enter the verification code we sent to your email address: m@example.com.</CardDescription>
+    </CardHeader>
+    <CardContent Class="flex flex-col gap-2 px-4">
+        <div class="flex items-center justify-between">
+            <Label For="otp-verification">Verification code</Label>
+            <Button Id="otp-resend" Variant="ButtonVariant.Outline" Size="ButtonSize.Xs" @onclick="() => _pin.Value = string.Empty">
+                <Svg Document="@LucideIcons.RefreshCw" Class="size-3" /> Resend Code
+            </Button>
+        </div>
+        <InputOTP Id="otp-verification" AriaLabel="Verification code" Value="@_pin.Value" ValueChanged="v => _pin.Value = v" MaxLength="6" Required>
+            <InputOTPGroup>
+                <InputOTPSlot Index="0" Class="w-11 h-12 text-xl" />
+                <InputOTPSlot Index="1" Class="w-11 h-12 text-xl" />
+                <InputOTPSlot Index="2" Class="w-11 h-12 text-xl" />
+            </InputOTPGroup>
+            <InputOTPSeparator Class="mx-1" />
+            <InputOTPGroup>
+                <InputOTPSlot Index="3" Class="w-11 h-12 text-xl" />
+                <InputOTPSlot Index="4" Class="w-11 h-12 text-xl" />
+                <InputOTPSlot Index="5" Class="w-11 h-12 text-xl" />
+            </InputOTPGroup>
+        </InputOTP>
+        <Button Variant="ButtonVariant.Link" Class="self-start h-auto px-0 py-0 text-muted-foreground underline">I no longer have access to this email address.</Button>
+    </CardContent>
+    <CardFooter Class="flex-col gap-1 border-t bg-muted/30 px-4 py-3">
+        <Button Id="otp-verify" Class="w-full" @onclick="() => { if (_pin.Value.Length == 6) _pin.Value = string.Empty; }">Verify</Button>
+        <div class="flex items-center gap-1 text-sm text-muted-foreground">
+            <text>Having trouble signing in?</text>
+            <Button Variant="ButtonVariant.Link" Class="h-auto px-0 py-0 text-muted-foreground underline">Contact support</Button>
+        </div>
+    </CardFooter>
+</Card>
+
+@code {
+    readonly State<string> _pin = new("");
+}

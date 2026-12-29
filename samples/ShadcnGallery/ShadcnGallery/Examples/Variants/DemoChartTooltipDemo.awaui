@@ -1,0 +1,47 @@
+<div class="flex w-full max-w-md flex-wrap items-center justify-around gap-8 text-xs">
+    <div class="flex flex-col gap-10">
+        <div class="flex items-center gap-2">
+            <text class="font-medium">Label →</text>
+            <div class="flex w-32 flex-col gap-1 rounded-lg border bg-background p-2 shadow-xl">
+                <text class="font-medium">Page Views</text>
+                <div class="flex items-center gap-2">
+                    <div class="size-2.5 rounded-sm bg-blue-600"></div>
+                    <text class="flex-1 text-muted-foreground">Desktop</text>
+                    <text class="font-mono">186</text>
+                </div>
+                <div class="flex items-center gap-2">
+                    <div class="size-2.5 rounded-sm bg-blue-400"></div>
+                    <text class="flex-1 text-muted-foreground">Mobile</text>
+                    <text class="font-mono">80</text>
+                </div>
+            </div>
+        </div>
+        <div class="flex w-32 items-center gap-2 self-end rounded-lg border bg-background p-2 shadow-xl">
+            <div class="h-7 w-1 rounded-sm bg-blue-600"></div>
+            <div class="flex flex-1 flex-col">
+                <text class="font-medium">Page Views</text>
+                <text class="text-muted-foreground">Desktop</text>
+            </div>
+            <text class="font-mono">12,486</text>
+        </div>
+    </div>
+    <div class="flex flex-col gap-2">
+        <text class="self-center font-medium">Name</text>
+        <div class="flex w-32 flex-col gap-1 rounded-lg border bg-background p-2 shadow-xl">
+            <div class="flex items-center gap-2 border-l border-dashed border-blue-600 pl-2">
+                <text class="flex-1 text-muted-foreground">Chrome</text>
+                <text class="font-mono">1,286</text>
+            </div>
+            <div class="flex items-center gap-2 border-l border-dashed border-blue-400 pl-2">
+                <text class="flex-1 text-muted-foreground">Firefox</text>
+                <text class="font-mono">1,000</text>
+            </div>
+        </div>
+        <div class="mt-6 flex w-32 items-center gap-2 rounded-lg border bg-background p-2 shadow-xl">
+            <div class="h-4 w-1 rounded-sm bg-blue-600"></div>
+            <text class="flex-1 text-muted-foreground">Chrome</text>
+            <text class="font-mono">1,286</text>
+        </div>
+        <text class="font-medium">↑ Indicator</text>
+    </div>
+</div>

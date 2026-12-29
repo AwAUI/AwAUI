@@ -1,0 +1,14 @@
+<Empty>
+    <EmptyHeader>
+        <EmptyTitle>404 - Not Found</EmptyTitle>
+        <EmptyDescription>The page you're looking for doesn't exist. Try searching for what you need below.</EmptyDescription>
+    </EmptyHeader>
+    <EmptyContent>
+        <InputGroup Class="max-w-xs">
+            <InputGroupAddon><Svg Document="@LucideIcons.Search" Class="size-4" /></InputGroupAddon>
+            <InputGroupInput Placeholder="Try searching for pages..." />
+            <InputGroupAddon Align="InputGroupAlign.InlineEnd"><Kbd>/</Kbd></InputGroupAddon>
+        </InputGroup>
+        <EmptyDescription>Need help? Contact support</EmptyDescription>
+    </EmptyContent>
+</Empty>

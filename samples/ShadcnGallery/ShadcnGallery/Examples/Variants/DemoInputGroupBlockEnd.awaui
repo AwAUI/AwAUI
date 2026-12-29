@@ -1,0 +1,23 @@
+<FieldGroup Class="max-w-sm">
+    <Field>
+        <FieldLabel For="block-end-input">Input</FieldLabel>
+        <InputGroup Class="h-auto">
+            <InputGroupInput Id="block-end-input" Placeholder="Enter amount" />
+            <InputGroupAddon Align="InputGroupAlign.BlockEnd">
+                <InputGroupText>USD</InputGroupText>
+            </InputGroupAddon>
+        </InputGroup>
+        <FieldDescription>Footer positioned below the input.</FieldDescription>
+    </Field>
+    <Field>
+        <FieldLabel For="block-end-textarea">Textarea</FieldLabel>
+        <InputGroup>
+            <InputGroupTextarea Id="block-end-textarea" Placeholder="Write a comment..." />
+            <InputGroupAddon Align="InputGroupAlign.BlockEnd">
+                <InputGroupText>0/280</InputGroupText>
+                <InputGroupButton Variant="ButtonVariant.Default" Size="InputGroupButtonSize.Sm" Class="ml-auto">Post</InputGroupButton>
+            </InputGroupAddon>
+        </InputGroup>
+        <FieldDescription>Footer positioned below the textarea.</FieldDescription>
+    </Field>
+</FieldGroup>

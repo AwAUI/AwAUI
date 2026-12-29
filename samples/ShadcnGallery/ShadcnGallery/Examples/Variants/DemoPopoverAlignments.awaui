@@ -1,0 +1,17 @@
+<div class="flex flex-wrap items-center justify-center gap-2">
+    @foreach (var align in Alignments)
+    {
+        <Popover @key="align">
+            <PopoverTrigger AsChild>
+                <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline">@align.ToString()</Button>
+            </PopoverTrigger>
+            <PopoverContent Align="@align" Class="w-40">
+                <text>@($"Aligned to {align.ToString().ToLowerInvariant()}")</text>
+            </PopoverContent>
+        </Popover>
+    }
+</div>
+
+@code {
+    static readonly PopperAlign[] Alignments = [PopperAlign.Start, PopperAlign.Center, PopperAlign.End];
+}

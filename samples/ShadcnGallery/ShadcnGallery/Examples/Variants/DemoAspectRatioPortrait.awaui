@@ -1,0 +1,10 @@
+<div class="w-full max-w-[10rem]">
+    <AspectRatio Ratio="@(9d / 16)" Class="rounded-lg bg-muted">
+        @(new Image
+        {
+            Source = GalleryImages.Event,
+            Alt = "Photo",
+            Class = "h-full w-full rounded-lg object-cover grayscale dark:brightness-[0.2]",
+        })
+    </AspectRatio>
+</div>

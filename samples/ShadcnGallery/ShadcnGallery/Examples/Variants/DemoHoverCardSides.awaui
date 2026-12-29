@@ -1,0 +1,20 @@
+<div class="flex flex-wrap items-center justify-center gap-2">
+    @foreach (var side in Sides)
+    {
+        <HoverCard @key="side" OpenDelay="100" CloseDelay="100">
+            <HoverCardTrigger AsChild>
+                <Button Variant="ButtonVariant.Outline">@side.ToString()</Button>
+            </HoverCardTrigger>
+            <HoverCardContent Side="@side">
+                <div class="flex flex-col gap-1">
+                    <text class="font-medium">Hover Card</text>
+                    <text>@($"This hover card appears on the {side.ToString().ToLowerInvariant()} side of the trigger.")</text>
+                </div>
+            </HoverCardContent>
+        </HoverCard>
+    }
+</div>
+
+@code {
+    static readonly Side[] Sides = [Side.Top, Side.Right, Side.Bottom, Side.Left];
+}

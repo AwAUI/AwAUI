@@ -1,0 +1,17 @@
+<div class="flex flex-wrap items-center justify-center gap-2">
+    @foreach (var side in Sides)
+    {
+        <Tooltip @key="side">
+            <TooltipTrigger AsChild>
+                <Button Variant="ButtonVariant.Outline">@side.ToString()</Button>
+            </TooltipTrigger>
+            <TooltipContent Side="@side">
+                <text>Add to library</text>
+            </TooltipContent>
+        </Tooltip>
+    }
+</div>
+
+@code {
+    static readonly Side[] Sides = [Side.Left, Side.Top, Side.Bottom, Side.Right];
+}

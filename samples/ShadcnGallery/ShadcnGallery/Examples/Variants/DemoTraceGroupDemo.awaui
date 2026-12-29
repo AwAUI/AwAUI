@@ -1,0 +1,14 @@
+<Trace Class="w-full max-w-md">
+    <TraceLine Status="TraceStatusKind.Complete">
+        <TraceIcon><Svg Document="@LucideIcons.Search" Class="size-4" /></TraceIcon>
+        <TraceTitle>Searched for minimumReleaseAge</TraceTitle>
+    </TraceLine>
+    <TraceLine Status="TraceStatusKind.Complete">
+        <TraceIcon><Svg Document="@LucideIcons.FileText" Class="size-4" /></TraceIcon>
+        <TraceTitle>Read pnpm-workspace.yaml</TraceTitle>
+    </TraceLine>
+    <TraceLine Status="TraceStatusKind.Complete">
+        <TraceStatus Status="TraceStatusKind.Complete" />
+        <TraceTitle>Ran pnpm install</TraceTitle>
+    </TraceLine>
+</Trace>

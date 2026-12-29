@@ -1,0 +1,9 @@
+<Field Class="w-full max-w-sm">
+    <FieldTitle>Price Range</FieldTitle>
+    <FieldDescription>@($"Set your budget range ({_range.Value[0]:C0} - {_range.Value[1]:C0}).")</FieldDescription>
+    <Slider Values="@_range.Value" ValuesChanged="v => _range.Value = v" Max="1000" Step="10" Class="mt-2" />
+</Field>
+
+@code {
+    readonly State<IReadOnlyList<double>> _range = new(new double[] { 200, 800 });
+}

@@ -970,7 +970,7 @@ public class MenuFamilyTests
     }
 
     [Fact]
-    public void DropdownMenu_radio_items_use_a_radio_indicator_and_keep_data_state()
+    public void DropdownMenu_radio_items_use_a_trailing_check_and_keep_data_state()
     {
         var h = Harness(() => new DropdownMenu
         {
@@ -1007,7 +1007,9 @@ public class MenuFamilyTests
         var lowBox = Assert.Single(low.Children, e => e.Tag == "span");
         var highBox = Assert.Single(high.Children, e => e.Tag == "span");
         var indicator = Assert.Single(lowBox.Children, e => A(e, "data-slot") == "dropdown-menu-radio-item-indicator");
-        Assert.Contains("fill-current", A(indicator, "class"));
+        Assert.Contains("size-4", A(indicator, "class"));
+        Assert.Contains("right-2", A(lowBox, "class"));
+        Assert.Null(A(low, "data-inset"));
         Assert.Empty(highBox.Children);
     }
 

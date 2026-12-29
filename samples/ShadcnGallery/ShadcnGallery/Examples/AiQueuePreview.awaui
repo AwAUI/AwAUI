@@ -1,0 +1,66 @@
+<AiReplay Question="Add dark mode to the settings page." Steps="4" StepChanged="step => _step.Value = step"
+          Reply="The new dark mode toggle is under Settings, Appearance.">
+    <Trace>
+        <TraceCollapsible DefaultOpen="true">
+            <TraceCollapsibleTrigger>
+                <TraceLine>
+                    <TraceIcon><Svg Document="@LucideIcons.Layers" Class="size-3.5" /></TraceIcon>
+                    <TraceTitle>Tasks</TraceTitle>
+                    <TraceDescription>@($"{_step.Value} of 4")</TraceDescription>
+                </TraceLine>
+            </TraceCollapsibleTrigger>
+            <TraceCollapsibleContent>
+                <Trace>
+                    <TraceLine>
+                        @if (_step.Value == 0)
+                        {
+                            <Spinner Class="size-3.5" />
+                        }
+                        else
+                        {
+                            <TraceIcon><Svg Document="@(_step.Value > 0 ? LucideIcons.CircleCheck : LucideIcons.Circle)" Class="size-3.5" /></TraceIcon>
+                        }
+                        <TraceTitle>Add a dark variant to the theme tokens</TraceTitle>
+                    </TraceLine>
+                    <TraceLine>
+                        @if (_step.Value == 1)
+                        {
+                            <Spinner Class="size-3.5" />
+                        }
+                        else
+                        {
+                            <TraceIcon><Svg Document="@(_step.Value > 1 ? LucideIcons.CircleCheck : LucideIcons.Circle)" Class="size-3.5" /></TraceIcon>
+                        }
+                        <TraceTitle>Read the theme from a cookie</TraceTitle>
+                    </TraceLine>
+                    <TraceLine>
+                        @if (_step.Value == 2)
+                        {
+                            <Spinner Class="size-3.5" />
+                        }
+                        else
+                        {
+                            <TraceIcon><Svg Document="@(_step.Value > 2 ? LucideIcons.CircleCheck : LucideIcons.Circle)" Class="size-3.5" /></TraceIcon>
+                        }
+                        <TraceTitle>Add a toggle to the settings page</TraceTitle>
+                    </TraceLine>
+                    <TraceLine>
+                        @if (_step.Value == 3)
+                        {
+                            <Spinner Class="size-3.5" />
+                        }
+                        else
+                        {
+                            <TraceIcon><Svg Document="@(_step.Value > 3 ? LucideIcons.CircleCheck : LucideIcons.Circle)" Class="size-3.5" /></TraceIcon>
+                        }
+                        <TraceTitle>Check contrast on the charts</TraceTitle>
+                    </TraceLine>
+                </Trace>
+            </TraceCollapsibleContent>
+        </TraceCollapsible>
+    </Trace>
+</AiReplay>
+
+@code {
+    readonly State<int> _step = new(4);
+}

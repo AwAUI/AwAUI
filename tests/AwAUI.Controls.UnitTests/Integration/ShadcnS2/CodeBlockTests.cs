@@ -38,6 +38,50 @@ public class CodeBlockTests
     }
 
     [Fact]
+    public void Ansi_colors_cross_lines_and_copy_only_the_visible_text()
+    {
+        var clipboard = new RecordingClipboard();
+        var h = Harness(() => new CodeBlock
+        {
+            Language = "ansi",
+            Code = "\u001b[1;32mpassed\nmore\u001b[0m plain\u001b[2m dim\u001b[22m",
+            ShowLineNumbers = false,
+        });
+        h.Root.Input.Clipboard = clipboard;
+        var lines = Slots(h, "code-block-code");
+        Assert.Equal("passed", lines[0].TextContent);
+        Assert.Equal("more plain dim", lines[1].TextContent);
+        Assert.Equal(2, h.FindAll(e => e.HasClass("text-green-600") && e.HasClass("font-bold")).Count);
+        Assert.Single(h.FindAll(e => e.HasClass("opacity-60") && e.TextContent == " dim"));
+        h.Click(Slots(h, "code-block-copy").Single());
+        Assert.Equal("passed\nmore plain dim", clipboard.Text);
+    }
+
+    [Fact]
+    public void Diff_lines_and_floating_actions_keep_the_source_intact()
+    {
+        var h = Harness(() => new CodeBlock
+        {
+            Language = "diff",
+            Code = " same\n-before\n+after\n",
+            FloatingActions = true,
+            Actions = [new Span("Download")],
+            LinesClass = "text-xs",
+        });
+        var actions = Assert.Single(Slots(h, "code-block-actions"));
+        Assert.True(actions.HasClass("absolute"));
+        Assert.Contains("Download", actions.TextContent);
+        Assert.Single(Slots(h, "code-block-copy"));
+        Assert.True(Slots(h, "code-block-lines").Single().HasClass("text-xs"));
+        var lines = Slots(h, "code-block-line");
+        Assert.Null(A(lines[0], "data-diff"));
+        Assert.Equal("removed", A(lines[1], "data-diff"));
+        Assert.Equal("added", A(lines[2], "data-diff"));
+        Assert.Equal("+after", Slots(h, "code-block-code")[2].TextContent);
+        Assert.Equal(4, lines.Count);
+    }
+
+    [Fact]
     public void CodeBlock_renders_header_lines_and_line_numbers()
     {
         var h = Harness(() => new CodeBlock

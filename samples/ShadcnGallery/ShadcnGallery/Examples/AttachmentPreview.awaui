@@ -1,0 +1,70 @@
+<AttachmentGroup Class="w-full max-w-sm flex-wrap py-12">
+    @foreach (var file in Images)
+    {
+        @if (!_hidden.Value.Contains(file.Name))
+        {
+            <Dialog @key="file.Name">
+                <Attachment Orientation="AttachmentOrientation.Vertical">
+                    <AttachmentMedia Variant="AttachmentMediaVariant.Image" Class="h-[102px] w-full overflow-hidden rounded-lg">
+                        @(new Image { Source = file.Cover, Alt = file.Name, Class = "size-full object-cover" })
+                    </AttachmentMedia>
+                    <AttachmentContent>
+                        <AttachmentTitle>@file.Name</AttachmentTitle>
+                        <AttachmentDescription>@file.Info</AttachmentDescription>
+                    </AttachmentContent>
+                    <AttachmentActions>
+                        <AttachmentAction id="@($"remove-{file.Name.Split('.')[0]}")" aria-label="@($"Remove {file.Name}")" OnClick="@(_ => Remove(file.Name))">
+                            <Svg Document="@LucideIcons.X" Class="size-3" />
+                        </AttachmentAction>
+                    </AttachmentActions>
+                    <DialogTrigger AsChild>
+                        <AttachmentTrigger id="@($"preview-{file.Name.Split('.')[0]}")" aria-label="@($"Preview {file.Name}")" />
+                    </DialogTrigger>
+                </Attachment>
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>@file.Name</DialogTitle>
+                        <DialogDescription>@file.Info</DialogDescription>
+                    </DialogHeader>
+                    @(new Image { Source = file.Cover, Alt = file.Name, Class = "h-64 w-full rounded-lg object-cover" })
+                </DialogContent>
+            </Dialog>
+        }
+    }
+    @if (_hidden.Value.Count > 0)
+    {
+        <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Ghost" @onclick="() => _hidden.Value = new HashSet<string>()">
+            <Svg Document="@LucideIcons.RotateCcw" Class="size-4" /> Restore
+        </Button>
+    }
+    <Attachment Size="AttachmentSize.Default" State="AttachmentState.Uploading" Class="w-full">
+        <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+            <Spinner Class="size-4" />
+        </AttachmentMedia>
+        <AttachmentContent>
+            <AttachmentTitle>sales-dashboard.pdf</AttachmentTitle>
+            <AttachmentDescription>Uploading · 64%</AttachmentDescription>
+        </AttachmentContent>
+    </Attachment>
+    <Attachment Size="AttachmentSize.Default" State="AttachmentState.Done" Class="w-full">
+        <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+            <Svg Document="@LucideIcons.FileCode" Class="size-4" />
+        </AttachmentMedia>
+        <AttachmentContent>
+            <AttachmentTitle>message-renderer.tsx</AttachmentTitle>
+            <AttachmentDescription>TypeScript · 12 KB</AttachmentDescription>
+        </AttachmentContent>
+    </Attachment>
+</AttachmentGroup>
+
+@code {
+    readonly (string Name, string Info, ImageSource Cover)[] Images =
+    [
+        ("workspace.png", "PNG · 820 KB", GalleryImages.Workspace),
+        ("desk-reference.jpg", "JPG · 1.1 MB", GalleryImages.Desk),
+        ("office-reference.jpg", "JPG · 940 KB", GalleryImages.Office),
+    ];
+    readonly State<HashSet<string>> _hidden = new(new HashSet<string>());
+
+    void Remove(string file) => _hidden.Value = new HashSet<string>(_hidden.Value) { file };
+}

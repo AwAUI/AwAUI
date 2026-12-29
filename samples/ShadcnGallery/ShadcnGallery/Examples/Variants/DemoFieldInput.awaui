@@ -1,0 +1,14 @@
+<FieldSet Class="w-full max-w-xs">
+    <FieldGroup>
+        <Field>
+            <FieldLabel For="username">Username</FieldLabel>
+            <Input Id="username" InputType="text" Placeholder="Max Leiter" />
+            <FieldDescription>Choose a unique username for your account.</FieldDescription>
+        </Field>
+        <Field>
+            <FieldLabel For="password">Password</FieldLabel>
+            <FieldDescription>Must be at least 8 characters long.</FieldDescription>
+            <Input Id="password" InputType="password" Placeholder="••••••••" />
+        </Field>
+    </FieldGroup>
+</FieldSet>

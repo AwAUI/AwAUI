@@ -1,0 +1,30 @@
+<InputGroup Class="w-full max-w-xs">
+    <InputGroupAddon><Svg Document="@LucideIcons.Globe" Class="size-4" /></InputGroupAddon>
+    <Combobox Placeholder="Select a timezone" Class="min-w-0 flex-1 border-0 shadow-none" PopupClass="w-60">
+        <ComboboxEmpty Text="No timezones found." />
+        <ComboboxGroup Label="Americas">
+            <ComboboxItem Value="(GMT-5) New York">(GMT-5) New York</ComboboxItem>
+            <ComboboxItem Value="(GMT-8) Los Angeles">(GMT-8) Los Angeles</ComboboxItem>
+            <ComboboxItem Value="(GMT-6) Chicago">(GMT-6) Chicago</ComboboxItem>
+            <ComboboxItem Value="(GMT-5) Toronto">(GMT-5) Toronto</ComboboxItem>
+            <ComboboxItem Value="(GMT-8) Vancouver">(GMT-8) Vancouver</ComboboxItem>
+            <ComboboxItem Value="(GMT-3) São Paulo">(GMT-3) São Paulo</ComboboxItem>
+        </ComboboxGroup>
+        <ComboboxGroup Label="Europe">
+            <ComboboxItem Value="(GMT+0) London">(GMT+0) London</ComboboxItem>
+            <ComboboxItem Value="(GMT+1) Paris">(GMT+1) Paris</ComboboxItem>
+            <ComboboxItem Value="(GMT+1) Berlin">(GMT+1) Berlin</ComboboxItem>
+            <ComboboxItem Value="(GMT+1) Rome">(GMT+1) Rome</ComboboxItem>
+            <ComboboxItem Value="(GMT+1) Madrid">(GMT+1) Madrid</ComboboxItem>
+            <ComboboxItem Value="(GMT+1) Amsterdam">(GMT+1) Amsterdam</ComboboxItem>
+        </ComboboxGroup>
+        <ComboboxGroup Label="Asia/Pacific">
+            <ComboboxItem Value="(GMT+9) Tokyo">(GMT+9) Tokyo</ComboboxItem>
+            <ComboboxItem Value="(GMT+8) Shanghai">(GMT+8) Shanghai</ComboboxItem>
+            <ComboboxItem Value="(GMT+8) Singapore">(GMT+8) Singapore</ComboboxItem>
+            <ComboboxItem Value="(GMT+4) Dubai">(GMT+4) Dubai</ComboboxItem>
+            <ComboboxItem Value="(GMT+11) Sydney">(GMT+11) Sydney</ComboboxItem>
+            <ComboboxItem Value="(GMT+9) Seoul">(GMT+9) Seoul</ComboboxItem>
+        </ComboboxGroup>
+    </Combobox>
+</InputGroup>

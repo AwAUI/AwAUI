@@ -1,0 +1,8 @@
+<div class="flex flex-col w-full max-w-sm gap-6">
+    <InputGroup>
+        <InputGroupTextarea Class="flex field-sizing-content min-h-16 w-full resize-none rounded-md bg-transparent px-3 py-2.5 text-base transition-[color,box-shadow] outline-none md:text-sm" Placeholder="Write a message..." />
+        <InputGroupAddon Align="InputGroupAlign.BlockEnd">
+            <InputGroupButton Class="ml-auto" Size="InputGroupButtonSize.Sm" Variant="ButtonVariant.Default">Submit</InputGroupButton>
+        </InputGroupAddon>
+    </InputGroup>
+</div>

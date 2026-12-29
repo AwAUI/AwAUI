@@ -1,0 +1,16 @@
+<ContextMenu>
+    <ContextMenuTrigger Class="flex h-[180px] w-full max-w-xs items-center justify-center rounded-xl border border-dashed text-sm">Right click here</ContextMenuTrigger>
+    <ContextMenuContent>
+        <ContextMenuGroup>
+            <ContextMenuCheckboxItem Checked="@_bookmarks.Value" CheckedChanged="v => _bookmarks.Value = v">Show Bookmarks Bar</ContextMenuCheckboxItem>
+            <ContextMenuCheckboxItem Checked="@_fullUrls.Value" CheckedChanged="v => _fullUrls.Value = v">Show Full URLs</ContextMenuCheckboxItem>
+            <ContextMenuCheckboxItem Checked="@_developerTools.Value" CheckedChanged="v => _developerTools.Value = v">Show Developer Tools</ContextMenuCheckboxItem>
+        </ContextMenuGroup>
+    </ContextMenuContent>
+</ContextMenu>
+
+@code {
+    readonly State<bool> _bookmarks = new(true);
+    readonly State<bool> _fullUrls = new(false);
+    readonly State<bool> _developerTools = new(true);
+}

@@ -1,0 +1,14 @@
+<Trace Class="max-w-sm">
+    <TraceCollapsible>
+        <TraceCollapsibleTrigger>
+            <TraceLine>
+                <TraceIcon><Svg Document="@LucideIcons.CircleCheck" /></TraceIcon>
+                <TraceTitle>Thought</TraceTitle>
+                <TraceDescription>12s</TraceDescription>
+            </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            The image cache includes the commit hash. A new commit invalidates every image even when no image files changed.
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+</Trace>

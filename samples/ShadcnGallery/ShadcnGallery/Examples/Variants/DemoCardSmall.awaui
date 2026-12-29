@@ -1,0 +1,12 @@
+<Card Size="CardSize.Sm" Class="mx-auto w-full max-w-sm">
+    <CardHeader>
+        <CardTitle>Small Card</CardTitle>
+        <CardDescription>This card uses the small size variant.</CardDescription>
+    </CardHeader>
+    <CardContent>
+        <text>The card component supports a size prop that can be set to &quot;sm&quot; for a more compact appearance.</text>
+    </CardContent>
+    <CardFooter>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" Class="w-full">Action</Button>
+    </CardFooter>
+</Card>

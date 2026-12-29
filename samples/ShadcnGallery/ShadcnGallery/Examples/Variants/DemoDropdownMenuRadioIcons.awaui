@@ -1,0 +1,28 @@
+<DropdownMenu>
+    <DropdownMenuTrigger AsChild>
+        <Button Variant="ButtonVariant.Outline">Payment Method</Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent Class="min-w-56">
+        <DropdownMenuGroup>
+            <DropdownMenuLabel>Select Payment Method</DropdownMenuLabel>
+            <DropdownMenuRadioGroup Value="@_payment.Value" ValueChanged="v => _payment.Value = v">
+                <DropdownMenuRadioItem Value="card">
+                    <Svg Document="@GalleryIcons.CreditCard" Class="size-4" />
+                    Credit Card
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem Value="paypal">
+                    <Svg Document="@GalleryIcons.Wallet" Class="size-4" />
+                    PayPal
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem Value="bank">
+                    <Svg Document="@GalleryIcons.Building2" Class="size-4" />
+                    Bank Transfer
+                </DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+    </DropdownMenuContent>
+</DropdownMenu>
+
+@code {
+    readonly State<string> _payment = new("card");
+}

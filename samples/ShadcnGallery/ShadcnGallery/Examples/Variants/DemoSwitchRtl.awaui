@@ -1,0 +1,9 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Field Orientation="FieldOrientation.Horizontal" Class="max-w-sm">
+        <FieldContent>
+            <FieldLabel For="switch-focus-mode-rtl">المشاركة عبر الأجهزة</FieldLabel>
+            <FieldDescription>يتم مشاركة التركيز عبر الأجهزة، ويتم إيقاف تشغيله عند مغادرة التطبيق.</FieldDescription>
+        </FieldContent>
+        <Switch Id="switch-focus-mode-rtl" />
+    </Field>
+</DirectionProvider>

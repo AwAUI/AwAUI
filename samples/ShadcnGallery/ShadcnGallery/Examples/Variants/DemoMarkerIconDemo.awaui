@@ -1,0 +1,14 @@
+<div class="flex w-full max-w-sm flex-col gap-5">
+    <Marker Variant="MarkerVariant.Default">
+        <MarkerIcon><Svg Document="@GalleryIcons.GitBranch" Class="size-4" /></MarkerIcon>
+        <MarkerContent>Switched to a new branch</MarkerContent>
+    </Marker>
+    <Marker Variant="MarkerVariant.Default">
+        <MarkerIcon><Svg Document="@LucideIcons.Search" Class="size-4" /></MarkerIcon>
+        <MarkerContent>Explored 4 files</MarkerContent>
+    </Marker>
+    <Marker Variant="MarkerVariant.Default">
+        <MarkerIcon><Svg Document="@LucideIcons.CircleCheck" Class="size-4" /></MarkerIcon>
+        <MarkerContent>Syncing completed</MarkerContent>
+    </Marker>
+</div>

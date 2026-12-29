@@ -1,0 +1,13 @@
+<Breadcrumb>
+    <BreadcrumbList>
+        <BreadcrumbItem><BreadcrumbLink OnClick="@(_ => Navigate?.Invoke("introduction"))">Home</BreadcrumbLink></BreadcrumbItem>
+        <BreadcrumbSeparator><text>/</text></BreadcrumbSeparator>
+        <BreadcrumbItem><BreadcrumbLink OnClick="@(_ => Navigate?.Invoke("components"))">Components</BreadcrumbLink></BreadcrumbItem>
+        <BreadcrumbSeparator><text>/</text></BreadcrumbSeparator>
+        <BreadcrumbItem><BreadcrumbPage>Breadcrumb</BreadcrumbPage></BreadcrumbItem>
+    </BreadcrumbList>
+</Breadcrumb>
+
+@code {
+    public Action<string>? Navigate { get; set; }
+}

@@ -1,0 +1,29 @@
+<MessageGroup Class="w-full max-w-md gap-4">
+    <Message Align="MessageAlign.End">
+        <MessageContent><Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.End"><BubbleContent>How do I stream a response?</BubbleContent></Bubble></MessageContent>
+    </Message>
+    <Message>
+        <MessageContent>
+            <text>Create a route handler that returns the stream:</text>
+            <CodeBlock Code="@Sample" Language="ts" FileName="app/api/chat/route.ts" ShowLineNumbers="false" />
+            <text>The client reads it with useChat.</text>
+        </MessageContent>
+    </Message>
+</MessageGroup>
+
+@code {
+    const string Sample = """
+        import { streamText } from "ai"
+
+        export async function POST(request: Request) {
+          const { messages } = await request.json()
+
+          const result = streamText({
+            model: "anthropic/claude-sonnet-4.5",
+            messages,
+          })
+
+          return result.toUIMessageStreamResponse()
+        }
+        """;
+}

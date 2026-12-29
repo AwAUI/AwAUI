@@ -1,0 +1,6 @@
+<div>
+    <div class="flex items-center gap-2">
+        <Checkbox Id="terms" />
+        <Label For="terms">Accept terms and conditions</Label>
+    </div>
+</div>

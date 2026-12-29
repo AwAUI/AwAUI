@@ -1,0 +1,4 @@
+<div class="mx-auto flex w-full max-w-xs items-center justify-center gap-6">
+    <Slider DefaultValue="50" Max="100" Step="1" Orientation="Orientation.Vertical" Class="h-40" />
+    <Slider DefaultValue="25" Max="100" Step="1" Orientation="Orientation.Vertical" Class="h-40" />
+</div>

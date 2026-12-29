@@ -1,12 +1,12 @@
 <div class="ex-stack">
     <Typography>
         <TypographyLead>
-            AwAUI.Shadcn brings the complete shadcn/ui New York v4 design system to native .NET desktop and WebAssembly applications.
+            AwAUI.Shadcn brings the shadcn/ui New York v4 design system to native .NET desktop and WebAssembly applications.
         </TypographyLead>
 
         <TypographyH2 Class="mt-6">Design Principles</TypographyH2>
         <TypographyP>
-            Components preserve exact shadcn/ui composition, data-slot attributes, Tailwind CSS v4 utility strings, and Radix-inspired keyboard and focus primitives.
+            Components use shadcn/ui composition, data-slot attributes, Tailwind CSS v4 utility strings, and Radix-inspired keyboard and focus primitives.
         </TypographyP>
         <TypographyList>
             <TypographyListItem>Composable parts: DialogTrigger, DialogContent, CardHeader, FieldLabel, SidebarMenuButton.</TypographyListItem>
@@ -16,15 +16,15 @@
 
         <TypographyH2 Class="mt-6">Coverage Matrix</TypographyH2>
         <TypographyP>
-            All 67 core shadcn/ui components and 21 AI Elements are implemented in AwAUI.Shadcn and demonstrated live in this documentation gallery.
+            Explore the component library and AI Elements through interactive examples with source code.
         </TypographyP>
     </Typography>
 
     <div class="ex-grid-3">
         <Card>
             <CardHeader>
-                <CardTitle>67 / 67</CardTitle>
-                <CardDescription>Core shadcn/ui components including S1, S2, S3, and Typography.</CardDescription>
+                <CardTitle>@GalleryCatalog.Components.Count components</CardTitle>
+                <CardDescription>Controls, layouts, navigation, charts and typography.</CardDescription>
             </CardHeader>
             <CardFooter>
                 <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" @onclick="() => Go(PageComponents)">Browse All</Button>
@@ -32,7 +32,7 @@
         </Card>
         <Card>
             <CardHeader>
-                <CardTitle>21 / 21</CardTitle>
+                <CardTitle>@GalleryCatalog.AiElements.Count AI Elements</CardTitle>
                 <CardDescription>AI Elements for chat, reasoning, tools, plans, traces, and terminals.</CardDescription>
             </CardHeader>
             <CardFooter>

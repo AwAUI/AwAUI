@@ -1,0 +1,6 @@
+<div class="flex flex-wrap items-center gap-2 md:flex-row">
+    <Button Variant="ButtonVariant.Outline">Button</Button>
+    <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon" aria-label="Submit">
+        <Svg Document="@LucideIcons.ArrowUp" Class="size-4" />
+    </Button>
+</div>

@@ -1,0 +1,24 @@
+<Card Class="w-fit gap-0 overflow-hidden p-0">
+    <Calendar SelectedDate="@_date.Value" SelectedDateChanged="v => _date.Value = v"
+              DisplayDate="@_month.Value" DisplayDateChanged="v => _month.Value = v" />
+    <div class="flex flex-wrap gap-1 border-t p-3">
+        @foreach (var preset in Presets)
+        {
+            <Button @key="preset.Days" Size="ButtonSize.Sm" Variant="ButtonVariant.Outline"
+                    @onclick="() => Choose(preset.Days)">@preset.Label</Button>
+        }
+    </div>
+</Card>
+
+@code {
+    static readonly (int Days, string Label)[] Presets = [(0, "Today"), (1, "Tomorrow"), (3, "In 3 days"), (7, "In a week")];
+    readonly State<DateTime?> _date = new(DateTime.Today);
+    readonly State<DateTime> _month = new(DateTime.Today);
+
+    void Choose(int days)
+    {
+        var date = DateTime.Today.AddDays(days);
+        _date.Value = date;
+        _month.Value = date;
+    }
+}

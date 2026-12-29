@@ -1,0 +1,18 @@
+<div class="flex w-full max-w-sm flex-col items-center gap-4">
+    <Progress Value="@_value.Value" aria-label="Progress" />
+    <div class="flex items-center gap-2">
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon" aria-label="Decrease"
+                Disabled="@(_value.Value == 0)" @onclick="() => _value.Value -= 10">
+            <Svg Document="@LucideIcons.Minus" Class="size-4" />
+        </Button>
+        <text class="w-12 text-center text-sm tabular-nums">@($"{_value.Value}%")</text>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon" aria-label="Increase"
+                Disabled="@(_value.Value == 100)" @onclick="() => _value.Value += 10">
+            <Svg Document="@LucideIcons.Plus" Class="size-4" />
+        </Button>
+    </div>
+</div>
+
+@code {
+    readonly State<int> _value = new(50);
+}

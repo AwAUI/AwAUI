@@ -1,0 +1,17 @@
+<FieldGroup Class="w-full max-w-md">
+    <Field Orientation="FieldOrientation.Responsive">
+        <FieldContent>
+            <FieldLabel For="responsive-name">Name</FieldLabel>
+            <FieldDescription>Provide your full name.</FieldDescription>
+        </FieldContent>
+        <Input Id="responsive-name" Placeholder="Evil Rabbit" />
+    </Field>
+    <FieldSeparator />
+    <Field Orientation="FieldOrientation.Responsive">
+        <FieldContent>
+            <FieldLabel For="responsive-message">Message</FieldLabel>
+            <FieldDescription>Tell us how we can help.</FieldDescription>
+        </FieldContent>
+        <Textarea Id="responsive-message" Placeholder="Hello, world!" />
+    </Field>
+</FieldGroup>

@@ -1,0 +1,14 @@
+<CodeBlock Class="w-full max-w-md" Code="@Sample" ShowLineNumbers="true" ShowCopy="false" />
+
+@code {
+    const string Sample = """
+        {
+          "name": "chat",
+          "private": true,
+          "scripts": {
+            "dev": "next dev",
+            "build": "next build"
+          }
+        }
+        """;
+}

@@ -1,0 +1,45 @@
+<div class="flex w-full min-w-0 max-w-lg flex-col gap-4">
+    <CodeBlock Language="@(Markdown ? "tsx" : "ts")" FileName="@(Markdown ? "tsx" : "hooks/use-debounce.ts")"
+               LinesClass="@(Markdown ? "leading-relaxed" : "")" ShowLineNumbers="false" Code="@(Example[.._length.Value])" />
+    @if (Markdown && _length.Value == Example.Length)
+    {
+        <text>Pass the debounced value to your fetch instead of the raw input.</text>
+    }
+    <Button Class="@(Markdown ? "self-start rounded-full" : "self-start")" Size="ButtonSize.Sm" Variant="ButtonVariant.Outline"
+            Disabled="@(_length.Value < Example.Length)" @onclick="Replay">Replay</Button>
+</div>
+
+@code {
+    public bool Markdown { get; set; }
+
+    const string Example = """
+        export function useDebounce<T>(value: T, delay = 300) {
+          const [debounced, setDebounced] = React.useState(value)
+
+          React.useEffect(() => {
+            const timer = setTimeout(() => setDebounced(value), delay)
+            return () => clearTimeout(timer)
+          }, [value, delay])
+
+          return debounced
+        }
+        """;
+    readonly State<int> _length = new(Example.Length);
+    IDisposable? _timer;
+
+    void Replay()
+    {
+        _timer?.Dispose();
+        _length.Value = 0;
+        Advance();
+    }
+
+    void Advance()
+    {
+        _length.Value = Math.Min(Example.Length, _length.Value + 7);
+        if (_length.Value < Example.Length)
+            _timer = Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(55), Advance);
+    }
+
+    protected override void OnUnmount() => _timer?.Dispose();
+}

@@ -1,0 +1,4 @@
+<Button Variant="ButtonVariant.Outline">
+    Accept
+    <Kbd data-icon="inline-end" Class="translate-x-0.5">⏎</Kbd>
+</Button>

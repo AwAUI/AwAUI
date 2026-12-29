@@ -1,0 +1,14 @@
+<Button Id="sg-sonner-show" Variant="ButtonVariant.Outline" @onclick="Show">Show Toast</Button>
+
+@code {
+    public ToastStore? Toasts { get; set; }
+
+    void Show() => Toasts?.Show(new ToastOptions
+    {
+        Title = "Event has been created",
+        Description = "Sunday, December 03, 2023 at 9:00 AM",
+        CloseButton = false,
+        ActionLabel = "Undo",
+        OnAction = () => Toasts?.Show("Event creation undone"),
+    });
+}

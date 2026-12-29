@@ -1,0 +1,18 @@
+<Trace Class="max-w-sm">
+    <TraceCollapsible DefaultOpen="true">
+        <TraceCollapsibleTrigger>
+            <TraceLine>
+                <TraceIcon><Svg Document="@LucideIcons.Search" Class="size-3.5" /></TraceIcon>
+                <TraceTitle>Ran the research agent</TraceTitle>
+                <TraceDescription>48s</TraceDescription>
+            </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <div class="flex flex-col gap-2">
+                <text class="text-xs text-muted-foreground">anthropic/claude-sonnet-4.5</text>
+                <text class="font-mono text-xs">runCommand</text>
+                <text>Find out why images are optimized again on each deploy.</text>
+            </div>
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+</Trace>

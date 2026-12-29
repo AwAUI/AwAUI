@@ -1,0 +1,4 @@
+<Avatar>
+    <AvatarImage Source="@GalleryImages.Shadcn" Alt="shadcn" />
+    <AvatarFallback>CN</AvatarFallback>
+</Avatar>

@@ -1,0 +1,18 @@
+<DropdownMenu>
+    <DropdownMenuTrigger AsChild>
+        <Button Id="sg-checkbox-menu" Variant="ButtonVariant.Outline">Open</Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent Class="w-40">
+        <DropdownMenuGroup>
+            <DropdownMenuLabel>Appearance</DropdownMenuLabel>
+            <DropdownMenuCheckboxItem Checked="@_statusBar.Value" CheckedChanged="v => _statusBar.Value = v">Status Bar</DropdownMenuCheckboxItem>
+            <DropdownMenuCheckboxItem Disabled>Activity Bar</DropdownMenuCheckboxItem>
+            <DropdownMenuCheckboxItem Checked="@_panel.Value" CheckedChanged="v => _panel.Value = v">Panel</DropdownMenuCheckboxItem>
+        </DropdownMenuGroup>
+    </DropdownMenuContent>
+</DropdownMenu>
+
+@code {
+    readonly State<bool> _statusBar = new(true);
+    readonly State<bool> _panel = new(false);
+}

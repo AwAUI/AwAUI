@@ -1,0 +1,81 @@
+<div class="flex w-full max-w-lg flex-col gap-2">
+    <CodeBlock FileName="app/api/chat/route.ts" Language="ts" Code="@Sample"
+               LinesClass="leading-relaxed" HighlightLines="@Highlighted" Wrap="@_wrap.Value" Actions="@Actions()" />
+    @if (_status.Value.Length > 0)
+    {
+        <text class="text-sm text-muted-foreground" role="status">@_status.Value</text>
+    }
+</div>
+
+@code {
+    const string Sample = """
+        import { streamText } from "ai"
+
+        export async function POST(request: Request) {
+          const { messages } = await request.json()
+
+          const result = streamText({
+            model: "anthropic/claude-sonnet-4.5",
+            system: "You are a helpful assistant. Answer in one short paragraph.",
+            messages,
+          })
+
+          return result.toUIMessageStreamResponse()
+        }
+        """;
+
+    readonly State<bool> _wrap = new(false);
+    readonly State<string> _status = new("");
+    readonly HashSet<int> Highlighted = [6, 7, 8, 9, 10];
+
+    NodeList Actions() =>
+    [
+        new AwAUI.Shadcn.Button
+        {
+            Id = "code-toggle-wrap", Variant = ButtonVariant.Ghost, Size = ButtonSize.IconXs,
+            Rest = new AttributeDictionary
+            {
+                ["aria-label"] = "Wrap lines",
+                ["aria-pressed"] = _wrap.Value ? "true" : "false",
+            },
+            OnClick = _ => _wrap.Value = !_wrap.Value,
+            Children = [new AwAUI.UI.Svg(GalleryIcons.TextWrap) { Class = "size-4" }],
+        },
+        new AwAUI.Shadcn.Button
+        {
+            Id = "code-download", Variant = ButtonVariant.Ghost, Size = ButtonSize.IconXs,
+            Rest = new AttributeDictionary { ["aria-label"] = "Download" },
+            OnClick = _ => Save(),
+            Children = [new AwAUI.UI.Svg(LucideIcons.Download) { Class = "size-4" }],
+        },
+    ];
+
+    async void Save()
+    {
+        if (Root is null) return;
+        _status.Value = "";
+        var result = await Root.Platform.Files.PickSaveFileAsync(new AwAUI.Platform.FilePickerOptions
+        {
+            SuggestedFileName = "route.ts",
+            Title = "Save code",
+        });
+        if (result.Value is not { } file)
+        {
+            if (result.Status != AwAUI.Platform.PickerStatus.Cancelled) _status.Value = "Save unavailable";
+            return;
+        }
+        try
+        {
+            await using (var stream = await file.OpenWriteAsync())
+            {
+                if (stream.CanSeek) stream.SetLength(0);
+                await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(Sample));
+            }
+            _status.Value = $"Saved {file.Name}";
+        }
+        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            _status.Value = "Could not save the file.";
+        }
+    }
+}

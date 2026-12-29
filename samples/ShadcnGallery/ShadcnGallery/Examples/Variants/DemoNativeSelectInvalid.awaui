@@ -1,0 +1,6 @@
+<NativeSelect aria-invalid="true">
+    <NativeSelectOption Value="">Error state</NativeSelectOption>
+    <NativeSelectOption Value="apple">Apple</NativeSelectOption>
+    <NativeSelectOption Value="banana">Banana</NativeSelectOption>
+    <NativeSelectOption Value="blueberry">Blueberry</NativeSelectOption>
+</NativeSelect>

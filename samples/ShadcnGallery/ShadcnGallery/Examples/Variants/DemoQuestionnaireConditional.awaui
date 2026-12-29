@@ -1,0 +1,62 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    <Questionnaire Questions="@(_cloud.Value ? Questions : Local)"
+                   Answered="@OnAnswer" Submitted="@Submit" />
+    @if (_result.Value.Length > 0)
+    {
+        <text class="text-sm text-muted-foreground" role="status">@_result.Value</text>
+    }
+</div>
+
+@code {
+    static readonly QuestionnaireQuestion[] Questions =
+    [
+        new()
+        {
+            Id = "runtime",
+            Prompt = "Where should the agent run?",
+            Description = "Cloud runs add an environment question to this flow.",
+            Options =
+            [
+                new() { Value = "local", Label = "Local workspace" },
+                new() { Value = "cloud", Label = "Cloud workspace" },
+            ],
+        },
+        new()
+        {
+            Id = "environment",
+            Prompt = "Which cloud environment should it use?",
+            Options =
+            [
+                new() { Value = "preview", Label = "Preview" },
+                new() { Value = "staging", Label = "Staging" },
+                new() { Value = "isolated", Label = "Isolated sandbox" },
+            ],
+        },
+        new()
+        {
+            Id = "approval",
+            Prompt = "When should the agent request approval?",
+            Options =
+            [
+                new() { Value = "writes", Label = "Before writing files" },
+                new() { Value = "commands", Label = "Before running commands" },
+                new() { Value = "sensitive", Label = "Only for sensitive actions" },
+            ],
+        },
+    ];
+
+    readonly State<bool> _cloud = new(false);
+    static readonly QuestionnaireQuestion[] Local = [Questions[0], Questions[2]];
+    readonly State<string> _result = new("");
+
+    void OnAnswer(QuestionnaireAnswer answer)
+    {
+        _result.Value = "";
+        if (answer.QuestionId == "runtime") _cloud.Value = answer.Value == "cloud";
+    }
+
+    void Submit(IReadOnlyDictionary<string, string> answers)
+    {
+        _result.Value = "Saved " + string.Join(" · ", answers.Values);
+    }
+}

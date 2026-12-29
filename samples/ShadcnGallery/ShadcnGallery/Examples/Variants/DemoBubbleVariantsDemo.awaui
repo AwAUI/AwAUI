@@ -1,0 +1,25 @@
+<div class="flex w-full max-w-sm flex-col gap-5">
+    <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.Start">
+        <BubbleContent>This is the default primary bubble.</BubbleContent>
+    </Bubble>
+    <Bubble Variant="BubbleVariant.Secondary" Align="BubbleAlign.End">
+        <BubbleContent>This is the secondary variant.</BubbleContent>
+    </Bubble>
+    <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.Start">
+        <BubbleContent>A muted bubble gives this reply less emphasis.</BubbleContent>
+        <BubbleReactions>👍</BubbleReactions>
+    </Bubble>
+    <Bubble Variant="BubbleVariant.Tinted" Align="BubbleAlign.End">
+        <BubbleContent>A tint adds a hint of the primary color.</BubbleContent>
+    </Bubble>
+    <Bubble Variant="BubbleVariant.Outline" Align="BubbleAlign.Start">
+        <BubbleContent>We can also use an outlined variant.</BubbleContent>
+    </Bubble>
+    <Bubble Variant="BubbleVariant.Destructive" Align="BubbleAlign.End">
+        <BubbleContent>Or a destructive variant with a reaction.</BubbleContent>
+        <BubbleReactions>👍</BubbleReactions>
+    </Bubble>
+    <Bubble Variant="BubbleVariant.Ghost" Align="BubbleAlign.Start">
+        <BubbleContent>The ghost variant leaves out the background.</BubbleContent>
+    </Bubble>
+</div>

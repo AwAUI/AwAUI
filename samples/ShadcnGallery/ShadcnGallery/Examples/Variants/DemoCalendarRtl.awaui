@@ -1,0 +1,3 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Calendar DefaultSelectedDate="@DateTime.Today" CaptionLayout="CalendarCaptionLayout.Dropdown" Class="rounded-md border shadow-sm" />
+</DirectionProvider>

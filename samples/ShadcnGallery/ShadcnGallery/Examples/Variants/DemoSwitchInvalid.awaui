@@ -1,0 +1,7 @@
+<Field Orientation="FieldOrientation.Horizontal" Class="max-w-sm" Invalid>
+    <FieldContent>
+        <FieldLabel For="switch-terms">Accept terms and conditions</FieldLabel>
+        <FieldDescription>You must accept the terms and conditions to continue.</FieldDescription>
+    </FieldContent>
+    <Switch Id="switch-terms" aria-invalid="true" />
+</Field>

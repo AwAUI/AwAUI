@@ -1,0 +1,20 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <FieldSet Class="w-full max-w-sm">
+        <FieldLegend>معلومات الاتصال</FieldLegend>
+        <FieldDescription>أدخل بياناتك أدناه.</FieldDescription>
+        <FieldGroup>
+            <Field>
+                <FieldLabel For="rtl-contact-name">الاسم</FieldLabel>
+                <Input Id="rtl-contact-name" Placeholder="الاسم الكامل" />
+            </Field>
+            <Field>
+                <FieldLabel For="rtl-contact-email">البريد الإلكتروني</FieldLabel>
+                <Input Id="rtl-contact-email" InputType="email" Placeholder="name@example.com" />
+            </Field>
+            <Field Orientation="FieldOrientation.Horizontal">
+                <Checkbox Id="rtl-contact-updates" DefaultChecked />
+                <FieldLabel For="rtl-contact-updates">تلقي التحديثات</FieldLabel>
+            </Field>
+        </FieldGroup>
+    </FieldSet>
+</DirectionProvider>

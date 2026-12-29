@@ -1,0 +1,29 @@
+<div class="flex flex-wrap items-center justify-center gap-2">
+    @foreach (var side in Sides)
+    {
+        <Sheet @key="side">
+            <SheetTrigger AsChild>
+                <Button Variant="ButtonVariant.Outline">@side.ToString()</Button>
+            </SheetTrigger>
+            <SheetContent Side="@side" Class="data-[side=bottom]:max-h-[50vh] data-[side=top]:max-h-[50vh]">
+                <SheetHeader>
+                    <SheetTitle>Edit profile</SheetTitle>
+                    <SheetDescription>Make changes to your profile here. Click save when you're done.</SheetDescription>
+                </SheetHeader>
+                <div class="flex flex-col flex-1 gap-4 overflow-y-auto px-4">
+                    <Label>Name<Input DefaultValue="Pedro Duarte" /></Label>
+                    <Label>Username<Input DefaultValue="@UserName" /></Label>
+                </div>
+                <SheetFooter>
+                    <SheetClose AsChild><Button>Save changes</Button></SheetClose>
+                    <SheetClose AsChild><Button Variant="ButtonVariant.Outline">Close</Button></SheetClose>
+                </SheetFooter>
+            </SheetContent>
+        </Sheet>
+    }
+</div>
+
+@code {
+    const string UserName = "@peduarte";
+    static readonly Side[] Sides = [Side.Top, Side.Right, Side.Bottom, Side.Left];
+}

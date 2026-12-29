@@ -1,0 +1,72 @@
+<AiReplay Question="Which package managers are installed?" Steps="3" StepChanged="step => _step.Value = step"
+          Reply="Node 24 and npm 11 are available. The environment has no pnpm command.">
+    <Trace>
+        @if (_step.Value == 0)
+        {
+            <TraceLine Status="TraceStatusKind.Running">
+                <Spinner Class="size-3.5" />
+                <TraceTitle>Running node --version</TraceTitle>
+            </TraceLine>
+        }
+        else if (_step.Value > 0)
+        {
+            <TraceCollapsible>
+                <TraceCollapsibleTrigger>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.Terminal" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>Ran node --version</TraceTitle>
+                    </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                    <CodeBlock Code="v24.18.0" Language="shell" ShowLineNumbers="false" Wrap="true" />
+                </TraceCollapsibleContent>
+            </TraceCollapsible>
+        }
+        @if (_step.Value == 1)
+        {
+            <TraceLine Status="TraceStatusKind.Running">
+                <Spinner Class="size-3.5" />
+                <TraceTitle>Running npm --version</TraceTitle>
+            </TraceLine>
+        }
+        else if (_step.Value > 1)
+        {
+            <TraceCollapsible>
+                <TraceCollapsibleTrigger>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.Terminal" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>Ran npm --version</TraceTitle>
+                    </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                    <CodeBlock Code="11.6.2" Language="shell" ShowLineNumbers="false" Wrap="true" />
+                </TraceCollapsibleContent>
+            </TraceCollapsible>
+        }
+        @if (_step.Value == 2)
+        {
+            <TraceLine Status="TraceStatusKind.Running">
+                <Spinner Class="size-3.5" />
+                <TraceTitle>Running pnpm --version</TraceTitle>
+            </TraceLine>
+        }
+        else if (_step.Value > 2)
+        {
+            <TraceCollapsible DefaultOpen="true" Status="TraceStatusKind.Error">
+                <TraceCollapsibleTrigger>
+                    <TraceLine Status="TraceStatusKind.Error">
+                        <TraceIcon><Svg Document="@LucideIcons.CircleX" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>Failed to run pnpm --version</TraceTitle>
+                    </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                    <CodeBlock Code="command not found: pnpm" Language="shell" ShowLineNumbers="false" Wrap="true" />
+                </TraceCollapsibleContent>
+            </TraceCollapsible>
+        }
+    </Trace>
+</AiReplay>
+
+@code {
+    readonly State<int> _step = new(3);
+}

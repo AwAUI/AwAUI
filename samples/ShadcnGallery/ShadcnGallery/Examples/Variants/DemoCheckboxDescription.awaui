@@ -1,0 +1,9 @@
+<FieldGroup Class="mx-auto w-72">
+    <Field Orientation="FieldOrientation.Horizontal">
+        <Checkbox Id="terms-checkbox-desc" Name="terms-checkbox-desc" DefaultChecked />
+        <FieldContent>
+            <FieldLabel For="terms-checkbox-desc">Accept terms and conditions</FieldLabel>
+            <FieldDescription>By clicking this checkbox, you agree to the terms and conditions.</FieldDescription>
+        </FieldContent>
+    </Field>
+</FieldGroup>

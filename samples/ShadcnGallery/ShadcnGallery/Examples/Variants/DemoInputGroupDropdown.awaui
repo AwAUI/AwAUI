@@ -1,0 +1,40 @@
+<div class="flex flex-col w-full max-w-sm gap-4">
+    <InputGroup>
+        <InputGroupInput Placeholder="Enter file name" />
+        <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+            <DropdownMenu>
+                <DropdownMenuTrigger AsChild>
+                    <InputGroupButton Variant="ButtonVariant.Ghost" aria-label="More" Size="InputGroupButtonSize.IconXs">
+                        <Svg Document="@LucideIcons.MoreHorizontal" Class="size-4" />
+                    </InputGroupButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent Align="PopperAlign.End">
+                    <DropdownMenuGroup>
+                        <DropdownMenuItem>Settings</DropdownMenuItem>
+                        <DropdownMenuItem>Copy path</DropdownMenuItem>
+                        <DropdownMenuItem>Open location</DropdownMenuItem>
+                    </DropdownMenuGroup>
+                </DropdownMenuContent>
+            </DropdownMenu>
+        </InputGroupAddon>
+    </InputGroup>
+    <InputGroup Class="[--radius:1rem]">
+        <InputGroupInput Placeholder="Enter search query" />
+        <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+            <DropdownMenu>
+                <DropdownMenuTrigger AsChild>
+                    <InputGroupButton Variant="ButtonVariant.Ghost" Class="pr-1.5! text-xs">
+                        Search In... <Svg Document="@LucideIcons.ChevronDown" Class="size-4" />
+                    </InputGroupButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent Align="PopperAlign.End" Class="[--radius:0.95rem]">
+                    <DropdownMenuGroup>
+                        <DropdownMenuItem>Documentation</DropdownMenuItem>
+                        <DropdownMenuItem>Blog Posts</DropdownMenuItem>
+                        <DropdownMenuItem>Changelog</DropdownMenuItem>
+                    </DropdownMenuGroup>
+                </DropdownMenuContent>
+            </DropdownMenu>
+        </InputGroupAddon>
+    </InputGroup>
+</div>

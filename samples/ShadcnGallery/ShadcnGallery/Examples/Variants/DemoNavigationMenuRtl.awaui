@@ -1,0 +1,63 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <NavigationMenu>
+        <NavigationMenuList Class="flex-wrap">
+            <NavigationMenuItem Value="home">
+                <NavigationMenuTrigger>البدء</NavigationMenuTrigger>
+                <NavigationMenuContent Class="sg-start-links">
+                    <div class="flex flex-col">
+                        <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("introduction"))">
+                            <text class="text-sm font-medium">مقدمة</text>
+                            <text class="text-sm text-muted-foreground">مكونات قابلة لإعادة الاستخدام مبنية باستخدام Tailwind CSS.</text>
+                        </NavigationMenuLink>
+                        <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("installation"))">
+                            <text class="text-sm font-medium">التثبيت</text>
+                            <text class="text-sm text-muted-foreground">كيفية تثبيت التبعيات وتنظيم تطبيقك.</text>
+                        </NavigationMenuLink>
+                        <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("typography"))">
+                            <text class="text-sm font-medium">الطباعة</text>
+                            <text class="text-sm text-muted-foreground">أنماط للعناوين والفقرات والقوائم...إلخ</text>
+                        </NavigationMenuLink>
+                    </div>
+                </NavigationMenuContent>
+            </NavigationMenuItem>
+            <NavigationMenuItem Value="components">
+                <NavigationMenuTrigger>المكونات</NavigationMenuTrigger>
+                <NavigationMenuContent Class="sg-component-links">
+                    <div class="ex-grid-2 gap-2">
+                        <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("alert-dialog"))">
+                            <text class="text-sm font-medium">حوار التنبيه</text>
+                            <text class="text-sm text-muted-foreground">حوار نافذة يقطع المستخدم بمحتوى مهم ويتوقع استجابة.</text>
+                        </NavigationMenuLink>
+                        <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("hover-card"))">
+                            <text class="text-sm font-medium">بطاقة التحويم</text>
+                            <text class="text-sm text-muted-foreground">للمستخدمين المبصرين لمعاينة المحتوى المتاح خلف الرابط.</text>
+                        </NavigationMenuLink>
+                        <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("progress"))">
+                            <text class="text-sm font-medium">التقدم</text>
+                            <text class="text-sm text-muted-foreground">يعرض مؤشرًا يوضح تقدم إتمام المهمة، عادةً يتم عرضه كشريط تقدم.</text>
+                        </NavigationMenuLink>
+                        <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("scroll-area"))">
+                            <text class="text-sm font-medium">منطقة التمرير</text>
+                            <text class="text-sm text-muted-foreground">يفصل المحتوى بصريًا أو دلاليًا.</text>
+                        </NavigationMenuLink>
+                        <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("tabs"))">
+                            <text class="text-sm font-medium">التبويبات</text>
+                            <text class="text-sm text-muted-foreground">مجموعة من أقسام المحتوى المتعددة الطبقات—المعروفة بألواح التبويب—التي يتم عرضها واحدة في كل مرة.</text>
+                        </NavigationMenuLink>
+                        <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("tooltip"))">
+                            <text class="text-sm font-medium">تلميح</text>
+                            <text class="text-sm text-muted-foreground">نافذة منبثقة تعرض معلومات متعلقة بعنصر عندما يتلقى العنصر التركيز على لوحة المفاتيح أو عند تحويم الماوس فوقه.</text>
+                        </NavigationMenuLink>
+                    </div>
+                </NavigationMenuContent>
+            </NavigationMenuItem>
+            <NavigationMenuItem Value="docs">
+                <NavigationMenuLink OnClick="@(_ => Navigate?.Invoke("installation"))">الوثائق</NavigationMenuLink>
+            </NavigationMenuItem>
+        </NavigationMenuList>
+    </NavigationMenu>
+</DirectionProvider>
+
+@code {
+    public Action<string>? Navigate { get; set; }
+}

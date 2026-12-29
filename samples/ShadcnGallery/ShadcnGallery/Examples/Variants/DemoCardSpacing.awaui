@@ -1,0 +1,57 @@
+<div class="flex w-full max-w-sm flex-col gap-4">
+    <ToggleGroup Spacing="2" Size="ToggleSize.Sm" aria-label="Card spacing" AllowEmpty="false" Variant="ToggleVariant.Outline" Class="self-start"
+                 Value="@_spacing.Value" ValueChanged="value => _spacing.Value = value">
+        <ToggleGroupItem Value="16">16px</ToggleGroupItem>
+        <ToggleGroupItem Value="20">20px</ToggleGroupItem>
+        <ToggleGroupItem Value="24">24px</ToggleGroupItem>
+        <ToggleGroupItem Value="32">32px</ToggleGroupItem>
+    </ToggleGroup>
+    <Card Class="@CardClass">
+        <CardHeader Class="@Padding">
+            <CardTitle>Login to your account</CardTitle>
+            <CardDescription Class="max-w-60">Enter your email below to login to your account</CardDescription>
+            <CardAction>
+                <Button Variant="ButtonVariant.Link">Sign Up</Button>
+            </CardAction>
+        </CardHeader>
+        <CardContent Class="@Padding">
+            <div class="flex flex-col gap-6">
+                <div class="flex flex-col gap-2">
+                    <Label For="compact-email">Email</Label>
+                    <Input Id="compact-email" Placeholder="m@example.com" InputType="email" Required />
+                </div>
+                <div class="flex flex-col gap-2">
+                    <div class="flex items-center">
+                        <Label For="compact-password">Password</Label>
+                        <Button Variant="ButtonVariant.Link" Class="ml-auto h-auto p-0">Forgot your password?</Button>
+                    </div>
+                    <Input Id="compact-password" InputType="password" Required />
+                </div>
+            </div>
+        </CardContent>
+        <CardFooter Class="@($"flex-col gap-2 border-t bg-muted/30 py-4 {Padding}")">
+            <Button Type="submit" Class="w-full">Login</Button>
+            <Button Variant="ButtonVariant.Outline" Class="w-full">Login with Google</Button>
+        </CardFooter>
+    </Card>
+</div>
+
+@code {
+    readonly State<string> _spacing = new("16");
+
+    string Padding => _spacing.Value switch
+    {
+        "20" => "px-5",
+        "24" => "px-6",
+        "32" => "px-8",
+        _ => "px-4",
+    };
+
+    string CardClass => _spacing.Value switch
+    {
+        "20" => "w-full gap-5 pt-5 pb-0",
+        "24" => "w-full gap-6 pt-6 pb-0",
+        "32" => "w-full gap-8 pt-8 pb-0",
+        _ => "w-full gap-4 pt-4 pb-0",
+    };
+}

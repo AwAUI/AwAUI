@@ -1,0 +1,5 @@
+<Field Class="w-full max-w-sm">
+    <FieldLabel For="api-key">API Key</FieldLabel>
+    <Input Id="api-key" InputType="password" Placeholder="sk-..." />
+    <FieldDescription>Your API key is encrypted and stored securely.</FieldDescription>
+</Field>

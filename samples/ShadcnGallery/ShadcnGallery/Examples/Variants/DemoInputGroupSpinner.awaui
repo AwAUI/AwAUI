@@ -1,0 +1,30 @@
+<div class="flex flex-col w-full max-w-sm gap-4">
+    <InputGroup>
+        <InputGroupInput Placeholder="Searching..." />
+        <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+            <Spinner />
+        </InputGroupAddon>
+    </InputGroup>
+    <InputGroup>
+        <InputGroupInput Placeholder="Processing..." />
+        <InputGroupAddon>
+            <Spinner />
+        </InputGroupAddon>
+    </InputGroup>
+    <InputGroup>
+        <InputGroupInput Placeholder="Saving changes..." />
+        <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+            <InputGroupText>Saving...</InputGroupText>
+            <Spinner />
+        </InputGroupAddon>
+    </InputGroup>
+    <InputGroup>
+        <InputGroupInput Placeholder="Refreshing data..." />
+        <InputGroupAddon>
+            <Svg Document="@GalleryIcons.Loader" Class="size-4" />
+        </InputGroupAddon>
+        <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+            <InputGroupText Class="text-muted-foreground">Please wait...</InputGroupText>
+        </InputGroupAddon>
+    </InputGroup>
+</div>

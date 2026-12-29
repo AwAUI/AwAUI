@@ -1,0 +1,77 @@
+<div class="relative flex w-full max-w-sm flex-col gap-4">
+    <Card Class="w-full h-[560px] gap-0 overflow-hidden py-5">
+        <CardHeader Class="pb-5 gap-1">
+            <CardTitle>Opening Position</CardTitle>
+            <CardDescription>Choose where a saved transcript opens.</CardDescription>
+        </CardHeader>
+        <MessageScrollerProvider AutoFollow="false">
+            <MessageScroller Class="flex-1 min-h-0 border-t">
+                <MessageScrollerViewport Ref="@_viewport">
+                    <MessageScrollerContent Class="gap-8 p-5">
+                        @foreach (var entry in Thread)
+                        {
+                            <MessageScrollerItem Class="flex flex-col" @key="entry.Id" ScrollAnchor="@entry.User">
+                                @if (entry.User)
+                                {
+                                    <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.End" Class="self-end rounded-3xl">
+                                        <BubbleContent Class="py-3">@entry.Text</BubbleContent>
+                                    </Bubble>
+                                }
+                                else
+                                {
+                                    <div class="flex w-full flex-col gap-2 text-sm leading-relaxed">
+                                        @foreach (var paragraph in entry.Text.Split("\n\n"))
+                                        {
+                                            <text @key="paragraph">@paragraph</text>
+                                        }
+                                    </div>
+                                }
+                            </MessageScrollerItem>
+                        }
+                    </MessageScrollerContent>
+                </MessageScrollerViewport>
+                <MessageScrollerButton />
+            </MessageScroller>
+        </MessageScrollerProvider>
+        <CardFooter Class="border-t pt-5">
+            <div class="flex w-full rounded-full bg-muted p-1">
+                @foreach (var option in new[] { "start", "end", "last-anchor" })
+                {
+                    <Button @key="option" Class="@(_position.Value == option ? "flex-1 rounded-full bg-background h-6" : "flex-1 rounded-full h-6")" Variant="ButtonVariant.Ghost" @onclick="() => OpenAt(option)">@option</Button>
+                }
+            </div>
+        </CardFooter>
+    </Card>
+
+    <text class="text-center text-xs text-muted-foreground">Toggle the defaultScrollPosition to see where the transcript starts when you open the thread</text>
+</div>
+
+@code {
+    readonly Ref<Element> _viewport = new();
+    readonly State<string> _position = new("last-anchor");
+    protected override void OnMount() => Root?.RequestAfterLayout(() => OpenAt(_position.Value));
+
+    void OpenAt(string value)
+    {
+        _position.Value = value;
+        if (_viewport.Current is not { } view || view.ElementChildren.Count == 0) return;
+        var scroll = view.ScrollController;
+        double offset = 0;
+        if (value == "end") offset = scroll.MaxOffset.Y;
+        if (value == "last-anchor")
+        {
+            foreach (var row in view.ElementChildren[0].ElementChildren)
+                if (row.GetAttribute("data-scroll-anchor") != null)
+                    offset = scroll.Offset.Y + row.GetBoundingClientRect().Y - view.GetBoundingClientRect().Y - 16;
+        }
+        scroll.JumpTo(0, offset);
+    }
+
+    static readonly (int Id, bool User, string Text)[] Thread =
+    [
+        (0, true, "This is the first message the user sent in the conversation."),
+        (1, false, "Workspace creation rose 8%, but first invite completion only rose 2%."),
+        (2, true, "This is the last message the user sent in the conversation."),
+        (3, false, "Start with the invite step. Teams are creating workspaces but waiting to add collaborators.\n\nRecommended follow-up:\n\n1. Compare invite drop-off by account size.\n2. Check whether users who skip invites still return within 24 hours.\n3. Review the empty-state copy on the first project screen.\n4. Segment activation by template, since template users may not need invites right away.\n\nIf that pattern holds, the next experiment should make collaboration useful earlier instead of prompting for invites harder."),
+    ];
+}

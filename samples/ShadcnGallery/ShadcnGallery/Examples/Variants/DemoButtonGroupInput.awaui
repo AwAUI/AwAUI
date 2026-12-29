@@ -1,0 +1,6 @@
+<ButtonGroup>
+    <Input Placeholder="Search..." />
+    <Button Variant="ButtonVariant.Outline" aria-label="Search">
+        <Svg Document="@LucideIcons.Search" Class="size-4" />
+    </Button>
+</ButtonGroup>

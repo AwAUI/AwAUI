@@ -1,0 +1,28 @@
+<AttachmentGroup Class="flex-col items-start">
+    <Attachment Size="AttachmentSize.Default" State="AttachmentState.Done">
+        <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+            <Svg Document="@LucideIcons.FileText" Class="size-4" />
+        </AttachmentMedia>
+        <AttachmentContent>
+            <AttachmentTitle>Default attachment</AttachmentTitle>
+            <AttachmentDescription>PDF · 2.4 MB</AttachmentDescription>
+        </AttachmentContent>
+    </Attachment>
+    <Attachment Size="AttachmentSize.Sm" State="AttachmentState.Done">
+        <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+            <Svg Document="@LucideIcons.FileText" Class="size-4" />
+        </AttachmentMedia>
+        <AttachmentContent>
+            <AttachmentTitle>Small attachment</AttachmentTitle>
+            <AttachmentDescription>PDF · 2.4 MB</AttachmentDescription>
+        </AttachmentContent>
+    </Attachment>
+    <Attachment Size="AttachmentSize.Xs" State="AttachmentState.Done">
+        <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+            <Svg Document="@LucideIcons.FileText" Class="size-4" />
+        </AttachmentMedia>
+        <AttachmentContent>
+            <AttachmentTitle>Extra small attachment</AttachmentTitle>
+        </AttachmentContent>
+    </Attachment>
+</AttachmentGroup>

@@ -1,0 +1,44 @@
+<div class="flex w-full max-w-sm flex-col gap-5">
+    <Message Align="MessageAlign.Start">
+        <MessageAvatar>
+            <Avatar>
+                <AvatarImage Source="@GalleryImages.Avatar02" Alt="R" />
+                <AvatarFallback>R</AvatarFallback>
+            </Avatar>
+        </MessageAvatar>
+        <MessageContent>
+            <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.Start">
+                <BubbleContent>The build failed during dependency installation.</BubbleContent>
+            </Bubble>
+        </MessageContent>
+    </Message>
+    <Message Align="MessageAlign.End">
+        <MessageAvatar>
+            <Avatar>
+                <AvatarImage Source="@GalleryImages.Avatar10" Alt="ME" />
+                <AvatarFallback>ME</AvatarFallback>
+            </Avatar>
+        </MessageAvatar>
+        <MessageContent>
+            <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.End">
+                <BubbleContent>Can you share the exact error?</BubbleContent>
+            </Bubble>
+        </MessageContent>
+    </Message>
+    <Message Align="MessageAlign.Start">
+        <MessageAvatar>
+            <Avatar>
+                <AvatarImage Source="@GalleryImages.Avatar02" Alt="R" />
+                <AvatarFallback>R</AvatarFallback>
+            </Avatar>
+        </MessageAvatar>
+        <MessageContent>
+            <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.Start">
+                <BubbleContent>Here's the error from the logs.</BubbleContent>
+            </Bubble>
+            <Bubble Variant="BubbleVariant.Destructive" Align="BubbleAlign.Start">
+                <BubbleContent>Some packages could not be installed.</BubbleContent>
+            </Bubble>
+        </MessageContent>
+    </Message>
+</div>

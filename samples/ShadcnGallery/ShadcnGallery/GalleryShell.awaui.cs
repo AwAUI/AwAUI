@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
 using AwAUI.Platform;
 using AwAUI.Shadcn;
 using AwAUI.UI;
+using AwAUI.Svg;
 
 namespace ShadcnGallery;
 
@@ -13,9 +16,11 @@ public partial class GalleryShell
     const string PageComponents = "components";
     const string PageBlocksDashboard = "blocks-dashboard";
     const string PageChartsShowcase = "charts-showcase";
-    const string PageAi = "ai";
-    const string PageData = "data";
-    const string PageTypography = "typography";
+    const string DirectoryPath = "/docs/directory";
+    const string TypesetPath = "/typeset";
+    const string BaseLibrary = "base";
+    const string AriaLibrary = "aria";
+    const string Site = "https://ui.shadcn.com";
     const string PageTailwind = "tailwind";
 
     sealed record BaseOption(ShadcnBaseColor Value, string Label);
@@ -54,7 +59,13 @@ public partial class GalleryShell
     ];
 
     readonly State<string?> _pageId = new((string?)null);
-    readonly State<string?> _selectedSidebarKey = new((string?)null);
+    static readonly SvgDocument Logo = SvgDocument.Parse(
+        """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M22 11.4 11.4 22M20 2 2 20"/></svg>""");
+    readonly Ref<Element> _sidebarRef = new();
+    Ref<Element>? _tocLinks;
+    Ref<Element> TocLinks => _tocLinks ??= new();
+    Element? Outline => TocLinks.Current?.Parent?.Parent;
+    string? _endAnchor;
     readonly State<string?> _activeSection = new((string?)null);
     readonly State<bool?> _dark = new((bool?)null);
     readonly State<bool?> _rtl = new((bool?)null);
@@ -97,6 +108,7 @@ public partial class GalleryShell
         _root = Root;
         if (_root is not null) _root.Input.PreviewKeyDown += OnGlobalKeyDown;
         AttachScrollSpy();
+        RevealActiveLink();
         ApplyRootPreferences();
     }
 
@@ -124,23 +136,52 @@ public partial class GalleryShell
         _scrollSpyController = null;
     }
 
-    void OnBodyScrolled(ScrollEvent _)
+    void OnBodyScrolled(ScrollEvent scroll)
     {
         var body = _bodyRef.Current;
         var sections = CurrentPage.Sections;
         if (body is null || sections.Count == 0) return;
         float topThreshold = body.GetBoundingClientRect().Y + 84f;
         string? best = null;
-        for (int i = 0; i < sections.Count; i++)
+        // Preview headings are direct article children. Avoid walking through every demo
+        // and syntax-highlighted source node on every scroll event.
+        if (CurrentPage.RelatedPage is not null && body.ElementChildren.Count > 0)
         {
-            var el = FindSectionHeading(body, sections[i]);
-            if (el is null) continue;
-            float y = el.GetBoundingClientRect().Y;
-            if (y <= topThreshold) best = sections[i];
-            else if (best is null) { best = sections[i]; break; }
+            best = sections[0];
+            foreach (var section in body.ElementChildren[0].ElementChildren)
+            {
+                if (section.GetAttribute("data-section") is not { } title) continue;
+                if (section.GetBoundingClientRect().Y > topThreshold) break;
+                best = title;
+            }
         }
-        if (best is not null && !string.Equals(_activeSection.Peek(), best, StringComparison.Ordinal))
-            _activeSection.Value = best;
+        else
+        {
+            foreach (var title in sections)
+            {
+                var el = FindSectionHeading(body, title);
+                if (el is null) continue;
+                if (el.GetBoundingClientRect().Y <= topThreshold) best = title;
+                else if (best is null) { best = title; break; }
+            }
+        }
+        // Several short sections can share the final scroll position. Keep the one
+        // explicitly chosen in the outline, or select the last item on a manual scroll.
+        float max = body.ScrollController.MaxOffset.Y;
+        if (max > 0 && scroll.Offset.Y >= max - 1)
+            best = _endAnchor ?? sections[^1];
+        else if (scroll.Delta.Y < 0)
+            _endAnchor = null;
+
+        if (best is null || _activeSection.Peek() == best) return;
+        _activeSection.Value = best;
+        if (TocLinks.Current is not { } links || Outline is not { } outline || outline.ScrollController.MaxOffset.Y == 0) return;
+        foreach (var link in links.ElementChildren)
+        {
+            if (link.GetAttribute("data-heading") != best) continue;
+            _ = outline.ScrollController.ScrollIntoView(link, ScrollAlignment.Nearest);
+            break;
+        }
     }
 
     void OnGlobalKeyDown(KeyEvent e)
@@ -185,35 +226,20 @@ public partial class GalleryShell
         }
     }
 
-    string ActiveSidebarKey
+    void RevealActiveLink()
     {
-        get
+        Root?.RequestAfterLayout(() =>
         {
-            if (_selectedSidebarKey.Value is { } explicitKey) return explicitKey;
-            return ActivePageId switch
-            {
-                "installation" => "sec:installation",
-                "introduction" => "sec:introduction",
-                "components" => "sec:components",
-                "blocks-dashboard" => "blk:dashboard",
-                "blocks-auth" => "blk:auth",
-                "charts-showcase" => "blk:charts",
-                "blocks-tasks-cards" => "blk:tasks-cards",
-                "typography" => "sec:typography",
-                "tailwind" => "sec:tailwind",
-                "glass" => "sec:glass",
-                "ai" => "sec:ai",
-                "ai-workflows" => "ai:chain-of-thought",
-                "buttons" => "comp:button",
-                "cards" => "comp:card",
-                "forms" => "comp:input",
-                "overlays" => "comp:dialog",
-                "navigation" => "comp:tabs",
-                "data" => "comp:data-table",
-                "layout-panels" => "comp:sidebar",
-                _ => "sec:installation",
-            };
-        }
+            if (_sidebarRef.Current is not { } sidebar) return;
+            foreach (var group in sidebar.ElementChildren)
+                foreach (var list in group.ElementChildren)
+                    foreach (var link in list.ElementChildren)
+                        if (link.GetAttribute("aria-current") == "page")
+                        {
+                            _ = sidebar.ScrollController.ScrollIntoView(link, ScrollAlignment.Nearest);
+                            return;
+                        }
+        });
     }
 
     string TopNavClass(string group)
@@ -222,10 +248,9 @@ public partial class GalleryShell
         bool active = group switch
         {
             "docs" => id is "installation" or "introduction",
-            "components" => id is "components" or "buttons" or "cards" or "forms" or "overlays" or "navigation" or "data" or "layout-panels" or "typography",
+            "components" => CurrentPage.Group == "Components" || id is "components" or "buttons" or "cards" or "forms" or "overlays" or "navigation" or "data" or "layout-panels" or "typography",
             "blocks" => id is "blocks-dashboard" or "blocks-auth" or "blocks-tasks-cards",
             "charts" => id == "charts-showcase",
-            "ai" => id is "ai" or "ai-workflows",
             "create" => id is "tailwind" or "glass",
             _ => false,
         };
@@ -233,43 +258,83 @@ public partial class GalleryShell
     }
 
     string SidebarItemClass(SidebarEntry item) =>
-        ActiveSidebarKey == item.Key ? "sg-nav-btn sg-nav-btn-active" : "sg-nav-btn";
+        ActivePageId == item.PageId ? "sg-nav-btn sg-nav-btn-active" : "sg-nav-btn";
 
-    string TocItemClass(string heading)
-    {
-        string? active = _activeSection.Value ?? (CurrentPage.Sections.Count > 0 ? CurrentPage.Sections[0] : null);
-        return string.Equals(active, heading, StringComparison.Ordinal)
-            ? "sg-toc-btn sg-toc-btn-active"
-            : "sg-toc-btn";
-    }
+    string? ActiveHeading => _activeSection.Value ?? CurrentPage.Sections.FirstOrDefault();
+
+    string TocItemClass(string heading) =>
+        ActiveHeading == heading ? "sg-toc-btn sg-toc-btn-active" : "sg-toc-btn";
 
     void SelectPage(string id)
     {
         _pageId.Value = id;
-        _selectedSidebarKey.Value = null;
+        _showCode.Value = false;
+        _copiedPage.Value = false;
+        _copyTimer?.Dispose();
+        _copyTimer = null;
+        RevealActiveLink();
         _activeSection.Value = null;
+        _endAnchor = null;
+        Outline?.ScrollController.JumpTo(0, 0);
         _mobileOpen.Value = false;
         _bodyRef.Current?.ScrollController.JumpTo(0, 0);
     }
 
     void SelectSidebarItem(SidebarEntry item)
     {
-        bool samePage = string.Equals(ActivePageId, item.PageId, StringComparison.Ordinal);
-        _pageId.Value = item.PageId;
-        _selectedSidebarKey.Value = item.Key;
-        _activeSection.Value = item.Anchor;
-        _mobileOpen.Value = false;
-        if (!samePage) _bodyRef.Current?.ScrollController.JumpTo(0, 0);
-        if (!string.IsNullOrEmpty(item.Anchor))
+        if (item.IsExternal)
         {
-            string anchor = item.Anchor!;
-            if (Root is { } root) root.RequestAfterLayout(() => ScrollToSection(anchor));
-            else ScrollToSection(anchor);
+            _mobileOpen.Value = false;
+            OpenOfficial(item.PageId);
         }
-        else if (samePage)
+        else SelectPage(item.PageId);
+    }
+
+    void OpenLibrary(string library)
+    {
+        if (CurrentPage.ReferencePath is { } path)
+            OpenOfficial(path.Replace("/radix/", $"/{library}/", StringComparison.Ordinal));
+    }
+    void OpenApi(string path) => OpenOfficial(path + "#api-reference");
+    void OpenOfficial(string path) => _ = OpenOfficialAsync(path);
+
+    async Task OpenOfficialAsync(string path)
+    {
+        var uri = new Uri(Site + path);
+        var dispatcher = Reactive.CurrentThreadDispatcher;
+        if (Platform.Launcher is { IsSupported: true } launcher)
         {
-            _bodyRef.Current?.ScrollController.JumpTo(0, 0);
+            try
+            {
+                if (await launcher.LaunchUriAsync(uri)) return;
+            }
+            catch (Exception) { /* Fall back to a readable URL on hosts without a browser. */ }
         }
+        void ShowAddress()
+        {
+            if (_root is not null) _toasts.Info("Open this link in your browser", uri.AbsoluteUri);
+        }
+        if (dispatcher is null || dispatcher.CheckAccess()) ShowAddress();
+        else dispatcher.Post(ShowAddress);
+    }
+
+    // The title wins over acronyms and other subsequences, e.g. Chat vs Chain of Thought.
+    static double RankPage(string value, string query)
+    {
+        int split = value.IndexOf('\t');
+        string title = split < 0 ? value : value[..split];
+        if (title.Equals(query, StringComparison.OrdinalIgnoreCase)) return 5;
+        if (title.StartsWith(query, StringComparison.OrdinalIgnoreCase)) return 4;
+        if (title.Contains(query, StringComparison.OrdinalIgnoreCase)) return 3;
+        if (value.Contains(query, StringComparison.OrdinalIgnoreCase)) return 2;
+
+        int matched = 0;
+        foreach (char c in title)
+        {
+            if (char.ToUpperInvariant(c) != char.ToUpperInvariant(query[matched])) continue;
+            if (++matched == query.Length) return 1;
+        }
+        return 0;
     }
 
     void JumpFromSearch(SidebarEntry item)
@@ -280,12 +345,15 @@ public partial class GalleryShell
 
     void ScrollToSection(string heading)
     {
-        _activeSection.Value = heading;
-        var body = _bodyRef.Current;
-        if (body is null) return;
-        var match = FindSectionHeading(body, heading);
+        if (_bodyRef.Current is not { } body || body.ElementChildren.Count == 0) return;
+        var match = CurrentPage.RelatedPage is not null
+            ? body.ElementChildren[0].ElementChildren.FirstOrDefault(e => e.GetAttribute("data-section") == heading)
+            : FindSectionHeading(body, heading);
         if (match is null) return;
         var container = FindEnclosingSection(match, body) ?? match;
+        _activeSection.Value = heading;
+        float offset = body.ScrollController.Offset.Y + container.GetBoundingClientRect().Y - body.GetBoundingClientRect().Y;
+        _endAnchor = offset >= body.ScrollController.MaxOffset.Y - 1 ? heading : null;
         _ = body.ScrollController.ScrollIntoView(container, ScrollAlignment.Start);
     }
 
@@ -310,12 +378,13 @@ public partial class GalleryShell
             var current = stack.Pop();
             string? slot = current.GetAttribute("data-slot");
             string cls = current.GetAttribute("class") ?? "";
+            if (current.GetAttribute("data-section") == heading) return current;
             if (slot is "card-title" or "demo-title" or "typography-h2" or "alert-title"
                 || cls.Contains("ex-section-title", StringComparison.Ordinal))
             {
                 string text = (current.TextContent ?? "").Trim();
                 if (string.Equals(text, needle, StringComparison.OrdinalIgnoreCase)) return current;
-                if (partial is null && (text.Contains(needle, StringComparison.OrdinalIgnoreCase)
+                if (text.Length != 0 && partial is null && (text.Contains(needle, StringComparison.OrdinalIgnoreCase)
                     || needle.Contains(text, StringComparison.OrdinalIgnoreCase)))
                 {
                     partial = current;
@@ -327,11 +396,53 @@ public partial class GalleryShell
         return partial;
     }
 
-    void CopyPageSource()
+    void ToggleSource()
     {
-        string source = GalleryCatalog.ReadSource(CurrentPage.SourceFile);
-        if (Root?.Input.Clipboard is { } clipboard) _ = clipboard.SetTextAsync(source);
-        _toasts.Success("Copied page source", CurrentPage.SourceFile);
+        _showCode.Value = !_showCode.Value;
+        if (!_showCode.Value) return;
+        Root?.RequestAfterLayout(() =>
+        {
+            if (_bodyRef.Current is not { } body || body.ElementChildren.Count == 0) return;
+            foreach (var section in body.ElementChildren[0].ElementChildren)
+            {
+                if (section.Id != "sg-source-panel" && !section.ElementChildren.Any(e => e.Id == "sg-source-panel")) continue;
+                _ = body.ScrollController.ScrollIntoView(section, ScrollAlignment.Start);
+                return;
+            }
+        });
+    }
+
+    void CopyPage() => _ = CopyAsync(CurrentPage.Markdown(), "Page copied as Markdown", CurrentPage.Title);
+    void CopyPageSource() => _ = CopyAsync(GalleryCatalog.ReadSource(CurrentPage.SourceFile), "Copied page source", CurrentPage.SourceFile);
+    void CopyReference(string path) => _ = CopyAsync(Site + path, "Official link copied", CurrentPage.Title);
+
+    async Task CopyAsync(string text, string message, string detail, bool page = true)
+    {
+        var dispatcher = Reactive.CurrentThreadDispatcher;
+        string pageId = ActivePageId;
+        bool copied = false;
+        try
+        {
+            if (Root?.Input.Clipboard is { } clipboard) copied = await clipboard.SetTextAsync(text);
+        }
+        catch (Exception) { /* Hosts can reject clipboard writes. */ }
+        void Report()
+        {
+            if (_root is null) return;
+            if (!copied)
+            {
+                _toasts.Error("Clipboard unavailable");
+                return;
+            }
+            _toasts.Success(message, detail);
+            if (page && ActivePageId == pageId) MarkCopied();
+        }
+        if (dispatcher is null || dispatcher.CheckAccess()) Report();
+        else dispatcher.Post(Report);
+    }
+
+    void MarkCopied()
+    {
         _copiedPage.Value = true;
         _copyTimer?.Dispose();
         if (Root?.Clock is { } clock)
@@ -347,8 +458,7 @@ public partial class GalleryShell
     void CopyThemeCss()
     {
         string css = ShadcnTheme.GenerateCss(_baseColor.Value, _accentColor.Value, _radius.Value);
-        if (Root?.Input.Clipboard is { } clipboard) _ = clipboard.SetTextAsync(css);
-        _toasts.Success("Theme CSS copied", $"{_baseColor.Value} / {_accentColor.Value} / {ShadcnTheme.RadiusCssValue(_radius.Value)}");
+        _ = CopyAsync(css, "Theme CSS copied", $"{_baseColor.Value} / {_accentColor.Value} / {ShadcnTheme.RadiusCssValue(_radius.Value)}", page: false);
     }
 
     void GoPrevious()

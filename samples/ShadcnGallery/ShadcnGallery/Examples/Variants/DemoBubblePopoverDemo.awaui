@@ -1,0 +1,24 @@
+<div class="flex w-full max-w-sm flex-col gap-4 py-12">
+    <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.End">
+        <BubbleContent Class="rounded-full py-2.5">Run the build script.</BubbleContent>
+    </Bubble>
+    <Bubble Variant="BubbleVariant.Destructive">
+        <BubbleContent Class="rounded-full py-2.5">Failed to run the command.</BubbleContent>
+        <BubbleReactions>
+            <Popover>
+                <PopoverTrigger AsChild>
+                    <Button Id="bubble-error-details" Variant="ButtonVariant.Ghost" Size="ButtonSize.IconXs"
+                            aria-label="Show error details" Class="rounded-full aria-expanded:text-destructive">
+                        <Svg Document="@LucideIcons.Info" Class="size-3" />
+                    </Button>
+                </PopoverTrigger>
+                <PopoverContent Class="flex flex-col gap-2 text-sm">
+                    <PopoverHeader>
+                        <PopoverTitle Class="text-sm">Command failed with exit code 1</PopoverTitle>
+                        <PopoverDescription Class="text-sm">ENOENT: no such file or directory, open pnpm-lock.yaml</PopoverDescription>
+                    </PopoverHeader>
+                </PopoverContent>
+            </Popover>
+        </BubbleReactions>
+    </Bubble>
+</div>

@@ -1,0 +1,26 @@
+<Breadcrumb>
+    <BreadcrumbList>
+        <BreadcrumbItem><BreadcrumbLink OnClick="@(_ => Navigate?.Invoke("introduction"))">Home</BreadcrumbLink></BreadcrumbItem>
+        <BreadcrumbSeparator />
+        <BreadcrumbItem>
+            <DropdownMenu>
+                <DropdownMenuTrigger AsChild>
+                    <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm">
+                        Components <Svg Document="@LucideIcons.ChevronDown" Class="size-4" />
+                    </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent Align="PopperAlign.Start">
+                    <DropdownMenuItem OnSelect="@(_ => Navigate?.Invoke("installation"))">Documentation</DropdownMenuItem>
+                    <DropdownMenuItem OnSelect="@(_ => Navigate?.Invoke("blocks-dashboard"))">Blocks</DropdownMenuItem>
+                    <DropdownMenuItem OnSelect="@(_ => Navigate?.Invoke("charts-showcase"))">Charts</DropdownMenuItem>
+                </DropdownMenuContent>
+            </DropdownMenu>
+        </BreadcrumbItem>
+        <BreadcrumbSeparator />
+        <BreadcrumbItem><BreadcrumbPage>Breadcrumb</BreadcrumbPage></BreadcrumbItem>
+    </BreadcrumbList>
+</Breadcrumb>
+
+@code {
+    public Action<string>? Navigate { get; set; }
+}

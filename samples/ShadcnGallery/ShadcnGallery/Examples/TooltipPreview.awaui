@@ -1,0 +1,8 @@
+<Tooltip>
+    <TooltipTrigger AsChild>
+        <Button Variant="ButtonVariant.Outline">Hover</Button>
+    </TooltipTrigger>
+    <TooltipContent>
+        <text>Add to library</text>
+    </TooltipContent>
+</Tooltip>

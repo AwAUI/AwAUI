@@ -1,0 +1,154 @@
+<div class="flex w-full min-w-0 flex-col gap-4">
+    <div class="flex items-start justify-between gap-4">
+        <div class="flex min-w-0 flex-1 flex-col gap-1">
+            <text class="font-medium">New Thread</text>
+            <text class="text-sm text-muted-foreground">Ask the agent to change your code.</text>
+        </div>
+        <Tooltip>
+            <TooltipTrigger AsChild>
+                <Button Id="chat-reset" Variant="ButtonVariant.Outline" Size="ButtonSize.Icon"
+                        aria-label="Reset conversation" Disabled="@_busy.Value" @onclick="Reset">
+                    <Svg Document="@LucideIcons.RotateCw" Class="size-4" />
+                </Button>
+            </TooltipTrigger>
+            <TooltipContent>Reset</TooltipContent>
+        </Tooltip>
+    </div>
+    <div class="flex h-[340px] min-h-0 w-full flex-col">
+        @if (_turns.Value.Count == 0)
+        {
+            <Empty Class="h-full">
+                <EmptyHeader>
+                    <EmptyMedia Variant="EmptyMediaVariant.Icon">
+                        <Svg Document="@GalleryIcons.MessageCircleDashed" Class="size-6" />
+                    </EmptyMedia>
+                    <EmptyTitle>What should we build?</EmptyTitle>
+                    <EmptyDescription>Press send to try a scripted conversation. This demo runs locally.</EmptyDescription>
+                </EmptyHeader>
+            </Empty>
+        }
+        else
+        {
+            <MessageScrollerProvider AutoFollow="true">
+                <MessageScroller>
+                    <MessageScrollerViewport>
+                        <MessageScrollerContent Class="gap-6 pr-2" aria-busy="@(_busy.Value ? "true" : "false")">
+                            @foreach (var turn in _turns.Value)
+                            {
+                                <MessageScrollerItem @key="turn.Id">
+                                    <div class="flex w-full min-w-0 flex-col gap-4">
+                                        <Message Align="MessageAlign.End">
+                                            <MessageContent>
+                                                <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.End">
+                                                    <BubbleContent>@turn.Prompt</BubbleContent>
+                                                </Bubble>
+                                            </MessageContent>
+                                        </Message>
+                                        <Message>
+                                            <MessageContent Class="w-full min-w-0 gap-3">
+                                                @if (turn.Command.Length > 0)
+                                                {
+                                                    <Trace>
+                                                        <TraceCollapsible>
+                                                            <TraceCollapsibleTrigger>
+                                                                @if (IsRunning(turn))
+                                                                {
+                                                                    <Spinner Class="size-3.5" />
+                                                                }
+                                                                else
+                                                                {
+                                                                    <Svg Document="@LucideIcons.Terminal" Class="size-3.5" />
+                                                                }
+                                                                <TraceTitle>@(IsRunning(turn) ? "Running" : "Ran") @turn.Command</TraceTitle>
+                                                            </TraceCollapsibleTrigger>
+                                                            <TraceCollapsibleContent>
+                                                                <CodeBlock Language="shell" ShowLineNumbers="false" Code="@turn.Output" />
+                                                            </TraceCollapsibleContent>
+                                                        </TraceCollapsible>
+                                                    </Trace>
+                                                }
+                                                @if (IsRunning(turn) && _visible.Value == 0)
+                                                {
+                                                    <Shimmer Text="Thinking" Active="true" />
+                                                }
+                                                else
+                                                {
+                                                    <text class="text-sm leading-relaxed">@(IsRunning(turn) ? turn.Reply[.._visible.Value] : turn.Reply)</text>
+                                                    @if (!IsRunning(turn) && turn.Code.Length > 0)
+                                                    {
+                                                        <CodeBlock Language="tsx" ShowLineNumbers="false" Code="@turn.Code" />
+                                                    }
+                                                }
+                                            </MessageContent>
+                                        </Message>
+                                    </div>
+                                </MessageScrollerItem>
+                            }
+                        </MessageScrollerContent>
+                    </MessageScrollerViewport>
+                    <MessageScrollerButton />
+                </MessageScroller>
+            </MessageScrollerProvider>
+        }
+    </div>
+    <AiComposer @key="_conversation.Value" Chat="true" Prefix="chat" Busy="@_busy.Value"
+                Value="@_draft.Value" ValueChanged="v => _draft.Value = v" OnSend="Send" />
+</div>
+
+@code {
+    sealed record Turn(int Id, string Prompt, string Command, string Output, string Reply, string Code = "");
+
+    static readonly Turn[] Demo =
+    [
+        new(1, "Add a dark mode toggle to the settings page.", "rg -l ThemeProvider app", "app/layout.tsx",
+            "The layout already uses next-themes. The new Appearance setting calls setTheme to switch between Light and Dark.",
+            "const { setTheme } = useTheme()"),
+        new(2, "Make it follow the system setting by default.", "rg -n defaultTheme app/layout.tsx", "defaultTheme=\"light\"",
+            "New visitors now see their operating system theme. Selecting System also clears a previous Light or Dark override.",
+            "<ThemeProvider attribute=\"class\" defaultTheme=\"system\" enableSystem>"),
+        new(3, "Run the build before I ship it.", "pnpm build", "Compiled in 4.2s\nGenerated 12 of 12 static pages",
+            "The sample build passed its type and lint checks. All 12 pages are ready."),
+    ];
+
+    readonly State<int> _conversation = new(0);
+    readonly State<string> _draft = new(Demo[0].Prompt);
+    readonly State<bool> _busy = new(false);
+    readonly State<int> _visible = new(0);
+    readonly State<IReadOnlyList<Turn>> _turns = new(Array.Empty<Turn>());
+    IDisposable? _timer;
+
+    bool IsRunning(Turn turn) => _busy.Value && turn.Id == _turns.Value.Count;
+
+    void Send(string text)
+    {
+        if (_busy.Value) return;
+        int index = _turns.Value.Count;
+        var turn = index < Demo.Length && text == Demo[index].Prompt
+            ? Demo[index]
+            : new Turn(index + 1, text, "", "", "This local demo follows the suggested prompts. Reset the conversation to start again.");
+        _visible.Value = 0;
+        _busy.Value = true;
+        _turns.Value = new List<Turn>(_turns.Value) { turn };
+        _draft.Value = turn.Id < Demo.Length ? Demo[turn.Id].Prompt : "";
+        _timer = Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(600), Tick);
+    }
+
+    void Tick()
+    {
+        int length = _turns.Value[^1].Reply.Length;
+        _visible.Value = Math.Min(length, _visible.Value + 6);
+        _busy.Value = _visible.Value < length;
+        if (_busy.Value) _timer = Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(65), Tick);
+    }
+
+    void Reset()
+    {
+        _timer?.Dispose();
+        _turns.Value = Array.Empty<Turn>();
+        _draft.Value = Demo[0].Prompt;
+        _busy.Value = false;
+        _conversation.Value++;
+    }
+
+    protected override void OnUnmount() => _timer?.Dispose();
+}

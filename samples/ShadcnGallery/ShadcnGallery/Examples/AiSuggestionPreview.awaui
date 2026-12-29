@@ -1,0 +1,51 @@
+<div class="flex w-full max-w-lg min-w-0 flex-col gap-6 py-6 text-sm">
+    @if (_turn.Value is { } turn)
+    {
+        <div class="flex flex-col gap-4">
+            <Message Align="MessageAlign.End">
+                <MessageContent>
+                    <Bubble Align="BubbleAlign.End" Variant="BubbleVariant.Muted">
+                        <BubbleContent>@turn.Prompt</BubbleContent>
+                    </Bubble>
+                </MessageContent>
+            </Message>
+            <Message>
+                <MessageContent><text>@turn.Reply</text></MessageContent>
+            </Message>
+        </div>
+    }
+    <div class="flex w-full min-w-0 flex-col gap-2">
+        <div class="flex w-full min-w-0 gap-2 overflow-x-auto overscroll-x-contain">
+            @foreach (var item in Suggestions)
+            {
+                <Button @key="item.Prompt" Variant="ButtonVariant.Outline" Size="ButtonSize.Sm"
+                        Class="shrink-0" @onclick="() => Send(item.Prompt)">@item.Prompt</Button>
+            }
+        </div>
+        <AiComposer Prefix="suggestion" Value="@_draft.Value" ValueChanged="v => _draft.Value = v" OnSend="Send" />
+    </div>
+</div>
+
+@code {
+    sealed record Turn(string Prompt, string Reply);
+
+    static readonly Turn[] Suggestions =
+    [
+        new("Add a dark mode toggle", "Put the theme switch in the header and bind it to the current color scheme."),
+        new("Fix the failing build", "Check the import path in app/page.tsx, then run the build again."),
+        new("Write tests for the form", "Cover empty fields, invalid input, a valid submission and a server error."),
+        new("Upgrade to Next.js 16", "Start with the upgrade codemod and check the dynamic routes for async params."),
+        new("Add a loading state", "Place a skeleton in loading.tsx to keep the dashboard layout stable."),
+        new("Find unused dependencies", "Review the dependency list alongside imports and build scripts before removing packages."),
+    ];
+
+    readonly State<string> _draft = new("");
+    readonly State<Turn?> _turn = new((Turn?)null);
+
+    void Send(string text)
+    {
+        _turn.Value = Array.Find(Suggestions, item => item.Prompt == text) ??
+            new Turn(text, "This local demo responds to the six suggested prompts.");
+        _draft.Value = "";
+    }
+}

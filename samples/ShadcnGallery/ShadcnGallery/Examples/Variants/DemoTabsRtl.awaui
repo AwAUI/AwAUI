@@ -1,0 +1,42 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Tabs DefaultValue="overview" Class="w-full max-w-[400px]">
+        <TabsList>
+            <TabsTrigger Value="overview">نظرة عامة</TabsTrigger>
+            <TabsTrigger Value="analytics">التحليلات</TabsTrigger>
+            <TabsTrigger Value="reports">التقارير</TabsTrigger>
+            <TabsTrigger Value="settings">الإعدادات</TabsTrigger>
+        </TabsList>
+        <TabsContent Value="overview">
+            <Card>
+                <CardHeader>
+                    <CardTitle>نظرة عامة</CardTitle>
+                    <CardDescription>لديك ١٢ مشروعًا نشطًا و٣ مهام معلقة.</CardDescription>
+                </CardHeader>
+            </Card>
+        </TabsContent>
+        <TabsContent Value="analytics">
+            <Card>
+                <CardHeader>
+                    <CardTitle>التحليلات</CardTitle>
+                    <CardDescription>زادت مشاهدات الصفحة بنسبة ٢٥٪ مقارنة بالشهر الماضي.</CardDescription>
+                </CardHeader>
+            </Card>
+        </TabsContent>
+        <TabsContent Value="reports">
+            <Card>
+                <CardHeader>
+                    <CardTitle>التقارير</CardTitle>
+                    <CardDescription>لديك ٥ تقارير جاهزة ومتاحة للتصدير.</CardDescription>
+                </CardHeader>
+            </Card>
+        </TabsContent>
+        <TabsContent Value="settings">
+            <Card>
+                <CardHeader>
+                    <CardTitle>الإعدادات</CardTitle>
+                    <CardDescription>تكوين الإشعارات والأمان والسمات.</CardDescription>
+                </CardHeader>
+            </Card>
+        </TabsContent>
+    </Tabs>
+</DirectionProvider>

@@ -1,0 +1,15 @@
+<div class="flex w-full max-w-sm flex-col gap-5">
+    <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.Start">
+        <BubbleContent>Did you remove the stale route?</BubbleContent>
+    </Bubble>
+    <Bubble Align="BubbleAlign.End">
+        <Tooltip>
+            <TooltipTrigger AsChild>
+                <BubbleContent AsChild>
+                    <AwAUI.UI.Button>Yes, removed it from the registry.</AwAUI.UI.Button>
+                </BubbleContent>
+            </TooltipTrigger>
+            <TooltipContent>Read on Jan 5, 2026 at 4:32 PM</TooltipContent>
+        </Tooltip>
+    </Bubble>
+</div>

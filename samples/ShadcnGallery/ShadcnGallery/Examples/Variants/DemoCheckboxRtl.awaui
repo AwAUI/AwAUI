@@ -1,0 +1,28 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <FieldGroup Class="max-w-sm">
+        <Field Orientation="FieldOrientation.Horizontal">
+            <Checkbox Id="terms-checkbox-rtl" Name="terms-checkbox" />
+            <Label For="terms-checkbox-rtl">قبول الشروط والأحكام</Label>
+        </Field>
+        <Field Orientation="FieldOrientation.Horizontal">
+            <Checkbox Id="terms-checkbox-2-rtl" Name="terms-checkbox-2" DefaultChecked />
+            <FieldContent>
+                <FieldLabel For="terms-checkbox-2-rtl">قبول الشروط والأحكام</FieldLabel>
+                <FieldDescription>بالنقر على هذا المربع، فإنك توافق على الشروط.</FieldDescription>
+            </FieldContent>
+        </Field>
+        <Field Orientation="FieldOrientation.Horizontal" Disabled>
+            <Checkbox Id="toggle-checkbox-rtl" Name="toggle-checkbox" Disabled />
+            <FieldLabel For="toggle-checkbox-rtl">تفعيل الإشعارات</FieldLabel>
+        </Field>
+        <FieldLabel>
+            <Field Orientation="FieldOrientation.Horizontal">
+                <Checkbox Id="toggle-checkbox-2" Name="toggle-checkbox-2" />
+                <FieldContent>
+                    <FieldTitle>تفعيل الإشعارات</FieldTitle>
+                    <FieldDescription>يمكنك تفعيل أو إلغاء تفعيل الإشعارات في أي وقت.</FieldDescription>
+                </FieldContent>
+            </Field>
+        </FieldLabel>
+    </FieldGroup>
+</DirectionProvider>

@@ -1,0 +1,27 @@
+<Field Class="w-fit max-w-full">
+    <FieldLabel>Font Weight</FieldLabel>
+    <ToggleGroup Value="@_weight.Value" ValueChanged="@(value => _weight.Value = value)" AllowEmpty="false"
+                 Variant="ToggleVariant.Outline" Spacing="2" Size="ToggleSize.Lg" Class="flex-wrap">
+        <ToggleGroupItem Value="light" aria-label="Light" Class="size-16 flex-col gap-1 rounded-xl">
+            <text class="text-2xl leading-none font-light">Aa</text>
+            <text class="text-xs text-muted-foreground">Light</text>
+        </ToggleGroupItem>
+        <ToggleGroupItem Value="normal" aria-label="Normal" Class="size-16 flex-col gap-1 rounded-xl">
+            <text class="text-2xl leading-none font-normal">Aa</text>
+            <text class="text-xs text-muted-foreground">Normal</text>
+        </ToggleGroupItem>
+        <ToggleGroupItem Value="medium" aria-label="Medium" Class="size-16 flex-col gap-1 rounded-xl">
+            <text class="text-2xl leading-none font-medium">Aa</text>
+            <text class="text-xs text-muted-foreground">Medium</text>
+        </ToggleGroupItem>
+        <ToggleGroupItem Value="bold" aria-label="Bold" Class="size-16 flex-col gap-1 rounded-xl">
+            <text class="text-2xl leading-none font-bold">Aa</text>
+            <text class="text-xs text-muted-foreground">Bold</text>
+        </ToggleGroupItem>
+    </ToggleGroup>
+    <FieldDescription>@($"Use font-{_weight.Value} to set the font weight.")</FieldDescription>
+</Field>
+
+@code {
+    readonly State<string> _weight = new("normal");
+}

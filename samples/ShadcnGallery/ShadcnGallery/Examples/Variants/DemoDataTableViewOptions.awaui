@@ -1,0 +1,29 @@
+@(new DataTable<Payment>
+{
+    Rows = Payments,
+    Columns = Columns,
+    RowKey = row => row.Email,
+    ShowColumnVisibility = true,
+    ShowColumnFilters = true,
+})
+
+@code {
+    public sealed record Payment(string Status, string Email, string Amount);
+
+    static readonly Payment[] Payments =
+    [
+        new("Success", "ken99@example.com", "$316.00"),
+        new("Success", "abe45@example.com", "$242.00"),
+        new("Processing", "monserrat44@example.com", "$837.00"),
+        new("Success", "silas22@example.com", "$874.00"),
+        new("Failed", "carmella@example.com", "$721.00"),
+        new("Pending", "james@example.com", "$125.00"),
+    ];
+
+    static readonly DataTableColumn<Payment>[] Columns =
+    [
+        new() { Key = "status", Header = "Status", Value = row => row.Status },
+        new() { Key = "email", Header = "Email", Value = row => row.Email },
+        new() { Key = "amount", Header = "Amount", Value = row => row.Amount },
+    ];
+}

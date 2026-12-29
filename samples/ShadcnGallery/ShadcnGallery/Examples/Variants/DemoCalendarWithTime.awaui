@@ -1,0 +1,13 @@
+<Card Class="mx-auto w-fit gap-0 overflow-hidden p-0">
+    <Calendar DefaultSelectedDate="@DateTime.Today" />
+    <div class="flex gap-3 border-t p-4">
+        <Field>
+            <FieldLabel For="calendar-start">Start time</FieldLabel>
+            <Input Id="calendar-start" InputType="time" DefaultValue="10:30" Class="w-28" />
+        </Field>
+        <Field>
+            <FieldLabel For="calendar-end">End time</FieldLabel>
+            <Input Id="calendar-end" InputType="time" DefaultValue="12:30" Class="w-28" />
+        </Field>
+    </div>
+</Card>

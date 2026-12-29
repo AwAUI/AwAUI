@@ -1,0 +1,15 @@
+<Empty Class="h-full bg-muted/30">
+    <EmptyHeader>
+        <EmptyMedia Variant="EmptyMediaVariant.Icon">
+            <Svg Document="@LucideIcons.Bell" Class="size-4" />
+        </EmptyMedia>
+        <EmptyTitle>No Notifications</EmptyTitle>
+        <EmptyDescription Class="max-w-xs text-pretty">You're all caught up. New notifications will appear here.</EmptyDescription>
+    </EmptyHeader>
+    <EmptyContent>
+        <Button Variant="ButtonVariant.Outline">
+            <Svg Document="@GalleryIcons.RefreshCcw" Class="size-4" />
+            Refresh
+        </Button>
+    </EmptyContent>
+</Empty>

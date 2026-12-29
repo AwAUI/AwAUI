@@ -1,0 +1,47 @@
+<AttachmentGroup Class="w-full max-w-xs flex-col">
+    <Attachment Size="AttachmentSize.Default" State="AttachmentState.Idle" Class="w-full">
+        <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+            <Svg Document="@LucideIcons.FileText" Class="size-4" />
+        </AttachmentMedia>
+        <AttachmentContent>
+            <AttachmentTitle>selected-file.pdf</AttachmentTitle>
+            <AttachmentDescription>Ready to upload</AttachmentDescription>
+        </AttachmentContent>
+    </Attachment>
+    <Attachment Size="AttachmentSize.Default" State="AttachmentState.Uploading" Class="w-full">
+        <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+            <Spinner Class="size-4" />
+        </AttachmentMedia>
+        <AttachmentContent>
+            <AttachmentTitle>design-system.zip</AttachmentTitle>
+            <AttachmentDescription>Uploading · 64%</AttachmentDescription>
+        </AttachmentContent>
+    </Attachment>
+    <Attachment Size="AttachmentSize.Default" State="AttachmentState.Processing" Class="w-full">
+        <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+            <Spinner Class="size-4" />
+        </AttachmentMedia>
+        <AttachmentContent>
+            <AttachmentTitle>market-research.pdf</AttachmentTitle>
+            <AttachmentDescription>Processing document</AttachmentDescription>
+        </AttachmentContent>
+    </Attachment>
+    <Attachment Size="AttachmentSize.Default" State="AttachmentState.Error" Class="w-full">
+        <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+            <Svg Document="@LucideIcons.CircleAlert" Class="size-4" />
+        </AttachmentMedia>
+        <AttachmentContent>
+            <AttachmentTitle>financial-model.xlsx</AttachmentTitle>
+            <AttachmentDescription>Upload failed. Try again.</AttachmentDescription>
+        </AttachmentContent>
+    </Attachment>
+    <Attachment Size="AttachmentSize.Default" State="AttachmentState.Done" Class="w-full">
+        <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+            <Svg Document="@LucideIcons.CircleCheck" Class="size-4" />
+        </AttachmentMedia>
+        <AttachmentContent>
+            <AttachmentTitle>uploaded-report.pdf</AttachmentTitle>
+            <AttachmentDescription>Upload complete</AttachmentDescription>
+        </AttachmentContent>
+    </Attachment>
+</AttachmentGroup>

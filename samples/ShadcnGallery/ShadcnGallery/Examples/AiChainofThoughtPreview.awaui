@@ -1,0 +1,75 @@
+<AiReplay Question="Why is the checkout deploy so slow?" Steps="3" StepChanged="step => _step.Value = step"
+          Reply="Image optimization takes nearly four minutes. Reuse the cache across commits by basing its key on the image files and lockfile.">
+    <Trace>
+        @if (_step.Value == 0)
+        {
+            <TraceLine Status="TraceStatusKind.Running">
+                <Spinner Class="size-3.5" />
+                <TraceTitle>Reviewing the deploy log</TraceTitle>
+            </TraceLine>
+        }
+        else if (_step.Value > 0)
+        {
+            <TraceCollapsible>
+                <TraceCollapsibleTrigger>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.FileText" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>Read the deploy log</TraceTitle>
+                    </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                    <text>Installation 38s · build 52s · image optimization 3m 50s</text>
+                </TraceCollapsibleContent>
+            </TraceCollapsible>
+        }
+        @if (_step.Value == 1)
+        {
+            <TraceLine Status="TraceStatusKind.Running">
+                <Spinner Class="size-3.5" />
+                <TraceTitle>Searching the documentation</TraceTitle>
+            </TraceLine>
+        }
+        else if (_step.Value > 1)
+        {
+            <TraceCollapsible>
+                <TraceCollapsibleTrigger>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.Globe" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>Searched for build caching</TraceTitle>
+                    </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                    <div class="flex flex-col gap-2">
+                        <Source Title="Build cache" Href="https://nextjs.org/docs/app/guides/ci-build-caching" />
+                        <Source Title="Image optimization" Href="https://nextjs.org/docs/app/getting-started/images" />
+                    </div>
+                </TraceCollapsibleContent>
+            </TraceCollapsible>
+        }
+        @if (_step.Value == 2)
+        {
+            <TraceLine Status="TraceStatusKind.Running">
+                <Spinner Class="size-3.5" />
+                <TraceTitle>Reviewing the cache key</TraceTitle>
+            </TraceLine>
+        }
+        else if (_step.Value > 2)
+        {
+            <TraceCollapsible>
+                <TraceCollapsibleTrigger>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.FileCode" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>Read scripts/optimize-images.ts</TraceTitle>
+                    </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                    <CodeBlock Code="const cacheKey = process.env.COMMIT_SHA" Language="ts" ShowLineNumbers="false" Wrap="true" />
+                </TraceCollapsibleContent>
+            </TraceCollapsible>
+        }
+    </Trace>
+</AiReplay>
+
+@code {
+    readonly State<int> _step = new(3);
+}

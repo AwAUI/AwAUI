@@ -1,0 +1,59 @@
+<div class="relative flex w-full max-w-sm flex-col gap-4">
+    <Card Class="w-full h-[560px] gap-0 overflow-hidden py-5">
+        <CardHeader Class="pb-5 gap-1">
+            <CardTitle>Scroll Status</CardTitle>
+            <CardDescription>Where the reader can go scroll to based on current scroll position.</CardDescription>
+        </CardHeader>
+        <MessageScrollerProvider AutoFollow="false">
+            <MessageScroller Class="flex-1 min-h-0 border-t">
+                <MessageScrollerViewport OnScroll="@Update">
+                    <MessageScrollerContent Class="gap-8 p-5">
+                        @foreach (var entry in Thread)
+                        {
+                            <MessageScrollerItem Class="flex flex-col" @key="entry.Id">
+                                @if (entry.User)
+                                {
+                                    <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.End" Class="self-end rounded-3xl">
+                                        <BubbleContent Class="py-3">@entry.Text</BubbleContent>
+                                    </Bubble>
+                                }
+                                else
+                                {
+                                    <div class="flex w-full flex-col gap-2 text-sm leading-relaxed">
+                                        @foreach (var paragraph in entry.Text.Split("\n\n"))
+                                        {
+                                            <text @key="paragraph">@paragraph</text>
+                                        }
+                                    </div>
+                                }
+                            </MessageScrollerItem>
+                        }
+                    </MessageScrollerContent>
+                </MessageScrollerViewport>
+                <MessageScrollerButton Direction="MessageScrollerDirection.Start" />
+                <MessageScrollerButton />
+            </MessageScroller>
+        </MessageScrollerProvider>
+        <CardFooter Class="justify-center border-t pt-5">
+            <text class="text-sm text-muted-foreground">@(_atStart.Value ? (_atEnd.Value ? "All messages fit in the viewport." : "You are at the top. You can only scroll down.") : (_atEnd.Value ? "You are at the bottom. You can only scroll up." : "You can scroll both ways."))</text>
+        </CardFooter>
+    </Card>
+
+    <text class="text-center text-xs text-muted-foreground">Scroll the transcript to see the footer update.</text>
+</div>
+
+@code {
+    readonly State<bool> _atStart = new(true), _atEnd = new(false);
+
+    void Update(ScrollEvent e)
+    {
+        if (e.Controller is not { } scroll) return;
+        _atStart.Value = e.Offset.Y <= 1;
+        _atEnd.Value = e.Offset.Y >= scroll.MaxOffset.Y - 1;
+    }
+
+    static readonly (int Id, bool User, string Text)[] Thread =
+        System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(System.Linq.Enumerable.Range(1, 12),
+            i => (i, i % 2 == 1, i % 2 == 1 ? $"Review scroll checkpoint {i}."
+                : $"Checkpoint {i} is synced. The scrollable hook updates as the viewport moves.\n\nWhen the reader is at the first message, the footer should only point them down. Once they move into the middle of the transcript, it should explain that both directions are available.\n\nAt the latest message, the footer should switch again and only point them back up.")));
+}

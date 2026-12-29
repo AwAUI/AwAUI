@@ -1,0 +1,49 @@
+<Select>
+    <SelectTrigger Class="w-full max-w-64">
+        <SelectValue Placeholder="Select a timezone" />
+    </SelectTrigger>
+    <SelectContent>
+        <SelectGroup>
+            <SelectLabel>North America</SelectLabel>
+            <SelectItem Value="est">Eastern Standard Time</SelectItem>
+            <SelectItem Value="cst">Central Standard Time</SelectItem>
+            <SelectItem Value="mst">Mountain Standard Time</SelectItem>
+            <SelectItem Value="pst">Pacific Standard Time</SelectItem>
+            <SelectItem Value="akst">Alaska Standard Time</SelectItem>
+            <SelectItem Value="hst">Hawaii Standard Time</SelectItem>
+        </SelectGroup>
+        <SelectGroup>
+            <SelectLabel>Europe & Africa</SelectLabel>
+            <SelectItem Value="gmt">Greenwich Mean Time</SelectItem>
+            <SelectItem Value="cet">Central European Time</SelectItem>
+            <SelectItem Value="eet">Eastern European Time</SelectItem>
+            <SelectItem Value="west">Western European Summer Time</SelectItem>
+            <SelectItem Value="cat">Central Africa Time</SelectItem>
+            <SelectItem Value="eat">East Africa Time</SelectItem>
+        </SelectGroup>
+        <SelectGroup>
+            <SelectLabel>Asia</SelectLabel>
+            <SelectItem Value="msk">Moscow Time</SelectItem>
+            <SelectItem Value="ist">India Standard Time</SelectItem>
+            <SelectItem Value="cst_china">China Standard Time</SelectItem>
+            <SelectItem Value="jst">Japan Standard Time</SelectItem>
+            <SelectItem Value="kst">Korea Standard Time</SelectItem>
+            <SelectItem Value="ist_indonesia">Indonesia Central Standard Time</SelectItem>
+        </SelectGroup>
+        <SelectGroup>
+            <SelectLabel>Australia & Pacific</SelectLabel>
+            <SelectItem Value="awst">Australian Western Standard Time</SelectItem>
+            <SelectItem Value="acst">Australian Central Standard Time</SelectItem>
+            <SelectItem Value="aest">Australian Eastern Standard Time</SelectItem>
+            <SelectItem Value="nzst">New Zealand Standard Time</SelectItem>
+            <SelectItem Value="fjt">Fiji Time</SelectItem>
+        </SelectGroup>
+        <SelectGroup>
+            <SelectLabel>South America</SelectLabel>
+            <SelectItem Value="art">Argentina Time</SelectItem>
+            <SelectItem Value="bot">Bolivia Time</SelectItem>
+            <SelectItem Value="brt">Brasilia Time</SelectItem>
+            <SelectItem Value="clt">Chile Standard Time</SelectItem>
+        </SelectGroup>
+    </SelectContent>
+</Select>

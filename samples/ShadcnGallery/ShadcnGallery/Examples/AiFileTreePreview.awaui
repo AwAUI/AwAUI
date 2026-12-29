@@ -1,0 +1,22 @@
+<div class="flex w-full max-w-xs flex-col py-6 text-sm">
+    <FileTree>
+        <FileTreeFolder Name="app" DefaultOpen="true">
+            <FileTreeFile Name="layout.tsx" Selected="@(_selected.Value == Layout)" OnClick="_ => _selected.Value = Layout" />
+            <FileTreeFile Name="page.tsx" Selected="@(_selected.Value == Page)" OnClick="_ => _selected.Value = Page" />
+        </FileTreeFolder>
+        <FileTreeFolder Name="components" DefaultOpen="true">
+            <FileTreeFolder Name="ui" DefaultOpen="true">
+                <FileTreeFile Name="button.tsx" Selected="@(_selected.Value == ButtonFile)" OnClick="_ => _selected.Value = ButtonFile" />
+            </FileTreeFolder>
+            <FileTreeFile Name="login-form.tsx" Selected="@(_selected.Value == Login)" OnClick="_ => _selected.Value = Login" />
+        </FileTreeFolder>
+    </FileTree>
+</div>
+
+@code {
+    const string Layout = "app/layout.tsx";
+    const string Page = "app/page.tsx";
+    const string ButtonFile = "components/ui/button.tsx";
+    const string Login = "components/login-form.tsx";
+    readonly State<string> _selected = new(ButtonFile);
+}

@@ -1,0 +1,3 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <DatePicker Placeholder="اختر تاريخًا" Class="w-60" />
+</DirectionProvider>

@@ -1,0 +1,62 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    <Questionnaire Questions="@Questions" Animate
+                   Answered="@OnAnswer" Submitted="@Submit" />
+    @if (_result.Value.Length > 0)
+    {
+        <text class="text-sm text-muted-foreground" role="status">@_result.Value</text>
+    }
+</div>
+
+@code {
+    static readonly QuestionnaireQuestion[] Questions =
+    [
+        new()
+        {
+            Id = "task",
+            Prompt = "What should the agent do?",
+            Description = "Choose the task for this run.",
+            Options =
+            [
+                new() { Value = "implement", Label = "Implement the requested change" },
+                new() { Value = "debug", Label = "Debug the current behavior" },
+                new() { Value = "review", Label = "Review the implementation" },
+            ],
+        },
+        new()
+        {
+            Id = "review",
+            Prompt = "How should the work be reviewed?",
+            Description = "Select the verification depth.",
+            Options =
+            [
+                new() { Value = "targeted", Label = "Targeted checks" },
+                new() { Value = "complete", Label = "Complete test suite" },
+                new() { Value = "manual", Label = "Tests and manual QA" },
+            ],
+        },
+        new()
+        {
+            Id = "delivery",
+            Prompt = "How should the result be delivered?",
+            Description = "Choose the final handoff format.",
+            Options =
+            [
+                new() { Value = "summary", Label = "Concise summary" },
+                new() { Value = "diff", Label = "Summary and changed files" },
+                new() { Value = "handoff", Label = "Detailed review handoff" },
+            ],
+        },
+    ];
+
+    readonly State<string> _result = new("");
+
+    void OnAnswer(QuestionnaireAnswer answer)
+    {
+        _result.Value = "";
+    }
+
+    void Submit(IReadOnlyDictionary<string, string> answers)
+    {
+        _result.Value = "Saved " + string.Join(" · ", answers.Values);
+    }
+}

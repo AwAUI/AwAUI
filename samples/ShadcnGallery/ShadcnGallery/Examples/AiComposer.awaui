@@ -1,0 +1,178 @@
+@using System.Linq
+
+<PromptInput OnSubmit="Submit" Class="w-full min-w-0">
+    @if (_files.Value.Count > 0 || _tool.Value.Length > 0)
+    {
+        <div class="flex flex-wrap items-center gap-2 px-3 pt-3">
+            @foreach (var file in _files.Value)
+            {
+                <Attachment @key="file.Id" Size="AttachmentSize.Sm" Class="max-w-full">
+                    <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+                        <Svg Document="@LucideIcons.FileText" Class="size-4" />
+                    </AttachmentMedia>
+                    <AttachmentContent>
+                        <AttachmentTitle>@file.Name</AttachmentTitle>
+                    </AttachmentContent>
+                    <AttachmentActions>
+                        <AttachmentAction aria-label="@($"Remove {file.Name}")" OnClick="@(_ => Remove(file.Id))">
+                            <Svg Document="@LucideIcons.X" Class="size-3" />
+                        </AttachmentAction>
+                    </AttachmentActions>
+                </Attachment>
+            }
+            @if (_tool.Value.Length > 0)
+            {
+                <Button Id="@(Prefix + "-selected-tool")" Size="ButtonSize.Xs" Variant="ButtonVariant.Secondary" @onclick="ClearTool">
+                    @_tool.Value
+                    <Svg Document="@LucideIcons.X" Class="size-3" />
+                </Button>
+            }
+        </div>
+    }
+    <PromptInputBody>
+        <PromptInputTextarea Id="@(Prefix + "-input")" Value="@Value" ValueChanged="@(v => ValueChanged?.Invoke(v))"
+            aria-label="Message" Placeholder="@(Chat ? "Ask the agent..." : "Ask the agent to change your code...")" />
+    </PromptInputBody>
+    <div class="flex flex-wrap items-center gap-1 px-2 pb-2">
+        @if (Chat)
+        {
+            <DropdownMenu>
+                <DropdownMenuTrigger AsChild>
+                    <Button Id="@(Prefix + "-context")" Size="ButtonSize.IconSm" Variant="ButtonVariant.Outline" aria-label="Add context">
+                        <Svg Document="@LucideIcons.Plus" Class="size-4" />
+                    </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent Side="Side.Top" Align="PopperAlign.Start" Class="w-44">
+                    <DropdownMenuItem OnSelect="e => PickFiles()">
+                        <Svg Document="@LucideIcons.Paperclip" Class="size-4" /> Add Photos &amp; Files
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem OnSelect="@(_ => _tool.Value = "Deep Research")">
+                        <Svg Document="@GalleryIcons.Telescope" Class="size-4" /> Deep Research
+                    </DropdownMenuItem>
+                    <DropdownMenuItem OnSelect="@(_ => _tool.Value = "Web Search")">
+                        <Svg Document="@LucideIcons.Globe" Class="size-4" /> Web Search
+                    </DropdownMenuItem>
+                </DropdownMenuContent>
+            </DropdownMenu>
+        }
+        else
+        {
+            <Button Id="@(Prefix + "-attach")" Size="ButtonSize.IconSm" Variant="ButtonVariant.Outline"
+                    Disabled="@_picking.Value" Class="rounded-full" aria-label="Attach files" @onclick="PickFiles">
+                <Svg Document="@LucideIcons.Plus" Class="size-4" />
+            </Button>
+        }
+        <div class="flex-1"></div>
+        @if (ShowModel)
+        {
+            <DropdownMenu>
+                <DropdownMenuTrigger AsChild>
+                    <Button Id="@(Prefix + "-model")" Size="ButtonSize.Sm" Variant="ButtonVariant.Ghost"
+                            Class="gap-1 px-2" aria-label="@($"Model: {_model.Value}")">
+                        @_model.Value
+                        <Svg Document="@LucideIcons.ChevronDown" Class="size-3.5" />
+                    </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent Class="w-52" Align="PopperAlign.Start">
+                    <DropdownMenuRadioGroup Value="@_model.Value" ValueChanged="v => _model.Value = v">
+                        <DropdownMenuGroup>
+                            <DropdownMenuLabel>OpenAI</DropdownMenuLabel>
+                            <DropdownMenuRadioItem Value="GPT-5">GPT-5</DropdownMenuRadioItem>
+                            <DropdownMenuRadioItem Value="GPT-5 mini">GPT-5 mini</DropdownMenuRadioItem>
+                        </DropdownMenuGroup>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuGroup>
+                            <DropdownMenuLabel>Anthropic</DropdownMenuLabel>
+                            <DropdownMenuRadioItem Value="Claude Sonnet 4.5">Claude Sonnet 4.5</DropdownMenuRadioItem>
+                            <DropdownMenuRadioItem Value="Claude Haiku 4.5">Claude Haiku 4.5</DropdownMenuRadioItem>
+                        </DropdownMenuGroup>
+                    </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+            </DropdownMenu>
+            <DropdownMenu>
+                <DropdownMenuTrigger AsChild>
+                    <Button Id="@(Prefix + "-effort")" Size="ButtonSize.Sm" Variant="ButtonVariant.Ghost"
+                            Class="gap-1 px-2" aria-label="@($"Effort: {_effort.Value}")">
+                        <text class="text-muted-foreground">Effort</text>
+                        @_effort.Value
+                        <Svg Document="@LucideIcons.ChevronDown" Class="size-3.5" />
+                    </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent Class="w-36" Align="PopperAlign.Start">
+                    <DropdownMenuRadioGroup Value="@_effort.Value" ValueChanged="v => _effort.Value = v">
+                        <DropdownMenuRadioItem Value="Low">Low</DropdownMenuRadioItem>
+                        <DropdownMenuRadioItem Value="Medium">Medium</DropdownMenuRadioItem>
+                        <DropdownMenuRadioItem Value="High">High</DropdownMenuRadioItem>
+                    </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+            </DropdownMenu>
+        }
+        <Button Id="@(Prefix + "-send")" Size="ButtonSize.IconSm" Class="@(Chat ? "" : "rounded-full")"
+                Disabled="@(!CanSend)" aria-label="Send" @onclick="Submit">
+            <Svg Document="@LucideIcons.ArrowUp" Class="size-4" />
+        </Button>
+    </div>
+    @if (_fileError.Value)
+    {
+        <text class="px-3 pb-2 text-xs text-destructive">File picker unavailable</text>
+    }
+</PromptInput>
+
+@code {
+    public string Prefix { get; set; } = "prompt";
+    public bool Chat { get; set; }
+    public bool ShowModel { get; set; }
+    public bool Busy { get; set; }
+    public string Value { get; set; } = string.Empty;
+    public Action<string>? ValueChanged { get; set; }
+    public Action<string>? OnSend { get; set; }
+
+    readonly State<string> _model = new("GPT-5");
+    readonly State<string> _effort = new("Medium");
+    readonly State<string> _tool = new("");
+    readonly State<bool> _picking = new(false);
+    readonly State<bool> _fileError = new(false);
+    readonly State<IReadOnlyList<(int Id, string Name)>> _files = new(Array.Empty<(int, string)>());
+    int _nextId;
+
+    bool CanSend => !Busy && !_picking.Value && !string.IsNullOrWhiteSpace(Value);
+
+    void Submit()
+    {
+        if (!CanSend) return;
+        OnSend?.Invoke(Value.Trim());
+        ClearTool();
+        _files.Value = Array.Empty<(int, string)>();
+        _fileError.Value = false;
+    }
+
+    void ClearTool() => _tool.Value = string.Empty;
+
+    void Remove(int id) => _files.Value = _files.Value.Where(file => file.Id != id).ToArray();
+
+    void PickFiles() => _ = PickFilesAsync();
+
+    async System.Threading.Tasks.Task PickFilesAsync()
+    {
+        if (Root is null || _picking.Value) return;
+        _picking.Value = true;
+        _fileError.Value = false;
+        try
+        {
+            var result = await Root.Platform.Files.PickFilesAsync(new AwAUI.Platform.FilePickerOptions
+            {
+                Title = "Attach files",
+                AllowMultiple = true,
+            });
+            if (Root is null) return;
+            if (result.Value is { Count: > 0 } picked)
+            {
+                // Only file names are displayed. No file content leaves the device.
+                _files.Value = _files.Value.Concat(picked.Select(file => (++_nextId, file.Name))).ToArray();
+            }
+            else _fileError.Value = result.Status is AwAUI.Platform.PickerStatus.Failed or AwAUI.Platform.PickerStatus.Unsupported;
+        }
+        finally { _picking.Value = false; }
+    }
+}

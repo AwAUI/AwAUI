@@ -1,0 +1,7 @@
+<Field>
+    <FieldLabel For="input-button-group">Search</FieldLabel>
+    <ButtonGroup>
+        <Input Id="input-button-group" Placeholder="Type to search..." />
+        <Button Variant="ButtonVariant.Outline">Search</Button>
+    </ButtonGroup>
+</Field>

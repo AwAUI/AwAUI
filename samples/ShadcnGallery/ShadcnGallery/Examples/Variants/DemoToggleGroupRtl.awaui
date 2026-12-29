@@ -1,0 +1,7 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <ToggleGroup Variant="ToggleVariant.Outline" DefaultValue="list">
+        <ToggleGroupItem Value="list" aria-label="قائمة">قائمة</ToggleGroupItem>
+        <ToggleGroupItem Value="grid" aria-label="شبكة">شبكة</ToggleGroupItem>
+        <ToggleGroupItem Value="cards" aria-label="بطاقات">بطاقات</ToggleGroupItem>
+    </ToggleGroup>
+</DirectionProvider>

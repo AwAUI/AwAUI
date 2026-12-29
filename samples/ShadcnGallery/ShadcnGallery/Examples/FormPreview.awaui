@@ -1,0 +1,68 @@
+<div class="ex-col w-full max-w-md">
+    <Form Controller="@_formController" OnValid="_ => NotifyFormValid()" OnInvalid="_ => NotifyFormInvalid()">
+        <FieldSet>
+            <FieldLegend Variant="FieldLegendVariant.Label">Notification channel</FieldLegend>
+            <FieldGroup>
+                <FormField Name="email" DefaultValue="team@awaui.dev" Validators="@EmailValidators">
+                    <FormItem>
+                        <FormLabel>Contact email</FormLabel>
+                        <FormControl>
+                            <Input Placeholder="you@example.com" />
+                        </FormControl>
+                        <FormDescription>Clear or enter a malformed address, then submit to see aria-invalid and FormMessage.</FormDescription>
+                        <FormMessage />
+                    </FormItem>
+                </FormField>
+                <FormField Name="alerts" DefaultValue="true">
+                    <FormItem>
+                        <div class="ex-row">
+                            <FormControl>
+                                <Switch />
+                            </FormControl>
+                            <FormLabel>Send deployment digests</FormLabel>
+                        </div>
+                        <FormDescription>FormControl automatically binds Switch, Checkbox, Select, and Slider.</FormDescription>
+                    </FormItem>
+                </FormField>
+                <Field Invalid="@string.IsNullOrWhiteSpace(_webhookTag.Value)">
+                    <FieldLabel For="sg-slack">Webhook tag</FieldLabel>
+                    <Input Id="sg-slack" Value="@_webhookTag.Value" ValueChanged="v => _webhookTag.Value = v ?? string.Empty" aria-invalid="@(string.IsNullOrWhiteSpace(_webhookTag.Value) ? "true" : null)" />
+                    <FieldDescription>Clear this input to preview FieldError + aria-invalid destructive ring.</FieldDescription>
+                    @if (string.IsNullOrWhiteSpace(_webhookTag.Value))
+                    {
+                        <FieldError>Webhook tag is required for release alerts.</FieldError>
+                    }
+                </Field>
+            </FieldGroup>
+        </FieldSet>
+        <div class="ex-row mt-4">
+            <Button Size="ButtonSize.Sm" @onclick="() => _formController.Submit()">Validate &amp; Submit Form</Button>
+            <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Outline" @onclick="TestInvalidSubmit">Trigger Invalid State</Button>
+        </div>
+    </Form>
+</div>
+
+@code {
+    static readonly IReadOnlyList<AwAUI.Shadcn.FormValidator> EmailValidators =
+    [
+        AwAUI.Shadcn.FormValidators.Required("Email address is required."),
+        AwAUI.Shadcn.FormValidators.Email("Please enter a valid email address."),
+    ];
+
+    public ToastStore? Toasts { get; set; }
+
+    readonly FormController _formController = new();
+    readonly State<string> _webhookTag = new("releases");
+
+    void TestInvalidSubmit()
+    {
+        _formController.SetValue("email", "not-an-email");
+        _formController.Submit();
+    }
+
+    void NotifyFormValid() =>
+        Toasts?.Success("Form validated", $"Channel {_formController.GetValue("email")} (alerts={_formController.GetValue("alerts")})");
+
+    void NotifyFormInvalid() =>
+        Toasts?.Error("Validation failed", "Check the highlighted fields below.");
+}

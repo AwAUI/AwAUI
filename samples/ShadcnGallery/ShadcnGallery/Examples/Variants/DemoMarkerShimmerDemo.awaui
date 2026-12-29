@@ -1,0 +1,9 @@
+<div class="flex w-full max-w-sm flex-col gap-5">
+    <Marker Variant="MarkerVariant.Default" role="status">
+        <MarkerContent><Shimmer Text="Thinking..." /></MarkerContent>
+    </Marker>
+    <Marker Variant="MarkerVariant.Default" role="status">
+        <MarkerIcon><Svg Document="@LucideIcons.Search" Class="size-4" /></MarkerIcon>
+        <MarkerContent><Shimmer Text="Reading 4 files" /></MarkerContent>
+    </Marker>
+</div>

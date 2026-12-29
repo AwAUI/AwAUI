@@ -1,0 +1,10 @@
+@using System.Linq
+
+<div class="flex w-full max-w-md flex-col gap-2">
+    <CodeBlock FileName="Logs" ShowLineNumbers="false" Code="@Output" MaxHeight="192px" />
+</div>
+
+@code {
+    static readonly string Output = string.Join("\n", Enumerable.Range(1, 40)
+        .Select(i => $"[{i:00}] GET /api/chat 200 in {12 + (((i - 1) * 7) % 40)}ms"));
+}

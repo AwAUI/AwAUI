@@ -1,0 +1,22 @@
+<Combobox Placeholder="Search countries..." Class="w-full max-w-xs">
+    <ComboboxEmpty Text="No countries found." />
+    <ComboboxGroup>
+        @foreach (var country in Countries)
+        {
+            <ComboboxItem @key="country.Code" Value="@country.Code" Keywords="@country.Name">
+                <div class="flex flex-1 items-center justify-between gap-3">
+                    <text>@country.Name</text>
+                    <text class="text-xs text-muted-foreground">@country.Code</text>
+                </div>
+            </ComboboxItem>
+        }
+    </ComboboxGroup>
+</Combobox>
+
+@code {
+    static readonly (string Name, string Code)[] Countries =
+    [
+        ("United States", "US"), ("United Kingdom", "GB"), ("Canada", "CA"),
+        ("Australia", "AU"), ("Germany", "DE"), ("France", "FR"), ("Japan", "JP"),
+    ];
+}

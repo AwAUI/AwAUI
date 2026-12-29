@@ -1,0 +1,37 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <div class="flex flex-col w-full max-w-sm gap-6">
+        <InputGroup Class="max-w-xs">
+            <InputGroupInput Placeholder="بحث..." />
+            <InputGroupAddon>
+                <Svg Document="@LucideIcons.Search" Class="size-4" />
+            </InputGroupAddon>
+            <InputGroupAddon Align="InputGroupAlign.InlineEnd">١٢ نتيجة</InputGroupAddon>
+        </InputGroup>
+        <InputGroup>
+            <InputGroupInput Placeholder="جاري البحث..." />
+            <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+                <Spinner />
+            </InputGroupAddon>
+        </InputGroup>
+        <InputGroup>
+            <InputGroupInput Placeholder="جاري حفظ التغييرات..." />
+            <InputGroupAddon Align="InputGroupAlign.InlineEnd">
+                <InputGroupText>جاري الحفظ...</InputGroupText>
+                <Spinner />
+            </InputGroupAddon>
+        </InputGroup>
+        <FieldGroup Class="max-w-sm">
+            <Field>
+                <FieldLabel For="rtl-textarea">منطقة النص</FieldLabel>
+                <InputGroup>
+                    <InputGroupTextarea Id="rtl-textarea" Placeholder="اكتب تعليقًا..." />
+                    <InputGroupAddon Align="InputGroupAlign.BlockEnd">
+                        <InputGroupText>٠/٢٨٠</InputGroupText>
+                        <InputGroupButton Variant="ButtonVariant.Default" Size="InputGroupButtonSize.Sm" Class="ml-auto">نشر</InputGroupButton>
+                    </InputGroupAddon>
+                </InputGroup>
+                <FieldDescription>تذييل موضع أسفل منطقة النص.</FieldDescription>
+            </Field>
+        </FieldGroup>
+    </div>
+</DirectionProvider>

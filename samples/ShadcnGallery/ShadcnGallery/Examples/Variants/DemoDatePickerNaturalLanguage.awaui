@@ -1,0 +1,34 @@
+<Field Class="w-full max-w-xs">
+    <FieldLabel For="reminder-date">Schedule date</FieldLabel>
+    <Input Id="reminder-date" Value="@_text.Value" ValueChanged="SetDate" Placeholder="Tomorrow or in 2 days" />
+    <FieldDescription>@Description</FieldDescription>
+    <DatePicker SelectedDate="@_date.Value" SelectedDateChanged="Choose" ShowClear Class="w-full" />
+</Field>
+
+@code {
+    readonly State<string> _text = new("Tomorrow");
+    readonly State<DateTime?> _date = new(DateTime.Today.AddDays(1));
+
+    string Description => _date.Value?.ToString("dddd, MMMM dd, yyyy") ?? "Try today, tomorrow, next week or a date.";
+
+    void SetDate(string text)
+    {
+        _text.Value = text;
+        var words = text.Trim().ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        _date.Value = words switch
+        {
+            ["today"] => DateTime.Today,
+            ["tomorrow"] => DateTime.Today.AddDays(1),
+            ["next", "week"] => DateTime.Today.AddDays(7),
+            ["in", var count, "day" or "days"] when int.TryParse(count, out int days) && days is >= 0 and <= 3650
+                => DateTime.Today.AddDays(days),
+            _ => DateTime.TryParse(text, out var parsed) ? parsed.Date : null,
+        };
+    }
+
+    void Choose(DateTime? day)
+    {
+        _date.Value = day;
+        _text.Value = day?.ToString("d") ?? "";
+    }
+}

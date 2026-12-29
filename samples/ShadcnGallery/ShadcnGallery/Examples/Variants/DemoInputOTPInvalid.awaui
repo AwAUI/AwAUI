@@ -1,0 +1,16 @@
+<div class="flex flex-col items-center gap-2">
+    <InputOTP aria-invalid="true" DefaultValue="123456" MaxLength="6">
+        <InputOTPGroup>
+            <InputOTPSlot Index="0" />
+            <InputOTPSlot Index="1" />
+            <InputOTPSlot Index="2" />
+        </InputOTPGroup>
+        <InputOTPSeparator />
+        <InputOTPGroup>
+            <InputOTPSlot Index="3" />
+            <InputOTPSlot Index="4" />
+            <InputOTPSlot Index="5" />
+        </InputOTPGroup>
+    </InputOTP>
+    <FieldError>Your one-time password is invalid.</FieldError>
+</div>

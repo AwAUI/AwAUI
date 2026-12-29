@@ -1,0 +1,63 @@
+@using System.Linq
+
+<Card Class="w-full max-w-md gap-3">
+    <CardHeader>
+        <CardTitle>New Chat</CardTitle>
+        <CardDescription>How can I help you today?</CardDescription>
+        <CardAction><Button Size="ButtonSize.Sm" Variant="ButtonVariant.Ghost" @onclick="Reset">Reset</Button></CardAction>
+    </CardHeader>
+    <MessageScrollerProvider AutoFollow="true">
+        <MessageScroller Class="h-64 border-y">
+            <MessageScrollerViewport>
+                <MessageScrollerContent Class="gap-4 p-4">
+                    @if (_count.Value == 0)
+                    {
+                        <Empty Class="flex-1">
+                            <EmptyHeader>
+                                <EmptyTitle>Morning, shadcn!</EmptyTitle>
+                                <EmptyDescription>What are we working on today? Press send to start a new conversation.</EmptyDescription>
+                            </EmptyHeader>
+                        </Empty>
+                    }
+                    @foreach (var entry in Thread.Take(_count.Value))
+                    {
+                        <MessageScrollerItem @key="entry.Id">
+                            <Message Align="@(entry.User ? MessageAlign.End : MessageAlign.Start)">
+                                <MessageContent>
+                                    <Bubble Variant="@(entry.User ? BubbleVariant.Default : BubbleVariant.Muted)"
+                                            Align="@(entry.User ? BubbleAlign.End : BubbleAlign.Start)">
+                                        <BubbleContent>@entry.Text</BubbleContent>
+                                    </Bubble>
+                                </MessageContent>
+                            </Message>
+                        </MessageScrollerItem>
+                    }
+                </MessageScrollerContent>
+            </MessageScrollerViewport>
+            <MessageScrollerButton />
+        </MessageScroller>
+    </MessageScrollerProvider>
+    <CardFooter Class="flex flex-wrap items-center justify-between gap-2">
+        <text class="min-w-0 flex-1 truncate text-sm text-muted-foreground">@(_count.Value < Thread.Length ? Thread[_count.Value].Text : "No messages queued.")</text>
+        <Button Id="thread-send" Size="ButtonSize.IconSm" aria-label="Send message" Disabled="@(_count.Value >= Thread.Length)" @onclick="Send">
+            <Svg Document="@LucideIcons.ArrowUp" Class="size-4" />
+        </Button>
+    </CardFooter>
+</Card>
+
+@code {
+    readonly State<int> _count = new(0);
+    void Send() => _count.Value = Math.Min(Thread.Length, _count.Value + 1);
+    void Reset() => _count.Value = 0;
+
+    readonly (int Id, bool User, string Text)[] Thread =
+    [
+        (0, true, "I'm building a chat for our app and the scroll behavior is driving me nuts. Every time the AI streams a reply, the whole thread jumps around."),
+        (1, false, "That's the classic streaming scroll problem. Wrap your message list in `MessageScroller` and turn on `autoScroll` — the viewport pins to the bottom as tokens arrive, so users always see the latest text land in place.\n\nThe important part: it only auto-scrolls while the reader is already at the bottom. The moment they scroll up to read something earlier, auto-scroll backs off and their position is preserved. You get smooth streaming without fighting the user's intent."),
+        (2, true, "Okay, but when someone sends a new message the view still feels jarring — like the whole conversation reloads from the top."),
+        (3, false, "MessageScrollerItem fixes that with turn anchoring. Set `scrollAnchor` on the turn that should settle near the top instead of blindly snapping to the document bottom.\n\nIt also leaves a small peek of the previous exchange visible above the anchor, so context isn't lost. The reply starts in view without that disorienting jump you get from a plain overflow container."),
+        (4, true, "And if they've scrolled up to re-read an older answer? I don't want to yank them back down."),
+        (5, false, "You won't. Auto-scroll only runs when the viewport is already pinned to the bottom, so scrolling up is a deliberate opt-out — their place in the thread stays put even as new tokens keep arriving below.\n\nWhen there is content they haven't seen yet, `MessageScrollerButton` appears at the bottom of the viewport. One tap jumps them back to the newest message and re-engages auto-scroll. Same pattern as Slack or iMessage: quiet when you're caught up, helpful when you're not."),
+        (6, true, "Last one — does this work with assistive tech?"),
+    ];
+}

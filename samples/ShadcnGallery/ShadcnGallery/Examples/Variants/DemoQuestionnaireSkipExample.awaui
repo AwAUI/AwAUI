@@ -1,0 +1,68 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    <text class="text-xs text-muted-foreground">@($"Constraints: {_constraint.Value}")</text>
+    <Questionnaire Questions="@Questions"
+                   Answered="@OnAnswer" Submitted="@Submit" />
+    @if (_result.Value.Length > 0)
+    {
+        <text class="text-sm text-muted-foreground" role="status">@_result.Value</text>
+    }
+</div>
+
+@code {
+    static readonly QuestionnaireQuestion[] Questions =
+    [
+        new()
+        {
+            Id = "task",
+            Prompt = "What kind of change is this?",
+            Description = "Choose the category that best describes the work.",
+            Options =
+            [
+                new() { Value = "feature", Label = "New feature" },
+                new() { Value = "fix", Label = "Bug fix" },
+                new() { Value = "refactor", Label = "Refactor" },
+            ],
+        },
+        new()
+        {
+            Id = "constraints",
+            Prompt = "Are there any implementation constraints?",
+            Description = "Answer if needed, or intentionally skip this question.",
+            Skippable = true,
+            AllowFreeform = true,
+            Placeholder = "Describe another constraint…",
+            Options =
+            [
+                new() { Value = "no-dependencies", Label = "Do not add dependencies" },
+                new() { Value = "no-migrations", Label = "Do not change the database" },
+                new() { Value = "preserve-api", Label = "Preserve the public API" },
+            ],
+        },
+        new()
+        {
+            Id = "review",
+            Prompt = "How should the work be reviewed?",
+            Description = "Choose the checks the agent should complete before handoff.",
+            Options =
+            [
+                new() { Value = "tests", Label = "Run the test suite" },
+                new() { Value = "diff", Label = "Review the final diff" },
+                new() { Value = "both", Label = "Tests and diff review" },
+            ],
+        },
+    ];
+
+    readonly State<string> _constraint = new("unanswered");
+    readonly State<string> _result = new("");
+
+    void OnAnswer(QuestionnaireAnswer answer)
+    {
+        _result.Value = "";
+        if (answer.QuestionId == "constraints") _constraint.Value = answer.Value ?? "skipped";
+    }
+
+    void Submit(IReadOnlyDictionary<string, string> answers)
+    {
+        _result.Value = "Saved " + string.Join(" · ", answers.Values);
+    }
+}

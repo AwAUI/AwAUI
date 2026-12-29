@@ -1,0 +1,13 @@
+<Field Class="w-fit">
+    <FieldLabel For="digits-only">Digits Only</FieldLabel>
+    <InputOTP Id="digits-only" Pattern="[0-9]" MaxLength="6">
+        <InputOTPGroup>
+            <InputOTPSlot Index="0" />
+            <InputOTPSlot Index="1" />
+            <InputOTPSlot Index="2" />
+            <InputOTPSlot Index="3" />
+            <InputOTPSlot Index="4" />
+            <InputOTPSlot Index="5" />
+        </InputOTPGroup>
+    </InputOTP>
+</Field>

@@ -1,0 +1,81 @@
+<AiReplay Question="Run the checkout tests." Steps="2" StepChanged="step => _step.Value = step"
+          Reply="The payment client never retried a declined card. Four tests passed and one failed.">
+    <Trace>
+        @if (_step.Value == 0)
+        {
+            <TraceLine Status="TraceStatusKind.Running">
+                <Spinner Class="size-3.5" />
+                <TraceTitle>Running the cart tests</TraceTitle>
+            </TraceLine>
+        }
+        else if (_step.Value > 0)
+        {
+            <TraceCollapsible>
+                <TraceCollapsibleTrigger>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.CircleCheck" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>cart.test.ts</TraceTitle>
+                    </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                    <Trace>
+                        <TraceLine>
+                            <TraceIcon><Svg Document="@LucideIcons.CircleCheck" Class="size-3.5" /></TraceIcon>
+                            <TraceTitle>adds an item</TraceTitle>
+                        </TraceLine>
+                        <TraceLine>
+                            <TraceIcon><Svg Document="@LucideIcons.CircleCheck" Class="size-3.5" /></TraceIcon>
+                            <TraceTitle>removes an item</TraceTitle>
+                        </TraceLine>
+                        <TraceLine>
+                            <TraceIcon><Svg Document="@LucideIcons.CircleCheck" Class="size-3.5" /></TraceIcon>
+                            <TraceTitle>applies a discount code</TraceTitle>
+                        </TraceLine>
+                    </Trace>
+                </TraceCollapsibleContent>
+            </TraceCollapsible>
+        }
+        @if (_step.Value == 1)
+        {
+            <TraceLine>
+                <Spinner Class="size-3.5" />
+                <TraceTitle>Running the payment tests</TraceTitle>
+            </TraceLine>
+        }
+        else if (_step.Value > 1)
+        {
+            <TraceCollapsible DefaultOpen="true" Status="TraceStatusKind.Error">
+                <TraceCollapsibleTrigger>
+                    <TraceLine Status="TraceStatusKind.Error">
+                        <TraceIcon><Svg Document="@LucideIcons.CircleX" Class="size-3.5" /></TraceIcon>
+                        <TraceTitle>payment.test.ts</TraceTitle>
+                        <TraceDescription>1 failed</TraceDescription>
+                    </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                    <Trace>
+                        <TraceLine>
+                            <TraceIcon><Svg Document="@LucideIcons.CircleCheck" Class="size-3.5" /></TraceIcon>
+                            <TraceTitle>charges the saved card</TraceTitle>
+                        </TraceLine>
+                        <TraceCollapsible DefaultOpen="true" Status="TraceStatusKind.Error">
+                            <TraceCollapsibleTrigger>
+                                <TraceLine Status="TraceStatusKind.Error">
+                                    <TraceIcon><Svg Document="@LucideIcons.CircleX" Class="size-3.5" /></TraceIcon>
+                                    <TraceTitle>retries a declined card</TraceTitle>
+                                </TraceLine>
+                            </TraceCollapsibleTrigger>
+                            <TraceCollapsibleContent>
+                                <CodeBlock Code="Expected 2 attempts, received 1" Language="text" ShowLineNumbers="false" Wrap="true" />
+                            </TraceCollapsibleContent>
+                        </TraceCollapsible>
+                    </Trace>
+                </TraceCollapsibleContent>
+            </TraceCollapsible>
+        }
+    </Trace>
+</AiReplay>
+
+@code {
+    readonly State<int> _step = new(2);
+}

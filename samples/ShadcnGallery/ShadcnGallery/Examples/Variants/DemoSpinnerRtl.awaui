@@ -1,0 +1,15 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <div class="flex w-full max-w-xs flex-col gap-4 [--radius:1rem]">
+        <Item Variant="ItemVariant.Muted">
+            <ItemMedia>
+                <Spinner />
+            </ItemMedia>
+            <ItemContent>
+                <ItemTitle Class="line-clamp-1">جاري معالجة الدفع...</ItemTitle>
+            </ItemContent>
+            <ItemContent Class="flex-none justify-end">
+                <span class="text-sm tabular-nums">١٠٠.٠٠ دولار</span>
+            </ItemContent>
+        </Item>
+    </div>
+</DirectionProvider>

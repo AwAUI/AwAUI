@@ -1,0 +1,8 @@
+<InlineCitation>
+    <text>Theme variables define the colors and radii of each component.</text>
+    <InlineCitation Title="AwAUI.Shadcn Theme Tokens"
+                    Url="src/AwAUI.Shadcn/Styles/shadcn.css"
+                    Snippet="New York v4 OKLCH base palettes, accent overrides, radius presets, and reduced-motion rules.">
+        <InlineCitationBadge Label="1" />
+    </InlineCitation>
+</InlineCitation>

@@ -1,0 +1,15 @@
+<FieldGroup>
+    <Field>
+        <FieldLabel For="fieldgroup-name">Name</FieldLabel>
+        <Input Id="fieldgroup-name" Placeholder="Jordan Lee" />
+    </Field>
+    <Field>
+        <FieldLabel For="fieldgroup-email">Email</FieldLabel>
+        <Input Id="fieldgroup-email" InputType="email" Placeholder="name@example.com" />
+        <FieldDescription>We'll send updates to this address.</FieldDescription>
+    </Field>
+    <Field Orientation="FieldOrientation.Horizontal">
+        <Button Type="reset" Variant="ButtonVariant.Outline">Reset</Button>
+        <Button Type="submit">Submit</Button>
+    </Field>
+</FieldGroup>

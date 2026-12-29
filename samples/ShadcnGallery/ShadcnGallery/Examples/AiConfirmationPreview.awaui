@@ -1,0 +1,66 @@
+<div class="flex w-full min-h-72 max-w-sm flex-col gap-4 py-6 text-sm">
+    @if (_started.Value)
+    {
+        <Message Align="MessageAlign.End">
+            <MessageContent>
+                <Bubble Align="BubbleAlign.End" Variant="BubbleVariant.Muted">
+                    <BubbleContent>Clean up the build folder.</BubbleContent>
+                </Bubble>
+            </MessageContent>
+        </Message>
+        <Trace>
+            <TraceCollapsible>
+                <TraceCollapsibleTrigger>
+                    <TraceLine>
+                        <TraceIcon><Svg Document="@LucideIcons.CircleCheck" /></TraceIcon>
+                        <TraceTitle>Thought</TraceTitle>
+                    </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                    The build folder contains generated files. Ask for approval before removing them.
+                </TraceCollapsibleContent>
+            </TraceCollapsible>
+        </Trace>
+        @if (_decision.Value == ConfirmationState.ApprovalRequested)
+        {
+            <Item Variant="ItemVariant.Outline" Size="ItemSize.Sm">
+                <ItemMedia Variant="ItemMediaVariant.Icon">
+                    <Svg Document="@LucideIcons.Terminal" Class="size-4" />
+                </ItemMedia>
+                <ItemContent>
+                    <ItemTitle>Run rm -rf dist?</ItemTitle>
+                    <ItemDescription>Simulation only. No files will change.</ItemDescription>
+                </ItemContent>
+                <ItemActions>
+                    <Button Id="allow-no" Size="ButtonSize.Sm" Variant="ButtonVariant.Outline"
+                            @onclick="() => _decision.Value = ConfirmationState.Rejected">Deny</Button>
+                    <Button Id="allow-yes" Size="ButtonSize.Sm"
+                            @onclick="() => _decision.Value = ConfirmationState.Approved">Approve</Button>
+                </ItemActions>
+            </Item>
+        }
+        else
+        {
+            <Trace>
+                <TraceLine>
+                    <TraceIcon><Svg Document="@LucideIcons.Terminal" /></TraceIcon>
+                    <TraceTitle>@(_decision.Value == ConfirmationState.Approved ? "Ran" : "Denied") rm -rf dist</TraceTitle>
+                </TraceLine>
+            </Trace>
+            <text>@(_decision.Value == ConfirmationState.Approved ? "The simulated build folder is empty." : "The build folder is unchanged.")</text>
+        }
+    }
+    <Button Id="allow-toggle" Class="mt-auto self-start" Size="ButtonSize.Sm" Variant="ButtonVariant.Outline"
+            @onclick="Toggle">@(_started.Value ? "Reset" : "Send message")</Button>
+</div>
+
+@code {
+    readonly State<bool> _started = new(false);
+    readonly State<ConfirmationState> _decision = new(ConfirmationState.ApprovalRequested);
+
+    void Toggle()
+    {
+        _started.Value = !_started.Value;
+        _decision.Value = ConfirmationState.ApprovalRequested;
+    }
+}

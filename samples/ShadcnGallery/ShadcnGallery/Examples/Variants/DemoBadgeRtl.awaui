@@ -1,0 +1,16 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <div class="flex w-full flex-wrap justify-center gap-2">
+        <Badge>شارة</Badge>
+        <Badge Variant="BadgeVariant.Secondary">ثانوي</Badge>
+        <Badge Variant="BadgeVariant.Destructive">مدمر</Badge>
+        <Badge Variant="BadgeVariant.Outline">مخطط</Badge>
+        <Badge Variant="BadgeVariant.Secondary">
+            <Svg Document="@GalleryIcons.BadgeCheck" Class="size-4" />
+            متحقق
+        </Badge>
+        <Badge Variant="BadgeVariant.Outline">
+            إشارة مرجعية
+            <Svg Document="@LucideIcons.Bookmark" Class="size-4" />
+        </Badge>
+    </div>
+</DirectionProvider>

@@ -1,0 +1,20 @@
+<Trace Class="w-full max-w-md">
+    <TraceCollapsible DefaultOpen>
+        <TraceCollapsibleTrigger>
+            <TraceStatus Status="TraceStatusKind.Complete" />
+            <TraceTitle>Ran node --version</TraceTitle>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <CodeBlock FileName="Terminal" Code="v22.14.0" ShowLineNumbers="false" />
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+    <TraceCollapsible>
+        <TraceCollapsibleTrigger>
+            <TraceStatus Status="TraceStatusKind.Error" />
+            <TraceTitle>Failed to run pnpm dev</TraceTitle>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <CodeBlock Class="border-destructive/30 text-destructive" Code="Error: Port 3000 is already in use" ShowLineNumbers="false" />
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+</Trace>

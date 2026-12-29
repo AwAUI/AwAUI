@@ -1,0 +1,12 @@
+<Tabs DefaultValue="pnpm" Class="w-full max-w-md">
+    <TabsList>
+        <TabsTrigger Value="pnpm">pnpm</TabsTrigger>
+        <TabsTrigger Value="npm">npm</TabsTrigger>
+        <TabsTrigger Value="yarn">yarn</TabsTrigger>
+        <TabsTrigger Value="bun">bun</TabsTrigger>
+    </TabsList>
+    <TabsContent Value="pnpm"><CodeBlock Code="pnpm dlx shadcn@latest add button" ShowLineNumbers="false" /></TabsContent>
+    <TabsContent Value="npm"><CodeBlock Code="npx shadcn@latest add button" ShowLineNumbers="false" /></TabsContent>
+    <TabsContent Value="yarn"><CodeBlock Code="yarn dlx shadcn@latest add button" ShowLineNumbers="false" /></TabsContent>
+    <TabsContent Value="bun"><CodeBlock Code="bunx shadcn@latest add button" ShowLineNumbers="false" /></TabsContent>
+</Tabs>

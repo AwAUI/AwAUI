@@ -1,0 +1,30 @@
+<div class="flex w-full max-w-sm flex-col gap-8 py-12">
+    <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.Start">
+        <BubbleContent>How can I help you today?</BubbleContent>
+    </Bubble>
+    <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.End">
+        <BubbleContent>
+            <div class="flex flex-col items-start gap-1 whitespace-pre-line">
+                <text>@(_open.Value ? Request : Request[..180] + "...")</text>
+                <Button Size="ButtonSize.Sm" Variant="ButtonVariant.Link" Class="gap-1 p-0 text-muted-foreground"
+                        @onclick="() => _open.Value = !_open.Value">
+                    @(_open.Value ? "Show less" : "Show more")
+                    <Svg Document="@(_open.Value ? LucideIcons.ChevronUp : LucideIcons.ChevronDown)" Class="size-3.5" />
+                </Button>
+            </div>
+        </BubbleContent>
+    </Bubble>
+</div>
+
+@code {
+    readonly State<bool> _open = new(false);
+    const string Request = """
+        The accessibility review found two focus states that were visually too subtle in dark mode.
+
+        I checked the dialog, menu, and drawer paths because each one renders focusable controls inside a layered surface.
+
+        The dialog and drawer look good. The menu needs different colors for hover and keyboard focus so the active item stays visible when the pointer moves.
+
+        Keep these colors in the theme stylesheet so each palette can provide enough contrast.
+        """;
+}

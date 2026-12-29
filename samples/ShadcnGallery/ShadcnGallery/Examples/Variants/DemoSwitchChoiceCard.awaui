@@ -1,0 +1,20 @@
+<FieldGroup Class="w-full max-w-sm">
+    <FieldLabel For="switch-share">
+        <Field Orientation="FieldOrientation.Horizontal">
+            <FieldContent>
+                <FieldTitle>Share across devices</FieldTitle>
+                <FieldDescription>Focus is shared across devices, and turns off when you leave the app.</FieldDescription>
+            </FieldContent>
+            <Switch Id="switch-share" />
+        </Field>
+    </FieldLabel>
+    <FieldLabel For="switch-notifications">
+        <Field Orientation="FieldOrientation.Horizontal">
+            <FieldContent>
+                <FieldTitle>Enable notifications</FieldTitle>
+                <FieldDescription>Receive notifications when focus mode is enabled or disabled.</FieldDescription>
+            </FieldContent>
+            <Switch Id="switch-notifications" DefaultChecked />
+        </Field>
+    </FieldLabel>
+</FieldGroup>

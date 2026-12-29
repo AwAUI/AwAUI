@@ -1,0 +1,23 @@
+<Trace Class="w-full max-w-md">
+    <Sheet>
+        <SheetTrigger AsChild>
+            <Button Variant="ButtonVariant.Ghost" Class="justify-start">
+                <Svg Document="@LucideIcons.Folder" Class="size-4" />
+                Explored 4 files
+                <Svg Document="@LucideIcons.ChevronRight" Class="size-3.5" />
+            </Button>
+        </SheetTrigger>
+        <SheetContent Side="Side.Right">
+            <SheetHeader>
+                <SheetTitle>Explored 4 files</SheetTitle>
+                <SheetDescription>Files read while preparing the response.</SheetDescription>
+            </SheetHeader>
+            <div class="flex flex-col gap-3 px-4 font-mono text-sm">
+                <text>apps/v4/lib/docs.ts</text>
+                <text>apps/v4/lib/components.ts</text>
+                <text>apps/v4/registry/index.ts</text>
+                <text>apps/v4/package.json</text>
+            </div>
+        </SheetContent>
+    </Sheet>
+</Trace>

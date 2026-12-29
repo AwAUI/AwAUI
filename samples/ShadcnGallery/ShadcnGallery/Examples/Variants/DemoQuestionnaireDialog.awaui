@@ -1,0 +1,54 @@
+<Dialog>
+    <DialogTrigger AsChild><Button Variant="ButtonVariant.Outline">Open clarification</Button></DialogTrigger>
+    <DialogContent Class="max-w-md">
+        <DialogHeader><DialogTitle>Clarification</DialogTitle></DialogHeader>
+        <Questionnaire Questions="@Questions"
+                       Answered="@OnAnswer" Submitted="@Submit" />
+        @if (_result.Value.Length > 0)
+        {
+            <text class="text-sm text-muted-foreground" role="status">@_result.Value</text>
+        }
+    </DialogContent>
+</Dialog>
+
+@code {
+    static readonly QuestionnaireQuestion[] Questions =
+    [
+        new()
+        {
+            Id = "scope",
+            Prompt = "Which files are in scope?",
+            Description = "Choose how broadly the agent can update the workspace.",
+            Options =
+            [
+                new() { Value = "component", Label = "Component only" },
+                new() { Value = "feature", Label = "Complete feature directory" },
+                new() { Value = "workspace", Label = "Any related workspace file" },
+            ],
+        },
+        new()
+        {
+            Id = "tests",
+            Prompt = "How much verification is needed?",
+            Description = "Choose the checks the agent should run before handoff.",
+            Options =
+            [
+                new() { Value = "targeted", Label = "Targeted tests" },
+                new() { Value = "package", Label = "Package tests" },
+                new() { Value = "full", Label = "Full workspace verification" },
+            ],
+        },
+    ];
+
+    readonly State<string> _result = new("");
+
+    void OnAnswer(QuestionnaireAnswer answer)
+    {
+        _result.Value = "";
+    }
+
+    void Submit(IReadOnlyDictionary<string, string> answers)
+    {
+        _result.Value = "Saved " + string.Join(" · ", answers.Values);
+    }
+}

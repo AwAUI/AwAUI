@@ -1,0 +1,22 @@
+<Trace Class="max-w-sm">
+    <TraceCollapsible DefaultOpen="true">
+        <TraceCollapsibleTrigger>
+            <TraceLine>
+                <Spinner Class="size-3.5" />
+                <TraceTitle>Running the research agent</TraceTitle>
+            </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+            <Trace>
+                <TraceLine>
+                    <TraceIcon><Svg Document="@LucideIcons.Terminal" Class="size-3.5" /></TraceIcon>
+                    <TraceTitle>Ran grep -rn cacheKey scripts</TraceTitle>
+                </TraceLine>
+                <TraceLine Status="TraceStatusKind.Running">
+                    <Spinner Class="size-3.5" />
+                    <TraceTitle>Running sed -n 13,15p scripts/optimize-images.ts</TraceTitle>
+                </TraceLine>
+            </Trace>
+        </TraceCollapsibleContent>
+    </TraceCollapsible>
+</Trace>

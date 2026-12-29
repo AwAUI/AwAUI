@@ -1,0 +1,1 @@
+<Slider DefaultValue="50" Max="100" Step="1" Disabled Class="mx-auto w-full max-w-xs" />

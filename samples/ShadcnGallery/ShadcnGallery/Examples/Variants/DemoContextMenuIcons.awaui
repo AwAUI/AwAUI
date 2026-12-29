@@ -1,0 +1,26 @@
+<ContextMenu>
+    <ContextMenuTrigger Class="flex h-[180px] w-full max-w-xs items-center justify-center rounded-xl border border-dashed text-sm">Right click here</ContextMenuTrigger>
+    <ContextMenuContent>
+        <ContextMenuGroup>
+            <ContextMenuItem>
+                <Svg Document="@LucideIcons.Copy" Class="size-4" />
+                Copy
+            </ContextMenuItem>
+            <ContextMenuItem>
+                <Svg Document="@GalleryIcons.Scissors" Class="size-4" />
+                Cut
+            </ContextMenuItem>
+            <ContextMenuItem>
+                <Svg Document="@GalleryIcons.ClipboardPaste" Class="size-4" />
+                Paste
+            </ContextMenuItem>
+        </ContextMenuGroup>
+        <ContextMenuSeparator />
+        <ContextMenuGroup>
+            <ContextMenuItem Destructive>
+                <Svg Document="@LucideIcons.Trash" Class="size-4" />
+                Delete
+            </ContextMenuItem>
+        </ContextMenuGroup>
+    </ContextMenuContent>
+</ContextMenu>

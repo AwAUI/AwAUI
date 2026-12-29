@@ -1,0 +1,52 @@
+<Card Class="w-full max-w-md">
+    <CardContent Class="flex flex-col gap-3">
+        <Questionnaire Questions="@Questions"
+                       Answered="@OnAnswer" Submitted="@Submit" />
+        @if (_result.Value.Length > 0)
+        {
+            <text class="text-sm text-muted-foreground" role="status">@_result.Value</text>
+        }
+    </CardContent>
+</Card>
+
+@code {
+    static readonly QuestionnaireQuestion[] Questions =
+    [
+        new()
+        {
+            Id = "task",
+            Prompt = "What should the agent work on?",
+            Description = "Choose the task that should be handled next.",
+            Options =
+            [
+                new() { Value = "fix", Label = "Fix the failing tests" },
+                new() { Value = "refactor", Label = "Refactor the data layer" },
+                new() { Value = "docs", Label = "Update the integration guide" },
+            ],
+        },
+        new()
+        {
+            Id = "output",
+            Prompt = "What should the final handoff include?",
+            Description = "Pick the level of detail needed for review.",
+            Options =
+            [
+                new() { Value = "summary", Label = "Summary only" },
+                new() { Value = "files", Label = "Summary and changed files" },
+                new() { Value = "review", Label = "Full review handoff" },
+            ],
+        },
+    ];
+
+    readonly State<string> _result = new("");
+
+    void OnAnswer(QuestionnaireAnswer answer)
+    {
+        _result.Value = "";
+    }
+
+    void Submit(IReadOnlyDictionary<string, string> answers)
+    {
+        _result.Value = "Saved " + string.Join(" · ", answers.Values);
+    }
+}

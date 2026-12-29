@@ -1,0 +1,6 @@
+<Trace Class="w-full max-w-md">
+    <TraceLine Status="TraceStatusKind.Complete">
+        <TraceIcon><Svg Document="@GalleryIcons.GitBranch" Class="size-4" /></TraceIcon>
+        <TraceTitle>Created branch fix/frozen-lockfile</TraceTitle>
+    </TraceLine>
+</Trace>

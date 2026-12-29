@@ -1,0 +1,4 @@
+<Field Disabled>
+    <FieldLabel For="textarea-disabled">Message</FieldLabel>
+    <Textarea Id="textarea-disabled" Placeholder="Type your message here." Disabled />
+</Field>

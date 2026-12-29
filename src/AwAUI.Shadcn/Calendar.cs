@@ -601,6 +601,12 @@ public sealed partial class CalendarGrid : Component
     /// <summary>Month index rendered by this grid, relative to the calendar's visible month. Default 0.</summary>
     public int MonthOffset { get; set; }
 
+    /// <summary>Additional classes for day cells, weekday labels and week numbers, e.g. "size-10".</summary>
+    public string? CellClass { get; set; }
+
+    /// <summary>Custom content inside a day button. Receives the date and whether it belongs to the displayed month.</summary>
+    public Func<DateTime, bool, Node>? DayContent { get; set; }
+
     public string? Class { get; set; }
 
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
@@ -650,7 +656,7 @@ public sealed partial class CalendarGrid : Component
                     Role = Role.Cell,
                     AriaLabel = "Week " + number.ToString(ctx.Culture),
                     Children = new NodeList { new UIText(number.ToString(ctx.Culture)) },
-                }, "calendar-week-number", WeekNumberClass, null, null);
+                }, "calendar-week-number", WeekNumberClass, CellClass, null);
                 row.Children.Add(weekCell);
             }
 
@@ -660,7 +666,7 @@ public sealed partial class CalendarGrid : Component
                 bool inMonth = date.Year == first.Year && date.Month == first.Month;
                 if (!inMonth && !ctx.ShowOutsideDays)
                 {
-                    var empty = TabsParts.Style(new Div { Role = Role.Cell }, "calendar-empty", EmptyClass, null, null);
+                    var empty = TabsParts.Style(new Div { Role = Role.Cell }, "calendar-empty", EmptyClass, CellClass, null);
                     empty.Attributes["aria-hidden"] = "true";
                     row.Children.Add(empty);
                     continue;
@@ -680,12 +686,12 @@ public sealed partial class CalendarGrid : Component
         return grid;
     }
 
-    static Node BuildWeekdays(CalendarContext ctx)
+    Node BuildWeekdays(CalendarContext ctx)
     {
         var row = TabsParts.Style(new Div { Role = Role.Row }, "calendar-weekdays", WeekdaysClass, null, null);
         if (ctx.ShowWeekNumbers)
         {
-            var corner = TabsParts.Style(new Div { Role = Role.Cell }, "calendar-week-number-header", WeekNumberClass, null, null);
+            var corner = TabsParts.Style(new Div { Role = Role.Cell }, "calendar-week-number-header", WeekNumberClass, CellClass, null);
             corner.Attributes["aria-hidden"] = "true";
             row.Children.Add(corner);
         }
@@ -698,13 +704,13 @@ public sealed partial class CalendarGrid : Component
                 Role = Role.Cell,
                 AriaLabel = ctx.Culture.DateTimeFormat.GetDayName(dayOfWeek),
                 Children = new NodeList { new UIText(name) },
-            }, "calendar-weekday", WeekdayClass, null, null);
+            }, "calendar-weekday", WeekdayClass, CellClass, null);
             row.Children.Add(cell);
         }
         return row;
     }
 
-    static UIButton BuildDay(CalendarContext ctx, DateTime date, bool inMonth, DateTime tabStop)
+    UIButton BuildDay(CalendarContext ctx, DateTime date, bool inMonth, DateTime tabStop)
     {
         var day = date.Date;
         bool disabled = ctx.Disabled || ctx.IsDisabled(day);
@@ -735,14 +741,16 @@ public sealed partial class CalendarGrid : Component
             Disabled = disabled,
             TabIndex = focused ? 0 : -1,
             AriaLabel = date.ToString("D", ctx.Culture),
-            Children = new NodeList { new UIText(date.Day.ToString(ctx.Culture)) },
+            Children = new NodeList { DayContent?.Invoke(day, inMonth) ?? new UIText(date.Day.ToString(ctx.Culture)) },
         };
         button.Class = TailwindMerge.Cn(DayClass,
             inMonth ? null : OutsideClass,
             today ? TodayClass : null,
             isMiddle ? RangeMiddleClass : null,
             selected && !isMiddle ? SelectedClass : null,
-            disabled ? DisabledClass : null);
+            disabled ? DisabledClass : null,
+            DayContent is null ? null : "overflow-hidden",
+            CellClass);
         button.Attributes["type"] = "button";
         button.Attributes["data-slot"] = "calendar-day";
         button.Attributes["data-day"] = date.ToString("d", ctx.Culture);

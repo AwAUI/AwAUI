@@ -44,3 +44,11 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
 }
+
+/* The playground registers its own preflight after ShadcnTheme. Restore the
+   same defaults here so its border reset does not replace the theme colors. */
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+}

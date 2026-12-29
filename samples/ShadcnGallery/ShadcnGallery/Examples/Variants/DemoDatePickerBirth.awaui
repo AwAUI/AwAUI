@@ -1,0 +1,4 @@
+<Field Class="mx-auto w-48">
+    <FieldLabel>Date of birth</FieldLabel>
+    <DatePicker Placeholder="Select date" CaptionLayout="CalendarCaptionLayout.Dropdown" Class="w-full" />
+</Field>

@@ -1,0 +1,97 @@
+<div class="relative flex w-full max-w-sm flex-col gap-4">
+    <Card Class="w-full h-[560px] gap-0 overflow-hidden py-5">
+        <CardHeader Class="pb-5 gap-1">
+            <CardTitle>Transcript Outline</CardTitle>
+            <CardDescription>Track the current anchored turn.</CardDescription>
+        </CardHeader>
+        <MessageScrollerProvider AutoFollow="true">
+            <MessageScroller Class="flex-1 min-h-0 border-t">
+                <MessageScrollerViewport id="thread-tracking" Ref="@_viewport" OnScroll="@Track">
+                    <MessageScrollerContent Class="gap-8 p-5">
+                        @foreach (var entry in Thread)
+                        {
+                            <MessageScrollerItem Class="flex flex-col" @key="entry.Id">
+                                @if (entry.User)
+                                {
+                                    <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.End" Class="self-end rounded-3xl">
+                                        <BubbleContent Class="py-3">@entry.Text</BubbleContent>
+                                    </Bubble>
+                                }
+                                else
+                                {
+                                    <div class="flex w-full flex-col gap-2 text-sm leading-relaxed">
+                                        @foreach (var paragraph in entry.Text.Split("\n\n"))
+                                        {
+                                            <text @key="paragraph">@paragraph</text>
+                                        }
+                                    </div>
+                                }
+                            </MessageScrollerItem>
+                        }
+                    </MessageScrollerContent>
+                </MessageScrollerViewport>
+                <MessageScrollerButton />
+            </MessageScroller>
+        </MessageScrollerProvider>
+    </Card>
+        <div class="absolute right-[-48px] top-[264px]">
+            <DropdownMenu>
+                <DropdownMenuTrigger AsChild>
+                    <Button Id="thread-outline" Variant="ButtonVariant.Ghost" Size="ButtonSize.Icon" aria-label="Transcript outline" Class="flex-col gap-1">
+                        @foreach (var section in Sections)
+                        {
+                            <div @key="section.Index" class="@(_current.Value == section.Index ? "w-4 h-0.5 bg-foreground" : "w-4 h-0.5 bg-border")" />
+                        }
+                    </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent>
+                    @foreach (var section in Sections)
+                    {
+                        <DropdownMenuItem @key="section.Index" OnSelect="_ => JumpTo(section.Index)">@section.Title</DropdownMenuItem>
+                    }
+                </DropdownMenuContent>
+            </DropdownMenu>
+        </div>
+
+
+    <text class="text-center text-xs text-muted-foreground">Open the outline to jump between anchored turns as you read.</text>
+</div>
+
+@code {
+    readonly Ref<Element> _viewport = new();
+    static readonly (int Index, string Title)[] Sections = [(0, "Brief"), (2, "Impact"), (4, "Recovery"), (6, "Next")];
+    readonly State<int> _current = new(0);
+
+    void Track(ScrollEvent e)
+    {
+        if (_viewport.Current is not { } view || view.ElementChildren.Count == 0) return;
+        var rows = view.ElementChildren[0].ElementChildren;
+        var threshold = view.GetBoundingClientRect().Y + 32;
+        int active = 0;
+        foreach (var section in Sections)
+            if (section.Index < rows.Count && rows[section.Index].GetBoundingClientRect().Y <= threshold) active = section.Index;
+        _current.Value = view.ScrollController.MaxOffset.Y - e.Offset.Y <= 1 ? Sections[^1].Index : active;
+    }
+
+    void JumpTo(int index)
+    {
+        if (_viewport.Current is not { } view || view.ElementChildren.Count == 0) return;
+        var rows = view.ElementChildren[0].ElementChildren;
+        if (index < 0 || index >= rows.Count) return;
+        var controller = view.ScrollController;
+        var top = rows[index].GetBoundingClientRect().Y - view.GetBoundingClientRect().Y;
+        _ = controller.ScrollTo(0, controller.Offset.Y + top - 16);
+    }
+
+    static readonly (int Id, bool User, string Text)[] Thread =
+    [
+        (0, true, "Review the incident handoff and tell me what to read first."),
+        (1, false, "Start with the summary and the impact section. The regression affected the upload queue, but the recovery path completed for every queued job."),
+        (2, true, "What was the customer impact?"),
+        (3, false, "Impact was limited to delayed processing.\n\nNo records were dropped, and the reconciliation worker confirmed each retry batch. Support saw confusion from two customers, but there were no checkout or billing errors."),
+        (4, true, "What actions are open?"),
+        (5, false, "Keep the retry window enabled until the next deploy, then add a queue-depth alert as the long-term fix.\n\nThe alert should fire on sustained queue growth, not a single short spike."),
+        (6, true, "Give me the follow-up checklist."),
+        (7, false, "After that, compare the queue recovery graph with the deploy timeline so the handoff shows exactly when processing returned to baseline. That makes it easier for support and engineering to answer the same customer questions without re-reading the whole incident thread.\n\nI would also add a short owner note beside each follow-up item. The checklist is small, but ownership keeps the retry-window decision, alert tuning, and support macro from drifting into separate follow-up conversations.\n\nKeep the retry window enabled until the next deploy, then add a queue-depth alert as the long-term fix.\n\nThe alert should fire on sustained queue growth, not a single short spike."),
+    ];
+}

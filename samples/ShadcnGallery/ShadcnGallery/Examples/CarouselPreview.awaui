@@ -1,0 +1,20 @@
+<Carousel Class="w-full max-w-xs">
+    <CarouselContent>
+        @foreach (var n in Slides)
+        {
+            <CarouselItem @key="n">
+                <Card Class="p-0">
+                    <CardContent Class="flex aspect-square items-center justify-center p-6">
+                        <text class="text-4xl font-semibold">@n</text>
+                    </CardContent>
+                </Card>
+            </CarouselItem>
+        }
+    </CarouselContent>
+    <CarouselPrevious />
+    <CarouselNext />
+</Carousel>
+
+@code {
+    static readonly int[] Slides = [1, 2, 3, 4, 5];
+}

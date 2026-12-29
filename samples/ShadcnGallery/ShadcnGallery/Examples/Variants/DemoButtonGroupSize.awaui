@@ -1,0 +1,26 @@
+<div class="flex flex-col items-start gap-8">
+    <ButtonGroup>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm">Small</Button>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm">Button</Button>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm">Group</Button>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.IconSm">
+            <Svg Document="@LucideIcons.Plus" Class="size-4" />
+        </Button>
+    </ButtonGroup>
+    <ButtonGroup>
+        <Button Variant="ButtonVariant.Outline">Default</Button>
+        <Button Variant="ButtonVariant.Outline">Button</Button>
+        <Button Variant="ButtonVariant.Outline">Group</Button>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon">
+            <Svg Document="@LucideIcons.Plus" Class="size-4" />
+        </Button>
+    </ButtonGroup>
+    <ButtonGroup>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Lg">Large</Button>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Lg">Button</Button>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Lg">Group</Button>
+        <Button Variant="ButtonVariant.Outline" Size="ButtonSize.IconLg">
+            <Svg Document="@LucideIcons.Plus" Class="size-4" />
+        </Button>
+    </ButtonGroup>
+</div>

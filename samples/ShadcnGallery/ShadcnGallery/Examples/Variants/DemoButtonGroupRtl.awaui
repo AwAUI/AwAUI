@@ -1,0 +1,19 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <ButtonGroup>
+        <Button Variant="ButtonVariant.Outline">أرشفة</Button>
+        <Button Variant="ButtonVariant.Outline">إبلاغ</Button>
+        <DropdownMenu>
+            <DropdownMenuTrigger AsChild>
+                <Button Variant="ButtonVariant.Outline" Size="ButtonSize.Icon" aria-label="المزيد">
+                    <Svg Document="@LucideIcons.ChevronDown" Class="size-4" />
+                </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent Align="PopperAlign.End">
+                <DropdownMenuItem>وضع علامة كمقروء</DropdownMenuItem>
+                <DropdownMenuItem>تأجيل</DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem Destructive>حذف</DropdownMenuItem>
+            </DropdownMenuContent>
+        </DropdownMenu>
+    </ButtonGroup>
+</DirectionProvider>

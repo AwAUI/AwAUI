@@ -84,6 +84,10 @@ public sealed partial class MessageScrollerViewport : Component
     MessageScrollerScope _scope = null!;
     double _lastMax;
 
+    /// <summary>Access the viewport's scroll controller for custom jump and history controls.</summary>
+    public Ref<Element>? Ref { get; set; }
+    /// <summary>Reports the viewport's current position after its follow state is updated.</summary>
+    public Action<ScrollEvent>? OnScroll { get; set; }
     public string? Class { get; set; }
     public NodeList? Children { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
@@ -92,7 +96,7 @@ public sealed partial class MessageScrollerViewport : Component
     {
         _scope = Use<MessageScrollerScope>();
         var viewport = StaticParts.Style(
-            new Div { ScrollController = _scope.Controller, TabIndex = 0, Children = Children ?? new NodeList() },
+            new Div { ScrollController = _scope.Controller, Ref = Ref, TabIndex = 0, Children = Children ?? new NodeList() },
             "message-scroller-viewport", ViewportClass, Class, Rest);
         // Content growth (or the first layout) is the only reason to follow; a user scroll updates Follow through Scrolled.
         UseEffect(() =>
@@ -115,7 +119,11 @@ public sealed partial class MessageScrollerViewport : Component
         if (Root is not null) Root.LayoutCompleted -= OnLayoutCompleted;
     }
 
-    void OnScrolled(ScrollEvent e) => _scope.Sync();
+    void OnScrolled(ScrollEvent e)
+    {
+        _scope.Sync();
+        OnScroll?.Invoke(e);
+    }
 
     void OnLayoutCompleted(UIRoot root)
     {

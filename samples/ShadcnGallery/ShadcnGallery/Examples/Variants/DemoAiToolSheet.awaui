@@ -1,0 +1,46 @@
+<div class="flex w-full min-h-72 max-w-sm flex-col gap-4 py-6 text-sm">
+    @if (_sent.Value)
+    {
+        <Message Align="MessageAlign.End">
+            <MessageContent>
+                <Bubble Align="BubbleAlign.End" Variant="BubbleVariant.Muted">
+                    <BubbleContent>Which AI SDK version does this app use?</BubbleContent>
+                </Bubble>
+            </MessageContent>
+        </Message>
+        <Sheet>
+            <SheetTrigger AsChild>
+                <Button Id="tool-file" Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm" Class="self-start text-muted-foreground">
+                    <Svg Document="@LucideIcons.FileText" Class="size-4" />
+                    Read package.json
+                    <Svg Document="@LucideIcons.ChevronRight" Class="size-3.5" />
+                </Button>
+            </SheetTrigger>
+            <SheetContent>
+                <SheetHeader>
+                    <SheetTitle Class="font-mono">package.json</SheetTitle>
+                    <SheetDescription>File returned by the readFile tool.</SheetDescription>
+                </SheetHeader>
+                <div class="min-w-0 px-4">
+                    <CodeBlock Language="json" Code="@Package" ShowLineNumbers="false" />
+                </div>
+            </SheetContent>
+        </Sheet>
+        <text>It uses ai 7 with @@ai-sdk/react 4.</text>
+    }
+    <Button Id="tool-send" Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" Class="mt-auto self-start"
+            @onclick="() => _sent.Value = !_sent.Value">@(_sent.Value ? "Reset" : "Send message")</Button>
+</div>
+
+@code {
+    readonly State<bool> _sent = new(false);
+    const string Package = """
+        {
+          "name": "acme-chat",
+          "dependencies": {
+            "@ai-sdk/react": "^4.0.0",
+            "ai": "^7.0.0"
+          }
+        }
+        """;
+}

@@ -1,0 +1,16 @@
+<Card Class="relative mx-auto w-full max-w-sm pt-0">
+    <div class="relative w-full aspect-video overflow-hidden rounded-t-xl">
+        @(new Image { Source = GalleryImages.Event, Alt = "Event cover", Class = "w-full h-full object-cover grayscale" })
+        <div class="absolute inset-0 bg-black/60" />
+    </div>
+    <CardHeader>
+        <CardAction>
+            <Badge Variant="BadgeVariant.Secondary">Featured</Badge>
+        </CardAction>
+        <CardTitle>Design systems meetup</CardTitle>
+        <CardDescription>A practical talk on component APIs, accessibility, and shipping faster.</CardDescription>
+    </CardHeader>
+    <CardFooter>
+        <Button Class="w-full">View Event</Button>
+    </CardFooter>
+</Card>

@@ -1,0 +1,195 @@
+<DropdownMenu>
+    <DropdownMenuTrigger AsChild>
+        <Button Variant="ButtonVariant.Outline">Complex Menu</Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent Class="w-44">
+        <DropdownMenuGroup>
+            <DropdownMenuLabel>File</DropdownMenuLabel>
+            <DropdownMenuItem>
+                <Svg Document="@LucideIcons.File" Class="size-4" />
+                New File
+                <DropdownMenuShortcut>⌘N</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuItem>
+                <Svg Document="@LucideIcons.Folder" Class="size-4" />
+                New Folder
+                <DropdownMenuShortcut>⇧⌘N</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuSub>
+                <DropdownMenuSubTrigger>
+                    <Svg Document="@LucideIcons.FolderOpen" Class="size-4" />
+                    Open Recent
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                    <DropdownMenuGroup>
+                        <DropdownMenuLabel>Recent Projects</DropdownMenuLabel>
+                        <DropdownMenuItem>
+                            <Svg Document="@LucideIcons.FileCode" Class="size-4" />
+                            Project Alpha
+                        </DropdownMenuItem>
+                        <DropdownMenuItem>
+                            <Svg Document="@LucideIcons.FileCode" Class="size-4" />
+                            Project Beta
+                        </DropdownMenuItem>
+                        <DropdownMenuSub>
+                            <DropdownMenuSubTrigger>
+                                <Svg Document="@LucideIcons.MoreHorizontal" Class="size-4" />
+                                More Projects
+                            </DropdownMenuSubTrigger>
+                            <DropdownMenuSubContent>
+                                <DropdownMenuItem>
+                                    <Svg Document="@LucideIcons.FileCode" Class="size-4" />
+                                    Project Gamma
+                                </DropdownMenuItem>
+                                <DropdownMenuItem>
+                                    <Svg Document="@LucideIcons.FileCode" Class="size-4" />
+                                    Project Delta
+                                </DropdownMenuItem>
+                            </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                    </DropdownMenuGroup>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuGroup>
+                        <DropdownMenuItem>
+                            <Svg Document="@GalleryIcons.FolderSearch" Class="size-4" />
+                            Browse...
+                        </DropdownMenuItem>
+                    </DropdownMenuGroup>
+                </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem>
+                <Svg Document="@LucideIcons.Save" Class="size-4" />
+                Save
+                <DropdownMenuShortcut>⌘S</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuItem>
+                <Svg Document="@LucideIcons.Download" Class="size-4" />
+                Export
+                <DropdownMenuShortcut>⇧⌘E</DropdownMenuShortcut>
+            </DropdownMenuItem>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+            <DropdownMenuLabel>View</DropdownMenuLabel>
+            <DropdownMenuCheckboxItem Checked="@_sidebar.Value" CheckedChanged="v => _sidebar.Value = v">
+                <Svg Document="@LucideIcons.Eye" Class="size-4" />
+                Show Sidebar
+            </DropdownMenuCheckboxItem>
+            <DropdownMenuCheckboxItem Checked="@_statusBar.Value" CheckedChanged="v => _statusBar.Value = v">
+                <Svg Document="@GalleryIcons.LayoutPanelLeft" Class="size-4" />
+                Show Status Bar
+            </DropdownMenuCheckboxItem>
+            <DropdownMenuSub>
+                <DropdownMenuSubTrigger>
+                    <Svg Document="@LucideIcons.Palette" Class="size-4" />
+                    Theme
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                    <DropdownMenuGroup>
+                        <DropdownMenuLabel>Appearance</DropdownMenuLabel>
+                        <DropdownMenuRadioGroup Value="@_theme.Value" ValueChanged="v => _theme.Value = v">
+                            <DropdownMenuRadioItem Value="light">
+                                <Svg Document="@LucideIcons.Sun" Class="size-4" />
+                                Light
+                            </DropdownMenuRadioItem>
+                            <DropdownMenuRadioItem Value="dark">
+                                <Svg Document="@LucideIcons.Moon" Class="size-4" />
+                                Dark
+                            </DropdownMenuRadioItem>
+                            <DropdownMenuRadioItem Value="system">
+                                <Svg Document="@GalleryIcons.Monitor" Class="size-4" />
+                                System
+                            </DropdownMenuRadioItem>
+                        </DropdownMenuRadioGroup>
+                    </DropdownMenuGroup>
+                </DropdownMenuSubContent>
+            </DropdownMenuSub>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+            <DropdownMenuLabel>Account</DropdownMenuLabel>
+            <DropdownMenuItem>
+                <Svg Document="@LucideIcons.User" Class="size-4" />
+                Profile
+                <DropdownMenuShortcut>⇧⌘P</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuItem>
+                <Svg Document="@GalleryIcons.CreditCard" Class="size-4" />
+                Billing
+            </DropdownMenuItem>
+            <DropdownMenuSub>
+                <DropdownMenuSubTrigger>
+                    <Svg Document="@LucideIcons.Settings" Class="size-4" />
+                    Settings
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                    <DropdownMenuGroup>
+                        <DropdownMenuLabel>Preferences</DropdownMenuLabel>
+                        <DropdownMenuItem>
+                            <Svg Document="@GalleryIcons.Keyboard" Class="size-4" />
+                            Keyboard Shortcuts
+                        </DropdownMenuItem>
+                        <DropdownMenuItem>
+                            <Svg Document="@GalleryIcons.Languages" Class="size-4" />
+                            Language
+                        </DropdownMenuItem>
+                        <DropdownMenuSub>
+                            <DropdownMenuSubTrigger>
+                                <Svg Document="@LucideIcons.Bell" Class="size-4" />
+                                Notifications
+                            </DropdownMenuSubTrigger>
+                            <DropdownMenuSubContent>
+                                <DropdownMenuGroup>
+                                    <DropdownMenuLabel>Notification Types</DropdownMenuLabel>
+                                    <DropdownMenuCheckboxItem Checked="@_push.Value" CheckedChanged="v => _push.Value = v">
+                                        <Svg Document="@LucideIcons.Bell" Class="size-4" />
+                                        Push Notifications
+                                    </DropdownMenuCheckboxItem>
+                                    <DropdownMenuCheckboxItem Checked="@_email.Value" CheckedChanged="v => _email.Value = v">
+                                        <Svg Document="@LucideIcons.Mail" Class="size-4" />
+                                        Email Notifications
+                                    </DropdownMenuCheckboxItem>
+                                </DropdownMenuGroup>
+                            </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                    </DropdownMenuGroup>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuGroup>
+                        <DropdownMenuItem>
+                            <Svg Document="@LucideIcons.Shield" Class="size-4" />
+                            Privacy & Security
+                        </DropdownMenuItem>
+                    </DropdownMenuGroup>
+                </DropdownMenuSubContent>
+            </DropdownMenuSub>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+            <DropdownMenuItem>
+                <Svg Document="@LucideIcons.HelpCircle" Class="size-4" />
+                Help & Support
+            </DropdownMenuItem>
+            <DropdownMenuItem>
+                <Svg Document="@LucideIcons.FileText" Class="size-4" />
+                Documentation
+            </DropdownMenuItem>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+            <DropdownMenuItem Destructive>
+                <Svg Document="@LucideIcons.LogOut" Class="size-4" />
+                Sign Out
+                <DropdownMenuShortcut>⇧⌘Q</DropdownMenuShortcut>
+            </DropdownMenuItem>
+        </DropdownMenuGroup>
+    </DropdownMenuContent>
+</DropdownMenu>
+
+@code {
+    readonly State<bool> _sidebar = new(true);
+    readonly State<bool> _statusBar = new(false);
+    readonly State<bool> _push = new(true);
+    readonly State<bool> _email = new(true);
+    readonly State<string> _theme = new("light");
+}

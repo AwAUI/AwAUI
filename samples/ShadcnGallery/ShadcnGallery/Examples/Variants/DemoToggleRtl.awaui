@@ -1,0 +1,6 @@
+<DirectionProvider Dir="Direction.Rtl">
+    <Toggle aria-label="Toggle bookmark" Size="ToggleSize.Sm" Variant="ToggleVariant.Outline">
+        <Svg Document="@LucideIcons.Bookmark" Class="size-4" />
+        إشارة مرجعية
+    </Toggle>
+</DirectionProvider>

@@ -1,0 +1,16 @@
+<Card Class="mx-auto w-full max-w-sm">
+    <CardContent>
+        <Collapsible Class="rounded-md data-[state=open]:bg-muted">
+            <CollapsibleTrigger AsChild>
+                <Button Variant="ButtonVariant.Ghost" Class="group w-full">
+                    Product details
+                    <Svg Document="@LucideIcons.ChevronDown" Class="size-4" />
+                </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent Class="flex flex-col items-start gap-2 p-2.5 pt-0 text-sm">
+                <div>This panel can be expanded or collapsed to reveal additional content.</div>
+                <Button Size="ButtonSize.Xs">Learn More</Button>
+            </CollapsibleContent>
+        </Collapsible>
+    </CardContent>
+</Card>

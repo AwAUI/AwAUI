@@ -1,0 +1,30 @@
+<DropdownMenu>
+    <DropdownMenuTrigger AsChild>
+        <Button Variant="ButtonVariant.Outline">Select a user <Svg Document="@LucideIcons.ChevronDown" Class="size-4" /></Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent Class="w-60">
+        @foreach (var user in Users)
+        {
+            <DropdownMenuItem @key="user.Name" OnSelect="_ => _selected.Value = user.Name">
+                <Item Size="ItemSize.Xs" Class="flex-1 p-0">
+                    <ItemMedia>
+                        <Avatar Size="AvatarSize.Sm"><AvatarImage Source="@user.Photo" Alt="@user.Name" /></Avatar>
+                    </ItemMedia>
+                    <ItemContent><ItemTitle>@user.Name</ItemTitle></ItemContent>
+                    @if (_selected.Value == user.Name)
+                    {
+                        <Svg Document="@LucideIcons.Check" Class="size-4" />
+                    }
+                </Item>
+            </DropdownMenuItem>
+        }
+    </DropdownMenuContent>
+</DropdownMenu>
+
+@code {
+    readonly State<string> _selected = new("shadcn");
+    static readonly (string Name, ImageSource Photo)[] Users =
+    [
+        ("shadcn", GalleryImages.Shadcn), ("Max Leiter", GalleryImages.MaxLeiter), ("Evil Rabbit", GalleryImages.EvilRabbit),
+    ];
+}

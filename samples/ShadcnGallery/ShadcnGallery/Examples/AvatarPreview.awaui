@@ -1,0 +1,24 @@
+<div class="flex flex-wrap items-center gap-12">
+    <Avatar>
+        <AvatarImage Source="@GalleryImages.Shadcn" Alt="shadcn" />
+        <AvatarFallback>CN</AvatarFallback>
+    </Avatar>
+    <Avatar Class="rounded-lg">
+        <AvatarImage Source="@GalleryImages.EvilRabbit" Alt="evilrabbit" Class="rounded-lg" />
+        <AvatarFallback>ER</AvatarFallback>
+    </Avatar>
+    <AvatarGroup>
+        <Avatar Class="grayscale">
+            <AvatarImage Source="@GalleryImages.Shadcn" Alt="shadcn" />
+            <AvatarFallback>CN</AvatarFallback>
+        </Avatar>
+        <Avatar Class="grayscale">
+            <AvatarImage Source="@GalleryImages.MaxLeiter" Alt="maxleiter" />
+            <AvatarFallback>LR</AvatarFallback>
+        </Avatar>
+        <Avatar Class="grayscale">
+            <AvatarImage Source="@GalleryImages.EvilRabbit" Alt="evilrabbit" />
+            <AvatarFallback>ER</AvatarFallback>
+        </Avatar>
+    </AvatarGroup>
+</div>

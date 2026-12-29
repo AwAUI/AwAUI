@@ -1,0 +1,63 @@
+<div class="flex w-full max-w-xs flex-col gap-1">
+    @foreach (var folder in Folders)
+    {
+        <Collapsible @key="folder.Name" DefaultOpen="@(folder.Name == "components")">
+            <CollapsibleTrigger AsChild>
+                <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm" Class="w-full justify-start">
+                    <Svg Document="@LucideIcons.ChevronRight" Class="size-3 [[data-state=open]_&]:rotate-90" />
+                    <Svg Document="@LucideIcons.Folder" Class="size-4" />
+                    @folder.Name
+                </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent Class="ml-4 flex flex-col border-l pl-2">
+                @if (folder.Name == "components")
+                {
+                    <Collapsible>
+                        <CollapsibleTrigger AsChild>
+                            <Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm" Class="w-full justify-start">
+                                <Svg Document="@LucideIcons.ChevronRight" Class="size-3 [[data-state=open]_&]:rotate-90" />
+                                <Svg Document="@LucideIcons.Folder" Class="size-4" />
+                                ui
+                            </Button>
+                        </CollapsibleTrigger>
+                        <CollapsibleContent Class="ml-4 flex flex-col border-l pl-2">
+                            @foreach (var file in Components)
+                            {
+                                <Button @key="file" Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm" Class="justify-start"
+                                        @onclick="() => _selected.Value = file">
+                                    <Svg Document="@LucideIcons.FileCode" Class="size-4" />
+                                    @file
+                                </Button>
+                            }
+                        </CollapsibleContent>
+                    </Collapsible>
+                }
+                @foreach (var file in folder.Files)
+                {
+                    <Button @key="file" Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm" Class="justify-start"
+                            @onclick="() => _selected.Value = file">
+                        <Svg Document="@LucideIcons.FileCode" Class="size-4" />
+                        @file
+                    </Button>
+                }
+            </CollapsibleContent>
+        </Collapsible>
+    }
+    @if (_selected.Value.Length > 0)
+    {
+        <text class="mt-1 px-2 font-mono text-xs text-muted-foreground">@_selected.Value</text>
+    }
+</div>
+
+@code {
+    static readonly (string Name, string[] Files)[] Folders =
+    [
+        ("components", ["login-form.tsx", "register-form.tsx"]),
+        ("lib", ["utils.ts", "cn.ts", "api.ts"]),
+        ("hooks", ["use-media-query.ts", "use-debounce.ts", "use-local-storage.ts"]),
+        ("types", ["index.d.ts", "api.d.ts"]),
+        ("public", ["favicon.ico", "logo.svg", "images"]),
+    ];
+    static readonly string[] Components = ["button.tsx", "card.tsx", "dialog.tsx", "input.tsx", "select.tsx", "table.tsx"];
+    readonly State<string> _selected = new("");
+}

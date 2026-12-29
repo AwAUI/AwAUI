@@ -1,0 +1,4 @@
+<Field Class="mx-auto w-48">
+    <FieldLabel>Date</FieldLabel>
+    <DatePicker Placeholder="Pick a date" Class="w-full" />
+</Field>

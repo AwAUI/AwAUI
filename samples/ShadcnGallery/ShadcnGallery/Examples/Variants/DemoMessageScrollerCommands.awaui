@@ -1,0 +1,83 @@
+<div class="relative flex w-full max-w-sm flex-col gap-4">
+    <Card Class="w-full h-[560px] gap-0 overflow-hidden py-5">
+        <CardHeader Class="pb-5 gap-1">
+            <CardTitle>Commands</CardTitle>
+            <CardDescription>Drive the transcript from outside.</CardDescription>
+            <CardAction>
+                <DropdownMenu>
+                    <DropdownMenuTrigger AsChild>
+                        <Button Id="thread-jump" Variant="ButtonVariant.Secondary" Class="rounded-full">Jump to...</Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent Align="PopperAlign.End" Class="w-64">
+                        <DropdownMenuLabel>Conversations</DropdownMenuLabel>
+                        @foreach (var entry in Thread)
+                        {
+                            @if (entry.User)
+                            {
+                                <DropdownMenuItem @key="entry.Id" OnSelect="_ => JumpTo(entry.Id)">
+                                    <text class="truncate">@(entry.Text.Length > 42 ? entry.Text[..39] + "..." : entry.Text)</text>
+                                </DropdownMenuItem>
+                            }
+                        }
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            </CardAction>
+        </CardHeader>
+        <MessageScrollerProvider AutoFollow="true">
+            <MessageScroller Class="flex-1 min-h-0 border-t">
+                <MessageScrollerViewport id="thread-commands" Ref="@_viewport">
+                    <MessageScrollerContent Class="gap-8 p-5">
+                        @foreach (var entry in Thread)
+                        {
+                            <MessageScrollerItem Class="flex flex-col" @key="entry.Id">
+                                @if (entry.User)
+                                {
+                                    <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.End" Class="self-end rounded-3xl">
+                                        <BubbleContent Class="py-3">@entry.Text</BubbleContent>
+                                    </Bubble>
+                                }
+                                else
+                                {
+                                    <div class="flex w-full flex-col gap-2 text-sm leading-relaxed">
+                                        @foreach (var paragraph in entry.Text.Split("\n\n"))
+                                        {
+                                            <text @key="paragraph">@paragraph</text>
+                                        }
+                                    </div>
+                                }
+                            </MessageScrollerItem>
+                        }
+                    </MessageScrollerContent>
+                </MessageScrollerViewport>
+                <MessageScrollerButton />
+            </MessageScroller>
+        </MessageScrollerProvider>
+    </Card>
+
+    <text class="text-center text-xs text-muted-foreground">Use the controls to jump to any message in the conversation.</text>
+</div>
+
+@code {
+    readonly Ref<Element> _viewport = new();
+    void JumpTo(int index)
+    {
+        if (_viewport.Current is not { } view || view.ElementChildren.Count == 0) return;
+        var rows = view.ElementChildren[0].ElementChildren;
+        if (index < 0 || index >= rows.Count) return;
+        var controller = view.ScrollController;
+        var top = rows[index].GetBoundingClientRect().Y - view.GetBoundingClientRect().Y;
+        _ = controller.ScrollTo(0, controller.Offset.Y + top - 16);
+    }
+
+    static readonly (int Id, bool User, string Text)[] Thread =
+    [
+        (0, true, "We're seeing activation dip after workspace creation. Can you help me find the likely step?"),
+        (1, false, "The sharpest drop is between creating the workspace and inviting the first teammate.\n\nWorkspace creation is still healthy, but the invite step is where users pause. That suggests the product is asking for collaboration before the user has enough confidence in the workspace."),
+        (2, true, "What should I compare before we change the onboarding flow?"),
+        (3, false, "Compare three cohorts:\n\n1. Users who choose a template before inviting teammates.\n2. Users who start from a blank workspace.\n3. Users who skip invites and return within 24 hours.\n\nIf template users invite faster, the fix is probably better first-run guidance rather than a louder invite prompt."),
+        (4, true, "Can you turn that into an experiment?"),
+        (5, false, "Yes. Create a variant that shows a short checklist after workspace creation:\n\n- Pick a template.\n- Add one project detail.\n- Invite a teammate when the workspace has context.\n\nMeasure first invite completion, 24-hour return rate, and whether teams create a second project."),
+        (6, true, "What's the risk if we delay the invite prompt?"),
+        (7, false, "The main risk is reducing team creation for accounts that already know who they want to invite.\n\nTo protect that path, keep the invite action visible in the header and only change the primary empty-state guidance. That gives confident teams a direct route without forcing uncertain users through the invite step too early."),
+    ];
+}

@@ -1,0 +1,44 @@
+<div class="flex w-full min-h-72 max-w-sm flex-col gap-4 py-6 text-sm">
+    <Message Align="MessageAlign.End">
+        <MessageContent>
+            <Bubble Align="BubbleAlign.End" Variant="BubbleVariant.Muted">
+                <BubbleContent>Rename the button component to action.</BubbleContent>
+            </Bubble>
+        </MessageContent>
+    </Message>
+    <Message>
+        <MessageContent>Renamed Button to Action in components/ui/button.tsx.</MessageContent>
+    </Message>
+    <Marker Variant="MarkerVariant.Separator">
+        <MarkerContent Class="flex items-center gap-2">
+            <text>Button renamed</text>
+            @if (!_restored.Value)
+            {
+                <Button Id="checkpoint-restore" Variant="ButtonVariant.Outline" Size="ButtonSize.Xs"
+                        aria-label="Restore to Button renamed" @onclick="() => _restored.Value = true">Restore</Button>
+            }
+        </MarkerContent>
+    </Marker>
+    @if (_restored.Value)
+    {
+        <Button Id="checkpoint-continue" Class="mt-auto self-start" Size="ButtonSize.Sm" Variant="ButtonVariant.Outline"
+                @onclick="() => _restored.Value = false">Continue</Button>
+    }
+    else
+    {
+        <Message Align="MessageAlign.End">
+            <MessageContent>
+                <Bubble Align="BubbleAlign.End" Variant="BubbleVariant.Muted">
+                    <BubbleContent>Update the docs to match.</BubbleContent>
+                </Bubble>
+            </MessageContent>
+        </Message>
+        <Message>
+            <MessageContent>Updated the component name in the documentation.</MessageContent>
+        </Message>
+    }
+</div>
+
+@code {
+    readonly State<bool> _restored = new(false);
+}

@@ -1,0 +1,13 @@
+<div class="flex w-full max-w-md flex-col gap-4">
+    @for (int i = 0; i < 5; i++)
+    {
+        <div @key="i" class="flex items-center gap-4">
+            <Skeleton Class="size-10 rounded-full" />
+            <div class="flex flex-1 flex-col gap-2">
+                <Skeleton Class="h-4 w-3/4" />
+                <Skeleton Class="h-3 w-1/2" />
+            </div>
+            <Skeleton Class="h-6 w-14" />
+        </div>
+    }
+</div>

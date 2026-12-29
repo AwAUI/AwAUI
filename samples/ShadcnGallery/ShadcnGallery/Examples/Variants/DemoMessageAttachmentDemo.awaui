@@ -1,0 +1,37 @@
+<div class="flex w-full max-w-sm flex-col gap-8 py-12">
+    <Message Align="MessageAlign.End">
+        <MessageContent>
+            <Attachment Orientation="AttachmentOrientation.Vertical" Class="self-end">
+                <AttachmentMedia Variant="AttachmentMediaVariant.Image">
+                    @(new Image { Source = GalleryImages.Workspace, Alt = "Workspace for the cover", Class = "size-20 rounded-xl object-cover" })
+                </AttachmentMedia>
+            </Attachment>
+            <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.End">
+                <BubbleContent>Here's the image. Can you add it to the PDF? Use it for the cover page.</BubbleContent>
+            </Bubble>
+        </MessageContent>
+    </Message>
+    <Message Align="MessageAlign.Start">
+        <MessageContent>
+            <Bubble Variant="BubbleVariant.Muted" Align="BubbleAlign.Start">
+                <BubbleContent>Done. Here's the PDF with the image added as the cover page.</BubbleContent>
+            </Bubble>
+            <Attachment Size="AttachmentSize.Default" State="AttachmentState.Done">
+                <AttachmentMedia Variant="AttachmentMediaVariant.Icon">
+                    <Svg Document="@LucideIcons.FileText" Class="size-4" />
+                </AttachmentMedia>
+                <AttachmentContent>
+                    <AttachmentTitle>sales-dashboard.pdf</AttachmentTitle>
+                    <AttachmentDescription>PDF · 2.4 MB</AttachmentDescription>
+                </AttachmentContent>
+            </Attachment>
+        </MessageContent>
+    </Message>
+    <Message Align="MessageAlign.End">
+        <MessageContent>
+            <Bubble Variant="BubbleVariant.Default" Align="BubbleAlign.End">
+                <BubbleContent>Thanks. Looks good.</BubbleContent>
+            </Bubble>
+        </MessageContent>
+    </Message>
+</div>

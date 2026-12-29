@@ -1,0 +1,5 @@
+<Field>
+    <FieldLabel For="textarea-message">Message</FieldLabel>
+    <FieldDescription>Enter your message below.</FieldDescription>
+    <Textarea Id="textarea-message" Placeholder="Type your message here." />
+</Field>

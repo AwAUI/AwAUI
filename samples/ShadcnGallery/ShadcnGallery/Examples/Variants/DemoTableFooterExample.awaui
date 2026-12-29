@@ -1,0 +1,42 @@
+<Table>
+    <TableCaption>Payment history</TableCaption>
+    <TableHeader>
+        <TableRow>
+            <TableHead Class="w-[100px]">Invoice</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>Method</TableHead>
+            <TableHead Class="text-right">Amount</TableHead>
+        </TableRow>
+    </TableHeader>
+    <TableBody>
+        @foreach (var row in Invoices)
+        {
+            <TableRow @key="row.Id">
+                <TableCell Class="font-medium">@row.Id</TableCell>
+                <TableCell>@row.Status</TableCell>
+                <TableCell>@row.Method</TableCell>
+                <TableCell Class="text-right">@row.Amount</TableCell>
+            </TableRow>
+        }
+    </TableBody>
+    <TableFooter>
+        <TableRow>
+            <TableCell ColSpan="3">Total</TableCell>
+            <TableCell Class="text-right">$2,500.00</TableCell>
+        </TableRow>
+    </TableFooter>
+</Table>
+
+@code {
+    public sealed record Invoice(string Id, string Status, string Method, string Amount);
+    static readonly Invoice[] Invoices =
+    [
+        new("INV001", "Paid", "Credit Card", "$250.00"),
+        new("INV002", "Pending", "PayPal", "$150.00"),
+        new("INV003", "Unpaid", "Bank Transfer", "$350.00"),
+        new("INV004", "Paid", "Credit Card", "$450.00"),
+        new("INV005", "Paid", "PayPal", "$550.00"),
+        new("INV006", "Pending", "Bank Transfer", "$200.00"),
+        new("INV007", "Unpaid", "Credit Card", "$550.00"),
+    ];
+}

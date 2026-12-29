@@ -1,0 +1,12 @@
+<CodeBlock Class="w-full max-w-md" Code="@Sample" ShowLineNumbers="false" FileName="components/greeting.tsx" Language="diff" LinesClass="leading-relaxed" />
+
+@code {
+    const string Sample = """
+         export function Greeting({ name }: { name: string }) {
+        -  return <p>Hello, {name}</p>
+        +  return <p className="text-sm text-muted-foreground">
+        +    Hello, {name}!
+        +  </p>
+         }
+        """;
+}
