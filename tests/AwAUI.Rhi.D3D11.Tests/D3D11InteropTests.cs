@@ -139,6 +139,20 @@ public class D3D11InteropTests
     {
         Assert.Equal(D3D11Constants.DxgiAlphaModePremultiplied, D3D11Swapchain.ResolveAlphaMode(useComposition: true));
         Assert.Equal(D3D11Constants.DxgiAlphaModeIgnore, D3D11Swapchain.ResolveAlphaMode(useComposition: false));
+        Assert.Equal(D3D11Constants.DxgiAlphaModePremultiplied, D3D11Swapchain.ResolveAlphaMode(useComposition: true, premultiplied: true));
+        Assert.Equal(D3D11Constants.DxgiAlphaModeIgnore, D3D11Swapchain.ResolveAlphaMode(useComposition: true, premultiplied: false));
+        Assert.Equal(D3D11Constants.DxgiAlphaModeIgnore, D3D11Swapchain.ResolveAlphaMode(useComposition: false, premultiplied: true));
+
+        // 不透明窗口承载合成型原生子视图（design/60 D101）：走 DirectComposition 合成交换链但保持 DXGI_ALPHA_MODE_IGNORE
+        var opaqueCompDesc = D3D11Swapchain.BuildSwapChainDesc(
+            800, 600, 3u,
+            D3D11Constants.DxgiSwapEffectFlipDiscard,
+            D3D11Swapchain.ResolveScaling(useComposition: true, D3D11Constants.DxgiSwapEffectFlipDiscard),
+            useComposition: true,
+            premultiplied: false);
+        Assert.Equal(D3D11Constants.DxgiScalingStretch, opaqueCompDesc.Scaling);
+        Assert.Equal(D3D11Constants.DxgiAlphaModeIgnore, opaqueCompDesc.AlphaMode);
+
         Assert.Equal(new Guid("c37ea93a-e7aa-450d-b16f-9746cb0407f3"), D3D11Iids.IdCompositionDevice);
         Assert.Equal(new Guid("eacdd04c-117e-4e17-88f4-d1b12b0e3d89"), D3D11Iids.IdCompositionTarget);
         Assert.Equal(new Guid("4d93059d-097b-4651-9a60-f0f25116e2f3"), D3D11Iids.IdCompositionVisual);

@@ -9,6 +9,7 @@
   <Import Project="$(RepoRoot)build/Tests.props" />
   <ItemGroup>
     <Compile Include="../../src/Windows/AwAUI.Win32/Input/**/*.cs" Link="Platforms/Win32/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../../src/Windows/AwAUI.Win32/Interop/Win32DComp.cs" Link="Platforms/Win32/Interop/Win32DComp.cs" />
     <Compile Include="../../src/Windows/AwAUI.Win32/Desktop/Win32ComObject.cs" Link="Platforms/Win32/Desktop/Win32ComObject.cs" />
     <Compile Include="../../src/Windows/AwAUI.Win32/Desktop/Win32DropSource.cs" Link="Platforms/Win32/Desktop/Win32DropSource.cs" />
     <Compile Include="../../src/Windows/AwAUI.Win32/Desktop/Win32FormatEnumerator.cs" Link="Platforms/Win32/Desktop/Win32FormatEnumerator.cs" />

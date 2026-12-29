@@ -16,5 +16,6 @@
     <InternalsVisibleTo Include="AwAUI.Win32.Smoke" />
     <InternalsVisibleTo Include="AwAUI.Platform.UnitTests" />
     <InternalsVisibleTo Include="AwAUI.ArchitectureTests" />
+    <InternalsVisibleTo Include="AwAUI.WebView.Win32" />
   </ItemGroup>
 </Project>

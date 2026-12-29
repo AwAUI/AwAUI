@@ -63,7 +63,7 @@ public sealed class DesktopWebViewTests
         var layout = new NativeViewLayout(
             bounds: new Rect(10, 20, 300, 200),
             clipRect: new Rect(30, 50, 120, 80),
-            clipRadius: new NativeViewCornerRadius(10f),
+            clipRadius: new NativeViewCornerRadius(10f, 4f, 16f, 0f),
             zOrder: 0,
             isVisible: true,
             renderScale: 1.5);
@@ -72,7 +72,38 @@ public sealed class DesktopWebViewTests
         Assert.True(frames.IsVisible);
         Assert.Equal(new Win32NativeViewLayoutMath.PixelRect32(45, 75, 180, 120), frames.ClipContainer);
         Assert.Equal(new Win32NativeViewLayoutMath.PixelRect32(-30, -45, 450, 300), frames.ChildInClip);
-        Assert.Equal(15, frames.CornerRadiusPx);
+        Assert.Equal(24, frames.CornerRadiusPx);
+        Assert.Equal(new Win32NativeViewLayoutMath.CornerRadiiPx(15f, 6f, 24f, 0f), frames.RadiiPx);
+    }
+
+    [Fact]
+    public void Win32_native_view_layout_math_clamps_radii_and_hit_tests_rounded_corners()
+    {
+        // CSS 等比钳制：100x40 容器设 9999px 圆角应钳制为 20px
+        var pill = Win32NativeViewLayoutMath.ClampCornerRadii(9999f, 9999f, 9999f, 9999f, 100, 40);
+        Assert.Equal(20f, pill.TopLeft, 3);
+        Assert.Equal(20f, pill.TopRight, 3);
+        Assert.Equal(20f, pill.BottomRight, 3);
+        Assert.Equal(20f, pill.BottomLeft, 3);
+
+        var clip = new Win32NativeViewLayoutMath.PixelRect32(100, 50, 200, 100);
+        var radii = new Win32NativeViewLayoutMath.CornerRadiiPx(30f, 0f, 30f, 0f);
+
+        // 中心命中
+        Assert.True(Win32NativeViewLayoutMath.HitTestRoundedRect(200, 100, in clip, in radii));
+        // 左上角裁掉的外角（0,0 相对角点）应穿透
+        Assert.False(Win32NativeViewLayoutMath.HitTestRoundedRect(100, 50, in clip, in radii));
+        // 左上角圆弧内点命中
+        Assert.True(Win32NativeViewLayoutMath.HitTestRoundedRect(125, 75, in clip, in radii));
+        // 右上角半径为 0，最右上角像素仍命中
+        Assert.True(Win32NativeViewLayoutMath.HitTestRoundedRect(299, 50, in clip, in radii));
+        // 右下角裁掉的外角应穿透
+        Assert.False(Win32NativeViewLayoutMath.HitTestRoundedRect(299, 149, in clip, in radii));
+        // 左下角半径为 0，最左下角像素仍命中
+        Assert.True(Win32NativeViewLayoutMath.HitTestRoundedRect(100, 149, in clip, in radii));
+        // 矩形外穿透
+        Assert.False(Win32NativeViewLayoutMath.HitTestRoundedRect(99, 100, in clip, in radii));
+        Assert.False(Win32NativeViewLayoutMath.HitTestRoundedRect(300, 100, in clip, in radii));
     }
 
     [Fact]
@@ -99,14 +130,38 @@ public sealed class DesktopWebViewTests
         Assert.Equal(1, WebView2VtableSlots.IUnknown_AddRef);
         Assert.Equal(2, WebView2VtableSlots.IUnknown_Release);
         Assert.Equal(3, WebView2VtableSlots.Env_CreateCoreWebView2Controller);
+        Assert.Equal(9, WebView2VtableSlots.Env3_CreateCoreWebView2CompositionController);
+        Assert.Equal(10, WebView2VtableSlots.Env3_CreateCoreWebView2PointerInfo);
         Assert.Equal(20, WebView2VtableSlots.Env10_CreateCoreWebView2ControllerOptions);
         Assert.Equal(21, WebView2VtableSlots.Env10_CreateCoreWebView2ControllerWithOptions);
+        Assert.Equal(22, WebView2VtableSlots.Env10_CreateCoreWebView2CompositionControllerWithOptions);
         Assert.Equal(6, WebView2VtableSlots.ControllerOptions_put_IsInPrivateModeEnabled);
+        Assert.Equal(10, WebView2VtableSlots.ControllerOptions3_put_DefaultBackgroundColor);
         Assert.Equal(6, WebView2VtableSlots.Controller_put_Bounds);
         Assert.Equal(12, WebView2VtableSlots.Controller_MoveFocus);
         Assert.Equal(13, WebView2VtableSlots.Controller_add_MoveFocusRequested);
+        Assert.Equal(15, WebView2VtableSlots.Controller_add_GotFocus);
+        Assert.Equal(17, WebView2VtableSlots.Controller_add_LostFocus);
+        Assert.Equal(23, WebView2VtableSlots.Controller_NotifyParentWindowPositionChanged);
         Assert.Equal(25, WebView2VtableSlots.Controller_get_CoreWebView2);
         Assert.Equal(27, WebView2VtableSlots.Controller2_put_DefaultBackgroundColor);
+        Assert.Equal(29, WebView2VtableSlots.Controller3_put_RasterizationScale);
+        Assert.Equal(31, WebView2VtableSlots.Controller3_put_ShouldDetectMonitorScaleChanges);
+        Assert.Equal(35, WebView2VtableSlots.Controller3_put_BoundsMode);
+        Assert.Equal(3, WebView2VtableSlots.CompositionController_get_RootVisualTarget);
+        Assert.Equal(4, WebView2VtableSlots.CompositionController_put_RootVisualTarget);
+        Assert.Equal(5, WebView2VtableSlots.CompositionController_SendMouseInput);
+        Assert.Equal(6, WebView2VtableSlots.CompositionController_SendPointerInput);
+        Assert.Equal(7, WebView2VtableSlots.CompositionController_get_Cursor);
+        Assert.Equal(9, WebView2VtableSlots.CompositionController_add_CursorChanged);
+        Assert.Equal(12, WebView2VtableSlots.CompositionController3_DragEnter);
+        Assert.Equal(13, WebView2VtableSlots.CompositionController3_DragLeave);
+        Assert.Equal(14, WebView2VtableSlots.CompositionController3_DragOver);
+        Assert.Equal(15, WebView2VtableSlots.CompositionController3_Drop);
+        Assert.Equal(4, WebView2VtableSlots.PointerInfo_put_PointerKind);
+        Assert.Equal(16, WebView2VtableSlots.PointerInfo_put_PixelLocation);
+        Assert.Equal(52, WebView2VtableSlots.PointerInfo_put_TouchContact);
+        Assert.Equal(58, WebView2VtableSlots.PointerInfo_put_TouchPressure);
         Assert.Equal(5, WebView2VtableSlots.WebView_Navigate);
         Assert.Equal(6, WebView2VtableSlots.WebView_NavigateToString);
         Assert.Equal(27, WebView2VtableSlots.WebView_AddScriptToExecuteOnDocumentCreated);
@@ -128,14 +183,72 @@ public sealed class DesktopWebViewTests
         Assert.Equal(6, WebView2VtableSlots.NavCompletedArgs2_get_HttpStatusCode);
         Assert.Equal("EE9A0F68-F46C-4E32-AC23-EF8CAC224D2A", WebView2Guids.ICoreWebView2Settings2.ToString().ToUpperInvariant());
         Assert.Equal("697E05E9-3D8F-45FA-96F4-8FFE1EDEDAF5", WebView2Guids.CapturePreviewCompletedHandler.ToString().ToUpperInvariant());
+        Assert.Equal("80A22AE3-BE7C-4CE2-AFE1-5A50056CDEEB", WebView2Guids.ICoreWebView2Environment3.ToString().ToUpperInvariant());
+        Assert.Equal("F9614724-5D2B-41DC-AEF7-73D62B51543B", WebView2Guids.ICoreWebView2Controller3.ToString().ToUpperInvariant());
+        Assert.Equal("B32B191A-8998-57CA-B7CB-E04617E4CE4A", WebView2Guids.ICoreWebView2ControllerOptions3.ToString().ToUpperInvariant());
+        Assert.Equal("3DF9B733-B9AE-4A15-86B4-EB9EE9826469", WebView2Guids.ICoreWebView2CompositionController.ToString().ToUpperInvariant());
+        Assert.Equal("9570570E-4D76-4361-9EE1-F04D0DBDFB1E", WebView2Guids.ICoreWebView2CompositionController3.ToString().ToUpperInvariant());
+        Assert.Equal("02FAB84B-1428-4FB7-AD45-1B2E64736184", WebView2Guids.CreateCompositionControllerCompletedHandler.ToString().ToUpperInvariant());
+        Assert.Equal("9DA43CCC-26E1-4DAD-B56C-D8961C94C571", WebView2Guids.CursorChangedHandler.ToString().ToUpperInvariant());
+        Assert.Equal("05EA24BD-6452-4926-9014-4B82B498135D", WebView2Guids.FocusChangedHandler.ToString().ToUpperInvariant());
+        Assert.Equal("69035451-6DC7-4CB8-9BCE-B2BD70AD289F", WebView2Guids.MoveFocusRequestedHandler.ToString().ToUpperInvariant());
         Assert.True(new Win32WebViewBackend().Capabilities.HasFlag(WebViewCapabilities.SnapshotCapture));
     }
 
     [Fact]
-    public void WebView2_does_not_claim_transparent_background()
+    public void WebView2_transparent_background_capability_follows_composition_mode()
     {
-        // #199：宿主 STATIC 窗口不透明，透明网页无法透出 AwAUI 内容
-        Assert.False(new Win32WebViewBackend().Capabilities.HasFlag(WebViewCapabilities.TransparentBackground));
+        Assert.True(Win32WebViewBackend.IsCompositionPreferred(isWindows10OrGreater: true, envValue: null));
+        Assert.True(Win32WebViewBackend.IsCompositionPreferred(isWindows10OrGreater: true, envValue: "1"));
+        Assert.True(Win32WebViewBackend.IsCompositionPreferred(isWindows10OrGreater: true, envValue: "true"));
+        Assert.False(Win32WebViewBackend.IsCompositionPreferred(isWindows10OrGreater: true, envValue: "0"));
+        Assert.False(Win32WebViewBackend.IsCompositionPreferred(isWindows10OrGreater: true, envValue: "false"));
+        Assert.False(Win32WebViewBackend.IsCompositionPreferred(isWindows10OrGreater: true, envValue: " FALSE "));
+        Assert.False(Win32WebViewBackend.IsCompositionPreferred(isWindows10OrGreater: false, envValue: null));
+
+        string? original = Environment.GetEnvironmentVariable(Win32WebViewBackend.CompositionEnvironmentVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(Win32WebViewBackend.CompositionEnvironmentVariable, null);
+            bool expectedDefault = !RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || OperatingSystem.IsWindowsVersionAtLeast(10, 0);
+            Assert.Equal(expectedDefault, new Win32WebViewBackend().Capabilities.HasFlag(WebViewCapabilities.TransparentBackground));
+
+            Environment.SetEnvironmentVariable(Win32WebViewBackend.CompositionEnvironmentVariable, "0");
+            Assert.False(new Win32WebViewBackend().Capabilities.HasFlag(WebViewCapabilities.TransparentBackground));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(Win32WebViewBackend.CompositionEnvironmentVariable, original);
+        }
+    }
+
+    [Fact]
+    public void WebView2_background_color_normalizes_alpha_to_valid_webview2_values()
+    {
+        var transparent = Win32WebViewInstance.ToWebView2Color(Color.Transparent, allowTransparent: true);
+        Assert.Equal((byte)0, transparent.A);
+        Assert.Equal((byte)0, transparent.R);
+        Assert.Equal((byte)0, transparent.G);
+        Assert.Equal((byte)0, transparent.B);
+
+        var windowedTransparent = Win32WebViewInstance.ToWebView2Color(Color.Transparent, allowTransparent: false);
+        Assert.Equal((byte)255, windowedTransparent.A);
+
+        // WebView2 拒绝半透明 alpha（0 < A < 255 返回 E_INVALIDARG），必须规范化为不透明 255
+        var semi = Win32WebViewInstance.ToWebView2Color(new Color(1f, 0.5f, 0f, 0.5f), allowTransparent: true);
+        Assert.Equal((byte)255, semi.A);
+        Assert.Equal((byte)255, semi.R);
+        Assert.Equal((byte)128, semi.G);
+        Assert.Equal((byte)0, semi.B);
+
+        Assert.True(Win32WebViewInstance.TryMapPointerEventKind(0x0245, out uint upd));
+        Assert.Equal(WebView2VtableSlots.PointerEventKind_Update, upd);
+        Assert.True(Win32WebViewInstance.TryMapPointerEventKind(0x0246, out uint down));
+        Assert.Equal(WebView2VtableSlots.PointerEventKind_Down, down);
+        Assert.True(Win32WebViewInstance.TryMapPointerEventKind(0x0247, out uint up));
+        Assert.Equal(WebView2VtableSlots.PointerEventKind_Up, up);
+        Assert.True(Win32WebViewInstance.TryMapPointerEventKind(0x024C, out uint cancel));
+        Assert.Equal(WebView2VtableSlots.PointerEventKind_Leave, cancel);
     }
 
     [Fact]

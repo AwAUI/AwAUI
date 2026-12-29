@@ -21,6 +21,8 @@ namespace AwAUI.WebView.Win32;
 /// </summary>
 public sealed unsafe class Win32WebViewBackend : WebViewBackend
 {
+    public const string CompositionEnvironmentVariable = "AWAUI_WIN32_WEBVIEW_COMPOSITION";
+
     static readonly object s_loadGate = new();
     internal static readonly WebView2EnvironmentCache s_environmentCache =
         new(ptr => WebView2Com.AddRef(ptr), ptr => { WebView2Com.Release(ptr); });
@@ -29,8 +31,8 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
 
     public override string Name => "Windows WebView2 (COM vtable)";
 
-    // 不声明 TransparentBackground（#199）：窗口化 WebView2 位于两层 STATIC 子窗口（实例宿主与裁剪容器）之内，
-    // 它们会绘制不透明的系统底色，透明网页透出的是该底色而不是 AwAUI 内容。
+    // Windows 10+ 默认启用 DirectComposition 合成宿主（design/60，#199），支持逐像素透明背景与抗锯齿圆角；
+    // 通过 AWAUI_WIN32_WEBVIEW_COMPOSITION=0 禁用或在不支持 DirectComposition 的环境回退至窗口化 HWND 时不声明此能力。
     public override WebViewCapabilities Capabilities =>
         WebViewCapabilities.CustomSchemes
         | WebViewCapabilities.PreloadScripts
@@ -40,7 +42,26 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
         | WebViewCapabilities.ProcessCrashRecovery
         | WebViewCapabilities.CustomSchemeRequestHeaders
         | WebViewCapabilities.CustomSchemeRequestBody
-        | WebViewCapabilities.CustomSchemeStreamingResponse;
+        | WebViewCapabilities.CustomSchemeStreamingResponse
+        | (IsCompositionPreferred(
+            isWindows10OrGreater: !RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || OperatingSystem.IsWindowsVersionAtLeast(10, 0),
+            envValue: ReadCompositionEnvironmentVariable())
+            ? WebViewCapabilities.TransparentBackground
+            : WebViewCapabilities.None);
+
+    internal static bool IsCompositionPreferred(bool isWindows10OrGreater, string? envValue)
+    {
+        if (!isWindows10OrGreater) return false;
+        if (string.IsNullOrWhiteSpace(envValue)) return true;
+        string trimmed = envValue.Trim();
+        return trimmed != "0" && !string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase);
+    }
+
+    static string? ReadCompositionEnvironmentVariable()
+    {
+        try { return Environment.GetEnvironmentVariable(CompositionEnvironmentVariable); }
+        catch (System.Security.SecurityException) { return null; }
+    }
 
     public override WebViewAvailabilityResult CheckAvailability(WindowImpl hostWindow)
     {
@@ -134,8 +155,16 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
             throw new WebViewInitializationException(WebViewFailureReason.LibraryLoadFailed, "Win32WebViewBackend can only run on Windows.");
 
         EnsureSta(Thread.CurrentThread.GetApartmentState());
+        if (hostWindow is not Win32Window win32Window || win32Window.Handle == IntPtr.Zero)
+            throw new WebViewInitializationException(
+                WebViewFailureReason.NativeHostUnsupported,
+                $"Win32WebViewBackend requires a live Win32Window host, got '{hostWindow.GetType().Name}'.");
+
         IntPtr createEnvFn = EnsureEmbeddedRuntimeLoaded();
-        var instance = new Win32WebViewInstance(options, events);
+        bool preferComposition = IsCompositionPreferred(
+            OperatingSystem.IsWindowsVersionAtLeast(10, 0),
+            ReadCompositionEnvironmentVariable()) && win32Window.CanHostCompositionViews;
+        var instance = new Win32WebViewInstance(win32Window, preferComposition, options, events);
         try
         {
             // 保持 STA 线程亲和：不加 ConfigureAwait(false)，确保 WebView2 回调在 UI STA 线程上直接延续
@@ -191,8 +220,8 @@ public sealed unsafe class Win32WebViewBackend : WebViewBackend
     }
 }
 
-/// <summary>单个 Win32 WebView2 实例（通过裸 COM vtable 驱动 <c>ICoreWebView2Controller / ICoreWebView2</c>）。</summary>
-internal sealed unsafe class Win32WebViewInstance : WebViewInstance
+/// <summary>单个 Win32 WebView2 实例（通过裸 COM vtable 驱动 <c>ICoreWebView2CompositionController / ICoreWebView2Controller / ICoreWebView2</c>）。</summary>
+internal sealed unsafe partial class Win32WebViewInstance : WebViewInstance
 {
     const uint WS_CHILD = 0x40000000;
     const uint WS_CLIPSIBLINGS = 0x04000000;
@@ -214,15 +243,32 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
     static readonly IntPtr s_wndProcPtr = Marshal.GetFunctionPointerForDelegate(s_wndProc);
 #endif
 
+    readonly Win32Window? _hostWindow;
+    readonly bool _preferComposition;
     readonly WebViewCreationOptions _options;
     readonly IWebViewEvents _events;
     readonly List<(IntPtr TargetCom, int RemoveSlot, EventRegistrationToken Token, WebView2ComCallback Handler)> _eventHandlers = new();
+    bool _isCompositionMode;
+    IntPtr _compositionToken;
     IntPtr _hostHwnd;
     IntPtr _prevWndProc;
     IntPtr _environment;
+    IntPtr _environment3;
     IntPtr _controller;
     IntPtr _controller2;
+    IntPtr _controller3;
+    IntPtr _compositionController;
+    IntPtr _compositionController3;
     IntPtr _webView;
+    IntPtr _attachedContentVisual;
+    IntPtr _currentCursor;
+    Action<IntPtr>? _onCursorChanged;
+    Action<bool>? _onFocusChanged;
+    Action<bool>? _onFocusExitRequested;
+    bool _compositionVisible;
+    bool _hasLastBounds;
+    RECT _lastBounds;
+    NativeViewHandle _nativeHandle;
     WebView2EnvironmentCache.Lease? _environmentLease;
     bool _disposed;
     readonly int _uiThreadId = Environment.CurrentManagedThreadId;
@@ -231,11 +277,20 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
     readonly System.Collections.Concurrent.ConcurrentQueue<Action> _uiQueue = new();
     readonly CancellationTokenSource _disposeCts = new();
 
-    internal Win32WebViewInstance(WebViewCreationOptions options, IWebViewEvents events)
+    internal Win32WebViewInstance(Win32Window hostWindow, bool preferComposition, WebViewCreationOptions options, IWebViewEvents events)
     {
+        _hostWindow = hostWindow;
+        _preferComposition = preferComposition;
         _options = options;
         _events = events;
 
+        if (!_preferComposition)
+            EnsureWindowedHostHwnd();
+    }
+
+    void EnsureWindowedHostHwnd()
+    {
+        if (_hostHwnd != IntPtr.Zero) return;
         IntPtr hInstance = WebView2Com.GetModuleHandleW(null);
         fixed (char* cls = "STATIC")
         fixed (char* empty = "")
@@ -250,10 +305,10 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
 
         s_byHwnd[_hostHwnd] = this;
         _prevWndProc = WebView2Com.SetWndProc(_hostHwnd, s_wndProcPtr);
-        NativeHandle = new NativeViewHandle(_hostHwnd);
+        _nativeHandle = new NativeViewHandle(_hostHwnd);
     }
 
-    public override NativeViewHandle NativeHandle { get; }
+    public override NativeViewHandle NativeHandle => _nativeHandle;
     public override string NativePostMessageExpression => "window.chrome.webview.postMessage";
 
     internal async Task InitializeAsync(IntPtr createEnvFn, CancellationToken ct)
@@ -274,7 +329,184 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
 
         _environmentLease = environmentLease;
 
-        // 2. 创建 ICoreWebView2Controller
+        // 2. 优先创建 DirectComposition 合成控制器（design/60 D103）；不可用时回退传统窗口化控制器
+        bool initializedComposition = false;
+        if (_preferComposition && _hostWindow is not null && !_hostWindow.IsClosed && _hostWindow.Handle != IntPtr.Zero)
+        {
+            initializedComposition = await TryInitializeCompositionControllerAsync(ct);
+        }
+
+        if (!initializedComposition)
+        {
+            EnsureWindowedHostHwnd();
+            await InitializeWindowedControllerAsync(ct);
+        }
+
+        // 3. 获取 ICoreWebView2 与可选 ICoreWebView2Controller2 / Controller3
+        _webView = GetCoreWebView2(_controller);
+
+        if (WebView2Com.QueryInterface(_controller, WebView2Guids.ICoreWebView2Controller2, out IntPtr ctrl2) >= 0)
+            _controller2 = ctrl2;
+        if (WebView2Com.QueryInterface(_controller, WebView2Guids.ICoreWebView2Controller3, out IntPtr ctrl3) >= 0)
+            _controller3 = ctrl3;
+
+        ApplySettingsAndWireEvents();
+    }
+
+    async Task<bool> TryInitializeCompositionControllerAsync(CancellationToken ct)
+    {
+        if (_hostWindow is null || _hostWindow.IsClosed || _hostWindow.Handle == IntPtr.Zero)
+            return false;
+
+        if (WebView2Com.QueryInterface(_environment, WebView2Guids.ICoreWebView2Environment3, out IntPtr env3) < 0 || env3 == IntPtr.Zero)
+            return false;
+        _environment3 = env3;
+
+        IntPtr parentHwnd = _hostWindow.Handle;
+        var compTcs = new TaskCompletionSource<IntPtr>();
+        var compCb = WebView2ComCallback.CreateCompletedHandler(WebView2Guids.CreateCompositionControllerCompletedHandler, (hr, compPtr) =>
+        {
+            if (hr < 0 || compPtr == IntPtr.Zero)
+            {
+                compTcs.TrySetResult(IntPtr.Zero);
+                return;
+            }
+            WebView2Com.AddRef(compPtr);
+            if (_disposed || !compTcs.TrySetResult(compPtr))
+                CloseCompositionController(compPtr);
+        });
+
+        int callHr;
+        try
+        {
+            callHr = CreateCompositionController(parentHwnd, compCb.ComPointer);
+        }
+        finally
+        {
+            compCb.ReleaseManagedRef();
+        }
+
+        if (callHr < 0)
+        {
+            compTcs.TrySetResult(IntPtr.Zero);
+        }
+
+        IntPtr compController;
+        using (ct.Register(static s => ((TaskCompletionSource<IntPtr>)s!).TrySetCanceled(), compTcs))
+            compController = await compTcs.Task;
+
+        if (compController == IntPtr.Zero)
+        {
+            WebView2Com.Release(_environment3);
+            _environment3 = IntPtr.Zero;
+            return false;
+        }
+
+        if (_disposed)
+        {
+            CloseCompositionController(compController);
+            return false;
+        }
+
+        // ICoreWebView2CompositionController 直接继承 IUnknown，须通过 QI 取得 ICoreWebView2Controller
+        if (WebView2Com.QueryInterface(compController, WebView2Guids.ICoreWebView2Controller, out IntPtr ctrl) < 0 || ctrl == IntPtr.Zero)
+        {
+            CloseCompositionController(compController);
+            WebView2Com.Release(_environment3);
+            _environment3 = IntPtr.Zero;
+            return false;
+        }
+
+        _compositionController = compController;
+        _controller = ctrl;
+        if (WebView2Com.QueryInterface(compController, WebView2Guids.ICoreWebView2CompositionController3, out IntPtr comp3) >= 0)
+            _compositionController3 = comp3;
+
+        _isCompositionMode = true;
+        _compositionToken = new IntPtr(Interlocked.Increment(ref s_nextCompositionToken));
+        _nativeHandle = new NativeViewHandle(_compositionToken, "dcomp");
+        if (_hostWindow.GetFeature<NativeViewHostManager>() is Win32NativeViewHostManager hostManager)
+            hostManager.Register(this);
+
+        return true;
+    }
+
+    int CreateCompositionController(IntPtr parentHwnd, IntPtr completionHandler)
+    {
+        bool needsOptions = _options.IsIncognito || _options.DefaultBackgroundColor.HasValue;
+        if (needsOptions)
+        {
+            int env10Hr = WebView2Com.QueryInterface(_environment, WebView2Guids.ICoreWebView2Environment10, out IntPtr environment10);
+            if (env10Hr < 0 || environment10 == IntPtr.Zero)
+            {
+                WebView2Com.Release(environment10);
+                if (_options.IsIncognito)
+                    throw new WebViewInitializationException(WebViewFailureReason.InternalError,
+                        "The installed WebView2 Runtime does not support InPrivate profiles. Update it to version 1.0.1210.39 or later.");
+            }
+            else
+            {
+                IntPtr controllerOptions = IntPtr.Zero;
+                try
+                {
+                    var createOptions = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)
+                        WebView2Com.GetVtableSlot(environment10, WebView2VtableSlots.Env10_CreateCoreWebView2ControllerOptions);
+                    int optionsHr = createOptions(environment10, &controllerOptions);
+                    if (optionsHr < 0 || controllerOptions == IntPtr.Zero)
+                    {
+                        if (_options.IsIncognito)
+                            throw new WebViewInitializationException(WebViewFailureReason.InternalError,
+                                $"CreateCoreWebView2ControllerOptions failed: 0x{optionsHr:X8}.");
+                    }
+                    else
+                    {
+                        if (_options.IsIncognito)
+                        {
+                            var setPrivateMode = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)
+                                WebView2Com.GetVtableSlot(controllerOptions, WebView2VtableSlots.ControllerOptions_put_IsInPrivateModeEnabled);
+                            int privateModeHr = setPrivateMode(controllerOptions, 1);
+                            if (privateModeHr < 0)
+                                throw new WebViewInitializationException(WebViewFailureReason.InternalError,
+                                    $"Enabling the WebView2 InPrivate profile failed: 0x{privateModeHr:X8}.");
+                        }
+
+                        if (_options.DefaultBackgroundColor is { } initialBg
+                            && WebView2Com.QueryInterface(controllerOptions, WebView2Guids.ICoreWebView2ControllerOptions3, out IntPtr options3) >= 0
+                            && options3 != IntPtr.Zero)
+                        {
+                            try
+                            {
+                                var color = ToWebView2Color(initialBg, allowTransparent: true);
+                                var putBg = (delegate* unmanaged[Stdcall]<IntPtr, COREWEBVIEW2_COLOR, int>)
+                                    WebView2Com.GetVtableSlot(options3, WebView2VtableSlots.ControllerOptions3_put_DefaultBackgroundColor);
+                                _ = putBg(options3, color);
+                            }
+                            finally
+                            {
+                                WebView2Com.Release(options3);
+                            }
+                        }
+
+                        var createWithOptions = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr, int>)
+                            WebView2Com.GetVtableSlot(environment10, WebView2VtableSlots.Env10_CreateCoreWebView2CompositionControllerWithOptions);
+                        return createWithOptions(environment10, parentHwnd, controllerOptions, completionHandler);
+                    }
+                }
+                finally
+                {
+                    WebView2Com.Release(controllerOptions);
+                    WebView2Com.Release(environment10);
+                }
+            }
+        }
+
+        var createComp = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, int>)
+            WebView2Com.GetVtableSlot(_environment3, WebView2VtableSlots.Env3_CreateCoreWebView2CompositionController);
+        return createComp(_environment3, parentHwnd, completionHandler);
+    }
+
+    async Task InitializeWindowedControllerAsync(CancellationToken ct)
+    {
         var ctrlTcs = new TaskCompletionSource<IntPtr>();
         var ctrlCb = WebView2ComCallback.CreateCompletedHandler(WebView2Guids.CreateControllerCompletedHandler, (hr, ctrlPtr) =>
         {
@@ -317,14 +549,17 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             _controller = IntPtr.Zero;
             throw controllerCallError;
         }
+    }
 
-        // 3. 获取 ICoreWebView2 与可选 ICoreWebView2Controller2
-        _webView = GetCoreWebView2(_controller);
-
-        if (WebView2Com.QueryInterface(_controller, WebView2Guids.ICoreWebView2Controller2, out IntPtr ctrl2) >= 0)
-            _controller2 = ctrl2;
-
-        ApplySettingsAndWireEvents();
+    static void CloseCompositionController(IntPtr compController)
+    {
+        if (compController == IntPtr.Zero) return;
+        var putTarget = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)
+            WebView2Com.GetVtableSlot(compController, WebView2VtableSlots.CompositionController_put_RootVisualTarget);
+        _ = putTarget(compController, IntPtr.Zero);
+        if (WebView2Com.QueryInterface(compController, WebView2Guids.ICoreWebView2Controller, out IntPtr ctrl) >= 0 && ctrl != IntPtr.Zero)
+            CloseController(ctrl);
+        WebView2Com.Release(compController);
     }
 
     internal static bool TryAdoptEnvironmentLease(
@@ -514,10 +749,59 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
     {
         ApplySettings(_webView, _options);
 
-        // 设为可见并同步宿主 HWND 客户区大小
-        var putVisible = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(_controller, WebView2VtableSlots.Controller_put_IsVisible);
-        putVisible(_controller, 1);
-        SyncControllerBounds();
+        if (_isCompositionMode)
+        {
+            if (_controller3 != IntPtr.Zero)
+            {
+                var putBoundsMode = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)
+                    WebView2Com.GetVtableSlot(_controller3, WebView2VtableSlots.Controller3_put_BoundsMode);
+                _ = putBoundsMode(_controller3, WebView2VtableSlots.BoundsMode_UseRawPixels);
+
+                var putDetectScale = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)
+                    WebView2Com.GetVtableSlot(_controller3, WebView2VtableSlots.Controller3_put_ShouldDetectMonitorScaleChanges);
+                _ = putDetectScale(_controller3, 1);
+            }
+
+            // 在首次可见之前先应用初始底色，防止旧运行时未支持 ControllerOptions3 时出现初始白闪
+            if (_options.DefaultBackgroundColor is { } initialBg)
+                SetBackgroundColor(initialBg);
+
+            // 合成模式初始保持不可见，待 SetLayout 拿到有效物理边界后再 put_IsVisible(1)
+            var putVisible = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(_controller, WebView2VtableSlots.Controller_put_IsVisible);
+            _ = putVisible(_controller, 0);
+
+            RegisterEvent(_compositionController, WebView2VtableSlots.CompositionController_add_CursorChanged, WebView2Guids.CursorChangedHandler,
+                (_, _) => RefreshCompositionCursor());
+
+            RegisterEvent(_controller, WebView2VtableSlots.Controller_add_GotFocus, WebView2Guids.FocusChangedHandler,
+                (_, _) => { if (!_disposed) _onFocusChanged?.Invoke(true); });
+
+            RegisterEvent(_controller, WebView2VtableSlots.Controller_add_LostFocus, WebView2Guids.FocusChangedHandler,
+                (_, _) => { if (!_disposed) _onFocusChanged?.Invoke(false); });
+
+            RegisterEvent(_controller, WebView2VtableSlots.Controller_add_MoveFocusRequested, WebView2Guids.MoveFocusRequestedHandler, (_, argsPtr) =>
+            {
+                if (_disposed || argsPtr == IntPtr.Zero) return;
+                int reason = 0;
+                var getReason = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)
+                    WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.MoveFocusArgs_get_Reason);
+                if (getReason(argsPtr, &reason) < 0) return;
+                if (reason is WebView2VtableSlots.MoveFocusReason_Next or WebView2VtableSlots.MoveFocusReason_Previous)
+                {
+                    var putHandled = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)
+                        WebView2Com.GetVtableSlot(argsPtr, WebView2VtableSlots.MoveFocusArgs_put_Handled);
+                    _ = putHandled(argsPtr, 1);
+                    _onFocusExitRequested?.Invoke(reason == WebView2VtableSlots.MoveFocusReason_Next);
+                }
+            });
+        }
+        else
+        {
+            // 设为可见并同步宿主 HWND 客户区大小
+            var putVisible = (delegate* unmanaged[Stdcall]<IntPtr, int, int>)WebView2Com.GetVtableSlot(_controller, WebView2VtableSlots.Controller_put_IsVisible);
+            putVisible(_controller, 1);
+            SyncControllerBounds();
+        }
 
         // NavigationStarting
         RegisterEvent(_webView, WebView2VtableSlots.WebView_add_NavigationStarting, WebView2Guids.NavigationStartingHandler, (_, argsPtr) =>
@@ -852,6 +1136,17 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
 
     void PostToUi(Action action)
     {
+        if (_isCompositionMode)
+        {
+            if (_disposed || _hostWindow is null || _hostWindow.IsClosed)
+            {
+                try { action(); } catch { }
+                return;
+            }
+            _hostWindow.Platform.Dispatcher.Post(action);
+            return;
+        }
+
         _uiQueue.Enqueue(action);
         IntPtr hwnd = _hostHwnd;
         // After disposal (or if posting fails) the window is gone; run inline so COM references are still released.
@@ -934,7 +1229,7 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
     public override void Navigate(Uri uri)
     {
         if (_disposed || _webView == IntPtr.Zero) return;
-        SyncControllerBounds();
+        if (!_isCompositionMode) SyncControllerBounds();
         var fn = (delegate* unmanaged[Stdcall]<IntPtr, char*, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_Navigate);
         fixed (char* p = uri.AbsoluteUri) fn(_webView, p);
     }
@@ -942,7 +1237,7 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
     public override void LoadHtml(string html, Uri? baseUri)
     {
         if (_disposed || _webView == IntPtr.Zero) return;
-        SyncControllerBounds();
+        if (!_isCompositionMode) SyncControllerBounds();
         var fn = (delegate* unmanaged[Stdcall]<IntPtr, char*, int>)WebView2Com.GetVtableSlot(_webView, WebView2VtableSlots.WebView_NavigateToString);
         fixed (char* p = html) fn(_webView, p);
     }
@@ -985,8 +1280,7 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
     public override void SetBackgroundColor(Color color)
     {
         if (_disposed || _controller2 == IntPtr.Zero) return;
-        static byte ToByte(float v) => (byte)Math.Round(Math.Max(0f, Math.Min(1f, v)) * 255f);
-        var c = new COREWEBVIEW2_COLOR { A = ToByte(color.A), R = ToByte(color.R), G = ToByte(color.G), B = ToByte(color.B) };
+        var c = ToWebView2Color(color, allowTransparent: _isCompositionMode);
         var fn = (delegate* unmanaged[Stdcall]<IntPtr, COREWEBVIEW2_COLOR, int>)WebView2Com.GetVtableSlot(_controller2, WebView2VtableSlots.Controller2_put_DefaultBackgroundColor);
         fn(_controller2, c);
     }
@@ -1130,6 +1424,9 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
         if (_disposed) return;
         _disposed = true;
         try { _disposeCts.Cancel(); } catch { }
+        // 合成模式下先从窗口宿主注销，确保槽位视觉树先摘除 RootVisualTarget 再释放 COM 对象
+        if (_isCompositionMode && _hostWindow?.NativeViewHostOrNull is { } hostManager)
+            hostManager.Unregister(this);
         // 先调用 remove_* 摘除全部事件回调，再安全释放托管侧引用计数（绝不在 COM 仍持有引用时强制 free）
         for (int i = 0; i < _eventHandlers.Count; i++)
         {
@@ -1143,14 +1440,24 @@ internal sealed unsafe class Win32WebViewInstance : WebViewInstance
             entry.Handler.ReleaseManagedRef();
         }
         _eventHandlers.Clear();
+        if (_compositionController != IntPtr.Zero)
+        {
+            var putTarget = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)
+                WebView2Com.GetVtableSlot(_compositionController, WebView2VtableSlots.CompositionController_put_RootVisualTarget);
+            _ = putTarget(_compositionController, IntPtr.Zero);
+        }
         if (_controller != IntPtr.Zero)
         {
             var closeFn = (delegate* unmanaged[Stdcall]<IntPtr, int>)WebView2Com.GetVtableSlot(_controller, WebView2VtableSlots.Controller_Close);
             closeFn(_controller);
         }
+        WebView2Com.Release(_compositionController3); _compositionController3 = IntPtr.Zero;
+        WebView2Com.Release(_compositionController); _compositionController = IntPtr.Zero;
+        WebView2Com.Release(_controller3); _controller3 = IntPtr.Zero;
         WebView2Com.Release(_controller2); _controller2 = IntPtr.Zero;
         WebView2Com.Release(_webView); _webView = IntPtr.Zero;
         WebView2Com.Release(_controller); _controller = IntPtr.Zero;
+        WebView2Com.Release(_environment3); _environment3 = IntPtr.Zero;
         _environmentLease?.Dispose(); _environmentLease = null; _environment = IntPtr.Zero;
         if (_hostHwnd != IntPtr.Zero)
         {

@@ -211,11 +211,29 @@ public interface IWin32WindowSurface
     void NotifyGpuFramePresented() { }
 
     /// <summary>
-    /// 窗口是否需要逐像素透明合成交换链（启用 <c>TransparentBackground</c> 或系统 Mica / Acrylic 材质时为 true）。
-    /// 为 true 时，D3D11 后端优先走 DirectComposition（<c>CreateSwapChainForComposition</c> + <c>DXGI_ALPHA_MODE_PREMULTIPLIED</c>），
-    /// 使透明像素透出底层桌面或 DWM 材质；不可用时自动回退标准 HWND 交换链。
+    /// 窗口是否需要走 DirectComposition 合成交换链（启用 <c>TransparentBackground</c>、系统 Mica / Acrylic 材质，
+    /// 或挂载了合成型原生子视图如 WebView2 时为 true）。
+    /// 为 true 时，D3D11 后端优先走 DirectComposition（<c>CreateSwapChainForComposition</c>），
+    /// 并经 <see cref="TryAttachCompositionSwapChain"/> 挂入窗口级视觉树；不可用时自动回退标准 HWND 交换链。
     /// </summary>
     bool RequiresCompositionSwapChain => false;
+
+    /// <summary>
+    /// 合成交换链是否需要预乘 Alpha（<c>DXGI_ALPHA_MODE_PREMULTIPLIED</c>）。
+    /// 仅启用 <c>TransparentBackground</c> 或系统材质时为 true；普通不透明窗口为承载合成原生子视图开启合成交换链时为 false
+    /// （使用 <c>DXGI_ALPHA_MODE_IGNORE</c>）。
+    /// </summary>
+    bool RequiresPremultipliedSwapChainAlpha => RequiresCompositionSwapChain;
+
+    /// <summary>
+    /// 将已创建的 <c>IDXGISwapChain1*</c> 挂接到窗口级 DirectComposition 视觉树的底层 <c>SwapChainVisual</c> 并提交。
+    /// 返回 true 表示宿主已接管 DirectComposition 目标，RHI 无需自行调用 <c>CreateTargetForHwnd</c>；
+    /// 返回 false 表示该表面不托管视觉树，RHI 可自行创建私有 DirectComposition 目标。
+    /// </summary>
+    bool TryAttachCompositionSwapChain(IntPtr swapChain) => false;
+
+    /// <summary>从宿主 <c>SwapChainVisual</c> 摘除当前交换链并提交（重建、设备丢失或销毁时调用）。</summary>
+    void DetachCompositionSwapChain() { }
 
     /// <summary>
     /// 呈现重置代次：当窗口原生属性变化导致现有 HWND 交换链需要重建时递增（例如运行期切换 <c>SetWindowDisplayAffinity</c> / #296）。

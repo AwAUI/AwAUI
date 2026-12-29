@@ -20,12 +20,21 @@ public static class WebView2VtableSlots
     public const int Env_CreateCoreWebView2Controller = 3;
     public const int Env_CreateWebResourceResponse = 4;
 
+    // ICoreWebView2Environment3 (IID: 80A22AE3-BE7C-4CE2-AFE1-5A50056CDEEB)
+    public const int Env3_CreateCoreWebView2CompositionController = 9;
+    public const int Env3_CreateCoreWebView2PointerInfo = 10;
+
     // ICoreWebView2Environment10 (IID: EE0EB9DF-6F12-46CE-B53F-3F47B9C928E0)
     public const int Env10_CreateCoreWebView2ControllerOptions = 20;
     public const int Env10_CreateCoreWebView2ControllerWithOptions = 21;
+    public const int Env10_CreateCoreWebView2CompositionControllerWithOptions = 22;
 
     // ICoreWebView2ControllerOptions (IID: 12AAE616-8CCB-44EC-BCB3-EB1831881635)
     public const int ControllerOptions_put_IsInPrivateModeEnabled = 6;
+
+    // ICoreWebView2ControllerOptions3 (IID: B32B191A-8998-57CA-B7CB-E04617E4CE4A)
+    public const int ControllerOptions3_get_DefaultBackgroundColor = 9;
+    public const int ControllerOptions3_put_DefaultBackgroundColor = 10;
 
     // ICoreWebView2Controller (IID: 4D00C0D1-9434-4EB6-8078-8697A560334F)
     public const int Controller_put_IsVisible = 4;
@@ -33,11 +42,89 @@ public static class WebView2VtableSlots
     public const int Controller_put_ZoomFactor = 8;
     public const int Controller_MoveFocus = 12;
     public const int Controller_add_MoveFocusRequested = 13;
+    public const int Controller_remove_MoveFocusRequested = 14;
+    public const int Controller_add_GotFocus = 15;
+    public const int Controller_remove_GotFocus = 16;
+    public const int Controller_add_LostFocus = 17;
+    public const int Controller_remove_LostFocus = 18;
+    public const int Controller_add_AcceleratorKeyPressed = 19;
+    public const int Controller_remove_AcceleratorKeyPressed = 20;
+    public const int Controller_NotifyParentWindowPositionChanged = 23;
     public const int Controller_Close = 24;
     public const int Controller_get_CoreWebView2 = 25;
 
     // ICoreWebView2Controller2 (IID: C979903E-D4CA-4228-92EB-47EE3FA96EAB)
     public const int Controller2_put_DefaultBackgroundColor = 27;
+
+    // ICoreWebView2Controller3 (IID: F9614724-5D2B-41DC-AEF7-73D62B51543B)
+    public const int Controller3_get_RasterizationScale = 28;
+    public const int Controller3_put_RasterizationScale = 29;
+    public const int Controller3_get_ShouldDetectMonitorScaleChanges = 30;
+    public const int Controller3_put_ShouldDetectMonitorScaleChanges = 31;
+    public const int Controller3_get_BoundsMode = 34;
+    public const int Controller3_put_BoundsMode = 35;
+
+    // ICoreWebView2CompositionController (直接继承 IUnknown; IID: 3DF9B733-B9AE-4A15-86B4-EB9EE9826469)
+    public const int CompositionController_get_RootVisualTarget = 3;
+    public const int CompositionController_put_RootVisualTarget = 4;
+    public const int CompositionController_SendMouseInput = 5;
+    public const int CompositionController_SendPointerInput = 6;
+    public const int CompositionController_get_Cursor = 7;
+    public const int CompositionController_get_SystemCursorId = 8;
+    public const int CompositionController_add_CursorChanged = 9;
+    public const int CompositionController_remove_CursorChanged = 10;
+
+    // ICoreWebView2CompositionController2 (IID: 0B6A3D24-49CB-4806-BA20-B5E0734A7B26)
+    public const int CompositionController2_get_AutomationProvider = 11;
+
+    // ICoreWebView2CompositionController3 (IID: 9570570E-4D76-4361-9EE1-F04D0DBDFB1E)
+    public const int CompositionController3_DragEnter = 12;
+    public const int CompositionController3_DragLeave = 13;
+    public const int CompositionController3_DragOver = 14;
+    public const int CompositionController3_Drop = 15;
+
+    // ICoreWebView2PointerInfo (IID: E6995887-D10D-4F5D-9359-4CE46E4F96B9)
+    public const int PointerInfo_put_PointerKind = 4;
+    public const int PointerInfo_put_PointerId = 6;
+    public const int PointerInfo_put_FrameId = 8;
+    public const int PointerInfo_put_PointerFlags = 10;
+    public const int PointerInfo_put_PointerDeviceRect = 12;
+    public const int PointerInfo_put_DisplayRect = 14;
+    public const int PointerInfo_put_PixelLocation = 16;
+    public const int PointerInfo_put_HimetricLocation = 18;
+    public const int PointerInfo_put_PixelLocationRaw = 20;
+    public const int PointerInfo_put_HimetricLocationRaw = 22;
+    public const int PointerInfo_put_Time = 24;
+    public const int PointerInfo_put_HistoryCount = 26;
+    public const int PointerInfo_put_InputData = 28;
+    public const int PointerInfo_put_KeyStates = 30;
+    public const int PointerInfo_put_PerformanceCount = 32;
+    public const int PointerInfo_put_ButtonChangeKind = 34;
+    public const int PointerInfo_put_PenFlags = 36;
+    public const int PointerInfo_put_PenMask = 38;
+    public const int PointerInfo_put_PenPressure = 40;
+    public const int PointerInfo_put_PenRotation = 42;
+    public const int PointerInfo_put_PenTiltX = 44;
+    public const int PointerInfo_put_PenTiltY = 46;
+    public const int PointerInfo_put_TouchFlags = 48;
+    public const int PointerInfo_put_TouchMask = 50;
+    public const int PointerInfo_put_TouchContact = 52;
+    public const int PointerInfo_put_TouchContactRaw = 54;
+    public const int PointerInfo_put_TouchOrientation = 56;
+    public const int PointerInfo_put_TouchPressure = 58;
+
+    // COREWEBVIEW2_BOUNDS_MODE / COREWEBVIEW2_MOVE_FOCUS_REASON / COREWEBVIEW2_POINTER_EVENT_KIND
+    public const int BoundsMode_UseRawPixels = 0;
+    public const int BoundsMode_UseRasterizationScale = 1;
+    public const int MoveFocusReason_Programmatic = 0;
+    public const int MoveFocusReason_Next = 1;
+    public const int MoveFocusReason_Previous = 2;
+    public const uint PointerEventKind_Update = 581;
+    public const uint PointerEventKind_Down = 582;
+    public const uint PointerEventKind_Up = 583;
+    public const uint PointerEventKind_Enter = 585;
+    public const uint PointerEventKind_Leave = 586;
+    public const uint PointerEventKind_Activate = 587;
 
     // ICoreWebView2 (IID: 76ECEACB-0462-4D94-AC83-423A6793775E)
     public const int WebView_get_Settings = 3;
@@ -134,13 +221,22 @@ internal static class WebView2Guids
     public static readonly Guid ISequentialStream = new("0C733A30-2A1C-11CE-ADE5-00AA0044773D");
     public static readonly Guid IStream = new("0000000C-0000-0000-C000-000000000046");
     public static readonly Guid IAgileObject = new("94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90");
+    public static readonly Guid ICoreWebView2Controller = new("4D00C0D1-9434-4EB6-8078-8697A560334F");
     public static readonly Guid ICoreWebView2Controller2 = new("C979903E-D4CA-4228-92EB-47EE3FA96EAB");
+    public static readonly Guid ICoreWebView2Controller3 = new("F9614724-5D2B-41DC-AEF7-73D62B51543B");
+    public static readonly Guid ICoreWebView2ControllerOptions3 = new("B32B191A-8998-57CA-B7CB-E04617E4CE4A");
+    public static readonly Guid ICoreWebView2CompositionController = new("3DF9B733-B9AE-4A15-86B4-EB9EE9826469");
+    public static readonly Guid ICoreWebView2CompositionController2 = new("0B6A3D24-49CB-4806-BA20-B5E0734A7B26");
+    public static readonly Guid ICoreWebView2CompositionController3 = new("9570570E-4D76-4361-9EE1-F04D0DBDFB1E");
+    public static readonly Guid ICoreWebView2Environment3 = new("80A22AE3-BE7C-4CE2-AFE1-5A50056CDEEB");
     public static readonly Guid ICoreWebView2Environment10 = new("EE0EB9DF-6F12-46CE-B53F-3F47B9C928E0");
     public static readonly Guid ICoreWebView2Settings2 = new("EE9A0F68-F46C-4E32-AC23-EF8CAC224D2A");
+    public static readonly Guid ICoreWebView2PointerInfo = new("E6995887-D10D-4F5D-9359-4CE46E4F96B9");
     public static readonly Guid ICoreWebView2NavigationCompletedEventArgs2 = new("FDF8B738-EE1E-4DB2-A329-8D7D7B74D792");
     public static readonly Guid CreateEnvironmentCompletedHandler = new("4E8A3389-C9D8-4BD2-B6B5-124FEE6CC14D");
     public static readonly Guid CapturePreviewCompletedHandler = new("697E05E9-3D8F-45FA-96F4-8FFE1EDEDAF5");
     public static readonly Guid CreateControllerCompletedHandler = new("6C4819F3-C9B7-4260-8127-C9F5BDE7F68C");
+    public static readonly Guid CreateCompositionControllerCompletedHandler = new("02FAB84B-1428-4FB7-AD45-1B2E64736184");
     public static readonly Guid ExecuteScriptCompletedHandler = new("49511172-CC67-4BCA-9923-137112F4C4CC");
     public static readonly Guid NavigationStartingHandler = new("9ADBE429-F36D-432B-9DDC-F8881FBD76E3");
     public static readonly Guid NavigationCompletedHandler = new("D33A35BF-1C49-4F98-93AB-006E0533FE1C");
@@ -148,7 +244,10 @@ internal static class WebView2Guids
     public static readonly Guid DocumentTitleChangedHandler = new("F5F2B923-953E-4042-9F95-F3A118E1AFD4");
     public static readonly Guid ProcessFailedHandler = new("79E0AEA4-990B-42D9-AA1D-0FCC2E5BC7F1");
     public static readonly Guid NewWindowRequestedHandler = new("D4C185FE-C81C-4989-97AF-2D3FA7AB5651");
-    public static readonly Guid MoveFocusRequestedHandler = new("2D6AA13B-3839-4A15-92FC-D88B3C0D9C9D");
+    public static readonly Guid MoveFocusRequestedHandler = new("69035451-6DC7-4CB8-9BCE-B2BD70AD289F");
+    public static readonly Guid FocusChangedHandler = new("05EA24BD-6452-4926-9014-4B82B498135D");
+    public static readonly Guid CursorChangedHandler = new("9DA43CCC-26E1-4DAD-B56C-D8961C94C571");
+    public static readonly Guid AcceleratorKeyPressedHandler = new("B29C7E28-FA79-41A8-8E44-65811C76DCB2");
     public static readonly Guid WebResourceRequestedHandler = new("AB00B74C-15F1-4646-80E8-E76341D25D71");
     public static readonly Guid ICoreWebView2EnvironmentOptions = new("2FDE08A8-1E9A-4766-8C05-95A9CEB9D1C5");
     public static readonly Guid ICoreWebView2EnvironmentOptions4 = new("AC52D13F-0D38-475A-9DCA-876580D6793E");
@@ -157,6 +256,9 @@ internal static class WebView2Guids
 
 [StructLayout(LayoutKind.Sequential)]
 internal struct RECT { public int Left, Top, Right, Bottom; }
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct POINT { public int X, Y; }
 
 [StructLayout(LayoutKind.Sequential)]
 internal struct COREWEBVIEW2_COLOR { public byte A, R, G, B; }

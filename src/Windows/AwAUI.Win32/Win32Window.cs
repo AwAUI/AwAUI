@@ -129,6 +129,9 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     Win32DragSource? _dragSource;
     Win32NativeMenuBar? _menuBar;
     Win32NativeViewHostManager? _nativeViewHost;
+    Win32CompositionHost? _compositionHost;
+    bool _compositionHostAttempted;
+    bool _compositionViewsEverAttached;
 
     internal Win32Window(Win32Platform platform, WindowOptions options)
     {
@@ -922,6 +925,50 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             if (host is T hostFeature) return hostFeature;
         }
         return _platform.AppearancePreference as T ?? _platform.ReducedMotionPreference as T;
+    }
+
+    /// <summary>窗口级 DirectComposition 视觉树宿主（design/60 D101）；尚未初始化或系统不支持时为 null。</summary>
+    internal Win32CompositionHost? CompositionHost => _compositionHost;
+
+    internal Win32NativeViewHostManager? NativeViewHostOrNull => _nativeViewHost;
+
+    internal bool CanHostCompositionViews
+    {
+        get
+        {
+            if (_closed || _hwnd == IntPtr.Zero || !SupportsDirectComposition)
+                return false;
+            // 若外部非 DComp GPU 后端（如手工启用的 Vulkan/GLES）在明确需要合成交换链时仍未接入宿主视觉树，则回退窗口化路径。
+            if (_surface.IsGpuPresented && !_surface.IsUsingHostCompositionSwapChain && _surface.RequiresCompositionSwapChain)
+                return false;
+            return TryEnsureCompositionHost() is not null;
+        }
+    }
+
+    internal Win32CompositionHost? TryEnsureCompositionHost()
+    {
+        if (_compositionHost is { IsDisposed: false }) return _compositionHost;
+        if (_compositionHostAttempted || _closed || _hwnd == IntPtr.Zero || !SupportsDirectComposition)
+            return null;
+        _compositionHostAttempted = true;
+        _compositionHost = Win32CompositionHost.TryCreate(_hwnd);
+        return _compositionHost;
+    }
+
+    internal void OnCompositionSlotCountChanged(int count)
+    {
+        if (count > 0 && !_compositionViewsEverAttached)
+        {
+            _compositionViewsEverAttached = true;
+            // 不透明窗口此前若在跑 CreateSwapChainForHwnd，通知 UIHost 呈现表面已切换并触发重绘，
+            // 使静止窗口也在下一帧立即将 D3D11Swapchain 升级为 CreateSwapChainForComposition 并挂入宿主树。
+            if (!_closed && _hwnd != IntPtr.Zero)
+            {
+                (Events as IWindowLifecycleEvents)?.OnPresentationInvalidated();
+                InvalidateForFrame();
+                RequestFrame();
+            }
+        }
     }
 
     /// <summary>所属平台（拖放 / 菜单等特性需要消息队列与调度器）。</summary>
@@ -2285,6 +2332,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 RefreshLcdText();
                 RaisePositionChangedIfNeeded();
                 RefreshAccessibilityGeometry();
+                _nativeViewHost?.NotifyParentWindowPositionChanged();
                 return IntPtr.Zero;
 
             case WM_SIZE:
@@ -2305,6 +2353,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                         bool resized = CheckResize();
                         RaisePositionChangedIfNeeded();
                         RefreshAccessibilityGeometry();
+                        _nativeViewHost?.NotifyParentWindowPositionChanged();
                         RaiseStateChangedIfNeeded();
                         if (Win32ResizePresentationLogic.ShouldPresentSynchronously(
                                 sizeChanged: resized,
@@ -2396,6 +2445,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 CheckResize();
                 RaisePositionChangedIfNeeded();
                 RefreshAccessibilityGeometry();
+                _nativeViewHost?.NotifyParentWindowPositionChanged();
                 RequestFrame();
                 return IntPtr.Zero;
             }
@@ -2403,6 +2453,11 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             case WM_SETCURSOR:
                 if (LoWord(lParam) == HTCLIENT)
                 {
+                    if (_nativeViewHost is { HasCompositionSlots: true } && _nativeViewHost.TryGetHoverCursor(out var embeddedCursor))
+                    {
+                        User32.SetCursor(embeddedCursor);
+                        return new IntPtr(1);
+                    }
                     User32.SetCursor(_cursor);
                     return new IntPtr(1);
                 }
@@ -2432,33 +2487,61 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 break;
 
             case WM_MOUSEMOVE:
-                if (!ShouldIgnoreSyntheticMouseMessage()) OnMouseMove(wParam, lParam);
+                if (!ShouldIgnoreSyntheticMouseMessage())
+                {
+                    if (TryDispatchCompositionMouse(msg, wParam, lParam, out _)) return IntPtr.Zero;
+                    OnMouseMove(wParam, lParam);
+                }
                 return IntPtr.Zero;
 
             case WM_MOUSELEAVE:
+                _nativeViewHost?.HandleMouseLeave();
                 if (!_tracking) return IntPtr.Zero; // 已在释放捕获时处理过
                 _tracking = false;
                 if (!_ncTracking && !ShouldIgnoreSyntheticMouseMessage()) RaisePointer(RawPointerEventType.Leave, PointerButtons.None, _buttons, _lastPosition);
                 return IntPtr.Zero;
 
-            case WM_LBUTTONDOWN: if (!ShouldIgnoreSyntheticMouseMessage()) OnButton(true, PointerButtons.Left, wParam, lParam); return IntPtr.Zero;
-            case WM_LBUTTONUP: if (!ShouldIgnoreSyntheticMouseMessage()) OnButton(false, PointerButtons.Left, wParam, lParam); return IntPtr.Zero;
-            case WM_RBUTTONDOWN: if (!ShouldIgnoreSyntheticMouseMessage()) OnButton(true, PointerButtons.Right, wParam, lParam); return IntPtr.Zero;
-            case WM_RBUTTONUP: if (!ShouldIgnoreSyntheticMouseMessage()) OnButton(false, PointerButtons.Right, wParam, lParam); return IntPtr.Zero;
-            case WM_MBUTTONDOWN: if (!ShouldIgnoreSyntheticMouseMessage()) OnButton(true, PointerButtons.Middle, wParam, lParam); return IntPtr.Zero;
-            case WM_MBUTTONUP: if (!ShouldIgnoreSyntheticMouseMessage()) OnButton(false, PointerButtons.Middle, wParam, lParam); return IntPtr.Zero;
+            case WM_LBUTTONDOWN:
+                if (!ShouldIgnoreSyntheticMouseMessage() && !TryDispatchCompositionMouse(msg, wParam, lParam, out _))
+                    OnButton(true, PointerButtons.Left, wParam, lParam);
+                return IntPtr.Zero;
+            case WM_LBUTTONUP:
+                if (!ShouldIgnoreSyntheticMouseMessage() && !TryDispatchCompositionMouse(msg, wParam, lParam, out _))
+                    OnButton(false, PointerButtons.Left, wParam, lParam);
+                return IntPtr.Zero;
+            case WM_RBUTTONDOWN:
+                if (!ShouldIgnoreSyntheticMouseMessage() && !TryDispatchCompositionMouse(msg, wParam, lParam, out _))
+                    OnButton(true, PointerButtons.Right, wParam, lParam);
+                return IntPtr.Zero;
+            case WM_RBUTTONUP:
+                if (!ShouldIgnoreSyntheticMouseMessage() && !TryDispatchCompositionMouse(msg, wParam, lParam, out _))
+                    OnButton(false, PointerButtons.Right, wParam, lParam);
+                return IntPtr.Zero;
+            case WM_MBUTTONDOWN:
+                if (!ShouldIgnoreSyntheticMouseMessage() && !TryDispatchCompositionMouse(msg, wParam, lParam, out _))
+                    OnButton(true, PointerButtons.Middle, wParam, lParam);
+                return IntPtr.Zero;
+            case WM_MBUTTONUP:
+                if (!ShouldIgnoreSyntheticMouseMessage() && !TryDispatchCompositionMouse(msg, wParam, lParam, out _))
+                    OnButton(false, PointerButtons.Middle, wParam, lParam);
+                return IntPtr.Zero;
             case WM_XBUTTONDOWN:
             case WM_XBUTTONUP:
             {
-                int which = HiWord(wParam); // GET_XBUTTON_WPARAM
-                var button = which == XBUTTON1 ? PointerButtons.X1 : which == XBUTTON2 ? PointerButtons.X2 : PointerButtons.None;
-                if (button != PointerButtons.None && !ShouldIgnoreSyntheticMouseMessage()) OnButton(msg == WM_XBUTTONDOWN, button, wParam, lParam);
+                if (!ShouldIgnoreSyntheticMouseMessage())
+                {
+                    if (TryDispatchCompositionMouse(msg, wParam, lParam, out var compResult)) return compResult;
+                    int which = HiWord(wParam); // GET_XBUTTON_WPARAM
+                    var button = which == XBUTTON1 ? PointerButtons.X1 : which == XBUTTON2 ? PointerButtons.X2 : PointerButtons.None;
+                    if (button != PointerButtons.None) OnButton(msg == WM_XBUTTONDOWN, button, wParam, lParam);
+                }
                 return new IntPtr(1); // 文档要求 X 按钮消息返回 TRUE
             }
 
             case WM_MOUSEWHEEL:
             case WM_MOUSEHWHEEL:
-                if (!ShouldIgnoreSyntheticMouseMessage()) OnWheel(msg == WM_MOUSEHWHEEL, wParam, lParam);
+                if (!ShouldIgnoreSyntheticMouseMessage() && !TryDispatchCompositionMouse(msg, wParam, lParam, out _))
+                    OnWheel(msg == WM_MOUSEHWHEEL, wParam, lParam);
                 return IntPtr.Zero;
 
             case WM_SETTINGCHANGE:
@@ -2497,6 +2580,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 break;
 
             case WM_CAPTURECHANGED:
+                _nativeViewHost?.HandleCaptureChanged(lParam);
                 // 捕获被其他窗口夺走（如弹出菜单、Alt+Tab）且仍有按键按下：取消当前指针序列
                 if (lParam != _hwnd && _buttons != PointerButtons.None)
                 {
@@ -2548,12 +2632,14 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 Events?.OnFocusChanged(true);
                 _textInput?.EnsureContextAssociated();
                 _accessibility?.OnWindowFocusChanged(true);
+                _nativeViewHost?.HandleWindowFocusChanged(true);
                 return IntPtr.Zero;
 
             case WM_KILLFOCUS:
                 _chars.Reset();
                 _imeCharFilter.Reset();
                 _directManipulation?.OnFocusLost();
+                _nativeViewHost?.HandleWindowFocusChanged(false);
                 Events?.OnFocusChanged(false);
                 _accessibility?.OnWindowFocusChanged(false);
                 return IntPtr.Zero;
@@ -2822,12 +2908,16 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         DestroyIcons(_windowIconBig, _windowIconSmall);
         _windowIconBig = IntPtr.Zero;
         _windowIconSmall = IntPtr.Zero;
+        // 窗口销毁前先摘除所有原生/合成子视图，再通知框架关闭并销毁视觉树宿主
+        _nativeViewHost?.DisposeAll();
         try
         {
             Events?.OnClosed();
         }
         finally
         {
+            _compositionHost?.Dispose();
+            _compositionHost = null;
             _surface.Dispose();
             _platform.OnWindowClosed(this);
         }
@@ -2954,6 +3044,28 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         return ClientPoint(pt.X, pt.Y);
     }
 
+    bool TryDispatchCompositionMouse(uint msg, IntPtr wParam, IntPtr lParam, out IntPtr lResult)
+    {
+        lResult = IntPtr.Zero;
+        if (_nativeViewHost is not { HasCompositionSlots: true } host)
+            return false;
+
+        // 指针在合成子视图内移动时仍须保持 TME_LEAVE，避免直接从窗口边缘滑出时漏掉 WM_MOUSELEAVE。
+        if (msg == WM_MOUSEMOVE && !_tracking && IsInsideClient(lParam))
+        {
+            var tme = new TRACKMOUSEEVENT { cbSize = (uint)sizeof(TRACKMOUSEEVENT), dwFlags = TME_LEAVE, hwndTrack = _hwnd };
+            if (User32.TrackMouseEvent(&tme) != 0) _tracking = true;
+        }
+
+        bool handled = host.TryDispatchMouseMessage(msg, wParam, lParam, _buttons, out bool enteredFromHost, out lResult);
+        if (enteredFromHost && _tracking && !_ncTracking)
+        {
+            // 鼠标从自绘区域进入合成子视图：补发 Leave 让 AwAUI 按钮/浮层立即清除 :hover。
+            RaisePointer(RawPointerEventType.Leave, PointerButtons.None, _buttons, _lastPosition);
+        }
+        return handled;
+    }
+
     /// <summary>
     /// 处理触摸 / 笔的 WM_POINTER*。PT_MOUSE 默认不进 WM_POINTER（除非应用启用 EnableMouseInPointer，本后端不启用），
     /// 即使收到也交还 DefWindowProc 走既有鼠标路径；PT_TOUCHPAD 的原始触点不是屏幕坐标，不作为触摸点派发。
@@ -2967,6 +3079,14 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         // 其滚动由 WM_POINTERWHEEL/HWHEEL 路径处理；触点手势识别（pinch/rotate）需要 InteractionContext，超出本层。
         if (info.pointerType == Win32Pointer.TypeTouchpad) return true;
         if (!Win32Pointer.IsContactDevice(info.pointerType)) return false;
+
+        if (_nativeViewHost is { HasCompositionSlots: true } host
+            && host.TryDispatchPointerMessage(msg, pointerId, in info))
+        {
+            _lastNonMousePointerTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+            return true;
+        }
+
         if (!Win32Pointer.TryMapEventType(msg, info.pointerFlags, out var type)) return true;
 
         bool wasInContact = _activePointerContacts.Contains(pointerId);
@@ -2999,6 +3119,14 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         uint pointerId = (uint)LoWord(wParam);
         if (!TryGetPointerInfo(pointerId, out var info)) return false;
         if (info.pointerType != Win32Pointer.TypeTouchpad) return false;
+        // 光标落在合成 WebView 上方时不绑定 AwAUI DirectManipulation，让精密触控板回落高分辨率滚轮再转发给 WebView2（design/60 §6.2）
+        if (_nativeViewHost is { HasCompositionSlots: true } host)
+        {
+            POINT pt;
+            if (User32.GetCursorPos(&pt) != 0 && User32.ScreenToClient(_hwnd, &pt) != 0
+                && host.ShouldBypassDirectManipulation(pt.X, pt.Y))
+                return false;
+        }
         TryInitDirectManipulation();
         if (_directManipulation is null) return false;
         return _directManipulation.OnTouchpadHitTest(pointerId, CurrentCursorPositionOrFallback(_lastPosition));
@@ -3013,11 +3141,18 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         uint pointerId = (uint)LoWord(wParam);
         if (!TryGetPointerInfo(pointerId, out var info)) return false;
         if (info.pointerType is not (Win32Pointer.TypeTouch or Win32Pointer.TypePen or Win32Pointer.TypeTouchpad)) return false;
+        int raw = info.InputData != 0 ? info.InputData : (short)HiWord(wParam);
+        if (_nativeViewHost is { HasCompositionSlots: true } host)
+        {
+            var clientPt = new POINT { X = (short)LoWord(lParam), Y = (short)HiWord(lParam) };
+            User32.ScreenToClient(_hwnd, &clientPt);
+            if (host.TryDispatchPointerWheel(horizontal, raw, clientPt.X, clientPt.Y, wParam))
+                return true;
+        }
         // DirectManipulation 正在接管精密触控板手势时忽略重复的触控板回退滚轮消息
         if (info.pointerType == Win32Pointer.TypeTouchpad && _directManipulation is { IsActive: true }) return true;
         if (!_wheelSettingsRead) ReadWheelSettings();
 
-        int raw = info.InputData != 0 ? info.InputData : (short)HiWord(wParam);
         bool forcePrecise = info.pointerType == Win32Pointer.TypeTouchpad;
         if (!_wheel.Translate(horizontal, raw, ClientSize, out float dx, out float dy, out var mode, out bool precise, forcePrecise)) return true;
         var position = PointerPositionFromLParam(lParam);
@@ -3226,6 +3361,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         IntPtr _bits;
         PixelSize _size;
         bool _gpuPresented;
+        bool _usingHostCompositionSwapChain;
         bool _framePresented;
         bool _hasRenderedContent;
         bool _needsFullBlit;
@@ -3259,16 +3395,39 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         internal void ResetSoftwareTiming() => _softwareTiming?.ResetRaster();
 
         internal bool IsGpuPresented => _gpuPresented;
+        internal bool IsUsingHostCompositionSwapChain => _usingHostCompositionSwapChain;
 
         public void SetGpuPresented(bool active)
         {
             _gpuPresented = active;
+            if (!active) _usingHostCompositionSwapChain = false;
             if (active) _needsFullBlit = true;
         }
 
         public void NotifyGpuFramePresented() => _framePresented = true;
 
-        public bool RequiresCompositionSwapChain => _owner._transparentBackground || _owner._backdrop != WindowBackdrop.None;
+        public bool RequiresCompositionSwapChain =>
+            _owner._transparentBackground
+            || _owner._backdrop != WindowBackdrop.None
+            || _owner._compositionViewsEverAttached;
+
+        public bool RequiresPremultipliedSwapChainAlpha =>
+            _owner._transparentBackground || _owner._backdrop != WindowBackdrop.None;
+
+        public bool TryAttachCompositionSwapChain(IntPtr swapChain)
+        {
+            var host = _owner.TryEnsureCompositionHost();
+            if (host is null || !host.TryAttachSwapChain(swapChain))
+                return false;
+            _usingHostCompositionSwapChain = true;
+            return true;
+        }
+
+        public void DetachCompositionSwapChain()
+        {
+            _usingHostCompositionSwapChain = false;
+            _owner._compositionHost?.DetachSwapChain();
+        }
 
         internal void ResetFramePresented()
         {

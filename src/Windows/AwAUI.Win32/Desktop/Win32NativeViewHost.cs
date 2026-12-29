@@ -32,25 +32,76 @@ public static class Win32NativeViewLayoutMath
         public override int GetHashCode() => unchecked((((X * 397) ^ Y) * 397 ^ Width) * 397 ^ Height);
     }
 
+    /// <summary>四角独立物理像素圆角半径（供 DirectComposition <c>IDCompositionRectangleClip</c> 抗锯齿圆角与圆角命中测试使用）。</summary>
+    public readonly struct CornerRadiiPx : IEquatable<CornerRadiiPx>
+    {
+        public CornerRadiiPx(float topLeft, float topRight, float bottomRight, float bottomLeft)
+        {
+            TopLeft = Sanitize(topLeft);
+            TopRight = Sanitize(topRight);
+            BottomRight = Sanitize(bottomRight);
+            BottomLeft = Sanitize(bottomLeft);
+        }
+
+        public CornerRadiiPx(float uniform) : this(uniform, uniform, uniform, uniform) { }
+
+        static float Sanitize(float v) => v > 0f && !float.IsNaN(v) && !float.IsInfinity(v) ? v : 0f;
+
+        public float TopLeft { get; }
+        public float TopRight { get; }
+        public float BottomRight { get; }
+        public float BottomLeft { get; }
+        public bool IsZero => TopLeft <= 0f && TopRight <= 0f && BottomRight <= 0f && BottomLeft <= 0f;
+        public static CornerRadiiPx Zero => default;
+
+        public bool Equals(CornerRadiiPx other) =>
+            TopLeft.Equals(other.TopLeft)
+            && TopRight.Equals(other.TopRight)
+            && BottomRight.Equals(other.BottomRight)
+            && BottomLeft.Equals(other.BottomLeft);
+
+        public override bool Equals(object? obj) => obj is CornerRadiiPx other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = TopLeft.GetHashCode();
+                hash = (hash * 397) ^ TopRight.GetHashCode();
+                hash = (hash * 397) ^ BottomRight.GetHashCode();
+                hash = (hash * 397) ^ BottomLeft.GetHashCode();
+                return hash;
+            }
+        }
+    }
+
     public readonly struct Frames : IEquatable<Frames>
     {
         public Frames(PixelRect32 clipContainer, PixelRect32 childInClip, int cornerRadiusPx, bool isVisible)
+            : this(clipContainer, childInClip, cornerRadiusPx, cornerRadiusPx > 0 ? new CornerRadiiPx(cornerRadiusPx) : CornerRadiiPx.Zero, isVisible)
+        {
+        }
+
+        public Frames(PixelRect32 clipContainer, PixelRect32 childInClip, int cornerRadiusPx, CornerRadiiPx radiiPx, bool isVisible)
         {
             ClipContainer = clipContainer;
             ChildInClip = childInClip;
             CornerRadiusPx = cornerRadiusPx;
+            RadiiPx = radiiPx;
             IsVisible = isVisible;
         }
 
         public PixelRect32 ClipContainer { get; }
         public PixelRect32 ChildInClip { get; }
         public int CornerRadiusPx { get; }
+        public CornerRadiiPx RadiiPx { get; }
         public bool IsVisible { get; }
 
         public bool Equals(Frames other) =>
             ClipContainer.Equals(other.ClipContainer)
             && ChildInClip.Equals(other.ChildInClip)
             && CornerRadiusPx == other.CornerRadiusPx
+            && RadiiPx.Equals(other.RadiiPx)
             && IsVisible == other.IsVisible;
 
         public override bool Equals(object? obj) => obj is Frames other && Equals(other);
@@ -60,7 +111,7 @@ public static class Win32NativeViewLayoutMath
     public static Frames Compute(in NativeViewLayout layout)
     {
         if (!layout.IsVisible || layout.Bounds.IsEmpty || layout.ClipRect.IsEmpty)
-            return new Frames(default, default, 0, isVisible: false);
+            return new Frames(default, default, 0, CornerRadiiPx.Zero, isVisible: false);
 
         double scale = layout.RenderScale > 0 ? layout.RenderScale : 1.0;
         int clipLeft = (int)Math.Round(layout.ClipRect.Left * scale);
@@ -70,7 +121,7 @@ public static class Win32NativeViewLayoutMath
         int clipW = Math.Max(0, clipRight - clipLeft);
         int clipH = Math.Max(0, clipBottom - clipTop);
         if (clipW <= 0 || clipH <= 0)
-            return new Frames(default, default, 0, isVisible: false);
+            return new Frames(default, default, 0, CornerRadiiPx.Zero, isVisible: false);
 
         int boundsLeft = (int)Math.Round(layout.Bounds.Left * scale);
         int boundsTop = (int)Math.Round(layout.Bounds.Top * scale);
@@ -80,23 +131,82 @@ public static class Win32NativeViewLayoutMath
         int boundsH = Math.Max(0, boundsBottom - boundsTop);
 
         var r = layout.ClipRadius;
-        float maxRadius = Math.Max(Math.Max(r.TopLeft, r.TopRight), Math.Max(r.BottomRight, r.BottomLeft));
-        int radiusPx = maxRadius > 0 ? Math.Max(0, (int)Math.Round(maxRadius * scale)) : 0;
+        var radii = ClampCornerRadii(
+            (float)(r.TopLeft * scale),
+            (float)(r.TopRight * scale),
+            (float)(r.BottomRight * scale),
+            (float)(r.BottomLeft * scale),
+            clipW,
+            clipH);
+        float maxRadius = Math.Max(Math.Max(radii.TopLeft, radii.TopRight), Math.Max(radii.BottomRight, radii.BottomLeft));
+        int radiusPx = maxRadius > 0f ? Math.Max(0, (int)Math.Round(maxRadius)) : 0;
 
         return new Frames(
             new PixelRect32(clipLeft, clipTop, clipW, clipH),
             new PixelRect32(boundsLeft - clipLeft, boundsTop - clipTop, boundsW, boundsH),
             radiusPx,
+            radii,
             isVisible: true);
     }
+
+    /// <summary>按 CSS Backgrounds &amp; Borders 规范等比缩放相邻半径，避免超大 <c>border-radius</c> 导致裁剪几何退化。</summary>
+    public static CornerRadiiPx ClampCornerRadii(float tl, float tr, float br, float bl, int widthPx, int heightPx)
+    {
+        if (widthPx <= 0 || heightPx <= 0) return CornerRadiiPx.Zero;
+        tl = tl > 0f && !float.IsNaN(tl) && !float.IsInfinity(tl) ? tl : 0f;
+        tr = tr > 0f && !float.IsNaN(tr) && !float.IsInfinity(tr) ? tr : 0f;
+        br = br > 0f && !float.IsNaN(br) && !float.IsInfinity(br) ? br : 0f;
+        bl = bl > 0f && !float.IsNaN(bl) && !float.IsInfinity(bl) ? bl : 0f;
+        if (tl == 0f && tr == 0f && br == 0f && bl == 0f) return CornerRadiiPx.Zero;
+
+        float factor = 1f;
+        if (tl + tr > 0f) factor = Math.Min(factor, widthPx / (tl + tr));
+        if (bl + br > 0f) factor = Math.Min(factor, widthPx / (bl + br));
+        if (tl + bl > 0f) factor = Math.Min(factor, heightPx / (tl + bl));
+        if (tr + br > 0f) factor = Math.Min(factor, heightPx / (tr + br));
+        if (factor < 1f)
+        {
+            tl *= factor;
+            tr *= factor;
+            br *= factor;
+            bl *= factor;
+        }
+        return new CornerRadiiPx(tl, tr, br, bl);
+    }
+
+    /// <summary>物理像素点是否落在带四角独立圆角的裁剪矩形内部（像素中心采样，圆角外区域穿透回 AwAUI）。</summary>
+    public static bool HitTestRoundedRect(int x, int y, in PixelRect32 clip, in CornerRadiiPx radii)
+    {
+        if (clip.Width <= 0 || clip.Height <= 0) return false;
+        if (x < clip.X || y < clip.Y || x >= clip.X + clip.Width || y >= clip.Y + clip.Height) return false;
+        if (radii.IsZero) return true;
+
+        float px = (x - clip.X) + 0.5f;
+        float py = (y - clip.Y) + 0.5f;
+        float w = clip.Width;
+        float h = clip.Height;
+
+        if (radii.TopLeft > 0f && px < radii.TopLeft && py < radii.TopLeft)
+            return InsideCornerCircle(px - radii.TopLeft, py - radii.TopLeft, radii.TopLeft);
+        if (radii.TopRight > 0f && px > w - radii.TopRight && py < radii.TopRight)
+            return InsideCornerCircle(px - (w - radii.TopRight), py - radii.TopRight, radii.TopRight);
+        if (radii.BottomRight > 0f && px > w - radii.BottomRight && py > h - radii.BottomRight)
+            return InsideCornerCircle(px - (w - radii.BottomRight), py - (h - radii.BottomRight), radii.BottomRight);
+        if (radii.BottomLeft > 0f && px < radii.BottomLeft && py > h - radii.BottomLeft)
+            return InsideCornerCircle(px - radii.BottomLeft, py - (h - radii.BottomLeft), radii.BottomLeft);
+        return true;
+    }
+
+    static bool InsideCornerCircle(float dx, float dy, float radius) =>
+        (dx * dx) + (dy * dy) <= radius * radius;
 }
 
 /// <summary>
-/// Win32 窗口级原生子视图宿主管理器（design/31 §4.1）：
-/// 在主 <c>HWND</c>（已开启 <c>WS_CLIPCHILDREN</c>）下为每个原生子视图创建外层裁剪容器 <c>HWND</c>，
-/// 并用 <c>BeginDeferWindowPos / DeferWindowPos / EndDeferWindowPos</c> 在单帧内原子同步。
+/// Win32 窗口级原生子视图宿主管理器（design/31 §4.1、design/60 D102）：
+/// 同时支持传统子 <c>HWND</c>（外层裁剪容器 + <c>DeferWindowPos</c>）与 DirectComposition 合成视觉槽位
+/// （<see cref="IWin32EmbeddedView"/> + 单次 <c>Commit</c>）。
 /// </summary>
-internal sealed unsafe class Win32NativeViewHostManager : NativeViewHostManager
+internal sealed unsafe partial class Win32NativeViewHostManager : NativeViewHostManager
 {
     readonly Win32Window _window;
     readonly List<Win32NativeViewSlot> _slots = new();
@@ -109,7 +219,20 @@ internal sealed unsafe class Win32NativeViewHostManager : NativeViewHostManager
     public override NativeViewSlot Attach(NativeViewHandle handle)
     {
         if (handle.Handle == IntPtr.Zero)
-            throw new ArgumentException("Win32 NativeViewHandle must specify a non-zero HWND.", nameof(handle));
+            throw new ArgumentException("Win32 NativeViewHandle must specify a non-zero handle.", nameof(handle));
+
+        if (_embeddedViews is not null && _embeddedViews.TryGetValue(handle.Handle, out var embedded))
+        {
+            var host = _window.TryEnsureCompositionHost()
+                ?? throw new InvalidOperationException("DirectComposition host is unavailable for this Win32Window.");
+            if (!host.TryCreateOverlaySlotVisuals(out IntPtr clipVisual, out IntPtr contentVisual, out IntPtr rectClip))
+                throw new InvalidOperationException("Failed to create DirectComposition visuals for embedded native view.");
+
+            var compSlot = new Win32CompositionViewSlot(this, host, handle, embedded, clipVisual, contentVisual, rectClip);
+            _compositionSlots.Add(compSlot);
+            _window.OnCompositionSlotCountChanged(_compositionSlots.Count);
+            return compSlot;
+        }
 
         IntPtr parentHwnd = _window.Handle;
         IntPtr clipHwnd;
@@ -139,6 +262,7 @@ internal sealed unsafe class Win32NativeViewHostManager : NativeViewHostManager
 
     public override void BeginLayoutTransaction()
     {
+        _inTransaction = true;
         if (_slots.Count == 0 || _hdwp != IntPtr.Zero) return;
         // 仅批量提交同一父窗口下的外层裁剪容器 _clipHwnd（Win32 DeferWindowPos 要求同父窗口）
         _hdwp = User32.BeginDeferWindowPos(Math.Max(1, _slots.Count));
@@ -146,10 +270,14 @@ internal sealed unsafe class Win32NativeViewHostManager : NativeViewHostManager
 
     public override void EndLayoutTransaction()
     {
-        if (_hdwp == IntPtr.Zero) return;
-        IntPtr hdwp = _hdwp;
-        _hdwp = IntPtr.Zero;
-        User32.EndDeferWindowPos(hdwp);
+        _inTransaction = false;
+        if (_hdwp != IntPtr.Zero)
+        {
+            IntPtr hdwp = _hdwp;
+            _hdwp = IntPtr.Zero;
+            User32.EndDeferWindowPos(hdwp);
+        }
+        FlushCompositionChanges();
     }
 
     internal void PositionWindow(IntPtr hwnd, int x, int y, int w, int h, uint flags)
@@ -172,6 +300,9 @@ internal sealed unsafe class Win32NativeViewHostManager : NativeViewHostManager
     internal void DisposeAll()
     {
         EndLayoutTransaction();
+        for (int i = _compositionSlots.Count - 1; i >= 0; i--) _compositionSlots[i].Dispose();
+        _compositionSlots.Clear();
+        _embeddedViews?.Clear();
         for (int i = _slots.Count - 1; i >= 0; i--) _slots[i].Dispose();
         _slots.Clear();
     }

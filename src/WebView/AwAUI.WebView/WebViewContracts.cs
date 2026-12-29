@@ -25,7 +25,8 @@ public enum WebViewCapabilities
     IncognitoProfile = 1 << 4,
     CookieManagement = 1 << 5,
     /// <summary>
-    /// 底色透明时，网页的透明区域会透出下方的 AwAUI 内容。Windows（WebView2）后端目前不支持，因此不声明此能力。
+    /// 底色透明时，网页的透明区域会透出下方的 AwAUI 内容。
+    /// Windows 10+ 启用 DirectComposition 合成宿主时支持此能力；回退至传统 HWND 窗口化模式时不支持。
     /// </summary>
     TransparentBackground = 1 << 6,
     ProcessCrashRecovery = 1 << 7,
@@ -299,7 +300,7 @@ public sealed class WebViewCreationOptions
     /// <summary>
     /// 默认底色；为 null 时自动跟随当前窗口浅色/深色偏好，避免加载瞬间白屏闪烁。
     /// 透明底色只有在后端声明 <see cref="WebViewCapabilities.TransparentBackground"/> 时才会透出 AwAUI 内容；
-    /// Windows 上透明区域显示为不透明的系统底色，请改用与周围界面一致的不透明颜色。
+    /// Windows 10+ 默认经 DirectComposition 合成宿主支持逐像素透明（若禁用了合成模式或回退至窗口化宿主，则透明区域仍显示为不透明底色）。
     /// </summary>
     public Color? DefaultBackgroundColor { get; set; }
 

@@ -128,6 +128,8 @@ internal static unsafe class User32
     [DllImport(Lib, ExactSpelling = true)] public static extern int GetPointerPenInfo(uint pointerId, POINTER_PEN_INFO* penInfo);
     /// <summary>PT_TOUCHPAD 的触点信息（布局与 POINTER_TOUCH_INFO 相同；Windows 10+）。</summary>
     [DllImport(Lib, ExactSpelling = true)] public static extern int GetPointerTouchpadInfo(uint pointerId, POINTER_TOUCH_INFO* touchpadInfo);
+    /// <summary>查询指针输入设备的设备矩形与显示矩形（Windows 8+，供 WebView2 PointerInfo 映射）。</summary>
+    [DllImport(Lib, ExactSpelling = true)] public static extern int GetPointerDeviceRects(IntPtr device, RECT* pointerDeviceRect, RECT* displayRect);
     [DllImport(Lib, ExactSpelling = true)] public static extern short GetKeyState(int virtualKey);
     [DllImport(Lib, ExactSpelling = true)] public static extern uint MapVirtualKeyW(uint code, uint mapType);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr LoadCursorW(IntPtr instance, IntPtr cursorName);
