@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -261,7 +262,49 @@ constexpr uint32_t kA11yFlagEditable = 1u << 10;
 [[maybe_unused]] constexpr uint32_t kA11yFlagHeading = 1u << 11;
 
 double g_density = 3.0;
+double g_surfaceOriginXPx = 0.0;
+double g_surfaceOriginYPx = 0.0;
+bool g_hasSurfaceScreenOrigin = false;
+double g_xcomponentOffsetXPx = 0.0;
+double g_xcomponentOffsetYPx = 0.0;
 bool g_initialized = false;
+
+struct OhosScreenCursorRectPx {
+    double left;
+    double top;
+    double width;
+    double height;
+};
+
+void ResolveSurfaceScreenOriginPx(double* outX, double* outY) {
+    double ox = g_hasSurfaceScreenOrigin ? g_surfaceOriginXPx : g_xcomponentOffsetXPx;
+    double oy = g_hasSurfaceScreenOrigin ? g_surfaceOriginYPx : g_xcomponentOffsetYPx;
+    if (outX) *outX = std::isfinite(ox) ? ox : 0.0;
+    if (outY) *outY = std::isfinite(oy) ? oy : 0.0;
+}
+
+OhosScreenCursorRectPx ComputeScreenCursorRectPx(
+    float x,
+    float y,
+    float w,
+    float h,
+    double originXPx,
+    double originYPx,
+    double density) {
+    double scale = (std::isfinite(density) && density > 0.0) ? density : 3.0;
+    double ox = std::isfinite(originXPx) ? originXPx : 0.0;
+    double oy = std::isfinite(originYPx) ? originYPx : 0.0;
+    double lx = std::isfinite(x) ? static_cast<double>(x) : 0.0;
+    double ly = std::isfinite(y) ? static_cast<double>(y) : 0.0;
+    double lw = std::isfinite(w) ? static_cast<double>(w) : 0.0;
+    double lh = std::isfinite(h) ? static_cast<double>(h) : 0.0;
+    return {
+        std::max(0.0, ox + lx * scale),
+        std::max(0.0, oy + ly * scale),
+        std::max(1.0, lw * scale),
+        std::max(1.0, lh * scale),
+    };
+}
 int32_t g_mouseButtons = 0;
 float g_lastMouseX = 0.0f;
 float g_lastMouseY = 0.0f;
@@ -292,6 +335,11 @@ InputMethod_TextEditorProxy* g_textEditorProxy = nullptr;
 InputMethod_InputMethodProxy* g_imeProxy = nullptr;
 int32_t g_imeKeyboardType = 0;
 int32_t g_imeEnterKeyType = 0;
+float g_lastCursorX = 0.0f;
+float g_lastCursorY = 0.0f;
+float g_lastCursorW = 1.0f;
+float g_lastCursorH = 1.0f;
+bool g_hasLastCursorRect = false;
 
 std::string Utf16ToUtf8(const char16_t* text, size_t length) {
     if (!text || length == 0) return {};
@@ -410,6 +458,18 @@ void ImeOnGetTextConfig(InputMethod_TextEditorProxy*, InputMethod_TextConfig* co
     int32_t cursorIndex = awaui_ohos_ime_get_cursor_index();
     if (cursorIndex >= 0) {
         OH_TextConfig_SetSelection(config, cursorIndex, cursorIndex);
+    }
+    if (g_hasLastCursorRect) {
+        InputMethod_CursorInfo* cursorInfo = nullptr;
+        if (OH_TextConfig_GetCursorInfo(config, &cursorInfo) == IME_ERR_OK && cursorInfo != nullptr) {
+            double originX = 0.0;
+            double originY = 0.0;
+            ResolveSurfaceScreenOriginPx(&originX, &originY);
+            OhosScreenCursorRectPx rect = ComputeScreenCursorRectPx(
+                g_lastCursorX, g_lastCursorY, g_lastCursorW, g_lastCursorH,
+                originX, originY, g_density);
+            OH_CursorInfo_SetRect(cursorInfo, rect.left, rect.top, rect.width, rect.height);
+        }
     }
 }
 
@@ -557,6 +617,7 @@ bool AttachNativeIme(int32_t keyboardType, int32_t enterKeyType) {
 }
 
 void DetachNativeIme() {
+    g_hasLastCursorRect = false;
     if (g_imeProxy != nullptr) {
         OH_InputMethodProxy_HideKeyboard(g_imeProxy);
         OH_InputMethodController_Detach(g_imeProxy);
@@ -569,13 +630,17 @@ void DetachNativeIme() {
 }
 
 void UpdateNativeImeCursor(float x, float y, float w, float h) {
+    g_lastCursorX = x;
+    g_lastCursorY = y;
+    g_lastCursorW = w;
+    g_lastCursorH = h;
+    g_hasLastCursorRect = true;
     if (g_imeProxy == nullptr) return;
-    double scale = g_density > 0.0 ? g_density : 3.0;
-    InputMethod_CursorInfo* cursorInfo = OH_CursorInfo_Create(
-        static_cast<double>(x) * scale,
-        static_cast<double>(y) * scale,
-        std::max(1.0, static_cast<double>(w) * scale),
-        std::max(1.0, static_cast<double>(h) * scale));
+    double originX = 0.0;
+    double originY = 0.0;
+    ResolveSurfaceScreenOriginPx(&originX, &originY);
+    OhosScreenCursorRectPx rect = ComputeScreenCursorRectPx(x, y, w, h, originX, originY, g_density);
+    InputMethod_CursorInfo* cursorInfo = OH_CursorInfo_Create(rect.left, rect.top, rect.width, rect.height);
     if (cursorInfo != nullptr) {
         OH_InputMethodProxy_NotifyCursorUpdate(g_imeProxy, cursorInfo);
         OH_CursorInfo_Destroy(cursorInfo);
@@ -672,6 +737,11 @@ void CallJsString1(const char* name, const char* utf8, int32_t len) {
 
 void HostShowSoftKeyboard(int32_t keyboardType, int32_t enterKeyType, float x, float y, float w, float h) {
 #if AWAUI_OHOS_HAS_INPUTMETHOD_NDK
+    g_lastCursorX = x;
+    g_lastCursorY = y;
+    g_lastCursorW = w;
+    g_lastCursorH = h;
+    g_hasLastCursorRect = true;
     if (AttachNativeIme(keyboardType, enterKeyType)) {
         UpdateNativeImeCursor(x, y, w, h);
         return;
@@ -1138,6 +1208,12 @@ void OnSurfaceCreatedCB(OH_NativeXComponent* component, void* window) {
     uint64_t width = 0;
     uint64_t height = 0;
     OH_NativeXComponent_GetXComponentSize(component, window, &width, &height);
+    double offsetX = 0.0;
+    double offsetY = 0.0;
+    if (OH_NativeXComponent_GetXComponentOffset(component, window, &offsetX, &offsetY) == OH_NATIVEXCOMPONENT_RESULT_SUCCESS) {
+        g_xcomponentOffsetXPx = std::isfinite(offsetX) ? offsetX : 0.0;
+        g_xcomponentOffsetYPx = std::isfinite(offsetY) ? offsetY : 0.0;
+    }
     if (!g_initialized &&
         awaui_ohos_app_init(static_cast<int32_t>(width), static_cast<int32_t>(height), g_density, &g_callbacks) == 0) {
         g_initialized = true;
@@ -1165,7 +1241,18 @@ void OnSurfaceChangedCB(OH_NativeXComponent* component, void* window) {
     uint64_t width = 0;
     uint64_t height = 0;
     OH_NativeXComponent_GetXComponentSize(component, window, &width, &height);
+    double offsetX = 0.0;
+    double offsetY = 0.0;
+    if (OH_NativeXComponent_GetXComponentOffset(component, window, &offsetX, &offsetY) == OH_NATIVEXCOMPONENT_RESULT_SUCCESS) {
+        g_xcomponentOffsetXPx = std::isfinite(offsetX) ? offsetX : 0.0;
+        g_xcomponentOffsetYPx = std::isfinite(offsetY) ? offsetY : 0.0;
+    }
     awaui_ohos_surface_changed(static_cast<int32_t>(width), static_cast<int32_t>(height), g_density);
+#if AWAUI_OHOS_HAS_INPUTMETHOD_NDK
+    if (!g_hasSurfaceScreenOrigin && g_imeProxy != nullptr && g_hasLastCursorRect) {
+        UpdateNativeImeCursor(g_lastCursorX, g_lastCursorY, g_lastCursorW, g_lastCursorH);
+    }
+#endif
 }
 
 void OnSurfaceDestroyedCB(OH_NativeXComponent*, void*) {
@@ -1362,11 +1449,16 @@ bool PopulateElementInfo(
         OH_ArkUI_AccessibilityElementInfoSetAccessibilityDescription(info, description.c_str());
     }
 
+    double originX = 0.0;
+    double originY = 0.0;
+    ResolveSurfaceScreenOriginPx(&originX, &originY);
+    int32_t originXi = static_cast<int32_t>(std::llround(originX));
+    int32_t originYi = static_cast<int32_t>(std::llround(originY));
     ArkUI_AccessibleRect rect{};
-    rect.leftTopX = native.leftPx;
-    rect.leftTopY = native.topPx;
-    rect.rightBottomX = native.rightPx;
-    rect.rightBottomY = native.bottomPx;
+    rect.leftTopX = native.leftPx + originXi;
+    rect.leftTopY = native.topPx + originYi;
+    rect.rightBottomX = native.rightPx + originXi;
+    rect.rightBottomY = native.bottomPx + originYi;
     OH_ArkUI_AccessibilityElementInfoSetScreenRect(info, &rect);
 
     std::vector<int64_t> childIds;
@@ -1588,7 +1680,42 @@ napi_value SetDensity(napi_env env, napi_callback_info info) {
     napi_value args[1];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     if (argc >= 1) {
-        napi_get_value_double(env, args[0], &g_density);
+        double nextDensity = g_density;
+        if (napi_get_value_double(env, args[0], &nextDensity) == napi_ok && std::isfinite(nextDensity) && nextDensity > 0.0) {
+            g_density = nextDensity;
+#if AWAUI_OHOS_HAS_INPUTMETHOD_NDK
+            if (g_imeProxy != nullptr && g_hasLastCursorRect) {
+                UpdateNativeImeCursor(g_lastCursorX, g_lastCursorY, g_lastCursorW, g_lastCursorH);
+            }
+#endif
+        }
+    }
+    return nullptr;
+}
+
+// 设置渲染区（XComponent）左上角在物理屏幕坐标系中的绝对原点（单位 px，供 IME 光标与无障碍屏幕矩形换算）
+napi_value SetSurfaceScreenOrigin(napi_env env, napi_callback_info info) {
+    EnsureWakeupInitialized(env);
+    size_t argc = 2;
+    napi_value args[2];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc >= 2) {
+        double x = 0.0;
+        double y = 0.0;
+        if (napi_get_value_double(env, args[0], &x) == napi_ok &&
+            napi_get_value_double(env, args[1], &y) == napi_ok) {
+            double nextX = std::isfinite(x) ? x : 0.0;
+            double nextY = std::isfinite(y) ? y : 0.0;
+            bool changed = !g_hasSurfaceScreenOrigin || nextX != g_surfaceOriginXPx || nextY != g_surfaceOriginYPx;
+            g_surfaceOriginXPx = nextX;
+            g_surfaceOriginYPx = nextY;
+            g_hasSurfaceScreenOrigin = true;
+#if AWAUI_OHOS_HAS_INPUTMETHOD_NDK
+            if (changed && g_imeProxy != nullptr && g_hasLastCursorRect) {
+                UpdateNativeImeCursor(g_lastCursorX, g_lastCursorY, g_lastCursorW, g_lastCursorH);
+            }
+#endif
+        }
     }
     return nullptr;
 }
@@ -2250,6 +2377,7 @@ napi_value Init(napi_env env, napi_value exports) {
 
     napi_property_descriptor desc[] = {
         { "setDensity", nullptr, SetDensity, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setSurfaceScreenOrigin", nullptr, SetSurfaceScreenOrigin, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "registerHostHandlers", nullptr, RegisterHostHandlers, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "notifySafeArea", nullptr, NotifySafeArea, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "notifyLifecycle", nullptr, NotifyLifecycle, nullptr, nullptr, nullptr, napi_default, nullptr },

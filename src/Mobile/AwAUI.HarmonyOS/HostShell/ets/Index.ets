@@ -205,6 +205,16 @@ struct Index {
     this.dismissTextEditMenu();
   }
 
+  private syncSurfaceScreenOrigin(): void {
+    try {
+      const rect = this.getUIContext().getComponentUtils().getRectangleById('awaui_surface');
+      if (rect && rect.screenOffset && Number.isFinite(rect.screenOffset.x) && Number.isFinite(rect.screenOffset.y)) {
+        awaui.setSurfaceScreenOrigin(rect.screenOffset.x, rect.screenOffset.y);
+      }
+    } catch {
+    }
+  }
+
   private resolveBlurStyle(): BlurStyle {
     switch (this.backdropMode) {
       case BACKDROP_THIN_GLASS:
@@ -235,6 +245,9 @@ struct Index {
         .height('100%')
         .focusable(true)
         .defaultFocus(true)
+        .onAreaChange(() => {
+          this.syncSurfaceScreenOrigin();
+        })
         .allowDrop([
           uniformTypeDescriptor.UniformDataType.PLAIN_TEXT,
           uniformTypeDescriptor.UniformDataType.HTML,

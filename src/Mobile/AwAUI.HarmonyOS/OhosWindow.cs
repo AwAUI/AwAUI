@@ -1466,27 +1466,160 @@ internal sealed unsafe class OhosFrameClock : IDisposable
 /// <summary>
 /// HarmonyOS 输入法与编辑菜单桥（<see cref="TextInputMethod"/>）：
 /// 复用 <see cref="MobileTextInputEditing"/> 字素簇编辑逻辑，完整支持软键盘配置、组合输入、只读/密码保护与长按上下文菜单。
+/// <para>
+/// OpenHarmony NDK <c>OH_TextEditorProxy</c> 的回调运行在 IPC 工作线程而非 UI 主线程：
+/// 所有编辑与动作方法在非 UI 线程调用时都会按 FIFO 顺序投递回 <see cref="OhosDispatcher"/> 主线程执行，并携带单调递增的会话代数，
+/// 失焦或切换输入框后陈旧会话的在途回调会被丢弃；同步上下文查询在非 UI 线程读取主线程发布的不可变快照，避免数据竞争与 IPC↔UI 互锁。
+/// </para>
 /// </summary>
 public sealed class OhosTextInput : TextInputMethod
 {
+    const int SnapshotContextWindowChars = 4096;
+
+    sealed class ImeTextSnapshot
+    {
+        public static readonly ImeTextSnapshot Inactive = new(
+            client: null,
+            sessionId: 0,
+            isEditable: false,
+            isPassword: false,
+            cursorIndex: -1,
+            leftText: string.Empty,
+            rightText: string.Empty);
+
+        public ImeTextSnapshot(
+            ITextInputClient? client,
+            long sessionId,
+            bool isEditable,
+            bool isPassword,
+            int cursorIndex,
+            string leftText,
+            string rightText)
+        {
+            Client = client;
+            SessionId = sessionId;
+            IsEditable = isEditable;
+            IsPassword = isPassword;
+            CursorIndex = cursorIndex;
+            LeftText = leftText;
+            RightText = rightText;
+        }
+
+        public ITextInputClient? Client { get; }
+        public long SessionId { get; }
+        public bool IsActive => Client is not null;
+        public bool IsEditable { get; }
+        public bool IsPassword { get; }
+        public int CursorIndex { get; }
+        public string LeftText { get; }
+        public string RightText { get; }
+    }
+
     readonly OhosWindow _window;
     readonly OhosHostBridge _hostBridge;
+    readonly OhosDispatcher _dispatcher;
     Rect _cursorRect;
     bool _menuVisible;
+    long _sessionId;
+    ImeTextSnapshot _snapshot = ImeTextSnapshot.Inactive;
 
     internal OhosTextInput(OhosWindow window, OhosHostBridge hostBridge)
     {
         _window = window;
         _hostBridge = hostBridge;
+        _dispatcher = window.PlatformInternal.DispatcherInternal;
     }
 
-    public bool IsActive => Client is not null;
+    public bool IsActive => _dispatcher.CheckAccess()
+        ? Client is not null
+        : Volatile.Read(ref _snapshot).IsActive;
+
     public Rect CursorRect => _cursorRect;
     public bool IsEditMenuVisible => _menuVisible;
 
+    bool IsCurrentSession(long sessionId, ITextInputClient? expectedClient) =>
+        Volatile.Read(ref _sessionId) == sessionId && ReferenceEquals(Client, expectedClient);
+
+    void RefreshSnapshot()
+    {
+        long sessionId = Volatile.Read(ref _sessionId);
+        var client = Client;
+        if (client is null)
+        {
+            Volatile.Write(ref _snapshot, ImeTextSnapshot.Inactive);
+            return;
+        }
+
+        var options = client.Options;
+        int cursorIndex = client.Selection.Clamp(client.Length).End;
+        string leftText = MobileTextInputEditing.GetTextBeforeCursor(client, SnapshotContextWindowChars);
+        string rightText = MobileTextInputEditing.GetTextAfterCursor(client, SnapshotContextWindowChars);
+        Volatile.Write(ref _snapshot, new ImeTextSnapshot(
+            client,
+            sessionId,
+            isEditable: !options.IsReadOnly,
+            isPassword: options.IsPassword,
+            cursorIndex: cursorIndex,
+            leftText: leftText,
+            rightText: rightText));
+    }
+
+    bool PostIfActive(bool requireEditable, Action<OhosTextInput> uiAction)
+    {
+        var snap = Volatile.Read(ref _snapshot);
+        if (!snap.IsActive) return false;
+        if (requireEditable && !snap.IsEditable) return false;
+
+        long sessionId = snap.SessionId;
+        var expectedClient = snap.Client;
+        _dispatcher.Post(() =>
+        {
+            if (IsCurrentSession(sessionId, expectedClient))
+                uiAction(this);
+        });
+        return true;
+    }
+
+    System.Threading.Tasks.Task<T> RunOnUiThreadAsync<T>(Func<T> work)
+    {
+        if (_dispatcher.CheckAccess())
+            return System.Threading.Tasks.Task.FromResult(work());
+
+        var tcs = new System.Threading.Tasks.TaskCompletionSource<T>(
+            System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+        _dispatcher.Post(() =>
+        {
+            try { tcs.TrySetResult(work()); }
+            catch (Exception ex) { tcs.TrySetException(ex); }
+        });
+        return tcs.Task;
+    }
+
+    static string SliceTrailingSafe(string text, int maxLength)
+    {
+        if (maxLength <= 0 || text.Length == 0) return string.Empty;
+        if (text.Length <= maxLength) return text;
+        int start = text.Length - maxLength;
+        if (start < text.Length && char.IsLowSurrogate(text[start]))
+            start++;
+        return start >= text.Length ? string.Empty : text.Substring(start);
+    }
+
+    static string SliceLeadingSafe(string text, int maxLength)
+    {
+        if (maxLength <= 0 || text.Length == 0) return string.Empty;
+        if (text.Length <= maxLength) return text;
+        int end = maxLength;
+        if (end > 0 && char.IsHighSurrogate(text[end - 1]))
+            end--;
+        return end <= 0 ? string.Empty : text.Substring(0, end);
+    }
+
     protected override void OnClientChanged(ITextInputClient? oldClient, ITextInputClient? newClient)
     {
+        Interlocked.Increment(ref _sessionId);
         HideContextMenu();
+        RefreshSnapshot();
         if (newClient is null)
         {
             _hostBridge.HideSoftKeyboard();
@@ -1507,6 +1640,7 @@ public sealed class OhosTextInput : TextInputMethod
     public override void NotifyStateChanged()
     {
         var client = Client;
+        RefreshSnapshot();
         if (client is null) return;
         var rect = client.GetCaretRect();
         if (rect != _cursorRect)
@@ -1519,11 +1653,13 @@ public sealed class OhosTextInput : TextInputMethod
     public override void ResetComposition()
     {
         HideContextMenu();
+        RefreshSnapshot();
     }
 
     public override void Show()
     {
         var client = Client;
+        RefreshSnapshot();
         if (client is null) return;
         var options = client.Options;
         if (options.IsReadOnly || options.InputMode == TextInputMode.None)
@@ -1543,16 +1679,25 @@ public sealed class OhosTextInput : TextInputMethod
 
     public override void Hide()
     {
+        Interlocked.Increment(ref _sessionId);
         HideContextMenu();
+        RefreshSnapshot();
         _hostBridge.HideSoftKeyboard();
     }
 
     /// <summary>提交输入法文本（对应 <c>inputMethod.on('insertText')</c>）。</summary>
     public bool CommitText(string text, int newCursorPosition = 1)
     {
+        string value = text ?? string.Empty;
+        if (!_dispatcher.CheckAccess())
+            return PostIfActive(requireEditable: true, ime => ime.CommitTextCore(value, newCursorPosition));
+        return CommitTextCore(value, newCursorPosition);
+    }
+
+    bool CommitTextCore(string value, int newCursorPosition)
+    {
         var client = Client;
         if (client is null || client.Options.IsReadOnly) return false;
-        string value = text ?? string.Empty;
         int lengthBefore = client.Length;
         int insertionStart = (client.Composition ?? client.Selection).Clamp(lengthBefore).Start;
 
@@ -1567,11 +1712,18 @@ public sealed class OhosTextInput : TextInputMethod
     /// <summary>更新组合输入（拼音/五笔候选态；密码框直接提交）。</summary>
     public bool SetComposingText(string text, int newCursorPosition = 1)
     {
+        string value = text ?? string.Empty;
+        if (!_dispatcher.CheckAccess())
+            return PostIfActive(requireEditable: true, ime => ime.SetComposingTextCore(value, newCursorPosition));
+        return SetComposingTextCore(value, newCursorPosition);
+    }
+
+    bool SetComposingTextCore(string value, int newCursorPosition)
+    {
         var client = Client;
         if (client is null || client.Options.IsReadOnly) return false;
-        string value = text ?? string.Empty;
         if (client.Options.IsPassword)
-            return CommitText(value, newCursorPosition);
+            return CommitTextCore(value, newCursorPosition);
 
         int relativeCaret = MobileTextInputEditing.AndroidCursorOffsetInInsertedText(value.Length, newCursorPosition);
         client.SetComposition(value, TextInputRange.Caret(relativeCaret));
@@ -1583,6 +1735,13 @@ public sealed class OhosTextInput : TextInputMethod
     /// <summary>把既有范围重新标为组合输入区。</summary>
     public bool SetComposingRegion(int start, int end)
     {
+        if (!_dispatcher.CheckAccess())
+            return PostIfActive(requireEditable: false, ime => ime.SetComposingRegionCore(start, end));
+        return SetComposingRegionCore(start, end);
+    }
+
+    bool SetComposingRegionCore(int start, int end)
+    {
         var client = Client;
         if (client is null) return false;
         bool ok = MobileTextInputEditing.SetComposingRegion(client, start, end);
@@ -1592,6 +1751,13 @@ public sealed class OhosTextInput : TextInputMethod
 
     /// <summary>结束当前组合态并保留文本。</summary>
     public bool FinishComposingText()
+    {
+        if (!_dispatcher.CheckAccess())
+            return PostIfActive(requireEditable: false, static ime => ime.FinishComposingTextCore());
+        return FinishComposingTextCore();
+    }
+
+    bool FinishComposingTextCore()
     {
         var client = Client;
         if (client is null) return false;
@@ -1609,6 +1775,13 @@ public sealed class OhosTextInput : TextInputMethod
     /// <summary>退格删除（优先删选区，否则按完整字素簇向左删一格）。</summary>
     public bool DeleteBackward()
     {
+        if (!_dispatcher.CheckAccess())
+            return PostIfActive(requireEditable: true, static ime => ime.DeleteBackwardCore());
+        return DeleteBackwardCore();
+    }
+
+    bool DeleteBackwardCore()
+    {
         var client = Client;
         if (client is null || client.Options.IsReadOnly) return false;
         string doc = client.GetText(new TextInputRange(0, client.Length));
@@ -1623,6 +1796,13 @@ public sealed class OhosTextInput : TextInputMethod
 
     /// <summary>向前删除一个完整字素簇或当前选区。</summary>
     public bool DeleteForward()
+    {
+        if (!_dispatcher.CheckAccess())
+            return PostIfActive(requireEditable: true, static ime => ime.DeleteForwardCore());
+        return DeleteForwardCore();
+    }
+
+    bool DeleteForwardCore()
     {
         var client = Client;
         if (client is null || client.Options.IsReadOnly) return false;
@@ -1647,6 +1827,13 @@ public sealed class OhosTextInput : TextInputMethod
     /// <summary>删除光标前后指定数量字符（对应 <c>deleteLeft</c> / <c>deleteRight</c>）。</summary>
     public bool DeleteSurroundingText(int beforeLength, int afterLength)
     {
+        if (!_dispatcher.CheckAccess())
+            return PostIfActive(requireEditable: true, ime => ime.DeleteSurroundingTextCore(beforeLength, afterLength));
+        return DeleteSurroundingTextCore(beforeLength, afterLength);
+    }
+
+    bool DeleteSurroundingTextCore(int beforeLength, int afterLength)
+    {
         var client = Client;
         if (client is null || client.Options.IsReadOnly) return false;
         MobileTextInputEditing.DeleteSurroundingText(client, beforeLength, afterLength);
@@ -1658,6 +1845,13 @@ public sealed class OhosTextInput : TextInputMethod
     /// <summary>更新选区范围。</summary>
     public bool SetSelection(int start, int end)
     {
+        if (!_dispatcher.CheckAccess())
+            return PostIfActive(requireEditable: false, ime => ime.SetSelectionCore(start, end));
+        return SetSelectionCore(start, end);
+    }
+
+    bool SetSelectionCore(int start, int end)
+    {
         var client = Client;
         if (client is null) return false;
         client.Selection = new TextInputRange(start, end).Clamp(client.Length);
@@ -1668,22 +1862,39 @@ public sealed class OhosTextInput : TextInputMethod
     /// <summary>查询光标左侧最多 <paramref name="maxLength"/> 个 UTF-16 字符（对应 <c>OH_TextEditorProxy</c> 左文本查询）。</summary>
     public string GetLeftTextOfCursor(int maxLength)
     {
+        if (maxLength <= 0) return string.Empty;
+        if (!_dispatcher.CheckAccess())
+        {
+            var snap = Volatile.Read(ref _snapshot);
+            return snap.IsActive ? SliceTrailingSafe(snap.LeftText, maxLength) : string.Empty;
+        }
+
         var client = Client;
-        if (client is null || maxLength <= 0) return string.Empty;
+        if (client is null) return string.Empty;
         return MobileTextInputEditing.GetTextBeforeCursor(client, maxLength);
     }
 
     /// <summary>查询光标右侧最多 <paramref name="maxLength"/> 个 UTF-16 字符（对应 <c>OH_TextEditorProxy</c> 右文本查询）。</summary>
     public string GetRightTextOfCursor(int maxLength)
     {
+        if (maxLength <= 0) return string.Empty;
+        if (!_dispatcher.CheckAccess())
+        {
+            var snap = Volatile.Read(ref _snapshot);
+            return snap.IsActive ? SliceLeadingSafe(snap.RightText, maxLength) : string.Empty;
+        }
+
         var client = Client;
-        if (client is null || maxLength <= 0) return string.Empty;
+        if (client is null) return string.Empty;
         return MobileTextInputEditing.GetTextAfterCursor(client, maxLength);
     }
 
     /// <summary>查询当前光标在文档中的 UTF-16 索引；无活跃客户端时返回 -1。</summary>
     public int GetTextIndexAtCursor()
     {
+        if (!_dispatcher.CheckAccess())
+            return Volatile.Read(ref _snapshot).CursorIndex;
+
         var client = Client;
         if (client is null) return -1;
         return client.Selection.Clamp(client.Length).End;
@@ -1695,9 +1906,16 @@ public sealed class OhosTextInput : TextInputMethod
     /// </summary>
     public bool MoveCursor(int direction)
     {
+        if (direction is < 1 or > 4) return false;
+        if (!_dispatcher.CheckAccess())
+            return PostIfActive(requireEditable: false, ime => ime.MoveCursorCore(direction));
+        return MoveCursorCore(direction);
+    }
+
+    bool MoveCursorCore(int direction)
+    {
         var client = Client;
         if (client is null) return false;
-        if (direction is < 1 or > 4) return false;
 
         int length = client.Length;
         var sel = client.Selection.Clamp(length);
@@ -1745,8 +1963,6 @@ public sealed class OhosTextInput : TextInputMethod
     /// </summary>
     public bool HandleExtendAction(int action)
     {
-        if (Client is null) return false;
-
         OhosTextMenuAction menuAction;
         switch (action)
         {
@@ -1766,16 +1982,43 @@ public sealed class OhosTextInput : TextInputMethod
                 return false;
         }
 
-        var task = PerformContextMenuActionAsync(menuAction);
+        if (!_dispatcher.CheckAccess())
+        {
+            var snap = Volatile.Read(ref _snapshot);
+            if (!snap.IsActive) return false;
+            if ((menuAction is OhosTextMenuAction.Cut or OhosTextMenuAction.Paste) && !snap.IsEditable) return false;
+            if ((menuAction is OhosTextMenuAction.Cut or OhosTextMenuAction.Copy) && snap.IsPassword) return false;
+
+            long sessionId = snap.SessionId;
+            var expectedClient = snap.Client;
+            _dispatcher.Post(() =>
+            {
+                if (!IsCurrentSession(sessionId, expectedClient)) return;
+                ObserveMenuActionTask(PerformContextMenuActionCoreAsync(menuAction));
+            });
+            return true;
+        }
+
+        if (Client is null) return false;
+
+        var task = PerformContextMenuActionCoreAsync(menuAction);
         if (task.IsCompletedSuccessfully)
             return task.Result;
         if (task.IsFaulted || task.IsCanceled)
             return false;
 
-        _ = task.ContinueWith(
-            static t => _ = t.Exception,
-            System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
+        ObserveMenuActionTask(task);
         return true;
+    }
+
+    static void ObserveMenuActionTask(System.Threading.Tasks.Task<bool> task)
+    {
+        if (!task.IsCompleted)
+        {
+            _ = task.ContinueWith(
+                static t => _ = t.Exception,
+                System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
+        }
     }
 
     static int MoveCursorVertical(string doc, int caret, bool up)
@@ -1824,6 +2067,13 @@ public sealed class OhosTextInput : TextInputMethod
     /// <summary>响应软键盘功能回车键（Done/Go/Search/Send/Next/Previous/Return）。</summary>
     public bool PerformEditorAction(OhosEnterKeyType action)
     {
+        if (!_dispatcher.CheckAccess())
+            return PostIfActive(requireEditable: false, ime => ime.PerformEditorActionCore(action));
+        return PerformEditorActionCore(action);
+    }
+
+    bool PerformEditorActionCore(OhosEnterKeyType action)
+    {
         var client = Client;
         if (client is null) return false;
         var ts = TimeSpan.Zero;
@@ -1839,7 +2089,7 @@ public sealed class OhosTextInput : TextInputMethod
         }
         if (action == OhosEnterKeyType.Newline && client.Options.Multiline && !client.Options.IsReadOnly)
         {
-            return CommitText("\n");
+            return CommitTextCore("\n", 1);
         }
         DispatchSyntheticKey(PhysicalKey.Enter, KeyModifiers.None, ts);
         return true;
@@ -1869,11 +2119,38 @@ public sealed class OhosTextInput : TextInputMethod
         _hostBridge.HideTextEditMenu();
     }
 
-    /// <summary>执行文本编辑菜单动作（遵循只读与密码保护规则）。</summary>
-    public async System.Threading.Tasks.Task<bool> PerformContextMenuActionAsync(OhosTextMenuAction action)
+    /// <summary>执行文本编辑菜单动作（遵循只读与密码保护规则；异步剪贴板续体自动切回 UI 线程并校验会话代数）。</summary>
+    public System.Threading.Tasks.Task<bool> PerformContextMenuActionAsync(OhosTextMenuAction action)
+    {
+        if (!_dispatcher.CheckAccess())
+        {
+            var snap = Volatile.Read(ref _snapshot);
+            if (!snap.IsActive) return System.Threading.Tasks.Task.FromResult(false);
+            long sessionId = snap.SessionId;
+            var expectedClient = snap.Client;
+            return PerformContextMenuActionFromBackgroundAsync(action, sessionId, expectedClient);
+        }
+
+        return PerformContextMenuActionCoreAsync(action);
+    }
+
+    async System.Threading.Tasks.Task<bool> PerformContextMenuActionFromBackgroundAsync(
+        OhosTextMenuAction action,
+        long sessionId,
+        ITextInputClient? expectedClient)
+    {
+        var innerTask = await RunOnUiThreadAsync(() =>
+            IsCurrentSession(sessionId, expectedClient)
+                ? PerformContextMenuActionCoreAsync(action)
+                : System.Threading.Tasks.Task.FromResult(false)).ConfigureAwait(false);
+        return await innerTask.ConfigureAwait(false);
+    }
+
+    async System.Threading.Tasks.Task<bool> PerformContextMenuActionCoreAsync(OhosTextMenuAction action)
     {
         var client = Client;
         if (client is null) return false;
+        long sessionId = Volatile.Read(ref _sessionId);
         var options = client.Options;
         var clipboard = _window.Clipboard;
 
@@ -1889,8 +2166,9 @@ public sealed class OhosTextInput : TextInputMethod
                 if (options.IsPassword || clipboard is null) return false;
                 var copyRange = client.Selection.Clamp(client.Length);
                 if (copyRange.IsEmpty) return false;
+                string copyText = client.GetText(copyRange);
                 HideContextMenu();
-                return await clipboard.SetTextAsync(client.GetText(copyRange)).ConfigureAwait(false);
+                return await clipboard.SetTextAsync(copyText).ConfigureAwait(false);
 
             case OhosTextMenuAction.Cut:
                 if (options.IsReadOnly || options.IsPassword || clipboard is null) return false;
@@ -1898,21 +2176,29 @@ public sealed class OhosTextInput : TextInputMethod
                 if (cutRange.IsEmpty) return false;
                 string cutText = client.GetText(cutRange);
                 bool copied = await clipboard.SetTextAsync(cutText).ConfigureAwait(false);
-                if (copied)
+                return await RunOnUiThreadAsync(() =>
                 {
-                    client.Selection = cutRange;
-                    client.Commit(string.Empty);
-                    NotifyStateChanged();
-                }
-                HideContextMenu();
-                return copied;
+                    if (!IsCurrentSession(sessionId, client)) return false;
+                    if (copied && !client.Options.IsReadOnly)
+                    {
+                        client.Selection = cutRange.Clamp(client.Length);
+                        client.Commit(string.Empty);
+                        NotifyStateChanged();
+                    }
+                    HideContextMenu();
+                    return copied;
+                }).ConfigureAwait(false);
 
             case OhosTextMenuAction.Paste:
                 if (options.IsReadOnly || clipboard is null) return false;
                 string? pasted = await clipboard.GetTextAsync().ConfigureAwait(false);
                 if (string.IsNullOrEmpty(pasted)) return false;
-                HideContextMenu();
-                return CommitText(pasted);
+                return await RunOnUiThreadAsync(() =>
+                {
+                    if (!IsCurrentSession(sessionId, client)) return false;
+                    HideContextMenu();
+                    return CommitTextCore(pasted, 1);
+                }).ConfigureAwait(false);
 
             default:
                 return false;

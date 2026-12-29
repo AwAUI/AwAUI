@@ -14,36 +14,86 @@ public static unsafe class OhosInputMethodExports
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_get_left_text", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static int ImeGetLeftText(int maxChars, byte* outUtf8, int capacity)
     {
-        var ime = OhosNativeHost.CurrentPlatform?.CurrentWindow?.OhosTextInput;
-        if (ime is null || !ime.IsActive) return -1;
-        string text = ime.GetLeftTextOfCursor(maxChars);
-        return WriteUtf8Truncated(text, outUtf8, capacity);
+        try
+        {
+            var ime = OhosNativeHost.CurrentPlatform?.CurrentWindow?.OhosTextInput;
+            if (ime is null || !ime.IsActive) return -1;
+            string text = ime.GetLeftTextOfCursor(maxChars);
+            return WriteUtf8Truncated(text, outUtf8, capacity);
+        }
+        catch
+        {
+            return -1;
+        }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_get_right_text", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static int ImeGetRightText(int maxChars, byte* outUtf8, int capacity)
     {
-        var ime = OhosNativeHost.CurrentPlatform?.CurrentWindow?.OhosTextInput;
-        if (ime is null || !ime.IsActive) return -1;
-        string text = ime.GetRightTextOfCursor(maxChars);
-        return WriteUtf8Truncated(text, outUtf8, capacity);
+        try
+        {
+            var ime = OhosNativeHost.CurrentPlatform?.CurrentWindow?.OhosTextInput;
+            if (ime is null || !ime.IsActive) return -1;
+            string text = ime.GetRightTextOfCursor(maxChars);
+            return WriteUtf8Truncated(text, outUtf8, capacity);
+        }
+        catch
+        {
+            return -1;
+        }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_get_cursor_index", CallConvs = new[] { typeof(CallConvCdecl) })]
-    public static int ImeGetCursorIndex() =>
-        OhosNativeHost.CurrentPlatform?.CurrentWindow?.OhosTextInput.GetTextIndexAtCursor() ?? -1;
+    public static int ImeGetCursorIndex()
+    {
+        try
+        {
+            return OhosNativeHost.CurrentPlatform?.CurrentWindow?.OhosTextInput.GetTextIndexAtCursor() ?? -1;
+        }
+        catch
+        {
+            return -1;
+        }
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_move_cursor", CallConvs = new[] { typeof(CallConvCdecl) })]
-    public static byte ImeMoveCursor(int direction) =>
-        (OhosNativeHost.CurrentPlatform?.CurrentWindow?.OhosTextInput.MoveCursor(direction) ?? false) ? (byte)1 : (byte)0;
+    public static byte ImeMoveCursor(int direction)
+    {
+        try
+        {
+            return (OhosNativeHost.CurrentPlatform?.CurrentWindow?.OhosTextInput.MoveCursor(direction) ?? false) ? (byte)1 : (byte)0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_set_selection", CallConvs = new[] { typeof(CallConvCdecl) })]
-    public static byte ImeSetSelection(int start, int end) =>
-        (OhosNativeHost.CurrentPlatform?.CurrentWindow?.OhosTextInput.HandleSetSelection(start, end) ?? false) ? (byte)1 : (byte)0;
+    public static byte ImeSetSelection(int start, int end)
+    {
+        try
+        {
+            return (OhosNativeHost.CurrentPlatform?.CurrentWindow?.OhosTextInput.HandleSetSelection(start, end) ?? false) ? (byte)1 : (byte)0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_extend_action", CallConvs = new[] { typeof(CallConvCdecl) })]
-    public static byte ImeExtendAction(int action) =>
-        (OhosNativeHost.CurrentPlatform?.CurrentWindow?.OhosTextInput.HandleExtendAction(action) ?? false) ? (byte)1 : (byte)0;
+    public static byte ImeExtendAction(int action)
+    {
+        try
+        {
+            return (OhosNativeHost.CurrentPlatform?.CurrentWindow?.OhosTextInput.HandleExtendAction(action) ?? false) ? (byte)1 : (byte)0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_frame_rate_range", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void FrameRateRange(int minHz, int maxHz, int expectedHz) =>

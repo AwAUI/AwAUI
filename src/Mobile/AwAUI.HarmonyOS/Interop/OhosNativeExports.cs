@@ -182,24 +182,47 @@ public static class OhosNativeHost
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_commit", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static byte ImeCommit(IntPtr utf8Ptr, int byteLength, int newCursorPosition)
     {
-        var ime = CurrentPlatform?.CurrentWindow?.OhosTextInput;
-        if (ime is null || utf8Ptr == IntPtr.Zero || byteLength < 0) return 0;
-        string text = Marshal.PtrToStringUTF8(utf8Ptr, byteLength);
-        return ime.CommitText(text, newCursorPosition) ? (byte)1 : (byte)0;
+        try
+        {
+            var ime = CurrentPlatform?.CurrentWindow?.OhosTextInput;
+            if (ime is null || utf8Ptr == IntPtr.Zero || byteLength < 0) return 0;
+            string text = Marshal.PtrToStringUTF8(utf8Ptr, byteLength);
+            return ime.CommitText(text, newCursorPosition) ? (byte)1 : (byte)0;
+        }
+        catch
+        {
+            return 0;
+        }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_composing", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static byte ImeComposing(IntPtr utf8Ptr, int byteLength, int newCursorPosition)
     {
-        var ime = CurrentPlatform?.CurrentWindow?.OhosTextInput;
-        if (ime is null || utf8Ptr == IntPtr.Zero || byteLength < 0) return 0;
-        string text = Marshal.PtrToStringUTF8(utf8Ptr, byteLength);
-        return ime.SetComposingText(text, newCursorPosition) ? (byte)1 : (byte)0;
+        try
+        {
+            var ime = CurrentPlatform?.CurrentWindow?.OhosTextInput;
+            if (ime is null || utf8Ptr == IntPtr.Zero || byteLength < 0) return 0;
+            string text = Marshal.PtrToStringUTF8(utf8Ptr, byteLength);
+            return ime.SetComposingText(text, newCursorPosition) ? (byte)1 : (byte)0;
+        }
+        catch
+        {
+            return 0;
+        }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_delete_backward", CallConvs = new[] { typeof(CallConvCdecl) })]
-    public static byte ImeDeleteBackward() =>
-        (CurrentPlatform?.CurrentWindow?.OhosTextInput.DeleteBackward() ?? false) ? (byte)1 : (byte)0;
+    public static byte ImeDeleteBackward()
+    {
+        try
+        {
+            return (CurrentPlatform?.CurrentWindow?.OhosTextInput.DeleteBackward() ?? false) ? (byte)1 : (byte)0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_mouse_hover", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void MouseHover(byte isHover, float physicalX, float physicalY, long timestampNanoseconds) =>
@@ -223,34 +246,68 @@ public static class OhosNativeHost
             capsLock: capsLock != 0) ?? false) ? (byte)1 : (byte)0;
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_delete_forward", CallConvs = new[] { typeof(CallConvCdecl) })]
-    public static byte ImeDeleteForward() =>
-        (CurrentPlatform?.CurrentWindow?.OhosTextInput.DeleteForward() ?? false) ? (byte)1 : (byte)0;
+    public static byte ImeDeleteForward()
+    {
+        try
+        {
+            return (CurrentPlatform?.CurrentWindow?.OhosTextInput.DeleteForward() ?? false) ? (byte)1 : (byte)0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_finish_composing", CallConvs = new[] { typeof(CallConvCdecl) })]
-    public static byte ImeFinishComposing() =>
-        (CurrentPlatform?.CurrentWindow?.OhosTextInput.FinishComposingText() ?? false) ? (byte)1 : (byte)0;
+    public static byte ImeFinishComposing()
+    {
+        try
+        {
+            return (CurrentPlatform?.CurrentWindow?.OhosTextInput.FinishComposingText() ?? false) ? (byte)1 : (byte)0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_editor_action", CallConvs = new[] { typeof(CallConvCdecl) })]
-    public static byte ImeEditorAction(int action) =>
-        (CurrentPlatform?.CurrentWindow?.OhosTextInput.PerformEditorAction((OhosEnterKeyType)action) ?? false) ? (byte)1 : (byte)0;
+    public static byte ImeEditorAction(int action)
+    {
+        try
+        {
+            return (CurrentPlatform?.CurrentWindow?.OhosTextInput.PerformEditorAction((OhosEnterKeyType)action) ?? false) ? (byte)1 : (byte)0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_ime_text_menu_action", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static byte ImeTextMenuAction(int action)
     {
-        var ime = CurrentPlatform?.CurrentWindow?.OhosTextInput;
-        if (ime is null) return 0;
-        var menuAction = (OhosTextMenuAction)action;
-        if (menuAction is < OhosTextMenuAction.Cut or > OhosTextMenuAction.SelectAll)
-            return 0;
+        try
+        {
+            var ime = CurrentPlatform?.CurrentWindow?.OhosTextInput;
+            if (ime is null) return 0;
+            var menuAction = (OhosTextMenuAction)action;
+            if (menuAction is < OhosTextMenuAction.Cut or > OhosTextMenuAction.SelectAll)
+                return 0;
 
-        Task<bool> task = ime.PerformContextMenuActionAsync(menuAction);
-        if (task.IsCompletedSuccessfully)
-            return task.Result ? (byte)1 : (byte)0;
-        if (task.IsFaulted || task.IsCanceled)
-            return 0;
+            Task<bool> task = ime.PerformContextMenuActionAsync(menuAction);
+            if (task.IsCompletedSuccessfully)
+                return task.Result ? (byte)1 : (byte)0;
+            if (task.IsFaulted || task.IsCanceled)
+                return 0;
 
-        _ = task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-        return 1;
+            _ = task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            return 1;
+        }
+        catch
+        {
+            return 0;
+        }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_config_changed", CallConvs = new[] { typeof(CallConvCdecl) })]

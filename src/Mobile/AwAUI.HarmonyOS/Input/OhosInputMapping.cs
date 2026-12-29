@@ -186,6 +186,26 @@ public static class OhosInputMapping
             Math.Max(0, bottomPx / scale));
     }
 
+    /// <summary>
+    /// 把渲染区客户区逻辑坐标下的光标矩形换算为 OpenHarmony IME 所需的物理屏幕坐标矩形（<c>px</c>，左上角 <c>&gt;= 0</c>，宽高 <c>&gt;= 1</c>）。
+    /// 公式：<c>screenPx = surfaceOriginPx + clientDip * density</c>（与 <c>awaui_ohos_napi.cpp</c> 的 <c>ComputeScreenCursorRectPx</c> 一致）。
+    /// </summary>
+    public static Rect ClientRectToScreenCursorPx(Rect clientRectDip, Point surfaceOriginPx, double density)
+    {
+        double scale = density > 0 && !double.IsNaN(density) && !double.IsInfinity(density) ? density : 3.0;
+        double ox = double.IsFinite(surfaceOriginPx.X) ? surfaceOriginPx.X : 0.0;
+        double oy = double.IsFinite(surfaceOriginPx.Y) ? surfaceOriginPx.Y : 0.0;
+        double lx = double.IsFinite(clientRectDip.X) ? clientRectDip.X : 0.0;
+        double ly = double.IsFinite(clientRectDip.Y) ? clientRectDip.Y : 0.0;
+        double lw = double.IsFinite(clientRectDip.Width) ? clientRectDip.Width : 0.0;
+        double lh = double.IsFinite(clientRectDip.Height) ? clientRectDip.Height : 0.0;
+        return new Rect(
+            (float)Math.Max(0.0, ox + lx * scale),
+            (float)Math.Max(0.0, oy + ly * scale),
+            (float)Math.Max(1.0, lw * scale),
+            (float)Math.Max(1.0, lh * scale));
+    }
+
     public static Rect CalculateWorkingArea(Rect bounds, Thickness safeArea)
     {
         float x = bounds.X + (float)Math.Max(0, safeArea.Left);

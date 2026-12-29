@@ -121,6 +121,13 @@ export interface TrayIconState {
   icon?: image.PixelMap;
 }
 
+interface LocalCursorRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 interface TextEditMenuState {
   visible: boolean;
   x: number;
@@ -242,6 +249,9 @@ export default class EntryAbility extends UIAbility {
   private imeController: inputMethod.InputMethodController = inputMethod.getController();
   private imeAttached: boolean = false;
   private currentDensity: number = 3.0;
+  private surfaceOriginXPx: number = 0;
+  private surfaceOriginYPx: number = 0;
+  private lastCursorRect: LocalCursorRect | null = null;
   private lastKeyboardHeightPx: number = 0;
   private lastTopPx: number = 0;
   private lastBottomPx: number = 0;
@@ -259,6 +269,7 @@ export default class EntryAbility extends UIAbility {
       display.on('remove', () => this.syncAllDisplays());
       display.on('change', () => {
         this.syncDisplayMetrics();
+        this.syncSurfaceScreenOrigin();
         this.syncAllDisplays();
       });
     } catch {
@@ -461,6 +472,61 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  private buildScreenCursorInfo(x: number, y: number, w: number, h: number): inputMethod.CursorInfo {
+    const scale = this.currentDensity > 0 ? this.currentDensity : 3.0;
+    return {
+      left: Math.max(0, this.surfaceOriginXPx + x * scale),
+      top: Math.max(0, this.surfaceOriginYPx + y * scale),
+      width: Math.max(1, w * scale),
+      height: Math.max(1, h * scale)
+    };
+  }
+
+  private syncSurfaceScreenOrigin(): void {
+    if (!this.mainWin) return;
+    let originX = this.surfaceOriginXPx;
+    let originY = this.surfaceOriginYPx;
+    let resolved = false;
+    try {
+      const rect = this.mainWin.getUIContext().getComponentUtils().getRectangleById('awaui_surface');
+      if (rect && rect.screenOffset && Number.isFinite(rect.screenOffset.x) && Number.isFinite(rect.screenOffset.y)) {
+        originX = rect.screenOffset.x;
+        originY = rect.screenOffset.y;
+        resolved = true;
+      } else if (rect && rect.windowOffset && Number.isFinite(rect.windowOffset.x) && Number.isFinite(rect.windowOffset.y)) {
+        const winRect = this.mainWin.getWindowProperties().windowRect;
+        originX = (winRect ? winRect.left : 0) + rect.windowOffset.x;
+        originY = (winRect ? winRect.top : 0) + rect.windowOffset.y;
+        resolved = true;
+      }
+    } catch {
+    }
+    if (!resolved) {
+      try {
+        const winRect = this.mainWin.getWindowProperties().windowRect;
+        if (winRect && Number.isFinite(winRect.left) && Number.isFinite(winRect.top)) {
+          originX = winRect.left;
+          originY = winRect.top;
+          resolved = true;
+        }
+      } catch {
+      }
+    }
+    if (!resolved) return;
+
+    const changed = originX !== this.surfaceOriginXPx || originY !== this.surfaceOriginYPx;
+    this.surfaceOriginXPx = originX;
+    this.surfaceOriginYPx = originY;
+    awaui.setSurfaceScreenOrigin(originX, originY);
+    if (changed && this.imeAttached && this.lastCursorRect) {
+      try {
+        const r = this.lastCursorRect;
+        this.imeController.updateCursor(this.buildScreenCursorInfo(r.x, r.y, r.w, r.h));
+      } catch {
+      }
+    }
+  }
+
   private syncAllDisplays(): void {
     let defaultId = 0;
     try {
@@ -538,14 +604,11 @@ export default class EntryAbility extends UIAbility {
         this.detachKeyboard();
       },
       updateCursorRect: (x: number, y: number, w: number, h: number) => {
+        this.lastCursorRect = { x: x, y: y, w: w, h: h };
         if (!this.imeAttached) return;
+        this.syncSurfaceScreenOrigin();
         try {
-          this.imeController.updateCursor({
-            left: x * this.currentDensity,
-            top: y * this.currentDensity,
-            width: Math.max(1, w * this.currentDensity),
-            height: Math.max(1, h * this.currentDensity)
-          });
+          this.imeController.updateCursor(this.buildScreenCursorInfo(x, y, w, h));
         } catch {
         }
       },
@@ -1112,17 +1175,14 @@ export default class EntryAbility extends UIAbility {
     cursorW: number,
     cursorH: number
   ): void {
+    this.lastCursorRect = { x: cursorX, y: cursorY, w: cursorW, h: cursorH };
+    this.syncSurfaceScreenOrigin();
     const textConfig: inputMethod.TextConfig = {
       inputAttribute: {
         textInputType: keyboardType as inputMethod.TextInputType,
         enterKeyType: enterKeyType as inputMethod.EnterKeyType
       },
-      cursorInfo: {
-        left: cursorX * this.currentDensity,
-        top: cursorY * this.currentDensity,
-        width: Math.max(1, cursorW * this.currentDensity),
-        height: Math.max(1, cursorH * this.currentDensity)
-      }
+      cursorInfo: this.buildScreenCursorInfo(cursorX, cursorY, cursorW, cursorH)
     };
 
     this.imeController.attach(true, textConfig).then(() => {
@@ -1159,6 +1219,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   private detachKeyboard(): void {
+    this.lastCursorRect = null;
     if (!this.imeAttached) return;
     this.imeAttached = false;
     try {
@@ -1202,8 +1263,13 @@ export default class EntryAbility extends UIAbility {
         };
 
         updateAvoidArea();
+        this.syncSurfaceScreenOrigin();
         try {
-          mainWin.on('avoidAreaChange', () => updateAvoidArea());
+          mainWin.on('windowRectChange', () => this.syncSurfaceScreenOrigin());
+          mainWin.on('avoidAreaChange', () => {
+            updateAvoidArea();
+            this.syncSurfaceScreenOrigin();
+          });
           mainWin.on('keyboardHeightChange', (heightPx: number) => {
             this.lastKeyboardHeightPx = heightPx;
             awaui.notifySafeArea(

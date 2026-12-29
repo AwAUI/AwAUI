@@ -4,6 +4,7 @@ using AwAUI.Graphics;
 using AwAUI.HarmonyOS;
 using AwAUI.HarmonyOS.Interop;
 using AwAUI.Platform;
+using AwAUI.UI;
 
 namespace AwAUI.Mobile.UnitTests;
 
@@ -12,14 +13,20 @@ public class HarmonyOsRenderingAndImeTests
     sealed class TestHostBridge : OhosHostBridge
     {
         public int VSyncRequestCount { get; private set; }
+        public int WakeupCount => Volatile.Read(ref _wakeupCount);
         public string? ClipboardText { get; set; }
+        public TaskCompletionSource<string?>? PendingClipboardRead { get; set; }
+        public TaskCompletionSource<bool>? PendingClipboardWrite { get; set; }
+        int _wakeupCount;
 
+        public override void RequestWakeup() => Interlocked.Increment(ref _wakeupCount);
         public override void RequestVSync() => VSyncRequestCount++;
-        public override Task<string?> GetClipboardTextAsync() => Task.FromResult(ClipboardText);
+        public override Task<string?> GetClipboardTextAsync() =>
+            PendingClipboardRead?.Task ?? Task.FromResult(ClipboardText);
         public override Task<bool> SetClipboardTextAsync(string text)
         {
             ClipboardText = text;
-            return Task.FromResult(true);
+            return PendingClipboardWrite?.Task ?? Task.FromResult(true);
         }
     }
 
@@ -669,5 +676,321 @@ public class HarmonyOsRenderingAndImeTests
         Assert.False(ok);
         Assert.Equal(0, pollCalls);
         Assert.Equal(77, closedFd);
+    }
+
+    // ---------- 7. Issue #313: Cross-thread IME marshaling, stale-session guard & screen-space cursor ----------
+
+    sealed class ThreadCheckingTextClient : ITextInputClient
+    {
+        readonly OhosDispatcher _dispatcher;
+        readonly TestTextClient _inner;
+
+        public ThreadCheckingTextClient(OhosDispatcher dispatcher, string initial = "", TextInputOptions options = default)
+        {
+            _dispatcher = dispatcher;
+            _inner = new TestTextClient(initial, options);
+        }
+
+        void AssertUiThread()
+        {
+            if (!_dispatcher.CheckAccess())
+                throw new InvalidOperationException("ITextInputClient accessed off the UI thread.");
+        }
+
+        public string Text { get { AssertUiThread(); return _inner.Text; } }
+        public TextInputOptions Options { get { AssertUiThread(); return _inner.Options; } }
+        public int Length { get { AssertUiThread(); return _inner.Length; } }
+        public TextInputRange Selection
+        {
+            get { AssertUiThread(); return _inner.Selection; }
+            set { AssertUiThread(); _inner.Selection = value; }
+        }
+        public TextInputRange? Composition { get { AssertUiThread(); return _inner.Composition; } }
+        public string GetText(TextInputRange range) { AssertUiThread(); return _inner.GetText(range); }
+        public Rect GetCaretRect() { AssertUiThread(); return _inner.GetCaretRect(); }
+        public Rect GetTextBounds(TextInputRange range) { AssertUiThread(); return _inner.GetTextBounds(range); }
+        public void SetComposition(string text, TextInputRange selection) { AssertUiThread(); _inner.SetComposition(text, selection); }
+        public void Commit(string text) { AssertUiThread(); _inner.Commit(text); }
+        public void ReplaceRange(TextInputRange range, string text) { AssertUiThread(); _inner.ReplaceRange(range, text); }
+    }
+
+    static T RunOnWorkerThread<T>(Func<T> work)
+    {
+        T result = default!;
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            try { result = work(); }
+            catch (Exception ex) { error = ex; }
+        })
+        {
+            IsBackground = true,
+        };
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(5)), "Worker thread timed out.");
+        if (error is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+        return result;
+    }
+
+    static void RunOnWorkerThread(Action work) =>
+        _ = RunOnWorkerThread(() => { work(); return true; });
+
+    [Fact]
+    public void Issue313_worker_thread_ime_commit_and_edits_marshal_to_ui_thread_with_real_input_element()
+    {
+        // Repro for #313 item 1: real UIRoot + InputElement with OhosDispatcher VerifyAccess
+        var bridge = new TestHostBridge();
+        using var platform = new OhosPlatform(bridge);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+        var root = new UIRoot(platform.Dispatcher);
+        root.Input.TextInputMethod = window.TextInput;
+
+        root.Mount(new Input());
+        var input = Assert.IsType<InputElement>(root.RootElement.Children[0]);
+        Assert.True(root.FocusManager.Focus(input));
+        Assert.True(window.OhosTextInput.IsActive);
+
+        // Simulate OpenHarmony IME IPC worker thread calling CommitText / SetComposingText / FinishComposingText / DeleteBackward
+        bool commitAccepted = false;
+        bool composeAccepted = false;
+        bool finishAccepted = false;
+        bool deleteAccepted = false;
+
+        RunOnWorkerThread(() =>
+        {
+            Assert.False(platform.Dispatcher.CheckAccess());
+            commitAccepted = window.OhosTextInput.CommitText("测");
+            composeAccepted = window.OhosTextInput.SetComposingText("试中");
+            finishAccepted = window.OhosTextInput.FinishComposingText();
+            deleteAccepted = window.OhosTextInput.DeleteBackward();
+        });
+
+        Assert.True(commitAccepted);
+        Assert.True(composeAccepted);
+        Assert.True(finishAccepted);
+        Assert.True(deleteAccepted);
+        Assert.True(bridge.WakeupCount > 0);
+
+        // Before UI thread drains dispatcher, UI state has not been mutated off-thread
+        Assert.Equal(string.Empty, input.Value);
+
+        // Drain on UI thread -> executes in exact FIFO order without triggering VerifyAccess
+        int drained = platform.DrainDispatcher();
+        Assert.True(drained >= 4);
+        Assert.Equal("测试", input.Value);
+        Assert.Equal(2, input.SelectionEnd);
+    }
+
+    [Fact]
+    public void Issue313_stale_worker_ime_commits_are_dropped_after_blur_or_focus_switch()
+    {
+        var bridge = new TestHostBridge();
+        using var platform = new OhosPlatform(bridge);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+
+        var clientA = new ThreadCheckingTextClient((OhosDispatcher)platform.Dispatcher, "A");
+        var clientB = new ThreadCheckingTextClient((OhosDispatcher)platform.Dispatcher, "B");
+        window.OhosTextInput.SetClient(clientA);
+
+        // Worker thread queues commit while clientA is focused
+        bool queued1 = RunOnWorkerThread(() => window.OhosTextInput.CommitText("1"));
+        Assert.True(queued1);
+
+        // Focus switches from clientA -> clientB before UI thread drains
+        window.OhosTextInput.SetClient(clientB);
+        platform.DrainDispatcher();
+        Assert.Equal("A", clientA.Text);
+        Assert.Equal("B", clientB.Text);
+
+        // Worker thread queues commit for clientB, then clientB blurs and re-focuses clientB
+        bool queued2 = RunOnWorkerThread(() => window.OhosTextInput.CommitText("2"));
+        Assert.True(queued2);
+        window.OhosTextInput.SetClient(null);
+        window.OhosTextInput.SetClient(clientB);
+        platform.DrainDispatcher();
+        Assert.Equal("B", clientB.Text);
+
+        // Fresh worker commit after refocus succeeds
+        bool queued3 = RunOnWorkerThread(() => window.OhosTextInput.CommitText("3"));
+        Assert.True(queued3);
+        platform.DrainDispatcher();
+        Assert.Equal("B3", clientB.Text);
+    }
+
+    [Fact]
+    public void Issue313_worker_thread_ime_queries_read_snapshot_without_touching_client_off_thread()
+    {
+        var bridge = new TestHostBridge();
+        using var platform = new OhosPlatform(bridge);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+
+        var client = new ThreadCheckingTextClient((OhosDispatcher)platform.Dispatcher, "你好😀世界");
+        window.OhosTextInput.SetClient(client);
+        Assert.True(window.OhosTextInput.HandleSetSelection(4, 4)); // after "你好😀" (2 + 2 UTF-16 units)
+
+        // Worker thread queries must NEVER access ThreadCheckingTextClient directly
+        var result = RunOnWorkerThread(() => (
+            Active: window.OhosTextInput.IsActive,
+            Index: window.OhosTextInput.GetTextIndexAtCursor(),
+            LeftFull: window.OhosTextInput.GetLeftTextOfCursor(10),
+            LeftSplitSurrogate: window.OhosTextInput.GetLeftTextOfCursor(1),
+            RightFull: window.OhosTextInput.GetRightTextOfCursor(10),
+            RightOne: window.OhosTextInput.GetRightTextOfCursor(1)
+        ));
+
+        Assert.True(result.Active);
+        Assert.Equal(4, result.Index);
+        Assert.Equal("你好😀", result.LeftFull);
+        // Trailing 1 code unit of "你好😀" is a lone low surrogate -> safely trimmed to empty
+        Assert.Equal(string.Empty, result.LeftSplitSurrogate);
+        Assert.Equal("世界", result.RightFull);
+        Assert.Equal("世", result.RightOne);
+
+        // After blur, worker thread sees inactive snapshot
+        window.OhosTextInput.SetClient(null);
+        var inactive = RunOnWorkerThread(() => (
+            Active: window.OhosTextInput.IsActive,
+            Index: window.OhosTextInput.GetTextIndexAtCursor(),
+            Left: window.OhosTextInput.GetLeftTextOfCursor(10),
+            Commit: window.OhosTextInput.CommitText("x")
+        ));
+        Assert.False(inactive.Active);
+        Assert.Equal(-1, inactive.Index);
+        Assert.Equal(string.Empty, inactive.Left);
+        Assert.False(inactive.Commit);
+    }
+
+    [Fact]
+    public async Task Issue313_async_clipboard_paste_and_cut_return_to_ui_thread_and_respect_session()
+    {
+        var bridge = new TestHostBridge();
+        using var platform = new OhosPlatform(bridge);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+
+        var client = new ThreadCheckingTextClient((OhosDispatcher)platform.Dispatcher, "Hello");
+        window.OhosTextInput.SetClient(client);
+
+        // Paste completes asynchronously from a background thread -> must hop back to UI thread via dispatcher
+        var readTcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bridge.PendingClipboardRead = readTcs;
+        var pasteTask = window.OhosTextInput.PerformContextMenuActionAsync(OhosTextMenuAction.Paste);
+        Assert.False(pasteTask.IsCompleted);
+
+        RunOnWorkerThread(() => readTcs.SetResult("World"));
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        while (!pasteTask.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            platform.DrainDispatcher();
+            if (!pasteTask.IsCompleted)
+                Thread.Sleep(5);
+        }
+
+        Assert.True(pasteTask.IsCompletedSuccessfully);
+        Assert.True(await pasteTask);
+        Assert.Equal("HelloWorld", client.Text);
+
+        // Cut completes asynchronously from a background thread -> must hop back to UI thread via dispatcher
+        Assert.True(window.OhosTextInput.HandleSetSelection(5, 10)); // "World"
+        var writeTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bridge.PendingClipboardWrite = writeTcs;
+        var cutTask = window.OhosTextInput.PerformContextMenuActionAsync(OhosTextMenuAction.Cut);
+        Assert.False(cutTask.IsCompleted);
+
+        RunOnWorkerThread(() => writeTcs.SetResult(true));
+        deadline = DateTime.UtcNow.AddSeconds(2);
+        while (!cutTask.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            platform.DrainDispatcher();
+            if (!cutTask.IsCompleted)
+                Thread.Sleep(5);
+        }
+
+        Assert.True(cutTask.IsCompletedSuccessfully);
+        Assert.True(await cutTask);
+        Assert.Equal("Hello", client.Text);
+
+        // Stale paste: blur before clipboard resolves -> paste is dropped without mutating client
+        var staleReadTcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bridge.PendingClipboardRead = staleReadTcs;
+        bridge.PendingClipboardWrite = null;
+        var stalePasteTask = window.OhosTextInput.PerformContextMenuActionAsync(OhosTextMenuAction.Paste);
+        window.OhosTextInput.SetClient(null);
+        RunOnWorkerThread(() => staleReadTcs.SetResult("ShouldDrop"));
+        deadline = DateTime.UtcNow.AddSeconds(2);
+        while (!stalePasteTask.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            platform.DrainDispatcher();
+            if (!stalePasteTask.IsCompleted)
+                Thread.Sleep(5);
+        }
+
+        Assert.True(stalePasteTask.IsCompletedSuccessfully);
+        Assert.False(await stalePasteTask);
+        window.OhosTextInput.SetClient(client);
+        Assert.Equal("Hello", client.Text);
+    }
+
+    [Fact]
+    public unsafe void Issue313_c_abi_ime_commit_from_worker_thread_succeeds_on_ui_drain()
+    {
+        var bridge = new TestHostBridge();
+        using var platform = new OhosPlatform(bridge);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+
+        var client = new ThreadCheckingTextClient((OhosDispatcher)platform.Dispatcher, string.Empty);
+        window.OhosTextInput.SetClient(client);
+
+        OhosNativeHost.Attach(platform);
+        try
+        {
+            byte accepted = RunOnWorkerThread(() =>
+            {
+                delegate* unmanaged[Cdecl]<IntPtr, int, int, byte> fnCommit = &OhosNativeHost.ImeCommit;
+                byte[] utf8 = Encoding.UTF8.GetBytes("zhongwen");
+                fixed (byte* p = utf8)
+                    return fnCommit((IntPtr)p, utf8.Length, 1);
+            });
+
+            Assert.Equal((byte)1, accepted);
+            Assert.Equal(string.Empty, client.Text);
+
+            platform.DrainDispatcher();
+            Assert.Equal("zhongwen", client.Text);
+            Assert.Equal(TextInputRange.Caret(8), client.Selection);
+        }
+        finally
+        {
+            OhosNativeHost.Detach(platform);
+        }
+    }
+
+    [Theory]
+    [InlineData(48f, 180f, 1f, 20f, 0f, 0f, 1.0, 48f, 180f, 1f, 20f)]           // 原点为零、1x 密度
+    [InlineData(48f, 180f, 1f, 20f, 1280f, 0f, 1.0, 1328f, 180f, 1f, 20f)]     // 嵌入式 XComponent 在 (1280, 0) px（#313 实机场景）
+    [InlineData(48f, 180f, 1f, 20f, 200f, 120f, 1.5, 272f, 390f, 1.5f, 30f)]   // 窗口/组件偏移 + 1.5x 密度
+    [InlineData(-10f, -5f, 0.2f, 0.2f, 0f, 0f, 1.0, 0f, 0f, 1f, 1f)]           // 负坐标钳制到 >= 0，宽高 >= 1
+    public void Issue313_client_cursor_rect_maps_to_screen_physical_px_with_surface_origin(
+        float localX,
+        float localY,
+        float localW,
+        float localH,
+        float originXPx,
+        float originYPx,
+        double density,
+        float expectedX,
+        float expectedY,
+        float expectedW,
+        float expectedH)
+    {
+        Rect screenRect = OhosInputMapping.ClientRectToScreenCursorPx(
+            new Rect(localX, localY, localW, localH),
+            new Point(originXPx, originYPx),
+            density);
+
+        Assert.Equal(expectedX, screenRect.X, precision: 3);
+        Assert.Equal(expectedY, screenRect.Y, precision: 3);
+        Assert.Equal(expectedW, screenRect.Width, precision: 3);
+        Assert.Equal(expectedH, screenRect.Height, precision: 3);
     }
 }
