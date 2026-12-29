@@ -180,6 +180,19 @@ public class DiagnosticTests
         AssertDiag("@while (a) { @switch (k) { case 1: <‸Row /> break; } }", DiagnosticCodes.MissingKeyInLoop, severity: DiagnosticSeverity.Warning);
         AssertNoDiag("@foreach (var x in xs) { <div @key=\"x\"><span>@x</span></div> }", DiagnosticCodes.MissingKeyInLoop);
         AssertNoDiag("@foreach (var x in xs) { @x }", DiagnosticCodes.MissingKeyInLoop);
+
+        // 带 @key 的 <Fragment> 覆盖多个兄弟节点（含静态节点），不报 AW4008
+        AssertNoDiag(
+            "@foreach (var x in xs) { <Fragment @key=\"x\"><div class=\"title\">@x</div><div class=\"divider\" /></Fragment> }",
+            DiagnosticCodes.MissingKeyInLoop);
+
+        // 短片段 <> 无法附加 @key，在循环内报 AW4008 并提示改用 <Fragment @key="...">
+        var fragDiag = AssertDiag("@foreach (var x in xs) { ‸<><div>@x</div><span /> </> }", DiagnosticCodes.MissingKeyInLoop, severity: DiagnosticSeverity.Warning);
+        Assert.Contains("<Fragment @key=\"...\">", fragDiag.Message);
+
+        // 循环体内有多个顶层兄弟元素缺少 @key 时，提示可用单个 <Fragment @key="..."> 包裹
+        var multiDiag = AssertDiag("@foreach (var x in xs) { <‸div>@x</div><div class=\"divider\" /> }", DiagnosticCodes.MissingKeyInLoop, severity: DiagnosticSeverity.Warning);
+        Assert.Contains("<Fragment @key=\"...\">", multiDiag.Message);
     }
 
     // ---------------------------------------------------------------- AW4009

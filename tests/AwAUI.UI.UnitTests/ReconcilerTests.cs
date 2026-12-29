@@ -199,6 +199,35 @@ public class ReconcilerTests
     }
 
     [Fact]
+    public void Keyed_fragments_preserve_grouped_siblings_on_reorder_and_remove()
+    {
+        static Node[] Groups(params string[] ids) => ids.Select(id => (Node)new Fragment
+        {
+            Key = id,
+            Children = [new Div { Id = "h-" + id }, new Span { Id = "b-" + id }],
+        }).ToArray();
+
+        var (root, host, obs, items) = Setup(() => Groups("a", "b", "c"));
+        Assert.Equal("div#h-a,span#b-a,div#h-b,span#b-b,div#h-c,span#b-c", host.Shape());
+        var before = host.Children.ToDictionary(e => e.Id!);
+
+        // 删除首组 "a"：仅移除 h-a 与 b-a，保留组单调递增、零移动
+        items.Value = () => Groups("b", "c");
+        root.RunFrame();
+        Assert.Equal("div#h-b,span#b-b,div#h-c,span#b-c", host.Shape());
+        Assert.Equal(0, obs.Count("move"));
+        Assert.Equal(2, obs.Count("remove"));
+        foreach (var e in host.Children) Assert.Same(before[e.Id!], e);
+
+        // 交换 "b" 与 "c"：组内两个兄弟都复用原 Element 实例
+        obs.Clear();
+        items.Value = () => Groups("c", "b");
+        root.RunFrame();
+        Assert.Equal("div#h-c,span#b-c,div#h-b,span#b-b", host.Shape());
+        foreach (var e in host.Children) Assert.Same(before[e.Id!], e);
+    }
+
+    [Fact]
     public void Duplicate_keys_report_diagnostic_and_remount_later_item()
     {
         var items = new State<Func<Node[]>>(() => () => Keyed("a", "a"));

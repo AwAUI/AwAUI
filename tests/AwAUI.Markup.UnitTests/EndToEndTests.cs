@@ -806,6 +806,87 @@ public class EndToEndTests
         Assert.Contains("protected override void AdoptProps", cs);
     }
 
+    [Fact]
+    public void Keyed_fragment_in_foreach_groups_siblings_without_wrapper_and_preserves_instances()
+    {
+        var r = new GeneratorHarness()
+            // 模拟 Android 等平台引入同名非 Node 的 Fragment 类型，确保标签仍解析为 AwAUI.UI.Fragment
+            .CSharp("OtherFragment.cs", """
+                namespace PlatformStub;
+                public class Fragment { }
+                """)
+            .Awaui("Sections.awaui", """
+                @using PlatformStub
+                <div class="sections">
+                    @foreach (var s in sections.Value)
+                    {
+                        <Fragment @key="s.Id">
+                            <div class="sec-title" id="@($"t-{s.Id}")">@s.Title</div>
+                            <div class="sec-divider" />
+                        </Fragment>
+                    }
+                    <Button class="reverse" @onclick="Reverse">reverse</Button>
+                    <Button class="drop-first" @onclick="DropFirst">drop</Button>
+                </div>
+
+                @code {
+                    public sealed record Section(string Id, string Title);
+
+                    readonly State<List<Section>> sections = new(new List<Section>
+                    {
+                        new("a", "Alpha"),
+                        new("b", "Beta"),
+                        new("c", "Gamma"),
+                    });
+
+                    void Reverse() => sections.Value = Enumerable.Reverse(sections.Value).ToList();
+                    void DropFirst() => sections.Value = sections.Value.Skip(1).ToList();
+                }
+                """)
+            .Run();
+
+        r.AssertNoErrors();
+        Assert.DoesNotContain(r.AllDiagnostics, d => d.Id == "AW4008");
+        string generated = r.Generated("Sections.awaui");
+        Assert.Contains("global::AwAUI.UI.Fragment()", generated);
+
+        using var asm = r.Load();
+        var root = new UIRoot();
+        root.Mount(asm.Create("TestApp.Sections"));
+
+        var host = root.RootElement.ByClass("sections");
+        // 3 个分组 × 2 个子节点 + 2 个按钮 = 8 个直接子节点（Fragment 不产生多余包装元素）
+        Assert.Equal(8, host.ChildCount);
+        var titleA = host.Children[0];
+        var divA = host.Children[1];
+        var titleB = host.Children[2];
+        var divB = host.Children[3];
+        var titleC = host.Children[4];
+        var divC = host.Children[5];
+        Assert.Equal("t-a", titleA.Id);
+        Assert.Equal("t-b", titleB.Id);
+        Assert.Equal("t-c", titleC.Id);
+
+        // 反转顺序：每个 Fragment 下的标题和静态分隔线都复用原 Element 实例且保持成对顺序
+        root.Input.Click(root.RootElement.ByClass("reverse"));
+        root.RunFrame();
+        Assert.Same(titleC, host.Children[0]);
+        Assert.Same(divC, host.Children[1]);
+        Assert.Same(titleB, host.Children[2]);
+        Assert.Same(divB, host.Children[3]);
+        Assert.Same(titleA, host.Children[4]);
+        Assert.Same(divA, host.Children[5]);
+
+        // 删除第一项（Gamma）：其余两组的实例原样保留
+        root.Input.Click(root.RootElement.ByClass("drop-first"));
+        root.RunFrame();
+        Assert.Equal(6, host.ChildCount);
+        Assert.Same(titleB, host.Children[0]);
+        Assert.Same(divB, host.Children[1]);
+        Assert.Same(titleA, host.Children[2]);
+        Assert.Same(divA, host.Children[3]);
+    }
+
     // ------------------------------------------------------------ 增量
 
     [Fact]

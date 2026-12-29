@@ -234,14 +234,25 @@ public static class MarkupValidator
 
     static void CheckLoopKeys(IReadOnlyList<SyntaxNode> roots, DiagnosticBag bag, string keyword)
     {
+        int topLevelElements = 0;
+        foreach (var n in roots)
+            if (n is ElementSyntax) topLevelElements++;
+
         foreach (var n in roots)
         {
             switch (n)
             {
                 case ElementSyntax e:
                     if (e.FindAttribute("@key") == null)
+                    {
+                        string hint = topLevelElements > 1 ? "；可将多个兄弟节点包裹在单个 <Fragment @key=\"...\"> 中" : "";
                         bag.Warning(DiagnosticCodes.MissingKeyInLoop, e.NameSpan,
-                            $"@{keyword} 循环内的 <{e.Name}> 缺少 @key，列表变化时无法稳定地协调");
+                            $"@{keyword} 循环内的 <{e.Name}> 缺少 @key，列表变化时无法稳定地协调{hint}");
+                    }
+                    break;
+                case FragmentSyntax f:
+                    bag.Warning(DiagnosticCodes.MissingKeyInLoop, f.StartTagSpan,
+                        $"@{keyword} 循环内的片段 <> 无法附加 @key，列表变化时无法稳定地协调；请改用 <Fragment @key=\"...\">");
                     break;
                 case IfSyntax i:
                     foreach (var b in i.Branches) CheckLoopKeys(b.Body.Nodes, bag, keyword);

@@ -56,6 +56,33 @@ public class LanguageServerAdvancedTests
     }
 
     [Fact]
+    public void AW4008_ShorthandFragmentInLoop_OffersConvertToKeyedFragmentQuickFix()
+    {
+        var service = new AwAuiLanguageService();
+        const string uri = "file:///LoopFrag.awaui";
+        string source = """
+            @foreach (var item in items)
+            {
+                <>
+                    <div>@item</div>
+                    <div class="divider" />
+                </>
+            }
+            """;
+
+        IReadOnlyList<LspDiagnostic> diags = service.OpenDocument(uri, source);
+        LspDiagnostic aw4008 = Assert.Single(diags, d => d.Code == "AW4008");
+
+        var actions = service.GetCodeActions(uri, aw4008.Range);
+        LspCodeAction fix = Assert.Single(actions, a => a.Title.Contains("<Fragment @key", StringComparison.Ordinal));
+        Assert.NotNull(fix.Edit);
+        IReadOnlyList<LspTextEdit> edits = fix.Edit!.Changes[uri];
+        Assert.Equal(2, edits.Count);
+        Assert.Equal("<Fragment @key=\"item\">", edits[0].NewText);
+        Assert.Equal("</Fragment>", edits[1].NewText);
+    }
+
+    [Fact]
     public void Css4_ValuePseudoAtRuleInlineStyleAndSpecificityHover()
     {
         var service = new AwAuiLanguageService();

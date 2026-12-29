@@ -887,6 +887,27 @@ public sealed class AwAuiLanguageService
                     }),
                     IsPreferred: true));
             }
+            else if (FindFragmentAt(doc.Compilation.Analysis.Tree.Root, d.Span.Start) is { EndTagSpan: TextSpan endTagSpan } frag)
+            {
+                LspRange startRange = new(
+                    SourceMapper.OffsetToPosition(source, frag.StartTagSpan.Start),
+                    SourceMapper.OffsetToPosition(source, frag.StartTagSpan.End));
+                LspRange endRange = new(
+                    SourceMapper.OffsetToPosition(source, endTagSpan.Start),
+                    SourceMapper.OffsetToPosition(source, endTagSpan.End));
+                actions.Add(new LspCodeAction(
+                    Title: "AwAUI: Convert <> to <Fragment @key=\"...\">",
+                    Kind: "quickfix",
+                    Edit: new LspWorkspaceEdit(new Dictionary<string, IReadOnlyList<LspTextEdit>>
+                    {
+                        [uri] = new[]
+                        {
+                            new LspTextEdit(startRange, "<Fragment @key=\"item\">"),
+                            new LspTextEdit(endRange, "</Fragment>"),
+                        },
+                    }),
+                    IsPreferred: true));
+            }
         }
 
         // 3. Auto-import `@using` for unresolved component tag under cursor
@@ -1837,6 +1858,27 @@ public sealed class AwAuiLanguageService
                 found = el;
             }
         });
+        return found;
+    }
+
+    static FragmentSyntax? FindFragmentAt(DocumentSyntax root, int offset)
+    {
+        FragmentSyntax? found = null;
+        void Walk(IEnumerable<SyntaxNode> nodes)
+        {
+            foreach (var node in nodes)
+            {
+                if (found is not null) return;
+                if (node is FragmentSyntax fr
+                    && offset >= fr.StartTagSpan.Start && offset <= fr.StartTagSpan.End)
+                {
+                    found = fr;
+                    return;
+                }
+                Walk(node.ChildNodes());
+            }
+        }
+        Walk(root.Items);
         return found;
     }
 
