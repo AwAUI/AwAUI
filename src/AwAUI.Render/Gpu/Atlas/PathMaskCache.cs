@@ -34,6 +34,14 @@ internal sealed class PathMaskCache
 
     public bool TryGet(in PathMaskKey key, long frame, out AtlasSlot slot)
     {
+        if (TryGetHit(key, frame, out slot)) return true;
+        Misses++;
+        return false;
+    }
+
+    /// <summary>仅在命中有效缓存条目时返回 true（未命中时不计入 <see cref="Misses"/>，供描边快路径探测既有图集掩码）。</summary>
+    public bool TryGetHit(in PathMaskKey key, long frame, out AtlasSlot slot)
+    {
         ref var e = ref CollectionsMarshal.GetValueRefOrNullRef(_map, key);
         if (!Unsafe.IsNullRef(ref e))
         {
@@ -47,7 +55,6 @@ internal sealed class PathMaskCache
             }
             _map.Remove(key);
         }
-        Misses++;
         slot = default;
         return false;
     }

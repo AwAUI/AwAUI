@@ -75,6 +75,10 @@ internal sealed partial class FrameRecorder
     const int MaxCacheablePathVerbs = 256;
     const int MaxCacheableFlattenedPoints = 512;
 
+    // 多段抗锯齿/非直画的不可变小路径（如列表/工具栏中的 SVG 图标）或小曲线优先回退到 MaskAtlas 路径掩码缓存，
+    // 避免为每个小图标单独创建离屏 R8Unorm 图层、打断主目标渲染通道并破坏合批（#312）。
+    const int MaxAtlasCapsuleMaskDim = 256;
+
     readonly struct CapsulePolylineKey : IEquatable<CapsulePolylineKey>
     {
         public readonly VectorPath Path;
@@ -109,12 +113,14 @@ internal sealed partial class FrameRecorder
     {
         public readonly Vector2[] Points;
         public readonly PolylineRun[] Runs;
+        public readonly int TotalSegments;
         public long LastUsed;
 
-        public CachedPolylines(Vector2[] points, PolylineRun[] runs, long lastUsed)
+        public CachedPolylines(Vector2[] points, PolylineRun[] runs, int totalSegments, long lastUsed)
         {
             Points = points;
             Runs = runs;
+            TotalSegments = totalSegments;
             LastUsed = lastUsed;
         }
     }
@@ -2892,6 +2898,7 @@ internal sealed partial class FrameRecorder
         var area = PixelRect.RoundOut((path?.Bounds ?? curveBounds).Inflate(stroke.Outset).TransformBounds(ctm)).Intersect(clip.Bounds);
         if (area.IsEmpty) return true;
 
+        bool preferAtlasMask = !canDirectMultiSegment && ShouldPreferPathMaskForMultiSegmentStroke(path, area, knots.Length);
         float tol = Flattener.DefaultTolerance / scale;
         CachedPolylines? cachedPolylines = null;
         if (path is not null && !path.IsShared && path.Verbs.Length <= MaxCacheablePathVerbs && scale > 0f && scale < 1024f)
@@ -2907,7 +2914,9 @@ internal sealed partial class FrameRecorder
                 float cacheTol = Flattener.DefaultTolerance / (scaleBucket / 64f);
                 Flattener.FlattenToPolylines(path, cacheTol, null, _polylinePool);
                 CollapseCollinearPolylines(_polylinePool);
-                cachedPolylines = TryCacheFlattenedPolylines(cacheKey, _polylinePool);
+                // 小尺寸多段路径即将回退到 PathMask（写入 PathMaskCache），不写入 _capsulePolylineCache 以免多余分配与挤占 256 槽位
+                if (!preferAtlasMask || CountPolylineSegments(_polylinePool) <= 1)
+                    cachedPolylines = TryCacheFlattenedPolylines(cacheKey, _polylinePool);
             }
         }
         else if (path is not null)
@@ -2990,7 +2999,14 @@ internal sealed partial class FrameRecorder
 
         if (cachedPolylines is not null)
         {
+            if (cachedPolylines.TotalSegments == 0) return true;
+            if (cachedPolylines.TotalSegments > 1 && preferAtlasMask)
+                return false;
             CopyCachedPolylinesToPool(cachedPolylines, _polylinePool);
+        }
+        else if (preferAtlasMask && CountPolylineSegments(_polylinePool) > 1)
+        {
+            return false;
         }
 
         // 半透明 / 渐变 / 非 SrcOver 混合的多段圆端描边：先用硬件 Max 混合把各胶囊段的无重叠联合覆盖率
@@ -3041,6 +3057,8 @@ internal sealed partial class FrameRecorder
             Emit(ref q, default, lut, mode, clip);
             return true;
         }
+
+        if (preferAtlasMask) return false;
 
         if (!_supportsMaxBlend || _layerDepth >= MaxLayerDepth || !FitsTexture(tightRect)) return false;
 
@@ -3247,10 +3265,22 @@ internal sealed partial class FrameRecorder
         if (clip.IsEmpty || path.IsEmpty) return;
         var ctm = _state.Ctm;
         if (ctm.MaxScale() <= 0) return;
-        // 胶囊线段在着色器里解析覆盖度；要补偿的描边改走 CPU 掩码，与软件后端用同一条曲线
-        if (edgeExponent == 1f && TryEmitCapsuleStroke(path, paint, brush, stroke, aa)) return;
         var area = PixelRect.RoundOut(path.Bounds.Inflate(stroke.Outset).TransformBounds(ctm)).Intersect(clip.Bounds);
         if (area.IsEmpty) return;
+        // 已有图集掩码缓存的小型多段描边（如重复或跨帧的 SVG 图标）直接 O(1) 命中，跳过展平与胶囊缓存探测（#312）
+        if (_pathCache.Count > 0 && !path.IsShared && PathMaskKey.IsCacheable(path))
+        {
+            NormalizeMask(ctm, area, out var normCtm, out var normArea);
+            if (_pathCache.TryGetHit(new PathMaskKey(path, stroke, normCtm, normArea, aa, edgeExponent), _frame, out var cachedSlot))
+            {
+                var cq = new GpuQuadInstance();
+                if (SetPaint(ref cq, paint, brush, out var cachedLut, out var cachedMode))
+                    EmitMask(ref cq, cachedSlot, area.X, area.Y, area, cachedLut, cachedMode);
+                return;
+            }
+        }
+        // 胶囊线段在着色器里解析覆盖度；要补偿的描边改走 CPU 掩码，与软件后端用同一条曲线
+        if (edgeExponent == 1f && TryEmitCapsuleStroke(path, paint, brush, stroke, aa)) return;
         var q = new GpuQuadInstance();
         if (!SetPaint(ref q, paint, brush, out var lut, out var mode)) return;
 
@@ -3619,6 +3649,7 @@ internal sealed partial class FrameRecorder
         var pts = totalPts > 0 ? new Vector2[totalPts] : Array.Empty<Vector2>();
         var runs = contourCount > 0 ? new PolylineRun[contourCount] : Array.Empty<PolylineRun>();
         int offset = 0;
+        int totalSegments = 0;
         for (int i = 0; i < contourCount; i++)
         {
             var c = pool[i];
@@ -3626,10 +3657,38 @@ internal sealed partial class FrameRecorder
             c.Points.CopyTo(0, pts, offset, n);
             runs[i] = new PolylineRun(offset, n, c.Closed);
             offset += n;
+            if (n == 1) totalSegments++;
+            else if (n > 1) totalSegments += c.Closed ? n : n - 1;
         }
-        var entry = new CachedPolylines(pts, runs, _frame);
+        var entry = new CachedPolylines(pts, runs, totalSegments, _frame);
         _capsulePolylineCache[key] = entry;
         return entry;
+    }
+
+    static int CountPolylineSegments(PolylinePool pool)
+    {
+        int total = 0;
+        for (int i = 0; i < pool.Count; i++)
+        {
+            int n = pool[i].Points.Count;
+            if (n == 1) total++;
+            else if (n > 1) total += pool[i].Closed ? n : n - 1;
+        }
+        return total;
+    }
+
+    bool ShouldPreferPathMaskForMultiSegmentStroke(VectorPath? path, PixelRect bounds, int knotCount)
+    {
+        if (path is not null)
+        {
+            if (path.IsShared || !PathMaskKey.IsCacheable(path)) return false;
+        }
+        else if (knotCount > PathMaskCache.MaxCachedPoints)
+        {
+            return false;
+        }
+        int maxDim = Math.Min(MaxAtlasCapsuleMaskDim, _atlas.PageSize);
+        return bounds.Width <= maxDim && bounds.Height <= maxDim;
     }
 
     static void CopyCachedPolylinesToPool(CachedPolylines cached, PolylinePool pool)

@@ -650,4 +650,188 @@ public class GpuOptimizationTests
         // Previously ~307 MB/frame LOH float[] + transient atlas textures; with 3-level caching should be < 256 KB/frame.
         Assert.True(perFrameBytes < 256 * 1024, $"Expected < 256 KB/frame allocated for 3-level nested clips, got {perFrameBytes:N0} B/frame.");
     }
+
+    [Fact]
+    public void Repeated_small_round_corner_svg_strokes_batch_in_single_pass_without_offscreen_layers()
+    {
+        // Regression #312: 40 identical 20×20 two-segment round-cap/join strokes (M3 10 L9 17 L21 5 in 24×24 viewBox)
+        // on a white background should reuse the PathMaskCache entry in MaskAtlas and batch into 0 layers / 1 pass / 1 draw.
+        var caps = new GpuCapabilities(
+            maxTextureSize: 16384,
+            supportsGpuTimestamps: false,
+            supportsFusedFilterLayer: true,
+            supportsSpecializedPipelines: true,
+            supportsPerspectiveQuad: true,
+            supportsCapsuleQuad: true,
+            supportsMaxBlend: true);
+        using var device = new FakeGpuDevice(caps);
+        using var atlas = new MaskAtlas(device, 1024, 4);
+        using var luts = new GradientLuts(device);
+        using var pool = new TexturePool(device);
+        using var encoder = new FrameEncoder(device, pool);
+        using var mainTex = device.CreateTexture(new GpuTextureDesc(960, 240, GpuTextureFormat.Bgra8Unorm, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled));
+        var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null, device.Capabilities);
+        var graph = new FrameGraph();
+        var full = new PixelRect(0, 0, 960, 240);
+
+        var iconPath = new PathBuilder().MoveTo(3, 10).LineTo(9, 17).LineTo(21, 5).ToPath();
+        var stroke = new Stroke(1.75f, StrokeCap.Round, StrokeJoin.Round);
+        var color = Color.Parse("#303030");
+        float iconScale = 20f / 24f;
+
+        var dc = new DrawingContext();
+        dc.FillRect(new Rect(0, 0, 960, 240), Color.White);
+        for (int i = 0; i < 40; i++)
+        {
+            dc.Save();
+            dc.Translate(i * 20f, 110f);
+            dc.Transform(Matrix3x2.CreateScale(iconScale, iconScale));
+            dc.StrokePath(iconPath, color, stroke);
+            dc.Restore();
+        }
+        var dl = dc.Finish();
+
+        // Frame 1: rasterizes once, caches in PathMaskCache, 39 same-frame hits, 0 offscreen layers, 1 pass, 1 draw call.
+        atlas.BeginFrame(1);
+        luts.BeginFrame(1);
+        recorder.Record(dl, graph, full, full, 1, 1, null);
+        using (var cmds = (FakeCommandList)device.BeginCommands())
+            encoder.Encode(cmds, graph, mainTex, GpuLoadAction.Clear, Color.White, atlas, luts, 1);
+        Assert.Empty(graph.Layers);
+        Assert.Equal(1, encoder.RenderPasses);
+        Assert.Equal(1, encoder.DrawCalls);
+        Assert.Equal(1, recorder.PathMasksRasterized);
+        atlas.EndFrame();
+
+        // Frame 2: 100% cross-frame cache hit, 0 rasterizations, 0 offscreen layers, 1 pass, 1 draw call.
+        atlas.BeginFrame(2);
+        luts.BeginFrame(2);
+        recorder.Record(dl, graph, full, full, 1, 2, null);
+        using (var cmds = (FakeCommandList)device.BeginCommands())
+            encoder.Encode(cmds, graph, mainTex, GpuLoadAction.Clear, Color.White, atlas, luts, 2);
+        Assert.Empty(graph.Layers);
+        Assert.Equal(1, encoder.RenderPasses);
+        Assert.Equal(1, encoder.DrawCalls);
+        Assert.Equal(0, recorder.PathMasksRasterized);
+        atlas.EndFrame();
+    }
+
+    [Fact]
+    public void Distinct_small_round_corner_strokes_pack_into_atlas_in_single_pass()
+    {
+        var caps = new GpuCapabilities(
+            maxTextureSize: 16384,
+            supportsGpuTimestamps: false,
+            supportsFusedFilterLayer: true,
+            supportsSpecializedPipelines: true,
+            supportsPerspectiveQuad: true,
+            supportsCapsuleQuad: true,
+            supportsMaxBlend: true);
+        using var device = new FakeGpuDevice(caps);
+        using var atlas = new MaskAtlas(device, 1024, 4);
+        using var luts = new GradientLuts(device);
+        using var pool = new TexturePool(device);
+        using var encoder = new FrameEncoder(device, pool);
+        using var mainTex = device.CreateTexture(new GpuTextureDesc(960, 240, GpuTextureFormat.Bgra8Unorm, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled));
+        var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null, device.Capabilities);
+        var graph = new FrameGraph();
+        var full = new PixelRect(0, 0, 960, 240);
+
+        var stroke = new Stroke(1.75f, StrokeCap.Round, StrokeJoin.Round);
+        var color = Color.Parse("#303030");
+        float iconScale = 20f / 24f;
+
+        var dc = new DrawingContext();
+        dc.FillRect(new Rect(0, 0, 960, 240), Color.White);
+        for (int i = 0; i < 40; i++)
+        {
+            var p = new PathBuilder()
+                .MoveTo(3, 4 + (i % 7))
+                .LineTo(10 + (i % 5), 18)
+                .LineTo(21, 5 + (i % 9))
+                .ToPath();
+            dc.Save();
+            dc.Translate(i * 20f, 110f);
+            dc.Transform(Matrix3x2.CreateScale(iconScale, iconScale));
+            dc.StrokePath(p, color, stroke);
+            dc.Restore();
+        }
+        var dl = dc.Finish();
+
+        atlas.BeginFrame(1);
+        luts.BeginFrame(1);
+        recorder.Record(dl, graph, full, full, 1, 1, null);
+        using (var cmds = (FakeCommandList)device.BeginCommands())
+            encoder.Encode(cmds, graph, mainTex, GpuLoadAction.Clear, Color.White, atlas, luts, 1);
+
+        Assert.Empty(graph.Layers);
+        Assert.Equal(1, encoder.RenderPasses);
+        Assert.Equal(1, encoder.DrawCalls);
+        Assert.Equal(40, recorder.PathMasksRasterized);
+        atlas.EndFrame();
+    }
+
+    [Fact]
+    public void Single_segment_and_large_or_shared_round_strokes_keep_capsule_paths()
+    {
+        var caps = new GpuCapabilities(
+            maxTextureSize: 16384,
+            supportsGpuTimestamps: false,
+            supportsFusedFilterLayer: true,
+            supportsSpecializedPipelines: true,
+            supportsPerspectiveQuad: true,
+            supportsCapsuleQuad: true,
+            supportsMaxBlend: true);
+        using var device = new FakeGpuDevice(caps);
+        using var atlas = new MaskAtlas(device, 1024, 4);
+        using var luts = new GradientLuts(device);
+        var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null, device.Capabilities);
+        var graph = new FrameGraph();
+        var full = new PixelRect(0, 0, 960, 240);
+        var stroke = new Stroke(2f, StrokeCap.Round, StrokeJoin.Round);
+
+        // 1. Collinear multi-point straight path collapses to 1 segment -> direct analytic capsule, zero atlas rasterization.
+        var straight = new PathBuilder().MoveTo(3, 12).LineTo(10, 12).LineTo(21, 12).ToPath();
+        var dc1 = new DrawingContext();
+        dc1.StrokePath(straight, Color.Black, stroke);
+        atlas.BeginFrame(1);
+        luts.BeginFrame(1);
+        recorder.Record(dc1.Finish(), graph, full, full, 1, 1, null);
+        Assert.Empty(graph.Layers);
+        Assert.Equal(0, recorder.PathMasksRasterized);
+        atlas.EndFrame();
+
+        // 2. Large immutable multi-segment path (> 256px wide) keeps GPU R8Unorm Max layer without polluting MaskAtlas.
+        var largeCorner = new PathBuilder().MoveTo(10, 20).LineTo(200, 120).LineTo(420, 20).ToPath();
+        var dc2 = new DrawingContext();
+        dc2.StrokePath(largeCorner, Color.Black, stroke);
+        atlas.BeginFrame(2);
+        luts.BeginFrame(2);
+        recorder.Record(dc2.Finish(), graph, full, full, 1, 2, null);
+        Assert.Single(graph.Layers);
+        Assert.Equal(GpuTextureFormat.R8Unorm, graph.Layers[0].Format);
+        Assert.Equal(0, recorder.PathMasksRasterized);
+        atlas.EndFrame();
+
+        // 3. DrawPolyline (shared transient path) keeps GPU R8Unorm Max layer for dynamic curves/ink.
+        var dc3 = new DrawingContext();
+        dc3.DrawPolyline([new Point(10, 10), new Point(16, 20), new Point(28, 8)], Color.Black, stroke);
+        atlas.BeginFrame(3);
+        luts.BeginFrame(3);
+        recorder.Record(dc3.Finish(), graph, full, full, 1, 3, null);
+        Assert.Single(graph.Layers);
+        Assert.Equal(GpuTextureFormat.R8Unorm, graph.Layers[0].Format);
+        Assert.Equal(0, recorder.PathMasksRasterized);
+        atlas.EndFrame();
+
+        // 4. Small DrawSmoothCurve sparkline falls back to MaskAtlas (parity with StrokePath & zero offscreen layers).
+        var dc4 = new DrawingContext();
+        dc4.DrawSmoothCurve([new Point(2, 24), new Point(14, 8), new Point(28, 30), new Point(44, 10)], Color.Black, stroke);
+        atlas.BeginFrame(4);
+        luts.BeginFrame(4);
+        recorder.Record(dc4.Finish(), graph, full, full, 1, 4, null);
+        Assert.Empty(graph.Layers);
+        Assert.Equal(1, recorder.PathMasksRasterized);
+        atlas.EndFrame();
+    }
 }
