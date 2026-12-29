@@ -2,6 +2,8 @@
 
 `AwAUI.HarmonyOS` 为 **HarmonyOS NEXT / OpenHarmony（API 12+）** 提供原生平台后端（支持手机、平板与 2-in-1 / PC 自由多窗与多物理显示器设备），遵守 AwAUI 严格的分层架构（仅引用 `AwAUI.Foundation`、`AwAUI.Graphics` 与 `AwAUI.Platform`）。
 
+> **SDK 说明**：C# NativeAOT 与 C++ NAPI 层仅依赖**纯 OpenHarmony NDK**；默认 ArkTS 宿主模板（`awaui-harmony-app` 的 `App/`）以 **HarmonyOS NEXT SDK（DevEco Studio，5.0.0 / API 12+，含 HMS Kit）** 为目标，仅在系统分享（`EntryAbility.ets`）中引用了一处 `@hms.collaboration.systemShare`。使用纯 OpenHarmony SDK 构建且不需要系统分享时，可参见下方「纯 OpenHarmony 宿主（移除 HMS 系统分享）」。
+
 ## 架构概览
 
 ```
@@ -110,6 +112,14 @@ ArkTS → C#：`onMessageBoxResult(requestId, buttonIndex)` → `awaui_ohos_mess
 
 文件 / 目录选择器（`OpenFiles` / `SaveFile` / `OpenFolder`）目前只把结果写入 `AppStorage`，没有回传 C# 的通道，
 `OhosHostCallbacksBridge` 因此不调用它们，`StorageProvider` 的选择器返回空结果。
+
+## 纯 OpenHarmony 宿主（移除 HMS 系统分享）
+
+`EntryAbility.ets` 的 23 条系统导入中，只有 `@hms.collaboration.systemShare` 属于 HMS 专有模块，其余 22 条均为标准 `@ohos.*` 模块；C# / C++ NAPI 层也完全基于 OpenHarmony NDK。若需在纯 OpenHarmony SDK 下构建且不使用系统分享，同时保留剪贴板、消息框、通知、触觉反馈、链接拉起等其余宿主服务：
+
+1. 在 `EntryAbility.ets` 中删除 `import systemShare from '@hms.collaboration.systemShare';` 及 `awaui.registerHostHandlers({...})` 中的 `share` 属性（`HostHandlers.share` 在 `index.d.ts` 中为可选字段，无需修改 `index.d.ts` 或 C++ 胶水层）；
+2. `RegisterHostHandlers` 检测到未提供 `share` 函数时会自动将 `OhosHostCallbacks.Share` 置空，C# 侧 `Platform.Share.IsSupported` 返回 `false`，`ShareAsync(...)` 返回 `false`；
+3. 按目标 OpenHarmony SDK 调整 `App/build-profile.json5` 中的 `runtimeOS`（改为 `"OpenHarmony"`）与 SDK 版本字段（以及签名配置的 `type`）。
 
 ## 零配置 NativeAOT 交叉编译（`AwAUI.HarmonyOS.targets`）
 

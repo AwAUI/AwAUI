@@ -400,6 +400,9 @@ public abstract class OhosHostBridge
     /// <summary>触发触觉反馈（<c>@ohos.vibrator</c>）。</summary>
     public virtual void PerformHaptics(HapticFeedbackKind kind) { }
 
+    /// <summary>宿主是否实现了系统分享面板（<see cref="ShareAsync"/>）；为 false 时 <see cref="IShareService.IsSupported"/> 为 false。</summary>
+    public virtual bool SupportsShare => false;
+
     /// <summary>拉起系统分享面板（<c>systemShare.ShareController</c>）。</summary>
     public virtual Task<bool> ShareAsync(ShareRequest request) => Task.FromResult(false);
 

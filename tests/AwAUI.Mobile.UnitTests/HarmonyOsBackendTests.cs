@@ -65,6 +65,7 @@ public class HarmonyOsBackendTests
         public override void ShowTextEditMenu(OhosTextEditMenuRequest request) => LastEditMenu = request;
         public override void HideTextEditMenu() => HideEditMenuCount++;
         public override void PerformHaptics(HapticFeedbackKind kind) => Haptics.Add(kind);
+        public override bool SupportsShare => true;
         public override Task<bool> ShareAsync(ShareRequest request) { Shares.Add(request); return Task.FromResult(true); }
         public override Task<bool> LaunchUriAsync(Uri uri) { LaunchedUris.Add(uri); return Task.FromResult(true); }
         public override void AnnounceAccessibility(string text, bool assertive) => Announcements.Add((text, assertive));
@@ -226,6 +227,7 @@ public class HarmonyOsBackendTests
         Assert.NotNull(platform.GetService<IBackButtonService>());
         Assert.NotNull(platform.GetService<IHapticsService>());
         Assert.NotNull(platform.GetService<IShareService>());
+        Assert.True(platform.GetService<IShareService>()!.IsSupported);
         Assert.NotNull(platform.GetService<IAppActivationService>());
         Assert.NotNull(platform.GetService<ISystemBarsService>());
         Assert.NotNull(platform.GetService<PlatformSettings>());

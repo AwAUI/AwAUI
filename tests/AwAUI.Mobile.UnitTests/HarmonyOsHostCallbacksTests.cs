@@ -109,13 +109,17 @@ public unsafe class HarmonyOsHostCallbacksTests
         Assert.Contains("onClipboardText", napi);
         Assert.Equal(napi.OrderBy(n => n), declared.OrderBy(n => n));
 
-        // HostHandlers 接口的键 = EntryAbility.ets registerHostHandlers 对象字面量的键
+        // HostHandlers 接口的键 = EntryAbility.ets registerHostHandlers 对象字面量的键（允许可选属性如 share?:）
         string handlersInterface = Between(dts, "export interface HostHandlers {", "\n}");
-        var interfaceKeys = Regex.Matches(handlersInterface, @"^  (\w+):", RegexOptions.Multiline).Select(m => m.Groups[1].Value).ToHashSet();
+        var interfaceKeys = Regex.Matches(handlersInterface, @"^  (\w+)\??:", RegexOptions.Multiline).Select(m => m.Groups[1].Value).ToHashSet();
         string registration = Between(ets, "awaui.registerHostHandlers({", "\n    });");
         var etsKeys = Regex.Matches(registration, @"^      (\w+): \(", RegexOptions.Multiline).Select(m => m.Groups[1].Value).ToHashSet();
         Assert.Equal(interfaceKeys.OrderBy(n => n), etsKeys.OrderBy(n => n));
         Assert.Contains("awaui.onClipboardText(", ets);
+
+        // share 依赖 HMS @hms.collaboration.systemShare：在 d.ts 声明为可选，且 NAPI 按是否注册 share 决定 g_callbacks.Share
+        Assert.Contains("  share?: (title: string, text: string, uri: string, filePath: string) => void;", handlersInterface);
+        Assert.Contains("g_callbacks.Share = HasJsHandler(env, args[0], \"share\") ? HostShare : nullptr;", cpp);
     }
 
     [Fact]
@@ -173,6 +177,7 @@ public unsafe class HarmonyOsHostCallbacksTests
 
             // 分享与链接
             var share = platform.GetService<IShareService>()!;
+            Assert.True(share.IsSupported);
             Assert.True(await share.ShareAsync(new ShareRequest { Title = "标题", Text = "正文", Uri = new Uri("https://example.com/") }));
             Assert.Contains("share:标题|正文|https://example.com/|", s_calls);
             Assert.True(await platform.Launcher!.LaunchUriAsync(new Uri("https://example.com/a")));
@@ -211,8 +216,29 @@ public unsafe class HarmonyOsHostCallbacksTests
         Assert.Equal(MessageBoxResult.Unsupported, await platform.DialogService.ShowMessageAsync("x"));
         Assert.False(await platform.Clipboard!.SetTextAsync("x"));
         Assert.Null(await platform.Clipboard.GetTextAsync());
+        Assert.False(platform.GetService<IShareService>()!.IsSupported);
         Assert.False(await platform.GetService<IShareService>()!.ShareAsync(new ShareRequest { Text = "x" }));
         Assert.Equal(NotificationPermission.Unsupported, await platform.HostBridge.GetNotificationPermissionAsync());
+    }
+
+    [Fact]
+    public async Task Omitting_only_share_callback_disables_share_while_keeping_other_host_services()
+    {
+        ResetRecorder();
+        OhosHostCallbacks callbacks = RecordingCallbacks();
+        callbacks.Share = null;
+        using var platform = new OhosPlatform(NewBridge(callbacks));
+
+        var share = platform.GetService<IShareService>()!;
+        Assert.False(share.IsSupported);
+        Assert.False(await share.ShareAsync(new ShareRequest { Title = "标题", Text = "正文" }));
+
+        // 其他宿主服务不受影响（例如剪贴板、链接拉起、消息框）
+        Assert.True(platform.DialogService.IsSupported);
+        Assert.True(await platform.Clipboard!.SetTextAsync("仅关闭分享"));
+        Assert.Equal("仅关闭分享", await platform.Clipboard.GetTextAsync());
+        Assert.True(await platform.Launcher!.LaunchUriAsync(new Uri("https://example.com/")));
+        Assert.Contains("launch:https://example.com/", s_calls);
     }
 
     [Fact]

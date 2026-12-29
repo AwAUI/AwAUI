@@ -68,7 +68,8 @@ export interface HostHandlers {
   openFiles: (title: string, filters: string, allowMultiple: boolean) => void;
   saveFile: (title: string, suggestedName: string, filters: string) => void;
   openFolder: (title: string) => void;
-  share: (title: string, text: string, uri: string, filePath: string) => void;
+  /** 可选：未提供时 NAPI 自动将 OhosHostCallbacks.Share 置空，C# IShareService.IsSupported 为 false（纯 OpenHarmony 宿主可移除 @hms.collaboration.systemShare）。 */
+  share?: (title: string, text: string, uri: string, filePath: string) => void;
   startDragDrop: (text: string, html: string, filesNewline: string, allowedEffects: number) => boolean;
   attachNativeView: (handle: number, tag: string) => void;
   commitNativeViewLayouts: (batch: Array<NativeViewSlotLayout>) => void;

@@ -679,6 +679,25 @@ void EnsureWakeupInitialized(napi_env env) {
     }
 }
 
+bool HasJsHandler(napi_env env, napi_value handlers, const char* name) {
+    if (!env || !handlers || !name) return false;
+    napi_valuetype objType = napi_undefined;
+    if (napi_typeof(env, handlers, &objType) != napi_ok || objType != napi_object) return false;
+    napi_value fn = nullptr;
+    bool has = false;
+    if (napi_get_named_property(env, handlers, name, &fn) == napi_ok && fn) {
+        napi_valuetype type = napi_undefined;
+        has = napi_typeof(env, fn, &type) == napi_ok && type == napi_function;
+    }
+    bool pending = false;
+    if (napi_is_exception_pending(env, &pending) == napi_ok && pending) {
+        napi_value err = nullptr;
+        napi_get_and_clear_last_exception(env, &err);
+        return false;
+    }
+    return has;
+}
+
 void CallJsHandler(const char* name, size_t argc, napi_value* argv) {
     if (!g_mainEnv || !g_handlersRef) return;
     napi_handle_scope scope = nullptr;
@@ -1731,6 +1750,9 @@ napi_value RegisterHostHandlers(napi_env env, napi_callback_info info) {
             g_handlersRef = nullptr;
         }
         napi_create_reference(env, args[0], 1, &g_handlersRef);
+        // share 依赖 HMS @hms.collaboration.systemShare，纯 OpenHarmony 宿主可省略；
+        // 未注册 share 时将回调指针置空，使 C# 侧 IShareService.IsSupported 与 ShareAsync 准确返回 false。
+        g_callbacks.Share = HasJsHandler(env, args[0], "share") ? HostShare : nullptr;
     }
     return nullptr;
 }

@@ -627,6 +627,8 @@ internal sealed class OhosShareService : IShareService
     readonly OhosHostBridge _hostBridge;
     public OhosShareService(OhosHostBridge hostBridge) => _hostBridge = hostBridge;
 
+    public bool IsSupported => _hostBridge.SupportsShare;
+
     public Task<bool> ShareAsync(ShareRequest request)
     {
         if (request is null || request.IsEmpty) return Task.FromResult(false);

@@ -20,7 +20,11 @@
 - 系统通知（`notificationManager`）、PC / 2-in-1 的窗口装饰、菜单栏与托盘状态（发布到 `AppStorage`，由页面自行渲染）、跨应用拖放、多显示器。
 
 限制：读取系统剪贴板需要受限权限 `ohos.permission.READ_PASTEBOARD`（需在 AppGallery Connect 申请后在 `module.json5` 声明），
-没有权限时读取结果为 `null`；文件 / 目录选择器的结果尚未回传 C#，选择器返回空结果。
+没有权限时读取结果为 `null`；文件 / 目录选择器的结果尚未回传 C#，选择器返回空结果。默认宿主工程目标为含 HMS Kit 的
+HarmonyOS NEXT SDK（`5.0.0(12)+`）；若仅使用纯 OpenHarmony SDK 且不需要系统分享，可从 `EntryAbility.ets` 删除
+`@hms.collaboration.systemShare` 导入与 `registerHostHandlers` 中的 `share` 回调（`HostHandlers.share` 为可选，未注册时
+NAPI 会自动将 `Share` 回调置空，C# 侧 `Platform.Share.IsSupported` 与 `ShareAsync` 返回 `false`），并将 `App/build-profile.json5` 的
+`runtimeOS` 与签名类型按 OpenHarmony SDK 要求调整。
 
 ## 快速开始
 

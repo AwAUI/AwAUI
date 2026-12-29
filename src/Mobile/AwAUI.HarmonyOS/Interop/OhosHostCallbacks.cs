@@ -335,6 +335,8 @@ public sealed unsafe class OhosHostCallbacksBridge : OhosHostBridge
         if (_callbacks.PerformHaptics != null) _callbacks.PerformHaptics((int)kind);
     }
 
+    public override bool SupportsShare => _callbacks.Share != null;
+
     /// <summary>拉起系统分享面板（<c>systemShare</c>）；只携带第一个文件。宿主不回传分享结果，发起即返回 true。</summary>
     public override Task<bool> ShareAsync(ShareRequest request)
     {
