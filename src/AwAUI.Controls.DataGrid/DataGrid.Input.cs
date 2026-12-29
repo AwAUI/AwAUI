@@ -59,8 +59,8 @@ public sealed partial class DataGrid
 
         if (key == "Tab")
         {
-            e.PreventDefault();
-            MoveCell(shift ? -1 : 1);
+            // Past the first or last cell the focus has to leave the grid (WCAG 2.1.2).
+            if (MoveCell(shift ? -1 : 1)) e.PreventDefault();
             return;
         }
 
@@ -164,37 +164,27 @@ public sealed partial class DataGrid
         }
     }
 
-    void MoveCell(int direction)
+    /// <summary>Moves to the next or previous cell. Returns false when there is none.</summary>
+    bool MoveCell(int direction)
     {
-        if (_currentRow < 0 || _columns.Count == 0) return;
+        if (_currentRow < 0 || _columns.Count == 0) return false;
         int row = _currentRow;
         int column = _currentColumn < 0 ? 0 : _currentColumn;
         int next = column + direction;
         if (next < 0)
         {
-            if (row > 0)
-            {
-                row--;
-                next = _columns.Count - 1;
-            }
-            else
-            {
-                next = 0;
-            }
+            if (row <= 0) return false;
+            row--;
+            next = _columns.Count - 1;
         }
         else if (next >= _columns.Count)
         {
-            if (row < RowCount - 1)
-            {
-                row++;
-                next = 0;
-            }
-            else
-            {
-                next = _columns.Count - 1;
-            }
+            if (row >= RowCount - 1) return false;
+            row++;
+            next = 0;
         }
         MoveCurrentTo(row, next, extend: false, keepSelection: false);
+        return true;
     }
 
     void MoveCurrent(int deltaRow, int deltaColumn, bool extend, bool keepSelection)
